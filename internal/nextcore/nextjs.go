@@ -1,5 +1,5 @@
 // NOTE: CROSS COMPILE SAFE
-package detect
+package nextcore
 
 import (
 	"encoding/json"
@@ -19,6 +19,29 @@ type PackageJSON struct {
 	DevDependencies map[string]string `json:"devDependencies"`
 	Scripts         map[string]string `json:"scripts"`
 	Private         bool              `json:"private"`
+}
+
+func GetNextJsVersion(packageJsonPath string) (string, error) {
+	data, err := os.ReadFile(packageJsonPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("package.json not found at %s", packageJsonPath)
+		}
+		return "", fmt.Errorf("error reading package.json: %w", err)
+	}
+	var pkg PackageJSON
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return "", fmt.Errorf("error parsing package.json: %w", err)
+	}
+	// check at both dev and regular dependencies
+	if version, exists := pkg.Dependencies["next"]; exists {
+		return version, nil
+	}
+	if version, exists := pkg.DevDependencies["next"]; exists {
+		return version, nil
+	}
+	return "", fmt.Errorf("Next.js dependency not found in package.json")
+
 }
 
 // ValidateNextJSProject checks if the current or specified directory is a valid Next.js project

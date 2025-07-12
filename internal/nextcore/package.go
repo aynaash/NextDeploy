@@ -1,4 +1,4 @@
-package detect
+package nextcore
 
 // TODO(yussuf): Rename plog from "cmd" to "detect" to better reflect this package's context.
 //   - Use: logger.PackageLogger("detect", "📦 DETECT")
