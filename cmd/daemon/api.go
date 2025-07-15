@@ -1,4 +1,4 @@
-package daemon
+package main
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 
 var appStatusStore = make(map[string]AppStatus)
 
-func SetupRoutes(mux *http.ServeMux) {
+func SetupRoutes(mux *http.ServeMux, corsEnabled bool, KeyManager *KeyManager) {
 	// Application management routes
 	mux.HandleFunc("/deploy", HandleDeploy)
 	mux.HandleFunc("/stop", HandleStop)
@@ -30,6 +30,9 @@ func SetupRoutes(mux *http.ServeMux) {
 	// WebSocket routes
 	mux.HandleFunc("/ws/logs", HandleLogStream)
 	mux.HandleFunc("/ws/metrics", HandleMetricsStream)
+	// Key management routes
+	mux.HandleFunc("/public-key", HandlePublicKey)
+	mux.HandleFunc("submit-env/", HandleSubmitEnv)
 }
 
 // Helper functions

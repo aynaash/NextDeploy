@@ -1,4 +1,4 @@
-package daemon
+package main
 
 func ConfigureProxy(route ProxyRoute) error {
 	// TODO: Edit Caddyfile or nginx.conf

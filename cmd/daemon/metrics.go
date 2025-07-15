@@ -1,4 +1,4 @@
-package daemon
+package main
 
 func CollectSystemMetrics() SystemMetrics {
 	// TODO: Parse /proc/ or use gopsutil

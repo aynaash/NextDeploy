@@ -1,11 +1,16 @@
-package daemon
+package main
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"nextdeploy/shared"
 )
+
+type APIHandler struct {
+	keyManager *KeyManager
+}
 
 func nextCoreHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -94,6 +99,32 @@ func HandleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func HandleSubmitEnv(w http.ResponseWriter, r *http.Request) {
+	//TODO:
+	return
+}
+func HandlePublicKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Only GET allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	km := r.Context().Value("keyManager").(*KeyManager)
+	currentKey := km.GetCurrentKey()
+	if currentKey == nil {
+		http.Error(w, "Failed to retrieve public key", http.StatusInternalServerError)
+		return
+	}
+	response := shared.PublicKeyResponse{
+		KeyID:      currentKey.KeyID,
+		PublicKey:  shared.EncodeToBase64(currentKey.ECDHPublic.Bytes()),
+		SignPublic: shared.EncodeToBase64(currentKey.SignPublic),
+	}
+	writeJSON(w, http.StatusOK, DaemonResponse{
+		Success: true,
+		Message: "Public key retrieved successfully",
+		Payload: response,
+	})
+}
 func HandleSystemMetrics(w http.ResponseWriter, r *http.Request) {
 	metrics := CollectSystemMetrics()
 	writeJSON(w, http.StatusOK, DaemonResponse{

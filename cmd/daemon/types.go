@@ -1,4 +1,4 @@
-package daemon
+package main
 
 type AppStatus struct {
 	AppName   string   `json:"app_name"`
