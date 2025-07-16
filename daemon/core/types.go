@@ -1,4 +1,4 @@
-package main
+package core
 
 type AppStatus struct {
 	AppName   string   `json:"app_name"`

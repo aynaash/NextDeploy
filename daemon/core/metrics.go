@@ -1,4 +1,4 @@
-package main
+package core
 
 func CollectSystemMetrics() SystemMetrics {
 	// TODO: Parse /proc/ or use gopsutil

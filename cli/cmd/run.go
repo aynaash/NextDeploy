@@ -2,10 +2,11 @@
 //
 // HERE : In this command we have s small idea of error handling and logging where
 //       we pass go errors to a generic failfast function that handles the error
-//       I have configned it  to this command mostly because i want it reviewed and made better by other devs
+//       I have confned it  to this command mostly because i want it reviewed and made better by other devs
 //       NOTE: Please check it out and let me know if you have any suggestions or improvements or you think it is a bad
 //             idea to use this pattern in the project or in any go project
 
+// TODO: fix logic to get env file and run with latest image just locally
 package cmd
 
 import (
@@ -54,23 +55,11 @@ func runImage() {
 	failfast.Failfast(err, failfast.Error, "Failed to initialize SecretManager")
 	runLogger.Debug("SecretManager initialized successfully")
 	if sm.IsDopplerEnabled() {
-		// TODO: integrate a nicer doppler secret management logic
 		runLogger.Info("Doppler is enabled, downloading secrets...")
-		err = downloadDopplerSecrets()
 		failfast.Failfast(err, failfast.Error, "Failed to download Doppler secrets")
 	} else {
 		runLogger.Warn("Doppler is not enabled, skipping secrets download.")
 	}
-	keyPath := sm.GetKey()
-
-	key, err := os.ReadFile(keyPath)
-	failfast.Failfast(err, failfast.Error, "Failed to read key file")
-	// Get the key for decrypting the file
-	cwd, err := sm.PrepareAppContext(string(key))
-	failfast.Failfast(err, failfast.Error, "Failed to prepare app context")
-	// the cwd is the current working directory
-	runLogger.Debug("Current working directory: %s", cwd)
-	failfast.Failfast(err, failfast.Error, "Failed to prepare app context")
 	// Load secrets
 
 	// Run Docker container
@@ -80,17 +69,6 @@ func runImage() {
 	failfast.Failfast(err, failfast.Error, "Failed to run Docker container")
 
 	fmt.Println("Docker container started successfully")
-}
-
-func downloadDopplerSecrets() error {
-	cmd := exec.Command("doppler", "secrets", "download", "--no-file", "--format", "env")
-	output, err := cmd.Output()
-	failfast.Failfast(err, failfast.Error, "Failed to download secrets from Doppler")
-
-	err = os.WriteFile(".env", output, 0644)
-	failfast.Failfast(err, failfast.Error, "Failed to write secrets to .env file")
-
-	return nil
 }
 
 func runDockerContainer(image string) error {

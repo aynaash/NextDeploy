@@ -1,4 +1,4 @@
-package main
+package core
 
 func RotateCert(domain string) error {
 	// TODO:

@@ -1,15 +1,15 @@
-package main
+package core
 
 import (
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"nextdeploy/shared"
 	"os"
 	"path/filepath"
-	"crypto/ed25519"
-	"log"
 	"sync"
 	"time"
 )
@@ -46,6 +46,9 @@ func NewKeyManager(keyDir string, rotateFreq time.Duration) (*KeyManager, error)
 	return km, nil
 }
 
+func (km *KeyManager) ValidateToken(token string) (valid bool, err error) {
+	return false, fmt.Errorf("token validation not implemented")
+}
 func (km *KeyManager) generateNewKey() error {
 	keyPair, err := shared.GenerateKeyPair()
 	if err != nil {
