@@ -1187,7 +1187,7 @@ I'll implement the complete trust architecture described in your document, build
 
 ### 1. Update shared/types.go with new trust types
 
-```go
+u```go
 package shared
 
 import (
