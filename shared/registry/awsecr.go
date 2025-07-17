@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"nextdeploy/internal/config"
-	"nextdeploy/internal/envstore"
-	"nextdeploy/internal/git"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared/config"
+	"nextdeploy/cli/internal/envstore"
+	"nextdeploy/cli/internal/git"
+	"nextdeploy/shared"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	ECRLogger = logger.PackageLogger("ECR", "🅰️ ECR")
+	ECRLogger = shared.PackageLogger("ECR", "🅰️ ECR")
 )
 
 type ECRContext struct {

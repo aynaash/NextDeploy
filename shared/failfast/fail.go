@@ -1,7 +1,7 @@
 package failfast
 
 import (
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared"
 	"os"
 	"runtime"
 )
@@ -19,7 +19,7 @@ const (
 )
 
 var (
-	failfastLogger = logger.PackageLogger("FailFast::", "🚨 FailFast::")
+	failfastLogger = shared.PackageLogger("FailFast::", "🚨 FailFast::")
 )
 
 func Failfast(err error, level ErrorLevel, message string) {

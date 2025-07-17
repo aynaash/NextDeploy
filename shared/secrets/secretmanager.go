@@ -1,15 +1,15 @@
 package secrets
 
 import (
-	"nextdeploy/internal/config"
-	"nextdeploy/internal/logger"
+	"nextdeploy/cli/internal/config"
+	"nextdeploy/shared"
 	"os"
 	"path/filepath"
 	"sync"
 )
 
 var (
-	SLogs = logger.PackageLogger("Secrets::", "🔐 Secrets Manager::")
+	SLogs = shared.PackageLogger("Secrets::", "🔐 Secrets Manager::")
 )
 
 // SecretManager handles secure secret storage and retrieval

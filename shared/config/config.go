@@ -3,7 +3,7 @@ package config
 
 import (
 	"bufio"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -24,7 +24,7 @@ func FirstNonEmpty(values ...string) string {
 
 func HandleConfigSetup(cmd *cobra.Command, reader *bufio.Reader) error {
 	defaultConfig := true
-	plog := logger.PackageLogger("Init", "NextDeploy")
+	plog := shared.PackageLogger("Init", "NextDeploy")
 
 	if defaultConfig {
 		err := GenerateSampleConfig()

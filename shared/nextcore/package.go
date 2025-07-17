@@ -38,7 +38,7 @@ package nextcore
 //   - Explain heuristics, expected inputs, and output.
 import (
 	"fmt"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,9 +47,9 @@ import (
 type PackageManager string
 
 var (
-	plog = logger.PackageLogger("cmd", "🚀 CMD")
-	dlog = logger.PackageLogger("docker", "🐳 DOCKER")
-	slog = logger.PackageLogger("secrets", "🔒 SECRETS")
+	plog = shared.PackageLogger("cmd", "🚀 CMD")
+	dlog = shared.PackageLogger("docker", "🐳 DOCKER")
+	slog = shared.PackageLogger("secrets", "🔒 SECRETS")
 )
 
 const (

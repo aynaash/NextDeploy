@@ -1,4 +1,4 @@
-package logger
+package shared
 
 import (
 	"encoding/json"

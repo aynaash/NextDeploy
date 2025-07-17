@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"nextdeploy/internal/config"
-	"nextdeploy/internal/git"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared/config"
+	"nextdeploy/cli/internal/git"
+	"nextdeploy/shared"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	rlogger = logger.PackageLogger("RegistryValidator", "🅰️ REGISTRY VALIDATOR")
+	rlogger = shared.PackageLogger("RegistryValidator", "🅰️ REGISTRY VALIDATOR")
 
 	// imageNameRegex validates complete Docker image names
 	imageNameRegex = regexp.MustCompile(`^([a-zA-Z0-9\-\.]+(?::[0-9]+)?/)?[a-z0-9]+(?:[._-][a-z0-9]+)*(/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[a-zA-Z0-9_\-\.]+)?$`)

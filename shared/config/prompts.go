@@ -3,15 +3,15 @@ package config
 import (
 	"bufio"
 	"fmt"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared"
 	"strconv"
 	"strings"
 )
 
 var (
-	dlog   = logger.PackageLogger("docker", "🧾 DOCKER")
-	applog = logger.PackageLogger("app", "➤ APP")
-	clog   = logger.PackageLogger("config", "🔧 CONFIG")
+	dlog   = shared.PackageLogger("docker", "🧾 DOCKER")
+	applog = shared.PackageLogger("app", "➤ APP")
+	clog   = shared.PackageLogger("config", "🔧 CONFIG")
 )
 
 func InteractiveConfigPrompt(reader *bufio.Reader) (*NextDeployConfig, error) {

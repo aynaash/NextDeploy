@@ -1,8 +1,8 @@
 package nextcore
 
 import (
-	"nextdeploy/internal/config"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared/config"
+	"nextdeploy/shared"
 )
 
 const (
@@ -13,7 +13,7 @@ const (
 )
 
 var (
-	NextCoreLogger = logger.PackageLogger("nextcore", "📦 NEXTCORE")
+	NextCoreLogger = shared.PackageLogger("nextcore", "📦 NEXTCORE")
 )
 
 func GenerateMetadata() (NextCorePayload, error) {

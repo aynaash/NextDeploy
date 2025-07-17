@@ -3,7 +3,7 @@ package envstore
 import (
 	"bufio"
 	"fmt"
-	"nextdeploy/internal/logger"
+	"nextdeploy/shared"
 	"os"
 	"strings"
 )
@@ -14,7 +14,7 @@ type Store[T any] struct {
 }
 
 var (
-	storeLogger = logger.PackageLogger("ENV", "🌱 ENV")
+	storeLogger = shared.PackageLogger("ENV", "🌱 ENV")
 )
 
 // Option is a functional option pattern type for configuring Store

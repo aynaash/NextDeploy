@@ -6,10 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"nextdeploy/internal/config"
-	"nextdeploy/internal/logger"
-	"nextdeploy/internal/nextcore"
-	"nextdeploy/internal/registry"
+	"nextdeploy/shared/config"
+	"nextdeploy/shared"
+	"nextdeploy/shared/nextcore"
+	"nextdeploy/shared/registry"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +25,7 @@ const (
 )
 
 var (
-	dlog = logger.PackageLogger("docker", "🐳 DOCKER")
+	dlog = shared.PackageLogger("docker", "🐳 DOCKER")
 )
 
 var (
