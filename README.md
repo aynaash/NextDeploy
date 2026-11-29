@@ -5,6 +5,7 @@
 [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](./go.mod)
 [![Documentation](https://img.shields.io/badge/Docs-nextdeploy.org-10b981?style=flat-square)](https://nextdeploy.org/docs)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xd9Cub9fm)
+[![How it works](https://www.gitskins.com/api/badge/diagram?repo=aynaash/NextDeploy)](https://www.gitskins.com/aynaash/NextDeploy)
 
 **Deploy Next.js on your infrastructure. Not someone else's platform.**
 
