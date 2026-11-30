@@ -346,17 +346,22 @@ func routeToRegex(route string) (pattern string, paramNames []string) {
 	return b.String(), paramNames
 }
 
-// escapeRegexLiteral escapes characters that are metacharacters in JS regex.
-// Keep the set intentionally narrow — a route segment is already URL-valid
-// so most metacharacters just don't appear.
+// escapeRegexLiteral escapes characters that are metacharacters in JS regex
+// literals (including `/` which terminates a `/.../` literal and `\` first).
 func escapeRegexLiteral(s string) string {
 	replacer := strings.NewReplacer(
+		"\\", "\\\\",
+		"/", "\\/",
 		".", "\\.",
 		"+", "\\+",
 		"*", "\\*",
 		"?", "\\?",
 		"(", "\\(",
 		")", "\\)",
+		"[", "\\[",
+		"]", "\\]",
+		"{", "\\{",
+		"}", "\\}",
 		"$", "\\$",
 		"^", "\\^",
 		"|", "\\|",
@@ -370,8 +375,8 @@ func jsKey(s string) string {
 	return jsStringLiteral(s)
 }
 
-// jsStringLiteral emits a double-quoted JS string literal with the minimum
-// escaping needed for safe embedding in generated source.
+// jsStringLiteral emits a double-quoted JS string literal with safe escaping
+// for embedding in generated ESM source.
 func jsStringLiteral(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
@@ -386,6 +391,14 @@ func jsStringLiteral(s string) string {
 			b.WriteString(`\n`)
 		case '\r':
 			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\x00':
+			b.WriteString(`\0`)
+		case '\u2028':
+			b.WriteString(`\u2028`)
+		case '\u2029':
+			b.WriteString(`\u2029`)
 		default:
 			b.WriteRune(r)
 		}

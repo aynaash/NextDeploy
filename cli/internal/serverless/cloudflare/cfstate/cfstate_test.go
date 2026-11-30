@@ -130,3 +130,34 @@ func TestLoad_WrongKeyFails(t *testing.T) {
 		t.Error("decrypt with wrong key must fail (not silently return empty)")
 	}
 }
+
+func TestTombstoneProtectedAndConfigHash(t *testing.T) {
+	m := New()
+	m.SetRecord(Record{
+		Kind:       "hyperdrive",
+		Name:       "primary",
+		ID:         "hd-1",
+		UpdatedAt:  "2026-11-27T10:00:00Z",
+		ConfigHash: "sha256-abc",
+		Protected:  true,
+	})
+	rec, ok := m.Get("hyperdrive", "primary")
+	if !ok || rec.ConfigHash != "sha256-abc" || !rec.Protected {
+		t.Fatalf("expected ConfigHash and Protected to persist, got %+v ok=%v", rec, ok)
+	}
+
+	m.Tombstone("hyperdrive", "primary", "2026-11-27T11:00:00Z")
+	if _, ok := m.Get("hyperdrive", "primary"); ok {
+		t.Fatal("tombstoned record must not be returned by Get")
+	}
+	if len(m.List()) != 0 {
+		t.Fatalf("tombstoned record must not be returned by List, got %+v", m.List())
+	}
+	raw, ok := m.GetRaw("hyperdrive", "primary")
+	if !ok || !raw.IsDeleted() || raw.DeletedAt != "2026-11-27T11:00:00Z" {
+		t.Fatalf("GetRaw should expose tombstone metadata, got %+v ok=%v", raw, ok)
+	}
+	if len(m.AllRecords()) != 1 {
+		t.Fatalf("AllRecords should include tombstones, got %d", len(m.AllRecords()))
+	}
+}

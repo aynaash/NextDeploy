@@ -308,6 +308,7 @@ func TestStringArrayLiteral(t *testing.T) {
 		{"many", []string{"a", "b"}, `["a", "b"]`},
 		{"escapes quotes", []string{`a"b`}, `["a\"b"]`},
 		{"escapes backslash", []string{`a\b`}, `["a\\b"]`},
+		{"escapes line separators", []string{"a\u2028b\u2029c"}, `["a\u2028b\u2029c"]`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,6 +316,14 @@ func TestStringArrayLiteral(t *testing.T) {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEscapeRegexLiteral_CompleteMetachars(t *testing.T) {
+	got := escapeRegexLiteral(`a\b/c[d]{e}.f+g`)
+	want := `a\\b\/c\[d\]\{e\}\.f\+g`
+	if got != want {
+		t.Errorf("escapeRegexLiteral got %q, want %q", got, want)
 	}
 }
 

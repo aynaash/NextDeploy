@@ -64,9 +64,11 @@ test("buildSSRManifest skips an EMPTY edgeSSRModuleMapping for the populated one
   const got = buildSSRManifest({
     edgeSSRModuleMapping: {},
     ssrModuleMapping: { 492: { "*": { id: "6166", chunks: [] } } },
+    serverModuleMap: { action1: { id: "9001" } },
     moduleLoading: { prefix: "/_next/", crossOrigin: null },
   });
   assert.deepStrictEqual(got.moduleMap, { 492: { "*": { id: "6166", chunks: [] } } });
+  assert.deepStrictEqual(got.serverModuleMap, { action1: { id: "9001" } });
   assert.deepStrictEqual(got.moduleLoading, { prefix: "/_next/", crossOrigin: null });
 });
 
@@ -76,17 +78,20 @@ test("buildSSRManifest prefers edge mapping when it is actually populated", () =
     ssrModuleMapping: { 2: { "*": { id: "node" } } },
   });
   assert.deepStrictEqual(got.moduleMap, { 1: { "*": { id: "edge" } } });
+  assert.strictEqual(got.serverModuleMap, null);
 });
 
 test("buildSSRManifest unwraps a JSON module's .default", () => {
   const got = buildSSRManifest({ default: { ssrModuleMapping: { 7: {} }, moduleLoading: null } });
   assert.deepStrictEqual(got.moduleMap, { 7: {} });
+  assert.strictEqual(got.serverModuleMap, null);
 });
 
 test("buildSSRManifest tolerates null/empty manifests", () => {
   for (const input of [null, undefined, {}, { default: null }]) {
     const got = buildSSRManifest(input);
     assert.deepStrictEqual(got.moduleMap, {}, `input: ${JSON.stringify(input)}`);
+    assert.strictEqual(got.serverModuleMap, null);
     assert.strictEqual(got.moduleLoading, null);
   }
 });

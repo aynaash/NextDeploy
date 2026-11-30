@@ -39,6 +39,7 @@ type Auth struct {
 
 type RateLimit struct {
 	KVBinding         string
+	Binding           string // Optional native CF ratelimit binding name
 	RequestsPerMinute int
 	Paths             []string
 }
@@ -77,7 +78,8 @@ type AuthRT struct {
 }
 
 type RateLimitRT struct {
-	KVBinding         string   `json:"kvBinding"`
+	KVBinding         string   `json:"kvBinding,omitempty"`
+	Binding           string   `json:"binding,omitempty"`
 	RequestsPerMinute int      `json:"requestsPerMinute"`
 	Paths             []string `json:"paths"`
 }
@@ -125,11 +127,17 @@ func BuildRuntime(c *Config) (*Runtime, error) {
 		if rpm == 0 {
 			rpm = DefaultRequestsPerM
 		}
-		rt.RateLimit = &RateLimitRT{
-			KVBinding:         defaultStr(c.RateLimit.KVBinding, DefaultKVBinding),
+		rl := &RateLimitRT{
+			Binding:           c.RateLimit.Binding,
 			RequestsPerMinute: rpm,
 			Paths:             defaultSlice(nonEmpty(c.RateLimit.Paths), []string{"/*"}),
 		}
+		if rl.Binding == "" {
+			rl.KVBinding = defaultStr(c.RateLimit.KVBinding, DefaultKVBinding)
+		} else {
+			rl.KVBinding = c.RateLimit.KVBinding
+		}
+		rt.RateLimit = rl
 	}
 
 	rt.PublicPaths = dedup(public)

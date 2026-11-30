@@ -81,7 +81,8 @@ var secretsSyncCmd = &cobra.Command{
 }
 
 var (
-	secretsPruneApply bool
+	secretsPruneApply  bool
+	secretsEnvironment string
 )
 
 var secretsPruneCmd = &cobra.Command{
@@ -120,6 +121,10 @@ func runSecretsPrune(apply bool) {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Error("Failed to load config: %v", err)
+		os.Exit(1)
+	}
+	if err := applyEnvironmentOverride(cfg, secretsEnvironment); err != nil {
+		log.Error("%v", err)
 		os.Exit(1)
 	}
 
@@ -216,6 +221,10 @@ func runSecretAction(action string, args []string) {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Error("Failed to load config: %v", err)
+		os.Exit(1)
+	}
+	if err := applyEnvironmentOverride(cfg, secretsEnvironment); err != nil {
+		log.Error("%v", err)
 		os.Exit(1)
 	}
 
@@ -424,6 +433,10 @@ func runSecretsSync() {
 		log.Error("Failed to load config: %v", err)
 		os.Exit(1)
 	}
+	if err := applyEnvironmentOverride(cfg, secretsEnvironment); err != nil {
+		log.Error("%v", err)
+		os.Exit(1)
+	}
 
 	target := strings.ToLower(cfg.ResolveTargetType(""))
 	local, err := serverless.LoadLocalSecrets(cfg)
@@ -509,6 +522,7 @@ func init() {
 	secretsCmd.AddCommand(secretsSyncCmd)
 
 	secretsPruneCmd.Flags().BoolVar(&secretsPruneApply, "apply", false, "Actually delete the candidates (default is dry-run)")
+	secretsCmd.PersistentFlags().StringVarP(&secretsEnvironment, "environment", "e", "", "Target a named environment (e.g. staging, pr-42)")
 	secretsCmd.AddCommand(secretsPruneCmd)
 
 	rootCmd.AddCommand(secretsCmd)

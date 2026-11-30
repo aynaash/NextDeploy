@@ -35,6 +35,7 @@ func buildProtectionRuntime(cfg *config.NextDeployConfig) (*protection.Runtime, 
 	if p.RateLimit != nil {
 		c.RateLimit = &protection.RateLimit{
 			KVBinding:         p.RateLimit.KVBinding,
+			Binding:           p.RateLimit.Binding,
 			RequestsPerMinute: p.RateLimit.RequestsPerMinute,
 			Paths:             p.RateLimit.Paths,
 		}
@@ -85,14 +86,6 @@ func toCompilePayload(meta *nextcore.NextCorePayload, _ *config.NextDeployConfig
 			Matchers: convertMiddlewareMatchers(meta.Middleware.Matchers),
 		}
 	}
-	if meta.Proxy != nil {
-		p.Proxy = &nextcompile.MiddlewareConfig{
-			Path:     meta.Proxy.Path,
-			Runtime:  meta.Proxy.Runtime,
-			Matchers: convertMiddlewareMatchers(meta.Proxy.Matchers),
-		}
-	}
-
 	if meta.Proxy != nil {
 		p.Proxy = &nextcompile.MiddlewareConfig{
 			Path:     meta.Proxy.Path,

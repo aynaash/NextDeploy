@@ -15,6 +15,7 @@ import {
 import AtomicCutoverExplorer from "@/components/atomic-cutover-explorer";
 import InstallTabs from "@/components/install-tabs";
 import LiveMetadataExplorer from "@/components/live-metadata-explorer";
+import VideosSection from "@/components/videos-section";
 
 const ARCHITECTURE_GUIDES = [
   { n: "01", title: "Atomic Zero-Downtime Cutover", href: "/docs/vps/atomic-cutover" },
@@ -29,6 +30,12 @@ const ARCHITECTURE_GUIDES = [
 ];
 
 const COMPARISON_ROWS = [
+  {
+    feature: "Next.js 16.4+ & Turbopack Support",
+    nextdeploy: "Direct Turbopack standalone + Go adapter — works on day one, no JS shims or React conflicts",
+    paas: "OpenNext-style webpack shims break on internal changes (e.g. 16.4 React vendoring)",
+    diy: "Manual Node server or custom Docker builds",
+  },
   {
     feature: "Infrastructure Ownership & Cost",
     nextdeploy: "Your VPS, AWS, or Cloudflare account ($0 platform fee)",
@@ -64,6 +71,69 @@ const COMPARISON_ROWS = [
 export default function Features() {
   return (
     <div className="bg-surface-950">
+      {/* ─── 0. DAY-ONE NEXT.JS COMPATIBILITY SPOTLIGHT ─── */}
+      <section
+        aria-labelledby="day-one-heading"
+        className="py-10 sm:py-14 border-b border-surface-800/80 bg-gradient-to-b from-brand-500/[0.07] via-surface-950 to-surface-950"
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <div className="rounded-2xl border border-brand-500/35 bg-surface-900/70 p-6 sm:p-8 lg:p-10 shadow-lg shadow-brand-500/5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="max-w-3xl">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-500/15 border border-brand-500/30 text-brand-300 font-mono text-xs uppercase tracking-wider mb-3">
+                  <span>v1.2 · Built for Next.js 16.4+ &amp; Turbopack</span>
+                </div>
+                <h2
+                  id="day-one-heading"
+                  className="text-2xl sm:text-3xl lg:text-4xl font-bold text-white tracking-tight mb-3"
+                >
+                  Works with the latest Next.js on day one —{" "}
+                  <span className="text-brand-400">no adapter breakage.</span>
+                </h2>
+                <p className="text-sm sm:text-base text-surface-300 leading-relaxed">
+                  OpenNext tries to shim Next.js into Cloudflare Workers by wrapping the webpack build output — and breaks whenever Next.js internals change (like React vendoring in 16.4).{" "}
+                  <strong className="text-white">NextDeploy skips that entire layer.</strong> It takes the{" "}
+                  <strong className="text-brand-300">Turbopack standalone output directly</strong> and bundles its own Worker with a{" "}
+                  <strong className="text-brand-300">Go adapter</strong>.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2.5 shrink-0 lg:w-72">
+                <div className="px-3.5 py-2.5 rounded-xl bg-surface-950/90 border border-surface-800 flex items-center gap-2.5 text-xs sm:text-sm text-white font-medium">
+                  <Check className="w-4 h-4 text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>No fragile JS shim</span>
+                </div>
+                <div className="px-3.5 py-2.5 rounded-xl bg-surface-950/90 border border-surface-800 flex items-center gap-2.5 text-xs sm:text-sm text-white font-medium">
+                  <Check className="w-4 h-4 text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>No webpack dependency</span>
+                </div>
+                <div className="px-3.5 py-2.5 rounded-xl bg-surface-950/90 border border-surface-800 flex items-center gap-2.5 text-xs sm:text-sm text-white font-medium">
+                  <Check className="w-4 h-4 text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>No React version conflicts</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-surface-800/80 flex flex-wrap items-center gap-x-6 gap-y-2">
+              <Link
+                href="/docs/advanced/nextjs-16-turbopack-on-cloudflare"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-brand-400 hover:text-brand-300"
+              >
+                Read how NextDeploy runs Next.js 16.4+ Turbopack on Cloudflare Workers
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/docs"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-surface-300 hover:text-white"
+              >
+                Explore v1.2 Documentation
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* ─── 1. INTERACTIVE ATOMIC CUTOVER EXPLORER ─── */}
       <section
         aria-labelledby="cutover-heading"
@@ -446,57 +516,33 @@ export default function Features() {
         </div>
       </section>
 
-      {/* ─── 4. VIDEO WALKTHROUGH + ARCHITECTURE GUIDES ─── */}
+      {/* ─── 4. VIDEOS & TALKS ─── */}
+      <VideosSection />
+
+      {/* ─── 4b. ARCHITECTURE GUIDES ─── */}
       <section
-        aria-labelledby="walkthrough-heading"
+        aria-labelledby="guides-heading"
         className="py-12 sm:py-20 lg:py-24 border-b border-surface-800/80"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-6 min-w-0">
-              <p className="text-xs font-mono font-semibold tracking-wider uppercase text-brand-400 mb-2">
-                See It in Action
-              </p>
-              <h2
-                id="walkthrough-heading"
-                className="text-2xl sm:text-3xl font-bold text-white tracking-tight mb-3"
-              >
-                Zero-Downtime VPS Deployment Walkthrough
-              </h2>
-              <p className="text-sm text-surface-400 mb-5 leading-relaxed">
-                Watch how <code className="text-brand-300 font-mono text-xs">nextdeploy init</code>,{" "}
-                <code className="text-brand-300 font-mono text-xs">prepare</code>, and{" "}
-                <code className="text-brand-300 font-mono text-xs">ship</code> take a Next.js
-                application from local code to a hardened Linux VPS with automatic TLS.
-              </p>
-              <div className="aspect-video w-full rounded-xl overflow-hidden border border-surface-800 bg-surface-900/50">
-                <iframe
-                  width="100%"
-                  height="100%"
-                  loading="lazy"
-                  src="https://www.youtube.com/embed/9C8WNZSS5o0"
-                  title="How to deploy Next.js to a Linux VPS with NextDeploy"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  className="w-full h-full border-none"
-                />
-              </div>
-            </div>
-
-            <div className="lg:col-span-6 min-w-0">
+          <div>
+            <div className="min-w-0">
               <div className="flex items-center justify-between gap-3 mb-4">
                 <div>
                   <p className="text-xs font-mono font-semibold tracking-wider uppercase text-brand-400 mb-1">
                     Documentation
                   </p>
-                  <h3 className="text-2xl font-bold text-white tracking-tight">
+                  <h2
+                    id="guides-heading"
+                    className="text-2xl font-bold text-white tracking-tight"
+                  >
                     Deep-dive architecture guides
-                  </h3>
+                  </h2>
                 </div>
                 <Layers className="w-5 h-5 text-brand-400 shrink-0" aria-hidden="true" />
               </div>
 
-              <div className="grid grid-cols-1 gap-2 min-w-0">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 min-w-0">
                 {ARCHITECTURE_GUIDES.map((guide) => (
                   <Link
                     key={guide.href}

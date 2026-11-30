@@ -177,11 +177,6 @@ func locateRSCPackage(standaloneDir string) (string, error) {
 	if match, ok := check(standaloneDir); ok {
 		return match, nil
 	}
-	if wd, err := os.Getwd(); err == nil {
-		if match, ok := check(wd); ok {
-			return match, nil
-		}
-	}
 	if firstPkg != "" {
 		return firstPkg, nil
 	}
@@ -360,11 +355,6 @@ func locateReactDOMPackage(standaloneDir string) (string, error) {
 	if match, ok := check(standaloneDir); ok {
 		return match, nil
 	}
-	if wd, err := os.Getwd(); err == nil {
-		if match, ok := check(wd); ok {
-			return match, nil
-		}
-	}
 	if firstPkg != "" {
 		return firstPkg, nil
 	}
@@ -421,15 +411,6 @@ func locateReactPackage(standaloneDir string) (string, error) {
 	match, firstPkg := findReactInAncestors(standaloneDir)
 	if match != "" {
 		return match, nil
-	}
-	if wd, err := os.Getwd(); err == nil {
-		wdMatch, wdFallback := findReactInAncestors(wd)
-		if wdMatch != "" {
-			return wdMatch, nil
-		}
-		if firstPkg == "" {
-			firstPkg = wdFallback
-		}
 	}
 	if firstPkg != "" {
 		return firstPkg, nil

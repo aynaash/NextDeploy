@@ -9,14 +9,23 @@
 import * as assertMod from "node:assert";
 import * as asyncHooksMod from "node:async_hooks";
 import * as bufferMod from "node:buffer";
+import * as constantsMod from "node:constants";
 import * as cryptoMod from "node:crypto";
 import * as diagnosticsChannelMod from "node:diagnostics_channel";
+import * as dnsMod from "node:dns";
+import * as dnsPromisesMod from "node:dns/promises";
 import * as eventsMod from "node:events";
+import * as moduleMod from "node:module";
+import * as netMod from "node:net";
 import * as pathMod from "node:path";
 import * as querystringMod from "node:querystring";
 import * as streamMod from "node:stream";
+import * as streamConsumersMod from "node:stream/consumers";
+import * as streamPromisesMod from "node:stream/promises";
 import * as stringDecoderMod from "node:string_decoder";
 import * as timersMod from "node:timers";
+import * as timersPromisesMod from "node:timers/promises";
+import * as tlsMod from "node:tls";
 import * as urlMod from "node:url";
 import * as utilMod from "node:util";
 import * as zlibMod from "node:zlib";
@@ -71,16 +80,30 @@ export function loadBuiltinModule(spec) {
       return unwrapCjs(asyncHooksMod);
     case "buffer":
       return unwrapCjs(bufferMod);
+    case "constants":
+      return unwrapCjs(constantsMod);
     case "crypto":
       return unwrapCjs(cryptoMod);
     case "diagnostics_channel":
       return unwrapCjs(diagnosticsChannelMod);
+    case "dns":
+      return unwrapCjs(dnsMod);
+    case "dns/promises":
+      return unwrapCjs(dnsPromisesMod);
     case "events":
       return unwrapCjs(eventsMod);
+    case "module":
+      return unwrapCjs(moduleMod);
+    case "net":
+      return unwrapCjs(netMod);
     case "querystring":
       return unwrapCjs(querystringMod);
     case "stream":
       return unwrapCjs(streamMod);
+    case "stream/promises":
+      return unwrapCjs(streamPromisesMod);
+    case "stream/consumers":
+      return unwrapCjs(streamConsumersMod);
     case "stream/web":
       return {
         ReadableStream: globalThis.ReadableStream,
@@ -91,8 +114,14 @@ export function loadBuiltinModule(spec) {
       };
     case "string_decoder":
       return unwrapCjs(stringDecoderMod);
+    case "sys":
+      return unwrapCjs(utilMod);
     case "timers":
       return unwrapCjs(timersMod);
+    case "timers/promises":
+      return unwrapCjs(timersPromisesMod);
+    case "tls":
+      return unwrapCjs(tlsMod);
     case "url":
       return unwrapCjs(urlMod);
     case "util":
@@ -105,6 +134,11 @@ export function loadBuiltinModule(spec) {
       return globalThis.process;
     case "console":
       return globalThis.console;
+    case "perf_hooks":
+      return {
+        performance: globalThis.performance,
+        PerformanceObserver: globalThis.PerformanceObserver,
+      };
     case "os":
       return osStub;
     default:

@@ -1,8 +1,8 @@
 ---
-title: Cloudflare Durable Objects
-lede: Strongly consistent state, coordinated WebSockets, and embedded SQLite edge actors in Next.js applications.
+title: Cloudflare Durable Objects & Workflows
+lede: Strongly consistent state, coordinated WebSockets, embedded SQLite edge actors, and durable multi-step Cloudflare Workflows exported directly from your Next.js Worker.
 status: ready
-sourceRef: shared/config/types.go, shared/nextcompile/
+sourceRef: cli/internal/serverless/cloudflare/adapter/extensions.go, cli/internal/serverless/cloudflare/workflows.go
 related:
   - title: Workers Runtime
     href: /docs/cloudflare/workers
@@ -12,43 +12,50 @@ related:
 
 ## Overview
 
-Durable Objects provide low-latency, globally coordinated, strongly consistent in-memory state and embedded SQLite storage. They are ideal for real-time collaboration (multiplayer canvases, collaborative text editors, live chat rooms, rate-limiters, and stateful AI agent sessions).
+Durable Objects provide low-latency, globally coordinated, strongly consistent in-memory state and embedded SQLite storage — ideal for multiplayer collaboration, live chat rooms, stateful AI agent sessions, and WebSockets. Cloudflare Workflows provide durable, multi-step background execution with automatic retries and sleep/wait primitives.
 
-NextDeploy automates the declaration, compilation, and **class migrations** for Durable Objects.
+NextDeploy compiles and re-exports your self-hosted Durable Object and Workflow classes right inside `worker.mjs` via `serverless.cloudflare.extensions`, verifies that every declared `class_name` is exported before upload, and applies SQLite class migrations automatically.
 
 ---
 
 ## Configuration & Class Migrations
 
-Declare Durable Objects and migration tags in `nextdeploy.yml`:
+Declare `extensions`, `bindings.durable_objects` (and/or `bindings.workflows`), and chronological `migrations` in `nextdeploy.yml`:
 
 ```yaml
-target:
-  type: serverless
-  provider: cloudflare
+version: "1.0"
+target_type: serverless
+
+app:
+  name: my-realtime-app
+  domain: chat.example.com
+  environment: production
 
 serverless:
+  provider: cloudflare
   cloudflare:
-    resources:
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
+    extensions:
+      - ./worker/chat-room.ts
+    bindings:
       durable_objects:
         - name: CHAT_ROOM
           class_name: ChatRoom
-          sqlite: true # Enable embedded SQLite storage engine
-
-    # Durable Object class migrations must be tagged in chronological order
     migrations:
       - tag: v1
-        new_classes: ["ChatRoom"]
+        new_sqlite_classes: ["ChatRoom"]
 ```
 
 ---
 
 ## Implementing a Durable Object
 
-Create your stateful actor in TypeScript:
+Export your actor class from the extension module referenced in `extensions`:
 
 ```typescript
-// lib/durable-objects/ChatRoom.ts
+// worker/chat-room.ts
 export class ChatRoom {
   state: DurableObjectState;
   sql: SqlStorage;
@@ -56,7 +63,6 @@ export class ChatRoom {
   constructor(state: DurableObjectState) {
     this.state = state;
     this.sql = state.storage.sql;
-    // Create local embedded SQLite tables
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,8 +74,6 @@ export class ChatRoom {
   }
 
   async fetch(request: Request) {
-    const url = new URL(request.url);
-
     if (request.headers.get('Upgrade') === 'websocket') {
       const pair = new WebSocketPair();
       this.state.acceptWebSocket(pair[1]);
@@ -92,19 +96,22 @@ export class ChatRoom {
 
 ## Accessing Durable Objects from Next.js
 
-Route user requests to the coordinated singleton instance via its unique ID or name:
+Route user requests to the coordinated singleton instance via `globalThis.__nextdeployEnv`:
 
 ```typescript
 // app/api/chat/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(req: NextRequest) {
-  const namespace = process.env.CHAT_ROOM; // DurableObjectNamespace binding
+  const env = (globalThis as { __nextdeployEnv?: CloudflareEnv }).__nextdeployEnv;
+  const namespace = env?.CHAT_ROOM;
+  if (!namespace) {
+    return NextResponse.json({ error: 'CHAT_ROOM binding not configured' }, { status: 500 });
+  }
+
   const id = namespace.idFromName('room-general');
   const stub = namespace.get(id);
-
   const res = await stub.fetch(req.url);
-  const data = await res.json();
-  return NextResponse.json(data);
+  return NextResponse.json(await res.json());
 }
 ```

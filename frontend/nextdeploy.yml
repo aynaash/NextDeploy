@@ -30,7 +30,7 @@ serverless:
     # Edge protection guard — runs ahead of the app (auth + KV rate-limit).
     protection:
       enabled: true
-      public_paths: ["/", "/login", "/docs", "/docs/*", "/routes", "/routes/*", "/sitemap.xml", "/manifest.webmanifest", "/nextdeploy-metadata.json"]
+      public_paths: ["/", "/login", "/docs", "/docs/*", "/videos", "/videos/*", "/routes", "/routes/*", "/sitemap.xml", "/manifest.webmanifest", "/nextdeploy-metadata.json"]
       auth:
         secret_env: AUTH_SECRET
         protected_paths: ["/app/*"]

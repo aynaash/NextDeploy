@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nextdeploy.org/schemas/nextdeploy.schema.json",
+  "title": "NextDeploy Configuration (nextdeploy.yml)",
+  "description": "Schema for nextdeploy.yml across Cloudflare Workers, AWS Serverless, and Linux VPS targets.",
+  "type": "object",
+  "required": ["app"],
+  "properties": {
+    "version": { "type": "string", "default": "1.0" },
+    "target_type": { "type": "string", "enum": ["serverless", "vps"] },
+    "app": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]?$" },
+        "environment": { "type": "string", "default": "production" },
+        "domain": {
+          "oneOf": [
+            { "type": "string" },
+            {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "ssl": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "deletion_protection": { "type": "boolean" }
+      }
+    },
+    "serverless": {
+      "type": "object",
+      "properties": {
+        "provider": { "type": "string", "enum": ["cloudflare", "aws"] },
+        "region": { "type": "string" },
+        "memory_size": { "type": "integer" },
+        "timeout": { "type": "integer" },
+        "cloudfront_id": { "type": "string" },
+        "isr_revalidation": { "type": "boolean" },
+        "image_optimization": { "type": "boolean" },
+        "warmer": { "type": "boolean" },
+        "cloudflare": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "engine": { "type": "string", "enum": ["auto", "nextserver", "legacy"], "default": "auto" },
+            "compatibility_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "default": "2026-05-01" },
+            "compatibility_flags": { "type": "array", "items": { "type": "string" }, "default": ["nodejs_compat"] },
+            "extensions": { "type": "array", "items": { "type": "string" } },
+            "bundle": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "external": { "type": "array", "items": { "type": "string" } },
+                "vfs_include": { "type": "array", "items": { "type": "string" } },
+                "wasm_modules": { "type": "boolean" },
+                "max_gzip_mb": { "type": "number", "minimum": 0.5 }
+              }
+            },
+            "placement": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": { "type": "string", "enum": ["smart", "off"] }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu_ms": { "type": "integer", "minimum": 10, "maximum": 300000 }
+              }
+            },
+            "workers_dev": { "type": "boolean" },
+            "preview_urls": { "type": "boolean" },
+            "tail_consumers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["service"],
+                "properties": {
+                  "service": { "type": "string" },
+                  "environment": { "type": "string" },
+                  "namespace": { "type": "string" }
+                }
+              }
+            },
+            "logpush": { "type": "boolean" },
+            "static_assets": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": { "type": "string", "enum": ["r2", "workers_assets"], "default": "r2" },
+                "binding": { "type": "string", "default": "STATIC_ASSETS" },
+                "run_worker_first": { "type": "array", "items": { "type": "string" } },
+                "not_found_handling": { "type": "string", "enum": ["none", "404-page", "single-page-application"] }
+              }
+            },
+            "cache_purge": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "strategy": { "type": "string", "enum": ["everything", "hosts", "prefixes", "tags", "none"], "default": "everything" },
+                "hosts": { "type": "array", "items": { "type": "string" } },
+                "prefixes": { "type": "array", "items": { "type": "string" } },
+                "tags": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "observability": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "head_sampling_rate": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
+              }
+            },
+            "allow_secret_wipe": { "type": "boolean", "default": false },
+            "custom_domains": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["hostname"],
+                "properties": {
+                  "hostname": { "type": "string" },
+                  "zone_id": { "type": "string" },
+                  "zone_name": { "type": "string" }
+                }
+              }
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                  "pattern": { "type": "string" },
+                  "zone": { "type": "string" }
+                }
+              }
+            },
+            "triggers": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "crons": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "protection": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "public_paths": { "type": "array", "items": { "type": "string" } },
+                "allow": { "type": "array", "items": { "type": "string" } },
+                "deny": { "type": "array", "items": { "type": "string" } },
+                "trust_forwarded_for": { "type": "boolean" },
+                "auth": {
+                  "type": "object",
+                  "properties": {
+                    "secret_env": { "type": "string" },
+                    "cookie_name": { "type": "string" },
+                    "protected_paths": { "type": "array", "items": { "type": "string" } },
+                    "login_path": { "type": "string" }
+                  }
+                },
+                "rate_limit": {
+                  "type": "object",
+                  "properties": {
+                    "kv_binding": { "type": "string" },
+                    "binding": { "type": "string" },
+                    "requests_per_minute": { "type": "integer", "minimum": 1 },
+                    "paths": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              }
+            },
+            "bindings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "r2": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "bucket": { "type": "string" }, "ref": { "type": "string" } } } },
+                "d1": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "id": { "type": "string" }, "ref": { "type": "string" } } } },
+                "kv": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "namespace_id": { "type": "string" }, "id": { "type": "string" }, "ref": { "type": "string" } } } },
+                "hyperdrive": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "id": { "type": "string" }, "ref": { "type": "string" } } } },
+                "queues": {
+                  "type": "object",
+                  "properties": {
+                    "producers": { "type": "array", "items": { "type": "object", "required": ["name", "queue"], "properties": { "name": { "type": "string" }, "queue": { "type": "string" }, "delivery_delay": { "type": "integer" } } } },
+                    "consumers": { "type": "array", "items": { "type": "object", "required": ["queue"], "properties": { "queue": { "type": "string" }, "max_retries": { "type": "integer" }, "max_batch_size": { "type": "integer" }, "max_batch_timeout": { "type": "integer" }, "max_concurrency": { "type": "integer" }, "retry_delay": { "type": "integer" }, "dead_letter_queue": { "type": "string" } } } }
+                  }
+                },
+                "vectorize": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "index": { "type": "string" }, "index_name": { "type": "string" } } } },
+                "ai": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "gateway": { "type": "object", "properties": { "id": { "type": "string" } } } } } },
+                "durable_objects": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "class": { "type": "string" }, "class_name": { "type": "string" }, "script": { "type": "string" }, "script_name": { "type": "string" } } } },
+                "workflows": { "type": "array", "items": { "type": "object", "required": ["name", "binding", "class_name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "class_name": { "type": "string" }, "script_name": { "type": "string" } } } },
+                "images": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" } } } },
+                "services": { "type": "array", "items": { "type": "object", "required": ["name", "service"], "properties": { "name": { "type": "string" }, "service": { "type": "string" }, "environment": { "type": "string" }, "entrypoint": { "type": "string" } } } },
+                "browser": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" } } } },
+                "analytics_engine": { "type": "array", "items": { "type": "object", "required": ["name", "dataset"], "properties": { "name": { "type": "string" }, "dataset": { "type": "string" } } } },
+                "dispatch_namespaces": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "namespace": { "type": "string" }, "ref": { "type": "string" } } } },
+                "mtls_certificates": { "type": "array", "items": { "type": "object", "required": ["name", "certificate_id"], "properties": { "name": { "type": "string" }, "certificate_id": { "type": "string" } } } },
+                "ratelimit": { "type": "array", "items": { "type": "object", "required": ["name", "namespace_id", "limit", "period"], "properties": { "name": { "type": "string" }, "namespace_id": { "type": "string" }, "limit": { "type": "integer", "minimum": 1 }, "period": { "type": "integer", "enum": [10, 60] } } } },
+                "secrets_store": { "type": "array", "items": { "type": "object", "required": ["name", "secret_name"], "properties": { "name": { "type": "string" }, "store_id": { "type": "string" }, "ref": { "type": "string" }, "secret_name": { "type": "string" } } } },
+                "version_metadata": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" } } },
+                "plain_text": { "type": "array", "items": { "type": "object", "required": ["name", "value"], "properties": { "name": { "type": "string" }, "value": { "type": "string" } } } }
+              }
+            },
+            "migrations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["tag"],
+                "properties": {
+                  "tag": { "type": "string" },
+                  "new_sqlite_classes": { "type": "array", "items": { "type": "string" } },
+                  "new_classes": { "type": "array", "items": { "type": "string" } },
+                  "deleted_classes": { "type": "array", "items": { "type": "string" } },
+                  "renamed_classes": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } } } },
+                  "transferred_classes": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "from_script": { "type": "string" }, "to": { "type": "string" } } } }
+                }
+              }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "r2": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "location_hint": { "type": "string" }, "jurisdiction": { "type": "string" }, "storage_class": { "type": "string" }, "public_domain": { "type": "string" }, "zone": { "type": "string" }, "cors": { "type": "array" }, "lifecycle": { "type": "array" }, "shared": { "type": "boolean" }, "protect": { "type": "boolean" } } } },
+                "d1": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "migrations_dir": { "type": "string" }, "location_hint": { "type": "string" }, "read_replication": { "type": "string", "enum": ["auto", "disabled"] }, "shared": { "type": "boolean" }, "protect": { "type": "boolean" } } } },
+                "kv": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "shared": { "type": "boolean" }, "protect": { "type": "boolean" } } } },
+                "hyperdrive": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "origin": { "type": "string" }, "origin_env": { "type": "string" }, "access_client_id_env": { "type": "string" }, "access_client_secret_env": { "type": "string" }, "caching": { "type": "object", "properties": { "disabled": { "type": "boolean" }, "max_age": { "type": "integer" }, "stale_while_revalidate": { "type": "integer" } } }, "shared": { "type": "boolean" } } } },
+                "queues": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "delivery_delay": { "type": "integer" }, "shared": { "type": "boolean" } } } },
+                "vectorize": { "type": "array", "items": { "type": "object", "required": ["name", "dimensions", "metric"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "dimensions": { "type": "integer", "minimum": 1 }, "metric": { "type": "string", "enum": ["cosine", "euclidean", "dot-product"] }, "description": { "type": "string" }, "metadata_indexes": { "type": "array", "items": { "type": "object", "required": ["property_name", "type"], "properties": { "property_name": { "type": "string" }, "type": { "type": "string", "enum": ["string", "number", "boolean"] } } } }, "shared": { "type": "boolean" } } } },
+                "ai_gateway": { "type": "array", "items": { "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string" }, "cache_ttl": { "type": "integer" }, "collect_logs": { "type": "boolean" }, "rate_limiting_interval": { "type": "integer" }, "rate_limiting_limit": { "type": "integer" }, "rate_limiting_technique": { "type": "string", "enum": ["fixed", "sliding"] }, "authentication": { "type": "boolean" }, "shared": { "type": "boolean" } } } },
+                "secrets_store": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "secrets": { "type": "object", "additionalProperties": { "type": "string" } }, "shared": { "type": "boolean" } } } },
+                "dispatch_namespaces": { "type": "array", "items": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "binding": { "type": "string" }, "shared": { "type": "boolean" } } } },
+                "dns": { "type": "array", "items": { "type": "object", "required": ["zone", "name", "type", "content"], "properties": { "zone": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string", "enum": ["A", "AAAA", "CNAME", "TXT", "MX", "NS", "CAA", "SRV"] }, "content": { "type": "string" }, "ttl": { "type": "integer" }, "proxied": { "type": "boolean" }, "priority": { "type": "integer" } } } },
+                "zone_settings": { "type": "object", "required": ["zone"], "properties": { "zone": { "type": "string" }, "min_ttl": { "type": "integer" } } }
+              }
+            },
+            "environments": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "domain": { "type": "string" },
+                  "custom_domains": { "type": "array" },
+                  "routes": { "type": "array" },
+                  "workers_dev": { "type": "boolean" },
+                  "preview_urls": { "type": "boolean" },
+                  "resource_scoping": { "type": "string", "enum": ["suffix", "none"] },
+                  "placement": { "type": "object", "properties": { "mode": { "type": "string", "enum": ["smart", "off"] } } },
+                  "limits": { "type": "object", "properties": { "cpu_ms": { "type": "integer" } } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

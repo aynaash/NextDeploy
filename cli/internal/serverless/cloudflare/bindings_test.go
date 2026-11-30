@@ -95,8 +95,8 @@ func TestBuildScriptMetadata_DefaultsAppliedWhenCloudflareBlockNil(t *testing.T)
 	rawMeta, _ := json.Marshal(meta)
 	got := string(rawMeta)
 	for _, frag := range []string{
-		`"compatibility_date":"2025-04-01"`,
-		`"compatibility_flags":["nodejs_compat_v2"]`,
+		`"compatibility_date":"2026-05-01"`,
+		`"compatibility_flags":["nodejs_compat"]`,
 		`"name":"ASSETS"`, `"bucket_name":"auto-bucket"`,
 	} {
 		if !strings.Contains(got, frag) {
@@ -254,6 +254,110 @@ func TestZoneNameFromPattern(t *testing.T) {
 	for in, want := range cases {
 		if got := zoneNameFromPattern(in); got != want {
 			t.Errorf("zoneNameFromPattern(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBuildScriptMetadata_RejectsInvalidCompatibilityDate(t *testing.T) {
+	cf := &config.CloudflareConfig{
+		CompatibilityDate:  "2025-4-1",
+		CompatibilityFlags: []string{"nodejs_compat"},
+	}
+	_, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil)
+	if err == nil {
+		t.Fatal("expected error for invalid compatibility_date format")
+	}
+	if !strings.Contains(err.Error(), "YYYY-MM-DD") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestBuildScriptMetadata_RejectsMissingNodeJSCompatFlag(t *testing.T) {
+	cf := &config.CloudflareConfig{
+		CompatibilityDate:  "2026-05-01",
+		CompatibilityFlags: []string{"no_global_navigator"},
+	}
+	_, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil)
+	if err == nil {
+		t.Fatal("expected error when nodejs_compat / nodejs_compat_v2 is absent")
+	}
+	if !strings.Contains(err.Error(), "nodejs_compat") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestBuildScriptMetadata_AcceptsNodeJSCompatFlag(t *testing.T) {
+	cf := &config.CloudflareConfig{
+		CompatibilityDate:  "2026-05-01",
+		CompatibilityFlags: []string{"nodejs_compat"},
+	}
+	if _, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil); err != nil {
+		t.Fatalf("expected nodejs_compat to be accepted, got: %v", err)
+	}
+}
+
+func TestBuildScriptMetadata_AllFullstackBindingsAndWorkerControls(t *testing.T) {
+	logpush := true
+	cf := &config.CloudflareConfig{
+		CompatibilityDate:  "2026-05-01",
+		CompatibilityFlags: []string{"nodejs_compat"},
+		Placement:          &config.CFPlacement{Mode: "smart"},
+		Limits:             &config.CFLimits{CPUMs: 50000},
+		TailConsumers:      []config.CFTailConsumer{{Service: "log-sink"}},
+		Logpush:            &logpush,
+		Bindings: &config.CFBindings{
+			R2:                 []config.CFR2Binding{{Name: "UPLOADS", Ref: "uploads-bucket"}},
+			Workflows:          []config.CFWorkflowBinding{{Name: "user-onboarding", Binding: "ONBOARDING", ClassName: "OnboardingWorkflow"}},
+			Images:             []config.CFImagesBinding{{Name: "IMAGES"}},
+			Services:           []config.CFServiceBinding{{Name: "AUTH_SVC", Service: "auth-worker", Entrypoint: "AuthRPC"}},
+			Browser:            []config.CFBrowserBinding{{Name: "BROWSER"}},
+			AnalyticsEngine:    []config.CFAnalyticsEngineBinding{{Name: "METRICS", Dataset: "app_metrics"}},
+			DispatchNamespaces: []config.CFDispatchNamespaceBinding{{Name: "TENANTS", Namespace: "tenant-workers"}},
+			MTLSCertificates:   []config.CFMTLSBinding{{Name: "PARTNER_CERT", CertificateID: "cert-123"}},
+			RateLimiters:       []config.CFRateLimiterBinding{{Name: "API_RL", NamespaceID: "1001", Limit: 100, Period: 60}},
+			SecretsStore:       []config.CFSecretStoreBinding{{Name: "STRIPE_SECRET", Ref: "prod-store", SecretName: "stripe_key"}},
+			VersionMetadata:    &config.CFVersionMetadataBinding{Name: "CF_VERSION_METADATA"},
+		},
+	}
+	resolver := func(kind, name string) (string, bool) {
+		switch kind + ":" + name {
+		case "r2:uploads-bucket":
+			return "uploads-bucket", true
+		case "secrets_store:prod-store":
+			return "store-uuid-999", true
+		}
+		return "", false
+	}
+
+	meta, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", resolver, nil)
+	if err != nil {
+		t.Fatalf("buildScriptMetadata: %v", err)
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	got := string(raw)
+
+	for _, frag := range []string{
+		`"placement":{"mode":"smart"}`,
+		`"limits":{"cpu_ms":50000}`,
+		`"tail_consumers":[{"service":"log-sink"}]`,
+		`"logpush":true`,
+		`"name":"UPLOADS"`, `"bucket_name":"uploads-bucket"`,
+		`"name":"ONBOARDING"`, `"workflow_name":"user-onboarding"`, `"class_name":"OnboardingWorkflow"`, `"type":"workflow"`,
+		`"name":"IMAGES"`, `"type":"images"`,
+		`"name":"AUTH_SVC"`, `"service":"auth-worker"`, `"entrypoint":"AuthRPC"`, `"type":"service"`,
+		`"name":"BROWSER"`, `"type":"browser"`,
+		`"name":"METRICS"`, `"dataset":"app_metrics"`, `"type":"analytics_engine"`,
+		`"name":"TENANTS"`, `"namespace":"tenant-workers"`, `"type":"dispatch_namespace"`,
+		`"name":"PARTNER_CERT"`, `"certificate_id":"cert-123"`, `"type":"mtls_certificate"`,
+		`"name":"API_RL"`, `"namespace_id":"1001"`, `"type":"ratelimit"`,
+		`"name":"STRIPE_SECRET"`, `"store_id":"store-uuid-999"`, `"secret_name":"stripe_key"`, `"type":"secrets_store_secret"`,
+		`"name":"CF_VERSION_METADATA"`, `"type":"version_metadata"`,
+	} {
+		if !strings.Contains(got, frag) {
+			t.Errorf("metadata JSON missing %q\n--- got ---\n%s", frag, got)
 		}
 	}
 }

@@ -22,6 +22,12 @@ export async function GET() {
       priority: "0.9",
     },
     {
+      loc: `${baseUrl}/videos`,
+      lastmod: today,
+      changefreq: "weekly",
+      priority: "0.8",
+    },
+    {
       loc: `${baseUrl}/routes`,
       lastmod: today,
       changefreq: "weekly",
@@ -31,6 +37,7 @@ export async function GET() {
 
   seen.add("/");
   seen.add("/docs");
+  seen.add("/videos");
   seen.add("/routes");
 
   for (const doc of flatDocs) {

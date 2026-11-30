@@ -101,9 +101,34 @@ test("ipMatches: boundaries and malformed rules", () => {
   assert.ok(!ipMatches("10.0.0.1", "not-an-ip/8"));
   assert.ok(!ipMatches("999.0.0.1", "999.0.0.0/8")); // octet > 255
   assert.ok(!ipMatches("", "10.0.0.0/8"));
-  // IPv6 has no CIDR support here; exact match still works.
+  // IPv6 exact + CIDR support via 128-bit BigInt prefix masking.
   assert.ok(ipMatches("2001:db8::1", "2001:db8::1"));
-  assert.ok(!ipMatches("2001:db8::2", "2001:db8::/32"));
+  assert.ok(ipMatches("2001:0db8::1", "2001:db8::1"));
+  assert.ok(ipMatches("2001:db8::2", "2001:db8::/32"));
+  assert.ok(!ipMatches("2001:db9::2", "2001:db8::/32"));
+  assert.ok(ipMatches("::1", "::/0"));
+  assert.ok(!ipMatches("2001:db8::1", "2001:db8::/129"));
+});
+
+test("runGuard supports native Cloudflare ratelimit binding", async () => {
+  const cfg = {
+    version: 1,
+    publicPaths: [],
+    rateLimit: { binding: "API_LIMITER", requestsPerMinute: 60, paths: ["/api/*"] },
+  };
+  let calls = 0;
+  const env = {
+    API_LIMITER: {
+      async limit({ key }) {
+        calls++;
+        return { success: key === "1.2.3.4" && calls <= 1 };
+      },
+    },
+  };
+  const r1 = await runGuard(new Request("https://x/api/data", { headers: { "cf-connecting-ip": "1.2.3.4" } }), env, {}, cfg);
+  assert.equal(r1, null);
+  const r2 = await runGuard(new Request("https://x/api/data", { headers: { "cf-connecting-ip": "1.2.3.4" } }), env, {}, cfg);
+  assert.equal(r2.status, 429);
 });
 
 // --- readCookie / clientIP ---------------------------------------------------

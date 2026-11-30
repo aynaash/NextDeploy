@@ -10,14 +10,17 @@
 //      Middleware/Proxy, API routes, error.tsx, not-found.tsx, ISR via CacheHandler)
 //   5. Root public/* fallback from R2 on 404 (e.g. /robots.txt, /favicon.ico)
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { serveStaticFromR2, serveSSGFromR2, serveISRFromR2, serveRootPublicFromR2 } from "../serve.mjs";
 import { handleImageRequest } from "../image.mjs";
 import { serverError } from "../errors.mjs";
+import { runWithCloudflareContext } from "../context.mjs";
 import { invokeNodeHandler } from "./http_bridge.mjs";
 import { CloudflareCacheHandler } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 
 let cachedHandlerPromise = null;
+const workerCtxALS = new AsyncLocalStorage();
 
 function setProcessProp(proc, key, value) {
   try {
@@ -159,16 +162,22 @@ export function installNextServerGlobals({ vfs, loadServerModule, assetVersion }
   globalThis.__nextdeployLoadBuiltin = loadBuiltinModule;
   globalThis.__nextdeployAssetVersion = assetVersion || "";
   globalThis.__nextdeployCacheHandler = CloudflareCacheHandler;
-  // Next.js 15/16 reads Symbol.for("@next/cache-handlers").FetchCache across
-  // module boundaries when creating per-route IncrementalCache instances;
-  // registering CloudflareCacheHandler here prevents silent fallback to
-  // FileSystemCache (which would fail on the read-only Worker VFS).
+  // Next.js 15/16 reads Symbol.for("@next/cache-handlers") across module
+  // boundaries when creating per-route IncrementalCache instances and
+  // Next.js 16 `"use cache"` remote/default handlers; registering
+  // CloudflareCacheHandler here prevents silent fallback to FileSystemCache.
   const cacheHandlersSym = Symbol.for("@next/cache-handlers");
   const existing = globalThis[cacheHandlersSym];
   if (!existing || typeof existing !== "object") {
-    globalThis[cacheHandlersSym] = { FetchCache: CloudflareCacheHandler };
-  } else if (!existing.FetchCache) {
-    existing.FetchCache = CloudflareCacheHandler;
+    globalThis[cacheHandlersSym] = {
+      FetchCache: CloudflareCacheHandler,
+      Default: CloudflareCacheHandler,
+      Remote: CloudflareCacheHandler,
+    };
+  } else {
+    if (!existing.FetchCache) existing.FetchCache = CloudflareCacheHandler;
+    if (!existing.Default) existing.Default = CloudflareCacheHandler;
+    if (!existing.Remote) existing.Remote = CloudflareCacheHandler;
   }
 }
 
@@ -237,62 +246,70 @@ export async function dispatchNextServer(request, env, ctx, opts) {
 
   globalThis.__nextdeployEnv = env;
   globalThis.__nextdeployWorkerCtx = ctx || null;
+  globalThis.__nextdeployWorkerCtxALS = workerCtxALS;
   globalThis.__nextdeployAssetVersion = manifest?.assetVersion || "";
   pushEnvIntoProcess(env);
 
-  const url = new URL(request.url);
-  const pathname = stripBasePath(url.pathname, manifest?.basePath);
+  const run = async () => {
+    const url = new URL(request.url);
+    const pathname = stripBasePath(url.pathname, manifest?.basePath);
 
-  try {
-    // 1. Edge protection runs ahead of everything (IP / rate-limit / auth).
-    if (guard && protection) {
-      const blocked = await guard(request, env, ctx, protection);
-      if (blocked) return blocked;
-    }
-
-    // 2. /_next/image handled natively at the edge (R2 + IMAGES / cf.image / Wasm).
-    if (pathname === "/_next/image" || pathname.startsWith("/_next/image?")) {
-      return await handleImageRequest(request, env, manifest);
-    }
-
-    // 3. Static assets (/_next/static/* and /public/*) served straight from R2.
-    if (pathname.startsWith("/_next/static/") || pathname.startsWith("/public/")) {
-      const staticRes = await serveStaticFromR2(env, pathname, manifest);
-      if (staticRes) return staticRes;
-    }
-
-    // 3b. Pre-rendered SSG / fresh ISR HTML served straight from R2 (fast path
-    //     for generateStaticParams routes like /docs/[...slug], falling through
-    //     to NextNodeServer on miss, expiry, RSC Flight requests, or non-GET).
-    const isRSCFlightReq = request.headers.has("rsc") || url.searchParams.has("_rsc");
-    if (request.method === "GET" && env?.ASSETS && !isRSCFlightReq) {
-      const ssgTarget = manifest?.routes?.ssg?.[pathname];
-      if (ssgTarget) {
-        const ssgRes = await serveSSGFromR2(env, ssgTarget, manifest);
-        if (ssgRes) return ssgRes;
+    try {
+      // 1. Edge protection runs ahead of everything (IP / rate-limit / auth),
+      //    except internal Cloudflare triggers (scheduled cron / queue batches).
+      if (!opts.internalTrigger && guard && protection) {
+        const blocked = await guard(request, env, ctx, protection);
+        if (blocked) return blocked;
       }
-      const isrTarget = manifest?.routes?.isr?.[pathname];
-      if (isrTarget) {
-        const ttl = manifest?.isr?.intervals?.[pathname] || 0;
-        const { response: isrRes, expired } = await serveISRFromR2(env, isrTarget, manifest, ttl);
-        if (!expired && isrRes) return isrRes;
+
+      // 2. /_next/image handled natively at the edge (R2 + IMAGES / cf.image / Wasm).
+      if (pathname === "/_next/image" || pathname.startsWith("/_next/image?")) {
+        return await handleImageRequest(request, env, manifest);
       }
+
+      // 3. Static assets (/_next/static/* and /public/*) served straight from R2.
+      if (pathname.startsWith("/_next/static/") || pathname.startsWith("/public/")) {
+        const staticRes = await serveStaticFromR2(env, pathname, manifest);
+        if (staticRes) return staticRes;
+      }
+
+      // 3b. Pure static SSG HTML (never ISR or tagged routes) served straight
+      //     from R2. ISR / tagged routes MUST pass through NextNodeServer ->
+      //     CloudflareCacheHandler so on-demand revalidatePath / revalidateTag
+      //     and stale-while-revalidate regeneration are never bypassed.
+      const isRSCFlightReq = request.headers.has("rsc") || url.searchParams.has("_rsc");
+      const isISRRoute = Boolean(manifest?.routes?.isr?.[pathname]);
+      const hasISRTags =
+        Array.isArray(manifest?.isr?.pathTags?.[pathname]) &&
+        manifest.isr.pathTags[pathname].length > 0;
+      if (request.method === "GET" && env?.ASSETS && !isRSCFlightReq && !isISRRoute && !hasISRTags) {
+        const ssgTarget = manifest?.routes?.ssg?.[pathname];
+        if (ssgTarget) {
+          const ssgRes = await serveSSGFromR2(env, ssgTarget, manifest);
+          if (ssgRes) return ssgRes;
+        }
+      }
+
+      // 4. Delegate dynamic / SSR / RSC / API / Action / Middleware / ISR traffic
+      //    to Next.js's real NextNodeServer via our streaming HTTP bridge.
+      const requestHandler = await getOrCreateRequestHandler(createServer);
+      const response = await invokeNodeHandler(requestHandler, request, ctx);
+
+      // 5. If NextNodeServer returned 404 for a dotted root file (/robots.txt,
+      //    /favicon.ico, etc.), check R2 public assets before returning 404.
+      if (response.status === 404 && request.method === "GET") {
+        const publicRoot = await serveRootPublicFromR2(env, pathname, manifest);
+        if (publicRoot) return publicRoot;
+      }
+
+      return response;
+    } catch (err) {
+      return serverError(err);
     }
+  };
 
-    // 4. Delegate dynamic / SSR / RSC / API / Action / Middleware / ISR traffic
-    //    to Next.js's real NextNodeServer via our streaming HTTP bridge.
-    const requestHandler = await getOrCreateRequestHandler(createServer);
-    const response = await invokeNodeHandler(requestHandler, request, ctx);
-
-    // 5. If NextNodeServer returned 404 for a dotted root file (/robots.txt,
-    //    /favicon.ico, etc.), check R2 public assets before returning 404.
-    if (response.status === 404 && request.method === "GET") {
-      const publicRoot = await serveRootPublicFromR2(env, pathname, manifest);
-      if (publicRoot) return publicRoot;
-    }
-
-    return response;
-  } catch (err) {
-    return serverError(err);
-  }
+  return runWithCloudflareContext(
+    { env, ctx: ctx || undefined, cf: request?.cf },
+    () => workerCtxALS.run(ctx || null, run),
+  );
 }

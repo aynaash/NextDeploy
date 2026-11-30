@@ -42,17 +42,26 @@ related:
 
 ## Cloudflare Target (`serverless.cloudflare.*`)
 
+Credentials are loaded from `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` environment variables, `nextdeploy creds set --provider cloudflare`, or `doppler run --`. The full JSON Schema is published at `/schemas/nextdeploy.schema.json`.
+
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `serverless.provider` | string | — | `"cloudflare"` or `"aws"`. |
-| `serverless.cloudflare.account_id` | string | — | Cloudflare Account ID (`${CLOUDFLARE_ACCOUNT_ID}`). |
-| `serverless.cloudflare.api_token` | string | — | Cloudflare API Token (`${CLOUDFLARE_API_TOKEN}`). |
-| `serverless.cloudflare.zone_name` | string | — | DNS zone name for custom domain attachment & cache purge. |
 | `serverless.cloudflare.engine` | string | `"auto"` | `"auto"` (`nextserver` for Turbopack, `legacy` for Webpack), `"nextserver"`, or `"legacy"`. |
-| `serverless.cloudflare.compatibility_date` | string | `"2025-04-01"` | Cloudflare `workerd` compatibility date. |
-| `serverless.cloudflare.compatibility_flags` | list | `["nodejs_compat_v2"]` | Cloudflare Worker runtime flags. |
-| `serverless.cloudflare.resources` | object | — | Declarative `kv`, `d1`, `r2`, `queues`, and `hyperdrive` resources. |
-| `serverless.cloudflare.protection` | object | — | Edge guard: IP allow/deny CIDRs, KV rate limits, HMAC cookie auth. |
+| `serverless.cloudflare.compatibility_date` | string | `"2026-05-01"` | Cloudflare `workerd` compatibility date (`YYYY-MM-DD`). |
+| `serverless.cloudflare.compatibility_flags` | list | `["nodejs_compat"]` | Cloudflare Worker runtime flags (must include `nodejs_compat` or `nodejs_compat_v2`). |
+| `serverless.cloudflare.extensions` | list | — | Local TS/JS files re-exported from `worker.mjs` for self-hosted Durable Objects & Workflows. |
+| `serverless.cloudflare.bundle` | object | — | Bundler controls: `external`, `vfs_include`, `wasm_modules`, `max_gzip_mb` (default `10`). |
+| `serverless.cloudflare.placement` | object | — | Smart Placement (`mode: "smart" \| "off"`). |
+| `serverless.cloudflare.limits` | object | — | Worker CPU time limit (`cpu_ms`, `10..300000`). |
+| `serverless.cloudflare.workers_dev` / `preview_urls` | boolean | — | Toggle `*.workers.dev` and Cloudflare Preview URLs post-upload. |
+| `serverless.cloudflare.tail_consumers` / `logpush` | list / bool | — | Attach Tail Workers or enable Workers Logpush. |
+| `serverless.cloudflare.static_assets` | object | `mode: "r2"` | `"r2"` or native `"workers_assets"` (`binding`, `run_worker_first`, `not_found_handling`). |
+| `serverless.cloudflare.cache_purge` | object | `strategy: "everything"` | Scoped cache purge (`everything`, `hosts`, `prefixes`, `tags`, `none`). |
+| `serverless.cloudflare.bindings` | object | — | All 18 Worker binding kinds (`r2`, `d1`, `kv`, `hyperdrive`, `queues`, `vectorize`, `ai`, `durable_objects`, `workflows`, `images`, `services`, `browser`, `analytics_engine`, `dispatch_namespaces`, `mtls_certificates`, `ratelimit`, `secrets_store`, `version_metadata`, `plain_text`). |
+| `serverless.cloudflare.resources` | object | — | Declarative IaC: `r2`, `d1`, `kv`, `hyperdrive`, `queues`, `vectorize`, `ai_gateway`, `secrets_store`, `dispatch_namespaces`, `dns`, `zone_settings` (supporting `binding:`, `shared:`, `protect:`). |
+| `serverless.cloudflare.environments` | map | — | Per-environment overrides (`staging`, `preview`, etc.) for `domain`, `custom_domains`, `routes`, `workers_dev`, `resource_scoping`, `placement`, `limits`. |
+| `serverless.cloudflare.protection` | object | — | Edge guard: IPv4/IPv6 CIDR allow/deny, KV or native `ratelimit` binding, HMAC cookie auth. |
 
 ## AWS Target (`serverless.*`)
 

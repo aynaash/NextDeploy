@@ -190,7 +190,7 @@ const jsonLd = {
         price: "0",
         priceCurrency: "USD",
       },
-      softwareVersion: "1.0.0",
+      softwareVersion: "1.2",
       url: siteUrl,
       codeRepository: "https://github.com/aynaash/NextDeploy",
       downloadUrl: "https://github.com/aynaash/NextDeploy/releases",

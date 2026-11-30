@@ -222,7 +222,13 @@ export function createStreamingServerResponse(method = "GET") {
       },
 
       setHeader(name, value) {
-        headerMap.set(String(name).toLowerCase(), { name: String(name), value });
+        const lower = String(name).toLowerCase();
+        if (lower === "set-cookie") {
+          const arr = Array.isArray(value) ? value.map(String) : [String(value)];
+          headerMap.set(lower, { name: String(name), value: arr });
+        } else {
+          headerMap.set(lower, { name: String(name), value });
+        }
         return res;
       },
       appendHeader(name, value) {
@@ -288,7 +294,7 @@ export function createStreamingServerResponse(method = "GET") {
         if (!headersSent) commitHeaders();
         enqueueChunk(chunk, encoding);
         if (typeof cb === "function") queueMicrotask(cb);
-        return true;
+        return streamController ? (streamController.desiredSize ?? 1) > 0 : true;
       },
 
       end(chunkOrCb, encodingOrCb, maybeCb) {
@@ -335,7 +341,13 @@ export function createStreamingServerResponse(method = "GET") {
         }
         if (!headersSent) {
           headersSent = true;
-          resolveResponse(new Response(err ? String(err) : "Internal Server Error", { status: 500 }));
+          if (err) {
+            console.error("[nextcompile http_bridge destroy]", err?.stack || String(err));
+          }
+          resolveResponse(new Response("Internal Server Error", {
+            status: 500,
+            headers: { "content-type": "text/plain; charset=utf-8" },
+          }));
         }
         emitter.emit("close");
         return res;

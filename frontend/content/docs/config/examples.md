@@ -26,17 +26,17 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    account_id: ${CLOUDFLARE_ACCOUNT_ID}
-    api_token: ${CLOUDFLARE_API_TOKEN}
-    zone_name: nextdeploy.org
     engine: auto
-    compatibility_date: "2025-04-01"
+    compatibility_date: "2026-05-01"
     compatibility_flags:
-      - nodejs_compat_v2
+      - nodejs_compat
+    placement:
+      mode: smart
     resources:
       d1:
         - name: app_prod_db
           binding: DB
+          protect: true
       kv:
         - name: rate_limit_kv
           binding: RATE_LIMIT

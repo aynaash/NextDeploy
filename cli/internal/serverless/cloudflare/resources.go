@@ -1,3 +1,19 @@
+// ARCHITECTURAL INVARIANT — PURPOSE-BUILT, NEXT.JS-SCOPED IaC (NOT TERRAFORM):
+//
+// NextDeploy intentionally owns and maintains its own native Go reconciliation
+// layer (plan/apply/destroy/cfstate) rather than delegating core deploys to
+// Terraform/OpenTofu. This keeps NextDeploy a single zero-dependency binary
+// where compiler output (nextcompile), runtime bindings (ASSETS, KV cache,
+// DO/Workflow exports), D1 SQL migrations, R2 release versioning, and rollbacks
+// stay tightly coupled to Next.js.
+//
+// SCOPE BOUNDARY: Only add native drivers here for Cloudflare developer-platform
+// primitives that Next.js apps directly bind to or serve through (Workers, R2,
+// D1, KV, Hyperdrive, Queues, Vectorize, Workflows, Durable Objects, AI/Gateway,
+// Images, Secrets Store, Services, Dispatch Namespaces, Custom Domains, basic DNS).
+// Do NOT expand this package into a generic cloud-everything IaC clone (WAF rules,
+// Zero Trust org policies, Load Balancers, Magic Transit, etc.) — external infra
+// integrates via explicit IDs / env refs or an optional user-managed OpenTofu step.
 package cloudflare
 
 import (
@@ -12,37 +28,46 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
-// resourceMap holds the IDs of resources provisioned by ensure* methods so
-// later code (binding metadata, plan diffs) can resolve `ref: <name>` to a
-// real CF UUID. Keys are namespaced as "<kind>:<name>" (e.g.
-// "hyperdrive:pesastream-db") so different resource types can share a name.
+type resourceMeta struct {
+	ID         string
+	ConfigHash string
+	Protected  bool
+}
+
+// resourceMap holds the IDs (and optional configHash/protected metadata) of
+// resources provisioned by ensure* methods so later code (binding metadata,
+// plan diffs, teardown) can resolve `ref: <name>` and preserve protection/hashes.
 type resourceMap struct {
 	mu sync.RWMutex
-	m  map[string]string
+	m  map[string]resourceMeta
 }
 
 func newResourceMap() *resourceMap {
-	return &resourceMap{m: map[string]string{}}
+	return &resourceMap{m: map[string]resourceMeta{}}
 }
 
 func (r *resourceMap) set(kind, name, id string) {
+	r.setWithMeta(kind, name, id, "", false)
+}
+
+func (r *resourceMap) setWithMeta(kind, name, id, configHash string, protected bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.m[kind+":"+name] = id
+	r.m[kind+":"+name] = resourceMeta{ID: id, ConfigHash: configHash, Protected: protected}
 }
 
 func (r *resourceMap) get(kind, name string) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	id, ok := r.m[kind+":"+name]
-	return id, ok
+	meta, ok := r.m[kind+":"+name]
+	return meta.ID, ok
 }
 
-// snapshot returns a copy of the "kind:name" → id map for persistence.
-func (r *resourceMap) snapshot() map[string]string {
+// snapshot returns a copy of the "kind:name" → resourceMeta map for persistence.
+func (r *resourceMap) snapshot() map[string]resourceMeta {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make(map[string]string, len(r.m))
+	out := make(map[string]resourceMeta, len(r.m))
 	maps.Copy(out, r.m)
 	return out
 }
@@ -78,12 +103,18 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		}
 	}()
 
+	for _, drv := range p.resourceDrivers() {
+		if err := drv.Apply(ctx, cfg, p.provisioned); err != nil {
+			return fmt.Errorf("%s: %w", drv.Kind(), err)
+		}
+	}
+
 	for _, d := range res.D1 {
 		id, err := p.ensureD1Database(ctx, d)
 		if err != nil {
 			return fmt.Errorf("d1 %q: %w", d.Name, err)
 		}
-		p.provisioned.set("d1", d.Name, id)
+		p.provisioned.setWithMeta("d1", d.Name, id, "", d.Protect)
 	}
 
 	for _, k := range res.KV {
@@ -91,15 +122,15 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("kv %q: %w", k.Name, err)
 		}
-		p.provisioned.set("kv", k.Name, id)
+		p.provisioned.setWithMeta("kv", k.Name, id, "", k.Protect)
 	}
 
 	for _, h := range res.Hyperdrive {
-		id, err := p.ensureHyperdrive(ctx, cfg, h)
+		id, cfgHash, err := p.ensureHyperdriveWithHash(ctx, cfg, h)
 		if err != nil {
 			return fmt.Errorf("hyperdrive %q: %w", h.Name, err)
 		}
-		p.provisioned.set("hyperdrive", h.Name, id)
+		p.provisioned.setWithMeta("hyperdrive", h.Name, id, cfgHash, false)
 	}
 
 	for _, q := range res.Queues {
@@ -196,6 +227,11 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 // findResourceIDLive queries the Cloudflare API directly to find the UUID / ID
 // of an existing resource by name when it is not in the local state manifest.
 func (p *CloudflareProvider) findResourceIDLive(ctx context.Context, kind, name string) (string, error) {
+	for _, drv := range p.resourceDrivers() {
+		if drv.Kind() == kind {
+			return drv.FindLiveID(ctx, name)
+		}
+	}
 	switch kind {
 	case "d1":
 		return p.findD1ID(ctx, name)
@@ -205,7 +241,7 @@ func (p *CloudflareProvider) findResourceIDLive(ctx context.Context, kind, name 
 		return p.findHyperdriveID(ctx, name)
 	case "queue":
 		return p.findQueueID(ctx, name)
-	case "vectorize", "ai_gateway":
+	case "vectorize", "ai_gateway", "workflow":
 		return name, nil
 	default:
 		return "", fmt.Errorf("unknown resource kind: %s", kind)
@@ -245,12 +281,19 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 	// after warning about them — destroying the only record that made cleanup
 	// possible. Keeping them means they stay visible every run until `destroy`.
 	manifest := prior
-	for k, id := range snap {
+	for k, meta := range snap {
 		kind, name, found := strings.Cut(k, ":")
 		if !found {
 			continue
 		}
-		manifest.Set(kind, name, id, now)
+		manifest.SetRecord(cfstate.Record{
+			Kind:       kind,
+			Name:       name,
+			ID:         meta.ID,
+			UpdatedAt:  now,
+			ConfigHash: meta.ConfigHash,
+			Protected:  meta.Protected,
+		})
 	}
 	if err := cfstate.Save(statePath, manifest, key); err != nil {
 		return fmt.Errorf("save local manifest: %w", err)

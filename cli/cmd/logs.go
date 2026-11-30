@@ -63,6 +63,11 @@ var logsCmd = &cobra.Command{
 			log.Error("Failed to load config: %v", err)
 			os.Exit(1)
 		}
+		envFlag, _ := cmd.Flags().GetString("environment")
+		if err := applyEnvironmentOverride(cfg, envFlag); err != nil {
+			log.Error("%v", err)
+			os.Exit(1)
+		}
 
 		appName := cfg.App.Name
 		ctx := cmd.Context()
@@ -450,6 +455,7 @@ func init() {
 	logsCmd.Flags().Bool("audit", false, "Stream the daemon audit log")
 	logsCmd.Flags().Bool("daemon", false, "Stream the daemon process log")
 	logsCmd.Flags().Bool("all", false, "Stream everything (App + Audit + Daemon, or include non-errors with --since)")
+	logsCmd.Flags().String("environment", "", "Stream or query logs for a named environment (e.g. staging, pr-42)")
 
 	logsAnalyzeCmd.Flags().String("route", "", "Filter logs by a specific route (e.g. /docs)")
 	logsAnalyzeCmd.Flags().String("owner", "", "Filter errors by owner: app, nextdeploy, platform, unknown")

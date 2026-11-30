@@ -68,53 +68,92 @@ func maybeProvisionResources(ctx context.Context, p Provider, cfg *config.NextDe
 	return nil
 }
 
-// Deploy orchestrates the full serverless deployment pipeline:
-//  1. Discovers the build artifact (app.tar.gz)
-//  2. Fetches local secrets via SecretManager and pushes them to the cloud secret store
-//  3. Uploads static assets to CDN/Storage
-//  4. Deploys the compute layer (Lambda, Workers, etc.)
-//  5. Invalidates the CDN cache
+// DeployResult summarizes live endpoints produced by a serverless deployment.
+type DeployResult struct {
+	WorkerName string
+	WorkerURL  string
+	LiveURL    string
+}
+
+// DeployOptions controls optional serverless deploy behaviors.
+type DeployOptions struct {
+	Verbose       bool
+	Provision     bool
+	Verify        bool
+	CanaryPercent int // 1..99 for gradual canary rollout (Cloudflare)
+}
+
+// Deploy orchestrates the full serverless deployment pipeline.
+func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, verbose, provision, verify bool) error {
+	_, err := DeployWithOptions(ctx, cfg, meta, DeployOptions{
+		Verbose:   verbose,
+		Provision: provision,
+		Verify:    verify,
+	})
+	return err
+}
+
+// DeployWithResult orchestrates the full serverless deployment pipeline and
+// returns resolved endpoints (such as the real *.workers.dev preview URL).
+func DeployWithResult(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, verbose, provision, verify bool) (*DeployResult, error) {
+	return DeployWithOptions(ctx, cfg, meta, DeployOptions{
+		Verbose:   verbose,
+		Provision: provision,
+		Verify:    verify,
+	})
+}
+
+// DeployWithOptions orchestrates the full serverless deployment pipeline with
+// full option support (including gradual canary rollouts).
 //
 //nolint:gocognit,gocyclo,cyclop,funlen // top-level orchestrator with pre-existing complexity; this change only delegates provisioning to a helper.
-func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, verbose, provision, verify bool) error {
+func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, opts DeployOptions) (*DeployResult, error) {
+	verbose, provision, verify := opts.Verbose, opts.Provision, opts.Verify
 	log := shared.PackageLogger("serverless", "☁️  SERVERLESS")
 
 	if err := validateProviderConsistency(cfg); err != nil {
-		return err
+		return nil, err
 	}
 
 	// ── 1. Resolve provider ──────────────────────────────────────────────────
 	p, err := New(cfg.Serverless.Provider, verbose)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if opts.CanaryPercent > 0 {
+		if cp, ok := p.(interface{ SetCanaryPercent(int) }); ok {
+			cp.SetCanaryPercent(opts.CanaryPercent)
+		} else {
+			return nil, fmt.Errorf("--canary is only supported for serverless.provider: cloudflare")
+		}
 	}
 	if err = p.Initialize(ctx, cfg); err != nil {
-		return fmt.Errorf("provider initialization failed: %w", err)
+		return nil, fmt.Errorf("provider initialization failed: %w", err)
 	}
 
 	if syncer, ok := p.(interface {
 		SyncResourceState(context.Context, *config.NextDeployConfig) error
 	}); ok {
 		if err = syncer.SyncResourceState(ctx, cfg); err != nil {
-			return fmt.Errorf("synchronize provider state: %w", err)
+			return nil, fmt.Errorf("synchronize provider state: %w", err)
 		}
 	}
 
 	// ── 1b. Provision declared resources (idempotent; --no-provision opts out) ─
 	if err = maybeProvisionResources(ctx, p, cfg, provision, log); err != nil {
-		return err
+		return nil, err
 	}
 
 	// ── 2. Run Packaging ───────────────────────────────────────────────────
 	var projectDir string
 	projectDir, err = os.Getwd()
 	if err != nil {
-		return fmt.Errorf("failed to get project root: %w", err)
+		return nil, fmt.Errorf("failed to get project root: %w", err)
 	}
 
 	packager, err := packaging.NewPackager(projectDir, meta)
 	if err != nil {
-		return fmt.Errorf("failed to initialize packager: %w", err)
+		return nil, fmt.Errorf("failed to initialize packager: %w", err)
 	}
 	defer packager.Cleanup()
 
@@ -127,7 +166,7 @@ func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.Ne
 	}
 	pkgResult, err := packager.Package(target)
 	if err != nil {
-		return fmt.Errorf("packaging failed: %w", err)
+		return nil, fmt.Errorf("packaging failed: %w", err)
 	}
 
 	if pkgResult.SizeWarning != "" {
@@ -171,13 +210,13 @@ func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.Ne
 	}
 
 	if err = pushSecrets(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// ── 4. Deploy static assets ──────────────────────────────────────────────
 	t0 := time.Now()
 	if err = p.DeployStatic(ctx, pkgResult, cfg, meta); err != nil {
-		return fmt.Errorf("failed to deploy static assets: %w", err)
+		return nil, fmt.Errorf("failed to deploy static assets: %w", err)
 	}
 	if verbose {
 		log.Info("  Static upload completed in %s", time.Since(t0).Round(time.Millisecond))
@@ -186,7 +225,7 @@ func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.Ne
 	// ── 5. Deploy compute layer ──────────────────────────────────────────────
 	t0 = time.Now()
 	if err = p.DeployCompute(ctx, pkgResult, cfg, meta); err != nil {
-		return fmt.Errorf("failed to deploy compute layer: %w", err)
+		return nil, fmt.Errorf("failed to deploy compute layer: %w", err)
 	}
 	if verbose {
 		log.Info("  deployment completed in %s", time.Since(t0).Round(time.Millisecond))
@@ -212,19 +251,35 @@ func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.Ne
 	// ── 6.5. Post-deploy smoke verify ───────────────────────────────────────
 	// Non-fatal by default; `--verify` (verify=true) gates the deploy on the
 	// smoke check for CI. Domain-less deploys (no custom domain, workers.dev
-	// only) skip automatically.
-	if _, err = SmokeVerify(ctx, log, cfg, meta, SmokeOpts{FailOnError: verify}); err != nil {
+	// only) probe the provider's resolved preview URL when available.
+	smokeOpts := SmokeOpts{FailOnError: verify}
+	if resolver, ok := p.(interface {
+		ResolveSmokeURL(*config.NextDeployConfig) string
+	}); ok {
+		smokeOpts.BaseURL = resolver.ResolveSmokeURL(cfg)
+	}
+	if _, err = SmokeVerify(ctx, log, cfg, meta, smokeOpts); err != nil {
 		if verify {
-			return fmt.Errorf("post-deploy smoke verify failed: %w", err)
+			return nil, fmt.Errorf("post-deploy smoke verify failed: %w", err)
 		}
 		log.Warn("Smoke verify returned error (non-fatal): %v", err)
 	}
 
 	log.Info("Application is live.")
 
+	out := &DeployResult{LiveURL: smokeOpts.BaseURL}
 	// ── 7. Generate Visual Report ───────────────────────────────────────────
 	resMap, err := p.GetResourceMap(ctx, cfg)
 	if err == nil {
+		out.WorkerName = resMap.WorkerName
+		out.WorkerURL = resMap.WorkerURL
+		if out.LiveURL == "" {
+			if resMap.CustomDomain != "" {
+				out.LiveURL = "https://" + strings.TrimPrefix(strings.TrimPrefix(resMap.CustomDomain, "https://"), "http://")
+			} else if resMap.WorkerURL != "" {
+				out.LiveURL = resMap.WorkerURL
+			}
+		}
 		reportPath, reportErr := GenerateResourceView(&cfg.App, resMap)
 		if reportErr == nil {
 			absPath, _ := filepath.Abs(reportPath)
@@ -243,7 +298,7 @@ func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.Ne
 		log.Warn("Failed to fetch resource map for report: %v", err)
 	}
 
-	return nil
+	return out, nil
 }
 
 // Rollback orchestrates the serverless rollback process. Opts forwards

@@ -64,23 +64,44 @@ type Provider interface {
 	GetResourceMap(ctx context.Context, cfg *config.NextDeployConfig) (ServerlessResourceMap, error)
 }
 
+// BindingSummary describes one declared Worker binding for reports and status.
+type BindingSummary struct {
+	Type   string
+	Name   string
+	Target string
+}
+
+// ResourceSummary describes one provisioned cloud resource for reports and status.
+type ResourceSummary struct {
+	Kind string
+	Name string
+	ID   string
+}
+
 // ServerlessResourceMap holds the metadata for the visual report.
 type ServerlessResourceMap struct {
-	AppName           string
-	Environment       string
-	Region            string
-	WorkerName        string
-	ActiveVersion     string
-	Status            string // "Online", "Deploying", "Not Deployed", etc.
-	LambdaARN         string
-	FunctionURL       string
-	S3BucketName      string
-	CloudFrontID      string
-	CloudFrontDomain  string
-	CustomDomain      string
-	CertificateARN    string
-	CertificateStatus string // "PENDING_VALIDATION", "ISSUED", "FAILED"
-	ValidationRecords []dns.ValidationRecord
-	DeploymentTime    time.Time
-	DNSProvider       string // "namecheap", "cloudflare", "godaddy", "route53", "other"
+	Provider             string // "cloudflare" | "aws"
+	AppName              string
+	Environment          string
+	Region               string
+	WorkerName           string
+	WorkerURL            string // e.g. https://<worker>.<subdomain>.workers.dev
+	ActiveVersion        string
+	Status               string // "Online", "Deploying", "Not Deployed", etc.
+	BundleSizeKB         int64
+	BundleGzipKB         int64
+	PlacementMode        string
+	Bindings             []BindingSummary
+	ProvisionedResources []ResourceSummary
+	LambdaARN            string
+	FunctionURL          string
+	S3BucketName         string
+	CloudFrontID         string
+	CloudFrontDomain     string
+	CustomDomain         string
+	CertificateARN       string
+	CertificateStatus    string // "PENDING_VALIDATION", "ISSUED", "FAILED"
+	ValidationRecords    []dns.ValidationRecord
+	DeploymentTime       time.Time
+	DNSProvider          string // "namecheap", "cloudflare", "godaddy", "route53", "other"
 }

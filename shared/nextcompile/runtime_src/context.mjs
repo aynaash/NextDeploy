@@ -35,6 +35,49 @@ import { AsyncLocalStorage } from "node:async_hooks";
  */
 
 const als = new AsyncLocalStorage();
+const CLOUDFLARE_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
+const cfContextALS = new AsyncLocalStorage();
+let cfContextFallback = undefined;
+let cfContextGetterInstalled = false;
+
+function ensureCloudflareContextGetter() {
+  if (cfContextGetterInstalled) return;
+  cfContextGetterInstalled = true;
+
+  const existing = Object.getOwnPropertyDescriptor(globalThis, CLOUDFLARE_CONTEXT_SYMBOL);
+  if (existing && (existing.get || existing.configurable === false)) {
+    return;
+  }
+  if (existing && "value" in existing) {
+    cfContextFallback = existing.value;
+  }
+
+  Object.defineProperty(globalThis, CLOUDFLARE_CONTEXT_SYMBOL, {
+    configurable: true,
+    enumerable: false,
+    get() {
+      return cfContextALS.getStore() ?? cfContextFallback;
+    },
+    set(val) {
+      cfContextFallback = val;
+    },
+  });
+}
+
+/**
+ * Populate `@opennextjs/cloudflare`'s `globalThis[Symbol.for("__cloudflare-context__")]`
+ * per request via AsyncLocalStorage so `getCloudflareContext()` sees live
+ * `{ env, ctx, cf }` bindings without cross-request leakage.
+ */
+export function runWithCloudflareContext(cfCtx, fn) {
+  ensureCloudflareContextGetter();
+  const store = {
+    env: cfCtx?.env ?? {},
+    ctx: cfCtx?.ctx ?? undefined,
+    cf: cfCtx?.cf ?? undefined,
+  };
+  return cfContextALS.run(store, fn);
+}
 
 /**
  * Run fn with the given RequestContext active for the duration. Any
@@ -43,7 +86,13 @@ const als = new AsyncLocalStorage();
  * cookies() / headers() work from deep in a page render.
  */
 export function runWithContext(ctx, fn) {
-  return als.run(ctx, fn);
+  ensureCloudflareContextGetter();
+  const cfStore = {
+    env: ctx?.env ?? {},
+    ctx: ctx?.workerCtx ?? undefined,
+    cf: ctx?.request?.cf ?? undefined,
+  };
+  return cfContextALS.run(cfStore, () => als.run(ctx, fn));
 }
 
 /**

@@ -11,7 +11,7 @@ latest minor version:
 
 | Version | Supported |
 | ------- | --------- |
-| Latest `0.x` release | Yes |
+| Latest `1.x` release | Yes |
 | Older `0.x` releases | No (please upgrade via `nextdeploy update`) |
 
 ## Reporting a Vulnerability

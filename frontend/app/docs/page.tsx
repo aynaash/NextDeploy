@@ -108,15 +108,54 @@ export default function DocsIndex() {
         cloud accounts, your server.
       </p>
 
-      <div className="bg-surface-900/60 border border-surface-800 rounded-lg p-4 mb-8 flex items-start gap-3">
+      <div className="bg-surface-900/60 border border-surface-800 rounded-lg p-4 mb-6 flex items-start gap-3">
         <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-mono font-medium bg-brand-500/10 text-brand-400 border border-brand-500/20 shrink-0 mt-0.5">
-          v1.0.0
+          v1.2
         </span>
         <div className="text-sm text-surface-300 leading-relaxed">
-          Production-ready for Next.js 14, 15, and 16 (Turbopack + Webpack) across Linux VPS, AWS Lambda, and Cloudflare Workers. Run{" "}
+          Production-ready for Next.js 14, 15, and 16.4+ (Turbopack + Webpack) across Linux VPS, AWS Lambda, and Cloudflare Workers. Run{" "}
           <code className="text-surface-200 bg-surface-800/80 px-1.5 py-0.5 rounded font-mono text-xs">nextdeploy update</code> to get the
           latest binary.
         </div>
+      </div>
+
+      {/* ─── DAY-ONE NEXT.JS COMPATIBILITY CALLOUT ─── */}
+      <div className="bg-gradient-to-br from-brand-500/15 via-surface-900/90 to-surface-900/70 border-2 border-brand-500/40 rounded-2xl p-6 sm:p-7 mb-10 shadow-lg shadow-brand-500/5">
+        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-brand-500/15 border border-brand-500/30 text-brand-300 font-mono text-xs uppercase tracking-wider mb-3">
+          <span>v1.2 · Day-One Next.js Compatibility · Why Not OpenNext?</span>
+        </div>
+        <h2 className="text-xl sm:text-2xl font-bold text-white mt-0 mb-3">
+          Works with the latest Next.js on day one —{" "}
+          <span className="text-brand-400">no adapter breakage.</span>
+        </h2>
+        <p className="text-sm sm:text-base text-surface-200 leading-relaxed mb-4">
+          OpenNext tries to shim Next.js into Cloudflare Workers by wrapping the webpack build output — and breaks whenever Next.js internals change (like the React vendoring in Next.js 16.4).{" "}
+          <strong className="text-white">NextDeploy skips that entire layer.</strong> It takes the{" "}
+          <strong className="text-brand-300">Turbopack standalone output directly</strong> and bundles its own Worker with a{" "}
+          <strong className="text-brand-300">Go adapter</strong>.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4">
+          <div className="px-3 py-2 rounded-lg bg-surface-950/80 border border-surface-800 flex items-center gap-2 text-xs sm:text-sm text-white font-medium">
+            <Check className="w-4 h-4 text-brand-400 shrink-0" />
+            <span>No fragile JS shim</span>
+          </div>
+          <div className="px-3 py-2 rounded-lg bg-surface-950/80 border border-surface-800 flex items-center gap-2 text-xs sm:text-sm text-white font-medium">
+            <Check className="w-4 h-4 text-brand-400 shrink-0" />
+            <span>No webpack dependency</span>
+          </div>
+          <div className="px-3 py-2 rounded-lg bg-surface-950/80 border border-surface-800 flex items-center gap-2 text-xs sm:text-sm text-white font-medium">
+            <Check className="w-4 h-4 text-brand-400 shrink-0" />
+            <span>No React version conflicts</span>
+          </div>
+        </div>
+        <p className="text-xs sm:text-sm text-surface-300 m-0">
+          <a
+            href="/docs/advanced/nextjs-16-turbopack-on-cloudflare"
+            className="text-brand-400 hover:text-brand-300 font-medium underline decoration-dotted underline-offset-2"
+          >
+            Read the Turbopack + Go adapter deep dive →
+          </a>
+        </p>
       </div>
 
       <hr className="border-surface-800 my-8 sm:my-10" />

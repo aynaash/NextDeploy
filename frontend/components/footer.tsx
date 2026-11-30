@@ -100,6 +100,14 @@ export default function Footer() {
           </h3>
           <ul className="space-y-2 text-sm">
             <li>
+              <Link
+                href="/videos"
+                className="text-muted-400 hover:text-white transition-colors"
+              >
+                Videos &amp; Talks
+              </Link>
+            </li>
+            <li>
               <a
                 href="https://github.com/aynaash/NextDeploy"
                 target="_blank"

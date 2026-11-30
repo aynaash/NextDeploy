@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -38,7 +39,7 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CF
 		ttl = 1 // CF "automatic"
 	}
 
-	newBody, editBody, err := buildDNSRecordBody(fqdn, recType, decl.Content, ttl, decl.Proxied)
+	newBody, editBody, err := buildDNSRecordBodyWithPriority(fqdn, recType, decl.Content, ttl, decl.Proxied, decl.Priority)
 	if err != nil {
 		return fmt.Errorf("dns %s %s: %w", recType, fqdn, err)
 	}
@@ -140,6 +141,10 @@ func dnsRecordMatches(r dns.RecordResponse, content string, ttl int, proxied boo
 }
 
 func buildDNSRecordBody(name, recType, content string, ttl int, proxied bool) (dns.RecordNewParamsBodyUnion, dns.RecordEditParamsBodyUnion, error) {
+	return buildDNSRecordBodyWithPriority(name, recType, content, ttl, proxied, nil)
+}
+
+func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, proxied bool, priority *int) (dns.RecordNewParamsBodyUnion, dns.RecordEditParamsBodyUnion, error) {
 	switch recType {
 	case "A":
 		v := dns.ARecordParam{
@@ -176,7 +181,94 @@ func buildDNSRecordBody(name, recType, content string, ttl int, proxied bool) (d
 			TTL:     cloudflare.F(dns.TTL(ttl)),
 		}
 		return v, v, nil
+	case "MX":
+		prio := 10.0
+		if priority != nil {
+			prio = float64(*priority)
+		}
+		v := dns.MXRecordParam{
+			Name:     cloudflare.F(name),
+			Type:     cloudflare.F(dns.MXRecordTypeMX),
+			Content:  cloudflare.F(content),
+			TTL:      cloudflare.F(dns.TTL(ttl)),
+			Priority: cloudflare.F(prio),
+		}
+		return v, v, nil
+	case "NS":
+		v := dns.NSRecordParam{
+			Name:    cloudflare.F(name),
+			Type:    cloudflare.F(dns.NSRecordTypeNS),
+			Content: cloudflare.F(content),
+			TTL:     cloudflare.F(dns.TTL(ttl)),
+		}
+		return v, v, nil
+	case "CAA":
+		// Expected content: `<flags> <tag> "<value>"` (e.g. `0 issue "letsencrypt.org"`)
+		parts := strings.SplitN(strings.TrimSpace(content), " ", 3)
+		if len(parts) != 3 {
+			return nil, nil, fmt.Errorf("CAA record content must be '<flags> <tag> <value>' (got %q)", content)
+		}
+		flags, err := strconv.ParseFloat(parts[0], 64)
+		if err != nil {
+			return nil, nil, fmt.Errorf("CAA record invalid flags %q: %w", parts[0], err)
+		}
+		val := strings.Trim(strings.TrimSpace(parts[2]), `"`)
+		v := dns.CAARecordParam{
+			Name: cloudflare.F(name),
+			Type: cloudflare.F(dns.CAARecordTypeCAA),
+			TTL:  cloudflare.F(dns.TTL(ttl)),
+			Data: cloudflare.F(dns.CAARecordDataParam{
+				Flags: cloudflare.F(flags),
+				Tag:   cloudflare.F(parts[1]),
+				Value: cloudflare.F(val),
+			}),
+		}
+		return v, v, nil
+	case "SRV":
+		// Expected content: `<weight> <port> <target>` (with priority field) OR `<priority> <weight> <port> <target>`
+		fields := strings.Fields(content)
+		var prio, weight, port float64
+		var target string
+		var err error
+		switch len(fields) {
+		case 4:
+			if prio, err = strconv.ParseFloat(fields[0], 64); err != nil {
+				return nil, nil, fmt.Errorf("SRV invalid priority %q: %w", fields[0], err)
+			}
+			if weight, err = strconv.ParseFloat(fields[1], 64); err != nil {
+				return nil, nil, fmt.Errorf("SRV invalid weight %q: %w", fields[1], err)
+			}
+			if port, err = strconv.ParseFloat(fields[2], 64); err != nil {
+				return nil, nil, fmt.Errorf("SRV invalid port %q: %w", fields[2], err)
+			}
+			target = fields[3]
+		case 3:
+			if priority != nil {
+				prio = float64(*priority)
+			}
+			if weight, err = strconv.ParseFloat(fields[0], 64); err != nil {
+				return nil, nil, fmt.Errorf("SRV invalid weight %q: %w", fields[0], err)
+			}
+			if port, err = strconv.ParseFloat(fields[1], 64); err != nil {
+				return nil, nil, fmt.Errorf("SRV invalid port %q: %w", fields[1], err)
+			}
+			target = fields[2]
+		default:
+			return nil, nil, fmt.Errorf("SRV record content must be '<priority> <weight> <port> <target>' (got %q)", content)
+		}
+		v := dns.SRVRecordParam{
+			Name: cloudflare.F(name),
+			Type: cloudflare.F(dns.SRVRecordTypeSRV),
+			TTL:  cloudflare.F(dns.TTL(ttl)),
+			Data: cloudflare.F(dns.SRVRecordDataParam{
+				Priority: cloudflare.F(prio),
+				Weight:   cloudflare.F(weight),
+				Port:     cloudflare.F(port),
+				Target:   cloudflare.F(target),
+			}),
+		}
+		return v, v, nil
 	default:
-		return nil, nil, fmt.Errorf("unsupported DNS record type %q (supported: A, AAAA, CNAME, TXT)", recType)
+		return nil, nil, fmt.Errorf("unsupported DNS record type %q (supported: A, AAAA, CNAME, TXT, MX, NS, CAA, SRV)", recType)
 	}
 }

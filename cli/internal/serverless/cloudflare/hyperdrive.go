@@ -2,6 +2,8 @@ package cloudflare
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,43 +20,72 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/hyperdrive"
 )
 
-// ensureHyperdrive creates or updates a Hyperdrive config matching the user's
-// declaration. Returns the CF UUID for binding resolution.
-//
-// Idempotency: list by name → match → on miss create, on match update with
-// fresh password (CF API never returns the password; we always re-send it).
-//
-// Drift policy:
-//   - Non-credential drift (host/port/db/user) is allowed via Update — CF
-//     supports hot-swap on those fields. Pesastream §10's "delete+recreate"
-//     concern referred to a now-fixed SDK gap; v6 has Edit/Update.
-//   - Caching/connection_limit drift is also Update-handled.
 func (p *CloudflareProvider) ensureHyperdrive(ctx context.Context, cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (string, error) {
+	id, _, err := p.ensureHyperdriveWithHash(ctx, cfg, decl)
+	return id, err
+}
+
+func (p *CloudflareProvider) ensureHyperdriveWithHash(ctx context.Context, cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (string, string, error) {
 	parsed, err := resolveHyperdriveOriginWithConfig(decl, cfg)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	sensitive.Register(parsed.password)
 
-	originParam := hyperdrive.HyperdriveOriginPublicDatabaseParam{
-		Database: cloudflare.F(parsed.database),
-		Host:     cloudflare.F(parsed.host),
-		Password: cloudflare.F(parsed.password),
-		Port:     cloudflare.F(int64(parsed.port)),
-		Scheme:   cloudflare.F(hyperdrive.HyperdriveOriginPublicDatabaseScheme(parsed.scheme)),
-		User:     cloudflare.F(parsed.user),
+	var originUnion hyperdrive.HyperdriveOriginUnionParam
+	var accessClientID string
+	if decl.AccessClientIDEnv != "" || decl.AccessClientSecretEnv != "" {
+		cid := resolveSecretOrEnv(decl.AccessClientIDEnv, cfg)
+		csec := resolveSecretOrEnv(decl.AccessClientSecretEnv, cfg)
+		if cid == "" || csec == "" {
+			return "", "", fmt.Errorf("hyperdrive %q: both access_client_id_env and access_client_secret_env must be non-empty when configured", decl.Name)
+		}
+		sensitive.Register(cid, csec)
+		accessClientID = cid
+		originUnion = hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelParam{
+			AccessClientID:     cloudflare.F(cid),
+			AccessClientSecret: cloudflare.F(csec),
+			Database:           cloudflare.F(parsed.database),
+			Host:               cloudflare.F(parsed.host),
+			Password:           cloudflare.F(parsed.password),
+			Scheme:             cloudflare.F(hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelScheme(parsed.scheme)),
+			User:               cloudflare.F(parsed.user),
+		}
+	} else {
+		originUnion = hyperdrive.HyperdriveOriginPublicDatabaseParam{
+			Database: cloudflare.F(parsed.database),
+			Host:     cloudflare.F(parsed.host),
+			Password: cloudflare.F(parsed.password),
+			Port:     cloudflare.F(int64(parsed.port)),
+			Scheme:   cloudflare.F(hyperdrive.HyperdriveOriginPublicDatabaseScheme(parsed.scheme)),
+			User:     cloudflare.F(parsed.user),
+		}
 	}
 
 	// Find existing by name.
 	existingID, err := p.findHyperdriveID(ctx, decl.Name)
 	if err != nil {
-		return "", fmt.Errorf("list hyperdrive configs: %w", err)
+		return "", "", fmt.Errorf("list hyperdrive configs: %w", err)
 	}
 
 	body := hyperdrive.HyperdriveParam{
 		Name:   cloudflare.F(decl.Name),
-		Origin: cloudflare.F[hyperdrive.HyperdriveOriginUnionParam](originParam),
+		Origin: cloudflare.F[hyperdrive.HyperdriveOriginUnionParam](originUnion),
 	}
+	if decl.Caching != nil {
+		cachingParam := hyperdrive.HyperdriveCachingHyperdriveHyperdriveCachingEnabledParam{
+			Disabled: cloudflare.F(decl.Caching.Disabled),
+		}
+		if decl.Caching.MaxAge > 0 {
+			cachingParam.MaxAge = cloudflare.F(int64(decl.Caching.MaxAge))
+		}
+		if decl.Caching.StaleWhileRevalidate > 0 {
+			cachingParam.StaleWhileRevalidate = cloudflare.F(int64(decl.Caching.StaleWhileRevalidate))
+		}
+		body.Caching = cloudflare.F[hyperdrive.HyperdriveCachingUnionParam](cachingParam)
+	}
+
+	cfgHash := hashHyperdriveConfig(parsed, accessClientID, decl.Caching)
 
 	if existingID != "" {
 		updated, err := p.cf.Hyperdrive.Configs.Update(ctx, existingID, hyperdrive.ConfigUpdateParams{
@@ -62,10 +93,10 @@ func (p *CloudflareProvider) ensureHyperdrive(ctx context.Context, cfg *config.N
 			Hyperdrive: body,
 		})
 		if err != nil {
-			return "", fmt.Errorf("update hyperdrive %q: %w", decl.Name, err)
+			return "", "", fmt.Errorf("update hyperdrive %q: %w", decl.Name, err)
 		}
 		p.log.Info("Hyperdrive config updated: %s (id=%s)", decl.Name, updated.ID)
-		return updated.ID, nil
+		return updated.ID, cfgHash, nil
 	}
 
 	created, err := p.cf.Hyperdrive.Configs.New(ctx, hyperdrive.ConfigNewParams{
@@ -73,10 +104,63 @@ func (p *CloudflareProvider) ensureHyperdrive(ctx context.Context, cfg *config.N
 		Hyperdrive: body,
 	})
 	if err != nil {
-		return "", fmt.Errorf("create hyperdrive %q: %w", decl.Name, err)
+		return "", "", fmt.Errorf("create hyperdrive %q: %w", decl.Name, err)
 	}
 	p.log.Info("Hyperdrive config created: %s (id=%s)", decl.Name, created.ID)
-	return created.ID, nil
+	return created.ID, cfgHash, nil
+}
+
+func resolveSecretOrEnv(envName string, cfg *config.NextDeployConfig) string {
+	if envName == "" {
+		return ""
+	}
+	if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
+		return val
+	}
+	if cfg == nil {
+		cfg = &config.NextDeployConfig{}
+	}
+	if localSecrets, err := core.LoadLocalSecrets(cfg); err == nil {
+		return strings.TrimSpace(localSecrets[envName])
+	}
+	return ""
+}
+
+func hashHyperdriveConfig(o hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%s|%d|%s|%s|%s|%s", o.scheme, o.host, o.port, o.user, o.password, o.database, accessClientID)
+	if caching != nil {
+		fmt.Fprintf(h, "|%v|%d|%d", caching.Disabled, caching.MaxAge, caching.StaleWhileRevalidate)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (p *CloudflareProvider) computeHyperdriveConfigHash(cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (string, error) {
+	parsed, err := resolveHyperdriveOriginWithConfig(decl, cfg)
+	if err != nil {
+		return "", err
+	}
+	accessClientID := resolveSecretOrEnv(decl.AccessClientIDEnv, cfg)
+	return hashHyperdriveConfig(parsed, accessClientID, decl.Caching), nil
+}
+
+func (p *CloudflareProvider) lookupStoredConfigHash(kind, name string) string {
+	if p.apiToken == "" {
+		return ""
+	}
+	key, err := p.cfStateEncryptionKey()
+	if err != nil {
+		return ""
+	}
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	if err != nil {
+		return ""
+	}
+	rec, ok := manifest.Get(kind, name)
+	if !ok {
+		return ""
+	}
+	return rec.ConfigHash
 }
 
 // findHyperdriveID returns the UUID of the Hyperdrive config with the given

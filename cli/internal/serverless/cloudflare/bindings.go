@@ -2,6 +2,8 @@ package cloudflare
 
 import (
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/aynaash/nextdeploy/shared/config"
 
@@ -11,11 +13,11 @@ import (
 
 // Defaults applied when CloudflareConfig fields are unset.
 const (
-	defaultCFCompatibilityDate = "2025-04-01"
+	defaultCFCompatibilityDate = "2026-05-01"
 	defaultR2AssetsBindingName = "ASSETS"
 )
 
-var defaultCFCompatibilityFlags = []string{"nodejs_compat_v2"}
+var defaultCFCompatibilityFlags = []string{"nodejs_compat"}
 
 // refResolver returns a CF resource UUID for a (kind, name) pair previously
 // stashed by ProvisionResources. Returns ("", false) if unknown.
@@ -53,6 +55,10 @@ func buildScriptMetadata(cf *config.CloudflareConfig, defaultBucket, entryName s
 		if len(cf.CompatibilityFlags) > 0 {
 			flags = cf.CompatibilityFlags
 		}
+	}
+
+	if err := validateWorkerCompatibility(compatDate, flags); err != nil {
+		return workers.ScriptUpdateParamsMetadata{}, err
 	}
 
 	bindings, err := buildBindings(cf, defaultBucket, resolveRef)
@@ -99,7 +105,53 @@ func buildScriptMetadata(cf *config.CloudflareConfig, defaultBucket, entryName s
 			buildMigrations(cf.Migrations),
 		)
 	}
+	if cf != nil && cf.Placement != nil && cf.Placement.Mode != "" {
+		meta.Placement = cloudflare.F[workers.ScriptUpdateParamsMetadataPlacementUnion](
+			workers.ScriptUpdateParamsMetadataPlacement{
+				Mode: cloudflare.F(workers.ScriptUpdateParamsMetadataPlacementMode(cf.Placement.Mode)),
+			},
+		)
+	}
+	if cf != nil && cf.Limits != nil && cf.Limits.CPUMs > 0 {
+		meta.Limits = cloudflare.F(workers.ScriptUpdateParamsMetadataLimits{
+			CPUMs: cloudflare.F(cf.Limits.CPUMs),
+		})
+	}
+	if cf != nil && len(cf.TailConsumers) > 0 {
+		consumers := make([]workers.ConsumerScriptParam, 0, len(cf.TailConsumers))
+		for _, tc := range cf.TailConsumers {
+			c := workers.ConsumerScriptParam{
+				Service: cloudflare.F(tc.Service),
+			}
+			if tc.Environment != "" {
+				c.Environment = cloudflare.F(tc.Environment)
+			}
+			if tc.Namespace != "" {
+				c.Namespace = cloudflare.F(tc.Namespace)
+			}
+			consumers = append(consumers, c)
+		}
+		meta.TailConsumers = cloudflare.F(consumers)
+	}
+	if cf != nil && cf.Logpush != nil {
+		meta.Logpush = cloudflare.F(*cf.Logpush)
+	}
 	return meta, nil
+}
+
+// validateWorkerCompatibility ensures Cloudflare Worker metadata specifies a
+// valid YYYY-MM-DD compatibility_date and enables Node.js compatibility
+// (`nodejs_compat` or `nodejs_compat_v2`), which NextDeploy Worker bundles
+// require for `node:*` imports (`node:crypto`, `node:process`, `node:async_hooks`, etc.).
+func validateWorkerCompatibility(compatDate string, flags []string) error {
+	if _, err := time.Parse("2006-01-02", compatDate); err != nil {
+		return fmt.Errorf("invalid cloudflare compatibility_date %q: expected YYYY-MM-DD format", compatDate)
+	}
+	hasNodeCompat := slices.Contains(flags, "nodejs_compat") || slices.Contains(flags, "nodejs_compat_v2")
+	if !hasNodeCompat {
+		return fmt.Errorf("cloudflare compatibility_flags %v must include \"nodejs_compat\" or \"nodejs_compat_v2\" (required by NextDeploy Worker bundles for node:* built-ins)", flags)
+	}
+	return nil
 }
 
 // buildObservability sets up Workers Logs for the script. Logs are ON by
@@ -180,6 +232,24 @@ func bindingName(u workers.ScriptUpdateParamsMetadataBindingUnion) string {
 		return b.Name.Value
 	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindSecretText:
 		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindWorkflow:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindImages:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindService:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindBrowser:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindAnalyticsEngine:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindDispatchNamespace:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindMTLSCertificate:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindRatelimit:
+		return b.Name.Value
+	case workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindVersionMetadata:
+		return b.Name.Value
 	default:
 		return ""
 	}
@@ -215,6 +285,13 @@ func buildBindings(cf *config.CloudflareConfig, defaultBucket string, resolveRef
 
 	for _, r2 := range b.R2 {
 		bucket := r2.Bucket
+		if bucket == "" && r2.Ref != "" {
+			if resolved, ok := resolveRef("r2", r2.Ref); ok {
+				bucket = resolved
+			} else {
+				bucket = r2.Ref
+			}
+		}
 		if bucket == "" {
 			bucket = defaultBucket
 		}
@@ -339,14 +416,124 @@ func buildBindings(cf *config.CloudflareConfig, defaultBucket string, resolveRef
 	}
 
 	for _, ss := range b.SecretsStore {
-		if ss.StoreID == "" || ss.SecretName == "" {
-			return nil, fmt.Errorf("secrets_store binding %q: store_id and secret_name are required", ss.Name)
+		storeID := ss.StoreID
+		if storeID == "" && ss.Ref != "" {
+			resolved, ok := resolveRef("secrets_store", ss.Ref)
+			if !ok {
+				return nil, fmt.Errorf("secrets_store binding %q: ref %q not found in provisioned resources (run ProvisionResources first, or set store_id: explicitly)", ss.Name, ss.Ref)
+			}
+			storeID = resolved
+		}
+		if storeID == "" || ss.SecretName == "" {
+			return nil, fmt.Errorf("secrets_store binding %q: store_id (or ref) and secret_name are required", ss.Name)
 		}
 		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindSecretsStoreSecret{
 			Name:       cloudflare.F(ss.Name),
-			StoreID:    cloudflare.F(ss.StoreID),
+			StoreID:    cloudflare.F(storeID),
 			SecretName: cloudflare.F(ss.SecretName),
 			Type:       cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindSecretsStoreSecretTypeSecretsStoreSecret),
+		})
+	}
+
+	for _, wf := range b.Workflows {
+		binding := workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindWorkflow{
+			Name:         cloudflare.F(wf.Binding),
+			WorkflowName: cloudflare.F(wf.Name),
+			ClassName:    cloudflare.F(wf.ClassName),
+			Type:         cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindWorkflowTypeWorkflow),
+		}
+		if wf.ScriptName != "" {
+			binding.ScriptName = cloudflare.F(wf.ScriptName)
+		}
+		out = append(out, binding)
+	}
+
+	for _, img := range b.Images {
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindImages{
+			Name: cloudflare.F(img.Name),
+			Type: cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindImagesTypeImages),
+		})
+	}
+
+	for _, svc := range b.Services {
+		binding := workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindService{
+			Name:    cloudflare.F(svc.Name),
+			Service: cloudflare.F(svc.Service),
+			Type:    cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindServiceTypeService),
+		}
+		if svc.Environment != "" {
+			binding.Environment = cloudflare.F(svc.Environment)
+		}
+		if svc.Entrypoint != "" {
+			binding.Entrypoint = cloudflare.F(svc.Entrypoint)
+		}
+		out = append(out, binding)
+	}
+
+	for _, br := range b.Browser {
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindBrowser{
+			Name: cloudflare.F(br.Name),
+			Type: cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindBrowserTypeBrowser),
+		})
+	}
+
+	for _, ae := range b.AnalyticsEngine {
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindAnalyticsEngine{
+			Name:    cloudflare.F(ae.Name),
+			Dataset: cloudflare.F(ae.Dataset),
+			Type:    cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindAnalyticsEngineTypeAnalyticsEngine),
+		})
+	}
+
+	for _, dn := range b.DispatchNamespaces {
+		ns := dn.Namespace
+		if ns == "" && dn.Ref != "" {
+			if resolved, ok := resolveRef("dispatch_namespace", dn.Ref); ok {
+				ns = resolved
+			} else {
+				ns = dn.Ref
+			}
+		}
+		if ns == "" {
+			return nil, fmt.Errorf("dispatch_namespace binding %q: namespace or ref required", dn.Name)
+		}
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindDispatchNamespace{
+			Name:      cloudflare.F(dn.Name),
+			Namespace: cloudflare.F(ns),
+			Type:      cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindDispatchNamespaceTypeDispatchNamespace),
+		})
+	}
+
+	for _, cert := range b.MTLSCertificates {
+		if cert.CertificateID == "" {
+			return nil, fmt.Errorf("mtls_certificates binding %q: certificate_id is required", cert.Name)
+		}
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindMTLSCertificate{
+			Name:          cloudflare.F(cert.Name),
+			CertificateID: cloudflare.F(cert.CertificateID),
+			Type:          cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindMTLSCertificateTypeMTLSCertificate),
+		})
+	}
+
+	for _, rl := range b.RateLimiters {
+		if rl.NamespaceID == "" || rl.Limit <= 0 || (rl.Period != 10 && rl.Period != 60) {
+			return nil, fmt.Errorf("ratelimit binding %q: namespace_id, limit > 0, and period (10 or 60) are required", rl.Name)
+		}
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindRatelimit{
+			Name:        cloudflare.F(rl.Name),
+			NamespaceID: cloudflare.F(rl.NamespaceID),
+			Simple: cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindRatelimitSimple{
+				Limit:  cloudflare.F(float64(rl.Limit)),
+				Period: cloudflare.F(int64(rl.Period)),
+			}),
+			Type: cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindRatelimitTypeRatelimit),
+		})
+	}
+
+	if b.VersionMetadata != nil && b.VersionMetadata.Name != "" {
+		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindVersionMetadata{
+			Name: cloudflare.F(b.VersionMetadata.Name),
+			Type: cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindVersionMetadataTypeVersionMetadata),
 		})
 	}
 

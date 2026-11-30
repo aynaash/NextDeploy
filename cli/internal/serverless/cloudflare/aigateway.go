@@ -37,15 +37,26 @@ func (p *CloudflareProvider) ensureAIGateway(ctx context.Context, decl config.CF
 		return "", fmt.Errorf("ai_gateway %q: get: %w", decl.Slug, err)
 	}
 
-	created, err := p.cf.AIGateway.New(ctx, ai_gateway.AIGatewayNewParams{
+	collectLogs := true
+	if decl.CollectLogs != nil {
+		collectLogs = *decl.CollectLogs
+	}
+	params := ai_gateway.AIGatewayNewParams{
 		AccountID:               cloudflare.F(p.accountID),
 		ID:                      cloudflare.F(decl.Slug),
 		CacheInvalidateOnUpdate: cloudflare.F(false),
-		CacheTTL:                cloudflare.F(int64(0)),
-		CollectLogs:             cloudflare.F(true),
-		RateLimitingInterval:    cloudflare.F(int64(0)),
-		RateLimitingLimit:       cloudflare.F(int64(0)),
-	})
+		CacheTTL:                cloudflare.F(decl.CacheTTL),
+		CollectLogs:             cloudflare.F(collectLogs),
+		RateLimitingInterval:    cloudflare.F(decl.RateLimitingInterval),
+		RateLimitingLimit:       cloudflare.F(decl.RateLimitingLimit),
+	}
+	if decl.RateLimitingTechnique != "" {
+		params.RateLimitingTechnique = cloudflare.F(ai_gateway.AIGatewayNewParamsRateLimitingTechnique(decl.RateLimitingTechnique))
+	}
+	if decl.Authentication {
+		params.Authentication = cloudflare.F(true)
+	}
+	created, err := p.cf.AIGateway.New(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("ai_gateway %q: create: %w", decl.Slug, err)
 	}

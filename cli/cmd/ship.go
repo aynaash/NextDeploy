@@ -31,6 +31,7 @@ var (
 	shipVerify      bool
 	shipForce       bool
 	shipEnvironment string
+	shipCanary      int
 )
 
 var shipCmd = &cobra.Command{
@@ -39,8 +40,7 @@ var shipCmd = &cobra.Command{
 	Short:   "Build and deploy: validates, runs `next build`, and ships to the configured target",
 	Long: "Ships the deployment artifact to the target configured in nextdeploy.yml. " +
 		"Replaces the prior `nextdeploy build && nextdeploy ship` two-step — ship now " +
-		"runs the build flow itself (target-aware: Cloudflare forces --webpack, AWS / VPS " +
-		"use vanilla `next build`).",
+		"runs the build flow itself (target-aware across Cloudflare Workers, AWS Lambda, and VPS).",
 	Run: func(cmd *cobra.Command, args []string) {
 		log := shared.PackageLogger("ship", "🚀 SHIP")
 		log.Info("Starting NextDeploy ship process...")
@@ -128,7 +128,17 @@ func shipServerless(ctx context.Context, log *shared.Logger, cfg *config.NextDep
 		log.Error("Inferred 'serverless' target but 'serverless' config block is missing.")
 		os.Exit(1)
 	}
-	if err := serverless.Deploy(ctx, cfg, meta, shipVerbose, !shipNoProvision, shipVerify); err != nil {
+	if shipCanary < 0 || shipCanary >= 100 {
+		log.Error("--canary must be between 1 and 99 (got %d)", shipCanary)
+		os.Exit(1)
+	}
+	deployRes, err := serverless.DeployWithOptions(ctx, cfg, meta, serverless.DeployOptions{
+		Verbose:       shipVerbose,
+		Provision:     !shipNoProvision,
+		Verify:        shipVerify,
+		CanaryPercent: shipCanary,
+	})
+	if err != nil {
 		if agenttrace.DetectHandoff(".") {
 			_ = agenttrace.RecordEvent(".", agenttrace.HandoffEvent{
 				Type:        "nextdeploy_deploy_error",
@@ -147,10 +157,18 @@ func shipServerless(ctx context.Context, log *shared.Logger, cfg *config.NextDep
 	}
 
 	liveURL := ""
+	if deployRes != nil {
+		liveURL = deployRes.LiveURL
+	}
 	if strings.EqualFold(cfg.Serverless.Provider, "cloudflare") {
 		workerName := serverless.CloudflareWorkerName(cfg.App.Name, cfg.App.Environment)
 		fmt.Printf("NEXTDEPLOY_WORKER_NAME=%s\n", workerName)
-		liveURL = fmt.Sprintf("https://%s.workers.dev", workerName)
+		if deployRes != nil && deployRes.WorkerURL != "" {
+			fmt.Printf("NEXTDEPLOY_PREVIEW_URL=%s\n", deployRes.WorkerURL)
+			if liveURL == "" {
+				liveURL = deployRes.WorkerURL
+			}
+		}
 	}
 
 	if agenttrace.DetectHandoff(".") {
@@ -356,6 +374,7 @@ func shipVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 
 func init() {
 	shipCmd.Flags().BoolVarP(&shipVerbose, "verbose", "v", false, "Print detailed deployment logs (S3 uploads, Lambda steps, CloudFront status)")
+	shipCmd.Flags().BoolVar(&shipNoProvision, "no-provision", false, "Skip provisioning declared Cloudflare resources (assumes `nextdeploy apply` already ran)")
 	shipCmd.Flags().BoolVar(&shipVerify, "verify", false, "Fail the deploy if the post-deploy smoke check does not pass (for CI)")
 	// Every cache needs a manual invalidation escape hatch for the moment the
 	// automatic one is wrong. `build` had --force; `ship` — the command people
@@ -366,5 +385,7 @@ func init() {
 	shipCmd.Flags().StringVarP(&shipEnvironment, "environment", "e", "",
 		"Deploy to a named environment (e.g. pr-42, staging). Overrides app.environment and "+
 			"isolates the Worker, R2 bucket and resources under <app>-<environment>")
+	shipCmd.Flags().IntVar(&shipCanary, "canary", 0,
+		"Shift this percentage (1-99) of Cloudflare Worker traffic to the new version; run `nextdeploy promote` to advance to 100%")
 	rootCmd.AddCommand(shipCmd)
 }

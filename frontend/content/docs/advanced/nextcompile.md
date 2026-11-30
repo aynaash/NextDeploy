@@ -2,7 +2,7 @@
 title: NextCompile (Cloudflare Runtime)
 lede: NextDeploy's pure-Go compiler and NextServer Worker engine that runs unmodified Next.js 14/15/16 + Turbopack apps directly inside Cloudflare Workers (workerd) — with a build-time Virtual FS, static chunk registry, zero-buffering streaming HTTP bridge, and R2 + KV CacheHandler.
 status: ready
-sourceRef: shared/nextcompile/, shared/nextcompile/runtime_src/nextserver/, cli/internal/serverless/cloudflare_adapter.go
+sourceRef: shared/nextcompile/, shared/nextcompile/runtime_src/nextserver/, cli/internal/serverless/cloudflare/adapter/
 related:
   - title: Running Next.js 16 Turbopack on Cloudflare (Deep Dive)
     href: /docs/advanced/nextjs-16-turbopack-on-cloudflare
@@ -34,9 +34,9 @@ serverless:
   provider: cloudflare
   cloudflare:
     engine: auto # auto | nextserver | legacy
-    compatibility_date: "2025-04-01"
+    compatibility_date: "2026-05-01" # validated YYYY-MM-DD (min 2025-09-01)
     compatibility_flags:
-      - nodejs_compat_v2
+      - nodejs_compat # requires nodejs_compat or nodejs_compat_v2
 ```
 
 ## Request Lifecycle (`nextserver` Engine)
@@ -84,8 +84,8 @@ Incoming Fetch Request (Cloudflare Edge)
 Cloudflare Workers forbid `eval()`, `new Function()`, and dynamic filesystem `require(expr)`.
 
 - **Compile time (`EmitServerChunkRegistry`)**: Walks `.next/server` and generates a static lookup table mapping every server chunk and manifest module to a static `() => require(...)` thunk bundled by esbuild.
-- **Turbopack path normalization**: Turbopack emits runtime chunk requests like `/server/chunks/ssr/[root-of-the-server]__*.js` (omitting `.next/`). `loadServerModule` normalizes `DIST_PREFIX` (`.next/`) and `SERVER_PREFIX` (`.next/server/`).
-- **Dynamic `require` patching**: An in-process esbuild `OnLoad` plugin rewrites non-literal `require(expr)` calls in `/next/dist/server/` and `/[turbopack]` modules to `__ndDynRequire(expr)` with VFS JSON fallback and proper `MODULE_NOT_FOUND` errors for optional probes like `instrumentation.js`.
+- **Turbopack & percent-encoded path normalization**: Turbopack emits runtime chunk requests like `/server/chunks/ssr/[root-of-the-server]__*.js` (omitting `.next/`), and dynamic routes like `[...slug]` can arrive as percent-encoded `file://` URLs. `loadServerModule` strips query/hash fragments, decodes `file://` URLs via `decodeURIComponent`, and normalizes `DIST_PREFIX` (`.next/`) and `SERVER_PREFIX` (`.next/server/`).
+- **Lexical dynamic-`require` scanner (`dynrequire.go`)**: An in-process esbuild `OnLoad` plugin runs a zero-dependency JavaScript lexical scanner over `/next/dist/server/` and `/[turbopack]` modules to rewrite non-literal `require(expr)`, `require?.(expr)`, and `await dynamicImportEsmDefault(...)` calls into `__ndDynRequire(expr)` / `__ndDynImport(expr)` with VFS JSON fallback and explicit `MODULE_NOT_FOUND` errors. The scanner skips strings, comments, template literals (recursing into `${...}`), regex literals (including after control-flow parens and block closes), and scope-shadowed `require` identifiers, and fails fast on unbalanced delimiters.
 
 ### 3. Zero-Buffering Streaming HTTP Bridge (`http_bridge.mjs`)
 
@@ -98,8 +98,8 @@ Converts Web Fetch `Request` into a Node `IncomingMessage`-compatible `Readable`
 
 Implements Next.js's official `IncrementalCache` handler contract across three layers:
 
-- **L1**: Per-isolate in-memory `Map` for sub-millisecond warm hits.
-- **L2**: Cloudflare R2 (`env.ASSETS`) under `_nextdeploy/cache/<assetVersion>/<key>.json` with non-blocking `ctx.waitUntil` writes and automatic `Buffer` revival for serialized `rscData`.
+- **L1**: Per-isolate bounded LRU cache (`MAX_L1_ENTRIES = 256`) for sub-millisecond warm hits without unbounded isolate memory growth.
+- **L2**: Cloudflare R2 (`env.ASSETS`) under `_nextdeploy/cache/<assetVersion>/<key>.json` with per-request `AsyncLocalStorage`-isolated `ctx.waitUntil` writes, guarded `JSON.stringify`, and automatic `Buffer` revival for serialized `rscData`.
 - **Release Asset Fallback**: On cache miss for non-`FETCH` keys, loads build-time prerendered `.html` and `.rsc` files from `_nextdeploy/releases/<assetVersion>/<route>.{html,rsc}` (preserving `status: 404` for `/_not-found`), allowing `generateStaticParams` routes to serve both full HTML and client-side RSC Flight payloads without `NoFallbackError`.
 - **Global Registration**: Registered on `globalThis[Symbol.for("@next/cache-handlers")].FetchCache` inside `installNextServerGlobals()` so every per-route `IncrementalCache` instance in Next.js 15/16 uses it natively without falling back to `FileSystemCache` or invoking dynamic `import()`.
 
@@ -110,21 +110,21 @@ Implements Next.js's official `IncrementalCache` handler contract across three l
 | `next/dist/server/require-hook.js` | Replaced with a no-op hook map (avoids `Module.prototype.require` crash in ESM). |
 | `next/dist/server/load-manifest.external.js` | Replaced with a VFS + static chunk-registry shim (eliminates `vm.runInNewContext`). |
 | `next/dist/server/node-environment.js` | Replaced with the `AsyncLocalStorage`-only baseline (eliminates `process.listeners` crash and `node:crypto` warnings). |
-| `ensureProcessCompat()` | Polyfills missing/throwing `[unenv]` `process` properties (`listeners`, `on`/`off`/`emit`, `cwd`, `uptime`, `hrtime.bigint`, `stdout`, `stderr`, `versions`). |
-| Dev / experimental / static runtimes | Trims `*.runtime.dev.js`, `*-experimental.runtime.*`, `edge-runtime`, `react-dom/static`, `caniuse-lite`, `@swc/helpers`. |
+| `ensureProcessCompat()` & `node:process` | Routes `process` / `node:process` natively via `workerd` (plus a defense-in-depth `node:*` fallback so unlisted built-ins never fall through to crashing ESM `__require("node:...")`), and polyfills missing/throwing `[unenv]` properties (`listeners`, `on`/`off`/`emit`, `cwd`, `uptime`, `hrtime.bigint`, `stdout`, `stderr`, `versions`). |
+| Dev / experimental / alternate-bundler runtimes | Trims `*.runtime.dev.js`, `*-experimental.runtime.*`, `edge-runtime`, `react-dom/static`, `caniuse-lite`, `@swc/helpers`, and redirects untraced alternate-bundler runtimes (`app-page.runtime.prod.js` ↔ `app-page-turbo.runtime.prod.js`) in isolated tarball builds so duplicate runtimes are never bundled. |
+| Native `.node` binaries & build isolation | Rejects genuine `.node` native addons on disk (`Namespace: "file"`) at bundle time; anchors `node_modules` resolution strictly to the target standalone/project tree; stages into `.nextdeploy-cf-staging-*` and atomically promotes `.nextdeploy-cf` only after validation succeeds. |
 
-## Bundle Size & Compile Speed
+### 6. Machine-Readable Compatibility Report (`_nextdeploy/compat-report.json`)
 
-Measured on this exact documentation site (`nextdeployfrontend` — Next.js 16.0.10, Turbopack, React 19.2.0, 52 routes, Tailwind v4):
+Every build emits `<standalone>/.nextdeploy-cf/_nextdeploy/compat-report.json` containing the resolved engine, `min_compatibility_date` vs configured date, `bundle_sha256`, raw and gzipped byte counts, compile/esbuild timings, `native_builtins`, `partial_builtins` (`net`, `tls`, `dns`, `dns/promises`, `module`), `stubbed_app_modules` vs `stubbed_framework_modules`, `trimmed_packages`, detected Next.js feature capabilities, and Free (3 MiB) / Paid (10 MiB) size or compatibility warnings.
 
-- **`nextcompile` + in-process esbuild:** ~170 ms total
-- **Final `worker.mjs` size:** **6,432.6 KB raw / 1.60 MB gzipped** (fits even Cloudflare Workers' **3 MB gzipped free tier**)
+## Local Smoke Testing & Compatibility Lab
 
-## Local Smoke Testing Against Real Builds
-
-You can compile and execute any real Next.js standalone build locally using the opt-in Go smoke test:
+Compile and execute any real Next.js standalone build locally, or run the 7-scenario end-to-end Worker Compatibility Lab (`TestWorkerCompatibilityLab`):
 
 ```bash
 NEXTDEPLOY_TEST_STANDALONE=/path/to/app/.next/standalone \
-  go test -v -count=1 ./cli/internal/serverless -run TestBuildWorkerBundle_RealStandaloneSmoke
+  go test -v -count=1 ./cli/internal/serverless/cloudflare/adapter -run TestBuildWorkerBundle_RealStandaloneSmoke
+
+go test -race -v -count=1 ./cli/internal/serverless/cloudflare/adapter -run TestWorkerCompatibilityLab
 ```

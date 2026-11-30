@@ -74,3 +74,43 @@ test("renderToHtmlStreaming forwards bootstrap scripts and omits an empty list",
   await renderToHtmlStreaming(deps, fakeReact(), null, { scripts: [] }, {});
   assert.strictEqual(seen[1].bootstrapScripts, undefined, "empty list must be omitted, not passed");
 });
+
+// React 19's react-server-dom-webpack/client.edge reads
+// options.serverConsumerManifest.moduleMap inside createResponseFromOptions
+// (while React 18/canary read options.ssrManifest.moduleMap). Omitting
+// serverConsumerManifest throws: Cannot read properties of undefined (reading 'moduleMap').
+test("renderToHtmlStreaming passes both serverConsumerManifest and ssrManifest to createFromReadableStream", async () => {
+  let capturedOptions;
+  const manifest = {
+    moduleMap: { 42: { "*": { id: "chunk42", chunks: [] } } },
+    serverModuleMap: { act1: { id: "act1" } },
+    moduleLoading: { prefix: "/_next/" },
+  };
+  const deps = {
+    client: {
+      createFromReadableStream: (_stream, options) => {
+        capturedOptions = options;
+        // Mirror React 19 createResponseFromOptions dereferencing.
+        void options.serverConsumerManifest.moduleMap;
+        return Promise.resolve("r");
+      },
+    },
+    dom: {
+      renderToReadableStream: async () => "html-stream",
+    },
+  };
+
+  await renderToHtmlStreaming(deps, fakeReact(), null, { scripts: [], ssrManifest: manifest, nonce: "n-1" }, {});
+  assert.deepStrictEqual(capturedOptions.serverConsumerManifest, manifest);
+  assert.deepStrictEqual(capturedOptions.ssrManifest, manifest);
+  assert.strictEqual(capturedOptions.nonce, "n-1");
+
+  // Default manifest when caller omits ssrManifest must also carry serverModuleMap.
+  await renderToHtmlStreaming(deps, fakeReact(), null, { scripts: [] }, {});
+  assert.deepStrictEqual(capturedOptions.serverConsumerManifest, {
+    moduleMap: {},
+    serverModuleMap: null,
+    moduleLoading: null,
+  });
+  assert.deepStrictEqual(capturedOptions.ssrManifest, capturedOptions.serverConsumerManifest);
+});

@@ -5,7 +5,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
 import fsShim, { normalizeVFSPath, readFileSync, existsSync, statSync, readdirSync, promises as fsPromises } from "./vfs_fs_shim.mjs";
-import { invokeNodeHandler } from "./http_bridge.mjs";
+import { invokeNodeHandler, createStreamingServerResponse } from "./http_bridge.mjs";
 import { CloudflareCacheHandler, resetLocalCacheForTests } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 import {
@@ -241,7 +241,7 @@ test("dispatchNextServer runs guard, serves R2 static assets, and delegates dyna
   assert.equal(await robotsRes.text(), "User-agent: *");
 });
 
-test("dispatchNextServer serves SSG and fresh ISR HTML from R2, bypassing for RSC Flight and expired ISR", async () => {
+test("dispatchNextServer serves pure SSG from R2, routing RSC Flight and ISR through NextNodeServer", async () => {
   const freshDate = new Date();
   const staleDate = new Date(Date.now() - 120_000);
   const r2Assets = {
@@ -319,7 +319,8 @@ test("dispatchNextServer serves SSG and fresh ISR HTML from R2, bypassing for RS
   assert.equal(await rscRes.text(), "server:/docs/advanced/nextcompile");
   assert.equal(serverHits, 1);
 
-  // 3. Fresh ISR serves straight from R2 without invoking NextNodeServer.
+  // 3. ISR routes MUST pass through NextNodeServer -> CloudflareCacheHandler
+  //    so on-demand revalidatePath / revalidateTag is never bypassed by build-time R2 HTML.
   const freshRes = await dispatchNextServer(
     new Request("https://app.example.com/blog/fresh"),
     env,
@@ -327,10 +328,10 @@ test("dispatchNextServer serves SSG and fresh ISR HTML from R2, bypassing for RS
     { manifest, createServer },
   );
   assert.equal(freshRes.status, 200);
-  assert.equal(await freshRes.text(), "<h1>Fresh ISR</h1>");
-  assert.equal(serverHits, 1);
+  assert.equal(await freshRes.text(), "server:/blog/fresh");
+  assert.equal(serverHits, 2);
 
-  // 4. Expired ISR falls through to NextNodeServer for regeneration.
+  // 4. Expired ISR also passes through NextNodeServer for regeneration.
   const staleRes = await dispatchNextServer(
     new Request("https://app.example.com/blog/stale"),
     env,
@@ -339,7 +340,7 @@ test("dispatchNextServer serves SSG and fresh ISR HTML from R2, bypassing for RS
   );
   assert.equal(staleRes.status, 200);
   assert.equal(await staleRes.text(), "server:/blog/stale");
-  assert.equal(serverHits, 2);
+  assert.equal(serverHits, 3);
 });
 
 test("ensureProcessCompat polyfills minimal workerd process and replaces throwing unenv stubs", () => {
@@ -375,6 +376,14 @@ test("loadBuiltinModule resolves workerd node:* built-ins and VFS fs shims", () 
   assert.equal(typeof loadBuiltinModule("node:crypto")?.randomUUID, "function");
   assert.equal(loadBuiltinModule("process"), globalThis.process);
   assert.equal(loadBuiltinModule("os")?.platform(), "linux");
+  assert.equal(typeof loadBuiltinModule("node:stream/promises")?.pipeline, "function");
+  assert.equal(typeof loadBuiltinModule("timers/promises")?.setTimeout, "function");
+  assert.equal(typeof loadBuiltinModule("node:perf_hooks")?.performance?.now, "function");
+  assert.ok(loadBuiltinModule("node:net"));
+  assert.ok(loadBuiltinModule("node:dns"));
+  assert.ok(loadBuiltinModule("node:module"));
+  assert.ok(loadBuiltinModule("node:constants"));
+  assert.equal(loadBuiltinModule("sys"), loadBuiltinModule("util"));
   assert.equal(loadBuiltinModule("nonexistent-pkg"), undefined);
 });
 
@@ -477,4 +486,84 @@ test("CloudflareCacheHandler loads .segments/**/*.segment.rsc using VFS .meta se
   assert.ok(hit?.value?.segmentData instanceof Map);
   assert.equal(hit.value.segmentData.get("/_tree").toString("utf8"), "seg-tree-data");
   assert.equal(hit.value.segmentData.get("/docs/__PAGE__").toString("utf8"), "seg-page-data");
+});
+
+test("vfs statSync reports UTF-8 byte length for multibyte files", () => {
+  const multibyte = "NextDeploy — 🚀";
+  installNextServerGlobals({
+    vfs: {
+      files: { ".next/meta.json": multibyte },
+      dirs: { "": [".next"], ".next": ["meta.json"] },
+    },
+  });
+  const st = fsShim.statSync("/.next/meta.json");
+  assert.equal(st.size, Buffer.byteLength(multibyte, "utf8"));
+  assert.notEqual(st.size, multibyte.length);
+});
+
+test("http_bridge destroy before headersSent does not leak internal error text", async () => {
+  const { res, responsePromise } = createStreamingServerResponse("GET");
+  res.destroy(new Error("SECRET_DB_PASSWORD_LEAK"));
+  const response = await responsePromise;
+  assert.equal(response.status, 500);
+  const body = await response.text();
+  assert.equal(body, "Internal Server Error");
+  assert.ok(!body.includes("SECRET_DB_PASSWORD_LEAK"));
+});
+
+test("CloudflareCacheHandler bounds L1 cache with LRU eviction and tolerates circular values", async () => {
+  resetLocalCacheForTests();
+  globalThis.__nextdeployEnv = {
+    ASSETS: {
+      get: async () => null,
+      put: async () => {},
+    },
+  };
+  globalThis.__nextdeployWorkerCtx = null;
+
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  for (let i = 0; i < 270; i++) {
+    await handler.set(`/k/${i}`, { n: i });
+  }
+  // Oldest keys (0..13) were evicted; newest key remains hot in L1.
+  assert.equal(await handler.get("/k/0"), null);
+  const newest = await handler.get("/k/269");
+  assert.equal(newest?.value?.n, 269);
+
+  // Circular value must not throw from set() during R2 JSON serialization.
+  const circular = { name: "loop" };
+  circular.self = circular;
+  await handler.set("/circular", circular);
+  const circHit = await handler.get("/circular");
+  assert.equal(circHit?.value?.name, "loop");
+});
+
+test("dispatchNextServer populates Symbol.for('__cloudflare-context__') per request", async () => {
+  const dbBinding = { prepare: () => "d1" };
+  const env = { DB: dbBinding };
+  const workerCtx = { waitUntil: () => {} };
+  const cf = { country: "US" };
+  const req = new Request("https://hersi.dev/api/blog/comments");
+  Object.defineProperty(req, "cf", { value: cf });
+
+  let seenInside;
+  const res = await dispatchNextServer(req, env, workerCtx, {
+    manifest: { routes: { ssg: {}, isr: {} }, isr: {} },
+    createServer: async () => ({
+      getRequestHandler: () => (_nodeReq, nodeRes) => {
+        seenInside = globalThis[Symbol.for("__cloudflare-context__")];
+        nodeRes.statusCode = 200;
+        nodeRes.setHeader("content-type", "application/json");
+        nodeRes.end(JSON.stringify({ ok: seenInside?.env?.DB === dbBinding }));
+      },
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(seenInside?.env, env);
+  assert.equal(seenInside?.ctx, workerCtx);
+  assert.equal(seenInside?.cf, cf);
+  assert.equal(globalThis[Symbol.for("__cloudflare-context__")], undefined);
 });

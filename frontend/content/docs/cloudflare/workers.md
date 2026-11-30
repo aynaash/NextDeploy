@@ -2,7 +2,7 @@
 title: Workers Runtime
 lede: How NextDeploy compiles and runs Next.js 14, 15, and 16 (including native Turbopack) inside Cloudflare Workers (workerd) with nodejs_compat_v2, R2 asset serving, and a 1.60 MB gzipped Worker bundle.
 status: ready
-sourceRef: shared/nextcompile/, shared/nextcompile/runtime_src/nextserver/, cli/internal/serverless/cloudflare_adapter.go, cli/internal/serverless/cloudflare_bindings.go
+sourceRef: shared/nextcompile/, shared/nextcompile/runtime_src/nextserver/, cli/internal/serverless/cloudflare/adapter/, cli/internal/serverless/cloudflare/bindings.go
 related:
   - title: NextCompile (full reference)
     href: /docs/advanced/nextcompile
@@ -26,34 +26,37 @@ Instead of shipping third-party adapter npm packages or forcing `--webpack`, Nex
 
 ## Compatibility Date & Flags
 
-NextDeploy defaults to:
+Recommended configuration for Next.js 15/16 apps:
 
 ```yaml
 serverless:
   provider: cloudflare
   cloudflare:
     engine: auto # auto | nextserver | legacy
-    compatibility_date: "2025-04-01"
+    compatibility_date: "2026-05-01" # validated YYYY-MM-DD (min 2025-09-01 for node:fs)
     compatibility_flags:
-      - nodejs_compat_v2
+      - nodejs_compat # requires nodejs_compat or nodejs_compat_v2
 ```
 
-With `nodejs_compat_v2` on `2025-04-01`, `workerd` natively provides `node:async_hooks` (`AsyncLocalStorage`), `node:buffer`, `node:crypto`, `node:events`, `node:stream`, `node:path`, `node:url`, `node:util`, `node:zlib`, `node:assert`, `node:net`, `node:tls`, `node:dns`, and `node:module`.
+NextDeploy validates `compatibility_date` (`YYYY-MM-DD`) and requires `nodejs_compat` or `nodejs_compat_v2` before uploading. With `nodejs_compat` on modern `workerd`, Cloudflare natively provides `node:async_hooks` (`AsyncLocalStorage`), `node:buffer`, `node:constants`, `node:crypto`, `node:diagnostics_channel`, `node:events`, `node:path`, `node:perf_hooks`, `node:process`, `node:querystring`, `node:stream` (`stream/promises`, `stream/consumers`), `node:string_decoder`, `node:timers` (`timers/promises`), `node:url`, `node:util`, `node:zlib`, `node:assert`, and partial implementations of `node:net`, `node:tls`, `node:dns` (`dns/promises`), and `node:module`.
 
 For Node APIs that `workerd` does not implement (or leaves as throwing `[unenv]` stubs):
 
-- `fs` / `node:fs` / `node:fs/promises` → backed by NextDeploy's build-time Virtual Filesystem (`vfs_fs_shim.mjs`).
+- `fs` / `node:fs` / `node:fs/promises` → backed by NextDeploy's build-time Virtual Filesystem (`vfs_fs_shim.mjs`, reporting UTF-8 byte lengths in `statSync`).
 - `process.listeners`, `process.on`/`off`/`emit`, `process.cwd`, `process.uptime`, `process.hrtime.bigint`, `process.stdout`/`stderr` → polyfilled before boot by `ensureProcessCompat()`.
 - `vm.runInNewContext` (`evalManifest`) → replaced with static chunk-registry execution (100% CSP-compliant).
-- `tty`, `os`, `perf_hooks`, `child_process`, `worker_threads` → safe CJS stubs (`isatty: () => false`, real `globalThis.performance`).
+- `tty`, `os`, `child_process`, `worker_threads`, `http`, `https` → safe CJS stubs (`isatty: () => false`, real `globalThis.performance`); non-framework imports of stubbed built-ins log an explicit build warning and are recorded in `compat-report.json`.
+- Native `.node` binary addons → rejected at bundle time with an actionable error instead of copying unusable binaries.
 
-## Bundle Size & Tier Limits
+## Bundle Size, Compatibility Report & Build Guarantees
 
-Cloudflare enforces gzipped Worker script limits of **3 MB on the Free plan** and **10 MB on the Paid plan**.
+Cloudflare enforces gzipped Worker script limits of **3 MiB on the Free plan** and **10 MiB on the Paid plan**.
 
-NextDeploy automatically trims Next.js dev/experimental/edge-runtime bundles (`*.runtime.dev.js`, `*-experimental.runtime.*`, `react-dom/static`, `caniuse-lite`, `@swc/helpers`) and prints the top bundle contributors on every build:
+NextDeploy builds into an isolated staging directory (`.nextdeploy-cf-staging-*`) and atomically promotes `.nextdeploy-cf` only after bundling and validation succeed (preserving any prior good build on failure). On every build it trims dev/experimental/alternate-bundler runtimes, logs the top bundle contributors, and emits `.nextdeploy-cf/_nextdeploy/compat-report.json` with:
 
-- Full Next.js 16.0.10 + Turbopack + React 19.2.0 app (52 routes): **6,432.6 KB raw → 1.60 MB gzipped** (fits even the Free tier).
+- Engine, Next.js/React versions, `min_compatibility_date` vs configured date, and `bundle_sha256`
+- Raw & gzipped byte counts with automatic Free (`3 MiB`) / Paid (`10 MiB`) tier warnings
+- Full inventory of `native_builtins`, `partial_builtins`, `stubbed_app_modules`, `stubbed_framework_modules`, `trimmed_packages`, and detected Next.js feature capabilities
 
 ## Worker Exports & Bindings
 

@@ -102,6 +102,7 @@ export function buildSSRManifest(clientManifest) {
     // resolves every "use client" boundary to nothing and throws mid-render.
     // Pick the first NON-EMPTY mapping instead of the first defined one.
     moduleMap: firstNonEmpty(m.edgeSSRModuleMapping, m.ssrModuleMapping) || {},
+    serverModuleMap: m.serverModuleMap ?? null,
     moduleLoading: m.moduleLoading ?? null,
   };
 }
@@ -382,8 +383,14 @@ export function createStreamingRoot(React, rootPromise) {
  * as soon as the shell is ready.
  */
 export async function renderToHtmlStreaming(deps, React, flightForSSR, bootstrap, reqCtx) {
+  const ssrManifest = bootstrap.ssrManifest || {
+    moduleMap: {},
+    serverModuleMap: null,
+    moduleLoading: null,
+  };
   const rootPromise = deps.client.createFromReadableStream(flightForSSR, {
-    ssrManifest: bootstrap.ssrManifest || { moduleMap: {}, moduleLoading: null },
+    serverConsumerManifest: ssrManifest,
+    ssrManifest,
     nonce: bootstrap.nonce,
   });
 
@@ -427,7 +434,11 @@ export async function renderToHtml(flightStream, bootstrap = {}, reqCtx = undefi
   // lets both read it without re-rendering the RSC pass.
   const [forSSR, forInline] = flightStream.tee();
 
-  const ssrManifest = bootstrap.ssrManifest || { moduleMap: {}, moduleLoading: null };
+  const ssrManifest = bootstrap.ssrManifest || {
+    moduleMap: {},
+    serverModuleMap: null,
+    moduleLoading: null,
+  };
   let htmlStream;
   if (deps.React) {
     // M3 progressive streaming: suspend on rootPromise via React.use() so
@@ -442,6 +453,7 @@ export async function renderToHtml(flightStream, bootstrap = {}, reqCtx = undefi
   } else {
     // Backward-compatible M1 fallback for bundles predating standard-react vendoring.
     const element = await deps.client.createFromReadableStream(forSSR, {
+      serverConsumerManifest: ssrManifest,
       ssrManifest,
       nonce: bootstrap.nonce,
     });

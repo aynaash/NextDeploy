@@ -17,6 +17,7 @@ var (
 	planOnlyFlag         string
 	planDetailedExitCode bool
 	planJSONFlag         bool
+	planEnvironment      string
 )
 
 var planCmd = &cobra.Command{
@@ -39,6 +40,10 @@ time and are not part of the plan.`,
 		cfg, err := config.Load()
 		if err != nil {
 			log.Error("Failed to load config: %v", err)
+			os.Exit(1)
+		}
+		if err := applyEnvironmentOverride(cfg, planEnvironment); err != nil {
+			log.Error("%v", err)
 			os.Exit(1)
 		}
 
@@ -153,13 +158,21 @@ func renderPlanWarnings(r *serverless.PlanResult) {
 }
 
 var kindToModule = map[string]string{
-	"d1":         "dataplane",
-	"kv":         "dataplane",
-	"hyperdrive": "dataplane",
-	"queue":      "dataplane",
-	"vectorize":  "dataplane",
-	"ai_gateway": "dataplane",
-	"dns":        "edge",
+	"r2":                 "dataplane",
+	"d1":                 "dataplane",
+	"kv":                 "dataplane",
+	"hyperdrive":         "dataplane",
+	"queue":              "dataplane",
+	"queue_consumer":     "dataplane",
+	"vectorize":          "dataplane",
+	"ai_gateway":         "dataplane",
+	"secrets_store":      "dataplane",
+	"dispatch_namespace": "dataplane",
+	"workflow":           "dataplane",
+	"cron":               "edge",
+	"custom_domain":      "edge",
+	"dns":                "edge",
+	"zone_settings":      "edge",
 }
 
 var validModules = map[string]bool{
@@ -195,5 +208,6 @@ func init() {
 	planCmd.Flags().StringVar(&planOnlyFlag, "only", "", "Scope plan to module(s): comma-separated list of {dataplane,edge}")
 	planCmd.Flags().BoolVar(&planDetailedExitCode, "detailed-exitcode", false, "Exit code 2 when drift or infrastructure changes are detected (for CI/CD pipelines)")
 	planCmd.Flags().BoolVar(&planJSONFlag, "json", false, "Output machine-readable JSON plan for AI agents and scripts")
+	planCmd.Flags().StringVarP(&planEnvironment, "environment", "e", "", "Plan against a named environment (e.g. staging, pr-42)")
 	rootCmd.AddCommand(planCmd)
 }

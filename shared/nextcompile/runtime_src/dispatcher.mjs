@@ -28,7 +28,7 @@ import { serveStaticFromR2, serveSSGFromR2, serveISRFromR2, serveRootPublicFromR
 import { buildRouteContext } from "./route_match.mjs";
 import { buildRouteTrie, matchTrie } from "./route_trie.mjs";
 import { notFound, serverError } from "./errors.mjs";
-import { runWithContext, createRequestContext } from "./context.mjs";
+import { runWithContext, createRequestContext, runWithCloudflareContext } from "./context.mjs";
 import { renderRSC } from "./rsc.mjs";
 import { isServerAction, handleServerAction } from "./actions.mjs";
 import { initCacheIndex, isStale, clearStale } from "./cache.mjs";
@@ -62,37 +62,40 @@ export async function dispatch(request, env, ctx, tables) {
   globalThis.__nextdeployEnv = env;
   pushEnvIntoProcess(env);
 
-  try {
-    // Protection guard runs before everything else (IP / rate-limit / auth),
-    // ahead of static assets, short-circuits, and the user middleware stack.
-    // No-op when protection.json is null.
-    if (tables.guard && tables.protection) {
-      const blocked = await tables.guard(request, env, ctx, tables.protection);
-      if (blocked) return blocked;
+  return runWithCloudflareContext({ env, ctx, cf: request?.cf }, async () => {
+    try {
+      // Protection guard runs before everything else (IP / rate-limit / auth),
+      // ahead of static assets, short-circuits, and the user middleware stack.
+      // Skipped for internal Cloudflare triggers (scheduled cron / queue batches)
+      // and no-op when protection.json is null.
+      if (!tables.internalTrigger && tables.guard && tables.protection) {
+        const blocked = await tables.guard(request, env, ctx, tables.protection);
+        if (blocked) return blocked;
+      }
+
+      const short = await tryShortCircuits(request, env, ctx, pathname, tables);
+      if (short) return short;
+
+      // Middleware / proxy may rewrite the request. Thread the (possibly
+      // new) request back into subsequent stages.
+      const mw = await runMiddlewareStack(request, env, ctx, tables);
+      if (mw.response) return mw.response;
+      request = mw.request;
+
+      const staticRes = await tryStaticAsset(env, pathname, manifest);
+      if (staticRes) return staticRes;
+
+      const routed = await tryRouteDispatch(request, env, ctx, url, pathname, tables);
+      if (routed) return routed;
+
+      const publicRoot = await serveRootPublicFromR2(env, pathname, manifest);
+      if (publicRoot) return publicRoot;
+
+      return notFound();
+    } catch (err) {
+      return serverError(err);
     }
-
-    const short = await tryShortCircuits(request, env, ctx, pathname, tables);
-    if (short) return short;
-
-    // Middleware / proxy may rewrite the request. Thread the (possibly
-    // new) request back into subsequent stages.
-    const mw = await runMiddlewareStack(request, env, ctx, tables);
-    if (mw.response) return mw.response;
-    request = mw.request;
-
-    const staticRes = await tryStaticAsset(env, pathname, manifest);
-    if (staticRes) return staticRes;
-
-    const routed = await tryRouteDispatch(request, env, ctx, url, pathname, tables);
-    if (routed) return routed;
-
-    const publicRoot = await serveRootPublicFromR2(env, pathname, manifest);
-    if (publicRoot) return publicRoot;
-
-    return notFound();
-  } catch (err) {
-    return serverError(err);
-  }
+  });
 }
 
 function ensureCacheIndexInit(manifest) {

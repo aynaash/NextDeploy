@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	rollbackSteps    int
-	rollbackToCommit string
+	rollbackSteps       int
+	rollbackToCommit    string
+	rollbackEnvironment string
 )
 
 var rollbackCmd = &cobra.Command{
@@ -43,6 +44,10 @@ the commit must still be within the retention window.`,
 		cfg, err := config.Load()
 		if err != nil {
 			log.Error("Failed to load config: %v", err)
+			os.Exit(1)
+		}
+		if err := applyEnvironmentOverride(cfg, rollbackEnvironment); err != nil {
+			log.Error("%v", err)
 			os.Exit(1)
 		}
 
@@ -111,5 +116,6 @@ the commit must still be within the retention window.`,
 func init() {
 	rollbackCmd.Flags().IntVar(&rollbackSteps, "steps", 1, "number of deployments to walk back from the active one (max = retention, currently 5)")
 	rollbackCmd.Flags().StringVar(&rollbackToCommit, "to", "", "git commit (full or short SHA prefix) to roll back to; must be within the retention window")
+	rollbackCmd.Flags().StringVarP(&rollbackEnvironment, "environment", "e", "", "Rollback a named environment (e.g. staging, pr-42)")
 	rootCmd.AddCommand(rollbackCmd)
 }

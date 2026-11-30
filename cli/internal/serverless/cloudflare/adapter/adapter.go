@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -29,11 +30,12 @@ import (
 //     react-server-dom-webpack.
 //  2. Log the capability summary so operators see what the bundle supports
 //     before it deploys.
-//  3. Invoke `npx esbuild` to bundle worker_entry.mjs + all compiled Next
-//     modules it transitively imports into a single ESM Worker bundle.
+//  3. Invoke the in-process esbuild Go API (`api.Context` / `Rebuild`) to
+//     bundle worker_entry.mjs + all compiled Next modules it transitively
+//     imports into a single ESM Worker bundle.
 //  4. Return the final bundle path.
 //
-// Requires Node + npx on PATH for step 3. Every other step is pure Go.
+// Everything runs in-process in Go (no Node or npx subprocess required).
 //
 // `meta` may be nil for the static-export path (DeployCompute skips early in
 // that case), but every Worker-deploy call path supplies it.
@@ -44,19 +46,23 @@ func BuildWorkerBundle(
 	cfg *config.NextDeployConfig,
 	log *shared.Logger,
 ) (string, error) {
+	if log == nil {
+		log = shared.PackageLogger("cloudflare-adapter", "CF-ADAPTER")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("build cancelled: %w", err)
+	}
 	if _, err := os.Stat(standaloneDir); err != nil {
 		return "", fmt.Errorf("standalone dir not found: %w", err)
 	}
-
-	outDir := filepath.Join(standaloneDir, ".nextdeploy-cf")
-
-	// Blow away any previous build to guarantee a clean output tree. The
-	// compile is cheap and reproducible; incremental reuse isn't worth the
-	// risk of stale dispatch tables referencing removed routes.
-	if err := os.RemoveAll(outDir); err != nil {
-		return "", fmt.Errorf("clean prior build dir: %w", err)
+	absStandaloneDir, err := filepath.Abs(standaloneDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve standalone dir: %w", err)
 	}
+	standaloneDir = absStandaloneDir
 
+	// Validate configuration and inputs BEFORE creating or touching any output
+	// directory so invalid config never destroys a prior known-good bundle.
 	payload := toCompilePayload(meta, cfg)
 	prot, err := buildProtectionRuntime(cfg)
 	if err != nil {
@@ -68,46 +74,152 @@ func BuildWorkerBundle(
 	}
 	engine := nextcompile.Engine(cfCfg.ResolveEngine())
 
+	extensions, err := resolveExtensionPaths(standaloneDir, cfCfg)
+	if err != nil {
+		return "", fmt.Errorf("cloudflare extensions: %w", err)
+	}
+	var vfsInclude []string
+	if cfCfg != nil && cfCfg.Bundle != nil {
+		vfsInclude = cfCfg.Bundle.VFSInclude
+	}
+
+	// Build into an isolated staging directory and atomically promote into
+	// `.nextdeploy-cf` only after compilation, esbuild, and bundle validation
+	// all succeed. Concurrent builds never collide on staging dirs, and a failed
+	// build leaves the previous `.nextdeploy-cf` intact.
+	outDir := filepath.Join(standaloneDir, ".nextdeploy-cf")
+	stagingDir, err := os.MkdirTemp(standaloneDir, ".nextdeploy-cf-staging-*")
+	if err != nil {
+		return "", fmt.Errorf("create staging build dir: %w", err)
+	}
+	promoted := false
+	defer func() {
+		if !promoted {
+			_ = os.RemoveAll(stagingDir)
+		}
+	}()
+
+	buildStart := time.Now()
+	compileStart := time.Now()
 	bundle, err := nextcompile.Compile(ctx, nextcompile.CompileOpts{
 		StandaloneDir: standaloneDir,
 		Payload:       payload,
-		OutDir:        outDir,
+		OutDir:        stagingDir,
 		Target:        nextcompile.TargetCloudflareWorker,
 		Engine:        engine,
 		Protection:    prot,
+		Extensions:    extensions,
+		VFSInclude:    vfsInclude,
 		Log:           log,
 	})
 	if err != nil {
 		return "", fmt.Errorf("nextcompile: %w", err)
 	}
-	logBundleSummary(log, bundle)
+	compileDur := time.Since(compileStart)
+	features := logBundleSummary(log, bundle)
 
-	esbuildOut := filepath.Join(outDir, "worker.mjs")
-	metaPath := filepath.Join(outDir, "_nextdeploy", "esbuild-meta.json")
+	tracker := newCompatibilityTracker()
+	stagingBundleOut := filepath.Join(stagingDir, "worker.mjs")
+	stagingMetaPath := filepath.Join(stagingDir, "_nextdeploy", "esbuild-meta.json")
+	esbuildStart := time.Now()
 	if bundle.ResolvedEngine == nextcompile.EngineNextServer {
-		if err := runEsbuildNextServer(ctx, bundle.EntryPath, esbuildOut, metaPath, standaloneDir, log); err != nil {
+		if err = runEsbuildNextServer(ctx, bundle.EntryPath, stagingBundleOut, stagingMetaPath, stagingDir, standaloneDir, cfCfg, tracker, log); err != nil {
 			return "", fmt.Errorf("esbuild (nextserver): %w", err)
 		}
 	} else {
-		if err := runEsbuild(ctx, bundle.EntryPath, esbuildOut, metaPath, standaloneDir, log); err != nil {
+		if err = runEsbuild(ctx, bundle.EntryPath, stagingBundleOut, stagingMetaPath, stagingDir, standaloneDir, cfCfg, tracker, log); err != nil {
 			return "", fmt.Errorf("esbuild: %w", err)
 		}
 	}
+	esbuildDur := time.Since(esbuildStart)
 
-	info, err := os.Stat(esbuildOut)
-	if err != nil {
-		return "", fmt.Errorf("bundle output missing: %w", err)
+	if err := verifyWorkerClassExports(stagingMetaPath, cfCfg); err != nil {
+		return "", err
 	}
-	log.Info("Worker bundle ready: %s (%.1f KB)", esbuildOut, float64(info.Size())/1024)
+
+	rawBytes, gzipBytes, bundleSHA, err := inspectWorkerOutput(stagingBundleOut)
+	if err != nil {
+		return "", fmt.Errorf("bundle output validation failed: %w", err)
+	}
+
+	// Pre-upload gzipped bundle size gate (Cloudflare Paid limit is 10 MiB;
+	// configurable via serverless.cloudflare.bundle.max_gzip_mb).
+	maxGzipMB := 10.0
+	if cfCfg != nil && cfCfg.Bundle != nil && cfCfg.Bundle.MaxGzipMB > 0 {
+		maxGzipMB = cfCfg.Bundle.MaxGzipMB
+	}
+	gzipMB := float64(gzipBytes) / (1024 * 1024)
+	if gzipMB > maxGzipMB {
+		logBundleTopContributors(log, stagingMetaPath, stagingBundleOut)
+		return "", fmt.Errorf(
+			"worker bundle %.2f MiB gzipped exceeds limit %.1f MiB — externalize heavy packages via serverless.cloudflare.bundle.external",
+			gzipMB, maxGzipMB,
+		)
+	}
+
+	report := buildCompatibilityReport(
+		bundle, features, cfg, tracker,
+		rawBytes, gzipBytes, bundleSHA,
+		compileDur, esbuildDur, time.Since(buildStart),
+	)
+	emitCompatibilityReport(report, filepath.Join(stagingDir, "_nextdeploy", "compat-report.json"), log)
+	for _, w := range report.Warnings {
+		log.Warn("Compatibility: %s", w)
+	}
+
+	if err := promoteBuildDir(stagingDir, outDir); err != nil {
+		return "", fmt.Errorf("promote worker build dir: %w", err)
+	}
+	promoted = true
+
+	esbuildOut := filepath.Join(outDir, "worker.mjs")
+	metaPath := filepath.Join(outDir, "_nextdeploy", "esbuild-meta.json")
+	shortSHA := bundleSHA
+	if len(shortSHA) > 12 {
+		shortSHA = shortSHA[:12]
+	}
+	log.Info("Worker bundle ready: %s (%s raw, %s gzip, sha256=%s, %s)",
+		esbuildOut, humanBytes(rawBytes), humanBytes(gzipBytes), shortSHA, time.Since(buildStart).Round(time.Millisecond))
+
 	logBundleTopContributors(log, metaPath, esbuildOut)
 	return esbuildOut, nil
+}
+
+// promoteBuildDir atomically replaces outDir with stagingDir while preserving
+// outDir on error (if moving stagingDir into place fails, the prior outDir is
+// restored).
+func promoteBuildDir(stagingDir, outDir string) error {
+	var backupDir string
+	if _, err := os.Stat(outDir); err == nil {
+		backupDir = fmt.Sprintf("%s.prev-%d", outDir, time.Now().UnixNano())
+		if err := os.Rename(outDir, backupDir); err != nil {
+			return fmt.Errorf("move prior build aside: %w", err)
+		}
+	}
+	if err := os.Rename(stagingDir, outDir); err != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, outDir)
+		}
+		return fmt.Errorf("move staging build into place: %w", err)
+	}
+	if backupDir != "" {
+		_ = os.RemoveAll(backupDir)
+	}
+	return nil
 }
 
 // logBundleSummary prints a one-screen capability report. Operators should
 // be able to eyeball this and know whether the deploy will serve their app,
 // without having to grep the manifest.
-func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) {
-	f := bundleFeaturesFromManifest(bundle)
+func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) nextcompile.ManifestFeatures {
+	if log == nil || bundle == nil {
+		return nextcompile.ManifestFeatures{}
+	}
+	f := bundleFeaturesFromManifest(bundle, log)
+	hash := bundle.Stats.ContentHash
+	if len(hash) > 12 {
+		hash = hash[:12]
+	}
 	log.Info("─────────── nextcompile bundle ───────────")
 	log.Info("  Engine:         %s", bundle.ResolvedEngine)
 	log.Info("  Next.js:        %s", bundle.DetectedVersion.Raw)
@@ -120,25 +232,34 @@ func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) {
 			bundle.VendoredRSC.Version, bundle.VendoredRSC.BuildKind,
 			humanBytes(bundle.VendoredRSC.Bytes))
 	}
-	log.Info("  Bundle hash:    %s", bundle.Stats.ContentHash[:12])
+	log.Info("  Bundle hash:    %s", hash)
 	log.Info("  Bundle bytes:   %s (pre-esbuild)", humanBytes(bundle.Stats.BundleBytes))
 	log.Info("──────────────────────────────────────────")
 
 	for _, hint := range bundle.SuggestedBindings {
 		log.Debug("  binding hint: %s %q — %s", hint.Kind, hint.Name, hint.Reason)
 	}
+	return f
 }
 
 // bundleFeaturesFromManifest re-reads the emitted manifest to get the
 // Features struct. Compile doesn't currently return it on the bundle; doing
 // it here keeps the adapter independent of internal manifest structure.
-func bundleFeaturesFromManifest(bundle *nextcompile.CompiledBundle) nextcompile.ManifestFeatures {
+func bundleFeaturesFromManifest(bundle *nextcompile.CompiledBundle, log *shared.Logger) nextcompile.ManifestFeatures {
 	var m nextcompile.Manifest
 	data, err := os.ReadFile(bundle.ManifestPath) // #nosec G304 — reading our own output
 	if err != nil {
+		if log != nil {
+			log.Warn("Could not read manifest %s (%v) — feature summary may be incomplete", bundle.ManifestPath, err)
+		}
 		return nextcompile.ManifestFeatures{}
 	}
-	_ = json.Unmarshal(data, &m)
+	if err := json.Unmarshal(data, &m); err != nil {
+		if log != nil {
+			log.Warn("Malformed manifest %s (%v) — feature summary may be incomplete", bundle.ManifestPath, err)
+		}
+		return nextcompile.ManifestFeatures{}
+	}
 	return m.Features
 }
 
@@ -289,36 +410,35 @@ var optionalExternalPackages = []string{
 	"react-dom/server.edge",
 }
 
-// runEsbuild invokes `npx esbuild` against the generated entrypoint. Flags
-// are tuned for Cloudflare Workers:
+// runEsbuild invokes the in-process esbuild Go API against the generated
+// entrypoint for the legacy Worker engine. Options are tuned for Cloudflare Workers:
 //
-//   - --format=esm        Workers require ESM
-//   - --bundle            resolve all transitively-imported modules
-//   - --platform=node     use Node-style resolution (import "node:*")
-//   - --conditions=workerd,worker,node  prefer "workerd" then "worker"
+//   - FormatESModule      Workers require ESM
+//   - Bundle: true        resolve all transitively-imported modules
+//   - PlatformNode        use Node-style resolution (import "node:*")
+//   - Conditions: workerd, worker, node — prefer "workerd" then "worker"
 //     exports where present. The "workerd" condition is required for
 //     packages like pg-cloudflare and cloudflare:sockets consumers that
 //     ship runtime-specific entrypoints; without it they resolve to
 //     empty stubs at bundle time and fail at runtime with cryptic
 //     "X is not a constructor" errors.
-//   - --external:node:*   let the Worker runtime provide Node polyfills
-//   - --external:cloudflare:*   don't bundle CF platform modules
-//   - --loader:.json=json   dispatch.mjs imports manifest.json with JSON assertion
-//   - --minify-syntax + --minify-whitespace + --legal-comments=none:
+//   - External: node:*, cloudflare:* — let the Worker runtime provide Node polyfills
+//   - Loader: .json=json  dispatch.mjs imports manifest.json with JSON assertion
+//   - MinifySyntax + MinifyWhitespace + LegalCommentsNone:
 //     shrink the output without renaming identifiers. Keeping names
 //     readable matters because the same bundle is what shows up in
 //     Worker stack traces; a 3–5× byte reduction is worth the slight
-//     LOC cost vs. full --minify, which would mangle identifiers and
+//     LOC cost vs. full minification, which would mangle identifiers and
 //     make tail-time debugging miserable.
-//   - --metafile     dropped beside the bundle so we can report which
+//   - Metafile: true      dropped beside the bundle so we can report which
 //     modules contributed the most bytes (logBundleTopContributors).
 //
 // cwd is the standalone dir so relative imports in the compiled Next tree
 // resolve correctly.
-func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shared.Logger) error {
+func runEsbuild(ctx context.Context, entry, out, metaPath, outDir, cwd string, cfCfg *config.CloudflareConfig, tracker *compatibilityTracker, log *shared.Logger) error {
 	// Aliases redirect Next's public module specifiers to our runtime
 	// shims. Use absolute path to ensure esbuild resolves regardless of cwd.
-	runtimeRoot := filepath.Join(cwd, ".nextdeploy-cf", "_nextdeploy", "runtime")
+	runtimeRoot := filepath.Join(outDir, "_nextdeploy", "runtime")
 
 	asyncStorageShim := filepath.Join(runtimeRoot, "next_shims", "async_storages.mjs")
 	fastSetImmediateShim := filepath.Join(runtimeRoot, "next_shims", "fast_set_immediate.mjs")
@@ -336,26 +456,7 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shar
 		"next/dist/server/node-environment-extensions/fast-set-immediate.external":    fastSetImmediateShim,
 	}
 
-	var nodePaths []string
-	if nm := filepath.Join(cwd, "node_modules"); nm != "" {
-		if info, err := os.Stat(nm); err == nil && info.IsDir() {
-			nodePaths = append(nodePaths, nm)
-		}
-	}
-	if wd, err := os.Getwd(); err == nil {
-		curr := wd
-		for range 5 {
-			nm := filepath.Join(curr, "node_modules")
-			if info, err := os.Stat(nm); err == nil && info.IsDir() {
-				nodePaths = append(nodePaths, nm)
-			}
-			parent := filepath.Dir(curr)
-			if parent == curr {
-				break
-			}
-			curr = parent
-		}
-	}
+	nodePaths := collectNodePaths(cwd)
 
 	var reactServerPath string
 	for _, np := range nodePaths {
@@ -374,9 +475,14 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shar
 			}
 		}
 		if _, ok := alias["react-dom"]; !ok {
-			candidate := filepath.Join(np, "react-dom")
-			if _, err := os.Stat(candidate); err == nil {
-				alias["react-dom"] = candidate
+			for _, candidate := range []string{
+				filepath.Join(np, "react-dom"),
+				filepath.Join(np, "next", "dist", "compiled", "react-dom"),
+			} {
+				if _, err := os.Stat(candidate); err == nil {
+					alias["react-dom"] = candidate
+					break
+				}
 			}
 		}
 		if _, ok := alias["@opentelemetry/api"]; !ok {
@@ -386,15 +492,28 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shar
 			}
 		}
 	}
+	if rd, ok := alias["react-dom"]; ok {
+		alias["next/dist/compiled/react-dom"] = rd
+	}
 	if _, ok := alias["@opentelemetry/api"]; !ok {
 		alias["@opentelemetry/api"] = "next/dist/compiled/@opentelemetry/api"
 	}
 
 	externals := append([]string{"node:*", "cloudflare:*"}, optionalExternalPackages...)
+	if cfCfg != nil && cfCfg.Bundle != nil {
+		externals = append(externals, cfCfg.Bundle.External...)
+	}
+	loaders := map[string]api.Loader{
+		".json": api.LoaderJSON,
+	}
+	if cfCfg != nil && cfCfg.Bundle != nil && cfCfg.Bundle.WasmModules {
+		loaders[".wasm"] = api.LoaderFile
+	}
+	nativeHTTP := supportsNativeNodeHTTP(cfCfg)
 
 	log.Info("Bundling Worker via in-process esbuild (entry: %s)...", filepath.Base(entry))
 
-	result := api.Build(api.BuildOptions{
+	result, err := buildWithContext(ctx, api.BuildOptions{
 		EntryPoints: []string{entry},
 		Bundle:      true,
 		Platform:    api.PlatformNode,
@@ -412,10 +531,7 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shar
 			// dead-code elimination drops stripped next/dist/dev/* imports.
 			"process.env.__NEXT_DEV_SERVER": `""`,
 		},
-		Loader: map[string]api.Loader{
-			".node": api.LoaderCopy,
-			".json": api.LoaderJSON,
-		},
+		Loader:           loaders,
 		MinifySyntax:     true,
 		MinifyWhitespace: true,
 		LegalComments:    api.LegalCommentsNone,
@@ -425,13 +541,19 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shar
 			"js": "var __dirname = \"/\"; var __filename = \"/worker.mjs\"; globalThis.__dirname = \"/\"; globalThis.__filename = \"/worker.mjs\"; process.env.NEXT_RUNTIME = process.env.NEXT_RUNTIME || \"edge\";",
 		},
 		Plugins: []api.Plugin{
+			nativeAddonRejectPlugin(),
 			reactConditionPlugin(runtimeRoot, reactServerPath),
-			nodeBuiltinsPlugin(),
+			nodeBuiltinsPlugin(tracker, log, nativeHTTP),
 		},
 		AbsWorkingDir: cwd,
 		Outfile:       out,
 		Write:         true,
 	})
+	if err != nil {
+		return err
+	}
+
+	logEsbuildWarnings(log, result.Warnings)
 
 	if len(result.Errors) > 0 {
 		formatted := api.FormatMessages(result.Errors, api.FormatMessagesOptions{
@@ -443,44 +565,125 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, cwd string, log *shar
 	}
 
 	if result.Metafile != "" {
-		if err := os.MkdirAll(filepath.Dir(metaPath), 0o750); err == nil {
-			_ = os.WriteFile(metaPath, []byte(result.Metafile), 0o640)
+		if err := os.MkdirAll(filepath.Dir(metaPath), 0o750); err != nil {
+			log.Debug("Could not create metafile directory (%v) — continuing without bundle size report", err)
+		} else if err := os.WriteFile(metaPath, []byte(result.Metafile), 0o600); err != nil {
+			log.Debug("Could not write esbuild metafile (%v) — continuing without bundle size report", err)
 		}
 	}
 
 	return nil
 }
 
-func collectNodePaths(cwd string) []string {
+// collectNodePaths returns a strict, deterministic module resolution boundary
+// anchored exclusively to the target application's standalone directory.
+//
+// It never walks the NextDeploy process working directory or arbitrary parent
+// directories, preventing dependency contamination across unrelated projects.
+// When standaloneDir is a standard `<project>/<distDir>/standalone` layout,
+// `<project>/node_modules` is included as a secondary fallback for build-traced
+// peer packages (e.g. @opentelemetry/api, react-dom).
+func collectNodePaths(standaloneDir string) []string {
+	absStandalone, err := filepath.Abs(standaloneDir)
+	if err != nil {
+		absStandalone = standaloneDir
+	}
+
 	var nodePaths []string
-	if nm := filepath.Join(cwd, "node_modules"); nm != "" {
-		if info, err := os.Stat(nm); err == nil && info.IsDir() {
-			nodePaths = append(nodePaths, nm)
+	seen := make(map[string]struct{}, 2)
+	addIfDir := func(p string) {
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		if info, statErr := os.Stat(clean); statErr == nil && info.IsDir() {
+			seen[clean] = struct{}{}
+			nodePaths = append(nodePaths, clean)
 		}
 	}
-	if wd, err := os.Getwd(); err == nil {
-		curr := wd
-		for range 5 {
-			nm := filepath.Join(curr, "node_modules")
-			if info, err := os.Stat(nm); err == nil && info.IsDir() {
-				nodePaths = append(nodePaths, nm)
-			}
-			parent := filepath.Dir(curr)
-			if parent == curr {
-				break
-			}
-			curr = parent
+
+	addIfDir(filepath.Join(absStandalone, "node_modules"))
+
+	// If standaloneDir is `<project>/<distDir>/standalone` (e.g. `.next/standalone`),
+	// allow resolving from `<project>/node_modules` as a bounded project-local fallback.
+	if filepath.Base(absStandalone) == "standalone" {
+		distParent := filepath.Dir(absStandalone)
+		projectRoot := filepath.Dir(distParent)
+		if projectRoot != distParent && fileOrDirExists(filepath.Join(projectRoot, "package.json")) {
+			addIfDir(filepath.Join(projectRoot, "node_modules"))
 		}
 	}
 	return nodePaths
 }
 
+// buildWithContext runs an esbuild BuildOptions compilation with cooperative
+// context cancellation via api.Context + Cancel().
+func buildWithContext(ctx context.Context, opts api.BuildOptions) (api.BuildResult, error) {
+	if err := ctx.Err(); err != nil {
+		return api.BuildResult{}, fmt.Errorf("esbuild cancelled before start: %w", err)
+	}
+	buildCtx, ctxErr := api.Context(opts)
+	if ctxErr != nil {
+		formatted := api.FormatMessages(ctxErr.Errors, api.FormatMessagesOptions{
+			Kind:          api.ErrorMessage,
+			Color:         false,
+			TerminalWidth: 80,
+		})
+		return api.BuildResult{}, fmt.Errorf("esbuild context init failed:\n%s", strings.Join(formatted, "\n"))
+	}
+	defer buildCtx.Dispose()
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			buildCtx.Cancel()
+		case <-done:
+		}
+	}()
+
+	result := buildCtx.Rebuild()
+	close(done)
+
+	if err := ctx.Err(); err != nil {
+		return result, fmt.Errorf("esbuild cancelled: %w", err)
+	}
+	return result, nil
+}
+
+func logEsbuildWarnings(log *shared.Logger, warnings []api.Message) {
+	if log == nil || len(warnings) == 0 {
+		return
+	}
+	formatted := api.FormatMessages(warnings, api.FormatMessagesOptions{
+		Kind:          api.WarningMessage,
+		Color:         false,
+		TerminalWidth: 100,
+	})
+	for _, w := range formatted {
+		trimmed := strings.TrimSpace(w)
+		if trimmed != "" {
+			log.Debug("esbuild warning: %s", trimmed)
+		}
+	}
+}
+
 // runEsbuildNextServer bundles the NextNodeServer-backed Worker entrypoint
 // (supports both Turbopack and Webpack Next.js standalone outputs).
-func runEsbuildNextServer(_ context.Context, entry, out, metaPath, cwd string, log *shared.Logger) error {
-	runtimeRoot := filepath.Join(cwd, ".nextdeploy-cf", "_nextdeploy", "runtime")
+func runEsbuildNextServer(ctx context.Context, entry, out, metaPath, outDir, cwd string, cfCfg *config.CloudflareConfig, tracker *compatibilityTracker, log *shared.Logger) error {
+	runtimeRoot := filepath.Join(outDir, "_nextdeploy", "runtime")
 	nodePaths := collectNodePaths(cwd)
 	externals := append([]string{"node:*", "cloudflare:*"}, optionalExternalPackages...)
+	if cfCfg != nil && cfCfg.Bundle != nil {
+		externals = append(externals, cfCfg.Bundle.External...)
+	}
+	loaders := map[string]api.Loader{
+		".json": api.LoaderJSON,
+	}
+	if cfCfg != nil && cfCfg.Bundle != nil && cfCfg.Bundle.WasmModules {
+		loaders[".wasm"] = api.LoaderFile
+	}
+	nativeHTTP := supportsNativeNodeHTTP(cfCfg)
 
 	alias := map[string]string{
 		"@opentelemetry/api": "next/dist/compiled/@opentelemetry/api",
@@ -494,7 +697,7 @@ func runEsbuildNextServer(_ context.Context, entry, out, metaPath, cwd string, l
 
 	log.Info("Bundling NextServer Worker via in-process esbuild (entry: %s)...", filepath.Base(entry))
 
-	result := api.Build(api.BuildOptions{
+	result, err := buildWithContext(ctx, api.BuildOptions{
 		EntryPoints: []string{entry},
 		Bundle:      true,
 		Platform:    api.PlatformNode,
@@ -513,10 +716,7 @@ func runEsbuildNextServer(_ context.Context, entry, out, metaPath, cwd string, l
 			// dead-code elimination drops stripped next/dist/dev/* imports.
 			"process.env.__NEXT_DEV_SERVER": `""`,
 		},
-		Loader: map[string]api.Loader{
-			".node": api.LoaderCopy,
-			".json": api.LoaderJSON,
-		},
+		Loader:           loaders,
 		MinifySyntax:     true,
 		MinifyWhitespace: true,
 		LegalComments:    api.LegalCommentsNone,
@@ -525,15 +725,21 @@ func runEsbuildNextServer(_ context.Context, entry, out, metaPath, cwd string, l
 			"js": "var __dirname = \"/\"; var __filename = \"/worker.mjs\"; globalThis.__dirname = \"/\"; globalThis.__filename = \"/worker.mjs\"; if (typeof process !== \"undefined\" && process.env) { process.env.NODE_ENV = \"production\"; process.env.NEXT_RUNTIME = process.env.NEXT_RUNTIME || \"nodejs\"; }",
 		},
 		Plugins: []api.Plugin{
+			nativeAddonRejectPlugin(),
 			vfsFsPlugin(runtimeRoot),
-			nextServerTrimPlugin(runtimeRoot, nodePaths),
+			nextServerTrimPlugin(runtimeRoot, nodePaths, tracker),
 			dynamicRequirePatchPlugin(),
-			nodeBuiltinsPlugin(),
+			nodeBuiltinsPlugin(tracker, log, nativeHTTP),
 		},
 		AbsWorkingDir: cwd,
 		Outfile:       out,
 		Write:         true,
 	})
+	if err != nil {
+		return err
+	}
+
+	logEsbuildWarnings(log, result.Warnings)
 
 	if len(result.Errors) > 0 {
 		formatted := api.FormatMessages(result.Errors, api.FormatMessagesOptions{
@@ -545,11 +751,40 @@ func runEsbuildNextServer(_ context.Context, entry, out, metaPath, cwd string, l
 	}
 
 	if result.Metafile != "" {
-		if err := os.MkdirAll(filepath.Dir(metaPath), 0o750); err == nil {
-			_ = os.WriteFile(metaPath, []byte(result.Metafile), 0o600)
+		if err := os.MkdirAll(filepath.Dir(metaPath), 0o750); err != nil {
+			log.Debug("Could not create metafile directory (%v) — continuing without bundle size report", err)
+		} else if err := os.WriteFile(metaPath, []byte(result.Metafile), 0o600); err != nil {
+			log.Debug("Could not write esbuild metafile (%v) — continuing without bundle size report", err)
 		}
 	}
 	return nil
+}
+
+// nativeAddonRejectPlugin rejects genuine native `.node` binary addons during
+// bundling instead of copying an unexecutable binary alongside worker.mjs.
+//
+// Hooked on OnLoad (not OnResolve) so extensionless JS modules whose basename
+// ends in `.node` — such as Next.js's `require("./react-server.node")` which
+// resolves to `react-server.node.js` — are bundled normally, while real `.node`
+// files on disk fail with an actionable error.
+func nativeAddonRejectPlugin() api.Plugin {
+	return api.Plugin{
+		Name: "native-addon-reject",
+		Setup: func(build api.PluginBuild) {
+			build.OnLoad(api.OnLoadOptions{Filter: `\.node$`, Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				return api.OnLoadResult{
+					Errors: []api.Message{
+						{
+							Text: fmt.Sprintf(
+								"native Node addon %q cannot run on Cloudflare Workers — replace with a pure JS/WASM package or move it behind a remote service",
+								args.Path,
+							),
+						},
+					},
+				}, nil
+			})
+		},
+	}
 }
 
 // vfsFsPlugin routes `fs` / `node:fs` and `fs/promises` / `node:fs/promises`
@@ -595,7 +830,7 @@ func resolveNextCompiledReactServer(spec string, nodePaths []string) string {
 // referenced by NextNodeServer (sharp, swc, webpack, terser, telemetry, etc.)
 // and resolves our internal Cloudflare CacheHandler specifier + Next's compiled
 // react-server-dom-{webpack,turbopack} modules.
-func nextServerTrimPlugin(runtimeRoot string, nodePaths []string) api.Plugin {
+func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compatibilityTracker) api.Plugin {
 	cacheHandlerPath := filepath.Join(runtimeRoot, "nextserver", "cf_cache_handler.mjs")
 	trimFilter := `^(sharp|webpack|webpack/.*|terser|typescript|@next/swc-.*|@babel/.*|styled-jsx/macro|caniuse-lite|caniuse-lite/.*|browserslist|@vercel/og|react-dom/static|next/dist/compiled/webpack/.*|next/dist/compiled/edge-runtime.*|next/dist/compiled/next-server/.*-experimental\.runtime\..*|next/dist/compiled/next-server/.*\.runtime\.dev\.js|next/dist/telemetry/.*|next/dist/trace/.*|next/dist/build/.*)$`
 	return api.Plugin{
@@ -608,12 +843,53 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string) api.Plugin {
 				if resolved := resolveNextCompiledReactServer(args.Path, nodePaths); resolved != "" {
 					return api.OnResolveResult{Path: resolved}, nil
 				}
+				tracker.recordTrimmedPackage(args.Path, args.Importer)
+				return api.OnResolveResult{
+					Path:      args.Path,
+					Namespace: "next-trim-stub",
+				}, nil
+			})
+			// Next.js standalone NFT tracing only copies the active bundler's
+			// compiled server runtimes (e.g. `app-page-turbo.runtime.prod.js`
+			// for Turbopack, omitting `app-page.runtime.prod.js`). When building
+			// from an extracted standalone tarball without project-root
+			// node_modules, redirect missing sibling runtimes to the traced
+			// counterpart (or stub if unused) so esbuild does not fail on dead
+			// bundler branches in module.compiled.js.
+			build.OnResolve(api.OnResolveOptions{Filter: `^next/dist/compiled/next-server/.*\.runtime\.prod\.js$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if strings.Contains(args.Path, "-experimental.runtime.") {
+					tracker.recordTrimmedPackage(args.Path, args.Importer)
+					return api.OnResolveResult{
+						Path:      args.Path,
+						Namespace: "next-trim-stub",
+					}, nil
+				}
+				for _, np := range nodePaths {
+					cand := filepath.Join(np, filepath.FromSlash(args.Path))
+					if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+						return api.OnResolveResult{Path: cand}, nil
+					}
+				}
+				var alt string
+				if strings.Contains(args.Path, "-turbo.runtime.prod.js") {
+					alt = strings.Replace(args.Path, "-turbo.runtime.prod.js", ".runtime.prod.js", 1)
+				} else {
+					alt = strings.Replace(args.Path, ".runtime.prod.js", "-turbo.runtime.prod.js", 1)
+				}
+				for _, np := range nodePaths {
+					cand := filepath.Join(np, filepath.FromSlash(alt))
+					if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+						return api.OnResolveResult{Path: cand}, nil
+					}
+				}
+				tracker.recordTrimmedPackage(args.Path, args.Importer)
 				return api.OnResolveResult{
 					Path:      args.Path,
 					Namespace: "next-trim-stub",
 				}, nil
 			})
 			build.OnResolve(api.OnResolveOptions{Filter: trimFilter}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				tracker.recordTrimmedPackage(args.Path, args.Importer)
 				return api.OnResolveResult{
 					Path:      args.Path,
 					Namespace: "next-trim-stub",
@@ -640,8 +916,6 @@ module.exports = stub;
 		},
 	}
 }
-
-var dynamicRequireExprRe = regexp.MustCompile(`(^|[^\w.$])require\(\s*([^'"` + "`" + `\s][^)]*)\)`)
 
 const dynamicRequireHelper = `
 const __ndDynRequire = (spec) => {
@@ -672,25 +946,11 @@ const __ndDynImport = async (spec) => {
   if (loaded !== undefined) return loaded;
   const builtin = globalThis.__nextdeployLoadBuiltin?.(spec);
   if (builtin !== undefined) return { default: builtin, ...builtin };
-  return import(spec);
+  const err = new Error("Cannot find module '" + spec + "' (dynamic runtime import is not supported in Cloudflare Workers)");
+  err.code = "MODULE_NOT_FOUND";
+  throw err;
 };
 `
-
-func patchDynamicRequires(src string) string {
-	out := dynamicRequireExprRe.ReplaceAllStringFunc(src, func(match string) string {
-		// Never rewrite `function require(...)` declarations.
-		trimmed := strings.TrimSpace(match)
-		if strings.HasPrefix(trimmed, "require(") {
-			idx := strings.Index(src, match)
-			if idx >= 9 && strings.HasSuffix(strings.TrimSpace(src[:idx]), "function") {
-				return match
-			}
-		}
-		return dynamicRequireExprRe.ReplaceAllString(match, "${1}__ndDynRequire(${2})")
-	})
-	out = strings.ReplaceAll(out, "await dynamicImportEsmDefault(", "await __ndDynImport(")
-	return out
-}
 
 // dynamicRequirePatchPlugin rewrites dynamic `require(expr)` calls inside
 // Next.js's server internals and Turbopack's server chunk runtime so they
@@ -854,7 +1114,16 @@ module.exports = {
 					return api.OnLoadResult{}, err
 				}
 				src := string(raw)
-				patched := patchDynamicRequires(src)
+				patched, patchErr := patchDynamicRequires(src)
+				if patchErr != nil {
+					return api.OnLoadResult{
+						Errors: []api.Message{
+							{
+								Text: fmt.Sprintf("dynamic require rewrite failed in %s: %v", args.Path, patchErr),
+							},
+						},
+					}, nil
+				}
 				if patched == src {
 					return api.OnLoadResult{}, nil
 				}
@@ -869,15 +1138,16 @@ module.exports = {
 	}
 }
 
-// reactConditionPlugin resolves bare `react` imports per importer so a single
-// Worker bundle can hold both react.react-server (for RSC encoding) and the
-// standard React build (for react-dom/server.edge and Suspense use() streaming).
+// reactConditionPlugin resolves bare `react` (and Next's internal
+// `next/dist/compiled/react`) imports per importer so a single Worker bundle
+// can hold both react.react-server (for RSC encoding) and the standard React
+// build (for react-dom/server.edge and Suspense use() streaming).
 func reactConditionPlugin(runtimeRoot, reactServerPath string) api.Plugin {
 	ssrReact := filepath.Join(runtimeRoot, "vendor", "react", "index.mjs")
 	return api.Plugin{
 		Name: "react-dual-condition",
 		Setup: func(build api.PluginBuild) {
-			build.OnResolve(api.OnResolveOptions{Filter: `^react$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+			build.OnResolve(api.OnResolveOptions{Filter: `^(react|next/dist/compiled/react)$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				imp := filepath.ToSlash(args.Importer)
 				isSSRImporter := strings.Contains(imp, "/vendor/react-dom/") ||
 					strings.Contains(imp, "/vendor/react-server-dom-webpack/client.edge") ||
@@ -885,6 +1155,18 @@ func reactConditionPlugin(runtimeRoot, reactServerPath string) api.Plugin {
 				if isSSRImporter {
 					if info, err := os.Stat(ssrReact); err == nil && !info.IsDir() {
 						return api.OnResolveResult{Path: ssrReact}, nil
+					}
+					if reactServerPath != "" {
+						return api.OnResolveResult{
+							Errors: []api.Message{
+								{
+									Text: fmt.Sprintf(
+										"SSR module %q requires standard React (vendored at %s), refusing to fall back to react.react-server",
+										args.Importer, ssrReact,
+									),
+								},
+							},
+						}, nil
 					}
 				}
 				if reactServerPath != "" {
@@ -918,6 +1200,7 @@ var nativeNodeModules = map[string]bool{
 	"path":                true,
 	"path/posix":          true,
 	"path/win32":          true,
+	"process":             true,
 	"querystring":         true,
 	"module":              true,
 	"stream":              true,
@@ -964,16 +1247,41 @@ var stubNodeModules = map[string]bool{
 
 // nodeBuiltinsPlugin handles Node.js built-ins in the Worker bundle:
 //  1. Modules natively supported by Cloudflare Workers (workerd) via nodejs_compat
-//     (like util, path, crypto, buffer, http) are mapped to ESM bridge modules importing "node:<mod>".
-//  2. Modules not available in workerd (like fs, child_process) are stubbed with empty modules
-//     so require() calls inside dead code / try-catch do not break Cloudflare's upload validation.
-func nodeBuiltinsPlugin() api.Plugin {
+//     (like util, path, crypto, buffer, process) are mapped to ESM bridge modules
+//     importing "node:<mod>".
+//  2. Modules not available in workerd (like child_process, worker_threads, vm)
+//     are stubbed so dead-code / try-catch requires inside Next.js internals do
+//     not break Cloudflare's upload validation; when imported outside Next.js
+//     internals, a warning is logged so operators know the module is stubbed.
+func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativeHTTP ...bool) api.Plugin {
+	useNativeHTTP := len(nativeHTTP) > 0 && nativeHTTP[0]
+	var warnMu sync.Mutex
+	warned := make(map[string]struct{})
+	recordStub := func(specifier, importer string) {
+		fwInternal := isFrameworkInternalImporter(importer)
+		tracker.recordStubbedBuiltin(specifier, importer, fwInternal)
+		if log == nil || fwInternal {
+			return
+		}
+		key := specifier + "|" + importer
+		warnMu.Lock()
+		_, seen := warned[key]
+		if !seen {
+			warned[key] = struct{}{}
+		}
+		warnMu.Unlock()
+		if !seen {
+			log.Warn("Unsupported Node built-in %q imported by %s — stubbed with no-op proxy; runtime calls will not work on Cloudflare Workers", specifier, importer)
+		}
+	}
 	return api.Plugin{
 		Name: "node-builtins",
 		Setup: func(build api.PluginBuild) {
 			build.OnResolve(api.OnResolveOptions{Filter: `^(node:|[a-z0-9_/-]+$)`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				specifier := strings.TrimPrefix(args.Path, "node:")
-				if nativeNodeModules[specifier] {
+				isNative := nativeNodeModules[specifier] || (useNativeHTTP && (specifier == "http" || specifier == "https"))
+				if isNative {
+					tracker.recordNativeBuiltin(specifier)
 					prefixed := "node:" + specifier
 					if args.Kind == api.ResolveJSRequireCall {
 						return api.OnResolveResult{
@@ -987,6 +1295,17 @@ func nodeBuiltinsPlugin() api.Plugin {
 					}, nil
 				}
 				if stubNodeModules[specifier] {
+					recordStub(specifier, args.Importer)
+					return api.OnResolveResult{
+						Path:      specifier,
+						Namespace: "node-stub",
+					}, nil
+				}
+				// Any remaining `require("node:...")` would otherwise match External: "node:*"
+				// and compile to esbuild's ESM `__require("node:...")` which always throws
+				// "Dynamic require of ... is not supported" at runtime in workerd.
+				if strings.HasPrefix(args.Path, "node:") && args.Kind == api.ResolveJSRequireCall {
+					recordStub(specifier, args.Importer)
 					return api.OnResolveResult{
 						Path:      specifier,
 						Namespace: "node-stub",
@@ -1044,4 +1363,18 @@ module.exports = stub;
 			})
 		},
 	}
+}
+
+// isFrameworkInternalImporter reports whether importer belongs to Next.js's
+// own server internals, Turbopack's chunk runtime, or NextDeploy's runtime
+// shims — where conditional dead-code requires of Node-only modules are expected.
+func isFrameworkInternalImporter(importer string) bool {
+	if importer == "" {
+		return true
+	}
+	slash := filepath.ToSlash(importer)
+	return strings.Contains(slash, "/node_modules/next/") ||
+		strings.Contains(slash, "/node_modules/@next/") ||
+		strings.Contains(slash, "/[turbopack]") ||
+		strings.Contains(slash, "/.nextdeploy-cf")
 }

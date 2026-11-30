@@ -129,11 +129,18 @@ export function readFileSync(p, options) {
   return encodeContent(vfs.files[key], options);
 }
 
+function byteLengthUtf8(str) {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.byteLength(str, "utf8");
+  }
+  return new TextEncoder().encode(str).byteLength;
+}
+
 export function statSync(p, opts) {
   const key = normalizeVFSPath(p);
   const vfs = getVFS();
   if (Object.prototype.hasOwnProperty.call(vfs.files, key)) {
-    return makeStat(false, vfs.files[key].length);
+    return makeStat(false, byteLengthUtf8(vfs.files[key]));
   }
   if (key === "" || Object.prototype.hasOwnProperty.call(vfs.dirs, key)) {
     return makeStat(true, 0);

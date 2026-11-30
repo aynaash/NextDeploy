@@ -58,6 +58,24 @@ TypeError: Cannot set property setImmediate of #<Object> which has only a getter
   2. Next.js `16.4+` executes `install()` at module load inside `next/dist/server/node-environment-extensions/fast-set-immediate.external.js`, assigning `require("node:timers").setImmediate = patchedSetImmediate`, which throws on esbuild's read-only ESM namespace wrapper in Cloudflare Workers.
 - **Fix:** Update/rebuild the `nextdeploy` CLI binary (`nextdeploy update` or `go build -o ./bin/nextdeploy ./cli`) so `cli/internal/serverless/cloudflare/adapter/adapter.go` and `shared/nextcompile/runtime_src/next_shims/fast_set_immediate.mjs` include the updated `load-manifest.external.js` and `fast-set-immediate.external.js` shims, then re-run `nextdeploy ship`.
 
+### `Error: Failed to load external module node:process: Dynamic require of "node:process" is not supported`
+If markdown/MDX routes or Next.js 16 RSC `/_tree` segment prefetches (`GET /docs/...?_rsc=...`) return `HTTP 500` with:
+
+```text
+Error: Failed to load external module node:process: Error: Dynamic require of "node:process" is not supported
+    at Context.externalRequire [as x] (worker.mjs:...)
+```
+
+- **Cause:** Older adapter builds did not include `"process"` in `nativeNodeModules`, causing esbuild to leave `require("node:process")` (used by libraries like `vfile`) external and emit ESM `__require("node:process")`, which throws at runtime in `workerd`.
+- **Fix:** Update/rebuild the `nextdeploy` CLI binary (`nextdeploy update` or `go build -o ./bin/nextdeploy ./cli`) — `adapter.go` now maps `node:process` natively and enforces a defense-in-depth fallback so unlisted `require("node:...")` calls never emit `__require("node:...")` — and re-run `nextdeploy ship`.
+
+### `native Node addon "*.node" cannot run on Cloudflare Workers`
+- **Cause:** A dependency imported a compiled C++ `.node` binary addon (for example native `bcrypt`, `better-sqlite3`, or a native image/crypto binding), which Cloudflare `workerd` cannot execute. NextDeploy rejects genuine `.node` binaries on disk during bundling instead of uploading a broken Worker.
+- **Fix:** Replace the package with a pure JS / WebAssembly / Web Crypto alternative (e.g. `bcryptjs` or Web Crypto `SubtleCrypto`, Cloudflare D1/Hyperdrive instead of native SQLite), or move the workload behind an external HTTP service.
+
+### Inspecting `.nextdeploy-cf/_nextdeploy/compat-report.json`
+Every Worker compile writes `<standalone>/.nextdeploy-cf/_nextdeploy/compat-report.json` with the exact bundle SHA-256, raw/gzipped sizes, native vs. partial Node built-ins, any `stubbed_app_modules` (non-framework code importing unsupported built-ins), trimmed packages, and Free/Paid tier warnings. Check this file first when diagnosing unexpected runtime stubs or bundle bloat.
+
 ### `purge_cache: 401 Unauthorized` (non-fatal)
 Your deployment succeeded, but your Cloudflare API token is missing the **Zone → Cache Purge: Purge** permission. Add that permission in the Cloudflare dashboard to enable automatic edge cache purges.
 

@@ -22,10 +22,27 @@ import (
 
 // Record is one provisioned Cloudflare resource.
 type Record struct {
-	Kind      string `json:"kind"`       // d1, kv, hyperdrive, queue, vectorize, ai_gateway
-	Name      string `json:"name"`       // declared name
-	ID        string `json:"id"`         // CF resource UUID / identifier
-	UpdatedAt string `json:"updated_at"` // RFC3339, stamped by the caller
+	Kind       string `json:"kind"`                  // r2, d1, kv, hyperdrive, queue, queue_consumer, vectorize, ai_gateway, workflow, secrets_store, dispatch_namespace
+	Name       string `json:"name"`                  // declared name
+	ID         string `json:"id"`                    // CF resource UUID / identifier
+	UpdatedAt  string `json:"updated_at"`            // RFC3339, stamped by the caller
+	DeletedAt  string `json:"deleted_at,omitempty"`  // RFC3339 tombstone when destroyed
+	ConfigHash string `json:"config_hash,omitempty"` // SHA-256 fingerprint for idempotent plan checks (e.g. Hyperdrive)
+	Protected  bool   `json:"protected,omitempty"`   // Refuse deletion during teardown when true
+}
+
+// EffectiveTimestamp returns the most recent mutation timestamp on r (DeletedAt
+// if tombstoned more recently than UpdatedAt, otherwise UpdatedAt).
+func (r Record) EffectiveTimestamp() string {
+	if r.DeletedAt != "" && r.DeletedAt >= r.UpdatedAt {
+		return r.DeletedAt
+	}
+	return r.UpdatedAt
+}
+
+// IsDeleted reports whether this record is a deletion tombstone.
+func (r Record) IsDeleted() bool {
+	return r.DeletedAt != "" && r.DeletedAt >= r.UpdatedAt
 }
 
 // Manifest maps "kind:name" → Record.
@@ -43,22 +60,77 @@ func New() *Manifest {
 // build the "declared" set passed to Orphans.
 func Key(kind, name string) string { return kind + ":" + name }
 
-// Set records (or replaces) a resource.
+// Set records (or replaces) an active resource, preserving ConfigHash/Protected
+// if an existing non-deleted entry matches, and clearing any prior tombstone.
 func (m *Manifest) Set(kind, name, id, updatedAt string) {
 	if m.Resources == nil {
 		m.Resources = map[string]Record{}
 	}
-	m.Resources[Key(kind, name)] = Record{Kind: kind, Name: name, ID: id, UpdatedAt: updatedAt}
+	key := Key(kind, name)
+	prev := m.Resources[key]
+	m.Resources[key] = Record{
+		Kind:       kind,
+		Name:       name,
+		ID:         id,
+		UpdatedAt:  updatedAt,
+		ConfigHash: prev.ConfigHash,
+		Protected:  prev.Protected,
+	}
 }
 
-// Get returns the recorded resource, if any.
+// SetRecord writes a full Record verbatim (used by drivers setting ConfigHash /
+// Protected and by state_sync merges preserving tombstones).
+func (m *Manifest) SetRecord(rec Record) {
+	if m.Resources == nil {
+		m.Resources = map[string]Record{}
+	}
+	m.Resources[Key(rec.Kind, rec.Name)] = rec
+}
+
+// Tombstone marks a resource as deleted at deletedAt so remote state merges
+// never resurrect a destroyed resource from a stale peer copy.
+func (m *Manifest) Tombstone(kind, name, deletedAt string) {
+	if m.Resources == nil {
+		m.Resources = map[string]Record{}
+	}
+	key := Key(kind, name)
+	rec := m.Resources[key]
+	rec.Kind = kind
+	rec.Name = name
+	rec.DeletedAt = deletedAt
+	m.Resources[key] = rec
+}
+
+// Get returns the active (non-tombstoned) recorded resource, if any.
 func (m *Manifest) Get(kind, name string) (Record, bool) {
+	r, ok := m.Resources[Key(kind, name)]
+	if !ok || r.IsDeleted() {
+		return Record{}, false
+	}
+	return r, true
+}
+
+// GetRaw returns the raw record including tombstones (for state sync).
+func (m *Manifest) GetRaw(kind, name string) (Record, bool) {
 	r, ok := m.Resources[Key(kind, name)]
 	return r, ok
 }
 
-// List returns all records sorted by kind:name (deterministic).
+// List returns all active (non-tombstoned) records sorted by kind:name.
 func (m *Manifest) List() []Record {
+	out := make([]Record, 0, len(m.Resources))
+	for _, r := range m.Resources {
+		if r.IsDeleted() {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return Key(out[i].Kind, out[i].Name) < Key(out[j].Kind, out[j].Name) })
+	return out
+}
+
+// AllRecords returns every record including deletion tombstones, sorted by kind:name.
+func (m *Manifest) AllRecords() []Record {
 	out := make([]Record, 0, len(m.Resources))
 	for _, r := range m.Resources {
 		out = append(out, r)
@@ -67,12 +139,15 @@ func (m *Manifest) List() []Record {
 	return out
 }
 
-// Orphans returns recorded resources whose key is NOT in declared (the set of
+// Orphans returns active recorded resources whose key is NOT in declared (the set of
 // "kind:name" the user currently declares). These were provisioned earlier but
 // dropped from nextdeploy.yml — candidates for manual cleanup.
 func (m *Manifest) Orphans(declared map[string]bool) []Record {
 	var out []Record
 	for k, r := range m.Resources {
+		if r.IsDeleted() {
+			continue
+		}
 		if !declared[k] {
 			out = append(out, r)
 		}

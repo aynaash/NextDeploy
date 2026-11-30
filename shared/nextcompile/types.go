@@ -129,6 +129,14 @@ type CompileOpts struct {
 	// skips guarding.
 	Protection *protection.Runtime
 
+	// Extensions lists absolute paths to user TS/JS companion modules whose
+	// named exports (Durable Object classes, WorkflowEntrypoints, RPC
+	// WorkerEntrypoints) are re-exported from worker.mjs.
+	Extensions []string
+
+	// VFSInclude lists extra project-relative globs to inline into the VFS.
+	VFSInclude []string
+
 	// Verbose toggles per-step timing logs.
 	Verbose bool
 

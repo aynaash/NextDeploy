@@ -138,12 +138,12 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("emit chunk registry: %w", err)
 		}
-		entryPath, err = EmitNextServerEntry(opts.OutDir)
+		entryPath, err = EmitNextServerEntry(opts.OutDir, opts.Extensions...)
 		if err != nil {
 			return nil, fmt.Errorf("emit nextserver entry: %w", err)
 		}
 	} else {
-		entryPath, err = EmitWorkerEntry(opts.OutDir)
+		entryPath, err = EmitWorkerEntry(opts.OutDir, opts.Extensions...)
 		if err != nil {
 			return nil, fmt.Errorf("emit worker entry: %w", err)
 		}
@@ -196,10 +196,14 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 		ContentHash:      contentHash,
 	}
 
+	shortHash := stats.ContentHash
+	if len(shortHash) > 12 {
+		shortHash = shortHash[:12]
+	}
 	log.Info("nextcompile: complete in %s (routes=%d actions=%d elided=%d bytes=%d hash=%s)",
 		stats.Duration.Round(time.Millisecond),
 		stats.RouteCount, stats.ActionCount, stats.DeadRoutesElided,
-		stats.BundleBytes, stats.ContentHash[:12])
+		stats.BundleBytes, shortHash)
 
 	return &CompiledBundle{
 		BundleDir:         opts.OutDir,
