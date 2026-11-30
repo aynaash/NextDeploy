@@ -18,9 +18,12 @@ related:
 
 ## Why Cloudflare Workers with NextDeploy
 
+> **Works with the latest Next.js on day one — no adapter breakage.**
+> Unlike adapters such as OpenNext that try to shim Next.js into Cloudflare Workers by wrapping the webpack build output — and break when Next.js internals change (such as React vendoring in Next.js 16.4) — NextDeploy skips that entire layer. It takes the **Turbopack standalone output directly** and bundles its own Worker with a **Go adapter** (`nextserver` / `nextcompile`). No fragile JS shim, no webpack dependency, and no React version conflicts.
+
 Deploy directly into your own Cloudflare account with zero per-seat markup, global edge execution, zero cold-start Node containers, and native bindings to R2, D1, KV, Hyperdrive, Queues, Vectorize, Workers AI, and Durable Objects — all declared in `nextdeploy.yml` and provisioned automatically via `nextdeploy plan` / `nextdeploy ship`.
 
-This documentation site (`https://nextdeploy.org`) itself runs **Next.js 16.0.10 + Turbopack + React 19.2.0** on Cloudflare Workers via NextDeploy's `nextserver` engine.
+This documentation site (`https://nextdeploy.org`) itself runs **Next.js 16.4.6 + Turbopack + React 19.2.0** on Cloudflare Workers via NextDeploy's `nextserver` engine.
 
 ## Production Capabilities Matrix
 
@@ -30,13 +33,14 @@ This documentation site (`https://nextdeploy.org`) itself runs **Next.js 16.0.10
 | **App Router & Pages Router SSR (`ƒ`)** | ✅ **Ready** | Executed by Next.js's own `NextNodeServer` inside `workerd` (`nodejs_compat_v2`). |
 | **Static & SSG (`○`, `●`, `generateStaticParams`)** | ✅ **Ready** | Served from R2 (`env.ASSETS`) for both HTML and client-side RSC Flight navigations (`rsc: 1`). |
 | **Progressive RSC Streaming (`Suspense`, `loading.tsx`)** | ✅ **Ready** | Zero-buffering Web `ReadableStream` ↔ Node `ServerResponse` HTTP bridge. |
-| **ISR & On-Demand Revalidation** | ✅ **Ready** | R2 + KV `CloudflareCacheHandler` wired globally via `Symbol.for("@next/cache-handlers")`. |
+| **ISR & On-Demand Revalidation (`"use cache"`)** | ✅ **Ready** | R2 + KV `CloudflareCacheHandler` (entry + 16 MiB byte-budget LRU) registered for `FetchCache`, `Default`, and `Remote` on `Symbol.for("@next/cache-handlers")`. |
 | **API Routes & Server Actions** | ✅ **Ready** | Full App Router Route Handlers, mutations, `revalidatePath`, `revalidateTag`, cookies, and redirects. |
 | **Middleware & Proxy (`proxy.ts`)** | ✅ **Ready** | Runs ahead of route rendering for auth, headers, redirects, and rewrites. |
 | **Custom `not-found.tsx` & `error.tsx`** | ✅ **Ready** | Preserves true HTTP `404` / `500` status codes with custom error pages. |
-| **Edge Protection Guard** | ✅ **Ready** | IP allow/deny CIDR rules, KV rate limiting, and HMAC session cookie auth ahead of Next.js. |
-| **Cron Triggers (`scheduled`) & Queues (`queue`)** | ✅ **Ready** | Native Worker exports routed to `/api/cron` and `/api/queue/[name]`. |
-| **Custom Domains & Atomic Releases** | ✅ **Ready** | Automatic custom domain attachment and versioned R2 release prefixes. |
+| **Edge Protection Guard** | ✅ **Ready** | IPv4 & IPv6 CIDR allow/deny rules, KV or native Cloudflare `ratelimit` binding rate limiting, and HMAC session cookie auth ahead of Next.js. |
+| **Cron Triggers, Queues & Workflows** | ✅ **Ready** | Protected internal triggers for `/api/cron` and `/api/queue/[name]` (granular `{ ack, retry }` + DLQ), plus self-hosted Durable Objects & Workflows via `extensions`. |
+| **Multi-Environment Isolation & Canaries** | ✅ **Ready** | Per-environment resource auto-suffixing (`-e staging` / `-e pr-42`), `environments.*` overrides, `--canary <pct>` gradual rollouts, `nextdeploy promote`, `nextdeploy types`, and `nextdeploy dev`. |
+| **Custom Domains, Static Assets & Atomic Releases** | ✅ **Ready** | Automatic custom domain attachment, versioned R2 releases with 5-build auto-GC, optional native `workers_assets` mode, and scoped edge cache purge. |
 
 ## Architecture at a Glance
 

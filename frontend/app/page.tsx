@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Hero from "@/components/hero";
 import Features from "@/components/features";
 import Footer from "@/components/footer";
+import { buildVideoJsonLd } from "@/lib/videos";
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://nextdeploy.org";
 
@@ -46,19 +47,7 @@ const homeJsonLd = {
         },
       ],
     },
-    {
-      "@type": "VideoObject",
-      name: "How to deploy Next.js to a Linux VPS with NextDeploy",
-      description:
-        "Step-by-step tutorial showing zero-downtime Next.js deployment to a self-hosted Linux VPS using NextDeploy.",
-      thumbnailUrl: "https://i.ytimg.com/vi/9C8WNZSS5o0/hqdefault.jpg",
-      uploadDate: "2025-01-01T00:00:00Z",
-      embedUrl: "https://www.youtube.com/embed/9C8WNZSS5o0",
-      contentUrl: "https://www.youtube.com/watch?v=9C8WNZSS5o0",
-      publisher: {
-        "@id": `${siteUrl}/#organization`,
-      },
-    },
+    ...buildVideoJsonLd(siteUrl),
   ],
 };
 

@@ -1,8 +1,8 @@
 ---
 title: Cloudflare Queues & Background Jobs
-lede: Asynchronous message queuing, background worker jobs, and reliable event-driven pipelines on Cloudflare Workers.
+lede: Asynchronous message queuing, background worker jobs, granular ack/retry delivery, and Dead-Letter Queues on Cloudflare Workers.
 status: ready
-sourceRef: shared/config/types.go, shared/nextcompile/actions.go
+sourceRef: cli/internal/serverless/cloudflare/queues.go, shared/nextcompile/entry.go
 related:
   - title: Workers Runtime
     href: /docs/cloudflare/workers
@@ -12,7 +12,7 @@ related:
 
 ## Overview
 
-Web applications frequently require offloading heavy or non-critical operations (sending transactional emails, generating invoices, processing analytics events, running AI embeddings) out of the user-facing request path.
+Web applications frequently offload heavy or non-critical operations (sending transactional emails, generating invoices, processing analytics events, running AI embeddings) out of the user-facing request path.
 
 Cloudflare Queues provides reliable, at-least-once message delivery between Cloudflare Workers without managing Redis or Kafka clusters.
 
@@ -20,31 +20,47 @@ Cloudflare Queues provides reliable, at-least-once message delivery between Clou
 
 ## Configuration in `nextdeploy.yml`
 
-Declare your queues and consumer handlers:
+Declare your queues under `resources.queues` (including any Dead-Letter Queue) and wire producer + consumer settings under `bindings.queues`:
 
 ```yaml
-target:
-  type: serverless
-  provider: cloudflare
+version: "1.0"
+target_type: serverless
+
+app:
+  name: my-app
+  domain: app.example.com
+  environment: production
 
 serverless:
+  provider: cloudflare
   cloudflare:
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
     resources:
       queues:
-        - name: EMAIL_QUEUE
-          queue_name: transactional-emails
-          max_retries: 5
-          dead_letter_queue: email-dlq
-          consumer:
+        - name: transactional-emails
+        - name: email-dlq
+    bindings:
+      queues:
+        producers:
+          - name: EMAIL_QUEUE
+            queue: transactional-emails
+        consumers:
+          - queue: transactional-emails
+            max_retries: 5
             max_batch_size: 10
-            max_batch_timeout: 5 # seconds
+            max_batch_timeout: 5
+            max_concurrency: 4
+            retry_delay: 30
+            dead_letter_queue: email-dlq
 ```
 
 ---
 
 ## Publishing Messages from Next.js Server Actions
 
-In Next.js Server Components, Server Actions, or Route Handlers, publish messages directly to the queue:
+Access the `Queue` binding via `globalThis.__nextdeployEnv` in Server Actions or Route Handlers:
 
 ```typescript
 // app/actions/signup.ts
@@ -52,12 +68,9 @@ In Next.js Server Components, Server Actions, or Route Handlers, publish message
 
 export async function registerUser(formData: FormData) {
   const email = formData.get('email') as string;
-  
-  // Save user to database...
+  const env = (globalThis as { __nextdeployEnv?: CloudflareEnv }).__nextdeployEnv;
 
-  // Offload email sending to Cloudflare Queue
-  const queue = process.env.EMAIL_QUEUE; // Queue binding
-  await queue.send({
+  await env?.EMAIL_QUEUE.send({
     type: 'WELCOME_EMAIL',
     recipient: email,
     timestamp: Date.now(),
@@ -69,22 +82,32 @@ export async function registerUser(formData: FormData) {
 
 ---
 
-## Processing Messages in the Worker Consumer
+## Processing Messages in `/api/queue/[queueName]`
 
-NextDeploy's `nextcompile` compiler exposes the `queue(batch, env, ctx)` handler:
+NextDeploy's generated Worker `queue(batch, env, ctx)` handler dispatches each batch internally to `/api/queue/<queueName>` (external `fetch()` requests to `/api/queue/*` and `/api/cron` are automatically rejected with `403 Forbidden`):
 
 ```typescript
-// worker.ts (or integrated via nextcompile)
-export default {
-  async queue(batch, env) {
-    for (const message of batch.messages) {
-      const { type, recipient } = message.body;
-      if (type === 'WELCOME_EMAIL') {
-        await sendEmail(recipient);
-        message.ack(); // Acknowledge successful processing
-      }
+// app/api/queue/[name]/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+
+export async function POST(req: NextRequest) {
+  const { messages } = await req.json();
+  const ack: string[] = [];
+  const retry: string[] = [];
+
+  for (const msg of messages) {
+    try {
+      await sendEmail(msg.body.recipient);
+      ack.push(msg.id);
+    } catch {
+      retry.push(msg.id);
     }
-  },
-};
+  }
+
+  return NextResponse.json({ ack, retry });
+}
 ```
-Messages that fail processing after `max_retries` are automatically routed to the declared Dead-Letter Queue (DLQ).
+
+- Returning `{ ack: [...], retry: [...] }` acknowledges and retries individual messages cleanly.
+- Returning any `2xx` response without `{ ack, retry }` calls `batch.ackAll()`.
+- Returning any non-`2xx` response calls `batch.retryAll()` and throws so Cloudflare's `max_retries`, `retry_delay`, and `dead_letter_queue` policies trigger reliably.

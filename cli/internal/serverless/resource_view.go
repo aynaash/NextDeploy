@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 )
@@ -676,6 +677,9 @@ var reportTemplate = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 
 // GenerateResourceView creates a premium HTML report of the provisioned resources.
 func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap) (string, error) {
+	if isCloudflareResourceMap(resMap) {
+		return generateCloudflareResourceView(resMap)
+	}
 	provider := getProviderRules(resMap.DNSProvider)
 
 	// ── Cert status ────────────────────────────────────────────────────────────
@@ -840,4 +844,180 @@ func GenerateQuickReference(resMap ServerlessResourceMap) string {
 	}
 
 	return sb.String()
+}
+
+func isCloudflareResourceMap(resMap ServerlessResourceMap) bool {
+	if strings.EqualFold(resMap.Provider, "cloudflare") {
+		return true
+	}
+	return resMap.WorkerName != "" && resMap.CloudFrontID == "" && resMap.LambdaARN == ""
+}
+
+type cfReportData struct {
+	AppName              string
+	Environment          string
+	WorkerName           string
+	WorkerURL            string
+	CustomDomain         string
+	PrimaryURL           string
+	ActiveVersion        string
+	Status               string
+	R2BucketName         string
+	PlacementMode        string
+	BundleSizeKB         int64
+	BundleGzipKB         int64
+	Bindings             []core.BindingSummary
+	ProvisionedResources []core.ResourceSummary
+	Version              string
+	DeploymentTime       string
+}
+
+var cloudflareReportTemplate = template.Must(template.New("cf-report").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NextDeploy | Cloudflare Report: {{.AppName}}</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0a0b10; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 40px 20px; }
+  .wrap { max-width: 1020px; margin: 0 auto; }
+  .badge { display: inline-block; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: #fb923c; background: rgba(249,115,22,.14); border: 1px solid rgba(249,115,22,.35); padding: 4px 12px; border-radius: 99px; margin-bottom: 14px; }
+  h1 { font-size: 2.2rem; margin-bottom: 6px; }
+  .sub { color: #94a3b8; margin-bottom: 28px; font-size: .95rem; }
+  .banner { background: rgba(16,185,129,.12); border: 1px solid #10b981; border-radius: 14px; padding: 18px 22px; margin-bottom: 28px; }
+  .banner a { color: #6ee7b7; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 28px; }
+  .card { background: #12141e; border: 1px solid rgba(255,255,255,.08); border-radius: 14px; padding: 18px; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #64748b; margin-bottom: 6px; }
+  .val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88rem; color: #f8fafc; word-break: break-all; }
+  h2 { font-size: 1.1rem; margin: 24px 0 12px; color: #fdba74; }
+  table { width: 100%; border-collapse: collapse; background: #12141e; border: 1px solid rgba(255,255,255,.08); border-radius: 12px; overflow: hidden; margin-bottom: 24px; }
+  th, td { text-align: left; padding: 10px 14px; border-top: 1px solid rgba(255,255,255,.06); font-size: .88rem; }
+  thead th { background: rgba(249,115,22,.12); border-top: none; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #cbd5e1; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #93c5fd; }
+  footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.08); color: #64748b; font-size: .8rem; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="badge">☁️ NextDeploy · Cloudflare Workers Report</div>
+  <h1>{{.AppName}}</h1>
+  <p class="sub">Environment: <strong>{{.Environment}}</strong> · Status: <strong>{{.Status}}</strong> · {{.DeploymentTime}}</p>
+
+  {{if .PrimaryURL}}
+  <div class="banner">
+    <strong>Live Endpoint:</strong> <a href="{{.PrimaryURL}}" target="_blank">{{.PrimaryURL}}</a>
+  </div>
+  {{end}}
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Cloudflare Worker</div>
+      <div class="val">{{.WorkerName}}</div>
+    </div>
+    <div class="card">
+      <div class="label">Active Version</div>
+      <div class="val">{{if .ActiveVersion}}{{.ActiveVersion}}{{else}}latest{{end}}</div>
+    </div>
+    <div class="card">
+      <div class="label">R2 Asset Bucket</div>
+      <div class="val">{{.R2BucketName}}</div>
+    </div>
+    <div class="card">
+      <div class="label">Bundle Size</div>
+      <div class="val">{{if .BundleSizeKB}}{{.BundleSizeKB}} KB raw ({{.BundleGzipKB}} KB gzip){{else}}—{{end}}</div>
+    </div>
+    {{if .PlacementMode}}
+    <div class="card">
+      <div class="label">Placement</div>
+      <div class="val">{{.PlacementMode}}</div>
+    </div>
+    {{end}}
+    {{if .WorkerURL}}
+    <div class="card">
+      <div class="label">Workers.dev URL</div>
+      <div class="val"><a href="{{.WorkerURL}}" target="_blank" style="color:#93c5fd;">{{.WorkerURL}}</a></div>
+    </div>
+    {{end}}
+  </div>
+
+  {{if .Bindings}}
+  <h2>Worker Bindings ({{len .Bindings}})</h2>
+  <table>
+    <thead><tr><th>Binding</th><th>Kind</th><th>Target</th></tr></thead>
+    <tbody>
+      {{range .Bindings}}
+      <tr><td><code>{{.Name}}</code></td><td>{{.Type}}</td><td><code>{{.Target}}</code></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{end}}
+
+  {{if .ProvisionedResources}}
+  <h2>Provisioned Cloudflare Resources ({{len .ProvisionedResources}})</h2>
+  <table>
+    <thead><tr><th>Kind</th><th>Name</th><th>Resource ID</th></tr></thead>
+    <tbody>
+      {{range .ProvisionedResources}}
+      <tr><td>{{.Kind}}</td><td><code>{{.Name}}</code></td><td><code>{{.ID}}</code></td></tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{end}}
+
+  <footer>Generated by NextDeploy {{.Version}} · Cloudflare Workers + R2</footer>
+</div>
+</body>
+</html>
+`))
+
+func generateCloudflareResourceView(resMap ServerlessResourceMap) (string, error) {
+	env := resMap.Environment
+	if env == "" {
+		env = "production"
+	}
+	primaryURL := resMap.WorkerURL
+	if resMap.CustomDomain != "" {
+		d := strings.TrimPrefix(strings.TrimPrefix(resMap.CustomDomain, "https://"), "http://")
+		primaryURL = "https://" + d
+	}
+	status := resMap.Status
+	if status == "" {
+		status = "Online"
+	}
+	data := cfReportData{
+		AppName:              resMap.AppName,
+		Environment:          env,
+		WorkerName:           resMap.WorkerName,
+		WorkerURL:            resMap.WorkerURL,
+		CustomDomain:         resMap.CustomDomain,
+		PrimaryURL:           primaryURL,
+		ActiveVersion:        resMap.ActiveVersion,
+		Status:               status,
+		R2BucketName:         resMap.S3BucketName,
+		PlacementMode:        resMap.PlacementMode,
+		BundleSizeKB:         resMap.BundleSizeKB,
+		BundleGzipKB:         resMap.BundleGzipKB,
+		Bindings:             resMap.Bindings,
+		ProvisionedResources: resMap.ProvisionedResources,
+		Version:              shared.Version,
+		DeploymentTime:       resMap.DeploymentTime.Format("Mon Jan 2 15:04:05 MST 2006"),
+	}
+	var buf bytes.Buffer
+	if err := cloudflareReportTemplate.Execute(&buf, data); err != nil {
+		return "", fmt.Errorf("failed to render cloudflare report template: %w", err)
+	}
+	reportsDir := filepath.Join(".nextdeploy", "reports")
+	if err := os.MkdirAll(reportsDir, 0o750); err != nil {
+		return "", fmt.Errorf("failed to create reports directory: %w", err)
+	}
+	timestamp := resMap.DeploymentTime.Format("20060102-150405")
+	reportPath := filepath.Join(reportsDir, fmt.Sprintf("%s-%s-report.html", resMap.AppName, timestamp))
+	if err := os.WriteFile(reportPath, buf.Bytes(), 0o600); err != nil {
+		return "", fmt.Errorf("failed to write report: %w", err)
+	}
+	latestPath := filepath.Join(reportsDir, fmt.Sprintf("%s-latest.html", resMap.AppName))
+	_ = os.WriteFile(latestPath, buf.Bytes(), 0o600)
+	return reportPath, nil
 }

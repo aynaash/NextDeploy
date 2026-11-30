@@ -21,6 +21,12 @@ export default function Navbar() {
               Documentation
             </Link>
             <Link
+              href="/videos"
+              className="text-sm font-medium text-muted-400 hover:text-white transition-colors"
+            >
+              Videos &amp; Talks
+            </Link>
+            <Link
               href="/routes"
               className="text-sm font-medium text-muted-400 hover:text-white transition-colors"
             >

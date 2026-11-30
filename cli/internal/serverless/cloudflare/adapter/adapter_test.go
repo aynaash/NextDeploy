@@ -266,6 +266,80 @@ const React = require("react"); const ReactDOM = require("react-dom"); export de
 	}
 }
 
+// TestBuildWorkerBundle_UnifiesNextCompiledReactAndReactDOM verifies that when
+// react-dom and react-server-dom-webpack are vendored from Next's
+// node_modules/next/dist/compiled/* tree, react-dom/server.edge's
+// `require("next/dist/compiled/react")` resolves to the vendored standard
+// React build (not a duplicate compiled React copy) and `next/dist/compiled/react-dom`
+// aliases to the single react-dom package.
+func TestBuildWorkerBundle_UnifiesNextCompiledReactAndReactDOM(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "package.json"), `{
+		"name": "next16-compiled-react",
+		"dependencies": {"next":"16.0.10","react":"19.2.0"}
+	}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"),
+		`const React = require("react"); export default function Page(){ return React; }`)
+
+	// Standard react + react-server build under node_modules/react.
+	writeTestFile(t, filepath.Join(dir, "node_modules", "react", "package.json"),
+		`{"name":"react","version":"19.2.0","main":"index.js"}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "react", "react.react-server.js"),
+		`'use strict'; exports.createElement = function(){ return "rsc"; };`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "react", "cjs", "react.production.js"),
+		`'use strict'; exports.use = function(){ return "__VENDORED_STANDARD_REACT__"; }; exports.createElement = function(){};`)
+
+	// Compiled react + react-dom + react-server-dom-webpack under next/dist/compiled/*.
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react", "package.json"),
+		`{"name":"react","version":"19.2.0","main":"index.js"}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react", "index.js"),
+		`module.exports = require("./cjs/react.production.js");`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react", "cjs", "react.production.js"),
+		`'use strict'; exports.use = function(){ return "__DUPLICATE_COMPILED_REACT__"; }; exports.createElement = function(){};`)
+
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-dom", "package.json"),
+		`{"name":"react-dom","version":"19.2.0","main":"index.js"}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-dom", "index.js"),
+		`module.exports = require("./cjs/react-dom.production.js");`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-dom", "cjs", "react-dom.production.js"),
+		`'use strict'; exports.version = '19.2.0';`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-dom", "cjs", "react-dom-server.edge.production.js"),
+		`'use strict'; const React = require("next/dist/compiled/react"); const ReactDOM = require("next/dist/compiled/react-dom"); exports.renderToReadableStream = function(){ return [React, ReactDOM]; };`)
+
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack", "package.json"),
+		`{"name":"react-server-dom-webpack","version":"19.2.0"}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack", "cjs", "react-server-dom-webpack-server.edge.production.js"),
+		`'use strict'; const React = require("react"); exports.renderToReadableStream = function(){ return React; };`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack", "cjs", "react-server-dom-webpack-client.edge.production.js"),
+		`'use strict'; const ReactDOM = require("react-dom"); exports.createFromReadableStream = function(){ return ReactDOM; };`)
+
+	meta := &nextcore.NextCorePayload{
+		AppName:    "next16-compiled-react",
+		DistDir:    ".next",
+		OutputMode: nextcore.OutputModeStandalone,
+		NextBuildMetadata: nextcore.NextBuildMetadata{
+			BuildID:      "build-100",
+			HasAppRouter: true,
+		},
+	}
+
+	log := shared.PackageLogger("test", "TEST")
+	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
+	if err != nil {
+		t.Fatalf("BuildWorkerBundle failed: %v", err)
+	}
+	bundled, err := os.ReadFile(workerOut)
+	if err != nil {
+		t.Fatalf("read worker.mjs: %v", err)
+	}
+	if strings.Contains(string(bundled), "__DUPLICATE_COMPILED_REACT__") {
+		t.Fatalf("worker.mjs pulled in duplicate next/dist/compiled/react instead of routing to vendored standard react")
+	}
+	if !strings.Contains(string(bundled), "__VENDORED_STANDARD_REACT__") {
+		t.Fatalf("worker.mjs missing vendored standard react")
+	}
+}
+
 // TestBuildWorkerBundle_NextServerTurbopackEndToEnd verifies the full
 // NextNodeServer + Virtual FS + Turbopack chunk-registry pipeline end to end:
 // compiles a synthetic Turbopack Next 16 standalone tree via BuildWorkerBundle,
@@ -402,16 +476,19 @@ exports.externalRequire = function(id) {
 `)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"), `
 const rt = require("../chunks/ssr/[turbopack]_runtime.js");
+const staticProcess = require("node:process");
 exports.probeBuiltins = async function() {
   const pathMod = rt.externalRequire("node:path");
   const fsPromises = rt.externalRequire("node:fs/promises");
   const fsSync = rt.externalRequire("fs");
   const cryptoMod = rt.externalRequire("node:crypto");
+  const processMod = rt.externalRequire("node:process");
   const joined = pathMod.join(".next", "BUILD_ID");
   const syncVal = fsSync.readFileSync(joined, "utf8").trim();
   const asyncVal = (await fsPromises.readFile(joined, "utf8")).trim();
   const digest = cryptoMod.createHash("sha256").update(syncVal).digest("hex").slice(0, 8);
-  return { joined, syncVal, asyncVal, digest };
+  const procCwd = typeof (staticProcess.cwd || staticProcess.default?.cwd) === "function" && typeof processMod.cwd === "function";
+  return { joined, syncVal, asyncVal, digest, procCwd };
 };
 `)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "require.js"), `
@@ -463,7 +540,7 @@ const res = await worker.fetch(new Request("https://app.example.com/"), {}, { wa
 const text = await res.text();
 if (res.status !== 200) throw new Error("status=" + res.status + " body=" + text);
 const data = JSON.parse(text);
-if (data.syncVal !== "turbo-builtins-1" || data.asyncVal !== "turbo-builtins-1" || !data.digest) {
+if (data.syncVal !== "turbo-builtins-1" || data.asyncVal !== "turbo-builtins-1" || !data.digest || !data.procCwd) {
   throw new Error("unexpected payload: " + text);
 }
 console.log("OK:" + text);
@@ -524,6 +601,230 @@ for (const p of ["/api/health", "/", "/docs"]) {
 	t.Logf("Node execution output:\n%s", string(out))
 	if err != nil {
 		t.Fatalf("worker execution failed: %v", err)
+	}
+}
+
+func TestCollectNodePaths_StrictBoundary(t *testing.T) {
+	root := t.TempDir()
+	// Unrelated parent node_modules outside the project must never be included.
+	if err := os.MkdirAll(filepath.Join(root, "node_modules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	projectDir := filepath.Join(root, "my-app")
+	standaloneDir := filepath.Join(projectDir, ".next", "standalone")
+	writeTestFile(t, filepath.Join(projectDir, "package.json"), `{"name":"my-app"}`)
+	if err := os.MkdirAll(filepath.Join(projectDir, "node_modules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(standaloneDir, "node_modules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := collectNodePaths(standaloneDir)
+	if len(paths) != 2 {
+		t.Fatalf("expected exactly 2 nodePaths (standalone + project), got %v", paths)
+	}
+	if paths[0] != filepath.Join(standaloneDir, "node_modules") {
+		t.Errorf("expected standalone node_modules first, got %s", paths[0])
+	}
+	if paths[1] != filepath.Join(projectDir, "node_modules") {
+		t.Errorf("expected project node_modules second, got %s", paths[1])
+	}
+	for _, p := range paths {
+		if p == filepath.Join(root, "node_modules") {
+			t.Errorf("leaked ancestor node_modules %s", p)
+		}
+	}
+}
+
+func TestBuildWorkerBundle_RejectsNativeNodeAddon(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "package.json"), `{
+		"name": "native-addon-test",
+		"dependencies": {"next":"16.4.6","react":"19.2.0"}
+	}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "BUILD_ID"), `addon-1`)
+	writeTestFile(t, filepath.Join(dir, ".next", "routes-manifest.json"), `{"version":3,"basePath":""}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "required-server-files.json"), `{"config":{}}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "chunks", "ssr", "[turbopack]_runtime.js"), `module.exports = {};`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "native.node"), `fake-binary`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"), `module.exports = require("./native.node");`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
+module.exports = class NextNodeServer {
+  async prepare() {}
+  getRequestHandler() { return async () => {}; }
+};
+`)
+
+	meta := &nextcore.NextCorePayload{
+		AppName:    "native-addon-test",
+		DistDir:    ".next",
+		OutputMode: nextcore.OutputModeStandalone,
+		NextBuildMetadata: nextcore.NextBuildMetadata{
+			BuildID:      "addon-1",
+			HasAppRouter: true,
+		},
+	}
+
+	_, err := BuildWorkerBundle(context.Background(), dir, meta, nil, nil)
+	if err == nil {
+		t.Fatal("expected BuildWorkerBundle to reject .node native addon import")
+	}
+	if !strings.Contains(err.Error(), "native Node addon") {
+		t.Fatalf("expected native Node addon error, got: %v", err)
+	}
+}
+
+func TestBuildWorkerBundle_CancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := BuildWorkerBundle(ctx, t.TempDir(), nil, nil, nil)
+	if err == nil {
+		t.Fatal("expected error for cancelled context")
+	}
+	if !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("expected cancellation error, got: %v", err)
+	}
+}
+
+func TestLogBundleSummary_ShortHashAndMalformedManifestSafe(t *testing.T) {
+	dir := t.TempDir()
+	badManifest := filepath.Join(dir, "manifest.json")
+	writeTestFile(t, badManifest, `{not valid json`)
+
+	log := shared.PackageLogger("test", "TEST")
+	// Must not panic on nil bundle, short hash, or malformed manifest.
+	logBundleSummary(log, nil)
+	logBundleSummary(nil, &nextcompile.CompiledBundle{})
+	logBundleSummary(log, &nextcompile.CompiledBundle{
+		ManifestPath: badManifest,
+		Stats: nextcompile.CompileStats{
+			ContentHash: "abc",
+		},
+	})
+}
+
+func TestBuildWorkerBundle_PreservesPriorBuildOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	priorDir := filepath.Join(dir, ".nextdeploy-cf")
+	priorWorker := filepath.Join(priorDir, "worker.mjs")
+	writeTestFile(t, priorWorker, `// prior known-good worker bundle`)
+
+	// Trigger a compile failure (missing package.json / invalid standalone tree)
+	// and verify the prior .nextdeploy-cf/worker.mjs is completely untouched
+	// and no staging directories are left behind.
+	if _, err := BuildWorkerBundle(context.Background(), dir, nil, nil, nil); err == nil {
+		t.Fatal("expected BuildWorkerBundle to fail on empty standalone dir")
+	}
+
+	got, err := os.ReadFile(priorWorker) // #nosec G304
+	if err != nil {
+		t.Fatalf("prior worker.mjs was destroyed by failed build: %v", err)
+	}
+	if string(got) != `// prior known-good worker bundle` {
+		t.Fatalf("prior worker.mjs contents altered: %q", string(got))
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".nextdeploy-cf-staging-") {
+			t.Errorf("leftover staging directory not cleaned up: %s", e.Name())
+		}
+	}
+}
+
+func TestBuildWorkerBundle_RelativeStandaloneDir(t *testing.T) {
+	root := t.TempDir()
+	standaloneDir := filepath.Join(root, ".next", "standalone")
+	if err := os.MkdirAll(standaloneDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(standaloneDir, "package.json"), `{"name":"rel-app","dependencies":{"next":"16.4.6","react":"19.2.0"}}`)
+	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "next", "package.json"), `{"name":"next","version":"16.4.6"}`)
+	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "next", "dist", "server", "next-server.js"), `
+class NextNodeServer {
+  constructor(opts) { this.opts = opts; }
+  getRequestHandler() {
+    return async (_req, res) => { res.statusCode = 200; res.end("ok"); };
+  }
+}
+module.exports = NextNodeServer;
+module.exports.default = NextNodeServer;
+`)
+	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "react", "package.json"), `{"name":"react","version":"19.2.0"}`)
+	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "react", "index.js"), `module.exports = {};`)
+	writeTestFile(t, filepath.Join(standaloneDir, ".next", "BUILD_ID"), "rel-build")
+	writeTestFile(t, filepath.Join(standaloneDir, ".next", "required-server-files.json"), `{"config":{"output":"standalone"}}`)
+	writeTestFile(t, filepath.Join(standaloneDir, ".next", "routes-manifest.json"), `{"version":3,"basePath":"","staticRoutes":[],"dynamicRoutes":[]}`)
+	writeTestFile(t, filepath.Join(standaloneDir, ".next", "server", "app-paths-manifest.json"), `{"/page":"app/page.js"}`)
+	writeTestFile(t, filepath.Join(standaloneDir, ".next", "server", "chunks", "[turbopack]_runtime.js"), `module.exports = {};`)
+	writeTestFile(t, filepath.Join(standaloneDir, ".next", "server", "app", "page.js"), `module.exports = {};`)
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	meta := &nextcore.NextCorePayload{AppName: "rel-app"}
+	workerOut, err := BuildWorkerBundle(context.Background(), filepath.Join(".next", "standalone"), meta, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildWorkerBundle with relative standaloneDir failed: %v", err)
+	}
+	if !filepath.IsAbs(workerOut) {
+		t.Errorf("expected absolute worker output path, got %q", workerOut)
+	}
+}
+
+func TestBuildWorkerBundle_IsolatedTarballTurbopackRuntimesAndTrimmedNodeSuffix(t *testing.T) {
+	// Simulates DeployCompute extracting a standalone tarball into a temp dir
+	// (no parent project node_modules), where Next.js NFT tracing only kept
+	// `app-page-turbo.runtime.prod.js` and omitted `app-page.runtime.prod.js`
+	// and `react-server-dom-webpack/server.node`.
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "package.json"), `{"name":"tarball-app","dependencies":{"next":"16.4.6","react":"19.2.0"}}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "package.json"), `{"name":"next","version":"16.4.6"}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "next-server", "app-page-turbo.runtime.prod.js"), `
+module.exports = { runtime: "turbo-prod" };
+`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
+const rsdw = require("react-server-dom-webpack/server.node");
+const appPage = process.env.TURBOPACK
+  ? require("next/dist/compiled/next-server/app-page-turbo.runtime.prod.js")
+  : require("next/dist/compiled/next-server/app-page.runtime.prod.js");
+const pages = require("next/dist/compiled/next-server/pages.runtime.prod.js");
+class NextNodeServer {
+  constructor(opts) { this.opts = opts; this.rt = appPage.runtime; this.rsdw = !!rsdw; this.pages = !!pages; }
+  getRequestHandler() {
+    return async (_req, res) => { res.statusCode = 200; res.end(this.rt); };
+  }
+}
+module.exports = NextNodeServer;
+module.exports.default = NextNodeServer;
+`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "react", "package.json"), `{"name":"react","version":"19.2.0"}`)
+	writeTestFile(t, filepath.Join(dir, "node_modules", "react", "index.js"), `module.exports = {};`)
+	writeTestFile(t, filepath.Join(dir, ".next", "BUILD_ID"), "tar-build")
+	writeTestFile(t, filepath.Join(dir, ".next", "required-server-files.json"), `{"config":{"output":"standalone"}}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "routes-manifest.json"), `{"version":3,"basePath":"","staticRoutes":[],"dynamicRoutes":[]}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "app-paths-manifest.json"), `{"/page":"app/page.js"}`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "chunks", "[turbopack]_runtime.js"), `module.exports = {};`)
+	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"), `module.exports = {};`)
+
+	meta := &nextcore.NextCorePayload{AppName: "tarball-app"}
+	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildWorkerBundle on isolated tarball standalone failed: %v", err)
+	}
+	if _, err := os.Stat(workerOut); err != nil {
+		t.Fatalf("worker.mjs missing: %v", err)
 	}
 }
 

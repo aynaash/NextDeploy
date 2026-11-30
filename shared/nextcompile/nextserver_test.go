@@ -98,4 +98,7 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 	if !strings.Contains(string(entryBytes), "next/dist/server/next-server.js") {
 		t.Errorf("worker_entry.mjs should target next/dist/server/next-server.js")
 	}
+	if !strings.Contains(chunksSrc, `decodeURIComponent`) || !strings.Contains(chunksSrc, `file://`) {
+		t.Errorf("chunks.mjs normalizeModuleKey must decode file:// URLs for dynamic routes")
+	}
 }

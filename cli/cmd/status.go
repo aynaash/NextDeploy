@@ -16,7 +16,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var statusJSONFlag bool
+var (
+	statusJSONFlag    bool
+	statusEnvironment string
+)
 
 var statusCmd = &cobra.Command{
 	Use:   "status",
@@ -27,6 +30,10 @@ var statusCmd = &cobra.Command{
 		cfg, err := config.Load()
 		if err != nil {
 			log.Error("Failed to load config: %v", err)
+			os.Exit(1)
+		}
+		if err := applyEnvironmentOverride(cfg, statusEnvironment); err != nil {
+			log.Error("%v", err)
 			os.Exit(1)
 		}
 
@@ -134,6 +141,8 @@ func statusServerless(ctx context.Context, log *shared.Logger, cfg *config.NextD
 	probeURL := ""
 	if resMap.CustomDomain != "" {
 		probeURL = resMap.CustomDomain
+	} else if resMap.WorkerURL != "" {
+		probeURL = resMap.WorkerURL
 	} else if resMap.CloudFrontDomain != "" {
 		probeURL = resMap.CloudFrontDomain
 	} else if resMap.FunctionURL != "" {
@@ -203,6 +212,15 @@ func statusServerless(ctx context.Context, log *shared.Logger, cfg *config.NextD
 	if resMap.CustomDomain != "" {
 		fmt.Printf("Domain:        https://%s\n", strings.TrimPrefix(strings.TrimPrefix(resMap.CustomDomain, "https://"), "http://"))
 	}
+	if resMap.WorkerURL != "" {
+		fmt.Printf("Worker URL:    %s\n", resMap.WorkerURL)
+	}
+	if resMap.PlacementMode != "" {
+		fmt.Printf("Placement:     %s\n", resMap.PlacementMode)
+	}
+	if resMap.BundleSizeKB > 0 {
+		fmt.Printf("Bundle Size:   %d KB raw (%d KB gzip)\n", resMap.BundleSizeKB, resMap.BundleGzipKB)
+	}
 	if resMap.CloudFrontDomain != "" {
 		fmt.Printf("CloudFront:    %s\n", resMap.CloudFrontDomain)
 	}
@@ -220,28 +238,20 @@ func statusServerless(ctx context.Context, log *shared.Logger, cfg *config.NextD
 		fmt.Printf("SSL Status:    %s\n", resMap.CertificateStatus)
 	}
 
-	if providerName == "cloudflare" && cfg.Serverless.Cloudflare != nil && cfg.Serverless.Cloudflare.Bindings != nil {
-		b := cfg.Serverless.Cloudflare.Bindings
-		var bindings []string
-		for _, d1 := range b.D1 {
-			bindings = append(bindings, fmt.Sprintf("%s (d1)", d1.Name))
-		}
-		for _, r2 := range b.R2 {
-			bindings = append(bindings, fmt.Sprintf("%s (r2)", r2.Name))
-		}
-		for _, kv := range b.KV {
-			bindings = append(bindings, fmt.Sprintf("%s (kv)", kv.Name))
-		}
-		for _, h := range b.Hyperdrive {
-			bindings = append(bindings, fmt.Sprintf("%s (hyperdrive)", h.Name))
-		}
-		if b.Queues != nil {
-			for _, q := range b.Queues.Producers {
-				bindings = append(bindings, fmt.Sprintf("%s (queue)", q.Name))
+	if providerName == "cloudflare" {
+		if len(resMap.Bindings) > 0 {
+			parts := make([]string, 0, len(resMap.Bindings))
+			for _, b := range resMap.Bindings {
+				parts = append(parts, fmt.Sprintf("%s (%s)", b.Name, b.Type))
 			}
+			fmt.Printf("Bindings:      %s\n", strings.Join(parts, ", "))
 		}
-		if len(bindings) > 0 {
-			fmt.Printf("Bindings:      %s\n", strings.Join(bindings, ", "))
+		if len(resMap.ProvisionedResources) > 0 {
+			parts := make([]string, 0, len(resMap.ProvisionedResources))
+			for _, r := range resMap.ProvisionedResources {
+				parts = append(parts, fmt.Sprintf("%s:%s", r.Kind, r.Name))
+			}
+			fmt.Printf("Resources:     %s\n", strings.Join(parts, ", "))
 		}
 	}
 
@@ -292,5 +302,6 @@ func probeEndpoint(ctx context.Context, rawURL string) probeResult {
 
 func init() {
 	statusCmd.Flags().BoolVar(&statusJSONFlag, "json", false, "Output machine-readable JSON status for AI agents and scripts")
+	statusCmd.Flags().StringVarP(&statusEnvironment, "environment", "e", "", "Check status for a named environment (e.g. staging, pr-42)")
 	rootCmd.AddCommand(statusCmd)
 }

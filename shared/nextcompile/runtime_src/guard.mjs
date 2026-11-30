@@ -84,22 +84,91 @@ function ipv4ToInt(ip) {
 }
 
 /**
- * Does `ip` match the list entry `rule`? A rule is either an exact address or
- * an IPv4 CIDR block ("10.0.0.0/8"). Operators reasonably expect CIDR to work;
- * before this it was exact-match only and a CIDR entry silently matched
- * nothing — an allowlist that quietly denied everyone.
+ * Parse an IPv6 address (including `::` compression and IPv4-mapped `::ffff:a.b.c.d`)
+ * into a 128-bit BigInt, or null if invalid.
+ */
+function ipv6ToBigInt(ip) {
+  if (!ip || !ip.includes(":")) return null;
+  // Strip optional zone ID (e.g. %eth0)
+  const clean = ip.split("%")[0].toLowerCase();
+  const dbl = clean.split("::");
+  if (dbl.length > 2) return null;
+
+  const parseSide = (side) => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const groups = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = ipv4ToInt(tok);
+        if (v4 === null) return null;
+        groups.push((v4 >>> 16) & 0xffff, v4 & 0xffff);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        groups.push(parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+
+  const left = parseSide(dbl[0]);
+  if (left === null) return null;
+  let groups;
+  if (dbl.length === 2) {
+    const right = parseSide(dbl[1]);
+    if (right === null) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groups = [...left, ...new Array(missing).fill(0), ...right];
+  } else {
+    if (left.length !== 8) return null;
+    groups = left;
+  }
+
+  let val = 0n;
+  for (const g of groups) {
+    val = (val << 16n) | BigInt(g);
+  }
+  return val;
+}
+
+/**
+ * Does `ip` match the list entry `rule`? Supports exact addresses, IPv4 CIDR
+ * blocks ("10.0.0.0/8"), and IPv6 CIDR blocks ("2001:db8::/32").
  */
 export function ipMatches(ip, rule) {
   if (!ip || !rule) return false;
   if (ip === rule) return true;
 
   const slash = rule.indexOf("/");
-  if (slash < 0) return false;
+  if (slash < 0) {
+    // Also allow canonical IPv6 equality (e.g. 2001:0db8::1 vs 2001:db8::1)
+    if (ip.includes(":") && rule.includes(":")) {
+      const a = ipv6ToBigInt(ip);
+      const b = ipv6ToBigInt(rule);
+      return a !== null && b !== null && a === b;
+    }
+    return false;
+  }
 
+  const baseStr = rule.slice(0, slash);
   const bits = Number(rule.slice(slash + 1));
-  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  if (!Number.isInteger(bits) || bits < 0) return false;
 
-  const base = ipv4ToInt(rule.slice(0, slash));
+  if (baseStr.includes(":") || ip.includes(":")) {
+    if (bits > 128) return false;
+    const base = ipv6ToBigInt(baseStr);
+    const addr = ipv6ToBigInt(ip);
+    if (base === null || addr === null) return false;
+    if (bits === 0) return true;
+    const shift = BigInt(128 - bits);
+    return (base >> shift) === (addr >> shift);
+  }
+
+  if (bits > 32) return false;
+  const base = ipv4ToInt(baseStr);
   const addr = ipv4ToInt(ip);
   if (base === null || addr === null) return false;
 
@@ -303,26 +372,41 @@ export async function runGuard(request, env, ctx, cfg, nowMs = Date.now()) {
   // 1. IP gate.
   if (ipDenied(ip, cfg)) return new Response("Forbidden", { status: 403 });
 
-  // 2. Rate limit.
+  // 2. Rate limit (native Cloudflare ratelimit binding or KV-backed fixed window).
   if (cfg.rateLimit && matchesAny(path, cfg.rateLimit.paths)) {
-    const kv = env?.[cfg.rateLimit.kvBinding];
-    if (!kv) {
-      // Misconfig: the binding is declared in protection config but not bound.
-      // Fail CLOSED rather than silently un-limit — a missing binding must not
-      // quietly disable a rate limit meant to throttle brute-force/login abuse.
-      console.error(`rate_limit kvBinding "${cfg.rateLimit.kvBinding}" not bound`);
-      return new Response("Service Unavailable", { status: 503 });
-    }
-    // An unknown IP ("") keys one shared bucket. That is deliberate: with no
-    // trustworthy client identity the only safe options are one shared limit
-    // or no limit, and no limit is worse. On Cloudflare cf-connecting-ip is
-    // always present, so this is the off-CF / misconfigured path.
-    const { limited } = await checkRateLimit(kv, ip, cfg.rateLimit.requestsPerMinute, nowMs, ctx);
-    if (limited) {
-      return new Response("Too Many Requests", {
-        status: 429,
-        headers: { "retry-after": "60" },
-      });
+    if (cfg.rateLimit.binding) {
+      const limiter = env?.[cfg.rateLimit.binding];
+      if (!limiter || typeof limiter.limit !== "function") {
+        console.error(`rate_limit binding "${cfg.rateLimit.binding}" not bound`);
+        return new Response("Service Unavailable", { status: 503 });
+      }
+      const outcome = await limiter.limit({ key: ip || "anonymous" });
+      if (!outcome?.success) {
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "60" },
+        });
+      }
+    } else {
+      const kv = env?.[cfg.rateLimit.kvBinding];
+      if (!kv) {
+        // Misconfig: the binding is declared in protection config but not bound.
+        // Fail CLOSED rather than silently un-limit — a missing binding must not
+        // quietly disable a rate limit meant to throttle brute-force/login abuse.
+        console.error(`rate_limit kvBinding "${cfg.rateLimit.kvBinding}" not bound`);
+        return new Response("Service Unavailable", { status: 503 });
+      }
+      // An unknown IP ("") keys one shared bucket. That is deliberate: with no
+      // trustworthy client identity the only safe options are one shared limit
+      // or no limit, and no limit is worse. On Cloudflare cf-connecting-ip is
+      // always present, so this is the off-CF / misconfigured path.
+      const { limited } = await checkRateLimit(kv, ip, cfg.rateLimit.requestsPerMinute, nowMs, ctx);
+      if (limited) {
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "60" },
+        });
+      }
     }
   }
 

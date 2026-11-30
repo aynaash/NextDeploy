@@ -101,39 +101,49 @@ Plan: 2 to add, 1 to change, 0 to destroy.
 Here is a production `nextdeploy.yml` showcasing multi-resource auto-provisioning:
 
 ```yaml
-app_name: saas-dashboard
-target:
-  type: serverless
-  provider: cloudflare
+version: "1.0"
+target_type: serverless
+
+app:
+  name: saas-dashboard
+  domain: app.mycompany.com
+  environment: production
 
 serverless:
+  provider: cloudflare
   cloudflare:
-    account_id: ${CLOUDFLARE_ACCOUNT_ID}
-    api_token: ${CLOUDFLARE_API_TOKEN}
-    zone_name: mycompany.com
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
+    custom_domains:
+      - hostname: app.mycompany.com
+        zone_name: mycompany.com
     resources:
       r2:
-        assets_bucket: saas-dashboard-prod-assets
-        custom_buckets:
-          - name: saas-user-uploads
-            binding: UPLOADS
+        - name: saas-user-uploads
+          binding: UPLOADS
+          protect: true
       kv:
         - name: app-cache
           binding: CACHE
       d1:
         - name: core-db
           binding: DB
+          migrations_dir: ./migrations
+          protect: true
       queues:
         - name: email-jobs
           binding: EMAIL_QUEUE
-          dlq: email-jobs-dlq
+        - name: email-jobs-dlq
       hyperdrive:
         - name: primary-db
           binding: HYPERDRIVE
-          origin: ${DATABASE_URL}
-      custom_domains:
-        - hostname: app.mycompany.com
-          zone_name: mycompany.com
+          origin_env: DATABASE_URL
+    bindings:
+      queues:
+        consumers:
+          - queue: email-jobs
+            dead_letter_queue: email-jobs-dlq
 ```
 
 ---

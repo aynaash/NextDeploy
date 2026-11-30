@@ -117,8 +117,8 @@ func Run(ctx context.Context, opts Opts) (*Result, error) {
 	opts.Log.Info("Build target: %s", target)
 
 	// ── 3. Validate ────────────────────────────────────────────────────
-	if err := validateForTarget(target, &payload, opts.Cfg, opts.Log); err != nil {
-		return nil, err
+	if vErr := validateForTarget(target, &payload, opts.Cfg, opts.Log); vErr != nil {
+		return nil, vErr
 	}
 
 	// ── 4. next build (if needed) ──────────────────────────────────────
@@ -185,7 +185,7 @@ func validateForTarget(target string, payload *nextcore.NextCorePayload, cfg *co
 		log.Warn("Targeting 'vps' with 'output: standalone' — works, but the default mode is often preferred for VPS.")
 	}
 	if payload.DetectedFeatures != nil && payload.DetectedFeatures.HasServerActions && payload.OutputMode == nextcore.OutputModeExport {
-		return fmt.Errorf("Server Actions detected with OutputMode=export — change Next.js config to a runtime-enabled mode")
+		return fmt.Errorf("server actions detected with OutputMode=export — change Next.js config to a runtime-enabled mode")
 	}
 
 	if target == "serverless" && payload.DetectedFeatures != nil {

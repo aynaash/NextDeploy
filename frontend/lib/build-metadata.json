@@ -1,17 +1,17 @@
 {
   "schema_version": "1.0",
   "source": ".nextdeploy/metadata.json + .next manifests",
-  "synced_at": "2026-11-26T15:47:02.288Z",
-  "generated_at": "2026-11-26T18:39:56+03:00",
+  "synced_at": "2026-11-30T15:26:49.679Z",
+  "generated_at": "2026-11-30T18:25:09+03:00",
   "app_name": "nextdeploy-frontend",
   "domain": "nextdeploy.org",
   "output_mode": "standalone",
   "package_manager": "bun",
   "dist_dir": ".next",
   "export_dir": "out",
-  "build_id": "I3n7sPZXa_k9TybSYZ8pr",
+  "build_id": "VXdofelQkWl2Ajj_H6I4X",
   "has_app_router": true,
-  "git_commit": "7e6100f",
+  "git_commit": "46ae69b",
   "git_dirty": true,
   "config": {
     "app_name": "nextdeploy-frontend",
@@ -21,9 +21,9 @@
     "target_type": "serverless"
   },
   "build_lock": {
-    "git_commit": "7e6100f",
+    "git_commit": "46ae69b",
     "git_dirty": true,
-    "generated_at": "2026-11-26T18:39:56+03:00",
+    "generated_at": "2026-11-30T18:25:09+03:00",
     "metadata_file": ".nextdeploy/metadata.json",
     "config_hash": "939fd4e8fd608d49dfa4720602e8b5498497bb5cd4815f14cb5fa5c8dd47c09f"
   },
@@ -36,11 +36,11 @@
   },
   "route_info": {
     "counts": {
-      "static_routes": 32,
+      "static_routes": 33,
       "dynamic_routes": 8,
-      "isr_routes": 83,
+      "isr_routes": 84,
       "api_routes": 7,
-      "public_assets": 32
+      "public_assets": 30
     },
     "static_routes": [
       "/",
@@ -74,7 +74,8 @@
       "/routes/static",
       "/routes/streaming",
       "/sitemap.xml",
-      "/twitter-image.png"
+      "/twitter-image.png",
+      "/videos"
     ],
     "dynamic_routes": [
       "/api/routes/items/[id]",
@@ -676,6 +677,13 @@
         "tags": [
           "/twitter-image.png"
         ]
+      },
+      {
+        "path": "/videos",
+        "revalidate": 3600,
+        "tags": [
+          "/videos"
+        ]
       }
     ]
   },
@@ -697,7 +705,6 @@
     "/llms-full.txt",
     "/llms.txt",
     "/logo-icon.svg",
-    "/logo.png",
     "/logo.svg",
     "/maskable-icon-512x512.png",
     "/mstile-144x144.png",
@@ -706,7 +713,6 @@
     "/mstile-310x310.png",
     "/mstile-70x70.png",
     "/nextdeploy-metadata.json",
-    "/og.png",
     "/placeholder-logo.svg",
     "/placeholder-user.jpg",
     "/placeholder.jpg",
@@ -742,6 +748,8 @@
       "/login",
       "/docs",
       "/docs/*",
+      "/videos",
+      "/videos/*",
       "/routes",
       "/routes/*",
       "/sitemap.xml",

@@ -344,7 +344,8 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 
 	knownHostsPath := filepath.Join(home, ".ssh", "known_hosts")
 
-	if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0o700); err != nil {
+	err = os.MkdirAll(filepath.Dir(knownHostsPath), 0o700)
+	if err != nil {
 		return nil, err
 	}
 	// #nosec G304
@@ -382,13 +383,14 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 				// of time (or set NEXTDEPLOY_STRICT_HOST_KEY) to close the window.
 				serverlogger.Warn("Trusting host %s on first use (%s) — this first connection is NOT protected against MITM. Set NEXTDEPLOY_STRICT_HOST_KEY=1 to fail closed instead.", hostname, fingerprint)
 				// #nosec G304
-				f, err := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0o600)
+				f, err = os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0o600)
 				if err != nil {
 					return err
 				}
 				defer f.Close()
 				knownHostsLine := knownhosts.Line([]string{hostname}, key)
-				if _, err := f.WriteString(knownHostsLine + "\n"); err != nil {
+				_, err = f.WriteString(knownHostsLine + "\n")
+				if err != nil {
 					return err
 				}
 				return nil
@@ -422,7 +424,8 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 	defer session.Close()
 
 	if stdin != nil {
-		stdinPipe, err := session.StdinPipe()
+		var stdinPipe io.WriteCloser
+		stdinPipe, err = session.StdinPipe()
 		if err != nil {
 			return "", fmt.Errorf("failed to get stdin pipe: %w", err)
 		}

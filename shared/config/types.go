@@ -82,8 +82,22 @@ type ServerlessConfig struct {
 // CloudflareConfig.Resources and is consumed by the plan/apply pipeline.
 type CloudflareConfig struct {
 	// Worker runtime
-	CompatibilityDate  string   `yaml:"compatibility_date,omitempty"`  // default: "2025-04-01"
-	CompatibilityFlags []string `yaml:"compatibility_flags,omitempty"` // default: ["nodejs_compat_v2"]
+	CompatibilityDate  string   `yaml:"compatibility_date,omitempty"`  // default: "2026-05-01"
+	CompatibilityFlags []string `yaml:"compatibility_flags,omitempty"` // default: ["nodejs_compat"]
+
+	// Companion TS/JS modules whose named exports (Durable Objects, Workflows,
+	// WorkerEntrypoints, custom queue/scheduled handlers) are re-exported from worker.mjs.
+	Extensions []string        `yaml:"extensions,omitempty"`
+	Bundle     *CFBundleConfig `yaml:"bundle,omitempty"`
+
+	// Worker execution & routing controls
+	Placement     *CFPlacement     `yaml:"placement,omitempty"`
+	Limits        *CFLimits        `yaml:"limits,omitempty"`
+	WorkersDev    *bool            `yaml:"workers_dev,omitempty"`  // false disables public *.workers.dev
+	PreviewURLs   *bool            `yaml:"preview_urls,omitempty"` // Workers Version preview URLs
+	TailConsumers []CFTailConsumer `yaml:"tail_consumers,omitempty"`
+	Logpush       *bool            `yaml:"logpush,omitempty"`
+	StaticAssets  *CFStaticAssets  `yaml:"static_assets,omitempty"` // Native Workers Static Assets opt-in/mode
 
 	// Edge attachment
 	CustomDomains []CFCustomDomain `yaml:"custom_domains,omitempty"` // preferred over routes
@@ -100,13 +114,13 @@ type CloudflareConfig struct {
 	// DO classes; otherwise the upload is rejected. Tags are applied in order.
 	Migrations []CFMigration `yaml:"migrations,omitempty"`
 
-	// Resources is the standalone IaC layer (Hyperdrive configs, Queues,
-	// Vectorize indexes, AI Gateway slugs, DNS records, Zone settings).
+	// Resources is the standalone IaC layer (R2, D1, KV, Hyperdrive, Queues,
+	// Vectorize, AI Gateway, Secrets Store, Dispatch Namespaces, DNS, Zone settings).
 	// Populated by the user; consumed by `nextdeploy plan` and `apply`.
 	Resources *CFResources `yaml:"resources,omitempty"`
 
 	// Protection drives the generated edge guard (proxy layer) that runs ahead
-	// of the app: IP allow/deny, KV-backed per-IP rate limiting, and stateless
+	// of the app: IP allow/deny, KV/native rate limiting, and stateless
 	// session-cookie auth. Config-driven and regenerated on every deploy.
 	Protection *CFProtection `yaml:"protection,omitempty"`
 
@@ -114,6 +128,9 @@ type CloudflareConfig struct {
 	// enabled by default (NextDeploy sets up log infra out of the box); set
 	// enabled:false to opt out, or tune the sampling rate.
 	Observability *CFObservability `yaml:"observability,omitempty"`
+
+	// CachePurge controls post-deploy CDN cache invalidation scope.
+	CachePurge *CFCachePurge `yaml:"cache_purge,omitempty"`
 
 	// AllowSecretWipe permits a Worker upload that carries fewer secret_text
 	// bindings than the live Worker currently has. CF uploads are
@@ -128,6 +145,55 @@ type CloudflareConfig struct {
 	//     Virtual FS + static chunk registry (full App Router / Turbopack / PPR parity)
 	//   - "legacy": uses the lightweight hand-written nextcompile RSC/SSR runtime (Webpack only)
 	Engine string `yaml:"engine,omitempty"`
+
+	// Per-environment overrides (staging, dev, preview / pr-*, etc.).
+	Environments map[string]*CFEnvironmentOverride `yaml:"environments,omitempty"`
+}
+
+type CFBundleConfig struct {
+	External    []string `yaml:"external,omitempty"`     // Extra esbuild externals
+	VFSInclude  []string `yaml:"vfs_include,omitempty"`  // Extra globs to inline into VFS
+	WasmModules bool     `yaml:"wasm_modules,omitempty"` // Emit & upload .wasm as multipart Worker modules
+	MaxGzipMB   float64  `yaml:"max_gzip_mb,omitempty"`  // Override size gate (default: warn 3MB, fail 10MB)
+}
+
+type CFPlacement struct {
+	Mode string `yaml:"mode"` // "smart" | "off"
+}
+
+type CFLimits struct {
+	CPUMs int64 `yaml:"cpu_ms,omitempty"` // 10..300000 (Paid plan)
+}
+
+type CFTailConsumer struct {
+	Service     string `yaml:"service"`
+	Environment string `yaml:"environment,omitempty"`
+	Namespace   string `yaml:"namespace,omitempty"`
+}
+
+type CFStaticAssets struct {
+	Mode             string   `yaml:"mode,omitempty"`             // "r2" (legacy) | "workers_assets" (native CF)
+	Binding          string   `yaml:"binding,omitempty"`          // default "STATIC_ASSETS"
+	RunWorkerFirst   []string `yaml:"run_worker_first,omitempty"` // path globs hitting Worker before assets
+	NotFoundHandling string   `yaml:"not_found_handling,omitempty"`
+}
+
+type CFCachePurge struct {
+	Strategy string   `yaml:"strategy,omitempty"` // "hosts" | "prefixes" | "tags" | "everything" | "none"
+	Hosts    []string `yaml:"hosts,omitempty"`
+	Prefixes []string `yaml:"prefixes,omitempty"`
+	Tags     []string `yaml:"tags,omitempty"`
+}
+
+type CFEnvironmentOverride struct {
+	Domain          string           `yaml:"domain,omitempty"`
+	CustomDomains   []CFCustomDomain `yaml:"custom_domains,omitempty"`
+	Routes          []CFRoute        `yaml:"routes,omitempty"`
+	WorkersDev      *bool            `yaml:"workers_dev,omitempty"`
+	PreviewURLs     *bool            `yaml:"preview_urls,omitempty"`
+	ResourceScoping string           `yaml:"resource_scoping,omitempty"` // "suffix" (default for non-prod) | "none"
+	Placement       *CFPlacement     `yaml:"placement,omitempty"`
+	Limits          *CFLimits        `yaml:"limits,omitempty"`
 }
 
 // ResolveEngine returns the effective Cloudflare runtime engine ("auto",
@@ -185,17 +251,18 @@ type CFAuth struct {
 	LoginPath      string   `yaml:"login_path,omitempty"`      // unauthenticated redirect target (default "/login")
 }
 
-// CFRateLimit configures KV-backed per-IP rate limiting. Counters live in the
-// KV namespace bound as KVBinding; the guard increments per fixed 60s window.
+// CFRateLimit configures KV-backed or native Cloudflare ratelimit binding per-IP rate limiting.
 type CFRateLimit struct {
 	KVBinding         string   `yaml:"kv_binding,omitempty"`          // KV binding name (default "RATE_LIMIT")
+	Binding           string   `yaml:"binding,omitempty"`             // Optional native CF ratelimit binding name (env.<Binding>.limit({ key }))
 	RequestsPerMinute int      `yaml:"requests_per_minute,omitempty"` // window allowance (default 60)
 	Paths             []string `yaml:"paths,omitempty"`               // limited paths (globs); default = all
 }
 
 type CFCustomDomain struct {
 	Hostname string `yaml:"hostname"`
-	ZoneID   string `yaml:"zone_id,omitempty"` // optional; resolved from hostname if blank
+	ZoneID   string `yaml:"zone_id,omitempty"`   // optional; resolved from hostname if blank
+	ZoneName string `yaml:"zone_name,omitempty"` // optional zone domain name
 }
 
 type CFRoute struct {
@@ -208,28 +275,83 @@ type CFTriggers struct {
 }
 
 type CFBindings struct {
-	R2             []CFR2Binding         `yaml:"r2,omitempty"`
-	D1             []CFD1Binding         `yaml:"d1,omitempty"`
-	Hyperdrive     []CFHyperdriveBinding `yaml:"hyperdrive,omitempty"`
-	Queues         *CFQueueBindings      `yaml:"queues,omitempty"`
-	Vectorize      []CFVectorizeBinding  `yaml:"vectorize,omitempty"`
-	AI             []CFAIBinding         `yaml:"ai,omitempty"`
-	DurableObjects []CFDOBinding         `yaml:"durable_objects,omitempty"`
-	KV             []CFKVBinding         `yaml:"kv,omitempty"`
-	PlainText      []CFPlainTextBinding  `yaml:"plain_text,omitempty"`
-	// SecretsStore references secrets held in Cloudflare Secret Store instead of
-	// inlining secret_text values in the upload. Preferred for CF deployments:
-	// the secret value never travels through nextdeploy.yml or the script
-	// metadata — only a store_id + secret_name reference does.
-	SecretsStore []CFSecretStoreBinding `yaml:"secrets_store,omitempty"`
+	R2                 []CFR2Binding                `yaml:"r2,omitempty"`
+	D1                 []CFD1Binding                `yaml:"d1,omitempty"`
+	Hyperdrive         []CFHyperdriveBinding        `yaml:"hyperdrive,omitempty"`
+	Queues             *CFQueueBindings             `yaml:"queues,omitempty"`
+	Vectorize          []CFVectorizeBinding         `yaml:"vectorize,omitempty"`
+	AI                 []CFAIBinding                `yaml:"ai,omitempty"`
+	DurableObjects     []CFDOBinding                `yaml:"durable_objects,omitempty"`
+	Workflows          []CFWorkflowBinding          `yaml:"workflows,omitempty"`
+	KV                 []CFKVBinding                `yaml:"kv,omitempty"`
+	PlainText          []CFPlainTextBinding         `yaml:"plain_text,omitempty"`
+	SecretsStore       []CFSecretStoreBinding       `yaml:"secrets_store,omitempty"`
+	Images             []CFImagesBinding            `yaml:"images,omitempty"`
+	Services           []CFServiceBinding           `yaml:"services,omitempty"`
+	Browser            []CFBrowserBinding           `yaml:"browser,omitempty"`
+	AnalyticsEngine    []CFAnalyticsEngineBinding   `yaml:"analytics_engine,omitempty"`
+	DispatchNamespaces []CFDispatchNamespaceBinding `yaml:"dispatch_namespaces,omitempty"`
+	MTLSCertificates   []CFMTLSBinding              `yaml:"mtls_certificates,omitempty"`
+	RateLimiters       []CFRateLimiterBinding       `yaml:"ratelimit,omitempty"`
+	VersionMetadata    *CFVersionMetadataBinding    `yaml:"version_metadata,omitempty"`
 }
 
 // CFSecretStoreBinding binds env.<Name> to a secret stored in Cloudflare Secret
 // Store. The value is resolved at the edge from the store, never embedded here.
 type CFSecretStoreBinding struct {
-	Name       string `yaml:"name"`        // JS variable name
-	StoreID    string `yaml:"store_id"`    // Secret Store ID
-	SecretName string `yaml:"secret_name"` // name of the secret within the store
+	Name       string `yaml:"name"`               // JS variable name
+	StoreID    string `yaml:"store_id,omitempty"` // Secret Store ID
+	Ref        string `yaml:"ref,omitempty"`      // OR: name of a store in resources.secrets_store
+	SecretName string `yaml:"secret_name"`        // name of the secret within the store
+}
+
+type CFWorkflowBinding struct {
+	Name       string `yaml:"name"`                  // CF workflow name (e.g. "ingest-workflow")
+	Binding    string `yaml:"binding"`               // JS env var (e.g. "INGEST_WORKFLOW")
+	ClassName  string `yaml:"class_name"`            // Exported WorkflowEntrypoint class
+	ScriptName string `yaml:"script_name,omitempty"` // Defaults to current Worker
+}
+
+type CFImagesBinding struct {
+	Name string `yaml:"name"` // e.g. "IMAGES"
+}
+
+type CFServiceBinding struct {
+	Name        string `yaml:"name"`                  // JS env var (e.g. "AUTH_SVC")
+	Service     string `yaml:"service"`               // Target Worker script name
+	Environment string `yaml:"environment,omitempty"` // Optional service environment
+	Entrypoint  string `yaml:"entrypoint,omitempty"`  // Optional named WorkerEntrypoint RPC class
+}
+
+type CFBrowserBinding struct {
+	Name string `yaml:"name"` // e.g. "BROWSER"
+}
+
+type CFAnalyticsEngineBinding struct {
+	Name    string `yaml:"name"`    // JS env var (e.g. "METRICS")
+	Dataset string `yaml:"dataset"` // Analytics Engine dataset name
+}
+
+type CFDispatchNamespaceBinding struct {
+	Name      string `yaml:"name"`                // JS env var (e.g. "TENANTS")
+	Namespace string `yaml:"namespace,omitempty"` // Explicit namespace name
+	Ref       string `yaml:"ref,omitempty"`       // OR: name of a resource in resources.dispatch_namespaces
+}
+
+type CFMTLSBinding struct {
+	Name          string `yaml:"name"`
+	CertificateID string `yaml:"certificate_id"`
+}
+
+type CFRateLimiterBinding struct {
+	Name        string `yaml:"name"`         // JS env var (e.g. "API_LIMITER")
+	NamespaceID string `yaml:"namespace_id"` // Numeric rate limiter namespace ID
+	Limit       int    `yaml:"limit"`        // Requests per period
+	Period      int    `yaml:"period"`       // 10 or 60 seconds
+}
+
+type CFVersionMetadataBinding struct {
+	Name string `yaml:"name"` // e.g. "CF_VERSION_METADATA"
 }
 
 // CFD1Binding wires a D1 (serverless SQLite) database to env.<Name>. Mirrors
@@ -244,6 +366,7 @@ type CFD1Binding struct {
 type CFR2Binding struct {
 	Name   string `yaml:"name"`             // JS variable name (e.g. "ASSETS")
 	Bucket string `yaml:"bucket,omitempty"` // R2 bucket name; auto-derived if blank
+	Ref    string `yaml:"ref,omitempty"`    // OR: name of a resource in resources.r2
 }
 
 type CFHyperdriveBinding struct {
@@ -258,8 +381,9 @@ type CFQueueBindings struct {
 }
 
 type CFQueueProducer struct {
-	Name  string `yaml:"name"`  // JS variable name
-	Queue string `yaml:"queue"` // queue name
+	Name          string `yaml:"name"`                     // JS variable name
+	Queue         string `yaml:"queue"`                    // queue name
+	DeliveryDelay int    `yaml:"delivery_delay,omitempty"` // default delivery delay in seconds
 }
 
 // CFQueueConsumer is the consumer-side wiring; lives inside the Worker upload
@@ -270,12 +394,15 @@ type CFQueueConsumer struct {
 	MaxRetries      int    `yaml:"max_retries,omitempty"`
 	MaxBatchSize    int    `yaml:"max_batch_size,omitempty"`
 	MaxBatchTimeout int    `yaml:"max_batch_timeout,omitempty"` // seconds
+	MaxConcurrency  int    `yaml:"max_concurrency,omitempty"`   // max concurrent invocations
+	RetryDelay      int    `yaml:"retry_delay,omitempty"`       // seconds before retry
 	DeadLetterQueue string `yaml:"dead_letter_queue,omitempty"`
 }
 
 type CFVectorizeBinding struct {
-	Name  string `yaml:"name"`  // JS variable name
-	Index string `yaml:"index"` // Vectorize index name
+	Name           string `yaml:"name"`                 // JS variable name
+	Index          string `yaml:"index,omitempty"`      // Vectorize index name
+	IndexNameAlias string `yaml:"index_name,omitempty"` // Backward-compat alias normalized into Index
 }
 
 type CFAIBinding struct {
@@ -288,14 +415,17 @@ type CFAIGatewayID struct {
 }
 
 type CFDOBinding struct {
-	Name      string `yaml:"name"`             // JS variable name
-	ClassName string `yaml:"class"`            // exported DO class
-	Script    string `yaml:"script,omitempty"` // script name; defaults to self
+	Name           string `yaml:"name"`                  // JS variable name
+	ClassName      string `yaml:"class,omitempty"`       // exported DO class
+	ClassNameAlias string `yaml:"class_name,omitempty"`  // Backward-compat alias normalized into ClassName
+	Script         string `yaml:"script,omitempty"`      // script name; defaults to self
+	ScriptAlias    string `yaml:"script_name,omitempty"` // Backward-compat alias normalized into Script
 }
 
 type CFKVBinding struct {
 	Name        string `yaml:"name"`
 	NamespaceID string `yaml:"namespace_id,omitempty"` // explicit KV namespace UUID
+	IDAlias     string `yaml:"id,omitempty"`           // Backward-compat alias normalized into NamespaceID
 	Ref         string `yaml:"ref,omitempty"`          // OR: name of a resource in resources.kv
 }
 
@@ -329,14 +459,48 @@ type CFTransferredDO struct {
 // creates missing ones, updates drifted ones (mutable fields only), and
 // errors on immutable drift (e.g. Vectorize dims).
 type CFResources struct {
-	D1           []CFD1Resource         `yaml:"d1,omitempty"`
-	KV           []CFKVResource         `yaml:"kv,omitempty"`
-	Hyperdrive   []CFHyperdriveResource `yaml:"hyperdrive,omitempty"`
-	Queues       []CFQueueResource      `yaml:"queues,omitempty"`
-	Vectorize    []CFVectorizeResource  `yaml:"vectorize,omitempty"`
-	AIGateway    []CFAIGatewayResource  `yaml:"ai_gateway,omitempty"`
-	DNS          []CFDNSRecord          `yaml:"dns,omitempty"`
-	ZoneSettings *CFZoneSettings        `yaml:"zone_settings,omitempty"`
+	R2                 []CFR2Resource                `yaml:"r2,omitempty"`
+	D1                 []CFD1Resource                `yaml:"d1,omitempty"`
+	KV                 []CFKVResource                `yaml:"kv,omitempty"`
+	Hyperdrive         []CFHyperdriveResource        `yaml:"hyperdrive,omitempty"`
+	Queues             []CFQueueResource             `yaml:"queues,omitempty"`
+	Vectorize          []CFVectorizeResource         `yaml:"vectorize,omitempty"`
+	AIGateway          []CFAIGatewayResource         `yaml:"ai_gateway,omitempty"`
+	SecretsStore       []CFSecretsStoreResource      `yaml:"secrets_store,omitempty"`
+	DispatchNamespaces []CFDispatchNamespaceResource `yaml:"dispatch_namespaces,omitempty"`
+	DNS                []CFDNSRecord                 `yaml:"dns,omitempty"`
+	ZoneSettings       *CFZoneSettings               `yaml:"zone_settings,omitempty"`
+}
+
+type CFR2Resource struct {
+	Name         string          `yaml:"name"`                    // Bucket name
+	Binding      string          `yaml:"binding,omitempty"`       // Shorthand: auto-binds env.<Binding>
+	LocationHint string          `yaml:"location_hint,omitempty"` // wnam | enam | weur | eeur | apac | oc
+	Jurisdiction string          `yaml:"jurisdiction,omitempty"`  // default | eu | fedramp
+	StorageClass string          `yaml:"storage_class,omitempty"` // Standard | InfrequentAccess
+	PublicDomain string          `yaml:"public_domain,omitempty"` // Custom R2 public domain
+	Zone         string          `yaml:"zone,omitempty"`          // Zone for public_domain
+	CORS         []CFR2CORSRule  `yaml:"cors,omitempty"`
+	Lifecycle    []CFR2Lifecycle `yaml:"lifecycle,omitempty"`
+	Shared       bool            `yaml:"shared,omitempty"`  // Opt-in sharing across environments
+	Protect      bool            `yaml:"protect,omitempty"` // Never delete on `nextdeploy destroy`
+}
+
+type CFR2CORSRule struct {
+	ID             string   `yaml:"id,omitempty"`
+	AllowedOrigins []string `yaml:"allowed_origins"`
+	AllowedMethods []string `yaml:"allowed_methods"`
+	AllowedHeaders []string `yaml:"allowed_headers,omitempty"`
+	ExposeHeaders  []string `yaml:"expose_headers,omitempty"`
+	MaxAgeSeconds  int      `yaml:"max_age_seconds,omitempty"`
+}
+
+type CFR2Lifecycle struct {
+	ID                 string `yaml:"id"`
+	Prefix             string `yaml:"prefix,omitempty"`
+	ExpireAfterDays    int    `yaml:"expire_after_days,omitempty"`
+	AbortMultipartDays int    `yaml:"abort_multipart_days,omitempty"`
+	TransitionIAToDays int    `yaml:"transition_ia_days,omitempty"`
 }
 
 // CFD1Resource is a desired-state D1 database. The provisioner creates it if
@@ -344,45 +508,95 @@ type CFResources struct {
 // *.sql files not yet recorded in the _nextdeploy_migrations tracking table.
 // Forward-only, lexical order — compatible with drizzle-kit's numbered output.
 type CFD1Resource struct {
-	Name          string `yaml:"name"`                     // D1 database name
-	MigrationsDir string `yaml:"migrations_dir,omitempty"` // dir of *.sql migrations to apply
-	LocationHint  string `yaml:"location_hint,omitempty"`  // optional primary region (e.g. "weur")
+	Name            string `yaml:"name"`                       // D1 database name
+	Binding         string `yaml:"binding,omitempty"`          // Shorthand: auto-binds env.<Binding>
+	MigrationsDir   string `yaml:"migrations_dir,omitempty"`   // dir of *.sql migrations to apply
+	LocationHint    string `yaml:"location_hint,omitempty"`    // optional primary region (e.g. "weur")
+	ReadReplication string `yaml:"read_replication,omitempty"` // "auto" | "disabled"
+	Shared          bool   `yaml:"shared,omitempty"`
+	Protect         bool   `yaml:"protect,omitempty"`
 }
 
 type CFHyperdriveResource struct {
-	Name      string `yaml:"name"`                 // pesastream-db
-	Origin    string `yaml:"origin,omitempty"`     // postgres://… (read from env to avoid committing)
-	OriginEnv string `yaml:"origin_env,omitempty"` // env var name to read origin from
+	Name                  string               `yaml:"name"`                               // e.g. pesastream-db
+	Binding               string               `yaml:"binding,omitempty"`                  // Shorthand: auto-binds env.<Binding>
+	Origin                string               `yaml:"origin,omitempty"`                   // postgres://… (prefer origin_env)
+	OriginEnv             string               `yaml:"origin_env,omitempty"`               // env var name to read origin from
+	AccessClientIDEnv     string               `yaml:"access_client_id_env,omitempty"`     // Private Tunnel/Access origin
+	AccessClientSecretEnv string               `yaml:"access_client_secret_env,omitempty"` // Private Tunnel/Access secret
+	Caching               *CFHyperdriveCaching `yaml:"caching,omitempty"`
+	Shared                bool                 `yaml:"shared,omitempty"`
+}
+
+type CFHyperdriveCaching struct {
+	Disabled             bool `yaml:"disabled,omitempty"`
+	MaxAge               int  `yaml:"max_age,omitempty"`                // seconds (default 60)
+	StaleWhileRevalidate int  `yaml:"stale_while_revalidate,omitempty"` // seconds (default 15)
 }
 
 type CFQueueResource struct {
-	Name string `yaml:"name"` // whatsapp-inbound, whatsapp-inbound-dlq
+	Name          string `yaml:"name"`                     // whatsapp-inbound, whatsapp-inbound-dlq
+	Binding       string `yaml:"binding,omitempty"`        // Producer binding shorthand
+	DeliveryDelay int    `yaml:"delivery_delay,omitempty"` // default seconds
+	Shared        bool   `yaml:"shared,omitempty"`
 }
 
 // CFKVResource is a desired-state KV namespace. The provisioner creates it by
 // title if missing (titles are unique per account) and resolves a binding's
 // ref: to the resulting namespace UUID.
 type CFKVResource struct {
-	Name string `yaml:"name"` // KV namespace title (e.g. "app-rate-limit")
+	Name    string `yaml:"name"`              // KV namespace title (e.g. "app-rate-limit")
+	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>
+	Shared  bool   `yaml:"shared,omitempty"`
+	Protect bool   `yaml:"protect,omitempty"`
 }
 
 type CFVectorizeResource struct {
-	Name       string `yaml:"name"`       // openclaw-memory
-	Dimensions int    `yaml:"dimensions"` // immutable after create
-	Metric     string `yaml:"metric"`     // cosine|euclidean|dot-product; immutable
+	Name            string                 `yaml:"name"`              // openclaw-memory
+	Binding         string                 `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>
+	Dimensions      int                    `yaml:"dimensions"`        // immutable after create
+	Metric          string                 `yaml:"metric"`            // cosine|euclidean|dot-product; immutable
+	Description     string                 `yaml:"description,omitempty"`
+	MetadataIndexes []CFVectorizeMetaIndex `yaml:"metadata_indexes,omitempty"`
+	Shared          bool                   `yaml:"shared,omitempty"`
+}
+
+type CFVectorizeMetaIndex struct {
+	PropertyName string `yaml:"property_name"`
+	Type         string `yaml:"type"` // string | number | boolean
 }
 
 type CFAIGatewayResource struct {
-	Slug string `yaml:"slug"` // pesastream
+	Slug                  string `yaml:"slug"` // pesastream
+	CacheTTL              int64  `yaml:"cache_ttl,omitempty"`
+	CollectLogs           *bool  `yaml:"collect_logs,omitempty"`
+	RateLimitingInterval  int64  `yaml:"rate_limiting_interval,omitempty"`
+	RateLimitingLimit     int64  `yaml:"rate_limiting_limit,omitempty"`
+	RateLimitingTechnique string `yaml:"rate_limiting_technique,omitempty"` // fixed | sliding
+	Authentication        bool   `yaml:"authentication,omitempty"`
+	Shared                bool   `yaml:"shared,omitempty"`
+}
+
+type CFSecretsStoreResource struct {
+	Name    string            `yaml:"name"`
+	Secrets map[string]string `yaml:"secrets,omitempty"` // secret_name -> env_var_name to sync from
+	Shared  bool              `yaml:"shared,omitempty"`
+}
+
+type CFDispatchNamespaceResource struct {
+	Name    string `yaml:"name"`
+	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>
+	Shared  bool   `yaml:"shared,omitempty"`
 }
 
 type CFDNSRecord struct {
-	Zone    string `yaml:"zone"`              // zone name (e.g. "example.com")
-	Name    string `yaml:"name"`              // "@" for apex, "*" for wildcard, or full FQDN
-	Type    string `yaml:"type"`              // A | AAAA | CNAME | TXT | MX
-	Content string `yaml:"content"`           // value
-	TTL     int    `yaml:"ttl,omitempty"`     // seconds; 1 = auto
-	Proxied bool   `yaml:"proxied,omitempty"` // CF orange-cloud
+	Zone     string `yaml:"zone"`               // zone name (e.g. "example.com")
+	Name     string `yaml:"name"`               // "@" for apex, "*" for wildcard, or full FQDN
+	Type     string `yaml:"type"`               // A | AAAA | CNAME | TXT | MX | CAA | NS | SRV
+	Content  string `yaml:"content"`            // value
+	TTL      int    `yaml:"ttl,omitempty"`      // seconds; 1 = auto
+	Proxied  bool   `yaml:"proxied,omitempty"`  // CF orange-cloud
+	Priority *int   `yaml:"priority,omitempty"` // MX / SRV priority
 }
 
 type CFZoneSettings struct {

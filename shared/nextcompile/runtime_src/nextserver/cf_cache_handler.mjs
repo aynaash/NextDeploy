@@ -12,14 +12,68 @@
 //   Tag index: In-memory Map + optional KV (env.NEXTCOMPILE_CACHE) timestamps
 //       under `tag:<name>` so revalidateTag works across Worker isolates.
 
+const MAX_L1_ENTRIES = 256;
+const MAX_L1_BYTES = 16 * 1024 * 1024;
 const l1Cache = new Map();
 const localTagRevalidatedAt = new Map();
+let l1Bytes = 0;
+
+function estimateEntryBytes(entry) {
+  const val = entry?.value;
+  if (!val || typeof val !== "object") return 256;
+  let bytes = 256;
+  if (typeof val.html === "string") bytes += val.html.length * 2;
+  if (val.rscData && typeof val.rscData.byteLength === "number") bytes += val.rscData.byteLength;
+  else if (typeof val.rscData === "string") bytes += val.rscData.length * 2;
+  if (val.segmentData instanceof Map) {
+    for (const v of val.segmentData.values()) {
+      if (v && typeof v.byteLength === "number") bytes += v.byteLength;
+    }
+  }
+  return bytes;
+}
+
+function l1Delete(key) {
+  const existing = l1Cache.get(key);
+  if (!existing) return;
+  l1Bytes = Math.max(0, l1Bytes - (existing.__bytes || 0));
+  l1Cache.delete(key);
+}
+
+function l1Get(key) {
+  if (!l1Cache.has(key)) return undefined;
+  const entry = l1Cache.get(key);
+  // Refresh recency for LRU eviction.
+  l1Cache.delete(key);
+  l1Cache.set(key, entry);
+  return entry;
+}
+
+function l1Set(key, entry) {
+  l1Delete(key);
+  const sz = estimateEntryBytes(entry);
+  // Do not cache single entries larger than the entire L1 byte budget.
+  if (sz > MAX_L1_BYTES) return;
+  entry.__bytes = sz;
+  while (l1Cache.size >= MAX_L1_ENTRIES || (l1Cache.size > 0 && l1Bytes + sz > MAX_L1_BYTES)) {
+    const oldestKey = l1Cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    l1Delete(oldestKey);
+  }
+  l1Cache.set(key, entry);
+  l1Bytes += sz;
+}
 
 function getEnv() {
   return globalThis.__nextdeployEnv || {};
 }
 
 function getWorkerCtx() {
+  const als = globalThis.__nextdeployWorkerCtxALS;
+  if (als && typeof als.getStore === "function") {
+    const store = als.getStore();
+    if (store) return store;
+  }
   return globalThis.__nextdeployWorkerCtx || null;
 }
 
@@ -207,12 +261,12 @@ export class CloudflareCacheHandler {
 
   async get(key, ctx = {}) {
     const env = getEnv();
-    const l1 = l1Cache.get(key);
+    const l1 = l1Get(key);
     if (l1) {
       if (!(await isEntryInvalidatedByTags(l1.tags, l1.lastModified, env))) {
         return { value: l1.value, lastModified: l1.lastModified };
       }
-      l1Cache.delete(key);
+      l1Delete(key);
     }
 
     if (!env?.ASSETS || typeof env.ASSETS.get !== "function") return null;
@@ -225,7 +279,7 @@ export class CloudflareCacheHandler {
         if (parsed && typeof parsed === "object") {
           if (!(await isEntryInvalidatedByTags(parsed.tags, parsed.lastModified, env))) {
             parsed.value = reviveCacheValue(parsed.value);
-            l1Cache.set(key, parsed);
+            l1Set(key, parsed);
             return { value: parsed.value, lastModified: parsed.lastModified };
           }
         }
@@ -286,7 +340,7 @@ export class CloudflareCacheHandler {
             lastModified,
             tags: [],
           };
-          l1Cache.set(key, entry);
+          l1Set(key, entry);
           return { value: entry.value, lastModified: entry.lastModified };
         }
       } catch {
@@ -305,17 +359,24 @@ export class CloudflareCacheHandler {
       lastModified: Date.now(),
       tags,
     };
-    l1Cache.set(key, entry);
+    l1Set(key, entry);
 
     if (typeof env?.ASSETS?.put !== "function") return;
-    const serializedEntry = {
-      value: serializeCacheValue(data),
-      lastModified: entry.lastModified,
-      tags,
-    };
+    let payloadJSON;
+    try {
+      const serializedEntry = {
+        value: serializeCacheValue(data),
+        lastModified: entry.lastModified,
+        tags,
+      };
+      payloadJSON = JSON.stringify(serializedEntry);
+    } catch (err) {
+      console.error("[nextcompile cacheHandler serialize failed]", err);
+      return;
+    }
     const writePromise = env.ASSETS.put(
       cacheObjectKey(key, this.assetVersion),
-      JSON.stringify(serializedEntry),
+      payloadJSON,
       {
         httpMetadata: { contentType: "application/json" },
         customMetadata: { revalidatedAt: String(entry.lastModified) },
@@ -341,7 +402,7 @@ export class CloudflareCacheHandler {
       localTagRevalidatedAt.set(tag, now);
       for (const [k, entry] of l1Cache.entries()) {
         if (Array.isArray(entry.tags) && entry.tags.includes(tag)) {
-          l1Cache.delete(k);
+          l1Delete(k);
         }
       }
       if (env?.NEXTCOMPILE_CACHE) {
@@ -361,6 +422,7 @@ export class CloudflareCacheHandler {
 
 export function resetLocalCacheForTests() {
   l1Cache.clear();
+  l1Bytes = 0;
   localTagRevalidatedAt.clear();
 }
 

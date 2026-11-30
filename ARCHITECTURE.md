@@ -53,6 +53,19 @@ flowchart TD
 
 ---
 
+## Architectural Decision: Purpose-Built, Next.js-Scoped IaC (Not Terraform)
+
+> **Hard Rule:** NextDeploy builds and maintains its **own native Go IaC reconciliation layer** tailored specifically to Next.js applications — it does **not** wrap Terraform/OpenTofu for core deployments, and it is **not** a general-purpose cloud-everything IaC tool.
+
+### Why we own the IaC layer
+1. **Compiler ↔ Infrastructure Coupling:** `nextcompile` and `nextcore` know exact Next.js semantics (ISR routes → `NEXTCOMPILE_CACHE`, `/_next/image` → `IMAGES`, Durable Objects/Workflows → top-level `worker.mjs` class exports, two-phase immutable/mutable R2 asset versioning tied to Worker rollbacks, D1 `.sql` migrations bundled into `ship`, and `nextdeploy-env.d.ts` typegen). Generic IaC tools cannot express these invariants without fragile glue.
+2. **Single-Binary, Single-Token UX:** One Go binary, one `nextdeploy.yml`, one `CLOUDFLARE_API_TOKEN` — zero HCL, zero 200 MB provider plugin downloads in CI, and fast incremental deploys.
+3. **Strict Scope Boundary (What We Build vs. What We Don't):**
+   * **In scope (owned natively in Go):** Only the cloud developer-platform primitives that Next.js apps directly bind to and depend on at build/runtime — Workers, R2, D1 (+ migrations), KV, Hyperdrive, Queues (+ DLQ), Vectorize, Workflows, Durable Objects, AI / AI Gateway, Images, Secrets Store, Service Bindings, Custom Domains, basic DNS, and AWS Lambda/S3/CloudFront/SQS/ACM.
+   * **Out of scope:** Enterprise networking/org-wide resources unrelated to a Next.js app's runtime (WAF rule suites, Zero Trust Access policies, BGP/Magic Transit, Load Balancers, org IAM hierarchies, VPC peering). When teams manage those externally (e.g., via Terraform/OpenTofu), they pass explicit resource IDs (`id:`, `namespace_id:`, `store_id:`) or `${ENV_VAR}` references into `nextdeploy.yml` (or use an optional external IaC hook).
+
+---
+
 ## 2. Core Subsystems
 
 ### A. CLI & Command Engine (`cli/`)

@@ -212,10 +212,10 @@ func mergeResourceManifests(local, remote *cfstate.Manifest) *cfstate.Manifest {
 		merged.Version = remote.Version
 	}
 	for _, source := range []*cfstate.Manifest{remote, local} {
-		for _, record := range source.List() {
-			current, exists := merged.Get(record.Kind, record.Name)
+		for _, record := range source.AllRecords() {
+			current, exists := merged.GetRaw(record.Kind, record.Name)
 			if !exists || resourceRecordNewerOrEqual(record, current) {
-				merged.Set(record.Kind, record.Name, record.ID, record.UpdatedAt)
+				merged.SetRecord(record)
 			}
 		}
 	}
@@ -223,12 +223,14 @@ func mergeResourceManifests(local, remote *cfstate.Manifest) *cfstate.Manifest {
 }
 
 func resourceRecordNewerOrEqual(a, b cfstate.Record) bool {
-	aTime, aErr := time.Parse(time.RFC3339Nano, a.UpdatedAt)
-	bTime, bErr := time.Parse(time.RFC3339Nano, b.UpdatedAt)
+	aTS := a.EffectiveTimestamp()
+	bTS := b.EffectiveTimestamp()
+	aTime, aErr := time.Parse(time.RFC3339Nano, aTS)
+	bTime, bErr := time.Parse(time.RFC3339Nano, bTS)
 	if aErr == nil && bErr == nil {
 		return !aTime.Before(bTime)
 	}
-	return a.UpdatedAt >= b.UpdatedAt
+	return aTS >= bTS
 }
 
 func sameResourceManifest(a, b *cfstate.Manifest) bool {

@@ -2,10 +2,13 @@
 package cloudflare
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/md5" // #nosec G501 — R2 ETag is content MD5; not used for security
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +35,7 @@ import (
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/cache"
@@ -72,21 +76,27 @@ import (
 // Every resolved value is registered with the sensitive scrubber so it never
 // leaks into log lines or error messages.
 type CloudflareProvider struct {
-	log         *shared.Logger
-	cf          *cloudflare.Client
-	r2s3        *s3.Client // S3-compat client for R2 objects (lazy: built on first DeployStatic)
-	accountID   string
-	apiToken    string // raw token value, kept so we can derive R2 creds from it
-	apiTokenID  string // populated by verifyToken; the access-key-id half of derived R2 creds
-	r2AccessKey string
-	r2SecretKey string
+	log              *shared.Logger
+	cf               *cloudflare.Client // Management plane: 30s timeout, MaxRetries(3)
+	cfUpload         *cloudflare.Client // Script/Version multipart uploads: 15m timeout, MaxRetries(0)
+	r2s3             *s3.Client         // S3-compat client for R2 objects (lazy: built on first DeployStatic)
+	accountID        string
+	workersSubdomain string // resolved via GET /accounts/:id/workers/subdomain
+	apiToken         string // raw token value, kept so we can derive R2 creds from it
+	apiTokenID       string // populated by verifyToken; the access-key-id half of derived R2 creds
+	r2AccessKey      string
+	r2SecretKey      string
 	// r2ParentKeyID, when set, lets DeployStatic mint short-lived temp R2
 	// credentials via /accounts/:id/r2/temp-access-credentials instead of
 	// using a long-lived R2_SECRET_ACCESS_KEY. The parent key authorizes
 	// the scope; the temp creds expire in ~1 hour.
-	r2ParentKeyID string
-	environment   string       // populated in Initialize
-	provisioned   *resourceMap // standalone resource name → CF UUID, populated by ProvisionResources
+	r2ParentKeyID       string
+	environment         string       // populated in Initialize
+	provisioned         *resourceMap // standalone resource name → CF UUID, populated by ProvisionResources
+	bundleSizeKB        int64        // populated after BuildWorkerBundle for reports
+	bundleGzipKB        int64        // populated after BuildWorkerBundle for reports
+	assetsCompletionJWT string       // populated when static_assets.mode == "workers_assets"
+	canaryPercent       int          // 1..99 for gradual canary rollouts; 0 for standard 100% deploy
 
 	// pendingSecrets holds secrets staged via UpdateSecrets() that have not
 	// yet been folded into a Worker upload. DeployCompute reads them, emits
@@ -252,18 +262,18 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 	p.r2SecretKey = creds.r2SecretKey
 	p.r2ParentKeyID = creds.r2ParentKeyID
 
-	// 15-minute per-request timeout: Worker uploads can be multi-megabyte
-	// multipart bundles, and observed end-to-end latency on residential
-	// connections + CF API processing has hit 5+ minutes for ~3MB
-	// scripts. The SDK's WithRequestTimeout is per-retry, so the actual
-	// wall-clock budget for a failing upload is timeout × MaxRetries.
-	// Every other CF API call (zone list, DNS edit, secret list) returns
-	// in well under a second, so the longer ceiling doesn't slow happy
-	// paths. We also disable retries for the upload path because
-	// re-uploading a 3MB bundle on a transient 5xx adds latency without
-	// helping recover — the operator will rerun `nextdeploy ship`
-	// faster than the SDK's retry-with-backoff.
+	// Split Cloudflare SDK clients by workload profile:
+	//   - p.cf (management plane): 30s timeout with 3 retries so transient
+	//     429/502/503 responses on small idempotent calls (KV, D1, DNS, zones,
+	//     queues, token verify) recover automatically.
+	//   - p.cfUpload (script/version multipart uploads): 15-minute timeout with
+	//     0 retries so multi-MB bundle uploads never silently duplicate work.
 	p.cf = cloudflare.NewClient(
+		option.WithAPIToken(creds.apiToken),
+		option.WithRequestTimeout(30*time.Second),
+		option.WithMaxRetries(3),
+	)
+	p.cfUpload = cloudflare.NewClient(
 		option.WithAPIToken(creds.apiToken),
 		option.WithRequestTimeout(15*time.Minute),
 		option.WithMaxRetries(0),
@@ -285,6 +295,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 		p.log.Info("Auto-discovered account ID: %s", creds.accountID)
 	}
 	p.accountID = creds.accountID
+	p.workersSubdomain = p.resolveWorkersSubdomain(ctx)
 
 	// Long-lived R2 keys take precedence (preserves existing CI configs).
 	// Otherwise the s3 client is built lazily in DeployStatic, after we
@@ -540,6 +551,27 @@ func (p *CloudflareProvider) mintR2TempCreds(ctx context.Context, bucket string)
 //     dedicated R2 parent key does.
 //  4. None of the above — fail with dashboard URL.
 func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) error {
+	var cfBlock *config.CloudflareConfig
+	if cfg.Serverless != nil {
+		cfBlock = cfg.Serverless.Cloudflare
+	}
+
+	if staticAssetsUseWorkers(cfBlock) {
+		workerName := p.getWorkerName(cfg)
+		p.log.Info("Uploading %d static assets via Workers Static Assets for %s...", len(pkg.S3Assets), workerName)
+		jwt, err := p.uploadWorkersStaticAssets(ctx, workerName, pkg.S3Assets)
+		if err != nil {
+			return fmt.Errorf("workers static assets upload failed: %w", err)
+		}
+		p.assetsCompletionJWT = jwt
+		// Still ensure the R2 bucket exists so ISR cache and ASSETS fallback remain available.
+		bucketName := p.getBucketName(cfg)
+		if err := p.ensureR2BucketExists(ctx, bucketName); err != nil {
+			p.log.Warn("Could not ensure companion R2 bucket %s (non-fatal for workers_assets mode): %v", bucketName, err)
+		}
+		return nil
+	}
+
 	bucketName := p.getBucketName(cfg)
 
 	if err := p.ensureR2BucketExists(ctx, bucketName); err != nil {
@@ -584,6 +616,10 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 		p.log.Info("R2 asset sync: %d uploaded, %d skipped (content unchanged)", uploaded, skipped)
 	} else {
 		p.log.Info("R2 asset sync: %d uploaded to %s", uploaded, bucketName)
+	}
+
+	if meta != nil && meta.AssetVersion != "" {
+		p.pruneOldR2Releases(ctx, bucketName, meta.AssetVersion, 5)
 	}
 	return nil
 }
@@ -1008,6 +1044,7 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	if err != nil {
 		return fmt.Errorf("failed to stat worker bundle: %w", err)
 	}
+	p.bundleSizeKB, p.bundleGzipKB = measureBundleSizes(bundlePath)
 
 	workerName := p.getWorkerName(cfg)
 	bucketName := p.getBucketName(cfg)
@@ -1016,6 +1053,10 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	var cfBlock *config.CloudflareConfig
 	if cfg.Serverless != nil {
 		cfBlock = cfg.Serverless.Cloudflare
+	}
+	var wasmPaths []string
+	if cfBlock != nil && cfBlock.Bundle != nil && cfBlock.Bundle.WasmModules {
+		wasmPaths = discoverCompanionWasmFiles(filepath.Dir(bundlePath))
 	}
 	// Resolve ref: bindings — try the in-memory provisioned map first, then
 	// fall back to the encrypted cf-state manifest. This lets `ship --no-provision`
@@ -1027,9 +1068,9 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	// secret currently live on the Worker, abort unless the operator opted into
 	// a wipe. GetSecrets lists live names (CF never returns values).
 	if cfBlock == nil || !cfBlock.AllowSecretWipe {
-		live, er := p.GetSecrets(ctx, cfg.App.Name)
-		if er != nil {
-			p.log.Warn("Could not list live Worker secrets to check for an accidental wipe (%v) — proceeding without the guard", err)
+		live, listErr := p.GetSecrets(ctx, cfg.App.Name)
+		if listErr != nil {
+			p.log.Warn("Could not list live Worker secrets to check for an accidental wipe (%v) — proceeding without the guard", listErr)
 		} else if err := refuseSecretWipe(p.pendingSecrets, live, false); err != nil {
 			return err
 		}
@@ -1038,6 +1079,14 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	scriptMeta, err := buildScriptMetadata(cfBlock, bucketName, entryName, resolve, p.pendingSecrets)
 	if err != nil {
 		return fmt.Errorf("build script metadata: %w", err)
+	}
+	if p.assetsCompletionJWT != "" {
+		var assetsCfg *config.CFStaticAssets
+		if cfBlock != nil {
+			assetsCfg = cfBlock.StaticAssets
+		}
+		scriptMeta.Assets = cloudflare.F(buildWorkersAssetsMetadata(p.assetsCompletionJWT, assetsCfg))
+		p.assetsCompletionJWT = ""
 	}
 	if len(p.pendingSecrets) > 0 {
 		p.log.Info("Folding %d secret_text bindings into Worker upload", len(p.pendingSecrets))
@@ -1050,49 +1099,91 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 			WorkersTag:     cloudflare.F(meta.GitCommit),
 		})
 	}
-	if p.workerAlreadyAtHash(ctx, workerName, deployHash) {
-		p.log.Info("Worker bundle and bindings unchanged (hash %s) — skipping upload", deployHash[:12])
-		// Still drop the secret stash even on skip — the deployed worker
-		// already carries them, and keeping pendingSecrets around would
-		// fold them again on the next call.
-		p.pendingSecrets = nil
-	} else {
-		// Open the bundle for the upload stream. Wrap with a progress tracker
-		// so the operator sees live byte-counts during the multipart upload —
-		// without it the CLI looks hung, and we've watched 3MB Worker uploads
-		// run for several minutes on residential connections.
-		bundleFile, err := os.Open(bundlePath) // #nosec G304 — packager output path
-		if err != nil {
-			return fmt.Errorf("failed to open worker bundle: %w", err)
-		}
-		defer bundleFile.Close()
-		tracked := newProgressReader(bundleFile, bundleInfo.Size(), p.log, "worker upload")
-		scriptReader := newNamedFile(tracked, entryName, "application/javascript+module")
 
-		params := workers.ScriptUpdateParams{
-			AccountID: cloudflare.F(p.accountID),
-			Metadata:  cloudflare.F(scriptMeta),
-			Files:     cloudflare.F([]io.Reader{scriptReader}),
+	didCanary := false
+	if p.canaryPercent > 0 && p.canaryPercent < 100 {
+		fallback, cErr := p.deployCanaryVersion(ctx, workerName, bundlePath, wasmPaths, entryName, scriptMeta, p.canaryPercent)
+		if cErr != nil {
+			return cErr
 		}
-		if _, err := p.cf.Workers.Scripts.Update(ctx, workerName, params); err != nil {
-			return fmt.Errorf("worker upload failed: %w", err)
+		if !fallback {
+			didCanary = true
+			p.pendingSecrets = nil
 		}
-		p.log.Info("Worker deployed: %s", workerName)
-		// Stamp the deployed hash on the worker so the next deploy can
-		// compare without re-uploading.
-		if err := p.tagWorkerDeployHash(ctx, workerName, deployHash); err != nil {
-			// Non-fatal: failure here just means next deploy can't skip,
-			// it has to re-upload. The deploy itself succeeded.
-			p.log.Warn("Failed to stamp deploy-hash tag (non-fatal — next deploy won't be able to skip): %v", err)
-		}
-		p.pendingSecrets = nil
 	}
+
+	if !didCanary {
+		if p.workerAlreadyAtHash(ctx, workerName, deployHash) {
+			p.log.Info("Worker bundle and bindings unchanged (hash %s) — skipping upload", deployHash[:12])
+			// Still drop the secret stash even on skip — the deployed worker
+			// already carries them, and keeping pendingSecrets around would
+			// fold them again on the next call.
+			p.pendingSecrets = nil
+		} else {
+			// Open the bundle for the upload stream. Wrap with a progress tracker
+			// so the operator sees live byte-counts during the multipart upload —
+			// without it the CLI looks hung, and we've watched 3MB Worker uploads
+			// run for several minutes on residential connections.
+			bundleFile, err := os.Open(bundlePath) // #nosec G304 — packager output path
+			if err != nil {
+				return fmt.Errorf("failed to open worker bundle: %w", err)
+			}
+			defer bundleFile.Close()
+			tracked := newProgressReader(bundleFile, bundleInfo.Size(), p.log, "worker upload")
+			scriptReader := newNamedFile(tracked, entryName, "application/javascript+module")
+
+			files := []io.Reader{scriptReader}
+			var wasmClosers []*os.File
+			defer func() {
+				for _, f := range wasmClosers {
+					_ = f.Close()
+				}
+			}()
+			for _, wp := range wasmPaths {
+				wf, openErr := os.Open(wp) // #nosec G304 — build output
+				if openErr != nil {
+					return fmt.Errorf("open companion wasm module %s: %w", wp, openErr)
+				}
+				wasmClosers = append(wasmClosers, wf)
+				files = append(files, newNamedFile(wf, filepath.Base(wp), "application/wasm"))
+			}
+
+			params := workers.ScriptUpdateParams{
+				AccountID: cloudflare.F(p.accountID),
+				Metadata:  cloudflare.F(scriptMeta),
+				Files:     cloudflare.F(files),
+			}
+			if _, err := p.uploadClient().Workers.Scripts.Update(ctx, workerName, params); err != nil {
+				return fmt.Errorf("worker upload failed: %w", err)
+			}
+			p.log.Info("Worker deployed: %s", workerName)
+			// Stamp the deployed hash on the worker so the next deploy can
+			// compare without re-uploading.
+			if err := p.tagWorkerDeployHash(ctx, workerName, deployHash); err != nil {
+				// Non-fatal: failure here just means next deploy can't skip,
+				// it has to re-upload. The deploy itself succeeded.
+				p.log.Warn("Failed to stamp deploy-hash tag (non-fatal — next deploy won't be able to skip): %v", err)
+			}
+			p.pendingSecrets = nil
+		}
+	}
+
+	p.reconcileWorkerSubdomain(ctx, workerName, cfBlock)
 
 	if err := p.applyWorkerTriggers(ctx, workerName, cfBlock); err != nil {
 		return err
 	}
 	if err := p.wireQueueConsumers(ctx, workerName, cfBlock); err != nil {
 		return err
+	}
+	p.reconcileRemovedQueueConsumers(ctx, workerName, cfBlock)
+	if err := p.reconcileWorkflows(ctx, workerName, cfBlock); err != nil {
+		return err
+	}
+	if p.provisioned != nil {
+		if err := p.persistResourceState(ctx, cfg); err != nil {
+			p.log.Warn("Failed to persist post-deploy resource state (non-fatal): %v", err)
+		}
 	}
 	p.attachEdgeRoutes(ctx, workerName, cfg, cfBlock)
 
@@ -1157,14 +1248,25 @@ func (p *CloudflareProvider) wireQueueConsumers(ctx context.Context, workerName 
 // instructions as a fallback for permission-denied or rate-limited
 // cases (commonly: API token missing Workers Routes:Edit / DNS:Edit).
 func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName string, cfg *config.NextDeployConfig, cfBlock *config.CloudflareConfig) {
-	// Non-production environments (pr-42, staging, …) must never touch
-	// production custom domains or routes. ensureCustomDomain re-points the
-	// hostname with override_existing_origin, and ensureWorkerRouteForZone
-	// binds the pattern to this worker — both would hijack the live domain
-	// and point it at a preview worker. The preview is still reachable on
-	// its *.workers.dev URL.
+	// Non-production environments (pr-42, staging, …) never auto-attach
+	// production app.domain.name, and only attach custom_domains / routes when
+	// explicitly configured on the environment override (which survives
+	// applyEnvironmentOverride). Otherwise the preview stays on *.workers.dev.
 	if !p.isProductionEnv() {
-		p.log.Info("Skipping edge routes/domains — non-production environment %q", p.environment)
+		if cfBlock == nil || (len(cfBlock.CustomDomains) == 0 && len(cfBlock.Routes) == 0) {
+			p.log.Info("Skipping edge routes/domains — non-production environment %q", p.environment)
+			return
+		}
+		for _, cd := range cfBlock.CustomDomains {
+			if err := p.ensureCustomDomain(ctx, workerName, cd); err != nil {
+				p.log.Warn("Failed to attach env custom domain %s (non-fatal): %v", cd.Hostname, err)
+			}
+		}
+		for _, rt := range cfBlock.Routes {
+			if err := p.ensureWorkerRouteForZone(ctx, workerName, rt.Pattern, rt.Zone); err != nil {
+				p.log.Warn("Failed to set env worker route %s (non-fatal): %v", rt.Pattern, err)
+			}
+		}
 		return
 	}
 	if cfBlock != nil {
@@ -1395,6 +1497,10 @@ func (p *CloudflareProvider) putWorkerSecret(ctx context.Context, workerName, ke
 }
 
 // InvalidateCache purges the Cloudflare zone cache for the configured domain.
+// Supports scoped purge modes via `serverless.cloudflare.cache_purge`:
+// `hosts`, `prefixes`, `tags`, `everything`, or `none`. When a plan-gated
+// scoped purge (hosts/prefixes/tags) is rejected by Cloudflare (error 1107 /
+// plan entitlement), it automatically falls back to purge_everything.
 func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.NextDeployConfig) error {
 	// A non-production deploy must never purge the production zone cache —
 	// that would nuke every cached asset for the live domain.
@@ -1402,28 +1508,95 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 		p.log.Info("Skipping cache purge — non-production environment %q", p.environment)
 		return nil
 	}
-	if cfg.App.Domain.Name == "" {
+
+	var purgeCfg *config.CFCachePurge
+	if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil {
+		purgeCfg = cfg.Serverless.Cloudflare.CachePurge
+	}
+	if purgeCfg != nil && strings.EqualFold(strings.TrimSpace(purgeCfg.Strategy), "none") {
+		p.log.Info("Skipping cache purge (cache_purge.strategy=none)")
+		return nil
+	}
+
+	domain := cfg.App.Domain.Name
+	if domain == "" && cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 {
+		domain = cfg.Serverless.Cloudflare.CustomDomains[0].Hostname
+	}
+	if domain == "" {
 		p.log.Info("No domain configured, skipping cache purge.")
 		return nil
 	}
 
-	zoneID, err := p.getZoneID(ctx, cfg.App.Domain.Name)
+	zoneID, err := p.getZoneID(ctx, zoneNameFromHostname(domain))
 	if err != nil {
-		return fmt.Errorf("failed to find zone for %s: %w", cfg.App.Domain.Name, err)
+		return fmt.Errorf("failed to find zone for %s: %w", domain, err)
 	}
 
+	body, modeLabel := buildCachePurgeBody(purgeCfg, domain)
 	_, err = p.cf.Cache.Purge(ctx, cache.CachePurgeParams{
 		ZoneID: cloudflare.F(zoneID),
-		Body: cache.CachePurgeParamsBodyCachePurgeEverything{
-			PurgeEverything: cloudflare.F(true),
-		},
+		Body:   body,
 	})
+	if err != nil && modeLabel != "everything" && isScopedPurgeUnsupported(err) {
+		p.log.Warn("Scoped cache purge (%s) not permitted on this Cloudflare plan (%v) — falling back to purge_everything", modeLabel, err)
+		_, err = p.cf.Cache.Purge(ctx, cache.CachePurgeParams{
+			ZoneID: cloudflare.F(zoneID),
+			Body: cache.CachePurgeParamsBodyCachePurgeEverything{
+				PurgeEverything: cloudflare.F(true),
+			},
+		})
+		modeLabel = "everything (fallback)"
+	}
 	if err != nil {
 		return fmt.Errorf("cache purge failed: %w", err)
 	}
 
-	p.log.Info("Cloudflare cache purged for zone %s", zoneID)
+	p.log.Info("Cloudflare cache purged for zone %s (mode=%s)", zoneID, modeLabel)
 	return nil
+}
+
+func buildCachePurgeBody(purgeCfg *config.CFCachePurge, domain string) (cache.CachePurgeParamsBodyUnion, string) {
+	if purgeCfg == nil {
+		return cache.CachePurgeParamsBodyCachePurgeEverything{
+			PurgeEverything: cloudflare.F(true),
+		}, "everything"
+	}
+	mode := strings.ToLower(strings.TrimSpace(purgeCfg.Strategy))
+	switch mode {
+	case "hosts":
+		hosts := purgeCfg.Hosts
+		if len(hosts) == 0 && domain != "" {
+			hosts = autoCustomDomainHostnames(domain)
+		}
+		if len(hosts) > 0 {
+			return cache.CachePurgeParamsBodyCachePurgeFlexPurgeByHostnames{
+				Hosts: cloudflare.F(hosts),
+			}, "hosts"
+		}
+	case "prefixes":
+		if len(purgeCfg.Prefixes) > 0 {
+			return cache.CachePurgeParamsBodyCachePurgeFlexPurgeByPrefixes{
+				Prefixes: cloudflare.F(purgeCfg.Prefixes),
+			}, "prefixes"
+		}
+	case "tags":
+		if len(purgeCfg.Tags) > 0 {
+			return cache.CachePurgeParamsBodyCachePurgeFlexPurgeByTags{
+				Tags: cloudflare.F(purgeCfg.Tags),
+			}, "tags"
+		}
+	}
+	return cache.CachePurgeParamsBodyCachePurgeEverything{
+		PurgeEverything: cloudflare.F(true),
+	}, "everything"
+}
+
+func isScopedPurgeUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "1107") || strings.Contains(msg, "enterprise") || strings.Contains(msg, "not allowed")
 }
 
 // Rollback reverts the Worker to a previous deployment version, either by
@@ -1580,19 +1753,31 @@ func (p *CloudflareProvider) Destroy(ctx context.Context, cfg *config.NextDeploy
 func (p *CloudflareProvider) GetResourceMap(ctx context.Context, cfg *config.NextDeployConfig) (core.ServerlessResourceMap, error) {
 	workerName := p.getWorkerName(cfg)
 	res := core.ServerlessResourceMap{
+		Provider:       "cloudflare",
 		AppName:        cfg.App.Name,
 		Environment:    cfg.App.Environment,
 		Region:         "global",
 		WorkerName:     workerName,
+		WorkerURL:      p.WorkersDevURL(workerName),
+		BundleSizeKB:   p.bundleSizeKB,
+		BundleGzipKB:   p.bundleGzipKB,
 		S3BucketName:   p.getBucketName(cfg),
 		CustomDomain:   cfg.App.Domain.Name,
 		DeploymentTime: time.Now(),
 		Status:         "Unknown",
 	}
 
-	if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 && res.CustomDomain == "" {
-		res.CustomDomain = cfg.Serverless.Cloudflare.CustomDomains[0].Hostname
+	if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil {
+		cf := cfg.Serverless.Cloudflare
+		if len(cf.CustomDomains) > 0 && res.CustomDomain == "" {
+			res.CustomDomain = cf.CustomDomains[0].Hostname
+		}
+		if cf.Placement != nil {
+			res.PlacementMode = cf.Placement.Mode
+		}
+		res.Bindings = summarizeCloudflareBindings(cf, res.S3BucketName)
 	}
+	res.ProvisionedResources = p.summarizeProvisionedResources()
 
 	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
 		AccountID: cloudflare.F(p.accountID),
@@ -1614,7 +1799,198 @@ func (p *CloudflareProvider) GetResourceMap(ctx context.Context, cfg *config.Nex
 	return res, nil
 }
 
+func summarizeCloudflareBindings(cf *config.CloudflareConfig, defaultBucket string) []core.BindingSummary {
+	var out []core.BindingSummary
+	hasAssets := false
+	if cf.Bindings != nil {
+		for _, r := range cf.Bindings.R2 {
+			if r.Name == defaultR2AssetsBindingName {
+				hasAssets = true
+			}
+			target := r.Bucket
+			if target == "" {
+				target = r.Ref
+			}
+			if target == "" {
+				target = defaultBucket
+			}
+			out = append(out, core.BindingSummary{Name: r.Name, Type: "r2", Target: target})
+		}
+	}
+	if !hasAssets && defaultBucket != "" {
+		out = append([]core.BindingSummary{{Name: defaultR2AssetsBindingName, Type: "r2", Target: defaultBucket}}, out...)
+	}
+	if cf.Bindings == nil {
+		return out
+	}
+	b := cf.Bindings
+	for _, d := range b.D1 {
+		target := d.Ref
+		if target == "" {
+			target = d.ID
+		}
+		out = append(out, core.BindingSummary{Name: d.Name, Type: "d1", Target: target})
+	}
+	for _, k := range b.KV {
+		target := k.Ref
+		if target == "" {
+			target = k.NamespaceID
+		}
+		out = append(out, core.BindingSummary{Name: k.Name, Type: "kv", Target: target})
+	}
+	for _, h := range b.Hyperdrive {
+		target := h.Ref
+		if target == "" {
+			target = h.ID
+		}
+		out = append(out, core.BindingSummary{Name: h.Name, Type: "hyperdrive", Target: target})
+	}
+	if b.Queues != nil {
+		for _, q := range b.Queues.Producers {
+			out = append(out, core.BindingSummary{Name: q.Name, Type: "queue", Target: q.Queue})
+		}
+	}
+	for _, v := range b.Vectorize {
+		out = append(out, core.BindingSummary{Name: v.Name, Type: "vectorize", Target: v.Index})
+	}
+	for _, ai := range b.AI {
+		target := "workers-ai"
+		if ai.Gateway != nil && ai.Gateway.ID != "" {
+			target = "gateway:" + ai.Gateway.ID
+		}
+		out = append(out, core.BindingSummary{Name: ai.Name, Type: "ai", Target: target})
+	}
+	for _, d := range b.DurableObjects {
+		out = append(out, core.BindingSummary{Name: d.Name, Type: "durable_object", Target: d.ClassName})
+	}
+	for _, wf := range b.Workflows {
+		out = append(out, core.BindingSummary{Name: wf.Binding, Type: "workflow", Target: wf.Name})
+	}
+	for _, img := range b.Images {
+		out = append(out, core.BindingSummary{Name: img.Name, Type: "images", Target: "cloudflare-images"})
+	}
+	for _, svc := range b.Services {
+		out = append(out, core.BindingSummary{Name: svc.Name, Type: "service", Target: svc.Service})
+	}
+	for _, br := range b.Browser {
+		out = append(out, core.BindingSummary{Name: br.Name, Type: "browser", Target: "browser-rendering"})
+	}
+	for _, ae := range b.AnalyticsEngine {
+		out = append(out, core.BindingSummary{Name: ae.Name, Type: "analytics_engine", Target: ae.Dataset})
+	}
+	for _, dn := range b.DispatchNamespaces {
+		target := dn.Namespace
+		if target == "" {
+			target = dn.Ref
+		}
+		out = append(out, core.BindingSummary{Name: dn.Name, Type: "dispatch_namespace", Target: target})
+	}
+	for _, cert := range b.MTLSCertificates {
+		out = append(out, core.BindingSummary{Name: cert.Name, Type: "mtls_certificate", Target: cert.CertificateID})
+	}
+	for _, rl := range b.RateLimiters {
+		out = append(out, core.BindingSummary{Name: rl.Name, Type: "ratelimit", Target: fmt.Sprintf("%d/%ds", rl.Limit, rl.Period)})
+	}
+	for _, ss := range b.SecretsStore {
+		target := ss.Ref
+		if target == "" {
+			target = ss.StoreID
+		}
+		out = append(out, core.BindingSummary{Name: ss.Name, Type: "secrets_store", Target: target + "/" + ss.SecretName})
+	}
+	if b.VersionMetadata != nil && b.VersionMetadata.Name != "" {
+		out = append(out, core.BindingSummary{Name: b.VersionMetadata.Name, Type: "version_metadata", Target: "worker-version"})
+	}
+	for _, pt := range b.PlainText {
+		out = append(out, core.BindingSummary{Name: pt.Name, Type: "plain_text", Target: pt.Value})
+	}
+	return out
+}
+
+func (p *CloudflareProvider) summarizeProvisionedResources() []core.ResourceSummary {
+	if p.apiToken == "" {
+		return nil
+	}
+	key, err := p.cfStateEncryptionKey()
+	if err != nil {
+		return nil
+	}
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	if err != nil {
+		return nil
+	}
+	recs := manifest.List()
+	out := make([]core.ResourceSummary, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, core.ResourceSummary{
+			Kind: r.Kind,
+			Name: r.Name,
+			ID:   r.ID,
+		})
+	}
+	return out
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
+
+func (p *CloudflareProvider) uploadClient() *cloudflare.Client {
+	if p.cfUpload != nil {
+		return p.cfUpload
+	}
+	return p.cf
+}
+
+// resolveWorkersSubdomain queries GET /accounts/:id/workers/subdomain once per
+// session so preview URLs use the real `https://<worker>.<subdomain>.workers.dev`
+// hostname instead of the invalid `https://<worker>.workers.dev`.
+func (p *CloudflareProvider) resolveWorkersSubdomain(ctx context.Context) string {
+	if p.cf == nil || p.accountID == "" {
+		return ""
+	}
+	var resp struct {
+		Success bool `json:"success"`
+		Result  struct {
+			Subdomain string `json:"subdomain"`
+		} `json:"result"`
+	}
+	path := fmt.Sprintf("/accounts/%s/workers/subdomain", p.accountID)
+	if err := p.cf.Get(ctx, path, nil, &resp); err == nil && resp.Success {
+		return strings.TrimSpace(resp.Result.Subdomain)
+	}
+	return ""
+}
+
+// WorkersDevURL returns the canonical *.workers.dev URL for workerName when
+// the account's workers.dev subdomain has been resolved, or "" otherwise.
+func (p *CloudflareProvider) WorkersDevURL(workerName string) string {
+	if p.workersSubdomain == "" || workerName == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://%s.%s.workers.dev", workerName, p.workersSubdomain)
+}
+
+// ResolveSmokeURL returns the environment-appropriate base URL to probe during
+// post-deploy SmokeVerify: custom domain when configured for the active
+// environment, otherwise the resolved *.workers.dev URL (never falling back to
+// a production domain during non-production preview deploys).
+func (p *CloudflareProvider) ResolveSmokeURL(cfg *config.NextDeployConfig) string {
+	workerName := p.getWorkerName(cfg)
+	if p.isProductionEnv() {
+		if domain := strings.TrimSpace(cfg.App.Domain.Name); domain != "" {
+			return domain
+		}
+		if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 {
+			return strings.TrimSpace(cfg.Serverless.Cloudflare.CustomDomains[0].Hostname)
+		}
+		return p.WorkersDevURL(workerName)
+	}
+	// Non-production: only use custom domain if explicitly configured for this env
+	// (applyEnvironmentOverride sets cfg.App.Domain.Name / CustomDomains for env overrides).
+	if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 {
+		return strings.TrimSpace(cfg.Serverless.Cloudflare.CustomDomains[0].Hostname)
+	}
+	return p.WorkersDevURL(workerName)
+}
 
 func (p *CloudflareProvider) getWorkerName(cfg *config.NextDeployConfig) string {
 	return p.workerName(cfg.App.Name)
@@ -1791,3 +2167,137 @@ func newNamedFile(r io.Reader, filename, contentType string) *namedFile {
 
 func (f *namedFile) Filename() string    { return f.filename }
 func (f *namedFile) ContentType() string { return f.contentType }
+
+// reconcileWorkerSubdomain applies explicit `workers_dev` and `preview_urls`
+// flags via POST /accounts/:id/workers/scripts/:name/subdomain after upload.
+func (p *CloudflareProvider) reconcileWorkerSubdomain(ctx context.Context, workerName string, cfBlock *config.CloudflareConfig) {
+	if cfBlock == nil || (cfBlock.WorkersDev == nil && cfBlock.PreviewURLs == nil) {
+		return
+	}
+	enabled := true
+	if cfBlock.WorkersDev != nil {
+		enabled = *cfBlock.WorkersDev
+	}
+	params := workers.ScriptSubdomainNewParams{
+		AccountID: cloudflare.F(p.accountID),
+		Enabled:   cloudflare.F(enabled),
+	}
+	if cfBlock.PreviewURLs != nil {
+		params.PreviewsEnabled = cloudflare.F(*cfBlock.PreviewURLs)
+	}
+	if _, err := p.cf.Workers.Scripts.Subdomain.New(ctx, workerName, params); err != nil {
+		p.log.Warn("Failed to update workers.dev/preview_urls settings on %s (non-fatal): %v", workerName, err)
+		return
+	}
+	p.log.Info("Worker subdomain updated: workers_dev=%v", enabled)
+}
+
+func measureBundleSizes(path string) (rawKB, gzipKB int64) {
+	f, err := os.Open(path) // #nosec G304 — build output
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	n, err := io.Copy(gw, f)
+	_ = gw.Close()
+	if err != nil {
+		return 0, 0
+	}
+	return (n + 1023) / 1024, int64((gzBuf.Len() + 1023) / 1024)
+}
+
+func discoverCompanionWasmFiles(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".wasm") {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
+}
+
+const r2ReleasesIndexKey = "_nextdeploy/releases/index.json"
+
+// pruneOldR2Releases tracks deployed mutable asset versions in R2 and deletes
+// old `_nextdeploy/releases/<old>/` and `_nextdeploy/cache/<old>/` prefixes
+// beyond the `retain` most recent builds so R2 storage stays bounded.
+func (p *CloudflareProvider) pruneOldR2Releases(ctx context.Context, bucket, currentVersion string, retain int) {
+	if p.r2s3 == nil || bucket == "" || currentVersion == "" || retain <= 0 {
+		return
+	}
+	var versions []string
+	if obj, err := p.r2s3.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: awsv2.String(bucket),
+		Key:    awsv2.String(r2ReleasesIndexKey),
+	}); err == nil && obj != nil && obj.Body != nil {
+		data, readErr := io.ReadAll(obj.Body)
+		_ = obj.Body.Close()
+		if readErr == nil {
+			_ = json.Unmarshal(data, &versions)
+		}
+	}
+
+	// Move currentVersion to the front (most recent) without duplicates.
+	next := make([]string, 0, len(versions)+1)
+	next = append(next, currentVersion)
+	for _, v := range versions {
+		if v != "" && v != currentVersion {
+			next = append(next, v)
+		}
+	}
+
+	var toPrune []string
+	if len(next) > retain {
+		toPrune = next[retain:]
+		next = next[:retain]
+	}
+
+	for _, old := range toPrune {
+		p.deleteR2Prefix(ctx, bucket, mutableAssetPrefix+old+"/")
+		p.deleteR2Prefix(ctx, bucket, "_nextdeploy/cache/"+old+"/")
+	}
+	if len(toPrune) > 0 {
+		p.log.Info("R2 GC: pruned %d old release(s) from %s (retained latest %d)", len(toPrune), bucket, retain)
+	}
+
+	if payload, err := json.Marshal(next); err == nil {
+		_, _ = p.r2s3.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:      awsv2.String(bucket),
+			Key:         awsv2.String(r2ReleasesIndexKey),
+			Body:        bytes.NewReader(payload),
+			ContentType: awsv2.String("application/json"),
+		})
+	}
+}
+
+func (p *CloudflareProvider) deleteR2Prefix(ctx context.Context, bucket, prefix string) {
+	paginator := s3.NewListObjectsV2Paginator(p.r2s3, &s3.ListObjectsV2Input{
+		Bucket: awsv2.String(bucket),
+		Prefix: awsv2.String(prefix),
+	})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil || len(page.Contents) == 0 {
+			return
+		}
+		objs := make([]s3types.ObjectIdentifier, 0, len(page.Contents))
+		for _, item := range page.Contents {
+			if item.Key != nil {
+				objs = append(objs, s3types.ObjectIdentifier{Key: item.Key})
+			}
+		}
+		if len(objs) == 0 {
+			continue
+		}
+		_, _ = p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: awsv2.String(bucket),
+			Delete: &s3types.Delete{Objects: objs, Quiet: awsv2.Bool(true)},
+		})
+	}
+}

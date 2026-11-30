@@ -2,7 +2,7 @@
 title: Running Next.js 16 Turbopack on Cloudflare Workers
 lede: How we built NextDeploy's pure-Go NextServer engine to run unmodified Next.js 16.0.10 Turbopack + React 19 inside Cloudflare Workers — zero third-party adapters, 1.60 MB gzipped, and 10 real-world workerd lessons learned taking nextdeploy.org live.
 status: ready
-sourceRef: shared/nextcompile/nextserver.go, shared/nextcompile/runtime_src/nextserver/, cli/internal/serverless/cloudflare_adapter.go
+sourceRef: shared/nextcompile/nextserver.go, shared/nextcompile/runtime_src/nextserver/, cli/internal/serverless/cloudflare/adapter/
 related:
   - title: NextCompile (full reference)
     href: /docs/advanced/nextcompile
@@ -188,13 +188,16 @@ Next.js lists `/_global-error` and `/_not-found` in `routes-manifest.json`'s `st
 
 ---
 
-## Next.js 16.4+ Compatibility Notes
+## Next.js 16.4+ Compatibility & Adapter Hardening
 
-Upgrading from Next.js `16.0.10` to `16.4.6` introduced three additional runtime requirements handled automatically in `cli/internal/serverless/cloudflare/adapter/adapter.go`:
+Upgrading from Next.js `16.0.10` to `16.4.6` and hardening the adapter for production standalone tarballs introduced six requirements handled automatically in `cli/internal/serverless/cloudflare/adapter/`:
 
 1. **`evalManifestFromRelativePath` + `handleMissing` (`load-manifest.external.js`)**: `NextNodeServer.loadManifests()` calls `evalManifestFromRelativePath` with `handleMissing: true` when probing optional manifests. Missing this export caused `TypeError: l2 is not a function`; the shim exports all 5 manifest functions and returns `undefined` on missing optional manifests.
 2. **Safe `fast-set-immediate.external.js` shim**: Next.js `16.4+` runs `install()` on import and assigns `require("node:timers").setImmediate = ...`, throwing `TypeError: Cannot set property setImmediate of #<Object> which has only a getter` against esbuild's read-only ESM namespace wrapper. NextDeploy shims `fast-set-immediate.external.js` (and `shared/nextcompile/runtime_src/next_shims/fast_set_immediate.mjs`) to export `DANGEROUSLY_runPendingImmediatesAfterCurrentTask`, `expectNoPendingImmediates`, `unpatchedSetImmediate`, `ImmediateTracker`, and `runWithNativeImmediateTracking` without mutating `node:timers`.
 3. **Eliminating dev-only imports (`process.env.__NEXT_DEV_SERVER`)**: Next.js `16.4+` guards dev-only `require()` calls (such as `hot-reloader-app`) behind `process.env.__NEXT_DEV_SERVER`. Setting `process.env.__NEXT_DEV_SERVER: ""` in esbuild's `Define` drops those branches at bundle time.
+4. **`node:process` native built-in & defense-in-depth `node:*` fallback**: Packages like `vfile` (used by `react-markdown` on `/docs/*` routes) issue static `require("node:process")` calls inside RSC `/_tree` segment prefetches. Routing `"process"` through `nativeNodeModules` — plus a defense-in-depth `node-stub` fallback for any unlisted `require("node:...")` — prevents esbuild from emitting runtime-crashing ESM `__require("node:...")` calls.
+5. **Lexical dynamic-`require` scanner & percent-decoded `file://` keys**: `dynrequire.go` uses a zero-dependency JavaScript lexical scanner (handling strings, comments, template literals + `${...}`, regex literals, balanced parens, `require?.(expr)`, and scope-shadowed `require` identifiers) instead of regex replacement. `chunks.mjs` decodes percent-encoded `file://` URLs via `decodeURIComponent` so `[...slug]` dynamic route chunks always resolve.
+6. **Isolated standalone tarball bundling & compatibility report**: During `nextdeploy ship`, the standalone tarball is extracted into an isolated temp directory without parent `node_modules`. `nativeAddonRejectPlugin` restricts `.node` binary rejection strictly to `Namespace: "file"`, and `nextServerTrimPlugin` redirects untraced alternate-bundler runtimes (`app-page.runtime.prod.js` → `app-page-turbo.runtime.prod.js`) so duplicate runtimes are never bundled. Every build writes `_nextdeploy/compat-report.json` and promotes `.nextdeploy-cf` atomically.
 
 Verify any local standalone build before shipping:
 

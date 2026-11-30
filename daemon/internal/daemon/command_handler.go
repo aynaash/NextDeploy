@@ -432,10 +432,11 @@ func (ch *CommandHandler) setUpCaddy(args map[string]interface{}) types.Response
 	return types.Response{Success: true, Message: "Caddy configured and running"}
 }
 
-func (ch *CommandHandler) handleShip(args map[string]interface{}) types.Response {
+func (ch *CommandHandler) handleShip(args map[string]any) types.Response {
 	// Auto-update check before processing deployment
 	// This ensures the daemon updates itself when a new version is available
 	go func() {
+		// INFO: this might be a bad idea but we will see
 		if err := updater.SelfUpdateDaemon(shared.Version); err != nil {
 			if !strings.Contains(err.Error(), "up to date") {
 				log.Printf("[ship] Warning: auto-update check failed: %v", err)
@@ -473,7 +474,7 @@ func (ch *CommandHandler) handleShip(args map[string]interface{}) types.Response
 	}()
 
 	log.Printf("[ship] Extracting to %s...", tmpDir)
-	if err := shared.ExtractTarGz(tarballPath, tmpDir); err != nil {
+	if er := shared.ExtractTarGz(tarballPath, tmpDir); er != nil {
 		return types.Response{Success: false, Message: fmt.Sprintf("extraction failed: %v", err)}
 	}
 
@@ -526,7 +527,7 @@ func (ch *CommandHandler) handleShip(args map[string]interface{}) types.Response
 	if err := os.Rename(tmpDir, releaseDir); err != nil {
 		if isCrossDevice(err) {
 			log.Printf("[ship] Cross-device rename, falling back to copy...")
-			if err := copyDir(tmpDir, releaseDir); err != nil {
+			if er := copyDir(tmpDir, releaseDir); er != nil {
 				return types.Response{Success: false, Message: fmt.Sprintf("failed to copy release: %v", err)}
 			}
 			_ = os.RemoveAll(tmpDir)
@@ -610,15 +611,15 @@ func (ch *CommandHandler) activateRelease(ctx ReleaseContext) types.Response {
 	port := previousPort
 	var cleanupPort func() error
 	if port == 0 || !isPortAvailable(port) {
-		p, closePort, err := findFreePort()
-		if err != nil {
+		p, closePort, er := findFreePort()
+		if er != nil {
 			return types.Response{Success: false, Message: fmt.Sprintf("failed to allocate port: %v", err)}
 		}
 		cleanupPort = closePort
 		portAcquired = p
 		port = p
 		ch.stateManager.SetPort(ctx.AppName, port)
-		if err := ch.stateManager.Save(); err != nil {
+		if er := ch.stateManager.Save(); er != nil {
 			log.Printf("[activate] Warning: failed to save state: %v", err)
 		}
 		// Defer port cleanup in case of failure
@@ -675,9 +676,9 @@ func (ch *CommandHandler) activateRelease(ctx ReleaseContext) types.Response {
 	// Persisted secrets: render the store into this release's EnvironmentFile
 	// before the unit exists. Fail hard — starting a release without its known
 	// secrets is exactly the failure mode this prevents.
-	if err := ch.renderEnvFile(ctx.AppName, ctx.ReleaseDir, map[string]string{
+	if er := ch.renderEnvFile(ctx.AppName, ctx.ReleaseDir, map[string]string{
 		"DOPPLER_TOKEN": ctx.DopplerToken,
-	}); err != nil {
+	}); er != nil {
 		return types.Response{Success: false, Message: fmt.Sprintf("failed to render secrets env file: %v", err)}
 	}
 
@@ -696,14 +697,14 @@ func (ch *CommandHandler) activateRelease(ctx ReleaseContext) types.Response {
 			portAcquired = 0 // Mark as released
 		}
 
-		if err := ch.processManager.StartService(serviceName); err != nil {
+		if er := ch.processManager.StartService(serviceName); er != nil {
 			_ = ch.processManager.RemoveService(serviceName)
 			return types.Response{Success: false, Message: fmt.Sprintf("failed to start service: %v", err)}
 		}
 	}
 
 	log.Printf("[activate] Waiting for app to become healthy on port %d...", port)
-	if err := waitForHealthy(port, ctx.HealthPath, 5*time.Minute); err != nil {
+	if er := waitForHealthy(port, ctx.HealthPath, 5*time.Minute); er != nil {
 		log.Printf("[activate] Health check failed on port %d, cleaning up...", port)
 		return types.Response{Success: false, Message: fmt.Sprintf("health check failed after 5m: %v", err)}
 	}

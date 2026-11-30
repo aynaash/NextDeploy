@@ -52,6 +52,18 @@ func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.C
 		p.log.Info("D1 database already exists: %s (uuid=%s)", decl.Name, id)
 	}
 
+	if decl.ReadReplication != "" {
+		if _, err := p.cf.D1.Database.Edit(ctx, id, d1.DatabaseEditParams{
+			AccountID: cloudflare.F(p.accountID),
+			ReadReplication: cloudflare.F(d1.DatabaseEditParamsReadReplication{
+				Mode: cloudflare.F(d1.DatabaseEditParamsReadReplicationMode(decl.ReadReplication)),
+			}),
+		}); err != nil {
+			return "", fmt.Errorf("d1 %q read_replication=%s: %w", decl.Name, decl.ReadReplication, err)
+		}
+		p.log.Info("D1 %s: read_replication=%s", decl.Name, decl.ReadReplication)
+	}
+
 	if decl.MigrationsDir != "" {
 		if err := p.applyD1Migrations(ctx, id, decl); err != nil {
 			return "", fmt.Errorf("d1 %q migrations: %w", decl.Name, err)
@@ -123,12 +135,14 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
-		// Apply the migration AND record it in one batched query. D1 runs the
-		// statements in order within the single /query call, so a crash can't
-		// leave the DB migrated-but-unrecorded (which makes the next deploy
-		// replay the file and hard-fail on "table already exists"). INSERT OR
-		// IGNORE keeps the record write safe even if the batch is retried.
-		combined := string(sqlBytes) + fmt.Sprintf(
+		// Trim whitespace and ensure a trailing semicolon so SQL files without
+		// a trailing `;` don't cause syntax errors when batched with the
+		// _nextdeploy_migrations INSERT statement.
+		body := strings.TrimSpace(string(sqlBytes))
+		if body != "" && !strings.HasSuffix(body, ";") {
+			body += ";"
+		}
+		combined := body + fmt.Sprintf(
 			"\nINSERT OR IGNORE INTO %s (name, applied_at) VALUES (%s, datetime('now'));",
 			migrationsTable, sqlQuote(name))
 		if err := p.d1Exec(ctx, dbID, combined); err != nil {
@@ -195,6 +209,41 @@ func (p *CloudflareProvider) d1TableExists(ctx context.Context, dbID, table stri
 		}
 	}
 	return false, nil
+}
+
+// queryAppliedMigrationsReadOnly returns applied migrations from
+// _nextdeploy_migrations (and Wrangler's d1_migrations if present) without
+// creating tables — safe for read-only `nextdeploy plan`.
+func (p *CloudflareProvider) queryAppliedMigrationsReadOnly(ctx context.Context, dbID string) (map[string]bool, error) {
+	applied := map[string]bool{}
+	hasND, err := p.d1TableExists(ctx, dbID, migrationsTable)
+	if err != nil {
+		return nil, err
+	}
+	if hasND {
+		m, err := p.queryAppliedMigrations(ctx, dbID)
+		if err != nil {
+			return nil, err
+		}
+		for k := range m {
+			applied[k] = true
+		}
+	}
+	hasWrangler, err := p.d1TableExists(ctx, dbID, wranglerMigrationsTable)
+	if err == nil && hasWrangler {
+		page, qErr := p.cf.D1.Database.Query(ctx, dbID, d1.DatabaseQueryParams{
+			AccountID: cloudflare.F(p.accountID),
+			Body:      d1.DatabaseQueryParamsBodyD1SingleQuery{Sql: cloudflare.F("SELECT name FROM " + wranglerMigrationsTable + ";")},
+		})
+		if qErr == nil {
+			for _, qr := range page.Result {
+				for n := range parseAppliedMigrations(qr.Results) {
+					applied[n] = true
+				}
+			}
+		}
+	}
+	return applied, nil
 }
 
 // queryAppliedMigrations returns the set of migration names already recorded.

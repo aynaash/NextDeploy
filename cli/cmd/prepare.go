@@ -65,6 +65,8 @@ func rootCredentialBlocked(username string, allowRoot bool) (bool, string) {
 		return true, "refusing to provision over the 'root' SSH login. Use a sudo-capable " +
 			"non-root user (recommended for security/compliance), or pass --allow-root to override."
 	}
+	// TODO: if given user is root.
+	//       we can prompt dev to give permission for nextdeploy to create the user it needs and after its with creating that new start using it for all work it needs on that server
 	return false, ""
 }
 
@@ -154,7 +156,7 @@ func runPrepare(cmd *cobra.Command, args []string) {
 		}
 
 		playbookPath := filepath.Join(tmpDir, "prepare.yml")
-		if err := os.WriteFile(playbookPath, []byte(preparePlaybookYAML), 0600); err != nil {
+		if err := os.WriteFile(playbookPath, []byte(preparePlaybookYAML), 0o600); err != nil {
 			PrepLogs.Error("Failed to write playbook: %v", err)
 			os.RemoveAll(tmpDir)
 			os.Exit(1)
@@ -274,19 +276,6 @@ func ensureAnsible(out io.Writer) error {
 	return nil
 }
 
-func resolveTargetServer() (string, config.ServerConfig, error) {
-	targets, err := resolveTargetServers()
-	if err != nil {
-		return "", config.ServerConfig{}, err
-	}
-	if len(targets) == 0 {
-		return "", config.ServerConfig{}, fmt.Errorf("no servers configured in nextdeploy.yml")
-	}
-	first := targets[0]
-	PrepLogs.Debug("Using primary server: %s (%s)", first.Name, first.Host)
-	return first.Name, first, nil
-}
-
 func resolveTargetServers() ([]config.ServerConfig, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -351,7 +340,7 @@ func writeInventory(tmpDir, serverName string, cfg config.ServerConfig) (string,
 
 	case cfg.SSHKey != "":
 		keyFile := filepath.Join(tmpDir, "id_ansible")
-		if err := os.WriteFile(keyFile, []byte(cfg.SSHKey), 0600); err != nil {
+		if err := os.WriteFile(keyFile, []byte(cfg.SSHKey), 0o600); err != nil {
 			return "", fmt.Errorf("failed to write inline SSH key: %w", err)
 		}
 		line += fmt.Sprintf(" ansible_ssh_private_key_file=%s", keyFile)
@@ -360,10 +349,11 @@ func writeInventory(tmpDir, serverName string, cfg config.ServerConfig) (string,
 		line += fmt.Sprintf(" ansible_ssh_pass=%s", cfg.Password)
 	}
 
-	sb.WriteString(line + "\n")
+	sb.WriteString(line)
+	sb.WriteString("\n")
 
 	inventoryPath := filepath.Join(tmpDir, "inventory.ini")
-	return inventoryPath, os.WriteFile(inventoryPath, []byte(sb.String()), 0600)
+	return inventoryPath, os.WriteFile(inventoryPath, []byte(sb.String()), 0o600)
 }
 
 func runAnsible(ctx context.Context, inventoryPath, playbookPath string, out io.Writer, verbose bool) error {

@@ -45,32 +45,31 @@ doppler run nextdeploy ship --env prod   # Doppler might intercept --env!
 Declare your secret bindings in `nextdeploy.yml` using `${VARIABLE_NAME}` syntax:
 
 ```yaml
-app_name: saas-web
-target:
-  type: serverless
-  provider: cloudflare
+version: "1.0"
+target_type: serverless
+
+app:
+  name: saas-web
+  domain: app.example.com
+  environment: production
 
 serverless:
+  provider: cloudflare
   cloudflare:
-    account_id: ${CLOUDFLARE_ACCOUNT_ID}
-    api_token: ${CLOUDFLARE_API_TOKEN}
-    zone_name: example.com
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
     resources:
       hyperdrive:
         - name: primary-db
           binding: HYPERDRIVE
-          origin: ${DATABASE_URL}
+          origin_env: DATABASE_URL
       r2:
-        assets_bucket: saas-assets
-        custom_buckets:
-          - name: saas-uploads
-            binding: UPLOADS
-
-env:
-  NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
-  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
-  AUTH_SECRET: ${AUTH_SECRET}
+        - name: saas-uploads
+          binding: UPLOADS
 ```
+
+Any runtime secrets injected by `doppler run --` (such as `STRIPE_SECRET_KEY` and `AUTH_SECRET`) are automatically folded into the Worker upload as `secret_text` bindings and mirrored onto `process.env` — no need to duplicate them in `nextdeploy.yml`.
 
 ---
 

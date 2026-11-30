@@ -1,8 +1,8 @@
 ---
 title: Cloudflare Hyperdrive & D1 SQL
-lede: Ultra-low latency database connectivity from edge Workers to PostgreSQL and Cloudflare D1 distributed SQL.
+lede: Ultra-low latency database connectivity from edge Workers to PostgreSQL/MySQL via Hyperdrive and Cloudflare D1 distributed SQLite with automatic SQL migrations.
 status: ready
-sourceRef: shared/config/types.go, shared/nextcompile/
+sourceRef: cli/internal/serverless/cloudflare/hyperdrive.go, cli/internal/serverless/cloudflare/d1.go
 related:
   - title: Cloudflare Workers
     href: /docs/cloudflare/workers
@@ -15,57 +15,72 @@ related:
 Connecting to centralized relational databases (PostgreSQL, MySQL, Neon, Supabase) from edge compute runtimes normally incurs severe latency penalties due to repeated TCP handshakes and TLS negotiations across long geographical distances.
 
 NextDeploy natively orchestrates two edge database solutions:
-1. **Cloudflare Hyperdrive**: Globally distributed connection pooling and query acceleration for existing Postgres/MySQL databases.
-2. **Cloudflare D1**: Serverless, SQLite-compatible distributed SQL database running natively inside Cloudflare's edge network.
+1. **Cloudflare Hyperdrive**: Globally distributed connection pooling and query caching for existing Postgres/MySQL databases (including private databases behind Cloudflare Tunnel + Access).
+2. **Cloudflare D1**: Serverless, SQLite-compatible distributed SQL database with read replication and forward-only SQL migrations (`migrations_dir`).
 
 ---
 
-## 1. Cloudflare Hyperdrive (Postgres Acceleration)
+## 1. Cloudflare Hyperdrive (Postgres / MySQL Acceleration)
 
 Hyperdrive pools database connections across Cloudflare's global edge network, maintaining pre-warmed TCP and TLS sessions directly to your origin database.
 
 ### Configuration in `nextdeploy.yml`
+
 ```yaml
-target:
-  type: serverless
-  provider: cloudflare
+version: "1.0"
+target_type: serverless
+
+app:
+  name: my-app
+  domain: app.example.com
+  environment: production
 
 serverless:
+  provider: cloudflare
   cloudflare:
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
     resources:
       hyperdrive:
-        - name: PROD_DB
-          origin:
-            host: ep-cool-database.us-east-1.neon.tech
-            database: neondb
-            user: app_user
-            password_secret: NEON_DB_PASSWORD
-            scheme: postgres
+        - name: prod-db
+          binding: HYPERDRIVE
+          origin_env: DATABASE_URL
           caching:
             max_age: 60
             stale_while_revalidate: 15
 ```
 
+For private databases behind Cloudflare Tunnel + Access, add `access_client_id_env` and `access_client_secret_env`.
+
 ### Usage in Next.js Server Components
-NextDeploy automatically binds the Hyperdrive connection string to `process.env.PROD_DB_URL`:
+
+Read the `Hyperdrive` binding from `globalThis.__nextdeployEnv` and pass `env.HYPERDRIVE.connectionString` to `pg` or Drizzle:
 
 ```typescript
 // app/users/page.tsx
-import { Pool } from 'pg';
+import { Client } from 'pg';
 
-const pool = new Pool({
-  connectionString: process.env.PROD_DB_URL,
-});
+export const dynamic = 'force-dynamic';
 
 export default async function UsersPage() {
-  const { rows } = await pool.query('SELECT id, name FROM users LIMIT 10');
-  return (
-    <ul>
-      {rows.map((user) => (
-        <li key={user.id}>{user.name}</li>
-      ))}
-    </ul>
-  );
+  const env = (globalThis as { __nextdeployEnv?: CloudflareEnv }).__nextdeployEnv;
+  const client = new Client({
+    connectionString: env?.HYPERDRIVE.connectionString ?? process.env.DATABASE_URL,
+  });
+  await client.connect();
+  try {
+    const { rows } = await client.query('SELECT id, name FROM users LIMIT 10');
+    return (
+      <ul>
+        {rows.map((user) => (
+          <li key={user.id}>{user.name}</li>
+        ))}
+      </ul>
+    );
+  } finally {
+    await client.end();
+  }
 }
 ```
 
@@ -73,26 +88,44 @@ export default async function UsersPage() {
 
 ## 2. Cloudflare D1 (Native Distributed SQL)
 
-For applications that need zero-latency edge relational storage:
+For applications that need zero-latency edge relational storage with automated Drizzle-compatible SQL migrations:
 
 ```yaml
+version: "1.0"
+target_type: serverless
+
+app:
+  name: my-app
+  domain: app.example.com
+  environment: production
+
 serverless:
+  provider: cloudflare
   cloudflare:
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
     resources:
       d1:
-        - name: DB
-          database_name: my-app-db
+        - name: my-app-db
+          binding: DB
+          migrations_dir: ./drizzle
+          read_replication: auto
+          protect: true
 ```
 
-Query D1 directly using the injected binding or standard ORMs (such as Drizzle ORM):
+Query D1 directly via `globalThis.__nextdeployEnv.DB`:
 
 ```typescript
 // app/api/todos/route.ts
 import { NextResponse } from 'next/server';
 
 export async function GET() {
-  const db = process.env.DB; // D1Database binding
-  const { results } = await db.prepare('SELECT * FROM todos').all();
+  const env = (globalThis as { __nextdeployEnv?: CloudflareEnv }).__nextdeployEnv;
+  if (!env?.DB) {
+    return NextResponse.json({ error: 'DB binding not configured' }, { status: 500 });
+  }
+  const { results } = await env.DB.prepare('SELECT * FROM todos').all();
   return NextResponse.json(results);
 }
 ```

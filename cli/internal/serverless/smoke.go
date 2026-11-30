@@ -25,6 +25,9 @@ type SmokeOpts struct {
 	// FailOnError makes the smoke check fail the deploy on any non-2xx.
 	// Default false (warn-only) — deploys sometimes race with CF caching.
 	FailOnError bool
+	// BaseURL overrides cfg.App.Domain.Name (e.g. a resolved preview
+	// *.workers.dev URL for non-production deploys).
+	BaseURL string
 }
 
 func defaultSmokeOpts() SmokeOpts {
@@ -66,10 +69,17 @@ func SmokeVerify(
 	opts SmokeOpts,
 ) (*SmokeResult, error) {
 	if opts.MaxAttempts == 0 {
-		opts = defaultSmokeOpts()
+		defaults := defaultSmokeOpts()
+		opts.MaxAttempts = defaults.MaxAttempts
+		if opts.Delay == 0 {
+			opts.Delay = defaults.Delay
+		}
+		if opts.Timeout == 0 {
+			opts.Timeout = defaults.Timeout
+		}
 	}
 
-	urls := smokeTargets(cfg, meta)
+	urls := smokeTargetsWithBase(cfg, meta, opts.BaseURL)
 	if len(urls) == 0 {
 		log.Info("Smoke verify skipped — no domain configured and no routes to probe.")
 		return &SmokeResult{}, nil
@@ -113,7 +123,18 @@ func isHealthyStatus(code int) bool {
 // plus up to 3 declared static routes. Kept small so we don't hammer
 // the deployment or wait minutes for the check to complete.
 func smokeTargets(cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) []string {
-	domain := strings.TrimSpace(cfg.App.Domain.Name)
+	return smokeTargetsWithBase(cfg, meta, "")
+}
+
+func smokeTargetsWithBase(cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, baseOverride string) []string {
+	domain := strings.TrimSpace(baseOverride)
+	if domain == "" {
+		// Never fall back to production app.domain during non-production preview deploys.
+		env := strings.ToLower(strings.TrimSpace(cfg.App.Environment))
+		if env == "" || env == "production" || env == "prod" {
+			domain = strings.TrimSpace(cfg.App.Domain.Name)
+		}
+	}
 	if domain == "" {
 		return nil
 	}

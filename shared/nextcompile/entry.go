@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // entryTemplate is the esbuild entrypoint. Ties every generated artifact
@@ -37,7 +38,7 @@ import {
 import manifest from "./manifest.json" with { type: "json" };
 import actionManifest from "./action_manifest.json" with { type: "json" };
 import protection from "./protection.json" with { type: "json" };
-
+%s
 const tables = {
   manifest,
   staticTable,
@@ -52,16 +53,36 @@ const tables = {
   protection,
 };
 
+let _internalTriggerToken;
+function getInternalTriggerToken() {
+  if (!_internalTriggerToken) {
+    _internalTriggerToken =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : "nd-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+  return _internalTriggerToken;
+}
+
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (
+      (url.pathname === "/api/cron" || url.pathname.startsWith("/api/queue/")) &&
+      request.headers.get("x-nextdeploy-internal") !== getInternalTriggerToken()
+    ) {
+      return new Response("Forbidden", { status: 403 });
+    }
     return dispatch(request, env, ctx, tables);
   },
+
   async scheduled(event, env, ctx) {
     const cronUrl = new URL("/api/cron", "http://localhost");
     const req = new Request(cronUrl, {
       method: "POST",
       headers: {
         "x-cron-trigger": event.cron || "",
+        "x-nextdeploy-internal": getInternalTriggerToken(),
         "content-type": "application/json",
       },
       body: JSON.stringify({
@@ -69,27 +90,26 @@ export default {
         scheduledTime: event.scheduledTime,
       }),
     });
-    ctx.waitUntil(
-      dispatch(req, env, ctx, tables)
-        .then((res) => {
-          if (!res.ok && res.status !== 404) {
-            console.warn("[scheduled warning] cron handler returned status", res.status);
-          }
-        })
-        .catch((err) => console.error("[scheduled error]", err))
-    );
+    const res = await dispatch(req, env, ctx, { ...tables, internalTrigger: true });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error("Cron handler /api/cron failed (" + res.status + "): " + body.slice(0, 200));
+    }
   },
+
   async queue(batch, env, ctx) {
     const queueUrl = new URL("/api/queue/" + encodeURIComponent(batch.queue || ""), "http://localhost");
     const messages = (batch.messages || []).map((m) => ({
       id: m.id,
       timestamp: m.timestamp,
+      attempts: m.attempts,
       body: m.body,
     }));
     const req = new Request(queueUrl, {
       method: "POST",
       headers: {
         "x-queue-name": batch.queue || "",
+        "x-nextdeploy-internal": getInternalTriggerToken(),
         "content-type": "application/json",
       },
       body: JSON.stringify({
@@ -97,28 +117,49 @@ export default {
         messages,
       }),
     });
-    ctx.waitUntil(
-      dispatch(req, env, ctx, tables)
-        .then((res) => {
-          if (!res.ok && res.status !== 404) {
-            console.warn("[queue warning] queue handler returned status", res.status);
-          }
-        })
-        .catch((err) => console.error("[queue error]", err))
-    );
+    const res = await dispatch(req, env, ctx, { ...tables, internalTrigger: true });
+    if (!res.ok) {
+      if (typeof batch.retryAll === "function") batch.retryAll();
+      const body = await res.text().catch(() => "");
+      throw new Error("Queue handler /api/queue/" + (batch.queue || "") + " failed (" + res.status + "): " + body.slice(0, 200));
+    }
+    const ct = res.headers.get("content-type") || "";
+    if (ct.includes("application/json")) {
+      const result = await res.json().catch(() => null);
+      if (result && (Array.isArray(result.ack) || Array.isArray(result.retry))) {
+        const byId = new Map((batch.messages || []).map((m) => [m.id, m]));
+        for (const id of result.ack || []) byId.get(id)?.ack?.();
+        for (const item of result.retry || []) {
+          const id = typeof item === "string" ? item : item?.id;
+          const opts = typeof item === "object" && item?.delaySeconds ? { delaySeconds: item.delaySeconds } : undefined;
+          byId.get(id)?.retry?.(opts);
+        }
+        return;
+      }
+    }
+    if (typeof batch.ackAll === "function") batch.ackAll();
   },
 };
 `
 
 // EmitWorkerEntry writes the Worker entrypoint that ties everything
 // together. The output path is what the adapter feeds to esbuild.
-func EmitWorkerEntry(outDir string) (string, error) {
+func EmitWorkerEntry(outDir string, extensions ...string) (string, error) {
 	dir := filepath.Join(outDir, "_nextdeploy")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
+	var extLines strings.Builder
+	for _, ext := range extensions {
+		ext = strings.TrimSpace(ext)
+		if ext == "" {
+			continue
+		}
+		fmt.Fprintf(&extLines, "export * from %s;\n", jsStringLiteral(filepath.ToSlash(ext)))
+	}
+	content := fmt.Sprintf(entryTemplate, extLines.String())
 	path := filepath.Join(dir, "worker_entry.mjs")
-	if err := os.WriteFile(path, []byte(entryTemplate), 0o640); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
 		return "", fmt.Errorf("write worker_entry.mjs: %w", err)
 	}
 	return path, nil

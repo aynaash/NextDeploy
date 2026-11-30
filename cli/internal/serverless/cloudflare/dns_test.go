@@ -47,9 +47,9 @@ func TestBuildDNSRecordBody_Supported(t *testing.T) {
 }
 
 func TestBuildDNSRecordBody_Unsupported(t *testing.T) {
-	_, _, err := buildDNSRecordBody("api.example.com", "SRV", "x", 300, false)
+	_, _, err := buildDNSRecordBody("api.example.com", "NAPTR", "x", 300, false)
 	if err == nil {
-		t.Fatal("want error for SRV, got nil")
+		t.Fatal("want error for NAPTR, got nil")
 	}
 	if !strings.Contains(err.Error(), "unsupported DNS record type") {
 		t.Errorf("want 'unsupported DNS record type' in error, got %q", err.Error())

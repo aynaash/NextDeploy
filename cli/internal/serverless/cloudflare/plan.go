@@ -91,10 +91,19 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 	// most needs to be told what exists — so the unmanaged scan runs even
 	// with an empty resources block.
 	if cfg.Serverless.Cloudflare.Resources == nil {
+		p.appendWorkerAndEdgePlan(cfg, out)
 		p.appendAdvisories(ctx, cfg, out)
 		return out, nil
 	}
 	res := cfg.Serverless.Cloudflare.Resources
+
+	for _, drv := range p.resourceDrivers() {
+		items, err := drv.Plan(ctx, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("plan %s: %w", drv.Kind(), err)
+		}
+		out.Items = append(out.Items, items...)
+	}
 
 	for _, d := range res.D1 {
 		item, err := p.planD1(ctx, d)
@@ -113,7 +122,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 	}
 
 	for _, h := range res.Hyperdrive {
-		item, err := p.planHyperdrive(ctx, h)
+		item, err := p.planHyperdrive(ctx, cfg, h)
 		if err != nil {
 			return nil, fmt.Errorf("plan hyperdrive %q: %w", h.Name, err)
 		}
@@ -159,8 +168,65 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		out.Items = append(out.Items, item)
 	}
 
+	p.appendWorkerAndEdgePlan(cfg, out)
 	p.appendAdvisories(ctx, cfg, out)
 	return out, nil
+}
+
+// appendWorkerAndEdgePlan surfaces Worker-bound resources (Workflows, Queue
+// consumers, Cron triggers, Custom Domains) in `nextdeploy plan` so the
+// operator sees the full topology before running `apply` or `ship`.
+func (p *CloudflareProvider) appendWorkerAndEdgePlan(cfg *config.NextDeployConfig, out *PlanResult) {
+	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
+		return
+	}
+	cf := cfg.Serverless.Cloudflare
+	workerName := p.getWorkerName(cfg)
+
+	if cf.Bindings != nil {
+		for _, wf := range cf.Bindings.Workflows {
+			script := strings.TrimSpace(wf.ScriptName)
+			if script == "" {
+				script = workerName
+			}
+			out.Items = append(out.Items, PlanItem{
+				Kind:   "workflow",
+				Name:   wf.Name,
+				Action: PlanUpdate,
+				Detail: fmt.Sprintf("class=%s script=%s (reconciled on ship)", wf.ClassName, script),
+			})
+		}
+		if cf.Bindings.Queues != nil {
+			for _, c := range cf.Bindings.Queues.Consumers {
+				detail := fmt.Sprintf("worker=%s", workerName)
+				if c.DeadLetterQueue != "" {
+					detail += fmt.Sprintf(" dlq=%s", c.DeadLetterQueue)
+				}
+				out.Items = append(out.Items, PlanItem{
+					Kind:   "queue_consumer",
+					Name:   c.Queue,
+					Action: PlanUpdate,
+					Detail: detail + " (wired on ship)",
+				})
+			}
+		}
+	}
+	if cf.Triggers != nil && len(cf.Triggers.Crons) > 0 {
+		out.Items = append(out.Items, PlanItem{
+			Kind:   "cron",
+			Name:   workerName,
+			Action: PlanUpdate,
+			Detail: fmt.Sprintf("%d schedule(s): %s", len(cf.Triggers.Crons), strings.Join(cf.Triggers.Crons, ", ")),
+		})
+	}
+	for _, cd := range cf.CustomDomains {
+		out.Items = append(out.Items, PlanItem{
+			Kind:   "custom_domain",
+			Name:   cd.Hostname,
+			Action: PlanUpdate,
+			Detail: fmt.Sprintf("→ %s (attached on ship)", workerName),
+		})
+	}
 }
 
 func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZoneSettings) (PlanItem, error) {
@@ -245,10 +311,9 @@ func (p *CloudflareProvider) appendAdvisories(ctx context.Context, cfg *config.N
 	out.Warnings = append(out.Warnings, unmanagedWarnings(unmanaged)...)
 }
 
-// planD1 reports create vs no-op for a D1 database. Migration drift can't be
-// computed read-only (it needs the DB to exist and a tracking-table query), so
-// for an existing DB we surface the local migration count as advisory detail
-// and leave the actual pending-set to apply-time idempotency.
+// planD1 reports create, update (when pending SQL migrations exist), or no-op
+// for a D1 database. For an existing DB with MigrationsDir, it queries
+// _nextdeploy_migrations read-only to surface exact pending migration names.
 func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resource) (PlanItem, error) {
 	if decl.Name == "" {
 		return PlanItem{}, errors.New("name is required")
@@ -257,9 +322,10 @@ func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resourc
 	if err != nil {
 		return PlanItem{}, err
 	}
+	var files []string
 	detail := ""
 	if decl.MigrationsDir != "" {
-		files, err := sortedMigrationFiles(decl.MigrationsDir)
+		files, err = sortedMigrationFiles(decl.MigrationsDir)
 		if err != nil {
 			return PlanItem{}, err
 		}
@@ -268,7 +334,34 @@ func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resourc
 	if id == "" {
 		return PlanItem{Kind: "d1", Name: decl.Name, Action: PlanCreate, Detail: detail}, nil
 	}
+	if len(files) > 0 {
+		applied, qErr := p.queryAppliedMigrationsReadOnly(ctx, id)
+		if qErr == nil {
+			pending := pendingMigrations(files, applied)
+			if len(pending) > 0 {
+				names := make([]string, 0, len(pending))
+				for _, f := range pending {
+					names = append(names, filepathBase(f))
+				}
+				return PlanItem{
+					Kind:   "d1",
+					Name:   decl.Name,
+					Action: PlanUpdate,
+					Detail: fmt.Sprintf("%d pending migration(s): %s", len(pending), strings.Join(names, ", ")),
+				}, nil
+			}
+			return PlanItem{Kind: "d1", Name: decl.Name, Action: PlanNoOp, Detail: fmt.Sprintf("all %d migration(s) applied", len(files))}, nil
+		}
+	}
 	return PlanItem{Kind: "d1", Name: decl.Name, Action: PlanNoOp, Detail: detail}, nil
+}
+
+func filepathBase(p string) string {
+	idx := strings.LastIndexAny(p, `/\`)
+	if idx < 0 {
+		return p
+	}
+	return p[idx+1:]
 }
 
 func (p *CloudflareProvider) planKV(ctx context.Context, decl config.CFKVResource) (PlanItem, error) {
@@ -285,7 +378,7 @@ func (p *CloudflareProvider) planKV(ctx context.Context, decl config.CFKVResourc
 	return PlanItem{Kind: "kv", Name: decl.Name, Action: PlanNoOp}, nil
 }
 
-func (p *CloudflareProvider) planHyperdrive(ctx context.Context, decl config.CFHyperdriveResource) (PlanItem, error) {
+func (p *CloudflareProvider) planHyperdrive(ctx context.Context, cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (PlanItem, error) {
 	id, err := p.findHyperdriveID(ctx, decl.Name)
 	if err != nil {
 		return PlanItem{}, err
@@ -293,10 +386,15 @@ func (p *CloudflareProvider) planHyperdrive(ctx context.Context, decl config.CFH
 	if id == "" {
 		return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanCreate}, nil
 	}
-	// Hyperdrive supports hot-swap on origin fields, so existing always
-	// counts as Update (we don't compare individual fields because the CF
-	// API never returns the password — comparing host/port alone would lie).
-	return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanUpdate, Detail: "origin will be re-applied (CF never returns password, can't compare)"}, nil
+	// Compare SHA-256 fingerprint of desired origin + caching against cfstate
+	// ConfigHash so unchanged Hyperdrive configs report PlanNoOp (keeping
+	// `nextdeploy plan --detailed-exitcode` idempotent in CI).
+	if desiredHash, hErr := p.computeHyperdriveConfigHash(cfg, decl); hErr == nil && desiredHash != "" {
+		if stored := p.lookupStoredConfigHash("hyperdrive", decl.Name); stored != "" && stored == desiredHash {
+			return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanNoOp}, nil
+		}
+	}
+	return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanUpdate, Detail: "origin/caching will be reconciled"}, nil
 }
 
 func (p *CloudflareProvider) planQueue(ctx context.Context, decl config.CFQueueResource) (PlanItem, error) {
@@ -344,6 +442,21 @@ func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVe
 			Action: PlanImmutableDrift,
 			Detail: strings.Join(drifts, "; ") + " (immutable; manual delete required)",
 		}, nil
+	}
+	if len(decl.MetadataIndexes) > 0 {
+		missing, mErr := p.missingVectorizeMetadataIndexes(ctx, decl.Name, decl.MetadataIndexes)
+		if mErr == nil && len(missing) > 0 {
+			props := make([]string, 0, len(missing))
+			for _, m := range missing {
+				props = append(props, m.PropertyName+":"+m.Type)
+			}
+			return PlanItem{
+				Kind:   "vectorize",
+				Name:   decl.Name,
+				Action: PlanUpdate,
+				Detail: fmt.Sprintf("create %d metadata index(es): %s", len(missing), strings.Join(props, ", ")),
+			}, nil
+		}
 	}
 	return PlanItem{Kind: "vectorize", Name: decl.Name, Action: PlanNoOp}, nil
 }

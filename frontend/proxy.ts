@@ -4,10 +4,9 @@
 // nextdeploy.yml BEFORE this file runs, so keep app-specific logic here (e.g.
 // request shaping, custom headers). Infra bindings (DB, R2, AI, secrets) are
 // reachable via getEnv() from "@/lib/env".
-import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
-export default function proxy(request: NextRequest) {
+export default function proxy() {
   const res = NextResponse.next();
   res.headers.set("x-powered-by", "nextdeploy-frontend");
   return res;

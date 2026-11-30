@@ -76,6 +76,11 @@ func (p *CloudflareProvider) sweepR2Bucket(ctx context.Context, bucketName strin
 // id is the value cfstate recorded (a UUID for D1/KV/Hyperdrive/Queues, the
 // index name for Vectorize, the slug for AI Gateway).
 func (p *CloudflareProvider) deleteProvisionedResource(ctx context.Context, kind, id string) error {
+	for _, drv := range p.resourceDrivers() {
+		if drv.Kind() == kind {
+			return drv.Destroy(ctx, cfstate.Record{Kind: kind, ID: id})
+		}
+	}
 	acc := cloudflare.F(p.accountID)
 	switch kind {
 	case "d1":
@@ -93,9 +98,13 @@ func (p *CloudflareProvider) deleteProvisionedResource(ctx context.Context, kind
 	case "queue":
 		_, err := p.cf.Queues.Delete(ctx, id, queues.QueueDeleteParams{AccountID: acc})
 		return err
+	case "queue_consumer":
+		return p.deleteQueueConsumerRecord(ctx, id)
 	case "ai_gateway":
 		_, err := p.cf.AIGateway.Delete(ctx, id, ai_gateway.AIGatewayDeleteParams{AccountID: acc})
 		return err
+	case "workflow":
+		return p.deleteWorkflow(ctx, id)
 	default:
 		return fmt.Errorf("unknown resource kind %q", kind)
 	}
@@ -132,24 +141,40 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 	}
 
 	var failed []string
+	now := stateRecordTimestamp()
 	survivors := cfstate.New()
+	hasActiveSurvivors := false
 	for _, r := range records {
+		if r.Protected {
+			p.log.Warn("Skipping protected resource %s:%s (protect: true in nextdeploy.yml)", r.Kind, r.Name)
+			survivors.SetRecord(r)
+			hasActiveSurvivors = true
+			continue
+		}
 		p.log.Info("Deleting %s: %s (id=%s)...", r.Kind, r.Name, r.ID)
 		if err := p.deleteProvisionedResource(ctx, r.Kind, r.ID); err != nil && !isCFNotFound(err) {
 			p.log.Warn("  failed to delete %s %q: %v", r.Kind, r.Name, err)
 			failed = append(failed, r.Kind+":"+r.Name)
-			survivors.Set(r.Kind, r.Name, r.ID, r.UpdatedAt)
+			survivors.SetRecord(r)
+			hasActiveSurvivors = true
+		} else {
+			survivors.Tombstone(r.Kind, r.Name, now)
 		}
 	}
 
-	if len(survivors.Resources) == 0 {
+	if !hasActiveSurvivors && !p.remoteStateEnabled() {
 		if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
 			p.log.Warn("teardown: could not remove state file %s: %v", statePath, err)
 			failed = append(failed, "resource state file")
 		}
-	} else if err := cfstate.Save(statePath, survivors, key); err != nil {
-		p.log.Warn("teardown: could not persist remaining state: %v", err)
-		failed = append(failed, "resource state persistence")
+	} else {
+		if err := cfstate.Save(statePath, survivors, key); err != nil {
+			p.log.Warn("teardown: could not persist remaining state: %v", err)
+			failed = append(failed, "resource state persistence")
+		} else if p.remoteStateEnabled() {
+			// Push tombstones to R2 so destroyed resources never resurrect on another machine.
+			_ = p.SyncResourceState(ctx, cfg)
+		}
 	}
 	return failed
 }

@@ -27,21 +27,36 @@ NextDeploy manages Custom Domains declaratively inside `nextdeploy.yml`.
 ## Configuration in `nextdeploy.yml`
 
 ```yaml
-target:
-  type: serverless
-  provider: cloudflare
+version: "1.0"
+target_type: serverless
+
+app:
+  name: my-edge-app
+  domain: app.example.com
+  environment: production
 
 serverless:
+  provider: cloudflare
   cloudflare:
-    account_id: ${CLOUDFLARE_ACCOUNT_ID}
-    api_token: ${CLOUDFLARE_API_TOKEN}
-    zone_name: example.com
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
     custom_domains:
       - hostname: app.example.com
         zone_name: example.com
       - hostname: example.com
         zone_name: example.com
+    resources:
+      dns:
+        - zone: example.com
+          name: "@"
+          type: MX
+          content: mail.example.com
+          priority: 10
+          ttl: 300
 ```
+
+NextDeploy reconciles `A`, `AAAA`, `CNAME`, `TXT`, `MX`, `NS`, `CAA`, and `SRV` records under `resources.dns`, and respects `cache_purge.strategy` (`everything`, `hosts`, `prefixes`, `tags`, or `none`).
 
 ---
 

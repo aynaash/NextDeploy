@@ -47,6 +47,13 @@ export default function Hero() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           {/* Left column: concrete engineering pitch + instant install */}
           <div className="lg:col-span-5 text-left min-w-0">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-500/10 border border-brand-500/25 text-brand-300 text-xs font-mono mb-4">
+              <span className="px-1.5 py-0.5 rounded bg-brand-500/20 text-brand-300 font-semibold">
+                v1.2
+              </span>
+              <span>Latest Next.js on day one · No adapter breakage</span>
+            </div>
+
             <h1
               id="hero-heading"
               className="text-[1.75rem] sm:text-5xl font-bold mb-4 sm:mb-5 text-white tracking-tight leading-[1.12] sm:leading-[1.08]"
@@ -57,11 +64,9 @@ export default function Hero() {
 
             <p className="text-sm sm:text-base text-surface-300 mb-6 leading-relaxed">
               One <code className="text-brand-300 font-mono text-xs sm:text-sm">nextdeploy.yml</code>{" "}
-              and one static CLI. NextDeploy inspects your compiled manifests into{" "}
-              <code className="text-brand-300 font-mono text-xs sm:text-sm">metadata.json</code>,
-              gates every cutover on dual-stage TCP + HTTP health checks, pools{" "}
-              <code className="text-brand-300 font-mono text-xs sm:text-sm">shared_static</code>{" "}
-              chunks, and hardens your host with Coraza WAF and systemd isolation.
+              and one static Go CLI. NextDeploy takes your Turbopack standalone output directly and
+              bundles its own Cloudflare Worker with a Go adapter—no fragile JS shim, no webpack
+              dependency, and no React version conflicts.
             </p>
 
             {/* Primary CTAs */}

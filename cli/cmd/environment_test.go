@@ -67,3 +67,80 @@ func TestApplyEnvironmentOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyEnvironmentOverride_CloudflareIsolationAndOverrides(t *testing.T) {
+	wdev := true
+	cfg := &config.NextDeployConfig{
+		App: config.AppConfig{
+			Name:        "myapp",
+			Environment: "production",
+			Domain:      config.DomainConfig{Name: "myapp.com"},
+		},
+		Serverless: &config.ServerlessConfig{
+			Provider: "cloudflare",
+			Cloudflare: &config.CloudflareConfig{
+				CustomDomains: []config.CFCustomDomain{{Hostname: "myapp.com"}},
+				Routes:        []config.CFRoute{{Pattern: "myapp.com/*"}},
+				Resources: &config.CFResources{
+					D1: []config.CFD1Resource{
+						{Name: "app-db"},
+						{Name: "shared-analytics", Shared: true},
+					},
+					KV:           []config.CFKVResource{{Name: "sessions"}},
+					R2:           []config.CFR2Resource{{Name: "uploads"}},
+					Queues:       []config.CFQueueResource{{Name: "jobs"}, {Name: "jobs-dlq"}},
+					Vectorize:    []config.CFVectorizeResource{{Name: "docs-idx", Dimensions: 768, Metric: "cosine"}},
+					AIGateway:    []config.CFAIGatewayResource{{Slug: "main-gw"}},
+					DNS:          []config.CFDNSRecord{{Zone: "myapp.com", Name: "@", Type: "A", Content: "1.2.3.4"}},
+					ZoneSettings: &config.CFZoneSettings{Zone: "myapp.com", MinTTL: 60},
+				},
+				Bindings: &config.CFBindings{
+					D1:        []config.CFD1Binding{{Name: "DB", Ref: "app-db"}, {Name: "ANALYTICS", Ref: "shared-analytics"}},
+					KV:        []config.CFKVBinding{{Name: "SESSIONS", Ref: "sessions"}},
+					R2:        []config.CFR2Binding{{Name: "UPLOADS", Ref: "uploads"}},
+					Vectorize: []config.CFVectorizeBinding{{Name: "IDX", Index: "docs-idx"}},
+					AI:        []config.CFAIBinding{{Name: "AI", Gateway: &config.CFAIGatewayID{ID: "main-gw"}}},
+					Queues: &config.CFQueueBindings{
+						Producers: []config.CFQueueProducer{{Name: "JOBS", Queue: "jobs"}},
+						Consumers: []config.CFQueueConsumer{{Queue: "jobs", DeadLetterQueue: "jobs-dlq"}},
+					},
+				},
+				Environments: map[string]*config.CFEnvironmentOverride{
+					"preview": {
+						WorkersDev: &wdev,
+						Placement:  &config.CFPlacement{Mode: "smart"},
+					},
+				},
+			},
+		},
+	}
+
+	if err := applyEnvironmentOverride(cfg, "pr-42"); err != nil {
+		t.Fatalf("applyEnvironmentOverride: %v", err)
+	}
+	cf := cfg.Serverless.Cloudflare
+	if len(cf.CustomDomains) != 0 || len(cf.Routes) != 0 {
+		t.Fatalf("expected prod custom_domains/routes stripped for preview, got %+v %+v", cf.CustomDomains, cf.Routes)
+	}
+	if len(cf.Resources.DNS) != 0 || cf.Resources.ZoneSettings != nil {
+		t.Fatal("expected prod DNS and zone_settings stripped for preview")
+	}
+	if cf.WorkersDev == nil || !*cf.WorkersDev || cf.Placement == nil || cf.Placement.Mode != "smart" {
+		t.Fatalf("expected preview fallback override to apply, got workersDev=%v placement=%+v", cf.WorkersDev, cf.Placement)
+	}
+	if cf.Resources.D1[0].Name != "app-db-pr-42" || cf.Resources.D1[1].Name != "shared-analytics" {
+		t.Fatalf("unexpected D1 scoping: %+v", cf.Resources.D1)
+	}
+	if cf.Bindings.D1[0].Ref != "app-db-pr-42" || cf.Bindings.D1[1].Ref != "shared-analytics" {
+		t.Fatalf("unexpected D1 binding rewrite: %+v", cf.Bindings.D1)
+	}
+	if cf.Bindings.KV[0].Ref != "sessions-pr-42" || cf.Bindings.R2[0].Ref != "uploads-pr-42" {
+		t.Fatalf("unexpected KV/R2 binding rewrite: kv=%+v r2=%+v", cf.Bindings.KV, cf.Bindings.R2)
+	}
+	if cf.Bindings.Queues.Producers[0].Queue != "jobs-pr-42" || cf.Bindings.Queues.Consumers[0].DeadLetterQueue != "jobs-dlq-pr-42" {
+		t.Fatalf("unexpected queue binding rewrite: %+v", cf.Bindings.Queues)
+	}
+	if cf.Bindings.Vectorize[0].Index != "docs-idx-pr-42" || cf.Bindings.AI[0].Gateway.ID != "main-gw-pr-42" {
+		t.Fatalf("unexpected vectorize/ai rewrite: vec=%+v ai=%+v", cf.Bindings.Vectorize, cf.Bindings.AI)
+	}
+}

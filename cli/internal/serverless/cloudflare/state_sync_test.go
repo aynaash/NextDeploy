@@ -45,6 +45,31 @@ func TestMergeResourceManifestsComparesFractionalTimestamps(t *testing.T) {
 	}
 }
 
+func TestMergeResourceManifests_TombstoneWinsOverOlderActive(t *testing.T) {
+	local := cfstate.New()
+	local.Set("d1", "db", "id-1", "2026-11-06T09:00:00Z")
+	local.Tombstone("d1", "db", "2026-11-06T10:00:00Z")
+
+	remote := cfstate.New()
+	remote.Set("d1", "db", "id-1", "2026-11-06T09:30:00Z")
+
+	merged := mergeResourceManifests(local, remote)
+	if _, ok := merged.Get("d1", "db"); ok {
+		t.Fatal("newer local tombstone must beat older remote active record")
+	}
+	if raw, ok := merged.GetRaw("d1", "db"); !ok || !raw.IsDeleted() {
+		t.Fatalf("merged manifest should retain tombstone, got %+v ok=%v", raw, ok)
+	}
+
+	// A newer active record revives an older tombstone.
+	revived := cfstate.New()
+	revived.Set("d1", "db", "id-2", "2026-11-06T11:00:00Z")
+	merged2 := mergeResourceManifests(merged, revived)
+	if rec, ok := merged2.Get("d1", "db"); !ok || rec.ID != "id-2" {
+		t.Fatalf("newer active record must revive older tombstone, got %+v ok=%v", rec, ok)
+	}
+}
+
 func TestCFStateObjectKeyIsAppAndEnvironmentScoped(t *testing.T) {
 	provider := &CloudflareProvider{environment: "preview"}
 	cfg := &config.NextDeployConfig{}
