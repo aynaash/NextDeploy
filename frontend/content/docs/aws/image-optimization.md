@@ -51,10 +51,6 @@ When `serverless.image_optimization: true` is configured in `nextdeploy.yml`:
 Enable image optimization in `nextdeploy.yml`:
 
 ```yaml
-target:
-  type: serverless
-  provider: aws
-
 serverless:
   provider: aws
   region: us-east-1

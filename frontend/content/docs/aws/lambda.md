@@ -27,9 +27,7 @@ When deploying to AWS Lambda, NextDeploy packages the output produced by `output
 Customize Lambda runtime parameters in `nextdeploy.yml`:
 
 ```yaml
-target:
-  type: serverless
-  provider: aws
+
 
 serverless:
   provider: aws

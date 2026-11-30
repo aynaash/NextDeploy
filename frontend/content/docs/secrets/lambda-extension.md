@@ -48,9 +48,6 @@ flowchart LR
 In `nextdeploy.yml`:
 
 ```yaml
-target:
-  type: serverless
-  provider: aws
 
 serverless:
   provider: aws
