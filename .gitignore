@@ -98,6 +98,7 @@ shared/nextcompile/runtime_src/vendor/*
 # ── Dev-local ────────────────────────────────────────────────────
 tmp/
 /NextDeploy/
+/workspace/
 graphify-out/
 
 # ── Personal flow notes (do NOT commit) ──────────────────────────

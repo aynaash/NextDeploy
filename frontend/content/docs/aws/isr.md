@@ -62,9 +62,7 @@ When `serverless.isr_revalidation: true` is enabled in `nextdeploy.yml`:
 Enable ISR in `nextdeploy.yml`:
 
 ```yaml
-target:
-  type: serverless
-  provider: aws
+
 
 serverless:
   provider: aws
