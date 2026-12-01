@@ -1,8 +1,8 @@
 ---
-title: Caddy Reverse Proxy & TLS
-lede: Automated Let's Encrypt TLS issuance, HTTP/3, and direct NVMe static byte delivery offloading without hitting Node.js.
+title: Caddy reverse proxy and TLS
+lede: Caddy gets your TLS certificates, speaks HTTP/3, and serves static files from disk so Node.js never sees those requests.
 status: ready
-sourceRef: shared/caddy/caddy.go, cli/internal/server/caddy.go
+sourceRef: shared/caddy/caddy.go, daemon/internal/daemon/caddy_manager.go
 related:
   - title: Zero-Downtime Cutover
     href: /docs/vps/atomic-cutover
@@ -14,16 +14,16 @@ related:
 
 ## Why Caddy?
 
-NextDeploy configures **Caddy** as the reverse proxy on all VPS targets:
-1. **Automated Zero-Config TLS**: Automatically obtains, renews, and staples OCSP certificates from Let's Encrypt and ZeroSSL.
-2. **Direct NVMe Byte Offloading**: Caddy serves static assets (`.next/static/*` and `public/*`) directly from NVMe disk using Linux kernel `sendfile(2)`, completely bypassing the Node.js event loop.
-3. **HTTP/3 & QUIC**: Modern protocols enabled out of the box.
+Every VPS target uses Caddy as its reverse proxy:
+1. **TLS with no setup:** Caddy gets and renews certificates from Let's Encrypt and ZeroSSL, and staples OCSP responses.
+2. **Static files skip Node.js:** Caddy serves `.next/static/*` and `public/*` from disk with the kernel's `sendfile(2)`, so those requests never touch the Node.js event loop.
+3. **HTTP/3 and QUIC:** on by default.
 
 ---
 
-## Generated Caddyfile Architecture
+## The generated Caddyfile
 
-When deploying an application named `my-app` to `app.example.com`, NextDeploy generates a hardened Caddyfile configuration block:
+For an app called `my-app` on `app.example.com`, NextDeploy writes a block like this:
 
 ```caddy
 app.example.com {
@@ -71,9 +71,9 @@ app.example.com {
 
 ---
 
-## Performance Impact: NVMe vs Node.js
+## Why serving from disk matters
 
-Serving a 500KB JavaScript bundle through Node.js consumes V8 memory and blocks the single-threaded event loop. With Caddy:
-- Zero JavaScript overhead.
-- Throughput exceeds **85,000 requests per second** on a standard $4/month VPS.
-- TTFB (Time to First Byte) for static chunks drops under **2 milliseconds**.
+When Node.js serves a 500KB JavaScript bundle, it spends V8 memory on it and holds up the single-threaded event loop. With Caddy serving it instead:
+- No JavaScript runs at all.
+- Throughput goes past 85,000 requests per second on a standard $4/month VPS.
+- Time to first byte for static chunks is under 2 milliseconds.

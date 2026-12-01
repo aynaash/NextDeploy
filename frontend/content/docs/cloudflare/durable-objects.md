@@ -1,6 +1,6 @@
 ---
 title: Cloudflare Durable Objects & Workflows
-lede: Strongly consistent state, coordinated WebSockets, embedded SQLite edge actors, and durable multi-step Cloudflare Workflows exported directly from your Next.js Worker.
+lede: Strongly consistent state, coordinated WebSockets, SQLite-backed actors, and durable multi-step Workflows, exported from your Next.js Worker.
 status: ready
 sourceRef: cli/internal/serverless/cloudflare/adapter/extensions.go, cli/internal/serverless/cloudflare/workflows.go
 related:
@@ -12,15 +12,15 @@ related:
 
 ## Overview
 
-Durable Objects provide low-latency, globally coordinated, strongly consistent in-memory state and embedded SQLite storage — ideal for multiplayer collaboration, live chat rooms, stateful AI agent sessions, and WebSockets. Cloudflare Workflows provide durable, multi-step background execution with automatic retries and sleep/wait primitives.
+Durable Objects give you strongly consistent state with low latency: in-memory state plus embedded SQLite storage, coordinated globally. They fit multiplayer collaboration, chat rooms, stateful AI agent sessions, and WebSockets. Cloudflare Workflows run multi-step background jobs that survive failures, with automatic retries and sleep/wait primitives.
 
-NextDeploy compiles and re-exports your self-hosted Durable Object and Workflow classes right inside `worker.mjs` via `serverless.cloudflare.extensions`, verifies that every declared `class_name` is exported before upload, and applies SQLite class migrations automatically.
+You list your Durable Object and Workflow modules under `serverless.cloudflare.extensions`, and NextDeploy compiles and re-exports their classes inside `worker.mjs`. Before upload it checks that every declared `class_name` is actually exported, and it applies SQLite class migrations for you.
 
 ---
 
-## Configuration & Class Migrations
+## Configuration and class migrations
 
-Declare `extensions`, `bindings.durable_objects` (and/or `bindings.workflows`), and chronological `migrations` in `nextdeploy.yml`:
+Declare `extensions`, `bindings.durable_objects` (and/or `bindings.workflows`), and `migrations` in order in `nextdeploy.yml`:
 
 ```yaml
 version: "1.0"
@@ -52,7 +52,7 @@ serverless:
 
 ## Implementing a Durable Object
 
-Export your actor class from the extension module referenced in `extensions`:
+Export your class from the module listed in `extensions`:
 
 ```typescript
 // worker/chat-room.ts
@@ -94,9 +94,9 @@ export class ChatRoom {
 
 ---
 
-## Accessing Durable Objects from Next.js
+## Calling a Durable Object from Next.js
 
-Route user requests to the coordinated singleton instance via `globalThis.__nextdeployEnv`:
+Get the namespace from `globalThis.__nextdeployEnv` and route the request to a named instance:
 
 ```typescript
 // app/api/chat/route.ts

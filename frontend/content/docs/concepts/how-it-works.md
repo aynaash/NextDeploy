@@ -1,8 +1,8 @@
 ---
-title: How NextDeploy Works
-lede: "Under the hood: how NextDeploy statically evaluates Next.js compilation output once and orchestrates zero-downtime deployments across VPS, Cloudflare, and AWS."
+title: How NextDeploy works
+lede: NextDeploy reads your Next.js build output once, then uses what it learned to deploy without downtime to a VPS, Cloudflare, or AWS.
 status: ready
-sourceRef: shared/nextcore/, cli/internal/buildflow/, docs/guide/architecture.md
+sourceRef: shared/nextcore/, cli/internal/buildflow/, ARCHITECTURE.md
 related:
   - title: Build Metadata
     href: /docs/concepts/metadata
@@ -12,21 +12,21 @@ related:
     href: /docs/concepts/security
 ---
 
-## Build-Time Intelligence, Not Blind File Copying
+## Read the build, don't just copy files
 
-Most self-hosted deployment tools and Docker scripts treat Next.js as an opaque black box: they copy the entire repository into a container, run `npm install`, compile on the production server, and restart the process.
+Most self-hosting setups and Docker scripts treat Next.js as a black box. They copy the whole repository into a container, run `npm install`, build on the production server, and restart the process.
 
-This legacy approach causes major issues:
-- Build tools (compilers, devDependencies) bloat production images to 1.5GB+.
-- Memory spikes during `next build` crash resource-constrained $4/month VPS nodes.
-- Inactive routes and unneeded server code remain bundled.
-- Active browser sessions experience `ChunkLoadError` 404s during deployment.
+That causes real problems:
+- Compilers and devDependencies push production images past 1.5GB.
+- The memory spike during `next build` can take down a $4/month VPS.
+- Server code for unused routes stays in the bundle.
+- People with the site open get `ChunkLoadError` 404s during a deploy.
 
-**NextDeploy is fundamentally different.** It acts as an **intelligent compilation and deployment orchestrator**. It parses your Next.js build output once on your local machine or CI/CD runner, extracts every route, dependency, and static asset, and uses that static intelligence to drive zero-downtime deployments.
+NextDeploy works differently. It reads your Next.js build output once, on your machine or in CI, pulls out every route, dependency, and static asset, and uses that information to drive a zero-downtime deploy.
 
 ---
 
-## The 5-Phase Deployment Pipeline
+## The five phases of a deploy
 
 ```mermaid
 flowchart TD
@@ -70,61 +70,61 @@ flowchart TD
 
 ---
 
-## Phase 1: Pre-Flight Configuration & Validation
+## Phase 1: pre-flight checks
 
-NextDeploy loads `nextdeploy.yml` and resolves environment variable interpolations (`${DATABASE_URL}`, `${CLOUDFLARE_API_TOKEN}`).
+NextDeploy loads `nextdeploy.yml` and fills in environment variable references such as `${DATABASE_URL}` and `${CLOUDFLARE_API_TOKEN}`.
 
-Before executing any builds:
-1. **Target Pre-Flight**: Validates target credentials (SSH connectivity for VPS; token permissions for Cloudflare; IAM policies for AWS).
-2. **Git Provenance Capture**: Captures the current commit hash, branch, author, and dirty state. If uncommitted changes exist, NextDeploy issues a warning and records the dirty state in the deployment audit trail.
+Before it builds anything:
+1. **Target check:** it validates credentials for the target. That means SSH connectivity for a VPS, token permissions for Cloudflare, and IAM policies for AWS.
+2. **Git provenance:** it records the current commit hash, branch, author, and whether the tree is dirty. If you have uncommitted changes, NextDeploy warns you and notes the dirty state in the deployment audit trail.
 
 ---
 
-## Phase 2: Incremental Build Reuse & NextCore Introspection
+## Phase 2: build reuse and NextCore
 
-NextDeploy tracks compilation inputs in `.nextdeploy/build.lock`:
-- Package manager lockfile (`pnpm-lock.yaml`, `package-lock.json`, `bun.lock`).
+NextDeploy tracks the inputs to the build in `.nextdeploy/build.lock`:
+- The package manager lockfile (`pnpm-lock.yaml`, `package-lock.json`, `bun.lock`).
 - `next.config.{js,mjs,ts}` and `tsconfig.json`.
-- Environment variable hashes.
+- Hashes of environment variables.
 
-If none of these files have changed since the last build, NextDeploy **skips `next build` entirely**, saving 1 to 3 minutes per deployment run.
+If none of these changed since the last build, NextDeploy skips `next build` completely. That saves 1 to 3 minutes per deploy.
 
-### NextCore Introspection Engine
-NextDeploy's `shared/nextcore` package parses the `.next/` directory:
-- **Route Manifests**: Parses `pages-manifest.json` and `app-paths-manifest.json` to categorize every route into:
-  - `Static`: Pre-rendered HTML (`/about`, `/pricing`).
-  - `SSG / ISR`: Pre-rendered pages with revalidation intervals (`revalidate: 60`).
-  - `SSR`: Dynamic server-rendered pages (`/dashboard`, `/profile`).
-  - `Server Actions`: Extracted action IDs (`__next_action_id`) for RPC routing.
-  - `Middleware & Proxies`: Extracted route matchers, `has`/`missing` conditions, and headers.
-- **External Integration Detection**: Scans compiled server chunks for Stripe, Prisma, Supabase, Cloudinary, and Analytics SDKs to ensure required secrets exist before deploying.
-
----
-
-## Phase 3: Asset Segregation & Static Pool Sync
-
-Framework assets (`.next/static/*`) and static media (`public/*`) are decoupled from server compute:
-- **For VPS Targets**: Assets are copied into `/opt/nextdeploy/apps/<app>/shared_static/`. Historical chunks are permanently retained across deployments, eliminating `ChunkLoadError` 404s for active browser sessions.
-- **For Cloudflare & AWS Targets**: Assets are uploaded in parallel to Cloudflare R2 or Amazon S3 with immutable 1-year caching headers (`Cache-Control: public, max-age=31536000, immutable`). Serverless execution bundles remain ultra-compact (typically under 25MB).
+### NextCore
+The `shared/nextcore` package reads the `.next/` directory:
+- **Route manifests:** it reads `pages-manifest.json` and `app-paths-manifest.json` and sorts every route into one of these:
+  - `Static`: prerendered HTML (`/about`, `/pricing`).
+  - `SSG / ISR`: prerendered pages with a revalidation interval (`revalidate: 60`).
+  - `SSR`: pages rendered on the server per request (`/dashboard`, `/profile`).
+  - `Server Actions`: action IDs (`__next_action_id`) used for RPC routing.
+  - `Middleware & Proxies`: route matchers, `has`/`missing` conditions, and headers.
+- **Integration detection:** it scans the compiled server chunks for Stripe, Prisma, Supabase, Cloudinary, and analytics SDKs, so it can check that the secrets they need exist before you deploy.
 
 ---
 
-## Phase 4: Target-Specific Compute Provisioning
+## Phase 3: static assets
 
-- **VPS Target**: The `nextdeployd` Go daemon unpacks the standalone application into a fresh directory (`releases/<timestamp>`), arbitrates an available internal port (e.g. `3002`), and starts the service under systemd with `cgroup v2` memory capping.
-- **Cloudflare Workers Target**: The `nextcompile` compiler bundles the standalone server with virtual file system (VFS) shims, binds declared D1, Hyperdrive, Queues, and R2 resources, and uploads the worker script via the Cloudflare API.
-- **AWS Serverless Target**: Packages compute into an ARM64 Lambda function, mounts the AWS Secrets Manager extension, updates CloudFront edge routing, and provisions SQS ISR queues.
+Framework assets (`.next/static/*`) and static media (`public/*`) are split off from the server code:
+- **VPS:** assets are copied into `/opt/nextdeploy/apps/<app>/shared_static/`. Chunks from older releases are kept forever, so people with an old version of the page open don't get `ChunkLoadError` 404s.
+- **Cloudflare and AWS:** assets are uploaded in parallel to R2 or S3 with one-year immutable cache headers (`Cache-Control: public, max-age=31536000, immutable`). That keeps the serverless bundle small, usually under 25MB.
 
 ---
 
-## Phase 5: Verification, Atomic Cutover & Self-Healing
+## Phase 4: compute for each target
 
-NextDeploy never routes production traffic to an unverified deployment:
-1. **Dual-Stage Health Verification**:
-   - **Stage 1 (TCP Verification)**: Verifies the application process has bound to its assigned port and is accepting TCP connections.
-   - **Stage 2 (HTTP Smoke Verification)**: Sends HTTP GET requests to `/api/health` and critical pre-rendered routes, verifying HTTP status 200.
-2. **Atomic Traffic Cutover**:
-   - On **VPS**: Atomically replaces the `current` symlink using the POSIX `rename()` syscall. Caddy reloads configuration with zero dropped connections.
-   - On **Cloudflare**: Updates the Custom Domain or route worker pointer globally in 3 to 5 seconds.
-   - On **AWS**: Publishes a new Lambda function alias and shifts CloudFront origin traffic.
-3. **Self-Healing Rollback**: If health checks fail or an unhandled exception occurs on boot, NextDeploy halts cutover, preserves the previous active version, extracts the runtime stack trace, and rolls back instantly.
+- **VPS:** the `nextdeployd` daemon unpacks the standalone app into a new directory (`releases/<timestamp>`), picks a free internal port (for example `3002`), and starts the service under systemd with a `cgroup v2` memory cap.
+- **Cloudflare Workers:** `nextcompile` bundles the standalone server with virtual file system (VFS) shims, binds the D1, Hyperdrive, Queues, and R2 resources you declared, and uploads the Worker script through the Cloudflare API.
+- **AWS:** NextDeploy packages the server as an ARM64 Lambda function, attaches the AWS Secrets Manager extension, updates CloudFront routing, and creates the SQS queues for ISR.
+
+---
+
+## Phase 5: verify, cut over, or roll back
+
+NextDeploy never sends production traffic to a deployment it hasn't checked:
+1. **Two-stage health check:**
+   - **Stage 1, TCP:** the app process has bound its assigned port and accepts TCP connections.
+   - **Stage 2, HTTP:** `GET` requests to `/api/health` and important prerendered routes return HTTP 200.
+2. **Cutover:**
+   - **VPS:** the `current` symlink is replaced atomically with the POSIX `rename()` syscall. Caddy reloads its config without dropping connections.
+   - **Cloudflare:** the custom domain or route is pointed at the new Worker, which takes 3 to 5 seconds worldwide.
+   - **AWS:** a new Lambda alias is published and CloudFront traffic shifts to it.
+3. **Rollback on failure:** if the health checks fail or the app throws on boot, NextDeploy stops the cutover, leaves the previous version running, captures the stack trace, and rolls back right away.

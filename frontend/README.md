@@ -121,4 +121,4 @@ We welcome contributors:
 * Security reviewers
 * Product-minded devs
 
-NextDeploy — Transparent Deployment, Under Your Control.
+NextDeploy: transparent deployment, under your control.

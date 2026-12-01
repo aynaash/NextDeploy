@@ -1,6 +1,6 @@
 ---
 title: Requirements
-lede: Everything you need before deploying Next.js full-stack applications with NextDeploy — VPS host setup, non-root sudo user, SSH key path, DNS, and secrets synchronization.
+lede: What you need in place before deploying a full-stack Next.js app with NextDeploy, including the VPS, a non-root sudo user, an SSH key, DNS, and a way to sync secrets.
 status: ready
 sourceRef: cli/cmd/prepare.go, cli/cmd/secrets.go, shared/config/types.go
 related:
@@ -18,14 +18,14 @@ related:
     href: /docs/secrets/doppler
 ---
 
-Before running `nextdeploy prepare` or `nextdeploy ship`, verify that your Next.js application, local CLI environment, and target infrastructure satisfy the requirements below.
+Before you run `nextdeploy prepare` or `nextdeploy ship`, check that your app, your machine, and your target infrastructure meet the requirements below.
 
 ---
 
-## 1. Next.js App & Local Machine Requirements
+## 1. Your Next.js app and local machine
 
-- **Supported Next.js Versions:** Next.js 14, 15, or 16 (App Router or Pages Router, Turbopack or Webpack) that builds cleanly with `next build`.
-- **Standalone Output:** Enable `output: 'standalone'` in `next.config.mjs` (required for AWS and Cloudflare, and recommended for minimal VPS bundles):
+- **Next.js version:** 14, 15, or 16 (App Router or Pages Router, Turbopack or Webpack). It has to build cleanly with `next build`.
+- **Standalone output:** set `output: 'standalone'` in `next.config.mjs`. AWS and Cloudflare require it. On a VPS it is recommended because it keeps the bundle small:
 
 ```js
 /** @type {import('next').NextConfig} */
@@ -36,29 +36,29 @@ const nextConfig = {
 export default nextConfig
 ```
 
-- **Git Repository:** Initialize Git (`git init`) so `nextdeploy build` can record deployment provenance in `metadata.json`.
-- **NextDeploy CLI:** Installed locally (`nextdeploy version`).
+- **Git repository:** run `git init` so `nextdeploy build` can record where each deployment came from in `metadata.json`.
+- **NextDeploy CLI:** installed locally (`nextdeploy version`).
 
 ---
 
-## 2. Linux VPS Requirements (Recommended for Full-Stack Apps)
+## 2. Linux VPS (recommended for full-stack apps)
 
-Deploying full-stack Next.js applications (SSR, Server Actions, API routes, databases, background jobs) to a Linux VPS requires four host prerequisites plus a secrets sync strategy.
+A full-stack Next.js app (SSR, Server Actions, API routes, databases, background jobs) on a Linux VPS needs four things on the host, plus a way to sync secrets.
 
-### 1. Linux VPS & Open Firewall Ports
+### 1. A Linux VPS with the right ports open
 - **OS:** Ubuntu (22.04 / 24.04) or Debian (12+) with a public IPv4 address.
-- **Resources:** At least **1 GB RAM** (2+ GB recommended if building/running full-stack SSR apps with image optimization).
-- **Firewall Ports:** Allow inbound TCP traffic on:
-  - **`22`** — SSH / SFTP access for the CLI
-  - **`80`** — HTTP & Let's Encrypt ACME HTTP-01 challenges
-  - **`443`** — HTTPS traffic served by Caddy
+- **Resources:** at least 1 GB RAM. Use 2 GB or more if you build or run SSR apps with image optimization.
+- **Firewall:** allow inbound TCP on:
+  - `22`: SSH and SFTP for the CLI
+  - `80`: HTTP and Let's Encrypt ACME HTTP-01 challenges
+  - `443`: HTTPS, served by Caddy
 
-### 2. Non-Root User with `sudo` Privileges (Required by Default)
-For security and compliance, `nextdeploy prepare` **refuses to provision over a `root` SSH login by default** (unless `--allow-root` is explicitly passed, which is not recommended).
+### 2. A non-root user with `sudo` (required by default)
+`nextdeploy prepare` refuses to provision over a `root` SSH login unless you pass `--allow-root`. I don't recommend doing that.
 
-Your VPS username in `nextdeploy.yml` should be a **non-root user with `sudo` access** (for example `deploy` or your cloud provider's default `ubuntu` user).
+The VPS username in `nextdeploy.yml` should be a non-root user with `sudo` access, such as `deploy` or your provider's default `ubuntu` user.
 
-If your VPS only gave you `root`, create a `deploy` user and copy your authorized SSH keys:
+If your provider only gave you `root`, create a `deploy` user and copy your authorized SSH keys over:
 
 ```bash
 # Run on your VPS as root:
@@ -77,8 +77,8 @@ chmod 700 /home/deploy/.ssh
 chmod 600 /home/deploy/.ssh/authorized_keys
 ```
 
-### 3. SSH Private Key Path for the CLI
-The `nextdeploy` CLI connects to your VPS over SSH and SFTP for `prepare`, `ship`, `status`, `logs`, `rollback`, and `secrets`. You must provide the path to your local **private** SSH key (`key_path` in `nextdeploy.yml`):
+### 3. The path to your SSH private key
+The CLI talks to your VPS over SSH and SFTP for `prepare`, `ship`, `status`, `logs`, `rollback`, and `secrets`. Give it the path to your local private key as `key_path` in `nextdeploy.yml`:
 
 ```yaml
 servers:
@@ -89,7 +89,7 @@ servers:
     port: 22
 ```
 
-If you don't have a keypair yet, generate one locally and copy the public key to the VPS:
+If you don't have a keypair yet, generate one and copy the public key to the VPS:
 
 ```bash
 ssh-keygen -t ed25519 -C "nextdeploy" -f ~/.ssh/id_ed25519
@@ -97,63 +97,63 @@ chmod 600 ~/.ssh/id_ed25519
 ssh-copy-id -i ~/.ssh/id_ed25519.pub deploy@203.0.113.10
 ```
 
-### 4. Domain Name Pointed to Your VPS IP
-Caddy automatically provisions and renews Let's Encrypt TLS certificates for your app's `domain`. Before running `nextdeploy ship`, create DNS records at your domain registrar pointing to your VPS public IPv4 address:
+### 4. A domain pointing at your VPS
+Caddy gets and renews Let's Encrypt certificates for your app's `domain` on its own. Before you run `nextdeploy ship`, add DNS records at your registrar that point to the VPS's public IPv4 address:
 
 | Record Type | Host / Name | Value | Notes |
 | :--- | :--- | :--- | :--- |
 | **`A`** | `@` (or `app`) | `203.0.113.10` | Must resolve to your VPS IP before TLS issuance |
 | **`CNAME`** *(optional)* | `www` | `@` (or `app.example.com`) | Redirects `www` traffic |
 
-*(If using Cloudflare DNS in front of a VPS, set the proxy status to **DNS Only / grey cloud** during initial Let's Encrypt certificate issuance.)*
+If Cloudflare DNS sits in front of the VPS, set the proxy status to "DNS only" (grey cloud) while Let's Encrypt issues the first certificate.
 
-### 5. Secrets Synchronization (Doppler Recommended, or `.env`)
-Full-stack Next.js apps depend on runtime environment variables and secrets (`DATABASE_URL`, `AUTH_SECRET`, `STRIPE_SECRET_KEY`, OAuth keys, etc.). NextDeploy does not commit `.env` files into build artifacts—you must sync secrets using one of two methods:
+### 5. Secrets sync (Doppler recommended, or `.env`)
+Full-stack apps need runtime environment variables and secrets: `DATABASE_URL`, `AUTH_SECRET`, `STRIPE_SECRET_KEY`, OAuth keys and so on. NextDeploy never puts `.env` files into build artifacts, so you sync secrets one of two ways:
 
-- **Option A — Doppler (Recommended):** Keeps zero plaintext `.env` files on disk, supports separate `dev`/`stg`/`prd` configs, and injects secrets into memory at deploy time:
+- **Option A, Doppler (recommended):** no plaintext `.env` files on disk, separate `dev`/`stg`/`prd` configs, and secrets injected into memory at deploy time:
   ```bash
   doppler run -- nextdeploy secrets sync
   doppler run -- nextdeploy ship
   ```
-- **Option B — `.env` File / Local Encrypted Vault:** Load a local `.env` file into NextDeploy's ChaCha20-Poly1305 encrypted store and sync it to your VPS daemon:
+- **Option B, a `.env` file and the local encrypted vault:** load a local `.env` file into NextDeploy's ChaCha20-Poly1305 encrypted store and sync it to the daemon on your VPS:
   ```bash
   nextdeploy secrets load .env.production
   nextdeploy secrets sync
   ```
-  Or set individual keys:
+  Or set keys one at a time:
   ```bash
   nextdeploy secrets set DATABASE_URL="postgres://..." AUTH_SECRET="..."
   ```
 
-### 6. Databases & External Services
-NextDeploy deploys and manages your Next.js compute layer, reverse proxy, and secrets—not managed database instances. If your full-stack app uses PostgreSQL, MySQL, or Redis:
-- Provision a managed database (Neon, Supabase, RDS, Upstash) or run it on your server/private network.
-- Supply its connection string (`DATABASE_URL`, `REDIS_URL`, etc.) via **Doppler** or **`nextdeploy secrets load`** before running `nextdeploy ship`.
+### 6. Databases and external services
+NextDeploy runs your Next.js compute, the reverse proxy, and secrets. It does not manage database instances. If your app uses PostgreSQL, MySQL, or Redis:
+- Use a managed database (Neon, Supabase, RDS, Upstash), or run one on your server or private network.
+- Provide its connection string (`DATABASE_URL`, `REDIS_URL`, etc.) through Doppler or `nextdeploy secrets load` before you run `nextdeploy ship`.
 
 ---
 
-## 3. AWS Serverless Requirements
+## 3. AWS (serverless)
 
-- **IAM Credentials:** An IAM user or role with permissions for Lambda, S3, CloudFront, ACM, SQS, IAM, and Secrets Manager (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`).
-  - Note: CloudFront ACM SSL certificates must be requested in **`us-east-1`**.
-- **Standalone Output:** `output: 'standalone'` in `next.config.mjs`.
-- **Domain & DNS Registrar Access:** You will need to add the ACM validation CNAME records and point your domain to the generated `xxxx.cloudfront.net` distribution (written to `.nextdeploy/dns.md`).
-- **Secrets Synchronization:** Sync secrets to AWS Secrets Manager via **Doppler (recommended)** (`doppler run -- nextdeploy secrets sync`) or **`.env`** (`nextdeploy secrets load .env.production && nextdeploy secrets sync`).
-
----
-
-## 4. Cloudflare Workers Requirements
-
-- **Cloudflare Account & User API Token:** Export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` with `Workers Scripts: Edit`, `Workers R2 Storage: Edit`, `Account Settings: Read`, `Zone: Read`, `DNS: Edit`, and `Cache Purge: Purge`. See [API Token Permissions](/docs/cloudflare/tokens).
-- **Standalone Output:** `output: 'standalone'` in `next.config.mjs`.
-- **Domain on Cloudflare DNS:** Your domain must be onboarded to a Cloudflare Zone to attach custom domains automatically.
-- **Secrets Synchronization:** Sync Worker secrets via **Doppler (recommended)** (`doppler run -- nextdeploy secrets sync`), **`.env`** (`nextdeploy secrets load .env.production`), or **Cloudflare Secret Store** bindings in `nextdeploy.yml`.
+- **IAM credentials:** an IAM user or role with permissions for Lambda, S3, CloudFront, ACM, SQS, IAM, and Secrets Manager (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`).
+  - CloudFront's ACM certificates must be requested in `us-east-1`.
+- **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
+- **Access to your registrar's DNS:** you add the ACM validation CNAME records and point your domain at the generated `xxxx.cloudfront.net` distribution. Both are written to `.nextdeploy/dns.md`.
+- **Secrets sync:** sync secrets to AWS Secrets Manager with Doppler (recommended, `doppler run -- nextdeploy secrets sync`) or a `.env` file (`nextdeploy secrets load .env.production && nextdeploy secrets sync`).
 
 ---
 
-## 5. Pre-Flight Readiness Check
+## 4. Cloudflare Workers
 
-Before running `nextdeploy ship`, verify everything is wired properly:
+- **Cloudflare account and user API token:** export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs `Workers Scripts: Edit`, `Workers R2 Storage: Edit`, `Account Settings: Read`, `Zone: Read`, `DNS: Edit`, and `Cache Purge: Purge`. See [API Token Permissions](/docs/cloudflare/tokens).
+- **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
+- **Domain on Cloudflare DNS:** the domain has to be a zone in your Cloudflare account so custom domains can be attached for you.
+- **Secrets sync:** sync Worker secrets with Doppler (recommended, `doppler run -- nextdeploy secrets sync`), a `.env` file (`nextdeploy secrets load .env.production`), or Cloudflare Secret Store bindings in `nextdeploy.yml`.
+
+---
+
+## 5. Pre-flight check
+
+Before `nextdeploy ship`, check that everything is wired up:
 
 ```bash
 # 1. Verify non-root SSH key login and sudo access (VPS)

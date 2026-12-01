@@ -1,8 +1,8 @@
 ---
-title: Frequently Asked Questions (FAQ)
-lede: "Comprehensive answers to architectural, operational, performance, billing, and AI agent integration questions about NextDeploy."
+title: Frequently asked questions
+lede: "Common questions about how NextDeploy works, what it costs to run, and how it fits with AI agents."
 status: ready
-sourceRef: docs/
+sourceRef: README.md
 related:
   - title: Limitations
     href: /docs/reference/limitations
@@ -12,54 +12,55 @@ related:
     href: /docs/agent-trace/agent-first-infra
 ---
 
-## General & Architectural
+## General
 
 ### 1. How does NextDeploy compare to Vercel?
-NextDeploy provides the developer ergonomics and zero-downtime cutover of Vercel, but **you own the infrastructure**:
-- **Zero Bandwidth Markup:** You pay raw cloud infrastructure costs (a $4/month Hetzner/DigitalOcean VPS, or Cloudflare's $5/month Workers plan with 10M requests included) instead of Vercel's steep egress and edge compute markups.
-- **No Vendor Lock-in:** Your code runs on standard Linux VPS, Cloudflare Workers, or AWS Lambda. You can switch targets anytime by modifying the `target` block in `nextdeploy.yml`.
-- **Complete Infrastructure Ownership:** You retain full control over memory limits, systemd processes, database co-location, and Caddy reverse proxy rules.
+You get Vercel's easy deploys and zero-downtime cutover, but the infrastructure is yours:
+- No bandwidth markup. You pay the cloud provider's price (a $4/month Hetzner/DigitalOcean VPS, or Cloudflare's $5/month Workers plan with 10M requests included) instead of Vercel's egress and edge compute markups.
+- No lock-in. Your code runs on a plain Linux VPS, Cloudflare Workers or AWS Lambda. To switch, change the `target` block in `nextdeploy.yml`.
+- You control the server: memory limits, systemd processes, running the database on the same box, and Caddy reverse proxy rules.
 
 ---
 
 ### 2. Does NextDeploy support Next.js 15 and Next.js 16?
-**Yes.** NextDeploy supports Next.js 13, 14, 15, and 16 out of the box:
-- Full support for React 19, Server Actions, React Server Components (RSC), and Turbopack builds (`next build --turbo`).
+Yes. NextDeploy supports Next.js 13, 14, 15 and 16, including:
+- React 19, Server Actions, React Server Components (RSC) and Turbopack builds (`next build --turbo`).
 - On Cloudflare Workers, NextDeploy's `nextcompile` compiler bundles the `nextserver` engine with `nodejs_compat_v2` runtime flags.
-- On VPS targets, the standalone Node.js server executes directly under hardened systemd sandboxing.
+- On VPS targets, the standalone Node.js server runs directly under a hardened systemd sandbox.
 
 ---
 
-### 3. How does Zero-Downtime Cutover work on a VPS without Docker?
-NextDeploy achieves zero downtime using dual-stage health verification and atomic POSIX symlink swaps:
+### 3. How does zero-downtime cutover work on a VPS without Docker?
+Two health checks, then an atomic POSIX symlink swap:
 1. The new release is extracted into `/opt/nextdeploy/apps/<app>/releases/<timestamp>/`.
-2. A new Node.js instance starts on an isolated loopback port (e.g. `3002`).
-3. The `nextdeployd` daemon polls the TCP port listener and sends HTTP GET probes to `/api/health`.
-4. Once verified, the daemon atomically swaps the `/opt/nextdeploy/apps/<app>/current` symlink pointer using `rename()`.
+2. A new Node.js process starts on a separate loopback port (e.g. `3002`).
+3. The `nextdeployd` daemon waits for the TCP port to accept connections, then sends HTTP GET probes to `/api/health`.
+4. Once both pass, the daemon atomically swaps the `/opt/nextdeploy/apps/<app>/current` symlink pointer using `rename()`.
 5. Caddy hot-reloads its upstream target via its internal admin API (`http://127.0.0.1:2019/load`) in under 2ms.
-6. In-flight TCP requests on the previous version finish cleanly before the old process is retired.
+6. Requests already in flight on the old version finish before the old process is stopped.
 
 ---
 
-### 4. What is Cumulative Static Chunk Pooling?
-When users navigate your Next.js application while you deploy a new version, traditional tools wipe the old `.next/static` directory. When an active user clicks a link, their browser requests an old chunk and receives an **HTTP 404**, crashing the app with `ChunkLoadError`.
+### 4. What is cumulative static chunk pooling?
+Most deploy tools replace the old `.next/static` directory when a new version goes out. Someone who loaded the page before the deploy then clicks a link, their browser asks for an old chunk, gets an HTTP 404, and the app crashes with `ChunkLoadError`.
 
-NextDeploy solves this by copying all hashed JavaScript chunks into `/opt/nextdeploy/apps/<app>/shared_static/` on every release. Old content-hashed chunks are never deleted during deployments. Active user sessions continue navigating smoothly without 404 errors.
-
----
-
-### 5. What is Agent Trace & Handoff?
-Agent Trace is NextDeploy's native observability layer designed for AI coding agents (Antigravity IDE, Claude Code, Cursor, Windsurf, Kiro). It records:
-- Checkpoints, prompts, model reasoning trails, and modified files into `.nextdeploy/trace/`.
-- Pre-flight build failures and cutover telemetry during `nextdeploy ship`.
-- When a human developer needs to take over, running `nextdeploy takeover -o` prints a concise 20-line executive brief and opens all modified files directly in `$EDITOR`.
+NextDeploy copies every hashed JavaScript chunk into `/opt/nextdeploy/apps/<app>/shared_static/` on each release and never deletes old ones during a deploy. People already on the site keep navigating without 404s.
 
 ---
 
-## Database & State Management
+### 5. What is Agent Trace and handoff?
+Agent Trace records what AI coding agents (Antigravity IDE, Claude Code, Cursor, Windsurf, Kiro) do in your project:
+- Checkpoints, prompts, the model's reasoning and modified files go into `.nextdeploy/trace/`.
+- Pre-flight build failures and cutover events are recorded during `nextdeploy ship`.
+
+When you need to take over, `nextdeploy takeover -o` prints a 20-line brief and opens every modified file in `$EDITOR`.
+
+---
+
+## Databases and state
 
 ### 6. How do I run database migrations (Prisma / Drizzle / Kysely)?
-You can define pre-deploy hooks in `nextdeploy.yml`:
+Add a pre-deploy hook in `nextdeploy.yml`:
 
 ```yaml
 hooks:
@@ -67,22 +68,19 @@ hooks:
     - npx prisma migrate deploy
     # or: npx drizzle-kit migrate
 ```
-If migrations fail, `nextdeploy ship` immediately halts before cutting over traffic, protecting your production database.
+If a migration fails, `nextdeploy ship` stops before cutting over traffic.
 
 ---
 
 ### 7. Can I run PostgreSQL or Redis directly on the same VPS?
-**Yes.** Because NextDeploy runs on bare-metal Linux without container encapsulation:
-- You can install PostgreSQL or Redis directly on the server (`sudo apt install postgresql redis-server`).
-- Connect your Next.js application to `postgresql://user:pass@127.0.0.1:5432/dbname`.
-- Enjoy sub-millisecond local Unix socket or loopback database queries without network overhead.
+Yes. NextDeploy runs on plain Linux with no containers, so you can install PostgreSQL or Redis on the server (`sudo apt install postgresql redis-server`) and point your app at `postgresql://user:pass@127.0.0.1:5432/dbname`. Queries go over a local Unix socket or loopback, in under a millisecond, with no network hop.
 
 ---
 
-## Monorepos & CI/CD
+## Monorepos and CI/CD
 
 ### 8. Does NextDeploy support Turborepo, Nx, and pnpm workspaces?
-**Yes.** In monorepos, specify the application subpath:
+Yes. Tell NextDeploy where the app lives:
 
 ```yaml
 # nextdeploy.yml
@@ -90,23 +88,19 @@ monorepo:
   app_dir: apps/web
   package_manager: pnpm
 ```
-NextDeploy runs builds from the workspace root or designated app directory and packages the output standalone bundle accurately.
+NextDeploy builds from the workspace root or the app directory and packages the standalone output.
 
 ---
 
-### 9. Can I run multiple environments (Staging vs. Production)?
-**Yes.** You can define environments in `nextdeploy.yml` or use environment-specific config files:
+### 9. Can I run multiple environments (staging and production)?
+Yes. Name the environment when you ship. Leave it out for production:
 
 ```bash
-nextdeploy ship --env staging
-nextdeploy ship --env production
-```
-Or pass a dedicated configuration file:
-```bash
-nextdeploy ship -c nextdeploy.staging.yml
+nextdeploy ship --environment staging
+nextdeploy ship
 ```
 
 ---
 
 ### 10. Do I need Docker installed on my server?
-**No.** NextDeploy intentionally avoids Docker daemon overhead, container networking bridges, and virtualized file layers. It runs directly on bare metal with Linux kernel `cgroup v2` memory sandboxing and systemd process isolation.
+No. NextDeploy deliberately skips the Docker daemon, container network bridges and layered filesystems. It runs directly on the host, with Linux `cgroup v2` memory limits and systemd process isolation.

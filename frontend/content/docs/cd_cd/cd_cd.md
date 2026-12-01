@@ -1,6 +1,6 @@
 ---
-title: CI/CD Automation & Workflows
-lede: Production-ready GitHub Actions and GitLab CI workflows with runtime target autodetection, dual-key SSH hardening, ephemeral PR previews, and automated IaC drift planning.
+title: CI/CD workflows
+lede: Generate GitHub Actions and GitLab CI pipelines that read your target at runtime, pin SSH host keys, deploy PR previews, and check for infrastructure drift.
 status: ready
 sourceRef: cli/cmd/generate_ci.go, cli/internal/cicd/
 related:
@@ -14,19 +14,19 @@ related:
 
 ## Overview
 
-NextDeploy includes native CI/CD generation via `nextdeploy generate-ci`. Unlike traditional boilerplate pipelines that require rewriting workflow YAML whenever you retarget an application, NextDeploy CI/CD pipelines use **runtime target resolution**:
+`nextdeploy generate-ci` writes a CI/CD pipeline for you. Most pipeline templates hard-code the target, so moving an app means rewriting the workflow YAML. NextDeploy's pipelines read the target when they run instead:
 
-- **Target-Agnostic Jobs**: The workflow inspects `nextdeploy.yml` on every run. If you switch from VPS to Cloudflare Workers or AWS, your existing CI/CD workflow adapts automatically without editing `.github/workflows/`.
-- **Pre-Flight IaC Drift Detection**: Pull Requests trigger dry-run planning (`nextdeploy plan --detailed-exitcode`), exiting with code `2` if infrastructure drift or schema mismatches are detected.
-- **Dual-Key VPS Security**: Production VPS deployments use host-key fingerprint pinning (`KNOWN_HOSTS`) combined with an ephemeral deployment key, preventing Man-in-the-Middle attacks.
-- **Ephemeral PR Previews**: On Cloudflare Workers, pull requests automatically deploy isolated preview environments under `<app>-pr-<pr_number>.workers.dev` with deterministic cleanup.
+- The same jobs work for every target. The workflow reads `nextdeploy.yml` on each run, so if you move from VPS to Cloudflare Workers or AWS, you don't touch `.github/workflows/`.
+- Pull requests get a drift check. They run a dry-run plan (`nextdeploy plan --detailed-exitcode`), which exits with code `2` if it finds infrastructure drift or schema mismatches.
+- VPS deploys check two keys. Production VPS deploys pin the server's host-key fingerprint (`KNOWN_HOSTS`) and use a short-lived deploy key, which blocks man-in-the-middle attacks.
+- Pull requests get previews. On Cloudflare Workers, each PR deploys its own preview at `<app>-pr-<pr_number>.workers.dev`, and it is cleaned up when the PR closes.
 
 ---
 
-## Generating CI/CD Workflows
+## Generating a workflow
 
 ### GitHub Actions
-Generate a production-ready workflow file at `.github/workflows/nextdeploy.yml`:
+Writes a workflow file to `.github/workflows/nextdeploy.yml`:
 
 ```bash
 # Generate workflow for default target
@@ -40,7 +40,7 @@ nextdeploy generate-ci --provider github --preview
 ```
 
 ### GitLab CI
-Generate `.gitlab-ci.yml`:
+Writes `.gitlab-ci.yml`:
 
 ```bash
 nextdeploy generate-ci --provider gitlab
@@ -48,7 +48,7 @@ nextdeploy generate-ci --provider gitlab
 
 ---
 
-## Workflow Architecture (GitHub Actions)
+## How the GitHub Actions workflow runs
 
 ```mermaid
 flowchart TD
@@ -71,9 +71,9 @@ flowchart TD
 
 ---
 
-## Generated Workflow Structure
+## The generated workflow
 
-Below is an annotated breakdown of the generated `.github/workflows/nextdeploy.yml`:
+Here is the generated `.github/workflows/nextdeploy.yml`, with comments:
 
 ```yaml
 name: NextDeploy CI/CD
@@ -153,34 +153,34 @@ jobs:
 
 ---
 
-## Required Secrets by Target
+## Secrets each target needs
 
-When you run `nextdeploy generate-ci`, the CLI prints the exact secrets required by your active target:
+`nextdeploy generate-ci` prints the secrets your current target needs. They are:
 
 ### For Cloudflare Workers
 - `CLOUDFLARE_API_TOKEN`: Cloudflare API token with `Workers Scripts: Edit`, `Account Settings: Read`, and `R2 Storage: Edit`.
 - `CLOUDFLARE_ACCOUNT_ID`: Your 32-character Cloudflare account identifier.
 - `NEXTDEPLOY_ENCRYPTION_KEY`: (Optional) 32-byte hex key for encrypted state files.
 
-### For Bare-Metal VPS
+### For a bare-metal VPS
 - `SSH_PRIVATE_KEY`: Private SSH key authorized in `/root/.ssh/authorized_keys` or `/home/deploy/.ssh/authorized_keys`.
 - `SSH_KNOWN_HOSTS`: Output of `ssh-keyscan -H <your-server-ip>` for host-key pinning.
 
-### For AWS Serverless
+### For AWS serverless
 - `AWS_ACCESS_KEY_ID`: IAM user access key with Lambda, CloudFront, S3, and Secrets Manager permissions.
 - `AWS_SECRET_ACCESS_KEY`: Matching IAM secret key.
 - `AWS_REGION`: Target region (e.g. `us-east-1`).
 
 ---
 
-## Ephemeral PR Previews
+## PR previews
 
-When `--preview` is enabled:
-1. Every Pull Request creates an isolated environment:
+With `--preview`:
+1. Every pull request gets its own environment:
    ```bash
    nextdeploy ship --environment pr-${{ github.event.pull_request.number }}
    ```
-2. Cloudflare allocates an isolated worker: `my-app-pr-42.workers.dev`.
+2. Cloudflare gives it a separate worker: `my-app-pr-42.workers.dev`.
 3. When the PR is merged or closed, NextDeploy tears down the preview worker and its bound R2 assets:
    ```bash
    nextdeploy destroy --environment pr-${{ github.event.pull_request.number }} --force

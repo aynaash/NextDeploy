@@ -1,20 +1,18 @@
 ---
 title: Local Development & Air
-lede: "Rapid local iteration when contributing to the NextDeploy Go CLI, daemon, and JS runtimes using Mage tasks, Air live-reloading, and standalone test harness mocks."
+lede: "How to work on the NextDeploy Go CLI, daemon, and JS runtimes locally, with Mage tasks, Air live reload, and the standalone test harness."
 status: ready
-sourceRef: magefile.go, .air.cli.toml, .air.daemon.toml, docs/local-development-air.md
+sourceRef: magefile.go, .air.cli.toml, .air.daemon.toml
 related:
   - title: NextCompile (Cloudflare Runtime)
     href: /docs/advanced/nextcompile
   - title: CLI Reference
     href: /docs/cli/reference
-  - title: Contributing
-    href: /docs/contributing
 ---
 
-## Monorepo Architecture Overview
+## How the repo is laid out
 
-The NextDeploy repository is organized into distinct Go systems packages, JavaScript runtime shims, and Next.js frontend documentation:
+The repository holds the Go packages, the JavaScript runtime shims, and the Next.js docs site:
 
 ```text
 NextDeploy/
@@ -43,9 +41,9 @@ NextDeploy/
 
 ---
 
-## Live-Reloading the CLI (`.air.cli.toml`)
+## Live-reloading the CLI (`.air.cli.toml`)
 
-When developing new CLI subcommands or fixing bugs, Air watches all Go files and recompiles the binary instantly on every file save:
+When you're working on a CLI subcommand or a bug, Air watches the Go files and rebuilds the binary every time you save:
 
 ```bash
 mage dev
@@ -53,16 +51,16 @@ mage dev
 air -c .air.cli.toml
 ```
 
-### Path Configuration
-Air outputs the compiled development binary to `~/.nextdeploy/bin/nextdeploy`. Add this directory to your shell configuration (`~/.zshrc` or `~/.bashrc`):
+### Path setup
+Air writes the development binary to `~/.nextdeploy/bin/nextdeploy`. Add that directory to your `PATH` in `~/.zshrc` or `~/.bashrc`:
 
 ```bash
 export PATH="$HOME/.nextdeploy/bin:$PATH"
 ```
 
-Now, every time you save a Go source file in `cli/` or `shared/`, running `nextdeploy` in any other terminal tab will immediately execute your freshly compiled code.
+Now, after you save a Go file in `cli/` or `shared/`, running `nextdeploy` in another terminal tab runs the code you just wrote.
 
-### Sample `.air.cli.toml` Configuration
+### Sample `.air.cli.toml`
 
 ```toml
 root = "."
@@ -83,9 +81,9 @@ tmp_dir = "tmp"
 
 ---
 
-## Live-Reloading the VPS Daemon (`.air.daemon.toml`)
+## Live-reloading the VPS daemon (`.air.daemon.toml`)
 
-To develop and test the Linux systems daemon (`nextdeployd`):
+To work on the Linux daemon (`nextdeployd`):
 
 ```bash
 mage devDaemon
@@ -93,15 +91,15 @@ mage devDaemon
 air -c .air.daemon.toml
 ```
 
-Air compiles `nextdeployd` to `~/.nextdeploy/bin/nextdeployd` and launches it locally, allowing you to test socket communication, port arbitration, and release directory management on your development machine.
+Air builds `nextdeployd` to `~/.nextdeploy/bin/nextdeployd` and starts it, so you can test socket communication, port arbitration, and release directory handling on your own machine.
 
 ---
 
-## Running Test Suites
+## Running the tests
 
-NextDeploy includes comprehensive Go unit tests, JS runtime conformance tests, and real standalone build smoke tests:
+There are three kinds: Go unit tests, JS runtime conformance tests, and smoke tests against a real standalone build.
 
-### 1. Go Unit Tests
+### 1. Go unit tests
 ```bash
 # Run all unit tests across the entire monorepo
 mage test
@@ -112,15 +110,15 @@ go test -v ./shared/config/...
 go test -v ./cli/cmd/...
 ```
 
-### 2. NextCompile & NextServer Runtime Tests
-Verify that NextDeploy's Cloudflare runtime shims accurately simulate Node.js standard libraries (`http`, `crypto`, `async_hooks`):
+### 2. NextCompile and NextServer runtime tests
+These check that the Cloudflare runtime shims behave like the Node.js standard libraries they stand in for (`http`, `crypto`, `async_hooks`):
 
 ```bash
 node --test shared/nextcompile/runtime_src/*.test.mjs shared/nextcompile/runtime_src/nextserver/*.test.mjs
 ```
 
-### 3. Real Standalone Build Smoke Test
-Compile and execute an actual Next.js 15 or 16 standalone build through NextDeploy's `nextserver` engine locally without deploying to Cloudflare:
+### 3. Smoke test with a real standalone build
+Compile and run a real Next.js 15 or 16 standalone build through the `nextserver` engine locally, without deploying to Cloudflare:
 
 ```bash
 NEXTDEPLOY_TEST_STANDALONE=/path/to/my-nextjs-app/.next/standalone \
@@ -129,9 +127,9 @@ NEXTDEPLOY_TEST_STANDALONE=/path/to/my-nextjs-app/.next/standalone \
 
 ---
 
-## Developing the Documentation Frontend (`frontend/`)
+## Working on the docs site (`frontend/`)
 
-The documentation web application in `./frontend` is built with Next.js 16 and Turbopack:
+The docs site in `./frontend` is a Next.js 16 app built with Turbopack:
 
 ```bash
 cd frontend
@@ -139,16 +137,16 @@ bun install
 bun run dev
 ```
 
-Open `http://localhost:3000` in your browser. All Markdown and MDX documents in `frontend/content/docs/` hot-reload instantly.
+Open `http://localhost:3000`. Markdown and MDX files in `frontend/content/docs/` hot-reload as you edit them.
 
-To verify a production build before submitting changes:
+Before you submit changes, check that a production build works:
 ```bash
 bun run build
 ```
 
 ---
 
-## Common Mage Tasks Summary
+## Common Mage tasks
 
 | Command | Action |
 | :--- | :--- |

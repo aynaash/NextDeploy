@@ -1,6 +1,6 @@
 ---
 title: Cloudflare Queues & Background Jobs
-lede: Asynchronous message queuing, background worker jobs, granular ack/retry delivery, and Dead-Letter Queues on Cloudflare Workers.
+lede: Background jobs on Cloudflare Workers with Queues, per-message ack and retry, and dead-letter queues.
 status: ready
 sourceRef: cli/internal/serverless/cloudflare/queues.go, shared/nextcompile/entry.go
 related:
@@ -12,15 +12,15 @@ related:
 
 ## Overview
 
-Web applications frequently offload heavy or non-critical operations (sending transactional emails, generating invoices, processing analytics events, running AI embeddings) out of the user-facing request path.
+Some work doesn't belong in the request a user is waiting on: sending transactional emails, generating invoices, processing analytics events, running AI embeddings. You push it onto a queue and handle it later.
 
-Cloudflare Queues provides reliable, at-least-once message delivery between Cloudflare Workers without managing Redis or Kafka clusters.
+Cloudflare Queues delivers messages between Workers at least once, and you don't have to run Redis or Kafka to get it.
 
 ---
 
 ## Configuration in `nextdeploy.yml`
 
-Declare your queues under `resources.queues` (including any Dead-Letter Queue) and wire producer + consumer settings under `bindings.queues`:
+Declare your queues under `resources.queues` (including any dead-letter queue) and set up producers and consumers under `bindings.queues`:
 
 ```yaml
 version: "1.0"
@@ -58,9 +58,9 @@ serverless:
 
 ---
 
-## Publishing Messages from Next.js Server Actions
+## Sending messages from Server Actions
 
-Access the `Queue` binding via `globalThis.__nextdeployEnv` in Server Actions or Route Handlers:
+Read the `Queue` binding from `globalThis.__nextdeployEnv` in Server Actions or Route Handlers:
 
 ```typescript
 // app/actions/signup.ts
@@ -82,9 +82,9 @@ export async function registerUser(formData: FormData) {
 
 ---
 
-## Processing Messages in `/api/queue/[queueName]`
+## Processing messages in `/api/queue/[queueName]`
 
-NextDeploy's generated Worker `queue(batch, env, ctx)` handler dispatches each batch internally to `/api/queue/<queueName>` (external `fetch()` requests to `/api/queue/*` and `/api/cron` are automatically rejected with `403 Forbidden`):
+The generated Worker's `queue(batch, env, ctx)` handler sends each batch internally to `/api/queue/<queueName>`. Outside `fetch()` requests to `/api/queue/*` and `/api/cron` get `403 Forbidden`, so nobody can trigger them from the internet.
 
 ```typescript
 // app/api/queue/[name]/route.ts
@@ -108,6 +108,6 @@ export async function POST(req: NextRequest) {
 }
 ```
 
-- Returning `{ ack: [...], retry: [...] }` acknowledges and retries individual messages cleanly.
-- Returning any `2xx` response without `{ ack, retry }` calls `batch.ackAll()`.
-- Returning any non-`2xx` response calls `batch.retryAll()` and throws so Cloudflare's `max_retries`, `retry_delay`, and `dead_letter_queue` policies trigger reliably.
+- Return `{ ack: [...], retry: [...] }` to acknowledge or retry individual messages.
+- Return any `2xx` response without `{ ack, retry }` and the whole batch is acknowledged (`batch.ackAll()`).
+- Return any non-`2xx` response and NextDeploy calls `batch.retryAll()` and throws, so Cloudflare's `max_retries`, `retry_delay`, and `dead_letter_queue` settings apply.

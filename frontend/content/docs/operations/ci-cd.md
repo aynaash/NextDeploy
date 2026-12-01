@@ -1,8 +1,8 @@
 ---
-title: CI/CD Pipelines
-lede: Automate drift detection on pull requests with nextdeploy plan and zero-downtime deployments on merge with nextdeploy ship using GitHub Actions.
+title: CI/CD pipelines
+lede: Use GitHub Actions to run nextdeploy plan on pull requests to catch drift, and nextdeploy ship on merge to deploy.
 status: ready
-sourceRef: cli/cmd/generate_ci.go, cli/internal/cicd/workflow.go, docs/cli/ci-cd.md
+sourceRef: cli/cmd/generate_ci.go, cli/internal/cicd/workflow.go, cli/internal/cicd/
 related:
   - title: Doppler Integration
     href: /docs/secrets/doppler
@@ -10,15 +10,15 @@ related:
     href: /docs/cli/reference
 ---
 
-## Scaffold a Workflow Automatically
+## Generate a workflow
 
-Generate a GitHub Actions pipeline tailored to your `nextdeploy.yml` target:
+This writes a GitHub Actions workflow for the target in your `nextdeploy.yml`:
 
 ```bash
 nextdeploy generate-ci
 ```
 
-## Example GitHub Actions Workflow (Cloudflare Workers)
+## Example workflow (Cloudflare Workers)
 
 ```yaml
 name: NextDeploy CI/CD
@@ -69,4 +69,4 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
 
-For VPS deploys, add your `SSH_PRIVATE_KEY` to GitHub Secrets (loaded via `ssh-agent`) and run `nextdeploy ship` on merge to `main`.
+For a VPS, add your `SSH_PRIVATE_KEY` to GitHub Secrets (the workflow loads it with `ssh-agent`) and run `nextdeploy ship` when you merge to `main`.

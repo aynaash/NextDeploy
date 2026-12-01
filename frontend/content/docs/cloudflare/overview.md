@@ -1,8 +1,8 @@
 ---
 title: Cloudflare Workers
-lede: Deploy unmodified Next.js 14, 15, and 16 (including native Turbopack) globally to your own Cloudflare account — Workers + R2 + D1 + KV + Hyperdrive + Queues + Vectorize + AI + Durable Objects, all configured from a single nextdeploy.yml.
+lede: Deploy unmodified Next.js 14, 15, and 16 (including native Turbopack) to Workers in your own Cloudflare account. Workers, R2, D1, KV, Hyperdrive, Queues, Vectorize, AI, and Durable Objects are all configured from one nextdeploy.yml.
 status: ready
-sourceRef: cli/internal/serverless/cloudflare*.go, shared/nextcompile/, docs/running-nextjs-16-turbopack-on-cloudflare-workers.md
+sourceRef: cli/internal/serverless/cloudflare/, shared/nextcompile/
 related:
   - title: Cloudflare Quickstart
     href: /docs/getting-started/cloudflare-quickstart
@@ -18,14 +18,14 @@ related:
 
 ## Why Cloudflare Workers with NextDeploy
 
-> **Works with the latest Next.js on day one — no adapter breakage.**
-> Unlike adapters such as OpenNext that try to shim Next.js into Cloudflare Workers by wrapping the webpack build output — and break when Next.js internals change (such as React vendoring in Next.js 16.4) — NextDeploy skips that entire layer. It takes the **Turbopack standalone output directly** and bundles its own Worker with a **Go adapter** (`nextserver` / `nextcompile`). No fragile JS shim, no webpack dependency, and no React version conflicts.
+> **New Next.js releases work on day one.**
+> Adapters like OpenNext shim Next.js into Workers by wrapping the webpack build output, and they break when Next.js internals change (React vendoring in Next.js 16.4 is one example). NextDeploy skips that layer. It takes the Turbopack standalone output directly and bundles its own Worker with a Go adapter (`nextserver` / `nextcompile`). There is no JS shim, no webpack dependency, and no React version conflict.
 
-Deploy directly into your own Cloudflare account with zero per-seat markup, global edge execution, zero cold-start Node containers, and native bindings to R2, D1, KV, Hyperdrive, Queues, Vectorize, Workers AI, and Durable Objects — all declared in `nextdeploy.yml` and provisioned automatically via `nextdeploy plan` / `nextdeploy ship`.
+You deploy into your own Cloudflare account. There is no per-seat markup, your code runs at the edge, there are no cold-starting Node containers, and you get native bindings to R2, D1, KV, Hyperdrive, Queues, Vectorize, Workers AI, and Durable Objects. You declare all of it in `nextdeploy.yml`, and `nextdeploy plan` / `nextdeploy ship` provision it.
 
-This documentation site (`https://nextdeploy.org`) itself runs **Next.js 16.4.6 + Turbopack + React 19.2.0** on Cloudflare Workers via NextDeploy's `nextserver` engine.
+This documentation site (`https://nextdeploy.org`) runs **Next.js 16.4.6 + Turbopack + React 19.2.0** on Cloudflare Workers through NextDeploy's `nextserver` engine.
 
-## Production Capabilities Matrix
+## What works in production
 
 | Capability | Status | Notes |
 | :--- | :--- | :--- |
@@ -42,15 +42,15 @@ This documentation site (`https://nextdeploy.org`) itself runs **Next.js 16.4.6 
 | **Multi-Environment Isolation & Canaries** | ✅ **Ready** | Per-environment resource auto-suffixing (`-e staging` / `-e pr-42`), `environments.*` overrides, `--canary <pct>` gradual rollouts, `nextdeploy promote`, `nextdeploy types`, and `nextdeploy dev`. |
 | **Custom Domains, Static Assets & Atomic Releases** | ✅ **Ready** | Automatic custom domain attachment, versioned R2 releases with 5-build auto-GC, optional native `workers_assets` mode, and scoped edge cache purge. |
 
-## Architecture at a Glance
+## Architecture at a glance
 
 ```
 next build (Turbopack or Webpack, output: "standalone")
   │
   ▼
 nextcompile (Go) + in-process esbuild (~170 ms)
-  ├── Virtual FS (vfs.mjs) — all .next/*.json manifests + BUILD_ID
-  ├── Static Server Chunk Registry (chunks.mjs) — Turbopack/Webpack thunks
+  ├── Virtual FS (vfs.mjs): all .next/*.json manifests + BUILD_ID
+  ├── Static Server Chunk Registry (chunks.mjs): Turbopack/Webpack thunks
   ├── Streaming HTTP Bridge + CloudflareCacheHandler (R2 + KV)
   └── Single ESM Worker bundle (worker.mjs, ~1.60 MB gzipped)
   │
@@ -62,14 +62,14 @@ nextdeploy ship
   └── Runs post-deploy SmokeVerify on live routes
 ```
 
-## How NextDeploy Compares to Wrangler / OpenNext
+## How NextDeploy compares to Wrangler and OpenNext
 
-- **No `wrangler.toml` or Node adapter packages required:** NextDeploy compiles `.next/standalone` directly in Go, bundles via in-process `esbuild`, uploads straight to the Cloudflare API, and reconciles bindings + secrets + custom domains from one `nextdeploy.yml`.
-- **Unified multi-target workflow:** Switch between **VPS**, **AWS Lambda**, and **Cloudflare Workers** using the same CLI (`init`, `plan`, `build`, `ship`, `status`, `logs`, `rollback`).
+- **No `wrangler.toml` and no Node adapter packages.** NextDeploy compiles `.next/standalone` in Go, bundles it with in-process `esbuild`, uploads straight to the Cloudflare API, and reconciles bindings, secrets, and custom domains from one `nextdeploy.yml`.
+- **One CLI for every target.** You move between VPS, AWS Lambda, and Cloudflare Workers with the same commands (`init`, `plan`, `build`, `ship`, `status`, `logs`, `rollback`).
 
-## Where to Go Next
+## Where to go next
 
-- [Cloudflare Quickstart](/docs/getting-started/cloudflare-quickstart) — deploy your first app in 5 minutes.
-- [Workers Runtime](/docs/cloudflare/workers) — compatibility flags, bundle sizes, and `workerd` shims.
-- [NextCompile Reference](/docs/advanced/nextcompile) — full engine internals.
-- [Running Next.js 16 Turbopack on Cloudflare Workers](/docs/advanced/nextjs-16-turbopack-on-cloudflare) — engineering deep dive with code and 10 lessons learned.
+- [Cloudflare Quickstart](/docs/getting-started/cloudflare-quickstart): deploy your first app in 5 minutes.
+- [Workers Runtime](/docs/cloudflare/workers): compatibility flags, bundle sizes, and `workerd` shims.
+- [NextCompile Reference](/docs/advanced/nextcompile): how the engine works inside.
+- [Running Next.js 16 Turbopack on Cloudflare Workers](/docs/advanced/nextjs-16-turbopack-on-cloudflare): the engineering write-up, with code and 10 lessons learned.

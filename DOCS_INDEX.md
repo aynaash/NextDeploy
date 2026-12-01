@@ -37,7 +37,7 @@ The documentation powering the official Next.js 16 website (`nextdeploy.org`).
 
 ### C. Model Context Protocol (MCP) & LLM Documentation
 * [Model Context Protocol Server](./frontend/content/docs/mcp/server.md): Connecting Cursor, Claude Desktop, and Antigravity IDE over stdio JSON-RPC.
-* [MCP Tool Schemas & API](./frontend/content/docs/mcp/tools.md): Formal JSON Schema contracts for all 8 NextDeploy tools.
+* [MCP Tool Schemas & API](./frontend/content/docs/mcp/tools.md): What each of the 8 NextDeploy MCP tools does, takes and returns.
 * [Agent Rules & Prompt Templates](./frontend/content/docs/mcp/prompt-engineering.md): Best practices for `AGENTS.md`, `.cursorrules`, and autonomous deployments.
 * [Standardized llms.txt](./frontend/public/llms.txt): Machine-readable index for LLMs and agents.
 * [Full Condensed llms-full.txt](./frontend/public/llms-full.txt): Complete single-file documentation payload for offline context windows.

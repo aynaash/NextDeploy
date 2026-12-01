@@ -1,8 +1,8 @@
 ---
 title: Cloudflare Quickstart
-lede: Deploy an unmodified Next.js 14, 15, or 16 (Turbopack) app to Cloudflare Workers + R2 with automatic resource provisioning and custom domain attachment.
+lede: Deploy an unmodified Next.js 14, 15, or 16 (Turbopack) app to Cloudflare Workers and R2. NextDeploy provisions the resources and attaches your custom domain.
 status: ready
-sourceRef: cli/internal/serverless/cloudflare*.go, shared/nextcompile/, docs/targets/cloudflare.md
+sourceRef: cli/internal/serverless/cloudflare/, shared/nextcompile/, cli/internal/serverless/cloudflare/provider.go
 related:
   - title: Cloudflare Overview
     href: /docs/cloudflare/overview
@@ -17,7 +17,7 @@ related:
 ## Prerequisites
 
 1. A Next.js app with `output: 'standalone'` in `next.config.mjs`.
-2. A Cloudflare account ID and an API token (see the full [Cloudflare API Token Permissions](/docs/cloudflare/tokens) guide):
+2. A Cloudflare account ID and an API token with these permissions (the [Cloudflare API Token Permissions](/docs/cloudflare/tokens) page has the details):
    - **Account → Workers Scripts: Edit**
    - **Account → Workers R2 Storage: Edit**
    - **Account → Workers KV Storage / D1 / Queues / Hyperdrive: Edit** *(for any bindings you declare)*
@@ -25,9 +25,9 @@ related:
    - **Zone → Cache Purge: Purge** *(required for automatic edge cache purge)*
 
 > [!TIP]
-> Ensure you create a **User API Token** (`My Profile → API Tokens`) rather than an Account API Token to avoid `401 Unauthorized` errors during cache purge. See [API Token Permissions](/docs/cloudflare/tokens) for step-by-step setup.
+> Create a **User API Token** (`My Profile → API Tokens`), not an Account API Token. An Account token gets `401 Unauthorized` during cache purge. [API Token Permissions](/docs/cloudflare/tokens) walks through the setup.
 
-## 1. Export Credentials
+## 1. Export credentials
 
 ```bash
 export CLOUDFLARE_ACCOUNT_ID="your-account-id"
@@ -54,11 +54,11 @@ serverless:
       - nodejs_compat
 ```
 
-## 3. Plan & Ship
+## 3. Plan and ship
 
 ```bash
 nextdeploy plan   # Preview resources, bindings, and drift
 nextdeploy ship   # Build, compile worker.mjs (~1.60 MB gzipped), sync R2, deploy, smoke verify
 ```
 
-Deployment reports are saved to `.nextdeploy/reports/` (gitignored), and live logs can be tailed with `nextdeploy logs`.
+Deployment reports go to `.nextdeploy/reports/` (gitignored). Tail live logs with `nextdeploy logs`.

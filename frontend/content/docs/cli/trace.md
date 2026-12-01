@@ -1,6 +1,6 @@
 ---
 title: nextdeploy trace
-lede: Command reference for NextDeploy Agent Trace, checkpointing, and human takeover.
+lede: Commands for Agent Trace, checkpoints and human takeover.
 status: ready
 sourceRef: cli/cmd/trace.go
 related:
@@ -26,16 +26,16 @@ nextdeploy takeover [flags]
 
 | Subcommand | Description |
 | :--- | :--- |
-| `nextdeploy trace checkpoint` | Snapshot current agent thought process, intent, and git diffs to `.nextdeploy/trace/`. |
+| `nextdeploy trace checkpoint` | Save the agent's current reasoning, intent and git diffs to `.nextdeploy/trace/`. |
 | `nextdeploy trace status` | Display the active agent session, modified files, and deployment state. |
-| `nextdeploy trace takeover` | Output the scannable 20-line Developer Takeover Brief and optionally open touched files. |
-| `nextdeploy trace ui` | Launch the interactive local web dashboard at `http://localhost:4044`. |
-| `nextdeploy trace resume` | Output a context-preserving handoff prompt to continue in another agent. |
-| `nextdeploy takeover` | Direct root alias for `nextdeploy trace takeover`. |
+| `nextdeploy trace takeover` | Print the 20-line takeover brief, and optionally open the touched files. |
+| `nextdeploy trace ui` | Start the local web dashboard at `http://localhost:4044`. |
+| `nextdeploy trace resume` | Print a handoff prompt that carries the context into another agent. |
+| `nextdeploy takeover` | Root-level alias for `nextdeploy trace takeover`. |
 
 ---
 
-## Flags & Examples
+## Flags and examples
 
 ### `nextdeploy trace checkpoint`
 ```bash
@@ -50,7 +50,7 @@ nextdeploy trace checkpoint \
 | :--- | :--- | :--- | :--- |
 | `--objective` | `-m` | string | Intent or goal of the agent session. |
 | `--agent` | | string | Agent name (e.g. `antigravity`, `claude`, `cursor`). |
-| `--model` | | string | Model identifier (e.g. `gemini-3.8-flash`, `claude-3-7-sonnet`). |
+| `--model` | | string | Model identifier (e.g. `claude-opus-5-5`, `gemini-3.8-flash`). |
 | `--unfinished` | | string | Summary of remaining work. |
 
 ### `nextdeploy takeover` (or `nextdeploy trace takeover`)
@@ -64,8 +64,8 @@ nextdeploy takeover -o
 
 | Flag | Shorthand | Type | Description |
 | :--- | :--- | :--- | :--- |
-| `--open` | `-o` | boolean | Open all modified files directly in `$EDITOR`. |
-| `--editor` | | string | Specific editor binary (default: `$EDITOR`, `nvim`, `code`, `vim`, `nano`). |
+| `--open` | `-o` | boolean | Open all modified files in `$EDITOR`. |
+| `--editor` | | string | Editor binary to use (default: `$EDITOR`, `nvim`, `code`, `vim`, `nano`). |
 
 ### `nextdeploy trace ui`
 ```bash

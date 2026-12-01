@@ -1,123 +1,111 @@
-# NextDeploy — Agent & LLM Knowledge Specification
+# NextDeploy
 
-> NextDeploy is an open-source, multi-target deployment engine and agent continuity platform for modern Next.js applications (Next.js 14, 15, and 16 with Turbopack or Webpack). It deploys to bare-metal Linux VPS, Cloudflare Workers, and AWS Serverless from a single configuration file (`nextdeploy.yml`) and provides native Model Context Protocol (MCP) tooling and agent tracing.
+> NextDeploy is an open-source CLI (`nextdeploy`, one Go binary) that deploys Next.js 14, 15 and 16 apps to a Linux VPS, Cloudflare Workers, or AWS (Lambda + S3 + CloudFront) from one config file, `nextdeploy.yml`. It also runs an MCP server for coding agents and keeps an agent trace in `.nextdeploy/trace/` so a person or another agent can take over.
 
-## Quick Reference for AI Agents
+Every command and flag below exists in the current CLI. Logs go to stderr; with `--json`, stdout is only JSON. If you're unsure about one, run `nextdeploy <command> --help` instead of guessing.
 
-When interacting with a NextDeploy project:
-1. **Pre-flight Planning**: Run `nextdeploy plan --json` or `nextdeploy plan --detailed-exitcode` (exits 0 if clean, exits 2 if drift is detected).
-2. **Autonomous Deployment**: Run `nextdeploy ship --non-interactive --verify`.
-3. **Agent Checkpointing**: Before and after major code changes, run `nextdeploy trace checkpoint -m "<intent>"`.
-4. **Developer Handoff**: When blocked or finishing boilerplate, allow human takeover via `nextdeploy takeover -o`.
-5. **Rollback**: If runtime probes fail, run `nextdeploy rollback` to atomically revert traffic in < 1s.
+## Rules for agents
 
----
+1. Never run a command that prompts. Use the flags that skip prompts (`init --target`, `apply --yes`). If a command still asks a question, stop and ask the user to run it.
+2. Before changing Cloudflare resources, run `nextdeploy plan --json`. Exit code 2 means immutable drift: stop and tell the user.
+3. Deploy to a preview environment first: `nextdeploy ship --verify -e pr-<number>`. Only deploy to production (`nextdeploy ship --verify`) after the user says yes.
+4. `--verify` fails the deploy if the smoke check fails. It does not roll back. Confirm every deploy with `nextdeploy status --json`.
+5. Never write secrets into files. Use `nextdeploy secrets set KEY=VALUE`.
+6. Don't hand-write `wrangler.toml`, Dockerfiles or Lambda configs. NextDeploy generates them from `nextdeploy.yml`.
+7. Ask before `rollback` on production, and never run `destroy` unless the user asks for exactly that.
+8. When you're stuck after two attempts, run `nextdeploy trace checkpoint -m "<what you did>" --unfinished "<what's blocking>"` and hand over.
 
-## 1. Core Architecture
-
-- **VPS Target**: Bare-metal Linux (Ubuntu/Debian) running Caddy + `nextdeployd` Go daemon under systemd. Uses atomic POSIX symlink swaps (`current.tmp` -> `current`), `cgroup v2` memory capping (`MemoryMax=1G`), and cumulative chunk pooling in `shared_static` (eliminates `ChunkLoadError` 404s).
-- **Cloudflare Workers Target**: Compiles Next.js standalone via `nextcompile` (`nextserver` engine in pure Go, `nodejs_compat_v2` shims). Offloads static assets to Cloudflare R2 with immutable 1-year cache headers (`Cache-Control: public, max-age=31536000, immutable`). Binds D1 SQL, Hyperdrive, Queues, KV, and Durable Objects.
-- **AWS Serverless Target**: Deploys standalone server to AWS Lambda (`nodejs20.x`, ARM64 Graviton) with custom streaming HTTP bridge. Origin Access Control (OAC) to private S3 bucket. Global CloudFront distribution with automated ACM SSL certificates. Asynchronous SQS ISR revalidation and dedicated Sharp image optimization Lambda.
-- **Agent Trace (`.nextdeploy/trace/`)**: Captures agent intent, mental model, git diffs, and infra execution events in `checkpoint.json`, `events.json`, and `takeover.md`. Serves embedded web UI on `http://localhost:4044` via `nextdeploy trace ui`.
-
----
-
-## 2. Configuration Schema (`nextdeploy.yml`)
+## Minimal config
 
 ```yaml
-version: 1
+version: "1.0"
+target_type: serverless   # "vps" or "serverless"
+
 app:
-  name: my-app
+  name: my-app            # slug: lowercase letters, digits, hyphens
   environment: production
-  domain:
-    name: app.example.com
+  domain: app.example.com
 
-target:
-  type: cloudflare # 'cloudflare', 'vps', or 'aws'
-
-# Cloudflare Configuration
 serverless:
-  provider: cloudflare
+  provider: cloudflare    # or "aws"
   cloudflare:
-    custom_domains:
-      - hostname: app.example.com
+    engine: auto
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat
     resources:
       d1:
-        - name: DB
-          database_name: app-db
-      hyperdrive:
-        - name: PROD_DB
-          origin:
-            host: postgres.example.com
-            database: neondb
-            user: app_user
-            password_secret: DB_PASSWORD
-      r2_buckets:
-        - binding: USER_UPLOADS
-          bucket_name: app-user-uploads
-
-# Secrets Management
-secrets:
-  provider: local # 'local', 'doppler', or 'aws'
-  encryption: chacha20 # Authenticated ChaCha20-Poly1305 AEAD
-
-# Health & Self-Healing Sentinel
-health:
-  probes:
-    - path: /
-      expected_status: 200
-      timeout_seconds: 5
-    - path: /api/health
-      expected_status: 200
-      timeout_seconds: 3
-  auto_rollback: true
+        - name: app-db
+          binding: DB
 ```
 
----
+The loader rejects unknown keys. See https://nextdeploy.org/docs/config/reference and https://nextdeploy.org/docs/config/examples for VPS and AWS.
 
-## 3. CLI Command Cheat Sheet for Agents
+## Commands
 
-| Command | Shorthand / Option | Purpose |
+| Command | Useful flags | What it does |
 | :--- | :--- | :--- |
-| `nextdeploy init` | `--target <target>` | Initialize `nextdeploy.yml` non-interactively |
-| `nextdeploy plan` | `--detailed-exitcode --json` | Dry-run drift calculation (exit 2 on drift) |
-| `nextdeploy ship` | `--verify --non-interactive` | Build, package, cutover, and verify health |
-| `nextdeploy rollback` | `--steps 1` | Sub-second rollback to previous active release |
-| `nextdeploy status` | `--probe --json` | Probe live endpoints and return JSON status |
-| `nextdeploy logs` | `-f` or `--tail 100` | Stream live production logs |
-| `nextdeploy secrets` | `set KEY=VAL` / `get KEY` | Manage encrypted credentials |
-| `nextdeploy trace checkpoint` | `-m "<objective>"` | Save snapshot of agent thoughts and git diffs |
-| `nextdeploy takeover` | `-o` | Generate 20-line brief & open touched files in editor |
-| `nextdeploy trace ui` | `--port 4044` | Start local embedded trace dashboard |
-| `nextdeploy trace resume` | `--agent <name>` | Generate handoff prompt for next agent |
-| `nextdeploy mcp` | stdio JSON-RPC | Run native Model Context Protocol server |
-| `nextdeploy mcp init` | `--client <cursor\|antigravity\|all>` | Scaffold MCP client configuration file |
+| `nextdeploy init` | `--target vps\|cloudflare\|aws`, `--mode scaffold\|sniff`, `--db d1\|byo\|none` | Creates `nextdeploy.yml`. With these flags it doesn't prompt |
+| `nextdeploy target` | `--json` | Prints the resolved target |
+| `nextdeploy inspect` | | Routes, Server Actions and integrations of the built app |
+| `nextdeploy plan` | `--json`, `--detailed-exitcode`, `--only dataplane,edge`, `-e <env>` | Dry run of Cloudflare resource changes. Exit 2 on drift |
+| `nextdeploy apply` | `--yes`, `-e <env>` | Creates or updates the declared Cloudflare resources |
+| `nextdeploy ship` (alias `deploy`) | `--verify`, `--json`, `-e <env>`, `-f/--force`, `--canary <1-99>`, `--no-provision`, `-v` | Builds and deploys. `--json` prints one result object: `status`, `stage` on failure, `live_url`, and `diagnostics` (file, line, kind, hint) for build failures |
+| `nextdeploy promote` | `-e <env>` | Moves a canary to 100% |
+| `nextdeploy status` | `--json`, `-e <env>` | Asks the provider what's running and probes the live URL. `--json` has `healthy` and exits 1 if unhealthy |
+| `nextdeploy logs` | `--errors`, `--since 15m`, `--json`, `--route /path`, `--environment <env>` | Error triage. `-e` here means `--errors` |
+| `nextdeploy security check` | `--json`, `--accept`, `--verbose` | VPS: signs of compromise and open doors. Exit 2 high, 3 critical |
+| `nextdeploy logs traffic` | `--since 24h`, `--json`, `--follow`, `--top <n>`, `--host <a,b>` | VPS: humans vs verified/fake bots vs scanners, by country and serving layer (Caddy, Go sidecar, Node) |
+| `nextdeploy rollback` | `--steps <1-5>`, `--to <sha>`, `-e <env>` | Points traffic at an earlier release. No rebuild |
+| `nextdeploy secrets` | `set KEY=VAL`, `get`, `list`, `unset`, `load <file>`, `sync`, `prune [--apply]`, `-e <env>` | App secrets |
+| `nextdeploy creds` | `list`, `set <provider>`, `clear <provider>` | Cloud credentials. `set` is interactive |
+| `nextdeploy dev` | `-p <port>`, `-e <env>` | `next dev` with Cloudflare bindings available locally |
+| `nextdeploy generate-ci` | `--provider github-actions\|gitlab-ci`, `--preview` | Writes a CI workflow |
+| `nextdeploy destroy` | `--yes`, `-e <env>` | Deletes infrastructure. Only when the user asks |
+| `nextdeploy trace checkpoint` | `-m "<objective>"`, `--unfinished`, `--agent`, `--model` | Saves an agent checkpoint |
+| `nextdeploy trace status` | | Current trace state |
+| `nextdeploy takeover` | `-o` | Takeover brief. `-o` opens the touched files |
+| `nextdeploy trace resume` | `--agent <name>` | Handoff prompt for another agent |
+| `nextdeploy trace ui` | `--port 4044` | Local trace dashboard |
+| `nextdeploy mcp` | | MCP server over stdio |
+| `nextdeploy mcp init` | `--client claude-code\|cursor\|claude\|antigravity\|all` | Writes MCP client config |
 
----
+Preview environments (`-e pr-42`) create a separate Worker, R2 bucket and resources named `<app>-pr-42`. They're Cloudflare only.
 
-## 4. Model Context Protocol (MCP) Tool Declarations
+## MCP tools
 
-NextDeploy exposes native tool schemas for MCP clients (Cursor, Claude Desktop, Antigravity IDE):
-- `nextdeploy_inspect`: Analyzes Next.js AST, route manifests, and detected integrations.
-- `nextdeploy_plan`: Runs preflight validation and emits structured resource diffs.
-- `nextdeploy_ship`: Executes end-to-end compilation, deployment, and live route probing.
-- `nextdeploy_status`: Returns live target health, active release ID, and probe latencies.
-- `nextdeploy_logs`: Queries recent serverless or VPS daemon logs.
-- `nextdeploy_secrets`: Encrypts, updates, or lists application secrets.
-- `nextdeploy_trace`: Snapshots agent checkpoints and updates developer takeover briefs.
-- `nextdeploy_rollback`: Reverts production traffic atomically upon runtime SSR failure.
+`nextdeploy mcp` exposes 8 tools. The deploy tools run the CLI commands above as a child process and return JSON.
 
----
+- `nextdeploy_inspect`: build metadata (routes, Server Actions, integrations).
+- `nextdeploy_plan`: `plan --json`. Returns `{drift, plan}`.
+- `nextdeploy_status`: `status --json`. Returns `{healthy, status}`.
+- `nextdeploy_logs`: `logs --errors --since <since> --json`.
+- `nextdeploy_security_check`: `security check --json` (VPS). Findings by severity and a `verdict`. Never accepts the baseline.
+- `nextdeploy_traffic`: `logs traffic --since <since> --json` (VPS). Visitors, countries, serving layers, crawler verification, suspect IPs.
+- `nextdeploy_ship`: `ship --json --verify`. Returns `{result, log_tail}`; on a build failure `result.diagnostics` has file, line, kind and a fix hint. Production needs `confirm_production: true`.
+- `nextdeploy_rollback`: `rollback`. Production needs `confirm_production: true`.
+- `nextdeploy_trace`: saves a checkpoint (`objective`, `unfinished_work`).
+- `nextdeploy_takeover`: returns the takeover brief.
 
-## 5. Documentation URL Index
+Secrets, apply, destroy and promote are CLI only.
 
-- Main Documentation: https://nextdeploy.org/docs
-- Agent-First Infrastructure: https://nextdeploy.org/docs/agent-trace/agent-first-infra
-- Agent Trace Architecture: https://nextdeploy.org/docs/agent-trace/architecture
-- CLI & Human Takeover: https://nextdeploy.org/docs/agent-trace/cli-takeover
-- MCP Server & Tools: https://nextdeploy.org/docs/mcp/server
-- Cloudflare Workers Engine: https://nextdeploy.org/docs/cloudflare/overview
-- VPS Bare-Metal Engine: https://nextdeploy.org/docs/vps/overview
-- AWS Serverless Engine: https://nextdeploy.org/docs/aws/lambda
-- Secret Encryption: https://nextdeploy.org/docs/secrets/encryption
-- Full LLM Condensed Manual: https://nextdeploy.org/llms-full.txt
+## Claude Code skill
+
+https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy has a skill with the full deploy workflow. Put it in `~/.claude/skills/nextjs-deploy/`.
+
+## Docs
+
+- Docs home: https://nextdeploy.org/docs
+- Config reference: https://nextdeploy.org/docs/config/reference
+- Config examples: https://nextdeploy.org/docs/config/examples
+- CLI reference: https://nextdeploy.org/docs/cli/reference
+- MCP server: https://nextdeploy.org/docs/mcp/server
+- MCP tools: https://nextdeploy.org/docs/mcp/tools
+- Agent rules and the Claude Code skill: https://nextdeploy.org/docs/mcp/prompt-engineering
+- Agent-first infrastructure: https://nextdeploy.org/docs/agent-trace/agent-first-infra
+- Agent trace: https://nextdeploy.org/docs/agent-trace/architecture
+- Cloudflare: https://nextdeploy.org/docs/cloudflare/overview
+- VPS: https://nextdeploy.org/docs/vps/overview
+- AWS: https://nextdeploy.org/docs/aws/lambda
+- Secrets: https://nextdeploy.org/docs/secrets/overview
+- Full manual for LLMs: https://nextdeploy.org/llms-full.txt

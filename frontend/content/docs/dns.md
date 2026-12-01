@@ -1,8 +1,8 @@
 ---
-title: DNS Configuration
-lede: "Comprehensive DNS setup for VPS (A + CNAME), AWS CloudFront + ACM validation, and Cloudflare Workers automatic custom domains — plus apex domain flattening and automated .nextdeploy/dns.md guides."
+title: DNS configuration
+lede: "DNS setup for each target: A and CNAME records for a VPS, CloudFront and ACM validation on AWS, and automatic custom domains on Cloudflare Workers. Also covers apex domains and the generated .nextdeploy/dns.md guide."
 status: ready
-sourceRef: cli/internal/dns/guide.go, cli/internal/serverless/cloudflare.go, cli/internal/serverless/aws.go
+sourceRef: cli/internal/dns/guide.go, cli/internal/serverless/cloudflare/dns.go, cli/internal/serverless/aws/acm.go
 related:
   - title: Cloudflare DNS
     href: /docs/cloudflare/dns
@@ -12,22 +12,22 @@ related:
     href: /docs/aws/cloudfront
 ---
 
-## Automated DNS Guides (`.nextdeploy/dns.md`)
+## The generated DNS guide (`.nextdeploy/dns.md`)
 
-Whenever you deploy a custom domain to VPS bare metal or AWS Serverless, NextDeploy automatically calculates the exact DNS records needed and writes them into `.nextdeploy/dns.md`.
+When you deploy a custom domain to a VPS or to AWS, NextDeploy works out the exact DNS records you need and writes them to `.nextdeploy/dns.md`.
 
-Because `.nextdeploy/` is gitignored:
-- Deploys never dirty your Git working tree or create merge conflicts.
-- You or your team can inspect copy-pasteable DNS records instantly without searching through provider dashboards.
-- AI coding agents can read `.nextdeploy/dns.md` via the `nextdeploy_dns_guide` MCP tool and provide immediate guidance.
+`.nextdeploy/` is gitignored, so:
+- Deploys never dirty your Git tree or cause merge conflicts.
+- You and your team get records you can copy and paste, instead of digging through provider dashboards.
+- AI coding agents can read `.nextdeploy/dns.md` directly and tell you what to do.
 
 ---
 
-## Target-by-Target DNS Setup
+## DNS setup by target
 
-### 1. Cloudflare Workers (Fully Automated)
+### 1. Cloudflare Workers (automatic)
 
-When your application targets Cloudflare Workers and `serverless.cloudflare.zone_name` matches a domain in your Cloudflare account, **DNS configuration is 100% automated**:
+If your app targets Cloudflare Workers and the domain is in your Cloudflare account, you don't have to touch DNS. NextDeploy works out the zone from the hostname, or you can set it with `zone_id` or `zone_name` on each entry in `serverless.cloudflare.custom_domains`:
 
 ```yaml
 serverless:
@@ -39,18 +39,18 @@ serverless:
         zone_name: example.com
 ```
 
-- NextDeploy invokes the Cloudflare Custom Domains API.
-- Cloudflare creates internal `AAAA 100::` routing records automatically.
-- Cloudflare issues and manages dedicated edge SSL/TLS certificates with auto-renewal.
-- Zero manual DNS records required.
+- NextDeploy calls the Cloudflare Custom Domains API.
+- Cloudflare creates the internal `AAAA 100::` routing records.
+- Cloudflare issues the edge TLS certificates and renews them.
+- You add no DNS records yourself.
 
 ---
 
-### 2. Linux VPS (Caddy Auto-TLS)
+### 2. Linux VPS (Caddy TLS)
 
-For bare-metal Linux VPS deployments, Caddy requires your domain to resolve to your server's public IPv4/IPv6 addresses so Let's Encrypt can solve the HTTP-01 or TLS-ALPN-01 ACME challenges.
+On a VPS, your domain has to resolve to the server's public IPv4/IPv6 addresses so Let's Encrypt can complete the HTTP-01 or TLS-ALPN-01 ACME challenge for Caddy.
 
-Add the following records at your DNS registrar (Namecheap, GoDaddy, Porkbun, Cloudflare DNS, Route53):
+Add these records at your DNS provider (Namecheap, GoDaddy, Porkbun, Cloudflare DNS, Route53):
 
 | Record Type | Host / Name | Target / Value | TTL | Note |
 | :--- | :--- | :--- | :--- | :--- |
@@ -58,26 +58,26 @@ Add the following records at your DNS registrar (Namecheap, GoDaddy, Porkbun, Cl
 | `AAAA` *(Optional)* | `@` (or apex) | `2001:db8::1` (Your VPS IPv6) | Auto / 300s | If IPv6 is enabled on server |
 | `CNAME` | `www` | `example.com` | Auto / 300s | Subdomain alias |
 
-**Automatic TLS Provisioning:** Once records propagate, Caddy obtains an SSL certificate automatically on the very first HTTPS connection. No `certbot` or cron renewal scripts needed.
+Once the records propagate, Caddy gets a certificate on the first HTTPS connection. You don't need `certbot` or a cron job for renewals.
 
 ---
 
-### 3. AWS Serverless (CloudFront + ACM)
+### 3. AWS (CloudFront and ACM)
 
-Deploying to AWS Serverless uses Amazon CloudFront for edge caching and AWS Certificate Manager (ACM) for free SSL/TLS certificates.
+On AWS, CloudFront handles edge caching and AWS Certificate Manager (ACM) provides free TLS certificates.
 
-#### Step 1: ACM SSL Certificate Validation
-NextDeploy requests an ACM certificate in `us-east-1` (required for CloudFront). AWS generates an ACM validation CNAME:
+#### Step 1: validate the ACM certificate
+NextDeploy requests an ACM certificate in `us-east-1`, because CloudFront requires it. AWS gives you a validation CNAME:
 
 | Record Type | Host / Name | Target / Value | Cloudflare Proxy Status |
 | :--- | :--- | :--- | :--- |
 | `CNAME` | `_a7b8c9d0...example.com` | `_x1y2z3.acm-validations.aws.` | **DNS Only (Gray Cloud)** |
 
 > [!WARNING]
-> If your domain uses Cloudflare DNS in front of AWS, you **MUST** set the ACM validation CNAME to **DNS Only (Gray Cloud)**. If proxied (Orange Cloud), Cloudflare intercepts DNS resolution and ACM certificate validation will hang indefinitely.
+> If your domain uses Cloudflare DNS in front of AWS, the ACM validation CNAME **must** be set to DNS only (grey cloud). If it is proxied (orange cloud), Cloudflare answers the DNS lookup itself and ACM validation hangs forever.
 
-#### Step 2: Routing Traffic to CloudFront
-Once the ACM certificate is verified (typically 60-120 seconds), point your domain to the CloudFront distribution:
+#### Step 2: point the domain at CloudFront
+Once ACM has verified the certificate (usually 60-120 seconds), point your domain at the CloudFront distribution:
 
 | Record Type | Host / Name | Target / Value |
 | :--- | :--- | :--- |
@@ -86,11 +86,11 @@ Once the ACM certificate is verified (typically 60-120 seconds), point your doma
 
 ---
 
-## Apex Domain CNAME Flattening Mechanics
+## Apex domains and CNAME flattening
 
-Under RFC 1034 (Section 3.6.2), a `CNAME` record cannot coexist with other record types (such as `SOA` or `NS`) on the zone apex (`example.com`).
+RFC 1034 (section 3.6.2) says a `CNAME` can't sit alongside other record types, such as `SOA` or `NS`, at the zone apex (`example.com`).
 
-Here is how to route apex domains across different DNS providers:
+Here is how each DNS provider gets around that:
 
 | DNS Provider | Apex Strategy | Instructions |
 | :--- | :--- | :--- |
@@ -102,9 +102,9 @@ Here is how to route apex domains across different DNS providers:
 
 ---
 
-## Verifying DNS Propagation
+## Checking propagation
 
-Use `dig` or `nslookup` to verify propagation from multiple DNS resolvers:
+Use `dig` or `nslookup` to check what different resolvers see:
 
 ```bash
 # Check VPS A record
@@ -123,8 +123,8 @@ dig @1.1.1.1 example.com A +short
 dig +trace example.com
 ```
 
-Once records resolve correctly, run:
+When the records resolve correctly, run:
 ```bash
 nextdeploy status
 ```
-NextDeploy verifies end-to-end HTTPS handshake and reports healthy status.
+NextDeploy checks the HTTPS handshake end to end and reports whether the app is healthy.

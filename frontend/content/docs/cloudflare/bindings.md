@@ -1,6 +1,6 @@
 ---
 title: Bindings
-lede: Declare all 18 Cloudflare Worker bindings (R2, KV, D1, Hyperdrive, Queues, Durable Objects, Workflows, Vectorize, Workers AI, Images, Services, Browser, Analytics Engine, Dispatch Namespaces, mTLS, Rate Limiters, Secrets Store, Version Metadata) in nextdeploy.yml and access them cleanly with generated TypeScript types.
+lede: Declare any of the 18 Cloudflare Worker bindings (R2, KV, D1, Hyperdrive, Queues, Durable Objects, Workflows, Vectorize, Workers AI, Images, Services, Browser, Analytics Engine, Dispatch Namespaces, mTLS, Rate Limiters, Secrets Store, Version Metadata) in nextdeploy.yml and read them with generated TypeScript types.
 status: ready
 sourceRef: cli/internal/serverless/cloudflare/bindings.go, cli/internal/serverless/cloudflare/typegen.go, shared/config/
 related:
@@ -14,9 +14,9 @@ related:
     href: /docs/cloudflare/kv-vectorize-ai
 ---
 
-## Declarative Bindings in `nextdeploy.yml`
+## Declaring bindings in `nextdeploy.yml`
 
-Declare Cloudflare resources once in `nextdeploy.yml`. Using the `binding:` shorthand under `resources.*` automatically provisions the resource AND wires the matching Worker binding — or declare explicit `bindings.*` entries with `ref:` or IDs:
+You declare Cloudflare resources once, in `nextdeploy.yml`. Add the `binding:` shorthand under `resources.*` and NextDeploy provisions the resource and wires the matching Worker binding. You can also declare explicit `bindings.*` entries with `ref:` or IDs:
 
 ```yaml
 version: "1.0"
@@ -70,22 +70,22 @@ serverless:
         name: CF_VERSION_METADATA
 ```
 
-Credentials are read from `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` environment variables, `nextdeploy creds set --provider cloudflare`, or `doppler run --` — never committed to `nextdeploy.yml`.
+Credentials come from the `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` environment variables, `nextdeploy creds set --provider cloudflare`, or `doppler run --`. They never go in `nextdeploy.yml`.
 
-## Auto-Injected Bindings
+## Bindings NextDeploy adds for you
 
-- **`ASSETS` (R2):** Automatically created and bound for your app's static assets, prerendered `.html`/`.rsc` pages, and `CloudflareCacheHandler` L2 storage unless you declare your own `ASSETS` binding (or enable `static_assets.mode: workers_assets`).
-- **`secret_text` bindings:** Runtime secrets from `.env` / Doppler / secret providers are folded automatically into the Worker upload and mirrored onto `process.env`. Duplicate binding names (e.g. an `.env` key colliding with `ASSETS` or `DB`) fail fast before upload.
+- **`ASSETS` (R2):** created and bound for your static assets, prerendered `.html`/`.rsc` pages, and `CloudflareCacheHandler` L2 storage, unless you declare your own `ASSETS` binding (or set `static_assets.mode: workers_assets`).
+- **`secret_text` bindings:** runtime secrets from `.env`, Doppler, or other secret providers are folded into the Worker upload and copied onto `process.env`. If two bindings share a name (say an `.env` key collides with `ASSETS` or `DB`), the deploy fails before upload.
 
-## Accessing Bindings with Generated TypeScript Types (`nextdeploy types`)
+## Reading bindings with generated TypeScript types (`nextdeploy types`)
 
-Run `nextdeploy types` to generate `nextdeploy-env.d.ts` directly from `nextdeploy.yml`:
+Run `nextdeploy types` to generate `nextdeploy-env.d.ts` from `nextdeploy.yml`:
 
 ```bash
 nextdeploy types
 ```
 
-Then read any binding inside Next.js Route Handlers, Server Components, or Server Actions via `globalThis.__nextdeployEnv` (never `process.env` — `process.env` only holds string secrets and plain-text vars):
+Then read any binding in Route Handlers, Server Components, or Server Actions through `globalThis.__nextdeployEnv`. Don't use `process.env` for this: it only holds string secrets and plain-text vars.
 
 ```ts
 // lib/env.ts

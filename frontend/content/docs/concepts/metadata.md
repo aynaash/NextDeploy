@@ -1,6 +1,6 @@
 ---
-title: Build Metadata Architecture
-lede: "How NextCore introspects your .next build output and emits .nextdeploy/metadata.json to drive packaging, routing, caching, and atomic cutover across all targets."
+title: Build metadata
+lede: "How NextCore reads your .next build output and writes .nextdeploy/metadata.json, the file that drives packaging, routing, caching, and cutover on every target."
 status: ready
 sourceRef: shared/nextcore/nextcore.go, shared/nextcore/routes.go, shared/nextcore/types.go
 related:
@@ -14,18 +14,18 @@ related:
 
 ## What is `metadata.json`?
 
-Rather than treating deployment as a blind file transfer, NextDeploy generates an explicit architectural manifest: `.nextdeploy/metadata.json`.
+A deploy shouldn't be a blind file copy. So NextDeploy first writes down what your app actually is, in `.nextdeploy/metadata.json`.
 
-This file is emitted by the **NextCore** static analysis engine (`shared/nextcore`) during `nextdeploy build` or `nextdeploy ship`. It acts as the single source of truth passed to:
-- The **VPS daemon (`nextdeployd`)** to configure systemd units, cgroups, and Caddyfiles.
-- The **Cloudflare compiler (`nextcompile`)** to configure VFS shims and R2 asset namespaces.
-- The **AWS serverless adapter** to configure Lambda environment caches and CloudFront routing behaviors.
+NextCore (`shared/nextcore`) writes this file during `nextdeploy build` or `nextdeploy ship`. Everything downstream reads from it:
+- The VPS daemon (`nextdeployd`) uses it to configure systemd units, cgroups, and Caddyfiles.
+- The Cloudflare compiler (`nextcompile`) uses it to set up VFS shims and R2 asset namespaces.
+- The AWS serverless adapter uses it to configure Lambda environment caches and CloudFront routing behaviors.
 
 ---
 
-## Complete Metadata Schema
+## The schema
 
-Below is an annotated example of `.nextdeploy/metadata.json`:
+Here is an example `.nextdeploy/metadata.json`:
 
 ```json
 {
@@ -92,7 +92,7 @@ Below is an annotated example of `.nextdeploy/metadata.json`:
 
 ---
 
-## Fields Breakdown & Subsystem Usage
+## Where each field comes from and what uses it
 
 | Field Group | Source in `.next/` | Used By Subsystems |
 | :--- | :--- | :--- |
@@ -105,9 +105,9 @@ Below is an annotated example of `.nextdeploy/metadata.json`:
 
 ---
 
-## Inspecting Build Metadata Locally
+## Looking at the metadata locally
 
-You can inspect the generated metadata without deploying using the CLI:
+You can generate and read the metadata without deploying:
 
 ```bash
 # Build and introspect

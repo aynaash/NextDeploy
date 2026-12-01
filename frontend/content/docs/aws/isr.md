@@ -1,8 +1,8 @@
 ---
 title: Incremental Static Regeneration (ISR) on AWS
-lede: Asynchronous on-demand cache revalidation, SQS message queues, and CloudFront edge tag invalidation on AWS.
+lede: How NextDeploy runs ISR on AWS. Revalidation happens in the background through SQS, and CloudFront is invalidated when the new page is ready.
 status: ready
-sourceRef: shared/nextcore/routes.go, cli/internal/serverless/aws_sqs.go
+sourceRef: shared/nextcore/routes.go, cli/internal/serverless/aws/sqs.go
 related:
   - title: AWS Lambda Compute
     href: /docs/aws/lambda
@@ -14,9 +14,9 @@ related:
 
 ## Overview
 
-Incremental Static Regeneration (ISR) allows Next.js applications to update static pages in the background without rebuilding the entire application.
+Incremental Static Regeneration (ISR) lets a Next.js app update static pages in the background without rebuilding the whole app.
 
-In traditional serverless deployments, when a stale page revalidation triggers during a user request, the user's HTTP connection is blocked while the page re-renders. NextDeploy implements an **asynchronous decoupled ISR pipeline** using Amazon SQS:
+In many serverless setups, when a user's request triggers revalidation of a stale page, that user waits while the page re-renders. NextDeploy moves the re-render off the request path with Amazon SQS:
 
 ```mermaid
 sequenceDiagram
@@ -41,19 +41,19 @@ sequenceDiagram
 
 ---
 
-## The Decoupled Architecture
+## How the pieces fit
 
-When `serverless.isr_revalidation: true` is enabled in `nextdeploy.yml`:
+When you set `serverless.isr_revalidation: true` in `nextdeploy.yml`, NextDeploy creates:
 
-1. **Amazon SQS Queue (`<app>-revalidation-queue`)**:
-   - Manages asynchronous revalidation requests.
-   - Configured with a Dead-Letter Queue (DLQ) to capture failed rendering jobs without dropping user requests.
-2. **Dedicated Revalidation Worker Lambda (`<app>-revalidation-worker`)**:
-   - Triggers automatically from SQS messages.
-   - Invokes Next.js internal page renderer to compute the fresh HTML and RSC payload (`page.rsc`).
-   - Writes the new rendered output to the application's S3 bucket.
-3. **Automated Edge Invalidation**:
-   - Upon successful S3 write, the worker sends an invalidation request to CloudFront for the specific path, ensuring global edge caches serve the updated page immediately.
+1. **An SQS queue (`<app>-revalidation-queue`)**:
+   - Holds revalidation requests until a worker picks them up.
+   - Has a Dead-Letter Queue (DLQ) that catches failed render jobs. User requests are not affected.
+2. **A revalidation worker Lambda (`<app>-revalidation-worker`)**:
+   - Runs on each SQS message.
+   - Calls the Next.js page renderer to produce fresh HTML and the RSC payload (`page.rsc`).
+   - Writes the output to your app's S3 bucket.
+3. **CloudFront invalidation**:
+   - After the S3 write succeeds, the worker asks CloudFront to invalidate that path, so the edge caches serve the new page.
 
 ---
 
@@ -82,9 +82,9 @@ export default async function BlogPost({ params }: { params: { slug: string } })
 }
 ```
 
-### On-Demand Tag Revalidation (`revalidateTag`)
+### On-demand tag revalidation (`revalidateTag`)
 
-NextDeploy fully supports on-demand revalidation via Server Actions or API routes:
+On-demand revalidation from Server Actions or API routes works too:
 
 ```typescript
 // app/api/revalidate/route.ts
@@ -105,9 +105,9 @@ export async function POST(request: NextRequest) {
 
 ---
 
-## Inspection & Observability
+## Seeing your ISR routes
 
-During `nextdeploy inspect` or `nextdeploy plan`, NextDeploy scans your build manifests and lists all detected ISR routes along with their revalidation intervals:
+`nextdeploy inspect` and `nextdeploy plan` read your build manifests and list every ISR route with its revalidation interval:
 
 ```
 ┌─ ISR ROUTE INVENTORY ──────────────────────────────────

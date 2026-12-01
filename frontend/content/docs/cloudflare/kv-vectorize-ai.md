@@ -1,6 +1,6 @@
 ---
 title: KV / Vectorize / AI
-lede: Provision and bind Cloudflare KV namespaces, Vectorize indexes (with metadata indexes), D1 databases, and Workers AI + AI Gateway directly in nextdeploy.yml.
+lede: Provision and bind Cloudflare KV namespaces, Vectorize indexes (with metadata indexes), D1 databases, and Workers AI + AI Gateway from nextdeploy.yml.
 status: ready
 sourceRef: cli/internal/serverless/cloudflare/bindings.go, cli/internal/serverless/cloudflare/vectorize.go, cli/internal/serverless/cloudflare/aigateway.go
 related:
@@ -37,14 +37,14 @@ serverless:
           binding: NEXTCOMPILE_CACHE
 ```
 
-When `NEXTCOMPILE_CACHE` is bound, NextDeploy's `CloudflareCacheHandler` automatically propagates `revalidateTag()` timestamps across every Cloudflare edge isolate worldwide.
+When `NEXTCOMPILE_CACHE` is bound, NextDeploy's `CloudflareCacheHandler` shares `revalidateTag()` timestamps with every Cloudflare edge isolate, so a revalidation in one place applies everywhere.
 
 > [!NOTE]
-> **KV Write Limits & Edge Rate Limiting:** Cloudflare KV limits updates to **1 `PUT` per second per key** (and 1,000 writes/day on Free plans). NextDeploy's edge guard (`guard.mjs`) coalesces rate-limit `kv.put` calls to once per `1,100ms` per key per isolate via `ctx.waitUntil(...)`, catches KV `429` contention errors, and also supports native Cloudflare `ratelimit` bindings (`protection.rate_limit.binding`) for high-throughput endpoints.
+> **KV write limits and rate limiting:** Cloudflare KV allows **1 `PUT` per second per key** (and 1,000 writes/day on Free plans). To stay under that, NextDeploy's edge guard (`guard.mjs`) batches rate-limit `kv.put` calls to at most once per `1,100ms` per key per isolate via `ctx.waitUntil(...)`, and it catches KV `429` contention errors. For high-traffic endpoints, use a native Cloudflare `ratelimit` binding (`protection.rate_limit.binding`) instead.
 
-## Workers AI, AI Gateway & Vectorize
+## Workers AI, AI Gateway, and Vectorize
 
-Provision a Vectorize index (including filterable metadata indexes) and an AI Gateway, and bind Workers AI + Vectorize in `nextdeploy.yml`:
+Provision a Vectorize index (with filterable metadata indexes) and an AI Gateway, and bind Workers AI and Vectorize in `nextdeploy.yml`:
 
 ```yaml
 version: "1.0"
@@ -81,7 +81,7 @@ serverless:
             id: main-gateway
 ```
 
-Access `AI` and `DOCS_INDEX` through `globalThis.__nextdeployEnv`:
+Read `AI` and `DOCS_INDEX` from `globalThis.__nextdeployEnv`:
 
 ```ts
 const env = (globalThis as { __nextdeployEnv?: CloudflareEnv }).__nextdeployEnv

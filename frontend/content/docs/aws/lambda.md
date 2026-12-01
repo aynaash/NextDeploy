@@ -1,8 +1,8 @@
 ---
 title: AWS Lambda Compute Engine
-lede: Packaging, memory sizing, cold start mitigation, and lifecycle execution of Next.js standalone on AWS Lambda.
+lede: How NextDeploy packages Next.js standalone for AWS Lambda, how to size memory, and how it deals with cold starts.
 status: ready
-sourceRef: cli/internal/serverless/aws_lambda.go, shared/config/types.go
+sourceRef: cli/internal/serverless/aws/lambda.go, shared/config/types.go
 related:
   - title: Lambda Bridge Adapter
     href: /docs/aws/lambda-bridge
@@ -12,19 +12,19 @@ related:
     href: /docs/aws/cloudfront
 ---
 
-## Packaging Next.js Standalone
+## Packaging Next.js standalone
 
-When deploying to AWS Lambda, NextDeploy packages the output produced by `output: 'standalone'` in your `next.config.mjs`:
+For AWS Lambda, NextDeploy packages the output of `output: 'standalone'` in your `next.config.mjs`:
 
-1. **Selective Inclusion**: NextDeploy bundles only `.next/standalone`, necessary server files, and minimal node_modules required for server execution.
-2. **Asset Stripping**: Static assets (`.next/static/` and `public/`) are excluded from the zip bundle and uploaded directly to S3. This keeps the Lambda deployment package well under the AWS unzipped 250MB limit (typically **18MB to 35MB**).
-3. **Architecture Optimization**: Automatically compiles and packages for `arm64` (AWS Graviton2/3) by default for up to 34% better price-performance compared to `x86_64`.
+1. **Only what the server needs.** The zip holds `.next/standalone`, the server files it needs, and the minimum node_modules to run.
+2. **Static assets go to S3.** `.next/static/` and `public/` are left out of the zip and uploaded to S3. That keeps the package well under the AWS 250MB unzipped limit (usually **18MB to 35MB**).
+3. **arm64 by default.** It builds for `arm64` (AWS Graviton2/3), which gives up to 34% better price-performance than `x86_64`.
 
 ---
 
-## Configuration Reference
+## Configuration reference
 
-Customize Lambda runtime parameters in `nextdeploy.yml`:
+Set Lambda runtime parameters in `nextdeploy.yml`:
 
 ```yaml
 
@@ -41,9 +41,9 @@ serverless:
 
 ---
 
-## Memory Sizing & CPU Allocation
+## Memory and CPU
 
-AWS Lambda couples CPU allocation directly to configured memory:
+On Lambda, the CPU you get depends on the memory you configure:
 
 | Memory (MB) | vCPU Equivalent | Cold Start | Typical SSR Latency | Cost Impact |
 | :--- | :--- | :--- | :--- | :--- |
@@ -54,12 +54,12 @@ AWS Lambda couples CPU allocation directly to configured memory:
 
 ---
 
-## Cold Start Mitigation
+## Reducing cold starts
 
-NextDeploy provides two built-in mechanisms to eliminate cold start penalties:
+NextDeploy has two ways to cut cold start time:
 
-### 1. Built-in Lambda Warmer (`warmer: true`)
-When enabled, NextDeploy provisions an Amazon EventBridge scheduled rule that pings the Lambda function every 5 minutes with a lightweight payload `{ "source": "nextdeploy-warmer" }`. The bridge detects this ping and immediately returns without invoking the Next.js routing pipeline, keeping execution environments warm 24/7.
+### 1. Lambda warmer (`warmer: true`)
+With this on, NextDeploy creates an Amazon EventBridge rule that pings the function every 5 minutes with `{ "source": "nextdeploy-warmer" }`. The bridge sees the ping and returns right away without touching Next.js routing, which keeps execution environments warm around the clock.
 
-### 2. AWS Secrets Manager Extension
-Instead of loading secrets over slow HTTPS API calls inside the handler, NextDeploy mounts the official AWS Secrets Manager Extension layer, caching secrets in a local HTTP daemon memory buffer.
+### 2. AWS Secrets Manager extension
+Rather than fetch secrets over HTTPS from inside the handler, NextDeploy adds the official AWS Secrets Manager Extension layer. It caches secrets in memory in a local HTTP daemon.

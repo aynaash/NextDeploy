@@ -1,8 +1,8 @@
 ---
 title: AWS Image Optimization
-lede: High-throughput on-demand image optimization and AVIF/WebP transcoding on AWS backed by S3 origins, Sharp, and CloudFront edge caching.
+lede: On-demand image resizing and AVIF/WebP conversion on AWS, using a separate Lambda with Sharp, S3 as the source, and CloudFront for caching.
 status: ready
-sourceRef: shared/nextcore/nextconfig.go, cli/internal/serverless/aws_cloudfront.go
+sourceRef: shared/nextcore/nextconfig.go, cli/internal/serverless/aws/cloudfront.go
 related:
   - title: CloudFront Distribution
     href: /docs/aws/cloudfront
@@ -14,9 +14,9 @@ related:
 
 ## Overview
 
-In Next.js, the `<Image />` component delivers dynamically resized, modern format (WebP/AVIF) images via `/_next/image?url=...&w=...&q=...`.
+In Next.js, the `<Image />` component serves resized images in WebP/AVIF through `/_next/image?url=...&w=...&q=...`.
 
-When deploying to AWS, running image transcoding inside the primary Next.js SSR Lambda can cause severe CPU contention, memory bloat, and slow page response times. NextDeploy solves this by architecting a **dedicated image optimization architecture**:
+On AWS, if you do that image work inside the main SSR Lambda, it fights your pages for CPU and memory and slows them down. So NextDeploy gives images their own Lambda:
 
 ```mermaid
 flowchart LR
@@ -30,15 +30,15 @@ flowchart LR
 
 ---
 
-## Dedicated Image Lambda Architecture
+## The image Lambda
 
-When `serverless.image_optimization: true` is configured in `nextdeploy.yml`:
+When you set `serverless.image_optimization: true` in `nextdeploy.yml`:
 
-1. **Independent Lambda Function**: NextDeploy provisions an isolated Lambda function (`<app>-image-optimizer`) configured specifically for CPU-intensive image resizing:
+1. **A separate Lambda function.** NextDeploy creates `<app>-image-optimizer`, set up for CPU-heavy resizing:
    - **Architecture**: `arm64` (AWS Graviton) for 20% lower cost and higher Sharp SIMD throughput.
-   - **Memory**: 1536 MB (optimal balance between vCPU allocation and Lambda cost).
-   - **Binary Engine**: Bundles precompiled Linux ARM64 libvips and Sharp binaries.
-2. **Dedicated CloudFront Cache Behavior**:
+   - **Memory**: 1536 MB (a good balance between vCPU allocation and Lambda cost).
+   - **Binaries**: precompiled Linux ARM64 libvips and Sharp are bundled in.
+2. **Its own CloudFront cache behavior**:
    - Path Pattern: `/_next/image*`
    - Cache Policy: Keys on `url`, `w` (width), and `q` (quality) query parameters.
    - Origin Request Policy: Forwards `Accept` headers (`image/avif`, `image/webp`) so CloudFront caches format variants separately.
@@ -57,7 +57,7 @@ serverless:
   image_optimization: true # Deploys dedicated image optimizer Lambda
 ```
 
-NextDeploy automatically inspects `next.config.{js,mjs,ts}` during compilation:
+NextDeploy reads your image settings from `next.config.{js,mjs,ts}` at build time:
 
 ```javascript
 // next.config.mjs
@@ -82,18 +82,18 @@ export default {
 
 ---
 
-## Security & SSRF Protection
+## Security and SSRF protection
 
-NextDeploy enforces strict Server-Side Request Forgery (SSRF) defenses:
-1. **Allowlisted Remote Hosts**: Only hostnames declared in `remotePatterns` or `domains` can be transcoded. External unallowlisted URLs return `400 Bad Request`.
-2. **Private S3 Fetching**: Relative images (`/hero.png`) are fetched from your private S3 bucket using SigV4 credentials. The S3 bucket requires no public read access.
-3. **Payload Clamping**: Width parameters are clamped to declared `deviceSizes` and `imageSizes` to prevent denial-of-service via arbitrary dimension generation.
+An image endpoint that fetches URLs is an easy target for Server-Side Request Forgery (SSRF), so NextDeploy locks it down:
+1. **Allowlisted remote hosts.** Only hostnames in `remotePatterns` or `domains` can be processed. Any other external URL gets `400 Bad Request`.
+2. **Private S3 fetches.** Relative images (`/hero.png`) are fetched from your private S3 bucket with SigV4 credentials. The bucket needs no public read access.
+3. **Clamped widths.** Width parameters are clamped to your `deviceSizes` and `imageSizes`, so nobody can take the Lambda down by asking for arbitrary sizes.
 
 ---
 
-## Cost Optimization & Unoptimized Fallback
+## Turning optimization off
 
-For applications hosting static banners or offloading images to third-party CDNs (Cloudinary, Imgix):
+If your images are static banners, or you already use an image CDN (Cloudinary, Imgix), you can skip all of this:
 ```javascript
 // next.config.mjs
 export default {
@@ -102,4 +102,4 @@ export default {
   },
 };
 ```
-Setting `unoptimized: true` instructs CloudFront to serve original assets directly from S3 without deploying or invoking the image optimization Lambda.
+With `unoptimized: true`, CloudFront serves the original files from S3 and the image Lambda is neither deployed nor invoked.

@@ -1,8 +1,8 @@
 ---
-title: Agent Rules & Prompt Engineering
-lede: Production prompt templates, system instructions, and rule files for Cursor, Claude Code, and Antigravity IDE.
+title: Agent rules and prompts
+lede: Instruction files you can drop into a repo so Cursor, Claude Code and Antigravity IDE deploy with NextDeploy correctly.
 status: ready
-sourceRef: AGENTS.md, .cursorrules
+sourceRef: cli/cmd/mcp.go
 related:
   - title: MCP Server Overview
     href: /docs/mcp/server
@@ -14,16 +14,16 @@ related:
 
 ## Overview
 
-To enable autonomous coding agents to build and deploy Next.js applications reliably without human micro-management, repositories should provide clear instructions via **agent context files**:
+If you want a coding agent to build and deploy your app without you watching every step, give it written instructions. Each agent reads its own context file:
 - `.cursorrules` (Cursor IDE)
 - `CLAUDE.md` (Anthropic Claude Code / Claude Desktop)
 - `AGENTS.md` (Standardized agent instructions)
 
 ---
 
-## The Universal `AGENTS.md` Specification
+## A general `AGENTS.md`
 
-Place this file in the root of any Next.js project using NextDeploy:
+Put this in the root of any Next.js project that uses NextDeploy:
 
 ```markdown
 # Agent Directives: Next.js Engineering with NextDeploy
@@ -40,13 +40,16 @@ You are an autonomous senior software engineer operating on this Next.js reposit
 - Configuration lives in `nextdeploy.yml`. Do not create separate `wrangler.toml` or `Dockerfile` configs unless explicitly instructed.
 - Always validate infrastructure changes before deploying:
   `nextdeploy plan --json`
-- Deploy releases non-interactively:
-  `nextdeploy ship --non-interactive --verify`
-- If deployment fails, inspect the structured error output. Fix the root cause in application code or configuration rather than guessing.
+- Deploy to a preview environment first, always with the smoke check on:
+  `nextdeploy ship --verify -e pr-<number>`
+- Only deploy to production (`nextdeploy ship --verify`) after the user says yes.
+- Confirm every deploy: `nextdeploy status --json`
+- If deployment fails, read the error output and `nextdeploy logs --errors --since 15m --json`. Fix the root cause in application code or configuration rather than guessing.
 
-## 3. Runtime Safety & Self-Healing
-- If runtime SSR probes return 500 or hydration mismatches, NextDeploy automatically keeps the previous release active.
-- Read the failure details from the trace:
+## 3. When Production Breaks
+- `--verify` fails the deploy when the smoke check fails. It does not roll back for you.
+- If production is broken, tell the user and propose `nextdeploy rollback`. Don't run it without their yes.
+- Read the trace for context:
   `nextdeploy trace status`
 - If you cannot resolve a deployment error within 2 iterations:
   1. Record the blocking issue: `nextdeploy trace checkpoint -m "Blocked: <error>"`
@@ -55,22 +58,38 @@ You are an autonomous senior software engineer operating on this Next.js reposit
 
 ---
 
-## Cursor IDE Rules (`.cursorrules`)
+## Claude Code skill
+
+For Claude Code there's a ready-made skill in the repo at [`skills/nextjs-deploy/SKILL.md`](https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy). It covers the whole loop: orient, plan, ship to a preview, verify, recover from a failure, and hand over. It also lists the commands an agent must never run without asking.
+
+Install it for every project:
+
+```bash
+mkdir -p ~/.claude/skills/nextjs-deploy
+curl -fsSL https://raw.githubusercontent.com/aynaash/NextDeploy/main/skills/nextjs-deploy/SKILL.md \
+  -o ~/.claude/skills/nextjs-deploy/SKILL.md
+```
+
+Or commit it to one project at `.claude/skills/nextjs-deploy/SKILL.md`. Claude Code loads it when you ask it to deploy, check, or roll back the app. You can use it together with the [MCP server](/docs/mcp/server) or on its own.
+
+---
+
+## Cursor rules (`.cursorrules`)
 
 ```markdown
 # NextDeploy Project Rules
 
 - When modifying Next.js routes, verify Server Actions and App Router conventions.
-- Use `nextdeploy plan` to dry-run deployments.
-- Use `nextdeploy ship` to deploy.
+- Use `nextdeploy plan --json` to dry-run Cloudflare resource changes.
+- Use `nextdeploy ship --verify -e pr-<number>` for previews. Ask before shipping to production.
 - Call `nextdeploy trace checkpoint` after completing substantial multi-file edits.
 - Consult `/llms.txt` or `/llms-full.txt` for the complete NextDeploy API.
 ```
 
 ---
 
-## Best Practices for Agent Autonomy
+## Tips
 
-1. **Leverage `llms.txt`**: When prompting models that accept URLs or documentation files, reference `https://nextdeploy.org/llms.txt` to ground the model in accurate syntax.
-2. **Never Hardcode Secrets**: Instruct agents to use `nextdeploy secrets set KEY=VALUE` rather than writing credentials into `.env.local` or committing them to git.
-3. **Use Ephemeral Environments**: In PR reviews, direct agents to deploy to isolated preview workers (`nextdeploy ship -e pr-$ID`).
+1. Point the model at `llms.txt`. If it accepts URLs or doc files, give it `https://nextdeploy.org/llms.txt` so it uses the correct syntax.
+2. Keep secrets out of files. Tell agents to use `nextdeploy secrets set KEY=VALUE` instead of writing credentials into `.env.local` or committing them to git.
+3. Use preview environments. During PR review, have agents deploy to a separate preview worker (`nextdeploy ship -e pr-$ID`).

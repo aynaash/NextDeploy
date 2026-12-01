@@ -1,8 +1,8 @@
 ---
-title: Configuration Examples
-lede: Ready-to-copy nextdeploy.yml templates for Cloudflare Workers (Next.js 16 Turbopack + Edge Guard + D1/KV/R2), Linux VPS with Go Sidecar, and AWS Serverless.
+title: Configuration examples
+lede: nextdeploy.yml files you can copy for Cloudflare Workers (Next.js 16 Turbopack with the edge guard, D1, KV and R2), a Linux VPS with the Go sidecar, and AWS.
 status: ready
-sourceRef: sample.nextdeploy.yml, docs/guide/configuration.md
+sourceRef: sample.nextdeploy.yml, shared/config/types.go
 related:
   - title: YAML Reference
     href: /docs/config/reference
@@ -12,7 +12,7 @@ related:
     href: /docs/getting-started/vps-quickstart
 ---
 
-## 1. Cloudflare Workers (Next.js 16 Turbopack + D1 + KV + Edge Auth)
+## 1. Cloudflare Workers (Next.js 16 Turbopack, D1, KV, edge auth)
 
 ```yaml
 version: "1.0"
@@ -60,7 +60,7 @@ serverless:
         login_path: /login
 ```
 
-## 2. Linux VPS with Go Sidecar & cgroup v2 Sandboxing
+## 2. Linux VPS with the Go sidecar and cgroup v2 limits
 
 ```yaml
 version: "1.0"
@@ -89,7 +89,7 @@ servers:
     port: 22
 ```
 
-## 3. AWS Serverless (Lambda + S3 + CloudFront)
+## 3. AWS (Lambda, S3, CloudFront)
 
 ```yaml
 version: "1.0"

@@ -1,17 +1,17 @@
 {
   "schema_version": "1.0",
   "source": ".nextdeploy/metadata.json + .next manifests",
-  "synced_at": "2026-11-30T15:26:49.679Z",
-  "generated_at": "2026-11-30T18:25:09+03:00",
+  "synced_at": "2026-12-01T20:46:16.217Z",
+  "generated_at": "2026-12-01T23:45:50+03:00",
   "app_name": "nextdeploy-frontend",
   "domain": "nextdeploy.org",
   "output_mode": "standalone",
-  "package_manager": "bun",
+  "package_manager": "npm",
   "dist_dir": ".next",
   "export_dir": "out",
-  "build_id": "VXdofelQkWl2Ajj_H6I4X",
+  "build_id": "Zzrq9jvnPqpp_MeqMY4Q6",
   "has_app_router": true,
-  "git_commit": "46ae69b",
+  "git_commit": "b87e5eb",
   "git_dirty": true,
   "config": {
     "app_name": "nextdeploy-frontend",
@@ -21,9 +21,9 @@
     "target_type": "serverless"
   },
   "build_lock": {
-    "git_commit": "46ae69b",
+    "git_commit": "b87e5eb",
     "git_dirty": true,
-    "generated_at": "2026-11-30T18:25:09+03:00",
+    "generated_at": "2026-12-01T23:45:50+03:00",
     "metadata_file": ".nextdeploy/metadata.json",
     "config_hash": "939fd4e8fd608d49dfa4720602e8b5498497bb5cd4815f14cb5fa5c8dd47c09f"
   },
@@ -36,16 +36,17 @@
   },
   "route_info": {
     "counts": {
-      "static_routes": 33,
-      "dynamic_routes": 8,
-      "isr_routes": 84,
-      "api_routes": 7,
-      "public_assets": 30
+      "static_routes": 39,
+      "dynamic_routes": 10,
+      "isr_routes": 81,
+      "api_routes": 9,
+      "public_assets": 34
     },
     "static_routes": [
       "/",
       "/_global-error",
       "/_not-found",
+      "/api/cron",
       "/api/health",
       "/api/metadata",
       "/api/routes/methods",
@@ -53,6 +54,11 @@
       "/api/routes/revalidate",
       "/api/routes/stream",
       "/app",
+      "/app/ai",
+      "/app/ai/stream",
+      "/app/files",
+      "/app/jobs",
+      "/app/notes",
       "/apple-icon.png",
       "/docs",
       "/favicon.ico",
@@ -78,7 +84,9 @@
       "/videos"
     ],
     "dynamic_routes": [
+      "/api/queue/[queue]",
       "/api/routes/items/[id]",
+      "/app/files/[id]",
       "/docs/[...slug]",
       "/routes/catch-all/[...segments]",
       "/routes/dynamic/[slug]",
@@ -88,8 +96,10 @@
       "/routes/optional-catch-all/[[...slug]]"
     ],
     "api_routes": [
+      "/api/cron",
       "/api/health",
       "/api/metadata",
+      "/api/queue/[queue]",
       "/api/routes/items/[id]",
       "/api/routes/methods",
       "/api/routes/redirect",
@@ -116,13 +126,6 @@
         "revalidate": 3600,
         "tags": [
           "/_not-found"
-        ]
-      },
-      {
-        "path": "/app",
-        "revalidate": 3600,
-        "tags": [
-          "/app"
         ]
       },
       {
@@ -581,24 +584,10 @@
         ]
       },
       {
-        "path": "/login",
-        "revalidate": 3600,
-        "tags": [
-          "/login"
-        ]
-      },
-      {
         "path": "/manifest.webmanifest",
         "revalidate": null,
         "tags": [
           "/manifest.webmanifest"
-        ]
-      },
-      {
-        "path": "/opengraph-image.png",
-        "revalidate": null,
-        "tags": [
-          "/opengraph-image.png"
         ]
       },
       {
@@ -705,7 +694,9 @@
     "/llms-full.txt",
     "/llms.txt",
     "/logo-icon.svg",
+    "/logo.png",
     "/logo.svg",
+    "/mascot.svg",
     "/maskable-icon-512x512.png",
     "/mstile-144x144.png",
     "/mstile-150x150.png",
@@ -713,10 +704,12 @@
     "/mstile-310x310.png",
     "/mstile-70x70.png",
     "/nextdeploy-metadata.json",
+    "/og.png",
     "/placeholder-logo.svg",
     "/placeholder-user.jpg",
     "/placeholder.jpg",
     "/placeholder.svg",
+    "/preview.gif",
     "/site.webmanifest"
   ],
   "detected_features": {
@@ -745,7 +738,6 @@
     "enabled": true,
     "public_paths": [
       "/",
-      "/login",
       "/docs",
       "/docs/*",
       "/videos",
@@ -761,7 +753,8 @@
     ],
     "rate_limit_paths": [
       "/api/*",
-      "/app/*"
+      "/app/*",
+      "/login"
     ],
     "requests_per_minute": 60
   }
