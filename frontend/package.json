@@ -5,6 +5,7 @@
   "scripts": {
     "sync:metadata": "node scripts/sync-metadata.mjs",
     "docs:index": "node scripts/build-docs-index.mjs",
+    "docs:verify": "node scripts/verify-docs.mjs",
     "prebuild": "node scripts/build-docs-index.mjs && node scripts/sync-metadata.mjs",
     "build": "next build",
     "postbuild": "node scripts/sync-metadata.mjs",
