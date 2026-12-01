@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.3.0](https://github.com/aynaash/NextDeploy/compare/v1.2.1...v1.3.0) (2026-12-01)
+
+
+### Features
+
+* **agent:** MCP server rework with nine real-CLI deploy tools and Claude Code init, ship --json report with build diagnostics and URLs, status --json live health probe, quiet MCP/--json output, and nextjs-deploy agent skill ([b3be336](https://github.com/aynaash/NextDeploy/commit/b3be3361e9631f59bfb6e8fa4b1a125eb3f342f8))
+* **build:** structured Next.js build diagnostics (parsed BuildError with file/line/kind/fix for Turbopack and webpack) and agent evals, plus optional public/, no-git-commit error, ServerActions manifest marking, and stderr config messages ([77aa050](https://github.com/aynaash/NextDeploy/commit/77aa0508238e5ef1b87e31866c965396d65e3fb0))
+* **ci:** generate target-specific workflows in generate-ci ([#80](https://github.com/aynaash/NextDeploy/issues/80)) ([0415f6d](https://github.com/aynaash/NextDeploy/commit/0415f6d449975c8dd340e3a93c6606c14ab44ceb)), closes [#77](https://github.com/aynaash/NextDeploy/issues/77)
+* **cli:** add nextdeploy security command; mark pflag as a direct dependency ([41479e6](https://github.com/aynaash/NextDeploy/commit/41479e6760ec22ba49bee740ae2762a232e4d98e))
+* **cli:** add shared brand palette replacing hard-coded ANSI across output, with logger stderr, logs route quoting fix, takeover aliases, and visible-width badge padding ([e2ff0a5](https://github.com/aynaash/NextDeploy/commit/e2ff0a5dc124d8d76e936a7bab0b7a27e97fcd46))
+* **prepare:** print exact steps to set up a deploy user on root-only servers ([#82](https://github.com/aynaash/NextDeploy/issues/82)) ([5d7c370](https://github.com/aynaash/NextDeploy/commit/5d7c370204b4c823dee40e89499f67bfe185c7f7))
+* **site:** brand refresh with Peek mascot, amber/graphite palette, and Inter, including regenerated logos/icons/OG image, landing and docs restyle, and em-dash-free copy ([0038c6d](https://github.com/aynaash/NextDeploy/commit/0038c6de6edea217d328e4cf56e033fada697945))
+* **site:** full-stack Cloudflare lab behind /app exercising every binding (D1 auth/notes, R2 uploads, Queues, Workers AI, cron), with migrations, bindings config, and env types ([6dff662](https://github.com/aynaash/NextDeploy/commit/6dff662ca8f17d4f7e7b951e363e8c636ec342df))
+* **traffic:** visitor traffic analysis from Caddy access logs (humans vs verified/fake bots, countries, top paths, Go vs Node share) with shared/traffic parser, traffic and geoip commands, monthly DB refresh, Cloudflare proxy trust, and client_ip fail2ban keying ([79dd313](https://github.com/aynaash/NextDeploy/commit/79dd3130907964e7cdf214a0bf9a8a005187b2b1))
+
+
+### Bug Fixes
+
+* **ci:** commit missing shared/hostsec package ([#79](https://github.com/aynaash/NextDeploy/issues/79)) ([cbfa752](https://github.com/aynaash/NextDeploy/commit/cbfa752f8758172f15adfc0e4d7c4d75a24dbdf7))
+* **cloudflare:** idempotent queue consumers (11004 updates in place) and quieter packaging, with temp-dir stripping, SSG/ISR-only prerender warnings, git-based .env ignore check, and Lambda-free log wording ([aecdd33](https://github.com/aynaash/NextDeploy/commit/aecdd33dfad8700da283d0b274ae87771e2e3f74))
+* **cloudflare:** state safety, safe canary/promote/rollback, DNS and R2 safety, Turbopack upgrade notice ([#83](https://github.com/aynaash/NextDeploy/issues/83)) ([910bef7](https://github.com/aynaash/NextDeploy/commit/910bef72494e52a7ea2190cfe3c0c3591f9b482a))
+* **lint:** resolve new lint findings in MCP server and ship report ([9067fc5](https://github.com/aynaash/NextDeploy/commit/9067fc5283a87793806da9ce6aed1045b6dd4e28))
+
 ## [1.2.1](https://github.com/aynaash/NextDeploy/compare/v1.2.0...v1.2.1) (2026-11-26)
 
 ### Bug Fixes
