@@ -42,6 +42,7 @@ var shipCmd = &cobra.Command{
 		"Replaces the prior `nextdeploy build && nextdeploy ship` two-step — ship now " +
 		"runs the build flow itself (target-aware across Cloudflare Workers, AWS Lambda, and VPS).",
 	Run: func(cmd *cobra.Command, args []string) {
+		startShipReport()
 		log := shared.PackageLogger("ship", "🚀 SHIP")
 		log.Info("Starting NextDeploy ship process...")
 
@@ -50,24 +51,23 @@ var shipCmd = &cobra.Command{
 
 		cfg, err := config.Load()
 		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
+			shipFail(log, "config", "Failed to load config: %v", err)
 		}
 
 		// Environment override (preview / staging stacks). Applied before any
 		// provider is initialized so every derived resource name is namespaced.
 		err = applyEnvironmentOverride(cfg, shipEnvironment)
 		if err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
+			shipFail(log, "config", "%v", err)
 		}
 		if shipEnvironment != "" {
 			log.Info("Deploying to environment: %s", cfg.App.Environment)
 		}
+		shipRep.App = cfg.App.Name
+		shipRep.Environment = cfg.App.Environment
 		if strings.EqualFold(cfg.ResolveTargetType(""), "vps") {
 			if err := config.ValidateServers(cfg.Servers); err != nil {
-				log.Error("%v", err)
-				os.Exit(1)
+				shipFail(log, "config", "%v", err)
 			}
 		}
 
@@ -98,39 +98,51 @@ var shipCmd = &cobra.Command{
 			Log:        log,
 		})
 		if err != nil {
+			first := recordBuildDiagnostics(log, err)
 			if agenttrace.DetectHandoff(".") {
-				_ = agenttrace.RecordEvent(".", agenttrace.HandoffEvent{
+				ev := agenttrace.HandoffEvent{
 					Type:        "nextdeploy_build_error",
 					Target:      cfg.TargetType,
 					Environment: cfg.App.Environment,
 					ErrorMsg:    err.Error(),
-				})
+				}
+				if first != nil {
+					ev.ErrorCode, ev.Route, ev.FixHint = first.Kind, first.Route, first.Hint
+				}
+				_ = agenttrace.RecordEvent(".", ev)
 				_ = agenttrace.UpdateTakeoverBrief(".", cfg.TargetType, cfg.App.Environment, "BUILD_FAILED", "", err)
 			}
-			log.Error("Build flow failed: %v", err)
-			os.Exit(1)
+			shipFail(log, "build", "Build flow failed: %v", err)
+		}
+
+		shipRep.Target = result.EffectiveTarget
+		shipRep.Build = "fresh"
+		if result.Skipped {
+			shipRep.Build = "cached"
 		}
 
 		if result.EffectiveTarget == "serverless" {
 			shipServerless(ctx, log, cfg, &result.Payload)
 			// Reached only on success — shipServerless exits the process on failure.
 			telemetry.RecordShipSuccess(cfg.Serverless.Provider, shared.Version)
+			finishShipReport()
 			return
 		}
 		shipVPS(ctx, log, cfg, result)
 		telemetry.RecordShipSuccess("vps", shared.Version)
+		finishShipReport()
 	},
 }
 
 func shipServerless(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) {
-	log.Info("Deployment Target: SERVERLESS (provider=%s)", cfg.Serverless.Provider)
 	if cfg.Serverless == nil {
-		log.Error("Inferred 'serverless' target but 'serverless' config block is missing.")
-		os.Exit(1)
+		shipFail(log, "config", "Inferred 'serverless' target but 'serverless' config block is missing.")
 	}
+	log.Info("Deployment Target: SERVERLESS (provider=%s)", cfg.Serverless.Provider)
+	shipRep.Provider = strings.ToLower(cfg.Serverless.Provider)
+	shipRep.CanaryPercent = shipCanary
 	if shipCanary < 0 || shipCanary >= 100 {
-		log.Error("--canary must be between 1 and 99 (got %d)", shipCanary)
-		os.Exit(1)
+		shipFail(log, "config", "--canary must be between 1 and 99 (got %d)", shipCanary)
 	}
 	deployRes, err := serverless.DeployWithOptions(ctx, cfg, meta, serverless.DeployOptions{
 		Verbose:       shipVerbose,
@@ -152,8 +164,7 @@ func shipServerless(ctx context.Context, log *shared.Logger, cfg *config.NextDep
 			log.Warn("Deploy interrupted — state may be partial. Re-run `nextdeploy ship` " +
 				"to converge (steps are idempotent).")
 		}
-		log.Error("Serverless deployment failed: %v", err)
-		os.Exit(1)
+		shipFail(log, "deploy", "Serverless deployment failed: %v", err)
 	}
 
 	liveURL := ""
@@ -162,14 +173,24 @@ func shipServerless(ctx context.Context, log *shared.Logger, cfg *config.NextDep
 	}
 	if strings.EqualFold(cfg.Serverless.Provider, "cloudflare") {
 		workerName := serverless.CloudflareWorkerName(cfg.App.Name, cfg.App.Environment)
-		fmt.Printf("NEXTDEPLOY_WORKER_NAME=%s\n", workerName)
+		shipRep.WorkerName = workerName
+		// CI workflows grep these lines; in --json mode the same values are in the report.
+		if !shipJSON {
+			fmt.Printf("NEXTDEPLOY_WORKER_NAME=%s\n", workerName)
+		}
 		if deployRes != nil && deployRes.WorkerURL != "" {
-			fmt.Printf("NEXTDEPLOY_PREVIEW_URL=%s\n", deployRes.WorkerURL)
+			shipRep.PreviewURL = deployRes.WorkerURL
+			if !shipJSON {
+				fmt.Printf("NEXTDEPLOY_PREVIEW_URL=%s\n", deployRes.WorkerURL)
+			}
 			if liveURL == "" {
 				liveURL = deployRes.WorkerURL
 			}
 		}
 	}
+	shipRep.LiveURL = liveURL
+	// DeployWithOptions returns an error when --verify is set and the smoke check fails.
+	shipRep.Verified = shipVerify
 
 	if agenttrace.DetectHandoff(".") {
 		_ = agenttrace.RecordEvent(".", agenttrace.HandoffEvent{
@@ -205,25 +226,23 @@ func shipVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 
 	srv, err := server.New(server.WithConfig(), server.WithSSH())
 	if err != nil {
-		log.Error("Failed to initialize server connection: %v", err)
-		os.Exit(1)
+		shipFail(log, "connect", "Failed to initialize server connection: %v", err)
 	}
 	defer srv.CloseSSHConnection()
 
 	deploymentServer, err := srv.GetDeploymentServer()
 	if err != nil {
-		log.Error("Failed to get deployment server: %v", err)
-		os.Exit(1)
+		shipFail(log, "connect", "Failed to get deployment server: %v", err)
 	}
 	log.Info("Deployment server: %s", deploymentServer)
+	shipRep.Server = deploymentServer
 
 	// deploymentServer is the config NAME (the SSH client map key). The DNS guide
 	// and the report tell the operator where to point an A record, so they need
 	// the actual address — a record pointing at "production" is not a record.
 	serverHost, err := srv.ServerHost(deploymentServer)
 	if err != nil {
-		log.Error("Could not resolve the address of server %q: %v", deploymentServer, err)
-		os.Exit(1)
+		shipFail(log, "connect", "Could not resolve the address of server %q: %v", deploymentServer, err)
 	}
 
 	if cfg.App.Domain.Name != "" {
@@ -239,8 +258,7 @@ func shipVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 		tarballName = "app.tar.gz"
 	}
 	if _, err := os.Stat(tarballName); os.IsNotExist(err) {
-		log.Error("Deployment artifact %s not found. Run `nextdeploy build` to produce it (or remove --skip-build flags upstream).", tarballName)
-		os.Exit(1)
+		shipFail(log, "build", "Deployment artifact %s not found. Run `nextdeploy build` to produce it (or remove --skip-build flags upstream).", tarballName)
 	}
 
 	// Echo the effective inputs before acting on them. Half of "silent" bugs
@@ -270,9 +288,8 @@ func shipVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 	// good assertion: it catches a future regression of that mechanism.
 	if artifactName, err := tarballAppName(tarballName); err == nil {
 		if artifactName != cfg.App.Name {
-			log.Error("Artifact app name %q does not match config app.name %q — the build is stale.\n"+
+			shipFail(log, "build", "Artifact app name %q does not match config app.name %q — the build is stale.\n"+
 				"  Run `nextdeploy ship --force` to rebuild and repackage.", artifactName, cfg.App.Name)
-			os.Exit(1)
 		}
 	} else if !errors.Is(err, errNoMetadata) {
 		log.Warn("Could not read app name from %s (%v) — skipping the pre-upload staleness check.", tarballName, err)
@@ -293,8 +310,7 @@ func shipVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 			})
 			_ = agenttrace.UpdateTakeoverBrief(".", "vps", cfg.App.Environment, "DEPLOY_FAILED", "", err)
 		}
-		log.Error("Failed to upload tarball: %v", err)
-		os.Exit(1)
+		shipFail(log, "upload", "Failed to upload tarball: %v", err)
 	}
 
 	log.Info("Upload complete. Triggering daemon to process deployment...")
@@ -311,13 +327,35 @@ func shipVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 			})
 			_ = agenttrace.UpdateTakeoverBrief(".", "vps", cfg.App.Environment, "DEPLOY_FAILED", "", err)
 		}
-		log.Error("Failed to trigger daemon (ensure nextdeployd is in PATH): %v\nOutput: %s", err, output)
-		os.Exit(1)
+		shipFail(log, "activate", "Failed to trigger daemon (ensure nextdeployd is in PATH): %v\nOutput: %s", err, output)
 	}
 
 	liveVPSURL := ""
 	if cfg.App.Domain.Name != "" {
 		liveVPSURL = "https://" + cfg.App.Domain.Name
+	}
+	shipRep.LiveURL = liveVPSURL
+
+	// The daemon only flips traffic once the new process is up. --verify adds
+	// an end-to-end check through Caddy and DNS from where ship is running.
+	if shipVerify {
+		if liveVPSURL == "" {
+			shipFail(log, "verify", "--verify needs app.domain to be set so there is a URL to check")
+		}
+		if err := verifyLiveURL(ctx, log, liveVPSURL); err != nil {
+			if agenttrace.DetectHandoff(".") {
+				_ = agenttrace.RecordEvent(".", agenttrace.HandoffEvent{
+					Type:        "nextdeploy_probe_failure",
+					Target:      "vps",
+					Environment: cfg.App.Environment,
+					LiveURL:     liveVPSURL,
+					ErrorMsg:    err.Error(),
+				})
+				_ = agenttrace.UpdateTakeoverBrief(".", "vps", cfg.App.Environment, "VERIFY_FAILED", liveVPSURL, err)
+			}
+			shipFail(log, "verify", "Smoke check failed for %s: %v. The new release is live; check `nextdeploy status` and `nextdeploy logs`, and roll back with `nextdeploy rollback` if needed.", liveVPSURL, err)
+		}
+		shipRep.Verified = true
 	}
 	if agenttrace.DetectHandoff(".") {
 		_ = agenttrace.RecordEvent(".", agenttrace.HandoffEvent{
@@ -376,6 +414,7 @@ func init() {
 	shipCmd.Flags().BoolVarP(&shipVerbose, "verbose", "v", false, "Print detailed deployment logs (S3 uploads, Lambda steps, CloudFront status)")
 	shipCmd.Flags().BoolVar(&shipNoProvision, "no-provision", false, "Skip provisioning declared Cloudflare resources (assumes `nextdeploy apply` already ran)")
 	shipCmd.Flags().BoolVar(&shipVerify, "verify", false, "Fail the deploy if the post-deploy smoke check does not pass (for CI)")
+	shipCmd.Flags().BoolVar(&shipJSON, "json", false, "Print one JSON result object on stdout (logs go to stderr) for AI agents and scripts")
 	// Every cache needs a manual invalidation escape hatch for the moment the
 	// automatic one is wrong. `build` had --force; `ship` — the command people
 	// actually run — did not, so working around a stale artifact meant dropping

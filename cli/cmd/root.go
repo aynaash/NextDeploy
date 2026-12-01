@@ -9,17 +9,18 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/aynaash/nextdeploy/shared/updater"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )
 
 var (
-	title     = color.New(color.FgHiBlue, color.Bold).SprintFunc()
-	success   = color.New(color.FgHiGreen).SprintFunc()
-	warning   = color.New(color.FgHiYellow, color.Bold).SprintFunc()
-	errorMsg  = color.New(color.FgHiRed, color.Bold).SprintFunc()
-	command   = color.New(color.FgCyan).SprintFunc()
+	title     = palette.Amber.New(color.Bold).SprintFunc()
+	success   = palette.Sage.New().SprintFunc()
+	warning   = palette.Warn.New(color.Bold).SprintFunc()
+	errorMsg  = palette.Error.New(color.Bold).SprintFunc()
+	command   = palette.Amber.New().SprintFunc()
 	highlight = color.New(color.Bold).SprintFunc()
 )
 
@@ -70,8 +71,11 @@ Deploy your Next.js app to Serverless (Cloudflare Workers, AWS Lambda) or VPS �
 
 func Execute() {
 	isMCP := len(os.Args) > 1 && os.Args[1] == "mcp" && (len(os.Args) == 2 || os.Args[2] != "init")
+	// Keep machine-readable output clean: no update notice or help footer
+	// when the MCP server is driving the CLI or the caller asked for JSON.
+	quiet := isMCP || os.Getenv(mcpChildEnv) != "" || hasArg(os.Args[1:], "--json")
 
-	if !isMCP {
+	if !quiet {
 		go updater.CheckAndPrint(shared.Version)
 	}
 
@@ -82,7 +86,7 @@ func Execute() {
 		os.Exit(1)
 	}
 
-	if !isMCP {
+	if !quiet {
 		fmt.Println(strings.Repeat("─", 60))
 		fmt.Printf("%s %s\n",
 			command("Need help?"),
@@ -91,6 +95,15 @@ func Execute() {
 		fmt.Println(strings.Repeat("─", 60))
 		fmt.Println()
 	}
+}
+
+func hasArg(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag || strings.HasPrefix(a, flag+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 func init() {
