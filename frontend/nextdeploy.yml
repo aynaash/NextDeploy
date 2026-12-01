@@ -14,23 +14,48 @@ serverless:
     bindings:
       r2:
         - { name: ASSETS }
+        - { name: UPLOADS, ref: nextdeploy-frontend-uploads }
+      d1:
+        - { name: DB, ref: nextdeploy-frontend-db }
       ai:
         - { name: AI }
       kv:
         - { name: RATE_LIMIT, ref: nextdeploy-frontend-rate-limit }
+        - { name: LAB_KV, ref: nextdeploy-frontend-lab-kv }
+      # Full-stack lab (/app/jobs): producer + consumer for background jobs.
+      # The consumer is the app route /api/queue/[queue]. Queues need Workers Paid.
+      queues:
+        producers:
+          - { name: JOBS, queue: nextdeploy-frontend-jobs }
+        consumers:
+          - { queue: nextdeploy-frontend-jobs, max_batch_size: 10, max_batch_timeout: 5, max_retries: 3 }
       # Prefer Cloudflare Secret Store over plaintext for production secrets —
       # the value lives in CF, only a reference ships:
       # secrets_store:
       #   - { name: STRIPE_KEY, store_id: <store-id>, secret_name: stripe_live }
 
+    # Full-stack lab cron: POSTs /api/cron (records the run, prunes old jobs).
+    triggers:
+      crons: ["*/30 * * * *"]
+
     resources:
       kv:
         - { name: nextdeploy-frontend-rate-limit }
+        - { name: nextdeploy-frontend-lab-kv }
+      d1:
+        # migrations/*.sql applied in filename order on apply/ship.
+        - { name: nextdeploy-frontend-db, migrations_dir: migrations }
+      r2:
+        - { name: nextdeploy-frontend-uploads }
+      queues:
+        - { name: nextdeploy-frontend-jobs }
 
     # Edge protection guard — runs ahead of the app (auth + KV rate-limit).
     protection:
       enabled: true
-      public_paths: ["/", "/login", "/docs", "/docs/*", "/videos", "/videos/*", "/routes", "/routes/*", "/sitemap.xml", "/manifest.webmanifest", "/nextdeploy-metadata.json"]
+      # /login is deliberately NOT public: public paths skip the rate limiter,
+      # and the login form must be throttled against credential stuffing.
+      public_paths: ["/", "/docs", "/docs/*", "/videos", "/videos/*", "/routes", "/routes/*", "/sitemap.xml", "/manifest.webmanifest", "/nextdeploy-metadata.json"]
       auth:
         secret_env: AUTH_SECRET
         protected_paths: ["/app/*"]
@@ -38,4 +63,4 @@ serverless:
       rate_limit:
         kv_binding: RATE_LIMIT
         requests_per_minute: 60
-        paths: ["/api/*", "/app/*"]
+        paths: ["/api/*", "/app/*", "/login"]
