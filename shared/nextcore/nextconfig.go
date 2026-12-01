@@ -38,16 +38,6 @@ func ParseNextConfigFile(configPath string) (*NextConfig, error) {
 	return parseConfigObject(configObj)
 }
 
-func parseEdgeRegions(content string) []string {
-	// Simple fallback search for edge regions
-	// We keep this purely for raw file scraping if needed
-	// TODO: build parse edge runtime function
-	if content == "" {
-		fmt.Println("Content is empty:", content)
-	}
-	return nil
-}
-
 func parseConfigObject(config map[string]any) (*NextConfig, error) {
 	result := &NextConfig{
 		Env:                 make(map[string]string),
