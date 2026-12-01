@@ -47,6 +47,7 @@ func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.C
 			return "", fmt.Errorf("create d1 database %q: %w", decl.Name, err)
 		}
 		id = created.UUID
+		p.markCreated("d1", decl.Name)
 		p.log.Info("D1 database created: %s (uuid=%s)", decl.Name, id)
 	} else {
 		p.log.Info("D1 database already exists: %s (uuid=%s)", decl.Name, id)

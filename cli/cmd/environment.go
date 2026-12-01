@@ -97,14 +97,37 @@ func applyCloudflareEnvironmentOverride(cfg *config.NextDeployConfig, cf *config
 		}
 	}
 
-	if isProd || cf.Resources == nil {
+	if isProd {
 		return
 	}
 	if ov != nil && strings.EqualFold(strings.TrimSpace(ov.ResourceScoping), "none") {
 		return
 	}
 
+	// Workflows are bindings, not resources, so they're scoped even when no
+	// resources block is declared.
+	scopeCloudflareWorkflows(cf, env)
+	if cf.Resources == nil {
+		return
+	}
 	scopeCloudflareResources(cf, env)
+}
+
+// scopeCloudflareWorkflows suffixes self-hosted workflow names per environment.
+// Workflows are account-scoped by name and `reconcileWorkflows` PUTs
+// {class_name, script_name}: without a suffix, `ship -e pr-42` re-points the
+// production workflow at the preview Worker, and destroying the preview leaves
+// production bound to a deleted script. Workflows hosted by an explicitly named
+// other Worker (script_name set) are left alone: that Worker isn't env-scoped.
+func scopeCloudflareWorkflows(cf *config.CloudflareConfig, env string) {
+	if cf.Bindings == nil {
+		return
+	}
+	for i := range cf.Bindings.Workflows {
+		if cf.Bindings.Workflows[i].ScriptName == "" {
+			cf.Bindings.Workflows[i].Name = suffixEnv(cf.Bindings.Workflows[i].Name, env)
+		}
+	}
 }
 
 func suffixEnv(name, env string) string {

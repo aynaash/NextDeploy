@@ -298,11 +298,17 @@ func buildBindings(cf *config.CloudflareConfig, defaultBucket string, resolveRef
 		if bucket == "" {
 			return nil, fmt.Errorf("r2 binding %q: bucket name required (no default)", r2.Name)
 		}
-		out = append(out, workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2Bucket{
+		binding := workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2Bucket{
 			Name:       cloudflare.F(r2.Name),
 			BucketName: cloudflare.F(bucket),
 			Type:       cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2BucketTypeR2Bucket),
-		})
+		}
+		// A bucket created in a jurisdiction is only reachable from the Worker
+		// when the binding names that jurisdiction too.
+		if j := declaredR2Jurisdiction(cf, bucket); j != "" {
+			binding.Jurisdiction = cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2BucketJurisdiction(j))
+		}
+		out = append(out, binding)
 	}
 
 	for _, d := range b.D1 {
@@ -588,4 +594,18 @@ func buildMigrations(ms []config.CFMigration) workers.ScriptUpdateParamsMetadata
 		out.NewTag = cloudflare.F(ms[len(ms)-1].Tag)
 	}
 	return out
+}
+
+// declaredR2Jurisdiction returns the jurisdiction of the bucket named bucket
+// in resources.r2, or "" when it isn't declared there or uses the default.
+func declaredR2Jurisdiction(cf *config.CloudflareConfig, bucket string) string {
+	if cf == nil || cf.Resources == nil {
+		return ""
+	}
+	for i := range cf.Resources.R2 {
+		if r := &cf.Resources.R2[i]; r.Name == bucket {
+			return r2Jurisdiction(r.Jurisdiction)
+		}
+	}
+	return ""
 }

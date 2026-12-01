@@ -68,6 +68,46 @@ func TestApplyEnvironmentOverride(t *testing.T) {
 	})
 }
 
+func TestApplyEnvironmentOverride_ScopesSelfHostedWorkflows(t *testing.T) {
+	newCfg := func() *config.NextDeployConfig {
+		return &config.NextDeployConfig{
+			App: config.AppConfig{Name: "myapp", Environment: "production"},
+			Serverless: &config.ServerlessConfig{
+				Provider: "cloudflare",
+				Cloudflare: &config.CloudflareConfig{
+					// No resources block: workflows must still be scoped.
+					Bindings: &config.CFBindings{
+						Workflows: []config.CFWorkflowBinding{
+							{Name: "ingest", Binding: "INGEST", ClassName: "Ingest"},
+							{Name: "billing", Binding: "BILLING", ClassName: "Billing", ScriptName: "billing-worker"},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	cfg := newCfg()
+	if err := applyEnvironmentOverride(cfg, "pr-42"); err != nil {
+		t.Fatal(err)
+	}
+	wfs := cfg.Serverless.Cloudflare.Bindings.Workflows
+	if wfs[0].Name != "ingest-pr-42" {
+		t.Fatalf("self-hosted workflow not env-scoped: %q", wfs[0].Name)
+	}
+	if wfs[1].Name != "billing" {
+		t.Fatalf("workflow on an explicit script_name must not be renamed: %q", wfs[1].Name)
+	}
+
+	prod := newCfg()
+	if err := applyEnvironmentOverride(prod, "production"); err != nil {
+		t.Fatal(err)
+	}
+	if got := prod.Serverless.Cloudflare.Bindings.Workflows[0].Name; got != "ingest" {
+		t.Fatalf("production workflow must keep its name, got %q", got)
+	}
+}
+
 func TestApplyEnvironmentOverride_CloudflareIsolationAndOverrides(t *testing.T) {
 	wdev := true
 	cfg := &config.NextDeployConfig{

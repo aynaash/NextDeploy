@@ -29,6 +29,13 @@ type Record struct {
 	DeletedAt  string `json:"deleted_at,omitempty"`  // RFC3339 tombstone when destroyed
 	ConfigHash string `json:"config_hash,omitempty"` // SHA-256 fingerprint for idempotent plan checks (e.g. Hyperdrive)
 	Protected  bool   `json:"protected,omitempty"`   // Refuse deletion during teardown when true
+	// Adopted marks a resource that already existed when NextDeploy first
+	// recorded it (matched by name, not created by us). Teardown never deletes
+	// adopted resources: they may belong to another app or predate NextDeploy.
+	Adopted bool `json:"adopted,omitempty"`
+	// Jurisdiction is an R2 bucket's data jurisdiction (e.g. "eu"); every R2
+	// API call for such a bucket must carry it.
+	Jurisdiction string `json:"jurisdiction,omitempty"`
 }
 
 // EffectiveTimestamp returns the most recent mutation timestamp on r (DeletedAt
@@ -157,16 +164,41 @@ func (m *Manifest) Orphans(declared map[string]bool) []Record {
 }
 
 // Save writes the manifest AES-256-GCM encrypted (key must be 32 bytes) to path,
-// mode 0600. Parent dirs are created.
+// mode 0600. Parent dirs are created. The write is atomic (temp file in the
+// same directory, fsync, rename), so a crash mid-write can never leave a
+// truncated manifest that would later fail to decrypt.
 func Save(path string, m *Manifest, encKey []byte) error {
 	ciphertext, err := Encode(m, encKey)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	return os.WriteFile(path, ciphertext, 0o600)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // no-op after a successful rename
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(ciphertext); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // Encode serializes and encrypts a manifest for local or remote storage.

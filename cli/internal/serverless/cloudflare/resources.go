@@ -32,18 +32,75 @@ type resourceMeta struct {
 	ID         string
 	ConfigHash string
 	Protected  bool
+	// Created is true when an ensure* call created the resource in this run
+	// (as opposed to finding an existing one by name).
+	Created bool
+	// Jurisdiction is an R2 bucket's data jurisdiction ("" = default).
+	Jurisdiction string
 }
 
 // resourceMap holds the IDs (and optional configHash/protected metadata) of
 // resources provisioned by ensure* methods so later code (binding metadata,
 // plan diffs, teardown) can resolve `ref: <name>` and preserve protection/hashes.
 type resourceMap struct {
-	mu sync.RWMutex
-	m  map[string]resourceMeta
+	mu      sync.RWMutex
+	m       map[string]resourceMeta
+	created map[string]bool
 }
 
 func newResourceMap() *resourceMap {
-	return &resourceMap{m: map[string]resourceMeta{}}
+	return &resourceMap{m: map[string]resourceMeta{}, created: map[string]bool{}}
+}
+
+// markCreated records that kind:name was created (not adopted) in this run.
+func (r *resourceMap) markCreated(kind, name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.created == nil {
+		r.created = map[string]bool{}
+	}
+	r.created[kind+":"+name] = true
+}
+
+// setJurisdiction records an R2 bucket's jurisdiction alongside its ID.
+func (r *resourceMap) setJurisdiction(kind, name, jurisdiction string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := kind + ":" + name
+	meta := r.m[key]
+	meta.Jurisdiction = jurisdiction
+	r.m[key] = meta
+}
+
+// markCreated is called by each ensure* at the point it creates a resource.
+// Safe when no provisioning run is active.
+func (p *CloudflareProvider) markCreated(kind, name string) {
+	if p.provisioned != nil {
+		p.provisioned.markCreated(kind, name)
+	}
+}
+
+// adoptionTrackedKinds are the resource kinds whose ensure* functions call
+// markCreated. Only these can be classified as adopted; other kinds (workflow,
+// queue_consumer) are always bound to this app's own Worker.
+var adoptionTrackedKinds = map[string]bool{
+	"r2": true, "d1": true, "kv": true, "hyperdrive": true, "queue": true,
+	"vectorize": true, "ai_gateway": true, "secrets_store": true, "dispatch_namespace": true,
+}
+
+// resolveAdopted decides whether a recorded resource is adopted:
+//   - created by NextDeploy in this run      → owned (false)
+//   - already recorded in an earlier manifest → keep that record's value
+//     (records written before this field existed read as owned)
+//   - existed before we ever recorded it      → adopted (true)
+func resolveAdopted(kind string, created bool, prior *cfstate.Record, hadPrior bool) bool {
+	if !adoptionTrackedKinds[kind] || created {
+		return false
+	}
+	if hadPrior {
+		return prior.Adopted
+	}
+	return true
 }
 
 func (r *resourceMap) set(kind, name, id string) {
@@ -69,6 +126,10 @@ func (r *resourceMap) snapshot() map[string]resourceMeta {
 	defer r.mu.RUnlock()
 	out := make(map[string]resourceMeta, len(r.m))
 	maps.Copy(out, r.m)
+	for k, meta := range out {
+		meta.Created = r.created[k]
+		out[k] = meta
+	}
 	return out
 }
 
@@ -292,13 +353,21 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 		if !found {
 			continue
 		}
+		priorRec, hadPrior := prior.Get(kind, name)
+		adopted := resolveAdopted(kind, meta.Created, &priorRec, hadPrior)
+		if adopted && !hadPrior {
+			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state, so `nextdeploy destroy` will leave it in place",
+				kind, name, meta.ID)
+		}
 		manifest.SetRecord(cfstate.Record{
-			Kind:       kind,
-			Name:       name,
-			ID:         meta.ID,
-			UpdatedAt:  now,
-			ConfigHash: meta.ConfigHash,
-			Protected:  meta.Protected,
+			Kind:         kind,
+			Name:         name,
+			ID:           meta.ID,
+			UpdatedAt:    now,
+			ConfigHash:   meta.ConfigHash,
+			Protected:    meta.Protected,
+			Adopted:      adopted,
+			Jurisdiction: meta.Jurisdiction,
 		})
 	}
 	if err := cfstate.Save(statePath, manifest, key); err != nil {

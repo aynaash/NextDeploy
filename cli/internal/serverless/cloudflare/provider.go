@@ -91,13 +91,14 @@ type CloudflareProvider struct {
 	// using a long-lived R2_SECRET_ACCESS_KEY. The parent key authorizes
 	// the scope; the temp creds expire in ~1 hour.
 	r2ParentKeyID       string
-	environment         string       // populated in Initialize
-	provisioned         *resourceMap // standalone resource name → CF UUID, populated by ProvisionResources
-	consumersWired      bool         // queue consumers are recorded in provisioned (set after wireQueueConsumers)
-	bundleSizeKB        int64        // populated after BuildWorkerBundle for reports
-	bundleGzipKB        int64        // populated after BuildWorkerBundle for reports
-	assetsCompletionJWT string       // populated when static_assets.mode == "workers_assets"
-	canaryPercent       int          // 1..99 for gradual canary rollouts; 0 for standard 100% deploy
+	environment         string            // populated in Initialize
+	provisioned         *resourceMap      // standalone resource name → CF UUID, populated by ProvisionResources
+	consumersWired      bool              // queue consumers are recorded in provisioned (set after wireQueueConsumers)
+	bundleSizeKB        int64             // populated after BuildWorkerBundle for reports
+	bundleGzipKB        int64             // populated after BuildWorkerBundle for reports
+	assetsCompletionJWT string            // populated when static_assets.mode == "workers_assets"
+	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy
+	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune
 
 	// pendingSecrets holds secrets staged via UpdateSecrets() that have not
 	// yet been folded into a Worker upload. DeployCompute reads them, emits
@@ -619,10 +620,34 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 		p.log.Info("R2 asset sync: %d uploaded to %s", uploaded, bucketName)
 	}
 
+	// Don't record or prune releases yet: the Worker that references this
+	// asset version isn't live until DeployCompute succeeds. Pruning here let
+	// failed compute deploys use up retention slots until the live Worker's
+	// own assets were deleted.
 	if meta != nil && meta.AssetVersion != "" {
-		p.pruneOldR2Releases(ctx, bucketName, meta.AssetVersion, 5)
+		p.pendingRelease = &pendingR2Release{bucket: bucketName, version: meta.AssetVersion}
 	}
 	return nil
+}
+
+// pendingR2Release is an asset version uploaded by DeployStatic whose release
+// bookkeeping (index.json + pruning) waits for a successful DeployCompute.
+type pendingR2Release struct {
+	bucket  string
+	version string
+}
+
+const r2ReleasesRetained = 5
+
+// commitPendingRelease records the now-live asset version and prunes releases
+// beyond the retention window. Called once the new Worker is serving.
+func (p *CloudflareProvider) commitPendingRelease(ctx context.Context) {
+	rel := p.pendingRelease
+	p.pendingRelease = nil
+	if rel == nil {
+		return
+	}
+	p.pruneOldR2Releases(ctx, rel.bucket, rel.version, r2ReleasesRetained)
 }
 
 const mutableAssetPrefix = "_nextdeploy/releases/"
@@ -911,7 +936,9 @@ func computeDeployHash(bundleSum [32]byte, meta workers.ScriptUpdateParamsMetada
 }
 
 // workerAlreadyAtHash returns true when the named Worker's tags include
-// `nextdeploy-deploy-hash:<hash>`. Returns false on any read error
+// `nextdeploy-deploy-hash:<hash>` AND all traffic goes to a single version.
+// The tag is written only by a full upload; a split (canary) deployment means
+// the live state no longer matches it. Returns false on any read error
 // (script doesn't exist yet, permission issue, etc.) — safer to upload
 // when in doubt than to skip and serve stale code.
 func (p *CloudflareProvider) workerAlreadyAtHash(ctx context.Context, workerName, hash string) bool {
@@ -921,18 +948,40 @@ func (p *CloudflareProvider) workerAlreadyAtHash(ctx context.Context, workerName
 	if err != nil || settings == nil {
 		return false
 	}
-	want := deployHashTagPrefix + hash
-	return slices.Contains(settings.Tags, want)
+	if !slices.Contains(settings.Tags, deployHashTagPrefix+hash) {
+		return false
+	}
+	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
+		AccountID: cloudflare.F(p.accountID),
+	})
+	if err != nil || list == nil || len(list.Deployments) == 0 {
+		return false
+	}
+	live := list.Deployments[0].Versions
+	return len(live) == 1 && live[0].Percentage >= 100
 }
 
 // tagWorkerDeployHash writes our deploy-hash tag onto the Worker,
 // preserving any user tags. Called after a successful upload so the next
 // deploy can skip when nothing relevant changed.
-//
-// We Get current tags first, drop any old `nextdeploy-deploy-hash:` entry,
-// append the fresh one, and PATCH back. This is safe even if the Worker
-// has no tags yet (the slice just starts empty).
 func (p *CloudflareProvider) tagWorkerDeployHash(ctx context.Context, workerName, hash string) error {
+	return p.setDeployHashTag(ctx, workerName, hash)
+}
+
+// invalidateDeployHash removes the deploy-hash tag after an operation that
+// changes the live version without a full upload (canary, promote, rollback).
+// Otherwise re-shipping the build the tag describes would be skipped as
+// "unchanged" while a different version keeps serving.
+func (p *CloudflareProvider) invalidateDeployHash(ctx context.Context, workerName, reason string) {
+	if err := p.setDeployHashTag(ctx, workerName, ""); err != nil {
+		p.log.Warn("%s: could not clear the deploy-hash tag on %s (%v). The next `ship` of an unchanged build may be skipped; "+
+			"pass a code or config change, or re-run after fixing permissions.", reason, workerName, err)
+	}
+}
+
+// setDeployHashTag replaces any `nextdeploy-deploy-hash:` tag on the Worker
+// with one for hash, or removes it when hash is empty. User tags are kept.
+func (p *CloudflareProvider) setDeployHashTag(ctx context.Context, workerName, hash string) error {
 	current, err := p.cf.Workers.Scripts.Settings.Get(ctx, workerName, workers.ScriptSettingGetParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
@@ -945,7 +994,9 @@ func (p *CloudflareProvider) tagWorkerDeployHash(ctx context.Context, workerName
 			tags = append(tags, t)
 		}
 	}
-	tags = append(tags, deployHashTagPrefix+hash)
+	if hash != "" {
+		tags = append(tags, deployHashTagPrefix+hash)
+	}
 
 	_, err = p.cf.Workers.Scripts.Settings.Edit(ctx, workerName, workers.ScriptSettingEditParams{
 		AccountID: cloudflare.F(p.accountID),
@@ -1169,6 +1220,10 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 		}
 	}
 
+	// The new Worker (full upload, canary, or unchanged) now serves this asset
+	// version, so it's safe to record it and prune old releases.
+	p.commitPendingRelease(ctx)
+
 	p.reconcileWorkerSubdomain(ctx, workerName, cfBlock)
 
 	if err := p.applyWorkerTriggers(ctx, workerName, cfBlock); err != nil {
@@ -1260,7 +1315,7 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 			return
 		}
 		for _, cd := range cfBlock.CustomDomains {
-			if err := p.ensureCustomDomain(ctx, workerName, cd); err != nil {
+			if err := p.ensureCustomDomain(ctx, workerName, cd, true); err != nil {
 				p.log.Warn("Failed to attach env custom domain %s (non-fatal): %v", cd.Hostname, err)
 			}
 		}
@@ -1273,7 +1328,7 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 	}
 	if cfBlock != nil {
 		for _, cd := range cfBlock.CustomDomains {
-			if err := p.ensureCustomDomain(ctx, workerName, cd); err != nil {
+			if err := p.ensureCustomDomain(ctx, workerName, cd, true); err != nil {
 				p.log.Warn("Failed to attach custom domain %s (non-fatal): %v", cd.Hostname, err)
 			}
 		}
@@ -1287,10 +1342,25 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 	// edge block, treat it as a Custom Domain. We attach the apex + the
 	// www subdomain so a typical "https://example.com" / "https://www.example.com"
 	// pair works out of the box. Each call is idempotent.
+	//
+	// These hostnames were derived, not declared, so they never take over an
+	// existing DNS record or a hostname bound to another Worker: the user may
+	// have a www CNAME to another host, or the apex on a different Worker.
+	// On conflict we warn and point at custom_domains, which opts in to taking
+	// the hostname over.
 	if cfg.App.Domain.Name != "" && hasNoExplicitEdge(cfBlock) {
 		hostnames := autoCustomDomainHostnames(cfg.App.Domain.Name)
 		for _, hostname := range hostnames {
-			if err := p.ensureCustomDomain(ctx, workerName, config.CFCustomDomain{Hostname: hostname}); err != nil {
+			if err := p.ensureCustomDomain(ctx, workerName, config.CFCustomDomain{Hostname: hostname}, false); err != nil {
+				if isCFConflict(err) {
+					p.log.Warn(
+						"Auto-attach custom domain %s skipped: the hostname already has a DNS record or is bound to another Worker. "+
+							"NextDeploy won't replace it automatically. To point it at this app, list it under "+
+							"serverless.cloudflare.custom_domains and re-run `nextdeploy ship`.",
+						hostname,
+					)
+					continue
+				}
 				p.log.Warn(
 					"Auto-attach custom domain %s failed (non-fatal): %v — "+
 						"check that the API token has Zone:DNS:Edit + Account:Workers Scripts:Edit, "+
@@ -1330,8 +1400,10 @@ func hasNoExplicitEdge(cfBlock *config.CloudflareConfig) bool {
 // ensureCustomDomain attaches a hostname to the worker via Workers.Domains.Update.
 // The endpoint is upsert-style — calling repeatedly with the same hostname is
 // safe and idempotent. Zone is resolved from cd.ZoneID if set, else derived
-// from the hostname's apex.
-func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName string, cd config.CFCustomDomain) error {
+// from the hostname's apex. takeOver replaces an existing DNS record or
+// another Worker's binding for the hostname; only pass true for hostnames the
+// user explicitly declared.
+func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName string, cd config.CFCustomDomain, takeOver bool) error {
 	params := workers.DomainUpdateParams{
 		AccountID: cloudflare.F(p.accountID),
 		Hostname:  cloudflare.F(cd.Hostname),
@@ -1349,8 +1421,8 @@ func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName 
 	// keeps serving the stale worker — the "my domain won't update" trap. The
 	// SDK's typed params don't expose these yet, so set them on the request body.
 	overrides := []option.RequestOption{
-		option.WithJSONSet("override_existing_origin", true),
-		option.WithJSONSet("override_existing_dns_record", true),
+		option.WithJSONSet("override_existing_origin", takeOver),
+		option.WithJSONSet("override_existing_dns_record", takeOver),
 	}
 	if _, err := p.cf.Workers.Domains.Update(ctx, params, overrides...); err != nil {
 		return err
@@ -1616,28 +1688,26 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 	}
 
 	deployments := list.Deployments
-	var target workers.Deployment
+	var previousVersionID string
 	if opts.ToCommit != "" {
 		matched, err := findDeploymentByCommit(deployments, opts.ToCommit)
 		if err != nil {
 			return err
 		}
-		target = *matched
+		if len(matched.Versions) == 0 {
+			return fmt.Errorf("rollback target deployment %s has no versions", matched.ID)
+		}
+		previousVersionID = pickActiveVersion(matched.Versions)
 	} else {
 		steps := opts.Steps
 		if steps <= 0 {
 			steps = 1
 		}
-		if len(deployments) < steps+1 {
-			return fmt.Errorf("not enough deployment history to rollback %d step(s) (found %d, need at least %d)",
-				steps, len(deployments), steps+1)
+		previousVersionID, err = selectRollbackVersion(deployments, steps)
+		if err != nil {
+			return err
 		}
-		target = deployments[steps]
 	}
-	if len(target.Versions) == 0 {
-		return fmt.Errorf("rollback target deployment %s has no versions", target.ID)
-	}
-	previousVersionID := pickActiveVersion(target.Versions)
 	p.log.Info("Rolling back to version: %s", previousVersionID)
 
 	_, err = p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
@@ -1650,11 +1720,17 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 					Percentage: cloudflare.F(100.0),
 				},
 			}),
+			// Marks this deployment as a rollback so later rollbacks skip it
+			// (see selectRollbackVersion).
+			Annotations: cloudflare.F(workers.DeploymentAnnotationsParam{
+				WorkersMessage: cloudflare.F(rollbackDeploymentMessage + previousVersionID),
+			}),
 		},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to activate previous deployment: %w", err)
 	}
+	p.invalidateDeployHash(ctx, workerName, "rollback")
 
 	// Purge the edge cache so the rolled-back version is served immediately
 	// (the Provider contract promises this). Non-fatal — the version swap
@@ -1671,6 +1747,62 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 // first version. A single-version deployment (the common case) is unaffected;
 // this only matters for a gradual/percentage rollout where Versions[0] was
 // arbitrary.
+// rollbackDeploymentMessage prefixes the annotation NextDeploy puts on the
+// deployments it creates for a rollback.
+const rollbackDeploymentMessage = "nextdeploy:rollback to "
+
+// isRollbackDeployment reports whether a deployment was itself a rollback:
+// one NextDeploy created, or one Cloudflare marks as triggered by a rollback
+// (dashboard / wrangler).
+func isRollbackDeployment(d *workers.Deployment) bool {
+	return strings.HasPrefix(d.Annotations.WorkersMessage, rollbackDeploymentMessage) ||
+		d.Annotations.WorkersTriggeredBy == "rollback"
+}
+
+// selectRollbackVersion walks deployment history (newest first) back `steps`
+// distinct versions from the one currently live.
+//
+// Counting raw deployments was wrong because rollbacks are deployments too:
+// ship v1, ship v2 (bad), rollback (→ v1), rollback again picked deployments[1]
+// = v2 and re-activated the bad build. Here the walk is over distinct live
+// versions, and every version a rollback moved away from is excluded, so
+// repeated rollbacks keep moving further back instead of undoing each other.
+// A rollback's target still counts as a previously-live version: after
+// "rollback to v0, ship v3", rolling back v3 returns to v0.
+func selectRollbackVersion(deployments []workers.Deployment, steps int) (string, error) {
+	if len(deployments) == 0 || len(deployments[0].Versions) == 0 {
+		return "", errors.New("worker has no active deployment to roll back from")
+	}
+	current := pickActiveVersion(deployments[0].Versions)
+
+	excluded := map[string]bool{}
+	for i := range deployments {
+		if isRollbackDeployment(&deployments[i]) && i+1 < len(deployments) && len(deployments[i+1].Versions) > 0 {
+			excluded[pickActiveVersion(deployments[i+1].Versions)] = true
+		}
+	}
+
+	seen := map[string]bool{current: true}
+	var candidates []string
+	for i := 1; i < len(deployments); i++ {
+		d := &deployments[i]
+		if len(d.Versions) == 0 {
+			continue
+		}
+		v := pickActiveVersion(d.Versions)
+		if seen[v] || excluded[v] {
+			continue
+		}
+		seen[v] = true
+		candidates = append(candidates, v)
+	}
+	if len(candidates) < steps {
+		return "", fmt.Errorf("not enough deployment history to roll back %d step(s): found %d earlier version(s) "+
+			"(versions already rolled back from are skipped)", steps, len(candidates))
+	}
+	return candidates[steps-1], nil
+}
+
 func pickActiveVersion(versions []workers.DeploymentVersion) string {
 	best := versions[0]
 	for _, v := range versions[1:] {

@@ -215,14 +215,25 @@ func evaluateFeatureCapabilities(engine nextcompile.Engine, f nextcompile.Manife
 		isrNote = "Backed by R2 CacheHandler + KV tag index"
 	}
 
+	// The legacy engine (webpack builds) doesn't load middleware/proxy and
+	// ignores i18n routing; it is maintenance-only, so report that honestly
+	// instead of claiming support.
+	routingStatus, middlewareNote, proxyNote, i18nNote := CapabilitySupported, "Edge Middleware", "Next.js Proxy", "Locale routing"
+	if !isNextServer {
+		routingStatus = CapabilityUnsupported
+		middlewareNote = "Not run by the legacy (webpack) engine. " + upgradeHint
+		proxyNote = "Not run by the legacy (webpack) engine. " + upgradeHint
+		i18nNote = "Locale routing is ignored by the legacy (webpack) engine. " + upgradeHint
+	}
+
 	return []FeatureCapability{
 		capEntry("rsc", f.RSC, CapabilitySupported, "React Server Components"),
 		capEntry("serverActions", f.ServerActions, CapabilitySupported, "Server Actions"),
-		capEntry("middleware", f.Middleware, CapabilitySupported, "Edge Middleware"),
-		capEntry("proxy", f.Proxy, CapabilitySupported, "Next.js Proxy"),
+		capEntry("middleware", f.Middleware, routingStatus, middlewareNote),
+		capEntry("proxy", f.Proxy, routingStatus, proxyNote),
 		capEntry("isr", f.ISR, CapabilityConditional, isrNote),
 		capEntry("imageOptimization", f.ImageOptimize, CapabilityConditional, "Served via /_next/image edge handler (R2 / CF Images)"),
-		capEntry("i18n", f.I18n, CapabilitySupported, "Locale routing"),
+		capEntry("i18n", f.I18n, routingStatus, i18nNote),
 		capEntry("ppr", f.PPR, pprStatus, pprNote),
 		capEntry("after", f.After, CapabilitySupported, "Runs via ctx.waitUntil"),
 	}
@@ -304,6 +315,9 @@ func buildCompatibilityReport(
 	}
 
 	var warnings []string
+	if notice := legacyEngineNotice(bundle.ResolvedEngine, requestedEngine(cfg), features); notice != "" {
+		warnings = append(warnings, notice)
+	}
 	if configuredDate != "" && configuredDate < minDate {
 		warnings = append(warnings, fmt.Sprintf(
 			"cloudflare.compatibility_date is %q, which is older than %q recommended for engine=%s (node:* built-ins may fail at runtime)",
@@ -365,4 +379,50 @@ func emitCompatibilityReport(report CompatibilityReport, reportPath string, log 
 	if err := os.WriteFile(reportPath, data, 0o600); err != nil {
 		log.Debug("Could not write compatibility report (%v)", err)
 	}
+}
+
+// upgradeHint is the action NextDeploy recommends to anyone on the legacy
+// engine: get onto Turbopack, which runs Next.js's own server on Workers.
+const upgradeHint = "Upgrade to Next.js 16 (Turbopack by default) or build with `next build --turbopack` (Next.js 15.5+)."
+
+func requestedEngine(cfg *config.NextDeployConfig) string {
+	if cfg == nil || cfg.Serverless == nil {
+		return "auto"
+	}
+	return cfg.Serverless.Cloudflare.ResolveEngine() // nil-safe
+}
+
+// legacyEngineNotice tells users on the legacy engine to upgrade. NextDeploy's
+// Cloudflare support targets the latest Next.js: Turbopack builds run on the
+// nextserver engine (Next.js's own server). Webpack builds fall back to the
+// legacy engine, a hand-written runtime that is maintenance-only and lacks
+// middleware, Pages Router, next.config redirects/rewrites/headers and i18n.
+// Returns "" when the build is on nextserver.
+func legacyEngineNotice(resolved nextcompile.Engine, requested string, f nextcompile.ManifestFeatures) string {
+	if resolved != nextcompile.EngineLegacy {
+		return ""
+	}
+	var affected []string
+	if f.Middleware {
+		affected = append(affected, "middleware will not run")
+	}
+	if f.Proxy {
+		affected = append(affected, "proxy.ts will not run")
+	}
+	if f.I18n {
+		affected = append(affected, "i18n locale routing is ignored")
+	}
+	if f.PPR {
+		affected = append(affected, "Partial Prerendering is unsupported")
+	}
+	impact := "Pages Router, middleware and next.config redirects/rewrites/headers are not supported there."
+	if len(affected) > 0 {
+		impact = "In this app: " + strings.Join(affected, "; ") + ". Pages Router and next.config redirects/rewrites/headers are not supported either."
+	}
+	if requested == string(nextcompile.EngineLegacy) {
+		return "cloudflare.engine is set to \"legacy\", a maintenance-only engine. " + impact +
+			" Remove the setting (or use \"auto\") once the app builds with Turbopack. " + upgradeHint
+	}
+	return "This app was built with webpack, so it runs on NextDeploy's legacy Cloudflare engine, which is maintenance-only. " +
+		impact + " " + upgradeHint
 }

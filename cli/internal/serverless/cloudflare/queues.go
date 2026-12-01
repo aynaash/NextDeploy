@@ -36,6 +36,7 @@ func (p *CloudflareProvider) ensureQueue(ctx context.Context, name string) (stri
 	if err != nil {
 		return "", fmt.Errorf("create queue %q: %w", name, err)
 	}
+	p.markCreated("queue", name)
 	p.log.Info("Queue created: %s (id=%s)", name, created.QueueID)
 	return created.QueueID, nil
 }

@@ -32,6 +32,7 @@ func (p *CloudflareProvider) ensureKVNamespace(ctx context.Context, title string
 	if err != nil {
 		return "", fmt.Errorf("create kv namespace %q: %w", title, err)
 	}
+	p.markCreated("kv", title)
 	p.log.Info("KV namespace created: %s (id=%s)", title, created.ID)
 	return created.ID, nil
 }

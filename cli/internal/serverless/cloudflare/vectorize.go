@@ -79,6 +79,7 @@ func (p *CloudflareProvider) ensureVectorizeIndex(ctx context.Context, decl conf
 	if err != nil {
 		return "", fmt.Errorf("vectorize %q: create: %w", decl.Name, err)
 	}
+	p.markCreated("vectorize", decl.Name)
 	p.log.Info("Vectorize index created: %s (dims=%d, metric=%s)", created.Name, decl.Dimensions, metric)
 	if err := p.reconcileVectorizeMetadataIndexes(ctx, created.Name, decl.MetadataIndexes); err != nil {
 		return "", err
