@@ -5,7 +5,11 @@ declare global {
   interface CloudflareEnv {
     AI: Ai;
     ASSETS: R2Bucket;
+    DB: D1Database;
+    JOBS: Queue<unknown>;
+    LAB_KV: KVNamespace;
     RATE_LIMIT: KVNamespace;
+    UPLOADS: R2Bucket;
     DATABASE_URL?: string;
     ELASTICSEARCH_URL?: string;
     MONGO_DB_NAME?: string;

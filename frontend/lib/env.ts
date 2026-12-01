@@ -83,7 +83,7 @@ export function getEnv(): CloudflareEnv {
   const env = (globalThis as any).__nextdeployEnv;
   if (!env) {
     throw new Error(
-      "Cloudflare env not available — getEnv() must be called inside a request " +
+      "Cloudflare env not available: getEnv() must be called inside a request " +
         "(server component, route handler, action, or proxy.ts).",
     );
   }

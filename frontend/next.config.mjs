@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "standalone",
+  experimental: {
+    // /app/files uploads to R2 through a server action (4 MB app-level cap).
+    serverActions: { bodySizeLimit: "5mb" },
+  },
   images: {
     remotePatterns: [
       {
