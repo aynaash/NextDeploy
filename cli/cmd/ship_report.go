@@ -85,7 +85,7 @@ func finishShipReport() {
 
 // shipFail logs the error, records the failed stage in the report, prints the
 // report in --json mode, and exits 1.
-func shipFail(log *shared.Logger, stage string, format string, args ...interface{}) {
+func shipFail(log *shared.Logger, stage, format string, args ...interface{}) {
 	log.Error(format, args...)
 	shipRep.Status = "failed"
 	shipRep.Stage = stage
@@ -109,7 +109,8 @@ func recordBuildDiagnostics(log *shared.Logger, err error) *nextbuild.Diagnostic
 	}
 	shipRep.Diagnostics = be.Diagnostics
 	log.Error("next build failed with %d problem(s):", len(be.Diagnostics))
-	for _, d := range be.Diagnostics {
+	for i := range be.Diagnostics {
+		d := &be.Diagnostics[i]
 		log.Error("  %s", d.String())
 		if d.Hint != "" {
 			log.Info("    fix: %s", d.Hint)
