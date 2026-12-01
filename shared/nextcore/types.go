@@ -86,7 +86,6 @@ type MiddlewareConfig struct {
 	Path         string            `json:"path"`
 	Matchers     []MiddlewareRoute `json:"matchers"`
 	Runtime      string            `json:"runtime,omitempty"`
-	Regions      []string          `json:"regions,omitempty"`
 	UnstableFlag string            `json:"unstable_flag,omitempty"`
 }
 

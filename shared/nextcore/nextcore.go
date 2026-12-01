@@ -670,9 +670,6 @@ func parseInterceptorFiles(candidates []string) (*MiddlewareConfig, error) {
 	if strings.Contains(string(content), "runtime: 'edge'") || strings.Contains(string(content), `runtime: "edge"`) {
 		cfg.Runtime = "edge"
 	}
-	if regions := parseEdgeRegions(string(content)); len(regions) > 0 {
-		cfg.Regions = regions
-	}
 	if flag := parseUnstableFlag(string(content)); flag != "" {
 		cfg.UnstableFlag = flag
 	}
