@@ -88,15 +88,48 @@ func statusVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployCo
 	}
 
 	if statusJSONFlag {
+		daemon := parseDaemonStatus(output)
+		service := daemon["status"]
+		healthy := service == "Online"
+		statusDesc := service
+		if statusDesc == "" {
+			statusDesc = "Unknown"
+		}
+
+		liveURL := ""
+		if cfg.App.Domain.Name != "" {
+			liveURL = "https://" + cfg.App.Domain.Name
+		}
+		if healthy && liveURL != "" {
+			probe := probeEndpoint(timeoutCtx, liveURL)
+			switch {
+			case probe.err != nil:
+				statusDesc = fmt.Sprintf("Unreachable (%v)", probe.err)
+				healthy = false
+			case probe.statusCode >= 200 && probe.statusCode < 400:
+				statusDesc = fmt.Sprintf("Online (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond))
+			default:
+				statusDesc = fmt.Sprintf("Degraded (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond))
+				healthy = false
+			}
+		}
+
 		out := map[string]interface{}{
 			"app":         appName,
 			"target":      "vps",
 			"environment": cfg.App.Environment,
+			"healthy":     healthy,
+			"status":      statusDesc,
+			"live_url":    liveURL,
+			"service":     daemon,
 			"raw_status":  output,
 			"probed_at":   time.Now().UTC(),
 		}
 		data, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Println(string(data))
+		if !healthy {
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -174,6 +207,7 @@ func statusServerless(ctx context.Context, log *shared.Logger, cfg *config.NextD
 			"target":      "serverless",
 			"provider":    providerName,
 			"environment": cfg.App.Environment,
+			"healthy":     !probeFailed && resMap.Status != "Not Deployed",
 			"status":      statusDesc,
 			"live_url":    probeURL,
 			"resources":   resMap,
@@ -304,4 +338,24 @@ func init() {
 	statusCmd.Flags().BoolVar(&statusJSONFlag, "json", false, "Output machine-readable JSON status for AI agents and scripts")
 	statusCmd.Flags().StringVarP(&statusEnvironment, "environment", "e", "", "Check status for a named environment (e.g. staging, pr-42)")
 	rootCmd.AddCommand(statusCmd)
+}
+
+// parseDaemonStatus turns the daemon's "Key: Value" status lines
+// ("Status: Online", "PID: 1234", "Memory: 52.10MB") into a map with
+// lowercase keys. Unknown lines are ignored, so older daemons still parse.
+func parseDaemonStatus(output string) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(output, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" || strings.Contains(key, " ") {
+			continue
+		}
+		out[key] = value
+	}
+	return out
 }

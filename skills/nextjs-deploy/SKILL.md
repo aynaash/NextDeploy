@@ -1,0 +1,145 @@
+---
+name: nextjs-deploy
+description: Deploy, check, and roll back a Next.js app with the NextDeploy CLI (Linux VPS, Cloudflare Workers, or AWS Lambda). Use when the user wants to deploy or ship a Next.js app, set up nextdeploy.yml, preview a PR environment, check if production is healthy, read deploy or runtime logs, manage deploy secrets, roll back a bad release, or hand a half-finished deploy over to a person. Also use when a repo has a nextdeploy.yml file or a .nextdeploy/ folder and the task touches deployment.
+---
+
+# Deploying Next.js with NextDeploy
+
+NextDeploy is one Go binary (`nextdeploy`) that reads `nextdeploy.yml` and deploys a Next.js 14/15/16 app to a VPS, Cloudflare Workers, or AWS. You drive it through the CLI. Prefer `--json` output wherever a command offers it, and never guess at flags: run `nextdeploy <cmd> --help` if you're unsure.
+
+## Ground rules
+
+1. **Never run anything that prompts.** You can't answer a prompt, so the command just hangs. Always pass the flags that skip prompts (listed below). If a command still asks a question, stop and tell the user to run it themselves with `! <command>`.
+2. **Plan before you change anything.** Run `nextdeploy plan --json` before every `ship` or `apply`.
+3. **A successful exit code doesn't mean the site works.** Always deploy with `--verify`, then confirm with `nextdeploy status --json`.
+4. **Don't destroy, roll back production, or rotate secrets without a clear yes from the user.** Deploying to a named preview environment is fine without asking. Deploying to production needs the user's go-ahead unless they already gave it.
+5. **Never write secrets into files.** No `.env` commits and no values in `nextdeploy.yml`. Use `nextdeploy secrets set`.
+6. **Don't hand-write `wrangler.toml`, Dockerfiles, or Lambda configs.** NextDeploy generates them from `nextdeploy.yml`.
+
+## Workflow
+
+### 1. Orient
+
+```bash
+nextdeploy version
+nextdeploy target          # resolved target and provider for this repo
+nextdeploy inspect         # routes, Server Actions, middleware, detected integrations
+```
+
+If `nextdeploy` isn't installed, tell the user to install it (`curl -fsSL https://nextdeploy.org/install.sh | sh`). Don't pipe an install script into a shell yourself without asking.
+
+If there's no `nextdeploy.yml`, set one up without prompts:
+
+```bash
+nextdeploy init --target vps|cloudflare|aws
+# Cloudflare only, to skip the remaining prompts:
+nextdeploy init --target cloudflare --mode sniff --db none   # existing app
+nextdeploy init --target cloudflare --mode scaffold --db d1  # new starter app with D1
+```
+
+Run `init` inside an existing Next.js project. In an empty folder it offers to scaffold a starter app, and that's a prompt.
+
+### 2. Credentials and secrets
+
+Cloud credentials (`nextdeploy creds set <provider>`) are usually interactive. If `nextdeploy creds list` shows the provider is missing, ask the user to run `! nextdeploy creds set cloudflare` (or `aws`) themselves.
+
+App secrets:
+
+```bash
+nextdeploy secrets list [-e <env>]
+nextdeploy secrets set KEY=VALUE [-e <env>]   # ask the user for the value; don't invent it
+nextdeploy secrets load .env.production       # bulk import from a file the user points you to
+nextdeploy secrets sync
+```
+
+### 3. Plan
+
+```bash
+nextdeploy plan --json [-e <env>] [--only dataplane,edge]
+```
+
+Read the JSON. If it shows resources being deleted or replaced, stop and tell the user before you go further. For Cloudflare resources such as D1, KV, and R2, `nextdeploy apply --yes [-e <env>]` provisions them. `ship` also provisions them unless you pass `--no-provision`.
+
+### 4. Ship
+
+Preview first, then production:
+
+```bash
+nextdeploy ship --verify --json -e pr-<number>   # isolated preview environment (Cloudflare)
+nextdeploy ship --verify --json                  # production, only with the user's go-ahead
+```
+
+`--json` prints one result object on stdout when the deploy ends, and the logs go to stderr. Read `status` (`success` or `failed`), `live_url`, and on failure `stage` (`config`, `build`, `deploy`, `connect`, `upload`, `activate`, `verify`) and `error`. When `stage` is `build`, read `diagnostics`: each entry has `kind`, `file`, `line`, `message` and a `hint`. Fix those first. The full compiler output is on stderr if you need more.
+
+Other useful flags:
+- `--force` / `-f`: full rebuild when the incremental cache is stale.
+- `--canary <1-99>` (Cloudflare): send a percentage of traffic to the new version, then run `nextdeploy promote [-e <env>]` to take it to 100%.
+- `-v`: verbose logs. Use only when you're debugging, because the output is long.
+
+### 5. Verify
+
+```bash
+nextdeploy status --json [-e <env>]
+nextdeploy logs --errors --since 10m --json [--environment <env>]   # on logs, -e means --errors
+```
+
+`status --json` has `healthy` and exits 1 when it's false. Report the live URL and the status to the user. Don't say a deploy worked until `healthy` is true.
+
+### 6. When it fails
+
+1. **The build failed.** Work through `diagnostics` from `ship --json` (or the "next build failed with N problem(s)" list at the end of the log), fix each one in the app code, and ship again. What the kinds usually mean:
+   - `type_error`, `syntax_error`: fix the code at `file:line`.
+   - `module_not_found`: install the package, or fix the import path.
+   - `client_api_in_server_component`: add `"use client"`, or move the hook into a Client Component.
+   - `server_api_in_client_component`: move the server-only call into a Server Component or Server Action.
+   - `dynamic_server_usage`, `missing_suspense_boundary`: the route reads request data but is being prerendered. Wrap the dynamic part in `<Suspense>` or make the route dynamic.
+   - `prerender_error`: the page threw at build time, usually because an env var or database the build needs is missing. Ask the user before adding secrets.
+2. **The smoke check failed** (`--verify` exits non-zero). Look at `nextdeploy logs --errors --json` and fix the cause.
+3. **Production is broken right now.** Tell the user and propose a rollback. Once they agree:
+   ```bash
+   nextdeploy rollback [--steps 1 | --to <sha>] [-e <env>]
+   nextdeploy status --json
+   ```
+4. **Two fix attempts haven't worked.** Stop, record a checkpoint (next section), and hand over to the user.
+
+## Handing over to a person or another agent
+
+If `.nextdeploy/trace/` exists, `ship` already records its events and keeps `takeover.md` up to date. Record a checkpoint at milestones and whenever you get stuck:
+
+```bash
+nextdeploy trace checkpoint -m "<what you were doing>" \
+  --agent claude-code --model <your model id> \
+  --unfinished "<what's left / what's blocking>"
+nextdeploy trace status
+```
+
+Then tell the user they can run `nextdeploy takeover -o` to read the brief and open the files you changed, or `nextdeploy trace resume --agent <name>` to hand off to another agent.
+
+## Commands that need explicit permission
+
+| Command | Why |
+|---|---|
+| `nextdeploy destroy --yes` | Deletes infrastructure. Never run it unless the user asks for exactly this. |
+| `nextdeploy ship` (production) | Puts the change in front of real users. |
+| `nextdeploy rollback` (production) | Changes live traffic. |
+| `nextdeploy secrets prune --apply` | Deletes secrets. Run it without `--apply` first; that's a dry run. |
+| `nextdeploy prepare` / `upgrade-daemon` | Changes the VPS itself. |
+
+## About the MCP server
+
+If the `nextdeploy_*` MCP tools are connected, you can use them instead of the shell commands. They run the same CLI commands and return JSON:
+
+| Instead of | Use |
+|---|---|
+| `nextdeploy plan --json` | `nextdeploy_plan` (returns `drift`) |
+| `nextdeploy ship --verify --json -e <env>` | `nextdeploy_ship` with `environment` (returns `result`, with `diagnostics` on a build failure, and `log_tail`) |
+| `nextdeploy status --json` | `nextdeploy_status` (returns `healthy`) |
+| `nextdeploy logs --errors --since 15m --json` | `nextdeploy_logs` |
+| `nextdeploy logs traffic --since 24h --json` (VPS) | `nextdeploy_traffic` |
+| `nextdeploy security check --json` (VPS) | `nextdeploy_security_check` |
+| `nextdeploy rollback` | `nextdeploy_rollback` |
+| `nextdeploy trace checkpoint` | `nextdeploy_trace` |
+
+`nextdeploy_ship` and `nextdeploy_rollback` refuse production unless you pass `confirm_production: true`. Only pass it after the user has said yes in this conversation. Ground rule 4 still applies. Secrets, `apply`, `promote`, and `destroy` aren't available over MCP. Use the CLI for those.
+
+In nextdeploy v1.2.1 and earlier, `plan`, `status`, `ship`, and `rollback` over MCP returned placeholder results. If `nextdeploy version` shows one of those versions, use the CLI instead.
