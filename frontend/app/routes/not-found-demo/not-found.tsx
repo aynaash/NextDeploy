@@ -4,7 +4,7 @@ import RouteLabShell from "@/components/route-lab-shell";
 export default function ScopedNotFound() {
   return (
     <RouteLabShell
-      title="404 — Scoped Not-Found Boundary"
+      title="404: Scoped Not-Found Boundary"
       subtitle="Rendered by app/routes/not-found-demo/not-found.tsx in response to notFound()."
       pattern="/routes/not-found-demo?trigger=1"
       mode="SSR"

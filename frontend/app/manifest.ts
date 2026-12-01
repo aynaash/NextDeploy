@@ -2,14 +2,14 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "NextDeploy — Self-Hosted Next.js Deployment Engine",
+    name: "NextDeploy: deploy Next.js to a server you own",
     short_name: "NextDeploy",
     description:
-      "Open-source self-hosted Next.js deployment engine. Deploy Next.js to Linux VPS, AWS Lambda, or Cloudflare Workers with zero-downtime rollouts and rollback.",
+      "Open-source tool that deploys Next.js to your own VPS, AWS Lambda, or Cloudflare Workers. One config file, one Go binary, health-checked deploys and one-command rollbacks.",
     start_url: "/",
     display: "standalone",
-    background_color: "#020617",
-    theme_color: "#10b981",
+    background_color: "#1a1917",
+    theme_color: "#f29e0c",
     icons: [
       {
         src: "/favicon-16x16.png",

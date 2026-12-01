@@ -179,12 +179,12 @@ function highlightGoLine(line: string): React.ReactNode[] {
     const end = start + token.length;
     const after = line.slice(end);
     const before = line.slice(0, start);
-    let cls = "text-slate-100";
+    let cls = "text-surface-100";
 
     if (token.startsWith("//") || token.startsWith("/*")) {
-      cls = "text-slate-500 italic";
+      cls = "text-surface-500 italic";
     } else if (token.startsWith('"')) {
-      cls = "text-emerald-300";
+      cls = "text-accent-300";
     } else if (/^\d+$/.test(token)) {
       cls = "text-amber-300";
     } else if (
@@ -201,21 +201,21 @@ function highlightGoLine(line: string): React.ReactNode[] {
     ) {
       cls = "text-sky-300/80";
     } else if (/^[{}()[\],.;:]$/.test(token)) {
-      cls = "text-slate-400";
+      cls = "text-surface-400";
     } else if (GO_KEYWORDS.has(token)) {
       cls = "text-fuchsia-400 font-medium";
     } else if (GO_LITERALS.has(token)) {
       cls = "text-amber-300";
     } else if (token === "_") {
-      cls = "text-slate-500";
+      cls = "text-surface-500";
     } else if (/^\s*\(/.test(after)) {
       cls = "text-sky-300";
     } else if (/^\s*:(?!=)/.test(after)) {
       cls = "text-rose-300";
     } else if (/^\s*\{/.test(after)) {
-      cls = "text-teal-300";
+      cls = "text-accent-300";
     } else if (after.startsWith(".") && !before.endsWith(".")) {
-      cls = "text-teal-300/90";
+      cls = "text-accent-300/90";
     } else if (before.endsWith(".")) {
       cls = /^[A-Z]/.test(token) ? "text-cyan-200" : "text-indigo-200";
     }
@@ -292,7 +292,7 @@ export default function AtomicCutoverExplorer() {
         <div className="lg:col-span-5 min-w-0 flex flex-col justify-between bg-surface-950/70 border border-surface-800 rounded-xl p-4 sm:p-5">
           <div>
             <p className="text-xs font-mono uppercase tracking-wider text-brand-400 mb-2">
-              Stage {stage.step} — Host State
+              Stage {stage.step}: host state
             </p>
             <p className="text-sm text-surface-300 leading-relaxed mb-5">
               {stage.summary}
@@ -334,7 +334,7 @@ export default function AtomicCutoverExplorer() {
         </div>
 
         {/* Right: Verbatim Go source */}
-        <div className="lg:col-span-7 min-w-0 flex flex-col rounded-xl overflow-hidden border border-surface-800 bg-[#090d16] shadow-[0_20px_50px_-24px_rgba(16,185,129,0.28)] relative">
+        <div className="lg:col-span-7 min-w-0 flex flex-col rounded-xl overflow-hidden border border-surface-800 bg-[#090d16] shadow-[0_20px_50px_-24px_rgba(242, 158, 12,0.28)] relative">
           <div
             className="h-px w-full bg-gradient-to-r from-brand-500/60 via-cyan-400/40 to-transparent"
             aria-hidden="true"
@@ -345,9 +345,9 @@ export default function AtomicCutoverExplorer() {
               <span className="flex items-center gap-1.5 shrink-0" aria-hidden="true">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500/75" />
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400/75" />
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400/75" />
+                <span className="w-2.5 h-2.5 rounded-full bg-accent-400/75" />
               </span>
-              <span className="font-mono text-[11px] sm:text-xs text-slate-300 truncate min-w-0">
+              <span className="font-mono text-[11px] sm:text-xs text-surface-300 truncate min-w-0">
                 {stage.sourceRef}
               </span>
             </div>
@@ -360,7 +360,7 @@ export default function AtomicCutoverExplorer() {
                 type="button"
                 onClick={handleCopy}
                 aria-label="Copy Go snippet"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-mono text-slate-400 hover:text-white hover:bg-surface-800/80 border border-transparent hover:border-surface-700 transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-mono text-surface-400 hover:text-white hover:bg-surface-800/80 border border-transparent hover:border-surface-700 transition-colors"
               >
                 {copied ? (
                   <Check className="w-3.5 h-3.5 text-brand-400" aria-hidden="true" />
@@ -391,7 +391,7 @@ export default function AtomicCutoverExplorer() {
                     <span
                       aria-hidden="true"
                       className={`w-6 sm:w-7 shrink-0 select-none text-right pr-3 text-[10px] sm:text-[11px] ${
-                        isHighlighted ? "text-brand-400/90" : "text-slate-600"
+                        isHighlighted ? "text-brand-400/90" : "text-surface-600"
                       }`}
                     >
                       {lineNo}
@@ -403,10 +403,10 @@ export default function AtomicCutoverExplorer() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 px-3.5 sm:px-4 py-2 bg-surface-900/70 border-t border-surface-800/90 text-[11px] font-mono text-slate-400">
+          <div className="flex items-center justify-between gap-2 px-3.5 sm:px-4 py-2 bg-surface-900/70 border-t border-surface-800/90 text-[11px] font-mono text-surface-400">
             <div className="flex items-center gap-2 min-w-0">
               <span>Stage {stage.step} / 05</span>
-              <span className="hidden sm:inline text-slate-500">
+              <span className="hidden sm:inline text-surface-500">
                 · highlighted = critical cutover ops
               </span>
             </div>
@@ -416,7 +416,7 @@ export default function AtomicCutoverExplorer() {
                 type="button"
                 disabled={activeIdx === 0}
                 onClick={() => selectStage(activeIdx - 1)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-surface-800 bg-surface-950/80 text-slate-300 hover:text-white hover:border-surface-700 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-surface-800 bg-surface-950/80 text-surface-300 hover:text-white hover:border-surface-700 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 Prev
@@ -425,7 +425,7 @@ export default function AtomicCutoverExplorer() {
                 type="button"
                 disabled={activeIdx === CUTOVER_STAGES.length - 1}
                 onClick={() => selectStage(activeIdx + 1)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-surface-800 bg-surface-950/80 text-slate-300 hover:text-white hover:border-surface-700 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-surface-800 bg-surface-950/80 text-surface-300 hover:text-white hover:border-surface-700 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               >
                 Next
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />

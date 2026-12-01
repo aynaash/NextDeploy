@@ -1,4 +1,4 @@
-// proxy.ts — Next 15 Node-runtime middleware (runs at the edge on Workers).
+// proxy.ts: Next 15 Node-runtime middleware (runs at the edge on Workers).
 //
 // NextDeploy's generated edge guard already enforces auth + rate-limiting from
 // nextdeploy.yml BEFORE this file runs, so keep app-specific logic here (e.g.

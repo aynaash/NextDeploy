@@ -6,6 +6,7 @@ import rehypeHighlight from 'rehype-highlight'
 
 import DocPrevNext from '@/components/doc-prev-next'
 import MermaidDiagram from '@/components/mermaid-diagram'
+import DocToc, { type TocItem } from '@/components/doc-toc'
 
 function extractText(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') {
@@ -18,6 +19,42 @@ function extractText(node: React.ReactNode): string {
     return extractText(node.props.children)
   }
   return ''
+}
+
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/`/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+}
+
+/** Hands out unique ids in document order: "setup", "setup-1", ... */
+function makeSlugger() {
+  const seen = new Map<string, number>()
+  return (text: string) => {
+    const base = slugify(text) || 'section'
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    return n === 0 ? base : `${base}-${n}`
+  }
+}
+
+/** Pulls ## and ### headings out of the markdown, skipping fenced code. */
+function extractToc(body: string): TocItem[] {
+  const slug = makeSlugger()
+  const items: TocItem[] = []
+  let inFence = false
+  for (const line of body.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence
+    if (inFence) continue
+    const m = /^(##|###)\s+(.+?)\s*#*\s*$/.exec(line)
+    if (!m) continue
+    const text = m[2].replace(/`([^`]*)`/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_]/g, '')
+    items.push({ id: slug(text), text, depth: m[1].length as 2 | 3 })
+  }
+  return items
 }
 
 export type DocStatus = 'draft' | 'in-progress' | 'ready'
@@ -37,30 +74,16 @@ const statusStyles: Record<DocStatus, string> = {
 }
 
 export default function DocMd({ meta, body }: { meta: DocMeta; body: string }) {
+  const toc = extractToc(body)
+  // Same slugger order as extractToc, so rendered ids match the TOC links.
+  const slug = makeSlugger()
+
   return (
-    <article
-      className="
-        prose prose-invert max-w-none prose-sm sm:prose-base
-        prose-headings:text-white prose-headings:font-semibold
-        prose-h1:text-3xl sm:prose-h1:text-4xl prose-h1:font-bold prose-h1:mb-4 prose-h1:mt-0
-        prose-h2:text-xl sm:prose-h2:text-2xl prose-h2:mt-10 sm:prose-h2:mt-12 prose-h2:mb-3
-        prose-h3:text-base sm:prose-h3:text-lg prose-h3:mt-6 sm:prose-h3:mt-8 prose-h3:mb-2
-        prose-p:text-muted-300 prose-p:leading-relaxed
-        prose-strong:text-white
-        prose-a:text-brand-400 prose-a:no-underline hover:prose-a:text-brand-300
-        prose-code:text-brand-300 prose-code:bg-surface-900 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded prose-code:before:content-none prose-code:after:content-none prose-code:font-normal prose-code:break-words
-        prose-pre:bg-surface-900 prose-pre:border prose-pre:border-surface-800 prose-pre:p-4 prose-pre:rounded-xl prose-pre:overflow-x-auto prose-pre:text-xs sm:prose-pre:text-sm
-        prose-pre:[&_code]:bg-transparent prose-pre:[&_code]:p-0 prose-pre:[&_code]:text-muted-200
-        prose-blockquote:border-l-warning-400/50 prose-blockquote:bg-surface-900/40 prose-blockquote:py-1 prose-blockquote:px-4 prose-blockquote:rounded-r-lg prose-blockquote:not-italic prose-blockquote:text-muted-400
-        prose-ul:text-muted-300 prose-ol:text-muted-300 prose-li:marker:text-muted-600
-        prose-hr:border-surface-800
-        prose-table:text-muted-300 prose-th:text-white prose-th:border-surface-700 prose-td:border-surface-800
-        prose-img:rounded-xl
-      "
-    >
+    <div className="xl:grid xl:grid-cols-[minmax(0,1fr)_13rem] xl:gap-14">
+    <article className="doc-prose prose prose-invert max-w-3xl min-w-0">
       <header className="not-prose mb-8">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-white m-0 break-words">{meta.title}</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white m-0 break-words">{meta.title}</h1>
           {meta.status && (
             <span
               className={`text-[10px] uppercase tracking-wider px-3 py-1 rounded-full border ${statusStyles[meta.status]}`}
@@ -70,7 +93,7 @@ export default function DocMd({ meta, body }: { meta: DocMeta; body: string }) {
           )}
         </div>
         {meta.lede && (
-          <p className="text-muted-300 text-lg leading-relaxed mb-3 m-0">{meta.lede}</p>
+          <p className="text-muted-200 text-lg sm:text-xl leading-relaxed mb-3 m-0">{meta.lede}</p>
         )}
         {meta.sourceRef && (
           <p className="text-muted-500 text-xs font-mono m-0">
@@ -84,6 +107,12 @@ export default function DocMd({ meta, body }: { meta: DocMeta; body: string }) {
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true, plainText: ['mermaid'] }]]}
         components={{
+          h2({ children, node: _node, ...props }) {
+            return <h2 id={slug(extractText(children))} {...props}>{children}</h2>
+          },
+          h3({ children, node: _node, ...props }) {
+            return <h3 id={slug(extractText(children))} {...props}>{children}</h3>
+          },
           pre({ children, ...props }) {
             const firstChild = Array.isArray(children) ? children[0] : children
             if (
@@ -125,5 +154,12 @@ export default function DocMd({ meta, body }: { meta: DocMeta; body: string }) {
         <DocPrevNext />
       </div>
     </article>
+
+    <aside className="hidden xl:block">
+      <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pb-8">
+        <DocToc items={toc} />
+      </div>
+    </aside>
+    </div>
   )
 }

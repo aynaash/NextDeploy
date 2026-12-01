@@ -6,14 +6,14 @@ import { buildVideoJsonLd } from "@/lib/videos";
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://nextdeploy.org";
 
 export const metadata: Metadata = {
-  title: "Videos & Talks",
+  title: "Videos and talks",
   description:
     "Watch community talks, conference demos, and hands-on NextDeploy deployment walkthroughs for Linux VPS, Cloudflare Workers, and AWS.",
   alternates: {
     canonical: "/videos",
   },
   openGraph: {
-    title: "Videos & Talks — NextDeploy",
+    title: "Videos and talks | NextDeploy",
     description:
       "Community talks and hands-on deployment walkthroughs showing how NextDeploy ships Next.js apps to Linux VPS, Cloudflare Workers, and AWS.",
     url: `${siteUrl}/videos`,
@@ -28,7 +28,7 @@ const videosJsonLd = {
       "@type": "CollectionPage",
       "@id": `${siteUrl}/videos#webpage`,
       url: `${siteUrl}/videos`,
-      name: "Videos & Talks — NextDeploy",
+      name: "Videos and talks | NextDeploy",
       description:
         "Community talks, demos, and deployment walkthroughs for NextDeploy.",
       isPartOf: {

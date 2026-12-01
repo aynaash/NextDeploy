@@ -39,7 +39,7 @@ export function ShipSpeederBanner() {
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-surface-950/80 border border-brand-500/30 text-brand-300 font-mono text-xs">
           <span className="w-2 h-2 rounded-full bg-brand-400 animate-pulse" />
-          nextdeploy ship — zero-downtime cutover
+          nextdeploy ship: health-checked cutover
         </span>
         <span className="font-mono text-[11px] text-surface-300 bg-surface-950/75 px-2.5 py-1 rounded-full border border-surface-800">
           Linux VPS · AWS · Cloudflare

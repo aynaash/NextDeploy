@@ -1,25 +1,25 @@
 import React from "react";
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Inter, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import Navbar from "@/components/navbar";
 import "./globals.css";
 
-const geist = Geist({
+const textFont = Inter({
   subsets: ["latin"],
-  variable: "--font-geist-sans",
+  variable: "--font-text",
 });
-const geistMono = Geist_Mono({
+const codeFont = JetBrains_Mono({
   subsets: ["latin"],
-  variable: "--font-geist-mono",
+  variable: "--font-code",
 });
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://nextdeploy.org";
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#020617" },
-    { media: "(prefers-color-scheme: light)", color: "#020617" },
+    { media: "(prefers-color-scheme: dark)", color: "#1a1917" },
+    { media: "(prefers-color-scheme: light)", color: "#1a1917" },
   ],
   width: "device-width",
   initialScale: 1,
@@ -30,11 +30,11 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "NextDeploy — Self-Hosted Next.js Deployment Engine",
+    default: "NextDeploy: deploy Next.js to a server you own",
     template: "%s | NextDeploy",
   },
   description:
-    "Open-source self-hosted Next.js deployment engine. Deploy Next.js to Linux VPS, AWS Lambda, or Cloudflare Workers with zero-downtime rollouts and rollback.",
+    "Open-source tool that deploys Next.js to your own VPS, AWS Lambda, or Cloudflare Workers. One config file, one Go binary, health-checked deploys and one-command rollbacks.",
   applicationName: "NextDeploy",
   authors: [
     { name: "Yussuf Hersi", url: "https://twitter.com/hersiyussuf" },
@@ -90,24 +90,24 @@ export const metadata: Metadata = {
     locale: "en_US",
     url: siteUrl,
     siteName: "NextDeploy",
-    title: "NextDeploy — Self-Hosted Next.js Deployment Engine",
+    title: "NextDeploy: deploy Next.js to a server you own",
     description:
-      "Open-source self-hosted Next.js deployment engine. Deploy Next.js to Linux VPS, AWS Lambda, or Cloudflare Workers with zero-downtime rollouts and rollback.",
+      "Open-source tool that deploys Next.js to your own VPS, AWS Lambda, or Cloudflare Workers. One config file, one Go binary, health-checked deploys and one-command rollbacks.",
     images: [
       {
         url: "/og.png",
         width: 1200,
         height: 630,
-        alt: "NextDeploy — Self-Hosted Next.js Deployment Engine",
+        alt: "NextDeploy: deploy Next.js to a server you own",
         type: "image/png",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "NextDeploy — Self-Hosted Next.js Deployment Engine",
+    title: "NextDeploy: deploy Next.js to a server you own",
     description:
-      "Open-source self-hosted Next.js deployment engine. Deploy Next.js to Linux VPS, AWS Lambda, or Cloudflare Workers with zero-downtime rollouts and rollback.",
+      "Open-source tool that deploys Next.js to your own VPS, AWS Lambda, or Cloudflare Workers. One config file, one Go binary, health-checked deploys and one-command rollbacks.",
     creator: "@hersiyussuf",
     site: "@hersiyussuf",
     images: ["/og.png"],
@@ -128,7 +128,7 @@ export const metadata: Metadata = {
   category: "technology",
   classification: "Developer Tools / Infrastructure Software",
   other: {
-    "msapplication-TileColor": "#020617",
+    "msapplication-TileColor": "#1a1917",
     "msapplication-TileImage": "/mstile-144x144.png",
     "msapplication-config": "/browserconfig.xml",
   },
@@ -171,7 +171,7 @@ const jsonLd = {
       "@id": `${siteUrl}/#website`,
       url: siteUrl,
       name: "NextDeploy",
-      description: "Self-Hosted Next.js Deployment Engine",
+      description: "Deploy Next.js to a server you own",
       inLanguage: "en-US",
       publisher: {
         "@id": `${siteUrl}/#organization`,
@@ -184,7 +184,7 @@ const jsonLd = {
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Linux, macOS, Windows",
       description:
-        "Open-source self-hosted Next.js deployment engine with build intelligence, route classification, zero-downtime atomic deployments, instant rollback, Caddy reverse proxy, Coraza WAF, and multi-target support (Linux VPS, AWS Lambda, Cloudflare Workers).",
+        "Open-source tool that deploys Next.js to your own Linux VPS, AWS Lambda, or Cloudflare Workers. It reads your build, classifies routes, swaps releases only after health checks pass, and rolls back in one command. VPS deploys run behind Caddy with the Coraza WAF.",
       offers: {
         "@type": "Offer",
         price: "0",
@@ -221,7 +221,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${geist.variable} ${geistMono.variable}`}>
+    <html lang="en" className={`${textFont.variable} ${codeFont.variable}`}>
       <head>
         <script
           type="application/ld+json"

@@ -3,13 +3,14 @@ import { Suspense } from "react";
 import GitHubStarButton from "./github-star-button";
 import MobileNav from "./mobile-nav";
 import Logo from "./logo";
+import NavContainer from "./nav-container";
 
 export default function Navbar() {
   return (
     <nav className="sticky top-0 z-50 w-full border-b border-surface-800 bg-surface-950/80 backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+      <NavContainer>
         <div className="flex items-center gap-8">
-          <Link href="/" className="flex items-center group transition-transform hover:scale-[1.02]">
+          <Link href="/" className="flex items-center">
             <Logo variant="horizontal" size="sm" />
           </Link>
 
@@ -18,19 +19,19 @@ export default function Navbar() {
               href="/docs"
               className="text-sm font-medium text-muted-400 hover:text-white transition-colors"
             >
-              Documentation
+              Docs
             </Link>
             <Link
               href="/videos"
               className="text-sm font-medium text-muted-400 hover:text-white transition-colors"
             >
-              Videos &amp; Talks
+              Videos
             </Link>
             <Link
               href="/routes"
               className="text-sm font-medium text-muted-400 hover:text-white transition-colors"
             >
-              Routes Lab
+              Routes lab
             </Link>
             <a
               href="https://github.com/aynaash/NextDeploy"
@@ -55,15 +56,15 @@ export default function Navbar() {
           </div>
 
           <Link
-            href="/docs"
-            className="hidden sm:flex items-center justify-center px-4 py-2 rounded-lg bg-brand-500 hover:bg-brand-400 text-surface-950 text-sm font-semibold transition-colors"
+            href="/docs/getting-started/installation"
+            className="hidden sm:flex items-center justify-center px-4 py-2 rounded-md bg-brand-500 hover:bg-brand-400 text-surface-950 text-sm font-semibold transition-colors"
           >
-            Get Started
+            Install
           </Link>
 
           <MobileNav />
         </div>
-      </div>
+      </NavContainer>
     </nav>
   );
 }

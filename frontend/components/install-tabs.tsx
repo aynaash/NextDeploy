@@ -42,7 +42,7 @@ export default function InstallTabs() {
   };
 
   return (
-    <div id="install" className="max-w-2xl mx-auto group scroll-mt-24 min-w-0">
+    <div id="install" className="max-w-2xl group scroll-mt-24 min-w-0">
       <div className="relative bg-surface-900/70 rounded-xl border border-surface-800 overflow-hidden text-left min-w-0">
         {/* Tabs header */}
         <div className="flex border-b border-surface-800 bg-surface-950/60 overflow-x-auto">
@@ -87,7 +87,7 @@ export default function InstallTabs() {
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span className={copied ? "text-brand-400" : ""}>
-              {copied ? "Copied!" : "Copy"}
+              {copied ? "Copied" : "Copy"}
             </span>
           </button>
         </div>

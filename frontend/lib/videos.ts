@@ -23,14 +23,14 @@ export const VIDEOS: VideoItem[] = [
   {
     id: "nailug-6th-meetup",
     youtubeId: "DwIpTuw-AXE",
-    title: "NextDeploy with Yussuf Hersi — NAILUG 6th Meetup",
+    title: "NextDeploy with Yussuf Hersi: NAILUG 6th Meetup",
     shortTitle: "NextDeploy at NAILUG 6th Meetup",
     category: "talk",
     categoryLabel: "Talk",
     speaker: "Yussuf Hersi",
     event: "Nairobi Linux Users Group (NAILUG) · 6th Meetup",
     description:
-      "Live talk and demo introducing NextDeploy — how a single static Go binary deploys Next.js apps with zero platform lock-in to self-hosted Linux VPS, Cloudflare Workers, and AWS Lambda from one nextdeploy.yml.",
+      "Live talk and demo introducing NextDeploy: how a single static Go binary deploys Next.js apps with zero platform lock-in to self-hosted Linux VPS, Cloudflare Workers, and AWS Lambda from one nextdeploy.yml.",
     tags: ["Talk", "Linux VPS", "Cloudflare Workers", "AWS Lambda"],
     url: "https://youtu.be/DwIpTuw-AXE",
     watchUrl: "https://www.youtube.com/watch?v=DwIpTuw-AXE",

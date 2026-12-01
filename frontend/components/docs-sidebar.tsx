@@ -4,7 +4,6 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, Menu, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import Logo from './logo'
 
 import { docCategories } from '@/lib/docs-config'
 
@@ -23,10 +22,6 @@ function SidebarNav({
 
   return (
     <>
-      <Link href="/" onClick={onNavigate} className="block mb-8 hover:opacity-90 transition-opacity">
-        <Logo variant="full" size="sm" subtitle="Documentation" />
-      </Link>
-
       <nav className="space-y-4">
         {docCategories.map((category) => (
           <div key={category.title}>
@@ -92,7 +87,7 @@ export default function DocsSidebar() {
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden lg:block w-64 bg-surface-900/50 border-r border-surface-800 p-6 sticky top-0 h-screen overflow-y-auto flex-shrink-0">
+      <aside className="hidden lg:block w-64 bg-surface-900/50 border-r border-surface-800 px-4 py-8 sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto flex-shrink-0">
         <SidebarNav pathname={pathname} expanded={expanded} toggle={toggle} />
       </aside>
 

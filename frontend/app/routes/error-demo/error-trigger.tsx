@@ -7,7 +7,7 @@ export default function ErrorTrigger({ initialBoom }: { initialBoom: boolean }) 
 
   if (boom) {
     throw new Error(
-      "Simulated NextDeploy route render error — caught by scoped error.tsx",
+      "Simulated NextDeploy route render error, caught by scoped error.tsx",
     );
   }
 

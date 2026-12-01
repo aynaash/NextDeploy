@@ -1,5 +1,5 @@
 /*
- * NextDeploy brand palette — single source of truth.
+ * NextDeploy brand palette: single source of truth.
  *
  * Every color the UI uses is defined here as a Tailwind v4 @theme scale, so it
  * generates utilities that support shades, opacity modifiers (/10, /20, ...) and
@@ -9,63 +9,66 @@
  *
  * The shadcn semantic tokens in globals.css (--background, --primary, --border,
  * ...) are expressed in terms of these scales, so the whole system re-themes from
- * one place. Values mirror the palette the site was built on so nothing shifts.
+ * one place. Warm graphite + amber phosphor: a terminal on a desk, not a SaaS template.
  */
 
 @theme {
-  /* Brand — emerald (primary accent + success) */
-  --color-brand-50: #ecfdf5;
-  --color-brand-100: #d1fae5;
-  --color-brand-200: #a7f3d0;
-  --color-brand-300: #6ee7b7;
-  --color-brand-400: #34d399;
-  --color-brand-500: #10b981;
-  --color-brand-600: #059669;
-  --color-brand-700: #047857;
-  --color-brand-800: #065f46;
-  --color-brand-900: #064e3b;
-  --color-brand-950: #022c22;
+  /* Brand: amber phosphor (primary accent, like an old amber terminal) */
+  --color-brand-50: #fff8e6;
+  --color-brand-100: #ffedbf;
+  --color-brand-200: #ffdd8a;
+  --color-brand-300: #ffcb52;
+  --color-brand-400: #ffb627;
+  --color-brand-500: #f29e0c;
+  --color-brand-600: #c97c05;
+  --color-brand-700: #9c5c08;
+  --color-brand-800: #7a470d;
+  --color-brand-900: #5e370f;
+  --color-brand-950: #361e05;
 
-  /* Accent — teal (brand gradient companion) */
-  --color-accent-50: #f0fdfa;
-  --color-accent-100: #ccfbf1;
-  --color-accent-200: #99f6e4;
-  --color-accent-300: #5eead4;
-  --color-accent-400: #2dd4bf;
-  --color-accent-500: #14b8a6;
-  --color-accent-600: #0d9488;
-  --color-accent-700: #0f766e;
-  --color-accent-800: #115e59;
-  --color-accent-900: #134e4a;
-  --color-accent-950: #042f2e;
+  /* Mascot: Peek's Go-style cyan. Only for the mascot and mark, never UI chrome. */
+  --color-mascot: #4fc3df;
 
-  /* Surface — slate (neutral base: background, card, border, text) */
-  --color-surface-50: #f8fafc;
-  --color-surface-100: #f1f5f9;
-  --color-surface-200: #e2e8f0;
-  --color-surface-300: #cbd5e1;
-  --color-surface-400: #94a3b8;
-  --color-surface-500: #64748b;
-  --color-surface-600: #475569;
-  --color-surface-700: #334155;
-  --color-surface-800: #1e293b;
-  --color-surface-900: #0f172a;
-  --color-surface-950: #020617;
+  /* Accent: sage (healthy / ok states) */
+  --color-accent-50: #f3f7ef;
+  --color-accent-100: #e3edd9;
+  --color-accent-200: #c9dcb6;
+  --color-accent-300: #a9c68e;
+  --color-accent-400: #8baf6c;
+  --color-accent-500: #6f9452;
+  --color-accent-600: #57763f;
+  --color-accent-700: #445c33;
+  --color-accent-800: #37492b;
+  --color-accent-900: #2e3d25;
+  --color-accent-950: #172012;
 
-  /* Muted — gray (neutral text) */
-  --color-muted-50: #f9fafb;
-  --color-muted-100: #f3f4f6;
-  --color-muted-200: #e5e7eb;
-  --color-muted-300: #d1d5db;
-  --color-muted-400: #9ca3af;
-  --color-muted-500: #6b7280;
-  --color-muted-600: #4b5563;
-  --color-muted-700: #374151;
-  --color-muted-800: #1f2937;
-  --color-muted-900: #111827;
-  --color-muted-950: #030712;
+  /* Surface: warm graphite (background, panels, borders, text) */
+  --color-surface-50: #f7f5f0;
+  --color-surface-100: #ece8df;
+  --color-surface-200: #d9d4c7;
+  --color-surface-300: #bdb6a6;
+  --color-surface-400: #9a9384;
+  --color-surface-500: #77715f;
+  --color-surface-600: #57524a;
+  --color-surface-700: #403c36;
+  --color-surface-800: #2d2a26;
+  --color-surface-900: #23211e;
+  --color-surface-950: #1a1917;
 
-  /* Info — blue */
+  /* Muted: warm gray (secondary text) */
+  --color-muted-50: #f7f5f0;
+  --color-muted-100: #ece8df;
+  --color-muted-200: #d9d4c7;
+  --color-muted-300: #bdb6a6;
+  --color-muted-400: #9a9384;
+  --color-muted-500: #77715f;
+  --color-muted-600: #57524a;
+  --color-muted-700: #403c36;
+  --color-muted-800: #2d2a26;
+  --color-muted-900: #23211e;
+  --color-muted-950: #1a1917;
+
+  /* Info: blue */
   --color-info-50: #eff6ff;
   --color-info-100: #dbeafe;
   --color-info-200: #bfdbfe;
@@ -78,7 +81,7 @@
   --color-info-900: #1e3a8a;
   --color-info-950: #172554;
 
-  /* Warning — amber */
+  /* Warning: amber */
   --color-warning-50: #fffbeb;
   --color-warning-100: #fef3c7;
   --color-warning-200: #fde68a;
@@ -91,7 +94,7 @@
   --color-warning-900: #78350f;
   --color-warning-950: #451a03;
 
-  /* Danger — red (destructive) */
+  /* Danger: red (destructive) */
   --color-danger-50: #fef2f2;
   --color-danger-100: #fee2e2;
   --color-danger-200: #fecaca;
@@ -104,7 +107,7 @@
   --color-danger-900: #7f1d1d;
   --color-danger-950: #450a0a;
 
-  /* Code — purple (syntax / serverless) */
+  /* Code: purple (syntax / serverless) */
   --color-code-50: #faf5ff;
   --color-code-100: #f3e8ff;
   --color-code-200: #e9d5ff;
@@ -117,7 +120,7 @@
   --color-code-900: #581c87;
   --color-code-950: #3b0764;
 
-  /* Highlight — yellow */
+  /* Highlight: yellow */
   --color-highlight-50: #fefce8;
   --color-highlight-100: #fef9c3;
   --color-highlight-200: #fef08a;

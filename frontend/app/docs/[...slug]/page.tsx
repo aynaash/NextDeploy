@@ -23,7 +23,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   if (!doc) return {}
   const slugPath = slug.join('/')
   const description = doc.meta.lede || `Learn about ${doc.meta.title} in the NextDeploy documentation.`
-  const ogTitle = `${doc.meta.title} — NextDeploy Docs`
+  const ogTitle = `${doc.meta.title} | NextDeploy Docs`
 
   return {
     title: doc.meta.title,
