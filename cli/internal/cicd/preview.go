@@ -66,6 +66,13 @@ jobs:
           elif [ -f pnpm-lock.yaml ]; then
             corepack enable
             pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            corepack enable
+            if [ -f .yarnrc.yml ]; then
+              yarn install --immutable
+            else
+              yarn install --frozen-lockfile
+            fi
           else
             npm ci
           fi

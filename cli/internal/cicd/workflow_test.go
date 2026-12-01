@@ -245,14 +245,127 @@ func TestRenderDeployWorkflow_TargetDetectionPatterns(t *testing.T) {
 	}
 }
 
-func TestRenderDeployWorkflow_WithKnownTarget(t *testing.T) {
-	cfYml := RenderDeployWorkflow("cloudflare")
-	if !strings.Contains(cfYml, `NEXTDEPLOY_TARGET_TYPE: "cloudflare"`) {
-		t.Errorf("expected workflow to embed NEXTDEPLOY_TARGET_TYPE: \"cloudflare\"")
-	}
+// secretsByTarget is each target's deploy-only credentials: none of them may
+// appear in a workflow pinned to a different target.
+var secretsByTarget = map[string][]string{
+	TargetCloudflare: {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "NEXTDEPLOY_CF_STATE_KEY"},
+	TargetAWS:        {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"},
+	TargetVPS:        {"VPS_HOST", "SSH_PRIVATE_KEY", "SSH_KNOWN_HOSTS", "NEXTDEPLOY_STRICT_HOST_KEY"},
+}
 
-	vpsYml := RenderDeployWorkflow("vps")
-	if !strings.Contains(vpsYml, `NEXTDEPLOY_TARGET_TYPE: "vps"`) {
-		t.Errorf("expected workflow to embed NEXTDEPLOY_TARGET_TYPE: \"vps\"")
+var deployStepName = map[string]string{
+	TargetCloudflare: "Deploy to Cloudflare",
+	TargetAWS:        "Deploy to AWS",
+	TargetVPS:        "Deploy to VPS",
+}
+
+func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
+	for _, target := range []string{TargetCloudflare, TargetAWS, TargetVPS} {
+		t.Run(target, func(t *testing.T) {
+			yml := RenderDeployWorkflow(target)
+
+			var doc struct {
+				Jobs struct {
+					Deploy struct {
+						Steps []map[string]any `yaml:"steps"`
+					} `yaml:"deploy"`
+				} `yaml:"jobs"`
+			}
+			if err := yaml.Unmarshal([]byte(yml), &doc); err != nil {
+				t.Fatalf("not valid YAML: %v", err)
+			}
+			steps := doc.Jobs.Deploy.Steps
+			// checkout, setup-node, deps, CLI, deploy.
+			if len(steps) != 5 {
+				t.Fatalf("want 5 steps, got %d", len(steps))
+			}
+			last := steps[len(steps)-1]
+			if last["name"] != deployStepName[target] {
+				t.Errorf("last step = %v, want %q", last["name"], deployStepName[target])
+			}
+			if _, gated := last["if"]; gated {
+				t.Error("single-target deploy step must not be gated on a detect step")
+			}
+
+			for _, gone := range []string{"Detect deployment type", "steps.detect", "NEXTDEPLOY_TARGET_TYPE"} {
+				if strings.Contains(yml, gone) {
+					t.Errorf("single-target workflow still contains %q", gone)
+				}
+			}
+			assertOnlyOwnSecrets(t, yml, target)
+			if !strings.Contains(yml, "DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}") {
+				t.Error("Doppler-first token missing")
+			}
+			if got := strings.Count(yml, "nextdeploy apply"); (target == TargetCloudflare) != (got == 1) {
+				t.Errorf("`nextdeploy apply` count = %d for %s; only cloudflare runs apply", got, target)
+			}
+		})
+	}
+}
+
+func assertOnlyOwnSecrets(t *testing.T, yml, target string) {
+	t.Helper()
+	for other, secrets := range secretsByTarget {
+		for _, sec := range secrets {
+			has := strings.Contains(yml, "secrets."+sec+" ")
+			if other == target && !has {
+				t.Errorf("missing own secret %s", sec)
+			}
+			if other != target && has {
+				t.Errorf("%s workflow wires %s secret %s", target, other, sec)
+			}
+		}
+	}
+}
+
+func TestRenderDeployWorkflow_AutoIsMultiTarget(t *testing.T) {
+	for _, target := range []string{"", "auto", " AUTO "} {
+		yml := RenderDeployWorkflow(target)
+		for _, want := range []string{"id: detect", "Deploy to Cloudflare", "Deploy to AWS", "Deploy to VPS"} {
+			if !strings.Contains(yml, want) {
+				t.Errorf("target %q: multi-target workflow missing %q", target, want)
+			}
+		}
+	}
+	if !strings.Contains(RenderDeployWorkflow("auto"), `NEXTDEPLOY_TARGET_TYPE: "auto"`) {
+		t.Error("auto target should be passed to the detect step")
+	}
+}
+
+func TestSingleTarget(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"vps", true}, {"cloudflare", true}, {"aws", true}, {" VPS ", true},
+		{"", false}, {"auto", false}, {"serverless", false}, {"gcp", false},
+	} {
+		if got := SingleTarget(tc.in); got != tc.want {
+			t.Errorf("SingleTarget(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Every renderer must install with the repo's own package manager; a yarn
+// repo has no package-lock.json, so falling through to `npm ci` fails.
+func TestInstallStep_CoversEveryPackageManager(t *testing.T) {
+	for name, yml := range map[string]string{
+		"github":     RenderDeployWorkflow(),
+		"github-vps": RenderDeployWorkflow(TargetVPS),
+		"gitlab":     RenderGitLabCIWorkflow(),
+		"preview":    RenderPreviewWorkflow(),
+	} {
+		for _, want := range []string{
+			"[ -f bun.lock ]",
+			"pnpm install --frozen-lockfile",
+			"[ -f yarn.lock ]",
+			"yarn install --immutable",       // yarn berry
+			"yarn install --frozen-lockfile", // yarn classic
+			"npm ci",
+		} {
+			if !strings.Contains(yml, want) {
+				t.Errorf("%s workflow install step missing %q", name, want)
+			}
+		}
 	}
 }
