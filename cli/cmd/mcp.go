@@ -455,7 +455,7 @@ func (a toolArgs) boolean(k string, def bool) bool {
 }
 
 // integer accepts JSON numbers (float64) and numeric strings.
-func (a toolArgs) integer(k string) (int, bool, error) {
+func (a toolArgs) integer(k string) (n int, present bool, err error) {
 	switch v := a[k].(type) {
 	case nil:
 		return 0, false, nil
@@ -465,7 +465,7 @@ func (a toolArgs) integer(k string) (int, bool, error) {
 		}
 		return int(v), true, nil
 	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
+		n, err = strconv.Atoi(strings.TrimSpace(v))
 		if err != nil {
 			return 0, true, fmt.Errorf("%s must be an integer", k)
 		}
@@ -530,11 +530,15 @@ func (s *mcpServer) handleToolCall(ctx context.Context, req *rpcRequest) {
 	s.sendToolResult(req.ID, payload, isErr)
 }
 
-func toolError(msg string) (interface{}, bool, *rpcError) {
+func toolError(msg string) (payload interface{}, isErr bool, rpcErr *rpcError) {
 	return map[string]interface{}{"error": msg}, true, nil
 }
 
-func (s *mcpServer) callTool(ctx context.Context, name string, a toolArgs) (interface{}, bool, *rpcError) {
+// callTool is the dispatcher for every MCP tool: one flat switch arm per tool,
+// each validating its own args and mapping to one CLI invocation.
+//
+//nolint:gocognit,gocyclo,cyclop,funlen,maintidx // a flat per-tool switch; splitting it would scatter the tool table.
+func (s *mcpServer) callTool(ctx context.Context, name string, a toolArgs) (result interface{}, isErr bool, rpcErr *rpcError) {
 	known := false
 	for _, t := range getMCPTools() {
 		if t.Name == name {
@@ -852,7 +856,7 @@ type cliResult struct {
 	Err      error
 }
 
-func (r cliResult) toPayload() map[string]interface{} {
+func (r *cliResult) toPayload() map[string]interface{} {
 	out := map[string]interface{}{
 		"command":   r.Command,
 		"exit_code": r.ExitCode,
@@ -890,7 +894,7 @@ func runNextdeployCLI(ctx context.Context, dir string, timeout time.Duration, ar
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, exe, args...)
+	cmd := exec.CommandContext(runCtx, exe, args...) // #nosec G204 -- re-executes our own binary with validated args
 	cmd.Dir = dir
 	// No stdin: anything that tries to prompt gets EOF and fails instead of hanging.
 	cmd.Stdin = nil
@@ -920,7 +924,7 @@ func runNextdeployCLI(ctx context.Context, dir string, timeout time.Duration, ar
 	return res
 }
 
-var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
 
 func stripANSI(s string) string { return ansiPattern.ReplaceAllString(s, "") }
 
@@ -974,14 +978,14 @@ func mergeMCPConfig(path string, entry map[string]interface{}) error {
 	servers["nextdeploy"] = entry
 	doc["mcpServers"] = servers
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
 func scaffoldMCPConfig(client string) {

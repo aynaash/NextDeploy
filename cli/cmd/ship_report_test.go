@@ -12,10 +12,10 @@ import (
 	"github.com/aynaash/nextdeploy/shared/nextbuild"
 )
 
-func withShipJSON(t *testing.T) (*bytes.Buffer, *int) {
+func withShipJSON(t *testing.T) (out *bytes.Buffer, exitCode *int) {
 	t.Helper()
-	var out bytes.Buffer
-	exitCode := -1
+	var buf bytes.Buffer
+	code := -1
 	oldJSON, oldOut, oldExit, oldStdout := shipJSON, shipJSONOut, shipExit, os.Stdout
 	t.Cleanup(func() {
 		shipJSON, shipJSONOut, shipExit, os.Stdout = oldJSON, oldOut, oldExit, oldStdout
@@ -25,9 +25,9 @@ func withShipJSON(t *testing.T) (*bytes.Buffer, *int) {
 	if os.Stdout != os.Stderr {
 		t.Fatal("--json mode must point os.Stdout at stderr during the run")
 	}
-	shipJSONOut = &out
-	shipExit = func(code int) { exitCode = code }
-	return &out, &exitCode
+	shipJSONOut = &buf
+	shipExit = func(c int) { code = c }
+	return &buf, &code
 }
 
 func TestShipFailEmitsReport(t *testing.T) {

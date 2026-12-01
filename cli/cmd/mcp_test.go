@@ -446,7 +446,7 @@ func TestExtractJSON(t *testing.T) {
 
 func TestMergeMCPConfigKeepsOtherServers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".mcp.json")
-	_ = os.WriteFile(path, []byte(`{"mcpServers":{"other":{"command":"x"}},"extra":true}`), 0o644)
+	_ = os.WriteFile(path, []byte(`{"mcpServers":{"other":{"command":"x"}},"extra":true}`), 0o600)
 
 	if err := mergeMCPConfig(path, mcpServerEntry("nextdeploy")); err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestMergeMCPConfigKeepsOtherServers(t *testing.T) {
 		t.Errorf("merge lost data: %s", data)
 	}
 
-	_ = os.WriteFile(path, []byte(`{broken`), 0o644)
+	_ = os.WriteFile(path, []byte(`{broken`), 0o600)
 	if err := mergeMCPConfig(path, mcpServerEntry("nextdeploy")); err == nil {
 		t.Error("expected an error for invalid JSON instead of overwriting it")
 	}
