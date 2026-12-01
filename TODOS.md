@@ -1,121 +1,62 @@
-# NextDeploy — Pending Fixes & TODOs
+# NextDeploy — Open Work
+
+Only open items live here. When something ships, delete its entry; git history
+keeps the record. Never paste credentials into this file.
+
+Last reviewed: 2026-12-01.
 
 ---
 
-## 1. Secret value leaking into audit log (security bug)
+## 1. Guided setup for root-only servers (needs a product decision)
 
-**Severity:** High — plaintext secrets (database URLs, API keys) are written to `/var/log/nextdeployd/audit.log` on every `secrets get` call.
+`cli/cmd/prepare.go` (`rootCredentialBlocked`) refuses to provision over a `root`
+SSH login unless `--allow-root` is passed. Many fresh VPS images only offer root,
+so first-time users hit this wall.
 
-**Root cause chain:**
+Proposal: with the user's consent, use root once to create a `nextdeploy` user
+(SSH key copied, sudoers entry validated with `visudo -c`), reconnect as that
+user, run the normal plan, and record `ssh.user: nextdeploy`. Steps must be safe
+to re-run. A non-interactive `--bootstrap-user[=<name>]` flag covers CI.
 
-- `daemon/internal/daemon/secrets_handler.go` — `getSecret()` returns the raw secret value as `resp.Message` (this is correct for the CLI round-trip, the caller needs it).
-- `daemon/internal/daemon/command_handler.go` line ~293 — `HandleCommand` unconditionally copies `resp.Message` into `AuditEntry.ErrorDetails` for every command type, including `secrets get`.
-
-```
-// current code — the problem
-ch.auditLogger.Log(AuditEntry{
-    CommandType:    cmd.Type,
-    ClientIdentity: clientIdentity,
-    Result:         fmt.Sprintf("%v", resp.Success),
-    ErrorDetails:   resp.Message,  // ← raw secret ends up here
-    Args:           cmd.Args,
-})
-```
-
-**Suggested fix — `command_handler.go`**
-
-Before the `auditLogger.Log(...)` call, build a sanitised `auditMessage` string:
-
-- If `cmd.Type == "secrets"` and the action arg is `"get"` or `"list"`, set `auditMessage` to a fixed string like `"secret value retrieved"` (or just `""` to omit the field entirely via `omitempty`).
-- For every other command, use `resp.Message` as today.
-
-```go
-auditMessage := resp.Message
-if cmd.Type == "secrets" {
-    action, _ := StringArg(cmd.Args, "action")
-    if action == "get" || action == "list" {
-        auditMessage = "secret value retrieved"
-    }
-}
-
-ch.auditLogger.Log(AuditEntry{
-    CommandType:    cmd.Type,
-    ClientIdentity: clientIdentity,
-    Result:         fmt.Sprintf("%v", resp.Success),
-    ErrorDetails:   auditMessage,
-    Args:           cmd.Args,
-})
-```
-
-Also check `Args` — the audit log already serialises `cmd.Args` which includes the `key` name (acceptable) but should never include the `value`. Confirm `setSecret` does not pass the value in `cmd.Args` before the daemon receives it; if it does, strip the `value` key from `cmd.Args` before logging.
-
-**Immediate action:** rotate the Neon database password `npg_Sd6p9zReMrZW` — it was written to the audit log in plaintext and is now in your terminal history from this session.
+Open questions:
+- Full sudo or a command allowlist for the new user?
+- Should `prepare` ever offer to disable root SSH, or only recommend it?
+- Keep `--allow-root` as an escape hatch? (Suggested: yes, but the error message
+  points at the bootstrap first.)
 
 ---
 
-## 2. Log disk management (issue #75 / TODO in `cli/cmd/logs.go` line 180)
+## 2. Cloudflare (nextserver / Turbopack engine)
 
-**Current state:** Logs in `/var/log/nextdeployd/` (audit.log, nextdeployd.log) grow unbounded. The Caddy logs already have logrotate configured via `daemon/internal/prepare/plan.go` → `templates.go` (`logrotateCaddy`). The nextdeployd logs do not.
+Found in the 2026-12-01 review. Ordered by risk. The legacy (webpack) engine is
+maintenance-only: webpack builds get an upgrade notice, not parity work.
 
-**Suggested fix — mirror what Caddy already does**
-
-### Step A — add a `logrotateNextdeployd` template to `daemon/internal/prepare/templates.go`
-
-Pattern it after `logrotateCaddy` but use `postrotate` instead of `copytruncate` because nextdeployd can be signalled to reopen its log file (or just restarted):
-
-```
-/var/log/nextdeployd/*.log {
-  daily
-  rotate 14
-  compress
-  delaycompress
-  missingok
-  notifempty
-  postrotate
-    systemctl reload nextdeployd 2>/dev/null || true
-  endscript
-}
-```
-
-Rotate 14 is a reasonable default (two weeks). Adjust to taste.
-
-### Step B — install the logrotate policy in `daemon/internal/prepare/plan.go`
-
-Add a new plan step after the existing Caddy logrotate step:
-
-```go
-{
-    Name: "Install logrotate policy for /var/log/nextdeployd",
-    Done: func(h Host) bool { return h.Exists("/etc/logrotate.d/nextdeployd") },
-    Apply: func(h Host) error {
-        return h.WriteFile("/etc/logrotate.d/nextdeployd", []byte(logrotateNextdeployd), 0o644)
-    },
-},
-```
-
-This runs during `nextdeploy plan --apply` (provisioning), so existing servers will pick it up on the next plan run.
-
-### Step C — remove the TODO comment from `cli/cmd/logs.go` line 180
-
-Once the logrotate policy is installed by the plan, the TODO is resolved. Delete the comment line.
-
-### Optional — disk threshold warning in `nextdeploy logs`
-
-If you want the proactive warning the issue mentions (alert before the disk fills, not just rotate after), add a check at the top of `logsVPS()` before streaming:
-
-- SSH to the server and run `df -k /var/log` to get used/total bytes.
-- If used > 80% of total, print a yellow warning to stderr before tailing.
-- This is non-blocking — it warns but still streams logs.
-
-This is optional and can be a follow-up. The logrotate policy above is the essential fix.
-
----
-
-## Files to change
-
-| File | Change |
-|------|--------|
-| `daemon/internal/daemon/command_handler.go` | Sanitise `auditMessage` before `auditLogger.Log()` for `secrets get/list` |
-| `daemon/internal/prepare/templates.go` | Add `logrotateNextdeployd` const |
-| `daemon/internal/prepare/plan.go` | Add plan step to install `/etc/logrotate.d/nextdeployd` |
-| `cli/cmd/logs.go` | Remove TODO comment at line 180 once logrotate step lands |
+1. **Prerendered pages skip `proxy.ts`.** `runtime_src/nextserver/nextserver_driver.mjs`
+   serves SSG HTML and `/public/*` from R2 before `NextNodeServer` runs, so
+   proxy auth and next.config `redirects`/`headers` don't apply to those pages.
+   Only short-circuit when the app has no proxy/middleware and no redirect/header
+   rules, and drop the non-Next `/public/<key>` route.
+2. **On-demand revalidation doesn't clear pages.** `cf_cache_handler.mjs` `get()`
+   ignores `x-next-cache-tags` (page entries) and `ctx.tags`/`softTags` (fetch
+   entries), so `revalidatePath`/`revalidateTag` keep serving stale content.
+   The driver's `manifest.isr.pathTags` check reads a field that is never emitted.
+3. **`"use cache"` falls back to in-memory.** The handler is registered under
+   `Default`/`Remote`; Next reads `DefaultCache`/`RemoteCache` and expects the V2
+   handler interface.
+4. **`require()` of node builtins returns a namespace object.** In
+   `adapter/adapter.go` (node-native wrapper), `require("events")` is not a
+   constructor, which breaks `ws`, `node-fetch` v2 and similar CJS packages.
+5. **`/_next/image` serves non-images.** `runtime_src/image.mjs` doesn't check
+   the upstream content type, doesn't negotiate `Accept`, and doesn't limit
+   `w` to the configured sizes.
+6. **`bundle.wasm_modules` and `bundle.vfs_include` are accepted but do nothing.**
+   Wasm imports compile to a path string; `CompileOpts.VFSInclude` is never read.
+   VFS files over 2 MiB are dropped silently.
+7. **Smaller items**
+   - Secrets Store sync always POSTs secrets (no update path; lookup not paginated).
+   - D1 migrations: no lock, no checksum, no per-file transaction.
+   - DNS: drift on multi-value A/AAAA/TXT records makes apply fail; MX priority
+     isn't compared.
+   - R2 custom domain: a 409 is treated as success even if another bucket owns it.
+   - `tail`: one goroutine leaks per reconnect.
+   - No test pins release pruning to after a live Worker in `DeployCompute`.
