@@ -91,13 +91,14 @@ type CloudflareProvider struct {
 	// using a long-lived R2_SECRET_ACCESS_KEY. The parent key authorizes
 	// the scope; the temp creds expire in ~1 hour.
 	r2ParentKeyID       string
-	environment         string       // populated in Initialize
-	provisioned         *resourceMap // standalone resource name → CF UUID, populated by ProvisionResources
-	consumersWired      bool         // queue consumers are recorded in provisioned (set after wireQueueConsumers)
-	bundleSizeKB        int64        // populated after BuildWorkerBundle for reports
-	bundleGzipKB        int64        // populated after BuildWorkerBundle for reports
-	assetsCompletionJWT string       // populated when static_assets.mode == "workers_assets"
-	canaryPercent       int          // 1..99 for gradual canary rollouts; 0 for standard 100% deploy
+	environment         string            // populated in Initialize
+	provisioned         *resourceMap      // standalone resource name → CF UUID, populated by ProvisionResources
+	consumersWired      bool              // queue consumers are recorded in provisioned (set after wireQueueConsumers)
+	bundleSizeKB        int64             // populated after BuildWorkerBundle for reports
+	bundleGzipKB        int64             // populated after BuildWorkerBundle for reports
+	assetsCompletionJWT string            // populated when static_assets.mode == "workers_assets"
+	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy
+	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune
 
 	// pendingSecrets holds secrets staged via UpdateSecrets() that have not
 	// yet been folded into a Worker upload. DeployCompute reads them, emits
@@ -619,10 +620,34 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 		p.log.Info("R2 asset sync: %d uploaded to %s", uploaded, bucketName)
 	}
 
+	// Don't record or prune releases yet: the Worker that references this
+	// asset version isn't live until DeployCompute succeeds. Pruning here let
+	// failed compute deploys use up retention slots until the live Worker's
+	// own assets were deleted.
 	if meta != nil && meta.AssetVersion != "" {
-		p.pruneOldR2Releases(ctx, bucketName, meta.AssetVersion, 5)
+		p.pendingRelease = &pendingR2Release{bucket: bucketName, version: meta.AssetVersion}
 	}
 	return nil
+}
+
+// pendingR2Release is an asset version uploaded by DeployStatic whose release
+// bookkeeping (index.json + pruning) waits for a successful DeployCompute.
+type pendingR2Release struct {
+	bucket  string
+	version string
+}
+
+const r2ReleasesRetained = 5
+
+// commitPendingRelease records the now-live asset version and prunes releases
+// beyond the retention window. Called once the new Worker is serving.
+func (p *CloudflareProvider) commitPendingRelease(ctx context.Context) {
+	rel := p.pendingRelease
+	p.pendingRelease = nil
+	if rel == nil {
+		return
+	}
+	p.pruneOldR2Releases(ctx, rel.bucket, rel.version, r2ReleasesRetained)
 }
 
 const mutableAssetPrefix = "_nextdeploy/releases/"
@@ -911,7 +936,9 @@ func computeDeployHash(bundleSum [32]byte, meta workers.ScriptUpdateParamsMetada
 }
 
 // workerAlreadyAtHash returns true when the named Worker's tags include
-// `nextdeploy-deploy-hash:<hash>`. Returns false on any read error
+// `nextdeploy-deploy-hash:<hash>` AND all traffic goes to a single version.
+// The tag is written only by a full upload; a split (canary) deployment means
+// the live state no longer matches it. Returns false on any read error
 // (script doesn't exist yet, permission issue, etc.) — safer to upload
 // when in doubt than to skip and serve stale code.
 func (p *CloudflareProvider) workerAlreadyAtHash(ctx context.Context, workerName, hash string) bool {
@@ -921,18 +948,40 @@ func (p *CloudflareProvider) workerAlreadyAtHash(ctx context.Context, workerName
 	if err != nil || settings == nil {
 		return false
 	}
-	want := deployHashTagPrefix + hash
-	return slices.Contains(settings.Tags, want)
+	if !slices.Contains(settings.Tags, deployHashTagPrefix+hash) {
+		return false
+	}
+	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
+		AccountID: cloudflare.F(p.accountID),
+	})
+	if err != nil || list == nil || len(list.Deployments) == 0 {
+		return false
+	}
+	live := list.Deployments[0].Versions
+	return len(live) == 1 && live[0].Percentage >= 100
 }
 
 // tagWorkerDeployHash writes our deploy-hash tag onto the Worker,
 // preserving any user tags. Called after a successful upload so the next
 // deploy can skip when nothing relevant changed.
-//
-// We Get current tags first, drop any old `nextdeploy-deploy-hash:` entry,
-// append the fresh one, and PATCH back. This is safe even if the Worker
-// has no tags yet (the slice just starts empty).
 func (p *CloudflareProvider) tagWorkerDeployHash(ctx context.Context, workerName, hash string) error {
+	return p.setDeployHashTag(ctx, workerName, hash)
+}
+
+// invalidateDeployHash removes the deploy-hash tag after an operation that
+// changes the live version without a full upload (canary, promote, rollback).
+// Otherwise re-shipping the build the tag describes would be skipped as
+// "unchanged" while a different version keeps serving.
+func (p *CloudflareProvider) invalidateDeployHash(ctx context.Context, workerName, reason string) {
+	if err := p.setDeployHashTag(ctx, workerName, ""); err != nil {
+		p.log.Warn("%s: could not clear the deploy-hash tag on %s (%v). The next `ship` of an unchanged build may be skipped; "+
+			"pass a code or config change, or re-run after fixing permissions.", reason, workerName, err)
+	}
+}
+
+// setDeployHashTag replaces any `nextdeploy-deploy-hash:` tag on the Worker
+// with one for hash, or removes it when hash is empty. User tags are kept.
+func (p *CloudflareProvider) setDeployHashTag(ctx context.Context, workerName, hash string) error {
 	current, err := p.cf.Workers.Scripts.Settings.Get(ctx, workerName, workers.ScriptSettingGetParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
@@ -945,7 +994,9 @@ func (p *CloudflareProvider) tagWorkerDeployHash(ctx context.Context, workerName
 			tags = append(tags, t)
 		}
 	}
-	tags = append(tags, deployHashTagPrefix+hash)
+	if hash != "" {
+		tags = append(tags, deployHashTagPrefix+hash)
+	}
 
 	_, err = p.cf.Workers.Scripts.Settings.Edit(ctx, workerName, workers.ScriptSettingEditParams{
 		AccountID: cloudflare.F(p.accountID),
@@ -1168,6 +1219,10 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 			p.pendingSecrets = nil
 		}
 	}
+
+	// The new Worker (full upload, canary, or unchanged) now serves this asset
+	// version, so it's safe to record it and prune old releases.
+	p.commitPendingRelease(ctx)
 
 	p.reconcileWorkerSubdomain(ctx, workerName, cfBlock)
 
@@ -1655,6 +1710,7 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 	if err != nil {
 		return fmt.Errorf("failed to activate previous deployment: %w", err)
 	}
+	p.invalidateDeployHash(ctx, workerName, "rollback")
 
 	// Purge the edge cache so the rolled-back version is served immediately
 	// (the Provider contract promises this). Non-fatal — the version swap

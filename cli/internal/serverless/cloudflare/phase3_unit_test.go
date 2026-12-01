@@ -106,12 +106,43 @@ func TestMeasureBundleSizesAndDiscoverWasm(t *testing.T) {
 	}
 }
 
-func TestPickCanaryOrNewestVersion(t *testing.T) {
-	versions := []workers.DeploymentVersion{
-		{VersionID: "v-stable", Percentage: 90},
-		{VersionID: "v-canary", Percentage: 10},
+func TestPickNewestVersion(t *testing.T) {
+	cases := []struct {
+		name     string
+		versions []workers.DeploymentVersion
+		numbers  map[string]float64
+		want     string
+	}{
+		{
+			name:     "small canary",
+			versions: []workers.DeploymentVersion{{VersionID: "v-stable", Percentage: 90}, {VersionID: "v-canary", Percentage: 10}},
+			numbers:  map[string]float64{"v-stable": 7, "v-canary": 8},
+			want:     "v-canary",
+		},
+		{
+			// --canary 60: the new build holds the majority. Picking by lowest
+			// percentage promoted the OLD version here.
+			name:     "majority canary",
+			versions: []workers.DeploymentVersion{{VersionID: "v-old", Percentage: 40}, {VersionID: "v-new", Percentage: 60}},
+			numbers:  map[string]float64{"v-old": 3, "v-new": 4},
+			want:     "v-new",
+		},
+		{
+			name:     "even split",
+			versions: []workers.DeploymentVersion{{VersionID: "v-b", Percentage: 50}, {VersionID: "v-a", Percentage: 50}},
+			numbers:  map[string]float64{"v-a": 10, "v-b": 11},
+			want:     "v-b",
+		},
 	}
-	if got := pickCanaryOrNewestVersion(versions); got != "v-canary" {
-		t.Fatalf("got %q, want v-canary", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := pickNewestVersion(tc.versions, tc.numbers)
+			if err != nil || got != tc.want {
+				t.Fatalf("pickNewestVersion = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := pickNewestVersion([]workers.DeploymentVersion{{VersionID: "x"}}, map[string]float64{}); err == nil {
+		t.Fatal("expected an error when a version number is unknown")
 	}
 }
