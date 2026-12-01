@@ -41,6 +41,13 @@ func (p *CloudflareProvider) deployCanaryVersion(
 	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
+	// Only a Worker that genuinely has no deployment yet may fall back to a
+	// full 100% upload. Any other failure (403 missing scope, 5xx, timeout)
+	// must abort: silently promoting an untested build to all traffic is the
+	// exact outcome a canary exists to prevent.
+	if err != nil && !isCFNotFound(err) {
+		return false, fmt.Errorf("canary: could not read live deployments for %s (refusing to fall back to a 100%% rollout): %w", workerName, err)
+	}
 	if err != nil || list == nil || len(list.Deployments) == 0 || len(list.Deployments[0].Versions) == 0 {
 		p.log.Info("No active Worker deployment found for %s — deploying initial version at 100%% instead of %d%% canary", workerName, pct)
 		return true, nil
@@ -69,6 +76,7 @@ func (p *CloudflareProvider) deployCanaryVersion(
 	}
 	p.log.Info("Canary rollout active on %s: %d%% → %s, %d%% → %s (run `nextdeploy promote` to shift 100%%)",
 		workerName, pct, newVersionID, 100-pct, currentVersionID)
+	p.invalidateDeployHash(ctx, workerName, "canary")
 	return false, nil
 }
 
@@ -190,10 +198,13 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 		return "", fmt.Errorf("worker %s has no deployments to promote", workerName)
 	}
 	latest := list.Deployments[0]
-	targetVersionID := pickCanaryOrNewestVersion(latest.Versions)
-	if len(latest.Versions) == 1 && latest.Versions[0].Percentage >= 100 {
-		p.log.Info("Worker %s version %s is already receiving 100%% of traffic", workerName, targetVersionID)
-		return targetVersionID, nil
+	if len(latest.Versions) == 1 {
+		p.log.Info("Worker %s version %s is already receiving 100%% of traffic", workerName, latest.Versions[0].VersionID)
+		return latest.Versions[0].VersionID, nil
+	}
+	targetVersionID, err := p.newestVersionInDeployment(ctx, workerName, latest.Versions)
+	if err != nil {
+		return "", err
 	}
 
 	_, err = p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
@@ -208,6 +219,7 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 	if err != nil {
 		return "", fmt.Errorf("promote version %s on %s: %w", targetVersionID, workerName, err)
 	}
+	p.invalidateDeployHash(ctx, workerName, "promote")
 	if err := p.InvalidateCache(ctx, cfg); err != nil {
 		p.log.Warn("Promote: cache invalidation failed (non-fatal): %v", err)
 	}
@@ -215,20 +227,39 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 	return targetVersionID, nil
 }
 
-// pickCanaryOrNewestVersion picks the minority (canary) version in a split
-// deployment (so `promote` advances the canary to 100%), or the sole version
-// if traffic is not split.
-func pickCanaryOrNewestVersion(versions []workers.DeploymentVersion) string {
-	if len(versions) == 1 {
-		return versions[0].VersionID
-	}
-	// In a 2-version split, the newer canary is typically the second entry or
-	// the lower-percentage entry; pick the lowest non-zero percentage.
-	best := versions[len(versions)-1]
+// newestVersionInDeployment returns the most recently uploaded version in a
+// split deployment — the canary `promote` should advance to 100%. Traffic share
+// says nothing about which version is new (a `--canary 60` gives the new build
+// the majority), so it compares the per-script version numbers, which
+// Cloudflare increments on every upload.
+func (p *CloudflareProvider) newestVersionInDeployment(ctx context.Context, workerName string, versions []workers.DeploymentVersion) (string, error) {
+	numbers := make(map[string]float64, len(versions))
 	for _, v := range versions {
-		if v.Percentage > 0 && v.Percentage < best.Percentage {
-			best = v
+		info, err := p.cf.Workers.Scripts.Versions.Get(ctx, workerName, v.VersionID, workers.ScriptVersionGetParams{
+			AccountID: cloudflare.F(p.accountID),
+		})
+		if err != nil {
+			return "", fmt.Errorf("promote: read version %s of %s: %w", v.VersionID, workerName, err)
+		}
+		numbers[v.VersionID] = info.Number
+	}
+	return pickNewestVersion(versions, numbers)
+}
+
+// pickNewestVersion returns the version with the highest version number.
+func pickNewestVersion(versions []workers.DeploymentVersion, numbers map[string]float64) (string, error) {
+	best, bestNum := "", -1.0
+	for _, v := range versions {
+		n, ok := numbers[v.VersionID]
+		if !ok {
+			return "", fmt.Errorf("no version number for %s", v.VersionID)
+		}
+		if n > bestNum {
+			best, bestNum = v.VersionID, n
 		}
 	}
-	return best.VersionID
+	if best == "" {
+		return "", fmt.Errorf("deployment has no versions")
+	}
+	return best, nil
 }

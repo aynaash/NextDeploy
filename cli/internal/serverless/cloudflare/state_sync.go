@@ -175,11 +175,20 @@ func (p *CloudflareProvider) loadResourceManifest(path string, key []byte) (*cfs
 		return manifest, nil
 	}
 	if !p.remoteStateEnabled() {
-		// Key was derived from fallback p.apiToken. When token rotation occurs or
-		// local state is encrypted with an older token, decryption fails. Treat
-		// the local cache as stale/invalidated, warn, and refresh state from
-		// Cloudflare API instead of blocking the entire ship process.
-		p.log.Warn("Local Cloudflare state (%s) could not be decrypted with current API token (token rotated or state invalid); invalidating local cache and refreshing from Cloudflare: %v", path, err)
+		// Key was derived from fallback p.apiToken. When the token is rotated (or
+		// the file is corrupt) decryption fails. Don't block ship/apply over it,
+		// but never silently discard the records either: move the unreadable
+		// file aside so the next save can't overwrite it, and let teardown refuse
+		// to report success while it exists (see unreadableStateBackups).
+		backup, qErr := quarantineUnreadableState(path)
+		if qErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("could not preserve unreadable state file: %w", qErr))
+		}
+		p.log.Warn("Local Cloudflare state (%s) could not be decrypted with the current API token "+
+			"(token rotated or file corrupt): %v. It was moved to %s and a fresh manifest is being used. "+
+			"Resources recorded only in that file are no longer tracked: `nextdeploy destroy` will not "+
+			"delete them. To recover, decrypt it with the previous token, or set %s for token-independent state.",
+			path, err, backup, cfStateKeyEnv)
 		return cfstate.New(), nil
 	}
 	if p.apiToken == "" {
@@ -201,6 +210,28 @@ func (p *CloudflareProvider) loadResourceManifest(path string, key []byte) (*cfs
 	}
 	p.log.Info("Migrated local Cloudflare state to shared encryption key")
 	return legacy, nil
+}
+
+const unreadableStateSuffix = ".unreadable-"
+
+// quarantineUnreadableState renames a state file that failed to decrypt to
+// "<path>.unreadable-<UTC timestamp>" and returns the new path.
+func quarantineUnreadableState(path string) (string, error) {
+	backup := path + unreadableStateSuffix + time.Now().UTC().Format("20060102T150405.000000000Z")
+	if err := os.Rename(path, backup); err != nil {
+		return "", err
+	}
+	return backup, nil
+}
+
+// unreadableStateBackups lists quarantined state files for path, from this or
+// any earlier run.
+func unreadableStateBackups(path string) []string {
+	matches, err := filepath.Glob(path + unreadableStateSuffix + "*")
+	if err != nil {
+		return nil
+	}
+	return matches
 }
 
 func mergeResourceManifests(local, remote *cfstate.Manifest) *cfstate.Manifest {

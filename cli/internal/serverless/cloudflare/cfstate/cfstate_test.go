@@ -161,3 +161,47 @@ func TestTombstoneProtectedAndConfigHash(t *testing.T) {
 		t.Fatalf("AllRecords should include tombstones, got %d", len(m.AllRecords()))
 	}
 }
+
+func TestSave_AtomicOverwriteLeavesNoTempFiles(t *testing.T) {
+	key := make([]byte, 32)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state", "cf-state.json.enc")
+
+	first := New()
+	first.Set("d1", "db", "uuid-1", "2026-12-01T00:00:00Z")
+	if err := Save(path, first, key); err != nil {
+		t.Fatal(err)
+	}
+	second := New()
+	second.Set("d1", "db", "uuid-2", "2026-12-01T00:00:01Z")
+	second.Set("kv", "ns", "ns-1", "2026-12-01T00:00:01Z")
+	if err := Save(path, second, key); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Load(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := got.Get("d1", "db"); rec.ID != "uuid-2" || len(got.List()) != 2 {
+		t.Fatalf("overwrite not applied: %+v", got.List())
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("expected only the state file, found %v", names)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("state file mode = %o, want 600", perm)
+	}
+}

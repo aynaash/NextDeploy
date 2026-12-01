@@ -60,6 +60,7 @@ func (p *CloudflareProvider) ensureAIGateway(ctx context.Context, decl config.CF
 	if err != nil {
 		return "", fmt.Errorf("ai_gateway %q: create: %w", decl.Slug, err)
 	}
+	p.markCreated("ai_gateway", decl.Slug)
 	p.log.Info("AI Gateway created: %s", created.ID)
 	return created.ID, nil
 }

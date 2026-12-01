@@ -75,6 +75,7 @@ func (p *CloudflareProvider) ensureSecretsStore(ctx context.Context, cfg *config
 			return "", fmt.Errorf("create secrets_store %q: %w", decl.Name, err)
 		}
 		id = resp.Result.ID
+		p.markCreated("secrets_store", decl.Name)
 		p.log.Info("Secrets Store created: %s (id=%s)", decl.Name, id)
 	} else {
 		p.log.Info("Secrets Store already exists: %s (id=%s)", decl.Name, id)

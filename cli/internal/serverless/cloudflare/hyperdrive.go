@@ -106,6 +106,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(ctx context.Context, cfg *
 	if err != nil {
 		return "", "", fmt.Errorf("create hyperdrive %q: %w", decl.Name, err)
 	}
+	p.markCreated("hyperdrive", decl.Name)
 	p.log.Info("Hyperdrive config created: %s (id=%s)", decl.Name, created.ID)
 	return created.ID, cfgHash, nil
 }
@@ -227,9 +228,15 @@ func resolveHyperdriveOriginWithConfig(decl config.CFHyperdriveResource, cfg *co
 		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: origin or origin_env is required", decl.Name)
 	}
 
+	// The origin carries the database password. Register it for log redaction
+	// before parsing, and never echo parser output: *url.Error embeds the whole
+	// URL, and even its inner error quotes the offending escape (e.g. "%zz"),
+	// which is part of the password.
+	sensitive.Register(raw)
 	u, err := url.Parse(raw)
 	if err != nil {
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: parse origin: %w", decl.Name, err)
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: parse origin: not a valid URL "+
+			"(percent-encode special characters in the user and password, e.g. %% as %%25, @ as %%40)", decl.Name)
 	}
 
 	scheme := strings.ToLower(u.Scheme)

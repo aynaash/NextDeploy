@@ -64,11 +64,26 @@ function getInternalTriggerToken() {
   return _internalTriggerToken;
 }
 
+// isInternalTriggerPath reports whether a request targets the cron or queue
+// trigger routes. It normalises before matching: an exact match on the raw
+// pathname let "/<basePath>/api/cron", "/api/cron/" (trailingSlash) or a
+// percent-encoded path reach the handler without the internal token.
+function isInternalTriggerPath(pathname) {
+  let p = pathname;
+  try {
+    p = decodeURIComponent(pathname);
+  } catch {
+    return true; // malformed encoding: treat as protected
+  }
+  p = p.toLowerCase().replace(/\/{2,}/g, "/");
+  return /(^|\/)api\/cron\/?$/.test(p) || /(^|\/)api\/queue(\/|$)/.test(p);
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (
-      (url.pathname === "/api/cron" || url.pathname.startsWith("/api/queue/")) &&
+      isInternalTriggerPath(url.pathname) &&
       request.headers.get("x-nextdeploy-internal") !== getInternalTriggerToken()
     ) {
       return new Response("Forbidden", { status: 403 });

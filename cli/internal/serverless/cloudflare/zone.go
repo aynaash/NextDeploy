@@ -50,10 +50,8 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 		if r.TTL <= target || r.TTL == 1 {
 			continue
 		}
-		_, editBody, err := buildDNSRecordBody(r.Name, string(r.Type), r.Content, s.MinTTL, r.Proxied)
-		if err != nil {
-			// unsupported types (SRV, MX, etc.) are skipped — we don't have a
-			// param shape for them yet, and rewriting them would lose data.
+		editBody, ok := zoneTTLEditBody(&r, s.MinTTL)
+		if !ok {
 			p.log.Info("zone_settings: skipping %s %s (type not supported by TTL override)", r.Type, r.Name)
 			continue
 		}
@@ -71,4 +69,28 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 	}
 	p.log.Info("Zone TTL pass complete: %s lowered %d record(s) to %ds", s.Zone, lowered, s.MinTTL)
 	return nil
+}
+
+// zoneTTLEditBody builds the edit body that lowers one existing record's TTL
+// while keeping everything else about it. Returns ok=false for types whose
+// full data we can't faithfully round-trip (SRV, CAA, …): those are skipped.
+//
+// MX must carry the record's own priority: the shared body builder defaults
+// MX priority to 10, so the TTL pass used to reset every MX record in the zone
+// to priority 10 and destroy the mail failover order.
+func zoneTTLEditBody(r *dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUnion, bool) {
+	var priority *int
+	switch string(r.Type) {
+	case "A", "AAAA", "CNAME", "TXT", "NS":
+	case "MX":
+		prio := int(r.Priority)
+		priority = &prio
+	default:
+		return nil, false
+	}
+	_, editBody, err := buildDNSRecordBodyWithPriority(r.Name, string(r.Type), r.Content, ttl, r.Proxied, priority)
+	if err != nil {
+		return nil, false
+	}
+	return editBody, true
 }
