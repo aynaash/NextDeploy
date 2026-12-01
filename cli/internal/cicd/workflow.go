@@ -20,7 +20,7 @@ const WorkflowPath = ".github/workflows/nextdeploy.yml"
 //
 // The generated workflows download this release's prebuilt binary and verify
 // its checksum. release-please updates this pin from the package manifest.
-const CLIVersion = "v1.2.1" // {x-release-please-version}
+const CLIVersion = "v1.3.0" // {x-release-please-version}
 
 // Deploy targets a workflow can be pinned to. Anything else (including "" and
 // "auto") renders the multi-target workflow that detects the target at runtime.
