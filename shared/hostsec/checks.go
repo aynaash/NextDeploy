@@ -24,7 +24,8 @@ type Options struct {
 }
 
 // Run executes every check.
-func Run(s System, opts Options) *Report {
+func Run(s System, o *Options) *Report {
+	opts := *o // defaults below must not leak into the caller's Options
 	if opts.LoginWindow == 0 {
 		opts.LoginWindow = 7 * 24 * time.Hour
 	}
@@ -46,16 +47,16 @@ func Run(s System, opts Options) *Report {
 	add(checkSSH(s)...)
 	fw := firewallActive(s)
 	add(checkFirewall(fw))
-	add(checkListeners(s, fw, opts)...)
+	add(checkListeners(s, fw, &opts)...)
 	add(checkProcesses(s)...)
-	add(checkAccounts(s, opts)...)
-	add(checkSSHKeys(s, opts)...)
-	add(checkWatchedFiles(s, opts)...)
-	add(checkServices(s, opts)...)
+	add(checkAccounts(s, &opts)...)
+	add(checkSSHKeys(s, &opts)...)
+	add(checkWatchedFiles(s, &opts)...)
+	add(checkServices(s, &opts)...)
 	add(checkLogins(s, opts.LoginWindow)...)
 	add(checkUpdates(s)...)
 	add(checkFail2ban(s)...)
-	add(checkIntegrity(s, opts)...)
+	add(checkIntegrity(s, &opts)...)
 	r.Finalize()
 	return r
 }
@@ -180,7 +181,7 @@ func isPublicBind(host string) bool {
 var expectedPublic = []string{"sshd", "sshd-session", "caddy", "systemd-resolve", "chronyd", "dhclient", "systemd-network", "systemd-timesyn", "ntpd"}
 var appProcs = []string{"node", "bun", "next-server", "MainThread"}
 
-func checkListeners(s System, fw string, opts Options) []Finding {
+func checkListeners(s System, fw string, opts *Options) []Finding {
 	var fs []Finding
 	var unexpected, app []string
 	for _, l := range listeners(s) {
@@ -233,39 +234,48 @@ var tempDirs = []string{"/tmp/", "/dev/shm/", "/var/tmp/", "/run/shm/"}
 
 var knownBusy = []string{"node", "bun", "caddy", "nextdeployd", "esbuild", "npm", "pnpm", "yarn", "apt", "dpkg", "dnf", "unattended-upgr", "packagekitd"}
 
+// procScan collects suspicious processes by category.
+type procScan struct {
+	fromTemp, miners, deleted, hogs []string
+}
+
+func (ps *procScan) inspect(s System, dir string, uptime float64) {
+	exe, err := os.Readlink(s.path(dir + "/exe"))
+	if err != nil {
+		return // kernel thread, or exited
+	}
+	commB, _ := s.read(dir + "/comm")
+	comm := strings.TrimSpace(string(commB))
+	desc := fmt.Sprintf("pid %s %s (%s)", filepath.Base(dir), comm, exe)
+	if isMiner(comm, exe) {
+		ps.miners = append(ps.miners, desc)
+	}
+	if hasAnyPrefix(exe, tempDirs) {
+		ps.fromTemp = append(ps.fromTemp, desc)
+	} else if strings.HasSuffix(exe, " (deleted)") {
+		ps.deleted = append(ps.deleted, desc)
+	}
+	if cpu := lifetimeCPU(s, dir, uptime); cpu > 80 && !slices.Contains(knownBusy, comm) {
+		ps.hogs = append(ps.hogs, fmt.Sprintf("%s — %.0f%% CPU on average", desc, cpu))
+	}
+}
+
+func isMiner(comm, exe string) bool {
+	lowerComm := strings.ToLower(comm)
+	lowerExe := strings.ToLower(filepath.Base(exe))
+	return slices.ContainsFunc(minerNames, func(m string) bool {
+		return m == lowerComm || strings.Contains(lowerExe, m)
+	})
+}
+
 func checkProcesses(s System) []Finding {
 	var fs []Finding
-	var fromTemp, miners, deleted, hogs []string
+	var ps procScan
 	uptime := readUptime(s)
 	for _, dir := range s.glob("/proc/[0-9]*") {
-		pid := filepath.Base(dir)
-		exe, err := os.Readlink(s.path(dir + "/exe"))
-		if err != nil {
-			continue // kernel thread, or exited
-		}
-		commB, _ := s.read(dir + "/comm")
-		comm := strings.TrimSpace(string(commB))
-		desc := fmt.Sprintf("pid %s %s (%s)", pid, comm, exe)
-		lowerComm := strings.ToLower(comm)
-		for _, m := range minerNames {
-			if strings.TrimSpace(m) == lowerComm || strings.Contains(strings.ToLower(filepath.Base(exe)), strings.TrimSpace(m)) {
-				miners = append(miners, desc)
-				break
-			}
-		}
-		for _, t := range tempDirs {
-			if strings.HasPrefix(exe, t) {
-				fromTemp = append(fromTemp, desc)
-				break
-			}
-		}
-		if strings.HasSuffix(exe, " (deleted)") && !hasAnyPrefix(exe, tempDirs) {
-			deleted = append(deleted, desc)
-		}
-		if cpu := lifetimeCPU(s, dir, uptime); cpu > 80 && !slices.Contains(knownBusy, comm) {
-			hogs = append(hogs, fmt.Sprintf("%s — %.0f%% CPU on average", desc, cpu))
-		}
+		ps.inspect(s, dir, uptime)
 	}
+	fromTemp, miners, deleted, hogs := ps.fromTemp, ps.miners, ps.deleted, ps.hogs
 	if len(miners) > 0 {
 		fs = append(fs, Finding{Severity: Critical, Check: "processes", Title: "Known crypto-miner / malware process running", Detail: miners,
 			Fix: "treat the server as compromised: snapshot it, rotate secrets and SSH keys, rebuild from a clean image"})
@@ -338,7 +348,7 @@ func lifetimeCPU(s System, dir string, uptime float64) float64 {
 
 // ── Accounts, keys, sudo/cron, services (baseline diffs) ─────────────────────
 
-func checkAccounts(s System, opts Options) []Finding {
+func checkAccounts(s System, opts *Options) []Finding {
 	var fs []Finding
 	data, err := s.read("/etc/passwd")
 	if err != nil {
@@ -373,7 +383,7 @@ func checkAccounts(s System, opts Options) []Finding {
 	return fs
 }
 
-func checkSSHKeys(s System, opts Options) []Finding {
+func checkSSHKeys(s System, opts *Options) []Finding {
 	var added, all []string
 	for _, u := range loginUsers(s) {
 		for _, k := range authorizedKeys(s, u.home) {
@@ -390,7 +400,7 @@ func checkSSHKeys(s System, opts Options) []Finding {
 	return []Finding{{Severity: OK, Check: "ssh-keys", Title: "Authorized SSH keys unchanged", Detail: all}}
 }
 
-func checkWatchedFiles(s System, opts Options) []Finding {
+func checkWatchedFiles(s System, opts *Options) []Finding {
 	if !opts.HasBaseline {
 		return nil
 	}
@@ -436,7 +446,7 @@ func checkWatchedFiles(s System, opts Options) []Finding {
 	return fs
 }
 
-func checkServices(s System, opts Options) []Finding {
+func checkServices(s System, opts *Options) []Finding {
 	if !opts.HasBaseline {
 		return nil
 	}
@@ -466,22 +476,24 @@ type loginAgg struct {
 	last             string
 }
 
-func checkLogins(s System, window time.Duration) []Finding {
+func readSSHLog(s System, window time.Duration) string {
 	since := fmt.Sprintf("-%dh", int(window.Hours()))
 	out, err := s.run("journalctl", "-q", "--no-pager", "-o", "short-iso", "--since="+since, "-t", "sshd", "-t", "sshd-session")
-	if err != nil || strings.TrimSpace(out) == "" {
-		for _, f := range []string{"/var/log/auth.log", "/var/log/secure"} {
-			if data, rerr := s.read(f); rerr == nil {
-				out = string(data)
-				break
-			}
+	if err == nil && strings.TrimSpace(out) != "" {
+		return out
+	}
+	for _, f := range []string{"/var/log/auth.log", "/var/log/secure"} {
+		if data, rerr := s.read(f); rerr == nil {
+			return string(data)
 		}
 	}
-	if strings.TrimSpace(out) == "" {
-		return []Finding{{Severity: Info, Check: "logins", Title: "No SSH login records found"}}
-	}
+	return out
+}
+
+// parseSSHLog returns successful logins (newest first) and failed attempts per IP.
+func parseSSHLog(out string) (logins []*loginAgg, failures map[string]int) {
 	agg := map[string]*loginAgg{}
-	failures := map[string]int{}
+	failures = map[string]int{}
 	for line := range strings.SplitSeq(out, "\n") {
 		if m := acceptedRE.FindStringSubmatch(line); m != nil {
 			k := m[2] + "|" + m[3] + "|" + m[1]
@@ -500,14 +512,23 @@ func checkLogins(s System, window time.Duration) []Finding {
 			failures[m[1]]++
 		}
 	}
+	logins = make([]*loginAgg, 0, len(agg))
+	for _, a := range agg {
+		logins = append(logins, a)
+	}
+	sort.Slice(logins, func(i, j int) bool { return logins[i].last > logins[j].last })
+	return logins, failures
+}
+
+func checkLogins(s System, window time.Duration) []Finding {
+	out := readSSHLog(s, window)
+	if strings.TrimSpace(out) == "" {
+		return []Finding{{Severity: Info, Check: "logins", Title: "No SSH login records found"}}
+	}
+	list, failures := parseSSHLog(out)
 
 	var fs []Finding
 	var logins, passwordLogins, afterBruteForce []string
-	list := make([]*loginAgg, 0, len(agg))
-	for _, a := range agg {
-		list = append(list, a)
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].last > list[j].last })
 	for _, a := range list {
 		where := a.ip
 		if s.Country != nil {
@@ -535,29 +556,31 @@ func checkLogins(s System, window time.Duration) []Finding {
 	if len(logins) > 0 {
 		fs = append(fs, Finding{Severity: Info, Check: "logins", Title: "Successful SSH logins in the last " + humanWindow(window) + " — check every source is you", Detail: logins})
 	}
-	if n := len(failures); n > 0 {
-		total := 0
-		type ipc struct {
-			ip string
-			n  int
-		}
-		var top []ipc
-		for ip, c := range failures {
-			total += c
-			top = append(top, ipc{ip, c})
-		}
-		sort.Slice(top, func(i, j int) bool { return top[i].n > top[j].n })
-		var detail []string
-		for i, t := range top {
-			if i >= 5 {
-				break
-			}
-			detail = append(detail, fmt.Sprintf("%s — %d attempts", t.ip, t.n))
-		}
-		fs = append(fs, Finding{Severity: Info, Check: "logins",
-			Title: fmt.Sprintf("%d failed SSH login attempts from %d IPs (normal background noise; fail2ban and keys-only SSH handle it)", total, n), Detail: detail})
+	if len(failures) > 0 {
+		fs = append(fs, failedLoginsFinding(failures))
 	}
 	return fs
+}
+
+func failedLoginsFinding(failures map[string]int) Finding {
+	type ipc struct {
+		ip string
+		n  int
+	}
+	total := 0
+	top := make([]ipc, 0, len(failures))
+	for ip, c := range failures {
+		total += c
+		top = append(top, ipc{ip, c})
+	}
+	sort.Slice(top, func(i, j int) bool { return top[i].n > top[j].n })
+	top = top[:min(5, len(top))]
+	detail := make([]string, 0, len(top))
+	for _, t := range top {
+		detail = append(detail, fmt.Sprintf("%s — %d attempts", t.ip, t.n))
+	}
+	return Finding{Severity: Info, Check: "logins",
+		Title: fmt.Sprintf("%d failed SSH login attempts from %d IPs (normal background noise; fail2ban and keys-only SSH handle it)", total, len(failures)), Detail: detail}
 }
 
 func humanWindow(d time.Duration) string {

@@ -41,7 +41,7 @@ func handleSecurityCheckSubcommand() {
 	}
 	if *initOnly {
 		if !has {
-			if err := hostsec.SaveBaseline(*baselinePath, hostsec.CollectBaseline(sys)); err != nil {
+			if err := saveBaseline(*baselinePath, sys); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
@@ -50,9 +50,9 @@ func handleSecurityCheckSubcommand() {
 		return
 	}
 
-	rep := hostsec.Run(sys, hostsec.Options{Baseline: base, HasBaseline: has})
+	rep := hostsec.Run(sys, &hostsec.Options{Baseline: base, HasBaseline: has})
 	if !has || *accept {
-		if err := hostsec.SaveBaseline(*baselinePath, hostsec.CollectBaseline(sys)); err != nil {
+		if err := saveBaseline(*baselinePath, sys); err != nil {
 			fmt.Fprintf(os.Stderr, "Error saving baseline: %v\n", err)
 			os.Exit(1)
 		}
@@ -67,4 +67,9 @@ func handleSecurityCheckSubcommand() {
 		return
 	}
 	hostsec.Format(os.Stdout, rep, *verbose)
+}
+
+func saveBaseline(path string, sys hostsec.System) error {
+	b := hostsec.CollectBaseline(sys)
+	return hostsec.SaveBaseline(path, &b)
 }

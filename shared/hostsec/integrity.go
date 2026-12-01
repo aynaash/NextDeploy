@@ -19,7 +19,8 @@ const (
 	// write its own release dir (ISR), so the fingerprints must live where
 	// the app can't rewrite them to cover its tracks.
 	DefaultIntegrityDir = "/var/lib/nextdeploy/integrity"
-	DefaultAppsDir      = "/opt/nextdeploy/apps"
+	// DefaultAppsDir is where NextDeploy keeps each app's releases.
+	DefaultAppsDir = "/opt/nextdeploy/apps"
 )
 
 // Manifest fingerprints every deployed file of one release.
@@ -91,7 +92,7 @@ func fingerprintFile(path string, d fs.DirEntry) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -167,60 +168,82 @@ func VerifyRelease(m *Manifest, dir string) (Drift, error) {
 	return d, nil
 }
 
-func checkIntegrity(s System, opts Options) []Finding {
+// appIntegrity is the outcome of verifying one app's running release.
+type appIntegrity struct {
+	findings    []Finding
+	clean       string // set when the release matches its manifest
+	unprotected string // set when the release has no manifest
+}
+
+func checkAppIntegrity(s System, integrityDir, cur string) (res appIntegrity, ok bool) {
+	app := filepath.Base(filepath.Dir(cur))
+	target, err := filepath.EvalSymlinks(s.path(cur))
+	if err != nil {
+		return res, false
+	}
+	release := filepath.Base(target)
+	data, err := os.ReadFile(s.path(ManifestPath(integrityDir, app, release))) // #nosec G304
+	if err != nil {
+		res.unprotected = fmt.Sprintf("%s (release %s)", app, release)
+		return res, true
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		res.findings = append(res.findings, Finding{Severity: High, Check: "integrity", Title: app + ": release fingerprint is unreadable (tampered?)"})
+		return res, true
+	}
+	d, err := VerifyRelease(&m, target)
+	if err != nil {
+		res.findings = append(res.findings, Finding{Severity: Info, Check: "integrity", Title: app + ": couldn't verify release files: " + err.Error()})
+		return res, true
+	}
+	if len(d.Modified)+len(d.Added) > 0 {
+		detail := make([]string, 0, len(d.Modified)+len(d.Added))
+		for _, p := range d.Modified {
+			detail = append(detail, "modified: "+p)
+		}
+		for _, p := range d.Added {
+			detail = append(detail, "added:    "+p)
+		}
+		res.findings = append(res.findings, Finding{Severity: Critical, Check: "integrity",
+			Title:  fmt.Sprintf("%s: deployed app files changed after deploy (%d modified, %d added)", app, len(d.Modified), len(d.Added)),
+			Detail: detail,
+			Fix:    "nothing should edit a release in place: inspect the files, then redeploy a clean build (`nextdeploy ship`) and rotate the app's secrets"})
+	}
+	if len(d.Removed) > 0 {
+		res.findings = append(res.findings, Finding{Severity: Medium, Check: "integrity", Title: fmt.Sprintf("%s: %d deployed file(s) missing", app, len(d.Removed)), Detail: d.Removed})
+	}
+	if len(d.Modified)+len(d.Added)+len(d.Removed) == 0 {
+		res.clean = fmt.Sprintf("%s (%d files)", app, len(m.Files))
+	}
+	return res, true
+}
+
+func checkIntegrity(s System, opts *Options) []Finding {
 	apps := s.glob(filepath.Join(opts.AppsDir, "*", "current"))
 	if len(apps) == 0 {
 		return nil
 	}
-	var fs []Finding
+	var findings []Finding
 	var clean, unprotected []string
 	for _, cur := range apps {
-		app := filepath.Base(filepath.Dir(cur))
-		target, err := filepath.EvalSymlinks(s.path(cur))
-		if err != nil {
+		res, ok := checkAppIntegrity(s, opts.IntegrityDir, cur)
+		if !ok {
 			continue
 		}
-		release := filepath.Base(target)
-		data, err := os.ReadFile(s.path(ManifestPath(opts.IntegrityDir, app, release))) // #nosec G304
-		if err != nil {
-			unprotected = append(unprotected, fmt.Sprintf("%s (release %s)", app, release))
-			continue
+		findings = append(findings, res.findings...)
+		if res.clean != "" {
+			clean = append(clean, res.clean)
 		}
-		var m Manifest
-		if err := json.Unmarshal(data, &m); err != nil {
-			fs = append(fs, Finding{Severity: High, Check: "integrity", Title: app + ": release fingerprint is unreadable (tampered?)"})
-			continue
-		}
-		d, err := VerifyRelease(&m, target)
-		if err != nil {
-			fs = append(fs, Finding{Severity: Info, Check: "integrity", Title: app + ": couldn't verify release files: " + err.Error()})
-			continue
-		}
-		if len(d.Modified)+len(d.Added) > 0 {
-			var detail []string
-			for _, p := range d.Modified {
-				detail = append(detail, "modified: "+p)
-			}
-			for _, p := range d.Added {
-				detail = append(detail, "added:    "+p)
-			}
-			fs = append(fs, Finding{Severity: Critical, Check: "integrity",
-				Title:  fmt.Sprintf("%s: deployed app files changed after deploy (%d modified, %d added)", app, len(d.Modified), len(d.Added)),
-				Detail: detail,
-				Fix:    "nothing should edit a release in place: inspect the files, then redeploy a clean build (`nextdeploy ship`) and rotate the app's secrets"})
-		}
-		if len(d.Removed) > 0 {
-			fs = append(fs, Finding{Severity: Medium, Check: "integrity", Title: fmt.Sprintf("%s: %d deployed file(s) missing", app, len(d.Removed)), Detail: d.Removed})
-		}
-		if len(d.Modified)+len(d.Added)+len(d.Removed) == 0 {
-			clean = append(clean, fmt.Sprintf("%s (%d files)", app, len(m.Files)))
+		if res.unprotected != "" {
+			unprotected = append(unprotected, res.unprotected)
 		}
 	}
 	if len(unprotected) > 0 {
-		fs = append(fs, Finding{Severity: Info, Check: "integrity", Title: "No file fingerprint for the running release (deployed before this check existed); the next ship records one", Detail: unprotected})
+		findings = append(findings, Finding{Severity: Info, Check: "integrity", Title: "No file fingerprint for the running release (deployed before this check existed); the next ship records one", Detail: unprotected})
 	}
 	if len(clean) > 0 {
-		fs = append(fs, Finding{Severity: OK, Check: "integrity", Title: "Deployed app files match what was shipped", Detail: clean})
+		findings = append(findings, Finding{Severity: OK, Check: "integrity", Title: "Deployed app files match what was shipped", Detail: clean})
 	}
-	return fs
+	return findings
 }

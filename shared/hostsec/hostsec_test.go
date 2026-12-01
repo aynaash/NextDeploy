@@ -13,7 +13,7 @@ import (
 const (
 	opKey    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator@laptop"
 	evilKey  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBRjYmQ6Zm9vYmFyYmF6cXV4cXV1eHh4eHh4eHh4eHh4eHh4 backdoor"
-	passwdOK = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nnextdeploy:x:999:999::/opt/nextdeploy:/usr/sbin/nologin\n"
+	passwdOK = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nnextdeploy:x:999:999::/opt/nextdeploy:/usr/sbin/nologin\n" // #nosec G101 -- /etc/passwd fixture, no secrets
 )
 
 type fakeBox struct {
@@ -61,25 +61,25 @@ func newBox(t *testing.T) *fakeBox {
 
 func (b *fakeBox) write(p, content string) {
 	full := filepath.Join(b.root, p)
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
 		b.t.Fatal(err)
 	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
 		b.t.Fatal(err)
 	}
 }
 
 func (b *fakeBox) process(pid int, comm, exe string, cpuPct float64) {
 	dir := filepath.Join(b.root, "proc", itoa(pid))
-	_ = os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(dir, 0o750)
 	if err := os.Symlink(exe, filepath.Join(dir, "exe")); err != nil {
 		b.t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(dir, "comm"), []byte(comm+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "comm"), []byte(comm+"\n"), 0o600)
 	// started at uptime 10000s (100Hz ticks); ran cpuPct of the 90000s since.
 	ticks := int(cpuPct / 100 * 90000 * 100)
 	stat := "1 (" + comm + ") S" + strings.Repeat(" 0", 10) + " " + itoa(ticks) + " 0" + strings.Repeat(" 0", 6) + " 1000000 0 0"
-	_ = os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o600)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -131,7 +131,7 @@ func (b *fakeBox) check(base *Baseline) *Report {
 		opts.Baseline, opts.HasBaseline = *base, true
 	}
 	// integrity paths are host paths; checkIntegrity prefixes Root itself
-	return Run(b.sys(), opts)
+	return Run(b.sys(), &opts)
 }
 
 func findings(r *Report, sev Severity, check string) []Finding {
@@ -184,7 +184,7 @@ func TestCompromisedServer(t *testing.T) {
 	rel := filepath.Join(DefaultAppsDir, "web", "releases", "1700000000-abc")
 	b.write(filepath.Join(rel, "server.js"), "require('next');require('child_process').exec(process.env.X)") // backdoored app
 	b.write(filepath.Join(rel, "public", "shell.php"), "<?php system($_GET['c']);")                          // webshell
-	b.write(filepath.Join(rel, ".next/server/app/index.html"), "<html>v2 via ISR</html>")                    // legit ISR write
+	b.write(filepath.Join(rel, ".next", "server", "app", "index.html"), "<html>v2 via ISR</html>")           // legit ISR write
 
 	r := b.check(&base)
 	want := map[string]Severity{
@@ -269,7 +269,7 @@ func TestKeyFingerprintMatchesSSHKeygen(t *testing.T) {
 	}
 	f := filepath.Join(t.TempDir(), "k.pub")
 	_ = os.WriteFile(f, []byte(opKey+"\n"), 0o600)
-	out, err := exec.Command(bin, "-lf", f).Output()
+	out, err := exec.CommandContext(t.Context(), bin, "-lf", f).Output() // #nosec G204 -- ssh-keygen from PATH on a temp fixture
 	if err != nil {
 		t.Skip("ssh-keygen could not parse the fixture key")
 	}
@@ -289,7 +289,7 @@ func TestBaselineRoundTrip(t *testing.T) {
 		t.Fatalf("missing baseline: ok=%v err=%v", ok, err)
 	}
 	base := CollectBaseline(b.sys())
-	if err := SaveBaseline(p, base); err != nil {
+	if err := SaveBaseline(p, &base); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := LoadBaseline(p)

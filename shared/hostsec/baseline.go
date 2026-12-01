@@ -1,6 +1,7 @@
 package hostsec
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -29,7 +30,7 @@ type System struct {
 func LocalSystem() System {
 	return System{
 		Run: func(name string, args ...string) (string, error) {
-			out, err := exec.Command(name, args...).CombinedOutput() // #nosec G204 — fixed commands
+			out, err := exec.CommandContext(context.Background(), name, args...).CombinedOutput() // #nosec G204 — fixed commands
 			return string(out), err
 		},
 		Now: time.Now,
@@ -122,7 +123,7 @@ func LoadBaseline(path string) (Baseline, bool, error) {
 }
 
 // SaveBaseline writes it root-only and atomically.
-func SaveBaseline(path string, b Baseline) error {
+func SaveBaseline(path string, b *Baseline) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

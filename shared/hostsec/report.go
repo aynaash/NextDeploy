@@ -20,6 +20,7 @@ import (
 // posture; Info = context; OK = a passed check.
 type Severity string
 
+// Severity levels, most to least serious.
 const (
 	Critical Severity = "critical"
 	High     Severity = "high"
@@ -73,7 +74,7 @@ func (r *Report) Finalize() {
 	}
 }
 
-// ExitCode: 0 clean/medium, 2 high, 3 critical — so cron/CI can alert.
+// ExitCode is 0 clean/medium, 2 high, 3 critical — so cron/CI can alert.
 func (r *Report) ExitCode() int {
 	switch {
 	case r.Counts[Critical] > 0:
@@ -95,7 +96,7 @@ var verdictText = map[string]string{
 
 // Format renders the report for a terminal.
 func Format(w io.Writer, r *Report, showOK bool) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	host := r.Hostname
 	if host == "" {
 		host = "server"
