@@ -1,0 +1,17 @@
+{
+  "name": "eval-app",
+  "private": true,
+  "scripts": {
+    "build": "next build"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/react": "19.3.3",
+    "@types/node": "26.6.11"
+  }
+}

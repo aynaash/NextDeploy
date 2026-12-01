@@ -305,9 +305,12 @@ func buildVPSArtifact(payload nextcore.NextCorePayload, log *shared.Logger) (rel
 	switch payload.OutputMode {
 	case nextcore.OutputModeStandalone:
 		rd = filepath.Join(payload.DistDir, "standalone")
-		log.Info("Copying public/ → %s/public/", rd)
-		if err := utils.CopyDir("public", filepath.Join(rd, "public")); err != nil {
-			return "", "", fmt.Errorf("copy public/: %w", err)
+		// public/ is optional in Next.js.
+		if _, statErr := os.Stat("public"); statErr == nil {
+			log.Info("Copying public/ → %s/public/", rd)
+			if err := utils.CopyDir("public", filepath.Join(rd, "public")); err != nil {
+				return "", "", fmt.Errorf("copy public/: %w", err)
+			}
 		}
 		log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, rd, payload.DistDir)
 		if err := utils.CopyDir(filepath.Join(payload.DistDir, "static"), filepath.Join(rd, payload.DistDir, "static")); err != nil {

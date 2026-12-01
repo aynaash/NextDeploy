@@ -1,0 +1,10 @@
+{
+  "description": "A Server Component calls useState.",
+  "checks": {
+    "contains_any": {
+      "useState": [
+        "app"
+      ]
+    }
+  }
+}

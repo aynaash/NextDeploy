@@ -457,6 +457,35 @@ func TestBridge() error {
 	return sh.RunWithV(nil, "bash", "-c", "cd internal/packaging/runtime && node --test bridge.test.js")
 }
 
+// EvalSelfcheck checks every agent-eval scenario fails as written and passes
+// with its reference fix, and runs the grader's unit tests. No API cost.
+func EvalSelfcheck() error {
+	if err := sh.RunV("python3", "-m", "unittest", "discover", "-s", "evals"); err != nil {
+		return err
+	}
+	return sh.RunV("python3", "-I", "evals/run.py", "selfcheck")
+}
+
+// EvalFixtures regenerates shared/nextbuild/testdata/build-errors from the
+// eval scenarios (run after upgrading Next.js), then re-runs the parser tests.
+func EvalFixtures() error {
+	if err := sh.RunV("python3", "-I", "evals/run.py", "fixtures"); err != nil {
+		return err
+	}
+	return sh.RunV("go", "test", "./shared/nextbuild/")
+}
+
+// EvalAgent runs Claude Code on every scenario and variant and grades it.
+// Costs API credits (capped per run). Pass extra flags with EVAL_ARGS, e.g.
+// EVAL_ARGS="--variants skill --repeat 3 --isolated" mage evalAgent
+func EvalAgent() error {
+	args := []string{"-I", "evals/run.py", "agent"}
+	if extra := strings.TrimSpace(os.Getenv("EVAL_ARGS")); extra != "" {
+		args = append(args, strings.Fields(extra)...)
+	}
+	return sh.RunV("python3", args...)
+}
+
 // TestCover runs tests per-package to produce coverage.out (works around the
 // go1.25 covdata issue where a single -coverprofile across ./... corrupts).
 func TestCover() error {

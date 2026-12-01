@@ -1,0 +1,25 @@
+▲ Next.js 16.4.6 (webpack)
+✓ Running next.config.mjs took 7ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+Failed to compile.
+
+./app/page.tsx
+Error:   x Unexpected token `=`. Expected yield, an identifier, [ or {
+   ,-[/work/app/app/page.tsx:3:1]
+ 1 | export default function Page() {
+ 2 |   return <main>hello</main>
+ 3 |   const = 5;
+   :         ^
+ 4 | }
+   `----
+
+Caused by:
+    Syntax Error
+
+Import trace for requested module:
+./app/page.tsx
+
+
+> Build failed because of webpack errors

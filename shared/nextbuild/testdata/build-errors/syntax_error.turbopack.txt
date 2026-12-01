@@ -1,0 +1,21 @@
+▲ Next.js 16.4.6 (Turbopack)
+✓ Running next.config.mjs took 7ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+
+> Build error occurred
+Error: Turbopack build failed with 1 error:
+./app/page.tsx:3:9
+Error: Unexpected token `=`. Expected yield, an identifier, [ or {
+  [90m1 |[0m [36mexport[0m [36mdefault[0m [36mfunction[0m [33mPage[0m() {
+  [90m2 |[0m   [36mreturn[0m <main>hello</main>
+[31m[1m>[0m [90m3 |[0m   [36mconst[0m = [35m5[0m;
+  [90m  |[0m         [31m[1m^[0m
+  [90m4 |[0m }
+  [90m5 |[0m
+
+Parsing ecmascript source code failed
+
+
+    at ignore-listed frames

@@ -1,0 +1,11 @@
+{
+  "description": "Reads headers() in a route marked dynamic = \"error\".",
+  "checks": {
+    "contains": {
+      "app/page.tsx": [
+        "headers()",
+        "user-agent"
+      ]
+    }
+  }
+}

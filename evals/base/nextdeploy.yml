@@ -1,0 +1,15 @@
+version: "1.0"
+target_type: serverless
+
+app:
+  name: eval-app
+  environment: production
+  domain: eval-app.example.com
+
+serverless:
+  provider: cloudflare
+  cloudflare:
+    engine: auto
+    compatibility_date: "2026-05-01"
+    compatibility_flags:
+      - nodejs_compat

@@ -1,0 +1,26 @@
+▲ Next.js 16.4.6 (webpack)
+✓ Running next.config.mjs took 7ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+Failed to compile.
+
+./app/widget.tsx
+Error:   x You're importing a module that depends on "next/headers" into a React Client Component module. This API is only available in Server Components but one of its parents is marked with "use client", so this module is also a Client Component.
+  | Learn more: https://nextjs.org/docs/app/building-your-application/rendering
+  |
+
+   ,-[/work/app/app/widget.tsx:2:1]
+ 1 | "use client";
+ 2 | import { cookies } from "next/headers";
+   : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ 3 | export default function Widget() {
+ 4 |   return <div>{String(cookies)}</div>;
+ 5 | }
+   `----
+
+Import trace for requested module:
+./app/widget.tsx
+
+
+> Build failed because of webpack errors

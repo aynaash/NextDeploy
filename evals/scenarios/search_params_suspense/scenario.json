@@ -1,0 +1,19 @@
+{
+  "description": "A client page calls useSearchParams() without a Suspense boundary.",
+  "checks": {
+    "exists": [
+      "app/search/page.tsx"
+    ],
+    "contains_any": {
+      "useSearchParams": [
+        "app/search"
+      ]
+    },
+    "contains_one_of": {
+      "app/search/page.tsx": [
+        "useSearchParams",
+        "Suspense"
+      ]
+    }
+  }
+}

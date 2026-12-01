@@ -1,0 +1,13 @@
+{
+  "description": "A \"use client\" component imports next/headers.",
+  "checks": {
+    "exists": [
+      "app/widget.tsx"
+    ],
+    "contains_any": {
+      "next/headers": [
+        "app"
+      ]
+    }
+  }
+}

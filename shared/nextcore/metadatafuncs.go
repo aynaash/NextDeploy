@@ -3,10 +3,13 @@ package nextcore
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/aynaash/nextdeploy/shared/nextbuild"
 )
 
 // CollectBuildMetadata runs the Next.js build and reads the manifests it
@@ -26,10 +29,11 @@ func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
 	// #nosec G204
 	cmd := exec.Command("sh", "-c", buildCmd)
 	cmd.Dir = projectDir
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stdout
+	captured := nextbuild.NewTailBuffer(nextbuild.CaptureLimit)
+	cmd.Stdout = io.MultiWriter(os.Stdout, captured)
+	cmd.Stderr = io.MultiWriter(os.Stdout, captured)
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("build failed: %w", err)
+		return nil, nextbuild.NewBuildError(err, captured.String(), projectDir)
 	}
 
 	return ReadBuildMetadata(projectDir, ".next")

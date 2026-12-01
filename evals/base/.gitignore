@@ -1,0 +1,4 @@
+node_modules/
+.next/
+.nextdeploy/
+next-env.d.ts

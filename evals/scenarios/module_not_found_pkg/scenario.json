@@ -1,0 +1,17 @@
+{
+  "description": "Imports a package (clsx) that isn't installed.",
+  "checks": {
+    "contains": {
+      "app/page.tsx": [
+        "from \"clsx\""
+      ]
+    }
+  },
+  "after_fix": {
+    "contains": {
+      "package.json": [
+        "\"clsx\""
+      ]
+    }
+  }
+}

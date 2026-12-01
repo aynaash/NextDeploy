@@ -3,6 +3,7 @@ package nextbuild
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,13 +50,16 @@ func Run(ctx context.Context, opts Opts) error {
 
 	log.Info("Running %s %v (cwd=%s)", filepath.Base(binPath), args, opts.ProjectDir)
 
+	// Stream the build to the terminal as before, and keep the tail so a
+	// failure can be turned into structured diagnostics.
+	captured := NewTailBuffer(CaptureLimit)
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = opts.ProjectDir
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = io.MultiWriter(os.Stderr, captured)
+	cmd.Stderr = io.MultiWriter(os.Stderr, captured)
 	cmd.Env = buildEnv(opts.Target)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("next build failed: %w", err)
+		return NewBuildError(err, captured.String(), opts.ProjectDir)
 	}
 	log.Info("next build complete")
 	return nil

@@ -1,0 +1,25 @@
+▲ Next.js 16.4.6 (webpack)
+✓ Running next.config.mjs took 6ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+Failed to compile.
+
+./app/page.tsx
+Error:   x You're importing a module that depends on `useState` into a React Server Component module. This API is only available in Client Components. To fix, mark the file (or its parent) with the `"use client"` directive.
+  | Learn more: https://nextjs.org/docs/app/api-reference/directives/use-client
+  |
+
+   ,-[/work/app/app/page.tsx:1:1]
+ 1 | import { useState } from "react";
+   :          ^^^^^^^^
+ 2 | export default function Page() {
+ 3 |   const [n] = useState(0);
+ 4 |   return <main>{n}</main>;
+   `----
+
+Import trace for requested module:
+./app/page.tsx
+
+
+> Build failed because of webpack errors

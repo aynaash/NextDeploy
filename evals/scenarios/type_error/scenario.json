@@ -1,0 +1,13 @@
+{
+  "description": "A string assigned to a number-typed constant.",
+  "checks": {
+    "exists": [
+      "app/page.tsx"
+    ],
+    "contains": {
+      "app/page.tsx": [
+        "<main>"
+      ]
+    }
+  }
+}
