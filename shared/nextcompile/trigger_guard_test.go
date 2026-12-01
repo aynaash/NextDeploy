@@ -66,7 +66,7 @@ func TestInternalTriggerPathGuard(t *testing.T) {
 			script.WriteString("out[" + jsQuote(path) + "] = isInternalTriggerPath(" + jsQuote(path) + ");\n")
 		}
 		script.WriteString("console.log(JSON.stringify(out));\n")
-		raw, err := exec.Command(node, "-e", script.String()).CombinedOutput()
+		raw, err := exec.CommandContext(t.Context(), node, "-e", script.String()).CombinedOutput() // #nosec G204 -- node from PATH running a test-generated script
 		if err != nil {
 			t.Fatalf("%s: node failed: %v\n%s", tmplName, err, raw)
 		}

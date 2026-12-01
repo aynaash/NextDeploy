@@ -34,7 +34,7 @@ func TestResolveAdopted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := resolveAdopted(tc.kind, tc.created, tc.prior, tc.hadPrior); got != tc.want {
+			if got := resolveAdopted(tc.kind, tc.created, &tc.prior, tc.hadPrior); got != tc.want {
 				t.Fatalf("resolveAdopted = %v, want %v", got, tc.want)
 			}
 		})

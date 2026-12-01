@@ -83,17 +83,17 @@ func (p *CloudflareProvider) sweepR2Bucket(ctx context.Context, bucketName strin
 // id is the value cfstate recorded (a UUID for D1/KV/Hyperdrive/Queues, the
 // index name for Vectorize, the slug for AI Gateway).
 func (p *CloudflareProvider) deleteProvisionedResource(ctx context.Context, kind, id string) error {
-	return p.deleteProvisionedRecord(ctx, cfstate.Record{Kind: kind, ID: id})
+	return p.deleteProvisionedRecord(ctx, &cfstate.Record{Kind: kind, ID: id})
 }
 
 // deleteProvisionedRecord deletes the resource a state record describes,
 // passing the whole record to drivers so per-resource details (e.g. an R2
 // bucket's jurisdiction) reach the delete call.
-func (p *CloudflareProvider) deleteProvisionedRecord(ctx context.Context, rec cfstate.Record) error {
+func (p *CloudflareProvider) deleteProvisionedRecord(ctx context.Context, rec *cfstate.Record) error {
 	kind, id := rec.Kind, rec.ID
 	for _, drv := range p.resourceDrivers() {
 		if drv.Kind() == kind {
-			return drv.Destroy(ctx, rec)
+			return drv.Destroy(ctx, *rec)
 		}
 	}
 	acc := cloudflare.F(p.accountID)
@@ -186,7 +186,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 			continue
 		}
 		p.log.Info("Deleting %s: %s (id=%s)...", r.Kind, r.Name, r.ID)
-		if err := p.deleteProvisionedRecord(ctx, r); err != nil && !isCFNotFound(err) {
+		if err := p.deleteProvisionedRecord(ctx, &r); err != nil && !isCFNotFound(err) {
 			p.log.Warn("  failed to delete %s %q: %v", r.Kind, r.Name, err)
 			failed = append(failed, r.Kind+":"+r.Name)
 			survivors.SetRecord(r)

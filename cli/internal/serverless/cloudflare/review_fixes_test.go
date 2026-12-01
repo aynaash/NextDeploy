@@ -86,7 +86,7 @@ func TestSelectRollbackVersion(t *testing.T) {
 
 func TestZoneTTLEditBody_KeepsMXPriorityAndSkipsSRV(t *testing.T) {
 	mx := dns.RecordResponse{Name: "example.com", Type: "MX", Content: "mx2.mail.example.com", Priority: 20, TTL: 3600}
-	body, ok := zoneTTLEditBody(mx, 300)
+	body, ok := zoneTTLEditBody(&mx, 300)
 	if !ok {
 		t.Fatal("MX records should be handled")
 	}
@@ -100,10 +100,10 @@ func TestZoneTTLEditBody_KeepsMXPriorityAndSkipsSRV(t *testing.T) {
 		t.Fatalf("MX edit must keep priority 20 and set ttl 300, got %s", raw)
 	}
 
-	if _, ok := zoneTTLEditBody(dns.RecordResponse{Name: "_sip._tcp.example.com", Type: "SRV", Content: "5 5060 sip.example.com", Priority: 10}, 300); ok {
+	if _, ok := zoneTTLEditBody(&dns.RecordResponse{Name: "_sip._tcp.example.com", Type: "SRV", Content: "5 5060 sip.example.com", Priority: 10}, 300); ok {
 		t.Fatal("SRV records must be skipped, not rewritten")
 	}
-	if _, ok := zoneTTLEditBody(dns.RecordResponse{Name: "example.com", Type: "A", Content: "1.2.3.4"}, 300); !ok {
+	if _, ok := zoneTTLEditBody(&dns.RecordResponse{Name: "example.com", Type: "A", Content: "1.2.3.4"}, 300); !ok {
 		t.Fatal("A records should be handled")
 	}
 }
@@ -240,7 +240,7 @@ func TestDeleteR2Resource_RefusesJurisdictionBucket(t *testing.T) {
 	if !strings.Contains(err.Error(), "delete it manually") {
 		t.Fatalf("error should explain the manual step: %v", err)
 	}
-	err = p.deleteProvisionedRecord(context.Background(), cfstate.Record{Kind: "r2", Name: "eu-uploads", ID: "eu-uploads", Jurisdiction: "eu"})
+	err = p.deleteProvisionedRecord(context.Background(), &cfstate.Record{Kind: "r2", Name: "eu-uploads", ID: "eu-uploads", Jurisdiction: "eu"})
 	if err == nil || !strings.Contains(err.Error(), `jurisdiction "eu"`) {
 		t.Fatalf("teardown must pass the record's jurisdiction through to the R2 driver, got %v", err)
 	}
@@ -276,7 +276,7 @@ func TestBuildBindings_R2JurisdictionFromResources(t *testing.T) {
 // --- Hyperdrive ---------------------------------------------------------------------
 
 func TestResolveHyperdriveOrigin_ParseErrorDoesNotLeakPassword(t *testing.T) {
-	const password = "p%zzw0rd-very-secret"
+	const password = "p%zzw0rd-very-secret" // #nosec G101 -- test fixture asserting it never leaks
 	_, err := resolveHyperdriveOrigin(config.CFHyperdriveResource{
 		Name:   "db",
 		Origin: "postgres://admin:" + password + "@db.example.com:5432/app",

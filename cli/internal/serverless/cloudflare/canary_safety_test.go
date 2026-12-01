@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,7 +43,7 @@ func (m *workerAPIMock) handler(t *testing.T) http.Handler {
 		}
 		fail := func(status int) {
 			w.WriteHeader(status)
-			_, _ = io.WriteString(w, fmt.Sprintf(`{"success":false,"errors":[{"code":%d,"message":"mock failure"}],"messages":[],"result":null}`, status))
+			_, _ = fmt.Fprintf(w, `{"success":false,"errors":[{"code":%d,"message":"mock failure"}],"messages":[],"result":null}`, status)
 		}
 		path := r.URL.Path
 		switch {
@@ -71,7 +70,7 @@ func (m *workerAPIMock) handler(t *testing.T) http.Handler {
 			ok(map[string]any{"tags": m.tags})
 		case strings.HasSuffix(path, "/script-settings") && r.Method == http.MethodPatch:
 			// Settings.Edit sends multipart; pull the tags out of the "settings" part.
-			if err := r.ParseMultipartForm(1 << 20); err == nil {
+			if err := r.ParseMultipartForm(1 << 20); err == nil { // #nosec G120 -- in-test mock server, bounded to 1 MiB
 				var s struct {
 					Tags []string `json:"tags"`
 				}
@@ -118,7 +117,7 @@ func newWorkerAPITestProvider(t *testing.T, m *workerAPIMock) *CloudflareProvide
 
 func split(pairs ...any) []map[string]any {
 	var versions []map[string]any
-	for i := 0; i < len(pairs); i += 2 {
+	for i := 0; i+1 < len(pairs); i += 2 {
 		versions = append(versions, map[string]any{"version_id": pairs[i], "percentage": pairs[i+1]})
 	}
 	return []map[string]any{{"id": "dep-1", "versions": versions}}

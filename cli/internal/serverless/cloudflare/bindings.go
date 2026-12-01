@@ -602,8 +602,8 @@ func declaredR2Jurisdiction(cf *config.CloudflareConfig, bucket string) string {
 	if cf == nil || cf.Resources == nil {
 		return ""
 	}
-	for _, r := range cf.Resources.R2 {
-		if r.Name == bucket {
+	for i := range cf.Resources.R2 {
+		if r := &cf.Resources.R2[i]; r.Name == bucket {
 			return r2Jurisdiction(r.Jurisdiction)
 		}
 	}

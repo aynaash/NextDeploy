@@ -50,7 +50,7 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 		if r.TTL <= target || r.TTL == 1 {
 			continue
 		}
-		editBody, ok := zoneTTLEditBody(r, s.MinTTL)
+		editBody, ok := zoneTTLEditBody(&r, s.MinTTL)
 		if !ok {
 			p.log.Info("zone_settings: skipping %s %s (type not supported by TTL override)", r.Type, r.Name)
 			continue
@@ -78,7 +78,7 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 // MX must carry the record's own priority: the shared body builder defaults
 // MX priority to 10, so the TTL pass used to reset every MX record in the zone
 // to priority 10 and destroy the mail failover order.
-func zoneTTLEditBody(r dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUnion, bool) {
+func zoneTTLEditBody(r *dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUnion, bool) {
 	var priority *int
 	switch string(r.Type) {
 	case "A", "AAAA", "CNAME", "TXT", "NS":

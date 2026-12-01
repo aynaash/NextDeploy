@@ -1754,7 +1754,7 @@ const rollbackDeploymentMessage = "nextdeploy:rollback to "
 // isRollbackDeployment reports whether a deployment was itself a rollback:
 // one NextDeploy created, or one Cloudflare marks as triggered by a rollback
 // (dashboard / wrangler).
-func isRollbackDeployment(d workers.Deployment) bool {
+func isRollbackDeployment(d *workers.Deployment) bool {
 	return strings.HasPrefix(d.Annotations.WorkersMessage, rollbackDeploymentMessage) ||
 		d.Annotations.WorkersTriggeredBy == "rollback"
 }
@@ -1776,15 +1776,16 @@ func selectRollbackVersion(deployments []workers.Deployment, steps int) (string,
 	current := pickActiveVersion(deployments[0].Versions)
 
 	excluded := map[string]bool{}
-	for i, d := range deployments {
-		if isRollbackDeployment(d) && i+1 < len(deployments) && len(deployments[i+1].Versions) > 0 {
+	for i := range deployments {
+		if isRollbackDeployment(&deployments[i]) && i+1 < len(deployments) && len(deployments[i+1].Versions) > 0 {
 			excluded[pickActiveVersion(deployments[i+1].Versions)] = true
 		}
 	}
 
 	seen := map[string]bool{current: true}
 	var candidates []string
-	for _, d := range deployments[1:] {
+	for i := 1; i < len(deployments); i++ {
+		d := &deployments[i]
 		if len(d.Versions) == 0 {
 			continue
 		}

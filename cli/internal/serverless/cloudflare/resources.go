@@ -93,7 +93,7 @@ var adoptionTrackedKinds = map[string]bool{
 //   - already recorded in an earlier manifest → keep that record's value
 //     (records written before this field existed read as owned)
 //   - existed before we ever recorded it      → adopted (true)
-func resolveAdopted(kind string, created bool, prior cfstate.Record, hadPrior bool) bool {
+func resolveAdopted(kind string, created bool, prior *cfstate.Record, hadPrior bool) bool {
 	if !adoptionTrackedKinds[kind] || created {
 		return false
 	}
@@ -354,7 +354,7 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 			continue
 		}
 		priorRec, hadPrior := prior.Get(kind, name)
-		adopted := resolveAdopted(kind, meta.Created, priorRec, hadPrior)
+		adopted := resolveAdopted(kind, meta.Created, &priorRec, hadPrior)
 		if adopted && !hadPrior {
 			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state, so `nextdeploy destroy` will leave it in place",
 				kind, name, meta.ID)
