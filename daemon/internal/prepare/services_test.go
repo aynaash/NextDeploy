@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aynaash/nextdeploy/shared/caddy"
 )
 
 // dnfHost is a plausible bare RHEL-family box.
@@ -14,6 +16,7 @@ func dnfHost() *fakeHost {
 	h := newFakeHost()
 	h.bins["dnf"] = "/usr/bin/dnf"
 	h.bins["sh"] = "/bin/sh"
+	withSSHD(h)
 	return h
 }
 
@@ -162,8 +165,21 @@ func TestCaddyfileSeedDoesNotClobberAnExistingValidFile(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
-	if got := string(h.files[CaddyfilePath]); got != custom {
-		t.Errorf("prepare overwrote a Caddyfile that already satisfied the contract:\ngot:\n%s\nwant:\n%s", got, custom)
+	got := string(h.files[CaddyfilePath])
+	// The legacy global block is upgraded in place (real client IP behind
+	// Cloudflare) but the operator's own lines must survive.
+	for _, want := range []string{"# operator's note", caddy.GlobalOptionsMarker, "import " + CaddyFragmentDir + "/*.caddy"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("upgraded Caddyfile missing %q:\n%s", want, got)
+		}
+	}
+
+	// Second run: already current, so it must be left byte-for-byte alone.
+	if report := Run(h, Options{}, io.Discard); report.Failed() {
+		t.Fatalf("prepare re-run failed:\n%s", report.Summary())
+	}
+	if again := string(h.files[CaddyfilePath]); again != got {
+		t.Errorf("prepare rewrote an up-to-date Caddyfile:\n%s", again)
 	}
 }
 

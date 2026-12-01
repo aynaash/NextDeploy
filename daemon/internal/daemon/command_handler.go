@@ -19,6 +19,7 @@ import (
 	"github.com/aynaash/nextdeploy/daemon/internal/types"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/shared/hostsec"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 	"github.com/aynaash/nextdeploy/shared/updater"
 )
@@ -539,6 +540,14 @@ func (ch *CommandHandler) handleShip(args map[string]any) types.Response {
 
 	// Fix permissions and ownership for the release directory
 	ch.ensureDirPermissions(releaseDir)
+
+	// Fingerprint the release BEFORE it runs, into a root-only directory the
+	// app can't write: `nextdeploy security check` compares against it to
+	// catch app files modified in place (webshells, backdoored node_modules).
+	// Best-effort: a failure here must not block a deploy.
+	if err := hostsec.WriteReleaseManifest(hostsec.DefaultIntegrityDir, appsDir, appName, releaseID, releaseDir); err != nil {
+		log.Printf("[ship] Warning: could not fingerprint release for tamper detection: %v", err)
+	}
 
 	dopplerToken, _ := StringArg(args, "dopplerToken")
 	log.Printf("[ship] %s extracted to %s, activating...", appName, releaseDir)

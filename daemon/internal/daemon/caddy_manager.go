@@ -255,7 +255,7 @@ func (cm *CaddyManager) commitFragmentSafely(appName string, content []byte) err
 
 func (cm *CaddyManager) EnsureMainCaddyfile() error {
 	importDirective := fmt.Sprintf("import %s/*.caddy\n", cm.configDir)
-	corazaGlobal := "{\n\torder coraza_waf first\n}\n\n"
+	corazaGlobal := caddy.GlobalOptions() + "\n"
 
 	content, err := os.ReadFile(mainCaddyfilePath)
 	if err != nil {
@@ -296,6 +296,10 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 	if !strings.Contains(newContent, "order coraza_waf") {
 		newContent = corazaGlobal + newContent
 	}
+
+	// Upgrade the legacy global block so Caddy logs the real visitor IP behind
+	// Cloudflare (see caddy.GlobalOptions). No-op for hand-edited blocks.
+	newContent, _ = caddy.UpgradeGlobalOptions(newContent)
 
 	// Ensure import directive is present
 	if !strings.Contains(newContent, importDirective) {

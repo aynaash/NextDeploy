@@ -1,5 +1,7 @@
 package prepare
 
+import "github.com/aynaash/nextdeploy/shared/caddy"
+
 // Config file contents provisioned onto the host. Kept as package constants so
 // the Go path and the (legacy) Ansible playbook can be diffed against one
 // source of truth instead of drifting apart in two places.
@@ -45,12 +47,17 @@ const logrotateNextdeployd = `/var/log/nextdeployd/*.log {
 
 // filterCaddyAuth bans on repeated 401/403 in Caddy's JSON access log.
 //
+// It keys on client_ip, not remote_ip: behind Cloudflare remote_ip is the
+// Cloudflare edge, and banning it locks out every visitor routed through that
+// edge. client_ip is the real visitor once caddy.GlobalOptions' trusted_proxies
+// is in place (and equals remote_ip for direct traffic).
+//
 // The lookaheads require both fields on the line without assuming remote_ip
 // textually precedes status. JSON guarantees no key order, so the older
 // positional regex would have silently stopped matching after a Caddy format
 // change — and you'd only find out while under attack.
 const filterCaddyAuth = `[Definition]
-failregex = ^(?=.*"status":\s*(401|403))(?=.*"remote_ip":\s*"<HOST>").*$
+failregex = ^(?=.*"status":\s*(401|403))(?=.*"client_ip":\s*"<HOST>").*$
 ignoreregex =
 `
 
@@ -102,10 +109,7 @@ bantime  = 7200
 // `order coraza_waf first` is what makes every generated fragment parseable;
 // without the Coraza module present, Caddy rejects this file outright, which is
 // why the module step runs before the service is started.
-const mainCaddyfile = `{
-	order coraza_waf first
-}
-
+var mainCaddyfile = caddy.GlobalOptions() + `
 import /etc/caddy/nextdeploy.d/*.caddy
 `
 
@@ -174,4 +178,13 @@ CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_BIND_SERVICE CAP_CHOWN CAP_FOWNER
 
 [Install]
 WantedBy=multi-user.target
+`
+
+// geoCron refreshes the GeoIP database on the 4th of each month (DB-IP
+// publishes at the start of the month). A random minute spreads load off the
+// top of the hour; failures leave the previous database in place.
+const geoCron = `# Managed by nextdeployd prepare — refresh DB-IP Lite country database
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+17 4 4 * * root /usr/local/bin/nextdeployd geoip update --path=/var/lib/nextdeploy/geo/dbip-country-lite.mmdb >/dev/null 2>&1
 `
