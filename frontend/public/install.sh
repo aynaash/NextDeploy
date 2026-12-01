@@ -3,7 +3,7 @@
 #
 # Usage:
 #   curl -fsSL https://nextdeploy.org/install.sh | sh
-#   NEXTDEPLOY_VERSION=v0.20.2 curl -fsSL https://nextdeploy.org/install.sh | sh
+#   NEXTDEPLOY_VERSION=v1.3.0 curl -fsSL https://nextdeploy.org/install.sh | sh
 #   NEXTDEPLOY_INSTALL_DIR=/usr/local/bin curl -fsSL https://nextdeploy.org/install.sh | sh
 
 set -eu
