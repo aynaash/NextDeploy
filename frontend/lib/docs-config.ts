@@ -119,6 +119,7 @@ export const docCategories: DocCategory[] = [
         items: [
             { title: 'Monitoring', href: '/docs/operations/monitoring' },
             { title: 'Audit Log', href: '/docs/operations/audit-log' },
+            { title: 'Security Check', href: '/docs/operations/security-check' },
             { title: 'CI/CD', href: '/docs/operations/ci-cd' },
         ],
     },

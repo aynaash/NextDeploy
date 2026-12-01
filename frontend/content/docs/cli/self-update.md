@@ -34,11 +34,11 @@ nextdeploy version
 
 ## Pinning a version
 
-To install a specific release tag (for example `v1.0.0`) in CI/CD or on your machine, download the release archive from GitHub Releases or pass a versioned tag to the installer:
+To install a specific release tag (for example `v1.3.0`) in CI/CD or on your machine, download the release archive from GitHub Releases or pass a versioned tag to the installer:
 
 ```bash
 # Install a pinned release via GitHub Releases + checksum verification
-curl -fsSL https://github.com/aynaash/NextDeploy/releases/download/v1.0.0/checksums.txt -o checksums.txt
+curl -fsSL https://github.com/aynaash/NextDeploy/releases/download/v1.3.0/checksums.txt -o checksums.txt
 ```
 
 ---

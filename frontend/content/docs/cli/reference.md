@@ -113,7 +113,7 @@ nextdeploy ship [flags]
   "git_commit": "a1b2c3d",
   "git_dirty": false,
   "duration_ms": 48211,
-  "nextdeploy_version": "1.2.1"
+  "nextdeploy_version": "1.3.0"
 }
 ```
 
