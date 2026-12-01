@@ -1,0 +1,21 @@
+▲ Next.js 16.4.6 (Turbopack)
+✓ Running next.config.mjs took 6ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+
+> Build error occurred
+Error: Turbopack build failed with 1 error:
+./app/page.tsx:1:10
+Error: You're importing a module that depends on `useState` into a React Server Component module. This API is only available in Client Components. To fix, mark the file (or its parent) with the `"use client"` directive.
+    Learn more: https://nextjs.org/docs/app/api-reference/directives/use-client
+[31m[1m>[0m [90m1 |[0m [36mimport[0m { useState } [36mfrom[0m [32m"react"[0m;
+  [90m  |[0m          [31m[1m^^^^^^^^[0m
+  [90m2 |[0m [36mexport[0m [36mdefault[0m [36mfunction[0m [33mPage[0m() {
+  [90m3 |[0m   [36mconst[0m [n] = useState([35m0[0m);
+  [90m4 |[0m   [36mreturn[0m <main>{n}</main>;
+
+Ecmascript file had an error
+
+
+    at ignore-listed frames

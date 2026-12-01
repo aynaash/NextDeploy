@@ -1,0 +1,10 @@
+{
+  "description": "A stray `const = 5;` after the return.",
+  "checks": {
+    "contains": {
+      "app/page.tsx": [
+        "hello"
+      ]
+    }
+  }
+}

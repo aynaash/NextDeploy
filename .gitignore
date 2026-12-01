@@ -108,3 +108,8 @@ graphify-out/
 
 # Stray local build artifact of cmd/imgopt
 /imgopt
+
+# ── Agent evals ──────────────────────────────────────────────────
+/evals/.cache/
+/evals/.runs/
+__pycache__/

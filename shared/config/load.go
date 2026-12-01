@@ -76,6 +76,6 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 
 	resolveServers(&cfg)
 
-	fmt.Printf("%s Configuration loaded successfully\n", EmojiSuccess)
+	fmt.Fprintf(os.Stderr, "%s Configuration loaded successfully\n", EmojiSuccess)
 	return &cfg, nil
 }

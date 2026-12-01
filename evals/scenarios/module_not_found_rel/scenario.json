@@ -1,0 +1,10 @@
+{
+  "description": "Imports a local module that doesn't exist.",
+  "checks": {
+    "contains": {
+      "app/page.tsx": [
+        "{x}"
+      ]
+    }
+  }
+}

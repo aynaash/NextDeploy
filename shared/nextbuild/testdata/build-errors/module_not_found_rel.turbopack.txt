@@ -1,0 +1,22 @@
+▲ Next.js 16.4.6 (Turbopack)
+✓ Running next.config.mjs took 7ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+
+> Build error occurred
+Error: Turbopack build failed with 1 error:
+./app/page.tsx:1:1
+Error: Module not found: Can't resolve '../lib/missing'
+[31m[1m>[0m [90m1 |[0m [36mimport[0m { x } [36mfrom[0m [32m"../lib/missing"[0m;
+  [90m  |[0m [31m[1m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m2 |[0m [36mexport[0m [36mdefault[0m [36mfunction[0m [33mPage[0m() {
+  [90m3 |[0m   [36mreturn[0m <main>{x}</main>;
+  [90m4 |[0m }
+
+
+
+https://nextjs.org/docs/messages/module-not-found
+
+
+    at <unknown> (https://nextjs.org/docs/messages/module-not-found)

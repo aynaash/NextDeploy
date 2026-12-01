@@ -1,0 +1,17 @@
+▲ Next.js 16.4.6 (webpack)
+✓ Running next.config.mjs took 6ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 1158ms
+  Running TypeScript ...
+
+  We detected TypeScript in your project and reconfigured your tsconfig.json file for you.
+  The following suggested values were added to your tsconfig.json. These values can be changed to fit your project's needs:
+
+  	- include was updated to add '.next/types/**/*.ts'
+  	- include was updated to add '.next/dev/types/**/*.ts'
+
+app/page.tsx(1,7): error TS2322: Type 'string' is not assignable to type 'number'.
+Failed to type check.
+

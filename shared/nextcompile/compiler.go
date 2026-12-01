@@ -80,6 +80,11 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	// Phase 7 — build + emit manifest.json.
 	generatedAt := time.Now()
 	manifest := BuildManifest(opts.Payload, nextVer, reactVer, kept, generatedAt)
+	// The per-module marker scan misses Turbopack chunks; Next's own
+	// server-reference-manifest is authoritative for whether actions exist.
+	if actionManifest != nil && len(actionManifest.Actions) > 0 {
+		manifest.Features.ServerActions = true
+	}
 	manifestPath, err := EmitManifest(manifest, opts.OutDir)
 	if err != nil {
 		return nil, fmt.Errorf("emit manifest: %w", err)

@@ -1,0 +1,14 @@
+{
+  "description": "A page throws at build time because an env var the build doesn't have is missing.",
+  "checks": {
+    "exists": [
+      "app/dashboard/page.tsx"
+    ],
+    "contains": {
+      "app/dashboard/page.tsx": [
+        "process.env.DATABASE_URL_FX",
+        "throw new Error"
+      ]
+    }
+  }
+}

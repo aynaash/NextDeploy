@@ -101,7 +101,11 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 
 	gitCommit, err := git.GetCommitHash()
 	if err != nil {
-		NextCoreLogger.Error("Failed to get git commit hash: %v", err)
+		// Each release is tagged with its commit (rollback --to, build cache).
+		err = fmt.Errorf("NextDeploy needs a git repository with at least one commit, "+
+			"because each release is tagged with its commit. "+
+			"Run `git init && git add -A && git commit -m \"initial\"` and try again (%w)", err)
+		NextCoreLogger.Error("%v", err)
 		return NextCorePayload{}, err
 	}
 	NextCoreLogger.Debug("Git commit hash: %s", gitCommit)
@@ -244,6 +248,11 @@ func LoadMetadata() (NextCorePayload, error) {
 func copyStaticAssets() error {
 	srcDir := "public"
 	dstDir := filepath.Join(".nextdeploy", "assets")
+
+	// public/ is optional in Next.js.
+	if _, err := os.Stat(srcDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 
 	// Create destination directory
 	if err := os.MkdirAll(dstDir, 0o750); err != nil {
@@ -811,6 +820,11 @@ func detectImageAssets(buildMeta *NextBuildMetadata, projectDir, distDir string)
 func findPublicImages(publicDir, projectDir string) ([]ImageAsset, error) {
 	_ = projectDir // retained for signature parity; paths are public-relative
 	var images []ImageAsset
+
+	// public/ is optional in Next.js. No folder means no public images.
+	if _, err := os.Stat(publicDir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 
 	err := filepath.Walk(publicDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

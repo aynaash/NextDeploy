@@ -1,0 +1,14 @@
+▲ Next.js 16.4.6 (webpack)
+✓ Running next.config.mjs took 7ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+
+  Creating an optimized production build ...
+Failed to compile.
+
+./app/page.tsx
+Module not found: Can't resolve '../lib/missing'
+
+https://nextjs.org/docs/messages/module-not-found
+
+
+> Build failed because of webpack errors
