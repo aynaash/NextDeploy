@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/aynaash/nextdeploy/shared/palette"
 )
 
 // LogSource identifies the origin of a log entry.
@@ -21,11 +23,11 @@ const (
 )
 
 var (
-	sourceColors = map[LogSource]string{
-		SourceApp:    "\033[38;5;12m", // Blue
-		SourceAudit:  "\033[38;5;13m", // Magenta
-		SourceWAF:    "\033[38;5;9m",  // Red
-		SourceDaemon: "\033[38;5;14m", // Cyan
+	sourceColors = map[LogSource]palette.Color{
+		SourceApp:    palette.Amber,
+		SourceAudit:  palette.Sand,
+		SourceWAF:    palette.Error,
+		SourceDaemon: palette.Sage,
 	}
 
 	// Matches "Mar 05 19:39:47 hostname process[pid]: ".
@@ -67,11 +69,11 @@ func (a *LogAggregator) WriteSource(source LogSource, p []byte) (n int, err erro
 func (a *LogAggregator) printLine(source LogSource, content string) error {
 	timestamp := ""
 	if a.ShowTimestamp {
-		timestamp = fmt.Sprintf("\033[90m%s\033[0m ", time.Now().Format("15:04:05"))
+		timestamp = palette.Muted.Wrap(time.Now().Format("15:04:05")) + " "
 	}
 
-	sourceColor := sourceColors[source]
-	reset := "\033[0m"
+	sourceColor := sourceColors[source].FG()
+	reset := palette.Reset()
 	sourceLabel := fmt.Sprintf("%s% -6s%s ", sourceColor, source, reset)
 
 	// Special case for journalctl metadata (Mar 05 19:39:47 ...)
@@ -123,16 +125,16 @@ func stripJournalMetadata(line string) string {
 
 func colorizeNextJS(line string) string {
 	// Levels
-	line = strings.ReplaceAll(line, "✓ Starting...", "\033[32m✓ Starting...\033[0m")
-	line = strings.ReplaceAll(line, "✓ Ready", "\033[32m✓ Ready\033[0m")
-	line = strings.ReplaceAll(line, "▲ Next.js", "\033[35m▲ Next.js\033[0m")
-	line = strings.ReplaceAll(line, "⨯", "\033[31m⨯\033[0m")
-	line = strings.ReplaceAll(line, "- Local:", "\033[90m- Local:\033[0m")
-	line = strings.ReplaceAll(line, "- Network:", "\033[90m- Network:\033[0m")
+	line = strings.ReplaceAll(line, "✓ Starting...", palette.Sage.Wrap("✓ Starting..."))
+	line = strings.ReplaceAll(line, "✓ Ready", palette.Sage.Wrap("✓ Ready"))
+	line = strings.ReplaceAll(line, "▲ Next.js", palette.Bold()+"▲ Next.js"+palette.Reset())
+	line = strings.ReplaceAll(line, "⨯", palette.Error.Wrap("⨯"))
+	line = strings.ReplaceAll(line, "- Local:", palette.Muted.Wrap("- Local:"))
+	line = strings.ReplaceAll(line, "- Network:", palette.Muted.Wrap("- Network:"))
 
 	// URLs
 	line = urlRe.ReplaceAllStringFunc(line, func(match string) string {
-		return fmt.Sprintf("\033[4;34m%s\033[0m", match)
+		return palette.Underline() + palette.Amber.Wrap(match)
 	})
 
 	return line
@@ -144,11 +146,11 @@ func formatAuditJSON(line string) string {
 		match := auditCommandTypeRe.FindStringSubmatch(line)
 		if len(match) > 1 {
 			cmdType := match[1]
-			res := "\033[32mSUCCESS\033[0m"
+			res := palette.Sage.Wrap("SUCCESS")
 			if strings.Contains(line, `"Result":"false"`) {
-				res = "\033[31mFAILED\033[0m"
+				res = palette.Error.Wrap("FAILED")
 			}
-			return fmt.Sprintf("Command: \033[1m%s\033[0m -> %s", cmdType, res)
+			return fmt.Sprintf("Command: %s%s%s -> %s", palette.Bold(), cmdType, palette.Reset(), res)
 		}
 	}
 	return line

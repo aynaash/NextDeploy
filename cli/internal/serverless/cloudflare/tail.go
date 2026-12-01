@@ -12,6 +12,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/cli/internal/logs"
 	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 	"github.com/gorilla/websocket"
@@ -181,7 +182,7 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 	if event.EventTimestampMs > 0 {
 		t = time.UnixMilli(event.EventTimestampMs)
 	}
-	timeStr := fmt.Sprintf("\033[90m%s\033[0m", t.Format("15:04:05"))
+	timeStr := palette.Muted.Wrap(t.Format("15:04:05"))
 
 	method := "GET"
 	reqPath := "/"
@@ -262,21 +263,21 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 		}
 	}
 
-	statusColor := "\033[32m" // Green
+	statusColor := palette.Sage.FG()
 	if status >= 400 && status < 500 {
-		statusColor = "\033[33m" // Yellow
+		statusColor = palette.Warn.FG()
 	} else if status >= 500 || (event.Outcome != "" && event.Outcome != "ok") || len(exceptions) > 0 {
-		statusColor = "\033[31m" // Red
+		statusColor = palette.Error.FG()
 	}
 
 	durationStr := ""
 	if event.WallTimeMs > 0 {
-		durationStr = fmt.Sprintf(" \033[90m(%.1fms)\033[0m", event.WallTimeMs)
+		durationStr = " " + palette.Muted.Wrap(fmt.Sprintf("(%.1fms)", event.WallTimeMs))
 	}
 
 	outcomeLabel := ""
 	if event.Outcome != "ok" && event.Outcome != "" {
-		outcomeLabel = fmt.Sprintf(" \033[31m[%s]\033[0m", event.Outcome)
+		outcomeLabel = " " + palette.Error.Wrap(fmt.Sprintf("[%s]", event.Outcome))
 	}
 
 	ownerPrefix := ""
@@ -284,33 +285,33 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 		ownerPrefix = " " + logs.OwnerBadge(diag.Owner)
 	}
 
-	fmt.Fprintf(out, "%s%s \033[1;36m%-6s\033[0m %s %s%d\033[0m%s%s\n",
-		timeStr, ownerPrefix, method, reqPath, statusColor, status, durationStr, outcomeLabel)
+	fmt.Fprintf(out, "%s%s %s%-6s%s %s %s%d%s%s%s\n",
+		timeStr, ownerPrefix, palette.Amber.BoldFG(), method, palette.Reset(), reqPath, statusColor, status, palette.Reset(), durationStr, outcomeLabel)
 
 	if hasDiag && !opts.Raw {
-		fmt.Fprintf(out, "       \033[90mCause:\033[0m  %s\n", diag.Summary)
+		fmt.Fprintf(out, "       %s  %s\n", palette.Muted.Wrap("Cause:"), diag.Summary)
 		if diag.Hint != "" {
-			fmt.Fprintf(out, "       \033[32mHint:\033[0m   %s\n", diag.Hint)
+			fmt.Fprintf(out, "       %s   %s\n", palette.Sage.Wrap("Hint:"), diag.Hint)
 		}
 		var detailSrc []string
 		detailSrc = append(detailSrc, exceptions...)
 		detailSrc = append(detailSrc, rawLogMessages...)
 		if detail := logs.BestDetail(detailSrc); detail != "" {
-			fmt.Fprintf(out, "       \033[90mDetail:\033[0m %s\n", detail)
+			fmt.Fprintf(out, "       %s %s\n", palette.Muted.Wrap("Detail:"), detail)
 		}
 	} else {
 		for _, l := range event.Logs {
 			logColor := "\033[37m"
 			switch l.Level {
 			case "warn":
-				logColor = "\033[33m"
+				logColor = palette.Warn.FG()
 			case "error":
-				logColor = "\033[31m"
+				logColor = palette.Error.FG()
 			}
 			fmt.Fprintf(out, "       %s[%s]\033[0m %s\n", logColor, l.Level, tailLogMessageText(l.Message))
 		}
 		for _, ex := range event.Exceptions {
-			fmt.Fprintf(out, "       \033[1;31m[exception]\033[0m %s: %s\n", ex.Name, ex.Message)
+			fmt.Fprintf(out, "       %s[exception]%s %s: %s\n", palette.Error.BoldFG(), palette.Reset(), ex.Name, ex.Message)
 		}
 	}
 

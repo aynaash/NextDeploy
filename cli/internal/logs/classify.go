@@ -3,6 +3,8 @@ package logs
 import (
 	"fmt"
 	"strings"
+
+	"github.com/aynaash/nextdeploy/shared/palette"
 )
 
 // Owner identifies which layer is responsible for an error.
@@ -70,18 +72,44 @@ func (s Signal) header(name string) string {
 	return ""
 }
 
-// OwnerBadge returns a consistent ANSI-colored badge for terminal output.
-func OwnerBadge(o Owner) string {
+// ownerLabel returns the uncoloured badge text for o.
+func ownerLabel(o Owner) string {
 	switch o {
 	case OwnerApp:
-		return "\033[1;33m[APP]\033[0m"
+		return "[APP]"
 	case OwnerNextDeploy:
-		return "\033[1;31m[NEXTDEPLOY]\033[0m"
+		return "[NEXTDEPLOY]"
 	case OwnerPlatform:
-		return "\033[1;36m[PLATFORM]\033[0m"
+		return "[PLATFORM]"
 	default:
-		return "\033[90m[UNKNOWN]\033[0m"
+		return "[UNKNOWN]"
 	}
+}
+
+// OwnerBadge returns a consistent ANSI-colored badge for terminal output.
+func OwnerBadge(o Owner) string {
+	label := ownerLabel(o)
+	switch o {
+	case OwnerApp:
+		return palette.Amber.BoldFG() + label + palette.Reset()
+	case OwnerNextDeploy:
+		return palette.Error.BoldFG() + label + palette.Reset()
+	case OwnerPlatform:
+		return palette.Sand.BoldFG() + label + palette.Reset()
+	default:
+		return palette.Muted.Wrap(label)
+	}
+}
+
+// paddedOwnerBadge returns OwnerBadge(o) right-padded with spaces to a visible
+// width of width columns. Padding is based on the label, not the escape codes,
+// whose length varies between truecolor, 256-colour and NO_COLOR output.
+func paddedOwnerBadge(o Owner, width int) string {
+	pad := width - len(ownerLabel(o))
+	if pad < 0 {
+		pad = 0
+	}
+	return OwnerBadge(o) + strings.Repeat(" ", pad)
 }
 
 // DedupeMessages collapses Cloudflare's multi-fragment log bursts (e.g. request echo,

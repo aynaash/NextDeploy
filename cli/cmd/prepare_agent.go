@@ -8,8 +8,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/shared/config"
-
-	"github.com/fatih/color"
+	"github.com/aynaash/nextdeploy/shared/palette"
 )
 
 // The agent path provisions the server with nextdeployd itself instead of
@@ -109,7 +108,7 @@ $SUDO /usr/local/bin/nextdeployd prepare ` + prepareArgs + `
 // running its prepare subcommand. Returns an error rather than exiting so the
 // caller owns the exit path.
 func runPrepareAgent(ctx context.Context, serverName string, serverCfg config.ServerConfig, out io.Writer, opts agentOptions) error {
-	_, _ = color.New(color.FgCyan).Fprintf(out,
+	_, _ = palette.Amber.New().Fprintf(out,
 		"\n Preparing server: %s (%s) — agent mode, no Python/Ansible required\n\n",
 		serverName, serverCfg.Host)
 
@@ -126,6 +125,9 @@ func runPrepareAgent(ctx context.Context, serverName string, serverCfg config.Se
 	if opts.SkipHardening {
 		args = append(args, "--skip-hardening")
 	}
+	if opts.SkipFirewall {
+		args = append(args, "--skip-firewall")
+	}
 
 	script := bootstrapScript(strings.Join(args, " "))
 
@@ -141,12 +143,13 @@ func runPrepareAgent(ctx context.Context, serverName string, serverCfg config.Se
 type agentOptions struct {
 	SkipRuntimes  bool
 	SkipHardening bool
+	SkipFirewall  bool
 }
 
 // legacyAnsibleNotice is printed when the operator opts back into the playbook,
 // so the Python requirement is a stated choice rather than a surprise.
 func legacyAnsibleNotice(out io.Writer) {
-	_, _ = color.New(color.FgYellow).Fprintln(out,
+	_, _ = palette.Warn.New().Fprintln(out,
 		"Using the legacy Ansible path. It requires ansible-playbook locally AND a Python\n"+
 			"interpreter on the target. The default agent path (`nextdeploy prepare`) needs\n"+
 			"neither — it runs the same provisioning from the nextdeployd static binary.")

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aynaash/nextdeploy/shared/palette"
 )
 
 // FlexTimestamp parses either an ISO-8601 string or a Unix-millisecond integer/float.
@@ -631,19 +633,19 @@ func FormatReport(w io.Writer, rep *AnalysisReport, topN int) {
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "\033[1;36mNextDeploy Log Triage\033[0m — %d failing requests (from %d raw error events)\n",
-		rep.DistinctRequests, rep.TotalRawEvents)
+	fmt.Fprintf(w, "%sNextDeploy Log Triage%s — %d failing requests (from %d raw error events)\n",
+		palette.Amber.BoldFG(), palette.Reset(), rep.DistinctRequests, rep.TotalRawEvents)
 	if rep.Truncated {
-		fmt.Fprintln(w, "\033[33mNote: input JSON had a truncated tail; recovered all complete events before EOF.\033[0m")
+		fmt.Fprintln(w, palette.Warn.Wrap("Note: input JSON had a truncated tail; recovered all complete events before EOF."))
 	}
-	fmt.Fprintln(w, "\033[90m────────────────────────────────────────────────────────────────────────\033[0m")
+	fmt.Fprintln(w, palette.Muted.Wrap("────────────────────────────────────────────────────────────────────────"))
 
 	if rep.DistinctRequests == 0 {
 		fmt.Fprintln(w, "No matching errors found.")
 		return
 	}
 
-	fmt.Fprintln(w, "\033[1mWHO OWNS THESE ERRORS?\033[0m")
+	fmt.Fprintln(w, palette.Bold()+"WHO OWNS THESE ERRORS?"+palette.Reset())
 	ownerRows := []struct {
 		owner Owner
 		desc  string
@@ -659,11 +661,11 @@ func FormatReport(w io.Writer, rep *AnalysisReport, topN int) {
 			continue
 		}
 		pct := float64(cnt) / float64(rep.DistinctRequests) * 100
-		fmt.Fprintf(w, "  %-22s %6d (%5.1f%%)  %s\n", OwnerBadge(row.owner), cnt, pct, row.desc)
+		fmt.Fprintf(w, "  %s %6d (%5.1f%%)  %s\n", paddedOwnerBadge(row.owner, 12), cnt, pct, row.desc)
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "\033[1mTOP ISSUES (grouped by cause)\033[0m")
+	fmt.Fprintln(w, palette.Bold()+"TOP ISSUES (grouped by cause)"+palette.Reset())
 	limit := len(rep.Groups)
 	if limit > topN {
 		limit = topN
@@ -676,13 +678,13 @@ func FormatReport(w io.Writer, rep *AnalysisReport, topN int) {
 		}
 		fmt.Fprintf(w, "  %s %5dx  %s\n", OwnerBadge(g.Owner), g.Count, g.Summary)
 		if routeStr != "" {
-			fmt.Fprintf(w, "     \033[90mRoutes:\033[0m %s\n", routeStr)
+			fmt.Fprintf(w, "     %s %s\n", palette.Muted.Wrap("Routes:"), routeStr)
 		}
 		if g.SampleDetail != "" {
-			fmt.Fprintf(w, "     \033[90mDetail:\033[0m %s\n", g.SampleDetail)
+			fmt.Fprintf(w, "     %s %s\n", palette.Muted.Wrap("Detail:"), g.SampleDetail)
 		}
 		if g.Hint != "" {
-			fmt.Fprintf(w, "     \033[32mFix:\033[0m    %s\n", g.Hint)
+			fmt.Fprintf(w, "     %s    %s\n", palette.Sage.Wrap("Fix:"), g.Hint)
 		}
 	}
 
@@ -697,7 +699,7 @@ func printCountSection(w io.Writer, title string, items []CountItem, topN int) {
 		return
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "\033[1m%s\033[0m\n", title)
+	fmt.Fprintf(w, "%s%s%s\n", palette.Bold(), title, palette.Reset())
 	n := len(items)
 	if n > topN {
 		n = topN
