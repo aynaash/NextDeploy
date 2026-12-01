@@ -19,6 +19,7 @@ var (
 	generateCIOutput   string
 	generateCIProvider string
 	generateCITarget   string
+	generateCIMulti    bool
 )
 
 var generateCICmd = &cobra.Command{
@@ -28,14 +29,14 @@ var generateCICmd = &cobra.Command{
 	Long: `Creates a .github/workflows/nextdeploy.yml file that automatically
 builds your Next.js project and ships it using NextDeploy on every push to main.
 
-The workflow detects the deployment type from nextdeploy.yml AT RUNTIME and
-runs the matching deploy (cloudflare / aws / vps), so retargeting the app does
-not require regenerating CI. The generated job relies on ` + "`nextdeploy ship`" + `
-owning the Next build, so the workflow itself doesn't need to call
-` + "`next build`" + ` separately.
+The target comes from nextdeploy.yml (or --target). The workflow contains only
+that target's deploy step and secrets, so a VPS-only repo gets no Cloudflare or
+AWS steps. If you change targets later, re-run with --force.
 
-This command still resolves your current target — but only to print the
-GitHub secrets you need to configure for it.`,
+Pass --multi-target (or --target auto) for a workflow that carries all three
+deploys and picks one AT RUNTIME from nextdeploy.yml, so retargeting needs no
+regeneration. The generated job relies on ` + "`nextdeploy ship`" + ` owning the
+Next build, so the workflow itself doesn't call ` + "`next build`" + `.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		log := shared.PackageLogger("generate-ci", " CI/CD")
 
@@ -76,7 +77,17 @@ GitHub secrets you need to configure for it.`,
 				os.Exit(1)
 			}
 		}
+		if generateCIMulti {
+			if generateCITarget != "" && !strings.EqualFold(strings.TrimSpace(generateCITarget), "auto") {
+				log.Error("--multi-target conflicts with --target %s", generateCITarget)
+				os.Exit(1)
+			}
+			effectiveTarget = "auto"
+		}
 		log.Info("Resolved target=%s provider=%s deployment_type=%s ci_provider=%s", target, providerName, effectiveTarget, normProvider)
+		if cicd.SingleTarget(effectiveTarget) {
+			log.Info("Writing a %s-only workflow (use --multi-target to detect the target at runtime instead)", effectiveTarget)
+		}
 
 		var workflow string
 		var defaultWorkflowPath string
@@ -233,5 +244,7 @@ func init() {
 	generateCICmd.Flags().StringVar(&generateCIOutput, "output", "", "Target workflow file destination (default: .github/workflows/nextdeploy.yml)")
 	generateCICmd.Flags().StringVar(&generateCIProvider, "provider", "github-actions", "CI provider to target (github-actions, gitlab-ci)")
 	generateCICmd.Flags().StringVar(&generateCITarget, "target", "", "Target deployment type override (cloudflare, vps, aws, auto)")
+	generateCICmd.Flags().BoolVar(&generateCIMulti, "multi-target", false,
+		"Emit all deploy targets and pick one at runtime from nextdeploy.yml (same as --target auto)")
 	rootCmd.AddCommand(generateCICmd)
 }
