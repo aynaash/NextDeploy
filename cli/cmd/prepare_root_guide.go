@@ -22,7 +22,7 @@ const rootGuideUser = "deploy"
 // waiting for input. The server-side commands are safe to run twice, and the
 // sudoers file is checked with visudo before it's installed: a broken sudoers
 // file locks sudo out for every user on the box.
-func rootLoginSetupGuide(server config.ServerConfig) string {
+func rootLoginSetupGuide(server *config.ServerConfig) string {
 	user := rootGuideUser
 	port := server.Port
 	if port == 0 {

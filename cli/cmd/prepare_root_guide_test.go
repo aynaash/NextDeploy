@@ -13,7 +13,7 @@ import (
 )
 
 func TestRootLoginSetupGuide_UsesThisServersDetails(t *testing.T) {
-	g := rootLoginSetupGuide(config.ServerConfig{Name: "prod", Host: "203.0.113.10", Port: 2222, Username: "root", KeyPath: "~/.ssh/hetzner key"})
+	g := rootLoginSetupGuide(&config.ServerConfig{Name: "prod", Host: "203.0.113.10", Port: 2222, Username: "root", KeyPath: "~/.ssh/hetzner key"})
 	for _, want := range []string{
 		`ssh -i ~/'.ssh/hetzner key' -p 2222 root@203.0.113.10 'bash -s' <<'SETUP'`, // ~ still expands, space quoted
 		`ssh -i ~/'.ssh/hetzner key' -p 2222 deploy@203.0.113.10 sudo -n true && echo ok`,
@@ -35,7 +35,7 @@ func TestRootLoginSetupGuide_UsesThisServersDetails(t *testing.T) {
 }
 
 func TestRootLoginSetupGuide_DefaultPortAndNoKey(t *testing.T) {
-	g := rootLoginSetupGuide(config.ServerConfig{Host: "vps.example.com", Username: "root"})
+	g := rootLoginSetupGuide(&config.ServerConfig{Host: "vps.example.com", Username: "root"})
 	if !strings.Contains(g, "ssh root@vps.example.com 'bash -s' <<'SETUP'") {
 		t.Errorf("port 22 and no key should give a plain ssh command:\n%s", g)
 	}
@@ -53,7 +53,7 @@ func TestRootLoginSetupGuide_PastedBlockRunsInBash(t *testing.T) {
 	if err != nil {
 		t.Skip("bash not installed")
 	}
-	g := rootLoginSetupGuide(config.ServerConfig{Host: "203.0.113.10", Username: "root"})
+	g := rootLoginSetupGuide(&config.ServerConfig{Host: "203.0.113.10", Username: "root"})
 	start := strings.Index(g, "ssh root@203.0.113.10 'bash -s'")
 	end := strings.Index(g, "\nSETUP\n")
 	if start < 0 || end < 0 {
@@ -67,7 +67,7 @@ func TestRootLoginSetupGuide_PastedBlockRunsInBash(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bash, "-c", script).CombinedOutput()
+	out, err := exec.CommandContext(ctx, bash, "-c", script).CombinedOutput() // #nosec G204 -- bash from PATH running the guide under test
 	if ctx.Err() != nil {
 		t.Fatal("pasted block hung: the heredoc never terminated")
 	}
@@ -85,7 +85,7 @@ func TestRootLoginSetupGuide_PastedBlockRunsInBash(t *testing.T) {
 	if strings.Contains(string(sent), "SETUP") {
 		t.Fatalf("heredoc terminator leaked into the server script:\n%s", sent)
 	}
-	if out, err := exec.Command(bash, "-n", received).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, bash, "-n", received).CombinedOutput(); err != nil { // #nosec G204 -- syntax-checks the script the guide would send
 		t.Fatalf("server script has a syntax error: %v\n%s", err, out)
 	}
 }

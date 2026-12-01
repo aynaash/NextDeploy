@@ -123,7 +123,7 @@ func runPrepare(cmd *cobra.Command, args []string) {
 
 		if blocked, reason := rootCredentialBlocked(serverCfg.Username, prepareAllowRoot); blocked {
 			PrepLogs.Error("%s", reason)
-			_, _ = fmt.Fprint(out, rootLoginSetupGuide(serverCfg))
+			_, _ = fmt.Fprint(out, rootLoginSetupGuide(&serverCfg))
 			os.Exit(1)
 		}
 
