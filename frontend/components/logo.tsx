@@ -1,4 +1,4 @@
-import React, { useId } from "react";
+import React from "react";
 
 interface LogoProps {
   variant?: "icon" | "horizontal" | "full";
@@ -49,98 +49,61 @@ const sizeConfig = {
   },
 };
 
+/**
+ * Peek: the NextDeploy mark. A Go-style burrowing animal popping its head up
+ * over the line, the moment your app goes live. Drawn on a 200x200 grid; the
+ * same shapes are in components/mascot.tsx and scripts/generate-assets.py.
+ */
+export function PeekShapes({ ink = "var(--color-surface-950)" }: { ink?: string }) {
+  return (
+    <>
+      <circle cx="58" cy="78" r="14" fill="var(--color-mascot)" />
+      <circle cx="142" cy="78" r="14" fill="var(--color-mascot)" />
+      <path d="M36 140 A64 64 0 0 1 164 140 Z" fill="var(--color-mascot)" />
+      <circle cx="78" cy="106" r="8" fill={ink} />
+      <circle cx="122" cy="106" r="8" fill={ink} />
+      <ellipse cx="100" cy="124" rx="10" ry="7" fill="var(--color-brand-400)" />
+      <line
+        x1="20"
+        y1="142"
+        x2="180"
+        y2="142"
+        stroke="var(--color-brand-500)"
+        strokeWidth="10"
+        strokeLinecap="round"
+      />
+    </>
+  );
+}
+
 export function LogoIcon({
   className = "w-8 h-8",
   size = 32,
+  panel = true,
 }: {
   className?: string;
   size?: number;
+  panel?: boolean;
 }) {
-  const uid = useId();
-  const bgId = `${uid}-bg`;
-  const borderId = `${uid}-border`;
-  const frameId = `${uid}-frame`;
-  const boltId = `${uid}-bolt`;
-  const innerId = `${uid}-inner`;
-  const glowId = `${uid}-glow`;
-
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 512 512"
+      viewBox="0 0 64 64"
       width={size}
       height={size}
       fill="none"
       className={`shrink-0 ${className}`}
       role="img"
-      aria-label="NextDeploy Icon"
+      aria-label="NextDeploy"
     >
-      <defs>
-        <linearGradient id={bgId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#0b1329" />
-          <stop offset="50%" stopColor="#050a17" />
-          <stop offset="100%" stopColor="var(--color-surface-950)" />
-        </linearGradient>
-        <linearGradient id={borderId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--color-brand-400)" stopOpacity="0.7" />
-          <stop offset="45%" stopColor="var(--color-cyan-500)" stopOpacity="0.4" />
-          <stop offset="100%" stopColor="var(--color-surface-800)" stopOpacity="0.8" />
-        </linearGradient>
-        <linearGradient id={frameId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--color-brand-500)" />
-          <stop offset="100%" stopColor="var(--color-brand-600)" />
-        </linearGradient>
-        <linearGradient id={boltId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--color-brand-200)" />
-          <stop offset="25%" stopColor="var(--color-brand-400)" />
-          <stop offset="70%" stopColor="var(--color-brand-500)" />
-          <stop offset="100%" stopColor="var(--color-cyan-500)" />
-        </linearGradient>
-        <linearGradient id={innerId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--color-surface-900)" stopOpacity="0.95" />
-          <stop offset="100%" stopColor="var(--color-surface-950)" stopOpacity="0.98" />
-        </linearGradient>
-        <filter id={glowId} x="-20%" y="-20%" width="140%" height="140%">
-          <feGaussianBlur stdDeviation="8" result="blur" />
-          <feComposite in="SourceGraphic" in2="blur" operator="over" />
-        </filter>
-      </defs>
-
-      {/* Outer Squircle Chassis */}
-      <rect
-        x="16"
-        y="16"
-        width="480"
-        height="480"
-        rx="112"
-        fill={`url(#${bgId})`}
-        stroke={`url(#${borderId})`}
-        strokeWidth="10"
-      />
-
-      {/* Inner Server Box */}
-      <rect
-        x="96"
-        y="96"
-        width="320"
-        height="320"
-        rx="56"
-        fill={`url(#${innerId})`}
-        stroke={`url(#${frameId})`}
-        strokeWidth="16"
-      />
-
-      {/* Server Status LEDs */}
-      <circle cx="148" cy="148" r="10" fill="var(--color-brand-400)" />
-      <circle cx="180" cy="148" r="10" fill="var(--color-sky-400)" />
-      <rect x="300" y="143" width="64" height="10" rx="5" fill="var(--color-surface-700)" />
-
-      {/* High-Energy Deploy Lightning Bolt */}
-      <path
-        d="M275 185 L215 270 L250 270 L220 360 L305 250 L262 250 Z"
-        fill={`url(#${boltId})`}
-        filter={`url(#${glowId})`}
-      />
+      {panel && (
+        <rect width="64" height="64" rx="14" fill="var(--color-surface-900)" />
+      )}
+      <g
+        transform={`translate(32 ${panel ? 33 : 32}) scale(${panel ? 0.28 : 0.36}) translate(-100 -105)`}
+      >
+        <PeekShapes ink="var(--color-surface-950)" />
+      </g>
     </svg>
   );
 }
@@ -160,29 +123,33 @@ export default function Logo({
   if (variant === "icon" || !showText) {
     return (
       <div className={`inline-flex items-center ${className}`}>
-        <LogoIcon className={`${cfg.iconSize} ${iconClassName}`} size={cfg.iconPx} />
+        <LogoIcon
+          className={`${cfg.iconSize} ${iconClassName}`}
+          size={cfg.iconPx}
+        />
       </div>
     );
   }
 
   return (
     <div className={`inline-flex items-center gap-2.5 ${className}`}>
-      <LogoIcon className={`${cfg.iconSize} ${iconClassName}`} size={cfg.iconPx} />
-      
+      <LogoIcon
+        className={`${cfg.iconSize} ${iconClassName}`}
+        size={cfg.iconPx}
+        panel={false}
+      />
+
       <div className="flex flex-col">
         <div className="flex items-center gap-2">
           <span
-            className={`font-extrabold tracking-tight text-white ${cfg.textSize} ${textClassName}`}
+            className={`font-semibold tracking-[-0.03em] text-surface-100 ${cfg.textSize} ${textClassName}`}
           >
-            Next
-            <span className="bg-gradient-to-r from-brand-400 via-accent-400 to-cyan-400 bg-clip-text text-transparent">
-              Deploy
-            </span>
+            nextdeploy
           </span>
 
           {badge && (
             <span
-              className={`rounded-full font-mono font-semibold bg-brand-500/10 text-brand-400 border border-brand-500/20 ${cfg.badgeSize}`}
+              className={`rounded font-mono bg-surface-800 text-surface-300 ${cfg.badgeSize}`}
             >
               {badge}
             </span>
@@ -190,10 +157,8 @@ export default function Logo({
         </div>
 
         {(variant === "full" || subtitle) && (
-          <span
-            className={`font-mono text-muted-400 tracking-wider uppercase ${cfg.subtextSize}`}
-          >
-            {subtitle || "Self-Hosted Next.js Engine"}
+          <span className={`text-surface-400 ${cfg.subtextSize}`}>
+            {subtitle || "Deploy Next.js to a server you own"}
           </span>
         )}
       </div>

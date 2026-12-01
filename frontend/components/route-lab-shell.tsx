@@ -5,7 +5,7 @@ import Footer from "@/components/footer";
 import type { RouteMode } from "@/lib/routes-catalog";
 
 const MODE_COLORS: Record<RouteMode, string> = {
-  SSG: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
+  SSG: "bg-accent-500/10 text-accent-300 border-accent-500/30",
   ISR: "bg-cyan-500/10 text-cyan-300 border-cyan-500/30",
   SSR: "bg-brand-500/15 text-brand-300 border-brand-500/30",
   STREAM: "bg-sky-500/10 text-sky-300 border-sky-500/30",

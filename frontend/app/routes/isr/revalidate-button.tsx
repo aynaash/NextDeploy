@@ -20,7 +20,7 @@ export default function RevalidateButton() {
       };
       setStatus(
         res.ok
-          ? `Revalidated at ${data.timestamp ?? "now"} — refreshing view...`
+          ? `Revalidated at ${data.timestamp ?? "now"}. Refreshing view...`
           : `HTTP ${res.status}`,
       );
       router.refresh();

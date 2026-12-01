@@ -5,17 +5,17 @@ import Logo from "./logo";
 export default function Footer() {
   return (
     <footer className="py-12 sm:py-16 bg-surface-950 border-t border-surface-800">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-8 md:gap-10">
+      <div className="max-w-6xl mx-auto px-5 sm:px-8 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-8 md:gap-10">
         <div className="sm:col-span-2 md:col-span-1">
           <Logo variant="horizontal" size="sm" className="mb-3" />
           <p className="text-muted-500 text-sm leading-relaxed">
-            Open-source, self-hosted Next.js deployment engine. Deploy to Linux
-            VPS, AWS, or Cloudflare Workers without platform lock-in.
+            Open-source Next.js deployment tool. Put your app on your own VPS,
+            AWS, or Cloudflare Workers and keep it there.
           </p>
         </div>
 
         <div>
-          <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-surface-300 mb-3">
+          <h3 className="text-sm font-semibold text-surface-100 mb-3">
             Targets
           </h3>
           <ul className="space-y-2 text-sm">
@@ -47,7 +47,7 @@ export default function Footer() {
         </div>
 
         <div>
-          <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-surface-300 mb-3">
+          <h3 className="text-sm font-semibold text-surface-100 mb-3">
             Documentation
           </h3>
           <ul className="space-y-2 text-sm">
@@ -56,7 +56,7 @@ export default function Footer() {
                 href="/docs/getting-started/installation"
                 className="text-muted-400 hover:text-white transition-colors"
               >
-                Getting Started
+                Getting started
               </Link>
             </li>
             <li>
@@ -95,7 +95,7 @@ export default function Footer() {
         </div>
 
         <div>
-          <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-surface-300 mb-3">
+          <h3 className="text-sm font-semibold text-surface-100 mb-3">
             Community
           </h3>
           <ul className="space-y-2 text-sm">
@@ -145,7 +145,7 @@ export default function Footer() {
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 border-t border-surface-800/60 pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-center sm:text-left">
         <p className="text-muted-600 text-xs">
-          © 2026 NextDeploy · Open-source under MIT License
+          © 2026 NextDeploy. Open source, MIT license.
         </p>
         <div className="flex items-center gap-4">
           <a

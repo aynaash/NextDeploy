@@ -369,12 +369,12 @@ function JsonTreeNode({
           type="button"
           onClick={() => onProbeRoute(value)}
           title={`Trace live HTTP request to ${value}`}
-          className="text-emerald-300 hover:text-brand-200 underline decoration-dotted underline-offset-2 text-left"
+          className="text-accent-300 hover:text-brand-200 underline decoration-dotted underline-offset-2 text-left"
         >
           &quot;{value}&quot;
         </button>
       ) : (
-        <span className="text-emerald-300 break-all">&quot;{value}&quot;</span>
+        <span className="text-accent-300 break-all">&quot;{value}&quot;</span>
       );
     } else if (typeof value === "number") {
       rendered = <span className="text-amber-300">{String(value)}</span>;
@@ -392,7 +392,7 @@ function JsonTreeNode({
       <div
         className={`leading-relaxed pl-3 rounded transition-colors ${
           isMatch
-            ? "nd-node-active border border-emerald-400/50 py-0.5 pr-2 my-0.5 inline-flex flex-wrap items-center gap-1.5"
+            ? "nd-node-active border border-accent-400/50 py-0.5 pr-2 my-0.5 inline-flex flex-wrap items-center gap-1.5"
             : ""
         }`}
       >
@@ -401,7 +401,7 @@ function JsonTreeNode({
         )}
         {rendered}
         {isMatch && (
-          <span className="px-1.5 py-0.2 rounded bg-emerald-400/20 text-emerald-200 text-[9px] font-semibold uppercase tracking-wider">
+          <span className="px-1.5 py-0.2 rounded bg-accent-400/20 text-accent-200 text-[9px] font-semibold uppercase tracking-wider">
             MATCHED
           </span>
         )}
@@ -861,7 +861,7 @@ export default function LiveMetadataExplorer() {
           <div className="text-[10px] uppercase text-surface-500">
             Edge Runtime
           </div>
-          <div className="text-emerald-400 font-semibold truncate mt-0.5">
+          <div className="text-accent-400 font-semibold truncate mt-0.5">
             {snapshot.live_edge?.runtime ?? "syncing..."}
           </div>
         </div>
@@ -888,7 +888,7 @@ export default function LiveMetadataExplorer() {
               Tracing {inFlightUrl}...
             </span>
           ) : selectedTrace ? (
-            <span className="text-emerald-300">
+            <span className="text-accent-300">
               Mapped: {selectedTrace.url} → {selectedTrace.classification.bucket}
             </span>
           ) : null}
@@ -902,7 +902,7 @@ export default function LiveMetadataExplorer() {
                 <div
                   className={`flex-1 min-w-0 p-2.5 rounded-lg border font-mono transition-colors ${
                     stage.active
-                      ? "border-emerald-500/40 bg-emerald-500/5"
+                      ? "border-accent-500/40 bg-accent-500/5"
                       : "border-surface-800 bg-surface-900/60"
                   }`}
                 >
@@ -988,7 +988,7 @@ export default function LiveMetadataExplorer() {
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-surface-900 hover:bg-surface-800 text-surface-300 border border-surface-800"
               >
                 {copied ? (
-                  <Check className="w-3 h-3 text-emerald-400" />
+                  <Check className="w-3 h-3 text-accent-400" />
                 ) : (
                   <Copy className="w-3 h-3" />
                 )}
@@ -1023,7 +1023,7 @@ export default function LiveMetadataExplorer() {
           <div className="p-3.5 font-mono text-[11px] sm:text-xs overflow-auto max-h-[430px]">
             <div className="text-[10px] text-surface-500 mb-2">
               Click any green route string (e.g.{" "}
-              <span className="text-emerald-300">&quot;/routes/isr&quot;</span>) to
+              <span className="text-accent-300">&quot;/routes/isr&quot;</span>) to
               fire a live browser request and watch it trace through the pipeline.
             </div>
             {displayedJson === null ? (
@@ -1137,7 +1137,7 @@ export default function LiveMetadataExplorer() {
                     onClick={() => handleSelectRow(t)}
                     className={`w-full text-left p-2.5 rounded-lg border space-y-1.5 font-mono text-[11px] transition-colors ${
                       isSelected
-                        ? "border-emerald-500/50 bg-emerald-500/10"
+                        ? "border-accent-500/50 bg-accent-500/10"
                         : "bg-surface-900/80 border-surface-800 hover:border-surface-700"
                     }`}
                   >
@@ -1146,7 +1146,7 @@ export default function LiveMetadataExplorer() {
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
                             t.ok
-                              ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                              ? "bg-accent-500/15 text-accent-300 border border-accent-500/30"
                               : "bg-rose-500/15 text-rose-300 border border-rose-500/30"
                           }`}
                         >

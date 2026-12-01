@@ -3,7 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
-  ArrowRight,
   ExternalLink,
   Mic,
   Play,
@@ -41,32 +40,28 @@ export default function VideosSection() {
     <section
       id="videos"
       aria-labelledby="videos-talks-heading"
-      className="py-12 sm:py-20 lg:py-24 border-b border-surface-800/80"
+      className="py-16 sm:py-24 border-t border-surface-800"
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6">
+      <div className="max-w-6xl mx-auto px-5 sm:px-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
           <div className="max-w-2xl">
-            <p className="text-xs font-mono font-semibold tracking-wider uppercase text-brand-400 mb-2">
-              Videos &amp; Talks
-            </p>
             <h2
               id="videos-talks-heading"
-              className="text-2xl sm:text-4xl font-bold text-white tracking-tight mb-3"
+              className="max-w-[22ch] text-3xl sm:text-4xl font-semibold text-surface-50 tracking-[-0.025em] leading-[1.1] mb-4"
             >
-              Talks &amp; deployment walkthroughs
+              Watch it deploy.
             </h2>
-            <p className="text-surface-400 text-sm sm:text-base leading-relaxed">
-              Community talks, live architecture demos, and hands-on deployment
-              walkthroughs across Linux VPS, Cloudflare Workers, and AWS.
+            <p className="text-surface-300 text-base sm:text-lg leading-relaxed">
+              Talks and walkthroughs where NextDeploy puts real apps on a VPS,
+              Cloudflare Workers and AWS.
             </p>
           </div>
 
           <Link
             href="/videos"
-            className="inline-flex items-center gap-2 text-sm font-medium text-brand-400 hover:text-brand-300 transition-colors shrink-0"
+            className="text-base text-surface-100 underline decoration-surface-600 underline-offset-4 hover:decoration-brand-400 shrink-0"
           >
-            All videos &amp; talks
-            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            All videos
           </Link>
         </div>
 
@@ -140,15 +135,12 @@ export default function VideosSection() {
           {/* Playlist / Selector Column */}
           <div className="lg:col-span-5 flex flex-col gap-3 min-w-0">
             <div className="flex items-center justify-between px-1 mb-1">
-              <span className="text-xs font-mono uppercase tracking-wider text-surface-400">
-                Playlist ({VIDEOS.length})
-              </span>
-              <span className="text-xs font-mono text-surface-500">
-                Select to play
+              <span className="text-sm text-surface-400">
+                {VIDEOS.length} videos. Pick one to play it.
               </span>
             </div>
 
-            {VIDEOS.map((video, idx) => {
+            {VIDEOS.map((video) => {
               const isActive = video.id === activeVideo.id;
               return (
                 <button
@@ -184,17 +176,14 @@ export default function VideosSection() {
                         />
                       </span>
                     </div>
-                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-surface-950/85 text-[10px] font-mono text-surface-300">
-                      0{idx + 1}
-                    </span>
                   </div>
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 mb-1">
                       <CategoryBadge video={video} />
                       {isActive && (
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-brand-400">
-                          Now playing
+                        <span className="text-xs text-brand-300">
+                          Playing
                         </span>
                       )}
                     </div>
@@ -204,7 +193,7 @@ export default function VideosSection() {
                     </h4>
 
                     <p className="text-xs text-surface-400 truncate">
-                      {video.event ? `${video.speaker} · ${video.event}` : video.speaker}
+                      {video.event ? `${video.speaker}, ${video.event}` : video.speaker}
                     </p>
                   </div>
                 </button>
@@ -222,17 +211,13 @@ export default function VideosSection() {
                 />
                 <div className="min-w-0">
                   <div className="text-sm font-medium text-white group-hover:text-brand-300 transition-colors">
-                    Explore the Videos &amp; Talks archive
+                    See every video
                   </div>
                   <div className="text-xs text-surface-400">
-                    Filter by talks or walkthroughs, or invite us to your meetup
+                    Or ask me to talk at your meetup
                   </div>
                 </div>
               </div>
-              <ArrowRight
-                className="w-4 h-4 text-surface-500 group-hover:text-brand-400 group-hover:translate-x-0.5 transition-all shrink-0"
-                aria-hidden="true"
-              />
             </Link>
           </div>
         </div>

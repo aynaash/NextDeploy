@@ -18,7 +18,7 @@ import type { Metadata } from "next";
 
 function VideoPlaceholder({
   title,
-  badge = "Tutorial Video Placement",
+  badge = "Video",
 }: {
   title: string;
   badge?: string;
@@ -53,16 +53,16 @@ function YouTubeEmbed({ id, title }: { id: string; title: string }) {
 }
 
 export const metadata: Metadata = {
-  title: "Documentation Overview",
+  title: "Docs",
   description:
-    "Comprehensive guide to self-hosting Next.js applications on Linux VPS, Cloudflare Workers, or AWS Lambda with NextDeploy.",
+    "How to deploy a Next.js app with NextDeploy to your own Linux VPS, AWS Lambda, or Cloudflare Workers.",
   alternates: {
     canonical: "/docs",
   },
   openGraph: {
-    title: "NextDeploy Documentation Overview",
+    title: "NextDeploy docs",
     description:
-      "Comprehensive guide to self-hosting Next.js applications on Linux VPS, Cloudflare Workers, or AWS Lambda with NextDeploy.",
+      "How to deploy a Next.js app with NextDeploy to your own Linux VPS, AWS Lambda, or Cloudflare Workers.",
     url: "/docs",
     type: "website",
     siteName: "NextDeploy",
@@ -72,40 +72,40 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 1200,
         height: 630,
-        alt: "NextDeploy Documentation Overview",
+        alt: "NextDeploy docs",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "NextDeploy Documentation Overview",
+    title: "NextDeploy docs",
     description:
-      "Comprehensive guide to self-hosting Next.js applications on Linux VPS, Cloudflare Workers, or AWS Lambda with NextDeploy.",
+      "How to deploy a Next.js app with NextDeploy to your own Linux VPS, AWS Lambda, or Cloudflare Workers.",
     images: ["/og.png"],
   },
 };
 
 export default function DocsIndex() {
   return (
-    <div className="py-6 sm:py-12 prose prose-invert max-w-none">
+    <div className="py-6 sm:py-12 prose prose-invert max-w-5xl mx-auto">
       {/* ─── HEADER ─── */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-white m-0">
-          NextDeploy Documentation
+          NextDeploy docs
         </h1>
         <GitHubStarButton />
       </div>
 
       <p className="text-muted-300 text-base sm:text-lg mb-4">
-        NextDeploy is a self-hosted deployment engine for Next.js. It builds a
-        complete picture of your app at build time — routes, integrations,
-        secrets, and assets — and uses that intelligence to deploy cleanly to your
-        own VPS, AWS Lambda, or Cloudflare Workers without a platform in the
+        NextDeploy deploys Next.js apps to servers you own. When you build, it
+        reads your Next.js output and writes down what it finds: routes,
+        integrations, secrets and assets. Then it uses that to deploy to your
+        own VPS, AWS Lambda, or Cloudflare Workers, with no platform in the
         middle.
       </p>
       <p className="text-muted-400 text-sm mb-8">
-        No monthly platform bill. No vendor lock-in. Your infrastructure, your
-        cloud accounts, your server.
+        There&apos;s no monthly platform bill. Your app runs on your own server
+        or in your own cloud account.
       </p>
 
       <div className="bg-surface-900/60 border border-surface-800 rounded-lg p-4 mb-6 flex items-start gap-3">
@@ -113,7 +113,7 @@ export default function DocsIndex() {
           v1.2
         </span>
         <div className="text-sm text-surface-300 leading-relaxed">
-          Production-ready for Next.js 14, 15, and 16.4+ (Turbopack + Webpack) across Linux VPS, AWS Lambda, and Cloudflare Workers. Run{" "}
+          Ready for production with Next.js 14, 15 and 16.4+ (Turbopack and webpack) on a Linux VPS, AWS Lambda and Cloudflare Workers. Run{" "}
           <code className="text-surface-200 bg-surface-800/80 px-1.5 py-0.5 rounded font-mono text-xs">nextdeploy update</code> to get the
           latest binary.
         </div>
@@ -121,27 +121,24 @@ export default function DocsIndex() {
 
       {/* ─── DAY-ONE NEXT.JS COMPATIBILITY CALLOUT ─── */}
       <div className="bg-gradient-to-br from-brand-500/15 via-surface-900/90 to-surface-900/70 border-2 border-brand-500/40 rounded-2xl p-6 sm:p-7 mb-10 shadow-lg shadow-brand-500/5">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-brand-500/15 border border-brand-500/30 text-brand-300 font-mono text-xs uppercase tracking-wider mb-3">
-          <span>v1.2 · Day-One Next.js Compatibility · Why Not OpenNext?</span>
-        </div>
         <h2 className="text-xl sm:text-2xl font-bold text-white mt-0 mb-3">
-          Works with the latest Next.js on day one —{" "}
-          <span className="text-brand-400">no adapter breakage.</span>
+          New Next.js releases work on day one
         </h2>
         <p className="text-sm sm:text-base text-surface-200 leading-relaxed mb-4">
-          OpenNext tries to shim Next.js into Cloudflare Workers by wrapping the webpack build output — and breaks whenever Next.js internals change (like the React vendoring in Next.js 16.4).{" "}
-          <strong className="text-white">NextDeploy skips that entire layer.</strong> It takes the{" "}
-          <strong className="text-brand-300">Turbopack standalone output directly</strong> and bundles its own Worker with a{" "}
-          <strong className="text-brand-300">Go adapter</strong>.
+          OpenNext gets Next.js onto Cloudflare Workers by wrapping the webpack
+          build output. That breaks whenever Next.js changes its internals, like
+          the React vendoring in Next.js 16.4. NextDeploy doesn&apos;t use that
+          layer at all. It takes the Turbopack standalone output as it is and
+          bundles its own Worker with a Go adapter.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4">
           <div className="px-3 py-2 rounded-lg bg-surface-950/80 border border-surface-800 flex items-center gap-2 text-xs sm:text-sm text-white font-medium">
             <Check className="w-4 h-4 text-brand-400 shrink-0" />
-            <span>No fragile JS shim</span>
+            <span>No JS shim to break</span>
           </div>
           <div className="px-3 py-2 rounded-lg bg-surface-950/80 border border-surface-800 flex items-center gap-2 text-xs sm:text-sm text-white font-medium">
             <Check className="w-4 h-4 text-brand-400 shrink-0" />
-            <span>No webpack dependency</span>
+            <span>No webpack</span>
           </div>
           <div className="px-3 py-2 rounded-lg bg-surface-950/80 border border-surface-800 flex items-center gap-2 text-xs sm:text-sm text-white font-medium">
             <Check className="w-4 h-4 text-brand-400 shrink-0" />
@@ -153,7 +150,7 @@ export default function DocsIndex() {
             href="/docs/advanced/nextjs-16-turbopack-on-cloudflare"
             className="text-brand-400 hover:text-brand-300 font-medium underline decoration-dotted underline-offset-2"
           >
-            Read the Turbopack + Go adapter deep dive →
+            How the Turbopack build and the Go adapter work
           </a>
         </p>
       </div>
@@ -162,76 +159,74 @@ export default function DocsIndex() {
 
       {/* ─── HOW IT ACTUALLY WORKS ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-4">
-        How it actually works
+        How it works
       </h2>
       <p className="text-muted-300 mb-6">
-        Most deployment tools are transport layers they move your build from A
-
-        to B. NextDeploy is different. Every{" "}
+        Most deploy tools just move your build from A to B. NextDeploy reads it
+        first. Every{" "}
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           nextdeploy build
         </code>{" "}
-        produces a{" "}
+        writes a{" "}
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           metadata.json
         </code>{" "}
-        that statically deep  analyses your Next.js output before a single file is
-        uploaded:
+        that describes your Next.js output before a single file is uploaded:
       </p>
 
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
         {[
           {
             title: "Route classification",
-            desc: "Separates static, SSR, ISR, API, and middleware routes by parsing Next.js manifests in single metadata.json file . No config needed.",
+            desc: "Sorts routes into static, SSR, ISR, API and middleware by parsing the Next.js manifests into one metadata.json file. You don't have to configure anything.",
             accent: "text-brand-400",
             border: "hover:border-brand-500/30",
           },
           {
             title: "Integration detection",
-            desc: "Detects Stripe, Cloudinary, Google Analytics, YouTube, and other external origins from the build output  not source code.",
+            desc: "Finds Stripe, Cloudinary, Google Analytics, YouTube and other external origins by reading the build output, not your source code.",
             accent: "text-info-400",
             border: "hover:border-info-500/30",
           },
           {
             title: "ISR awareness",
-            desc: "Identifies ISR routes and revalidation intervals. Foundation for selective CDN invalidation instead of nuking the whole cache.",
+            desc: "Records which routes use ISR and how often they revalidate. This is the groundwork for clearing only the CDN paths that changed instead of the whole cache.",
             accent: "text-code-400",
             border: "hover:border-code-500/30",
           },
           {
             title: "Secret cross-referencing",
-            desc: "Knows which integrations your app uses. Can warn before deploy if Stripe is detected but STRIPE_KEY is missing.",
+            desc: "Knows which integrations your app uses, so it can warn you before a deploy if it found Stripe but STRIPE_KEY is missing.",
             accent: "text-warning-400",
             border: "hover:border-warning-500/30",
           },
           {
             title: "Git provenance",
-            desc: "Records commit hash and dirty state at build time. Every deploy is traceable in build lock file. Warns if you're shipping uncommitted changes.",
+            desc: "Records the commit hash and whether the tree was dirty at build time, in the build lock file, so you can trace every deploy. Warns you if you're shipping uncommitted changes.",
             accent: "text-danger-400",
             border: "hover:border-danger-500/30",
           },
           {
-            title: "Security Sandboxing",
-            desc: "Configures DynamicUser, ProtectSystem=strict, and PrivateTmp for process isolation. Minimal attack surface.",
+            title: "Sandboxing",
+            desc: "Runs your app under systemd as an unprivileged nextdeploy user, with ProtectSystem=strict and PrivateTmp, so the process can reach as little as possible.",
             accent: "text-warning-500",
             border: "hover:border-warning-500/30",
           },
           {
-            title: "WAF & HMAC",
-            desc: "Integrated Coraza WAF (OWASP CRS) and HMAC-SHA256 request signing between CLI and daemon for vps deployment.",
+            title: "WAF and HMAC",
+            desc: "On a VPS, Caddy runs the Coraza WAF with the OWASP Core Rule Set, and every request from the CLI to the daemon is signed with HMAC-SHA256.",
             accent: "text-code-400",
             border: "hover:border-code-500/30",
           },
           {
-            title: "Agent Trace & Continuity",
-            desc: "Tracks the mental model, prompts, and diffs of AI coding agents (Antigravity, Claude Code, Cursor) with local UI (:4044) and 1-command developer takeover.",
+            title: "Agent Trace",
+            desc: "Saves what your AI coding agent (Antigravity, Claude Code, Cursor) was working on, the prompts it saw and the diffs it made. You can read it in a local UI on :4044 and take over with one command.",
             accent: "text-brand-400",
             border: "hover:border-brand-500/30",
           },
           {
             title: "Build fingerprint",
-            desc: "Knows your package manager, entrypoint, output mode, Next.js version, and full asset inventory. Deploys exactly what your app needs.",
+            desc: "Records your package manager, entrypoint, output mode, Next.js version and every asset, so it deploys exactly what your app needs.",
             accent: "text-muted-300",
             border: "hover:border-surface-600",
           },
@@ -248,11 +243,11 @@ export default function DocsIndex() {
 
       <div className="bg-surface-900/50 border border-surface-700 rounded-xl p-5 mb-8">
         <p className="text-muted-300 text-sm leading-relaxed m-0">
-          This intelligence layer is what separates NextDeploy from a glorified
-          deploy script. The metadata drives pre-deploy validation, targeted
-          cache invalidation, deployment provenance, and  on the roadmap
-          per-route CloudFront behavior configuration that eliminates
-          unnecessary Lambda invocations entirely.
+          This is what makes NextDeploy more than a deploy script. The metadata
+          drives the checks before a deploy, targeted cache invalidation and
+          deploy provenance. Later, and this is still on the roadmap, it will
+          also set up CloudFront behaviors per route, so requests that
+          don&apos;t need Lambda never reach it.
         </p>
       </div>
 
@@ -260,43 +255,43 @@ export default function DocsIndex() {
 
       {/* ─── WHAT IT HANDLES TODAY ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-6">
-        What it handles today
+        What works today
       </h2>
       <div className="grid md:grid-cols-2 gap-4 mb-8 text-muted-300">
         <ul className="space-y-3 list-none p-0 m-0">
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>VPS deployments</strong> — atomic port-swap,
-              zero-downtime, Caddy reverse proxy, Fail2Ban, HSTS
+              <strong>VPS deploys</strong>: a health-checked port swap with no
+              downtime, Caddy as the reverse proxy, Fail2Ban and HSTS
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Advanced isolation</strong> — DynamicUser,
-              ProtectSystem=strict, PrivateTmp, and NoNewPrivileges
+              <strong>Process isolation</strong>: an unprivileged
+              nextdeploy user, ProtectSystem=strict, PrivateTmp and NoNewPrivileges
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>AWS serverless</strong> — Lambda + S3 + CloudFront + ACM,
-              fully provisioned on first deploy
+              <strong>AWS serverless</strong>: Lambda, S3, CloudFront and ACM,
+              all set up on your first deploy
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Build intelligence</strong> — static analysis of every
-              Next.js build, route classification, integration detection
+              <strong>Build analysis</strong>: reads every Next.js build,
+              classifies routes and detects integrations
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Lambda bridge adapter</strong> — translates Lambda events
-              to HTTP for the Next.js standalone server
+              <strong>Lambda bridge adapter</strong>: turns Lambda events into
+              HTTP requests for the Next.js standalone server
             </span>
           </li>
         </ul>
@@ -304,36 +299,36 @@ export default function DocsIndex() {
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Secret management</strong> — encrypted locally, pushed to
-              AWS Secrets Manager, injected via Lambda Extension at cold-start
+              <strong>Secrets</strong>: encrypted locally, pushed to AWS
+              Secrets Manager, and loaded by a Lambda extension at cold start
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Audit logging</strong> — structured JSON logs of every
-              command and system change for traceability
+              <strong>Audit log</strong>: a structured JSON log of every
+              command and system change
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Rollbacks</strong> — VPS ring buffer keeps last 5
-              releases, serverless restores from S3 deployment history
+              <strong>Rollbacks</strong>: a VPS keeps the last 5 releases, and
+              serverless restores from deploy history in S3
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Deployment provenance</strong> — git commit, dirty state,
-              Next.js version, and build timestamp on every deploy
+              <strong>Deploy provenance</strong>: git commit, dirty state,
+              Next.js version and build time on every deploy
             </span>
           </li>
           <li className="flex gap-3 items-start">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-1" />
             <span>
-              <strong>Self-updating CLI</strong> — single static binary, no
-              runtime dependencies, updates via GitHub Releases
+              <strong>Self-updating CLI</strong>: one static binary with no
+              runtime dependencies, updated from GitHub Releases
             </span>
           </li>
         </ul>
@@ -341,37 +336,25 @@ export default function DocsIndex() {
 
       <div className="bg-surface-900/40 border border-surface-800 rounded-xl p-6 mb-8">
         <h4 className="text-white font-semibold mb-3 flex items-center gap-2 text-base">
-          <AlertTriangle className="w-4 h-4 text-warning-400 shrink-0" /> Target
-          considerations & constraints
+          <AlertTriangle className="w-4 h-4 text-warning-400 shrink-0" /> Limits
+          to know about
         </h4>
-        <ul className="space-y-2 text-sm text-surface-400 list-none p-0 m-0">
-          <li className="flex items-start gap-2">
-            <span className="text-surface-500">•</span>
-            <span>
-              <strong className="text-surface-200 font-medium">AWS Lambda package ceiling:</strong>{" "}
-              250MB unzipped limit on AWS. Run <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy inspect</code> to audit dependency weights before shipping.
-            </span>
+        <ul className="space-y-2 text-sm text-surface-400 list-disc pl-5 m-0">
+          <li>
+            <strong className="text-surface-200 font-medium">AWS Lambda size limit:</strong>{" "}
+            Lambda packages can&apos;t be bigger than 250MB unzipped. Run <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy inspect</code> to see which dependencies are heavy before you ship.
           </li>
-          <li className="flex items-start gap-2">
-            <span className="text-surface-500">•</span>
-            <span>
-              <strong className="text-surface-200 font-medium">AWS single-region compute:</strong>{" "}
-              Lambda deploys to a single region (<code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">us-east-1</code> for CloudFront + ACM). For globally distributed zero-cold-start edge compute, deploy to the Cloudflare Workers target.
-            </span>
+          <li>
+            <strong className="text-surface-200 font-medium">AWS runs in one region:</strong>{" "}
+            Lambda deploys to a single region (<code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">us-east-1</code> for CloudFront + ACM). If you need compute that runs close to users everywhere without cold starts, use the Cloudflare Workers target.
           </li>
-          <li className="flex items-start gap-2">
-            <span className="text-surface-500">•</span>
-            <span>
-              <strong className="text-surface-200 font-medium">Selective CDN invalidation:</strong>{" "}
-              Full invalidation and incremental cache updates are supported today. Fine-grained per-route CDN invalidation driven by ISR metadata diffs is in active development on the roadmap.
-            </span>
+          <li>
+            <strong className="text-surface-200 font-medium">Selective CDN invalidation:</strong>{" "}
+            Full invalidation and incremental cache updates work today. Invalidating only the routes that changed, based on ISR metadata, is on the roadmap and being worked on.
           </li>
-          <li className="flex items-start gap-2">
-            <span className="text-surface-500">•</span>
-            <span>
-              <strong className="text-surface-200 font-medium">Supported vs planned targets:</strong>{" "}
-              Linux VPS (Caddy + Go sidecar), Cloudflare Workers (NextServer engine), and AWS (Lambda + S3 + CloudFront) are live in production. GCP Cloud Run and Azure targets are planned.
-            </span>
+          <li>
+            <strong className="text-surface-200 font-medium">Targets:</strong>{" "}
+            Linux VPS (Caddy + Go sidecar), Cloudflare Workers (NextServer engine) and AWS (Lambda + S3 + CloudFront) are running in production. GCP Cloud Run and Azure are planned.
           </li>
         </ul>
       </div>
@@ -380,53 +363,54 @@ export default function DocsIndex() {
 
       {/* ─── REQUIREMENTS ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-4">
-        Requirements Before You Deploy
+        What you need before you deploy
       </h2>
       <p className="text-muted-300 mb-4">
-        NextDeploy requires a Next.js 14/15/16 app (with{" "}
+        You need a Next.js 14, 15 or 16 app (
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           output: &apos;standalone&apos;
         </code>{" "}
-        recommended) and target-specific prerequisites. For full-stack apps on a Linux VPS, you need:
+        is recommended), plus a few things for your target. For a full-stack app on a Linux VPS, that means:
       </p>
       <div className="bg-surface-900/40 border border-surface-800 rounded-xl p-6 mb-6">
         <ul className="space-y-2.5 text-sm text-surface-300 list-none p-0 m-0">
           <li className="flex items-start gap-2.5">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
             <span>
-              <strong className="text-white">Linux VPS:</strong> Ubuntu or Debian server with public IPv4 and ports <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">22</code>, <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">80</code>, and <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">443</code> open.
+              <strong className="text-white">A Linux VPS:</strong> an Ubuntu or Debian server with a public IPv4 address and ports <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">22</code>, <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">80</code> and <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">443</code> open.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
             <span>
-              <strong className="text-white">Non-root <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">sudo</code> user:</strong> A non-root SSH user (e.g. <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">deploy</code> or <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">ubuntu</code>). <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy prepare</code> refuses <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">root</code> by default.
+              <strong className="text-white">A non-root <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">sudo</code> user:</strong> an SSH user that isn&apos;t root, for example <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">deploy</code> or <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">ubuntu</code>. <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy prepare</code> refuses <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">root</code> by default.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
             <span>
-              <strong className="text-white">SSH private key path:</strong> Local SSH key (<code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">key_path: ~/.ssh/id_ed25519</code>) configured in <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy.yml</code> for CLI SSH/SFTP access.
+              <strong className="text-white">The path to your SSH key:</strong> set your local key (<code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">key_path: ~/.ssh/id_ed25519</code>) in <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy.yml</code> so the CLI can connect over SSH and SFTP.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
             <span>
-              <strong className="text-white">Domain DNS:</strong> An <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">A</code> record pointing your domain to the VPS IP so Caddy can issue Let&apos;s Encrypt TLS certificates.
+              <strong className="text-white">DNS for your domain:</strong> an <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">A</code> record pointing your domain at the VPS IP, so Caddy can get a Let&apos;s Encrypt certificate.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <Check className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
             <span>
-              <strong className="text-white">Secrets sync (Doppler recommended, or <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">.env</code>):</strong> Sync runtime variables via <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">doppler run -- nextdeploy secrets sync</code> or <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy secrets load .env.production</code>.
+              <strong className="text-white">Your secrets (Doppler is recommended, or use a <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">.env</code> file):</strong> sync runtime variables with <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">doppler run -- nextdeploy secrets sync</code> or <code className="text-xs bg-surface-800 px-1 py-0.5 rounded text-surface-200">nextdeploy secrets load .env.production</code>.
             </span>
           </li>
         </ul>
         <p className="text-xs text-surface-400 mt-4 mb-0">
-          Using AWS or Cloudflare Workers? See the full{" "}
+          Deploying to AWS or Cloudflare Workers? The{" "}
           <a href="/docs/getting-started/requirements" className="text-brand-400 hover:text-brand-300">
-            Requirements Guide →
-          </a>
+            requirements guide
+          </a>{" "}
+          covers those too.
         </p>
       </div>
 
@@ -439,13 +423,13 @@ export default function DocsIndex() {
         CLI (your machine)
       </h3>
       <p className="text-muted-300 mb-4">
-        A single static binary. No Node, no runtime dependencies.
+        One static binary. You don&apos;t need Node or anything else installed.
       </p>
       <Tabs defaultValue="linux" className="w-full mb-8">
         <TabsList className="bg-surface-900 border border-surface-700">
           <TabsTrigger value="linux">Linux / macOS</TabsTrigger>
           <TabsTrigger value="windows">Windows</TabsTrigger>
-          <TabsTrigger value="go">Go (Source)</TabsTrigger>
+          <TabsTrigger value="go">Go (source)</TabsTrigger>
         </TabsList>
         <TabsContent value="linux" className="mt-2">
           <CodeBlock code="curl -sSf https://nextdeploy.org/install.sh | sh" />
@@ -464,14 +448,14 @@ export default function DocsIndex() {
         Daemon (VPS only)
       </h3>
       <p className="text-muted-300 mb-4">
-        Runs as a systemd service on your server. Handles health checks, atomic
-        swaps, release management, and secret injection via a Unix socket
-        control plane. <em>Not needed for serverless.</em>
+        Runs as a systemd service on your server. It handles health checks,
+        atomic swaps, releases and secret injection, and the CLI talks to it
+        over a Unix socket. <em>You don&apos;t need it for serverless.</em>
       </p>
       <Tabs defaultValue="script" className="w-full mb-8">
         <TabsList className="bg-surface-900 border border-surface-700">
-          <TabsTrigger value="script">Install Script</TabsTrigger>
-          <TabsTrigger value="go">Go (Source)</TabsTrigger>
+          <TabsTrigger value="script">Install script</TabsTrigger>
+          <TabsTrigger value="go">Go (source)</TabsTrigger>
         </TabsList>
         <TabsContent value="script" className="mt-2">
           <CodeBlock code="curl -sSf https://nextdeploy.org/daemon.sh | sh" />
@@ -484,9 +468,9 @@ export default function DocsIndex() {
       <hr className="border-surface-800 my-8 sm:my-10" />
 
       {/* ─── VPS DEPLOYMENT ─── */}
-      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">VPS Deployment</h2>
+      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">Deploy to a VPS</h2>
       <p className="text-muted-400 mb-6 text-sm">
-        Deploy to any Linux server you own or rent.
+        Any Linux server you own or rent.
       </p>
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
@@ -498,7 +482,7 @@ export default function DocsIndex() {
         <code className="bg-surface-900 px-2 py-1 rounded text-brand-400 font-mono">
           nextdeploy.yml
         </code>{" "}
-        in your project root with sensible defaults.
+        in your project root, with defaults filled in.
       </p>
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
@@ -523,23 +507,23 @@ servers:
         className="mb-8"
       />
       <p className="text-muted-400 text-xs mb-8 -mt-4">
-        Use a non-root user with <code className="text-brand-400">sudo</code> privileges (for example <code className="text-brand-400">deploy</code> or <code className="text-brand-400">ubuntu</code>) and point <code className="text-brand-400">key_path</code> to your local SSH private key. Sync full-stack runtime secrets via <code className="text-brand-400">doppler run -- nextdeploy secrets sync</code> (recommended) or <code className="text-brand-400">nextdeploy secrets load .env.production</code>.
+        Use a non-root user with <code className="text-brand-400">sudo</code> (for example <code className="text-brand-400">deploy</code> or <code className="text-brand-400">ubuntu</code>) and point <code className="text-brand-400">key_path</code> at your local SSH private key. Sync your runtime secrets with <code className="text-brand-400">doppler run -- nextdeploy secrets sync</code> (recommended) or <code className="text-brand-400">nextdeploy secrets load .env.production</code>.
       </p>
 
       <YouTubeEmbed
         id="9C8WNZSS5o0"
-        title="NextDeploy VPS Tutorial: Zero-Downtime Deployment"
+        title="NextDeploy VPS tutorial: deploying without downtime"
       />
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
         3. Prepare the server (once)
       </h3>
       <p className="text-muted-300 mb-4">
-        Runs an Ansible playbook that installs Node, Bun, Caddy, Fail2Ban, and
-        the NextDeploy daemon. Configures systemd with advanced isolation (
-        <code className="text-brand-400">DynamicUser=yes</code>,{" "}
-        <code className="text-brand-300">ProtectSystem=strict</code>), Unix
-        socket permissions, and Caddy HTTPS automatically.
+        Sets up the server with nothing pre-installed on it (no Ansible or
+        Python): it installs Node, Bun, Caddy, Fail2Ban and the NextDeploy daemon. It sets up systemd with isolation turned on (
+        <code className="text-brand-400">User=nextdeploy</code>,{" "}
+        <code className="text-brand-300">ProtectSystem=strict</code>), the Unix
+        socket permissions, and HTTPS in Caddy.
       </p>
       <CodeBlock code="nextdeploy prepare" className="mb-8" />
 
@@ -551,17 +535,18 @@ servers:
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           ship
         </code>{" "}
-        runs the full pipeline in one step — analyses your Next.js output,
-        produces the metadata and artifact, uploads via SFTP, and signals the
-        daemon for an atomic port-swap that's health checked before traffic cuts
-        over. Incremental: skips the rebuild step when nothing has changed.
+        does the whole thing in one step. It reads your Next.js output, writes
+        the metadata and the artifact, uploads them over SFTP, and tells the
+        daemon to swap ports. The new release has to pass a health check before
+        any traffic moves to it. If nothing changed since the last build, it
+        skips the build.
       </p>
       <p className="text-muted-400 text-sm mb-8">
-        For CI pipelines that want a separate build stage, run{" "}
+        If your CI pipeline has a separate build stage, run{" "}
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           nextdeploy build
         </code>{" "}
-        first — it produces the same artifact{" "}
+        there. It produces the same artifact{" "}
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           ship
         </code>{" "}
@@ -569,12 +554,12 @@ servers:
         <code className="text-brand-400 bg-surface-900 px-1.5 py-0.5 rounded">
           --force
         </code>{" "}
-        to either command to bypass the incremental cache.
+        to either command to skip the incremental cache.
       </p>
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">Rollback</h3>
       <p className="text-muted-300 mb-4">
-        The daemon keeps your last 5 releases. Revert instantly:
+        The daemon keeps your last 5 releases. To go back to the previous one:
       </p>
       <CodeBlock code="nextdeploy rollback" className="mb-8" />
 
@@ -582,41 +567,38 @@ servers:
 
       {/* ─── SERVERLESS DEPLOYMENT ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">
-        Serverless Deployment (AWS)
+        Deploy to AWS (serverless)
       </h2>
       <p className="text-muted-400 mb-6 text-sm">
-        No servers, no daemon  Lambda + S3 + CloudFront, provisioned
-        automatically.
+        No servers and no daemon. NextDeploy sets up Lambda, S3 and CloudFront
+        for you.
       </p>
 
-      <div className="bg-info-500/10 border border-info-500/20 rounded-lg p-4 mb-8 flex gap-3">
-        <div className="text-info-400 mt-0.5">ℹ️</div>
-        <div>
-          <h4 className="text-info-400 font-semibold mb-1">
-            What gets provisioned on first deploy
-          </h4>
-          <ul className="text-info-200/80 text-sm space-y-1 list-none p-0 m-0 mt-2">
-            <li>
-              • S3 bucket with correct MIME types and cache headers per asset
-              type
-            </li>
-            <li>• Lambda function + IAM execution role</li>
-            <li>
-              • Lambda Function URL with CloudFront OAC — Lambda is never
-              publicly exposed
-            </li>
-            <li>• ACM certificate for your custom domain</li>
-            <li>• CloudFront distribution wired to both S3 and Lambda</li>
-            <li>• AWS Secrets Manager namespace for your app</li>
-          </ul>
-          <p className="text-info-200/70 text-xs mt-3">
-            <em>
-              Prerequisite: AWS credentials in <code>~/.aws/credentials</code>{" "}
-              with the permissions listed in the AWS Deployer Permissions
-              section.
-            </em>
-          </p>
-        </div>
+      <div className="bg-info-500/10 border border-info-500/20 rounded-lg p-4 mb-8">
+        <h4 className="text-info-400 font-semibold mb-1">
+          What gets created on your first deploy
+        </h4>
+        <ul className="text-info-200/80 text-sm space-y-1 list-disc pl-5 m-0 mt-2">
+          <li>
+            An S3 bucket with the right MIME types and cache headers for each
+            asset type
+          </li>
+          <li>A Lambda function and its IAM execution role</li>
+          <li>
+            A Lambda Function URL behind CloudFront OAC, so Lambda is never
+            public
+          </li>
+          <li>An ACM certificate for your custom domain</li>
+          <li>A CloudFront distribution connected to both S3 and Lambda</li>
+          <li>An AWS Secrets Manager namespace for your app</li>
+        </ul>
+        <p className="text-info-200/70 text-xs mt-3">
+          <em>
+            You need AWS credentials in <code>~/.aws/credentials</code>{" "}
+            with the permissions listed in the AWS deployer permissions
+            section.
+          </em>
+        </p>
       </div>
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
@@ -637,8 +619,8 @@ serverless:
       />
 
       <VideoPlaceholder
-        title="Tutorial: Automated AWS Serverless Deployment"
-        badge="Coming Soon"
+        title="Video: deploying to AWS"
+        badge="Coming soon"
       />
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
@@ -655,12 +637,12 @@ export default nextConfig`}
       <div className="bg-surface-900/50 border border-surface-700 rounded-xl p-5 mb-8">
         <h4 className="text-white font-semibold mb-2">Why standalone?</h4>
         <p className="text-muted-400 text-sm leading-relaxed m-0">
-          Default Next.js builds include the full <code>node_modules</code> —
-          often 500MB+, over Lambda's 250MB unzipped limit. Standalone mode
-          traces your actual imports and produces a self-contained{" "}
-          <code>server.js</code>. NextDeploy then injects a bridge adapter that
-          translates Lambda invocation events into HTTP requests the Next.js
-          server understands.
+          A default Next.js build includes all of <code>node_modules</code>,
+          often more than 500MB, which is over Lambda&apos;s 250MB unzipped
+          limit. Standalone mode traces the imports you actually use and
+          produces a self-contained <code>server.js</code>. NextDeploy then
+          adds a bridge adapter that turns Lambda invocation events into HTTP
+          requests the Next.js server understands.
         </p>
       </div>
 
@@ -669,44 +651,44 @@ export default nextConfig`}
       </h3>
       <CodeBlock code="nextdeploy ship" className="mb-4" />
       <p className="text-muted-300 mb-6">
-        One command runs the full pipeline.{" "}
+        One command does the whole thing.{" "}
         <code className="bg-surface-900 px-2 py-1 rounded text-brand-400 font-mono">
           ship
         </code>{" "}
-        builds your app (only when something changed), then:
+        builds your app (only if something changed), then:
       </p>
 
       <div className="grid md:grid-cols-2 gap-4 mb-8">
         {[
           {
             step: "1",
-            title: "Validate build",
-            desc: "Reads metadata.json — route types, integrations, ISR config, git state. Validates before uploading anything.",
+            title: "Check the build",
+            desc: "Reads metadata.json (route types, integrations, ISR config, git state) and checks it before uploading anything.",
           },
           {
             step: "2",
             title: "Push secrets",
-            desc: "Syncs secrets to AWS Secrets Manager. They never touch the artifact or Lambda env vars directly.",
+            desc: "Syncs secrets to AWS Secrets Manager. They never go into the artifact or straight into Lambda env vars.",
           },
           {
             step: "3",
             title: "Upload static assets",
-            desc: "Syncs public/ and _next/static/ to S3 with correct MIME types and cache headers per asset type.",
+            desc: "Syncs public/ and _next/static/ to S3 with the right MIME type and cache headers for each asset type.",
           },
           {
             step: "4",
             title: "Deploy Lambda",
-            desc: "Injects bridge adapter, zips .next/standalone/, updates Lambda via UpdateFunctionCode with retry logic for IAM propagation.",
+            desc: "Adds the bridge adapter, zips .next/standalone/ and updates Lambda with UpdateFunctionCode, retrying while IAM changes propagate.",
           },
           {
             step: "5",
-            title: "SSL + DNS guide",
-            desc: "ACM cert requested. Detailed DNS guide generated in report. Re-run ship after DNS propagates.",
+            title: "SSL and DNS",
+            desc: "Requests an ACM certificate and writes a DNS guide into the report. Run ship again once DNS has propagated.",
           },
           {
             step: "6",
-            title: "Bust CDN cache",
-            desc: "CloudFront /* invalidation triggered. Selective per-route invalidation using ISR metadata is on the roadmap.",
+            title: "Clear the CDN cache",
+            desc: "Triggers a CloudFront /* invalidation. Invalidating only the routes that changed, using ISR metadata, is on the roadmap.",
           },
         ].map(({ step, title, desc }) => (
           <div
@@ -727,14 +709,14 @@ export default nextConfig`}
       <hr className="border-surface-800 my-8 sm:my-10" />
 
       {/* ─── SECRETS ─── */}
-      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">Secret Management</h2>
+      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">Secrets</h2>
       <p className="text-muted-400 mb-2 text-sm">
-        Encrypted locally. Never in build artifacts. Never hardcoded in Lambda
-        env vars.
+        Secrets are encrypted on your machine. They never go into build
+        artifacts and never get hardcoded into Lambda env vars.
       </p>
       <p className="text-muted-500 mb-6 text-xs italic">
-        Commands from the CLI are now cryptographically signed using HMAC-SHA256
-        to ensure daemon control plane integrity.
+        The CLI also signs every command it sends to the daemon with
+        HMAC-SHA256, so the daemon can tell the command really came from you.
       </p>
 
       <CodeBlock
@@ -747,16 +729,17 @@ nextdeploy secrets unset OLD_KEY`}
 
       <div className="bg-surface-900/50 border border-surface-700 rounded-xl p-6 mb-8">
         <h4 className="text-white font-semibold mb-3 flex items-center gap-2">
-          <Lock className="w-4 h-4 text-code-400" /> How secrets are stored
+          <Lock className="w-4 h-4 text-code-400" /> Where secrets are stored
         </h4>
         <ul className="space-y-3 text-sm text-muted-400 list-none p-0 m-0">
           <li className="flex gap-4 items-start">
             <span className="text-muted-500 shrink-0 w-16">VPS</span>
             <span>
-              Encrypted on-disk at{" "}
+              Encrypted on disk at{" "}
               <code className="text-brand-400">/opt/nextdeploy/secrets/</code>{" "}
-              with 0600 permissions. Decrypted and injected as environment
-              variables at startup. Key is derived per-machine.
+              with 0600 permissions. They&apos;re decrypted and passed to your
+              app as environment variables when it starts. The key is derived
+              per machine.
             </span>
           </li>
           <li className="flex gap-4 items-start">
@@ -766,10 +749,10 @@ nextdeploy secrets unset OLD_KEY`}
               <code className="text-brand-400">
                 nextdeploy/apps/&lt;name&gt;/production
               </code>
-              . Lambda fetches them at cold-start via the AWS Secrets Extension
-              — available as plain{" "}
-              <code className="text-brand-400">process.env</code>. Only the
-              ARN is set in Lambda, not the values.
+              . Lambda fetches them at cold start through the AWS Secrets
+              Extension, and your code reads them from{" "}
+              <code className="text-brand-400">process.env</code> as usual.
+              Lambda only gets the ARN, never the values.
             </span>
           </li>
         </ul>
@@ -778,75 +761,75 @@ nextdeploy secrets unset OLD_KEY`}
       <hr className="border-surface-800 my-8 sm:my-10" />
 
       {/* ─── DNS CONFIGURATION ─── */}
-      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">DNS Configuration</h2>
+      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">DNS</h2>
       <p className="text-muted-400 mb-6 text-sm">
-        How to point your domain to your new infrastructure correctly.
+        How to point your domain at what you just deployed.
       </p>
 
       <div className="bg-brand-500/10 border border-brand-500/20 rounded-lg p-5 mb-8">
         <h4 className="text-brand-400 font-semibold mb-2 flex items-center gap-2">
-          <Share2 className="w-4 h-4" /> The "Loud" DNS Guide
+          <Share2 className="w-4 h-4" /> The DNS guide
         </h4>
         <p className="text-brand-200/70 text-sm leading-relaxed m-0">
-          NextDeploy generates a{" "}
+          NextDeploy writes a{" "}
           <code className="text-brand-300 bg-surface-900 px-1.5 py-0.5 rounded">
             dns.md
           </code>{" "}
-          file in your project root and a visual{" "}
-          <strong>DNS Setup Guide</strong> in your deployment report. It
-          explicitly tells you which records to add to your registrar.
+          file to your project root and adds a DNS setup guide to your deploy
+          report. It tells you exactly which records to add at your registrar.
         </p>
       </div>
 
       <div className="grid md:grid-cols-2 gap-8 mb-8">
         <div>
           <h3 className="text-lg sm:text-xl font-semibold text-white mb-3 flex items-center gap-2">
-            <Server className="w-5 h-5 text-info-400" /> VPS Target
+            <Server className="w-5 h-5 text-info-400" /> VPS
           </h3>
           <p className="text-muted-400 text-sm mb-4">
-            Point your domain directly to your server IP.
+            Point your domain straight at your server&apos;s IP.
           </p>
-          <ul className="space-y-2 text-sm text-muted-300 list-none p-0">
+          <ul className="space-y-2 text-sm text-muted-300 list-disc pl-5">
             <li>
-              • <strong className="text-white">A Record:</strong>{" "}
+              <strong className="text-white">A record:</strong>{" "}
               <code className="text-info-400">@</code> &rarr;{" "}
               <code className="text-info-400">Server IP</code>
             </li>
             <li>
-              • <strong className="text-white">CNAME:</strong>{" "}
+              <strong className="text-white">CNAME:</strong>{" "}
               <code className="text-info-400">www</code> &rarr;{" "}
               <code className="text-info-400">@</code>
             </li>
           </ul>
           <p className="text-muted-500 text-xs mt-4 italic">
-            Caddy handles SSL automatically via Let's Encrypt once DNS
-            propagates.
+            Once DNS propagates, Caddy gets a Let&apos;s Encrypt certificate on
+            its own.
           </p>
         </div>
 
         <div>
           <h3 className="text-lg sm:text-xl font-semibold text-white mb-3 flex items-center gap-2">
-            <Cloud className="w-5 h-5 text-code-400" /> Serverless Target
+            <Cloud className="w-5 h-5 text-code-400" /> Serverless (AWS)
           </h3>
           <p className="text-muted-400 text-sm mb-4">
-            Requires two steps: verify ownership and route traffic.
+            This takes two steps: prove you own the domain, then send traffic
+            to it.
           </p>
           <ul className="space-y-4 text-sm text-muted-300 list-none p-0">
             <li>
               <strong className="text-white block mb-1">
-                1. SSL Validation (ACM)
+                1. SSL validation (ACM)
               </strong>
               <span className="text-xs text-muted-500">
-                Add the unique CNAME records provided in your report to prove
-                ownership to AWS.
+                Add the CNAME records from your report so AWS can check that
+                you own the domain.
               </span>
             </li>
             <li>
               <strong className="text-white block mb-1">
-                2. Traffic Routing
+                2. Traffic routing
               </strong>
               <span className="text-xs text-muted-500">
-                Point your domain to the CloudFront distribution:
+                Point your domain at the CloudFront distribution:
               </span>
               <div className="mt-1">
                 <code className="text-code-400">@</code> &rarr;{" "}
@@ -861,43 +844,43 @@ nextdeploy secrets unset OLD_KEY`}
 
       {/* ─── SECURITY & ISOLATION ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">
-        Security & Isolation
+        Security and isolation
       </h2>
       <p className="text-muted-400 mb-6 text-sm">
-        Hardened by default for both VPS and Serverless deployments.
+        Locked down by default, on a VPS and on serverless.
       </p>
 
       <div className="grid md:grid-cols-2 gap-6 mb-8">
         {[
           {
             icon: <Lock className="w-5 h-5 text-code-400" />,
-            title: "HMAC-SHA256 Command Signing",
-            desc: "All CLI-to-Daemon commands require a cryptographic signature. A shared secret is generated during 'nextdeploy prepare', ensuring only authorized clients can control your apps.",
+            title: "Signed daemon commands",
+            desc: "Every command from the CLI to the daemon has to carry a valid HMAC-SHA256 signature. The shared secret is created during 'nextdeploy prepare', so only your CLI can control your apps.",
           },
           {
             icon: <Shield className="w-5 h-5 text-brand-400" />,
-            title: "Coraza WAF Integration",
-            desc: "Caddy includes an embedded Web Application Firewall using the OWASP Core Rule Set. It blocks SQLi, XSS, and common exploit attempts at the edge.",
+            title: "Coraza WAF",
+            desc: "Caddy runs a web application firewall with the OWASP Core Rule Set. It blocks SQL injection, XSS and common exploit attempts before they reach your app.",
           },
           {
             icon: <Server className="w-5 h-5 text-info-400" />,
-            title: "Advanced Systemd Sandboxing",
-            desc: "Apps run with DynamicUser=yes, ProtectSystem=strict, and PrivateTmp=yes. The process is sandboxed with minimal kernel attack surface and no filesystem access outside its data dir.",
+            title: "Systemd sandboxing",
+            desc: "Apps run as the unprivileged nextdeploy user with ProtectSystem=strict and PrivateTmp=yes. The process sees as little of the kernel as possible and can't write outside its release directory.",
           },
           {
             icon: <FileText className="w-5 h-5 text-warning-400" />,
-            title: "Structured Audit Logging",
-            desc: "Every deployment, secret change, and system command is recorded in JSON format at /var/log/nextdeployd/audit.log for full environment traceability.",
+            title: "Audit log",
+            desc: "Every deploy, secret change and system command is written as JSON to /var/log/nextdeployd/audit.log, so you can always see what changed on the server.",
           },
           {
             icon: <Lock className="w-5 h-5 text-info-500" />,
             title: "Mutual TLS (mTLS)",
-            desc: "Daemon communication supports an optional TCP+mTLS listener. For network-attached management, both client and server must present valid certificates.",
+            desc: "If you want to manage the daemon over the network, it can also listen on TCP with mTLS. Both the client and the server then have to present valid certificates.",
           },
           {
             icon: <Shield className="w-5 h-5 text-danger-500" />,
-            title: "Atomic Permissions",
-            desc: "Unix sockets are restricted to the 'nextdeploy' group with 0660 permissions, ensuring local privilege separation between users and the deployment plane.",
+            title: "Socket permissions",
+            desc: "The Unix socket belongs to the 'nextdeploy' group with 0660 permissions, which keeps other users on the server away from the deploy controls.",
           },
         ].map(({ icon, title, desc }) => (
           <div
@@ -917,56 +900,55 @@ nextdeploy secrets unset OLD_KEY`}
 
       {/* ─── NEXTCORE METADATA ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">
-        Deep Dive: NextCore Metadata
+        NextCore metadata
       </h2>
       <p className="text-muted-400 mb-6 text-sm">
-        The "Brain" that makes NextDeploy provider-agnostic.
+        This is what lets one app deploy to any of the providers.
       </p>
 
       <p className="text-muted-300 mb-6">
         During <code className="text-brand-400">nextdeploy build</code>, the
-        NextCore engine performs a deep inspection of your Next.js build output.
-        It doesn't just copy files; it understands the <strong>intent</strong>{" "}
-        of every route and asset.
+        NextCore engine reads through your Next.js build output. It doesn&apos;t
+        just copy files. It works out what each route and asset is for.
       </p>
 
       <div className="bg-surface-900/50 border border-surface-700 rounded-xl p-6 mb-8">
         <h4 className="text-white font-semibold mb-4">
-          Metadata Analysis Loop
+          What it looks at
         </h4>
         <div className="grid sm:grid-cols-2 gap-4 text-xs">
           <div className="p-3 bg-surface-900/80 border border-surface-800 rounded-lg">
             <div className="text-brand-400 font-bold mb-1">
-              Manifest Scanning
+              Manifests
             </div>
             <div className="text-muted-400">
-              Parses .next/routes-manifest.json to map every route (Static,
-              Dynamic, ISR, Middleware).
+              Parses .next/routes-manifest.json to map every route (static,
+              dynamic, ISR, middleware).
             </div>
           </div>
           <div className="p-3 bg-surface-900/80 border border-surface-800 rounded-lg">
             <div className="text-info-400 font-bold mb-1">
-              Integration Detection
+              Integrations
             </div>
             <div className="text-muted-400">
-              Detects Stripe, Cloudinary, etc., by scanning chunks for external
-              origin calls.
+              Finds Stripe, Cloudinary and others by scanning chunks for calls
+              to external origins.
             </div>
           </div>
           <div className="p-3 bg-surface-900/80 border border-surface-800 rounded-lg">
             <div className="text-code-400 font-bold mb-1">
-              Secret Cross-Ref
+              Secrets
             </div>
             <div className="text-muted-400">
-              Matches detected integrations against your stored secrets to warn
-              of missing config.
+              Checks the integrations it found against your stored secrets and
+              warns you about missing ones.
             </div>
           </div>
           <div className="p-3 bg-surface-900/80 border border-surface-800 rounded-lg">
-            <div className="text-warning-400 font-bold mb-1">Git Provenance</div>
+            <div className="text-warning-400 font-bold mb-1">Git provenance</div>
             <div className="text-muted-400">
-              Records commit hash, branch, and dirty state to ensure deployment
-              traceability.
+              Records the commit hash, branch and dirty state, so you can trace
+              every deploy.
             </div>
           </div>
         </div>
@@ -974,8 +956,8 @@ nextdeploy secrets unset OLD_KEY`}
 
       <p className="text-muted-300 mb-6">
         The resulting{" "}
-        <code className="text-brand-400 font-mono">metadata.json</code> serves
-        as the source of truth for all providers:
+        <code className="text-brand-400 font-mono">metadata.json</code> is the
+        source of truth for every provider:
       </p>
 
       <div className="grid md:grid-cols-2 gap-8 mb-8">
@@ -983,34 +965,20 @@ nextdeploy secrets unset OLD_KEY`}
           <h4 className="text-info-400 font-semibold mb-3 flex items-center gap-2">
             <Server className="w-4 h-4" /> VPS (nextdeployd)
           </h4>
-          <ul className="space-y-2 text-sm text-muted-400 list-none p-0">
-            <li>
-              • Maps the entrypoint to a <strong>Systemd Sandbox</strong>
-            </li>
-            <li>
-              • Allocates and persists <strong>Dynamic Ports</strong>
-            </li>
-            <li>
-              • Translates Domain metadata to{" "}
-              <strong>Caddyfile Directives</strong>
-            </li>
+          <ul className="space-y-2 text-sm text-muted-400 list-disc pl-5">
+            <li>Maps the entrypoint to a sandboxed systemd service</li>
+            <li>Picks a port for the release and remembers it</li>
+            <li>Turns the domain settings into Caddyfile directives</li>
           </ul>
         </div>
         <div className="p-5 bg-code-500/5 border border-code-500/10 rounded-xl">
           <h4 className="text-code-400 font-semibold mb-3 flex items-center gap-2">
-            <Cloud className="w-4 h-4" /> AWS Serverless
+            <Cloud className="w-4 h-4" /> AWS serverless
           </h4>
-          <ul className="space-y-2 text-sm text-muted-400 list-none p-0">
-            <li>
-              • Splits assets between <strong>S3 (Static)</strong> and{" "}
-              <strong>Lambda (Dynamic)</strong>
-            </li>
-            <li>
-              • Configures <strong>CloudFront Behaviors</strong> per route type
-            </li>
-            <li>
-              • Maps secrets to <strong>AWS Secrets Manager</strong>
-            </li>
+          <ul className="space-y-2 text-sm text-muted-400 list-disc pl-5">
+            <li>Splits assets between S3 (static) and Lambda (dynamic)</li>
+            <li>Sets up CloudFront behaviors for each route type</li>
+            <li>Maps secrets to AWS Secrets Manager</li>
           </ul>
         </div>
       </div>
@@ -1018,64 +986,64 @@ nextdeploy secrets unset OLD_KEY`}
       <hr className="border-surface-800 my-8 sm:my-10" />
 
       {/* ─── CLI REFERENCE ─── */}
-      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-6">CLI Reference</h2>
+      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-6">CLI reference</h2>
       <div className="space-y-3 mb-8">
         {[
           {
             cmd: "nextdeploy init",
-            desc: "Scaffold nextdeploy.yml in your project",
+            desc: "Creates nextdeploy.yml in your project",
           },
           {
             cmd: "nextdeploy ship",
-            desc: "Build (incrementally) and deploy in one step — the typical command. Targets VPS or serverless based on nextdeploy.yml.",
+            desc: "Builds (only if something changed) and deploys in one step. This is the command you'll use most. It deploys to a VPS or serverless depending on nextdeploy.yml.",
           },
           {
             cmd: "nextdeploy ship --force",
-            desc: "Force a full rebuild before deploying (skips the incremental cache).",
+            desc: "Does a full rebuild before deploying, skipping the incremental cache.",
           },
           {
             cmd: "nextdeploy build",
-            desc: "Run only the build stage — analyse Next.js output, classify routes, detect integrations, produce metadata.json and app.tar.gz. Useful for CI when you want build and deploy on separate runners.",
+            desc: "Runs only the build: reads the Next.js output, classifies routes, detects integrations, and writes metadata.json and app.tar.gz. Useful in CI when build and deploy run on different runners.",
           },
           {
             cmd: "nextdeploy build --force",
-            desc: "Force a clean rebuild from scratch.",
+            desc: "Rebuilds from scratch.",
           },
           {
             cmd: "nextdeploy prepare",
-            desc: "Provision a VPS — Caddy, daemon, Fail2Ban, Node, Bun, systemd (VPS only)",
+            desc: "Sets up a VPS with Caddy, the daemon, Fail2Ban, Node, Bun and systemd (VPS only)",
           },
           {
             cmd: "nextdeploy rollback",
-            desc: "Revert to the previous release (VPS ring buffer or S3 history)",
+            desc: "Goes back to the previous release (from the VPS release buffer or the S3 history)",
           },
           {
             cmd: "nextdeploy status",
-            desc: "Show health, active release, route summary, and resource usage",
+            desc: "Shows health, the active release, a route summary and resource usage",
           },
           {
             cmd: "nextdeploy logs",
-            desc: "Tail live application logs from the server",
+            desc: "Streams your app's logs from the server",
           },
           {
             cmd: "nextdeploy secrets load",
-            desc: "Load secrets from a .env file to your server securely",
+            desc: "Loads secrets from a .env file onto your server",
           },
           {
             cmd: "nextdeploy secrets set KEY VALUE",
-            desc: "Encrypt and store — routed to daemon store or AWS Secrets Manager automatically",
+            desc: "Encrypts a secret and stores it in the daemon's store or AWS Secrets Manager, depending on your target",
           },
           {
             cmd: "nextdeploy secrets list",
-            desc: "List secret names (values always hidden)",
+            desc: "Lists secret names. Values are never shown.",
           },
           {
             cmd: "nextdeploy secrets unset KEY",
-            desc: "Remove one or more secrets permanently",
+            desc: "Deletes one or more secrets for good",
           },
           {
             cmd: "nextdeploy update",
-            desc: "Self-update the CLI binary from GitHub Releases",
+            desc: "Updates the CLI binary from GitHub Releases",
           },
         ].map(({ cmd, desc }) => (
           <div
@@ -1094,7 +1062,7 @@ nextdeploy secrets unset OLD_KEY`}
 
       {/* ─── CONFIG REFERENCE ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-6">
-        Configuration reference
+        Config reference
       </h2>
       <Tabs defaultValue="vps" className="w-full mb-8">
         <TabsList className="bg-surface-900 border border-surface-700">
@@ -1117,7 +1085,7 @@ servers:
     host: 1.2.3.4
     port: 22
     username: deploy
-    ssh_key: ~/.ssh/id_rsa
+    key_path: ~/.ssh/id_rsa
 
 secrets:
   provider: local           # "local" | "doppler" coming soon
@@ -1138,7 +1106,7 @@ app:
 serverless:
   provider: aws             # "cloudflare" | "gcp" | "azure" coming soon
   region: us-east-1         # Must be us-east-1 for CloudFront + ACM
-  # Optional — NextDeploy provisions these automatically on first ship:
+  # Optional: NextDeploy provisions these automatically on first ship:
   s3_bucket: my-nextjs-assets
   cloudfront_id: EXXXXXXXXXXXXXXXXX
   lambda_function_name: my-next-app-handler`}
@@ -1217,7 +1185,7 @@ serverless:
             fontSize="11"
             fontWeight="600"
           >
-            Clients &amp; Local CLI
+            Clients &amp; local CLI
           </text>
 
           <rect
@@ -1238,7 +1206,7 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            Users / Browser
+            Users / browser
           </text>
           <text x="110" y="115" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
             HTTPS :443
@@ -1333,10 +1301,10 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            nextdeployd Daemon
+            nextdeployd daemon
           </text>
           <text x="390" y="323" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            HMAC-SHA256 &amp; Audit Log
+            HMAC-SHA256 &amp; audit log
           </text>
 
           <rect
@@ -1360,7 +1328,7 @@ serverless:
             shared_static/ &amp; public/
           </text>
           <text x="700" y="96" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            Cumulative Chunks (NVMe sendfile)
+            Cumulative chunks (NVMe sendfile)
           </text>
 
           <rect
@@ -1406,10 +1374,10 @@ serverless:
             fontSize="12"
             fontWeight="600"
           >
-            Go Sidecar (Optional)
+            Go sidecar (optional)
           </text>
           <text x="700" y="237" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            HTML/RSC Cache &amp; /_next/image
+            HTML/RSC cache &amp; /_next/image
           </text>
 
           <rect
@@ -1430,7 +1398,7 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            Next.js Release
+            Next.js release
           </text>
           <text x="700" y="329" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
             127.0.0.1:&lt;port&gt; (systemd)
@@ -1468,7 +1436,7 @@ serverless:
             markerEnd="url(#vps-arrow-muted)"
           />
           <text x="398" y="208" textAnchor="start" fill="var(--color-surface-400)" fontSize="10">
-            Validate &amp; Reload
+            Validate &amp; reload
           </text>
 
           <path
@@ -1525,7 +1493,7 @@ serverless:
             markerEnd="url(#vps-arrow-code)"
           />
           <text x="544" y="291" textAnchor="middle" fill="var(--color-code-400)" fontSize="10">
-            Direct / Fallback
+            Direct / fallback
           </text>
 
           <path
@@ -1597,7 +1565,7 @@ serverless:
             fontSize="11"
             fontWeight="600"
           >
-            Clients &amp; Local CLI
+            Clients &amp; local CLI
           </text>
 
           <rect
@@ -1618,10 +1586,10 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            Users / Browser
+            Users / browser
           </text>
           <text x="110" y="108" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            HTTPS Edge Request
+            HTTPS edge request
           </text>
 
           <rect
@@ -1645,7 +1613,7 @@ serverless:
             nextdeploy CLI
           </text>
           <text x="110" y="242" textAnchor="middle" fill="var(--color-brand-200)" fontSize="10">
-            AWS SDK v2 Deploy
+            AWS SDK v2 deploy
           </text>
 
           <rect
@@ -1691,7 +1659,7 @@ serverless:
             CloudFront + ACM
           </text>
           <text x="392" y="108" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            CDN &amp; Edge TLS
+            CDN &amp; edge TLS
           </text>
 
           <rect
@@ -1712,10 +1680,10 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            S3 Bucket (OAC)
+            S3 bucket (OAC)
           </text>
           <text x="700" y="95" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            Static Chunks &amp; Releases
+            Static chunks &amp; releases
           </text>
 
           <rect
@@ -1736,10 +1704,10 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            Lambda + Bridge
+            Lambda + bridge
           </text>
           <text x="700" y="174" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            SSR / API / Image Opt
+            SSR / API / image opt
           </text>
 
           <rect
@@ -1763,7 +1731,7 @@ serverless:
             AWS Secrets Manager
           </text>
           <text x="700" y="259" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            Encrypted App Secrets
+            Encrypted app secrets
           </text>
 
           {/* Edges */}
@@ -1827,7 +1795,7 @@ serverless:
             markerEnd="url(#aws-arrow-brand)"
           />
           <text x="360" y="218" textAnchor="middle" fill="var(--color-brand-400)" fontSize="10" fontWeight="600">
-            Push Secrets, S3 Assets &amp; Lambda Zip
+            Push secrets, S3 assets &amp; Lambda zip
           </text>
         </svg>
       </div>
@@ -1879,7 +1847,7 @@ serverless:
             fontSize="11"
             fontWeight="600"
           >
-            Clients &amp; Local CLI
+            Clients &amp; local CLI
           </text>
 
           <rect
@@ -1900,10 +1868,10 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            Users / Browser
+            Users / browser
           </text>
           <text x="110" y="108" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            HTTPS Edge Request
+            HTTPS edge request
           </text>
 
           <rect
@@ -1949,7 +1917,7 @@ serverless:
             fontSize="11"
             fontWeight="600"
           >
-            Cloudflare Global Edge
+            Cloudflare global edge
           </text>
 
           <rect
@@ -1994,10 +1962,10 @@ serverless:
             fontSize="13"
             fontWeight="600"
           >
-            R2 Bucket (ASSETS)
+            R2 bucket (ASSETS)
           </text>
           <text x="700" y="106" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            Static Assets &amp; ISR Cache
+            Static assets &amp; ISR cache
           </text>
 
           <rect
@@ -2021,7 +1989,7 @@ serverless:
             D1 / KV / Hyperdrive
           </text>
           <text x="700" y="222" textAnchor="middle" fill="var(--color-surface-400)" fontSize="10">
-            Provisioned Edge Bindings
+            Provisioned edge bindings
           </text>
 
           {/* Edges */}
@@ -2066,7 +2034,7 @@ serverless:
             markerEnd="url(#cf-arrow-code)"
           />
           <text x="540" y="226" textAnchor="middle" fill="var(--color-code-400)" fontSize="10">
-            Edge Bindings
+            Edge bindings
           </text>
         </svg>
       </div>
@@ -2080,14 +2048,14 @@ serverless:
           <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2 m-0 font-sans">
             <Terminal className="w-5 h-5 text-brand-400" /> CLI
           </h3>
-          <ul className="space-y-2 text-sm text-muted-400 list-none p-0">
-            <li>• Next.js manifest parsing + route classification</li>
-            <li>• Static integration detection from build output</li>
-            <li>• HMAC-SHA256 request signing & verification</li>
-            <li>• Build metadata generation per deploy</li>
-            <li>• Encrypted local secret storage</li>
-            <li>• Cloudflare API & R2, AWS SDK, or SFTP (VPS)</li>
-            <li>• Self-update via GitHub Releases</li>
+          <ul className="space-y-2 text-sm text-muted-400 list-disc pl-5">
+            <li>Parses the Next.js manifests and classifies routes</li>
+            <li>Detects integrations from the build output</li>
+            <li>Signs and verifies requests with HMAC-SHA256</li>
+            <li>Writes build metadata for every deploy</li>
+            <li>Stores secrets encrypted on your machine</li>
+            <li>Talks to the Cloudflare API and R2, the AWS SDK, or SFTP (VPS)</li>
+            <li>Updates itself from GitHub Releases</li>
           </ul>
         </div>
 
@@ -2095,14 +2063,14 @@ serverless:
           <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2 m-0 font-sans">
             <Server className="w-5 h-5 text-info-400" /> Daemon (VPS)
           </h3>
-          <ul className="space-y-2 text-sm text-muted-400 list-none p-0">
-            <li>• Systemd with socket & process isolation</li>
-            <li>• DynamicUser & ProtectSystem sandboxing</li>
-            <li>• Unix socket & TCP/mTLS control plane</li>
-            <li>• Health check + port arbitration & persistence</li>
-            <li>• Atomic hot-swap with instant rollback</li>
-            <li>• Release buffer (last 5 builds)</li>
-            <li>• Secret hot-reload without restart</li>
+          <ul className="space-y-2 text-sm text-muted-400 list-disc pl-5">
+            <li>Runs under systemd with socket and process isolation</li>
+            <li>Runs as root with NoNewPrivileges and a cut-down capability set</li>
+            <li>Unix socket and TCP/mTLS control plane</li>
+            <li>Health checks, and picks and remembers ports</li>
+            <li>Atomic swap, with rollback to the previous release</li>
+            <li>Keeps the last 5 builds</li>
+            <li>Reloads secrets without a restart</li>
           </ul>
         </div>
 
@@ -2110,14 +2078,14 @@ serverless:
           <h3 className="text-lg font-semibold text-white mb-4 flex items-center gap-2 m-0 font-sans">
             <Cloud className="w-5 h-5 text-code-400" /> Serverless engine
           </h3>
-          <ul className="space-y-2 text-sm text-muted-400 list-none p-0">
-            <li>• Cloudflare Workers + native Turbopack + React 19</li>
-            <li>• Streaming HTTP bridge + VFS runtime shims</li>
-            <li>• AWS Lambda bridge adapter (event → HTTP)</li>
-            <li>• CloudFront OAC + Lambda URL auth</li>
-            <li>• R2 / S3 deployment history for rollback</li>
-            <li>• Lambda version publishing & Worker instant cutover</li>
-            <li>• Idempotent cloud resource provisioning</li>
+          <ul className="space-y-2 text-sm text-muted-400 list-disc pl-5">
+            <li>Cloudflare Workers with native Turbopack and React 19</li>
+            <li>Streaming HTTP bridge and VFS runtime shims</li>
+            <li>AWS Lambda bridge adapter (event &rarr; HTTP)</li>
+            <li>CloudFront OAC and Lambda URL auth</li>
+            <li>Deploy history in R2 or S3 for rollbacks</li>
+            <li>Publishes Lambda versions and switches Workers over in one step</li>
+            <li>Creates cloud resources idempotently, so running it again is safe</li>
           </ul>
         </div>
       </div>
@@ -2127,64 +2095,64 @@ serverless:
       {/* ─── ROADMAP ─── */}
       <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2">Roadmap</h2>
       <p className="text-muted-400 text-sm mb-6">
-        Current shipping state and ongoing architectural milestones across targets:
+        What ships today, and what I&apos;m working on next:
       </p>
 
       <div className="space-y-2.5 mb-8">
         {[
           {
-            label: "Cloudflare Workers — Next.js 16 Turbopack, R2, KV, Hyperdrive, streaming HTTP bridge",
-            status: "v1.0 (Live)",
+            label: "Cloudflare Workers: Next.js 16 Turbopack, R2, KV, Hyperdrive, streaming HTTP bridge",
+            status: "v1.0 (live)",
             done: true,
           },
           {
-            label: "AWS — Lambda + S3 + CloudFront + ACM + Secrets Manager + ISR",
-            status: "v1.0 (Live)",
-            done: true,
-          },
-          {
-            label:
-              "Build intelligence — route classification, integration detection, ISR awareness, git provenance",
-            status: "v1.0 (Live)",
+            label: "AWS: Lambda, S3, CloudFront, ACM, Secrets Manager and ISR",
+            status: "v1.0 (live)",
             done: true,
           },
           {
             label:
-              "VPS — Go sidecar, atomic cutover, chunk pooling, Caddy auto-TLS, systemd hardening",
-            status: "v1.0 (Live)",
+              "Build analysis: route classification, integration detection, ISR awareness, git provenance",
+            status: "v1.0 (live)",
             done: true,
           },
           {
             label:
-              "Pre-deploy validation — secret cross-referencing, git dirty warnings, Lambda & Worker size checks",
-            status: "v1.0 (Live)",
-            done: true,
-          },
-          {
-            label: "Secret management — Doppler, AWS Secrets Manager, Cloudflare Secrets, Local encrypted store",
-            status: "v1.0 (Live)",
+              "VPS: Go sidecar, atomic cutover, chunk pooling, Caddy auto-TLS, systemd hardening",
+            status: "v1.0 (live)",
             done: true,
           },
           {
             label:
-              "Agent Trace — provider-independent continuity for AI coding agents, port 4044 dashboard, and 1-command takeover",
-            status: "v1.0 (Live)",
+              "Checks before a deploy: secret cross-referencing, warnings for uncommitted changes, Lambda and Worker size checks",
+            status: "v1.0 (live)",
+            done: true,
+          },
+          {
+            label: "Secrets: Doppler, AWS Secrets Manager, Cloudflare Secrets, local encrypted store",
+            status: "v1.0 (live)",
             done: true,
           },
           {
             label:
-              "Selective CDN invalidation — invalidate only changed routes using ISR metadata diff",
+              "Agent Trace: saved context for AI coding agents that works across providers, a dashboard on port 4044, and one-command takeover",
+            status: "v1.0 (live)",
+            done: true,
+          },
+          {
+            label:
+              "Selective CDN invalidation: clear only the routes that changed, using a diff of the ISR metadata",
             status: "Planned",
             done: false,
           },
           {
             label:
-              "Deployment dashboard — route map, build trends, history, provenance per deploy",
+              "Deploy dashboard: route map, build trends, history and provenance for each deploy",
             status: "Planned",
             done: false,
           },
           {
-            label: "GCP Cloud Run + GCS provider",
+            label: "GCP Cloud Run and GCS provider",
             status: "Planned",
             done: false,
           },
