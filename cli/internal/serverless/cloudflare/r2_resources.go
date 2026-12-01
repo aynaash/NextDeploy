@@ -90,6 +90,7 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 			}
 			return "", fmt.Errorf("create r2 bucket %q: %w", decl.Name, err)
 		}
+		p.markCreated("r2", decl.Name)
 		p.log.Info("R2 bucket created: %s", decl.Name)
 	} else {
 		p.log.Info("R2 bucket already exists: %s", decl.Name)

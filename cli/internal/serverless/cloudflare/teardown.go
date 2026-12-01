@@ -135,12 +135,22 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 		p.log.Warn("teardown: could not read state manifest (skipping resource cleanup): %v", err)
 		return []string{"resource state manifest"}
 	}
-	records := manifest.List()
-	if len(records) == 0 {
-		return nil
+	// A state file that couldn't be decrypted (this run or an earlier one) means
+	// the manifest is incomplete: an empty or partial manifest must not be
+	// reported as "everything destroyed" while untracked resources keep billing.
+	var failed []string
+	if backups := unreadableStateBackups(statePath); len(backups) > 0 {
+		p.log.Warn("teardown: %d unreadable state file(s) exist (%s). Resources recorded only there were NOT deleted. "+
+			"Decrypt them with the previous API token (or remove them once you have cleaned up manually) and re-run destroy.",
+			len(backups), strings.Join(backups, ", "))
+		failed = append(failed, "unreadable resource state ("+strings.Join(backups, ", ")+")")
 	}
 
-	var failed []string
+	records := manifest.List()
+	if len(records) == 0 {
+		return failed
+	}
+
 	now := stateRecordTimestamp()
 	survivors := cfstate.New()
 	hasActiveSurvivors := false
@@ -149,6 +159,15 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 			p.log.Warn("Skipping protected resource %s:%s (protect: true in nextdeploy.yml)", r.Kind, r.Name)
 			survivors.SetRecord(r)
 			hasActiveSurvivors = true
+			continue
+		}
+		if r.Adopted {
+			// Existed before NextDeploy recorded it (matched by name): it may be
+			// another app's or the user's own resource. Never delete it; drop it
+			// from this app's state instead.
+			p.log.Warn("Leaving adopted %s %q (id=%s) in place: it already existed when NextDeploy first used it. Delete it manually if it is no longer needed.",
+				r.Kind, r.Name, r.ID)
+			survivors.Tombstone(r.Kind, r.Name, now)
 			continue
 		}
 		p.log.Info("Deleting %s: %s (id=%s)...", r.Kind, r.Name, r.ID)

@@ -50,6 +50,7 @@ func (p *CloudflareProvider) ensureDispatchNamespace(ctx context.Context, decl c
 	if err := p.cf.Post(ctx, path, map[string]string{"name": decl.Name}, nil); err != nil {
 		return "", fmt.Errorf("create dispatch_namespace %q: %w", decl.Name, err)
 	}
+	p.markCreated("dispatch_namespace", decl.Name)
 	p.log.Info("Dispatch Namespace created: %s", decl.Name)
 	return decl.Name, nil
 }

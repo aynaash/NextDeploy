@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -148,6 +149,22 @@ func TestLoadResourceManifest_InvalidatesCacheOnTokenRotationWithoutRemoteKey(t 
 	}
 	if len(got.Resources) != 0 {
 		t.Fatalf("expected empty manifest after cache invalidation, got %d resources", len(got.Resources))
+	}
+
+	// The unreadable file must be preserved, not left in place to be overwritten.
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("expected unreadable state to be moved aside, stat err = %v", err)
+	}
+	backups := unreadableStateBackups(statePath)
+	if len(backups) != 1 {
+		t.Fatalf("expected one quarantined backup, got %v", backups)
+	}
+	recovered, err := cfstate.Load(backups[0], oldKey)
+	if err != nil {
+		t.Fatalf("backup should still decrypt with the old token: %v", err)
+	}
+	if rec, ok := recovered.Get("d1", "app-db"); !ok || rec.ID != "old-uuid" {
+		t.Fatalf("backup lost the original record: %+v ok=%v", rec, ok)
 	}
 }
 

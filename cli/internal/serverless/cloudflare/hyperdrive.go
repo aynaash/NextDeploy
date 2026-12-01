@@ -106,6 +106,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(ctx context.Context, cfg *
 	if err != nil {
 		return "", "", fmt.Errorf("create hyperdrive %q: %w", decl.Name, err)
 	}
+	p.markCreated("hyperdrive", decl.Name)
 	p.log.Info("Hyperdrive config created: %s (id=%s)", decl.Name, created.ID)
 	return created.ID, cfgHash, nil
 }
