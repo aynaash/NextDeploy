@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/aynaash/nextdeploy/shared/traffic"
 )
 
 // installEverything models a host where each installer actually works: the
@@ -18,6 +20,21 @@ func installEverything(h *fakeHost, cmd string) {
 				h.files[path] = nil
 			}
 		}
+	case strings.Contains(cmd, "nextdeployd security-check --init-baseline"):
+		h.files[SecurityBaseline] = []byte("{}")
+	case strings.Contains(cmd, "apt-get install -y unattended-upgrades"):
+		h.bins["unattended-upgrade"] = "/usr/bin/unattended-upgrade"
+	case strings.Contains(cmd, "apt-get install -y ufw"):
+		h.bins["ufw"] = "/usr/sbin/ufw"
+	case strings.Contains(cmd, "ufw --force enable"):
+		h.outputs["ufw status"] = "Status: active\n\nTo Action From\n22/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere\n443/udp ALLOW Anywhere\n"
+	case strings.Contains(cmd, "dnf install -y dnf-automatic"):
+		h.files[DnfAutomaticConf] = []byte("[commands]\nupgrade_type = security\napply_updates = yes\n")
+	case strings.Contains(cmd, "systemctl enable --now firewalld"):
+		h.outputs["firewall-cmd --list-services"] = "dhcpv6-client ssh http https"
+		h.outputs["firewall-cmd --list-ports"] = "443/udp"
+	case strings.Contains(cmd, "nextdeployd geoip update"):
+		h.files[GeoDBPath] = []byte("mmdb")
 	case strings.Contains(cmd, "nodesource"):
 		h.bins["node"] = "/usr/bin/node"
 		h.bins["npm"] = "/usr/bin/npm"
@@ -358,5 +375,28 @@ func TestLinkIntoBinDirIsANoOpWhenAlreadyLinked(t *testing.T) {
 	}
 	if len(h.ran) != 0 {
 		t.Errorf("already-linked issued commands: %v", h.ran)
+	}
+}
+
+func TestGeoStepsInstallDatabaseAndCron(t *testing.T) {
+	h := aptHost()
+	h.onRun = installEverything
+	if report := Run(h, Options{}, io.Discard); report.Failed() {
+		t.Fatalf("prepare failed:\n%s", report.Summary())
+	}
+	if string(h.files[GeoCronPath]) != geoCron {
+		t.Errorf("geo cron not installed")
+	}
+	found := false
+	for _, c := range h.ran {
+		if strings.Contains(c, "nextdeployd geoip update --path="+GeoDBPath) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("geoip update was never run; cmds=%v", h.ran)
+	}
+	if traffic.DefaultGeoDBPath != GeoDBPath {
+		t.Errorf("prepare installs %s but traffic reads %s", GeoDBPath, traffic.DefaultGeoDBPath)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aynaash/nextdeploy/shared/caddy"
 )
 
 // Paths for the edge (Caddy) and control-plane (nextdeployd) layers. Same rule
@@ -232,6 +234,7 @@ rm -f /tmp/caddy.coraza
 				}
 				body := string(data)
 				return strings.Contains(body, "order coraza_waf") &&
+					strings.Contains(body, caddy.GlobalOptionsMarker) &&
 					strings.Contains(body, "import "+CaddyFragmentDir)
 			},
 			Apply: func(h Host) error {
@@ -240,6 +243,14 @@ rm -f /tmp/caddy.coraza
 				// the first deploy widens it again.
 				if err := h.MkdirAll(CaddyFragmentDir, 0o755); err != nil {
 					return err
+				}
+				// Existing NextDeploy Caddyfile: upgrade the global block in
+				// place so per-host additions survive; otherwise seed it.
+				if data, err := h.ReadFile(CaddyfilePath); err == nil {
+					if upgraded, ok := caddy.UpgradeGlobalOptions(string(data)); ok &&
+						strings.Contains(upgraded, "import "+CaddyFragmentDir) {
+						return h.WriteFile(CaddyfilePath, []byte(upgraded), 0o644)
+					}
 				}
 				return h.WriteFile(CaddyfilePath, []byte(mainCaddyfile), 0o644)
 			},

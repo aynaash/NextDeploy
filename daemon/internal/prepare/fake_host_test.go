@@ -50,7 +50,17 @@ func aptHost() *fakeHost {
 	h := newFakeHost()
 	h.bins["apt-get"] = "/usr/bin/apt-get"
 	h.bins["sh"] = "/bin/sh"
+	withSSHD(h)
 	return h
+}
+
+// withSSHD models what every real VPS has: sshd on port 22, with root logging
+// in by key (how `nextdeploy` connects). The SSH/firewall steps key off this.
+func withSSHD(h *fakeHost) {
+	h.bins["sshd"] = "/usr/sbin/sshd"
+	h.outputs["sshd -T"] = "port 22\npasswordauthentication yes\n"
+	h.outputs["getent passwd root"] = "root:x:0:0:root:/root:/bin/bash"
+	h.files["/root/.ssh/authorized_keys"] = []byte("ssh-ed25519 AAAAC3Nza operator@laptop\n")
 }
 
 func (h *fakeHost) record(cmd string) (string, error) {

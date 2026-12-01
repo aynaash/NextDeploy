@@ -36,8 +36,12 @@ type Options struct {
 	// SkipRuntimes leaves Node/Corepack alone. Useful when the host is
 	// managed separately and prepare should only own the NextDeploy layer.
 	SkipRuntimes bool
-	// SkipHardening leaves fail2ban and logrotate alone.
+	// SkipHardening leaves fail2ban, logrotate, SSH, the firewall and
+	// automatic updates alone.
 	SkipHardening bool
+	// SkipFirewall keeps the rest of hardening but leaves the firewall alone
+	// (hosts that serve other things, or are firewalled by the provider).
+	SkipFirewall bool
 }
 
 // PackageManager identifies the host's package manager.
@@ -181,8 +185,48 @@ func Plan(h Host, opts Options) []Step {
 
 	if !opts.SkipHardening {
 		steps = append(steps, hardeningSteps(pm)...)
+		steps = append(steps, securitySteps(pm, opts.SkipFirewall)...)
 	}
+	steps = append(steps, geoSteps()...)
+	// Last: snapshot the freshly provisioned host as the security baseline.
+	steps = append(steps, baselineStep())
 	return steps
+}
+
+// GeoDBPath / GeoCronPath: the country database `nextdeployd traffic` reads
+// and the monthly job that refreshes it.
+const (
+	GeoDBPath   = "/var/lib/nextdeploy/geo/dbip-country-lite.mmdb"
+	GeoCronPath = "/etc/cron.d/nextdeploy-geoip"
+)
+
+// geoSteps install the DB-IP Lite country database (CC BY 4.0, no account
+// needed) so `nextdeploy logs traffic` can show countries for traffic that
+// doesn't come through Cloudflare. Optional: without it, countries fall back
+// to Cloudflare's header or show as unknown — nothing else depends on it.
+func geoSteps() []Step {
+	return []Step{
+		{
+			Name: "Install GeoIP country database (DB-IP Lite)",
+			Done: func(h Host) bool { return h.Exists(GeoDBPath) },
+			Apply: func(h Host) error {
+				_, err := h.Run("/usr/local/bin/nextdeployd", "geoip", "update", "--path="+GeoDBPath)
+				return err
+			},
+			Optional: true,
+		},
+		{
+			Name: "Schedule monthly GeoIP refresh",
+			Done: func(h Host) bool {
+				b, err := h.ReadFile(GeoCronPath)
+				return err == nil && string(b) == geoCron
+			},
+			Apply: func(h Host) error {
+				return h.WriteFile(GeoCronPath, []byte(geoCron), 0o644)
+			},
+			Optional: true,
+		},
+	}
 }
 
 // runtimeSteps installs the JS runtimes the daemon can emit an ExecStart for.
@@ -342,8 +386,12 @@ func hardeningSteps(pm PackageManager) []Step {
 		},
 		{
 			Name: "Install fail2ban filters and jails (access log + Coraza WAF)",
+			// Compare content, not existence: hosts prepared before the
+			// client_ip fix must get the corrected filter on re-run.
 			Done: func(h Host) bool {
-				return h.Exists("/etc/fail2ban/jail.d/caddy.conf") &&
+				filter, err := h.ReadFile("/etc/fail2ban/filter.d/caddy-auth.conf")
+				return err == nil && string(filter) == filterCaddyAuth &&
+					h.Exists("/etc/fail2ban/jail.d/caddy.conf") &&
 					h.Exists("/etc/fail2ban/jail.d/caddy-waf.conf")
 			},
 			Apply: func(h Host) error {

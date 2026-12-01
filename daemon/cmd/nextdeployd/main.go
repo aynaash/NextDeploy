@@ -58,6 +58,15 @@ func main() {
 		case "rollback":
 			handleRollbackSubcommand()
 			return
+		case "traffic":
+			handleTrafficSubcommand()
+			return
+		case "geoip":
+			handleGeoIPSubcommand()
+			return
+		case "security-check":
+			handleSecurityCheckSubcommand()
+			return
 		case "destroy":
 			handleDestroySubcommand()
 			return
@@ -303,6 +312,9 @@ func handleHelpSubcommand() {
 	fmt.Println("  destroy --appName=<name>  Remove an application")
 	fmt.Println("  remove --appName=<name>   Remove an application (alias for destroy)")
 	fmt.Println("  logs --appName=<name>     Stream app logs")
+	fmt.Println("  traffic [--since=24h]     Who is visiting: humans vs bots vs fakes, countries, Go sidecar vs Node")
+	fmt.Println("  geoip update              Refresh the DB-IP Lite country database")
+	fmt.Println("  security-check [--accept] Look for signs of compromise (new keys/users/cron, miners, tampered app files)")
 	fmt.Println("  rollback --appName=<name> Rollback to previous release")
 	fmt.Println("  secrets --action=...      Manage application secrets")
 	fmt.Println("  version                   Show version information")
@@ -318,7 +330,8 @@ func handleHelpSubcommand() {
 func handlePrepareSubcommand() {
 	fs := flag.NewFlagSet("prepare", flag.ExitOnError)
 	skipRuntimes := fs.Bool("skip-runtimes", false, "Do not install Node/Corepack (host manages runtimes separately)")
-	skipHardening := fs.Bool("skip-hardening", false, "Do not install logrotate or fail2ban jails")
+	skipHardening := fs.Bool("skip-hardening", false, "Do not install logrotate, fail2ban, SSH hardening, firewall or automatic updates")
+	skipFirewall := fs.Bool("skip-firewall", false, "Harden the host but leave the firewall alone")
 	_ = fs.Parse(os.Args[2:])
 
 	if err := prepare.RequireRoot(); err != nil {
@@ -329,6 +342,7 @@ func handlePrepareSubcommand() {
 	report := prepare.Run(prepare.NewHost(), prepare.Options{
 		SkipRuntimes:  *skipRuntimes,
 		SkipHardening: *skipHardening,
+		SkipFirewall:  *skipFirewall,
 	}, os.Stdout)
 
 	if report.Failed() {
