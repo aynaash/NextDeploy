@@ -381,6 +381,14 @@ func shortenInputPath(p string) string {
 	for strings.HasPrefix(p, "../") {
 		p = p[3:]
 	}
+	// Inputs outside esbuild's cwd come back as the absolute temp path
+	// (minus the leading "/"), e.g. var/folders/…/nextdeploy-cf-standalone-123/node_modules/…
+	// Drop everything up to and including the standalone temp dir.
+	if i := strings.Index(p, "nextdeploy-cf-standalone-"); i >= 0 {
+		if j := strings.IndexByte(p[i:], '/'); j >= 0 {
+			p = p[i+j+1:]
+		}
+	}
 	return p
 }
 

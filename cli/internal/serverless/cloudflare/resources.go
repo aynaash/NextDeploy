@@ -271,6 +271,12 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 		declared[k] = true
 	}
 	for _, orphan := range prior.Orphans(declared) {
+		// Resource state is saved once before the worker deploy, when queue
+		// consumers aren't wired yet. They're only orphans if they're still
+		// missing after wiring.
+		if orphan.Kind == "queue_consumer" && !p.consumersWired {
+			continue
+		}
 		p.log.Warn("orphaned resource: %s %q (id=%s) was provisioned earlier but is no longer in nextdeploy.yml — clean up manually if unused",
 			orphan.Kind, orphan.Name, orphan.ID)
 	}
