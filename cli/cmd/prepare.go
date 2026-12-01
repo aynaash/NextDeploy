@@ -64,11 +64,12 @@ var (
 func rootCredentialBlocked(username string, allowRoot bool) (bool, string) {
 	username = strings.TrimSpace(username)
 	if username == "root" && !allowRoot {
-		return true, "refusing to provision over the 'root' SSH login. Use a sudo-capable " +
-			"non-root user (recommended for security/compliance), or pass --allow-root to override."
+		return true, "refusing to provision over the 'root' SSH login. Set up a sudo-capable " +
+			"user with the steps below, or pass --allow-root to override."
 	}
-	// TODO: if given user is root.
-	//       we can prompt dev to give permission for nextdeploy to create the user it needs and after its with creating that new start using it for all work it needs on that server
+	// TODO(aynaash): replace the printed guide (rootLoginSetupGuide) with a
+	// guided bootstrap that creates the deploy user itself, with consent.
+	// See "Guided setup for root-only servers" in TODOS.md.
 	return false, ""
 }
 
@@ -122,6 +123,7 @@ func runPrepare(cmd *cobra.Command, args []string) {
 
 		if blocked, reason := rootCredentialBlocked(serverCfg.Username, prepareAllowRoot); blocked {
 			PrepLogs.Error("%s", reason)
+			_, _ = fmt.Fprint(out, rootLoginSetupGuide(serverCfg))
 			os.Exit(1)
 		}
 
