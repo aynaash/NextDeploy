@@ -1,6 +1,6 @@
 ---
-title: Doppler Integration
-lede: "Inject encrypted secrets seamlessly into nextdeploy plan, build, and ship using Doppler across local development, staging branches, and automated CI/CD pipelines."
+title: Doppler integration
+lede: "Use Doppler to inject secrets into nextdeploy plan, build and ship, on your laptop, on staging, and in CI/CD."
 status: ready
 sourceRef: shared/secrets/, shared/config/
 related:
@@ -12,21 +12,23 @@ related:
     href: /docs/advanced/local-development
 ---
 
-## Why Use Doppler with NextDeploy
+> NextDeploy isn't affiliated with Doppler. Nobody pays me to say this. It's just my favorite way to handle secrets, and I use it on every project I ship. If you use something else, the `${ENV_VAR}` placeholders work with any tool that puts secrets into the environment.
 
-NextDeploy is designed with a **Zero-Secrets-on-Disk** security philosophy. Storing plaintext `.env` or `.env.production` files on developer laptops or remote servers risks accidental Git commits and secret leakage.
+## Why use Doppler
 
-By integrating Doppler:
-- Secrets are fetched just-in-time into process memory during `nextdeploy plan` and `nextdeploy ship`.
-- `nextdeploy.yml` natively interpolates `${ENV_VAR}` placeholders from the injected Doppler environment.
-- On VPS deployments, secrets are written directly to systemd environment files with `chmod 600` permissions or injected via the NextDeploy encrypted vault.
-- On Cloudflare and AWS, secrets are automatically synchronized to Worker environment variables or AWS Secrets Manager.
+NextDeploy tries to keep secrets off disk. A plaintext `.env` or `.env.production` file on a laptop or server can end up committed to Git or leaked some other way.
+
+With Doppler:
+- Secrets are loaded into process memory only when `nextdeploy plan` and `nextdeploy ship` run.
+- `${ENV_VAR}` placeholders in `nextdeploy.yml` are filled in from the Doppler environment.
+- On a VPS, secrets are written to systemd environment files with `chmod 600` permissions, or injected through the NextDeploy encrypted vault.
+- On Cloudflare and AWS, secrets are synced to Worker environment variables or AWS Secrets Manager.
 
 ---
 
-## The `--` Syntax Rule
+## Always use `--`
 
-When invoking NextDeploy through Doppler CLI, always include the `--` argument separator:
+When you run NextDeploy through the Doppler CLI, put `--` before the command:
 
 ```bash
 # Correct: doppler passes all flags directly to nextdeploy
@@ -40,9 +42,9 @@ doppler run nextdeploy ship --env prod   # Doppler might intercept --env!
 
 ---
 
-## Configuration Example
+## Example config
 
-Declare your secret bindings in `nextdeploy.yml` using `${VARIABLE_NAME}` syntax:
+Declare secret bindings in `nextdeploy.yml` with `${VARIABLE_NAME}` syntax:
 
 ```yaml
 version: "1.0"
@@ -69,13 +71,13 @@ serverless:
           binding: UPLOADS
 ```
 
-Any runtime secrets injected by `doppler run --` (such as `STRIPE_SECRET_KEY` and `AUTH_SECRET`) are automatically folded into the Worker upload as `secret_text` bindings and mirrored onto `process.env` — no need to duplicate them in `nextdeploy.yml`.
+Any runtime secrets injected by `doppler run --` (such as `STRIPE_SECRET_KEY` and `AUTH_SECRET`) are added to the Worker upload as `secret_text` bindings and copied onto `process.env`. You don't need to repeat them in `nextdeploy.yml`.
 
 ---
 
-## Multi-Environment Workflows (Dev, Staging, Prod)
+## Multiple environments (dev, staging, prod)
 
-Doppler provides first-class environment configurations (`dev`, `stg`, `prd`). You can target specific configurations using Doppler's `--config` flag:
+Doppler has a config per environment (`dev`, `stg`, `prd`). Pick one with Doppler's `--config` flag:
 
 ```bash
 # Deploy to Staging using Staging credentials
@@ -87,9 +89,9 @@ doppler run --config prd -- nextdeploy ship
 
 ---
 
-## Integrating Doppler in GitHub Actions CI/CD
+## Doppler in GitHub Actions
 
-Store a single `DOPPLER_TOKEN` service token in GitHub Actions Repository Secrets:
+Store one `DOPPLER_TOKEN` service token in your repository's GitHub Actions secrets:
 
 ```yaml
 name: Deploy Next.js to Cloudflare via NextDeploy & Doppler
@@ -124,8 +126,8 @@ jobs:
 
 ---
 
-## Troubleshooting Doppler Invocations
+## Troubleshooting
 
-- **`DOPPLER_TOKEN not found`:** Ensure `doppler login` has been run locally, or `DOPPLER_TOKEN` is exported in your environment.
-- **`Variable ${NAME} is empty`:** Check your Doppler dashboard for the active project/config to ensure the variable is defined and unlocked.
-- **Token Scope:** Ensure the Doppler service token has read access to the relevant Doppler Project and Config.
+- `DOPPLER_TOKEN not found`: run `doppler login` locally, or export `DOPPLER_TOKEN` in your environment.
+- `Variable ${NAME} is empty`: in the Doppler dashboard, check that the variable is defined and unlocked in the active project/config.
+- Token scope: the Doppler service token needs read access to the right Doppler project and config.

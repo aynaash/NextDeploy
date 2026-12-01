@@ -1,8 +1,8 @@
 ---
-title: Instant VPS Rollbacks
-lede: Sub-second traffic rollback on bare-metal servers using atomic symlink pointer swaps and release ring buffers without rebuilding.
+title: VPS rollbacks
+lede: Go back to an earlier release in under a second, without rebuilding, by swapping a symlink to a release that is still on disk.
 status: ready
-sourceRef: cli/cmd/rollback.go, daemon/internal/daemon/rollback.go
+sourceRef: cli/cmd/rollback.go, daemon/internal/daemon/command_handler.go
 related:
   - title: Atomic Zero-Downtime Cutover
     href: /docs/vps/atomic-cutover
@@ -14,9 +14,9 @@ related:
 
 ## Overview
 
-When an unexpected regression or runtime crash occurs in production, rebuilding and redeploying can take minutes. 
+When a release breaks something in production, rebuilding and redeploying can take minutes. You want the old version back now.
 
-On Linux VPS targets, NextDeploy executes rollbacks in **under 200 milliseconds** by maintaining a **5-release ring buffer** and flipping the active directory symlink atomically.
+On a VPS, NextDeploy rolls back in under 200 milliseconds. It keeps the last 5 releases on disk and swaps the `current` symlink atomically.
 
 ```mermaid
 flowchart TD
@@ -33,9 +33,9 @@ flowchart TD
 
 ---
 
-## The Release Ring Buffer
+## The release ring buffer
 
-Every successful `nextdeploy ship` installs the deployment into a unique, timestamped release directory on the VPS:
+Every successful `nextdeploy ship` goes into its own timestamped release directory on the VPS:
 
 ```
 /opt/nextdeploy/apps/<app>/
@@ -48,35 +48,36 @@ Every successful `nextdeploy ship` installs the deployment into a unique, timest
 └── shared_static/       (Cumulative pooled Next.js JS chunks)
 ```
 
-- **Ring Buffer Retention**: The `nextdeployd` daemon preserves the last 5 successful release directories.
-- **Automated Pruning**: Older releases beyond the retention window are cleanly pruned from disk, while their static JS chunks remain preserved in `shared_static` to protect active browser sessions.
+- **Retention:** `nextdeployd` keeps the last 5 successful release directories.
+- **Pruning:** older releases are deleted from disk. Their static JS chunks stay in `shared_static`, so browsers still on an old version keep working.
 
 ---
 
-## Executing Rollbacks
+## Rolling back
 
-### 1. Roll Back to Immediately Preceding Release
+### 1. To the previous release
 ```bash
 nextdeploy rollback
 ```
 
-### 2. Roll Back Multiple Versions
+### 2. Several releases back
 ```bash
 # Roll back 2 releases back
 nextdeploy rollback --steps 2
 ```
 
-### 3. Roll Back to a Specific Release ID
+### 3. To a specific commit
+Pass a full or short git SHA. It has to be one of the releases still kept on the server (the last 5):
 ```bash
-nextdeploy rollback --release 20261123_121530
+nextdeploy rollback --to a1b2c3d
 ```
 
 ---
 
-## Rollback Lifecycle & Safety Guarantees
+## What happens during a rollback
 
-When `nextdeploy rollback` is triggered:
-1. **Target Inspection**: The CLI queries `nextdeployd` for the active release history.
-2. **Health Verification**: Before traffic cutover, the target release process is started on an isolated port and probed (`GET /api/health`).
-3. **Atomic Symlink Flip**: `nextdeployd` creates a temporary symlink (`current.tmp`) pointing to the target release and renames it over `current` using the atomic POSIX `rename()` syscall.
-4. **Zero Dropped Packets**: Caddy's dynamic upstream reloader gracefully finishes in-flight requests on the old process before routing new TCP connections to the rolled-back version.
+When you run `nextdeploy rollback`:
+1. **Find the target:** the CLI asks `nextdeployd` for the release history.
+2. **Health check:** before any traffic moves, the target release is started on its own port and probed (`GET /api/health`).
+3. **Swap the symlink:** `nextdeployd` creates a temporary symlink (`current.tmp`) pointing at the target release and renames it over `current` with the atomic POSIX `rename()` syscall.
+4. **No dropped requests:** Caddy lets in-flight requests on the old process finish before it sends new connections to the rolled-back version.

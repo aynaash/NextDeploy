@@ -1,6 +1,6 @@
 ---
-title: CLI & Human Takeover
-lede: How human developers step into an autonomous AI session and inspect sessions via the local web dashboard.
+title: CLI and human takeover
+lede: How you take over from an AI agent mid-session, and how to inspect sessions in the local web dashboard.
 status: ready
 sourceRef: cli/cmd/trace.go, shared/agenttrace/webui.go
 related:
@@ -12,50 +12,46 @@ related:
     href: /docs/cli/trace
 ---
 
-## Human Takeover Workflow
+## Taking over from an agent
 
-When an AI coding agent hits an obstacle, runs out of tokens, or finishes the repetitive scaffolding, you shouldn't have to reverse-engineer what happened.
+When an agent gets stuck, runs out of tokens, or finishes the scaffolding, you shouldn't have to work out from scratch what it did.
 
-### 1. View the Takeover Brief
+### 1. Read the takeover brief
 ```bash
 nextdeploy takeover
 # or
 nextdeploy trace takeover
 ```
-Prints a scannable 20-line summary showing:
-- The agent's intent and prompt objective.
-- Remaining unfinished work.
-- Touched files and uncommitted git status.
-- Live deployment state and any failing commands.
+This prints a 20-line summary: what the agent was trying to do, what's left unfinished, which files it touched and their uncommitted git status, and the live deployment state along with any failing commands.
 
-### 2. Open Files Directly in Your Editor
+### 2. Open the touched files in your editor
 ```bash
 nextdeploy takeover -o
 ```
-Opens every modified file directly in `$EDITOR` (Neovim, VS Code, Cursor, Vim).
+Opens every modified file in `$EDITOR` (Neovim, VS Code, Cursor, Vim).
 
 ---
 
-## Local Web Dashboard on Port 4044 (`nextdeploy trace ui`)
+## Local web dashboard on port 4044 (`nextdeploy trace ui`)
 
-NextDeploy includes a self-contained local web dashboard served directly from the Go binary:
+The Go binary also serves a small local web dashboard:
 
 ```bash
 nextdeploy trace ui --port 4044
 ```
 
-Navigate to `http://localhost:4044` to access:
-- **Active Agent Card**: Inspect active prompt, model transitions, and session timestamps.
-- **Infrastructure Card**: View active target (Cloudflare / VPS / AWS), live preview URL, and SSR probe health.
-- **Git Evidence**: View syntax-highlighted diffs of touched files.
-- **Event Stream**: Chronological timeline of prompts, builds, and cutover attempts.
-- **1-Click Takeover**: Copy takeover commands with one click.
+Open `http://localhost:4044` to see:
+- Active agent: the current prompt, model switches and session timestamps.
+- Infrastructure: the active target (Cloudflare / VPS / AWS), live preview URL and SSR probe health.
+- Git evidence: syntax-highlighted diffs of touched files.
+- Event stream: a timeline of prompts, builds and cutover attempts.
+- Takeover: buttons that copy the takeover commands.
 
 ---
 
-## Agent-to-Agent Handoff (`nextdeploy trace resume`)
+## Handing off to another agent (`nextdeploy trace resume`)
 
-When switching between AI agents (e.g. from Google Antigravity to Anthropic Claude Code):
+When you switch agents (say, from Google Antigravity to Anthropic Claude Code):
 
 ```bash
 # 1. Snapshot current agent session
@@ -65,4 +61,4 @@ nextdeploy trace checkpoint -m "Refactor authentication Server Actions"
 nextdeploy trace resume --agent claude
 ```
 
-The output can be injected into the next agent with zero prompt repetition or context loss.
+Paste the output into the next agent and it starts with the same context, without you repeating the prompt.

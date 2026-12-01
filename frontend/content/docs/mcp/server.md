@@ -1,8 +1,8 @@
 ---
-title: Model Context Protocol (MCP) Server
-lede: Connecting NextDeploy directly to AI coding agents via the open Model Context Protocol over stdio JSON-RPC.
+title: Model Context Protocol (MCP) server
+lede: Connect NextDeploy to AI coding agents through the Model Context Protocol, over stdio.
 status: ready
-sourceRef: shared/agenttrace/, cli/cmd/
+sourceRef: cli/cmd/mcp.go
 related:
   - title: MCP Tool Schemas
     href: /docs/mcp/tools
@@ -14,99 +14,65 @@ related:
 
 ## What is MCP?
 
-The **Model Context Protocol (MCP)** is an open standard that enables AI models and autonomous coding agents (Claude Desktop, Cursor, Antigravity IDE, Windsurf, Roo Code, Goose) to securely connect to external tools, databases, and infrastructure.
+The Model Context Protocol (MCP) is an open standard that lets coding agents (Claude Code, Claude Desktop, Cursor, Antigravity IDE, Windsurf) call external tools.
 
-Instead of requiring an LLM to guess CLI arguments or scrape terminal ANSI colors using raw bash subshells, an MCP server provides **strongly-typed, schema-validated tool definitions**.
+Without it, an agent shells out to bash, guesses CLI flags and reads colored terminal output. With MCP it gets a list of tools, each with a schema, and gets JSON back.
 
-NextDeploy runs natively as an MCP server via:
+NextDeploy is an MCP server. Start it with:
 ```bash
 nextdeploy mcp
 ```
 
-### Auto-Scaffolding MCP Client Configs
-NextDeploy can automatically generate the correct MCP JSON configuration files for your editor:
-
-```bash
-# Configure Cursor (.cursor/mcp.json)
-nextdeploy mcp init --client cursor
-
-# Configure Google Antigravity IDE (.antigravity/mcp_servers.json)
-nextdeploy mcp init --client antigravity
-
-# Configure all supported environments
-nextdeploy mcp init --client all
-```
+You don't usually run that yourself. Your editor starts it when it reads the config below.
 
 ---
 
-## Architecture: Agent to NextDeploy over MCP
+## How it works
+
+The MCP tools don't have their own deploy logic. `nextdeploy_ship` runs `nextdeploy ship`, `nextdeploy_status` runs `nextdeploy status --json`, and so on. Each one starts the same binary as a child process in your project folder. Whatever the CLI does, the tool does. If the CLI fails, the tool tells the agent it failed and passes on the exit code and the end of the output.
+
+A few things follow from that:
+
+- **Nothing can prompt.** The child process gets no stdin, so a command that tries to ask a question fails straight away instead of hanging the agent.
+- **Production needs a yes.** `nextdeploy_ship` and `nextdeploy_rollback` refuse to touch production unless the agent passes `confirm_production: true`. Preview environments (`pr-42`, `staging`) don't need it. Most clients also ask you before running a tool marked as destructive, and these two are marked that way.
+- **Long deploys don't block.** Tool calls run in the background, so the server still answers pings during a 5-minute ship, and cancelling the call in your editor stops the deploy process.
+- **Inputs are checked before they reach the CLI.** An environment name like `--force` is rejected, so an agent can't sneak in extra flags.
 
 ```mermaid
 flowchart LR
-    subgraph ClientEnv ["AI Client Environment"]
-        Agent["Coding Agent (Cursor / Claude / Antigravity)"]
-    end
-
-    subgraph TransportLayer ["MCP Transport Layer"]
-        Agent <-->|"stdio JSON-RPC 2.0"| Server["NextDeploy MCP Server"]
-    end
-
-    subgraph NativeEngine ["NextDeploy Native Engine"]
-        Server --> Tool_Inspect["Tool: nextdeploy_inspect"]
-        Server --> Tool_Plan["Tool: nextdeploy_plan"]
-        Server --> Tool_Ship["Tool: nextdeploy_ship"]
-        Server --> Tool_Trace["Tool: nextdeploy_trace"]
-        Server --> Tool_Takeover["Tool: nextdeploy_takeover"]
-    end
-
-    subgraph CloudEdge ["Cloud & Edge"]
-        Tool_Ship --> VPS["Linux VPS (nextdeployd)"]
-        Tool_Ship --> CF["Cloudflare Workers (nextcompile)"]
-        Tool_Ship --> AWS["AWS Lambda + CloudFront"]
-    end
+    Agent["Coding agent<br/>(Claude Code / Cursor / Antigravity)"] <-->|"stdio JSON-RPC"| Server["nextdeploy mcp"]
+    Server -->|"child process"| CLI["nextdeploy ship / status / plan / logs / rollback"]
+    Server -->|"in process"| Trace["nextdeploy_inspect / trace / takeover"]
+    CLI --> VPS["Linux VPS (nextdeployd)"]
+    CLI --> CF["Cloudflare Workers"]
+    CLI --> AWS["AWS Lambda + CloudFront"]
 ```
 
 ---
 
-## Client Configuration
+## Setting up your editor
 
-### 1. Cursor IDE (`.cursor/mcp.json`)
-In your project root, create `.cursor/mcp.json`:
+`nextdeploy mcp init` writes the config for you. It adds a `nextdeploy` entry and leaves any other MCP servers in the file alone.
 
-```json
-{
-  "mcpServers": {
-    "nextdeploy": {
-      "command": "nextdeploy",
-      "args": ["mcp"],
-      "env": {
-        "PATH": "/usr/local/bin:/opt/homebrew/bin:~/.local/bin:$PATH"
-      }
-    }
-  }
-}
+```bash
+nextdeploy mcp init --client claude-code   # .mcp.json
+nextdeploy mcp init --client cursor        # .cursor/mcp.json
+nextdeploy mcp init --client antigravity   # .antigravity/mcp_servers.json
+nextdeploy mcp init --client claude        # prints the Claude Desktop snippet
+nextdeploy mcp init                        # all of the above
 ```
 
-### 2. Claude Desktop (`claude_desktop_config.json`)
-On macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`:
+The project files use the plain command `nextdeploy`, so they're safe to commit. Claude Desktop doesn't see your shell's `PATH`, so for that one it prints the full path to the binary.
 
-```json
-{
-  "mcpServers": {
-    "nextdeploy": {
-      "command": "nextdeploy",
-      "args": ["mcp"],
-      "env": {
-        "CLOUDFLARE_API_TOKEN": "your-token-here",
-        "CLOUDFLARE_ACCOUNT_ID": "your-account-id-here"
-      }
-    }
-  }
-}
+### Claude Code
+
+Either run `nextdeploy mcp init --client claude-code`, or add it from the terminal:
+
+```bash
+claude mcp add nextdeploy -- nextdeploy mcp
 ```
 
-### 3. Google Antigravity IDE
-In `.antigravity/mcp_servers.json`:
+That gives you a `.mcp.json` like this in the project root:
 
 ```json
 {
@@ -119,14 +85,38 @@ In `.antigravity/mcp_servers.json`:
 }
 ```
 
+Cursor (`.cursor/mcp.json`) and Antigravity (`.antigravity/mcp_servers.json`) use exactly the same shape.
+
+### Claude Desktop
+
+On macOS the file is `~/Library/Application Support/Claude/claude_desktop_config.json`. Use the full path to the binary (`which nextdeploy`):
+
+```json
+{
+  "mcpServers": {
+    "nextdeploy": {
+      "command": "/usr/local/bin/nextdeploy",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Claude Desktop starts the server from its own folder, not your project, so pass `project_dir` in tool calls or the tools won't find `nextdeploy.yml`.
+
+### Credentials
+
+The server uses the same credentials as the CLI. If `nextdeploy creds list` works in your terminal, the tools will work too. You don't need to put API tokens in the MCP config.
+
 ---
 
-## Why MCP Outperforms Raw Bash Execution
+## MCP or plain CLI?
 
-| Capability | Raw Bash Subshell (`run_command`) | NextDeploy Native MCP |
-| :--- | :--- | :--- |
-| **Parameter Validation** | None (prone to syntax errors, shell escaping bugs) | Strongly-typed JSON schema validation |
-| **Interactive Prompts** | Hangs headless agent processes indefinitely | Fully non-interactive by protocol design |
-| **Error Handling** | Unstructured regex scraping of ANSI terminal output | Structured JSON error envelopes with `culprit_file` and `fix_hint` |
-| **Security** | Arbitrary shell execution risk | Scoped, permission-gated infrastructure operations |
-| **Context Consumption** | 2,000 lines of terminal logs consuming tokens | Concise structured telemetry responses |
+Both are fine. The MCP tools are a thin layer over the CLI. What they add:
+
+- the agent sees a schema instead of guessing flags
+- results come back as JSON, cut down to the useful part of the output
+- production changes need an explicit `confirm_production`
+- your editor can ask you before anything destructive runs
+
+If your agent works better with shell commands, use the CLI directly and give it the [NextDeploy skill or AGENTS.md](/docs/mcp/prompt-engineering).

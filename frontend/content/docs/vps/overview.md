@@ -1,8 +1,8 @@
 ---
-title: VPS Overview
-lede: "Bare-metal Next.js hosting on any Linux VPS with Caddy auto-TLS, nextdeployd atomic releases, cgroup v2 sandboxing, cumulative chunk pooling, and optional Go sidecar acceleration."
+title: VPS overview
+lede: "Run Next.js on any Linux VPS: Caddy for TLS, nextdeployd for atomic releases, cgroup v2 limits, a shared chunk pool, and an optional Go sidecar."
 status: ready
-sourceRef: docs/targets/vps.md, cli/internal/server/, daemon/
+sourceRef: daemon/internal/prepare/, daemon/internal/daemon/process_manager.go, cli/internal/server/, daemon/
 related:
   - title: Requirements
     href: /docs/getting-started/requirements
@@ -18,33 +18,35 @@ related:
     href: /docs/vps/chunk-pooling
 ---
 
-## Why Bare-Metal Linux VPS
+## Why a plain Linux VPS
 
-Running Next.js directly on a $4–$20/month Linux VPS (Hetzner, DigitalOcean, Linode, OVH, or AWS EC2) eliminates Docker daemon overhead, container networking bottlenecks, cold starts, and per-invocation serverless billing — while keeping complete developer simplicity:
+This is the target I built NextDeploy for. I wanted deploying a Next.js app to feel like deploying a Rails app with Kamal: one command, my own server, done.
 
-1. **Caddy Reverse Proxy:** Automatic Let's Encrypt TLS, HTTP/2 & HTTP/3, and direct NVMe `sendfile` delivery of `/_next/static/*` and `public/*`.
-2. **`nextdeployd` Daemon:** Lightweight Go systems agent managing release directories, systemd units, dual-stage TCP + HTTP health probes, atomic symlink swaps, and instant rollbacks.
-3. **Cumulative Chunk Pooling (`shared_static`):** Prevents `ChunkLoadError` 404 crashes for active browser tabs across releases.
-4. **Optional Go Sidecar (`gosidecar`):** Sub-millisecond prerendered HTML/RSC serving and multi-threaded Go WebP/AVIF image transcoding ahead of Node.js.
-5. **Kernel `cgroup v2` Isolation:** Hard memory and CPU limits per application prevent noisy neighbor issues.
+Running Next.js directly on a $4 to $20/month VPS (Hetzner, DigitalOcean, Linode, OVH, or AWS EC2) means no Docker daemon, no container networking, no cold starts, and no per-request serverless bill. What runs on the box:
 
----
-
-## Host & Access Requirements
-
-Before running `nextdeploy prepare` or `nextdeploy ship` on a VPS, ensure you have:
-
-1. **Ubuntu/Debian Linux VPS:** Public IPv4 with ports `22` (SSH), `80` (HTTP/ACME), and `443` (HTTPS) open.
-2. **Non-root `sudo` user:** A non-root SSH user (e.g. `deploy` or `ubuntu`) with `sudo` privileges (`nextdeploy prepare` refuses `root` by default).
-3. **SSH private key path:** A local SSH private key (`~/.ssh/id_ed25519`, `chmod 600`) configured as `key_path` in `nextdeploy.yml` with its public key installed in the remote user's `~/.ssh/authorized_keys`.
-4. **Domain DNS:** An `A` record pointing your domain to the VPS IPv4 address so Caddy can provision Let's Encrypt TLS certificates.
-5. **Secrets synchronization:** Sync full-stack runtime secrets via **Doppler (recommended)** (`doppler run -- nextdeploy secrets sync`) or **`.env`** (`nextdeploy secrets load .env.production && nextdeploy secrets sync`).
-
-See the [Requirements Guide](/docs/getting-started/requirements) for setup commands.
+1. **Caddy:** Let's Encrypt TLS, HTTP/2 and HTTP/3, and `/_next/static/*` and `public/*` served straight from disk with `sendfile`.
+2. **`nextdeployd`:** a small Go daemon that manages release directories and systemd units, runs the TCP and HTTP health checks, swaps the symlink, and rolls back.
+3. **Shared chunk pool (`shared_static`):** keeps old chunks around so open browser tabs don't hit `ChunkLoadError` 404s after a release.
+4. **Optional Go sidecar (`gosidecar`):** serves prerendered HTML and RSC in under a millisecond and transcodes images to WebP/AVIF on several threads, in front of Node.js.
+5. **`cgroup v2` limits:** hard memory and CPU limits per app, so one app can't starve the others.
 
 ---
 
-## Target Architecture Layout
+## What you need
+
+Before you run `nextdeploy prepare` or `nextdeploy ship` against a VPS:
+
+1. **An Ubuntu or Debian VPS:** a public IPv4 address with ports `22` (SSH), `80` (HTTP/ACME), and `443` (HTTPS) open.
+2. **A non-root `sudo` user:** for example `deploy` or `ubuntu`. `nextdeploy prepare` refuses `root` by default.
+3. **An SSH private key:** a local key (`~/.ssh/id_ed25519`, `chmod 600`) set as `key_path` in `nextdeploy.yml`, with its public key in the remote user's `~/.ssh/authorized_keys`.
+4. **DNS:** an `A` record pointing your domain at the VPS's IPv4 address, so Caddy can get a Let's Encrypt certificate.
+5. **Secrets sync:** sync runtime secrets with Doppler (recommended, `doppler run -- nextdeploy secrets sync`) or a `.env` file (`nextdeploy secrets load .env.production && nextdeploy secrets sync`).
+
+The [Requirements guide](/docs/getting-started/requirements) has the setup commands.
+
+---
+
+## How the pieces fit
 
 ```mermaid
 flowchart TD
@@ -64,9 +66,9 @@ flowchart TD
 
 ---
 
-## Directory Layout on the Host Server
+## Directory layout on the server
 
-NextDeploy organizes applications under `/opt/nextdeploy/apps/<app-name>/`:
+Each app lives under `/opt/nextdeploy/apps/<app-name>/`:
 
 ```text
 /opt/nextdeploy/apps/<app-name>/
@@ -88,7 +90,7 @@ NextDeploy organizes applications under `/opt/nextdeploy/apps/<app-name>/`:
 
 ---
 
-## Core Operational Commands
+## Everyday commands
 
 ```bash
 # 1. Bootstrap fresh server (installs Caddy, nextdeployd, configures systemd)
@@ -115,11 +117,11 @@ nextdeploy upgrade-daemon
 
 ---
 
-## Security & Sandboxing
+## Sandboxing
 
-On VPS targets, NextDeploy configures systemd services with strict Linux kernel sandboxing:
-- `User=nextdeploy` / `Group=nextdeploy`: Dedicated unprivileged system account (`--shell /sbin/nologin`) with `ReadWritePaths` scoped to the release directory.
-- `ProtectSystem=strict`: Root filesystem is mounted read-only for the application process.
-- `ProtectHome=yes`: `/home` and `/root` are inaccessible to the Node.js process.
-- `PrivateTmp=yes` & `NoNewPrivileges=yes`: Isolated `/tmp` namespace and blocked privilege escalation.
-- Opt-in `cgroup v2` limits (`MemoryMax`, `MemoryHigh`, `CPUQuota`): Configured via `app.resources` in `nextdeploy.yml`.
+On a VPS, NextDeploy runs your app as a systemd service with these kernel restrictions:
+- `User=nextdeploy` / `Group=nextdeploy`: a dedicated unprivileged system account (`--shell /sbin/nologin`), with `ReadWritePaths` limited to the release directory.
+- `ProtectSystem=strict`: the root filesystem is read-only for the app.
+- `ProtectHome=yes`: the Node.js process can't see `/home` or `/root`.
+- `PrivateTmp=yes` and `NoNewPrivileges=yes`: a private `/tmp` and no privilege escalation.
+- Optional `cgroup v2` limits (`MemoryMax`, `MemoryHigh`, `CPUQuota`), set with `app.resources` in `nextdeploy.yml`.

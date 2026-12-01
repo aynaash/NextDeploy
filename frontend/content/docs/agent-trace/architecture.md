@@ -1,6 +1,6 @@
 ---
-title: Agent Trace Architecture
-lede: The context continuity layer that preserves AI agent thought processes, prompts, git diffs, and deployment lifecycle events.
+title: Agent Trace architecture
+lede: How NextDeploy records an AI agent's prompts, reasoning, git diffs and deploy events so the next agent, or you, can pick up where it stopped.
 status: ready
 sourceRef: shared/agenttrace/types.go, shared/agenttrace/trace.go
 related:
@@ -12,17 +12,17 @@ related:
     href: /docs/cli/trace
 ---
 
-## System Overview
+## Overview
 
-> **"Your coding agent should be replaceable. Your engineering context and production deployments shouldn't be."**
+> "Your coding agent should be replaceable. Your engineering context and production deployments shouldn't be."
 
-When collaborating with AI coding agents (Antigravity IDE, Claude Code, Cursor, Windsurf, Kiro), developer sessions frequently hit token limits, get caught in loops, or complete the boilerplate so a human developer wants to take over.
+Sessions with coding agents (Antigravity IDE, Claude Code, Cursor, Windsurf, Kiro) often stop partway: the agent hits a token limit, gets stuck in a loop, or finishes the boilerplate and you want to take over.
 
-**Agent Trace** acts as a provider-independent continuity layer that captures:
-1. **Developer Prompts & Objectives**: The chronological trail of goals and instructions.
-2. **Mental Model & Thoughts**: The model's reasoning steps and model transitions (Claude ➔ Gemini ➔ Cursor).
-3. **Repository & Git Evidence**: Touched files and uncommitted diffs.
-4. **Execution & Failure Evidence**: Exit codes, build errors, and live deployment statuses.
+Agent Trace keeps a record that doesn't depend on which agent you use. It captures:
+1. Prompts and objectives: what you asked for, in order.
+2. Reasoning: the model's steps and any model switches (Claude ➔ Gemini ➔ Cursor).
+3. Repository state: touched files and uncommitted diffs.
+4. Execution results: exit codes, build errors and deployment status.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -66,9 +66,9 @@ When collaborating with AI coding agents (Antigravity IDE, Claude Code, Cursor, 
 
 ---
 
-## File Storage & Schema
+## Files and schema
 
-Agent Trace stores its evidence in `.nextdeploy/trace/` (with automatic fallback to `.handoff/` for backward compatibility):
+Agent Trace writes to `.nextdeploy/trace/`, and falls back to `.handoff/` for backward compatibility:
 
 ```
 .nextdeploy/trace/

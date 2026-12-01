@@ -1,6 +1,6 @@
 ---
-title: Security Architecture & Trust Model
-lede: "Comprehensive security architecture: zero-SaaS trust boundaries, ChaCha20-Poly1305 AEAD secret encryption, bare-metal systemd sandboxing, and edge protection guards."
+title: Security and trust model
+lede: "Who you have to trust when you deploy with NextDeploy (no SaaS in the middle), how secrets are encrypted with ChaCha20-Poly1305, how systemd sandboxes your app on a VPS, and what the edge guard does on Cloudflare."
 status: ready
 sourceRef: shared/secrets/, shared/protection/, daemon/, cli/internal/serverless/
 related:
@@ -12,12 +12,12 @@ related:
     href: /docs/vps/systemd-hardening
 ---
 
-## 1. Zero-SaaS Trust Boundary
+## 1. No SaaS in the middle
 
-Unlike managed PaaS providers (Vercel, Render, Railway), NextDeploy has **no central SaaS control plane**:
-- No central servers store your database passwords, API tokens, or source code.
-- Builds, secret decryption, SSH command execution, and cloud API calls execute **directly from your local workstation or CI/CD runner** straight to your own VPS, Cloudflare account, or AWS account.
-- If NextDeploy's GitHub repository or website ever experienced an outage, your deployed infrastructure continues operating with **zero dependency**.
+Managed platforms like Vercel, Render, and Railway run a control plane that sits between you and your app. NextDeploy doesn't have one:
+- There are no NextDeploy servers holding your database passwords, API tokens, or source code.
+- Builds, secret decryption, SSH commands, and cloud API calls run from your own machine or CI runner and go straight to your VPS, Cloudflare account, or AWS account.
+- If NextDeploy's GitHub repository or website went down, your deployed apps would keep running. They don't depend on either.
 
 ```mermaid
 flowchart LR
@@ -39,42 +39,42 @@ flowchart LR
 
 ---
 
-## 2. Secrets & Cryptographic Integrity
+## 2. Secrets and encryption
 
-- **Authenticated Encryption at Rest**: Secrets stored locally or in CI/CD are encrypted with **ChaCha20-Poly1305** or **AES-256-GCM** using keys derived via **Argon2id** (64MB memory, 3 iterations, 4 parallelism).
-- **Unique Per-Write Nonces**: Every secret write generates a new cryptographically secure 96-bit nonce via `crypto/rand`. Tampered ciphertexts are rejected before decryption.
-- **In-Memory Injection**: Secrets are injected directly into process memory or mounted via the AWS Secrets Manager Extension daemon, preventing plaintext leakage into `/etc/environment` or shell history files.
-
----
-
-## 3. VPS Bare-Metal Process Hardening
-
-Running applications directly on a Linux server without Docker containers requires strict kernel sandboxing. NextDeploy configures systemd with container-grade security:
-
-- **Unprivileged `DynamicUser=yes`**: Allocates an ephemeral UID/GID (`61184-65519`) per service instance. The process has no login shell and does not exist in `/etc/passwd`.
-- **Filesystem Lockdown**: `ProtectSystem=strict` mounts `/usr`, `/boot`, and `/etc` read-only. `ProtectHome=yes` completely hides `/root` and `/home`.
-- **Private Namespaces**: `PrivateTmp=yes` places temporary files in an isolated namespace; `PrivateDevices=yes` blocks raw device node access.
-- **Linux `cgroup v2` Memory Limits**: Caps application memory (`MemoryMax=1G`). If a Node.js process experiences an out-of-memory leak, the kernel restarts only that worker without impacting Caddy or the host OS.
+- **Encrypted at rest:** secrets stored locally or in CI are encrypted with ChaCha20-Poly1305 or AES-256-GCM, with keys derived by Argon2id (64MB memory, 3 iterations, 4 parallelism).
+- **A new nonce on every write:** each write gets a fresh 96-bit nonce from `crypto/rand`. Tampered ciphertext is rejected before decryption.
+- **Injected into memory:** secrets go straight into process memory, or are mounted through the AWS Secrets Manager Extension, so plaintext never ends up in `/etc/environment` or shell history.
 
 ---
 
-## 4. Cloudflare Edge Protection Guard (`shared/protection/`)
+## 3. Sandboxing the app on a VPS
 
-For edge deployments on Cloudflare Workers, NextDeploy embeds an Edge Protection Guard ahead of the Next.js routing pipeline:
+Running an app directly on a Linux server, without Docker, means the kernel has to do the sandboxing. NextDeploy configures systemd to give you container-level isolation:
 
-### A. IP Allowlist & Denylist
-Supports IPv4 and IPv6 CIDR matching. Traffic from blocked ranges returns `403 Forbidden` at Cloudflare's edge before running Next.js server code.
+- **`User=nextdeploy`:** every app runs as an unprivileged `nextdeploy` system user with no login shell, never as `root`. `NoNewPrivileges=yes` stops it from gaining more privileges later.
+- **Read-only filesystem:** `ProtectSystem=strict` makes the whole filesystem read-only except the app's own release directory. `ProtectHome=yes` hides `/root` and `/home` completely.
+- **Private temp and kernel limits:** `PrivateTmp=yes` gives the app its own temp directory. The app can't load kernel modules, change kernel tunables or create new namespaces.
+- **`cgroup v2` memory limits (opt-in):** set `app.resources.memory_max` in `nextdeploy.yml` and the app's memory is capped. If Node.js leaks memory until it hits the cap, the kernel kills that process only and systemd restarts it. Caddy and the host OS are left alone. Without the setting there is no cap.
 
-### B. Fail-Closed KV Rate Limiting
-Enforces per-IP fixed 60-second request windows (`rl:<ip>:<windowId>`) backed by Cloudflare KV. Traffic uses the trusted `cf-connecting-ip` header while ignoring untrusted `x-forwarded-for` headers by default, and fails closed (`503 Service Unavailable`) if the declared KV binding is missing.
+---
 
-#### KV Write Coalescing & Contention Safety
-Cloudflare Workers KV enforces a strict **1 write (`PUT`) per second per key** limit (and **1,000 `PUT`s/day** on the Free plan). Without coalescing, simultaneous Next.js page navigations and background `<Link>` RSC prefetches for the same visitor IP hit the same window key inside 1 second and trigger `Error: KV PUT failed: 429 Too Many Requests`.
+## 4. Cloudflare edge guard (`shared/protection/`)
 
-NextDeploy's edge guard (`shared/nextcompile/runtime_src/guard.mjs`) prevents KV contention crashes automatically:
-- **Per-isolate write coalescing (`1,100ms` cooldown):** Burst requests keep incrementing the isolate-local counter while persisting `kv.put` at most once every `1,100ms` per IP window key via `ctx.waitUntil(...)`.
-- **Non-fatal KV error handling:** Any KV `429` or transient `get`/`put` failure is logged and swallowed instead of crashing the Worker with `500 Internal Server Error`, while isolate-local counting continues enforcing the configured `requests_per_minute`.
-- **Route scoping:** Scope `rate_limit.paths` and `public_paths` in `nextdeploy.yml` so static documentation and RSC prefetches do not consume KV write quota:
+On Cloudflare Workers, NextDeploy puts a guard in front of the Next.js router.
+
+### A. IP allowlist and denylist
+IPv4 and IPv6 CIDR ranges are both supported. Requests from a blocked range get `403 Forbidden` at Cloudflare's edge, before any Next.js server code runs.
+
+### B. Fail-closed rate limiting on KV
+Each IP gets fixed 60-second request windows (`rl:<ip>:<windowId>`), counted in Cloudflare KV. The client IP comes from the trusted `cf-connecting-ip` header. Untrusted `x-forwarded-for` headers are ignored by default. If the declared KV binding is missing, the guard fails closed with `503 Service Unavailable`.
+
+#### Coalescing KV writes
+Cloudflare Workers KV allows 1 write (`PUT`) per second per key, and 1,000 `PUT`s a day on the Free plan. A single visitor can easily break that: page navigations and background `<Link>` RSC prefetches from the same IP hit the same window key within a second, and KV answers with `Error: KV PUT failed: 429 Too Many Requests`.
+
+The edge guard (`shared/nextcompile/runtime_src/guard.mjs`) handles this for you:
+- **Coalesced writes (`1,100ms` cooldown):** bursts keep incrementing a counter local to the isolate, but `kv.put` runs at most once every `1,100ms` per IP window key, through `ctx.waitUntil(...)`.
+- **KV errors aren't fatal:** a KV `429` or a transient `get`/`put` failure is logged and swallowed instead of crashing the Worker with `500 Internal Server Error`. The isolate-local count still enforces your `requests_per_minute`.
+- **Scope it to the routes that need it:** set `rate_limit.paths` and `public_paths` in `nextdeploy.yml` so static docs and RSC prefetches don't use up KV writes:
 
 ```yaml
     protection:
@@ -86,11 +86,11 @@ NextDeploy's edge guard (`shared/nextcompile/runtime_src/guard.mjs`) prevents KV
         paths: ["/api/*", "/app/*"]
 ```
 
-### C. HMAC-Signed Session Cookie Authentication
-Enforces edge authentication on protected routes (e.g. `/app/*`, `/admin/*`) using HMAC-SHA256 signed session cookies with constant-time verification. Unauthorized requests receive an instant `401 Unauthorized` (for API routes) or `302 Redirect` to `/login` (for browser page requests).
+### C. HMAC-signed session cookies
+Protected routes (for example `/app/*` and `/admin/*`) require a session cookie signed with HMAC-SHA256, checked in constant time at the edge. Requests without a valid cookie get `401 Unauthorized` on API routes, or a `302 Redirect` to `/login` for browser page requests.
 
-### D. SSRF & URL Guard Protections
-NextDeploy's image optimization and asset dispatcher enforce strict URL sanitation:
+### D. SSRF and URL checks
+The image optimizer and the asset dispatcher check URLs strictly:
 - Protocol-relative URLs (`//evil.com`) and non-HTTP schemes (`file://`, `gopher://`) are rejected with `400 Bad Request`.
-- Remote image requests are clamped to hostnames explicitly allowlisted in `images.remotePatterns` in `next.config.mjs`.
-- Bare `.html` keys are blocked from root asset lookups to prevent prerendered page bypass.
+- Remote images are only fetched from hostnames listed in `images.remotePatterns` in `next.config.mjs`.
+- Bare `.html` keys are blocked from root asset lookups, so nobody can bypass the app by requesting a prerendered page file directly.

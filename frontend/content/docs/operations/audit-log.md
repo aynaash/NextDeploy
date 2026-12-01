@@ -1,6 +1,6 @@
 ---
-title: Audit Logging & Deployment Provenance
-lede: Cryptographically verifiable, structured JSON audit logs recording every deployment, secret change, and system action.
+title: Audit log and deployment provenance
+lede: Cryptographically verifiable JSON audit logs that record every deployment, secret change, and system action.
 status: ready
 sourceRef: shared/logger.go, daemon/internal/daemon/
 related:
@@ -12,19 +12,19 @@ related:
 
 ## Overview
 
-In enterprise, fintech, and healthcare environments (SOC 2, HIPAA, ISO 27001), deployment infrastructure must provide an immutable, verifiable audit trail:
-- *Who initiated the deployment?*
-- *What git commit and model/agent generated the code?*
-- *Which environment variables or secrets were altered?*
-- *What was the exact health check output before traffic cutover?*
+If you work under SOC 2, HIPAA, or ISO 27001 (common in fintech and healthcare), your deploy tooling has to leave an audit trail that can't be quietly changed and can be checked later. It should answer:
+- Who started the deployment?
+- Which git commit, and which model or agent, produced the code?
+- Which environment variables or secrets changed?
+- What did the health check return before traffic moved?
 
-NextDeploy writes structured JSON audit event logs for every operation.
+NextDeploy writes a structured JSON audit event for every operation.
 
 ---
 
-## Audit Event Schema
+## Event format
 
-Audit events are appended to `/var/log/nextdeploy/audit.log` (on VPS hosts) and emitted as structured JSON stdout logs in CI/CD:
+On a VPS, events are appended to `/var/log/nextdeploy/audit.log`. In CI they are printed to stdout as JSON:
 
 ```json
 {
@@ -56,9 +56,9 @@ Audit events are appended to `/var/log/nextdeploy/audit.log` (on VPS hosts) and 
 
 ---
 
-## Log Ingestion & SIEM Integration
+## Sending the log somewhere
 
-Because audit logs are formatted as single-line JSON, they ingest seamlessly into standard log analytics and SIEM pipelines:
-- **Datadog**: Stream via Datadog Agent reading `/var/log/nextdeploy/audit.log`.
-- **AWS CloudWatch**: Ship stdout logs directly to CloudWatch Log Groups.
-- **Grafana Loki / Promtail**: Collect and index logs by `event_id`, `actor`, and `application`.
+Each event is one line of JSON, so any log pipeline or SIEM can read it:
+- **Datadog:** point the Datadog Agent at `/var/log/nextdeploy/audit.log`.
+- **AWS CloudWatch:** ship the stdout logs to a CloudWatch Log Group.
+- **Grafana Loki / Promtail:** collect the logs and index them by `event_id`, `actor`, and `application`.

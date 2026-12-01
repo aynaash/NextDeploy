@@ -1,6 +1,6 @@
 ---
-title: nextdeployd VPS Daemon
-lede: "The high-performance static Go systems agent running on Linux hosts, supervising releases, systemd units, socket arbitration, and zero-downtime cutovers."
+title: nextdeployd VPS daemon
+lede: "The small Go daemon on your server that manages releases, systemd units, port assignment, and zero-downtime cutovers."
 status: ready
 sourceRef: daemon/cmd/nextdeployd/, daemon/internal/daemon/
 related:
@@ -12,11 +12,11 @@ related:
     href: /docs/vps/atomic-cutover
 ---
 
-## Systems Architecture of `nextdeployd`
+## What `nextdeployd` is
 
-`nextdeployd` is a lightweight, statically linked Go binary compiled with zero external C-library dependencies. It runs as a persistent systemd service on your managed Linux host (`/usr/local/bin/nextdeployd`).
+`nextdeployd` is a statically linked Go binary with no C library dependencies. It runs as a long-lived systemd service on your server (`/usr/local/bin/nextdeployd`).
 
-Unlike heavyweight orchestration systems (Kubernetes Kubelet, Nomad, Docker Daemon), `nextdeployd` consumes **under 12 MB of RAM** at idle and communicates with the `nextdeploy` CLI via an encrypted SSH channel or authenticated mTLS Unix socket.
+It is much smaller than an orchestrator like Kubernetes' kubelet, Nomad, or the Docker daemon. At idle it uses under 12 MB of RAM. The `nextdeploy` CLI talks to it over an encrypted SSH channel or an authenticated mTLS Unix socket.
 
 ```mermaid
 flowchart TD
@@ -30,38 +30,38 @@ flowchart TD
 
 ---
 
-## Daemon Responsibilities & Lifecycle
+## What the daemon does
 
-### 1. Release Ingestion & SHA256 Verification
-When `nextdeploy ship` transmits a new release archive:
-- The daemon unpacks the tarball into `/opt/nextdeploy/apps/<app>/releases/<timestamp>/`.
-- Computes and verifies SHA256 integrity checksums against the manifest.
-- Copies fresh static JavaScript chunks into `/opt/nextdeploy/apps/<app>/shared_static/`.
+### 1. Receives the release and checks it
+When `nextdeploy ship` sends a new release archive, the daemon:
+- Unpacks the tarball into `/opt/nextdeploy/apps/<app>/releases/<timestamp>/`.
+- Checks the SHA256 checksums against the manifest.
+- Copies new static JavaScript chunks into `/opt/nextdeploy/apps/<app>/shared_static/`.
 
-### 2. Dynamic Port Arbitration
-- Inspects active listening ports starting from base port `3000`.
-- Assigns an available loopback port (e.g. `3001`, `3002`) to the incoming release.
-- Generates an isolated `.env.production` containing `PORT=3002` and runtime variables.
+### 2. Picks a port
+- Looks at which ports are listening, starting from `3000`.
+- Gives the new release a free loopback port (for example `3001` or `3002`).
+- Writes a separate `.env.production` for it with `PORT=3002` and the runtime variables.
 
-### 3. Dual-Stage Health Verification
-Before cutting over any traffic:
-- **Stage 1 (TCP Socket Listener):** Polls the assigned loopback port until the Node.js server actively binds and accepts incoming TCP connections.
-- **Stage 2 (HTTP Health Probe):** Issues HTTP GET requests to `http://127.0.0.1:3002/api/health` verifying HTTP 200 OK within the configured timeout window.
+### 3. Runs the two health checks
+Before any traffic moves:
+- **Stage 1, TCP:** polls the assigned port until the Node.js server has bound it and accepts connections.
+- **Stage 2, HTTP:** sends `GET` requests to `http://127.0.0.1:3002/api/health` and waits for HTTP 200 OK within the configured timeout.
 
-### 4. Atomic Cutover Execution
-- Issues an atomic POSIX symlink swap (`rename()`) pointing `/opt/nextdeploy/apps/<app>/current` to the new release directory.
-- Sends an updated upstream configuration JSON to Caddy's live admin API (`http://127.0.0.1:2019/load`).
-- Caddy hot-swaps traffic routing instantly (<2ms) without dropping active TCP connections.
+### 4. Cuts over
+- Swaps `/opt/nextdeploy/apps/<app>/current` to the new release with an atomic POSIX `rename()`.
+- Sends the new upstream config as JSON to Caddy's admin API (`http://127.0.0.1:2019/load`).
+- Caddy switches routing in under 2ms without dropping open TCP connections.
 
-### 5. Historical Retention & Ring Buffer Garbage Collection
-- Maintains an immutable ring buffer of the 5 most recent releases.
-- Older releases are automatically pruned to prevent disk bloat, while `shared_static` chunks are preserved.
+### 5. Cleans up old releases
+- Keeps the 5 most recent releases as a ring buffer.
+- Deletes older ones so the disk doesn't fill up. `shared_static` chunks are kept.
 
 ---
 
-## systemd Unit Configuration (`nextdeployd.service`)
+## The systemd unit (`nextdeployd.service`)
 
-The daemon runs under systemd with automatic restart on failure:
+systemd restarts the daemon if it fails:
 
 ```ini
 [Unit]
@@ -85,17 +85,17 @@ WantedBy=multi-user.target
 
 ---
 
-## Daemon Hot-Upgrade Protocol (`nextdeploy upgrade-daemon`)
+## Upgrading the daemon (`nextdeploy upgrade-daemon`)
 
-To upgrade `nextdeployd` on your remote Linux VPS to match your local CLI version without restarting active Next.js user applications:
+To bring `nextdeployd` on the server up to your local CLI version without restarting your running apps:
 
 ```bash
 nextdeploy upgrade-daemon
 ```
 
-### Upgrade Execution Steps:
-1. CLI uploads the new static binary to `/usr/local/bin/nextdeployd.new`.
-2. Verifies cryptographic signature and file permissions.
-3. Performs an atomic swap: `mv /usr/local/bin/nextdeployd.new /usr/local/bin/nextdeployd`.
-4. Executes `systemctl restart nextdeployd`.
-5. Active Next.js processes and Caddy proxy routing continue running with zero downtime.
+### What happens
+1. The CLI uploads the new binary to `/usr/local/bin/nextdeployd.new`.
+2. It checks the binary's signature and file permissions.
+3. It swaps the file atomically: `mv /usr/local/bin/nextdeployd.new /usr/local/bin/nextdeployd`.
+4. It runs `systemctl restart nextdeployd`.
+5. Your Next.js processes and Caddy keep serving the whole time.

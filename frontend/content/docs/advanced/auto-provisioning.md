@@ -1,8 +1,8 @@
 ---
 title: Auto-Provisioning
-lede: "Declarative infrastructure reconciliation in NextDeploy, how nextdeploy plan detects drift and nextdeploy ship creates and wires Cloudflare and AWS resources automatically."
+lede: "You declare resources in nextdeploy.yml. nextdeploy plan shows the drift, and nextdeploy ship creates and wires the Cloudflare and AWS resources."
 status: ready
-sourceRef: cli/internal/serverless/cloudflare_resources.go, cli/internal/serverless/cloudflare_plan.go, cli/cmd/plan.go
+sourceRef: cli/internal/serverless/cloudflare/resources.go, cli/internal/serverless/cloudflare/plan.go, cli/cmd/plan.go
 related:
   - title: Cloudflare Bindings
     href: /docs/cloudflare/bindings
@@ -12,15 +12,15 @@ related:
     href: /docs/mcp/server
 ---
 
-## Declarative Infrastructure Without Terraform Complexity
+## Infrastructure without Terraform
 
-Traditional serverless deployments require either hundreds of lines of HashiCorp HCL (Terraform/OpenTofu) or proprietary cloud YAML stacks (Serverless Framework, SST).
+A serverless deployment usually means hundreds of lines of HashiCorp HCL (Terraform/OpenTofu) or a vendor's own YAML stack (Serverless Framework, SST).
 
-NextDeploy takes a **declarative, zero-external-tool approach**:
-1. You declare the cloud resources your Next.js application needs directly inside `nextdeploy.yml`.
-2. NextDeploy queries live provider APIs (Cloudflare API or AWS SDK) via its Go engine.
-3. NextDeploy computes a strict infrastructure diff (`CREATE`, `UPDATE`, `NOOP`, `DELETE`).
-4. Upon confirmation (or automatically in CI/CD with `nextdeploy ship`), resources are provisioned in parallel, and their IDs/ARNs are bound directly into your Next.js application runtime.
+NextDeploy does it without any extra tool:
+1. You list the cloud resources your app needs in `nextdeploy.yml`.
+2. NextDeploy asks the live provider APIs (Cloudflare API or AWS SDK) what exists.
+3. It computes a diff (`CREATE`, `UPDATE`, `NOOP`, `DELETE`).
+4. When you confirm (or automatically in CI/CD with `nextdeploy ship`), it provisions the resources in parallel and binds their IDs/ARNs into your app's runtime.
 
 ```mermaid
 flowchart TD
@@ -35,40 +35,40 @@ flowchart TD
 
 ---
 
-## Supported Auto-Provisioned Resources
+## What it can provision
 
-### 1. Cloudflare Serverless Architecture
-NextDeploy provisions and wires the following Cloudflare services via the Cloudflare v4 REST API:
-- **R2 Storage Buckets**: S3-compatible asset buckets (`assets_bucket`) and user data buckets with CORS and lifecycle policies.
-- **KV Namespaces**: Globally distributed key-value stores for edge caching, metadata, and feature flags.
-- **D1 SQL Databases**: Serverless SQLite databases at the edge, including automated migration tracking.
-- **Cloudflare Queues**: Asynchronous message queues with automated Dead-Letter Queue (DLQ) binding.
-- **Hyperdrive Configs**: Connection pooling and read caching for PostgreSQL databases anywhere on the internet.
-- **Custom Domains**: Automated edge routing (`AAAA 100::`) and managed SSL/TLS edge certificates.
+### 1. Cloudflare
+NextDeploy creates and wires these Cloudflare services through the Cloudflare v4 REST API:
+- **R2 buckets**: S3-compatible asset buckets (`assets_bucket`) and user data buckets with CORS and lifecycle policies.
+- **KV namespaces**: key-value stores for edge caching, metadata, and feature flags.
+- **D1 databases**: serverless SQLite at the edge, with migration tracking.
+- **Queues**: message queues, with the Dead-Letter Queue (DLQ) bound for you.
+- **Hyperdrive configs**: connection pooling and read caching for PostgreSQL databases hosted anywhere.
+- **Custom domains**: edge routing (`AAAA 100::`) and managed SSL/TLS edge certificates.
 
-### 2. AWS Serverless Architecture
-NextDeploy provisions and wires the following AWS services using the AWS SDK for Go v2:
-- **S3 Asset Buckets**: Private buckets with CloudFront Origin Access Control (OAC) policies.
-- **IAM Roles & Policies**: Least-privilege execution roles for Lambda with CloudWatch log writing permissions.
-- **AWS Lambda Functions & Aliases**: Configured with Node.js 20/22 runtime, memory limits, and alias routing.
-- **Amazon CloudFront Distributions**: Edge CDN with optimized cache behaviors for static chunks (`/_next/static/*`) and dynamic API routes.
-- **ACM SSL Certificates**: Automated DNS validation for custom domains via Route53 or external DNS guides.
-
----
-
-## Encrypted State Storage (`.nextdeploy/cf-state.json.enc`)
-
-To ensure repeat deployments are instantaneous and idempotent without requiring an external centralized database:
-- Provisioned resource UUIDs, ARNs, and creation timestamps are stored locally inside `.nextdeploy/cf-state.json.enc`.
-- The file is encrypted using **AES-256-GCM** with a key derived from your API credentials or `NEXTDEPLOY_MASTER_KEY`.
-- Because `.nextdeploy/` is in `.gitignore`, secrets and infrastructure state never leak into public git repositories.
-- In CI/CD pipelines, state is seamlessly recreated on the fly: NextDeploy compares `nextdeploy.yml` directly against live provider APIs if no local state file is found.
+### 2. AWS
+NextDeploy creates and wires these AWS services with the AWS SDK for Go v2:
+- **S3 asset buckets**: private buckets with CloudFront Origin Access Control (OAC) policies.
+- **IAM roles and policies**: least-privilege Lambda execution roles that can write CloudWatch logs.
+- **Lambda functions and aliases**: Node.js 20/22 runtime, memory limits, and alias routing.
+- **CloudFront distributions**: separate cache behaviors for static chunks (`/_next/static/*`) and dynamic API routes.
+- **ACM SSL certificates**: DNS validation for custom domains, done in Route53 or printed as instructions for external DNS.
 
 ---
 
-## Preflight Drift Detection (`nextdeploy plan`)
+## Encrypted state (`.nextdeploy/cf-state.json.enc`)
 
-Before making any infrastructure modifications, run `nextdeploy plan` to inspect the exact reconciliation diff:
+NextDeploy keeps a small local state file so repeat deploys are fast and idempotent, without a shared state database:
+- Resource UUIDs, ARNs, and creation timestamps are stored in `.nextdeploy/cf-state.json.enc`.
+- The file is encrypted with **AES-256-GCM**, using a key derived from your API credentials or `NEXTDEPLOY_MASTER_KEY`.
+- `.nextdeploy/` is in `.gitignore`, so secrets and infrastructure state stay out of your git repository.
+- In CI/CD, where there is usually no state file, NextDeploy compares `nextdeploy.yml` against the live provider APIs and rebuilds the state.
+
+---
+
+## Checking drift first (`nextdeploy plan`)
+
+Before changing anything, run `nextdeploy plan` to see exactly what would change:
 
 ```bash
 # Preview what resources will be created or modified
@@ -78,7 +78,7 @@ nextdeploy plan
 nextdeploy plan --detailed-exitcode
 ```
 
-### Example Plan Output
+### Example plan output
 
 ```text
 NextDeploy Infrastructure Plan (Cloudflare Target)
@@ -96,9 +96,9 @@ Plan: 2 to add, 1 to change, 0 to destroy.
 
 ---
 
-## Multi-Resource Configuration Example
+## A fuller example
 
-Here is a production `nextdeploy.yml` showcasing multi-resource auto-provisioning:
+Here is a production `nextdeploy.yml` that provisions several resources at once:
 
 ```yaml
 version: "1.0"
@@ -148,9 +148,9 @@ serverless:
 
 ---
 
-## Cleaning Up Provisioned Resources (`nextdeploy destroy`)
+## Removing resources (`nextdeploy destroy`)
 
-When decommissioning a staging environment or testing tear-downs:
+When you're done with a staging environment, or want to test a teardown:
 
 ```bash
 # Interactive teardown with safety confirmation prompt
@@ -160,12 +160,10 @@ nextdeploy destroy
 nextdeploy destroy --force
 ```
 
-`nextdeploy destroy` queries `.nextdeploy/cf-state.json.enc`, empties dependent R2 buckets, detaches custom domains, deletes Worker bindings, and removes the cloud resources safely.
+`nextdeploy destroy` reads `.nextdeploy/cf-state.json.enc`, empties dependent R2 buckets, detaches custom domains, deletes Worker bindings, and then removes the cloud resources.
 
 ---
 
-## AI Agent Integration via MCP
+## AI agents and MCP
 
-When AI coding agents (Cursor, Claude Code, Antigravity) orchestrate infrastructure:
-- Agents call the `nextdeploy_plan` MCP tool to verify drift and review proposed changes in JSON format.
-- Agents execute `nextdeploy_ship` only after ensuring zero destructive changes occur to production data stores.
+If an AI coding agent (Cursor, Claude Code, Antigravity) is driving your infrastructure, it calls the `nextdeploy_plan` MCP tool to check drift and review the proposed changes as JSON. It should run `nextdeploy_ship` only after confirming nothing destructive will happen to production data stores.

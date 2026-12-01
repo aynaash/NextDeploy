@@ -1,6 +1,6 @@
 # NextDeploy Cloudflare Fullstack Infrastructure & Universal Resource Provisioning Plan
 
-> **Goal:** Make NextDeploy a complete, production-grade, single-YAML Cloudflare fullstack platform where developers can **declare, provision, drift-check, bind, migrate, observe, roll back, and tear down any Cloudflare resource** alongside unmodified Next.js 14/15/16 (Turbopack or Webpack) apps — with zero manual Cloudflare Dashboard clicks and zero Wrangler/OpenNext workarounds.
+> **Goal:** Make NextDeploy a complete, production-grade, single-YAML Cloudflare fullstack platform where developers can **declare, provision, drift-check, bind, migrate, observe, roll back, and tear down any Cloudflare resource** alongside unmodified Next.js 14/15/16 (Turbopack or Webpack) apps, with zero manual Cloudflare Dashboard clicks and zero Wrangler/OpenNext workarounds.
 
 ---
 
@@ -27,7 +27,7 @@ flowchart TD
 
 ---
 
-## Completed Foundation — Worker Adapter, Compiler & Runtime Hardening (Shipped)
+## Completed Foundation: Worker Adapter, Compiler & Runtime Hardening (Shipped)
 
 Before rolling out Phase 0–6 IaC and platform features, the core Cloudflare Worker compilation and runtime pipeline has been hardened and verified:
 
@@ -41,7 +41,7 @@ Before rolling out Phase 0–6 IaC and platform features, the core Cloudflare Wo
 
 ---
 
-## Phase 0 — Critical P0 Fixes (CLI, Config Loader, API Retries)
+## Phase 0: Critical P0 Fixes (CLI, Config Loader, API Retries)
 
 ### Why This Comes First
 Before adding new Cloudflare resources, several P0 bugs break CI pipelines today, swallow real error messages, drop transient API calls, and silently ignore invalid YAML fields copied from NextDeploy's own documentation.
@@ -170,11 +170,11 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 }
 ```
 
-> **Note:** `normalizeCloudflareShortcuts(&cfg)` lets users declare `binding: DB` directly under `resources.d1` (or `resources.r2`, `resources.kv`, `resources.queues`, `resources.hyperdrive`, `resources.vectorize`, `resources.secrets_store`) and automatically synthesizes the corresponding `bindings.*` `ref:` entry — eliminating duplicate YAML declarations while remaining 100% backward-compatible with explicit `resources:` + `bindings:` blocks.
+> **Note:** `normalizeCloudflareShortcuts(&cfg)` lets users declare `binding: DB` directly under `resources.d1` (or `resources.r2`, `resources.kv`, `resources.queues`, `resources.hyperdrive`, `resources.vectorize`, `resources.secrets_store`) and automatically synthesizes the corresponding `bindings.*` `ref:` entry. This removes duplicate YAML declarations while remaining 100% backward-compatible with explicit `resources:` + `bindings:` blocks.
 
 ---
 
-## Phase 1 — Universal Cloudflare Resource Provisioning Engine ("Provision Any CF Resource")
+## Phase 1: Universal Cloudflare Resource Provisioning Engine ("Provision Any CF Resource")
 
 ### Why Refactor to a Pluggable `ResourceDriver` Registry?
 Right now, adding a single Cloudflare resource requires touching 6 separate files (`types.go`, `resources.go`, `plan.go`, `bindings.go`, `teardown.go`, `provider.go`), and several resources are missing completely (custom R2 buckets, Workflows, Secrets Store, Vectorize metadata indexes, Dispatch Namespaces, Images, Services, Browser Rendering, Analytics Engine, mTLS, Rate Limiting).
@@ -506,7 +506,7 @@ type ResourceDriver interface {
    * **Read Replication:** Apply `ReadReplication: { Mode: "auto" | "disabled" }` via `p.cf.D1.Database.Edit`.
 3. **Hyperdrive Idempotent `plan` & Caching (`hyperdrive.go`, `plan.go`):**
    * Compute a SHA-256 fingerprint of `(scheme, host, port, user, password, database, accessClientID, caching)` and store it in `cfstate.Record.ConfigHash`.
-   * In `planHyperdrive`: if the Hyperdrive config exists AND `rec.ConfigHash == desiredHash`, return `PlanNoOp` instead of `PlanUpdate` — **fixing `nextdeploy plan --detailed-exitcode` in CI**.
+   * In `planHyperdrive`: if the Hyperdrive config exists AND `rec.ConfigHash == desiredHash`, return `PlanNoOp` instead of `PlanUpdate`. This fixes `nextdeploy plan --detailed-exitcode` in CI.
    * Populate `HyperdriveCachingCommonParam` (`Disabled`, `MaxAge`, `StaleWhileRevalidate`) and `HyperdriveOriginAccessProtectedDatabaseParam` when `access_client_id_env` is set.
 4. **Vectorize Metadata Indexes (`vectorize.go`, `plan.go`):**
    * List existing metadata indexes via `p.cf.Vectorize.Indexes.MetadataIndex.List`, diff against `decl.MetadataIndexes`, report creates/drifts in `planVectorize`, and create missing indexes via `p.cf.Vectorize.Indexes.MetadataIndex.New`.
@@ -534,11 +534,11 @@ type ResourceDriver interface {
    * Provision stores via `/accounts/:id/secrets_store/stores`, sync named secrets from local env / Doppler via `/accounts/:id/secrets_store/stores/:store_id/secrets`, and support `ref:` on `bindings.secrets_store`.
 8. **State Tombstones (`cfstate/cfstate.go`, `state_sync.go`):**
    * Add `DeletedAt string`, `ConfigHash string`, and `Protected bool` to `cfstate.Record`.
-   * Update `mergeResourceManifests` in `state_sync.go` so a newer tombstone (`DeletedAt > UpdatedAt`) wins over a stale local/remote record — preventing destroyed resources from resurrecting during R2 state sync!
+   * Update `mergeResourceManifests` in `state_sync.go` so a newer tombstone (`DeletedAt > UpdatedAt`) wins over a stale local/remote record. This stops destroyed resources from coming back during R2 state sync!
 
 ---
 
-## Phase 2 — Worker Extensions, Runtime Correctness & Next.js 16 Parity
+## Phase 2: Worker Extensions, Runtime Correctness & Next.js 16 Parity
 
 ### 2.1 Worker Class Extensions (`extensions: []string`) for Durable Objects, Workflows & RPC Entrypoints
 * **Files:**
@@ -569,7 +569,7 @@ for _, extAbs := range extensions {
 // devs can write native CF queue/cron handlers directly in TS without HTTP hop overhead!
 ```
 
-* **Validation:** In `adapter.go`, after esbuild runs with `Metafile: true`, inspect `meta.Outputs["worker.mjs"].Exports`. Every `class_name` declared in `bindings.durable_objects` (where `script` is self) and `bindings.workflows` MUST appear in `Exports` — if not, **fail fast locally** with:
+* **Validation:** In `adapter.go`, after esbuild runs with `Metafile: true`, inspect `meta.Outputs["worker.mjs"].Exports`. Every `class_name` declared in `bindings.durable_objects` (where `script` is self) and `bindings.workflows` MUST appear in `Exports`. If not, **fail fast locally** with:
   `error: Durable Object class "CourseAuthoringDO" is not exported by worker.mjs — add its source file to serverless.cloudflare.extensions`.
 
 ### 2.2 Fix `queue()` & `scheduled()` Execution Semantics & Edge Guard Bypass
@@ -580,7 +580,7 @@ for _, extAbs := range extensions {
 
 **Logical explanation:**
 1. Internal triggers (`scheduled`, `queue`) MUST bypass external `runGuard` (`internalTrigger: true`) so IP allowlists, rate limits, and session cookies don't block the Worker's own background jobs.
-2. External `fetch()` requests to `/api/cron` or `/api/queue/*` MUST be rejected (`403 Forbidden`) unless bearing a matching internal token — closing the public spoofing hole.
+2. External `fetch()` requests to `/api/cron` or `/api/queue/*` MUST be rejected (`403 Forbidden`) unless bearing a matching internal token. This closes the public spoofing hole.
 3. `queue(batch, env, ctx)` MUST `await` completion and translate the handler result into real `ack()` / `retry()` calls (supporting per-message JSON `{ ack: string[], retry: Array<{ id, delaySeconds? }> }` as well as status-code fallback: `2xx` → `batch.ackAll()`, non-`2xx`/throw → `batch.retryAll()` + rethrow) so `max_retries` and `dead_letter_queue` actually work.
 4. `scheduled(event, env, ctx)` MUST `await` completion and rethrow on non-2xx/exception so Cloudflare's Cron Trigger logs show real failures instead of false green checkmarks.
 
@@ -690,7 +690,7 @@ export default {
 
 ---
 
-## Phase 3 — Production Worker Controls, Static Assets, Bundle Gate, R2 GC & Canary Rollouts
+## Phase 3: Production Worker Controls, Static Assets, Bundle Gate, R2 GC & Canary Rollouts
 
 ### 3.1 Worker Metadata & Production Controls (`placement`, `limits`, `tail_consumers`, `workers_dev`)
 * **Files:** `cli/internal/serverless/cloudflare/bindings.go` (lines 89–103), `cli/internal/serverless/cloudflare/provider.go` (lines 1070–1100)
@@ -778,7 +778,7 @@ if err == nil {
 
 ---
 
-## Phase 4 — True Multi-Environment Isolation (`environments:`)
+## Phase 4: True Multi-Environment Isolation (`environments:`)
 
 ### Why This Is Critical
 Today, `nextdeploy apply -e pr-42` runs PR D1 migrations against the production database, `attachEdgeRoutes` blocks staging custom domains, `SmokeVerify` probes production during PR previews, and `plan`/`status`/`logs`/`rollback`/`secrets` don't even accept `--environment`.
@@ -856,12 +856,12 @@ serverless:
   * `cli/cmd/plan.go` (`--environment`, `-e`)
   * `cli/cmd/status.go` (`--environment`, `-e`)
   * `cli/cmd/rollback.go` (`--environment`, `-e`)
-  * `cli/cmd/logs.go` (`--environment` — keep `-e` for `--errors` to avoid breaking existing flag)
+  * `cli/cmd/logs.go` (`--environment`; keep `-e` for `--errors` to avoid breaking existing flag)
   * `cli/cmd/secrets.go` (`--environment`, `-e` persistent flag on `secretsCmd`)
 
 ---
 
-## Phase 5 — Developer Experience: Local Dev, Typed Env Codegen, & Native CF Reports
+## Phase 5: Developer Experience: Local Dev, Typed Env Codegen, & Native CF Reports
 
 ### 5.1 Typed Cloudflare Env Generator (`nextdeploy types`)
 * **New files:** `cli/cmd/types.go`, `cli/internal/serverless/cloudflare/typegen.go`
@@ -908,7 +908,7 @@ declare global {
 
 ---
 
-## Phase 6 — Documentation, JSON Schema & CI Workflow Alignment
+## Phase 6: Documentation, JSON Schema & CI Workflow Alignment
 
 ### Why This Matters
 Currently, nearly every page in `frontend/content/docs/cloudflare/` teaches YAML syntax and runtime code (`process.env.DB`) that fails at parse time or runtime.

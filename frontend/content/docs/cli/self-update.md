@@ -1,6 +1,6 @@
 ---
-title: Self-Update
-lede: "Upgrade the NextDeploy CLI binary in place with cryptographic integrity validation, version pinning, and fleet daemon synchronization."
+title: Self-update
+lede: "Upgrade the NextDeploy CLI in place, check its checksum, pin a version, and keep the VPS daemon in step."
 status: ready
 sourceRef: cli/cmd/update.go, cli/cmd/upgrade_daemon.go
 related:
@@ -12,9 +12,9 @@ related:
     href: /docs/vps/daemon
 ---
 
-## In-Place CLI Self-Upgrade (`nextdeploy update`)
+## Upgrading the CLI (`nextdeploy update`)
 
-NextDeploy includes a zero-dependency self-update mechanism that inspects GitHub Releases, verifies cryptographic checksums, downloads the binary for your specific OS/architecture, and replaces the running binary using atomic POSIX rename operations:
+`nextdeploy update` needs nothing else installed. It checks GitHub Releases, downloads the binary for your OS and architecture, verifies its checksum, and swaps it in with an atomic POSIX rename:
 
 ```bash
 # Upgrade CLI to the latest stable release
@@ -24,17 +24,17 @@ nextdeploy update
 nextdeploy version
 ```
 
-### How `nextdeploy update` Operates:
-1. **GitHub Release Check:** Queries `https://api.github.com/repos/aynaash/NextDeploy/releases/latest`.
-2. **Platform Resolution:** Detects host operating system (`darwin`, `linux`, `windows`) and architecture (`arm64`, `amd64`).
-3. **Checksum Verification:** Downloads `checksums.txt` and calculates SHA-256 hash of the downloaded archive. If hashes do not match, the update immediately aborts without modifying the disk.
-4. **Atomic Binary Swap:** Writes the new executable to a temporary file (`nextdeploy.tmp`) in the same directory as the current binary and executes `os.Rename()`. On POSIX systems, this swap is instantaneous and safe even while the CLI is running.
+### What it does
+1. Checks for a release: queries `https://api.github.com/repos/aynaash/NextDeploy/releases/latest`.
+2. Picks the platform: detects the host operating system (`darwin`, `linux`, `windows`) and architecture (`arm64`, `amd64`).
+3. Verifies the checksum: downloads `checksums.txt` and computes the SHA-256 hash of the archive. If the hashes don't match, the update stops and nothing on disk changes.
+4. Swaps the binary: writes the new executable to a temporary file (`nextdeploy.tmp`) next to the current binary and calls `os.Rename()`. On POSIX systems the rename is atomic, so it's safe even while the CLI is running.
 
 ---
 
-## Pinning Specific Versions
+## Pinning a version
 
-To install a pinned release tag (for example `v1.0.0`) in CI/CD or on a workstation, download the release archive directly from GitHub Releases or pass a versioned tag to the installer:
+To install a specific release tag (for example `v1.0.0`) in CI/CD or on your machine, download the release archive from GitHub Releases or pass a versioned tag to the installer:
 
 ```bash
 # Install a pinned release via GitHub Releases + checksum verification
@@ -43,32 +43,27 @@ curl -fsSL https://github.com/aynaash/NextDeploy/releases/download/v1.0.0/checks
 
 ---
 
-## Synchronizing the VPS Daemon Fleet (`nextdeploy upgrade-daemon`)
+## Upgrading the VPS daemon (`nextdeploy upgrade-daemon`)
 
-When running on Linux VPS targets, the remote `nextdeployd` systems daemon should stay in sync with your local CLI version.
-
-Run `upgrade-daemon` from your development machine:
+On a Linux VPS target, the `nextdeployd` daemon on the server should run the same version as your local CLI. Run `upgrade-daemon` from your own machine:
 
 ```bash
-# Upgrade daemon on the server configured in nextdeploy.yml
+# Upgrade the daemon on the server configured in nextdeploy.yml
 nextdeploy upgrade-daemon
-
-# Upgrade across multiple configured server environments
-nextdeploy upgrade-daemon --env production
 ```
 
-### The Daemon Upgrade Protocol:
+### How the daemon upgrade works
 1. The CLI builds or downloads the static `linux/amd64` or `linux/arm64` `nextdeployd` binary.
-2. The binary is uploaded over secure SSH / SFTP to `/usr/local/bin/nextdeployd.new`.
+2. It uploads the binary over SSH / SFTP to `/usr/local/bin/nextdeployd.new`.
 3. The CLI invokes the running daemon's hot-upgrade endpoint.
 4. The daemon executes an atomic rename over `/usr/local/bin/nextdeployd` and restarts its systemd service unit via `systemctl restart nextdeployd`.
-5. Active Next.js processes and Caddy traffic routing are **not restarted**, resulting in zero user-facing downtime.
+5. Your running Next.js processes and Caddy routing are not restarted, so users see no downtime.
 
 ---
 
-## Fresh Installation via Curl Script
+## Fresh install with the curl script
 
-If NextDeploy is not yet installed or you are configuring a new developer machine or CI runner:
+For a machine or CI runner that doesn't have NextDeploy yet:
 
 ```bash
 # Standard install (installs to /usr/local/bin or ~/.nextdeploy/bin)
@@ -80,16 +75,16 @@ curl -fsSL https://nextdeploy.org/install.sh | INSTALL_DIR=$HOME/.local/bin bash
 
 ---
 
-## Package Manager Updates
+## Homebrew
 
-If you originally installed NextDeploy via Homebrew:
+If you installed NextDeploy with Homebrew:
 
 ```bash
 brew update
 brew upgrade nextdeploy
 ```
 
-Verify your installation:
+Check the installed version:
 ```bash
 nextdeploy --version
 ```

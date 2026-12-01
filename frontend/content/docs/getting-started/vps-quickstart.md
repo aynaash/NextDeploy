@@ -1,8 +1,8 @@
 ---
 title: VPS Quickstart
-lede: Deploy a Next.js app to your own Linux VPS with Caddy auto-TLS, systemd hardening, zero-downtime atomic cutover, and optional Go sidecar acceleration in under 5 minutes.
+lede: Deploy a Next.js app to your own Linux VPS, with TLS from Caddy, hardened systemd units, zero-downtime cutover, and an optional Go sidecar.
 status: ready
-sourceRef: cli/cmd/prepare.go, cli/cmd/ship.go, docs/targets/vps.md
+sourceRef: cli/cmd/prepare.go, cli/cmd/ship.go, daemon/internal/prepare/, daemon/internal/daemon/process_manager.go
 related:
   - title: Requirements
     href: /docs/getting-started/requirements
@@ -16,27 +16,27 @@ related:
     href: /docs/vps/rollback
 ---
 
-## Prerequisites
+## Before you start
 
-Before you start, make sure you have:
+You need:
 
-- **Linux VPS:** Ubuntu or Debian server with a public IPv4 address and ports `22` (SSH), `80` (HTTP), and `443` (HTTPS) open.
-- **Non-root `sudo` user:** A non-root SSH user (e.g. `deploy` or `ubuntu`) with `sudo` privileges. `nextdeploy prepare` refuses `root` SSH logins by default for security (`--allow-root` override is not recommended).
-- **SSH private key path:** A local private SSH key (`~/.ssh/id_ed25519` with `chmod 600`) whose public key is in your VPS user's `~/.ssh/authorized_keys`. The CLI requires this `key_path` in `nextdeploy.yml`.
-- **Domain name:** A domain or subdomain with an `A` record pointing to your VPS IPv4 address so Caddy can provision Let's Encrypt HTTPS automatically.
-- **Secrets strategy (Full-Stack Apps):** **Doppler (recommended)** or a `.env` file synced via `nextdeploy secrets`.
+- **A Linux VPS:** Ubuntu or Debian, with a public IPv4 address and ports `22` (SSH), `80` (HTTP), and `443` (HTTPS) open.
+- **A non-root `sudo` user:** for example `deploy` or `ubuntu`. `nextdeploy prepare` refuses `root` SSH logins by default. There is an `--allow-root` override, but I don't recommend it.
+- **An SSH private key:** a local key such as `~/.ssh/id_ed25519` (`chmod 600`) whose public key is in the VPS user's `~/.ssh/authorized_keys`. The CLI reads its path from `key_path` in `nextdeploy.yml`.
+- **A domain:** a domain or subdomain with an `A` record pointing at the VPS's IPv4 address, so Caddy can get a Let's Encrypt certificate.
+- **A way to handle secrets (full-stack apps):** Doppler (recommended) or a `.env` file synced with `nextdeploy secrets`.
 
-Need help creating a non-root `deploy` user or verifying DNS? See the full [Requirements Guide](/docs/getting-started/requirements).
+If you need to create a non-root `deploy` user or check your DNS, see the [Requirements guide](/docs/getting-started/requirements).
 
-## 1. Verify SSH Access
+## 1. Check SSH access
 
-Make sure you can reach your VPS as your non-root `sudo` user using your SSH key:
+Make sure you can log in to the VPS as your non-root `sudo` user with your key:
 
 ```bash
 ssh -i ~/.ssh/id_ed25519 deploy@203.0.113.10
 ```
 
-## 2. Initialize `nextdeploy.yml`
+## 2. Create `nextdeploy.yml`
 
 From the root of your Next.js project:
 
@@ -44,7 +44,7 @@ From the root of your Next.js project:
 nextdeploy init
 ```
 
-Choose **VPS (SSH)** and fill in your app name, domain, server host, SSH user, and private key path. You can also write `nextdeploy.yml` directly:
+Pick **VPS (SSH)** and fill in the app name, domain, server host, SSH user, and private key path. Or write `nextdeploy.yml` yourself:
 
 ```yaml
 version: "1.0"
@@ -69,23 +69,23 @@ servers:
     port: 22
 ```
 
-## 3. Bootstrap the Server (`prepare`)
+## 3. Set up the server (`prepare`)
 
-Run once per VPS to install Caddy, `nextdeployd`, systemd units, security hardening, and `/opt/nextdeploy/apps/<app-name>`:
+Run this once per VPS. It installs Caddy, `nextdeployd`, the systemd units, the security hardening, and creates `/opt/nextdeploy/apps/<app-name>`:
 
 ```bash
 nextdeploy prepare
 ```
 
-## 4. Point DNS to Your VPS
+## 4. Point DNS at the VPS
 
-Create an `A` record for `@` (or your subdomain) pointing to your VPS IPv4 address (and optionally a `CNAME` for `www`). Caddy automatically provisions Let's Encrypt TLS certificates on the first HTTPS visit.
+Create an `A` record for `@` (or your subdomain) pointing at the VPS's IPv4 address, and a `CNAME` for `www` if you want one. Caddy gets the Let's Encrypt certificate on the first HTTPS visit.
 
-## 5. Sync Secrets (Full-Stack Apps)
+## 5. Sync secrets (full-stack apps)
 
-If your app uses environment variables or secrets (`DATABASE_URL`, `AUTH_SECRET`, API keys), sync them before shipping:
+If your app reads environment variables or secrets (`DATABASE_URL`, `AUTH_SECRET`, API keys), sync them before you ship:
 
-- **Doppler (Recommended):**
+- **Doppler (recommended):**
   ```bash
   doppler run -- nextdeploy secrets sync
   ```
@@ -95,25 +95,25 @@ If your app uses environment variables or secrets (`DATABASE_URL`, `AUTH_SECRET`
   nextdeploy secrets sync
   ```
 
-## 6. Preview and Ship
+## 6. Preview and ship
 
 ```bash
 nextdeploy plan
 nextdeploy ship
 ```
 
-*(If using Doppler, run `doppler run -- nextdeploy plan` and `doppler run -- nextdeploy ship`.)*
+With Doppler, run `doppler run -- nextdeploy plan` and `doppler run -- nextdeploy ship` instead.
 
-NextDeploy builds `.next/standalone`, syncs content-hashed assets to the cumulative `shared_static` pool (eliminating `ChunkLoadError`), uploads the release, probes TCP + `/api/health`, and atomically flips the `current` symlink.
+NextDeploy builds `.next/standalone`, syncs content-hashed assets into the cumulative `shared_static` pool (so old clients don't hit `ChunkLoadError`), uploads the release, probes TCP and `/api/health`, and then flips the `current` symlink in one atomic step.
 
-## 7. Verify & Tail Logs
+## 7. Check status and tail logs
 
 ```bash
 nextdeploy status
 nextdeploy logs
 ```
 
-If anything looks wrong, revert in milliseconds without rebuilding:
+If something looks wrong, go back to the previous release in milliseconds, without rebuilding:
 
 ```bash
 nextdeploy rollback

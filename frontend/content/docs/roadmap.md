@@ -1,6 +1,6 @@
 ---
-title: Roadmap & Engineering TODOs
-lede: "What is shipped and production-ready today across VPS, AWS, Cloudflare Workers, and Agent Trace — and what we are building next."
+title: Roadmap
+lede: "What works today on VPS, AWS, Cloudflare Workers, and Agent Trace, and what I am building next."
 status: ready
 sourceRef: TODOS.md, CHANGELOG.md, CLOUDFLARE_PARITY.md
 related:
@@ -12,7 +12,7 @@ related:
     href: /docs/vps/atomic-cutover
 ---
 
-## Milestone Status Overview
+## Milestones
 
 | Milestone | Subsystem Focus | Status | Target |
 | :--- | :--- | :--- | :--- |
@@ -22,9 +22,9 @@ related:
 
 ---
 
-## 1. Agent-First Infrastructure & Continuity (P0)
+## 1. Agent-first infrastructure and handoff (P0)
 
-Transform NextDeploy into the premier execution runtime for AI coding agents (Antigravity IDE, Claude Code, Cursor, Windsurf, Kiro).
+The goal: make NextDeploy the deploy tool AI coding agents (Antigravity IDE, Claude Code, Cursor, Windsurf, Kiro) work best with.
 
 - [x] **Native Agent Trace Engine (`shared/agenttrace`)**:
   - [x] Schema models for checkpoints (`checkpoint.json`), lifecycle events (`events.json`), and takeover briefs (`takeover.md`).
@@ -39,20 +39,23 @@ Transform NextDeploy into the premier execution runtime for AI coding agents (An
   - [x] REST endpoints: `/api/status`, `/api/diff`.
 - [x] **Native Model Context Protocol (MCP) Server**:
   - [x] Implement `nextdeploy mcp` over stdio JSON-RPC 2.0 (`cli/cmd/mcp.go`).
-  - [x] Expose tools: `nextdeploy_inspect`, `nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_status`, `nextdeploy_trace`, `nextdeploy_takeover`, `nextdeploy_rollback`.
-  - [x] Auto-scaffold MCP server configuration for Cursor, Antigravity IDE, and Claude Desktop (`nextdeploy mcp init`).
-- [ ] **Structured Agent Diagnostics (`--format=agent-json`)**:
-  - [ ] Parse Next.js 14/15/16 prerender and dynamic server usage errors into structured `{ file, line, error_code, fix_hint }` envelopes.
-  - [ ] Non-interactive automated error triage for autonomous agent loops.
+  - [x] Expose tools: `nextdeploy_inspect`, `nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_status`, `nextdeploy_logs`, `nextdeploy_trace`, `nextdeploy_takeover`, `nextdeploy_rollback`, `nextdeploy_traffic`, `nextdeploy_security_check`. Deploy tools run the real CLI as a child process.
+  - [x] Require `confirm_production` before an agent ships or rolls back production.
+  - [x] Auto-scaffold MCP server configuration for Claude Code, Cursor, Antigravity IDE, and Claude Desktop (`nextdeploy mcp init`).
+  - [x] Claude Code skill for the deploy workflow (`skills/nextjs-deploy`).
+- [x] **Structured build diagnostics (`ship --json`)**:
+  - [x] Parse Next.js 14/15/16 build failures (Turbopack and webpack) into `{ kind, file, line, column, route, message, hint }`: type errors, missing modules, syntax errors, Server/Client Component boundary errors, dynamic server usage, missing Suspense boundaries, prerender errors, out of memory.
+  - [x] Report them in `ship --json`, over MCP, and in the agent trace.
+- [ ] **Agent eval suite**: sample apps and broken builds that measure how often an agent gets from code to a live URL.
 - [ ] **Autonomous Data Plane Binding**:
   - [ ] Add `nextdeploy db bind [d1 | postgres | sqlite | neon]`.
   - [ ] Auto-provision database instances and inject encrypted connection strings without human console intervention.
 
 ---
 
-## 2. Cloudflare Workers Target (`shared/nextcompile`) (P1)
+## 2. Cloudflare Workers target (`shared/nextcompile`) (P1)
 
-Next-generation edge compilation and resource orchestration for Cloudflare Workers.
+Compiling Next.js for Workers and managing the Cloudflare resources it uses.
 
 - [x] **Next.js 16 Turbopack & Webpack Parity**:
   - [x] Custom `nextserver` pure-Go compiler running `NextNodeServer` inside `workerd`.
@@ -71,19 +74,19 @@ Next-generation edge compilation and resource orchestration for Cloudflare Worke
 
 ---
 
-## 3. Bare-Metal Linux VPS & Daemon (`nextdeployd`) (P1)
+## 3. Linux VPS and the daemon (`nextdeployd`) (P1)
 
-High-performance, container-less deployment on bare-metal servers.
+Deploying to your own servers without containers.
 
 - [x] **Zero-Downtime Atomic Cutover**:
   - [x] Dual-stage TCP listener probing and HTTP GET `/api/health` verification.
   - [x] Atomic POSIX symlink replacement (`current.tmp` ➔ `current`).
   - [x] 5-release ring buffer with sub-second rollbacks (`nextdeploy rollback`).
 - [x] **Cumulative Static Chunk Pooling (`shared_static`)**:
-  - [x] Preserves historical content-hashed JS chunks to eliminate client-side `ChunkLoadError` 404s.
+  - [x] Keeps old content-hashed JS chunks so clients don't get `ChunkLoadError` 404s.
 - [x] **Caddy & systemd Hardening**:
   - [x] Automated Let's Encrypt TLS issuance and direct NVMe byte delivery.
-  - [x] `DynamicUser=yes`, `ProtectSystem=strict`, and `cgroup v2` memory capping (`MemoryMax=1G`).
+  - [x] Apps run as the unprivileged `nextdeploy` user with `ProtectSystem=strict`, plus opt-in `cgroup v2` memory and CPU limits (`app.resources`).
 - [ ] **Multi-Server VPS Clustering**:
   - [ ] Deploy across multiple heterogeneous VPS nodes (e.g. 3 Hetzner nodes) with rolling cutovers.
   - [ ] Centralized health arbitration and traffic draining.
@@ -95,9 +98,9 @@ High-performance, container-less deployment on bare-metal servers.
 
 ---
 
-## 4. AWS Serverless Target (P2)
+## 4. AWS target (P2)
 
-Enterprise-grade serverless autoscaling on AWS.
+Serverless deploys that scale on AWS.
 
 - [x] **Lambda Standalone Packaging**:
   - [x] Minimal bundle extraction (`output: standalone`) keeping packages under 35MB.
@@ -116,7 +119,7 @@ Enterprise-grade serverless autoscaling on AWS.
 
 ---
 
-## 5. Secrets & Security Engine (`shared/secrets`) (P1)
+## 5. Secrets and security (`shared/secrets`) (P1)
 
 - [x] **Authenticated Encryption (AEAD)**:
   - [x] ChaCha20-Poly1305 and AES-256-GCM authenticated encryption with Argon2id key derivation.
@@ -133,11 +136,11 @@ Enterprise-grade serverless autoscaling on AWS.
 
 ---
 
-## 6. Developer Experience, Tooling & Frontend Web App (P2)
+## 6. Developer experience, tooling, and this website (P2)
 
 - [x] **Next.js 16 Frontend Web App (`frontend/`)**:
   - [x] Next.js 16 Turbopack marketing and documentation platform with React 19 and Tailwind CSS v4.
-  - [x] Custom markdown docs loader parsing 56+ comprehensive technical guides.
+  - [x] Custom markdown docs loader parsing 56+ technical guides.
 - [x] **CLI Developer Experience**:
   - [x] `nextdeploy init` interactive wizard with automatic target detection.
   - [x] `nextdeploy plan --detailed-exitcode` for CI/CD gates.

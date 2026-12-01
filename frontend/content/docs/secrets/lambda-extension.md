@@ -1,8 +1,8 @@
 ---
-title: AWS Secrets Manager Lambda Extension
-lede: Secure in-memory secret retrieval at Lambda cold start without environment variable plaintext exposure.
+title: AWS Secrets Manager Lambda extension
+lede: Load secrets into memory at Lambda cold start instead of putting them in plaintext environment variables.
 status: ready
-sourceRef: cli/internal/serverless/aws_secrets.go, shared/config/types.go
+sourceRef: cli/internal/serverless/aws/secrets.go, shared/config/types.go
 related:
   - title: Secrets Overview
     href: /docs/secrets/overview
@@ -10,20 +10,18 @@ related:
     href: /docs/aws/lambda
 ---
 
-## The Plaintext Environment Variable Vulnerability
+## The problem with environment variables
 
-A common security anti-pattern in serverless architectures is setting secrets directly in Lambda environment variables (`process.env.DATABASE_URL`).
+A lot of serverless setups put secrets straight into Lambda environment variables (`process.env.DATABASE_URL`). That leaks them in a few places:
+- Anyone with read-only IAM access can see them in plaintext in the AWS Management Console.
+- They can end up logged in AWS CloudTrail API event history (`GetFunction`, `UpdateFunctionConfiguration`).
+- They stay in every published Lambda version, which can't be changed afterwards.
 
-This exposes sensitive credentials in multiple attack surfaces:
-- Plaintext visibility in the AWS Management Console to anyone with read-only IAM permissions.
-- Inadvertent logging in AWS CloudTrail API event histories (`GetFunction`, `UpdateFunctionConfiguration`).
-- Permanent preservation across all published immutable Lambda version snapshots.
-
-NextDeploy mitigates this vulnerability by utilizing the **AWS Parameters and Secrets Lambda Extension**.
+NextDeploy avoids this by using the AWS Parameters and Secrets Lambda Extension.
 
 ---
 
-## Extension Architecture
+## How the pieces connect
 
 ```mermaid
 flowchart LR
@@ -34,12 +32,12 @@ flowchart LR
 
 ---
 
-## How It Works
+## How it works
 
-1. **Automated Layer Mounting**: When `serverless.provider: aws` is deployed, NextDeploy automatically attaches the AWS-managed Secrets Manager Extension ARN matching your architecture (`arm64` or `x86_64`) and region.
-2. **Local HTTP Daemon**: The extension runs as an independent companion process inside the Lambda execution environment, listening on `http://localhost:2773`.
-3. **In-Memory Caching**: During cold start, the NextDeploy bridge fetches all application secrets via a local loopback HTTP call (`GET http://localhost:2773/systemsmanager/parameters/get/?name=...`). The extension caches secrets in memory for the lifetime of the Lambda instance.
-4. **Zero Outbound Latency During Warm Invocations**: After cold start, subsequent user requests read from memory with **0ms outbound network latency**.
+1. Layer: when you deploy with `serverless.provider: aws`, NextDeploy attaches the AWS-managed Secrets Manager Extension ARN for your architecture (`arm64` or `x86_64`) and region.
+2. Local HTTP daemon: the extension runs as a separate process inside the Lambda execution environment, listening on `http://localhost:2773`.
+3. In-memory cache: at cold start, the NextDeploy bridge fetches the app's secrets with a loopback HTTP call (`GET http://localhost:2773/systemsmanager/parameters/get/?name=...`). The extension keeps them in memory for the life of the Lambda instance.
+4. Warm invocations: after the cold start, requests read secrets from memory, with 0ms of outbound network latency.
 
 ---
 

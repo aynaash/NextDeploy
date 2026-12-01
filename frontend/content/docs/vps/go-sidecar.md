@@ -1,8 +1,8 @@
 ---
-title: Go Sidecar
-lede: Optional high-performance Go reverse proxy sitting between Caddy and Next.js on VPS deployments — serves prerendered HTML/RSC payloads in sub-millisecond latency and offloads image optimization from Node.js.
+title: Go sidecar
+lede: An optional Go proxy between Caddy and Next.js on a VPS. It serves prerendered HTML and RSC in under a millisecond and takes image optimization off Node.js.
 status: ready
-sourceRef: docs/internals/go-sidecar.md, docs/deploy-nextjs-vps-go-sidecar.md
+sourceRef: daemon/internal/daemon/sidecar_image.go, shared/config/types.go
 related:
   - title: VPS Overview
     href: /docs/vps/overview
@@ -12,11 +12,11 @@ related:
     href: /docs/vps/atomic-cutover
 ---
 
-## Why Use the Go Sidecar
+## Why use it
 
-In a standard Node.js VPS deployment, Node's single-threaded event loop handles dynamic SSR, prerendered HTML/RSC serving, and CPU-heavy `/_next/image` transcoding all at once.
+On a normal Node.js VPS deploy, Node's single-threaded event loop does everything at once: dynamic SSR, serving prerendered HTML and RSC, and CPU-heavy `/_next/image` transcoding.
 
-NextDeploy's optional Go sidecar sits between Caddy and your Next.js Node server:
+The Go sidecar sits between Caddy and your Next.js server and takes some of that work away:
 
 ```mermaid
 flowchart LR
@@ -27,17 +27,17 @@ flowchart LR
     Caddy -.->|"Health Failover"| Node
 ```
 
-The sidecar is an acceleration layer, not a replacement for Next.js. Any route that needs runtime rendering, middleware, or dynamic execution passes straight through to Node.js over HTTP/1.1 keep-alive connections.
+It speeds Next.js up. It doesn't replace it. Any route that needs runtime rendering, middleware, or dynamic code goes straight through to Node.js over HTTP/1.1 keep-alive connections.
 
-## Capabilities
+## What it does
 
-- **In-Memory Prerendered HTML & RSC Cache:** Indexes static build outputs into a radix tree and serves eligible HTML and `.rsc` payloads without waking Node.js.
-- **Multi-Threaded Image Optimization:** Handles `/_next/image?url=...&w=...&q=...` on a dedicated Go worker pool (resizing and WebP/AVIF/JPEG transcoding with local caching) so image processing never blocks Node's event loop.
-- **Transparent Fallback:** Unsupported routes, dynamic queries, Server Actions, and middleware pass directly through to Node.js.
+- **Caches prerendered HTML and RSC in memory:** it indexes the static build output in a radix tree and serves eligible HTML and `.rsc` payloads without waking Node.js.
+- **Optimizes images on several threads:** it handles `/_next/image?url=...&w=...&q=...` on its own Go worker pool (resizing, WebP/AVIF/JPEG transcoding, and a local cache), so image work never blocks Node's event loop.
+- **Falls back to Node.js:** unsupported routes, dynamic queries, Server Actions, and middleware pass straight through.
 
-## Enabling in `nextdeploy.yml`
+## Turning it on in `nextdeploy.yml`
 
-The Go sidecar is available for `target_type: vps` deployments:
+The sidecar works with `target_type: vps`:
 
 ```yaml
 target_type: vps

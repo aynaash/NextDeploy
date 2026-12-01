@@ -1,6 +1,6 @@
 ---
-title: Secrets Management Overview
-lede: "End-to-end secret lifecycle: local authenticated encryption, cloud synchronization, and runtime injection without plaintext exposure."
+title: Secrets overview
+lede: "How secrets move from your machine to production: encrypted locally, synced to the cloud, and injected at runtime without plaintext copies."
 status: ready
 sourceRef: shared/secrets/, cli/cmd/secrets.go
 related:
@@ -12,41 +12,38 @@ related:
     href: /docs/secrets/doppler
 ---
 
-## Principles of Secret Security
+## Rules NextDeploy follows
 
-Managing production secrets for Next.js applications (database connection strings, Stripe API keys, OAuth client secrets, authentication tokens) is critical. NextDeploy adheres to strict security invariants:
+Production secrets (database connection strings, Stripe API keys, OAuth client secrets, auth tokens) are the part of a deploy you least want to get wrong. NextDeploy sticks to a few rules:
 
-1. **Zero Plaintext Secrets in Repositories**: Plaintext secrets are never committed to git.
-2. **Authenticated Symmetric Encryption**: Secrets stored locally or in CI/CD are encrypted with **ChaCha20-Poly1305** (or AES-256-GCM) authenticated encryption with unique nonces.
-3. **Least-Privilege Cloud Ingestion**:
-   - On **VPS**: Secrets are injected into the daemon's memory space and passed to systemd processes via secure IPC pipes; never stored unencrypted in `/etc/environment` or bash history.
-   - On **Cloudflare Workers**: Secrets are written directly to encrypted Worker Secret bindings via the Cloudflare API.
-   - On **AWS**: Stored in AWS Secrets Manager and retrieved in-memory via the Lambda Extension.
+1. No plaintext secrets in the repo. They are never committed to git.
+2. Authenticated encryption. Secrets stored locally or in CI/CD are encrypted with ChaCha20-Poly1305 (or AES-256-GCM), with a unique nonce each time.
+3. Each target gets secrets the narrowest way it can:
+   - VPS: secrets go into the daemon's memory and are passed to systemd processes over IPC pipes. They are never stored unencrypted in `/etc/environment` or bash history.
+   - Cloudflare Workers: secrets are written to encrypted Worker Secret bindings through the Cloudflare API.
+   - AWS: secrets are stored in AWS Secrets Manager and read into memory by the Lambda Extension.
 
 ---
 
-## Secret Providers Supported
+## Providers
 
-NextDeploy supports multiple secret providers configured in `nextdeploy.yml`:
+Pick a secrets provider in `nextdeploy.yml`:
 
 ```yaml
 secrets:
   provider: local # 'local', 'doppler', or 'aws'
-  encryption: chacha20 # 'chacha20' or 'aes256'
 ```
 
 | Provider | Best For | Storage Location | Key Commands |
 | :--- | :--- | :--- | :--- |
-| **`local` (Default)** | Solo developers, fast iteration, self-hosted | Local encrypted vault (`.secrets`) | `nextdeploy secrets set/get/list` |
-| **`doppler`** | Teams, centralized secret rotation, multi-env | Doppler Secret Platform | `doppler run -- nextdeploy ship` |
-| **`aws`** | AWS enterprise compliance, multi-account | AWS Secrets Manager | Automated via Lambda Extension |
-| **`cloudflare`** | Edge workers | Cloudflare Encrypted Worker Secrets | Reconciled during `nextdeploy ship` |
+| `local` (default) | Solo developers, fast iteration, self-hosted | Local encrypted vault (`.secrets`) | `nextdeploy secrets set/get/list` |
+| `doppler` | Teams, centralized secret rotation, multi-env | Doppler Secret Platform | `doppler run -- nextdeploy ship` |
+| `aws` | AWS enterprise compliance, multi-account | AWS Secrets Manager | Automated via Lambda Extension |
+| `cloudflare` | Edge workers | Cloudflare Encrypted Worker Secrets | Reconciled during `nextdeploy ship` |
 
 ---
 
-## Secret Operations CLI
-
-Manage secrets effortlessly with the unified CLI:
+## Commands
 
 ```bash
 # Set an encrypted secret
@@ -73,9 +70,9 @@ nextdeploy secrets prune --apply
 
 ---
 
-## Pre-Deploy Integration Verification
+## Checks before deploy
 
-During `nextdeploy plan` and `nextdeploy ship`, NextDeploy's introspection engine (`shared/nextcore`) cross-references the external services detected in your compiled bundles with your configured secrets:
+During `nextdeploy plan` and `nextdeploy ship`, NextDeploy's introspection code (`shared/nextcore`) compares the external services it finds in your compiled bundles against the secrets you've configured:
 
-- If Stripe SDK is detected in `node_modules` but `STRIPE_SECRET_KEY` is missing, NextDeploy warns immediately.
-- If Supabase or Prisma is detected but `DATABASE_URL` is empty, deployment is halted before pushing broken code to production.
+- If it finds the Stripe SDK in `node_modules` but `STRIPE_SECRET_KEY` is missing, it warns you.
+- If it finds Supabase or Prisma but `DATABASE_URL` is empty, it stops the deploy before broken code reaches production.

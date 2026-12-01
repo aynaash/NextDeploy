@@ -1,8 +1,8 @@
 ---
 title: Cloudflare API Token Permissions
-lede: Complete reference for Cloudflare API Token permissions, resource scoping, Doppler setup, and troubleshooting for NextDeploy.
+lede: Which Cloudflare API Token permissions NextDeploy needs and why, how to scope the token, how to pass it in (including Doppler), and what to do when it fails.
 status: ready
-sourceRef: cli/internal/serverless/cloudflare*.go, shared/config/
+sourceRef: cli/internal/serverless/cloudflare/, shared/config/
 related:
   - title: Cloudflare Quickstart
     href: /docs/cloudflare/quickstart
@@ -14,15 +14,15 @@ related:
     href: /docs/cloudflare/bindings
 ---
 
-NextDeploy interacts with Cloudflare's REST APIs to compile and deploy Workers, synchronize versioned static assets to R2, reconcile bindings (D1, KV, Queues, Vectorize, AI, Hyperdrive), bind custom domains, and purge edge caches upon deployment.
+NextDeploy talks to Cloudflare's REST APIs to deploy Workers, sync versioned static assets to R2, reconcile bindings (D1, KV, Queues, Vectorize, AI, Hyperdrive), attach custom domains, and purge edge caches after a deploy.
 
-To execute these operations, NextDeploy requires an **API Token** with the appropriate permission policies.
+For all of that it needs an API Token with the right permissions.
 
 ---
 
-## 1. Quick Reference: Recommended Token Permissions
+## 1. Quick reference: recommended token permissions
 
-When creating a custom API Token in the [Cloudflare Dashboard](https://dash.cloudflare.com/profile/api-tokens), configure the following permissions:
+When you create a custom API Token in the [Cloudflare Dashboard](https://dash.cloudflare.com/profile/api-tokens), give it these permissions:
 
 | Scope | Permission Group | Access Level | Why NextDeploy Needs It |
 | :--- | :--- | :--- | :--- |
@@ -34,9 +34,9 @@ When creating a custom API Token in the [Cloudflare Dashboard](https://dash.clou
 | **Zone** | **Cache Purge** | **Purge** | **Required for zero-stale releases.** Automatically invalidates CDN edge caches on ship. |
 | **Zone** | **Workers Routes** | **Edit** | Attach route patterns and custom domain bindings. |
 
-### Optional Binding Permissions (Only if declared in `nextdeploy.yml`)
+### Optional binding permissions (only if declared in `nextdeploy.yml`)
 
-If your application declares additional serverless bindings under `serverless.cloudflare.bindings`, add the corresponding edit permissions:
+If your app declares more bindings under `serverless.cloudflare.bindings`, add the matching permissions:
 
 | Binding in `nextdeploy.yml` | Cloudflare Permission | Access Level |
 | :--- | :--- | :--- |
@@ -54,19 +54,19 @@ If your application declares additional serverless bindings under `serverless.cl
 > [!IMPORTANT]
 > Always create a **User API Token** (`My Profile → API Tokens`), **not** an Account API Token (`Manage Account → Account API tokens`).
 
-Cloudflare has two distinct types of tokens:
-1. **User API Tokens (`cfut_...`):** Created at `https://dash.cloudflare.com/profile/api-tokens`. They have access to both Account-level resources (Workers, R2) and Zone-level resources (DNS, Cache Purge). **NextDeploy is designed for User API Tokens.**
-2. **Account API Tokens (`cfat_...`):** Created at `Manage Account → Account API tokens`. They are scoped strictly to account administrative resources and often fail on Zone operations like `POST /zones/:id/purge_cache`.
+Cloudflare has two kinds of tokens:
+1. **User API Tokens (`cfut_...`):** created at `https://dash.cloudflare.com/profile/api-tokens`. They can reach both Account-level resources (Workers, R2) and Zone-level resources (DNS, Cache Purge). NextDeploy is built around this kind.
+2. **Account API Tokens (`cfat_...`):** created at `Manage Account → Account API tokens`. They are scoped to account administration and often fail on Zone operations like `POST /zones/:id/purge_cache`.
 
 ---
 
-## 3. Step-by-Step: Creating Your Token in Cloudflare
+## 3. Creating the token in Cloudflare
 
-1. Log into the Cloudflare Dashboard and navigate to [My Profile → API Tokens](https://dash.cloudflare.com/profile/api-tokens).
+1. Log into the Cloudflare Dashboard and go to [My Profile → API Tokens](https://dash.cloudflare.com/profile/api-tokens).
 2. Click **Create Token**.
 3. Under *Custom Token* (at the bottom), click **Get started**.
 4. Set a **Token name** (e.g. `NextDeploy Deployer`).
-5. Under **Permissions**, add the following policies:
+5. Under **Permissions**, add these policies:
 
    **Account Permissions:**
    * `Account` → `Workers Scripts` → `Edit`
@@ -85,14 +85,14 @@ Cloudflare has two distinct types of tokens:
 7. Under **Zone Resources**, select:
    * **Include** → **All zones** (or your specific domains).
 8. Click **Continue to summary**.
-9. On the summary page, verify all permissions and click **Create Token**.
-10. Copy the generated token immediately (Cloudflare will not display it again).
+9. On the summary page, check the permissions and click **Create Token**.
+10. Copy the token now. Cloudflare will not show it again.
 
 ---
 
-## 4. Injecting Credentials
+## 4. Passing in credentials
 
-### Option A: Doppler (Recommended for Teams & Production)
+### Option A: Doppler (recommended for teams and production)
 Store your token in Doppler:
 ```bash
 doppler secrets set CLOUDFLARE_API_TOKEN="cfut_your_token_here"
@@ -102,7 +102,7 @@ Deploy via Doppler:
 doppler run -- nextdeploy ship
 ```
 
-### Option B: Local Environment Variables
+### Option B: local environment variables
 Export the token in your shell or CI runner:
 ```bash
 export CLOUDFLARE_API_TOKEN="cfut_your_token_here"
@@ -110,18 +110,18 @@ export CLOUDFLARE_API_TOKEN="cfut_your_token_here"
 export CLOUDFLARE_ACCOUNT_ID="your_account_id_here"
 ```
 
-### Option C: NextDeploy Credential Store
-Store the token securely encrypted in the local OS keychain:
+### Option C: NextDeploy credential store
+Store the token encrypted in your OS keychain:
 ```bash
 nextdeploy creds set --provider cloudflare
 ```
 
 ---
 
-## 5. Troubleshooting & Verification
+## 5. Troubleshooting
 
-### Verifying Token Validity
-You can test whether Cloudflare recognizes your token from your terminal:
+### Checking that the token works
+To see whether Cloudflare accepts your token, run:
 
 ```bash
 curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
@@ -137,18 +137,18 @@ Expected output:
 }
 ```
 
-### Error: `401 Unauthorized` on Cache Purge
+### Error: `401 Unauthorized` on cache purge
 ```text
 ERROR 💥 Cache invalidation failed (non-fatal): cache purge failed:
 POST "https://api.cloudflare.com/client/v4/zones/:id/purge_cache": 401 Unauthorized
 {"code": 10000, "message": "Authentication error"}
 ```
-**Cause:** Your API Token is missing the **Zone → Cache Purge → Purge** permission, or you are using an Account API Token (`cfat_...`) rather than a User API Token (`cfut_...`).  
+**Cause:** Your API Token is missing **Zone → Cache Purge → Purge**, or you are using an Account API Token (`cfat_...`) instead of a User API Token (`cfut_...`).  
 **Fix:** Edit your token at `My Profile → API Tokens`, add `Zone → Cache Purge → Purge`, and click **Update Token**.
 
-### Error: `403 Forbidden` on Worker Upload
+### Error: `403 Forbidden` on Worker upload
 ```text
 ERROR 💥 Worker upload failed: 403 Forbidden
 ```
 **Cause:** The token lacks `Account → Workers Scripts → Edit`.  
-**Fix:** Add `Account → Workers Scripts → Edit` to your token policies and verify the account ID matches your target account.
+**Fix:** Add `Account → Workers Scripts → Edit` to the token and check that the account ID is the account you're deploying to.

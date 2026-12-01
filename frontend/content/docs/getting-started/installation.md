@@ -1,8 +1,8 @@
 ---
 title: Installation
-lede: Install the NextDeploy CLI on macOS, Linux, or Windows — or build directly from Go source.
+lede: Install the NextDeploy CLI on macOS, Linux, or Windows, or build it from the Go source.
 status: ready
-sourceRef: cli/main.go, docs/guide/getting-started.md
+sourceRef: cli/main.go, scripts/install.sh
 related:
   - title: Requirements
     href: /docs/getting-started/requirements
@@ -14,15 +14,15 @@ related:
     href: /docs/getting-started/aws-quickstart
 ---
 
-## macOS & Linux
+## macOS and Linux
 
-Install the pre-compiled binary with the official install script:
+Install the prebuilt binary with the install script:
 
 ```bash
 curl -fsSL https://nextdeploy.org/install.sh | bash
 ```
 
-This downloads the release binary for your OS/architecture, installs `nextdeploy` into `/usr/local/bin` (or `~/.local/bin`), and verifies permissions.
+The script downloads the release binary for your OS and architecture, installs `nextdeploy` into `/usr/local/bin` (or `~/.local/bin`), and checks permissions.
 
 ## Windows
 
@@ -32,11 +32,11 @@ Run the PowerShell installer:
 irm https://nextdeploy.org/install.bat | iex
 ```
 
-Or download `install.bat` directly from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat).
+Or download `install.bat` from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat).
 
-## Build from Source
+## Build from source
 
-NextDeploy is written in Go (requires Go 1.25+):
+NextDeploy is written in Go and needs Go 1.25 or newer:
 
 ```bash
 git clone https://github.com/aynaash/NextDeploy.git
@@ -45,16 +45,16 @@ go build -o nextdeploy ./cli
 sudo mv nextdeploy /usr/local/bin/
 ```
 
-## Verify Installation
+## Check the install
 
 ```bash
 nextdeploy version
 ```
 
-## Prerequisites for Your Next.js App
+## What your Next.js app needs
 
-- A Next.js 14, 15, or 16 app that succeeds on `next build` (Turbopack or Webpack).
-- Enable standalone output in `next.config.mjs` (NextDeploy also warns or patches if missing):
+- A Next.js 14, 15, or 16 app where `next build` succeeds (Turbopack or Webpack).
+- Standalone output turned on in `next.config.mjs`. NextDeploy warns you, or patches the file, if it is missing:
 
 ```js
 /** @type {import('next').NextConfig} */
@@ -65,14 +65,14 @@ const nextConfig = {
 export default nextConfig
 ```
 
-- Target infrastructure & credentials (see the full [Requirements Guide](/docs/getting-started/requirements)):
-  - **VPS (Full-Stack Apps):** An Ubuntu/Debian Linux VPS (ports `22`, `80`, `443` open), a **non-root user with `sudo`** (`nextdeploy prepare` refuses `root` by default), your **SSH private key path** (`key_path: ~/.ssh/id_ed25519`), a **domain name** with an `A` record pointing to the VPS IP, and **secrets sync** via **Doppler (recommended)** or `.env` (`nextdeploy secrets load`).
-  - **Cloudflare:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, a domain on Cloudflare DNS, and secrets sync via Doppler or `.env`.
-  - **AWS:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, registrar DNS access for ACM + CloudFront, and secrets sync via Doppler or `.env`.
+- Somewhere to deploy, and credentials for it. The [Requirements guide](/docs/getting-started/requirements) has the full list:
+  - **VPS (full-stack apps):** an Ubuntu or Debian VPS with ports `22`, `80` and `443` open; a non-root user with `sudo` (`nextdeploy prepare` refuses `root` by default); the path to your SSH private key (`key_path: ~/.ssh/id_ed25519`); a domain with an `A` record pointing at the VPS IP; and a way to sync secrets, either Doppler (recommended) or `.env` (`nextdeploy secrets load`).
+  - **Cloudflare:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, a domain on Cloudflare DNS, and secrets synced through Doppler or `.env`.
+  - **AWS:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, access to your registrar's DNS for ACM and CloudFront, and secrets synced through Doppler or `.env`.
 
-## Keeping Up to Date
+## Staying up to date
 
-Upgrade in place at any time:
+Upgrade in place whenever you like:
 
 ```bash
 nextdeploy update

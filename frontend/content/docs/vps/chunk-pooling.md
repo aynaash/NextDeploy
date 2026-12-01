@@ -1,6 +1,6 @@
 ---
-title: Cumulative Static Chunk Pooling
-lede: "Permanently eliminating Next.js ChunkLoadError 404 crashes for active user sessions across production updates using shared_static."
+title: Static chunk pooling
+lede: "How shared_static keeps Next.js ChunkLoadError 404s away from people who still have the old version of your site open when you deploy."
 status: ready
 sourceRef: cli/internal/buildflow/, daemon/internal/daemon/, shared/config/
 related:
@@ -12,21 +12,21 @@ related:
     href: /docs/vps/overview
 ---
 
-## The Client-Side `ChunkLoadError` Problem
+## The `ChunkLoadError` problem
 
-Next.js utilizes aggressive code-splitting. Every page, component, and dynamic import is compiled into an immutable, content-hashed JavaScript chunk:
+Next.js splits code aggressively. Every page, component, and dynamic import becomes a JavaScript chunk whose filename includes a hash of its contents:
 - `_next/static/chunks/app/dashboard-8f92a1.js`
 - `_next/static/chunks/684-2a1d9e.js`
 
-In traditional deployment pipelines (or naïve Docker container replacements):
-1. User A visits your Next.js application at version `v1.0`. The HTML shell is loaded into their browser, referencing chunk `dashboard-8f92a1.js`.
-2. While User A is reading the page, you deploy `v1.1`. The new deployment deletes or replaces the previous `.next/static` directory with fresh chunks (`dashboard-3c4b5e.js`).
-3. User A clicks the "Dashboard" navigation tab. Their browser requests the old chunk:
+With a typical deploy pipeline (or a plain Docker container swap), this happens:
+1. User A opens your app at `v1.0`. Their browser has the HTML shell, which references `dashboard-8f92a1.js`.
+2. While they're reading, you deploy `v1.1`. The deploy deletes or replaces the old `.next/static` directory with new chunks (`dashboard-3c4b5e.js`).
+3. User A clicks "Dashboard". Their browser asks for the old chunk:
    ```text
    GET /_next/static/chunks/app/dashboard-8f92a1.js HTTP/2
    ```
-4. The server cannot find the file and returns **HTTP 404 Not Found**.
-5. The application crashes in User A's browser with the unhandled runtime error:
+4. The file is gone, so the server returns HTTP 404 Not Found.
+5. The app breaks in User A's browser with:
    ```text
    ChunkLoadError: Loading chunk app/dashboard-8f92a1 failed.
    (missing: https://example.com/_next/static/chunks/app/dashboard-8f92a1.js)
@@ -47,9 +47,9 @@ sequenceDiagram
 
 ---
 
-## How NextDeploy Solves It: `shared_static`
+## The fix: `shared_static`
 
-NextDeploy permanently eliminates this issue on VPS bare metal by implementing a **Cumulative Static Chunk Pool**:
+On a VPS, NextDeploy keeps one static chunk pool that only ever grows:
 
 ```text
 /opt/nextdeploy/apps/<app>/
@@ -67,15 +67,15 @@ NextDeploy permanently eliminates this issue on VPS bare metal by implementing a
 
 ---
 
-## The Synchronization Protocol
+## How the pool is kept in sync
 
-1. **Build Phase:** Next.js compiles the application, creating hashed assets in `.next/static/`.
-2. **Transfer Phase:** The release archive is unpacked into `/opt/nextdeploy/apps/<app>/releases/<new-id>/`.
-3. **Cumulative Pooling (`nextdeployd`):** The daemon copies all files from `.next/static/` into `/opt/nextdeploy/apps/<app>/shared_static/` using an additive synchronization algorithm (`rsync --ignore-existing` semantics):
-   - Existing chunks are **never deleted or overwritten**.
-   - Because chunks are content-hashed, identical files share the exact same hash, while modified components receive new unique hashes.
-4. **Caddy Static Routing:** Caddy serves all requests matching `/_next/static/*` directly from `/opt/nextdeploy/apps/<app>/shared_static/` using high-speed Linux kernel `sendfile`.
-5. **Zero 404s:** Active users who opened the site before deployment continue navigating seamlessly across pages.
+1. **Build:** Next.js compiles the app and writes hashed assets to `.next/static/`.
+2. **Transfer:** the release archive is unpacked into `/opt/nextdeploy/apps/<app>/releases/<new-id>/`.
+3. **Pooling (`nextdeployd`):** the daemon copies everything from `.next/static/` into `/opt/nextdeploy/apps/<app>/shared_static/`, adding files only (the same idea as `rsync --ignore-existing`):
+   - Existing chunks are never deleted or overwritten.
+   - Chunks are named by content hash, so an unchanged file keeps its name and a changed component gets a new one.
+4. **Caddy:** every request for `/_next/static/*` is served from `/opt/nextdeploy/apps/<app>/shared_static/` with the kernel's `sendfile`.
+5. **No 404s:** people who opened the site before the deploy keep clicking around without errors.
 
 ```mermaid
 flowchart TD
@@ -88,6 +88,6 @@ flowchart TD
 
 ---
 
-## Historical Retention & Ring Buffer Garbage Collection
+## How many releases are kept
 
-To ensure disk usage remains bounded, `nextdeployd` maintains an immutable ring buffer of the 5 most recent releases in `/opt/nextdeploy/apps/<app>/releases/`. Older release directories are automatically retired and cleaned up during atomic cutover, while active chunks in `shared_static` remain available to avoid missing chunk 404s.
+To keep disk usage bounded, `nextdeployd` keeps the 5 most recent releases in `/opt/nextdeploy/apps/<app>/releases/` as a ring buffer. Older release directories are removed during cutover. Chunks in `shared_static` stay, so nobody gets a missing-chunk 404.

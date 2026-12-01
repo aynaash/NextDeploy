@@ -1,6 +1,6 @@
 ---
 title: Cloudflare Hyperdrive & D1 SQL
-lede: Ultra-low latency database connectivity from edge Workers to PostgreSQL/MySQL via Hyperdrive and Cloudflare D1 distributed SQLite with automatic SQL migrations.
+lede: Connect edge Workers to PostgreSQL or MySQL through Hyperdrive, or use Cloudflare D1 (distributed SQLite) with SQL migrations applied on deploy.
 status: ready
 sourceRef: cli/internal/serverless/cloudflare/hyperdrive.go, cli/internal/serverless/cloudflare/d1.go
 related:
@@ -10,19 +10,19 @@ related:
     href: /docs/cloudflare/bindings
 ---
 
-## The Edge Database Dilemma
+## The problem with databases at the edge
 
-Connecting to centralized relational databases (PostgreSQL, MySQL, Neon, Supabase) from edge compute runtimes normally incurs severe latency penalties due to repeated TCP handshakes and TLS negotiations across long geographical distances.
+Your Worker runs close to the user, but your PostgreSQL, MySQL, Neon, or Supabase database sits in one region. Every new connection pays for a TCP handshake and TLS negotiation across that distance, and it adds up fast.
 
-NextDeploy natively orchestrates two edge database solutions:
-1. **Cloudflare Hyperdrive**: Globally distributed connection pooling and query caching for existing Postgres/MySQL databases (including private databases behind Cloudflare Tunnel + Access).
-2. **Cloudflare D1**: Serverless, SQLite-compatible distributed SQL database with read replication and forward-only SQL migrations (`migrations_dir`).
+NextDeploy sets up two ways around this:
+1. **Cloudflare Hyperdrive**: connection pooling and query caching across Cloudflare's network for the Postgres/MySQL database you already have (including private databases behind Cloudflare Tunnel + Access).
+2. **Cloudflare D1**: a serverless, SQLite-compatible distributed database with read replication and forward-only SQL migrations (`migrations_dir`).
 
 ---
 
-## 1. Cloudflare Hyperdrive (Postgres / MySQL Acceleration)
+## 1. Cloudflare Hyperdrive (Postgres / MySQL)
 
-Hyperdrive pools database connections across Cloudflare's global edge network, maintaining pre-warmed TCP and TLS sessions directly to your origin database.
+Hyperdrive pools database connections across Cloudflare's network and keeps warm TCP and TLS sessions open to your origin database.
 
 ### Configuration in `nextdeploy.yml`
 
@@ -53,7 +53,7 @@ serverless:
 
 For private databases behind Cloudflare Tunnel + Access, add `access_client_id_env` and `access_client_secret_env`.
 
-### Usage in Next.js Server Components
+### Using it in Server Components
 
 Read the `Hyperdrive` binding from `globalThis.__nextdeployEnv` and pass `env.HYPERDRIVE.connectionString` to `pg` or Drizzle:
 
@@ -86,9 +86,9 @@ export default async function UsersPage() {
 
 ---
 
-## 2. Cloudflare D1 (Native Distributed SQL)
+## 2. Cloudflare D1 (distributed SQL)
 
-For applications that need zero-latency edge relational storage with automated Drizzle-compatible SQL migrations:
+If you want relational storage that lives at the edge, with Drizzle-compatible SQL migrations applied for you:
 
 ```yaml
 version: "1.0"
@@ -114,7 +114,7 @@ serverless:
           protect: true
 ```
 
-Query D1 directly via `globalThis.__nextdeployEnv.DB`:
+Query D1 through `globalThis.__nextdeployEnv.DB`:
 
 ```typescript
 // app/api/todos/route.ts

@@ -1,8 +1,8 @@
 ---
 title: Amazon CloudFront Edge Distribution
-lede: Origin Access Control (OAC), automated ACM SSL certificates, cache behavior routing, and custom domain configuration on AWS.
+lede: How NextDeploy sets up CloudFront on AWS. Origin Access Control (OAC), ACM SSL certificates, cache behaviors, and custom domains.
 status: ready
-sourceRef: cli/internal/serverless/aws_cloudfront.go
+sourceRef: cli/internal/serverless/aws/cloudfront.go
 related:
   - title: AWS Lambda Compute
     href: /docs/aws/lambda
@@ -12,15 +12,15 @@ related:
 
 ## Overview
 
-Amazon CloudFront acts as the global CDN and entry point for all NextDeploy AWS serverless deployments.
+Every NextDeploy serverless deployment on AWS sits behind Amazon CloudFront. It is the CDN and the front door for all requests.
 
-NextDeploy provisions and manages the CloudFront distribution idempotently via `nextdeploy plan` and `nextdeploy ship`.
+`nextdeploy plan` and `nextdeploy ship` create and update the distribution. Running them again with no changes changes nothing.
 
 ---
 
-## Edge Routing Behaviors
+## Cache behaviors
 
-A NextDeploy CloudFront distribution configures 4 optimized cache behaviors:
+The distribution has 4 cache behaviors, one per kind of request:
 
 ```mermaid
 flowchart TD
@@ -31,20 +31,20 @@ flowchart TD
     Route -->|"Default * (SSR/API/Actions)"| SSR_Lambda["Origin: Lambda Function URL / No-Cache"]
 ```
 
-### 1. Static Assets (`/_next/static/*`)
+### 1. Static assets (`/_next/static/*`)
 - **Origin**: Private S3 bucket.
 - **Cache Policy**: `Managed-CachingOptimized` (Query strings ignored, cookies stripped, Gzip and Brotli compression enabled).
 - **TTL**: 31,536,000 seconds (1 year). All chunks are content-hashed by Next.js.
 
-### 2. Public Directory Files (`/favicon.ico`, `/robots.txt`, `/images/*`)
+### 2. Public directory files (`/favicon.ico`, `/robots.txt`, `/images/*`)
 - **Origin**: Private S3 bucket.
 - **TTL**: Default 86,400 seconds (24 hours).
 
-### 3. Image Optimization (`/_next/image*`)
+### 3. Image optimization (`/_next/image*`)
 - **Origin**: Image optimization Lambda function URL.
 - **Cache Policy**: Keys on `url`, `w`, and `q` query parameters; forwards `Accept` header.
 
-### 4. Dynamic SSR & API Routes (`*`)
+### 4. Dynamic SSR and API routes (`*`)
 - **Origin**: Next.js SSR Lambda function URL.
 - **Cache Policy**: `Managed-CachingDisabled` (All query strings, cookies, and HTTP headers forwarded to Lambda).
 
@@ -52,14 +52,14 @@ flowchart TD
 
 ## Origin Access Control (OAC)
 
-NextDeploy uses modern **Origin Access Control (OAC)** rather than legacy Origin Access Identity (OAI):
-- Direct SigV4 signing between CloudFront and S3.
-- Completely blocks public access to the S3 bucket (`BlockPublicAcls`, `BlockPublicPolicy`, `IgnorePublicAcls`, `RestrictPublicBuckets`).
-- Supports server-side encryption (SSE-KMS and SSE-S3).
+NextDeploy uses Origin Access Control (OAC), not the older Origin Access Identity (OAI). That means:
+- CloudFront signs its requests to S3 with SigV4.
+- All public access to the S3 bucket is blocked (`BlockPublicAcls`, `BlockPublicPolicy`, `IgnorePublicAcls`, `RestrictPublicBuckets`).
+- Server-side encryption (SSE-KMS and SSE-S3) works.
 
 ---
 
-## Custom Domains & Automated ACM Certificates
+## Custom domains and ACM certificates
 
 To bind your custom domain (e.g. `app.example.com`):
 
@@ -67,10 +67,9 @@ To bind your custom domain (e.g. `app.example.com`):
 app:
   domain:
     name: app.example.com
-    zone_id: Z123456789EXAMPLE # Optional Route53 hosted zone
 ```
 
-When a custom domain is configured:
-1. NextDeploy automatically requests a public certificate in AWS Certificate Manager (ACM) in `us-east-1` (required by CloudFront).
-2. If Route53 is used, NextDeploy creates the CNAME validation records automatically.
-3. If external DNS (Cloudflare, GoDaddy, Namecheap) is used, NextDeploy prints the CNAME validation name and target in the terminal and waits for validation before cutover.
+When you set a custom domain:
+1. NextDeploy requests a public certificate from AWS Certificate Manager (ACM) in `us-east-1`, because CloudFront requires that region.
+2. NextDeploy doesn't create DNS records for you, wherever your DNS lives (Route53, Cloudflare, GoDaddy, Namecheap). It prints the CNAME validation name and target in the terminal, and writes them to `.nextdeploy/dns.md`. If you use Route53, it also tells you which ALIAS record to add at the apex.
+3. Once you've added the records and the certificate is issued, the next deploy attaches it to CloudFront.
