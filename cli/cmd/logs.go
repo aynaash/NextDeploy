@@ -17,6 +17,7 @@ import (
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/aynaash/nextdeploy/shared/sensitive"
 	"github.com/spf13/cobra"
 )
@@ -179,7 +180,7 @@ func printAnalysisOutput(w io.Writer, rep *logs.AnalysisReport, topN int, asJSON
 	logs.FormatReport(w, rep, topN)
 
 	if raw && len(rep.Records) > 0 {
-		fmt.Fprintln(w, "\033[1mMERGED REQUEST RECORDS (--raw)\033[0m")
+		fmt.Fprintln(w, palette.Bold()+"MERGED REQUEST RECORDS (--raw)"+palette.Reset())
 		for _, rec := range rep.Records {
 			fmt.Fprintf(w, "  %s %s %s %s %d (%s) %s\n",
 				rec.TS, logs.OwnerBadge(rec.Owner), rec.Method, rec.Path, rec.Status, rec.RequestID, rec.Message)
@@ -372,8 +373,8 @@ func logsVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 
 	agg := logs.NewAggregator(os.Stdout, appName)
 
-	fmt.Printf("\n\033[1;36mNextDeploy Unified Log Stream: %s\033[0m\n", appName)
-	fmt.Println("\033[90m──────────────────────────────────────────────────\033[0m")
+	fmt.Printf("\n%sNextDeploy Unified Log Stream: %s%s\n", palette.Amber.BoldFG(), appName, palette.Reset())
+	fmt.Println(palette.Muted.Wrap("──────────────────────────────────────────────────"))
 
 	if showAll {
 		var wg sync.WaitGroup
@@ -424,19 +425,21 @@ func streamAppLogs(ctx context.Context, srv *server.ServerStruct, serverName, ap
 	daemonCmd := fmt.Sprintf("sudo /usr/local/bin/nextdeployd logs --appName=%s", shellQuote(appName))
 	serviceName, err := srv.ExecuteCommand(ctx, serverName, daemonCmd, nil)
 	if err != nil {
-		sensitive.Fprintf(os.Stderr, "\033[31mError querying app logs: %v\033[0m\n", err)
+		sensitive.Fprintf(os.Stderr, "%sError querying app logs: %v%s\n", palette.Error.FG(), err, palette.Reset())
 		return
 	}
 	serviceName = strings.TrimSpace(serviceName)
 
 	if serviceName == "APP_NOT_DEPLOYED" {
-		fmt.Printf("\033[33mNo logs found.\033[0m The application '%s' is not currently running or has been decommissioned.\n", appName)
+		fmt.Printf("%sNo logs found.%s The application '%s' is not currently running or has been decommissioned.\n", palette.Warn.FG(), palette.Reset(), appName)
 		return
 	}
 
-	journalCmd := fmt.Sprintf("journalctl -u %s -f -n 50", serviceName)
+	journalCmd := fmt.Sprintf("journalctl -u %s -f -n 50", shellQuote(serviceName))
 	if routeFilter != "" {
-		journalCmd += fmt.Sprintf(" | grep --line-buffered \"%s\"", routeFilter)
+		// --route is user/agent input running under sudo on the server:
+		// quote it and match it as a fixed string, never as shell or regex.
+		journalCmd += " | grep --line-buffered -F -- " + shellQuote(routeFilter)
 	}
 
 	_, _ = srv.ExecuteCommand(ctx, serverName, "sudo "+journalCmd, out)

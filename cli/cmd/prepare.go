@@ -18,6 +18,7 @@ import (
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 
+	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )
@@ -55,6 +56,7 @@ var (
 	prepareUseAnsible    bool
 	prepareSkipRuntimes  bool
 	prepareSkipHardening bool
+	prepareSkipFirewall  bool
 	prepareAllServers    bool
 	prepareServerName    string
 )
@@ -77,7 +79,8 @@ func init() {
 	prepareCmd.Flags().BoolVar(&prepareAllowRoot, "allow-root", false, "allow provisioning over a root SSH login (not recommended)")
 	prepareCmd.Flags().BoolVar(&prepareUseAnsible, "ansible", false, "use the legacy Ansible playbook (requires ansible-playbook locally and python3 on the target)")
 	prepareCmd.Flags().BoolVar(&prepareSkipRuntimes, "skip-runtimes", false, "do not install Node/Corepack (the host manages runtimes separately)")
-	prepareCmd.Flags().BoolVar(&prepareSkipHardening, "skip-hardening", false, "do not install logrotate or the fail2ban jails")
+	prepareCmd.Flags().BoolVar(&prepareSkipHardening, "skip-hardening", false, "skip all hardening: logrotate, fail2ban, SSH hardening, firewall, automatic security updates")
+	prepareCmd.Flags().BoolVar(&prepareSkipFirewall, "skip-firewall", false, "harden the host but leave the firewall alone (e.g. it serves other ports, or the provider firewalls it)")
 	prepareCmd.Flags().StringVar(&prepareServerName, "server", "", "prepare a specific server by name; defaults to the first configured server")
 	prepareCmd.Flags().BoolVar(&prepareAllServers, "all", false, "prepare every configured server")
 	rootCmd.AddCommand(prepareCmd)
@@ -130,16 +133,17 @@ func runPrepare(cmd *cobra.Command, args []string) {
 			if err := runPrepareAgent(ctx, serverName, serverCfg, out, agentOptions{
 				SkipRuntimes:  prepareSkipRuntimes,
 				SkipHardening: prepareSkipHardening,
+				SkipFirewall:  prepareSkipFirewall,
 			}); err != nil {
 				PrepLogs.Error("Preparation failed: %v", err)
 				os.Exit(1)
 			}
-			_, _ = color.New(color.FgGreen, color.Bold).Fprintf(out, "\n✨  Server %s prepared successfully!\n", serverName)
+			_, _ = palette.Sage.New(color.Bold).Fprintf(out, "\n✨  Server %s prepared successfully!\n", serverName)
 			PrepLogs.Success("Server %s prepared successfully!", serverName)
 			continue
 		}
 
-		_, _ = color.New(color.FgCyan).Fprintf(out, "\n Preparing server: %s (%s)\n\n", serverName, serverCfg.Host)
+		_, _ = palette.Amber.New().Fprintf(out, "\n Preparing server: %s (%s)\n\n", serverName, serverCfg.Host)
 		PrepLogs.Info("Starting Ansible-based preparation of server %s", serverName)
 
 		tmpDir, err := os.MkdirTemp("", "nextdeploy-prepare-*")
@@ -169,7 +173,7 @@ func runPrepare(cmd *cobra.Command, args []string) {
 		}
 		os.RemoveAll(tmpDir)
 
-		_, _ = color.New(color.FgGreen, color.Bold).Fprintf(out, "\n✨  Server %s prepared successfully!\n", serverName)
+		_, _ = palette.Sage.New(color.Bold).Fprintf(out, "\n✨  Server %s prepared successfully!\n", serverName)
 		PrepLogs.Success("Server %s prepared successfully!", serverName)
 	}
 }
@@ -216,9 +220,9 @@ func ensureAnsible(out io.Writer) error {
 	}
 
 	bold := color.New(color.Bold)
-	yellow := color.New(color.FgYellow)
-	red := color.New(color.FgRed)
-	green := color.New(color.FgGreen)
+	yellow := palette.Warn.New()
+	red := palette.Error.New()
+	green := palette.Sage.New()
 
 	_, _ = bold.Fprintln(out, "⚠  ansible-playbook not found — it is required to prepare the server.")
 

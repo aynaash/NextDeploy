@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/aynaash/nextdeploy/shared/sensitive"
 )
 
@@ -37,14 +38,24 @@ var levelNames = map[LogLevel]string{
 	LevelSuccess: "GOOD ",
 }
 
-var levelColors = map[LogLevel]string{
-	LevelTrace:   "\033[38;5;245m",
-	LevelDebug:   "\033[38;5;14m",
-	LevelInfo:    "\033[38;5;12m",
-	LevelWarn:    "\033[38;5;11m",
-	LevelError:   "\033[38;5;9m",
-	LevelFatal:   "\033[48;5;9m",
-	LevelSuccess: "\033[38;5;10m",
+// levelColors maps each level to a palette colour. Codes are resolved at call
+// time (see colorForLevel) so COLORTERM/NO_COLOR are honoured.
+var levelColors = map[LogLevel]palette.Color{
+	LevelTrace:   palette.Dim,
+	LevelDebug:   palette.Muted,
+	LevelInfo:    palette.Sand,
+	LevelWarn:    palette.Warn,
+	LevelError:   palette.Error,
+	LevelSuccess: palette.Sage,
+}
+
+// colorForLevel returns the escape sequence for level. Fatal uses an Error-coloured
+// background rather than a foreground.
+func colorForLevel(level LogLevel) string {
+	if level == LevelFatal {
+		return palette.Error.BG()
+	}
+	return levelColors[level].FG()
 }
 
 var levelEmojis = map[LogLevel]string{
@@ -93,8 +104,10 @@ func New(out io.Writer, prefix string, flag int, minLevel LogLevel) *Logger {
 	}
 }
 
+// DefaultLogger writes to stderr. Logs are diagnostics; stdout is reserved for
+// command output, so `nextdeploy status --json | jq` gets only JSON.
 func DefaultLogger() *Logger {
-	return New(os.Stdout, "", 0, LevelDebug)
+	return New(os.Stderr, "", 0, LevelDebug)
 }
 
 func (l *Logger) SetLevel(level LogLevel) {
@@ -189,10 +202,10 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 	}
 
 	levelName := levelNames[level]
-	levelColor := levelColors[level]
+	levelColor := colorForLevel(level)
 	levelEmoji := levelEmojis[level]
 	levelBanner := levelBanners[level]
-	resetColor := "\033[0m"
+	resetColor := palette.Reset()
 
 	if !l.colorEnabled {
 		levelColor = ""
@@ -208,7 +221,7 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 	var logLine strings.Builder
 
 	if l.showTimestamp {
-		logLine.WriteString(fmt.Sprintf("\033[90m%s\033[0m ", time.Now().Format(l.timeFormat)))
+		logLine.WriteString(palette.Muted.Wrap(time.Now().Format(l.timeFormat)) + " ")
 	}
 
 	if l.showBanner {
@@ -224,7 +237,7 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 	logLine.WriteString(formattedMsg)
 
 	if callerInfo != "" {
-		logLine.WriteString(fmt.Sprintf(" \033[90m(%s)\033[0m", callerInfo))
+		logLine.WriteString(" " + palette.Muted.Wrap("("+callerInfo+")"))
 	}
 
 	l.logger.Println(logLine.String())
@@ -298,15 +311,15 @@ func (l *Logger) Timed(label string, fn func()) {
 				return
 			default:
 				l.mu.Lock()
-				levelColor := levelColors[LevelInfo]
-				resetColor := "\033[0m"
+				levelColor := colorForLevel(LevelInfo)
+				resetColor := palette.Reset()
 				if !l.colorEnabled {
 					levelColor = ""
 					resetColor = ""
 				}
 				msg := fmt.Sprintf("%s%s%s %s %s...", levelColor, levelNames[LevelInfo], resetColor, spinner[i], label)
 				if l.showTimestamp {
-					msg = fmt.Sprintf("\033[90m%s\033[0m %s", time.Now().Format(l.timeFormat), msg)
+					msg = palette.Muted.Wrap(time.Now().Format(l.timeFormat)) + " " + msg
 				}
 				l.logger.Print("\r" + msg)
 				l.mu.Unlock()
@@ -401,8 +414,8 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", barWidth-filled)
 
-	levelColor := levelColors[level]
-	resetColor := "\033[0m"
+	levelColor := colorForLevel(level)
+	resetColor := palette.Reset()
 	if !l.colorEnabled {
 		levelColor = ""
 		resetColor = ""
@@ -416,7 +429,7 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 	var logLine strings.Builder
 
 	if l.showTimestamp {
-		logLine.WriteString(fmt.Sprintf("\033[90m%s\033[0m ", time.Now().Format(l.timeFormat)))
+		logLine.WriteString(palette.Muted.Wrap(time.Now().Format(l.timeFormat)) + " ")
 	}
 
 	logLine.WriteString(fmt.Sprintf("%s%s%s %s %s",

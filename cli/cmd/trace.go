@@ -5,7 +5,7 @@ import (
 	"os"
 
 	"github.com/aynaash/nextdeploy/shared/agenttrace"
-	"github.com/fatih/color"
+	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/spf13/cobra"
 )
 
@@ -117,9 +117,9 @@ var traceUICmd = &cobra.Command{
 		}
 		fmt.Printf("%s Starting NextDeploy Agent Trace Dashboard at %s...\n",
 			title("🚀 NextDeploy"),
-			color.CyanString("http://localhost:%d", port),
+			palette.Amber.New().Sprintf("http://localhost:%d", port),
 		)
-		fmt.Println(color.HiBlackString("Press Ctrl+C to stop."))
+		fmt.Println(palette.Muted.New().Sprint("Press Ctrl+C to stop."))
 
 		if err := agenttrace.StartTraceUI(".", port); err != nil {
 			fmt.Printf("%s Server error: %v\n", errorMsg("✗"), err)
@@ -187,10 +187,14 @@ func init() {
 
 	rootCmd.AddCommand(traceCmd)
 
-	// Direct root alias: nextdeploy takeover [-o]
-	rootCmd.AddCommand(&cobra.Command{
+	// Direct root alias: nextdeploy takeover [-o]. It shares the flag variables
+	// with `trace takeover`, so both spellings accept --open/-o and --editor.
+	rootTakeoverCmd := &cobra.Command{
 		Use:   "takeover",
 		Short: "Print Developer Takeover Brief and optionally open touched files in $EDITOR",
 		Run:   traceTakeoverCmd.Run,
-	})
+	}
+	rootTakeoverCmd.Flags().BoolVarP(&traceTakeoverOpen, "open", "o", false, "Open all modified files directly in $EDITOR")
+	rootTakeoverCmd.Flags().StringVar(&traceTakeoverEditor, "editor", "", "Editor binary to use (default: $EDITOR, nvim, code, vim, nano)")
+	rootCmd.AddCommand(rootTakeoverCmd)
 }
