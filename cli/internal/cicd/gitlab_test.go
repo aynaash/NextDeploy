@@ -62,14 +62,39 @@ func TestRenderGitLabCIWorkflow_HardeningAndDopplerFirst(t *testing.T) {
 	}
 }
 
-func TestRenderGitLabCIWorkflow_WithKnownTarget(t *testing.T) {
-	cfYml := RenderGitLabCIWorkflow("cloudflare")
-	if !strings.Contains(cfYml, `NEXTDEPLOY_TARGET_TYPE: "cloudflare"`) {
-		t.Errorf("expected GitLab CI workflow to embed NEXTDEPLOY_TARGET_TYPE: \"cloudflare\"")
+func TestRenderGitLabCIWorkflow_SingleTarget(t *testing.T) {
+	for _, target := range []string{TargetCloudflare, TargetAWS, TargetVPS} {
+		t.Run(target, func(t *testing.T) {
+			yml := RenderGitLabCIWorkflow(target)
+			var doc map[string]any
+			if err := yaml.Unmarshal([]byte(yml), &doc); err != nil {
+				t.Fatalf("not valid YAML: %v", err)
+			}
+			for _, gone := range []string{`case "$TYPE"`, "nextdeploy target", "Could not determine deployment type"} {
+				if strings.Contains(yml, gone) {
+					t.Errorf("single-target GitLab workflow still contains %q", gone)
+				}
+			}
+			if !strings.Contains(yml, "export NEXTDEPLOY_DEPLOYMENT_TYPE="+target) {
+				t.Errorf("deployment type not pinned to %s", target)
+			}
+			hasApply := strings.Contains(yml, "nextdeploy apply --yes")
+			hasSSH := strings.Contains(yml, "~/.ssh/id_ed25519")
+			if hasApply != (target == TargetCloudflare) {
+				t.Errorf("apply present = %v for %s", hasApply, target)
+			}
+			if hasSSH != (target == TargetVPS) {
+				t.Errorf("SSH setup present = %v for %s", hasSSH, target)
+			}
+		})
 	}
+}
 
-	vpsYml := RenderGitLabCIWorkflow("vps")
-	if !strings.Contains(vpsYml, `NEXTDEPLOY_TARGET_TYPE: "vps"`) {
-		t.Errorf("expected GitLab CI workflow to embed NEXTDEPLOY_TARGET_TYPE: \"vps\"")
+func TestRenderGitLabCIWorkflow_AutoIsMultiTarget(t *testing.T) {
+	yml := RenderGitLabCIWorkflow("auto")
+	for _, want := range []string{`case "$TYPE" in`, "cloudflare)", "aws)", "vps)", "esac", `NEXTDEPLOY_TARGET_TYPE: "auto"`} {
+		if !strings.Contains(yml, want) {
+			t.Errorf("multi-target GitLab workflow missing %q", want)
+		}
 	}
 }
