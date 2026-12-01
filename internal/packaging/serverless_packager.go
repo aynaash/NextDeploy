@@ -181,22 +181,29 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 	// to the compiled-module dispatch path (which can't invoke an App
 	// Router page). Dedupe by route so addPrerenderedAsset isn't asked to
 	// stat + queue the same path twice.
+	//
+	// Only prerender-manifest routes (SSG/ISR) are *expected* to have HTML
+	// on disk. routes-manifest staticRoutes also lists every non-dynamic
+	// path — route handlers, metadata routes (icon.png, sitemap.xml) and
+	// dynamically rendered pages — so a missing file there is normal and
+	// must not warn. Queue prerender-manifest routes first so the
+	// "expected" flag wins the dedupe.
 	seen := make(map[string]struct{})
-	queue := func(route string) {
+	queue := func(route string, expectPrerendered bool) {
 		if _, dup := seen[route]; dup {
 			return
 		}
 		seen[route] = struct{}{}
-		p.addPrerenderedAsset(&assets, route)
-	}
-	for _, route := range p.payload.RouteInfo.StaticRoutes {
-		queue(route)
+		p.addPrerenderedAsset(&assets, route, expectPrerendered)
 	}
 	for route := range p.payload.RouteInfo.SSGRoutes {
-		queue(route)
+		queue(route, true)
 	}
 	for route := range p.payload.RouteInfo.ISRRoutes {
-		queue(route)
+		queue(route, true)
+	}
+	for _, route := range p.payload.RouteInfo.StaticRoutes {
+		queue(route, false)
 	}
 
 	// 4. ISR Tag Map (if enabled/built)
@@ -213,7 +220,7 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 	return assets, nil
 }
 
-func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string) {
+func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expectPrerendered bool) {
 	// Root route "/" maps to index.html — both for the R2 key and for
 	// locating the on-disk file. filepath.Join(prefix, "/") collapses to
 	// just `prefix`, which would make us look for `.next/server/app.html`
@@ -246,12 +253,13 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string) {
 	pkgLog := shared.PackageLogger("packaging", "📦 PKG")
 	htmlAdded := false
 	queuedKeys := make(map[string]struct{})
-	appendAsset := func(asset S3Asset) {
+	appendAsset := func(asset S3Asset) bool {
 		if _, exists := queuedKeys[asset.S3Key]; exists {
-			return
+			return false
 		}
 		queuedKeys[asset.S3Key] = struct{}{}
 		*assets = append(*assets, asset)
+		return true
 	}
 
 	for _, prefix := range prefixes {
@@ -259,14 +267,15 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string) {
 
 		htmlPath := serverPath + ".html"
 		if _, err := os.Stat(htmlPath); err == nil {
-			appendAsset(S3Asset{
+			if appendAsset(S3Asset{
 				LocalPath:    htmlPath,
 				S3Key:        s3KeyBase + ".html",
 				CacheControl: "public, max-age=0, must-revalidate",
 				ContentType:  "text/html; charset=utf-8",
-			})
+			}) {
+				pkgLog.Debug("Prerendered HTML queued: %s → %s", routePath, s3KeyBase+".html")
+			}
 			htmlAdded = true
-			pkgLog.Debug("Prerendered HTML queued: %s → %s", routePath, s3KeyBase+".html")
 		}
 
 		rscPath := serverPath + ".rsc"
@@ -302,7 +311,7 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string) {
 			})
 		}
 	}
-	if !htmlAdded {
+	if !htmlAdded && expectPrerendered {
 		pkgLog.Warn("Prerendered HTML missing for route %s — looked under %s and %s. The runtime will fall through to the live dispatcher.",
 			routePath, prefixes[0], prefixes[1])
 	}

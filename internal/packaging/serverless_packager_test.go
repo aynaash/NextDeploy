@@ -37,8 +37,8 @@ func TestAddPrerenderedAsset_QueuesHTMLRSCAndSegmentRSC(t *testing.T) {
 	defer p.Cleanup()
 
 	var assets []S3Asset
-	p.addPrerenderedAsset(&assets, "/docs")
-	p.addPrerenderedAsset(&assets, "/routes")
+	p.addPrerenderedAsset(&assets, "/docs", true)
+	p.addPrerenderedAsset(&assets, "/routes", true)
 
 	byKey := make(map[string]S3Asset, len(assets))
 	for _, a := range assets {

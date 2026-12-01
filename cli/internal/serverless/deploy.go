@@ -172,7 +172,11 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 	if pkgResult.SizeWarning != "" {
 		log.Warn("%s", pkgResult.SizeWarning)
 	}
-	log.Info("Package split: %dMB Lambda zip, %d S3 assets", pkgResult.LambdaZipSize/(1024*1024), len(pkgResult.S3Assets))
+	if target == "cloudflare" {
+		log.Info("Package split: %d static assets for R2 (Worker bundle is built at deploy)", len(pkgResult.S3Assets))
+	} else {
+		log.Info("Package split: %dMB Lambda zip, %d S3 assets", pkgResult.LambdaZipSize/(1024*1024), len(pkgResult.S3Assets))
+	}
 
 	// ── 3. Push secrets (always before compute) ──────────────────────────────
 	// AWS: secrets must land in Secrets Manager BEFORE DeployCompute because
@@ -288,8 +292,8 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 			log.Info("├────────────────────────────────────────────────────────────┤")
 			log.Info("│  Report: file://%s", absPath)
 			log.Info("│                                                            │")
-			log.Info("│   DNS GUIDANCE: Open this report immediately to see     │")
-			log.Info("│     the exact DNS records needed for your custom domain.   │")
+			log.Info("│  DNS: the report lists the exact records needed for       │")
+			log.Info("│  your custom domain.                                       │")
 			log.Info("└────────────────────────────────────────────────────────────┘")
 		} else {
 			log.Warn("Failed to generate visual report: %v", reportErr)

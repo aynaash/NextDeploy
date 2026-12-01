@@ -93,6 +93,7 @@ type CloudflareProvider struct {
 	r2ParentKeyID       string
 	environment         string       // populated in Initialize
 	provisioned         *resourceMap // standalone resource name → CF UUID, populated by ProvisionResources
+	consumersWired      bool         // queue consumers are recorded in provisioned (set after wireQueueConsumers)
 	bundleSizeKB        int64        // populated after BuildWorkerBundle for reports
 	bundleGzipKB        int64        // populated after BuildWorkerBundle for reports
 	assetsCompletionJWT string       // populated when static_assets.mode == "workers_assets"
@@ -1176,6 +1177,7 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	if err := p.wireQueueConsumers(ctx, workerName, cfBlock); err != nil {
 		return err
 	}
+	p.consumersWired = true
 	p.reconcileRemovedQueueConsumers(ctx, workerName, cfBlock)
 	if err := p.reconcileWorkflows(ctx, workerName, cfBlock); err != nil {
 		return err

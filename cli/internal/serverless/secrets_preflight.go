@@ -2,6 +2,7 @@ package serverless
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -25,7 +26,9 @@ func secretsPreflightDir(cfg *config.NextDeployConfig, dir string) []string {
 		in.Gitignore = string(data)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".env")); err == nil {
-		in.HasEnvFile = true
+		// Ask git first: .env may be ignored by a parent .gitignore (monorepo
+		// root) or core.excludesFile, which the local-file check can't see.
+		in.HasEnvFile = !gitIgnores(dir, ".env")
 	}
 	return secenv.Preflight(in)
 }
@@ -46,4 +49,13 @@ func plainTextValues(cfg *config.NextDeployConfig) map[string]string {
 		out[pt.Name] = pt.Value
 	}
 	return out
+}
+
+// gitIgnores reports whether git considers path (relative to dir) ignored.
+// Returns false when git is unavailable or dir isn't a repo, so callers fall
+// back to the plain .gitignore text check.
+func gitIgnores(dir, path string) bool {
+	cmd := exec.Command("git", "check-ignore", "-q", path) // #nosec G204 — fixed args
+	cmd.Dir = dir
+	return cmd.Run() == nil
 }
