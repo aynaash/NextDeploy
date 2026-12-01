@@ -9,13 +9,42 @@ import (
 
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/cloudflare/cloudflare-go/v6"
+	"github.com/cloudflare/cloudflare-go/v6/option"
 	"github.com/cloudflare/cloudflare-go/v6/r2"
 )
 
+// r2Jurisdiction normalizes a declared jurisdiction; "" means the default
+// (no jurisdiction header).
+func r2Jurisdiction(j string) string {
+	j = strings.ToLower(strings.TrimSpace(j))
+	if j == "default" {
+		return ""
+	}
+	return j
+}
+
+// r2JurisdictionOpts adds the cf-r2-jurisdiction header to raw R2 API calls.
+// Buckets created in a jurisdiction (e.g. "eu") are invisible to every R2
+// endpoint that omits it: Get returns 404, so re-applies tried to re-create
+// them, and Delete returned 404 so teardown marked them deleted while they
+// still existed with their data.
+func r2JurisdictionOpts(jurisdiction string) []option.RequestOption {
+	if jurisdiction == "" {
+		return nil
+	}
+	return []option.RequestOption{option.WithHeader("cf-r2-jurisdiction", jurisdiction)}
+}
+
 func (p *CloudflareProvider) findR2BucketName(ctx context.Context, name string) (string, error) {
-	_, err := p.cf.R2.Buckets.Get(ctx, name, r2.BucketGetParams{
-		AccountID: cloudflare.F(p.accountID),
-	})
+	return p.findR2BucketNameIn(ctx, name, "")
+}
+
+func (p *CloudflareProvider) findR2BucketNameIn(ctx context.Context, name, jurisdiction string) (string, error) {
+	params := r2.BucketGetParams{AccountID: cloudflare.F(p.accountID)}
+	if jurisdiction != "" {
+		params.Jurisdiction = cloudflare.F(r2.BucketGetParamsCfR2Jurisdiction(jurisdiction))
+	}
+	_, err := p.cf.R2.Buckets.Get(ctx, name, params)
 	if err == nil {
 		return name, nil
 	}
@@ -29,7 +58,7 @@ func (p *CloudflareProvider) planR2Resource(ctx context.Context, decl config.CFR
 	if strings.TrimSpace(decl.Name) == "" {
 		return PlanItem{}, errors.New("r2 resource: name is required")
 	}
-	existing, err := p.findR2BucketName(ctx, decl.Name)
+	existing, err := p.findR2BucketNameIn(ctx, decl.Name, r2Jurisdiction(decl.Jurisdiction))
 	if err != nil {
 		return PlanItem{}, fmt.Errorf("plan r2 %q: %w", decl.Name, err)
 	}
@@ -66,7 +95,8 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 	if strings.TrimSpace(decl.Name) == "" {
 		return "", errors.New("r2 resource: name is required")
 	}
-	existing, err := p.findR2BucketName(ctx, decl.Name)
+	jurisdiction := r2Jurisdiction(decl.Jurisdiction)
+	existing, err := p.findR2BucketNameIn(ctx, decl.Name, jurisdiction)
 	if err != nil {
 		return "", fmt.Errorf("get r2 bucket %q: %w", decl.Name, err)
 	}
@@ -81,8 +111,8 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 		if decl.StorageClass != "" {
 			params.StorageClass = cloudflare.F(r2.BucketNewParamsStorageClass(decl.StorageClass))
 		}
-		if decl.Jurisdiction != "" && decl.Jurisdiction != "default" {
-			params.Jurisdiction = cloudflare.F(r2.BucketNewParamsCfR2Jurisdiction(decl.Jurisdiction))
+		if jurisdiction != "" {
+			params.Jurisdiction = cloudflare.F(r2.BucketNewParamsCfR2Jurisdiction(jurisdiction))
 		}
 		if _, err := p.cf.R2.Buckets.New(ctx, params); err != nil {
 			if isR2NotEnabled(err) {
@@ -97,12 +127,12 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 	}
 
 	if len(decl.CORS) > 0 {
-		if err := p.reconcileR2CORS(ctx, decl.Name, decl.CORS); err != nil {
+		if err := p.reconcileR2CORS(ctx, decl.Name, jurisdiction, decl.CORS); err != nil {
 			return "", fmt.Errorf("r2 %q cors: %w", decl.Name, err)
 		}
 	}
 	if len(decl.Lifecycle) > 0 {
-		if err := p.reconcileR2Lifecycle(ctx, decl.Name, decl.Lifecycle); err != nil {
+		if err := p.reconcileR2Lifecycle(ctx, decl.Name, jurisdiction, decl.Lifecycle); err != nil {
 			return "", fmt.Errorf("r2 %q lifecycle: %w", decl.Name, err)
 		}
 	}
@@ -114,7 +144,7 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 	return decl.Name, nil
 }
 
-func (p *CloudflareProvider) reconcileR2CORS(ctx context.Context, bucket string, rules []config.CFR2CORSRule) error {
+func (p *CloudflareProvider) reconcileR2CORS(ctx context.Context, bucket, jurisdiction string, rules []config.CFR2CORSRule) error {
 	type corsAllowed struct {
 		Origins []string `json:"origins"`
 		Methods []string `json:"methods"`
@@ -144,14 +174,14 @@ func (p *CloudflareProvider) reconcileR2CORS(ctx context.Context, bucket string,
 		})
 	}
 	path := fmt.Sprintf("/accounts/%s/r2/buckets/%s/cors", p.accountID, bucket)
-	if err := p.cf.Put(ctx, path, payload, nil); err != nil {
+	if err := p.cf.Put(ctx, path, payload, nil, r2JurisdictionOpts(jurisdiction)...); err != nil {
 		return err
 	}
 	p.log.Info("R2 bucket %s: applied %d CORS rule(s)", bucket, len(rules))
 	return nil
 }
 
-func (p *CloudflareProvider) reconcileR2Lifecycle(ctx context.Context, bucket string, rules []config.CFR2Lifecycle) error {
+func (p *CloudflareProvider) reconcileR2Lifecycle(ctx context.Context, bucket, jurisdiction string, rules []config.CFR2Lifecycle) error {
 	type ageCond struct {
 		MaxAge int    `json:"maxAge"`
 		Type   string `json:"type"`
@@ -198,7 +228,7 @@ func (p *CloudflareProvider) reconcileR2Lifecycle(ctx context.Context, bucket st
 		payload.Rules = append(payload.Rules, lr)
 	}
 	path := fmt.Sprintf("/accounts/%s/r2/buckets/%s/lifecycle", p.accountID, bucket)
-	if err := p.cf.Put(ctx, path, payload, nil); err != nil {
+	if err := p.cf.Put(ctx, path, payload, nil, r2JurisdictionOpts(jurisdiction)...); err != nil {
 		return err
 	}
 	p.log.Info("R2 bucket %s: applied %d lifecycle rule(s)", bucket, len(rules))
@@ -220,7 +250,7 @@ func (p *CloudflareProvider) reconcileR2CustomDomain(ctx context.Context, decl c
 		"enabled": true,
 		"zoneId":  zoneID,
 	}
-	if err := p.cf.Post(ctx, path, body, nil); err != nil {
+	if err := p.cf.Post(ctx, path, body, nil, r2JurisdictionOpts(r2Jurisdiction(decl.Jurisdiction))...); err != nil {
 		var apiErr *cloudflare.Error
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
 			p.log.Info("R2 custom domain already attached: %s → %s", decl.PublicDomain, decl.Name)
@@ -232,7 +262,15 @@ func (p *CloudflareProvider) reconcileR2CustomDomain(ctx context.Context, decl c
 	return nil
 }
 
-func (p *CloudflareProvider) deleteR2Resource(ctx context.Context, bucket string) error {
+func (p *CloudflareProvider) deleteR2Resource(ctx context.Context, bucket, jurisdiction string) error {
+	// Emptying a bucket goes through the S3 API, which serves jurisdiction
+	// buckets from a different endpoint than the one NextDeploy's S3 client
+	// uses. Refuse rather than mis-report: teardown keeps the record and
+	// surfaces this as a problem to resolve by hand.
+	if jurisdiction != "" {
+		return fmt.Errorf("r2 bucket %q is in jurisdiction %q: empty and delete it manually (dashboard or `wrangler r2 bucket delete %s --jurisdiction %s`)",
+			bucket, jurisdiction, bucket, jurisdiction)
+	}
 	if err := p.sweepR2Bucket(ctx, bucket); err != nil {
 		return err
 	}

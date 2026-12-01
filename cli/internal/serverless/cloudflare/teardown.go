@@ -31,6 +31,13 @@ func isCFNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
+// isCFConflict reports a 409 from the Cloudflare API (e.g. a hostname that
+// already has a DNS record or is bound to another Worker).
+func isCFConflict(err error) bool {
+	var apiErr *cloudflare.Error
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict
+}
+
 // sweepR2Bucket empties an R2 bucket so it can be deleted (CF refuses to delete
 // a non-empty bucket). Lists + batch-deletes every object via the S3-compatible
 // client. A missing bucket is not an error.
@@ -76,9 +83,17 @@ func (p *CloudflareProvider) sweepR2Bucket(ctx context.Context, bucketName strin
 // id is the value cfstate recorded (a UUID for D1/KV/Hyperdrive/Queues, the
 // index name for Vectorize, the slug for AI Gateway).
 func (p *CloudflareProvider) deleteProvisionedResource(ctx context.Context, kind, id string) error {
+	return p.deleteProvisionedRecord(ctx, cfstate.Record{Kind: kind, ID: id})
+}
+
+// deleteProvisionedRecord deletes the resource a state record describes,
+// passing the whole record to drivers so per-resource details (e.g. an R2
+// bucket's jurisdiction) reach the delete call.
+func (p *CloudflareProvider) deleteProvisionedRecord(ctx context.Context, rec cfstate.Record) error {
+	kind, id := rec.Kind, rec.ID
 	for _, drv := range p.resourceDrivers() {
 		if drv.Kind() == kind {
-			return drv.Destroy(ctx, cfstate.Record{Kind: kind, ID: id})
+			return drv.Destroy(ctx, rec)
 		}
 	}
 	acc := cloudflare.F(p.accountID)
@@ -171,7 +186,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 			continue
 		}
 		p.log.Info("Deleting %s: %s (id=%s)...", r.Kind, r.Name, r.ID)
-		if err := p.deleteProvisionedResource(ctx, r.Kind, r.ID); err != nil && !isCFNotFound(err) {
+		if err := p.deleteProvisionedRecord(ctx, r); err != nil && !isCFNotFound(err) {
 			p.log.Warn("  failed to delete %s %q: %v", r.Kind, r.Name, err)
 			failed = append(failed, r.Kind+":"+r.Name)
 			survivors.SetRecord(r)

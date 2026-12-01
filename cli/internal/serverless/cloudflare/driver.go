@@ -77,11 +77,12 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 						return err
 					}
 					provisioned.setWithMeta("r2", r.Name, id, "", r.Protect)
+					provisioned.setJurisdiction("r2", r.Name, r2Jurisdiction(r.Jurisdiction))
 				}
 				return nil
 			},
 			destroyFn: func(ctx context.Context, rec cfstate.Record) error {
-				return p.deleteR2Resource(ctx, rec.ID)
+				return p.deleteR2Resource(ctx, rec.ID, rec.Jurisdiction)
 			},
 			findLiveFn: p.findR2BucketName,
 		},

@@ -18,6 +18,7 @@
 // back to JSON. Flight action replies do not yet guarantee a page re-render.
 
 import { runWithContext, createRequestContext } from "./context.mjs";
+import { serverError } from "./errors.mjs";
 
 // Maximum request body size for action POSTs (2 MB). Large-body actions
 // are rare and exist mostly for file uploads, which should be routed
@@ -116,7 +117,7 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
     try {
       result = await fn(...args);
     } catch (err) {
-      return plainError(500, "Action threw:\n" + (err?.stack || String(err)));
+      return serverError(err, "nextcompile server action");
     }
 
     // Response passthrough — handlers may return redirect()/NextResponse

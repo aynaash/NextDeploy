@@ -1315,7 +1315,7 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 			return
 		}
 		for _, cd := range cfBlock.CustomDomains {
-			if err := p.ensureCustomDomain(ctx, workerName, cd); err != nil {
+			if err := p.ensureCustomDomain(ctx, workerName, cd, true); err != nil {
 				p.log.Warn("Failed to attach env custom domain %s (non-fatal): %v", cd.Hostname, err)
 			}
 		}
@@ -1328,7 +1328,7 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 	}
 	if cfBlock != nil {
 		for _, cd := range cfBlock.CustomDomains {
-			if err := p.ensureCustomDomain(ctx, workerName, cd); err != nil {
+			if err := p.ensureCustomDomain(ctx, workerName, cd, true); err != nil {
 				p.log.Warn("Failed to attach custom domain %s (non-fatal): %v", cd.Hostname, err)
 			}
 		}
@@ -1342,10 +1342,25 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 	// edge block, treat it as a Custom Domain. We attach the apex + the
 	// www subdomain so a typical "https://example.com" / "https://www.example.com"
 	// pair works out of the box. Each call is idempotent.
+	//
+	// These hostnames were derived, not declared, so they never take over an
+	// existing DNS record or a hostname bound to another Worker: the user may
+	// have a www CNAME to another host, or the apex on a different Worker.
+	// On conflict we warn and point at custom_domains, which opts in to taking
+	// the hostname over.
 	if cfg.App.Domain.Name != "" && hasNoExplicitEdge(cfBlock) {
 		hostnames := autoCustomDomainHostnames(cfg.App.Domain.Name)
 		for _, hostname := range hostnames {
-			if err := p.ensureCustomDomain(ctx, workerName, config.CFCustomDomain{Hostname: hostname}); err != nil {
+			if err := p.ensureCustomDomain(ctx, workerName, config.CFCustomDomain{Hostname: hostname}, false); err != nil {
+				if isCFConflict(err) {
+					p.log.Warn(
+						"Auto-attach custom domain %s skipped: the hostname already has a DNS record or is bound to another Worker. "+
+							"NextDeploy won't replace it automatically. To point it at this app, list it under "+
+							"serverless.cloudflare.custom_domains and re-run `nextdeploy ship`.",
+						hostname,
+					)
+					continue
+				}
 				p.log.Warn(
 					"Auto-attach custom domain %s failed (non-fatal): %v — "+
 						"check that the API token has Zone:DNS:Edit + Account:Workers Scripts:Edit, "+
@@ -1385,8 +1400,10 @@ func hasNoExplicitEdge(cfBlock *config.CloudflareConfig) bool {
 // ensureCustomDomain attaches a hostname to the worker via Workers.Domains.Update.
 // The endpoint is upsert-style — calling repeatedly with the same hostname is
 // safe and idempotent. Zone is resolved from cd.ZoneID if set, else derived
-// from the hostname's apex.
-func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName string, cd config.CFCustomDomain) error {
+// from the hostname's apex. takeOver replaces an existing DNS record or
+// another Worker's binding for the hostname; only pass true for hostnames the
+// user explicitly declared.
+func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName string, cd config.CFCustomDomain, takeOver bool) error {
 	params := workers.DomainUpdateParams{
 		AccountID: cloudflare.F(p.accountID),
 		Hostname:  cloudflare.F(cd.Hostname),
@@ -1404,8 +1421,8 @@ func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName 
 	// keeps serving the stale worker — the "my domain won't update" trap. The
 	// SDK's typed params don't expose these yet, so set them on the request body.
 	overrides := []option.RequestOption{
-		option.WithJSONSet("override_existing_origin", true),
-		option.WithJSONSet("override_existing_dns_record", true),
+		option.WithJSONSet("override_existing_origin", takeOver),
+		option.WithJSONSet("override_existing_dns_record", takeOver),
 	}
 	if _, err := p.cf.Workers.Domains.Update(ctx, params, overrides...); err != nil {
 		return err
@@ -1671,28 +1688,26 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 	}
 
 	deployments := list.Deployments
-	var target workers.Deployment
+	var previousVersionID string
 	if opts.ToCommit != "" {
 		matched, err := findDeploymentByCommit(deployments, opts.ToCommit)
 		if err != nil {
 			return err
 		}
-		target = *matched
+		if len(matched.Versions) == 0 {
+			return fmt.Errorf("rollback target deployment %s has no versions", matched.ID)
+		}
+		previousVersionID = pickActiveVersion(matched.Versions)
 	} else {
 		steps := opts.Steps
 		if steps <= 0 {
 			steps = 1
 		}
-		if len(deployments) < steps+1 {
-			return fmt.Errorf("not enough deployment history to rollback %d step(s) (found %d, need at least %d)",
-				steps, len(deployments), steps+1)
+		previousVersionID, err = selectRollbackVersion(deployments, steps)
+		if err != nil {
+			return err
 		}
-		target = deployments[steps]
 	}
-	if len(target.Versions) == 0 {
-		return fmt.Errorf("rollback target deployment %s has no versions", target.ID)
-	}
-	previousVersionID := pickActiveVersion(target.Versions)
 	p.log.Info("Rolling back to version: %s", previousVersionID)
 
 	_, err = p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
@@ -1704,6 +1719,11 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 					VersionID:  cloudflare.F(previousVersionID),
 					Percentage: cloudflare.F(100.0),
 				},
+			}),
+			// Marks this deployment as a rollback so later rollbacks skip it
+			// (see selectRollbackVersion).
+			Annotations: cloudflare.F(workers.DeploymentAnnotationsParam{
+				WorkersMessage: cloudflare.F(rollbackDeploymentMessage + previousVersionID),
 			}),
 		},
 	})
@@ -1727,6 +1747,61 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 // first version. A single-version deployment (the common case) is unaffected;
 // this only matters for a gradual/percentage rollout where Versions[0] was
 // arbitrary.
+// rollbackDeploymentMessage prefixes the annotation NextDeploy puts on the
+// deployments it creates for a rollback.
+const rollbackDeploymentMessage = "nextdeploy:rollback to "
+
+// isRollbackDeployment reports whether a deployment was itself a rollback:
+// one NextDeploy created, or one Cloudflare marks as triggered by a rollback
+// (dashboard / wrangler).
+func isRollbackDeployment(d workers.Deployment) bool {
+	return strings.HasPrefix(d.Annotations.WorkersMessage, rollbackDeploymentMessage) ||
+		d.Annotations.WorkersTriggeredBy == "rollback"
+}
+
+// selectRollbackVersion walks deployment history (newest first) back `steps`
+// distinct versions from the one currently live.
+//
+// Counting raw deployments was wrong because rollbacks are deployments too:
+// ship v1, ship v2 (bad), rollback (→ v1), rollback again picked deployments[1]
+// = v2 and re-activated the bad build. Here the walk is over distinct live
+// versions, and every version a rollback moved away from is excluded, so
+// repeated rollbacks keep moving further back instead of undoing each other.
+// A rollback's target still counts as a previously-live version: after
+// "rollback to v0, ship v3", rolling back v3 returns to v0.
+func selectRollbackVersion(deployments []workers.Deployment, steps int) (string, error) {
+	if len(deployments) == 0 || len(deployments[0].Versions) == 0 {
+		return "", errors.New("worker has no active deployment to roll back from")
+	}
+	current := pickActiveVersion(deployments[0].Versions)
+
+	excluded := map[string]bool{}
+	for i, d := range deployments {
+		if isRollbackDeployment(d) && i+1 < len(deployments) && len(deployments[i+1].Versions) > 0 {
+			excluded[pickActiveVersion(deployments[i+1].Versions)] = true
+		}
+	}
+
+	seen := map[string]bool{current: true}
+	var candidates []string
+	for _, d := range deployments[1:] {
+		if len(d.Versions) == 0 {
+			continue
+		}
+		v := pickActiveVersion(d.Versions)
+		if seen[v] || excluded[v] {
+			continue
+		}
+		seen[v] = true
+		candidates = append(candidates, v)
+	}
+	if len(candidates) < steps {
+		return "", fmt.Errorf("not enough deployment history to roll back %d step(s): found %d earlier version(s) "+
+			"(versions already rolled back from are skipped)", steps, len(candidates))
+	}
+	return candidates[steps-1], nil
+}
+
 func pickActiveVersion(versions []workers.DeploymentVersion) string {
 	best := versions[0]
 	for _, v := range versions[1:] {

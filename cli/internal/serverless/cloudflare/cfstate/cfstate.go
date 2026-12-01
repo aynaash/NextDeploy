@@ -33,6 +33,9 @@ type Record struct {
 	// recorded it (matched by name, not created by us). Teardown never deletes
 	// adopted resources: they may belong to another app or predate NextDeploy.
 	Adopted bool `json:"adopted,omitempty"`
+	// Jurisdiction is an R2 bucket's data jurisdiction (e.g. "eu"); every R2
+	// API call for such a bucket must carry it.
+	Jurisdiction string `json:"jurisdiction,omitempty"`
 }
 
 // EffectiveTimestamp returns the most recent mutation timestamp on r (DeletedAt

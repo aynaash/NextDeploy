@@ -26,6 +26,7 @@
 //     a blank but non-erroring page, same as the previous behaviour.
 
 import { runWithContext, createRequestContext } from "./context.mjs";
+import { serverError } from "./errors.mjs";
 import {
   renderToHtml,
   buildSSRManifest,
@@ -134,10 +135,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
         const redirectStatus = parseInt(parts[3], 10) || 307;
         return Response.redirect(new URL(redirectUrl, request.url).toString(), redirectStatus);
       }
-      return new Response(
-        "nextcompile: layout composition failed:\n" + (err?.stack || String(err)),
-        { status: 500 },
-      );
+      return serverError(err, "nextcompile layout composition");
     }
 
     // Pull the bundlerConfig out of the client manifest. Next emits it as
@@ -152,13 +150,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
     try {
       flightStream = await vendored.renderToReadableStream(tree, bundlerConfig);
     } catch (err) {
-      return new Response(
-        "nextcompile RSC render failure:\n" + (err?.stack || String(err)),
-        {
-          status: 500,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        },
-      );
+      return serverError(err, "nextcompile RSC render");
     }
 
     // Resolve `metadata` / `generateMetadata` across the same chain we just

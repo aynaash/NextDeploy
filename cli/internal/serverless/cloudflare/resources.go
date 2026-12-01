@@ -35,6 +35,8 @@ type resourceMeta struct {
 	// Created is true when an ensure* call created the resource in this run
 	// (as opposed to finding an existing one by name).
 	Created bool
+	// Jurisdiction is an R2 bucket's data jurisdiction ("" = default).
+	Jurisdiction string
 }
 
 // resourceMap holds the IDs (and optional configHash/protected metadata) of
@@ -58,6 +60,16 @@ func (r *resourceMap) markCreated(kind, name string) {
 		r.created = map[string]bool{}
 	}
 	r.created[kind+":"+name] = true
+}
+
+// setJurisdiction records an R2 bucket's jurisdiction alongside its ID.
+func (r *resourceMap) setJurisdiction(kind, name, jurisdiction string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := kind + ":" + name
+	meta := r.m[key]
+	meta.Jurisdiction = jurisdiction
+	r.m[key] = meta
 }
 
 // markCreated is called by each ensure* at the point it creates a resource.
@@ -348,13 +360,14 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 				kind, name, meta.ID)
 		}
 		manifest.SetRecord(cfstate.Record{
-			Kind:       kind,
-			Name:       name,
-			ID:         meta.ID,
-			UpdatedAt:  now,
-			ConfigHash: meta.ConfigHash,
-			Protected:  meta.Protected,
-			Adopted:    adopted,
+			Kind:         kind,
+			Name:         name,
+			ID:           meta.ID,
+			UpdatedAt:    now,
+			ConfigHash:   meta.ConfigHash,
+			Protected:    meta.Protected,
+			Adopted:      adopted,
+			Jurisdiction: meta.Jurisdiction,
 		})
 	}
 	if err := cfstate.Save(statePath, manifest, key); err != nil {
