@@ -31,60 +31,65 @@ const (
 	redaction = "***"
 )
 
-var (
-	mu         sync.RWMutex
-	registered = map[string]struct{}{}
-)
+// registry is a concurrency-safe set of secret values.
+type registry struct {
+	mu     sync.RWMutex
+	values map[string]struct{}
+}
+
+// secrets is the process-wide redaction set.
+//
+//nolint:gochecknoglobals // the package is a process-wide registry by design: every logger must see every Register.
+var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}}
 
 // Register adds value to the global redaction set. Safe for concurrent use.
 // Values shorter than minRedactLen are silently ignored (avoids redacting
 // short identifiers and breaking unrelated logs).
 func Register(values ...string) {
-	mu.Lock()
-	defer mu.Unlock()
+	secrets.mu.Lock()
+	defer secrets.mu.Unlock()
 
 	for _, v := range values {
 		if len(v) < minRedactLen {
 			continue
 		}
 
-		registered[v] = struct{}{}
+		secrets.values[v] = struct{}{}
 	}
 }
 
 // Clear empties the registry. Intended for tests.
 func Clear() {
-	mu.Lock()
-	defer mu.Unlock()
+	secrets.mu.Lock()
+	defer secrets.mu.Unlock()
 
-	registered = map[string]struct{}{}
+	secrets.values = map[string]struct{}{}
 }
 
-// commonPatterns catches well-known credential shapes even when the producing
-// code forgot to call Register. Defense in depth — order matters: more specific
-// patterns first.
-var commonPatterns = []*regexp.Regexp{
-	// Bearer tokens in HTTP-style strings.
-	regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}`),
-	// AWS access key IDs (always start with AKIA/ASIA, exactly 20 chars).
-	regexp.MustCompile(`\b(AKIA|ASIA)[A-Z0-9]{16}\b`),
-	// Authorization header value forms.
-	regexp.MustCompile(`(?i)(Authorization:\s*)[A-Za-z0-9._\-+=/]{12,}`),
-}
+// Well-known credential shapes, caught even when the producing code forgot
+// to call Register. Defense in depth — Scrub applies them in this order.
+var (
+	// bearerPattern matches bearer tokens in HTTP-style strings.
+	bearerPattern = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}`)
+	// awsAccessKeyPattern matches AWS access key IDs (AKIA/ASIA, exactly 20 chars).
+	awsAccessKeyPattern = regexp.MustCompile(`\b(AKIA|ASIA)[A-Z0-9]{16}\b`)
+	// authorizationPattern matches Authorization header value forms.
+	authorizationPattern = regexp.MustCompile(`(?i)(Authorization:\s*)[A-Za-z0-9._\-+=/]{12,}`)
+)
 
-// Scrub returns s with every registered value replaced by "***" and every
-// well-known credential pattern collapsed. Cheap when registry is empty.
-func Scrub(s string) string {
-	mu.RLock()
-	defer mu.RUnlock()
+// Scrub returns message with every registered value replaced by "***" and
+// every well-known credential pattern collapsed. Cheap when registry is empty.
+func Scrub(message string) string {
+	secrets.mu.RLock()
+	defer secrets.mu.RUnlock()
 
-	if len(registered) == 0 && !mightContainPattern(s) {
-		return s
+	if len(secrets.values) == 0 && !mightContainPattern(message) {
+		return message
 	}
 
-	out := s
+	out := message
 
-	for v := range registered {
+	for v := range secrets.values {
 		if v == "" {
 			continue
 		}
@@ -92,22 +97,22 @@ func Scrub(s string) string {
 		out = strings.ReplaceAll(out, v, redaction)
 	}
 
-	out = commonPatterns[0].ReplaceAllString(out, "${1}"+redaction)
-	out = commonPatterns[1].ReplaceAllString(out, redaction)
-	out = commonPatterns[2].ReplaceAllString(out, "${1}"+redaction)
+	out = bearerPattern.ReplaceAllString(out, "${1}"+redaction)
+	out = awsAccessKeyPattern.ReplaceAllString(out, redaction)
+	out = authorizationPattern.ReplaceAllString(out, "${1}"+redaction)
 
 	return out
 }
 
 // mightContainPattern is a fast pre-check so we skip regex work on most
 // log lines. Keep these substrings in lower-case.
-func mightContainPattern(s string) bool {
-	lower := strings.ToLower(s)
+func mightContainPattern(message string) bool {
+	lower := strings.ToLower(message)
 
 	return strings.Contains(lower, "bearer ") ||
 		strings.Contains(lower, "authorization:") ||
-		strings.Contains(s, "AKIA") ||
-		strings.Contains(s, "ASIA")
+		strings.Contains(message, "AKIA") ||
+		strings.Contains(message, "ASIA")
 }
 
 // ── Safe printers ───────────────────────────────────────────────────────────
@@ -119,30 +124,40 @@ func mightContainPattern(s string) bool {
 
 // Print scrubs and writes to stdout. Mirrors fmt.Print signature.
 func Print(a ...any) (int, error) {
-	return os.Stdout.WriteString(Scrub(fmt.Sprint(a...)))
+	return writeScrubbed(os.Stdout, fmt.Sprint(a...))
 }
 
 // Println scrubs and writes to stdout with a trailing newline.
 func Println(a ...any) (int, error) {
-	return os.Stdout.WriteString(Scrub(fmt.Sprintln(a...)))
+	return writeScrubbed(os.Stdout, fmt.Sprintln(a...))
 }
 
 // Printf scrubs and writes to stdout. Mirrors fmt.Printf signature.
 func Printf(format string, a ...any) (int, error) {
-	return os.Stdout.WriteString(Scrub(fmt.Sprintf(format, a...)))
+	return writeScrubbed(os.Stdout, fmt.Sprintf(format, a...))
 }
 
 // Fprint scrubs and writes to w. Mirrors fmt.Fprint signature.
 func Fprint(w io.Writer, a ...any) (int, error) {
-	return io.WriteString(w, Scrub(fmt.Sprint(a...)))
+	return writeScrubbed(w, fmt.Sprint(a...))
 }
 
 // Fprintln scrubs and writes to w with a trailing newline.
 func Fprintln(w io.Writer, a ...any) (int, error) {
-	return io.WriteString(w, Scrub(fmt.Sprintln(a...)))
+	return writeScrubbed(w, fmt.Sprintln(a...))
 }
 
 // Fprintf scrubs and writes to w. Mirrors fmt.Fprintf signature.
 func Fprintf(w io.Writer, format string, a ...any) (int, error) {
-	return io.WriteString(w, Scrub(fmt.Sprintf(format, a...)))
+	return writeScrubbed(w, fmt.Sprintf(format, a...))
+}
+
+// writeScrubbed writes the scrubbed form of text to writer.
+func writeScrubbed(writer io.Writer, text string) (int, error) {
+	written, err := io.WriteString(writer, Scrub(text))
+	if err != nil {
+		return written, fmt.Errorf("write scrubbed output: %w", err)
+	}
+
+	return written, nil
 }

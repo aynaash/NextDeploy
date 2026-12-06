@@ -68,15 +68,15 @@ func TestScrub_CommonPatterns(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out := Scrub(tt.in)
-			if strings.Contains(out, tt.secret) {
-				t.Fatalf("secret %q leaked in %q", tt.secret, out)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			out := Scrub(testCase.in)
+			if strings.Contains(out, testCase.secret) {
+				t.Fatalf("secret %q leaked in %q", testCase.secret, out)
 			}
 
-			if !strings.Contains(out, tt.keep+redaction) {
-				t.Fatalf("got %q, want substring %q", out, tt.keep+redaction)
+			if !strings.Contains(out, testCase.keep+redaction) {
+				t.Fatalf("got %q, want substring %q", out, testCase.keep+redaction)
 			}
 		})
 	}
@@ -88,15 +88,19 @@ func TestSafeWriters(t *testing.T) {
 	Register("very-secret-credential")
 
 	var buf bytes.Buffer
-	if _, err := Fprint(&buf, "val=", "very-secret-credential"); err != nil {
+
+	_, err := Fprint(&buf, "val=", "very-secret-credential")
+	if err != nil {
 		t.Fatalf("Fprint: %v", err)
 	}
 
-	if _, err := Fprintln(&buf, " line=", "very-secret-credential"); err != nil {
+	_, err = Fprintln(&buf, " line=", "very-secret-credential")
+	if err != nil {
 		t.Fatalf("Fprintln: %v", err)
 	}
 
-	if _, err := Fprintf(&buf, "fmt=%s", "very-secret-credential"); err != nil {
+	_, err = Fprintf(&buf, "fmt=%s", "very-secret-credential")
+	if err != nil {
 		t.Fatalf("Fprintf: %v", err)
 	}
 
