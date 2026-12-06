@@ -404,7 +404,7 @@ func withStdinText(t *testing.T, text string) {
 		t.Fatal(err)
 	}
 
-	file, err := os.Open(path) //nolint:gosec // path is built from t.TempDir in this test helper
+	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
