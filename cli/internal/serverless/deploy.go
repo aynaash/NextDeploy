@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/internal/packaging"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/aynaash/nextdeploy/shared/secenv"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/secenv"
 )
 
 const (

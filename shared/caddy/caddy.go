@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 const (

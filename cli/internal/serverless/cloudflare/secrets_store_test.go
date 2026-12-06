@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // secretsStoreFake serves the Secrets Store endpoints with switchable

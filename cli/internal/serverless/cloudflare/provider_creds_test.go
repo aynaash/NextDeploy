@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/credstore"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/credstore"
 )
 
 const providerTestRealAccountID = "0123456789abcdef0123456789abcdef"

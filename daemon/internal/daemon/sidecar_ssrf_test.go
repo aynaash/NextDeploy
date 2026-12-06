@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // The dialer resolves the hostname and refuses if any answer is not public.

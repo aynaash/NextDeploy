@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/shared/agenttrace"
-	"github.com/aynaash/nextdeploy/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/agenttrace"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
 
 const (

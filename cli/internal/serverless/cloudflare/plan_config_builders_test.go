@@ -1,8 +1,8 @@
 package cloudflare
 
 import (
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // The builders below return config values with only their identifying field

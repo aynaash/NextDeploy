@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcompile"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/aynaash/nextdeploy/shared/protection"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/protection"
 )
 
 // errNoProtection means cloudflare.protection is absent or disabled. The

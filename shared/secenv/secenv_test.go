@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 func TestClassify_PublicVsSecret(t *testing.T) {

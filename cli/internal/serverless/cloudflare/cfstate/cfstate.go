@@ -20,7 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/aynaash/nextdeploy/shared/secrets"
+	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
 const (

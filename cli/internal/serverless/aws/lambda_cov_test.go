@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 const (

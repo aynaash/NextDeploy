@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // sidecarManagerTestNodePort is any valid port; these tests never proxy.

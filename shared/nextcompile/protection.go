@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/shared/protection"
+	"github.com/aynaash/nextdeploy/v2/shared/protection"
 )
 
 // EmitProtectionConfig writes <outDir>/_nextdeploy/protection.json — the policy

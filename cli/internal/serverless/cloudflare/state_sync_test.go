@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/secrets"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
 // newStateSyncKeyTestProvider returns a provider with only a logger and an API

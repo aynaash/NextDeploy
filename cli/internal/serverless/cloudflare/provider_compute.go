@@ -19,11 +19,11 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/adapter"
-	"github.com/aynaash/nextdeploy/internal/packaging"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/adapter"
+	"github.com/aynaash/nextdeploy/v2/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 const (

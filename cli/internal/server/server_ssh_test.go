@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 
 	"golang.org/x/crypto/ssh/knownhosts"
 )

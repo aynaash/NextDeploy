@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
 
 // signedCommand builds a command that passes signature + replay verification, so

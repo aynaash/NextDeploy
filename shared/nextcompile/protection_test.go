@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/protection"
+	"github.com/aynaash/nextdeploy/v2/shared/protection"
 )
 
 func TestEmitProtectionConfig_NilWritesNull(t *testing.T) {

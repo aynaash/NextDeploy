@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 // newVersionCmd returns a fresh `version` command.

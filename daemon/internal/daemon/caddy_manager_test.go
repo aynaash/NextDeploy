@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 )
 
 // caddyTestBrokenMarker makes the fake caddy fail validation when it appears

@@ -3,7 +3,7 @@ package cmd
 import (
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 func TestApplyEnvironmentOverride(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	cfgtypes "github.com/aynaash/nextdeploy/shared/config"
+	cfgtypes "github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 const (

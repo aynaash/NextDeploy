@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // cfConfigWithObservability returns an otherwise-empty Cloudflare block.

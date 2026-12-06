@@ -6,7 +6,7 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/internal/packaging"
 )
 
 // P2's dnsRecordFQDN regression case lives in cloudflare_dns_test.go's

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/secrets"
+	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
 func testKey(t *testing.T) []byte {

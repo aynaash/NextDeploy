@@ -15,7 +15,7 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // d1TestResource is a CFD1Resource with every field spelled out.

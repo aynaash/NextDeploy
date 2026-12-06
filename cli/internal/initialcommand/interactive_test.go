@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/scaffold"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/scaffold"
 )
 
 const (

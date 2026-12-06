@@ -19,7 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 
-	"github.com/aynaash/nextdeploy/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
 )
 
 var errStubACMFailure = errors.New("stub acm failure")

@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcompile"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // errBundleTooLarge reports a gzipped Worker bundle over the configured limit.

@@ -3,7 +3,7 @@ package adapter
 import (
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // newRemotePattern returns an image remote pattern for protocol://hostname.

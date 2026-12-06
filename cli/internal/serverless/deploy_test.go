@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 var (

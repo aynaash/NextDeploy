@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // sidecarFixtureClientTimeout bounds every real HTTP call a sidecar test makes.

@@ -3,8 +3,8 @@ package cloudflare
 import (
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // Binding types reported in core.BindingSummary.Type by GetResourceMap.

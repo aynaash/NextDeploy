@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/traffic"
+	"github.com/aynaash/nextdeploy/v2/shared/traffic"
 )
 
 // testLogTime is the timestamp of every generated access-log line; it is

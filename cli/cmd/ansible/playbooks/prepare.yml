@@ -783,7 +783,7 @@
         export GOPATH="${HOME}/go"
         export PATH="${GOPATH}/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         echo "Building nextdeployd from source (go install)..."
-        go install github.com/aynaash/nextdeploy/daemon/cmd/nextdeployd@latest
+        go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@latest
         sudo install -m 0755 "${GOPATH}/bin/nextdeployd" /usr/local/bin/nextdeployd
       args:
         executable: /bin/bash

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/buildflow"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/buildflow"
 )
 
 // buildTestResult is a build result with only the fields buildLogResult reads.

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/dns"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 const (

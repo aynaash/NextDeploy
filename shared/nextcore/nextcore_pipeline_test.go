@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // pipelineTestConfigYAML is a minimal valid nextdeploy.yml matching fpConfig().

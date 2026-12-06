@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/secrets"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
 // stateSafetyRecord builds a cfstate.Record with every field spelled out.

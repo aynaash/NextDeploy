@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/logs"
 )
 
 // tailGoldenTimestampMs is the event time used by every golden case; the

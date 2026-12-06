@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/hostsec"
-	"github.com/aynaash/nextdeploy/shared/traffic"
+	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
+	"github.com/aynaash/nextdeploy/v2/shared/traffic"
 )
 
 // newSecurityCLI is a root test cli whose host is an empty temp directory

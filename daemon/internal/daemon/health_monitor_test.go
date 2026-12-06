@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
 
 func TestHealthMonitorRecordsChecksUntilStopped(t *testing.T) {

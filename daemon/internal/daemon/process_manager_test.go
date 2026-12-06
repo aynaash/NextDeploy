@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // newProcessFixtureLimits builds a resource block with every field spelled out.

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 func cfConfigWithWorkflows(workflows ...config.CFWorkflowBinding) *config.CloudflareConfig {

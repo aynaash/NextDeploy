@@ -15,13 +15,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/cli/internal/server"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/palette"
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/server"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 const (

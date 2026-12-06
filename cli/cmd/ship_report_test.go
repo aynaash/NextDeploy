@@ -8,8 +8,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
 )
 
 var (

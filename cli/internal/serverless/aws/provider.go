@@ -24,13 +24,13 @@ import (
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	"github.com/aynaash/nextdeploy/assets"
-	"github.com/aynaash/nextdeploy/cli/internal/dns"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared"
-	cfgtypes "github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/credstore"
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/assets"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	cfgtypes "github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/credstore"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 const (

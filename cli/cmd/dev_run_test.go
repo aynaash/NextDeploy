@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // devTestAllBindings has one binding of every kind dev-wrangler.json maps,

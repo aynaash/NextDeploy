@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 )
 
 // routingFeatures returns manifest features with only the given routing

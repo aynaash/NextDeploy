@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 const (

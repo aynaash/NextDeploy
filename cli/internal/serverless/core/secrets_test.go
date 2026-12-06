@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // configWithFiles returns a config that declares the given secrets files.

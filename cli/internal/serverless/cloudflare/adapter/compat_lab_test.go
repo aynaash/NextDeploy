@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // TestWorkerCompatibilityLab runs an end-to-end compatibility matrix against a

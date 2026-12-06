@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // The golden files in testdata were captured from the generator BEFORE the

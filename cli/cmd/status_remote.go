@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/server"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // sshDeploySession is the part of *server.ServerStruct that the SSH-backed

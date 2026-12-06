@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // errImageTestClose is what imageTestFailingCloser returns from Close.

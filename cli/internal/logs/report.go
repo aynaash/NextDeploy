@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
 
 const (

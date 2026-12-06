@@ -3,9 +3,9 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/cli/internal/buildflow"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/buildflow"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 
 	"github.com/spf13/cobra"
 )

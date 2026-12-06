@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/cicd"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
 )
 
 // ciTestOptions are generate-ci options with the cobra defaults.

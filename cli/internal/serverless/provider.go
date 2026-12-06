@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/aws"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/adapter"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/aws"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/adapter"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // Core provider contract & shared report types.

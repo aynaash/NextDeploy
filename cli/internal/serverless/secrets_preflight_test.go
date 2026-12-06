@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // cloudflareConfigWith returns a config whose Cloudflare bindings are set,

@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/config"
-	"github.com/aynaash/nextdeploy/daemon/internal/logging"
-	"github.com/aynaash/nextdeploy/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/updater"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/config"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/logging"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 const (

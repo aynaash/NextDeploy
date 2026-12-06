@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 const (

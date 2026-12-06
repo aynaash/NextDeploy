@@ -1,7 +1,7 @@
 package nextcore
 
 import (
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 type OutputMode string
