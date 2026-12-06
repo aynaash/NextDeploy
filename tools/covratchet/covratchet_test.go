@@ -186,7 +186,8 @@ func TestBaselineRoundTrip(t *testing.T) {
 		t.Error("reading a directory should fail")
 	}
 
-	if err = saveBaseline(filepath.Join(dir, "no", "such", "b.json"), b); err == nil {
+	err = saveBaseline(filepath.Join(dir, "no", "such", "b.json"), b)
+	if err == nil {
 		t.Error("save into missing dir should fail")
 	}
 }
@@ -423,6 +424,7 @@ func TestRunEndToEnd(t *testing.T) {
 		t.Helper()
 
 		gitArgs := append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)
+
 		cmd := exec.CommandContext(t.Context(), "git", gitArgs...) //nolint:gosec // G204: test drives git with fixed args.
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)

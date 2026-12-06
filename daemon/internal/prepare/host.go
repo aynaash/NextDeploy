@@ -64,20 +64,24 @@ func NewHost() Host { return &realHost{timeout: 10 * time.Minute} }
 func (h *realHost) Run(name string, args ...string) (string, error) {
 	// #nosec G204 — command names are literals from this package, not user input
 	cmd := exec.Command(name, args...)
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
+
 	return string(out), nil
 }
 
 func (h *realHost) RunShell(script string) (string, error) {
 	// #nosec G204 — scripts are literals from this package
 	cmd := exec.Command("/bin/sh", "-c", script)
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("shell: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+
 	return string(out), nil
 }
 
@@ -86,11 +90,13 @@ func (h *realHost) LookPath(name string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+
 	return p, true
 }
 
 func (h *realHost) Exists(path string) bool {
 	_, err := os.Stat(path)
+
 	return err == nil
 }
 
@@ -113,17 +119,21 @@ func (h *realHost) Chown(path, owner, group string) error {
 	if group != "" {
 		spec = owner + ":" + group
 	}
+
 	_, err := h.Run("chown", spec, path)
+
 	return err
 }
 
 func (h *realHost) GroupExists(name string) bool {
 	_, err := user.LookupGroup(name)
+
 	return err == nil
 }
 
 func (h *realHost) UserExists(name string) bool {
 	_, err := user.Lookup(name)
+
 	return err == nil
 }
 
@@ -132,18 +142,22 @@ func (h *realHost) UserInGroup(username, group string) bool {
 	if err != nil {
 		return false
 	}
+
 	g, err := user.LookupGroup(group)
 	if err != nil {
 		return false
 	}
+
 	gids, err := u.GroupIds()
 	if err != nil {
 		return false
 	}
+
 	for _, gid := range gids {
 		if gid == g.Gid {
 			return true
 		}
 	}
+
 	return false
 }

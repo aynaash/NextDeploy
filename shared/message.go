@@ -59,7 +59,7 @@ func EncryptMessage(key []byte, sequence uint64, payload any) ([]byte, error) {
 	return json.Marshal(msg)
 }
 
-func DecryptMessage(key []byte, data []byte) ([]byte, uint64, error) {
+func DecryptMessage(key, data []byte) ([]byte, uint64, error) {
 	var msg SecureMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return nil, 0, fmt.Errorf("failed to unmarshal message: %w", err)

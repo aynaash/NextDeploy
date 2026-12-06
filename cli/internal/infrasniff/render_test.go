@@ -38,6 +38,7 @@ func TestSuggestedCloudflareBlock_WranglerAuthoritative(t *testing.T) {
 	if strings.Contains(block, "migrations_dir: drizzle") {
 		t.Errorf("should not emit migrations_dir: drizzle when directory does not exist:\n%s", block)
 	}
+
 	if strings.Contains(block, "resources:") {
 		t.Errorf("should not emit resources block when all wrangler bindings have explicit IDs:\n%s", block)
 	}
@@ -50,6 +51,7 @@ func TestSuggestedCloudflareBlock_D1MigrationsOnlyWhenPresent(t *testing.T) {
 	resNoDir, _ := Sniff(noDir)
 	yNoDir := resNoDir.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, yNoDir)
+
 	if strings.Contains(yNoDir, "migrations_dir:") {
 		t.Errorf("should omit migrations_dir when dir is absent:\n%s", yNoDir)
 	}
@@ -61,6 +63,7 @@ func TestSuggestedCloudflareBlock_D1MigrationsOnlyWhenPresent(t *testing.T) {
 	resWithDir, _ := Sniff(withDir)
 	yWithDir := resWithDir.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, yWithDir)
+
 	if !strings.Contains(yWithDir, "migrations_dir: drizzle") {
 		t.Errorf("expected migrations_dir: drizzle when dir exists:\n%s", yWithDir)
 	}
@@ -76,6 +79,7 @@ func TestSuggestedCloudflareBlock_D1MigrationsOnlyWhenPresent(t *testing.T) {
 	resW, _ := Sniff(wranglerDir)
 	yW := resW.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, yW)
+
 	for _, frag := range []string{
 		"- { name: DB, ref: main-db }",
 		"- { name: AUDIT, ref: audit-db }",
@@ -100,6 +104,7 @@ func TestSuggestedCloudflareBlock_PartialKVIDsAndMultiKV(t *testing.T) {
 	res, _ := Sniff(dir)
 	y := res.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, y)
+
 	for _, frag := range []string{
 		"- { name: EXISTING, namespace_id: kv-real }",
 		"- { name: SESSIONS, ref: app-sessions }",
@@ -120,9 +125,11 @@ func TestSuggestedCloudflareBlock_HyperdriveExplicitAndMissingID(t *testing.T) {
 	resE, _ := Sniff(explicitDir)
 	yE := resE.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, yE)
+
 	if !strings.Contains(yE, "- { name: PG, id: hd-123 }") {
 		t.Errorf("missing explicit hyperdrive id:\n%s", yE)
 	}
+
 	if strings.Contains(yE, "origin_env: DATABASE_URL") {
 		t.Errorf("should not emit resources.hyperdrive when wrangler provides explicit id:\n%s", yE)
 	}
@@ -133,9 +140,11 @@ func TestSuggestedCloudflareBlock_HyperdriveExplicitAndMissingID(t *testing.T) {
 	resM, _ := Sniff(missingDir)
 	yM := resM.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, yM)
+
 	if strings.Contains(yM, "REPLACE_WITH_HYPERDRIVE_ID") {
 		t.Errorf("should use ref instead of placeholder:\n%s", yM)
 	}
+
 	if !strings.Contains(yM, "- { name: PG, ref: primary }") || !strings.Contains(yM, "- { name: primary, origin_env: DATABASE_URL }") {
 		t.Errorf("missing hyperdrive ref/resource:\n%s", yM)
 	}
@@ -150,6 +159,7 @@ func TestSuggestedCloudflareBlock_VectorizeAndQueues(t *testing.T) {
 	res, _ := Sniff(dir)
 	y := res.RenderNextDeployYAML("myapp")
 	assertValidNextDeployYAML(t, y)
+
 	for _, frag := range []string{
 		"vectorize:",
 		"- { name: MEM, index: memory-idx }",
@@ -169,6 +179,7 @@ func TestSuggestedCloudflareBlock_HeuristicPlaceholders(t *testing.T) {
 	write(t, dir, "package.json", `{"dependencies":{"@libsql/client":"^0.6.0"}}`)
 	write(t, dir, "db.ts", `const x: D1Database = null as any;`)
 	res, _ := Sniff(dir)
+
 	block := res.SuggestedCloudflareBlock()
 	if !strings.Contains(block, "d1:") || !strings.Contains(block, "ref: app-db") {
 		t.Errorf("heuristic D1 block wrong:\n%s", block)
@@ -180,13 +191,16 @@ func TestSuggestedCloudflareBlock_KVRefAndProvision(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "env.d.ts", `interface Env { CACHE: KVNamespace }`)
 	res, _ := Sniff(dir)
+
 	block := res.SuggestedCloudflareBlock()
 	if !strings.Contains(block, "ref: app-cache") {
 		t.Errorf("KV binding should use a ref:\n%s", block)
 	}
+
 	if !strings.Contains(block, "kv:\n          - { name: app-cache }") {
 		t.Errorf("KV resource not declared for provisioning:\n%s", block)
 	}
+
 	if strings.Contains(block, "REPLACE_WITH_KV_ID") {
 		t.Errorf("KV should auto-provision, not use a placeholder:\n%s", block)
 	}
@@ -196,6 +210,7 @@ func TestSuggestedCloudflareBlock_KVExplicitIDFromWrangler(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "wrangler.jsonc", `{ "kv_namespaces": [{ "binding": "CACHE", "id": "kv-real" }] }`)
 	res, _ := Sniff(dir)
+
 	block := res.SuggestedCloudflareBlock()
 	if !strings.Contains(block, "namespace_id: kv-real") {
 		t.Errorf("explicit KV id should be used:\n%s", block)
@@ -210,6 +225,7 @@ func TestSuggestedCloudflareBlock_ProtectionWhenAuth(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "package.json", `{"dependencies":{"better-auth":"^1.0.0"}}`)
 	res, _ := Sniff(dir)
+
 	block := res.SuggestedCloudflareBlock()
 	for _, frag := range []string{
 		"protection:",
@@ -223,12 +239,14 @@ func TestSuggestedCloudflareBlock_ProtectionWhenAuth(t *testing.T) {
 			t.Errorf("protection block missing %q\n%s", frag, block)
 		}
 	}
+
 	assertValidNextDeployYAML(t, res.RenderNextDeployYAML("myapp"))
 }
 
 func TestSuggestedCloudflareBlock_EmptyWhenNothingDetected(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "app/page.tsx", `export default function P(){return null}`)
+
 	res, _ := Sniff(dir)
 	if got := res.SuggestedCloudflareBlock(); got != "" {
 		t.Errorf("expected empty block, got:\n%s", got)
@@ -242,6 +260,7 @@ func TestSummary_MentionsWranglerSourceAndResources(t *testing.T) {
 binding="DB"
 database_name="app-db"`)
 	res, _ := Sniff(dir)
+
 	s := res.Summary()
 	if !strings.Contains(s, "wrangler.toml") || !strings.Contains(s, "d1") {
 		t.Errorf("summary missing source/resource: %q", s)
@@ -253,6 +272,7 @@ func TestRenderNextDeployYAML_DetectedAndEmpty(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "wrangler.jsonc", `{ "d1_databases": [{ "binding": "DB", "database_id": "u1" }] }`)
 	res, _ := Sniff(dir)
+
 	y := res.RenderNextDeployYAML("myapp")
 	for _, frag := range []string{"name: myapp", "provider: cloudflare", "cloudflare:", "d1:"} {
 		if !strings.Contains(y, frag) {
@@ -271,10 +291,12 @@ func TestRenderNextDeployYAML_DetectedAndEmpty(t *testing.T) {
 	empty := t.TempDir()
 	write(t, empty, "app/page.tsx", `export default function P(){return null}`)
 	er, _ := Sniff(empty)
+
 	ey := er.RenderNextDeployYAML("bare")
 	if !strings.Contains(ey, "compatibility_date") {
 		t.Errorf("minimal yaml missing cloudflare stub:\n%s", ey)
 	}
+
 	assertValidNextDeployYAML(t, ey)
 }
 
@@ -283,10 +305,13 @@ func TestRenderNextDeployYAML_DetectedAndEmpty(t *testing.T) {
 // mis-indented YAML that the loader rejects).
 func assertValidNextDeployYAML(t *testing.T, s string) {
 	t.Helper()
+
 	var c config.NextDeployConfig
-	if err := yaml.Unmarshal([]byte(s), &c); err != nil {
+	err := yaml.Unmarshal([]byte(s), &c)
+	if err != nil {
 		t.Fatalf("generated config is not valid YAML: %v\n%s", err, s)
 	}
+
 	if c.Serverless == nil || c.Serverless.Provider != "cloudflare" {
 		t.Errorf("expected serverless.provider=cloudflare, got %+v\n%s", c.Serverless, s)
 	}
@@ -295,6 +320,7 @@ func assertValidNextDeployYAML(t *testing.T, s string) {
 func TestSummary_EmptyProject(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "app/page.tsx", `export default function P(){return null}`)
+
 	res, _ := Sniff(dir)
 	if !strings.Contains(res.Summary(), "No Cloudflare resources detected") {
 		t.Errorf("unexpected summary: %q", res.Summary())

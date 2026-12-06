@@ -27,6 +27,7 @@ func IsTurbopackOutput(standaloneDir string) bool {
 		filepath.Join(standaloneDir, ".next", "server", "chunks"),
 		filepath.Join(standaloneDir, ".next", "server", "chunks", "ssr"),
 	}
+
 	return slices.ContainsFunc(candidates, hasTurbopackMarker)
 }
 
@@ -38,6 +39,7 @@ func hasTurbopackMarker(dir string) bool {
 	if err != nil {
 		return false
 	}
+
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, "[turbopack]") ||
@@ -45,5 +47,6 @@ func hasTurbopackMarker(dir string) bool {
 			return true
 		}
 	}
+
 	return false
 }

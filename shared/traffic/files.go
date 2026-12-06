@@ -26,34 +26,44 @@ func DiscoverLogs(base string, since time.Time) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	type rotated struct {
 		path string
 		n    int
 	}
+
 	var rs []rotated
+
 	for _, m := range matches {
 		suffix := strings.TrimSuffix(strings.TrimPrefix(m, base+"."), ".gz")
+
 		n, err := strconv.Atoi(suffix)
 		if err != nil {
 			continue
 		}
+
 		if !since.IsZero() {
 			if info, err := os.Stat(m); err == nil && info.ModTime().Before(since) {
 				continue
 			}
 		}
+
 		rs = append(rs, rotated{m, n})
 	}
+
 	sort.Slice(rs, func(i, j int) bool { return rs[i].n > rs[j].n })
+
 	out := make([]string, 0, len(rs)+1)
 	for _, r := range rs {
 		out = append(out, r.path)
 	}
+
 	if _, err := os.Stat(base); err == nil {
 		out = append(out, base)
 	} else if len(out) == 0 {
 		return nil, err
 	}
+
 	return out, nil
 }
 
@@ -68,14 +78,18 @@ type FileSource struct {
 // first pass only so they aren't double-reported.
 func (f *FileSource) Source() Source {
 	pass := 0
+
 	return func(fn func(Entry) error) error {
 		pass++
+
 		f.counting = pass == 1
 		for _, p := range f.Paths {
-			if err := f.readFile(p, fn); err != nil {
+			err := f.readFile(p, fn)
+			if err != nil {
 				return err
 			}
 		}
+
 		return nil
 	}
 }
@@ -86,6 +100,7 @@ func (f *FileSource) readFile(path string, fn func(Entry) error) error {
 		return err
 	}
 	defer file.Close()
+
 	var r io.Reader = file
 	if strings.HasSuffix(path, ".gz") {
 		gz, err := gzip.NewReader(file)
@@ -93,8 +108,10 @@ func (f *FileSource) readFile(path string, fn func(Entry) error) error {
 			return err
 		}
 		defer gz.Close()
+
 		r = gz
 	}
+
 	return f.readLines(r, fn)
 }
 
@@ -109,11 +126,13 @@ func (f *FileSource) readLines(r io.Reader, fn func(Entry) error) error {
 					f.ParseErrors++
 				}
 			} else if ok {
-				if ferr := fn(e); ferr != nil {
+				ferr := fn(e)
+				if ferr != nil {
 					return ferr
 				}
 			}
 		}
+
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -122,84 +141,104 @@ func (f *FileSource) readLines(r io.Reader, fn func(Entry) error) error {
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				return nil
 			}
+
 			return err
 		}
 	}
 }
 
 // Follow tails path from its end, calling fn for each new entry until ctx is
-// cancelled. It survives logrotate's copytruncate (file shrinks → restart at
+// canceled. It survives logrotate's copytruncate (file shrinks → restart at
 // 0) and rename-style rotation (inode changes → reopen).
 func Follow(ctx context.Context, path string, poll time.Duration, fn func(Entry) error) error {
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
+
 	var (
 		file   *os.File
 		offset int64
 		info   os.FileInfo
 	)
+
 	open := func(seekEnd bool) error {
 		if file != nil {
 			_ = file.Close()
 		}
+
 		f, err := os.Open(path) // #nosec G304
 		if err != nil {
 			return err
 		}
+
 		file = f
 		info, _ = f.Stat()
+
 		offset = 0
 		if seekEnd && info != nil {
 			offset = info.Size()
 		}
+
 		return nil
 	}
-	if err := open(true); err != nil {
+	err := open(true)
+	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
 
 	var partial []byte
+
 	buf := make([]byte, 64*1024)
+
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
+
 	for {
 		cur, err := os.Stat(path)
 		if err == nil {
 			if !os.SameFile(cur, info) {
-				if err := open(false); err != nil {
+				err := open(false)
+				if err != nil {
 					return err
 				}
+
 				partial = nil
 			} else if cur.Size() < offset {
-				offset = 0 // copytruncate
+				offset = 0 // copytruncate.
 				partial = nil
 			}
 		}
+
 		for {
 			n, rerr := file.ReadAt(buf, offset)
 			if n > 0 {
 				offset += int64(n)
+
 				partial = append(partial, buf[:n]...)
 				for {
 					i := bytes.IndexByte(partial, '\n')
 					if i < 0 {
 						break
 					}
+
 					line := partial[:i+1]
 					partial = partial[i+1:]
+
 					if e, ok, perr := ParseLine(line); perr == nil && ok {
-						if ferr := fn(e); ferr != nil {
+						ferr := fn(e)
+						if ferr != nil {
 							return ferr
 						}
 					}
 				}
 			}
+
 			if rerr != nil || n < len(buf) {
 				break
 			}
 		}
+
 		select {
 		case <-ctx.Done():
 			return nil

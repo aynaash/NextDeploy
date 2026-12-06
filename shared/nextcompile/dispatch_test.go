@@ -46,13 +46,16 @@ func TestRouteToRegex(t *testing.T) {
 
 func runRouteRegexCase(t *testing.T, tc routeRegexCase) {
 	t.Helper()
+
 	got, params := routeToRegex(tc.route)
 	if tc.wantRegex != "" && got != tc.wantRegex {
 		t.Errorf("regex: got %s, want %s", got, tc.wantRegex)
 	}
+
 	if !stringSlicesEqual(params, tc.wantParams) {
 		t.Errorf("params: got %v, want %v", params, tc.wantParams)
 	}
+
 	goPattern := strings.ReplaceAll(got[1:len(got)-1], `\/`, `/`)
 	re := regexp.MustCompile(goPattern)
 	assertMatches(t, re, goPattern, tc.matchOK, tc.matchFail)
@@ -60,11 +63,13 @@ func runRouteRegexCase(t *testing.T, tc routeRegexCase) {
 
 func assertMatches(t *testing.T, re *regexp.Regexp, pattern string, ok, fail []string) {
 	t.Helper()
+
 	for _, v := range ok {
 		if !re.MatchString(v) {
 			t.Errorf("expected match for %q against %s", v, pattern)
 		}
 	}
+
 	for _, v := range fail {
 		if re.MatchString(v) {
 			t.Errorf("expected no match for %q against %s", v, pattern)
@@ -86,6 +91,7 @@ func TestDynamicSpecificity(t *testing.T) {
 		if tc.aMoreThan && sa <= sb {
 			t.Errorf("expected %q (score %d) > %q (score %d)", tc.a, sa, tc.b, sb)
 		}
+
 		if !tc.aMoreThan && sa >= sb {
 			t.Errorf("expected %q (score %d) < %q (score %d)", tc.a, sa, tc.b, sb)
 		}
@@ -109,6 +115,7 @@ func TestRenderDispatchTable_StaticAndDynamic(t *testing.T) {
 	if !strings.Contains(src, `"/": { kind: "page", usesRSC: false, hasActions: false, ppr: false,`) {
 		t.Errorf("missing root entry:\n%s", src)
 	}
+
 	if !strings.Contains(src, `"/api/users": { kind: "api", usesRSC: false, hasActions: false, ppr: false,`) {
 		t.Errorf("missing api entry:\n%s", src)
 	}
@@ -147,18 +154,22 @@ func TestEmitDispatchTable_NestedOutDirUsesDeeperImportPrefix(t *testing.T) {
 	refs := []ModuleRef{
 		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: ".next/server/app/page.js"},
 	}
+
 	path, err := EmitDispatchTable(refs, nil, outDir, standalone, ".next")
 	if err != nil {
 		t.Fatalf("EmitDispatchTable: %v", err)
 	}
+
 	data, err := os.ReadFile(path) // #nosec G304
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	got := string(data)
 	if !strings.Contains(got, `import("../../.next/server/app/page.js")`) {
 		t.Errorf("expected ../../ prefix for nested OutDir, got:\n%s", got)
 	}
+
 	if strings.Contains(got, `import("../.next/server/app/page.js")`) {
 		t.Errorf("nested OutDir still emits single-../ prefix:\n%s", got)
 	}
@@ -189,17 +200,21 @@ func TestEmitDispatchTable_WritesFile(t *testing.T) {
 	refs := []ModuleRef{
 		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"},
 	}
+
 	path, err := EmitDispatchTable(refs, nil, dir, "", ".next")
 	if err != nil {
 		t.Fatalf("EmitDispatchTable: %v", err)
 	}
+
 	if exp := filepath.Join(dir, "_nextdeploy", "dispatch.mjs"); path != exp {
 		t.Errorf("path: got %s, want %s", path, exp)
 	}
+
 	data, err := os.ReadFile(path) // #nosec G304
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !strings.Contains(string(data), "export const staticTable") {
 		t.Errorf("file content:\n%s", data)
 	}
@@ -224,6 +239,7 @@ func TestRenderEntryFields_EmitsBootstrapChunks(t *testing.T) {
 		},
 	}
 	got := renderEntryFields(r, "../")
+
 	want := `bootstrap: ["static/chunks/webpack-5adebf9f62dc3001.js", ` +
 		`"static/chunks/main-app-da1490cb1b408188.js", ` +
 		`"static/chunks/app/page-e1e2856be569970d.js"]`
@@ -283,6 +299,7 @@ func TestRenderEntryFields_EmitsStylesheetsInCascadeOrder(t *testing.T) {
 		UsesRSC:          true,
 		StylesheetChunks: []string{"static/css/root.css", "static/css/page.css"},
 	}
+
 	got := renderEntryFields(r, "../")
 	if want := `css: ["static/css/root.css", "static/css/page.css"]`; !strings.Contains(got, want) {
 		t.Errorf("entry fields missing css list.\ngot:  %s\nwant substring: %s", got, want)
@@ -321,6 +338,7 @@ func TestStringArrayLiteral(t *testing.T) {
 
 func TestEscapeRegexLiteral_CompleteMetachars(t *testing.T) {
 	got := escapeRegexLiteral(`a\b/c[d]{e}.f+g`)
+
 	want := `a\\b\/c\[d\]\{e\}\.f\+g`
 	if got != want {
 		t.Errorf("escapeRegexLiteral got %q, want %q", got, want)
@@ -331,10 +349,12 @@ func stringSlicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
+
 	for i := range a {
 		if a[i] != b[i] {
 			return false
 		}
 	}
+
 	return true
 }

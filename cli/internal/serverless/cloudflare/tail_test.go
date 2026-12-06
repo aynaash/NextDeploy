@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/cli/internal/logs"
 )
 
 func TestFormatTailEvent_SimpleVsRawAndFilters(t *testing.T) {
@@ -39,20 +40,24 @@ func TestFormatTailEvent_SimpleVsRawAndFilters(t *testing.T) {
 		QuietAssets: true,
 		NDJSONOut:   &ndjsonBuf,
 	})
+
 	simpleOut := simpleBuf.String()
 	for _, want := range []string{"[APP]", "Cause:", "Hint:", "Detail:", "externalRequire"} {
 		if !strings.Contains(simpleOut, want) {
 			t.Errorf("simple tail output missing %q:\n%s", want, simpleOut)
 		}
 	}
+
 	if strings.Count(simpleOut, "Detail:") != 1 || strings.Count(simpleOut, "worker.mjs:3:12269") != 1 {
 		t.Errorf("expected duplicate stack fragments to be collapsed into 1 Detail line in simple mode:\n%s", simpleOut)
 	}
 
 	var rec logs.ErrRecord
-	if err := json.Unmarshal(bytes.TrimSpace(ndjsonBuf.Bytes()), &rec); err != nil {
+	err := json.Unmarshal(bytes.TrimSpace(ndjsonBuf.Bytes()), &rec)
+	if err != nil {
 		t.Fatalf("invalid NDJSON output: %v", err)
 	}
+
 	if rec.Owner != logs.OwnerApp || rec.Status != 500 {
 		t.Errorf("unexpected NDJSON record: %+v", rec)
 	}
@@ -60,6 +65,7 @@ func TestFormatTailEvent_SimpleVsRawAndFilters(t *testing.T) {
 	// Raw mode prints all log entries verbatim alongside the owner badge.
 	var rawBuf bytes.Buffer
 	formatTailEvent(&rawBuf, ev, TailOptions{Raw: true})
+
 	if strings.Count(rawBuf.String(), "[error]") != 3 {
 		t.Errorf("raw mode should print all 3 log entries, got:\n%s", rawBuf.String())
 	}
@@ -67,6 +73,7 @@ func TestFormatTailEvent_SimpleVsRawAndFilters(t *testing.T) {
 	// OwnerFilter excludes non-matching owners.
 	var filteredBuf bytes.Buffer
 	formatTailEvent(&filteredBuf, ev, TailOptions{OwnerFilter: logs.OwnerNextDeploy})
+
 	if filteredBuf.Len() != 0 {
 		t.Errorf("expected OwnerFilter=NEXTDEPLOY to skip APP event, got:\n%s", filteredBuf.String())
 	}
@@ -79,8 +86,10 @@ func TestFormatTailEvent_SimpleVsRawAndFilters(t *testing.T) {
 			Response: &CFTailResponse{Status: 200},
 		},
 	}
+
 	var assetBuf bytes.Buffer
 	formatTailEvent(&assetBuf, assetEv, TailOptions{QuietAssets: true})
+
 	if assetBuf.Len() != 0 {
 		t.Errorf("expected QuietAssets to hide static 200, got:\n%s", assetBuf.String())
 	}
@@ -126,6 +135,7 @@ func TestTelemetryEventToExportEntry(t *testing.T) {
 	if entry.Metadata.RequestID != "req-1" || entry.Source.Level != "error" || entry.Source.MessageString() != "TypeError: boom" {
 		t.Fatalf("unexpected mapped entry metadata/source: %+v", entry)
 	}
+
 	if entry.Workers.Event.Response.Status != 500 || entry.Workers.Event.Request.CF.Country != "KE" {
 		t.Fatalf("unexpected mapped worker event: %+v", entry.Workers)
 	}

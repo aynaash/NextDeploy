@@ -41,14 +41,14 @@ const (
 
 // Event is the entire telemetry payload. Anonymous by construction.
 type Event struct {
-	ID      string `json:"id"`      // random per-install UUID — not identifying
-	Event   string `json:"event"`   // e.g. "ship.success"
-	Target  string `json:"target"`  // vps | aws | cloudflare | other
-	Version string `json:"version"` // nextdeploy version
-	OS      string `json:"os"`      // runtime.GOOS
-	Arch    string `json:"arch"`    // runtime.GOARCH
-	TS      int64  `json:"ts"`      // unix seconds
-	Nonce   string `json:"nonce"`   // random per-event — replay protection / dedup
+	ID      string `json:"id"`      // random per-install UUID — not identifying.
+	Event   string `json:"event"`   // e.g. "ship.success".
+	Target  string `json:"target"`  // vps | aws | cloudflare | other.
+	Version string `json:"version"` // nextdeploy version.
+	OS      string `json:"os"`      // runtime.GOOS.
+	Arch    string `json:"arch"`    // runtime.GOARCH.
+	TS      int64  `json:"ts"`      // unix seconds.
+	Nonce   string `json:"nonce"`   // random per-event — replay protection / dedup.
 }
 
 // signingKeyB64 is a base64-encoded Ed25519 private key (seed or full key),
@@ -75,11 +75,14 @@ func sign(ev *Event) string {
 	if signingKeyB64 == "" {
 		return ""
 	}
+
 	raw, err := base64.StdEncoding.DecodeString(signingKeyB64)
 	if err != nil {
 		return ""
 	}
+
 	var priv ed25519.PrivateKey
+
 	switch len(raw) {
 	case ed25519.SeedSize:
 		priv = ed25519.NewKeyFromSeed(raw)
@@ -88,6 +91,7 @@ func sign(ev *Event) string {
 	default:
 		return ""
 	}
+
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(canonical(ev))))
 }
 
@@ -98,6 +102,7 @@ func RecordShipSuccess(target, version string) {
 	if !Enabled() {
 		return
 	}
+
 	maybePrintNotice()
 	send(&Event{
 		ID:      installID(),
@@ -118,15 +123,18 @@ func Enabled() bool {
 	case "1", "true", "yes":
 		return false
 	}
+
 	switch strings.ToLower(os.Getenv("NEXTDEPLOY_TELEMETRY")) {
 	case "0", "false", "off", "no":
 		return false
 	}
+
 	if dir, err := configDir(); err == nil {
 		if _, err := os.Stat(filepath.Join(dir, disabledMarker)); err == nil {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -136,9 +144,11 @@ func Disable() error {
 	if err != nil {
 		return err
 	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+
 	return os.WriteFile(filepath.Join(dir, disabledMarker), []byte("disabled\n"), 0o600)
 }
 
@@ -148,9 +158,11 @@ func Enable() error {
 	if err != nil {
 		return err
 	}
+
 	if err := os.Remove(filepath.Join(dir, disabledMarker)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+
 	return nil
 }
 
@@ -159,6 +171,7 @@ func StatusLine() string {
 	if Enabled() {
 		return "telemetry is ON (anonymous). Disable with: nextdeploy telemetry off"
 	}
+
 	return "telemetry is OFF."
 }
 
@@ -180,6 +193,7 @@ func configDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	return filepath.Join(dir, "nextdeploy"), nil
 }
 
@@ -190,16 +204,19 @@ func installID() string {
 	if err != nil {
 		return randomID()
 	}
+
 	path := filepath.Join(dir, idFile)
 	if b, err := os.ReadFile(path); err == nil {
 		if id := strings.TrimSpace(string(b)); id != "" {
 			return id
 		}
 	}
+
 	id := randomID()
 	if err := os.MkdirAll(dir, 0o700); err == nil {
 		_ = os.WriteFile(path, []byte(id), 0o600)
 	}
+
 	return id
 }
 
@@ -208,6 +225,7 @@ func randomID() string {
 	if _, err := rand.Read(b); err != nil {
 		return "unknown"
 	}
+
 	return hex.EncodeToString(b)
 }
 
@@ -223,11 +241,14 @@ func maybePrintNotice() {
 	if err != nil {
 		return
 	}
+
 	marker := filepath.Join(dir, noticeMarker)
 	if _, err := os.Stat(marker); err == nil {
-		return // already shown
+		return // already shown.
 	}
+
 	fmt.Fprint(os.Stderr, noticeText)
+
 	if err := os.MkdirAll(dir, 0o700); err == nil {
 		_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	}
@@ -238,24 +259,31 @@ func send(ev *Event) {
 	if err != nil {
 		return
 	}
+
 	endpoint := os.Getenv("NEXTDEPLOY_TELEMETRY_URL")
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body)) // #nosec G107 -- telemetry endpoint, intentionally overridable via env
 	if err != nil {
 		return
 	}
+
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "nextdeploy-telemetry/"+ev.Version)
+
 	if sig := sign(ev); sig != "" {
-		req.Header.Set("X-NextDeploy-Signature", "ed25519="+sig)
+		req.Header.Set("X-Nextdeploy-Signature", "ed25519="+sig)
 	}
+
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return
 	}
+
 	_ = resp.Body.Close()
 }

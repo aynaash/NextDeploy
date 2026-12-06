@@ -34,19 +34,24 @@ func TestParseNextVersion(t *testing.T) {
 
 func runParseCase(t *testing.T, tc parseCase) {
 	t.Helper()
+
 	v, err := parseNextVersion(tc.in)
 	if tc.wantErr {
 		if err == nil {
 			t.Fatalf("expected error for %q, got %+v", tc.in, v)
 		}
+
 		return
 	}
+
 	if err != nil {
 		t.Fatalf("unexpected error for %q: %v", tc.in, err)
 	}
+
 	if v.Major != tc.major || v.Minor != tc.minor || v.Patch != tc.patch {
 		t.Errorf("got %d.%d.%d, want %d.%d.%d", v.Major, v.Minor, v.Patch, tc.major, tc.minor, tc.patch)
 	}
+
 	if v.Raw != tc.in {
 		t.Errorf("Raw not preserved: got %q, want %q", v.Raw, tc.in)
 	}
@@ -60,8 +65,8 @@ func TestRuntimeVariant(t *testing.T) {
 		{13, "v13"},
 		{14, "v14"},
 		{15, "v15"},
-		{16, "v15"}, // newer defaults forward
-		{12, "v14"}, // older defaults to safe middle
+		{16, "v15"}, // newer defaults forward.
+		{12, "v14"}, // older defaults to safe middle.
 	}
 	for _, tc := range cases {
 		got := NextVersion{Major: tc.major}.RuntimeVariant()
@@ -85,9 +90,11 @@ func TestDetectVersions_AppPackageJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectVersions: %v", err)
 	}
+
 	if nv.Major != 14 || nv.Minor != 2 || nv.Patch != 3 {
 		t.Errorf("next: got %+v, want 14.2.3", nv)
 	}
+
 	if rv.Major != 18 || rv.Minor != 3 {
 		t.Errorf("react: got %+v, want 18.3.x", rv)
 	}
@@ -95,10 +102,12 @@ func TestDetectVersions_AppPackageJSON(t *testing.T) {
 
 func TestDetectVersions_NodeModulesNextPackage(t *testing.T) {
 	dir := t.TempDir()
+
 	nextDir := filepath.Join(dir, "node_modules", "next")
 	if err := os.MkdirAll(nextDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+
 	writeFile(t, filepath.Join(nextDir, "package.json"), `{
 		"name": "next",
 		"version": "15.0.0-canary.42",
@@ -109,12 +118,15 @@ func TestDetectVersions_NodeModulesNextPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectVersions: %v", err)
 	}
+
 	if nv.Major != 15 || nv.Raw != "15.0.0-canary.42" {
 		t.Errorf("next: got %+v, want 15.0.0-canary.42", nv)
 	}
+
 	if rv.Major != 19 {
 		t.Errorf("react: got %+v, want major=19", rv)
 	}
+
 	if nv.RuntimeVariant() != "v15" {
 		t.Errorf("runtime variant: got %q, want v15", nv.RuntimeVariant())
 	}
@@ -122,6 +134,7 @@ func TestDetectVersions_NodeModulesNextPackage(t *testing.T) {
 
 func TestDetectVersions_NotFound(t *testing.T) {
 	dir := t.TempDir()
+
 	_, _, err := DetectVersions(dir)
 	if err == nil {
 		t.Fatal("expected ErrVersionNotFound, got nil")
@@ -130,10 +143,14 @@ func TestDetectVersions_NotFound(t *testing.T) {
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+
+	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 }

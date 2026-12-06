@@ -11,29 +11,37 @@ import (
 // during `nextdeploy init`.
 func (r *Result) Summary() string {
 	var b strings.Builder
+
 	res := r.Resources()
 	if len(res) == 0 && len(r.Secrets) == 0 && len(r.Warnings) == 0 {
 		return "No Cloudflare resources detected — a minimal config was written."
 	}
+
 	if src := r.wranglerSource(); src != "" {
 		fmt.Fprintf(&b, "Read existing bindings from %s.\n", src)
 	}
+
 	for _, w := range r.Warnings {
 		fmt.Fprintf(&b, "Warning: %s\n", w)
 	}
+
 	if len(res) > 0 {
 		names := make([]string, len(res))
 		for i, x := range res {
 			names[i] = string(x)
 		}
+
 		fmt.Fprintf(&b, "Detected resources: %s\n", strings.Join(names, ", "))
 	}
+
 	if len(r.Secrets) > 0 {
 		fmt.Fprintf(&b, "Server secrets to set: %s\n", strings.Join(r.Secrets, ", "))
 	}
+
 	if r.Auth {
 		b.WriteString("Auth library detected — added a disabled protection block (bind RATE_LIMIT KV and set enabled: true to activate).\n")
 	}
+
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -41,6 +49,7 @@ func (r *Result) wranglerSource() string {
 	if r.Wrangler != nil {
 		return r.Wrangler.Source
 	}
+
 	return ""
 }
 
@@ -68,6 +77,7 @@ func (r *Result) SuggestedCloudflareBlock() string {
 	if w != nil && w.CompatibilityDate != "" {
 		compDate = w.CompatibilityDate
 	}
+
 	fmt.Fprintf(&b, "      compatibility_date: %q\n", compDate)
 
 	if w != nil && len(w.CompatibilityFlags) > 0 {
@@ -82,31 +92,40 @@ func (r *Result) SuggestedCloudflareBlock() string {
 		b.WriteString("      bindings:\n")
 		b.WriteString(bindings)
 	}
+
 	if resources != "" {
 		b.WriteString("      resources:\n")
 		b.WriteString(resources)
 	}
+
 	if hasMigrations {
 		b.WriteString("      migrations:\n")
+
 		for _, m := range w.Migrations {
 			fmt.Fprintf(&b, "        - tag: %s\n", m.Tag)
+
 			if len(m.NewSQLiteClasses) > 0 {
 				fmt.Fprintf(&b, "          new_sqlite_classes: [%s]\n", strings.Join(m.NewSQLiteClasses, ", "))
 			}
+
 			if len(m.NewClasses) > 0 {
 				fmt.Fprintf(&b, "          new_classes: [%s]\n", strings.Join(m.NewClasses, ", "))
 			}
+
 			if len(m.DeletedClasses) > 0 {
 				fmt.Fprintf(&b, "          deleted_classes: [%s]\n", strings.Join(m.DeletedClasses, ", "))
 			}
 		}
 	}
+
 	if hasCrons {
 		b.WriteString("      triggers:\n        crons:\n")
+
 		for _, cron := range w.Crons {
 			fmt.Fprintf(&b, "          - %q\n", cron)
 		}
 	}
+
 	if r.Auth {
 		b.WriteString(protectionBlock())
 	}
@@ -116,11 +135,13 @@ func (r *Result) SuggestedCloudflareBlock() string {
 
 func renderBindings(r *Result) string {
 	w := r.Wrangler
+
 	var b strings.Builder
 
-	// D1
+	// D1.
 	if w != nil && len(w.D1) > 0 {
 		b.WriteString("        d1:\n")
+
 		for _, d := range w.D1 {
 			if d.ID != "" {
 				fmt.Fprintf(&b, "          - { name: %s, id: %s }\n", d.Name, d.ID)
@@ -132,9 +153,10 @@ func renderBindings(r *Result) string {
 		b.WriteString("        d1:\n          - { name: DB, ref: app-db }\n")
 	}
 
-	// R2
+	// R2.
 	if w != nil && len(w.R2) > 0 {
 		b.WriteString("        r2:\n")
+
 		for _, x := range w.R2 {
 			fmt.Fprintf(&b, "          - { name: %s, bucket: %s }\n", x.Name, refName(x.Resource, "assets"))
 		}
@@ -146,6 +168,7 @@ func renderBindings(r *Result) string {
 	// provisioned namespace (declared under resources.kv).
 	if w != nil && len(w.KV) > 0 {
 		b.WriteString("        kv:\n")
+
 		for _, x := range w.KV {
 			if x.ID != "" {
 				fmt.Fprintf(&b, "          - { name: %s, namespace_id: %s }\n", x.Name, x.ID)
@@ -157,9 +180,10 @@ func renderBindings(r *Result) string {
 		b.WriteString("        kv:\n          - { name: CACHE, ref: app-cache }\n")
 	}
 
-	// Hyperdrive (BYO Postgres/MySQL)
+	// Hyperdrive (BYO Postgres/MySQL).
 	if w != nil && len(w.Hyperdrive) > 0 {
 		b.WriteString("        hyperdrive:\n")
+
 		for _, x := range w.Hyperdrive {
 			if x.ID != "" {
 				fmt.Fprintf(&b, "          - { name: %s, id: %s }\n", x.Name, x.ID)
@@ -171,9 +195,10 @@ func renderBindings(r *Result) string {
 		b.WriteString("        hyperdrive:\n          - { name: DB, ref: primary }\n")
 	}
 
-	// Vectorize
+	// Vectorize.
 	if w != nil && len(w.Vectorize) > 0 {
 		b.WriteString("        vectorize:\n")
+
 		for _, v := range w.Vectorize {
 			fmt.Fprintf(&b, "          - { name: %s, index: %s }\n", v.Name, refName(v.Resource, "app-index"))
 		}
@@ -181,28 +206,36 @@ func renderBindings(r *Result) string {
 		b.WriteString("        vectorize:\n          - { name: VECTORIZE, index: app-index }\n")
 	}
 
-	// Queues (producers & consumers)
+	// Queues (producers & consumers).
 	if w != nil && (len(w.Queues) > 0 || len(w.QueueConsumers) > 0) {
 		b.WriteString("        queues:\n")
+
 		if len(w.Queues) > 0 {
 			b.WriteString("          producers:\n")
+
 			for _, q := range w.Queues {
 				fmt.Fprintf(&b, "            - { name: %s, queue: %s }\n", q.Name, refName(q.Resource, "app-queue"))
 			}
 		}
+
 		if len(w.QueueConsumers) > 0 {
 			b.WriteString("          consumers:\n")
+
 			for _, c := range w.QueueConsumers {
 				fmt.Fprintf(&b, "            - queue: %s\n", c.Queue)
+
 				if c.MaxBatchSize > 0 {
 					fmt.Fprintf(&b, "              max_batch_size: %d\n", c.MaxBatchSize)
 				}
+
 				if c.MaxBatchTimeout > 0 {
 					fmt.Fprintf(&b, "              max_batch_timeout: %d\n", c.MaxBatchTimeout)
 				}
+
 				if c.MaxRetries > 0 {
 					fmt.Fprintf(&b, "              max_retries: %d\n", c.MaxRetries)
 				}
+
 				if c.DeadLetterQueue != "" {
 					fmt.Fprintf(&b, "              dead_letter_queue: %s\n", c.DeadLetterQueue)
 				}
@@ -212,9 +245,10 @@ func renderBindings(r *Result) string {
 		b.WriteString("        queues:\n          producers:\n            - { name: QUEUE, queue: app-queue }\n")
 	}
 
-	// Durable Objects
+	// Durable Objects.
 	if w != nil && len(w.DurableObjects) > 0 {
 		b.WriteString("        durable_objects:\n")
+
 		for _, do := range w.DurableObjects {
 			if do.Script != "" {
 				fmt.Fprintf(&b, "          - { name: %s, class_name: %s, script: %s }\n", do.Name, do.ClassName, do.Script)
@@ -226,12 +260,13 @@ func renderBindings(r *Result) string {
 		b.WriteString("        durable_objects:\n          - { name: DO, class_name: MyDurableObject }\n")
 	}
 
-	// AI
+	// AI.
 	if (w != nil && w.AI != "") || has(r, ResAI) {
 		name := "AI"
 		if w != nil && w.AI != "" {
 			name = w.AI
 		}
+
 		fmt.Fprintf(&b, "        ai:\n          - { name: %s }\n", name)
 	}
 
@@ -240,12 +275,14 @@ func renderBindings(r *Result) string {
 
 func renderResources(r *Result) string {
 	w := r.Wrangler
+
 	var b strings.Builder
 
 	// D1 databases to provision: only declare databases without an explicit ID,
 	// and only attach migrations_dir when wrangler declares it or the directory
 	// actually exists on disk (avoiding ENOENT in `plan`/`apply`).
 	var d1ToProvision []WranglerBinding
+
 	if w != nil && len(w.D1) > 0 {
 		for _, d := range w.D1 {
 			if d.ID == "" {
@@ -255,13 +292,16 @@ func renderResources(r *Result) string {
 	} else if has(r, ResD1) {
 		d1ToProvision = append(d1ToProvision, WranglerBinding{Resource: "app-db", MigrationsDir: r.MigrationsDir})
 	}
+
 	if len(d1ToProvision) > 0 {
 		b.WriteString("        d1:\n")
+
 		for _, d := range d1ToProvision {
 			migDir := d.MigrationsDir
 			if migDir == "" {
 				migDir = r.MigrationsDir
 			}
+
 			if migDir != "" {
 				fmt.Fprintf(&b, "          - { name: %s, migrations_dir: %s }\n", refName(d.Resource, "app-db"), migDir)
 			} else {
@@ -274,13 +314,16 @@ func renderResources(r *Result) string {
 	// entry already carries an explicit ID.
 	if w != nil && len(w.Hyperdrive) > 0 {
 		var hdNames []string
+
 		for _, h := range w.Hyperdrive {
 			if h.ID == "" {
 				hdNames = append(hdNames, refName(h.Resource, "primary"))
 			}
 		}
+
 		if len(hdNames) > 0 {
 			b.WriteString("        hyperdrive:\n")
+
 			for _, name := range hdNames {
 				fmt.Fprintf(&b, "          - { name: %s, origin_env: DATABASE_URL }\n", name)
 			}
@@ -292,6 +335,7 @@ func renderResources(r *Result) string {
 
 	// KV namespaces to provision — one resource per ID-less KV binding.
 	var kvNames []string
+
 	if w != nil && len(w.KV) > 0 {
 		for _, k := range w.KV {
 			if k.ID == "" {
@@ -301,8 +345,10 @@ func renderResources(r *Result) string {
 	} else if has(r, ResKV) {
 		kvNames = append(kvNames, "app-cache")
 	}
+
 	if len(kvNames) > 0 {
 		b.WriteString("        kv:\n")
+
 		for _, name := range kvNames {
 			fmt.Fprintf(&b, "          - { name: %s }\n", name)
 		}
@@ -311,6 +357,7 @@ func renderResources(r *Result) string {
 	// Queues to provision.
 	if w != nil && len(w.Queues) > 0 {
 		b.WriteString("        queues:\n")
+
 		for _, q := range w.Queues {
 			fmt.Fprintf(&b, "          - { name: %s }\n", refName(q.Resource, "app-queue"))
 		}
@@ -325,6 +372,7 @@ func renderResources(r *Result) string {
 		if w != nil && len(w.Vectorize) > 0 && w.Vectorize[0].Resource != "" {
 			idxName = w.Vectorize[0].Resource
 		}
+
 		fmt.Fprintf(&b, "        # vectorize (fill in immutable dimensions & metric, then uncomment):\n        # vectorize:\n        #   - { name: %s, dimensions: 1536, metric: cosine }\n", idxName)
 	}
 
@@ -356,6 +404,7 @@ func kvRefName(bindingName string) string {
 	if slug == "" || slug == "cache" {
 		return "app-cache"
 	}
+
 	return "app-" + slug
 }
 
@@ -367,6 +416,7 @@ func refName(v, def string) string {
 	if v != "" {
 		return v
 	}
+
 	return def
 }
 
@@ -377,11 +427,13 @@ func (r *Result) RenderNextDeployYAML(appName string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Generated by `nextdeploy init` from your existing app.\n")
 	fmt.Fprintf(&b, "app:\n  name: %s\n", appName)
+
 	if r.Wrangler != nil && len(r.Wrangler.CustomDomains) > 0 {
 		fmt.Fprintf(&b, "  domain: %q # detected from wrangler routes\n", r.Wrangler.CustomDomains[0])
 	} else {
 		b.WriteString(domainFieldYAML)
 	}
+
 	b.WriteString("\nserverless:\n  provider: cloudflare\n")
 
 	block := r.SuggestedCloudflareBlock()
@@ -392,6 +444,7 @@ func (r *Result) RenderNextDeployYAML(appName string) string {
 		// `serverless:` parent; dedent it so `cloudflare:` sits at 2 spaces.
 		b.WriteString(dedentBlock(block))
 	}
+
 	return b.String()
 }
 
@@ -407,6 +460,7 @@ func dedentBlock(s string) string {
 	for i, ln := range lines {
 		lines[i] = strings.TrimPrefix(ln, "  ")
 	}
+
 	return strings.Join(lines, "\n")
 }
 
@@ -415,5 +469,6 @@ func dedentBlock(s string) string {
 func (r *Result) SecretsChecklist() []string {
 	out := append([]string{}, r.Secrets...)
 	sort.Strings(out)
+
 	return out
 }

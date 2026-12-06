@@ -54,8 +54,10 @@ import (
 //	  "actions": { "<actionId>": { "module": "<moduleId>", "export": "...", "runtime": "node"|"edge" } }
 //	}
 
-const actionManifestSchemaVersion = "1"
-const upstreamActionManifestName = "server-reference-manifest.json"
+const (
+	actionManifestSchemaVersion = "1"
+	upstreamActionManifestName  = "server-reference-manifest.json"
+)
 
 // ActionRuntime is where the action was tagged to run in the upstream
 // manifest. We carry it forward so the runtime dispatcher could branch
@@ -98,15 +100,19 @@ func DetectServerActions(standaloneDir, distDir string) (*ActionManifest, error)
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	candidates := []string{
 		filepath.Join(standaloneDir, distDir, "server", upstreamActionManifestName),
 		filepath.Join(standaloneDir, "server", upstreamActionManifestName),
 	}
+
 	var data []byte
+
 	for _, c := range candidates {
 		b, readErr := os.ReadFile(c) // #nosec G304
 		if readErr == nil {
 			data = b
+
 			break
 		}
 		// A genuinely-absent candidate is expected (most apps have no actions) —
@@ -117,6 +123,7 @@ func DetectServerActions(standaloneDir, distDir string) (*ActionManifest, error)
 			return nil, fmt.Errorf("read %s: %w", c, readErr)
 		}
 	}
+
 	if data == nil {
 		return nil, ErrNoActionManifest
 	}
@@ -152,18 +159,21 @@ func moduleIDFromWorker(raw json.RawMessage) (string, bool) {
 	if json.Unmarshal(raw, &s) == nil {
 		return s, true
 	}
+
 	var obj struct {
 		ModuleID json.RawMessage `json:"moduleId"`
 	}
 	if json.Unmarshal(raw, &obj) == nil && len(obj.ModuleID) > 0 {
 		return strings.Trim(string(obj.ModuleID), `"`), true
 	}
+
 	return "", false
 }
 
 func parseUpstreamManifest(data []byte) (*ActionManifest, error) {
 	var up upstreamManifest
-	if err := json.Unmarshal(data, &up); err != nil {
+	err := json.Unmarshal(data, &up)
+	if err != nil {
 		return nil, fmt.Errorf("parse server-reference-manifest: %w", err)
 	}
 
@@ -183,6 +193,7 @@ func parseUpstreamManifest(data []byte) (*ActionManifest, error) {
 						continue
 					}
 				}
+
 				moduleID, _ := moduleIDFromWorker(raw)
 				out.Actions[actionID] = Action{
 					ID:      actionID,
@@ -221,13 +232,16 @@ func stabilize(out *ActionManifest, up upstreamManifest) {
 			if current.Runtime != runtime {
 				continue
 			}
+
 			var modules []string
 			for m := range entry.Workers {
 				modules = append(modules, m)
 			}
+
 			if len(modules) == 0 {
 				continue
 			}
+
 			sort.Strings(modules)
 			chosen := modules[0]
 			moduleID, _ := moduleIDFromWorker(entry.Workers[chosen])
@@ -252,18 +266,23 @@ func EmitActionManifest(m *ActionManifest, outDir string) (string, error) {
 	if m == nil {
 		m = &ActionManifest{SchemaVersion: actionManifestSchemaVersion, Actions: map[string]Action{}}
 	}
+
 	dir := filepath.Join(outDir, "_nextdeploy")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
+
 	path := filepath.Join(dir, "action_manifest.json")
+
 	buf, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal action manifest: %w", err)
 	}
+
 	buf = append(buf, '\n')
 	if err := os.WriteFile(path, buf, 0o640); err != nil {
 		return "", fmt.Errorf("write action manifest: %w", err)
 	}
+
 	return path, nil
 }

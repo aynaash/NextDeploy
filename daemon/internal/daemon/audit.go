@@ -1,4 +1,4 @@
-// Package daemon is the main daemon at vps
+// Package daemon is the main daemon at vps.
 package daemon
 
 import (
@@ -23,8 +23,9 @@ type AuditLogger struct {
 }
 
 func NewAuditLogger(path string) *AuditLogger {
-	// Ensure log directory exists
+	// Ensure log directory exists.
 	_ = os.MkdirAll(filepath.Dir(path), 0o750)
+
 	return &AuditLogger{path: path}
 }
 
@@ -36,6 +37,7 @@ func (al *AuditLogger) Log(entry AuditEntry) {
 	data, err := json.Marshal(entry)
 	if err != nil {
 		log.Printf("[audit] Error marshaling audit entry: %v", err)
+
 		return
 	}
 
@@ -44,6 +46,7 @@ func (al *AuditLogger) Log(entry AuditEntry) {
 	f, err := os.OpenFile(al.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		log.Printf("[audit] Error opening audit log: %v", err)
+
 		return
 	}
 	defer f.Close()

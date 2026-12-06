@@ -56,9 +56,11 @@ func newResourceMap() *resourceMap {
 func (r *resourceMap) markCreated(kind, name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	if r.created == nil {
 		r.created = map[string]bool{}
 	}
+
 	r.created[kind+":"+name] = true
 }
 
@@ -66,6 +68,7 @@ func (r *resourceMap) markCreated(kind, name string) {
 func (r *resourceMap) setJurisdiction(kind, name, jurisdiction string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	key := kind + ":" + name
 	meta := r.m[key]
 	meta.Jurisdiction = jurisdiction
@@ -97,9 +100,11 @@ func resolveAdopted(kind string, created bool, prior *cfstate.Record, hadPrior b
 	if !adoptionTrackedKinds[kind] || created {
 		return false
 	}
+
 	if hadPrior {
 		return prior.Adopted
 	}
+
 	return true
 }
 
@@ -110,13 +115,16 @@ func (r *resourceMap) set(kind, name, id string) {
 func (r *resourceMap) setWithMeta(kind, name, id, configHash string, protected bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	r.m[kind+":"+name] = resourceMeta{ID: id, ConfigHash: configHash, Protected: protected}
 }
 
 func (r *resourceMap) get(kind, name string) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
 	meta, ok := r.m[kind+":"+name]
+
 	return meta.ID, ok
 }
 
@@ -124,12 +132,15 @@ func (r *resourceMap) get(kind, name string) (string, bool) {
 func (r *resourceMap) snapshot() map[string]resourceMeta {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
 	out := make(map[string]resourceMeta, len(r.m))
 	maps.Copy(out, r.m)
+
 	for k, meta := range out {
 		meta.Created = r.created[k]
 		out[k] = meta
 	}
+
 	return out
 }
 
@@ -141,16 +152,21 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 	if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil || cfg.Serverless.Cloudflare.Resources == nil {
 		return nil
 	}
+
 	res := cfg.Serverless.Cloudflare.Resources
 	if p.remoteStateEnabled() {
 		bucket := p.getBucketName(cfg)
-		if err := p.ensureR2BucketExists(ctx, bucket); err != nil {
+		err := p.ensureR2BucketExists(ctx, bucket)
+		if err != nil {
 			return fmt.Errorf("ensure R2 bucket for remote state: %w", err)
 		}
-		if err := p.SyncResourceState(ctx, cfg); err != nil {
+
+		err = p.SyncResourceState(ctx, cfg)
+		if err != nil {
 			return err
 		}
 	}
+
 	if p.provisioned == nil {
 		p.provisioned = newResourceMap()
 	}
@@ -159,13 +175,15 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 	// provision would leave already-created (paid) resources unrecorded and
 	// invisible to orphan detection / `nextdeploy destroy`.
 	defer func() {
-		if err := p.persistResourceState(ctx, cfg); err != nil {
+		err := p.persistResourceState(ctx, cfg)
+		if err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("persist resource state: %w", err))
 		}
 	}()
 
 	for _, drv := range p.resourceDrivers() {
-		if err := drv.Apply(ctx, cfg, p.provisioned); err != nil {
+		err := drv.Apply(ctx, cfg, p.provisioned)
+		if err != nil {
 			return fmt.Errorf("%s: %w", drv.Kind(), err)
 		}
 	}
@@ -175,6 +193,7 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("d1 %q: %w", d.Name, err)
 		}
+
 		p.provisioned.setWithMeta("d1", d.Name, id, "", d.Protect)
 	}
 
@@ -183,6 +202,7 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("kv %q: %w", k.Name, err)
 		}
+
 		p.provisioned.setWithMeta("kv", k.Name, id, "", k.Protect)
 	}
 
@@ -191,6 +211,7 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("hyperdrive %q: %w", h.Name, err)
 		}
+
 		p.provisioned.setWithMeta("hyperdrive", h.Name, id, cfgHash, false)
 	}
 
@@ -199,6 +220,7 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("queue %q: %w", q.Name, err)
 		}
+
 		p.provisioned.set("queue", q.Name, id)
 	}
 
@@ -207,6 +229,7 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("vectorize %q: %w", v.Name, err)
 		}
+
 		p.provisioned.set("vectorize", v.Name, id)
 	}
 
@@ -215,17 +238,20 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 		if err != nil {
 			return fmt.Errorf("ai_gateway %q: %w", g.Slug, err)
 		}
+
 		p.provisioned.set("ai_gateway", g.Slug, slug)
 	}
 
 	for _, d := range res.DNS {
-		if err := p.ensureDNSRecord(ctx, d); err != nil {
+		err := p.ensureDNSRecord(ctx, d)
+		if err != nil {
 			return fmt.Errorf("dns %s/%s: %w", d.Type, d.Name, err)
 		}
 	}
 
 	if res.ZoneSettings != nil {
-		if err := p.ensureZoneSettings(ctx, *res.ZoneSettings); err != nil {
+		err := p.ensureZoneSettings(ctx, *res.ZoneSettings)
+		if err != nil {
 			return fmt.Errorf("zone_settings: %w", err)
 		}
 	}
@@ -241,6 +267,7 @@ func (p *CloudflareProvider) cfStatePath() string {
 	if p.isProductionEnv() {
 		return ".nextdeploy/cf-state.json.enc"
 	}
+
 	return fmt.Sprintf(".nextdeploy/cf-state.%s.json.enc", p.environment)
 }
 
@@ -260,18 +287,23 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 		if p.apiToken == "" {
 			return "", false
 		}
+
 		key, err := p.cfStateEncryptionKey()
 		if err != nil {
 			return "", false
 		}
+
 		manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
 		if err != nil {
 			p.log.Warn("ref resolution: could not read state manifest (%v)", err)
+
 			return "", false
 		}
+
 		rec, ok := manifest.Get(kind, name)
 		if ok {
 			p.log.Info("Resolved ref %s:%s from state manifest (id=%s)", kind, name, rec.ID)
+
 			return rec.ID, true
 		}
 		// Fallback: if not found in state manifest (e.g. cache was invalidated on token rotation),
@@ -279,8 +311,10 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 		liveID, liveErr := p.findResourceIDLive(context.Background(), kind, name)
 		if liveErr == nil && liveID != "" {
 			p.log.Info("Resolved ref %s:%s live from Cloudflare (id=%s)", kind, name, liveID)
+
 			return liveID, true
 		}
+
 		return "", false
 	}
 }
@@ -293,6 +327,7 @@ func (p *CloudflareProvider) findResourceIDLive(ctx context.Context, kind, name 
 			return drv.FindLiveID(ctx, name)
 		}
 	}
+
 	switch kind {
 	case "d1":
 		return p.findD1ID(ctx, name)
@@ -315,22 +350,26 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 	if p.provisioned == nil || p.apiToken == "" {
 		return nil
 	}
+
 	key, err := p.cfStateEncryptionKey()
 	if err != nil {
 		return fmt.Errorf("derive encryption key: %w", err)
 	}
 
 	statePath := p.cfStatePath()
+
 	prior, err := p.loadResourceManifest(statePath, key)
 	if err != nil {
 		return fmt.Errorf("read prior manifest: %w", err)
 	}
 
 	snap := p.provisioned.snapshot()
+
 	declared := make(map[string]bool, len(snap))
 	for k := range snap {
 		declared[k] = true
 	}
+
 	for _, orphan := range prior.Orphans(declared) {
 		// Resource state is saved once before the worker deploy, when queue
 		// consumers aren't wired yet. They're only orphans if they're still
@@ -338,6 +377,7 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 		if orphan.Kind == "queue_consumer" && !p.consumersWired {
 			continue
 		}
+
 		p.log.Warn("orphaned resource: %s %q (id=%s) was provisioned earlier but is no longer in nextdeploy.yml — clean up manually if unused",
 			orphan.Kind, orphan.Name, orphan.ID)
 	}
@@ -348,17 +388,21 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 	// after warning about them — destroying the only record that made cleanup
 	// possible. Keeping them means they stay visible every run until `destroy`.
 	manifest := prior
+
 	for k, meta := range snap {
 		kind, name, found := strings.Cut(k, ":")
 		if !found {
 			continue
 		}
+
 		priorRec, hadPrior := prior.Get(kind, name)
+
 		adopted := resolveAdopted(kind, meta.Created, &priorRec, hadPrior)
 		if adopted && !hadPrior {
 			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state, so `nextdeploy destroy` will leave it in place",
 				kind, name, meta.ID)
 		}
+
 		manifest.SetRecord(cfstate.Record{
 			Kind:         kind,
 			Name:         name,
@@ -370,14 +414,19 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 			Jurisdiction: meta.Jurisdiction,
 		})
 	}
+
 	if err := cfstate.Save(statePath, manifest, key); err != nil {
 		return fmt.Errorf("save local manifest: %w", err)
 	}
+
 	p.log.Info("Recorded %d resource(s) to encrypted state manifest (%s)", len(snap), statePath)
+
 	if p.remoteStateEnabled() {
-		if err := p.SyncResourceState(ctx, cfg); err != nil {
+		err := p.SyncResourceState(ctx, cfg)
+		if err != nil {
 			return err
 		}
 	}
+
 	return nil
 }

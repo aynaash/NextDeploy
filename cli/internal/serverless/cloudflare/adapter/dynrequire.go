@@ -30,13 +30,16 @@ import (
 func patchDynamicRequires(src string) (string, error) {
 	var out strings.Builder
 	out.Grow(len(src))
+
 	changed, err := scanJS(src, &out, 0)
 	if err != nil {
 		return "", err
 	}
+
 	if !changed {
 		return src, nil
 	}
+
 	return out.String(), nil
 }
 
@@ -47,8 +50,8 @@ const (
 	tokPunct
 	tokDot
 	tokClose
-	tokControlClose // closing `)` of `if (...)`, `while (...)`, `for (...)`, `with (...)`
-	tokBlockClose   // closing `}` of a block
+	tokControlClose // closing `)` of `if (...)`, `while (...)`, `for (...)`, `with (...)`.
+	tokBlockClose   // closing `}` of a block.
 	tokIdent
 	tokValue
 )
@@ -77,10 +80,11 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 	// Each entry records the braceDepth at which a `require` shadow expires.
 	var shadowScopes []int
 	if initialShadowCount > 0 {
-		shadowScopes = append(shadowScopes, -1) // shadowed for entire slice
+		shadowScopes = append(shadowScopes, -1) // shadowed for entire slice.
 	}
+
 	pendingBlockShadow := false
-	// Expression-body arrow `(require) => require(x)` without `{}`:
+	// Expression-body arrow `(require) => require(x)` without `{}`:.
 	exprArrowShadow := false
 	exprArrowParenDepth := 0
 
@@ -91,105 +95,121 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 	for i < n {
 		c := src[i]
 
-		// Whitespace
+		// Whitespace.
 		if isJSWhitespace(c) {
 			i++
+
 			continue
 		}
 
-		// Line comment
+		// Line comment.
 		if c == '/' && i+1 < n && src[i+1] == '/' {
 			i += 2
 			for i < n && src[i] != '\n' && src[i] != '\r' {
 				i++
 			}
+
 			continue
 		}
 
-		// Block comment
+		// Block comment.
 		if c == '/' && i+1 < n && src[i+1] == '*' {
 			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+			for i+1 < n && (src[i] != '*' || src[i+1] != '/') {
 				i++
 			}
+
 			if i+1 < n {
 				i += 2
 			} else {
 				i = n
 			}
+
 			continue
 		}
 
-		// String literals
+		// String literals.
 		if c == '\'' || c == '"' {
 			i = skipQuotedString(src, i)
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
 
-		// Template literal (scan inside ${...} interpolations)
+		// Template literal (scan inside ${...} interpolations).
 		if c == '`' {
 			end, subChanged, err := scanTemplateLiteral(src, i, &lastEmit, out, len(shadowScopes))
 			if err != nil {
 				return false, err
 			}
+
 			if subChanged {
 				changed = true
 			}
+
 			i = end
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
 
-		// Regex literal (only when `/` can start an expression)
+		// Regex literal (only when `/` can start an expression).
 		if c == '/' && canStartRegex(prevKind, prevWord) {
 			i = skipRegexLiteral(src, i)
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
 
-		// Arrow `=>` operator (may start an expression-bodied arrow with shadowed `require`)
+		// Arrow `=>` operator (may start an expression-bodied arrow with shadowed `require`).
 		if c == '=' && i+1 < n && src[i+1] == '>' {
 			i += 2
 			if pendingBlockShadow {
 				next := skipTrivia(src, i)
 				if next < n && src[next] != '{' {
-					// Expression-bodied arrow: `(require) => require(x)`
+					// Expression-bodied arrow: `(require) => require(x)`.
 					pendingBlockShadow = false
 					exprArrowShadow = true
 					exprArrowParenDepth = len(parenIsControl)
 				}
 			}
+
 			prevKind = tokPunct
 			prevWord = ""
+
 			continue
 		}
 
-		// Identifier / keyword
+		// Identifier / keyword.
 		if isIdentStart(c) {
 			start := i
+
 			i++
 			for i < n && isIdentPart(src[i]) {
 				i++
 			}
+
 			word := src[start:i]
 
-			// Check for `function ...(...require...)` or `catch (require)`
+			// Check for `function ...(...require...)` or `catch (require)`.
 			if (word == "function" || word == "catch") && prevKind != tokDot {
 				next := skipTrivia(src, i)
-				// Optional function name (and generator `*`)
+				// Optional function name (and generator `*`).
 				if word == "function" && next < n && src[next] == '*' {
 					next = skipTrivia(src, next+1)
 				}
+
 				if word == "function" && next < n && isIdentStart(src[next]) {
 					for next < n && isIdentPart(src[next]) {
 						next++
 					}
+
 					next = skipTrivia(src, next)
 				}
+
 				if next < n && src[next] == '(' {
 					closeP := findMatchingParen(src, next)
 					if closeP > next && paramListDeclaresIdent(src[next+1:closeP], "require") {
@@ -198,7 +218,7 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 				}
 			}
 
-			// Check for `const require`, `let require`, `var require`
+			// Check for `const require`, `let require`, `var require`.
 			if (word == "const" || word == "let" || word == "var") && prevKind != tokDot {
 				next := skipTrivia(src, i)
 				if next < n && isIdentStart(src[next]) {
@@ -206,95 +226,110 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 					for idEnd < n && isIdentPart(src[idEnd]) {
 						idEnd++
 					}
+
 					if src[next:idEnd] == "require" {
 						shadowScopes = append(shadowScopes, braceDepth)
 					}
 				}
 			}
 
-			// Single-param unparenthesized arrow: `require => ...`
+			// Single-param unparenthesized arrow: `require => ...`.
 			if word == "require" && prevKind != tokDot {
 				next := skipTrivia(src, i)
 				if next+1 < n && src[next] == '=' && src[next+1] == '>' {
 					pendingBlockShadow = true
 					prevKind = tokIdent
 					prevWord = word
+
 					continue
 				}
 			}
 
-			// Dynamic `require(expr)` or `require?.(expr)`
+			// Dynamic `require(expr)` or `require?.(expr)`.
 			if word == "require" && !isRequireShadowed() && prevKind != tokDot && prevWord != "function" && prevWord != "class" {
 				after := skipTrivia(src, i)
 				if after+1 < n && src[after] == '?' && src[after+1] == '.' {
 					after = skipTrivia(src, after+2)
 				}
+
 				if after < n && src[after] == '(' {
 					closeParen := findMatchingParen(src, after)
 					if closeParen < 0 {
 						return false, fmt.Errorf("unbalanced '(' in require call at byte offset %d", start)
 					}
+
 					argSrc := src[after+1 : closeParen]
 					if !isStaticStringArg(argSrc) && strings.TrimSpace(argSrc) != "" {
 						out.WriteString(src[lastEmit:start])
 						out.WriteString("__ndDynRequire(")
+
 						var inner strings.Builder
+
 						subChanged, err := scanJS(argSrc, &inner, len(shadowScopes))
 						if err != nil {
 							return false, err
 						}
+
 						if subChanged {
 							out.WriteString(inner.String())
 						} else {
 							out.WriteString(argSrc)
 						}
+
 						out.WriteByte(')')
+
 						changed = true
 						i = closeParen + 1
 						lastEmit = i
 						prevKind = tokValue
 						prevWord = ""
+
 						continue
 					}
 				}
 			}
 
-			// `await dynamicImportEsmDefault(...)`
+			// `await dynamicImportEsmDefault(...)`.
 			if word == "dynamicImportEsmDefault" && prevKind != tokDot && prevWord == "await" {
 				openParen := skipTrivia(src, i)
 				if openParen < n && src[openParen] == '(' {
 					out.WriteString(src[lastEmit:start])
 					out.WriteString("__ndDynImport")
+
 					changed = true
 					lastEmit = i
 					prevKind = tokIdent
 					prevWord = "__ndDynImport"
+
 					continue
 				}
 			}
 
 			prevKind = tokIdent
 			prevWord = word
+
 			continue
 		}
 
-		// Numbers
+		// Numbers.
 		if c >= '0' && c <= '9' {
 			i++
 			for i < n && (isIdentPart(src[i]) || src[i] == '.') {
 				i++
 			}
+
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
 
-		// Punctuation & delimiter tracking
+		// Punctuation & delimiter tracking.
 		switch c {
 		case '(':
 			isCtrl := prevKind == tokIdent && isControlFlowKeyword(prevWord)
 			parenIsControl = append(parenIsControl, isCtrl)
-			// Check for parenthesized arrow params `(..., require, ...) =>`
+			// Check for parenthesized arrow params `(..., require, ...) =>`.
 			if !isCtrl {
 				if closeP := findMatchingParen(src, i); closeP > i {
 					afterClose := skipTrivia(src, closeP+1)
@@ -305,14 +340,17 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 					}
 				}
 			}
+
 			prevKind = tokPunct
 		case ')':
 			if exprArrowShadow && len(parenIsControl) == exprArrowParenDepth {
 				exprArrowShadow = false
 			}
+
 			if len(parenIsControl) > 0 {
 				isCtrl := parenIsControl[len(parenIsControl)-1]
 				parenIsControl = parenIsControl[:len(parenIsControl)-1]
+
 				if isCtrl {
 					prevKind = tokControlClose
 				} else {
@@ -327,22 +365,27 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 				shadowScopes = append(shadowScopes, braceDepth)
 				pendingBlockShadow = false
 			}
+
 			prevKind = tokPunct
 		case '}':
 			if exprArrowShadow && len(parenIsControl) <= exprArrowParenDepth {
 				exprArrowShadow = false
 			}
+
 			for len(shadowScopes) > 0 && shadowScopes[len(shadowScopes)-1] >= braceDepth {
 				shadowScopes = shadowScopes[:len(shadowScopes)-1]
 			}
+
 			if braceDepth > 0 {
 				braceDepth--
 			}
+
 			prevKind = tokBlockClose
 		case ';', ',':
 			if exprArrowShadow && len(parenIsControl) <= exprArrowParenDepth {
 				exprArrowShadow = false
 			}
+
 			prevKind = tokPunct
 		case '.':
 			prevKind = tokDot
@@ -351,6 +394,7 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 		default:
 			prevKind = tokPunct
 		}
+
 		prevWord = ""
 		i++
 	}
@@ -358,6 +402,7 @@ func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, err
 	if changed {
 		out.WriteString(src[lastEmit:])
 	}
+
 	return changed, nil
 }
 
@@ -366,6 +411,7 @@ func isControlFlowKeyword(word string) bool {
 	case "if", "while", "for", "with":
 		return true
 	}
+
 	return false
 }
 
@@ -377,51 +423,70 @@ func paramListDeclaresIdent(params, target string) bool {
 	n := len(params)
 	inDefault := false
 	depth := 0
+
 	for i < n {
 		c := params[i]
 		if isJSWhitespace(c) {
 			i++
+
 			continue
 		}
+
 		if c == '\'' || c == '"' {
 			i = skipQuotedString(params, i)
+
 			continue
 		}
+
 		if c == '(' || c == '[' || c == '{' {
 			depth++
 			i++
+
 			continue
 		}
+
 		if c == ')' || c == ']' || c == '}' {
 			if depth > 0 {
 				depth--
 			}
+
 			i++
+
 			continue
 		}
+
 		if c == '=' && depth == 0 {
 			inDefault = true
 			i++
+
 			continue
 		}
+
 		if c == ',' && depth == 0 {
 			inDefault = false
 			i++
+
 			continue
 		}
+
 		if isIdentStart(c) {
 			start := i
+
 			i++
 			for i < n && isIdentPart(params[i]) {
 				i++
 			}
+
 			if !inDefault && params[start:i] == target {
 				return true
 			}
+
 			continue
 		}
+
 		i++
 	}
+
 	return false
 }
 
@@ -435,6 +500,7 @@ func canStartRegex(prevKind jsTokKind, prevWord string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -456,49 +522,63 @@ func skipTrivia(src string, i int) int {
 		c := src[i]
 		if isJSWhitespace(c) {
 			i++
+
 			continue
 		}
+
 		if c == '/' && i+1 < n && src[i+1] == '/' {
 			i += 2
 			for i < n && src[i] != '\n' && src[i] != '\r' {
 				i++
 			}
+
 			continue
 		}
+
 		if c == '/' && i+1 < n && src[i+1] == '*' {
 			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+			for i+1 < n && (src[i] != '*' || src[i+1] != '/') {
 				i++
 			}
+
 			if i+1 < n {
 				i += 2
 			} else {
 				i = n
 			}
+
 			continue
 		}
+
 		break
 	}
+
 	return i
 }
 
 func skipQuotedString(src string, start int) int {
 	quote := src[start]
 	i := start + 1
+
 	n := len(src)
 	for i < n {
 		if src[i] == '\\' {
 			i += 2
+
 			continue
 		}
+
 		if src[i] == quote {
 			return i + 1
 		}
+
 		if src[i] == '\n' || src[i] == '\r' {
 			return i
 		}
+
 		i++
 	}
+
 	return n
 }
 
@@ -506,12 +586,15 @@ func skipRegexLiteral(src string, start int) int {
 	i := start + 1
 	n := len(src)
 	inClass := false
+
 	for i < n {
 		c := src[i]
 		if c == '\\' {
 			i += 2
+
 			continue
 		}
+
 		if c == '[' {
 			inClass = true
 		} else if c == ']' {
@@ -521,12 +604,15 @@ func skipRegexLiteral(src string, start int) int {
 			for i < n && isIdentPart(src[i]) {
 				i++
 			}
+
 			return i
 		} else if c == '\n' || src[i] == '\r' {
 			return i
 		}
+
 		i++
 	}
+
 	return n
 }
 
@@ -537,38 +623,52 @@ func scanTemplateLiteral(src string, start int, lastEmit *int, out *strings.Buil
 	i := start + 1
 	n := len(src)
 	changed := false
+
 	for i < n {
 		c := src[i]
 		if c == '\\' {
 			i += 2
+
 			continue
 		}
+
 		if c == '`' {
 			return i + 1, changed, nil
 		}
+
 		if c == '$' && i+1 < n && src[i+1] == '{' {
 			exprStart := i + 2
+
 			exprEnd := findMatchingBrace(src, i+1)
 			if exprEnd < 0 {
 				return n, false, fmt.Errorf("unbalanced '${' in template literal at byte offset %d", i)
 			}
+
 			exprSrc := src[exprStart:exprEnd]
+
 			var rewritten strings.Builder
+
 			subChanged, err := scanJS(exprSrc, &rewritten, shadowCount)
 			if err != nil {
 				return n, false, err
 			}
+
 			if subChanged {
 				out.WriteString(src[*lastEmit:exprStart])
 				out.WriteString(rewritten.String())
+
 				*lastEmit = exprEnd
 				changed = true
 			}
+
 			i = exprEnd + 1
+
 			continue
 		}
+
 		i++
 	}
+
 	return n, changed, nil
 }
 
@@ -591,72 +691,94 @@ func findMatchingDelim(src string, openIdx int, openCh, closeCh byte) int {
 		c := src[i]
 		if isJSWhitespace(c) {
 			i++
+
 			continue
 		}
+
 		if c == '/' && i+1 < n && src[i+1] == '/' {
 			i += 2
 			for i < n && src[i] != '\n' && src[i] != '\r' {
 				i++
 			}
+
 			continue
 		}
+
 		if c == '/' && i+1 < n && src[i+1] == '*' {
 			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+			for i+1 < n && (src[i] != '*' || src[i+1] != '/') {
 				i++
 			}
+
 			if i+1 < n {
 				i += 2
 			} else {
 				i = n
 			}
+
 			continue
 		}
+
 		if c == '\'' || c == '"' {
 			i = skipQuotedString(src, i)
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
+
 		if c == '`' {
 			i = skipTemplateLiteral(src, i)
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
+
 		if c == '/' && canStartRegex(prevKind, prevWord) {
 			i = skipRegexLiteral(src, i)
 			prevKind = tokValue
 			prevWord = ""
+
 			continue
 		}
+
 		if isIdentStart(c) {
 			start := i
+
 			i++
 			for i < n && isIdentPart(src[i]) {
 				i++
 			}
+
 			prevKind = tokIdent
 			prevWord = src[start:i]
+
 			continue
 		}
+
 		if c == openCh {
 			depth++
 			prevKind = tokPunct
 			prevWord = ""
 			i++
+
 			continue
 		}
+
 		if c == closeCh {
 			depth--
 			if depth == 0 {
 				return i
 			}
+
 			prevKind = tokClose
 			prevWord = ""
 			i++
+
 			continue
 		}
+
 		switch c {
 		case '.':
 			prevKind = tokDot
@@ -665,34 +787,44 @@ func findMatchingDelim(src string, openIdx int, openCh, closeCh byte) int {
 		default:
 			prevKind = tokPunct
 		}
+
 		prevWord = ""
 		i++
 	}
+
 	return -1
 }
 
 func skipTemplateLiteral(src string, start int) int {
 	i := start + 1
+
 	n := len(src)
 	for i < n {
 		c := src[i]
 		if c == '\\' {
 			i += 2
+
 			continue
 		}
+
 		if c == '`' {
 			return i + 1
 		}
+
 		if c == '$' && i+1 < n && src[i+1] == '{' {
 			end := findMatchingBrace(src, i+1)
 			if end < 0 {
 				return n
 			}
+
 			i = end + 1
+
 			continue
 		}
+
 		i++
 	}
+
 	return n
 }
 
@@ -704,8 +836,11 @@ func isStaticStringArg(arg string) bool {
 	if i >= len(arg) {
 		return false
 	}
+
 	c := arg[i]
+
 	var end int
+
 	switch c {
 	case '\'', '"':
 		end = skipQuotedString(arg, i)
@@ -715,22 +850,29 @@ func isStaticStringArg(arg string) bool {
 		for j < len(arg) {
 			if arg[j] == '\\' {
 				j += 2
+
 				continue
 			}
+
 			if arg[j] == '$' && j+1 < len(arg) && arg[j+1] == '{' {
 				return false
 			}
+
 			if arg[j] == '`' {
 				end = j + 1
+
 				break
 			}
+
 			j++
 		}
+
 		if end == 0 {
 			return false
 		}
 	default:
 		return false
 	}
+
 	return skipTrivia(arg, end) == len(arg)
 }

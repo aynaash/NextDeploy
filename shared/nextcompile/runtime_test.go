@@ -42,9 +42,11 @@ func TestRuntimeSourceFiles_ExcludesTestFilesIncludesGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !containsPath(files, "runtime_src/guard.mjs") {
 		t.Errorf("guard.mjs should be a shipped runtime file\nfound: %v", files)
 	}
+
 	for _, f := range files {
 		if strings.HasSuffix(f, ".test.mjs") {
 			t.Errorf("test file leaked into runtime source list: %s", f)
@@ -57,11 +59,13 @@ func TestRuntimeSourceFiles_ExcludesDevModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, f := range files {
 		if strings.HasSuffix(f, ".dev.mjs") {
 			t.Errorf("dev-only module leaked into runtime source list: %s", f)
 		}
 	}
+
 	if !isDevOnlyRuntimeFile("runtime_src/example.dev.mjs") {
 		t.Error("isDevOnlyRuntimeFile must exclude *.dev.mjs files")
 	}
@@ -69,10 +73,12 @@ func TestRuntimeSourceFiles_ExcludesDevModules(t *testing.T) {
 
 func TestExtractRuntime_DoesNotShipTestFiles(t *testing.T) {
 	dir := t.TempDir()
+
 	written, err := ExtractRuntime(dir)
 	if err != nil {
 		t.Fatalf("ExtractRuntime: %v", err)
 	}
+
 	for _, w := range written {
 		if strings.HasSuffix(w, ".test.mjs") || strings.HasSuffix(w, ".dev.mjs") {
 			t.Errorf("dev-only file extracted into worker runtime: %s", w)
@@ -92,10 +98,12 @@ func TestExtractRuntime_DoesNotShipTestFiles(t *testing.T) {
 
 func TestExtractRuntime_WritesFiles(t *testing.T) {
 	dir := t.TempDir()
+
 	written, err := ExtractRuntime(dir)
 	if err != nil {
 		t.Fatalf("ExtractRuntime: %v", err)
 	}
+
 	if len(written) == 0 {
 		t.Fatal("no files written")
 	}
@@ -103,10 +111,12 @@ func TestExtractRuntime_WritesFiles(t *testing.T) {
 	// dispatcher.mjs must land at <dir>/_nextdeploy/runtime/dispatcher.mjs
 	// and must parse as ESM (start with comment or import / export).
 	dispatcher := filepath.Join(dir, "_nextdeploy", "runtime", "dispatcher.mjs")
+
 	data, err := os.ReadFile(dispatcher) // #nosec G304
 	if err != nil {
 		t.Fatalf("dispatcher.mjs not written: %v", err)
 	}
+
 	if !strings.Contains(string(data), "export async function dispatch") {
 		t.Errorf("dispatcher.mjs contents unexpected:\n%.400s", data)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,6 +32,7 @@ func LocalSystem() System {
 	return System{
 		Run: func(name string, args ...string) (string, error) {
 			out, err := exec.CommandContext(context.Background(), name, args...).CombinedOutput() // #nosec G204 — fixed commands
+
 			return string(out), err
 		},
 		Now: time.Now,
@@ -41,6 +43,7 @@ func (s System) path(p string) string {
 	if s.Root == "" {
 		return p
 	}
+
 	return filepath.Join(s.Root, p)
 }
 
@@ -48,14 +51,18 @@ func (s System) read(p string) ([]byte, error) { return os.ReadFile(s.path(p)) }
 
 func (s System) glob(pattern string) []string {
 	matches, _ := filepath.Glob(s.path(pattern))
+
 	out := make([]string, 0, len(matches))
 	for _, m := range matches {
 		if s.Root != "" {
 			m = strings.TrimPrefix(m, s.Root)
 		}
+
 		out = append(out, m)
 	}
+
 	sort.Strings(out)
+
 	return out
 }
 
@@ -63,13 +70,15 @@ func (s System) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
 	}
+
 	return time.Now()
 }
 
 func (s System) run(name string, args ...string) (string, error) {
 	if s.Run == nil {
-		return "", fmt.Errorf("no runner")
+		return "", errors.New("no runner")
 	}
+
 	return s.Run(name, args...)
 }
 
@@ -80,10 +89,10 @@ const DefaultBaselinePath = "/var/lib/nextdeploy/security/baseline.json"
 type Baseline struct {
 	CreatedAt time.Time           `json:"created_at"`
 	Users     []string            `json:"users"`     // name:uid:shell for login-capable accounts
-	SSHKeys   map[string][]string `json:"ssh_keys"`  // user -> "SHA256:… comment"
-	Files     map[string]string   `json:"files"`     // sudoers + cron path -> sha256
-	Services  []string            `json:"services"`  // enabled systemd services/timers
-	Listeners []string            `json:"listeners"` // "proc/proto" listening on a public address
+	SSHKeys   map[string][]string `json:"ssh_keys"`  // user -> "SHA256:… comment".
+	Files     map[string]string   `json:"files"`     // sudoers + cron path -> sha256.
+	Services  []string            `json:"services"`  // enabled systemd services/timers.
+	Listeners []string            `json:"listeners"` // "proc/proto" listening on a public address.
 }
 
 // CollectBaseline snapshots the current state.
@@ -95,14 +104,18 @@ func CollectBaseline(s System) Baseline {
 			b.SSHKeys[u.name] = keys
 		}
 	}
+
 	b.Files = hashFiles(s, watchedFiles(s))
+
 	b.Services = enabledServices(s)
 	for _, l := range listeners(s) {
 		if l.public && !slices.Contains(b.Listeners, l.baselineKey()) {
 			b.Listeners = append(b.Listeners, l.baselineKey())
 		}
 	}
+
 	sort.Strings(b.Listeners)
+
 	return b
 }
 
@@ -112,13 +125,16 @@ func LoadBaseline(path string) (Baseline, bool, error) {
 	if os.IsNotExist(err) {
 		return Baseline{}, false, nil
 	}
+
 	if err != nil {
 		return Baseline{}, false, err
 	}
+
 	var b Baseline
 	if err := json.Unmarshal(data, &b); err != nil {
 		return Baseline{}, false, fmt.Errorf("corrupt baseline %s: %w", path, err)
 	}
+
 	return b, true, nil
 }
 
@@ -127,14 +143,17 @@ func SaveBaseline(path string, b *Baseline) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+
 	data, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return err
 	}
+
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
+
 	return os.Rename(tmp, path)
 }
 
@@ -152,17 +171,21 @@ func loginUsers(s System) []user {
 	if err != nil {
 		return nil
 	}
+
 	var out []user
+
 	for line := range strings.SplitSeq(string(data), "\n") {
 		f := strings.Split(line, ":")
 		if len(f) < 7 {
 			continue
 		}
+
 		u := user{name: f[0], uid: f[2], home: f[5], shell: f[6]}
 		if u.name == "root" || !slices.Contains(noLoginShells, u.shell) {
 			out = append(out, u)
 		}
 	}
+
 	return out
 }
 
@@ -172,19 +195,24 @@ func authorizedKeys(s System, home string) []string {
 	if home == "" {
 		return nil
 	}
+
 	var out []string
+
 	for _, name := range []string{"authorized_keys", "authorized_keys2"} {
 		data, err := s.read(filepath.Join(home, ".ssh", name))
 		if err != nil {
 			continue
 		}
+
 		for line := range strings.SplitSeq(string(data), "\n") {
 			if fp := keyFingerprint(line); fp != "" && !slices.Contains(out, fp) {
 				out = append(out, fp)
 			}
 		}
 	}
+
 	sort.Strings(out)
+
 	return out
 }
 
@@ -193,6 +221,7 @@ func keyFingerprint(line string) string {
 	if line == "" || strings.HasPrefix(line, "#") {
 		return ""
 	}
+
 	fields := strings.Fields(line)
 	for i := 0; i+1 < len(fields); i++ {
 		t := fields[i]
@@ -201,20 +230,25 @@ func keyFingerprint(line string) string {
 			if err != nil {
 				continue
 			}
+
 			sum := sha256.Sum256(blob)
+
 			fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 			if comment := strings.Join(fields[i+2:], " "); comment != "" {
 				fp += " " + comment
 			}
+
 			return fp
 		}
 	}
+
 	return "unparsed:" + shortHash([]byte(line))
 }
 
 // watchedFiles: sudo rules and every cron location.
 func watchedFiles(s System) []string {
 	var out []string
+
 	for _, pat := range []string{
 		"/etc/sudoers", "/etc/sudoers.d/*",
 		"/etc/crontab", "/etc/cron.d/*", "/etc/cron.hourly/*", "/etc/cron.daily/*",
@@ -226,6 +260,7 @@ func watchedFiles(s System) []string {
 			}
 		}
 	}
+
 	return out
 }
 
@@ -236,11 +271,13 @@ func hashFiles(s System, paths []string) map[string]string {
 			out[p] = shortHash(data)
 		}
 	}
+
 	return out
 }
 
 func shortHash(b []byte) string {
 	sum := sha256.Sum256(b)
+
 	return hex.EncodeToString(sum[:])
 }
 
@@ -249,12 +286,16 @@ func enabledServices(s System) []string {
 	if err != nil {
 		return nil
 	}
+
 	var units []string
+
 	for line := range strings.SplitSeq(out, "\n") {
 		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "nextdeploy") {
 			units = append(units, f[0])
 		}
 	}
+
 	sort.Strings(units)
+
 	return units
 }

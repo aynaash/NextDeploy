@@ -20,13 +20,16 @@ var envPlaceholderRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?
 func expandConfigEnv(raw []byte) []byte {
 	return envPlaceholderRe.ReplaceAllFunc(raw, func(match []byte) []byte {
 		sub := envPlaceholderRe.FindSubmatch(match)
+
 		name := string(sub[1])
 		if val, ok := os.LookupEnv(name); ok && val != "" {
 			return []byte(val)
 		}
+
 		if bytes.Contains(match, []byte(":-")) {
 			return sub[2]
 		}
+
 		return match
 	})
 }
@@ -36,7 +39,8 @@ func Save(cfg *NextDeployConfig, path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+
+	return os.WriteFile(path, data, 0o600)
 }
 
 func Load() (*NextDeployConfig, error) {
@@ -55,8 +59,10 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 	expanded := expandConfigEnv(data)
 
 	var cfg NextDeployConfig
+
 	dec := yaml.NewDecoder(bytes.NewReader(expanded))
 	dec.KnownFields(true)
+
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s Invalid config format in %s: %w\nHint: check field names against nextdeploy.yml schema", EmojiWarning, path, err)
 	}
@@ -70,6 +76,7 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 	}
 
 	normalizeCloudflareShortcuts(&cfg)
+
 	if err := ValidateCloudflareConfig(&cfg); err != nil {
 		return nil, err
 	}
@@ -77,5 +84,6 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 	resolveServers(&cfg)
 
 	fmt.Fprintf(os.Stderr, "%s Configuration loaded successfully\n", EmojiSuccess)
+
 	return &cfg, nil
 }

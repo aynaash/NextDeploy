@@ -10,6 +10,7 @@ package scaffold
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -28,8 +29,8 @@ type DBVariant string
 
 const (
 	DBD1   DBVariant = "d1"
-	DBBYO  DBVariant = "byo"  // bring-your-own Postgres via Hyperdrive
-	DBNone DBVariant = "none" // no database
+	DBBYO  DBVariant = "byo"  // bring-your-own Postgres via Hyperdrive.
+	DBNone DBVariant = "none" // no database.
 )
 
 // Platform selects the deployment target platform.
@@ -47,7 +48,7 @@ type Options struct {
 	Platform        Platform
 	DBVariant       DBVariant
 	EnableGoSidecar bool
-	Dir             string // target directory (created if missing)
+	Dir             string // target directory (created if missing).
 	// InfraOnly skips starter app pages/package.json/tsconfig/README and writes
 	// only deployment infra (nextdeploy.yml, middleware.ts/proxy.ts, lib/env.ts,
 	// migrations, CI). Used when scaffolding Cloudflare infra into an existing
@@ -69,10 +70,11 @@ const appNameToken = "__APP_NAME__"
 // both sorted.
 func Scaffold(opts Options) (written, skipped []string, err error) {
 	if opts.AppName == "" {
-		return nil, nil, fmt.Errorf("app name is required")
+		return nil, nil, errors.New("app name is required")
 	}
+
 	if opts.Dir == "" {
-		return nil, nil, fmt.Errorf("target dir is required")
+		return nil, nil, errors.New("target dir is required")
 	}
 
 	platform := opts.Platform
@@ -81,6 +83,7 @@ func Scaffold(opts Options) (written, skipped []string, err error) {
 	}
 
 	var roots []string
+
 	platformName := "Cloudflare Workers"
 	platformSlug := "cloudflare"
 
@@ -98,9 +101,11 @@ func Scaffold(opts Options) (written, skipped []string, err error) {
 		if variant == "" {
 			variant = DBD1
 		}
+
 		if variant != DBD1 && variant != DBBYO && variant != DBNone {
 			return nil, nil, fmt.Errorf("unknown db variant %q (want d1, byo, or none)", variant)
 		}
+
 		if opts.InfraOnly {
 			roots = []string{"templates/platform-cloudflare", "templates/db-" + string(variant)}
 		} else {
@@ -115,6 +120,7 @@ func Scaffold(opts Options) (written, skipped []string, err error) {
 		if err != nil {
 			return nil, nil, err
 		}
+
 		written = append(written, w...)
 		skipped = append(skipped, s...)
 	}
@@ -133,17 +139,22 @@ func Scaffold(opts Options) (written, skipped []string, err error) {
 	if _, statErr := os.Stat(wfPath); statErr == nil {
 		skipped = append(skipped, wfPath)
 	} else {
-		if err := os.MkdirAll(filepath.Dir(wfPath), 0o750); err != nil {
+		err := os.MkdirAll(filepath.Dir(wfPath), 0o750)
+		if err != nil {
 			return nil, nil, err
 		}
-		if err := os.WriteFile(wfPath, []byte(cicd.RenderDeployWorkflow()), 0o640); err != nil {
+
+		err = os.WriteFile(wfPath, []byte(cicd.RenderDeployWorkflow()), 0o640)
+		if err != nil {
 			return nil, nil, fmt.Errorf("write %s: %w", wfPath, err)
 		}
+
 		written = append(written, wfPath)
 	}
 
 	sort.Strings(written)
 	sort.Strings(skipped)
+
 	return written, skipped, nil
 }
 
@@ -155,31 +166,38 @@ func copyTree(root, destDir, appName, platformName, platformSlug string, infraOn
 		if err != nil {
 			return err
 		}
+
 		if d.IsDir() {
 			return nil
 		}
+
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
+
 		slashRel := filepath.ToSlash(rel)
 		if infraOnly && (strings.HasPrefix(slashRel, "app/") || slashRel == "README.md") {
 			return nil
 		}
 
 		targetRel := rel
+
 		isInterceptor := slashRel == "middleware.ts"
 		if isInterceptor {
 			// If the project already has any Next.js middleware/proxy file, keep it
 			// rather than introducing a conflicting sibling.
 			if existing := findExistingInterceptor(destDir); existing != "" {
 				skipped = append(skipped, existing)
+
 				return nil
 			}
+
 			name := "middleware.ts"
 			if useProxy {
 				name = "proxy.ts"
 			}
+
 			if useSrcDir {
 				targetRel = filepath.Join("src", name)
 			} else {
@@ -191,6 +209,7 @@ func copyTree(root, destDir, appName, platformName, platformSlug string, infraOn
 
 		if _, statErr := os.Stat(target); statErr == nil {
 			skipped = append(skipped, target)
+
 			return nil
 		}
 
@@ -198,8 +217,10 @@ func copyTree(root, destDir, appName, platformName, platformSlug string, infraOn
 		if err != nil {
 			return fmt.Errorf("read template %s: %w", p, err)
 		}
+
 		out := strings.ReplaceAll(string(data), appNameToken, appName)
 		out = strings.ReplaceAll(out, "__PLATFORM_NAME__", platformName)
+
 		out = strings.ReplaceAll(out, "__PLATFORM_SLUG__", platformSlug)
 		if isInterceptor && useProxy {
 			out = renderAsProxyTS(out)
@@ -208,12 +229,16 @@ func copyTree(root, destDir, appName, platformName, platformSlug string, infraOn
 		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 			return err
 		}
+
 		if err := os.WriteFile(target, []byte(out), 0o640); err != nil {
 			return fmt.Errorf("write %s: %w", target, err)
 		}
+
 		written = append(written, target)
+
 		return nil
 	})
+
 	return written, skipped, walkErr
 }
 
@@ -222,15 +247,17 @@ func copyTree(root, destDir, appName, platformName, platformSlug string, infraOn
 func usesProxyConvention(nextVersion string) bool {
 	v := strings.TrimSpace(strings.ToLower(nextVersion))
 	if v == "" {
-		return false // default scaffold ships Next.js 15
+		return false // default scaffold ships Next.js 15.
 	}
+
 	if v == "latest" || v == "canary" || strings.HasPrefix(v, "canary") {
 		return true
 	}
 	// Extract the first integer major version from strings like "^16.0.0", ">=16", "v16.1.0".
 	major := 0
 	foundDigit := false
-	for i := 0; i < len(v); i++ {
+
+	for i := range len(v) {
 		c := v[i]
 		if c >= '0' && c <= '9' {
 			major = major*10 + int(c-'0')
@@ -239,6 +266,7 @@ func usesProxyConvention(nextVersion string) bool {
 			break
 		}
 	}
+
 	return foundDigit && major >= 16
 }
 
@@ -250,11 +278,13 @@ func hasSrcAppLayout(dir string) bool {
 			return false
 		}
 	}
+
 	for _, srcDir := range []string{filepath.Join("src", "app"), filepath.Join("src", "pages")} {
 		if info, err := os.Stat(filepath.Join(dir, srcDir)); err == nil && info.IsDir() {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -271,12 +301,14 @@ func findExistingInterceptor(dir string) string {
 			return p
 		}
 	}
+
 	return ""
 }
 
 func renderAsProxyTS(middlewareSrc string) string {
 	out := strings.Replace(middlewareSrc, "// middleware.ts — Next.js middleware", "// proxy.ts — Next.js 16+ proxy", 1)
 	out = strings.Replace(out, "export function middleware(", "export default function proxy(", 1)
+
 	return out
 }
 
@@ -286,17 +318,22 @@ func TemplateFiles(variant DBVariant) ([]string, error) {
 	if variant == "" {
 		variant = DBD1
 	}
+
 	seen := map[string]bool{}
+
 	for _, root := range []string{"templates/base", "templates/platform-cloudflare", "templates/db-" + string(variant)} {
 		err := fs.WalkDir(tmplFS, root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
+
 			if d.IsDir() {
 				return nil
 			}
+
 			rel, _ := filepath.Rel(root, p)
 			seen[rel] = true
+
 			return nil
 		})
 		if err != nil {
@@ -311,6 +348,8 @@ func TemplateFiles(variant DBVariant) ([]string, error) {
 	for k := range seen {
 		out = append(out, k)
 	}
+
 	sort.Strings(out)
+
 	return out, nil
 }

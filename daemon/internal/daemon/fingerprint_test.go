@@ -9,11 +9,11 @@ import (
 
 func TestParseVersionOutput(t *testing.T) {
 	cases := map[string]string{
-		"v24.16.0\n":          "24.16.0", // node
-		"1.1.0\n":             "1.1.0",   // bun
+		"v24.16.0\n":          "24.16.0", // node.
+		"1.1.0\n":             "1.1.0",   // bun.
 		"  v20.0.0 ":          "20.0.0",
 		"":                    "",
-		"v18.1.0\nextra line": "18.1.0", // only first line
+		"v18.1.0\nextra line": "18.1.0", // only first line.
 	}
 	for in, want := range cases {
 		if got := parseVersionOutput(in); got != want {
@@ -42,9 +42,11 @@ func TestHash_StableAndSensitive(t *testing.T) {
 	a := &EnvFingerprint{Node: "24.16.0", Bun: "1.1.0", Glibc: "2.43", Arch: "amd64", OS: "linux"}
 	b := &EnvFingerprint{Node: "24.16.0", Bun: "1.1.0", Glibc: "2.43", Arch: "amd64", OS: "linux"}
 	c := &EnvFingerprint{Node: "22.0.0", Bun: "1.1.0", Glibc: "2.43", Arch: "amd64", OS: "linux"}
+
 	if a.Hash() != b.Hash() {
 		t.Error("identical fingerprints must hash equal")
 	}
+
 	if a.Hash() == c.Hash() {
 		t.Error("differing Node version must change the hash")
 	}
@@ -61,10 +63,12 @@ func TestDriftWarnings(t *testing.T) {
 	// Node + glibc changed → two warnings naming the fields.
 	moved := &EnvFingerprint{Node: "22.0.0", Glibc: "2.31", Arch: "amd64", OS: "linux"}
 	w := DriftWarnings(base, moved)
+
 	joined := strings.Join(w, "\n")
 	if !strings.Contains(joined, "node changed") || !strings.Contains(joined, "glibc changed") {
 		t.Errorf("expected node+glibc drift, got %v", w)
 	}
+
 	if strings.Contains(joined, "arch changed") {
 		t.Errorf("arch did not change; should not be reported: %v", w)
 	}
@@ -73,6 +77,7 @@ func TestDriftWarnings(t *testing.T) {
 func TestDriftWarnings_UnknownBaselineNotReported(t *testing.T) {
 	// A field that was empty (unknown) at baseline must not be flagged as drift.
 	base := &EnvFingerprint{Node: "24.16.0", Bun: "", Glibc: "2.43"}
+
 	now := &EnvFingerprint{Node: "24.16.0", Bun: "1.1.0", Glibc: "2.43"}
 	if w := DriftWarnings(base, now); len(w) != 0 {
 		t.Errorf("empty baseline field should not be drift, got %v", w)
@@ -99,6 +104,7 @@ func TestCheckRuntimeDrift_RecordsBaselineThenDetects(t *testing.T) {
 	if w := CheckRuntimeDrift(sm); len(w) != 0 {
 		t.Errorf("first call should record baseline with no warnings, got %v", w)
 	}
+
 	if sm.GetFingerprint() == nil {
 		t.Fatal("baseline fingerprint should be recorded")
 	}
@@ -120,11 +126,14 @@ func TestStateManager_FingerprintPersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	sm := NewStateManager(path)
 	sm.SetFingerprint(&EnvFingerprint{Node: "24.16.0", Glibc: "2.43", Arch: "amd64", OS: "linux"})
-	if err := sm.Save(); err != nil {
+
+	err := sm.Save()
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Reload from disk.
 	sm2 := NewStateManager(path)
+
 	fp := sm2.GetFingerprint()
 	if fp == nil || fp.Node != "24.16.0" || fp.Glibc != "2.43" {
 		t.Errorf("fingerprint did not persist/reload: %+v", fp)

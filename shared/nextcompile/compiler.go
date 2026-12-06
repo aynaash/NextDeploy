@@ -40,6 +40,7 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("detect versions: %w", err)
 	}
+
 	log.Info("nextcompile: detected next=%s react=%s variant=%s",
 		nextVer.Raw, reactVer.Raw, nextVer.RuntimeVariant())
 
@@ -48,6 +49,7 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("scan compiled server: %w", err)
 	}
+
 	log.Info("nextcompile: scanned %d compiled modules", len(refs))
 
 	// Phase 3 — server actions. Parse Next's server-reference-manifest.json
@@ -59,8 +61,10 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 		// brick deploys that don't use actions.
 		log.Warn("nextcompile: server-reference-manifest parse failed (%v); "+
 			"Server Actions will be unavailable in this deploy", err)
+
 		actionManifest = nil
 	}
+
 	if actionManifest != nil && len(actionManifest.Actions) > 0 {
 		log.Info("nextcompile: detected %d Server Actions", len(actionManifest.Actions))
 	}
@@ -85,6 +89,7 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if actionManifest != nil && len(actionManifest.Actions) > 0 {
 		manifest.Features.ServerActions = true
 	}
+
 	manifestPath, err := EmitManifest(manifest, opts.OutDir)
 	if err != nil {
 		return nil, fmt.Errorf("emit manifest: %w", err)
@@ -106,6 +111,7 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("extract runtime: %w", err)
 	}
+
 	log.Debug("nextcompile: extracted %d runtime files", len(runtimeFiles))
 
 	// Phase 10 — vendor RSC runtime (legacy engine only; nextserver runs
@@ -139,10 +145,12 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("emit virtual fs: %w", err)
 		}
+
 		chunksPath, err = EmitChunkRegistry(opts.StandaloneDir, distDir, opts.OutDir)
 		if err != nil {
 			return nil, fmt.Errorf("emit chunk registry: %w", err)
 		}
+
 		entryPath, err = EmitNextServerEntry(opts.OutDir, opts.Extensions...)
 		if err != nil {
 			return nil, fmt.Errorf("emit nextserver entry: %w", err)
@@ -163,9 +171,11 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if vfsPath != "" {
 		hashInputs = append(hashInputs, vfsPath)
 	}
+
 	if chunksPath != "" {
 		hashInputs = append(hashInputs, chunksPath)
 	}
+
 	if vendored != nil {
 		hashInputs = append(hashInputs, vendored.TargetPath)
 		if vendored.ShimPath != "" {
@@ -182,7 +192,9 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 			}
 		}
 	}
+
 	sort.Strings(hashInputs)
+
 	contentHash, totalBytes, err := hashBundle(opts.OutDir, &manifest, hashInputs)
 	if err != nil {
 		return nil, fmt.Errorf("hash bundle: %w", err)
@@ -192,6 +204,7 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if actionManifest != nil {
 		actionCount = len(actionManifest.Actions)
 	}
+
 	stats := CompileStats{
 		RouteCount:       len(kept),
 		ActionCount:      actionCount,
@@ -205,6 +218,7 @@ func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
 	if len(shortHash) > 12 {
 		shortHash = shortHash[:12]
 	}
+
 	log.Info("nextcompile: complete in %s (routes=%d actions=%d elided=%d bytes=%d hash=%s)",
 		stats.Duration.Round(time.Millisecond),
 		stats.RouteCount, stats.ActionCount, stats.DeadRoutesElided,
@@ -245,10 +259,12 @@ func maybeVendorRSC(opts CompileOpts, features ManifestFeatures, react ReactVers
 		log.Info("nextcompile: vendored %s@%s (%s %s build, %d bytes) + %d SSR companion(s)",
 			vendored.Name, vendored.Version, vendored.BuildKind, vendored.Format,
 			vendored.Bytes, len(vendored.Extra))
+
 		for _, ex := range vendored.Extra {
 			log.Debug("nextcompile:   companion %s (%s %s, %d bytes)",
 				ex.Name, ex.BuildKind, ex.Format, ex.Bytes)
 		}
+
 		return vendored, nil
 	}
 
@@ -270,34 +286,48 @@ func maybeVendorRSC(opts CompileOpts, features ManifestFeatures, react ReactVers
 					"See _nextdeploy/runtime/vendor/README.md for details",
 				err, react.Raw)
 		}
+
 		log.Debug("nextcompile: RSC/SSR edge builds not installed; app does not use RSC, skipping vendoring")
-		if err := emitVendorStubs(opts.OutDir); err != nil {
+
+		err := emitVendorStubs(opts.OutDir)
+		if err != nil {
 			return nil, err
 		}
+
 		return nil, nil
 	}
+
 	return nil, fmt.Errorf("vendor RSC/SSR: %w", err)
 }
 
 func emitVendorStubs(outDir string) error {
 	rscDir := filepath.Join(outDir, "_nextdeploy", "runtime", "vendor", "react-server-dom-webpack")
-	if err := os.MkdirAll(rscDir, 0o750); err != nil {
+	err := os.MkdirAll(rscDir, 0o750)
+	if err != nil {
 		return err
 	}
+
 	stubClient := "export function createFromReadableStream() { throw new Error(\"react-server-dom-webpack/client.edge not installed\"); }\n"
 	stubServer := "export function renderToReadableStream() { throw new Error(\"react-server-dom-webpack/server.edge not installed\"); }\n"
-	if err := os.WriteFile(filepath.Join(rscDir, "client.edge.mjs"), []byte(stubClient), 0o640); err != nil {
+
+	err = os.WriteFile(filepath.Join(rscDir, "client.edge.mjs"), []byte(stubClient), 0o640)
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(rscDir, "server.edge.mjs"), []byte(stubServer), 0o640); err != nil {
+
+	err = os.WriteFile(filepath.Join(rscDir, "server.edge.mjs"), []byte(stubServer), 0o640)
+	if err != nil {
 		return err
 	}
 
 	domDir := filepath.Join(outDir, "_nextdeploy", "runtime", "vendor", "react-dom")
-	if err := os.MkdirAll(domDir, 0o750); err != nil {
+	err = os.MkdirAll(domDir, 0o750)
+	if err != nil {
 		return err
 	}
+
 	stubDom := "export function renderToReadableStream() { throw new Error(\"react-dom/server.edge not installed\"); }\n"
+
 	return os.WriteFile(filepath.Join(domDir, "server.edge.mjs"), []byte(stubDom), 0o640)
 }
 
@@ -307,12 +337,15 @@ func normalizeOpts(opts CompileOpts) CompileOpts {
 	if opts.Target == "" {
 		opts.Target = TargetCloudflareWorker
 	}
+
 	if opts.OutDir == "" {
 		opts.OutDir = filepath.Join(opts.StandaloneDir, ".nextdeploy-build")
 	}
+
 	if opts.Log == nil {
 		opts.Log = nopLogger{}
 	}
+
 	return opts
 }
 
@@ -332,7 +365,8 @@ func ensureOutDir(dir string) error {
 // Also returns the total byte count for CompileStats.BundleBytes.
 func hashBundle(baseDir string, manifest *Manifest, paths []string) (hash string, total int64, err error) {
 	norm := *manifest
-	norm.GeneratedAt = "" // exclude the wall-clock stamp from the digest
+	norm.GeneratedAt = "" // exclude the wall-clock stamp from the digest.
+
 	mb, err := json.Marshal(norm)
 	if err != nil {
 		return "", 0, fmt.Errorf("marshal manifest for hash: %w", err)
@@ -348,28 +382,34 @@ func hashBundle(baseDir string, manifest *Manifest, paths []string) (hash string
 		if err != nil {
 			return "", 0, fmt.Errorf("read %s: %w", p, err)
 		}
+
 		rel, err := filepath.Rel(baseDir, p)
 		if err != nil {
 			rel = filepath.Base(p)
 		}
+
 		h.Write([]byte(filepath.ToSlash(rel)))
 		h.Write([]byte{0})
 		h.Write(data)
 		total += int64(len(data))
 	}
+
 	return hex.EncodeToString(h.Sum(nil)), total, nil
 }
 
-// ── Stub phases (until dedicated files land) ─────────────────────────────────
+// ── Stub phases (until dedicated files land) ─────────────────────────────────.
 
 func deriveBindingsStub(refs []ModuleRef, _ Payload) []BindingHint {
 	seen := map[string]struct{}{}
+
 	var hints []BindingHint
+
 	for _, r := range refs {
 		for _, env := range r.EnvRefs {
 			if _, ok := seen[env]; ok {
 				continue
 			}
+
 			seen[env] = struct{}{}
 			hints = append(hints, BindingHint{
 				Kind:    "secret",
@@ -379,6 +419,7 @@ func deriveBindingsStub(refs []ModuleRef, _ Payload) []BindingHint {
 			})
 		}
 	}
+
 	return hints
 }
 

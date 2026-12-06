@@ -55,22 +55,22 @@ type Manifest struct {
 // whose runtime is not yet wired return a clear 501 rather than fail
 // silently.
 type ManifestFeatures struct {
-	RSC           bool `json:"rsc"`               // any page or layout uses Server Components
-	ServerActions bool `json:"serverActions"`     // any module carries action markers
-	Middleware    bool `json:"middleware"`        // Edge-runtime middleware.ts present
-	Proxy         bool `json:"proxy"`             // Node-runtime proxy.ts present (Next 15+)
-	ISR           bool `json:"isr"`               // any route has ISR revalidation
-	ImageOptimize bool `json:"imageOptimization"` // /_next/image is expected to work
-	I18n          bool `json:"i18n"`              // locales declared
-	PPR           bool `json:"ppr"`               // any page opts into Partial Prerendering
-	After         bool `json:"after"`             // any module uses the after() API
+	RSC           bool `json:"rsc"`               // any page or layout uses Server Components.
+	ServerActions bool `json:"serverActions"`     // any module carries action markers.
+	Middleware    bool `json:"middleware"`        // Edge-runtime middleware.ts present.
+	Proxy         bool `json:"proxy"`             // Node-runtime proxy.ts present (Next 15+).
+	ISR           bool `json:"isr"`               // any route has ISR revalidation.
+	ImageOptimize bool `json:"imageOptimization"` // /_next/image is expected to work.
+	I18n          bool `json:"i18n"`              // locales declared.
+	PPR           bool `json:"ppr"`               // any page opts into Partial Prerendering.
+	After         bool `json:"after"`             // any module uses the after() API.
 }
 
 // ManifestRoutes is the dispatch classification the runtime consults in
 // priority order: middleware → static → ssg → isr → dynamic (ssr/page) → api.
 type ManifestRoutes struct {
 	Static     []string          `json:"static"`
-	SSG        map[string]string `json:"ssg"` // route -> HTML path
+	SSG        map[string]string `json:"ssg"` // route -> HTML path.
 	SSR        []string          `json:"ssr"`
 	ISR        map[string]string `json:"isr"`
 	API        []string          `json:"api"`
@@ -131,6 +131,7 @@ func BuildManifest(p Payload, next NextVersion, react ReactVersion, refs []Modul
 	if assetVersion == "" {
 		assetVersion = AssetVersionForBuild(p.BuildID)
 	}
+
 	m := Manifest{
 		SchemaVersion: manifestSchemaVersion,
 		GeneratedAt:   generatedAt.UTC().Format(time.RFC3339),
@@ -192,7 +193,9 @@ func AssetVersionForBuild(buildID string) string {
 	if buildID == "" {
 		return ""
 	}
+
 	sum := sha256.Sum256([]byte(buildID))
+
 	return hex.EncodeToString(sum[:])
 }
 
@@ -220,6 +223,7 @@ func buildFeatures(p Payload, refs []ModuleRef) ManifestFeatures {
 		ImageOptimize: p.ImageConfig != nil && !p.ImageConfig.Unoptimized,
 		I18n:          p.I18n != nil && len(p.I18n.Locales) > 0,
 	}
+
 	for _, r := range refs {
 		switch r.Kind {
 		case RouteKindMiddleware:
@@ -227,19 +231,24 @@ func buildFeatures(p Payload, refs []ModuleRef) ManifestFeatures {
 		case RouteKindProxy:
 			f.Proxy = true
 		}
+
 		if r.UsesRSC {
 			f.RSC = true
 		}
+
 		if r.HasActions {
 			f.ServerActions = true
 		}
+
 		if r.PPREnabled {
 			f.PPR = true
 		}
+
 		if r.UsesAfter {
 			f.After = true
 		}
 	}
+
 	return f
 }
 
@@ -251,17 +260,21 @@ func buildManifestISR(details []ISRRoute) ManifestISR {
 		Tags:      map[string][]string{},
 		Intervals: map[string]int{},
 	}
+
 	for _, d := range details {
 		if d.Revalidate > 0 {
 			out.Intervals[d.Path] = d.Revalidate
 		}
+
 		for _, tag := range d.Tags {
 			out.Tags[tag] = append(out.Tags[tag], d.Path)
 		}
 	}
+
 	for tag := range out.Tags {
 		sort.Strings(out.Tags[tag])
 	}
+
 	return out
 }
 
@@ -269,6 +282,7 @@ func convertMatchers(in []MiddlewareMatcher) []ManifestMiddleMat {
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]ManifestMiddleMat, len(in))
 	for i, m := range in {
 		// Not a struct conversion: Has/Missing are distinct named types on
@@ -280,6 +294,7 @@ func convertMatchers(in []MiddlewareMatcher) []ManifestMiddleMat {
 			Missing:  convertConds(m.Missing),
 		}
 	}
+
 	return out
 }
 
@@ -287,10 +302,12 @@ func convertConds(in []MiddlewareCondition) []ManifestMiddleCond {
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]ManifestMiddleCond, len(in))
 	for i, c := range in {
-		out[i] = ManifestMiddleCond{Type: c.Type, Key: c.Key, Value: c.Value}
+		out[i] = ManifestMiddleCond(c)
 	}
+
 	return out
 }
 
@@ -298,10 +315,12 @@ func convertRemotePatterns(in []ImageRemotePattern) []ManifestImagePat {
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]ManifestImagePat, len(in))
 	for i, p := range in {
 		out[i] = ManifestImagePat(p)
 	}
+
 	return out
 }
 
@@ -311,9 +330,11 @@ func sortedCopy(s []string) []string {
 	if len(s) == 0 {
 		return nil
 	}
+
 	out := make([]string, len(s))
 	copy(out, s)
 	sort.Strings(out)
+
 	return out
 }
 
@@ -321,8 +342,10 @@ func copyMap(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return map[string]string{}
 	}
+
 	out := make(map[string]string, len(m))
 	maps.Copy(out, m)
+
 	return out
 }
 
@@ -335,16 +358,19 @@ func EmitManifest(m Manifest, outDir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
+
 	path := filepath.Join(dir, "manifest.json")
 
 	buf, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal manifest: %w", err)
 	}
+
 	buf = append(buf, '\n')
 
 	if err := os.WriteFile(path, buf, 0o640); err != nil {
 		return "", fmt.Errorf("write manifest: %w", err)
 	}
+
 	return path, nil
 }

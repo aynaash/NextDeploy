@@ -39,6 +39,7 @@ func TestBuildDNSRecordBody_Supported(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+
 			if n == nil || e == nil {
 				t.Errorf("expected non-nil bodies, got new=%v edit=%v", n, e)
 			}
@@ -51,6 +52,7 @@ func TestBuildDNSRecordBody_Unsupported(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error for NAPTR, got nil")
 	}
+
 	if !strings.Contains(err.Error(), "unsupported DNS record type") {
 		t.Errorf("want 'unsupported DNS record type' in error, got %q", err.Error())
 	}

@@ -42,63 +42,81 @@ func main() {
 		switch os.Args[1] {
 		case "version", "--version", "-v":
 			fmt.Printf("nextdeployd %s\n", shared.Version)
+
 			return
 		case "update":
-			if err := updater.SelfUpdateDaemon(shared.Version); err != nil {
+			err := updater.SelfUpdateDaemon(shared.Version)
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
+
 			return
 		case "prepare":
 			handlePrepareSubcommand()
+
 			return
 		case "ship":
 			handleShipSubcommand()
+
 			return
 		case "secrets":
 			handleSecretsSubcommand()
+
 			return
 		case "status":
 			handleStatusSubcommand()
+
 			return
 		case "logs":
 			handleLogsSubcommand()
+
 			return
 		case "rollback":
 			handleRollbackSubcommand()
+
 			return
 		case "traffic":
 			handleTrafficSubcommand()
+
 			return
 		case "geoip":
 			handleGeoIPSubcommand()
+
 			return
 		case "security-check":
 			handleSecurityCheckSubcommand()
+
 			return
 		case "destroy":
 			handleDestroySubcommand()
+
 			return
 		case "stop":
 			handleStopSubcommand()
+
 			return
 		case "remove":
-			handleDestroySubcommand() // remove is an alias for destroy
+			handleDestroySubcommand() // remove is an alias for destroy.
+
 			return
 		case "help", "--help", "-h":
 			handleHelpSubcommand()
+
 			return
 		default:
 			if strings.HasPrefix(os.Args[1], "-") {
-				// Likely a flag for the daemon itself, fall through
+				// Likely a flag for the daemon itself, fall through.
 				break
 			}
+
 			fmt.Fprintf(os.Stderr, "Unknown command: %s\nRun 'nextdeployd help' for usage.\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
 
 	defaultConfig := "/etc/nextdeployd/config.json"
+
 	if os.Geteuid() != 0 {
 		home, err := os.UserHomeDir()
 		if err == nil {
@@ -109,6 +127,7 @@ func main() {
 	configPath := flag.String("config", defaultConfig, "Path to config file")
 	foreground := flag.Bool("foreground", false, "Run in foreground")
 	socketPath := flag.String("socket-path", "", "Override Unix socket path (default: /run/nextdeployd/nextdeployd.sock for root, ~/.nextdeploy/daemon.sock for others)")
+
 	flag.Parse()
 
 	// Store override for subcommand resolution (not used in daemon-start path,
@@ -117,6 +136,7 @@ func main() {
 
 	if !*foreground {
 		daemonize()
+
 		return
 	}
 
@@ -127,30 +147,35 @@ func main() {
 // on. This is called by CLI subcommands (ship, status, rollback, …) that send
 // commands to the already-running daemon process.
 func getSocketPath() string {
-	// CLI subcommands may themselves receive --socket-path; honour it.
+	// CLI subcommands may themselves receive --socket-path; honor it.
 	if socketPathOverride != "" {
 		return socketPathOverride
 	}
+
 	if os.Geteuid() == 0 {
 		// Primary path: inside the RuntimeDirectory that systemd creates.
 		return "/run/nextdeployd/nextdeployd.sock"
 	}
+
 	home, err := os.UserHomeDir()
 	if err == nil {
 		return filepath.Join(home, ".nextdeploy", "daemon.sock")
 	}
+
 	return "/run/nextdeployd/nextdeployd.sock"
 }
 
 func sendDaemonCommand(cmd daemontypes.Command) {
 	socketPath := getSocketPath()
 
-	// Load config for security settings
+	// Load config for security settings.
 	defaultConfig := "/etc/nextdeployd/config.json"
+
 	if os.Geteuid() != 0 {
 		home, _ := os.UserHomeDir()
 		defaultConfig = filepath.Join(home, ".nextdeploy", "config.json")
 	}
+
 	cfg, _ := config.LoadConfig(defaultConfig)
 
 	clientCfg := daemoniclient.ClientConfig{
@@ -166,12 +191,15 @@ func sendDaemonCommand(cmd daemontypes.Command) {
 		fmt.Fprintf(os.Stderr, "Error contacting daemon: %v (Is nextdeployd running?)\n", err)
 		os.Exit(1)
 	}
+
 	if resp != nil {
 		if !resp.Success {
 			fmt.Fprintf(os.Stderr, "Error: %s\n", resp.Message)
 			os.Exit(1)
 		}
+
 		fmt.Print(resp.Message)
+
 		if !strings.HasSuffix(resp.Message, "\n") {
 			fmt.Println()
 		}
@@ -181,6 +209,7 @@ func sendDaemonCommand(cmd daemontypes.Command) {
 func handleShipSubcommand() {
 	tarball := ""
 	dopplerToken := ""
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--tarball="); ok {
 			tarball = after
@@ -191,14 +220,17 @@ func handleShipSubcommand() {
 			socketPathOverride = after
 		}
 	}
+
 	if tarball == "" {
 		fmt.Fprintln(os.Stderr, "Error: --tarball is required")
 		os.Exit(1)
 	}
+
 	args := map[string]any{"tarball": tarball}
 	if dopplerToken != "" {
 		args["dopplerToken"] = dopplerToken
 	}
+
 	sendDaemonCommand(daemontypes.Command{Type: "ship", Args: args})
 }
 
@@ -208,6 +240,7 @@ func handleSecretsSubcommand() {
 	key := ""
 	value := ""
 	useStdin := false
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--action="); ok {
 			action = after
@@ -222,11 +255,13 @@ func handleSecretsSubcommand() {
 			useStdin = true
 		}
 	}
+
 	if useStdin && value == "" {
 		if data, err := io.ReadAll(os.Stdin); err == nil {
 			value = strings.TrimRight(string(data), "\r\n")
 		}
 	}
+
 	args := map[string]any{
 		"action":  action,
 		"appName": appName,
@@ -238,21 +273,25 @@ func handleSecretsSubcommand() {
 
 func handleStatusSubcommand() {
 	appName := ""
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
 			appName = after
 		}
 	}
+
 	sendDaemonCommand(daemontypes.Command{Type: "status", Args: map[string]any{"appName": appName}})
 }
 
 func handleLogsSubcommand() {
 	appName := ""
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
 			appName = after
 		}
 	}
+
 	sendDaemonCommand(daemontypes.Command{Type: "logs", Args: map[string]any{"appName": appName}})
 }
 
@@ -261,6 +300,7 @@ func handleRollbackSubcommand() {
 	dopplerToken := ""
 	toCommit := ""
 	steps := 0
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
 			appName = after
@@ -274,38 +314,47 @@ func handleRollbackSubcommand() {
 				fmt.Fprintln(os.Stderr, "Error: --steps must be a non-negative integer")
 				os.Exit(1)
 			}
+
 			steps = n
 		}
 	}
+
 	if appName == "" {
 		fmt.Fprintln(os.Stderr, "Error: --appName is required")
 		os.Exit(1)
 	}
+
 	args := map[string]any{"appName": appName}
 	if dopplerToken != "" {
 		args["dopplerToken"] = dopplerToken
 	}
+
 	if toCommit != "" {
 		args["toCommit"] = toCommit
 	}
+
 	if steps > 0 {
 		// JSON over the wire decodes numbers as float64; encode as such for symmetry.
 		args["steps"] = float64(steps)
 	}
+
 	sendDaemonCommand(daemontypes.Command{Type: "rollback", Args: args})
 }
 
 func handleStopSubcommand() {
 	appName := ""
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
 			appName = after
 		}
 	}
+
 	if appName == "" {
 		fmt.Fprintln(os.Stderr, "Error: --appName is required")
 		os.Exit(1)
 	}
+
 	sendDaemonCommand(daemontypes.Command{Type: "stop", Args: map[string]any{"appName": appName}})
 }
 
@@ -343,7 +392,8 @@ func handlePrepareSubcommand() {
 	skipFirewall := fs.Bool("skip-firewall", false, "Harden the host but leave the firewall alone")
 	_ = fs.Parse(os.Args[2:])
 
-	if err := prepare.RequireRoot(); err != nil {
+	err := prepare.RequireRoot()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
@@ -358,20 +408,24 @@ func handlePrepareSubcommand() {
 		fmt.Fprintln(os.Stderr, "prepare failed — the host is NOT ready. Fix the failure above and re-run; completed steps are skipped.")
 		os.Exit(1)
 	}
+
 	fmt.Println("Host prepared. Run `nextdeploy ship` from your project to deploy.")
 }
 
 func handleDestroySubcommand() {
 	appName := ""
+
 	for _, arg := range os.Args[2:] {
 		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
 			appName = after
 		}
 	}
+
 	if appName == "" {
 		fmt.Fprintln(os.Stderr, "Error: --appName is required")
 		os.Exit(1)
 	}
+
 	sendDaemonCommand(daemontypes.Command{Type: "destroy", Args: map[string]any{"appName": appName}})
 }
 
@@ -380,7 +434,9 @@ func daemonize() {
 	if err != nil {
 		log.Fatalf("Error getting executable path: %v", err)
 	}
+
 	args := []string{"--foreground=true"}
+
 	if len(os.Args) > 1 {
 		for _, arg := range os.Args[1:] {
 			if arg != "--foreground" && !strings.HasPrefix(arg, "--foreground=") {
@@ -392,15 +448,18 @@ func daemonize() {
 	cmd := exec.Command(execPath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	logDir := "/var/log/nextdeployd"
+
 	if os.Geteuid() != 0 {
 		home, err := os.UserHomeDir()
 		if err == nil {
 			logDir = home + "/.nextdeploy/log"
 		}
 	}
+
 	if err := os.MkdirAll(logDir, 0o750); err != nil {
 		log.Fatalf("Error creating log directory: %v", err)
 	}
+
 	logFilePath := filepath.Join(logDir, "nextdeployd.log")
 	// #nosec G304
 	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -408,11 +467,14 @@ func daemonize() {
 		log.Fatalf("Error opening log file: %v", err)
 	}
 	defer logFile.Close()
+
 	cmd.Stdout = logFile
+
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
 		log.Fatalf("Error starting daemon: %v", err)
 	}
+
 	fmt.Printf("Daemon started with PID %d\n", cmd.Process.Pid)
 	fmt.Printf("Logs are being written to %s\n", logFilePath)
 	os.Exit(0)
@@ -423,14 +485,14 @@ func acquireLock() error {
 	if os.Geteuid() == 0 {
 		lockPath = "/run/nextdeployd/nextdeployd.lock"
 	} else {
-		// 1. Try XDG per-user runtime dir
+		// 1. Try XDG per-user runtime dir.
 		if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
 			lockPath = filepath.Join(xdg, "nextdeployd.lock")
 		} else if home, err := os.UserHomeDir(); err == nil {
-			// 2. Try home dir
+			// 2. Try home dir.
 			lockPath = filepath.Join(home, ".nextdeploy", "nextdeployd.lock")
 		} else {
-			// 3. Fallback to a UID-protected subdirectory in /tmp
+			// 3. Fallback to a UID-protected subdirectory in /tmp.
 			lockPath = filepath.Join(os.TempDir(), fmt.Sprintf("nextdeployd-%d", os.Getuid()), "nextdeployd.lock")
 		}
 	}
@@ -445,14 +507,16 @@ func acquireLock() error {
 	if err != nil {
 		return fmt.Errorf("error acquiring lock: %w", err)
 	}
+
 	if !locked {
-		return fmt.Errorf("another instance of nextdeployd is already running")
+		return errors.New("another instance of nextdeployd is already running")
 	}
 
 	pidPath := strings.TrimSuffix(lockPath, ".lock") + ".pid"
 	// #nosec G306 G703
 	if err := os.WriteFile(pidPath, fmt.Appendf(nil, "%d\n", os.Getpid()), 0o600); err != nil {
 		_ = fileLock.Unlock() // #nosec G104
+
 		return fmt.Errorf("error writing PID file: %w", err)
 	}
 
@@ -463,11 +527,14 @@ func runDaemon(configPath, socketPathFlag string) {
 	if err := acquireLock(); err != nil {
 		log.Fatalf("Lock error: %v", err)
 	}
+
 	daemon.StartMetricsServer("127.0.0.1:6060")
+
 	d, err := daemon.NewNextDeployDaemon(configPath, socketPathFlag)
 	if err != nil {
 		log.Fatalf("Error initializing daemon: %v", err)
 	}
+
 	if err := d.Start(); err != nil {
 		log.Fatalf("Error starting daemon: %v", err)
 	}

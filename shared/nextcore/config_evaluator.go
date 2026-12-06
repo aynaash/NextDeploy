@@ -34,10 +34,12 @@ async function load() {
 load();
 `
 
-	var runtime string
-	var args []string
+	var (
+		runtime string
+		args    []string
+	)
 
-	// Check for bun first since the user uses it
+	// Check for bun first since the user uses it.
 	bunPath, err := exec.LookPath("bun")
 	if err == nil {
 		runtime = bunPath
@@ -46,7 +48,7 @@ load();
 		runtime = nodePath
 		args = []string{"-e", scriptContent, configPath}
 	} else {
-		return nil, fmt.Errorf("neither node nor bun found in PATH to evaluate config")
+		return nil, errors.New("neither node nor bun found in PATH to evaluate config")
 	}
 
 	cmd := exec.Command(runtime, args...)
@@ -54,15 +56,17 @@ load();
 	out, err := cmd.Output()
 	if err != nil {
 		var stderrStr string
+
 		ee := &exec.ExitError{}
 		if errors.As(err, &ee) {
 			stderrStr = string(ee.Stderr)
 		}
+
 		return nil, fmt.Errorf("failed to evaluate config via %s: %w\nOutput: %s\nStderr: %s", runtime, err, string(out), stderrStr)
 	}
 
 	var parsed map[string]any
-	// Use UseNumber to avoid float64 precision issues for ints
+	// Use UseNumber to avoid float64 precision issues for ints.
 	decoder := json.NewDecoder(strings.NewReader(string(out)))
 	decoder.UseNumber()
 

@@ -10,11 +10,13 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	info := &RouteInfo{
 		SSGRoutes:      make(map[string]string),
 		ISRRoutes:      make(map[string]string),
 		FallbackRoutes: make(map[string]string),
 	}
+
 	if routesManifest, ok := buildMeta.RoutesManifest.(map[string]any); ok {
 		if staticRoutes, ok := routesManifest["staticRoutes"].([]any); ok {
 			for _, route := range staticRoutes {
@@ -25,6 +27,7 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 				}
 			}
 		}
+
 		if dynamicRoutes, ok := routesManifest["dynamicRoutes"].([]any); ok {
 			for _, route := range dynamicRoutes {
 				if routeMap, ok := route.(map[string]any); ok {
@@ -35,6 +38,7 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 			}
 		}
 	}
+
 	if prerenderManifest, ok := buildMeta.PrerenderManifest.(map[string]any); ok {
 		if routes, ok := prerenderManifest["routes"].(map[string]any); ok {
 			for route, details := range routes {
@@ -78,6 +82,7 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 						Revalidate: int(revalSecs),
 						Tags:       []string{route},
 					}
+
 					if routeTagsIfc, hasTags := detailMap["tags"].([]any); hasTags {
 						for _, t := range routeTagsIfc {
 							if tagStr, isStr := t.(string); isStr {
@@ -85,6 +90,7 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 							}
 						}
 					}
+
 					info.ISRDetail = append(info.ISRDetail, isrRoute)
 
 				default:
@@ -93,6 +99,7 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 				}
 			}
 		}
+
 		if dynamicRoutes, ok := prerenderManifest["dynamicRoutes"].(map[string]any); ok {
 			for route, details := range dynamicRoutes {
 				if detailMap, ok := details.(map[string]any); ok {
@@ -137,17 +144,21 @@ func resolveSSGR2Key(distDir, route string) string {
 	if rel == "/" || rel == "" {
 		rel = "/index"
 	}
+
 	probes := []string{
 		filepath.Join(distDir, "server", "app", rel+".html"),
 		filepath.Join(distDir, "server", "pages", rel+".html"),
 	}
 	exists := false
+
 	for _, p := range probes {
 		if _, err := os.Stat(p); err == nil {
 			exists = true
+
 			break
 		}
 	}
+
 	if !exists {
 		return ""
 	}
@@ -156,6 +167,8 @@ func resolveSSGR2Key(distDir, route string) string {
 	if r2Key == "/" || r2Key == "" {
 		return "index.html"
 	}
+
 	r2Key = strings.TrimPrefix(r2Key, "/")
+
 	return r2Key + ".html"
 }

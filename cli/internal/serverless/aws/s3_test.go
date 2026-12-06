@@ -22,8 +22,10 @@ func (f *fakeUploader) UploadObject(_ context.Context, _ *transfermanager.Upload
 	f.calls++
 	if *f.failuresRemaining > 0 {
 		*f.failuresRemaining--
+
 		return nil, &smithy.OperationError{Err: errors.New("temporary s3 upload failure")}
 	}
+
 	return &transfermanager.UploadObjectOutput{}, nil
 }
 
@@ -31,8 +33,10 @@ func TestUploadAssetWithRetryEventuallySucceeds(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
+
 	assetPath := filepath.Join(tmpDir, "asset.txt")
-	if err := os.WriteFile(assetPath, []byte("hello"), 0o644); err != nil {
+	err := os.WriteFile(assetPath, []byte("hello"), 0o644)
+	if err != nil {
 		t.Fatalf("write temp asset: %v", err)
 	}
 
@@ -46,7 +50,8 @@ func TestUploadAssetWithRetryEventuallySucceeds(t *testing.T) {
 		CacheControl: "public, max-age=60",
 	}
 
-	if err := provider.uploadAssetWithRetry(context.Background(), uploader, "bucket", asset); err != nil {
+	err = provider.uploadAssetWithRetry(context.Background(), uploader, "bucket", asset)
+	if err != nil {
 		t.Fatalf("expected upload to succeed after retries, got error: %v", err)
 	}
 
@@ -59,6 +64,7 @@ func TestUploadAssetWithRetryFailsAfterMaxAttempts(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
+
 	assetPath := filepath.Join(tmpDir, "asset.txt")
 	if err := os.WriteFile(assetPath, []byte("hello"), 0o644); err != nil {
 		t.Fatalf("write temp asset: %v", err)
@@ -78,6 +84,7 @@ func TestUploadAssetWithRetryFailsAfterMaxAttempts(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected upload to fail after max attempts")
 	}
+
 	if uploader.calls != s3UploadMaxAttempts {
 		t.Fatalf("expected %d upload attempts, got %d", s3UploadMaxAttempts, uploader.calls)
 	}

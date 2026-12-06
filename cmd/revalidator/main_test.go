@@ -24,16 +24,20 @@ func TestRevalidateMessage_Unmarshal(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var msg RevalidateMessage
+
 			err := json.Unmarshal([]byte(tt.body), &msg)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Unmarshal(%q) err = %v, wantErr %v", tt.body, err, tt.wantErr)
 			}
+
 			if tt.wantErr {
 				return
 			}
+
 			if msg.Tag != tt.wantTag {
 				t.Errorf("Tag = %q, want %q", msg.Tag, tt.wantTag)
 			}
+
 			if msg.Path != tt.wantPath {
 				t.Errorf("Path = %q, want %q", msg.Path, tt.wantPath)
 			}
@@ -43,13 +47,17 @@ func TestRevalidateMessage_Unmarshal(t *testing.T) {
 
 func TestTagPathMap_Unmarshal(t *testing.T) {
 	body := `{"tags":{"t":["/a","/b"]},"intervals":{"t":60}}`
+
 	var m TagPathMap
-	if err := json.Unmarshal([]byte(body), &m); err != nil {
+	err := json.Unmarshal([]byte(body), &m)
+	if err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
+
 	if got := m.Tags["t"]; len(got) != 2 || got[0] != "/a" || got[1] != "/b" {
 		t.Errorf(`Tags["t"] = %v, want ["/a" "/b"]`, got)
 	}
+
 	if m.Intervals["t"] != 60 {
 		t.Errorf(`Intervals["t"] = %d, want 60`, m.Intervals["t"])
 	}
@@ -60,7 +68,7 @@ func TestCollectPaths(t *testing.T) {
 		name   string
 		bodies []string
 		tagMap TagPathMap
-		want   []string // compared as a set (sorted)
+		want   []string // compared as a set (sorted).
 	}{
 		{
 			name:   "single path",
@@ -99,7 +107,7 @@ func TestCollectPaths(t *testing.T) {
 		{
 			name:   "nil tag map ignores tag without panic",
 			bodies: []string{`{"tag":"t","path":"/a"}`},
-			tagMap: TagPathMap{}, // Tags nil
+			tagMap: TagPathMap{}, // Tags nil.
 			want:   []string{"/a"},
 		},
 		{
@@ -124,11 +132,14 @@ func TestCollectPaths(t *testing.T) {
 			got := collectPaths(tt.bodies, tt.tagMap)
 			// Map iteration order is random — compare as sets.
 			sort.Strings(got)
+
 			want := append([]string(nil), tt.want...)
 			sort.Strings(want)
+
 			if len(got) != len(want) {
 				t.Fatalf("collectPaths = %v, want %v", got, want)
 			}
+
 			for i := range want {
 				if got[i] != want[i] {
 					t.Fatalf("collectPaths = %v, want %v", got, want)

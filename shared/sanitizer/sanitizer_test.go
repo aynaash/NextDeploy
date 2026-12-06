@@ -47,15 +47,18 @@ func TestFilePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FilePath valid: %v", err)
 	}
+
 	if !strings.HasPrefix(got, base) {
 		t.Fatalf("got %q, want prefix %q", got, base)
 	}
 
 	traversal := filepath.Join(base, "..", "outside.txt")
+
 	_, err = FilePath(traversal, base)
 	if err == nil {
 		t.Fatal("expected security error for path traversal")
 	}
+
 	if !IsSecurityError(err) {
 		t.Fatalf("expected IsSecurityError(err) to be true, got %T", err)
 	}
@@ -66,6 +69,7 @@ func TestSafeExecArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SafeExecArgs valid: %v", err)
 	}
+
 	if cmd != "git1" || len(args) != 2 || args[1] != "--shortrm" {
 		t.Fatalf("unexpected output: cmd=%q args=%v", cmd, args)
 	}
@@ -73,6 +77,7 @@ func TestSafeExecArgs(t *testing.T) {
 	if _, _, err := SafeExecArgs(";;;", nil); !IsSecurityError(err) {
 		t.Fatalf("expected SecurityError for empty command, got %v", err)
 	}
+
 	if _, _, err := SafeExecArgs("echo", []string{";;;"}); !IsSecurityError(err) {
 		t.Fatalf("expected SecurityError for fully stripped arg, got %v", err)
 	}

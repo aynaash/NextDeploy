@@ -7,11 +7,12 @@ import (
 	"io"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/cloudflare/cloudflare-go/v6"
 	cfshared "github.com/cloudflare/cloudflare-go/v6/shared"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/shared/config"
 )
 
 // QueryOptions configures historical Cloudflare Workers Observability queries.
@@ -30,6 +31,7 @@ func (p *CloudflareProvider) QueryLogs(ctx context.Context, cfg *config.NextDepl
 	if opts.Since <= 0 {
 		opts.Since = 15 * time.Minute
 	}
+
 	maxEvents := opts.MaxEvents
 	if maxEvents <= 0 {
 		maxEvents = 2000
@@ -48,6 +50,7 @@ func (p *CloudflareProvider) QueryLogs(ctx context.Context, cfg *config.NextDepl
 	})
 
 	const pageSize = 500
+
 	offset := ""
 	fetched := 0
 
@@ -98,6 +101,7 @@ func (p *CloudflareProvider) QueryLogs(ctx context.Context, cfg *config.NextDepl
 		if err != nil {
 			return nil, fmt.Errorf("cloudflare observability query failed: %w", err)
 		}
+
 		if resp == nil || len(resp.Events.Events) == 0 {
 			break
 		}
@@ -106,12 +110,14 @@ func (p *CloudflareProvider) QueryLogs(ctx context.Context, cfg *config.NextDepl
 		for _, ev := range events {
 			collector.Add(telemetryEventToExportEntry(ev))
 		}
+
 		fetched += len(events)
 
 		lastID := events[len(events)-1].Metadata.ID
 		if len(events) < limit || lastID == "" || lastID == offset {
 			break
 		}
+
 		offset = lastID
 	}
 
@@ -142,14 +148,17 @@ func telemetryEventToExportEntry(ev workers.ObservabilityTelemetryQueryResponseE
 	if ev.Source != nil {
 		if raw, err := json.Marshal(ev.Source); err == nil {
 			var src logs.CFExportSource
-			if err := json.Unmarshal(raw, &src); err == nil {
+			err := json.Unmarshal(raw, &src)
+			if err == nil {
 				entry.Source = src
 			}
 		}
 	}
+
 	if entry.Source.Level == "" {
 		entry.Source.Level = ev.Metadata.Level
 	}
+
 	if entry.Source.Message == nil && ev.Metadata.Message != "" {
 		entry.Source.Message = ev.Metadata.Message
 	}
@@ -157,7 +166,8 @@ func telemetryEventToExportEntry(ev workers.ObservabilityTelemetryQueryResponseE
 	if ev.Workers.Event != nil {
 		if raw, err := json.Marshal(ev.Workers.Event); err == nil {
 			var wEv logs.CFExportWorkersEvent
-			if err := json.Unmarshal(raw, &wEv); err == nil {
+			err := json.Unmarshal(raw, &wEv)
+			if err == nil {
 				entry.Workers.Event = wEv
 				if entry.Metadata.RayID == "" {
 					entry.Metadata.RayID = tailHeaderLookup(wEv.Request.Headers, "cf-ray")
@@ -165,12 +175,14 @@ func telemetryEventToExportEntry(ev workers.ObservabilityTelemetryQueryResponseE
 			}
 		}
 	}
+
 	if ev.Workers.ScriptVersion != nil {
 		if raw, err := json.Marshal(ev.Workers.ScriptVersion); err == nil {
 			var sv struct {
 				ID string `json:"id"`
 			}
-			if err := json.Unmarshal(raw, &sv); err == nil {
+			err := json.Unmarshal(raw, &sv)
+			if err == nil {
 				entry.Workers.ScriptVersion = sv
 			}
 		}

@@ -17,12 +17,15 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CF
 	if decl.Zone == "" {
 		return errors.New("dns: zone is required")
 	}
+
 	if decl.Name == "" {
 		return errors.New("dns: name is required")
 	}
+
 	if decl.Type == "" {
 		return errors.New("dns: type is required")
 	}
+
 	if decl.Content == "" {
 		return fmt.Errorf("dns %s/%s: content is required", decl.Type, decl.Name)
 	}
@@ -34,9 +37,10 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CF
 
 	fqdn := dnsRecordFQDN(decl.Name, decl.Zone)
 	recType := strings.ToUpper(decl.Type)
+
 	ttl := decl.TTL
 	if ttl <= 0 {
-		ttl = 1 // CF "automatic"
+		ttl = 1 // CF "automatic".
 	}
 
 	newBody, editBody, err := buildDNSRecordBodyWithPriority(fqdn, recType, decl.Content, ttl, decl.Proxied, decl.Priority)
@@ -55,6 +59,7 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CF
 	for i := range existing {
 		if dnsRecordMatches(existing[i], decl.Content, ttl, decl.Proxied) {
 			p.log.Info("DNS record already current: %s %s → %s", recType, fqdn, decl.Content)
+
 			return nil
 		}
 	}
@@ -69,7 +74,9 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CF
 		}); err != nil {
 			return fmt.Errorf("dns %s %s: update: %w", recType, fqdn, err)
 		}
+
 		p.log.Info("DNS record updated: %s %s → %s (ttl=%d, proxied=%v)", recType, fqdn, decl.Content, ttl, decl.Proxied)
+
 		return nil
 	}
 
@@ -79,7 +86,9 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CF
 	}); err != nil {
 		return fmt.Errorf("dns %s %s: create: %w", recType, fqdn, err)
 	}
+
 	p.log.Info("DNS record created: %s %s → %s (ttl=%d, proxied=%v)", recType, fqdn, decl.Content, ttl, decl.Proxied)
+
 	return nil
 }
 
@@ -101,16 +110,21 @@ func (p *CloudflareProvider) findDNSRecords(ctx context.Context, zoneID, fqdn, r
 			Exact: cloudflare.F(fqdn),
 		}),
 	})
+
 	var out []dns.RecordResponse
+
 	for iter.Next() {
 		r := iter.Current()
 		if string(r.Type) == recType {
 			out = append(out, r)
 		}
 	}
-	if err := iter.Err(); err != nil {
+
+	err := iter.Err()
+	if err != nil {
 		return nil, err
 	}
+
 	return out, nil
 }
 
@@ -131,6 +145,7 @@ func dnsRecordFQDN(name, zone string) string {
 	if name == zone || strings.HasSuffix(name, "."+zone) {
 		return name
 	}
+
 	return name + "." + zone
 }
 
@@ -154,6 +169,7 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 			TTL:     cloudflare.F(dns.TTL(ttl)),
 			Proxied: cloudflare.F(proxied),
 		}
+
 		return v, v, nil
 	case "AAAA":
 		v := dns.AAAARecordParam{
@@ -163,6 +179,7 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 			TTL:     cloudflare.F(dns.TTL(ttl)),
 			Proxied: cloudflare.F(proxied),
 		}
+
 		return v, v, nil
 	case "CNAME":
 		v := dns.CNAMERecordParam{
@@ -172,6 +189,7 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 			TTL:     cloudflare.F(dns.TTL(ttl)),
 			Proxied: cloudflare.F(proxied),
 		}
+
 		return v, v, nil
 	case "TXT":
 		v := dns.TXTRecordParam{
@@ -180,12 +198,14 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 			Content: cloudflare.F(content),
 			TTL:     cloudflare.F(dns.TTL(ttl)),
 		}
+
 		return v, v, nil
 	case "MX":
 		prio := 10.0
 		if priority != nil {
 			prio = float64(*priority)
 		}
+
 		v := dns.MXRecordParam{
 			Name:     cloudflare.F(name),
 			Type:     cloudflare.F(dns.MXRecordTypeMX),
@@ -193,6 +213,7 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 			TTL:      cloudflare.F(dns.TTL(ttl)),
 			Priority: cloudflare.F(prio),
 		}
+
 		return v, v, nil
 	case "NS":
 		v := dns.NSRecordParam{
@@ -201,17 +222,20 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 			Content: cloudflare.F(content),
 			TTL:     cloudflare.F(dns.TTL(ttl)),
 		}
+
 		return v, v, nil
 	case "CAA":
-		// Expected content: `<flags> <tag> "<value>"` (e.g. `0 issue "letsencrypt.org"`)
+		// Expected content: `<flags> <tag> "<value>"` (e.g. `0 issue "letsencrypt.org"`).
 		parts := strings.SplitN(strings.TrimSpace(content), " ", 3)
 		if len(parts) != 3 {
 			return nil, nil, fmt.Errorf("CAA record content must be '<flags> <tag> <value>' (got %q)", content)
 		}
+
 		flags, err := strconv.ParseFloat(parts[0], 64)
 		if err != nil {
 			return nil, nil, fmt.Errorf("CAA record invalid flags %q: %w", parts[0], err)
 		}
+
 		val := strings.Trim(strings.TrimSpace(parts[2]), `"`)
 		v := dns.CAARecordParam{
 			Name: cloudflare.F(name),
@@ -223,39 +247,51 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 				Value: cloudflare.F(val),
 			}),
 		}
+
 		return v, v, nil
 	case "SRV":
-		// Expected content: `<weight> <port> <target>` (with priority field) OR `<priority> <weight> <port> <target>`
+		// Expected content: `<weight> <port> <target>` (with priority field) OR `<priority> <weight> <port> <target>`.
 		fields := strings.Fields(content)
-		var prio, weight, port float64
-		var target string
-		var err error
+
+		var (
+			prio, weight, port float64
+			target             string
+			err                error
+		)
+
 		switch len(fields) {
 		case 4:
 			if prio, err = strconv.ParseFloat(fields[0], 64); err != nil {
 				return nil, nil, fmt.Errorf("SRV invalid priority %q: %w", fields[0], err)
 			}
+
 			if weight, err = strconv.ParseFloat(fields[1], 64); err != nil {
 				return nil, nil, fmt.Errorf("SRV invalid weight %q: %w", fields[1], err)
 			}
+
 			if port, err = strconv.ParseFloat(fields[2], 64); err != nil {
 				return nil, nil, fmt.Errorf("SRV invalid port %q: %w", fields[2], err)
 			}
+
 			target = fields[3]
 		case 3:
 			if priority != nil {
 				prio = float64(*priority)
 			}
+
 			if weight, err = strconv.ParseFloat(fields[0], 64); err != nil {
 				return nil, nil, fmt.Errorf("SRV invalid weight %q: %w", fields[0], err)
 			}
+
 			if port, err = strconv.ParseFloat(fields[1], 64); err != nil {
 				return nil, nil, fmt.Errorf("SRV invalid port %q: %w", fields[1], err)
 			}
+
 			target = fields[2]
 		default:
 			return nil, nil, fmt.Errorf("SRV record content must be '<priority> <weight> <port> <target>' (got %q)", content)
 		}
+
 		v := dns.SRVRecordParam{
 			Name: cloudflare.F(name),
 			Type: cloudflare.F(dns.SRVRecordTypeSRV),
@@ -267,6 +303,7 @@ func buildDNSRecordBodyWithPriority(name, recType, content string, ttl int, prox
 				Target:   cloudflare.F(target),
 			}),
 		}
+
 		return v, v, nil
 	default:
 		return nil, nil, fmt.Errorf("unsupported DNS record type %q (supported: A, AAAA, CNAME, TXT, MX, NS, CAA, SRV)", recType)

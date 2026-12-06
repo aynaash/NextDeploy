@@ -24,39 +24,53 @@ import (
 // reaches it and answers with a tiny valid PNG so the decode step succeeds.
 func internalServer(t *testing.T, drip time.Duration) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
-	var hits atomic.Int64
-	var pixel bytes.Buffer
-	if err := png.Encode(&pixel, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+
+	var (
+		hits  atomic.Int64
+		pixel bytes.Buffer
+	)
+	err := png.Encode(&pixel, image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "image/png")
+
 		if drip == 0 {
 			_, _ = w.Write(pixel.Bytes())
+
 			return
 		}
+
 		flusher, _ := w.(http.Flusher)
+
 		for _, b := range pixel.Bytes() {
 			select {
 			case <-r.Context().Done():
 				return
 			case <-time.After(drip):
 			}
+
 			_, _ = w.Write([]byte{b})
+
 			if flusher != nil {
 				flusher.Flush()
 			}
 		}
 	}))
 	t.Cleanup(server.Close)
+
 	return server, &hits
 }
 
 func useImageConfig(t *testing.T, cfg ImageOptConfig) {
 	t.Helper()
+
 	previous := imageConfig
 	imageConfig = cfg
+
 	t.Cleanup(func() { imageConfig = previous })
 }
 
@@ -104,14 +118,15 @@ func TestSSRFGap_PrivateHostFormsMissedByIsPrivateOrLocal(t *testing.T) {
 // literal-IP check does work.
 func TestSSRFGap_ControlsAlreadyRefused(t *testing.T) {
 	useImageConfig(t, ImageOptConfig{AllowedDomains: []string{"allowed.com"}})
+
 	for _, raw := range []string{
 		"http://169.254.169.254/latest/meta-data/",
 		"http://127.0.0.1:80/",
 		"http://[::1]:80/",
 		"http://LOCALHOST/",
-		"http://allowed.com@169.254.169.254/", // userinfo trick: url.Parse puts the real host after @
+		"http://allowed.com@169.254.169.254/", // userinfo trick: url.Parse puts the real host after @.
 		"http://allowed.com.evil.example/",
-		"http://2852039166/", // decimal 169.254.169.254: not on the allowlist, so refused
+		"http://2852039166/", // decimal 169.254.169.254: not on the allowlist, so refused.
 		"file:///etc/passwd",
 	} {
 		t.Run(raw, func(t *testing.T) {
@@ -131,6 +146,7 @@ func TestSSRFGap_SlowDripIsOnlyBoundedByLambdaTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow-drip test takes a few seconds")
 	}
+
 	server, _ := internalServer(t, 50*time.Millisecond)
 	port := mustURL(t, server.URL).Port()
 	// Reuses gap 1 to reach the test server; the missing timeout is separate.
@@ -138,6 +154,7 @@ func TestSSRFGap_SlowDripIsOnlyBoundedByLambdaTimeout(t *testing.T) {
 
 	start := time.Now()
 	_, _, _ = fetchImage(context.Background(), "http://slow.localhost:"+port+"/drip.png")
+
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("fetchImage kept reading a slow-drip body for %s; it has no client timeout of its own", elapsed.Round(100*time.Millisecond))
 	}
@@ -145,9 +162,11 @@ func TestSSRFGap_SlowDripIsOnlyBoundedByLambdaTimeout(t *testing.T) {
 
 func mustURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
+
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return parsed
 }

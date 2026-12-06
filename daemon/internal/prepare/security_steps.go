@@ -1,6 +1,7 @@
 package prepare
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -29,10 +30,10 @@ const (
 
 // sshFacts is what the SSH step needs to know to avoid a lockout.
 type sshFacts struct {
-	connectingUser string // SUDO_USER, or root when prepare runs as root directly
-	connectingKeys bool   // that user has a non-empty authorized_keys
-	rootKeys       bool   // root has a non-empty authorized_keys
-	includeDropIns bool   // sshd_config includes sshd_config.d/*.conf
+	connectingUser string // SUDO_USER, or root when prepare runs as root directly.
+	connectingKeys bool   // that user has a non-empty authorized_keys.
+	rootKeys       bool   // root has a non-empty authorized_keys.
+	includeDropIns bool   // sshd_config includes sshd_config.d/*.conf.
 	sshdAvailable  bool
 }
 
@@ -43,8 +44,10 @@ func desiredSSHHardening(f sshFacts) string {
 	if !f.sshdAvailable || !f.includeDropIns {
 		return ""
 	}
+
 	var b strings.Builder
 	b.WriteString("# Managed by nextdeployd prepare. Remove this file to undo.\n")
+
 	if f.connectingKeys {
 		b.WriteString("PasswordAuthentication no\n")
 		b.WriteString("KbdInteractiveAuthentication no\n")
@@ -57,10 +60,12 @@ func desiredSSHHardening(f sshFacts) string {
 	if f.connectingUser != "root" || f.rootKeys {
 		b.WriteString("PermitRootLogin prohibit-password\n")
 	}
+
 	b.WriteString("PermitEmptyPasswords no\n")
 	b.WriteString("MaxAuthTries 4\n")
 	b.WriteString("LoginGraceTime 30\n")
 	b.WriteString("X11Forwarding no\n")
+
 	return b.String()
 }
 
@@ -69,21 +74,25 @@ func gatherSSHFacts(h Host) sshFacts {
 	if _, ok := h.LookPath("sshd"); !ok {
 		return f
 	}
+
 	f.sshdAvailable = true
 	if _, err := h.RunShell("grep -Eqi '" + sshdIncludeRegexp + "' /etc/ssh/sshd_config"); err == nil {
 		f.includeDropIns = true
 	}
+
 	if out, err := h.RunShell(`printf %s "${SUDO_USER:-}"`); err == nil {
 		if u := strings.TrimSpace(out); u != "" && u != "root" {
 			f.connectingUser = u
 		}
 	}
+
 	f.rootKeys = hasAuthorizedKeys(h, "root")
 	if f.connectingUser == "root" {
 		f.connectingKeys = f.rootKeys
 	} else {
 		f.connectingKeys = hasAuthorizedKeys(h, f.connectingUser)
 	}
+
 	return f
 }
 
@@ -93,26 +102,31 @@ func hasAuthorizedKeys(h Host, user string) bool {
 	if err != nil {
 		return false
 	}
+
 	fields := strings.Split(strings.TrimSpace(out), ":")
 	if len(fields) < 6 || fields[5] == "" {
 		return false
 	}
+
 	data, err := h.ReadFile(fields[5] + "/.ssh/authorized_keys")
 	if err != nil {
 		return false
 	}
+
 	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {
 			return true
 		}
 	}
+
 	return false
 }
 
 // parseSSHPorts reads `sshd -T` output.
 func parseSSHPorts(sshdT string) []int {
 	var ports []int
+
 	for line := range strings.SplitSeq(sshdT, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && strings.EqualFold(fields[0], "port") {
@@ -121,21 +135,25 @@ func parseSSHPorts(sshdT string) []int {
 			}
 		}
 	}
+
 	return ports
 }
 
 func sshPorts(h Host) ([]int, error) {
 	if _, ok := h.LookPath("sshd"); !ok {
-		return nil, fmt.Errorf("sshd not found — can't tell which port SSH uses")
+		return nil, errors.New("sshd not found — can't tell which port SSH uses")
 	}
+
 	out, err := h.Run("sshd", "-T")
 	if err != nil {
 		return nil, fmt.Errorf("sshd -T failed: %w", err)
 	}
+
 	ports := parseSSHPorts(out)
 	if len(ports) == 0 {
-		return nil, fmt.Errorf("sshd -T reported no port")
+		return nil, errors.New("sshd -T reported no port")
 	}
+
 	return ports, nil
 }
 
@@ -145,11 +163,13 @@ func ufwSatisfied(status string, ports []int) bool {
 	if !strings.Contains(status, "Status: active") {
 		return false
 	}
+
 	for _, p := range append(slices.Clone(ports), 80, 443) {
 		if !strings.Contains(status, fmt.Sprintf("%d/tcp", p)) {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -159,14 +179,17 @@ func firewalldSatisfied(ports, services string, sshPorts []int) bool {
 			return false
 		}
 	}
+
 	for _, p := range sshPorts {
 		if p == 22 && slices.Contains(strings.Fields(services), "ssh") {
 			continue
 		}
+
 		if !slices.Contains(strings.Fields(ports), fmt.Sprintf("%d/tcp", p)) {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -184,29 +207,37 @@ func securitySteps(pm PackageManager, skipFirewall bool) []Step {
 			Done: func(h Host) bool {
 				want := desiredSSHHardening(gatherSSHFacts(h))
 				if want == "" {
-					return false // let Apply explain why it can't
+					return false // let Apply explain why it can't.
 				}
+
 				got, err := h.ReadFile(SSHHardeningPath)
+
 				return err == nil && string(got) == want
 			},
 			Apply: func(h Host) error {
 				f := gatherSSHFacts(h)
 				if !f.sshdAvailable {
-					return fmt.Errorf("sshd not installed — nothing to harden")
+					return errors.New("sshd not installed — nothing to harden")
 				}
+
 				if !f.includeDropIns {
-					return fmt.Errorf("/etc/ssh/sshd_config doesn't include sshd_config.d/*.conf — not editing the main file; add `Include /etc/ssh/sshd_config.d/*.conf` at its top and re-run")
+					return errors.New("/etc/ssh/sshd_config doesn't include sshd_config.d/*.conf — not editing the main file; add `Include /etc/ssh/sshd_config.d/*.conf` at its top and re-run")
 				}
+
 				want := desiredSSHHardening(f)
+
 				if err := h.MkdirAll("/etc/ssh/sshd_config.d", 0o755); err != nil {
 					return err
 				}
+
 				if err := h.WriteFile(SSHHardeningPath, []byte(want), 0o644); err != nil {
 					return err
 				}
+
 				if out, err := h.Run("sshd", "-t"); err != nil {
 					_, _ = h.Run("rm", "-f", SSHHardeningPath)
-					return fmt.Errorf("sshd rejected the hardened config, reverted: %v %s", err, strings.TrimSpace(out))
+
+					return fmt.Errorf("sshd rejected the hardened config, reverted: %w %s", err, strings.TrimSpace(out))
 				}
 				// try-reload-or-restart is a no-op for an inactive unit (socket
 				// activation on Ubuntu 24.04 reads config per connection anyway).
@@ -215,9 +246,11 @@ func securitySteps(pm PackageManager, skipFirewall bool) []Step {
 				if err != nil {
 					return err
 				}
+
 				if !f.connectingKeys {
 					return fmt.Errorf("applied, but password login stays ON: %s has no authorized SSH key. Add one (ssh-copy-id) and re-run prepare", f.connectingUser)
 				}
+
 				return nil
 			},
 			Optional: true,
@@ -233,17 +266,22 @@ func securitySteps(pm PackageManager, skipFirewall bool) []Step {
 							return err
 						}
 					}
+
 					return h.WriteFile(AutoUpgradesPath, []byte(autoUpgrades), 0o644)
 				case PkgDnf:
 					if _, err := h.RunShell("rpm -q dnf-automatic >/dev/null 2>&1 || dnf install -y dnf-automatic"); err != nil {
 						return err
 					}
+
 					if _, err := h.RunShell(`sed -i -E 's/^#?[[:space:]]*upgrade_type[[:space:]]*=.*/upgrade_type = security/; s/^#?[[:space:]]*apply_updates[[:space:]]*=.*/apply_updates = yes/' ` + DnfAutomaticConf); err != nil {
 						return err
 					}
+
 					_, err := h.Run("systemctl", "enable", "--now", "dnf-automatic.timer")
+
 					return err
 				}
+
 				return fmt.Errorf("automatic updates not supported for package manager %q — enable them by hand", pm)
 			},
 			Optional: true,
@@ -252,6 +290,7 @@ func securitySteps(pm PackageManager, skipFirewall bool) []Step {
 	if !skipFirewall {
 		steps = append(steps, firewallStep(pm))
 	}
+
 	return steps
 }
 
@@ -260,19 +299,24 @@ func autoUpdatesEnabled(h Host, pm PackageManager) bool {
 	case PkgApt:
 		got, err := h.ReadFile(AutoUpgradesPath)
 		_, hasBin := h.LookPath("unattended-upgrade")
+
 		return err == nil && string(got) == autoUpgrades && hasBin
 	case PkgDnf:
 		conf, err := h.ReadFile(DnfAutomaticConf)
 		if err != nil {
 			return false
 		}
+
 		c := string(conf)
 		if !strings.Contains(c, "upgrade_type = security") || !strings.Contains(c, "apply_updates = yes") {
 			return false
 		}
+
 		_, err = h.Run("systemctl", "is-enabled", "--quiet", "dnf-automatic.timer")
+
 		return err == nil
 	}
+
 	return false
 }
 
@@ -289,18 +333,23 @@ func firewallStep(pm PackageManager) Step {
 			if err != nil {
 				return false
 			}
+
 			switch pm {
 			case PkgApt:
 				out, err := h.Run("ufw", "status")
+
 				return err == nil && ufwSatisfied(out, ports)
 			case PkgDnf, PkgYum:
 				if _, err := h.Run("firewall-cmd", "--state"); err != nil {
 					return false
 				}
+
 				p, _ := h.Run("firewall-cmd", "--list-ports")
 				s, _ := h.Run("firewall-cmd", "--list-services")
+
 				return firewalldSatisfied(p, s, ports)
 			}
+
 			return false
 		},
 		Apply: func(h Host) error {
@@ -308,6 +357,7 @@ func firewallStep(pm PackageManager) Step {
 			if err != nil {
 				return fmt.Errorf("not enabling the firewall (it could lock you out): %w", err)
 			}
+
 			switch pm {
 			case PkgApt:
 				if _, ok := h.LookPath("ufw"); !ok {
@@ -315,16 +365,20 @@ func firewallStep(pm PackageManager) Step {
 						return err
 					}
 				}
+
 				var script strings.Builder
 				script.WriteString("set -e\n")
+
 				for _, p := range ports {
 					fmt.Fprintf(&script, "ufw allow %d/tcp comment 'ssh (nextdeploy)'\n", p)
 				}
+
 				script.WriteString("ufw allow 80/tcp comment 'http (nextdeploy)'\n")
 				script.WriteString("ufw allow 443/tcp comment 'https (nextdeploy)'\n")
 				script.WriteString("ufw allow 443/udp comment 'http3 (nextdeploy)'\n")
 				script.WriteString("ufw default deny incoming\nufw default allow outgoing\nufw --force enable\n")
 				_, err := h.RunShell(script.String())
+
 				return err
 			case PkgDnf, PkgYum:
 				if _, err := h.RunShell(string(pm) + " install -y firewalld"); err != nil {
@@ -337,19 +391,25 @@ func firewallStep(pm PackageManager) Step {
 				var script strings.Builder
 				script.WriteString("set -e\n")
 				script.WriteString("if ! firewall-cmd --state >/dev/null 2>&1; then\n")
+
 				for _, p := range ports {
 					fmt.Fprintf(&script, "  firewall-offline-cmd --add-port=%d/tcp\n", p)
 				}
+
 				script.WriteString("  firewall-offline-cmd --add-service=http --add-service=https --add-port=443/udp\n")
 				script.WriteString("  systemctl enable --now firewalld\nelse\n")
+
 				for _, p := range ports {
 					fmt.Fprintf(&script, "  firewall-cmd --permanent --add-port=%d/tcp\n", p)
 				}
+
 				script.WriteString("  firewall-cmd --permanent --add-service=http --add-service=https --add-port=443/udp\n")
 				script.WriteString("  firewall-cmd --reload\nfi\n")
 				_, err := h.RunShell(script.String())
+
 				return err
 			}
+
 			return fmt.Errorf("no supported firewall for package manager %q", pm)
 		},
 		Optional: true,
@@ -365,6 +425,7 @@ func baselineStep() Step {
 		Done: func(h Host) bool { return h.Exists(SecurityBaseline) },
 		Apply: func(h Host) error {
 			_, err := h.Run(BinDir+"/nextdeployd", "security-check", "--init-baseline")
+
 			return err
 		},
 		Optional: true,

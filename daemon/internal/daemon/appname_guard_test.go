@@ -39,7 +39,7 @@ func TestHandleDestroyRejectsUnsafeAppName(t *testing.T) {
 	ch := &CommandHandler{}
 
 	for _, bad := range unsafeAppNames {
-		resp := ch.handleDestroy(map[string]interface{}{"appName": bad})
+		resp := ch.handleDestroy(map[string]any{"appName": bad})
 		if resp.Success {
 			t.Errorf("destroy accepted unsafe appName %q", bad)
 		}
@@ -50,7 +50,7 @@ func TestHandleStopAppRejectsUnsafeAppName(t *testing.T) {
 	ch := &CommandHandler{}
 
 	for _, bad := range unsafeAppNames {
-		resp := ch.handleStopApp(map[string]interface{}{"appName": bad})
+		resp := ch.handleStopApp(map[string]any{"appName": bad})
 		if resp.Success {
 			t.Errorf("stop accepted unsafe appName %q", bad)
 		}
@@ -60,8 +60,10 @@ func TestHandleStopAppRejectsUnsafeAppName(t *testing.T) {
 func TestHandleDestroyLeavesDiskUntouched(t *testing.T) {
 	// A traversal name aimed at a real tree must not delete any of it.
 	victim := t.TempDir()
+
 	canary := filepath.Join(victim, "canary")
-	if err := os.WriteFile(canary, []byte("do not delete"), 0o600); err != nil {
+	err := os.WriteFile(canary, []byte("do not delete"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -70,9 +72,10 @@ func TestHandleDestroyLeavesDiskUntouched(t *testing.T) {
 	traversal := strings.Repeat("../", depth) + strings.TrimPrefix(victim, "/")
 
 	ch := &CommandHandler{}
-	if resp := ch.handleDestroy(map[string]interface{}{"appName": traversal}); resp.Success {
+	if resp := ch.handleDestroy(map[string]any{"appName": traversal}); resp.Success {
 		t.Fatalf("destroy accepted traversal appName %q", traversal)
 	}
+
 	if _, err := os.Stat(canary); err != nil {
 		t.Fatalf("canary was removed: %v", err)
 	}
@@ -80,10 +83,11 @@ func TestHandleDestroyLeavesDiskUntouched(t *testing.T) {
 
 func TestHandleDestroyRejectsMissingAppName(t *testing.T) {
 	ch := &CommandHandler{}
-	if resp := ch.handleDestroy(map[string]interface{}{}); resp.Success {
+	if resp := ch.handleDestroy(map[string]any{}); resp.Success {
 		t.Error("destroy accepted a missing appName")
 	}
-	if resp := ch.handleStopApp(map[string]interface{}{}); resp.Success {
+
+	if resp := ch.handleStopApp(map[string]any{}); resp.Success {
 		t.Error("stop accepted a missing appName")
 	}
 }

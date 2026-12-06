@@ -12,7 +12,8 @@ func TestValidateAppNameAccepts(t *testing.T) {
 		"abc",
 		strings.Repeat("a", AppNameMaxLen),
 	} {
-		if err := ValidateAppName(name); err != nil {
+		err := ValidateAppName(name)
+		if err != nil {
 			t.Errorf("ValidateAppName(%q) = %v, want nil", name, err)
 		}
 	}
@@ -20,16 +21,17 @@ func TestValidateAppNameAccepts(t *testing.T) {
 
 func TestValidateAppNameRejects(t *testing.T) {
 	for _, name := range []string{
-		"example.com",                        // a domain, not a slug
-		"MyApp",                              // uppercase
-		"a_b",                                // underscore
-		"my app",                             // space
-		"ab",                                 // too short
-		"",                                   // missing
-		strings.Repeat("a", AppNameMaxLen+1), // too long
-		"../../etc",                          // path traversal
+		"example.com",                        // a domain, not a slug.
+		"MyApp",                              // uppercase.
+		"a_b",                                // underscore.
+		"my app",                             // space.
+		"ab",                                 // too short.
+		"",                                   // missing.
+		strings.Repeat("a", AppNameMaxLen+1), // too long.
+		"../../etc",                          // path traversal.
 	} {
-		if err := ValidateAppName(name); err == nil {
+		err := ValidateAppName(name)
+		if err == nil {
 			t.Errorf("ValidateAppName(%q) = nil, want error", name)
 		}
 	}
@@ -40,6 +42,7 @@ func TestValidateAppNameErrorIsActionable(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
+
 	msg := err.Error()
 	// The message is UI: it must carry the offending value, the rule, the
 	// slug-vs-domain distinction, and a concrete replacement.
@@ -62,7 +65,7 @@ func TestSlugifyAppName(t *testing.T) {
 		"My App":             "my-app",
 		"a__b":               "a-b",
 		".leading.trailing.": "leading-trailing",
-		"x":                  "my-app", // too short to be a valid suggestion
+		"x":                  "my-app", // too short to be a valid suggestion.
 		"":                   "my-app",
 	} {
 		if got := SlugifyAppName(in); got != want {
@@ -80,7 +83,8 @@ func TestSlugifyAppNameSuggestionIsItselfValid(t *testing.T) {
 		strings.Repeat("long.name.", 20),
 	} {
 		slug := SlugifyAppName(in)
-		if err := ValidateAppName(slug); err != nil {
+		err := ValidateAppName(slug)
+		if err != nil {
 			t.Errorf("SlugifyAppName(%q) = %q which is invalid: %v", in, slug, err)
 		}
 	}

@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/adapter"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/internal/packaging"
@@ -30,7 +32,6 @@ import (
 	"github.com/aynaash/nextdeploy/shared/credstore"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 	"github.com/aynaash/nextdeploy/shared/sensitive"
-	"golang.org/x/net/publicsuffix"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -77,13 +78,13 @@ import (
 // leaks into log lines or error messages.
 type CloudflareProvider struct {
 	log              *shared.Logger
-	cf               *cloudflare.Client // Management plane: 30s timeout, MaxRetries(3)
-	cfUpload         *cloudflare.Client // Script/Version multipart uploads: 15m timeout, MaxRetries(0)
-	r2s3             *s3.Client         // S3-compat client for R2 objects (lazy: built on first DeployStatic)
+	cf               *cloudflare.Client // Management plane: 30s timeout, MaxRetries(3).
+	cfUpload         *cloudflare.Client // Script/Version multipart uploads: 15m timeout, MaxRetries(0).
+	r2s3             *s3.Client         // S3-compat client for R2 objects (lazy: built on first DeployStatic).
 	accountID        string
-	workersSubdomain string // resolved via GET /accounts/:id/workers/subdomain
-	apiToken         string // raw token value, kept so we can derive R2 creds from it
-	apiTokenID       string // populated by verifyToken; the access-key-id half of derived R2 creds
+	workersSubdomain string // resolved via GET /accounts/:id/workers/subdomain.
+	apiToken         string // raw token value, kept so we can derive R2 creds from it.
+	apiTokenID       string // populated by verifyToken; the access-key-id half of derived R2 creds.
 	r2AccessKey      string
 	r2SecretKey      string
 	// r2ParentKeyID, when set, lets DeployStatic mint short-lived temp R2
@@ -91,14 +92,14 @@ type CloudflareProvider struct {
 	// using a long-lived R2_SECRET_ACCESS_KEY. The parent key authorizes
 	// the scope; the temp creds expire in ~1 hour.
 	r2ParentKeyID       string
-	environment         string            // populated in Initialize
-	provisioned         *resourceMap      // standalone resource name → CF UUID, populated by ProvisionResources
-	consumersWired      bool              // queue consumers are recorded in provisioned (set after wireQueueConsumers)
-	bundleSizeKB        int64             // populated after BuildWorkerBundle for reports
-	bundleGzipKB        int64             // populated after BuildWorkerBundle for reports
-	assetsCompletionJWT string            // populated when static_assets.mode == "workers_assets"
-	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy
-	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune
+	environment         string            // populated in Initialize.
+	provisioned         *resourceMap      // standalone resource name → CF UUID, populated by ProvisionResources.
+	consumersWired      bool              // queue consumers are recorded in provisioned (set after wireQueueConsumers).
+	bundleSizeKB        int64             // populated after BuildWorkerBundle for reports.
+	bundleGzipKB        int64             // populated after BuildWorkerBundle for reports.
+	assetsCompletionJWT string            // populated when static_assets.mode == "workers_assets".
+	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy.
+	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune.
 
 	// pendingSecrets holds secrets staged via UpdateSecrets() that have not
 	// yet been folded into a Worker upload. DeployCompute reads them, emits
@@ -118,7 +119,7 @@ type cloudflareCreds struct {
 	accountID     string
 	r2AccessKey   string
 	r2SecretKey   string
-	r2ParentKeyID string // permanent R2 access key id used to mint short-lived temp creds
+	r2ParentKeyID string // permanent R2 access key id used to mint short-lived temp creds.
 }
 
 // loadCloudflareCreds resolves credentials in the documented precedence order
@@ -139,15 +140,19 @@ func loadCloudflareCreds(cfg *config.NextDeployConfig, log *shared.Logger) cloud
 			if c.apiToken == "" {
 				c.apiToken = stored["api_token"]
 			}
+
 			if c.accountID == "" {
 				c.accountID = stored["account_id"]
 			}
+
 			if c.r2AccessKey == "" {
 				c.r2AccessKey = stored["r2_access_key_id"]
 			}
+
 			if c.r2SecretKey == "" {
 				c.r2SecretKey = stored["r2_secret_key"]
 			}
+
 			if c.r2ParentKeyID == "" {
 				c.r2ParentKeyID = stored["r2_parent_access_key_id"]
 			}
@@ -156,18 +161,22 @@ func loadCloudflareCreds(cfg *config.NextDeployConfig, log *shared.Logger) cloud
 
 	if cfg.CloudProvider != nil {
 		usedYaml := false
+
 		if c.apiToken == "" && cfg.CloudProvider.AccessKey != "" {
 			c.apiToken = cfg.CloudProvider.AccessKey
 			usedYaml = true
 		}
+
 		if c.accountID == "" && cfg.CloudProvider.AccountID != "" {
 			c.accountID = cfg.CloudProvider.AccountID
 		}
+
 		if usedYaml {
 			log.Warn("⚠️  Cloudflare API token loaded from nextdeploy.yml — committing this file leaks creds.")
 			log.Warn("⚠️  Recommended: 'nextdeploy creds set --provider cloudflare' (encrypted, mode 0600).")
 		}
 	}
+
 	return c
 }
 
@@ -184,21 +193,27 @@ func NewCloudflareProvider() *CloudflareProvider {
 // constraint — so an app named e.g. "NextDeploy" must be folded to "nextdeploy".
 func sanitizeCFName(s string) string {
 	var b strings.Builder
+
 	lastHyphen := false
+
 	for _, r := range strings.ToLower(s) {
 		switch {
 		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
 			b.WriteRune(r)
+
 			lastHyphen = false
 		case b.Len() > 0 && !lastHyphen:
 			b.WriteByte('-')
+
 			lastHyphen = true
 		}
 	}
+
 	out := strings.Trim(b.String(), "-")
 	if len(out) > 63 {
 		out = strings.Trim(out[:63], "-")
 	}
+
 	return out
 }
 
@@ -213,6 +228,7 @@ func CloudflareWorkerName(appName, environment string) string {
 	if environment == "" {
 		environment = "production"
 	}
+
 	return sanitizeCFName(fmt.Sprintf("%s-%s", appName, environment))
 }
 
@@ -222,6 +238,7 @@ func CloudflareAssetBucketName(appName, environment string) string {
 	if environment == "" {
 		environment = "production"
 	}
+
 	return sanitizeCFName(fmt.Sprintf("nextdeploy-%s-%s-assets", appName, environment))
 }
 
@@ -255,7 +272,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 
 	creds := loadCloudflareCreds(cfg, p.log)
 	if creds.apiToken == "" {
-		return fmt.Errorf("cloudflare API token not found (set CLOUDFLARE_API_TOKEN env, run 'nextdeploy creds set --provider cloudflare', or set cloudprovider.access_key in nextdeploy.yml)")
+		return errors.New("cloudflare API token not found (set CLOUDFLARE_API_TOKEN env, run 'nextdeploy creds set --provider cloudflare', or set cloudprovider.access_key in nextdeploy.yml)")
 	}
 
 	sensitive.Register(creds.apiToken, creds.r2AccessKey, creds.r2SecretKey, creds.r2ParentKeyID)
@@ -281,7 +298,8 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 		option.WithMaxRetries(0),
 	)
 
-	if err := p.verifyToken(ctx); err != nil {
+	err := p.verifyToken(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -289,13 +307,16 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 		if creds.accountID != "" {
 			p.log.Warn("Ignoring CLOUDFLARE_ACCOUNT_ID=%q — doesn't look like a real account id (expect 32 hex chars). Will try auto-discovery.", creds.accountID)
 		}
+
 		discovered, err := p.discoverAccountID(ctx)
 		if err != nil {
 			return fmt.Errorf("cloudflare account ID not provided and auto-discovery failed: %w (set CLOUDFLARE_ACCOUNT_ID env or cloudprovider.account_id in nextdeploy.yml)", err)
 		}
+
 		creds.accountID = discovered
 		p.log.Info("Auto-discovered account ID: %s", creds.accountID)
 	}
+
 	p.accountID = creds.accountID
 	p.workersSubdomain = p.resolveWorkersSubdomain(ctx)
 
@@ -307,6 +328,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 	}
 
 	p.log.Info("Cloudflare session initialized (account: %s)", p.accountID)
+
 	return nil
 }
 
@@ -335,20 +357,26 @@ func (p *CloudflareProvider) verifyToken(ctx context.Context) error {
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := p.cf.Get(ctx, "/user/tokens/verify", nil, &verify); err != nil {
+	err := p.cf.Get(ctx, "/user/tokens/verify", nil, &verify)
+	if err != nil {
 		return fmt.Errorf("cloudflare token verification failed: %w\n\n%s", err, requiredScopesHint())
 	}
+
 	if !verify.Success {
 		msg := "cloudflare API token is invalid"
 		if len(verify.Errors) > 0 {
 			msg = fmt.Sprintf("%s: %s (code %d)", msg, verify.Errors[0].Message, verify.Errors[0].Code)
 		}
+
 		return fmt.Errorf("%s\n\n%s", msg, requiredScopesHint())
 	}
+
 	if verify.Result.Status != "" && verify.Result.Status != "active" {
 		return fmt.Errorf("cloudflare API token status is %q (need \"active\")", verify.Result.Status)
 	}
+
 	p.apiTokenID = verify.Result.ID
+
 	return nil
 }
 
@@ -364,11 +392,13 @@ func looksLikeCloudflareAccountID(s string) bool {
 	if len(s) != 32 {
 		return false
 	}
+
 	for _, r := range s {
 		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -391,7 +421,9 @@ func deriveR2CredsFromAPIToken(tokenID, tokenValue string) (akid, secret string,
 	if tokenID == "" || tokenValue == "" {
 		return "", "", false
 	}
+
 	sum := sha256.Sum256([]byte(tokenValue))
+
 	return tokenID, hex.EncodeToString(sum[:]), true
 }
 
@@ -427,19 +459,24 @@ func (p *CloudflareProvider) discoverAccountID(ctx context.Context) (string, err
 			Name string `json:"name"`
 		} `json:"result"`
 	}
-	if err := p.cf.Get(ctx, "/accounts", nil, &resp); err != nil {
+	err := p.cf.Get(ctx, "/accounts", nil, &resp)
+	if err != nil {
 		return "", err
 	}
+
 	if !resp.Success || len(resp.Result) == 0 {
-		return "", fmt.Errorf("no accounts visible to this token")
+		return "", errors.New("no accounts visible to this token")
 	}
+
 	if len(resp.Result) == 1 {
 		return resp.Result[0].ID, nil
 	}
+
 	names := make([]string, 0, len(resp.Result))
 	for _, a := range resp.Result {
 		names = append(names, fmt.Sprintf("  %s  (%s)", a.ID, a.Name))
 	}
+
 	return "", fmt.Errorf("token sees %d accounts, cannot pick one — set CLOUDFLARE_ACCOUNT_ID explicitly:\n%s",
 		len(resp.Result), strings.Join(names, "\n"))
 }
@@ -462,7 +499,9 @@ func newR2S3Client(accountID, akid, secret, sessionToken string) *s3.Client {
 	if akid == "" || secret == "" {
 		return nil
 	}
+
 	endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountID)
+
 	return s3.New(s3.Options{
 		Region:       "auto",
 		BaseEndpoint: awsv2.String(endpoint),
@@ -497,14 +536,16 @@ type r2TempCreds struct {
 // We use "object-read-write" — uploads but no bucket-level admin.
 func (p *CloudflareProvider) mintR2TempCreds(ctx context.Context, bucket string) (r2TempCreds, error) {
 	if p.r2ParentKeyID == "" {
-		return r2TempCreds{}, fmt.Errorf("R2_PARENT_ACCESS_KEY_ID not set")
+		return r2TempCreds{}, errors.New("R2_PARENT_ACCESS_KEY_ID not set")
 	}
+
 	body := map[string]any{
 		"bucket":            bucket,
 		"parentAccessKeyId": p.r2ParentKeyID,
 		"permission":        "object-read-write",
 		"ttlSeconds":        3600,
 	}
+
 	var resp struct {
 		Success bool        `json:"success"`
 		Result  r2TempCreds `json:"result"`
@@ -513,21 +554,28 @@ func (p *CloudflareProvider) mintR2TempCreds(ctx context.Context, bucket string)
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
+
 	path := fmt.Sprintf("/accounts/%s/r2/temp-access-credentials", p.accountID)
-	if err := p.cf.Post(ctx, path, body, &resp); err != nil {
+	err := p.cf.Post(ctx, path, body, &resp)
+	if err != nil {
 		return r2TempCreds{}, fmt.Errorf("mint r2 temp creds: %w", err)
 	}
+
 	if !resp.Success {
 		msg := "mint r2 temp creds: api returned success=false"
 		if len(resp.Errors) > 0 {
 			msg = fmt.Sprintf("%s (%s, code %d)", msg, resp.Errors[0].Message, resp.Errors[0].Code)
 		}
+
 		return r2TempCreds{}, fmt.Errorf("%s", msg)
 	}
+
 	if resp.Result.AccessKeyID == "" || resp.Result.SecretAccessKey == "" {
-		return r2TempCreds{}, fmt.Errorf("mint r2 temp creds: empty creds in response")
+		return r2TempCreds{}, errors.New("mint r2 temp creds: empty creds in response")
 	}
+
 	sensitive.Register(resp.Result.AccessKeyID, resp.Result.SecretAccessKey, resp.Result.SessionToken)
+
 	return resp.Result, nil
 }
 
@@ -561,16 +609,19 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 	if staticAssetsUseWorkers(cfBlock) {
 		workerName := p.getWorkerName(cfg)
 		p.log.Info("Uploading %d static assets via Workers Static Assets for %s...", len(pkg.S3Assets), workerName)
+
 		jwt, err := p.uploadWorkersStaticAssets(ctx, workerName, pkg.S3Assets)
 		if err != nil {
 			return fmt.Errorf("workers static assets upload failed: %w", err)
 		}
+
 		p.assetsCompletionJWT = jwt
 		// Still ensure the R2 bucket exists so ISR cache and ASSETS fallback remain available.
 		bucketName := p.getBucketName(cfg)
 		if err := p.ensureR2BucketExists(ctx, bucketName); err != nil {
 			p.log.Warn("Could not ensure companion R2 bucket %s (non-fatal for workers_assets mode): %v", bucketName, err)
 		}
+
 		return nil
 	}
 
@@ -598,6 +649,7 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 			if err != nil {
 				return fmt.Errorf("fingerprint mutable assets: %w", err)
 			}
+
 			meta.AssetVersion = version
 			mutable = versionMutableAssets(mutable, version)
 			p.log.Info("Versioning %d mutable R2 assets for build %s", len(mutable), version[:12])
@@ -608,6 +660,7 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 	if err != nil {
 		return fmt.Errorf("upload immutable assets: %w", err)
 	}
+
 	upMut, skMut, err := p.uploadBatch(ctx, bucketName, mutable)
 	if err != nil {
 		return fmt.Errorf("upload mutable assets: %w", err)
@@ -627,6 +680,7 @@ func (p *CloudflareProvider) DeployStatic(ctx context.Context, pkg *packaging.Pa
 	if meta != nil && meta.AssetVersion != "" {
 		p.pendingRelease = &pendingR2Release{bucket: bucketName, version: meta.AssetVersion}
 	}
+
 	return nil
 }
 
@@ -644,9 +698,11 @@ const r2ReleasesRetained = 5
 func (p *CloudflareProvider) commitPendingRelease(ctx context.Context) {
 	rel := p.pendingRelease
 	p.pendingRelease = nil
+
 	if rel == nil {
 		return
 	}
+
 	p.pruneOldR2Releases(ctx, rel.bucket, rel.version, r2ReleasesRetained)
 }
 
@@ -658,6 +714,7 @@ func versionMutableAssets(assets []packaging.S3Asset, version string) []packagin
 		asset.S3Key = mutableAssetPrefix + version + "/" + strings.TrimLeft(asset.S3Key, "/")
 		versioned[i] = asset
 	}
+
 	return versioned
 }
 
@@ -672,26 +729,33 @@ func assetVersionForAssets(assets []packaging.S3Asset) (string, error) {
 		if _, err := fmt.Fprintf(hash, "%d:", len(asset.S3Key)); err != nil {
 			return "", err
 		}
+
 		if _, err := io.WriteString(hash, asset.S3Key); err != nil {
 			return "", err
 		}
+
 		file, err := os.Open(asset.LocalPath) // #nosec G304 — packager output path
 		if err != nil {
 			return "", fmt.Errorf("open %s: %w", asset.LocalPath, err)
 		}
+
 		contentHash := sha256.New()
 		_, copyErr := io.Copy(contentHash, file)
 		closeErr := file.Close()
+
 		if copyErr != nil {
 			return "", fmt.Errorf("hash %s: %w", asset.LocalPath, copyErr)
 		}
+
 		if closeErr != nil {
 			return "", fmt.Errorf("close %s: %w", asset.LocalPath, closeErr)
 		}
+
 		if _, err := hash.Write(contentHash.Sum(nil)); err != nil {
 			return "", err
 		}
 	}
+
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
@@ -713,6 +777,7 @@ func partitionAssets(assets []packaging.S3Asset) (immutable, mutable []packaging
 			mutable = append(mutable, a)
 		}
 	}
+
 	return immutable, mutable
 }
 
@@ -721,23 +786,30 @@ func partitionAssets(assets []packaging.S3Asset) (immutable, mutable []packaging
 // caller can log a combined summary. wg.Wait() makes the return a hard barrier.
 func (p *CloudflareProvider) uploadBatch(ctx context.Context, bucket string, assets []packaging.S3Asset) (uploaded, skipped int64, err error) {
 	const cfR2UploadConcurrency = 8
+
 	sem := make(chan struct{}, cfR2UploadConcurrency)
 	errs := make(chan error, len(assets))
+
 	var wg sync.WaitGroup
 
 	var up, sk atomic.Int64
 
 	for _, asset := range assets {
 		wg.Add(1)
+
 		sem <- struct{}{}
+
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+
 			didUpload, uploadErr := p.uploadToR2IfChanged(ctx, bucket, asset)
 			if uploadErr != nil {
 				errs <- fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
+
 				return
 			}
+
 			if didUpload {
 				up.Add(1)
 			} else {
@@ -745,6 +817,7 @@ func (p *CloudflareProvider) uploadBatch(ctx context.Context, bucket string, ass
 			}
 		}()
 	}
+
 	wg.Wait()
 	close(errs)
 
@@ -753,6 +826,7 @@ func (p *CloudflareProvider) uploadBatch(ctx context.Context, bucket string, ass
 			return up.Load(), sk.Load(), e
 		}
 	}
+
 	return up.Load(), sk.Load(), nil
 }
 
@@ -764,15 +838,18 @@ func (p *CloudflareProvider) ensureR2Client(ctx context.Context, bucketName stri
 	if p.r2s3 != nil {
 		return nil
 	}
+
 	switch {
 	case p.r2ParentKeyID != "":
 		// Explicit opt-in wins: the user set R2_PARENT_ACCESS_KEY_ID because
 		// their API token lacks R2 scope.
 		p.log.Info("Minting short-lived R2 creds for bucket %s (parent: %s…)", bucketName, p.r2ParentKeyID[:min(8, len(p.r2ParentKeyID))])
+
 		creds, err := p.mintR2TempCreds(ctx, bucketName)
 		if err != nil {
 			return fmt.Errorf("R2 temp credential minting failed: %w", err)
 		}
+
 		p.r2s3 = newR2S3Client(p.accountID, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)
 	default:
 		// Tier 2: derive R2 creds from the API token. Default zero-config path.
@@ -782,16 +859,17 @@ func (p *CloudflareProvider) ensureR2Client(ctx context.Context, bucketName stri
 			p.r2s3 = newR2S3Client(p.accountID, akid, secret, "")
 		}
 	}
+
 	if p.r2s3 == nil {
-		return fmt.Errorf(
-			"R2 access needs credentials. The CLOUDFLARE_API_TOKEN you\n" +
-				"provided didn't expose a token id — that's unexpected. Check that\n" +
-				"the token has 'Workers R2 Storage: Edit' scope. As a fallback you\n" +
-				"can export an explicit pair (R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY)\n" +
-				"or just R2_PARENT_ACCESS_KEY_ID — see\n" +
-				"https://dash.cloudflare.com/?to=/:account/r2/api-tokens",
+		return errors.New("R2 access needs credentials. The CLOUDFLARE_API_TOKEN you\n" +
+			"provided didn't expose a token id — that's unexpected. Check that\n" +
+			"the token has 'Workers R2 Storage: Edit' scope. As a fallback you\n" +
+			"can export an explicit pair (R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY)\n" +
+			"or just R2_PARENT_ACCESS_KEY_ID — see\n" +
+			"https://dash.cloudflare.com/?to=/:account/r2/api-tokens",
 		)
 	}
+
 	return nil
 }
 
@@ -809,12 +887,15 @@ func (p *CloudflareProvider) uploadToR2IfChanged(ctx context.Context, bucket str
 	if err != nil {
 		return false, fmt.Errorf("hash %s: %w", asset.LocalPath, err)
 	}
+
 	if remoteETag, ok := p.headR2ETag(ctx, bucket, asset.S3Key); ok && remoteETag == localETag {
 		return false, nil
 	}
+
 	if err := p.putToR2(ctx, bucket, asset); err != nil {
 		return false, err
 	}
+
 	return true, nil
 }
 
@@ -832,6 +913,7 @@ func (p *CloudflareProvider) headR2ETag(ctx context.Context, bucket, key string)
 	if err != nil || out.ETag == nil {
 		return "", false
 	}
+
 	return strings.Trim(*out.ETag, `"`), true
 }
 
@@ -845,10 +927,12 @@ func md5OfFile(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+
 	h := md5.New() // #nosec G401 — see comment on import
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
+
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -857,16 +941,20 @@ func md5OfFile(path string) (string, error) {
 // without reading the (multi-MB) bundle into memory.
 func sha256OfFile(path string) ([32]byte, error) {
 	var sum [32]byte
+
 	f, err := os.Open(path) // #nosec G304 — caller-validated path (packager output)
 	if err != nil {
 		return sum, err
 	}
 	defer f.Close()
+
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return sum, err
 	}
+
 	copy(sum[:], h.Sum(nil))
+
 	return sum, nil
 }
 
@@ -886,7 +974,9 @@ func (p *CloudflareProvider) putToR2(ctx context.Context, bucket string, asset p
 	if asset.CacheControl != "" {
 		input.CacheControl = awsv2.String(asset.CacheControl)
 	}
+
 	_, err = p.r2s3.PutObject(ctx, input)
+
 	return err
 }
 
@@ -902,7 +992,7 @@ const deployHashTagPrefix = "nextdeploy-deploy-hash:"
 // these change, the hash changes; if the hash matches the deployed one,
 // re-uploading is a no-op and we skip.
 //
-// The metadata hash uses the SDK's JSON marshalling — same bytes the SDK
+// The metadata hash uses the SDK's JSON marshaling — same bytes the SDK
 // would send to /scripts/{name}, modulo field ordering which Stainless
 // emits deterministically. Secrets are hashed separately so the secret
 // values don't end up in the metadata JSON before we hash it (they're
@@ -918,15 +1008,18 @@ func computeDeployHash(bundleSum [32]byte, meta workers.ScriptUpdateParamsMetada
 
 	if metaJSON, err := meta.MarshalJSON(); err == nil {
 		metaSum := sha256.Sum256(metaJSON)
+
 		h.Write([]byte("meta="))
 		h.Write([]byte(hex.EncodeToString(metaSum[:])))
 		h.Write([]byte{'\n'})
 	}
 
 	h.Write([]byte("secrets=\n"))
+
 	for _, k := range sortedKeys(secrets) {
 		h.Write([]byte(k))
 		h.Write([]byte{'='})
+
 		valSum := sha256.Sum256([]byte(secrets[k]))
 		h.Write([]byte(hex.EncodeToString(valSum[:])))
 		h.Write([]byte{'\n'})
@@ -948,16 +1041,20 @@ func (p *CloudflareProvider) workerAlreadyAtHash(ctx context.Context, workerName
 	if err != nil || settings == nil {
 		return false
 	}
+
 	if !slices.Contains(settings.Tags, deployHashTagPrefix+hash) {
 		return false
 	}
+
 	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
 	if err != nil || list == nil || len(list.Deployments) == 0 {
 		return false
 	}
+
 	live := list.Deployments[0].Versions
+
 	return len(live) == 1 && live[0].Percentage >= 100
 }
 
@@ -973,7 +1070,8 @@ func (p *CloudflareProvider) tagWorkerDeployHash(ctx context.Context, workerName
 // Otherwise re-shipping the build the tag describes would be skipped as
 // "unchanged" while a different version keeps serving.
 func (p *CloudflareProvider) invalidateDeployHash(ctx context.Context, workerName, reason string) {
-	if err := p.setDeployHashTag(ctx, workerName, ""); err != nil {
+	err := p.setDeployHashTag(ctx, workerName, "")
+	if err != nil {
 		p.log.Warn("%s: could not clear the deploy-hash tag on %s (%v). The next `ship` of an unchanged build may be skipped; "+
 			"pass a code or config change, or re-run after fixing permissions.", reason, workerName, err)
 	}
@@ -988,12 +1086,14 @@ func (p *CloudflareProvider) setDeployHashTag(ctx context.Context, workerName, h
 	if err != nil {
 		return fmt.Errorf("read script settings: %w", err)
 	}
+
 	tags := make([]string, 0, len(current.Tags)+1)
 	for _, t := range current.Tags {
 		if !strings.HasPrefix(t, deployHashTagPrefix) {
 			tags = append(tags, t)
 		}
 	}
+
 	if hash != "" {
 		tags = append(tags, deployHashTagPrefix+hash)
 	}
@@ -1007,6 +1107,7 @@ func (p *CloudflareProvider) setDeployHashTag(ctx context.Context, workerName, h
 	if err != nil {
 		return fmt.Errorf("write script settings: %w", err)
 	}
+
 	return nil
 }
 
@@ -1027,17 +1128,22 @@ func resolveStandaloneDir(pkg *packaging.PackageResult, meta *nextcore.NextCoreP
 		if err != nil {
 			return "", noop, fmt.Errorf("create temp dir for standalone extract: %w", err)
 		}
+
 		if err := shared.ExtractTarGz(pkg.StandaloneTarPath, tmp); err != nil {
 			_ = os.RemoveAll(tmp)
+
 			return "", noop, fmt.Errorf("extract %s: %w", pkg.StandaloneTarPath, err)
 		}
+
 		_ = filepath.WalkDir(tmp, func(path string, d os.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && (strings.HasPrefix(d.Name(), "._") || d.Name() == ".DS_Store") {
 				_ = os.Remove(path)
 			}
+
 			return nil
 		})
 		log.Debug("Extracted standalone tarball to %s (%d bytes)", tmp, pkg.StandaloneTarSize)
+
 		return tmp, func() { _ = os.RemoveAll(tmp) }, nil
 	}
 
@@ -1045,12 +1151,15 @@ func resolveStandaloneDir(pkg *packaging.PackageResult, meta *nextcore.NextCoreP
 	if err != nil {
 		return "", noop, fmt.Errorf("get project dir: %w", err)
 	}
+
 	distDir := ".next"
 	if meta != nil && meta.DistDir != "" {
 		distDir = meta.DistDir
 	}
+
 	standaloneDir := filepath.Join(projectDir, distDir, "standalone")
 	log.Debug("Using live standalone dir: %s (no tarball in PackageResult)", standaloneDir)
+
 	return standaloneDir, noop, nil
 }
 
@@ -1067,7 +1176,9 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 				len(p.pendingSecrets))
 			p.pendingSecrets = nil
 		}
+
 		p.log.Info("Static-export build detected; skipping Worker deploy.")
+
 		return nil
 	}
 
@@ -1092,20 +1203,24 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	if err != nil {
 		return fmt.Errorf("failed to fingerprint worker bundle: %w", err)
 	}
+
 	bundleInfo, err := os.Stat(bundlePath)
 	if err != nil {
 		return fmt.Errorf("failed to stat worker bundle: %w", err)
 	}
+
 	p.bundleSizeKB, p.bundleGzipKB = measureBundleSizes(bundlePath)
 
 	workerName := p.getWorkerName(cfg)
 	bucketName := p.getBucketName(cfg)
 
 	const entryName = "worker.mjs"
+
 	var cfBlock *config.CloudflareConfig
 	if cfg.Serverless != nil {
 		cfBlock = cfg.Serverless.Cloudflare
 	}
+
 	var wasmPaths []string
 	if cfBlock != nil && cfBlock.Bundle != nil && cfBlock.Bundle.WasmModules {
 		wasmPaths = discoverCompanionWasmFiles(filepath.Dir(bundlePath))
@@ -1123,8 +1238,11 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 		live, listErr := p.GetSecrets(ctx, cfg.App.Name)
 		if listErr != nil {
 			p.log.Warn("Could not list live Worker secrets to check for an accidental wipe (%v) — proceeding without the guard", listErr)
-		} else if err := refuseSecretWipe(p.pendingSecrets, live, false); err != nil {
-			return err
+		} else {
+			err := refuseSecretWipe(p.pendingSecrets, live, false)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1132,14 +1250,17 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	if err != nil {
 		return fmt.Errorf("build script metadata: %w", err)
 	}
+
 	if p.assetsCompletionJWT != "" {
 		var assetsCfg *config.CFStaticAssets
 		if cfBlock != nil {
 			assetsCfg = cfBlock.StaticAssets
 		}
+
 		scriptMeta.Assets = cloudflare.F(buildWorkersAssetsMetadata(p.assetsCompletionJWT, assetsCfg))
 		p.assetsCompletionJWT = ""
 	}
+
 	if len(p.pendingSecrets) > 0 {
 		p.log.Info("Folding %d secret_text bindings into Worker upload", len(p.pendingSecrets))
 	}
@@ -1153,11 +1274,13 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	}
 
 	didCanary := false
+
 	if p.canaryPercent > 0 && p.canaryPercent < 100 {
 		fallback, cErr := p.deployCanaryVersion(ctx, workerName, bundlePath, wasmPaths, entryName, scriptMeta, p.canaryPercent)
 		if cErr != nil {
 			return cErr
 		}
+
 		if !fallback {
 			didCanary = true
 			p.pendingSecrets = nil
@@ -1181,21 +1304,25 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 				return fmt.Errorf("failed to open worker bundle: %w", err)
 			}
 			defer bundleFile.Close()
+
 			tracked := newProgressReader(bundleFile, bundleInfo.Size(), p.log, "worker upload")
 			scriptReader := newNamedFile(tracked, entryName, "application/javascript+module")
 
 			files := []io.Reader{scriptReader}
+
 			var wasmClosers []*os.File
 			defer func() {
 				for _, f := range wasmClosers {
 					_ = f.Close()
 				}
 			}()
+
 			for _, wp := range wasmPaths {
 				wf, openErr := os.Open(wp) // #nosec G304 — build output
 				if openErr != nil {
 					return fmt.Errorf("open companion wasm module %s: %w", wp, openErr)
 				}
+
 				wasmClosers = append(wasmClosers, wf)
 				files = append(files, newNamedFile(wf, filepath.Base(wp), "application/wasm"))
 			}
@@ -1208,6 +1335,7 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 			if _, err := p.uploadClient().Workers.Scripts.Update(ctx, workerName, params); err != nil {
 				return fmt.Errorf("worker upload failed: %w", err)
 			}
+
 			p.log.Info("Worker deployed: %s", workerName)
 			// Stamp the deployed hash on the worker so the next deploy can
 			// compare without re-uploading.
@@ -1216,6 +1344,7 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 				// it has to re-upload. The deploy itself succeeded.
 				p.log.Warn("Failed to stamp deploy-hash tag (non-fatal — next deploy won't be able to skip): %v", err)
 			}
+
 			p.pendingSecrets = nil
 		}
 	}
@@ -1229,19 +1358,25 @@ func (p *CloudflareProvider) DeployCompute(ctx context.Context, pkg *packaging.P
 	if err := p.applyWorkerTriggers(ctx, workerName, cfBlock); err != nil {
 		return err
 	}
+
 	if err := p.wireQueueConsumers(ctx, workerName, cfBlock); err != nil {
 		return err
 	}
+
 	p.consumersWired = true
 	p.reconcileRemovedQueueConsumers(ctx, workerName, cfBlock)
+
 	if err := p.reconcileWorkflows(ctx, workerName, cfBlock); err != nil {
 		return err
 	}
+
 	if p.provisioned != nil {
-		if err := p.persistResourceState(ctx, cfg); err != nil {
+		err := p.persistResourceState(ctx, cfg)
+		if err != nil {
 			p.log.Warn("Failed to persist post-deploy resource state (non-fatal): %v", err)
 		}
 	}
+
 	p.attachEdgeRoutes(ctx, workerName, cfg, cfBlock)
 
 	return nil
@@ -1253,9 +1388,12 @@ func (p *CloudflareProvider) applyWorkerTriggers(ctx context.Context, workerName
 	if cfBlock == nil || cfBlock.Triggers == nil {
 		return nil
 	}
-	if err := p.applyCronTriggers(ctx, workerName, cfBlock.Triggers.Crons); err != nil {
+
+	err := p.applyCronTriggers(ctx, workerName, cfBlock.Triggers.Crons)
+	if err != nil {
 		return fmt.Errorf("apply cron triggers: %w", err)
 	}
+
 	return nil
 }
 
@@ -1264,13 +1402,16 @@ func findDeploymentByCommit(deployments []workers.Deployment, commitPrefix strin
 	if prefix == "" {
 		return nil, errors.New("commit prefix is required")
 	}
+
 	for i := range deployments {
 		msg := strings.TrimSpace(deployments[i].Annotations.WorkersMessage)
+
 		sha := strings.TrimPrefix(strings.ToLower(msg), "commit:")
 		if sha != "" && strings.HasPrefix(sha, prefix) {
 			return &deployments[i], nil
 		}
 	}
+
 	return nil, fmt.Errorf("no Cloudflare Worker deployment found for commit %q", commitPrefix)
 }
 
@@ -1281,11 +1422,14 @@ func (p *CloudflareProvider) wireQueueConsumers(ctx context.Context, workerName 
 	if cfBlock == nil || cfBlock.Bindings == nil || cfBlock.Bindings.Queues == nil {
 		return nil
 	}
+
 	for _, c := range cfBlock.Bindings.Queues.Consumers {
-		if err := p.ensureQueueConsumer(ctx, workerName, c); err != nil {
+		err := p.ensureQueueConsumer(ctx, workerName, c)
+		if err != nil {
 			return fmt.Errorf("wire queue consumer for %q: %w", c.Queue, err)
 		}
 	}
+
 	return nil
 }
 
@@ -1312,28 +1456,38 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 	if !p.isProductionEnv() {
 		if cfBlock == nil || (len(cfBlock.CustomDomains) == 0 && len(cfBlock.Routes) == 0) {
 			p.log.Info("Skipping edge routes/domains — non-production environment %q", p.environment)
+
 			return
 		}
+
 		for _, cd := range cfBlock.CustomDomains {
-			if err := p.ensureCustomDomain(ctx, workerName, cd, true); err != nil {
+			err := p.ensureCustomDomain(ctx, workerName, cd, true)
+			if err != nil {
 				p.log.Warn("Failed to attach env custom domain %s (non-fatal): %v", cd.Hostname, err)
 			}
 		}
+
 		for _, rt := range cfBlock.Routes {
-			if err := p.ensureWorkerRouteForZone(ctx, workerName, rt.Pattern, rt.Zone); err != nil {
+			err := p.ensureWorkerRouteForZone(ctx, workerName, rt.Pattern, rt.Zone)
+			if err != nil {
 				p.log.Warn("Failed to set env worker route %s (non-fatal): %v", rt.Pattern, err)
 			}
 		}
+
 		return
 	}
+
 	if cfBlock != nil {
 		for _, cd := range cfBlock.CustomDomains {
-			if err := p.ensureCustomDomain(ctx, workerName, cd, true); err != nil {
+			err := p.ensureCustomDomain(ctx, workerName, cd, true)
+			if err != nil {
 				p.log.Warn("Failed to attach custom domain %s (non-fatal): %v", cd.Hostname, err)
 			}
 		}
+
 		for _, rt := range cfBlock.Routes {
-			if err := p.ensureWorkerRouteForZone(ctx, workerName, rt.Pattern, rt.Zone); err != nil {
+			err := p.ensureWorkerRouteForZone(ctx, workerName, rt.Pattern, rt.Zone)
+			if err != nil {
 				p.log.Warn("Failed to set worker route %s (non-fatal): %v", rt.Pattern, err)
 			}
 		}
@@ -1351,7 +1505,8 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 	if cfg.App.Domain.Name != "" && hasNoExplicitEdge(cfBlock) {
 		hostnames := autoCustomDomainHostnames(cfg.App.Domain.Name)
 		for _, hostname := range hostnames {
-			if err := p.ensureCustomDomain(ctx, workerName, config.CFCustomDomain{Hostname: hostname}, false); err != nil {
+			err := p.ensureCustomDomain(ctx, workerName, config.CFCustomDomain{Hostname: hostname}, false)
+			if err != nil {
 				if isCFConflict(err) {
 					p.log.Warn(
 						"Auto-attach custom domain %s skipped: the hostname already has a DNS record or is bound to another Worker. "+
@@ -1359,8 +1514,10 @@ func (p *CloudflareProvider) attachEdgeRoutes(ctx context.Context, workerName st
 							"serverless.cloudflare.custom_domains and re-run `nextdeploy ship`.",
 						hostname,
 					)
+
 					continue
 				}
+
 				p.log.Warn(
 					"Auto-attach custom domain %s failed (non-fatal): %v — "+
 						"check that the API token has Zone:DNS:Edit + Account:Workers Scripts:Edit, "+
@@ -1382,6 +1539,7 @@ func autoCustomDomainHostnames(domain string) []string {
 	if domain == "" {
 		return nil
 	}
+
 	apex := zoneNameFromHostname(domain)
 	if strings.EqualFold(domain, apex) {
 		return []string{domain, "www." + domain}
@@ -1394,6 +1552,7 @@ func hasNoExplicitEdge(cfBlock *config.CloudflareConfig) bool {
 	if cfBlock == nil {
 		return true
 	}
+
 	return len(cfBlock.CustomDomains) == 0 && len(cfBlock.Routes) == 0
 }
 
@@ -1427,7 +1586,9 @@ func (p *CloudflareProvider) ensureCustomDomain(ctx context.Context, workerName 
 	if _, err := p.cf.Workers.Domains.Update(ctx, params, overrides...); err != nil {
 		return err
 	}
+
 	p.log.Info("Custom domain attached: %s → %s", cd.Hostname, workerName)
+
 	return nil
 }
 
@@ -1440,6 +1601,7 @@ func zoneNameFromHostname(host string) string {
 	if host == "" {
 		return ""
 	}
+
 	if ectld1, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
 		return ectld1
 	}
@@ -1448,6 +1610,7 @@ func zoneNameFromHostname(host string) string {
 	if len(parts) <= 2 {
 		return host
 	}
+
 	return strings.Join(parts[len(parts)-2:], ".")
 }
 
@@ -1462,6 +1625,7 @@ func (p *CloudflareProvider) applyCronTriggers(ctx context.Context, workerName s
 			Cron: cloudflare.F(c),
 		}
 	}
+
 	_, err := p.cf.Workers.Scripts.Schedules.Update(ctx, workerName, workers.ScriptScheduleUpdateParams{
 		AccountID: cloudflare.F(p.accountID),
 		Body:      body,
@@ -1469,11 +1633,13 @@ func (p *CloudflareProvider) applyCronTriggers(ctx context.Context, workerName s
 	if err != nil {
 		return err
 	}
+
 	if len(crons) == 0 {
 		p.log.Info("Cleared cron triggers for worker %s", workerName)
 	} else {
 		p.log.Info("Applied %d cron trigger(s) to worker %s", len(crons), workerName)
 	}
+
 	return nil
 }
 
@@ -1492,14 +1658,18 @@ func (p *CloudflareProvider) applyCronTriggers(ctx context.Context, workerName s
 func (p *CloudflareProvider) UpdateSecrets(ctx context.Context, appName string, secrets map[string]string) error {
 	_ = ctx
 	_ = appName
+
 	if len(secrets) == 0 {
 		p.pendingSecrets = nil
+
 		return nil
 	}
+
 	staged := make(map[string]string, len(secrets))
 	maps.Copy(staged, secrets)
 	p.pendingSecrets = staged
 	p.log.Info("Staged %d secrets to fold into the next Worker upload", len(staged))
+
 	return nil
 }
 
@@ -1513,15 +1683,19 @@ func refuseSecretWipe(pending, live map[string]string, allow bool) error {
 	if allow || len(live) == 0 {
 		return nil
 	}
+
 	dropped := map[string]string{}
+
 	for name := range live {
 		if _, keep := pending[name]; !keep {
 			dropped[name] = ""
 		}
 	}
+
 	if len(dropped) == 0 {
 		return nil
 	}
+
 	return fmt.Errorf("refusing to upload a Worker that would strip %d live secret(s) (%s): "+
 		"the incoming secret set omits them and CF uploads are replace-not-merge; "+
 		"set cloudflare.allow_secret_wipe: true to override",
@@ -1539,9 +1713,12 @@ func (p *CloudflareProvider) GetSecrets(ctx context.Context, appName string) (ma
 	for iter.Next() {
 		out[iter.Current().Name] = "[secret]"
 	}
-	if err := iter.Err(); err != nil {
+
+	err := iter.Err()
+	if err != nil {
 		return nil, err
 	}
+
 	return out, nil
 }
 
@@ -1554,6 +1731,7 @@ func (p *CloudflareProvider) UnsetSecret(ctx context.Context, appName, key strin
 	_, err := p.cf.Workers.Scripts.Secrets.Delete(ctx, workerName, key, workers.ScriptSecretDeleteParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
+
 	return err
 }
 
@@ -1567,6 +1745,7 @@ func (p *CloudflareProvider) putWorkerSecret(ctx context.Context, workerName, ke
 		AccountID: cloudflare.F(p.accountID),
 		Body:      body,
 	})
+
 	return err
 }
 
@@ -1580,6 +1759,7 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 	// that would nuke every cached asset for the live domain.
 	if !p.isProductionEnv() {
 		p.log.Info("Skipping cache purge — non-production environment %q", p.environment)
+
 		return nil
 	}
 
@@ -1587,8 +1767,10 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 	if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil {
 		purgeCfg = cfg.Serverless.Cloudflare.CachePurge
 	}
+
 	if purgeCfg != nil && strings.EqualFold(strings.TrimSpace(purgeCfg.Strategy), "none") {
 		p.log.Info("Skipping cache purge (cache_purge.strategy=none)")
+
 		return nil
 	}
 
@@ -1596,8 +1778,10 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 	if domain == "" && cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 {
 		domain = cfg.Serverless.Cloudflare.CustomDomains[0].Hostname
 	}
+
 	if domain == "" {
 		p.log.Info("No domain configured, skipping cache purge.")
+
 		return nil
 	}
 
@@ -1607,6 +1791,7 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 	}
 
 	body, modeLabel := buildCachePurgeBody(purgeCfg, domain)
+
 	_, err = p.cf.Cache.Purge(ctx, cache.CachePurgeParams{
 		ZoneID: cloudflare.F(zoneID),
 		Body:   body,
@@ -1621,11 +1806,13 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 		})
 		modeLabel = "everything (fallback)"
 	}
+
 	if err != nil {
 		return fmt.Errorf("cache purge failed: %w", err)
 	}
 
 	p.log.Info("Cloudflare cache purged for zone %s (mode=%s)", zoneID, modeLabel)
+
 	return nil
 }
 
@@ -1635,6 +1822,7 @@ func buildCachePurgeBody(purgeCfg *config.CFCachePurge, domain string) (cache.Ca
 			PurgeEverything: cloudflare.F(true),
 		}, "everything"
 	}
+
 	mode := strings.ToLower(strings.TrimSpace(purgeCfg.Strategy))
 	switch mode {
 	case "hosts":
@@ -1642,6 +1830,7 @@ func buildCachePurgeBody(purgeCfg *config.CFCachePurge, domain string) (cache.Ca
 		if len(hosts) == 0 && domain != "" {
 			hosts = autoCustomDomainHostnames(domain)
 		}
+
 		if len(hosts) > 0 {
 			return cache.CachePurgeParamsBodyCachePurgeFlexPurgeByHostnames{
 				Hosts: cloudflare.F(hosts),
@@ -1660,6 +1849,7 @@ func buildCachePurgeBody(purgeCfg *config.CFCachePurge, domain string) (cache.Ca
 			}, "tags"
 		}
 	}
+
 	return cache.CachePurgeParamsBodyCachePurgeEverything{
 		PurgeEverything: cloudflare.F(true),
 	}, "everything"
@@ -1669,7 +1859,9 @@ func isScopedPurgeUnsupported(err error) bool {
 	if err == nil {
 		return false
 	}
+
 	msg := strings.ToLower(err.Error())
+
 	return strings.Contains(msg, "1107") || strings.Contains(msg, "enterprise") || strings.Contains(msg, "not allowed")
 }
 
@@ -1688,26 +1880,32 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 	}
 
 	deployments := list.Deployments
+
 	var previousVersionID string
+
 	if opts.ToCommit != "" {
 		matched, err := findDeploymentByCommit(deployments, opts.ToCommit)
 		if err != nil {
 			return err
 		}
+
 		if len(matched.Versions) == 0 {
 			return fmt.Errorf("rollback target deployment %s has no versions", matched.ID)
 		}
+
 		previousVersionID = pickActiveVersion(matched.Versions)
 	} else {
 		steps := opts.Steps
 		if steps <= 0 {
 			steps = 1
 		}
+
 		previousVersionID, err = selectRollbackVersion(deployments, steps)
 		if err != nil {
 			return err
 		}
 	}
+
 	p.log.Info("Rolling back to version: %s", previousVersionID)
 
 	_, err = p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
@@ -1730,6 +1928,7 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 	if err != nil {
 		return fmt.Errorf("failed to activate previous deployment: %w", err)
 	}
+
 	p.invalidateDeployHash(ctx, workerName, "rollback")
 
 	// Purge the edge cache so the rolled-back version is served immediately
@@ -1738,7 +1937,9 @@ func (p *CloudflareProvider) Rollback(ctx context.Context, cfg *config.NextDeplo
 	if err := p.InvalidateCache(ctx, cfg); err != nil {
 		p.log.Warn("Rollback: cache invalidation failed (edge may serve stale HTML): %v", err)
 	}
+
 	p.log.Info("Rollback complete. Worker is now running version %s with its matching build assets", previousVersionID)
+
 	return nil
 }
 
@@ -1773,9 +1974,11 @@ func selectRollbackVersion(deployments []workers.Deployment, steps int) (string,
 	if len(deployments) == 0 || len(deployments[0].Versions) == 0 {
 		return "", errors.New("worker has no active deployment to roll back from")
 	}
+
 	current := pickActiveVersion(deployments[0].Versions)
 
 	excluded := map[string]bool{}
+
 	for i := range deployments {
 		if isRollbackDeployment(&deployments[i]) && i+1 < len(deployments) && len(deployments[i+1].Versions) > 0 {
 			excluded[pickActiveVersion(deployments[i+1].Versions)] = true
@@ -1783,23 +1986,29 @@ func selectRollbackVersion(deployments []workers.Deployment, steps int) (string,
 	}
 
 	seen := map[string]bool{current: true}
+
 	var candidates []string
+
 	for i := 1; i < len(deployments); i++ {
 		d := &deployments[i]
 		if len(d.Versions) == 0 {
 			continue
 		}
+
 		v := pickActiveVersion(d.Versions)
 		if seen[v] || excluded[v] {
 			continue
 		}
+
 		seen[v] = true
 		candidates = append(candidates, v)
 	}
+
 	if len(candidates) < steps {
 		return "", fmt.Errorf("not enough deployment history to roll back %d step(s): found %d earlier version(s) "+
 			"(versions already rolled back from are skipped)", steps, len(candidates))
 	}
+
 	return candidates[steps-1], nil
 }
 
@@ -1810,6 +2019,7 @@ func pickActiveVersion(versions []workers.DeploymentVersion) string {
 			best = v
 		}
 	}
+
 	return best.VersionID
 }
 
@@ -1824,7 +2034,8 @@ func (p *CloudflareProvider) Destroy(ctx context.Context, cfg *config.NextDeploy
 	workerName := p.getWorkerName(cfg)
 	bucketName := p.getBucketName(cfg)
 
-	if err := p.SyncResourceState(ctx, cfg); err != nil {
+	err := p.SyncResourceState(ctx, cfg)
+	if err != nil {
 		return fmt.Errorf("synchronize resource state before destroy: %w", err)
 	}
 
@@ -1832,10 +2043,12 @@ func (p *CloudflareProvider) Destroy(ctx context.Context, cfg *config.NextDeploy
 
 	// 1. Worker — its routes and secret_text bindings are removed with it.
 	p.log.Info("Deleting Worker: %s...", workerName)
+
 	if _, err := p.cf.Workers.Scripts.Delete(ctx, workerName, workers.ScriptDeleteParams{
 		AccountID: cloudflare.F(p.accountID),
 	}); err != nil && !isCFNotFound(err) {
 		p.log.Warn("Worker delete failed: %v", err)
+
 		problems = append(problems, "worker "+workerName)
 	}
 
@@ -1862,13 +2075,17 @@ func (p *CloudflareProvider) Destroy(ctx context.Context, cfg *config.NextDeploy
 	// the encrypted remote state remains available for a retry.
 	if len(problems) == 0 {
 		p.log.Info("Emptying + deleting R2 bucket: %s...", bucketName)
-		if err := p.sweepR2Bucket(ctx, bucketName); err != nil {
+
+		err := p.sweepR2Bucket(ctx, bucketName)
+		if err != nil {
 			p.log.Warn("R2 sweep failed (bucket not deleted, still holds objects): %v", err)
+
 			problems = append(problems, "r2 bucket "+bucketName+" (objects remain)")
 		} else if _, err := p.cf.R2.Buckets.Delete(ctx, bucketName, r2.BucketDeleteParams{
 			AccountID: cloudflare.F(p.accountID),
 		}); err != nil && !isCFNotFound(err) {
 			p.log.Warn("R2 bucket delete failed: %v", err)
+
 			problems = append(problems, "r2 bucket "+bucketName)
 		}
 	} else {
@@ -1881,6 +2098,7 @@ func (p *CloudflareProvider) Destroy(ctx context.Context, cfg *config.NextDeploy
 	}
 
 	p.log.Info("Cloudflare resources destroyed.")
+
 	return nil
 }
 
@@ -1906,11 +2124,14 @@ func (p *CloudflareProvider) GetResourceMap(ctx context.Context, cfg *config.Nex
 		if len(cf.CustomDomains) > 0 && res.CustomDomain == "" {
 			res.CustomDomain = cf.CustomDomains[0].Hostname
 		}
+
 		if cf.Placement != nil {
 			res.PlacementMode = cf.Placement.Mode
 		}
+
 		res.Bindings = summarizeCloudflareBindings(cf, res.S3BucketName)
 	}
+
 	res.ProvisionedResources = p.summarizeProvisionedResources()
 
 	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
@@ -1919,6 +2140,7 @@ func (p *CloudflareProvider) GetResourceMap(ctx context.Context, cfg *config.Nex
 	if err == nil && len(list.Deployments) > 0 {
 		latest := list.Deployments[0]
 		res.DeploymentTime = latest.CreatedOn
+
 		res.Status = "Online"
 		if len(latest.Versions) > 0 {
 			res.ActiveVersion = pickActiveVersion(latest.Versions)
@@ -1935,109 +2157,141 @@ func (p *CloudflareProvider) GetResourceMap(ctx context.Context, cfg *config.Nex
 
 func summarizeCloudflareBindings(cf *config.CloudflareConfig, defaultBucket string) []core.BindingSummary {
 	var out []core.BindingSummary
+
 	hasAssets := false
+
 	if cf.Bindings != nil {
 		for _, r := range cf.Bindings.R2 {
 			if r.Name == defaultR2AssetsBindingName {
 				hasAssets = true
 			}
+
 			target := r.Bucket
 			if target == "" {
 				target = r.Ref
 			}
+
 			if target == "" {
 				target = defaultBucket
 			}
+
 			out = append(out, core.BindingSummary{Name: r.Name, Type: "r2", Target: target})
 		}
 	}
+
 	if !hasAssets && defaultBucket != "" {
 		out = append([]core.BindingSummary{{Name: defaultR2AssetsBindingName, Type: "r2", Target: defaultBucket}}, out...)
 	}
+
 	if cf.Bindings == nil {
 		return out
 	}
+
 	b := cf.Bindings
 	for _, d := range b.D1 {
 		target := d.Ref
 		if target == "" {
 			target = d.ID
 		}
+
 		out = append(out, core.BindingSummary{Name: d.Name, Type: "d1", Target: target})
 	}
+
 	for _, k := range b.KV {
 		target := k.Ref
 		if target == "" {
 			target = k.NamespaceID
 		}
+
 		out = append(out, core.BindingSummary{Name: k.Name, Type: "kv", Target: target})
 	}
+
 	for _, h := range b.Hyperdrive {
 		target := h.Ref
 		if target == "" {
 			target = h.ID
 		}
+
 		out = append(out, core.BindingSummary{Name: h.Name, Type: "hyperdrive", Target: target})
 	}
+
 	if b.Queues != nil {
 		for _, q := range b.Queues.Producers {
 			out = append(out, core.BindingSummary{Name: q.Name, Type: "queue", Target: q.Queue})
 		}
 	}
+
 	for _, v := range b.Vectorize {
 		out = append(out, core.BindingSummary{Name: v.Name, Type: "vectorize", Target: v.Index})
 	}
+
 	for _, ai := range b.AI {
 		target := "workers-ai"
 		if ai.Gateway != nil && ai.Gateway.ID != "" {
 			target = "gateway:" + ai.Gateway.ID
 		}
+
 		out = append(out, core.BindingSummary{Name: ai.Name, Type: "ai", Target: target})
 	}
+
 	for _, d := range b.DurableObjects {
 		out = append(out, core.BindingSummary{Name: d.Name, Type: "durable_object", Target: d.ClassName})
 	}
+
 	for _, wf := range b.Workflows {
 		out = append(out, core.BindingSummary{Name: wf.Binding, Type: "workflow", Target: wf.Name})
 	}
+
 	for _, img := range b.Images {
 		out = append(out, core.BindingSummary{Name: img.Name, Type: "images", Target: "cloudflare-images"})
 	}
+
 	for _, svc := range b.Services {
 		out = append(out, core.BindingSummary{Name: svc.Name, Type: "service", Target: svc.Service})
 	}
+
 	for _, br := range b.Browser {
 		out = append(out, core.BindingSummary{Name: br.Name, Type: "browser", Target: "browser-rendering"})
 	}
+
 	for _, ae := range b.AnalyticsEngine {
 		out = append(out, core.BindingSummary{Name: ae.Name, Type: "analytics_engine", Target: ae.Dataset})
 	}
+
 	for _, dn := range b.DispatchNamespaces {
 		target := dn.Namespace
 		if target == "" {
 			target = dn.Ref
 		}
+
 		out = append(out, core.BindingSummary{Name: dn.Name, Type: "dispatch_namespace", Target: target})
 	}
+
 	for _, cert := range b.MTLSCertificates {
 		out = append(out, core.BindingSummary{Name: cert.Name, Type: "mtls_certificate", Target: cert.CertificateID})
 	}
+
 	for _, rl := range b.RateLimiters {
 		out = append(out, core.BindingSummary{Name: rl.Name, Type: "ratelimit", Target: fmt.Sprintf("%d/%ds", rl.Limit, rl.Period)})
 	}
+
 	for _, ss := range b.SecretsStore {
 		target := ss.Ref
 		if target == "" {
 			target = ss.StoreID
 		}
+
 		out = append(out, core.BindingSummary{Name: ss.Name, Type: "secrets_store", Target: target + "/" + ss.SecretName})
 	}
+
 	if b.VersionMetadata != nil && b.VersionMetadata.Name != "" {
 		out = append(out, core.BindingSummary{Name: b.VersionMetadata.Name, Type: "version_metadata", Target: "worker-version"})
 	}
+
 	for _, pt := range b.PlainText {
 		out = append(out, core.BindingSummary{Name: pt.Name, Type: "plain_text", Target: pt.Value})
 	}
+
 	return out
 }
 
@@ -2045,15 +2299,19 @@ func (p *CloudflareProvider) summarizeProvisionedResources() []core.ResourceSumm
 	if p.apiToken == "" {
 		return nil
 	}
+
 	key, err := p.cfStateEncryptionKey()
 	if err != nil {
 		return nil
 	}
+
 	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
 	if err != nil {
 		return nil
 	}
+
 	recs := manifest.List()
+
 	out := make([]core.ResourceSummary, 0, len(recs))
 	for _, r := range recs {
 		out = append(out, core.ResourceSummary{
@@ -2062,15 +2320,17 @@ func (p *CloudflareProvider) summarizeProvisionedResources() []core.ResourceSumm
 			ID:   r.ID,
 		})
 	}
+
 	return out
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────────────.
 
 func (p *CloudflareProvider) uploadClient() *cloudflare.Client {
 	if p.cfUpload != nil {
 		return p.cfUpload
 	}
+
 	return p.cf
 }
 
@@ -2081,16 +2341,20 @@ func (p *CloudflareProvider) resolveWorkersSubdomain(ctx context.Context) string
 	if p.cf == nil || p.accountID == "" {
 		return ""
 	}
+
 	var resp struct {
 		Success bool `json:"success"`
 		Result  struct {
 			Subdomain string `json:"subdomain"`
 		} `json:"result"`
 	}
+
 	path := fmt.Sprintf("/accounts/%s/workers/subdomain", p.accountID)
-	if err := p.cf.Get(ctx, path, nil, &resp); err == nil && resp.Success {
+	err := p.cf.Get(ctx, path, nil, &resp)
+	if err == nil && resp.Success {
 		return strings.TrimSpace(resp.Result.Subdomain)
 	}
+
 	return ""
 }
 
@@ -2100,6 +2364,7 @@ func (p *CloudflareProvider) WorkersDevURL(workerName string) string {
 	if p.workersSubdomain == "" || workerName == "" {
 		return ""
 	}
+
 	return fmt.Sprintf("https://%s.%s.workers.dev", workerName, p.workersSubdomain)
 }
 
@@ -2113,9 +2378,11 @@ func (p *CloudflareProvider) ResolveSmokeURL(cfg *config.NextDeployConfig) strin
 		if domain := strings.TrimSpace(cfg.App.Domain.Name); domain != "" {
 			return domain
 		}
+
 		if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 {
 			return strings.TrimSpace(cfg.Serverless.Cloudflare.CustomDomains[0].Hostname)
 		}
+
 		return p.WorkersDevURL(workerName)
 	}
 	// Non-production: only use custom domain if explicitly configured for this env
@@ -2123,6 +2390,7 @@ func (p *CloudflareProvider) ResolveSmokeURL(cfg *config.NextDeployConfig) strin
 	if cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && len(cfg.Serverless.Cloudflare.CustomDomains) > 0 {
 		return strings.TrimSpace(cfg.Serverless.Cloudflare.CustomDomains[0].Hostname)
 	}
+
 	return p.WorkersDevURL(workerName)
 }
 
@@ -2148,13 +2416,16 @@ func (p *CloudflareProvider) ensureR2BucketExists(ctx context.Context, name stri
 	if err == nil {
 		return nil
 	}
+
 	if isR2NotEnabled(err) {
 		return r2NotEnabledError(p.accountID)
 	}
+
 	var apiErr *cloudflare.Error
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("get bucket: %w", err)
 	}
+
 	_, err = p.cf.R2.Buckets.New(ctx, r2.BucketNewParams{
 		AccountID: cloudflare.F(p.accountID),
 		Name:      cloudflare.F(name),
@@ -2162,6 +2433,7 @@ func (p *CloudflareProvider) ensureR2BucketExists(ctx context.Context, name stri
 	if isR2NotEnabled(err) {
 		return r2NotEnabledError(p.accountID)
 	}
+
 	return err
 }
 
@@ -2200,10 +2472,12 @@ func (p *CloudflareProvider) ensureWorkerRouteForZone(ctx context.Context, worke
 	if zoneName == "" {
 		zoneName = zoneNameFromPattern(pattern)
 	}
+
 	zoneID, err := p.getZoneID(ctx, zoneName)
 	if err != nil {
 		return err
 	}
+
 	iter := p.cf.Workers.Routes.ListAutoPaging(ctx, workers.RouteListParams{
 		ZoneID: cloudflare.F(zoneID),
 	})
@@ -2213,6 +2487,7 @@ func (p *CloudflareProvider) ensureWorkerRouteForZone(ctx context.Context, worke
 			return nil
 		}
 	}
+
 	if err := iter.Err(); err != nil {
 		return fmt.Errorf("list routes: %w", err)
 	}
@@ -2225,6 +2500,7 @@ func (p *CloudflareProvider) ensureWorkerRouteForZone(ctx context.Context, worke
 	if err == nil {
 		p.log.Info("Worker route attached: %s → %s", pattern, workerName)
 	}
+
 	return err
 }
 
@@ -2236,7 +2512,9 @@ func zoneNameFromPattern(pattern string) string {
 	if i := strings.Index(host, "/"); i >= 0 {
 		host = host[:i]
 	}
+
 	host = strings.TrimPrefix(host, "*.")
+
 	return zoneNameFromHostname(host)
 }
 
@@ -2247,9 +2525,11 @@ func (p *CloudflareProvider) getZoneID(ctx context.Context, domain string) (stri
 	if err != nil {
 		return "", err
 	}
+
 	if len(page.Result) == 0 {
 		return "", fmt.Errorf("no Cloudflare zone found for domain: %s", domain)
 	}
+
 	return page.Result[0].ID, nil
 }
 
@@ -2275,15 +2555,18 @@ func newProgressReader(r io.Reader, total int64, log *shared.Logger, label strin
 
 func (pr *progressReader) Read(p []byte) (int, error) {
 	n, err := pr.r.Read(p)
+
 	pr.read += int64(n)
 	if err == io.EOF || time.Since(pr.lastLog) >= time.Second {
 		pct := 0
 		if pr.total > 0 {
 			pct = int(pr.read * 100 / pr.total)
 		}
+
 		pr.log.Info("  %s: %d/%d KB (%d%%)", pr.label, pr.read/1024, pr.total/1024, pct)
 		pr.lastLog = time.Now()
 	}
+
 	return n, err
 }
 
@@ -2291,6 +2574,7 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 // The SDK reflects on Filename() / ContentType() when assembling form parts.
 type namedFile struct {
 	io.Reader
+
 	filename    string
 	contentType string
 }
@@ -2308,10 +2592,12 @@ func (p *CloudflareProvider) reconcileWorkerSubdomain(ctx context.Context, worke
 	if cfBlock == nil || (cfBlock.WorkersDev == nil && cfBlock.PreviewURLs == nil) {
 		return
 	}
+
 	enabled := true
 	if cfBlock.WorkersDev != nil {
 		enabled = *cfBlock.WorkersDev
 	}
+
 	params := workers.ScriptSubdomainNewParams{
 		AccountID: cloudflare.F(p.accountID),
 		Enabled:   cloudflare.F(enabled),
@@ -2319,10 +2605,13 @@ func (p *CloudflareProvider) reconcileWorkerSubdomain(ctx context.Context, worke
 	if cfBlock.PreviewURLs != nil {
 		params.PreviewsEnabled = cloudflare.F(*cfBlock.PreviewURLs)
 	}
+
 	if _, err := p.cf.Workers.Scripts.Subdomain.New(ctx, workerName, params); err != nil {
 		p.log.Warn("Failed to update workers.dev/preview_urls settings on %s (non-fatal): %v", workerName, err)
+
 		return
 	}
+
 	p.log.Info("Worker subdomain updated: workers_dev=%v", enabled)
 }
 
@@ -2332,13 +2621,17 @@ func measureBundleSizes(path string) (rawKB, gzipKB int64) {
 		return 0, 0
 	}
 	defer f.Close()
+
 	var gzBuf bytes.Buffer
+
 	gw := gzip.NewWriter(&gzBuf)
 	n, err := io.Copy(gw, f)
 	_ = gw.Close()
+
 	if err != nil {
 		return 0, 0
 	}
+
 	return (n + 1023) / 1024, int64((gzBuf.Len() + 1023) / 1024)
 }
 
@@ -2347,12 +2640,15 @@ func discoverCompanionWasmFiles(dir string) []string {
 	if err != nil {
 		return nil
 	}
+
 	var out []string
+
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".wasm") {
 			out = append(out, filepath.Join(dir, e.Name()))
 		}
 	}
+
 	return out
 }
 
@@ -2365,13 +2661,16 @@ func (p *CloudflareProvider) pruneOldR2Releases(ctx context.Context, bucket, cur
 	if p.r2s3 == nil || bucket == "" || currentVersion == "" || retain <= 0 {
 		return
 	}
+
 	var versions []string
+
 	if obj, err := p.r2s3.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: awsv2.String(bucket),
 		Key:    awsv2.String(r2ReleasesIndexKey),
 	}); err == nil && obj != nil && obj.Body != nil {
 		data, readErr := io.ReadAll(obj.Body)
 		_ = obj.Body.Close()
+
 		if readErr == nil {
 			_ = json.Unmarshal(data, &versions)
 		}
@@ -2379,6 +2678,7 @@ func (p *CloudflareProvider) pruneOldR2Releases(ctx context.Context, bucket, cur
 
 	// Move currentVersion to the front (most recent) without duplicates.
 	next := make([]string, 0, len(versions)+1)
+
 	next = append(next, currentVersion)
 	for _, v := range versions {
 		if v != "" && v != currentVersion {
@@ -2396,6 +2696,7 @@ func (p *CloudflareProvider) pruneOldR2Releases(ctx context.Context, bucket, cur
 		p.deleteR2Prefix(ctx, bucket, mutableAssetPrefix+old+"/")
 		p.deleteR2Prefix(ctx, bucket, "_nextdeploy/cache/"+old+"/")
 	}
+
 	if len(toPrune) > 0 {
 		p.log.Info("R2 GC: pruned %d old release(s) from %s (retained latest %d)", len(toPrune), bucket, retain)
 	}
@@ -2420,15 +2721,18 @@ func (p *CloudflareProvider) deleteR2Prefix(ctx context.Context, bucket, prefix 
 		if err != nil || len(page.Contents) == 0 {
 			return
 		}
+
 		objs := make([]s3types.ObjectIdentifier, 0, len(page.Contents))
 		for _, item := range page.Contents {
 			if item.Key != nil {
 				objs = append(objs, s3types.ObjectIdentifier{Key: item.Key})
 			}
 		}
+
 		if len(objs) == 0 {
 			continue
 		}
+
 		_, _ = p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: awsv2.String(bucket),
 			Delete: &s3types.Delete{Objects: objs, Quiet: awsv2.Bool(true)},

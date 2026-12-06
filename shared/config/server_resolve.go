@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,17 +38,21 @@ func readDotEnvFile(path string) map[string]string {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+
+		if after, ok := strings.CutPrefix(line, "export "); ok {
+			line = strings.TrimSpace(after)
 		}
+
 		idx := strings.IndexByte(line, '=')
 		if idx <= 0 {
 			continue
 		}
+
 		key := strings.TrimSpace(line[:idx])
 		if key == "" {
 			continue
 		}
+
 		val := strings.TrimSpace(line[idx+1:])
 		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			val = val[1 : len(val)-1]
@@ -56,21 +61,26 @@ func readDotEnvFile(path string) map[string]string {
 			for i := 0; i < len(val); i++ {
 				if val[i] == '#' && (i == 0 || val[i-1] == ' ' || val[i-1] == '\t') {
 					val = strings.TrimSpace(val[:i])
+
 					break
 				}
 			}
 		}
+
 		out[key] = val
 	}
+
 	return out
 }
 
 // buildEnvLookup resolves variable names in strict precedence without mutating
 // process env: process environment -> <cwd>/.nextdeploy/.env -> <cwd>/.env.
 func buildEnvLookup(cwd string) func(string) (string, bool) {
-	var once sync.Once
-	var nextdeployEnv map[string]string
-	var rootEnv map[string]string
+	var (
+		once          sync.Once
+		nextdeployEnv map[string]string
+		rootEnv       map[string]string
+	)
 
 	loadFiles := func() {
 		once.Do(func() {
@@ -83,13 +93,17 @@ func buildEnvLookup(cwd string) func(string) (string, bool) {
 		if v, ok := os.LookupEnv(name); ok && v != "" {
 			return v, true
 		}
+
 		loadFiles()
+
 		if v, ok := nextdeployEnv[name]; ok && v != "" {
 			return v, true
 		}
+
 		if v, ok := rootEnv[name]; ok && v != "" {
 			return v, true
 		}
+
 		return "", false
 	}
 }
@@ -108,6 +122,7 @@ func expandConfigVars(raw string, allowBareDollar bool, lookup func(string) (str
 			if val, ok := lookup(m[1]); ok && val != "" {
 				return val
 			}
+
 			return raw
 		}
 	}
@@ -118,10 +133,12 @@ func expandConfigVars(raw string, allowBareDollar bool, lookup func(string) (str
 	}
 
 	var b strings.Builder
+
 	last := 0
 	for _, m := range matches {
 		b.WriteString(raw[last:m[0]])
 		varName := raw[m[2]:m[3]]
+
 		hasDefault := m[4] != -1
 		if val, ok := lookup(varName); ok && val != "" {
 			b.WriteString(val)
@@ -131,9 +148,12 @@ func expandConfigVars(raw string, allowBareDollar bool, lookup func(string) (str
 			// Preserve unresolved ${VAR} so validation names the missing env var.
 			b.WriteString(raw[m[0]:m[1]])
 		}
+
 		last = m[1]
 	}
+
 	b.WriteString(raw[last:])
+
 	return b.String()
 }
 
@@ -146,17 +166,21 @@ func ExtractUnresolvedVars(s string) []string {
 	}
 
 	seen := make(map[string]struct{})
+
 	var out []string
+
 	add := func(name string) {
 		if _, exists := seen[name]; exists {
 			return
 		}
+
 		seen[name] = struct{}{}
 		out = append(out, name)
 	}
 
 	if m := bareVarPattern.FindStringSubmatch(trimmed); len(m) == 2 {
 		add(m[1])
+
 		return out
 	}
 
@@ -165,6 +189,7 @@ func ExtractUnresolvedVars(s string) []string {
 			add(m[1])
 		}
 	}
+
 	return out
 }
 
@@ -172,37 +197,48 @@ func ExtractUnresolvedVars(s string) []string {
 // for serverName, or "" if serverName normalizes to empty.
 func ServerCredstoreKey(serverName string) string {
 	var b strings.Builder
+
 	lastDash := false
+
 	for _, r := range strings.ToLower(strings.TrimSpace(serverName)) {
 		switch {
 		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
 			b.WriteRune(r)
+
 			lastDash = false
 		case !lastDash && b.Len() > 0:
 			b.WriteByte('-')
+
 			lastDash = true
 		}
 	}
+
 	norm := strings.Trim(b.String(), "-")
 	if norm == "" {
 		return ""
 	}
+
 	return "vps-" + norm
 }
 
 func serverEnvSuffix(serverName string) string {
 	var b strings.Builder
+
 	lastUnderscore := false
+
 	for _, r := range strings.ToUpper(strings.TrimSpace(serverName)) {
 		switch {
 		case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
 			b.WriteRune(r)
+
 			lastUnderscore = false
 		case !lastUnderscore && b.Len() > 0:
 			b.WriteByte('_')
+
 			lastUnderscore = true
 		}
 	}
+
 	return strings.Trim(b.String(), "_")
 }
 
@@ -212,6 +248,7 @@ func hasGenericVPSHostPlaceholder(raw string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -229,6 +266,7 @@ func needsServerResolution(servers []ServerConfig) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -245,6 +283,7 @@ func resolveServers(cfg *NextDeployConfig) {
 	if err != nil {
 		cwd = "."
 	}
+
 	envLookup := buildEnvLookup(cwd)
 
 	credCache := make(map[string]map[string]string)
@@ -252,15 +291,20 @@ func resolveServers(cfg *NextDeployConfig) {
 		if key == "" {
 			return nil
 		}
+
 		if cached, ok := credCache[key]; ok {
 			return cached
 		}
+
 		data, err := credstore.Load(key)
 		if err != nil {
 			credCache[key] = nil
+
 			return nil
 		}
+
 		credCache[key] = data
+
 		return data
 	}
 
@@ -271,7 +315,7 @@ func resolveServers(cfg *NextDeployConfig) {
 		normKey := ServerCredstoreKey(srv.Name)
 		suffix := serverEnvSuffix(srv.Name)
 
-		// 1. Host
+		// 1. Host.
 		srv.Host = expandConfigVars(srv.Host, true, envLookup)
 		if strings.TrimSpace(srv.Host) == "" {
 			if suffix != "" {
@@ -279,12 +323,14 @@ func resolveServers(cfg *NextDeployConfig) {
 					srv.Host = v
 				}
 			}
+
 			if strings.TrimSpace(srv.Host) == "" && singleServer {
 				if v, ok := envLookup("VPS_HOST"); ok {
 					srv.Host = v
 				}
 			}
 		}
+
 		if strings.TrimSpace(srv.Host) == "" || len(ExtractUnresolvedVars(srv.Host)) > 0 {
 			if stored := loadCred(normKey); stored != nil && stored["host"] != "" {
 				srv.Host = stored["host"]
@@ -295,21 +341,24 @@ func resolveServers(cfg *NextDeployConfig) {
 			}
 		}
 
-		// 2. Username
+		// 2. Username.
 		srv.Username = expandConfigVars(srv.Username, true, envLookup)
 		if strings.TrimSpace(srv.Username) == "" {
 			candidates := make([]string, 0, 4)
 			if suffix != "" {
 				candidates = append(candidates, "VPS_USERNAME_"+suffix, "VPS_USER_"+suffix)
 			}
+
 			candidates = append(candidates, "VPS_USERNAME", "VPS_USER")
 			for _, k := range candidates {
 				if v, ok := envLookup(k); ok {
 					srv.Username = v
+
 					break
 				}
 			}
 		}
+
 		if strings.TrimSpace(srv.Username) == "" || len(ExtractUnresolvedVars(srv.Username)) > 0 {
 			if stored := loadCred(normKey); stored != nil && stored["username"] != "" {
 				srv.Username = stored["username"]
@@ -318,21 +367,24 @@ func resolveServers(cfg *NextDeployConfig) {
 			}
 		}
 
-		// 3. KeyPath
+		// 3. KeyPath.
 		srv.KeyPath = expandConfigVars(srv.KeyPath, true, envLookup)
 		if strings.TrimSpace(srv.KeyPath) == "" {
 			candidates := make([]string, 0, 4)
 			if suffix != "" {
 				candidates = append(candidates, "VPS_KEY_PATH_"+suffix, "VPS_SSH_KEY_PATH_"+suffix)
 			}
+
 			candidates = append(candidates, "VPS_KEY_PATH", "VPS_SSH_KEY_PATH")
 			for _, k := range candidates {
 				if v, ok := envLookup(k); ok {
 					srv.KeyPath = v
+
 					break
 				}
 			}
 		}
+
 		if strings.TrimSpace(srv.KeyPath) == "" || len(ExtractUnresolvedVars(srv.KeyPath)) > 0 {
 			if stored := loadCred(normKey); stored != nil && stored["key_path"] != "" {
 				srv.KeyPath = stored["key_path"]
@@ -341,13 +393,14 @@ func resolveServers(cfg *NextDeployConfig) {
 			}
 		}
 
-		// 4. KeyPassphrase (braced expansion only; also checks SSH_KEY_PASSPHRASE)
+		// 4. KeyPassphrase (braced expansion only; also checks SSH_KEY_PASSPHRASE).
 		srv.KeyPassphrase = expandConfigVars(srv.KeyPassphrase, false, envLookup)
 		if srv.KeyPassphrase == "" {
 			if v, ok := envLookup("SSH_KEY_PASSPHRASE"); ok {
 				srv.KeyPassphrase = v
 			}
 		}
+
 		if srv.KeyPassphrase == "" || len(ExtractUnresolvedVars(srv.KeyPassphrase)) > 0 {
 			if stored := loadCred(normKey); stored != nil && stored["key_passphrase"] != "" {
 				srv.KeyPassphrase = stored["key_passphrase"]
@@ -356,7 +409,7 @@ func resolveServers(cfg *NextDeployConfig) {
 			}
 		}
 
-		// 5. Password (braced expansion only)
+		// 5. Password (braced expansion only).
 		if srv.Password != "" {
 			srv.Password = expandConfigVars(srv.Password, false, envLookup)
 		}
@@ -378,27 +431,34 @@ func ValidateServerConfig(srv ServerConfig) error {
 			name,
 		)
 	}
+
 	if vars := ExtractUnresolvedVars(srv.Host); len(vars) > 0 {
 		v := vars[0]
+
 		return fmt.Errorf(
 			"server %q host %q references unset environment variable %s; export %s=203.0.113.10, add %s=... to .nextdeploy/.env or .env, or run 'nextdeploy creds set vps'",
 			name, srv.Host, v, v, v,
 		)
 	}
+
 	if vars := ExtractUnresolvedVars(srv.Username); len(vars) > 0 {
 		v := vars[0]
+
 		return fmt.Errorf(
 			"server %q username %q references unset environment variable %s; export %s=<user>, add %s=... to .nextdeploy/.env or .env, or run 'nextdeploy creds set vps'",
 			name, srv.Username, v, v, v,
 		)
 	}
+
 	if vars := ExtractUnresolvedVars(srv.KeyPath); len(vars) > 0 {
 		v := vars[0]
+
 		return fmt.Errorf(
 			"server %q key_path %q references unset environment variable %s; export %s=<path>, add %s=... to .nextdeploy/.env or .env, or run 'nextdeploy creds set vps'",
 			name, srv.KeyPath, v, v, v,
 		)
 	}
+
 	return nil
 }
 
@@ -406,12 +466,15 @@ func ValidateServerConfig(srv ServerConfig) error {
 // configured server passes ValidateServerConfig.
 func ValidateServers(servers []ServerConfig) error {
 	if len(servers) == 0 {
-		return fmt.Errorf("no servers configured in nextdeploy.yml")
+		return errors.New("no servers configured in nextdeploy.yml")
 	}
+
 	for _, srv := range servers {
-		if err := ValidateServerConfig(srv); err != nil {
+		err := ValidateServerConfig(srv)
+		if err != nil {
 			return err
 		}
 	}
+
 	return nil
 }

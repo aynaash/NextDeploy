@@ -1,8 +1,9 @@
-// Package initialcommand process confiuration variables needed to setup the project
+// Package initialcommand process confiuration variables needed to setup the project.
 package initialcommand
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ func RunInitCommand(cmd *cobra.Command, _ []string) error {
 
 	log.Info("NextDeploy Initialization")
 	log.Info("----------------------------------------")
-	log.Info("Analysing project directory...")
+	log.Info("Analyzing project directory...")
 
 	flags, err := parseInitFlags(cmd)
 	if err != nil {
@@ -41,6 +42,7 @@ func RunInitCommand(cmd *cobra.Command, _ []string) error {
 			if v, _ := nextcore.GetNextJsVersion(filepath.Join(sub, "package.json")); v != "" {
 				nextVersion = v
 				log.Info("Next.js %s detected in %s", v, sub)
+
 				break
 			}
 		}
@@ -49,6 +51,7 @@ func RunInitCommand(cmd *cobra.Command, _ []string) error {
 	hasWrangler := hasWranglerConfig(cwd)
 	if hasWrangler && nextVersion == "" {
 		log.Info("Cloudflare Wrangler configuration detected.")
+
 		return runSniffExisting(log, appName)
 	}
 
@@ -59,6 +62,7 @@ func RunInitCommand(cmd *cobra.Command, _ []string) error {
 		// No existing Next.js project detected in current directory.
 		log.Warn("No Next.js project detected in current directory.")
 		log.Info("NextDeploy will generate a complete fullstack Next.js 15 starter for you.\n")
+
 		return runNewProjectInit(log, appName, flags.target, flags.db)
 	}
 
@@ -96,15 +100,18 @@ func parseInitFlags(cmd *cobra.Command) (initFlags, error) {
 	if err != nil {
 		return initFlags{}, fmt.Errorf("read --target: %w", err)
 	}
+
 	if flagTarget == "" {
 		if p, platformErr := cmd.Flags().GetString("platform"); platformErr == nil && p != "" {
 			flagTarget = p
 		}
 	}
+
 	flagMode, err := cmd.Flags().GetString("mode")
 	if err != nil {
 		return initFlags{}, fmt.Errorf("read --mode: %w", err)
 	}
+
 	flagDB, err := cmd.Flags().GetString("db")
 	if err != nil {
 		return initFlags{}, fmt.Errorf("read --db: %w", err)
@@ -112,12 +119,14 @@ func parseInitFlags(cmd *cobra.Command) (initFlags, error) {
 
 	if flagMode != "" || flagDB != "" {
 		if flagTarget == "" {
-			return initFlags{}, fmt.Errorf("--mode and --db require --target=cloudflare")
+			return initFlags{}, errors.New("--mode and --db require --target=cloudflare")
 		}
+
 		if normalizeInitTarget(flagTarget) != "cloudflare" {
-			return initFlags{}, fmt.Errorf("--mode and --db are only valid with --target=cloudflare")
+			return initFlags{}, errors.New("--mode and --db are only valid with --target=cloudflare")
 		}
 	}
+
 	if flagMode != "" {
 		switch strings.ToLower(strings.TrimSpace(flagMode)) {
 		case "scaffold", "sniff", "existing":
@@ -125,6 +134,7 @@ func parseInitFlags(cmd *cobra.Command) (initFlags, error) {
 			return initFlags{}, fmt.Errorf("--mode must be one of: scaffold, sniff (got %q)", flagMode)
 		}
 	}
+
 	if flagDB != "" {
 		switch strings.ToLower(strings.TrimSpace(flagDB)) {
 		case "d1", "byo", "none":
@@ -145,12 +155,14 @@ func detectAppName(cwd string) string {
 			return config.SlugifyAppName(pkg.Name)
 		}
 	}
+
 	if cwd != "" {
 		base := filepath.Base(cwd)
 		if base != "" && base != "." && base != "/" {
 			return config.SlugifyAppName(base)
 		}
 	}
+
 	return "my-app"
 }
 
@@ -163,6 +175,7 @@ func hasWranglerConfig(dir string) bool {
 			}
 		}
 	}
+
 	return false
 }
 
@@ -172,12 +185,15 @@ func selectExistingProjectTarget(log *shared.Logger, flagTarget string) (string,
 		if targetType == "" {
 			return "", fmt.Errorf("--target must be one of: vps, aws, cloudflare (got %q)", flagTarget)
 		}
+
 		log.Info("Target: %s (from --target flag)", targetType)
+
 		return targetType, nil
 	}
 
 	if hasWranglerConfig(".") {
 		log.Info("Target: cloudflare (automatically detected from wrangler config)")
+
 		return "cloudflare", nil
 	}
 
@@ -189,10 +205,13 @@ func selectExistingProjectTarget(log *shared.Logger, flagTarget string) (string,
 			"Serverless (Cloudflare Workers + R2)",
 		},
 	}
+
 	var targetChoice string
-	if err := survey.AskOne(prompt, &targetChoice); err != nil {
+	err := survey.AskOne(prompt, &targetChoice)
+	if err != nil {
 		return "", fmt.Errorf("prompt failed: %w", err)
 	}
+
 	switch {
 	case strings.Contains(targetChoice, "Cloudflare"):
 		return "cloudflare", nil
@@ -206,10 +225,11 @@ func selectExistingProjectTarget(log *shared.Logger, flagTarget string) (string,
 func writeTemplateConfig(log *shared.Logger, targetType, appName string, interactive bool) error {
 	enableGoSidecar := false
 	if targetType == "vps" && interactive {
-		if err := survey.AskOne(&survey.Confirm{
+		err := survey.AskOne(&survey.Confirm{
 			Message: "Enable the Go sidecar for eligible prerendered pages and image requests?",
 			Default: false,
-		}, &enableGoSidecar); err != nil {
+		}, &enableGoSidecar)
+		if err != nil {
 			return fmt.Errorf("prompt failed: %w", err)
 		}
 	}
@@ -219,15 +239,18 @@ func writeTemplateConfig(log *shared.Logger, targetType, appName string, interac
 	// prompt — see the `domain:` field and its comment in the template.
 	configContent := config.GetSampleConfigTemplate(targetType)
 	configContent = strings.ReplaceAll(configContent, "name: example-app", "name: "+appName)
+
 	if enableGoSidecar {
 		var err error
+
 		configContent, err = setGoSidecarEnabled(configContent)
 		if err != nil {
 			return err
 		}
 	}
 
-	if err := os.WriteFile("nextdeploy.yml", []byte(configContent), 0o600); err != nil {
+	err := os.WriteFile("nextdeploy.yml", []byte(configContent), 0o600)
+	if err != nil {
 		return fmt.Errorf("failed to save configuration: %w", err)
 	}
 
@@ -262,7 +285,9 @@ func selectNewProjectTarget(log *shared.Logger, flagTarget string) (string, erro
 		if targetType == "" {
 			return "", fmt.Errorf("--target/--platform must be one of: vps, aws, cloudflare (got %q)", flagTarget)
 		}
+
 		log.Info("Platform: %s (from flag)", targetType)
+
 		return targetType, nil
 	}
 
@@ -274,10 +299,13 @@ func selectNewProjectTarget(log *shared.Logger, flagTarget string) (string, erro
 			"AWS Serverless (Lambda + CloudFront + S3)",
 		},
 	}
+
 	var targetChoice string
-	if err := survey.AskOne(prompt, &targetChoice); err != nil {
+	err := survey.AskOne(prompt, &targetChoice)
+	if err != nil {
 		return "", fmt.Errorf("prompt failed: %w", err)
 	}
+
 	switch {
 	case strings.Contains(targetChoice, "Cloudflare"):
 		return "cloudflare", nil
@@ -291,10 +319,11 @@ func selectNewProjectTarget(log *shared.Logger, flagTarget string) (string, erro
 func scaffoldNewVPS(log *shared.Logger, appName string, interactive bool) error {
 	enableGoSidecar := true
 	if interactive {
-		if err := survey.AskOne(&survey.Confirm{
+		err := survey.AskOne(&survey.Confirm{
 			Message: "Enable the Go sidecar for sub-millisecond static page and asset caching?",
 			Default: true,
-		}, &enableGoSidecar); err != nil {
+		}, &enableGoSidecar)
+		if err != nil {
 			return fmt.Errorf("prompt failed: %w", err)
 		}
 	}
@@ -308,16 +337,20 @@ func scaffoldNewVPS(log *shared.Logger, appName string, interactive bool) error 
 	if err != nil {
 		return fmt.Errorf("scaffold VPS project: %w", err)
 	}
+
 	log.Info("\n🎉 Scaffolded fullstack Next.js project for VPS (conventions by aynaash/Hersi).")
 	log.Info("  Wrote %d files.", len(written))
+
 	for _, s := range skipped {
 		log.Warn("  Kept existing file (not overwritten): %s", s)
 	}
+
 	log.Info("\nNext steps:")
 	log.Info("  1. npm install")
 	log.Info("  2. npm run dev       (run locally at http://localhost:3000)")
 	log.Info("  3. nextdeploy prepare (configure your VPS target server)")
 	log.Info("  4. nextdeploy ship   (build and deploy)")
+
 	return nil
 }
 
@@ -330,16 +363,20 @@ func scaffoldNewAWS(log *shared.Logger, appName string) error {
 	if err != nil {
 		return fmt.Errorf("scaffold AWS project: %w", err)
 	}
+
 	log.Info("\n🎉 Scaffolded fullstack Next.js project for AWS Serverless (conventions by aynaash/Hersi).")
 	log.Info("  Wrote %d files.", len(written))
+
 	for _, s := range skipped {
 		log.Warn("  Kept existing file (not overwritten): %s", s)
 	}
+
 	log.Info("\nNext steps:")
 	log.Info("  1. npm install")
 	log.Info("  2. npm run dev       (run locally at http://localhost:3000)")
 	log.Info("  3. nextdeploy plan   (dry-run preview)")
 	log.Info("  4. nextdeploy ship   (deploy to AWS Lambda & CloudFront)")
+
 	return nil
 }
 
@@ -359,8 +396,9 @@ func normalizeInitTarget(target string) string {
 func setGoSidecarEnabled(configContent string) (string, error) {
 	const disabled = "enabled: false # Opt in after reviewing the sidecar's supported request paths"
 	if strings.Count(configContent, disabled) != 1 {
-		return "", fmt.Errorf("could not find the Go sidecar setting in the VPS configuration template")
+		return "", errors.New("could not find the Go sidecar setting in the VPS configuration template")
 	}
+
 	return strings.Replace(configContent, disabled, strings.Replace(disabled, "false", "true", 1), 1), nil
 }
 
@@ -370,6 +408,7 @@ func setGoSidecarEnabled(configContent string) (string, error) {
 // interactive prompts are bypassed (non-interactive / CI use).
 func runCloudflareInit(log *shared.Logger, appName, flagMode, flagDB, nextVersion string) error {
 	var choice string
+
 	if flagMode != "" {
 		flagMode = strings.ToLower(strings.TrimSpace(flagMode))
 		switch flagMode {
@@ -380,18 +419,21 @@ func runCloudflareInit(log *shared.Logger, appName, flagMode, flagDB, nextVersio
 		default:
 			return fmt.Errorf("--mode must be one of: scaffold, sniff (got %q)", flagMode)
 		}
+
 		log.Info("Mode: %s (from --mode flag)", flagMode)
 	} else if hasWranglerConfig(".") {
 		log.Info("Mode: sniff (automatically adopting declared infrastructure from wrangler config)")
+
 		choice = "Use my existing app in this directory"
 	} else {
-		if err := survey.AskOne(&survey.Select{
+		err := survey.AskOne(&survey.Select{
 			Message: "Cloudflare deployment — how do you want to start?",
 			Options: []string{
 				"Scaffold deployment infra (nextdeploy.yml + middleware/proxy + bindings + CI)",
 				"Use my existing app in this directory",
 			},
-		}, &choice); err != nil {
+		}, &choice)
+		if err != nil {
 			return fmt.Errorf("prompt failed: %w", err)
 		}
 	}
@@ -399,9 +441,11 @@ func runCloudflareInit(log *shared.Logger, appName, flagMode, flagDB, nextVersio
 	if strings.Contains(choice, "Scaffold") {
 		return runScaffold(log, appName, flagDB, true, nextVersion)
 	}
+
 	if flagDB != "" {
-		return fmt.Errorf("--db is only valid with --mode=scaffold")
+		return errors.New("--db is only valid with --mode=scaffold")
 	}
+
 	return runSniffExisting(log, appName)
 }
 
@@ -410,6 +454,7 @@ func runCloudflareInit(log *shared.Logger, appName, flagMode, flagDB, nextVersio
 // When flagDB is non-empty the database prompt is bypassed (non-interactive / CI).
 func runScaffold(log *shared.Logger, appName, flagDB string, infraOnly bool, nextVersion string) error {
 	var dbChoice string
+
 	if flagDB != "" {
 		flagDB = strings.ToLower(strings.TrimSpace(flagDB))
 		switch flagDB {
@@ -422,20 +467,24 @@ func runScaffold(log *shared.Logger, appName, flagDB string, infraOnly bool, nex
 		default:
 			return fmt.Errorf("--db must be one of: d1, byo, none (got %q)", flagDB)
 		}
+
 		log.Info("Database: %s (from --db flag)", flagDB)
 	} else {
-		if err := survey.AskOne(&survey.Select{
+		err := survey.AskOne(&survey.Select{
 			Message: "Which database?",
 			Options: []string{
 				"None (no database)",
 				"Cloudflare D1 (native SQLite)",
 				"Bring my own Postgres/MySQL (via Hyperdrive)",
 			},
-		}, &dbChoice); err != nil {
+		}, &dbChoice)
+		if err != nil {
 			return fmt.Errorf("prompt failed: %w", err)
 		}
 	}
+
 	variant := scaffold.DBD1
+
 	switch {
 	case strings.Contains(dbChoice, "None"):
 		variant = scaffold.DBNone
@@ -460,11 +509,15 @@ func runScaffold(log *shared.Logger, appName, flagDB string, infraOnly bool, nex
 	} else {
 		log.Info("\n🎉 Scaffolded Cloudflare fullstack Next.js project (conventions by aynaash/Hersi).")
 	}
+
 	log.Info("  Wrote %d files (db=%s).", len(written), variant)
+
 	for _, s := range skipped {
 		log.Warn("  Kept existing file (not overwritten): %s", s)
 	}
+
 	log.Info("\nNext steps:")
+
 	step := 1
 	if !infraOnly {
 		log.Info("  %d. npm install", step)
@@ -472,14 +525,18 @@ func runScaffold(log *shared.Logger, appName, flagDB string, infraOnly bool, nex
 		log.Info("  %d. npm run dev       (run locally at http://localhost:3000)", step)
 		step++
 	}
+
 	log.Info("  %d. nextdeploy secrets set AUTH_SECRET \"$(openssl rand -hex 32)\"", step)
+
 	step++
 	if variant == scaffold.DBBYO {
 		log.Info("  %d. nextdeploy secrets set DATABASE_URL \"postgres://user:pass@host:5432/db\"  (or export DATABASE_URL)", step)
 		step++
 	}
+
 	log.Info("  %d. nextdeploy plan   (dry-run preview of Cloudflare resources)", step)
 	step++
+
 	switch variant {
 	case scaffold.DBNone:
 		log.Info("  %d. nextdeploy apply  (provision KV from nextdeploy.yml)", step)
@@ -488,8 +545,10 @@ func runScaffold(log *shared.Logger, appName, flagDB string, infraOnly bool, nex
 	default:
 		log.Info("  %d. nextdeploy apply  (provision D1/KV from nextdeploy.yml)", step)
 	}
+
 	step++
 	log.Info("  %d. nextdeploy ship", step)
+
 	return nil
 }
 
@@ -515,21 +574,30 @@ func runSniffExisting(log *shared.Logger, appName string) error {
 		} else if added {
 			log.Info("Added app.domain to nextdeploy.yml — set a value to attach a custom domain on ship.")
 		}
+
 		log.Warn("nextdeploy.yml already exists — writing the full suggestion to nextdeploy.suggested.yml.")
-		if err := os.WriteFile("nextdeploy.suggested.yml", []byte(configContent), 0o600); err != nil {
+
+		err := os.WriteFile("nextdeploy.suggested.yml", []byte(configContent), 0o600)
+		if err != nil {
 			return fmt.Errorf("failed to save suggestion: %w", err)
 		}
-	} else if err := os.WriteFile("nextdeploy.yml", []byte(configContent), 0o600); err != nil {
-		return fmt.Errorf("failed to save configuration: %w", err)
+	} else {
+		err := os.WriteFile("nextdeploy.yml", []byte(configContent), 0o600)
+		if err != nil {
+			return fmt.Errorf("failed to save configuration: %w", err)
+		}
 	}
 
 	if secrets := res.SecretsChecklist(); len(secrets) > 0 {
 		log.Info("\nSet these server secrets before shipping:")
+
 		for _, s := range secrets {
 			log.Info("  nextdeploy secrets set %s <value>", s)
 		}
 	}
+
 	log.Info("\n🎉 Setup complete! Review nextdeploy.yml, then run 'nextdeploy ship'.")
+
 	return nil
 }
 
@@ -543,17 +611,21 @@ const domainStub = "  domain: \"\" # optional custom domain, e.g. example.com �
 // app block has no domain. Returns whether it modified the file.
 func addDomainStubToFile(path string) (bool, error) {
 	cleanPath := filepath.Clean(path)
+
 	data, err := os.ReadFile(cleanPath) // #nosec G304 -- path is the project's own nextdeploy.yml
 	if err != nil {
 		return false, err
 	}
+
 	out, added := insertDomainStub(string(data))
 	if !added {
 		return false, nil
 	}
+
 	if err := os.WriteFile(cleanPath, []byte(out), 0o600); err != nil { // #nosec G304,G703 -- path is the project's own nextdeploy.yml
 		return false, err
 	}
+
 	return true, nil
 }
 
@@ -566,6 +638,7 @@ func insertDomainStub(content string) (out string, added bool) {
 	lines := strings.Split(content, "\n")
 	inApp := false
 	nameIdx := -1
+
 	for i, ln := range lines {
 		switch {
 		case strings.HasPrefix(ln, "app:"):
@@ -573,24 +646,30 @@ func insertDomainStub(content string) (out string, added bool) {
 		case inApp && isTopLevelYAMLKey(ln):
 			inApp = false
 		}
+
 		if !inApp {
 			continue
 		}
+
 		if isIndentedDomainKey(ln) {
 			return content, false
 		}
+
 		if nameIdx == -1 && strings.HasPrefix(ln, "  name:") {
 			nameIdx = i
 		}
 	}
+
 	if nameIdx == -1 {
 		return content, false
 	}
+
 	stub := strings.TrimRight(domainStub, "\n")
 	newLines := make([]string, 0, len(lines)+6)
 	newLines = append(newLines, lines[:nameIdx+1]...)
 	newLines = append(newLines, strings.Split(stub, "\n")...)
 	newLines = append(newLines, lines[nameIdx+1:]...)
+
 	return strings.Join(newLines, "\n"), true
 }
 

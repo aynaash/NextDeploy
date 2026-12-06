@@ -18,8 +18,8 @@ import (
 // Entry is the subset of a Caddy access-log line the analyzer needs.
 type Entry struct {
 	Time       time.Time
-	RemoteIP   string // TCP peer (a Cloudflare edge when proxied)
-	ClientIP   string // real visitor once trusted_proxies is configured
+	RemoteIP   string // TCP peer (a Cloudflare edge when proxied).
+	ClientIP   string // real visitor once trusted_proxies is configured.
 	Method     string
 	Host       string
 	URI        string
@@ -57,13 +57,17 @@ func ParseLine(line []byte) (Entry, bool, error) {
 	if len(strings.TrimSpace(string(line))) == 0 {
 		return Entry{}, false, nil
 	}
+
 	var c caddyLine
-	if err := json.Unmarshal(line, &c); err != nil {
+	err := json.Unmarshal(line, &c)
+	if err != nil {
 		return Entry{}, false, err
 	}
+
 	if c.Request.URI == "" && c.Request.Method == "" {
 		return Entry{}, false, nil
 	}
+
 	e := Entry{
 		Time:       parseTs(c.Ts),
 		RemoteIP:   c.Request.RemoteIP,
@@ -82,9 +86,11 @@ func ParseLine(line []byte) (Entry, bool, error) {
 	if i := strings.IndexAny(e.Path, "?#"); i >= 0 {
 		e.Path = e.Path[:i]
 	}
+
 	if e.ClientIP == "" {
 		e.ClientIP = e.RemoteIP
 	}
+
 	return e, true, nil
 }
 
@@ -95,15 +101,19 @@ func parseTs(raw json.RawMessage) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
+
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
 		sec := int64(f)
+
 		return time.Unix(sec, int64((f-float64(sec))*1e9)).UTC()
 	}
+
 	for _, layout := range []string{time.RFC3339Nano, "2006/01/02 15:04:05.000", "2006-01-02T15:04:05.000Z0700"} {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t.UTC()
 		}
 	}
+
 	return time.Time{}
 }
 
@@ -113,9 +123,11 @@ func stripPort(host string) string {
 			return host[1:i]
 		}
 	}
+
 	if i := strings.LastIndexByte(host, ':'); i > 0 && strings.Count(host, ":") == 1 {
 		return host[:i]
 	}
+
 	return host
 }
 
@@ -127,6 +139,7 @@ func Header(h map[string][]string, name string) string {
 			return v[0]
 		}
 	}
+
 	return ""
 }
 
@@ -139,6 +152,7 @@ func (e Entry) Addr() netip.Addr {
 	if err != nil {
 		return netip.Addr{}
 	}
+
 	return a.Unmap()
 }
 
@@ -149,11 +163,13 @@ func (e Entry) ViaCloudflare() bool {
 	if err != nil {
 		return false
 	}
+
 	a = a.Unmap()
 	for _, p := range cloudflarePrefixes {
 		if p.Contains(a) {
 			return true
 		}
 	}
+
 	return false
 }

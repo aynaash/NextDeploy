@@ -143,6 +143,7 @@ const sampleCFExportWithTruncatedTail = `[
 
 func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 	var ndjson bytes.Buffer
+
 	rep, err := AnalyzeReader(strings.NewReader(sampleCFExportWithTruncatedTail), AnalyzeOptions{
 		MergedNDJSONOut: &ndjson,
 	})
@@ -153,12 +154,15 @@ func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 	if !rep.Truncated {
 		t.Errorf("expected Truncated=true for cut-off JSON array")
 	}
+
 	if rep.TotalRawEvents != 6 {
 		t.Errorf("TotalRawEvents = %d, want 6", rep.TotalRawEvents)
 	}
+
 	if rep.DistinctRequests != 2 {
 		t.Fatalf("DistinctRequests = %d, want 2", rep.DistinctRequests)
 	}
+
 	if rep.ByOwner[OwnerNextDeploy] != 1 || rep.ByOwner[OwnerApp] != 1 {
 		t.Errorf("unexpected ByOwner: %+v", rep.ByOwner)
 	}
@@ -168,9 +172,11 @@ func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 	for _, r := range rep.Records {
 		byID[r.RequestID] = r
 	}
+
 	if rsc := byID["req-rsc-1"]; rsc.Owner != OwnerNextDeploy || rsc.Status != 500 || rsc.Country != "KE" || rsc.ASN != 33771 {
 		t.Errorf("unexpected merged req-rsc-1 record: %+v", rsc)
 	}
+
 	if docs := byID["req-docs-1"]; docs.Owner != OwnerApp || docs.Path != "/docs/concepts/security" || !strings.Contains(docs.Message, "externalRequire") {
 		t.Errorf("unexpected merged req-docs-1 record: %+v", docs)
 	}
@@ -180,15 +186,18 @@ func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 NDJSON lines, got %d:\n%s", len(lines), ndjson.String())
 	}
+
 	for i, ln := range lines {
 		var rec ErrRecord
-		if err := json.Unmarshal([]byte(ln), &rec); err != nil {
+		err := json.Unmarshal([]byte(ln), &rec)
+		if err != nil {
 			t.Errorf("line %d invalid JSON: %v", i, err)
 		}
 	}
 
 	var reportOut bytes.Buffer
 	FormatReport(&reportOut, rep, 10)
+
 	text := reportOut.String()
 	for _, want := range []string{"WHO OWNS THESE ERRORS?", "[APP]", "[NEXTDEPLOY]", "TOP ISSUES", "/docs/concepts/security"} {
 		if !strings.Contains(text, want) {
@@ -210,12 +219,15 @@ func TestAnalyzeReader_NDJSONAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AnalyzeReader NDJSON error: %v", err)
 	}
+
 	if rep.Truncated {
 		t.Errorf("expected Truncated=false for valid NDJSON")
 	}
+
 	if rep.DistinctRequests != 1 {
 		t.Fatalf("expected 1 APP error after OwnerFilter, got %d", rep.DistinctRequests)
 	}
+
 	if rep.Records[0].RequestID != "r2" || !strings.HasPrefix(rep.Records[0].TS, "2026-") {
 		t.Errorf("unexpected filtered record: %+v", rep.Records[0])
 	}
@@ -226,6 +238,7 @@ func TestAnalyzeReader_NDJSONAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AnalyzeReader RouteFilter error: %v", err)
 	}
+
 	if routeRep.DistinctRequests != 1 || routeRep.Records[0].Owner != OwnerNextDeploy {
 		t.Errorf("unexpected RouteFilter result: %+v", routeRep.Records)
 	}

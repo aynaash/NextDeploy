@@ -1,6 +1,7 @@
 package prepare
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -69,12 +70,14 @@ func DetectPackageManager(h Host) PackageManager {
 			return c.pm
 		}
 	}
+
 	return PkgUnknown
 }
 
 // installCmd renders the non-interactive install invocation for pm.
 func installCmd(pm PackageManager, pkgs ...string) (string, error) {
 	list := strings.Join(pkgs, " ")
+
 	switch pm {
 	case PkgApt:
 		return "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + list, nil
@@ -94,6 +97,7 @@ func installCmd(pm PackageManager, pkgs ...string) (string, error) {
 // Corepack shims that Node provides.
 func Plan(h Host, opts Options) []Step {
 	pm := DetectPackageManager(h)
+
 	var steps []Step
 
 	steps = append(steps,
@@ -103,13 +107,16 @@ func Plan(h Host, opts Options) []Step {
 				switch pm {
 				case PkgApt:
 					_, err := h.RunShell("DEBIAN_FRONTEND=noninteractive apt-get update -qq")
+
 					return err
 				case PkgDnf, PkgYum:
 					// dnf/yum refresh on demand; an explicit clean is enough.
 					_, err := h.RunShell(string(pm) + " clean all -q")
+
 					return err
 				}
-				return fmt.Errorf("no supported package manager (apt/dnf/yum) on this host")
+
+				return errors.New("no supported package manager (apt/dnf/yum) on this host")
 			},
 		},
 		Step{
@@ -120,6 +127,7 @@ func Plan(h Host, opts Options) []Step {
 						return false
 					}
 				}
+
 				return true
 			},
 			Apply: func(h Host) error {
@@ -127,7 +135,9 @@ func Plan(h Host, opts Options) []Step {
 				if err != nil {
 					return err
 				}
+
 				_, err = h.RunShell(cmd)
+
 				return err
 			},
 		},
@@ -136,6 +146,7 @@ func Plan(h Host, opts Options) []Step {
 			Done: func(h Host) bool { return h.GroupExists(ServiceGroup) },
 			Apply: func(h Host) error {
 				_, err := h.Run("groupadd", "--system", ServiceGroup)
+
 				return err
 			},
 		},
@@ -145,6 +156,7 @@ func Plan(h Host, opts Options) []Step {
 			Apply: func(h Host) error {
 				_, err := h.Run("useradd", "--system", "--gid", ServiceGroup,
 					"--shell", "/sbin/nologin", "--no-create-home", ServiceUser)
+
 				return err
 			},
 		},
@@ -156,17 +168,22 @@ func Plan(h Host, opts Options) []Step {
 						return false
 					}
 				}
+
 				return true
 			},
 			Apply: func(h Host) error {
 				for _, d := range []string{AppRoot, AppsDir, UploadsDir, TmpDir} {
-					if err := h.MkdirAll(d, 0o750); err != nil {
+					err := h.MkdirAll(d, 0o750)
+					if err != nil {
 						return fmt.Errorf("mkdir %s: %w", d, err)
 					}
-					if err := h.Chown(d, ServiceUser, ServiceGroup); err != nil {
+
+					err = h.Chown(d, ServiceUser, ServiceGroup)
+					if err != nil {
 						return fmt.Errorf("chown %s: %w", d, err)
 					}
 				}
+
 				return nil
 			},
 		},
@@ -187,9 +204,11 @@ func Plan(h Host, opts Options) []Step {
 		steps = append(steps, hardeningSteps(pm)...)
 		steps = append(steps, securitySteps(pm, opts.SkipFirewall)...)
 	}
+
 	steps = append(steps, geoSteps()...)
 	// Last: snapshot the freshly provisioned host as the security baseline.
 	steps = append(steps, baselineStep())
+
 	return steps
 }
 
@@ -211,6 +230,7 @@ func geoSteps() []Step {
 			Done: func(h Host) bool { return h.Exists(GeoDBPath) },
 			Apply: func(h Host) error {
 				_, err := h.Run("/usr/local/bin/nextdeployd", "geoip", "update", "--path="+GeoDBPath)
+
 				return err
 			},
 			Optional: true,
@@ -219,6 +239,7 @@ func geoSteps() []Step {
 			Name: "Schedule monthly GeoIP refresh",
 			Done: func(h Host) bool {
 				b, err := h.ReadFile(GeoCronPath)
+
 				return err == nil && string(b) == geoCron
 			},
 			Apply: func(h Host) error {
@@ -261,6 +282,7 @@ func runtimeSteps(pm PackageManager) []Step {
 						return err
 					}
 				}
+
 				return linkIntoBinDir(h, "node", "npm", "npx")
 			},
 		},
@@ -281,6 +303,7 @@ func runtimeSteps(pm PackageManager) []Step {
 						"corepack prepare yarn@stable --activate\n"); err != nil {
 					return err
 				}
+
 				return linkIntoBinDir(h, "pnpm", "yarn")
 			},
 		},
@@ -292,7 +315,9 @@ func hasWorkingNode(h Host) bool {
 	if _, ok := h.LookPath("node"); !ok {
 		return false
 	}
+
 	_, err := h.Run("node", "--version")
+
 	return err == nil
 }
 
@@ -306,17 +331,21 @@ func linkIntoBinDir(h Host, names ...string) error {
 		if h.Exists(target) {
 			continue
 		}
+
 		src, ok := h.LookPath(n)
 		if !ok {
 			return fmt.Errorf("%s installed but not on PATH — cannot link into %s", n, BinDir)
 		}
+
 		if src == target {
 			continue
 		}
+
 		if _, err := h.Run("ln", "-sf", src, target); err != nil {
 			return fmt.Errorf("link %s -> %s: %w", src, target, err)
 		}
 	}
+
 	return nil
 }
 
@@ -329,13 +358,18 @@ func hardeningSteps(pm PackageManager) []Step {
 			// only check for it and warn, which meant the ban-on-abuse layer
 			// was silently off on every host that didn't happen to ship it.
 			Name: "Install fail2ban",
-			Done: func(h Host) bool { _, ok := h.LookPath("fail2ban-client"); return ok },
+			Done: func(h Host) bool {
+				_, ok := h.LookPath("fail2ban-client")
+				return ok
+			},
 			Apply: func(h Host) error {
 				cmd, err := installCmd(pm, "fail2ban")
 				if err != nil {
 					return err
 				}
+
 				_, err = h.RunShell(cmd)
+
 				return err
 			},
 			// A host that can't reach its package mirror still serves traffic.
@@ -345,28 +379,37 @@ func hardeningSteps(pm PackageManager) []Step {
 			Name: "Create " + CaddyLogDir + " and Caddy fragment dir",
 			Apply: func(h Host) error {
 				for _, d := range []string{CaddyLogDir, CaddyFragmentDir} {
-					if err := h.MkdirAll(d, 0o755); err != nil {
+					err := h.MkdirAll(d, 0o755)
+					if err != nil {
 						return err
 					}
 				}
-				if err := h.Chown(CaddyLogDir, "caddy", "caddy"); err != nil {
+
+				err := h.Chown(CaddyLogDir, "caddy", "caddy")
+				if err != nil {
 					return fmt.Errorf("set Caddy log directory ownership: %w", err)
 				}
+
 				if _, err := h.Run("chmod", "0755", CaddyLogDir); err != nil {
 					return fmt.Errorf("set Caddy log directory permissions: %w", err)
 				}
+
 				for _, name := range []string{"access.log", "audit.log", "debug.log"} {
 					path := CaddyLogDir + "/" + name
 					if _, err := h.Run("touch", path); err != nil {
 						return fmt.Errorf("create Caddy log %s: %w", path, err)
 					}
-					if err := h.Chown(path, "caddy", "caddy"); err != nil {
+
+					err := h.Chown(path, "caddy", "caddy")
+					if err != nil {
 						return fmt.Errorf("set Caddy log ownership for %s: %w", path, err)
 					}
+
 					if _, err := h.Run("chmod", "0644", path); err != nil {
 						return fmt.Errorf("set Caddy log permissions for %s: %w", path, err)
 					}
 				}
+
 				return nil
 			},
 		},
@@ -390,14 +433,16 @@ func hardeningSteps(pm PackageManager) []Step {
 			// client_ip fix must get the corrected filter on re-run.
 			Done: func(h Host) bool {
 				filter, err := h.ReadFile("/etc/fail2ban/filter.d/caddy-auth.conf")
+
 				return err == nil && string(filter) == filterCaddyAuth &&
 					h.Exists("/etc/fail2ban/jail.d/caddy.conf") &&
 					h.Exists("/etc/fail2ban/jail.d/caddy-waf.conf")
 			},
 			Apply: func(h Host) error {
 				if _, ok := h.LookPath("fail2ban-client"); !ok {
-					return fmt.Errorf("fail2ban is not installed — ban-on-abuse is off")
+					return errors.New("fail2ban is not installed — ban-on-abuse is off")
 				}
+
 				files := map[string]string{
 					"/etc/fail2ban/filter.d/caddy-auth.conf": filterCaddyAuth,
 					"/etc/fail2ban/filter.d/caddy-waf.conf":  filterCaddyWAF,
@@ -405,14 +450,19 @@ func hardeningSteps(pm PackageManager) []Step {
 					"/etc/fail2ban/jail.d/caddy-waf.conf":    jailCaddyWAF,
 				}
 				for path, content := range files {
-					if err := h.MkdirAll(dirOf(path), 0o755); err != nil {
+					err := h.MkdirAll(dirOf(path), 0o755)
+					if err != nil {
 						return err
 					}
-					if err := h.WriteFile(path, []byte(content), 0o644); err != nil {
+
+					err = h.WriteFile(path, []byte(content), 0o644)
+					if err != nil {
 						return fmt.Errorf("write %s: %w", path, err)
 					}
 				}
+
 				_, err := h.Run("systemctl", "restart", "fail2ban")
+
 				return err
 			},
 			// A host without fail2ban still runs apps; warn, don't abort.
@@ -425,5 +475,6 @@ func dirOf(path string) string {
 	if i := strings.LastIndexByte(path, '/'); i > 0 {
 		return path[:i]
 	}
+
 	return "/"
 }

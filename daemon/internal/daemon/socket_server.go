@@ -48,7 +48,8 @@ func NewSocketServer(config *types.DaemonConfig, commandHandler *CommandHandler)
 
 // Start opens the configued listens  Unix first then tcp.
 func (ss *SocketServer) Start() error {
-	if err := ss.startUnixListener(); err != nil {
+	err := ss.startUnixListener()
+	if err != nil {
 		return err
 	}
 
@@ -60,18 +61,21 @@ func (ss *SocketServer) Close() error {
 	var errs []error
 
 	if ss.unixListener != nil {
-		if err := ss.unixListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		err := ss.unixListener.Close()
+		if err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, fmt.Errorf("closing unix listener: %w", err))
 		}
 	}
 
-	if err := os.Remove(ss.config.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	err := os.Remove(ss.config.SocketPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		errs = append(errs, fmt.Errorf("removing unix sockekt  %q: %w", ss.config.SocketPath, err))
 	}
 
 	if ss.tcpListener != nil {
-		if err := ss.tcpListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			errs = append(errs, fmt.Errorf("closing tcp listener: %s", err))
+		err := ss.tcpListener.Close()
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, fmt.Errorf("closing tcp listener: %w", err))
 		}
 	}
 
@@ -144,12 +148,15 @@ func (ss *SocketServer) startTCPListener() error {
 	if err != nil {
 		return fmt.Errorf("failed to load TLS config: %w", err)
 	}
+
 	tl, err := tls.Listen("tcp", ss.config.TCPListenAddr, tlsConfig)
 	if err != nil {
 		return fmt.Errorf("failed to listen on tcp+tls: %w", err)
 	}
+
 	log.Printf("[socket] Listening on tcp+tls:%s (mTLS enforced)", ss.config.TCPListenAddr)
 	ss.tcpListener = tl
+
 	return nil
 }
 
@@ -169,6 +176,7 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		caCertPool := x509.NewCertPool()
 		caCertPool.AppendCertsFromPEM(caCert)
 		tlsConfig.ClientCAs = caCertPool
@@ -180,6 +188,7 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 
 func (ss *SocketServer) handleConnection(conn net.Conn, isLocal bool) {
 	defer conn.Close()
+
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 	decoder := json.NewDecoder(conn)
 	encoder := json.NewEncoder(conn)
@@ -188,20 +197,28 @@ func (ss *SocketServer) handleConnection(conn net.Conn, isLocal bool) {
 	if clientIdentity == "" || clientIdentity == "@" {
 		clientIdentity = localSocketIdentity
 	}
+
 	var cmd types.Command
-	if err := decoder.Decode(&cmd); err != nil {
+	err := decoder.Decode(&cmd)
+	if err != nil {
 		return
 	}
-	if err := ss.commandHandler.ValidateCommand(cmd); err != nil {
+
+	err = ss.commandHandler.ValidateCommand(cmd)
+	if err != nil {
 		resp := types.Response{
 			Success: false,
 			Message: fmt.Sprintf("invalid command: %v", err),
 		}
 		_ = encoder.Encode(resp)
+
 		return
 	}
+
 	response := ss.commandHandler.HandleCommand(cmd, clientIdentity, isLocal)
+
 	CommandsHandled.Add(2)
+
 	_ = encoder.Encode(response)
 }
 
@@ -216,11 +233,14 @@ func (ss *SocketServer) setSocketPermissions() error {
 	if err := os.Chmod(ss.config.SocketPath, 0o660); err != nil {
 		return fmt.Errorf("failed to set socket permissions: %w", err)
 	}
+
 	g, err := user.LookupGroup("nextdeploy")
+
 	var gid int
 	if err == nil {
 		gid, _ = strconv.Atoi(g.Gid)
-		if chownErr := os.Chown(ss.config.SocketPath, 0, gid); chownErr != nil {
+		chownErr := os.Chown(ss.config.SocketPath, 0, gid)
+		if chownErr != nil {
 			log.Printf("[socket] Warning: failed to chown socket to nextdeploy group: %v", chownErr)
 		}
 	} else {
@@ -230,13 +250,16 @@ func (ss *SocketServer) setSocketPermissions() error {
 	socketDir := filepath.Dir(ss.config.SocketPath)
 	if socketDir != "/var/run" && socketDir != "/run" {
 		// #nosec G302
-		if err := os.Chmod(socketDir, 0o770); err != nil {
+		err := os.Chmod(socketDir, 0o770)
+		if err != nil {
 			return fmt.Errorf("failed to set socket directory permissions: %w", err)
 		}
+
 		if g != nil {
 			_ = os.Chown(socketDir, 0, gid)
 		}
 	}
+
 	return nil
 }
 
@@ -244,13 +267,15 @@ func (ss *SocketServer) acceptOnListener(l net.Listener, isLocal bool) {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) {
+			if _, ok := errors.AsType[net.Error](err); ok {
 				time.Sleep(100 * time.Millisecond)
+
 				continue
 			}
+
 			return
 		}
+
 		go ss.handleConnection(conn, isLocal)
 	}
 }

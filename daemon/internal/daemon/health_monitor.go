@@ -16,8 +16,8 @@ type HealthMonitor struct {
 
 type MonitoredApp struct {
 	ContainerName string
-	DesiredState  string // "running" or "stopped"
-	RestartPolicy string // "always", "on-failure", "never"
+	DesiredState  string // "running" or "stopped".
+	RestartPolicy string // "always", "on-failure", "never".
 	MaxRestarts   int
 	RestartCount  int
 	LastCheck     time.Time
@@ -25,6 +25,7 @@ type MonitoredApp struct {
 
 func NewHealthMonitor(config *types.DaemonConfig) *HealthMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
+
 	return &HealthMonitor{
 		config:        config,
 		monitoredApps: make(map[string]*MonitoredApp),
@@ -65,20 +66,25 @@ func (hm *HealthMonitor) checkAllContainers() {
 }
 
 func (hm *HealthMonitor) checkContainerHealth(app *MonitoredApp) {
-	// Docker logic removed
+	// Docker logic removed.
 }
+
 func (hm *HealthMonitor) isApplicationHealthy(containerName string) bool {
 	return true
 }
+
 func (hm *HealthMonitor) restartContainer(app *MonitoredApp) {
 	app.RestartCount++
 }
+
 func (app *MonitoredApp) shouldRestart() bool {
 	if app.RestartPolicy == "never" {
 		return false
 	}
+
 	if app.MaxRestarts > 0 && app.RestartCount >= app.MaxRestarts {
 		return false
 	}
+
 	return true
 }

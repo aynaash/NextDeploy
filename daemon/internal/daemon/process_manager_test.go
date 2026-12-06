@@ -49,6 +49,7 @@ func TestRenderResourceLimits(t *testing.T) {
 					t.Errorf("expected %q in rendered block, got:\n%s", want, out)
 				}
 			}
+
 			for _, absent := range tt.expectAbsent {
 				if strings.Contains(out, absent) {
 					t.Errorf("unexpected %q leaked into rendered block, got:\n%s", absent, out)
@@ -83,9 +84,11 @@ func TestResolveExecStartUsesNodeForBunManagedProjects(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveExecStart: %v", err)
 			}
+
 			if got != tt.want {
 				t.Errorf("resolveExecStart = %q, want %q", got, tt.want)
 			}
+
 			if strings.Contains(got, "bun") {
 				t.Errorf("Bun-managed app should run on Node, got %q", got)
 			}
@@ -103,7 +106,8 @@ func TestResourceLimitsValidate(t *testing.T) {
 		{MemoryMax: "512"},
 	}
 	for _, v := range valid {
-		if err := v.Validate(); err != nil {
+		err := v.Validate()
+		if err != nil {
 			t.Errorf("expected %+v to be valid, got %v", v, err)
 		}
 	}
@@ -111,15 +115,16 @@ func TestResourceLimitsValidate(t *testing.T) {
 	// Anything outside the grammar — especially injection of extra directives —
 	// must be rejected before it can reach the unit file.
 	invalid := []*config.ResourceLimits{
-		{CPUQuota: "80"}, // missing %
-		{CPUQuota: "0%"}, // zero quota
-		{CPUQuota: "80%\nExecStartPre=/bin/rm -rf /"}, // directive injection
-		{MemoryMax: "1 Gigabyte"},                     // bad unit
-		{MemoryHigh: "lots"},                          // not a size
-		{MemoryMax: "1G\nUser=root"},                  // directive injection
+		{CPUQuota: "80"}, // missing %.
+		{CPUQuota: "0%"}, // zero quota.
+		{CPUQuota: "80%\nExecStartPre=/bin/rm -rf /"}, // directive injection.
+		{MemoryMax: "1 Gigabyte"},                     // bad unit.
+		{MemoryHigh: "lots"},                          // not a size.
+		{MemoryMax: "1G\nUser=root"},                  // directive injection.
 	}
 	for _, v := range invalid {
-		if err := v.Validate(); err == nil {
+		err := v.Validate()
+		if err == nil {
 			t.Errorf("expected %+v to be rejected, but it passed validation", v)
 		}
 	}

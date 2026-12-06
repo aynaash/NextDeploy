@@ -9,8 +9,10 @@ func (sm *SecretManager) IsDopplerEnabled() bool {
 	}
 
 	_, exists := sm.manager.providers["doppler"]
+
 	return exists
 }
+
 func (sm *SecretManager) GetDopplerProvider() (SecretProvider, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -20,5 +22,6 @@ func (sm *SecretManager) GetDopplerProvider() (SecretProvider, bool) {
 	}
 
 	provider, exists := sm.manager.providers["doppler"]
+
 	return provider, exists
 }

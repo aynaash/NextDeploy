@@ -20,18 +20,23 @@ func (p *CloudflareProvider) findSecretsStoreID(ctx context.Context, name string
 			Name string `json:"name"`
 		} `json:"result"`
 	}
+
 	path := fmt.Sprintf("/accounts/%s/secrets_store/stores", p.accountID)
-	if err := p.cf.Get(ctx, path, nil, &resp); err != nil {
+	err := p.cf.Get(ctx, path, nil, &resp)
+	if err != nil {
 		if isCFNotFound(err) {
 			return "", nil
 		}
+
 		return "", err
 	}
+
 	for _, s := range resp.Result {
 		if s.Name == name {
 			return s.ID, nil
 		}
 	}
+
 	return "", nil
 }
 
@@ -39,20 +44,25 @@ func (p *CloudflareProvider) planSecretsStore(ctx context.Context, decl config.C
 	if strings.TrimSpace(decl.Name) == "" {
 		return PlanItem{}, errors.New("secrets_store: name is required")
 	}
+
 	id, err := p.findSecretsStoreID(ctx, decl.Name)
 	if err != nil {
 		return PlanItem{}, fmt.Errorf("plan secrets_store %q: %w", decl.Name, err)
 	}
+
 	detail := ""
 	if len(decl.Secrets) > 0 {
 		detail = fmt.Sprintf("%d secret(s) synced", len(decl.Secrets))
 	}
+
 	if id == "" {
 		return PlanItem{Kind: "secrets_store", Name: decl.Name, Action: PlanCreate, Detail: detail}, nil
 	}
+
 	if len(decl.Secrets) > 0 {
 		return PlanItem{Kind: "secrets_store", Name: decl.Name, Action: PlanUpdate, Detail: detail}, nil
 	}
+
 	return PlanItem{Kind: "secrets_store", Name: decl.Name, Action: PlanNoOp}, nil
 }
 
@@ -60,21 +70,27 @@ func (p *CloudflareProvider) ensureSecretsStore(ctx context.Context, cfg *config
 	if strings.TrimSpace(decl.Name) == "" {
 		return "", errors.New("secrets_store: name is required")
 	}
+
 	id, err := p.findSecretsStoreID(ctx, decl.Name)
 	if err != nil {
 		return "", fmt.Errorf("list secrets_store stores: %w", err)
 	}
+
 	if id == "" {
 		var resp struct {
 			Result struct {
 				ID string `json:"id"`
 			} `json:"result"`
 		}
+
 		path := fmt.Sprintf("/accounts/%s/secrets_store/stores", p.accountID)
-		if err := p.cf.Post(ctx, path, map[string]string{"name": decl.Name}, &resp); err != nil {
+		err := p.cf.Post(ctx, path, map[string]string{"name": decl.Name}, &resp)
+		if err != nil {
 			return "", fmt.Errorf("create secrets_store %q: %w", decl.Name, err)
 		}
+
 		id = resp.Result.ID
+
 		p.markCreated("secrets_store", decl.Name)
 		p.log.Info("Secrets Store created: %s (id=%s)", decl.Name, id)
 	} else {
@@ -83,15 +99,19 @@ func (p *CloudflareProvider) ensureSecretsStore(ctx context.Context, cfg *config
 
 	if len(decl.Secrets) > 0 {
 		localSecrets, _ := core.LoadLocalSecrets(cfg)
+
 		var batch []map[string]any
+
 		for secretName, envVar := range decl.Secrets {
 			val := strings.TrimSpace(os.Getenv(envVar))
 			if val == "" && localSecrets != nil {
 				val = strings.TrimSpace(localSecrets[envVar])
 			}
+
 			if val == "" {
 				return "", fmt.Errorf("secrets_store %q secret %q: env var %s is empty", decl.Name, secretName, envVar)
 			}
+
 			sensitive.Register(val)
 			batch = append(batch, map[string]any{
 				"name":   secretName,
@@ -99,16 +119,21 @@ func (p *CloudflareProvider) ensureSecretsStore(ctx context.Context, cfg *config
 				"scopes": []string{"workers"},
 			})
 		}
+
 		secretsPath := fmt.Sprintf("/accounts/%s/secrets_store/stores/%s/secrets", p.accountID, id)
-		if err := p.cf.Post(ctx, secretsPath, batch, nil); err != nil {
+		err := p.cf.Post(ctx, secretsPath, batch, nil)
+		if err != nil {
 			return "", fmt.Errorf("sync secrets to store %q: %w", decl.Name, err)
 		}
+
 		p.log.Info("Secrets Store %s: synced %d secret(s)", decl.Name, len(batch))
 	}
+
 	return id, nil
 }
 
 func (p *CloudflareProvider) deleteSecretsStore(ctx context.Context, id string) error {
 	path := fmt.Sprintf("/accounts/%s/secrets_store/stores/%s", p.accountID, id)
+
 	return p.cf.Delete(ctx, path, nil, nil)
 }

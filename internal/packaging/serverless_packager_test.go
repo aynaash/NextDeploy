@@ -45,6 +45,7 @@ func TestAddPrerenderedAsset_QueuesHTMLRSCAndSegmentRSC(t *testing.T) {
 		if _, dup := byKey[a.S3Key]; dup {
 			t.Fatalf("duplicate S3Key queued: %s", a.S3Key)
 		}
+
 		byKey[a.S3Key] = a
 	}
 
@@ -60,8 +61,10 @@ func TestAddPrerenderedAsset_QueuesHTMLRSCAndSegmentRSC(t *testing.T) {
 		got, ok := byKey[key]
 		if !ok {
 			t.Errorf("missing expected S3Asset key %q; got keys=%v", key, keysOf(byKey))
+
 			continue
 		}
+
 		if got.ContentType != wantCT {
 			t.Errorf("asset %q ContentType = %q, want %q", key, got.ContentType, wantCT)
 		}
@@ -70,10 +73,14 @@ func TestAddPrerenderedAsset_QueuesHTMLRSCAndSegmentRSC(t *testing.T) {
 
 func writePkgFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+
+	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,5 +90,6 @@ func keysOf(m map[string]S3Asset) []string {
 	for k := range m {
 		out = append(out, k)
 	}
+
 	return out
 }

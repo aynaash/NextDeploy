@@ -14,6 +14,7 @@ var cloudflarePrefixes = func() []netip.Prefix {
 			out = append(out, p)
 		}
 	}
+
 	return out
 }()
 
@@ -21,21 +22,21 @@ var cloudflarePrefixes = func() []netip.Prefix {
 type Layer string
 
 const (
-	LayerCaddyStatic Layer = "caddy-static" // _next/static or public/ file, Node never woke
-	LayerSidecar     Layer = "go-sidecar"   // prerendered HTML/RSC or optimized image from the Go sidecar
-	LayerNode        Layer = "node"         // sidecar forwarded to Node (see Fallback for why)
-	LayerNodeDirect  Layer = "node-direct"  // Node answered without the sidecar (none deployed, or it was down)
-	LayerBlocked     Layer = "blocked"      // rejected before the app (WAF / Caddy 403)
-	LayerCaddyError  Layer = "caddy-error"  // upstream unreachable (502/503/504 from Caddy itself)
-	LayerOther       Layer = "caddy-other"  // answered by Caddy, origin unclear
+	LayerCaddyStatic Layer = "caddy-static" // _next/static or public/ file, Node never woke.
+	LayerSidecar     Layer = "go-sidecar"   // prerendered HTML/RSC or optimized image from the Go sidecar.
+	LayerNode        Layer = "node"         // sidecar forwarded to Node (see Fallback for why).
+	LayerNodeDirect  Layer = "node-direct"  // Node answered without the sidecar (none deployed, or it was down).
+	LayerBlocked     Layer = "blocked"      // rejected before the app (WAF / Caddy 403).
+	LayerCaddyError  Layer = "caddy-error"  // upstream unreachable (502/503/504 from Caddy itself).
+	LayerOther       Layer = "caddy-other"  // answered by Caddy, origin unclear.
 )
 
 // Served describes who answered a request.
 type Served struct {
 	Layer    Layer
-	Handler  string // go-html | go-rsc | go-image | node
-	Cache    string // HIT | STALE | MISS-SSR
-	Fallback string // why the sidecar forwarded to Node
+	Handler  string // go-html | go-rsc | go-image | node.
+	Cache    string // HIT | STALE | MISS-SSR.
+	Fallback string // why the sidecar forwarded to Node.
 }
 
 // ClassifyServed reads the attribution headers the Go sidecar stamps on every
@@ -44,6 +45,7 @@ type Served struct {
 // sidecar, so they are attributed from path and status.
 func ClassifyServed(e Entry) Served {
 	rh := e.ResHeaders
+
 	s := Served{
 		Handler:  Header(rh, "X-NextDeploy-Handler"),
 		Cache:    Header(rh, "X-NextDeploy-Cache"),
@@ -52,16 +54,20 @@ func ClassifyServed(e Entry) Served {
 	switch {
 	case strings.HasPrefix(s.Handler, "go-"):
 		s.Layer = LayerSidecar
+
 		return s
 	case s.Handler == "node":
 		s.Layer = LayerNode
+
 		return s
 	case Header(rh, "X-NextDeploy-Sidecar") != "":
 		// Sidecar touched it but set no handler (shouldn't happen) — the
 		// response still came through Node or the sidecar; call it sidecar.
 		s.Layer = LayerSidecar
+
 		return s
 	}
+
 	switch {
 	case strings.HasPrefix(e.Path, "/_next/static/"):
 		s.Layer = LayerCaddyStatic
@@ -72,10 +78,11 @@ func ClassifyServed(e Entry) Served {
 	case looksLikeNext(rh):
 		s.Layer = LayerNodeDirect
 	case Header(rh, "Etag") != "" || Header(rh, "Last-Modified") != "":
-		s.Layer = LayerCaddyStatic // public/ file via file_server
+		s.Layer = LayerCaddyStatic // public/ file via file_server.
 	default:
 		s.Layer = LayerOther
 	}
+
 	return s
 }
 
@@ -83,14 +90,17 @@ func looksLikeNext(rh map[string][]string) bool {
 	if strings.Contains(Header(rh, "X-Powered-By"), "Next.js") {
 		return true
 	}
+
 	if strings.Contains(Header(rh, "Vary"), "RSC") {
 		return true
 	}
+
 	for k := range rh {
 		if strings.HasPrefix(strings.ToLower(k), "x-nextjs-") {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -98,12 +108,12 @@ func looksLikeNext(rh map[string][]string) bool {
 type Visitor string
 
 const (
-	VisitorHuman       Visitor = "human"        // real browser that behaves like one
-	VisitorVerifiedBot Visitor = "verified-bot" // crawler whose IP is proven to belong to its operator
-	VisitorDeclaredBot Visitor = "declared-bot" // honest bot user agent, not (or not yet) verifiable
-	VisitorFakeBot     Visitor = "fake-bot"     // claims to be Googlebot/Bingbot/… but the IP is not theirs
-	VisitorScanner     Visitor = "scanner"      // vulnerability probes, WAF hits, 404 storms
-	VisitorAutomation  Visitor = "automation"   // curl/scripts/headless or a browser UA that never loads assets
+	VisitorHuman       Visitor = "human"        // real browser that behaves like one.
+	VisitorVerifiedBot Visitor = "verified-bot" // crawler whose IP is proven to belong to its operator.
+	VisitorDeclaredBot Visitor = "declared-bot" // honest bot user agent, not (or not yet) verifiable.
+	VisitorFakeBot     Visitor = "fake-bot"     // claims to be Googlebot/Bingbot/… but the IP is not theirs.
+	VisitorScanner     Visitor = "scanner"      // vulnerability probes, WAF hits, 404 storms.
+	VisitorAutomation  Visitor = "automation"   // curl/scripts/headless or a browser UA that never loads assets.
 )
 
 // AllVisitors is the display order.
@@ -126,7 +136,7 @@ type Bot struct {
 func (b *Bot) Verifiable() bool { return b != nil && len(b.RDNSSuffixes) > 0 }
 
 type botRule struct {
-	token string // lower-case UA substring
+	token string // lower-case UA substring.
 	bot   Bot
 }
 
@@ -183,9 +193,11 @@ func IdentifyBot(ua string) *Bot {
 	for i := range knownBots {
 		if strings.Contains(l, knownBots[i].token) {
 			b := knownBots[i].bot
+
 			return &b
 		}
 	}
+
 	return nil
 }
 
@@ -226,11 +238,13 @@ func IsProbePath(path string) bool {
 			return true
 		}
 	}
+
 	for _, s := range probeSuffixes {
 		if strings.HasSuffix(l, s) {
 			return true
 		}
 	}
+
 	return strings.Contains(l, "../") || strings.Contains(l, "%2e%2e") || strings.Contains(l, "/etc/passwd")
 }
 
@@ -241,11 +255,13 @@ func IsAsset(e Entry) bool {
 	if strings.HasPrefix(p, "/_next/") || strings.HasSuffix(p, ".rsc") || Header(e.ReqHeaders, "RSC") == "1" {
 		return true
 	}
+
 	for _, ext := range []string{".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm", ".json", ".webmanifest"} {
 		if strings.HasSuffix(p, ext) {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -267,15 +283,18 @@ func ClassifyUA(ua string) (UAKind, *Bot) {
 	if strings.TrimSpace(ua) == "" || ua == "-" {
 		return UAEmpty, nil
 	}
+
 	l := strings.ToLower(ua)
 	for _, t := range attackToolTokens {
 		if strings.Contains(l, t) {
 			return UAAttackTool, nil
 		}
 	}
+
 	if b := IdentifyBot(ua); b != nil {
 		return UAKnownBot, b
 	}
+
 	for _, t := range automationTokens {
 		if strings.Contains(l, t) {
 			return UAAutomation, nil
@@ -292,9 +311,11 @@ func ClassifyUA(ua string) (UAKind, *Bot) {
 			}
 		}
 	}
+
 	if strings.HasPrefix(ua, "Mozilla/5.0") && (strings.Contains(ua, "AppleWebKit") || strings.Contains(ua, "Gecko/") || strings.Contains(ua, "Firefox/")) {
 		return UABrowser, nil
 	}
+
 	return UAUnknown, nil
 }
 
@@ -307,9 +328,11 @@ func genericBotName(ua string) string {
 				if i := strings.IndexByte(f, '/'); i > 0 {
 					return f[:i]
 				}
+
 				return f
 			}
 		}
 	}
+
 	return "other-bot"
 }

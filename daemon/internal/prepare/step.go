@@ -28,10 +28,10 @@ type Step struct {
 type Status string
 
 const (
-	StatusOK      Status = "ok"      // applied successfully
-	StatusSkipped Status = "skipped" // already satisfied
-	StatusWarned  Status = "warn"    // optional step failed
-	StatusFailed  Status = "failed"  // required step failed
+	StatusOK      Status = "ok"      // applied successfully.
+	StatusSkipped Status = "skipped" // already satisfied.
+	StatusWarned  Status = "warn"    // optional step failed.
+	StatusFailed  Status = "failed"  // required step failed.
 )
 
 // Result records what happened to one step.
@@ -53,6 +53,7 @@ func (r *Report) Failed() bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -70,12 +71,14 @@ func (r *Report) Counts() (ok, skipped, warned, failed int) {
 			failed++
 		}
 	}
-	return
+
+	return ok, skipped, warned, failed
 }
 
 // Summary renders the run as a human-readable block.
 func (r *Report) Summary() string {
 	var b strings.Builder
+
 	for _, res := range r.Results {
 		switch res.Status {
 		case StatusSkipped:
@@ -88,8 +91,10 @@ func (r *Report) Summary() string {
 			fmt.Fprintf(&b, "  [FAIL] %s: %v\n", res.Name, res.Err)
 		}
 	}
+
 	ok, skipped, warned, failed := r.Counts()
 	fmt.Fprintf(&b, "\n%d applied, %d already satisfied, %d warnings, %d failed\n", ok, skipped, warned, failed)
+
 	return b.String()
 }
 
@@ -102,27 +107,37 @@ func (r *Report) Summary() string {
 // confusing ones.
 func RunSteps(h Host, steps []Step, out io.Writer) *Report {
 	report := &Report{}
+
 	for _, s := range steps {
 		if s.Done != nil && s.Done(h) {
 			report.Results = append(report.Results, Result{Name: s.Name, Status: StatusSkipped})
 			fmt.Fprintf(out, "  [skip] %s\n", s.Name)
+
 			continue
 		}
+
 		fmt.Fprintf(out, "  [ .. ] %s\n", s.Name)
-		if err := s.Apply(h); err != nil {
+
+		err := s.Apply(h)
+		if err != nil {
 			status := StatusFailed
 			if s.Optional {
 				status = StatusWarned
 			}
+
 			report.Results = append(report.Results, Result{Name: s.Name, Status: status, Err: err})
 			fmt.Fprintf(out, "  [%s] %s: %v\n", map[Status]string{StatusFailed: "FAIL", StatusWarned: "warn"}[status], s.Name, err)
+
 			if status == StatusFailed {
 				return report
 			}
+
 			continue
 		}
+
 		report.Results = append(report.Results, Result{Name: s.Name, Status: StatusOK})
 		fmt.Fprintf(out, "  [ ok ] %s\n", s.Name)
 	}
+
 	return report
 }

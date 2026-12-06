@@ -2,6 +2,7 @@ package nextcompile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,8 +25,10 @@ const packageJSONFile = "package.json"
 // that as fatal — the runtime bundle selection depends on knowing which
 // Next major is in play.
 func DetectVersions(standaloneDir string) (NextVersion, ReactVersion, error) {
-	var zeroNext NextVersion
-	var zeroReact ReactVersion
+	var (
+		zeroNext  NextVersion
+		zeroReact ReactVersion
+	)
 
 	nextRaw, reactRaw, err := readDepVersions(standaloneDir)
 	if err != nil {
@@ -48,7 +51,7 @@ func DetectVersions(standaloneDir string) (NextVersion, ReactVersion, error) {
 }
 
 // ErrVersionNotFound is returned when no package.json yields a Next version.
-var ErrVersionNotFound = fmt.Errorf("nextcompile: could not locate next.js version in standalone tree")
+var ErrVersionNotFound = errors.New("nextcompile: could not locate next.js version in standalone tree")
 
 // readDepVersions walks the lookup order and returns the first (next,react)
 // pair where at least `next` is present.
@@ -72,12 +75,15 @@ func readDepVersions(standaloneDir string) (string, string, error) {
 		if nv, rv, ok := readPackageJSON(filepath.Join(dir, packageJSONFile)); ok {
 			return nv, rv, nil
 		}
+
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			break // reached the filesystem root
+			break // reached the filesystem root.
 		}
+
 		dir = parent
 	}
+
 	return "", "", ErrVersionNotFound
 }
 
@@ -109,6 +115,7 @@ func readPackageJSON(path string) (string, string, bool) {
 	if v := lookupDep(pkg.Dependencies, "next"); v != "" {
 		return v, lookupDep(pkg.Dependencies, "react"), true
 	}
+
 	if v := lookupDep(pkg.DevDependencies, "next"); v != "" {
 		return v, lookupDep(pkg.DevDependencies, "react"), true
 	}
@@ -120,6 +127,7 @@ func lookupDep(m map[string]string, key string) string {
 	if m == nil {
 		return ""
 	}
+
 	return m[key]
 }
 
@@ -138,6 +146,7 @@ func parseNextVersion(raw string) (NextVersion, error) {
 
 func parseReactVersion(raw string) (ReactVersion, error) {
 	nv, err := parseSemver(raw, "react")
+
 	return ReactVersion(nv), err
 }
 
@@ -159,13 +168,16 @@ func parseSemver(raw, label string) (NextVersion, error) {
 	}
 
 	out := NextVersion{Raw: raw}
+
 	var err error
 	if out.Major, err = strconv.Atoi(parts[0]); err != nil {
 		return NextVersion{Raw: raw}, fmt.Errorf("major in %q: %w", raw, err)
 	}
+
 	if out.Minor, err = strconv.Atoi(parts[1]); err != nil {
 		return NextVersion{Raw: raw}, fmt.Errorf("minor in %q: %w", raw, err)
 	}
+
 	if len(parts) >= 3 {
 		// Patch may have extra dot segments in pre-release; take the leading int.
 		patchDigits := takeLeadingDigits(parts[2])
@@ -173,15 +185,17 @@ func parseSemver(raw, label string) (NextVersion, error) {
 			out.Patch, _ = strconv.Atoi(patchDigits)
 		}
 	}
+
 	return out, nil
 }
 
 func takeLeadingDigits(s string) string {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
 			return s[:i]
 		}
 	}
+
 	return s
 }
 
@@ -198,6 +212,6 @@ func (v NextVersion) RuntimeVariant() string {
 	case v.Major == 13:
 		return "v13"
 	default:
-		return "v14" // conservative default — most common in the wild today
+		return "v14" // conservative default — most common in the wild today.
 	}
 }

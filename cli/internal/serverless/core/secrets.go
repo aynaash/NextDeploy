@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -45,9 +46,11 @@ func secretsDeclared(cfg *config.NextDeployConfig) bool {
 	if cfg == nil {
 		return false
 	}
+
 	if len(cfg.Secrets.Files) > 0 {
 		return true
 	}
+
 	if cfg.Secrets.Doppler != nil || cfg.Secrets.Vault != nil {
 		return true
 	}
@@ -55,6 +58,7 @@ func secretsDeclared(cfg *config.NextDeployConfig) bool {
 	if _, err := os.Stat(filepath.Join(".nextdeploy", ".env")); err == nil {
 		return true
 	}
+
 	return false
 }
 
@@ -77,10 +81,12 @@ func loadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
 		if sf.Path == "" {
 			continue
 		}
+
 		env, err := envstore.ReadEnvFile(sf.Path)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read secrets file %s: %w", sf.Path, err)
 		}
+
 		mergeInto(merged, env)
 		log.Info("Loaded %d secrets from %s", len(env), sf.Path)
 	}
@@ -96,17 +102,21 @@ func loadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to init secret manager: %w", err)
 	}
+
 	managedPath := filepath.Join(".nextdeploy", ".env")
 	if _, statErr := os.Stat(managedPath); statErr == nil {
-		if err := sm.ImportSecrets(managedPath); err != nil {
+		err := sm.ImportSecrets(managedPath)
+		if err != nil {
 			return nil, fmt.Errorf("failed to load secrets from %s: %w", managedPath, err)
 		}
+
 		managed := sm.FlattenSecrets()
 		mergeInto(merged, managed)
 		log.Info("Loaded %d secrets from managed store", len(managed))
 	}
 
 	log.Info("Total secrets to sync: %d", len(merged))
+
 	return merged, nil
 }
 
@@ -160,6 +170,7 @@ func harvestDopplerEnv(cfg *config.NextDeployConfig) (map[string]string, string)
 	}
 
 	source := "config opt-in"
+
 	switch {
 	case autoDetected && dopplerProject != "" && dopplerConfig != "":
 		source = fmt.Sprintf("doppler run: project=%s config=%s", dopplerProject, dopplerConfig)
@@ -180,6 +191,7 @@ func harvestDopplerEnv(cfg *config.NextDeployConfig) (map[string]string, string)
 		log.Warn("Could not query `doppler secrets --json` (%v). NOT harvesting the "+
 			"shell environment (would leak desktop/session vars as Worker secrets). "+
 			"Fix the doppler CLI, or declare secrets in secrets.files[].", allowErr)
+
 		return nil, source
 	}
 
@@ -191,10 +203,12 @@ func harvestDopplerEnv(cfg *config.NextDeployConfig) (map[string]string, string)
 		if strings.HasPrefix(k, "DOPPLER_") {
 			continue
 		}
+
 		if v, ok := envMap[k]; ok {
 			out[k] = v
 		}
 	}
+
 	return out, source
 }
 
@@ -215,21 +229,26 @@ func dopplerKeyAllowlist() (map[string]struct{}, error) {
 	// Values contain {computed, computedValueType, computedVisibility,
 	// note, ...}. We only need the keys.
 	cmd := exec.Command(bin, "secrets", "--json", "--no-check-version") // #nosec G204 — bin is from LookPath, args are static
+
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("`doppler secrets --json`: %w", err)
 	}
+
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("parse doppler json: %w", err)
 	}
+
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("doppler returned an empty key list (project/config not selected?)")
+		return nil, errors.New("doppler returned an empty key list (project/config not selected?)")
 	}
+
 	keys := make(map[string]struct{}, len(raw))
 	for k := range raw {
 		keys[k] = struct{}{}
 	}
+
 	return keys, nil
 }
 
@@ -241,8 +260,10 @@ func envSliceToMap(env []string) map[string]string {
 		if i <= 0 {
 			continue
 		}
+
 		out[kv[:i]] = kv[i+1:]
 	}
+
 	return out
 }
 

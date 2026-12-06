@@ -49,12 +49,14 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 	cfg, err := config.Load()
 	if err != nil {
 		NextCoreLogger.Error("Failed to load configuration: %v", err)
+
 		return NextCorePayload{}, err
 	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
 		NextCoreLogger.Error("Error getting current working directory")
+
 		return NextCorePayload{}, err
 	}
 
@@ -62,19 +64,23 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse next config (non-fatal): %v", err)
 	}
+
 	features := DetectFeatures(nextConfig)
 
 	packageManager, err := DetectPackageManager(cwd)
 	if err != nil {
 		NextCoreLogger.Error("Failed to detect package manager: %v", err)
+
 		return NextCorePayload{}, err
 	}
 
 	buildMeta, err := resolveBuildMetadata(cwd, nextConfig, features.DistDir, packageManager.String(), skipBuild)
 	if err != nil {
 		NextCoreLogger.Error("Failed to collect build metadata: %v", err)
+
 		return NextCorePayload{}, err
 	}
+
 	outputMode := detectOutputMode(cwd, nextConfig, features.DistDir)
 
 	routeInfo, err := getRoutesFromManifests(buildMeta, features.DistDir)
@@ -85,6 +91,7 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 	imagesAssets, err := detectImageAssets(buildMeta, cwd, features.DistDir)
 	if err != nil {
 		NextCoreLogger.Error("Failed to detect image assets: %v", err)
+
 		return NextCorePayload{}, err
 	}
 
@@ -96,6 +103,7 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 	staticAssets, err := ParseStaticAssets(cwd, features.DistDir)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse static assets: %v", err)
+
 		return NextCorePayload{}, err
 	}
 
@@ -106,12 +114,16 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 			"because each release is tagged with its commit. "+
 			"Run `git init && git add -A && git commit -m \"initial\"` and try again (%w)", err)
 		NextCoreLogger.Error("%v", err)
+
 		return NextCorePayload{}, err
 	}
+
 	NextCoreLogger.Debug("Git commit hash: %s", gitCommit)
 
-	if err = copyStaticAssets(); err != nil {
+	err = copyStaticAssets()
+	if err != nil {
 		NextCoreLogger.Error("Failed to copy static assets: %v", err)
+
 		return NextCorePayload{}, fmt.Errorf("failed to copy static assets: %w", err)
 	}
 
@@ -123,8 +135,10 @@ func generateMetadata(skipBuild bool) (metadata NextCorePayload, err error) {
 
 	writeISRTagMap(cwd, metadata.RouteInfo.ISRDetail)
 
-	if err = createBuildLock(&metadata, ConfigFingerprint(cfg)); err != nil {
+	err = createBuildLock(&metadata, ConfigFingerprint(cfg))
+	if err != nil {
 		NextCoreLogger.Error("Failed to create build lock: %v", err)
+
 		return NextCorePayload{}, fmt.Errorf("failed to create build lock: %w", err)
 	}
 
@@ -173,6 +187,7 @@ func buildMetadataPayload(
 		GoSidecar:        cfg.ResolveGoSidecar(),
 	}
 	applyNextConfigProjection(&metadata, nextConfig)
+
 	return metadata
 }
 
@@ -180,6 +195,7 @@ func applyNextConfigProjection(metadata *NextCorePayload, nextConfig *NextConfig
 	if nextConfig == nil {
 		return
 	}
+
 	metadata.BasePath = nextConfig.BasePath
 	metadata.AssetPrefix = nextConfig.AssetPrefix
 	metadata.I18n = nextConfig.I18n
@@ -190,13 +206,17 @@ func parseInterceptors(cwd string) (middlewareCfg, proxyCfg *MiddlewareConfig, e
 	middlewareCfg, err = ParseMiddleware(cwd)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse middleware configuration: %v", err)
+
 		return nil, nil, err
 	}
+
 	proxyCfg, err = ParseProxy(cwd)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse proxy configuration: %v", err)
+
 		return nil, nil, err
 	}
+
 	return middlewareCfg, proxyCfg, nil
 }
 
@@ -204,6 +224,7 @@ func writeISRTagMap(cwd string, isrDetail []ISRRoute) {
 	if len(isrDetail) == 0 {
 		return
 	}
+
 	tagMap := BuildTagMap(isrDetail)
 	if tagMapData, err := json.MarshalIndent(tagMap, "", "  "); err == nil {
 		assetsDir := filepath.Join(cwd, AssetsOutputDir)
@@ -220,13 +241,17 @@ func resolveBuildMetadata(cwd string, nextConfig *NextConfig, distDir, packageMa
 			NextCoreLogger.Warn("Existing build output incomplete (%v) — running Next.js build.", err)
 		}
 	}
+
 	buildCmd, err := buildCommand(packageManager)
 	if err != nil {
 		NextCoreLogger.Error("Failed to get build command: %v", err)
+
 		return nil, err
 	}
+
 	nextVersion, _ := GetNextJsVersion(filepath.Join(cwd, "package.json"))
 	buildCmd = MaybeInjectWebpackFlag(buildCmd, cwd, nextConfig, nextVersion, NextCoreLogger)
+
 	return CollectBuildMetadata(buildCmd)
 }
 
@@ -238,7 +263,8 @@ func LoadMetadata() (NextCorePayload, error) {
 	}
 
 	var metadata NextCorePayload
-	if err = json.Unmarshal(data, &metadata); err != nil {
+	err = json.Unmarshal(data, &metadata)
+	if err != nil {
 		return NextCorePayload{}, fmt.Errorf("failed to unmarshal metadata: %w", err)
 	}
 
@@ -254,40 +280,46 @@ func copyStaticAssets() error {
 		return nil
 	}
 
-	// Create destination directory
-	if err := os.MkdirAll(dstDir, 0o750); err != nil {
+	// Create destination directory.
+	err := os.MkdirAll(dstDir, 0o750)
+	if err != nil {
 		NextCoreLogger.Error("Failed to create destination directory: %v", err)
+
 		return err
 	}
 
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			NextCoreLogger.Error("Error walking path %s: %v", path, err)
+
 			return err
 		}
 
-		// Skip directories
+		// Skip directories.
 		if info.IsDir() {
 			return nil
 		}
 
-		// Create relative path
+		// Create relative path.
 		relPath, err := filepath.Rel(srcDir, path)
 		if err != nil {
 			NextCoreLogger.Error("Failed to get relative path for %s: %v", path, err)
+
 			return err
 		}
 
-		// Create destination path
+		// Create destination path.
 		dstPath := filepath.Join(dstDir, relPath)
 
-		// Create destination directory structure
-		if err = os.MkdirAll(filepath.Dir(dstPath), 0o750); err != nil {
+		// Create destination directory structure.
+		err = os.MkdirAll(filepath.Dir(dstPath), 0o750)
+		if err != nil {
 			NextCoreLogger.Error("Failed to create directory for %s: %v", dstPath, err)
+
 			return err
 		}
 
-		// Copy file
+		// Copy file.
 		return copyFile(path, dstPath)
 	})
 }
@@ -298,10 +330,12 @@ func copyFile(src, dst string) (err error) {
 	source, err := os.Open(src)
 	if err != nil {
 		NextCoreLogger.Error("Failed to open source file %s: %v", src, err)
+
 		return err
 	}
 	defer func() {
-		if closeErr := source.Close(); closeErr != nil && err == nil {
+		closeErr := source.Close()
+		if closeErr != nil && err == nil {
 			err = closeErr
 		}
 	}()
@@ -310,15 +344,18 @@ func copyFile(src, dst string) (err error) {
 	destination, err := os.Create(dst)
 	if err != nil {
 		NextCoreLogger.Error("Failed to create destination file %s: %v", dst, err)
+
 		return err
 	}
 	defer func() {
-		if closeErr := destination.Close(); closeErr != nil && err == nil {
+		closeErr := destination.Close()
+		if closeErr != nil && err == nil {
 			err = closeErr
 		}
 	}()
 
 	_, err = io.Copy(destination, source)
+
 	return err
 }
 
@@ -330,10 +367,14 @@ func createBuildLock(metadata *NextCorePayload, configHash string) error {
 	payloadData, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		NextCoreLogger.Error("Failed to marshal metadata: %v", err)
+
 		return err
 	}
-	if err = os.WriteFile(MetadataFileName, payloadData, 0o600); err != nil {
+
+	err = os.WriteFile(MetadataFileName, payloadData, 0o600)
+	if err != nil {
 		NextCoreLogger.Error("Failed to write metadata json: %v", err)
+
 		return err
 	}
 
@@ -346,8 +387,10 @@ func createBuildLock(metadata *NextCorePayload, configHash string) error {
 	}, "", "  ")
 	if err != nil {
 		NextCoreLogger.Error("Failed to marshal build lock: %v", err)
+
 		return err
 	}
+
 	return os.WriteFile(BuildLockFileName, lockData, 0o600)
 }
 
@@ -362,14 +405,17 @@ func ConfigFingerprint(cfg *config.NextDeployConfig) string {
 	if cfg == nil {
 		return ""
 	}
+
 	sidecar := cfg.ResolveGoSidecar()
 	sidecarEnabled := sidecar != nil && sidecar.Enabled
 	isrEnabled := sidecar != nil && sidecar.ISRCacheEnabled()
 	imageEnabled := sidecar != nil && sidecar.ImageOptEnabled()
+
 	imageWorkers := 0
 	if sidecarEnabled {
 		imageWorkers = sidecar.Workers()
 	}
+
 	h := sha256.New()
 	// NUL separators so "ab"+"c" and "a"+"bc" can't collide; sha256.Hash.Write never errors.
 	_, _ = fmt.Fprintf(h, "v2\x00name=%s\x00domain=%s\x00env=%s\x00port=%d\x00target=%s\x00cdn=%t\x00gosidecar=%t\x00isr=%t\x00image=%t\x00imageworkers=%d\x00",
@@ -384,6 +430,7 @@ func ConfigFingerprint(cfg *config.NextDeployConfig) string {
 		imageEnabled,
 		imageWorkers,
 	)
+
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -397,22 +444,28 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
 		NextCoreLogger.Error("Failed to read build lock file: %v", err)
+
 		return fmt.Errorf("failed to read build lock: %w", err)
 	}
 
 	var lock BuildLock
-	if err = json.Unmarshal(data, &lock); err != nil {
+	err = json.Unmarshal(data, &lock)
+	if err != nil {
 		NextCoreLogger.Error("Failed to parse build lock file: %v", err)
+
 		return fmt.Errorf("failed to parse build lock: %w", err)
 	}
 
 	currentCommit, err := git.GetCommitHash()
 	if err != nil {
 		NextCoreLogger.Error("Failed to get current git commit: %v", err)
+
 		return fmt.Errorf("failed to get current git commit: %w", err)
 	}
+
 	if currentCommit != lock.GitCommit {
 		NextCoreLogger.Error("Git commit mismatch: expected %s, got %s", lock.GitCommit, currentCommit)
+
 		return fmt.Errorf("git commit mismatch: expected %s, got %s", lock.GitCommit, currentCommit)
 	}
 
@@ -434,7 +487,7 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 }
 
 var assetExtensions = map[string]string{
-	// Images
+	// Images.
 	".jpg":  "image",
 	".jpeg": "image",
 	".png":  "image",
@@ -444,17 +497,17 @@ var assetExtensions = map[string]string{
 	".svg":  "image",
 	".ico":  "image",
 
-	// Fonts
+	// Fonts.
 	".woff":  "font",
 	".woff2": "font",
 	".ttf":   "font",
 	".otf":   "font",
 	".eot":   "font",
 
-	// Stylesheets
+	// Stylesheets.
 	".css": "stylesheet",
 
-	// Scripts
+	// Scripts.
 	".js":  "script",
 	".mjs": "script",
 	".cjs": "script",
@@ -462,7 +515,7 @@ var assetExtensions = map[string]string{
 	".ts":  "script",
 	".tsx": "script",
 
-	// Documents
+	// Documents.
 	".html": "document",
 	".htm":  "document",
 	".pdf":  "document",
@@ -480,47 +533,57 @@ func ParseStaticAssets(projectDir, distDir string) (*StaticAssets, error) {
 		distDir = ".next"
 	}
 
-	// 1. Scan public directory
+	// 1. Scan public directory.
 	publicDir := filepath.Join(projectDir, "public")
 	if _, err := os.Stat(publicDir); err == nil {
 		NextCoreLogger.Debug("Scanning public directory: %s", publicDir)
+
 		publicAssets, err := scanDirectory(publicDir, projectDir, "/")
 		if err != nil {
 			NextCoreLogger.Error("Failed to scan public directory: %v", err)
+
 			return nil, fmt.Errorf("failed to scan public directory: %w", err)
 		}
+
 		assets.PublicDir = publicAssets
 	}
 
-	// 2. Scan static directory (legacy)
+	// 2. Scan static directory (legacy).
 	staticDir := filepath.Join(projectDir, "static")
 	if _, err := os.Stat(staticDir); err == nil {
 		NextCoreLogger.Debug("Scanning static directory: %s", staticDir)
+
 		staticAssets, err := scanDirectory(staticDir, projectDir, "/static")
 		if err != nil {
 			NextCoreLogger.Error("Failed to scan static directory: %v", err)
+
 			return nil, fmt.Errorf("failed to scan static directory: %w", err)
 		}
+
 		assets.StaticFolder = staticAssets
 	}
 
-	// 3. Scan distDir/static directory
+	// 3. Scan distDir/static directory.
 	nextStaticDir := filepath.Join(projectDir, distDir, "static")
 	if _, err := os.Stat(nextStaticDir); err == nil {
 		NextCoreLogger.Debug("Scanning %s/static directory: %s", distDir, nextStaticDir)
+
 		nextStaticAssets, err := scanDirectory(nextStaticDir, projectDir, "/_next/static")
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan .next/static directory: %w", err)
 		}
+
 		assets.NextStatic = nextStaticAssets
 	}
 
-	// 4. Scan for other common static assets in root
+	// 4. Scan for other common static assets in root.
 	rootAssets, err := scanRootAssets(projectDir)
 	if err != nil {
 		NextCoreLogger.Error("Failed to scan root assets: %v", err)
+
 		return nil, fmt.Errorf("failed to scan root assets: %w", err)
 	}
+
 	assets.OtherAssets = rootAssets
 
 	return assets, nil
@@ -533,6 +596,7 @@ func scanDirectory(dirPath, projectDir, publicPathPrefix string) ([]StaticAsset,
 	err := filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			NextCoreLogger.Error("Error accessing path %s: %v", path, err)
+
 			return err
 		}
 
@@ -540,10 +604,12 @@ func scanDirectory(dirPath, projectDir, publicPathPrefix string) ([]StaticAsset,
 			relPath, err := filepath.Rel(dirPath, path)
 			if err != nil {
 				NextCoreLogger.Error("Failed to get relative path for %s: %v", path, err)
+
 				return err
 			}
 
 			ext := strings.ToLower(filepath.Ext(path))
+
 			assetType := "other"
 			if t, ok := assetExtensions[ext]; ok {
 				assetType = t
@@ -555,7 +621,7 @@ func scanDirectory(dirPath, projectDir, publicPathPrefix string) ([]StaticAsset,
 			}
 
 			publicPath := filepath.Join(publicPathPrefix, relPath)
-			// Convert path separators to forward slashes for URLs
+			// Convert path separators to forward slashes for URLs.
 			publicPath = filepath.ToSlash(publicPath)
 
 			assets = append(assets, StaticAsset{
@@ -567,6 +633,7 @@ func scanDirectory(dirPath, projectDir, publicPathPrefix string) ([]StaticAsset,
 				Size:         info.Size(),
 			})
 		}
+
 		return nil
 	})
 
@@ -590,10 +657,12 @@ func scanRootAssets(projectDir string) ([]StaticAsset, error) {
 			info, err := os.Stat(path)
 			if err != nil {
 				NextCoreLogger.Debug("Failed to get file info for %s: %v", path, err)
+
 				continue
 			}
 
 			ext := strings.ToLower(filepath.Ext(path))
+
 			assetType := "other"
 			if t, ok := assetExtensions[ext]; ok {
 				assetType = t
@@ -641,12 +710,15 @@ func ParseProxy(projectDir string) (*MiddlewareConfig, error) {
 
 func parseInterceptorFiles(candidates []string) (*MiddlewareConfig, error) {
 	var found string
+
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
 			found = p
+
 			break
 		}
 	}
+
 	if found == "" {
 		return nil, nil
 	}
@@ -654,6 +726,7 @@ func parseInterceptorFiles(candidates []string) (*MiddlewareConfig, error) {
 	content, err := os.ReadFile(found) // #nosec G304
 	if err != nil {
 		NextCoreLogger.Error("Failed to read interceptor file %s: %v", found, err)
+
 		return nil, fmt.Errorf("failed to read %s: %w", filepath.Base(found), err)
 	}
 
@@ -670,9 +743,11 @@ func parseInterceptorFiles(candidates []string) (*MiddlewareConfig, error) {
 	if strings.Contains(string(content), "runtime: 'edge'") || strings.Contains(string(content), `runtime: "edge"`) {
 		cfg.Runtime = "edge"
 	}
+
 	if flag := parseUnstableFlag(string(content)); flag != "" {
 		cfg.UnstableFlag = flag
 	}
+
 	return cfg, nil
 }
 
@@ -681,40 +756,49 @@ func parseMiddlewareMatchers(content string) ([]MiddlewareRoute, error) {
 	if matchers, ok := parseConfigObjectMatchers(content); ok {
 		return matchers, nil
 	}
+
 	if matchers, ok := parseInlineMatcher(content); ok {
 		return matchers, nil
 	}
+
 	return parseSimplePathMatchers(content), nil
 }
 
 func parseConfigObjectMatchers(content string) ([]MiddlewareRoute, bool) {
 	configObjRegex := regexp.MustCompile(`(?:export\s+const\s+)?config\s*=\s*{([^}]*)}`)
+
 	configMatches := configObjRegex.FindStringSubmatch(content)
 	if len(configMatches) <= 1 {
 		return nil, false
 	}
 
 	cleaned := normalizeJSObjectToJSON(configMatches[1])
+
 	var cfg struct {
 		Matcher json.RawMessage `json:"matcher"`
 	}
-	if err := json.Unmarshal([]byte(cleaned), &cfg); err != nil {
+	err := json.Unmarshal([]byte(cleaned), &cfg)
+	if err != nil {
 		return nil, false
 	}
 
 	var paths []string
-	if err := json.Unmarshal(cfg.Matcher, &paths); err == nil {
+	err = json.Unmarshal(cfg.Matcher, &paths)
+	if err == nil {
 		matchers := make([]MiddlewareRoute, 0, len(paths))
 		for _, path := range paths {
 			matchers = append(matchers, MiddlewareRoute{Pathname: path})
 		}
+
 		return matchers, true
 	}
 
 	var routes []MiddlewareRoute
-	if err := json.Unmarshal(cfg.Matcher, &routes); err == nil {
+	err = json.Unmarshal(cfg.Matcher, &routes)
+	if err == nil {
 		return routes, true
 	}
+
 	return nil, false
 }
 
@@ -726,11 +810,13 @@ func normalizeJSObjectToJSON(body string) string {
 	cleaned = trailingCommaRegex.ReplaceAllString(cleaned, `$1`)
 	cleaned = strings.ReplaceAll(cleaned, "\n", "")
 	cleaned = fmt.Sprintf("{%s}", cleaned)
+
 	return trailingCommaRegex.ReplaceAllString(cleaned, `$1`)
 }
 
 func parseInlineMatcher(content string) ([]MiddlewareRoute, bool) {
 	matcherRegex := regexp.MustCompile(`matcher:\s*(\[[^\]]+\]|{[^}]+}|"[^"]+"|'[^']+')`)
+
 	matcherMatches := matcherRegex.FindStringSubmatch(content)
 	if len(matcherMatches) <= 1 {
 		return nil, false
@@ -742,11 +828,13 @@ func parseInlineMatcher(content string) ([]MiddlewareRoute, bool) {
 	switch {
 	case strings.HasPrefix(cleaned, "["):
 		var paths []string
-		if err := json.Unmarshal([]byte(cleaned), &paths); err == nil {
+		err := json.Unmarshal([]byte(cleaned), &paths)
+		if err == nil {
 			matchers := make([]MiddlewareRoute, 0, len(paths))
 			for _, path := range paths {
 				matchers = append(matchers, MiddlewareRoute{Pathname: path})
 			}
+
 			return matchers, true
 		}
 	case strings.HasPrefix(cleaned, `"`):
@@ -756,45 +844,54 @@ func parseInlineMatcher(content string) ([]MiddlewareRoute, bool) {
 			Pathname string `json:"pathname"`
 			Pattern  string `json:"pattern"`
 		}
-		if err := json.Unmarshal([]byte(cleaned), &matcher); err == nil {
+		err := json.Unmarshal([]byte(cleaned), &matcher)
+		if err == nil {
 			return []MiddlewareRoute{{
 				Pathname: matcher.Pathname,
 				Pattern:  matcher.Pattern,
 			}}, true
 		}
 	}
+
 	return nil, false
 }
 
 func parseSimplePathMatchers(content string) []MiddlewareRoute {
 	var matchers []MiddlewareRoute
+
 	pathRegex := regexp.MustCompile(`path:\s*['"]([^'"]+)['"]`)
 	for _, match := range pathRegex.FindAllStringSubmatch(content, -1) {
 		if len(match) > 1 {
 			matchers = append(matchers, MiddlewareRoute{Pathname: match[1]})
 		}
 	}
+
 	return matchers
 }
 
 // parseUnstableFlag extracts unstable configuration flags.
 func parseUnstableFlag(content string) string {
 	flagRegex := regexp.MustCompile(`unstable_(\w+):\s*true`)
+
 	matches := flagRegex.FindStringSubmatch(content)
 	if len(matches) > 1 {
 		return matches[1]
 	}
+
 	return ""
 }
 
 func detectImageAssets(buildMeta *NextBuildMetadata, projectDir, distDir string) (*ImageAssets, error) {
 	assets := &ImageAssets{}
+
 	var err error
 
 	publicDir := filepath.Join(projectDir, PublicDir)
+
 	assets.PublicImages, err = findPublicImages(publicDir, projectDir)
 	if err != nil {
 		NextCoreLogger.Error("Failed to find public images: %v", err)
+
 		return nil, err
 	}
 
@@ -815,7 +912,8 @@ func detectImageAssets(buildMeta *NextBuildMetadata, projectDir, distDir string)
 }
 
 func findPublicImages(publicDir, projectDir string) ([]ImageAsset, error) {
-	_ = projectDir // retained for signature parity; paths are public-relative
+	_ = projectDir // retained for signature parity; paths are public-relative.
+
 	var images []ImageAsset
 
 	// public/ is optional in Next.js. No folder means no public images.
@@ -827,17 +925,21 @@ func findPublicImages(publicDir, projectDir string) ([]ImageAsset, error) {
 		if err != nil {
 			return err
 		}
+
 		if info.IsDir() {
 			return nil
 		}
+
 		ext := strings.ToLower(filepath.Ext(path))
 		if assetExtensions[ext] != "image" {
 			return nil
 		}
+
 		relPath, err := filepath.Rel(publicDir, path)
 		if err != nil {
 			return err
 		}
+
 		images = append(images, ImageAsset{
 			Path:         relPath,
 			AbsolutePath: path,
@@ -845,6 +947,7 @@ func findPublicImages(publicDir, projectDir string) ([]ImageAsset, error) {
 			Format:       strings.TrimPrefix(ext, "."),
 			IsOptimized:  false,
 		})
+
 		return nil
 	})
 
@@ -855,6 +958,7 @@ func parseImagesManifest(manifest map[string]any, projectDir, distDir string) []
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	var images []ImageAsset
 
 	imagesMap, ok := manifest["images"].(map[string]any)
@@ -867,13 +971,14 @@ func parseImagesManifest(manifest map[string]any, projectDir, distDir string) []
 		if !ok {
 			continue
 		}
+
 		path, _ := imgMap["path"].(string)
 		format, _ := imgMap["format"].(string)
 
 		asset := ImageAsset{
 			Path:         path,
 			AbsolutePath: filepath.Join(projectDir, distDir, "server", path),
-			PublicPath:   "/_next/image?url=" + path + "&w=3840&q=75", // Example URL
+			PublicPath:   "/_next/image?url=" + path + "&w=3840&q=75", // Example URL.
 			Format:       format,
 			IsOptimized:  true,
 		}
@@ -881,6 +986,7 @@ func parseImagesManifest(manifest map[string]any, projectDir, distDir string) []
 		if width, ok := imgMap["width"].(float64); ok {
 			asset.Width = int(width)
 		}
+
 		if height, ok := imgMap["height"].(float64); ok {
 			asset.Height = int(height)
 		}
@@ -904,12 +1010,13 @@ func parseStaticImageImports(buildManifest map[string]any, projectDir string) []
 		if !ok {
 			continue
 		}
+
 		format := strings.TrimPrefix(filepath.Ext(path), ".")
 
 		asset := ImageAsset{
 			Path:           path,
 			AbsolutePath:   filepath.Join(projectDir, path),
-			PublicPath:     path, // This will be hashed in the actual build
+			PublicPath:     path, // This will be hashed in the actual build.
 			Format:         format,
 			IsOptimized:    true,
 			IsStaticImport: true,
@@ -918,6 +1025,7 @@ func parseStaticImageImports(buildManifest map[string]any, projectDir string) []
 		if width, ok := dataMap["width"].(float64); ok {
 			asset.Width = int(width)
 		}
+
 		if height, ok := dataMap["height"].(float64); ok {
 			asset.Height = int(height)
 		}
@@ -930,7 +1038,7 @@ func parseStaticImageImports(buildManifest map[string]any, projectDir string) []
 
 func buildCommand(packageManager string) (string, error) {
 	if packageManager == "" {
-		packageManager = "npm" // default to npm if not specified
+		packageManager = "npm" // default to npm if not specified.
 	}
 
 	switch packageManager {

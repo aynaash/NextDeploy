@@ -15,14 +15,17 @@ func StartTraceUI(projectDir string, port int) error {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
+
 			return
 		}
+
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(dashboardHTML))
 	})
 
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+
 		cp, _ := ReadLatestCheckpoint(projectDir)
 		events, _ := ReadEvents(projectDir)
 		modFiles, _ := GetGitModifiedFiles(projectDir)
@@ -40,18 +43,23 @@ func StartTraceUI(projectDir string, port int) error {
 
 	mux.HandleFunc("/api/diff", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+
 		cmd := exec.Command("git", "diff")
 		cmd.Dir = projectDir
+
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Failed to get git diff: %v", err), http.StatusInternalServerError)
+
 			return
 		}
+
 		if len(out) == 0 {
 			cmdUntracked := exec.Command("git", "status", "--short")
 			cmdUntracked.Dir = projectDir
 			out, _ = cmdUntracked.CombinedOutput()
 		}
+
 		_, _ = w.Write(out)
 	})
 

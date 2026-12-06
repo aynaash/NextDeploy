@@ -21,23 +21,28 @@ func (p *AWSProvider) ensureACMCertificateExists(ctx context.Context, domain str
 	if err != nil {
 		return "", fmt.Errorf("failed to load ACM config for us-east-1: %w", err)
 	}
+
 	client := acm.NewFromConfig(acmCfg)
 
 	domain = strings.TrimPrefix(domain, "https://")
 	domain = strings.TrimPrefix(domain, "http://")
 	domain = strings.TrimSuffix(domain, "/")
 	domain = strings.ToLower(domain)
+
 	certARN, err := p.findExistingCertificate(ctx, client, domain)
 	if err != nil {
 		return "", err
 	}
+
 	if certARN != "" {
 		p.log.Info("Existing ACM certificate found for %s: %s", domain, certARN)
 		p.printDNSValidationRecords(ctx, client, certARN, domain)
+
 		return certARN, nil
 	}
 
 	p.log.Info("Requesting new ACM certificate for %s...", domain)
+
 	sans := []string{}
 	if !strings.HasPrefix(domain, "*.") {
 		sans = append(sans, "www."+domain)
@@ -55,19 +60,22 @@ func (p *AWSProvider) ensureACMCertificateExists(ctx context.Context, domain str
 	certARN = *reqOutput.CertificateArn
 	p.log.Info("ACM certificate requested: %s", certARN)
 
-	// Poll until ACM populates DomainValidationOptions (usually 2-10s)
+	// Poll until ACM populates DomainValidationOptions (usually 2-10s).
 	for i := range 6 {
 		time.Sleep(5 * time.Second)
+
 		desc, err := client.DescribeCertificate(ctx, &acm.DescribeCertificateInput{
 			CertificateArn: aws.String(certARN),
 		})
 		if err == nil && desc.Certificate != nil && len(desc.Certificate.DomainValidationOptions) > 0 {
 			if desc.Certificate.DomainValidationOptions[0].ResourceRecord != nil {
-				break // records are ready
+				break // records are ready.
 			}
 		}
+
 		p.log.Info("Waiting for ACM to populate DNS validation records (%d/6)...", i+1)
 	}
+
 	p.printDNSValidationRecords(ctx, client, certARN, domain)
 
 	return certARN, nil
@@ -91,7 +99,7 @@ func (p *AWSProvider) findExistingCertificate(ctx context.Context, client *acm.C
 			if cert.DomainName != nil && *cert.DomainName == domain {
 				return *cert.CertificateArn, nil
 			}
-			// Also check SANs
+			// Also check SANs.
 			if cert.SubjectAlternativeNameSummaries != nil {
 				if slices.Contains(cert.SubjectAlternativeNameSummaries, domain) {
 					return *cert.CertificateArn, nil
@@ -118,22 +126,26 @@ func (p *AWSProvider) printDNSValidationRecordsWithCF(ctx context.Context, clien
 	})
 	if err != nil {
 		p.log.Warn("Could not fetch DNS validation records: %v", err)
+
 		return
 	}
 
 	cert := descOutput.Certificate
 	if cert.Status == acmtypes.CertificateStatusIssued && cfDomain != "" {
-		// Cert is valid — just show the CloudFront CNAME
+		// Cert is valid — just show the CloudFront CNAME.
 		p.writeDNSFileCloudFrontOnly(domain, cfDomain)
+
 		return
 	}
 
 	if cert.Status == acmtypes.CertificateStatusIssued {
 		p.log.Info("ACM certificate is already validated and issued!")
+
 		return
 	}
 
 	var records []dns.ValidationRecord
+
 	for _, dvo := range cert.DomainValidationOptions {
 		if dvo.ResourceRecord != nil {
 			records = append(records, dns.ValidationRecord{
@@ -147,9 +159,10 @@ func (p *AWSProvider) printDNSValidationRecordsWithCF(ctx context.Context, clien
 		p.log.Warn("Could not generate %s: %v", dns.GuidePath, err)
 	}
 
-	// High visibility CLI banner
+	// High visibility CLI banner.
 	p.log.Info("════════════ ACTION REQUIRED: DNS SETUP ════════════")
 	p.log.Info("SSL Validation and CloudFront setup required.")
+
 	wd, _ := os.Getwd()
 	p.log.Info("Detailed Guide Generated: %s/%s", wd, dns.GuidePath)
 	p.log.Info("Open this file to see exact CNAME records for your provider.")
@@ -157,7 +170,8 @@ func (p *AWSProvider) printDNSValidationRecordsWithCF(ctx context.Context, clien
 }
 
 func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
-	if err := dns.GenerateServerlessGuide(domain, cfDomain, nil); err != nil {
+	err := dns.GenerateServerlessGuide(domain, cfDomain, nil)
+	if err != nil {
 		p.log.Warn("Could not generate %s: %v", dns.GuidePath, err)
 	}
 
@@ -169,6 +183,7 @@ func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
 
 	p.log.Info("════ ACTION REQUIRED: POINT DOMAIN AT CLOUDFRONT ════")
 	p.log.Info("SSL cert is ready. Add the following DNS records:")
+
 	if isApex {
 		p.log.Info("  ⚠ %s is an apex (zone root) — CNAMEs at the apex are NOT valid per RFC 1034.", domain)
 		p.log.Info("  Use one of:")
@@ -179,6 +194,7 @@ func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
 	} else {
 		p.log.Info("  CNAME  %s  →  %s", domain, cfDomain)
 	}
+
 	p.log.Info("Detailed Guide: %s", dns.GuidePath)
 	p.log.Info("════════════════════════════════════════════")
 }
@@ -190,6 +206,7 @@ func (p *AWSProvider) isCertificateIssued(ctx context.Context, certARN string) b
 	}
 
 	client := acm.NewFromConfig(acmCfg)
+
 	descOutput, err := client.DescribeCertificate(ctx, &acm.DescribeCertificateInput{
 		CertificateArn: aws.String(certARN),
 	})

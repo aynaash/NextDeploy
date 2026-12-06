@@ -15,10 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
-	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/internal/packaging"
+	"github.com/aynaash/nextdeploy/shared/config"
 )
 
 func staticAssetsUseWorkers(cf *config.CloudflareConfig) bool {
@@ -42,12 +43,14 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 		if err != nil {
 			return "", fmt.Errorf("hash static asset %s: %w", a.S3Key, err)
 		}
+
 		key := "/" + strings.TrimLeft(a.S3Key, "/")
 		manifest[key] = workersAssetEntry{Hash: hashHex, Size: size}
 		hashToAsset[hashHex] = a
 	}
 
 	sessionPath := fmt.Sprintf("/accounts/%s/workers/scripts/%s/assets-upload-session", p.accountID, workerName)
+
 	var sessionResp struct {
 		Success bool `json:"success"`
 		Result  struct {
@@ -59,9 +62,11 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := p.cf.Post(ctx, sessionPath, map[string]any{"manifest": manifest}, &sessionResp); err != nil {
+	err := p.cf.Post(ctx, sessionPath, map[string]any{"manifest": manifest}, &sessionResp)
+	if err != nil {
 		return "", fmt.Errorf("create workers assets upload session: %w", err)
 	}
+
 	if !sessionResp.Success {
 		return "", fmt.Errorf("create workers assets upload session failed: %+v", sessionResp.Errors)
 	}
@@ -69,6 +74,7 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 	completionJWT := sessionResp.Result.JWT
 	if len(sessionResp.Result.Buckets) == 0 {
 		p.log.Info("Workers Static Assets: all %d file(s) already cached at edge", len(assets))
+
 		return completionJWT, nil
 	}
 
@@ -78,29 +84,40 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 
 	for idx, bucket := range sessionResp.Result.Buckets {
 		var body bytes.Buffer
+
 		mw := multipart.NewWriter(&body)
+
 		for _, h := range bucket {
 			asset, ok := hashToAsset[h]
 			if !ok {
 				_ = mw.Close()
+
 				return "", fmt.Errorf("workers assets upload: server requested unknown hash %s", h)
 			}
+
 			raw, err := os.ReadFile(asset.LocalPath) // #nosec G304 — packager output
 			if err != nil {
 				_ = mw.Close()
+
 				return "", fmt.Errorf("read static asset %s: %w", asset.LocalPath, err)
 			}
+
 			fw, err := mw.CreateFormField(h)
 			if err != nil {
 				_ = mw.Close()
+
 				return "", err
 			}
+
 			if _, err := io.WriteString(fw, base64.StdEncoding.EncodeToString(raw)); err != nil {
 				_ = mw.Close()
+
 				return "", err
 			}
+
 			uploaded++
 		}
+
 		if err := mw.Close(); err != nil {
 			return "", err
 		}
@@ -109,6 +126,7 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 		if err != nil {
 			return "", err
 		}
+
 		req.Header.Set("Authorization", "Bearer "+completionJWT)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 
@@ -116,14 +134,18 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 		if err != nil {
 			return "", fmt.Errorf("upload assets bucket %d/%d: %w", idx+1, len(sessionResp.Result.Buckets), err)
 		}
+
 		respBytes, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
+
 		if readErr != nil {
 			return "", fmt.Errorf("read assets bucket %d response: %w", idx+1, readErr)
 		}
+
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return "", fmt.Errorf("upload assets bucket %d/%d returned HTTP %d: %s", idx+1, len(sessionResp.Result.Buckets), resp.StatusCode, strings.TrimSpace(string(respBytes)))
 		}
+
 		var upResp struct {
 			Success bool `json:"success"`
 			Result  struct {
@@ -136,6 +158,7 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(ctx context.Context, work
 	}
 
 	p.log.Info("Workers Static Assets: uploaded %d/%d file(s) in %d batch(es)", uploaded, len(assets), len(sessionResp.Result.Buckets))
+
 	return completionJWT, nil
 }
 
@@ -147,11 +170,14 @@ func hashAssetForWorkers(path string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer f.Close()
+
 	h := sha256.New()
+
 	n, err := io.Copy(h, f)
 	if err != nil {
 		return "", 0, err
 	}
+
 	return hex.EncodeToString(h.Sum(nil))[:32], n, nil
 }
 
@@ -162,20 +188,25 @@ func buildWorkersAssetsMetadata(jwt string, cfg *config.CFStaticAssets) workers.
 	if cfg == nil {
 		return out
 	}
+
 	ac := workers.ScriptUpdateParamsMetadataAssetsConfig{}
 	hasConfig := false
+
 	if cfg.NotFoundHandling != "" {
 		ac.NotFoundHandling = cloudflare.F(workers.ScriptUpdateParamsMetadataAssetsConfigNotFoundHandling(cfg.NotFoundHandling))
 		hasConfig = true
 	}
+
 	if len(cfg.RunWorkerFirst) > 0 {
 		ac.RunWorkerFirst = cloudflare.F[workers.ScriptUpdateParamsMetadataAssetsConfigRunWorkerFirstUnion](
 			workers.ScriptUpdateParamsMetadataAssetsConfigRunWorkerFirstArray(cfg.RunWorkerFirst),
 		)
 		hasConfig = true
 	}
+
 	if hasConfig {
 		out.Config = cloudflare.F(ac)
 	}
+
 	return out
 }

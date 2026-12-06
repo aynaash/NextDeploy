@@ -30,6 +30,7 @@ func TestPartitionSecrets(t *testing.T) {
 	if len(mutable) != 3 {
 		t.Fatalf("expected 3 mutable assets got %d:%v", len(mutable), mutable)
 	}
+
 	for _, a := range mutable {
 		if strings.HasPrefix(a.S3Key, "_next/static/") {
 			t.Errorf("Mutable partition contains hashed key %q", a.S3Key)
@@ -61,6 +62,7 @@ func TestPartitionAssets_ImmutableSeperatedFromMutable(t *testing.T) {
 	if len(mutable) != 3 {
 		t.Fatalf("expected 3 mutable assets, got %d: %+v", len(mutable), mutable)
 	}
+
 	for _, a := range mutable {
 		if strings.HasPrefix(a.S3Key, "_next/static/") {
 			t.Errorf("mutable partition contains hashed key %q (reintroduces the race)", a.S3Key)

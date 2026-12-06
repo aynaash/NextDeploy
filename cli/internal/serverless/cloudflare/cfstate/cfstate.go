@@ -22,13 +22,13 @@ import (
 
 // Record is one provisioned Cloudflare resource.
 type Record struct {
-	Kind       string `json:"kind"`                  // r2, d1, kv, hyperdrive, queue, queue_consumer, vectorize, ai_gateway, workflow, secrets_store, dispatch_namespace
-	Name       string `json:"name"`                  // declared name
-	ID         string `json:"id"`                    // CF resource UUID / identifier
-	UpdatedAt  string `json:"updated_at"`            // RFC3339, stamped by the caller
-	DeletedAt  string `json:"deleted_at,omitempty"`  // RFC3339 tombstone when destroyed
-	ConfigHash string `json:"config_hash,omitempty"` // SHA-256 fingerprint for idempotent plan checks (e.g. Hyperdrive)
-	Protected  bool   `json:"protected,omitempty"`   // Refuse deletion during teardown when true
+	Kind       string `json:"kind"`                  // r2, d1, kv, hyperdrive, queue, queue_consumer, vectorize, ai_gateway, workflow, secrets_store, dispatch_namespace.
+	Name       string `json:"name"`                  // declared name.
+	ID         string `json:"id"`                    // CF resource UUID / identifier.
+	UpdatedAt  string `json:"updated_at"`            // RFC3339, stamped by the caller.
+	DeletedAt  string `json:"deleted_at,omitempty"`  // RFC3339 tombstone when destroyed.
+	ConfigHash string `json:"config_hash,omitempty"` // SHA-256 fingerprint for idempotent plan checks (e.g. Hyperdrive).
+	Protected  bool   `json:"protected,omitempty"`   // Refuse deletion during teardown when true.
 	// Adopted marks a resource that already existed when NextDeploy first
 	// recorded it (matched by name, not created by us). Teardown never deletes
 	// adopted resources: they may belong to another app or predate NextDeploy.
@@ -44,6 +44,7 @@ func (r Record) EffectiveTimestamp() string {
 	if r.DeletedAt != "" && r.DeletedAt >= r.UpdatedAt {
 		return r.DeletedAt
 	}
+
 	return r.UpdatedAt
 }
 
@@ -73,6 +74,7 @@ func (m *Manifest) Set(kind, name, id, updatedAt string) {
 	if m.Resources == nil {
 		m.Resources = map[string]Record{}
 	}
+
 	key := Key(kind, name)
 	prev := m.Resources[key]
 	m.Resources[key] = Record{
@@ -91,6 +93,7 @@ func (m *Manifest) SetRecord(rec Record) {
 	if m.Resources == nil {
 		m.Resources = map[string]Record{}
 	}
+
 	m.Resources[Key(rec.Kind, rec.Name)] = rec
 }
 
@@ -100,6 +103,7 @@ func (m *Manifest) Tombstone(kind, name, deletedAt string) {
 	if m.Resources == nil {
 		m.Resources = map[string]Record{}
 	}
+
 	key := Key(kind, name)
 	rec := m.Resources[key]
 	rec.Kind = kind
@@ -114,12 +118,14 @@ func (m *Manifest) Get(kind, name string) (Record, bool) {
 	if !ok || r.IsDeleted() {
 		return Record{}, false
 	}
+
 	return r, true
 }
 
 // GetRaw returns the raw record including tombstones (for state sync).
 func (m *Manifest) GetRaw(kind, name string) (Record, bool) {
 	r, ok := m.Resources[Key(kind, name)]
+
 	return r, ok
 }
 
@@ -130,9 +136,12 @@ func (m *Manifest) List() []Record {
 		if r.IsDeleted() {
 			continue
 		}
+
 		out = append(out, r)
 	}
+
 	sort.Slice(out, func(i, j int) bool { return Key(out[i].Kind, out[i].Name) < Key(out[j].Kind, out[j].Name) })
+
 	return out
 }
 
@@ -142,7 +151,9 @@ func (m *Manifest) AllRecords() []Record {
 	for _, r := range m.Resources {
 		out = append(out, r)
 	}
+
 	sort.Slice(out, func(i, j int) bool { return Key(out[i].Kind, out[i].Name) < Key(out[j].Kind, out[j].Name) })
+
 	return out
 }
 
@@ -151,15 +162,19 @@ func (m *Manifest) AllRecords() []Record {
 // dropped from nextdeploy.yml — candidates for manual cleanup.
 func (m *Manifest) Orphans(declared map[string]bool) []Record {
 	var out []Record
+
 	for k, r := range m.Resources {
 		if r.IsDeleted() {
 			continue
 		}
+
 		if !declared[k] {
 			out = append(out, r)
 		}
 	}
+
 	sort.Slice(out, func(i, j int) bool { return Key(out[i].Kind, out[i].Name) < Key(out[j].Kind, out[j].Name) })
+
 	return out
 }
 
@@ -172,32 +187,42 @@ func Save(path string, m *Manifest, encKey []byte) error {
 	if err != nil {
 		return err
 	}
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
+
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
+
 	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // no-op after a successful rename
+	defer func() { _ = os.Remove(tmpName) }() // no-op after a successful rename.
 
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
+
 		return err
 	}
+
 	if _, err := tmp.Write(ciphertext); err != nil {
 		_ = tmp.Close()
+
 		return err
 	}
+
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
+
 		return err
 	}
+
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+
 	return os.Rename(tmpName, path)
 }
 
@@ -207,10 +232,12 @@ func Encode(m *Manifest, encKey []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	ciphertext, err := secrets.Encrypt(data, encKey)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt manifest: %w", err)
 	}
+
 	return ciphertext, nil
 }
 
@@ -222,9 +249,11 @@ func Load(path string, encKey []byte) (*Manifest, error) {
 	if os.IsNotExist(err) {
 		return New(), nil
 	}
+
 	if err != nil {
 		return nil, err
 	}
+
 	return Decode(data, encKey)
 }
 
@@ -236,16 +265,20 @@ func Decode(data, encKey []byte) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode manifest (corrupt state): %w", err)
 	}
+
 	plain, err := secrets.Decrypt(rawCipher, encKey)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt manifest (wrong key or corrupt state): %w", err)
 	}
+
 	var m Manifest
 	if err := json.Unmarshal(plain, &m); err != nil {
 		return nil, fmt.Errorf("parse manifest: %w", err)
 	}
+
 	if m.Resources == nil {
 		m.Resources = map[string]Record{}
 	}
+
 	return &m, nil
 }

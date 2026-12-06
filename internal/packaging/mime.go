@@ -60,6 +60,7 @@ func mimeForExt(ext string) string {
 	if mime, ok := mimeTypes[strings.ToLower(ext)]; ok {
 		return mime
 	}
+
 	return "application/octet-stream"
 }
 

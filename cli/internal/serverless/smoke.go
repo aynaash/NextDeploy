@@ -70,10 +70,12 @@ func SmokeVerify(
 ) (*SmokeResult, error) {
 	if opts.MaxAttempts == 0 {
 		defaults := defaultSmokeOpts()
+
 		opts.MaxAttempts = defaults.MaxAttempts
 		if opts.Delay == 0 {
 			opts.Delay = defaults.Delay
 		}
+
 		if opts.Timeout == 0 {
 			opts.Timeout = defaults.Timeout
 		}
@@ -82,6 +84,7 @@ func SmokeVerify(
 	urls := smokeTargetsWithBase(cfg, meta, opts.BaseURL)
 	if len(urls) == 0 {
 		log.Info("Smoke verify skipped — no domain configured and no routes to probe.")
+
 		return &SmokeResult{}, nil
 	}
 
@@ -89,15 +92,21 @@ func SmokeVerify(
 	result := &SmokeResult{}
 
 	log.Info("Smoke verify: probing %d URL(s)...", len(urls))
+
 	for _, u := range urls {
 		outcome := probeOnce(ctx, client, u, opts)
+
 		result.Probed = append(result.Probed, outcome)
 		if isHealthyStatus(outcome.StatusCode) {
 			result.Passed++
+
 			log.Info("  ✓ %s → %d (%s, %d attempt(s))", u, outcome.StatusCode, outcome.Duration.Round(time.Millisecond), outcome.Attempts)
+
 			continue
 		}
+
 		result.Failed++
+
 		if outcome.Err != "" {
 			log.Warn("  ✗ %s failed after %d attempt(s): %s", u, outcome.Attempts, outcome.Err)
 		} else {
@@ -106,9 +115,11 @@ func SmokeVerify(
 	}
 
 	log.Info("Smoke verify: %d passed, %d failed", result.Passed, result.Failed)
+
 	if opts.FailOnError && result.Failed > 0 {
 		return result, fmt.Errorf("smoke verify failed: %d of %d probes did not return healthy status", result.Failed, len(urls))
 	}
+
 	return result, nil
 }
 
@@ -135,29 +146,36 @@ func smokeTargetsWithBase(cfg *config.NextDeployConfig, meta *nextcore.NextCoreP
 			domain = strings.TrimSpace(cfg.App.Domain.Name)
 		}
 	}
+
 	if domain == "" {
 		return nil
 	}
+
 	scheme := "https://"
 	if strings.HasPrefix(domain, "http://") || strings.HasPrefix(domain, "https://") {
 		scheme = ""
 	}
+
 	base := strings.TrimSuffix(scheme+domain, "/")
 
 	urls := []string{base + "/"}
+
 	if meta != nil {
 		added := 0
 		for _, path := range meta.RouteInfo.StaticRoutes {
 			if added >= 3 {
 				break
 			}
+
 			if isSkippableSmokeRoute(path) {
 				continue
 			}
+
 			urls = append(urls, base+path)
 			added++
 		}
 	}
+
 	return urls
 }
 
@@ -168,13 +186,16 @@ func isSkippableSmokeRoute(path string) bool {
 	if path == "" || path == "/" {
 		return true
 	}
+
 	if strings.HasPrefix(path, "/_") {
 		return true
 	}
+
 	switch path {
 	case "/404", "/500":
 		return true
 	}
+
 	return false
 }
 
@@ -183,35 +204,46 @@ func isSkippableSmokeRoute(path string) bool {
 func probeOnce(ctx context.Context, client *http.Client, url string, opts SmokeOpts) ProbeOutcome {
 	out := ProbeOutcome{URL: url}
 	start := time.Now()
+
 	for attempt := 1; attempt <= opts.MaxAttempts; attempt++ {
 		out.Attempts = attempt
 		attemptStart := time.Now()
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 		if err != nil {
 			out.Err = err.Error()
+
 			break
 		}
+
 		req.Header.Set("User-Agent", "nextdeploy-smoke/1.0")
 		resp, err := client.Do(req)
+
 		out.Duration = time.Since(attemptStart)
 		if err != nil {
 			out.Err = err.Error()
+
 			if attempt < opts.MaxAttempts {
 				select {
 				case <-ctx.Done():
 					return out
 				case <-time.After(opts.Delay):
 				}
+
 				continue
 			}
+
 			break
 		}
+
 		_ = resp.Body.Close()
 		out.StatusCode = resp.StatusCode
 		out.Err = ""
+
 		if isHealthyStatus(resp.StatusCode) {
 			break
 		}
+
 		if attempt < opts.MaxAttempts {
 			select {
 			case <-ctx.Done():
@@ -220,6 +252,8 @@ func probeOnce(ctx context.Context, client *http.Client, url string, opts SmokeO
 			}
 		}
 	}
+
 	out.Duration = time.Since(start)
+
 	return out
 }

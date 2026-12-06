@@ -21,17 +21,19 @@ func cfWithKVResource(name string) *config.NextDeployConfig {
 
 func TestApply_NoResourcesIsEmptyNoop(t *testing.T) {
 	p := newKVTestProvider(t, &kvMock{})
+
 	plan, err := p.Apply(context.Background(), &config.NextDeployConfig{})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
+
 	if len(plan.Items) != 0 {
 		t.Errorf("expected empty plan, got %+v", plan.Items)
 	}
 }
 
 func TestApply_CreatesMissingResource(t *testing.T) {
-	m := &kvMock{existing: nil} // namespace absent → must be created
+	m := &kvMock{existing: nil} // namespace absent → must be created.
 	p := newKVTestProvider(t, m)
 
 	plan, err := p.Apply(context.Background(), cfWithKVResource("app-rate-limit"))
@@ -60,9 +62,11 @@ func TestApply_ExistingResourceIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
+
 	if len(plan.Items) != 1 || plan.Items[0].Action != PlanNoOp {
 		t.Errorf("expected no-op plan, got %+v", plan.Items)
 	}
+
 	if len(m.created) != 0 {
 		t.Errorf("existing resource should not be recreated, created=%v", m.created)
 	}
@@ -77,11 +81,14 @@ func TestBuildScriptMetadata_SecretsStoreBinding(t *testing.T) {
 			},
 		},
 	}
+
 	meta, err := buildScriptMetadata(cf, "bucket", "worker.mjs", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	raw, _ := json.Marshal(meta)
+
 	got := string(raw)
 	for _, frag := range []string{
 		`"name":"STRIPE_KEY"`, `"store_id":"store-1"`,
@@ -96,7 +103,7 @@ func TestBuildScriptMetadata_SecretsStoreBinding(t *testing.T) {
 func TestBuildScriptMetadata_SecretsStoreValidation(t *testing.T) {
 	cf := &config.CloudflareConfig{
 		Bindings: &config.CFBindings{
-			SecretsStore: []config.CFSecretStoreBinding{{Name: "X", SecretName: "s"}}, // missing store_id
+			SecretsStore: []config.CFSecretStoreBinding{{Name: "X", SecretName: "s"}}, // missing store_id.
 		},
 	}
 	if _, err := buildScriptMetadata(cf, "bucket", "worker.mjs", noResolver, nil); err == nil {

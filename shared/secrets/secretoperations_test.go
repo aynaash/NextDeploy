@@ -27,37 +27,42 @@ func TestSecretManager_SetGetRoundTrip(t *testing.T) {
 		t.Fatalf("NewSecretManager: %v", err)
 	}
 
-	const secretKey = "DATABASE_URL"
-	const secretVal = "postgres://user:pass@localhost:5432/testdb"
+	const (
+		secretKey = "DATABASE_URL"
+		secretVal = "postgres://user:pass@localhost:5432/testdb"
+	)
 
-	// 1. Set secret with encryption
+	// 1. Set secret with encryption.
 	if err := sm.SetSecret(secretKey, secretVal, true); err != nil {
 		t.Fatalf("SetSecret failed: %v", err)
 	}
 
-	// 2. Get secret back
+	// 2. Get secret back.
 	val, err := sm.GetSecret(secretKey)
 	if err != nil {
 		t.Fatalf("GetSecret failed: %v", err)
 	}
+
 	if val != secretVal {
 		t.Fatalf("GetSecret returned %q, want %q", val, secretVal)
 	}
 
-	// 3. Flatten secrets
+	// 3. Flatten secrets.
 	flat := sm.FlattenSecrets()
 	if flat[secretKey] != secretVal {
 		t.Fatalf("FlattenSecrets returned %q for %s, want %q", flat[secretKey], secretKey, secretVal)
 	}
 
-	// 4. Rotate secrets
+	// 4. Rotate secrets.
 	if err := sm.RotateSecrets(); err != nil {
 		t.Fatalf("RotateSecrets failed: %v", err)
 	}
+
 	valAfterRotate, err := sm.GetSecret(secretKey)
 	if err != nil {
 		t.Fatalf("GetSecret after rotate failed: %v", err)
 	}
+
 	if valAfterRotate != secretVal {
 		t.Fatalf("GetSecret after rotate returned %q, want %q", valAfterRotate, secretVal)
 	}
@@ -67,7 +72,7 @@ func TestSecretManager_GetKeyNilConfigSafety(t *testing.T) {
 	sm := &SecretManager{
 		secrets:  make(map[string]*Secret),
 		keyCache: make(map[string][]byte),
-		cfg:      nil, // nil config must not panic
+		cfg:      nil, // nil config must not panic.
 	}
 
 	key := sm.GetKey()
@@ -96,13 +101,14 @@ func TestSecretManager_KeyFilePermissions(t *testing.T) {
 	}
 
 	keyPath := filepath.Join(tempDir, ".nextdeploy", "permtest", "master.key")
+
 	info, err := os.Stat(keyPath)
 	if err != nil {
 		t.Fatalf("Stat master key: %v", err)
 	}
 
 	perm := info.Mode().Perm()
-	if perm != 0600 {
+	if perm != 0o600 {
 		t.Fatalf("master.key has permissions %o, want 0600", perm)
 	}
 }
@@ -140,8 +146,10 @@ func TestValidateSecretName(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ValidateSecretName(%q): unexpected error: %v", tt.key, err)
 				}
+
 				return
 			}
+
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("ValidateSecretName(%q): got %v, want %v", tt.key, err, tt.wantErr)
 			}
@@ -155,9 +163,11 @@ func TestValidateSecretName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSecretManager: %v", err)
 		}
+
 		if err := sm.SetSecret("BAD-KEY", "val", false); !errors.Is(err, ErrInvalidSecretName) {
 			t.Fatalf("SetSecret(BAD-KEY): got %v, want ErrInvalidSecretName", err)
 		}
+
 		if err := sm.SetSecret("PATH", "val", false); !errors.Is(err, ErrReservedSecretName) {
 			t.Fatalf("SetSecret(PATH): got %v, want ErrReservedSecretName", err)
 		}
@@ -166,13 +176,16 @@ func TestValidateSecretName(t *testing.T) {
 
 func assertEncryptionMetadataFields(t *testing.T, sec *Secret) {
 	t.Helper()
+
 	if sec.Alg != CurrentEncryptionAlg {
 		t.Fatalf("Alg = %q, want %q", sec.Alg, CurrentEncryptionAlg)
 	}
+
 	saltBytes, err := base64.StdEncoding.DecodeString(sec.Salt)
 	if err != nil || len(saltBytes) != 16 {
 		t.Fatalf("Salt invalid: len=%d err=%v", len(saltBytes), err)
 	}
+
 	ivBytes, err := base64.StdEncoding.DecodeString(sec.IV)
 	if err != nil || len(ivBytes) != 12 {
 		t.Fatalf("IV invalid: len=%d err=%v", len(ivBytes), err)
@@ -186,13 +199,16 @@ func TestSecretManager_EncryptionMetadata(t *testing.T) {
 	cfg := &config.NextDeployConfig{
 		App: config.AppConfig{Name: "metaapp"},
 	}
+
 	sm, err := NewSecretManager(WithConfig(cfg))
 	if err != nil {
 		t.Fatalf("NewSecretManager: %v", err)
 	}
 
-	const key = "JWT_SECRET"
-	const val = "super-secret-jwt-value"
+	const (
+		key = "JWT_SECRET"
+		val = "super-secret-jwt-value"
+	)
 	if err := sm.SetSecret(key, val, true); err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
@@ -204,14 +220,17 @@ func TestSecretManager_EncryptionMetadata(t *testing.T) {
 	if err := sm.ExportSecrets(exportPath); err != nil {
 		t.Fatalf("ExportSecrets: %v", err)
 	}
+
 	rawJSON, err := os.ReadFile(exportPath)
 	if err != nil {
 		t.Fatalf("ReadFile export: %v", err)
 	}
+
 	var exported map[string]Secret
 	if err := json.Unmarshal(rawJSON, &exported); err != nil {
 		t.Fatalf("Unmarshal export: %v", err)
 	}
+
 	if exported[key].Alg != CurrentEncryptionAlg || exported[key].Salt != sec.Salt || exported[key].IV != sec.IV {
 		t.Fatalf("exported metadata mismatch: %+v", exported[key])
 	}
@@ -220,9 +239,11 @@ func TestSecretManager_EncryptionMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSecretManager 2: %v", err)
 	}
+
 	if err := sm2.ImportSecrets(exportPath); err != nil {
 		t.Fatalf("ImportSecrets: %v", err)
 	}
+
 	if got, err := sm2.GetSecret(key); err != nil || got != val {
 		t.Fatalf("GetSecret after import: got=%q err=%v", got, err)
 	}
@@ -235,36 +256,45 @@ func TestSecretManager_EncryptionMetadataRotateAndTamper(t *testing.T) {
 	cfg := &config.NextDeployConfig{
 		App: config.AppConfig{Name: "metaapp-rotate"},
 	}
+
 	sm, err := NewSecretManager(WithConfig(cfg))
 	if err != nil {
 		t.Fatalf("NewSecretManager: %v", err)
 	}
 
-	const key = "JWT_SECRET"
-	const val = "super-secret-jwt-value"
+	const (
+		key = "JWT_SECRET"
+		val = "super-secret-jwt-value"
+	)
 	if err := sm.SetSecret(key, val, true); err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
 
 	sec := sm.secrets[key]
 	oldSalt, oldIV := sec.Salt, sec.IV
+
 	if err := sm.RotateSecrets(); err != nil {
 		t.Fatalf("RotateSecrets: %v", err)
 	}
+
 	if sec.Version != 2 || sec.Salt == oldSalt || sec.IV == oldIV || sec.Alg != CurrentEncryptionAlg {
 		t.Fatalf("RotateSecrets did not update metadata/version: %+v", sec)
 	}
+
 	if got, err := sm.GetSecret(key); err != nil || got != val {
 		t.Fatalf("GetSecret after rotate: got=%q err=%v", got, err)
 	}
 
 	savedIV := sec.IV
 	sec.IV = base64.StdEncoding.EncodeToString(make([]byte, 12))
+
 	if _, err := sm.GetSecret(key); !errors.Is(err, ErrDecryptionFailed) {
 		t.Fatalf("expected ErrDecryptionFailed for tampered IV, got %v", err)
 	}
+
 	sec.IV = savedIV
 	sec.Salt = base64.StdEncoding.EncodeToString(make([]byte, 16))
+
 	if _, err := sm.GetSecret(key); !errors.Is(err, ErrDecryptionFailed) {
 		t.Fatalf("expected ErrDecryptionFailed for tampered Salt, got %v", err)
 	}
@@ -293,6 +323,7 @@ func TestNewSecretManager_LoadsEnvWithoutConfig(t *testing.T) {
 	if flat["API_KEY"] != "secret123456" {
 		t.Fatalf("FlattenSecrets[API_KEY] = %q, want secret123456", flat["API_KEY"])
 	}
+
 	if _, exists := flat["PATH"]; exists {
 		t.Fatal("reserved key PATH should not be loaded from .env")
 	}
@@ -300,12 +331,14 @@ func TestNewSecretManager_LoadsEnvWithoutConfig(t *testing.T) {
 
 func TestNewSecretManager_WithEnvFile(t *testing.T) {
 	dir := t.TempDir()
+
 	envPath := filepath.Join(dir, "custom.env")
 	if err := os.WriteFile(envPath, []byte("STRIPE_KEY=sk_test_123456\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile custom.env: %v", err)
 	}
 
 	cfg := &config.NextDeployConfig{App: config.AppConfig{Name: "envfiletest"}}
+
 	sm, err := NewSecretManager(WithConfig(cfg), WithEnvFile(envPath))
 	if err != nil {
 		t.Fatalf("NewSecretManager(WithEnvFile): %v", err)

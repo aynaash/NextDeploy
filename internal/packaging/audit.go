@@ -34,14 +34,16 @@ func AuditStandaloneSize(standaloneDir string) (*SizeReport, error) {
 
 		if strings.Contains(rel, "node_modules/") {
 			report.NodeModulesMB += sizeMB
+
 			parts := strings.SplitN(rel, "node_modules/", 2)
 			if len(parts) == 2 {
 				pkgParts := strings.Split(parts[1], string(os.PathSeparator))
 				pkg := pkgParts[0]
-				// Handle scoped packages
+				// Handle scoped packages.
 				if strings.HasPrefix(pkg, "@") && len(pkgParts) > 1 {
 					pkg = pkg + "/" + pkgParts[1]
 				}
+
 				moduleSizes[pkg] += info.Size()
 			}
 		} else {
@@ -60,9 +62,11 @@ func AuditStandaloneSize(standaloneDir string) (*SizeReport, error) {
 			SizeMB:  float64(size) / (1024 * 1024),
 		})
 	}
+
 	sort.Slice(report.TopOffenders, func(i, j int) bool {
 		return report.TopOffenders[i].SizeMB > report.TopOffenders[j].SizeMB
 	})
+
 	if len(report.TopOffenders) > 10 {
 		report.TopOffenders = report.TopOffenders[:10]
 	}

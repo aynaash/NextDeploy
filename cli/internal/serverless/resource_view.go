@@ -37,6 +37,7 @@ var DNSProviderRules = map[string]ProviderRules{
 			if strings.Contains(record.Name, ".www") {
 				return record.Name
 			}
+
 			return strings.Split(record.Name, ".")[0]
 		},
 		Warning: "⚠️ CRITICAL: NEVER include your domain name in the Host field! Use only the hash or '@'.",
@@ -101,28 +102,28 @@ type templateData struct {
 	CertificateARN    string
 	CertificateStatus string
 
-	// Derived display fields
-	CertStatusClass string // "success" | "pending" | "danger"
+	// Derived display fields.
+	CertStatusClass string // "success" | "pending" | "danger".
 	CertStatusText  string
 	RoutingStatus   string
 	IsPending       bool
 	IsIssued        bool
 
-	// DNS provider
+	// DNS provider.
 	ProviderIcon    string
 	ProviderName    string
 	ProviderWarning string
 	ProviderProTip  string
 
-	// SSL validation records (pre-formatted for display)
+	// SSL validation records (pre-formatted for display).
 	ValidationRows []validationRow
-	DNSNotice      template.HTML // safe HTML for the notice banner
+	DNSNotice      template.HTML // safe HTML for the notice banner.
 
-	// Verify commands
+	// Verify commands.
 	VerifyCmd1 string
 	VerifyCmd2 string
 
-	// Footer
+	// Footer.
 	Version        string
 	DeploymentTime string
 }
@@ -680,9 +681,10 @@ func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap
 	if isCloudflareResourceMap(resMap) {
 		return generateCloudflareResourceView(resMap)
 	}
+
 	provider := getProviderRules(resMap.DNSProvider)
 
-	// ── Cert status ────────────────────────────────────────────────────────────
+	// ── Cert status ────────────────────────────────────────────────────────────.
 	certStatusClass := "success"
 	certStatusText := "✅ ISSUED"
 	routingStatus := "✅ Live"
@@ -698,7 +700,7 @@ func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap
 		routingStatus = "❌ Check DNS"
 	}
 
-	// ── DNS notice banner ──────────────────────────────────────────────────────
+	// ── DNS notice banner ──────────────────────────────────────────────────────.
 	var dnsNotice template.HTML
 	if len(resMap.ValidationRecords) > 0 {
 		dnsNotice = template.HTML(fmt.Sprintf(`
@@ -727,13 +729,15 @@ func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap
 </div>`, safeDomain, safeDomain))
 	}
 
-	// ── Validation rows ────────────────────────────────────────────────────────
+	// ── Validation rows ────────────────────────────────────────────────────────.
 	var rows []validationRow
+
 	for _, rec := range resMap.ValidationRecords {
 		purpose := "Root Domain Validation"
 		if strings.Contains(rec.Name, ".www") {
 			purpose = "WWW Subdomain Validation"
 		}
+
 		rows = append(rows, validationRow{
 			Host:    provider.SSLFormat(rec),
 			Value:   rec.Value,
@@ -741,7 +745,7 @@ func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap
 		})
 	}
 
-	// ── Verify commands ────────────────────────────────────────────────────────
+	// ── Verify commands ────────────────────────────────────────────────────────.
 	verifyCmd1, verifyCmd2 := "", ""
 	if len(resMap.ValidationRecords) > 0 {
 		verifyCmd1 = fmt.Sprintf("dig @8.8.8.8 %s CNAME +short",
@@ -757,7 +761,7 @@ func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap
 		displayDomain = resMap.CloudFrontDomain
 	}
 
-	// ── Build template data ────────────────────────────────────────────────────
+	// ── Build template data ────────────────────────────────────────────────────.
 	data := templateData{
 		AppName:          resMap.AppName,
 		Region:           resMap.Region,
@@ -784,29 +788,32 @@ func GenerateResourceView(appCfg *config.AppConfig, resMap ServerlessResourceMap
 		DeploymentTime:   resMap.DeploymentTime.Format("Mon Jan 2 15:04:05 MST 2006"),
 	}
 
-	// ── Render ─────────────────────────────────────────────────────────────────
+	// ── Render ─────────────────────────────────────────────────────────────────.
 	var buf bytes.Buffer
-	if err := reportTemplate.Execute(&buf, data); err != nil {
+	err := reportTemplate.Execute(&buf, data)
+	if err != nil {
 		return "", fmt.Errorf("failed to render report template: %w", err)
 	}
 
 	htmlContent := buf.Bytes()
 
-	// ── Write files inside gitignored .nextdeploy/reports ─────────────────────
+	// ── Write files inside gitignored .nextdeploy/reports ─────────────────────.
 	reportsDir := filepath.Join(".nextdeploy", "reports")
-	if err := os.MkdirAll(reportsDir, 0o750); err != nil {
+	err = os.MkdirAll(reportsDir, 0o750)
+	if err != nil {
 		return "", fmt.Errorf("failed to create reports directory: %w", err)
 	}
 
 	timestamp := resMap.DeploymentTime.Format("20060102-150405")
 	reportPath := filepath.Join(reportsDir, fmt.Sprintf("%s-%s-report.html", resMap.AppName, timestamp))
 
-	if err := os.WriteFile(reportPath, htmlContent, 0o600); err != nil {
+	err = os.WriteFile(reportPath, htmlContent, 0o600)
+	if err != nil {
 		return "", fmt.Errorf("failed to write report: %w", err)
 	}
 
-	// Also keep a "latest" copy
-	latestPath := filepath.Join(reportsDir, fmt.Sprintf("%s-latest.html", resMap.AppName))
+	// Also keep a "latest" copy.
+	latestPath := filepath.Join(reportsDir, resMap.AppName+"-latest.html")
 	_ = os.WriteFile(latestPath, htmlContent, 0o600)
 
 	return reportPath, nil
@@ -817,6 +824,7 @@ func getProviderRules(provider string) ProviderRules {
 	if rules, exists := DNSProviderRules[provider]; exists {
 		return rules
 	}
+
 	return DNSProviderRules["other"]
 }
 
@@ -825,21 +833,23 @@ func GenerateQuickReference(resMap ServerlessResourceMap) string {
 	var sb strings.Builder
 
 	sb.WriteString("# NextDeploy DNS Quick Reference\n\n")
-	sb.WriteString(fmt.Sprintf("Domain: **%s**\n", resMap.CustomDomain))
-	sb.WriteString(fmt.Sprintf("CloudFront: **%s**\n\n", resMap.CloudFrontDomain))
+	fmt.Fprintf(&sb, "Domain: **%s**\n", resMap.CustomDomain)
+	fmt.Fprintf(&sb, "CloudFront: **%s**\n\n", resMap.CloudFrontDomain)
 
 	sb.WriteString("## Routing Records\n")
 	sb.WriteString("```\n")
-	sb.WriteString(fmt.Sprintf("@ → %s\n", resMap.CloudFrontDomain))
-	sb.WriteString(fmt.Sprintf("www → %s\n", resMap.CloudFrontDomain))
+	fmt.Fprintf(&sb, "@ → %s\n", resMap.CloudFrontDomain)
+	fmt.Fprintf(&sb, "www → %s\n", resMap.CloudFrontDomain)
 	sb.WriteString("```\n\n")
 
 	if len(resMap.ValidationRecords) > 0 {
 		sb.WriteString("## SSL Validation Records\n")
 		sb.WriteString("```\n")
+
 		for _, rec := range resMap.ValidationRecords {
-			sb.WriteString(fmt.Sprintf("%s → %s\n", rec.Name, rec.Value))
+			fmt.Fprintf(&sb, "%s → %s\n", rec.Name, rec.Value)
 		}
+
 		sb.WriteString("```\n")
 	}
 
@@ -850,6 +860,7 @@ func isCloudflareResourceMap(resMap ServerlessResourceMap) bool {
 	if strings.EqualFold(resMap.Provider, "cloudflare") {
 		return true
 	}
+
 	return resMap.WorkerName != "" && resMap.CloudFrontID == "" && resMap.LambdaARN == ""
 }
 
@@ -977,15 +988,18 @@ func generateCloudflareResourceView(resMap ServerlessResourceMap) (string, error
 	if env == "" {
 		env = "production"
 	}
+
 	primaryURL := resMap.WorkerURL
 	if resMap.CustomDomain != "" {
 		d := strings.TrimPrefix(strings.TrimPrefix(resMap.CustomDomain, "https://"), "http://")
 		primaryURL = "https://" + d
 	}
+
 	status := resMap.Status
 	if status == "" {
 		status = "Online"
 	}
+
 	data := cfReportData{
 		AppName:              resMap.AppName,
 		Environment:          env,
@@ -1004,20 +1018,29 @@ func generateCloudflareResourceView(resMap ServerlessResourceMap) (string, error
 		Version:              shared.Version,
 		DeploymentTime:       resMap.DeploymentTime.Format("Mon Jan 2 15:04:05 MST 2006"),
 	}
+
 	var buf bytes.Buffer
-	if err := cloudflareReportTemplate.Execute(&buf, data); err != nil {
+	err := cloudflareReportTemplate.Execute(&buf, data)
+	if err != nil {
 		return "", fmt.Errorf("failed to render cloudflare report template: %w", err)
 	}
+
 	reportsDir := filepath.Join(".nextdeploy", "reports")
-	if err := os.MkdirAll(reportsDir, 0o750); err != nil {
+	err = os.MkdirAll(reportsDir, 0o750)
+	if err != nil {
 		return "", fmt.Errorf("failed to create reports directory: %w", err)
 	}
+
 	timestamp := resMap.DeploymentTime.Format("20060102-150405")
+
 	reportPath := filepath.Join(reportsDir, fmt.Sprintf("%s-%s-report.html", resMap.AppName, timestamp))
-	if err := os.WriteFile(reportPath, buf.Bytes(), 0o600); err != nil {
+	err = os.WriteFile(reportPath, buf.Bytes(), 0o600)
+	if err != nil {
 		return "", fmt.Errorf("failed to write report: %w", err)
 	}
-	latestPath := filepath.Join(reportsDir, fmt.Sprintf("%s-latest.html", resMap.AppName))
+
+	latestPath := filepath.Join(reportsDir, resMap.AppName+"-latest.html")
 	_ = os.WriteFile(latestPath, buf.Bytes(), 0o600)
+
 	return reportPath, nil
 }

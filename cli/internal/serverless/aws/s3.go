@@ -9,6 +9,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ func (p *AWSProvider) getS3BucketName(appCfg *cfgTypes.NextDeployConfig) string 
 	if p.accountID != "" {
 		name = fmt.Sprintf("%s-%s", name, p.accountID)
 	}
+
 	return strings.ToLower(name)
 }
 
@@ -45,7 +47,7 @@ func (p *AWSProvider) ensureBucketExists(ctx context.Context, client *s3.Client,
 		Bucket: aws.String(bucketName),
 	})
 	if err == nil {
-		return nil // Bucket exists and we have access
+		return nil // Bucket exists and we have access.
 	}
 
 	p.log.Info("S3 Bucket %s does not exist, creating in region %s...", bucketName, region)
@@ -54,7 +56,7 @@ func (p *AWSProvider) ensureBucketExists(ctx context.Context, client *s3.Client,
 		Bucket: aws.String(bucketName),
 	}
 
-	// S3 US-EAST-1 (us-east-1) does not require a LocationConstraint
+	// S3 US-EAST-1 (us-east-1) does not require a LocationConstraint.
 	if region != "us-east-1" {
 		createInput.CreateBucketConfiguration = &s3Types.CreateBucketConfiguration{
 			LocationConstraint: s3Types.BucketLocationConstraint(region),
@@ -67,6 +69,7 @@ func (p *AWSProvider) ensureBucketExists(ctx context.Context, client *s3.Client,
 	}
 
 	p.log.Info("S3 Bucket %s created successfully.", bucketName)
+
 	return nil
 }
 
@@ -86,18 +89,22 @@ func (p *AWSProvider) uploadAssetWithRetry(ctx context.Context, uploader s3Objec
 			ContentType:  aws.String(asset.ContentType),
 			CacheControl: aws.String(asset.CacheControl),
 		})
+
 		closeErr := file.Close()
 		if err == nil {
 			if closeErr != nil {
 				return fmt.Errorf("uploaded %s but failed to close local file: %w", asset.S3Key, closeErr)
 			}
+
 			return nil
 		}
+
 		if closeErr != nil {
 			p.log.Warn("Failed to close local asset %s after upload attempt %d: %v", asset.LocalPath, attempt, closeErr)
 		}
 
 		lastErr = err
+
 		if attempt == s3UploadMaxAttempts {
 			break
 		}
@@ -121,13 +128,15 @@ func (p *AWSProvider) DeployStatic(ctx context.Context, pkg *packaging.PackageRe
 
 	if bucketName == "" {
 		p.log.Info("S3 Bucket not specified and auto-naming failed, skipping static sync.")
+
 		return nil
 	}
 
 	client := s3.NewFromConfig(p.cfg)
 
-	// Ensure bucket exists before uploading
-	if err := p.ensureBucketExists(ctx, client, bucketName, appCfg.Serverless.Region); err != nil {
+	// Ensure bucket exists before uploading.
+	err := p.ensureBucketExists(ctx, client, bucketName, appCfg.Serverless.Region)
+	if err != nil {
 		return fmt.Errorf("failed to ensure S3 bucket exists: %w", err)
 	}
 
@@ -138,19 +147,21 @@ func (p *AWSProvider) DeployStatic(ctx context.Context, pkg *packaging.PackageRe
 			p.verboseLog("  Uploading s3://%s/%s (%s, %s)", bucketName, filepath.ToSlash(asset.S3Key), asset.ContentType, formatBytes(info.Size()))
 		}
 
-		if err := p.uploadAssetWithRetry(ctx, uploader, bucketName, asset); err != nil {
+		err := p.uploadAssetWithRetry(ctx, uploader, bucketName, asset)
+		if err != nil {
 			p.log.Warn("%v", err)
 		}
 	}
 
 	p.log.Info("Static assets successfully synced to S3.")
+
 	return nil
 }
 
 // emptyS3Bucket deletes all objects AND all versions/delete-markers so the
 // bucket can subsequently be deleted even when versioning is enabled.
 func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, bucketName string) error {
-	// Delete all object versions and delete markers
+	// Delete all object versions and delete markers.
 	versionPager := s3.NewListObjectVersionsPaginator(client, &s3.ListObjectVersionsInput{
 		Bucket: aws.String(bucketName),
 	})
@@ -158,10 +169,10 @@ func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, buck
 	for versionPager.HasMorePages() {
 		page, err := versionPager.NextPage(ctx)
 		if err != nil {
-			var noSuchBucket *s3Types.NoSuchBucket
-			if errors.As(err, &noSuchBucket) {
+			if _, ok := errors.AsType[*s3Types.NoSuchBucket](err); ok {
 				return nil
 			}
+
 			return err
 		}
 
@@ -173,6 +184,7 @@ func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, buck
 				VersionId: v.VersionId,
 			})
 		}
+
 		for _, dm := range page.DeleteMarkers {
 			objects = append(objects, s3Types.ObjectIdentifier{
 				Key:       dm.Key,
@@ -195,7 +207,7 @@ func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, buck
 		}
 	}
 
-	// Also sweep non-versioned objects (buckets without versioning)
+	// Also sweep non-versioned objects (buckets without versioning).
 	listPager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucketName),
 	})
@@ -203,10 +215,10 @@ func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, buck
 	for listPager.HasMorePages() {
 		page, err := listPager.NextPage(ctx)
 		if err != nil {
-			var noSuchBucket *s3Types.NoSuchBucket
-			if errors.As(err, &noSuchBucket) {
+			if _, ok := errors.AsType[*s3Types.NoSuchBucket](err); ok {
 				return nil
 			}
+
 			return err
 		}
 
@@ -251,7 +263,7 @@ func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName
 		"Action": []string{"s3:GetObject", "s3:ListBucket"},
 		"Resource": []string{
 			fmt.Sprintf("arn:aws:s3:::%s/*", bucketName),
-			fmt.Sprintf("arn:aws:s3:::%s", bucketName),
+			"arn:aws:s3:::" + bucketName,
 		},
 		"Condition": map[string]any{
 			"StringEquals": map[string]any{
@@ -260,22 +272,25 @@ func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName
 		},
 	}
 
-	// Attempt to read existing policy
+	// Attempt to read existing policy.
 	var existingStatements []any
+
 	getPolicyOut, err := client.GetBucketPolicy(ctx, &s3.GetBucketPolicyInput{
 		Bucket: aws.String(bucketName),
 	})
 	if err == nil && getPolicyOut.Policy != nil {
 		var existing map[string]any
-		if jsonErr := json.Unmarshal([]byte(*getPolicyOut.Policy), &existing); jsonErr == nil {
+		jsonErr := json.Unmarshal([]byte(*getPolicyOut.Policy), &existing)
+		if jsonErr == nil {
 			if stmts, ok := existing["Statement"].([]any); ok {
-				// Filter out any previous OAC statement so we don't accumulate duplicates
+				// Filter out any previous OAC statement so we don't accumulate duplicates.
 				for _, s := range stmts {
 					if sm, ok := s.(map[string]any); ok {
 						if sm["Sid"] == oacSid {
 							continue
 						}
 					}
+
 					existingStatements = append(existingStatements, s)
 				}
 			}
@@ -300,6 +315,7 @@ func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName
 	}
 
 	p.log.Info("S3 Bucket Policy updated to allow CloudFront OAC access.")
+
 	return nil
 }
 
@@ -347,9 +363,11 @@ func detectContentType(path string) string {
 	if ct, ok := webMimeTypes[ext]; ok {
 		return ct
 	}
+
 	if ct := mime.TypeByExtension(ext); ct != "" {
 		return ct
 	}
+
 	return "application/octet-stream"
 }
 
@@ -382,6 +400,7 @@ func (m *deploymentManifest) normalize() {
 			m.Entries = append(m.Entries, DeploymentEntry{S3Key: key})
 		}
 	}
+
 	m.Deployments = nil
 	m.SchemaVersion = 2
 }
@@ -398,20 +417,22 @@ const manifestMaxHistory = 5
 // is a no-op.
 func selectRollbackTarget(history []DeploymentEntry, opts core.RollbackOptions) (DeploymentEntry, error) {
 	if len(history) == 0 {
-		return DeploymentEntry{}, fmt.Errorf("no deployment history available; ship your app first")
+		return DeploymentEntry{}, errors.New("no deployment history available; ship your app first")
 	}
 
 	if opts.ToCommit != "" {
 		needle := strings.ToLower(strings.TrimSpace(opts.ToCommit))
 		// Walk newest-first so a prefix collision picks the most recent build of that commit.
-		for i := len(history) - 1; i >= 0; i-- {
+		for i, h := range slices.Backward(history) {
 			if i == len(history)-1 {
-				continue // skip the active deployment
+				continue // skip the active deployment.
 			}
-			if strings.HasPrefix(strings.ToLower(history[i].GitCommit), needle) {
-				return history[i], nil
+
+			if strings.HasPrefix(strings.ToLower(h.GitCommit), needle) {
+				return h, nil
 			}
 		}
+
 		return DeploymentEntry{}, fmt.Errorf("commit %q not found in deployment history (retention=%d). Older deployments may have been pruned", opts.ToCommit, manifestMaxHistory)
 	}
 
@@ -419,9 +440,11 @@ func selectRollbackTarget(history []DeploymentEntry, opts core.RollbackOptions) 
 	if steps <= 0 {
 		steps = 1
 	}
+
 	if len(history) < steps+1 {
 		return DeploymentEntry{}, fmt.Errorf("not enough deployment history to rollback %d step(s) (found %d, need at least %d). Ship your app more times or use a smaller --steps", steps, len(history), steps+1)
 	}
+
 	return history[len(history)-1-steps], nil
 }
 
@@ -431,9 +454,11 @@ func shortCommit(full string) string {
 	if len(full) >= 7 {
 		return full[:7]
 	}
+
 	if full == "" {
 		return "nogit"
 	}
+
 	return full
 }
 
@@ -447,13 +472,18 @@ func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functio
 	client := s3.NewFromConfig(p.cfg)
 
 	timestamp := time.Now().UTC().Format("20060102T150405Z")
-	var commit, generatedAt string
-	var dirty bool
+
+	var (
+		commit, generatedAt string
+		dirty               bool
+	)
+
 	if meta != nil {
 		commit = meta.GitCommit
 		dirty = meta.GitDirty
 		generatedAt = meta.GeneratedAt
 	}
+
 	zipKey := fmt.Sprintf("deployments/%s/%s-%s.zip", functionName, timestamp, shortCommit(commit))
 
 	zipFile, err := os.Open(zipPath) // #nosec G304 — zipPath is the packager's own temp output
@@ -461,6 +491,7 @@ func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functio
 		return "", fmt.Errorf("failed to open lambda zip %s: %w", zipPath, err)
 	}
 	defer zipFile.Close()
+
 	info, err := zipFile.Stat()
 	if err != nil {
 		return "", fmt.Errorf("failed to stat lambda zip %s: %w", zipPath, err)
@@ -477,21 +508,24 @@ func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functio
 		return "", fmt.Errorf("failed to upload lambda zip to S3: %w", err)
 	}
 
-	// Update manifest
+	// Update manifest.
 	manifestKey := fmt.Sprintf("deployments/%s/history.json", functionName)
 	manifest := &deploymentManifest{}
 
-	// Try to read existing manifest
+	// Try to read existing manifest.
 	getOut, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(manifestKey),
 	})
 	if err == nil {
-		if jsonErr := json.NewDecoder(getOut.Body).Decode(manifest); jsonErr != nil {
-			manifest = &deploymentManifest{} // reset on parse error
+		jsonErr := json.NewDecoder(getOut.Body).Decode(manifest)
+		if jsonErr != nil {
+			manifest = &deploymentManifest{} // reset on parse error.
 		}
+
 		getOut.Body.Close()
 	}
+
 	manifest.normalize()
 
 	manifest.Entries = append(manifest.Entries, DeploymentEntry{
@@ -500,12 +534,13 @@ func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functio
 		GitDirty:    dirty,
 		GeneratedAt: generatedAt,
 	})
-	// Trim to max history
+	// Trim to max history.
 	if len(manifest.Entries) > manifestMaxHistory {
 		manifest.Entries = manifest.Entries[len(manifest.Entries)-manifestMaxHistory:]
 	}
 
 	manifestBytes, _ := json.Marshal(manifest)
+
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(bucketName),
 		Key:         aws.String(manifestKey),
@@ -539,6 +574,8 @@ func (p *AWSProvider) getLambdaDeploymentHistory(ctx context.Context, bucketName
 	if err := json.NewDecoder(out.Body).Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("failed to parse deployment manifest: %w", err)
 	}
+
 	manifest.normalize()
+
 	return manifest.Entries, nil
 }

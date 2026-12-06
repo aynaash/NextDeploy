@@ -1,4 +1,4 @@
-// Package server handles vps deployemtn and connections
+// Package server handles vps deployemtn and connections.
 package server
 
 import (
@@ -48,7 +48,8 @@ func New(opts ...ServerOption) (*ServerStruct, error) {
 	}
 
 	for _, opt := range opts {
-		if err := opt(s); err != nil {
+		err := opt(s)
+		if err != nil {
 			return nil, fmt.Errorf("failed to apply option: %w", err)
 		}
 	}
@@ -62,8 +63,11 @@ func WithConfig() ServerOption {
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %w", err)
 		}
+
 		s.config = cfg
+
 		serverlogger.Info("Configuration loaded successfully")
+
 		return nil
 	}
 }
@@ -71,6 +75,7 @@ func WithConfig() ServerOption {
 func WithDaemon() ServerOption {
 	return func(s *ServerStruct) error {
 		serverlogger.Debug("Writing NextDeploy Agent connection here")
+
 		return nil
 	}
 }
@@ -78,9 +83,11 @@ func WithDaemon() ServerOption {
 func WithSSH() ServerOption {
 	return func(s *ServerStruct) error {
 		if s.config == nil || len(s.config.Servers) == 0 {
-			return fmt.Errorf("the server configuration is not loaded or no servers configured")
+			return errors.New("the server configuration is not loaded or no servers configured")
 		}
-		if err := config.ValidateServers(s.config.Servers); err != nil {
+
+		err := config.ValidateServers(s.config.Servers)
+		if err != nil {
 			return err
 		}
 
@@ -88,6 +95,7 @@ func WithSSH() ServerOption {
 		defer s.mu.Unlock()
 
 		var wg sync.WaitGroup
+
 		errChan := make(chan error, len(s.config.Servers))
 		serverlogger.Info("The config.Servers value at with withssh function is :%v", s.config.Servers)
 
@@ -95,11 +103,14 @@ func WithSSH() ServerOption {
 			wg.Add(1)
 			go func(cfg config.ServerConfig) {
 				defer wg.Done()
+
 				client, err := connectSSH(cfg)
 				if err != nil {
 					errChan <- fmt.Errorf("server %s: %w", cfg.Name, err)
+
 					return
 				}
+
 				s.sshClients[cfg.Name] = client
 				serverlogger.Info("Successfully connected to server %s (%s)", cfg.Name, cfg.Host)
 			}(serverCfg)
@@ -115,26 +126,30 @@ func WithSSH() ServerOption {
 
 		if len(errs) > 0 {
 			serverlogger.Debug("errs look like this %s:", errs)
+
 			return fmt.Errorf("failed to connect to some servers: %v", errs)
 		}
+
 		return nil
 	}
 }
 
 func (s *ServerStruct) GetDeploymentServer() (string, error) {
 	if s.config == nil || len(s.config.Servers) == 0 {
-		return "", fmt.Errorf("no servers configured")
+		return "", errors.New("no servers configured")
 	}
 
 	first := s.config.Servers[0]
 	if err := config.ValidateServerConfig(first); err != nil {
 		return "", err
 	}
+
 	_, err := connectSSH(first)
 	if err != nil {
 		return "", fmt.Errorf("failed to connect to deployment server %s (%s): %w",
 			first.Name, first.Host, err)
 	}
+
 	return first.Name, nil
 }
 
@@ -148,21 +163,26 @@ func (s *ServerStruct) GetDeploymentServer() (string, error) {
 // instructing operators to point their domain at the string "production".
 func (s *ServerStruct) ServerHost(name string) (string, error) {
 	if s.config == nil {
-		return "", fmt.Errorf("no configuration loaded")
+		return "", errors.New("no configuration loaded")
 	}
+
 	for _, srv := range s.config.Servers {
 		if srv.Name != name {
 			continue
 		}
-		if err := config.ValidateServerConfig(srv); err != nil {
+
+		err := config.ValidateServerConfig(srv)
+		if err != nil {
 			return "", err
 		}
+
 		return srv.Host, nil
 	}
+
 	return "", fmt.Errorf("server %q not found in nextdeploy.yml", name)
 }
 
-func AddHostToKnownHosts(ip string, knownHostsPath string) error {
+func AddHostToKnownHosts(ip, knownHostsPath string) error {
 	if net.ParseIP(ip) == nil && !isValidHostname(ip) {
 		return fmt.Errorf("invalid IP address or hostname: %s", ip)
 	}
@@ -172,20 +192,25 @@ func AddHostToKnownHosts(ip string, knownHostsPath string) error {
 		if err != nil {
 			return fmt.Errorf("failed to get home directory: %w", err)
 		}
+
 		knownHostsPath = filepath.Join(home, ".ssh", "known_hosts")
 	}
 
 	sshDir := filepath.Dir(knownHostsPath)
 	if _, err := os.Stat(sshDir); os.IsNotExist(err) {
-		if err := os.Mkdir(sshDir, 0o700); err != nil {
+		err := os.Mkdir(sshDir, 0o700)
+		if err != nil {
 			return fmt.Errorf("failed to create .ssh directory: %w", err)
 		}
 	}
 
 	// #nosec G204
 	cmd := exec.Command("ssh-keyscan", ip)
+
 	var out bytes.Buffer
+
 	cmd.Stdout = &out
+
 	err := cmd.Run()
 	if err != nil {
 		return fmt.Errorf("ssh-keyscan failed: %w", err)
@@ -214,11 +239,13 @@ func isValidHostname(hostname string) bool {
 	if len(hostname) > 253 {
 		return false
 	}
+
 	for part := range strings.SplitSeq(hostname, ".") {
 		if len(part) > 63 {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -226,9 +253,11 @@ func connectSSH(cfg config.ServerConfig) (*SSHClient, error) {
 	if err := config.ValidateServerConfig(cfg); err != nil {
 		return nil, err
 	}
+
 	if cfg.Port == 0 {
 		cfg.Port = 22
 	}
+
 	authMethods, err := getAuthMethods(cfg)
 	if err != nil {
 		return nil, err
@@ -255,6 +284,7 @@ func connectSSH(cfg config.ServerConfig) (*SSHClient, error) {
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+
 	client, err := ssh.Dial("tcp", addr, sshConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial: %w", err)
@@ -263,6 +293,7 @@ func connectSSH(cfg config.ServerConfig) (*SSHClient, error) {
 	sftpClient, err := sftp.NewClient(client)
 	if err != nil {
 		_ = client.Close()
+
 		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
 	}
 
@@ -287,8 +318,10 @@ func getAuthMethods(cfg config.ServerConfig) ([]ssh.AuthMethod, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to get user home directory: %w", err)
 		}
+
 		expandedPath = filepath.Join(home, expandedPath[1:])
 	}
+
 	expandedPath = os.ExpandEnv(expandedPath)
 
 	serverlogger.Debug("Key path resolution: %s -> %s", cfg.KeyPath, expandedPath)
@@ -312,6 +345,7 @@ func getAuthMethods(cfg config.ServerConfig) ([]ssh.AuthMethod, error) {
 			return nil, fmt.Errorf("failed to parse SSH private key: %w", err)
 		}
 	}
+
 	authMethods = append(authMethods, ssh.PublicKeys(signer))
 
 	if cfg.Password != "" {
@@ -353,6 +387,7 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	_ = f.Close()
 
 	initialCallback, err := knownhosts.New(knownHostsPath)
@@ -376,6 +411,7 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 				fingerprint := ssh.FingerprintSHA256(key)
 				if strict {
 					serverlogger.Error("Refusing to connect to unknown host %s (%s): strict host-key checking is on and the key is not pinned in known_hosts.", hostname, fingerprint)
+
 					return fmt.Errorf("unknown host %s: strict host-key checking rejected an unpinned key (%s)", hostname, fingerprint)
 				}
 				// TOFU: trust on first use, but log loudly — this connection had
@@ -388,16 +424,22 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 					return err
 				}
 				defer f.Close()
+
 				knownHostsLine := knownhosts.Line([]string{hostname}, key)
+
 				_, err = f.WriteString(knownHostsLine + "\n")
 				if err != nil {
 					return err
 				}
+
 				return nil
 			}
+
 			serverlogger.Error("Host key verification failed for %s: %v", hostname, err)
+
 			return err
 		}
+
 		return nil
 	}, nil
 }
@@ -415,8 +457,10 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 	if err != nil {
 		return "", err
 	}
+
 	client.mu.Lock()
 	defer client.mu.Unlock()
+
 	session, err := client.Client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("failed to create session: %w", err)
@@ -425,12 +469,15 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 
 	if stdin != nil {
 		var stdinPipe io.WriteCloser
+
 		stdinPipe, err = session.StdinPipe()
 		if err != nil {
 			return "", fmt.Errorf("failed to get stdin pipe: %w", err)
 		}
+
 		go func() {
 			defer stdinPipe.Close()
+
 			_, _ = io.Copy(stdinPipe, stdin)
 		}()
 	}
@@ -448,22 +495,26 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 	output := &bytes.Buffer{}
 
 	var stdoutWriters []io.Writer
+
 	stdoutWriters = append(stdoutWriters, output)
 	if stream != nil {
 		stdoutWriters = append(stdoutWriters, stream)
 	}
+
 	stdoutMulti := io.MultiWriter(stdoutWriters...)
 
 	// stderr is ALWAYS captured, even when the caller passes stream == nil to
 	// collect stdout only. stdout is the result you parse; stderr is the
-	// diagnosis you show a human. Discarding it (the old behaviour) reduced
+	// diagnosis you show a human. Discarding it (the old behavior) reduced
 	// every remote failure to a bare "exited with status 1" with the daemon's
 	// actual explanation thrown away.
 	stderrTail := &tailBuffer{limit: stderrTailLimit}
+
 	stderrWriters := []io.Writer{stderrTail}
 	if stream != nil {
 		stderrWriters = append(stderrWriters, stream)
 	}
+
 	stderrMulti := io.MultiWriter(stderrWriters...)
 
 	err = session.Start(command)
@@ -476,15 +527,18 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 
 	go func() {
 		defer wg.Done()
+
 		_, _ = io.Copy(stdoutMulti, stdoutPipe)
 	}()
 
 	go func() {
 		defer wg.Done()
+
 		_, _ = io.Copy(stderrMulti, stderrPipe)
 	}()
 
 	done := make(chan struct{})
+
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -494,6 +548,7 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 	}()
 
 	err = session.Wait()
+
 	close(done)
 	wg.Wait()
 
@@ -505,10 +560,12 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 		if msg := strings.TrimSpace(stderrTail.String()); msg != "" {
 			return output.String(), fmt.Errorf("command failed: %w: %s", err, msg)
 		}
+
 		return output.String(), fmt.Errorf("command failed: %w", err)
 	}
 
 	serverlogger.Debug("Executed command on %s: %s", serverName, command)
+
 	return output.String(), nil
 }
 
@@ -528,10 +585,12 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	if len(p) > t.limit {
 		p = p[len(p)-t.limit:]
 	}
+
 	t.buf = append(t.buf, p...)
 	if over := len(t.buf) - t.limit; over > 0 {
 		t.buf = t.buf[over:]
 	}
+
 	return n, nil
 }
 
@@ -555,6 +614,7 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 
 	remoteDir := filepath.Dir(remotePath)
 	serverlogger.Info("Preparing remote upload directory %s on %s", remoteDir, serverName)
+
 	if err := client.SFTPClient.MkdirAll(remoteDir); err != nil {
 		return fmt.Errorf("failed to create remote directory %s: %w", remoteDir, err)
 	}
@@ -572,6 +632,7 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 	}
 
 	serverlogger.Info("Opening remote upload file %s on %s", remotePath, serverName)
+
 	remoteFile, err := client.SFTPClient.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return fmt.Errorf("failed to open remote file %s: %w", remotePath, err)
@@ -579,12 +640,13 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 
 	progress := &uploadProgressWriter{writer: remoteFile}
 	progressDone := make(chan struct{})
+
 	var progressWG sync.WaitGroup
-	progressWG.Add(1)
-	go func() {
-		defer progressWG.Done()
+
+	progressWG.Go(func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+
 		for {
 			select {
 			case <-ticker.C:
@@ -595,33 +657,44 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 				return
 			}
 		}
-	}()
+	})
 
 	_, copyErr := io.Copy(progress, contextReader{ctx: ctx, reader: localFile})
+
 	close(progressDone)
 	progressWG.Wait()
+
 	closeErr := remoteFile.Close()
+
 	if copyErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
 			return errors.Join(
 				fmt.Errorf("upload canceled after %d/%d bytes: %w", progress.written.Load(), localInfo.Size(), ctxErr),
 				copyErr,
 			)
 		}
+
 		removeErr := client.SFTPClient.Remove(remotePath)
+
 		return errors.Join(fmt.Errorf("failed to upload %s to %s:%s: %w", localPath, serverName, remotePath, copyErr),
 			closeErr, removeErr)
 	}
+
 	if closeErr != nil {
 		return fmt.Errorf("failed to close remote file %s: %w", remotePath, closeErr)
 	}
+
 	if err := ctx.Err(); err != nil {
 		removeErr := client.SFTPClient.Remove(remotePath)
+
 		return errors.Join(fmt.Errorf("upload canceled: %w", err), removeErr)
 	}
 
 	client.LastUsed = time.Now()
+
 	serverlogger.Info("Uploaded %s to %s:%s (SFTP)", localPath, serverName, remotePath)
+
 	return nil
 }
 
@@ -633,6 +706,7 @@ type uploadProgressWriter struct {
 func (w *uploadProgressWriter) Write(p []byte) (int, error) {
 	n, err := w.writer.Write(p)
 	w.written.Add(int64(n))
+
 	return n, err
 }
 
@@ -640,20 +714,24 @@ func uploadPercent(written, total int64) float64 {
 	if total <= 0 {
 		return 0
 	}
+
 	return float64(written) / float64(total) * 100
 }
 
 func closeOnContextCancellation(ctx context.Context, closeConn func() error) func() {
 	done := make(chan struct{})
+
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
+
 		select {
 		case <-ctx.Done():
 			_ = closeConn()
 		case <-done:
 		}
 	}()
+
 	return func() {
 		close(done)
 		<-watcherDone
@@ -666,9 +744,11 @@ type contextReader struct {
 }
 
 func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
+	err := r.ctx.Err()
+	if err != nil {
 		return 0, err
 	}
+
 	return r.reader.Read(p)
 }
 
@@ -700,7 +780,9 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 	}
 
 	client.LastUsed = time.Now()
+
 	serverlogger.Info("Downloaded %s:%s to %s", serverName, remotePath, localPath)
+
 	return nil
 }
 
@@ -725,6 +807,7 @@ func (s *ServerStruct) PingServer(serverName string) error {
 	}
 
 	client.LastUsed = time.Now()
+
 	return nil
 }
 
@@ -733,14 +816,18 @@ func (s *ServerStruct) CloseSSHConnection() error {
 	defer s.mu.Unlock()
 
 	var errs []error
+
 	for name, client := range s.sshClients {
 		client.mu.Lock()
 		if client.SFTPClient != nil {
-			if err := client.SFTPClient.Close(); err != nil {
+			err := client.SFTPClient.Close()
+			if err != nil {
 				errs = append(errs, fmt.Errorf("error closing SFTP client for %s: %w", name, err))
 			}
 		}
-		if err := client.Client.Close(); err != nil {
+
+		err := client.Client.Close()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("error closing SSH client for %s: %w", name, err))
 		}
 		client.mu.Unlock()
@@ -750,6 +837,7 @@ func (s *ServerStruct) CloseSSHConnection() error {
 	if len(errs) > 0 {
 		return fmt.Errorf("errors while closing connections: %v", errs)
 	}
+
 	return nil
 }
 
@@ -761,6 +849,7 @@ func (s *ServerStruct) getSSHClient(serverName string) (*SSHClient, error) {
 	if !ok {
 		return nil, fmt.Errorf("server %s not found", serverName)
 	}
+
 	return client, nil
 }
 
@@ -769,13 +858,15 @@ func (s *ServerStruct) Reconnect(serverName string) error {
 	defer s.mu.Unlock()
 
 	if s.config == nil {
-		return fmt.Errorf("configuration not loaded")
+		return errors.New("configuration not loaded")
 	}
 
 	var serverCfg *config.ServerConfig
+
 	for _, cfg := range s.config.Servers {
 		if cfg.Name == serverName {
 			serverCfg = &cfg
+
 			break
 		}
 	}
@@ -789,6 +880,7 @@ func (s *ServerStruct) Reconnect(serverName string) error {
 		if oldClient.SFTPClient != nil {
 			_ = oldClient.SFTPClient.Close()
 		}
+
 		_ = oldClient.Client.Close()
 		oldClient.mu.Unlock()
 	}
@@ -800,6 +892,7 @@ func (s *ServerStruct) Reconnect(serverName string) error {
 
 	s.sshClients[serverName] = client
 	serverlogger.Info("Reconnected to server %s", serverName)
+
 	return nil
 }
 
@@ -811,6 +904,7 @@ func (s *ServerStruct) ListServers() []string {
 	for name := range s.sshClients {
 		servers = append(servers, name)
 	}
+
 	return servers
 }
 
@@ -827,6 +921,7 @@ func (s *ServerStruct) GetServerStatus(serverName string, stream io.Writer) (str
 	if err != nil {
 		return "disconnected", nil
 	}
+
 	_ = session.Close()
 
 	uptime, err := s.ExecuteCommand(context.Background(), serverName, "uptime", stream)

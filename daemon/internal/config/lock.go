@@ -21,10 +21,12 @@ func ReadBuildLock(filePath string) (*BuildLock, error) {
 	}
 
 	var buildLock BuildLock
+
 	err = json.Unmarshal(data, &buildLock)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse build.lock JSON: %w", err)
 	}
+
 	return &buildLock, nil
 }
 
@@ -33,5 +35,6 @@ func GetGitCommit(filePath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	return buildLock.GitCommit, nil
 }

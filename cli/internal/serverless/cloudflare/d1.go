@@ -34,6 +34,7 @@ func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.C
 	if err != nil {
 		return "", fmt.Errorf("list d1 databases: %w", err)
 	}
+
 	if id == "" {
 		params := d1.DatabaseNewParams{
 			AccountID: cloudflare.F(p.accountID),
@@ -42,11 +43,14 @@ func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.C
 		if decl.LocationHint != "" {
 			params.PrimaryLocationHint = cloudflare.F(d1.DatabaseNewParamsPrimaryLocationHint(decl.LocationHint))
 		}
+
 		created, err := p.cf.D1.Database.New(ctx, params)
 		if err != nil {
 			return "", fmt.Errorf("create d1 database %q: %w", decl.Name, err)
 		}
+
 		id = created.UUID
+
 		p.markCreated("d1", decl.Name)
 		p.log.Info("D1 database created: %s (uuid=%s)", decl.Name, id)
 	} else {
@@ -62,14 +66,17 @@ func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.C
 		}); err != nil {
 			return "", fmt.Errorf("d1 %q read_replication=%s: %w", decl.Name, decl.ReadReplication, err)
 		}
+
 		p.log.Info("D1 %s: read_replication=%s", decl.Name, decl.ReadReplication)
 	}
 
 	if decl.MigrationsDir != "" {
-		if err := p.applyD1Migrations(ctx, id, decl); err != nil {
+		err := p.applyD1Migrations(ctx, id, decl)
+		if err != nil {
 			return "", fmt.Errorf("d1 %q migrations: %w", decl.Name, err)
 		}
 	}
+
 	return id, nil
 }
 
@@ -87,13 +94,17 @@ func (p *CloudflareProvider) findD1ID(ctx context.Context, name string) (string,
 			return db.UUID, nil
 		}
 	}
-	if err := iter.Err(); err != nil {
+
+	err := iter.Err()
+	if err != nil {
 		var apiErr *cloudflare.Error
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 			return "", nil
 		}
+
 		return "", err
 	}
+
 	return "", nil
 }
 
@@ -105,8 +116,10 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 	if err != nil {
 		return err
 	}
+
 	if len(files) == 0 {
 		p.log.Info("D1 %s: no .sql migrations in %s", decl.Name, decl.MigrationsDir)
+
 		return nil
 	}
 
@@ -127,11 +140,13 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 	pending := pendingMigrations(files, applied)
 	if len(pending) == 0 {
 		p.log.Info("D1 %s: migrations up to date (%d applied)", decl.Name, len(applied))
+
 		return nil
 	}
 
 	for _, path := range pending {
 		name := filepath.Base(path)
+
 		sqlBytes, err := os.ReadFile(path) // #nosec G304 — migration path from the configured dir
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
@@ -143,14 +158,17 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 		if body != "" && !strings.HasSuffix(body, ";") {
 			body += ";"
 		}
+
 		combined := body + fmt.Sprintf(
 			"\nINSERT OR IGNORE INTO %s (name, applied_at) VALUES (%s, datetime('now'));",
 			migrationsTable, sqlQuote(name))
 		if err := p.d1Exec(ctx, dbID, combined); err != nil {
 			return fmt.Errorf("apply migration %s: %w", name, err)
 		}
+
 		p.log.Info("D1 %s: applied migration %s", decl.Name, name)
 	}
+
 	return nil
 }
 
@@ -167,6 +185,7 @@ func (p *CloudflareProvider) d1Exec(ctx context.Context, dbID, sql string) error
 		AccountID: cloudflare.F(p.accountID),
 		Body:      d1.DatabaseQueryParamsBodyD1SingleQuery{Sql: cloudflare.F(sql)},
 	})
+
 	return err
 }
 
@@ -179,9 +198,11 @@ func (p *CloudflareProvider) adoptWranglerMigrations(ctx context.Context, dbID, 
 	if err != nil {
 		return fmt.Errorf("check for wrangler migrations table: %w", err)
 	}
+
 	if !exists {
 		return nil
 	}
+
 	sql := fmt.Sprintf(
 		"INSERT OR IGNORE INTO %s (name, applied_at) SELECT name, COALESCE(applied_at, datetime('now')) FROM %s WHERE name IS NOT NULL;",
 		migrationsTable, wranglerMigrationsTable,
@@ -189,7 +210,9 @@ func (p *CloudflareProvider) adoptWranglerMigrations(ctx context.Context, dbID, 
 	if err := p.d1Exec(ctx, dbID, sql); err != nil {
 		return fmt.Errorf("copy wrangler migrations: %w", err)
 	}
+
 	p.log.Info("D1 %s: adopted existing migrations from Wrangler (%s)", dbName, wranglerMigrationsTable)
+
 	return nil
 }
 
@@ -204,11 +227,13 @@ func (p *CloudflareProvider) d1TableExists(ctx context.Context, dbID, table stri
 	if err != nil {
 		return false, err
 	}
+
 	for _, qr := range page.Result {
 		if len(qr.Results) > 0 {
 			return true, nil
 		}
 	}
+
 	return false, nil
 }
 
@@ -217,19 +242,23 @@ func (p *CloudflareProvider) d1TableExists(ctx context.Context, dbID, table stri
 // creating tables — safe for read-only `nextdeploy plan`.
 func (p *CloudflareProvider) queryAppliedMigrationsReadOnly(ctx context.Context, dbID string) (map[string]bool, error) {
 	applied := map[string]bool{}
+
 	hasND, err := p.d1TableExists(ctx, dbID, migrationsTable)
 	if err != nil {
 		return nil, err
 	}
+
 	if hasND {
 		m, err := p.queryAppliedMigrations(ctx, dbID)
 		if err != nil {
 			return nil, err
 		}
+
 		for k := range m {
 			applied[k] = true
 		}
 	}
+
 	hasWrangler, err := p.d1TableExists(ctx, dbID, wranglerMigrationsTable)
 	if err == nil && hasWrangler {
 		page, qErr := p.cf.D1.Database.Query(ctx, dbID, d1.DatabaseQueryParams{
@@ -244,6 +273,7 @@ func (p *CloudflareProvider) queryAppliedMigrationsReadOnly(ctx context.Context,
 			}
 		}
 	}
+
 	return applied, nil
 }
 
@@ -256,16 +286,19 @@ func (p *CloudflareProvider) queryAppliedMigrations(ctx context.Context, dbID st
 	if err != nil {
 		return nil, err
 	}
+
 	applied := map[string]bool{}
+
 	for _, qr := range page.Result {
 		for n := range parseAppliedMigrations(qr.Results) {
 			applied[n] = true
 		}
 	}
+
 	return applied, nil
 }
 
-// --- pure helpers (no network) -------------------------------------------------
+// --- pure helpers (no network) -------------------------------------------------.
 
 // sortedMigrationFiles returns absolute paths of *.sql files in dir, sorted by
 // basename so numbered files (drizzle-kit: 0000_x.sql, 0001_y.sql) apply in order.
@@ -274,18 +307,23 @@ func sortedMigrationFiles(dir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read migrations dir %q: %w", dir, err)
 	}
+
 	var files []string
+
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
+
 		if strings.EqualFold(filepath.Ext(e.Name()), ".sql") {
 			files = append(files, filepath.Join(dir, e.Name()))
 		}
 	}
+
 	sort.Slice(files, func(i, j int) bool {
 		return filepath.Base(files[i]) < filepath.Base(files[j])
 	})
+
 	return files, nil
 }
 
@@ -293,11 +331,13 @@ func sortedMigrationFiles(dir string) ([]string, error) {
 // the applied set.
 func pendingMigrations(files []string, applied map[string]bool) []string {
 	var pending []string
+
 	for _, f := range files {
 		if !applied[filepath.Base(f)] {
 			pending = append(pending, f)
 		}
 	}
+
 	return pending
 }
 
@@ -305,14 +345,17 @@ func pendingMigrations(files []string, applied map[string]bool) []string {
 // Rows arrive as []interface{} of map[string]interface{} (JSON object per row).
 func parseAppliedMigrations(rows []any) map[string]bool {
 	out := map[string]bool{}
+
 	for _, row := range rows {
 		m, ok := row.(map[string]any)
 		if !ok {
 			continue
 		}
+
 		if name, ok := m["name"].(string); ok && name != "" {
 			out[name] = true
 		}
 	}
+
 	return out
 }

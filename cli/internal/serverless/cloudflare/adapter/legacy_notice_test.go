@@ -32,18 +32,21 @@ func TestLegacyEngineNotice(t *testing.T) {
 
 func TestEvaluateFeatureCapabilities_LegacyRoutingIsUnsupported(t *testing.T) {
 	features := nextcompile.ManifestFeatures{Middleware: true, Proxy: true, I18n: true}
+
 	status := func(engine nextcompile.Engine, name string) CapabilityStatus {
 		for _, c := range evaluateFeatureCapabilities(engine, features, nil) {
 			if c.Feature == name {
 				return c.Status
 			}
 		}
+
 		return ""
 	}
 	for _, name := range []string{"middleware", "proxy", "i18n"} {
 		if got := status(nextcompile.EngineLegacy, name); got != CapabilityUnsupported {
 			t.Errorf("legacy %s = %q, want unsupported", name, got)
 		}
+
 		if got := status(nextcompile.EngineNextServer, name); got != CapabilitySupported {
 			t.Errorf("nextserver %s = %q, want supported", name, got)
 		}
@@ -58,10 +61,12 @@ func TestBuildCompatibilityReport_LegacyBuildCarriesUpgradeNotice(t *testing.T) 
 			1024, 512, "sha", time.Millisecond, time.Millisecond, time.Millisecond,
 		)
 	}
+
 	legacy := report(nextcompile.EngineLegacy)
 	if len(legacy.Warnings) == 0 || !strings.Contains(legacy.Warnings[0], "next build --turbopack") {
 		t.Fatalf("legacy build must lead its warnings with the upgrade notice, got %q", legacy.Warnings)
 	}
+
 	for _, w := range report(nextcompile.EngineNextServer).Warnings {
 		if strings.Contains(w, "Turbopack by default") {
 			t.Fatalf("nextserver build must not get the upgrade notice: %q", w)

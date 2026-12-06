@@ -9,7 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,6 +31,7 @@ type BenchmarkMetrics struct {
 
 func (m *BenchmarkMetrics) Record(statusCode int, duration time.Duration, hostname string) {
 	atomic.AddUint64(&m.TotalRequests, 1)
+
 	if statusCode == http.StatusOK {
 		atomic.AddUint64(&m.Success200, 1)
 	} else if statusCode >= 500 {
@@ -40,6 +41,7 @@ func (m *BenchmarkMetrics) Record(statusCode int, duration time.Duration, hostna
 	}
 
 	m.mu.Lock()
+
 	m.Latencies = append(m.Latencies, duration)
 	if hostname != "" {
 		m.NodeHits[hostname]++
@@ -55,14 +57,13 @@ func (m *BenchmarkMetrics) Summary() string {
 		return "No requests recorded"
 	}
 
-	sort.Slice(m.Latencies, func(i, j int) bool {
-		return m.Latencies[i] < m.Latencies[j]
-	})
+	slices.Sort(m.Latencies)
 
 	var sum time.Duration
 	for _, l := range m.Latencies {
 		sum += l
 	}
+
 	avg := sum / time.Duration(len(m.Latencies))
 	p50 := m.Latencies[len(m.Latencies)*50/100]
 	p95 := m.Latencies[len(m.Latencies)*95/100]
@@ -90,11 +91,12 @@ func TestClusterConnectivity(t *testing.T) {
 		t.Skipf("Skipping live cluster test (test_ed25519 not found; run with Docker cluster active): %v", err)
 	}
 
-	// Quick check if cluster port is open before running subtests
+	// Quick check if cluster port is open before running subtests.
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:2201", 1*time.Second)
 	if err != nil {
 		t.Skipf("Cluster nodes not running on 127.0.0.1:2201 (%v). Run ./scripts/run-linux-stress-test.sh to start the cluster.", err)
 	}
+
 	conn.Close()
 
 	signer, err := ssh.ParsePrivateKey(keyBytes)
@@ -121,6 +123,7 @@ func TestClusterConnectivity(t *testing.T) {
 	for _, node := range nodes {
 		t.Run(node.name, func(t *testing.T) {
 			addr := fmt.Sprintf("127.0.0.1:%d", node.port)
+
 			client, err := ssh.Dial("tcp", addr, sshConfig)
 			if err != nil {
 				t.Fatalf("SSH connection to %s (%s) failed: %v", node.name, addr, err)
@@ -137,20 +140,23 @@ func TestClusterConnectivity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Failed to execute nextdeployd version on %s: %v\nOutput: %s", node.name, err, output)
 			}
+
 			t.Logf("Node %s active: %s", node.name, string(output))
 		})
 	}
 
-	// Verify NGINX Load Balancer health
+	// Verify NGINX Load Balancer health.
 	t.Run("load-balancer", func(t *testing.T) {
 		resp, err := http.Get("http://127.0.0.1:8080/lb-healthz")
 		if err != nil {
 			t.Fatalf("Load balancer http://127.0.0.1:8080/lb-healthz unreachable: %v", err)
 		}
 		defer resp.Body.Close()
+
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("Load balancer health check failed with status: %d", resp.StatusCode)
 		}
+
 		t.Logf("Load balancer is healthy (HTTP 200)")
 	})
 }
@@ -161,6 +167,7 @@ func TestZeroDowntimeHighConcurrency(t *testing.T) {
 	if err != nil {
 		t.Skip("Load balancer not running, skipping stress load test")
 	}
+
 	resp.Body.Close()
 
 	metrics := &BenchmarkMetrics{
@@ -180,14 +187,13 @@ func TestZeroDowntimeHighConcurrency(t *testing.T) {
 	defer cancel()
 
 	concurrency := 40
+
 	var wg sync.WaitGroup
 
 	t.Logf("Firing sustained concurrency load (%d workers) at http://127.0.0.1:8080...", concurrency)
 
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range concurrency {
+		wg.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
@@ -199,6 +205,7 @@ func TestZeroDowntimeHighConcurrency(t *testing.T) {
 
 					if reqErr != nil {
 						metrics.Record(500, elapsed, "error")
+
 						continue
 					}
 
@@ -209,12 +216,13 @@ func TestZeroDowntimeHighConcurrency(t *testing.T) {
 						Hostname string `json:"hostname"`
 						Release  string `json:"release"`
 					}
+
 					_ = json.Unmarshal(body, &payload)
 
 					metrics.Record(r.StatusCode, elapsed, payload.Hostname)
 				}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -228,5 +236,5 @@ func TestZeroDowntimeHighConcurrency(t *testing.T) {
 	}
 }
 
-// Suppress unused compiler warning for crypto/ed25519
+// Suppress unused compiler warning for crypto/ed25519.
 var _ = ed25519.PublicKey(nil)

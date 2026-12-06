@@ -51,9 +51,11 @@ func TestIsNewer(t *testing.T) {
 	if !isNewer("1.2.4", "1.2.3") {
 		t.Fatal("1.2.4 should be newer than 1.2.3")
 	}
+
 	if isNewer("1.2.3", "1.2.3") {
 		t.Fatal("equal versions are not newer")
 	}
+
 	if isNewer("1.2.2", "1.2.3") {
 		t.Fatal("older version is not newer")
 	}
@@ -85,6 +87,7 @@ func TestSplitVer(t *testing.T) {
 		if len(got) != len(tt.want) {
 			t.Fatalf("splitVer(%q) = %v, want %v", tt.in, got, tt.want)
 		}
+
 		for i := range got {
 			if got[i] != tt.want[i] {
 				t.Fatalf("splitVer(%q) = %v, want %v", tt.in, got, tt.want)
@@ -96,13 +99,16 @@ func TestSplitVer(t *testing.T) {
 func TestParseReleaseBody(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
 		body := []byte(`{"tag_name":"v0.14.2","html_url":"https://example.test/r/v0.14.2"}`)
+
 		got, err := parseReleaseBody(body)
 		if err != nil {
 			t.Fatalf("parseReleaseBody: %v", err)
 		}
+
 		if got.TagName != "v0.14.2" {
 			t.Errorf("TagName = %q, want %q", got.TagName, "v0.14.2")
 		}
+
 		if got.HTMLURL != "https://example.test/r/v0.14.2" {
 			t.Errorf("HTMLURL = %q", got.HTMLURL)
 		}
@@ -113,16 +119,20 @@ func TestParseReleaseBody(t *testing.T) {
 		if err == nil {
 			t.Fatal("want error for empty tag_name")
 		}
+
 		var updErr *UpdateError
 		if !errors.As(err, &updErr) {
 			t.Fatalf("want *UpdateError, got %T: %v", err, err)
 		}
+
 		if updErr.Stage != "api" {
 			t.Errorf("Stage = %q, want %q", updErr.Stage, "api")
 		}
+
 		if updErr.Recoverable {
 			t.Error("empty tag must not be marked recoverable")
 		}
+
 		if got != (Release{}) {
 			t.Errorf("want zero Release on error, got %+v", got)
 		}
@@ -135,8 +145,7 @@ func TestParseReleaseBody(t *testing.T) {
 		}
 		// Must NOT be an *UpdateError: LatestRelease keys off that type to decide
 		// whether to abort or retry, and a truncated body is worth retrying.
-		var updErr *UpdateError
-		if errors.As(err, &updErr) {
+		if _, ok := errors.AsType[*UpdateError](err); ok {
 			t.Fatal("malformed json must stay retryable, not an *UpdateError")
 		}
 	})
@@ -145,10 +154,12 @@ func TestParseReleaseBody(t *testing.T) {
 func TestUpdateError(t *testing.T) {
 	t.Run("with wrapped cause", func(t *testing.T) {
 		cause := errors.New("boom")
+
 		err := &UpdateError{Stage: "download", Message: "failed", Err: cause}
 		if got, want := err.Error(), "[download] failed: boom"; got != want {
 			t.Errorf("Error() = %q, want %q", got, want)
 		}
+
 		if !errors.Is(err, cause) {
 			t.Error("Unwrap must expose the wrapped cause to errors.Is")
 		}
@@ -159,6 +170,7 @@ func TestUpdateError(t *testing.T) {
 		if got, want := err.Error(), "[api] no release tag"; got != want {
 			t.Errorf("Error() = %q, want %q", got, want)
 		}
+
 		if err.Unwrap() != nil {
 			t.Error("Unwrap of a causeless UpdateError must be nil")
 		}
@@ -189,9 +201,11 @@ func TestParseUnixTime(t *testing.T) {
 	if err != nil || !got.Equal(time.Unix(1700000000, 0)) {
 		t.Fatalf("parseUnixTime(valid) = %v, %v", got, err)
 	}
+
 	if _, err := parseUnixTime("notanumber"); err == nil {
 		t.Fatal("want error for non-numeric input")
 	}
+
 	if _, err := parseUnixTime(""); err == nil {
 		t.Fatal("want error for empty input")
 	}
@@ -202,22 +216,27 @@ func TestDownloadChecksums(t *testing.T) {
 		body := "abc123  nextdeploy_0.14.2_linux_amd64.tar.gz\n" +
 			"def456  nextdeploy_0.14.2_darwin_arm64.tar.gz\n\n" +
 			"shortline\n"
+
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, body)
 		}))
 		defer srv.Close()
 
 		dst := filepath.Join(t.TempDir(), "checksums.txt")
+
 		got, err := downloadChecksums(srv.URL, dst)
 		if err != nil {
 			t.Fatalf("downloadChecksums: %v", err)
 		}
+
 		if got["nextdeploy_0.14.2_linux_amd64.tar.gz"] != "abc123" {
 			t.Fatalf("missing/incorrect linux checksum: %v", got)
 		}
+
 		if got["nextdeploy_0.14.2_darwin_arm64.tar.gz"] != "def456" {
 			t.Fatalf("missing/incorrect darwin checksum: %v", got)
 		}
+
 		if _, ok := got["shortline"]; ok {
 			t.Fatal("one-field line should be skipped")
 		}
@@ -228,6 +247,7 @@ func TestDownloadChecksums(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
 		defer srv.Close()
+
 		if _, err := downloadChecksums(srv.URL, filepath.Join(t.TempDir(), "c.txt")); err == nil {
 			t.Fatal("want error on HTTP 500")
 		}
@@ -239,9 +259,11 @@ func TestVerifyBinaryIntegrity(t *testing.T) {
 	binPath := filepath.Join(dir, "bin")
 	content := []byte("the binary bytes")
 	// #nosec G306 -- test binary must be executable for the updater to exec it
-	if err := os.WriteFile(binPath, content, 0o755); err != nil {
+	err := os.WriteFile(binPath, content, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	sum := sha256.Sum256(content)
 	realHex := hex.EncodeToString(sum[:])
 
@@ -263,6 +285,7 @@ func TestVerifyBinaryIntegrity(t *testing.T) {
 			if tt.wantErr && err == nil {
 				t.Fatal("want error, got nil")
 			}
+
 			if !tt.wantErr && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -280,49 +303,64 @@ func TestVerifyBinaryIntegrity(t *testing.T) {
 
 func makeTarGz(t *testing.T, dir, entryName string, content []byte) string {
 	t.Helper()
+
 	p := filepath.Join(dir, "archive.tar.gz")
+
 	f, err := os.Create(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
+
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
+
 	hdr := &tar.Header{Name: entryName, Mode: 0o755, Size: int64(len(content)), Typeflag: tar.TypeReg}
 	if err := tw.WriteHeader(hdr); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := tw.Write(content); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	return p
 }
 
 func makeZip(t *testing.T, dir, entryName string, content []byte) string {
 	t.Helper()
+
 	p := filepath.Join(dir, "archive.zip")
+
 	f, err := os.Create(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
+
 	zw := zip.NewWriter(f)
+
 	w, err := zw.Create(entryName)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := w.Write(content); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	return p
 }
 
@@ -332,10 +370,13 @@ func TestExtractBinary(t *testing.T) {
 	t.Run("tar.gz happy", func(t *testing.T) {
 		dir := t.TempDir()
 		arc := makeTarGz(t, dir, "nextdeploy", content)
+
 		dst := filepath.Join(dir, "out")
-		if err := extractBinary(arc, "nextdeploy", dst); err != nil {
+		err := extractBinary(arc, "nextdeploy", dst)
+		if err != nil {
 			t.Fatalf("extractBinary: %v", err)
 		}
+
 		if got, _ := os.ReadFile(dst); !bytes.Equal(got, content) {
 			t.Fatal("extracted content mismatch")
 		}
@@ -344,10 +385,13 @@ func TestExtractBinary(t *testing.T) {
 	t.Run("zip happy", func(t *testing.T) {
 		dir := t.TempDir()
 		arc := makeZip(t, dir, "nextdeploy", content)
+
 		dst := filepath.Join(dir, "out")
-		if err := extractBinary(arc, "nextdeploy", dst); err != nil {
+		err := extractBinary(arc, "nextdeploy", dst)
+		if err != nil {
 			t.Fatalf("extractBinary: %v", err)
 		}
+
 		if got, _ := os.ReadFile(dst); !bytes.Equal(got, content) {
 			t.Fatal("extracted content mismatch")
 		}
@@ -356,16 +400,20 @@ func TestExtractBinary(t *testing.T) {
 	t.Run("nested basename match", func(t *testing.T) {
 		dir := t.TempDir()
 		arc := makeTarGz(t, dir, "some/dir/nextdeploy", content)
+
 		dst := filepath.Join(dir, "out")
-		if err := extractBinary(arc, "nextdeploy", dst); err != nil {
+		err := extractBinary(arc, "nextdeploy", dst)
+		if err != nil {
 			t.Fatalf("extractBinary nested: %v", err)
 		}
 	})
 
 	t.Run("not found", func(t *testing.T) {
 		dir := t.TempDir()
+
 		arc := makeTarGz(t, dir, "somethingelse", content)
-		if err := extractBinary(arc, "nextdeploy", filepath.Join(dir, "out")); err == nil {
+		err := extractBinary(arc, "nextdeploy", filepath.Join(dir, "out"))
+		if err == nil {
 			t.Fatal("want not-found error")
 		}
 	})
@@ -378,6 +426,7 @@ func (zeroReader) Read(p []byte) (int, error) {
 	for i := range p {
 		p[i] = 0
 	}
+
 	return len(p), nil
 }
 
@@ -392,9 +441,11 @@ func TestCopyBounded(t *testing.T) {
 	// Exercises the real production ceiling.
 	t.Run("under limit", func(t *testing.T) {
 		var dst bytes.Buffer
-		if err := copyBounded(&dst, bytes.NewReader([]byte("small"))); err != nil {
+		err := copyBounded(&dst, bytes.NewReader([]byte("small")))
+		if err != nil {
 			t.Fatalf("copyBounded: %v", err)
 		}
+
 		if dst.String() != "small" {
 			t.Fatalf("got %q", dst.String())
 		}
@@ -406,10 +457,13 @@ func TestCopyBounded(t *testing.T) {
 
 	t.Run("at limit edge is allowed", func(t *testing.T) {
 		var dst bytes.Buffer
+
 		src := bytes.NewReader(make([]byte, limit))
-		if err := copyBoundedLimit(&dst, src, limit); err != nil {
+		err := copyBoundedLimit(&dst, src, limit)
+		if err != nil {
 			t.Fatalf("exactly %d bytes must be allowed, got %v", limit, err)
 		}
+
 		if dst.Len() != limit {
 			t.Fatalf("copied %d bytes, want %d", dst.Len(), limit)
 		}
@@ -417,13 +471,15 @@ func TestCopyBounded(t *testing.T) {
 
 	t.Run("one byte over trips guard", func(t *testing.T) {
 		src := bytes.NewReader(make([]byte, limit+1))
-		if err := copyBoundedLimit(io.Discard, src, limit); err == nil {
+		err := copyBoundedLimit(io.Discard, src, limit)
+		if err == nil {
 			t.Fatal("want decompression-bomb error at limit+1")
 		}
 	})
 
 	t.Run("endless reader trips guard without exhausting memory", func(t *testing.T) {
-		if err := copyBoundedLimit(io.Discard, zeroReader{}, limit); err == nil {
+		err := copyBoundedLimit(io.Discard, zeroReader{}, limit)
+		if err == nil {
 			t.Fatal("want decompression-bomb error for an endless source")
 		}
 	})

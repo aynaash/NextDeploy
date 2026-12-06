@@ -57,10 +57,12 @@ func TestBuildDNSRecordBodyWithPriority_ExtendedTypes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+
 			raw, err := json.Marshal(newBody)
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
+
 			got := string(raw)
 			for _, frag := range tc.wantFrags {
 				if !strings.Contains(got, frag) {
@@ -77,14 +79,17 @@ func TestHashHyperdriveConfig_DetectsOriginAndCachingChanges(t *testing.T) {
 		user: "app", password: "pw", database: "prod",
 	}
 	h1 := hashHyperdriveConfig(base, "", nil)
+
 	h2 := hashHyperdriveConfig(base, "", nil)
 	if h1 != h2 {
 		t.Fatalf("expected deterministic hash, got %q vs %q", h1, h2)
 	}
+
 	h3 := hashHyperdriveConfig(base, "", &config.CFHyperdriveCaching{MaxAge: 60, StaleWhileRevalidate: 15})
 	if h1 == h3 {
 		t.Fatal("expected caching change to alter config hash")
 	}
+
 	h4 := hashHyperdriveConfig(base, "cf-access-id", nil)
 	if h1 == h4 {
 		t.Fatal("expected Access client ID change to alter config hash")

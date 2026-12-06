@@ -1,4 +1,4 @@
-// package daemon:This is nextdeployd which runs on the server where the nextjs web app is running for management
+// package daemon:This is nextdeployd which runs on the server where the nextjs web app is running for management.
 
 package daemon
 
@@ -19,7 +19,7 @@ import (
 	"github.com/aynaash/nextdeploy/shared/updater"
 )
 
-const systemctlPath = "/usr/bin/systemctl" // Assuming a default path for systemctl
+const systemctlPath = "/usr/bin/systemctl" // Assuming a default path for systemctl.
 
 type NextDeployDaemon struct {
 	ctx            context.Context
@@ -31,7 +31,7 @@ type NextDeployDaemon struct {
 	logger         *log.Logger
 }
 
-func NewNextDeployDaemon(configPath string, socketPathOverride string) (*NextDeployDaemon, error) {
+func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaemon, error) {
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
@@ -77,23 +77,27 @@ func NewNextDeployDaemon(configPath string, socketPathOverride string) (*NextDep
 }
 
 func (d *NextDeployDaemon) Start() error {
-	if err := d.commandHandler.RestoreSidecars(); err != nil {
+	err := d.commandHandler.RestoreSidecars()
+	if err != nil {
 		d.logger.Printf("[gosidecar] startup restore warning: %v", err)
 	}
-	if err := d.socketServer.Start(); err != nil {
+
+	err = d.socketServer.Start()
+	if err != nil {
 		return fmt.Errorf("failed to start socket server: %w", err)
 	}
 	go d.socketServer.AcceptConnections()
+
 	d.logger.Println("NextDeploy Daemon started successfully")
 
-	// Start background auto-update loop
+	// Start background auto-update loop.
 	go d.startBackgroundUpdateLoop()
 
 	return d.handleSignals()
 }
 
 func (d *NextDeployDaemon) startBackgroundUpdateLoop() {
-	// Initial check after 5 minutes
+	// Initial check after 5 minutes.
 	select {
 	case <-time.After(5 * time.Minute):
 		d.checkAndUpdate()
@@ -101,7 +105,7 @@ func (d *NextDeployDaemon) startBackgroundUpdateLoop() {
 		return
 	}
 
-	// Periodic check every 6 hours
+	// Periodic check every 6 hours.
 	ticker := time.NewTicker(6 * time.Hour)
 	defer ticker.Stop()
 
@@ -117,7 +121,9 @@ func (d *NextDeployDaemon) startBackgroundUpdateLoop() {
 
 func (d *NextDeployDaemon) checkAndUpdate() {
 	d.logger.Println("[auto-update] Checking for daemon updates...")
-	if err := updater.SelfUpdateDaemon(shared.Version); err != nil {
+
+	err := updater.SelfUpdateDaemon(shared.Version)
+	if err != nil {
 		if strings.Contains(err.Error(), "Already up to date") || strings.Contains(err.Error(), "up to date") {
 			d.logger.Println("[auto-update] Daemon is already up to date")
 		} else {
@@ -141,6 +147,7 @@ func (d *NextDeployDaemon) handleSignals() error {
 			case syscall.SIGTERM, syscall.SIGINT:
 				d.logger.Println("Received interrupt signal, shutting down...")
 				d.Shutdown()
+
 				return nil
 			}
 		case <-d.ctx.Done():

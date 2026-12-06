@@ -62,14 +62,18 @@ func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Paylo
 			if err := gctx.Err(); err != nil {
 				return err
 			}
+
 			ref, err := analyzeModule(standaloneDir, classifyRoot, p)
 			if err != nil {
 				return fmt.Errorf("analyze %s: %w", p, err)
 			}
+
 			refs[i] = ref
+
 			return nil
 		})
 	}
+
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -90,6 +94,7 @@ func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Paylo
 	sort.Slice(refs, func(i, j int) bool {
 		return refs[i].RoutePath < refs[j].RoutePath
 	})
+
 	return refs, nil
 }
 
@@ -122,15 +127,19 @@ func attachClientManifests(refs []ModuleRef, standaloneDir, classifyRoot string)
 		// every page that ships interactive components.
 		if _, err := os.Stat(jsonPath); err != nil {
 			jsPath := filepath.Join(dir, stem+"_client-reference-manifest.js")
+
 			data, readErr := os.ReadFile(jsPath) // #nosec G304 — reading our own build output
 			if readErr != nil {
 				continue
 			}
+
 			payload, ok := extractRSCManifestJSON(data)
 			if !ok {
 				continue
 			}
-			if writeErr := os.WriteFile(jsonPath, payload, 0o600); writeErr != nil {
+
+			writeErr := os.WriteFile(jsonPath, payload, 0o600)
+			if writeErr != nil {
 				continue
 			}
 		}
@@ -139,8 +148,10 @@ func attachClientManifests(refs []ModuleRef, standaloneDir, classifyRoot string)
 		if err != nil {
 			continue
 		}
+
 		r.ClientManifestPath = filepath.ToSlash(rel)
 	}
+
 	return refs
 }
 
@@ -159,16 +170,20 @@ func attachStylesheets(refs []ModuleRef, standaloneDir string) []ModuleRef {
 		if r.Kind != RouteKindPage || r.ClientManifestPath == "" {
 			continue
 		}
+
 		data, err := os.ReadFile(filepath.Join(standaloneDir, r.ClientManifestPath)) // #nosec G304 — our own build output
 		if err != nil {
 			continue
 		}
+
 		css, err := parseEntryCSSFiles(data)
 		if err != nil {
 			continue
 		}
+
 		r.StylesheetChunks = css
 	}
+
 	return refs
 }
 
@@ -205,40 +220,51 @@ func parseEntryCSSFiles(manifestJSON []byte) ([]string, error) {
 	if err := json.Unmarshal(manifestJSON, &m); err != nil {
 		return nil, err
 	}
+
 	if len(m.EntryCSSFiles) == 0 {
 		return nil, nil
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(m.EntryCSSFiles))
+
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
+
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return nil, fmt.Errorf("entryCSSFiles: want object, got %v", tok)
 	}
 
 	seen := map[string]struct{}{}
+
 	var out []string
+
 	for dec.More() {
-		if _, err := dec.Token(); err != nil { // the key; position matters, value doesn't
+		if _, err := dec.Token(); err != nil { // the key; position matters, value doesn't.
 			return nil, err
 		}
+
 		var entries []cssEntry
-		if err := dec.Decode(&entries); err != nil {
+		err := dec.Decode(&entries)
+		if err != nil {
 			return nil, err
 		}
+
 		for _, e := range entries {
 			if e.Path == "" {
 				continue
 			}
+
 			if _, dup := seen[e.Path]; dup {
 				continue
 			}
+
 			seen[e.Path] = struct{}{}
 			out = append(out, e.Path)
 		}
 	}
+
 	return out, nil
 }
 
@@ -252,13 +278,17 @@ func (c *cssEntry) UnmarshalJSON(b []byte) error {
 	if len(trimmed) > 0 && trimmed[0] == '"' {
 		return json.Unmarshal(trimmed, &c.Path)
 	}
+
 	var obj struct {
 		Path string `json:"path"`
 	}
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
+	err := json.Unmarshal(trimmed, &obj)
+	if err != nil {
 		return err
 	}
+
 	c.Path = obj.Path
+
 	return nil
 }
 
@@ -272,16 +302,20 @@ func (c *cssEntry) UnmarshalJSON(b []byte) error {
 // start of the payload.
 func extractRSCManifestJSON(js []byte) ([]byte, bool) {
 	s := string(js)
+
 	_, after, ok := strings.Cut(s, "]=")
 	if !ok {
 		return nil, false
 	}
+
 	payload := strings.TrimSpace(after)
 	payload = strings.TrimSuffix(strings.TrimSpace(payload), ";")
+
 	payload = strings.TrimSpace(payload)
 	if !json.Valid([]byte(payload)) {
 		return nil, false
 	}
+
 	return []byte(payload), true
 }
 
@@ -294,6 +328,7 @@ func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []
 	// A layout at `server/app/dashboard/layout.js` applies to everything
 	// under `server/app/dashboard/**`.
 	layoutByDir := map[string]string{}
+
 	for _, r := range refs {
 		if r.Kind != RouteKindLayout {
 			continue
@@ -301,10 +336,12 @@ func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []
 		// r.CompiledPath is relative to standaloneDir; we want it relative
 		// to classifyRoot for comparison with page dirs.
 		layoutAbs := filepath.Join(standaloneDir, r.CompiledPath)
+
 		classifyRel, err := filepath.Rel(classifyRoot, layoutAbs)
 		if err != nil {
 			continue
 		}
+
 		dir := filepath.Dir(filepath.ToSlash(classifyRel))
 		layoutByDir[dir] = r.CompiledPath
 	}
@@ -314,11 +351,14 @@ func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []
 		if r.Kind != RouteKindPage {
 			continue
 		}
+
 		pageAbs := filepath.Join(standaloneDir, r.CompiledPath)
+
 		pageRel, err := filepath.Rel(classifyRoot, pageAbs)
 		if err != nil {
 			continue
 		}
+
 		pageDir := filepath.Dir(filepath.ToSlash(pageRel))
 
 		// Walk from the page's directory up to the app root, collecting each
@@ -328,15 +368,19 @@ func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []
 		// no path shape can reintroduce a duplicate. Ordered page-nearest to
 		// root-nearest; we reverse below so the runtime applies root-first.
 		var chain []string
+
 		seen := map[string]struct{}{}
+
 		for dir := pageDir; dir != "." && dir != "/"; dir = filepath.Dir(dir) {
 			layoutPath, ok := layoutByDir[dir]
 			if !ok {
 				continue
 			}
+
 			if _, dup := seen[layoutPath]; dup {
 				continue
 			}
+
 			seen[layoutPath] = struct{}{}
 			chain = append(chain, layoutPath)
 		}
@@ -345,8 +389,10 @@ func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []
 		for l, rr := 0, len(chain)-1; l < rr; l, rr = l+1, rr-1 {
 			chain[l], chain[rr] = chain[rr], chain[l]
 		}
+
 		r.LayoutChain = chain
 	}
+
 	return refs
 }
 
@@ -355,6 +401,7 @@ func payloadDistDir(p Payload) string {
 	if p.DistDir != "" {
 		return p.DistDir
 	}
+
 	return ".next"
 }
 
@@ -362,10 +409,12 @@ func payloadDistDir(p Payload) string {
 // below it. Ordered deterministically for reproducible builds.
 func collectCompiledFiles(serverDir string) ([]string, error) {
 	var out []string
+
 	err := filepath.WalkDir(serverDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if d.IsDir() {
 			// Skip ONLY Next's internal build dir at <serverDir>/chunks — never
 			// a user route directory that happens to be named "chunks" (e.g.
@@ -374,18 +423,23 @@ func collectCompiledFiles(serverDir string) ([]string, error) {
 			if rel, err := filepath.Rel(serverDir, path); err == nil && filepath.ToSlash(rel) == "chunks" {
 				return fs.SkipDir
 			}
+
 			return nil
 		}
+
 		ext := filepath.Ext(path)
 		if ext == ".js" || ext == ".mjs" {
 			out = append(out, path)
 		}
+
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	sort.Strings(out)
+
 	return out, nil
 }
 
@@ -404,10 +458,12 @@ func analyzeModule(standaloneDir, classifyRoot, absPath string) (ModuleRef, erro
 	if err != nil {
 		return ModuleRef{}, err
 	}
+
 	classifyRel, err := filepath.Rel(classifyRoot, absPath)
 	if err != nil {
 		return ModuleRef{}, err
 	}
+
 	info, err := os.Stat(absPath)
 	if err != nil {
 		return ModuleRef{}, err
@@ -417,6 +473,7 @@ func analyzeModule(standaloneDir, classifyRoot, absPath string) (ModuleRef, erro
 	if err != nil {
 		return ModuleRef{}, err
 	}
+
 	src := string(data)
 
 	classifySlash := filepath.ToSlash(classifyRel)
@@ -433,6 +490,7 @@ func analyzeModule(standaloneDir, classifyRoot, absPath string) (ModuleRef, erro
 		PPREnabled:   pprPattern.MatchString(src),
 		UsesAfter:    afterPattern.MatchString(src),
 	}
+
 	return ref, nil
 }
 
@@ -486,22 +544,27 @@ func uniqueStrings(matches [][]string, group int) []string {
 	if len(matches) == 0 {
 		return nil
 	}
+
 	seen := make(map[string]struct{}, len(matches))
 	for _, m := range matches {
 		if len(m) <= group {
 			continue
 		}
+
 		seen[m[group]] = struct{}{}
 	}
+
 	out := make([]string, 0, len(seen))
 	for s := range seen {
 		out = append(out, s)
 	}
+
 	sort.Strings(out)
+
 	return out
 }
 
-// ── Path classification ─────────────────────────────────────────────────────
+// ── Path classification ─────────────────────────────────────────────────────.
 
 // routePathFromCompiled translates a compiled path into the URL route.
 // Examples:
@@ -526,6 +589,7 @@ func routePathFromCompiled(rel string) string {
 	case strings.HasPrefix(rel, pagesRouterPrefix):
 		return pagesRouteFromPath(strings.TrimPrefix(rel, pagesRouterPrefix))
 	}
+
 	return ""
 }
 
@@ -541,11 +605,12 @@ func appRouteFromPath(rel string) string {
 	// Special files that don't contribute their filename to the URL.
 	switch base {
 	case "page", "route":
-		// fall through — directory is the URL
+		// fall through — directory is the URL.
 	case "layout":
 		if dir == "." {
 			return "/_root_layout"
 		}
+
 		return "/" + stripRouteGroups(dir) + "/_layout"
 	default:
 		// Other compiled files (e.g. not-found.js, loading.js) — tag by name.
@@ -555,6 +620,7 @@ func appRouteFromPath(rel string) string {
 	if dir == "." {
 		return "/"
 	}
+
 	return "/" + stripRouteGroups(dir)
 }
 
@@ -566,9 +632,11 @@ func pagesRouteFromPath(rel string) string {
 	if rel == "index" {
 		return "/"
 	}
+
 	if before, ok := strings.CutSuffix(rel, "/index"); ok {
 		rel = before
 	}
+
 	return "/" + rel
 }
 
@@ -577,13 +645,16 @@ func pagesRouteFromPath(rel string) string {
 // appear in URLs.
 func stripRouteGroups(p string) string {
 	parts := strings.Split(p, "/")
+
 	out := parts[:0]
 	for _, part := range parts {
 		if strings.HasPrefix(part, "(") && strings.HasSuffix(part, ")") {
 			continue
 		}
+
 		out = append(out, part)
 	}
+
 	return strings.Join(out, "/")
 }
 
@@ -609,6 +680,7 @@ func kindFromCompiled(rel string) RouteKind {
 	case strings.HasPrefix(rel, pagesRouterPrefix):
 		return RouteKindPage
 	}
+
 	return RouteKindUnknown
 }
 
@@ -632,10 +704,12 @@ func classifyRefs(refs []ModuleRef, payload Payload) []ModuleRef {
 		if r.Kind == RouteKindMiddleware || r.Kind == RouteKindProxy {
 			continue
 		}
+
 		if _, ok := apiSet[r.RoutePath]; ok {
 			r.Kind = RouteKindAPI
 		}
 	}
+
 	return refs
 }
 
@@ -644,6 +718,7 @@ func sliceToSet(ss []string) map[string]struct{} {
 	for _, s := range ss {
 		out[s] = struct{}{}
 	}
+
 	return out
 }
 
@@ -661,7 +736,7 @@ type buildManifestData struct {
 
 type clientRefManifestData struct {
 	ClientModules map[string]struct {
-		Chunks []interface{} `json:"chunks"`
+		Chunks []any `json:"chunks"`
 	} `json:"clientModules"`
 }
 
@@ -675,14 +750,17 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 	manifestPath := filepath.Join(classifyRoot, "app-build-manifest.json")
 	if data, err := os.ReadFile(manifestPath); err == nil {
 		var m appBuildManifest
-		if err := json.Unmarshal(data, &m); err == nil && len(m.Pages) > 0 {
+		err := json.Unmarshal(data, &m)
+		if err == nil && len(m.Pages) > 0 {
 			for i := range refs {
 				r := &refs[i]
 				if r.Kind != RouteKindPage {
 					continue
 				}
+
 				r.BootstrapChunks = bootstrapChunksForRoute(r.CompiledPath, m.Pages)
 			}
+
 			return refs
 		}
 	}
@@ -692,6 +770,7 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 	if len(standaloneDirs) > 0 {
 		standaloneDir = standaloneDirs[0]
 	}
+
 	buildManifestCandidates := []string{
 		filepath.Join(classifyRoot, "build-manifest.json"),
 	}
@@ -703,11 +782,14 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 	}
 
 	var rootMainFiles []string
+
 	for _, cand := range buildManifestCandidates {
 		if data, err := os.ReadFile(cand); err == nil {
 			var bm buildManifestData
-			if err := json.Unmarshal(data, &bm); err == nil && len(bm.RootMainFiles) > 0 {
+			err := json.Unmarshal(data, &bm)
+			if err == nil && len(bm.RootMainFiles) > 0 {
 				rootMainFiles = bm.RootMainFiles
+
 				break
 			}
 		}
@@ -718,6 +800,7 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 		if r.Kind != RouteKindPage {
 			continue
 		}
+
 		if len(r.BootstrapChunks) > 0 {
 			continue
 		}
@@ -726,6 +809,7 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 		if r.ClientManifestPath != "" && standaloneDir != "" {
 			clientManifestCandidates = append(clientManifestCandidates, filepath.Join(standaloneDir, r.ClientManifestPath))
 		}
+
 		if standaloneDir != "" {
 			abs := filepath.Join(standaloneDir, r.CompiledPath)
 			dir := filepath.Dir(abs)
@@ -738,7 +822,9 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 		}
 
 		seen := make(map[string]struct{})
+
 		var chunks []string
+
 		for _, f := range rootMainFiles {
 			if _, dup := seen[f]; !dup {
 				seen[f] = struct{}{}
@@ -751,11 +837,13 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 			if err != nil {
 				continue
 			}
+
 			if strings.HasSuffix(cand, ".js") {
 				if extracted, ok := extractRSCManifestJSON(data); ok {
 					data = extracted
 				}
 			}
+
 			var cm clientRefManifestData
 			if err := json.Unmarshal(data, &cm); err == nil && len(cm.ClientModules) > 0 {
 				for _, mod := range cm.ClientModules {
@@ -768,6 +856,7 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 						}
 					}
 				}
+
 				break
 			}
 		}
@@ -794,7 +883,7 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 func bootstrapChunksForRoute(compiledPath string, pages map[string][]string) []string {
 	pageKey, ok := appManifestKey(compiledPath)
 	if !ok {
-		return nil // Pages Router or a non-app module: different manifest
+		return nil // Pages Router or a non-app module: different manifest.
 	}
 
 	// Ancestor layouts, root first. Layout chunk entries are keyed by the same
@@ -805,19 +894,24 @@ func bootstrapChunksForRoute(compiledPath string, pages map[string][]string) []s
 	for _, prefix := range ancestorPrefixes(pageKey) {
 		keys = append(keys, prefix+"/layout")
 	}
+
 	keys = append(keys, pageKey)
 
 	seen := map[string]struct{}{}
+
 	var out []string
+
 	for _, k := range keys {
-		for _, chunk := range pages[k] { // nil for an absent key → no-op
+		for _, chunk := range pages[k] { // nil for an absent key → no-op.
 			if _, dup := seen[chunk]; dup {
 				continue
 			}
+
 			seen[chunk] = struct{}{}
 			out = append(out, chunk)
 		}
 	}
+
 	return out
 }
 
@@ -827,16 +921,21 @@ func bootstrapChunksForRoute(compiledPath string, pages map[string][]string) []s
 // anything outside server/app (Pages Router, middleware, instrumentation).
 func appManifestKey(compiledPath string) (string, bool) {
 	p := filepath.ToSlash(compiledPath)
-	const appDir = "server/" + appRouterPrefix // "server/app/"
-	idx := strings.Index(p, appDir)
-	if idx == -1 {
+
+	const appDir = "server/" + appRouterPrefix // "server/app/".
+
+	_, after, ok := strings.Cut(p, appDir)
+	if !ok {
 		return "", false
 	}
-	rel := p[idx+len(appDir):]
+
+	rel := after
+
 	rel = strings.TrimSuffix(rel, filepath.Ext(rel))
 	if rel == "" {
 		return "", false
 	}
+
 	return "/" + rel, true
 }
 
@@ -845,19 +944,23 @@ func appManifestKey(compiledPath string) (string, bool) {
 // "/blog", "/blog/[id]"]. Suffixed with "/layout" these become the manifest
 // keys "/layout", "/blog/layout", "/blog/[id]/layout".
 func ancestorPrefixes(pageKey string) []string {
-	prefixes := []string{""} // root layout, key "/layout"
+	prefixes := []string{""} // root layout, key "/layout".
+
 	cut := strings.LastIndex(pageKey, "/")
 	if cut < 0 {
 		return prefixes
 	}
+
 	dir := strings.Trim(pageKey[:cut], "/")
 	if dir == "" {
 		return prefixes
 	}
-	cur := ""
-	for _, seg := range strings.Split(dir, "/") {
-		cur += "/" + seg
-		prefixes = append(prefixes, cur)
+
+	var cur strings.Builder
+	for seg := range strings.SplitSeq(dir, "/") {
+		cur.WriteString("/" + seg)
+		prefixes = append(prefixes, cur.String())
 	}
+
 	return prefixes
 }

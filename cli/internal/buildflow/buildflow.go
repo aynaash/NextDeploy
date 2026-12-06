@@ -1,4 +1,4 @@
-// Package buildflow is the single entry point for "prepare a Next.js
+// Package buildflow is the single entry point for "prepare a Next.js.
 package buildflow
 
 import (
@@ -58,7 +58,7 @@ type Result struct {
 //  6. Audit the standalone tree — informational warnings for size.
 func Run(ctx context.Context, opts Opts) (*Result, error) {
 	if opts.Cfg == nil {
-		return nil, fmt.Errorf("buildflow: Cfg is required")
+		return nil, errors.New("buildflow: Cfg is required")
 	}
 
 	if opts.Log == nil {
@@ -76,18 +76,22 @@ func Run(ctx context.Context, opts Opts) (*Result, error) {
 		fmt.Printf("ProjectDir not set — using current working directory: %s\n", project)
 	}
 
-	// ── 1. Incremental skip ────────────────────────────────────────────
+	// ── 1. Incremental skip ────────────────────────────────────────────.
 	skipAllowed := !opts.Force
 	if skipAllowed && requiresLegacyWebpackRebuild(opts.Cfg) && nextbuild.IsTurbopackOutput(".") {
 		skipAllowed = false
 	}
+
 	if skipAllowed {
-		if err := nextcore.ValidateBuildState(opts.Cfg); err == nil {
+		err := nextcore.ValidateBuildState(opts.Cfg)
+		if err == nil {
 			opts.Log.Info("Compile inputs unchanged — reusing build, refreshing artifact metadata.")
+
 			payload, mErr := nextcore.RefreshMetadata()
 			if mErr != nil {
 				return nil, fmt.Errorf("regenerate metadata after incremental skip: %w", mErr)
 			}
+
 			res := &Result{
 				Payload:         payload,
 				EffectiveTarget: opts.Cfg.ResolveTargetType(payload.Config.TargetType),
@@ -105,31 +109,36 @@ func Run(ctx context.Context, opts Opts) (*Result, error) {
 				if bErr != nil {
 					return nil, fmt.Errorf("repackage on incremental skip: %w", bErr)
 				}
+
 				res.ReleaseDir = releaseDir
 				res.TarballPath = tarballPath
 			}
+
 			return res, nil
 		}
 	}
 
-	// ── 2. Metadata ────────────────────────────────────────────────────
+	// ── 2. Metadata ────────────────────────────────────────────────────.
 	payload, err := nextcore.GenerateMetadata()
 	if err != nil {
 		return nil, fmt.Errorf("generate metadata: %w", err)
 	}
+
 	target := opts.Cfg.ResolveTargetType(payload.Config.TargetType)
 	opts.Log.Info("Build target: %s", target)
 
-	// ── 3. Validate ────────────────────────────────────────────────────
-	if vErr := validateForTarget(target, &payload, opts.Cfg, opts.Log); vErr != nil {
+	// ── 3. Validate ────────────────────────────────────────────────────.
+	vErr := validateForTarget(target, &payload, opts.Cfg, opts.Log)
+	if vErr != nil {
 		return nil, vErr
 	}
 
-	// ── 4. next build (if needed) ──────────────────────────────────────
+	// ── 4. next build (if needed) ──────────────────────────────────────.
 	rebuilt, err := ensureNextBuild(ctx, target, opts.Cfg, opts.Log)
 	if err != nil {
 		return nil, err
 	}
+
 	if rebuilt {
 		// Manifests changed underneath us — refresh without re-running `next build`.
 		payload, err = nextcore.RefreshMetadata()
@@ -145,20 +154,22 @@ func Run(ctx context.Context, opts Opts) (*Result, error) {
 		StandaloneDir:   standaloneDir,
 	}
 
-	// ── 5. VPS artifact ────────────────────────────────────────────────
+	// ── 5. VPS artifact ────────────────────────────────────────────────.
 	if target == "vps" {
 		releaseDir, tarballPath, err := buildVPSArtifact(payload, opts.Log)
 		if err != nil {
 			return nil, err
 		}
+
 		result.ReleaseDir = releaseDir
 		result.TarballPath = tarballPath
 	}
 
-	// ── 6. Audit ───────────────────────────────────────────────────────
+	// ── 6. Audit ───────────────────────────────────────────────────────.
 	if payload.OutputMode == nextcore.OutputModeStandalone {
 		if report, err := packaging.AuditStandaloneSize(standaloneDir); err == nil {
 			opts.Log.Info("Bundle audit: %.2fMB total (node_modules: %.2fMB)", report.TotalMB, report.NodeModulesMB)
+
 			if len(report.TopOffenders) > 0 {
 				top := report.TopOffenders[0]
 				opts.Log.Info("  Top offender: %s (%.2fMB)", top.Package, top.SizeMB)
@@ -183,23 +194,27 @@ func Run(ctx context.Context, opts Opts) (*Result, error) {
 // warnings let the deploy continue.
 func validateForTarget(target string, payload *nextcore.NextCorePayload, cfg *config.NextDeployConfig, log *shared.Logger) error {
 	if target == "serverless" && payload.OutputMode != nextcore.OutputModeStandalone {
-		return fmt.Errorf("serverless deployments require 'output: \"standalone\"' in next.config — set it and rebuild")
+		return errors.New("serverless deployments require 'output: \"standalone\"' in next.config — set it and rebuild")
 	}
+
 	if target == "vps" && payload.OutputMode == nextcore.OutputModeStandalone {
 		log.Warn("Targeting 'vps' with 'output: standalone' — works, but the default mode is often preferred for VPS.")
 	}
+
 	if payload.DetectedFeatures != nil && payload.DetectedFeatures.HasServerActions && payload.OutputMode == nextcore.OutputModeExport {
-		return fmt.Errorf("server actions detected with OutputMode=export — change Next.js config to a runtime-enabled mode")
+		return errors.New("server actions detected with OutputMode=export — change Next.js config to a runtime-enabled mode")
 	}
 
 	if target == "serverless" && payload.DetectedFeatures != nil {
 		if len(payload.RouteInfo.ISRRoutes) > 0 && !cfg.App.CDNEnabled {
 			log.Warn("ISR routes detected but CDN is not enabled — revalidation may not work correctly.")
 		}
+
 		if payload.DetectedFeatures.HasStripe && os.Getenv("STRIPE_SECRET_KEY") == "" {
 			log.Warn("Stripe detected but STRIPE_SECRET_KEY is not set in environment.")
 		}
 	}
+
 	return nil
 }
 
@@ -232,47 +247,61 @@ func ensureNextBuild(ctx context.Context, target string, cfg *config.NextDeployC
 		if requiresLegacyWebpackRebuild(cfg) {
 			if hasBuild && !nextbuild.IsTurbopackOutput(".") {
 				log.Info("Existing Webpack standalone detected — skipping rebuild.")
+
 				return false, nil
 			}
+
 			if !hasBuild {
 				log.Info("No standalone build found — running `next build --webpack` (legacy engine).")
 			} else {
 				log.Warn("Turbopack standalone detected — legacy Cloudflare engine requires Webpack output.")
 				log.Info("Re-running `next build --webpack` (this overwrites .next/).")
 			}
-			if err := nextbuild.Run(ctx, nextbuild.Opts{
+
+			err := nextbuild.Run(ctx, nextbuild.Opts{
 				ProjectDir: ".",
 				Target:     nextbuild.TargetCloudflareWorker,
 				Log:        log,
-			}); err != nil {
+			})
+			if err != nil {
 				return false, err
 			}
+
 			return true, nil
 		}
+
 		if hasBuild {
 			if nextbuild.IsTurbopackOutput(".") {
 				log.Info("Existing Turbopack standalone detected — using NextServer Worker engine.")
 			} else {
 				log.Info("Existing Webpack standalone detected — skipping rebuild.")
 			}
+
 			return false, nil
 		}
+
 		log.Info("No standalone build found — running `next build`.")
-		if err := nextbuild.Run(ctx, nextbuild.Opts{
+
+		err := nextbuild.Run(ctx, nextbuild.Opts{
 			ProjectDir: ".",
 			Target:     nextbuild.TargetGeneric,
 			Log:        log,
-		}); err != nil {
+		})
+		if err != nil {
 			return false, err
 		}
+
 		return true, nil
 	}
 
 	if hasBuild {
 		log.Info("Existing standalone build detected — skipping rebuild.")
+
 		return false, nil
 	}
+
 	log.Info("No standalone build found — running `next build`.")
+
 	if err := nextbuild.Run(ctx, nextbuild.Opts{
 		ProjectDir: ".",
 		Target:     nextbuildTargetFor(target),
@@ -280,6 +309,7 @@ func ensureNextBuild(ctx context.Context, target string, cfg *config.NextDeployC
 	}); err != nil {
 		return false, err
 	}
+
 	return true, nil
 }
 
@@ -287,6 +317,7 @@ func requiresLegacyWebpackRebuild(cfg *config.NextDeployConfig) bool {
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Provider != "cloudflare" {
 		return false
 	}
+
 	return cfg.Serverless.Cloudflare.ResolveEngine() == "legacy"
 }
 
@@ -306,40 +337,54 @@ func nextbuildTargetFor(target string) nextbuild.Target {
 // `nextdeploy build` did for the VPS path.
 func buildVPSArtifact(payload nextcore.NextCorePayload, log *shared.Logger) (releaseDir, tarballPath string, err error) {
 	rd := ""
+
 	switch payload.OutputMode {
 	case nextcore.OutputModeStandalone:
 		rd = filepath.Join(payload.DistDir, "standalone")
 		// public/ is optional in Next.js.
 		if _, statErr := os.Stat("public"); statErr == nil {
 			log.Info("Copying public/ → %s/public/", rd)
-			if err := utils.CopyDir("public", filepath.Join(rd, "public")); err != nil {
+
+			err := utils.CopyDir("public", filepath.Join(rd, "public"))
+			if err != nil {
 				return "", "", fmt.Errorf("copy public/: %w", err)
 			}
 		}
+
 		log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, rd, payload.DistDir)
-		if err := utils.CopyDir(filepath.Join(payload.DistDir, "static"), filepath.Join(rd, payload.DistDir, "static")); err != nil {
+
+		err := utils.CopyDir(filepath.Join(payload.DistDir, "static"), filepath.Join(rd, payload.DistDir, "static"))
+		if err != nil {
 			return "", "", fmt.Errorf("copy %s/static/: %w", payload.DistDir, err)
 		}
-		if err := utils.CopyFile(".nextdeploy/metadata.json", filepath.Join(rd, "metadata.json")); err != nil {
+
+		err = utils.CopyFile(".nextdeploy/metadata.json", filepath.Join(rd, "metadata.json"))
+		if err != nil {
 			return "", "", fmt.Errorf("copy metadata.json: %w", err)
 		}
 	case nextcore.OutputModeExport:
 		rd = payload.ExportDir
-		if err := utils.CopyFile(".nextdeploy/metadata.json", filepath.Join(rd, "metadata.json")); err != nil {
+		err := utils.CopyFile(".nextdeploy/metadata.json", filepath.Join(rd, "metadata.json"))
+		if err != nil {
 			return "", "", fmt.Errorf("copy metadata.json: %w", err)
 		}
 	default:
 		rd = "."
-		if err := utils.CopyFile(".nextdeploy/metadata.json", "metadata.json"); err != nil {
+
+		err := utils.CopyFile(".nextdeploy/metadata.json", "metadata.json")
+		if err != nil {
 			return "", "", fmt.Errorf("copy metadata.json: %w", err)
 		}
 	}
+
 	log.Info("Release directory: %s", rd)
 
 	tarball := "app.tar.gz"
 	log.Info("Creating tarball: %s", tarball)
+
 	if err := utils.CreateTarball(rd, tarball, "vps", &payload, log); err != nil {
 		return "", "", fmt.Errorf("create tarball: %w", err)
 	}
+
 	return rd, tarball, nil
 }

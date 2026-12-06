@@ -12,12 +12,13 @@ import (
 func SetupLogger(config types.LoggerConfig) *log.Logger {
 	var writer io.Writer = os.Stdout // default: stdout only
 
-	if err := os.MkdirAll(config.LogDir, 0750); err != nil {
+	err := os.MkdirAll(config.LogDir, 0o750)
+	if err != nil {
 		log.Printf("Warning: failed to create log directory %q: %v — logging to stdout only\n", config.LogDir, err)
 	} else {
 		logFilePath := filepath.Join(config.LogDir, config.LogFileName)
 		// #nosec G304
-		logFile, err := os.OpenFile(logFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		logFile, err := os.OpenFile(logFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			log.Printf("Warning: failed to open log file %q: %v — logging to stdout only\n", logFilePath, err)
 		} else {

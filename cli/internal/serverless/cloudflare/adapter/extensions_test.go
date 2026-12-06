@@ -155,10 +155,12 @@ if (!retriedAll || !threw) throw new Error("expected retryAll + throw on 500 que
 console.log("PHASE2_OK");
 `
 	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script, workerOut)
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node verification failed: %v\n%s", err, out)
 	}
+
 	if !strings.Contains(string(out), "PHASE2_OK") {
 		t.Fatalf("unexpected output: %s", out)
 	}
@@ -167,6 +169,7 @@ console.log("PHASE2_OK");
 func TestBuildWorkerBundle_MissingExtensionClassFailsFast(t *testing.T) {
 	dir := t.TempDir()
 	buildMinimalNextServerFixture(t, dir)
+
 	cfg := &config.NextDeployConfig{
 		App: config.AppConfig{Name: "missing-do"},
 		Serverless: &config.ServerlessConfig{
@@ -180,6 +183,7 @@ func TestBuildWorkerBundle_MissingExtensionClassFailsFast(t *testing.T) {
 			},
 		},
 	}
+
 	_, err := BuildWorkerBundle(context.Background(), dir, &nextcore.NextCorePayload{AppName: "missing-do"}, cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "MissingDurableObject") || !strings.Contains(err.Error(), "extensions") {
 		t.Fatalf("expected missing DO class export error pointing to extensions, got %v", err)
@@ -189,17 +193,19 @@ func TestBuildWorkerBundle_MissingExtensionClassFailsFast(t *testing.T) {
 func TestBuildWorkerBundle_GzipSizeGateFailsFast(t *testing.T) {
 	dir := t.TempDir()
 	buildMinimalNextServerFixture(t, dir)
+
 	cfg := &config.NextDeployConfig{
 		App: config.AppConfig{Name: "size-gate"},
 		Serverless: &config.ServerlessConfig{
 			Provider: "cloudflare",
 			Cloudflare: &config.CloudflareConfig{
 				Bundle: &config.CFBundleConfig{
-					MaxGzipMB: 0.0001, // ~100 bytes — guaranteed to trigger
+					MaxGzipMB: 0.0001, // ~100 bytes — guaranteed to trigger.
 				},
 			},
 		},
 	}
+
 	_, err := BuildWorkerBundle(context.Background(), dir, &nextcore.NextCorePayload{AppName: "size-gate"}, cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "exceeds limit") {
 		t.Fatalf("expected gzip size gate error, got %v", err)

@@ -1,4 +1,4 @@
-// Package shared core sytem logic
+// Package shared core system logic
 package shared
 
 import (
@@ -178,24 +178,32 @@ type EnvFile struct {
 
 func ParseEnvFile(content []byte) (*EnvFile, error) {
 	variables := make(map[string]string)
+
 	lines := strings.SplitSeq(string(content), "\n")
 	for line := range lines {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {
 			SharedLogger.Error("Invalid line in .env file: %s", line)
+
 			return nil, fmt.Errorf("invalid line in .env file: %s", line)
 		}
+
 		key := strings.TrimSpace(parts[0])
+
 		value := strings.TrimSpace(parts[1])
 		if key == "" || value == "" {
 			SharedLogger.Error("Empty key or value in .env file: %s", line)
+
 			return nil, fmt.Errorf("empty key or value in .env file: %s", line)
 		}
+
 		variables[key] = value
 	}
+
 	return &EnvFile{
 		Variables: variables,
 		Raw:       content,

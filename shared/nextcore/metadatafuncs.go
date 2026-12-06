@@ -20,6 +20,7 @@ func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	NextCoreLogger.Debug("Building Next.js app to generate build metadata")
 
 	if err := os.MkdirAll(".nextdeploy", 0o750); err != nil {
@@ -31,6 +32,7 @@ func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
 	cmd.Dir = projectDir
 	captured := nextbuild.NewTailBuffer(nextbuild.CaptureLimit)
 	cmd.Stdout = io.MultiWriter(os.Stdout, captured)
+
 	cmd.Stderr = io.MultiWriter(os.Stdout, captured)
 	if err := cmd.Run(); err != nil {
 		return nil, nextbuild.NewBuildError(err, captured.String(), projectDir)
@@ -46,6 +48,7 @@ func ReadBuildMetadata(projectDir, distDir string) (*NextBuildMetadata, error) {
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	if err := os.MkdirAll(".nextdeploy", 0o750); err != nil {
 		return nil, fmt.Errorf("failed to create .nextdeploy directory: %w", err)
 	}
@@ -63,18 +66,22 @@ func ReadBuildMetadata(projectDir, distDir string) (*NextBuildMetadata, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		var result any
 		if err := json.Unmarshal(data, &result); err != nil {
 			return nil, err
 		}
+
 		return result, nil
 	}
 
 	buildManifest, _ := readJSON("build-manifest.json")
+
 	appBuildManifest, err := readJSON("app-build-manifest.json")
 	if err != nil {
 		appBuildManifest, _ = readJSON("server/app-build-manifest.json")
 	}
+
 	prerenderManifest, _ := readJSON("prerender-manifest.json")
 	routesManifest, _ := readJSON("routes-manifest.json")
 	imagesManifest, _ := readJSON("images-manifest.json")
@@ -82,6 +89,7 @@ func ReadBuildMetadata(projectDir, distDir string) (*NextBuildMetadata, error) {
 	reactLoadableManifest, _ := readJSON("react-loadable-manifest.json")
 
 	var diagnostics []string
+
 	if files, err := os.ReadDir(filepath.Join(nextDir, "diagnostics")); err == nil {
 		for _, file := range files {
 			diagnostics = append(diagnostics, file.Name())
@@ -93,6 +101,7 @@ func ReadBuildMetadata(projectDir, distDir string) (*NextBuildMetadata, error) {
 		for _, rel := range []string{"app", filepath.Join("src", "app")} {
 			if _, err := os.Stat(filepath.Join(projectDir, rel)); err == nil {
 				hasAppRouter = true
+
 				break
 			}
 		}
@@ -124,22 +133,27 @@ func detectOutputMode(projectDir string, nextConfig *NextConfig, distDir string)
 			return OutputModeStandalone
 		}
 	}
+
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	if _, err := os.Stat(filepath.Join(projectDir, distDir, "standalone")); err == nil {
 		return OutputModeStandalone
 	}
+
 	for _, name := range []string{"next.config.js", "next.config.mjs", "next.config.ts"} {
 		// #nosec G304
 		b, err := os.ReadFile(filepath.Join(projectDir, name))
 		if err != nil {
 			continue
 		}
+
 		s := string(b)
 		if strings.Contains(s, "output: 'export'") || strings.Contains(s, `output: "export"`) {
 			return OutputModeExport
 		}
 	}
+
 	return OutputModeDefault
 }

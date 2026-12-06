@@ -53,9 +53,11 @@ func copyBoundedLimit(dst io.Writer, src io.Reader, limit int64) error {
 	if err != nil {
 		return err
 	}
+
 	if n > limit {
 		return fmt.Errorf("extracted binary exceeds %d bytes; refusing (possible decompression bomb)", limit)
 	}
+
 	return nil
 }
 
@@ -66,11 +68,11 @@ type Release struct {
 
 // UpdateOptions configures the update process.
 type UpdateOptions struct {
-	Force       bool          // Force downgrade if current is newer
-	Timeout     time.Duration // Overall update timeout
-	VerifySSL   bool          // Verify SSL certificates
-	SkipBackup  bool          // Skip backup creation
-	SkipService bool          // Skip service restart
+	Force       bool          // Force downgrade if current is newer.
+	Timeout     time.Duration // Overall update timeout.
+	VerifySSL   bool          // Verify SSL certificates.
+	SkipBackup  bool          // Skip backup creation.
+	SkipService bool          // Skip service restart.
 }
 
 // DefaultUpdateOptions returns sensible defaults.
@@ -95,6 +97,7 @@ func (e *UpdateError) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("[%s] %s: %v", e.Stage, e.Message, e.Err)
 	}
+
 	return fmt.Sprintf("[%s] %s", e.Stage, e.Message)
 }
 
@@ -111,9 +114,11 @@ func (e *UpdateError) Unwrap() error {
 // retrying cannot conjure a tag that the API did not send.
 func parseReleaseBody(body []byte) (Release, error) {
 	var release Release
-	if err := json.Unmarshal(body, &release); err != nil {
+	err := json.Unmarshal(body, &release)
+	if err != nil {
 		return Release{}, fmt.Errorf("failed to parse GitHub response: %w", err)
 	}
+
 	if release.TagName == "" {
 		return Release{}, &UpdateError{
 			Stage:       "api",
@@ -121,6 +126,7 @@ func parseReleaseBody(body []byte) (Release, error) {
 			Recoverable: false,
 		}
 	}
+
 	return release, nil
 }
 
@@ -138,6 +144,7 @@ func LatestRelease() (Release, error) {
 		req, err := http.NewRequest(http.MethodGet, apiURL, http.NoBody)
 		if err != nil {
 			lastErr = fmt.Errorf("failed to create request: %w", err)
+
 			continue
 		}
 
@@ -149,30 +156,34 @@ func LatestRelease() (Release, error) {
 			lastErr = fmt.Errorf("request failed (attempt %d/%d): %w", attempt, maxRetries, err)
 			if attempt < maxRetries {
 				time.Sleep(retryDelay * time.Duration(attempt))
+
 				continue
 			}
+
 			break
 		}
 		defer closeBestEffort(resp.Body)
 
-		// Handle rate limiting
+		// Handle rate limiting.
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-			resetTime := resp.Header.Get("X-RateLimit-Reset")
+			resetTime := resp.Header.Get("X-Ratelimit-Reset")
 			if resetTime != "" {
 				if resetUnix, err := parseUnixTime(resetTime); err == nil {
 					waitTime := time.Until(resetUnix)
 					if waitTime > 0 && waitTime < 5*time.Minute {
 						fmt.Fprintf(os.Stderr, "GitHub API rate limited. Waiting %v...\n", waitTime)
 						time.Sleep(waitTime)
+
 						continue
 					}
 				}
 			}
+
 			return Release{}, &UpdateError{
 				Stage:       "api",
 				Message:     "GitHub API rate limit exceeded",
 				Recoverable: true,
-				Err:         fmt.Errorf("rate limited"),
+				Err:         errors.New("rate limited"),
 			}
 		}
 
@@ -180,14 +191,17 @@ func LatestRelease() (Release, error) {
 			lastErr = fmt.Errorf("GitHub API returned %d (attempt %d/%d)", resp.StatusCode, attempt, maxRetries)
 			if attempt < maxRetries {
 				time.Sleep(retryDelay * time.Duration(attempt))
+
 				continue
 			}
+
 			break
 		}
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			lastErr = fmt.Errorf("failed to read response: %w", err)
+
 			continue
 		}
 
@@ -197,10 +211,10 @@ func LatestRelease() (Release, error) {
 		}
 
 		// A missing tag is terminal — surface it instead of burning retries.
-		var updErr *UpdateError
-		if errors.As(err, &updErr) {
+		if _, ok := errors.AsType[*UpdateError](err); ok {
 			return Release{}, err
 		}
+
 		lastErr = err
 	}
 
@@ -218,6 +232,7 @@ func parseUnixTime(s string) (time.Time, error) {
 	if _, err := fmt.Sscanf(s, "%d", &sec); err != nil {
 		return time.Time{}, err
 	}
+
 	return time.Unix(sec, 0), nil
 }
 
@@ -229,7 +244,7 @@ func CheckAndPrint(current string) {
 
 	latest, err := LatestRelease()
 	if err != nil {
-		// Silently fail for check command
+		// Silently fail for check command.
 		return
 	}
 
@@ -249,6 +264,7 @@ func SelfUpdate(current string) error {
 func SelfUpdateDaemon(current string) error {
 	opts := DefaultUpdateOptions()
 	opts.SkipService = false
+
 	return selfUpdateWithOptions(current, "nextdeployd", opts)
 }
 
@@ -259,15 +275,16 @@ func SelfUpdateWithOptions(current string, opts *UpdateOptions) error {
 
 // selfUpdateWithOptions is the core update logic with all improvements.
 func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) error {
-	// Validate options
+	// Validate options.
 	if opts == nil {
 		opts = DefaultUpdateOptions()
 	}
+
 	if opts.Timeout == 0 {
 		opts.Timeout = 15 * time.Minute
 	}
 
-	// 1. Create lock file to prevent concurrent updates
+	// 1. Create lock file to prevent concurrent updates.
 	lock, err := os.Create(lockFile)
 	if err != nil {
 		return &UpdateError{
@@ -282,13 +299,13 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 		removeBestEffort(lockFile)
 	}()
 
-	// 2. Get current binary path
+	// 2. Get current binary path.
 	currentBin, err := os.Executable()
 	if err != nil {
 		currentBin = "/usr/local/bin/" + binaryBase
 	}
 
-	// 3. Verify we're not updating from a temp file
+	// 3. Verify we're not updating from a temp file.
 	if strings.Contains(currentBin, "go-build") || strings.Contains(currentBin, "temp") {
 		return &UpdateError{
 			Stage:       "validation",
@@ -298,7 +315,7 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 		}
 	}
 
-	// 4. Check if binary is currently running
+	// 4. Check if binary is currently running.
 	if isProcessRunning(binaryBase) {
 		fmt.Printf("⚠️  %s is currently running. Continuing anyway...\n", binaryBase)
 	}
@@ -306,7 +323,7 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 	fmt.Printf(" Current version: %s\n", current)
 	fmt.Println(" Fetching latest release info...")
 
-	// 5. Get latest release with timeout
+	// 5. Get latest release with timeout.
 	ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
 	defer cancel()
 
@@ -314,6 +331,7 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 		release Release
 		err     error
 	}
+
 	releaseCh := make(chan releaseResult, 1)
 
 	go func() {
@@ -322,11 +340,13 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 	}()
 
 	var latest Release
+
 	select {
 	case res := <-releaseCh:
 		if res.err != nil {
 			return res.err
 		}
+
 		latest = res.release
 	case <-ctx.Done():
 		return &UpdateError{
@@ -337,24 +357,25 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 		}
 	}
 
-	// 6. Version comparison
+	// 6. Version comparison.
 	cmp := compareVersions(latest.TagName, current)
 	switch {
 	case latest.TagName == current:
 		fmt.Printf(" Already up to date (%s).\n", current)
+
 		return nil
 	case cmp < 0 && !opts.Force:
 		return &UpdateError{
 			Stage:       "version",
 			Message:     fmt.Sprintf("current version %s is newer than %s", current, latest.TagName),
 			Recoverable: true,
-			Err:         fmt.Errorf("use --force to downgrade"),
+			Err:         errors.New("use --force to downgrade"),
 		}
 	}
 
 	fmt.Printf("📈 Updating %s -> %s\n", current, latest.TagName)
 
-	// 7. Create temporary directory
+	// 7. Create temporary directory.
 	tmpDir, err := os.MkdirTemp("", binaryBase+"-update-*")
 	if err != nil {
 		return &UpdateError{
@@ -366,25 +387,25 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 	}
 	defer removeAllBestEffort(tmpDir)
 
-	// 8. Detect platform for archive name
+	// 8. Detect platform for archive name.
 	archiveName := detectArchiveName(latest.TagName, binaryBase)
 	checksumsURL := fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/checksums.txt",
 		githubOwner, githubRepo, latest.TagName)
 
-	// 9. Download archive and checksums
+	// 9. Download archive and checksums.
 	archivePath := filepath.Join(tmpDir, archiveName)
-	newBin := filepath.Join(tmpDir, binaryBase+".new") // target binary name
+	newBin := filepath.Join(tmpDir, binaryBase+".new") // target binary name.
 	checksumsFile := filepath.Join(tmpDir, "checksums.txt")
 
-	// Download checksums first (optional)
+	// Download checksums first (optional).
 	checksums, _ := downloadChecksums(checksumsURL, checksumsFile)
 
-	// Download archive with progress
+	// Download archive with progress.
 	if err := downloadBinary(latest.TagName, archiveName, archivePath, opts); err != nil {
 		return err
 	}
 
-	// 10. Verify archive integrity
+	// 10. Verify archive integrity.
 	if err := verifyBinaryIntegrity(archivePath, archiveName, checksums); err != nil {
 		return &UpdateError{
 			Stage:       "verification",
@@ -393,14 +414,17 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 			Err:         err,
 		}
 	}
+
 	fmt.Println(" Archive integrity verified")
 
-	// Extract binary from archive
+	// Extract binary from archive.
 	fmt.Println(" Extracting binary...")
+
 	extBinName := binaryBase
 	if runtime.GOOS == "windows" {
 		extBinName += ".exe"
 	}
+
 	if err := extractBinary(archivePath, extBinName, newBin); err != nil {
 		return &UpdateError{
 			Stage:       "extraction",
@@ -409,10 +433,12 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 			Err:         err,
 		}
 	}
+
 	fmt.Println(" Binary integrity verified")
 
-	// 11. Verify binary works
+	// 11. Verify binary works.
 	fmt.Println("🔍 Testing new binary...")
+
 	if err := verifyBinary(newBin); err != nil {
 		return &UpdateError{
 			Stage:       "verification",
@@ -421,27 +447,33 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 			Err:         err,
 		}
 	}
+
 	fmt.Println(" Binary test passed")
 
-	// 12. Create backup (unless skipped)
+	// 12. Create backup (unless skipped).
 	backupBin := ""
 	if !opts.SkipBackup {
 		backupBin = currentBin + ".backup." + current
 		fmt.Printf(" Creating backup: %s\n", filepath.Base(backupBin))
 
-		if err := copyFileWithSudo(currentBin, backupBin); err != nil {
+		err := copyFileWithSudo(currentBin, backupBin)
+		if err != nil {
 			sensitive.Printf("⚠️  Warning: failed to create backup: %v\n", err)
+
 			backupBin = ""
 		}
 	}
 
-	// 13. Atomic replacement
+	// 13. Atomic replacement.
 	fmt.Println(" Installing update...")
+
 	if err := atomicReplace(newBin, currentBin); err != nil {
-		// Try to restore from backup
+		// Try to restore from backup.
 		if backupBin != "" {
 			fmt.Println("  Update failed, restoring from backup...")
-			if restoreErr := atomicReplace(backupBin, currentBin); restoreErr != nil {
+
+			restoreErr := atomicReplace(backupBin, currentBin)
+			if restoreErr != nil {
 				return &UpdateError{
 					Stage:       "critical",
 					Message:     "update failed AND backup restore failed",
@@ -450,6 +482,7 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 				}
 			}
 		}
+
 		return &UpdateError{
 			Stage:       "install",
 			Message:     "failed to install update",
@@ -458,45 +491,50 @@ func selfUpdateWithOptions(current, binaryBase string, opts *UpdateOptions) erro
 		}
 	}
 
-	// 14. Set permissions
+	// 14. Set permissions.
 	if err := setPermissions(currentBin); err != nil {
 		sensitive.Printf("  Warning: could not set permissions: %v\n", err)
 	}
 
-	// 15. Verify installed version
+	// 15. Verify installed version.
 	fmt.Println(" Verifying installed version...")
+
 	installedVersion, err := getVersionFromBinary(currentBin)
 	if err != nil {
 		fmt.Printf("  Warning: Could not verify installed version: %v\n", err)
 	} else if compareVersions(installedVersion, latest.TagName) != 0 {
 		fmt.Printf("  Warning: Version mismatch. Expected %s, got %s\n", latest.TagName, installedVersion)
+
 		if backupBin != "" {
 			fmt.Printf("ℹ️  Backup preserved at: %s\n", backupBin)
 		}
 	} else {
 		fmt.Printf(" Successfully updated to %s\n", latest.TagName)
-		// Remove backup on success
+		// Remove backup on success.
 		if backupBin != "" {
 			removeBestEffort(backupBin)
 			runCommand("sudo", "rm", "-f", backupBin)
 		}
 	}
 
-	// 16. Restart service if needed
+	// 16. Restart service if needed.
 	if strings.Contains(binaryBase, "daemon") || strings.Contains(binaryBase, "nextdeployd") {
 		if !opts.SkipService {
 			fmt.Println(" Restarting service...")
-			if err := restartService(binaryBase); err != nil {
+
+			err := restartService(binaryBase)
+			if err != nil {
 				fmt.Printf("⚠️  Note: could not restart %s service: %v\n", binaryBase, err)
 				fmt.Printf("ℹ️  Please restart manually: sudo systemctl restart %s\n", binaryBase)
 			}
 		}
 	}
 
-	// 17. Clear command cache
+	// 17. Clear command cache.
 	clearCommandCache()
 
 	fmt.Println(" You may need to restart your terminal or run 'hash -r'")
+
 	return nil
 }
 
@@ -510,16 +548,16 @@ func detectArchiveName(version, binaryBase string) string {
 	osStr := runtime.GOOS
 	arch := runtime.GOARCH
 
-	// Windows uses zip, others use tar.gz
+	// Windows uses zip, others use tar.gz.
 	ext := ".tar.gz"
 	if osStr == "windows" {
 		ext = ".zip"
 	}
 
-	// Remove leading v from version for the GoReleaser asset
+	// Remove leading v from version for the GoReleaser asset.
 	cleanVersion := stripV(version)
 
-	// e.g. nextdeploy_0.12.1_linux_amd64.tar.gz
+	// e.g. nextdeploy_0.12.1_linux_amd64.tar.gz.
 	return fmt.Sprintf("%s_%s_%s_%s%s", binaryBase, cleanVersion, osStr, arch, ext)
 }
 
@@ -528,15 +566,18 @@ func isMusl() bool {
 	if _, err := os.Stat("/lib/libc.musl-x86_64.so.1"); err == nil {
 		return true
 	}
+
 	if _, err := os.Stat("/lib/libc.musl-aarch64.so.1"); err == nil {
 		return true
 	}
-	// Try ldd check
+	// Try ldd check.
 	cmd := exec.Command("ldd", "/bin/ls")
+
 	output, err := cmd.CombinedOutput()
 	if err == nil && strings.Contains(string(output), "musl") {
 		return true
 	}
+
 	return false
 }
 
@@ -553,6 +594,7 @@ func downloadChecksums(url, destPath string) (map[string]string, error) {
 	}
 
 	client := &http.Client{Timeout: 2 * time.Minute}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -574,6 +616,7 @@ func downloadChecksums(url, destPath string) (map[string]string, error) {
 		if line == "" {
 			continue
 		}
+
 		parts := strings.Fields(line)
 		if len(parts) >= 2 {
 			checksum := parts[0]
@@ -589,20 +632,22 @@ func downloadChecksums(url, destPath string) (map[string]string, error) {
 func verifyBinaryIntegrity(binPath, binaryName string, checksums map[string]string) error {
 	if checksums == nil {
 		fmt.Println("  No checksums available, skipping integrity check")
+
 		return nil
 	}
 
 	expectedChecksum, ok := checksums[binaryName]
 	if !ok {
-		// Try with .exe suffix for Windows
+		// Try with .exe suffix for Windows.
 		expectedChecksum, ok = checksums[binaryName+".exe"]
 		if !ok {
 			fmt.Println("  No checksum found for binary, skipping integrity check")
+
 			return nil
 		}
 	}
 
-	// Calculate actual checksum
+	// Calculate actual checksum.
 	file, err := os.Open(binPath)
 	if err != nil {
 		return err
@@ -613,6 +658,7 @@ func verifyBinaryIntegrity(binPath, binaryName string, checksums map[string]stri
 	if _, err := io.Copy(hash, file); err != nil {
 		return err
 	}
+
 	actualChecksum := hex.EncodeToString(hash.Sum(nil))
 
 	if actualChecksum != expectedChecksum {
@@ -637,13 +683,16 @@ func downloadBinary(version, binaryName, destPath string, opts *UpdateOptions) e
 	fmt.Printf(" Downloading: %s\n", binaryName)
 
 	var lastErr error
+
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		err := attemptDownload(downloadURL, destPath, binaryName, opts)
 		if err == nil {
 			return nil
 		}
+
 		lastErr = err
 		fmt.Printf("⚠️  Download failed (attempt %d/%d): %v\n", attempt, maxRetries, err)
+
 		if attempt < maxRetries {
 			time.Sleep(retryDelay * time.Duration(attempt))
 		}
@@ -666,6 +715,7 @@ func attemptDownload(url, destPath, binaryName string, opts *UpdateOptions) erro
 	if err != nil {
 		return err
 	}
+
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("User-Agent", "nextdeploy-updater/"+shared.Version)
 
@@ -673,8 +723,10 @@ func attemptDownload(url, destPath, binaryName string, opts *UpdateOptions) erro
 	// insecure transport when the caller has explicitly opted out (e.g. an
 	// air-gapped mirror with a self-signed cert), and we say so loudly.
 	client := &http.Client{Timeout: 10 * time.Minute}
+
 	if !opts.VerifySSL {
 		fmt.Println("⚠️  TLS certificate verification is DISABLED for this download (VerifySSL=false).")
+
 		client.Transport = &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- explicit, opt-in only
 		}
@@ -688,12 +740,13 @@ func attemptDownload(url, destPath, binaryName string, opts *UpdateOptions) erro
 
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusNotFound {
-			return fmt.Errorf("binary not found (may still be building)")
+			return errors.New("binary not found (may still be building)")
 		}
+
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	// Check Content-Length
+	// Check Content-Length.
 	if resp.ContentLength > 0 {
 		fmt.Printf("   Size: %s\n", formatBytes(resp.ContentLength))
 	}
@@ -708,7 +761,7 @@ func attemptDownload(url, destPath, binaryName string, opts *UpdateOptions) erro
 	}
 	defer closeBestEffort(f)
 
-	// Download with progress
+	// Download with progress.
 	progress := &progressWriter{
 		total:      resp.ContentLength,
 		reader:     resp.Body,
@@ -720,7 +773,7 @@ func attemptDownload(url, destPath, binaryName string, opts *UpdateOptions) erro
 		return err
 	}
 
-	// Verify download completed
+	// Verify download completed.
 	if resp.ContentLength > 0 && written != resp.ContentLength {
 		return fmt.Errorf("incomplete download: %d of %d bytes", written, resp.ContentLength)
 	}
@@ -729,7 +782,8 @@ func attemptDownload(url, destPath, binaryName string, opts *UpdateOptions) erro
 		return err
 	}
 
-	fmt.Println() // New line after progress
+	fmt.Println() // New line after progress.
+
 	return nil
 }
 
@@ -739,11 +793,13 @@ func formatBytes(bytes int64) string {
 	if bytes < unit {
 		return fmt.Sprintf("%d B", bytes)
 	}
+
 	div, exp := int64(unit), 0
 	for n := bytes / unit; n >= unit; n /= unit {
 		div *= unit
 		exp++
 	}
+
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
@@ -765,53 +821,64 @@ func (p *progressWriter) Read(b []byte) (int, error) {
 		speed := float64(p.current) / time.Since(p.lastPrint).Seconds()
 		fmt.Printf("\r   Downloading... %.1f%% (%.1f MB/s)",
 			percentage, speed/1024/1024)
+
 		p.lastPrint = time.Now()
 
 		if p.current == p.total {
 			fmt.Print("\r   Download complete!                    \n")
 		}
 	}
+
 	return n, err
 }
 
 // verifyBinary ensures the downloaded binary works.
 func verifyBinary(binPath string) error {
 	cmd := exec.Command(binPath, "version")
+
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("binary test failed: %w\nOutput: %s", err, output)
 	}
+
 	return nil
 }
 
 // getVersionFromBinary extracts version from binary.
 func getVersionFromBinary(binPath string) (string, error) {
 	cmd := exec.Command(binPath, "version")
+
 	output, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
+
 	parts := strings.Fields(string(output))
 	if len(parts) >= 2 {
 		return parts[1], nil
 	}
+
 	return "", fmt.Errorf("unexpected version output: %s", output)
 }
 
 // isProcessRunning checks if a process with the given name is running.
 func isProcessRunning(name string) bool {
 	cmd := exec.Command("pgrep", "-f", name)
-	if err := cmd.Run(); err == nil {
+	err := cmd.Run()
+	if err == nil {
 		return true
 	}
+
 	return false
 }
 
 // copyFileWithSudo copies a file, using sudo if necessary.
 func copyFileWithSudo(src, dst string) error {
-	if err := copyFile(src, dst); err == nil {
+	err := copyFile(src, dst)
+	if err == nil {
 		return nil
 	}
+
 	return runCommand("sudo", "cp", src, dst)
 }
 
@@ -830,30 +897,35 @@ func copyFile(src, dst string) error {
 	defer closeBestEffort(destination)
 
 	_, err = io.Copy(destination, source)
+
 	return err
 }
 
 // atomicReplace performs an atomic file replacement.
 func atomicReplace(src, dst string) error {
-	// Try direct rename first
-	if err := os.Rename(src, dst); err == nil {
+	// Try direct rename first.
+	err := os.Rename(src, dst)
+	if err == nil {
 		return nil
 	}
 
-	// Fall back to mv command
-	if err := runCommand("mv", src, dst); err == nil {
+	// Fall back to mv command.
+	err = runCommand("mv", src, dst)
+	if err == nil {
 		return nil
 	}
 
-	// Finally try with sudo
+	// Finally try with sudo.
 	return runCommand("sudo", "mv", src, dst)
 }
 
 // setPermissions sets proper executable permissions.
 func setPermissions(path string) error {
-	if err := os.Chmod(path, 0755); err == nil {
+	err := os.Chmod(path, 0o755)
+	if err == nil {
 		return nil
 	}
+
 	return runCommand("sudo", "chmod", "755", path)
 }
 
@@ -867,14 +939,15 @@ func runCommand(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+
 	return cmd.Run()
 }
 
 // clearCommandCache clears shell command cache.
 func clearCommandCache() {
-	// Try bash hash -r
+	// Try bash hash -r.
 	ignoreErr(exec.Command("bash", "-c", "hash -r 2>/dev/null").Run())
-	// Try zsh rehash
+	// Try zsh rehash.
 	ignoreErr(exec.Command("zsh", "-c", "rehash 2>/dev/null").Run())
 }
 
@@ -899,16 +972,20 @@ func compareVersions(v1, v2 string) int {
 		if i < len(v1Parts) {
 			v1Val = v1Parts[i]
 		}
+
 		if i < len(v2Parts) {
 			v2Val = v2Parts[i]
 		}
+
 		if v1Val > v2Val {
 			return 1
 		}
+
 		if v1Val < v2Val {
 			return -1
 		}
 	}
+
 	return 0
 }
 
@@ -945,6 +1022,7 @@ func closeBestEffort(c io.Closer) {
 	if c == nil {
 		return
 	}
+
 	ignoreErr(c.Close())
 }
 
@@ -952,6 +1030,7 @@ func removeBestEffort(path string) {
 	if path == "" {
 		return
 	}
+
 	ignoreErr(os.Remove(path))
 }
 
@@ -959,6 +1038,7 @@ func removeAllBestEffort(path string) {
 	if path == "" {
 		return
 	}
+
 	ignoreErr(os.RemoveAll(path))
 }
 
@@ -972,6 +1052,7 @@ func extractBinary(archivePath, binaryName, destPath string) error {
 	if strings.HasSuffix(archivePath, ".zip") {
 		return extractZipBinary(archivePath, binaryName, destPath)
 	}
+
 	return extractTarGzBinary(archivePath, binaryName, destPath)
 }
 
@@ -990,7 +1071,7 @@ func extractZipBinary(archivePath, binaryName, destPath string) error {
 			}
 			defer closeBestEffort(rc)
 
-			out, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0755)
+			out, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
 			if err != nil {
 				return err
 			}
@@ -999,6 +1080,7 @@ func extractZipBinary(archivePath, binaryName, destPath string) error {
 			return copyBounded(out, rc)
 		}
 	}
+
 	return fmt.Errorf("binary %s not found in zip archive", binaryName)
 }
 
@@ -1021,12 +1103,13 @@ func extractTarGzBinary(archivePath, binaryName, destPath string) error {
 		if err == io.EOF {
 			break
 		}
+
 		if err != nil {
 			return err
 		}
 
 		if header.Typeflag == tar.TypeReg && (filepath.Base(header.Name) == binaryName || filepath.Base(header.Name) == binaryName+".exe") {
-			out, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0755)
+			out, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
 			if err != nil {
 				return err
 			}
@@ -1035,5 +1118,6 @@ func extractTarGzBinary(archivePath, binaryName, destPath string) error {
 			return copyBounded(out, tr)
 		}
 	}
+
 	return fmt.Errorf("binary %s not found in tar.gz archive", binaryName)
 }

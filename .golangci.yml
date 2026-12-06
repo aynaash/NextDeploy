@@ -200,6 +200,10 @@ linters:
 
     godot:
       scope: all
+      # Tool markers must stay byte-exact: release-please finds the version
+      # line by this comment.
+      exclude:
+        - "x-release-please-"
 
     lll:
       line-length: 120

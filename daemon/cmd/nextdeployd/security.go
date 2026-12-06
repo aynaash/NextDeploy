@@ -28,9 +28,12 @@ func handleSecurityCheckSubcommand() {
 		fmt.Fprintln(os.Stderr, "security-check needs root (it reads sshd config, other users' keys and /proc): run with sudo")
 		os.Exit(1)
 	}
+
 	sys := hostsec.LocalSystem()
+
 	if geo, err := traffic.OpenMMDB(traffic.DefaultGeoDBPath); err == nil {
 		defer geo.Close()
+
 		sys.Country = func(ip string) string { return geo.Country(parseAddr(ip)) }
 	}
 
@@ -39,23 +42,29 @@ func handleSecurityCheckSubcommand() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+
 	if *initOnly {
 		if !has {
-			if err := saveBaseline(*baselinePath, sys); err != nil {
+			err := saveBaseline(*baselinePath, sys)
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
+
 			fmt.Println("Security baseline recorded at", *baselinePath)
 		}
+
 		return
 	}
 
 	rep := hostsec.Run(sys, &hostsec.Options{Baseline: base, HasBaseline: has})
 	if !has || *accept {
-		if err := saveBaseline(*baselinePath, sys); err != nil {
+		err := saveBaseline(*baselinePath, sys)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error saving baseline: %v\n", err)
 			os.Exit(1)
 		}
+
 		rep.BaselineCreated = !has
 		rep.BaselineAccepted = has && *accept
 	}
@@ -64,12 +73,15 @@ func handleSecurityCheckSubcommand() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(rep)
+
 		return
 	}
+
 	hostsec.Format(os.Stdout, rep, *verbose)
 }
 
 func saveBaseline(path string, sys hostsec.System) error {
 	b := hostsec.CollectBaseline(sys)
+
 	return hostsec.SaveBaseline(path, &b)
 }

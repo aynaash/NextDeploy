@@ -15,9 +15,9 @@ func TestSanitizeCFName(t *testing.T) {
 	cases := map[string]string{
 		"nextdeploy-NextDeploy-production-assets": "nextdeploy-nextdeploy-production-assets",
 		"NextDeploy-production":                   "nextdeploy-production",
-		"pesastream-assets":                       "pesastream-assets", // already valid → unchanged
+		"pesastream-assets":                       "pesastream-assets", // already valid → unchanged.
 		"My App!":                                 "my-app",
-		"a__b  c":                                 "a-b-c", // collapse runs of invalid chars
+		"a__b  c":                                 "a-b-c", // collapse runs of invalid chars.
 		"--leading-and-trailing--":                "leading-and-trailing",
 		"UPPER_Snake_Case":                        "upper-snake-case",
 	}
@@ -35,6 +35,7 @@ func TestSanitizeCFName_LengthCap(t *testing.T) {
 	if len(got) != 63 {
 		t.Errorf("len = %d, want 63", len(got))
 	}
+
 	if strings.HasPrefix(got, "-") || strings.HasSuffix(got, "-") {
 		t.Errorf("result has a boundary hyphen: %q", got)
 	}
@@ -57,15 +58,19 @@ func TestCloudflareWorkerName_Environment(t *testing.T) {
 // resolve to the same Worker or the same asset bucket.
 func TestCloudflareNames_EnvironmentsAreDisjoint(t *testing.T) {
 	prodWorker := CloudflareWorkerName("myapp", "production")
+
 	prWorker := CloudflareWorkerName("myapp", "pr-42")
 	if prodWorker == prWorker {
 		t.Fatalf("preview and production share a Worker name: %q", prodWorker)
 	}
+
 	prodBucket := CloudflareAssetBucketName("myapp", "production")
+
 	prBucket := CloudflareAssetBucketName("myapp", "pr-42")
 	if prodBucket == prBucket {
 		t.Fatalf("preview and production share an asset bucket: %q", prodBucket)
 	}
+
 	if prodBucket != "nextdeploy-myapp-production-assets" {
 		t.Errorf("bucket = %q", prodBucket)
 	}
@@ -78,6 +83,7 @@ func TestCloudflareWorkerName_MatchesProvider(t *testing.T) {
 	if got, want := p.workerName("myapp"), CloudflareWorkerName("myapp", "pr-7"); got != want {
 		t.Errorf("provider workerName = %q, exported = %q", got, want)
 	}
+
 	if got, want := p.bucketNameFromApp("myapp"), CloudflareAssetBucketName("myapp", "pr-7"); got != want {
 		t.Errorf("provider bucketName = %q, exported = %q", got, want)
 	}
@@ -104,6 +110,7 @@ func TestAutoCustomDomainHostnames_MultiLabelTLD(t *testing.T) {
 	if len(got) != 2 || got[0] != "example.co.uk" || got[1] != "www.example.co.uk" {
 		t.Fatalf("unexpected apex hostnames: %v", got)
 	}
+
 	sub := autoCustomDomainHostnames("api.example.co.uk")
 	if len(sub) != 1 || sub[0] != "api.example.co.uk" {
 		t.Fatalf("unexpected subdomain hostnames: %v", sub)
@@ -115,10 +122,12 @@ func TestFindDeploymentByCommit(t *testing.T) {
 		{ID: "d-new", Annotations: workers.DeploymentAnnotations{WorkersMessage: "commit:abcdef123456"}},
 		{ID: "d-old", Annotations: workers.DeploymentAnnotations{WorkersMessage: "commit:998877665544"}},
 	}
+
 	got, err := findDeploymentByCommit(deps, "998877")
 	if err != nil || got.ID != "d-old" {
 		t.Fatalf("got (%v, %v), want d-old", got, err)
 	}
+
 	if _, err := findDeploymentByCommit(deps, "deadbeef"); err == nil {
 		t.Fatal("expected error for unknown commit")
 	}

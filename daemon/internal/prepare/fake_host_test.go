@@ -10,23 +10,23 @@ import (
 // be exercised without a machine — which is the point of moving provisioning
 // into Go: hand-written idempotency is only trustworthy if it's tested.
 type fakeHost struct {
-	bins   map[string]string // name -> resolved path
+	bins   map[string]string // name -> resolved path.
 	files  map[string][]byte
 	dirs   map[string]bool
 	groups map[string]bool
 	users  map[string]bool
-	owners map[string]string // path -> "user:group"
+	owners map[string]string // path -> "user:group".
 	// memberships models secondary groups (user -> groups). Caddy's access to
 	// /opt/nextdeploy depends entirely on this.
 	memberships map[string][]string
-	ran         []string         // every command/script, in order
-	failCmd     map[string]error // substring -> error to return
+	ran         []string         // every command/script, in order.
+	failCmd     map[string]error // substring -> error to return.
 	// outputs lets a command report something back (substring -> stdout), which
 	// Done predicates that interrogate the host need — `caddy list-modules` is
 	// only meaningful if the fake can answer it.
 	outputs map[string]string
 	// onRun lets a test mutate host state as a side effect of a command,
-	// modelling what a real installer would do.
+	// modeling what a real installer would do.
 	onRun func(h *fakeHost, cmd string)
 }
 
@@ -51,6 +51,7 @@ func aptHost() *fakeHost {
 	h.bins["apt-get"] = "/usr/bin/apt-get"
 	h.bins["sh"] = "/bin/sh"
 	withSSHD(h)
+
 	return h
 }
 
@@ -70,14 +71,17 @@ func (h *fakeHost) record(cmd string) (string, error) {
 			return "", err
 		}
 	}
+
 	if h.onRun != nil {
 		h.onRun(h, cmd)
 	}
+
 	for frag, out := range h.outputs {
 		if strings.Contains(cmd, frag) {
 			return out, nil
 		}
 	}
+
 	return "", nil
 }
 
@@ -91,6 +95,7 @@ func (h *fakeHost) RunShell(script string) (string, error) {
 
 func (h *fakeHost) LookPath(name string) (string, bool) {
 	p, ok := h.bins[name]
+
 	return p, ok
 }
 
@@ -98,7 +103,9 @@ func (h *fakeHost) Exists(path string) bool {
 	if h.dirs[path] {
 		return true
 	}
+
 	_, ok := h.files[path]
+
 	return ok
 }
 
@@ -107,16 +114,19 @@ func (h *fakeHost) ReadFile(path string) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("no such file: %s", path)
 	}
+
 	return d, nil
 }
 
 func (h *fakeHost) WriteFile(path string, data []byte, _ os.FileMode) error {
 	h.files[path] = data
+
 	return nil
 }
 
 func (h *fakeHost) MkdirAll(path string, _ os.FileMode) error {
 	h.dirs[path] = true
+
 	return nil
 }
 
@@ -124,7 +134,9 @@ func (h *fakeHost) Chown(path, owner, group string) error {
 	if !h.Exists(path) {
 		return fmt.Errorf("chown: no such path: %s", path)
 	}
+
 	h.owners[path] = owner + ":" + group
+
 	return nil
 }
 
@@ -137,16 +149,19 @@ func (h *fakeHost) UserInGroup(username, group string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
 // commandsMatching returns every recorded command containing frag.
 func (h *fakeHost) commandsMatching(frag string) []string {
 	var out []string
+
 	for _, c := range h.ran {
 		if strings.Contains(c, frag) {
 			out = append(out, c)
 		}
 	}
+
 	return out
 }

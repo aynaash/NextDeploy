@@ -231,7 +231,8 @@ func GetSampleConfigTemplate(targetType string) string {
 }
 
 func GenerateSampleConfig() error {
-	// Write the sample config to nextdeploy.yml in the current directory
+	// Write the sample config to nextdeploy.yml in the current directory.
 	path := filepath.Join(".", "nextdeploy.yml")
-	return os.WriteFile(path, []byte(GetSampleConfigTemplate("vps")), 0600)
+
+	return os.WriteFile(path, []byte(GetSampleConfigTemplate("vps")), 0o600)
 }

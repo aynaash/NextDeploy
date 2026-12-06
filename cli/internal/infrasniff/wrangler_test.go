@@ -12,12 +12,14 @@ func TestStripJSONC_RemovesCommentsAndTrailingCommas(t *testing.T) {
   "url": "https://x/y", // keep the // inside the string above
   "list": [1, 2, 3,],
 }`)
+
 	out := stripJSONC(in)
 	for _, frag := range []string{`"name": "app"`, `"url": "https://x/y"`, `[1, 2, 3]`} {
 		if !containsBytes(out, frag) {
 			t.Errorf("stripped JSONC missing %q\n%s", frag, out)
 		}
 	}
+
 	if containsBytes(out, "line comment") || containsBytes(out, "block") {
 		t.Errorf("comments not stripped:\n%s", out)
 	}
@@ -36,27 +38,33 @@ func TestReadWrangler_JSONCBindings(t *testing.T) {
   "ai": { "binding": "AI" },
   "vars": { "STAGE": "prod" },
 }`)
+
 	res, err := Sniff(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	w := res.Wrangler
 	if w == nil {
 		t.Fatal("wrangler config not parsed")
 	}
+
 	if w.Name != "my-worker" {
 		t.Errorf("name: got %q", w.Name)
 	}
+
 	if len(w.D1) != 1 || w.D1[0].Name != "DB" || w.D1[0].Resource != "app-db" || w.D1[0].ID != "uuid-1" {
 		t.Errorf("D1 binding wrong: %+v", w.D1)
 	}
+
 	if len(w.R2) != 1 || w.R2[0].Resource != "app-assets" {
 		t.Errorf("R2 binding wrong: %+v", w.R2)
 	}
+
 	if w.AI != "AI" {
 		t.Errorf("AI binding: got %q", w.AI)
 	}
-	// authoritative signals must surface on the result
+	// authoritative signals must surface on the result.
 	if !hasResource(res, ResD1) || !hasResource(res, ResKV) || !hasResource(res, ResR2) || !hasResource(res, ResAI) {
 		t.Errorf("wrangler signals missing: %v", res.Resources())
 	}
@@ -79,26 +87,33 @@ id = "hd-1"
 binding = "JOBS"
 queue = "jobs-prod"
 `)
+
 	res, err := Sniff(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	w := res.Wrangler
 	if w == nil {
 		t.Fatal("toml wrangler not parsed")
 	}
+
 	if w.Name != "toml-worker" {
 		t.Errorf("name: got %q", w.Name)
 	}
+
 	if len(w.D1) != 1 || w.D1[0].ID != "t-uuid" {
 		t.Errorf("D1 wrong: %+v", w.D1)
 	}
+
 	if len(w.Hyperdrive) != 1 || w.Hyperdrive[0].Name != "PG" {
 		t.Errorf("hyperdrive wrong: %+v", w.Hyperdrive)
 	}
+
 	if len(w.Queues) != 1 || w.Queues[0].Resource != "jobs-prod" {
 		t.Errorf("queue producer wrong: %+v", w.Queues)
 	}
+
 	if !hasResource(res, ResHyperdrive) || !hasResource(res, ResQueue) {
 		t.Errorf("toml signals missing: %v", res.Resources())
 	}
@@ -108,10 +123,12 @@ func TestReadWrangler_PrefersJsoncOverToml(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "wrangler.jsonc", `{ "name": "from-jsonc" }`)
 	write(t, dir, "wrangler.toml", `name = "from-toml"`)
+
 	res, err := Sniff(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.Wrangler == nil || res.Wrangler.Name != "from-jsonc" {
 		t.Errorf("expected jsonc to win, got %+v", res.Wrangler)
 	}
@@ -120,10 +137,12 @@ func TestReadWrangler_PrefersJsoncOverToml(t *testing.T) {
 func TestReadWrangler_AbsentIsNil(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "app/page.tsx", `export default function P(){return null}`)
+
 	res, err := Sniff(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if res.Wrangler != nil {
 		t.Errorf("expected nil wrangler, got %+v", res.Wrangler)
 	}
@@ -131,7 +150,7 @@ func TestReadWrangler_AbsentIsNil(t *testing.T) {
 
 func TestReadWrangler_FullEnterpriseMonorepoAndEnv(t *testing.T) {
 	rootDir := t.TempDir()
-	// Place wrangler.json at root
+	// Place wrangler.json at root.
 	write(t, rootDir, "wrangler.json", `{
   "name": "masomolab-web-dev",
   "compatibility_date": "2026-05-01",
@@ -174,7 +193,7 @@ func TestReadWrangler_FullEnterpriseMonorepoAndEnv(t *testing.T) {
   }
 }`)
 
-	// Simulate running inside monorepo child app: apps/web
+	// Simulate running inside monorepo child app: apps/web.
 	appDir := rootDir + "/apps/web"
 	write(t, appDir, "app/page.tsx", `export default function Home() { return <div>Masomo</div>; }`)
 
@@ -191,34 +210,36 @@ func TestReadWrangler_FullEnterpriseMonorepoAndEnv(t *testing.T) {
 	if w.Name != "masomolab-web-dev" {
 		t.Errorf("worker name: got %q", w.Name)
 	}
+
 	if w.CompatibilityDate != "2026-05-01" {
 		t.Errorf("compat date: got %q", w.CompatibilityDate)
 	}
 
-	// Durable Objects
+	// Durable Objects.
 	if len(w.DurableObjects) != 1 || w.DurableObjects[0].Name != "COURSE_AUTHORING" || w.DurableObjects[0].ClassName != "CourseAuthoringDO" {
 		t.Errorf("DurableObjects wrong: %+v", w.DurableObjects)
 	}
 
-	// Migrations
+	// Migrations.
 	if len(w.Migrations) != 1 || len(w.Migrations[0].NewSQLiteClasses) != 1 || w.Migrations[0].NewSQLiteClasses[0] != "CourseAuthoringDO" {
 		t.Errorf("Migrations wrong: %+v", w.Migrations)
 	}
 
-	// Queue consumers with DLQ
+	// Queue consumers with DLQ.
 	if len(w.QueueConsumers) != 1 || w.QueueConsumers[0].DeadLetterQueue != "masomolab-processing-dev-dlq" {
 		t.Errorf("Queue consumers wrong: %+v", w.QueueConsumers)
 	}
 
-	// Merged from env.production: custom domain and crons
+	// Merged from env.production: custom domain and crons.
 	if len(w.CustomDomains) == 0 || w.CustomDomains[0] != "masomolab.com" {
 		t.Errorf("CustomDomains merged wrong: %+v", w.CustomDomains)
 	}
+
 	if len(w.Crons) != 1 || w.Crons[0] != "0 2 * * *" {
 		t.Errorf("Crons merged wrong: %+v", w.Crons)
 	}
 
-	// Test generated YAML output
+	// Test generated YAML output.
 	y := res.RenderNextDeployYAML("masomolab-web")
 	assertValidNextDeployYAML(t, y)
 
@@ -251,5 +272,6 @@ func indexOf(s, sub string) int {
 			return i
 		}
 	}
+
 	return -1
 }

@@ -1,5 +1,5 @@
 // Package palette is the single source of truth for NextDeploy's terminal
-// colours. The values mirror the website palette in frontend/app/brand.css:
+// colors. The values mirror the website palette in frontend/app/brand.css:
 // warm graphite with an amber "phosphor terminal" accent and sage for success.
 // Keep the two in sync when either changes.
 //
@@ -9,7 +9,7 @@
 //   - Otherwise codes are only emitted when stderr is a terminal, so logs piped
 //     to a file, CI, or an AI agent stay plain text.
 //   - COLORTERM=truecolor|24bit selects 24-bit escapes (\033[38;2;R;G;Bm);
-//     otherwise the 256-colour fallback (\033[38;5;Nm) is used.
+//     otherwise the 256-color fallback (\033[38;5;Nm) is used.
 package palette
 
 import (
@@ -22,10 +22,10 @@ import (
 	"golang.org/x/term"
 )
 
-// Color is a palette entry with a truecolor value and a 256-colour fallback.
+// Color is a palette entry with a truecolor value and a 256-color fallback.
 type Color struct {
 	R, G, B uint8
-	Index   uint8 // xterm 256-colour fallback
+	Index   uint8 // xterm 256-color fallback
 }
 
 var (
@@ -45,15 +45,17 @@ var (
 	Dim = Color{88, 88, 88, 240}
 )
 
-// Enabled reports whether colour output is allowed: NO_COLOR is unset, and
+// Enabled reports whether color output is allowed: NO_COLOR is unset, and
 // either FORCE_COLOR is set or stderr is a terminal.
 func Enabled() bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
+
 	if v := os.Getenv("FORCE_COLOR"); v != "" && v != "0" {
 		return true
 	}
+
 	return stderrIsTerminal()
 }
 
@@ -64,15 +66,17 @@ var (
 
 func stderrIsTerminal() bool {
 	ttyOnce.Do(func() { ttyVal = term.IsTerminal(int(os.Stderr.Fd())) })
+
 	return ttyVal
 }
 
-// Truecolor reports whether the terminal advertises 24-bit colour support.
+// Truecolor reports whether the terminal advertises 24-bit color support.
 func Truecolor() bool {
 	switch strings.ToLower(os.Getenv("COLORTERM")) {
 	case "truecolor", "24bit":
 		return true
 	}
+
 	return false
 }
 
@@ -80,9 +84,11 @@ func (c Color) seq(base int) string {
 	if !Enabled() {
 		return ""
 	}
+
 	if Truecolor() {
 		return fmt.Sprintf("\033[%d;2;%d;%d;%dm", base, c.R, c.G, c.B)
 	}
+
 	return fmt.Sprintf("\033[%d;5;%dm", base, c.Index)
 }
 
@@ -95,7 +101,7 @@ func (c Color) BG() string { return c.seq(48) }
 // BoldFG returns Bold followed by the foreground sequence for c.
 func (c Color) BoldFG() string { return Bold() + c.FG() }
 
-// Wrap returns s coloured with c and terminated by Reset.
+// Wrap returns s colored with c and terminated by Reset.
 func (c Color) Wrap(s string) string { return c.FG() + s + Reset() }
 
 // Attrs returns fatih/color attributes for c's foreground, followed by extra.
@@ -109,6 +115,7 @@ func (c Color) Attrs(extra ...color.Attribute) []color.Attribute {
 	} else {
 		a = []color.Attribute{38, 5, color.Attribute(c.Index)}
 	}
+
 	return append(a, extra...)
 }
 
@@ -121,6 +128,7 @@ func code(s string) string {
 	if !Enabled() {
 		return ""
 	}
+
 	return s
 }
 

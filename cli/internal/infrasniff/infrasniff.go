@@ -38,14 +38,14 @@ const (
 // Signal is one detected resource need with the evidence behind it.
 type Signal struct {
 	Resource Resource
-	Reason   string // human-readable evidence, e.g. `dep "drizzle-orm/d1"` or `type R2Bucket`
+	Reason   string // human-readable evidence, e.g. `dep "drizzle-orm/d1"` or `type R2Bucket`.
 }
 
 // Result is the full sniff outcome.
 type Result struct {
-	Signals     []Signal // one per (resource, reason); dedup with Resources()
-	Secrets     []string // server-side env var names referenced (NEXT_PUBLIC_* excluded), sorted
-	Auth        bool     // an auth library was detected → suggest a protection.auth block
+	Signals     []Signal // one per (resource, reason); dedup with Resources().
+	Secrets     []string // server-side env var names referenced (NEXT_PUBLIC_* excluded), sorted.
+	Auth        bool     // an auth library was detected → suggest a protection.auth block.
 	FilesParsed int
 	// Wrangler is the parsed wrangler config when the project ships one. Its
 	// bindings are authoritative (real names + IDs) and should be preferred
@@ -116,7 +116,7 @@ var sourceExts = map[string]bool{
 var skipDirs = map[string]bool{
 	"node_modules": true, ".next": true, ".git": true, "dist": true,
 	"build": true, "out": true, ".vercel": true, ".turbo": true,
-	".yarn": true, // Yarn Berry cache/runtime — generated, not app code
+	".yarn": true, // Yarn Berry cache/runtime — generated, not app code.
 }
 
 // infraEnvPrefixes are env-var name prefixes owned by package managers or the
@@ -152,7 +152,7 @@ func isInfraEnvVar(name string) bool {
 // files / unreadable entries are skipped, not fatal — partial signal is useful.
 func Sniff(projectDir string) (*Result, error) {
 	res := &Result{}
-	signalSet := map[string]bool{} // dedup "resource|reason"
+	signalSet := map[string]bool{} // dedup "resource|reason".
 	secretSet := map[string]bool{}
 
 	addSignal := func(r Resource, reason string) {
@@ -262,7 +262,7 @@ func Sniff(projectDir string) (*Result, error) {
 	// 3. Source files.
 	_ = filepath.WalkDir(projectDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // skip unreadable
+			return nil // skip unreadable.
 		}
 
 		if d.IsDir() {

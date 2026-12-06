@@ -11,7 +11,7 @@ import (
 // country database.
 const DefaultGeoDBPath = "/var/lib/nextdeploy/geo/dbip-country-lite.mmdb"
 
-// GeoAttribution is required by the DB-IP Lite licence (CC BY 4.0) wherever
+// GeoAttribution is required by the DB-IP Lite license (CC BY 4.0) wherever
 // its data is shown.
 const GeoAttribution = "IP Geolocation by DB-IP (https://db-ip.com)"
 
@@ -38,6 +38,7 @@ func OpenMMDB(path string) (*MMDBLookup, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	return &MMDBLookup{r: r}, nil
 }
 
@@ -45,14 +46,17 @@ func (m *MMDBLookup) Country(ip netip.Addr) string {
 	if m == nil || m.r == nil || !ip.IsValid() || isPrivate(ip) {
 		return ""
 	}
+
 	var rec struct {
 		Country struct {
 			ISOCode string `maxminddb:"iso_code"`
 		} `maxminddb:"country"`
 	}
-	if err := m.r.Lookup(ip).Decode(&rec); err != nil {
+	err := m.r.Lookup(ip).Decode(&rec)
+	if err != nil {
 		return ""
 	}
+
 	return strings.ToUpper(rec.Country.ISOCode)
 }
 
@@ -60,6 +64,7 @@ func (m *MMDBLookup) Close() error {
 	if m == nil || m.r == nil {
 		return nil
 	}
+
 	return m.r.Close()
 }
 
@@ -77,10 +82,12 @@ func ResolveCountry(e Entry, geo CountryLookup) (country, source string) {
 			return c, GeoSourceCloudflare
 		}
 	}
+
 	if geo != nil {
 		if c := geo.Country(e.Addr()); c != "" {
 			return c, GeoSourceDB
 		}
 	}
+
 	return "", GeoSourceNone
 }

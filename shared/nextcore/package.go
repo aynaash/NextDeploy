@@ -1,7 +1,7 @@
 package nextcore
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,13 +53,16 @@ func DetectPackageManager(projectPath string) (PackageManager, error) {
 	pkgPath := filepath.Join(projectPath, "package.json")
 	if _, err := os.Stat(pkgPath); os.IsNotExist(err) {
 		plog.Error("No package.json found in %s", projectPath)
-		return Unknown, fmt.Errorf("not a Node.js project")
+
+		return Unknown, errors.New("not a Node.js project")
 	}
 
 	scores := make(map[PackageManager]int)
+
 	for filename, data := range indicators {
 		if _, err := os.Stat(filepath.Join(projectPath, filename)); err == nil {
 			plog.Debug("Found indicator file: %s", filename)
+
 			scores[data.manager] += data.weight
 		}
 	}
@@ -71,18 +74,23 @@ func DetectPackageManager(projectPath string) (PackageManager, error) {
 		if strings.Contains(content, "bun") {
 			scores[BUN] += 20
 		}
+
 		if strings.Contains(content, "pnpm") {
 			scores[PNPM] += 20
 		}
+
 		if strings.Contains(content, "yarn") {
 			scores[Yarn] += 20
 		}
+
 		if strings.Contains(content, `"bun"`) {
 			scores[BUN] += 50
 		}
+
 		if strings.Contains(content, `"pnpm"`) {
 			scores[PNPM] += 50
 		}
+
 		if strings.Contains(content, `"yarn"`) {
 			scores[Yarn] += 50
 		}
@@ -91,14 +99,17 @@ func DetectPackageManager(projectPath string) (PackageManager, error) {
 	if os.Getenv("BUN_INSTALL") != "" {
 		scores[BUN] += 30
 	}
+
 	if os.Getenv("PNPM_HOME") != "" {
 		scores[PNPM] += 30
 	}
+
 	if os.Getenv("YARN_VERSION") != "" {
 		scores[Yarn] += 30
 	}
 
 	var result PackageManager
+
 	maxScore := 0
 	for manager, score := range scores {
 		if score > maxScore {
@@ -109,18 +120,23 @@ func DetectPackageManager(projectPath string) (PackageManager, error) {
 
 	if maxScore == 0 {
 		plog.Debug("No clear package manager detected, checking binaries")
+
 		if _, err := os.Stat(filepath.Join(projectPath, "node_modules", ".bin", "bun")); err == nil {
 			return BUN, nil
 		}
+
 		if _, err := os.Stat(filepath.Join(projectPath, "node_modules", ".bin", "pnpm")); err == nil {
 			return PNPM, nil
 		}
+
 		if _, err := os.Stat(filepath.Join(projectPath, "node_modules", ".bin", "yarn")); err == nil {
 			return Yarn, nil
 		}
+
 		return NPM, nil
 	}
 
 	plog.Info("Detected package manager: %s", result)
+
 	return result, nil
 }

@@ -29,6 +29,7 @@ func (p *CloudflareProvider) ensureAIGateway(ctx context.Context, decl config.CF
 	})
 	if err == nil {
 		p.log.Info("AI Gateway already exists: %s", decl.Slug)
+
 		return decl.Slug, nil
 	}
 
@@ -41,6 +42,7 @@ func (p *CloudflareProvider) ensureAIGateway(ctx context.Context, decl config.CF
 	if decl.CollectLogs != nil {
 		collectLogs = *decl.CollectLogs
 	}
+
 	params := ai_gateway.AIGatewayNewParams{
 		AccountID:               cloudflare.F(p.accountID),
 		ID:                      cloudflare.F(decl.Slug),
@@ -53,14 +55,18 @@ func (p *CloudflareProvider) ensureAIGateway(ctx context.Context, decl config.CF
 	if decl.RateLimitingTechnique != "" {
 		params.RateLimitingTechnique = cloudflare.F(ai_gateway.AIGatewayNewParamsRateLimitingTechnique(decl.RateLimitingTechnique))
 	}
+
 	if decl.Authentication {
 		params.Authentication = cloudflare.F(true)
 	}
+
 	created, err := p.cf.AIGateway.New(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("ai_gateway %q: create: %w", decl.Slug, err)
 	}
+
 	p.markCreated("ai_gateway", decl.Slug)
 	p.log.Info("AI Gateway created: %s", created.ID)
+
 	return created.ID, nil
 }

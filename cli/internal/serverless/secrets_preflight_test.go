@@ -11,12 +11,16 @@ import (
 
 func TestSecretsPreflightDir_FlagsUncommittedEnvAndPlaintextSecret(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("X=1"), 0o600); err != nil {
+	err := os.WriteFile(filepath.Join(dir, ".env"), []byte("X=1"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules\n"), 0o600); err != nil {
+
+	err = os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	cfg := &config.NextDeployConfig{
 		Serverless: &config.ServerlessConfig{
 			Cloudflare: &config.CloudflareConfig{
@@ -27,10 +31,12 @@ func TestSecretsPreflightDir_FlagsUncommittedEnvAndPlaintextSecret(t *testing.T)
 		},
 	}
 	warnings := secretsPreflightDir(cfg, dir)
+
 	joined := strings.Join(warnings, "\n")
 	if !strings.Contains(joined, "not gitignored") {
 		t.Errorf("expected uncommitted-env warning: %v", warnings)
 	}
+
 	if !strings.Contains(joined, "DB_PASSWORD") {
 		t.Errorf("expected plaintext-secret warning for DB_PASSWORD: %v", warnings)
 	}
@@ -38,9 +44,11 @@ func TestSecretsPreflightDir_FlagsUncommittedEnvAndPlaintextSecret(t *testing.T)
 
 func TestSecretsPreflightDir_CleanWithSecretStore(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".env*\n"), 0o600); err != nil {
+	err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".env*\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	cfg := &config.NextDeployConfig{
 		Serverless: &config.ServerlessConfig{
 			Cloudflare: &config.CloudflareConfig{
@@ -59,6 +67,7 @@ func TestHasSecretsStoreBinding(t *testing.T) {
 	if hasSecretsStoreBinding(nil) {
 		t.Error("nil config should report no secret store")
 	}
+
 	cfg := &config.NextDeployConfig{
 		Serverless: &config.ServerlessConfig{
 			Cloudflare: &config.CloudflareConfig{

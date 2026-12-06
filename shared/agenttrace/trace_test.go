@@ -17,7 +17,8 @@ func TestDetectHandoff(t *testing.T) {
 	}
 
 	handoffDir := filepath.Join(tmp, LegacyHandoffDir)
-	if err := os.Mkdir(handoffDir, 0o755); err != nil {
+	err := os.Mkdir(handoffDir, 0o755)
+	if err != nil {
 		t.Fatalf("mkdir failed: %v", err)
 	}
 
@@ -28,8 +29,10 @@ func TestDetectHandoff(t *testing.T) {
 
 func TestDetectTraceNative(t *testing.T) {
 	tmp := t.TempDir()
+
 	ndDir := filepath.Join(tmp, NextDeployTraceDir)
-	if err := os.MkdirAll(ndDir, 0o755); err != nil {
+	err := os.MkdirAll(ndDir, 0o755)
+	if err != nil {
 		t.Fatalf("mkdir failed: %v", err)
 	}
 
@@ -97,6 +100,7 @@ func TestSaveCheckpointNative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateTakeoverBrief failed: %v", err)
 	}
+
 	if !strings.Contains(brief, "Implement Stripe webhooks") {
 		t.Errorf("expected brief to contain objective: %s", brief)
 	}
@@ -119,6 +123,7 @@ func TestRecordEvent(t *testing.T) {
 	}
 
 	eventsPath := filepath.Join(handoffDir, EventsFile)
+
 	data, err := os.ReadFile(eventsPath)
 	if err != nil {
 		t.Fatalf("read events failed: %v", err)
@@ -156,6 +161,7 @@ func TestUpdateTakeoverBrief(t *testing.T) {
 	if !strings.Contains(content, "NextDeploy Infrastructure Status") {
 		t.Errorf("missing section header in latest.md: %s", content)
 	}
+
 	if !strings.Contains(content, "missing STRIPE_SECRET") {
 		t.Errorf("missing failure text in latest.md: %s", content)
 	}

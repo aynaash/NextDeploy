@@ -90,7 +90,9 @@ func (p *CloudflareProvider) scanUnmanaged(ctx context.Context, cfg *config.Next
 			out = append(out, UnmanagedResource{Kind: "d1", Name: name})
 		}
 	}
-	if err := ignoreNotFound(d1Iter.Err()); err != nil {
+
+	err := ignoreNotFound(d1Iter.Err())
+	if err != nil {
 		errs = append(errs, fmt.Errorf("list d1: %w", err))
 	}
 
@@ -103,7 +105,9 @@ func (p *CloudflareProvider) scanUnmanaged(ctx context.Context, cfg *config.Next
 			out = append(out, UnmanagedResource{Kind: "kv", Name: title})
 		}
 	}
-	if err := ignoreNotFound(kvIter.Err()); err != nil {
+
+	err = ignoreNotFound(kvIter.Err())
+	if err != nil {
 		errs = append(errs, fmt.Errorf("list kv: %w", err))
 	}
 
@@ -116,7 +120,9 @@ func (p *CloudflareProvider) scanUnmanaged(ctx context.Context, cfg *config.Next
 			out = append(out, UnmanagedResource{Kind: "queue", Name: name})
 		}
 	}
-	if err := ignoreNotFound(qIter.Err()); err != nil {
+
+	err = ignoreNotFound(qIter.Err())
+	if err != nil {
 		errs = append(errs, fmt.Errorf("list queues: %w", err))
 	}
 
@@ -124,8 +130,10 @@ func (p *CloudflareProvider) scanUnmanaged(ctx context.Context, cfg *config.Next
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
 		}
+
 		return out[i].Name < out[j].Name
 	})
+
 	return out, errors.Join(errs...)
 }
 
@@ -140,10 +148,13 @@ func isUnmanaged(name, prefix string, declared map[string]struct{}) bool {
 	if name == "" {
 		return false
 	}
+
 	if _, ok := declared[name]; ok {
 		return false
 	}
+
 	lower := strings.ToLower(name)
+
 	return lower == prefix || strings.HasPrefix(lower, prefix+"-")
 }
 
@@ -154,6 +165,7 @@ func declaredNames(n int, at func(int) string) map[string]struct{} {
 			out[name] = struct{}{}
 		}
 	}
+
 	return out
 }
 
@@ -161,10 +173,12 @@ func ignoreNotFound(err error) error {
 	if err == nil {
 		return nil
 	}
+
 	var apiErr *cloudflare.Error
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 		return nil
 	}
+
 	return err
 }
 
@@ -173,6 +187,7 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 	if len(found) == 0 {
 		return nil
 	}
+
 	out := []string{
 		fmt.Sprintf("%d resource(s) on this account match the app name but are not declared "+
 			"in nextdeploy.yml:", len(found)),
@@ -180,6 +195,7 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 	for _, r := range found {
 		out = append(out, fmt.Sprintf("    %-6s %s", r.Kind, r.Name))
 	}
+
 	out = append(out,
 		"  To manage one of these, declare it under cloudflare.resources.* with EXACTLY this",
 		"  name — provisioning matches on name, so an existing resource is adopted, not recreated.",
@@ -188,6 +204,7 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 		"  it back, or migrate the data before shipping.",
 		"  If you dropped it on purpose, delete it in the Cloudflare dashboard — removing it from",
 		"  the config does not delete it.")
+
 	return out
 }
 
@@ -201,19 +218,24 @@ func queueConsumerWarnings(cf *config.CloudflareConfig) []string {
 	if cf == nil || cf.Bindings == nil || cf.Bindings.Queues == nil || cf.Resources == nil {
 		return nil
 	}
+
 	declared := declaredNames(len(cf.Resources.Queues), func(i int) string {
 		return cf.Resources.Queues[i].Name
 	})
+
 	var out []string
+
 	for _, c := range cf.Bindings.Queues.Consumers {
 		if c.Queue == "" {
 			continue
 		}
+
 		if _, ok := declared[c.Queue]; !ok {
 			out = append(out, fmt.Sprintf(
 				"queue consumer targets %q, which is not declared under cloudflare.resources.queues "+
 					"— the deploy will fail when it registers the consumer", c.Queue))
 		}
 	}
+
 	return out
 }

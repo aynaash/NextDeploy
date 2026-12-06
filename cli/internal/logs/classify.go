@@ -60,15 +60,18 @@ func (s Signal) header(name string) string {
 	if len(s.Headers) == 0 {
 		return ""
 	}
+
 	if v, ok := s.Headers[name]; ok {
 		return v
 	}
+
 	want := strings.ToLower(name)
 	for k, v := range s.Headers {
-		if strings.ToLower(k) == want {
+		if strings.EqualFold(k, want) {
 			return v
 		}
 	}
+
 	return ""
 }
 
@@ -103,12 +106,10 @@ func OwnerBadge(o Owner) string {
 
 // paddedOwnerBadge returns OwnerBadge(o) right-padded with spaces to a visible
 // width of width columns. Padding is based on the label, not the escape codes,
-// whose length varies between truecolor, 256-colour and NO_COLOR output.
+// whose length varies between truecolor, 256-color and NO_COLOR output.
 func paddedOwnerBadge(o Owner, width int) string {
-	pad := width - len(ownerLabel(o))
-	if pad < 0 {
-		pad = 0
-	}
+	pad := max(width-len(ownerLabel(o)), 0)
+
 	return OwnerBadge(o) + strings.Repeat(" ", pad)
 }
 
@@ -119,22 +120,29 @@ func DedupeMessages(msgs []string) []string {
 		raw  string
 		norm string
 	}
-	var nonEcho []item
-	var echoOnly []item
+
+	var (
+		nonEcho  []item
+		echoOnly []item
+	)
 
 	for _, m := range msgs {
 		trimmed := strings.TrimSpace(m)
 		if trimmed == "" {
 			continue
 		}
+
 		norm := normalizeForDedup(trimmed)
 		if norm == "" {
 			continue
 		}
+
 		if isRequestEchoMessage(norm) {
 			echoOnly = append(echoOnly, item{raw: trimmed, norm: norm})
+
 			continue
 		}
+
 		nonEcho = append(nonEcho, item{raw: trimmed, norm: norm})
 	}
 
@@ -148,24 +156,32 @@ func DedupeMessages(msgs []string) []string {
 	kept := make([]item, 0, len(candidates))
 	for _, c := range candidates {
 		merged := false
+
 		for i, k := range kept {
 			if k.norm == c.norm {
 				if len(c.raw) > len(k.raw) {
 					kept[i] = c
 				}
+
 				merged = true
+
 				break
 			}
+
 			if strings.Contains(k.norm, c.norm) {
 				merged = true
+
 				break
 			}
+
 			if strings.Contains(c.norm, k.norm) {
 				kept[i] = c
 				merged = true
+
 				break
 			}
 		}
+
 		if !merged {
 			kept = append(kept, c)
 		}
@@ -175,6 +191,7 @@ func DedupeMessages(msgs []string) []string {
 	for i, k := range kept {
 		out[i] = k.raw
 	}
+
 	return out
 }
 
@@ -184,22 +201,26 @@ func BestDetail(msgs []string) string {
 	if len(deduped) == 0 {
 		return ""
 	}
+
 	for _, m := range deduped {
-		lines := strings.Split(m, "\n")
-		for _, ln := range lines {
+		lines := strings.SplitSeq(m, "\n")
+		for ln := range lines {
 			clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "⨯"))
 			if clean == "" {
 				continue
 			}
+
 			return truncateOneLine(clean, 140)
 		}
 	}
+
 	return truncateOneLine(deduped[0], 140)
 }
 
 func normalizeForDedup(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "⨯")
+
 	return strings.TrimSpace(s)
 }
 
@@ -209,28 +230,32 @@ func isRequestEchoMessage(s string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
 func truncateOneLine(s string, max int) string {
 	s = strings.ReplaceAll(s, "\r", "")
+
 	s = strings.ReplaceAll(s, "\n", " | ")
 	if len(s) > max {
 		return s[:max] + "..."
 	}
+
 	return s
 }
 
 // Classify determines whether a failure belongs to APP, NEXTDEPLOY, PLATFORM, or UNKNOWN.
 func Classify(sig Signal) Diagnosis {
 	var allParts []string
+
 	allParts = append(allParts, sig.Messages...)
 	allParts = append(allParts, sig.Exceptions...)
 	rawText := strings.Join(allParts, "\n")
 	lowerText := strings.ToLower(rawText)
 	lowerOutcome := strings.ToLower(strings.TrimSpace(sig.Outcome))
 
-	// Rule group A: Cloudflare / Platform limits & edge blocks
+	// Rule group A: Cloudflare / Platform limits & edge blocks.
 	switch lowerOutcome {
 	case "exceededcpu":
 		return Diagnosis{
@@ -295,7 +320,7 @@ func Classify(sig Signal) Diagnosis {
 		}
 	}
 
-	// Rule group B: Explicit NextDeploy runtime / adapter errors
+	// Rule group B: Explicit NextDeploy runtime / adapter errors.
 	if containsAny(lowerText, "[nextcompile cachehandler", "[nextcompile isr write-back failed]") {
 		return Diagnosis{
 			Owner:   OwnerNextDeploy,
@@ -350,7 +375,7 @@ func Classify(sig Signal) Diagnosis {
 		}
 	}
 
-	// Rule group C: Context.externalRequire during module evaluation
+	// Rule group C: Context.externalRequire during module evaluation.
 	if strings.Contains(lowerText, "context.externalrequire") {
 		if containsAny(lowerText, "next/dist/", "__nextdeploy") {
 			return Diagnosis{
@@ -360,6 +385,7 @@ func Classify(sig Signal) Diagnosis {
 				Hint:    "Rebuild with latest NextDeploy CLI or report bundle externalization bug.",
 			}
 		}
+
 		return Diagnosis{
 			Owner:   OwnerApp,
 			Code:    "app_external_require",
@@ -368,7 +394,7 @@ func Classify(sig Signal) Diagnosis {
 		}
 	}
 
-	// Rule group D: Next.js 16 RSC segment prefetch failing in NextDeploy Worker
+	// Rule group D: Next.js 16 RSC segment prefetch failing in NextDeploy Worker.
 	hasSegmentPrefetchHeader := sig.header("next-router-segment-prefetch") != ""
 	isRSCPrefetch := strings.Contains(sig.URL, "_rsc=") && sig.header("next-router-prefetch") == "1"
 	hasExplicitAppException := hasAppExceptionPattern(rawText, lowerText)
@@ -384,7 +410,7 @@ func Classify(sig Signal) Diagnosis {
 		}
 	}
 
-	// Rule group E: Application code errors
+	// Rule group E: Application code errors.
 	if containsAny(lowerText, "cloudflare env not available", "getenv() must be called inside a request") {
 		return Diagnosis{
 			Owner:   OwnerApp,
@@ -457,7 +483,7 @@ func Classify(sig Signal) Diagnosis {
 		}
 	}
 
-	// Rule group F: Fallback
+	// Rule group F: Fallback.
 	if sig.Status >= 500 &&
 		strings.Contains(rawText, "NextNodeServer.") &&
 		strings.Contains(sig.URL, "_rsc=") &&
@@ -484,6 +510,7 @@ func containsAny(haystack string, needles ...string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -503,6 +530,7 @@ func hasAppExceptionPattern(rawText, lowerText string) bool {
 			return true
 		}
 	}
+
 	return containsAny(lowerText,
 		"cannot read properties of",
 		"is not a function",
@@ -514,41 +542,45 @@ func hasAppExceptionPattern(rawText, lowerText string) bool {
 }
 
 func hasNonEmptyErrorColon(rawText string) bool {
-	for _, line := range strings.Split(rawText, "\n") {
+	for line := range strings.SplitSeq(rawText, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if idx := strings.Index(trimmed, "Error:"); idx >= 0 {
-			after := strings.TrimSpace(trimmed[idx+len("Error:"):])
+		if _, after, ok := strings.Cut(trimmed, "Error:"); ok {
+			after := strings.TrimSpace(after)
 			if after != "" {
 				return true
 			}
 		}
 	}
+
 	return false
 }
 
 func hasUserSourcePath(rawText string) bool {
-	for _, line := range strings.Split(rawText, "\n") {
+	for line := range strings.SplitSeq(rawText, "\n") {
 		if strings.Contains(line, "node_modules/") || strings.Contains(line, "next/dist/") {
 			continue
 		}
+
 		for _, seg := range []string{"app/", "pages/", "src/", "lib/", "components/"} {
 			if strings.Contains(line, seg) {
 				return true
 			}
 		}
 	}
+
 	return false
 }
 
 func hasEmptyCrossError(msgs []string) bool {
 	for _, m := range msgs {
 		t := strings.TrimSpace(m)
-		if strings.HasPrefix(t, "⨯") {
-			rest := strings.TrimSpace(strings.TrimPrefix(t, "⨯"))
+		if after, ok := strings.CutPrefix(t, "⨯"); ok {
+			rest := strings.TrimSpace(after)
 			if rest == "" || strings.HasPrefix(rest, "at ") {
 				return true
 			}
 		}
 	}
+
 	return false
 }

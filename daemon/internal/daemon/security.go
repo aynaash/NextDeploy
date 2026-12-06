@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -38,6 +39,7 @@ func NewRateLimiter(rate, burst float64) *RateLimiter {
 			idleTTL = refill
 		}
 	}
+
 	rl := &RateLimiter{
 		tokens:  make(map[string]float64),
 		last:    make(map[string]time.Time),
@@ -47,6 +49,7 @@ func NewRateLimiter(rate, burst float64) *RateLimiter {
 		now:     time.Now,
 	}
 	rl.lastGC = rl.now()
+
 	return rl
 }
 
@@ -57,6 +60,7 @@ func (rl *RateLimiter) gcLocked(now time.Time) {
 	if now.Sub(rl.lastGC) < rl.idleTTL {
 		return
 	}
+
 	rl.lastGC = now
 	for id, last := range rl.last {
 		if now.Sub(last) > rl.idleTTL {
@@ -73,24 +77,28 @@ func (rl *RateLimiter) Allow(id string) bool {
 	now := rl.now()
 	rl.gcLocked(now)
 
-	// Initialize if not present
+	// Initialize if not present.
 	if _, ok := rl.tokens[id]; !ok {
 		rl.tokens[id] = rl.burst
 		rl.last[id] = now
 	}
 
-	// Refill tokens
+	// Refill tokens.
 	elapsed := now.Sub(rl.last[id]).Seconds()
+
 	rl.tokens[id] += elapsed * rl.rate
 	if rl.tokens[id] > rl.burst {
 		rl.tokens[id] = rl.burst
 	}
+
 	rl.last[id] = now
 
 	if rl.tokens[id] >= 1.0 {
 		rl.tokens[id] -= 1.0
+
 		return true
 	}
+
 	return false
 }
 
@@ -102,9 +110,11 @@ func VerifySignature(payload []byte, signature, secret string) bool {
 		// (config.EnsureSecuritySecret), so this branch only rejects.
 		return false
 	}
+
 	h := hmac.New(sha256.New, []byte(secret))
 	h.Write(payload)
 	expected := hex.EncodeToString(h.Sum(nil))
+
 	return hmac.Equal([]byte(signature), []byte(expected))
 }
 
@@ -129,17 +139,20 @@ func NewReplayGuard(window time.Duration) *ReplayGuard {
 // and nonce is a per-command random value; both are part of the signed payload.
 func (rg *ReplayGuard) Check(ts int64, nonce string) error {
 	if ts == 0 {
-		return fmt.Errorf("missing command timestamp")
+		return errors.New("missing command timestamp")
 	}
+
 	if nonce == "" {
-		return fmt.Errorf("missing command nonce")
+		return errors.New("missing command nonce")
 	}
 
 	now := time.Now()
+
 	skew := now.Sub(time.Unix(ts, 0))
 	if skew < 0 {
 		skew = -skew
 	}
+
 	if skew > rg.window {
 		return fmt.Errorf("command timestamp outside %s window", rg.window)
 	}
@@ -152,19 +165,22 @@ func (rg *ReplayGuard) Check(ts int64, nonce string) error {
 			delete(rg.seen, n)
 		}
 	}
+
 	if _, ok := rg.seen[nonce]; ok {
-		return fmt.Errorf("replayed command nonce")
+		return errors.New("replayed command nonce")
 	}
+
 	rg.seen[nonce] = now
+
 	return nil
 }
 
 func IsIPAllowed(ipStr string, whitelist []string) bool {
 	if len(whitelist) == 0 {
-		return true // No whitelist means all are allowed (standard behavior for local deployments)
+		return true // No whitelist means all are allowed (standard behavior for local deployments).
 	}
 
-	// Remove port if present
+	// Remove port if present.
 	host, _, err := net.SplitHostPort(ipStr)
 	if err == nil {
 		ipStr = host
@@ -182,11 +198,12 @@ func IsIPAllowed(ipStr string, whitelist []string) bool {
 				return true
 			}
 		} else {
-			// Try exact IP match if not a CIDR
+			// Try exact IP match if not a CIDR.
 			if cidr == ipStr {
 				return true
 			}
 		}
 	}
+
 	return false
 }

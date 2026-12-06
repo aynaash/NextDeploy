@@ -25,11 +25,13 @@ func secretsPreflightDir(cfg *config.NextDeployConfig, dir string) []string {
 	if data, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err == nil { // #nosec G304
 		in.Gitignore = string(data)
 	}
+
 	if _, err := os.Stat(filepath.Join(dir, ".env")); err == nil {
 		// Ask git first: .env may be ignored by a parent .gitignore (monorepo
 		// root) or core.excludesFile, which the local-file check can't see.
 		in.HasEnvFile = !gitIgnores(dir, ".env")
 	}
+
 	return secenv.Preflight(in)
 }
 
@@ -37,6 +39,7 @@ func hasSecretsStoreBinding(cfg *config.NextDeployConfig) bool {
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil || cfg.Serverless.Cloudflare.Bindings == nil {
 		return false
 	}
+
 	return len(cfg.Serverless.Cloudflare.Bindings.SecretsStore) > 0
 }
 
@@ -45,9 +48,11 @@ func plainTextValues(cfg *config.NextDeployConfig) map[string]string {
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil || cfg.Serverless.Cloudflare.Bindings == nil {
 		return out
 	}
+
 	for _, pt := range cfg.Serverless.Cloudflare.Bindings.PlainText {
 		out[pt.Name] = pt.Value
 	}
+
 	return out
 }
 
@@ -57,5 +62,6 @@ func plainTextValues(cfg *config.NextDeployConfig) map[string]string {
 func gitIgnores(dir, path string) bool {
 	cmd := exec.Command("git", "check-ignore", "-q", path) // #nosec G204 — fixed args
 	cmd.Dir = dir
+
 	return cmd.Run() == nil
 }

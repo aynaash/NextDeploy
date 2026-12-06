@@ -42,10 +42,12 @@ var (
 func Register(values ...string) {
 	mu.Lock()
 	defer mu.Unlock()
+
 	for _, v := range values {
 		if len(v) < minRedactLen {
 			continue
 		}
+
 		registered[v] = struct{}{}
 	}
 }
@@ -54,6 +56,7 @@ func Register(values ...string) {
 func Clear() {
 	mu.Lock()
 	defer mu.Unlock()
+
 	registered = map[string]struct{}{}
 }
 
@@ -61,11 +64,11 @@ func Clear() {
 // code forgot to call Register. Defense in depth — order matters: more specific
 // patterns first.
 var commonPatterns = []*regexp.Regexp{
-	// Bearer tokens in HTTP-style strings
+	// Bearer tokens in HTTP-style strings.
 	regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}`),
-	// AWS access key IDs (always start with AKIA/ASIA, exactly 20 chars)
+	// AWS access key IDs (always start with AKIA/ASIA, exactly 20 chars).
 	regexp.MustCompile(`\b(AKIA|ASIA)[A-Z0-9]{16}\b`),
-	// Authorization header value forms
+	// Authorization header value forms.
 	regexp.MustCompile(`(?i)(Authorization:\s*)[A-Za-z0-9._\-+=/]{12,}`),
 }
 
@@ -80,16 +83,19 @@ func Scrub(s string) string {
 	}
 
 	out := s
+
 	for v := range registered {
 		if v == "" {
 			continue
 		}
+
 		out = strings.ReplaceAll(out, v, redaction)
 	}
 
 	out = commonPatterns[0].ReplaceAllString(out, "${1}"+redaction)
 	out = commonPatterns[1].ReplaceAllString(out, redaction)
 	out = commonPatterns[2].ReplaceAllString(out, "${1}"+redaction)
+
 	return out
 }
 
@@ -97,6 +103,7 @@ func Scrub(s string) string {
 // log lines. Keep these substrings in lower-case.
 func mightContainPattern(s string) bool {
 	lower := strings.ToLower(s)
+
 	return strings.Contains(lower, "bearer ") ||
 		strings.Contains(lower, "authorization:") ||
 		strings.Contains(s, "AKIA") ||

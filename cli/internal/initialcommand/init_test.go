@@ -19,6 +19,7 @@ func TestSetGoSidecarEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enable Go sidecar: %v", err)
 	}
+
 	if !strings.Contains(got, "enabled: true # Opt in after reviewing the sidecar's supported request paths") {
 		t.Fatal("enabled Go sidecar setting or its comment was not preserved")
 	}
@@ -27,6 +28,7 @@ func TestSetGoSidecarEnabled(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(got), &cfg); err != nil {
 		t.Fatalf("parse generated VPS config: %v", err)
 	}
+
 	if cfg.App.GoSidecar == nil || !cfg.App.GoSidecar.Enabled {
 		t.Fatal("generated VPS config should enable the Go sidecar")
 	}
@@ -62,6 +64,7 @@ func TestNormalizeInitTarget(t *testing.T) {
 func TestRunInitCommandCloudflareScaffoldFlagsAreNonInteractive(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"demo","dependencies":{"next":"15.1.0"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +83,14 @@ func TestRunInitCommandCloudflareScaffoldFlagsAreNonInteractive(t *testing.T) {
 	if err := RunInitCommand(cmd, nil); err != nil {
 		t.Fatalf("RunInitCommand with non-interactive flags: %v", err)
 	}
+
 	configPath := filepath.Join(dir, "nextdeploy.yml")
+
 	content, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatalf("read generated nextdeploy.yml: %v", err)
 	}
+
 	if !strings.Contains(string(content), "provider: cloudflare") {
 		t.Fatal("generated config does not target Cloudflare")
 	}
@@ -95,6 +101,7 @@ func TestRunInitCommandCloudflareScaffoldFlagsAreNonInteractive(t *testing.T) {
 			t.Errorf("expected infra file %s: %v", rel, err)
 		}
 	}
+
 	for _, unexpected := range []string{"app/page.tsx", "app/layout.tsx", "app/app/page.tsx", "app/login/page.tsx"} {
 		if _, err := os.Stat(filepath.Join(dir, unexpected)); err == nil {
 			t.Errorf("existing-project scaffold must not create starter page %s", unexpected)
@@ -105,9 +112,11 @@ func TestRunInitCommandCloudflareScaffoldFlagsAreNonInteractive(t *testing.T) {
 func TestRunInitCommand_CloudflareSniff_ExistingAppSanitizesScopedName(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"@acme/my_web","dependencies":{"next":"15.1.0"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	cmd := &cobra.Command{}
 	cmd.Flags().String("target", "cloudflare", "")
 	cmd.Flags().String("platform", "", "")
@@ -117,17 +126,21 @@ func TestRunInitCommand_CloudflareSniff_ExistingAppSanitizesScopedName(t *testin
 	if err := RunInitCommand(cmd, nil); err != nil {
 		t.Fatalf("RunInitCommand sniff: %v", err)
 	}
+
 	raw, err := os.ReadFile(filepath.Join(dir, "nextdeploy.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	var cfg config.NextDeployConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal generated nextdeploy.yml: %v\n%s", err, raw)
 	}
+
 	if err := config.ValidateAppName(cfg.App.Name); err != nil {
 		t.Fatalf("generated app.name %q failed ValidateAppName: %v", cfg.App.Name, err)
 	}
+
 	if cfg.App.Name != "acme-my-web" {
 		t.Errorf("expected slugified app.name %q, got %q", "acme-my-web", cfg.App.Name)
 	}
@@ -136,16 +149,20 @@ func TestRunInitCommand_CloudflareSniff_ExistingAppSanitizesScopedName(t *testin
 func TestRunInitCommand_CloudflareSniffRejectsDBFlag(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"demo","dependencies":{"next":"15.1.0"}}`), 0o600); err != nil {
+
+	err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"demo","dependencies":{"next":"15.1.0"}}`), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	cmd := &cobra.Command{}
 	cmd.Flags().String("target", "cloudflare", "")
 	cmd.Flags().String("platform", "", "")
 	cmd.Flags().String("mode", "sniff", "")
 	cmd.Flags().String("db", "d1", "")
 
-	if err := RunInitCommand(cmd, nil); err == nil {
+	err = RunInitCommand(cmd, nil)
+	if err == nil {
 		t.Fatal("expected error when combining --mode=sniff with --db=d1")
 	}
 }
@@ -153,13 +170,15 @@ func TestRunInitCommand_CloudflareSniffRejectsDBFlag(t *testing.T) {
 func TestRunInitCommand_CloudflareSniffFailsWithoutNextProject(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+
 	cmd := &cobra.Command{}
 	cmd.Flags().String("target", "cloudflare", "")
 	cmd.Flags().String("platform", "", "")
 	cmd.Flags().String("mode", "sniff", "")
 	cmd.Flags().String("db", "", "")
 
-	if err := RunInitCommand(cmd, nil); err == nil {
+	err := RunInitCommand(cmd, nil)
+	if err == nil {
 		t.Fatal("expected error when running --mode=sniff outside a Next.js project")
 	}
 }
@@ -167,13 +186,15 @@ func TestRunInitCommand_CloudflareSniffFailsWithoutNextProject(t *testing.T) {
 func TestRunInitCommand_InvalidModeRejectedWithoutNextProject(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+
 	cmd := &cobra.Command{}
 	cmd.Flags().String("target", "cloudflare", "")
 	cmd.Flags().String("platform", "", "")
 	cmd.Flags().String("mode", "bogus", "")
 	cmd.Flags().String("db", "", "")
 
-	if err := RunInitCommand(cmd, nil); err == nil {
+	err := RunInitCommand(cmd, nil)
+	if err == nil {
 		t.Fatal("expected error for invalid --mode value")
 	}
 }
@@ -181,6 +202,7 @@ func TestRunInitCommand_InvalidModeRejectedWithoutNextProject(t *testing.T) {
 func TestRunInitCommand_CloudflareScaffold_NoDB(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"docs-site","dependencies":{"next":"15.1.0"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -199,22 +221,28 @@ func TestRunInitCommand_CloudflareScaffold_NoDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	var cfg config.NextDeployConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal nextdeploy.yml: %v\n%s", err, raw)
 	}
+
 	if err := config.ValidateAppName(cfg.App.Name); err != nil {
 		t.Fatalf("invalid app.name: %v", err)
 	}
+
 	if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
 		t.Fatalf("missing serverless.cloudflare block:\n%s", raw)
 	}
+
 	if b := cfg.Serverless.Cloudflare.Bindings; b != nil && (len(b.D1) > 0 || len(b.Hyperdrive) > 0) {
 		t.Errorf("--db=none should not declare D1 or Hyperdrive bindings: %+v", b)
 	}
+
 	if r := cfg.Serverless.Cloudflare.Resources; r != nil && (len(r.D1) > 0 || len(r.Hyperdrive) > 0) {
 		t.Errorf("--db=none should not declare D1 or Hyperdrive resources: %+v", r)
 	}
+
 	if _, err := os.Stat(filepath.Join(dir, "migrations")); err == nil {
 		t.Error("--db=none should not create migrations/ directory")
 	}
@@ -247,6 +275,7 @@ func TestRunInitCommand_NoNextProject_ScaffoldsVPS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !strings.Contains(string(content), "target: vps") {
 		t.Errorf("expected target: vps in nextdeploy.yml:\n%s", string(content))
 	}
@@ -279,6 +308,7 @@ func TestRunInitCommand_NoNextProject_ScaffoldsAWS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !strings.Contains(string(content), "target: serverless") || !strings.Contains(string(content), "provider: aws") {
 		t.Errorf("expected AWS serverless in nextdeploy.yml:\n%s", string(content))
 	}
@@ -288,7 +318,7 @@ func TestRunInitCommand_AutoDetectsWranglerWithoutPrompts(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	// Write a wrangler.json in the project
+	// Write a wrangler.json in the project.
 	wranglerContent := `{
   "name": "masomolab-web-dev",
   "d1_databases": [{ "binding": "DB", "database_name": "app-db", "database_id": "uuid-123" }],
@@ -297,10 +327,11 @@ func TestRunInitCommand_AutoDetectsWranglerWithoutPrompts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "wrangler.json"), []byte(wranglerContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Also simulate monorepo subfolder with package.json
+	// Also simulate monorepo subfolder with package.json.
 	if err := os.MkdirAll(filepath.Join(dir, "apps", "web"), 0o750); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(filepath.Join(dir, "apps", "web", "package.json"), []byte(`{"name":"masomolab-web","dependencies":{"next":"15.1.0"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +342,7 @@ func TestRunInitCommand_AutoDetectsWranglerWithoutPrompts(t *testing.T) {
 	cmd.Flags().String("mode", "", "")
 	cmd.Flags().String("db", "", "")
 
-	// Run with NO flags and NO user input — must automatically detect Cloudflare and adopt wrangler
+	// Run with NO flags and NO user input — must automatically detect Cloudflare and adopt wrangler.
 	if err := RunInitCommand(cmd, nil); err != nil {
 		t.Fatalf("RunInitCommand failed on wrangler project: %v", err)
 	}
@@ -320,10 +351,12 @@ func TestRunInitCommand_AutoDetectsWranglerWithoutPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read generated nextdeploy.yml: %v", err)
 	}
+
 	s := string(content)
 	if !strings.Contains(s, "provider: cloudflare") {
 		t.Errorf("expected cloudflare provider in nextdeploy.yml:\n%s", s)
 	}
+
 	if !strings.Contains(s, "uuid-123") || !strings.Contains(s, "kv-123") {
 		t.Errorf("expected sniffed wrangler bindings in nextdeploy.yml:\n%s", s)
 	}

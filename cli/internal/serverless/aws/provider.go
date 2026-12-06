@@ -2,6 +2,8 @@
 package aws
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,9 +31,6 @@ import (
 	cfgTypes "github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/credstore"
 	"github.com/aynaash/nextdeploy/shared/sensitive"
-
-	"archive/zip"
-	"bytes"
 )
 
 type AWSProvider struct {
@@ -51,9 +50,11 @@ func (p *AWSProvider) originReadTimeout() int32 {
 	if t <= 0 {
 		t = 30
 	}
+
 	if t > 60 {
 		t = 60
 	}
+
 	return t
 }
 
@@ -62,6 +63,7 @@ func (p *AWSProvider) secretName(appName string) string {
 	if env == "" {
 		env = "production"
 	}
+
 	return fmt.Sprintf("nextdeploy/apps/%s/%s", appName, env)
 }
 
@@ -80,19 +82,21 @@ func (p *AWSProvider) verboseLog(msg string, args ...any) {
 
 func getEmbeddedLambdaZip(name string) ([]byte, error) {
 	binPath := fmt.Sprintf("lambda/%s/bootstrap", name)
+
 	content, err := assets.LambdaBinaries.ReadFile(binPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read embedded lambda %s: %w", name, err)
 	}
 
 	var buf bytes.Buffer
+
 	w := zip.NewWriter(&buf)
 
 	header := &zip.FileHeader{
 		Name:   "bootstrap",
 		Method: zip.Deflate,
 	}
-	header.SetMode(0755)
+	header.SetMode(0o755)
 
 	f, err := w.CreateHeader(header)
 	if err != nil {
@@ -122,6 +126,7 @@ type awsStaticCreds struct {
 func loadAWSStaticCreds(cfg *cfgTypes.NextDeployConfig, log *shared.Logger) awsStaticCreds {
 	if stored, err := credstore.Load("aws"); err == nil {
 		ak := stored["access_key_id"]
+
 		sk := stored["secret_access_key"]
 		if ak != "" && sk != "" {
 			return awsStaticCreds{
@@ -132,15 +137,18 @@ func loadAWSStaticCreds(cfg *cfgTypes.NextDeployConfig, log *shared.Logger) awsS
 			}
 		}
 	}
+
 	if cfg.CloudProvider != nil && cfg.CloudProvider.AccessKey != "" && cfg.CloudProvider.SecretKey != "" {
 		log.Warn("AWS access key loaded from nextdeploy.yml — committing this file leaks creds.")
 		log.Warn("Recommended: 'nextdeploy creds set --provider aws' (encrypted, mode 0600).")
+
 		return awsStaticCreds{
 			accessKey: cfg.CloudProvider.AccessKey,
 			secretKey: cfg.CloudProvider.SecretKey,
 			source:    "nextdeploy.yml",
 		}
 	}
+
 	return awsStaticCreds{}
 }
 
@@ -159,6 +167,7 @@ func (p *AWSProvider) Initialize(ctx context.Context, appCfg *cfgTypes.NextDeplo
 	if region == "" && appCfg.CloudProvider != nil {
 		region = appCfg.CloudProvider.Region
 	}
+
 	if region != "" {
 		opts = append(opts, config.WithRegion(region))
 	}
@@ -192,9 +201,11 @@ func (p *AWSProvider) Initialize(ctx context.Context, appCfg *cfgTypes.NextDeplo
 	if err != nil {
 		return fmt.Errorf("unable to load AWS SDK config: %w", err)
 	}
+
 	p.cfg = cfg
 
 	stsClient := sts.NewFromConfig(cfg)
+
 	identity, err := stsClient.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
 		p.log.Warn("Unable to fetch AWS Account ID (some auto-naming may fail): %v", err)
@@ -202,6 +213,7 @@ func (p *AWSProvider) Initialize(ctx context.Context, appCfg *cfgTypes.NextDeplo
 		if identity.Account != nil {
 			p.accountID = *identity.Account
 		}
+
 		if identity.Arn != nil {
 			p.callerArn = *identity.Arn
 		}
@@ -226,7 +238,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 	secretName := p.secretName(appCfg.App.Name)
 
 	clientCF := cloudfront.NewFromConfig(p.cfg)
-	callerRef := fmt.Sprintf("nextdeploy-%s", strings.ToLower(bucketName))
+	callerRef := "nextdeploy-" + strings.ToLower(bucketName)
 	domain := appCfg.App.Domain.Name
 
 	dists, err := p.findManagedDistributions(ctx, clientCF, callerRef, domain)
@@ -240,6 +252,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 		getDist, err := clientCF.GetDistributionConfig(ctx, &cloudfront.GetDistributionConfigInput{Id: aws.String(distId)})
 		if err != nil {
 			p.log.Warn("Failed to fetch CloudFront distribution config (non-fatal): %v", err)
+
 			break
 		}
 
@@ -247,7 +260,9 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 
 		if getDist.DistributionConfig.Enabled != nil && *getDist.DistributionConfig.Enabled {
 			p.log.Info("Disabling CloudFront Distribution: %s...", distId)
+
 			getDist.DistributionConfig.Enabled = aws.Bool(false)
+
 			updateOut, err := clientCF.UpdateDistribution(ctx, &cloudfront.UpdateDistributionInput{
 				Id:                 aws.String(distId),
 				IfMatch:            etag,
@@ -255,17 +270,24 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 			})
 			if err != nil {
 				p.log.Warn("Failed to disable CloudFront distribution (non-fatal): %v", err)
+
 				break
 			}
+
 			etag = updateOut.ETag
+
 			p.log.Info("Waiting for CloudFront distribution %s to reach Deployed state before deletion...", distId)
-			if waitErr := p.waitForCloudFrontDeployed(ctx, clientCF, distId); waitErr != nil {
+
+			waitErr := p.waitForCloudFrontDeployed(ctx, clientCF, distId)
+			if waitErr != nil {
 				p.log.Warn("CloudFront distribution did not reach Deployed state in time, skipping deletion: %v", waitErr)
+
 				break
 			}
 		}
 
 		p.log.Info("Deleting CloudFront Distribution: %s...", distId)
+
 		_, err = clientCF.DeleteDistribution(ctx, &cloudfront.DeleteDistributionInput{
 			Id:      aws.String(distId),
 			IfMatch: etag,
@@ -279,12 +301,12 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 
 	p.log.Info("Deleting Lambda Function: %s...", functionName)
 	clientLambda := lambda.NewFromConfig(p.cfg)
+
 	_, err = clientLambda.DeleteFunction(ctx, &lambda.DeleteFunctionInput{
 		FunctionName: aws.String(functionName),
 	})
 	if err != nil {
-		var notFound *lambdaTypes.ResourceNotFoundException
-		if errors.As(err, &notFound) {
+		if _, ok := errors.AsType[*lambdaTypes.ResourceNotFoundException](err); ok {
 			p.log.Info("Lambda function %s not found.", functionName)
 		} else {
 			p.log.Warn("Failed to delete Lambda function: %v", err)
@@ -292,6 +314,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 	}
 
 	p.log.Info("Emptying and deleting S3 Bucket: %s...", bucketName)
+
 	clientS3 := s3.NewFromConfig(p.cfg)
 	if err := p.emptyS3Bucket(ctx, clientS3, bucketName); err != nil {
 		p.log.Warn("Failed to empty S3 bucket: %v", err)
@@ -300,8 +323,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 			Bucket: aws.String(bucketName),
 		})
 		if err != nil {
-			var notFound *s3Types.NoSuchBucket
-			if errors.As(err, &notFound) {
+			if _, ok := errors.AsType[*s3Types.NoSuchBucket](err); ok {
 				p.log.Info("S3 bucket %s not found.", bucketName)
 			} else {
 				p.log.Warn("Failed to delete S3 bucket: %v", err)
@@ -311,13 +333,13 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 
 	p.log.Info("Deleting Secret: %s...", secretName)
 	clientSM := secretsmanager.NewFromConfig(p.cfg)
+
 	_, err = clientSM.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{
 		SecretId:                   aws.String(secretName),
 		ForceDeleteWithoutRecovery: aws.Bool(true),
 	})
 	if err != nil {
-		var notFound *smTypes.ResourceNotFoundException
-		if errors.As(err, &notFound) {
+		if _, ok := errors.AsType[*smTypes.ResourceNotFoundException](err); ok {
 			p.log.Info("Secret %s not found.", secretName)
 		} else {
 			p.log.Warn("Failed to delete secret: %v", err)
@@ -326,6 +348,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgTypes.NextDeployCo
 
 	p.log.Info("AWS Serverless resources destruction initiated.")
 	p.log.Info("Note: IAM role 'nextdeploy-serverless-role' was preserved as it may be used by other apps.")
+
 	return nil
 }
 
@@ -344,10 +367,12 @@ func (p *AWSProvider) GetResourceMap(ctx context.Context, appCfg *cfgTypes.NextD
 	}
 
 	clientLambda := lambda.NewFromConfig(p.cfg)
+
 	fn, err := clientLambda.GetFunction(ctx, &lambda.GetFunctionInput{FunctionName: aws.String(functionName)})
 	if err == nil && fn.Configuration != nil {
 		res.LambdaARN = *fn.Configuration.FunctionArn
 		res.Status = "Online"
+
 		if fn.Configuration.LastModified != nil {
 			if t, err := time.Parse("2006-01-02T15:04:05.000-0700", *fn.Configuration.LastModified); err == nil {
 				res.DeploymentTime = t
@@ -365,11 +390,13 @@ func (p *AWSProvider) GetResourceMap(ctx context.Context, appCfg *cfgTypes.NextD
 	}
 
 	clientCF := cloudfront.NewFromConfig(p.cfg)
-	callerRef := fmt.Sprintf("nextdeploy-%s", strings.ToLower(bucketName))
+	callerRef := "nextdeploy-" + strings.ToLower(bucketName)
+
 	cfDists, _ := p.findManagedDistributions(ctx, clientCF, callerRef, appCfg.App.Domain.Name)
 	if len(cfDists) > 0 {
 		distID := cfDists[0]
 		res.CloudFrontID = distID
+
 		getDist, _ := clientCF.GetDistribution(ctx, &cloudfront.GetDistributionInput{Id: aws.String(distID)})
 		if getDist != nil && getDist.Distribution != nil {
 			res.CloudFrontDomain = *getDist.Distribution.DomainName
@@ -387,9 +414,11 @@ func (p *AWSProvider) GetResourceMap(ctx context.Context, appCfg *cfgTypes.NextD
 		acmCfg, acmErr := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
 		if acmErr == nil {
 			acmClient := acm.NewFromConfig(acmCfg)
+
 			certARN, _ := p.findExistingCertificate(ctx, acmClient, res.CustomDomain)
 			if certARN != "" {
 				res.CertificateARN = certARN
+
 				desc, descErr := acmClient.DescribeCertificate(ctx, &acm.DescribeCertificateInput{
 					CertificateArn: aws.String(certARN),
 				})
@@ -412,8 +441,10 @@ func (p *AWSProvider) GetResourceMap(ctx context.Context, appCfg *cfgTypes.NextD
 }
 
 func (p *AWSProvider) findManagedDistributions(ctx context.Context, client *cloudfront.Client, callerRef, domain string) ([]string, error) {
-	var distIDs []string
-	var marker *string
+	var (
+		distIDs []string
+		marker  *string
+	)
 
 	for {
 		listOutput, err := client.ListDistributions(ctx, &cloudfront.ListDistributionsInput{
@@ -429,9 +460,11 @@ func (p *AWSProvider) findManagedDistributions(ctx context.Context, client *clou
 				if dist.Comment != nil && *dist.Comment == callerRef {
 					matched = true
 				}
+
 				if !matched && domain != "" && dist.Aliases != nil {
 					if slices.Contains(dist.Aliases.Items, domain) {
 						matched = true
+
 						p.log.Warn("Found distribution %s matching domain alias %s", *dist.Id, domain)
 					}
 				}
@@ -445,6 +478,7 @@ func (p *AWSProvider) findManagedDistributions(ctx context.Context, client *clou
 		if listOutput.DistributionList == nil || listOutput.DistributionList.NextMarker == nil || *listOutput.DistributionList.NextMarker == "" {
 			break
 		}
+
 		marker = listOutput.DistributionList.NextMarker
 	}
 
@@ -465,13 +499,15 @@ func (p *AWSProvider) CheckServiceQuotas(ctx context.Context) error {
 		currentCount = aws.ToInt32(listRes.DistributionList.Quantity)
 	}
 
-	limit := int32(200) // Default CloudFront distribution limit
+	limit := int32(200) // Default CloudFront distribution limit.
 
 	if currentCount >= limit {
 		p.log.Warn("CloudFront distribution limit reached (%d/%d used). Deploys may fail.", currentCount, limit)
+
 		return fmt.Errorf("CloudFront distribution limit reached (%d/%d)", currentCount, limit)
 	}
 
 	p.log.Info("CloudFront quota check passed (%d/%d used).", currentCount, limit)
+
 	return nil
 }

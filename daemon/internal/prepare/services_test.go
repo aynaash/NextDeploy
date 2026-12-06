@@ -1,6 +1,7 @@
 package prepare
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"regexp"
@@ -17,6 +18,7 @@ func dnfHost() *fakeHost {
 	h.bins["dnf"] = "/usr/bin/dnf"
 	h.bins["sh"] = "/bin/sh"
 	withSSHD(h)
+
 	return h
 }
 
@@ -36,12 +38,15 @@ func TestPrepareProvisionsTheEdgeAndControlPlane(t *testing.T) {
 	if _, ok := h.LookPath("caddy"); !ok {
 		t.Error("Caddy was never installed — every deploy would fail at the Caddy stage")
 	}
+
 	if _, ok := h.files[CaddyfilePath]; !ok {
 		t.Errorf("%s was not seeded — Caddy has nothing valid to start against", CaddyfilePath)
 	}
+
 	if !h.dirs[CaddyFragmentDir] {
 		t.Errorf("%s was not created — the import directive would dangle", CaddyFragmentDir)
 	}
+
 	for _, path := range []string{
 		CaddyLogDir,
 		CaddyLogDir + "/access.log",
@@ -51,13 +56,16 @@ func TestPrepareProvisionsTheEdgeAndControlPlane(t *testing.T) {
 		if !h.Exists(path) {
 			t.Errorf("%s was not created for Caddy", path)
 		}
+
 		if got := h.owners[path]; got != "caddy:caddy" {
 			t.Errorf("%s owned by %q, want caddy:caddy", path, got)
 		}
 	}
+
 	if _, ok := h.files[DaemonConfPath]; !ok {
 		t.Errorf("%s was not written — the daemon would have no HMAC secret", DaemonConfPath)
 	}
+
 	if _, ok := h.files[DaemonUnitPath]; !ok {
 		t.Errorf("%s was not written — nextdeployd would never run as a service", DaemonUnitPath)
 	}
@@ -80,6 +88,7 @@ func TestPrepareRepairsCaddyLogOwnershipOnRerun(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	for _, path := range []string{
 		CaddyLogDir,
 		CaddyLogDir + "/access.log",
@@ -90,9 +99,11 @@ func TestPrepareRepairsCaddyLogOwnershipOnRerun(t *testing.T) {
 			t.Errorf("%s owned by %q after prepare, want caddy:caddy", path, got)
 		}
 	}
+
 	if got := string(h.files[CaddyLogDir+"/access.log"]); got != "existing access log" {
 		t.Errorf("prepare overwrote existing access log: %q", got)
 	}
+
 	if got := string(h.files[CaddyLogDir+"/debug.log"]); got != "existing debug log" {
 		t.Errorf("prepare overwrote existing debug log: %q", got)
 	}
@@ -111,6 +122,7 @@ func TestCaddyIsGrantedAccessToTheAppTree(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if !h.UserInGroup("caddy", ServiceGroup) {
 		t.Fatalf("caddy was not added to the %s group — static assets would 403", ServiceGroup)
 	}
@@ -130,9 +142,11 @@ func TestCaddyGroupMembershipIsAppliedOnAHostThatAlreadyHasCaddy(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if len(h.commandsMatching("dl.cloudsmith.io")) != 0 {
 		t.Error("reinstalled Caddy on a host that already had it")
 	}
+
 	if !h.UserInGroup("caddy", ServiceGroup) {
 		t.Errorf("caddy was not added to the %s group on an already-installed host", ServiceGroup)
 	}
@@ -143,6 +157,7 @@ func TestSeededCaddyfileMatchesWhatTheDaemonExpects(t *testing.T) {
 	// generated fragment needs `order coraza_waf first` to parse. If the seed
 	// disagrees, Caddy fails to start before the first deploy ever runs.
 	h := aptHost()
+
 	h.onRun = installEverything
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
@@ -165,6 +180,7 @@ func TestCaddyfileSeedDoesNotClobberAnExistingValidFile(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	got := string(h.files[CaddyfilePath])
 	// The legacy global block is upgraded in place (real client IP behind
 	// Cloudflare) but the operator's own lines must survive.
@@ -178,6 +194,7 @@ func TestCaddyfileSeedDoesNotClobberAnExistingValidFile(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare re-run failed:\n%s", report.Summary())
 	}
+
 	if again := string(h.files[CaddyfilePath]); again != got {
 		t.Errorf("prepare rewrote an up-to-date Caddyfile:\n%s", again)
 	}
@@ -186,14 +203,17 @@ func TestCaddyfileSeedDoesNotClobberAnExistingValidFile(t *testing.T) {
 func TestCorazaModuleIsInstalledWhenMissingAndSkippedWhenPresent(t *testing.T) {
 	t.Run("missing: fetches a plugin build", func(t *testing.T) {
 		h := aptHost()
-		h.onRun = installEverything // list-modules reports nothing until the fetch
+
+		h.onRun = installEverything // list-modules reports nothing until the fetch.
 		if report := Run(h, Options{}, io.Discard); report.Failed() {
 			t.Fatalf("prepare failed:\n%s", report.Summary())
 		}
+
 		got := h.commandsMatching("caddyserver.com/api/download")
 		if len(got) == 0 {
 			t.Fatal("Coraza module was never fetched — every generated fragment would fail to parse")
 		}
+
 		if !strings.Contains(got[0], corazaPlugin) {
 			t.Errorf("download did not request %s:\n%s", corazaPlugin, got[0])
 		}
@@ -207,6 +227,7 @@ func TestCorazaModuleIsInstalledWhenMissingAndSkippedWhenPresent(t *testing.T) {
 		if report := Run(h, Options{}, io.Discard); report.Failed() {
 			t.Fatalf("prepare failed:\n%s", report.Summary())
 		}
+
 		if got := h.commandsMatching("caddyserver.com/api/download"); len(got) != 0 {
 			t.Errorf("refetched the plugin build on a host that already has it: %v", got)
 		}
@@ -217,10 +238,12 @@ func TestDaemonSecretIsRandomAndStable(t *testing.T) {
 	hexRe := regexp.MustCompile(`"security_secret": "([0-9a-f]{64})"`)
 
 	first := aptHost()
+
 	first.onRun = installEverything
 	if report := Run(first, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	m1 := hexRe.FindSubmatch(first.files[DaemonConfPath])
 	if m1 == nil {
 		t.Fatalf("no 32-byte hex secret in the daemon config:\n%s", first.files[DaemonConfPath])
@@ -233,21 +256,25 @@ func TestDaemonSecretIsRandomAndStable(t *testing.T) {
 	if report := Run(first, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("second run failed:\n%s", report.Summary())
 	}
+
 	if got := string(first.files[DaemonConfPath]); got != before {
 		t.Error("re-running prepare regenerated the HMAC secret")
 	}
 
 	// And two hosts must not get the same one.
 	second := aptHost()
+
 	second.onRun = installEverything
 	if report := Run(second, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed on the second host:\n%s", report.Summary())
 	}
+
 	m2 := hexRe.FindSubmatch(second.files[DaemonConfPath])
 	if m2 == nil {
 		t.Fatal("no secret on the second host")
 	}
-	if string(m1[1]) == string(m2[1]) {
+
+	if bytes.Equal(m1[1], m2[1]) {
 		t.Error("two hosts were provisioned with an identical HMAC secret")
 	}
 }
@@ -279,9 +306,11 @@ func TestControlSocketGetsTheOwnershipTheCLIExpects(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if got := h.owners[DaemonSockPath]; got != "root:"+ServiceGroup {
 		t.Errorf("socket owned by %q, want root:%s", got, ServiceGroup)
 	}
+
 	if len(h.commandsMatching("chmod 0660 "+DaemonSockPath)) == 0 {
 		t.Errorf("socket was never chmod'd to 0660; commands were %v", h.ran)
 	}
@@ -291,19 +320,21 @@ func TestPrepareFailsWhenTheDaemonNeverBindsItsSocket(t *testing.T) {
 	// A host that finishes prepare without a listening daemon is the exact
 	// silent-success this package exists to prevent.
 	restore := socketWaitTimeout
+
 	socketWaitTimeout = 50 * time.Millisecond
 	defer func() { socketWaitTimeout = restore }()
 
 	h := aptHost()
 	h.onRun = func(hh *fakeHost, cmd string) {
 		installEverything(hh, cmd)
-		delete(hh.files, DaemonSockPath) // service "starts" but never listens
+		delete(hh.files, DaemonSockPath) // service "starts" but never listens.
 	}
 
 	report := Run(h, Options{}, io.Discard)
 	if !report.Failed() {
 		t.Fatalf("a daemon that never bound its socket should fail the run:\n%s", report.Summary())
 	}
+
 	if !strings.Contains(report.Summary(), "journalctl -u nextdeployd") {
 		t.Errorf("failure should point at the daemon's logs:\n%s", report.Summary())
 	}
@@ -316,6 +347,7 @@ func TestStaticCaddyFallbackBackfillsUserAndUnit(t *testing.T) {
 	h := dnfHost()
 	h.onRun = func(hh *fakeHost, cmd string) {
 		installEverything(hh, cmd)
+
 		if strings.Contains(cmd, "copr enable") {
 			// Model the fallback: the binary lands, the package does not.
 			delete(hh.files, "/lib/systemd/system/caddy.service")
@@ -325,9 +357,11 @@ func TestStaticCaddyFallbackBackfillsUserAndUnit(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed on an rpm host:\n%s", report.Summary())
 	}
+
 	if !h.groups["caddy"] || !h.users["caddy"] {
 		t.Error("static fallback did not create the caddy service account")
 	}
+
 	if _, ok := h.files[CaddyUnitPath]; !ok {
 		t.Errorf("static fallback did not write %s", CaddyUnitPath)
 	}
@@ -340,6 +374,7 @@ func TestPackagedCaddyUnitIsLeftAlone(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if _, ok := h.files[CaddyUnitPath]; ok {
 		t.Errorf("prepare wrote %s over a packaged unit at /lib/systemd/system", CaddyUnitPath)
 	}
@@ -355,12 +390,15 @@ func TestSkipRuntimesStillProvisionsTheEdgeAndControlPlane(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if _, ok := h.files[DaemonUnitPath]; !ok {
 		t.Error("SkipRuntimes skipped the daemon unit")
 	}
+
 	if _, ok := h.files[CaddyfilePath]; !ok {
 		t.Error("SkipRuntimes skipped the Caddy seed")
 	}
+
 	if len(h.commandsMatching("cli.doppler.com")) != 0 {
 		t.Error("SkipRuntimes should skip the Doppler CLI")
 	}
@@ -377,6 +415,7 @@ func TestDopplerFailureDoesNotBlockTheDeploy(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("an unreachable Doppler installer must not fail the run:\n%s", report.Summary())
 	}
+
 	if _, ok := h.files[DaemonUnitPath]; !ok {
 		t.Error("run did not continue past the optional Doppler failure")
 	}

@@ -35,13 +35,16 @@ func ExtractRuntime(outDir string) ([]string, error) {
 	}
 
 	var written []string
+
 	err := fs.WalkDir(embeddedRuntime, "runtime_src", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if d.IsDir() {
 			return nil
 		}
+
 		if isDevOnlyRuntimeFile(p) {
 			// Co-located *.test.mjs / *.dev.mjs are dev-only; never ship them
 			// in a Worker.
@@ -54,6 +57,7 @@ func ExtractRuntime(outDir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
+
 		target := filepath.Join(runtimeDir, rel)
 
 		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
@@ -64,15 +68,19 @@ func ExtractRuntime(outDir string) ([]string, error) {
 		if err != nil {
 			return fmt.Errorf("read embedded %s: %w", p, err)
 		}
+
 		if err := os.WriteFile(target, data, 0o640); err != nil {
 			return fmt.Errorf("write %s: %w", target, err)
 		}
+
 		written = append(written, target)
+
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	return written, nil
 }
 
@@ -81,18 +89,23 @@ func ExtractRuntime(outDir string) ([]string, error) {
 // calculation without requiring extraction.
 func RuntimeSourceFiles() ([]string, error) {
 	var out []string
+
 	err := fs.WalkDir(embeddedRuntime, "runtime_src", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if d.IsDir() {
 			return nil
 		}
+
 		if filepath.Ext(p) == ".mjs" && !isDevOnlyRuntimeFile(p) {
 			out = append(out, p)
 		}
+
 		return nil
 	})
+
 	return out, err
 }
 

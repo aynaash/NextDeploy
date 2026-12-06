@@ -10,7 +10,8 @@ import (
 func TestSanitizeAppName(t *testing.T) {
 	valid := []string{"app", "my-app", "app123"}
 	for _, name := range valid {
-		if err := sanitizeAppName(name); err != nil {
+		err := sanitizeAppName(name)
+		if err != nil {
 			t.Errorf("expected %q valid, got %v", name, err)
 		}
 	}
@@ -25,7 +26,8 @@ func TestSanitizeAppName(t *testing.T) {
 		"my_app", "App123", "a",
 	}
 	for _, name := range invalid {
-		if err := sanitizeAppName(name); err == nil {
+		err := sanitizeAppName(name)
+		if err == nil {
 			t.Errorf("expected %q to be rejected", name)
 		}
 	}
@@ -48,9 +50,11 @@ func TestCaddyPreCommitValidation(t *testing.T) {
 	}
 }
 `)
-	if err := cm.commitFragmentSafely("broken-app", badFragment); err == nil {
+	err := cm.commitFragmentSafely("broken-app", badFragment)
+	if err == nil {
 		t.Fatal("expected validation to reject the malformed fragment, but it passed")
 	}
+
 	if _, err := os.Stat(filepath.Join(prodDir, "broken-app.caddy")); !os.IsNotExist(err) {
 		t.Error("malformed fragment leaked into the live config directory")
 	}
@@ -59,9 +63,11 @@ func TestCaddyPreCommitValidation(t *testing.T) {
 	reverse_proxy localhost:3000
 }
 `)
-	if err := cm.commitFragmentSafely("good-app", goodFragment); err != nil {
+	err = cm.commitFragmentSafely("good-app", goodFragment)
+	if err != nil {
 		t.Fatalf("expected valid fragment to commit, got %v", err)
 	}
+
 	if _, err := os.Stat(filepath.Join(prodDir, "good-app.caddy")); err != nil {
 		t.Errorf("valid fragment was not committed to the live dir: %v", err)
 	}

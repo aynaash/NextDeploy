@@ -36,10 +36,10 @@ type Provider interface {
 	GetSecrets(ctx context.Context, appName string) (map[string]string, error)
 
 	// SetSecret sets a single secret for the application.
-	SetSecret(ctx context.Context, appName string, key, value string) error
+	SetSecret(ctx context.Context, appName, key, value string) error
 
 	// UnsetSecret removes a single secret from the application.
-	UnsetSecret(ctx context.Context, appName string, key string) error
+	UnsetSecret(ctx context.Context, appName, key string) error
 
 	// UpdateSecrets securely injects/syncs a batch of secrets.
 	UpdateSecrets(ctx context.Context, appName string, secrets map[string]string) error
@@ -80,7 +80,7 @@ type ResourceSummary struct {
 
 // ServerlessResourceMap holds the metadata for the visual report.
 type ServerlessResourceMap struct {
-	Provider             string // "cloudflare" | "aws"
+	Provider             string // "cloudflare" | "aws".
 	AppName              string
 	Environment          string
 	Region               string
@@ -100,8 +100,8 @@ type ServerlessResourceMap struct {
 	CloudFrontDomain     string
 	CustomDomain         string
 	CertificateARN       string
-	CertificateStatus    string // "PENDING_VALIDATION", "ISSUED", "FAILED"
+	CertificateStatus    string // "PENDING_VALIDATION", "ISSUED", "FAILED".
 	ValidationRecords    []dns.ValidationRecord
 	DeploymentTime       time.Time
-	DNSProvider          string // "namecheap", "cloudflare", "godaddy", "route53", "other"
+	DNSProvider          string // "namecheap", "cloudflare", "godaddy", "route53", "other".
 }

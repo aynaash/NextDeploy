@@ -3,6 +3,7 @@ package serverless
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,7 @@ func hintCloudflarePermissions(err error) error {
 			"(e.g. Hyperdrive:Edit, Workers KV Storage:Edit, D1:Edit, Workers AI:Read). "+
 			"Add it at https://dash.cloudflare.com/profile/api-tokens", err)
 	}
+
 	return err
 }
 
@@ -55,16 +57,21 @@ func maybeProvisionResources(ctx context.Context, p Provider, cfg *config.NextDe
 	if !provision {
 		return nil
 	}
+
 	rp, ok := p.(resourceProvisioner)
 	if !ok {
 		return nil
 	}
+
 	log.Info("Reconciling declared Cloudflare resources...")
-	if err := rp.ProvisionResources(ctx, cfg); err != nil {
+
+	err := rp.ProvisionResources(ctx, cfg)
+	if err != nil {
 		return fmt.Errorf("provisioning declared resources failed "+
 			"(pass --no-provision to skip, or `nextdeploy apply` to review the plan): %w",
 			hintCloudflarePermissions(err))
 	}
+
 	return nil
 }
 
@@ -80,7 +87,7 @@ type DeployOptions struct {
 	Verbose       bool
 	Provision     bool
 	Verify        bool
-	CanaryPercent int // 1..99 for gradual canary rollout (Cloudflare)
+	CanaryPercent int // 1..99 for gradual canary rollout (Cloudflare).
 }
 
 // Deploy orchestrates the full serverless deployment pipeline.
@@ -90,6 +97,7 @@ func Deploy(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.Ne
 		Provision: provision,
 		Verify:    verify,
 	})
+
 	return err
 }
 
@@ -115,37 +123,43 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 		return nil, err
 	}
 
-	// ── 1. Resolve provider ──────────────────────────────────────────────────
+	// ── 1. Resolve provider ──────────────────────────────────────────────────.
 	p, err := New(cfg.Serverless.Provider, verbose)
 	if err != nil {
 		return nil, err
 	}
+
 	if opts.CanaryPercent > 0 {
 		if cp, ok := p.(interface{ SetCanaryPercent(int) }); ok {
 			cp.SetCanaryPercent(opts.CanaryPercent)
 		} else {
-			return nil, fmt.Errorf("--canary is only supported for serverless.provider: cloudflare")
+			return nil, errors.New("--canary is only supported for serverless.provider: cloudflare")
 		}
 	}
-	if err = p.Initialize(ctx, cfg); err != nil {
+
+	err = p.Initialize(ctx, cfg)
+	if err != nil {
 		return nil, fmt.Errorf("provider initialization failed: %w", err)
 	}
 
 	if syncer, ok := p.(interface {
 		SyncResourceState(context.Context, *config.NextDeployConfig) error
 	}); ok {
-		if err = syncer.SyncResourceState(ctx, cfg); err != nil {
+		err = syncer.SyncResourceState(ctx, cfg)
+		if err != nil {
 			return nil, fmt.Errorf("synchronize provider state: %w", err)
 		}
 	}
 
-	// ── 1b. Provision declared resources (idempotent; --no-provision opts out) ─
-	if err = maybeProvisionResources(ctx, p, cfg, provision, log); err != nil {
+	// ── 1b. Provision declared resources (idempotent; --no-provision opts out) ─.
+	err = maybeProvisionResources(ctx, p, cfg, provision, log)
+	if err != nil {
 		return nil, err
 	}
 
-	// ── 2. Run Packaging ───────────────────────────────────────────────────
+	// ── 2. Run Packaging ───────────────────────────────────────────────────.
 	var projectDir string
+
 	projectDir, err = os.Getwd()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get project root: %w", err)
@@ -158,12 +172,13 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 	defer packager.Cleanup()
 
 	log.Info("Splitting assets for optimized Serverless deployment...")
-	// find deployment target and skip size checks for Cloudflare (no Lambda ZIP, no size limits)
+	// find deployment target and skip size checks for Cloudflare (no Lambda ZIP, no size limits).
 
 	target := cfg.Serverless.Provider
 	if target == "" {
 		log.Warn("serverless.provider is required for target_type: serverless (one of: aws, cloudflare)")
 	}
+
 	pkgResult, err := packager.Package(target)
 	if err != nil {
 		return nil, fmt.Errorf("packaging failed: %w", err)
@@ -172,6 +187,7 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 	if pkgResult.SizeWarning != "" {
 		log.Warn("%s", pkgResult.SizeWarning)
 	}
+
 	if target == "cloudflare" {
 		log.Info("Package split: %d static assets for R2 (Worker bundle is built at deploy)", len(pkgResult.S3Assets))
 	} else {
@@ -188,6 +204,7 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 	//      rate limit (CF error 10013).
 	pushSecrets := func() error {
 		var appSecrets map[string]string
+
 		appSecrets, err = core.LoadLocalSecrets(cfg)
 		if err != nil {
 			// Only tolerable when nothing was declared. If the project references
@@ -197,40 +214,53 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 				return fmt.Errorf("refusing to deploy: secrets are declared but failed to load "+
 					"(would strip all live Worker secrets): %w", err)
 			}
+
 			log.Warn("No secrets loaded (none declared): %v", err)
+
 			appSecrets = map[string]string{}
 		}
 		// Register every secret value so it is scrubbed from any subsequent log
 		// output (deploy summaries, errors, smoke probes). Must happen before
 		// anything touches the values.
 		secenv.RegisterSecrets(appSecrets)
+
 		for _, warn := range secretsPreflight(cfg) {
 			log.Warn("secret hygiene: %s", warn)
 		}
-		if err = p.UpdateSecrets(ctx, cfg.App.Name, appSecrets); err != nil {
+
+		err = p.UpdateSecrets(ctx, cfg.App.Name, appSecrets)
+		if err != nil {
 			return fmt.Errorf("failed to push secrets to cloud provider: %w", err)
 		}
+
 		return nil
 	}
 
-	if err = pushSecrets(); err != nil {
+	err = pushSecrets()
+	if err != nil {
 		return nil, err
 	}
 
-	// ── 4. Deploy static assets ──────────────────────────────────────────────
+	// ── 4. Deploy static assets ──────────────────────────────────────────────.
 	t0 := time.Now()
-	if err = p.DeployStatic(ctx, pkgResult, cfg, meta); err != nil {
+
+	err = p.DeployStatic(ctx, pkgResult, cfg, meta)
+	if err != nil {
 		return nil, fmt.Errorf("failed to deploy static assets: %w", err)
 	}
+
 	if verbose {
 		log.Info("  Static upload completed in %s", time.Since(t0).Round(time.Millisecond))
 	}
 
-	// ── 5. Deploy compute layer ──────────────────────────────────────────────
+	// ── 5. Deploy compute layer ──────────────────────────────────────────────.
 	t0 = time.Now()
-	if err = p.DeployCompute(ctx, pkgResult, cfg, meta); err != nil {
+
+	err = p.DeployCompute(ctx, pkgResult, cfg, meta)
+	if err != nil {
 		return nil, fmt.Errorf("failed to deploy compute layer: %w", err)
 	}
+
 	if verbose {
 		log.Info("  deployment completed in %s", time.Since(t0).Round(time.Millisecond))
 	}
@@ -243,7 +273,9 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 	// touch the CDN cache.
 	if cfg.Serverless.Provider != "aws" {
 		t0 = time.Now()
-		if err = p.InvalidateCache(ctx, cfg); err != nil {
+
+		err = p.InvalidateCache(ctx, cfg)
+		if err != nil {
 			log.Error("Cache invalidation failed (non-fatal): %v", err)
 		} else if verbose {
 			log.Info("  CDN invalidation completed in %s", time.Since(t0).Round(time.Millisecond))
@@ -262,20 +294,23 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 	}); ok {
 		smokeOpts.BaseURL = resolver.ResolveSmokeURL(cfg)
 	}
+
 	if _, err = SmokeVerify(ctx, log, cfg, meta, smokeOpts); err != nil {
 		if verify {
 			return nil, fmt.Errorf("post-deploy smoke verify failed: %w", err)
 		}
+
 		log.Warn("Smoke verify returned error (non-fatal): %v", err)
 	}
 
 	log.Info("Application is live.")
 
 	out := &DeployResult{LiveURL: smokeOpts.BaseURL}
-	// ── 7. Generate Visual Report ───────────────────────────────────────────
+	// ── 7. Generate Visual Report ───────────────────────────────────────────.
 	resMap, err := p.GetResourceMap(ctx, cfg)
 	if err == nil {
 		out.WorkerName = resMap.WorkerName
+
 		out.WorkerURL = resMap.WorkerURL
 		if out.LiveURL == "" {
 			if resMap.CustomDomain != "" {
@@ -284,9 +319,11 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 				out.LiveURL = resMap.WorkerURL
 			}
 		}
+
 		reportPath, reportErr := GenerateResourceView(&cfg.App, resMap)
 		if reportErr == nil {
 			absPath, _ := filepath.Abs(reportPath)
+
 			log.Info("┌────────────────────────────────────────────────────────────┐")
 			log.Success("│  🚀 DEPLOYMENT REPORT READY                                │")
 			log.Info("├────────────────────────────────────────────────────────────┤")
@@ -310,22 +347,25 @@ func DeployWithOptions(ctx context.Context, cfg *config.NextDeployConfig, meta *
 func Rollback(ctx context.Context, cfg *config.NextDeployConfig, opts RollbackOptions) error {
 	log := shared.PackageLogger("serverless", "☁️  SERVERLESS")
 
-	// ── 1. Resolve provider ──────────────────────────────────────────────────
+	// ── 1. Resolve provider ──────────────────────────────────────────────────.
 	p, err := New(cfg.Serverless.Provider, false)
 	if err != nil {
 		return err
 	}
 
-	if err = p.Initialize(ctx, cfg); err != nil {
+	err = p.Initialize(ctx, cfg)
+	if err != nil {
 		return fmt.Errorf("provider initialization failed: %w", err)
 	}
 
-	// ── 2. Trigger Rollback ──────────────────────────────────────────────────
-	if err = p.Rollback(ctx, cfg, opts); err != nil {
+	// ── 2. Trigger Rollback ──────────────────────────────────────────────────.
+	err = p.Rollback(ctx, cfg, opts)
+	if err != nil {
 		return fmt.Errorf("serverless rollback failed: %w", err)
 	}
 
 	log.Info(" Serverless rollback complete!")
+
 	return nil
 }
 
@@ -346,13 +386,16 @@ func validateProviderConsistency(cfg *config.NextDeployConfig) error {
 	if cfg == nil || cfg.Serverless == nil {
 		return nil
 	}
+
 	want := cfg.Serverless.Provider
 	if want == "" {
-		return fmt.Errorf("serverless.provider is required for target_type: serverless (one of: aws, cloudflare)")
+		return errors.New("serverless.provider is required for target_type: serverless (one of: aws, cloudflare)")
 	}
+
 	if cfg.CloudProvider == nil {
 		return nil
 	}
+
 	got := cfg.CloudProvider.Name
 	if got == "" || got == want {
 		return nil
@@ -362,6 +405,7 @@ func validateProviderConsistency(cfg *config.NextDeployConfig) error {
 	if got == "aws" && want == "aws" {
 		return nil
 	}
+
 	return fmt.Errorf(
 		"provider mismatch: CloudProvider.name=%q but serverless.provider=%q — "+
 			"set them to the same value, or remove CloudProvider entirely if you only deploy via serverless",

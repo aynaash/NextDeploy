@@ -34,7 +34,7 @@ var severityRank = map[Severity]int{Critical: 0, High: 1, Medium: 2, Info: 3, OK
 // Finding is one result.
 type Finding struct {
 	Severity Severity `json:"severity"`
-	Check    string   `json:"check"` // ssh, firewall, listeners, processes, accounts, ssh-keys, sudoers, cron, services, logins, updates, fail2ban, integrity
+	Check    string   `json:"check"` // ssh, firewall, listeners, processes, accounts, ssh-keys, sudoers, cron, services, logins, updates, fail2ban, integrity.
 	Title    string   `json:"title"`
 	Detail   []string `json:"detail,omitempty"`
 	Fix      string   `json:"fix,omitempty"`
@@ -58,10 +58,12 @@ func (r *Report) Finalize() {
 	sort.SliceStable(r.Findings, func(i, j int) bool {
 		return severityRank[r.Findings[i].Severity] < severityRank[r.Findings[j].Severity]
 	})
+
 	r.Counts = map[Severity]int{}
 	for _, f := range r.Findings {
 		r.Counts[f.Severity]++
 	}
+
 	switch {
 	case r.Counts[Critical] > 0:
 		r.Verdict = "possible-compromise"
@@ -82,6 +84,7 @@ func (r *Report) ExitCode() int {
 	case r.Counts[High] > 0:
 		return 2
 	}
+
 	return 0
 }
 
@@ -97,32 +100,42 @@ var verdictText = map[string]string{
 // Format renders the report for a terminal.
 func Format(w io.Writer, r *Report, showOK bool) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
 	host := r.Hostname
 	if host == "" {
 		host = "server"
 	}
+
 	p("\nSecurity check — %s — %s\n", host, r.GeneratedAt.Local().Format("Jan 02 15:04"))
 	p("%s\n", verdictText[r.Verdict])
 	p("%d critical · %d high · %d medium\n\n", r.Counts[Critical], r.Counts[High], r.Counts[Medium])
+
 	for _, f := range r.Findings {
 		if f.Severity == OK && !showOK {
 			continue
 		}
+
 		p("%s  [%s] %s\n", icon[f.Severity], f.Check, f.Title)
+
 		for i, d := range f.Detail {
 			if i >= 12 {
 				p("               … %d more\n", len(f.Detail)-i)
+
 				break
 			}
+
 			p("               %s\n", d)
 		}
+
 		if f.Fix != "" {
 			p("               fix: %s\n", f.Fix)
 		}
 	}
+
 	if !showOK && r.Counts[OK] > 0 {
 		p("\n%d checks passed (--verbose to list them).\n", r.Counts[OK])
 	}
+
 	switch {
 	case r.BaselineCreated:
 		p("\nBaseline recorded now. Later checks report changes since this moment, so it assumes the server is clean today.\n")
@@ -132,5 +145,6 @@ func Format(w io.Writer, r *Report, showOK bool) {
 		p("\nChanges are compared with the baseline from %s. If they're yours, accept them: nextdeploy security check --accept\n",
 			r.BaselineAt.Local().Format("Jan 02 2006 15:04"))
 	}
+
 	p("A check that runs on the server can be fooled by an attacker who already has root: this finds the common signs, it can't prove a host is clean.\n")
 }

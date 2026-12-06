@@ -1,4 +1,4 @@
-// Package caddy is the web server and reverse proxy configuration tool
+// Package caddy is the web server and reverse proxy configuration tool.
 package caddy
 
 import (
@@ -58,6 +58,7 @@ func GenerateCaddyfile(appName, domain, outputMode string, port int, appDir stri
 
 	if outputMode == "export" {
 		staticDir := filepath.Join(appDir, exportDir)
+
 		return fmt.Sprintf(`%s {%s
 	root * %s
 	file_server
@@ -68,6 +69,7 @@ func GenerateCaddyfile(appName, domain, outputMode string, port int, appDir stri
 	if filepath.Base(appParent) == "releases" {
 		appParent = filepath.Dir(appParent)
 	}
+
 	sharedStaticDir := filepath.Join(appParent, "shared_static")
 	publicDir := filepath.Join(appDir, "public")
 	upstream := upstreamDirective(port, sidecarPorts...)
@@ -179,6 +181,7 @@ func siteAddresses(domain string) string {
 	} else if !strings.Contains(sDomain, "localhost") && !strings.Contains(sDomain, "127.0.0.1") && !strings.Contains(sDomain, "::1") {
 		domainList = fmt.Sprintf("%s, www.%s", sDomain, sDomain)
 	}
+
 	return domainList
 }
 
@@ -196,15 +199,15 @@ func upstreamDirective(port int, sidecarPorts ...int) string {
 			health_status 2xx
 			max_fails 1
 			fail_duration 5s
-			unhealthy_status 5xx
-		}`, sidecarPorts[0], port)
+			unhealthy_status 5xx`, sidecarPorts[0], port)
 	}
+
 	return upstream
 }
 
 // GetConfig fetches the running config as JSON.
 func (cm *Manager) GetConfig(ctx context.Context) (*Config, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", cm.adminAPI+"/config/", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cm.adminAPI+"/config/", http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -250,7 +253,7 @@ func (cm *Manager) ApplyConfig(ctx context.Context, config *Config) error {
 		return fmt.Errorf("unsupported config format: %s", config.Format)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "PUT", url, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, body)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
@@ -270,6 +273,7 @@ func (cm *Manager) ApplyConfig(ctx context.Context, config *Config) error {
 
 	if resp.StatusCode != http.StatusOK {
 		errorBody, _ := io.ReadAll(resp.Body)
+
 		return fmt.Errorf("failed to apply config (status %d): %s", resp.StatusCode, string(errorBody))
 	}
 
@@ -280,6 +284,7 @@ func (cm *Manager) ApplyConfig(ctx context.Context, config *Config) error {
 // JSON goes to /load, so a valid JSON config is also applied.
 func (cm *Manager) ValidateConfig(ctx context.Context, config *Config) error {
 	var endpoint, contentType string
+
 	switch config.Format {
 	case "caddyfile":
 		endpoint, contentType = "/adapt", "text/caddyfile"
@@ -293,6 +298,7 @@ func (cm *Manager) ValidateConfig(ctx context.Context, config *Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+
 	req.Header.Set("Content-Type", contentType)
 
 	// #nosec G704
@@ -304,6 +310,7 @@ func (cm *Manager) ValidateConfig(ctx context.Context, config *Config) error {
 
 	if resp.StatusCode != http.StatusOK {
 		errorBody, _ := io.ReadAll(resp.Body)
+
 		return fmt.Errorf("config validation failed (status %d): %s", resp.StatusCode, string(errorBody))
 	}
 
@@ -317,10 +324,11 @@ func (cm *Manager) PatchConfig(ctx context.Context, path string, config any) err
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "PATCH", cm.adminAPI+path, strings.NewReader(string(jsonData)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, cm.adminAPI+path, strings.NewReader(string(jsonData)))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+
 	req.Header.Set("Content-Type", "application/json")
 
 	// #nosec G704
@@ -332,6 +340,7 @@ func (cm *Manager) PatchConfig(ctx context.Context, path string, config any) err
 
 	if resp.StatusCode != http.StatusOK {
 		errorBody, _ := io.ReadAll(resp.Body)
+
 		return fmt.Errorf("failed to patch config (status %d): %s", resp.StatusCode, string(errorBody))
 	}
 
@@ -346,6 +355,7 @@ func (cm *Manager) LoadConfig(filePath string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
+
 	format := "caddyfile"
 	if strings.HasSuffix(filePath, ".json") {
 		format = "json"
@@ -360,8 +370,10 @@ func (cm *Manager) LoadConfig(filePath string) (*Config, error) {
 // SaveConfig writes config to filePath atomically (temp file, then rename).
 func (cm *Manager) SaveConfig(config *Config, filePath string) error {
 	tmp := filePath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(config.Content), 0o600); err != nil {
+	err := os.WriteFile(tmp, []byte(config.Content), 0o600)
+	if err != nil {
 		return err
 	}
+
 	return os.Rename(tmp, filePath)
 }

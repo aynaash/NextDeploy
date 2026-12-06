@@ -60,6 +60,7 @@ func TestBuildScriptMetadata_PesastreamShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal meta: %v", err)
 	}
+
 	got := string(rawMeta)
 
 	mustContain := []string{
@@ -75,7 +76,7 @@ func TestBuildScriptMetadata_PesastreamShape(t *testing.T) {
 		`"name":"SESSION_DO"`, `"class_name":"SessionDurableObject"`, `"type":"durable_object_namespace"`,
 		`"name":"CACHE"`, `"namespace_id":"ns-uuid-1"`, `"type":"kv_namespace"`,
 		`"name":"ENVIRONMENT"`, `"text":"production"`, `"type":"plain_text"`,
-		// Migrations: multi-step with new_tag pinned to last entry, two steps
+		// Migrations: multi-step with new_tag pinned to last entry, two steps.
 		`"new_tag":"v2"`,
 		`"new_sqlite_classes":["SessionDurableObject"]`,
 		`"renamed_classes":[{"from":"OldName","to":"NewName"}]`,
@@ -92,7 +93,9 @@ func TestBuildScriptMetadata_DefaultsAppliedWhenCloudflareBlockNil(t *testing.T)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	rawMeta, _ := json.Marshal(meta)
+
 	got := string(rawMeta)
 	for _, frag := range []string{
 		`"compatibility_date":"2026-05-01"`,
@@ -111,15 +114,19 @@ func TestBuildScriptMetadata_UserR2OverridesAutoAssets(t *testing.T) {
 			R2: []config.CFR2Binding{{Name: "ASSETS", Bucket: "user-bucket"}},
 		},
 	}
+
 	meta, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	rawMeta, _ := json.Marshal(meta)
+
 	got := string(rawMeta)
 	if strings.Contains(got, `"bucket_name":"auto-bucket"`) {
 		t.Errorf("user ASSETS binding declared but auto-bucket still injected:\n%s", got)
 	}
+
 	if !strings.Contains(got, `"name":"ASSETS"`) || !strings.Contains(got, `"bucket_name":"user-bucket"`) {
 		t.Errorf("user R2 binding missing:\n%s", got)
 	}
@@ -131,15 +138,19 @@ func TestBuildScriptMetadata_UserR2PreservesAutoAssetsWhenNameDiffers(t *testing
 			R2: []config.CFR2Binding{{Name: "MEDIA", Bucket: "media-bucket"}},
 		},
 	}
+
 	meta, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	rawMeta, _ := json.Marshal(meta)
+
 	got := string(rawMeta)
 	if !strings.Contains(got, `"name":"ASSETS"`) || !strings.Contains(got, `"bucket_name":"auto-bucket"`) {
 		t.Errorf("auto ASSETS binding missing when user declares non-colliding R2 binding:\n%s", got)
 	}
+
 	if !strings.Contains(got, `"name":"MEDIA"`) || !strings.Contains(got, `"bucket_name":"media-bucket"`) {
 		t.Errorf("user MEDIA binding missing:\n%s", got)
 	}
@@ -153,10 +164,12 @@ func TestBuildScriptMetadata_HyperdriveRefUnresolvedErrors(t *testing.T) {
 			},
 		},
 	}
+
 	_, err := buildScriptMetadata(cf, "bucket", "worker.mjs", noResolver, nil)
 	if err == nil {
 		t.Fatal("expected error for ref with no resolver match")
 	}
+
 	if !strings.Contains(err.Error(), "ref \"pesastream-db\" not found") {
 		t.Errorf("wrong error: %v", err)
 	}
@@ -174,12 +187,15 @@ func TestBuildScriptMetadata_HyperdriveRefResolvedToID(t *testing.T) {
 		if kind == "hyperdrive" && name == "pesastream-db" {
 			return "uuid-from-iac-layer", true
 		}
+
 		return "", false
 	}
+
 	meta, err := buildScriptMetadata(cf, "bucket", "worker.mjs", resolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	raw, _ := json.Marshal(meta)
 	if !strings.Contains(string(raw), `"id":"uuid-from-iac-layer"`) {
 		t.Errorf("ref→id resolution missing in upload metadata:\n%s", raw)
@@ -196,11 +212,14 @@ func TestBuildScriptMetadata_SecretsFoldedAsSecretText(t *testing.T) {
 		"DATABASE_URL": "postgres://u:p@h/db",
 		"API_KEY":      "sk-live-xxx",
 	}
+
 	meta, err := buildScriptMetadata(nil, "auto-bucket", "worker.mjs", noResolver, secrets)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	raw, _ := json.Marshal(meta)
+
 	got := string(raw)
 	for _, frag := range []string{
 		`"name":"API_KEY"`, `"text":"sk-live-xxx"`, `"type":"secret_text"`,
@@ -221,6 +240,7 @@ func TestBuildScriptMetadata_NilSecretsEmitsNoSecretText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	raw, _ := json.Marshal(meta)
 	if strings.Contains(string(raw), `"type":"secret_text"`) {
 		t.Errorf("nil secrets map produced secret_text bindings:\n%s", raw)
@@ -263,10 +283,12 @@ func TestBuildScriptMetadata_RejectsInvalidCompatibilityDate(t *testing.T) {
 		CompatibilityDate:  "2025-4-1",
 		CompatibilityFlags: []string{"nodejs_compat"},
 	}
+
 	_, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid compatibility_date format")
 	}
+
 	if !strings.Contains(err.Error(), "YYYY-MM-DD") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -277,10 +299,12 @@ func TestBuildScriptMetadata_RejectsMissingNodeJSCompatFlag(t *testing.T) {
 		CompatibilityDate:  "2026-05-01",
 		CompatibilityFlags: []string{"no_global_navigator"},
 	}
+
 	_, err := buildScriptMetadata(cf, "auto-bucket", "worker.mjs", noResolver, nil)
 	if err == nil {
 		t.Fatal("expected error when nodejs_compat / nodejs_compat_v2 is absent")
 	}
+
 	if !strings.Contains(err.Error(), "nodejs_compat") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -326,6 +350,7 @@ func TestBuildScriptMetadata_AllFullstackBindingsAndWorkerControls(t *testing.T)
 		case "secrets_store:prod-store":
 			return "store-uuid-999", true
 		}
+
 		return "", false
 	}
 
@@ -333,10 +358,12 @@ func TestBuildScriptMetadata_AllFullstackBindingsAndWorkerControls(t *testing.T)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
+
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
+
 	got := string(raw)
 
 	for _, frag := range []string{

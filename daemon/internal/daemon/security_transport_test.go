@@ -17,13 +17,15 @@ import (
 // a test can reach the authz checks that come before dispatch.
 func signedCommand(t *testing.T, secret, nonce string) types.Command {
 	t.Helper()
+
 	cmd := types.Command{
 		Type:      "status",
-		Args:      map[string]interface{}{},
+		Args:      map[string]any{},
 		Timestamp: time.Now().Unix(),
 		Nonce:     nonce,
 	}
-	payload, err := json.Marshal(map[string]interface{}{
+
+	payload, err := json.Marshal(map[string]any{
 		"type":      cmd.Type,
 		"args":      cmd.Args,
 		"timestamp": cmd.Timestamp,
@@ -32,14 +34,17 @@ func signedCommand(t *testing.T, secret, nonce string) types.Command {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	h := hmac.New(sha256.New, []byte(secret))
 	h.Write(payload)
 	cmd.Signature = hex.EncodeToString(h.Sum(nil))
+
 	return cmd
 }
 
 func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 	t.Helper()
+
 	return &CommandHandler{
 		config: &types.DaemonConfig{
 			SecuritySecret: "test-secret",
@@ -68,12 +73,14 @@ func TestHandleCommandTCPStillEnforcesIPWhitelist(t *testing.T) {
 	ch := newTestHandler(t, []string{"203.0.113.0/24"})
 
 	offList := signedCommand(t, "test-secret", "nonce-tcp-denied")
+
 	resp := ch.HandleCommand(offList, "198.51.100.7:5555", false)
 	if resp.Success || resp.Message != "IP not whitelisted" {
 		t.Fatalf("off-whitelist TCP peer should be refused, got %+v", resp)
 	}
 
 	onList := signedCommand(t, "test-secret", "nonce-tcp-allowed")
+
 	resp = ch.HandleCommand(onList, "203.0.113.9:5555", false)
 	if !resp.Success && resp.Message == "IP not whitelisted" {
 		t.Fatal("whitelisted TCP peer was refused")
@@ -98,9 +105,10 @@ func TestRateLimiterEvictsIdleBuckets(t *testing.T) {
 	rl.now = func() time.Time { return clock }
 	rl.lastGC = clock
 
-	for i := 0; i < 10000; i++ {
+	for i := range 10000 {
 		rl.Allow(fmt.Sprintf("10.0.0.1:%d", 1024+i))
 	}
+
 	if len(rl.last) != 10000 {
 		t.Fatalf("setup: len(last) = %d, want 10000", len(rl.last))
 	}
@@ -112,9 +120,11 @@ func TestRateLimiterEvictsIdleBuckets(t *testing.T) {
 	if len(rl.last) != 1 {
 		t.Errorf("after sweep len(last) = %d, want 1 (only the active peer)", len(rl.last))
 	}
+
 	if len(rl.tokens) != 1 {
 		t.Errorf("after sweep len(tokens) = %d, want 1", len(rl.tokens))
 	}
+
 	if _, ok := rl.last["active-peer"]; !ok {
 		t.Error("the active peer's bucket was swept")
 	}
@@ -146,7 +156,7 @@ func TestRateLimiterEvictionIsBehaviourallyTransparent(t *testing.T) {
 	rl.lastGC = clock
 
 	// Drain "drained" to empty.
-	for rl.Allow("drained") { //nolint:revive // draining the bucket is the point
+	for rl.Allow("drained") {
 	}
 
 	clock = clock.Add(rl.idleTTL + time.Second)
@@ -155,6 +165,7 @@ func TestRateLimiterEvictionIsBehaviourallyTransparent(t *testing.T) {
 	for rl.Allow("drained") {
 		allowed++
 	}
+
 	if allowed != int(rl.burst) {
 		t.Errorf("post-eviction allowance = %d, want a full burst of %d", allowed, int(rl.burst))
 	}

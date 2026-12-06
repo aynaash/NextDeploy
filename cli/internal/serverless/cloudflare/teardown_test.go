@@ -33,12 +33,16 @@ func (m *teardownMock) handler() http.Handler {
 		if st == 0 {
 			st = http.StatusOK
 		}
-		w.Header().Set("content-type", "application/json")
+
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(st)
+
 		if st >= 400 {
 			_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":10000,"message":"nope"}],"messages":[],"result":null}`)
+
 			return
 		}
+
 		_, _ = io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":{}}`)
 	})
 }
@@ -46,16 +50,19 @@ func (m *teardownMock) handler() http.Handler {
 func (m *teardownMock) hit(substr string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
 	for _, req := range m.requests {
 		if strings.Contains(req, substr) {
 			return true
 		}
 	}
+
 	return false
 }
 
 func newTeardownTestProvider(t *testing.T, m *teardownMock) *CloudflareProvider {
 	t.Helper()
+
 	srv := httptest.NewServer(m.handler())
 	t.Cleanup(srv.Close)
 	client := cloudflare.NewClient(
@@ -63,6 +70,7 @@ func newTeardownTestProvider(t *testing.T, m *teardownMock) *CloudflareProvider 
 		option.WithAPIToken("test-token"),
 		option.WithMaxRetries(0),
 	)
+
 	return &CloudflareProvider{
 		log:       shared.PackageLogger("test", ""),
 		cf:        client,
@@ -72,7 +80,8 @@ func newTeardownTestProvider(t *testing.T, m *teardownMock) *CloudflareProvider 
 
 func TestDeleteProvisionedResource_UnknownKind(t *testing.T) {
 	p := &CloudflareProvider{log: shared.PackageLogger("test", "")}
-	if err := p.deleteProvisionedResource(context.Background(), "mystery", "x"); err == nil {
+	err := p.deleteProvisionedResource(context.Background(), "mystery", "x")
+	if err == nil {
 		t.Fatal("expected an error for an unknown resource kind")
 	}
 }
@@ -89,10 +98,13 @@ func TestDeleteProvisionedResource_EachKind(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			m := &teardownMock{}
+
 			p := newTeardownTestProvider(t, m)
-			if err := p.deleteProvisionedResource(context.Background(), tc.kind, tc.id); err != nil {
+			err := p.deleteProvisionedResource(context.Background(), tc.kind, tc.id)
+			if err != nil {
 				t.Fatalf("delete %s: %v", tc.kind, err)
 			}
+
 			if !m.hit("DELETE") || !m.hit(tc.pathPart) {
 				t.Errorf("%s: expected a DELETE hitting %q; requests=%v", tc.kind, tc.pathPart, m.requests)
 			}
@@ -104,6 +116,7 @@ func TestIsCFNotFound(t *testing.T) {
 	// A 404 from the API → isCFNotFound true (treated as already-gone).
 	m404 := &teardownMock{status: http.StatusNotFound}
 	p404 := newTeardownTestProvider(t, m404)
+
 	err := p404.deleteProvisionedResource(context.Background(), "d1", "gone")
 	if err == nil || !isCFNotFound(err) {
 		t.Fatalf("expected a 404 recognized by isCFNotFound, got %v", err)
@@ -112,6 +125,7 @@ func TestIsCFNotFound(t *testing.T) {
 	// A 500 → not a not-found (must surface as a real failure).
 	m500 := &teardownMock{status: http.StatusInternalServerError}
 	p500 := newTeardownTestProvider(t, m500)
+
 	err = p500.deleteProvisionedResource(context.Background(), "d1", "boom")
 	if err == nil || isCFNotFound(err) {
 		t.Fatalf("expected a non-404 error, got %v", err)

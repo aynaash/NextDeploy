@@ -25,20 +25,25 @@ func TestParseUpstreamManifest_RealFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read fixture: %v", err)
 			}
+
 			m, err := parseUpstreamManifest(data)
 			if err != nil {
 				t.Fatalf("parse %s manifest: %v", tc.dir, err)
 			}
+
 			if len(m.Actions) == 0 {
 				t.Fatalf("%s: expected at least one action, got none", tc.dir)
 			}
+
 			for id, a := range m.Actions {
 				if a.Module != "app/page" {
 					t.Errorf("%s action %s: Module = %q, want the module path \"app/page\"", tc.dir, id, a.Module)
 				}
+
 				if a.Export != tc.wantModuleID {
 					t.Errorf("%s action %s: Export(moduleId) = %q, want %q", tc.dir, id, a.Export, tc.wantModuleID)
 				}
+
 				if a.Runtime != ActionRuntimeNode {
 					t.Errorf("%s action %s: Runtime = %q, want node", tc.dir, id, a.Runtime)
 				}

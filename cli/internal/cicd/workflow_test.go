@@ -20,6 +20,7 @@ func TestCLIVersionMatchesReleaseManifest(t *testing.T) {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		t.Fatalf("parse release manifest: %v", err)
 	}
+
 	if got, want := CLIVersion, "v"+manifest["."]; manifest["."] == "" || got != want {
 		t.Errorf("CLIVersion = %q, release manifest version = %q; keep them synchronized", got, manifest["."])
 	}
@@ -37,8 +38,8 @@ func TestRenderDeployWorkflow_TargetAware(t *testing.T) {
 		"checksums.txt",
 		"sha256sum --check --status",
 		"nextdeploy_${VERSION}_linux_amd64.tar.gz",
-		"nextdeploy ship --no-provision --verify", // cloudflare
-		"nextdeploy ship --verify",                // aws / vps
+		"nextdeploy ship --no-provision --verify", // cloudflare.
+		"nextdeploy ship --verify",                // aws / vps.
 		"cancel-in-progress: false",
 	} {
 		if !strings.Contains(yml, want) {
@@ -61,20 +62,25 @@ func TestRenderDeployWorkflow_TargetAware(t *testing.T) {
 // indentation without breaking the Go build. Parse it to catch that.
 func TestRenderDeployWorkflow_IsValidYAML(t *testing.T) {
 	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(RenderDeployWorkflow()), &doc); err != nil {
+	err := yaml.Unmarshal([]byte(RenderDeployWorkflow()), &doc)
+	if err != nil {
 		t.Fatalf("rendered workflow is not valid YAML: %v", err)
 	}
+
 	if doc["name"] != "deploy" {
 		t.Errorf("name = %v, want deploy", doc["name"])
 	}
+
 	jobs, ok := doc["jobs"].(map[string]any)
 	if !ok {
 		t.Fatalf("jobs block missing or wrong shape: %T", doc["jobs"])
 	}
+
 	deploy, ok := jobs["deploy"].(map[string]any)
 	if !ok {
 		t.Fatalf("deploy job missing: %v", jobs)
 	}
+
 	steps, ok := deploy["steps"].([]any)
 	if !ok {
 		t.Fatalf("steps missing: %T", deploy["steps"])
@@ -83,6 +89,7 @@ func TestRenderDeployWorkflow_IsValidYAML(t *testing.T) {
 	if len(steps) != 8 {
 		t.Errorf("want 8 steps, got %d", len(steps))
 	}
+
 	if deploy["timeout-minutes"] != 30 {
 		t.Errorf("timeout-minutes = %v, want 30", deploy["timeout-minutes"])
 	}
@@ -102,12 +109,12 @@ func TestRenderDeployWorkflow_CarriesNoAppSecrets(t *testing.T) {
 func TestRenderDeployWorkflow_DopplerFirst(t *testing.T) {
 	yml := RenderDeployWorkflow()
 
-	// DOPPLER_TOKEN must be mapped in env for all deploy targets
+	// DOPPLER_TOKEN must be mapped in env for all deploy targets.
 	if n := strings.Count(yml, "DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}"); n != 3 {
 		t.Errorf("want DOPPLER_TOKEN mapped in all 3 deploy steps, got %d", n)
 	}
 
-	// Must contain Doppler installation and fallback execution
+	// Must contain Doppler installation and fallback execution.
 	for _, want := range []string{
 		"cli.doppler.com/install.sh",
 		`RUN_PREFIX="doppler run --"`,
@@ -128,6 +135,7 @@ func TestRenderDeployWorkflow_ApplyIsCloudflareOnly(t *testing.T) {
 	if n := strings.Count(yml, "nextdeploy apply"); n != 1 {
 		t.Errorf("want exactly one `nextdeploy apply` (the cloudflare branch), got %d", n)
 	}
+
 	cf := yml[strings.Index(yml, "Deploy to Cloudflare"):strings.Index(yml, "Deploy to AWS")]
 	if !strings.Contains(cf, "nextdeploy apply") {
 		t.Error("`nextdeploy apply` is not in the cloudflare branch")
@@ -149,7 +157,7 @@ func TestRenderPreviewWorkflows(t *testing.T) {
 		`apply --environment "$ENV_NAME" --yes`,
 		"NEXTDEPLOY_WORKER_NAME=",
 		"CLOUDFLARE_WORKERS_SUBDOMAIN",
-		"<!-- nextdeploy-preview -->", // idempotent comment marker
+		"<!-- nextdeploy-preview -->", // idempotent comment marker.
 		"updateComment",
 		"pull-requests: write",
 		"cancel-in-progress: true",
@@ -173,10 +181,12 @@ func TestRenderPreviewWorkflows(t *testing.T) {
 		if !strings.Contains(yml, `CLI_VERSION: "`+CLIVersion+`"`) {
 			t.Errorf("%s workflow does not pin the CLI to %s", name, CLIVersion)
 		}
+
 		if !strings.Contains(yml, "sha256sum --check --status") {
 			t.Errorf("%s workflow does not verify the downloaded CLI checksum", name)
 		}
 	}
+
 	if !strings.Contains(preview, "NEXTDEPLOY_CF_STATE_KEY") || !strings.Contains(cleanup, "NEXTDEPLOY_CF_STATE_KEY") {
 		t.Error("preview workflows must pass the optional shared resource-state secret")
 	}
@@ -188,7 +198,8 @@ func TestRenderPreviewWorkflows_AreValidYAML(t *testing.T) {
 		"cleanup": RenderPreviewCleanupWorkflow(),
 	} {
 		var doc map[string]any
-		if err := yaml.Unmarshal([]byte(yml), &doc); err != nil {
+		err := yaml.Unmarshal([]byte(yml), &doc)
+		if err != nil {
 			t.Errorf("%s workflow is not valid YAML: %v", name, err)
 		}
 	}
@@ -201,6 +212,7 @@ func TestPreviewCleanup_IsEnvironmentScoped(t *testing.T) {
 	if strings.Contains(cleanup, "nextdeploy destroy --yes") {
 		t.Error("cleanup runs an unscoped destroy — that would target the configured environment")
 	}
+
 	if !strings.Contains(cleanup, "--environment") {
 		t.Error("cleanup destroy is not environment-scoped")
 	}
@@ -271,18 +283,22 @@ func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
 					} `yaml:"deploy"`
 				} `yaml:"jobs"`
 			}
-			if err := yaml.Unmarshal([]byte(yml), &doc); err != nil {
+			err := yaml.Unmarshal([]byte(yml), &doc)
+			if err != nil {
 				t.Fatalf("not valid YAML: %v", err)
 			}
+
 			steps := doc.Jobs.Deploy.Steps
 			// checkout, setup-node, deps, CLI, deploy.
 			if len(steps) != 5 {
 				t.Fatalf("want 5 steps, got %d", len(steps))
 			}
+
 			last := steps[len(steps)-1]
 			if last["name"] != deployStepName[target] {
 				t.Errorf("last step = %v, want %q", last["name"], deployStepName[target])
 			}
+
 			if _, gated := last["if"]; gated {
 				t.Error("single-target deploy step must not be gated on a detect step")
 			}
@@ -292,10 +308,13 @@ func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
 					t.Errorf("single-target workflow still contains %q", gone)
 				}
 			}
+
 			assertOnlyOwnSecrets(t, yml, target)
+
 			if !strings.Contains(yml, "DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}") {
 				t.Error("Doppler-first token missing")
 			}
+
 			if got := strings.Count(yml, "nextdeploy apply"); (target == TargetCloudflare) != (got == 1) {
 				t.Errorf("`nextdeploy apply` count = %d for %s; only cloudflare runs apply", got, target)
 			}
@@ -305,12 +324,14 @@ func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
 
 func assertOnlyOwnSecrets(t *testing.T, yml, target string) {
 	t.Helper()
+
 	for other, secrets := range secretsByTarget {
 		for _, sec := range secrets {
 			has := strings.Contains(yml, "secrets."+sec+" ")
 			if other == target && !has {
 				t.Errorf("missing own secret %s", sec)
 			}
+
 			if other != target && has {
 				t.Errorf("%s workflow wires %s secret %s", target, other, sec)
 			}
@@ -327,6 +348,7 @@ func TestRenderDeployWorkflow_AutoIsMultiTarget(t *testing.T) {
 			}
 		}
 	}
+
 	if !strings.Contains(RenderDeployWorkflow("auto"), `NEXTDEPLOY_TARGET_TYPE: "auto"`) {
 		t.Error("auto target should be passed to the detect step")
 	}
@@ -337,8 +359,14 @@ func TestSingleTarget(t *testing.T) {
 		in   string
 		want bool
 	}{
-		{"vps", true}, {"cloudflare", true}, {"aws", true}, {" VPS ", true},
-		{"", false}, {"auto", false}, {"serverless", false}, {"gcp", false},
+		{"vps", true},
+		{"cloudflare", true},
+		{"aws", true},
+		{" VPS ", true},
+		{"", false},
+		{"auto", false},
+		{"serverless", false},
+		{"gcp", false},
 	} {
 		if got := SingleTarget(tc.in); got != tc.want {
 			t.Errorf("SingleTarget(%q) = %v, want %v", tc.in, got, tc.want)
@@ -359,8 +387,8 @@ func TestInstallStep_CoversEveryPackageManager(t *testing.T) {
 			"[ -f bun.lock ]",
 			"pnpm install --frozen-lockfile",
 			"[ -f yarn.lock ]",
-			"yarn install --immutable",       // yarn berry
-			"yarn install --frozen-lockfile", // yarn classic
+			"yarn install --immutable",       // yarn berry.
+			"yarn install --frozen-lockfile", // yarn classic.
 			"npm ci",
 		} {
 			if !strings.Contains(yml, want) {

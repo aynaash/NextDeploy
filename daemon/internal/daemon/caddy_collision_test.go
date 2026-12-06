@@ -10,15 +10,19 @@ import (
 
 func newTestCaddyManager(t *testing.T) *CaddyManager {
 	t.Helper()
+
 	return &CaddyManager{configDir: t.TempDir()}
 }
 
 func writeFragment(t *testing.T, cm *CaddyManager, appName, body string) string {
 	t.Helper()
+
 	p := filepath.Join(cm.configDir, appName+".caddy")
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+	err := os.WriteFile(p, []byte(body), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	return p
 }
 
@@ -53,12 +57,15 @@ func TestSupersedeConflictsRemovesStaleFragment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if !reflect.DeepEqual(superseded, []string{"old"}) {
 		t.Errorf("superseded = %v, want [old]", superseded)
 	}
+
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Error("stale fragment was not removed")
 	}
+
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Errorf("unrelated fragment was removed: %v", err)
 	}
@@ -74,6 +81,7 @@ func TestSupersedeConflictsPartialOverlapStillCollides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if !reflect.DeepEqual(superseded, []string{"old"}) {
 		t.Errorf("superseded = %v, want [old]", superseded)
 	}
@@ -90,9 +98,11 @@ func TestSupersedeConflictsSpareOwnFragment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
+
 	if _, err := os.Stat(own); err != nil {
 		t.Errorf("own fragment was removed: %v", err)
 	}
@@ -106,9 +116,11 @@ func TestSupersedeConflictsNoOpWhenNoOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
+
 	if _, err := os.Stat(keep); err != nil {
 		t.Errorf("unrelated fragment was removed: %v", err)
 	}
@@ -116,10 +128,12 @@ func TestSupersedeConflictsNoOpWhenNoOverlap(t *testing.T) {
 
 func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 	cm := newTestCaddyManager(t)
+
 	notes := filepath.Join(cm.configDir, "notes.txt")
 	if err := os.WriteFile(notes, []byte("a.com {\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.MkdirAll(filepath.Join(cm.configDir, "sub.caddy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -128,9 +142,11 @@ func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
+
 	if _, err := os.Stat(notes); err != nil {
 		t.Error("a non-.caddy file was removed")
 	}
@@ -138,10 +154,12 @@ func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 
 func TestSupersedeConflictsMissingDirIsNotAnError(t *testing.T) {
 	cm := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent")}
+
 	superseded, err := cm.supersedeConflicts("new", []string{"a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts on a missing dir: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
@@ -158,6 +176,7 @@ func TestFragmentsClaimingNamesTheConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fragmentsClaiming: %v", err)
 	}
+
 	if !reflect.DeepEqual(claiming, []string{"exampleapp-old"}) {
 		t.Fatalf("claiming = %v, want [exampleapp-old]", claiming)
 	}

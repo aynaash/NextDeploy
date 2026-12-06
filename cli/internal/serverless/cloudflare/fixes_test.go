@@ -4,8 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/internal/packaging"
 )
 
 // P2's dnsRecordFQDN regression case lives in cloudflare_dns_test.go's
@@ -16,6 +17,7 @@ func TestIsSingleValued(t *testing.T) {
 	if !isSingleValued("CNAME") {
 		t.Error("CNAME should be single-valued")
 	}
+
 	for _, rt := range []string{"A", "AAAA", "TXT", "MX"} {
 		if isSingleValued(rt) {
 			t.Errorf("%s should be multi-valued", rt)
@@ -28,6 +30,7 @@ func TestSQLQuote(t *testing.T) {
 	if got := sqlQuote("0003_add_users.sql"); got != "'0003_add_users.sql'" {
 		t.Errorf("sqlQuote = %q", got)
 	}
+
 	if got := sqlQuote("o'brien.sql"); got != "'o''brien.sql'" {
 		t.Errorf("sqlQuote escape = %q", got)
 	}
@@ -113,18 +116,22 @@ func TestPartitionAssets(t *testing.T) {
 		{S3Key: "_next/static/css/app-def456.css"},
 		{S3Key: "favicon.ico"},
 	}
+
 	immutable, mutable := partitionAssets(assets)
 	if len(immutable) != 2 {
 		t.Fatalf("expected 2 immutable, got %d: %+v", len(immutable), immutable)
 	}
+
 	for _, a := range immutable {
 		if !strings.HasPrefix(a.S3Key, "_next/static/") {
 			t.Errorf("immutable partition has non-hashed key %q", a.S3Key)
 		}
 	}
+
 	if len(mutable) != 3 {
 		t.Fatalf("expected 3 mutable, got %d: %+v", len(mutable), mutable)
 	}
+
 	for _, a := range mutable {
 		if strings.HasPrefix(a.S3Key, "_next/static/") {
 			t.Errorf("mutable partition leaked a hashed chunk %q (reintroduces the race)", a.S3Key)
@@ -135,6 +142,7 @@ func TestPartitionAssets(t *testing.T) {
 // P6 — buildScriptMetadata rejects a secret that collides with the auto ASSETS binding.
 func TestBuildScriptMetadata_RejectsDuplicateBindingName(t *testing.T) {
 	secrets := map[string]string{defaultR2AssetsBindingName: "shadow"}
+
 	_, err := buildScriptMetadata(nil, "my-bucket", "worker.mjs", noResolver, secrets)
 	if err == nil || !strings.Contains(err.Error(), defaultR2AssetsBindingName) {
 		t.Fatalf("expected duplicate-name error naming %q, got %v", defaultR2AssetsBindingName, err)

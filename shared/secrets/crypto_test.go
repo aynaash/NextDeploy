@@ -13,18 +13,22 @@ import (
 // are handed to Decrypt. See cli/internal/serverless/cfstate/cfstate.go.
 func roundTrip(t *testing.T, pt, key []byte) []byte {
 	t.Helper()
+
 	enc, err := Encrypt(pt, key)
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
+
 	raw, err := base64.StdEncoding.DecodeString(string(enc))
 	if err != nil {
 		t.Fatalf("base64 decode: %v", err)
 	}
+
 	got, err := Decrypt(raw, key)
 	if err != nil {
 		t.Fatalf("Decrypt: %v", err)
 	}
+
 	return got
 }
 
@@ -46,11 +50,14 @@ func TestDeriveKey(t *testing.T) {
 				if err == nil {
 					t.Fatalf("DeriveKey(%q): want error, got nil", tt.in)
 				}
+
 				return
 			}
+
 			if err != nil {
 				t.Fatalf("DeriveKey(%q): unexpected error %v", tt.in, err)
 			}
+
 			if len(got) != 32 {
 				t.Fatalf("DeriveKey(%q): len=%d, want 32", tt.in, len(got))
 			}
@@ -60,10 +67,12 @@ func TestDeriveKey(t *testing.T) {
 
 func TestDeriveKey_DeterministicAndDistinct(t *testing.T) {
 	a1, _ := DeriveKey("x")
+
 	a2, _ := DeriveKey("x")
 	if !bytes.Equal(a1, a2) {
 		t.Fatal("DeriveKey is not deterministic for the same input")
 	}
+
 	b, _ := DeriveKey("y")
 	if bytes.Equal(a1, b) {
 		t.Fatal("DeriveKey produced equal output for different inputs")
@@ -75,6 +84,7 @@ func TestDeriveKey_KnownAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveKey: %v", err)
 	}
+
 	want := sha256.Sum256([]byte("test"))
 	if !bytes.Equal(got, want[:]) {
 		t.Fatalf("DeriveKey(\"test\") != sha256(\"test\")")
@@ -86,6 +96,7 @@ func TestEncryptDecrypt_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveKey: %v", err)
 	}
+
 	tests := []struct {
 		name string
 		in   []byte
@@ -111,10 +122,12 @@ func TestEncryptDecrypt_RoundTrip(t *testing.T) {
 // the pair symmetric, this test should be updated deliberately.
 func TestEncryptDecrypt_Asymmetry(t *testing.T) {
 	key, _ := DeriveKey("asym")
+
 	enc, err := Encrypt([]byte("payload"), key)
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
+
 	if _, err := Decrypt(enc, key); !errors.Is(err, ErrDecryptFailed) {
 		t.Fatalf("Decrypt(base64 bytes): want ErrDecryptFailed, got %v", err)
 	}
@@ -140,8 +153,10 @@ func TestEncrypt_KeySizes(t *testing.T) {
 				if !errors.Is(err, ErrEncryptFailed) {
 					t.Fatalf("Encrypt with %d-byte key: want ErrEncryptFailed, got %v", tt.keyLen, err)
 				}
+
 				return
 			}
+
 			if err != nil {
 				t.Fatalf("Encrypt with %d-byte key: unexpected error %v", tt.keyLen, err)
 			}
@@ -168,6 +183,7 @@ func TestEncrypt_NonceUniqueness(t *testing.T) {
 	key, _ := DeriveKey("nonce")
 	pt := []byte("same plaintext")
 	enc1, _ := Encrypt(pt, key)
+
 	enc2, _ := Encrypt(pt, key)
 	if bytes.Equal(enc1, enc2) {
 		t.Fatal("Encrypt produced identical output for the same input (nonce reuse?)")
@@ -175,6 +191,7 @@ func TestEncrypt_NonceUniqueness(t *testing.T) {
 	// Both must still decrypt back to the same plaintext.
 	for _, enc := range [][]byte{enc1, enc2} {
 		raw, _ := base64.StdEncoding.DecodeString(string(enc))
+
 		got, err := Decrypt(raw, key)
 		if err != nil || !bytes.Equal(got, pt) {
 			t.Fatalf("decrypt of unique-nonce ciphertext failed: got %q err %v", got, err)
@@ -189,6 +206,7 @@ func TestDecrypt_Tampered(t *testing.T) {
 
 	mutate := func(f func(b []byte) []byte) []byte {
 		cp := append([]byte(nil), valid...)
+
 		return f(cp)
 	}
 
@@ -196,8 +214,14 @@ func TestDecrypt_Tampered(t *testing.T) {
 		name string
 		in   []byte
 	}{
-		{"flip payload byte", mutate(func(b []byte) []byte { b[len(b)-1] ^= 0xFF; return b })},
-		{"flip nonce byte", mutate(func(b []byte) []byte { b[0] ^= 0xFF; return b })},
+		{"flip payload byte", mutate(func(b []byte) []byte {
+			b[len(b)-1] ^= 0xFF
+			return b
+		})},
+		{"flip nonce byte", mutate(func(b []byte) []byte {
+			b[0] ^= 0xFF
+			return b
+		})},
 		{"truncated below nonce size", valid[:5]},
 		{"empty", []byte{}},
 	}

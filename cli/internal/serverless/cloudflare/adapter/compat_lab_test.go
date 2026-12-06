@@ -202,6 +202,7 @@ module.exports = NextNodeServer;
 	}
 
 	log := shared.PackageLogger("compat-lab", "LAB")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, cfg, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle: %v", err)
@@ -338,10 +339,12 @@ console.log("COMPAT_LAB_ALL_7_SCENARIOS_PASSED");
 `
 
 	cmd := exec.CommandContext(t.Context(), nodeBin, "--input-type=module", "-e", script) // #nosec G204
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Worker Compatibility Lab failed: %v\noutput:\n%s", err, string(out))
 	}
+
 	if !strings.Contains(string(out), "COMPAT_LAB_ALL_7_SCENARIOS_PASSED") {
 		t.Fatalf("unexpected lab output:\n%s", string(out))
 	}

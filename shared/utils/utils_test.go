@@ -24,11 +24,13 @@ func (silentLogger) Error(string, ...any) {}
 // readTarGz returns name→content for every regular file in a gzipped tar.
 func readTarGz(t *testing.T, path string) map[string]string {
 	t.Helper()
+
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open tarball: %v", err)
 	}
 	defer f.Close()
+
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		t.Fatalf("gzip reader: %v", err)
@@ -36,21 +38,26 @@ func readTarGz(t *testing.T, path string) map[string]string {
 	defer gz.Close()
 
 	out := map[string]string{}
+
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
 		if err != nil {
 			break
 		}
+
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
+
 		buf, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatalf("read entry %s: %v", hdr.Name, err)
 		}
+
 		out[hdr.Name] = string(buf)
 	}
+
 	return out
 }
 
@@ -67,10 +74,13 @@ func TestCreateTarballRoundTrip(t *testing.T) {
 	// and the writer to drain it repeatedly.
 	for i := range maxPending * 3 {
 		name := fmt.Sprintf("file_%04d.txt", i)
+
 		content := fmt.Sprintf("content of file %d\n", i)
-		if err := os.WriteFile(filepath.Join(src, name), []byte(content), 0o600); err != nil {
+		err := os.WriteFile(filepath.Join(src, name), []byte(content), 0o600)
+		if err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
+
 		want[name] = content
 	}
 
@@ -80,23 +90,32 @@ func TestCreateTarballRoundTrip(t *testing.T) {
 	for i := range big {
 		big[i] = byte('a' + i%26)
 	}
-	if err := os.WriteFile(filepath.Join(src, "big.bin"), big, 0o600); err != nil {
+
+	err := os.WriteFile(filepath.Join(src, "big.bin"), big, 0o600)
+	if err != nil {
 		t.Fatalf("write big: %v", err)
 	}
+
 	want["big.bin"] = string(big)
 
 	// A nested directory entry, to cover the dir-header phase.
-	if err := os.MkdirAll(filepath.Join(src, "nested"), 0o750); err != nil {
+	err = os.MkdirAll(filepath.Join(src, "nested"), 0o750)
+	if err != nil {
 		t.Fatalf("mkdir nested: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "nested", "deep.txt"), []byte("deep\n"), 0o600); err != nil {
+
+	err = os.WriteFile(filepath.Join(src, "nested", "deep.txt"), []byte("deep\n"), 0o600)
+	if err != nil {
 		t.Fatalf("write nested: %v", err)
 	}
+
 	want["nested/deep.txt"] = "deep\n"
 
 	target := filepath.Join(t.TempDir(), "app.tar.gz")
+
 	payload := &nextcore.NextCorePayload{OutputMode: nextcore.OutputModeStandalone}
-	if err := CreateTarball(src, target, "vps", payload, silentLogger{}); err != nil {
+	err = CreateTarball(src, target, "vps", payload, silentLogger{})
+	if err != nil {
 		t.Fatalf("CreateTarball: %v", err)
 	}
 
@@ -106,9 +125,11 @@ func TestCreateTarballRoundTrip(t *testing.T) {
 		for n := range got {
 			gotNames = append(gotNames, n)
 		}
+
 		sort.Strings(gotNames)
 		t.Fatalf("file count: got %d, want %d (got: %v)", len(got), len(want), gotNames)
 	}
+
 	for name, content := range want {
 		if got[name] != content {
 			t.Errorf("file %s: content mismatch (got %d bytes, want %d)", name, len(got[name]), len(content))

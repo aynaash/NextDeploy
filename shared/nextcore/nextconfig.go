@@ -17,9 +17,11 @@ func ParseNextConfigFile(configPath string) (*NextConfig, error) {
 	}
 
 	var usedPath string
+
 	for _, p := range paths {
 		if _, err := os.Stat(p); err == nil {
 			usedPath = p
+
 			break
 		}
 	}
@@ -29,9 +31,11 @@ func ParseNextConfigFile(configPath string) (*NextConfig, error) {
 	}
 
 	NextCoreLogger.Info("Evaluating Next.js config via JS runtime: %s", usedPath)
+
 	configObj, err := evaluateConfigViaRuntime(usedPath)
 	if err != nil {
 		NextCoreLogger.Error("Failed to evaluate config via runtime: %v", err)
+
 		return nil, fmt.Errorf("failed to evaluate config object: %w", err)
 	}
 
@@ -49,6 +53,7 @@ func parseConfigObject(config map[string]any) (*NextConfig, error) {
 		if val, ok := config[key].(string); ok {
 			return val
 		}
+
 		return ""
 	}
 
@@ -56,19 +61,23 @@ func parseConfigObject(config map[string]any) (*NextConfig, error) {
 		if val, ok := config[key].(bool); ok {
 			return val
 		}
+
 		return false
 	}
 
 	getStringSlice := func(key string) []string {
 		if arr, ok := config[key].([]any); ok {
 			var res []string
+
 			for _, v := range arr {
 				if s, ok := v.(string); ok {
 					res = append(res, s)
 				}
 			}
+
 			return res
 		}
+
 		return nil
 	}
 
@@ -167,6 +176,7 @@ func parseConfigObject(config map[string]any) (*NextConfig, error) {
 
 	if i18n, ok := config["i18n"].(map[string]any); ok {
 		var domains []Domain
+
 		if i18nDomains, ok := i18n["domains"].([]any); ok {
 			for _, d := range i18nDomains {
 				if domain, ok := d.(map[string]any); ok {
@@ -178,6 +188,7 @@ func parseConfigObject(config map[string]any) (*NextConfig, error) {
 				}
 			}
 		}
+
 		result.I18n = &I18nConfig{
 			Locales:         getStringSliceFromMap(i18n, "locales"),
 			DefaultLocale:   getStringFromMap(i18n, "defaultLocale"),
@@ -215,7 +226,7 @@ func parseConfigObject(config map[string]any) (*NextConfig, error) {
 	}
 
 	if webpack, ok := config["webpack"]; ok {
-		// Just store a stub or exact representation, avoiding duplicates
+		// Just store a stub or exact representation, avoiding duplicates.
 		result.Webpack = webpack
 	}
 
@@ -230,6 +241,7 @@ func getStringFromMap(m map[string]any, key string) string {
 	if val, ok := m[key].(string); ok {
 		return val
 	}
+
 	return ""
 }
 
@@ -237,6 +249,7 @@ func getBoolFromMap(m map[string]any, key string) bool {
 	if val, ok := m[key].(bool); ok {
 		return val
 	}
+
 	return false
 }
 
@@ -246,12 +259,15 @@ func getIntFromMap(m map[string]any, key string) int {
 			return int(val)
 		}
 	}
+
 	if val, ok := m[key].(float64); ok {
 		return int(val)
 	}
+
 	if val, ok := m[key].(int); ok {
 		return val
 	}
+
 	return 0
 }
 
@@ -261,28 +277,34 @@ func getFloat64FromMap(m map[string]any, key string) float64 {
 			return val
 		}
 	}
+
 	if val, ok := m[key].(float64); ok {
 		return val
 	}
+
 	return 0
 }
 
 func getStringSliceFromMap(m map[string]any, key string) []string {
 	if arr, ok := m[key].([]any); ok {
 		var result []string
+
 		for _, v := range arr {
 			if s, ok := v.(string); ok {
 				result = append(result, s)
 			}
 		}
+
 		return result
 	}
+
 	return nil
 }
 
 func getIntSliceFromMap(m map[string]any, key string) []int {
 	if arr, ok := m[key].([]any); ok {
 		var result []int
+
 		for _, v := range arr {
 			if num, ok := v.(json.Number); ok {
 				if i, err := num.Int64(); err == nil {
@@ -294,8 +316,10 @@ func getIntSliceFromMap(m map[string]any, key string) []int {
 				result = append(result, int(f))
 			}
 		}
+
 		return result
 	}
+
 	return nil
 }
 
@@ -303,6 +327,7 @@ func toMap(value any) map[string]any {
 	if m, ok := value.(map[string]any); ok {
 		return m
 	}
+
 	return make(map[string]any)
 }
 
@@ -310,5 +335,6 @@ func toSlice(value any) []any {
 	if s, ok := value.([]any); ok {
 		return s
 	}
+
 	return nil
 }

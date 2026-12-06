@@ -32,24 +32,31 @@ func (d funcResourceDriver) Plan(ctx context.Context, cfg *config.NextDeployConf
 	if d.planFn == nil {
 		return nil, nil
 	}
+
 	return d.planFn(ctx, cfg)
 }
+
 func (d funcResourceDriver) Apply(ctx context.Context, cfg *config.NextDeployConfig, provisioned *resourceMap) error {
 	if d.applyFn == nil {
 		return nil
 	}
+
 	return d.applyFn(ctx, cfg, provisioned)
 }
+
 func (d funcResourceDriver) Destroy(ctx context.Context, rec cfstate.Record) error {
 	if d.destroyFn == nil {
 		return nil
 	}
+
 	return d.destroyFn(ctx, rec)
 }
+
 func (d funcResourceDriver) FindLiveID(ctx context.Context, name string) (string, error) {
 	if d.findLiveFn == nil {
 		return "", nil
 	}
+
 	return d.findLiveFn(ctx, name)
 }
 
@@ -61,13 +68,16 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 			kind: "r2",
 			planFn: func(ctx context.Context, cfg *config.NextDeployConfig) ([]PlanItem, error) {
 				var items []PlanItem
+
 				for _, r := range cfg.Serverless.Cloudflare.Resources.R2 {
 					it, err := p.planR2Resource(ctx, r)
 					if err != nil {
 						return nil, err
 					}
+
 					items = append(items, it)
 				}
+
 				return items, nil
 			},
 			applyFn: func(ctx context.Context, cfg *config.NextDeployConfig, provisioned *resourceMap) error {
@@ -76,9 +86,11 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 					if err != nil {
 						return err
 					}
+
 					provisioned.setWithMeta("r2", r.Name, id, "", r.Protect)
 					provisioned.setJurisdiction("r2", r.Name, r2Jurisdiction(r.Jurisdiction))
 				}
+
 				return nil
 			},
 			destroyFn: func(ctx context.Context, rec cfstate.Record) error {
@@ -90,13 +102,16 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 			kind: "secrets_store",
 			planFn: func(ctx context.Context, cfg *config.NextDeployConfig) ([]PlanItem, error) {
 				var items []PlanItem
+
 				for _, s := range cfg.Serverless.Cloudflare.Resources.SecretsStore {
 					it, err := p.planSecretsStore(ctx, s)
 					if err != nil {
 						return nil, err
 					}
+
 					items = append(items, it)
 				}
+
 				return items, nil
 			},
 			applyFn: func(ctx context.Context, cfg *config.NextDeployConfig, provisioned *resourceMap) error {
@@ -105,8 +120,10 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 					if err != nil {
 						return err
 					}
+
 					provisioned.set("secrets_store", s.Name, id)
 				}
+
 				return nil
 			},
 			destroyFn: func(ctx context.Context, rec cfstate.Record) error {
@@ -118,13 +135,16 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 			kind: "dispatch_namespace",
 			planFn: func(ctx context.Context, cfg *config.NextDeployConfig) ([]PlanItem, error) {
 				var items []PlanItem
+
 				for _, dn := range cfg.Serverless.Cloudflare.Resources.DispatchNamespaces {
 					it, err := p.planDispatchNamespace(ctx, dn)
 					if err != nil {
 						return nil, err
 					}
+
 					items = append(items, it)
 				}
+
 				return items, nil
 			},
 			applyFn: func(ctx context.Context, cfg *config.NextDeployConfig, provisioned *resourceMap) error {
@@ -133,8 +153,10 @@ func (p *CloudflareProvider) resourceDrivers() []ResourceDriver {
 					if err != nil {
 						return err
 					}
+
 					provisioned.set("dispatch_namespace", dn.Name, id)
 				}
+
 				return nil
 			},
 			destroyFn: func(ctx context.Context, rec cfstate.Record) error {

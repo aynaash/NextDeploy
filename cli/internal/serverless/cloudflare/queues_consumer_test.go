@@ -34,7 +34,7 @@ type queueMock struct {
 	// listConsumers404 makes the consumer list fail with 404.
 	listConsumers404 bool
 	created          int
-	updated          []string // consumer IDs PUT to
+	updated          []string // consumer IDs PUT to.
 }
 
 func (m *queueMock) handler() http.HandlerFunc {
@@ -42,6 +42,7 @@ func (m *queueMock) handler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		m.mu.Lock()
 		defer m.mu.Unlock()
+
 		path := r.URL.Path
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(path, "/queues"):
@@ -50,8 +51,10 @@ func (m *queueMock) handler() http.HandlerFunc {
 			if m.listConsumers404 {
 				w.WriteHeader(http.StatusNotFound)
 				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []map[string]any{{"code": 10000, "message": "not found"}}, "messages": []any{}, "result": nil})
+
 				return
 			}
+
 			writeEnvelopeArray(w, m.consumers)
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/queues/"+testQueueID+"/consumers"):
 			if len(m.consumers) > 0 || m.listConsumers404 {
@@ -60,9 +63,12 @@ func (m *queueMock) handler() http.HandlerFunc {
 					"success": false, "messages": []any{}, "result": nil,
 					"errors": []map[string]any{{"code": 11004, "message": "Queue '" + testQueueName + "' (UUID '" + testQueueID + "') already has a consumer."}},
 				})
+
 				return
 			}
+
 			m.created++
+
 			writeEnvelopeObject(w, map[string]any{"consumer_id": "new-consumer", "script_name": testWorker, "type": "worker"})
 		case r.Method == http.MethodPut && strings.Contains(path, "/queues/"+testQueueID+"/consumers/"):
 			id := path[strings.LastIndex(path, "/")+1:]
@@ -76,6 +82,7 @@ func (m *queueMock) handler() http.HandlerFunc {
 
 func newQueueTestProvider(t *testing.T, m *queueMock) *CloudflareProvider {
 	t.Helper()
+
 	srv := httptest.NewServer(m.handler())
 	t.Cleanup(srv.Close)
 	client := cloudflare.NewClient(
@@ -83,6 +90,7 @@ func newQueueTestProvider(t *testing.T, m *queueMock) *CloudflareProvider {
 		option.WithAPIToken("test-token"),
 		option.WithMaxRetries(0),
 	)
+
 	return &CloudflareProvider{
 		log:       shared.PackageLogger("test", ""),
 		cf:        client,
@@ -95,10 +103,13 @@ var testConsumerCfg = config.CFQueueConsumer{Queue: testQueueName, MaxBatchSize:
 
 func TestEnsureQueueConsumer_CreatesWhenNone(t *testing.T) {
 	m := &queueMock{}
+
 	p := newQueueTestProvider(t, m)
-	if err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg); err != nil {
+	err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg)
+	if err != nil {
 		t.Fatalf("ensureQueueConsumer: %v", err)
 	}
+
 	if m.created != 1 || len(m.updated) != 0 {
 		t.Errorf("created=%d updated=%v, want one create", m.created, m.updated)
 	}
@@ -106,10 +117,13 @@ func TestEnsureQueueConsumer_CreatesWhenNone(t *testing.T) {
 
 func TestEnsureQueueConsumer_UpdatesExistingByScriptName(t *testing.T) {
 	m := &queueMock{consumers: []map[string]any{{"consumer_id": testConsumerID, "script_name": testWorker, "type": "worker"}}}
+
 	p := newQueueTestProvider(t, m)
-	if err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg); err != nil {
+	err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg)
+	if err != nil {
 		t.Fatalf("ensureQueueConsumer: %v", err)
 	}
+
 	if m.created != 0 || len(m.updated) != 1 || m.updated[0] != testConsumerID {
 		t.Errorf("created=%d updated=%v, want update of %s", m.created, m.updated, testConsumerID)
 	}
@@ -119,10 +133,13 @@ func TestEnsureQueueConsumer_UpdatesExistingByScriptName(t *testing.T) {
 // fix the lookup missed it, the create hit 11004 and the deploy failed.
 func TestEnsureQueueConsumer_UpdatesExistingByScriptField(t *testing.T) {
 	m := &queueMock{consumers: []map[string]any{{"consumer_id": testConsumerID, "script": testWorker, "type": "worker"}}}
+
 	p := newQueueTestProvider(t, m)
-	if err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg); err != nil {
+	err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg)
+	if err != nil {
 		t.Fatalf("ensureQueueConsumer: %v", err)
 	}
+
 	if m.created != 0 || len(m.updated) != 1 || m.updated[0] != testConsumerID {
 		t.Errorf("created=%d updated=%v, want update of %s", m.created, m.updated, testConsumerID)
 	}
@@ -132,6 +149,7 @@ func TestEnsureQueueConsumer_UpdatesExistingByScriptField(t *testing.T) {
 // 11004. The consumer ID recorded on an earlier deploy gets it updated.
 func TestEnsureQueueConsumer_RecoversFromStateWhenListFails(t *testing.T) {
 	t.Chdir(t.TempDir())
+
 	m := &queueMock{listConsumers404: true}
 	p := newQueueTestProvider(t, m)
 
@@ -139,8 +157,10 @@ func TestEnsureQueueConsumer_RecoversFromStateWhenListFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	manifest := cfstate.New()
 	manifest.SetRecord(cfstate.Record{Kind: "queue_consumer", Name: testQueueName + ":" + testWorker, ID: testQueueID + "/" + testConsumerID})
+
 	if err := cfstate.Save(p.cfStatePath(), manifest, key); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +168,7 @@ func TestEnsureQueueConsumer_RecoversFromStateWhenListFails(t *testing.T) {
 	if err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg); err != nil {
 		t.Fatalf("ensureQueueConsumer: %v", err)
 	}
+
 	if len(m.updated) != 1 || m.updated[0] != testConsumerID {
 		t.Errorf("updated=%v, want update of %s from recorded state", m.updated, testConsumerID)
 	}
@@ -157,13 +178,16 @@ func TestEnsureQueueConsumer_RecoversFromStateWhenListFails(t *testing.T) {
 func TestEnsureQueueConsumer_OtherWorkerOwnsQueue(t *testing.T) {
 	m := &queueMock{consumers: []map[string]any{{"consumer_id": "other", "script_name": "someone-else", "type": "worker"}}}
 	p := newQueueTestProvider(t, m)
+
 	err := p.ensureQueueConsumer(context.Background(), testWorker, testConsumerCfg)
 	if err == nil {
 		t.Fatal("expected an error when another worker consumes the queue")
 	}
+
 	if !strings.Contains(err.Error(), `already consumed by worker "someone-else"`) {
 		t.Errorf("error should name the other worker, got: %v", err)
 	}
+
 	if len(m.updated) != 0 {
 		t.Errorf("must not take over another worker's consumer, updated=%v", m.updated)
 	}

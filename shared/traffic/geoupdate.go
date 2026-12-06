@@ -26,18 +26,26 @@ func UpdateGeoDB(ctx context.Context, client *http.Client, path string, now time
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Minute}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		return "", err
 	}
+
 	var lastErr error
+
 	for _, month := range []time.Time{now, now.AddDate(0, -1, 0)} {
 		url := fmt.Sprintf(dbipURL, month.Format("2006-01"))
-		if err := downloadMMDB(ctx, client, url, path); err != nil {
+		err := downloadMMDB(ctx, client, url, path)
+		if err != nil {
 			lastErr = err
+
 			continue
 		}
+
 		return url, nil
 	}
+
 	return "", lastErr
 }
 
@@ -46,15 +54,19 @@ func downloadMMDB(ctx context.Context, client *http.Client, url, path string) er
 	if err != nil {
 		return err
 	}
+
 	req.Header.Set("User-Agent", "nextdeployd-geoip")
+
 	resp, err := client.Do(req) // #nosec G107 — fixed DB-IP host
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
+
 	gz, err := gzip.NewReader(resp.Body)
 	if err != nil {
 		return fmt.Errorf("decompress %s: %w", url, err)
@@ -65,25 +77,33 @@ func downloadMMDB(ctx context.Context, client *http.Client, url, path string) er
 	if err != nil {
 		return err
 	}
+
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op after a successful rename
+	defer os.Remove(tmpName) // no-op after a successful rename.
+
 	n, err := io.Copy(tmp, io.LimitReader(gz, maxGeoDBBytes+1))
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+
 	if err != nil {
 		return err
 	}
+
 	if n > maxGeoDBBytes {
 		return fmt.Errorf("geo database exceeds %d bytes", maxGeoDBBytes)
 	}
+
 	db, err := OpenMMDB(tmpName)
 	if err != nil {
 		return fmt.Errorf("downloaded file is not a valid mmdb: %w", err)
 	}
+
 	_ = db.Close()
+
 	if err := os.Chmod(tmpName, 0o644); err != nil {
 		return err
 	}
+
 	return os.Rename(tmpName, path)
 }

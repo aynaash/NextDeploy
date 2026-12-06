@@ -116,6 +116,7 @@ func (t *compatibilityTracker) recordNativeBuiltin(specifier string) {
 	if t == nil {
 		return
 	}
+
 	t.mu.Lock()
 	t.nativeBuiltins[specifier] = struct{}{}
 	t.mu.Unlock()
@@ -125,14 +126,18 @@ func (t *compatibilityTracker) recordStubbedBuiltin(specifier, importer string, 
 	if t == nil {
 		return
 	}
+
 	t.mu.Lock()
+
 	target := t.stubbedApp
 	if frameworkInternal {
 		target = t.stubbedFramework
 	}
+
 	if _, ok := target[specifier]; !ok {
 		target[specifier] = make(map[string]struct{})
 	}
+
 	if importer != "" {
 		target[specifier][shortenImporter(importer)] = struct{}{}
 	}
@@ -143,10 +148,12 @@ func (t *compatibilityTracker) recordTrimmedPackage(specifier, importer string) 
 	if t == nil {
 		return
 	}
+
 	t.mu.Lock()
 	if _, ok := t.trimmed[specifier]; !ok {
 		t.trimmed[specifier] = make(map[string]struct{})
 	}
+
 	if importer != "" {
 		t.trimmed[specifier][shortenImporter(importer)] = struct{}{}
 	}
@@ -160,6 +167,7 @@ func shortenImporter(importer string) string {
 			return slash[idx+1:]
 		}
 	}
+
 	return filepath.Base(slash)
 }
 
@@ -167,17 +175,21 @@ func mapToClassifications(m map[string]map[string]struct{}, category string, fra
 	if len(m) == 0 {
 		return nil
 	}
+
 	specs := make([]string, 0, len(m))
 	for s := range m {
 		specs = append(specs, s)
 	}
+
 	sort.Strings(specs)
+
 	out := make([]ModuleClassification, 0, len(specs))
 	for _, s := range specs {
 		importers := make([]string, 0, len(m[s]))
 		for imp := range m[s] {
 			importers = append(importers, imp)
 		}
+
 		sort.Strings(importers)
 		out = append(out, ModuleClassification{
 			Specifier:         s,
@@ -186,6 +198,7 @@ func mapToClassifications(m map[string]map[string]struct{}, category string, fra
 			Importers:         importers,
 		})
 	}
+
 	return out
 }
 
@@ -200,11 +213,13 @@ func evaluateFeatureCapabilities(engine nextcompile.Engine, f nextcompile.Manife
 		if !detected {
 			return FeatureCapability{Feature: name, Detected: false, Status: CapabilityUnused}
 		}
+
 		return FeatureCapability{Feature: name, Detected: true, Status: supportedStatus, Note: note}
 	}
 
 	pprStatus := CapabilityUnsupported
 	pprNote := "PPR requires the nextserver engine on Cloudflare Workers"
+
 	if isNextServer {
 		pprStatus = CapabilityConditional
 		pprNote = "Supported via NextNodeServer + R2 CacheHandler"
@@ -241,7 +256,7 @@ func evaluateFeatureCapabilities(engine nextcompile.Engine, f nextcompile.Manife
 
 // inspectWorkerOutput validates the final worker.mjs artifact and returns its
 // uncompressed size, gzipped size, and deterministic SHA-256 fingerprint.
-func inspectWorkerOutput(workerPath string) (rawBytes int64, gzipBytes int64, shaHex string, err error) {
+func inspectWorkerOutput(workerPath string) (rawBytes, gzipBytes int64, shaHex string, err error) {
 	f, err := os.Open(workerPath) // #nosec G304 — reading our own bundle output
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("open worker bundle: %w", err)
@@ -255,14 +270,19 @@ func inspectWorkerOutput(workerPath string) (rawBytes int64, gzipBytes int64, sh
 	n, copyErr := io.Copy(io.MultiWriter(hasher, gz), f)
 	if copyErr != nil {
 		_ = gz.Close()
+
 		return 0, 0, "", fmt.Errorf("hash/gzip worker bundle: %w", copyErr)
 	}
-	if closeErr := gz.Close(); closeErr != nil {
+
+	closeErr := gz.Close()
+	if closeErr != nil {
 		return 0, 0, "", fmt.Errorf("finalize gzip worker bundle: %w", closeErr)
 	}
+
 	if n == 0 {
 		return 0, 0, "", fmt.Errorf("worker bundle %s is empty (0 bytes)", workerPath)
 	}
+
 	return n, cw.n, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
@@ -270,6 +290,7 @@ type countingWriter struct{ n int64 }
 
 func (w *countingWriter) Write(p []byte) (int, error) {
 	w.n += int64(len(p))
+
 	return len(p), nil
 }
 
@@ -284,15 +305,19 @@ func buildCompatibilityReport(
 ) CompatibilityReport {
 	tracker.mu.Lock()
 	native := make([]string, 0, len(tracker.nativeBuiltins))
+
 	var partial []string
+
 	for s := range tracker.nativeBuiltins {
 		native = append(native, s)
 		if partialCompatBuiltins[s] {
 			partial = append(partial, s)
 		}
 	}
+
 	sort.Strings(native)
 	sort.Strings(partial)
+
 	stubApp := mapToClassifications(tracker.stubbedApp, "stubbed_builtin", false)
 	stubFw := mapToClassifications(tracker.stubbedFramework, "stubbed_builtin", true)
 	trimmed := mapToClassifications(tracker.trimmed, "trimmed_package", false)
@@ -302,9 +327,11 @@ func buildCompatibilityReport(
 	if bundle.ResolvedEngine == nextcompile.EngineNextServer {
 		minDate = minNextServerCompatDate
 	}
+
 	for _, s := range native {
 		if s == "process" || s == "dns" || s == "dns/promises" || s == "timers/promises" {
 			minDate = minNextServerCompatDate
+
 			break
 		}
 	}
@@ -318,12 +345,14 @@ func buildCompatibilityReport(
 	if notice := legacyEngineNotice(bundle.ResolvedEngine, requestedEngine(cfg), features); notice != "" {
 		warnings = append(warnings, notice)
 	}
+
 	if configuredDate != "" && configuredDate < minDate {
 		warnings = append(warnings, fmt.Sprintf(
 			"cloudflare.compatibility_date is %q, which is older than %q recommended for engine=%s (node:* built-ins may fail at runtime)",
 			configuredDate, minDate, bundle.ResolvedEngine,
 		))
 	}
+
 	if gzipBytes > cfWorkerPaidGzipLimitBytes {
 		warnings = append(warnings, fmt.Sprintf(
 			"compressed worker bundle is %s, exceeding Cloudflare Workers paid-tier 10 MiB compressed limit",
@@ -335,6 +364,7 @@ func buildCompatibilityReport(
 			humanBytes(gzipBytes),
 		))
 	}
+
 	for _, s := range stubApp {
 		warnings = append(warnings, fmt.Sprintf(
 			"unsupported Node built-in %q is imported outside Next.js internals (%v) and was stubbed",
@@ -369,13 +399,18 @@ func emitCompatibilityReport(report CompatibilityReport, reportPath string, log 
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		log.Debug("Could not marshal compatibility report (%v)", err)
+
 		return
 	}
+
 	data = append(data, '\n')
+
 	if err := os.MkdirAll(filepath.Dir(reportPath), 0o750); err != nil {
 		log.Debug("Could not create compatibility report directory (%v)", err)
+
 		return
 	}
+
 	if err := os.WriteFile(reportPath, data, 0o600); err != nil {
 		log.Debug("Could not write compatibility report (%v)", err)
 	}
@@ -389,6 +424,7 @@ func requestedEngine(cfg *config.NextDeployConfig) string {
 	if cfg == nil || cfg.Serverless == nil {
 		return "auto"
 	}
+
 	return cfg.Serverless.Cloudflare.ResolveEngine() // nil-safe
 }
 
@@ -402,27 +438,34 @@ func legacyEngineNotice(resolved nextcompile.Engine, requested string, f nextcom
 	if resolved != nextcompile.EngineLegacy {
 		return ""
 	}
+
 	var affected []string
 	if f.Middleware {
 		affected = append(affected, "middleware will not run")
 	}
+
 	if f.Proxy {
 		affected = append(affected, "proxy.ts will not run")
 	}
+
 	if f.I18n {
 		affected = append(affected, "i18n locale routing is ignored")
 	}
+
 	if f.PPR {
 		affected = append(affected, "Partial Prerendering is unsupported")
 	}
+
 	impact := "Pages Router, middleware and next.config redirects/rewrites/headers are not supported there."
 	if len(affected) > 0 {
 		impact = "In this app: " + strings.Join(affected, "; ") + ". Pages Router and next.config redirects/rewrites/headers are not supported either."
 	}
+
 	if requested == string(nextcompile.EngineLegacy) {
 		return "cloudflare.engine is set to \"legacy\", a maintenance-only engine. " + impact +
 			" Remove the setting (or use \"auto\") once the app builds with Turbopack. " + upgradeHint
 	}
+
 	return "This app was built with webpack, so it runs on NextDeploy's legacy Cloudflare engine, which is maintenance-only. " +
 		impact + " " + upgradeHint
 }

@@ -40,6 +40,7 @@ func GetCurrentBranch() (string, error) {
 	}
 
 	cmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", errors.New("not a git repository or unable to get branch: " + err.Error())
@@ -55,10 +56,12 @@ func GetCurrentBranch() (string, error) {
 
 func GetSecondLatestCommitHash() (string, error) {
 	cmd := exec.Command("git", "log", "--pretty=format:%H", "-n", "2")
+
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get git log: %w", err)
 	}
+
 	commits := strings.Split(strings.TrimSpace(string(output)), "\n")
 
 	if len(commits) < 2 {
@@ -70,6 +73,7 @@ func GetSecondLatestCommitHash() (string, error) {
 
 func GetSecondLatestCommitHashAlt() (string, error) {
 	cmd := exec.Command("git", "rev-parse", "HEAD~1")
+
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get parent commit: %w", err)
@@ -77,14 +81,15 @@ func GetSecondLatestCommitHashAlt() (string, error) {
 
 	return strings.TrimSpace(string(output)), nil
 }
+
 func GetCommitHash() (string, error) {
 	cmd := exec.Command("git", "rev-parse", "--short=7", "HEAD")
 
 	var out bytes.Buffer
+
 	cmd.Stdout = &out
 
 	err := cmd.Run()
-
 	if err != nil {
 		return "", fmt.Errorf("git command failed: %w", err)
 	}
@@ -99,15 +104,20 @@ func IsDirty() bool {
 
 	cmd.Stdout = &out
 	_ = cmd.Run()
+
 	return out.Len() > 0
 }
+
 func GetGitCommitHash() (string, error) {
 	cmd := exec.Command("git", "rev-parse", "HEAD")
+
 	var out bytes.Buffer
+
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if err != nil {
 		return "", fmt.Errorf("Failed to get Git commit hash: %w\n%s", err, out.String())
 	}
 

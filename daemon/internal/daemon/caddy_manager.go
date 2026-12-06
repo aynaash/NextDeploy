@@ -40,7 +40,9 @@ func siteAddrs(fragment []byte) []string {
 	if i := strings.IndexByte(head, '{'); i >= 0 {
 		head = head[:i]
 	}
+
 	var out []string
+
 	for _, tok := range strings.FieldsFunc(head, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\n' || r == '\t' || r == '\r'
 	}) {
@@ -48,6 +50,7 @@ func siteAddrs(fragment []byte) []string {
 			out = append(out, tok)
 		}
 	}
+
 	return out
 }
 
@@ -60,32 +63,41 @@ func (cm *CaddyManager) fragmentsClaiming(addrs []string, self string) ([]string
 	for _, a := range addrs {
 		want[a] = true
 	}
+
 	entries, err := os.ReadDir(cm.configDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
+
 		return nil, fmt.Errorf("failed to read caddy fragment dir: %w", err)
 	}
+
 	var claiming []string
+
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".caddy") {
 			continue
 		}
+
 		if e.Name() == self+".caddy" {
-			continue // our own fragment — overwriting it is the expected case
+			continue // our own fragment — overwriting it is the expected case.
 		}
+
 		data, rerr := os.ReadFile(filepath.Join(cm.configDir, e.Name())) // #nosec G304 — path built from a validated dir entry
 		if rerr != nil {
 			continue
 		}
+
 		for _, a := range siteAddrs(data) {
 			if want[a] {
 				claiming = append(claiming, strings.TrimSuffix(e.Name(), ".caddy"))
+
 				break
 			}
 		}
 	}
+
 	return claiming, nil
 }
 
@@ -101,14 +113,19 @@ func (cm *CaddyManager) supersedeConflicts(appName string, addrs []string) ([]st
 	if err != nil {
 		return nil, err
 	}
+
 	var superseded []string
+
 	for _, other := range claiming {
 		path := filepath.Join(cm.configDir, other+".caddy")
-		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+		rmErr := os.Remove(path)
+		if rmErr != nil && !os.IsNotExist(rmErr) {
 			return superseded, fmt.Errorf("failed to remove stale caddy fragment %s claiming %v: %w", path, addrs, rmErr)
 		}
+
 		superseded = append(superseded, other)
 	}
+
 	return superseded, nil
 }
 
@@ -119,8 +136,9 @@ type CaddyManager struct {
 func NewCaddyManager() *CaddyManager {
 	dir := "/etc/caddy/nextdeploy.d"
 	// #nosec G:u301
-	_ = os.MkdirAll(dir, 0755)
-	_ = os.Chmod(dir, 0755)
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.Chmod(dir, 0o755)
+
 	return &CaddyManager{
 		configDir: dir,
 	}
@@ -130,6 +148,7 @@ func (cm *CaddyManager) GenerateConfig(appName, domain, outputMode string, port 
 	if err := sanitizeAppName(appName); err != nil {
 		return err
 	}
+
 	caddyConfig := caddy.GenerateCaddyfile(appName, domain, outputMode, port, appDir, features, distDir, exportDir, sidecarPorts...)
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
@@ -141,6 +160,7 @@ func (cm *CaddyManager) GenerateConfig(appName, domain, outputMode string, port 
 	if err != nil {
 		return err
 	}
+
 	for _, old := range superseded {
 		log.Printf("[caddy] WARNING: app %q now owns a domain previously served by app %q — "+
 			"removed stale fragment %s.caddy. If %q is still running, run "+
@@ -151,7 +171,9 @@ func (cm *CaddyManager) GenerateConfig(appName, domain, outputMode string, port 
 	if err := cm.commitFragmentSafely(appName, []byte(caddyConfig)); err != nil {
 		return err
 	}
+
 	log.Printf("Caddy config generated for %s at %s", appName, filepath.Join(cm.configDir, appName+".caddy"))
+
 	return nil
 }
 
@@ -179,18 +201,19 @@ func (cm *CaddyManager) commitFragmentSafely(appName string, content []byte) err
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".caddy") {
 				continue
 			}
+
 			data, rerr := os.ReadFile(filepath.Join(cm.configDir, e.Name()))
 			if rerr != nil {
 				continue
 			}
 			// #nosec G306
-			_ = os.WriteFile(filepath.Join(sandbox, e.Name()), data, 0644)
+			_ = os.WriteFile(filepath.Join(sandbox, e.Name()), data, 0o644)
 		}
 	}
 
 	// Drop in (or overwrite) the candidate fragment.
 	// #nosec G306
-	if err := os.WriteFile(filepath.Join(sandbox, appName+".caddy"), content, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(sandbox, appName+".caddy"), content, 0o644); err != nil {
 		return fmt.Errorf("failed to stage candidate caddy fragment: %w", err)
 	}
 
@@ -198,6 +221,7 @@ func (cm *CaddyManager) commitFragmentSafely(appName string, content []byte) err
 	// live dir, reusing the real global options (e.g. coraza ordering) so the
 	// validation matches what reload will actually parse.
 	candidateMain := filepath.Join(sandbox, "Caddyfile")
+
 	var mainContent string
 	if existing, err := os.ReadFile(mainCaddyfilePath); err == nil {
 		mainContent = strings.ReplaceAll(string(existing), cm.configDir, sandbox)
@@ -205,7 +229,7 @@ func (cm *CaddyManager) commitFragmentSafely(appName string, content []byte) err
 		mainContent = fmt.Sprintf("import %s/*.caddy\n", sandbox)
 	}
 	// #nosec G306
-	if err := os.WriteFile(candidateMain, []byte(mainContent), 0644); err != nil {
+	if err := os.WriteFile(candidateMain, []byte(mainContent), 0o644); err != nil {
 		return fmt.Errorf("failed to stage candidate Caddyfile: %w", err)
 	}
 
@@ -225,6 +249,7 @@ func (cm *CaddyManager) commitFragmentSafely(appName string, content []byte) err
 					"run `nextdeploy destroy --appName=<that-app>` to release the domain, or give this app a different domain (caddy said: %s)",
 				appName, addrs, conflicts, strings.TrimSpace(string(out)))
 		}
+
 		return fmt.Errorf("caddy pre-flight validation failed for %s (fragment not committed): %w - %s", appName, err, string(out))
 	}
 
@@ -232,26 +257,33 @@ func (cm *CaddyManager) commitFragmentSafely(appName string, content []byte) err
 	// live dir keeps the temp file on the same filesystem so the rename is a
 	// true atomic swap (no half-written file is ever visible to a reload).
 	finalPath := filepath.Join(cm.configDir, appName+".caddy")
+
 	tmp, err := os.CreateTemp(cm.configDir, "."+appName+".caddy.*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp caddy fragment: %w", err)
 	}
+
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(content); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
+
 		return fmt.Errorf("failed to write temp caddy fragment: %w", err)
 	}
+
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
+
 		return fmt.Errorf("failed to close temp caddy fragment: %w", err)
 	}
 	// #nosec G302
-	_ = os.Chmod(tmpPath, 0644)
+	_ = os.Chmod(tmpPath, 0o644)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
+
 		return fmt.Errorf("failed to commit validated caddy fragment for %s: %w", appName, err)
 	}
+
 	return nil
 }
 
@@ -262,39 +294,48 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 	content, err := os.ReadFile(mainCaddyfilePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return os.WriteFile(mainCaddyfilePath, []byte(corazaGlobal+importDirective), 0600)
+			return os.WriteFile(mainCaddyfilePath, []byte(corazaGlobal+importDirective), 0o600)
 		}
+
 		return fmt.Errorf("failed to read main Caddyfile: %w", err)
 	}
 
 	contentStr := string(content)
 
-	// Surgically remove the default :80 block if it exists (Welcome to Caddy page)
+	// Surgically remove the default :80 block if it exists (Welcome to Caddy page).
 	if strings.Contains(contentStr, ":80 {") && strings.Contains(contentStr, "root * /usr/share/caddy") {
-		// This is a naive but effective way to strip the default block for common Caddy installs
+		// This is a naive but effective way to strip the default block for common Caddy installs.
 		lines := strings.Split(contentStr, "\n")
+
 		var newLines []string
+
 		inDefaultBlock := false
+
 		for _, line := range lines {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == ":80 {" {
 				inDefaultBlock = true
+
 				continue
 			}
+
 			if inDefaultBlock {
 				if trimmed == "}" {
 					inDefaultBlock = false
 				}
+
 				continue
 			}
+
 			newLines = append(newLines, line)
 		}
+
 		contentStr = strings.Join(newLines, "\n")
 	}
 
 	newContent := contentStr
 
-	// Ensure global options block is at the top
+	// Ensure global options block is at the top.
 	if !strings.Contains(newContent, "order coraza_waf") {
 		newContent = corazaGlobal + newContent
 	}
@@ -303,16 +344,18 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 	// Cloudflare (see caddy.GlobalOptions). No-op for hand-edited blocks.
 	newContent, _ = caddy.UpgradeGlobalOptions(newContent)
 
-	// Ensure import directive is present
+	// Ensure import directive is present.
 	if !strings.Contains(newContent, importDirective) {
 		if len(newContent) > 0 && newContent[len(newContent)-1] != '\n' {
 			newContent += "\n"
 		}
+
 		newContent += importDirective
 	}
 
 	if newContent != string(content) {
-		if err := os.WriteFile(mainCaddyfilePath, []byte(newContent), 0600); err != nil {
+		err := os.WriteFile(mainCaddyfilePath, []byte(newContent), 0o600)
+		if err != nil {
 			return fmt.Errorf("failed to update main Caddyfile: %w", err)
 		}
 	}
@@ -321,7 +364,7 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 }
 
 func (cm *CaddyManager) Reload() error {
-	// Validate config before attempting reload to prevent broken configs
+	// Validate config before attempting reload to prevent broken configs.
 	if err := cm.Validate(); err != nil {
 		return fmt.Errorf("config validation failed before reload: %w", err)
 	}
@@ -329,22 +372,27 @@ func (cm *CaddyManager) Reload() error {
 	systemctl := resolveTool("systemctl")
 	// #nosec G204
 	cmd := exec.Command(systemctl, "reload", "caddy")
+
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		log.Println("Caddy reloaded successfully via systemctl.")
+
 		return nil
 	}
 
 	log.Printf("Warning: systemctl reload caddy failed (%v), falling back to direct caddy reload...", err)
+
 	caddyPath := resolveTool("caddy")
 	// #nosec G204
 	fallbackCmd := exec.Command(caddyPath, "reload", "--config", mainCaddyfilePath, "--adapter", "caddyfile")
+
 	output, err = fallbackCmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("caddy reload failed (systemctl and fallback): %w - %s", err, string(output))
 	}
 
 	log.Println("Caddy reloaded successfully via direct fallback command.")
+
 	return nil
 }
 
@@ -352,21 +400,27 @@ func (cm *CaddyManager) Validate() error {
 	caddyPath := resolveTool("caddy")
 	// #nosec G204
 	cmd := exec.Command(caddyPath, "validate", "--config", mainCaddyfilePath)
+
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("caddy validation failed: %w - %s", err, string(output))
 	}
+
 	return nil
 }
 
 func (cm *CaddyManager) RemoveConfig(appName string) error {
-	if err := sanitizeAppName(appName); err != nil {
+	err := sanitizeAppName(appName)
+	if err != nil {
 		return err
 	}
-	configPath := filepath.Join(cm.configDir, fmt.Sprintf("%s.caddy", appName))
-	if err := os.Remove(configPath); err != nil && !os.IsNotExist(err) {
+
+	configPath := filepath.Join(cm.configDir, appName+".caddy")
+	err = os.Remove(configPath)
+	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove caddy config for %s: %w", appName, err)
 	}
+
 	return nil
 }
 
@@ -374,25 +428,33 @@ func (cm *CaddyManager) ReadConfigFragment(appName string) ([]byte, bool, error)
 	if err := sanitizeAppName(appName); err != nil {
 		return nil, false, err
 	}
+
 	data, err := os.ReadFile(filepath.Join(cm.configDir, appName+".caddy"))
 	if os.IsNotExist(err) {
 		return nil, false, nil
 	}
+
 	if err != nil {
 		return nil, false, fmt.Errorf("read caddy config for %s: %w", appName, err)
 	}
+
 	return data, true, nil
 }
 
 func (cm *CaddyManager) RestoreConfigFragment(appName string, content []byte, existed bool) error {
-	if err := sanitizeAppName(appName); err != nil {
+	err := sanitizeAppName(appName)
+	if err != nil {
 		return err
 	}
+
 	if !existed {
 		return cm.RemoveConfig(appName)
 	}
-	if err := cm.commitFragmentSafely(appName, content); err != nil {
+
+	err = cm.commitFragmentSafely(appName, content)
+	if err != nil {
 		return fmt.Errorf("restore caddy config for %s: %w", appName, err)
 	}
+
 	return nil
 }

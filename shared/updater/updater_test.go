@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -17,8 +18,9 @@ import (
 // that wedged `nextdeploy update` after one network hiccup).
 func TestAttemptDownload_OverwritesLeftoverPartialFile(t *testing.T) {
 	const body = "the-real-binary-bytes"
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		_, _ = io.WriteString(w, body)
 	}))
 	defer srv.Close()
@@ -31,10 +33,12 @@ func TestAttemptDownload_OverwritesLeftoverPartialFile(t *testing.T) {
 	if err := attemptDownload(srv.URL, dest, "nextdeploy", DefaultUpdateOptions()); err != nil {
 		t.Fatalf("retry over a leftover partial file must succeed, got: %v", err)
 	}
+
 	got, err := os.ReadFile(dest)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if string(got) != body {
 		t.Errorf("file content = %q, want fully overwritten %q", got, body)
 	}
@@ -51,6 +55,7 @@ func TestDetectArchiveName_MatchesGoReleaserLowercase(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		ext = ".zip"
 	}
+
 	want := fmt.Sprintf("nextdeploy_0.12.1_%s_%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	if name != want {
 		t.Fatalf("detectArchiveName = %q, want %q", name, want)
@@ -72,6 +77,7 @@ func TestDetectArchiveName_MatchesGoReleaserLowercase(t *testing.T) {
 // map — i.e. verifyBinaryIntegrity would actually find it and verify.
 func TestDetectArchiveName_FoundInLowercaseChecksums(t *testing.T) {
 	name := detectArchiveName("0.12.1", "nextdeploy")
+
 	checksums := map[string]string{
 		fmt.Sprintf("nextdeploy_0.12.1_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH): "aaa",
 		fmt.Sprintf("nextdeploy_0.12.1_%s_%s.zip", runtime.GOOS, runtime.GOARCH):    "bbb",

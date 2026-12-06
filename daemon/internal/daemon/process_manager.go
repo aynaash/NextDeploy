@@ -23,7 +23,9 @@ func processAlive(pidStr string) bool {
 	if err != nil || pid <= 0 {
 		return false
 	}
+
 	err = syscall.Kill(pid, 0)
+
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
@@ -39,7 +41,7 @@ func NewProcessManager() *ProcessManager {
 	}
 }
 
-func (pm *ProcessManager) GenerateServiceFile(appName, projectDir, outputMode string, dopplerToken string, port int, packageManager string, releaseID string, limits *config.ResourceLimits) (string, bool, error) {
+func (pm *ProcessManager) GenerateServiceFile(appName, projectDir, outputMode, dopplerToken string, port int, packageManager, releaseID string, limits *config.ResourceLimits) (string, bool, error) {
 	serviceName := fmt.Sprintf("nextdeploy-%s-%s.service", appName, releaseID)
 	servicePath := filepath.Join(pm.systemdDir, serviceName)
 
@@ -50,8 +52,10 @@ func (pm *ProcessManager) GenerateServiceFile(appName, projectDir, outputMode st
 	if err != nil {
 		return "", false, err
 	}
-	if execStart == "" { // Export mode
+
+	if execStart == "" { // Export mode.
 		log.Printf("[process] Export mode detected for %s; no systemd service needed.", appName)
+
 		return "", false, nil
 	}
 
@@ -60,6 +64,7 @@ func (pm *ProcessManager) GenerateServiceFile(appName, projectDir, outputMode st
 	if err := limits.Validate(); err != nil {
 		return "", false, err
 	}
+
 	resourceBlock := renderResourceLimits(limits)
 
 	serviceContent := fmt.Sprintf(`[Unit]
@@ -141,38 +146,46 @@ func renderResourceLimits(limits *config.ResourceLimits) string {
 	if limits == nil {
 		return ""
 	}
+
 	var b strings.Builder
 	if limits.CPUQuota != "" {
 		// CPUAccounting is implicit on cgroup v2 but harmless and explicit.
 		fmt.Fprintf(&b, "CPUAccounting=true\nCPUQuota=%s\n", limits.CPUQuota)
 	}
+
 	if limits.MemoryMax != "" {
 		fmt.Fprintf(&b, "MemoryAccounting=true\nMemoryMax=%s\n", limits.MemoryMax)
 	}
+
 	if limits.MemoryHigh != "" {
 		fmt.Fprintf(&b, "MemoryHigh=%s\n", limits.MemoryHigh)
 	}
+
 	if b.Len() == 0 {
 		return ""
 	}
+
 	return "\n# --- Resource limits (cgroup, opt-in via nextdeploy.yml) ---\n" + b.String()
 }
 
 func (pm *ProcessManager) resolveExecStart(outputMode, packageManager, dopplerToken string) (string, error) {
 	var cmd string
+
 	switch outputMode {
 	case "standalone":
 		bin := resolveBinary("node")
-		cmd = fmt.Sprintf("%s server.js", bin)
+		cmd = bin + " server.js"
 	case "default":
 		bin := resolveBinary("npm")
 		args := "start"
+
 		switch packageManager {
 		case "yarn":
 			bin = resolveBinary("yarn")
 		case "pnpm":
 			bin = resolveBinary("pnpm")
 		}
+
 		cmd = fmt.Sprintf("%s %s", bin, args)
 	case "export":
 		return "", nil
@@ -183,6 +196,7 @@ func (pm *ProcessManager) resolveExecStart(outputMode, packageManager, dopplerTo
 	if dopplerToken != "" {
 		return fmt.Sprintf("%s run -- %s", resolveBinary("doppler"), cmd), nil
 	}
+
 	return cmd, nil
 }
 
@@ -203,27 +217,32 @@ func resolveBinary(name string) string {
 
 	if path, err := exec.LookPath(name); err == nil {
 		log.Printf("[process] Resolved %s via PATH: %s", name, path)
+
 		return path
 	}
 
-	// Fallback to resolveTool if candidates and PATH fail
+	// Fallback to resolveTool if candidates and PATH fail.
 	return resolveTool(name)
 }
 
 func (pm *ProcessManager) reloadDaemon() error {
 	log.Printf("[process] Running systemctl daemon-reload")
+
 	systemctl := resolveTool("systemctl")
 	// #nosec G204
 	cmd := exec.Command(systemctl, "daemon-reload")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to reload systemd daemon: %w - %s", err, out)
 	}
+
 	log.Printf("[process] systemctl daemon-reload succeeded")
+
 	return nil
 }
 
 func (pm *ProcessManager) StartService(serviceName string) error {
 	systemctl := resolveTool("systemctl")
+
 	log.Printf("[process] Enabling service %s", serviceName)
 	// #nosec G204
 	cmd := exec.Command(systemctl, "enable", serviceName)
@@ -239,6 +258,7 @@ func (pm *ProcessManager) StartService(serviceName string) error {
 	}
 
 	log.Printf("[process] Started systemd service %s", serviceName)
+
 	return nil
 }
 
@@ -258,9 +278,11 @@ func (pm *ProcessManager) StopService(serviceName string) error {
 	// successful stop the process is already gone — no manual kill needed.
 	// #nosec G204
 	cmd := exec.Command(systemctl, "stop", serviceName)
+
 	stopFailed := false
 	if out, err := cmd.CombinedOutput(); err != nil && !strings.Contains(string(out), "not loaded") {
 		stopFailed = true
+
 		log.Printf("[process] Warning: systemctl stop %s failed: %v - %s", serviceName, err, string(out))
 	}
 
@@ -296,14 +318,18 @@ func (pm *ProcessManager) RestartService(serviceName string) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to restart service %s: %w - %s", serviceName, err, out)
 	}
+
 	log.Printf("Restarted systemd service %s", serviceName)
+
 	return nil
 }
 
 func (pm *ProcessManager) RemoveService(serviceName string) error {
 	_ = pm.StopService(serviceName)
+
 	servicePath := filepath.Join(pm.systemdDir, serviceName)
-	if err := os.Remove(servicePath); err != nil && !os.IsNotExist(err) {
+	err := os.Remove(servicePath)
+	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove service file %s: %w", servicePath, err)
 	}
 
@@ -317,6 +343,7 @@ func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 	}
 
 	var services []string
+
 	prefix := fmt.Sprintf("nextdeploy-%s-", appName)
 	legacyName := fmt.Sprintf("nextdeploy-%s.service", appName)
 
@@ -328,5 +355,6 @@ func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 			services = append(services, name)
 		}
 	}
+
 	return services, nil
 }

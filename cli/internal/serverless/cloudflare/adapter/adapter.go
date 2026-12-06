@@ -12,11 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/evanw/esbuild/pkg/api"
+
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcompile"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/evanw/esbuild/pkg/api"
 )
 
 // BuildWorkerBundle adapts a Next.js standalone build into a single
@@ -49,35 +50,43 @@ func BuildWorkerBundle(
 	if log == nil {
 		log = shared.PackageLogger("cloudflare-adapter", "CF-ADAPTER")
 	}
+
 	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("build cancelled: %w", err)
+		return "", fmt.Errorf("build canceled: %w", err)
 	}
+
 	if _, err := os.Stat(standaloneDir); err != nil {
 		return "", fmt.Errorf("standalone dir not found: %w", err)
 	}
+
 	absStandaloneDir, err := filepath.Abs(standaloneDir)
 	if err != nil {
 		return "", fmt.Errorf("resolve standalone dir: %w", err)
 	}
+
 	standaloneDir = absStandaloneDir
 
 	// Validate configuration and inputs BEFORE creating or touching any output
 	// directory so invalid config never destroys a prior known-good bundle.
 	payload := toCompilePayload(meta, cfg)
+
 	prot, err := buildProtectionRuntime(cfg)
 	if err != nil {
 		return "", fmt.Errorf("protection config: %w", err)
 	}
+
 	var cfCfg *config.CloudflareConfig
 	if cfg != nil && cfg.Serverless != nil {
 		cfCfg = cfg.Serverless.Cloudflare
 	}
+
 	engine := nextcompile.Engine(cfCfg.ResolveEngine())
 
 	extensions, err := resolveExtensionPaths(standaloneDir, cfCfg)
 	if err != nil {
 		return "", fmt.Errorf("cloudflare extensions: %w", err)
 	}
+
 	var vfsInclude []string
 	if cfCfg != nil && cfCfg.Bundle != nil {
 		vfsInclude = cfCfg.Bundle.VFSInclude
@@ -88,10 +97,12 @@ func BuildWorkerBundle(
 	// all succeed. Concurrent builds never collide on staging dirs, and a failed
 	// build leaves the previous `.nextdeploy-cf` intact.
 	outDir := filepath.Join(standaloneDir, ".nextdeploy-cf")
+
 	stagingDir, err := os.MkdirTemp(standaloneDir, ".nextdeploy-cf-staging-*")
 	if err != nil {
 		return "", fmt.Errorf("create staging build dir: %w", err)
 	}
+
 	promoted := false
 	defer func() {
 		if !promoted {
@@ -101,6 +112,7 @@ func BuildWorkerBundle(
 
 	buildStart := time.Now()
 	compileStart := time.Now()
+
 	bundle, err := nextcompile.Compile(ctx, nextcompile.CompileOpts{
 		StandaloneDir: standaloneDir,
 		Payload:       payload,
@@ -115,6 +127,7 @@ func BuildWorkerBundle(
 	if err != nil {
 		return "", fmt.Errorf("nextcompile: %w", err)
 	}
+
 	compileDur := time.Since(compileStart)
 	features := logBundleSummary(log, bundle)
 
@@ -122,15 +135,19 @@ func BuildWorkerBundle(
 	stagingBundleOut := filepath.Join(stagingDir, "worker.mjs")
 	stagingMetaPath := filepath.Join(stagingDir, "_nextdeploy", "esbuild-meta.json")
 	esbuildStart := time.Now()
+
 	if bundle.ResolvedEngine == nextcompile.EngineNextServer {
-		if err = runEsbuildNextServer(ctx, bundle.EntryPath, stagingBundleOut, stagingMetaPath, stagingDir, standaloneDir, cfCfg, tracker, log); err != nil {
+		err = runEsbuildNextServer(ctx, bundle.EntryPath, stagingBundleOut, stagingMetaPath, stagingDir, standaloneDir, cfCfg, tracker, log)
+		if err != nil {
 			return "", fmt.Errorf("esbuild (nextserver): %w", err)
 		}
 	} else {
-		if err = runEsbuild(ctx, bundle.EntryPath, stagingBundleOut, stagingMetaPath, stagingDir, standaloneDir, cfCfg, tracker, log); err != nil {
+		err = runEsbuild(ctx, bundle.EntryPath, stagingBundleOut, stagingMetaPath, stagingDir, standaloneDir, cfCfg, tracker, log)
+		if err != nil {
 			return "", fmt.Errorf("esbuild: %w", err)
 		}
 	}
+
 	esbuildDur := time.Since(esbuildStart)
 
 	if err := verifyWorkerClassExports(stagingMetaPath, cfCfg); err != nil {
@@ -148,9 +165,11 @@ func BuildWorkerBundle(
 	if cfCfg != nil && cfCfg.Bundle != nil && cfCfg.Bundle.MaxGzipMB > 0 {
 		maxGzipMB = cfCfg.Bundle.MaxGzipMB
 	}
+
 	gzipMB := float64(gzipBytes) / (1024 * 1024)
 	if gzipMB > maxGzipMB {
 		logBundleTopContributors(log, stagingMetaPath, stagingBundleOut)
+
 		return "", fmt.Errorf(
 			"worker bundle %.2f MiB gzipped exceeds limit %.1f MiB — externalize heavy packages via serverless.cloudflare.bundle.external",
 			gzipMB, maxGzipMB,
@@ -163,6 +182,7 @@ func BuildWorkerBundle(
 		compileDur, esbuildDur, time.Since(buildStart),
 	)
 	emitCompatibilityReport(report, filepath.Join(stagingDir, "_nextdeploy", "compat-report.json"), log)
+
 	for _, w := range report.Warnings {
 		log.Warn("Compatibility: %s", w)
 	}
@@ -170,18 +190,22 @@ func BuildWorkerBundle(
 	if err := promoteBuildDir(stagingDir, outDir); err != nil {
 		return "", fmt.Errorf("promote worker build dir: %w", err)
 	}
+
 	promoted = true
 
 	esbuildOut := filepath.Join(outDir, "worker.mjs")
 	metaPath := filepath.Join(outDir, "_nextdeploy", "esbuild-meta.json")
+
 	shortSHA := bundleSHA
 	if len(shortSHA) > 12 {
 		shortSHA = shortSHA[:12]
 	}
+
 	log.Info("Worker bundle ready: %s (%s raw, %s gzip, sha256=%s, %s)",
 		esbuildOut, humanBytes(rawBytes), humanBytes(gzipBytes), shortSHA, time.Since(buildStart).Round(time.Millisecond))
 
 	logBundleTopContributors(log, metaPath, esbuildOut)
+
 	return esbuildOut, nil
 }
 
@@ -192,19 +216,25 @@ func promoteBuildDir(stagingDir, outDir string) error {
 	var backupDir string
 	if _, err := os.Stat(outDir); err == nil {
 		backupDir = fmt.Sprintf("%s.prev-%d", outDir, time.Now().UnixNano())
-		if err := os.Rename(outDir, backupDir); err != nil {
+		err := os.Rename(outDir, backupDir)
+		if err != nil {
 			return fmt.Errorf("move prior build aside: %w", err)
 		}
 	}
-	if err := os.Rename(stagingDir, outDir); err != nil {
+
+	err := os.Rename(stagingDir, outDir)
+	if err != nil {
 		if backupDir != "" {
 			_ = os.Rename(backupDir, outDir)
 		}
+
 		return fmt.Errorf("move staging build into place: %w", err)
 	}
+
 	if backupDir != "" {
 		_ = os.RemoveAll(backupDir)
 	}
+
 	return nil
 }
 
@@ -215,11 +245,14 @@ func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) ne
 	if log == nil || bundle == nil {
 		return nextcompile.ManifestFeatures{}
 	}
+
 	f := bundleFeaturesFromManifest(bundle, log)
+
 	hash := bundle.Stats.ContentHash
 	if len(hash) > 12 {
 		hash = hash[:12]
 	}
+
 	log.Info("─────────── nextcompile bundle ───────────")
 	log.Info("  Engine:         %s", bundle.ResolvedEngine)
 	log.Info("  Next.js:        %s", bundle.DetectedVersion.Raw)
@@ -227,11 +260,13 @@ func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) ne
 	log.Info("  Routes:         %d (elided %d)", bundle.Stats.RouteCount, bundle.Stats.DeadRoutesElided)
 	log.Info("  Server Actions: %d", bundle.Stats.ActionCount)
 	log.Info("  Features:       %s", featureStatusLine(f))
+
 	if bundle.VendoredRSC != nil {
 		log.Info("  RSC runtime:    vendored %s (%s build, %s)",
 			bundle.VendoredRSC.Version, bundle.VendoredRSC.BuildKind,
 			humanBytes(bundle.VendoredRSC.Bytes))
 	}
+
 	log.Info("  Bundle hash:    %s", hash)
 	log.Info("  Bundle bytes:   %s (pre-esbuild)", humanBytes(bundle.Stats.BundleBytes))
 	log.Info("──────────────────────────────────────────")
@@ -239,6 +274,7 @@ func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) ne
 	for _, hint := range bundle.SuggestedBindings {
 		log.Debug("  binding hint: %s %q — %s", hint.Kind, hint.Name, hint.Reason)
 	}
+
 	return f
 }
 
@@ -247,19 +283,24 @@ func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) ne
 // it here keeps the adapter independent of internal manifest structure.
 func bundleFeaturesFromManifest(bundle *nextcompile.CompiledBundle, log *shared.Logger) nextcompile.ManifestFeatures {
 	var m nextcompile.Manifest
+
 	data, err := os.ReadFile(bundle.ManifestPath) // #nosec G304 — reading our own output
 	if err != nil {
 		if log != nil {
 			log.Warn("Could not read manifest %s (%v) — feature summary may be incomplete", bundle.ManifestPath, err)
 		}
+
 		return nextcompile.ManifestFeatures{}
 	}
+
 	if err := json.Unmarshal(data, &m); err != nil {
 		if log != nil {
 			log.Warn("Malformed manifest %s (%v) — feature summary may be incomplete", bundle.ManifestPath, err)
 		}
+
 		return nextcompile.ManifestFeatures{}
 	}
+
 	return m.Features
 }
 
@@ -268,8 +309,10 @@ func featureStatusLine(f nextcompile.ManifestFeatures) string {
 		if on {
 			return label + ":on"
 		}
+
 		return label + ":off"
 	}
+
 	return fmt.Sprintf("%s %s %s %s %s %s %s %s %s",
 		tag(f.RSC, "rsc"),
 		tag(f.ServerActions, "actions"),
@@ -309,8 +352,10 @@ func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
 	data, err := os.ReadFile(metaPath) // #nosec G304 — reading our own emitted metafile
 	if err != nil {
 		log.Debug("esbuild metafile not readable (%v) — skipping size report", err)
+
 		return
 	}
+
 	var meta struct {
 		Outputs map[string]struct {
 			Bytes  int64 `json:"bytes"`
@@ -321,6 +366,7 @@ func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
 	}
 	if err := json.Unmarshal(data, &meta); err != nil {
 		log.Debug("esbuild metafile parse failed (%v) — skipping size report", err)
+
 		return
 	}
 
@@ -329,19 +375,27 @@ func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
 	// is loaded after the build, so we match by basename to stay robust
 	// against absolute-vs-relative path differences.
 	wantBase := filepath.Base(bundlePath)
-	var inputs map[string]int64
-	var totalBytes int64
+
+	var (
+		inputs     map[string]int64
+		totalBytes int64
+	)
+
 	for outPath, out := range meta.Outputs {
 		if filepath.Base(outPath) != wantBase {
 			continue
 		}
+
 		totalBytes = out.Bytes
+
 		inputs = make(map[string]int64, len(out.Inputs))
 		for in, info := range out.Inputs {
 			inputs[in] = info.BytesInOutput
 		}
+
 		break
 	}
+
 	if len(inputs) == 0 {
 		return
 	}
@@ -350,10 +404,12 @@ func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
 		path  string
 		bytes int64
 	}
+
 	pairs := make([]pair, 0, len(inputs))
 	for p, b := range inputs {
 		pairs = append(pairs, pair{p, b})
 	}
+
 	sort.Slice(pairs, func(i, j int) bool { return pairs[i].bytes > pairs[j].bytes })
 
 	if len(pairs) > topN {
@@ -361,13 +417,16 @@ func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
 	}
 
 	log.Info("─────────── bundle top contributors ───────────")
+
 	for _, p := range pairs {
 		pct := 0.0
 		if totalBytes > 0 {
 			pct = float64(p.bytes) / float64(totalBytes) * 100
 		}
+
 		log.Info("  %8s  %5.1f%%  %s", humanBytes(p.bytes), pct, shortenInputPath(p.path))
 	}
+
 	log.Info("──────────────────────────────────────────────")
 }
 
@@ -389,6 +448,7 @@ func shortenInputPath(p string) string {
 			p = p[i+j+1:]
 		}
 	}
+
 	return p
 }
 
@@ -405,8 +465,8 @@ func shortenInputPath(p string) string {
 // actually work, the fix is to install it as a real dependency, not
 // remove it from this list.
 var optionalExternalPackages = []string{
-	"critters", // CSS inlining; only required when experimental.optimizeCss is on
-	"next/dist/compiled/@ampproject/toolbox-optimizer", // AMP optimizer; only for AMP pages
+	"critters", // CSS inlining; only required when experimental.optimizeCss is on.
+	"next/dist/compiled/@ampproject/toolbox-optimizer", // AMP optimizer; only for AMP pages.
 	// Required inside Next's *pages* runtime (pages.runtime.prod.js) and its
 	// externalized app-page runtime, neither of which executes on Workers.
 	//
@@ -478,10 +538,12 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, outDir, cwd string, c
 				candidate := filepath.Join(np, rel)
 				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 					reactServerPath = candidate
+
 					break
 				}
 			}
 		}
+
 		if _, ok := alias["react-dom"]; !ok {
 			for _, candidate := range []string{
 				filepath.Join(np, "react-dom"),
@@ -489,10 +551,12 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, outDir, cwd string, c
 			} {
 				if _, err := os.Stat(candidate); err == nil {
 					alias["react-dom"] = candidate
+
 					break
 				}
 			}
 		}
+
 		if _, ok := alias["@opentelemetry/api"]; !ok {
 			candidate := filepath.Join(np, "@opentelemetry", "api")
 			if _, err := os.Stat(candidate); err == nil {
@@ -500,9 +564,11 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, outDir, cwd string, c
 			}
 		}
 	}
+
 	if rd, ok := alias["react-dom"]; ok {
 		alias["next/dist/compiled/react-dom"] = rd
 	}
+
 	if _, ok := alias["@opentelemetry/api"]; !ok {
 		alias["@opentelemetry/api"] = "next/dist/compiled/@opentelemetry/api"
 	}
@@ -511,12 +577,14 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, outDir, cwd string, c
 	if cfCfg != nil && cfCfg.Bundle != nil {
 		externals = append(externals, cfCfg.Bundle.External...)
 	}
+
 	loaders := map[string]api.Loader{
 		".json": api.LoaderJSON,
 	}
 	if cfCfg != nil && cfCfg.Bundle != nil && cfCfg.Bundle.WasmModules {
 		loaders[".wasm"] = api.LoaderFile
 	}
+
 	nativeHTTP := supportsNativeNodeHTTP(cfCfg)
 
 	log.Info("Bundling Worker via in-process esbuild (entry: %s)...", filepath.Base(entry))
@@ -569,11 +637,13 @@ func runEsbuild(ctx context.Context, entry, out, metaPath, outDir, cwd string, c
 			Color:         false,
 			TerminalWidth: 80,
 		})
+
 		return fmt.Errorf("esbuild failed:\n%s", strings.Join(formatted, "\n"))
 	}
 
 	if result.Metafile != "" {
-		if err := os.MkdirAll(filepath.Dir(metaPath), 0o750); err != nil {
+		err := os.MkdirAll(filepath.Dir(metaPath), 0o750)
+		if err != nil {
 			log.Debug("Could not create metafile directory (%v) — continuing without bundle size report", err)
 		} else if err := os.WriteFile(metaPath, []byte(result.Metafile), 0o600); err != nil {
 			log.Debug("Could not write esbuild metafile (%v) — continuing without bundle size report", err)
@@ -598,12 +668,14 @@ func collectNodePaths(standaloneDir string) []string {
 	}
 
 	var nodePaths []string
+
 	seen := make(map[string]struct{}, 2)
 	addIfDir := func(p string) {
 		clean := filepath.Clean(p)
 		if _, dup := seen[clean]; dup {
 			return
 		}
+
 		if info, statErr := os.Stat(clean); statErr == nil && info.IsDir() {
 			seen[clean] = struct{}{}
 			nodePaths = append(nodePaths, clean)
@@ -616,20 +688,24 @@ func collectNodePaths(standaloneDir string) []string {
 	// allow resolving from `<project>/node_modules` as a bounded project-local fallback.
 	if filepath.Base(absStandalone) == "standalone" {
 		distParent := filepath.Dir(absStandalone)
+
 		projectRoot := filepath.Dir(distParent)
 		if projectRoot != distParent && fileOrDirExists(filepath.Join(projectRoot, "package.json")) {
 			addIfDir(filepath.Join(projectRoot, "node_modules"))
 		}
 	}
+
 	return nodePaths
 }
 
 // buildWithContext runs an esbuild BuildOptions compilation with cooperative
 // context cancellation via api.Context + Cancel().
 func buildWithContext(ctx context.Context, opts api.BuildOptions) (api.BuildResult, error) {
-	if err := ctx.Err(); err != nil {
-		return api.BuildResult{}, fmt.Errorf("esbuild cancelled before start: %w", err)
+	err := ctx.Err()
+	if err != nil {
+		return api.BuildResult{}, fmt.Errorf("esbuild canceled before start: %w", err)
 	}
+
 	buildCtx, ctxErr := api.Context(opts)
 	if ctxErr != nil {
 		formatted := api.FormatMessages(ctxErr.Errors, api.FormatMessagesOptions{
@@ -637,11 +713,13 @@ func buildWithContext(ctx context.Context, opts api.BuildOptions) (api.BuildResu
 			Color:         false,
 			TerminalWidth: 80,
 		})
+
 		return api.BuildResult{}, fmt.Errorf("esbuild context init failed:\n%s", strings.Join(formatted, "\n"))
 	}
 	defer buildCtx.Dispose()
 
 	done := make(chan struct{})
+
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -651,11 +729,14 @@ func buildWithContext(ctx context.Context, opts api.BuildOptions) (api.BuildResu
 	}()
 
 	result := buildCtx.Rebuild()
+
 	close(done)
 
-	if err := ctx.Err(); err != nil {
-		return result, fmt.Errorf("esbuild cancelled: %w", err)
+	err = ctx.Err()
+	if err != nil {
+		return result, fmt.Errorf("esbuild canceled: %w", err)
 	}
+
 	return result, nil
 }
 
@@ -663,6 +744,7 @@ func logEsbuildWarnings(log *shared.Logger, warnings []api.Message) {
 	if log == nil || len(warnings) == 0 {
 		return
 	}
+
 	formatted := api.FormatMessages(warnings, api.FormatMessagesOptions{
 		Kind:          api.WarningMessage,
 		Color:         false,
@@ -681,24 +763,29 @@ func logEsbuildWarnings(log *shared.Logger, warnings []api.Message) {
 func runEsbuildNextServer(ctx context.Context, entry, out, metaPath, outDir, cwd string, cfCfg *config.CloudflareConfig, tracker *compatibilityTracker, log *shared.Logger) error {
 	runtimeRoot := filepath.Join(outDir, "_nextdeploy", "runtime")
 	nodePaths := collectNodePaths(cwd)
+
 	externals := append([]string{"node:*", "cloudflare:*"}, optionalExternalPackages...)
 	if cfCfg != nil && cfCfg.Bundle != nil {
 		externals = append(externals, cfCfg.Bundle.External...)
 	}
+
 	loaders := map[string]api.Loader{
 		".json": api.LoaderJSON,
 	}
 	if cfCfg != nil && cfCfg.Bundle != nil && cfCfg.Bundle.WasmModules {
 		loaders[".wasm"] = api.LoaderFile
 	}
+
 	nativeHTTP := supportsNativeNodeHTTP(cfCfg)
 
 	alias := map[string]string{
 		"@opentelemetry/api": "next/dist/compiled/@opentelemetry/api",
 	}
+
 	for _, np := range nodePaths {
 		if candidate := filepath.Join(np, "@opentelemetry", "api"); fileOrDirExists(candidate) {
 			alias["@opentelemetry/api"] = candidate
+
 			break
 		}
 	}
@@ -755,16 +842,19 @@ func runEsbuildNextServer(ctx context.Context, entry, out, metaPath, outDir, cwd
 			Color:         false,
 			TerminalWidth: 80,
 		})
+
 		return fmt.Errorf("esbuild failed:\n%s", strings.Join(formatted, "\n"))
 	}
 
 	if result.Metafile != "" {
-		if err := os.MkdirAll(filepath.Dir(metaPath), 0o750); err != nil {
+		err := os.MkdirAll(filepath.Dir(metaPath), 0o750)
+		if err != nil {
 			log.Debug("Could not create metafile directory (%v) — continuing without bundle size report", err)
 		} else if err := os.WriteFile(metaPath, []byte(result.Metafile), 0o600); err != nil {
 			log.Debug("Could not write esbuild metafile (%v) — continuing without bundle size report", err)
 		}
 	}
+
 	return nil
 }
 
@@ -801,6 +891,7 @@ func nativeAddonRejectPlugin() api.Plugin {
 func vfsFsPlugin(runtimeRoot string) api.Plugin {
 	fsShim := filepath.Join(runtimeRoot, "nextserver", "vfs_fs_shim.mjs")
 	fsPromisesShim := filepath.Join(runtimeRoot, "nextserver", "vfs_fs_promises_shim.mjs")
+
 	return api.Plugin{
 		Name: "nextserver-vfs-fs",
 		Setup: func(build api.PluginBuild) {
@@ -816,6 +907,7 @@ func vfsFsPlugin(runtimeRoot string) api.Plugin {
 
 func fileOrDirExists(p string) bool {
 	_, err := os.Stat(p)
+
 	return err == nil
 }
 
@@ -831,6 +923,7 @@ func resolveNextCompiledReactServer(spec string, nodePaths []string) string {
 			}
 		}
 	}
+
 	return ""
 }
 
@@ -841,6 +934,7 @@ func resolveNextCompiledReactServer(spec string, nodePaths []string) string {
 func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compatibilityTracker) api.Plugin {
 	cacheHandlerPath := filepath.Join(runtimeRoot, "nextserver", "cf_cache_handler.mjs")
 	trimFilter := `^(sharp|webpack|webpack/.*|terser|typescript|@next/swc-.*|@babel/.*|styled-jsx/macro|caniuse-lite|caniuse-lite/.*|browserslist|@vercel/og|react-dom/static|next/dist/compiled/webpack/.*|next/dist/compiled/edge-runtime.*|next/dist/compiled/next-server/.*-experimental\.runtime\..*|next/dist/compiled/next-server/.*\.runtime\.dev\.js|next/dist/telemetry/.*|next/dist/trace/.*|next/dist/build/.*)$`
+
 	return api.Plugin{
 		Name: "nextserver-trim",
 		Setup: func(build api.PluginBuild) {
@@ -851,7 +945,9 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 				if resolved := resolveNextCompiledReactServer(args.Path, nodePaths); resolved != "" {
 					return api.OnResolveResult{Path: resolved}, nil
 				}
+
 				tracker.recordTrimmedPackage(args.Path, args.Importer)
+
 				return api.OnResolveResult{
 					Path:      args.Path,
 					Namespace: "next-trim-stub",
@@ -867,30 +963,36 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 			build.OnResolve(api.OnResolveOptions{Filter: `^next/dist/compiled/next-server/.*\.runtime\.prod\.js$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if strings.Contains(args.Path, "-experimental.runtime.") {
 					tracker.recordTrimmedPackage(args.Path, args.Importer)
+
 					return api.OnResolveResult{
 						Path:      args.Path,
 						Namespace: "next-trim-stub",
 					}, nil
 				}
+
 				for _, np := range nodePaths {
 					cand := filepath.Join(np, filepath.FromSlash(args.Path))
 					if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 						return api.OnResolveResult{Path: cand}, nil
 					}
 				}
+
 				var alt string
 				if strings.Contains(args.Path, "-turbo.runtime.prod.js") {
 					alt = strings.Replace(args.Path, "-turbo.runtime.prod.js", ".runtime.prod.js", 1)
 				} else {
 					alt = strings.Replace(args.Path, ".runtime.prod.js", "-turbo.runtime.prod.js", 1)
 				}
+
 				for _, np := range nodePaths {
 					cand := filepath.Join(np, filepath.FromSlash(alt))
 					if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 						return api.OnResolveResult{Path: cand}, nil
 					}
 				}
+
 				tracker.recordTrimmedPackage(args.Path, args.Importer)
+
 				return api.OnResolveResult{
 					Path:      args.Path,
 					Namespace: "next-trim-stub",
@@ -898,6 +1000,7 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 			})
 			build.OnResolve(api.OnResolveOptions{Filter: trimFilter}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				tracker.recordTrimmedPackage(args.Path, args.Importer)
+
 				return api.OnResolveResult{
 					Path:      args.Path,
 					Namespace: "next-trim-stub",
@@ -916,6 +1019,7 @@ const stub = new Proxy(function() {}, {
 });
 module.exports = stub;
 `
+
 				return api.OnLoadResult{
 					Contents: &contents,
 					Loader:   api.LoaderJS,
@@ -980,6 +1084,7 @@ function addHookAliases(aliases = []) {
 }
 module.exports = { addHookAliases, defaultOverrides, hookPropertyMap };
 `
+
 					return api.OnLoadResult{
 						Contents:   &contents,
 						Loader:     api.LoaderJS,
@@ -997,6 +1102,7 @@ if (typeof globalThis.AsyncLocalStorage !== "function") {
 }
 module.exports = {};
 `
+
 					return api.OnLoadResult{
 						Contents:   &contents,
 						Loader:     api.LoaderJS,
@@ -1070,6 +1176,7 @@ function clearManifestCache(manifestPath, cache = sharedCache) {
 }
 module.exports = { loadManifest, evalManifest, evalManifestFromRelativePath, loadManifestFromRelativePath, clearManifestCache };
 `
+
 					return api.OnLoadResult{
 						Contents:   &contents,
 						Loader:     api.LoaderJS,
@@ -1090,9 +1197,9 @@ class ImmediateTracker {
   hasPendingImmediates() { return false; }
   scheduleIdleCheck() {}
   onIdle(callback) {
-    let cancelled = false;
-    const id = setTimeout(() => { if (!cancelled) callback(); }, 0);
-    return () => { cancelled = true; clearTimeout(id); };
+    let canceled = false;
+    const id = setTimeout(() => { if (!canceled) callback(); }, 0);
+    return () => { canceled = true; clearTimeout(id); };
   }
 }
 function runWithNativeImmediateTracking(_tracker, callback, ...args) {
@@ -1106,22 +1213,27 @@ module.exports = {
   runWithNativeImmediateTracking,
 };
 `
+
 					return api.OnLoadResult{
 						Contents:   &contents,
 						Loader:     api.LoaderJS,
 						ResolveDir: filepath.Dir(args.Path),
 					}, nil
 				}
+
 				needsPatch := strings.Contains(slash, "/[turbopack]") ||
 					(strings.Contains(slash, "/next/dist/server/") && !strings.Contains(slash, "/compiled/"))
 				if !needsPatch {
 					return api.OnLoadResult{}, nil
 				}
+
 				raw, err := os.ReadFile(args.Path) // #nosec G304 — esbuild resolved module path
 				if err != nil {
 					return api.OnLoadResult{}, err
 				}
+
 				src := string(raw)
+
 				patched, patchErr := patchDynamicRequires(src)
 				if patchErr != nil {
 					return api.OnLoadResult{
@@ -1132,10 +1244,13 @@ module.exports = {
 						},
 					}, nil
 				}
+
 				if patched == src {
 					return api.OnLoadResult{}, nil
 				}
+
 				contents := dynamicRequireHelper + "\n" + patched
+
 				return api.OnLoadResult{
 					Contents:   &contents,
 					Loader:     api.LoaderJS,
@@ -1152,11 +1267,13 @@ module.exports = {
 // build (for react-dom/server.edge and Suspense use() streaming).
 func reactConditionPlugin(runtimeRoot, reactServerPath string) api.Plugin {
 	ssrReact := filepath.Join(runtimeRoot, "vendor", "react", "index.mjs")
+
 	return api.Plugin{
 		Name: "react-dual-condition",
 		Setup: func(build api.PluginBuild) {
 			build.OnResolve(api.OnResolveOptions{Filter: `^(react|next/dist/compiled/react)$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				imp := filepath.ToSlash(args.Importer)
+
 				isSSRImporter := strings.Contains(imp, "/vendor/react-dom/") ||
 					strings.Contains(imp, "/vendor/react-server-dom-webpack/client.edge") ||
 					strings.HasSuffix(imp, "/runtime/ssr.mjs")
@@ -1164,6 +1281,7 @@ func reactConditionPlugin(runtimeRoot, reactServerPath string) api.Plugin {
 					if info, err := os.Stat(ssrReact); err == nil && !info.IsDir() {
 						return api.OnResolveResult{Path: ssrReact}, nil
 					}
+
 					if reactServerPath != "" {
 						return api.OnResolveResult{
 							Errors: []api.Message{
@@ -1177,9 +1295,11 @@ func reactConditionPlugin(runtimeRoot, reactServerPath string) api.Plugin {
 						}, nil
 					}
 				}
+
 				if reactServerPath != "" {
 					return api.OnResolveResult{Path: reactServerPath}, nil
 				}
+
 				return api.OnResolveResult{}, nil
 			})
 		},
@@ -1263,33 +1383,43 @@ var stubNodeModules = map[string]bool{
 //     internals, a warning is logged so operators know the module is stubbed.
 func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativeHTTP ...bool) api.Plugin {
 	useNativeHTTP := len(nativeHTTP) > 0 && nativeHTTP[0]
+
 	var warnMu sync.Mutex
+
 	warned := make(map[string]struct{})
 	recordStub := func(specifier, importer string) {
 		fwInternal := isFrameworkInternalImporter(importer)
 		tracker.recordStubbedBuiltin(specifier, importer, fwInternal)
+
 		if log == nil || fwInternal {
 			return
 		}
+
 		key := specifier + "|" + importer
+
 		warnMu.Lock()
+
 		_, seen := warned[key]
 		if !seen {
 			warned[key] = struct{}{}
 		}
 		warnMu.Unlock()
+
 		if !seen {
 			log.Warn("Unsupported Node built-in %q imported by %s — stubbed with no-op proxy; runtime calls will not work on Cloudflare Workers", specifier, importer)
 		}
 	}
+
 	return api.Plugin{
 		Name: "node-builtins",
 		Setup: func(build api.PluginBuild) {
 			build.OnResolve(api.OnResolveOptions{Filter: `^(node:|[a-z0-9_/-]+$)`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				specifier := strings.TrimPrefix(args.Path, "node:")
+
 				isNative := nativeNodeModules[specifier] || (useNativeHTTP && (specifier == "http" || specifier == "https"))
 				if isNative {
 					tracker.recordNativeBuiltin(specifier)
+
 					prefixed := "node:" + specifier
 					if args.Kind == api.ResolveJSRequireCall {
 						return api.OnResolveResult{
@@ -1297,13 +1427,16 @@ func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativ
 							Namespace: "node-native",
 						}, nil
 					}
+
 					return api.OnResolveResult{
 						Path:     prefixed,
 						External: true,
 					}, nil
 				}
+
 				if stubNodeModules[specifier] {
 					recordStub(specifier, args.Importer)
+
 					return api.OnResolveResult{
 						Path:      specifier,
 						Namespace: "node-stub",
@@ -1314,16 +1447,19 @@ func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativ
 				// "Dynamic require of ... is not supported" at runtime in workerd.
 				if strings.HasPrefix(args.Path, "node:") && args.Kind == api.ResolveJSRequireCall {
 					recordStub(specifier, args.Importer)
+
 					return api.OnResolveResult{
 						Path:      specifier,
 						Namespace: "node-stub",
 					}, nil
 				}
+
 				return api.OnResolveResult{}, nil
 			})
 
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "node-native"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				contents := fmt.Sprintf("import * as mod from %q;\nexport default (mod.default ?? mod);\nexport * from %q;\n", args.Path, args.Path)
+
 				return api.OnLoadResult{
 					Contents: &contents,
 					Loader:   api.LoaderJS,
@@ -1364,6 +1500,7 @@ const stub = new Proxy(function() {}, {
 });
 module.exports = stub;
 `
+
 				return api.OnLoadResult{
 					Contents: &contents,
 					Loader:   api.LoaderJS,
@@ -1380,7 +1517,9 @@ func isFrameworkInternalImporter(importer string) bool {
 	if importer == "" {
 		return true
 	}
+
 	slash := filepath.ToSlash(importer)
+
 	return strings.Contains(slash, "/node_modules/next/") ||
 		strings.Contains(slash, "/node_modules/@next/") ||
 		strings.Contains(slash, "/[turbopack]") ||

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"strconv"
@@ -23,25 +24,36 @@ func (f *FlexTimestamp) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		*f = ""
+
 		return nil
 	}
+
 	if trimmed[0] == '"' {
 		var s string
-		if err := json.Unmarshal(trimmed, &s); err != nil {
+		err := json.Unmarshal(trimmed, &s)
+		if err != nil {
 			return err
 		}
+
 		*f = FlexTimestamp(s)
+
 		return nil
 	}
+
 	var ms float64
-	if err := json.Unmarshal(trimmed, &ms); err != nil {
+	err := json.Unmarshal(trimmed, &ms)
+	if err != nil {
 		return err
 	}
+
 	if ms <= 0 {
 		*f = ""
+
 		return nil
 	}
+
 	*f = FlexTimestamp(time.UnixMilli(int64(ms)).UTC().Format(time.RFC3339Nano))
+
 	return nil
 }
 
@@ -71,11 +83,13 @@ func (s CFExportSource) MessageString() string {
 		for _, item := range v {
 			parts = append(parts, fmt.Sprint(item))
 		}
+
 		return strings.Join(parts, " ")
 	default:
 		if raw, err := json.Marshal(v); err == nil {
 			return string(raw)
 		}
+
 		return fmt.Sprint(v)
 	}
 }
@@ -187,13 +201,14 @@ type AnalyzeOptions struct {
 // StreamCFEntries streams a JSON array ([...]) or NDJSON stream of Cloudflare log objects
 // in constant memory, tolerating a truncated tail cleanly.
 func StreamCFEntries(r io.Reader, fn func(CFExportEntry) error) (truncated bool, err error) {
-	br := bufio.NewReaderSize(r, 1<<20) // 1 MB read buffer
+	br := bufio.NewReaderSize(r, 1<<20) // 1 MB read buffer.
 
 	firstByte, err := peekFirstNonSpace(br)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return false, nil
 		}
+
 		return false, err
 	}
 
@@ -205,24 +220,32 @@ func StreamCFEntries(r io.Reader, fn func(CFExportEntry) error) (truncated bool,
 			if isTruncatedJSONErr(err, false) {
 				return true, nil
 			}
+
 			return false, err
 		}
+
 		if delim, ok := tok.(json.Delim); !ok || delim != '[' {
 			return false, fmt.Errorf("expected '[' array start, got %v", tok)
 		}
 
 		decodedAny := false
+
 		for dec.More() {
 			var e CFExportEntry
-			if err := dec.Decode(&e); err != nil {
+			err := dec.Decode(&e)
+			if err != nil {
 				if isTruncatedJSONErr(err, decodedAny) {
 					return true, nil
 				}
+
 				return false, err
 			}
+
 			decodedAny = true
+
 			if fn != nil {
-				if err := fn(e); err != nil {
+				err := fn(e)
+				if err != nil {
 					return false, err
 				}
 			}
@@ -233,27 +256,36 @@ func StreamCFEntries(r io.Reader, fn func(CFExportEntry) error) (truncated bool,
 			if isTruncatedJSONErr(err, true) {
 				return true, nil
 			}
+
 			return false, err
 		}
+
 		return false, nil
 	}
 
-	// NDJSON (line-delimited JSON objects)
+	// NDJSON (line-delimited JSON objects).
 	decodedAny := false
+
 	for {
 		var e CFExportEntry
-		if err := dec.Decode(&e); err != nil {
+		err := dec.Decode(&e)
+		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return false, nil
 			}
+
 			if isTruncatedJSONErr(err, decodedAny) {
 				return true, nil
 			}
+
 			return false, err
 		}
+
 		decodedAny = true
+
 		if fn != nil {
-			if err := fn(e); err != nil {
+			err := fn(e)
+			if err != nil {
 				return false, err
 			}
 		}
@@ -266,13 +298,16 @@ func peekFirstNonSpace(br *bufio.Reader) (byte, error) {
 		if err != nil {
 			return 0, err
 		}
+
 		switch b {
 		case ' ', '\t', '\r', '\n':
 			continue
 		default:
-			if err := br.UnreadByte(); err != nil {
+			err := br.UnreadByte()
+			if err != nil {
 				return 0, err
 			}
+
 			return b, nil
 		}
 	}
@@ -282,12 +317,13 @@ func isTruncatedJSONErr(err error, decodedAny bool) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
+
 	if decodedAny {
-		var synErr *json.SyntaxError
-		if errors.As(err, &synErr) {
+		if _, ok := errors.AsType[*json.SyntaxError](err); ok {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -315,6 +351,7 @@ func NewStreamCollector(opts AnalyzeOptions) *StreamCollector {
 	if opts.RawNDJSONOut != nil {
 		rawEnc = json.NewEncoder(opts.RawNDJSONOut)
 	}
+
 	return &StreamCollector{
 		opts:   opts,
 		byID:   make(map[string]*pendingRequest),
@@ -367,6 +404,7 @@ func (c *StreamCollector) Add(e CFExportEntry) {
 	}
 
 	req := e.Workers.Event.Request
+
 	pr, exists := c.byID[reqID]
 	if !exists {
 		pr = &pendingRequest{
@@ -396,46 +434,60 @@ func (c *StreamCollector) Add(e CFExportEntry) {
 		if pr.rec.TS == "" && e.Timestamp != "" {
 			pr.rec.TS = string(e.Timestamp)
 		}
+
 		if pr.rec.RayID == "" && e.Metadata.RayID != "" {
 			pr.rec.RayID = e.Metadata.RayID
 		}
+
 		if pr.rec.URL == "" && req.URL != "" {
 			pr.rec.URL = req.URL
 		}
+
 		if pr.rec.Path == "" && req.Path != "" {
 			pr.rec.Path = req.Path
 		}
+
 		if pr.rec.Method == "" && req.Method != "" {
 			pr.rec.Method = req.Method
 		}
+
 		if pr.rec.Status == 0 && e.Workers.Event.Response.Status != 0 {
 			pr.rec.Status = e.Workers.Event.Response.Status
 		}
+
 		if pr.rec.Outcome == "" && e.Workers.Outcome != "" {
 			pr.rec.Outcome = e.Workers.Outcome
 		}
+
 		if pr.rec.Colo == "" && req.CF.Colo != "" {
 			pr.rec.Colo = req.CF.Colo
 		}
+
 		if pr.rec.Country == "" && req.CF.Country != "" {
 			pr.rec.Country = req.CF.Country
 		}
+
 		if pr.rec.ASN == 0 && req.CF.ASN != 0 {
 			pr.rec.ASN = req.CF.ASN
 		}
+
 		if pr.rec.WallTimeMs == 0 && e.Workers.WallTimeMs != 0 {
 			pr.rec.WallTimeMs = e.Workers.WallTimeMs
 		}
+
 		if pr.rec.CPUTimeMs == 0 && e.Workers.CPUTimeMs != 0 {
 			pr.rec.CPUTimeMs = e.Workers.CPUTimeMs
 		}
+
 		if pr.rec.SegmentPrefetch == "" {
 			pr.rec.SegmentPrefetch = headerLookup(req.Headers, "next-router-segment-prefetch")
 		}
+
 		if len(req.Headers) > 0 {
 			if pr.headers == nil {
 				pr.headers = make(map[string]string, len(req.Headers))
 			}
+
 			for k, v := range req.Headers {
 				if _, ok := pr.headers[k]; !ok {
 					pr.headers[k] = v
@@ -462,15 +514,19 @@ func isErrorEntry(e CFExportEntry) bool {
 	if lvl == "error" || lvl == "fatal" {
 		return true
 	}
+
 	if e.Workers.Event.Response.Status >= 400 {
 		return true
 	}
+
 	if e.Workers.Outcome != "" && e.Workers.Outcome != "ok" {
 		return true
 	}
+
 	if e.Metadata.Error != "" {
 		return true
 	}
+
 	return false
 }
 
@@ -486,6 +542,7 @@ func (c *StreamCollector) Finalize() *AnalysisReport {
 		group      IssueGroup
 		routeCount map[string]int
 	}
+
 	groupsMap := make(map[string]*groupAcc)
 	pathStatusMap := make(map[string]int)
 	countryMap := make(map[string]int)
@@ -530,6 +587,7 @@ func (c *StreamCollector) Finalize() *AnalysisReport {
 		rec.Code = diag.Code
 		rec.Summary = diag.Summary
 		rec.Hint = diag.Hint
+
 		rec.Message = BestDetail(deduped)
 		if rec.Message == "" && len(deduped) > 0 {
 			rec.Message = deduped[0]
@@ -544,6 +602,7 @@ func (c *StreamCollector) Finalize() *AnalysisReport {
 		rep.ByOwner[diag.Owner]++
 
 		gKey := string(diag.Owner) + "|" + diag.Code
+
 		ga, ok := groupsMap[gKey]
 		if !ok {
 			ga = &groupAcc{
@@ -558,10 +617,12 @@ func (c *StreamCollector) Finalize() *AnalysisReport {
 			}
 			groupsMap[gKey] = ga
 		}
+
 		ga.group.Count++
 		if ga.group.SampleDetail == "" && rec.Message != "" {
 			ga.group.SampleDetail = rec.Message
 		}
+
 		routeLabel := firstNonEmpty(rec.Path, rec.URL, "(unknown)")
 		ga.routeCount[routeLabel]++
 
@@ -578,20 +639,25 @@ func (c *StreamCollector) Finalize() *AnalysisReport {
 
 	for _, ga := range groupsMap {
 		routes := rankCounts(ga.routeCount, 5)
+
 		sample := make([]string, len(routes))
 		for i, r := range routes {
 			sample[i] = r.Key
 		}
+
 		ga.group.SampleRoutes = sample
 		if len(ga.routeCount) > len(routes) {
 			ga.group.ExtraRoutes = len(ga.routeCount) - len(routes)
 		}
+
 		rep.Groups = append(rep.Groups, ga.group)
 	}
+
 	sort.Slice(rep.Groups, func(i, j int) bool {
 		if rep.Groups[i].Count != rep.Groups[j].Count {
 			return rep.Groups[i].Count > rep.Groups[j].Count
 		}
+
 		return rep.Groups[i].Code < rep.Groups[j].Code
 	})
 
@@ -605,14 +671,18 @@ func (c *StreamCollector) Finalize() *AnalysisReport {
 // AnalyzeReader streams JSON/NDJSON Cloudflare logs from r and returns an AnalysisReport.
 func AnalyzeReader(r io.Reader, opts AnalyzeOptions) (*AnalysisReport, error) {
 	col := NewStreamCollector(opts)
+
 	truncated, err := StreamCFEntries(r, func(e CFExportEntry) error {
 		col.Add(e)
+
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	col.SetTruncated(truncated)
+
 	return col.Finalize(), nil
 }
 
@@ -623,6 +693,7 @@ func AnalyzeFile(path string, opts AnalyzeOptions) (*AnalysisReport, error) {
 		return nil, err
 	}
 	defer f.Close()
+
 	return AnalyzeReader(f, opts)
 }
 
@@ -635,17 +706,21 @@ func FormatReport(w io.Writer, rep *AnalysisReport, topN int) {
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%sNextDeploy Log Triage%s — %d failing requests (from %d raw error events)\n",
 		palette.Amber.BoldFG(), palette.Reset(), rep.DistinctRequests, rep.TotalRawEvents)
+
 	if rep.Truncated {
 		fmt.Fprintln(w, palette.Warn.Wrap("Note: input JSON had a truncated tail; recovered all complete events before EOF."))
 	}
+
 	fmt.Fprintln(w, palette.Muted.Wrap("────────────────────────────────────────────────────────────────────────"))
 
 	if rep.DistinctRequests == 0 {
 		fmt.Fprintln(w, "No matching errors found.")
+
 		return
 	}
 
 	fmt.Fprintln(w, palette.Bold()+"WHO OWNS THESE ERRORS?"+palette.Reset())
+
 	ownerRows := []struct {
 		owner Owner
 		desc  string
@@ -660,29 +735,34 @@ func FormatReport(w io.Writer, rep *AnalysisReport, topN int) {
 		if cnt == 0 {
 			continue
 		}
+
 		pct := float64(cnt) / float64(rep.DistinctRequests) * 100
 		fmt.Fprintf(w, "  %s %6d (%5.1f%%)  %s\n", paddedOwnerBadge(row.owner, 12), cnt, pct, row.desc)
 	}
 
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, palette.Bold()+"TOP ISSUES (grouped by cause)"+palette.Reset())
-	limit := len(rep.Groups)
-	if limit > topN {
-		limit = topN
-	}
-	for i := 0; i < limit; i++ {
+
+	limit := min(len(rep.Groups), topN)
+
+	for i := range limit {
 		g := rep.Groups[i]
+
 		routeStr := strings.Join(g.SampleRoutes, ", ")
 		if g.ExtraRoutes > 0 {
 			routeStr += fmt.Sprintf(" (+%d more)", g.ExtraRoutes)
 		}
+
 		fmt.Fprintf(w, "  %s %5dx  %s\n", OwnerBadge(g.Owner), g.Count, g.Summary)
+
 		if routeStr != "" {
 			fmt.Fprintf(w, "     %s %s\n", palette.Muted.Wrap("Routes:"), routeStr)
 		}
+
 		if g.SampleDetail != "" {
 			fmt.Fprintf(w, "     %s %s\n", palette.Muted.Wrap("Detail:"), g.SampleDetail)
 		}
+
 		if g.Hint != "" {
 			fmt.Fprintf(w, "     %s    %s\n", palette.Sage.Wrap("Fix:"), g.Hint)
 		}
@@ -698,13 +778,13 @@ func printCountSection(w io.Writer, title string, items []CountItem, topN int) {
 	if len(items) == 0 {
 		return
 	}
+
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%s%s%s\n", palette.Bold(), title, palette.Reset())
-	n := len(items)
-	if n > topN {
-		n = topN
-	}
-	for i := 0; i < n; i++ {
+
+	n := min(len(items), topN)
+
+	for i := range n {
 		fmt.Fprintf(w, "  %6d  %s\n", items[i].Count, items[i].Key)
 	}
 }
@@ -714,15 +794,19 @@ func rankCounts(m map[string]int, limit int) []CountItem {
 	for k, v := range m {
 		out = append(out, CountItem{Key: k, Count: v})
 	}
+
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
 		}
+
 		return out[i].Key < out[j].Key
 	})
+
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
+
 	return out
 }
 
@@ -731,9 +815,11 @@ func rankMinutesChrono(m map[string]int) []CountItem {
 	for k, v := range m {
 		out = append(out, CountItem{Key: k, Count: v})
 	}
+
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Key < out[j].Key
 	})
+
 	return out
 }
 
@@ -743,6 +829,7 @@ func firstNonEmpty(vals ...string) string {
 			return v
 		}
 	}
+
 	return ""
 }
 
@@ -750,15 +837,18 @@ func headerLookup(headers map[string]string, name string) string {
 	if len(headers) == 0 {
 		return ""
 	}
+
 	if v, ok := headers[name]; ok {
 		return v
 	}
+
 	want := strings.ToLower(name)
 	for k, v := range headers {
-		if strings.ToLower(k) == want {
+		if strings.EqualFold(k, want) {
 			return v
 		}
 	}
+
 	return ""
 }
 
@@ -766,28 +856,32 @@ func copyHeaders(h map[string]string) map[string]string {
 	if len(h) == 0 {
 		return nil
 	}
+
 	cp := make(map[string]string, len(h))
-	for k, v := range h {
-		cp[k] = v
-	}
+	maps.Copy(cp, h)
+
 	return cp
 }
 
 func extractPathFromURL(raw string) string {
-	idx := strings.Index(raw, "://")
-	if idx >= 0 {
-		rest := raw[idx+3:]
+	_, after, ok := strings.Cut(raw, "://")
+	if ok {
+		rest := after
 		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
 			p := rest[slash:]
-			if q := strings.IndexByte(p, '?'); q >= 0 {
-				return p[:q]
+			if before, _, ok := strings.Cut(p, "?"); ok {
+				return before
 			}
+
 			return p
 		}
+
 		return "/"
 	}
-	if q := strings.IndexByte(raw, '?'); q >= 0 {
-		return raw[:q]
+
+	if before, _, ok := strings.Cut(raw, "?"); ok {
+		return before
 	}
+
 	return raw
 }

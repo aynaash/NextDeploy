@@ -2,6 +2,7 @@ package nextcore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,19 +27,24 @@ func GetNextJsVersion(packageJSONPath string) (string, error) {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("package.json not found at %s", packageJSONPath)
 		}
+
 		return "", fmt.Errorf("error reading package.json: %w", err)
 	}
+
 	var pkg PackageJSON
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		return "", fmt.Errorf("error parsing package.json: %w", err)
 	}
+
 	if version, exists := pkg.Dependencies["next"]; exists {
 		return version, nil
 	}
+
 	if version, exists := pkg.DevDependencies["next"]; exists {
 		return version, nil
 	}
-	return "", fmt.Errorf("next.js dependency not found in package.json")
+
+	return "", errors.New("next.js dependency not found in package.json")
 }
 
 func ValidateNextJSProject(cmd *cobra.Command, args []string) error {
@@ -51,20 +57,25 @@ func ValidateNextJSProject(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to get absolute path for directory '%s': %w", targetDir, err)
 	}
+
 	err = validateDirectory(absPath)
 	if err != nil {
 		return fmt.Errorf("failed to validate directory '%s': %w", absPath, err)
 	}
+
 	isNextJS, reason, err := IsNextJSProject(absPath)
 	if err != nil {
 		return fmt.Errorf("failed to validate Next.js project: %w", err)
 	}
+
 	if !isNextJS {
 		if reason != "" {
 			return fmt.Errorf("directory '%s' is not a Next.js project: %s", absPath, reason)
 		}
-		return fmt.Errorf("directory doesn't appear to be a Next.js project")
+
+		return errors.New("directory doesn't appear to be a Next.js project")
 	}
+
 	return nil
 }
 
@@ -74,11 +85,14 @@ func validateDirectory(path string) error {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("directory '%s' does not exist", path)
 		}
+
 		return fmt.Errorf("failed to access directory: %w", err)
 	}
+
 	if !info.IsDir() {
 		return fmt.Errorf("'%s' is not a directory", path)
 	}
+
 	return nil
 }
 
@@ -87,6 +101,7 @@ func IsNextJSProject(dir string) (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
+
 	if pkg == nil {
 		return false, "no package.json found", nil
 	}
@@ -114,6 +129,7 @@ func readPackageJSON(dir string) (*PackageJSON, error) {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
+
 		return nil, fmt.Errorf("error reading package.json: %w", err)
 	}
 
@@ -129,7 +145,9 @@ func hasNextDependency(deps map[string]string) bool {
 	if deps == nil {
 		return false
 	}
+
 	_, exists := deps["next"]
+
 	return exists
 }
 
@@ -137,11 +155,13 @@ func hasNextScript(scripts map[string]string) bool {
 	if scripts == nil {
 		return false
 	}
+
 	for _, script := range scripts {
 		if strings.Contains(strings.ToLower(script), "next") {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -176,5 +196,6 @@ func hasNextJSStructure(dir string) bool {
 			}
 		}
 	}
+
 	return false
 }

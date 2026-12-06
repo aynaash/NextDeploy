@@ -117,6 +117,7 @@ const tpl = ` + "`literal require(notCalled)`" + `;`,
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+
 			if got != tc.want {
 				t.Errorf("patchDynamicRequires mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, tc.want)
 			}
@@ -138,6 +139,7 @@ func TestPatchDynamicRequires_UnbalancedDelimitersError(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected error for %s", tc.name)
 			}
+
 			if !strings.Contains(err.Error(), "unbalanced") {
 				t.Fatalf("expected unbalanced error, got: %v", err)
 			}
@@ -165,6 +167,7 @@ func FuzzPatchDynamicRequires(f *testing.F) {
 		if err2 != nil {
 			t.Fatalf("second pass errored on %q -> %q: %v", src, out, err2)
 		}
+
 		if out2 != out {
 			t.Fatalf("not idempotent:\ninput: %q\npass1: %q\npass2: %q", src, out, out2)
 		}

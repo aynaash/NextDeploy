@@ -17,21 +17,24 @@ import (
 
 // SetSecret performs an optimistic read-modify-write that survives concurrent
 // writers. See mutateSecrets for the concurrency model.
-func (p *AWSProvider) SetSecret(ctx context.Context, appName string, key, value string) error {
+func (p *AWSProvider) SetSecret(ctx context.Context, appName, key, value string) error {
 	return p.mutateSecrets(ctx, appName, func(s map[string]string) (bool, error) {
 		s[key] = value
+
 		return true, nil
 	})
 }
 
 // UnsetSecret performs an optimistic read-modify-write that survives concurrent
 // writers. Returns nil if the key was already absent.
-func (p *AWSProvider) UnsetSecret(ctx context.Context, appName string, key string) error {
+func (p *AWSProvider) UnsetSecret(ctx context.Context, appName, key string) error {
 	return p.mutateSecrets(ctx, appName, func(s map[string]string) (bool, error) {
 		if _, ok := s[key]; !ok {
-			return false, nil // no-op
+			return false, nil // no-op.
 		}
+
 		delete(s, key)
+
 		return true, nil
 	})
 }
@@ -55,6 +58,7 @@ func (p *AWSProvider) UnsetSecret(ctx context.Context, appName string, key strin
 // that does not exist) skips the write entirely.
 func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate func(map[string]string) (bool, error)) error {
 	const maxAttempts = 5
+
 	client := secretsmanager.NewFromConfig(p.cfg)
 	secretName := p.secretName(appName)
 
@@ -68,6 +72,7 @@ func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate 
 		if mErr != nil {
 			return mErr
 		}
+
 		if !changed {
 			return nil
 		}
@@ -78,9 +83,11 @@ func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate 
 		if err != nil {
 			return err
 		}
+
 		if latestVersion != versionId {
 			p.log.Warn("Concurrent write detected on %s (version %s → %s), retrying (%d/%d)...",
 				secretName, versionId, latestVersion, attempt, maxAttempts)
+
 			continue
 		}
 
@@ -91,8 +98,10 @@ func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate 
 		if err := p.writeSecretBlob(ctx, client, secretName, current); err != nil {
 			return err
 		}
+
 		return nil
 	}
+
 	return fmt.Errorf("mutateSecrets: exceeded %d attempts due to concurrent writers on %s", maxAttempts, secretName)
 }
 
@@ -104,10 +113,10 @@ func (p *AWSProvider) fetchSecretBlob(ctx context.Context, client *secretsmanage
 		SecretId: aws.String(secretName),
 	})
 	if err != nil {
-		var notFound *smTypes.ResourceNotFoundException
-		if errors.As(err, &notFound) {
+		if _, ok := errors.AsType[*smTypes.ResourceNotFoundException](err); ok {
 			return map[string]string{}, "", nil
 		}
+
 		return nil, "", fmt.Errorf("fetch secret %s: %w", secretName, err)
 	}
 
@@ -120,9 +129,11 @@ func (p *AWSProvider) fetchSecretBlob(ctx context.Context, client *secretsmanage
 	if err := json.Unmarshal([]byte(*out.SecretString), &secrets); err != nil {
 		return nil, "", fmt.Errorf("unmarshal secret %s: %w", secretName, err)
 	}
+
 	if secrets == nil {
 		secrets = map[string]string{}
 	}
+
 	return secrets, versionId, nil
 }
 
@@ -133,6 +144,7 @@ func (p *AWSProvider) fetchSecretsWithVersion(ctx context.Context, client *secre
 func (p *AWSProvider) GetSecrets(ctx context.Context, appName string) (map[string]string, error) {
 	client := secretsmanager.NewFromConfig(p.cfg)
 	secrets, _, err := p.fetchSecretBlob(ctx, client, p.secretName(appName))
+
 	return secrets, err
 }
 
@@ -151,6 +163,7 @@ func (p *AWSProvider) UpdateSecrets(ctx context.Context, appName string, secrets
 	// false diffs.
 	if existing, getErr := p.GetSecrets(ctx, appName); getErr == nil && secretsEqual(existing, secrets) {
 		p.log.Info("Secrets unchanged, skipping write to AWS.")
+
 		return nil
 	}
 
@@ -166,6 +179,7 @@ func (p *AWSProvider) writeSecretBlob(ctx context.Context, client *secretsmanage
 	if err != nil {
 		return fmt.Errorf("failed to marshal secrets: %w", err)
 	}
+
 	strVal := string(secretString)
 
 	updateIn := &secretsmanager.UpdateSecretInput{
@@ -182,12 +196,13 @@ func (p *AWSProvider) writeSecretBlob(ctx context.Context, client *secretsmanage
 	if err == nil {
 		p.refreshAuditTags(ctx, client, secretName)
 		p.log.Info("Secrets successfully synced to AWS.")
+
 		return nil
 	}
 
-	var notFound *smTypes.ResourceNotFoundException
-	if errors.As(err, &notFound) {
+	if _, ok := errors.AsType[*smTypes.ResourceNotFoundException](err); ok {
 		p.log.Info("Secret %s does not exist, creating...", secretName)
+
 		createIn := &secretsmanager.CreateSecretInput{
 			Name:         aws.String(secretName),
 			SecretString: aws.String(strVal),
@@ -196,25 +211,32 @@ func (p *AWSProvider) writeSecretBlob(ctx context.Context, client *secretsmanage
 		if p.secretsKmsKeyId != "" {
 			createIn.KmsKeyId = aws.String(p.secretsKmsKeyId)
 		}
+
 		if _, createErr := client.CreateSecret(ctx, createIn); createErr != nil {
 			return fmt.Errorf("failed to create secret: %w", createErr)
 		}
+
 		p.log.Info("Secrets successfully synced to AWS.")
+
 		return nil
 	}
 
 	if isSecretMarkedForDeletion(err) {
 		p.log.Info("Secret %s is marked for deletion. Restoring...", secretName)
+
 		if _, restoreErr := client.RestoreSecret(ctx, &secretsmanager.RestoreSecretInput{
 			SecretId: aws.String(secretName),
 		}); restoreErr != nil {
 			return fmt.Errorf("failed to restore secret: %w", restoreErr)
 		}
+
 		if _, retryErr := client.UpdateSecret(ctx, updateIn); retryErr != nil {
 			return fmt.Errorf("failed to update secret after restoration: %w", retryErr)
 		}
+
 		p.refreshAuditTags(ctx, client, secretName)
 		p.log.Info("Secrets successfully synced to AWS.")
+
 		return nil
 	}
 
@@ -253,9 +275,11 @@ func sanitizeTagValue(v string) string {
 	if v == "" {
 		return "unknown"
 	}
+
 	if len(v) > 256 {
 		return v[:256]
 	}
+
 	return v
 }
 
@@ -268,10 +292,11 @@ func isSecretMarkedForDeletion(err error) bool {
 	if err == nil {
 		return false
 	}
-	var invalidReq *smTypes.InvalidRequestException
-	if !errors.As(err, &invalidReq) {
+
+	if _, ok := errors.AsType[*smTypes.InvalidRequestException](err); !ok {
 		return false
 	}
+
 	return strings.Contains(err.Error(), "marked for deletion")
 }
 
@@ -280,10 +305,12 @@ func secretsEqual(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false
 	}
+
 	for k, v := range a {
 		if bv, ok := b[k]; !ok || bv != v {
 			return false
 		}
 	}
+
 	return true
 }

@@ -1,4 +1,4 @@
-// Package config provides all the config state nextdeploy needs
+// Package config provides all the config state nextdeploy needs.
 package config
 
 import (
@@ -47,14 +47,17 @@ func LoadConfig(filePath string) (*types.DaemonConfig, error) {
 		file, err := os.Open(filePath)
 		if err == nil {
 			defer file.Close()
+
 			decoder := json.NewDecoder(file)
-			if err = decoder.Decode(config); err != nil {
+			err = decoder.Decode(config)
+			if err != nil {
 				return nil, err
 			}
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
 	}
+
 	return config, nil
 }
 
@@ -75,6 +78,7 @@ func EnsureSecuritySecret(configPath string, cfg *types.DaemonConfig) (bool, err
 	if _, err := rand.Read(buf); err != nil {
 		return false, fmt.Errorf("generate security secret: %w", err)
 	}
+
 	cfg.SecuritySecret = hex.EncodeToString(buf)
 
 	if configPath == "" {
@@ -85,13 +89,16 @@ func EnsureSecuritySecret(configPath string, cfg *types.DaemonConfig) (bool, err
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		return true, fmt.Errorf("create config dir: %w", err)
 	}
+
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return true, fmt.Errorf("marshal config: %w", err)
 	}
+
 	if err := os.WriteFile(configPath, data, 0o600); err != nil {
 		return true, fmt.Errorf("persist config with generated secret: %w", err)
 	}
+
 	return true, nil
 }
 
@@ -101,9 +108,11 @@ func ReadConfigInServer(path string) (*config.NextDeployConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config file not found: %w", err)
 	}
+
 	var cfg config.NextDeployConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid config format: %w", err)
 	}
+
 	return &cfg, nil
 }

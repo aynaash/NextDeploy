@@ -17,9 +17,11 @@ import (
 
 func TestInspectWorkerOutput_EmptyFileFails(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "worker.mjs")
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+	err := os.WriteFile(empty, nil, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, _, _, err := inspectWorkerOutput(empty); err == nil {
 		t.Fatal("expected error for 0-byte worker bundle")
 	}
@@ -61,18 +63,23 @@ func TestBuildCompatibilityReport_TracksBuiltinsWarningsAndCapabilities(t *testi
 	if report.MinCompatibilityDate != minNextServerCompatDate {
 		t.Errorf("MinCompatibilityDate = %q, want %q", report.MinCompatibilityDate, minNextServerCompatDate)
 	}
+
 	if len(report.NativeBuiltins) != 3 || report.NativeBuiltins[0] != "crypto" || report.NativeBuiltins[1] != "net" || report.NativeBuiltins[2] != "process" {
 		t.Errorf("unexpected NativeBuiltins: %v", report.NativeBuiltins)
 	}
+
 	if len(report.PartialBuiltins) != 1 || report.PartialBuiltins[0] != "net" {
 		t.Errorf("unexpected PartialBuiltins: %v", report.PartialBuiltins)
 	}
+
 	if len(report.StubbedAppModules) != 1 || report.StubbedAppModules[0].Specifier != "child_process" {
 		t.Errorf("unexpected StubbedAppModules: %+v", report.StubbedAppModules)
 	}
+
 	if len(report.StubbedFrameworkModules) != 1 || report.StubbedFrameworkModules[0].Specifier != "worker_threads" {
 		t.Errorf("unexpected StubbedFrameworkModules: %+v", report.StubbedFrameworkModules)
 	}
+
 	if len(report.TrimmedPackages) != 1 || report.TrimmedPackages[0].Specifier != "sharp" {
 		t.Errorf("unexpected TrimmedPackages: %+v", report.TrimmedPackages)
 	}
@@ -90,12 +97,15 @@ func TestBuildCompatibilityReport_TracksBuiltinsWarningsAndCapabilities(t *testi
 
 	// Verify legacy engine marks PPR as unsupported while nextserver marks it conditional.
 	legacyCaps := evaluateFeatureCapabilities(nextcompile.EngineLegacy, features, nil)
+
 	var legacyPPR FeatureCapability
+
 	for _, c := range legacyCaps {
 		if c.Feature == "ppr" {
 			legacyPPR = c
 		}
 	}
+
 	if legacyPPR.Status != CapabilityUnsupported {
 		t.Errorf("expected legacy PPR status unsupported, got %q", legacyPPR.Status)
 	}
@@ -135,12 +145,14 @@ module.exports = class NextNodeServer {
 	}
 
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle: %v", err)
 	}
 
 	reportPath := filepath.Join(filepath.Dir(workerOut), "_nextdeploy", "compat-report.json")
+
 	raw, err := os.ReadFile(reportPath) // #nosec G304
 	if err != nil {
 		t.Fatalf("read compat-report.json: %v", err)
@@ -150,21 +162,27 @@ module.exports = class NextNodeServer {
 	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatalf("unmarshal compat-report.json: %v", err)
 	}
+
 	if report.Engine != "nextserver" {
 		t.Errorf("Engine = %q, want nextserver", report.Engine)
 	}
+
 	if len(report.BundleSHA256) != 64 {
 		t.Errorf("BundleSHA256 len = %d, want 64", len(report.BundleSHA256))
 	}
+
 	if report.BundleBytes <= 0 || report.BundleGzipBytes <= 0 {
 		t.Errorf("invalid bundle sizes: raw=%d gzip=%d", report.BundleBytes, report.BundleGzipBytes)
 	}
+
 	foundChildProcess := false
+
 	for _, m := range report.StubbedAppModules {
 		if m.Specifier == "child_process" {
 			foundChildProcess = true
 		}
 	}
+
 	if !foundChildProcess {
 		t.Errorf("expected child_process in StubbedAppModules, got %+v", report.StubbedAppModules)
 	}

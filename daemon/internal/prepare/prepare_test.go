@@ -15,7 +15,7 @@ import (
 func installEverything(h *fakeHost, cmd string) {
 	switch {
 	case strings.HasPrefix(cmd, "touch "):
-		for _, path := range strings.Fields(strings.TrimPrefix(cmd, "touch ")) {
+		for path := range strings.FieldsSeq(strings.TrimPrefix(cmd, "touch ")) {
 			if _, ok := h.files[path]; !ok {
 				h.files[path] = nil
 			}
@@ -55,6 +55,7 @@ func installEverything(h *fakeHost, cmd string) {
 		for _, b := range []string{"curl", "tar", "unzip"} {
 			h.bins[b] = "/usr/bin/" + b
 		}
+
 		if strings.Contains(cmd, "fail2ban") {
 			h.bins["fail2ban-client"] = "/usr/bin/fail2ban-client"
 		}
@@ -77,11 +78,12 @@ func installEverything(h *fakeHost, cmd string) {
 		f := strings.Fields(cmd)
 		h.groups[f[len(f)-1]] = true
 	}
+
 	if strings.HasPrefix(cmd, "useradd ") {
 		f := strings.Fields(cmd)
 		h.users[f[len(f)-1]] = true
 	}
-	// usermod -aG <group> <user>
+	// usermod -aG <group> <user>.
 	if strings.HasPrefix(cmd, "usermod -aG ") {
 		f := strings.Fields(cmd)
 		if len(f) == 4 {
@@ -109,6 +111,7 @@ func TestDetectPackageManager(t *testing.T) {
 			for _, b := range c.bins {
 				h.bins[b] = "/usr/bin/" + b
 			}
+
 			if got := DetectPackageManager(h); got != c.want {
 				t.Errorf("DetectPackageManager = %q, want %q", got, c.want)
 			}
@@ -142,10 +145,12 @@ func TestPrepareProvisionsABareHost(t *testing.T) {
 	if !h.groups[ServiceGroup] || !h.users[ServiceUser] {
 		t.Error("service user/group were not created")
 	}
+
 	for _, d := range []string{AppRoot, AppsDir, UploadsDir, TmpDir} {
 		if !h.dirs[d] {
 			t.Errorf("directory %s was not created", d)
 		}
+
 		if got := h.owners[d]; got != ServiceUser+":"+ServiceGroup {
 			t.Errorf("%s owned by %q, want %s:%s", d, got, ServiceUser, ServiceGroup)
 		}
@@ -169,6 +174,7 @@ func TestPrepareInstallsEveryPackageManagerTheDaemonCanEmit(t *testing.T) {
 			t.Errorf("%s is not at %s/%s — an app using it would ship then fail to start", pm, BinDir, pm)
 		}
 	}
+
 	if h.Exists(BinDir+"/bun") || len(h.commandsMatching("bun.sh/install")) > 0 {
 		t.Error("prepare should not install Bun on the server")
 	}
@@ -181,9 +187,11 @@ func TestPrepareIsIdempotent(t *testing.T) {
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("first run failed:\n%s", report.Summary())
 	}
+
 	firstRunCommands := len(h.ran)
 
 	h.ran = nil
+
 	report := Run(h, Options{}, io.Discard)
 	if report.Failed() {
 		t.Fatalf("second run failed:\n%s", report.Summary())
@@ -195,9 +203,11 @@ func TestPrepareIsIdempotent(t *testing.T) {
 	if skipped == 0 {
 		t.Fatal("second run skipped nothing — check-before-change is not working")
 	}
+
 	if ok > 2 {
 		t.Errorf("second run re-applied %d steps, want at most 2 (index refresh and Caddy log reconciliation):\n%s", ok, report.Summary())
 	}
+
 	if len(h.ran) >= firstRunCommands {
 		t.Errorf("second run issued %d commands vs %d on a bare host — not converging", len(h.ran), firstRunCommands)
 	}
@@ -215,9 +225,11 @@ func TestPrepareStopsAtFirstRequiredFailure(t *testing.T) {
 	if !report.Failed() {
 		t.Fatal("a failed groupadd should fail the run")
 	}
+
 	if len(h.commandsMatching("useradd")) != 0 {
 		t.Error("run continued to useradd after the group step failed")
 	}
+
 	last := report.Results[len(report.Results)-1]
 	if last.Status != StatusFailed || !strings.Contains(last.Name, "group") {
 		t.Errorf("last result should be the failed group step, got %+v", last)
@@ -234,6 +246,7 @@ func TestPrepareOptionalFailureWarnsButContinues(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("an optional step failure must not fail the run:\n%s", report.Summary())
 	}
+
 	_, _, warned, _ := report.Counts()
 	if warned != 1 {
 		t.Errorf("warned = %d, want 1", warned)
@@ -256,10 +269,12 @@ func TestPrepareWritesHardeningConfigs(t *testing.T) {
 	if _, ok := h.files["/etc/logrotate.d/caddy"]; !ok {
 		t.Error("no logrotate policy — Caddy/Coraza logs would grow unbounded")
 	}
+
 	nextdeploydLR, ok := h.files["/etc/logrotate.d/nextdeployd"]
 	if !ok {
 		t.Fatal("no logrotate policy — nextdeployd logs would grow unbounded")
 	}
+
 	if !strings.Contains(string(nextdeploydLR), "/var/log/nextdeployd/*.log") || !strings.Contains(string(nextdeploydLR), "copytruncate") {
 		t.Errorf("unexpected nextdeployd logrotate policy:\n%s", nextdeploydLR)
 	}
@@ -269,6 +284,7 @@ func TestPrepareWritesHardeningConfigs(t *testing.T) {
 	if !ok {
 		t.Fatal("no Coraza WAF jail — WAF blocks would never reach fail2ban")
 	}
+
 	if !strings.Contains(string(waf), "/var/log/caddy/audit.log") {
 		t.Errorf("WAF jail does not read audit.log:\n%s", waf)
 	}
@@ -279,18 +295,21 @@ func TestPrepareInstallsFail2banRatherThanWarningAboutIt(t *testing.T) {
 	// absent, so on any host that didn't ship it the ban-on-abuse layer was
 	// quietly off while prepare reported success.
 	h := aptHost()
-	h.onRun = installEverything // fail2ban-client is NOT pre-seeded
+	h.onRun = installEverything // fail2ban-client is NOT pre-seeded.
 
 	report := Run(h, Options{}, io.Discard)
 	if report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if len(h.commandsMatching("fail2ban")) == 0 {
 		t.Fatal("prepare never tried to install fail2ban")
 	}
+
 	if _, ok := h.files["/etc/fail2ban/jail.d/caddy-waf.conf"]; !ok {
 		t.Error("jails were not installed after fail2ban was")
 	}
+
 	_, _, warned, _ := report.Counts()
 	if warned != 0 {
 		t.Errorf("a host where fail2ban installs cleanly should not warn:\n%s", report.Summary())
@@ -308,6 +327,7 @@ func TestPrepareWarnsWhenFail2banCannotBeInstalled(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("a failed fail2ban install must not fail the run:\n%s", report.Summary())
 	}
+
 	_, _, warned, _ := report.Counts()
 	if warned == 0 {
 		t.Error("a failed fail2ban install should warn, not pass silently")
@@ -319,9 +339,11 @@ func TestPrepareSkipOptions(t *testing.T) {
 		h := aptHost()
 		h.onRun = installEverything
 		Run(h, Options{SkipRuntimes: true}, io.Discard)
+
 		if len(h.commandsMatching("nodesource")) != 0 {
 			t.Error("SkipRuntimes still installed Node")
 		}
+
 		if !h.dirs[CaddyLogDir] {
 			t.Error("SkipRuntimes should not skip hardening")
 		}
@@ -331,12 +353,15 @@ func TestPrepareSkipOptions(t *testing.T) {
 		h := aptHost()
 		h.onRun = installEverything
 		Run(h, Options{SkipHardening: true}, io.Discard)
+
 		if _, ok := h.files["/etc/logrotate.d/caddy"]; ok {
 			t.Error("SkipHardening still wrote the logrotate policy")
 		}
+
 		if _, ok := h.files["/etc/logrotate.d/nextdeployd"]; ok {
 			t.Error("SkipHardening still wrote the nextdeployd logrotate policy")
 		}
+
 		if len(h.commandsMatching("nodesource")) == 0 {
 			t.Error("SkipHardening should not skip runtimes")
 		}
@@ -344,11 +369,13 @@ func TestPrepareSkipOptions(t *testing.T) {
 }
 
 func TestPrepareOnHostWithNoPackageManager(t *testing.T) {
-	h := newFakeHost() // no apt/dnf/yum
+	h := newFakeHost() // no apt/dnf/yum.
+
 	report := Run(h, Options{}, io.Discard)
 	if !report.Failed() {
 		t.Fatal("a host with no package manager should fail, not silently half-provision")
 	}
+
 	if !strings.Contains(report.Summary(), "apt/dnf/yum") {
 		t.Errorf("failure should name the supported managers:\n%s", report.Summary())
 	}
@@ -358,10 +385,12 @@ func TestLinkIntoBinDirReportsMissingBinary(t *testing.T) {
 	// A silent skip here would leave a systemd unit pointing at a path that
 	// does not exist — the deferred failure this whole package exists to stop.
 	h := newFakeHost()
+
 	err := linkIntoBinDir(h, "pnpm")
 	if err == nil {
 		t.Fatal("linking a binary that isn't on PATH should error")
 	}
+
 	if !strings.Contains(err.Error(), BinDir) {
 		t.Errorf("error should name the target dir: %v", err)
 	}
@@ -369,10 +398,13 @@ func TestLinkIntoBinDirReportsMissingBinary(t *testing.T) {
 
 func TestLinkIntoBinDirIsANoOpWhenAlreadyLinked(t *testing.T) {
 	h := newFakeHost()
+
 	h.files[BinDir+"/pnpm"] = []byte("symlink")
-	if err := linkIntoBinDir(h, "pnpm"); err != nil {
+	err := linkIntoBinDir(h, "pnpm")
+	if err != nil {
 		t.Fatalf("already-linked should be a no-op, got %v", err)
 	}
+
 	if len(h.ran) != 0 {
 		t.Errorf("already-linked issued commands: %v", h.ran)
 	}
@@ -380,22 +412,28 @@ func TestLinkIntoBinDirIsANoOpWhenAlreadyLinked(t *testing.T) {
 
 func TestGeoStepsInstallDatabaseAndCron(t *testing.T) {
 	h := aptHost()
+
 	h.onRun = installEverything
 	if report := Run(h, Options{}, io.Discard); report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}
+
 	if string(h.files[GeoCronPath]) != geoCron {
 		t.Errorf("geo cron not installed")
 	}
+
 	found := false
+
 	for _, c := range h.ran {
 		if strings.Contains(c, "nextdeployd geoip update --path="+GeoDBPath) {
 			found = true
 		}
 	}
+
 	if !found {
 		t.Errorf("geoip update was never run; cmds=%v", h.ran)
 	}
+
 	if traffic.DefaultGeoDBPath != GeoDBPath {
 		t.Errorf("prepare installs %s but traffic reads %s", GeoDBPath, traffic.DefaultGeoDBPath)
 	}

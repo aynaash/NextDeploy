@@ -28,9 +28,11 @@ func (p *CloudflareProvider) ensureVectorizeIndex(ctx context.Context, decl conf
 	if decl.Name == "" {
 		return "", errors.New("vectorize: name is required")
 	}
+
 	if decl.Dimensions <= 0 {
 		return "", fmt.Errorf("vectorize %q: dimensions must be > 0", decl.Name)
 	}
+
 	metric, err := normalizeVectorizeMetric(decl.Metric)
 	if err != nil {
 		return "", fmt.Errorf("vectorize %q: %w", decl.Name, err)
@@ -46,16 +48,21 @@ func (p *CloudflareProvider) ensureVectorizeIndex(ctx context.Context, decl conf
 				decl.Name, decl.Dimensions, existing.Config.Dimensions,
 			)
 		}
+
 		if existing.Config.Metric != metric {
 			return "", fmt.Errorf(
 				"vectorize %q drift: declared metric=%q, existing=%q. Vectorize metric is immutable",
 				decl.Name, metric, existing.Config.Metric,
 			)
 		}
+
 		p.log.Info("Vectorize index already exists: %s (dims=%d, metric=%s)", decl.Name, existing.Config.Dimensions, existing.Config.Metric)
-		if err := p.reconcileVectorizeMetadataIndexes(ctx, decl.Name, decl.MetadataIndexes); err != nil {
+
+		err := p.reconcileVectorizeMetadataIndexes(ctx, decl.Name, decl.MetadataIndexes)
+		if err != nil {
 			return "", err
 		}
+
 		return decl.Name, nil
 	}
 
@@ -75,15 +82,19 @@ func (p *CloudflareProvider) ensureVectorizeIndex(ctx context.Context, decl conf
 	if decl.Description != "" {
 		createParams.Description = cloudflare.F(decl.Description)
 	}
+
 	created, err := p.cf.Vectorize.Indexes.New(ctx, createParams)
 	if err != nil {
 		return "", fmt.Errorf("vectorize %q: create: %w", decl.Name, err)
 	}
+
 	p.markCreated("vectorize", decl.Name)
 	p.log.Info("Vectorize index created: %s (dims=%d, metric=%s)", created.Name, decl.Dimensions, metric)
+
 	if err := p.reconcileVectorizeMetadataIndexes(ctx, created.Name, decl.MetadataIndexes); err != nil {
 		return "", err
 	}
+
 	return created.Name, nil
 }
 
@@ -91,22 +102,27 @@ func (p *CloudflareProvider) missingVectorizeMetadataIndexes(ctx context.Context
 	if len(desired) == 0 {
 		return nil, nil
 	}
+
 	resp, err := p.cf.Vectorize.Indexes.MetadataIndex.List(ctx, indexName, vectorize.IndexMetadataIndexListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	existing := make(map[string]string, len(resp.MetadataIndexes))
 	for _, idx := range resp.MetadataIndexes {
 		existing[idx.PropertyName] = strings.ToLower(string(idx.IndexType))
 	}
+
 	var missing []config.CFVectorizeMetaIndex
+
 	for _, d := range desired {
 		if existing[d.PropertyName] != strings.ToLower(strings.TrimSpace(d.Type)) {
 			missing = append(missing, d)
 		}
 	}
+
 	return missing, nil
 }
 
@@ -114,10 +130,12 @@ func (p *CloudflareProvider) reconcileVectorizeMetadataIndexes(ctx context.Conte
 	if len(desired) == 0 {
 		return nil
 	}
+
 	missing, err := p.missingVectorizeMetadataIndexes(ctx, indexName, desired)
 	if err != nil {
 		return fmt.Errorf("vectorize %q list metadata indexes: %w", indexName, err)
 	}
+
 	for _, m := range missing {
 		if _, err := p.cf.Vectorize.Indexes.MetadataIndex.New(ctx, indexName, vectorize.IndexMetadataIndexNewParams{
 			AccountID:    cloudflare.F(p.accountID),
@@ -126,8 +144,10 @@ func (p *CloudflareProvider) reconcileVectorizeMetadataIndexes(ctx context.Conte
 		}); err != nil {
 			return fmt.Errorf("vectorize %q create metadata index %q: %w", indexName, m.PropertyName, err)
 		}
+
 		p.log.Info("Vectorize %s: created metadata index %s (%s)", indexName, m.PropertyName, m.Type)
 	}
+
 	return nil
 }
 

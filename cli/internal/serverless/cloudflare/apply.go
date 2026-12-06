@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -26,11 +27,14 @@ func (p *CloudflareProvider) Apply(ctx context.Context, cfg *config.NextDeployCo
 	if err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}
+
 	if plan.HasDrift() {
-		return plan, fmt.Errorf("immutable drift detected — resolve it before applying (see plan)")
+		return plan, errors.New("immutable drift detected — resolve it before applying (see plan)")
 	}
+
 	if err := p.ProvisionResources(ctx, cfg); err != nil {
 		return plan, fmt.Errorf("provision: %w", err)
 	}
+
 	return plan, nil
 }

@@ -34,6 +34,7 @@ func TestCredstore_RoundTripAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(vps): %v", err)
 	}
+
 	if !reflect.DeepEqual(gotVPS, vpsFields) {
 		t.Fatalf("Load(vps) = %v, want %v", gotVPS, vpsFields)
 	}
@@ -42,6 +43,7 @@ func TestCredstore_RoundTripAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(vps-staging): %v", err)
 	}
+
 	if !reflect.DeepEqual(gotStaging, stagingFields) {
 		t.Fatalf("Load(vps-staging) = %v, want %v", gotStaging, stagingFields)
 	}
@@ -50,7 +52,9 @@ func TestCredstore_RoundTripAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List(): %v", err)
 	}
+
 	sort.Strings(providers)
+
 	wantProviders := []string{"vps", "vps-staging"}
 	if !reflect.DeepEqual(providers, wantProviders) {
 		t.Fatalf("List() = %v, want %v", providers, wantProviders)
@@ -59,6 +63,7 @@ func TestCredstore_RoundTripAndDelete(t *testing.T) {
 	if err := Delete("vps-staging"); err != nil {
 		t.Fatalf("Delete(vps-staging): %v", err)
 	}
+
 	if _, err := Load("vps-staging"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Load after Delete = %v, want ErrNotFound", err)
 	}
@@ -83,13 +88,17 @@ func TestCredstore_RejectsInvalidProviderNames(t *testing.T) {
 	}
 
 	for _, name := range invalid {
-		if err := Save(name, map[string]string{"host": "1.2.3.4"}); err == nil {
+		err := Save(name, map[string]string{"host": "1.2.3.4"})
+		if err == nil {
 			t.Errorf("Save(%q) succeeded, want error", name)
 		}
+
 		if _, err := Load(name); err == nil {
 			t.Errorf("Load(%q) succeeded, want error", name)
 		}
-		if err := Delete(name); err == nil {
+
+		err = Delete(name)
+		if err == nil {
 			t.Errorf("Delete(%q) succeeded, want error", name)
 		}
 	}

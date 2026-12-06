@@ -29,6 +29,7 @@ func TestServerHost(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ServerHost(production) returned error: %v", err)
 		}
+
 		if got != "203.0.113.10" {
 			t.Errorf("ServerHost(production) = %q, want the host 203.0.113.10", got)
 		}
@@ -39,6 +40,7 @@ func TestServerHost(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ServerHost(staging) returned error: %v", err)
 		}
+
 		if got != "staging.example.com" {
 			t.Errorf("ServerHost(staging) = %q, want staging.example.com", got)
 		}
@@ -49,9 +51,11 @@ func TestServerHost(t *testing.T) {
 		if err == nil {
 			t.Fatalf("ServerHost(nope) = %q, want an error", got)
 		}
+
 		if got != "" {
 			t.Errorf("ServerHost(nope) returned %q alongside its error; want empty", got)
 		}
+
 		if !strings.Contains(err.Error(), "nope") {
 			t.Errorf("error %q does not name the missing server", err)
 		}
@@ -78,10 +82,12 @@ func TestServerHost(t *testing.T) {
 				},
 			},
 		}
+
 		_, err := unresolved.ServerHost("production")
 		if err == nil {
 			t.Fatal("ServerHost succeeded on unresolved ${VPS_HOST}; want error")
 		}
+
 		for _, want := range []string{"VPS_HOST", "nextdeploy creds set vps"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q missing %q", err.Error(), want)
@@ -99,10 +105,12 @@ func TestWithSSH_FailsEarlyOnUnresolvedHost(t *testing.T) {
 		},
 		sshClients: make(map[string]*SSHClient),
 	}
+
 	err := WithSSH()(s)
 	if err == nil {
 		t.Fatal("WithSSH succeeded on unresolved ${VPS_HOST}; want error")
 	}
+
 	for _, want := range []string{"VPS_HOST", "nextdeploy creds set vps"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("WithSSH error %q missing %q", err.Error(), want)

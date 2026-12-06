@@ -81,21 +81,24 @@ func TestIndexByte(t *testing.T) {
 // argv and the TURBOPACK env var to recordPath, then exits with exitCode.
 func fakeNext(t *testing.T, dir, recordPath string, exitCode int) {
 	t.Helper()
+
 	binDir := filepath.Join(dir, "node_modules", ".bin")
-	if err := os.MkdirAll(binDir, 0o750); err != nil {
+	err := os.MkdirAll(binDir, 0o750)
+	if err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+
 	script := "#!/bin/sh\n" +
 		"echo \"argv=$*\" > " + recordPath + "\n" +
 		"echo \"TURBOPACK=${TURBOPACK}\" >> " + recordPath + "\n" +
 		"exit " + strconv.Itoa(exitCode) + "\n"
 	// #nosec G306 -- fake next binary must be executable for the test to run it
-	if err := os.WriteFile(filepath.Join(binDir, "next"), []byte(script), 0o755); err != nil {
+	err = os.WriteFile(filepath.Join(binDir, "next"), []byte(script), 0o755)
+	if err != nil {
 		t.Fatalf("write fake next: %v", err)
 	}
 }
 
-//nolint:gocyclo // table-driven build test; branch count reflects the cases covered, not real complexity
 func TestRun(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake next binary is a /bin/sh script")
@@ -110,6 +113,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("missing next binary", func(t *testing.T) {
 		dir := t.TempDir()
+
 		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric})
 		if err == nil || !strings.Contains(err.Error(), "node_modules/.bin/next not found") {
 			t.Fatalf("want missing-binary error, got %v", err)
@@ -121,13 +125,17 @@ func TestRun(t *testing.T) {
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 0)
 		t.Setenv("TURBOPACK", "1")
-		if err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetCloudflareWorker}); err != nil {
+
+		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetCloudflareWorker})
+		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
+
 		out := readFile(t, rec)
 		if !strings.Contains(out, "argv=build --webpack") {
 			t.Fatalf("argv = %q, want build --webpack", out)
 		}
+
 		if !strings.Contains(out, "TURBOPACK=\n") && !strings.HasSuffix(strings.TrimRight(out, "\n"), "TURBOPACK=") {
 			t.Fatalf("expected TURBOPACK scrubbed (empty), got %q", out)
 		}
@@ -137,9 +145,12 @@ func TestRun(t *testing.T) {
 		dir := t.TempDir()
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 0)
-		if err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric}); err != nil {
+
+		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric})
+		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
+
 		if out := readFile(t, rec); !strings.Contains(out, "argv=build\n") {
 			t.Fatalf("argv = %q, want plain build", out)
 		}
@@ -149,9 +160,12 @@ func TestRun(t *testing.T) {
 		dir := t.TempDir()
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 0)
-		if err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric, ExtraArgs: []string{"--debug"}}); err != nil {
+
+		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric, ExtraArgs: []string{"--debug"}})
+		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
+
 		if out := readFile(t, rec); !strings.Contains(out, "argv=build --debug") {
 			t.Fatalf("argv = %q, want build --debug", out)
 		}
@@ -161,20 +175,24 @@ func TestRun(t *testing.T) {
 		dir := t.TempDir()
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 1)
+
 		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric})
 		if err == nil || !strings.Contains(err.Error(), "next build failed") {
 			t.Fatalf("want next build failed, got %v", err)
 		}
 	})
 
-	t.Run("cancelled context", func(t *testing.T) {
+	t.Run("canceled context", func(t *testing.T) {
 		dir := t.TempDir()
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 0)
+
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := Run(ctx, Opts{ProjectDir: dir, Target: TargetGeneric}); err == nil {
-			t.Fatal("want error from cancelled context, got nil")
+
+		err := Run(ctx, Opts{ProjectDir: dir, Target: TargetGeneric})
+		if err == nil {
+			t.Fatal("want error from canceled context, got nil")
 		}
 	})
 }
@@ -182,15 +200,18 @@ func TestRun(t *testing.T) {
 func TestResolveNextBinary(t *testing.T) {
 	t.Run("finds local bin", func(t *testing.T) {
 		dir := t.TempDir()
+
 		binDir := filepath.Join(dir, "node_modules", ".bin")
 		if err := os.MkdirAll(binDir, 0o750); err != nil {
 			t.Fatal(err)
 		}
+
 		bin := filepath.Join(binDir, "next")
 		// #nosec G306 -- fake next binary must be executable for the test to run it
 		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+
 		got, err := resolveNextBinary(dir)
 		if err != nil || got != bin {
 			t.Fatalf("resolveNextBinary = %q, %v; want %q, nil", got, err, bin)
@@ -202,7 +223,9 @@ func TestResolveNextBinary(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "node_modules", ".bin", "next"), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", t.TempDir()) // no npx
+
+		t.Setenv("PATH", t.TempDir()) // no npx.
+
 		_, err := resolveNextBinary(dir)
 		if err == nil {
 			t.Fatal("want error when .bin/next is a directory")
@@ -216,7 +239,9 @@ func TestResolveNextBinary(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(npxDir, "npx"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+
 		t.Setenv("PATH", npxDir)
+
 		_, err := resolveNextBinary(dir)
 		if err == nil || !strings.Contains(err.Error(), "install") {
 			t.Fatalf("want install hint, got %v", err)
@@ -226,6 +251,7 @@ func TestResolveNextBinary(t *testing.T) {
 	t.Run("missing without npx", func(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv("PATH", t.TempDir())
+
 		_, err := resolveNextBinary(dir)
 		if err == nil || !strings.Contains(err.Error(), "could not locate") {
 			t.Fatalf("want could-not-locate error, got %v", err)
@@ -235,9 +261,11 @@ func TestResolveNextBinary(t *testing.T) {
 
 func readFile(t *testing.T, p string) string {
 	t.Helper()
+
 	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatalf("read %s: %v", p, err)
 	}
+
 	return string(b)
 }

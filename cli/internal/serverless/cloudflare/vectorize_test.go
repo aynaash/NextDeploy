@@ -26,6 +26,7 @@ func TestNormalizeVectorizeMetric_Accepted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
@@ -41,6 +42,7 @@ func TestNormalizeVectorizeMetric_Rejected(t *testing.T) {
 			if err == nil {
 				t.Fatalf("want error for %q, got nil", in)
 			}
+
 			if !strings.Contains(err.Error(), "unknown metric") {
 				t.Errorf("want 'unknown metric' in error, got %q", err.Error())
 			}

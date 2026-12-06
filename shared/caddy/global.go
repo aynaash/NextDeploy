@@ -29,26 +29,31 @@ const GlobalOptionsMarker = "client_ip_headers CF-Connecting-IP"
 func GlobalOptions() string {
 	var b strings.Builder
 	b.WriteString("{\n\torder coraza_waf first\n\tservers {\n\t\ttrusted_proxies static")
+
 	for _, r := range CloudflareProxyRanges {
 		b.WriteString(" ")
 		b.WriteString(r)
 	}
+
 	b.WriteString("\n\t\t" + GlobalOptionsMarker + " X-Forwarded-For\n\t}\n}\n")
+
 	return b.String()
 }
 
 // UpgradeGlobalOptions rewrites the legacy NextDeploy global block
 // ("{\n\torder coraza_waf first\n}") to GlobalOptions(). Content that already
-// has the marker, or a hand-edited global block it doesn't recognise, is
+// has the marker, or a hand-edited global block it doesn't recognize, is
 // returned unchanged with ok=false so an operator's customisation is never
 // clobbered.
 func UpgradeGlobalOptions(content string) (string, bool) {
 	if strings.Contains(content, GlobalOptionsMarker) {
 		return content, false
 	}
+
 	const legacy = "{\n\torder coraza_waf first\n}\n"
 	if !strings.Contains(content, legacy) {
 		return content, false
 	}
+
 	return strings.Replace(content, legacy, GlobalOptions(), 1), true
 }

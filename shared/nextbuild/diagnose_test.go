@@ -15,17 +15,19 @@ const fixtureProject = "/work/app"
 
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
+
 	data, err := os.ReadFile(filepath.Join("testdata", "build-errors", name))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return string(data)
 }
 
 func TestDiagnoseRealNextOutput(t *testing.T) {
 	cases := []struct {
 		fixture string
-		want    Diagnostic // Message/Hint are checked with Contains
+		want    Diagnostic // Message/Hint are checked with Contains.
 	}{
 		{"type_error.turbopack.txt", Diagnostic{Kind: KindTypeError, File: "app/page.tsx", Line: 1, Column: 7, Code: "TS2322", Message: "Type 'string' is not assignable to type 'number'"}},
 		{"type_error.webpack.txt", Diagnostic{Kind: KindTypeError, File: "app/page.tsx", Line: 1, Column: 7, Code: "TS2322", Message: "not assignable"}},
@@ -61,37 +63,48 @@ func TestDiagnoseRealNextOutput(t *testing.T) {
 			if len(diags) != 1 {
 				t.Fatalf("got %d diagnostics, want 1: %+v", len(diags), diags)
 			}
+
 			got, want := diags[0], c.want
 			if got.Kind != want.Kind {
 				t.Errorf("kind = %q, want %q (%+v)", got.Kind, want.Kind, got)
 			}
+
 			if got.File != want.File {
 				t.Errorf("file = %q, want %q", got.File, want.File)
 			}
+
 			if want.Line != 0 && got.Line != want.Line {
 				t.Errorf("line = %d, want %d", got.Line, want.Line)
 			}
+
 			if want.Column != 0 && got.Column != want.Column {
 				t.Errorf("column = %d, want %d", got.Column, want.Column)
 			}
+
 			if got.Route != want.Route {
 				t.Errorf("route = %q, want %q", got.Route, want.Route)
 			}
+
 			if got.Code != want.Code {
 				t.Errorf("code = %q, want %q", got.Code, want.Code)
 			}
+
 			if !strings.Contains(got.Message, want.Message) {
 				t.Errorf("message = %q, want it to contain %q", got.Message, want.Message)
 			}
+
 			if got.Hint == "" {
 				t.Error("every diagnostic should carry a hint")
 			}
+
 			if want.Hint != "" && !strings.Contains(got.Hint, want.Hint) {
 				t.Errorf("hint = %q, want it to contain %q", got.Hint, want.Hint)
 			}
+
 			if want.DocsURL != "" && got.DocsURL != want.DocsURL {
 				t.Errorf("docs_url = %q, want %q", got.DocsURL, want.DocsURL)
 			}
+
 			if strings.Contains(got.File, "/work/app") {
 				t.Errorf("file should be relative to the project: %q", got.File)
 			}
@@ -102,6 +115,7 @@ func TestDiagnoseRealNextOutput(t *testing.T) {
 func TestDiagnoseOlderNextFormats(t *testing.T) {
 	// Next 14/15 printed type errors as a location line plus "Type error:".
 	out := "Failed to compile.\n\n./app/page.tsx:12:5\nType error: Property 'foo' does not exist on type '{}'.\n\n  10 | x\n"
+
 	d := Diagnose(out, fixtureProject)
 	if len(d) != 1 || d[0].Kind != KindTypeError || d[0].Line != 12 || !strings.Contains(d[0].Message, "Property 'foo'") {
 		t.Fatalf("unexpected: %+v", d)
@@ -110,6 +124,7 @@ func TestDiagnoseOlderNextFormats(t *testing.T) {
 
 func TestDiagnoseMultipleAndDedupe(t *testing.T) {
 	out := "app/a.tsx(1,1): error TS2322: bad\napp/b.tsx(2,2): error TS2551: worse\napp/a.tsx(1,1): error TS2322: bad\n"
+
 	d := Diagnose(out, fixtureProject)
 	if len(d) != 2 || d[1].File != "app/b.tsx" || d[1].Code != "TS2551" {
 		t.Fatalf("unexpected: %+v", d)
@@ -134,10 +149,12 @@ func TestDiagnoseOutOfMemoryAndFallback(t *testing.T) {
 
 func TestDiagnoseScopedPackageHint(t *testing.T) {
 	out := "./app/page.tsx:1:1\nError: Module not found: Can't resolve '@acme/ui/button'\n"
+
 	d := Diagnose(out, fixtureProject)
 	if len(d) != 1 || !strings.Contains(d[0].Hint, "npm install @acme/ui`") {
 		t.Fatalf("unexpected: %+v", d)
 	}
+
 	out = "./app/page.tsx:1:1\nError: Module not found: Can't resolve '@/lib/db'\n"
 	if d := Diagnose(out, fixtureProject); len(d) != 1 || !strings.Contains(d[0].Hint, "doesn't exist") {
 		t.Fatalf("path alias should be treated as a file: %+v", d)
@@ -146,16 +163,17 @@ func TestDiagnoseScopedPackageHint(t *testing.T) {
 
 func TestBuildErrorWrapsAndSummarizes(t *testing.T) {
 	base := errors.New("exit status 1")
+
 	be := NewBuildError(base, readFixture(t, "type_error.turbopack.txt"), fixtureProject)
 	if !errors.Is(be, base) {
 		t.Error("BuildError must unwrap to the exec error")
 	}
+
 	if !strings.Contains(be.Error(), "app/page.tsx:1:7 type_error") {
 		t.Errorf("error string should lead with the diagnostic: %q", be.Error())
 	}
 
-	var target *BuildError
-	if !errors.As(errors.Join(errors.New("generate metadata"), be), &target) {
+	if _, ok := errors.AsType[*BuildError](errors.Join(errors.New("generate metadata"), be)); !ok {
 		t.Error("BuildError should be findable through wrapping")
 	}
 }
@@ -163,6 +181,7 @@ func TestBuildErrorWrapsAndSummarizes(t *testing.T) {
 func TestTailBufferKeepsEnd(t *testing.T) {
 	tb := NewTailBuffer(10)
 	_, _ = tb.Write([]byte("0123456789"))
+
 	_, _ = tb.Write([]byte("abc"))
 	if got := tb.String(); got != "3456789abc" {
 		t.Errorf("got %q", got)

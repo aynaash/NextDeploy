@@ -19,10 +19,12 @@ import (
 // escape the extraction directory ("zip slip").
 func withinDir(dest, p string) bool {
 	dest = filepath.Clean(dest)
+
 	p = filepath.Clean(p)
 	if p == dest {
 		return true
 	}
+
 	return strings.HasPrefix(p, dest+string(os.PathSeparator))
 }
 
@@ -35,7 +37,8 @@ func ExtractTarGz(src, dest string) error {
 	if err != nil {
 		return fmt.Errorf("resolve dest %s: %w", dest, err)
 	}
-	if err := os.MkdirAll(destAbs, 0750); err != nil {
+
+	if err := os.MkdirAll(destAbs, 0o750); err != nil {
 		return fmt.Errorf("mkdir %s: %w", destAbs, err)
 	}
 
@@ -58,6 +61,7 @@ func ExtractTarGz(src, dest string) error {
 		if err == io.EOF {
 			break
 		}
+
 		if err != nil {
 			return fmt.Errorf("read tar entry: %w", err)
 		}
@@ -85,17 +89,19 @@ func ExtractTarGz(src, dest string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0750); err != nil {
+			err := os.MkdirAll(target, 0o750)
+			if err != nil {
 				return fmt.Errorf("mkdir %s: %w", target, err)
 			}
 
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 				return fmt.Errorf("mkdir parent of %s: %w", target, err)
 			}
+
 			mode := hdr.FileInfo().Mode().Perm()
 			if mode == 0 {
-				mode = 0600
+				mode = 0o600
 			}
 			// #nosec G304 — target is validated to be within destAbs above.
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
@@ -105,8 +111,10 @@ func ExtractTarGz(src, dest string) error {
 			// #nosec G110 — decompression bomb is a DoS concern, out of scope here.
 			if _, err := io.Copy(out, tr); err != nil {
 				_ = out.Close()
+
 				return fmt.Errorf("write %s: %w", target, err)
 			}
+
 			if err := out.Close(); err != nil {
 				return fmt.Errorf("close %s: %w", target, err)
 			}
@@ -120,14 +128,19 @@ func ExtractTarGz(src, dest string) error {
 			} else {
 				resolved = filepath.Join(filepath.Dir(target), hdr.Linkname)
 			}
+
 			if !withinDir(destAbs, resolved) {
 				return fmt.Errorf("symlink %q -> %q escapes destination", hdr.Name, hdr.Linkname)
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
+
+			err := os.MkdirAll(filepath.Dir(target), 0o750)
+			if err != nil {
 				return fmt.Errorf("mkdir parent of symlink %s: %w", target, err)
 			}
+
 			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
+			err = os.Symlink(hdr.Linkname, target)
+			if err != nil {
 				return fmt.Errorf("symlink %s: %w", target, err)
 			}
 
@@ -137,11 +150,15 @@ func ExtractTarGz(src, dest string) error {
 			if !withinDir(destAbs, linkTarget) {
 				return fmt.Errorf("hardlink %q -> %q escapes destination", hdr.Name, hdr.Linkname)
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
+
+			err := os.MkdirAll(filepath.Dir(target), 0o750)
+			if err != nil {
 				return fmt.Errorf("mkdir parent of hardlink %s: %w", target, err)
 			}
+
 			_ = os.Remove(target)
-			if err := os.Link(linkTarget, target); err != nil {
+			err = os.Link(linkTarget, target)
+			if err != nil {
 				return fmt.Errorf("hardlink %s: %w", target, err)
 			}
 
@@ -150,27 +167,31 @@ func ExtractTarGz(src, dest string) error {
 			continue
 		}
 	}
+
 	return nil
 }
 
 // CreateTarGz packs srcDir into a gzipped tar at targetTar. Entries are
 // relative to srcDir (no leading dir component). Uses system `tar` when
-// available so behaviour matches `ExtractTarGz`; no pure-Go fallback yet
+// available so behavior matches `ExtractTarGz`; no pure-Go fallback yet
 // because every supported dev/CI host ships tar.
 func CreateTarGz(srcDir, targetTar string) error {
 	absTarget, err := filepath.Abs(targetTar)
 	if err != nil {
 		return err
 	}
+
 	absSrc, err := filepath.Abs(srcDir)
 	if err != nil {
 		return err
 	}
+
 	if info, err := os.Stat(absSrc); err != nil {
 		return fmt.Errorf("tar source %s: %w", absSrc, err)
 	} else if !info.IsDir() {
 		return fmt.Errorf("tar source %s is not a directory", absSrc)
 	}
+
 	if err := os.MkdirAll(filepath.Dir(absTarget), 0o750); err != nil {
 		return fmt.Errorf("mkdir for tar target: %w", err)
 	}
@@ -184,10 +205,12 @@ func CreateTarGz(srcDir, targetTar string) error {
 	// directory — symmetric with ExtractTarGz.
 	// #nosec G204
 	cmd := exec.Command(tarPath, "-czf", absTarget, "-C", absSrc, ".")
+
 	cmd.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("tar creation failed: %w - %s", err, string(out))
 	}
+
 	return nil
 }
 
@@ -198,6 +221,7 @@ func CreateZip(srcDir, targetZip string) error {
 	zipPath, err := exec.LookPath("zip")
 	if err == nil {
 		cmd := exec.Command(zipPath, "-rq9", absTarget, ".")
+
 		cmd.Dir = absSrc
 		if out, err := cmd.CombinedOutput(); err != nil {
 			sensitive.Printf("System zip failed, falling back: %v - %s\n", err, string(out))
@@ -234,6 +258,7 @@ func CreateZip(srcDir, targetZip string) error {
 		if err != nil {
 			return err
 		}
+
 		if relPath == "." {
 			return nil
 		}
@@ -242,6 +267,7 @@ func CreateZip(srcDir, targetZip string) error {
 		if err != nil {
 			return err
 		}
+
 		header.Name = filepath.ToSlash(relPath)
 
 		if d.IsDir() {
@@ -267,6 +293,7 @@ func CreateZip(srcDir, targetZip string) error {
 		defer file.Close()
 
 		_, err = io.Copy(writer, file)
+
 		return err
 	})
 }

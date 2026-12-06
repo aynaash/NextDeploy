@@ -39,7 +39,7 @@ type Auth struct {
 
 type RateLimit struct {
 	KVBinding         string
-	Binding           string // Optional native CF ratelimit binding name
+	Binding           string // Optional native CF ratelimit binding name.
 	RequestsPerMinute int
 	Paths             []string
 }
@@ -92,6 +92,7 @@ func BuildRuntime(c *Config) (*Runtime, error) {
 	if c == nil || !c.Enabled {
 		return nil, nil
 	}
+
 	if c.Auth == nil && c.RateLimit == nil && len(nonEmpty(c.Allow)) == 0 && len(nonEmpty(c.Deny)) == 0 {
 		return nil, errors.New("protection enabled but no rules set (configure auth, rate_limit, allow, or deny)")
 	}
@@ -124,9 +125,11 @@ func BuildRuntime(c *Config) (*Runtime, error) {
 		if rpm < 0 {
 			return nil, fmt.Errorf("rate_limit.requests_per_minute must be >= 0, got %d", rpm)
 		}
+
 		if rpm == 0 {
 			rpm = DefaultRequestsPerM
 		}
+
 		rl := &RateLimitRT{
 			Binding:           c.RateLimit.Binding,
 			RequestsPerMinute: rpm,
@@ -137,10 +140,12 @@ func BuildRuntime(c *Config) (*Runtime, error) {
 		} else {
 			rl.KVBinding = c.RateLimit.KVBinding
 		}
+
 		rt.RateLimit = rl
 	}
 
 	rt.PublicPaths = dedup(public)
+
 	return rt, nil
 }
 
@@ -150,12 +155,13 @@ func (r *Runtime) JSON() ([]byte, error) {
 	return json.MarshalIndent(r, "", "  ")
 }
 
-// --- helpers -----------------------------------------------------------------
+// --- helpers -----------------------------------------------------------------.
 
 func defaultStr(v, def string) string {
 	if v == "" {
 		return def
 	}
+
 	return v
 }
 
@@ -163,31 +169,39 @@ func defaultSlice(v, def []string) []string {
 	if len(v) == 0 {
 		return def
 	}
+
 	return v
 }
 
 // nonEmpty returns the input with blank entries removed (nil if none remain).
 func nonEmpty(in []string) []string {
 	var out []string
+
 	for _, s := range in {
 		if s != "" {
 			out = append(out, s)
 		}
 	}
+
 	return out
 }
 
 // dedup removes duplicates and sorts for a stable, deterministic emission.
 func dedup(in []string) []string {
 	seen := map[string]bool{}
+
 	var out []string
+
 	for _, s := range in {
 		if s == "" || seen[s] {
 			continue
 		}
+
 		seen[s] = true
 		out = append(out, s)
 	}
+
 	sort.Strings(out)
+
 	return out
 }

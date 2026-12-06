@@ -26,8 +26,10 @@ func TestParseOwner(t *testing.T) {
 		got, err := ParseOwner(tc.in)
 		if (err != nil) != tc.wantErr {
 			t.Errorf("ParseOwner(%q) err = %v, wantErr %v", tc.in, err, tc.wantErr)
+
 			continue
 		}
+
 		if got != tc.want {
 			t.Errorf("ParseOwner(%q) = %q, want %q", tc.in, got, tc.want)
 		}
@@ -46,6 +48,7 @@ func TestDedupeMessages(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("expected 2 deduped stack messages (echo dropped, duplicate stack collapsed), got %d: %#v", len(got), got)
 	}
+
 	if detail := BestDetail(msgs); detail == "" {
 		t.Fatalf("expected non-empty BestDetail")
 	}
@@ -231,6 +234,7 @@ func TestClassify(t *testing.T) {
 				t.Fatalf("Classify() = (%s, %s), want (%s, %s); summary=%q",
 					got.Owner, got.Code, tc.wantOwner, tc.wantCode, got.Summary)
 			}
+
 			if got.Summary == "" || got.Hint == "" {
 				t.Errorf("expected non-empty Summary and Hint, got %+v", got)
 			}

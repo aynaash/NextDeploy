@@ -19,7 +19,7 @@ func CheckWithTimeout(url string, timeout time.Duration) bool {
 			return false
 		case <-ticker.C:
 			resp, err := http.Get(url)
-			if err == nil && resp.StatusCode == 200 {
+			if err == nil && resp.StatusCode == http.StatusOK {
 				return true
 			}
 		}

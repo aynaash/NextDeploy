@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -17,11 +18,11 @@ import (
 // This is the bare-metal equivalent of Docker's image pinning — without a
 // container runtime.
 type EnvFingerprint struct {
-	Node  string `json:"node"`  // e.g. "24.16.0"
-	Bun   string `json:"bun"`   // e.g. "1.1.0" ("" if not installed)
-	Glibc string `json:"glibc"` // e.g. "2.43"  (version only; distro packaging stripped)
-	Arch  string `json:"arch"`  // GOARCH of the daemon == host arch
-	OS    string `json:"os"`    // GOOS
+	Node  string `json:"node"`  // e.g. "24.16.0".
+	Bun   string `json:"bun"`   // e.g. "1.1.0" ("" if not installed).
+	Glibc string `json:"glibc"` // e.g. "2.43"  (version only; distro packaging stripped).
+	Arch  string `json:"arch"`  // GOARCH of the daemon == host arch.
+	OS    string `json:"os"`    // GOOS.
 }
 
 // CaptureEnvFingerprint probes the host. Every probe is best-effort: a missing
@@ -43,6 +44,7 @@ func runCmdOutput(name string, args ...string) string {
 	if err != nil {
 		return ""
 	}
+
 	return string(out)
 }
 
@@ -50,6 +52,7 @@ func runCmdOutput(name string, args ...string) string {
 // trimmed, with a leading "v" stripped. Empty input → "".
 func parseVersionOutput(s string) string {
 	line := firstLine(s)
+
 	return strings.TrimPrefix(line, "v")
 }
 
@@ -63,7 +66,9 @@ func parseGlibcVersion(s string) string {
 	if line == "" {
 		return ""
 	}
+
 	fields := strings.Fields(line)
+
 	return fields[len(fields)-1]
 }
 
@@ -72,6 +77,7 @@ func firstLine(s string) string {
 	if before, _, ok := strings.Cut(s, "\n"); ok {
 		return strings.TrimSpace(before)
 	}
+
 	return s
 }
 
@@ -79,7 +85,8 @@ func firstLine(s string) string {
 func (ef *EnvFingerprint) Hash() string {
 	data := strings.Join([]string{ef.Node, ef.Bun, ef.Glibc, ef.Arch, ef.OS}, "|")
 	h := sha256.Sum256([]byte(data))
-	return fmt.Sprintf("%x", h)
+
+	return hex.EncodeToString(h[:])
 }
 
 // DriftWarnings returns a human-readable description of every field that changed
@@ -90,7 +97,9 @@ func DriftWarnings(baseline, current *EnvFingerprint) []string {
 	if baseline == nil || current == nil {
 		return nil
 	}
+
 	var out []string
+
 	cmp := func(field, was, now string) {
 		if was != "" && was != now {
 			out = append(out, fmt.Sprintf("%s changed: %q -> %q", field, was, now))
@@ -101,6 +110,7 @@ func DriftWarnings(baseline, current *EnvFingerprint) []string {
 	cmp("glibc", baseline.Glibc, current.Glibc)
 	cmp("arch", baseline.Arch, current.Arch)
 	cmp("os", baseline.OS, current.OS)
+
 	return out
 }
 
@@ -109,13 +119,18 @@ func DriftWarnings(baseline, current *EnvFingerprint) []string {
 // surfaces them to the operator (daemon log, which streams to the CLI).
 func CheckRuntimeDrift(sm *StateManager) []string {
 	current := CaptureEnvFingerprint()
+
 	baseline := sm.GetFingerprint()
 	if baseline == nil {
 		sm.SetFingerprint(current)
-		if err := sm.Save(); err != nil {
+
+		err := sm.Save()
+		if err != nil {
 			return nil
 		}
+
 		return nil
 	}
+
 	return DriftWarnings(baseline, current)
 }

@@ -38,8 +38,8 @@ var levelNames = map[LogLevel]string{
 	LevelSuccess: "GOOD ",
 }
 
-// levelColors maps each level to a palette colour. Codes are resolved at call
-// time (see colorForLevel) so COLORTERM/NO_COLOR are honoured.
+// levelColors maps each level to a palette color. Codes are resolved at call
+// time (see colorForLevel) so COLORTERM/NO_COLOR are honored.
 var levelColors = map[LogLevel]palette.Color{
 	LevelTrace:   palette.Dim,
 	LevelDebug:   palette.Muted,
@@ -49,12 +49,13 @@ var levelColors = map[LogLevel]palette.Color{
 	LevelSuccess: palette.Sage,
 }
 
-// colorForLevel returns the escape sequence for level. Fatal uses an Error-coloured
+// colorForLevel returns the escape sequence for level. Fatal uses an Error-colored
 // background rather than a foreground.
 func colorForLevel(level LogLevel) string {
 	if level == LevelFatal {
 		return palette.Error.BG()
 	}
+
 	return levelColors[level].FG()
 }
 
@@ -113,54 +114,63 @@ func DefaultLogger() *Logger {
 func (l *Logger) SetLevel(level LogLevel) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.minLevel = level
 }
 
 func (l *Logger) SetOutput(w io.Writer) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.logger.SetOutput(w)
 }
 
 func (l *Logger) EnableCallerInfo(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.showCaller = enable
 }
 
 func (l *Logger) EnableTimestamp(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.showTimestamp = enable
 }
 
 func (l *Logger) EnableBanner(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.showBanner = enable
 }
 
 func (l *Logger) EnableColor(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.colorEnabled = enable
 }
 
 func (l *Logger) SetTimeFormat(format string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.timeFormat = format
 }
 
-func (l *Logger) RegisterPackage(pkg string, displayName string) {
+func (l *Logger) RegisterPackage(pkg, displayName string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	l.packageMap[pkg] = displayName
 }
 
 func (l *Logger) Indent() *Logger {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	return &Logger{
 		minLevel:      l.minLevel,
 		logger:        l.logger,
@@ -174,7 +184,7 @@ func (l *Logger) Indent() *Logger {
 	}
 }
 
-func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
+func (l *Logger) Log(level LogLevel, msg string, args ...any) {
 	if level < l.minLevel {
 		return
 	}
@@ -183,6 +193,7 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 	defer l.mu.Unlock()
 
 	var callerInfo string
+
 	if l.showCaller {
 		_, file, line, ok := runtime.Caller(2)
 		if ok {
@@ -190,11 +201,13 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 			if len(parts) > 3 {
 				file = strings.Join(parts[len(parts)-3:], "/")
 			}
+
 			callerInfo = fmt.Sprintf("%s:%d", file, line)
 		}
 	}
 
 	var pkgDisplay string
+
 	if l.logger.Prefix() != "" {
 		if display, exists := l.packageMap[l.logger.Prefix()]; exists {
 			pkgDisplay = display + " "
@@ -225,10 +238,10 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 	}
 
 	if l.showBanner {
-		logLine.WriteString(fmt.Sprintf("%s%s%s ", levelColor, levelBanner, resetColor))
+		fmt.Fprintf(&logLine, "%s%s%s ", levelColor, levelBanner, resetColor)
 	}
 
-	logLine.WriteString(fmt.Sprintf("%s%s%s %s ", levelColor, levelName, resetColor, levelEmoji))
+	fmt.Fprintf(&logLine, "%s%s%s %s ", levelColor, levelName, resetColor, levelEmoji)
 
 	if pkgDisplay != "" {
 		logLine.WriteString(pkgDisplay)
@@ -243,32 +256,32 @@ func (l *Logger) Log(level LogLevel, msg string, args ...interface{}) {
 	l.logger.Println(logLine.String())
 }
 
-func (l *Logger) Trace(msg string, args ...interface{}) {
+func (l *Logger) Trace(msg string, args ...any) {
 	l.Log(LevelTrace, msg, args...)
 }
 
-func (l *Logger) Debug(msg string, args ...interface{}) {
+func (l *Logger) Debug(msg string, args ...any) {
 	l.Log(LevelDebug, msg, args...)
 }
 
-func (l *Logger) Info(msg string, args ...interface{}) {
+func (l *Logger) Info(msg string, args ...any) {
 	l.Log(LevelInfo, msg, args...)
 }
 
-func (l *Logger) Warn(msg string, args ...interface{}) {
+func (l *Logger) Warn(msg string, args ...any) {
 	l.Log(LevelWarn, msg, args...)
 }
 
-func (l *Logger) Error(msg string, args ...interface{}) {
+func (l *Logger) Error(msg string, args ...any) {
 	l.Log(LevelError, msg, args...)
 }
 
-func (l *Logger) Fatal(msg string, args ...interface{}) {
+func (l *Logger) Fatal(msg string, args ...any) {
 	l.Log(LevelFatal, msg, args...)
 	os.Exit(1)
 }
 
-func (l *Logger) Success(msg string, args ...interface{}) {
+func (l *Logger) Success(msg string, args ...any) {
 	l.Log(LevelSuccess, msg, args...)
 }
 
@@ -292,9 +305,10 @@ func (l *Logger) WithPrefix(prefix string) *Logger {
 	return newLogger
 }
 
-func PackageLogger(pkgName string, displayName string) *Logger {
+func PackageLogger(pkgName, displayName string) *Logger {
 	logger := DefaultLogger()
 	logger.RegisterPackage(pkgName, displayName)
+
 	return logger.WithPrefix(pkgName)
 }
 
@@ -305,6 +319,7 @@ func (l *Logger) Timed(label string, fn func()) {
 	go func() {
 		spinner := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 		i := 0
+
 		for {
 			select {
 			case <-done:
@@ -313,17 +328,22 @@ func (l *Logger) Timed(label string, fn func()) {
 				l.mu.Lock()
 				levelColor := colorForLevel(LevelInfo)
 				resetColor := palette.Reset()
+
 				if !l.colorEnabled {
 					levelColor = ""
 					resetColor = ""
 				}
+
 				msg := fmt.Sprintf("%s%s%s %s %s...", levelColor, levelNames[LevelInfo], resetColor, spinner[i], label)
 				if l.showTimestamp {
 					msg = palette.Muted.Wrap(time.Now().Format(l.timeFormat)) + " " + msg
 				}
+
 				l.logger.Print("\r" + msg)
 				l.mu.Unlock()
+
 				i = (i + 1) % len(spinner)
+
 				time.Sleep(100 * time.Millisecond)
 			}
 		}
@@ -338,7 +358,7 @@ func (l *Logger) Timed(label string, fn func()) {
 	l.Info("%s completed in %s", label, duration)
 }
 
-func (l *Logger) JSON(level LogLevel, data interface{}) {
+func (l *Logger) JSON(level LogLevel, data any) {
 	if level < l.minLevel {
 		return
 	}
@@ -346,6 +366,7 @@ func (l *Logger) JSON(level LogLevel, data interface{}) {
 	jsonData, err := json.MarshalIndent(data, strings.Repeat("  ", l.indentLevel), "  ")
 	if err != nil {
 		l.Error("Failed to marshal JSON: %v", err)
+
 		return
 	}
 
@@ -374,29 +395,36 @@ func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
 	var table strings.Builder
 
 	table.WriteString("\n")
+
 	for i, h := range headers {
-		table.WriteString(fmt.Sprintf(" %-*s ", colWidths[i], h))
+		fmt.Fprintf(&table, " %-*s ", colWidths[i], h)
+
 		if i < len(headers)-1 {
 			table.WriteString("│")
 		}
 	}
 
 	table.WriteString("\n")
+
 	for i, w := range colWidths {
 		table.WriteString(strings.Repeat("─", w+2))
+
 		if i < len(colWidths)-1 {
 			table.WriteString("┼")
 		}
 	}
+
 	table.WriteString("\n")
 
 	for _, row := range rows {
 		for i, cell := range row {
-			table.WriteString(fmt.Sprintf(" %-*s ", colWidths[i], cell))
+			fmt.Fprintf(&table, " %-*s ", colWidths[i], cell)
+
 			if i < len(row)-1 {
 				table.WriteString("│")
 			}
 		}
+
 		table.WriteString("\n")
 	}
 
@@ -409,6 +437,7 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 	}
 
 	const barWidth = 30
+
 	progress := float64(current) / float64(total)
 	filled := int(barWidth * progress)
 
@@ -416,6 +445,7 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 
 	levelColor := colorForLevel(level)
 	resetColor := palette.Reset()
+
 	if !l.colorEnabled {
 		levelColor = ""
 		resetColor = ""
@@ -432,11 +462,12 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 		logLine.WriteString(palette.Muted.Wrap(time.Now().Format(l.timeFormat)) + " ")
 	}
 
-	logLine.WriteString(fmt.Sprintf("%s%s%s %s %s",
+	fmt.Fprintf(&logLine, "%s%s%s %s %s",
 		levelColor, levelNames[level], resetColor,
-		levelEmojis[level], msg))
+		levelEmojis[level], msg)
 
 	l.logger.Print("\r" + logLine.String())
+
 	if current >= total {
 		l.logger.Println()
 	}

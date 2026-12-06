@@ -9,7 +9,7 @@ import (
 )
 
 type State struct {
-	Ports map[string]int `json:"ports"` // appName -> port
+	Ports map[string]int `json:"ports"` // appName -> port.
 	// Fingerprint is the host runtime baseline recorded on the first deploy.
 	// Re-checked each deploy to detect out-of-band host drift (glibc/Node bumps).
 	Fingerprint *EnvFingerprint `json:"fingerprint,omitempty"`
@@ -28,9 +28,11 @@ func NewStateManager(path string) *StateManager {
 			Ports: make(map[string]int),
 		},
 	}
-	if err := sm.load(); err != nil {
+	err := sm.load()
+	if err != nil {
 		log.Printf("[state] Warning: failed to load state: %v", err)
 	}
+
 	return sm
 }
 
@@ -54,7 +56,7 @@ func (sm *StateManager) Save() error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(sm.path), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(sm.path), 0o750); err != nil {
 		return err
 	}
 
@@ -63,18 +65,20 @@ func (sm *StateManager) Save() error {
 		return err
 	}
 
-	return os.WriteFile(sm.path, data, 0600)
+	return os.WriteFile(sm.path, data, 0o600)
 }
 
 func (sm *StateManager) GetPort(appName string) int {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
+
 	return sm.state.Ports[appName]
 }
 
 func (sm *StateManager) SetPort(appName string, port int) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+
 	sm.state.Ports[appName] = port
 }
 
@@ -83,6 +87,7 @@ func (sm *StateManager) SetPort(appName string, port int) {
 func (sm *StateManager) GetFingerprint() *EnvFingerprint {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
+
 	return sm.state.Fingerprint
 }
 
@@ -90,5 +95,6 @@ func (sm *StateManager) GetFingerprint() *EnvFingerprint {
 func (sm *StateManager) SetFingerprint(fp *EnvFingerprint) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+
 	sm.state.Fingerprint = fp
 }

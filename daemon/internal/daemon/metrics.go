@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"expvar"
 	"fmt"
 	"net/http"
@@ -47,7 +48,9 @@ func StartMetricsServer(addr string) {
 		}
 
 		fmt.Printf("[nextdeployd] metrics available at http://%s/debug/vars\n", addr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+
+		err := srv.ListenAndServe()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Printf("[nextdeployd] metrics server error: %v\n", err)
 		}
 	}()

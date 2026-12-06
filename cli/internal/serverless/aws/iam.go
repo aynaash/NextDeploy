@@ -21,12 +21,12 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 	})
 
 	var roleArn string
+
 	if err == nil {
 		p.log.Info("IAM execution role found: %s, verifying policies...", *getOutput.Role.Arn)
 		roleArn = *getOutput.Role.Arn
 	} else {
-		var noSuchEntity *types.NoSuchEntityException
-		if !errors.As(err, &noSuchEntity) {
+		if _, ok := errors.AsType[*types.NoSuchEntityException](err); !ok {
 			return "", fmt.Errorf("failed to check for IAM role: %w", err)
 		}
 
@@ -54,10 +54,12 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 		if err != nil {
 			return "", fmt.Errorf("failed to create IAM role: %w", err)
 		}
+
 		roleArn = *createOutput.Role.Arn
 	}
 
 	p.log.Info("Attaching managed policies to role %s...", roleName)
+
 	managedPolicies := []string{
 		"arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
 	}
@@ -86,7 +88,7 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 				"Effect": "Allow",
 				"Action": []string{"s3:GetObject", "s3:ListBucket"},
 				"Resource": []string{
-					fmt.Sprintf("arn:aws:s3:::nextdeploy-*-%s", p.accountID),
+					"arn:aws:s3:::nextdeploy-*-" + p.accountID,
 					fmt.Sprintf("arn:aws:s3:::nextdeploy-*-%s/*", p.accountID),
 				},
 			},
@@ -118,6 +120,7 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 		},
 	}
 	inlinePolicyJSON, _ := json.Marshal(inlinePolicy)
+
 	_, err = client.PutRolePolicy(ctx, &iam.PutRolePolicyInput{
 		RoleName:       aws.String(roleName),
 		PolicyName:     aws.String("nextdeploy-scoped-access"),
@@ -128,5 +131,6 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 	}
 
 	p.log.Info("IAM role ready: %s", roleArn)
+
 	return roleArn, nil
 }

@@ -27,10 +27,12 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 	if s.Zone == "" {
 		return errors.New("zone_settings: zone is required")
 	}
+
 	if s.MinTTL <= 0 {
-		// nothing to do — settings block exists but no overrides set
+		// nothing to do — settings block exists but no overrides set.
 		return nil
 	}
+
 	if s.MinTTL == 1 {
 		return errors.New("zone_settings: min_ttl=1 (auto) is not a valid floor; pick an explicit seconds value")
 	}
@@ -42,6 +44,7 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 
 	target := dns.TTL(s.MinTTL)
 	lowered := 0
+
 	iter := p.cf.DNS.Records.ListAutoPaging(ctx, dns.RecordListParams{
 		ZoneID: cloudflare.F(zoneID),
 	})
@@ -50,24 +53,32 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 		if r.TTL <= target || r.TTL == 1 {
 			continue
 		}
+
 		editBody, ok := zoneTTLEditBody(&r, s.MinTTL)
 		if !ok {
 			p.log.Info("zone_settings: skipping %s %s (type not supported by TTL override)", r.Type, r.Name)
+
 			continue
 		}
+
 		if _, err := p.cf.DNS.Records.Edit(ctx, r.ID, dns.RecordEditParams{
 			ZoneID: cloudflare.F(zoneID),
 			Body:   editBody,
 		}); err != nil {
 			return fmt.Errorf("zone_settings %q: lower TTL for %s %s: %w", s.Zone, r.Type, r.Name, err)
 		}
+
 		p.log.Info("Zone TTL lowered: %s %s %d → %d", r.Type, r.Name, int(r.TTL), s.MinTTL)
+
 		lowered++
 	}
+
 	if err := iter.Err(); err != nil {
 		return fmt.Errorf("zone_settings %q: list records: %w", s.Zone, err)
 	}
+
 	p.log.Info("Zone TTL pass complete: %s lowered %d record(s) to %ds", s.Zone, lowered, s.MinTTL)
+
 	return nil
 }
 
@@ -80,6 +91,7 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 // to priority 10 and destroy the mail failover order.
 func zoneTTLEditBody(r *dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUnion, bool) {
 	var priority *int
+
 	switch string(r.Type) {
 	case "A", "AAAA", "CNAME", "TXT", "NS":
 	case "MX":
@@ -88,9 +100,11 @@ func zoneTTLEditBody(r *dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUn
 	default:
 		return nil, false
 	}
+
 	_, editBody, err := buildDNSRecordBodyWithPriority(r.Name, string(r.Type), r.Content, ttl, r.Proxied, priority)
 	if err != nil {
 		return nil, false
 	}
+
 	return editBody, true
 }

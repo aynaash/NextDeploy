@@ -59,17 +59,20 @@ func (a *LogAggregator) WriteSource(source LogSource, p []byte) (n int, err erro
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if err := a.printLine(source, line); err != nil {
+
+		err := a.printLine(source, line)
+		if err != nil {
 			return 0, err
 		}
 	}
+
 	return len(p), nil
 }
 
 func (a *LogAggregator) printLine(source LogSource, content string) error {
 	timestamp := ""
 	if a.ShowTimestamp {
-		timestamp = palette.Muted.Wrap(time.Now().Format("15:04:05")) + " "
+		timestamp = palette.Muted.Wrap(time.Now().Format(time.TimeOnly)) + " "
 	}
 
 	sourceColor := sourceColors[source].FG()
@@ -80,6 +83,7 @@ func (a *LogAggregator) printLine(source LogSource, content string) error {
 	content = stripJournalMetadata(content)
 
 	ownerBadge := ""
+
 	if source == SourceApp && looksLikeAppErrorLine(content) {
 		diag := Classify(Signal{Messages: []string{content}})
 		if diag.Owner != OwnerUnknown {
@@ -87,15 +91,16 @@ func (a *LogAggregator) printLine(source LogSource, content string) error {
 		}
 	}
 
-	// Apply Next.js specific colorization
+	// Apply Next.js specific colorization.
 	content = colorizeNextJS(content)
 
-	// Apply Audit log labels if it's JSON
+	// Apply Audit log labels if it's JSON.
 	if source == SourceAudit && strings.HasPrefix(content, "{") {
 		content = formatAuditJSON(content)
 	}
 
 	_, err := fmt.Fprintf(a.Out, "%s%s %s%s\n", timestamp, sourceLabel, ownerBadge, content)
+
 	return err
 }
 
@@ -116,6 +121,7 @@ func looksLikeAppErrorLine(line string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -124,7 +130,7 @@ func stripJournalMetadata(line string) string {
 }
 
 func colorizeNextJS(line string) string {
-	// Levels
+	// Levels.
 	line = strings.ReplaceAll(line, "✓ Starting...", palette.Sage.Wrap("✓ Starting..."))
 	line = strings.ReplaceAll(line, "✓ Ready", palette.Sage.Wrap("✓ Ready"))
 	line = strings.ReplaceAll(line, "▲ Next.js", palette.Bold()+"▲ Next.js"+palette.Reset())
@@ -132,7 +138,7 @@ func colorizeNextJS(line string) string {
 	line = strings.ReplaceAll(line, "- Local:", palette.Muted.Wrap("- Local:"))
 	line = strings.ReplaceAll(line, "- Network:", palette.Muted.Wrap("- Network:"))
 
-	// URLs
+	// URLs.
 	line = urlRe.ReplaceAllStringFunc(line, func(match string) string {
 		return palette.Underline() + palette.Amber.Wrap(match)
 	})
@@ -141,18 +147,21 @@ func colorizeNextJS(line string) string {
 }
 
 func formatAuditJSON(line string) string {
-	// Minimal JSON extract for audit logs
+	// Minimal JSON extract for audit logs.
 	if strings.Contains(line, `"CommandType"`) {
 		match := auditCommandTypeRe.FindStringSubmatch(line)
 		if len(match) > 1 {
 			cmdType := match[1]
+
 			res := palette.Sage.Wrap("SUCCESS")
 			if strings.Contains(line, `"Result":"false"`) {
 				res = palette.Error.Wrap("FAILED")
 			}
+
 			return fmt.Sprintf("Command: %s%s%s -> %s", palette.Bold(), cmdType, palette.Reset(), res)
 		}
 	}
+
 	return line
 }
 

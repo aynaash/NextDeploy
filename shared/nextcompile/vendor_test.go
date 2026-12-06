@@ -21,12 +21,15 @@ export function renderToReadableStream(){}`)
 	if err != nil {
 		t.Fatalf("VendorRSC: %v", err)
 	}
+
 	if got.Version != "18.3.1" {
 		t.Errorf("version: got %s", got.Version)
 	}
+
 	if got.BuildKind != "production" {
 		t.Errorf("buildKind: got %s", got.BuildKind)
 	}
+
 	if got.Bytes == 0 {
 		t.Error("zero bytes written")
 	}
@@ -37,10 +40,12 @@ export function renderToReadableStream(){}`)
 	if got.TargetPath != expPath {
 		t.Errorf("target path: got %s, want %s", got.TargetPath, expPath)
 	}
+
 	data, err := os.ReadFile(expPath) // #nosec G304
 	if err != nil {
 		t.Fatalf("vendored file unreadable: %v", err)
 	}
+
 	if len(data) == 0 {
 		t.Error("vendored file is empty")
 	}
@@ -61,6 +66,7 @@ func TestVendorRSC_PrefersProductionOverDev(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got.BuildKind != "production" {
 		t.Errorf("expected production, got %s", got.BuildKind)
 	}
@@ -83,6 +89,7 @@ func TestVendorRSC_FallsBackToDevThenLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got.BuildKind != "legacy" {
 		t.Errorf("expected legacy, got %s", got.BuildKind)
 	}
@@ -92,6 +99,7 @@ func TestVendorRSC_AppRootFallback(t *testing.T) {
 	// Standalone tree lacks node_modules but the app root above it has it.
 	// pnpm-workspace-style layouts hit this path.
 	root := t.TempDir()
+
 	standalone := filepath.Join(root, ".next", "standalone")
 	if err := os.MkdirAll(standalone, 0o755); err != nil {
 		t.Fatal(err)
@@ -105,6 +113,7 @@ func TestVendorRSC_AppRootFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected fallback to succeed: %v", err)
 	}
+
 	data, _ := os.ReadFile(got.TargetPath) // #nosec G304
 	if string(data) != "// root-level" {
 		t.Errorf("unexpected content: %q", data)
@@ -113,6 +122,7 @@ func TestVendorRSC_AppRootFallback(t *testing.T) {
 
 func TestVendorRSC_NotFound(t *testing.T) {
 	dir := t.TempDir()
+
 	_, err := VendorRSC(dir, filepath.Join(dir, "out"))
 	if !errors.Is(err, ErrRSCPackageNotFound) {
 		t.Errorf("expected ErrRSCPackageNotFound, got %v", err)
@@ -130,6 +140,7 @@ func TestVendorRSC_PackageWithoutServerEdge(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing server.edge")
 	}
+
 	if errors.Is(err, ErrRSCPackageNotFound) {
 		t.Errorf("should NOT be ErrRSCPackageNotFound — package exists, build is missing")
 	}
@@ -140,6 +151,7 @@ func TestVendorRSC_PackageWithoutServerEdge(t *testing.T) {
 // each test only has to express the variation it actually cares about.
 func writeRSCFixture(t *testing.T, root, version string) string {
 	t.Helper()
+
 	pkgDir := filepath.Join(root, "node_modules", "react-server-dom-webpack")
 	writeFile(t, filepath.Join(pkgDir, "package.json"),
 		`{"name":"react-server-dom-webpack","version":"`+version+`"}`)
@@ -151,6 +163,7 @@ export function createFromReadableStream(){}`)
 	writeFile(t, filepath.Join(domDir, "esm", "react-dom-server.edge.production.js"),
 		`// react-dom server.edge prod
 export function renderToReadableStream(){}`)
+
 	return pkgDir
 }
 
@@ -161,13 +174,16 @@ func TestVendorRSC_VendorsSSRCompanions(t *testing.T) {
 		`// server`)
 
 	out := filepath.Join(dir, "out")
+
 	pkg, err := VendorRSC(dir, out)
 	if err != nil {
 		t.Fatalf("VendorRSC: %v", err)
 	}
+
 	if len(pkg.Extra) != 2 {
 		t.Fatalf("want 2 companions, got %d: %+v", len(pkg.Extra), pkg.Extra)
 	}
+
 	vendorRoot := filepath.Join(out, "_nextdeploy", "runtime", "vendor")
 	for _, rel := range []string{
 		"react-server-dom-webpack/server.edge.mjs",
@@ -183,6 +199,7 @@ func TestVendorRSC_VendorsSSRCompanions(t *testing.T) {
 		if p.Format != "esm" {
 			t.Errorf("%s: format = %q, want esm", p.Name, p.Format)
 		}
+
 		if p.ShimPath != "" {
 			t.Errorf("%s: unexpected shim %s for an ESM payload", p.Name, p.ShimPath)
 		}
@@ -218,6 +235,7 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 		`'use strict'; exports.renderToReadableStream = function(){};`)
 
 	out := filepath.Join(dir, "out")
+
 	pkg, err := VendorRSC(dir, out)
 	if err != nil {
 		t.Fatalf("VendorRSC: %v", err)
@@ -228,6 +246,7 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 		if p.Format != "cjs" {
 			t.Errorf("%s: format = %q, want cjs", p.Name, p.Format)
 		}
+
 		if p.BuildKind != "production" {
 			t.Errorf("%s: buildKind = %q, want production (the concrete cjs/ impl, not the shim)",
 				p.Name, p.BuildKind)
@@ -238,6 +257,7 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 		if err != nil {
 			t.Fatalf("%s: %v", p.Name, err)
 		}
+
 		if strings.Contains(string(body), "require('./cjs/") {
 			t.Errorf("%s: vendored the shim, not the implementation:\n%s", p.Name, body)
 		}
@@ -245,13 +265,16 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 		if p.ShimPath == "" {
 			t.Fatalf("%s: CJS payload has no interop shim", p.Name)
 		}
+
 		if filepath.Ext(p.TargetPath) != ".cjs" {
 			t.Errorf("%s: CJS payload should be named .cjs, got %s", p.Name, p.TargetPath)
 		}
+
 		shim, err := os.ReadFile(p.ShimPath) // #nosec G304
 		if err != nil {
 			t.Fatalf("%s shim: %v", p.Name, err)
 		}
+
 		want := "./" + filepath.Base(p.TargetPath)
 		if !strings.Contains(string(shim), want) {
 			t.Errorf("%s: shim does not re-export %s:\n%s", p.Name, want, shim)
@@ -309,11 +332,13 @@ func TestVendorRSC_ReactDOMWithoutServerEdgeIsSentinel(t *testing.T) {
 
 func TestVendorRSC_MissingServerEdgeIsItsOwnSentinel(t *testing.T) {
 	dir := t.TempDir()
-	writeRSCFixture(t, dir, "19.0.0") // client.edge + react-dom present, server.edge absent
+	writeRSCFixture(t, dir, "19.0.0") // client.edge + react-dom present, server.edge absent.
+
 	_, err := VendorRSC(dir, filepath.Join(dir, "out"))
 	if !errors.Is(err, ErrRSCServerEdgeNotFound) {
 		t.Fatalf("want ErrRSCServerEdgeNotFound, got %v", err)
 	}
+
 	if errors.Is(err, ErrRSCPackageNotFound) {
 		t.Error("must not be ErrRSCPackageNotFound — the package is installed")
 	}
@@ -323,23 +348,29 @@ func TestDetectModuleFormat(t *testing.T) {
 	dir := t.TempDir()
 	// Directory convention decides when React ships both flavors.
 	esm := filepath.Join(dir, "esm", "x.js")
-	writeFile(t, esm, `module.exports = 1`) // contents deliberately contradict
+	writeFile(t, esm, `module.exports = 1`) // contents deliberately contradict.
+
 	if got, _ := detectModuleFormat(esm); got != "esm" {
 		t.Errorf("esm/ dir should win, got %q", got)
 	}
+
 	cjs := filepath.Join(dir, "cjs", "y.js")
 	writeFile(t, cjs, `export const y = 1`)
+
 	if got, _ := detectModuleFormat(cjs); got != "cjs" {
 		t.Errorf("cjs/ dir should win, got %q", got)
 	}
 	// Flat files fall back to a content sniff.
 	flat := filepath.Join(dir, "flat.js")
 	writeFile(t, flat, `'use strict'; module.exports = require('./cjs/impl.js')`)
+
 	if got, _ := detectModuleFormat(flat); got != "cjs" {
 		t.Errorf("flat shim should sniff as cjs, got %q", got)
 	}
+
 	flatESM := filepath.Join(dir, "flat-esm.js")
 	writeFile(t, flatESM, `export function renderToReadableStream(){}`)
+
 	if got, _ := detectModuleFormat(flatESM); got != "esm" {
 		t.Errorf("flat esm should sniff as esm, got %q", got)
 	}
@@ -355,13 +386,16 @@ func TestVendorRSC_VendorsStandardReactWhenPresent(t *testing.T) {
 		`'use strict'; exports.use = function(){}; exports.createElement = function(){};`)
 
 	out := filepath.Join(dir, "out")
+
 	pkg, err := VendorRSC(dir, out)
 	if err != nil {
 		t.Fatalf("VendorRSC: %v", err)
 	}
+
 	if len(pkg.Extra) != 3 {
 		t.Fatalf("want 3 companions (client.edge, react-dom, react), got %d", len(pkg.Extra))
 	}
+
 	if _, err := os.Stat(filepath.Join(out, "_nextdeploy", "runtime", "vendor", "react", "index.mjs")); err != nil {
 		t.Fatalf("vendored standard react interop shim missing: %v", err)
 	}

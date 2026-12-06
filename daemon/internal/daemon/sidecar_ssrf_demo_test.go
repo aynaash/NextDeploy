@@ -5,6 +5,7 @@ package daemon
 // Skipped unless NEXTDEPLOY_SSRF_DEMO=1. Test-only: never part of a binary.
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ func TestSSRFDemoServer(t *testing.T) {
 	if os.Getenv("NEXTDEPLOY_SSRF_DEMO") != "1" {
 		t.Skip("set NEXTDEPLOY_SSRF_DEMO=1 to run the filming server")
 	}
+
 	release := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(release, ".next"), 0o750); err != nil {
 		t.Fatal(err)
@@ -30,10 +32,12 @@ func TestSSRFDemoServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	node := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "fallback: this request went to Node.js; Next.js's own image optimizer decides here", http.StatusNotImplemented)
 	})}
 	go func() { _ = node.Serve(nodeListener) }()
+
 	defer node.Close()
 
 	meta := sidecarTestMeta(".next")
@@ -45,6 +49,7 @@ func TestSSRFDemoServer(t *testing.T) {
 		// address. Go resolves every *.localhost name to 127.0.0.1.
 		{Protocol: "http", Hostname: "metadata.localhost"},
 	}}
+
 	handler, err := NewSidecarHandler(release, "", filepath.Join(t.TempDir(), "cache"), nodeListener.Addr().(*net.TCPAddr).Port, meta)
 	if err != nil {
 		t.Fatal(err)
@@ -53,13 +58,17 @@ func TestSSRFDemoServer(t *testing.T) {
 
 	server := &http.Server{Addr: "127.0.0.1:8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		err := server.ListenAndServe()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Fprintln(os.Stderr, err)
 		}
 	}()
+
 	fmt.Println("real NextDeploy image sidecar on http://127.0.0.1:8080 (localhost only); Ctrl-C to stop")
+
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	<-stop
+
 	_ = server.Close()
 }

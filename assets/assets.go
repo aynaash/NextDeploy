@@ -1,4 +1,4 @@
-// Package assets is aws embed binary
+// Package assets is aws embed binary.
 package assets
 
 import "embed"

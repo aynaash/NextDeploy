@@ -15,7 +15,9 @@ func buildProtectionRuntime(cfg *config.NextDeployConfig) (*protection.Runtime, 
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil || cfg.Serverless.Cloudflare.Protection == nil {
 		return nil, nil
 	}
+
 	p := cfg.Serverless.Cloudflare.Protection
+
 	c := &protection.Config{
 		Enabled:     p.Enabled,
 		PublicPaths: p.PublicPaths,
@@ -32,6 +34,7 @@ func buildProtectionRuntime(cfg *config.NextDeployConfig) (*protection.Runtime, 
 			LoginPath:      p.Auth.LoginPath,
 		}
 	}
+
 	if p.RateLimit != nil {
 		c.RateLimit = &protection.RateLimit{
 			KVBinding:         p.RateLimit.KVBinding,
@@ -40,6 +43,7 @@ func buildProtectionRuntime(cfg *config.NextDeployConfig) (*protection.Runtime, 
 			Paths:             p.RateLimit.Paths,
 		}
 	}
+
 	return protection.BuildRuntime(c)
 }
 
@@ -86,6 +90,7 @@ func toCompilePayload(meta *nextcore.NextCorePayload, _ *config.NextDeployConfig
 			Matchers: convertMiddlewareMatchers(meta.Middleware.Matchers),
 		}
 	}
+
 	if meta.Proxy != nil {
 		p.Proxy = &nextcompile.MiddlewareConfig{
 			Path:     meta.Proxy.Path,
@@ -101,12 +106,14 @@ func convertImageConfig(in *nextcore.ImageConfig) *nextcompile.ImageConfig {
 	if in == nil {
 		return nil
 	}
+
 	out := &nextcompile.ImageConfig{
 		RemotePatterns: convertImageRemotePatterns(in.RemotePatterns),
 		Domains:        append([]string(nil), in.Domains...),
 		Formats:        append([]string(nil), in.Formats...),
 		Unoptimized:    in.Unoptimized,
 	}
+
 	return out
 }
 
@@ -118,6 +125,7 @@ func convertI18nConfig(in *nextcore.I18nConfig) *nextcompile.I18nConfig {
 	if in == nil {
 		return nil
 	}
+
 	return &nextcompile.I18nConfig{
 		Locales:         append([]string(nil), in.Locales...),
 		DefaultLocale:   in.DefaultLocale,
@@ -129,6 +137,7 @@ func convertImageRemotePatterns(in []nextcore.ImageRemotePattern) []nextcompile.
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]nextcompile.ImageRemotePattern, len(in))
 	for i, r := range in {
 		out[i] = nextcompile.ImageRemotePattern{
@@ -138,6 +147,7 @@ func convertImageRemotePatterns(in []nextcore.ImageRemotePattern) []nextcompile.
 			Pathname: r.Pathname,
 		}
 	}
+
 	return out
 }
 
@@ -159,6 +169,7 @@ func convertISRDetail(in []nextcore.ISRRoute) []nextcompile.ISRRoute {
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]nextcompile.ISRRoute, len(in))
 	for i, r := range in {
 		out[i] = nextcompile.ISRRoute{
@@ -167,6 +178,7 @@ func convertISRDetail(in []nextcore.ISRRoute) []nextcompile.ISRRoute {
 			Revalidate: r.Revalidate,
 		}
 	}
+
 	return out
 }
 
@@ -174,6 +186,7 @@ func convertMiddlewareMatchers(in []nextcore.MiddlewareRoute) []nextcompile.Midd
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]nextcompile.MiddlewareMatcher, len(in))
 	for i, m := range in {
 		out[i] = nextcompile.MiddlewareMatcher{
@@ -183,6 +196,7 @@ func convertMiddlewareMatchers(in []nextcore.MiddlewareRoute) []nextcompile.Midd
 			Missing:  convertMiddlewareConditions(m.Missing),
 		}
 	}
+
 	return out
 }
 
@@ -190,10 +204,12 @@ func convertMiddlewareConditions(in []nextcore.MiddlewareCondition) []nextcompil
 	if len(in) == 0 {
 		return nil
 	}
+
 	out := make([]nextcompile.MiddlewareCondition, len(in))
 	for i, c := range in {
 		out[i] = nextcompile.MiddlewareCondition{Type: c.Type, Key: c.Key, Value: c.Value}
 	}
+
 	return out
 }
 
@@ -201,9 +217,11 @@ func publicFileKeys(sa *nextcore.StaticAssets) []string {
 	if sa == nil || len(sa.PublicDir) == 0 {
 		return nil
 	}
+
 	out := make([]string, 0, len(sa.PublicDir))
 	for _, a := range sa.PublicDir {
 		out = append(out, a.Path)
 	}
+
 	return out
 }

@@ -17,6 +17,7 @@ app:
 serverless:
   provider: cloudflare
 `
+
 	out, added := insertDomainStub(in)
 	if !added {
 		t.Fatal("expected stub to be added")
@@ -33,9 +34,11 @@ serverless:
 	}
 	// Still valid YAML, and the empty default leaves domain unset.
 	var c config.NextDeployConfig
-	if err := yaml.Unmarshal([]byte(out), &c); err != nil {
+	err := yaml.Unmarshal([]byte(out), &c)
+	if err != nil {
 		t.Fatalf("result is not valid YAML: %v\n%s", err, out)
 	}
+
 	if c.App.Domain.Name != "" {
 		t.Errorf("default stub should leave domain empty, got %q", c.App.Domain.Name)
 	}

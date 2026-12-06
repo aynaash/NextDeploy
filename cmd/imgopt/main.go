@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -51,19 +52,20 @@ func init() {
 	sourceBucket = os.Getenv("SOURCE_BUCKET")
 
 	if configJSON := os.Getenv("IMAGE_CONFIG_JSON"); configJSON != "" {
-		if err := json.Unmarshal([]byte(configJSON), &imageConfig); err != nil {
+		err := json.Unmarshal([]byte(configJSON), &imageConfig)
+		if err != nil {
 			fmt.Printf("Warning: failed to parse IMAGE_CONFIG_JSON: %v\n", err)
 		}
 	}
 
-	// Fallback to legacy ALLOWED_DOMAINS
+	// Fallback to legacy ALLOWED_DOMAINS.
 	if len(imageConfig.AllowedDomains) == 0 {
 		if dm := os.Getenv("ALLOWED_DOMAINS"); dm != "" {
 			imageConfig.AllowedDomains = strings.Split(dm, ",")
 		}
 	}
 
-	// Default device sizes if not configured
+	// Default device sizes if not configured.
 	if len(imageConfig.DeviceSizes) == 0 {
 		imageConfig.DeviceSizes = []int{640, 750, 828, 1080, 1200, 1920, 2048, 3840}
 	}
@@ -85,11 +87,12 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 	if quality == 0 {
 		quality = 75
 	}
+
 	if rawURL == "" {
 		return errResponse(400, "Missing 'url' parameter"), nil
 	}
 
-	// Validate width against configured device sizes
+	// Validate width against configured device sizes.
 	if width > 0 && len(imageConfig.DeviceSizes) > 0 {
 		validWidth := slices.Contains(imageConfig.DeviceSizes, width)
 		if !validWidth {
@@ -97,20 +100,22 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 		}
 	}
 
-	// 1. Fetch source image
+	// 1. Fetch source image.
 	src, format, err := fetchImage(ctx, rawURL)
 	if err != nil {
 		fmt.Printf("Error fetching image %s: %v\n", rawURL, err)
+
 		return errResponse(404, "could not fetch image"), nil
 	}
 
-	// 2. Resize to requested width, preserve aspect ratio
+	// 2. Resize to requested width, preserve aspect ratio.
 	if width > 0 {
 		src = resizeToWidth(src, width)
 	}
 
-	// 3. Encode (fallback to JPEG/PNG since pure go webp encoding is complex for this scope)
+	// 3. Encode (fallback to JPEG/PNG since pure go webp encoding is complex for this scope).
 	var buf bytes.Buffer
+
 	contentType := "image/jpeg"
 
 	// Fast safe pure go fallback.
@@ -123,10 +128,11 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 
 	if err != nil {
 		fmt.Printf("Error encoding image: %v\n", err)
+
 		return errResponse(500, "could not encode image"), nil
 	}
 
-	// 4. Return base64 body
+	// 4. Return base64 body.
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode:      200,
 		IsBase64Encoded: true,
@@ -140,7 +146,7 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 
 // resizeToWidth scales src to the requested width, preserving aspect ratio
 // (height derived from the source ratio, matching the old imaging.Resize(w, 0)
-// behaviour). CatmullRom is a high-quality bicubic resampler — a close stand-in
+// behavior). CatmullRom is a high-quality bicubic resampler — a close stand-in
 // for Lanczos for downscaling. Replacing imaging here also drops the
 // unmaintained github.com/disintegration/imaging dependency and, with it, the
 // transitively-registered TIFF/BMP decoders (GHSA-q7pp-wcgr-pffx): a crafted
@@ -150,9 +156,11 @@ func resizeToWidth(src image.Image, width int) image.Image {
 	if width <= 0 || b.Dx() <= 0 || b.Dy() <= 0 {
 		return src
 	}
+
 	height := max(int(math.Round(float64(b.Dy())*float64(width)/float64(b.Dx()))), 1)
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+
 	return dst
 }
 
@@ -163,12 +171,13 @@ func fetchImage(ctx context.Context, rawURL string) (image.Image, string, error)
 	}
 
 	if parsed.Host == "" {
-		// It's a relative URL, fetch directly from S3 using SDK instead of public HTTP
+		// It's a relative URL, fetch directly from S3 using SDK instead of public HTTP.
 		if s3Client == nil {
-			return nil, "", fmt.Errorf("s3 client is not initialized")
+			return nil, "", errors.New("s3 client is not initialized")
 		}
 
 		objectKey := strings.TrimPrefix(rawURL, "/")
+
 		resp, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
 			Bucket: aws.String(sourceBucket),
 			Key:    aws.String(objectKey),
@@ -177,10 +186,11 @@ func fetchImage(ctx context.Context, rawURL string) (image.Image, string, error)
 			return nil, "", fmt.Errorf("failed to get S3 object: %w", err)
 		}
 		defer resp.Body.Close()
+
 		return image.Decode(resp.Body)
 	}
 
-	// It's an external URL, validate against allowed domains and remote patterns
+	// It's an external URL, validate against allowed domains and remote patterns.
 	if !isAllowedDomain(parsed.Host, parsed.Scheme) {
 		return nil, "", fmt.Errorf("domain %s is not permitted", parsed.Host)
 	}
@@ -192,26 +202,30 @@ func fetchImage(ctx context.Context, rawURL string) (image.Image, string, error)
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
+				return errors.New("stopped after 10 redirects")
 			}
+
 			if !isAllowedDomain(req.URL.Host, req.URL.Scheme) {
 				return fmt.Errorf("redirect to disallowed domain %s blocked", req.URL.Host)
 			}
+
 			return nil
 		},
 	}
 
-	// Reconstruct a validated target URL to prevent SSRF
+	// Reconstruct a validated target URL to prevent SSRF.
 	targetURL := &url.URL{
 		Scheme:   parsed.Scheme,
 		Host:     parsed.Host,
 		Path:     parsed.Path,
 		RawQuery: parsed.RawQuery,
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), nil)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), http.NoBody)
 	if err != nil {
 		return nil, "", err
 	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", err
@@ -223,6 +237,7 @@ func fetchImage(ctx context.Context, rawURL string) (image.Image, string, error)
 	}
 
 	img, format, err := image.Decode(resp.Body)
+
 	return img, format, err
 }
 
@@ -233,18 +248,22 @@ func isPrivateOrLocal(host string) bool {
 			h = parsedHost
 		}
 	}
+
 	if strings.EqualFold(h, "localhost") {
 		return true
 	}
+
 	ip := net.ParseIP(h)
 	if ip != nil {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
 			return true
 		}
+
 		if ip.String() == "169.254.169.254" {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -252,11 +271,12 @@ func isAllowedDomain(host, scheme string) bool {
 	if scheme != "http" && scheme != "https" {
 		return false
 	}
+
 	if isPrivateOrLocal(host) {
 		return false
 	}
 
-	// Check allowed domains list
+	// Check allowed domains list.
 	for _, d := range imageConfig.AllowedDomains {
 		clean := strings.TrimSpace(d)
 		if clean != "" && (host == clean || strings.HasPrefix(host, clean+":")) {
@@ -264,27 +284,31 @@ func isAllowedDomain(host, scheme string) bool {
 		}
 	}
 
-	// Check remote patterns
+	// Check remote patterns.
 	for _, pattern := range imageConfig.RemotePatterns {
 		if pattern.Protocol != "" && pattern.Protocol != scheme {
 			continue
 		}
+
 		if pattern.Hostname != "" && !matchHostname(host, pattern.Hostname) {
 			continue
 		}
+
 		return true
 	}
 
-	// Deny by default if not explicitly allowed
+	// Deny by default if not explicitly allowed.
 	return false
 }
 
 func matchHostname(host, pattern string) bool {
-	// Support wildcards like *.example.com
+	// Support wildcards like *.example.com.
 	if strings.HasPrefix(pattern, "*.") {
-		suffix := pattern[1:] // .example.com
+		suffix := pattern[1:] // .example.com.
+
 		return strings.HasSuffix(host, suffix)
 	}
+
 	return host == pattern
 }
 

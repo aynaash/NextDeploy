@@ -34,10 +34,12 @@ func (p *AWSProvider) ensureRevalidationQueueExists(ctx context.Context, appName
 
 	// 1. DLQ first — we need its ARN to set the RedrivePolicy on the main queue.
 	dlqName := fmt.Sprintf("nextdeploy-%s-revalidation-dlq.fifo", appName)
+
 	dlqUrl, dlqArn, err := p.ensureFifoQueue(ctx, client, dlqName, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("ensure DLQ %s: %w", dlqName, err)
 	}
+
 	p.verboseLog("  Revalidation DLQ ready: %s", dlqUrl)
 
 	// 2. Main queue with RedrivePolicy pointing at the DLQ.
@@ -49,11 +51,14 @@ func (p *AWSProvider) ensureRevalidationQueueExists(ctx context.Context, appName
 	mainAttrs := map[string]string{
 		"RedrivePolicy": string(redrive),
 	}
+
 	queueUrl, queueArn, err := p.ensureFifoQueue(ctx, client, queueName, mainAttrs)
 	if err != nil {
 		return "", "", fmt.Errorf("ensure main queue %s: %w", queueName, err)
 	}
+
 	p.log.Info("Revalidation queue ready: %s (DLQ: %s)", queueName, dlqName)
+
 	return queueUrl, queueArn, nil
 }
 
@@ -79,6 +84,7 @@ func (p *AWSProvider) ensureFifoQueue(
 	})
 
 	var queueUrl string
+
 	switch {
 	case err == nil:
 		queueUrl = aws.ToString(createOut.QueueUrl)
@@ -89,6 +95,7 @@ func (p *AWSProvider) ensureFifoQueue(
 		if getErr != nil {
 			return "", "", fmt.Errorf("get existing queue url: %w", getErr)
 		}
+
 		queueUrl = aws.ToString(getOut.QueueUrl)
 		// Patch attributes that may have drifted (e.g. RedrivePolicy added later).
 		if len(extraAttrs) > 0 {
@@ -110,14 +117,14 @@ func (p *AWSProvider) ensureFifoQueue(
 	if err != nil {
 		return queueUrl, "", fmt.Errorf("fetch queue ARN: %w", err)
 	}
+
 	return queueUrl, arnOut.Attributes[string(sqsTypes.QueueAttributeNameQueueArn)], nil
 }
 
 // isSqsAlreadyExistsErr matches both QueueNameExists (same attrs) and
 // QueueAlreadyExists (different attrs) — both mean "use the existing queue".
 func isSqsAlreadyExistsErr(err error) bool {
-	var existsSame *sqsTypes.QueueNameExists
-	if errors.As(err, &existsSame) {
+	if _, ok := errors.AsType[*sqsTypes.QueueNameExists](err); ok {
 		return true
 	}
 	// AWS sometimes returns this as a generic error string for FIFO queues
@@ -143,8 +150,10 @@ func (p *AWSProvider) ensureLambdaSQSTrigger(ctx context.Context, client *lambda
 	if err != nil {
 		return fmt.Errorf("failed to list event source mappings: %w", err)
 	}
+
 	if len(listOutput.EventSourceMappings) > 0 {
 		p.verboseLog("  SQS trigger already exists.")
+
 		return nil
 	}
 
@@ -159,11 +168,14 @@ func (p *AWSProvider) ensureLambdaSQSTrigger(ctx context.Context, client *lambda
 		})
 		if createErr == nil {
 			p.log.Info("SQS trigger created successfully for %s.", functionName)
+
 			return nil
 		}
+
 		if !strings.Contains(createErr.Error(), "InvalidParameterValueException") {
-			break // non-IAM-propagation error
+			break // non-IAM-propagation error.
 		}
+
 		p.verboseLog("Waiting for IAM permissions to propagate for SQS trigger (attempt %d/10)...", attempt)
 		time.Sleep(5 * time.Second)
 	}
@@ -180,12 +192,14 @@ func (p *AWSProvider) applyReservedConcurrency(ctx context.Context, client *lamb
 		ReservedConcurrentExecutions: aws.Int32(value),
 	})
 	if err != nil {
-		var notFound *lambdaTypes.ResourceNotFoundException
-		if errors.As(err, &notFound) {
-			return nil // function not yet created — DeployCompute will retry
+		if _, ok := errors.AsType[*lambdaTypes.ResourceNotFoundException](err); ok {
+			return nil // function not yet created — DeployCompute will retry.
 		}
+
 		return err
 	}
+
 	p.verboseLog("  Reserved concurrency on %s set to %d", functionName, value)
+
 	return nil
 }

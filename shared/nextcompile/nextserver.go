@@ -22,10 +22,12 @@ func IsTurbopackTree(standaloneDir, distDir string) bool {
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	candidates := []string{
 		filepath.Join(standaloneDir, distDir, "server", "chunks"),
 		filepath.Join(standaloneDir, distDir, "server", "chunks", "ssr"),
 	}
+
 	return slices.ContainsFunc(candidates, dirHasTurbopackChunk)
 }
 
@@ -34,12 +36,14 @@ func dirHasTurbopackChunk(dir string) bool {
 	if err != nil {
 		return false
 	}
+
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, "[turbopack]") || strings.HasPrefix(name, "[root-of-the-server]") {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -54,11 +58,13 @@ func ResolveEngine(requested Engine, standaloneDir, distDir string) Engine {
 		if IsTurbopackTree(standaloneDir, distDir) {
 			return EngineNextServer
 		}
+
 		return EngineLegacy
 	default:
 		if IsTurbopackTree(standaloneDir, distDir) {
 			return EngineNextServer
 		}
+
 		return EngineLegacy
 	}
 }
@@ -71,6 +77,7 @@ func EmitVirtualFS(standaloneDir, distDir, outDir string) (string, error) {
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	dir := filepath.Join(outDir, "_nextdeploy")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
@@ -87,10 +94,12 @@ func EmitVirtualFS(standaloneDir, distDir, outDir string) (string, error) {
 		Files: files,
 		Dirs:  dirs,
 	}
+
 	vfsJSON, err := json.Marshal(vfsPayload)
 	if err != nil {
 		return "", fmt.Errorf("marshal vfs: %w", err)
 	}
+
 	cfgJSON, err := json.Marshal(nextCfg)
 	if err != nil {
 		return "", fmt.Errorf("marshal nextConfig: %w", err)
@@ -107,6 +116,7 @@ func EmitVirtualFS(standaloneDir, distDir, outDir string) (string, error) {
 	if err := os.WriteFile(outPath, []byte(b.String()), 0o600); err != nil {
 		return "", fmt.Errorf("write vfs.mjs: %w", err)
 	}
+
 	return outPath, nil
 }
 
@@ -117,10 +127,12 @@ func collectVFSFiles(standaloneDir, distDir string) map[string]string {
 		if err != nil || info.IsDir() || info.Size() > maxVFSFileBytes {
 			return
 		}
+
 		data, err := os.ReadFile(absPath) // #nosec G304 — reading compiler input build artifacts
 		if err != nil {
 			return
 		}
+
 		files[filepath.ToSlash(relPath)] = string(data)
 	}
 
@@ -130,26 +142,33 @@ func collectVFSFiles(standaloneDir, distDir string) map[string]string {
 	if _, err := os.Stat(nextRoot); err != nil {
 		return files
 	}
+
 	_ = filepath.WalkDir(nextRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
+
 		if d.IsDir() {
 			// Static client assets & standalone mirror live in R2, never in VFS.
 			switch d.Name() {
 			case "static", "cache", "standalone", "trace":
 				return filepath.SkipDir
 			}
+
 			return nil
 		}
+
 		if !shouldInlineInVFS(d.Name()) {
 			return nil
 		}
+
 		if rel, err := filepath.Rel(standaloneDir, p); err == nil {
 			addFile(rel, p)
 		}
+
 		return nil
 	})
+
 	return files
 }
 
@@ -157,9 +176,11 @@ func shouldInlineInVFS(name string) bool {
 	if name == "BUILD_ID" || name == "package.json" {
 		return true
 	}
+
 	if strings.HasSuffix(name, ".nft.json") || strings.HasSuffix(name, ".map") {
 		return false
 	}
+
 	return strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".meta")
 }
 
@@ -167,15 +188,19 @@ func buildVFSDirectoryIndex(files map[string]string) map[string][]string {
 	dirSets := map[string]map[string]struct{}{
 		"": {},
 	}
+
 	for filePath := range files {
 		parts := strings.Split(filePath, "/")
 		for i := range parts {
 			parent := strings.Join(parts[:i], "/")
 			child := parts[i]
+
 			if _, ok := dirSets[parent]; !ok {
 				dirSets[parent] = map[string]struct{}{}
 			}
+
 			dirSets[parent][child] = struct{}{}
+
 			if i < len(parts)-1 {
 				subDir := strings.Join(parts[:i+1], "/")
 				if _, ok := dirSets[subDir]; !ok {
@@ -191,24 +216,30 @@ func buildVFSDirectoryIndex(files map[string]string) map[string][]string {
 		for c := range children {
 			list = append(list, c)
 		}
+
 		sort.Strings(list)
 		out[dirPath] = list
 	}
+
 	return out
 }
 
 func extractNextConfigFromVFS(files map[string]string, distDir string) map[string]any {
 	key := filepath.ToSlash(filepath.Join(distDir, "required-server-files.json"))
+
 	raw, ok := files[key]
 	if !ok {
 		return map[string]any{}
 	}
+
 	var doc struct {
 		Config map[string]any `json:"config"`
 	}
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc.Config == nil {
+	err := json.Unmarshal([]byte(raw), &doc)
+	if err != nil || doc.Config == nil {
 		return map[string]any{}
 	}
+
 	return doc.Config
 }
 
@@ -276,31 +307,41 @@ func collectServerChunkPaths(standaloneDir, distDir string) ([]string, error) {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
+
 		return nil, fmt.Errorf("stat server dir: %w", err)
 	}
+
 	var relPaths []string
+
 	err := filepath.WalkDir(serverDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
+
 		if d.IsDir() {
 			return nil
 		}
+
 		ext := strings.ToLower(filepath.Ext(d.Name()))
 		if ext != ".js" && ext != ".cjs" && ext != ".mjs" {
 			return nil
 		}
+
 		rel, relErr := filepath.Rel(standaloneDir, p)
 		if relErr != nil {
 			return relErr
 		}
+
 		relPaths = append(relPaths, filepath.ToSlash(rel))
+
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("walk server chunks: %w", err)
 	}
+
 	sort.Strings(relPaths)
+
 	return relPaths, nil
 }
 
@@ -315,6 +356,7 @@ func EmitChunkRegistry(standaloneDir, distDir, outDir string) (string, error) {
 	if distDir == "" {
 		distDir = ".next"
 	}
+
 	dir := filepath.Join(outDir, "_nextdeploy")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
@@ -333,9 +375,11 @@ func EmitChunkRegistry(standaloneDir, distDir, outDir string) (string, error) {
 	b.WriteString("// GENERATED BY nextcompile (nextserver engine) — DO NOT EDIT.\n")
 	b.WriteString("// Static server chunk registry enabling synchronous dynamic require() for Turbopack & Webpack.\n\n")
 	b.WriteString("export const serverModules = Object.freeze({\n")
+
 	for _, rel := range relPaths {
 		fmt.Fprintf(&b, "  %s: () => require(%s),\n", jsStringLiteral(rel), jsStringLiteral(importPath(rel, prefix)))
 	}
+
 	b.WriteString("});\n\n")
 	fmt.Fprintf(&b, "const DIST_PREFIX = %q;\n", distPrefix)
 	fmt.Fprintf(&b, "const SERVER_PREFIX = %q;\n\n", serverPrefix)
@@ -345,6 +389,7 @@ func EmitChunkRegistry(standaloneDir, distDir, outDir string) (string, error) {
 	if err := os.WriteFile(outPath, []byte(b.String()), 0o600); err != nil {
 		return "", fmt.Errorf("write chunks.mjs: %w", err)
 	}
+
 	return outPath, nil
 }
 
@@ -511,21 +556,29 @@ export default {
 // verbatim so Cloudflare binds Durable Object, Workflow, and RPC classes.
 func EmitNextServerEntry(outDir string, extensions ...string) (string, error) {
 	dir := filepath.Join(outDir, "_nextdeploy")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	err := os.MkdirAll(dir, 0o750)
+	if err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
+
 	var extLines strings.Builder
+
 	for _, ext := range extensions {
 		ext = strings.TrimSpace(ext)
 		if ext == "" {
 			continue
 		}
+
 		fmt.Fprintf(&extLines, "export * from %s;\n", jsStringLiteral(filepath.ToSlash(ext)))
 	}
+
 	content := fmt.Sprintf(nextServerEntryTemplate, extLines.String())
+
 	path := filepath.Join(dir, "worker_entry.mjs")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
 		return "", fmt.Errorf("write nextserver worker_entry.mjs: %w", err)
 	}
+
 	return path, nil
 }

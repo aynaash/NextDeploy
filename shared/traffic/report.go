@@ -48,13 +48,13 @@ type LayerStat struct {
 	Pct      float64 `json:"pct"`
 	Humans   int64   `json:"humans"`
 	Bots     int64   `json:"bots"`
-	P50Ms    float64 `json:"p50_ms"` // bucket upper bound; -1 = over 10s
+	P50Ms    float64 `json:"p50_ms"` // bucket upper bound; -1 = over 10s.
 	P95Ms    float64 `json:"p95_ms"`
 }
 
 // SidecarStat answers "how much did the Go sidecar serve vs hand to Node".
 type SidecarStat struct {
-	Requests        int64   `json:"requests"` // requests that reached the sidecar
+	Requests        int64   `json:"requests"` // requests that reached the sidecar.
 	ServedByGo      int64   `json:"served_by_go"`
 	ForwardedToNode int64   `json:"forwarded_to_node"`
 	GoPct           float64 `json:"go_pct"`
@@ -64,10 +64,10 @@ type SidecarStat struct {
 }
 
 type CountryStat struct {
-	Country  string `json:"country"` // ISO-3166 alpha-2, "T1" = Tor, "??" = unknown
+	Country  string `json:"country"` // ISO-3166 alpha-2, "T1" = Tor, "??" = unknown.
 	Requests int64  `json:"requests"`
 	Human    int64  `json:"human"`
-	Bots     int64  `json:"bots"` // all non-human, including fake + scanner
+	Bots     int64  `json:"bots"` // all non-human, including fake + scanner.
 	Fake     int64  `json:"fake"`
 	Scanner  int64  `json:"scanner"`
 }
@@ -125,45 +125,59 @@ func Format(w io.Writer, r *Report, topN int) {
 	if topN <= 0 {
 		topN = 10
 	}
+
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
+
 	window := "(no requests)"
 	if !r.From.IsZero() {
 		window = fmt.Sprintf("%s → %s", r.From.Local().Format("Jan 02 15:04"), r.To.Local().Format("Jan 02 15:04"))
 	}
+
 	p("\nTraffic report  %s\n", window)
+
 	if len(r.Hosts) > 0 {
 		p("Hosts: %s\n", strings.Join(r.Hosts, ", "))
 	}
+
 	p("%d requests · %d clients · %s\n", r.Requests, r.Clients, humanBytes(r.Bytes))
+
 	if r.Requests == 0 {
 		for _, n := range r.Notes {
 			p("\n! %s\n", n)
 		}
+
 		return
 	}
 
 	p("\nWho is visiting\n")
+
 	for _, v := range r.Visitors {
 		if v.Requests == 0 {
 			continue
 		}
+
 		p("  %-13s %8d  %5.1f%%  %s  %6d clients  %s\n", v.Visitor, v.Requests, v.Pct, bar(v.Pct, 16), v.Clients, visitorBlurb[v.Visitor])
 	}
 
 	p("\nWho served it\n")
+
 	for _, l := range r.Layers {
 		lat := fmt.Sprintf("p50≤%s p95≤%s", fmtMs(l.P50Ms), fmtMs(l.P95Ms))
 		p("  %-13s %8d  %5.1f%%  %-22s  %s\n", l.Layer, l.Requests, l.Pct, lat, layerBlurb[l.Layer])
 	}
+
 	if s := r.Sidecar; s.Requests > 0 {
 		p("\nGo sidecar: served %d of %d requests it received (%.1f%%), forwarded %d to Node\n",
 			s.ServedByGo, s.Requests, s.GoPct, s.ForwardedToNode)
+
 		if len(s.Handlers) > 0 {
 			p("  handlers:  %s\n", joinCounts(s.Handlers, 6))
 		}
+
 		if len(s.Cache) > 0 {
 			p("  cache:     %s\n", joinCounts(s.Cache, 6))
 		}
+
 		if len(s.FallbackReasons) > 0 {
 			p("  why Node:  %s\n", joinCounts(s.FallbackReasons, 6))
 		}
@@ -171,20 +185,24 @@ func Format(w io.Writer, r *Report, topN int) {
 
 	p("\nCountries\n")
 	p("  %-8s %8s %8s %8s %8s %8s\n", "country", "requests", "human", "bots", "fake", "scanner")
+
 	for i, c := range r.Countries {
 		if i >= topN {
 			break
 		}
+
 		p("  %-8s %8d %8d %8d %8d %8d\n", c.Country, c.Requests, c.Human, c.Bots, c.Fake, c.Scanner)
 	}
 
 	if len(r.Bots) > 0 {
 		p("\nCrawlers\n")
 		p("  %-22s %-12s %8s %8s %10s %8s\n", "bot", "operator", "requests", "verified", "unverified", "FAKE")
+
 		for i, b := range r.Bots {
 			if i >= topN {
 				break
 			}
+
 			p("  %-22s %-12s %8d %8d %10d %8d\n", truncate(b.Name, 22), truncate(b.Operator, 12), b.Requests, b.Verified, b.Unverified, b.Fake)
 		}
 	}
@@ -194,25 +212,32 @@ func Format(w io.Writer, r *Report, topN int) {
 		if len(routes) == 0 {
 			continue
 		}
+
 		p("\nTop routes — %s\n", v)
+
 		for i, c := range routes {
 			if i >= 5 {
 				break
 			}
+
 			p("  %8d  %s\n", c.Count, truncate(c.Key, 90))
 		}
 	}
 
 	if len(r.Suspects) > 0 {
 		p("\nFake & hostile clients (candidates for a ban)\n")
+
 		for i, s := range r.Suspects {
 			if i >= topN {
 				break
 			}
+
 			p("  %-39s %-3s %-10s %6d req  %s\n", s.IP, orDash(s.Country), s.Visitor, s.Requests, s.Reason)
+
 			if len(s.SamplePaths) > 0 {
 				p("      e.g. %s\n", strings.Join(s.SamplePaths, " · "))
 			}
+
 			if s.UserAgent != "" {
 				p("      UA: %s\n", truncate(s.UserAgent, 100))
 			}
@@ -220,9 +245,11 @@ func Format(w io.Writer, r *Report, topN int) {
 	}
 
 	p("\nStatus: %s\n", joinCounts(r.Statuses, 6))
+
 	for _, n := range r.Notes {
 		p("! %s\n", n)
 	}
+
 	if r.Geo.Attribution != "" {
 		p("%s\n", r.Geo.Attribution)
 	}
@@ -231,6 +258,7 @@ func Format(w io.Writer, r *Report, topN int) {
 // FormatLive renders one classified request for --follow.
 func FormatLive(e Entry, v Visitor, country string) string {
 	s := ClassifyServed(e)
+
 	who := string(s.Layer)
 	if s.Handler != "" && s.Layer == LayerSidecar {
 		who = s.Handler
@@ -240,8 +268,9 @@ func FormatLive(e Entry, v Visitor, country string) string {
 	} else if s.Layer == LayerNode && s.Fallback != "" {
 		who = "node(" + s.Fallback + ")"
 	}
+
 	return fmt.Sprintf("%s  %-3s %-13s %-22s %3d %-6s %-48s %6s  %s",
-		e.Time.Local().Format("15:04:05"), orDash(country), v, truncate(who, 22), e.Status, e.Method,
+		e.Time.Local().Format(time.TimeOnly), orDash(country), v, truncate(who, 22), e.Status, e.Method,
 		truncate(e.URI, 48), fmtDur(e.Duration), truncate(e.UserAgent(), 40))
 }
 
@@ -251,13 +280,16 @@ func joinCounts(cs []Count, n int) string {
 		if i >= n {
 			break
 		}
+
 		parts = append(parts, fmt.Sprintf("%s %d", c.Key, c.Count))
 	}
+
 	return strings.Join(parts, " · ")
 }
 
 func bar(pct float64, width int) string {
 	n := min(int(pct/100*float64(width)+0.5), width)
+
 	return strings.Repeat("█", n) + strings.Repeat("·", width-n)
 }
 
@@ -276,6 +308,7 @@ func fmtDur(d time.Duration) string {
 	if d >= time.Second {
 		return fmt.Sprintf("%.1fs", d.Seconds())
 	}
+
 	return fmt.Sprintf("%dms", d.Milliseconds())
 }
 
@@ -283,6 +316,7 @@ func orDash(s string) string {
 	if s == "" {
 		return "-"
 	}
+
 	return s
 }
 
@@ -295,5 +329,6 @@ func humanBytes(n int64) string {
 	case n >= 1<<10:
 		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
 	}
+
 	return fmt.Sprintf("%d B", n)
 }

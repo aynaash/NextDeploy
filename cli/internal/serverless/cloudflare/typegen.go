@@ -22,6 +22,7 @@ func GenerateEnvDTS(cfg *config.NextDeployConfig, secretNames []string) string {
 		if name == "" {
 			return
 		}
+
 		entries[name] = tsType
 	}
 
@@ -35,66 +36,86 @@ func GenerateEnvDTS(cfg *config.NextDeployConfig, secretNames []string) string {
 			if bindingName == "" {
 				bindingName = "STATIC_ASSETS"
 			}
+
 			add(bindingName, "Fetcher")
 		}
+
 		if cf.Bindings != nil {
 			bd := cf.Bindings
 			for _, r := range bd.R2 {
 				add(r.Name, "R2Bucket")
 			}
+
 			for _, d := range bd.D1 {
 				add(d.Name, "D1Database")
 			}
+
 			for _, k := range bd.KV {
 				add(k.Name, "KVNamespace")
 			}
+
 			for _, h := range bd.Hyperdrive {
 				add(h.Name, "Hyperdrive")
 			}
+
 			if bd.Queues != nil {
 				for _, q := range bd.Queues.Producers {
 					add(q.Name, "Queue<unknown>")
 				}
 			}
+
 			for _, v := range bd.Vectorize {
 				add(v.Name, "VectorizeIndex")
 			}
+
 			for _, ai := range bd.AI {
 				add(ai.Name, "Ai")
 			}
+
 			for _, d := range bd.DurableObjects {
 				add(d.Name, "DurableObjectNamespace")
 			}
+
 			for _, wf := range bd.Workflows {
 				add(wf.Binding, "Workflow")
 			}
+
 			for _, img := range bd.Images {
 				add(img.Name, "ImagesBinding")
 			}
+
 			for _, svc := range bd.Services {
 				add(svc.Name, "Fetcher")
 			}
+
 			for _, br := range bd.Browser {
 				add(br.Name, "Fetcher")
 			}
+
 			for _, ae := range bd.AnalyticsEngine {
 				add(ae.Name, "AnalyticsEngineDataset")
 			}
+
 			for _, dn := range bd.DispatchNamespaces {
 				add(dn.Name, "DispatchNamespace")
 			}
+
 			for _, cert := range bd.MTLSCertificates {
 				add(cert.Name, "Fetcher")
 			}
+
 			for _, rl := range bd.RateLimiters {
 				add(rl.Name, "{ limit(options: { key: string }): Promise<{ success: boolean }> }")
 			}
+
 			for _, ss := range bd.SecretsStore {
 				add(ss.Name, "{ get(): Promise<string> }")
 			}
+
 			if bd.VersionMetadata != nil && bd.VersionMetadata.Name != "" {
 				add(bd.VersionMetadata.Name, "{ id: string; tag: string; timestamp: string }")
 			}
+
 			for _, pt := range bd.PlainText {
 				add(pt.Name, "string")
 			}
@@ -105,6 +126,7 @@ func GenerateEnvDTS(cfg *config.NextDeployConfig, secretNames []string) string {
 	for k := range entries {
 		keys = append(keys, k)
 	}
+
 	sort.Strings(keys)
 
 	secretSet := make([]string, 0, len(secretNames))
@@ -113,20 +135,25 @@ func GenerateEnvDTS(cfg *config.NextDeployConfig, secretNames []string) string {
 		if s == "" {
 			continue
 		}
+
 		if _, exists := entries[s]; !exists {
 			secretSet = append(secretSet, s)
 		}
 	}
+
 	sort.Strings(secretSet)
 
 	b.WriteString("declare global {\n")
 	b.WriteString("  interface CloudflareEnv {\n")
+
 	for _, k := range keys {
 		fmt.Fprintf(&b, "    %s: %s;\n", formatTSProp(k), entries[k])
 	}
+
 	for _, s := range secretSet {
 		fmt.Fprintf(&b, "    %s?: string;\n", formatTSProp(s))
 	}
+
 	b.WriteString("  }\n\n")
 	b.WriteString("  var __nextdeployEnv: CloudflareEnv | undefined;\n")
 	b.WriteString("}\n\n")
@@ -134,6 +161,7 @@ func GenerateEnvDTS(cfg *config.NextDeployConfig, secretNames []string) string {
 	b.WriteString("export function getNextDeployEnv(): CloudflareEnv {\n")
 	b.WriteString("  return (globalThis.__nextdeployEnv ?? {}) as CloudflareEnv;\n")
 	b.WriteString("}\n")
+
 	return b.String()
 }
 
@@ -144,5 +172,6 @@ func formatTSProp(name string) string {
 			return fmt.Sprintf("%q", name)
 		}
 	}
+
 	return name
 }

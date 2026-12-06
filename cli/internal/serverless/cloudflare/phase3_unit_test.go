@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/shared/config"
 )
 
 func TestBuildCachePurgeBody_Modes(t *testing.T) {
@@ -17,6 +18,7 @@ func TestBuildCachePurgeBody_Modes(t *testing.T) {
 	if m1 != "everything" {
 		t.Fatalf("nil purgeCfg mode = %q, want everything", m1)
 	}
+
 	raw1, _ := json.Marshal(b1)
 	if !strings.Contains(string(raw1), `"purge_everything":true`) {
 		t.Fatalf("expected purge_everything, got %s", raw1)
@@ -26,6 +28,7 @@ func TestBuildCachePurgeBody_Modes(t *testing.T) {
 	if m2 != "hosts" {
 		t.Fatalf("hosts mode = %q", m2)
 	}
+
 	raw2, _ := json.Marshal(b2)
 	if !strings.Contains(string(raw2), `"hosts":["example.com","www.example.com"]`) {
 		t.Fatalf("expected auto hosts, got %s", raw2)
@@ -35,6 +38,7 @@ func TestBuildCachePurgeBody_Modes(t *testing.T) {
 	if m3 != "prefixes" {
 		t.Fatalf("prefixes mode = %q", m3)
 	}
+
 	raw3, _ := json.Marshal(b3)
 	if !strings.Contains(string(raw3), `"prefixes":["example.com/blog"]`) {
 		t.Fatalf("expected prefixes, got %s", raw3)
@@ -44,6 +48,7 @@ func TestBuildCachePurgeBody_Modes(t *testing.T) {
 	if m4 != "tags" {
 		t.Fatalf("tags mode = %q", m4)
 	}
+
 	raw4, _ := json.Marshal(b4)
 	if !strings.Contains(string(raw4), `"tags":["posts"]`) {
 		t.Fatalf("expected tags, got %s", raw4)
@@ -56,14 +61,17 @@ func TestBuildCachePurgeBody_Modes(t *testing.T) {
 
 func TestBuildWorkersAssetsMetadataAndHash(t *testing.T) {
 	dir := t.TempDir()
+
 	assetPath := filepath.Join(dir, "app.js")
 	if err := os.WriteFile(assetPath, []byte("console.log('hi');"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	h, sz, err := hashAssetForWorkers(assetPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(h) != 32 || sz != 18 {
 		t.Fatalf("got hash len=%d size=%d, want 32 and 18", len(h), sz)
 	}
@@ -73,10 +81,12 @@ func TestBuildWorkersAssetsMetadataAndHash(t *testing.T) {
 		NotFoundHandling: "none",
 		RunWorkerFirst:   []string{"/api/*"},
 	})
+
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	got := string(raw)
 	for _, frag := range []string{`"jwt":"jwt-tok"`, `"not_found_handling":"none"`, `"run_worker_first":["/api/*"]`} {
 		if !strings.Contains(got, frag) {
@@ -87,12 +97,16 @@ func TestBuildWorkersAssetsMetadataAndHash(t *testing.T) {
 
 func TestMeasureBundleSizesAndDiscoverWasm(t *testing.T) {
 	dir := t.TempDir()
+
 	bundle := filepath.Join(dir, "worker.mjs")
-	if err := os.WriteFile(bundle, []byte(strings.Repeat("export default {};\n", 200)), 0o600); err != nil {
+	err := os.WriteFile(bundle, []byte(strings.Repeat("export default {};\n", 200)), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	wasm := filepath.Join(dir, "resvg.wasm")
-	if err := os.WriteFile(wasm, []byte{0x00, 0x61, 0x73, 0x6d}, 0o600); err != nil {
+	err = os.WriteFile(wasm, []byte{0x00, 0x61, 0x73, 0x6d}, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,6 +114,7 @@ func TestMeasureBundleSizesAndDiscoverWasm(t *testing.T) {
 	if rawKB == 0 || gzKB == 0 || gzKB > rawKB {
 		t.Fatalf("unexpected bundle sizes raw=%dKB gz=%dKB", rawKB, gzKB)
 	}
+
 	wasms := discoverCompanionWasmFiles(dir)
 	if len(wasms) != 1 || filepath.Base(wasms[0]) != "resvg.wasm" {
 		t.Fatalf("unexpected wasm discovery: %v", wasms)
@@ -142,6 +157,7 @@ func TestPickNewestVersion(t *testing.T) {
 			}
 		})
 	}
+
 	if _, err := pickNewestVersion([]workers.DeploymentVersion{{VersionID: "x"}}, map[string]float64{}); err == nil {
 		t.Fatal("expected an error when a version number is unknown")
 	}

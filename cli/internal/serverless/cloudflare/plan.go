@@ -55,6 +55,7 @@ func (r *PlanResult) HasDrift() bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -65,6 +66,7 @@ func (r *PlanResult) HasChanges() bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -77,12 +79,15 @@ func (r *PlanResult) HasChanges() bool {
 // routes are tied to worker upload (not standalone resources) and so are not
 // planned here — they're computed during DeployCompute.
 func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployConfig) (*PlanResult, error) {
-	if err := p.SyncResourceState(ctx, cfg); err != nil {
+	err := p.SyncResourceState(ctx, cfg)
+	if err != nil {
 		return nil, err
 	}
+
 	if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
 		return &PlanResult{}, nil
 	}
+
 	out := &PlanResult{}
 
 	// Declaring nothing is not the same as having nothing. An account that
@@ -93,8 +98,10 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 	if cfg.Serverless.Cloudflare.Resources == nil {
 		p.appendWorkerAndEdgePlan(cfg, out)
 		p.appendAdvisories(ctx, cfg, out)
+
 		return out, nil
 	}
+
 	res := cfg.Serverless.Cloudflare.Resources
 
 	for _, drv := range p.resourceDrivers() {
@@ -102,6 +109,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan %s: %w", drv.Kind(), err)
 		}
+
 		out.Items = append(out.Items, items...)
 	}
 
@@ -110,6 +118,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan d1 %q: %w", d.Name, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
@@ -118,6 +127,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan kv %q: %w", k.Name, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
@@ -126,6 +136,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan hyperdrive %q: %w", h.Name, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
@@ -134,6 +145,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan queue %q: %w", q.Name, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
@@ -142,6 +154,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan vectorize %q: %w", v.Name, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
@@ -150,6 +163,7 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan ai_gateway %q: %w", g.Slug, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
@@ -158,18 +172,22 @@ func (p *CloudflareProvider) Plan(ctx context.Context, cfg *config.NextDeployCon
 		if err != nil {
 			return nil, fmt.Errorf("plan dns %s/%s: %w", d.Type, d.Name, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
+
 	if res.ZoneSettings != nil {
 		item, err := p.planZoneSettings(ctx, *res.ZoneSettings)
 		if err != nil {
 			return nil, fmt.Errorf("plan zone_settings %q: %w", res.ZoneSettings.Zone, err)
 		}
+
 		out.Items = append(out.Items, item)
 	}
 
 	p.appendWorkerAndEdgePlan(cfg, out)
 	p.appendAdvisories(ctx, cfg, out)
+
 	return out, nil
 }
 
@@ -180,6 +198,7 @@ func (p *CloudflareProvider) appendWorkerAndEdgePlan(cfg *config.NextDeployConfi
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
 		return
 	}
+
 	cf := cfg.Serverless.Cloudflare
 	workerName := p.getWorkerName(cfg)
 
@@ -189,6 +208,7 @@ func (p *CloudflareProvider) appendWorkerAndEdgePlan(cfg *config.NextDeployConfi
 			if script == "" {
 				script = workerName
 			}
+
 			out.Items = append(out.Items, PlanItem{
 				Kind:   "workflow",
 				Name:   wf.Name,
@@ -196,12 +216,14 @@ func (p *CloudflareProvider) appendWorkerAndEdgePlan(cfg *config.NextDeployConfi
 				Detail: fmt.Sprintf("class=%s script=%s (reconciled on ship)", wf.ClassName, script),
 			})
 		}
+
 		if cf.Bindings.Queues != nil {
 			for _, c := range cf.Bindings.Queues.Consumers {
-				detail := fmt.Sprintf("worker=%s", workerName)
+				detail := "worker=" + workerName
 				if c.DeadLetterQueue != "" {
-					detail += fmt.Sprintf(" dlq=%s", c.DeadLetterQueue)
+					detail += " dlq=" + c.DeadLetterQueue
 				}
+
 				out.Items = append(out.Items, PlanItem{
 					Kind:   "queue_consumer",
 					Name:   c.Queue,
@@ -211,6 +233,7 @@ func (p *CloudflareProvider) appendWorkerAndEdgePlan(cfg *config.NextDeployConfi
 			}
 		}
 	}
+
 	if cf.Triggers != nil && len(cf.Triggers.Crons) > 0 {
 		out.Items = append(out.Items, PlanItem{
 			Kind:   "cron",
@@ -219,6 +242,7 @@ func (p *CloudflareProvider) appendWorkerAndEdgePlan(cfg *config.NextDeployConfi
 			Detail: fmt.Sprintf("%d schedule(s): %s", len(cf.Triggers.Crons), strings.Join(cf.Triggers.Crons, ", ")),
 		})
 	}
+
 	for _, cd := range cf.CustomDomains {
 		out.Items = append(out.Items, PlanItem{
 			Kind:   "custom_domain",
@@ -233,6 +257,7 @@ func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZo
 	if s.Zone == "" {
 		return PlanItem{}, errors.New("zone is required")
 	}
+
 	if s.MinTTL <= 0 {
 		return PlanItem{
 			Kind:   "zone_settings",
@@ -241,6 +266,7 @@ func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZo
 			Detail: "no min_ttl override configured",
 		}, nil
 	}
+
 	if s.MinTTL == 1 {
 		return PlanItem{}, errors.New("min_ttl=1 (auto) is not a valid floor; pick an explicit seconds value")
 	}
@@ -251,7 +277,9 @@ func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZo
 	}
 
 	target := dns.TTL(s.MinTTL)
+
 	var toLower, skippedUnsupported int
+
 	iter := p.cf.DNS.Records.ListAutoPaging(ctx, dns.RecordListParams{
 		ZoneID: cloudflare.F(zoneID),
 	})
@@ -260,12 +288,16 @@ func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZo
 		if r.TTL <= target || r.TTL == 1 {
 			continue
 		}
+
 		if _, _, err := buildDNSRecordBody(r.Name, string(r.Type), r.Content, s.MinTTL, r.Proxied); err != nil {
 			skippedUnsupported++
+
 			continue
 		}
+
 		toLower++
 	}
+
 	if err := iter.Err(); err != nil {
 		return PlanItem{}, fmt.Errorf("list records: %w", err)
 	}
@@ -275,6 +307,7 @@ func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZo
 		if skippedUnsupported > 0 {
 			detail += fmt.Sprintf(" (%d unsupported record(s) skipped)", skippedUnsupported)
 		}
+
 		return PlanItem{
 			Kind:   "zone_settings",
 			Name:   s.Zone,
@@ -287,6 +320,7 @@ func (p *CloudflareProvider) planZoneSettings(ctx context.Context, s config.CFZo
 	if skippedUnsupported > 0 {
 		detail += fmt.Sprintf(" (%d unsupported record(s) skipped)", skippedUnsupported)
 	}
+
 	return PlanItem{
 		Kind:   "zone_settings",
 		Name:   s.Zone,
@@ -308,6 +342,7 @@ func (p *CloudflareProvider) appendAdvisories(ctx context.Context, cfg *config.N
 		out.Warnings = append(out.Warnings,
 			fmt.Sprintf("could not check for orphaned resources: %v", err))
 	}
+
 	out.Warnings = append(out.Warnings, unmanagedWarnings(unmanaged)...)
 }
 
@@ -318,22 +353,29 @@ func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resourc
 	if decl.Name == "" {
 		return PlanItem{}, errors.New("name is required")
 	}
+
 	id, err := p.findD1ID(ctx, decl.Name)
 	if err != nil {
 		return PlanItem{}, err
 	}
+
 	var files []string
+
 	detail := ""
+
 	if decl.MigrationsDir != "" {
 		files, err = sortedMigrationFiles(decl.MigrationsDir)
 		if err != nil {
 			return PlanItem{}, err
 		}
+
 		detail = fmt.Sprintf("%d migration file(s) in %s", len(files), decl.MigrationsDir)
 	}
+
 	if id == "" {
 		return PlanItem{Kind: "d1", Name: decl.Name, Action: PlanCreate, Detail: detail}, nil
 	}
+
 	if len(files) > 0 {
 		applied, qErr := p.queryAppliedMigrationsReadOnly(ctx, id)
 		if qErr == nil {
@@ -343,6 +385,7 @@ func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resourc
 				for _, f := range pending {
 					names = append(names, filepathBase(f))
 				}
+
 				return PlanItem{
 					Kind:   "d1",
 					Name:   decl.Name,
@@ -350,9 +393,11 @@ func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resourc
 					Detail: fmt.Sprintf("%d pending migration(s): %s", len(pending), strings.Join(names, ", ")),
 				}, nil
 			}
+
 			return PlanItem{Kind: "d1", Name: decl.Name, Action: PlanNoOp, Detail: fmt.Sprintf("all %d migration(s) applied", len(files))}, nil
 		}
 	}
+
 	return PlanItem{Kind: "d1", Name: decl.Name, Action: PlanNoOp, Detail: detail}, nil
 }
 
@@ -361,6 +406,7 @@ func filepathBase(p string) string {
 	if idx < 0 {
 		return p
 	}
+
 	return p[idx+1:]
 }
 
@@ -368,13 +414,16 @@ func (p *CloudflareProvider) planKV(ctx context.Context, decl config.CFKVResourc
 	if decl.Name == "" {
 		return PlanItem{}, errors.New("name is required")
 	}
+
 	id, err := p.findKVNamespaceID(ctx, decl.Name)
 	if err != nil {
 		return PlanItem{}, err
 	}
+
 	if id == "" {
 		return PlanItem{Kind: "kv", Name: decl.Name, Action: PlanCreate}, nil
 	}
+
 	return PlanItem{Kind: "kv", Name: decl.Name, Action: PlanNoOp}, nil
 }
 
@@ -383,6 +432,7 @@ func (p *CloudflareProvider) planHyperdrive(ctx context.Context, cfg *config.Nex
 	if err != nil {
 		return PlanItem{}, err
 	}
+
 	if id == "" {
 		return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanCreate}, nil
 	}
@@ -394,6 +444,7 @@ func (p *CloudflareProvider) planHyperdrive(ctx context.Context, cfg *config.Nex
 			return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanNoOp}, nil
 		}
 	}
+
 	return PlanItem{Kind: "hyperdrive", Name: decl.Name, Action: PlanUpdate, Detail: "origin/caching will be reconciled"}, nil
 }
 
@@ -402,16 +453,19 @@ func (p *CloudflareProvider) planQueue(ctx context.Context, decl config.CFQueueR
 	if err != nil {
 		return PlanItem{}, err
 	}
+
 	if id == "" {
 		return PlanItem{Kind: "queue", Name: decl.Name, Action: PlanCreate}, nil
 	}
+
 	return PlanItem{Kind: "queue", Name: decl.Name, Action: PlanNoOp}, nil
 }
 
 func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVectorizeResource) (PlanItem, error) {
 	if decl.Dimensions <= 0 {
-		return PlanItem{}, fmt.Errorf("dimensions must be > 0")
+		return PlanItem{}, errors.New("dimensions must be > 0")
 	}
+
 	metric, err := normalizeVectorizeMetric(decl.Metric)
 	if err != nil {
 		return PlanItem{}, err
@@ -425,6 +479,7 @@ func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVe
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 			return PlanItem{Kind: "vectorize", Name: decl.Name, Action: PlanCreate, Detail: fmt.Sprintf("dims=%d metric=%s", decl.Dimensions, metric)}, nil
 		}
+
 		return PlanItem{}, err
 	}
 
@@ -432,9 +487,11 @@ func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVe
 	if int64(decl.Dimensions) != existing.Config.Dimensions {
 		drifts = append(drifts, fmt.Sprintf("dimensions: declared=%d existing=%d", decl.Dimensions, existing.Config.Dimensions))
 	}
+
 	if existing.Config.Metric != metric {
 		drifts = append(drifts, fmt.Sprintf("metric: declared=%q existing=%q", metric, existing.Config.Metric))
 	}
+
 	if len(drifts) > 0 {
 		return PlanItem{
 			Kind:   "vectorize",
@@ -443,6 +500,7 @@ func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVe
 			Detail: strings.Join(drifts, "; ") + " (immutable; manual delete required)",
 		}, nil
 	}
+
 	if len(decl.MetadataIndexes) > 0 {
 		missing, mErr := p.missingVectorizeMetadataIndexes(ctx, decl.Name, decl.MetadataIndexes)
 		if mErr == nil && len(missing) > 0 {
@@ -450,6 +508,7 @@ func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVe
 			for _, m := range missing {
 				props = append(props, m.PropertyName+":"+m.Type)
 			}
+
 			return PlanItem{
 				Kind:   "vectorize",
 				Name:   decl.Name,
@@ -458,6 +517,7 @@ func (p *CloudflareProvider) planVectorize(ctx context.Context, decl config.CFVe
 			}, nil
 		}
 	}
+
 	return PlanItem{Kind: "vectorize", Name: decl.Name, Action: PlanNoOp}, nil
 }
 
@@ -465,16 +525,19 @@ func (p *CloudflareProvider) planAIGateway(ctx context.Context, decl config.CFAI
 	if decl.Slug == "" {
 		return PlanItem{}, errors.New("slug is required")
 	}
+
 	_, err := p.cf.AIGateway.Get(ctx, decl.Slug, ai_gateway.AIGatewayGetParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
 	if err == nil {
 		return PlanItem{Kind: "ai_gateway", Name: decl.Slug, Action: PlanNoOp}, nil
 	}
+
 	var apiErr *cloudflare.Error
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 		return PlanItem{Kind: "ai_gateway", Name: decl.Slug, Action: PlanCreate}, nil
 	}
+
 	return PlanItem{}, err
 }
 
@@ -482,12 +545,15 @@ func (p *CloudflareProvider) planDNSRecord(ctx context.Context, decl config.CFDN
 	if decl.Zone == "" || decl.Name == "" || decl.Type == "" || decl.Content == "" {
 		return PlanItem{}, errors.New("zone, name, type, content are required")
 	}
+
 	zoneID, err := p.getZoneID(ctx, decl.Zone)
 	if err != nil {
 		return PlanItem{}, err
 	}
+
 	fqdn := dnsRecordFQDN(decl.Name, decl.Zone)
 	recType := strings.ToUpper(decl.Type)
+
 	ttl := decl.TTL
 	if ttl <= 0 {
 		ttl = 1
@@ -497,6 +563,7 @@ func (p *CloudflareProvider) planDNSRecord(ctx context.Context, decl config.CFDN
 	if err != nil {
 		return PlanItem{}, err
 	}
+
 	itemName := fmt.Sprintf("%s/%s", recType, fqdn)
 
 	// Mirror ensureDNSRecord: a matching record anywhere in the set is a no-op;
@@ -511,19 +578,25 @@ func (p *CloudflareProvider) planDNSRecord(ctx context.Context, decl config.CFDN
 			return PlanItem{Kind: "dns", Name: itemName, Action: PlanNoOp}, nil
 		}
 	}
+
 	if isSingleValued(recType) && len(existing) == 1 {
 		cur := &existing[0]
+
 		var diffs []string
 		if cur.Content != decl.Content {
 			diffs = append(diffs, fmt.Sprintf("content: %q → %q", cur.Content, decl.Content))
 		}
+
 		if int(cur.TTL) != ttl {
 			diffs = append(diffs, fmt.Sprintf("ttl: %d → %d", int(cur.TTL), ttl))
 		}
+
 		if cur.Proxied != decl.Proxied {
 			diffs = append(diffs, fmt.Sprintf("proxied: %v → %v", cur.Proxied, decl.Proxied))
 		}
+
 		return PlanItem{Kind: "dns", Name: itemName, Action: PlanUpdate, Detail: strings.Join(diffs, ", ")}, nil
 	}
+
 	return PlanItem{Kind: "dns", Name: itemName, Action: PlanCreate, Detail: fmt.Sprintf("→ %s (ttl=%d, proxied=%v)", decl.Content, ttl, decl.Proxied)}, nil
 }

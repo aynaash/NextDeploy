@@ -1,4 +1,4 @@
-// Package config manages the deployment config for nextjs web apps
+// Package config manages the deployment config for nextjs web apps.
 package config
 
 import (
@@ -29,12 +29,15 @@ func ValidateAppName(name string) error {
 	if name == "" {
 		return appNameError("", "app.name is required")
 	}
+
 	if !appNameRe.MatchString(name) {
 		return appNameError(name, "contains characters outside [a-z0-9-]")
 	}
+
 	if len(name) < AppNameMinLen || len(name) > AppNameMaxLen {
 		return appNameError(name, fmt.Sprintf("must be %d–%d characters (got %d)", AppNameMinLen, AppNameMaxLen, len(name)))
 	}
+
 	return nil
 }
 
@@ -59,27 +62,34 @@ func appNameError(name, why string) error {
 // asked for.
 func SlugifyAppName(s string) string {
 	var b strings.Builder
+
 	prevHyphen := false
+
 	for _, r := range strings.ToLower(s) {
 		switch {
 		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
 			b.WriteRune(r)
+
 			prevHyphen = false
 		default:
 			// Collapse any run of separators (dots, spaces, underscores) into one
 			// hyphen, so "my app.co.uk" → "my-app-co-uk", not "my--app-co-uk".
 			if !prevHyphen && b.Len() > 0 {
 				b.WriteByte('-')
+
 				prevHyphen = true
 			}
 		}
 	}
+
 	slug := strings.Trim(b.String(), "-")
 	if len(slug) > AppNameMaxLen {
 		slug = strings.TrimRight(slug[:AppNameMaxLen], "-")
 	}
+
 	if len(slug) < AppNameMinLen {
 		return "my-app"
 	}
+
 	return slug
 }

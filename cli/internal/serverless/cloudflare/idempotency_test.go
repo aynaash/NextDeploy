@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/internal/packaging"
 )
 
 // bundleSum mirrors how DeployCompute fingerprints the worker bundle (SHA-256
@@ -50,13 +51,16 @@ func TestVersionMutableAssets(t *testing.T) {
 		{S3Key: "index.html"},
 		{S3Key: "/nested/page.rsc"},
 	}
+
 	got := versionMutableAssets(input, "version-hash")
 	if got[0].S3Key != "_nextdeploy/releases/version-hash/index.html" {
 		t.Fatalf("first asset key = %q", got[0].S3Key)
 	}
+
 	if got[1].S3Key != "_nextdeploy/releases/version-hash/nested/page.rsc" {
 		t.Fatalf("second asset key = %q", got[1].S3Key)
 	}
+
 	if input[0].S3Key != "index.html" {
 		t.Fatal("versionMutableAssets mutated its input")
 	}
@@ -66,9 +70,11 @@ func TestAssetVersionForAssets(t *testing.T) {
 	dir := t.TempDir()
 	index := filepath.Join(dir, "index.html")
 	about := filepath.Join(dir, "about.html")
+
 	if err := os.WriteFile(index, []byte("<h1>Home</h1>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(about, []byte("<h1>About</h1>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +83,17 @@ func TestAssetVersionForAssets(t *testing.T) {
 		{LocalPath: index, S3Key: "index.html"},
 		{LocalPath: about, S3Key: "about.html"},
 	}
+
 	version, err := assetVersionForAssets(assets)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	reversedVersion, err := assetVersionForAssets([]packaging.S3Asset{assets[1], assets[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if version == "" || version != reversedVersion {
 		t.Fatalf("asset version should be stable regardless of input order: %q, %q", version, reversedVersion)
 	}
@@ -92,10 +101,12 @@ func TestAssetVersionForAssets(t *testing.T) {
 	if err := os.WriteFile(index, []byte("<h1>Updated</h1>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	updatedVersion, err := assetVersionForAssets(assets)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if updatedVersion == version {
 		t.Fatal("changed asset content must get a different version")
 	}
@@ -143,6 +154,7 @@ func TestComputeDeployHash_DetectsEachInputChange(t *testing.T) {
 func TestMd5OfFile_StableAcrossPaths(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.bin")
+
 	b := filepath.Join(dir, "subdir", "b.bin")
 	if err := os.MkdirAll(filepath.Dir(b), 0o755); err != nil {
 		t.Fatal(err)
@@ -152,6 +164,7 @@ func TestMd5OfFile_StableAcrossPaths(t *testing.T) {
 	if err := os.WriteFile(a, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(b, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -160,24 +173,28 @@ func TestMd5OfFile_StableAcrossPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	hb, err := md5OfFile(b)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if ha != hb {
 		t.Errorf("identical bytes hashed differently: %s vs %s", ha, hb)
 	}
 
 	// Sanity: a known-content's md5 matches the documented value.
-	// Empty file → md5("") = d41d8cd98f00b204e9800998ecf8427e
+	// Empty file → md5("") = d41d8cd98f00b204e9800998ecf8427e.
 	empty := filepath.Join(dir, "empty.bin")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	hempty, err := md5OfFile(empty)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if hempty != "d41d8cd98f00b204e9800998ecf8427e" {
 		t.Errorf("empty-file md5 = %s, want d41d8cd98f00b204e9800998ecf8427e", hempty)
 	}
@@ -185,13 +202,13 @@ func TestMd5OfFile_StableAcrossPaths(t *testing.T) {
 
 func TestLooksLikeCloudflareAccountID(t *testing.T) {
 	cases := map[string]bool{
-		"a7a222ece3a9a56fa8e88a442f2ab46b":  true,  // real-shape (32 hex)
-		"A7A222ECE3A9A56FA8E88A442F2AB46B":  false, // upper case rejected
-		"YOUR_CLOUDFLARE_ACCOUNT_ID":        false, // placeholder
+		"a7a222ece3a9a56fa8e88a442f2ab46b":  true,  // real-shape (32 hex).
+		"A7A222ECE3A9A56FA8E88A442F2AB46B":  false, // upper case rejected.
+		"YOUR_CLOUDFLARE_ACCOUNT_ID":        false, // placeholder.
 		"":                                  false,
-		"a7a222ece3a9a56fa8e88a442f2ab46":   false, // 31 chars
-		"a7a222ece3a9a56fa8e88a442f2ab46bb": false, // 33 chars
-		"a7a222ece3a9a56fa8e88a442f2ab46g":  false, // non-hex char
+		"a7a222ece3a9a56fa8e88a442f2ab46":   false, // 31 chars.
+		"a7a222ece3a9a56fa8e88a442f2ab46bb": false, // 33 chars.
+		"a7a222ece3a9a56fa8e88a442f2ab46g":  false, // non-hex char.
 	}
 	for in, want := range cases {
 		if got := looksLikeCloudflareAccountID(in); got != want {

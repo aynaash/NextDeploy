@@ -22,15 +22,18 @@ func resolveExtensionPaths(standaloneDir string, cfCfg *config.CloudflareConfig)
 	}
 
 	var roots []string
+
 	if filepath.Base(standaloneDir) == "standalone" {
 		projectRoot := filepath.Dir(filepath.Dir(standaloneDir))
 		if info, err := os.Stat(filepath.Join(projectRoot, "package.json")); err == nil && !info.IsDir() {
 			roots = append(roots, projectRoot)
 		}
 	}
+
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {
 		roots = append(roots, cwd)
 	}
+
 	roots = append(roots, standaloneDir)
 
 	resolved := make([]string, 0, len(cfCfg.Extensions))
@@ -39,14 +42,19 @@ func resolveExtensionPaths(standaloneDir string, cfCfg *config.CloudflareConfig)
 		if raw == "" {
 			continue
 		}
+
 		if filepath.IsAbs(raw) {
 			if _, err := os.Stat(raw); err != nil {
 				return nil, fmt.Errorf("extension %q not found: %w", raw, err)
 			}
+
 			resolved = append(resolved, filepath.Clean(raw))
+
 			continue
 		}
+
 		found := ""
+
 		for _, root := range roots {
 			cand := filepath.Join(root, raw)
 			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
@@ -55,14 +63,18 @@ func resolveExtensionPaths(standaloneDir string, cfCfg *config.CloudflareConfig)
 				} else {
 					found = cand
 				}
+
 				break
 			}
 		}
+
 		if found == "" {
 			return nil, fmt.Errorf("extension %q not found (searched %s)", raw, strings.Join(roots, ", "))
 		}
+
 		resolved = append(resolved, found)
 	}
+
 	return resolved, nil
 }
 
@@ -74,10 +86,12 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 	if cfCfg == nil || cfCfg.Bindings == nil {
 		return nil
 	}
+
 	var required []struct {
 		kind      string
 		className string
 	}
+
 	for _, d := range cfCfg.Bindings.DurableObjects {
 		if strings.TrimSpace(d.Script) == "" && strings.TrimSpace(d.ClassName) != "" {
 			required = append(required, struct {
@@ -86,6 +100,7 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 			}{"Durable Object", d.ClassName})
 		}
 	}
+
 	for _, wf := range cfCfg.Bindings.Workflows {
 		if strings.TrimSpace(wf.ScriptName) == "" && strings.TrimSpace(wf.ClassName) != "" {
 			required = append(required, struct {
@@ -94,6 +109,7 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 			}{"Workflow", wf.ClassName})
 		}
 	}
+
 	if len(required) == 0 {
 		return nil
 	}
@@ -102,6 +118,7 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 	if err != nil {
 		return fmt.Errorf("verify worker class exports: read esbuild metafile: %w", err)
 	}
+
 	var meta struct {
 		Outputs map[string]struct {
 			Exports []string `json:"exports"`
@@ -112,12 +129,15 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 	}
 
 	var exports []string
+
 	for outPath, info := range meta.Outputs {
 		if strings.HasSuffix(filepath.ToSlash(outPath), "worker.mjs") {
 			exports = info.Exports
+
 			break
 		}
 	}
+
 	for _, req := range required {
 		if !slices.Contains(exports, req.className) {
 			return fmt.Errorf(
@@ -126,6 +146,7 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 			)
 		}
 	}
+
 	return nil
 }
 
@@ -136,5 +157,6 @@ func supportsNativeNodeHTTP(cfCfg *config.CloudflareConfig) bool {
 		// Default compatibility_date is 2026-05-01 (>= 2025-08-15).
 		return true
 	}
+
 	return strings.TrimSpace(cfCfg.CompatibilityDate) >= "2025-08-15"
 }

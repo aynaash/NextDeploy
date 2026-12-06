@@ -2,6 +2,7 @@ package nextbuild
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,8 +33,9 @@ type Opts struct {
 
 func Run(ctx context.Context, opts Opts) error {
 	if opts.ProjectDir == "" {
-		return fmt.Errorf("nextbuild: ProjectDir is required")
+		return errors.New("nextbuild: ProjectDir is required")
 	}
+
 	log := opts.Log
 	if log == nil {
 		log = shared.PackageLogger("nextbuild", "🔧 BUILD")
@@ -57,11 +59,14 @@ func Run(ctx context.Context, opts Opts) error {
 	cmd.Dir = opts.ProjectDir
 	cmd.Stdout = io.MultiWriter(os.Stderr, captured)
 	cmd.Stderr = io.MultiWriter(os.Stderr, captured)
+
 	cmd.Env = buildEnv(opts.Target)
 	if err := cmd.Run(); err != nil {
 		return NewBuildError(err, captured.String(), opts.ProjectDir)
 	}
+
 	log.Info("next build complete")
+
 	return nil
 }
 
@@ -71,23 +76,28 @@ func scrubBundlerEnv(env []string) []string {
 		i := indexByte(kv, '=')
 		if i <= 0 {
 			out = append(out, kv)
+
 			continue
 		}
+
 		k := kv[:i]
 		if k == "TURBOPACK" || k == "NEXT_DISABLE_TURBOPACK" {
 			continue
 		}
+
 		out = append(out, kv)
 	}
+
 	return out
 }
 
 func indexByte(s string, b byte) int {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] == b {
 			return i
 		}
 	}
+
 	return -1
 }
 
@@ -105,6 +115,7 @@ func buildEnv(t Target) []string {
 	if t == TargetCloudflareWorker {
 		env = scrubBundlerEnv(env)
 	}
+
 	return env
 }
 
@@ -113,14 +124,17 @@ func resolveNextBinary(projectDir string) (string, error) {
 	if info, err := os.Stat(local); err == nil && !info.IsDir() {
 		return local, nil
 	}
+
 	if path, err := exec.LookPath("npx"); err == nil {
 		_ = path
+
 		return "", fmt.Errorf(
 			"node_modules/.bin/next not found in %s — run `bun install`/`pnpm install`/`npm install` first, "+
 				"or ensure your CI step installs dependencies before nextdeploy ship",
 			projectDir,
 		)
 	}
+
 	return "", fmt.Errorf(
 		"could not locate `next` CLI (no node_modules/.bin/next, no npx on PATH); "+
 			"install Next.js as a project dependency in %s",

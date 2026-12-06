@@ -10,12 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 	"github.com/gorilla/websocket"
+
+	"github.com/aynaash/nextdeploy/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/shared/palette"
 )
 
 // CFTailMessage represents the JSON payload pushed by Cloudflare's Tail WebSocket.
@@ -93,6 +94,7 @@ func (p *CloudflareProvider) TailLogsWithOptions(ctx context.Context, cfg *confi
 
 		if err != nil {
 			p.log.Warn("Tail connection closed (%v). Reconnecting in 2s...", err)
+
 			select {
 			case <-time.After(2 * time.Second):
 			case <-ctx.Done():
@@ -116,16 +118,17 @@ func (p *CloudflareProvider) runTailSession(ctx context.Context, workerName stri
 	defer func() {
 		delCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		_, _ = p.cf.Workers.Scripts.Tail.Delete(delCtx, workerName, tail.ID, workers.ScriptTailDeleteParams{
 			AccountID: cloudflare.F(p.accountID),
 		})
 	}()
 
 	wsURL := tail.URL
-	if strings.HasPrefix(wsURL, "https://") {
-		wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
-	} else if strings.HasPrefix(wsURL, "http://") {
-		wsURL = "ws://" + strings.TrimPrefix(wsURL, "http://")
+	if after, ok := strings.CutPrefix(wsURL, "https://"); ok {
+		wsURL = "wss://" + after
+	} else if after, ok := strings.CutPrefix(wsURL, "http://"); ok {
+		wsURL = "ws://" + after
 	}
 
 	header := http.Header{}
@@ -143,6 +146,7 @@ func (p *CloudflareProvider) runTailSession(ctx context.Context, workerName stri
 		if resp != nil {
 			return fmt.Errorf("websocket handshake failed (%d %s): %w", resp.StatusCode, resp.Status, err)
 		}
+
 		return fmt.Errorf("failed to connect to tail websocket: %w", err)
 	}
 	defer conn.Close()
@@ -151,6 +155,7 @@ func (p *CloudflareProvider) runTailSession(ctx context.Context, workerName stri
 
 	go func() {
 		<-ctx.Done()
+
 		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "bye"))
 		_ = conn.Close()
 	}()
@@ -161,6 +166,7 @@ func (p *CloudflareProvider) runTailSession(ctx context.Context, workerName stri
 			if ctx.Err() != nil {
 				return nil
 			}
+
 			return fmt.Errorf("read error: %w", err)
 		}
 
@@ -182,26 +188,31 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 	if event.EventTimestampMs > 0 {
 		t = time.UnixMilli(event.EventTimestampMs)
 	}
-	timeStr := palette.Muted.Wrap(t.Format("15:04:05"))
+
+	timeStr := palette.Muted.Wrap(t.Format(time.TimeOnly))
 
 	method := "GET"
 	reqPath := "/"
 	rawURL := ""
 	status := 200
+
 	var headers map[string]string
 
 	if event.Event != nil && event.Event.Request != nil {
 		if event.Event.Request.Method != "" {
 			method = event.Event.Request.Method
 		}
+
 		rawURL = event.Event.Request.URL
 		headers = event.Event.Request.Headers
+
 		if u, err := url.Parse(rawURL); err == nil && u.RequestURI() != "" {
 			reqPath = u.RequestURI()
 		} else if rawURL != "" {
 			reqPath = rawURL
 		}
 	}
+
 	if event.Event != nil && event.Event.Response != nil && event.Event.Response.Status != 0 {
 		status = event.Event.Response.Status
 	}
@@ -213,11 +224,13 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 	}
 
 	hasErrorLog := false
+
 	rawLogMessages := make([]string, 0, len(event.Logs))
 	for _, l := range event.Logs {
 		if strings.EqualFold(l.Level, "error") || strings.EqualFold(l.Level, "fatal") {
 			hasErrorLog = true
 		}
+
 		rawLogMessages = append(rawLogMessages, tailLogMessageText(l.Message))
 	}
 
@@ -243,8 +256,11 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 		return
 	}
 
-	var diag logs.Diagnosis
-	var hasDiag bool
+	var (
+		diag    logs.Diagnosis
+		hasDiag bool
+	)
+
 	if isError {
 		sig := logs.Signal{
 			Method:     method,
@@ -258,6 +274,7 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 		}
 		diag = logs.Classify(sig)
 		hasDiag = true
+
 		if opts.OwnerFilter != "" && diag.Owner != opts.OwnerFilter {
 			return
 		}
@@ -290,11 +307,15 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 
 	if hasDiag && !opts.Raw {
 		fmt.Fprintf(out, "       %s  %s\n", palette.Muted.Wrap("Cause:"), diag.Summary)
+
 		if diag.Hint != "" {
 			fmt.Fprintf(out, "       %s   %s\n", palette.Sage.Wrap("Hint:"), diag.Hint)
 		}
+
 		var detailSrc []string
+
 		detailSrc = append(detailSrc, exceptions...)
+
 		detailSrc = append(detailSrc, rawLogMessages...)
 		if detail := logs.BestDetail(detailSrc); detail != "" {
 			fmt.Fprintf(out, "       %s %s\n", palette.Muted.Wrap("Detail:"), detail)
@@ -302,14 +323,17 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 	} else {
 		for _, l := range event.Logs {
 			logColor := "\033[37m"
+
 			switch l.Level {
 			case "warn":
 				logColor = palette.Warn.FG()
 			case "error":
 				logColor = palette.Error.FG()
 			}
+
 			fmt.Fprintf(out, "       %s[%s]\033[0m %s\n", logColor, l.Level, tailLogMessageText(l.Message))
 		}
+
 		for _, ex := range event.Exceptions {
 			fmt.Fprintf(out, "       %s[exception]%s %s: %s\n", palette.Error.BoldFG(), palette.Reset(), ex.Name, ex.Message)
 		}
@@ -317,6 +341,7 @@ func formatTailEvent(out io.Writer, event *CFTailMessage, opts TailOptions) {
 
 	if opts.NDJSONOut != nil {
 		var detailSrc []string
+
 		detailSrc = append(detailSrc, exceptions...)
 		detailSrc = append(detailSrc, rawLogMessages...)
 		rec := logs.ErrRecord{
@@ -345,11 +370,14 @@ func tailLogMessageText(msg any) string {
 		for _, p := range arr {
 			parts = append(parts, fmt.Sprintf("%v", p))
 		}
+
 		return strings.Join(parts, " ")
 	}
+
 	if msg == nil {
 		return ""
 	}
+
 	return fmt.Sprintf("%v", msg)
 }
 
@@ -358,13 +386,16 @@ func isQuietAssetPath(reqPath string) bool {
 	if idx := strings.IndexByte(p, '?'); idx >= 0 {
 		p = p[:idx]
 	}
+
 	if strings.HasPrefix(p, "/_next/static/") || strings.HasPrefix(p, "/_next/image") {
 		return true
 	}
+
 	switch p {
 	case "/favicon.ico", "/robots.txt":
 		return true
 	}
+
 	return false
 }
 
@@ -372,14 +403,17 @@ func tailHeaderLookup(headers map[string]string, name string) string {
 	if len(headers) == 0 {
 		return ""
 	}
+
 	if v, ok := headers[name]; ok {
 		return v
 	}
+
 	want := strings.ToLower(name)
 	for k, v := range headers {
-		if strings.ToLower(k) == want {
+		if strings.EqualFold(k, want) {
 			return v
 		}
 	}
+
 	return ""
 }

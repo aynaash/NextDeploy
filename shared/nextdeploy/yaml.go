@@ -84,9 +84,11 @@ func Load(filename string) (*Config, error) {
 	}
 
 	config := New()
+
 	err = yaml.Unmarshal(data, config)
 	if err != nil {
 		ylogger.Error("Failed to parse YAML")
+
 		return nil, fmt.Errorf("failed to parse YAML: %w", err)
 	}
 
@@ -100,15 +102,16 @@ func (c *Config) Save(filename string) error {
 		return fmt.Errorf("failed to marshal config to YAML: %w", err)
 	}
 
-	// Ensure the directory exists
+	// Ensure the directory exists.
 	dir := filepath.Dir(filename)
 	if dir != "" {
-		if err := os.MkdirAll(dir, 0750); err != nil {
+		err := os.MkdirAll(dir, 0o750)
+		if err != nil {
 			return fmt.Errorf("failed to create directory: %w", err)
 		}
 	}
 
-	err = os.WriteFile(filename, data, 0600)
+	err = os.WriteFile(filename, data, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
@@ -137,6 +140,7 @@ func (c *Config) AddDockerBuildArg(key, value string) {
 	if c.Docker.Build.Args == nil {
 		c.Docker.Build.Args = make(map[string]string)
 	}
+
 	c.Docker.Build.Args[key] = value
 }
 
@@ -150,7 +154,9 @@ func (c *Config) AddContainerVolume(volume string) error {
 	if slices.Contains(c.Deployment.Container.Volumes, volume) {
 		return errors.New("volume already exists")
 	}
+
 	c.Deployment.Container.Volumes = append(c.Deployment.Container.Volumes, volume)
+
 	return nil
 }
 
@@ -159,9 +165,11 @@ func (c *Config) RemoveContainerVolume(volume string) error {
 	for i, v := range c.Deployment.Container.Volumes {
 		if v == volume {
 			c.Deployment.Container.Volumes = append(c.Deployment.Container.Volumes[:i], c.Deployment.Container.Volumes[i+1:]...)
+
 			return nil
 		}
 	}
+
 	return errors.New("volume not found")
 }
 
@@ -170,7 +178,9 @@ func (c *Config) AddContainerPort(port string) error {
 	if slices.Contains(c.Deployment.Container.Ports, port) {
 		return errors.New("port already exists")
 	}
+
 	c.Deployment.Container.Ports = append(c.Deployment.Container.Ports, port)
+
 	return nil
 }
 
@@ -179,9 +189,11 @@ func (c *Config) RemoveContainerPort(port string) error {
 	for i, p := range c.Deployment.Container.Ports {
 		if p == port {
 			c.Deployment.Container.Ports = append(c.Deployment.Container.Ports[:i], c.Deployment.Container.Ports[i+1:]...)
+
 			return nil
 		}
 	}
+
 	return errors.New("port not found")
 }
 
@@ -195,9 +207,11 @@ func (c *Config) RemoveSuccessWebhook(url string) error {
 	for i, u := range c.Webhook.OnSuccess {
 		if u == url {
 			c.Webhook.OnSuccess = append(c.Webhook.OnSuccess[:i], c.Webhook.OnSuccess[i+1:]...)
+
 			return nil
 		}
 	}
+
 	return errors.New("webhook not found")
 }
 
@@ -211,9 +225,11 @@ func (c *Config) RemoveFailureWebhook(url string) error {
 	for i, u := range c.Webhook.OnFailure {
 		if u == url {
 			c.Webhook.OnFailure = append(c.Webhook.OnFailure[:i], c.Webhook.OnFailure[i+1:]...)
+
 			return nil
 		}
 	}
+
 	return errors.New("webhook not found")
 }
 
@@ -222,25 +238,31 @@ func (c *Config) Validate(Config *Config) error {
 	if Config.App.Name == "" {
 		return errors.New("app name is required")
 	}
+
 	if Config.App.Domain == "" {
 		return errors.New("app domain is required")
 	}
+
 	if Config.Repository.URL == "" {
 		return errors.New("repository URL is required")
 	}
+
 	if Config.Deployment.Server.Host == "" {
 		return errors.New("deployment server host is required")
 	}
+
 	return nil
 }
 
 func (c *Config) ConfigOkay() (bool, error) {
 	if _, err := os.Stat("nextdeploy.yml"); err != nil {
 		if os.IsNotExist(err) {
-			return false, fmt.Errorf("nextdeploy.yml missing - run 'init' first")
+			return false, errors.New("nextdeploy.yml missing - run 'init' first")
 		}
+
 		return false, fmt.Errorf("config file error: %w", err)
 	}
+
 	Config, err := Load("nextdeploy.yml")
 	if err != nil {
 		return false, fmt.Errorf("failed to load nextdeploy.yml: %w", err)

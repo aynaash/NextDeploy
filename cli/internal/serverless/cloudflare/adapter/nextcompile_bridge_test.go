@@ -48,21 +48,27 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	if got.AppName != "demo" {
 		t.Errorf("AppName: got %q", got.AppName)
 	}
+
 	if got.DistDir != ".next" {
 		t.Errorf("DistDir: got %q", got.DistDir)
 	}
+
 	if got.OutputMode != "standalone" {
 		t.Errorf("OutputMode: got %q", got.OutputMode)
 	}
+
 	if !got.HasAppRouter {
 		t.Error("HasAppRouter lost")
 	}
+
 	if got.BuildID != "build-id-42" {
 		t.Errorf("BuildID: got %q", got.BuildID)
 	}
+
 	if got.AssetVersion != "content-hash-42" {
 		t.Errorf("AssetVersion: got %q", got.AssetVersion)
 	}
+
 	if got.GitCommit != "abc123" {
 		t.Errorf("GitCommit: got %q", got.GitCommit)
 	}
@@ -71,9 +77,11 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	if len(got.Routes.StaticRoutes) != 2 {
 		t.Errorf("StaticRoutes: got %v", got.Routes.StaticRoutes)
 	}
+
 	if got.Routes.SSGRoutes["/about"] != "/about.html" {
 		t.Errorf("SSGRoutes lost entry")
 	}
+
 	if len(got.Routes.ISRDetail) != 1 || got.Routes.ISRDetail[0].Revalidate != 60 {
 		t.Errorf("ISRDetail lost: %+v", got.Routes.ISRDetail)
 	}
@@ -82,12 +90,15 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	if got.Middleware == nil {
 		t.Fatal("Middleware nil")
 	}
+
 	if got.Middleware.Runtime != "edge" {
 		t.Errorf("Middleware runtime: got %q", got.Middleware.Runtime)
 	}
+
 	if len(got.Middleware.Matchers) != 1 {
 		t.Fatalf("expected 1 matcher, got %d", len(got.Middleware.Matchers))
 	}
+
 	if got.Middleware.Matchers[0].Pathname != "/api/:path*" {
 		t.Errorf("matcher pathname: %+v", got.Middleware.Matchers[0])
 	}
@@ -96,9 +107,11 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	if got.ImageConfig == nil {
 		t.Fatal("ImageConfig nil")
 	}
+
 	if len(got.ImageConfig.RemotePatterns) != 1 {
 		t.Fatalf("expected 1 remote pattern, got %d", len(got.ImageConfig.RemotePatterns))
 	}
+
 	if got.ImageConfig.RemotePatterns[0].Hostname != "cdn.example.com" {
 		t.Errorf("remote pattern hostname: got %q", got.ImageConfig.RemotePatterns[0].Hostname)
 	}
@@ -111,6 +124,7 @@ func TestToCompilePayload_NilSafe(t *testing.T) {
 	if got.AppName != "" {
 		t.Errorf("expected zero payload, got %+v", got)
 	}
+
 	if got.Middleware != nil {
 		t.Errorf("expected nil middleware, got %+v", got.Middleware)
 	}
@@ -121,6 +135,7 @@ func TestToCompilePayload_NoMiddleware(t *testing.T) {
 		AppName: "nomw",
 		DistDir: ".next",
 	}
+
 	got := toCompilePayload(meta, nil)
 	if got.Middleware != nil {
 		t.Errorf("expected nil middleware when nextcore has none; got %+v", got.Middleware)
@@ -150,18 +165,23 @@ func TestToCompilePayload_ForwardsNextConfig(t *testing.T) {
 	if p.BasePath != "/docs" {
 		t.Errorf("BasePath = %q, want /docs", p.BasePath)
 	}
+
 	if p.AssetPrefix != "https://cdn.example.com" {
 		t.Errorf("AssetPrefix = %q, want https://cdn.example.com", p.AssetPrefix)
 	}
+
 	if p.I18n == nil || p.I18n.DefaultLocale != "en" || len(p.I18n.Locales) != 2 {
 		t.Fatalf("I18n not forwarded: %+v", p.I18n)
 	}
+
 	if !p.I18n.LocaleDetection {
 		t.Error("LocaleDetection not forwarded")
 	}
+
 	if p.ImageConfig == nil || len(p.ImageConfig.RemotePatterns) != 1 {
 		t.Fatalf("ImageConfig not forwarded: %+v", p.ImageConfig)
 	}
+
 	if p.ImageConfig.RemotePatterns[0].Hostname != "cdn.example.com" {
 		t.Errorf("remote pattern hostname = %q", p.ImageConfig.RemotePatterns[0].Hostname)
 	}
@@ -189,9 +209,11 @@ func TestConvertMiddlewareMatchers_CarriesConditions(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("want 1 matcher, got %d", len(out))
 	}
+
 	if len(out[0].Has) != 1 || out[0].Has[0].Value != "prod" {
 		t.Fatalf("has not forwarded: %+v", out[0].Has)
 	}
+
 	if len(out[0].Missing) != 1 || out[0].Missing[0].Key != "session" {
 		t.Fatalf("missing not forwarded: %+v", out[0].Missing)
 	}

@@ -27,19 +27,22 @@ type ClientConfig struct {
 }
 
 func SendCommand(cfg ClientConfig, cmd types.Command) (*types.Response, error) {
-	var conn net.Conn
-	var err error
+	var (
+		conn net.Conn
+		err  error
+	)
 
 	if strings.HasPrefix(cfg.Address, "/") || (!strings.Contains(cfg.Address, ":") && !strings.Contains(cfg.Address, "tcp")) {
-		// Unix socket
+		// Unix socket.
 		conn, err = net.Dial("unix", cfg.Address)
 	} else {
-		// TCP
+		// TCP.
 		if cfg.CertFile != "" && cfg.KeyFile != "" {
 			tlsConfig, err := loadTLSConfig(cfg)
 			if err != nil {
 				return nil, fmt.Errorf("failed to load TLS config: %w", err)
 			}
+
 			conn, err = tls.Dial("tcp", cfg.Address, tlsConfig)
 		} else {
 			conn, err = net.Dial("tcp", cfg.Address)
@@ -49,19 +52,23 @@ func SendCommand(cfg ClientConfig, cmd types.Command) (*types.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon at %s: %w", cfg.Address, err)
 	}
+
 	defer conn.Close()
+
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 
 	// Freshness + uniqueness metadata, covered by the signature below so the
 	// daemon's ReplayGuard can reject stale or replayed commands.
 	cmd.Timestamp = time.Now().Unix()
+
 	nonceBytes := make([]byte, 16)
 	if _, err := rand.Read(nonceBytes); err != nil {
 		return nil, fmt.Errorf("failed to generate command nonce: %w", err)
 	}
+
 	cmd.Nonce = hex.EncodeToString(nonceBytes)
 
-	// Sign the command
+	// Sign the command.
 	if cfg.Secret != "" {
 		payload, _ := json.Marshal(map[string]any{
 			"type":      cmd.Type,
@@ -85,6 +92,7 @@ func SendCommand(cfg ClientConfig, cmd types.Command) (*types.Response, error) {
 	if err := decoder.Decode(&resp); err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
+
 	return &resp, nil
 }
 
@@ -95,7 +103,7 @@ func loadTLSConfig(cfg ClientConfig) (*tls.Config, error) {
 	}
 
 	// InsecureSkipVerify disables server certificate verification and must
-	// never be enabled by accident. Honour cfg.SkipVerify only when an
+	// never be enabled by accident. Honor cfg.SkipVerify only when an
 	// operator has also set the explicit dev-only escape hatch.
 	insecure := cfg.SkipVerify && os.Getenv("NEXTDEPLOY_INSECURE_SKIP_VERIFY") == "1"
 
@@ -110,6 +118,7 @@ func loadTLSConfig(cfg ClientConfig) (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
+
 		caCertPool := x509.NewCertPool()
 		caCertPool.AppendCertsFromPEM(caCert)
 		tlsConfig.RootCAs = caCertPool

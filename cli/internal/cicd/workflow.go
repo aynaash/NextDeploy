@@ -37,6 +37,7 @@ func SingleTarget(target string) bool {
 	case TargetCloudflare, TargetAWS, TargetVPS:
 		return true
 	}
+
 	return false
 }
 
@@ -108,6 +109,7 @@ func RenderDeployWorkflow(knownTarget ...string) string {
 # require regenerating this file.
 `)
 	}
+
 	b.WriteString(`#
 # Application secrets do NOT belong here — declare them in nextdeploy.yml so
 # ` + "`secenv`" + ` folds them into every deploy, not just CI ones. Only per-target
@@ -149,6 +151,7 @@ jobs:
 
 	if SingleTarget(target) {
 		b.WriteString(deployStep(target, false))
+
 		return b.String()
 	}
 
@@ -163,6 +166,7 @@ jobs:
 	b.WriteString(deployStep(TargetAWS, true))
 	b.WriteString("\n")
 	b.WriteString(deployStep(TargetVPS, true))
+
 	return b.String()
 }
 
@@ -204,8 +208,10 @@ func deployStep(target string, conditional bool) string {
 		if !conditional {
 			return ""
 		}
+
 		return "        if: steps.detect.outputs.type == '" + t + "'\n"
 	}
+
 	switch target {
 	case TargetCloudflare:
 		return `      - name: Deploy to Cloudflare
@@ -271,5 +277,6 @@ func deployStep(target string, conditional bool) string {
           $RUN_PREFIX nextdeploy ship --verify
 `
 	}
+
 	return ""
 }

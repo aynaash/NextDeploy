@@ -38,16 +38,20 @@ func (sm *SecretManager) EncryptEnvFile(masterKey string) (map[string]string, er
 
 	if len(files) == 0 {
 		SLogs.Warn("No .env files found in the current directory")
+
 		return nil, nil
 	}
 
 	results := make(map[string]string)
+
 	for _, file := range files {
 		SLogs.Info("Encrypting .env file: %s", file)
 
 		encryptedFile := file + ".enc"
-		if err := sm.encryptToFile(file, encryptedFile, masterKey); err != nil {
+		err := sm.encryptToFile(file, encryptedFile, masterKey)
+		if err != nil {
 			SLogs.Error("Failed to encrypt file %s: %v", file, err)
+
 			return nil, fmt.Errorf("%w: %w", ErrEncryptionFailed, err)
 		}
 
@@ -59,6 +63,7 @@ func (sm *SecretManager) EncryptEnvFile(masterKey string) (map[string]string, er
 
 func (sm *SecretManager) EncryptFile(filename string, key []byte) error {
 	encryptedFilename := filename + ".enc"
+
 	return sm.encryptToFile(filename, encryptedFilename, string(key))
 }
 
@@ -75,10 +80,12 @@ func (sm *SecretManager) encryptToFile(inputPath, outputPath, password string) e
 	if _, err := rand.Read(salt); err != nil {
 		return fmt.Errorf("generate salt: %w", err)
 	}
+
 	gcm, err := newGCM(password, salt)
 	if err != nil {
 		return err
 	}
+
 	nonce := make([]byte, encNonceLen)
 	if _, err := rand.Read(nonce); err != nil {
 		return fmt.Errorf("generate nonce: %w", err)
@@ -91,11 +98,12 @@ func (sm *SecretManager) encryptToFile(inputPath, outputPath, password string) e
 	out = append(out, nonce...)
 	out = append(out, ciphertext...)
 
-	if err := os.WriteFile(outputPath, out, 0600); err != nil {
+	if err := os.WriteFile(outputPath, out, 0o600); err != nil {
 		return fmt.Errorf("failed to write encrypted file: %w", err)
 	}
 
 	SLogs.Info("Successfully encrypted file %s to %s", inputPath, outputPath)
+
 	return nil
 }
 
@@ -112,6 +120,7 @@ func (sm *SecretManager) DecryptFile(filename string, key []byte) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", filename, err)
 	}
+
 	if len(data) < encSaltLen+encNonceLen {
 		return "", fmt.Errorf("file %s is too short to be a valid encrypted file", filename)
 	}
@@ -124,12 +133,14 @@ func (sm *SecretManager) DecryptFile(filename string, key []byte) (string, error
 	if err != nil {
 		return "", err
 	}
+
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
 		return "", fmt.Errorf("decrypt %s (wrong key or corrupted/tampered file): %w", filename, err)
 	}
 
 	SLogs.Info("Successfully decrypted file %s", filename)
+
 	return string(plaintext), nil
 }
 
@@ -137,13 +148,16 @@ func (sm *SecretManager) DecryptFile(filename string, key []byte) (string, error
 // an AES-256-GCM AEAD.
 func newGCM(password string, salt []byte) (cipher.AEAD, error) {
 	key := pbkdf2.Key([]byte(password), salt, encIter, encKeyLen, sha256.New)
+
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("aes cipher: %w", err)
 	}
+
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, fmt.Errorf("gcm: %w", err)
 	}
+
 	return gcm, nil
 }

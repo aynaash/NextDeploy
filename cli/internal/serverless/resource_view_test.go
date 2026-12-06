@@ -12,6 +12,7 @@ import (
 
 func TestGenerateResourceView_CloudflareNativeReport(t *testing.T) {
 	origWD, _ := os.Getwd()
+
 	tmp := t.TempDir()
 	if err := os.Chdir(tmp); err != nil {
 		t.Fatal(err)
@@ -45,10 +46,12 @@ func TestGenerateResourceView_CloudflareNativeReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateResourceView: %v", err)
 	}
+
 	raw, err := os.ReadFile(reportPath)
 	if err != nil {
 		t.Fatalf("read report: %v", err)
 	}
+
 	html := string(raw)
 	for _, want := range []string{
 		"Cloudflare Workers Report",
@@ -63,6 +66,7 @@ func TestGenerateResourceView_CloudflareNativeReport(t *testing.T) {
 			t.Errorf("Cloudflare report missing %q", want)
 		}
 	}
+
 	for _, forbidden := range []string{"CloudFront", "ACM Certificate", "Lambda"} {
 		if strings.Contains(html, forbidden) {
 			t.Errorf("Cloudflare report should not contain AWS section %q", forbidden)

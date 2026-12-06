@@ -1,6 +1,7 @@
 package prepare
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,17 +12,20 @@ import (
 // exit code and print a summary.
 func Run(h Host, opts Options, out io.Writer) *Report {
 	fmt.Fprintf(out, "nextdeployd prepare — provisioning this host\n")
+
 	if pm := DetectPackageManager(h); pm == PkgUnknown {
 		fmt.Fprintf(out, "  package manager: none detected (apt/dnf/yum) — package steps will fail\n")
 	} else {
 		fmt.Fprintf(out, "  package manager: %s\n", pm)
 	}
+
 	fmt.Fprintln(out)
 
 	report := RunSteps(h, Plan(h, opts), out)
 
 	fmt.Fprintln(out)
 	fmt.Fprint(out, report.Summary())
+
 	return report
 }
 
@@ -33,7 +37,7 @@ func RequireRoot() error {
 	if os.Geteuid() == 0 {
 		return nil
 	}
-	return fmt.Errorf(
-		"nextdeployd prepare must run as root — it creates a system user and writes to /opt, /etc and /usr/local.\n" +
-			"Re-run with: sudo nextdeployd prepare")
+
+	return errors.New("nextdeployd prepare must run as root — it creates a system user and writes to /opt, /etc and /usr/local.\n" +
+		"Re-run with: sudo nextdeployd prepare")
 }

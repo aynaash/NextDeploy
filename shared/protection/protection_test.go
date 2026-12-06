@@ -14,6 +14,7 @@ func TestBuildRuntime_NilOrDisabledReturnsNil(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+
 		if rt != nil {
 			t.Errorf("expected nil runtime for %+v, got %+v", c, rt)
 		}
@@ -32,12 +33,15 @@ func TestBuildRuntime_AuthDefaultsApplied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	if rt.Auth == nil {
 		t.Fatal("auth runtime missing")
 	}
+
 	if rt.Auth.SecretEnv != DefaultSecretEnv || rt.Auth.CookieName != DefaultCookieName || rt.Auth.LoginPath != DefaultLoginPath {
 		t.Errorf("auth defaults wrong: %+v", rt.Auth)
 	}
+
 	if len(rt.Auth.ProtectedPaths) != 1 || rt.Auth.ProtectedPaths[0] != "/*" {
 		t.Errorf("protected paths default wrong: %v", rt.Auth.ProtectedPaths)
 	}
@@ -53,9 +57,11 @@ func TestBuildRuntime_AuthOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	if rt.Auth.SecretEnv != "SESSION_KEY" || rt.Auth.CookieName != "sid" || rt.Auth.LoginPath != "/signin" {
 		t.Errorf("overrides not applied: %+v", rt.Auth)
 	}
+
 	if len(rt.Auth.ProtectedPaths) != 2 {
 		t.Errorf("protected paths not honored: %v", rt.Auth.ProtectedPaths)
 	}
@@ -66,6 +72,7 @@ func TestBuildRuntime_LoginPathBecomesPublic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	if !contains(rt.PublicPaths, "/signin") {
 		t.Errorf("login path not auto-added to publicPaths: %v", rt.PublicPaths)
 	}
@@ -76,6 +83,7 @@ func TestBuildRuntime_AlwaysPublicIncluded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	for _, p := range []string{"/_next/*", "/favicon.ico", "/robots.txt"} {
 		if !contains(rt.PublicPaths, p) {
 			t.Errorf("always-public path %q missing: %v", p, rt.PublicPaths)
@@ -88,9 +96,11 @@ func TestBuildRuntime_RateLimitDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	if rt.RateLimit.KVBinding != DefaultKVBinding || rt.RateLimit.RequestsPerMinute != DefaultRequestsPerM {
 		t.Errorf("rate-limit defaults wrong: %+v", rt.RateLimit)
 	}
+
 	if len(rt.RateLimit.Paths) != 1 || rt.RateLimit.Paths[0] != "/*" {
 		t.Errorf("rate-limit paths default wrong: %v", rt.RateLimit.Paths)
 	}
@@ -111,17 +121,21 @@ func TestBuildRuntime_PublicPathsDedupedAndSorted(t *testing.T) {
 	}
 	// dedup: "/about" appears once; blank dropped; sorted.
 	count := 0
+
 	for _, p := range rt.PublicPaths {
 		if p == "/about" {
 			count++
 		}
+
 		if p == "" {
 			t.Error("blank path leaked into publicPaths")
 		}
 	}
+
 	if count != 1 {
 		t.Errorf("publicPaths not deduped: %v", rt.PublicPaths)
 	}
+
 	if !sortedAsc(rt.PublicPaths) {
 		t.Errorf("publicPaths not sorted: %v", rt.PublicPaths)
 	}
@@ -136,9 +150,11 @@ func TestBuildRuntime_AllowDenyBlankStripped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	if len(rt.Allow) != 1 || rt.Allow[0] != "9.9.9.9" {
 		t.Errorf("allow not stripped: %v", rt.Allow)
 	}
+
 	if len(rt.Deny) != 0 {
 		t.Errorf("deny should be empty after stripping blanks: %v", rt.Deny)
 	}
@@ -154,6 +170,7 @@ func TestRuntimeJSON_ShapeAndKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
+
 	raw, err := rt.JSON()
 	if err != nil {
 		t.Fatalf("JSON: %v", err)
@@ -163,6 +180,7 @@ func TestRuntimeJSON_ShapeAndKeys(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatalf("emitted invalid JSON: %v\n%s", err, raw)
 	}
+
 	for _, frag := range []string{
 		`"version": 1`, `"publicPaths"`, `"secretEnv": "AUTH_SECRET"`,
 		`"cookieName": "session"`, `"kvBinding": "RATE_LIMIT"`,
@@ -179,13 +197,14 @@ func TestRuntimeJSON_Deterministic(t *testing.T) {
 	rt1, _ := BuildRuntime(c)
 	rt2, _ := BuildRuntime(c)
 	j1, _ := rt1.JSON()
+
 	j2, _ := rt2.JSON()
 	if !bytes.Equal(j1, j2) {
 		t.Errorf("JSON not deterministic:\n%s\nvs\n%s", j1, j2)
 	}
 }
 
-// --- helpers -----------------------------------------------------------------
+// --- helpers -----------------------------------------------------------------.
 
 func contains(ss []string, want string) bool {
 	return slices.Contains(ss, want)
@@ -197,5 +216,6 @@ func sortedAsc(ss []string) bool {
 			return false
 		}
 	}
+
 	return true
 }

@@ -32,13 +32,14 @@ func DetectFeatures(config *NextConfig) *DetectedFeatures {
 
 	f := &DetectedFeatures{}
 
-	// --- image domains & remote patterns ---
+	// --- image domains & remote patterns ---.
 	if config.Images != nil {
 		for _, domain := range config.Images.Domains {
 			f.AllowedOrigins = append(f.AllowedOrigins, domain)
 			f.HasExternalImages = append(f.HasExternalImages, domain)
 			detectWellKnownService(f, domain)
 		}
+
 		for _, pattern := range config.Images.RemotePatterns {
 			host := pattern.Hostname
 			f.AllowedOrigins = append(f.AllowedOrigins, host)
@@ -47,20 +48,20 @@ func DetectFeatures(config *NextConfig) *DetectedFeatures {
 		}
 	}
 
-	// --- experimental flags ---
+	// --- experimental flags ---.
 	if config.Experimental != nil {
 		if config.Experimental.ServerActions {
 			f.HasServerActions = true
 		}
 	}
 
-	// --- i18n ---
+	// --- i18n ---.
 	if config.I18n != nil {
 		f.HasI18n = true
 	}
 
 	// --- check if user already set a CSP in headers ---
-	// if so, we should NOT override it in Caddy
+	// if so, we should NOT override it in Caddy.
 	for _, h := range config.Headers {
 		if hMap, ok := h.(map[string]any); ok {
 			if headers, ok := hMap["headers"].([]any); ok {
@@ -76,7 +77,7 @@ func DetectFeatures(config *NextConfig) *DetectedFeatures {
 		}
 	}
 
-	// --- dynamic paths ---
+	// --- dynamic paths ---.
 	f.DistDir = ".next"
 	if config.DistDir != "" {
 		f.DistDir = config.DistDir
@@ -84,7 +85,7 @@ func DetectFeatures(config *NextConfig) *DetectedFeatures {
 
 	f.ExportDir = "out"
 	// Note: ExportDir is usually not in next.config.mjs but we can support it if added
-	// next export -o [dir] is the usual way
+	// next export -o [dir] is the usual way.
 
 	return f
 }
@@ -120,7 +121,7 @@ func BuildCSP(f *DetectedFeatures) string {
 	}
 
 	defaultSrc := []string{"'self'"}
-	scriptSrc := []string{"'self'", "'unsafe-inline'"} // removed 'unsafe-eval' for better score
+	scriptSrc := []string{"'self'", "'unsafe-inline'"} // removed 'unsafe-eval' for better score.
 	styleSrc := []string{"'self'", "'unsafe-inline'"}
 	imgSrc := []string{"'self'", "data:"}
 	frameSrc := []string{"'self'"}
@@ -128,7 +129,7 @@ func BuildCSP(f *DetectedFeatures) string {
 	fontSrc := []string{"'self'"}
 	mediaSrc := []string{"'self'"}
 
-	// YouTube
+	// YouTube.
 	if f.HasYouTube {
 		frameSrc = append(frameSrc, "https://www.youtube.com", "https://www.youtube-nocookie.com")
 		imgSrc = append(imgSrc, "https://i.ytimg.com", "https://img.youtube.com")
@@ -137,36 +138,36 @@ func BuildCSP(f *DetectedFeatures) string {
 		mediaSrc = append(mediaSrc, "https://www.youtube.com")
 	}
 
-	// Google Fonts
+	// Google Fonts.
 	if f.HasGoogleFonts {
 		styleSrc = append(styleSrc, "https://fonts.googleapis.com")
 		fontSrc = append(fontSrc, "https://fonts.gstatic.com")
 	}
 
-	// Google Analytics
+	// Google Analytics.
 	if f.HasGoogleAnalytics {
 		scriptSrc = append(scriptSrc, "https://www.googletagmanager.com", "https://www.google-analytics.com")
 		connectSrc = append(connectSrc, "https://www.google-analytics.com", "https://analytics.google.com")
 		imgSrc = append(imgSrc, "https://www.google-analytics.com")
 	}
 
-	// Stripe
+	// Stripe.
 	if f.HasStripe {
 		scriptSrc = append(scriptSrc, "https://js.stripe.com")
 		frameSrc = append(frameSrc, "https://js.stripe.com", "https://hooks.stripe.com")
 		connectSrc = append(connectSrc, "https://api.stripe.com")
 	}
 
-	// Cloudinary
+	// Cloudinary.
 	if f.HasCloudinary {
 		imgSrc = append(imgSrc, "https://res.cloudinary.com")
 		connectSrc = append(connectSrc, "https://res.cloudinary.com")
 	}
 
-	// any other external image hosts
+	// any other external image hosts.
 	for _, origin := range f.HasExternalImages {
 		host := "https://" + origin
-		// avoid duplicates from well known services
+		// avoid duplicates from well known services.
 		if !contains(imgSrc, host) {
 			imgSrc = append(imgSrc, host)
 			connectSrc = append(connectSrc, host)

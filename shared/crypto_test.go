@@ -18,6 +18,7 @@ func TestEd25519SignVerify(t *testing.T) {
 	}
 
 	data := []byte("hello nextdeploy ed25519 verification")
+
 	sig, err := Sign(data, priv)
 	if err != nil {
 		t.Fatalf("Sign failed: %v", err)
@@ -36,6 +37,7 @@ func TestSharedAESRoundTrip(t *testing.T) {
 	}
 
 	data := []byte("secret payload to test encryption")
+
 	ciphertext, nonce, err := Encrypt(data, key)
 	if err != nil {
 		t.Fatalf("Encrypt failed: %v", err)
@@ -46,7 +48,7 @@ func TestSharedAESRoundTrip(t *testing.T) {
 		t.Fatalf("Decrypt failed: %v", err)
 	}
 
-	if string(plaintext) != string(data) {
+	if !bytes.Equal(plaintext, data) {
 		t.Fatalf("roundtrip mismatch: got %q, want %q", plaintext, data)
 	}
 }
@@ -56,6 +58,7 @@ func TestECDHKeyExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPair A failed: %v", err)
 	}
+
 	kpB, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatalf("GenerateKeyPair B failed: %v", err)
@@ -65,10 +68,12 @@ func TestECDHKeyExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveSharedKey A->B failed: %v", err)
 	}
+
 	sharedB, err := DeriveSharedKey(kpB.ECDHPrivate, kpA.ECDHPublic)
 	if err != nil {
 		t.Fatalf("DeriveSharedKey B->A failed: %v", err)
 	}
+
 	if len(sharedA) != SharedKeySize || !bytes.Equal(sharedA, sharedB) {
 		t.Fatalf("shared keys do not match or invalid length: len=%d", len(sharedA))
 	}
@@ -76,6 +81,7 @@ func TestECDHKeyExchange(t *testing.T) {
 	if _, err := DeriveSharedKey(nil, kpB.ECDHPublic); err == nil {
 		t.Fatal("expected error for nil private key")
 	}
+
 	if _, err := DeriveSharedKey(kpA.ECDHPrivate, nil); err == nil {
 		t.Fatal("expected error for nil public key")
 	}

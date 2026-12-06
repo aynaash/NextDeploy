@@ -14,15 +14,14 @@ type Store[T any] struct {
 	filename string
 }
 
-var (
-	storeLogger = shared.PackageLogger("ENV", "🌱 ENV")
-)
+var storeLogger = shared.PackageLogger("ENV", "🌱 ENV")
 
 type Option[T any] func(*Store[T]) error
 
 func WithEnvFile[T any](filename string) Option[T] {
 	return func(s *Store[T]) error {
 		s.filename = filename
+
 		envData, err := ReadEnvFile(filename)
 		if err != nil {
 			return err
@@ -30,8 +29,10 @@ func WithEnvFile[T any](filename string) Option[T] {
 
 		for k := range envData {
 			var value T
+
 			s.data[k] = value
 		}
+
 		return nil
 	}
 }
@@ -42,7 +43,8 @@ func New[T any](opts ...Option[T]) (*Store[T], error) {
 	}
 
 	for _, opt := range opts {
-		if err := opt(s); err != nil {
+		err := opt(s)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -54,7 +56,9 @@ func (s *Store[T]) Create(key string, value T) error {
 	if _, exists := s.data[key]; exists {
 		return fmt.Errorf("key %s already exists", key)
 	}
+
 	s.data[key] = value
+
 	return nil
 }
 
@@ -63,6 +67,7 @@ func (s *Store[T]) Read(key string) (T, error) {
 	if !exists {
 		return value, fmt.Errorf("key %s not found", key)
 	}
+
 	return value, nil
 }
 
@@ -70,7 +75,9 @@ func (s *Store[T]) Update(key string, value T) error {
 	if _, exists := s.data[key]; !exists {
 		return fmt.Errorf("key %s not found", key)
 	}
+
 	s.data[key] = value
+
 	return nil
 }
 
@@ -78,7 +85,9 @@ func (s *Store[T]) Delete(key string) error {
 	if _, exists := s.data[key]; !exists {
 		return fmt.Errorf("key %s not found", key)
 	}
+
 	delete(s.data, key)
+
 	return nil
 }
 
@@ -92,6 +101,7 @@ func (s *Store[T]) GetEnv(key string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+
 		if value, exists := envData[key]; exists {
 			return value, nil
 		}
@@ -109,14 +119,18 @@ func ReadEnvFile(filename string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	storeLogger.Debug("Reading env file: %v", filename)
+
 	defer func() {
-		if err := file.Close(); err != nil {
+		err := file.Close()
+		if err != nil {
 			storeLogger.Error("Failed to close env file: %v", err)
 		}
 	}()
 
 	env := make(map[string]string)
+
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -128,6 +142,7 @@ func ReadEnvFile(filename string) (map[string]string, error) {
 		if len(parts) != 2 {
 			continue
 		}
+
 		env[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
 	}
 
@@ -150,6 +165,7 @@ func ReadFn[T any](key string, fn func(T) error) func(*Store[T]) error {
 		if err != nil {
 			return err
 		}
+
 		return fn(value)
 	}
 }

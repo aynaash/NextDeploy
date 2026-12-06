@@ -14,11 +14,11 @@ import (
 // shape an agent (or a person skimming CI) can act on without reading the log.
 type Diagnostic struct {
 	Kind    string `json:"kind"`
-	File    string `json:"file,omitempty"` // relative to the project
+	File    string `json:"file,omitempty"` // relative to the project.
 	Line    int    `json:"line,omitempty"`
 	Column  int    `json:"column,omitempty"`
-	Route   string `json:"route,omitempty"` // for prerender errors
-	Code    string `json:"code,omitempty"`  // e.g. TS2322
+	Route   string `json:"route,omitempty"` // for prerender errors.
+	Code    string `json:"code,omitempty"`  // e.g. TS2322.
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
 	DocsURL string `json:"docs_url,omitempty"`
@@ -48,12 +48,15 @@ func (d Diagnostic) String() string {
 			loc = fmt.Sprintf("%s:%d", loc, d.Column)
 		}
 	}
+
 	if loc == "" {
 		loc = d.Route
 	}
+
 	if loc == "" {
 		return fmt.Sprintf("%s: %s", d.Kind, d.Message)
 	}
+
 	return fmt.Sprintf("%s %s: %s", loc, d.Kind, d.Message)
 }
 
@@ -69,16 +72,18 @@ func (e *BuildError) Error() string {
 	if len(e.Diagnostics) == 0 {
 		return fmt.Sprintf("next build failed: %v", e.Err)
 	}
+
 	msg := "next build failed: " + e.Diagnostics[0].String()
 	if n := len(e.Diagnostics) - 1; n > 0 {
 		msg += fmt.Sprintf(" (and %d more)", n)
 	}
+
 	return msg
 }
 
 func (e *BuildError) Unwrap() error { return e.Err }
 
-// ─── Output capture ──────────────────────────────────────────────────────────
+// ─── Output capture ──────────────────────────────────────────────────────────.
 
 // TailBuffer is an io.Writer that keeps only the last max bytes written. The
 // interesting part of a failed build is at the end, and builds can be chatty.
@@ -93,16 +98,19 @@ func NewTailBuffer(max int) *TailBuffer { return &TailBuffer{max: max} }
 func (t *TailBuffer) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	t.buf = append(t.buf, p...)
 	if over := len(t.buf) - t.max; over > 0 {
 		t.buf = append(t.buf[:0:0], t.buf[over:]...)
 	}
+
 	return len(p), nil
 }
 
 func (t *TailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	return string(t.buf)
 }
 
@@ -114,7 +122,7 @@ func NewBuildError(err error, output, projectDir string) *BuildError {
 	return &BuildError{Err: err, Diagnostics: Diagnose(output, projectDir)}
 }
 
-// ─── Parsing ─────────────────────────────────────────────────────────────────
+// ─── Parsing ─────────────────────────────────────────────────────────────────.
 
 const srcExt = `(?:tsx|ts|jsx|js|mjs|cjs|mts|cts|mdx|css|scss|sass)`
 
@@ -131,7 +139,7 @@ var (
 	// Webpack: ./app/page.tsx on its own line, then "Module not found: ..." or "Error: ...".
 	fileLineRe = regexp.MustCompile(`^(\./[^\s:()]+\.` + srcExt + `)$`)
 
-	// SWC code frame header: ,-[/abs/path/app/page.tsx:3:1]
+	// SWC code frame header: ,-[/abs/path/app/page.tsx:3:1].
 	swcFrameRe = regexp.MustCompile(`,-\[(.+?):(\d+):(\d+)\]`)
 
 	prerenderRe = regexp.MustCompile(`Error occurred prerendering page "([^"]+)"(?:\. Read more: (\S+))?`)
@@ -150,27 +158,34 @@ func Diagnose(output, projectDir string) []Diagnostic {
 	roots := projectRoots(projectDir)
 
 	var diags []Diagnostic
+
 	seen := map[string]bool{}
 	add := func(d Diagnostic) {
 		d.File = relPath(d.File, roots)
+
 		d.Message = truncate(strings.TrimSpace(d.Message), maxMessageLen)
 		if d.Message == "" {
 			return
 		}
+
 		classify(&d)
+
 		key := fmt.Sprintf("%s|%s|%d|%s", d.Kind, d.File, d.Line, d.Message)
 		if seen[key] || len(diags) >= maxDiagnostics {
 			return
 		}
+
 		seen[key] = true
+
 		diags = append(diags, d)
 	}
 
-	for i := 0; i < len(lines); i++ {
+	for i := range lines {
 		line := strings.TrimRight(lines[i], " \t")
 
 		if m := tscRe.FindStringSubmatch(line); m != nil {
 			add(Diagnostic{Kind: KindTypeError, File: m[1], Line: atoi(m[2]), Column: atoi(m[3]), Code: m[4], Message: m[5]})
+
 			continue
 		}
 
@@ -181,26 +196,33 @@ func Diagnose(output, projectDir string) []Diagnostic {
 				Message: fmt.Sprintf("%s should be wrapped in a suspense boundary at page %q", m[1], m[2]),
 				DocsURL: m[3],
 			})
+
 			continue
 		}
 
 		if m := prerenderRe.FindStringSubmatch(line); m != nil {
 			d := Diagnostic{Kind: KindPrerenderError, Route: m[1], DocsURL: m[2]}
+
 			for j := i + 1; j < len(lines) && j <= i+4; j++ {
 				if msg, ok := strings.CutPrefix(strings.TrimSpace(lines[j]), "Error: "); ok {
 					d.Message = msg
+
 					if j+1 < len(lines) {
 						if loc := atSourceRe.FindStringSubmatch(lines[j+1]); loc != nil && isSourcePath(loc[1]) {
 							d.File, d.Line, d.Column = loc[1], atoi(loc[2]), atoi(loc[3])
 						}
 					}
+
 					break
 				}
 			}
+
 			if d.Message == "" {
 				d.Message = genericPrerenderMessage(m[1])
 			}
+
 			add(d)
+
 			continue
 		}
 
@@ -210,8 +232,10 @@ func Diagnose(output, projectDir string) []Diagnostic {
 				if rest, ok := strings.CutPrefix(msg, "Type error: "); ok {
 					d.Kind, d.Message = KindTypeError, rest
 				}
+
 				d.DocsURL = docsNear(lines, i, 25)
 				add(d)
+
 				continue
 			}
 		}
@@ -219,14 +243,18 @@ func Diagnose(output, projectDir string) []Diagnostic {
 		if m := fileLineRe.FindStringSubmatch(line); m != nil && i+1 < len(lines) {
 			if msg, ok := messageAfter(lines, i+1); ok {
 				d := Diagnostic{Kind: KindBuildError, File: m[1], Message: msg}
+
 				for j := i + 1; j < len(lines) && j <= i+12; j++ {
 					if f := swcFrameRe.FindStringSubmatch(lines[j]); f != nil {
 						d.File, d.Line, d.Column = f[1], atoi(f[2]), atoi(f[3])
+
 						break
 					}
 				}
+
 				d.DocsURL = docsNear(lines, i, 15)
 				add(d)
+
 				continue
 			}
 		}
@@ -241,6 +269,7 @@ func Diagnose(output, projectDir string) []Diagnostic {
 			add(Diagnostic{Kind: KindBuildError, Message: msg})
 		}
 	}
+
 	return dropRedundantPrerender(diags)
 }
 
@@ -253,21 +282,26 @@ func genericPrerenderMessage(route string) string {
 // same route.
 func dropRedundantPrerender(diags []Diagnostic) []Diagnostic {
 	specific := map[string]bool{}
+
 	for _, d := range diags {
 		if d.Route != "" && d.Kind != KindPrerenderError {
 			specific[d.Route] = true
 		}
 	}
+
 	out := diags[:0]
 	for _, d := range diags {
 		if d.Kind == KindPrerenderError && specific[d.Route] && d.Message == genericPrerenderMessage(d.Route) {
 			continue
 		}
+
 		out = append(out, d)
 	}
+
 	if len(out) == 0 {
 		return nil
 	}
+
 	return out
 }
 
@@ -282,8 +316,10 @@ func messageAfter(lines []string, i int) (string, bool) {
 	case strings.HasPrefix(l, "Error:"):
 		msg := strings.TrimSpace(strings.TrimPrefix(l, "Error:"))
 		msg = strings.TrimSpace(strings.TrimPrefix(msg, "x "))
+
 		return msg, msg != ""
 	}
+
 	return "", false
 }
 
@@ -293,6 +329,7 @@ func docsNear(lines []string, i, span int) string {
 			return u
 		}
 	}
+
 	return ""
 }
 
@@ -307,6 +344,7 @@ func fallbackMessage(lines []string) string {
 			}
 		}
 	}
+
 	return ""
 }
 
@@ -319,6 +357,7 @@ func classify(d *Diagnostic) {
 
 	case strings.Contains(msg, "Module not found"):
 		d.Kind = KindModuleNotFound
+
 		d.Message = strings.TrimSpace(strings.TrimPrefix(msg, "Module not found:"))
 		if m := resolveRe.FindStringSubmatch(msg); m != nil {
 			spec := m[1]
@@ -340,10 +379,12 @@ func classify(d *Diagnostic) {
 
 	case strings.Contains(msg, "couldn't be rendered statically because it used"):
 		d.Kind = KindDynamicServerUsage
+
 		api := "request data"
 		if m := usedAPIRe.FindStringSubmatch(msg); m != nil {
 			api = "`" + m[1] + "`"
 		}
+
 		d.Hint = fmt.Sprintf("The route reads %s, so it can't be prerendered. Remove `export const dynamic = \"error\"` / `\"force-static\"` from the route, or move the %s call into a component wrapped in <Suspense>.", api, api)
 
 	case d.Kind == KindMissingSuspense:
@@ -372,6 +413,7 @@ func packageName(spec string) string {
 	if strings.HasPrefix(spec, "@") && len(parts) > 1 {
 		return parts[0] + "/" + parts[1]
 	}
+
 	return parts[0]
 }
 
@@ -385,6 +427,7 @@ func projectRoots(dir string) []string {
 	if dir == "" {
 		dir = "."
 	}
+
 	var roots []string
 	if abs, err := filepath.Abs(dir); err == nil {
 		roots = append(roots, abs)
@@ -392,9 +435,11 @@ func projectRoots(dir string) []string {
 			roots = append(roots, real)
 		}
 	}
+
 	if wd, err := os.Getwd(); err == nil && dir == "." {
 		roots = append(roots, wd)
 	}
+
 	return roots
 }
 
@@ -402,19 +447,23 @@ func relPath(p string, roots []string) string {
 	if p == "" {
 		return ""
 	}
+
 	if filepath.IsAbs(p) {
 		for _, r := range roots {
 			if rel, err := filepath.Rel(r, p); err == nil && !strings.HasPrefix(rel, "..") {
 				return filepath.ToSlash(rel)
 			}
 		}
+
 		return p
 	}
+
 	return strings.TrimPrefix(filepath.ToSlash(p), "./")
 }
 
 func atoi(s string) int {
 	n, _ := strconv.Atoi(s)
+
 	return n
 }
 
@@ -422,5 +471,6 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+
 	return s[:n] + "…"
 }

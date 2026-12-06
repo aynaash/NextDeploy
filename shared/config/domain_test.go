@@ -10,12 +10,15 @@ import (
 // configs with a bare `domain: example.com` must keep parsing.
 func TestDomainConfigUnmarshalScalar(t *testing.T) {
 	var app AppConfig
-	if err := yaml.Unmarshal([]byte("name: web\ndomain: example.com\n"), &app); err != nil {
+	err := yaml.Unmarshal([]byte("name: web\ndomain: example.com\n"), &app)
+	if err != nil {
 		t.Fatalf("unmarshal scalar domain: %v", err)
 	}
+
 	if app.Domain.Name != "example.com" {
 		t.Errorf("Name = %q, want example.com", app.Domain.Name)
 	}
+
 	if app.Domain.Provider != "" || app.Domain.DNS != "" || app.Domain.Zone != "" {
 		t.Errorf("scalar form should leave provider/dns/zone empty, got %+v", app.Domain)
 	}
@@ -29,10 +32,13 @@ domain:
   dns: auto
   zone: example.com
 `
+
 	var app AppConfig
-	if err := yaml.Unmarshal([]byte(in), &app); err != nil {
+	err := yaml.Unmarshal([]byte(in), &app)
+	if err != nil {
 		t.Fatalf("unmarshal block domain: %v", err)
 	}
+
 	want := DomainConfig{Name: "example.com", Provider: "cloudflare", DNS: "auto", Zone: "example.com"}
 	if app.Domain != want {
 		t.Errorf("got %+v, want %+v", app.Domain, want)
@@ -53,10 +59,12 @@ func TestDomainConfigMarshalRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
+
 			var got DomainConfig
 			if err := yaml.Unmarshal(out, &got); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
+
 			if got != tt.in {
 				t.Errorf("round trip: got %+v, want %+v (yaml: %s)", got, tt.in, out)
 			}
@@ -71,6 +79,7 @@ func TestDomainConfigMarshalCompact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
+
 	if got := string(out); got != "example.com\n" {
 		t.Errorf("compact form = %q, want %q", got, "example.com\n")
 	}

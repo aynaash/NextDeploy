@@ -18,12 +18,12 @@ type VPSResourceMap struct {
 	CustomDomain   string
 	Port           int
 	DeploymentTime time.Time
-	DNSProvider    string // "namecheap", "cloudflare", "godaddy", "route53", "other"
+	DNSProvider    string // "namecheap", "cloudflare", "godaddy", "route53", "other".
 }
 
 // GenerateVPSResourceView creates a premium HTML report of the provisioned resources.
 func GenerateVPSResourceView(appCfg *config.AppConfig, resMap VPSResourceMap) (string, error) {
-	// Re-using DNSProvider rules from serverless (internally they should be shared but for now we'll use a local logic or default)
+	// Re-using DNSProvider rules from serverless (internally they should be shared but for now we'll use a local logic or default).
 	providerName := "other"
 	if resMap.DNSProvider != "" {
 		providerName = resMap.DNSProvider
@@ -319,19 +319,21 @@ func GenerateVPSResourceView(appCfg *config.AppConfig, resMap VPSResourceMap) (s
 
 	// Save inside gitignored .nextdeploy/reports so deploys never pollute git status.
 	reportsDir := filepath.Join(".nextdeploy", "reports")
-	if err := os.MkdirAll(reportsDir, 0o750); err != nil {
+	err := os.MkdirAll(reportsDir, 0o750)
+	if err != nil {
 		return "", fmt.Errorf("failed to create reports directory: %w", err)
 	}
 
 	timestamp := resMap.DeploymentTime.Format("20060102-150405")
 	reportPath := filepath.Join(reportsDir, fmt.Sprintf("%s-vps-%s-report.html", resMap.AppName, timestamp))
 
-	if err := os.WriteFile(reportPath, []byte(htmlContent), 0o600); err != nil {
+	err = os.WriteFile(reportPath, []byte(htmlContent), 0o600)
+	if err != nil {
 		return "", err
 	}
 
-	// Latest copy alongside timestamped report
-	latestPath := filepath.Join(reportsDir, fmt.Sprintf("%s-vps-latest.html", resMap.AppName))
+	// Latest copy alongside timestamped report.
+	latestPath := filepath.Join(reportsDir, resMap.AppName+"-vps-latest.html")
 	_ = os.WriteFile(latestPath, []byte(htmlContent), 0o600)
 
 	return reportPath, nil

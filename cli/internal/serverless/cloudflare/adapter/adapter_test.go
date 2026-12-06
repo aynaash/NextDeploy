@@ -39,7 +39,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 		`export default function proxy(){}`)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "middleware.js"),
 		`export default function mw(){}`)
-	// Server Action manifest
+	// Server Action manifest.
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "server-reference-manifest.json"),
 		`{"node":{"actHash":{"workers":{"app/actions/page":"doThing"}}},"edge":{}}`)
 	// Minimal React vendor fixture — the real Next 15 / React 19 build would
@@ -82,6 +82,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	// Run nextcompile directly (skipping esbuild). This is the same code
 	// path BuildWorkerBundle takes, minus the final exec.
 	payload := toCompilePayload(meta, nil)
+
 	bundle, err := nextcompile.Compile(context.Background(), nextcompile.CompileOpts{
 		StandaloneDir: dir,
 		Payload:       payload,
@@ -106,16 +107,19 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 
 	// Action manifest contains our planted action.
 	actData, _ := os.ReadFile(bundle.ActionManifest) // #nosec G304
+
 	var actMan nextcompile.ActionManifest
 	if err := json.Unmarshal(actData, &actMan); err != nil {
 		t.Fatalf("action manifest invalid: %v", err)
 	}
+
 	if actMan.Actions["actHash"].Export != "doThing" {
 		t.Errorf("action not wired: %+v", actMan.Actions)
 	}
 
 	// Entry point must reference every dependency esbuild will follow.
 	entry, _ := os.ReadFile(bundle.EntryPath) // #nosec G304
+
 	entrySrc := string(entry)
 	for _, need := range []string{
 		`from "./runtime/dispatcher.mjs"`,
@@ -132,6 +136,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	// Dispatch table must include the API route, proxy, middleware, and
 	// action loader — the full dispatch surface.
 	dispatch, _ := os.ReadFile(bundle.DispatchPath) // #nosec G304
+
 	dSrc := string(dispatch)
 	for _, need := range []string{
 		`"/api/hello":`,
@@ -160,6 +165,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	if _, err := os.Stat(vendor); err != nil {
 		t.Errorf("vendored RSC bundle missing: %v", err)
 	}
+
 	if bundle.VendoredRSC == nil || bundle.VendoredRSC.Version != "19.0.0" {
 		t.Errorf("VendoredRSC metadata wrong: %+v", bundle.VendoredRSC)
 	}
@@ -173,6 +179,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 			t.Errorf("SSR companion missing: %s (%v)", rel, err)
 		}
 	}
+
 	if n := len(bundle.VendoredRSC.Extra); n != 2 {
 		t.Errorf("want 2 vendored companions, got %d", n)
 	}
@@ -181,23 +188,28 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	if bundle.Stats.ContentHash == "" {
 		t.Error("empty ContentHash")
 	}
+
 	if bundle.Stats.BundleBytes == 0 {
 		t.Error("zero BundleBytes")
 	}
+
 	if bundle.Stats.ActionCount != 1 {
 		t.Errorf("ActionCount: got %d, want 1", bundle.Stats.ActionCount)
 	}
 
 	// Now execute BuildWorkerBundle end-to-end with the in-process Go esbuild compiler.
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle: %v", err)
 	}
+
 	info, err := os.Stat(workerOut)
 	if err != nil {
 		t.Fatalf("worker.mjs not found at %s: %v", workerOut, err)
 	}
+
 	if info.Size() == 0 {
 		t.Fatalf("worker.mjs is empty")
 	}
@@ -256,10 +268,12 @@ const React = require("react"); const ReactDOM = require("react-dom"); export de
 	}
 
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle failed: %v", err)
 	}
+
 	info, err := os.Stat(workerOut)
 	if err != nil || info.Size() == 0 {
 		t.Fatalf("expected non-empty worker bundle at %s (err=%v)", workerOut, err)
@@ -324,17 +338,21 @@ func TestBuildWorkerBundle_UnifiesNextCompiledReactAndReactDOM(t *testing.T) {
 	}
 
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle failed: %v", err)
 	}
+
 	bundled, err := os.ReadFile(workerOut)
 	if err != nil {
 		t.Fatalf("read worker.mjs: %v", err)
 	}
+
 	if strings.Contains(string(bundled), "__DUPLICATE_COMPILED_REACT__") {
 		t.Fatalf("worker.mjs pulled in duplicate next/dist/compiled/react instead of routing to vendored standard react")
 	}
+
 	if !strings.Contains(string(bundled), "__VENDORED_STANDARD_REACT__") {
 		t.Fatalf("worker.mjs missing vendored standard react")
 	}
@@ -424,6 +442,7 @@ module.exports = NextNodeServer;
 	}
 
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle (nextserver/turbopack): %v", err)
@@ -445,10 +464,12 @@ if (!body.includes("url=/docs?tab=turbo")) throw new Error("missing url in body:
 console.log("OK:" + body);
 `
 	cmd := exec.CommandContext(t.Context(), nodeBin, "--input-type=module", "-e", script) // #nosec G204
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("executing compiled Turbopack worker.mjs failed: %v\noutput:\n%s", err, string(out))
 	}
+
 	if !strings.Contains(string(out), "OK:<h1>Hello from Turbopack NextServer!</h1><p>url=/docs?tab=turbo</p>") {
 		t.Fatalf("unexpected worker output: %s", string(out))
 	}
@@ -524,6 +545,7 @@ module.exports = NextNodeServer;
 	}
 
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle: %v", err)
@@ -546,10 +568,12 @@ if (data.syncVal !== "turbo-builtins-1" || data.asyncVal !== "turbo-builtins-1" 
 console.log("OK:" + text);
 `
 	cmd := exec.CommandContext(t.Context(), nodeBin, "--input-type=module", "-e", script) // #nosec G204
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("executing compiled Turbopack worker.mjs failed: %v\noutput:\n%s", err, string(out))
 	}
+
 	if !strings.Contains(string(out), `"syncVal":"turbo-builtins-1"`) {
 		t.Fatalf("unexpected worker output: %s", string(out))
 	}
@@ -565,6 +589,7 @@ func TestBuildWorkerBundle_RealStandaloneSmoke(t *testing.T) {
 	if standaloneDir == "" {
 		t.Skip("NEXTDEPLOY_TEST_STANDALONE not set")
 	}
+
 	meta := &nextcore.NextCorePayload{
 		AppName:    "real-smoke",
 		DistDir:    ".next",
@@ -574,20 +599,24 @@ func TestBuildWorkerBundle_RealStandaloneSmoke(t *testing.T) {
 		},
 	}
 	log := shared.PackageLogger("test", "TEST")
+
 	workerOut, err := BuildWorkerBundle(context.Background(), standaloneDir, meta, nil, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle(%s): %v", standaloneDir, err)
 	}
+
 	info, err := os.Stat(workerOut)
 	if err != nil {
 		t.Fatalf("stat %s: %v", workerOut, err)
 	}
+
 	t.Logf("Compiled worker.mjs: %s (%.1f KB)", workerOut, float64(info.Size())/1024)
 
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not on PATH")
 	}
+
 	script := `
 import worker from "` + filepath.ToSlash(workerOut) + `";
 for (const p of ["/api/health", "/", "/docs"]) {
@@ -599,6 +628,7 @@ for (const p of ["/api/health", "/", "/docs"]) {
 	cmd := exec.CommandContext(t.Context(), nodeBin, "--input-type=module", "-e", script) // #nosec G204
 	out, err := cmd.CombinedOutput()
 	t.Logf("Node execution output:\n%s", string(out))
+
 	if err != nil {
 		t.Fatalf("worker execution failed: %v", err)
 	}
@@ -607,16 +637,22 @@ for (const p of ["/api/health", "/", "/docs"]) {
 func TestCollectNodePaths_StrictBoundary(t *testing.T) {
 	root := t.TempDir()
 	// Unrelated parent node_modules outside the project must never be included.
-	if err := os.MkdirAll(filepath.Join(root, "node_modules"), 0o750); err != nil {
+	err := os.MkdirAll(filepath.Join(root, "node_modules"), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	projectDir := filepath.Join(root, "my-app")
 	standaloneDir := filepath.Join(projectDir, ".next", "standalone")
 	writeTestFile(t, filepath.Join(projectDir, "package.json"), `{"name":"my-app"}`)
-	if err := os.MkdirAll(filepath.Join(projectDir, "node_modules"), 0o750); err != nil {
+
+	err = os.MkdirAll(filepath.Join(projectDir, "node_modules"), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(standaloneDir, "node_modules"), 0o750); err != nil {
+
+	err = os.MkdirAll(filepath.Join(standaloneDir, "node_modules"), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -624,12 +660,15 @@ func TestCollectNodePaths_StrictBoundary(t *testing.T) {
 	if len(paths) != 2 {
 		t.Fatalf("expected exactly 2 nodePaths (standalone + project), got %v", paths)
 	}
+
 	if paths[0] != filepath.Join(standaloneDir, "node_modules") {
 		t.Errorf("expected standalone node_modules first, got %s", paths[0])
 	}
+
 	if paths[1] != filepath.Join(projectDir, "node_modules") {
 		t.Errorf("expected project node_modules second, got %s", paths[1])
 	}
+
 	for _, p := range paths {
 		if p == filepath.Join(root, "node_modules") {
 			t.Errorf("leaked ancestor node_modules %s", p)
@@ -670,6 +709,7 @@ module.exports = class NextNodeServer {
 	if err == nil {
 		t.Fatal("expected BuildWorkerBundle to reject .node native addon import")
 	}
+
 	if !strings.Contains(err.Error(), "native Node addon") {
 		t.Fatalf("expected native Node addon error, got: %v", err)
 	}
@@ -681,9 +721,10 @@ func TestBuildWorkerBundle_CancelledContext(t *testing.T) {
 
 	_, err := BuildWorkerBundle(ctx, t.TempDir(), nil, nil, nil)
 	if err == nil {
-		t.Fatal("expected error for cancelled context")
+		t.Fatal("expected error for canceled context")
 	}
-	if !strings.Contains(err.Error(), "cancelled") {
+
+	if !strings.Contains(err.Error(), "canceled") {
 		t.Fatalf("expected cancellation error, got: %v", err)
 	}
 }
@@ -722,6 +763,7 @@ func TestBuildWorkerBundle_PreservesPriorBuildOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prior worker.mjs was destroyed by failed build: %v", err)
 	}
+
 	if string(got) != `// prior known-good worker bundle` {
 		t.Fatalf("prior worker.mjs contents altered: %q", string(got))
 	}
@@ -730,6 +772,7 @@ func TestBuildWorkerBundle_PreservesPriorBuildOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".nextdeploy-cf-staging-") {
 			t.Errorf("leftover staging directory not cleaned up: %s", e.Name())
@@ -739,10 +782,12 @@ func TestBuildWorkerBundle_PreservesPriorBuildOnFailure(t *testing.T) {
 
 func TestBuildWorkerBundle_RelativeStandaloneDir(t *testing.T) {
 	root := t.TempDir()
+
 	standaloneDir := filepath.Join(root, ".next", "standalone")
 	if err := os.MkdirAll(standaloneDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
+
 	writeTestFile(t, filepath.Join(standaloneDir, "package.json"), `{"name":"rel-app","dependencies":{"next":"16.4.6","react":"19.2.0"}}`)
 	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "next", "package.json"), `{"name":"next","version":"16.4.6"}`)
 	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "next", "dist", "server", "next-server.js"), `
@@ -768,16 +813,20 @@ module.exports.default = NextNodeServer;
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.Chdir(root); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
 	meta := &nextcore.NextCorePayload{AppName: "rel-app"}
+
 	workerOut, err := BuildWorkerBundle(context.Background(), filepath.Join(".next", "standalone"), meta, nil, nil)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle with relative standaloneDir failed: %v", err)
 	}
+
 	if !filepath.IsAbs(workerOut) {
 		t.Errorf("expected absolute worker output path, got %q", workerOut)
 	}
@@ -819,10 +868,12 @@ module.exports.default = NextNodeServer;
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"), `module.exports = {};`)
 
 	meta := &nextcore.NextCorePayload{AppName: "tarball-app"}
+
 	workerOut, err := BuildWorkerBundle(context.Background(), dir, meta, nil, nil)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle on isolated tarball standalone failed: %v", err)
 	}
+
 	if _, err := os.Stat(workerOut); err != nil {
 		t.Fatalf("worker.mjs missing: %v", err)
 	}
@@ -832,10 +883,14 @@ module.exports.default = NextNodeServer;
 // because Go test helpers don't cross package boundaries.
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+
+	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 }

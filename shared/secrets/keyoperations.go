@@ -23,6 +23,7 @@ func (sm *SecretManager) getCachedKey(name string) (string, error) {
 	}
 
 	sm.keyCache[name] = []byte(key)
+
 	return key, nil
 }
 
@@ -31,6 +32,7 @@ func (sm *SecretManager) GenerateMasterKey() ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeyGenerationFailed, err)
 	}
+
 	return key, nil
 }
 
@@ -39,6 +41,7 @@ func (sm *SecretManager) GenerateWindowsKey() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to generate master key for Windows: %w", err)
 	}
+
 	return string(key), nil
 }
 
@@ -59,7 +62,9 @@ func (sm *SecretManager) derivePlatformKey(salt string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to get or create master key: %w", err)
 	}
+
 	h := sha256.Sum256(append(masterkey, []byte(salt)...))
+
 	return string(h[:]), nil
 }
 
@@ -109,8 +114,9 @@ func (sm *SecretManager) storeMasterKey(key []byte) error {
 
 func (sm *SecretManager) storeUnixKey(key []byte) error {
 	if sm.cfg == nil || sm.cfg.App.Name == "" {
-		return fmt.Errorf("invalid configuration: app name not set")
+		return errors.New("invalid configuration: app name not set")
 	}
+
 	appname := sm.cfg.App.Name
 
 	homedir, err := os.UserHomeDir()
@@ -145,43 +151,56 @@ func (sm *SecretManager) IsKeyExist() bool {
 func (sm *SecretManager) isWindowsKeyExist() bool {
 	if sm.cfg == nil || sm.cfg.App.Name == "" {
 		SLogs.Error("Invalid configuration: app name not set")
+
 		return false
 	}
+
 	appname := sm.cfg.App.Name
+
 	_, err := keyring.Get(appname, "master_key")
 	if err != nil {
 		return false
 	}
+
 	return true
 }
 
 func (sm *SecretManager) isUnixKeyExist() bool {
 	const filename = "master.key"
+
 	if sm.cfg == nil || sm.cfg.App.Name == "" {
 		SLogs.Error("Invalid configuration: app name not set")
+
 		return false
 	}
+
 	homedir, err := os.UserHomeDir()
 	if err != nil {
 		return false
 	}
+
 	filePath := filepath.Join(homedir, ".nextdeploy", sm.cfg.App.Name, filename)
+
 	file, err := os.Stat(filePath)
 	if err != nil {
 		return false
 	}
+
 	return file != nil && !file.IsDir()
 }
 
 func (sm *SecretManager) loadUnixKey() ([]byte, error) {
 	const keyFilename = "master.key"
+
 	if sm.cfg == nil || sm.cfg.App.Name == "" {
-		return nil, fmt.Errorf("invalid configuration: app name not set")
+		return nil, errors.New("invalid configuration: app name not set")
 	}
+
 	homedir, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get home directory: %w", err)
 	}
+
 	appDir := filepath.Join(homedir, ".nextdeploy", sm.cfg.App.Name)
 	keyPath := filepath.Join(appDir, keyFilename)
 
@@ -189,8 +208,9 @@ func (sm *SecretManager) loadUnixKey() ([]byte, error) {
 	keyData, err := os.ReadFile(keyPath)
 	if err == nil {
 		if len(keyData) == 0 {
-			return nil, fmt.Errorf("empty master key")
+			return nil, errors.New("empty master key")
 		}
+
 		return keyData, nil
 	}
 
@@ -206,6 +226,7 @@ func (sm *SecretManager) loadUnixKey() ([]byte, error) {
 	if err := os.MkdirAll(appDir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create app directory: %w", err)
 	}
+
 	if err := os.WriteFile(keyPath, newKey, 0o600); err != nil {
 		return nil, fmt.Errorf("failed to store master key: %w", err)
 	}
@@ -215,28 +236,35 @@ func (sm *SecretManager) loadUnixKey() ([]byte, error) {
 
 func (sm *SecretManager) storeWindowsKey(key []byte) error {
 	if sm.cfg == nil || sm.cfg.App.Name == "" {
-		return fmt.Errorf("invalid configuration: app name not set")
+		return errors.New("invalid configuration: app name not set")
 	}
+
 	appname := sm.cfg.App.Name
+
 	err := keyring.Set(appname, "master_key", string(key))
 	if err != nil {
 		return fmt.Errorf("failed to store master key in Windows keyring: %w", err)
 	}
+
 	return nil
 }
 
 func (sm *SecretManager) loadWindowsKey() ([]byte, error) {
 	if sm.cfg == nil || sm.cfg.App.Name == "" {
-		return nil, fmt.Errorf("invalid configuration: app name not set")
+		return nil, errors.New("invalid configuration: app name not set")
 	}
+
 	appname := sm.cfg.App.Name
+
 	encryptedKey, err := keyring.Get(appname, "master_key")
 	if err != nil {
 		if errors.Is(err, keyring.ErrNotFound) {
 			return nil, err
 		}
+
 		return nil, fmt.Errorf("failed to load master key from Windows keyring: %w", err)
 	}
+
 	return []byte(encryptedKey), nil
 }
 
@@ -245,6 +273,8 @@ func (sm *SecretManager) GetKeyOsAgnosticPath() string {
 	if err != nil {
 		return ""
 	}
+
 	appname := sm.GetAppName()
+
 	return filepath.Join(home, ".nextdeploy", appname, "master.key")
 }

@@ -17,17 +17,18 @@ func TestLoadLocalSecrets_Precedence(t *testing.T) {
 	dir := t.TempDir()
 	chdir(t, dir)
 
-	// 1. Project-root .env (lowest precedence)
+	// 1. Project-root .env (lowest precedence).
 	writeFile(t, ".env", "FOO=from_dotenv\nSHARED=dotenv_loses\nDOTENV_ONLY=1\n")
 
-	// 2. YAML-declared file (middle precedence)
+	// 2. YAML-declared file (middle precedence).
 	yamlFile := filepath.Join(dir, "secrets.env")
 	writeFile(t, yamlFile, "BAR=from_yaml\nSHARED=yaml_loses\nYAML_ONLY=1\n")
 
-	// 3. Managed JSON store (highest precedence)
+	// 3. Managed JSON store (highest precedence).
 	if err := os.MkdirAll(".nextdeploy", 0o755); err != nil {
 		t.Fatal(err)
 	}
+
 	writeFile(t, ".nextdeploy/.env", `{
   "BAZ": {"value": "from_managed", "is_encrypted": false},
   "SHARED": {"value": "managed_wins", "is_encrypted": false},
@@ -45,7 +46,7 @@ func TestLoadLocalSecrets_Precedence(t *testing.T) {
 		t.Fatalf("loadLocalSecrets: %v", err)
 	}
 
-	// Precedence checks
+	// Precedence checks.
 	want := map[string]string{
 		"FOO":          "from_dotenv",
 		"BAR":          "from_yaml",
@@ -71,6 +72,7 @@ func TestLoadLocalSecrets_NoSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLocalSecrets: %v", err)
 	}
+
 	if len(got) != 0 {
 		t.Errorf("expected empty map, got %d entries", len(got))
 	}
@@ -86,6 +88,7 @@ func TestLoadLocalSecrets_MissingYamlFile(t *testing.T) {
 			Files: []config.SecretFile{{Path: "does/not/exist.env"}},
 		},
 	}
+
 	_, err := loadLocalSecrets(cfg)
 	if err == nil {
 		t.Fatal("expected error for missing YAML-declared file, got nil")
@@ -107,6 +110,7 @@ func TestPushSecrets_FailsClosedOnLoadError(t *testing.T) {
 	if !secretsDeclared(cfg) {
 		t.Fatal("secretsDeclared should be true when Secrets.Files is set")
 	}
+
 	if _, err := loadLocalSecrets(cfg); err == nil {
 		t.Fatal("loadLocalSecrets should error on an unreadable declared file")
 	}
@@ -118,13 +122,16 @@ func TestSecretsDeclared(t *testing.T) {
 	if secretsDeclared(nil) {
 		t.Error("nil config declares no secrets")
 	}
+
 	if secretsDeclared(&config.NextDeployConfig{}) {
 		t.Error("empty config declares no secrets")
 	}
+
 	withFiles := &config.NextDeployConfig{Secrets: config.SecretsConfig{Files: []config.SecretFile{{}}}}
 	if !secretsDeclared(withFiles) {
 		t.Error("Secrets.Files should count as declared")
 	}
+
 	withDoppler := &config.NextDeployConfig{Secrets: config.SecretsConfig{Doppler: &config.DopplerConfig{}}}
 	if !secretsDeclared(withDoppler) {
 		t.Error("Secrets.Doppler should count as declared")
@@ -134,19 +141,24 @@ func TestSecretsDeclared(t *testing.T) {
 // chdir switches CWD for the duration of a test, restoring on cleanup.
 func chdir(t *testing.T, dir string) {
 	t.Helper()
+
 	prev, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.Chdir(dir); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = os.Chdir(prev) })
 }
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+
+	err := os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 }

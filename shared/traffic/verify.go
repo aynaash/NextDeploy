@@ -14,9 +14,9 @@ import (
 type Verdict int
 
 const (
-	VerdictUnknown  Verdict = iota // DNS failed/timed out — never treated as fake
-	VerdictVerified                // forward-confirmed reverse DNS matches the operator
-	VerdictFake                    // IP provably does not belong to the claimed operator
+	VerdictUnknown  Verdict = iota // DNS failed/timed out — never treated as fake.
+	VerdictVerified                // forward-confirmed reverse DNS matches the operator.
+	VerdictFake                    // IP provably does not belong to the claimed operator.
 )
 
 // Verifier checks whether ip really belongs to bot's operator.
@@ -56,13 +56,17 @@ func (v *DNSVerifier) Verify(ctx context.Context, ip netip.Addr, bot *Bot) Verdi
 	if !bot.Verifiable() || !ip.IsValid() {
 		return VerdictUnknown
 	}
+
 	key := ip.String() + "|" + bot.Operator
+
 	v.mu.Lock()
 	if v.cache == nil {
 		v.cache = make(map[string]Verdict)
 	}
+
 	if got, ok := v.cache[key]; ok {
 		v.mu.Unlock()
+
 		return got
 	}
 	v.mu.Unlock()
@@ -72,6 +76,7 @@ func (v *DNSVerifier) Verify(ctx context.Context, ip netip.Addr, bot *Bot) Verdi
 	v.mu.Lock()
 	v.cache[key] = verdict
 	v.mu.Unlock()
+
 	return verdict
 }
 
@@ -80,40 +85,53 @@ func (v *DNSVerifier) verify(ctx context.Context, ip netip.Addr, bot *Bot) Verdi
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
+
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	names, err := v.Resolver.LookupAddr(rctx, ip.String())
+
 	cancel()
+
 	if err != nil {
 		if isNotFound(err) {
 			// Real Google/Bing/Apple crawler IPs always have PTR records.
 			return VerdictFake
 		}
+
 		return VerdictUnknown
 	}
+
 	sawTransientError := false
+
 	for _, name := range names {
 		host := strings.TrimSuffix(strings.ToLower(name), ".")
 		if !hasAnySuffix(host, bot.RDNSSuffixes) {
 			continue
 		}
+
 		fctx, fcancel := context.WithTimeout(ctx, timeout)
 		addrs, ferr := v.Resolver.LookupHost(fctx, host)
+
 		fcancel()
+
 		if ferr != nil {
 			if !isNotFound(ferr) {
 				sawTransientError = true
 			}
+
 			continue
 		}
+
 		for _, a := range addrs {
 			if pa, perr := netip.ParseAddr(a); perr == nil && pa.Unmap() == ip {
 				return VerdictVerified
 			}
 		}
 	}
+
 	if sawTransientError {
 		return VerdictUnknown
 	}
+
 	return VerdictFake
 }
 
@@ -123,10 +141,12 @@ func hasAnySuffix(host string, suffixes []string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
 func isNotFound(err error) bool {
 	var dnsErr *net.DNSError
+
 	return errors.As(err, &dnsErr) && dnsErr.IsNotFound
 }

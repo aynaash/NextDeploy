@@ -17,6 +17,7 @@ func TestResolveHyperdriveOrigin_PostgresFullURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
 	want := hyperdriveOrigin{
 		scheme:   "postgres",
 		host:     "ep-cool.us-east-2.aws.neon.tech",
@@ -31,7 +32,7 @@ func TestResolveHyperdriveOrigin_PostgresFullURL(t *testing.T) {
 }
 
 func TestResolveHyperdriveOrigin_PostgresqlScheme(t *testing.T) {
-	// "postgresql://" should normalize to scheme "postgres"
+	// "postgresql://" should normalize to scheme "postgres".
 	got, err := resolveHyperdriveOrigin(config.CFHyperdriveResource{
 		Name:   "db",
 		Origin: "postgresql://u:p@h.example/dbname",
@@ -39,9 +40,11 @@ func TestResolveHyperdriveOrigin_PostgresqlScheme(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
 	if got.scheme != "postgres" {
 		t.Errorf("scheme normalization: got %q want %q", got.scheme, "postgres")
 	}
+
 	if got.port != 5432 {
 		t.Errorf("default postgres port not applied: got %d", got.port)
 	}
@@ -55,6 +58,7 @@ func TestResolveHyperdriveOrigin_MySQLDefaultPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
 	if got.port != 3306 {
 		t.Errorf("default mysql port not applied: got %d", got.port)
 	}
@@ -62,6 +66,7 @@ func TestResolveHyperdriveOrigin_MySQLDefaultPort(t *testing.T) {
 
 func TestResolveHyperdriveOrigin_OriginEnvFallback(t *testing.T) {
 	t.Setenv("NEON_TEST_URL", "postgres://u:p@h/d")
+
 	got, err := resolveHyperdriveOrigin(config.CFHyperdriveResource{
 		Name:      "db",
 		OriginEnv: "NEON_TEST_URL",
@@ -69,6 +74,7 @@ func TestResolveHyperdriveOrigin_OriginEnvFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
 	if got.host != "h" || got.password != "p" {
 		t.Errorf("env fallback failed: got %+v", got)
 	}
@@ -78,9 +84,11 @@ func TestResolveHyperdriveOrigin_DotenvFallbackWhenShellEnvEmpty(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("HYPERDRIVE_DOTENV_URL", "")
+
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("HYPERDRIVE_DOTENV_URL=postgres://u:p@dotenv.host:5432/mydb\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	got, err := resolveHyperdriveOrigin(config.CFHyperdriveResource{
 		Name:      "primary",
 		OriginEnv: "HYPERDRIVE_DOTENV_URL",
@@ -88,6 +96,7 @@ func TestResolveHyperdriveOrigin_DotenvFallbackWhenShellEnvEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected dotenv fallback to resolve origin: %v", err)
 	}
+
 	if got.host != "dotenv.host" || got.database != "mydb" {
 		t.Errorf("unexpected parsed origin: %+v", got)
 	}
@@ -95,6 +104,7 @@ func TestResolveHyperdriveOrigin_DotenvFallbackWhenShellEnvEmpty(t *testing.T) {
 
 func TestResolveHyperdriveOrigin_OriginLiteralBeatsEnv(t *testing.T) {
 	t.Setenv("NEON_TEST_URL", "postgres://env_user:env_pw@env_host/env_db")
+
 	got, err := resolveHyperdriveOrigin(config.CFHyperdriveResource{
 		Name:      "db",
 		Origin:    "postgres://lit_user:lit_pw@lit_host/lit_db",
@@ -103,6 +113,7 @@ func TestResolveHyperdriveOrigin_OriginLiteralBeatsEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
 	if got.user != "lit_user" || got.host != "lit_host" {
 		t.Errorf("literal origin should win: got %+v", got)
 	}
@@ -159,10 +170,12 @@ func TestResolveHyperdriveOrigin_Errors(t *testing.T) {
 			if tc.envName != "" {
 				t.Setenv(tc.envName, tc.envValue)
 			}
+
 			_, err := resolveHyperdriveOrigin(tc.decl)
 			if err == nil {
 				t.Fatalf("want error containing %q, got nil", tc.wantSub)
 			}
+
 			if !strings.Contains(err.Error(), tc.wantSub) {
 				t.Errorf("want error containing %q, got %q", tc.wantSub, err.Error())
 			}

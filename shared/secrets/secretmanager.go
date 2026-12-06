@@ -12,9 +12,7 @@ import (
 	"github.com/aynaash/nextdeploy/shared/envstore"
 )
 
-var (
-	SLogs = shared.PackageLogger("Secrets::", "🔐 Secrets Manager::")
-)
+var SLogs = shared.PackageLogger("Secrets::", "🔐 Secrets Manager::")
 
 type SecretManager struct {
 	keyPath  string
@@ -69,12 +67,14 @@ func WithKeyPath(path string) Option {
 	return func(sm *SecretManager) {
 		if path != "" {
 			sm.keyPath = path
+
 			return
 		}
 
 		homedir, err := os.UserHomeDir()
 		if err != nil {
 			SLogs.Error("Failed to get home directory: %v", err)
+
 			return
 		}
 
@@ -113,13 +113,17 @@ func (sm *SecretManager) LoadEnvFile(path string) error {
 	defer sm.mu.Unlock()
 
 	now := time.Now().Unix()
+
 	for k, v := range envData {
-		if err := ValidateSecretName(k); err != nil {
+		err := ValidateSecretName(k)
+		if err != nil {
 			continue
 		}
+
 		if _, exists := sm.secrets[k]; exists {
 			continue
 		}
+
 		sm.secrets[k] = &Secret{
 			Value:      v,
 			Version:    1,
@@ -127,6 +131,7 @@ func (sm *SecretManager) LoadEnvFile(path string) error {
 			ModifiedAt: now,
 		}
 	}
+
 	return nil
 }
 
@@ -143,18 +148,21 @@ func NewSecretManager(opts ...Option) (*SecretManager, error) {
 
 	noConfigProvided := sm.cfg == nil
 	if noConfigProvided {
-		if err := sm.loadOrDefaultConfig(); err != nil {
+		err := sm.loadOrDefaultConfig()
+		if err != nil {
 			return nil, err
 		}
 	}
 
 	if sm.envFile != "" {
-		if err := sm.LoadEnvFile(sm.envFile); err != nil {
+		err := sm.LoadEnvFile(sm.envFile)
+		if err != nil {
 			return nil, err
 		}
 	} else if noConfigProvided {
 		if _, err := os.Stat(".env"); err == nil {
-			if loadErr := sm.LoadEnvFile(".env"); loadErr != nil {
+			loadErr := sm.LoadEnvFile(".env")
+			if loadErr != nil {
 				SLogs.Warn("Failed to load .env file: %v", loadErr)
 			}
 		}
@@ -169,14 +177,19 @@ func (sm *SecretManager) loadOrDefaultConfig() error {
 		if loadErr != nil {
 			return fmt.Errorf("%w: %w", ErrConfigNotFound, loadErr)
 		}
+
 		sm.cfg = cfg
+
 		return nil
 	}
+
 	appName := os.Getenv("NEXTDEPLOY_APP_NAME")
 	if appName == "" {
 		appName = "default"
 	}
+
 	sm.cfg = &config.NextDeployConfig{App: config.AppConfig{Name: appName}}
+
 	return nil
 }
 

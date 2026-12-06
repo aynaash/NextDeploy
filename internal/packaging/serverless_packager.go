@@ -87,16 +87,17 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 func (p *Packager) Cleanup() { os.RemoveAll(p.tmpDir) }
 
 func (p *Packager) Package(target string) (*PackageResult, error) {
-
 	result := &PackageResult{}
 
 	s3Assets, err := p.collectS3Assets()
 	if err != nil {
 		return nil, err
 	}
+
 	result.S3Assets = s3Assets
 
 	zipPath := filepath.Join(p.tmpDir, "lambda.zip")
+
 	size, err := p.buildLambdaZip(zipPath)
 	if target == "cloudflare" {
 		if err != nil {
@@ -109,6 +110,7 @@ func (p *Packager) Package(target string) (*PackageResult, error) {
 		if size > lambdaZipHardLimitBytes {
 			return nil, fmt.Errorf("lambda zip is %.1fMB — exceeds Lambda's 250MB unzipped limit", float64(size)/(1024*1024))
 		}
+
 		if size > lambdaZipWarnThresholdBytes {
 			result.SizeWarning = fmt.Sprintf("lambda zip is %.1fMB — approaching Lambda's 250MB limit", float64(size)/(1024*1024))
 		}
@@ -131,12 +133,13 @@ func (p *Packager) Package(target string) (*PackageResult, error) {
 func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 	var assets []S3Asset
 
-	// 1. public/
+	// 1. public/.
 	if _, err := os.Stat(p.publicDir); err == nil {
 		_ = filepath.Walk(p.publicDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
 			}
+
 			rel, _ := filepath.Rel(p.publicDir, path)
 			assets = append(assets, S3Asset{
 				LocalPath:    path,
@@ -144,17 +147,19 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 				CacheControl: cacheControlForPublicFile(rel),
 				ContentType:  mimeForExt(filepath.Ext(path)),
 			})
+
 			return nil
 		})
 	}
 
-	// 2. .next/static/
+	// 2. .next/static/.
 	staticDir := filepath.Join(p.buildDir, "static")
 	if _, err := os.Stat(staticDir); err == nil {
 		_ = filepath.Walk(staticDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
 			}
+
 			rel, _ := filepath.Rel(p.buildDir, path)
 			assets = append(assets, S3Asset{
 				LocalPath:    path,
@@ -162,6 +167,7 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 				CacheControl: "public, max-age=31536000, immutable",
 				ContentType:  mimeForExt(filepath.Ext(path)),
 			})
+
 			return nil
 		})
 	}
@@ -189,24 +195,28 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 	// must not warn. Queue prerender-manifest routes first so the
 	// "expected" flag wins the dedupe.
 	seen := make(map[string]struct{})
+
 	queue := func(route string, expectPrerendered bool) {
 		if _, dup := seen[route]; dup {
 			return
 		}
+
 		seen[route] = struct{}{}
 		p.addPrerenderedAsset(&assets, route, expectPrerendered)
 	}
 	for route := range p.payload.RouteInfo.SSGRoutes {
 		queue(route, true)
 	}
+
 	for route := range p.payload.RouteInfo.ISRRoutes {
 		queue(route, true)
 	}
+
 	for _, route := range p.payload.RouteInfo.StaticRoutes {
 		queue(route, false)
 	}
 
-	// 4. ISR Tag Map (if enabled/built)
+	// 4. ISR Tag Map (if enabled/built).
 	tagMapPath := filepath.Join(p.projectRoot, ".nextdeploy", "assets", "isr-tag-map.json")
 	if _, err := os.Stat(tagMapPath); err == nil {
 		assets = append(assets, S3Asset{
@@ -231,6 +241,7 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expe
 	if s3KeyBase == "" {
 		s3KeyBase = "index"
 	}
+
 	fsRoutePath := routePath
 	if fsRoutePath == "/" || fsRoutePath == "" {
 		fsRoutePath = "/index"
@@ -242,6 +253,7 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expe
 	if p.buildDir != "" && filepath.Clean(p.buildDir) != filepath.Clean(nextDirs[0]) {
 		nextDirs = append(nextDirs, p.buildDir)
 	}
+
 	var prefixes []string
 	for _, nextDir := range nextDirs {
 		prefixes = append(prefixes,
@@ -257,8 +269,10 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expe
 		if _, exists := queuedKeys[asset.S3Key]; exists {
 			return false
 		}
+
 		queuedKeys[asset.S3Key] = struct{}{}
 		*assets = append(*assets, asset)
+
 		return true
 	}
 
@@ -275,6 +289,7 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expe
 			}) {
 				pkgLog.Debug("Prerendered HTML queued: %s → %s", routePath, s3KeyBase+".html")
 			}
+
 			htmlAdded = true
 		}
 
@@ -294,23 +309,28 @@ func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expe
 				if walkErr != nil || d.IsDir() {
 					return walkErr
 				}
+
 				if !strings.HasSuffix(d.Name(), ".rsc") {
 					return nil
 				}
+
 				rel, relErr := filepath.Rel(segmentsDir, path)
 				if relErr != nil {
 					return relErr
 				}
+
 				appendAsset(S3Asset{
 					LocalPath:    path,
 					S3Key:        s3KeyBase + ".segments/" + filepath.ToSlash(rel),
 					CacheControl: "public, max-age=0, must-revalidate",
 					ContentType:  "text/x-component",
 				})
+
 				return nil
 			})
 		}
 	}
+
 	if !htmlAdded && expectPrerendered {
 		pkgLog.Warn("Prerendered HTML missing for route %s — looked under %s and %s. The runtime will fall through to the live dispatcher.",
 			routePath, prefixes[0], prefixes[1])
@@ -344,6 +364,7 @@ func (p *Packager) buildLambdaZip(zipPath string) (int64, error) {
 	_ = w.Close()
 
 	info, _ := f.Stat()
+
 	return info.Size(), nil
 }
 
@@ -351,18 +372,23 @@ func shouldExcludeFromLambda(relPath string) bool {
 	if strings.HasPrefix(relPath, ".next/static/") {
 		return true
 	}
+
 	if strings.HasSuffix(relPath, ".html") && strings.HasPrefix(relPath, ".next/server/") {
 		return true
 	}
+
 	if strings.HasSuffix(relPath, ".rsc") && strings.HasPrefix(relPath, ".next/server/") {
 		return true
 	}
+
 	if strings.HasSuffix(relPath, ".js.map") {
 		return true
 	}
+
 	if strings.Contains(relPath, "/.next/cache/") {
 		return true
 	}
+
 	return false
 }
 
@@ -371,31 +397,40 @@ func addToZip(w *zip.Writer, path, relPath string) error {
 	if err != nil {
 		return err
 	}
+
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
 		return err
 	}
+
 	header.Name = relPath
 	header.Method = zip.Deflate
+
 	writer, err := w.CreateHeader(header)
 	if err != nil {
 		return err
 	}
+
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+
 	_, err = io.Copy(writer, file)
+
 	return err
 }
 
 func addBytesToZip(w *zip.Writer, name string, data []byte) error {
 	header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+
 	writer, err := w.CreateHeader(header)
 	if err != nil {
 		return err
 	}
+
 	_, err = writer.Write(data)
+
 	return err
 }

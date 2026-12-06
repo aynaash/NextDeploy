@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"fmt"
+	"errors"
 	"log"
 	"os/exec"
 	"regexp"
@@ -13,7 +13,7 @@ func resolveTool(name string) string {
 	path, err := exec.LookPath(name)
 	if err != nil {
 		log.Printf("[daemon] Warning: could not resolve tool %s: %v", name, err)
-		// Fallback to absolute paths commonly used
+		// Fallback to absolute paths commonly used.
 		switch name {
 		case "tar":
 			return "/usr/bin/tar"
@@ -28,8 +28,10 @@ func resolveTool(name string) string {
 		case "caddy":
 			return "/usr/bin/caddy"
 		}
+
 		return name
 	}
+
 	return path
 }
 
@@ -44,19 +46,22 @@ func validateDomain(domain string) error {
 	if domain == "localhost" {
 		return nil
 	}
-	// Basic RFC 1035 label validation
+	// Basic RFC 1035 label validation.
 	if matched, _ := regexp.MatchString(`^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}$`, domain); !matched {
-		return fmt.Errorf("invalid domain name format")
+		return errors.New("invalid domain name format")
 	}
+
 	return nil
 }
 
-func StringArg(args map[string]interface{}, key string) (string, bool) {
+func StringArg(args map[string]any, key string) (string, bool) {
 	v, ok := args[key]
 	if !ok {
 		return "", false
 	}
+
 	s, ok := v.(string)
+
 	return s, ok
 }
 
@@ -66,5 +71,6 @@ func Coalesce(values ...string) string {
 			return v
 		}
 	}
+
 	return ""
 }

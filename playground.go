@@ -106,7 +106,8 @@ var GoDaddyRules = ProviderRules{
 // in a single call. Writing once (instead of line-by-line to *os.File)
 // eliminates per-call error handling noise.
 func writeGuideFile(render func(*strings.Builder)) error {
-	if err := os.MkdirAll(filepath.Dir(GuidePath), dirPerm); err != nil {
+	err := os.MkdirAll(filepath.Dir(GuidePath), dirPerm)
+	if err != nil {
 		return fmt.Errorf("failed to create DNS guide directory: %w", err)
 	}
 
@@ -114,7 +115,8 @@ func writeGuideFile(render func(*strings.Builder)) error {
 
 	render(&builder)
 
-	if err := os.WriteFile(GuidePath, []byte(builder.String()), filePerm); err != nil {
+	err = os.WriteFile(GuidePath, []byte(builder.String()), filePerm)
+	if err != nil {
 		return fmt.Errorf("failed to write DNS guide: %w", err)
 	}
 

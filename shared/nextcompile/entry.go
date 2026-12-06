@@ -161,21 +161,29 @@ export default {
 // together. The output path is what the adapter feeds to esbuild.
 func EmitWorkerEntry(outDir string, extensions ...string) (string, error) {
 	dir := filepath.Join(outDir, "_nextdeploy")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	err := os.MkdirAll(dir, 0o750)
+	if err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
+
 	var extLines strings.Builder
+
 	for _, ext := range extensions {
 		ext = strings.TrimSpace(ext)
 		if ext == "" {
 			continue
 		}
+
 		fmt.Fprintf(&extLines, "export * from %s;\n", jsStringLiteral(filepath.ToSlash(ext)))
 	}
+
 	content := fmt.Sprintf(entryTemplate, extLines.String())
+
 	path := filepath.Join(dir, "worker_entry.mjs")
-	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+	err = os.WriteFile(path, []byte(content), 0o640)
+	if err != nil {
 		return "", fmt.Errorf("write worker_entry.mjs: %w", err)
 	}
+
 	return path, nil
 }
