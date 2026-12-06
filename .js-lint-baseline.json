@@ -1,5 +1,5 @@
 {
-  "total": 4143,
+  "total": 4141,
   "files": {
     "internal/packaging/runtime/bridge.js": {
       "@typescript-eslint/no-confusing-void-expression": 3,
@@ -33,7 +33,7 @@
       "tsc/TS2345": 1,
       "tsc/TS4111": 7,
       "tsc/TS7005": 1,
-      "tsc/TS7006": 4,
+      "tsc/TS7006": 3,
       "tsc/TS7034": 1
     },
     "shared/nextcompile/runtime_src/action.test.mjs": {
@@ -121,7 +121,7 @@
       "@typescript-eslint/no-unsafe-member-access": 15,
       "@typescript-eslint/require-await": 4,
       "tsc/TS2339": 9,
-      "tsc/TS2345": 1,
+      "tsc/TS2739": 1,
       "tsc/TS7005": 1,
       "tsc/TS7034": 1,
       "tsc/TS7053": 15
@@ -357,9 +357,10 @@
       "tsc/TS18047": 1,
       "tsc/TS18048": 2,
       "tsc/TS2339": 10,
-      "tsc/TS2345": 3,
       "tsc/TS2532": 2,
       "tsc/TS2722": 1,
+      "tsc/TS2739": 1,
+      "tsc/TS2741": 2,
       "tsc/TS7005": 4,
       "tsc/TS7006": 24,
       "tsc/TS7017": 8,
@@ -469,8 +470,7 @@
       "tsc/TS7034": 3
     },
     "shared/nextcompile/runtime_src/rsc.test.mjs": {
-      "@typescript-eslint/no-floating-promises": 6,
-      "tsc/TS2554": 1
+      "@typescript-eslint/no-floating-promises": 6
     },
     "shared/nextcompile/runtime_src/serve.mjs": {
       "@typescript-eslint/no-unsafe-argument": 9,

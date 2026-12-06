@@ -2,25 +2,33 @@
   "name": "nextdeploy-js-runtime-dev",
   "private": true,
   "description": "Dev-only tooling for the JS runtimes embedded in the Go binary (Worker runtime_src + Lambda bridge.js). Nothing here ships.",
-  "type": "module",
   "engines": {
-    "node": "20.x"
+    "node": ">=26.14.0"
   },
   "scripts": {
-    "lint": "eslint --max-warnings=0 shared/nextcompile/runtime_src internal/packaging/runtime",
-    "typecheck": "tsc -p tsconfig.runtime.json && tsc -p tsconfig.bridge.json",
-    "ratchet:collect": "eslint -f json -o js-lint.json shared/nextcompile/runtime_src internal/packaging/runtime; tsc -p tsconfig.runtime.json --pretty false > js-tsc.txt; tsc -p tsconfig.bridge.json --pretty false >> js-tsc.txt; true",
+    "preinstall": "node tools/jsenv/check-node.mjs",
+    "postinstall": "node tools/jsenv/postinstall.mjs",
+    "check-node": "node tools/jsenv/check-node.mjs",
+    "lint": "node tools/jsenv/check-node.mjs && eslint --max-warnings=0 shared/nextcompile/runtime_src internal/packaging/runtime",
+    "typecheck": "node tools/jsenv/check-node.mjs && node node_modules/typescript-7/bin/tsc -p tsconfig.runtime.json && node node_modules/typescript-7/bin/tsc -p tsconfig.bridge.json",
+    "ratchet:collect": "node tools/jsenv/check-node.mjs && eslint -f json -o js-lint.json shared/nextcompile/runtime_src internal/packaging/runtime; node node_modules/typescript-7/bin/tsc -p tsconfig.runtime.json --pretty false > js-tsc.txt; node node_modules/typescript-7/bin/tsc -p tsconfig.bridge.json --pretty false >> js-tsc.txt; true",
     "ratchet": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs check",
     "ratchet:bump": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs bump",
-    "test:tools": "node --test tools/jsratchet/"
+    "ratchet:record": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs record",
+    "test:tools": "node tools/jsenv/check-node.mjs && node --test tools/jsratchet/ tools/jsenv/"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261203.1",
     "@eslint/js": "10.0.1",
-    "@types/node": "20.19.43",
+    "@types/node": "26.6.11",
     "eslint": "10.16.0",
     "globals": "17.15.0",
     "typescript": "6.0.3",
+    "typescript-7": "npm:typescript@7.0.2",
     "typescript-eslint": "8.74.0"
-  }
+  },
+  "//": [
+    "typescript (6.0.3) is only typescript-eslint's parser engine: typescript-eslint 8.74 supports TS < 6.1.",
+    "typescript-7 is the type-checker of record (npm run typecheck). Move eslint to TS 7 as soon as typescript-eslint supports it."
+  ]
 }

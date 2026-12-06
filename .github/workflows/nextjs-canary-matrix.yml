@@ -40,7 +40,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version-file: .nvmrc
 
       # Build the real CLI. Entrypoint is ./cli (cli/main.go), not cli/cmd.
       - name: Build NextDeploy CLI

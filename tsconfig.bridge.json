@@ -1,5 +1,5 @@
 {
-  // AWS Lambda bridge (CommonJS, nodejs20.x). Separate program because the
+  // AWS Lambda bridge (CommonJS, Lambda nodejs26.x). Separate program because the
   // Worker's workers-types globals must not leak into Node code.
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
