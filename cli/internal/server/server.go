@@ -433,14 +433,32 @@ func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
 }
 
 // sshAddr returns host:port for cfg, defaulting the port to 22. JoinHostPort
-// brackets IPv6 literals, which a plain "%s:%d" would not.
+// brackets IPv6 literals, which a plain "%s:%d" would not. Before JoinHostPort
+// was used, writing the host as "[2001:db8::1]" was the only way IPv6 worked,
+// so one pair of surrounding brackets is stripped first; otherwise those
+// configs would become the undialable "[[2001:db8::1]]:22".
 func sshAddr(cfg *config.ServerConfig) string {
 	port := cfg.Port
 	if port == 0 {
 		port = defaultSSHPort
 	}
 
-	return net.JoinHostPort(cfg.Host, strconv.Itoa(port))
+	return net.JoinHostPort(stripHostBrackets(cfg.Host), strconv.Itoa(port))
+}
+
+// stripHostBrackets removes one pair of surrounding square brackets from host.
+func stripHostBrackets(host string) string {
+	inner, ok := strings.CutPrefix(host, "[")
+	if !ok {
+		return host
+	}
+
+	inner, ok = strings.CutSuffix(inner, "]")
+	if !ok {
+		return host
+	}
+
+	return inner
 }
 
 // newClientConfig builds the hardened SSH client configuration.
@@ -1110,6 +1128,18 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 	client.mu.Lock()
 	defer client.mu.Unlock()
 
+	err = ctx.Err()
+	if err != nil {
+		return fmt.Errorf("download canceled before starting: %w", err)
+	}
+
+	// Like UploadFile: cancellation closes the connection, which unblocks the
+	// SFTP transfer, instead of wrapping the source in a reader that checks
+	// ctx. Wrapping would hide sftp.File.WriteTo, the concurrent pipelined
+	// download path, and fall back to one round trip per 32 KiB read.
+	stopContextWatcher := closeOnContextCancellation(ctx, client.Client.Close)
+	defer stopContextWatcher()
+
 	remoteFile, err := client.SFTPClient.Open(remotePath)
 	if err != nil {
 		return fmt.Errorf("failed to open remote file: %w", err)
@@ -1129,14 +1159,33 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 		}
 	}()
 
-	_, err = io.Copy(localFile, contextReader{ctxErr: ctx.Err, reader: remoteFile})
+	err = copyDownload(ctx, localFile, remoteFile)
 	if err != nil {
-		return fmt.Errorf("failed to copy file: %w", err)
+		return err
 	}
 
 	client.LastUsed = time.Now()
 
 	serverlogger.Info("Downloaded %s:%s to %s", serverName, remotePath, localPath)
+
+	return nil
+}
+
+// copyDownload copies src to dst with io.Copy, so a src that implements
+// io.WriterTo (sftp.File does) keeps its fast path. Cancellation is enforced
+// by the caller closing the connection; a copy that fails or finishes after
+// ctx is done reports ctx's error, so a partial file is never a success.
+func copyDownload(ctx context.Context, dst io.Writer, src io.Reader) error {
+	_, err := io.Copy(dst, src)
+
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		return fmt.Errorf("download interrupted: %w", errors.Join(ctxErr, err))
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to copy file: %w", err)
+	}
 
 	return nil
 }
@@ -1242,7 +1291,10 @@ func (s *ServerStruct) ListServers() []string {
 	return servers
 }
 
-func (s *ServerStruct) GetServerStatus(serverName string, stream io.Writer) (string, error) {
+// GetServerStatus probes serverName and describes its state. A failed probe
+// is reported in the status text (with its cause), not as an error; the
+// error is only for a server that was never connected.
+func (s *ServerStruct) GetServerStatus(ctx context.Context, serverName string, stream io.Writer) (string, error) {
 	client, err := s.getSSHClient(serverName)
 	if err != nil {
 		return "", err
@@ -1254,9 +1306,9 @@ func (s *ServerStruct) GetServerStatus(serverName string, stream io.Writer) (str
 		return "disconnected", nil
 	}
 
-	uptime, err := s.ExecuteCommand(context.Background(), serverName, "uptime", stream)
+	uptime, err := s.ExecuteCommand(ctx, serverName, "uptime", stream)
 	if err != nil {
-		return "connected but command failed", nil //nolint:nilerr // a failed probe is a status, not an error.
+		return "connected but command failed: " + err.Error(), nil
 	}
 
 	return fmt.Sprintf("connected (uptime: %s)", uptime), nil

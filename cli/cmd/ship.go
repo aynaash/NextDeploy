@@ -634,7 +634,7 @@ func shipWriteVPSReport(
 		DNSProvider:    dnsProvider,
 	}
 
-	reportPath, err := server.GenerateVPSResourceView(&cfg.App, resMap)
+	reportPath, err := server.GenerateVPSResourceView(&cfg.App, &resMap)
 	if err != nil {
 		log.Warn("Failed to generate visual report: %v", err)
 

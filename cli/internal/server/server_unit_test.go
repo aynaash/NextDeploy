@@ -282,6 +282,11 @@ func TestSSHAddr(t *testing.T) {
 		{name: "default port", host: "203.0.113.10", port: 0, want: "203.0.113.10:22"},
 		{name: "custom port", host: "example.com", port: 2222, want: "example.com:2222"},
 		{name: "ipv6 is bracketed", host: "2001:db8::1", port: 0, want: "[2001:db8::1]:22"},
+		{name: "bracketed ipv6 is not double bracketed", host: "[2001:db8::1]", port: 0, want: "[2001:db8::1]:22"},
+		{name: "bracketed ipv6 custom port", host: "[2001:db8::1]", port: 2222, want: "[2001:db8::1]:2222"},
+		{name: "ipv4 custom port", host: "203.0.113.10", port: 2200, want: "203.0.113.10:2200"},
+		{name: "hostname default port", host: "example.com", port: 0, want: "example.com:22"},
+		{name: "unbalanced bracket left alone", host: "[2001:db8::1", port: 0, want: "[[2001:db8::1]:22"},
 	}
 
 	for _, test := range tests {
@@ -508,6 +513,75 @@ func TestUploadProgressWriter(t *testing.T) {
 	if !errors.Is(err, errTestWrite) {
 		t.Errorf("error = %v, want errTestWrite", err)
 	}
+}
+
+// writerToSource records whether io.Copy used its WriteTo fast path, the
+// way sftp.File's concurrent download does.
+type writerToSource struct {
+	data       string
+	usedWriter bool
+	cancel     context.CancelFunc
+}
+
+func (w *writerToSource) Read([]byte) (int, error) { return 0, errTestRead }
+
+func (w *writerToSource) WriteTo(dst io.Writer) (int64, error) {
+	w.usedWriter = true
+
+	if w.cancel != nil {
+		w.cancel()
+	}
+
+	written, err := io.WriteString(dst, w.data)
+
+	return int64(written), err
+}
+
+func TestCopyDownload(t *testing.T) {
+	t.Parallel()
+
+	t.Run("uses the source's WriteTo fast path", func(t *testing.T) {
+		t.Parallel()
+
+		var dst bytes.Buffer
+
+		src := &writerToSource{data: "artifact", usedWriter: false, cancel: nil}
+
+		err := copyDownload(t.Context(), &dst, src)
+		if err != nil {
+			t.Fatalf("copyDownload: %v", err)
+		}
+
+		if !src.usedWriter || dst.String() != "artifact" {
+			t.Errorf("usedWriter = %v, dst = %q; want WriteTo used and the data copied", src.usedWriter, dst.String())
+		}
+	})
+
+	t.Run("a copy that ends after cancellation fails", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var dst bytes.Buffer
+
+		src := &writerToSource{data: "partial", usedWriter: false, cancel: cancel}
+
+		err := copyDownload(ctx, &dst, src)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("a read error is reported", func(t *testing.T) {
+		t.Parallel()
+
+		var dst bytes.Buffer
+
+		err := copyDownload(t.Context(), &dst, failingReader{})
+		if !errors.Is(err, errTestRead) {
+			t.Errorf("error = %v, want errTestRead", err)
+		}
+	})
 }
 
 func TestContextReaderPassesThroughErrors(t *testing.T) {
