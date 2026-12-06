@@ -7,8 +7,8 @@ import { Buffer } from "node:buffer";
 import { invokeNodeHandler, requestToIncomingMessage } from "../../runtime_src/nextserver/http_bridge.mjs";
 import { test } from "../t.mjs";
 
-/** @typedef {import("node:http").IncomingMessage} Req */
-/** @typedef {import("node:http").ServerResponse} Res */
+/** @typedef {import("../../runtime_src/nextserver/http_bridge.mjs").IncomingMessageLike} Req */
+/** @typedef {import("../../runtime_src/nextserver/http_bridge.mjs").StreamingServerResponse} Res */
 
 test("node bridge: a POST body reaches the handler as Buffers and echoes back", async () => {
   const body = "x".repeat(70000) + "✓";
@@ -107,7 +107,7 @@ test("node bridge: requestToIncomingMessage keeps host, method and repeated head
   const req = /** @type {Req} */ (requestToIncomingMessage(new Request("https://app.test:8443/p?x=1", { headers: h })));
   assert.equal(req.method, "GET");
   assert.equal(req.url, "/p?x=1");
-  assert.equal(req.headers.host, "app.test:8443");
+  assert.equal(req.headers["host"], "app.test:8443");
   assert.equal(req.headers["x-multi"], "a, b");
   /** @type {unknown[]} */
   const chunks = [];

@@ -15,18 +15,26 @@ import {
 import { fakeR2 } from "../fakes.mjs";
 import { test } from "../t.mjs";
 
-/** @typedef {import("node:http").IncomingMessage} Req */
-/** @typedef {import("node:http").ServerResponse} Res */
+/** @typedef {import("../../runtime_src/nextserver/http_bridge.mjs").IncomingMessageLike} Req */
+/** @typedef {import("../../runtime_src/nextserver/http_bridge.mjs").StreamingServerResponse} Res */
 
 const CF_SYMBOL = Symbol.for("__cloudflare-context__");
 
 test("nextserver: ensureProcessCompat leaves a usable process object", () => {
+  // The driver types process as an opaque record; check each member at runtime.
   const p = ensureProcessCompat();
   assert.equal(typeof p, "object");
-  assert.equal(typeof p.env, "object");
-  assert.equal(p.on("exit", () => {}), p);
-  assert.equal(typeof p.cwd(), "string");
-  assert.equal(typeof p.hrtime.bigint(), "bigint");
+  assert.equal(typeof p["env"], "object");
+  const on = p["on"];
+  const cwd = p["cwd"];
+  const hrtime = p["hrtime"];
+  assert.ok(typeof on === "function" && typeof cwd === "function", "process.on / process.cwd missing");
+  assert.equal(Reflect.apply(on, p, ["exit", () => {}]), p);
+  assert.equal(typeof Reflect.apply(cwd, p, []), "string");
+  assert.ok(typeof hrtime === "function" && "bigint" in hrtime, "process.hrtime.bigint missing");
+  const bigint = /** @type {unknown} */ (Reflect.get(hrtime, "bigint"));
+  assert.ok(typeof bigint === "function", "process.hrtime.bigint is not a function");
+  assert.equal(typeof Reflect.apply(bigint, hrtime, []), "bigint");
 });
 
 test("nextserver: dispatch boots the server once and runs requests through the bridge", async () => {
