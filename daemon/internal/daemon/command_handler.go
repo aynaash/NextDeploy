@@ -396,11 +396,18 @@ func (ch *CommandHandler) restoreAppSidecar(appName string) (changed bool, err e
 
 // activeSidecarRelease returns the app's active release directory and its
 // metadata when that release runs the Go sidecar. With no active release, or
-// with the sidecar off, it returns a nil meta and a nil error.
+// with the sidecar off, it returns a nil meta and a nil error. Only a missing
+// (or dangling) current link means "no active release". Any other failure to
+// resolve it, such as a permission error or a symlink loop, is returned so the
+// restore loop reports it with its cause instead of silently skipping the app.
 func activeSidecarRelease(appDir string) (releaseDir string, meta *nextcore.NextCorePayload, err error) {
-	releaseDir, linkErr := filepath.EvalSymlinks(filepath.Join(appDir, "current"))
-	if linkErr != nil {
-		return "", nil, nil //nolint:nilerr // no active release yet: nothing to restore
+	releaseDir, err = filepath.EvalSymlinks(filepath.Join(appDir, "current"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, nil
+	}
+
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve active release: %w", err)
 	}
 
 	relative, err := filepath.Rel(filepath.Join(appDir, "releases"), releaseDir)
@@ -1402,13 +1409,19 @@ func (a *releaseActivation) restoreCurrentSymlink() error {
 // syncSharedStatic copies a release's static assets into the app's shared
 // static directory. Clients still on the old release keep loading their chunks
 // after Caddy switches roots. A release with no static directory is skipped.
+// Any other stat failure fails the step: skipping the sync would make old
+// clients' chunk loads fail after the switch, with nothing reported.
 func syncSharedStatic(sourceStaticDir, sharedStaticDir string) error {
-	_, statErr := os.Stat(sourceStaticDir)
-	if statErr != nil {
-		return nil //nolint:nilerr // a release without static assets has nothing to sync
+	_, err := os.Stat(sourceStaticDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("stat release static directory: %w", err)
 	}
 	// #nosec G301 -- static assets dir is served by Caddy, needs group/other traversal
-	err := os.MkdirAll(sharedStaticDir, sharedStaticDirMode)
+	err = os.MkdirAll(sharedStaticDir, sharedStaticDirMode)
 	if err != nil {
 		return fmt.Errorf("failed to create shared static directory: %w", err)
 	}

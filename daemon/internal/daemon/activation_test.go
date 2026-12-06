@@ -1169,6 +1169,65 @@ func TestSyncSharedStaticFailsWhenSharedPathIsAFile(t *testing.T) {
 	}
 }
 
+// A stat error other than "does not exist" (here ENOTDIR, because a path
+// component is a regular file) must fail the sync instead of skipping it.
+func TestSyncSharedStaticFailsOnStatError(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	notADir := filepath.Join(root, "release")
+	mustWrite(t, notADir, "")
+
+	shared := filepath.Join(root, "shared_static")
+
+	err := syncSharedStatic(filepath.Join(notADir, "static"), shared)
+	if err == nil || !strings.Contains(err.Error(), "stat release static directory") {
+		t.Fatalf("err = %v, want a stat error", err)
+	}
+
+	if exists(shared) {
+		t.Error("shared static dir created despite the stat failure")
+	}
+}
+
+// A missing or dangling current link means "no active release". Any other
+// resolution failure (a symlink loop here) is reported with its cause.
+func TestActiveSidecarReleaseLinkErrors(t *testing.T) {
+	t.Parallel()
+
+	missing := t.TempDir()
+
+	dir, meta, err := activeSidecarRelease(missing)
+	if err != nil || meta != nil || dir != "" {
+		t.Errorf("no current link = (%q, %v, %v), want nothing to restore", dir, meta, err)
+	}
+
+	dangling := t.TempDir()
+	mustSymlink(t, filepath.Join(dangling, "releases", "gone"), filepath.Join(dangling, "current"))
+
+	dir, meta, err = activeSidecarRelease(dangling)
+	if err != nil || meta != nil || dir != "" {
+		t.Errorf("dangling link = (%q, %v, %v), want nothing to restore", dir, meta, err)
+	}
+
+	loop := t.TempDir()
+	mustSymlink(t, filepath.Join(loop, "current"), filepath.Join(loop, "current"))
+
+	_, meta, err = activeSidecarRelease(loop)
+	if err == nil || meta != nil || !strings.Contains(err.Error(), "resolve active release") {
+		t.Errorf("symlink loop: meta=%v err=%v, want a resolve error", meta, err)
+	}
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+
+	err := os.Symlink(target, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCopyFileInto(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "src.txt")
 	mustWrite(t, src, "payload")
