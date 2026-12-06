@@ -19,10 +19,20 @@ import (
 	"github.com/aynaash/nextdeploy/shared/updater"
 )
 
-const systemctlPath = "/usr/bin/systemctl" // Assuming a default path for systemctl.
+const (
+	// daemonLogMaxFileSizeBytes rotates nextdeployd.log at 10 MiB.
+	daemonLogMaxFileSizeBytes = 10 * 1024 * 1024
+	// daemonLogMaxBackups is how many rotated logs are kept.
+	daemonLogMaxBackups = 5
+	// daemonUpdateInitialDelay is the wait before the first update check.
+	daemonUpdateInitialDelay = 5 * time.Minute
+	// daemonUpdateInterval is the period between later update checks.
+	daemonUpdateInterval = 6 * time.Hour
+)
 
 type NextDeployDaemon struct {
-	ctx            context.Context
+	// done closes when the daemon shuts down; background loops watch it.
+	done           <-chan struct{}
 	cancel         context.CancelFunc
 	socketPath     string
 	config         *types.DaemonConfig
@@ -40,9 +50,12 @@ func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaem
 	// Secure by default: generate and persist a random HMAC secret if none is
 	// configured. Without this the daemon would accept unsigned commands (see
 	// VerifySignature, which now fails closed on an empty secret).
-	if generated, err := config.EnsureSecuritySecret(configPath, cfg); err != nil {
+	generated, err := config.EnsureSecuritySecret(configPath, cfg)
+	if err != nil {
 		return nil, fmt.Errorf("failed to ensure security secret: %w", err)
-	} else if generated {
+	}
+
+	if generated {
 		log.Printf("[security] No security_secret configured; generated and persisted a new one at %s", configPath)
 	}
 
@@ -56,8 +69,8 @@ func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaem
 	logConfig := types.LoggerConfig{
 		LogDir:      cfg.LogDir,
 		LogFileName: "nextdeployd.log",
-		MaxFileSize: 10 * 1024 * 1024,
-		MaxBackups:  5,
+		MaxFileSize: daemonLogMaxFileSizeBytes,
+		MaxBackups:  daemonLogMaxBackups,
 	}
 
 	logger := logging.SetupLogger(logConfig)
@@ -66,7 +79,7 @@ func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaem
 	socketServer := NewSocketServer(cfg, commandHandler)
 
 	return &NextDeployDaemon{
-		ctx:            ctx,
+		done:           ctx.Done(),
 		cancel:         cancel,
 		socketPath:     configPath,
 		config:         cfg,
@@ -86,80 +99,100 @@ func (d *NextDeployDaemon) Start() error {
 	if err != nil {
 		return fmt.Errorf("failed to start socket server: %w", err)
 	}
+
 	go d.socketServer.AcceptConnections()
 
 	d.logger.Println("NextDeploy Daemon started successfully")
 
 	// Start background auto-update loop.
-	go d.startBackgroundUpdateLoop()
+	go runDaemonUpdateLoop(d.done, daemonUpdateInitialDelay, daemonUpdateInterval, d.checkAndUpdate)
 
 	return d.handleSignals()
-}
-
-func (d *NextDeployDaemon) startBackgroundUpdateLoop() {
-	// Initial check after 5 minutes.
-	select {
-	case <-time.After(5 * time.Minute):
-		d.checkAndUpdate()
-	case <-d.ctx.Done():
-		return
-	}
-
-	// Periodic check every 6 hours.
-	ticker := time.NewTicker(6 * time.Hour)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			d.checkAndUpdate()
-		case <-d.ctx.Done():
-			return
-		}
-	}
-}
-
-func (d *NextDeployDaemon) checkAndUpdate() {
-	d.logger.Println("[auto-update] Checking for daemon updates...")
-
-	err := updater.SelfUpdateDaemon(shared.Version)
-	if err != nil {
-		if strings.Contains(err.Error(), "Already up to date") || strings.Contains(err.Error(), "up to date") {
-			d.logger.Println("[auto-update] Daemon is already up to date")
-		} else {
-			d.logger.Printf("[auto-update] Warning: auto-update failed: %v", err)
-		}
-	} else {
-		d.logger.Println("[auto-update] Update successfully applied. Daemon will restart via systemd.")
-	}
-}
-
-func (d *NextDeployDaemon) handleSignals() error {
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	for {
-		select {
-		case sig := <-sigChan:
-			switch sig {
-			case syscall.SIGHUP:
-				d.logger.Println("Received SIGHUP, ignoring...")
-			case syscall.SIGTERM, syscall.SIGINT:
-				d.logger.Println("Received interrupt signal, shutting down...")
-				d.Shutdown()
-
-				return nil
-			}
-		case <-d.ctx.Done():
-			return nil
-		}
-	}
 }
 
 func (d *NextDeployDaemon) Shutdown() {
 	d.logger.Println("Shutting down NextDeploy Daemon...")
 	d.cancel()
 	d.commandHandler.sidecarManager.Shutdown()
-	_ = d.socketServer.Close()
+
+	err := d.socketServer.Close()
+	if err != nil {
+		d.logger.Printf("Warning: closing socket server: %v", err)
+	}
+
 	d.logger.Println("NextDeploy Daemon shut down gracefully")
+}
+
+func (d *NextDeployDaemon) checkAndUpdate() {
+	d.logger.Println("[auto-update] Checking for daemon updates...")
+	logDaemonUpdateResult(d.logger, updater.SelfUpdateDaemon(shared.Version))
+}
+
+func (d *NextDeployDaemon) handleSignals() error {
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	if d.waitForShutdownSignal(sigChan) {
+		d.logger.Println("Received interrupt signal, shutting down...")
+		d.Shutdown()
+	}
+
+	return nil
+}
+
+// waitForShutdownSignal blocks until SIGINT/SIGTERM arrives (true) or the
+// daemon is already shutting down (false). SIGHUP is logged and ignored.
+func (d *NextDeployDaemon) waitForShutdownSignal(signals <-chan os.Signal) bool {
+	for {
+		select {
+		case sig := <-signals:
+			switch sig {
+			case syscall.SIGHUP:
+				d.logger.Println("Received SIGHUP, ignoring...")
+			case syscall.SIGTERM, syscall.SIGINT:
+				return true
+			default:
+			}
+		case <-d.done:
+			return false
+		}
+	}
+}
+
+// runDaemonUpdateLoop calls check once after initialDelay and then every
+// interval, until done closes.
+func runDaemonUpdateLoop(done <-chan struct{}, initialDelay, interval time.Duration, check func()) {
+	initial := time.NewTimer(initialDelay)
+	defer initial.Stop()
+
+	select {
+	case <-initial.C:
+		check()
+	case <-done:
+		return
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			check()
+		case <-done:
+			return
+		}
+	}
+}
+
+// logDaemonUpdateResult reports the outcome of a self-update attempt.
+func logDaemonUpdateResult(logger *log.Logger, err error) {
+	switch {
+	case err == nil:
+		logger.Println("[auto-update] Update successfully applied. Daemon will restart via systemd.")
+	case strings.Contains(err.Error(), "Already up to date") || strings.Contains(err.Error(), "up to date"):
+		logger.Println("[auto-update] Daemon is already up to date")
+	default:
+		logger.Printf("[auto-update] Warning: auto-update failed: %v", err)
+	}
 }
