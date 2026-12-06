@@ -4,9 +4,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// dispatchTestRef builds a ModuleRef with every field explicit; tests set
+// the extra fields they care about on the returned value.
+func dispatchTestRef(route string, kind RouteKind, compiled string) ModuleRef {
+	ref := compilerTestModuleRef(compiled, nil)
+	ref.RoutePath = route
+	ref.Kind = kind
+
+	return ref
+}
 
 type routeRegexCase struct {
 	route      string
@@ -17,6 +28,8 @@ type routeRegexCase struct {
 }
 
 func TestRouteToRegex(t *testing.T) {
+	t.Parallel()
+
 	cases := []routeRegexCase{
 		{
 			route:      "/blog/[slug]",
@@ -33,51 +46,72 @@ func TestRouteToRegex(t *testing.T) {
 			matchFail:  []string{"/shop", "/other"},
 		},
 		{
+			route:      "/docs/[[...slug]]",
+			wantRegex:  `/^\/docs(?:\/(.+?))?\/?$/`,
+			wantParams: []string{"slug"},
+			matchOK:    []string{"/docs", "/docs/", "/docs/a", "/docs/a/b"},
+			matchFail:  []string{"/doc", "/other/a"},
+		},
+		{
+			route:      "/v1.0/[id]",
+			wantRegex:  `/^\/v1\.0\/([^/]+)\/?$/`,
+			wantParams: []string{"id"},
+			matchOK:    []string{"/v1.0/x"},
+			matchFail:  []string{"/v1x0/x"},
+		},
+		{
 			route:      "/users/[id]/posts/[pid]",
+			wantRegex:  "",
 			wantParams: []string{"id", "pid"},
 			matchOK:    []string{"/users/42/posts/99"},
 			matchFail:  []string{"/users/42", "/users/42/posts"},
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.route, func(t *testing.T) { runRouteRegexCase(t, tc) })
+	for i := range cases {
+		regexCase := &cases[i]
+		t.Run(regexCase.route, func(t *testing.T) {
+			t.Parallel()
+			runRouteRegexCase(t, regexCase)
+		})
 	}
 }
 
-func runRouteRegexCase(t *testing.T, tc routeRegexCase) {
+func runRouteRegexCase(t *testing.T, regexCase *routeRegexCase) {
 	t.Helper()
 
-	got, params := routeToRegex(tc.route)
-	if tc.wantRegex != "" && got != tc.wantRegex {
-		t.Errorf("regex: got %s, want %s", got, tc.wantRegex)
+	got, params := routeToRegex(regexCase.route)
+	if regexCase.wantRegex != "" && got != regexCase.wantRegex {
+		t.Errorf("regex: got %s, want %s", got, regexCase.wantRegex)
 	}
 
-	if !stringSlicesEqual(params, tc.wantParams) {
-		t.Errorf("params: got %v, want %v", params, tc.wantParams)
+	if !slices.Equal(params, regexCase.wantParams) {
+		t.Errorf("params: got %v, want %v", params, regexCase.wantParams)
 	}
 
 	goPattern := strings.ReplaceAll(got[1:len(got)-1], `\/`, `/`)
-	re := regexp.MustCompile(goPattern)
-	assertMatches(t, re, goPattern, tc.matchOK, tc.matchFail)
+	compiled := regexp.MustCompile(goPattern)
+	assertMatches(t, compiled, goPattern, regexCase.matchOK, regexCase.matchFail)
 }
 
-func assertMatches(t *testing.T, re *regexp.Regexp, pattern string, ok, fail []string) {
+func assertMatches(t *testing.T, compiled *regexp.Regexp, pattern string, ok, fail []string) {
 	t.Helper()
 
 	for _, v := range ok {
-		if !re.MatchString(v) {
+		if !compiled.MatchString(v) {
 			t.Errorf("expected match for %q against %s", v, pattern)
 		}
 	}
 
 	for _, v := range fail {
-		if re.MatchString(v) {
+		if compiled.MatchString(v) {
 			t.Errorf("expected no match for %q against %s", v, pattern)
 		}
 	}
 }
 
 func TestDynamicSpecificity(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		a, b      string
 		aMoreThan bool // a score > b score?
@@ -86,24 +120,43 @@ func TestDynamicSpecificity(t *testing.T) {
 		{"/a/b/c", "/a/b/[x]", true},
 		{"/docs/[[...slug]]", "/docs/[slug]", false},
 	}
-	for _, tc := range cases {
-		sa, sb := dynamicSpecificity(tc.a), dynamicSpecificity(tc.b)
-		if tc.aMoreThan && sa <= sb {
-			t.Errorf("expected %q (score %d) > %q (score %d)", tc.a, sa, tc.b, sb)
+	for _, pair := range cases {
+		scoreA, scoreB := dynamicSpecificity(pair.a), dynamicSpecificity(pair.b)
+		if pair.aMoreThan && scoreA <= scoreB {
+			t.Errorf("expected %q (score %d) > %q (score %d)", pair.a, scoreA, pair.b, scoreB)
 		}
 
-		if !tc.aMoreThan && sa >= sb {
-			t.Errorf("expected %q (score %d) < %q (score %d)", tc.a, sa, tc.b, sb)
+		if !pair.aMoreThan && scoreA >= scoreB {
+			t.Errorf("expected %q (score %d) < %q (score %d)", pair.a, scoreA, pair.b, scoreB)
+		}
+	}
+}
+
+func TestDynamicSpecificity_ExactScores(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]int{
+		"/a/b":              20,
+		"/a/[id]":           19,
+		"/a/[...rest]":      16,
+		"/a/[[...rest]]":    15,
+		"/u/[id]/p/[pid]/x": 48,
+	}
+	for route, want := range cases {
+		if got := dynamicSpecificity(route); got != want {
+			t.Errorf("dynamicSpecificity(%q) = %d, want %d", route, got, want)
 		}
 	}
 }
 
 func TestRenderDispatchTable_StaticAndDynamic(t *testing.T) {
+	t.Parallel()
+
 	refs := []ModuleRef{
-		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: ".next/server/app/page.js"},
-		{RoutePath: "/api/users", Kind: RouteKindAPI, CompiledPath: ".next/server/app/api/users/route.js"},
-		{RoutePath: "/blog/[slug]", Kind: RouteKindPage, CompiledPath: ".next/server/app/blog/[slug]/page.js"},
-		{RoutePath: "/_middleware", Kind: RouteKindMiddleware, CompiledPath: ".next/server/middleware.js"},
+		dispatchTestRef("/", RouteKindPage, ".next/server/app/page.js"),
+		dispatchTestRef("/api/users", RouteKindAPI, ".next/server/app/api/users/route.js"),
+		dispatchTestRef("/blog/[slug]", RouteKindPage, ".next/server/app/blog/[slug]/page.js"),
+		dispatchTestRef("/_middleware", RouteKindMiddleware, ".next/server/middleware.js"),
 	}
 	src := renderDispatchTable(refs, nil, "../", ".next")
 
@@ -134,12 +187,136 @@ func TestRenderDispatchTable_StaticAndDynamic(t *testing.T) {
 }
 
 func TestRenderDispatchTable_NoMiddleware(t *testing.T) {
+	t.Parallel()
+
 	src := renderDispatchTable([]ModuleRef{
-		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"},
+		dispatchTestRef("/", RouteKindPage, "server/app/page.js"),
 	}, nil, "../", ".next")
 
 	if !strings.Contains(src, "export const middlewareRef = null;") {
 		t.Errorf("expected null middlewareRef:\n%s", src)
+	}
+}
+
+func TestRenderDispatchTable_OrdersStaticByPathAndDynamicBySpecificity(t *testing.T) {
+	t.Parallel()
+
+	refs := []ModuleRef{
+		dispatchTestRef("/zeta", RouteKindPage, "z.js"),
+		dispatchTestRef("/shop/[...rest]", RouteKindPage, "rest.js"),
+		dispatchTestRef("/alpha", RouteKindPage, "a.js"),
+		dispatchTestRef("/shop/[id]/reviews", RouteKindPage, "reviews.js"),
+	}
+	src := renderDispatchTable(refs, nil, "../", ".next")
+
+	assertInOrder(t, src, `"/alpha":`, `"/zeta":`)
+	assertInOrder(t, src, `route: "/shop/[id]/reviews"`, `route: "/shop/[...rest]"`)
+}
+
+// assertInOrder fails unless first appears in src before second.
+func assertInOrder(t *testing.T, src, first, second string) {
+	t.Helper()
+
+	firstAt, secondAt := strings.Index(src, first), strings.Index(src, second)
+	if firstAt < 0 || secondAt < 0 || firstAt > secondAt {
+		t.Errorf("want %q before %q in:\n%s", first, second, src)
+	}
+}
+
+func TestRenderDispatchTable_ActionLoadersDefaultDistDirAndDedupe(t *testing.T) {
+	t.Parallel()
+
+	actions := &ActionManifest{
+		SchemaVersion: "1",
+		Actions: map[string]Action{
+			"a1": {ID: "a1", Module: "app/z/page", Export: "x", Runtime: ActionRuntimeNode},
+			"a2": {ID: "a2", Module: "app/b/page", Export: "y", Runtime: ActionRuntimeNode},
+			"a3": {ID: "a3", Module: "app/z/page", Export: "w", Runtime: ActionRuntimeEdge},
+			"a4": {ID: "a4", Module: "", Export: "v", Runtime: ActionRuntimeNode},
+		},
+	}
+	src := renderDispatchTable(nil, actions, "../", "")
+
+	if got := strings.Count(src, `"app/z/page": () => import("../.next/server/app/z/page.js")`); got != 1 {
+		t.Errorf("want exactly one deduped loader for app/z/page with default .next dist dir, got %d:\n%s", got, src)
+	}
+
+	assertInOrder(t, src, `"app/b/page":`, `"app/z/page":`)
+
+	if strings.Contains(src, `"": () =>`) {
+		t.Errorf("empty module IDs must be skipped:\n%s", src)
+	}
+}
+
+func TestUniqueActionModules(t *testing.T) {
+	t.Parallel()
+
+	actions := &ActionManifest{
+		SchemaVersion: "1",
+		Actions: map[string]Action{
+			"1": {ID: "1", Module: "m", Export: "a", Runtime: ActionRuntimeNode},
+			"2": {ID: "2", Module: "m", Export: "b", Runtime: ActionRuntimeNode},
+			"3": {ID: "3", Module: "", Export: "c", Runtime: ActionRuntimeNode},
+			"4": {ID: "4", Module: "n", Export: "d", Runtime: ActionRuntimeNode},
+		},
+	}
+
+	got := uniqueActionModules(actions)
+	slices.Sort(got)
+
+	if want := []string{"m", "n"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestPartitionRefs(t *testing.T) {
+	t.Parallel()
+
+	refs := []ModuleRef{
+		dispatchTestRef("/", RouteKindPage, "page.js"),
+		dispatchTestRef("/api/x", RouteKindAPI, "api.js"),
+		dispatchTestRef("/b/[id]", RouteKindPage, "dyn.js"),
+		dispatchTestRef("", RouteKindMiddleware, "mw1.js"),
+		dispatchTestRef("", RouteKindMiddleware, "mw2.js"),
+		dispatchTestRef("", RouteKindProxy, "proxy.js"),
+		dispatchTestRef("/", RouteKindLayout, "layout.js"),
+		dispatchTestRef("/", RouteKindAction, "action.js"),
+		dispatchTestRef("/s", RouteKindStatic, "static.js"),
+		dispatchTestRef("/u", RouteKindUnknown, "unknown.js"),
+		dispatchTestRef("/w", RouteKind("weird"), "weird.js"),
+	}
+
+	parts := partitionRefs(refs)
+
+	compiledPaths := func(refs []ModuleRef) []string {
+		out := make([]string, 0, len(refs))
+		for i := range refs {
+			out = append(out, refs[i].CompiledPath)
+		}
+
+		return out
+	}
+
+	if got := compiledPaths(parts.static); !slices.Equal(got, []string{"page.js", "api.js"}) {
+		t.Errorf("static = %v", got)
+	}
+
+	if got := compiledPaths(parts.dynamic); !slices.Equal(got, []string{"dyn.js"}) {
+		t.Errorf("dynamic = %v", got)
+	}
+
+	if parts.middleware == nil || parts.middleware.CompiledPath != "mw2.js" {
+		t.Fatalf("middleware should be the last one seen: %+v", parts.middleware)
+	}
+
+	if parts.proxy == nil || parts.proxy.CompiledPath != "proxy.js" {
+		t.Errorf("proxy = %+v", parts.proxy)
+	}
+
+	// Each pointer must be a copy, not an alias into the caller's slice.
+	refs[4].CompiledPath = "mutated"
+	if parts.middleware.CompiledPath != "mw2.js" {
+		t.Error("middleware ref aliases the input slice")
 	}
 }
 
@@ -149,10 +326,12 @@ func TestRenderDispatchTable_NoMiddleware(t *testing.T) {
 // not one. This pins down that bug fix — see CF-deploy regression where
 // esbuild errored with "Could not resolve "../.next/server/app/page.js"".
 func TestEmitDispatchTable_NestedOutDirUsesDeeperImportPrefix(t *testing.T) {
+	t.Parallel()
+
 	standalone := t.TempDir()
 	outDir := filepath.Join(standalone, ".nextdeploy-cf")
 	refs := []ModuleRef{
-		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: ".next/server/app/page.js"},
+		dispatchTestRef("/", RouteKindPage, ".next/server/app/page.js"),
 	}
 
 	path, err := EmitDispatchTable(refs, nil, outDir, standalone, ".next")
@@ -160,12 +339,7 @@ func TestEmitDispatchTable_NestedOutDirUsesDeeperImportPrefix(t *testing.T) {
 		t.Fatalf("EmitDispatchTable: %v", err)
 	}
 
-	data, err := os.ReadFile(path) // #nosec G304
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got := string(data)
+	got := string(readFileForCompilerTest(t, path))
 	if !strings.Contains(got, `import("../../.next/server/app/page.js")`) {
 		t.Errorf("expected ../../ prefix for nested OutDir, got:\n%s", got)
 	}
@@ -176,6 +350,8 @@ func TestEmitDispatchTable_NestedOutDirUsesDeeperImportPrefix(t *testing.T) {
 }
 
 func TestImportPrefixFor(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name       string
 		dispatch   string
@@ -186,19 +362,23 @@ func TestImportPrefixFor(t *testing.T) {
 		{"one-level-nested", "/x/.nextdeploy-cf/_nextdeploy", "/x", "../../"},
 		{"two-level-nested", "/x/a/b/_nextdeploy", "/x", "../../../"},
 		{"empty-standalone", "/x/_nextdeploy", "", "../"},
+		{"same-dir", "/x", "/x", ""},
 	}
-	for _, c := range cases {
-		got := importPrefixFor(c.dispatch, c.standalone)
-		if got != c.want {
-			t.Errorf("%s: importPrefixFor(%q, %q) = %q, want %q", c.name, c.dispatch, c.standalone, got, c.want)
+	for _, prefixCase := range cases {
+		got := importPrefixFor(prefixCase.dispatch, prefixCase.standalone)
+		if got != prefixCase.want {
+			t.Errorf("%s: importPrefixFor(%q, %q) = %q, want %q",
+				prefixCase.name, prefixCase.dispatch, prefixCase.standalone, got, prefixCase.want)
 		}
 	}
 }
 
 func TestEmitDispatchTable_WritesFile(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	refs := []ModuleRef{
-		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"},
+		dispatchTestRef("/", RouteKindPage, "server/app/page.js"),
 	}
 
 	path, err := EmitDispatchTable(refs, nil, dir, "", ".next")
@@ -210,14 +390,51 @@ func TestEmitDispatchTable_WritesFile(t *testing.T) {
 		t.Errorf("path: got %s, want %s", path, exp)
 	}
 
-	data, err := os.ReadFile(path) // #nosec G304
+	data := readFileForCompilerTest(t, path)
+	if !strings.Contains(string(data), "export const staticTable") {
+		t.Errorf("file content:\n%s", data)
+	}
+
+	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(string(data), "export const staticTable") {
-		t.Errorf("file content:\n%s", data)
+	if perm := info.Mode().Perm(); perm != compilerOutputFilePerm {
+		t.Errorf("perm = %o, want %o", perm, compilerOutputFilePerm)
 	}
+}
+
+func TestEmitDispatchTable_Errors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("out dir is a file", func(t *testing.T) {
+		t.Parallel()
+
+		blocker := filepath.Join(t.TempDir(), "file")
+		writeFile(t, blocker, "x")
+
+		_, err := EmitDispatchTable(nil, nil, blocker, "", ".next")
+		if err == nil || !strings.Contains(err.Error(), "mkdir _nextdeploy") {
+			t.Fatalf("want mkdir error, got %v", err)
+		}
+	})
+
+	t.Run("dispatch.mjs is a directory", func(t *testing.T) {
+		t.Parallel()
+
+		outDir := t.TempDir()
+
+		err := os.MkdirAll(filepath.Join(outDir, "_nextdeploy", "dispatch.mjs"), 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = EmitDispatchTable(nil, nil, outDir, "", ".next")
+		if err == nil || !strings.Contains(err.Error(), "write dispatch.mjs") {
+			t.Fatalf("want write error, got %v", err)
+		}
+	})
 }
 
 // --- SSR M0: bootstrap chunks reach the dispatch table --------------------
@@ -227,18 +444,16 @@ func TestEmitDispatchTable_WritesFile(t *testing.T) {
 // it the chunk list is computed, discarded, and every page renders dead.
 
 func TestRenderEntryFields_EmitsBootstrapChunks(t *testing.T) {
-	r := ModuleRef{
-		RoutePath:    "/",
-		Kind:         RouteKindPage,
-		CompiledPath: "server/app/page.js",
-		UsesRSC:      true,
-		BootstrapChunks: []string{
-			"static/chunks/webpack-5adebf9f62dc3001.js",
-			"static/chunks/main-app-da1490cb1b408188.js",
-			"static/chunks/app/page-e1e2856be569970d.js",
-		},
+	t.Parallel()
+
+	ref := dispatchTestRef("/", RouteKindPage, "server/app/page.js")
+	ref.UsesRSC = true
+	ref.BootstrapChunks = []string{
+		"static/chunks/webpack-5adebf9f62dc3001.js",
+		"static/chunks/main-app-da1490cb1b408188.js",
+		"static/chunks/app/page-e1e2856be569970d.js",
 	}
-	got := renderEntryFields(r, "../")
+	got := renderEntryFields(&ref, "../")
 
 	want := `bootstrap: ["static/chunks/webpack-5adebf9f62dc3001.js", ` +
 		`"static/chunks/main-app-da1490cb1b408188.js", ` +
@@ -254,31 +469,68 @@ func TestRenderEntryFields_EmitsBootstrapChunks(t *testing.T) {
 }
 
 func TestRenderEntryFields_BootstrapAbsentIsEmptyArray(t *testing.T) {
+	t.Parallel()
+
 	// API routes and pages from a build with no app-build-manifest carry no
 	// chunks. The field must still exist so the runtime can read entry.bootstrap
 	// without an undefined guard at every call site.
-	r := ModuleRef{
-		RoutePath:    "/api/users",
-		Kind:         RouteKindAPI,
-		CompiledPath: "server/app/api/users/route.js",
-	}
-	if got := renderEntryFields(r, "../"); !strings.Contains(got, "bootstrap: []") {
+	ref := dispatchTestRef("/api/users", RouteKindAPI, "server/app/api/users/route.js")
+	if got := renderEntryFields(&ref, "../"); !strings.Contains(got, "bootstrap: []") {
 		t.Errorf("want `bootstrap: []` for a chunkless entry, got:\n%s", got)
 	}
 }
 
-func TestRenderDispatchTable_BootstrapInBothTables(t *testing.T) {
-	refs := []ModuleRef{
-		{
-			RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js",
-			UsesRSC: true, BootstrapChunks: []string{"static/chunks/app/page-abc.js"},
-		},
-		{
-			RoutePath: "/blog/[id]", Kind: RouteKindPage, CompiledPath: "server/app/blog/[id]/page.js",
-			UsesRSC: true, BootstrapChunks: []string{"static/chunks/app/blog/[id]/page-def.js"},
-		},
+func TestRenderEntryFields_ExactWithClientManifestAndLayouts(t *testing.T) {
+	t.Parallel()
+
+	ref := dispatchTestRef("/", RouteKindPage, "server/app/page.js")
+	ref.HasActions = true
+	ref.PPREnabled = true
+	ref.ClientManifestPath = "server/app/page_client-reference-manifest.json"
+	ref.LayoutChain = []string{"server/app/layout.js", "server/app/a/layout.js"}
+
+	got := renderEntryFields(&ref, "../")
+	want := `kind: "page", usesRSC: false, hasActions: true, ppr: true, ` +
+		`compiled: "server/app/page.js", load: () => import("../server/app/page.js"), ` +
+		`loadClientManifest: () => import("../server/app/page_client-reference-manifest.json", ` +
+		`{ with: { type: "json" } }), ` +
+		`loadLayouts: [() => import("../server/app/layout.js"), () => import("../server/app/a/layout.js")], ` +
+		`bootstrap: [], css: []`
+
+	if got != want {
+		t.Errorf("renderEntryFields:\n got %s\nwant %s", got, want)
 	}
-	src := renderDispatchTable(refs, nil, "../", ".next")
+
+	if body := renderEntryBody(&ref, "../"); body != "{ "+want+" }" {
+		t.Errorf("renderEntryBody = %s", body)
+	}
+}
+
+func TestRenderLayoutLoaders(t *testing.T) {
+	t.Parallel()
+
+	if got := renderLayoutLoaders(nil, "../"); got != "" {
+		t.Errorf("nil chain: %q", got)
+	}
+
+	got := renderLayoutLoaders([]string{"a.js", `b"c.js`}, "./")
+	if want := `() => import("./a.js"), () => import("./b\"c.js")`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+func TestRenderDispatchTable_BootstrapInBothTables(t *testing.T) {
+	t.Parallel()
+
+	static := dispatchTestRef("/", RouteKindPage, "server/app/page.js")
+	static.UsesRSC = true
+	static.BootstrapChunks = []string{"static/chunks/app/page-abc.js"}
+
+	dynamic := dispatchTestRef("/blog/[id]", RouteKindPage, "server/app/blog/[id]/page.js")
+	dynamic.UsesRSC = true
+	dynamic.BootstrapChunks = []string{"static/chunks/app/blog/[id]/page-def.js"}
+
+	src := renderDispatchTable([]ModuleRef{static, dynamic}, nil, "../", ".next")
 
 	// Static table entry.
 	if !strings.Contains(src, `bootstrap: ["static/chunks/app/page-abc.js"]`) {
@@ -292,28 +544,30 @@ func TestRenderDispatchTable_BootstrapInBothTables(t *testing.T) {
 }
 
 func TestRenderEntryFields_EmitsStylesheetsInCascadeOrder(t *testing.T) {
-	r := ModuleRef{
-		RoutePath:        "/",
-		Kind:             RouteKindPage,
-		CompiledPath:     "server/app/page.js",
-		UsesRSC:          true,
-		StylesheetChunks: []string{"static/css/root.css", "static/css/page.css"},
-	}
+	t.Parallel()
 
-	got := renderEntryFields(r, "../")
+	ref := dispatchTestRef("/", RouteKindPage, "server/app/page.js")
+	ref.UsesRSC = true
+	ref.StylesheetChunks = []string{"static/css/root.css", "static/css/page.css"}
+
+	got := renderEntryFields(&ref, "../")
 	if want := `css: ["static/css/root.css", "static/css/page.css"]`; !strings.Contains(got, want) {
 		t.Errorf("entry fields missing css list.\ngot:  %s\nwant substring: %s", got, want)
 	}
 }
 
 func TestRenderEntryFields_CSSAbsentIsEmptyArray(t *testing.T) {
-	r := ModuleRef{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"}
-	if got := renderEntryFields(r, "../"); !strings.Contains(got, "css: []") {
+	t.Parallel()
+
+	ref := dispatchTestRef("/", RouteKindPage, "server/app/page.js")
+	if got := renderEntryFields(&ref, "../"); !strings.Contains(got, "css: []") {
 		t.Errorf("want `css: []` for a page with no stylesheets, got:\n%s", got)
 	}
 }
 
 func TestStringArrayLiteral(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		in   []string
@@ -327,34 +581,70 @@ func TestStringArrayLiteral(t *testing.T) {
 		{"escapes backslash", []string{`a\b`}, `["a\\b"]`},
 		{"escapes line separators", []string{"a\u2028b\u2029c"}, `["a\u2028b\u2029c"]`},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := stringArrayLiteral(tc.in); got != tc.want {
-				t.Errorf("got %s, want %s", got, tc.want)
+	for _, arrayCase := range cases {
+		t.Run(arrayCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := stringArrayLiteral(arrayCase.in); got != arrayCase.want {
+				t.Errorf("got %s, want %s", got, arrayCase.want)
 			}
 		})
 	}
 }
 
+func TestJSStringLiteral_EscapesEverySpecialRune(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		in, want string
+	}{
+		{"", `""`},
+		{"plain/path[x].js", `"plain/path[x].js"`},
+		{`q"q`, `"q\"q"`},
+		{`b\b`, `"b\\b"`},
+		{"n\nr\rt\t", `"n\nr\rt\t"`},
+		{"nul\x00", `"nul\0"`},
+		{"ls\u2028ps\u2029", `"ls\u2028ps\u2029"`},
+		{"héllo", `"héllo"`},
+	}
+	for _, literalCase := range cases {
+		if got := jsStringLiteral(literalCase.in); got != literalCase.want {
+			t.Errorf("jsStringLiteral(%q) = %s, want %s", literalCase.in, got, literalCase.want)
+		}
+
+		if got := jsKey(literalCase.in); got != literalCase.want {
+			t.Errorf("jsKey(%q) = %s, want %s", literalCase.in, got, literalCase.want)
+		}
+	}
+}
+
+func TestJSEscapeRune(t *testing.T) {
+	t.Parallel()
+
+	if _, ok := jsEscapeRune('a'); ok {
+		t.Error("plain rune should not need escaping")
+	}
+
+	if got, ok := jsEscapeRune('\t'); !ok || got != `\t` {
+		t.Errorf("tab: got %q, %v", got, ok)
+	}
+}
+
+func TestParamNamesLiteral(t *testing.T) {
+	t.Parallel()
+
+	if got := paramNamesLiteral([]string{"id", "slug"}); got != `["id", "slug"]` {
+		t.Errorf("got %s", got)
+	}
+}
+
 func TestEscapeRegexLiteral_CompleteMetachars(t *testing.T) {
+	t.Parallel()
+
 	got := escapeRegexLiteral(`a\b/c[d]{e}.f+g`)
 
 	want := `a\\b\/c\[d\]\{e\}\.f\+g`
 	if got != want {
 		t.Errorf("escapeRegexLiteral got %q, want %q", got, want)
 	}
-}
-
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-
-	return true
 }
