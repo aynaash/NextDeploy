@@ -136,24 +136,32 @@ func acmDescribe(status acmtypes.CertificateStatus, record *acmtypes.ResourceRec
 func readDNSGuide(t *testing.T, dir string) string {
 	t.Helper()
 
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatalf("open %s: %v", dir, err)
-	}
-
-	defer func() {
-		closeErr := root.Close()
-		if closeErr != nil {
-			t.Errorf("close %s: %v", dir, closeErr)
-		}
-	}()
-
-	content, err := root.ReadFile(dns.GuidePath)
+	content, err := readFileUnderRoot(dir, dns.GuidePath)
 	if err != nil {
 		t.Fatalf("read dns guide: %v", err)
 	}
 
-	return string(content)
+	return content
+}
+
+// readFileUnderRoot reads name inside dir through os.Root, so the path
+// cannot escape the test's temp directory.
+func readFileUnderRoot(dir, name string) (content string, err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", dir, err)
+	}
+
+	defer func() {
+		err = errors.Join(err, root.Close())
+	}()
+
+	data, err := root.ReadFile(name)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", name, err)
+	}
+
+	return string(data), nil
 }
 
 func TestNormalizeACMDomain(t *testing.T) {
