@@ -197,7 +197,7 @@ func mustWrite(t *testing.T, path, content string) {
 func readString(t *testing.T, path string) string {
 	t.Helper()
 
-	data, err := os.ReadFile(path) //nolint:gosec // G304: test temp file.
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
