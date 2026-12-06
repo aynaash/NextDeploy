@@ -9,12 +9,28 @@ import (
 	"github.com/aynaash/nextdeploy/shared/credstore"
 )
 
-func writeTempConfig(t *testing.T, dir, yml string) {
+// saveCreds writes a credstore entry under the test's temporary HOME.
+func saveCreds(t *testing.T, key string, data map[string]string) {
 	t.Helper()
 
-	err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(yml), 0o600)
+	err := credstore.Save(key, data)
 	if err != nil {
-		t.Fatalf("write %s: %v", ConfigFile, err)
+		t.Fatalf("credstore.Save(%q): %v", key, err)
+	}
+}
+
+// writeDotEnv writes a dotenv file at path, creating its directory.
+func writeDotEnv(t *testing.T, path, content string) {
+	t.Helper()
+
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(path, []byte(content), configFileMode)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -28,7 +44,7 @@ func TestResolveServers_ProcessEnvExpansion(t *testing.T) {
 	t.Setenv("VPS_KEY", "~/.ssh/prod_ed25519")
 	t.Setenv("SSH_KEY_PASSPHRASE", "super-secret-pass")
 
-	writeTempConfig(t, dir, `version: "1"
+	writeConfigFile(t, dir, `version: "1"
 target_type: vps
 app:
   name: demo-app
@@ -62,7 +78,8 @@ servers:
 		t.Errorf("KeyPassphrase = %q, want super-secret-pass", srv.KeyPassphrase)
 	}
 
-	if err := ValidateServers(cfg.Servers); err != nil {
+	err = ValidateServers(cfg.Servers)
+	if err != nil {
 		t.Fatalf("ValidateServers: %v", err)
 	}
 }
@@ -72,14 +89,12 @@ func TestResolveServers_PrecedenceEnvNextdeployEnvDotenvCredstore(t *testing.T) 
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	if err := credstore.Save("vps", map[string]string{
+	saveCreds(t, "vps", map[string]string{
 		"host":     "198.51.100.4",
 		"username": "cred-user",
-	}); err != nil {
-		t.Fatalf("credstore.Save: %v", err)
-	}
+	})
 
-	yml := `version: "1"
+	writeConfigFile(t, dir, `version: "1"
 target_type: vps
 app:
   name: demo-app
@@ -89,8 +104,7 @@ servers:
     host: ${VPS_HOST}
     username: ubuntu
     key_path: ~/.ssh/id_ed25519
-`
-	writeTempConfig(t, dir, yml)
+`)
 
 	// 4. Credstore wins when no env or dotenv exists.
 	t.Setenv("VPS_HOST", "")
@@ -109,9 +123,7 @@ servers:
 	}
 
 	// 3. .env overrides credstore.
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("VPS_HOST=198.51.100.3 # root dotenv\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeDotEnv(t, filepath.Join(dir, ".env"), "VPS_HOST=198.51.100.3 # root dotenv\n")
 
 	cfg, err = Load()
 	if err != nil {
@@ -123,13 +135,7 @@ servers:
 	}
 
 	// 2. .nextdeploy/.env overrides .env.
-	if err := os.MkdirAll(filepath.Join(dir, ".nextdeploy"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(dir, ".nextdeploy", ".env"), []byte("export VPS_HOST=\"198.51.100.2\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeDotEnv(t, filepath.Join(dir, ".nextdeploy", ".env"), "export VPS_HOST=\"198.51.100.2\"\n")
 
 	cfg, err = Load()
 	if err != nil {
@@ -158,15 +164,13 @@ func TestResolveServers_OmittedHostAndCredstore(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	if err := credstore.Save("vps", map[string]string{
+	saveCreds(t, "vps", map[string]string{
 		"host":     "203.0.113.55",
 		"username": "deployer",
 		"key_path": "~/.ssh/vps_key",
-	}); err != nil {
-		t.Fatalf("credstore.Save: %v", err)
-	}
+	})
 
-	writeTempConfig(t, dir, `version: "1"
+	writeConfigFile(t, dir, `version: "1"
 target_type: vps
 app:
   name: demo-app
@@ -192,18 +196,13 @@ func TestResolveServers_MultiServerDefaultsAndLiteralSafety(t *testing.T) {
 	t.Chdir(dir)
 
 	// Generic "vps" credstore must not clobber literal hosts or unrelated multi-server slots.
-	if err := credstore.Save("vps", map[string]string{"host": "192.0.2.99"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := credstore.Save("vps-staging", map[string]string{"host": "198.51.100.77"}); err != nil {
-		t.Fatal(err)
-	}
+	saveCreds(t, "vps", map[string]string{"host": "192.0.2.99"})
+	saveCreds(t, "vps-staging", map[string]string{"host": "198.51.100.77"})
 
 	t.Setenv("VPS_HOST_PRODUCTION", "203.0.113.10")
 	t.Setenv("VPS_USER", "")
 
-	writeTempConfig(t, dir, `version: "1"
+	writeConfigFile(t, dir, `version: "1"
 target_type: vps
 app:
   name: demo-app
@@ -250,7 +249,7 @@ func TestResolveServers_UnresolvedPlaceholderPreservedThenValidated(t *testing.T
 	t.Chdir(dir)
 	t.Setenv("VPS_HOST", "")
 
-	writeTempConfig(t, dir, `version: "1"
+	writeConfigFile(t, dir, `version: "1"
 target_type: vps
 app:
   name: demo-app
@@ -286,7 +285,10 @@ servers:
 	}
 
 	// Empty host must also fail with actionable guidance.
-	errEmpty := ValidateServerConfig(ServerConfig{Name: "production", Host: ""})
+	empty := new(ServerConfig)
+	empty.Name = "production"
+
+	errEmpty := ValidateServerConfig(*empty)
 	if errEmpty == nil {
 		t.Fatal("ValidateServerConfig succeeded for empty host, want error")
 	}

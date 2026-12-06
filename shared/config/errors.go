@@ -1,0 +1,44 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Sentinel errors for the classes of problem this package reports. Callers
+// match them with errors.Is; the human-readable text comes from the wrapping
+// configError, so the message a user sees is unchanged.
+var (
+	// ErrInvalidAppName marks an app.name that fails ValidateAppName.
+	ErrInvalidAppName = errors.New("invalid app.name")
+	// ErrInvalidCloudflareConfig marks a serverless.cloudflare block that
+	// fails ValidateCloudflareConfig.
+	ErrInvalidCloudflareConfig = errors.New("invalid serverless.cloudflare config")
+	// ErrInvalidServerConfig marks a servers[] entry that fails
+	// ValidateServerConfig.
+	ErrInvalidServerConfig = errors.New("invalid server config")
+	// ErrNoServers is returned by ValidateServers for an empty server list.
+	ErrNoServers = errors.New("no servers configured in nextdeploy.yml")
+	// ErrInvalidResourceLimits marks app.resources values that would not be
+	// safe to write into a systemd unit.
+	ErrInvalidResourceLimits = errors.New("invalid resource limits")
+	// ErrUnknownField marks a key that is not part of the nextdeploy.yml schema.
+	ErrUnknownField = errors.New("unknown field")
+)
+
+// configError carries a fully formatted, user-facing message while still
+// matching a sentinel through errors.Is. It lets validation keep its exact
+// wording (tests and docs quote it) without building ad-hoc dynamic errors.
+type configError struct {
+	kind error
+	msg  string
+}
+
+func (e *configError) Error() string { return e.msg }
+
+func (e *configError) Unwrap() error { return e.kind }
+
+// newConfigError formats msg like fmt.Sprintf and tags it with kind.
+func newConfigError(kind error, format string, args ...any) error {
+	return &configError{kind: kind, msg: fmt.Sprintf(format, args...)}
+}
