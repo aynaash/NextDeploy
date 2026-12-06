@@ -3,6 +3,7 @@ package packaging
 import (
 	"archive/zip"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -48,8 +49,19 @@ type S3Asset struct {
 }
 
 const (
-	lambdaZipWarnThresholdBytes = 200 * 1024 * 1024
-	lambdaZipHardLimitBytes     = 250 * 1024 * 1024
+	bytesPerMB                  = 1024 * 1024
+	lambdaZipWarnThresholdBytes = 200 * bytesPerMB
+	lambdaZipHardLimitBytes     = 250 * bytesPerMB
+
+	targetCloudflare = "cloudflare"
+
+	pkgLogName    = "packaging"
+	pkgLogDisplay = "📦 PKG"
+)
+
+var (
+	errStandaloneNotFound = errors.New("standalone directory not found")
+	errLambdaZipTooLarge  = errors.New("exceeds Lambda's 250MB unzipped limit")
 )
 
 type Packager struct {
@@ -65,8 +77,9 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 	buildDir := filepath.Join(projectRoot, payload.DistDir)
 	standaloneDir := filepath.Join(buildDir, "standalone")
 
-	if _, err := os.Stat(standaloneDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("standalone directory not found at %s", standaloneDir)
+	_, statErr := os.Stat(standaloneDir)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w at %s", errStandaloneNotFound, standaloneDir)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "nextdeploy-pkg-*")
@@ -84,145 +97,119 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 	}, nil
 }
 
-func (p *Packager) Cleanup() { os.RemoveAll(p.tmpDir) }
+// Cleanup removes the packager's temp directory. Failure is reported on
+// stderr but never fatal: the OS reclaims the temp dir eventually.
+func (p *Packager) Cleanup() {
+	err := os.RemoveAll(p.tmpDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not remove packaging temp dir %s: %v\n", p.tmpDir, err)
+	}
+}
 
 func (p *Packager) Package(target string) (*PackageResult, error) {
-	result := &PackageResult{}
-
 	s3Assets, err := p.collectS3Assets()
 	if err != nil {
 		return nil, err
 	}
 
-	result.S3Assets = s3Assets
+	result := &PackageResult{
+		LambdaZipPath:     "",
+		LambdaZipSize:     0,
+		StandaloneTarPath: "",
+		StandaloneTarSize: 0,
+		S3Assets:          s3Assets,
+		SizeWarning:       "",
+	}
 
 	zipPath := filepath.Join(p.tmpDir, "lambda.zip")
 
-	size, err := p.buildLambdaZip(zipPath)
-	if target == "cloudflare" {
-		if err != nil {
-			return nil, err
+	size, zipErr := p.buildLambdaZip(zipPath)
+	if target == targetCloudflare {
+		if zipErr != nil {
+			return nil, zipErr
 		}
 
 		result.LambdaZipPath = zipPath
 		result.LambdaZipSize = size
 
-		if size > lambdaZipHardLimitBytes {
-			return nil, fmt.Errorf("lambda zip is %.1fMB — exceeds Lambda's 250MB unzipped limit", float64(size)/(1024*1024))
+		warning, sizeErr := lambdaZipSizeCheck(size)
+		if sizeErr != nil {
+			return nil, sizeErr
 		}
 
-		if size > lambdaZipWarnThresholdBytes {
-			result.SizeWarning = fmt.Sprintf("lambda zip is %.1fMB — approaching Lambda's 250MB limit", float64(size)/(1024*1024))
-		}
+		result.SizeWarning = warning
 	}
 
-	tarPath := filepath.Join(p.tmpDir, "app.tar.gz")
-	if err := shared.CreateTarGz(p.standaloneDir, tarPath); err != nil {
-		// Non-fatal: AWS doesn't need it. Leave the fields zero-valued so
-		// Cloudflare's DeployCompute falls back to reading standalone
-		// from disk and can decide how loudly to complain.
-		fmt.Fprintf(os.Stderr, "warning: could not tar standalone dir for portable artifact: %v\n", err)
-	} else if info, err := os.Stat(tarPath); err == nil {
-		result.StandaloneTarPath = tarPath
-		result.StandaloneTarSize = info.Size()
-	}
+	p.attachStandaloneTar(result)
 
 	return result, nil
 }
 
+// lambdaZipSizeCheck returns an error when the zip is over Lambda's hard
+// limit and a warning string when it is close to it.
+func lambdaZipSizeCheck(size int64) (string, error) {
+	sizeMB := float64(size) / bytesPerMB
+	if size > lambdaZipHardLimitBytes {
+		return "", fmt.Errorf("lambda zip is %.1fMB — %w", sizeMB, errLambdaZipTooLarge)
+	}
+
+	if size > lambdaZipWarnThresholdBytes {
+		return fmt.Sprintf("lambda zip is %.1fMB — approaching Lambda's 250MB limit", sizeMB), nil
+	}
+
+	return "", nil
+}
+
+// attachStandaloneTar builds the provider-agnostic standalone tarball. It is
+// non-fatal: AWS doesn't need it. On failure the fields stay zero-valued so
+// Cloudflare's DeployCompute falls back to reading standalone from disk and
+// can decide how loudly to complain.
+func (p *Packager) attachStandaloneTar(result *PackageResult) {
+	tarPath := filepath.Join(p.tmpDir, "app.tar.gz")
+
+	err := shared.CreateTarGz(p.standaloneDir, tarPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not tar standalone dir for portable artifact: %v\n", err)
+
+		return
+	}
+
+	info, statErr := os.Stat(tarPath)
+	if statErr != nil {
+		return
+	}
+
+	result.StandaloneTarPath = tarPath
+	result.StandaloneTarSize = info.Size()
+}
+
 func (p *Packager) collectS3Assets() ([]S3Asset, error) {
-	var assets []S3Asset
-
 	// 1. public/.
-	if _, err := os.Stat(p.publicDir); err == nil {
-		_ = filepath.Walk(p.publicDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return err
-			}
-
-			rel, _ := filepath.Rel(p.publicDir, path)
-			assets = append(assets, S3Asset{
-				LocalPath:    path,
-				S3Key:        rel,
-				CacheControl: cacheControlForPublicFile(rel),
-				ContentType:  mimeForExt(filepath.Ext(path)),
-			})
-
-			return nil
-		})
+	assets, err := walkAssetDir(p.publicDir, p.publicAsset)
+	if err != nil {
+		return nil, fmt.Errorf("collect public assets: %w", err)
 	}
 
 	// 2. .next/static/.
-	staticDir := filepath.Join(p.buildDir, "static")
-	if _, err := os.Stat(staticDir); err == nil {
-		_ = filepath.Walk(staticDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return err
-			}
-
-			rel, _ := filepath.Rel(p.buildDir, path)
-			assets = append(assets, S3Asset{
-				LocalPath:    path,
-				S3Key:        filepath.Join("_next", rel),
-				CacheControl: "public, max-age=31536000, immutable",
-				ContentType:  mimeForExt(filepath.Ext(path)),
-			})
-
-			return nil
-		})
+	staticAssets, err := walkAssetDir(filepath.Join(p.buildDir, "static"), p.staticAsset)
+	if err != nil {
+		return nil, fmt.Errorf("collect static assets: %w", err)
 	}
+
+	assets = append(assets, staticAssets...)
 
 	// 3. Prerendered routes.
-	//
-	// Three separate sources can declare a prerendered HTML for a route:
-	//   - StaticRoutes: routes-manifest.json's staticRoutes (mostly Pages
-	//     Router; in App Router this is often just /_app, /_error).
-	//   - SSGRoutes:    prerender-manifest.json entries with no revalidate
-	//     window (Next 16 App Router default for fully-static pages).
-	//   - ISRRoutes:    prerender-manifest.json entries with a revalidate
-	//     window.
-	// Iterating only the first two missed App Router landing pages — the
-	// manifest then claimed an SSG entry the runtime tried to fetch from
-	// R2 but the packager never uploaded, producing a silent fall-through
-	// to the compiled-module dispatch path (which can't invoke an App
-	// Router page). Dedupe by route so addPrerenderedAsset isn't asked to
-	// stat + queue the same path twice.
-	//
-	// Only prerender-manifest routes (SSG/ISR) are *expected* to have HTML
-	// on disk. routes-manifest staticRoutes also lists every non-dynamic
-	// path — route handlers, metadata routes (icon.png, sitemap.xml) and
-	// dynamically rendered pages — so a missing file there is normal and
-	// must not warn. Queue prerender-manifest routes first so the
-	// "expected" flag wins the dedupe.
-	seen := make(map[string]struct{})
-
-	queue := func(route string, expectPrerendered bool) {
-		if _, dup := seen[route]; dup {
-			return
-		}
-
-		seen[route] = struct{}{}
-		p.addPrerenderedAsset(&assets, route, expectPrerendered)
-	}
-	for route := range p.payload.RouteInfo.SSGRoutes {
-		queue(route, true)
-	}
-
-	for route := range p.payload.RouteInfo.ISRRoutes {
-		queue(route, true)
-	}
-
-	for _, route := range p.payload.RouteInfo.StaticRoutes {
-		queue(route, false)
-	}
+	assets = append(assets, p.collectPrerenderedAssets()...)
 
 	// 4. ISR Tag Map (if enabled/built).
 	tagMapPath := filepath.Join(p.projectRoot, ".nextdeploy", "assets", "isr-tag-map.json")
-	if _, err := os.Stat(tagMapPath); err == nil {
+
+	_, statErr := os.Stat(tagMapPath)
+	if statErr == nil {
 		assets = append(assets, S3Asset{
 			LocalPath:    tagMapPath,
 			S3Key:        "isr-tag-map.json",
-			CacheControl: "public, max-age=0, must-revalidate",
+			CacheControl: cacheControlMustRevalidate,
 			ContentType:  "application/json",
 		})
 	}
@@ -230,142 +217,378 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 	return assets, nil
 }
 
-func (p *Packager) addPrerenderedAsset(assets *[]S3Asset, routePath string, expectPrerendered bool) {
-	// Root route "/" maps to index.html — both for the R2 key and for
-	// locating the on-disk file. filepath.Join(prefix, "/") collapses to
-	// just `prefix`, which would make us look for `.next/server/app.html`
-	// (doesn't exist) instead of `.next/server/app/index.html`. We
-	// normalize routePath to "/index" for the FS probe but keep the R2
-	// key at "index.html" — the runtime's lookup pulls it by R2 key.
-	s3KeyBase := strings.TrimPrefix(routePath, "/")
-	if s3KeyBase == "" {
-		s3KeyBase = "index"
+// publicAsset maps a file under public/ to its CDN asset.
+func (p *Packager) publicAsset(path string) (S3Asset, error) {
+	rel, err := filepath.Rel(p.publicDir, path)
+	if err != nil {
+		return S3Asset{}, fmt.Errorf("relative path of %s: %w", path, err)
 	}
 
-	fsRoutePath := routePath
-	if fsRoutePath == "/" || fsRoutePath == "" {
-		fsRoutePath = "/index"
+	return S3Asset{
+		LocalPath:    path,
+		S3Key:        rel,
+		CacheControl: cacheControlForPublicFile(rel),
+		ContentType:  mimeForExt(filepath.Ext(path)),
+	}, nil
+}
+
+// staticAsset maps a file under .next/static/ to its immutable CDN asset.
+func (p *Packager) staticAsset(path string) (S3Asset, error) {
+	rel, err := filepath.Rel(p.buildDir, path)
+	if err != nil {
+		return S3Asset{}, fmt.Errorf("relative path of %s: %w", path, err)
 	}
 
-	// Check both standalone/.next and buildDir (.next) so prerendered .html, .rsc,
-	// and Next.js 16 .segments/**/*.segment.rsc files are always packaged.
+	return S3Asset{
+		LocalPath:    path,
+		S3Key:        filepath.Join("_next", rel),
+		CacheControl: cacheControlImmutable,
+		ContentType:  mimeForExt(filepath.Ext(path)),
+	}, nil
+}
+
+// walkAssetDir turns every regular file under root into an S3Asset via
+// toAsset. A missing root yields no assets and no error; any walk error is
+// returned so a partially-read tree never silently ships as complete.
+func walkAssetDir(root string, toAsset func(path string) (S3Asset, error)) ([]S3Asset, error) {
+	_, statErr := os.Stat(root)
+	if statErr != nil {
+		return nil, nil
+	}
+
+	var assets []S3Asset
+
+	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil || info.IsDir() {
+			return walkErr
+		}
+
+		asset, assetErr := toAsset(path)
+		if assetErr != nil {
+			return assetErr
+		}
+
+		assets = append(assets, asset)
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk %s: %w", root, err)
+	}
+
+	return assets, nil
+}
+
+// collectPrerenderedAssets queues the prerendered HTML/RSC for every route.
+//
+// Three separate sources can declare a prerendered HTML for a route:
+//   - StaticRoutes: routes-manifest.json's staticRoutes (mostly Pages
+//     Router; in App Router this is often just /_app, /_error).
+//   - SSGRoutes:    prerender-manifest.json entries with no revalidate
+//     window (Next 16 App Router default for fully-static pages).
+//   - ISRRoutes:    prerender-manifest.json entries with a revalidate
+//     window.
+//
+// Iterating only the first two missed App Router landing pages — the
+// manifest then claimed an SSG entry the runtime tried to fetch from
+// R2 but the packager never uploaded, producing a silent fall-through
+// to the compiled-module dispatch path (which can't invoke an App
+// Router page). Dedupe by route so a path isn't stat'd and queued twice.
+//
+// Only prerender-manifest routes (SSG/ISR) are *expected* to have HTML
+// on disk. routes-manifest staticRoutes also lists every non-dynamic
+// path — route handlers, metadata routes (icon.png, sitemap.xml) and
+// dynamically rendered pages — so a missing file there is normal and
+// must not warn. Queue prerender-manifest routes first so the
+// "expected" routes win the dedupe.
+func (p *Packager) collectPrerenderedAssets() []S3Asset {
+	seen := make(map[string]struct{})
+
+	var assets []S3Asset
+
+	for _, route := range p.expectedPrerenderedRoutes() {
+		if markSeen(seen, route) {
+			continue
+		}
+
+		routeAssets, htmlFound := p.prerenderedRouteAssets(route)
+		if !htmlFound {
+			p.warnMissingPrerender(route)
+		}
+
+		assets = append(assets, routeAssets...)
+	}
+
+	for _, route := range p.payload.RouteInfo.StaticRoutes {
+		if markSeen(seen, route) {
+			continue
+		}
+
+		routeAssets, _ := p.prerenderedRouteAssets(route)
+		assets = append(assets, routeAssets...)
+	}
+
+	return assets
+}
+
+// expectedPrerenderedRoutes lists the SSG then ISR routes: the ones whose
+// HTML must exist on disk.
+func (p *Packager) expectedPrerenderedRoutes() []string {
+	routeInfo := p.payload.RouteInfo
+
+	routes := make([]string, 0, len(routeInfo.SSGRoutes)+len(routeInfo.ISRRoutes))
+	for route := range routeInfo.SSGRoutes {
+		routes = append(routes, route)
+	}
+
+	for route := range routeInfo.ISRRoutes {
+		routes = append(routes, route)
+	}
+
+	return routes
+}
+
+// markSeen records route in seen and reports whether it was already there.
+func markSeen(seen map[string]struct{}, route string) bool {
+	if _, dup := seen[route]; dup {
+		return true
+	}
+
+	seen[route] = struct{}{}
+
+	return false
+}
+
+func (p *Packager) warnMissingPrerender(routePath string) {
+	prefixes := p.serverPrefixes()
+	shared.PackageLogger(pkgLogName, pkgLogDisplay).Warn(
+		"Prerendered HTML missing for route %s — looked under %s and %s. "+
+			"The runtime will fall through to the live dispatcher.",
+		routePath, prefixes[0], prefixes[1])
+}
+
+// routeKeyAndFSPath maps a route to its R2 key base and on-disk probe path.
+//
+// Root route "/" maps to index.html — both for the R2 key and for
+// locating the on-disk file. filepath.Join(prefix, "/") collapses to
+// just `prefix`, which would make us look for `.next/server/app.html`
+// (doesn't exist) instead of `.next/server/app/index.html`. We
+// normalize routePath to "/index" for the FS probe but keep the R2
+// key at "index.html" — the runtime's lookup pulls it by R2 key.
+func routeKeyAndFSPath(routePath string) (keyBase, fsPath string) {
+	keyBase = strings.TrimPrefix(routePath, "/")
+	if keyBase == "" {
+		keyBase = "index"
+	}
+
+	fsPath = routePath
+	if fsPath == "/" || fsPath == "" {
+		fsPath = "/index"
+	}
+
+	return keyBase, fsPath
+}
+
+// serverPrefixes returns the server/app and server/pages dirs to probe.
+// Both standalone/.next and buildDir (.next) are checked so prerendered
+// .html, .rsc, and Next.js 16 .segments/**/*.segment.rsc files are always
+// packaged.
+func (p *Packager) serverPrefixes() []string {
 	nextDirs := []string{filepath.Join(p.standaloneDir, ".next")}
 	if p.buildDir != "" && filepath.Clean(p.buildDir) != filepath.Clean(nextDirs[0]) {
 		nextDirs = append(nextDirs, p.buildDir)
 	}
 
-	var prefixes []string
+	routers := []string{"app", "pages"}
+
+	prefixes := make([]string, 0, len(nextDirs)*len(routers))
 	for _, nextDir := range nextDirs {
-		prefixes = append(prefixes,
-			filepath.Join(nextDir, "server", "app"),
-			filepath.Join(nextDir, "server", "pages"),
-		)
-	}
-
-	pkgLog := shared.PackageLogger("packaging", "📦 PKG")
-	htmlAdded := false
-	queuedKeys := make(map[string]struct{})
-	appendAsset := func(asset S3Asset) bool {
-		if _, exists := queuedKeys[asset.S3Key]; exists {
-			return false
-		}
-
-		queuedKeys[asset.S3Key] = struct{}{}
-		*assets = append(*assets, asset)
-
-		return true
-	}
-
-	for _, prefix := range prefixes {
-		serverPath := filepath.Join(prefix, fsRoutePath)
-
-		htmlPath := serverPath + ".html"
-		if _, err := os.Stat(htmlPath); err == nil {
-			if appendAsset(S3Asset{
-				LocalPath:    htmlPath,
-				S3Key:        s3KeyBase + ".html",
-				CacheControl: "public, max-age=0, must-revalidate",
-				ContentType:  "text/html; charset=utf-8",
-			}) {
-				pkgLog.Debug("Prerendered HTML queued: %s → %s", routePath, s3KeyBase+".html")
-			}
-
-			htmlAdded = true
-		}
-
-		rscPath := serverPath + ".rsc"
-		if _, err := os.Stat(rscPath); err == nil {
-			appendAsset(S3Asset{
-				LocalPath:    rscPath,
-				S3Key:        s3KeyBase + ".rsc",
-				CacheControl: "public, max-age=0, must-revalidate",
-				ContentType:  "text/x-component",
-			})
-		}
-
-		segmentsDir := serverPath + ".segments"
-		if info, err := os.Stat(segmentsDir); err == nil && info.IsDir() {
-			_ = filepath.WalkDir(segmentsDir, func(path string, d fs.DirEntry, walkErr error) error {
-				if walkErr != nil || d.IsDir() {
-					return walkErr
-				}
-
-				if !strings.HasSuffix(d.Name(), ".rsc") {
-					return nil
-				}
-
-				rel, relErr := filepath.Rel(segmentsDir, path)
-				if relErr != nil {
-					return relErr
-				}
-
-				appendAsset(S3Asset{
-					LocalPath:    path,
-					S3Key:        s3KeyBase + ".segments/" + filepath.ToSlash(rel),
-					CacheControl: "public, max-age=0, must-revalidate",
-					ContentType:  "text/x-component",
-				})
-
-				return nil
-			})
+		for _, router := range routers {
+			prefixes = append(prefixes, filepath.Join(nextDir, "server", router))
 		}
 	}
 
-	if !htmlAdded && expectPrerendered {
-		pkgLog.Warn("Prerendered HTML missing for route %s — looked under %s and %s. The runtime will fall through to the live dispatcher.",
-			routePath, prefixes[0], prefixes[1])
+	return prefixes
+}
+
+// assetQueue collects assets for one route, deduplicated by S3 key.
+type assetQueue struct {
+	keys   map[string]struct{}
+	assets []S3Asset
+}
+
+func newAssetQueue() *assetQueue {
+	return &assetQueue{keys: make(map[string]struct{}), assets: nil}
+}
+
+// add queues asset unless its key is already queued; it reports whether
+// the asset was added.
+func (q *assetQueue) add(asset S3Asset) bool {
+	if _, exists := q.keys[asset.S3Key]; exists {
+		return false
+	}
+
+	q.keys[asset.S3Key] = struct{}{}
+	q.assets = append(q.assets, asset)
+
+	return true
+}
+
+// prerenderedRouteAssets returns the prerendered files for routePath and
+// whether any HTML for it was found on disk.
+func (p *Packager) prerenderedRouteAssets(routePath string) ([]S3Asset, bool) {
+	keyBase, fsRoutePath := routeKeyAndFSPath(routePath)
+	queue := newAssetQueue()
+	htmlFound := false
+
+	for _, prefix := range p.serverPrefixes() {
+		if queueRouteFiles(queue, filepath.Join(prefix, fsRoutePath), keyBase, routePath) {
+			htmlFound = true
+		}
+	}
+
+	return queue.assets, htmlFound
+}
+
+// queueRouteFiles queues the .html, .rsc and .segments/*.rsc files that sit
+// next to serverPath. It reports whether the HTML file exists.
+func queueRouteFiles(queue *assetQueue, serverPath, keyBase, routePath string) bool {
+	htmlFound := false
+	htmlPath := serverPath + ".html"
+
+	_, htmlErr := os.Stat(htmlPath)
+	if htmlErr == nil {
+		added := queue.add(S3Asset{
+			LocalPath:    htmlPath,
+			S3Key:        keyBase + ".html",
+			CacheControl: cacheControlMustRevalidate,
+			ContentType:  contentTypeHTML,
+		})
+		if added {
+			shared.PackageLogger(pkgLogName, pkgLogDisplay).Debug(
+				"Prerendered HTML queued: %s → %s", routePath, keyBase+".html")
+		}
+
+		htmlFound = true
+	}
+
+	rscPath := serverPath + ".rsc"
+
+	_, rscErr := os.Stat(rscPath)
+	if rscErr == nil {
+		queue.add(S3Asset{
+			LocalPath:    rscPath,
+			S3Key:        keyBase + ".rsc",
+			CacheControl: cacheControlMustRevalidate,
+			ContentType:  contentTypeRSC,
+		})
+	}
+
+	queueSegments(queue, serverPath+".segments", keyBase)
+
+	return htmlFound
+}
+
+// queueSegments queues every *.rsc under segmentsDir (Next.js 16 segment
+// prefetch files). A missing dir is normal; a walk error is logged and the
+// files found so far stay queued.
+func queueSegments(queue *assetQueue, segmentsDir, keyBase string) {
+	info, statErr := os.Stat(segmentsDir)
+	if statErr != nil || !info.IsDir() {
+		return
+	}
+
+	err := filepath.WalkDir(segmentsDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+
+		if !strings.HasSuffix(entry.Name(), ".rsc") {
+			return nil
+		}
+
+		rel, relErr := filepath.Rel(segmentsDir, path)
+		if relErr != nil {
+			return fmt.Errorf("relative path of %s: %w", path, relErr)
+		}
+
+		queue.add(S3Asset{
+			LocalPath:    path,
+			S3Key:        keyBase + ".segments/" + filepath.ToSlash(rel),
+			CacheControl: cacheControlMustRevalidate,
+			ContentType:  contentTypeRSC,
+		})
+
+		return nil
+	})
+	if err != nil {
+		shared.PackageLogger(pkgLogName, pkgLogDisplay).Warn(
+			"Could not read segment files under %s: %v", segmentsDir, err)
 	}
 }
 
-func (p *Packager) buildLambdaZip(zipPath string) (int64, error) {
-	f, err := os.Create(zipPath)
+// buildLambdaZip writes the Lambda deployment zip and returns its size.
+// Adding the standalone files is best-effort (as it always was): a failure
+// part-way is reported on stderr and the zip is still finalized, because
+// nothing deploys this zip's contents today, only its size is checked.
+// Failing to create, finalize or stat the zip is returned as an error.
+func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
+	file, err := os.Create(filepath.Clean(zipPath))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("create lambda zip: %w", err)
 	}
-	defer f.Close()
 
-	w := zip.NewWriter(f)
-	defer w.Close()
+	defer func() {
+		closeErr := file.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close lambda zip: %w", closeErr))
+		}
+	}()
 
-	_ = filepath.Walk(p.standaloneDir, func(path string, info os.FileInfo, err error) error {
+	zipWriter := zip.NewWriter(file)
+
+	writeErr := p.writeLambdaZipEntries(zipWriter)
+	if writeErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: lambda zip may be incomplete: %v\n", writeErr)
+	}
+
+	err = zipWriter.Close()
+	if err != nil {
+		return 0, fmt.Errorf("finalize lambda zip: %w", err)
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("stat lambda zip: %w", err)
+	}
+
+	return info.Size(), nil
+}
+
+// writeLambdaZipEntries adds the standalone tree (minus CDN-served files)
+// and the bridge shim. The bridge is added even if the walk failed.
+func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
+	walkErr := filepath.Walk(p.standaloneDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return err
 		}
 
-		rel, _ := filepath.Rel(p.standaloneDir, path)
+		rel, relErr := filepath.Rel(p.standaloneDir, path)
+		if relErr != nil {
+			return fmt.Errorf("relative path of %s: %w", path, relErr)
+		}
+
 		if shouldExcludeFromLambda(rel) {
 			return nil
 		}
 
-		return addToZip(w, path, rel)
+		return addToZip(zipWriter, path, rel)
 	})
+	if walkErr != nil {
+		walkErr = fmt.Errorf("add standalone files: %w", walkErr)
+	}
 
-	_ = addBytesToZip(w, "bridge.js", []byte(bridgeJS))
-	_ = w.Close()
-
-	info, _ := f.Stat()
-
-	return info.Size(), nil
+	return errors.Join(walkErr, addBytesToZip(zipWriter, "bridge.js", []byte(bridgeJS)))
 }
 
 func shouldExcludeFromLambda(relPath string) bool {
@@ -392,45 +615,59 @@ func shouldExcludeFromLambda(relPath string) bool {
 	return false
 }
 
-func addToZip(w *zip.Writer, path, relPath string) error {
-	info, err := os.Stat(path)
+func addToZip(zipWriter *zip.Writer, path, relPath string) (err error) {
+	cleanPath := filepath.Clean(path)
+
+	info, err := os.Stat(cleanPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("stat %s: %w", path, err)
 	}
 
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
-		return err
+		return fmt.Errorf("zip header for %s: %w", path, err)
 	}
 
 	header.Name = relPath
 	header.Method = zip.Deflate
 
-	writer, err := w.CreateHeader(header)
+	writer, err := zipWriter.CreateHeader(header)
 	if err != nil {
-		return err
+		return fmt.Errorf("zip entry %s: %w", relPath, err)
 	}
 
-	file, err := os.Open(path)
+	file, err := os.Open(cleanPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("open %s: %w", path, err)
 	}
-	defer file.Close()
+
+	defer func() {
+		closeErr := file.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close %s: %w", path, closeErr))
+		}
+	}()
 
 	_, err = io.Copy(writer, file)
+	if err != nil {
+		return fmt.Errorf("copy %s into zip: %w", path, err)
+	}
 
-	return err
+	return nil
 }
 
-func addBytesToZip(w *zip.Writer, name string, data []byte) error {
+func addBytesToZip(zipWriter *zip.Writer, name string, data []byte) error {
 	header := &zip.FileHeader{Name: name, Method: zip.Deflate}
 
-	writer, err := w.CreateHeader(header)
+	writer, err := zipWriter.CreateHeader(header)
 	if err != nil {
-		return err
+		return fmt.Errorf("zip entry %s: %w", name, err)
 	}
 
 	_, err = writer.Write(data)
+	if err != nil {
+		return fmt.Errorf("write zip entry %s: %w", name, err)
+	}
 
-	return err
+	return nil
 }
