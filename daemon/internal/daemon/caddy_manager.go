@@ -32,12 +32,14 @@ const (
 // app's fragment declaring the same site address.
 var errCaddySiteAddressClaimed = errors.New("site address already served by another app")
 
-// mainCaddyfilePath is a var (not const) so tests never touch the real
-// Caddyfile. Nothing else assigns it.
-var mainCaddyfilePath = "/etc/caddy/Caddyfile" //nolint:gochecknoglobals // test seam, see above.
+// defaultMainCaddyfilePath is the server's main Caddyfile.
+const defaultMainCaddyfilePath = "/etc/caddy/Caddyfile"
 
 type CaddyManager struct {
 	configDir string
+	// mainCaddyfile is the main Caddyfile that imports the fragments. Empty
+	// means defaultMainCaddyfilePath; tests point it into a temp tree.
+	mainCaddyfile string
 }
 
 func NewCaddyManager() *CaddyManager {
@@ -60,26 +62,39 @@ func newCaddyManagerAt(dir string) *CaddyManager {
 		log.Printf("[caddy] Warning: chmod fragment dir %s: %v", dir, err)
 	}
 
-	return &CaddyManager{configDir: dir}
+	return &CaddyManager{configDir: dir, mainCaddyfile: defaultMainCaddyfilePath}
 }
 
-// GenerateConfig renders appName's fragment, supersedes any other app's
+// AppSite is everything GenerateConfig needs to render one app's fragment.
+type AppSite struct {
+	AppName    string
+	Domain     string
+	OutputMode string
+	// Port is the Node.js server's loopback port.
+	Port     int
+	AppDir   string
+	Features *nextcore.DetectedFeatures
+	DistDir  string
+	// ExportDir is the static export directory; empty means "out".
+	ExportDir string
+	// SidecarPort routes through the Go sidecar first when > 0; 0 means no
+	// sidecar.
+	SidecarPort int
+}
+
+// GenerateConfig renders the site's fragment, supersedes any other app's
 // fragment claiming the same site address, and commits it after validation.
-func (cm *CaddyManager) GenerateConfig( //nolint:revive // argument-limit: signature is used by command_handler.go.
-	appName, domain, outputMode string,
-	port int,
-	appDir string,
-	features *nextcore.DetectedFeatures,
-	distDir, exportDir string,
-	sidecarPorts ...int,
-) error {
+func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
+	appName := site.AppName
+
 	err := sanitizeAppName(appName)
 	if err != nil {
 		return err
 	}
 
 	caddyConfig := caddy.GenerateCaddyfile(
-		appName, domain, outputMode, port, appDir, features, distDir, exportDir, sidecarPorts...)
+		appName, site.Domain, site.OutputMode, site.Port, site.AppDir, site.Features,
+		site.DistDir, site.ExportDir, site.SidecarPort)
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
 	// and a site address may only appear in one block. Shipping the same domain
@@ -112,10 +127,10 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 	importDirective := fmt.Sprintf("import %s/*.caddy\n", cm.configDir)
 	corazaGlobal := caddy.GlobalOptions() + "\n"
 
-	content, err := os.ReadFile(mainCaddyfilePath)
+	content, err := os.ReadFile(cm.mainCaddyfilePath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return writeMainCaddyfile(corazaGlobal + importDirective)
+			return cm.writeMainCaddyfile(corazaGlobal + importDirective)
 		}
 
 		return fmt.Errorf("failed to read main Caddyfile: %w", err)
@@ -126,7 +141,7 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 		return nil
 	}
 
-	err = writeMainCaddyfile(newContent)
+	err = cm.writeMainCaddyfile(newContent)
 	if err != nil {
 		return fmt.Errorf("failed to update main Caddyfile: %w", err)
 	}
@@ -138,8 +153,8 @@ func (cm *CaddyManager) Reload() error {
 	return cm.reloadCaddy(context.Background())
 }
 
-func (*CaddyManager) Validate() error {
-	return validateMainCaddyfile(context.Background())
+func (cm *CaddyManager) Validate() error {
+	return cm.validateMainCaddyfile(context.Background())
 }
 
 func (cm *CaddyManager) RemoveConfig(appName string) error {
@@ -176,20 +191,12 @@ func (cm *CaddyManager) ReadConfigFragment(appName string) (content []byte, exis
 	return data, true, nil
 }
 
-// RestoreConfigFragment puts back a fragment captured by ReadConfigFragment:
-// it re-commits content when the fragment existed and removes it otherwise.
-func (cm *CaddyManager) RestoreConfigFragment( //nolint:revive // flag-parameter: signature used by command_handler.go.
-	appName string,
-	content []byte,
-	existed bool,
-) error {
+// RestoreConfigFragment re-commits a fragment captured by ReadConfigFragment.
+// When ReadConfigFragment reported no fragment, call RemoveConfig instead.
+func (cm *CaddyManager) RestoreConfigFragment(appName string, content []byte) error {
 	err := sanitizeAppName(appName)
 	if err != nil {
 		return err
-	}
-
-	if !existed {
-		return cm.RemoveConfig(appName)
 	}
 
 	err = cm.commitFragmentSafely(context.Background(), appName, content)
@@ -198,6 +205,16 @@ func (cm *CaddyManager) RestoreConfigFragment( //nolint:revive // flag-parameter
 	}
 
 	return nil
+}
+
+// mainCaddyfilePath returns the main Caddyfile this manager reads, writes and
+// validates. A zero CaddyManager uses the server's.
+func (cm *CaddyManager) mainCaddyfilePath() string {
+	if cm.mainCaddyfile == "" {
+		return defaultMainCaddyfilePath
+	}
+
+	return cm.mainCaddyfile
 }
 
 // fragmentPath is where appName's fragment lives in the live import dir.
@@ -304,7 +321,7 @@ func (cm *CaddyManager) commitFragmentSafely(ctx context.Context, appName string
 		return fmt.Errorf("failed to stage candidate caddy fragment: %w", err)
 	}
 
-	candidateMain, err := writeCandidateMainCaddyfile(sandbox, cm.configDir)
+	candidateMain, err := writeCandidateMainCaddyfile(sandbox, cm.configDir, cm.mainCaddyfilePath())
 	if err != nil {
 		return err
 	}
@@ -342,9 +359,9 @@ func (cm *CaddyManager) preflightError(appName string, content, out []byte, vali
 
 // reloadCaddy validates the live config, then reloads Caddy through systemd,
 // falling back to `caddy reload` when systemctl fails.
-func (*CaddyManager) reloadCaddy(ctx context.Context) error {
+func (cm *CaddyManager) reloadCaddy(ctx context.Context) error {
 	// Validate config before attempting reload to prevent broken configs.
-	err := validateMainCaddyfile(ctx)
+	err := cm.validateMainCaddyfile(ctx)
 	if err != nil {
 		return fmt.Errorf("config validation failed before reload: %w", err)
 	}
@@ -361,7 +378,7 @@ func (*CaddyManager) reloadCaddy(ctx context.Context) error {
 
 	// #nosec G204
 	output, err := exec.CommandContext(ctx, resolveTool("caddy"),
-		"reload", "--config", mainCaddyfilePath, "--adapter", "caddyfile").CombinedOutput()
+		"reload", "--config", cm.mainCaddyfilePath(), "--adapter", "caddyfile").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("caddy reload failed (systemctl and fallback): %w - %s", err, string(output))
 	}
@@ -462,12 +479,12 @@ func mirrorCaddyFragments(srcDir, dstDir string) {
 // imports the sandbox instead of liveDir, reusing the real global options
 // (e.g. coraza ordering) so the validation matches what reload will actually
 // parse. It returns the candidate's path.
-func writeCandidateMainCaddyfile(sandbox, liveDir string) (string, error) {
+func writeCandidateMainCaddyfile(sandbox, liveDir, mainPath string) (string, error) {
 	candidateMain := filepath.Join(sandbox, "Caddyfile")
 
 	var mainContent string
 
-	existing, err := os.ReadFile(mainCaddyfilePath)
+	existing, err := os.ReadFile(filepath.Clean(mainPath))
 	if err == nil {
 		mainContent = strings.ReplaceAll(string(existing), liveDir, sandbox)
 	} else {
@@ -600,21 +617,23 @@ func stripDefaultCaddySiteBlock(content string) string {
 }
 
 // writeMainCaddyfile replaces the main Caddyfile's content.
-func writeMainCaddyfile(content string) error {
-	// #nosec G703 -- mainCaddyfilePath is a fixed path (a var only as a test seam).
-	err := os.WriteFile(mainCaddyfilePath, []byte(content), mainCaddyfilePerm)
+func (cm *CaddyManager) writeMainCaddyfile(content string) error {
+	mainPath := cm.mainCaddyfilePath()
+
+	// #nosec G703 -- the main Caddyfile path is fixed in production; only tests change it.
+	err := os.WriteFile(mainPath, []byte(content), mainCaddyfilePerm)
 	if err != nil {
-		return fmt.Errorf("write %s: %w", mainCaddyfilePath, err)
+		return fmt.Errorf("write %s: %w", mainPath, err)
 	}
 
 	return nil
 }
 
 // validateMainCaddyfile runs `caddy validate` on the live main Caddyfile.
-func validateMainCaddyfile(ctx context.Context) error {
+func (cm *CaddyManager) validateMainCaddyfile(ctx context.Context) error {
 	// #nosec G204
 	output, err := exec.CommandContext(ctx, resolveTool("caddy"),
-		"validate", "--config", mainCaddyfilePath).CombinedOutput()
+		"validate", "--config", cm.mainCaddyfilePath()).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("caddy validation failed: %w - %s", err, string(output))
 	}

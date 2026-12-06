@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 func TestReleasesToPrune(t *testing.T) {
@@ -213,10 +213,10 @@ func TestProcessAlive(t *testing.T) {
 	}
 }
 
-func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, nonce string) types.Command {
+func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, nonce string) wire.Command {
 	t.Helper()
 
-	cmd := types.Command{
+	cmd := wire.Command{
 		Type:      cmdType,
 		Args:      args,
 		Signature: "",
@@ -305,9 +305,8 @@ func TestSanitizeAuditArgs(t *testing.T) {
 }
 
 func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
-	withTempSecretsDir(t)
-
 	handler := newTestHandler(t, nil)
+	handler.secretsDir = t.TempDir()
 
 	const storedValue = "postgres://fixture-host:5432/appdb"
 
@@ -319,7 +318,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"value":   storedValue,
 	}, "nonce-set")
 
-	setResp := handler.HandleCommand(setCmd, localSocketIdentity, true)
+	setResp := handler.HandleCommand(setCmd, localSocketIdentity, TransportUnix)
 	if !setResp.Success {
 		t.Fatalf("secrets set failed: %+v", setResp)
 	}
@@ -351,7 +350,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"key":     "DATABASE_URL",
 	}, "nonce-get")
 
-	getResp := handler.HandleCommand(getCmd, localSocketIdentity, true)
+	getResp := handler.HandleCommand(getCmd, localSocketIdentity, TransportUnix)
 	if !getResp.Success || getResp.Message != storedValue {
 		t.Fatalf("secrets get = %+v, want success with secret value", getResp)
 	}
@@ -372,7 +371,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"appName": "audit-test-app",
 	}, "nonce-list")
 
-	listResp := handler.HandleCommand(listCmd, localSocketIdentity, true)
+	listResp := handler.HandleCommand(listCmd, localSocketIdentity, TransportUnix)
 	if !listResp.Success || listResp.Message != "DATABASE_URL" {
 		t.Fatalf("secrets list = %+v, want success with DATABASE_URL", listResp)
 	}
@@ -391,7 +390,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"key":     "DOES_NOT_EXIST",
 	}, "nonce-missing")
 
-	missingResp := handler.HandleCommand(missingCmd, localSocketIdentity, true)
+	missingResp := handler.HandleCommand(missingCmd, localSocketIdentity, TransportUnix)
 	if missingResp.Success {
 		t.Fatalf("expected missing secret lookup to fail, got %+v", missingResp)
 	}

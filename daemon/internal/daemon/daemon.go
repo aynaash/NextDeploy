@@ -14,7 +14,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/daemon/internal/config"
 	"github.com/aynaash/nextdeploy/daemon/internal/logging"
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/updater"
 )
@@ -35,7 +35,7 @@ type NextDeployDaemon struct {
 	done           <-chan struct{}
 	cancel         context.CancelFunc
 	socketPath     string
-	config         *types.DaemonConfig
+	config         *wire.DaemonConfig
 	socketServer   *SocketServer
 	commandHandler *CommandHandler
 	logger         *log.Logger
@@ -66,7 +66,7 @@ func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaem
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	logConfig := types.LoggerConfig{
+	logConfig := wire.LoggerConfig{
 		LogDir:      cfg.LogDir,
 		LogFileName: "nextdeployd.log",
 		MaxFileSize: daemonLogMaxFileSizeBytes,

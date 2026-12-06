@@ -1,18 +1,18 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
 	"os"
-	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const (
@@ -26,6 +26,11 @@ const (
 	secretsDirPerm os.FileMode = 0o700
 	// secretsFilePerm keeps secret files and rendered env files root-only.
 	secretsFilePerm os.FileMode = 0o600
+	// defaultSecretsDir is the root-only secret store on a server. A handler
+	// whose secretsDir is empty uses it.
+	defaultSecretsDir = "/opt/nextdeploy/secrets" // #nosec G101 -- a directory path, not a credential.
+	// envFileOwner is the service user that must read the rendered env file.
+	envFileOwner = "nextdeploy"
 )
 
 // Secrets actions accepted by handleSecrets; the names are the wire values.
@@ -36,11 +41,16 @@ const (
 	secretsActionList  = "list"
 )
 
-// secretsDir is a var (not const) so tests can point the store at a temp dir.
-// #nosec G101
-var secretsDir = "/opt/nextdeploy/secrets" //nolint:gochecknoglobals // test seam: tests point the store at a temp dir.
+// secretsStoreDir is where this handler keeps per-app secret files.
+func (ch *CommandHandler) secretsStoreDir() string {
+	if ch.secretsDir == "" {
+		return defaultSecretsDir
+	}
 
-func (ch *CommandHandler) handleSecrets(args map[string]any) types.Response {
+	return ch.secretsDir
+}
+
+func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
 	action, found := StringArg(args, "action")
 	if !found {
 		return secretsFailure("missing 'action' argument")
@@ -96,17 +106,16 @@ func (ch *CommandHandler) renderEnvFile(appName, dir string, extra map[string]st
 	// The app runs as nextdeploy and must read its env file. A failed chown is
 	// logged, not fatal: systemd reads EnvironmentFile= as root before dropping
 	// privileges, so the service still starts.
-	//nolint:gosec // G204: fixed ownership argument and a resolved system chown binary.
-	chownErr := exec.CommandContext(context.Background(), resolveTool("chown"), "nextdeploy:nextdeploy", envPath).Run()
+	chownErr := chownToUser(envPath, envFileOwner)
 	if chownErr != nil {
-		log.Printf("[secrets] Warning: chown %s: %v", envPath, chownErr)
+		log.Printf("[secrets] Warning: %v", chownErr)
 	}
 
 	return nil
 }
 
 func (ch *CommandHandler) syncAppSecrets(appName string) error {
-	currentLink := filepath.Join(appsDir, appName, "current")
+	currentLink := filepath.Join(ch.dirs().apps, appName, "current")
 
 	_, err := os.Stat(currentLink)
 	if os.IsNotExist(err) {
@@ -134,7 +143,7 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 	return ch.processManager.RestartService(serviceName)
 }
 
-func (ch *CommandHandler) setSecret(appName string, args map[string]any) types.Response {
+func (ch *CommandHandler) setSecret(appName string, args map[string]any) wire.Response {
 	key, found := StringArg(args, "key")
 	if !found {
 		return secretsFailure(errMissingKey)
@@ -165,7 +174,7 @@ func (ch *CommandHandler) setSecret(appName string, args map[string]any) types.R
 	return secretsSuccess(fmt.Sprintf("secret %s set successfully", key))
 }
 
-func (ch *CommandHandler) getSecret(appName string, args map[string]any) types.Response {
+func (ch *CommandHandler) getSecret(appName string, args map[string]any) wire.Response {
 	key, found := StringArg(args, "key")
 	if !found {
 		return secretsFailure(errMissingKey)
@@ -184,7 +193,7 @@ func (ch *CommandHandler) getSecret(appName string, args map[string]any) types.R
 	return secretsSuccess(value)
 }
 
-func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) types.Response {
+func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) wire.Response {
 	key, found := StringArg(args, "key")
 	if !found {
 		return secretsFailure(errMissingKey)
@@ -215,7 +224,7 @@ func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) types
 	return secretsSuccess(fmt.Sprintf("secret %s unset successfully", key))
 }
 
-func (ch *CommandHandler) listSecrets(appName string) types.Response {
+func (ch *CommandHandler) listSecrets(appName string) wire.Response {
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
 		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
@@ -224,8 +233,46 @@ func (ch *CommandHandler) listSecrets(appName string) types.Response {
 	return secretsSuccess(strings.Join(slices.Sorted(maps.Keys(secrets)), "\n"))
 }
 
-func (*CommandHandler) loadSecrets(appName string) (map[string]string, error) {
-	path := filepath.Join(secretsDir, appName+".json")
+// chownToUser gives path to username and that user's primary group, the
+// equivalent of `chown user:group path` for a user whose group shares its
+// name. It looks the user up instead of running a chown binary, so it does not
+// depend on PATH, and its error says which step failed.
+func chownToUser(path, username string) error {
+	owner, err := user.Lookup(username)
+	if err != nil {
+		return fmt.Errorf("chown %s: look up user %s: %w", path, username, err)
+	}
+
+	uid, gid, err := numericOwner(owner)
+	if err != nil {
+		return fmt.Errorf("chown %s: %w", path, err)
+	}
+
+	err = os.Chown(path, uid, gid)
+	if err != nil {
+		return fmt.Errorf("chown %s to %s: %w", path, username, err)
+	}
+
+	return nil
+}
+
+// numericOwner parses a looked-up user's uid and primary gid.
+func numericOwner(owner *user.User) (uid, gid int, err error) {
+	uid, err = strconv.Atoi(owner.Uid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("user %s has a non-numeric uid %q: %w", owner.Username, owner.Uid, err)
+	}
+
+	gid, err = strconv.Atoi(owner.Gid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("user %s has a non-numeric gid %q: %w", owner.Username, owner.Gid, err)
+	}
+
+	return uid, gid, nil
+}
+
+func (ch *CommandHandler) loadSecrets(appName string) (map[string]string, error) {
+	path := filepath.Join(ch.secretsStoreDir(), appName+".json")
 
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -246,13 +293,15 @@ func (*CommandHandler) loadSecrets(appName string) (map[string]string, error) {
 	return secrets, nil
 }
 
-func (*CommandHandler) saveSecrets(appName string, secrets map[string]string) error {
-	err := os.MkdirAll(secretsDir, secretsDirPerm)
+func (ch *CommandHandler) saveSecrets(appName string, secrets map[string]string) error {
+	dir := ch.secretsStoreDir()
+
+	err := os.MkdirAll(dir, secretsDirPerm)
 	if err != nil {
 		return fmt.Errorf("create secrets dir: %w", err)
 	}
 
-	path := filepath.Join(secretsDir, appName+".json")
+	path := filepath.Join(dir, appName+".json")
 
 	data, err := json.MarshalIndent(secrets, "", "  ")
 	if err != nil {
@@ -268,13 +317,13 @@ func (*CommandHandler) saveSecrets(appName string, secrets map[string]string) er
 }
 
 // secretsFailure is a failed secrets response carrying message.
-func secretsFailure(message string) types.Response {
-	return types.Response{Success: false, Message: message, Data: nil}
+func secretsFailure(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
 }
 
 // secretsSuccess is a successful secrets response carrying message.
-func secretsSuccess(message string) types.Response {
-	return types.Response{Success: true, Message: message, Data: nil}
+func secretsSuccess(message string) wire.Response {
+	return wire.Response{Success: true, Message: message, Data: nil}
 }
 
 // formatEnvFile renders secrets as sorted KEY="value" lines for systemd.

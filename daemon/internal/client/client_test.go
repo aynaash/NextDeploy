@@ -22,14 +22,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const testSecret = "s3cret"
 
-func newCommand() types.Command {
-	return types.Command{
-		Type:      types.CommandTypeSwitch,
+func newCommand() wire.Command {
+	return wire.Command{
+		Type:      wire.CommandTypeSwitch,
 		Args:      map[string]any{"app": "demo"},
 		Signature: "",
 		Timestamp: 0,
@@ -43,10 +43,10 @@ func newConfig(addr string) *ClientConfig {
 
 // serveOnce accepts one connection, decodes one command, sends it on got and
 // replies with resp. A nil resp closes the connection without replying.
-func serveOnce(t *testing.T, listener net.Listener, resp *types.Response) <-chan types.Command {
+func serveOnce(t *testing.T, listener net.Listener, resp *wire.Response) <-chan wire.Command {
 	t.Helper()
 
-	got := make(chan types.Command, 1)
+	got := make(chan wire.Command, 1)
 
 	go func() {
 		defer close(got)
@@ -63,7 +63,7 @@ func serveOnce(t *testing.T, listener net.Listener, resp *types.Response) <-chan
 			}
 		}()
 
-		var cmd types.Command
+		var cmd wire.Command
 
 		err = json.NewDecoder(conn).Decode(&cmd)
 		if err != nil {
@@ -115,7 +115,7 @@ func socketPath(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "d.sock")
 }
 
-func wantSignature(t *testing.T, cmd *types.Command) string {
+func wantSignature(t *testing.T, cmd *wire.Command) string {
 	t.Helper()
 
 	payload, err := json.Marshal(map[string]any{
@@ -137,12 +137,12 @@ func wantSignature(t *testing.T, cmd *types.Command) string {
 func TestSendUnix(t *testing.T) {
 	sock := socketPath(t)
 	listener := listen(t, "unix", sock)
-	got := serveOnce(t, listener, &types.Response{Success: true, Message: "ok", Data: nil})
+	got := serveOnce(t, listener, &wire.Response{Success: true, Message: "ok", Data: nil})
 
 	cfg := newConfig(sock)
 	cfg.Secret = testSecret
 
-	resp, err := SendCommand(*cfg, newCommand())
+	resp, err := SendCommand(cfg, newCommand())
 	if err != nil {
 		t.Fatalf("SendCommand: %v", err)
 	}
@@ -163,9 +163,9 @@ func TestSendUnix(t *testing.T) {
 
 func TestSendCommand_TCPUnsigned(t *testing.T) {
 	listener := listen(t, "tcp", "127.0.0.1:0")
-	got := serveOnce(t, listener, &types.Response{Success: false, Message: "nope", Data: nil})
+	got := serveOnce(t, listener, &wire.Response{Success: false, Message: "nope", Data: nil})
 
-	resp, err := SendCommand(*newConfig(listener.Addr().String()), newCommand())
+	resp, err := SendCommand(newConfig(listener.Addr().String()), newCommand())
 	if err != nil {
 		t.Fatalf("SendCommand: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestSendCommand_NoReply(t *testing.T) {
 	listener := listen(t, "tcp", "127.0.0.1:0")
 	got := serveOnce(t, listener, nil)
 
-	_, err := SendCommand(*newConfig(listener.Addr().String()), newCommand())
+	_, err := SendCommand(newConfig(listener.Addr().String()), newCommand())
 	if err == nil || !strings.Contains(err.Error(), "failed to read response") {
 		t.Errorf("err = %v, want failed to read response", err)
 	}
@@ -210,7 +210,7 @@ func TestSendCommand_ConnectErrors(t *testing.T) {
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			_, sendErr := SendCommand(*newConfig(testCase.addr), newCommand())
+			_, sendErr := SendCommand(newConfig(testCase.addr), newCommand())
 			if sendErr == nil || !strings.Contains(sendErr.Error(), "failed to connect to daemon at") {
 				t.Errorf("err = %v, want connect error", sendErr)
 			}
@@ -240,14 +240,14 @@ func TestSendCommand_UnencodableArgs(t *testing.T) {
 	cfg := newConfig(listener.Addr().String())
 	cfg.Secret = testSecret
 
-	_, err := SendCommand(*cfg, cmd)
+	_, err := SendCommand(cfg, cmd)
 	if err == nil || !strings.Contains(err.Error(), "signing") {
 		t.Errorf("err = %v, want signing error", err)
 	}
 
 	cfg.Secret = ""
 
-	_, err = SendCommand(*cfg, cmd)
+	_, err = SendCommand(cfg, cmd)
 	if err == nil {
 		t.Error("unencodable args should fail to send")
 	}
@@ -460,12 +460,12 @@ func TestSendCommand_TLSRoundTrip(t *testing.T) {
 
 	inner := listen(t, "tcp", "127.0.0.1:0")
 	listener := tls.NewListener(inner, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
-	got := serveOnce(t, listener, &types.Response{Success: true, Message: "tls", Data: nil})
+	got := serveOnce(t, listener, &wire.Response{Success: true, Message: "tls", Data: nil})
 
 	cfg := tlsConfigFor(t, certPath, keyPath)
 	cfg.Address = inner.Addr().String()
 
-	resp, err := SendCommand(*cfg, newCommand())
+	resp, err := SendCommand(cfg, newCommand())
 	if err != nil {
 		t.Fatalf("SendCommand over TLS: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestSendCommand_TLSDialFailureReturnsError(t *testing.T) {
 	cfg := tlsConfigFor(t, certPath, keyPath)
 	cfg.Address = addr
 
-	_, err = SendCommand(*cfg, newCommand())
+	_, err = SendCommand(cfg, newCommand())
 	if err == nil || !strings.Contains(err.Error(), "failed to connect to daemon at") {
 		t.Errorf("err = %v, want connect error", err)
 	}
@@ -541,7 +541,7 @@ func TestLoadTLSConfig(t *testing.T) {
 			t.Error("expected error for missing key")
 		}
 
-		_, err = SendCommand(*cfg, newCommand())
+		_, err = SendCommand(cfg, newCommand())
 		if err == nil || !strings.Contains(err.Error(), "failed to load TLS config") {
 			t.Errorf("SendCommand err = %v, want TLS config error", err)
 		}

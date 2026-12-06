@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const (
@@ -46,15 +46,13 @@ type ClientConfig struct {
 }
 
 // SendCommand signs cmd, sends it to the daemon and returns its response.
-//
-//nolint:gocritic // hugeParam: exported by-value signature is used by daemon/cmd/nextdeployd.
-func SendCommand(cfg ClientConfig, cmd types.Command) (*types.Response, error) {
-	return SendCommandContext(context.Background(), &cfg, cmd)
+func SendCommand(cfg *ClientConfig, cmd wire.Command) (*wire.Response, error) {
+	return SendCommandContext(context.Background(), cfg, cmd)
 }
 
 // SendCommandContext is SendCommand with a context that bounds the dial and,
 // when it carries a deadline, the whole exchange.
-func SendCommandContext(ctx context.Context, cfg *ClientConfig, cmd types.Command) (*types.Response, error) {
+func SendCommandContext(ctx context.Context, cfg *ClientConfig, cmd wire.Command) (*wire.Response, error) {
 	conn, err := dial(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -168,7 +166,7 @@ func newNonce() (string, error) {
 // timestamp and nonce. The payload must match what the daemon rebuilds in
 // command_handler.go byte for byte, so it stays a map (json.Marshal sorts map
 // keys).
-func signCommand(cmd *types.Command, secret string) (string, error) {
+func signCommand(cmd *wire.Command, secret string) (string, error) {
 	payload, err := json.Marshal(map[string]any{
 		"type":      cmd.Type,
 		"args":      cmd.Args,
@@ -186,13 +184,13 @@ func signCommand(cmd *types.Command, secret string) (string, error) {
 }
 
 // exchange writes one JSON command and reads one JSON response.
-func exchange(conn io.ReadWriter, cmd *types.Command) (*types.Response, error) {
+func exchange(conn io.ReadWriter, cmd *wire.Command) (*wire.Response, error) {
 	err := json.NewEncoder(conn).Encode(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send command: %w", err)
 	}
 
-	var resp types.Response
+	var resp wire.Response
 
 	err = json.NewDecoder(conn).Decode(&resp)
 	if err != nil {

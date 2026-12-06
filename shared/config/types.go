@@ -820,9 +820,9 @@ func (d DomainConfig) MarshalYAML() (any, error) {
 //   - MemoryMax:  hard cap, e.g. "1G" / "512M" (OOM-killed past this)
 //   - MemoryHigh: soft throttle, e.g. "800M" (reclaim pressure, not a kill)
 type ResourceLimits struct {
-	CPUQuota   string `yaml:"cpu_quota,omitempty"`
-	MemoryMax  string `yaml:"memory_max,omitempty"`
-	MemoryHigh string `yaml:"memory_high,omitempty"`
+	CPUQuota   string `json:"CPUQuota"   yaml:"cpu_quota,omitempty"`
+	MemoryMax  string `json:"MemoryMax"  yaml:"memory_max,omitempty"`
+	MemoryHigh string `json:"MemoryHigh" yaml:"memory_high,omitempty"`
 }
 
 // These values are written verbatim into a systemd unit, so the grammar is

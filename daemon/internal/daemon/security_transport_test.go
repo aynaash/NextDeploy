@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // signedCommand builds a command that passes signature + replay verification, so
 // a test can reach the authz checks that come before dispatch.
-func signedCommand(t *testing.T, secret, nonce string) types.Command {
+func signedCommand(t *testing.T, secret, nonce string) wire.Command {
 	t.Helper()
 
-	cmd := types.Command{
+	cmd := wire.Command{
 		Type:      "status",
 		Args:      map[string]any{},
 		Signature: "",
@@ -46,7 +46,7 @@ func signedCommand(t *testing.T, secret, nonce string) types.Command {
 func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 	t.Helper()
 
-	cfg := new(types.DaemonConfig)
+	cfg := new(wire.DaemonConfig)
 	cfg.SecuritySecret = "test-secret"
 	cfg.IPWhitelist = whitelist
 
@@ -62,6 +62,9 @@ func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 		rateLimiter:    NewRateLimiter(100, 100),
 		replayGuard:    NewReplayGuard(5 * time.Minute),
 		deployLocks:    newAppLocker(),
+		paths:          sandboxPaths(t.TempDir()),
+		secretsDir:     t.TempDir(),
+		selfUpdate:     nil,
 	}
 }
 
@@ -72,7 +75,7 @@ func TestHandleCommandUnixSocketBypassesIPWhitelist(t *testing.T) {
 	ch := newTestHandler(t, []string{"203.0.113.0/24"})
 	cmd := signedCommand(t, "test-secret", "nonce-local")
 
-	resp := ch.HandleCommand(cmd, localSocketIdentity, true)
+	resp := ch.HandleCommand(cmd, localSocketIdentity, TransportUnix)
 	if !resp.Success && resp.Message == "IP not whitelisted" {
 		t.Fatal("unix-socket command was rejected by the IP whitelist")
 	}
@@ -83,26 +86,43 @@ func TestHandleCommandTCPStillEnforcesIPWhitelist(t *testing.T) {
 
 	offList := signedCommand(t, "test-secret", "nonce-tcp-denied")
 
-	resp := handler.HandleCommand(offList, "198.51.100.7:5555", false)
+	resp := handler.HandleCommand(offList, "198.51.100.7:5555", TransportTCP)
 	if resp.Success || resp.Message != "IP not whitelisted" {
 		t.Fatalf("off-whitelist TCP peer should be refused, got %+v", resp)
 	}
 
 	onList := signedCommand(t, "test-secret", "nonce-tcp-allowed")
 
-	resp = handler.HandleCommand(onList, "203.0.113.9:5555", false)
+	resp = handler.HandleCommand(onList, "203.0.113.9:5555", TransportTCP)
 	if !resp.Success && resp.Message == "IP not whitelisted" {
 		t.Fatal("whitelisted TCP peer was refused")
 	}
 }
 
+// An unset PeerTransport must get the stricter TCP checks, never the Unix
+// socket's relaxed IP gate.
+func TestPeerTransportZeroValueIsTCP(t *testing.T) {
+	var unset PeerTransport
+	if unset != TransportTCP {
+		t.Fatalf("zero PeerTransport = %d, want TransportTCP", unset)
+	}
+
+	handler := newTestHandler(t, []string{"203.0.113.9"})
+	cmd := signedCommand(t, "test-secret", "nonce-zero-transport")
+
+	resp := handler.HandleCommand(cmd, "198.51.100.7:5555", unset)
+	if resp.Success || resp.Message != "IP not whitelisted" {
+		t.Fatalf("unset transport bypassed the IP gate: %+v", resp)
+	}
+}
+
 func TestHandleCommandLocalFlagDoesNotBypassSignature(t *testing.T) {
-	// isLocal relaxes the IP gate only. Filesystem permissions decide who may
+	// TransportUnix relaxes the IP gate only. Filesystem permissions decide who may
 	// open the socket; the HMAC still decides whether a command is authentic.
 	ch := newTestHandler(t, nil)
 	cmd := signedCommand(t, "wrong-secret", "nonce-badsig")
 
-	resp := ch.HandleCommand(cmd, localSocketIdentity, true)
+	resp := ch.HandleCommand(cmd, localSocketIdentity, TransportUnix)
 	if resp.Success || resp.Message != "invalid command signature" {
 		t.Fatalf("local peer with a bad signature should be refused, got %+v", resp)
 	}

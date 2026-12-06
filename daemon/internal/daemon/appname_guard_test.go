@@ -9,7 +9,7 @@ import (
 
 // unsafeAppNames returns the values that must never reach a filesystem or
 // systemd call. filepath.Join CLEANS its result, so "../../../etc" under
-// appsDir resolves to "/etc" — the guard, not Join, is what stops an arbitrary
+// the apps dir resolves to "/etc" — the guard, not Join, is what stops an arbitrary
 // os.RemoveAll.
 func unsafeAppNames() []string {
 	return []string{
@@ -70,11 +70,12 @@ func TestHandleDestroyLeavesDiskUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Relative hops from appsDir back to the root, then into the temp tree.
-	depth := strings.Count(strings.Trim(appsDir, "/"), "/") + 1
+	handler := new(CommandHandler)
+
+	// Relative hops from the apps dir back to the root, then into the temp tree.
+	depth := strings.Count(strings.Trim(handler.dirs().apps, "/"), "/") + 1
 	traversal := strings.Repeat("../", depth) + strings.TrimPrefix(victim, "/")
 
-	handler := new(CommandHandler)
 	if resp := handler.handleDestroy(map[string]any{"appName": traversal}); resp.Success {
 		t.Fatalf("destroy accepted traversal appName %q", traversal)
 	}

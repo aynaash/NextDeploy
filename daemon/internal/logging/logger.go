@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const (
@@ -21,13 +21,13 @@ const (
 // SetupLogger returns a logger writing to stdout and, if possible, to
 // config.LogDir/config.LogFileName. When the file cannot be opened it logs a
 // warning and falls back to stdout only.
-func SetupLogger(config types.LoggerConfig) *log.Logger {
+func SetupLogger(config wire.LoggerConfig) *log.Logger {
 	return log.New(logWriter(config), "NEXTDEPLOY: ", log.LstdFlags|log.Lshortfile)
 }
 
 // logWriter returns stdout teed into the log file, or stdout alone when the
 // log directory or file is unusable.
-func logWriter(config types.LoggerConfig) io.Writer {
+func logWriter(config wire.LoggerConfig) io.Writer {
 	err := os.MkdirAll(config.LogDir, logDirMode)
 	if err != nil {
 		log.Printf("Warning: failed to create log directory %q: %v — logging to stdout only\n", config.LogDir, err)
@@ -49,11 +49,11 @@ func logWriter(config types.LoggerConfig) io.Writer {
 }
 
 // LogInfo logs message at INFO level.
-func LogInfo(logger *log.Logger, _ types.LoggerConfig, message string) {
+func LogInfo(logger *log.Logger, _ wire.LoggerConfig, message string) {
 	logger.Println("INFO:", message)
 }
 
 // LogError logs message at ERROR level.
-func LogError(logger *log.Logger, _ types.LoggerConfig, message string) {
+func LogError(logger *log.Logger, _ wire.LoggerConfig, message string) {
 	logger.Println("ERROR:", message)
 }

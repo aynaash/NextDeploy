@@ -90,6 +90,10 @@ const (
 	PkgUnknown PackageManager = ""
 )
 
+// aptGetBinary is the executable that marks an apt host. PkgApt names the
+// family; the binary prepare runs is apt-get.
+const aptGetBinary = "apt-get"
+
 // DetectPackageManager picks the host's package manager, preferring dnf over
 // yum (dnf is yum's successor and present alongside it on modern RHEL).
 func DetectPackageManager(host Host) PackageManager {
@@ -97,9 +101,9 @@ func DetectPackageManager(host Host) PackageManager {
 		bin     string
 		manager PackageManager
 	}{
-		{"apt-get", PkgApt},
-		{"dnf", PkgDnf},
-		{"yum", PkgYum},
+		{aptGetBinary, PkgApt},
+		{string(PkgDnf), PkgDnf},
+		{string(PkgYum), PkgYum},
 	} {
 		if _, ok := host.LookPath(candidate.bin); ok {
 			return candidate.manager

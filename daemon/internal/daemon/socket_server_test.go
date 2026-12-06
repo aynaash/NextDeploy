@@ -20,15 +20,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 var errSocketFixtureNoGroup = errors.New("group not found")
 
 // newSocketFixtureConfig returns a daemon config with every field zero
 // except the socket path.
-func newSocketFixtureConfig(socketPath string) *types.DaemonConfig {
-	cfg := new(types.DaemonConfig)
+func newSocketFixtureConfig(socketPath string) *wire.DaemonConfig {
+	cfg := new(wire.DaemonConfig)
 	cfg.SocketPath = socketPath
 
 	return cfg
@@ -38,7 +38,7 @@ func newSocketFixtureConfig(socketPath string) *types.DaemonConfig {
 // refuse) commands without touching the filesystem.
 func newSocketFixtureHandler() *CommandHandler {
 	handler := new(CommandHandler)
-	handler.config = new(types.DaemonConfig)
+	handler.config = new(wire.DaemonConfig)
 	handler.config.SecuritySecret = "socket-fixture-secret"
 	handler.rateLimiter = NewRateLimiter(100, 100)
 
@@ -64,7 +64,7 @@ func shortSocketFixtureDir(t *testing.T) string {
 }
 
 // exchangeSocketFixtureCommand sends one command and decodes the reply.
-func exchangeSocketFixtureCommand(t *testing.T, conn net.Conn, cmd types.Command) types.Response {
+func exchangeSocketFixtureCommand(t *testing.T, conn net.Conn, cmd wire.Command) wire.Response {
 	t.Helper()
 
 	err := conn.SetDeadline(time.Now().Add(sidecarFixtureClientTimeout))
@@ -77,7 +77,7 @@ func exchangeSocketFixtureCommand(t *testing.T, conn net.Conn, cmd types.Command
 		t.Fatal(err)
 	}
 
-	var resp types.Response
+	var resp wire.Response
 
 	err = json.NewDecoder(conn).Decode(&resp)
 	if err != nil {
@@ -87,8 +87,8 @@ func exchangeSocketFixtureCommand(t *testing.T, conn net.Conn, cmd types.Command
 	return resp
 }
 
-func newSocketFixtureCommand(commandType string) types.Command {
-	return types.Command{
+func newSocketFixtureCommand(commandType string) wire.Command {
+	return wire.Command{
 		Type:      commandType,
 		Args:      map[string]any{},
 		Timestamp: time.Now().Unix(),
@@ -102,7 +102,7 @@ func TestSocketHandleConnRepliesAndCounts(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		cmd         types.Command
+		cmd         wire.Command
 		wantMessage string
 		wantCounted int64
 	}{
@@ -133,7 +133,7 @@ func TestSocketHandleConnRepliesAndCounts(t *testing.T) {
 			go func() {
 				defer close(done)
 
-				server.handleConnection(serverSide, true)
+				server.handleConnection(serverSide, TransportUnix)
 			}()
 
 			resp := exchangeSocketFixtureCommand(t, client, test.cmd)
@@ -160,7 +160,7 @@ func TestSocketHandleConnIgnoresGarbage(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		server.handleConnection(serverSide, true)
+		server.handleConnection(serverSide, TransportUnix)
 	}()
 
 	_, err := client.Write([]byte("not json\n"))
@@ -266,7 +266,7 @@ func TestSocketAcceptLoopExitsOnClose(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		server.acceptOnListener(listener, false)
+		server.acceptOnListener(listener, TransportTCP)
 	}()
 
 	err = listener.Close()

@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared/config"
 
 	"gopkg.in/yaml.v3"
@@ -56,7 +56,7 @@ const (
 
 // LoadConfig returns the daemon configuration: the defaults, overlaid with
 // the JSON at filePath when that file exists. A missing file is not an error.
-func LoadConfig(filePath string) (*types.DaemonConfig, error) {
+func LoadConfig(filePath string) (*wire.DaemonConfig, error) {
 	socketPath, logDir := defaultPaths(os.Geteuid(), os.UserHomeDir)
 	cfg := defaultDaemonConfig(socketPath, logDir)
 
@@ -89,8 +89,8 @@ func defaultPaths(euid int, homeDir func() (string, error)) (socketPath, logDir 
 }
 
 // defaultDaemonConfig returns the built-in configuration.
-func defaultDaemonConfig(socketPath, logDir string) *types.DaemonConfig {
-	return &types.DaemonConfig{
+func defaultDaemonConfig(socketPath, logDir string) *wire.DaemonConfig {
+	return &wire.DaemonConfig{
 		SocketPath:      socketPath,
 		SocketMode:      defaultSocketMode,
 		DockerSocket:    defaultDockerSocket,
@@ -113,7 +113,7 @@ func defaultDaemonConfig(socketPath, logDir string) *types.DaemonConfig {
 
 // overlayConfigFile decodes the JSON file at path over cfg, so fields the
 // file omits keep their defaults. A missing file leaves cfg unchanged.
-func overlayConfigFile(path string, cfg *types.DaemonConfig) (err error) {
+func overlayConfigFile(path string, cfg *wire.DaemonConfig) (err error) {
 	// #nosec G304 -- the path is the operator's own daemon config file.
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -147,7 +147,7 @@ func overlayConfigFile(path string, cfg *types.DaemonConfig) (err error) {
 // never from the client, so the client never invents its own secret.
 //
 // Returns true when a new secret was generated.
-func EnsureSecuritySecret(configPath string, cfg *types.DaemonConfig) (bool, error) {
+func EnsureSecuritySecret(configPath string, cfg *wire.DaemonConfig) (bool, error) {
 	if cfg.SecuritySecret != "" {
 		return false, nil
 	}
@@ -170,7 +170,7 @@ func EnsureSecuritySecret(configPath string, cfg *types.DaemonConfig) (bool, err
 }
 
 // persistConfig writes cfg as indented JSON to configPath, owner-only.
-func persistConfig(configPath string, cfg *types.DaemonConfig) error {
+func persistConfig(configPath string, cfg *wire.DaemonConfig) error {
 	err := os.MkdirAll(filepath.Dir(configPath), configDirMode)
 	if err != nil {
 		return fmt.Errorf("create config dir: %w", err)

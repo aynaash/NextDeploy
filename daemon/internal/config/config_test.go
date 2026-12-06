@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 var errNoHome = errors.New("no home")
@@ -214,7 +214,7 @@ func assertPersistedSecret(t *testing.T, path, secret string) {
 		t.Fatalf("read persisted config: %v", err)
 	}
 
-	var saved types.DaemonConfig
+	var saved wire.DaemonConfig
 
 	err = json.Unmarshal(data, &saved)
 	if err != nil {

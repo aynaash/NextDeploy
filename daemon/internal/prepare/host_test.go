@@ -14,15 +14,87 @@ import (
 // processes (sh, echo, sleep, chown on our own file) and paths under
 // t.TempDir(): nothing here needs root or the network.
 
+// testLocalHost uses timeout for every command, package managers included,
+// and a short grace period so a test never waits the production 30s.
 func testLocalHost(timeout time.Duration) *LocalHost {
-	return &LocalHost{timeout: timeout}
+	return &LocalHost{timeout: timeout, packageTimeout: timeout, waitDelay: time.Second}
 }
 
-func TestNewHostUsesTheDefaultCommandTimeout(t *testing.T) {
+func TestNewHostUsesTheDefaultCommandTimeouts(t *testing.T) {
 	t.Parallel()
 
-	if got := NewHost().timeout; got != defaultCommandTimeout {
-		t.Errorf("NewHost timeout = %s, want %s", got, defaultCommandTimeout)
+	host := NewHost()
+	if host.timeout != 10*time.Minute || host.packageTimeout != 30*time.Minute || host.waitDelay != 30*time.Second {
+		t.Errorf("NewHost = %+v, want 10m commands, 30m package managers, 30s grace", host)
+	}
+}
+
+func TestTimeoutForPackageManagers(t *testing.T) {
+	t.Parallel()
+
+	host := &LocalHost{timeout: time.Minute, packageTimeout: time.Hour, waitDelay: 0}
+
+	nodeScript := nodeInstallScript(PkgApt)
+	rpmNodeScript := nodeInstallScript(PkgDnf)
+
+	aptInstall, err := installCmd(PkgApt, "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, testCase := range []struct {
+		name  string
+		words []string
+		want  time.Duration
+	}{
+		{"apt-get run", []string{"apt-get", "install", "-y", "git"}, time.Hour},
+		{"dnf run", []string{"dnf", "install", "-y", "git"}, time.Hour},
+		{"yum run", []string{"yum", "makecache"}, time.Hour},
+		{"apt install script", []string{aptInstall}, time.Hour},
+		{"apt update script", []string{"DEBIAN_FRONTEND=noninteractive apt-get update -qq"}, time.Hour},
+		{"nodesource apt script", []string{nodeScript}, time.Hour},
+		{"nodesource rpm script", []string{rpmNodeScript}, time.Hour},
+		{"nodesource url alone", []string{"curl -fsSL https://deb.nodesource.com/setup_22.x | bash -"}, time.Hour},
+		{"systemctl", []string{"systemctl", "is-active", "--quiet", "caddy"}, time.Minute},
+		{"chown", []string{"chown", "nextdeploy:nextdeploy", "/opt/nextdeploy"}, time.Minute},
+		{"word containing apt", []string{"printf %s adapter"}, time.Minute},
+		{"path containing dnf", []string{"cat /etc/dnf-automatic.conf"}, time.Minute},
+	} {
+		if got := host.timeoutFor(testCase.words...); got != testCase.want {
+			t.Errorf("%s: timeoutFor(%q) = %s, want %s", testCase.name, testCase.words, got, testCase.want)
+		}
+	}
+}
+
+// A timed-out command gets SIGTERM first, so a package manager can finish or
+// roll back its transaction, and is only killed if it ignores it.
+func TestLocalHostSendsSIGTERMBeforeKill(t *testing.T) {
+	t.Parallel()
+
+	host := &LocalHost{timeout: 100 * time.Millisecond, packageTimeout: time.Minute, waitDelay: 5 * time.Second}
+
+	// The trap only fires on SIGTERM; SIGKILL could not print anything.
+	out, err := host.RunShell(`trap 'echo got-term; exit 0' TERM; while :; do sleep 0.05; done`)
+	if !strings.Contains(out, "got-term") {
+		t.Fatalf("output = %q, err = %v; want the TERM trap to run", out, err)
+	}
+}
+
+// A command that ignores SIGTERM is still stopped once waitDelay passes.
+func TestLocalHostKillsAfterWaitDelay(t *testing.T) {
+	t.Parallel()
+
+	host := &LocalHost{timeout: 50 * time.Millisecond, packageTimeout: time.Minute, waitDelay: 200 * time.Millisecond}
+
+	start := time.Now()
+
+	_, err := host.RunShell(`trap '' TERM; while :; do sleep 0.05; done`)
+	if err == nil {
+		t.Fatal("a command that ignores SIGTERM should still fail at the deadline")
+	}
+
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("command ran %s despite a 50ms timeout and 200ms grace", elapsed)
 	}
 }
 

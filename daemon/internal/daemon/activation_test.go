@@ -16,13 +16,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
-// These tests swap package path vars for temp dirs, so none of them run in
-// parallel. None of them may reload the host's Caddy. Rollback runs
+// Every sandbox handler works in its own temp tree. None of these tests may
+// reload the host's Caddy. Rollback runs
 // `caddy validate` on the main Caddyfile and only then `systemctl reload
 // caddy`; the sandbox's main Caddyfile does not exist, so validation always
 // fails first. requireNoReload asserts that before every rollback.
@@ -44,13 +45,14 @@ type sandbox struct {
 	ch   *CommandHandler
 }
 
-func setPath(t *testing.T, target *string, value string) {
-	t.Helper()
-
-	orig := *target
-	*target = value
-
-	t.Cleanup(func() { *target = orig })
+// sandboxPaths puts every daemon directory under root.
+func sandboxPaths(root string) *daemonPaths {
+	return &daemonPaths{
+		apps:          filepath.Join(root, "apps"),
+		uploads:       filepath.Join(root, "uploads"),
+		workTmp:       filepath.Join(root, "tmp"),
+		containerLogs: filepath.Join(root, "containers"),
+	}
 }
 
 // newSandbox points every path the handler touches at a fresh temp tree.
@@ -64,28 +66,25 @@ func newSandbox(t *testing.T) *sandbox {
 		t.Fatal(err)
 	}
 
-	setPath(t, &appsDir, filepath.Join(root, "apps"))
-	setPath(t, &uploadsDir, filepath.Join(root, "uploads"))
-	setPath(t, &workTmpDir, filepath.Join(root, "tmp"))
-	setPath(t, &containerLogDir, filepath.Join(root, "containers"))
-	setPath(t, &mainCaddyfilePath, filepath.Join(root, "Caddyfile"))
-	setPath(t, &secretsDir, filepath.Join(root, "secrets"))
+	paths := sandboxPaths(root)
 
-	for _, dir := range []string{appsDir, uploadsDir, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
+	for _, dir := range []string{paths.apps, paths.uploads, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
 		mustMkdir(t, dir)
 	}
 
-	sidecars := newSidecarManager(appsDir)
+	sidecars := newSidecarManagerAt(paths.apps)
 	sidecars.SetLogger(log.New(new(synchronizedBuffer), "", 0))
 	t.Cleanup(sidecars.Shutdown)
 
 	handler := new(CommandHandler)
-	handler.caddyManager = &CaddyManager{configDir: filepath.Join(root, "caddy")}
+	handler.paths = paths
+	handler.caddyManager = &CaddyManager{configDir: filepath.Join(root, "caddy"), mainCaddyfile: filepath.Join(root, "Caddyfile")}
 	handler.processManager = new(ProcessManager)
 	handler.processManager.systemdDir = filepath.Join(root, "systemd")
 	handler.sidecarManager = sidecars
 	handler.stateManager = NewStateManager(filepath.Join(root, "state", "state.json"))
 	handler.deployLocks = newAppLocker()
+	handler.secretsDir = filepath.Join(root, "secrets")
 
 	return &sandbox{root: root, ch: handler}
 }
@@ -99,19 +98,17 @@ func (sbx *sandbox) brokenCaddy() {
 
 // newRelease creates a release directory for testApp with a .next dist dir
 // and, when meta is non-nil, its metadata.json.
-func newRelease(t *testing.T, id string, meta *nextcore.NextCorePayload) string {
+func (sbx *sandbox) newRelease(t *testing.T, id string, meta *nextcore.NextCorePayload) string {
 	t.Helper()
 
-	dir := filepath.Join(appsDir, testApp, "releases", id)
+	dir := filepath.Join(sbx.ch.paths.apps, testApp, "releases", id)
 	mustMkdir(t, filepath.Join(dir, ".next"))
 
 	if meta == nil {
 		return dir
 	}
 
-	// readMetadata decodes this same type; its untagged nested config is
-	// already a recorded musttag finding there.
-	data, err := json.Marshal(meta) //nolint:musttag // mirrors what readMetadata decodes.
+	data, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,18 +130,18 @@ func linkCurrent(t *testing.T, releaseDir string) {
 
 // requireNoReload fails the test unless rollback is sure to stop at
 // `caddy validate`, before it could run `systemctl reload caddy`.
-func requireNoReload(t *testing.T) {
+func requireNoReload(t *testing.T, sbx *sandbox) {
 	t.Helper()
 
-	if exists(mainCaddyfilePath) {
-		t.Fatalf("%s exists: rollback could reach systemctl reload caddy", mainCaddyfilePath)
+	if exists(sbx.ch.caddyManager.mainCaddyfile) {
+		t.Fatalf("%s exists: rollback could reach systemctl reload caddy", sbx.ch.caddyManager.mainCaddyfile)
 	}
 }
 
 // activation returns a releaseActivation for testApp's release at releaseDir,
 // in the state newActivation leaves a first deploy in.
 func (sbx *sandbox) activation(releaseDir string) *releaseActivation {
-	appDir := filepath.Join(appsDir, testApp)
+	appDir := filepath.Join(sbx.ch.paths.apps, testApp)
 
 	ctx := new(ReleaseContext)
 	ctx.AppName = testApp
@@ -200,7 +197,7 @@ func mustWrite(t *testing.T, path, content string) {
 func readString(t *testing.T, path string) string {
 	t.Helper()
 
-	data, err := os.ReadFile(path) //nolint:gosec // G304: test temp file.
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,21 +307,21 @@ func TestRestoreAppSidecarSkipsAndRejects(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		setup   func(t *testing.T)
+		setup   func(t *testing.T, sbx *sandbox)
 		wantErr string // "" means (false, nil).
 	}{
 		{
 			name:    "no active release",
-			setup:   func(t *testing.T) { t.Helper() },
+			setup:   func(t *testing.T, _ *sandbox) { t.Helper() },
 			wantErr: "",
 		},
 		{
 			name: "current points outside releases",
-			setup: func(t *testing.T) {
+			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
-				mustMkdir(t, filepath.Join(appsDir, testApp))
+				mustMkdir(t, filepath.Join(sbx.ch.paths.apps, testApp))
 
-				err := os.Symlink(t.TempDir(), filepath.Join(appsDir, testApp, "current"))
+				err := os.Symlink(t.TempDir(), filepath.Join(sbx.ch.paths.apps, testApp, "current"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -333,33 +330,33 @@ func TestRestoreAppSidecarSkipsAndRejects(t *testing.T) {
 		},
 		{
 			name: "no metadata",
-			setup: func(t *testing.T) {
+			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
-				linkCurrent(t, newRelease(t, "r1", nil))
+				linkCurrent(t, sbx.newRelease(t, "r1", nil))
 			},
 			wantErr: "read active release metadata",
 		},
 		{
 			name: "sidecar disabled",
-			setup: func(t *testing.T) {
+			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
-				linkCurrent(t, newRelease(t, "r1", disabled))
+				linkCurrent(t, sbx.newRelease(t, "r1", disabled))
 			},
 			wantErr: "",
 		},
 		{
 			name: "export mode has no sidecar",
-			setup: func(t *testing.T) {
+			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
-				linkCurrent(t, newRelease(t, "r1", export))
+				linkCurrent(t, sbx.newRelease(t, "r1", export))
 			},
 			wantErr: "",
 		},
 		{
 			name: "no saved Node.js port",
-			setup: func(t *testing.T) {
+			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
-				linkCurrent(t, newRelease(t, "r1", enabledSidecarMeta()))
+				linkCurrent(t, sbx.newRelease(t, "r1", enabledSidecarMeta()))
 			},
 			wantErr: "read Node.js port",
 		},
@@ -368,7 +365,7 @@ func TestRestoreAppSidecarSkipsAndRejects(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			sbx := newSandbox(t)
-			test.setup(t)
+			test.setup(t, sbx)
 
 			changed, err := sbx.ch.restoreAppSidecar(testApp)
 			if changed {
@@ -394,7 +391,7 @@ func TestRestoreAppSidecarStopsSidecarWhenCaddyFails(t *testing.T) {
 	sbx := newSandbox(t)
 	sbx.brokenCaddy()
 
-	releaseDir := newRelease(t, "r1", enabledSidecarMeta())
+	releaseDir := sbx.newRelease(t, "r1", enabledSidecarMeta())
 	mustWrite(t, filepath.Join(releaseDir, nextdeployDir, "node.port"), strconv.Itoa(freePort(t)))
 	linkCurrent(t, releaseDir)
 
@@ -417,7 +414,7 @@ func TestRestoreAppSidecarConfiguresCaddy(t *testing.T) {
 	}
 
 	sbx := newSandbox(t)
-	releaseDir := newRelease(t, "r1", enabledSidecarMeta())
+	releaseDir := sbx.newRelease(t, "r1", enabledSidecarMeta())
 	mustWrite(t, filepath.Join(releaseDir, nextdeployDir, "node.port"), strconv.Itoa(freePort(t)))
 	linkCurrent(t, releaseDir)
 
@@ -432,6 +429,17 @@ func TestRestoreAppSidecarConfiguresCaddy(t *testing.T) {
 
 	if !exists(filepath.Join(sbx.ch.caddyManager.configDir, testApp+".caddy")) {
 		t.Error("Caddy fragment not written")
+	}
+}
+
+// A handler not built by NewCommandHandler has no updater and skips the check.
+func TestSelfUpdateInBackgroundWithoutUpdater(t *testing.T) {
+	t.Parallel()
+
+	select {
+	case <-new(CommandHandler).selfUpdateInBackground():
+	case <-time.After(time.Second):
+		t.Fatal("check without an updater did not finish at once")
 	}
 }
 
@@ -450,21 +458,19 @@ func TestSelfUpdateInBackground(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var gotVersion string
 
-			orig := selfUpdateDaemon
-			selfUpdateDaemon = func(version string) error {
+			handler := new(CommandHandler)
+			handler.selfUpdate = func(version string) error {
 				gotVersion = version
 
 				return test.err
 			}
-
-			t.Cleanup(func() { selfUpdateDaemon = orig })
 
 			logs := new(synchronizedBuffer)
 
 			log.SetOutput(logs)
 			t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-			<-selfUpdateInBackground()
+			<-handler.selfUpdateInBackground()
 
 			if gotVersion == "" {
 				t.Error("updater not called with the daemon version")
@@ -555,7 +561,7 @@ func writeTarGz(t *testing.T, path string, files map[string]string) {
 }
 
 func TestUnpackUploadRejectsBadPaths(t *testing.T) {
-	newSandbox(t)
+	sbx := newSandbox(t)
 
 	tests := []struct {
 		name    string
@@ -566,37 +572,37 @@ func TestUnpackUploadRejectsBadPaths(t *testing.T) {
 		{name: "outside uploads", args: map[string]any{"tarball": "/etc/passwd"}, wantErr: "within uploads directory"},
 		{
 			name:    "sibling dir sharing the prefix",
-			args:    map[string]any{"tarball": uploadsDir + "-other/app.tar.gz"},
+			args:    map[string]any{"tarball": sbx.ch.paths.uploads + "-other/app.tar.gz"},
 			wantErr: "within uploads directory",
 		},
 		{
 			name:    "climbs out with ..",
-			args:    map[string]any{"tarball": uploadsDir + "/../secrets/app.json"},
+			args:    map[string]any{"tarball": sbx.ch.paths.uploads + "/../secrets/app.json"},
 			wantErr: "within uploads directory",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, _, err := unpackUpload(test.args)
+			_, _, err := sbx.ch.unpackUpload(test.args)
 			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 				t.Fatalf("err = %v, want %q", err, test.wantErr)
 			}
 		})
 	}
 
-	if exists(workTmpDir) {
+	if exists(sbx.ch.paths.workTmp) {
 		t.Error("work dir created for a rejected upload")
 	}
 }
 
 func TestUnpackUploadExtracts(t *testing.T) {
-	newSandbox(t)
+	sbx := newSandbox(t)
 
-	tarball := filepath.Join(uploadsDir, "demo-1.tar.gz")
+	tarball := filepath.Join(sbx.ch.paths.uploads, "demo-1.tar.gz")
 	writeTarGz(t, tarball, map[string]string{"server.js": "hello"})
 
-	gotPath, tmpDir, err := unpackUpload(map[string]any{"tarball": tarball})
+	gotPath, tmpDir, err := sbx.ch.unpackUpload(map[string]any{"tarball": tarball})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,8 +611,8 @@ func TestUnpackUploadExtracts(t *testing.T) {
 		t.Errorf("tarball path = %q, want %q", gotPath, tarball)
 	}
 
-	if filepath.Dir(tmpDir) != workTmpDir {
-		t.Errorf("extracted to %q, want a dir under %q", tmpDir, workTmpDir)
+	if filepath.Dir(tmpDir) != sbx.ch.paths.workTmp {
+		t.Errorf("extracted to %q, want a dir under %q", tmpDir, sbx.ch.paths.workTmp)
 	}
 
 	if got := readString(t, filepath.Join(tmpDir, "server.js")); got != "hello" {
@@ -615,17 +621,17 @@ func TestUnpackUploadExtracts(t *testing.T) {
 }
 
 func TestUnpackUploadCleansUpFailedExtraction(t *testing.T) {
-	newSandbox(t)
+	sbx := newSandbox(t)
 
-	tarball := filepath.Join(uploadsDir, "demo-1.tar.gz")
+	tarball := filepath.Join(sbx.ch.paths.uploads, "demo-1.tar.gz")
 	mustWrite(t, tarball, "not a tarball")
 
-	_, _, err := unpackUpload(map[string]any{"tarball": tarball})
+	_, _, err := sbx.ch.unpackUpload(map[string]any{"tarball": tarball})
 	if err == nil || !strings.Contains(err.Error(), "extraction failed") {
 		t.Fatalf("err = %v, want an extraction failure", err)
 	}
 
-	left, err := os.ReadDir(workTmpDir)
+	left, err := os.ReadDir(sbx.ch.paths.workTmp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,9 +678,9 @@ func TestNewActivationFirstDeployReservesPort(t *testing.T) {
 
 func TestNewActivationRecordsLiveRelease(t *testing.T) {
 	sbx := newSandbox(t)
-	previous := newRelease(t, "r1", nil)
+	previous := sbx.newRelease(t, "r1", nil)
 	linkCurrent(t, previous)
-	mustWrite(t, filepath.Join(appsDir, testApp, "port"), "3000\n")
+	mustWrite(t, filepath.Join(sbx.ch.paths.apps, testApp, "port"), "3000\n")
 
 	port := freePort(t)
 	sbx.ch.stateManager.SetPort(testApp, port)
@@ -726,7 +732,7 @@ func TestNewActivationMovesOffBusyPort(t *testing.T) {
 func TestNewActivationFailsOnUnreadablePortFile(t *testing.T) {
 	sbx := newSandbox(t)
 	// A directory where the port file belongs cannot be read as a file.
-	mustMkdir(t, filepath.Join(appsDir, testApp, "port"))
+	mustMkdir(t, filepath.Join(sbx.ch.paths.apps, testApp, "port"))
 
 	_, err := sbx.ch.newActivation(newContext())
 	if err == nil || !strings.Contains(err.Error(), "current app port file") {
@@ -755,9 +761,9 @@ func TestFreePortReservationRunsOnce(t *testing.T) {
 
 func TestStartCandidateStopsOnBadSecrets(t *testing.T) {
 	sbx := newSandbox(t)
-	mustWrite(t, filepath.Join(secretsDir, testApp+".json"), "{not json")
+	mustWrite(t, filepath.Join(sbx.ch.secretsDir, testApp+".json"), "{not json")
 
-	act := sbx.activation(newRelease(t, "r1", nil))
+	act := sbx.activation(sbx.newRelease(t, "r1", nil))
 
 	err := act.startCandidate()
 	if err == nil || !strings.Contains(err.Error(), "render secrets env file") {
@@ -787,7 +793,7 @@ func TestStartCandidateStopsOnBadServiceConfig(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			sbx := newSandbox(t)
-			act := sbx.activation(newRelease(t, "r1", nil))
+			act := sbx.activation(sbx.newRelease(t, "r1", nil))
 			test.mutate(act.ctx)
 
 			err := act.startCandidate()
@@ -817,7 +823,7 @@ func TestStartCandidateWritesSecretsAndWaitsForHealth(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	releaseDir := newRelease(t, "r1", nil)
+	releaseDir := sbx.newRelease(t, "r1", nil)
 	act := sbx.activation(releaseDir)
 	act.ctx.OutputMode = "export"
 	act.ctx.DopplerToken = "dp.st.test"
@@ -850,7 +856,7 @@ func TestStartCandidateWritesSecretsAndWaitsForHealth(t *testing.T) {
 
 func TestPrepareCandidatePersistsPortAndStatic(t *testing.T) {
 	sbx := newSandbox(t)
-	releaseDir := newRelease(t, "r1", nil)
+	releaseDir := sbx.newRelease(t, "r1", nil)
 	mustWrite(t, filepath.Join(releaseDir, ".next", "static", "chunks", "app.js"), "js")
 
 	act := sbx.activation(releaseDir)
@@ -865,7 +871,7 @@ func TestPrepareCandidatePersistsPortAndStatic(t *testing.T) {
 		t.Errorf("node.port = %q", got)
 	}
 
-	shared := filepath.Join(appsDir, testApp, "shared_static", "chunks", "app.js")
+	shared := filepath.Join(sbx.ch.paths.apps, testApp, "shared_static", "chunks", "app.js")
 	if got := readString(t, shared); got != "js" {
 		t.Errorf("shared static = %q", got)
 	}
@@ -913,14 +919,14 @@ func TestStartSidecar(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			sbx := newSandbox(t)
-			releaseDir := newRelease(t, "r1", nil)
+			releaseDir := sbx.newRelease(t, "r1", nil)
 
 			act := sbx.activation(releaseDir)
 			act.ctx.Metadata = test.meta
 			act.ctx.OutputMode = test.outputMode
 			act.port = test.nodePort
 
-			act.startSidecar(filepath.Join(appsDir, testApp, "shared_static"))
+			act.startSidecar(filepath.Join(sbx.ch.paths.apps, testApp, "shared_static"))
 
 			if act.sidecarStarted != test.wantStarted || (act.sidecarPort > 0) != test.wantStarted {
 				t.Fatalf("started=%v port=%d, want started=%v", act.sidecarStarted, act.sidecarPort, test.wantStarted)
@@ -947,7 +953,7 @@ func TestSwitchTrafficStopsBeforeReload(t *testing.T) {
 			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
 
-				mainCaddyfilePath = filepath.Join(sbx.root, "missing", "Caddyfile")
+				sbx.ch.caddyManager.mainCaddyfile = filepath.Join(sbx.root, "missing", "Caddyfile")
 			},
 			wantErr: "update main Caddyfile",
 		},
@@ -972,10 +978,10 @@ func TestSwitchTrafficStopsBeforeReload(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			sbx := newSandbox(t)
-			previous := newRelease(t, "r0", nil)
+			previous := sbx.newRelease(t, "r0", nil)
 			linkCurrent(t, previous)
 
-			act := sbx.activation(newRelease(t, "r1", nil))
+			act := sbx.activation(sbx.newRelease(t, "r1", nil))
 			act.port = 4000
 
 			test.setup(t, sbx)
@@ -1044,7 +1050,7 @@ func TestAbortCaddy(t *testing.T) {
 			act.ctx.AppName = test.app
 			act.fragmentChanged = true // No previous fragment: restoring removes ours.
 
-			requireNoReload(t)
+			requireNoReload(t, sbx)
 
 			err := act.abortCaddy("Caddy validation failed", errBadDirective, test.linkErr)
 			for _, want := range test.want {
@@ -1066,7 +1072,7 @@ func TestAbortCaddy(t *testing.T) {
 
 func TestUndoRestoresPreviousState(t *testing.T) {
 	sbx := newSandbox(t)
-	releaseDir := newRelease(t, "r1", nil)
+	releaseDir := sbx.newRelease(t, "r1", nil)
 	act := sbx.activation(releaseDir)
 
 	// Steps that had run: a fragment was committed, the sidecar started,
@@ -1089,7 +1095,7 @@ func TestUndoRestoresPreviousState(t *testing.T) {
 
 	mustWrite(t, act.portFilePath, "4000\n")
 
-	requireNoReload(t)
+	requireNoReload(t, sbx)
 	act.undo()
 
 	if exists(fragment) {
@@ -1111,7 +1117,7 @@ func TestUndoRestoresPreviousState(t *testing.T) {
 
 func TestUndoRemovesPortFileOnFirstDeploy(t *testing.T) {
 	sbx := newSandbox(t)
-	act := sbx.activation(newRelease(t, "r1", nil))
+	act := sbx.activation(sbx.newRelease(t, "r1", nil))
 	mustWrite(t, act.portFilePath, "4000\n")
 
 	act.undo()
@@ -1168,6 +1174,65 @@ func TestSyncSharedStaticFailsWhenSharedPathIsAFile(t *testing.T) {
 	err := syncSharedStatic(source, filepath.Join(blocker, "shared_static"))
 	if err == nil || !strings.Contains(err.Error(), "shared static directory") {
 		t.Fatalf("err = %v, want a directory error", err)
+	}
+}
+
+// A stat error other than "does not exist" (here ENOTDIR, because a path
+// component is a regular file) must fail the sync instead of skipping it.
+func TestSyncSharedStaticFailsOnStatError(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	notADir := filepath.Join(root, "release")
+	mustWrite(t, notADir, "")
+
+	shared := filepath.Join(root, "shared_static")
+
+	err := syncSharedStatic(filepath.Join(notADir, "static"), shared)
+	if err == nil || !strings.Contains(err.Error(), "stat release static directory") {
+		t.Fatalf("err = %v, want a stat error", err)
+	}
+
+	if exists(shared) {
+		t.Error("shared static dir created despite the stat failure")
+	}
+}
+
+// A missing or dangling current link means "no active release". Any other
+// resolution failure (a symlink loop here) is reported with its cause.
+func TestActiveSidecarReleaseLinkErrors(t *testing.T) {
+	t.Parallel()
+
+	missing := t.TempDir()
+
+	dir, meta, err := activeSidecarRelease(missing)
+	if err != nil || meta != nil || dir != "" {
+		t.Errorf("no current link = (%q, %v, %v), want nothing to restore", dir, meta, err)
+	}
+
+	dangling := t.TempDir()
+	mustSymlink(t, filepath.Join(dangling, "releases", "gone"), filepath.Join(dangling, "current"))
+
+	dir, meta, err = activeSidecarRelease(dangling)
+	if err != nil || meta != nil || dir != "" {
+		t.Errorf("dangling link = (%q, %v, %v), want nothing to restore", dir, meta, err)
+	}
+
+	loop := t.TempDir()
+	mustSymlink(t, filepath.Join(loop, "current"), filepath.Join(loop, "current"))
+
+	_, meta, err = activeSidecarRelease(loop)
+	if err == nil || meta != nil || !strings.Contains(err.Error(), "resolve active release") {
+		t.Errorf("symlink loop: meta=%v err=%v, want a resolve error", meta, err)
+	}
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+
+	err := os.Symlink(target, link)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1229,7 +1294,7 @@ func TestRetirePreviousRelease(t *testing.T) {
 	// Seven releases; ids sort in deploy order. The newest is live.
 	dirs := make([]string, 0, 7)
 	for i := 1; i <= 7; i++ {
-		dirs = append(dirs, newRelease(t, "100"+strconv.Itoa(i)+"-abc", nil))
+		dirs = append(dirs, sbx.newRelease(t, "100"+strconv.Itoa(i)+"-abc", nil))
 	}
 
 	previous, current := dirs[5], dirs[6]
@@ -1246,15 +1311,16 @@ func TestRetirePreviousRelease(t *testing.T) {
 	liveUnit := filepath.Join(sbx.ch.processManager.systemdDir, "nextdeploy-demo-r7.service")
 	mustWrite(t, liveUnit, "")
 
-	tarball := filepath.Join(uploadsDir, "demo-7.tar.gz")
+	tarball := filepath.Join(sbx.ch.paths.uploads, "demo-7.tar.gz")
 	mustWrite(t, tarball, "")
 
-	ctx := newContext()
-	ctx.ReleaseDir = current
-	ctx.ReleaseID = filepath.Base(current)
-	ctx.TarballPath = tarball
+	act := sbx.activation(current)
+	act.ctx.TarballPath = tarball
+	act.previousTarget = previous
+	act.serviceName = filepath.Base(liveUnit)
+	act.sidecarStarted = true
 
-	sbx.ch.retirePreviousRelease(ctx, previous, filepath.Base(liveUnit), true)
+	act.retirePreviousRelease()
 
 	if sbx.sidecarRunning(previous) {
 		t.Error("previous release's sidecar still running")
@@ -1264,7 +1330,7 @@ func TestRetirePreviousRelease(t *testing.T) {
 		t.Error("live release's sidecar was stopped")
 	}
 
-	left, err := os.ReadDir(filepath.Join(appsDir, testApp, "releases"))
+	left, err := os.ReadDir(filepath.Join(sbx.ch.paths.apps, testApp, "releases"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1284,18 +1350,16 @@ func TestRetirePreviousRelease(t *testing.T) {
 
 func TestRetirePreviousReleaseStopsDisabledSidecar(t *testing.T) {
 	sbx := newSandbox(t)
-	current := newRelease(t, "r1", nil)
+	current := sbx.newRelease(t, "r1", nil)
 
 	_, err := sbx.ch.sidecarManager.Upsert(testApp, current, "", 3000, enabledSidecarMeta())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// First deploy (no previous release) with the sidecar now turned off.
-	ctx := newContext()
-	ctx.ReleaseDir = current
-
-	sbx.ch.retirePreviousRelease(ctx, "", "", false)
+	// First deploy (no previous release) with the sidecar now turned off:
+	// previousTarget, serviceName and sidecarStarted keep their zero values.
+	sbx.activation(current).retirePreviousRelease()
 
 	if sbx.sidecarRunning(current) {
 		t.Error("sidecar still running although this release disables it")
@@ -1303,38 +1367,38 @@ func TestRetirePreviousReleaseStopsDisabledSidecar(t *testing.T) {
 }
 
 func TestRemoveUploadArtifacts(t *testing.T) {
-	newSandbox(t)
+	sbx := newSandbox(t)
 
 	for _, name := range []string{"demo-1.tar.gz", "demo-2.tar.gz", "other-1.tar.gz"} {
-		mustWrite(t, filepath.Join(uploadsDir, name), "")
+		mustWrite(t, filepath.Join(sbx.ch.paths.uploads, name), "")
 	}
 
-	removeUploadArtifacts(testApp)
+	sbx.ch.removeUploadArtifacts(testApp)
 
 	for name, want := range map[string]bool{"demo-1.tar.gz": false, "demo-2.tar.gz": false, "other-1.tar.gz": true} {
-		if got := exists(filepath.Join(uploadsDir, name)); got != want {
+		if got := exists(filepath.Join(sbx.ch.paths.uploads, name)); got != want {
 			t.Errorf("%s present = %v, want %v", name, got, want)
 		}
 	}
 
-	setPath(t, &uploadsDir, filepath.Join(t.TempDir(), "missing"))
-	removeUploadArtifacts(testApp) // No uploads dir: nothing to do, no panic.
+	sbx.ch.paths.uploads = filepath.Join(t.TempDir(), "missing")
+	sbx.ch.removeUploadArtifacts(testApp) // No uploads dir: nothing to do, no panic.
 }
 
 func TestRemoveLogArtifacts(t *testing.T) {
-	newSandbox(t)
+	sbx := newSandbox(t)
 
-	mustWrite(t, filepath.Join(containerLogDir, "demo.log"), "")
-	mustWrite(t, filepath.Join(containerLogDir, testApp, "out.log"), "")
-	mustWrite(t, filepath.Join(containerLogDir, "other.log"), "")
+	mustWrite(t, filepath.Join(sbx.ch.paths.containerLogs, "demo.log"), "")
+	mustWrite(t, filepath.Join(sbx.ch.paths.containerLogs, testApp, "out.log"), "")
+	mustWrite(t, filepath.Join(sbx.ch.paths.containerLogs, "other.log"), "")
 
-	removeLogArtifacts(testApp)
+	sbx.ch.removeLogArtifacts(testApp)
 
 	for name, want := range map[string]bool{"demo.log": false, testApp: false, "other.log": true} {
-		if got := exists(filepath.Join(containerLogDir, name)); got != want {
+		if got := exists(filepath.Join(sbx.ch.paths.containerLogs, name)); got != want {
 			t.Errorf("%s present = %v, want %v", name, got, want)
 		}
 	}
 
-	removeLogArtifacts("never-existed") // Nothing there: no error, no panic.
+	sbx.ch.removeLogArtifacts("never-existed") // Nothing there: no error, no panic.
 }

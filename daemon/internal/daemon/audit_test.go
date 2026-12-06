@@ -66,14 +66,20 @@ func TestAuditLoggerAppendsJSONLines(t *testing.T) {
 	logger := NewAuditLogger(path)
 
 	fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	logger.Log(AuditEntry{
+	logger.Log(&AuditEntry{
 		Timestamp: fixed, CommandType: "ship", ClientIdentity: "local-unix-socket",
 		Result: "true", ErrorDetails: "", Args: nil,
 	})
-	logger.Log(AuditEntry{
+	unstamped := &AuditEntry{
 		Timestamp: time.Time{}, CommandType: "status", ClientIdentity: "10.0.0.1:5555",
 		Result: "false", ErrorDetails: "boom", Args: map[string]any{"appName": "shop"},
-	})
+	}
+	logger.Log(unstamped)
+
+	// Log stamps the written record, not the caller's entry.
+	if !unstamped.Timestamp.IsZero() {
+		t.Errorf("Log modified the caller's entry: %v", unstamped.Timestamp)
+	}
 
 	entries := readAuditFixtureEntries(t, path)
 	if len(entries) != 2 {
@@ -107,7 +113,7 @@ func TestAuditLoggerReportsFailuresWithoutPanicking(t *testing.T) {
 		t.Fatalf("directory failure not logged: %q", logs.String())
 	}
 
-	logger.Log(AuditEntry{
+	logger.Log(&AuditEntry{
 		Timestamp: time.Time{}, CommandType: "ship", ClientIdentity: "x",
 		Result: "true", ErrorDetails: "", Args: nil,
 	})
@@ -116,7 +122,7 @@ func TestAuditLoggerReportsFailuresWithoutPanicking(t *testing.T) {
 		t.Fatalf("open failure not logged: %q", logs.String())
 	}
 
-	logger.Log(AuditEntry{
+	logger.Log(&AuditEntry{
 		Timestamp: time.Time{}, CommandType: "ship", ClientIdentity: "x",
 		Result: "true", ErrorDetails: "", Args: make(chan int),
 	})

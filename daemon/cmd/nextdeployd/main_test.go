@@ -19,7 +19,7 @@ import (
 
 	daemoniclient "github.com/aynaash/nextdeploy/daemon/internal/client"
 	"github.com/aynaash/nextdeploy/daemon/internal/prepare"
-	daemontypes "github.com/aynaash/nextdeploy/daemon/internal/types"
+	daemonwire "github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/hostsec"
 	"github.com/aynaash/nextdeploy/shared/traffic"
@@ -61,7 +61,7 @@ func (b *syncBuffer) String() string {
 // sentCommands records what the fake daemon client was asked to send.
 type sentCommands struct {
 	configs  []daemoniclient.ClientConfig
-	commands []daemontypes.Command
+	commands []daemonwire.Command
 }
 
 // testCLI is a cli wired to buffers and fakes: nothing touches the real
@@ -73,7 +73,7 @@ type testCLI struct {
 	errs *syncBuffer
 	home string
 	sent *sentCommands
-	resp *daemontypes.Response
+	resp *daemonwire.Response
 }
 
 func newTestCLI(t *testing.T) *testCLI {
@@ -91,7 +91,7 @@ func newTestCLI(t *testing.T) *testCLI {
 		errs: errs,
 		home: home,
 		sent: &sentCommands{configs: nil, commands: nil},
-		resp: &daemontypes.Response{Success: true, Message: "ok", Data: nil},
+		resp: &daemonwire.Response{Success: true, Message: "ok", Data: nil},
 	}
 
 	wired := app.cli
@@ -106,14 +106,14 @@ func newTestCLI(t *testing.T) *testCLI {
 	wired.now = func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) }
 	wired.geoDBPath = filepath.Join(tmp, "missing.mmdb")
 	wired.followPoll = 5 * time.Millisecond
-	wired.loadConfig = func(string) (*daemontypes.DaemonConfig, error) {
-		cfg := new(daemontypes.DaemonConfig)
+	wired.loadConfig = func(string) (*daemonwire.DaemonConfig, error) {
+		cfg := new(daemonwire.DaemonConfig)
 		cfg.SecuritySecret, cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile = "s3cret", "cert", "key", "ca"
 
 		return cfg, nil
 	}
-	wired.sendCommand = func(cfg daemoniclient.ClientConfig, cmd daemontypes.Command) (*daemontypes.Response, error) {
-		app.sent.configs = append(app.sent.configs, cfg)
+	wired.sendCommand = func(cfg *daemoniclient.ClientConfig, cmd daemonwire.Command) (*daemonwire.Response, error) {
+		app.sent.configs = append(app.sent.configs, *cfg)
 		app.sent.commands = append(app.sent.commands, cmd)
 
 		return app.resp, nil
