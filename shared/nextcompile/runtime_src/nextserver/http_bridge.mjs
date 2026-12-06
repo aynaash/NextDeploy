@@ -15,6 +15,9 @@ import { EventEmitter } from "node:events";
 const Buffer = /** @type {BufferConstructor} */ (NodeBuffer);
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+// Bytes waiting for the consumer before write() reports backpressure
+// (Node's default writableHighWaterMark).
+const WRITE_HIGH_WATER_MARK = 16 * 1024;
 
 /**
  * The socket fields Next.js reads from `req.socket` / `req.connection`.
@@ -193,8 +196,12 @@ export function requestToIncomingMessage(request) {
  * Promise<Response> that resolves as soon as headers are flushed (so
  * streaming bodies begin transmitting immediately).
  *
- * Backpressure follows Node: `write()` returns false once the Web stream's
- * queue is full, and `drain` is emitted when the consumer pulls again.
+ * Backpressure follows Node: written chunks wait in a local queue that the
+ * Web stream pulls from; `write()` returns false once WRITE_HIGH_WATER_MARK
+ * bytes are waiting, and `drain` is emitted when the consumer has pulled
+ * them all. Chunks are only handed to the stream inside pull(), because
+ * workerd (unlike Node) does not call pull() again after chunks are enqueued
+ * from outside it, so a pull()-only drain signal never fired there.
  *
  * @param {string} [method]
  * @returns {{ res: StreamingServerResponse, responsePromise: Promise<Response> }}
@@ -211,8 +218,16 @@ export function createStreamingServerResponse(method = "GET") {
   let destroyed = false;
   /** @type {ReadableStreamDefaultController<Uint8Array> | null} */
   let streamController = null;
+  // No more chunks are accepted (ended, destroyed, cancelled or null body).
   let streamClosed = false;
+  // The Web stream has been closed or errored.
+  let streamFinished = false;
   let needDrain = false;
+  /** @type {Uint8Array[]} */
+  const pending = [];
+  let pendingBytes = 0;
+  /** @type {(() => void) | null} */
+  let wakePull = null;
   /** @type {Map<string, { name: string, value: HeaderValue }>} */
   const headerMap = new Map(); // lowerName -> { name, value }
 
@@ -229,17 +244,39 @@ export function createStreamingServerResponse(method = "GET") {
     start(controller) {
       streamController = controller;
     },
-    pull() {
-      // The consumer wants more: a writer that saw write() return false may
-      // continue.
+    /** @param {ReadableStreamDefaultController<Uint8Array>} controller */
+    async pull(controller) {
+      if (pending.length === 0 && !streamClosed) {
+        // Wait for the next write, end or destroy.
+        await new Promise((resolve) => {
+          wakePull = () => {
+            resolve(undefined);
+          };
+        });
+        wakePull = null;
+      }
+      if (streamFinished) return;
+      for (const chunk of pending.splice(0)) {
+        controller.enqueue(chunk);
+      }
+      pendingBytes = 0;
+      if (streamClosed) {
+        finishStream();
+        return;
+      }
       if (needDrain) {
+        // The consumer has taken everything that was waiting.
         needDrain = false;
         emitter.emit("drain");
       }
     },
     cancel() {
       streamClosed = true;
+      streamFinished = true;
       destroyed = true;
+      pending.length = 0;
+      pendingBytes = 0;
+      wakePull?.();
       emitter.emit("close");
     },
   });
@@ -319,18 +356,30 @@ export function createStreamingServerResponse(method = "GET") {
     if (streamClosed || method === "HEAD" || NULL_BODY_STATUSES.has(statusCode)) return;
     const bytes = toUint8Array(chunk, encoding);
     if (bytes && bytes.byteLength > 0) {
-      streamController?.enqueue(bytes);
+      pending.push(bytes);
+      pendingBytes += bytes.byteLength;
+      wakePull?.();
     }
   }
 
-  function closeStream() {
-    if (streamClosed) return;
-    streamClosed = true;
+  function finishStream() {
+    if (streamFinished) return;
+    streamFinished = true;
     try {
       streamController?.close();
     } catch {
       // Already closed/errored
     }
+  }
+
+  /** No more chunks: the stream closes once the waiting ones are pulled. */
+  function closeStream() {
+    if (streamClosed) return;
+    streamClosed = true;
+    if (pending.length === 0) {
+      finishStream();
+    }
+    wakePull?.();
   }
 
   /**
@@ -477,8 +526,8 @@ export function createStreamingServerResponse(method = "GET") {
           if (!headersSent) commitHeaders();
           enqueueChunk(chunk, encoding);
           if (cb) queueMicrotask(cb);
-          if (!streamController || streamClosed) return true;
-          const ok = (streamController.desiredSize ?? 1) > 0;
+          if (streamClosed) return true;
+          const ok = pendingBytes < WRITE_HIGH_WATER_MARK;
           if (!ok) needDrain = true;
           return ok;
         },
@@ -525,8 +574,12 @@ export function createStreamingServerResponse(method = "GET") {
         /** @param {unknown} [err] */
         destroy(err) {
           destroyed = true;
-          if (!streamClosed) {
+          if (!streamFinished) {
             streamClosed = true;
+            streamFinished = true;
+            pending.length = 0;
+            pendingBytes = 0;
+            wakePull?.();
             try {
               if (err) {
                 streamController?.error(err);

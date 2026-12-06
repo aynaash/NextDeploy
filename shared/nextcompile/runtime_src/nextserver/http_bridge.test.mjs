@@ -134,32 +134,40 @@ void test("write() returning false is followed by 'drain' once the consumer read
   res.on("drain", () => {
     drains++;
   });
-  // Nobody is reading yet, so the stream's queue fills and write() reports
+  const big = "x".repeat(20 * 1024);
+  // Nobody is reading yet: past the high-water mark write() reports
   // backpressure, as Node's ServerResponse does.
-  res.write("a");
-  const ok = res.write("b");
-  assert.equal(ok, false);
+  assert.equal(res.write("small"), true);
+  assert.equal(res.write(big), false);
   assert.equal(drains, 0);
 
-  const reader = readerOf(await responsePromise);
-  await reader.read();
-  await reader.read();
-  assert.equal(drains, 1);
-
-  // A pipeToNodeResponse-style writer that waits for drain can finish: the
-  // drain comes once the queued chunks are consumed.
+  // A pipeToNodeResponse-style writer waits for drain; it comes once the
+  // consumer has taken what was waiting.
   const drained = new Promise((resolve) => {
     res.once("drain", resolve);
   });
-  res.write("c");
-  assert.equal(res.write("d"), false);
+  const reader = readerOf(await responsePromise);
   const decoder = new TextDecoder();
-  assert.equal(decoder.decode((await reader.read()).value), "c");
-  assert.equal(decoder.decode((await reader.read()).value), "d");
+  let received = "";
+  while (received.length < big.length + 5) {
+    const { done, value } = await reader.read();
+    assert.equal(done, false);
+    received += decoder.decode(value);
+  }
   await drained;
-  assert.equal(drains, 2);
-  res.end();
-  assert.equal((await reader.read()).done, true);
+  assert.equal(drains, 1);
+  assert.equal(received, "small" + big);
+
+  // Chunks still waiting when end() is called are delivered before close.
+  res.write(big);
+  res.end("tail");
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    rest += decoder.decode(value);
+  }
+  assert.equal(rest, big + "tail");
 });
 
 void test("an invalid header value resolves a 500 instead of hanging (bug: response promise never settled)", async () => {

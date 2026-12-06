@@ -44,7 +44,7 @@ import { loadBuiltinModule } from "./builtin_registry.mjs";
  * }} DriverManifest
  */
 
-/** @typedef {{ waitUntil: (p: Promise<unknown>) => void, passThroughOnException?: () => void }} WorkerContext */
+/** @typedef {import("../context.mjs").WorkerCtx} WorkerContext */
 
 /** @typedef {(request: Request, env: Record<string, unknown>, ctx: WorkerContext | null | undefined, protection: unknown) => Promise<Response | null | undefined>} GuardFn */
 
