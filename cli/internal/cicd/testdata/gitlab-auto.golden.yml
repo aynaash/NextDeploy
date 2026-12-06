@@ -27,7 +27,7 @@ default:
       - node_modules/
 
 variables:
-  CLI_VERSION: "v1.3.0"
+  CLI_VERSION: "{{CLI_VERSION}}"
   NEXTDEPLOY_TARGET_TYPE: ""
 
 deploy:

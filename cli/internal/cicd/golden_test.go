@@ -4,11 +4,17 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 // goldenFileMode is the permission for rewritten golden files.
 const goldenFileMode = 0o600
+
+// goldenVersion stands in for CLIVersion in golden files. release-please bumps
+// CLIVersion on every release but never the golden files, so pinning the real
+// version made each release's own test run fail (v2.0.0 did).
+const goldenVersion = "{{CLI_VERSION}}"
 
 // compareGolden checks got against testdata/<file>. Run with
 // UPDATE_GOLDEN=1 to rewrite the file after an intended change.
@@ -18,6 +24,8 @@ const goldenFileMode = 0o600
 // these golden files are what proves that.
 func compareGolden(t *testing.T, file, got string) {
 	t.Helper()
+
+	got = strings.ReplaceAll(got, CLIVersion, goldenVersion)
 
 	path := filepath.Join("testdata", file)
 
