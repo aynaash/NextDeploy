@@ -67,7 +67,7 @@ test("findFiles dedupes overlapping globs", () => {
 });
 
 test("nodeTestArgs adds coverage flags and an lcov reporter only with coverage", () => {
-  assert.deepEqual(nodeTestArgs(["a.test.mjs"], { coverage: false }), ["--test", "a.test.mjs"]);
+  assert.deepEqual(nodeTestArgs(["a.test.mjs"], { coverage: false }), ["--test", "--test-timeout=60000", "a.test.mjs"]);
   const cov = nodeTestArgs(["a.test.mjs"], { coverage: true });
   assert.ok(cov.includes("--experimental-test-coverage"));
   assert.ok(cov.includes("--test-coverage-include-all"));
@@ -123,7 +123,7 @@ test("main: kumo refuses to run without KUMO_ENDPOINT", () => {
     assert.equal(f.runs.length, 0);
     const g = fakeIO(dir, { KUMO_ENDPOINT: "http://127.0.0.1:1" });
     assert.equal(main(["kumo"], g.io), 0);
-    assert.deepEqual(g.runs[0], ["--test", "internal/packaging/runtime/bridge.kumo.test.js"]);
+    assert.deepEqual(g.runs[0], ["--test", "--test-timeout=60000", "internal/packaging/runtime/bridge.kumo.test.js"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

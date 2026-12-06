@@ -69,6 +69,9 @@ export function suiteFiles(suite, cwd) {
   return findFiles(UNIT_GLOBS, cwd).filter((f) => !isKumoTest(f));
 }
 
+/** Per-test timeout in milliseconds: a hung test fails instead of holding the run. */
+export const TEST_TIMEOUT_MS = 60_000;
+
 /**
  * Arguments for `node --test`.
  * @param {string[]} files
@@ -76,7 +79,7 @@ export function suiteFiles(suite, cwd) {
  * @returns {string[]}
  */
 export function nodeTestArgs(files, o) {
-  const args = ["--test"];
+  const args = ["--test", `--test-timeout=${String(TEST_TIMEOUT_MS)}`];
   if (o.coverage) {
     args.push("--experimental-test-coverage", "--test-coverage-include-all");
     for (const g of COVERAGE_INCLUDE) args.push(`--test-coverage-include=${g}`);

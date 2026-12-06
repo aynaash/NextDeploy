@@ -17,7 +17,7 @@
     "ratchet:record": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs record",
     "test:tools": "node tools/jsenv/check-node.mjs && node --test tools/jsratchet/ tools/jsenv/",
     "test": "node tools/jsenv/check-node.mjs && node tools/jstest/jstest.mjs unit",
-    "test:workerd": "node tools/jsenv/check-node.mjs && node --test test/workerd/workerd.suite.mjs",
+    "test:workerd": "node tools/jsenv/check-node.mjs && node --test --test-timeout=120000 test/workerd/workerd.suite.mjs",
     "test:coverage": "node tools/jsenv/check-node.mjs && node tools/jstest/jstest.mjs unit --coverage",
     "coverage:ratchet": "npm run test:coverage && node tools/jscovratchet/jscovratchet.mjs check",
     "coverage:bump": "npm run test:coverage && node tools/jscovratchet/jscovratchet.mjs bump",

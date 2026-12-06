@@ -139,6 +139,7 @@ jobs:
     # sees all results at once.
     name: JS Runtime
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       kumo:
         # Local AWS emulator (github.com/sivchari/kumo) for the Go tests tagged
