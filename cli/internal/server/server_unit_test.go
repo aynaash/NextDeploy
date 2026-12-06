@@ -749,12 +749,9 @@ func TestCloseOnContextCancellationLogsCloseError(t *testing.T) {
 func TestFinishUpload(t *testing.T) {
 	t.Parallel()
 
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-
 	tests := []struct {
 		name        string
-		ctx         context.Context //nolint:containedctx // table-driven test input, not stored beyond the case.
+		canceled    bool
 		copyErr     error
 		closeErr    error
 		removeErr   error
@@ -762,26 +759,26 @@ func TestFinishUpload(t *testing.T) {
 		wantRemoved bool
 	}{
 		{
-			name: "success", ctx: context.Background(),
+			name: "success", canceled: false,
 			copyErr: nil, closeErr: nil, removeErr: nil, wantErr: nil, wantRemoved: false,
 		},
 		{
-			name: "copy error removes partial file", ctx: context.Background(),
+			name: "copy error removes partial file", canceled: false,
 			copyErr: errTestWrite, closeErr: nil, removeErr: errTestRemove,
 			wantErr: []error{errTestWrite, errTestRemove}, wantRemoved: true,
 		},
 		{
-			name: "copy error after cancel keeps file", ctx: canceled,
+			name: "copy error after cancel keeps file", canceled: true,
 			copyErr: errTestWrite, closeErr: nil, removeErr: nil,
 			wantErr: []error{context.Canceled, errTestWrite}, wantRemoved: false,
 		},
 		{
-			name: "close error", ctx: context.Background(),
+			name: "close error", canceled: false,
 			copyErr: nil, closeErr: errTestClose, removeErr: nil,
 			wantErr: []error{errTestClose}, wantRemoved: false,
 		},
 		{
-			name: "canceled after complete copy removes file", ctx: canceled,
+			name: "canceled after complete copy removes file", canceled: true,
 			copyErr: nil, closeErr: nil, removeErr: nil,
 			wantErr: []error{context.Canceled}, wantRemoved: true,
 		},
@@ -808,7 +805,15 @@ func TestFinishUpload(t *testing.T) {
 				total:      2,
 			}
 
-			err := finishUpload(test.ctx, res, remove)
+			ctx := t.Context()
+			if test.canceled {
+				canceledCtx, cancel := context.WithCancel(ctx)
+				cancel()
+
+				ctx = canceledCtx
+			}
+
+			err := finishUpload(ctx, res, remove)
 			if len(test.wantErr) == 0 && err != nil {
 				t.Fatalf("finishUpload = %v, want nil", err)
 			}
