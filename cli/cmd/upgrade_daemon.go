@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,9 +98,25 @@ func runUpgradeDaemon() error {
 	return upgradeInstallDaemon(log, newBin, latest.TagName)
 }
 
+// upgradeDaemonFetchers are the release download and extract steps. Real runs
+// use shared/updater; tests pass fakes so no network is needed.
+type upgradeDaemonFetchers struct {
+	download func(version, binaryName, destPath string, opts *updater.UpdateOptions) error
+	extract  func(archivePath, binaryName, destPath string) error
+}
+
 // upgradeFetchDaemon downloads the release archive for tag into tmpDir and
 // extracts the daemon binary from it. It returns the binary's local path.
 func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) {
+	return upgradeFetchDaemonWith(log, tmpDir, tag, upgradeDaemonFetchers{
+		download: updater.DownloadBinaryForCLI,
+		extract:  updater.ExtractBinaryForCLI,
+	})
+}
+
+// upgradeFetchDaemonWith is upgradeFetchDaemon with its download and extract
+// steps passed in.
+func upgradeFetchDaemonWith(log *shared.Logger, tmpDir, tag string, fetch upgradeDaemonFetchers) (string, error) {
 	// Detect platform (assuming linux/amd64 for VPS for now, we can enhance this)
 	// Usually VPS are linux/amd64.
 	binaryBase := "nextdeployd"
@@ -119,7 +136,7 @@ func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) 
 	fmt.Printf("📥 Downloading %s...\n", archiveName)
 
 	// Reuses the download logic from shared/updater, adapted for CLI use.
-	err := updater.DownloadBinaryForCLI(tag, archiveName, archivePath, opts)
+	err := fetch.download(tag, archiveName, archivePath, opts)
 	if err != nil {
 		log.Error("Download failed: %v", err)
 
@@ -128,7 +145,7 @@ func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) 
 
 	fmt.Println("📦 Extracting binary...")
 
-	err = updater.ExtractBinaryForCLI(archivePath, binaryBase, newBin)
+	err = fetch.extract(archivePath, binaryBase, newBin)
 	if err != nil {
 		log.Error("Extraction failed: %v", err)
 
@@ -150,6 +167,20 @@ func upgradeInstallDaemon(log *shared.Logger, newBin, tag string) error {
 	}
 	defer upgradeCloseSSH(log, srv)
 
+	return upgradeInstallOn(log, srv, newBin, tag)
+}
+
+// upgradeDaemonServer is the part of *server.ServerStruct the daemon install
+// uses once connected. Tests pass a fake.
+type upgradeDaemonServer interface {
+	GetDeploymentServer() (string, error)
+	UploadFile(ctx context.Context, serverName, localPath, remotePath string) error
+	ExecuteCommand(ctx context.Context, serverName, command string, stream io.Writer) (string, error)
+}
+
+// upgradeInstallOn uploads newBin over an open connection, moves it into
+// place and restarts the daemon, then reports the upgrade to tag.
+func upgradeInstallOn(log *shared.Logger, srv upgradeDaemonServer, newBin, tag string) error {
 	deploymentServer, err := srv.GetDeploymentServer()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
@@ -204,7 +235,7 @@ func upgradeRemoveTempDir(log *shared.Logger, tmpDir string) {
 
 // upgradeCloseSSH closes the SSH connection once the upgrade is done. The
 // work has finished by then, so a close failure is only logged at debug level.
-func upgradeCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+func upgradeCloseSSH(log *shared.Logger, srv interface{ CloseSSHConnection() error }) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("Failed to close SSH connection: %v", err)

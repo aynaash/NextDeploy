@@ -494,9 +494,21 @@ func devBindings(cfg *config.NextDeployConfig) *config.CFBindings {
 	return cfg.Serverless.Cloudflare.Bindings
 }
 
+// devAbsPath returns path made absolute. filepath.Abs only fails when the
+// working directory can't be read; then path is returned as given, which the
+// child process resolves against the same working directory.
+func devAbsPath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+
+	return abs
+}
+
 func buildDevEnv(base []string, wranglerPath, preloadPath string, cfg *config.NextDeployConfig) []string {
-	absWrangler, _ := filepath.Abs(wranglerPath)
-	absPreload, _ := filepath.Abs(preloadPath)
+	absWrangler := devAbsPath(wranglerPath)
+	absPreload := devAbsPath(preloadPath)
 
 	out := append([]string(nil), base...)
 	out = append(out, "NEXTDEPLOY_DEV_CONFIG="+absWrangler)

@@ -88,6 +88,13 @@ func runPlan(opts *planOptions) error {
 		return exitWith(1)
 	}
 
+	return planReport(log, result, opts)
+}
+
+// planReport prints result as text or --json and returns the exit code the
+// plan calls for: 2 on immutable drift, or on any change with
+// --detailed-exitcode.
+func planReport(log *shared.Logger, result *serverless.PlanResult, opts *planOptions) error {
 	if opts.json {
 		data, err := json.MarshalIndent(result, "", "  ")
 		if err != nil {

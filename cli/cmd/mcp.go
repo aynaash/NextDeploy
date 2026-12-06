@@ -293,7 +293,12 @@ func (s *mcpServer) write(resp rpcResponse) {
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
 
-	_, _ = s.out.Write(append(data, '\n'))
+	_, err = s.out.Write(append(data, '\n'))
+	if err != nil {
+		// stdout is the protocol channel, so the failure can only be reported
+		// on stderr, which MCP clients show as the server log.
+		fmt.Fprintf(os.Stderr, "nextdeploy mcp: write response: %v\n", err)
+	}
 }
 
 func (s *mcpServer) sendResult(id json.RawMessage, result any) {
