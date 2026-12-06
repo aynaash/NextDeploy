@@ -50,8 +50,9 @@ func TestSignAndVerify_Errors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Sign(data, priv[:10]); err == nil {
-		t.Fatal("Sign should reject a short private key")
+	_, err = Sign(data, priv[:10])
+	if !errors.Is(err, errInvalidPrivateKeySize) {
+		t.Fatalf("Sign should reject a short private key, got %v", err)
 	}
 
 	tests := []struct {
@@ -62,23 +63,29 @@ func TestSignAndVerify_Errors(t *testing.T) {
 		wantIs  error
 		wantSub string
 	}{
-		{name: "short public key", data: data, sig: sig, pub: pub[:5], wantSub: "invalid public key size"},
-		{name: "short signature", data: data, sig: sig[:5], pub: pub, wantSub: "invalid signature size"},
-		{name: "tampered data", data: []byte("other"), sig: sig, pub: pub, wantIs: errSignatureInvalid},
+		{
+			name: "short public key", data: data, sig: sig, pub: pub[:5],
+			wantIs: errInvalidPublicKeySize, wantSub: "invalid public key size: expected 32, got 5",
+		},
+		{
+			name: "short signature", data: data, sig: sig[:5], pub: pub,
+			wantIs: errInvalidSignatureSize, wantSub: "invalid signature size: expected 64, got 5",
+		},
+		{name: "tampered data", data: []byte("other"), sig: sig, pub: pub, wantIs: errSignatureInvalid, wantSub: ""},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			ok, err := Verify(tc.data, tc.sig, tc.pub)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ok, verifyErr := Verify(test.data, test.sig, test.pub)
 			if ok {
 				t.Fatal("Verify returned true")
 			}
 
-			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
-				t.Fatalf("got %v, want %v", err, tc.wantIs)
+			if !errors.Is(verifyErr, test.wantIs) {
+				t.Fatalf("got %v, want %v", verifyErr, test.wantIs)
 			}
 
-			if tc.wantSub != "" && (err == nil || !strings.Contains(err.Error(), tc.wantSub)) {
-				t.Fatalf("got %v, want error containing %q", err, tc.wantSub)
+			if test.wantSub != "" && verifyErr.Error() != test.wantSub {
+				t.Fatalf("got %q, want %q", verifyErr.Error(), test.wantSub)
 			}
 		})
 	}
@@ -86,7 +93,9 @@ func TestSignAndVerify_Errors(t *testing.T) {
 
 func TestSharedAESRoundTrip(t *testing.T) {
 	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
+
+	_, err := rand.Read(key)
+	if err != nil {
 		t.Fatalf("rand.Read failed: %v", err)
 	}
 
@@ -115,16 +124,20 @@ func TestEncryptDecrypt_Errors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := Encrypt([]byte("x"), []byte("short")); err == nil {
+	_, _, err = Encrypt([]byte("x"), []byte("short"))
+	if err == nil {
 		t.Fatal("Encrypt should reject a bad key size")
 	}
 
-	if _, err := Decrypt(ciphertext, []byte("short"), nonce); err == nil {
+	_, err = Decrypt(ciphertext, []byte("short"), nonce)
+	if err == nil {
 		t.Fatal("Decrypt should reject a bad key size")
 	}
 
 	wrongKey := bytes.Repeat([]byte{8}, SharedKeySize)
-	if _, err := Decrypt(ciphertext, wrongKey, nonce); err == nil {
+
+	_, err = Decrypt(ciphertext, wrongKey, nonce)
+	if err == nil {
 		t.Fatal("Decrypt should fail with the wrong key")
 	}
 }
@@ -140,7 +153,7 @@ func TestDecrypt_BadNonceLengthDoesNotPanic(t *testing.T) {
 	}
 
 	for _, nonce := range [][]byte{nil, []byte("short"), bytes.Repeat([]byte{1}, 32)} {
-		_, err := Decrypt(ciphertext, key, nonce)
+		_, err = Decrypt(ciphertext, key, nonce)
 		if !errors.Is(err, errBadNonceLength) {
 			t.Fatalf("nonce len %d: got %v, want errBadNonceLength", len(nonce), err)
 		}
@@ -176,21 +189,24 @@ func TestECDHKeyExchange(t *testing.T) {
 		t.Fatalf("shared keys do not match or invalid length: len=%d", len(sharedA))
 	}
 
-	if _, err := DeriveSharedKey(nil, kpB.ECDHPublic); !errors.Is(err, errNilECDHKey) {
+	_, err = DeriveSharedKey(nil, kpB.ECDHPublic)
+	if !errors.Is(err, errNilECDHKey) {
 		t.Fatalf("expected errNilECDHKey for nil private key, got %v", err)
 	}
 
-	if _, err := DeriveSharedKey(kpA.ECDHPrivate, nil); !errors.Is(err, errNilECDHKey) {
+	_, err = DeriveSharedKey(kpA.ECDHPrivate, nil)
+	if !errors.Is(err, errNilECDHKey) {
 		t.Fatalf("expected errNilECDHKey for nil public key, got %v", err)
 	}
 
-	if err := RunCryptoHealthChecks(); err != nil {
+	err = RunCryptoHealthChecks()
+	if err != nil {
 		t.Fatalf("RunCryptoHealthChecks failed: %v", err)
 	}
 }
 
 func TestVerifyCryptoProbe_Failures(t *testing.T) {
-	kp, err := GenerateKeyPair()
+	keyPair, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,27 +214,32 @@ func TestVerifyCryptoProbe_Failures(t *testing.T) {
 	key := bytes.Repeat([]byte{1}, SharedKeySize)
 	other := bytes.Repeat([]byte{2}, SharedKeySize)
 
-	if err := verifyCryptoProbe(kp, key, key); err != nil {
+	err = verifyCryptoProbe(keyPair, key, key)
+	if err != nil {
 		t.Fatalf("matching keys should pass: %v", err)
 	}
 
-	if err := verifyCryptoProbe(kp, []byte("bad"), key); err == nil {
+	err = verifyCryptoProbe(keyPair, []byte("bad"), key)
+	if err == nil {
 		t.Fatal("bad encrypt key should fail")
 	}
 
-	if err := verifyCryptoProbe(kp, key, other); err == nil {
+	err = verifyCryptoProbe(keyPair, key, other)
+	if err == nil {
 		t.Fatal("mismatched decrypt key should fail")
 	}
 
 	badSigner := &KeyPair{
-		ECDHPrivate: kp.ECDHPrivate,
-		ECDHPublic:  kp.ECDHPublic,
-		SignPrivate: kp.SignPrivate[:3],
-		SignPublic:  kp.SignPublic,
+		ECDHPrivate: keyPair.ECDHPrivate,
+		ECDHPublic:  keyPair.ECDHPublic,
+		SignPrivate: keyPair.SignPrivate[:3],
+		SignPublic:  keyPair.SignPublic,
 		ECDSAKey:    nil,
-		KeyID:       kp.KeyID,
+		KeyID:       keyPair.KeyID,
 	}
-	if err := verifyCryptoProbe(badSigner, key, key); err == nil {
+
+	err = verifyCryptoProbe(badSigner, key, key)
+	if err == nil {
 		t.Fatal("bad signing key should fail")
 	}
 
@@ -228,14 +249,16 @@ func TestVerifyCryptoProbe_Failures(t *testing.T) {
 	}
 
 	mismatched := &KeyPair{
-		ECDHPrivate: kp.ECDHPrivate,
-		ECDHPublic:  kp.ECDHPublic,
+		ECDHPrivate: keyPair.ECDHPrivate,
+		ECDHPublic:  keyPair.ECDHPublic,
 		SignPrivate: otherPriv,
-		SignPublic:  kp.SignPublic,
+		SignPublic:  keyPair.SignPublic,
 		ECDSAKey:    nil,
-		KeyID:       kp.KeyID,
+		KeyID:       keyPair.KeyID,
 	}
-	if err := verifyCryptoProbe(mismatched, key, key); err == nil {
+
+	err = verifyCryptoProbe(mismatched, key, key)
+	if err == nil {
 		t.Fatal("mismatched signing pair should fail verification")
 	}
 }
@@ -303,12 +326,21 @@ func TestSignMessage_UnmarshalablePayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg := AgentMessage{Type: TypeCommand, Payload: []byte("{not json")}
-	if _, err := SignMessage(&msg, privateKey); err == nil {
+	msg := AgentMessage{
+		Type: TypeCommand, Source: "", Target: "", Payload: []byte("{not json"),
+		Timestamp: 0, AgentID: "", Signature: "", Context: nil,
+	}
+
+	_, err = SignMessage(&msg, privateKey)
+	if err == nil {
 		t.Fatal("expected marshal error for invalid RawMessage payload")
 	}
 
-	if verifyMessageWithKey(&AgentMessage{Payload: []byte("{"), Signature: "x"}, &privateKey.PublicKey) {
+	broken := msg
+	broken.Payload = []byte("{")
+	broken.Signature = "x"
+
+	if verifyMessageWithKey(&broken, &privateKey.PublicKey) {
 		t.Fatal("unmarshalable message must not verify")
 	}
 }
@@ -330,8 +362,9 @@ func TestGenerateFingerprint(t *testing.T) {
 		t.Fatal("fingerprint must be deterministic")
 	}
 
-	if _, err := GenerateFingerprint(pub[:4]); err == nil {
-		t.Fatal("expected error for short public key")
+	_, err = GenerateFingerprint(pub[:4])
+	if !errors.Is(err, errInvalidPublicKeySize) {
+		t.Fatalf("expected errInvalidPublicKeySize for short public key, got %v", err)
 	}
 }
 
@@ -344,7 +377,9 @@ func TestLoadKeyFromFile(t *testing.T) {
 		t.Helper()
 
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+
+		err := os.WriteFile(path, data, 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -419,5 +454,22 @@ func TestGenerateCommandID(t *testing.T) {
 
 	if first == second {
 		t.Fatal("IDs should be unique")
+	}
+}
+
+func TestSizeError(t *testing.T) {
+	err := sizeError(errInvalidSignatureSize, SignatureSize, 3)
+	if !errors.Is(err, errInvalidSignatureSize) {
+		t.Fatalf("got %v, want it to wrap errInvalidSignatureSize", err)
+	}
+
+	if want := "invalid signature size: expected 64, got 3"; err.Error() != want {
+		t.Fatalf("error text changed: got %q, want %q", err.Error(), want)
+	}
+}
+
+func TestGetAgentPublicKey_FailsClosed(t *testing.T) {
+	if getAgentPublicKey("agent-1") != nil {
+		t.Fatal("unimplemented key lookup must return nil")
 	}
 }

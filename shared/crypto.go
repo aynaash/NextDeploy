@@ -42,12 +42,17 @@ var (
 	errNilECDHKey            = errors.New("private key or public key is nil")
 	errSignatureInvalid      = errors.New("signature verification failed")
 	errInvalidKeySize        = errors.New("invalid key size")
+	errInvalidPrivateKeySize = errors.New("invalid private key size")
+	errInvalidPublicKeySize  = errors.New("invalid public key size")
+	errInvalidSignatureSize  = errors.New("invalid signature size")
 	errHealthKeysMismatch    = errors.New("crypto health check failed: ECDH shared keys do not match")
 	errHealthPayloadMismatch = errors.New("crypto health check failed: decrypted payload mismatch")
 	errHealthSignatureFalse  = errors.New("crypto health check failed: signature verification returned false")
 )
 
 // SharedLogger is the package logger for the shared package.
+//
+//nolint:gochecknoglobals // package-wide logger used by every file here; tests swap its output via SetOutput.
 var SharedLogger = PackageLogger("shared", "🔗 SHARED")
 
 // KeyPair bundles an agent's X25519 key-exchange keys, Ed25519 signing keys
@@ -173,6 +178,7 @@ func GenerateKeyPair() (*KeyPair, error) {
 		ECDHPublic:  ecdhPublic,
 		SignPrivate: signPrivate,
 		SignPublic:  signPublic,
+		ECDSAKey:    nil,
 		KeyID:       hex.EncodeToString(keyID),
 	}, nil
 }
@@ -207,7 +213,9 @@ func RunCryptoHealthChecks() error {
 	return verifyCryptoProbe(kpA, sharedA, sharedB)
 }
 
-func verifyCryptoProbe(kp *KeyPair, encKey, decKey []byte) error {
+// verifyCryptoProbe encrypts a fixed probe with encKey, decrypts it with
+// decKey, and signs/verifies it with keyPair's Ed25519 keys.
+func verifyCryptoProbe(keyPair *KeyPair, encKey, decKey []byte) error {
 	probe := []byte("nextdeploy-ecdh-healthcheck")
 
 	ct, nonce, err := Encrypt(probe, encKey)
@@ -224,12 +232,12 @@ func verifyCryptoProbe(kp *KeyPair, encKey, decKey []byte) error {
 		return errHealthPayloadMismatch
 	}
 
-	sig, err := Sign(probe, kp.SignPrivate)
+	sig, err := Sign(probe, keyPair.SignPrivate)
 	if err != nil {
 		return fmt.Errorf("crypto health check sign: %w", err)
 	}
 
-	ok, err := Verify(probe, sig, kp.SignPublic)
+	ok, err := Verify(probe, sig, keyPair.SignPublic)
 	if err != nil {
 		return fmt.Errorf("crypto health check verify: %w", err)
 	}
@@ -243,7 +251,7 @@ func verifyCryptoProbe(kp *KeyPair, encKey, decKey []byte) error {
 
 // getAgentPublicKey looks up the ECDSA public key for agentID. Not yet
 // implemented: it always returns nil, so VerifyMessageSignature fails closed.
-func getAgentPublicKey(agentID string) *ecdsa.PublicKey {
+func getAgentPublicKey(_ string) *ecdsa.PublicKey {
 	SharedLogger.Warn("getAgentPublicKey is not implemented, returning nil")
 
 	return nil
@@ -333,19 +341,25 @@ func Decrypt(cipherText, key, nonce []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
+// sizeError wraps sentinel with the expected and actual lengths, e.g.
+// "invalid public key size: expected 32, got 5".
+func sizeError(sentinel error, want, got int) error {
+	return fmt.Errorf("%w: expected %d, got %d", sentinel, want, got)
+}
+
 // Sign returns the Ed25519 signature of data.
 func Sign(data []byte, privateKey ed25519.PrivateKey) ([]byte, error) {
 	if len(privateKey) != PrivateKeySize {
 		SharedLogger.Error("Invalid private key size: expected %d, got %d", PrivateKeySize, len(privateKey))
 
-		return nil, fmt.Errorf("invalid private key size: expected %d, got %d", PrivateKeySize, len(privateKey))
+		return nil, sizeError(errInvalidPrivateKeySize, PrivateKeySize, len(privateKey))
 	}
 
 	signature := ed25519.Sign(privateKey, data)
 	if len(signature) != SignatureSize {
 		SharedLogger.Error("Invalid signature size: expected %d, got %d", SignatureSize, len(signature))
 
-		return nil, fmt.Errorf("invalid signature size: expected %d, got %d", SignatureSize, len(signature))
+		return nil, sizeError(errInvalidSignatureSize, SignatureSize, len(signature))
 	}
 
 	SharedLogger.Info("Data signed successfully")
@@ -359,13 +373,13 @@ func Verify(data, signature []byte, publicKey ed25519.PublicKey) (bool, error) {
 	if len(publicKey) != ed25519.PublicKeySize {
 		SharedLogger.Error("Invalid public key size: expected %d, got %d", ed25519.PublicKeySize, len(publicKey))
 
-		return false, fmt.Errorf("invalid public key size: expected %d, got %d", ed25519.PublicKeySize, len(publicKey))
+		return false, sizeError(errInvalidPublicKeySize, ed25519.PublicKeySize, len(publicKey))
 	}
 
 	if len(signature) != SignatureSize {
 		SharedLogger.Error("Invalid signature size: expected %d, got %d", SignatureSize, len(signature))
 
-		return false, fmt.Errorf("invalid signature size: expected %d, got %d", SignatureSize, len(signature))
+		return false, sizeError(errInvalidSignatureSize, SignatureSize, len(signature))
 	}
 
 	valid := ed25519.Verify(publicKey, data, signature)
@@ -386,7 +400,7 @@ func GenerateFingerprint(publicKey ed25519.PublicKey) (string, error) {
 	if len(publicKey) != PublicKeySize {
 		SharedLogger.Error("Invalid public key size: expected %d, got %d", PublicKeySize, len(publicKey))
 
-		return "", fmt.Errorf("invalid public key size: expected %d, got %d", PublicKeySize, len(publicKey))
+		return "", sizeError(errInvalidPublicKeySize, PublicKeySize, len(publicKey))
 	}
 
 	hash := sha256.Sum256(publicKey)
