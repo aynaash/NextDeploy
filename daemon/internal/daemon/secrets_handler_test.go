@@ -7,6 +7,10 @@ import (
 	"testing"
 )
 
+// testDatabaseURL is a fixture value with the shape of a real secret; it is
+// not a credential for anything.
+const testDatabaseURL = "postgres://u:p@localhost:5432/db" //nolint:gosec // G101: test fixture, not a credential.
+
 // withTempSecretsDir points the package-level secrets store at a temp dir for
 // the duration of one test. renderEnvFile/loadSecrets/saveSecrets all read it.
 func withTempSecretsDir(t *testing.T) string {
@@ -14,51 +18,75 @@ func withTempSecretsDir(t *testing.T) string {
 
 	orig := secretsDir
 	secretsDir = t.TempDir()
+
 	t.Cleanup(func() { secretsDir = orig })
 
 	return secretsDir
 }
 
+// withTempAppsDirForSecrets points appsDir at an empty temp dir so secret
+// syncs find no deployed release and never reach systemd.
+func withTempAppsDirForSecrets(t *testing.T) string {
+	t.Helper()
+
+	orig := appsDir
+	appsDir = t.TempDir()
+
+	t.Cleanup(func() { appsDir = orig })
+
+	return appsDir
+}
+
+func readSecretsTestFile(t *testing.T, path string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+
+	return string(data)
+}
+
 func TestRenderEnvFileWritesSortedQuotedEnv(t *testing.T) {
 	withTempSecretsDir(t)
 
-	ch := &CommandHandler{}
+	handler := new(CommandHandler)
 
 	// Seed the store through the real writer so the test also covers the
 	// save→load round-trip.
-	if err := ch.saveSecrets("myapp", map[string]string{
+	err := handler.saveSecrets("myapp", map[string]string{
 		"ZED":          "last",
-		"DATABASE_URL": "postgres://u:p@localhost:5432/db",
+		"DATABASE_URL": testDatabaseURL,
 		"TRICKY":       "he said \"hi\"\nline2\\end",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("saveSecrets: %v", err)
 	}
 
 	releaseDir := t.TempDir()
-	if err := ch.renderEnvFile("myapp", releaseDir, map[string]string{
+
+	err = handler.renderEnvFile("myapp", releaseDir, map[string]string{
 		"DOPPLER_TOKEN": "dp.st.abc",
 		"SKIPPED":       "", // empty extras must not be written.
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("renderEnvFile: %v", err)
 	}
 
 	envPath := filepath.Join(releaseDir, ".env.nextdeploy")
+	data := readSecretsTestFile(t, envPath)
 
-	data, err := os.ReadFile(envPath)
-	if err != nil {
-		t.Fatalf("read env file: %v", err)
-	}
-
-	want := `DATABASE_URL="postgres://u:p@localhost:5432/db"
+	want := `DATABASE_URL="` + testDatabaseURL + `"
 DOPPLER_TOKEN="dp.st.abc"
 TRICKY="he said \"hi\"\nline2\\end"
 ZED="last"
 `
-	if got := string(data); got != want {
-		t.Errorf("env file content mismatch\n got: %q\nwant: %q", got, want)
+	if data != want {
+		t.Errorf("env file content mismatch\n got: %q\nwant: %q", data, want)
 	}
 
-	if strings.Contains(string(data), "SKIPPED") {
+	if strings.Contains(data, "SKIPPED") {
 		t.Error("empty extra value was written; renderEnvFile must skip it")
 	}
 
@@ -75,15 +103,16 @@ ZED="last"
 func TestRenderEnvFileEmptyStoreWritesNothing(t *testing.T) {
 	withTempSecretsDir(t) // empty store: no <app>.json exists.
 
-	ch := &CommandHandler{}
-
+	handler := new(CommandHandler)
 	releaseDir := t.TempDir()
-	err := ch.renderEnvFile("myapp", releaseDir, nil)
+
+	err := handler.renderEnvFile("myapp", releaseDir, nil)
 	if err != nil {
 		t.Fatalf("renderEnvFile: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(releaseDir, ".env.nextdeploy")); !os.IsNotExist(err) {
+	_, statErr := os.Stat(filepath.Join(releaseDir, ".env.nextdeploy"))
+	if !os.IsNotExist(statErr) {
 		t.Error("env file was created for an empty secret store; EnvironmentFile=- expects absence")
 	}
 }
@@ -91,69 +120,122 @@ func TestRenderEnvFileEmptyStoreWritesNothing(t *testing.T) {
 func TestRenderEnvFileEmptyExtraOnlyWritesNothing(t *testing.T) {
 	withTempSecretsDir(t)
 
-	ch := &CommandHandler{}
-
+	handler := new(CommandHandler)
 	releaseDir := t.TempDir()
+
 	// Empty store + extras whose values are all empty (the no-Doppler ship
 	// path passes DOPPLER_TOKEN:"") → still no file.
-	err := ch.renderEnvFile("myapp", releaseDir, map[string]string{"DOPPLER_TOKEN": ""})
+	err := handler.renderEnvFile("myapp", releaseDir, map[string]string{"DOPPLER_TOKEN": ""})
 	if err != nil {
 		t.Fatalf("renderEnvFile: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(releaseDir, ".env.nextdeploy")); !os.IsNotExist(err) {
+	_, statErr := os.Stat(filepath.Join(releaseDir, ".env.nextdeploy"))
+	if !os.IsNotExist(statErr) {
 		t.Error("env file was created from empty-valued extras only")
 	}
 }
 
 func TestRenderEnvFileCorruptStoreFails(t *testing.T) {
 	dir := withTempSecretsDir(t)
-	ch := &CommandHandler{}
+	handler := new(CommandHandler)
 
 	err := os.WriteFile(filepath.Join(dir, "myapp.json"), []byte("{not json"), 0o600)
 	if err != nil {
 		t.Fatalf("seed corrupt store: %v", err)
 	}
 
-	err = ch.renderEnvFile("myapp", t.TempDir(), nil)
+	err = handler.renderEnvFile("myapp", t.TempDir(), nil)
 	if err == nil {
 		t.Error("renderEnvFile succeeded on a corrupt store; activation must fail rather than start secretless")
+	}
+}
+
+func TestRenderEnvFileUnwritableDirFails(t *testing.T) {
+	withTempSecretsDir(t)
+
+	handler := new(CommandHandler)
+
+	err := handler.renderEnvFile("myapp", filepath.Join(t.TempDir(), "absent"), map[string]string{"A": "1"})
+	if err == nil || !strings.Contains(err.Error(), "write ") {
+		t.Fatalf("err = %v, want write failure", err)
 	}
 }
 
 func TestSecretsSaveLoadRoundTrip(t *testing.T) {
 	withTempSecretsDir(t)
 
-	ch := &CommandHandler{}
+	handler := new(CommandHandler)
 
-	in := map[string]string{"A": "1", "B": "two words", "C": ""}
-	if err := ch.saveSecrets("app-1", in); err != nil {
+	input := map[string]string{"A": "1", "B": "two words", "C": ""}
+
+	err := handler.saveSecrets("app-1", input)
+	if err != nil {
 		t.Fatalf("saveSecrets: %v", err)
 	}
 
-	out, err := ch.loadSecrets("app-1")
+	out, err := handler.loadSecrets("app-1")
 	if err != nil {
 		t.Fatalf("loadSecrets: %v", err)
 	}
 
-	if len(out) != len(in) {
-		t.Fatalf("round-trip size = %d, want %d", len(out), len(in))
+	if len(out) != len(input) {
+		t.Fatalf("round-trip size = %d, want %d", len(out), len(input))
 	}
 
-	for k, v := range in {
-		if out[k] != v {
-			t.Errorf("round-trip %s = %q, want %q", k, out[k], v)
+	for key, value := range input {
+		if out[key] != value {
+			t.Errorf("round-trip %s = %q, want %q", key, out[key], value)
 		}
 	}
 
 	// Unknown app → empty map, not an error (first deploy has no store yet).
-	empty, err := ch.loadSecrets("never-seen")
+	empty, err := handler.loadSecrets("never-seen")
 	if err != nil {
 		t.Fatalf("loadSecrets(unknown): %v", err)
 	}
 
 	if len(empty) != 0 {
 		t.Errorf("loadSecrets(unknown) = %v, want empty map", empty)
+	}
+}
+
+func TestSecretsStoreIOErrors(t *testing.T) {
+	handler := new(CommandHandler)
+
+	// A file where the store directory should be breaks both directions.
+	orig := secretsDir
+	secretsDir = filepath.Join(t.TempDir(), "file")
+
+	t.Cleanup(func() { secretsDir = orig })
+
+	err := os.WriteFile(secretsDir, []byte("x"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.saveSecrets("app", map[string]string{"A": "1"})
+	if err == nil || !strings.Contains(err.Error(), "create secrets dir") {
+		t.Errorf("save err = %v, want create failure", err)
+	}
+
+	_, err = handler.loadSecrets("app")
+	if err == nil || !strings.Contains(err.Error(), "read secrets for app") {
+		t.Errorf("load err = %v, want read failure", err)
+	}
+
+	// A directory where the app's file should be: MkdirAll passes, the
+	// write fails.
+	secretsDir = t.TempDir()
+
+	err = os.Mkdir(filepath.Join(secretsDir, "app.json"), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.saveSecrets("app", map[string]string{"A": "1"})
+	if err == nil || !strings.Contains(err.Error(), "write secrets for app") {
+		t.Errorf("save err = %v, want write failure", err)
 	}
 }
 
@@ -166,9 +248,205 @@ func TestQuoteEnvValueSystemdEscaping(t *testing.T) {
 		{`back\slash`, `"back\\slash"`},
 		{"cr\rhere", `"cr\rhere"`},
 	}
-	for _, c := range cases {
-		if got := quoteEnvValue(c.in); got != c.want {
-			t.Errorf("quoteEnvValue(%q) = %s, want %s", c.in, got, c.want)
+	for _, testCase := range cases {
+		if got := quoteEnvValue(testCase.in); got != testCase.want {
+			t.Errorf("quoteEnvValue(%q) = %s, want %s", testCase.in, got, testCase.want)
 		}
+	}
+}
+
+func TestFormatEnvFileSortsKeys(t *testing.T) {
+	got := formatEnvFile(map[string]string{"B": "2", "A": "1"})
+	if want := "A=\"1\"\nB=\"2\"\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestHandleSecretsLifecycle(t *testing.T) {
+	withTempSecretsDir(t)
+	withTempAppsDirForSecrets(t)
+
+	handler := new(CommandHandler)
+
+	steps := []struct {
+		name        string
+		args        map[string]any
+		wantSuccess bool
+		wantMessage string
+	}{
+		{
+			name:        "set",
+			args:        map[string]any{"action": "set", "appName": "app", "key": "B", "value": "2"},
+			wantSuccess: true,
+			wantMessage: "secret B set successfully",
+		},
+		{
+			name:        "set another",
+			args:        map[string]any{"action": "set", "appName": "app", "key": "A", "value": "1"},
+			wantSuccess: true,
+			wantMessage: "secret A set successfully",
+		},
+		{
+			name:        "get",
+			args:        map[string]any{"action": "get", "appName": "app", "key": "B"},
+			wantSuccess: true,
+			wantMessage: "2",
+		},
+		{
+			name:        "list is sorted",
+			args:        map[string]any{"action": "list", "appName": "app"},
+			wantSuccess: true,
+			wantMessage: "A\nB",
+		},
+		{
+			name:        "unset",
+			args:        map[string]any{"action": "unset", "appName": "app", "key": "B"},
+			wantSuccess: true,
+			wantMessage: "secret B unset successfully",
+		},
+		{
+			name:        "get after unset",
+			args:        map[string]any{"action": "get", "appName": "app", "key": "B"},
+			wantSuccess: false,
+			wantMessage: "secret B not found",
+		},
+		{
+			name:        "unset missing",
+			args:        map[string]any{"action": "unset", "appName": "app", "key": "B"},
+			wantSuccess: false,
+			wantMessage: "secret B not found",
+		},
+	}
+
+	for _, step := range steps {
+		resp := handler.handleSecrets(step.args)
+		if resp.Success != step.wantSuccess || resp.Message != step.wantMessage {
+			t.Errorf("%s: got {%v %q}, want {%v %q}", step.name, resp.Success, resp.Message,
+				step.wantSuccess, step.wantMessage)
+		}
+	}
+}
+
+func TestHandleSecretsRejectsBadArguments(t *testing.T) {
+	withTempSecretsDir(t)
+	withTempAppsDirForSecrets(t)
+
+	handler := new(CommandHandler)
+
+	tests := []struct {
+		name        string
+		args        map[string]any
+		wantMessage string
+	}{
+		{name: "no action", args: map[string]any{"appName": "app"}, wantMessage: "missing 'action' argument"},
+		{name: "no app", args: map[string]any{"action": "list"}, wantMessage: "missing 'appName' argument"},
+		{
+			name:        "unknown action",
+			args:        map[string]any{"action": "rotate", "appName": "app"},
+			wantMessage: "unknown secrets action: rotate",
+		},
+		{name: "set no key", args: map[string]any{"action": "set", "appName": "app"}, wantMessage: errMissingKey},
+		{
+			name:        "set no value",
+			args:        map[string]any{"action": "set", "appName": "app", "key": "A"},
+			wantMessage: "missing 'value' argument",
+		},
+		{name: "get no key", args: map[string]any{"action": "get", "appName": "app"}, wantMessage: errMissingKey},
+		{name: "unset no key", args: map[string]any{"action": "unset", "appName": "app"}, wantMessage: errMissingKey},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			resp := handler.handleSecrets(testCase.args)
+			if resp.Success || resp.Message != testCase.wantMessage {
+				t.Errorf("got {%v %q}, want failure %q", resp.Success, resp.Message, testCase.wantMessage)
+			}
+		})
+	}
+
+	resp := handler.handleSecrets(map[string]any{"action": "list", "appName": "../etc"})
+	if resp.Success || !strings.Contains(resp.Message, "INVALID app.name") {
+		t.Errorf("traversal app name: got {%v %q}", resp.Success, resp.Message)
+	}
+}
+
+func TestHandleSecretsCorruptStore(t *testing.T) {
+	dir := withTempSecretsDir(t)
+	withTempAppsDirForSecrets(t)
+
+	err := os.WriteFile(filepath.Join(dir, "app.json"), []byte("{bad"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := new(CommandHandler)
+
+	for _, args := range []map[string]any{
+		{"action": "set", "appName": "app", "key": "A", "value": "1"},
+		{"action": "get", "appName": "app", "key": "A"},
+		{"action": "unset", "appName": "app", "key": "A"},
+		{"action": "list", "appName": "app"},
+	} {
+		resp := handler.handleSecrets(args)
+		if resp.Success || !strings.HasPrefix(resp.Message, "failed to load secrets: ") {
+			t.Errorf("%v: got {%v %q}, want load failure", args["action"], resp.Success, resp.Message)
+		}
+	}
+}
+
+func TestHandleSecretsSaveFailure(t *testing.T) {
+	dir := withTempSecretsDir(t)
+	withTempAppsDirForSecrets(t)
+
+	// A dangling symlink reads as "no store yet", but writing through it
+	// fails because the target's directory does not exist.
+	target := filepath.Join(t.TempDir(), "absent", "app.json")
+
+	err := os.Symlink(target, filepath.Join(dir, "app.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := new(CommandHandler)
+
+	resp := handler.handleSecrets(map[string]any{"action": "set", "appName": "app", "key": "A", "value": "1"})
+	if resp.Success || !strings.HasPrefix(resp.Message, "failed to save secrets: ") {
+		t.Fatalf("got {%v %q}, want save failure", resp.Success, resp.Message)
+	}
+}
+
+func TestSetSecretReportsSyncFailure(t *testing.T) {
+	withTempSecretsDir(t)
+	apps := withTempAppsDirForSecrets(t)
+
+	release := filepath.Join(apps, "app", "releases", "r1")
+
+	err := os.MkdirAll(release, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.Symlink(release, filepath.Join(apps, "app", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := new(CommandHandler)
+	handler.processManager = new(ProcessManager)
+	handler.processManager.systemdDir = t.TempDir() // no units → no active service.
+
+	resp := handler.handleSecrets(map[string]any{"action": "set", "appName": "app", "key": "A", "value": "1"})
+	if !resp.Success || !strings.HasPrefix(resp.Message, "secret set but sync failed: no active service for app") {
+		t.Fatalf("got {%v %q}, want success with sync failure", resp.Success, resp.Message)
+	}
+
+	// The env file was rendered into the live release before the restart failed.
+	if got := readSecretsTestFile(t, filepath.Join(release, ".env.nextdeploy")); got != "A=\"1\"\n" {
+		t.Errorf("env file = %q", got)
+	}
+
+	resp = handler.handleSecrets(map[string]any{"action": "unset", "appName": "app", "key": "A"})
+	if !resp.Success || !strings.HasPrefix(resp.Message, "secret unset but sync failed: ") {
+		t.Fatalf("got {%v %q}, want success with sync failure", resp.Success, resp.Message)
 	}
 }

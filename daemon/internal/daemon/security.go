@@ -11,6 +11,22 @@ import (
 	"time"
 )
 
+const (
+	// rateLimiterMinIdleTTL is the shortest time a bucket stays after its
+	// last use.
+	rateLimiterMinIdleTTL = 10 * time.Minute
+	// rateLimiterIdleRefills is how many full refills a bucket must sit idle
+	// before it may be evicted.
+	rateLimiterIdleRefills = 10
+)
+
+var (
+	errReplayMissingTimestamp = errors.New("missing command timestamp")
+	errReplayMissingNonce     = errors.New("missing command nonce")
+	errReplayTimestampOutside = errors.New("command timestamp outside")
+	errReplayNonceReused      = errors.New("replayed command nonce")
+)
+
 type RateLimiter struct {
 	tokens map[string]float64
 	last   map[string]time.Time
@@ -33,24 +49,58 @@ func NewRateLimiter(rate, burst float64) *RateLimiter {
 	// (burst/rate seconds is one full refill). By then a fresh bucket and the
 	// idle one hold exactly the same value — burst — so dropping it is
 	// behaviourally transparent.
-	idleTTL := 10 * time.Minute
+	idleTTL := rateLimiterMinIdleTTL
+
 	if rate > 0 {
-		if refill := time.Duration(burst/rate*float64(time.Second)) * 10; refill > idleTTL {
-			idleTTL = refill
-		}
+		refill := time.Duration(burst/rate*float64(time.Second)) * rateLimiterIdleRefills
+		idleTTL = max(idleTTL, refill)
 	}
 
-	rl := &RateLimiter{
+	limiter := &RateLimiter{
 		tokens:  make(map[string]float64),
 		last:    make(map[string]time.Time),
+		mu:      sync.Mutex{},
 		rate:    rate,
 		burst:   burst,
 		idleTTL: idleTTL,
+		lastGC:  time.Time{},
 		now:     time.Now,
 	}
-	rl.lastGC = rl.now()
+	limiter.lastGC = limiter.now()
 
-	return rl
+	return limiter
+}
+
+func (rl *RateLimiter) Allow(clientID string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := rl.now()
+	rl.gcLocked(now)
+
+	// Initialize if not present.
+	if _, ok := rl.tokens[clientID]; !ok {
+		rl.tokens[clientID] = rl.burst
+		rl.last[clientID] = now
+	}
+
+	// Refill tokens.
+	elapsed := now.Sub(rl.last[clientID]).Seconds()
+
+	rl.tokens[clientID] += elapsed * rl.rate
+	if rl.tokens[clientID] > rl.burst {
+		rl.tokens[clientID] = rl.burst
+	}
+
+	rl.last[clientID] = now
+
+	if rl.tokens[clientID] >= 1.0 {
+		rl.tokens[clientID] -= 1.0
+
+		return true
+	}
+
+	return false
 }
 
 // gcLocked drops buckets that have been idle past idleTTL. Runs at most once per
@@ -68,38 +118,6 @@ func (rl *RateLimiter) gcLocked(now time.Time) {
 			delete(rl.last, id)
 		}
 	}
-}
-
-func (rl *RateLimiter) Allow(id string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	now := rl.now()
-	rl.gcLocked(now)
-
-	// Initialize if not present.
-	if _, ok := rl.tokens[id]; !ok {
-		rl.tokens[id] = rl.burst
-		rl.last[id] = now
-	}
-
-	// Refill tokens.
-	elapsed := now.Sub(rl.last[id]).Seconds()
-
-	rl.tokens[id] += elapsed * rl.rate
-	if rl.tokens[id] > rl.burst {
-		rl.tokens[id] = rl.burst
-	}
-
-	rl.last[id] = now
-
-	if rl.tokens[id] >= 1.0 {
-		rl.tokens[id] -= 1.0
-
-		return true
-	}
-
-	return false
 }
 
 func VerifySignature(payload []byte, signature, secret string) bool {
@@ -130,31 +148,33 @@ type ReplayGuard struct {
 
 func NewReplayGuard(window time.Duration) *ReplayGuard {
 	return &ReplayGuard{
+		mu:     sync.Mutex{},
 		seen:   make(map[string]time.Time),
 		window: window,
 	}
 }
 
-// Check validates freshness and uniqueness. ts is a Unix timestamp (seconds)
-// and nonce is a per-command random value; both are part of the signed payload.
-func (rg *ReplayGuard) Check(ts int64, nonce string) error {
-	if ts == 0 {
-		return errors.New("missing command timestamp")
+// Check validates freshness and uniqueness. timestamp is a Unix timestamp
+// (seconds) and nonce is a per-command random value; both are part of the
+// signed payload.
+func (rg *ReplayGuard) Check(timestamp int64, nonce string) error {
+	if timestamp == 0 {
+		return errReplayMissingTimestamp
 	}
 
 	if nonce == "" {
-		return errors.New("missing command nonce")
+		return errReplayMissingNonce
 	}
 
 	now := time.Now()
 
-	skew := now.Sub(time.Unix(ts, 0))
+	skew := now.Sub(time.Unix(timestamp, 0))
 	if skew < 0 {
 		skew = -skew
 	}
 
 	if skew > rg.window {
-		return fmt.Errorf("command timestamp outside %s window", rg.window)
+		return fmt.Errorf("%w %s window", errReplayTimestampOutside, rg.window)
 	}
 
 	rg.mu.Lock()
@@ -167,7 +187,7 @@ func (rg *ReplayGuard) Check(ts int64, nonce string) error {
 	}
 
 	if _, ok := rg.seen[nonce]; ok {
-		return errors.New("replayed command nonce")
+		return errReplayNonceReused
 	}
 
 	rg.seen[nonce] = now
@@ -192,16 +212,18 @@ func IsIPAllowed(ipStr string, whitelist []string) bool {
 	}
 
 	for _, cidr := range whitelist {
-		_, ipNet, err := net.ParseCIDR(cidr)
-		if err == nil {
-			if ipNet.Contains(clientIP) {
-				return true
-			}
-		} else {
+		_, ipNet, parseErr := net.ParseCIDR(cidr)
+		if parseErr != nil {
 			// Try exact IP match if not a CIDR.
 			if cidr == ipStr {
 				return true
 			}
+
+			continue
+		}
+
+		if ipNet.Contains(clientIP) {
+			return true
 		}
 	}
 
