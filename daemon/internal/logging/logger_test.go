@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
-func loggerConfig(dir string) types.LoggerConfig {
-	return types.LoggerConfig{LogDir: dir, LogFileName: "daemon.log", MaxFileSize: 0, MaxBackups: 0}
+func loggerConfig(dir string) wire.LoggerConfig {
+	return wire.LoggerConfig{LogDir: dir, LogFileName: "daemon.log", MaxFileSize: 0, MaxBackups: 0}
 }
 
 func TestSetupLogger_WritesToLogFile(t *testing.T) {

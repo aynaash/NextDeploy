@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
@@ -117,7 +117,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 	caddy.configDir = filepath.Join(root, "caddy")
 
 	handler = &CommandHandler{
-		config:         new(types.DaemonConfig),
+		config:         new(wire.DaemonConfig),
 		caddyManager:   caddy,
 		processManager: processes,
 		sidecarManager: sidecars,
@@ -277,7 +277,7 @@ func waitForSelfUpdateStub(t *testing.T, called <-chan struct{}) {
 	}
 }
 
-func requireFailure(t *testing.T, resp types.Response, wantMessage string) {
+func requireFailure(t *testing.T, resp wire.Response, wantMessage string) {
 	t.Helper()
 
 	if resp.Success || resp.Message != wantMessage {
@@ -285,7 +285,7 @@ func requireFailure(t *testing.T, resp types.Response, wantMessage string) {
 	}
 }
 
-func requireFailureContaining(t *testing.T, resp types.Response, wantSubstring string) {
+func requireFailureContaining(t *testing.T, resp wire.Response, wantSubstring string) {
 	t.Helper()
 
 	if resp.Success || !strings.Contains(resp.Message, wantSubstring) {
@@ -312,7 +312,7 @@ func TestCommandRateLimits(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg := new(types.DaemonConfig)
+			cfg := new(wire.DaemonConfig)
 			cfg.RateLimitRate = test.rate
 			cfg.RateLimitBurst = test.burst
 
@@ -360,13 +360,13 @@ func TestValidateCommand(t *testing.T) {
 		"secrets", "status", "logs", "destroy", "stop",
 	}
 	for _, cmdType := range allowed {
-		err := handler.ValidateCommand(types.Command{Type: cmdType, Args: nil, Signature: "", Timestamp: 0, Nonce: ""})
+		err := handler.ValidateCommand(wire.Command{Type: cmdType, Args: nil, Signature: "", Timestamp: 0, Nonce: ""})
 		if err != nil {
 			t.Errorf("ValidateCommand(%q) = %v, want nil", cmdType, err)
 		}
 	}
 
-	err := handler.ValidateCommand(types.Command{Type: "rm -rf", Args: nil, Signature: "", Timestamp: 0, Nonce: ""})
+	err := handler.ValidateCommand(wire.Command{Type: "rm -rf", Args: nil, Signature: "", Timestamp: 0, Nonce: ""})
 	if !errors.Is(err, errCommandNotAllowed) || err.Error() != "command not allowed: rm -rf" {
 		t.Errorf("ValidateCommand(disallowed) = %v", err)
 	}
@@ -390,7 +390,7 @@ func TestDispatchRoutesByCommandType(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			cmd := types.Command{Type: test.cmdType, Args: test.args, Signature: "", Timestamp: 0, Nonce: ""}
+			cmd := wire.Command{Type: test.cmdType, Args: test.args, Signature: "", Timestamp: 0, Nonce: ""}
 			requireFailure(t, handler.dispatch(cmd), test.want)
 		})
 	}
@@ -416,7 +416,7 @@ func TestHandleCommandRejectsBeforeDispatch(t *testing.T) {
 
 	t.Run("unencodable args fail closed", func(t *testing.T) {
 		handler := newTestHandler(t, nil)
-		cmd := types.Command{
+		cmd := wire.Command{
 			Type:      "status",
 			Args:      map[string]any{"bad": make(chan int)},
 			Signature: "",
@@ -467,7 +467,7 @@ func TestHandleCommandAuditsDispatchedCommand(t *testing.T) {
 func TestCommandSignaturePayload(t *testing.T) {
 	t.Parallel()
 
-	cmd := types.Command{Type: "status", Args: map[string]any{"a": "b"}, Signature: "sig", Timestamp: 42, Nonce: "n1"}
+	cmd := wire.Command{Type: "status", Args: map[string]any{"a": "b"}, Signature: "sig", Timestamp: 42, Nonce: "n1"}
 
 	payload, err := commandSignaturePayload(cmd)
 	if err != nil {
@@ -562,11 +562,11 @@ func TestAuditResponseDetails(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			cmd := types.Command{
+			cmd := wire.Command{
 				Type: test.cmdType, Args: map[string]any{"action": test.action},
 				Signature: "", Timestamp: 0, Nonce: "",
 			}
-			resp := types.Response{Success: test.success, Message: "raw message", Data: nil}
+			resp := wire.Response{Success: test.success, Message: "raw message", Data: nil}
 
 			if got := auditResponseDetails(cmd, resp); got != test.want {
 				t.Errorf("auditResponseDetails() = %q, want %q", got, test.want)

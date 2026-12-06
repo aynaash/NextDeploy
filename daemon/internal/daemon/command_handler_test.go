@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 func TestReleasesToPrune(t *testing.T) {
@@ -213,10 +213,10 @@ func TestProcessAlive(t *testing.T) {
 	}
 }
 
-func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, nonce string) types.Command {
+func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, nonce string) wire.Command {
 	t.Helper()
 
-	cmd := types.Command{
+	cmd := wire.Command{
 		Type:      cmdType,
 		Args:      args,
 		Signature: "",

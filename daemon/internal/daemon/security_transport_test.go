@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // signedCommand builds a command that passes signature + replay verification, so
 // a test can reach the authz checks that come before dispatch.
-func signedCommand(t *testing.T, secret, nonce string) types.Command {
+func signedCommand(t *testing.T, secret, nonce string) wire.Command {
 	t.Helper()
 
-	cmd := types.Command{
+	cmd := wire.Command{
 		Type:      "status",
 		Args:      map[string]any{},
 		Signature: "",
@@ -46,7 +46,7 @@ func signedCommand(t *testing.T, secret, nonce string) types.Command {
 func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 	t.Helper()
 
-	cfg := new(types.DaemonConfig)
+	cfg := new(wire.DaemonConfig)
 	cfg.SecuritySecret = "test-secret"
 	cfg.IPWhitelist = whitelist
 

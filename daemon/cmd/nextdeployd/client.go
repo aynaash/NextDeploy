@@ -11,7 +11,7 @@ import (
 
 	daemoniclient "github.com/aynaash/nextdeploy/daemon/internal/client"
 	"github.com/aynaash/nextdeploy/daemon/internal/prepare"
-	daemontypes "github.com/aynaash/nextdeploy/daemon/internal/types"
+	daemonwire "github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared"
 )
 
@@ -263,8 +263,8 @@ func (c *cli) sendAppCommand(cmdType, appName string) error {
 }
 
 // newCommand builds an unsigned command; the client signs it on send.
-func newCommand(cmdType string, args map[string]any) daemontypes.Command {
-	return daemontypes.Command{Type: cmdType, Args: args, Signature: "", Timestamp: 0, Nonce: ""}
+func newCommand(cmdType string, args map[string]any) daemonwire.Command {
+	return daemonwire.Command{Type: cmdType, Args: args, Signature: "", Timestamp: 0, Nonce: ""}
 }
 
 func setIfNotEmpty(args map[string]any, key, value string) {
@@ -308,7 +308,7 @@ func lastArg(args []string, name string) string {
 }
 
 // send delivers cmd to the running daemon and prints its reply.
-func (c *cli) send(cmd daemontypes.Command) error {
+func (c *cli) send(cmd daemonwire.Command) error {
 	cfgPath := c.clientConfigPath()
 
 	cfg, err := c.loadConfig(cfgPath)
@@ -335,7 +335,7 @@ func (c *cli) send(cmd daemontypes.Command) error {
 	return c.printResponse(resp)
 }
 
-func (c *cli) printResponse(resp *daemontypes.Response) error {
+func (c *cli) printResponse(resp *daemonwire.Response) error {
 	if resp == nil {
 		return nil
 	}

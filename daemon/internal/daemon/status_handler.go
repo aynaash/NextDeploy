@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const (
@@ -33,7 +33,7 @@ const (
 
 var errNoAppServices = errors.New("no services found for app")
 
-func (ch *CommandHandler) handleStatus(args map[string]any) types.Response {
+func (ch *CommandHandler) handleStatus(args map[string]any) wire.Response {
 	appName, failure := requireStatusAppName(args)
 	if failure != nil {
 		return *failure
@@ -78,7 +78,7 @@ func (ch *CommandHandler) findActiveService(appName string) (string, error) {
 	return services[len(services)-1], nil
 }
 
-func (ch *CommandHandler) handleLogs(args map[string]any) types.Response {
+func (ch *CommandHandler) handleLogs(args map[string]any) wire.Response {
 	appName, failure := requireStatusAppName(args)
 	if failure != nil {
 		return *failure
@@ -86,10 +86,10 @@ func (ch *CommandHandler) handleLogs(args map[string]any) types.Response {
 
 	serviceName, err := ch.findActiveService(appName)
 	if err != nil {
-		return types.Response{Success: true, Message: statusAppNotDeployedMessage, Data: nil}
+		return wire.Response{Success: true, Message: statusAppNotDeployedMessage, Data: nil}
 	}
 
-	return types.Response{
+	return wire.Response{
 		Success: true,
 		Message: serviceName,
 		Data:    nil,
@@ -110,7 +110,7 @@ func (ch *CommandHandler) systemdUnitState(ctx context.Context, unit string) str
 
 // requireStatusAppName reads and validates the appName argument. On failure
 // it returns the response to send instead.
-func requireStatusAppName(args map[string]any) (string, *types.Response) {
+func requireStatusAppName(args map[string]any) (string, *wire.Response) {
 	appName, ok := StringArg(args, "appName")
 	if !ok {
 		failure := statusFailureResponse(statusMissingAppNameMessage)
@@ -128,16 +128,16 @@ func requireStatusAppName(args map[string]any) (string, *types.Response) {
 	return appName, nil
 }
 
-func statusFailureResponse(message string) types.Response {
-	return types.Response{Success: false, Message: message, Data: nil}
+func statusFailureResponse(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
 }
 
 // undeployedStatusResponse tells "destroyed" (no app directory) apart from
 // "never deployed" when an app has no systemd unit.
-func undeployedStatusResponse(appName string) types.Response {
+func undeployedStatusResponse(appName string) wire.Response {
 	_, statErr := os.Stat(filepath.Join(appsDir, appName))
 	if os.IsNotExist(statErr) {
-		return types.Response{
+		return wire.Response{
 			Success: true,
 			Message: "Status: Decommissioned\nThe application has been destroyed and all resources decommissioned.",
 			Data: map[string]any{
@@ -152,7 +152,7 @@ func undeployedStatusResponse(appName string) types.Response {
 
 // serviceStatusResponse turns `systemctl show` properties into the status
 // reply the CLI prints.
-func serviceStatusResponse(props map[string]string) types.Response {
+func serviceStatusResponse(props map[string]string) wire.Response {
 	status := describeActiveState(props["ActiveState"])
 
 	pid := props["MainPID"]
@@ -162,7 +162,7 @@ func serviceStatusResponse(props map[string]string) types.Response {
 
 	memory := formatMemoryCurrent(props["MemoryCurrent"])
 
-	return types.Response{
+	return wire.Response{
 		Success: true,
 		Message: fmt.Sprintf("Status: %s\nPID: %s\nMemory: %s", status, pid, memory),
 		Data: map[string]any{

@@ -1,7 +1,7 @@
-// Package types holds the wire types shared by the CLI and the daemon: the
+// Package wire holds the wire types shared by the CLI and the daemon: the
 // signed Command envelope, its Response, and the daemon's config shapes.
 // Their JSON field names are the CLI-daemon protocol; do not rename them.
-package types //nolint:revive // package-naming: renaming would touch 12 importers outside this slice.
+package wire
 
 type Command struct {
 	Type      string         `json:"type"`

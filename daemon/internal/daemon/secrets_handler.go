@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const (
@@ -50,7 +50,7 @@ func (ch *CommandHandler) secretsStoreDir() string {
 	return ch.secretsDir
 }
 
-func (ch *CommandHandler) handleSecrets(args map[string]any) types.Response {
+func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
 	action, found := StringArg(args, "action")
 	if !found {
 		return secretsFailure("missing 'action' argument")
@@ -143,7 +143,7 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 	return ch.processManager.RestartService(serviceName)
 }
 
-func (ch *CommandHandler) setSecret(appName string, args map[string]any) types.Response {
+func (ch *CommandHandler) setSecret(appName string, args map[string]any) wire.Response {
 	key, found := StringArg(args, "key")
 	if !found {
 		return secretsFailure(errMissingKey)
@@ -174,7 +174,7 @@ func (ch *CommandHandler) setSecret(appName string, args map[string]any) types.R
 	return secretsSuccess(fmt.Sprintf("secret %s set successfully", key))
 }
 
-func (ch *CommandHandler) getSecret(appName string, args map[string]any) types.Response {
+func (ch *CommandHandler) getSecret(appName string, args map[string]any) wire.Response {
 	key, found := StringArg(args, "key")
 	if !found {
 		return secretsFailure(errMissingKey)
@@ -193,7 +193,7 @@ func (ch *CommandHandler) getSecret(appName string, args map[string]any) types.R
 	return secretsSuccess(value)
 }
 
-func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) types.Response {
+func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) wire.Response {
 	key, found := StringArg(args, "key")
 	if !found {
 		return secretsFailure(errMissingKey)
@@ -224,7 +224,7 @@ func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) types
 	return secretsSuccess(fmt.Sprintf("secret %s unset successfully", key))
 }
 
-func (ch *CommandHandler) listSecrets(appName string) types.Response {
+func (ch *CommandHandler) listSecrets(appName string) wire.Response {
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
 		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
@@ -317,13 +317,13 @@ func (ch *CommandHandler) saveSecrets(appName string, secrets map[string]string)
 }
 
 // secretsFailure is a failed secrets response carrying message.
-func secretsFailure(message string) types.Response {
-	return types.Response{Success: false, Message: message, Data: nil}
+func secretsFailure(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
 }
 
 // secretsSuccess is a successful secrets response carrying message.
-func secretsSuccess(message string) types.Response {
-	return types.Response{Success: true, Message: message, Data: nil}
+func secretsSuccess(message string) wire.Response {
+	return wire.Response{Success: true, Message: message, Data: nil}
 }
 
 // formatEnvFile renders secrets as sorted KEY="value" lines for systemd.

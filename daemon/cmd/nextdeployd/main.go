@@ -21,7 +21,7 @@ import (
 	"github.com/aynaash/nextdeploy/daemon/internal/config"
 	"github.com/aynaash/nextdeploy/daemon/internal/daemon"
 	"github.com/aynaash/nextdeploy/daemon/internal/prepare"
-	daemontypes "github.com/aynaash/nextdeploy/daemon/internal/types"
+	daemonwire "github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared/hostsec"
 	"github.com/aynaash/nextdeploy/shared/traffic"
 	"github.com/aynaash/nextdeploy/shared/updater"
@@ -98,8 +98,8 @@ type cli struct {
 	// followPoll is how often `traffic --follow` polls the log (0 = library default).
 	followPoll time.Duration
 
-	loadConfig  func(path string) (*daemontypes.DaemonConfig, error)
-	sendCommand func(cfg *daemoniclient.ClientConfig, cmd daemontypes.Command) (*daemontypes.Response, error)
+	loadConfig  func(path string) (*daemonwire.DaemonConfig, error)
+	sendCommand func(cfg *daemoniclient.ClientConfig, cmd daemonwire.Command) (*daemonwire.Response, error)
 	selfUpdate  func(currentVersion string) error
 	requireRoot func() error
 	prepareHost func(opts prepare.Options, out io.Writer) *prepare.Report

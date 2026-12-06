@@ -12,7 +12,7 @@ import (
 
 	daemoniclient "github.com/aynaash/nextdeploy/daemon/internal/client"
 	"github.com/aynaash/nextdeploy/daemon/internal/prepare"
-	daemontypes "github.com/aynaash/nextdeploy/daemon/internal/types"
+	daemonwire "github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // TestClientSubcommandsSendCommand pins the command type and args each
@@ -100,7 +100,7 @@ func TestClientSubcommandsSendCommand(t *testing.T) {
 			}
 
 			got := app.sent.commands[0]
-			want := daemontypes.Command{Type: test.wantType, Args: test.wantArgs, Signature: "", Timestamp: 0, Nonce: ""}
+			want := daemonwire.Command{Type: test.wantType, Args: test.wantArgs, Signature: "", Timestamp: 0, Nonce: ""}
 
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("command = %#v, want %#v", got, want)
@@ -172,7 +172,7 @@ func TestSendUsesConfigAndSocket(t *testing.T) {
 	var loaded string
 
 	base := app.loadConfig
-	app.loadConfig = func(path string) (*daemontypes.DaemonConfig, error) {
+	app.loadConfig = func(path string) (*daemonwire.DaemonConfig, error) {
 		loaded = path
 
 		return base(path)
@@ -201,7 +201,7 @@ func TestSendUsesConfigAndSocket(t *testing.T) {
 // client used to dereference it.
 func TestSendConfigLoadError(t *testing.T) {
 	app := newTestCLI(t)
-	app.loadConfig = func(string) (*daemontypes.DaemonConfig, error) { return nil, errTestFake }
+	app.loadConfig = func(string) (*daemonwire.DaemonConfig, error) { return nil, errTestFake }
 
 	code := app.exec("status")
 	if code != exitFailure {
@@ -216,7 +216,7 @@ func TestSendConfigLoadError(t *testing.T) {
 
 func TestSendDaemonUnreachable(t *testing.T) {
 	app := newTestCLI(t)
-	app.sendCommand = func(*daemoniclient.ClientConfig, daemontypes.Command) (*daemontypes.Response, error) {
+	app.sendCommand = func(*daemoniclient.ClientConfig, daemonwire.Command) (*daemonwire.Response, error) {
 		return nil, errTestFake
 	}
 
@@ -229,21 +229,21 @@ func TestSendDaemonUnreachable(t *testing.T) {
 func TestPrintResponse(t *testing.T) {
 	tests := []struct {
 		name       string
-		resp       *daemontypes.Response
+		resp       *daemonwire.Response
 		wantOut    string
 		wantErrMsg string
 	}{
 		{name: "nil", resp: nil, wantOut: "", wantErrMsg: ""},
 		{
-			name: "adds newline", resp: &daemontypes.Response{Success: true, Message: "done", Data: nil},
+			name: "adds newline", resp: &daemonwire.Response{Success: true, Message: "done", Data: nil},
 			wantOut: "done\n", wantErrMsg: "",
 		},
 		{
-			name: "keeps newline", resp: &daemontypes.Response{Success: true, Message: "done\n", Data: nil},
+			name: "keeps newline", resp: &daemonwire.Response{Success: true, Message: "done\n", Data: nil},
 			wantOut: "done\n", wantErrMsg: "",
 		},
 		{
-			name: "failure", resp: &daemontypes.Response{Success: false, Message: "boom", Data: nil},
+			name: "failure", resp: &daemonwire.Response{Success: false, Message: "boom", Data: nil},
 			wantOut: "", wantErrMsg: "Error: boom",
 		},
 	}

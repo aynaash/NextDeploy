@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // errDaemonTestUpdate stands in for a failed self-update.
@@ -29,7 +29,7 @@ func newDaemonForTest(t *testing.T, socketPath string) (*NextDeployDaemon, *byte
 
 	var logs bytes.Buffer
 
-	cfg := new(types.DaemonConfig)
+	cfg := new(wire.DaemonConfig)
 	cfg.SocketPath = socketPath
 
 	handler := new(CommandHandler)

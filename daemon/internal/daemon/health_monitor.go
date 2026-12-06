@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // healthMonitorDefaultInterval is how often monitored apps are checked.
@@ -13,7 +13,7 @@ const healthMonitorDefaultInterval = 30 * time.Second
 // HealthMonitor periodically checks monitored apps. The Docker-based checks it
 // once ran were removed; today a check only records when it happened.
 type HealthMonitor struct {
-	config        *types.DaemonConfig
+	config        *wire.DaemonConfig
 	monitoredApps map[string]*MonitoredApp
 	interval      time.Duration
 	stop          chan struct{}
@@ -29,7 +29,7 @@ type MonitoredApp struct {
 	LastCheck     time.Time
 }
 
-func NewHealthMonitor(config *types.DaemonConfig) *HealthMonitor {
+func NewHealthMonitor(config *wire.DaemonConfig) *HealthMonitor {
 	return &HealthMonitor{
 		config:        config,
 		monitoredApps: make(map[string]*MonitoredApp),

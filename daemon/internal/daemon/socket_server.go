@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // localSocketIdentity labels a Unix-socket peer in rate-limit keys and audit
@@ -54,7 +54,7 @@ const (
 // SocketServer listens for  daemon commands on a unix socket  and when configured
 // a mutually authenticated TLS TCP socket.
 type SocketServer struct {
-	config         *types.DaemonConfig
+	config         *wire.DaemonConfig
 	unixListener   net.Listener
 	tcpListener    net.Listener
 	commandHandler *CommandHandler
@@ -73,7 +73,7 @@ var (
 
 // NewSocketServer creates socker server  wired to the given config  and commandHandler
 // Listeners are not open until Start is called.
-func NewSocketServer(config *types.DaemonConfig, commandHandler *CommandHandler) *SocketServer {
+func NewSocketServer(config *wire.DaemonConfig, commandHandler *CommandHandler) *SocketServer {
 	return &SocketServer{
 		config:         config,
 		commandHandler: commandHandler,
@@ -236,7 +236,7 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 		clientIdentity = localSocketIdentity
 	}
 
-	var cmd types.Command
+	var cmd wire.Command
 
 	err = decoder.Decode(&cmd)
 	if err != nil {
@@ -245,7 +245,7 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 
 	err = ss.commandHandler.ValidateCommand(cmd)
 	if err != nil {
-		writeSocketResponse(encoder, types.Response{
+		writeSocketResponse(encoder, wire.Response{
 			Success: false,
 			Message: fmt.Sprintf("invalid command: %v", err),
 			Data:    nil,
@@ -263,7 +263,7 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 
 // writeSocketResponse sends one reply. The peer may already be gone, so a
 // failure is logged rather than returned.
-func writeSocketResponse(encoder *json.Encoder, response types.Response) {
+func writeSocketResponse(encoder *json.Encoder, response wire.Response) {
 	err := encoder.Encode(response)
 	if err != nil {
 		log.Printf("[socket] Warning: write response: %v", err)

@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/hostsec"
@@ -130,7 +130,7 @@ var (
 // CommandHandler authorizes daemon commands and runs them: ship, rollback,
 // destroy, stop, secrets, status and logs, plus daemon lifecycle commands.
 type CommandHandler struct {
-	config         *types.DaemonConfig
+	config         *wire.DaemonConfig
 	caddyManager   *CaddyManager
 	processManager *ProcessManager
 	sidecarManager *SidecarManager
@@ -179,7 +179,7 @@ func (a *appLocker) tryAcquire(app string) (release func(), ok bool) {
 
 // NewCommandHandler builds a handler from the daemon config. State lives under
 // /var/lib/nextdeployd as root and under ~/.nextdeploy otherwise.
-func NewCommandHandler(cfg *types.DaemonConfig) *CommandHandler {
+func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 	auditPath := filepath.Join(cfg.LogDir, "audit.log")
 	rate, burst := commandRateLimits(cfg)
 
@@ -199,7 +199,7 @@ func NewCommandHandler(cfg *types.DaemonConfig) *CommandHandler {
 
 // commandRateLimits returns the configured command rate and burst, with
 // defaults for settings left at zero.
-func commandRateLimits(cfg *types.DaemonConfig) (rate, burst float64) {
+func commandRateLimits(cfg *wire.DaemonConfig) (rate, burst float64) {
 	rate = cfg.RateLimitRate
 	if rate == 0 {
 		rate = defaultCommandRateLimit
@@ -264,7 +264,7 @@ func (ch *CommandHandler) RestoreSidecars() error {
 }
 
 // ValidateCommand rejects any command type not on the allowlist.
-func (ch *CommandHandler) ValidateCommand(cmd types.Command) error {
+func (ch *CommandHandler) ValidateCommand(cmd wire.Command) error {
 	_, allowed := ch.commandHandlers()[cmd.Type]
 	if !allowed {
 		return fmt.Errorf("%w: %s", errCommandNotAllowed, cmd.Type)
@@ -278,8 +278,8 @@ func (ch *CommandHandler) ValidateCommand(cmd types.Command) error {
 // transports have different identity models and must not share one authz
 // check.
 func (ch *CommandHandler) HandleCommand(
-	cmd types.Command, clientIdentity string, transport PeerTransport,
-) types.Response {
+	cmd wire.Command, clientIdentity string, transport PeerTransport,
+) wire.Response {
 	// 1. Rate Limiting.
 	if !ch.rateLimiter.Allow(clientIdentity) {
 		return commandHandlerFailure("rate limit exceeded")
@@ -507,8 +507,8 @@ func readRestoredNodePort(appDir, releaseDir string) (int, error) {
 
 // commandHandlers maps every allowed command type to its handler. It is the
 // single source of truth for both the allowlist and dispatch.
-func (ch *CommandHandler) commandHandlers() map[string]func(map[string]any) types.Response {
-	return map[string]func(map[string]any) types.Response{
+func (ch *CommandHandler) commandHandlers() map[string]func(map[string]any) wire.Response {
+	return map[string]func(map[string]any) wire.Response{
 		commandTypeSetupCaddy:    ch.setUpCaddy,
 		commandTypeStopDaemon:    ch.stopDaemon,
 		commandTypeRestartDaemon: ch.restartDaemon,
@@ -523,7 +523,7 @@ func (ch *CommandHandler) commandHandlers() map[string]func(map[string]any) type
 }
 
 // dispatch runs an already-authorized command.
-func (ch *CommandHandler) dispatch(cmd types.Command) types.Response {
+func (ch *CommandHandler) dispatch(cmd wire.Command) wire.Response {
 	handler, known := ch.commandHandlers()[cmd.Type]
 	if !known {
 		return commandHandlerFailure("unknown command: " + cmd.Type)
@@ -534,7 +534,7 @@ func (ch *CommandHandler) dispatch(cmd types.Command) types.Response {
 
 // commandSignaturePayload is the JSON the client signs: type, args, timestamp
 // and nonce. These four fields must match exactly what client.go signs.
-func commandSignaturePayload(cmd types.Command) ([]byte, error) {
+func commandSignaturePayload(cmd wire.Command) ([]byte, error) {
 	payload, err := json.Marshal(map[string]any{
 		"type":      cmd.Type,
 		"args":      cmd.Args,
@@ -549,13 +549,13 @@ func commandSignaturePayload(cmd types.Command) ([]byte, error) {
 }
 
 // commandHandlerFailure is a failed command response.
-func commandHandlerFailure(message string) types.Response {
-	return types.Response{Success: false, Message: message, Data: nil}
+func commandHandlerFailure(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
 }
 
 // commandHandlerSuccess is a successful command response with no data.
-func commandHandlerSuccess(message string) types.Response {
-	return types.Response{Success: true, Message: message, Data: nil}
+func commandHandlerSuccess(message string) wire.Response {
+	return wire.Response{Success: true, Message: message, Data: nil}
 }
 
 // appOperationBusyMessage tells the operator another mutating operation holds
@@ -590,7 +590,7 @@ func isRedactedAuditArg(key string) bool {
 	}
 }
 
-func auditResponseDetails(cmd types.Command, resp types.Response) string {
+func auditResponseDetails(cmd wire.Command, resp wire.Response) string {
 	if cmd.Type == commandTypeSecrets && resp.Success {
 		action, _ := StringArg(cmd.Args, "action")
 		switch action {
@@ -622,14 +622,14 @@ func sanitizeAuditArgs(args map[string]any) map[string]any {
 	return sanitized
 }
 
-func (ch *CommandHandler) stopDaemon(_ map[string]any) types.Response {
+func (ch *CommandHandler) stopDaemon(_ map[string]any) wire.Response {
 	log.Println("Stopping daemon...")
 	ch.Shutdown()
 
 	return commandHandlerSuccess("daemon stopped")
 }
 
-func (ch *CommandHandler) restartDaemon(_ map[string]any) types.Response {
+func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
 	log.Println("Restarting daemon...")
 
 	execPath, err := os.Executable()
@@ -657,7 +657,7 @@ func (ch *CommandHandler) restartDaemon(_ map[string]any) types.Response {
 	return commandHandlerSuccess("daemon restarted")
 }
 
-func (*CommandHandler) setUpCaddy(args map[string]any) types.Response {
+func (*CommandHandler) setUpCaddy(args map[string]any) wire.Response {
 	setup, isBool := args["setup"].(bool)
 	if !isBool || !setup {
 		return commandHandlerFailure("setupCaddy requires 'setup: true'")
@@ -829,7 +829,7 @@ func unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
 	return tarballPath, tmpDir, nil
 }
 
-func (ch *CommandHandler) handleShip(args map[string]any) types.Response {
+func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
 	selfUpdateInBackground()
 
 	tarballPath, tmpDir, err := unpackUpload(args)
@@ -990,7 +990,7 @@ const runtimeDriftWarningFormat = "[drift] ⚠️  Host environment drift detect
 	"The artifact was compiled against a different runtime and may misbehave; " +
 	"re-prepare or rebuild if it crashes."
 
-func (ch *CommandHandler) activateRelease(ctx *ReleaseContext) types.Response {
+func (ch *CommandHandler) activateRelease(ctx *ReleaseContext) wire.Response {
 	// Host runtime drift: records the baseline on first deploy; on later deploys
 	// warns loudly if Node/glibc/arch changed out from under the compiled
 	// artifact (e.g. an apt upgrade). Streams to the operator's CLI.
@@ -1685,7 +1685,7 @@ func replaceSymlink(path, target string) error {
 	return nil
 }
 
-func (ch *CommandHandler) handleRollback(args map[string]any) types.Response {
+func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
 	appName, err := requireAppNameArg(args)
 	if err != nil {
 		return commandHandlerFailure(err.Error())
@@ -2428,7 +2428,7 @@ func ensureDirPermissions(root string) {
 	}
 }
 
-func (ch *CommandHandler) handleDestroy(args map[string]any) types.Response {
+func (ch *CommandHandler) handleDestroy(args map[string]any) wire.Response {
 	// Validate the path component BEFORE any filesystem op touches it. destroy
 	// runs os.RemoveAll(filepath.Join(appsDir, appName)), and filepath.Join
 	// *cleans* its result — "../../../etc" resolves to "/etc", turning cleanup
@@ -2578,7 +2578,7 @@ func removeLogArtifacts(appName string) {
 	}
 }
 
-func (ch *CommandHandler) handleStopApp(args map[string]any) types.Response {
+func (ch *CommandHandler) handleStopApp(args map[string]any) wire.Response {
 	// Same guard as ship/rollback/destroy: appName feeds systemd unit lookups,
 	// so it must be known-safe before it leaves this function.
 	appName, err := requireAppNameArg(args)

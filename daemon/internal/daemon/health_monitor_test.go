@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 func TestHealthMonitorRecordsChecksUntilStopped(t *testing.T) {
-	monitor := NewHealthMonitor(new(types.DaemonConfig))
+	monitor := NewHealthMonitor(new(wire.DaemonConfig))
 	if monitor.interval != healthMonitorDefaultInterval {
 		t.Fatalf("interval = %v", monitor.interval)
 	}
@@ -50,7 +50,7 @@ func TestHealthMonitorRecordsChecksUntilStopped(t *testing.T) {
 }
 
 func TestHealthMonitorStartStop(t *testing.T) {
-	monitor := NewHealthMonitor(new(types.DaemonConfig))
+	monitor := NewHealthMonitor(new(wire.DaemonConfig))
 	monitor.interval = time.Millisecond
 
 	monitor.Start()

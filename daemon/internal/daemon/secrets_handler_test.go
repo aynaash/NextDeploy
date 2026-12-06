@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // testDatabaseURL is a fixture value with the shape of a real secret; it is
@@ -448,7 +448,7 @@ func TestSecretsStoreDirDefaultsToServerPath(t *testing.T) {
 		t.Errorf("zero handler store = %q, want %q", got, defaultSecretsDir)
 	}
 
-	if got := NewCommandHandler(new(types.DaemonConfig)).secretsStoreDir(); got != "/opt/nextdeploy/secrets" {
+	if got := NewCommandHandler(new(wire.DaemonConfig)).secretsStoreDir(); got != "/opt/nextdeploy/secrets" {
 		t.Errorf("constructed handler store = %q, want /opt/nextdeploy/secrets", got)
 	}
 

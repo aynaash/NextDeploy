@@ -1,10 +1,10 @@
-package types_test
+package wire_test
 
 import (
 	"encoding/json"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // The JSON field names are the CLI-daemon wire protocol. These tests pin
@@ -13,8 +13,8 @@ import (
 func TestCommandWireFormat(t *testing.T) {
 	t.Parallel()
 
-	cmd := types.Command{
-		Type:      types.CommandTypeSwitch,
+	cmd := wire.Command{
+		Type:      wire.CommandTypeSwitch,
 		Args:      map[string]any{"app": "shop"},
 		Signature: "sig",
 		Timestamp: 1700000000,
@@ -31,7 +31,7 @@ func TestCommandWireFormat(t *testing.T) {
 		t.Fatalf("Command JSON =\n%s\nwant\n%s", got, want)
 	}
 
-	unsigned := types.Command{Type: types.CommandTypePull, Args: nil, Signature: "", Timestamp: 0, Nonce: ""}
+	unsigned := wire.Command{Type: wire.CommandTypePull, Args: nil, Signature: "", Timestamp: 0, Nonce: ""}
 
 	got, err = json.Marshal(unsigned)
 	if err != nil {
@@ -46,7 +46,7 @@ func TestCommandWireFormat(t *testing.T) {
 func TestCommandTypeValues(t *testing.T) {
 	t.Parallel()
 
-	if types.CommandTypePull != "pull" || types.CommandTypeSwitch != "switch" || types.CommandTypeCaddy != "caddy" {
+	if wire.CommandTypePull != "pull" || wire.CommandTypeSwitch != "switch" || wire.CommandTypeCaddy != "caddy" {
 		t.Fatal("command type strings are part of the wire protocol and must not change")
 	}
 }
@@ -54,7 +54,7 @@ func TestCommandTypeValues(t *testing.T) {
 func TestResponseWireFormat(t *testing.T) {
 	t.Parallel()
 
-	var resp types.Response
+	var resp wire.Response
 
 	err := json.Unmarshal([]byte(`{"success":true,"message":"ok","data":{"n":1}}`), &resp)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestResponseWireFormat(t *testing.T) {
 		t.Fatalf("Response = %+v", resp)
 	}
 
-	got, err := json.Marshal(types.Response{Success: false, Message: "no", Data: nil})
+	got, err := json.Marshal(wire.Response{Success: false, Message: "no", Data: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestDaemonConfigFieldNames(t *testing.T) {
 		"tcp_listen_addr": ":9443"
 	}`
 
-	var cfg types.DaemonConfig
+	var cfg wire.DaemonConfig
 
 	err := json.Unmarshal([]byte(raw), &cfg)
 	if err != nil {
@@ -107,18 +107,18 @@ func TestDaemonConfigFieldNames(t *testing.T) {
 func TestLoggerAndContainerFieldNames(t *testing.T) {
 	t.Parallel()
 
-	var logCfg types.LoggerConfig
+	var logCfg wire.LoggerConfig
 
 	err := json.Unmarshal([]byte(`{"log_dir":"d","log_file_name":"f","max_file_size":5,"max_backups":2}`), &logCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if logCfg != (types.LoggerConfig{LogDir: "d", LogFileName: "f", MaxFileSize: 5, MaxBackups: 2}) {
+	if logCfg != (wire.LoggerConfig{LogDir: "d", LogFileName: "f", MaxFileSize: 5, MaxBackups: 2}) {
 		t.Fatalf("LoggerConfig = %+v", logCfg)
 	}
 
-	var info types.ContainerInfo
+	var info wire.ContainerInfo
 
 	err = json.Unmarshal([]byte(`{"name":"n","status":"up","image":"i","ports":["80"],"created":"c"}`), &info)
 	if err != nil {
