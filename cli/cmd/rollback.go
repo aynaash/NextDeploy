@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -35,7 +34,7 @@ Use --steps N to walk further back (up to the retention limit, currently 5).
 Use --to <commit> to roll back to a specific git commit (full or short SHA prefix);
 the commit must still be within the retention window.`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runRollback(&opts)
+			return runRollback(&opts, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -50,7 +49,7 @@ the commit must still be within the retention window.`,
 	return cmd
 }
 
-func runRollback(opts *rollbackOptions) error {
+func runRollback(opts *rollbackOptions, deps remoteCommandDeps) error {
 	log := shared.PackageLogger(cmdRollback, "⏪ ROLLBACK")
 	log.Info("Starting NextDeploy rollback process...")
 
@@ -80,7 +79,7 @@ func runRollback(opts *rollbackOptions) error {
 		return exitWith(1)
 	}
 
-	if !rollbackTarget(log, cfg, opts) {
+	if !rollbackTarget(log, cfg, opts, deps) {
 		return exitWith(1)
 	}
 
@@ -89,12 +88,14 @@ func runRollback(opts *rollbackOptions) error {
 
 // rollbackTarget runs the rollback for the configured target. It logs the
 // error and returns false on failure.
-func rollbackTarget(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions) bool {
+func rollbackTarget(
+	log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions, deps remoteCommandDeps,
+) bool {
 	switch strings.ToLower(cfg.ResolveTargetType("")) {
 	case targetServerless:
-		return rollbackServerless(log, cfg, opts)
+		return rollbackServerless(log, cfg, opts, deps)
 	case targetVPS:
-		return rollbackVPS(log, cfg, opts)
+		return rollbackVPS(log, cfg, opts, deps)
 	default:
 		log.Error("Unknown or unsupported target_type: %s", cfg.TargetType)
 		log.Info("Supported types are: vps, serverless")
@@ -105,7 +106,9 @@ func rollbackTarget(log *shared.Logger, cfg *config.NextDeployConfig, opts *roll
 
 // rollbackServerless re-activates an older Worker/Lambda version. It logs the
 // error and returns false on failure.
-func rollbackServerless(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions) bool {
+func rollbackServerless(
+	log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions, deps remoteCommandDeps,
+) bool {
 	log.Info("Deployment Target: SERVERLESS (No VPS required)")
 
 	if cfg.Serverless == nil {
@@ -119,7 +122,7 @@ func rollbackServerless(log *shared.Logger, cfg *config.NextDeployConfig, opts *
 		ToCommit: opts.toCommit,
 	}
 
-	err := serverless.Rollback(context.Background(), cfg, rollbackOpts)
+	err := deps.rollbackServerless(context.Background(), cfg, rollbackOpts)
 	if err != nil {
 		log.Error("Serverless rollback failed: %v", err)
 
@@ -133,7 +136,7 @@ func rollbackServerless(log *shared.Logger, cfg *config.NextDeployConfig, opts *
 
 // rollbackVPS asks the daemon on the deployment server to flip back to an
 // older release. It logs the error and returns false on failure.
-func rollbackVPS(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions) bool {
+func rollbackVPS(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions, deps remoteCommandDeps) bool {
 	log.Info("Deployment Target: VPS (Daemon execution)")
 
 	if len(cfg.Servers) == 0 {
@@ -142,7 +145,7 @@ func rollbackVPS(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbac
 		return false
 	}
 
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := deps.openSSH()
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -187,7 +190,7 @@ func rollbackDaemonCommand(appName string, opts *rollbackOptions) string {
 
 // rollbackCloseSSH closes the SSH connection once the daemon call is done. A
 // failure there can't undo the rollback, so it is only logged at debug level.
-func rollbackCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+func rollbackCloseSSH(log *shared.Logger, srv sshDeploySession) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("Closing SSH connection: %v", err)
