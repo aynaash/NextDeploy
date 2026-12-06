@@ -1,3 +1,4 @@
+// @ts-check
 // Web Fetch <-> Node HTTP streaming bridge for running NextNodeServer inside
 // Cloudflare Workers (workerd with nodejs_compat).
 //
@@ -6,81 +7,180 @@
 // `ReadableStream` `Response` as soon as headers are flushed — giving true
 // zero-buffering progressive streaming for App Router Suspense & loading.tsx.
 
+import { Buffer as NodeBuffer } from "node:buffer";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
+
+// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- @cloudflare/workers-types declares a global `var Buffer: any` that shadows @types/node's typed Buffer value (so this import is `any`); BufferConstructor is @types/node's own type for it.
+const Buffer = /** @type {BufferConstructor} */ (NodeBuffer);
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 /**
+ * The socket fields Next.js reads from `req.socket` / `req.connection`.
+ *
+ * @typedef {object} SocketLike
+ * @property {boolean} encrypted
+ * @property {string} remoteAddress
+ * @property {number} remotePort
+ * @property {boolean} destroyed
+ * @property {() => void} setTimeout
+ * @property {() => void} setNoDelay
+ * @property {() => void} setKeepAlive
+ */
+
+/**
+ * A Node `IncomingMessage` look-alike: a byte Readable of the request body
+ * plus the request line, headers and socket fields Next.js reads.
+ *
+ * @typedef {Readable & {
+ *   method: string,
+ *   url: string,
+ *   headers: Record<string, string | string[]>,
+ *   rawHeaders: string[],
+ *   httpVersion: string,
+ *   httpVersionMajor: number,
+ *   httpVersionMinor: number,
+ *   complete: boolean,
+ *   socket: SocketLike,
+ *   connection: SocketLike,
+ * }} IncomingMessageLike
+ */
+
+/** @typedef {string | number | readonly (string | number)[]} HeaderValue */
+
+/** @typedef {Record<string, HeaderValue | undefined> | readonly (string | number)[]} OutgoingHeaders */
+
+/**
+ * A Node `ServerResponse` look-alike whose body streams into a Web Response.
+ *
+ * @typedef {EventEmitter & {
+ *   statusCode: number,
+ *   statusMessage: string,
+ *   readonly headersSent: boolean,
+ *   readonly writableEnded: boolean,
+ *   readonly writableFinished: boolean,
+ *   readonly finished: boolean,
+ *   readonly destroyed: boolean,
+ *   setHeader: (name: string, value: HeaderValue) => StreamingServerResponse,
+ *   appendHeader: (name: string, value: HeaderValue) => StreamingServerResponse,
+ *   getHeader: (name: string) => HeaderValue | undefined,
+ *   getHeaderNames: () => string[],
+ *   getHeaders: () => Record<string, HeaderValue>,
+ *   hasHeader: (name: string) => boolean,
+ *   removeHeader: (name: string) => void,
+ *   writeHead: (code: number, reasonOrHeaders?: string | OutgoingHeaders, maybeHeaders?: OutgoingHeaders) => StreamingServerResponse,
+ *   flushHeaders: () => void,
+ *   write: (chunk: unknown, encodingOrCb?: BufferEncoding | (() => void), maybeCb?: () => void) => boolean,
+ *   end: (chunkOrCb?: unknown, encodingOrCb?: BufferEncoding | (() => void), maybeCb?: () => void) => StreamingServerResponse,
+ *   cork: () => void,
+ *   uncork: () => void,
+ *   destroy: (err?: unknown) => StreamingServerResponse,
+ * }} StreamingServerResponse
+ */
+
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+function errorText(err) {
+  if (err instanceof Error) return err.stack ?? String(err);
+  return String(err);
+}
+
+/**
  * Build a Node IncomingMessage-compatible Readable from a Fetch Request.
+ *
+ * @param {Request} request
+ * @returns {IncomingMessageLike}
  */
 export function requestToIncomingMessage(request) {
   const url = new URL(request.url);
   const pathWithQuery = url.pathname + url.search;
 
+  /** @type {Record<string, string | string[]>} */
   const headers = {};
+  /** @type {string[]} */
   const rawHeaders = [];
   for (const [k, v] of request.headers.entries()) {
     const lower = k.toLowerCase();
     rawHeaders.push(k, v);
+    const prev = headers[lower];
     if (lower === "set-cookie") {
-      if (!headers[lower]) headers[lower] = [];
-      headers[lower].push(v);
-    } else if (headers[lower] !== undefined) {
-      headers[lower] = `${headers[lower]}, ${v}`;
+      headers[lower] = Array.isArray(prev) ? [...prev, v] : [v];
+    } else if (prev !== undefined) {
+      headers[lower] = `${String(prev)}, ${v}`;
     } else {
       headers[lower] = v;
     }
   }
-  if (!headers.host) {
-    headers.host = url.host;
+  if (!headers["host"]) {
+    headers["host"] = url.host;
     rawHeaders.push("host", url.host);
   }
 
+  const body = request.method === "GET" || request.method === "HEAD" ? null : request.body;
+  /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
   let reader = null;
-  let bodyDone = !request.body || request.method === "GET" || request.method === "HEAD";
+  let bodyDone = body === null;
 
-  const req = new Readable({
-    async read() {
-      if (bodyDone) {
-        this.push(null);
-        return;
-      }
-      try {
-        if (!reader) {
-          reader = request.body.getReader();
-        }
-        const { done, value } = await reader.read();
-        if (done) {
-          bodyDone = true;
-          this.push(null);
-        } else {
-          this.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-        }
-      } catch (err) {
-        this.destroy(err);
-      }
+  /**
+   * The next body chunk as a Buffer, or null at the end of the body.
+   *
+   * @returns {Promise<Buffer | null>}
+   */
+  async function nextChunk() {
+    if (bodyDone || body === null) return null;
+    reader ??= /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (body.getReader());
+    const { done, value } = await reader.read();
+    if (done) {
+      bodyDone = true;
+      return null;
+    }
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  }
+
+  const stream = new Readable({
+    read() {
+      nextChunk().then(
+        (chunk) => {
+          this.push(chunk);
+        },
+        (/** @type {unknown} */ err) => {
+          this.destroy(err instanceof Error ? err : new Error(String(err)));
+        },
+      );
     },
   });
 
-  req.method = request.method;
-  req.url = pathWithQuery;
-  req.headers = headers;
-  req.rawHeaders = rawHeaders;
-  req.httpVersion = "1.1";
-  req.httpVersionMajor = 1;
-  req.httpVersionMinor = 1;
-  req.complete = bodyDone;
-  req.socket = {
+  /** @type {SocketLike} */
+  const socket = {
     encrypted: url.protocol === "https:",
-    remoteAddress: request.headers.get("cf-connecting-ip") || "127.0.0.1",
+    remoteAddress: request.headers.get("cf-connecting-ip") ?? "127.0.0.1",
     remotePort: 443,
     destroyed: false,
-    setTimeout() {},
-    setNoDelay() {},
-    setKeepAlive() {},
+    setTimeout() {
+      // Workers own the connection; socket timeouts do not apply.
+    },
+    setNoDelay() {
+      // Workers own the connection.
+    },
+    setKeepAlive() {
+      // Workers own the connection.
+    },
   };
-  req.connection = req.socket;
+  const req = Object.assign(stream, {
+    method: request.method,
+    url: pathWithQuery,
+    headers,
+    rawHeaders,
+    httpVersion: "1.1",
+    httpVersionMajor: 1,
+    httpVersionMinor: 1,
+    complete: bodyDone,
+    socket,
+    connection: socket,
+  });
   req.on("end", () => {
     req.complete = true;
   });
@@ -92,6 +192,12 @@ export function requestToIncomingMessage(request) {
  * Create a Node ServerResponse-compatible writable object paired with a
  * Promise<Response> that resolves as soon as headers are flushed (so
  * streaming bodies begin transmitting immediately).
+ *
+ * Backpressure follows Node: `write()` returns false once the Web stream's
+ * queue is full, and `drain` is emitted when the consumer pulls again.
+ *
+ * @param {string} [method]
+ * @returns {{ res: StreamingServerResponse, responsePromise: Promise<Response> }}
  */
 export function createStreamingServerResponse(method = "GET") {
   const emitter = new EventEmitter();
@@ -102,33 +208,57 @@ export function createStreamingServerResponse(method = "GET") {
   let headersSent = false;
   let writableEnded = false;
   let writableFinished = false;
+  let destroyed = false;
+  /** @type {ReadableStreamDefaultController<Uint8Array> | null} */
   let streamController = null;
   let streamClosed = false;
+  let needDrain = false;
+  /** @type {Map<string, { name: string, value: HeaderValue }>} */
   const headerMap = new Map(); // lowerName -> { name, value }
 
-  let resolveResponse;
+  /** @type {(r: Response) => void} */
+  let resolveResponse = () => undefined;
+  /** @type {Promise<Response>} */
   const responsePromise = new Promise((resolve) => {
     resolveResponse = resolve;
   });
 
+  /** @type {ReadableStream<Uint8Array>} */
   const bodyStream = new ReadableStream({
+    /** @param {ReadableStreamDefaultController<Uint8Array>} controller */
     start(controller) {
       streamController = controller;
     },
+    pull() {
+      // The consumer wants more: a writer that saw write() return false may
+      // continue.
+      if (needDrain) {
+        needDrain = false;
+        emitter.emit("drain");
+      }
+    },
     cancel() {
       streamClosed = true;
+      destroyed = true;
       emitter.emit("close");
     },
   });
+
+  function internalServerError() {
+    return new Response("Internal Server Error", {
+      status: 500,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
 
   function toWebHeaders() {
     const out = new Headers();
     for (const { name, value } of headerMap.values()) {
       if (Array.isArray(value)) {
-        for (const item of value) {
+        for (const item of /** @type {readonly (string | number)[]} */ (value)) {
           out.append(name, String(item));
         }
-      } else if (value !== undefined) {
+      } else {
         out.set(name, String(value));
       }
     }
@@ -139,42 +269,52 @@ export function createStreamingServerResponse(method = "GET") {
     if (headersSent) return;
     headersSent = true;
     const isNullBody = method === "HEAD" || NULL_BODY_STATUSES.has(statusCode);
-    const webHeaders = toWebHeaders();
-    if (isNullBody) {
+    /** @type {Response} */
+    let response;
+    try {
+      /** @type {ResponseInit} */
+      const init = { status: statusCode, headers: toWebHeaders() };
+      if (statusMessage) init.statusText = statusMessage;
+      response = new Response(isNullBody ? null : bodyStream, init);
+    } catch (err) {
+      // An invalid header name/value or status from app code. Without this
+      // the response promise never settled and the request hung.
+      console.error("[nextcompile http_bridge invalid response head]", errorText(err));
       closeStream();
-      resolveResponse(
-        new Response(null, {
-          status: statusCode,
-          statusText: statusMessage || undefined,
-          headers: webHeaders,
-        }),
-      );
+      resolveResponse(internalServerError());
       return;
     }
-    resolveResponse(
-      new Response(bodyStream, {
-        status: statusCode,
-        statusText: statusMessage || undefined,
-        headers: webHeaders,
-      }),
-    );
+    if (isNullBody) closeStream();
+    resolveResponse(response);
   }
 
+  /**
+   * @param {unknown} chunk
+   * @param {BufferEncoding | undefined} encoding
+   * @returns {Uint8Array | null}
+   */
   function toUint8Array(chunk, encoding) {
     if (chunk == null) return null;
     if (chunk instanceof Uint8Array) {
       return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     }
     if (typeof chunk === "string") {
-      if (encoding && encoding !== "utf8" && encoding !== "utf-8" && typeof Buffer !== "undefined") {
+      if (encoding && encoding !== "utf8" && encoding !== "utf-8") {
         const b = Buffer.from(chunk, encoding);
         return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
       }
       return encoder.encode(chunk);
     }
-    return encoder.encode(String(chunk));
+    if (typeof chunk === "number" || typeof chunk === "boolean" || typeof chunk === "bigint") {
+      return encoder.encode(String(chunk));
+    }
+    return encoder.encode(Object.prototype.toString.call(chunk));
   }
 
+  /**
+   * @param {unknown} chunk
+   * @param {BufferEncoding | undefined} encoding
+   */
   function enqueueChunk(chunk, encoding) {
     if (streamClosed || method === "HEAD" || NULL_BODY_STATUSES.has(statusCode)) return;
     const bytes = toUint8Array(chunk, encoding);
@@ -193,175 +333,255 @@ export function createStreamingServerResponse(method = "GET") {
     }
   }
 
-  const res = Object.defineProperties(
-    emitter,
-    Object.getOwnPropertyDescriptors({
-      get statusCode() {
-        return statusCode;
-      },
-      set statusCode(code) {
-        statusCode = Number(code) || 200;
-      },
-      get statusMessage() {
-        return statusMessage;
-      },
-      set statusMessage(msg) {
-        statusMessage = String(msg || "");
-      },
-      get headersSent() {
-        return headersSent;
-      },
-      get writableEnded() {
-        return writableEnded;
-      },
-      get writableFinished() {
-        return writableFinished;
-      },
-      get finished() {
-        return writableFinished;
-      },
+  /**
+   * @param {unknown} cb
+   * @returns {cb is () => void}
+   */
+  function isCallback(cb) {
+    return typeof cb === "function";
+  }
 
-      setHeader(name, value) {
-        const lower = String(name).toLowerCase();
-        if (lower === "set-cookie") {
-          const arr = Array.isArray(value) ? value.map(String) : [String(value)];
-          headerMap.set(lower, { name: String(name), value: arr });
-        } else {
-          headerMap.set(lower, { name: String(name), value });
-        }
-        return res;
-      },
-      appendHeader(name, value) {
-        const lower = String(name).toLowerCase();
-        const existing = headerMap.get(lower);
-        if (!existing) {
-          headerMap.set(lower, { name: String(name), value });
-        } else {
-          const prev = Array.isArray(existing.value) ? existing.value : [existing.value];
-          const next = Array.isArray(value) ? value : [value];
-          existing.value = [...prev, ...next];
-        }
-        return res;
-      },
-      getHeader(name) {
-        return headerMap.get(String(name).toLowerCase())?.value;
-      },
-      getHeaderNames() {
-        return Array.from(headerMap.keys());
-      },
-      getHeaders() {
-        const obj = Object.create(null);
-        for (const [k, { value }] of headerMap) obj[k] = value;
-        return obj;
-      },
-      hasHeader(name) {
-        return headerMap.has(String(name).toLowerCase());
-      },
-      removeHeader(name) {
-        headerMap.delete(String(name).toLowerCase());
-      },
+  /** @type {StreamingServerResponse} */
+  const res = /** @type {StreamingServerResponse} */ (
+    Object.defineProperties(
+      emitter,
+      Object.getOwnPropertyDescriptors({
+        get statusCode() {
+          return statusCode;
+        },
+        /** @param {unknown} code */
+        set statusCode(code) {
+          statusCode = Number(code) || 200;
+        },
+        get statusMessage() {
+          return statusMessage;
+        },
+        /** @param {unknown} msg */
+        set statusMessage(msg) {
+          statusMessage = typeof msg === "string" ? msg : "";
+        },
+        get headersSent() {
+          return headersSent;
+        },
+        get writableEnded() {
+          return writableEnded;
+        },
+        get writableFinished() {
+          return writableFinished;
+        },
+        get finished() {
+          return writableFinished;
+        },
+        get destroyed() {
+          return destroyed;
+        },
 
-      writeHead(code, reasonOrHeaders, maybeHeaders) {
-        statusCode = Number(code) || 200;
-        let hdrs = maybeHeaders;
-        if (typeof reasonOrHeaders === "string") {
-          statusMessage = reasonOrHeaders;
-        } else if (reasonOrHeaders && typeof reasonOrHeaders === "object") {
-          hdrs = reasonOrHeaders;
-        }
-        if (hdrs) {
-          if (Array.isArray(hdrs)) {
-            for (let i = 0; i + 1 < hdrs.length; i += 2) {
-              res.appendHeader(hdrs[i], hdrs[i + 1]);
-            }
+        /**
+         * @param {string} name
+         * @param {HeaderValue} value
+         */
+        setHeader(name, value) {
+          const lower = name.toLowerCase();
+          if (lower === "set-cookie") {
+            const arr = Array.isArray(value)
+              ? /** @type {readonly (string | number)[]} */ (value).map(String)
+              : [String(value)];
+            headerMap.set(lower, { name, value: arr });
           } else {
-            for (const [k, v] of Object.entries(hdrs)) {
-              if (v !== undefined) res.setHeader(k, v);
+            headerMap.set(lower, { name, value });
+          }
+          return res;
+        },
+        /**
+         * @param {string} name
+         * @param {HeaderValue} value
+         */
+        appendHeader(name, value) {
+          const lower = name.toLowerCase();
+          const existing = headerMap.get(lower);
+          if (!existing) {
+            headerMap.set(lower, { name, value });
+          } else {
+            const prev = Array.isArray(existing.value)
+              ? /** @type {readonly (string | number)[]} */ (existing.value)
+              : [/** @type {string | number} */ (existing.value)];
+            const next = Array.isArray(value)
+              ? /** @type {readonly (string | number)[]} */ (value)
+              : [/** @type {string | number} */ (value)];
+            existing.value = [...prev, ...next];
+          }
+          return res;
+        },
+        /** @param {string} name */
+        getHeader(name) {
+          return headerMap.get(name.toLowerCase())?.value;
+        },
+        getHeaderNames() {
+          return Array.from(headerMap.keys());
+        },
+        getHeaders() {
+          // Node returns a null-prototype object.
+          const obj = Object.fromEntries(Array.from(headerMap, ([k, { value }]) => [k, value]));
+          Object.setPrototypeOf(obj, null);
+          return obj;
+        },
+        /** @param {string} name */
+        hasHeader(name) {
+          return headerMap.has(name.toLowerCase());
+        },
+        /** @param {string} name */
+        removeHeader(name) {
+          headerMap.delete(name.toLowerCase());
+        },
+
+        /**
+         * @param {number | string} code
+         * @param {string | OutgoingHeaders} [reasonOrHeaders]
+         * @param {OutgoingHeaders} [maybeHeaders]
+         */
+        writeHead(code, reasonOrHeaders, maybeHeaders) {
+          statusCode = Number(code) || 200;
+          let hdrs = maybeHeaders;
+          if (typeof reasonOrHeaders === "string") {
+            statusMessage = reasonOrHeaders;
+          } else if (reasonOrHeaders && typeof reasonOrHeaders === "object") {
+            hdrs = reasonOrHeaders;
+          }
+          if (hdrs) {
+            if (isFlatHeaderList(hdrs)) {
+              for (let i = 0; i + 1 < hdrs.length; i += 2) {
+                res.appendHeader(String(hdrs[i]), /** @type {string | number} */ (hdrs[i + 1]));
+              }
+            } else {
+              for (const [k, v] of Object.entries(hdrs)) {
+                if (v !== undefined) res.setHeader(k, v);
+              }
             }
           }
-        }
-        commitHeaders();
-        return res;
-      },
+          commitHeaders();
+          return res;
+        },
 
-      flushHeaders() {
-        commitHeaders();
-      },
+        flushHeaders() {
+          commitHeaders();
+        },
 
-      write(chunk, encodingOrCb, maybeCb) {
-        const encoding = typeof encodingOrCb === "string" ? encodingOrCb : undefined;
-        const cb = typeof encodingOrCb === "function" ? encodingOrCb : maybeCb;
-        if (!headersSent) commitHeaders();
-        enqueueChunk(chunk, encoding);
-        if (typeof cb === "function") queueMicrotask(cb);
-        return streamController ? (streamController.desiredSize ?? 1) > 0 : true;
-      },
-
-      end(chunkOrCb, encodingOrCb, maybeCb) {
-        if (writableEnded) return res;
-        let chunk = chunkOrCb;
-        let encoding = encodingOrCb;
-        let cb = maybeCb;
-        if (typeof chunkOrCb === "function") {
-          cb = chunkOrCb;
-          chunk = undefined;
-          encoding = undefined;
-        } else if (typeof encodingOrCb === "function") {
-          cb = encodingOrCb;
-          encoding = undefined;
-        }
-
-        if (!headersSent) commitHeaders();
-        if (chunk !== undefined) {
+        /**
+         * @param {unknown} chunk
+         * @param {BufferEncoding | (() => void)} [encodingOrCb]
+         * @param {() => void} [maybeCb]
+         */
+        write(chunk, encodingOrCb, maybeCb) {
+          const encoding = typeof encodingOrCb === "string" ? encodingOrCb : undefined;
+          const cb = isCallback(encodingOrCb) ? encodingOrCb : maybeCb;
+          if (!headersSent) commitHeaders();
           enqueueChunk(chunk, encoding);
-        }
-        writableEnded = true;
-        writableFinished = true;
-        closeStream();
-        emitter.emit("finish");
-        emitter.emit("close");
-        if (typeof cb === "function") queueMicrotask(cb);
-        return res;
-      },
+          if (cb) queueMicrotask(cb);
+          if (!streamController || streamClosed) return true;
+          const ok = (streamController.desiredSize ?? 1) > 0;
+          if (!ok) needDrain = true;
+          return ok;
+        },
 
-      cork() {},
-      uncork() {},
-      destroy(err) {
-        if (!streamClosed) {
-          streamClosed = true;
-          if (err) {
-            try {
-              streamController?.error(err);
-            } catch {}
-          } else {
-            try {
-              streamController?.close();
-            } catch {}
+        /**
+         * @param {unknown} [chunkOrCb]
+         * @param {BufferEncoding | (() => void)} [encodingOrCb]
+         * @param {() => void} [maybeCb]
+         */
+        end(chunkOrCb, encodingOrCb, maybeCb) {
+          if (writableEnded) return res;
+          let chunk = chunkOrCb;
+          /** @type {BufferEncoding | undefined} */
+          let encoding = typeof encodingOrCb === "string" ? encodingOrCb : undefined;
+          let cb = maybeCb;
+          if (isCallback(chunkOrCb)) {
+            cb = chunkOrCb;
+            chunk = undefined;
+            encoding = undefined;
+          } else if (isCallback(encodingOrCb)) {
+            cb = encodingOrCb;
+            encoding = undefined;
           }
-        }
-        if (!headersSent) {
-          headersSent = true;
-          if (err) {
-            console.error("[nextcompile http_bridge destroy]", err?.stack || String(err));
+
+          if (!headersSent) commitHeaders();
+          if (chunk !== undefined) {
+            enqueueChunk(chunk, encoding);
           }
-          resolveResponse(new Response("Internal Server Error", {
-            status: 500,
-            headers: { "content-type": "text/plain; charset=utf-8" },
-          }));
-        }
-        emitter.emit("close");
-        return res;
-      },
-    }),
+          writableEnded = true;
+          writableFinished = true;
+          closeStream();
+          emitter.emit("finish");
+          emitter.emit("close");
+          if (cb) queueMicrotask(cb);
+          return res;
+        },
+
+        cork() {
+          // Chunks are enqueued as written; there is nothing to batch.
+        },
+        uncork() {
+          // See cork().
+        },
+        /** @param {unknown} [err] */
+        destroy(err) {
+          destroyed = true;
+          if (!streamClosed) {
+            streamClosed = true;
+            try {
+              if (err) {
+                streamController?.error(err);
+              } else {
+                streamController?.close();
+              }
+            } catch {
+              // Already closed/errored
+            }
+          }
+          if (!headersSent) {
+            headersSent = true;
+            if (err) {
+              console.error("[nextcompile http_bridge destroy]", errorText(err));
+            }
+            resolveResponse(internalServerError());
+          }
+          emitter.emit("close");
+          return res;
+        },
+      }),
+    )
   );
 
   return { res, responsePromise };
 }
 
 /**
+ * Node's writeHead accepts headers as an object or as a flat
+ * `[name, value, name, value]` list.
+ *
+ * @param {OutgoingHeaders} hdrs
+ * @returns {hdrs is readonly (string | number)[]}
+ */
+function isFlatHeaderList(hdrs) {
+  return Array.isArray(hdrs);
+}
+
+/**
+ * A Node-style request handler, such as NextNodeServer's `getRequestHandler()`.
+ *
+ * @typedef {(req: IncomingMessageLike, res: StreamingServerResponse) => unknown} NodeRequestHandler
+ */
+
+/** @typedef {{ waitUntil?: ((p: Promise<unknown>) => void) | undefined }} WaitUntilContext */
+
+/**
  * Execute a Node-style `(req, res) => Promise<void>` handler (such as
  * NextNodeServer's `getRequestHandler()`) against a Fetch Request and return
  * a streaming Web Response.
+ *
+ * @param {NodeRequestHandler} handler
+ * @param {Request} request
+ * @param {WaitUntilContext | null | undefined} ctx
+ * @returns {Promise<Response>}
  */
 export async function invokeNodeHandler(handler, request, ctx) {
   const req = requestToIncomingMessage(request);
@@ -374,8 +594,8 @@ export async function invokeNodeHandler(handler, request, ctx) {
         res.end();
       }
     })
-    .catch((err) => {
-      console.error("[nextcompile nextserver handler error]", err?.stack || String(err));
+    .catch((/** @type {unknown} */ err) => {
+      console.error("[nextcompile nextserver handler error]", errorText(err));
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader("content-type", "text/plain; charset=utf-8");
