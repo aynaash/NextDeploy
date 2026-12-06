@@ -16,8 +16,14 @@ import (
 	"github.com/aynaash/nextdeploy/shared/sensitive"
 )
 
+// LogLevel orders log messages by severity; messages below a Logger's
+// minimum level are dropped.
 type LogLevel int
 
+// spinnerInterval is how often Timed redraws its spinner.
+const spinnerInterval = 100 * time.Millisecond
+
+// Log levels, from most verbose to most severe.
 const (
 	LevelTrace LogLevel = iota
 	LevelDebug
@@ -79,6 +85,8 @@ var levelBanners = map[LogLevel]string{
 	LevelSuccess: "▔▔▔▔▔",
 }
 
+// Logger is a levelled, colourised logger that scrubs secrets from every
+// message. It is safe for concurrent use.
 type Logger struct {
 	mu            sync.Mutex
 	minLevel      LogLevel
@@ -92,6 +100,9 @@ type Logger struct {
 	indentLevel   int
 }
 
+// New returns a Logger writing to out with the given prefix (used as the
+// package key for RegisterPackage) and minimum level. flag is accepted for
+// log.New compatibility and ignored: Logger formats its own timestamps.
 func New(out io.Writer, prefix string, flag int, minLevel LogLevel) *Logger {
 	return &Logger{
 		minLevel:      minLevel,
@@ -111,6 +122,7 @@ func DefaultLogger() *Logger {
 	return New(os.Stderr, "", 0, LevelDebug)
 }
 
+// SetLevel changes the minimum level that is written.
 func (l *Logger) SetLevel(level LogLevel) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -118,6 +130,7 @@ func (l *Logger) SetLevel(level LogLevel) {
 	l.minLevel = level
 }
 
+// SetOutput redirects the logger to w.
 func (l *Logger) SetOutput(w io.Writer) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -125,6 +138,7 @@ func (l *Logger) SetOutput(w io.Writer) {
 	l.logger.SetOutput(w)
 }
 
+// EnableCallerInfo toggles the trailing (file:line) of the call site.
 func (l *Logger) EnableCallerInfo(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -132,6 +146,7 @@ func (l *Logger) EnableCallerInfo(enable bool) {
 	l.showCaller = enable
 }
 
+// EnableTimestamp toggles the leading timestamp.
 func (l *Logger) EnableTimestamp(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -139,6 +154,7 @@ func (l *Logger) EnableTimestamp(enable bool) {
 	l.showTimestamp = enable
 }
 
+// EnableBanner toggles the coloured level bar before each line.
 func (l *Logger) EnableBanner(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -146,6 +162,7 @@ func (l *Logger) EnableBanner(enable bool) {
 	l.showBanner = enable
 }
 
+// EnableColor toggles ANSI colour codes.
 func (l *Logger) EnableColor(enable bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -153,6 +170,7 @@ func (l *Logger) EnableColor(enable bool) {
 	l.colorEnabled = enable
 }
 
+// SetTimeFormat sets the time.Format layout used for timestamps.
 func (l *Logger) SetTimeFormat(format string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -160,6 +178,7 @@ func (l *Logger) SetTimeFormat(format string) {
 	l.timeFormat = format
 }
 
+// RegisterPackage shows displayName on lines logged with prefix pkg.
 func (l *Logger) RegisterPackage(pkg, displayName string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -167,6 +186,8 @@ func (l *Logger) RegisterPackage(pkg, displayName string) {
 	l.packageMap[pkg] = displayName
 }
 
+// Indent returns a child logger whose messages are indented one more level.
+// It shares the parent's output and package map.
 func (l *Logger) Indent() *Logger {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -184,25 +205,41 @@ func (l *Logger) Indent() *Logger {
 	}
 }
 
+// enabled reports whether level passes the minimum level. It takes the lock
+// because SetLevel may run concurrently.
+func (l *Logger) enabled(level LogLevel) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return level >= l.minLevel
+}
+
+// shortCallerPath trims file to its last three path segments so caller info
+// stays readable.
+func shortCallerPath(file string) string {
+	const keepSegments = 3
+	parts := strings.Split(file, "/")
+	if len(parts) > keepSegments {
+		return strings.Join(parts[len(parts)-keepSegments:], "/")
+	}
+	return file
+}
+
+// Log formats msg with args, scrubs secrets and writes it at level. Caller
+// info reports the function two frames up (the caller of Info, Warn, ...).
 func (l *Logger) Log(level LogLevel, msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
 	if level < l.minLevel {
 		return
 	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
 
 	var callerInfo string
 
 	if l.showCaller {
 		_, file, line, ok := runtime.Caller(2)
 		if ok {
-			parts := strings.Split(file, "/")
-			if len(parts) > 3 {
-				file = strings.Join(parts[len(parts)-3:], "/")
-			}
-
-			callerInfo = fmt.Sprintf("%s:%d", file, line)
+			callerInfo = fmt.Sprintf("%s:%d", shortCallerPath(file), line)
 		}
 	}
 
@@ -256,35 +293,44 @@ func (l *Logger) Log(level LogLevel, msg string, args ...any) {
 	l.logger.Println(logLine.String())
 }
 
+// Trace logs a printf-style message at trace level.
 func (l *Logger) Trace(msg string, args ...any) {
 	l.Log(LevelTrace, msg, args...)
 }
 
+// Debug logs a printf-style message at debug level.
 func (l *Logger) Debug(msg string, args ...any) {
 	l.Log(LevelDebug, msg, args...)
 }
 
+// Info logs a printf-style message at info level.
 func (l *Logger) Info(msg string, args ...any) {
 	l.Log(LevelInfo, msg, args...)
 }
 
+// Warn logs a printf-style message at warn level.
 func (l *Logger) Warn(msg string, args ...any) {
 	l.Log(LevelWarn, msg, args...)
 }
 
+// Error logs a printf-style message at error level.
 func (l *Logger) Error(msg string, args ...any) {
 	l.Log(LevelError, msg, args...)
 }
 
+// Fatal logs at fatal level and exits the process with status 1.
 func (l *Logger) Fatal(msg string, args ...any) {
 	l.Log(LevelFatal, msg, args...)
 	os.Exit(1)
 }
 
+// Success logs a printf-style message at success level.
 func (l *Logger) Success(msg string, args ...any) {
 	l.Log(LevelSuccess, msg, args...)
 }
 
+// WithPrefix returns a copy of the logger with a new prefix and a copy of
+// the package map.
 func (l *Logger) WithPrefix(prefix string) *Logger {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -305,6 +351,8 @@ func (l *Logger) WithPrefix(prefix string) *Logger {
 	return newLogger
 }
 
+// PackageLogger returns a stderr logger whose lines are tagged with
+// displayName.
 func PackageLogger(pkgName, displayName string) *Logger {
 	logger := DefaultLogger()
 	logger.RegisterPackage(pkgName, displayName)
@@ -312,6 +360,8 @@ func PackageLogger(pkgName, displayName string) *Logger {
 	return logger.WithPrefix(pkgName)
 }
 
+// Timed runs fn while drawing a spinner labelled label, then logs how long
+// fn took.
 func (l *Logger) Timed(label string, fn func()) {
 	start := time.Now()
 	done := make(chan bool)
@@ -343,8 +393,7 @@ func (l *Logger) Timed(label string, fn func()) {
 				l.mu.Unlock()
 
 				i = (i + 1) % len(spinner)
-
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(spinnerInterval)
 			}
 		}
 	}()
@@ -358,8 +407,9 @@ func (l *Logger) Timed(label string, fn func()) {
 	l.Info("%s completed in %s", label, duration)
 }
 
+// JSON pretty-prints data to stdout when level is enabled.
 func (l *Logger) JSON(level LogLevel, data any) {
-	if level < l.minLevel {
+	if !l.enabled(level) {
 		return
 	}
 
@@ -374,8 +424,10 @@ func (l *Logger) JSON(level LogLevel, data any) {
 	fmt.Println("" + fmtattedJSON)
 }
 
+// Table logs rows as an aligned text table under headers, at info level,
+// when level is enabled.
 func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
-	if level < l.minLevel {
+	if !l.enabled(level) {
 		return
 	}
 
@@ -398,7 +450,6 @@ func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
 
 	for i, h := range headers {
 		fmt.Fprintf(&table, " %-*s ", colWidths[i], h)
-
 		if i < len(headers)-1 {
 			table.WriteString("│")
 		}
@@ -419,7 +470,6 @@ func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
 	for _, row := range rows {
 		for i, cell := range row {
 			fmt.Fprintf(&table, " %-*s ", colWidths[i], cell)
-
 			if i < len(row)-1 {
 				table.WriteString("│")
 			}
@@ -431,17 +481,34 @@ func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
 	l.Info("%s", table.String())
 }
 
+// progressBarWidth is the number of cells in a Progress bar.
+const progressBarWidth = 30
+
+// progressBar renders the bar for current out of total and returns the ratio
+// used for the percentage. The bar is clamped to [0, progressBarWidth] cells
+// so out-of-range input (current > total, negative current, total <= 0)
+// renders instead of panicking in strings.Repeat.
+func progressBar(current, total int) (bar string, ratio float64) {
+	ratio = 1
+	if total > 0 {
+		ratio = float64(current) / float64(total)
+	}
+	filled := int(progressBarWidth * min(max(ratio, 0), 1))
+	bar = strings.Repeat("█", filled) + strings.Repeat("░", progressBarWidth-filled)
+	return bar, ratio
+}
+
+// Progress draws a single-line progress bar for current out of total,
+// ending the line once current reaches total.
 func (l *Logger) Progress(level LogLevel, current, total int, label string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
 	if level < l.minLevel {
 		return
 	}
 
-	const barWidth = 30
-
-	progress := float64(current) / float64(total)
-	filled := int(barWidth * progress)
-
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", barWidth-filled)
+	bar, progress := progressBar(current, total)
 
 	levelColor := colorForLevel(level)
 	resetColor := palette.Reset()
@@ -452,9 +519,6 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 	}
 
 	msg := fmt.Sprintf("%s [%s] %3.0f%% %s", label, bar, progress*100, levelEmojis[level])
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
 
 	var logLine strings.Builder
 
