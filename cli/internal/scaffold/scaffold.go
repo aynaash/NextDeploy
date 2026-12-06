@@ -113,16 +113,14 @@ type platformLayout struct {
 // substituting the app name and platform details. Existing files are never
 // overwritten — their paths are returned in `skipped` so the caller can report
 // them. Returns the written (created) paths and the skipped (pre-existing) paths,
-// both sorted.
-//
-//nolint:gocritic // hugeParam: exported API called by value from cli/internal/initialcommand.
-func Scaffold(opts Options) (written, skipped []string, err error) {
-	layout, err := resolveLayout(&opts)
+// both sorted. opts is only read.
+func Scaffold(opts *Options) (written, skipped []string, err error) {
+	layout, err := resolveLayout(opts)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	copier := newTreeCopier(&opts, layout)
+	copier := newTreeCopier(opts, layout)
 	for _, root := range layout.roots {
 		rootWritten, rootSkipped, copyErr := copier.copyTree(root)
 		if copyErr != nil {

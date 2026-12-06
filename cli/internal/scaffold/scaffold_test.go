@@ -40,7 +40,7 @@ func testOptions(appName, dir string) Options {
 func mustScaffold(t *testing.T, opts *Options) (written, skipped []string) {
 	t.Helper()
 
-	written, skipped, err := Scaffold(*opts)
+	written, skipped, err := Scaffold(opts)
 	if err != nil {
 		t.Fatalf("Scaffold: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestScaffold_Validation(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, _, err := Scaffold(testCase.opts)
+			_, _, err := Scaffold(&testCase.opts)
 			if !errors.Is(err, testCase.wantErr) {
 				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
 			}
@@ -337,7 +337,7 @@ func TestScaffold_WriteErrorIsReturned(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "lib"), "not a dir")
 
-	_, _, err := Scaffold(testOptions("a", dir))
+	_, _, err := Scaffold(new(testOptions("a", dir)))
 	if err == nil || !strings.Contains(err.Error(), "copy template tree") {
 		t.Fatalf("err = %v, want copy template tree error", err)
 	}

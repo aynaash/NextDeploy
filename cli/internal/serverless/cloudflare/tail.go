@@ -433,7 +433,7 @@ func (v *tailEventView) detailSources() []string {
 }
 
 func (v *tailEventView) diagnose() logs.Diagnosis {
-	return logs.Classify(logs.Signal{
+	return logs.Classify(&logs.Signal{
 		Method:     v.method,
 		Path:       v.reqPath,
 		URL:        v.rawURL,

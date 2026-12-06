@@ -299,11 +299,9 @@ func newClassifyInput(sig *Signal) *classifyInput {
 type classifyRule func(input *classifyInput) (Diagnosis, bool)
 
 // Classify determines whether a failure belongs to APP, NEXTDEPLOY, PLATFORM, or UNKNOWN.
-// Rules run in priority order; the first match wins.
-//
-//nolint:gocritic // hugeParam: exported signature; cloudflare and cli callers pass by value.
-func Classify(sig Signal) Diagnosis {
-	input := newClassifyInput(&sig)
+// Rules run in priority order; the first match wins. sig is only read.
+func Classify(sig *Signal) Diagnosis {
+	input := newClassifyInput(sig)
 
 	rules := [...]classifyRule{
 		// Rule group A: Cloudflare / Platform limits & edge blocks.

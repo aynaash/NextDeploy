@@ -108,7 +108,7 @@ func (a *LogAggregator) printLine(source LogSource, content string) error {
 	ownerBadge := ""
 
 	if source == SourceApp && looksLikeAppErrorLine(content) {
-		diag := Classify(Signal{
+		diag := Classify(&Signal{
 			Method:     "",
 			Path:       "",
 			URL:        "",

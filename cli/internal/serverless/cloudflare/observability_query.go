@@ -86,7 +86,8 @@ func (p *CloudflareProvider) QueryLogs(
 		}
 
 		for i := range events {
-			collector.Add(telemetryEventToExportEntry(events[i]))
+			entry := telemetryEventToExportEntry(events[i])
+			collector.Add(&entry)
 		}
 
 		fetched += len(events)

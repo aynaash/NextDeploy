@@ -230,7 +230,7 @@ func TestStreamCollector_MergesFragments(t *testing.T) {
 	collector := NewStreamCollector(emptyOpts())
 
 	_, err := StreamCFEntries(strings.NewReader(input), func(e CFExportEntry) error {
-		collector.Add(e)
+		collector.Add(&e)
 
 		return nil
 	})
@@ -262,6 +262,31 @@ func TestStreamCollector_MergesFragments(t *testing.T) {
 	rep := collector.Finalize()
 	if rep.DistinctRequests != 1 || rep.Records[0].Path != "/api/a" {
 		t.Errorf("Finalize did not derive path from URL: %+v", rep.Records)
+	}
+}
+
+func TestStreamCollector_AddKeepsNoReferenceToEntry(t *testing.T) {
+	raw := `{"source":{"level":"error","message":"boom"},` +
+		`"$workers":{"event":{"request":{"headers":{"a":"1"}},"response":{"status":500}}},"$metadata":{"requestId":"r1"}}`
+
+	var entry CFExportEntry
+
+	err := json.Unmarshal([]byte(raw), &entry)
+	if err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	collector := NewStreamCollector(emptyOpts())
+	collector.Add(&entry)
+
+	var zero CFExportEntry
+
+	entry.Workers.Event.Request.Headers["a"] = "changed"
+	entry = zero
+
+	pending := collector.byID["r1"]
+	if pending == nil || pending.rec.Status != 500 || pending.headers["a"] != "1" {
+		t.Fatalf("collector changed after the caller reused its entry: %+v", pending)
 	}
 }
 
