@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 // secretsStoreKind is the plan / resource-state kind for a Secrets Store.

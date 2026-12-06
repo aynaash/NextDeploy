@@ -13,7 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 const (

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // templateSHA256 pins resource_view.html to the exact bytes of the raw string

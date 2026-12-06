@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 )
 
 // Paths for the edge (Caddy) and control-plane (nextdeployd) layers. Same rule

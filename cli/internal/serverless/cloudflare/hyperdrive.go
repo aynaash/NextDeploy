@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/hyperdrive"

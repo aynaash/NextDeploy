@@ -10,7 +10,7 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6/dns"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 func TestDNSRecordFQDN(t *testing.T) {

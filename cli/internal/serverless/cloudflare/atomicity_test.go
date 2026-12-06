@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/internal/packaging"
 )
 
 func atomicityAsset(key, cacheControl string) packaging.S3Asset {

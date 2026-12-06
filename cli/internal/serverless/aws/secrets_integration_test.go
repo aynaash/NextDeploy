@@ -22,7 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 func newTestProvider(t *testing.T) *AWSProvider {

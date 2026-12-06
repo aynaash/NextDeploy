@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/shared/secrets"
+	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
 // decryptedFileMode keeps the restored secrets owner-only.

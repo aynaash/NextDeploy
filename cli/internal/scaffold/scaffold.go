@@ -18,7 +18,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/cli/internal/cicd"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
 )
 
 //go:embed all:templates

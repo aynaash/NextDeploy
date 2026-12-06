@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // testPayload builds a payload with only the fields the packager reads.

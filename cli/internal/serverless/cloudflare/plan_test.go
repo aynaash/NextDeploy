@@ -3,7 +3,7 @@ package cloudflare
 import (
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 
 	"github.com/cloudflare/cloudflare-go/v6/dns"
 )

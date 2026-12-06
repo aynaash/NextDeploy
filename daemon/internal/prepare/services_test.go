@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 )
 
 // dnfHost is a plausible bare RHEL-family box.

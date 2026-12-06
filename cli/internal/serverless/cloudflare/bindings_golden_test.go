@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // bindingsGoldenPath is the golden JSON for TestBuildScriptMetadata_GoldenWirePayload.

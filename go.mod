@@ -1,4 +1,4 @@
-module github.com/aynaash/nextdeploy
+module github.com/aynaash/nextdeploy/v2
 
 go 1.26.0
 
@@ -74,7 +74,3 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
-
-// Retract versions that were accidentally published ahead of the v0.2.x series.
-// These versions required Go 1.26 and broke linearity.
-retract [v0.3.0, v0.5.0]

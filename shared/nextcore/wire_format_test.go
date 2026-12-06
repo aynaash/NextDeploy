@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // metadata.json is read by the daemon, so the explicit json tags on

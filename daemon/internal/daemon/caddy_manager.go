@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/caddy"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 const (

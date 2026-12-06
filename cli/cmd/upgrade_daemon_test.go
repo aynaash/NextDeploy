@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/updater"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 var (

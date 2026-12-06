@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/traffic"
+	"github.com/aynaash/nextdeploy/v2/shared/traffic"
 )
 
 // installEverything models a host where each installer actually works: the

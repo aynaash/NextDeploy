@@ -19,8 +19,8 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 const (

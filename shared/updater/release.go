@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 const (

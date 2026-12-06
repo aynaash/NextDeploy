@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 type PackageManager string

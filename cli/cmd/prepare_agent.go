@@ -6,8 +6,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
 
 // The agent path provisions the server with nextdeployd itself instead of

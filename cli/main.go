@@ -18,7 +18,7 @@ package main
 import (
 	"os"
 
-	"github.com/aynaash/nextdeploy/cli/cmd"
+	"github.com/aynaash/nextdeploy/v2/cli/cmd"
 )
 
 func main() {

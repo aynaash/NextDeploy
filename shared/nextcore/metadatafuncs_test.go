@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
 )
 
 // writeMetadataTestFile writes content to dir/rel, creating parent dirs.

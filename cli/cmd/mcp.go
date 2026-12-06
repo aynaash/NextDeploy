@@ -20,9 +20,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/agenttrace"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/agenttrace"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // newMCPCmd returns a fresh `mcp` command with its `init` subcommand.

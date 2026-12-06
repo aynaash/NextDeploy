@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/git"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/git"
 )
 
 // Standard paths generated and read by NextDeploy's build metadata pipeline.

@@ -17,8 +17,8 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 	"github.com/gorilla/websocket"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 func runFormatTailEventForTest(t *testing.T, out io.Writer, event *CFTailMessage, opts TailOptions) {

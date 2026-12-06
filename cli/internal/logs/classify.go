@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
 
 // Owner identifies which layer is responsible for an error.

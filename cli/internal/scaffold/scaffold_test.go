@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/cicd"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
 )
 
 func read(t *testing.T, path string) string {

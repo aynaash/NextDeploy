@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
 )
 
 const (

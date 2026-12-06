@@ -73,7 +73,7 @@ type Event struct {
 // signingKeyB64 is a base64-encoded Ed25519 private key (seed or full key),
 // injected at build time via:
 //
-//	-ldflags "-X github.com/aynaash/nextdeploy/shared/telemetry.signingKeyB64=<base64>"
+//	-ldflags "-X github.com/aynaash/nextdeploy/v2/shared/telemetry.signingKeyB64=<base64>"
 //
 // It is intentionally absent from the source tree (it ships only inside
 // official release binaries). Builds without it send unsigned events, which the

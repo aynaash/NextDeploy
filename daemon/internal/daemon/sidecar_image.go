@@ -32,7 +32,7 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 const (

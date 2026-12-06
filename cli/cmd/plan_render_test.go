@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 )
 
 // planTestItem is one plan line.

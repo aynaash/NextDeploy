@@ -9,10 +9,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared"
-	"github.com/aynaash/nextdeploy/shared/git"
-	"github.com/aynaash/nextdeploy/shared/nextbuild"
-	"github.com/aynaash/nextdeploy/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/git"
+	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 const (

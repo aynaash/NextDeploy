@@ -1,6 +1,6 @@
 package prepare
 
-import "github.com/aynaash/nextdeploy/shared/caddy"
+import "github.com/aynaash/nextdeploy/v2/shared/caddy"
 
 // Config file contents provisioned onto the host. Kept as package constants so
 // the Go path and the (legacy) Ansible playbook can be diffed against one

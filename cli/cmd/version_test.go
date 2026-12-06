@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 func TestVersionCommandPrintsVersion(t *testing.T) {

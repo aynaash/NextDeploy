@@ -23,7 +23,8 @@
           "type": "generic",
           "path": "cli/internal/cicd/workflow.go"
         }
-      ]
+      ],
+      "release-as": "2.0.0"
     }
   }
 }

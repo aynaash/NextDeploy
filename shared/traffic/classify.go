@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 )
 
 // cloudflarePrefixes is caddy.CloudflareProxyRanges() parsed once. ViaCloudflare

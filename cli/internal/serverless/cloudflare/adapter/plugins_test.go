@@ -10,7 +10,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 
-	"github.com/aynaash/nextdeploy/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 )
 
 func TestBuiltinResolver_Resolve(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6/cache"
 
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 const (

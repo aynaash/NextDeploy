@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 func (s *SidecarHandler) middlewareMayMatch(req *http.Request, requestPath string) bool {

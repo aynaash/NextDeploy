@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/traffic"
+	"github.com/aynaash/nextdeploy/v2/shared/traffic"
 )
 
 const (

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // The nested detected_features and resources objects in metadata.json used

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	daemoniclient "github.com/aynaash/nextdeploy/daemon/internal/client"
-	"github.com/aynaash/nextdeploy/daemon/internal/prepare"
-	daemonwire "github.com/aynaash/nextdeploy/daemon/internal/wire"
+	daemoniclient "github.com/aynaash/nextdeploy/v2/daemon/internal/client"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/prepare"
+	daemonwire "github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
 
 // TestClientSubcommandsSendCommand pins the command type and args each

@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/shared/telemetry"
+	"github.com/aynaash/nextdeploy/v2/shared/telemetry"
 )
 
 // The `telemetry` actions. Status is the default when none is given.

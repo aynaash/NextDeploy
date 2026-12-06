@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared"
+	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 // rootTestRedirect points *target at a pipe for the duration of fn and

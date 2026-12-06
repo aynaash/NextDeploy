@@ -11,8 +11,8 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
-	"github.com/aynaash/nextdeploy/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 const telemetryTestPath = "/accounts/acc123/workers/observability/telemetry/query"

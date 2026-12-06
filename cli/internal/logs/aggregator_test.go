@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
 
 var errTestWrite = errors.New("test write failure")

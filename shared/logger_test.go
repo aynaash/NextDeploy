@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
 
 // plainLogger returns a logger with no timestamp, color or caller info, so

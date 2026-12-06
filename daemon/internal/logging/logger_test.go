@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
 
 func loggerConfig(dir string) wire.LoggerConfig {
