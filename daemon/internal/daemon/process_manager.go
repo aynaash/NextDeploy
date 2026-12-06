@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -15,59 +16,33 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
-// processAlive reports whether a PID still refers to a live process. Signal 0
-// performs existence/permission checks without delivering a signal: nil means
-// alive, EPERM means alive-but-not-ours, ESRCH means gone.
-func processAlive(pidStr string) bool {
-	pid, err := strconv.Atoi(pidStr)
-	if err != nil || pid <= 0 {
-		return false
-	}
+const (
+	processOutputModeStandalone = "standalone"
+	processOutputModeDefault    = "default"
+	processOutputModeExport     = "export"
 
-	err = syscall.Kill(pid, 0)
+	processPackageManagerYarn = "yarn"
+	processPackageManagerPNPM = "pnpm"
 
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
+	// systemdUnitDirPerm and systemdUnitFilePerm match what systemd expects
+	// for /etc/systemd/system and its unit files.
+	systemdUnitDirPerm  = 0o750
+	systemdUnitFilePerm = 0o644
+	// systemdReloadSettleDelay gives systemd a moment to pick up a freshly
+	// reloaded unit before it is enabled and started.
+	systemdReloadSettleDelay = 500 * time.Millisecond
 
-type ProcessManager struct {
-	systemdDir  string
-	serviceName string
-}
+	// systemdNotLoadedMarker is what systemctl prints for a unit it does not
+	// know; stopping or disabling such a unit is not an error for us.
+	systemdNotLoadedMarker = "not loaded"
+)
 
-func NewProcessManager() *ProcessManager {
-	return &ProcessManager{
-		systemdDir:  "/etc/systemd/system/",
-		serviceName: "nextdeploy.service",
-	}
-}
+var errUnknownOutputMode = errors.New("unknown output mode")
 
-func (pm *ProcessManager) GenerateServiceFile(appName, projectDir, outputMode, dopplerToken string, port int, packageManager, releaseID string, limits *config.ResourceLimits) (string, bool, error) {
-	serviceName := fmt.Sprintf("nextdeploy-%s-%s.service", appName, releaseID)
-	servicePath := filepath.Join(pm.systemdDir, serviceName)
-
-	log.Printf("[process] Generating service file: %s (mode=%s, dir=%s, port=%d, pkg=%s)",
-		servicePath, outputMode, projectDir, port, packageManager)
-
-	execStart, err := pm.resolveExecStart(outputMode, packageManager, dopplerToken)
-	if err != nil {
-		return "", false, err
-	}
-
-	if execStart == "" { // Export mode.
-		log.Printf("[process] Export mode detected for %s; no systemd service needed.", appName)
-
-		return "", false, nil
-	}
-
-	// Validate before any value reaches the unit file — a crafted resource
-	// string must never be able to inject extra directives.
-	if err := limits.Validate(); err != nil {
-		return "", false, err
-	}
-
-	resourceBlock := renderResourceLimits(limits)
-
-	serviceContent := fmt.Sprintf(`[Unit]
+// systemdServiceUnitTemplate is the systemd unit for one release. Its
+// arguments are, in order: app name, project dir, ExecStart, port, project
+// dir (env file), resource block, project dir (ReadWritePaths).
+const systemdServiceUnitTemplate = `[Unit]
 Description=NextDeploy Next.js Application (%s)
 After=network.target
 
@@ -108,34 +83,304 @@ ReadWritePaths=%s
 
 [Install]
 WantedBy=multi-user.target
-`, appName, projectDir, execStart, port, projectDir, resourceBlock, projectDir)
+`
 
-	log.Printf("[process] Writing service file to %s", servicePath)
-	// #nosec G301
-	// #nosec G301
-	if err := os.MkdirAll(filepath.Dir(servicePath), 0o750); err != nil {
-		return "", false, fmt.Errorf("failed to create systemd dir: %w", err)
+// processAlive reports whether a PID still refers to a live process. Signal 0
+// performs existence/permission checks without delivering a signal: nil means
+// alive, EPERM means alive-but-not-ours, ESRCH means gone.
+func processAlive(pidStr string) bool {
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 0 {
+		return false
 	}
 
-	// #nosec G306
-	err = os.WriteFile(servicePath, []byte(serviceContent), 0o644)
+	err = syscall.Kill(pid, 0)
+
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// processCommandFunc runs one external command (systemctl, kill) and returns
+// its combined output. Tests swap in a fake.
+type processCommandFunc func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// runExecProcessCommand is the os/exec processCommandFunc.
+func runExecProcessCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	// #nosec G204 -- name is a resolved system tool and args are fixed verbs
+	// plus unit names built from validated app names and release IDs.
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
-		return "", false, fmt.Errorf("failed to write systemd service file %s: %w", servicePath, err)
+		return out, fmt.Errorf("%s %s: %w", filepath.Base(name), strings.Join(args, " "), err)
 	}
 
-	if _, statErr := os.Stat(servicePath); statErr != nil {
-		return "", false, fmt.Errorf("service file written but not found on disk: %w", statErr)
+	return out, nil
+}
+
+// ProcessManager writes, starts, stops and removes the systemd units that run
+// each release's Node.js server.
+type ProcessManager struct {
+	systemdDir  string
+	serviceName string
+	// runner executes systemctl and kill; nil means os/exec.
+	runner processCommandFunc
+	// skipReloadSettle drops the post-daemon-reload pause (tests only).
+	skipReloadSettle bool
+}
+
+// NewProcessManager returns a manager for /etc/systemd/system.
+func NewProcessManager() *ProcessManager {
+	return &ProcessManager{
+		systemdDir:       "/etc/systemd/system/",
+		serviceName:      "nextdeploy.service",
+		runner:           runExecProcessCommand,
+		skipReloadSettle: false,
+	}
+}
+
+// GenerateServiceFile writes and loads the unit for one release. It returns
+// the unit name and whether a unit was generated; export builds need none.
+func (pm *ProcessManager) GenerateServiceFile(
+	appName, projectDir, outputMode, dopplerToken string,
+	port int,
+	packageManager, releaseID string,
+	limits *config.ResourceLimits,
+) (serviceName string, generated bool, err error) {
+	serviceName = fmt.Sprintf("nextdeploy-%s-%s.service", appName, releaseID)
+	servicePath := filepath.Join(pm.systemdDir, serviceName)
+
+	log.Printf("[process] Generating service file: %s (mode=%s, dir=%s, port=%d, pkg=%s)",
+		servicePath, outputMode, projectDir, port, packageManager)
+
+	execStart, err := resolveExecStart(outputMode, packageManager, dopplerToken)
+	if err != nil {
+		return "", false, err
+	}
+
+	if execStart == "" { // Export mode.
+		log.Printf("[process] Export mode detected for %s; no systemd service needed.", appName)
+
+		return "", false, nil
+	}
+
+	// Validate before any value reaches the unit file — a crafted resource
+	// string must never be able to inject extra directives.
+	err = limits.Validate()
+	if err != nil {
+		return "", false, fmt.Errorf("invalid resource limits for %s: %w", appName, err)
+	}
+
+	serviceContent := renderServiceUnit(appName, projectDir, execStart, port, renderResourceLimits(limits))
+
+	err = writeServiceUnit(servicePath, serviceContent)
+	if err != nil {
+		return "", false, err
 	}
 
 	log.Printf("[process] Created systemd service file %s for %s", serviceName, appName)
 
-	if err := pm.reloadDaemon(); err != nil {
+	err = pm.reloadDaemon(context.Background())
+	if err != nil {
 		return "", false, fmt.Errorf("daemon-reload after writing %s: %w", serviceName, err)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	if !pm.skipReloadSettle {
+		time.Sleep(systemdReloadSettleDelay)
+	}
 
 	return serviceName, true, nil
+}
+
+// StartService enables (best effort) and starts a unit.
+func (pm *ProcessManager) StartService(serviceName string) error {
+	ctx := context.Background()
+	systemctl := resolveTool("systemctl")
+
+	log.Printf("[process] Enabling service %s", serviceName)
+
+	out, err := pm.runCommand(ctx, systemctl, "enable", serviceName)
+	if err != nil {
+		log.Printf("[process] Warning: failed to enable service %s: %v - %s", serviceName, err, string(out))
+	}
+
+	log.Printf("[process] Starting service %s", serviceName)
+
+	out, err = pm.runCommand(ctx, systemctl, "start", serviceName)
+	if err != nil {
+		return fmt.Errorf("failed to start service %s: %w - %s", serviceName, err, string(out))
+	}
+
+	log.Printf("[process] Started systemd service %s", serviceName)
+
+	return nil
+}
+
+// StopService stops and disables a unit. A unit systemd does not know is not
+// an error.
+func (pm *ProcessManager) StopService(serviceName string) error {
+	ctx := context.Background()
+	systemctl := resolveTool("systemctl")
+
+	// Get MainPID before stopping.
+	pidStr := ""
+
+	pidOut, err := pm.runCommand(ctx, systemctl, "show", "-p", "MainPID", "--value", serviceName)
+	if err == nil {
+		pidStr = strings.TrimSpace(string(pidOut))
+	}
+
+	// systemctl stop blocks until the unit is fully stopped. With the unit's
+	// TimeoutStopSec/KillSignal=SIGTERM, systemd sends SIGTERM first and gives
+	// Node a grace window to drain in-flight requests (streaming, SSE, slow
+	// uploads), only escalating to SIGKILL itself after the timeout. So after a
+	// successful stop the process is already gone — no manual kill needed.
+	stopFailed := false
+
+	out, err := pm.runCommand(ctx, systemctl, "stop", serviceName)
+	if err != nil && !strings.Contains(string(out), systemdNotLoadedMarker) {
+		stopFailed = true
+
+		log.Printf("[process] Warning: systemctl stop %s failed: %v - %s", serviceName, err, string(out))
+	}
+
+	// Last resort: only force-kill if the graceful stop failed AND the process
+	// is somehow still alive. Under normal operation this never fires; it guards
+	// against a wedged systemctl that returned an error without reaping the unit.
+	if stopFailed && pidStr != "" && pidStr != "0" && processAlive(pidStr) {
+		log.Printf("[process] Graceful stop failed; force-killing process %s for service %s", pidStr, serviceName)
+		pm.forceKill(ctx, pidStr)
+	}
+
+	out, err = pm.runCommand(ctx, systemctl, "disable", serviceName)
+	if err != nil && !strings.Contains(string(out), systemdNotLoadedMarker) {
+		return fmt.Errorf("failed to disable service %s: %w - %s", serviceName, err, string(out))
+	}
+
+	return nil
+}
+
+// CurrentServiceName is the daemon's own unit name.
+func (pm *ProcessManager) CurrentServiceName() string {
+	return pm.serviceName
+}
+
+// RestartService restarts a unit.
+func (pm *ProcessManager) RestartService(serviceName string) error {
+	systemctl := resolveTool("systemctl")
+
+	out, err := pm.runCommand(context.Background(), systemctl, "restart", serviceName)
+	if err != nil {
+		return fmt.Errorf("failed to restart service %s: %w - %s", serviceName, err, out)
+	}
+
+	log.Printf("Restarted systemd service %s", serviceName)
+
+	return nil
+}
+
+// RemoveService stops the unit (best effort), deletes its file and reloads
+// systemd.
+func (pm *ProcessManager) RemoveService(serviceName string) error {
+	stopErr := pm.StopService(serviceName)
+	if stopErr != nil {
+		log.Printf("[process] Warning: stopping %s before removal: %v", serviceName, stopErr)
+	}
+
+	servicePath := filepath.Join(pm.systemdDir, serviceName)
+
+	err := os.Remove(servicePath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove service file %s: %w", servicePath, err)
+	}
+
+	return pm.reloadDaemon(context.Background())
+}
+
+// FindAppServices lists the unit files that belong to appName: one per
+// release plus the legacy single-unit name.
+func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
+	files, err := os.ReadDir(pm.systemdDir)
+	if err != nil {
+		return nil, fmt.Errorf("read systemd unit directory %s: %w", pm.systemdDir, err)
+	}
+
+	var services []string
+
+	prefix := fmt.Sprintf("nextdeploy-%s-", appName)
+	legacyName := fmt.Sprintf("nextdeploy-%s.service", appName)
+
+	for _, file := range files {
+		name := file.Name()
+		if (strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".service")) || name == legacyName {
+			services = append(services, name)
+		}
+	}
+
+	return services, nil
+}
+
+// runCommand runs one external command through the configured runner, or
+// os/exec when none is set (e.g. a zero-value manager in tests).
+func (pm *ProcessManager) runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	run := pm.runner
+	if run == nil {
+		run = runExecProcessCommand
+	}
+
+	return run(ctx, name, args...)
+}
+
+func (pm *ProcessManager) reloadDaemon(ctx context.Context) error {
+	log.Print("[process] Running systemctl daemon-reload")
+
+	out, err := pm.runCommand(ctx, resolveTool("systemctl"), "daemon-reload")
+	if err != nil {
+		return fmt.Errorf("failed to reload systemd daemon: %w - %s", err, out)
+	}
+
+	log.Print("[process] systemctl daemon-reload succeeded")
+
+	return nil
+}
+
+// forceKill SIGKILLs a wedged service's main process and its process group.
+// Failures are logged: the process may already be gone.
+func (pm *ProcessManager) forceKill(ctx context.Context, pidStr string) {
+	for _, target := range []string{pidStr, "-" + pidStr} {
+		out, err := pm.runCommand(ctx, "sudo", "kill", "-9", target)
+		if err != nil {
+			log.Printf("[process] Warning: kill -9 %s failed: %v - %s", target, err, string(out))
+		}
+	}
+}
+
+// renderServiceUnit fills in the systemd unit template.
+func renderServiceUnit(appName, projectDir, execStart string, port int, resourceBlock string) string {
+	return fmt.Sprintf(systemdServiceUnitTemplate,
+		appName, projectDir, execStart, port, projectDir, resourceBlock, projectDir)
+}
+
+// writeServiceUnit writes a unit file, creating the unit directory if needed,
+// and confirms the file landed.
+func writeServiceUnit(servicePath, serviceContent string) error {
+	log.Printf("[process] Writing service file to %s", servicePath)
+
+	// #nosec G301 -- systemd unit directory; root-owned, world-readable by design.
+	err := os.MkdirAll(filepath.Dir(servicePath), systemdUnitDirPerm)
+	if err != nil {
+		return fmt.Errorf("failed to create systemd dir: %w", err)
+	}
+
+	// #nosec G306 -- systemd reads unit files as root; 0644 is the convention.
+	err = os.WriteFile(servicePath, []byte(serviceContent), systemdUnitFilePerm)
+	if err != nil {
+		return fmt.Errorf("failed to write systemd service file %s: %w", servicePath, err)
+	}
+
+	_, err = os.Stat(servicePath)
+	if err != nil {
+		return fmt.Errorf("service file written but not found on disk: %w", err)
+	}
+
+	return nil
 }
 
 // renderResourceLimits emits the systemd cgroup directives for the opt-in
@@ -147,50 +392,41 @@ func renderResourceLimits(limits *config.ResourceLimits) string {
 		return ""
 	}
 
-	var b strings.Builder
+	var block strings.Builder
 	if limits.CPUQuota != "" {
 		// CPUAccounting is implicit on cgroup v2 but harmless and explicit.
-		fmt.Fprintf(&b, "CPUAccounting=true\nCPUQuota=%s\n", limits.CPUQuota)
+		fmt.Fprintf(&block, "CPUAccounting=true\nCPUQuota=%s\n", limits.CPUQuota)
 	}
 
 	if limits.MemoryMax != "" {
-		fmt.Fprintf(&b, "MemoryAccounting=true\nMemoryMax=%s\n", limits.MemoryMax)
+		fmt.Fprintf(&block, "MemoryAccounting=true\nMemoryMax=%s\n", limits.MemoryMax)
 	}
 
 	if limits.MemoryHigh != "" {
-		fmt.Fprintf(&b, "MemoryHigh=%s\n", limits.MemoryHigh)
+		fmt.Fprintf(&block, "MemoryHigh=%s\n", limits.MemoryHigh)
 	}
 
-	if b.Len() == 0 {
+	if block.Len() == 0 {
 		return ""
 	}
 
-	return "\n# --- Resource limits (cgroup, opt-in via nextdeploy.yml) ---\n" + b.String()
+	return "\n# --- Resource limits (cgroup, opt-in via nextdeploy.yml) ---\n" + block.String()
 }
 
-func (pm *ProcessManager) resolveExecStart(outputMode, packageManager, dopplerToken string) (string, error) {
+// resolveExecStart is the ExecStart command line for an output mode, or ""
+// for static exports, which need no server.
+func resolveExecStart(outputMode, packageManager, dopplerToken string) (string, error) {
 	var cmd string
 
 	switch outputMode {
-	case "standalone":
-		bin := resolveBinary("node")
-		cmd = bin + " server.js"
-	case "default":
-		bin := resolveBinary("npm")
-		args := "start"
-
-		switch packageManager {
-		case "yarn":
-			bin = resolveBinary("yarn")
-		case "pnpm":
-			bin = resolveBinary("pnpm")
-		}
-
-		cmd = fmt.Sprintf("%s %s", bin, args)
-	case "export":
+	case processOutputModeStandalone:
+		cmd = resolveBinary("node") + " server.js"
+	case processOutputModeDefault:
+		cmd = fmt.Sprintf("%s %s", packageManagerStartBinary(packageManager), "start")
+	case processOutputModeExport:
 		return "", nil
 	default:
-		return "", fmt.Errorf("unknown output mode: %q", outputMode)
+		return "", fmt.Errorf("%w: %q", errUnknownOutputMode, outputMode)
 	}
 
 	if dopplerToken != "" {
@@ -200,22 +436,35 @@ func (pm *ProcessManager) resolveExecStart(outputMode, packageManager, dopplerTo
 	return cmd, nil
 }
 
+// packageManagerStartBinary is the binary whose `start` script runs the app.
+// Anything other than yarn or pnpm (npm, bun, unknown) runs through npm.
+func packageManagerStartBinary(packageManager string) string {
+	switch packageManager {
+	case processPackageManagerYarn, processPackageManagerPNPM:
+		return resolveBinary(packageManager)
+	default:
+		return resolveBinary("npm")
+	}
+}
+
 func resolveBinary(name string) string {
 	candidates := map[string]string{
-		"node":    "/usr/local/bin/node",
-		"npm":     "/usr/local/bin/npm",
-		"yarn":    "/usr/local/bin/yarn",
-		"pnpm":    "/usr/local/bin/pnpm",
-		"doppler": "/usr/local/bin/doppler",
+		"node":                    "/usr/local/bin/node",
+		"npm":                     "/usr/local/bin/npm",
+		processPackageManagerYarn: "/usr/local/bin/yarn",
+		processPackageManagerPNPM: "/usr/local/bin/pnpm",
+		"doppler":                 "/usr/local/bin/doppler",
 	}
 
 	if path, ok := candidates[name]; ok {
-		if _, err := os.Stat(path); err == nil {
+		_, err := os.Stat(path)
+		if err == nil {
 			return path
 		}
 	}
 
-	if path, err := exec.LookPath(name); err == nil {
+	path, err := exec.LookPath(name)
+	if err == nil {
 		log.Printf("[process] Resolved %s via PATH: %s", name, path)
 
 		return path
@@ -223,138 +472,4 @@ func resolveBinary(name string) string {
 
 	// Fallback to resolveTool if candidates and PATH fail.
 	return resolveTool(name)
-}
-
-func (pm *ProcessManager) reloadDaemon() error {
-	log.Printf("[process] Running systemctl daemon-reload")
-
-	systemctl := resolveTool("systemctl")
-	// #nosec G204
-	cmd := exec.Command(systemctl, "daemon-reload")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to reload systemd daemon: %w - %s", err, out)
-	}
-
-	log.Printf("[process] systemctl daemon-reload succeeded")
-
-	return nil
-}
-
-func (pm *ProcessManager) StartService(serviceName string) error {
-	systemctl := resolveTool("systemctl")
-
-	log.Printf("[process] Enabling service %s", serviceName)
-	// #nosec G204
-	cmd := exec.Command(systemctl, "enable", serviceName)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Printf("[process] Warning: failed to enable service %s: %v - %s", serviceName, err, string(out))
-	}
-
-	log.Printf("[process] Starting service %s", serviceName)
-	// #nosec G204
-	cmd = exec.Command(systemctl, "start", serviceName)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to start service %s: %w - %s", serviceName, err, string(out))
-	}
-
-	log.Printf("[process] Started systemd service %s", serviceName)
-
-	return nil
-}
-
-func (pm *ProcessManager) StopService(serviceName string) error {
-	systemctl := resolveTool("systemctl")
-
-	// Get MainPID before stopping
-	// #nosec G204
-	pidCmd := exec.Command(systemctl, "show", "-p", "MainPID", "--value", serviceName)
-	pidOut, _ := pidCmd.CombinedOutput()
-	pidStr := strings.TrimSpace(string(pidOut))
-
-	// systemctl stop blocks until the unit is fully stopped. With the unit's
-	// TimeoutStopSec/KillSignal=SIGTERM, systemd sends SIGTERM first and gives
-	// Node a grace window to drain in-flight requests (streaming, SSE, slow
-	// uploads), only escalating to SIGKILL itself after the timeout. So after a
-	// successful stop the process is already gone — no manual kill needed.
-	// #nosec G204
-	cmd := exec.Command(systemctl, "stop", serviceName)
-
-	stopFailed := false
-	if out, err := cmd.CombinedOutput(); err != nil && !strings.Contains(string(out), "not loaded") {
-		stopFailed = true
-
-		log.Printf("[process] Warning: systemctl stop %s failed: %v - %s", serviceName, err, string(out))
-	}
-
-	// Last resort: only force-kill if the graceful stop failed AND the process
-	// is somehow still alive. Under normal operation this never fires; it guards
-	// against a wedged systemctl that returned an error without reaping the unit.
-	if stopFailed && pidStr != "" && pidStr != "0" && processAlive(pidStr) {
-		log.Printf("[process] Graceful stop failed; force-killing process %s for service %s", pidStr, serviceName)
-		// #nosec G204
-		_ = exec.Command("sudo", "kill", "-9", pidStr).Run()
-		// Also kill the process group to be sure
-		// #nosec G204
-		_ = exec.Command("sudo", "kill", "-9", "-"+pidStr).Run()
-	}
-
-	// #nosec G204
-	cmd = exec.Command(systemctl, "disable", serviceName)
-	if out, err := cmd.CombinedOutput(); err != nil && !strings.Contains(string(out), "not loaded") {
-		return fmt.Errorf("failed to disable service %s: %w - %s", serviceName, err, string(out))
-	}
-
-	return nil
-}
-
-func (pm *ProcessManager) CurrentServiceName() string {
-	return pm.serviceName
-}
-
-func (pm *ProcessManager) RestartService(serviceName string) error {
-	systemctl := resolveTool("systemctl")
-	// #nosec G204
-	cmd := exec.Command(systemctl, "restart", serviceName)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to restart service %s: %w - %s", serviceName, err, out)
-	}
-
-	log.Printf("Restarted systemd service %s", serviceName)
-
-	return nil
-}
-
-func (pm *ProcessManager) RemoveService(serviceName string) error {
-	_ = pm.StopService(serviceName)
-
-	servicePath := filepath.Join(pm.systemdDir, serviceName)
-	err := os.Remove(servicePath)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove service file %s: %w", servicePath, err)
-	}
-
-	return pm.reloadDaemon()
-}
-
-func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
-	files, err := os.ReadDir(pm.systemdDir)
-	if err != nil {
-		return nil, err
-	}
-
-	var services []string
-
-	prefix := fmt.Sprintf("nextdeploy-%s-", appName)
-	legacyName := fmt.Sprintf("nextdeploy-%s.service", appName)
-
-	for _, f := range files {
-		name := f.Name()
-		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".service") {
-			services = append(services, name)
-		} else if name == legacyName {
-			services = append(services, name)
-		}
-	}
-
-	return services, nil
 }

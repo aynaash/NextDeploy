@@ -3,90 +3,204 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
-const maxRouteBody = 32 << 20
+const (
+	maxRouteBody = 32 << 20
 
-func (s *SidecarHandler) servePrerendered(w http.ResponseWriter, r *http.Request, route string, entry *cachedEntry, isRSC bool) bool {
-	entry.mu.RLock()
-	body := entry.htmlBody
-	contentType := "text/html; charset=utf-8"
+	// sidecarRevalidationTimeout bounds one background ISR refresh, retries
+	// included.
+	sidecarRevalidationTimeout = 30 * time.Second
+	// sidecarRevalidationAttempts is how many times a refresh asks Node.js
+	// again while Node.js still reports the page as STALE.
+	sidecarRevalidationAttempts = 10
+	// sidecarRevalidationRetryDelay is the pause between STALE answers.
+	sidecarRevalidationRetryDelay = 300 * time.Millisecond
 
-	if isRSC {
-		body = entry.rscBody
-		contentType = "text/x-component"
+	sidecarHTMLContentType = "text/html; charset=utf-8"
+	sidecarRSCContentType  = "text/x-component"
+)
+
+var (
+	errSidecarNodeRevalidationStatus = errors.New("node.js returned HTTP")
+	errSidecarNodeResponseTooLarge   = errors.New("node.js response exceeded")
+)
+
+// prerenderKind selects one representation of a prerendered route.
+type prerenderKind int
+
+const (
+	// prerenderHTML is the full HTML document.
+	prerenderHTML prerenderKind = iota
+	// prerenderRSC is the React Server Components payload used by client
+	// navigations.
+	prerenderRSC
+)
+
+func (k prerenderKind) contentType() string {
+	if k == prerenderRSC {
+		return sidecarRSCContentType
 	}
 
-	body = append([]byte(nil), body...)
+	return sidecarHTMLContentType
+}
 
-	lastUpdated, ttl := entry.htmlUpdated, entry.revalidate
-	if isRSC {
-		lastUpdated = entry.rscUpdated
+// handlerLabel is the X-Nextdeploy-Handler value for a cache hit.
+func (k prerenderKind) handlerLabel() string {
+	if k == prerenderRSC {
+		return "go-rsc"
 	}
 
-	entry.mu.RUnlock()
+	return "go-html"
+}
 
-	if len(body) == 0 {
+// cachedVariant is a copy of one representation taken under the entry lock.
+type cachedVariant struct {
+	body        []byte
+	lastUpdated time.Time
+	ttl         time.Duration
+}
+
+func (v cachedVariant) stale(now time.Time) bool {
+	return v.ttl > 0 && now.Sub(v.lastUpdated) >= v.ttl
+}
+
+// variant copies the body and freshness of one representation.
+func (e *cachedEntry) variant(kind prerenderKind) cachedVariant {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	body, lastUpdated := e.htmlBody, e.htmlUpdated
+	if kind == prerenderRSC {
+		body, lastUpdated = e.rscBody, e.rscUpdated
+	}
+
+	return cachedVariant{body: append([]byte(nil), body...), lastUpdated: lastUpdated, ttl: e.revalidate}
+}
+
+// store replaces one representation with a freshly revalidated body.
+func (e *cachedEntry) store(kind prerenderKind, body []byte, updated time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if kind == prerenderRSC {
+		e.rscBody = body
+		e.rscUpdated = updated
+
+		return
+	}
+
+	e.htmlBody = body
+	e.htmlUpdated = updated
+}
+
+// revalidating is the in-flight flag that keeps one refresh per
+// representation at a time.
+func (e *cachedEntry) revalidating(kind prerenderKind) *atomic.Bool {
+	if kind == prerenderRSC {
+		return &e.rscReval
+	}
+
+	return &e.htmlReval
+}
+
+// servePrerendered writes a cached representation and reports whether it did.
+// A stale HTML page is still served (stale-while-revalidate) while a refresh
+// runs in the background; a stale RSC payload falls through to Node.js.
+func (s *SidecarHandler) servePrerendered(
+	writer http.ResponseWriter,
+	req *http.Request,
+	route string,
+	entry *cachedEntry,
+	kind prerenderKind,
+) bool {
+	cached := entry.variant(kind)
+	if len(cached.body) == 0 {
 		return false
 	}
 
-	stale := ttl > 0 && time.Since(lastUpdated) >= ttl
-	if isRSC && stale {
+	stale := cached.stale(time.Now())
+	if kind == prerenderRSC && stale {
 		return false
 	}
 
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	w.Header().Add("Vary", "RSC")
+	header := writer.Header()
+	header.Set("Content-Type", kind.contentType())
+	header.Set("Cache-Control", "private, no-cache")
+	header.Add("Vary", "RSC")
 
-	etag := `"` + fmt.Sprintf("%x", sha256.Sum256(body)) + `"`
-	w.Header().Set("ETag", etag)
+	etag := prerenderETag(cached.body)
+	header.Set("ETag", etag)
 
 	if stale {
-		w.Header().Set("X-Nextdeploy-Cache", "STALE")
-		s.triggerBackgroundRevalidation(route, entry, r, false)
+		header.Set("X-Nextdeploy-Cache", "STALE")
+		s.triggerBackgroundRevalidation(req, route, entry, kind)
 	} else {
-		w.Header().Set("X-Nextdeploy-Cache", "HIT")
+		header.Set("X-Nextdeploy-Cache", "HIT")
 	}
 
-	if isRSC {
-		w.Header().Set("X-Nextdeploy-Handler", "go-rsc")
-		s.stats.rscHits.Add(1)
-	} else {
-		w.Header().Set("X-Nextdeploy-Handler", "go-html")
-		s.stats.htmlHits.Add(1)
-	}
+	header.Set("X-Nextdeploy-Handler", kind.handlerLabel())
+	s.countPrerenderHit(kind)
 
-	if matchesETag(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
+	if matchesETag(req.Header.Get("If-None-Match"), etag) {
+		writer.WriteHeader(http.StatusNotModified)
 
 		return true
 	}
 
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(http.StatusOK)
-
-	if r.Method == http.MethodHead {
-		return true
-	}
-
-	if _, err := w.Write(body); err != nil {
-		s.logf("[gosidecar] write prerendered route %q: %v", route, err)
-	}
+	s.writePrerenderedBody(writer, req, route, cached.body)
 
 	return true
 }
 
+func (s *SidecarHandler) countPrerenderHit(kind prerenderKind) {
+	if kind == prerenderRSC {
+		s.stats.rscHits.Add(1)
+
+		return
+	}
+
+	s.stats.htmlHits.Add(1)
+}
+
+// writePrerenderedBody writes status 200 and, except for HEAD, the body.
+func (s *SidecarHandler) writePrerenderedBody(
+	writer http.ResponseWriter,
+	req *http.Request,
+	route string,
+	body []byte,
+) {
+	writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	writer.WriteHeader(http.StatusOK)
+
+	if req.Method == http.MethodHead {
+		return
+	}
+
+	_, err := writer.Write(body)
+	if err != nil {
+		s.logf("[gosidecar] write prerendered route %q: %v", route, err)
+	}
+}
+
+// prerenderETag is the strong ETag for a cached body.
+func prerenderETag(body []byte) string {
+	return `"` + fmt.Sprintf("%x", sha256.Sum256(body)) + `"`
+}
+
 func matchesETag(header, etag string) bool {
 	for candidate := range strings.SplitSeq(header, ",") {
-		if candidate = strings.TrimSpace(candidate); candidate == "*" || candidate == etag {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" || candidate == etag {
 			return true
 		}
 	}
@@ -94,81 +208,110 @@ func matchesETag(header, etag string) bool {
 	return false
 }
 
-func (s *SidecarHandler) triggerBackgroundRevalidation(route string, entry *cachedEntry, request *http.Request, isRSC bool) {
-	requestURI := request.URL.RequestURI()
-	headers := request.Header.Clone()
-
+// triggerBackgroundRevalidation refreshes one representation from Node.js
+// without blocking the request. At most one refresh per representation runs
+// at a time, and none starts after Close.
+func (s *SidecarHandler) triggerBackgroundRevalidation(
+	req *http.Request,
+	route string,
+	entry *cachedEntry,
+	kind prerenderKind,
+) {
+	requestURI := req.URL.RequestURI()
 	if requestURI == "" {
 		requestURI = "/"
 	}
 
-	reval := &entry.htmlReval
-	if isRSC {
-		reval = &entry.rscReval
-	}
+	headers := req.Header.Clone()
+	// The refresh must outlive the request that noticed the page was stale,
+	// so it keeps the request's values but not its cancellation.
+	detached := context.WithoutCancel(req.Context())
 
-	if !reval.CompareAndSwap(false, true) {
+	inFlight := entry.revalidating(kind)
+	if !inFlight.CompareAndSwap(false, true) {
 		return
 	}
 
 	started := s.startRevalidation(func() {
-		defer reval.Store(false)
+		defer inFlight.Store(false)
 
-		parent := s.ctx
-		if parent == nil {
-			parent = context.Background()
-		}
-
-		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+		ctx, cancel := context.WithTimeout(detached, sidecarRevalidationTimeout)
 		defer cancel()
 
-		for range 10 {
-			body, state, err := s.requestNodeForRevalidation(ctx, requestURI, headers)
-			if err != nil {
-				s.recordRevalidationFailure("revalidate %q: %v", route, err)
+		stop := s.cancelWhenClosed(cancel)
+		defer stop()
 
-				return
-			}
-
-			switch strings.ToUpper(state) {
-			case "MISS", "HIT", "REVALIDATED":
-				entry.mu.Lock()
-				if isRSC {
-					entry.rscBody = body
-					entry.rscUpdated = time.Now()
-				} else {
-					entry.htmlBody = body
-					entry.htmlUpdated = time.Now()
-				}
-				entry.mu.Unlock()
-
-				return
-			case "STALE":
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(300 * time.Millisecond):
-				}
-			default:
-				s.recordRevalidationFailure("Node.js did not confirm revalidation for %q (x-nextjs-cache=%q)", route, state)
-
-				return
-			}
-		}
-
-		s.recordRevalidationFailure("revalidation did not complete for %q before retry limit", route)
+		s.revalidateRoute(ctx, route, entry, kind, requestURI, headers)
 	})
 	if !started {
-		reval.Store(false)
+		inFlight.Store(false)
 	}
 }
 
-func (s *SidecarHandler) recordRevalidationFailure(format string, args ...any) {
+// revalidateRoute asks Node.js for the route until Node.js confirms a fresh
+// render, then publishes it. Anything else is counted as a failure and the
+// cached copy is kept.
+func (s *SidecarHandler) revalidateRoute(
+	ctx context.Context,
+	route string,
+	entry *cachedEntry,
+	kind prerenderKind,
+	requestURI string,
+	headers http.Header,
+) {
+	for range sidecarRevalidationAttempts {
+		body, state, err := s.requestNodeForRevalidation(ctx, requestURI, headers)
+		if err != nil {
+			s.recordRevalidationFailuref("revalidate %q: %v", route, err)
+
+			return
+		}
+
+		switch strings.ToUpper(state) {
+		case "MISS", "HIT", "REVALIDATED":
+			entry.store(kind, body, time.Now())
+
+			return
+		case "STALE":
+			if !waitForRevalidationRetry(ctx) {
+				return
+			}
+		default:
+			s.recordRevalidationFailuref("Node.js did not confirm revalidation for %q (x-nextjs-cache=%q)", route, state)
+
+			return
+		}
+	}
+
+	s.recordRevalidationFailuref("revalidation did not complete for %q before retry limit", route)
+}
+
+// waitForRevalidationRetry pauses before asking Node.js again and reports
+// false if ctx ended first.
+func waitForRevalidationRetry(ctx context.Context) bool {
+	timer := time.NewTimer(sidecarRevalidationRetryDelay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (s *SidecarHandler) recordRevalidationFailuref(format string, args ...any) {
 	s.stats.revalidationFailures.Add(1)
 	s.logf("[gosidecar] "+format, args...)
 }
 
-func (s *SidecarHandler) requestNodeForRevalidation(ctx context.Context, requestURI string, headers http.Header) ([]byte, string, error) {
+// requestNodeForRevalidation fetches requestURI from Node.js and returns the
+// body with Node's X-Nextjs-Cache state.
+func (s *SidecarHandler) requestNodeForRevalidation(
+	ctx context.Context,
+	requestURI string,
+	headers http.Header,
+) (body []byte, cacheState string, err error) {
 	parsed, err := url.ParseRequestURI(requestURI)
 	if err != nil {
 		return nil, "", fmt.Errorf("parse revalidation request URI: %w", err)
@@ -190,19 +333,20 @@ func (s *SidecarHandler) requestNodeForRevalidation(ctx context.Context, request
 	if err != nil {
 		return nil, "", fmt.Errorf("request Node.js: %w", err)
 	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("Node.js returned HTTP %d", resp.StatusCode)
+	defer closeSidecarReadOnly(resp.Body, "revalidation response")
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, "", fmt.Errorf("%w %d", errSidecarNodeRevalidationStatus, resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRouteBody+1))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxRouteBody+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("read Node.js response: %w", err)
 	}
 
 	if len(body) > maxRouteBody {
-		return nil, "", fmt.Errorf("Node.js response exceeded %d bytes", maxRouteBody)
+		return nil, "", fmt.Errorf("%w %d bytes", errSidecarNodeResponseTooLarge, maxRouteBody)
 	}
 
 	return body, resp.Header.Get("X-Nextjs-Cache"), nil

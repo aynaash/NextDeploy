@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"image"
@@ -10,85 +9,29 @@ import (
 	"image/jpeg"
 	"image/png"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
-
-func sidecarTestMeta(distDir string) *nextcore.NextCorePayload {
-	return &nextcore.NextCorePayload{
-		DistDir: distDir,
-		GoSidecar: &config.GoSidecarConfig{
-			Enabled: true,
-		},
-		RouteInfo: nextcore.RouteInfo{
-			SSGRoutes: map[string]string{"/": "index.html"},
-		},
-	}
-}
-
-type synchronizedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *synchronizedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buf.Write(p)
-}
-
-func (b *synchronizedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buf.String()
-}
-
-func testHTTPPort(t *testing.T, server *httptest.Server) int {
-	t.Helper()
-
-	u, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	port, err := strconv.Atoi(u.Port())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return port
-}
 
 func TestSidecarServesIndexedPrerenderedRoute(t *testing.T) {
 	release := t.TempDir()
 
 	pageDir := filepath.Join(release, "dist-custom", "server", "pages")
-	if err := os.MkdirAll(pageDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, pageDir)
+	mustWriteSidecarFixture(t, filepath.Join(pageDir, "index.html"), []byte("<html>prerendered</html>"))
 
-	if err := os.WriteFile(filepath.Join(pageDir, "index.html"), []byte("<html>prerendered</html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unexpected Node request", http.StatusInternalServerError)
+	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		http.Error(writer, "unexpected Node request", http.StatusInternalServerError)
 	}))
 	defer node.Close()
 
@@ -98,7 +41,7 @@ func TestSidecarServesIndexedPrerenderedRoute(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
+	handler.ServeHTTP(recorder, newSidecarFixtureRequest(t, http.MethodGet, "/"))
 
 	if recorder.Code != http.StatusOK || recorder.Body.String() != "<html>prerendered</html>" {
 		t.Fatalf("response = %d %q", recorder.Code, recorder.Body.String())
@@ -121,30 +64,24 @@ func TestSidecarServesIndexedPrerenderedRoute(t *testing.T) {
 func TestSidecarRSCRequiresIndexedPayload(t *testing.T) {
 	var nodeRequests atomic.Int32
 
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		nodeRequests.Add(1)
-
-		_, _ = w.Write([]byte("node-rsc"))
+		writeSidecarFixtureBody(t, writer, "node-rsc")
 	}))
 	defer node.Close()
 
 	release := t.TempDir()
 
 	pageDir := filepath.Join(release, ".next", "server", "pages")
-	if err := os.MkdirAll(pageDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(pageDir, "index.html"), []byte("html"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, pageDir)
+	mustWriteSidecarFixture(t, filepath.Join(pageDir, "index.html"), []byte("html"))
 
 	handler, err := NewSidecarHandler(release, "", filepath.Join(t.TempDir(), "cache"), testHTTPPort(t, node), sidecarTestMeta(".next"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	request := newSidecarFixtureRequest(t, http.MethodGet, "/")
 	request.Header.Set("Rsc", "1")
 
 	recorder := httptest.NewRecorder()
@@ -171,23 +108,21 @@ func TestSidecarReportsNodeFallbackReasons(t *testing.T) {
 	release := t.TempDir()
 
 	pageDir := filepath.Join(release, ".next", "server", "pages")
-	if err := os.MkdirAll(pageDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, pageDir)
+	mustWriteSidecarFixture(t, filepath.Join(pageDir, "index.html"), []byte("prerendered"))
 
-	if err := os.WriteFile(filepath.Join(pageDir, "index.html"), []byte("prerendered"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprint(w, r.URL.RequestURI())
+	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writeSidecarFixtureBody(t, writer, "node")
 	}))
 	defer node.Close()
 
+	var adminMatcher nextcore.MiddlewareRoute
+
+	adminMatcher.Pathname = "/admin/:path*"
+
 	meta := sidecarTestMeta(".next")
-	meta.Middleware = &nextcore.MiddlewareConfig{
-		Matchers: []nextcore.MiddlewareRoute{{Pathname: "/admin/:path*"}},
-	}
+	meta.Middleware = new(nextcore.MiddlewareConfig)
+	meta.Middleware.Matchers = []nextcore.MiddlewareRoute{adminMatcher}
 
 	handler, err := NewSidecarHandler(release, "", filepath.Join(t.TempDir(), "cache"), testHTTPPort(t, node), meta)
 	if err != nil {
@@ -205,7 +140,7 @@ func TestSidecarReportsNodeFallbackReasons(t *testing.T) {
 	}
 	for _, test := range tests {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, http.NoBody))
+		handler.ServeHTTP(recorder, newSidecarFixtureRequest(t, http.MethodGet, test.path))
 
 		if got := recorder.Header().Get("X-Nextdeploy-Handler"); got != "node" {
 			t.Errorf("%s handler = %q, want node", test.path, got)
@@ -224,8 +159,9 @@ func TestSidecarReportsNodeFallbackReasons(t *testing.T) {
 func TestSidecarCountsRevalidationFailures(t *testing.T) {
 	var logs synchronizedBuffer
 
-	handler := &SidecarHandler{logger: log.New(&logs, "", 0)}
-	handler.recordRevalidationFailure("failed to refresh route %q", "/news")
+	handler := new(SidecarHandler)
+	handler.logger = log.New(&logs, "", 0)
+	handler.recordRevalidationFailuref("failed to refresh route %q", "/news")
 
 	if stats := handler.stats.snapshot(); stats.RevalidationFailures != 1 {
 		t.Fatalf("revalidation failures = %d, want 1", stats.RevalidationFailures)
@@ -240,17 +176,15 @@ func TestPrerenderReadsCannotEscapeRootThroughSymlinks(t *testing.T) {
 	root := t.TempDir()
 
 	outside := filepath.Join(t.TempDir(), "outside.html")
-	err := os.WriteFile(outside, []byte("outside"), 0o600)
+	mustWriteSidecarFixture(t, outside, []byte("outside"))
+
+	err := os.Symlink(outside, filepath.Join(root, "page.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = os.Symlink(outside, filepath.Join(root, "page.html"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, _, _, err := readWithinRoot(root, "page.html"); err == nil {
+	_, err = readWithinRoot(root, "page.html")
+	if err == nil {
 		t.Fatal("prerender reader followed a symlink outside its root")
 	}
 }
@@ -295,9 +229,7 @@ func TestParsedNextMiddlewareMatcherUsesRouteSpecificExclusions(t *testing.T) {
 	source := `export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico|icon|.*\\.[\\w]+$).*)"],
 };`
-	if err := os.WriteFile(filepath.Join(projectDir, "middleware.ts"), []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteSidecarFixture(t, filepath.Join(projectDir, "middleware.ts"), []byte(source))
 
 	middleware, err := nextcore.ParseMiddleware(projectDir)
 	if err != nil {
@@ -308,10 +240,10 @@ func TestParsedNextMiddlewareMatcherUsesRouteSpecificExclusions(t *testing.T) {
 		t.Fatalf("parsed middleware = %#v", middleware)
 	}
 
-	handler := &SidecarHandler{
-		meta:          &nextcore.NextCorePayload{Middleware: middleware},
-		hasMiddleware: true,
-	}
+	handler := new(SidecarHandler)
+	handler.meta = new(nextcore.NextCorePayload)
+	handler.meta.Middleware = middleware
+	handler.hasMiddleware = true
 
 	for path, want := range map[string]bool{
 		"/":                    true,
@@ -321,7 +253,7 @@ func TestParsedNextMiddlewareMatcherUsesRouteSpecificExclusions(t *testing.T) {
 		"/robots.txt":          false,
 		"/api/auth":            true,
 	} {
-		request := httptest.NewRequest(http.MethodGet, path, http.NoBody)
+		request := newSidecarFixtureRequest(t, http.MethodGet, path)
 		if got := handler.middlewareMayMatch(request, path); got != want {
 			t.Errorf("middleware match for %q = %v, want %v", path, got, want)
 		}
@@ -330,14 +262,10 @@ func TestParsedNextMiddlewareMatcherUsesRouteSpecificExclusions(t *testing.T) {
 
 func TestSidecarImageOptimizationResizesLocalAsset(t *testing.T) {
 	release := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(release, ".next"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, filepath.Join(release, ".next"))
 
 	publicDir := filepath.Join(release, "public")
-	if err := os.MkdirAll(publicDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, publicDir)
 
 	source := image.NewRGBA(image.Rect(0, 0, 40, 20))
 
@@ -347,18 +275,14 @@ func TestSidecarImageOptimizationResizesLocalAsset(t *testing.T) {
 		}
 	}
 
-	file, err := os.Create(filepath.Join(publicDir, "sample.jpg"))
+	var encoded bytes.Buffer
+
+	err := jpeg.Encode(&encoded, source, &jpeg.Options{Quality: 90})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := jpeg.Encode(file, source, &jpeg.Options{Quality: 90}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteSidecarFixture(t, filepath.Join(publicDir, "sample.jpg"), encoded.Bytes())
 
 	node := httptest.NewServer(http.NotFoundHandler())
 	defer node.Close()
@@ -366,7 +290,8 @@ func TestSidecarImageOptimizationResizesLocalAsset(t *testing.T) {
 	meta := sidecarTestMeta(".next")
 	imageOptimization := true
 	meta.GoSidecar.ImageOptimization = &imageOptimization
-	meta.ImageConfig = &nextcore.ImageConfig{DeviceSizes: []int{20}}
+	meta.ImageConfig = newSidecarFixtureImageConfig()
+	meta.ImageConfig.DeviceSizes = []int{20}
 
 	handler, err := NewSidecarHandler(release, "", filepath.Join(t.TempDir(), "cache"), testHTTPPort(t, node), meta)
 	if err != nil {
@@ -378,7 +303,7 @@ func TestSidecarImageOptimizationResizesLocalAsset(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/_next/image?url=%2Fsample.jpg&w=20&q=80", http.NoBody))
+	handler.ServeHTTP(recorder, newSidecarFixtureRequest(t, http.MethodGet, "/_next/image?url=%2Fsample.jpg&w=20&q=80"))
 
 	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("image response = %d, type %q, body %d bytes", recorder.Code, recorder.Header().Get("Content-Type"), recorder.Body.Len())
@@ -404,17 +329,14 @@ func TestSidecarImageOptimizationResizesLocalAsset(t *testing.T) {
 
 func TestSidecarRejectsUnlistedRemoteImageHosts(t *testing.T) {
 	meta := sidecarTestMeta(".next")
-	meta.ImageConfig = &nextcore.ImageConfig{
-		RemotePatterns: []nextcore.ImageRemotePattern{{
-			Protocol: "https", Hostname: "images.example.com", Pathname: "/assets/**",
-			Search: "v=1", SearchConfigured: true,
-		}},
-	}
+	searchPattern := newSidecarFixtureRemotePattern("https", "images.example.com", "/assets/**")
+	searchPattern.Search = "v=1"
+	searchPattern.SearchConfigured = true
+	meta.ImageConfig = newSidecarFixtureImageConfig()
+	meta.ImageConfig.RemotePatterns = []nextcore.ImageRemotePattern{searchPattern}
 
 	release := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(release, ".next"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, filepath.Join(release, ".next"))
 
 	node := httptest.NewServer(http.NotFoundHandler())
 	defer node.Close()
@@ -425,9 +347,9 @@ func TestSidecarRejectsUnlistedRemoteImageHosts(t *testing.T) {
 	}
 	defer handler.Close()
 
-	allowed, _ := url.Parse("https://images.example.com/assets/a.png?v=1")
-	denied, _ := url.Parse("https://other.example.com/assets/a.png")
-	deniedSearch, _ := url.Parse("https://images.example.com/assets/a.png?v=2")
+	allowed := mustParseSidecarFixtureURL(t, "https://images.example.com/assets/a.png?v=1")
+	denied := mustParseSidecarFixtureURL(t, "https://other.example.com/assets/a.png")
+	deniedSearch := mustParseSidecarFixtureURL(t, "https://images.example.com/assets/a.png?v=2")
 
 	if !handler.remoteImageAllowed(allowed) {
 		t.Fatal("configured remote image host was rejected")
@@ -441,10 +363,11 @@ func TestSidecarRejectsUnlistedRemoteImageHosts(t *testing.T) {
 		t.Fatal("remote pattern search mismatch was allowed")
 	}
 
-	initial, _ := url.Parse("https://images.example.com/assets/a.png?v=1")
+	initial := newSidecarFixtureRequest(t, http.MethodGet, "https://images.example.com/assets/a.png?v=1")
+	redirected := newSidecarFixtureRequest(t, http.MethodGet, "https://images.example.com/private/a.png?v=1")
 
-	redirected, _ := http.NewRequest(http.MethodGet, "https://images.example.com/private/a.png?v=1", http.NoBody)
-	if err := handler.imageClient.CheckRedirect(redirected, []*http.Request{{URL: initial}}); err == nil {
+	err = handler.imageClient.CheckRedirect(redirected, []*http.Request{initial})
+	if err == nil {
 		t.Fatal("redirect outside the configured path was allowed")
 	}
 
@@ -461,22 +384,24 @@ func TestSidecarRejectsUnlistedRemoteImageHosts(t *testing.T) {
 		t.Fatal("multi-level hostname wildcard did not match expected hosts")
 	}
 
-	domainsHandler := &SidecarHandler{meta: &nextcore.NextCorePayload{
-		ImageConfig: &nextcore.ImageConfig{Domains: []string{"*.example.com"}},
-	}}
+	domainsHandler := new(SidecarHandler)
+	domainsHandler.meta = new(nextcore.NextCorePayload)
+	domainsHandler.meta.ImageConfig = newSidecarFixtureImageConfig()
+	domainsHandler.meta.ImageConfig.Domains = []string{"*.example.com"}
 
-	domainURL, _ := url.Parse("https://a.example.com/image.jpg")
+	domainURL := mustParseSidecarFixtureURL(t, "https://a.example.com/image.jpg")
 	if domainsHandler.remoteImageAllowed(domainURL) {
 		t.Fatal("domains entry unexpectedly accepted a wildcard")
 	}
 
-	portHandler := &SidecarHandler{meta: &nextcore.NextCorePayload{
-		ImageConfig: &nextcore.ImageConfig{RemotePatterns: []nextcore.ImageRemotePattern{{
-			Protocol: "https", Hostname: "images.example.com", Pathname: "/assets/**",
-		}}},
-	}}
+	portHandler := new(SidecarHandler)
+	portHandler.meta = new(nextcore.NextCorePayload)
+	portHandler.meta.ImageConfig = newSidecarFixtureImageConfig()
+	portHandler.meta.ImageConfig.RemotePatterns = []nextcore.ImageRemotePattern{
+		newSidecarFixtureRemotePattern("https", "images.example.com", "/assets/**"),
+	}
 
-	arbitraryPort, _ := url.Parse("https://images.example.com:8443/assets/a.png")
+	arbitraryPort := mustParseSidecarFixtureURL(t, "https://images.example.com:8443/assets/a.png")
 	if !portHandler.remoteImageAllowed(arbitraryPort) {
 		t.Fatal("pattern with omitted port did not match Next.js's any-port semantics")
 	}
@@ -486,29 +411,21 @@ func TestSidecarRejectsUnlistedRemoteImageHosts(t *testing.T) {
 		t.Fatal("explicit remote pattern port accepted a different port")
 	}
 
-	if _, err := dialPublicImageHost(context.Background(), "tcp", "127.0.0.1:80"); err == nil {
-		t.Fatal("private remote image address was allowed")
+	conn, err := dialPublicImageHost(t.Context(), "tcp", "127.0.0.1:80")
+	if err == nil {
+		closeErr := conn.Close()
+		t.Fatalf("private remote image address was allowed (close: %v)", closeErr)
 	}
 
 	for _, address := range []string{"100.64.0.1", "192.0.2.1", "198.18.0.1", "2001:db8::1", "fc00::1"} {
-		ip, err := netip.ParseAddr(address)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if isPublicImageIP(ip) {
-			t.Errorf("reserved IP %s was allowed", ip)
+		if isPublicImageIP(netip.MustParseAddr(address)) {
+			t.Errorf("reserved IP %s was allowed", address)
 		}
 	}
 
 	for _, address := range []string{"8.8.8.8", "2606:4700:4700::1111"} {
-		ip, err := netip.ParseAddr(address)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if !isPublicImageIP(ip) {
-			t.Errorf("public IP %s was rejected", ip)
+		if !isPublicImageIP(netip.MustParseAddr(address)) {
+			t.Errorf("public IP %s was rejected", address)
 		}
 	}
 }
@@ -520,15 +437,15 @@ func TestSidecarJPEGFallbackRespectsConfiguredFormats(t *testing.T) {
 		config   *nextcore.ImageConfig
 		wantJPEG bool
 	}{
-		{name: "default webp negotiation", accept: "image/avif,image/webp,image/*,*/*", config: &nextcore.ImageConfig{}, wantJPEG: false},
-		{name: "jpeg only accepted", accept: "image/jpeg", config: &nextcore.ImageConfig{}, wantJPEG: true},
-		{name: "configured webp only", accept: "image/jpeg", config: &nextcore.ImageConfig{Formats: []string{"image/webp"}}, wantJPEG: false},
-		{name: "configured jpeg and webp jpeg accepted", accept: "image/jpeg", config: &nextcore.ImageConfig{Formats: []string{"image/jpeg", "image/webp"}}, wantJPEG: true},
-		{name: "configured jpeg and webp accepted", accept: "image/webp,image/jpeg", config: &nextcore.ImageConfig{Formats: []string{"image/jpeg", "image/webp"}}, wantJPEG: false},
-		{name: "webp explicitly rejected", accept: "image/webp;q=0,image/jpeg", config: &nextcore.ImageConfig{}, wantJPEG: true},
-		{name: "long zero quality is rejected", accept: "image/webp;q=0.000000,image/jpeg", config: &nextcore.ImageConfig{}, wantJPEG: true},
-		{name: "explicit zero beats wildcard", accept: "image/webp;q=0,*/*;q=1", config: &nextcore.ImageConfig{}, wantJPEG: true},
-		{name: "positive quality is accepted", accept: "image/webp;q=0.0001,image/jpeg", config: &nextcore.ImageConfig{}, wantJPEG: false},
+		{name: "default webp negotiation", accept: "image/avif,image/webp,image/*,*/*", config: newSidecarFixtureImageConfig(), wantJPEG: false},
+		{name: "jpeg only accepted", accept: "image/jpeg", config: newSidecarFixtureImageConfig(), wantJPEG: true},
+		{name: "configured webp only", accept: "image/jpeg", config: newSidecarFixtureImageConfig("image/webp"), wantJPEG: false},
+		{name: "configured jpeg and webp jpeg accepted", accept: "image/jpeg", config: newSidecarFixtureImageConfig("image/jpeg", "image/webp"), wantJPEG: true},
+		{name: "configured jpeg and webp accepted", accept: "image/webp,image/jpeg", config: newSidecarFixtureImageConfig("image/jpeg", "image/webp"), wantJPEG: false},
+		{name: "webp explicitly rejected", accept: "image/webp;q=0,image/jpeg", config: newSidecarFixtureImageConfig(), wantJPEG: true},
+		{name: "long zero quality is rejected", accept: "image/webp;q=0.000000,image/jpeg", config: newSidecarFixtureImageConfig(), wantJPEG: true},
+		{name: "explicit zero beats wildcard", accept: "image/webp;q=0,*/*;q=1", config: newSidecarFixtureImageConfig(), wantJPEG: true},
+		{name: "positive quality is accepted", accept: "image/webp;q=0.0001,image/jpeg", config: newSidecarFixtureImageConfig(), wantJPEG: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -558,21 +475,21 @@ func TestSidecarImageLimitsAndQualities(t *testing.T) {
 		}
 	}
 
-	cfg := &nextcore.ImageConfig{Qualities: []int{50, 75}}
+	cfg := newSidecarFixtureImageConfig()
+	cfg.Qualities = []int{50, 75}
+
 	if !imageQualityAllowed(75, cfg) || imageQualityAllowed(80, cfg) {
 		t.Fatal("configured image qualities were not enforced")
 	}
 
-	if !imageQualityAllowed(80, &nextcore.ImageConfig{}) {
+	if !imageQualityAllowed(80, newSidecarFixtureImageConfig()) {
 		t.Fatal("empty configured qualities should preserve Next.js defaults")
 	}
 }
 
 func TestSidecarImageCacheHitDoesNotUseOptimizationSemaphore(t *testing.T) {
 	release := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(release, ".next"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, filepath.Join(release, ".next"))
 
 	node := httptest.NewServer(http.NotFoundHandler())
 	defer node.Close()
@@ -580,7 +497,8 @@ func TestSidecarImageCacheHitDoesNotUseOptimizationSemaphore(t *testing.T) {
 	meta := sidecarTestMeta(".next")
 	imageOptimization := true
 	meta.GoSidecar.ImageOptimization = &imageOptimization
-	meta.ImageConfig = &nextcore.ImageConfig{DeviceSizes: []int{20}}
+	meta.ImageConfig = newSidecarFixtureImageConfig()
+	meta.ImageConfig.DeviceSizes = []int{20}
 	cacheDir := t.TempDir()
 
 	handler, err := NewSidecarHandler(release, "", cacheDir, testHTTPPort(t, node), meta)
@@ -593,16 +511,14 @@ func TestSidecarImageCacheHitDoesNotUseOptimizationSemaphore(t *testing.T) {
 	key := sha256.Sum256([]byte(sourceURL + "\x00" + "20" + "\x00" + "75"))
 
 	cached := []byte("cached-jpeg")
-	if err := os.WriteFile(filepath.Join(cacheDir, fmt.Sprintf("%x.jpg", key)), cached, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteSidecarFixture(t, filepath.Join(cacheDir, fmt.Sprintf("%x.jpg", key)), cached)
 
-	for i := 0; i < cap(handler.imageSem); i++ {
+	for range cap(handler.imageSem) {
 		handler.imageSem <- struct{}{}
 	}
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/_next/image?url=%2Fsample.jpg&w=20", http.NoBody))
+	handler.ServeHTTP(recorder, newSidecarFixtureRequest(t, http.MethodGet, "/_next/image?url=%2Fsample.jpg&w=20"))
 
 	if recorder.Code != http.StatusOK || !bytes.Equal(recorder.Body.Bytes(), cached) {
 		t.Fatalf("cached response = %d %q", recorder.Code, recorder.Body.Bytes())
@@ -617,7 +533,7 @@ func TestSidecarImageCacheHitDoesNotUseOptimizationSemaphore(t *testing.T) {
 	}
 
 	head := httptest.NewRecorder()
-	handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/_next/image?url=%2Fsample.jpg&w=20", http.NoBody))
+	handler.ServeHTTP(head, newSidecarFixtureRequest(t, http.MethodHead, "/_next/image?url=%2Fsample.jpg&w=20"))
 
 	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != strconv.Itoa(len(cached)) {
 		t.Fatalf("HEAD response = %d, bytes=%d, length=%q", head.Code, head.Body.Len(), head.Header().Get("Content-Length"))
@@ -628,6 +544,7 @@ func TestSidecarOnlyOptimizesSourcesWithSupportedSemantics(t *testing.T) {
 	jpegSource := image.NewRGBA(image.Rect(0, 0, 2, 2))
 
 	var encodedJPEG bytes.Buffer
+
 	err := jpeg.Encode(&encodedJPEG, jpegSource, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -654,6 +571,7 @@ func TestSidecarOnlyOptimizesSourcesWithSupportedSemantics(t *testing.T) {
 	transparent := image.NewNRGBA(image.Rect(0, 0, 2, 2))
 
 	var encodedPNG bytes.Buffer
+
 	err = png.Encode(&encodedPNG, transparent)
 	if err != nil {
 		t.Fatal(err)
@@ -692,13 +610,7 @@ func TestSidecarManagerKeepsReleaseListenerPortsAcrossRestart(t *testing.T) {
 		}
 	}
 
-	nodeListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	nodePort := nodeListener.Addr().(*net.TCPAddr).Port
-	_ = nodeListener.Close()
+	nodePort := freeSidecarFixturePort(t)
 
 	manager := newSidecarManager(appsRoot)
 
@@ -732,7 +644,8 @@ func TestSidecarManagerKeepsReleaseListenerPortsAcrossRestart(t *testing.T) {
 		t.Fatalf("sidecar manager did not use configured logger: %q", logs.String())
 	}
 
-	if err := manager.StopRelease("demo-app", releases[0]); err != nil {
+	err = manager.StopRelease("demo-app", releases[0])
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -746,23 +659,24 @@ func TestSidecarManagerKeepsReleaseListenerPortsAcrossRestart(t *testing.T) {
 		t.Fatalf("restored port = %d, want persisted port %d", restored, first)
 	}
 
-	if err := manager.StopRelease("demo-app", releases[0]); err != nil {
+	err = manager.StopRelease("demo-app", releases[0])
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	response, err := http.Get("http://127.0.0.1:" + strconv.Itoa(restored) + sidecarHealthURI)
+	response, err := getSidecarFixture(t, "http://127.0.0.1:"+strconv.Itoa(restored)+sidecarHealthURI)
 	if err == nil {
-		_ = response.Body.Close()
-
+		closeSidecarFixtureBody(t, response)
 		t.Fatal("retired release listener remained active")
 	}
 
-	response, err = http.Get("http://127.0.0.1:" + strconv.Itoa(second) + sidecarHealthURI)
+	response, err = getSidecarFixture(t, "http://127.0.0.1:"+strconv.Itoa(second)+sidecarHealthURI)
 	if err != nil {
 		t.Fatalf("other release listener was interrupted: %v", err)
 	}
 
-	_ = response.Body.Close()
+	closeSidecarFixtureBody(t, response)
+
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("other release health status = %d", response.StatusCode)
 	}
@@ -771,74 +685,67 @@ func TestSidecarManagerKeepsReleaseListenerPortsAcrossRestart(t *testing.T) {
 func TestISRRevalidationPublishesOnlyConfirmedNodeResponse(t *testing.T) {
 	var requests atomic.Int32
 
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		if requests.Add(1) == 1 {
-			w.Header().Set("X-Nextjs-Cache", "STALE")
-			_, _ = w.Write([]byte("stale"))
+			writer.Header().Set("X-Nextjs-Cache", "STALE")
+			writeSidecarFixtureBody(t, writer, "stale")
 
 			return
 		}
 
-		w.Header().Set("X-Nextjs-Cache", "REVALIDATED")
-		_, _ = w.Write([]byte("fresh"))
+		writer.Header().Set("X-Nextjs-Cache", "REVALIDATED")
+		writeSidecarFixtureBody(t, writer, "fresh")
 	}))
 	defer node.Close()
 
 	port := testHTTPPort(t, node)
 
-	transport := &http.Transport{}
+	transport := new(http.Transport)
 	defer transport.CloseIdleConnections()
 
-	handler := &SidecarHandler{
-		nodeOrigin:    &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)},
-		nodeTransport: transport,
+	handler := new(SidecarHandler)
+	handler.nodeOrigin = mustParseSidecarFixtureURL(t, "http://127.0.0.1:"+strconv.Itoa(port))
+	handler.nodeTransport = transport
+
+	entry := new(cachedEntry)
+	entry.htmlBody = []byte("old")
+	entry.htmlUpdated = time.Now().Add(-time.Hour)
+	entry.revalidate = time.Second
+	request := newSidecarFixtureRequest(t, http.MethodGet, "/page")
+	handler.triggerBackgroundRevalidation(request, "/page", entry, prerenderHTML)
+
+	handler.revalidations.Wait()
+
+	if body := string(entry.variant(prerenderHTML).body); body != "fresh" {
+		t.Fatalf("revalidated body = %q after %d requests", body, requests.Load())
 	}
-	entry := &cachedEntry{htmlBody: []byte("old"), htmlUpdated: time.Now().Add(-time.Hour), revalidate: time.Second}
-	request := httptest.NewRequest(http.MethodGet, "/page", http.NoBody)
-	handler.triggerBackgroundRevalidation("/page", entry, request, false)
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		entry.mu.RLock()
-		body := string(entry.htmlBody)
-		entry.mu.RUnlock()
-
-		if body == "fresh" {
-			return
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	t.Fatalf("revalidated body = %q after %d requests", entry.htmlBody, requests.Load())
 }
 
 func TestISRTracksHTMLAndRSCFreshnessIndependently(t *testing.T) {
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Nextjs-Cache", "REVALIDATED")
-		_, _ = w.Write([]byte("new-html"))
+	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("X-Nextjs-Cache", "REVALIDATED")
+		writeSidecarFixtureBody(t, writer, "new-html")
 	}))
 	defer node.Close()
 
-	transport := &http.Transport{}
+	transport := new(http.Transport)
 	defer transport.CloseIdleConnections()
 
-	handler := &SidecarHandler{
-		nodeOrigin:    &url.URL{Scheme: "http", Host: strings.TrimPrefix(node.URL, "http://")},
-		nodeTransport: transport,
-	}
+	handler := new(SidecarHandler)
+	handler.nodeOrigin = mustParseSidecarFixtureURL(t, node.URL)
+	handler.nodeTransport = transport
+
 	old := time.Now().Add(-time.Hour)
 	fresh := time.Now()
-	entry := &cachedEntry{
-		htmlBody:    []byte("old-html"),
-		rscBody:     []byte("fresh-rsc"),
-		htmlUpdated: old,
-		rscUpdated:  fresh,
-		revalidate:  time.Second,
-	}
+	entry := new(cachedEntry)
+	entry.htmlBody = []byte("old-html")
+	entry.rscBody = []byte("fresh-rsc")
+	entry.htmlUpdated = old
+	entry.rscUpdated = fresh
+	entry.revalidate = time.Second
 
 	rscRecorder := httptest.NewRecorder()
-	if !handler.servePrerendered(rscRecorder, httptest.NewRequest(http.MethodGet, "/page", http.NoBody), "/page", entry, true) {
+	if !handler.servePrerendered(rscRecorder, newSidecarFixtureRequest(t, http.MethodGet, "/page"), "/page", entry, prerenderRSC) {
 		t.Fatal("fresh RSC representation was not served")
 	}
 
@@ -847,11 +754,11 @@ func TestISRTracksHTMLAndRSCFreshnessIndependently(t *testing.T) {
 	}
 
 	etag := `"` + fmt.Sprintf("%x", sha256.Sum256(entry.htmlBody)) + `"`
-	htmlRequest := httptest.NewRequest(http.MethodGet, "/page", http.NoBody)
+	htmlRequest := newSidecarFixtureRequest(t, http.MethodGet, "/page")
 	htmlRequest.Header.Set("If-None-Match", etag)
 
 	htmlRecorder := httptest.NewRecorder()
-	if !handler.servePrerendered(htmlRecorder, htmlRequest, "/page", entry, false) {
+	if !handler.servePrerendered(htmlRecorder, htmlRequest, "/page", entry, prerenderHTML) {
 		t.Fatal("stale HTML representation was not served conditionally")
 	}
 
@@ -859,67 +766,40 @@ func TestISRTracksHTMLAndRSCFreshnessIndependently(t *testing.T) {
 		t.Fatalf("stale conditional response = %d, cache = %q", htmlRecorder.Code, htmlRecorder.Header().Get("X-Nextdeploy-Cache"))
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		entry.mu.RLock()
-		htmlBody, htmlUpdated, rscBody, rscUpdated := string(entry.htmlBody), entry.htmlUpdated, string(entry.rscBody), entry.rscUpdated
-		entry.mu.RUnlock()
+	handler.revalidations.Wait()
 
-		if htmlBody == "new-html" {
-			if !htmlUpdated.After(old) || rscBody != "fresh-rsc" || !rscUpdated.Equal(fresh) {
-				t.Fatalf("representation state after refresh: html=%q @ %v, RSC=%q @ %v", htmlBody, htmlUpdated, rscBody, rscUpdated)
-			}
-
-			return
-		}
-
-		time.Sleep(10 * time.Millisecond)
+	html, rsc := entry.variant(prerenderHTML), entry.variant(prerenderRSC)
+	if string(html.body) != "new-html" {
+		t.Fatalf("stale HTML was not refreshed: %q", html.body)
 	}
 
-	t.Fatal("stale HTML was not refreshed")
+	if !html.lastUpdated.After(old) || string(rsc.body) != "fresh-rsc" || !rsc.lastUpdated.Equal(fresh) {
+		t.Fatalf("representation state after refresh: html=%q @ %v, RSC=%q @ %v",
+			html.body, html.lastUpdated, rsc.body, rsc.lastUpdated)
+	}
 }
 
 func TestPruneSharedStaticRetainsReferencedFilesAndLeavesSymlinks(t *testing.T) {
 	appDir := t.TempDir()
+
 	for id, asset := range map[string]string{"1-old": "old.js", "2-new": "new.js"} {
 		release := filepath.Join(appDir, "releases", id)
-
 		static := filepath.Join(release, ".next", "static")
-		err := os.MkdirAll(static, 0o750)
-		if err != nil {
-			t.Fatal(err)
-		}
 
-		err = os.MkdirAll(filepath.Join(release, ".nextdeploy"), 0o750)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		err = os.WriteFile(filepath.Join(release, ".nextdeploy", "metadata.json"), []byte(`{"dist_dir":".next"}`), 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		err = os.WriteFile(filepath.Join(static, asset), []byte(asset), 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustMkdirSidecarFixture(t, static)
+		mustMkdirSidecarFixture(t, filepath.Join(release, ".nextdeploy"))
+		mustWriteSidecarFixture(t, filepath.Join(release, ".nextdeploy", "metadata.json"), []byte(`{"dist_dir":".next"}`))
+		mustWriteSidecarFixture(t, filepath.Join(static, asset), []byte(asset))
 	}
 
 	shared := filepath.Join(appDir, "shared_static")
-	err := os.MkdirAll(shared, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirSidecarFixture(t, shared)
 
 	for _, name := range []string{"old.js", "new.js", "orphan.js"} {
-		err := os.WriteFile(filepath.Join(shared, name), []byte(name), 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustWriteSidecarFixture(t, filepath.Join(shared, name), []byte(name))
 	}
 
-	err = os.Symlink("orphan.js", filepath.Join(shared, "keep-link"))
+	err := os.Symlink("orphan.js", filepath.Join(shared, "keep-link"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -929,17 +809,20 @@ func TestPruneSharedStaticRetainsReferencedFilesAndLeavesSymlinks(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if _, err := os.Stat(filepath.Join(shared, "new.js")); err != nil {
+	_, err = os.Stat(filepath.Join(shared, "new.js"))
+	if err != nil {
 		t.Fatal("retained release asset was removed")
 	}
 
 	for _, name := range []string{"old.js", "orphan.js"} {
-		if _, err := os.Stat(filepath.Join(shared, name)); !os.IsNotExist(err) {
-			t.Fatalf("unreferenced asset %q still exists or stat failed: %v", name, err)
+		_, statErr := os.Stat(filepath.Join(shared, name))
+		if !os.IsNotExist(statErr) {
+			t.Fatalf("unreferenced asset %q still exists or stat failed: %v", name, statErr)
 		}
 	}
 
-	if _, err := os.Lstat(filepath.Join(shared, "keep-link")); err != nil {
+	_, err = os.Lstat(filepath.Join(shared, "keep-link"))
+	if err != nil {
 		t.Fatalf("symlink was removed: %v", err)
 	}
 }
