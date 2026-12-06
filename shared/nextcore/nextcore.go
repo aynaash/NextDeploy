@@ -384,7 +384,7 @@ func LoadMetadata() (NextCorePayload, error) {
 
 	var metadata NextCorePayload
 
-	//nolint:musttag // untagged DetectedFeatures/ResourceLimits: Go field names are the wire keys.
+	//nolint:musttag // config.ResourceLimits has only yaml tags; its json keys are its Go field names.
 	err = json.Unmarshal(data, &metadata)
 	if err != nil {
 		return NextCorePayload{}, fmt.Errorf("failed to unmarshal metadata: %w", err)
@@ -499,7 +499,7 @@ func copyFile(src, dst string) (err error) {
 // inputs (configHash) so ValidateBuildState can detect an uncommitted config
 // edit that the git commit alone would miss.
 func createBuildLock(metadata *NextCorePayload, configHash string) error {
-	//nolint:musttag // untagged DetectedFeatures/ResourceLimits: Go field names are the wire keys.
+	//nolint:musttag // config.ResourceLimits has only yaml tags; its json keys are its Go field names.
 	payloadData, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		NextCoreLogger.Error("Failed to marshal metadata: %v", err)

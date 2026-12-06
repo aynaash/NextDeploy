@@ -18,18 +18,18 @@ const (
 )
 
 type DetectedFeatures struct {
-	HasYouTube         bool
-	HasGoogleFonts     bool
-	HasGoogleAnalytics bool
-	HasStripe          bool
-	HasCloudinary      bool
-	HasExternalImages  []string
-	HasServerActions   bool
-	HasI18n            bool
-	UserDefinedCSP     bool
-	AllowedOrigins     []string
-	DistDir            string
-	ExportDir          string
+	HasYouTube         bool     `json:"HasYouTube"`
+	HasGoogleFonts     bool     `json:"HasGoogleFonts"`
+	HasGoogleAnalytics bool     `json:"HasGoogleAnalytics"`
+	HasStripe          bool     `json:"HasStripe"`
+	HasCloudinary      bool     `json:"HasCloudinary"`
+	HasExternalImages  []string `json:"HasExternalImages"`
+	HasServerActions   bool     `json:"HasServerActions"`
+	HasI18n            bool     `json:"HasI18n"`
+	UserDefinedCSP     bool     `json:"UserDefinedCSP"`
+	AllowedOrigins     []string `json:"AllowedOrigins"`
+	DistDir            string   `json:"DistDir"`
+	ExportDir          string   `json:"ExportDir"`
 }
 
 // DetectFeatures inspects a NextConfig and returns what external services

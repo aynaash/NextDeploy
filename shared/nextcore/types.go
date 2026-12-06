@@ -24,17 +24,15 @@ type NextCorePayload struct {
 	AssetVersion      string            `json:"asset_version,omitempty"`
 	GitDirty          bool              `json:"git_dirty,omitempty"`
 	GeneratedAt       string            `json:"generated_at,omitempty"`
-	//nolint:modernize // omitempty is inert on a struct, so "config" is always
-	// emitted; omitzero would drop it from metadata.json, and the tag is wire format.
-	Config           config.SafeConfig `json:"config,omitempty"`
-	ImageAssets      ImageAssets       `json:"image_assets"`
-	RouteInfo        RouteInfo         `json:"route_info"`
-	ImageConfig      *ImageConfig      `json:"image_config,omitempty"`
-	DetectedFeatures *DetectedFeatures `json:"detected_features,omitempty"`
-	DistDir          string            `json:"dist_dir"`
-	ExportDir        string            `json:"export_dir"`
-	OutputMode       OutputMode        `json:"output_mode"`
-	PackageManager   string            `json:"package_manager"`
+	Config            config.SafeConfig `json:"config"`
+	ImageAssets       ImageAssets       `json:"image_assets"`
+	RouteInfo         RouteInfo         `json:"route_info"`
+	ImageConfig       *ImageConfig      `json:"image_config,omitempty"`
+	DetectedFeatures  *DetectedFeatures `json:"detected_features,omitempty"`
+	DistDir           string            `json:"dist_dir"`
+	ExportDir         string            `json:"export_dir"`
+	OutputMode        OutputMode        `json:"output_mode"`
+	PackageManager    string            `json:"package_manager"`
 
 	// --- next.config projection -------------------------------------------
 	// Parsed from next.config by ParseNextConfigFile and carried through to
