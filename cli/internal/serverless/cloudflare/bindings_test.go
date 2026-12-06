@@ -121,6 +121,7 @@ func TestBuildScriptMetadata_DefaultsAppliedWhenCloudflareBlockNil(t *testing.T)
 		`"compatibility_date":"2026-05-01"`,
 		`"compatibility_flags":["nodejs_compat"]`,
 		`"name":"ASSETS"`, `"bucket_name":"auto-bucket"`,
+		`"main_module":"worker.mjs"`,
 	} {
 		if !strings.Contains(got, frag) {
 			t.Errorf("default metadata JSON missing fragment %q\n--- got ---\n%s", frag, got)
