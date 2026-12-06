@@ -43,10 +43,12 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cipher: %w", err)
 	}
+
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GCM: %w", err)
 	}
+
 	return gcm, nil
 }
 
@@ -65,6 +67,7 @@ func EncryptMessage(key []byte, sequence uint64, payload any) ([]byte, error) {
 	}
 
 	nonce := make([]byte, gcm.NonceSize())
+
 	_, err = io.ReadFull(rand.Reader, nonce)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate nonce: %w", err)
@@ -85,6 +88,7 @@ func EncryptMessage(key []byte, sequence uint64, payload any) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal message: %w", err)
 	}
+
 	return out, nil
 }
 
@@ -98,6 +102,7 @@ func DecryptMessage(key, data []byte) (plaintext []byte, sequence uint64, err er
 // check can be tested.
 func decryptMessageAt(key, data []byte, now time.Time) (plaintext []byte, sequence uint64, err error) {
 	var msg SecureMessage
+
 	err = json.Unmarshal(data, &msg)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to unmarshal message: %w", err)

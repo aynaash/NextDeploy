@@ -71,6 +71,7 @@ func messageDigest(msg *AgentMessage) ([sha256.Size]byte, error) {
 	if err != nil {
 		return [sha256.Size]byte{}, fmt.Errorf("marshal message for signing: %w", err)
 	}
+
 	return sha256.Sum256(jsonData), nil
 }
 
@@ -95,6 +96,7 @@ func SignMessage(msg *AgentMessage, privateKey *ecdsa.PrivateKey) (AgentMessage,
 
 	signed := *msg
 	signed.Signature = string(signature)
+
 	return signed, nil
 }
 
@@ -105,6 +107,7 @@ func VerifyMessageSignature(msg *AgentMessage) bool {
 	if msg.Signature == "" {
 		return false
 	}
+
 	return verifyMessageWithKey(msg, getAgentPublicKey(msg.AgentID))
 }
 
@@ -121,6 +124,7 @@ func verifyMessageWithKey(msg *AgentMessage, publicKey *ecdsa.PublicKey) bool {
 	}
 
 	var sig ECCSignature
+
 	_, err = asn1.Unmarshal([]byte(msg.Signature), &sig)
 	if err != nil {
 		return false
@@ -144,9 +148,12 @@ func GenerateKeyPair() (*KeyPair, error) {
 	ecdhPublic := ecdhPrivate.PublicKey()
 	if ecdhPublic == nil {
 		SharedLogger.Error("Failed to get ECDH public key:%v", err)
+
 		return nil, errNoECDHPublicKey
 	}
+
 	keyID := make([]byte, KeyIDLength)
+
 	_, err = io.ReadFull(rand.Reader, keyID)
 	if err != nil {
 		SharedLogger.Error("Failed to generate random KeyID: %v", err)
@@ -247,6 +254,7 @@ func getAgentPublicKey(agentID string) *ecdsa.PublicKey {
 func DeriveSharedKey(privateKey *ecdh.PrivateKey, publicKey *ecdh.PublicKey) ([]byte, error) {
 	if privateKey == nil || publicKey == nil {
 		SharedLogger.Error("Private key or public key is nil")
+
 		return nil, errNilECDHKey
 	}
 
@@ -278,14 +286,18 @@ func Encrypt(data, key []byte) (ciphertext, nonce []byte, err error) {
 
 		return nil, nil, fmt.Errorf("failed to create GCM: %w", err)
 	}
+
 	nonce = make([]byte, gcm.NonceSize())
+
 	_, err = io.ReadFull(rand.Reader, nonce)
 	if err != nil {
 		SharedLogger.Error("Failed to generate nonce: %v", err)
 
 		return nil, nil, fmt.Errorf("failed to generate nonce: %w", err)
 	}
+
 	ciphertext = gcm.Seal(nil, nonce, data, nil)
+
 	return ciphertext, nonce, nil
 }
 
@@ -307,8 +319,10 @@ func Decrypt(cipherText, key, nonce []byte) ([]byte, error) {
 	// gcm.Open panics on a wrong-size nonce; reject it as an error instead.
 	if len(nonce) != gcm.NonceSize() {
 		SharedLogger.Error("failed to decrypt data: %v", errBadNonceLength)
+
 		return nil, fmt.Errorf("failed to decrypt data: %w", errBadNonceLength)
 	}
+
 	plaintext, err := gcm.Open(nil, nonce, cipherText, nil)
 	if err != nil {
 		SharedLogger.Error("failed to decrypt data: %v", err)
@@ -357,6 +371,7 @@ func Verify(data, signature []byte, publicKey ed25519.PublicKey) (bool, error) {
 	valid := ed25519.Verify(publicKey, data, signature)
 	if !valid {
 		SharedLogger.Error("Signature verification failed")
+
 		return false, errSignatureInvalid
 	}
 
@@ -393,15 +408,19 @@ func LoadKeyFromFile(filename string) ([]byte, error) {
 	defer logClose(file, filename)
 
 	key := make([]byte, PrivateKeySize)
+
 	n, err := io.ReadFull(file, key)
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		SharedLogger.Error("Invalid key size: expected %d, got %d", PrivateKeySize, n)
+
 		return nil, fmt.Errorf("%w: expected %d, got %d", errInvalidKeySize, PrivateKeySize, n)
 	}
+
 	if err != nil {
 		SharedLogger.Error("Failed to read key from file: %v", err)
 
 		return nil, fmt.Errorf("failed to read key from file: %w", err)
 	}
+
 	return key, nil
 }

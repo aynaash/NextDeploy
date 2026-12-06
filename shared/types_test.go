@@ -10,6 +10,7 @@ import (
 func TestGetCurrentTimestamp(t *testing.T) {
 	before := time.Now().Unix()
 	got := GetCurrentTimestamp()
+
 	after := time.Now().Unix()
 	if got < before || got > after {
 		t.Fatalf("timestamp %d not in [%d, %d]", got, before, after)
@@ -18,17 +19,21 @@ func TestGetCurrentTimestamp(t *testing.T) {
 
 func TestNewCommandMessage(t *testing.T) {
 	cmd := CommandPayload{Name: "restart", Args: []string{"--force"}, ID: "abc", Meta: nil}
+
 	msg, err := NewCommandMessage("agent-9", cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if msg.Type != TypeCommand || msg.AgentID != "agent-9" || msg.Timestamp == 0 {
 		t.Fatalf("unexpected message: %+v", msg)
 	}
+
 	var decoded CommandPayload
 	if err := json.Unmarshal(msg.Payload, &decoded); err != nil {
 		t.Fatal(err)
 	}
+
 	if decoded.Name != "restart" || decoded.ID != "abc" || len(decoded.Args) != 1 {
 		t.Fatalf("payload round trip: %+v", decoded)
 	}
@@ -45,10 +50,12 @@ func TestNewStatusMessage(t *testing.T) {
 		Metrics: map[string]any{"uptime": 5},
 		Load:    SystemLoad{CPU: 0.5, Memory: 0.25, Disk: 0.75},
 	}
+
 	msg, err := NewStatusMessage("agent-1", status)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if msg.Type != TypeStatus {
 		t.Fatalf("type = %q", msg.Type)
 	}
@@ -104,20 +111,26 @@ func TestParseEnvFile(t *testing.T) {
 				if !errors.Is(err, tc.wantIs) {
 					t.Fatalf("got %v, want %v", err, tc.wantIs)
 				}
+
 				if err.Error() != tc.wantErr {
 					t.Fatalf("error text = %q, want %q", err.Error(), tc.wantErr)
 				}
+
 				return
 			}
+
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+
 			if string(got.Raw) != tc.content {
 				t.Fatalf("Raw = %q", got.Raw)
 			}
+
 			if len(got.Variables) != len(tc.want) {
 				t.Fatalf("variables = %v, want %v", got.Variables, tc.want)
 			}
+
 			for key, value := range tc.want {
 				if got.Variables[key] != value {
 					t.Fatalf("%s = %q, want %q", key, got.Variables[key], value)

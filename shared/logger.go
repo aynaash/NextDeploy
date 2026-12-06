@@ -210,6 +210,7 @@ func (l *Logger) Indent() *Logger {
 func (l *Logger) enabled(level LogLevel) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	return level >= l.minLevel
 }
 
@@ -217,10 +218,12 @@ func (l *Logger) enabled(level LogLevel) bool {
 // stays readable.
 func shortCallerPath(file string) string {
 	const keepSegments = 3
+
 	parts := strings.Split(file, "/")
 	if len(parts) > keepSegments {
 		return strings.Join(parts[len(parts)-keepSegments:], "/")
 	}
+
 	return file
 }
 
@@ -393,6 +396,7 @@ func (l *Logger) Timed(label string, fn func()) {
 				l.mu.Unlock()
 
 				i = (i + 1) % len(spinner)
+
 				time.Sleep(spinnerInterval)
 			}
 		}
@@ -450,6 +454,7 @@ func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
 
 	for i, h := range headers {
 		fmt.Fprintf(&table, " %-*s ", colWidths[i], h)
+
 		if i < len(headers)-1 {
 			table.WriteString("│")
 		}
@@ -470,6 +475,7 @@ func (l *Logger) Table(level LogLevel, headers []string, rows [][]string) {
 	for _, row := range rows {
 		for i, cell := range row {
 			fmt.Fprintf(&table, " %-*s ", colWidths[i], cell)
+
 			if i < len(row)-1 {
 				table.WriteString("│")
 			}
@@ -493,8 +499,10 @@ func progressBar(current, total int) (bar string, ratio float64) {
 	if total > 0 {
 		ratio = float64(current) / float64(total)
 	}
+
 	filled := int(progressBarWidth * min(max(ratio, 0), 1))
 	bar = strings.Repeat("█", filled) + strings.Repeat("░", progressBarWidth-filled)
+
 	return bar, ratio
 }
 

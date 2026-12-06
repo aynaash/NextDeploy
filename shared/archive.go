@@ -41,6 +41,7 @@ func joinClose(err error, closer io.Closer, what string) error {
 	if cerr == nil {
 		return err
 	}
+
 	return errors.Join(err, fmt.Errorf("close %s: %w", what, cerr))
 }
 
@@ -72,6 +73,7 @@ func withinDir(dest, p string) bool {
 // still inside root. Callers must reject the path when ok is false.
 func joinWithin(root, name string) (string, bool) {
 	joined := filepath.Join(root, name)
+
 	return joined, withinDir(root, joined)
 }
 
@@ -80,6 +82,7 @@ func joinWithin(root, name string) (string, bool) {
 // in server/chunks, so extraction skips them.
 func isMacMetadata(name string) bool {
 	base := filepath.Base(name)
+
 	return strings.HasPrefix(base, "._") || base == ".DS_Store"
 }
 
@@ -92,6 +95,7 @@ func ExtractTarGz(src, dest string) error {
 	if err != nil {
 		return fmt.Errorf("resolve dest %s: %w", dest, err)
 	}
+
 	err = os.MkdirAll(destAbs, archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir %s: %w", destAbs, err)
@@ -125,6 +129,7 @@ func extractTarEntries(reader *tar.Reader, destAbs string) error {
 		if err != nil {
 			return fmt.Errorf("read tar entry: %w", err)
 		}
+
 		err = extractTarEntry(reader, hdr, destAbs)
 		if err != nil {
 			return err
@@ -159,6 +164,7 @@ func extractTarEntry(body io.Reader, hdr *tar.Header, destAbs string) error {
 		if err != nil {
 			return fmt.Errorf("mkdir %s: %w", target, err)
 		}
+
 		return nil
 	case tar.TypeReg:
 		return writeTarFile(body, hdr, target)
@@ -179,6 +185,7 @@ func tarFileMode(hdr *tar.Header) fs.FileMode {
 	if mode == 0 {
 		return archiveDefaultFilePerm
 	}
+
 	return mode
 }
 
@@ -198,12 +205,15 @@ func writeTarFile(body io.Reader, hdr *tar.Header, target string) error {
 	_, err = io.Copy(out, body)
 	if err != nil {
 		_ = out.Close()
+
 		return fmt.Errorf("write %s: %w", target, err)
 	}
+
 	err = out.Close()
 	if err != nil {
 		return fmt.Errorf("close %s: %w", target, err)
 	}
+
 	return nil
 }
 
@@ -214,6 +224,7 @@ func symlinkDestination(target, linkname string) string {
 	if filepath.IsAbs(linkname) {
 		return filepath.Clean(linkname)
 	}
+
 	return filepath.Join(filepath.Dir(target), linkname)
 }
 
@@ -223,15 +234,19 @@ func writeTarSymlink(hdr *tar.Header, destAbs, target string) error {
 	if !withinDir(destAbs, symlinkDestination(target, hdr.Linkname)) {
 		return fmt.Errorf("symlink %q -> %q %w", hdr.Name, hdr.Linkname, errLinkEscapes)
 	}
+
 	err := os.MkdirAll(filepath.Dir(target), archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir parent of symlink %s: %w", target, err)
 	}
+
 	_ = os.Remove(target)
+
 	err = os.Symlink(hdr.Linkname, target)
 	if err != nil {
 		return fmt.Errorf("symlink %s: %w", target, err)
 	}
+
 	return nil
 }
 
@@ -242,11 +257,14 @@ func writeTarHardlink(hdr *tar.Header, destAbs, target string) error {
 	if !ok {
 		return fmt.Errorf("hardlink %q -> %q %w", hdr.Name, hdr.Linkname, errLinkEscapes)
 	}
+
 	err := os.MkdirAll(filepath.Dir(target), archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir parent of hardlink %s: %w", target, err)
 	}
+
 	_ = os.Remove(target)
+
 	err = os.Link(linkTarget, target)
 	if err != nil {
 		return fmt.Errorf("hardlink %s: %w", target, err)
@@ -275,13 +293,16 @@ func CreateTarGzContext(ctx context.Context, srcDir, targetTar string) error {
 	if err != nil {
 		return fmt.Errorf("resolve tar source %s: %w", srcDir, err)
 	}
+
 	info, err := os.Stat(absSrc)
 	if err != nil {
 		return fmt.Errorf("tar source %s: %w", absSrc, err)
 	}
+
 	if !info.IsDir() {
 		return fmt.Errorf("tar source %s %w", absSrc, errNotDirectory)
 	}
+
 	err = os.MkdirAll(filepath.Dir(absTarget), archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir for tar target: %w", err)
@@ -297,7 +318,9 @@ func CreateTarGzContext(ctx context.Context, srcDir, targetTar string) error {
 	// #nosec G204 -- tarPath comes from LookPath and the paths are passed as
 	// separate argv entries, never through a shell.
 	cmd := exec.CommandContext(ctx, tarPath, "-czf", absTarget, "-C", absSrc, ".")
+
 	cmd.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tar creation failed: %w - %s", err, string(out))
@@ -319,6 +342,7 @@ func CreateZipContext(ctx context.Context, srcDir, targetZip string) error {
 	if err != nil {
 		return fmt.Errorf("resolve zip target %s: %w", targetZip, err)
 	}
+
 	absSrc, err := filepath.Abs(srcDir)
 	if err != nil {
 		return fmt.Errorf("resolve zip source %s: %w", srcDir, err)
@@ -345,10 +369,12 @@ func runSystemZip(ctx context.Context, zipPath, absSrc, absTarget string) ([]byt
 	// separate argv entries, never through a shell.
 	cmd := exec.CommandContext(ctx, zipPath, "-rq9", absTarget, ".")
 	cmd.Dir = absSrc
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return out, fmt.Errorf("run %s: %w", zipPath, err)
 	}
+
 	return out, nil
 }
 
@@ -375,11 +401,13 @@ func writeZipArchive(out io.Writer, srcDir, absTarget string) (err error) {
 		if walkErr != nil {
 			return walkErr
 		}
+
 		return addZipEntry(archive, srcDir, absTarget, path, entry)
 	})
 	if walkErr != nil {
 		return fmt.Errorf("walk %s: %w", srcDir, walkErr)
 	}
+
 	return nil
 }
 
@@ -395,6 +423,7 @@ func addZipEntry(archive *zip.Writer, srcDir, absTarget, path string, entry fs.D
 	if err != nil {
 		return fmt.Errorf("relative path of %s: %w", path, err)
 	}
+
 	if relPath == "." {
 		return nil
 	}
@@ -408,9 +437,11 @@ func addZipEntry(archive *zip.Writer, srcDir, absTarget, path string, entry fs.D
 	if err != nil {
 		return fmt.Errorf("zip header %s: %w", header.Name, err)
 	}
+
 	if entry.IsDir() {
 		return nil
 	}
+
 	return copyFileTo(writer, path)
 }
 
@@ -421,10 +452,12 @@ func zipHeaderFor(entry fs.DirEntry, relPath string) (*zip.FileHeader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stat %s: %w", relPath, err)
 	}
+
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
 		return nil, fmt.Errorf("zip header for %s: %w", relPath, err)
 	}
+
 	header.Name = filepath.ToSlash(relPath)
 	if entry.IsDir() {
 		header.Name += "/"
@@ -432,6 +465,7 @@ func zipHeaderFor(entry fs.DirEntry, relPath string) (*zip.FileHeader, error) {
 	} else {
 		header.Method = zip.Deflate
 	}
+
 	return header, nil
 }
 
@@ -447,5 +481,6 @@ func copyFileTo(writer io.Writer, path string) error {
 	if err != nil {
 		return fmt.Errorf("copy %s: %w", path, err)
 	}
+
 	return nil
 }

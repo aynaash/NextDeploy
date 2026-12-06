@@ -221,6 +221,7 @@ func ParseEnvFile(content []byte) (*EnvFile, error) {
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {
 			SharedLogger.Error("Invalid line in .env file: %s", line)
+
 			return nil, fmt.Errorf("%w: %s", errInvalidEnvLine, line)
 		}
 
@@ -229,6 +230,7 @@ func ParseEnvFile(content []byte) (*EnvFile, error) {
 		value := strings.TrimSpace(parts[1])
 		if key == "" || value == "" {
 			SharedLogger.Error("Empty key or value in .env file: %s", line)
+
 			return nil, fmt.Errorf("%w: %s", errEmptyEnvKeyOrValue, line)
 		}
 
