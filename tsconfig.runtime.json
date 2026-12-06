@@ -6,8 +6,13 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "lib": ["ES2023"],
-    "types": ["@cloudflare/workers-types", "node"]
+    "types": ["@cloudflare/workers-types", "node"],
+    // runtime_src/vendor/* is filled at build time (React builds), so it is
+    // empty in the repo. rootDirs lets "./vendor/x.mjs" resolve to the typed
+    // stubs in types/runtime_src/vendor/x.d.mts. Kept outside runtime_src so
+    // nothing here ships in a Worker.
+    "rootDirs": ["shared/nextcompile/runtime_src", "types/runtime_src"]
   },
-  "include": ["shared/nextcompile/runtime_src/**/*.mjs"],
+  "include": ["shared/nextcompile/runtime_src/**/*.mjs", "types/runtime_src/**/*.d.mts"],
   "exclude": ["shared/nextcompile/runtime_src/vendor/**"]
 }
