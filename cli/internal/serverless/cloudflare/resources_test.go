@@ -298,7 +298,7 @@ func TestRefResolverWithFallback(t *testing.T) {
 	useTempStateDir(t)
 
 	prov := newFakeCFAPI(t).provider()
-	resolve := prov.refResolverWithFallback()
+	resolve := prov.refResolverWithFallback(t.Context())
 
 	if _, ok := resolve("kv", "cache"); ok {
 		t.Error("no run, no token: nothing should resolve")
@@ -350,7 +350,7 @@ func TestRefResolverWithFallback_BadStateKey(t *testing.T) {
 	prov := newOfflineCFTestProvider()
 	prov.apiToken = "test-token"
 
-	if _, ok := prov.refResolverWithFallback()("kv", "cache"); ok {
+	if _, ok := prov.refResolverWithFallback(t.Context())("kv", "cache"); ok {
 		t.Error("an unusable state key must not resolve")
 	}
 }

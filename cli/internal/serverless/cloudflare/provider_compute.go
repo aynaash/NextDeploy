@@ -156,6 +156,7 @@ func (p *CloudflareProvider) guardAgainstSecretWipe(
 // hash is taken before the commit annotation is added, so redeploying the
 // same build from a new commit is still recognized as unchanged.
 func (p *CloudflareProvider) prepareScriptMetadata(
+	ctx context.Context,
 	cfBlock *config.CloudflareConfig,
 	bucketName string,
 	bundleSum [sha256.Size]byte,
@@ -165,7 +166,7 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 	// fall back to the encrypted cf-state manifest. This lets `ship --no-provision`
 	// (the CI path: apply in one process, ship in another) resolve refs without
 	// re-running ProvisionResources.
-	resolve := p.refResolverWithFallback()
+	resolve := p.refResolverWithFallback(ctx)
 
 	scriptMeta, err = buildScriptMetadata(cfBlock, bucketName, workerBundleEntryName, resolve, p.pendingSecrets)
 	if err != nil {

@@ -380,7 +380,7 @@ func (p *CloudflareProvider) cfStatePath() string {
 // back to the encrypted cf-state manifest. This lets `ship --no-provision`
 // (the CI path: apply in one process, ship in another) resolve ref: bindings
 // from resources provisioned by a prior `apply` without re-provisioning.
-func (p *CloudflareProvider) refResolverWithFallback() refResolver {
+func (p *CloudflareProvider) refResolverWithFallback(ctx context.Context) refResolver {
 	return func(kind, name string) (string, bool) {
 		// Fast path: in-memory map from a ProvisionResources call in this process.
 		if p.provisioned != nil {
@@ -394,13 +394,13 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 			return "", false
 		}
 
-		return p.resolveRefFromStateOrLive(kind, name)
+		return p.resolveRefFromStateOrLive(ctx, kind, name)
 	}
 }
 
 // resolveRefFromStateOrLive looks kind:name up in the encrypted state
 // manifest and, when it is not recorded there, asks the Cloudflare API.
-func (p *CloudflareProvider) resolveRefFromStateOrLive(kind, name string) (string, bool) {
+func (p *CloudflareProvider) resolveRefFromStateOrLive(ctx context.Context, kind, name string) (string, bool) {
 	key, err := p.cfStateEncryptionKey()
 	if err != nil {
 		return "", false
@@ -421,7 +421,7 @@ func (p *CloudflareProvider) resolveRefFromStateOrLive(kind, name string) (strin
 	}
 	// Fallback: if not found in state manifest (e.g. cache was invalidated on token rotation),
 	// query Cloudflare API directly.
-	liveID, liveErr := p.findResourceIDLive(context.Background(), kind, name)
+	liveID, liveErr := p.findResourceIDLive(ctx, kind, name)
 	if liveErr == nil && liveID != "" {
 		p.log.Info("Resolved ref %s:%s live from Cloudflare (id=%s)", kind, name, liveID)
 

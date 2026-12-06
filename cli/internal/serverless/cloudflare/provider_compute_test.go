@@ -221,7 +221,7 @@ func TestProviderPrepareScriptMetadata(t *testing.T) {
 	meta := new(nextcore.NextCorePayload)
 	meta.GitCommit = "abc123"
 
-	scriptMeta, hash, err := provider.prepareScriptMetadata(nil, "bucket", sum, meta)
+	scriptMeta, hash, err := provider.prepareScriptMetadata(t.Context(), nil, "bucket", sum, meta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestProviderPrepareScriptMetadata(t *testing.T) {
 	provider.assetsCompletionJWT = "jwt-1"
 	meta.GitCommit = "def456"
 
-	_, hashOtherCommit, err := provider.prepareScriptMetadata(nil, "bucket", sum, meta)
+	_, hashOtherCommit, err := provider.prepareScriptMetadata(t.Context(), nil, "bucket", sum, meta)
 	if err != nil || hashOtherCommit != hash {
 		t.Fatalf("hash changed with commit: %q vs %q (%v)", hash, hashOtherCommit, err)
 	}
