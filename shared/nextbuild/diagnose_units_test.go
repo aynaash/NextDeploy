@@ -136,9 +136,9 @@ func TestTailBufferConcurrentWrites(t *testing.T) {
 
 	buf := NewTailBuffer(64)
 
-	var wg sync.WaitGroup
+	var writers sync.WaitGroup
 	for range 8 {
-		wg.Go(func() {
+		writers.Go(func() {
 			for range 100 {
 				_, err := buf.Write([]byte("abcdefgh"))
 				if err != nil {
@@ -148,7 +148,7 @@ func TestTailBufferConcurrentWrites(t *testing.T) {
 		})
 	}
 
-	wg.Wait()
+	writers.Wait()
 
 	if got := buf.String(); len(got) != 64 {
 		t.Fatalf("len = %d, want 64", len(got))
@@ -243,6 +243,7 @@ func TestRelPathAndRoots(t *testing.T) {
 	t.Parallel()
 
 	roots := []string{"/work/app"}
+
 	tests := map[string]string{
 		"":                      "",
 		"./app/page.tsx":        "app/page.tsx",
