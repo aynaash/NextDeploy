@@ -46,10 +46,8 @@ type ClientConfig struct {
 }
 
 // SendCommand signs cmd, sends it to the daemon and returns its response.
-//
-//nolint:gocritic // hugeParam: exported by-value signature is used by daemon/cmd/nextdeployd.
-func SendCommand(cfg ClientConfig, cmd types.Command) (*types.Response, error) {
-	return SendCommandContext(context.Background(), &cfg, cmd)
+func SendCommand(cfg *ClientConfig, cmd types.Command) (*types.Response, error) {
+	return SendCommandContext(context.Background(), cfg, cmd)
 }
 
 // SendCommandContext is SendCommand with a context that bounds the dial and,

@@ -41,15 +41,16 @@ func NewAuditLogger(path string) *AuditLogger {
 }
 
 // Log appends one JSON line to the audit log. Audit failures are logged, not
-// returned: they must never block the command they describe.
-//
-//nolint:gocritic // hugeParam: command_handler.go callers pass AuditEntry by value; move them first.
-func (al *AuditLogger) Log(entry AuditEntry) {
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = time.Now()
+// returned: they must never block the command they describe. A zero
+// Timestamp is stamped with the current time in the written record only; the
+// caller's entry is not modified.
+func (al *AuditLogger) Log(entry *AuditEntry) {
+	record := *entry
+	if record.Timestamp.IsZero() {
+		record.Timestamp = time.Now()
 	}
 
-	data, err := json.Marshal(entry)
+	data, err := json.Marshal(&record)
 	if err != nil {
 		log.Printf("[audit] Error marshaling audit entry: %v", err)
 

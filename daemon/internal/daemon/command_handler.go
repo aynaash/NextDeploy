@@ -313,7 +313,7 @@ func (ch *CommandHandler) HandleCommand(
 	resp := ch.dispatch(cmd)
 
 	// 4. Audit Logging.
-	ch.auditLogger.Log(AuditEntry{
+	ch.auditLogger.Log(&AuditEntry{
 		Timestamp:      time.Time{}, // Log stamps the entry.
 		CommandType:    cmd.Type,
 		ClientIdentity: clientIdentity,

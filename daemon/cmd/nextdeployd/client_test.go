@@ -216,7 +216,7 @@ func TestSendConfigLoadError(t *testing.T) {
 
 func TestSendDaemonUnreachable(t *testing.T) {
 	app := newTestCLI(t)
-	app.sendCommand = func(daemoniclient.ClientConfig, daemontypes.Command) (*daemontypes.Response, error) {
+	app.sendCommand = func(*daemoniclient.ClientConfig, daemontypes.Command) (*daemontypes.Response, error) {
 		return nil, errTestFake
 	}
 

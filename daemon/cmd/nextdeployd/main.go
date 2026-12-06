@@ -99,7 +99,7 @@ type cli struct {
 	followPoll time.Duration
 
 	loadConfig  func(path string) (*daemontypes.DaemonConfig, error)
-	sendCommand func(cfg daemoniclient.ClientConfig, cmd daemontypes.Command) (*daemontypes.Response, error)
+	sendCommand func(cfg *daemoniclient.ClientConfig, cmd daemontypes.Command) (*daemontypes.Response, error)
 	selfUpdate  func(currentVersion string) error
 	requireRoot func() error
 	prepareHost func(opts prepare.Options, out io.Writer) *prepare.Report

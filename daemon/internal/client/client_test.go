@@ -142,7 +142,7 @@ func TestSendUnix(t *testing.T) {
 	cfg := newConfig(sock)
 	cfg.Secret = testSecret
 
-	resp, err := SendCommand(*cfg, newCommand())
+	resp, err := SendCommand(cfg, newCommand())
 	if err != nil {
 		t.Fatalf("SendCommand: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestSendCommand_TCPUnsigned(t *testing.T) {
 	listener := listen(t, "tcp", "127.0.0.1:0")
 	got := serveOnce(t, listener, &types.Response{Success: false, Message: "nope", Data: nil})
 
-	resp, err := SendCommand(*newConfig(listener.Addr().String()), newCommand())
+	resp, err := SendCommand(newConfig(listener.Addr().String()), newCommand())
 	if err != nil {
 		t.Fatalf("SendCommand: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestSendCommand_NoReply(t *testing.T) {
 	listener := listen(t, "tcp", "127.0.0.1:0")
 	got := serveOnce(t, listener, nil)
 
-	_, err := SendCommand(*newConfig(listener.Addr().String()), newCommand())
+	_, err := SendCommand(newConfig(listener.Addr().String()), newCommand())
 	if err == nil || !strings.Contains(err.Error(), "failed to read response") {
 		t.Errorf("err = %v, want failed to read response", err)
 	}
@@ -210,7 +210,7 @@ func TestSendCommand_ConnectErrors(t *testing.T) {
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			_, sendErr := SendCommand(*newConfig(testCase.addr), newCommand())
+			_, sendErr := SendCommand(newConfig(testCase.addr), newCommand())
 			if sendErr == nil || !strings.Contains(sendErr.Error(), "failed to connect to daemon at") {
 				t.Errorf("err = %v, want connect error", sendErr)
 			}
@@ -240,14 +240,14 @@ func TestSendCommand_UnencodableArgs(t *testing.T) {
 	cfg := newConfig(listener.Addr().String())
 	cfg.Secret = testSecret
 
-	_, err := SendCommand(*cfg, cmd)
+	_, err := SendCommand(cfg, cmd)
 	if err == nil || !strings.Contains(err.Error(), "signing") {
 		t.Errorf("err = %v, want signing error", err)
 	}
 
 	cfg.Secret = ""
 
-	_, err = SendCommand(*cfg, cmd)
+	_, err = SendCommand(cfg, cmd)
 	if err == nil {
 		t.Error("unencodable args should fail to send")
 	}
@@ -465,7 +465,7 @@ func TestSendCommand_TLSRoundTrip(t *testing.T) {
 	cfg := tlsConfigFor(t, certPath, keyPath)
 	cfg.Address = inner.Addr().String()
 
-	resp, err := SendCommand(*cfg, newCommand())
+	resp, err := SendCommand(cfg, newCommand())
 	if err != nil {
 		t.Fatalf("SendCommand over TLS: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestSendCommand_TLSDialFailureReturnsError(t *testing.T) {
 	cfg := tlsConfigFor(t, certPath, keyPath)
 	cfg.Address = addr
 
-	_, err = SendCommand(*cfg, newCommand())
+	_, err = SendCommand(cfg, newCommand())
 	if err == nil || !strings.Contains(err.Error(), "failed to connect to daemon at") {
 		t.Errorf("err = %v, want connect error", err)
 	}
@@ -541,7 +541,7 @@ func TestLoadTLSConfig(t *testing.T) {
 			t.Error("expected error for missing key")
 		}
 
-		_, err = SendCommand(*cfg, newCommand())
+		_, err = SendCommand(cfg, newCommand())
 		if err == nil || !strings.Contains(err.Error(), "failed to load TLS config") {
 			t.Errorf("SendCommand err = %v, want TLS config error", err)
 		}

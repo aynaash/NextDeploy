@@ -112,8 +112,8 @@ func newTestCLI(t *testing.T) *testCLI {
 
 		return cfg, nil
 	}
-	wired.sendCommand = func(cfg daemoniclient.ClientConfig, cmd daemontypes.Command) (*daemontypes.Response, error) {
-		app.sent.configs = append(app.sent.configs, cfg)
+	wired.sendCommand = func(cfg *daemoniclient.ClientConfig, cmd daemontypes.Command) (*daemontypes.Response, error) {
+		app.sent.configs = append(app.sent.configs, *cfg)
 		app.sent.commands = append(app.sent.commands, cmd)
 
 		return app.resp, nil

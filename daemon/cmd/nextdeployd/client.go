@@ -327,7 +327,7 @@ func (c *cli) send(cmd daemontypes.Command) error {
 		SkipVerify: false,
 	}
 
-	resp, err := c.sendCommand(clientCfg, cmd)
+	resp, err := c.sendCommand(&clientCfg, cmd)
 	if err != nil {
 		return fail(err, "Error contacting daemon: %v (Is nextdeployd running?)", err)
 	}
