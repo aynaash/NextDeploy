@@ -58,7 +58,7 @@ jobs:
       # Download the pinned, prebuilt release and verify its published checksum.
       - name: Install nextdeploy CLI (pinned)
         env:
-          CLI_VERSION: "v1.3.0"
+          CLI_VERSION: "{{CLI_VERSION}}"
         run: |
           set -euo pipefail
           VERSION="${CLI_VERSION#v}"
