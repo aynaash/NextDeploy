@@ -26,6 +26,8 @@ type planFakeRoute struct {
 	status int
 	result any
 	list   bool
+	// handler, when set, writes the whole response itself.
+	handler http.HandlerFunc
 }
 
 // planFakeCFAPI is a tiny route table standing in for the Cloudflare API. An
@@ -46,7 +48,17 @@ func newPlanFakeCFAPI(t *testing.T) *planFakeCFAPI {
 // object registers an object response for method + path suffix.
 func (f *planFakeCFAPI) object(method, suffix string, result any) *planFakeCFAPI {
 	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: http.StatusOK, result: result, list: false,
+		method: method, suffix: suffix, status: http.StatusOK, result: result, list: false, handler: nil,
+	})
+
+	return f
+}
+
+// custom registers a handler that writes the whole response for method + path
+// suffix (for envelopes the canned routes cannot express).
+func (f *planFakeCFAPI) custom(method, suffix string, handler http.HandlerFunc) *planFakeCFAPI {
+	f.routes = append(f.routes, planFakeRoute{
+		method: method, suffix: suffix, status: http.StatusOK, result: nil, list: false, handler: handler,
 	})
 
 	return f
@@ -55,7 +67,7 @@ func (f *planFakeCFAPI) object(method, suffix string, result any) *planFakeCFAPI
 // list registers a paginated list response; pages after the first are empty.
 func (f *planFakeCFAPI) list(method, suffix string, items any) *planFakeCFAPI {
 	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: http.StatusOK, result: items, list: true,
+		method: method, suffix: suffix, status: http.StatusOK, result: items, list: true, handler: nil,
 	})
 
 	return f
@@ -64,7 +76,7 @@ func (f *planFakeCFAPI) list(method, suffix string, items any) *planFakeCFAPI {
 // fail registers an API error response with the given HTTP status.
 func (f *planFakeCFAPI) fail(method, suffix string, status int) *planFakeCFAPI {
 	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: status, result: nil, list: false,
+		method: method, suffix: suffix, status: status, result: nil, list: false, handler: nil,
 	})
 
 	return f
@@ -87,6 +99,12 @@ func (f *planFakeCFAPI) ServeHTTP(writer http.ResponseWriter, req *http.Request)
 	for _, route := range f.routes {
 		if route.method != req.Method || !strings.HasSuffix(req.URL.Path, route.suffix) {
 			continue
+		}
+
+		if route.handler != nil {
+			route.handler(writer, req)
+
+			return
 		}
 
 		f.writeRoute(writer, req, route)

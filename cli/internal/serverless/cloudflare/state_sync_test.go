@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,19 @@ import (
 	"github.com/aynaash/nextdeploy/shared/secrets"
 )
 
+// newStateSyncKeyTestProvider returns a provider with only a logger and an API
+// token set, which is all the local-state code paths need.
+func newStateSyncKeyTestProvider(apiToken string) *CloudflareProvider {
+	provider := new(CloudflareProvider)
+	provider.log = shared.PackageLogger("test", "")
+	provider.apiToken = apiToken
+
+	return provider
+}
+
 func TestMergeResourceManifests(t *testing.T) {
+	t.Parallel()
+
 	local := cfstate.New()
 	local.Set("d1", "db", "local-new", "2026-11-06T10:00:00Z")
 	local.Set("kv", "cache", "local-only", "2026-11-06T10:00:00Z")
@@ -38,6 +51,8 @@ func TestMergeResourceManifests(t *testing.T) {
 }
 
 func TestMergeResourceManifestsComparesFractionalTimestamps(t *testing.T) {
+	t.Parallel()
+
 	local := cfstate.New()
 	local.Set("d1", "db", "later", "2026-11-06T10:00:00.100Z")
 
@@ -51,6 +66,8 @@ func TestMergeResourceManifestsComparesFractionalTimestamps(t *testing.T) {
 }
 
 func TestMergeResourceManifests_TombstoneWinsOverOlderActive(t *testing.T) {
+	t.Parallel()
+
 	local := cfstate.New()
 	local.Set("d1", "db", "id-1", "2026-11-06T09:00:00Z")
 	local.Tombstone("d1", "db", "2026-11-06T10:00:00Z")
@@ -78,10 +95,14 @@ func TestMergeResourceManifests_TombstoneWinsOverOlderActive(t *testing.T) {
 }
 
 func TestCFStateObjectKeyIsAppAndEnvironmentScoped(t *testing.T) {
-	provider := &CloudflareProvider{environment: "preview"}
-	cfg := &config.NextDeployConfig{}
+	t.Parallel()
 
+	provider := new(CloudflareProvider)
+	provider.environment = "preview"
+
+	cfg := new(config.NextDeployConfig)
 	cfg.App.Name = "Shop"
+
 	if got, want := provider.cfStateObjectKey(cfg), "_nextdeploy/state/shop/cf-state.preview.json.enc"; got != want {
 		t.Fatalf("cfStateObjectKey() = %q, want %q", got, want)
 	}
@@ -91,9 +112,7 @@ func TestCFStateEncryptionKeyUsesSharedSecret(t *testing.T) {
 	sharedKey := strings.Repeat("x", 32)
 	t.Setenv(cfStateKeyEnv, sharedKey)
 
-	provider := &CloudflareProvider{apiToken: "account-token"}
-
-	got, err := provider.cfStateEncryptionKey()
+	got, err := newStateSyncKeyTestProvider("account-token").cfStateEncryptionKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,19 +127,41 @@ func TestCFStateEncryptionKeyUsesSharedSecret(t *testing.T) {
 	}
 }
 
+func TestCFStateEncryptionKeyFallsBackToAPIToken(t *testing.T) {
+	t.Setenv(cfStateKeyEnv, "")
+
+	got, err := newStateSyncKeyTestProvider("account-token").cfStateEncryptionKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := secrets.DeriveKey("account-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, want) {
+		t.Fatal("state key was not derived from the API token")
+	}
+}
+
 func TestCFStateEncryptionKeyRequiresStrongSharedSecret(t *testing.T) {
 	t.Setenv(cfStateKeyEnv, "too-short")
 
-	provider := &CloudflareProvider{apiToken: "account-token"}
-	if _, err := provider.cfStateEncryptionKey(); err == nil {
-		t.Fatal("expected an error for a short shared state key")
+	_, err := newStateSyncKeyTestProvider("account-token").cfStateEncryptionKey()
+	if !errors.Is(err, errCFStateKeyTooShort) {
+		t.Fatalf("expected errCFStateKeyTooShort, got %v", err)
+	}
+
+	if want := "NEXTDEPLOY_CF_STATE_KEY must contain at least 32 bytes"; err.Error() != want {
+		t.Errorf("error text = %q, want %q", err.Error(), want)
 	}
 }
 
 func TestRemoteStateIsOptIn(t *testing.T) {
 	t.Setenv(cfStateKeyEnv, "")
 
-	if (&CloudflareProvider{}).remoteStateEnabled() {
+	if new(CloudflareProvider).remoteStateEnabled() {
 		t.Fatal("remote state should stay disabled without its shared secret")
 	}
 }
@@ -138,10 +179,11 @@ func TestLoadResourceManifest_InvalidatesCacheOnTokenRotationWithoutRemoteKey(t 
 	stateDir := t.TempDir()
 	statePath := filepath.Join(stateDir, "cf-state.json.enc")
 
-	m := cfstate.New()
-	m.Set("d1", "app-db", "old-uuid", "2026-11-06T10:00:00Z")
+	manifest := cfstate.New()
+	manifest.Set("d1", "app-db", "old-uuid", "2026-11-06T10:00:00Z")
 
-	if err := cfstate.Save(statePath, m, oldKey); err != nil {
+	err = cfstate.Save(statePath, manifest, oldKey)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,13 +195,10 @@ func TestLoadResourceManifest_InvalidatesCacheOnTokenRotationWithoutRemoteKey(t 
 		t.Fatal(err)
 	}
 
-	p := &CloudflareProvider{
-		log:      shared.PackageLogger("test", ""),
-		apiToken: newToken,
-	}
+	provider := newStateSyncKeyTestProvider(newToken)
 
 	// Loading state with rotated token should not return an error, but invalidate cache.
-	got, err := p.loadResourceManifest(statePath, newKey)
+	got, err := provider.loadResourceManifest(statePath, newKey)
 	if err != nil {
 		t.Fatalf("expected nil error on token rotation fallback, got: %v", err)
 	}
@@ -169,7 +208,8 @@ func TestLoadResourceManifest_InvalidatesCacheOnTokenRotationWithoutRemoteKey(t 
 	}
 
 	// The unreadable file must be preserved, not left in place to be overwritten.
-	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+	_, err = os.Stat(statePath)
+	if !os.IsNotExist(err) {
 		t.Fatalf("expected unreadable state to be moved aside, stat err = %v", err)
 	}
 
@@ -200,10 +240,11 @@ func TestLoadResourceManifest_ErrorsWhenSharedSecretKeyMismatch(t *testing.T) {
 	stateDir := t.TempDir()
 	statePath := filepath.Join(stateDir, "cf-state.json.enc")
 
-	m := cfstate.New()
-	m.Set("d1", "app-db", "uuid", "2026-11-06T10:00:00Z")
+	manifest := cfstate.New()
+	manifest.Set("d1", "app-db", "uuid", "2026-11-06T10:00:00Z")
 
-	if err := cfstate.Save(statePath, m, otherKeyBytes); err != nil {
+	err = cfstate.Save(statePath, manifest, otherKeyBytes)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,44 +253,75 @@ func TestLoadResourceManifest_ErrorsWhenSharedSecretKeyMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := &CloudflareProvider{
-		log:      shared.PackageLogger("test", ""),
-		apiToken: "some-token",
-	}
-
-	_, err = p.loadResourceManifest(statePath, key)
+	_, err = newStateSyncKeyTestProvider("some-token").loadResourceManifest(statePath, key)
 	if err == nil {
 		t.Fatal("expected error when shared secret cannot decrypt state manifest")
 	}
 }
 
 func TestRefResolverWithFallback_FindsLiveResourceWhenNotInManifest(t *testing.T) {
-	m := &d1Mock{existingDBs: []map[string]string{
-		{"uuid": "live-db-uuid", "name": "app-db"},
-	}}
-	p := newD1TestProvider(t, m)
-	p.apiToken = "test-token"
+	// Not parallel: the fallback reads NEXTDEPLOY_CF_STATE_KEY and the
+	// working directory's state file.
+	mock := new(d1Mock)
+	mock.existingDBs = []map[string]string{{"uuid": "live-db-uuid", "name": "app-db"}}
 
-	resolve := p.refResolverWithFallback()
+	provider := newD1TestProvider(t, mock)
+	provider.apiToken = "test-token"
 
-	id, ok := resolve("d1", "app-db")
+	resolve := provider.refResolverWithFallback()
+
+	dbID, ok := resolve("d1", "app-db")
 	if !ok {
 		t.Fatal("expected ref to resolve live from Cloudflare")
 	}
 
-	if id != "live-db-uuid" {
-		t.Fatalf("got id %q, want live-db-uuid", id)
+	if dbID != "live-db-uuid" {
+		t.Fatalf("got id %q, want live-db-uuid", dbID)
 	}
 }
 
 func TestStateSyncBackoff_Bounds(t *testing.T) {
-	for attempt := range 5 {
-		d := stateSyncBackoff(attempt)
-		minWait := 50 * time.Millisecond << attempt
+	t.Parallel()
+
+	for attempt := range stateSyncMaxAttempts + 2 {
+		delay := stateSyncBackoff(attempt)
+		minWait := 50 * time.Millisecond << min(attempt, stateSyncBackoffMaxShift)
 
 		maxWait := minWait + minWait/2
-		if d < minWait || d >= maxWait {
-			t.Fatalf("attempt %d: backoff %v outside [%v, %v)", attempt, d, minWait, maxWait)
+		if delay < minWait || delay >= maxWait {
+			t.Fatalf("attempt %d: backoff %v outside [%v, %v)", attempt, delay, minWait, maxWait)
 		}
+	}
+}
+
+func TestQuarantineUnreadableState_MissingFile(t *testing.T) {
+	t.Parallel()
+
+	_, err := quarantineUnreadableState(filepath.Join(t.TempDir(), "absent.enc"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("want os.ErrNotExist, got %v", err)
+	}
+}
+
+func TestUnreadableStateBackups_BadPattern(t *testing.T) {
+	t.Parallel()
+
+	if got := unreadableStateBackups("[bad"); got != nil {
+		t.Errorf("malformed glob should yield nil, got %v", got)
+	}
+}
+
+func TestStateRecordTimestamp_IsRFC3339UTC(t *testing.T) {
+	t.Parallel()
+
+	stamp := stateRecordTimestamp()
+
+	parsed, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		t.Fatalf("not RFC 3339: %q (%v)", stamp, err)
+	}
+
+	if parsed.Location() != time.UTC || !strings.HasSuffix(stamp, "Z") {
+		t.Errorf("timestamp %q is not UTC", stamp)
 	}
 }
