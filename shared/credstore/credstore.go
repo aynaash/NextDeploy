@@ -41,12 +41,27 @@ const (
 	keyringMaster  = "master.key"
 	dirName        = "credstore"
 	masterFileName = "master.key"
+	entryExt       = ".enc"
+	goosWindows    = "windows"
+
+	// masterKeyLen is the AES-256 key size in bytes.
+	masterKeyLen = 32
+	// storeDirPerm and storeFilePerm keep credentials owner-only.
+	storeDirPerm  = 0o700
+	storeFilePerm = 0o600
 )
 
 var validProviderName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // ErrNotFound signals that no entry exists for the requested provider.
 var ErrNotFound = errors.New("credstore: entry not found")
+
+var (
+	errProviderRequired = errors.New("provider is required")
+	errInvalidProvider  = errors.New("invalid provider name")
+	errMasterKeyLength  = errors.New("master key has wrong length")
+	errCiphertextShort  = errors.New("ciphertext too short")
+)
 
 // Load returns the decrypted credentials for provider, or ErrNotFound.
 // Every field value is registered with the sensitive scrubber before return.
@@ -76,12 +91,14 @@ func Load(provider string) (map[string]string, error) {
 	}
 
 	out := map[string]string{}
-	if err := json.Unmarshal(plain, &out); err != nil {
+
+	err = json.Unmarshal(plain, &out)
+	if err != nil {
 		return nil, fmt.Errorf("parse entry: %w", err)
 	}
 
-	for _, v := range out {
-		sensitive.Register(v)
+	for _, value := range out {
+		sensitive.Register(value)
 	}
 
 	return out, nil
@@ -110,16 +127,18 @@ func Save(provider string, fields map[string]string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	err = os.MkdirAll(filepath.Dir(path), storeDirPerm)
+	if err != nil {
 		return fmt.Errorf("create dir: %w", err)
 	}
 
-	if err := writeFile0600(path, cipherBytes); err != nil {
+	err = writeFile0600(path, cipherBytes)
+	if err != nil {
 		return err
 	}
 
-	for _, v := range fields {
-		sensitive.Register(v)
+	for _, value := range fields {
+		sensitive.Register(value)
 	}
 
 	return nil
@@ -132,7 +151,8 @@ func Delete(provider string) error {
 		return err
 	}
 
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	err = os.Remove(path)
+	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove entry: %w", err)
 	}
 
@@ -157,13 +177,13 @@ func List() ([]string, error) {
 
 	var out []string
 
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || filepath.Ext(name) != ".enc" {
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != entryExt {
 			continue
 		}
 
-		out = append(out, name[:len(name)-4])
+		out = append(out, strings.TrimSuffix(name, entryExt))
 	}
 
 	return out, nil
@@ -182,11 +202,11 @@ func credstoreDir() (string, error) {
 
 func entryPath(provider string) (string, error) {
 	if provider == "" {
-		return "", errors.New("provider is required")
+		return "", errProviderRequired
 	}
 
 	if !validProviderName.MatchString(provider) || strings.Contains(provider, "..") || provider == "." {
-		return "", fmt.Errorf("invalid provider name %q: must match ^[a-zA-Z0-9._-]+$ without path traversal", provider)
+		return "", fmt.Errorf("%w %q: must match ^[a-zA-Z0-9._-]+$ without path traversal", errInvalidProvider, provider)
 	}
 
 	dir, err := credstoreDir()
@@ -194,14 +214,14 @@ func entryPath(provider string) (string, error) {
 		return "", err
 	}
 
-	return filepath.Join(dir, provider+".enc"), nil
+	return filepath.Join(dir, provider+entryExt), nil
 }
 
 // loadMasterKey returns an existing master key, or ErrNotFound if none exists.
 // On Linux/macOS the key is a file in $HOME; on Windows it's a keyring entry.
 func loadMasterKey() ([]byte, error) {
-	if runtime.GOOS == "windows" {
-		v, err := keyring.Get(keyringService, keyringMaster)
+	if runtime.GOOS == goosWindows {
+		secret, err := keyring.Get(keyringService, keyringMaster)
 		if err != nil {
 			if errors.Is(err, keyring.ErrNotFound) {
 				return nil, ErrNotFound
@@ -210,7 +230,7 @@ func loadMasterKey() ([]byte, error) {
 			return nil, fmt.Errorf("keyring get: %w", err)
 		}
 
-		return []byte(v), nil
+		return []byte(secret), nil
 	}
 
 	dir, err := credstoreDir()
@@ -220,7 +240,7 @@ func loadMasterKey() ([]byte, error) {
 
 	keyPath := filepath.Join(dir, masterFileName)
 
-	b, err := os.ReadFile(keyPath) // #nosec G304
+	keyBytes, err := os.ReadFile(keyPath) // #nosec G304
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ErrNotFound
@@ -229,11 +249,11 @@ func loadMasterKey() ([]byte, error) {
 		return nil, fmt.Errorf("read master key: %w", err)
 	}
 
-	if len(b) != 32 {
-		return nil, fmt.Errorf("master key has wrong length: %d (want 32)", len(b))
+	if len(keyBytes) != masterKeyLen {
+		return nil, fmt.Errorf("%w: %d (want %d)", errMasterKeyLength, len(keyBytes), masterKeyLen)
 	}
 
-	return b, nil
+	return keyBytes, nil
 }
 
 // loadOrCreateMasterKey loads an existing key or generates a new one.
@@ -247,13 +267,15 @@ func loadOrCreateMasterKey() ([]byte, error) {
 		return nil, err
 	}
 
-	newKey := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, newKey); err != nil {
+	newKey := make([]byte, masterKeyLen)
+
+	_, err = io.ReadFull(rand.Reader, newKey)
+	if err != nil {
 		return nil, fmt.Errorf("generate master key: %w", err)
 	}
 
-	if runtime.GOOS == "windows" {
-		err := keyring.Set(keyringService, keyringMaster, string(newKey))
+	if runtime.GOOS == goosWindows {
+		err = keyring.Set(keyringService, keyringMaster, string(newKey))
 		if err != nil {
 			return nil, fmt.Errorf("keyring set: %w", err)
 		}
@@ -261,60 +283,78 @@ func loadOrCreateMasterKey() ([]byte, error) {
 		return newKey, nil
 	}
 
-	dir, err := credstoreDir()
+	err = storeMasterKey(newKey)
 	if err != nil {
-		return nil, err
-	}
-
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create credstore dir: %w", err)
-	}
-
-	keyPath := filepath.Join(dir, masterFileName)
-	if err := writeFile0600(keyPath, newKey); err != nil {
 		return nil, err
 	}
 
 	return newKey, nil
 }
 
-func encrypt(plain, key []byte) ([]byte, error) {
+// storeMasterKey writes a new master key file under the credstore dir.
+func storeMasterKey(key []byte) error {
+	dir, err := credstoreDir()
+	if err != nil {
+		return err
+	}
+
+	err = os.MkdirAll(dir, storeDirPerm)
+	if err != nil {
+		return fmt.Errorf("create credstore dir: %w", err)
+	}
+
+	return writeFile0600(filepath.Join(dir, masterFileName), key)
+}
+
+// newGCM builds the AES-GCM AEAD for key.
+func newGCM(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("aes cipher: %w", err)
 	}
 
 	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("gcm: %w", err)
+	}
+
+	return gcm, nil
+}
+
+func encrypt(plain, key []byte) ([]byte, error) {
+	gcm, err := newGCM(key)
 	if err != nil {
 		return nil, err
 	}
 
 	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
+
+	_, err = io.ReadFull(rand.Reader, nonce)
+	if err != nil {
+		return nil, fmt.Errorf("generate nonce: %w", err)
 	}
 
 	return gcm.Seal(nonce, nonce, plain, nil), nil
 }
 
 func decrypt(blob, key []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := newGCM(key)
 	if err != nil {
 		return nil, err
 	}
 
 	if len(blob) < gcm.NonceSize() {
-		return nil, errors.New("ciphertext too short")
+		return nil, errCiphertextShort
 	}
 
 	nonce, ct := blob[:gcm.NonceSize()], blob[gcm.NonceSize():]
 
-	return gcm.Open(nil, nonce, ct, nil)
+	plain, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+
+	return plain, nil
 }
 
 // writeFile0600 writes data atomically via a temp file in the same dir, then
@@ -327,32 +367,45 @@ func writeFile0600(path string, data []byte) error {
 		return fmt.Errorf("create temp: %w", err)
 	}
 
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-
-		return fmt.Errorf("write temp: %w", err)
+	_, err = tmp.Write(data)
+	if err != nil {
+		return abandonTemp(tmp, fmt.Errorf("write temp: %w", err))
 	}
 
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-
-		return fmt.Errorf("chmod temp: %w", err)
+	err = tmp.Chmod(storeFilePerm)
+	if err != nil {
+		return abandonTemp(tmp, fmt.Errorf("chmod temp: %w", err))
 	}
 
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-
-		return fmt.Errorf("close temp: %w", err)
+	err = tmp.Close()
+	if err != nil {
+		return abandonTemp(tmp, fmt.Errorf("close temp: %w", err))
 	}
 
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-
-		return fmt.Errorf("rename: %w", err)
+	err = os.Rename(tmp.Name(), path)
+	if err != nil {
+		return abandonTemp(tmp, fmt.Errorf("rename: %w", err))
 	}
 
 	return nil
+}
+
+// abandonTemp closes (if still open) and removes a temp file after a failed
+// atomic write. Cleanup failures are joined to cause rather than dropped.
+func abandonTemp(tmp *os.File, cause error) error {
+	closeErr := tmp.Close()
+	if errors.Is(closeErr, os.ErrClosed) {
+		closeErr = nil
+	}
+
+	if closeErr != nil {
+		closeErr = fmt.Errorf("close abandoned temp: %w", closeErr)
+	}
+
+	removeErr := os.Remove(tmp.Name())
+	if removeErr != nil {
+		removeErr = fmt.Errorf("remove abandoned temp: %w", removeErr)
+	}
+
+	return errors.Join(cause, closeErr, removeErr)
 }
