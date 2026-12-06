@@ -56,9 +56,9 @@ func (f *fakeBuild) deps() *deps {
 func newFake() *fakeBuild {
 	return &fakeBuild{
 		stateErr:     errFakeState,
-		generated:    payloadFor(nextcore.OutputModeStandalone, ""),
+		generated:    payloadFor(nextcore.OutputModeStandalone),
 		generateErr:  nil,
-		refreshed:    payloadFor(nextcore.OutputModeStandalone, ""),
+		refreshed:    payloadFor(nextcore.OutputModeStandalone),
 		refreshErr:   nil,
 		buildErr:     nil,
 		builds:       nil,
@@ -66,13 +66,12 @@ func newFake() *fakeBuild {
 	}
 }
 
-func payloadFor(mode nextcore.OutputMode, target string) nextcore.NextCorePayload {
+func payloadFor(mode nextcore.OutputMode) nextcore.NextCorePayload {
 	var payload nextcore.NextCorePayload
 
 	payload.OutputMode = mode
 	payload.DistDir = ".next"
 	payload.ExportDir = "out"
-	payload.Config.TargetType = target
 
 	return payload
 }
@@ -108,14 +107,11 @@ func serverlessConfig(provider, engine string) *config.NextDeployConfig {
 
 // inTempProject moves the test into an empty project directory and clears
 // the Cloudflare engine override so config decides.
-func inTempProject(t *testing.T) string {
+func inTempProject(t *testing.T) {
 	t.Helper()
 
-	dir := t.TempDir()
-	t.Chdir(dir)
+	t.Chdir(t.TempDir())
 	t.Setenv("NEXTDEPLOY_CF_ENGINE", "")
-
-	return dir
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -141,16 +137,19 @@ func mkdir(t *testing.T, path string) {
 	}
 }
 
-// makeStandalone creates .next/standalone, optionally with Turbopack chunks
-// in the project's .next/server/chunks (where IsTurbopackOutput(".") looks).
-func makeStandalone(t *testing.T, turbopack bool) {
+// makeStandalone creates .next/standalone.
+func makeStandalone(t *testing.T) {
 	t.Helper()
 
 	writeFile(t, ".next/standalone/server.js", "// server")
+}
 
-	if turbopack {
-		writeFile(t, ".next/server/chunks/[turbopack]_runtime.js", "// chunk")
-	}
+// makeTurbopackChunks adds Turbopack chunks to the project's
+// .next/server/chunks, where IsTurbopackOutput(".") looks.
+func makeTurbopackChunks(t *testing.T) {
+	t.Helper()
+
+	writeFile(t, ".next/server/chunks/[turbopack]_runtime.js", "// chunk")
 }
 
 func opts(cfg *config.NextDeployConfig, log *shared.Logger) Opts {
@@ -213,7 +212,8 @@ func TestSkipAllowed(t *testing.T) {
 		t.Error("legacy engine without Turbopack output should allow the skip")
 	}
 
-	makeStandalone(t, true)
+	makeStandalone(t)
+	makeTurbopackChunks(t)
 
 	if skipAllowed(legacy) {
 		t.Error("legacy engine on Turbopack output must rebuild")
@@ -231,7 +231,7 @@ func TestRun_IncrementalSkipRepackagesVPS(t *testing.T) {
 
 	fake := newFake()
 	fake.stateErr = nil
-	fake.refreshed = payloadFor(nextcore.OutputModeExport, "")
+	fake.refreshed = payloadFor(nextcore.OutputModeExport)
 	log, _ := testLogger()
 
 	res, err := fake.deps().run(context.Background(), opts(vpsConfig(), log))
@@ -297,7 +297,7 @@ func TestRun_IncrementalSkipErrors(t *testing.T) {
 
 		fake := newFake()
 		fake.stateErr = nil
-		fake.refreshed = payloadFor(nextcore.OutputModeDefault, "")
+		fake.refreshed = payloadFor(nextcore.OutputModeDefault)
 		log, _ := testLogger()
 
 		_, err := fake.deps().run(context.Background(), opts(vpsConfig(), log))
@@ -322,7 +322,7 @@ func TestRun_FullBuildErrors(t *testing.T) {
 		},
 		{
 			name:    "validation fails",
-			mutate:  func(fake *fakeBuild) { fake.generated = payloadFor(nextcore.OutputModeDefault, "") },
+			mutate:  func(fake *fakeBuild) { fake.generated = payloadFor(nextcore.OutputModeDefault) },
 			cfg:     serverlessConfig("aws", ""),
 			wantErr: errServerlessNeedsStandalone,
 		},
@@ -345,6 +345,7 @@ func TestRun_FullBuildErrors(t *testing.T) {
 
 			fake := newFake()
 			testCase.mutate(fake)
+
 			log, _ := testLogger()
 
 			_, err := fake.deps().run(context.Background(), opts(testCase.cfg, log))
@@ -396,7 +397,7 @@ func TestRun_FullBuildVPSArtifactError(t *testing.T) {
 	mkdir(t, metadataSource)
 
 	fake := newFake()
-	fake.generated = payloadFor(nextcore.OutputModeDefault, "")
+	fake.generated = payloadFor(nextcore.OutputModeDefault)
 	fake.refreshed = fake.generated
 	log, _ := testLogger()
 
@@ -454,7 +455,11 @@ func TestEnsureNextBuild(t *testing.T) {
 			inTempProject(t)
 
 			if testCase.standalone {
-				makeStandalone(t, testCase.turbopack)
+				makeStandalone(t)
+			}
+
+			if testCase.turbopack {
+				makeTurbopackChunks(t)
 			}
 
 			fake := newFake()
@@ -480,7 +485,7 @@ func TestEnsureNextBuild(t *testing.T) {
 
 func TestValidateForTarget(t *testing.T) {
 	withFeatures := func(mode nextcore.OutputMode, features nextcore.DetectedFeatures, isr bool) *nextcore.NextCorePayload {
-		payload := payloadFor(mode, "")
+		payload := payloadFor(mode)
 		payload.DetectedFeatures = &features
 
 		if isr {
@@ -499,7 +504,7 @@ func TestValidateForTarget(t *testing.T) {
 	actions.HasServerActions = true
 	stripe.HasStripe = true
 
-	standalone := payloadFor(nextcore.OutputModeStandalone, "")
+	standalone := payloadFor(nextcore.OutputModeStandalone)
 
 	cases := []struct {
 		name     string
@@ -555,7 +560,7 @@ func TestValidateForTarget_StripeKeySet(t *testing.T) {
 	var stripe nextcore.DetectedFeatures
 
 	stripe.HasStripe = true
-	payload := payloadFor(nextcore.OutputModeStandalone, "")
+	payload := payloadFor(nextcore.OutputModeStandalone)
 	payload.DetectedFeatures = &stripe
 	log, buf := testLogger()
 
@@ -589,10 +594,10 @@ func TestAuditBundle_SkipsNonStandaloneAndMissingTree(t *testing.T) {
 	inTempProject(t)
 
 	log, buf := testLogger()
-	payload := payloadFor(nextcore.OutputModeExport, "")
+	payload := payloadFor(nextcore.OutputModeExport)
 	auditBundle(&payload, ".next/standalone", log)
 
-	payload = payloadFor(nextcore.OutputModeStandalone, "")
+	payload = payloadFor(nextcore.OutputModeStandalone)
 	auditBundle(&payload, "does-not-exist", log)
 
 	if buf.Len() != 0 {
@@ -605,7 +610,7 @@ func TestAuditBundle_ReportsTopOffender(t *testing.T) {
 	writeFile(t, ".next/standalone/node_modules/left-pad/index.js", strings.Repeat("x", 2048))
 
 	log, buf := testLogger()
-	payload := payloadFor(nextcore.OutputModeStandalone, "")
+	payload := payloadFor(nextcore.OutputModeStandalone)
 	auditBundle(&payload, ".next/standalone", log)
 
 	if !strings.Contains(buf.String(), "Top offender: left-pad") {
@@ -653,7 +658,7 @@ func TestStageRelease(t *testing.T) {
 		writeFile(t, metadataSource, "{}")
 
 		log, _ := testLogger()
-		payload := payloadFor(nextcore.OutputModeDefault, "")
+		payload := payloadFor(nextcore.OutputModeDefault)
 
 		dir, err := stageRelease(&payload, log)
 		if err != nil || dir != projectRoot {
@@ -671,7 +676,7 @@ func TestStageRelease(t *testing.T) {
 		writeFile(t, metadataSource, "{}")
 
 		log, buf := testLogger()
-		payload := payloadFor(nextcore.OutputModeStandalone, "")
+		payload := payloadFor(nextcore.OutputModeStandalone)
 
 		dir, err := stageRelease(&payload, log)
 		if err != nil || dir != filepath.Join(".next", "standalone") {
@@ -688,7 +693,7 @@ func TestStageRelease(t *testing.T) {
 		mkdir(t, metadataSource)
 
 		log, _ := testLogger()
-		payload := payloadFor(nextcore.OutputModeStandalone, "")
+		payload := payloadFor(nextcore.OutputModeStandalone)
 
 		_, err := stageRelease(&payload, log)
 		if err == nil || !strings.Contains(err.Error(), "copy metadata.json") {
@@ -703,7 +708,7 @@ func TestStageRelease(t *testing.T) {
 		writeFile(t, ".next/standalone/.next", "not a dir")
 
 		log, _ := testLogger()
-		payload := payloadFor(nextcore.OutputModeStandalone, "")
+		payload := payloadFor(nextcore.OutputModeStandalone)
 
 		_, err := stageRelease(&payload, log)
 		if err == nil || !strings.Contains(err.Error(), "copy .next/static/") {
@@ -717,7 +722,7 @@ func TestStageRelease(t *testing.T) {
 		writeFile(t, ".next/standalone/public", "not a dir")
 
 		log, _ := testLogger()
-		payload := payloadFor(nextcore.OutputModeStandalone, "")
+		payload := payloadFor(nextcore.OutputModeStandalone)
 
 		_, err := stageRelease(&payload, log)
 		if err == nil || !strings.Contains(err.Error(), "copy public/") {
@@ -732,7 +737,7 @@ func TestBuildVPSArtifact_TarballError(t *testing.T) {
 	mkdir(t, tarballName) // A directory where the tarball file must be created.
 
 	log, _ := testLogger()
-	payload := payloadFor(nextcore.OutputModeExport, "")
+	payload := payloadFor(nextcore.OutputModeExport)
 
 	_, _, err := buildVPSArtifact(&payload, log)
 	if err == nil || !strings.Contains(err.Error(), "create tarball") {
