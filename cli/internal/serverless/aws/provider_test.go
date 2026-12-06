@@ -184,7 +184,7 @@ func TestApplyServerlessSettings(t *testing.T) {
 
 	appCfg := newTestAppConfig()
 	appCfg.Serverless.Timeout = 45
-	appCfg.Serverless.KmsKeyId = "alias/k"
+	appCfg.Serverless.KMSKeyID = "alias/k"
 
 	prov := NewAWSProvider(false)
 	prov.applyServerlessSettings(appCfg)
@@ -792,7 +792,7 @@ func TestInitialize(t *testing.T) {
 	appCfg := newTestAppConfig()
 	appCfg.Serverless.Region = "eu-west-1"
 	appCfg.Serverless.Timeout = 20
-	appCfg.Serverless.KmsKeyId = "alias/k"
+	appCfg.Serverless.KMSKeyID = "alias/k"
 
 	prov := NewAWSProvider(false)
 	prov.log.SetOutput(io.Discard)

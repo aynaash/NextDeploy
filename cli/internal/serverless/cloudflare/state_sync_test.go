@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -268,7 +269,7 @@ func TestRefResolverWithFallback_FindsLiveResourceWhenNotInManifest(t *testing.T
 	provider := newD1TestProvider(t, mock)
 	provider.apiToken = "test-token"
 
-	resolve := provider.refResolverWithFallback()
+	resolve := provider.refResolverWithFallback(t.Context())
 
 	dbID, ok := resolve("d1", "app-db")
 	if !ok {
@@ -277,6 +278,23 @@ func TestRefResolverWithFallback_FindsLiveResourceWhenNotInManifest(t *testing.T
 
 	if dbID != "live-db-uuid" {
 		t.Fatalf("got id %q, want live-db-uuid", dbID)
+	}
+}
+
+func TestRefResolverWithFallback_CanceledContextSkipsLiveLookup(t *testing.T) {
+	// Not parallel: the fallback reads NEXTDEPLOY_CF_STATE_KEY and the
+	// working directory's state file.
+	mock := new(d1Mock)
+	mock.existingDBs = []map[string]string{{"uuid": "live-db-uuid", "name": "app-db"}}
+
+	provider := newD1TestProvider(t, mock)
+	provider.apiToken = "test-token"
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if id, ok := provider.refResolverWithFallback(ctx)("d1", "app-db"); ok {
+		t.Fatalf("a canceled ctx must stop the live Cloudflare lookup, got id %q", id)
 	}
 }
 

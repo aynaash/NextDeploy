@@ -201,7 +201,7 @@ func TestProviderGuardAgainstSecretWipe(t *testing.T) {
 }
 
 func TestProviderRefuseSecretWipeMessage(t *testing.T) {
-	err := refuseSecretWipe(map[string]string{}, map[string]string{"B": "", "A": ""}, false)
+	err := refuseSecretWipe(map[string]string{}, map[string]string{"B": "", "A": ""})
 
 	want := "refusing to upload a Worker that would strip 2 live secret(s) (A, B): " +
 		"the incoming secret set omits them and CF uploads are replace-not-merge; " +
@@ -221,7 +221,7 @@ func TestProviderPrepareScriptMetadata(t *testing.T) {
 	meta := new(nextcore.NextCorePayload)
 	meta.GitCommit = "abc123"
 
-	scriptMeta, hash, err := provider.prepareScriptMetadata(nil, "bucket", sum, meta)
+	scriptMeta, hash, err := provider.prepareScriptMetadata(t.Context(), nil, "bucket", sum, meta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestProviderPrepareScriptMetadata(t *testing.T) {
 	provider.assetsCompletionJWT = "jwt-1"
 	meta.GitCommit = "def456"
 
-	_, hashOtherCommit, err := provider.prepareScriptMetadata(nil, "bucket", sum, meta)
+	_, hashOtherCommit, err := provider.prepareScriptMetadata(t.Context(), nil, "bucket", sum, meta)
 	if err != nil || hashOtherCommit != hash {
 		t.Fatalf("hash changed with commit: %q vs %q (%v)", hash, hashOtherCommit, err)
 	}

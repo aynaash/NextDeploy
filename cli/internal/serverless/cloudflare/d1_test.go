@@ -190,7 +190,7 @@ func d1BindingConfig(binding config.CFD1Binding) *config.CloudflareConfig {
 func TestBuildScriptMetadata_D1BindingExplicitID(t *testing.T) {
 	cfBlock := d1BindingConfig(config.CFD1Binding{Name: "DB", ID: "d1-uuid-123", Ref: ""})
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestBuildScriptMetadata_D1RefResolvedToID(t *testing.T) {
 		return "", false
 	}
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", resolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", resolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestBuildScriptMetadata_D1RefResolvedToID(t *testing.T) {
 func TestBuildScriptMetadata_D1RefUnresolvedErrors(t *testing.T) {
 	cfBlock := d1BindingConfig(config.CFD1Binding{Name: "DB", ID: "", Ref: "app-db"})
 
-	_, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err == nil || !strings.Contains(err.Error(), `ref "app-db" not found`) {
 		t.Fatalf("expected unresolved-ref error, got %v", err)
 	}
@@ -245,7 +245,7 @@ func TestBuildScriptMetadata_D1RefUnresolvedErrors(t *testing.T) {
 func TestBuildScriptMetadata_D1MissingIDAndRefErrors(t *testing.T) {
 	cfBlock := d1BindingConfig(config.CFD1Binding{Name: "DB", ID: "", Ref: ""})
 
-	_, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err == nil || !strings.Contains(err.Error(), "id or ref required") {
 		t.Fatalf("expected id-or-ref error, got %v", err)
 	}
@@ -443,7 +443,7 @@ func TestEnsureD1Database_CreatesWhenMissing(t *testing.T) {
 	mock := newTestD1Mock(nil, nil)
 	provider := newD1TestProvider(t, mock)
 
-	dbID, err := provider.ensureD1Database(context.Background(), d1TestResource("app-db", ""))
+	dbID, err := provider.ensureD1Database(context.Background(), new(d1TestResource("app-db", "")))
 	if err != nil {
 		t.Fatalf("ensureD1Database: %v", err)
 	}
@@ -461,7 +461,7 @@ func TestEnsureD1Database_ReusesExisting(t *testing.T) {
 	mock := newTestD1Mock([]map[string]string{{"uuid": "existing-uuid", "name": "app-db"}}, nil)
 	provider := newD1TestProvider(t, mock)
 
-	dbID, err := provider.ensureD1Database(context.Background(), d1TestResource("app-db", ""))
+	dbID, err := provider.ensureD1Database(context.Background(), new(d1TestResource("app-db", "")))
 	if err != nil {
 		t.Fatalf("ensureD1Database: %v", err)
 	}
@@ -615,7 +615,7 @@ func TestPlanD1_CreateWhenMissing(t *testing.T) {
 	writeD1MigrationFiles(t, dir, "SELECT 1;", "0000_init.sql")
 	provider := newD1TestProvider(t, newTestD1Mock(nil, nil))
 
-	item, err := provider.planD1(context.Background(), d1TestResource("app-db", dir))
+	item, err := provider.planD1(context.Background(), new(d1TestResource("app-db", dir)))
 	if err != nil {
 		t.Fatalf("planD1: %v", err)
 	}
@@ -632,7 +632,7 @@ func TestPlanD1_CreateWhenMissing(t *testing.T) {
 func TestPlanD1_NoOpWhenExists(t *testing.T) {
 	provider := newD1TestProvider(t, newTestD1Mock([]map[string]string{{"uuid": "u", "name": "app-db"}}, nil))
 
-	item, err := provider.planD1(context.Background(), d1TestResource("app-db", ""))
+	item, err := provider.planD1(context.Background(), new(d1TestResource("app-db", "")))
 	if err != nil {
 		t.Fatalf("planD1: %v", err)
 	}
@@ -645,7 +645,7 @@ func TestPlanD1_NoOpWhenExists(t *testing.T) {
 func TestPlanD1_NameRequired(t *testing.T) {
 	provider := newD1TestProvider(t, newTestD1Mock(nil, nil))
 
-	_, err := provider.planD1(context.Background(), d1TestResource("", ""))
+	_, err := provider.planD1(context.Background(), new(d1TestResource("", "")))
 	if err == nil || !strings.Contains(err.Error(), "name is required") {
 		t.Fatalf("expected name-required error, got %v", err)
 	}
@@ -771,7 +771,7 @@ func TestEnsureD1Database_CreateWithLocationHintAndReadReplication(t *testing.T)
 	decl.LocationHint = "weur"
 	decl.ReadReplication = "auto"
 
-	dbID, err := provider.ensureD1Database(context.Background(), decl)
+	dbID, err := provider.ensureD1Database(context.Background(), &decl)
 	if err != nil {
 		t.Fatalf("ensureD1Database: %v", err)
 	}
@@ -837,7 +837,7 @@ func TestEnsureD1Database_ErrorPaths(t *testing.T) {
 
 			provider := newApplySliceServerProvider(t, srv)
 
-			_, err := provider.ensureD1Database(context.Background(), decl)
+			_, err := provider.ensureD1Database(context.Background(), &decl)
 			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
 				t.Fatalf("expected error containing %q, got %v", testCase.wantErr, err)
 			}

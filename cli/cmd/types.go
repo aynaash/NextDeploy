@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func runTypes(opts typesOptions) error {
 		return exitWith(1)
 	}
 
-	content := cloudflare.GenerateEnvDTS(cfg, typesSecretNames(cfg))
+	content := cloudflare.GenerateEnvDTS(cfg, typesSecretNames(context.Background(), cfg))
 
 	outPath := opts.outputPath
 	if outPath == "" {
@@ -92,10 +93,10 @@ func runTypes(opts typesOptions) error {
 
 // typesSecretNames lists the local secret names for the declarations.
 // Secrets are optional: without a readable secrets file it lists none.
-func typesSecretNames(cfg *config.NextDeployConfig) []string {
+func typesSecretNames(ctx context.Context, cfg *config.NextDeployConfig) []string {
 	var secretNames []string
 
-	localSecrets, err := serverless.LoadLocalSecrets(cfg)
+	localSecrets, err := serverless.LoadLocalSecrets(ctx, cfg)
 	if err != nil {
 		return secretNames
 	}

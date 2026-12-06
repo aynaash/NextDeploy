@@ -185,8 +185,17 @@ func TestApply_ImmutableDriftStopsBeforeProvisioning(t *testing.T) {
 		t.Fatalf("expected errApplyImmutableDrift, got %v", err)
 	}
 
-	if plan == nil || !plan.HasDrift() {
-		t.Fatalf("the drifting plan must be returned with the error, got %+v", plan)
+	if plan != nil {
+		t.Fatalf("the plan travels in the error, not the result; got %+v", plan)
+	}
+
+	driftErr, isDrift := errors.AsType[*ApplyDriftError](err)
+	if !isDrift || driftErr.Plan == nil || !driftErr.Plan.HasDrift() {
+		t.Fatalf("the drifting plan must be carried by *ApplyDriftError, got %#v", err)
+	}
+
+	if err.Error() != errApplyImmutableDrift.Error() {
+		t.Fatalf("message = %q, want %q", err.Error(), errApplyImmutableDrift.Error())
 	}
 
 	mutatingMu.Lock()
@@ -205,7 +214,7 @@ func TestBuildScriptMetadata_SecretsStoreBinding(t *testing.T) {
 		{Name: "STRIPE_KEY", StoreID: "store-1", Ref: "", SecretName: "stripe_live"},
 	}
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -233,7 +242,7 @@ func TestBuildScriptMetadata_SecretsStoreValidation(t *testing.T) {
 		{Name: "X", StoreID: "", Ref: "", SecretName: "s"}, // missing store_id.
 	}
 
-	_, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err == nil {
 		t.Error("expected error for secrets_store binding missing store_id")
 	}

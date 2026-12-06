@@ -149,13 +149,14 @@ func (p *CloudflareProvider) guardAgainstSecretWipe(
 		return nil
 	}
 
-	return refuseSecretWipe(p.pendingSecrets, live, false)
+	return refuseSecretWipe(p.pendingSecrets, live)
 }
 
 // prepareScriptMetadata builds the upload metadata and the deploy hash. The
 // hash is taken before the commit annotation is added, so redeploying the
 // same build from a new commit is still recognized as unchanged.
 func (p *CloudflareProvider) prepareScriptMetadata(
+	ctx context.Context,
 	cfBlock *config.CloudflareConfig,
 	bucketName string,
 	bundleSum [sha256.Size]byte,
@@ -165,9 +166,9 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 	// fall back to the encrypted cf-state manifest. This lets `ship --no-provision`
 	// (the CI path: apply in one process, ship in another) resolve refs without
 	// re-running ProvisionResources.
-	resolve := p.refResolverWithFallback()
+	resolve := p.refResolverWithFallback(ctx)
 
-	scriptMeta, err = buildScriptMetadata(cfBlock, bucketName, workerBundleEntryName, resolve, p.pendingSecrets)
+	scriptMeta, err = buildScriptMetadata(cfBlock, bucketName, resolve, p.pendingSecrets)
 	if err != nil {
 		return scriptMeta, "", fmt.Errorf("build script metadata: %w", err)
 	}
@@ -178,7 +179,7 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 		p.log.Info("Folding %d secret_text bindings into Worker upload", len(p.pendingSecrets))
 	}
 
-	deployHash = computeDeployHash(bundleSum, scriptMeta, p.pendingSecrets)
+	deployHash = computeDeployHash(bundleSum, &scriptMeta, p.pendingSecrets)
 	annotateScriptCommit(&scriptMeta, meta)
 
 	return scriptMeta, deployHash, nil
@@ -227,7 +228,7 @@ func (p *CloudflareProvider) rolloutWorker(
 ) error {
 	if p.canaryPercent > 0 && p.canaryPercent < canaryPercentCeiling {
 		fallback, err := p.deployCanaryVersion(ctx, workerName, bundle.path, bundle.wasmPaths,
-			workerBundleEntryName, *scriptMeta, p.canaryPercent)
+			scriptMeta, p.canaryPercent)
 		if err != nil {
 			return err
 		}
@@ -409,9 +410,7 @@ func (p *CloudflareProvider) finishComputeDeploy(
 // values don't end up in the metadata JSON before we hash it (they're
 // already in scriptMeta as secret_text bindings, but we double-hash them
 // to make the dependency explicit and keep tests deterministic).
-//
-//nolint:gocritic // hugeParam: by-value meta is the signature idempotency_test.go (outside this slice) calls.
-func computeDeployHash(bundleSum [32]byte, meta workers.ScriptUpdateParamsMetadata, secrets map[string]string) string {
+func computeDeployHash(bundleSum [32]byte, meta *workers.ScriptUpdateParamsMetadata, secrets map[string]string) string {
 	hasher := sha256.New()
 	hasher.Write([]byte("nextdeploy-deploy-hash/v1\n"))
 
@@ -737,11 +736,11 @@ func (p *CloudflareProvider) applyCronTriggers(ctx context.Context, workerName s
 // secret_text set removes any live secret whose name it omits. If pending drops
 // names the live Worker still has, this returns a fatal error naming the
 // at-risk secrets. No live secrets makes it a no-op. GetSecrets returns
-// map[name]"[secret]" — only the keys matter here.
-//
-//nolint:revive // flag-parameter: the allow flag is the signature fixes_test.go (outside this slice) calls.
-func refuseSecretWipe(pending, live map[string]string, allow bool) error {
-	if allow || len(live) == 0 {
+// map[name]"[secret]" — only the keys matter here. The operator's
+// allow_secret_wipe override is handled by guardAgainstSecretWipe, which
+// skips this check entirely.
+func refuseSecretWipe(pending, live map[string]string) error {
+	if len(live) == 0 {
 		return nil
 	}
 

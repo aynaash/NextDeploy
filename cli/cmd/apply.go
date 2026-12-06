@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -116,11 +117,12 @@ func runApply(opts applyOptions, deps remoteCommandDeps) error {
 func applyChanges(
 	ctx context.Context, log *shared.Logger, provider cloudflareControlPlane, cfg *config.NextDeployConfig,
 ) error {
-	result, err := provider.Apply(ctx, cfg)
+	_, err := provider.Apply(ctx, cfg)
 	if err != nil {
 		log.Error("Apply failed: %v", err)
 
-		if result != nil && result.HasDrift() {
+		_, isDrift := errors.AsType[*serverless.ApplyDriftError](err)
+		if isDrift {
 			return exitWith(applyExitDrift)
 		}
 

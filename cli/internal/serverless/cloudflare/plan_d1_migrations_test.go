@@ -96,7 +96,7 @@ func TestPlanD1_ExistingDatabaseMigrations(t *testing.T) {
 			decl := planTestD1("shop-db")
 			decl.MigrationsDir = planD1TestMigrationsDir(t, "0002_orders.sql", "0000_init.sql", "0001_users.sql", "notes.txt")
 
-			item, err := newPlanFakeProvider(t, api).planD1(t.Context(), decl)
+			item, err := newPlanFakeProvider(t, api).planD1(t.Context(), &decl)
 			if err != nil {
 				t.Fatalf("planD1: %v", err)
 			}
@@ -118,7 +118,7 @@ func TestPlanD1_UnreadableMigrationStateFallsBackToNoOp(t *testing.T) {
 	decl := planTestD1("shop-db")
 	decl.MigrationsDir = planD1TestMigrationsDir(t, "0000_init.sql")
 
-	item, err := newPlanFakeProvider(t, api).planD1(t.Context(), decl)
+	item, err := newPlanFakeProvider(t, api).planD1(t.Context(), &decl)
 	if err != nil {
 		t.Fatalf("planD1: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestPlanD1_MissingMigrationsDir(t *testing.T) {
 	decl := planTestD1("shop-db")
 	decl.MigrationsDir = filepath.Join(t.TempDir(), "absent")
 
-	_, err := newPlanFakeProvider(t, api).planD1(t.Context(), decl)
+	_, err := newPlanFakeProvider(t, api).planD1(t.Context(), &decl)
 	if err == nil || !strings.Contains(err.Error(), "read migrations dir") {
 		t.Fatalf("want read migrations dir error, got %v", err)
 	}

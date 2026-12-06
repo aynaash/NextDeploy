@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -148,7 +149,7 @@ func TestTelemetryEventToExportEntry_ScriptVersion(t *testing.T) {
 	event.Timestamp = 0
 	event.Workers.ScriptVersion = map[string]any{"id": "v-123"}
 
-	entry := telemetryEventToExportEntry(event)
+	entry := telemetryEventToExportEntry(&event)
 	if entry.Workers.ScriptVersion.ID != "v-123" {
 		t.Errorf("script version = %+v", entry.Workers.ScriptVersion)
 	}
@@ -269,6 +270,31 @@ func TestQueryLogs_StopsOnShortOrEmptyPage(t *testing.T) {
 				t.Errorf("total = %d, calls = %d", report.TotalRawEvents, stub.calls(http.MethodPost, telemetryTestPath))
 			}
 		})
+	}
+}
+
+// errNDJSONSinkFull is the write failure failingNDJSONWriter reports.
+var errNDJSONSinkFull = errors.New("disk full")
+
+// failingNDJSONWriter rejects every write, like an NDJSON file on a full disk.
+type failingNDJSONWriter struct{}
+
+func (failingNDJSONWriter) Write([]byte) (int, error) { return 0, errNDJSONSinkFull }
+
+func TestQueryLogs_NDJSONWriteErrorIsReturned(t *testing.T) {
+	stub := newCFRouteStub(t).on(http.MethodPost, telemetryTestPath, 0, telemetryEventsResult(3, "evt-x"))
+	provider := newCFRouteStubProvider(t, stub)
+
+	opts := queryLogsOptions(0)
+	opts.NDJSONOut = failingNDJSONWriter{}
+
+	report, err := provider.QueryLogs(t.Context(), queryLogsConfig(), opts)
+	if !errors.Is(err, errNDJSONSinkFull) || !strings.Contains(err.Error(), "write merged NDJSON output") {
+		t.Fatalf("want the NDJSON write error, got %v", err)
+	}
+
+	if report != nil {
+		t.Fatalf("no report may be returned over a failed NDJSON write, got %+v", report)
 	}
 }
 

@@ -396,7 +396,7 @@ func TestDeployCanaryVersion_UploadFailureDeploysNothing(t *testing.T) {
 	provider := newApplySliceServerProvider(t, fake)
 
 	fallback, err := provider.deployCanaryVersion(context.Background(), "app",
-		filepath.Join(t.TempDir(), "absent.mjs"), nil, "worker.mjs", workers.ScriptUpdateParamsMetadata{}, 10)
+		filepath.Join(t.TempDir(), "absent.mjs"), nil, &workers.ScriptUpdateParamsMetadata{}, 10)
 	if err == nil || fallback || !strings.Contains(err.Error(), "upload canary version") {
 		t.Fatalf("expected an upload error without fallback, got fallback=%v err=%v", fallback, err)
 	}

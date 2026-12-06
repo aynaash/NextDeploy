@@ -246,7 +246,7 @@ func (p *AWSProvider) applyServerlessSettings(appCfg *cfgtypes.NextDeployConfig)
 	p.environment = appCfg.App.Environment
 	if appCfg.Serverless != nil {
 		p.lambdaTimeout = appCfg.Serverless.Timeout
-		p.secretsKmsKeyID = appCfg.Serverless.KmsKeyId
+		p.secretsKmsKeyID = appCfg.Serverless.KMSKeyID
 	}
 }
 

@@ -298,7 +298,7 @@ func TestRefResolverWithFallback(t *testing.T) {
 	useTempStateDir(t)
 
 	prov := newFakeCFAPI(t).provider()
-	resolve := prov.refResolverWithFallback()
+	resolve := prov.refResolverWithFallback(t.Context())
 
 	if _, ok := resolve("kv", "cache"); ok {
 		t.Error("no run, no token: nothing should resolve")
@@ -319,7 +319,7 @@ func TestRefResolverWithFallback(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(stateRecordForTest("d1", "db", "d1-state"))
+	manifest.SetRecord(new(stateRecordForTest("d1", "db", "d1-state")))
 
 	err = cfstate.Save(prov.cfStatePath(), manifest, key)
 	if err != nil {
@@ -350,7 +350,7 @@ func TestRefResolverWithFallback_BadStateKey(t *testing.T) {
 	prov := newOfflineCFTestProvider()
 	prov.apiToken = "test-token"
 
-	if _, ok := prov.refResolverWithFallback()("kv", "cache"); ok {
+	if _, ok := prov.refResolverWithFallback(t.Context())("kv", "cache"); ok {
 		t.Error("an unusable state key must not resolve")
 	}
 }
@@ -418,8 +418,8 @@ func TestPersistResourceState_KeepsOrphans(t *testing.T) {
 	}
 
 	prior := cfstate.New()
-	prior.SetRecord(stateRecordForTest("kv", "old-cache", "ns-old"))
-	prior.SetRecord(stateRecordForTest("queue_consumer", "jobs:app", "c-1"))
+	prior.SetRecord(new(stateRecordForTest("kv", "old-cache", "ns-old")))
+	prior.SetRecord(new(stateRecordForTest("queue_consumer", "jobs:app", "c-1")))
 
 	err = cfstate.Save(prov.cfStatePath(), prior, key)
 	if err != nil {

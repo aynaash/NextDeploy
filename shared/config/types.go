@@ -40,10 +40,9 @@ type SafeConfig struct {
 }
 
 type ServerlessConfig struct {
-	Provider string `yaml:"provider"` // "aws" or "cloudflare".
-	Region   string `yaml:"region"`
-	//nolint:revive,staticcheck // renaming breaks cli/internal/serverless/aws, which reads it.
-	CloudFrontId      string `yaml:"cloudfront_id,omitempty"`
+	Provider          string `yaml:"provider"` // "aws" or "cloudflare".
+	Region            string `yaml:"region"`
+	CloudFrontID      string `yaml:"cloudfront_id,omitempty"`
 	IAMRole           string `yaml:"iam_role,omitempty"`           // IAM Role ARN for Lambda.
 	Handler           string `yaml:"handler,omitempty"`            // Lambda handler (defaults to server.handler).
 	Runtime           string `yaml:"runtime,omitempty"`            // Lambda runtime (defaults to nodejs20.x).
@@ -63,12 +62,12 @@ type ServerlessConfig struct {
 	// published Lambda version.
 	AllowSecretsInEnv bool `yaml:"allow_secrets_in_env,omitempty"`
 
-	// KmsKeyId selects a customer-managed KMS key for Secrets Manager
+	// KMSKeyID selects a customer-managed KMS key for Secrets Manager
 	// encryption. Accepts a key ID, key ARN, or alias (e.g. "alias/prod-secrets").
 	// Empty uses the AWS-managed `aws/secretsmanager` key. Required by many
 	// multi-account and compliance setups where the default key can't be
 	// shared across boundaries.
-	KmsKeyId string `yaml:"kms_key_id,omitempty"` //nolint:revive,staticcheck // public field used across cli/.
+	KMSKeyID string `yaml:"kms_key_id,omitempty"`
 
 	// Cloudflare-specific config. Ignored when Provider != "cloudflare".
 	// Each field maps directly to a Cloudflare API call (or a chunk of one)

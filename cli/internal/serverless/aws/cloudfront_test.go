@@ -812,10 +812,10 @@ func TestConfiguredDistributionID(t *testing.T) {
 	noServerless.Serverless = nil
 
 	placeholder := newS3TestAppConfig("app", "prod", "")
-	placeholder.Serverless.CloudFrontId = cfPlaceholderDistributionID
+	placeholder.Serverless.CloudFrontID = cfPlaceholderDistributionID
 
 	withRealID := newS3TestAppConfig("app", "prod", "")
-	withRealID.Serverless.CloudFrontId = "E2ABCDEFGHIJ"
+	withRealID.Serverless.CloudFrontID = "E2ABCDEFGHIJ"
 
 	if got := configuredDistributionID(noServerless); got != "" {
 		t.Errorf("nil serverless = %q", got)
@@ -900,7 +900,7 @@ func TestInvalidateCacheViaStubbedCloudFront(t *testing.T) {
 	provider := newProviderWithStubbedAWSHTTP(t, failEveryAWSRequest)
 
 	configured := newS3TestAppConfig("shop", "prod", "")
-	configured.Serverless.CloudFrontId = "E2ABCDEFGHIJ"
+	configured.Serverless.CloudFrontID = "E2ABCDEFGHIJ"
 
 	err := provider.InvalidateCache(context.Background(), configured)
 	if err == nil || !strings.Contains(err.Error(), "failed to create invalidation") {

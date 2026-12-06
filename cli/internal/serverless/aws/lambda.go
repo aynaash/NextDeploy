@@ -674,7 +674,7 @@ func (p *AWSProvider) deployImageOptimizer(
 	}
 
 	envVars := map[string]string{
-		lambdaEnvDistributionID: appCfg.Serverless.CloudFrontId,
+		lambdaEnvDistributionID: appCfg.Serverless.CloudFrontID,
 		"SOURCE_BUCKET":         p.getS3BucketName(appCfg),
 		"IMAGE_CONFIG_JSON":     imageConfigJSON,
 	}
@@ -721,7 +721,7 @@ func (p *AWSProvider) deployCloudFrontForLambda(
 	// Backfill so downstream consumers (reval lambda env, resource map)
 	// see the discovered ID even on first deploy. See C2 in REVIEW.md.
 	if appCfg.Serverless != nil {
-		appCfg.Serverless.CloudFrontId = distributionID
+		appCfg.Serverless.CloudFrontID = distributionID
 	}
 
 	// 7. Update S3 Bucket Policy for OAC.
@@ -779,7 +779,7 @@ func (p *AWSProvider) deployRevalidator(
 	}
 
 	envVars := map[string]string{
-		lambdaEnvDistributionID: appCfg.Serverless.CloudFrontId,
+		lambdaEnvDistributionID: appCfg.Serverless.CloudFrontID,
 		"CACHE_BUCKET":          p.getS3BucketName(appCfg),
 		"QUEUE_URL":             queueURL,
 	}

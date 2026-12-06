@@ -51,10 +51,8 @@ var (
 
 // ensureDNSRecord creates or updates the record decl declares, skipping the
 // write when an identical record already exists.
-//
-//nolint:gocritic // hugeParam: resources.go (outside this change) passes the record by value.
-func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl config.CFDNSRecord) error {
-	err := validateDNSRecordDecl(&decl)
+func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl *config.CFDNSRecord) error {
+	err := validateDNSRecordDecl(decl)
 	if err != nil {
 		return err
 	}
@@ -155,7 +153,7 @@ type dnsRecordValue struct {
 // value. Indexes to avoid copying the large dns.RecordResponse per iteration.
 func anyDNSRecordMatches(records []dns.RecordResponse, want dnsRecordValue) bool {
 	for i := range records {
-		if dnsRecordMatches(records[i], want.content, want.ttl, want.proxied) {
+		if dnsRecordMatches(&records[i], want.content, want.ttl, want.proxied) {
 			return true
 		}
 	}
@@ -224,9 +222,7 @@ func dnsRecordFQDN(name, zone string) string {
 
 // dnsRecordMatches reports whether the existing CF record already has the
 // declared content/ttl/proxied values — used to skip no-op updates.
-//
-//nolint:gocritic // hugeParam: teardown.go (outside this change) passes the record by value.
-func dnsRecordMatches(r dns.RecordResponse, content string, ttl int, proxied bool) bool {
+func dnsRecordMatches(r *dns.RecordResponse, content string, ttl int, proxied bool) bool {
 	return r.Content == content && int(r.TTL) == ttl && r.Proxied == proxied
 }
 

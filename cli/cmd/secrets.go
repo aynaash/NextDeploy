@@ -251,8 +251,10 @@ func secretsOpenStore(
 
 // secretsLoadLocal reads the local allowlist (Doppler + .env + managed store).
 // On failure it has already logged the error and returns exitWith(1).
-func secretsLoadLocal(cfg *config.NextDeployConfig, log *shared.Logger) (map[string]string, error) {
-	local, err := serverless.LoadLocalSecrets(cfg)
+func secretsLoadLocal(
+	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+) (map[string]string, error) {
+	local, err := serverless.LoadLocalSecrets(ctx, cfg)
 	if err != nil {
 		log.Error("Failed to load local secrets: %v", err)
 
@@ -299,7 +301,7 @@ func runSecretsPrune(opts secretsPruneOptions, deps remoteCommandDeps) error {
 		return err
 	}
 
-	local, err := secretsLoadPruneAllowlist(cfg, log)
+	local, err := secretsLoadPruneAllowlist(ctx, cfg, log)
 	if err != nil {
 		return err
 	}
@@ -333,8 +335,10 @@ func runSecretsPrune(opts secretsPruneOptions, deps remoteCommandDeps) error {
 
 // secretsLoadPruneAllowlist loads the local allowlist and refuses an empty
 // one. On failure it has already logged the error and returns exitWith(1).
-func secretsLoadPruneAllowlist(cfg *config.NextDeployConfig, log *shared.Logger) (map[string]string, error) {
-	local, err := secretsLoadLocal(cfg, log)
+func secretsLoadPruneAllowlist(
+	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+) (map[string]string, error) {
+	local, err := secretsLoadLocal(ctx, cfg, log)
 	if err != nil {
 		return nil, err
 	}
@@ -738,7 +742,7 @@ func runSecretsSync(environment string, deps remoteCommandDeps) error {
 
 	target := strings.ToLower(cfg.ResolveTargetType(""))
 
-	local, err := secretsLoadLocal(cfg, log)
+	local, err := secretsLoadLocal(context.Background(), cfg, log)
 	if err != nil {
 		return err
 	}

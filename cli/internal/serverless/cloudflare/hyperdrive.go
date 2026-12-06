@@ -49,7 +49,7 @@ var (
 func (p *CloudflareProvider) ensureHyperdriveWithHash(
 	ctx context.Context, cfg *config.NextDeployConfig, decl *config.CFHyperdriveResource,
 ) (id, cfgHash string, err error) {
-	parsed, err := resolveHyperdriveOriginWithConfig(decl, cfg)
+	parsed, err := resolveHyperdriveOriginWithConfig(ctx, decl, cfg)
 	if err != nil {
 		return "", "", err
 	}
@@ -58,7 +58,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(
 
 	body := hyperdrive.HyperdriveParam{Name: cloudflare.F(decl.Name)}
 
-	accessClientID, err := setHyperdriveOrigin(&body, decl, cfg, &parsed)
+	accessClientID, err := setHyperdriveOrigin(ctx, &body, decl, cfg, &parsed)
 	if err != nil {
 		return "", "", err
 	}
@@ -72,7 +72,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(
 		return "", "", fmt.Errorf("list hyperdrive configs: %w", err)
 	}
 
-	cfgHash = hashHyperdriveConfig(parsed, accessClientID, decl.Caching)
+	cfgHash = hashHyperdriveConfig(&parsed, accessClientID, decl.Caching)
 
 	if existingID != "" {
 		id, err = p.updateHyperdriveConfig(ctx, existingID, decl.Name, &body)
@@ -128,7 +128,7 @@ func (p *CloudflareProvider) createHyperdriveConfig(
 // otherwise. It returns the Access client ID (empty for public origins)
 // because it feeds the config hash.
 func setHyperdriveOrigin(
-	body *hyperdrive.HyperdriveParam, decl *config.CFHyperdriveResource,
+	ctx context.Context, body *hyperdrive.HyperdriveParam, decl *config.CFHyperdriveResource,
 	cfg *config.NextDeployConfig, parsed *hyperdriveOrigin,
 ) (string, error) {
 	if decl.AccessClientIDEnv == "" && decl.AccessClientSecretEnv == "" {
@@ -144,9 +144,9 @@ func setHyperdriveOrigin(
 		return "", nil
 	}
 
-	clientID := resolveSecretOrEnv(decl.AccessClientIDEnv, cfg)
+	clientID := resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg)
 
-	clientSecret := resolveSecretOrEnv(decl.AccessClientSecretEnv, cfg)
+	clientSecret := resolveSecretOrEnv(ctx, decl.AccessClientSecretEnv, cfg)
 	if clientID == "" || clientSecret == "" {
 		return "", fmt.Errorf("hyperdrive %q: %w", decl.Name, errHyperdriveAccessCredsIncomplete)
 	}
@@ -190,9 +190,7 @@ func hyperdriveCachingParam(
 // resolveSecretOrEnv returns the trimmed value of envName from the process
 // environment, falling back to NextDeploy's local/managed secrets. It returns
 // "" when envName is empty or the value is set nowhere.
-//
-//nolint:contextcheck // core.LoadLocalSecrets takes no ctx (core/secrets.go is outside this lint slice); follow-up: add a ctx variant.
-func resolveSecretOrEnv(envName string, cfg *config.NextDeployConfig) string {
+func resolveSecretOrEnv(ctx context.Context, envName string, cfg *config.NextDeployConfig) string {
 	if envName == "" {
 		return ""
 	}
@@ -206,7 +204,7 @@ func resolveSecretOrEnv(envName string, cfg *config.NextDeployConfig) string {
 		cfg = new(config.NextDeployConfig)
 	}
 
-	localSecrets, err := core.LoadLocalSecrets(cfg)
+	localSecrets, err := core.LoadLocalSecrets(ctx, cfg)
 	if err != nil {
 		return ""
 	}
@@ -216,9 +214,7 @@ func resolveSecretOrEnv(envName string, cfg *config.NextDeployConfig) string {
 
 // hashHyperdriveConfig fingerprints every field that, when changed, needs the
 // remote config updated.
-//
-//nolint:gocritic // hugeParam: phase1_unit_test.go (outside this change) passes hyperdriveOrigin by value.
-func hashHyperdriveConfig(origin hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
+func hashHyperdriveConfig(origin *hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
 	payload := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s",
 		origin.scheme, origin.host, origin.port, origin.user, origin.password, origin.database, accessClientID)
 	if caching != nil {
@@ -232,19 +228,17 @@ func hashHyperdriveConfig(origin hyperdriveOrigin, accessClientID string, cachin
 
 // computeHyperdriveConfigHash returns the fingerprint plan compares against the
 // one stored in cfstate.
-//
-//nolint:gocritic // hugeParam: plan.go (outside this change) passes the declaration by value.
 func (*CloudflareProvider) computeHyperdriveConfigHash(
-	cfg *config.NextDeployConfig, decl config.CFHyperdriveResource,
+	ctx context.Context, cfg *config.NextDeployConfig, decl *config.CFHyperdriveResource,
 ) (string, error) {
-	parsed, err := resolveHyperdriveOriginWithConfig(&decl, cfg)
+	parsed, err := resolveHyperdriveOriginWithConfig(ctx, decl, cfg)
 	if err != nil {
 		return "", err
 	}
 
-	accessClientID := resolveSecretOrEnv(decl.AccessClientIDEnv, cfg)
+	accessClientID := resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg)
 
-	return hashHyperdriveConfig(parsed, accessClientID, decl.Caching), nil
+	return hashHyperdriveConfig(&parsed, accessClientID, decl.Caching), nil
 }
 
 // lookupStoredConfigHash returns the ConfigHash recorded for kind:name in the
@@ -296,22 +290,15 @@ type hyperdriveOrigin struct {
 	database string
 }
 
-// resolveHyperdriveOrigin pulls the connection string out of decl and parses
-// it. decl.Origin (literal) takes precedence over decl.OriginEnv (env var).
-// Errors are descriptive — connection-string mistakes are the #1 user pain.
-//
-//nolint:gocritic // hugeParam: review_fixes_test.go (outside this change) passes the declaration by value.
-func resolveHyperdriveOrigin(decl config.CFHyperdriveResource) (hyperdriveOrigin, error) {
-	return resolveHyperdriveOriginWithConfig(&decl, nil)
-}
-
 // resolveHyperdriveOriginWithConfig resolves decl.Origin or decl.OriginEnv,
 // checking os.Getenv first and falling back to NextDeploy's local/managed
 // secrets (.env, secrets.files, Doppler, .nextdeploy/.env) when unset.
+// decl.Origin (literal) takes precedence over decl.OriginEnv (env var).
+// Errors are descriptive — connection-string mistakes are the #1 user pain.
 func resolveHyperdriveOriginWithConfig(
-	decl *config.CFHyperdriveResource, cfg *config.NextDeployConfig,
+	ctx context.Context, decl *config.CFHyperdriveResource, cfg *config.NextDeployConfig,
 ) (hyperdriveOrigin, error) {
-	raw, err := rawHyperdriveOrigin(decl, cfg)
+	raw, err := rawHyperdriveOrigin(ctx, decl, cfg)
 	if err != nil {
 		return hyperdriveOrigin{}, err
 	}
@@ -328,7 +315,9 @@ func resolveHyperdriveOriginWithConfig(
 // rawHyperdriveOrigin returns the trimmed connection string: the literal
 // decl.Origin if set, else the value of decl.OriginEnv from the environment or
 // local secrets.
-func rawHyperdriveOrigin(decl *config.CFHyperdriveResource, cfg *config.NextDeployConfig) (string, error) {
+func rawHyperdriveOrigin(
+	ctx context.Context, decl *config.CFHyperdriveResource, cfg *config.NextDeployConfig,
+) (string, error) {
 	raw := strings.TrimSpace(decl.Origin)
 	if raw != "" {
 		return raw, nil
@@ -338,7 +327,7 @@ func rawHyperdriveOrigin(decl *config.CFHyperdriveResource, cfg *config.NextDepl
 		return "", fmt.Errorf("hyperdrive %q: %w", decl.Name, errHyperdriveOriginRequired)
 	}
 
-	raw = resolveSecretOrEnv(decl.OriginEnv, cfg)
+	raw = resolveSecretOrEnv(ctx, decl.OriginEnv, cfg)
 	if raw == "" {
 		return "", fmt.Errorf("hyperdrive %q: env var %s %w (export %s or run `nextdeploy secrets set %s <url>`)",
 			decl.Name, decl.OriginEnv, errHyperdriveOriginEnvEmpty, decl.OriginEnv, decl.OriginEnv)

@@ -76,7 +76,6 @@ func noResolver(string, string) (string, bool) { return "", false }
 func buildScriptMetadata(
 	cfg *config.CloudflareConfig,
 	defaultBucket string,
-	entryName string, //nolint:unparam // callers outside this file choose the entry module; keep it a parameter.
 	resolveRef refResolver,
 	secrets map[string]string,
 ) (workers.ScriptUpdateParamsMetadata, error) {
@@ -100,7 +99,7 @@ func buildScriptMetadata(
 	}
 
 	meta := workers.ScriptUpdateParamsMetadata{
-		MainModule:         cloudflare.F(entryName),
+		MainModule:         cloudflare.F(workerBundleEntryName),
 		CompatibilityDate:  cloudflare.F(compatDate),
 		CompatibilityFlags: cloudflare.F(flags),
 		Bindings:           cloudflare.F(bindings),

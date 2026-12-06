@@ -99,19 +99,21 @@ func isAdoptionTrackedKind(kind string) bool {
 	}
 }
 
-// resolveAdopted decides whether a recorded resource is adopted:
-//   - created by NextDeploy in this run      → owned (false)
+// adoptedFromHistory decides whether a resource that this run found (rather
+// than created) is adopted. prior is its record in an earlier manifest, or
+// nil when it was never recorded:
 //   - already recorded in an earlier manifest → keep that record's value
 //     (records written before this field existed read as owned)
 //   - existed before we ever recorded it      → adopted (true)
 //
-//nolint:revive // flag-parameter: signature is fixed by state_safety_test.go (outside this change).
-func resolveAdopted(kind string, created bool, prior *cfstate.Record, hadPrior bool) bool {
-	if !isAdoptionTrackedKind(kind) || created {
+// Untracked kinds are never adopted. A resource created by NextDeploy in this
+// run is always owned; callers check that before calling.
+func adoptedFromHistory(kind string, prior *cfstate.Record) bool {
+	if !isAdoptionTrackedKind(kind) {
 		return false
 	}
 
-	if hadPrior {
+	if prior != nil {
 		return prior.Adopted
 	}
 
@@ -244,7 +246,7 @@ func (p *CloudflareProvider) provisionD1Resources(
 	for i := range res.D1 {
 		decl := &res.D1[i]
 
-		id, err := p.ensureD1Database(ctx, *decl)
+		id, err := p.ensureD1Database(ctx, decl)
 		if err != nil {
 			return fmt.Errorf("d1 %q: %w", decl.Name, err)
 		}
@@ -308,7 +310,7 @@ func (p *CloudflareProvider) provisionVectorizeResources(
 	for i := range res.Vectorize {
 		decl := &res.Vectorize[i]
 
-		id, err := p.ensureVectorizeIndex(ctx, *decl)
+		id, err := p.ensureVectorizeIndex(ctx, decl)
 		if err != nil {
 			return fmt.Errorf("vectorize %q: %w", decl.Name, err)
 		}
@@ -340,7 +342,7 @@ func (p *CloudflareProvider) provisionDNSResources(
 	for i := range res.DNS {
 		decl := &res.DNS[i]
 
-		err := p.ensureDNSRecord(ctx, *decl)
+		err := p.ensureDNSRecord(ctx, decl)
 		if err != nil {
 			return fmt.Errorf("dns %s/%s: %w", decl.Type, decl.Name, err)
 		}
@@ -380,7 +382,7 @@ func (p *CloudflareProvider) cfStatePath() string {
 // back to the encrypted cf-state manifest. This lets `ship --no-provision`
 // (the CI path: apply in one process, ship in another) resolve ref: bindings
 // from resources provisioned by a prior `apply` without re-provisioning.
-func (p *CloudflareProvider) refResolverWithFallback() refResolver {
+func (p *CloudflareProvider) refResolverWithFallback(ctx context.Context) refResolver {
 	return func(kind, name string) (string, bool) {
 		// Fast path: in-memory map from a ProvisionResources call in this process.
 		if p.provisioned != nil {
@@ -394,13 +396,13 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 			return "", false
 		}
 
-		return p.resolveRefFromStateOrLive(kind, name)
+		return p.resolveRefFromStateOrLive(ctx, kind, name)
 	}
 }
 
 // resolveRefFromStateOrLive looks kind:name up in the encrypted state
 // manifest and, when it is not recorded there, asks the Cloudflare API.
-func (p *CloudflareProvider) resolveRefFromStateOrLive(kind, name string) (string, bool) {
+func (p *CloudflareProvider) resolveRefFromStateOrLive(ctx context.Context, kind, name string) (string, bool) {
 	key, err := p.cfStateEncryptionKey()
 	if err != nil {
 		return "", false
@@ -421,7 +423,7 @@ func (p *CloudflareProvider) resolveRefFromStateOrLive(kind, name string) (strin
 	}
 	// Fallback: if not found in state manifest (e.g. cache was invalidated on token rotation),
 	// query Cloudflare API directly.
-	liveID, liveErr := p.findResourceIDLive(context.Background(), kind, name)
+	liveID, liveErr := p.findResourceIDLive(ctx, kind, name)
 	if liveErr == nil && liveID != "" {
 		p.log.Info("Resolved ref %s:%s live from Cloudflare (id=%s)", kind, name, liveID)
 
@@ -540,14 +542,19 @@ func (p *CloudflareProvider) mergeProvisionedRecords(
 
 		priorRec, hadPrior := manifest.Get(kind, name)
 
-		adopted := resolveAdopted(kind, meta.Created, &priorRec, hadPrior)
+		var prior *cfstate.Record
+		if hadPrior {
+			prior = &priorRec
+		}
+
+		adopted := !meta.Created && adoptedFromHistory(kind, prior)
 		if adopted && !hadPrior {
 			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state,"+
 				" so `nextdeploy destroy` will leave it in place",
 				kind, name, meta.ID)
 		}
 
-		manifest.SetRecord(cfstate.Record{
+		manifest.SetRecord(&cfstate.Record{
 			Kind:         kind,
 			Name:         name,
 			ID:           meta.ID,

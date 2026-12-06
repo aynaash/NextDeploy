@@ -227,3 +227,34 @@ func TestGenerateSampleConfig(t *testing.T) {
 		t.Fatalf("GenerateSampleConfig over a directory = %v, want write error", err)
 	}
 }
+
+// The Go fields were renamed to CloudFrontID / KMSKeyID; the nextdeploy.yml
+// keys must stay cloudfront_id / kms_key_id in both directions.
+func TestServerlessConfigYAMLKeysUnchanged(t *testing.T) {
+	t.Parallel()
+
+	input := []byte("serverless:\n  provider: aws\n  cloudfront_id: E2ABCDEFGHIJ\n  kms_key_id: alias/prod-secrets\n")
+
+	var cfg NextDeployConfig
+
+	err := yaml.Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if cfg.Serverless == nil || cfg.Serverless.CloudFrontID != "E2ABCDEFGHIJ" ||
+		cfg.Serverless.KMSKeyID != "alias/prod-secrets" {
+		t.Fatalf("yaml keys did not decode into the renamed fields: %+v", cfg.Serverless)
+	}
+
+	out, err := yaml.Marshal(cfg.Serverless)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	for _, key := range []string{"cloudfront_id: E2ABCDEFGHIJ", "kms_key_id: alias/prod-secrets"} {
+		if !strings.Contains(string(out), key) {
+			t.Errorf("marshaled yaml missing %q:\n%s", key, out)
+		}
+	}
+}

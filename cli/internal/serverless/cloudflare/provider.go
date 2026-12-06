@@ -342,8 +342,7 @@ func (p *CloudflareProvider) DeployCompute(
 		return err
 	}
 
-	//nolint:contextcheck // refResolverWithFallback (resources.go, outside this slice) takes no ctx; it reads local state.
-	scriptMeta, deployHash, err := p.prepareScriptMetadata(cfBlock, p.getBucketName(cfg), bundle.sum, meta)
+	scriptMeta, deployHash, err := p.prepareScriptMetadata(ctx, cfBlock, p.getBucketName(cfg), bundle.sum, meta)
 	if err != nil {
 		return err
 	}

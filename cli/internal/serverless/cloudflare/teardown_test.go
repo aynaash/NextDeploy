@@ -456,7 +456,7 @@ func TestTeardownProvisionedResources_KeepsFailuresAndRemovesStateWhenClean(t *t
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(teardownKVRecord("app-kv", "ns-app"))
+	manifest.SetRecord(new(teardownKVRecord("app-kv", "ns-app")))
 
 	err = cfstate.Save(provider.cfStatePath(), manifest, key)
 	if err != nil {
@@ -552,7 +552,7 @@ func TestPersistTeardownState_SavesSurvivors(t *testing.T) {
 
 	statePath := t.TempDir() + "/state.enc"
 	outcome := teardownOutcome{survivors: cfstate.New(), hasActiveSurvivors: true, failed: nil}
-	outcome.survivors.SetRecord(teardownKVRecord("keep", "ns"))
+	outcome.survivors.SetRecord(new(teardownKVRecord("keep", "ns")))
 
 	if got := provider.persistTeardownState(t.Context(), nil, statePath, key, &outcome); got != nil {
 		t.Fatalf("persist: %v", got)

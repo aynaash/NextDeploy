@@ -75,7 +75,7 @@ func TestSet_PreservesHashAndProtection(t *testing.T) {
 	t.Parallel()
 
 	manifest := New()
-	manifest.SetRecord(Record{
+	manifest.SetRecord(&Record{
 		Kind: "hyperdrive", Name: "primary", ID: "hd-1", UpdatedAt: "t1", DeletedAt: "t2",
 		ConfigHash: "sha256-abc", Protected: true, Adopted: true, Jurisdiction: "eu",
 	})
@@ -91,6 +91,26 @@ func TestSet_PreservesHashAndProtection(t *testing.T) {
 	}
 }
 
+// SetRecord stores a copy: changing the caller's Record afterwards must not
+// reach into the manifest.
+func TestSetRecord_StoresCopy(t *testing.T) {
+	t.Parallel()
+
+	manifest := New()
+	rec := &Record{
+		Kind: "kv", Name: "cache", ID: "ns-1", UpdatedAt: "t1", DeletedAt: "",
+		ConfigHash: "", Protected: false, Adopted: false, Jurisdiction: "",
+	}
+	manifest.SetRecord(rec)
+
+	rec.ID = "ns-mutated"
+
+	got, found := manifest.Get("kv", "cache")
+	if !found || got.ID != "ns-1" {
+		t.Fatalf("manifest aliased the caller's record: %+v (found=%v)", got, found)
+	}
+}
+
 // The mutators must work on a zero Manifest (nil map), as one decoded from
 // an old file might be.
 func TestMutators_InitializeNilMap(t *testing.T) {
@@ -99,7 +119,7 @@ func TestMutators_InitializeNilMap(t *testing.T) {
 	var viaSet, viaRecord, viaTombstone Manifest
 
 	viaSet.Set("d1", "db", "1", "t")
-	viaRecord.SetRecord(Record{
+	viaRecord.SetRecord(&Record{
 		Kind: "kv", Name: "ns", ID: "2", UpdatedAt: "t", DeletedAt: "",
 		ConfigHash: "", Protected: false, Adopted: false, Jurisdiction: "",
 	})
@@ -356,7 +376,7 @@ func TestTombstoneProtectedAndConfigHash(t *testing.T) {
 	t.Parallel()
 
 	manifest := New()
-	manifest.SetRecord(Record{
+	manifest.SetRecord(&Record{
 		Kind:         "hyperdrive",
 		Name:         "primary",
 		ID:           "hd-1",

@@ -84,8 +84,8 @@ func (p *CloudflareProvider) findR2BucketNameIn(ctx context.Context, name, juris
 	return "", fmt.Errorf("look up r2 bucket %q: %w", name, err)
 }
 
-//nolint:gocritic // hugeParam: driver.go (outside this change) passes the declaration by value.
-func (p *CloudflareProvider) planR2Resource(ctx context.Context, decl config.CFR2Resource) (PlanItem, error) {
+// planR2Resource returns the plan row for one declared R2 bucket.
+func (p *CloudflareProvider) planR2Resource(ctx context.Context, decl *config.CFR2Resource) (PlanItem, error) {
 	if strings.TrimSpace(decl.Name) == "" {
 		return PlanItem{}, errR2ResourceNameRequired
 	}
@@ -95,12 +95,12 @@ func (p *CloudflareProvider) planR2Resource(ctx context.Context, decl config.CFR
 		return PlanItem{}, fmt.Errorf("plan r2 %q: %w", decl.Name, err)
 	}
 
-	detail := r2PlanDetail(&decl)
+	detail := r2PlanDetail(decl)
 	if existing == "" {
 		return PlanItem{Kind: cfResourceKindR2, Name: decl.Name, Action: PlanCreate, Detail: detail}, nil
 	}
 
-	if r2NeedsReconcile(&decl) {
+	if r2NeedsReconcile(decl) {
 		return PlanItem{Kind: cfResourceKindR2, Name: decl.Name, Action: PlanUpdate, Detail: "reconcile " + detail}, nil
 	}
 
@@ -143,9 +143,7 @@ func r2NeedsReconcile(decl *config.CFR2Resource) bool {
 // ensureR2Resource provisions a custom R2 bucket with optional location hint,
 // storage class, jurisdiction, CORS rules, lifecycle rules, and public custom
 // domain attachment.
-//
-//nolint:gocritic // hugeParam: driver.go and review_fixes_test.go (outside this change) pass decl by value.
-func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.CFR2Resource) (string, error) {
+func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl *config.CFR2Resource) (string, error) {
 	if strings.TrimSpace(decl.Name) == "" {
 		return "", errR2ResourceNameRequired
 	}
@@ -158,7 +156,7 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 	}
 
 	if existing == "" {
-		err = p.createR2Bucket(ctx, &decl, jurisdiction)
+		err = p.createR2Bucket(ctx, decl, jurisdiction)
 		if err != nil {
 			return "", err
 		}
@@ -166,7 +164,7 @@ func (p *CloudflareProvider) ensureR2Resource(ctx context.Context, decl config.C
 		p.log.Info("R2 bucket already exists: %s", decl.Name)
 	}
 
-	err = p.reconcileR2Settings(ctx, &decl, jurisdiction)
+	err = p.reconcileR2Settings(ctx, decl, jurisdiction)
 	if err != nil {
 		return "", err
 	}

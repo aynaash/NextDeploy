@@ -31,11 +31,9 @@ var (
 //
 // Returns the index name (CF uses name-as-ID for Vectorize, so there is no
 // separate UUID — we still stash it in the resource map for symmetry).
-//
-//nolint:gocritic // hugeParam: by-value signature is called from resources.go, which is outside this slice.
 func (p *CloudflareProvider) ensureVectorizeIndex(
 	ctx context.Context,
-	decl config.CFVectorizeResource,
+	decl *config.CFVectorizeResource,
 ) (string, error) {
 	if decl.Name == "" {
 		return "", errVectorizeNameRequired
@@ -54,14 +52,14 @@ func (p *CloudflareProvider) ensureVectorizeIndex(
 		AccountID: cloudflare.F(p.accountID),
 	})
 	if err == nil {
-		return p.adoptExistingVectorizeIndex(ctx, &decl, metric, existing)
+		return p.adoptExistingVectorizeIndex(ctx, decl, metric, existing)
 	}
 
 	if !isCFNotFound(err) {
 		return "", fmt.Errorf("vectorize %q: get: %w", decl.Name, err)
 	}
 
-	return p.createVectorizeIndex(ctx, &decl, metric)
+	return p.createVectorizeIndex(ctx, decl, metric)
 }
 
 // adoptExistingVectorizeIndex validates that the live index matches the

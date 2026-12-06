@@ -211,7 +211,7 @@ func TestBuildScriptMetadata_KVRefResolved(t *testing.T) {
 		return "", false
 	}
 
-	meta, err := buildScriptMetadata(cfConfigWithKVBinding("RATE_LIMIT", "", "app-rl"), "bucket", "worker.mjs", resolver, nil)
+	meta, err := buildScriptMetadata(cfConfigWithKVBinding("RATE_LIMIT", "", "app-rl"), "bucket", resolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestBuildScriptMetadata_KVRefResolved(t *testing.T) {
 func TestBuildScriptMetadata_KVExplicitIDStillWorks(t *testing.T) {
 	cfBlock := cfConfigWithKVBinding("CACHE", "explicit-id", "")
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -236,14 +236,14 @@ func TestBuildScriptMetadata_KVExplicitIDStillWorks(t *testing.T) {
 }
 
 func TestBuildScriptMetadata_KVMissingIDAndRefErrors(t *testing.T) {
-	_, err := buildScriptMetadata(cfConfigWithKVBinding("CACHE", "", ""), "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfConfigWithKVBinding("CACHE", "", ""), "bucket", noResolver, nil)
 	if err == nil || !strings.Contains(err.Error(), "namespace_id or ref required") {
 		t.Fatalf("expected namespace_id-or-ref error, got %v", err)
 	}
 }
 
 func TestBuildScriptMetadata_KVUnresolvedRefErrors(t *testing.T) {
-	_, err := buildScriptMetadata(cfConfigWithKVBinding("CACHE", "", "missing"), "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfConfigWithKVBinding("CACHE", "", "missing"), "bucket", noResolver, nil)
 	if err == nil || !strings.Contains(err.Error(), `ref "missing" not found`) {
 		t.Fatalf("expected unresolved-ref error, got %v", err)
 	}

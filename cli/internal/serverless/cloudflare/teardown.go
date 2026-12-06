@@ -148,7 +148,7 @@ func (p *CloudflareProvider) deleteProvisionedResource(ctx context.Context, kind
 func (p *CloudflareProvider) deleteProvisionedRecord(ctx context.Context, rec *cfstate.Record) error {
 	for _, drv := range p.resourceDrivers() {
 		if drv.Kind() == rec.Kind {
-			err := drv.Destroy(ctx, *rec)
+			err := drv.Destroy(ctx, rec)
 			if err != nil {
 				return fmt.Errorf("destroy %s %q: %w", rec.Kind, rec.ID, err)
 			}
@@ -310,7 +310,7 @@ func (p *CloudflareProvider) teardownManifestRecord(
 ) {
 	if rec.Protected {
 		p.log.Warn("Skipping protected resource %s:%s (protect: true in nextdeploy.yml)", rec.Kind, rec.Name)
-		outcome.survivors.SetRecord(*rec)
+		outcome.survivors.SetRecord(rec)
 		outcome.hasActiveSurvivors = true
 
 		return
@@ -334,7 +334,7 @@ func (p *CloudflareProvider) teardownManifestRecord(
 	if err != nil && !isCFNotFound(err) {
 		p.log.Warn("  failed to delete %s %q: %v", rec.Kind, rec.Name, err)
 		outcome.failed = append(outcome.failed, rec.Kind+":"+rec.Name)
-		outcome.survivors.SetRecord(*rec)
+		outcome.survivors.SetRecord(rec)
 		outcome.hasActiveSurvivors = true
 
 		return
@@ -441,7 +441,7 @@ func (p *CloudflareProvider) teardownDNSRecord(ctx context.Context, decl *config
 
 	for idx := range records {
 		// Only delete the record whose value nextdeploy set — never a sibling.
-		if !dnsRecordMatches(records[idx], decl.Content, ttl, decl.Proxied) {
+		if !dnsRecordMatches(&records[idx], decl.Content, ttl, decl.Proxied) {
 			continue
 		}
 

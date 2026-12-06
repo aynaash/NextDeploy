@@ -45,9 +45,9 @@ func secretsLogger() *shared.Logger {
 //     `nextdeploy secrets set/load`
 //
 // Higher-precedence sources override lower ones. The managed store wins
-// because it represents explicit user intent via the CLI.
-func LoadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
-	ctx := context.Background()
+// because it represents explicit user intent via the CLI. ctx bounds the
+// `doppler secrets` subprocess, so Ctrl-C and deploy timeouts cancel it.
+func LoadLocalSecrets(ctx context.Context, cfg *config.NextDeployConfig) (map[string]string, error) {
 	log := secretsLogger()
 	merged := map[string]string{}
 

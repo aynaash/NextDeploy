@@ -33,6 +33,7 @@ type (
 	PlanAction         = cloudflare.PlanAction
 	PlanItem           = cloudflare.PlanItem
 	PlanResult         = cloudflare.PlanResult
+	ApplyDriftError    = cloudflare.ApplyDriftError
 	UnmanagedResource  = cloudflare.UnmanagedResource
 	CFTailMessage      = cloudflare.CFTailMessage
 	CFTailLogEntry     = cloudflare.CFTailLogEntry

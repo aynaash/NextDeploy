@@ -75,18 +75,12 @@ func (p *CloudflareProvider) SetCanaryPercent(pct int) {
 // splits traffic between the currently live version (100-pct%) and the new
 // version (pct%). If no live deployment exists yet, returns fallbackToFull=true
 // so DeployCompute performs a standard initial 100% upload.
-//
-// scriptMeta by value and the always-"worker.mjs" entryName both mirror the
-// provider.go call site (owned by another change); fix them together there.
-//
-//nolint:gocritic,unparam // hugeParam/constant entryName: signature fixed by the provider.go call site.
 func (p *CloudflareProvider) deployCanaryVersion(
 	ctx context.Context,
 	workerName string,
 	bundlePath string,
 	wasmPaths []string,
-	entryName string,
-	scriptMeta workers.ScriptUpdateParamsMetadata,
+	scriptMeta *workers.ScriptUpdateParamsMetadata,
 	pct int,
 ) (fallbackToFull bool, err error) {
 	currentVersionID, hasLive, err := p.liveCanaryBaseVersion(ctx, workerName)
@@ -101,7 +95,8 @@ func (p *CloudflareProvider) deployCanaryVersion(
 		return true, nil
 	}
 
-	newVersionID, err := p.uploadWorkerVersionMultipart(ctx, workerName, bundlePath, wasmPaths, entryName, &scriptMeta)
+	newVersionID, err := p.uploadWorkerVersionMultipart(ctx, workerName, bundlePath, wasmPaths,
+		workerBundleEntryName, scriptMeta)
 	if err != nil {
 		return false, fmt.Errorf("upload canary version: %w", err)
 	}

@@ -48,7 +48,7 @@ func TestResolveHyperdriveOrigin_PostgresFullURL(t *testing.T) {
 	origin := dbTestURL("postgres", "neon_user", "s3cret", "ep-cool.us-east-2.aws.neon.tech:5432", "main") +
 		"?sslmode=require"
 
-	got, err := resolveHyperdriveOrigin(hyperdriveTestDecl("pesastream-db", origin, ""))
+	got, err := resolveHyperdriveOriginWithConfig(t.Context(), new(hyperdriveTestDecl("pesastream-db", origin, "")), nil)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestResolveHyperdriveOrigin_PostgresFullURL(t *testing.T) {
 
 func TestResolveHyperdriveOrigin_PostgresqlScheme(t *testing.T) {
 	// "postgresql://" should normalize to scheme "postgres".
-	got, err := resolveHyperdriveOrigin(hyperdriveTestDecl("db", dbTestURL("postgresql", "u", "p", "h.example", "dbname"), ""))
+	got, err := resolveHyperdriveOriginWithConfig(t.Context(), new(hyperdriveTestDecl("db", dbTestURL("postgresql", "u", "p", "h.example", "dbname"), "")), nil)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestResolveHyperdriveOrigin_PostgresqlScheme(t *testing.T) {
 }
 
 func TestResolveHyperdriveOrigin_MySQLDefaultPort(t *testing.T) {
-	got, err := resolveHyperdriveOrigin(hyperdriveTestDecl("db", dbTestURL("mysql", "root", "pw", "db.internal", "app"), ""))
+	got, err := resolveHyperdriveOriginWithConfig(t.Context(), new(hyperdriveTestDecl("db", dbTestURL("mysql", "root", "pw", "db.internal", "app"), "")), nil)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestResolveHyperdriveOrigin_MySQLDefaultPort(t *testing.T) {
 func TestResolveHyperdriveOrigin_OriginEnvFallback(t *testing.T) {
 	t.Setenv("NEON_TEST_URL", dbTestURL("postgres", "u", "p", "h", "d"))
 
-	got, err := resolveHyperdriveOrigin(hyperdriveTestDecl("db", "", "NEON_TEST_URL"))
+	got, err := resolveHyperdriveOriginWithConfig(t.Context(), new(hyperdriveTestDecl("db", "", "NEON_TEST_URL")), nil)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestResolveHyperdriveOrigin_DotenvFallbackWhenShellEnvEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := resolveHyperdriveOrigin(hyperdriveTestDecl("primary", "", "HYPERDRIVE_DOTENV_URL"))
+	got, err := resolveHyperdriveOriginWithConfig(t.Context(), new(hyperdriveTestDecl("primary", "", "HYPERDRIVE_DOTENV_URL")), nil)
 	if err != nil {
 		t.Fatalf("expected dotenv fallback to resolve origin: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestResolveHyperdriveOrigin_OriginLiteralBeatsEnv(t *testing.T) {
 
 	decl := hyperdriveTestDecl("db", dbTestURL("postgres", "lit_user", "lit_pw", "lit_host", "lit_db"), "NEON_TEST_URL")
 
-	got, err := resolveHyperdriveOrigin(decl)
+	got, err := resolveHyperdriveOriginWithConfig(t.Context(), &decl, nil)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestResolveHyperdriveOrigin_Errors(t *testing.T) {
 				t.Setenv(testCase.envName, testCase.envValue)
 			}
 
-			_, err := resolveHyperdriveOrigin(testCase.decl)
+			_, err := resolveHyperdriveOriginWithConfig(t.Context(), &testCase.decl, nil)
 			if err == nil {
 				t.Fatalf("want error containing %q, got nil", testCase.wantSub)
 			}
@@ -258,7 +258,7 @@ func TestResolveHyperdriveOrigin_Errors(t *testing.T) {
 }
 
 func TestResolveHyperdriveOrigin_InvalidURLDoesNotLeakPassword(t *testing.T) {
-	_, err := resolveHyperdriveOrigin(hyperdriveTestDecl("db", "postgres://u:pa%zzss@host/db", ""))
+	_, err := resolveHyperdriveOriginWithConfig(t.Context(), new(hyperdriveTestDecl("db", "postgres://u:pa%zzss@host/db", "")), nil)
 	if err == nil {
 		t.Fatal("want parse error")
 	}
@@ -340,7 +340,7 @@ func TestResolveSecretOrEnv(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveSecretOrEnv(tc.envName, tc.cfg)
+			got := resolveSecretOrEnv(t.Context(), tc.envName, tc.cfg)
 			if got != tc.want {
 				t.Errorf("resolveSecretOrEnv(%q) = %q, want %q", tc.envName, got, tc.want)
 			}
@@ -372,7 +372,7 @@ func TestSetHyperdriveOrigin(t *testing.T) {
 
 		decl := hyperdriveTestDecl("db", "", "")
 
-		clientID, err := setHyperdriveOrigin(&body, &decl, nil, &parsed)
+		clientID, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
 		if err != nil || clientID != "" {
 			t.Fatalf("got (%q, %v), want public origin", clientID, err)
 		}
@@ -397,7 +397,7 @@ func TestSetHyperdriveOrigin(t *testing.T) {
 		decl.AccessClientIDEnv = "HD_ACCESS_ID_W16"
 		decl.AccessClientSecretEnv = "HD_ACCESS_SECRET_W16"
 
-		clientID, err := setHyperdriveOrigin(&body, &decl, nil, &parsed)
+		clientID, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
 		if err != nil || clientID != "client-id" {
 			t.Fatalf("got (%q, %v), want client-id", clientID, err)
 		}
@@ -422,7 +422,7 @@ func TestSetHyperdriveOrigin(t *testing.T) {
 		decl.AccessClientIDEnv = "HD_ACCESS_ID_W16"
 		decl.AccessClientSecretEnv = "HD_ACCESS_SECRET_W16"
 
-		_, err := setHyperdriveOrigin(&body, &decl, nil, &parsed)
+		_, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
 		if !errors.Is(err, errHyperdriveAccessCredsIncomplete) {
 			t.Fatalf("got %v, want errHyperdriveAccessCredsIncomplete", err)
 		}
@@ -474,7 +474,7 @@ func TestEnsureHyperdriveWithHash_CreatesWhenMissing(t *testing.T) {
 		t.Errorf("configID = %q, want hd-new", configID)
 	}
 
-	wantHash, err := prov.computeHyperdriveConfigHash(nil, decl)
+	wantHash, err := prov.computeHyperdriveConfigHash(t.Context(), nil, &decl)
 	if err != nil || cfgHash != wantHash {
 		t.Errorf("hash = %q, want %q (err %v)", cfgHash, wantHash, err)
 	}
@@ -611,21 +611,21 @@ func TestComputeHyperdriveConfigHash(t *testing.T) {
 	prov := newOfflineCFTestProvider()
 	decl := hyperdriveTestDecl("app-db", dbTestURL("postgres", "u", "p", "h", "d"), "")
 
-	first, err := prov.computeHyperdriveConfigHash(nil, decl)
+	first, err := prov.computeHyperdriveConfigHash(t.Context(), nil, &decl)
 	if err != nil || first == "" {
 		t.Fatalf("got (%q, %v)", first, err)
 	}
 
 	decl.Caching = &config.CFHyperdriveCaching{Disabled: true, MaxAge: 0, StaleWhileRevalidate: 0}
 
-	second, err := prov.computeHyperdriveConfigHash(nil, decl)
+	second, err := prov.computeHyperdriveConfigHash(t.Context(), nil, &decl)
 	if err != nil || second == first {
 		t.Errorf("caching change must alter the hash: %q vs %q (err %v)", first, second, err)
 	}
 
 	t.Chdir(t.TempDir())
 
-	_, err = prov.computeHyperdriveConfigHash(nil, hyperdriveTestDecl("app-db", "", ""))
+	_, err = prov.computeHyperdriveConfigHash(t.Context(), nil, new(hyperdriveTestDecl("app-db", "", "")))
 	if !errors.Is(err, errHyperdriveOriginRequired) {
 		t.Errorf("got %v, want errHyperdriveOriginRequired", err)
 	}
@@ -650,7 +650,7 @@ func TestLookupStoredConfigHash(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(cfstate.Record{
+	manifest.SetRecord(&cfstate.Record{
 		Kind: "hyperdrive", Name: "app-db", ID: "hd-1", UpdatedAt: "", ConfigHash: "abc123",
 		Protected: false, Adopted: false, Jurisdiction: "", DeletedAt: "",
 	})

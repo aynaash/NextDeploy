@@ -271,8 +271,8 @@ func TestDeployCanaryVersion_ListErrorAborts(t *testing.T) {
 			mock.listStatus = status
 			provider := newWorkerAPITestProvider(t, mock)
 
-			fallback, err := provider.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil, "worker.mjs",
-				workers.ScriptUpdateParamsMetadata{}, 5)
+			fallback, err := provider.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil,
+				&workers.ScriptUpdateParamsMetadata{}, 5)
 			if err == nil || fallback {
 				t.Fatalf("status %d must abort the canary, got fallback=%v err=%v", status, fallback, err)
 			}
@@ -295,8 +295,8 @@ func TestDeployCanaryVersion_NoDeploymentFallsBackToFull(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			provider := newWorkerAPITestProvider(t, mock)
 
-			fallback, err := provider.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil, "worker.mjs",
-				workers.ScriptUpdateParamsMetadata{}, 5)
+			fallback, err := provider.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil,
+				&workers.ScriptUpdateParamsMetadata{}, 5)
 			if err != nil || !fallback {
 				t.Fatalf("a Worker with no deployment should fall back to a full upload, got fallback=%v err=%v",
 					fallback, err)

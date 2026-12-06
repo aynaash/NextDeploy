@@ -49,7 +49,7 @@ func TestFuncResourceDriver_NilFuncsAreNoOps(t *testing.T) {
 		t.Errorf("Apply = %v", err)
 	}
 
-	err = driver.Destroy(t.Context(), planTestRecord(""))
+	err = driver.Destroy(t.Context(), new(planTestRecord("")))
 	if err != nil {
 		t.Errorf("Destroy = %v", err)
 	}
@@ -93,7 +93,7 @@ func TestFuncResourceDriver_Delegates(t *testing.T) {
 		t.Errorf("Apply = %v", err)
 	}
 
-	err = driver.Destroy(t.Context(), planTestRecord("bucket-1"))
+	err = driver.Destroy(t.Context(), new(planTestRecord("bucket-1")))
 	if err != nil || destroyedID != "bucket-1" {
 		t.Errorf("Destroy = %v, destroyed %q", err, destroyedID)
 	}
@@ -203,7 +203,7 @@ func TestResourceDrivers_DestroyAndFindLive(t *testing.T) {
 	ids := map[string]string{"secrets_store": "store-1", "dispatch_namespace": "shop-tenants"}
 
 	for _, drv := range provider.resourceDrivers()[1:] {
-		err := drv.Destroy(t.Context(), planTestRecord(ids[drv.Kind()]))
+		err := drv.Destroy(t.Context(), new(planTestRecord(ids[drv.Kind()])))
 		if err != nil {
 			t.Errorf("%s destroy: %v", drv.Kind(), err)
 		}
