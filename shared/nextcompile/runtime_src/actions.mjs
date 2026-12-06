@@ -1,3 +1,4 @@
+// @ts-check
 // Server Actions POST dispatcher.
 //
 // Next's client posts to the action's originating page URL with:
@@ -16,33 +17,73 @@
 // Action results are returned as Flight when the compiled module or vendored
 // react-server-dom-webpack encoder is available; otherwise plain data falls
 // back to JSON. Flight action replies do not yet guarantee a page re-render.
+//
+// Everything about the request is untrusted: the Next-Action header, the
+// Content-Type, the body size and the form field names. Each is validated
+// here, at the layer that acts on it.
 
 import { runWithContext, createRequestContext } from "./context.mjs";
 import { serverError } from "./errors.mjs";
+
+/**
+ * @typedef {Record<string, unknown>} Env  Worker env bindings (opaque here).
+ * @typedef {{ waitUntil(promise: Promise<unknown>): void }} WaitUntilCtx
+ *   The part of the Worker's ExecutionContext used here.
+ * @typedef {{ module: string, export: string, runtime?: string }} ActionEntry
+ *   One action_manifest.json entry: the compiled page module that can load the
+ *   action, and the webpack moduleId of the action worker module.
+ * @typedef {{ actions?: Record<string, ActionEntry> }} ActionManifest
+ * @typedef {Record<string, () => Promise<unknown>>} ModuleLoaders
+ *   Compiled module path → lazy loader, emitted Go-side (dispatch.go).
+ * @typedef {import("./vendor/react-server-dom-webpack/server.edge.mjs").ClientManifest} ClientManifest
+ * @typedef {(model: unknown, webpackMap: ClientManifest) => unknown} FlightEncoder
+ *   renderToReadableStream from react-server-dom-webpack. Typed loosely on
+ *   the return side because it comes from a compiled module we can't vouch
+ *   for; encodeFlightReply checks the result is a stream.
+ * @typedef {{
+ *   loadClientManifest?: (() => Promise<unknown>) | null,
+ * }} StaticRouteEntry
+ * @typedef {{
+ *   staticTable?: Record<string, StaticRouteEntry>,
+ *   manifest?: { routes?: { isr?: Record<string, unknown> } },
+ *   warmISRPath?: (path: string, origin: string, env: Env, ctx: WaitUntilCtx, tables: ActionTables) => Promise<unknown>,
+ * }} ActionTables
+ * @typedef {{
+ *   responseHeaders: Headers,
+ *   setCookies: string[],
+ *   revalidatedPaths?: string[],
+ *   revalidatedTags?: string[],
+ * }} ActionRequestContext  The parts of context.mjs's RequestContext used here.
+ * @typedef {(...args: unknown[]) => unknown} ActionFn
+ * @typedef {string | File} FormValue  One FormData entry value.
+ */
 
 // Maximum request body size for action POSTs (2 MB). Large-body actions
 // are rare and exist mostly for file uploads, which should be routed
 // through a dedicated API route instead. This cap prevents malicious
 // clients from exhausting the Worker's memory budget with a huge form.
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-// BodyTooLargeError signals an oversized — or unbounded — action body so the
-// caller can map it to HTTP 413 instead of a generic 400. A missing
-// Content-Length is treated the same as "too large": multipart bodies are
-// buffered whole, so an unknown length can't be admitted safely.
+
+// BodyTooLargeError signals an action body over MAX_BODY_BYTES, either by its
+// declared Content-Length or by the bytes actually streamed, so the caller can
+// map it to HTTP 413 instead of a generic 400. A missing Content-Length is not
+// an error: the streaming cap in readBoundedBody still bounds the read.
 export class BodyTooLargeError extends Error {
+  /** @param {number} len bytes declared or read so far */
   constructor(len) {
-    super(
-      Number.isFinite(len)
-        ? `action body ${len} bytes exceeds ${MAX_BODY_BYTES}`
-        : `action body has no Content-Length (required for multipart, cap ${MAX_BODY_BYTES})`,
-    );
+    super(`action body ${String(len)} bytes exceeds ${String(MAX_BODY_BYTES)}`);
     this.name = "BodyTooLargeError";
+    /** @type {413} */
     this.status = 413;
   }
 }
+
 /**
  * Returns true when this request looks like a Server Action invocation.
  * Cheap — just a header + method check.
+ *
+ * @param {Request} request
+ * @returns {boolean}
  */
 export function isServerAction(request) {
   if (request.method !== "POST") return false;
@@ -54,15 +95,28 @@ export function isServerAction(request) {
  * returns true. Returns a Response.
  *
  * @param {Request} request
- * @param {Record<string,any>} env
- * @param {{ waitUntil: (p: Promise<any>) => void }} ctx
- * @param {{ actions: Record<string, { module, export, runtime }> }} actionManifest
- * @param {Record<string, () => Promise<any>>} moduleLoaders
+ * @param {Env} env
+ * @param {WaitUntilCtx | null | undefined} ctx  the Worker's ExecutionContext
+ * @param {ActionManifest | null | undefined} actionManifest
+ * @param {ModuleLoaders | null | undefined} moduleLoaders
  *   Map of compiled module path → lazy loader. Built Go-side and passed
  *   alongside the manifest; lets us dynamic-import by the exact module ID
  *   that server-reference-manifest recorded.
+ * @param {ActionTables} [tables]
+ * @param {() => Promise<FlightEncoder | null>} [loadFallbackEncoder]
+ *   Where to find a Flight encoder when the page module has none. Defaults to
+ *   the vendored react-server-dom-webpack build; tests inject a fake.
+ * @returns {Promise<Response>}
  */
-export async function handleServerAction(request, env, ctx, actionManifest, moduleLoaders, tables = undefined) {
+export async function handleServerAction(
+  request,
+  env,
+  ctx,
+  actionManifest,
+  moduleLoaders,
+  tables,
+  loadFallbackEncoder = loadVendoredFlightEncoder,
+) {
   const actionId = request.headers.get("next-action");
   if (!actionId) {
     return plainError(400, "Missing Next-Action header");
@@ -73,12 +127,16 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
     return plainError(403, "Origin does not match Host; Server Actions only accept same-origin POSTs");
   }
 
-  const entry = actionManifest?.actions?.[actionId];
+  // Own properties only: the manifest is a plain JSON object, so an id like
+  // "constructor" or "__proto__" would otherwise resolve to Object.prototype
+  // members and turn a 404 into a confusing 500.
+  const actions = actionManifest?.actions;
+  const entry = actions && Object.hasOwn(actions, actionId) ? actions[actionId] : undefined;
   if (!entry) {
     return plainError(404, `action ${actionId} not found in action_manifest`);
   }
 
-  const loader = moduleLoaders?.[entry.module];
+  const loader = moduleLoaders && Object.hasOwn(moduleLoaders, entry.module) ? moduleLoaders[entry.module] : undefined;
   if (typeof loader !== "function") {
     return plainError(500,
       `action ${actionId} references module ${entry.module} but no loader is wired.\n` +
@@ -93,12 +151,13 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
   // actions keyed by their actionId. So: require(moduleId)[actionId]. Verified
   // against real Next 14.2 + 15.1 builds.
   const fn = resolveActionFn(mod, entry.export, actionId);
-  if (typeof fn !== "function") {
+  if (!fn) {
     return plainError(500,
       `action ${actionId}: could not resolve from module ${entry.module} (moduleId ${entry.export}).\n` +
       "The compiled build may not expose __next_app__.require, or the action worker changed shape — verify the Next build output.");
   }
 
+  /** @type {unknown[]} */
   let args;
   try {
     args = await parseArgs(request);
@@ -106,13 +165,16 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
     if (err instanceof BodyTooLargeError) {
       return plainError(413, err.message);
     }
-    return plainError(400, "Failed to parse action body: " + (err?.message || String(err)));
+    return plainError(400, "Failed to parse action body: " + errorMessage(err));
   }
 
   const url = new URL(request.url);
+  /** @type {ActionRequestContext} */
   const reqCtx = createRequestContext(request, env, url, {}, ctx);
+  const fallbackEncoder = await loadFallbackEncoder();
 
   return runWithContext(reqCtx, async () => {
+    /** @type {unknown} */
     let result;
     try {
       result = await fn(...args);
@@ -127,12 +189,14 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
       return mergeContextHeaders(result, reqCtx);
     }
 
+    /** @type {ClientManifest} */
     let clientModules = {};
-    const routeEntry = tables?.staticTable?.[url.pathname];
-    if (typeof routeEntry?.loadClientManifest === "function") {
+    const staticTable = tables?.staticTable;
+    const routeEntry = staticTable && Object.hasOwn(staticTable, url.pathname) ? staticTable[url.pathname] : undefined;
+    const loadClientManifest = routeEntry?.loadClientManifest;
+    if (typeof loadClientManifest === "function") {
       try {
-        const cm = await routeEntry.loadClientManifest();
-        clientModules = cm?.default?.clientModules || cm?.clientModules || {};
+        clientModules = clientModulesOf(await loadClientManifest());
       } catch {
         // Fall back to empty clientModules
       }
@@ -145,7 +209,7 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
     // renderToReadableStream produces the `text/x-component` stream Next
     // expects. Falls back to JSON if the module doesn't expose the encoder or
     // the result shape can't be encoded.
-    const flight = encodeFlightReply(mod, result, clientModules);
+    const flight = encodeFlightReply(mod, result, clientModules, fallbackEncoder);
     if (flight) {
       const headers = new Headers({ "content-type": "text/x-component" });
       applyRevalidationHeaders(headers, reqCtx);
@@ -162,135 +226,264 @@ export async function handleServerAction(request, env, ctx, actionManifest, modu
   });
 }
 
+/**
+ * Re-render ISR pages the action revalidated, after the response is sent.
+ *
+ * @param {ActionRequestContext} reqCtx
+ * @param {Request} request
+ * @param {Env} env
+ * @param {WaitUntilCtx | null | undefined} ctx
+ * @param {ActionTables | undefined} tables
+ */
 function queueISRWarmups(reqCtx, request, env, ctx, tables) {
-  if (!reqCtx.revalidatedPaths?.length || typeof tables?.warmISRPath !== "function") return;
-  if (typeof ctx?.waitUntil !== "function") return;
+  const paths = reqCtx.revalidatedPaths ?? [];
+  const warm = tables?.warmISRPath;
+  if (paths.length === 0 || !tables || typeof warm !== "function") return;
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  const isr = tables.manifest?.routes?.isr ?? {};
   const origin = new URL(request.url).origin;
-  for (const path of new Set(reqCtx.revalidatedPaths)) {
-    if (tables.manifest?.routes?.isr?.[path]) {
-      ctx.waitUntil(tables.warmISRPath(path, origin, env, ctx, tables).catch(() => {}));
+  for (const path of new Set(paths)) {
+    if (Object.hasOwn(isr, path) && isr[path]) {
+      ctx.waitUntil(warm(path, origin, env, ctx, tables).catch(() => undefined));
     }
   }
 }
 
 // ── Action resolution + response encoding ────────────────────────────────────
 
-// pageExports unwraps CJS/ESM interop: the compiled page module is CommonJS, so
-// a dynamic import() lands its real exports under `.default`, while a require()
-// returns them directly. Return whichever object actually carries the Next
-// runtime surface (__next_app__ / renderToReadableStream).
+/**
+ * @param {unknown} v
+ * @returns {v is Record<string, unknown>}
+ */
+function isRecord(v) {
+  return (typeof v === "object" || typeof v === "function") && v !== null;
+}
+
+/**
+ * @param {unknown} v
+ * @returns {v is (...args: unknown[]) => unknown}
+ */
+function isCallable(v) {
+  return typeof v === "function";
+}
+
+/**
+ * pageExports unwraps CJS/ESM interop: the compiled page module is CommonJS, so
+ * a dynamic import() lands its real exports under `.default`, while a require()
+ * returns them directly. Return whichever object actually carries the Next
+ * runtime surface (__next_app__ / renderToReadableStream).
+ *
+ * @param {unknown} mod
+ * @returns {Record<string, unknown> | undefined}
+ */
 function pageExports(mod) {
-  if (!mod) return mod;
-  if (mod.__next_app__ || mod.renderToReadableStream) return mod;
-  const d = mod.default;
-  if (d && (d.__next_app__ || d.renderToReadableStream)) return d;
+  if (!isRecord(mod)) return undefined;
+  if (mod["__next_app__"] || mod["renderToReadableStream"]) return mod;
+  const d = mod["default"];
+  if (isRecord(d) && (d["__next_app__"] || d["renderToReadableStream"])) return d;
   return mod;
 }
 
-// resolveActionFn resolves a server action function from the loaded page module.
-// Next registers actions in a webpack worker module (keyed by its numeric
-// moduleId) that exports them keyed by actionId; the page module exposes the
-// webpack require as `__next_app__.require`. So: require(moduleId)[actionId].
-// Returns undefined when the shape isn't what we expect (caller 500s clearly).
+/**
+ * resolveActionFn resolves a server action function from the loaded page module.
+ * Next registers actions in a webpack worker module (keyed by its numeric
+ * moduleId) that exports them keyed by actionId; the page module exposes the
+ * webpack require as `__next_app__.require`. So: require(moduleId)[actionId].
+ * Returns undefined when the shape isn't what we expect (caller 500s clearly).
+ *
+ * @param {unknown} mod the loaded page module
+ * @param {string} moduleId webpack moduleId of the action worker module
+ * @param {string} actionId
+ * @returns {ActionFn | undefined}
+ */
 export function resolveActionFn(mod, moduleId, actionId) {
-  const req = pageExports(mod)?.__next_app__?.require;
-  if (typeof req !== "function") return undefined;
+  const nextApp = pageExports(mod)?.["__next_app__"];
+  const req = isRecord(nextApp) ? nextApp["require"] : undefined;
+  if (!isCallable(req)) return undefined;
+  /** @type {unknown} */
   let actionModule;
   try {
     actionModule = req(moduleId);
   } catch {
     return undefined;
   }
-  const fn = actionModule?.[actionId];
-  return typeof fn === "function" ? fn : undefined;
+  const fn = isRecord(actionModule) ? actionModule[actionId] : undefined;
+  return isCallable(fn) ? fn : undefined;
 }
 
+/** @type {Promise<FlightEncoder | null> | null} */
 let vendoredFlightEncoder = null;
-import("./vendor/react-server-dom-webpack/server.edge.mjs")
-  .then((v) => {
-    if (typeof v?.renderToReadableStream === "function") {
-      vendoredFlightEncoder = v.renderToReadableStream;
-    }
-  })
-  .catch(() => {});
 
-// encodeFlightReply encodes an action's return value as a Flight (RSC) stream
-// via the module's react-server-dom-webpack renderToReadableStream — the
-// `text/x-component` format Next's client decodes. Returns the stream, or null
-// when the encoder is unavailable / throws (caller falls back to JSON). An empty
-// client manifest is sufficient for plain-data results (the common case).
-export function encodeFlightReply(mod, result, clientModules = {}) {
-  const render = pageExports(mod)?.renderToReadableStream || vendoredFlightEncoder;
-  if (typeof render !== "function") return null;
+/**
+ * Load the vendored Flight encoder on first use and cache the outcome (a
+ * missing or broken vendor build caches as null). Loaded at request time, not
+ * at module scope: the first action request used to race a module-scope
+ * import() and could fall back to JSON before it settled.
+ *
+ * @returns {Promise<FlightEncoder | null>}
+ */
+function loadVendoredFlightEncoder() {
+  vendoredFlightEncoder ??= import("./vendor/react-server-dom-webpack/server.edge.mjs").then(
+    (/** @type {unknown} */ v) => {
+      const render = isRecord(v) ? v["renderToReadableStream"] : undefined;
+      return isCallable(render) ? render : null;
+    },
+    () => null,
+  );
+  return vendoredFlightEncoder;
+}
+
+/**
+ * encodeFlightReply encodes an action's return value as a Flight (RSC) stream
+ * via the module's react-server-dom-webpack renderToReadableStream — the
+ * `text/x-component` format Next's client decodes. Returns the stream, or null
+ * when no encoder is available, it throws, or it returns something that is not
+ * a stream (caller falls back to JSON). An empty client manifest is sufficient
+ * for plain-data results (the common case).
+ *
+ * @param {unknown} mod the loaded page module
+ * @param {unknown} result the action's return value
+ * @param {ClientManifest} [clientModules]
+ * @param {FlightEncoder | null} [fallbackEncoder] used when the module has none
+ * @returns {ReadableStream | null}
+ */
+export function encodeFlightReply(mod, result, clientModules = {}, fallbackEncoder = null) {
+  const own = pageExports(mod)?.["renderToReadableStream"];
+  const render = isCallable(own) ? own : fallbackEncoder;
+  if (!render) return null;
   try {
-    return render(result === undefined ? null : result, clientModules);
+    const stream = render(result === undefined ? null : result, clientModules);
+    return stream instanceof ReadableStream ? stream : null;
   } catch {
     return null;
   }
 }
 
+/**
+ * Pull the `clientModules` bundler config out of an imported client manifest
+ * JSON module (Next nests it under `.default` for import(), top level for
+ * require()). Anything else yields {}.
+ *
+ * @param {unknown} cm
+ * @returns {ClientManifest}
+ */
+function clientModulesOf(cm) {
+  if (!isRecord(cm)) return {};
+  const d = cm["default"];
+  const fromDefault = isRecord(d) ? d["clientModules"] : undefined;
+  const found = isRecord(fromDefault) ? fromDefault : cm["clientModules"];
+  // The JSON comes from Next's own build output; React reads it per client
+  // reference. Only the container shape is checked here.
+  return isRecord(found) ? /** @type {ClientManifest} */ (found) : {};
+}
+
 // ── Body parsing ─────────────────────────────────────────────────────────────
 
-// Exported so the body-size cap can be tested directly — it is the DoS guard
-// on the action path, and exercising it through handleServerAction would mean
-// standing up a whole manifest + module loader.
-export async function parseArgs(request) {
-  const contentType = (request.headers.get("content-type") || "").toLowerCase();
+/**
+ * The lower-cased MIME essence of a Content-Type ("type/subtype", no params).
+ *
+ * @param {string | null} contentType
+ * @returns {string}
+ */
+function mimeEssence(contentType) {
+  return (contentType ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
 
-  if (contentType.startsWith("multipart/form-data") || contentType.startsWith("application/x-www-form-urlencoded")) {
+/**
+ * Parse an action POST body into the argument list for the action.
+ *
+ * Exported so the body-size cap can be tested directly — it is the DoS guard
+ * on the action path, and exercising it through handleServerAction would mean
+ * standing up a whole manifest + module loader.
+ *
+ * @param {Request} request
+ * @returns {Promise<unknown[]>}
+ * @throws {BodyTooLargeError} body over MAX_BODY_BYTES
+ * @throws {TypeError} unsupported Content-Type, or a body the form parser rejects
+ * @throws {SyntaxError} malformed JSON body
+ * @throws {RangeError} out-of-range $ACTION_ARG_ index
+ */
+export async function parseArgs(request) {
+  const rawContentType = request.headers.get("content-type");
+  const contentType = mimeEssence(rawContentType);
+
+  if (contentType === "multipart/form-data" || contentType === "application/x-www-form-urlencoded") {
     // request.formData() buffers the WHOLE body with no cap — a large upload
     // would exhaust the isolate, the exact DoS MAX_BODY_BYTES exists to stop.
     // So read the body ourselves through the bounded reader first, then hand
     // the already-capped bytes to the form parser.
     const bytes = await readBoundedBody(request);
     const form = await new Response(bytes, {
-      headers: { "content-type": request.headers.get("content-type") },
+      headers: { "content-type": rawContentType ?? contentType },
     }).formData();
-    const args = formDataToArgs(form);
-    return Array.isArray(args) ? args : [args];
+    return formDataToArgs(form);
   }
 
-  if (contentType.startsWith("application/json")) {
+  if (contentType === "application/json") {
     const text = await readBoundedText(request);
+    /** @type {unknown} */
     const parsed = JSON.parse(text);
     // Next encodes JSON-action bodies as an array of args.
-    return Array.isArray(parsed) ? parsed : [parsed];
+    return asArgs(parsed);
   }
 
-  if (contentType.startsWith("text/plain") || contentType === "") {
+  if (contentType === "text/plain" || contentType === "") {
     const text = await readBoundedText(request);
     if (!text) return [];
     try {
+      /** @type {unknown} */
       const parsed = JSON.parse(text);
-      return Array.isArray(parsed) ? parsed : [parsed];
+      return asArgs(parsed);
     } catch {
       // Decode Flight-encoded stream arguments if present (e.g. 0:[arg1, arg2])
-      const flightMatch = /^0:(.*)$/m.exec(text);
-      if (flightMatch) {
+      const flightRow = /^0:(.*)$/m.exec(text)?.[1];
+      if (flightRow !== undefined) {
         try {
-          const parsed = JSON.parse(flightMatch[1]);
-          return Array.isArray(parsed) ? parsed : [parsed];
-        } catch {}
+          /** @type {unknown} */
+          const parsed = JSON.parse(flightRow);
+          return asArgs(parsed);
+        } catch {
+          // Not JSON either: pass the raw text through below.
+        }
       }
       return [text];
     }
   }
 
-  throw new Error(`unsupported content-type for Server Action: ${contentType}`);
+  throw new TypeError(`unsupported content-type for Server Action: ${contentType}`);
 }
 
-// readBoundedBody streams the request body and aborts as soon as it exceeds
-// MAX_BODY_BYTES.
-//
-// The cap has to be enforced DURING the read, not after. Awaiting
-// request.arrayBuffer() and then checking .byteLength has already allocated
-// whatever the client sent — the isolate is out of memory before the check
-// runs, which is precisely the DoS the cap exists to prevent.
-//
-// Content-Length, when present, is a free fast-path rejection: refuse an
-// oversized upload before reading a single byte. When it is absent (a chunked
-// upload, or a FormData body the runtime chose to stream) we do NOT reject —
-// that would break legitimate traffic — we just rely on the streaming cap.
+/**
+ * A JSON-decoded body as an argument list: arrays are the args, anything else
+ * is the single arg.
+ *
+ * @param {unknown} parsed
+ * @returns {unknown[]}
+ */
+function asArgs(parsed) {
+  if (!Array.isArray(parsed)) return [parsed];
+  /** @type {unknown[]} */
+  const args = parsed;
+  return args;
+}
+
+/**
+ * readBoundedBody streams the request body and aborts as soon as it exceeds
+ * MAX_BODY_BYTES.
+ *
+ * The cap has to be enforced DURING the read, not after. Awaiting
+ * request.arrayBuffer() and then checking .byteLength has already allocated
+ * whatever the client sent — the isolate is out of memory before the check
+ * runs, which is precisely the DoS the cap exists to prevent.
+ *
+ * Content-Length, when present, is a free fast-path rejection: refuse an
+ * oversized upload before reading a single byte. When it is absent (a chunked
+ * upload, or a FormData body the runtime chose to stream) we do NOT reject —
+ * that would break legitimate traffic — we just rely on the streaming cap.
+ *
+ * @param {Request} request
+ * @returns {Promise<Uint8Array>}
+ */
 async function readBoundedBody(request) {
   const declared = request.headers.get("content-length");
   if (declared !== null && declared !== "") {
@@ -303,21 +496,26 @@ async function readBoundedBody(request) {
   if (!request.body) return new Uint8Array(0);
 
   const reader = request.body.getReader();
+  /** @type {Uint8Array[]} */
   const chunks = [];
   let total = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const step = await reader.read();
+      if (step.done) break;
+      const value = /** @type {unknown} */ (step.value);
+      if (!(value instanceof Uint8Array)) {
+        throw new TypeError("request body yielded a non-byte chunk");
+      }
       total += value.byteLength;
       if (total > MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => undefined);
         throw new BodyTooLargeError(total);
       }
       chunks.push(value);
     }
   } finally {
-    reader.releaseLock?.();
+    reader.releaseLock();
   }
 
   const out = new Uint8Array(total);
@@ -329,52 +527,96 @@ async function readBoundedBody(request) {
   return out;
 }
 
+/**
+ * @param {Request} request
+ * @returns {Promise<string>}
+ */
 async function readBoundedText(request) {
   return new TextDecoder().decode(await readBoundedBody(request));
 }
 
+/**
+ * Turn a parsed action form into the action's argument list.
+ *
+ * `$ACTION_ARG_<n>` fields carry bound arguments (JSON when it parses, the raw
+ * value otherwise) and come first, in index order. Every other field, minus
+ * Next's `$ACTION_` / `1_$ACTION_` markers, is collapsed into one plain object
+ * that is passed last. Repeated keys become arrays (URLSearchParams semantics).
+ *
+ * Field names are attacker-chosen, so:
+ *   - the object is built from own properties only: a field called
+ *     "constructor" or "toString" used to merge with the inherited
+ *     Object.prototype member, and "__proto__" could swap the object's
+ *     prototype;
+ *   - a bound-argument index must be below the number of `$ACTION_ARG_`
+ *     fields: "$ACTION_ARG_4294967294" used to make a sparse array whose
+ *     spread allocated billions of slots and killed the isolate.
+ *
+ * @param {FormData} form
+ * @returns {unknown[]}
+ * @throws {RangeError} a bound-argument index out of range
+ */
 function formDataToArgs(form) {
-  // Check for Next.js bound arguments in form data ($ACTION_ARG_0, $ACTION_ARG_1, ...)
-  const boundArgs = [];
-  let hasBoundArgs = false;
+  /** @type {[number, FormValue][]} */
+  const bound = [];
+  /** @type {Map<string, FormValue | FormValue[]>} */
+  const fields = new Map();
+
   for (const [k, v] of form.entries()) {
     const m = /^\$ACTION_ARG_(\d+)$/.exec(k);
     if (m) {
-      hasBoundArgs = true;
-      try {
-        boundArgs[Number(m[1])] = JSON.parse(String(v));
-      } catch {
-        boundArgs[Number(m[1])] = v;
-      }
+      bound.push([Number(m[1]), v]);
+      continue;
     }
-  }
-
-  // Collapse form data into a plain object. Next's form-action wiring
-  // posts a FormData instance; handlers almost always receive it as a
-  // single FormData argument. But code that imports action helpers
-  // from Next's dev tools may send `1_$ACTION_ID_<id>` markers — we
-  // strip those and surface only user fields.
-  const out = {};
-  for (const [k, v] of form.entries()) {
+    // Strip Next's action markers and surface only user fields.
     if (k.startsWith("$ACTION_") || k.startsWith("1_$ACTION_")) continue;
-    // Repeated keys become arrays (matches URLSearchParams semantics).
-    if (out[k] === undefined) {
-      out[k] = v;
-    } else if (Array.isArray(out[k])) {
-      out[k].push(v);
+    const prev = fields.get(k);
+    if (prev === undefined) {
+      fields.set(k, v);
+    } else if (Array.isArray(prev)) {
+      prev.push(v);
     } else {
-      out[k] = [out[k], v];
+      fields.set(k, [prev, v]);
     }
   }
 
-  if (hasBoundArgs) {
-    return [...boundArgs, out];
+  // Object.fromEntries defines own data properties, so no key can reach the
+  // prototype chain.
+  /** @type {Record<string, FormValue | FormValue[]>} */
+  const out = Object.fromEntries(fields);
+  if (bound.length === 0) return [out];
+
+  /** @type {unknown[]} */
+  const args = [];
+  for (const [index, v] of bound) {
+    if (index >= bound.length) {
+      throw new RangeError(`$ACTION_ARG_ index ${String(index)} is out of range for ${String(bound.length)} bound arguments`);
+    }
+    args[index] = parseBoundArg(v);
   }
-  return out;
+  args.length = bound.length;
+  return [...args, out];
+}
+
+/**
+ * @param {FormValue} v
+ * @returns {unknown}
+ */
+function parseBoundArg(v) {
+  if (typeof v !== "string") return v;
+  try {
+    return /** @type {unknown} */ (JSON.parse(v));
+  } catch {
+    return v;
+  }
 }
 
 // ── CSRF ────────────────────────────────────────────────────────────────────
 
+/**
+ * @param {Request} request
+ * @returns {boolean}
+ */
 function originMatchesHost(request) {
   const origin = request.headers.get("origin");
   if (!origin) {
@@ -395,6 +637,38 @@ function originMatchesHost(request) {
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Percent-encode every byte of `s` outside printable ASCII so it is always a
+ * legal header value. revalidatePath() takes app-supplied paths; a path with a
+ * character above U+00FF or a control character made Headers.set throw a
+ * TypeError after the action had already run, turning a successful mutation
+ * into a 500. ASCII paths pass through unchanged.
+ *
+ * @param {string} s
+ * @returns {string}
+ */
+function headerSafe(s) {
+  if (/^[\x20-\x7e]*$/.test(s)) return s;
+  let out = "";
+  for (const b of new TextEncoder().encode(s)) {
+    out += b >= 0x20 && b <= 0x7e && b !== 0x25 ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return out;
+}
+
+/**
+ * @param {number} status
+ * @param {string} message
+ * @returns {Response}
+ */
 function plainError(status, message) {
   return new Response(message, {
     status,
@@ -402,13 +676,17 @@ function plainError(status, message) {
   });
 }
 
+/**
+ * @param {Response} response
+ * @param {ActionRequestContext} reqCtx
+ * @returns {Response}
+ */
 function mergeContextHeaders(response, reqCtx) {
   if (reqCtx.setCookies.length === 0 && [...reqCtx.responseHeaders.keys()].length === 0) {
     return response;
   }
   const merged = new Headers(response.headers);
-  for (const [k, v] of reqCtx.responseHeaders) merged.set(k, v);
-  for (const cookie of reqCtx.setCookies) merged.append("set-cookie", cookie);
+  applyContextHeaders(merged, reqCtx);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -416,17 +694,27 @@ function mergeContextHeaders(response, reqCtx) {
   });
 }
 
+/**
+ * @param {Headers} headers
+ * @param {ActionRequestContext} reqCtx
+ */
 function applyContextHeaders(headers, reqCtx) {
   for (const [k, v] of reqCtx.responseHeaders) headers.set(k, v);
   for (const cookie of reqCtx.setCookies) headers.append("set-cookie", cookie);
 }
 
+/**
+ * @param {Headers} headers
+ * @param {ActionRequestContext} reqCtx
+ */
 function applyRevalidationHeaders(headers, reqCtx) {
   applyContextHeaders(headers, reqCtx);
-  if (reqCtx.revalidatedPaths?.length > 0 || reqCtx.revalidatedTags?.length > 0) {
+  const paths = reqCtx.revalidatedPaths ?? [];
+  const tags = reqCtx.revalidatedTags ?? [];
+  if (paths.length > 0 || tags.length > 0) {
     headers.set("x-nextjs-revalidate", "1");
-    if (reqCtx.revalidatedPaths.length > 0) {
-      headers.set("x-nextcompile-revalidated-paths", reqCtx.revalidatedPaths.join(","));
+    if (paths.length > 0) {
+      headers.set("x-nextcompile-revalidated-paths", paths.map(headerSafe).join(","));
     }
     if (!headers.has("cache-control")) {
       headers.set("cache-control", "no-store, must-revalidate");
