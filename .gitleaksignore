@@ -1,1 +1,3 @@
 68d98d4782779f392b8ee86122f60415c5ed617a:shared/sensitive/sensitive_test.go:generic-api-key:45
+# Fake fixture in bridge.test.js (commit before the value was replaced with 'not-a-real-secret')
+27064cbee10c4f79a9600b1fe6ea3aa433c73d1c:internal/packaging/runtime/bridge.test.js:generic-api-key:455

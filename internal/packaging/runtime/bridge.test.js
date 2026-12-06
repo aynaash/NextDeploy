@@ -452,7 +452,7 @@ describe('proxyToServer', () => {
 
 describe('handleRevalidate', () => {
     const QUEUE = 'https://sqs.us-east-1.amazonaws.com/123/nextdeploy-app-revalidation.fifo';
-    const SECRET = 'reval-secret-0123456789abcdef';
+    const SECRET = 'not-a-real-secret';
 
     /**
      * @param {string} body
@@ -590,7 +590,7 @@ describe('handleRevalidate', () => {
 describe('handler', () => {
     test('routes POST /_nextdeploy/revalidate to the authenticated endpoint', async () => {
         const saved = process.env['ND_REVALIDATION_SECRET'];
-        process.env['ND_REVALIDATION_SECRET'] = 'reval-secret-0123456789abcdef';
+        process.env['ND_REVALIDATION_SECRET'] = 'not-a-real-secret';
         try {
             const res = await bridge.handler({
                 version: '2.0',
