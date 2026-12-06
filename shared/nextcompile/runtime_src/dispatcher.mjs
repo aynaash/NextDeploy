@@ -59,6 +59,8 @@ import { middlewareMatches } from "./middleware_match.mjs";
  * @property {boolean} [ppr]
  * @property {string} [compiled]
  * @property {() => Promise<CompiledModule>} load
+ * @property {(() => Promise<unknown>) | null} [loadClientManifest]  page entries: the client reference manifest
+ * @property {(() => Promise<unknown>)[]} [loadLayouts]  page entries: the layout chain, outermost first
  */
 
 /**
@@ -94,7 +96,7 @@ import { middlewareMatches } from "./middleware_match.mjs";
  * @property {{ tags?: Record<string, readonly string[] | null>, intervals?: Record<string, number> }} [isr]
  * @property {MiddlewareManifest | null} [middleware]
  * @property {MiddlewareManifest | null} [proxy]
- * @property {{ remotePatterns?: unknown, domains?: unknown, formats?: unknown, unoptimized?: boolean }} [images]
+ * @property {import("./image.mjs").ImagesConfig} [images]  Go: nextcompile.ManifestImages
  */
 
 /**
@@ -213,15 +215,16 @@ async function tryShortCircuits(request, env, ctx, pathname, tables) {
   if (tables.actionManifest && tables.actionLoaders && isServerAction(request)) {
     const actionTables = {
       ...tables,
+      // actions.mjs hands these same tables back as its fifth argument; use
+      // the closure's full DispatchTables instead of its narrower view.
       /**
        * @param {string} path
        * @param {string} origin
        * @param {WorkerEnv} e
        * @param {WorkerCtx} c
-       * @param {DispatchTables} t
        */
-      warmISRPath: (path, origin, e, c, t) =>
-        tryRouteDispatch(new Request(origin + path, { method: "GET" }), e, c, new URL(origin + path), path, t),
+      warmISRPath: (path, origin, e, c) =>
+        tryRouteDispatch(new Request(origin + path, { method: "GET" }), e, c, new URL(origin + path), path, tables),
     };
     return handleServerAction(request, env, ctx, tables.actionManifest, tables.actionLoaders, actionTables);
   }

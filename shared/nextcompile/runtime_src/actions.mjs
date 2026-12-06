@@ -169,7 +169,6 @@ export async function handleServerAction(
   }
 
   const url = new URL(request.url);
-  /** @type {ActionRequestContext} */
   const reqCtx = createRequestContext(request, env, url, {}, ctx);
   const fallbackEncoder = await loadFallbackEncoder();
 

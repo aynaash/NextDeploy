@@ -171,7 +171,6 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
 
   const url = new URL(request.url);
   const rawParams = routeCtx.params ?? {};
-  /** @type {RSCRequestContext} */
   const reqCtx = createRequestContext(request, env, url, rawParams, ctx);
 
   return await runWithContext(reqCtx, async () => {
