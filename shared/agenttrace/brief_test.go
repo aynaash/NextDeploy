@@ -114,7 +114,7 @@ func TestGenerateTakeoverBrief(t *testing.T) {
 				writeFile(t, filepath.Join(dir, name), body)
 			}
 
-			got, err := GenerateTakeoverBrief(root)
+			got, err := GenerateTakeoverBrief(t.Context(), root)
 			if err != nil || got != testCase.want {
 				t.Errorf("GenerateTakeoverBrief = %q, %v; want %q", got, err, testCase.want)
 			}
@@ -125,7 +125,7 @@ func TestGenerateTakeoverBrief(t *testing.T) {
 func TestGenerateTakeoverBriefFresh(t *testing.T) {
 	root := t.TempDir()
 
-	got, err := GenerateTakeoverBrief(root)
+	got, err := GenerateTakeoverBrief(t.Context(), root)
 	if err != nil {
 		t.Fatalf("GenerateTakeoverBrief: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestGenerateTakeoverBriefFresh(t *testing.T) {
 }
 
 func TestGenerateTakeoverBriefError(t *testing.T) {
-	_, err := GenerateTakeoverBrief(fileProjectDir(t))
+	_, err := GenerateTakeoverBrief(t.Context(), fileProjectDir(t))
 	if err == nil {
 		t.Fatal("expected an error when no brief can be generated")
 	}
@@ -211,7 +211,7 @@ func TestFilesToOpen(t *testing.T) {
 
 func TestOpenTakeoverInEditor(t *testing.T) {
 	t.Run("no files", func(t *testing.T) {
-		err := OpenTakeoverInEditor(t.TempDir(), "true")
+		err := OpenTakeoverInEditor(t.Context(), t.TempDir(), "true")
 		if !errors.Is(err, errNoModifiedFiles) {
 			t.Errorf("err = %v, want errNoModifiedFiles", err)
 		}
@@ -228,7 +228,7 @@ func TestOpenTakeoverInEditor(t *testing.T) {
 		t.Setenv("EDITOR", "")
 		t.Setenv("PATH", t.TempDir())
 
-		err := OpenTakeoverInEditor(root, "")
+		err := OpenTakeoverInEditor(t.Context(), root, "")
 		if !errors.Is(err, errNoEditor) {
 			t.Errorf("err = %v, want errNoEditor", err)
 		}
@@ -241,7 +241,7 @@ func TestOpenTakeoverInEditor(t *testing.T) {
 				t.Skipf("%s not on PATH", editor)
 			}
 
-			err = OpenTakeoverInEditor(root, editor)
+			err = OpenTakeoverInEditor(t.Context(), root, editor)
 			if (err != nil) != (editor == "false") {
 				t.Errorf("OpenTakeoverInEditor(%s) err = %v", editor, err)
 			}

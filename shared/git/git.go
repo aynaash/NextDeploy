@@ -28,9 +28,9 @@ type RepositoryInfo struct {
 	IsDirty    bool
 }
 
-func GetRepositoryInfo() (*RepositoryInfo, error) {
-	ctx := context.Background()
-
+// GetRepositoryInfo reads the short commit hash, branch and dirty state of
+// the repository in the working directory. ctx cancels the git processes.
+func GetRepositoryInfo(ctx context.Context) (*RepositoryInfo, error) {
 	hash, err := exec.CommandContext(ctx, "git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return nil, fmt.Errorf("git rev-parse --short HEAD: %w", err)
@@ -54,13 +54,13 @@ func GetRepositoryInfo() (*RepositoryInfo, error) {
 	}, nil
 }
 
-func GetCurrentBranch() (string, error) {
+func GetCurrentBranch(ctx context.Context) (string, error) {
 	_, err := exec.LookPath("git")
 	if err != nil {
 		return "", ErrGitNotFound
 	}
 
-	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--abbrev-ref", "HEAD")
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--abbrev-ref", "HEAD")
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -75,8 +75,8 @@ func GetCurrentBranch() (string, error) {
 	return branch, nil
 }
 
-func GetSecondLatestCommitHash() (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", "log", "--pretty=format:%H", "-n", "2")
+func GetSecondLatestCommitHash(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "log", "--pretty=format:%H", "-n", "2")
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -97,8 +97,8 @@ func secondLine(output string) (string, error) {
 	return commits[1], nil
 }
 
-func GetSecondLatestCommitHashAlt() (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "HEAD~1")
+func GetSecondLatestCommitHashAlt(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD~1")
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -108,8 +108,8 @@ func GetSecondLatestCommitHashAlt() (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-func GetCommitHash() (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--short=7", "HEAD")
+func GetCommitHash(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--short=7", "HEAD")
 
 	var out bytes.Buffer
 
@@ -125,8 +125,8 @@ func GetCommitHash() (string, error) {
 
 // IsDirty reports whether the working tree has uncommitted changes. Outside a
 // repository (or without git) it reports false.
-func IsDirty() bool {
-	cmd := exec.CommandContext(context.Background(), "git", "status", "--porcelain")
+func IsDirty(ctx context.Context) bool {
+	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain")
 
 	var out bytes.Buffer
 
@@ -140,8 +140,8 @@ func IsDirty() bool {
 	return out.Len() > 0
 }
 
-func GetGitCommitHash() (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "HEAD")
+func GetGitCommitHash(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
 
 	var out bytes.Buffer
 

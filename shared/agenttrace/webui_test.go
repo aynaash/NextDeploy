@@ -98,7 +98,7 @@ func TestStatusPayload(t *testing.T) {
 	checkpoint := sampleCheckpoint()
 	writeCheckpoint(t, dir, &checkpoint)
 
-	err := RecordEvent(root, shipEvent("https://live.dev"))
+	err := RecordEvent(root, shipEventPtr("https://live.dev"))
 	if err != nil {
 		t.Fatalf("RecordEvent: %v", err)
 	}

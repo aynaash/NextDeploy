@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -71,8 +72,8 @@ func newTraceStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   cmdStatus,
 		Short: "Show active agent session, modified files, and deployment state",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			brief, err := agenttrace.GenerateTakeoverBrief(traceProjectDir)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			brief, err := agenttrace.GenerateTakeoverBrief(cmd.Context(), traceProjectDir)
 			if err != nil {
 				fmt.Printf("%s Could not read agent trace: %v\n", errorMsg("✗"), err)
 
@@ -92,8 +93,8 @@ func newTraceCheckpointCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "checkpoint",
 		Short: "Snapshot agent thought process, intent, and git diffs to .nextdeploy/trace/",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return runTraceCheckpoint(opts, args)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runTraceCheckpoint(cmd.Context(), opts, args)
 		},
 	}
 
@@ -106,7 +107,7 @@ func newTraceCheckpointCmd() *cobra.Command {
 	return cmd
 }
 
-func runTraceCheckpoint(opts traceCheckpointOptions, args []string) error {
+func runTraceCheckpoint(ctx context.Context, opts traceCheckpointOptions, args []string) error {
 	agentName := opts.agent
 	if agentName == "" {
 		agentName = traceDefaultAgent
@@ -139,7 +140,7 @@ func runTraceCheckpoint(opts traceCheckpointOptions, args []string) error {
 		UnfinishedWork: opts.unfinished,
 	}
 
-	err := agenttrace.SaveCheckpoint(traceProjectDir, checkpoint)
+	err := agenttrace.SaveCheckpoint(ctx, traceProjectDir, &checkpoint)
 	if err != nil {
 		fmt.Printf("%s Failed to save checkpoint: %v\n", errorMsg("✗"), err)
 
@@ -161,8 +162,8 @@ func newTraceTakeoverCmd() *cobra.Command {
 		Use:     traceTakeoverName,
 		Aliases: []string{"handoff"},
 		Short:   "Print scannable Developer Takeover Brief and optionally open touched files in $EDITOR",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runTraceTakeover(opts)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runTraceTakeover(cmd.Context(), opts)
 		},
 	}
 
@@ -179,8 +180,8 @@ func newTraceTakeoverAliasCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   traceTakeoverName,
 		Short: "Print Developer Takeover Brief and optionally open touched files in $EDITOR",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runTraceTakeover(opts)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runTraceTakeover(cmd.Context(), opts)
 		},
 	}
 
@@ -195,8 +196,8 @@ func traceAddTakeoverFlags(cmd *cobra.Command, opts *traceTakeoverOptions) {
 	cmd.Flags().StringVar(&opts.editor, "editor", "", traceEditorUsage)
 }
 
-func runTraceTakeover(opts traceTakeoverOptions) error {
-	brief, err := agenttrace.GenerateTakeoverBrief(traceProjectDir)
+func runTraceTakeover(ctx context.Context, opts traceTakeoverOptions) error {
+	brief, err := agenttrace.GenerateTakeoverBrief(ctx, traceProjectDir)
 	if err != nil {
 		fmt.Printf("%s Could not read takeover brief: %v\n", errorMsg("✗"), err)
 
@@ -208,7 +209,7 @@ func runTraceTakeover(opts traceTakeoverOptions) error {
 	if opts.open {
 		fmt.Println(command("→ Opening modified files in editor..."))
 
-		err = agenttrace.OpenTakeoverInEditor(traceProjectDir, opts.editor)
+		err = agenttrace.OpenTakeoverInEditor(ctx, traceProjectDir, opts.editor)
 		if err != nil {
 			fmt.Printf("%s Error opening editor: %v\n", warning("!"), err)
 		}
@@ -260,8 +261,8 @@ func newTraceResumeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resume",
 		Short: "Resume the session in another AI agent without losing context",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runTraceResume(targetAgent)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runTraceResume(cmd.Context(), targetAgent)
 		},
 	}
 
@@ -271,7 +272,7 @@ func newTraceResumeCmd() *cobra.Command {
 	return cmd
 }
 
-func runTraceResume(targetAgent string) error {
+func runTraceResume(ctx context.Context, targetAgent string) error {
 	if targetAgent == "" {
 		targetAgent = traceDefaultResumeAgent
 	}
@@ -286,7 +287,7 @@ func runTraceResume(targetAgent string) error {
 
 	// Without git (or outside a repo) the prompt still goes out, just with no
 	// file list; say why on stderr so the prompt on stdout stays clean.
-	modFiles, gitErr := agenttrace.GetGitModifiedFiles(traceProjectDir)
+	modFiles, gitErr := agenttrace.GetGitModifiedFiles(ctx, traceProjectDir)
 	if gitErr != nil {
 		fmt.Fprintf(os.Stderr, "%s Could not list modified files: %v\n", warning("!"), gitErr)
 	}

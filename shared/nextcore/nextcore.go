@@ -2,6 +2,7 @@
 package nextcore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -224,7 +225,7 @@ func collectMetadataInputs(project metadataProject, source buildMetadataSource) 
 
 // resolveReleaseCommit returns the commit every release is tagged with.
 func resolveReleaseCommit() (string, error) {
-	gitCommit, err := git.GetCommitHash()
+	gitCommit, err := git.GetCommitHash(context.Background())
 	if err != nil {
 		// Each release is tagged with its commit (rollback --to, build cache).
 		err = fmt.Errorf("NextDeploy needs a git repository with at least one commit, "+
@@ -265,7 +266,7 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 		StaticAssets:     inputs.staticAssets,
 		GitCommit:        inputs.gitCommit,
 		AssetVersion:     "",
-		GitDirty:         git.IsDirty(),
+		GitDirty:         git.IsDirty(context.Background()),
 		GeneratedAt:      time.Now().Format(time.RFC3339),
 		PackageManager:   inputs.project.packageManager,
 		OutputMode:       inputs.outputMode,
@@ -603,7 +604,7 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 		return fmt.Errorf("failed to parse build lock: %w", err)
 	}
 
-	currentCommit, err := git.GetCommitHash()
+	currentCommit, err := git.GetCommitHash(context.Background())
 	if err != nil {
 		NextCoreLogger.Error("Failed to get current git commit: %v", err)
 
@@ -616,7 +617,7 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 		return fmt.Errorf("%w: expected %s, got %s", errBuildLockCommitMismatch, lock.GitCommit, currentCommit)
 	}
 
-	if git.IsDirty() && !lock.GitDirty {
+	if git.IsDirty(context.Background()) && !lock.GitDirty {
 		return errBuildLockDirtyMismatch
 	}
 

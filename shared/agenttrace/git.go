@@ -18,14 +18,15 @@ const (
 	renameArrow = "->"
 )
 
-// GetGitModifiedFiles parses `git status --porcelain` to return changed file paths.
-func GetGitModifiedFiles(projectDir string) ([]string, error) {
-	return gitModifiedFiles(context.Background(), projectDir)
+// GetGitModifiedFiles parses `git status --porcelain` to return changed file
+// paths. ctx cancels the git process.
+func GetGitModifiedFiles(ctx context.Context, projectDir string) ([]string, error) {
+	return gitModifiedFiles(ctx, projectDir)
 }
 
-// GetGitBranch returns the current active git branch.
-func GetGitBranch(projectDir string) (string, error) {
-	return gitBranch(context.Background(), projectDir)
+// GetGitBranch returns the current active git branch. ctx cancels the git process.
+func GetGitBranch(ctx context.Context, projectDir string) (string, error) {
+	return gitBranch(ctx, projectDir)
 }
 
 func gitModifiedFiles(ctx context.Context, projectDir string) ([]string, error) {

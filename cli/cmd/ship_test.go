@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -215,7 +216,7 @@ func TestShipTraceStartAndOutcome(t *testing.T) {
 
 	// No trace dir: nothing is recorded.
 	run.traceStart(cfg)
-	run.traceOutcome(shipHandoffEvent(shipEventSuccess, targetVPS, envProduction), shipBriefSuccess, nil)
+	run.traceOutcome(t.Context(), shipHandoffEvent(shipEventSuccess, targetVPS, envProduction), shipBriefSuccess, nil)
 
 	_, err := os.Stat(agenttrace.NextDeployTraceDir)
 	if !os.IsNotExist(err) {
@@ -235,7 +236,7 @@ func TestShipTraceStartAndOutcome(t *testing.T) {
 	}
 
 	run.traceStart(cfg)
-	run.traceOutcome(shipHandoffEvent(shipEventSuccess, targetVPS, envProduction), shipBriefSuccess, nil)
+	run.traceOutcome(t.Context(), shipHandoffEvent(shipEventSuccess, targetVPS, envProduction), shipBriefSuccess, nil)
 
 	if !strings.Contains(logBuf.String(), "Agent Trace Active") {
 		t.Errorf("log should name the active agent session: %q", logBuf.String())
@@ -248,6 +249,57 @@ func TestShipTraceStartAndOutcome(t *testing.T) {
 
 	if len(entries) < 2 {
 		t.Errorf("trace dir should hold the checkpoint plus recorded events, has %d entries", len(entries))
+	}
+}
+
+// TestShipTraceOutcomeAfterCancel checks that a cancelled run (Ctrl-C, upload
+// timeout) still writes a brief that lists the modified files.
+func TestShipTraceOutcomeAfterCancel(t *testing.T) {
+	_, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+
+	rootTestProject(t, "")
+
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "no-global-config"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+
+	out, err := exec.CommandContext(t.Context(), "git", "init", "-q").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+
+	err = os.MkdirAll(agenttrace.NextDeployTraceDir, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile("page.tsx", []byte("x"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	run, _, _ := shipTestRunWith(shipTestNoFlags())
+	run.traceOutcome(ctx, shipHandoffEvent(shipEventDeployError, targetVPS, envProduction),
+		shipBriefDeployFailed, context.Canceled)
+
+	brief, err := os.ReadFile(filepath.Join(agenttrace.NextDeployTraceDir, agenttrace.TakeoverFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(brief), "page.tsx") {
+		t.Errorf("brief after cancel should still list modified files:\n%s", brief)
 	}
 }
 
@@ -556,7 +608,7 @@ func TestShipCheckArtifact(t *testing.T) {
 		t.Run(tcase.name, func(t *testing.T) {
 			run, logBuf, _ := shipTestRunWith(shipTestNoFlags())
 
-			got, checkErr := run.checkArtifact(shipTestVPSConfig("shop.example"), shipTestResult(tcase.tarball),
+			got, checkErr := run.checkArtifact(t.Context(), shipTestVPSConfig("shop.example"), shipTestResult(tcase.tarball),
 				shipVPSTarget{name: "production", host: "203.0.113.7"})
 			if (checkErr != nil) != tcase.wantErr {
 				t.Errorf("err = %v, wantErr %v", checkErr, tcase.wantErr)
@@ -578,7 +630,7 @@ func TestShipCheckArtifactDefaultsToAppTarball(t *testing.T) {
 
 	run, _, _ := shipTestRunWith(shipTestNoFlags())
 
-	_, err := run.checkArtifact(shipTestVPSConfig(""), shipTestResult(""), shipVPSTarget{name: "p", host: "h"})
+	_, err := run.checkArtifact(t.Context(), shipTestVPSConfig(""), shipTestResult(""), shipVPSTarget{name: "p", host: "h"})
 	if err == nil || !strings.Contains(run.rep.Error, "app.tar.gz not found") {
 		t.Errorf("err = %v, report error = %q", err, run.rep.Error)
 	}
@@ -592,7 +644,7 @@ func TestShipLogInputsCachedBuild(t *testing.T) {
 
 	var buf bytes.Buffer
 
-	shipLogInputs(rootTestLogger(&buf), shipTestVPSConfig("shop.example"), result,
+	shipLogInputs(t.Context(), rootTestLogger(&buf), shipTestVPSConfig("shop.example"), result,
 		shipVPSTarget{name: "production", host: "203.0.113.7"}, "app.tar.gz")
 
 	for _, want := range []string{"REUSED CACHED BUILD", "server   : production (203.0.113.7)", "domain   : shop.example"} {

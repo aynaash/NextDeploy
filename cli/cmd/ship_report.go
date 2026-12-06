@@ -66,7 +66,7 @@ type shipRun struct {
 // newShipRun starts a fresh report and, in --json mode, points os.Stdout at
 // stderr for the rest of the run. Build output, daemon streams and any stray
 // fmt.Print then land on stderr, and stdout carries only the final report.
-func newShipRun(opts shipOptions, log *shared.Logger) *shipRun {
+func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *shipRun {
 	run := &shipRun{
 		opts:    opts,
 		log:     log,
@@ -75,12 +75,12 @@ func newShipRun(opts shipOptions, log *shared.Logger) *shipRun {
 		jsonOut: os.Stdout,
 	}
 
-	commit, err := git.GetCommitHash()
+	commit, err := git.GetCommitHash(ctx)
 	if err == nil {
 		run.rep.GitCommit = commit
 	}
 
-	run.rep.GitDirty = git.IsDirty()
+	run.rep.GitDirty = git.IsDirty(ctx)
 
 	if opts.json {
 		run.jsonOut = os.Stdout

@@ -21,7 +21,7 @@ func TestTraceCheckpointThenResume(t *testing.T) {
 	var err error
 
 	stdout, _ := captureCmdStreams(t, func() {
-		err = runTraceCheckpoint(traceTestCheckpointOptions("", "write tests"), []string{"fix the build"})
+		err = runTraceCheckpoint(t.Context(), traceTestCheckpointOptions("", "write tests"), []string{"fix the build"})
 	})
 	wantExitCode(t, err, 0)
 
@@ -31,7 +31,7 @@ func TestTraceCheckpointThenResume(t *testing.T) {
 		}
 	}
 
-	stdout, stderr := captureCmdStreams(t, func() { err = runTraceResume("") })
+	stdout, stderr := captureCmdStreams(t, func() { err = runTraceResume(t.Context(), "") })
 	wantExitCode(t, err, 0)
 
 	for _, want := range []string{
@@ -57,7 +57,7 @@ func TestTraceCheckpointDefaultObjective(t *testing.T) {
 
 	var err error
 
-	stdout, _ := captureCmdStreams(t, func() { err = runTraceCheckpoint(opts, nil) })
+	stdout, _ := captureCmdStreams(t, func() { err = runTraceCheckpoint(t.Context(), opts, nil) })
 	wantExitCode(t, err, 0)
 
 	if !strings.Contains(stdout, "Objective: "+traceDefaultObjective) || !strings.Contains(stdout, "claude") {
@@ -70,7 +70,7 @@ func TestTraceResumeWithoutCheckpoint(t *testing.T) {
 
 	var err error
 
-	stdout, _ := captureCmdStreams(t, func() { err = runTraceResume("cursor") })
+	stdout, _ := captureCmdStreams(t, func() { err = runTraceResume(t.Context(), "cursor") })
 	wantExitCode(t, err, 1)
 
 	if !strings.Contains(stdout, "No checkpoint found") {
@@ -85,7 +85,7 @@ func TestTraceTakeoverPrintsBrief(t *testing.T) {
 
 	// --open with nothing modified reports the editor problem but still succeeds.
 	stdout, _ := captureCmdStreams(t, func() {
-		err = runTraceTakeover(traceTakeoverOptions{open: true, editor: "true"})
+		err = runTraceTakeover(t.Context(), traceTakeoverOptions{open: true, editor: "true"})
 	})
 	wantExitCode(t, err, 0)
 
@@ -98,6 +98,7 @@ func TestTraceStatusCommandPrintsBrief(t *testing.T) {
 	chdirWithNextDeployYAML(t, "")
 
 	cmd := newTraceStatusCmd()
+	cmd.SetContext(t.Context())
 
 	var err error
 
