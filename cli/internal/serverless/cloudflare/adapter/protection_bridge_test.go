@@ -1,100 +1,140 @@
 package adapter
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
-func TestBuildProtectionRuntime_NilWhenAbsent(t *testing.T) {
-	cases := []*config.NextDeployConfig{
-		nil,
-		{},
-		{Serverless: &config.ServerlessConfig{}},
-		{Serverless: &config.ServerlessConfig{Cloudflare: &config.CloudflareConfig{}}},
+func TestBuildProtectionRuntime_NoProtectionWhenAbsent(t *testing.T) {
+	t.Parallel()
+
+	withServerless := new(config.NextDeployConfig)
+	withServerless.Serverless = new(config.ServerlessConfig)
+
+	cases := map[string]*config.NextDeployConfig{
+		"nil config":               nil,
+		"empty config":             new(config.NextDeployConfig),
+		"serverless without cf":    withServerless,
+		"cloudflare without block": newCloudflareTestConfig("app", new(config.CloudflareConfig)),
 	}
-	for i, c := range cases {
-		rt, err := buildProtectionRuntime(c)
-		if err != nil {
-			t.Fatalf("case %d: %v", i, err)
+	for name, cfg := range cases {
+		runtime, err := buildProtectionRuntime(cfg)
+		if !errors.Is(err, errNoProtection) {
+			t.Fatalf("%s: err = %v, want errNoProtection", name, err)
 		}
 
-		if rt != nil {
-			t.Errorf("case %d: expected nil runtime, got %+v", i, rt)
+		if runtime != nil {
+			t.Errorf("%s: expected nil runtime, got %+v", name, runtime)
 		}
 	}
 }
 
 func TestBuildProtectionRuntime_MapsAllFields(t *testing.T) {
-	cfg := &config.NextDeployConfig{
-		Serverless: &config.ServerlessConfig{
-			Cloudflare: &config.CloudflareConfig{
-				Protection: &config.CFProtection{
-					Enabled:     true,
-					PublicPaths: []string{"/marketing/*"},
-					Deny:        []string{"6.6.6.6"},
-					Auth: &config.CFAuth{
-						SecretEnv:      "SESSION_KEY",
-						CookieName:     "sid",
-						LoginPath:      "/signin",
-						ProtectedPaths: []string{"/app/*"},
-					},
-					RateLimit: &config.CFRateLimit{
-						KVBinding:         "RL",
-						RequestsPerMinute: 30,
-						Paths:             []string{"/api/*"},
-					},
-				},
-			},
-		},
-	}
+	t.Parallel()
 
-	rt, err := buildProtectionRuntime(cfg)
+	prot := new(config.CFProtection)
+	prot.Enabled = true
+	prot.PublicPaths = []string{"/marketing/*"}
+	prot.Deny = []string{"6.6.6.6"}
+	prot.Auth = new(config.CFAuth)
+	prot.Auth.SecretEnv = "SESSION_KEY"
+	prot.Auth.CookieName = "sid"
+	prot.Auth.LoginPath = "/signin"
+	prot.Auth.ProtectedPaths = []string{"/app/*"}
+	prot.RateLimit = new(config.CFRateLimit)
+	prot.RateLimit.KVBinding = "RL"
+	prot.RateLimit.RequestsPerMinute = 30
+	prot.RateLimit.Paths = []string{"/api/*"}
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Protection = prot
+
+	runtime, err := buildProtectionRuntime(newCloudflareTestConfig("app", cfCfg))
 	if err != nil {
 		t.Fatalf("buildProtectionRuntime: %v", err)
 	}
 
-	if rt == nil {
+	if runtime == nil {
 		t.Fatal("expected non-nil runtime")
 	}
 
-	if rt.Auth == nil || rt.Auth.SecretEnv != "SESSION_KEY" || rt.Auth.CookieName != "sid" || rt.Auth.LoginPath != "/signin" {
-		t.Errorf("auth mapping wrong: %+v", rt.Auth)
+	auth := runtime.Auth
+	if auth == nil || auth.SecretEnv != "SESSION_KEY" || auth.CookieName != "sid" || auth.LoginPath != "/signin" {
+		t.Errorf("auth mapping wrong: %+v", auth)
 	}
 
-	if rt.RateLimit == nil || rt.RateLimit.KVBinding != "RL" || rt.RateLimit.RequestsPerMinute != 30 {
-		t.Errorf("rate-limit mapping wrong: %+v", rt.RateLimit)
+	if runtime.RateLimit == nil || runtime.RateLimit.KVBinding != "RL" || runtime.RateLimit.RequestsPerMinute != 30 {
+		t.Errorf("rate-limit mapping wrong: %+v", runtime.RateLimit)
 	}
 
-	if len(rt.Deny) != 1 || rt.Deny[0] != "6.6.6.6" {
-		t.Errorf("deny mapping wrong: %v", rt.Deny)
+	if len(runtime.Deny) != 1 || runtime.Deny[0] != "6.6.6.6" {
+		t.Errorf("deny mapping wrong: %v", runtime.Deny)
 	}
 
-	if !containsStr(rt.PublicPaths, "/marketing/*") || !containsStr(rt.PublicPaths, "/signin") {
-		t.Errorf("public paths missing custom/login entries: %v", rt.PublicPaths)
-	}
-}
-
-func TestBuildProtectionRuntime_DisabledReturnsNil(t *testing.T) {
-	cfg := &config.NextDeployConfig{
-		Serverless: &config.ServerlessConfig{
-			Cloudflare: &config.CloudflareConfig{
-				Protection: &config.CFProtection{Enabled: false, Auth: &config.CFAuth{}},
-			},
-		},
-	}
-
-	rt, err := buildProtectionRuntime(cfg)
-	if err != nil {
-		t.Fatalf("buildProtectionRuntime: %v", err)
-	}
-
-	if rt != nil {
-		t.Errorf("disabled protection should yield nil runtime, got %+v", rt)
+	if !slices.Contains(runtime.PublicPaths, "/marketing/*") || !slices.Contains(runtime.PublicPaths, "/signin") {
+		t.Errorf("public paths missing custom/login entries: %v", runtime.PublicPaths)
 	}
 }
 
-func containsStr(ss []string, want string) bool {
-	return slices.Contains(ss, want)
+func TestBuildProtectionRuntime_DisabledReturnsNoProtection(t *testing.T) {
+	t.Parallel()
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Protection = new(config.CFProtection)
+	cfCfg.Protection.Auth = new(config.CFAuth)
+
+	runtime, err := buildProtectionRuntime(newCloudflareTestConfig("app", cfCfg))
+	if !errors.Is(err, errNoProtection) {
+		t.Fatalf("err = %v, want errNoProtection", err)
+	}
+
+	if runtime != nil {
+		t.Errorf("disabled protection should yield nil runtime, got %+v", runtime)
+	}
+}
+
+func TestBuildProtectionRuntime_EnabledWithoutRulesKeepsErrorText(t *testing.T) {
+	t.Parallel()
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Protection = new(config.CFProtection)
+	cfCfg.Protection.Enabled = true
+
+	_, err := buildProtectionRuntime(newCloudflareTestConfig("app", cfCfg))
+	if err == nil || errors.Is(err, errNoProtection) {
+		t.Fatalf("expected a configuration error, got %v", err)
+	}
+
+	if !strings.HasPrefix(err.Error(), "protection config: ") || !strings.Contains(err.Error(), "no rules set") {
+		t.Fatalf("unexpected error text: %v", err)
+	}
+}
+
+func TestToProtectionConfig_CopiesOptionalBlocks(t *testing.T) {
+	t.Parallel()
+
+	prot := new(config.CFProtection)
+	prot.Allow = []string{"10.0.0.0/8"}
+	prot.TrustForwardedFor = true
+
+	out := toProtectionConfig(prot)
+	if out.Auth != nil || out.RateLimit != nil {
+		t.Fatalf("absent blocks must stay nil: %+v", out)
+	}
+
+	if !out.TrustForwardedFor || len(out.Allow) != 1 {
+		t.Fatalf("fields not copied: %+v", out)
+	}
+
+	prot.RateLimit = new(config.CFRateLimit)
+	prot.RateLimit.Binding = "RATE"
+
+	out = toProtectionConfig(prot)
+	if out.RateLimit == nil || out.RateLimit.Binding != "RATE" {
+		t.Fatalf("rate limit binding not copied: %+v", out.RateLimit)
+	}
 }

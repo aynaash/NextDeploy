@@ -111,15 +111,15 @@ const tpl = ` + "`literal require(notCalled)`" + `;`,
 		},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := patchDynamicRequires(tc.in)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := patchDynamicRequires(testCase.in)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			if got != tc.want {
-				t.Errorf("patchDynamicRequires mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, tc.want)
+			if got != testCase.want {
+				t.Errorf("patchDynamicRequires mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, testCase.want)
 			}
 		})
 	}
@@ -133,11 +133,11 @@ func TestPatchDynamicRequires_UnbalancedDelimitersError(t *testing.T) {
 		{name: "unbalanced require paren", in: `const m = require(modPath`},
 		{name: "unbalanced template interpolation", in: "const s = `${require(a)`"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := patchDynamicRequires(tc.in)
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := patchDynamicRequires(testCase.in)
 			if err == nil {
-				t.Fatalf("expected error for %s", tc.name)
+				t.Fatalf("expected error for %s", testCase.name)
 			}
 
 			if !strings.Contains(err.Error(), "unbalanced") {

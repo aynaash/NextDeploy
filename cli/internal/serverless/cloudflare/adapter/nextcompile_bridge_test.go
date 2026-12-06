@@ -6,42 +6,54 @@ import (
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
+// newRemotePattern returns an image remote pattern for protocol://hostname.
+func newRemotePattern(protocol, hostname string) nextcore.ImageRemotePattern {
+	var pattern nextcore.ImageRemotePattern
+
+	pattern.Protocol = protocol
+	pattern.Hostname = hostname
+
+	return pattern
+}
+
+// newMatcher returns a middleware matcher with pathname and pattern set.
+func newMatcher(pathname, pattern string) nextcore.MiddlewareRoute {
+	var matcher nextcore.MiddlewareRoute
+
+	matcher.Pathname = pathname
+	matcher.Pattern = pattern
+
+	return matcher
+}
+
+// newMiddleware returns a middleware config with the given matchers.
+func newMiddleware(path, runtime string, matchers ...nextcore.MiddlewareRoute) *nextcore.MiddlewareConfig {
+	mw := new(nextcore.MiddlewareConfig)
+	mw.Path = path
+	mw.Runtime = runtime
+	mw.Matchers = matchers
+
+	return mw
+}
+
 func TestToCompilePayload_MapsAllFields(t *testing.T) {
-	meta := &nextcore.NextCorePayload{
-		AppName:      "demo",
-		DistDir:      ".next",
-		OutputMode:   nextcore.OutputModeStandalone,
-		GitCommit:    "abc123",
-		AssetVersion: "content-hash-42",
-		NextBuildMetadata: nextcore.NextBuildMetadata{
-			BuildID:      "build-id-42",
-			HasAppRouter: true,
-		},
-		RouteInfo: nextcore.RouteInfo{
-			StaticRoutes:     []string{"/", "/about"},
-			DynamicRoutes:    []string{"/blog/[slug]"},
-			SSGRoutes:        map[string]string{"/about": "/about.html"},
-			ISRRoutes:        map[string]string{"/news": "/news.html"},
-			ISRDetail:        []nextcore.ISRRoute{{Path: "/news", Tags: []string{"t1"}, Revalidate: 60}},
-			APIRoutes:        []string{"/api/x"},
-			SSRRoutes:        []string{"/dashboard"},
-			MiddlewareRoutes: []string{"/"},
-			FallbackRoutes:   map[string]string{},
-		},
-		Middleware: &nextcore.MiddlewareConfig{
-			Path:    "middleware.ts",
-			Runtime: "edge",
-			Matchers: []nextcore.MiddlewareRoute{
-				{Pathname: "/api/:path*", Pattern: "^/api/.*"},
-			},
-		},
-		ImageConfig: &nextcore.ImageConfig{
-			RemotePatterns: []nextcore.ImageRemotePattern{{Protocol: "https", Hostname: "cdn.example.com"}},
-			Domains:        []string{"images.example.com"},
-			Formats:        []string{"image/avif"},
-			Unoptimized:    false,
-		},
-	}
+	meta := newStandaloneMeta("demo", "build-id-42")
+	meta.GitCommit = "abc123"
+	meta.AssetVersion = "content-hash-42"
+	meta.RouteInfo.StaticRoutes = []string{"/", "/about"}
+	meta.RouteInfo.DynamicRoutes = []string{"/blog/[slug]"}
+	meta.RouteInfo.SSGRoutes = map[string]string{"/about": "/about.html"}
+	meta.RouteInfo.ISRRoutes = map[string]string{"/news": "/news.html"}
+	meta.RouteInfo.ISRDetail = []nextcore.ISRRoute{{Path: "/news", Tags: []string{"t1"}, Revalidate: 60}}
+	meta.RouteInfo.APIRoutes = []string{"/api/x"}
+	meta.RouteInfo.SSRRoutes = []string{"/dashboard"}
+	meta.RouteInfo.MiddlewareRoutes = []string{"/"}
+	meta.RouteInfo.FallbackRoutes = map[string]string{}
+	meta.Middleware = newMiddleware("middleware.ts", "edge", newMatcher("/api/:path*", "^/api/.*"))
+	meta.ImageConfig = new(nextcore.ImageConfig)
+	meta.ImageConfig.RemotePatterns = []nextcore.ImageRemotePattern{newRemotePattern("https", "cdn.example.com")}
+	meta.ImageConfig.Domains = []string{"images.example.com"}
+	meta.ImageConfig.Formats = []string{"image/avif"}
 
 	got := toCompilePayload(meta, nil)
 
@@ -79,7 +91,7 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	}
 
 	if got.Routes.SSGRoutes["/about"] != "/about.html" {
-		t.Errorf("SSGRoutes lost entry")
+		t.Error("SSGRoutes lost entry")
 	}
 
 	if len(got.Routes.ISRDetail) != 1 || got.Routes.ISRDetail[0].Revalidate != 60 {
@@ -131,80 +143,103 @@ func TestToCompilePayload_NilSafe(t *testing.T) {
 }
 
 func TestToCompilePayload_NoMiddleware(t *testing.T) {
-	meta := &nextcore.NextCorePayload{
-		AppName: "nomw",
-		DistDir: ".next",
-	}
+	meta := newTestMeta("nomw")
+	meta.DistDir = ".next"
 
 	got := toCompilePayload(meta, nil)
 	if got.Middleware != nil {
 		t.Errorf("expected nil middleware when nextcore has none; got %+v", got.Middleware)
 	}
+
+	if got.Proxy != nil {
+		t.Errorf("expected nil proxy when nextcore has none; got %+v", got.Proxy)
+	}
+}
+
+func TestToCompilePayload_ForwardsProxyAndPublicFiles(t *testing.T) {
+	meta := newTestMeta("proxy-app")
+	meta.Proxy = newMiddleware("proxy.ts", "nodejs", newMatcher("/:path*", "^/.*"))
+	meta.StaticAssets = new(nextcore.StaticAssets)
+	meta.StaticAssets.PublicDir = make([]nextcore.StaticAsset, 2)
+	meta.StaticAssets.PublicDir[0].Path = "favicon.ico"
+	meta.StaticAssets.PublicDir[1].Path = "robots.txt"
+
+	got := toCompilePayload(meta, nil)
+	if got.Proxy == nil || got.Proxy.Path != "proxy.ts" || got.Proxy.Runtime != "nodejs" || len(got.Proxy.Matchers) != 1 {
+		t.Fatalf("proxy not forwarded: %+v", got.Proxy)
+	}
+
+	if len(got.PublicFiles) != 2 || got.PublicFiles[0] != "favicon.ico" || got.PublicFiles[1] != "robots.txt" {
+		t.Fatalf("public files not forwarded: %v", got.PublicFiles)
+	}
+}
+
+func TestPublicFileKeys_EmptyIsNil(t *testing.T) {
+	t.Parallel()
+
+	if got := publicFileKeys(nil); got != nil {
+		t.Errorf("nil assets: got %v", got)
+	}
+
+	if got := publicFileKeys(new(nextcore.StaticAssets)); got != nil {
+		t.Errorf("no public files: got %v", got)
+	}
 }
 
 func TestToCompilePayload_ForwardsNextConfig(t *testing.T) {
-	meta := &nextcore.NextCorePayload{
-		AppName:     "app",
-		BasePath:    "/docs",
-		AssetPrefix: "https://cdn.example.com",
-		I18n: &nextcore.I18nConfig{
-			Locales:         []string{"en", "fr"},
-			DefaultLocale:   "en",
-			LocaleDetection: true,
-		},
-		ImageConfig: &nextcore.ImageConfig{
-			Domains: []string{"img.example.com"},
-			RemotePatterns: []nextcore.ImageRemotePattern{
-				{Protocol: "https", Hostname: "cdn.example.com"},
-			},
-		},
+	meta := newTestMeta("app")
+	meta.BasePath = "/docs"
+	meta.AssetPrefix = "https://cdn.example.com"
+	meta.I18n = new(nextcore.I18nConfig)
+	meta.I18n.Locales = []string{"en", "fr"}
+	meta.I18n.DefaultLocale = "en"
+	meta.I18n.LocaleDetection = true
+	meta.ImageConfig = new(nextcore.ImageConfig)
+	meta.ImageConfig.Domains = []string{"img.example.com"}
+	meta.ImageConfig.RemotePatterns = []nextcore.ImageRemotePattern{newRemotePattern("https", "cdn.example.com")}
+
+	payload := toCompilePayload(meta, nil)
+
+	if payload.BasePath != "/docs" {
+		t.Errorf("BasePath = %q, want /docs", payload.BasePath)
 	}
 
-	p := toCompilePayload(meta, nil)
-
-	if p.BasePath != "/docs" {
-		t.Errorf("BasePath = %q, want /docs", p.BasePath)
+	if payload.AssetPrefix != "https://cdn.example.com" {
+		t.Errorf("AssetPrefix = %q, want https://cdn.example.com", payload.AssetPrefix)
 	}
 
-	if p.AssetPrefix != "https://cdn.example.com" {
-		t.Errorf("AssetPrefix = %q, want https://cdn.example.com", p.AssetPrefix)
+	if payload.I18n == nil || payload.I18n.DefaultLocale != "en" || len(payload.I18n.Locales) != 2 {
+		t.Fatalf("I18n not forwarded: %+v", payload.I18n)
 	}
 
-	if p.I18n == nil || p.I18n.DefaultLocale != "en" || len(p.I18n.Locales) != 2 {
-		t.Fatalf("I18n not forwarded: %+v", p.I18n)
-	}
-
-	if !p.I18n.LocaleDetection {
+	if !payload.I18n.LocaleDetection {
 		t.Error("LocaleDetection not forwarded")
 	}
 
-	if p.ImageConfig == nil || len(p.ImageConfig.RemotePatterns) != 1 {
-		t.Fatalf("ImageConfig not forwarded: %+v", p.ImageConfig)
+	if payload.ImageConfig == nil || len(payload.ImageConfig.RemotePatterns) != 1 {
+		t.Fatalf("ImageConfig not forwarded: %+v", payload.ImageConfig)
 	}
 
-	if p.ImageConfig.RemotePatterns[0].Hostname != "cdn.example.com" {
-		t.Errorf("remote pattern hostname = %q", p.ImageConfig.RemotePatterns[0].Hostname)
+	if payload.ImageConfig.RemotePatterns[0].Hostname != "cdn.example.com" {
+		t.Errorf("remote pattern hostname = %q", payload.ImageConfig.RemotePatterns[0].Hostname)
 	}
 }
 
 // A payload built from an app with no next.config (ParseNextConfigFile is
 // non-fatal and yields nil) must produce zero values, not a panic.
 func TestToCompilePayload_NilNextConfigProjectionIsSafe(t *testing.T) {
-	p := toCompilePayload(&nextcore.NextCorePayload{AppName: "app"}, nil)
-	if p.BasePath != "" || p.AssetPrefix != "" || p.I18n != nil || p.ImageConfig != nil {
-		t.Errorf("expected zero next.config projection, got %+v", p)
+	payload := toCompilePayload(newTestMeta("app"), nil)
+	if payload.BasePath != "" || payload.AssetPrefix != "" || payload.I18n != nil || payload.ImageConfig != nil {
+		t.Errorf("expected zero next.config projection, got %+v", payload)
 	}
 }
 
 func TestConvertMiddlewareMatchers_CarriesConditions(t *testing.T) {
-	in := []nextcore.MiddlewareRoute{{
-		Pathname: "/dashboard/:path*",
-		Pattern:  "^/dashboard/.*",
-		Has:      []nextcore.MiddlewareCondition{{Type: "header", Key: "x-env", Value: "prod"}},
-		Missing:  []nextcore.MiddlewareCondition{{Type: "cookie", Key: "session"}},
-	}}
+	matcher := newMatcher("/dashboard/:path*", "^/dashboard/.*")
+	matcher.Has = []nextcore.MiddlewareCondition{{Type: "header", Key: "x-env", Value: "prod"}}
+	matcher.Missing = []nextcore.MiddlewareCondition{{Type: "cookie", Key: "session", Value: ""}}
 
-	out := convertMiddlewareMatchers(in)
+	out := convertMiddlewareMatchers([]nextcore.MiddlewareRoute{matcher})
 
 	if len(out) != 1 {
 		t.Fatalf("want 1 matcher, got %d", len(out))
@@ -220,7 +255,7 @@ func TestConvertMiddlewareMatchers_CarriesConditions(t *testing.T) {
 }
 
 func TestConvertMiddlewareMatchers_NoConditionsStayNil(t *testing.T) {
-	out := convertMiddlewareMatchers([]nextcore.MiddlewareRoute{{Pathname: "/a"}})
+	out := convertMiddlewareMatchers([]nextcore.MiddlewareRoute{newMatcher("/a", "")})
 	if out[0].Has != nil || out[0].Missing != nil {
 		t.Errorf("expected nil condition slices, got %+v", out[0])
 	}
