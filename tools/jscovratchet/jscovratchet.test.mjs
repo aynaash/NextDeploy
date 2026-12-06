@@ -30,6 +30,22 @@ test("parseLcov reads per-file counts and relativizes absolute paths", () => {
   });
 });
 
+test("parseLcov merges several records for one file by line and branch", () => {
+  // Two module instances of x.mjs: each hit a different line and branch.
+  const one = "SF:/repo/x.mjs\nDA:1,3\nDA:2,0\nDA:3,0\nBRDA:1,0,0,2\nBRDA:1,0,1,0\nLF:3\nLH:1\nBRF:2\nBRH:1\nend_of_record\n";
+  const two = "SF:/repo/x.mjs\nDA:1,0\nDA:2,5\nDA:3,0\nBRDA:1,0,0,0\nBRDA:1,0,1,-\nLF:3\nLH:1\nBRF:2\nBRH:0\nend_of_record\n";
+  // Before the merge, the last record won: 1/3 lines, 0/2 branches.
+  assert.deepEqual(parseLcov(one + two, "/repo"), { "x.mjs": { lf: 3, lh: 2, brf: 2, brh: 1 } });
+  assert.deepEqual(parseLcov(two + one, "/repo"), { "x.mjs": { lf: 3, lh: 2, brf: 2, brh: 1 } });
+});
+
+test("parseLcov merges branches by line, since V8 block ids differ between records", () => {
+  // The same two branches on line 9, reported under different block ids.
+  const one = "SF:/repo/y.mjs\nDA:9,1\nBRDA:9,0,0,1\nBRDA:9,1,0,0\nend_of_record\n";
+  const two = "SF:/repo/y.mjs\nDA:9,1\nBRDA:9,4,0,1\nBRDA:9,5,0,0\nBRDA:12,6,0,1\nend_of_record\n";
+  assert.deepEqual(parseLcov(one + two, "/repo"), { "y.mjs": { lf: 1, lh: 1, brf: 3, brh: 2 } });
+});
+
 test("toBaseline computes per-file and total percentages", () => {
   const b = toBaseline({ "a.mjs": { lf: 10, lh: 5, brf: 4, brh: 1 }, "b.mjs": { lf: 10, lh: 10, brf: 0, brh: 0 } });
   assert.deepEqual(b.files["a.mjs"], { lines: 50, branches: 25 });

@@ -1,112 +1,112 @@
 {
   "total": {
-    "lines": 71.86,
-    "branches": 72.36
+    "lines": 98.26,
+    "branches": 90.05
   },
   "files": {
     "internal/packaging/runtime/bridge.js": {
-      "lines": 40.22,
-      "branches": 89.47
+      "lines": 98.78,
+      "branches": 88.5
     },
     "shared/nextcompile/runtime_src/actions.mjs": {
-      "lines": 79.54,
-      "branches": 59.22
+      "lines": 99.45,
+      "branches": 92
     },
     "shared/nextcompile/runtime_src/cache.mjs": {
-      "lines": 45.61,
-      "branches": 100
+      "lines": 99.32,
+      "branches": 54.87
     },
     "shared/nextcompile/runtime_src/context.mjs": {
-      "lines": 59.31,
-      "branches": 62.5
+      "lines": 99.36,
+      "branches": 96.24
     },
     "shared/nextcompile/runtime_src/dispatcher.mjs": {
-      "lines": 65.62,
-      "branches": 25.4
+      "lines": 96.72,
+      "branches": 92.64
     },
     "shared/nextcompile/runtime_src/errors.mjs": {
-      "lines": 84.85,
-      "branches": 50
+      "lines": 100,
+      "branches": 100
     },
     "shared/nextcompile/runtime_src/guard.mjs": {
-      "lines": 95.58,
-      "branches": 89.24
+      "lines": 99.77,
+      "branches": 95.82
     },
     "shared/nextcompile/runtime_src/image.mjs": {
-      "lines": 65.35,
-      "branches": 55.41
+      "lines": 98.79,
+      "branches": 92.86
     },
     "shared/nextcompile/runtime_src/metadata.mjs": {
-      "lines": 98.44,
-      "branches": 91.41
+      "lines": 100,
+      "branches": 96.69
     },
     "shared/nextcompile/runtime_src/middleware_match.mjs": {
-      "lines": 96.91,
-      "branches": 88.64
+      "lines": 98.68,
+      "branches": 96.3
     },
     "shared/nextcompile/runtime_src/next_shims/async_storages.mjs": {
-      "lines": 0,
+      "lines": 100,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/next_shims/cache.mjs": {
-      "lines": 0,
+      "lines": 100,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/next_shims/fast_set_immediate.mjs": {
-      "lines": 0,
-      "branches": 100
+      "lines": 98.2,
+      "branches": 84.62
     },
     "shared/nextcompile/runtime_src/next_shims/headers.mjs": {
-      "lines": 0,
+      "lines": 100,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/next_shims/server.mjs": {
-      "lines": 0,
+      "lines": 100,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/nextserver/builtin_registry.mjs": {
-      "lines": 81.63,
-      "branches": 51.11
+      "lines": 99.43,
+      "branches": 95.92
     },
     "shared/nextcompile/runtime_src/nextserver/cf_cache_handler.mjs": {
-      "lines": 85.55,
-      "branches": 65.33
+      "lines": 95.84,
+      "branches": 83.4
     },
     "shared/nextcompile/runtime_src/nextserver/http_bridge.mjs": {
-      "lines": 78.68,
-      "branches": 50
+      "lines": 95.65,
+      "branches": 82.91
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 82.54,
-      "branches": 71.76
+      "lines": 94.55,
+      "branches": 86.41
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_promises_shim.mjs": {
-      "lines": 0,
+      "lines": 100,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_shim.mjs": {
-      "lines": 68.83,
-      "branches": 62.96
+      "lines": 99.04,
+      "branches": 92.86
     },
     "shared/nextcompile/runtime_src/route_match.mjs": {
-      "lines": 86.21,
-      "branches": 90.91
+      "lines": 100,
+      "branches": 100
     },
     "shared/nextcompile/runtime_src/route_trie.mjs": {
-      "lines": 98.69,
-      "branches": 94.44
+      "lines": 100,
+      "branches": 98.33
     },
     "shared/nextcompile/runtime_src/rsc.mjs": {
-      "lines": 37.2,
-      "branches": 74
+      "lines": 98.51,
+      "branches": 85.33
     },
     "shared/nextcompile/runtime_src/serve.mjs": {
-      "lines": 90.98,
-      "branches": 87.5
+      "lines": 100,
+      "branches": 96.12
     },
     "shared/nextcompile/runtime_src/ssr.mjs": {
-      "lines": 89.94,
-      "branches": 85.57
+      "lines": 96.97,
+      "branches": 91.28
     }
   }
 }
