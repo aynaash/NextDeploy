@@ -22,6 +22,9 @@ import (
 //go:embed all:runtime_src
 var embeddedRuntime embed.FS
 
+// embeddedRuntimeRoot is the embed.FS directory holding the runtime sources.
+const embeddedRuntimeRoot = "runtime_src"
+
 // ExtractRuntime copies the embedded JS runtime into
 // <outDir>/_nextdeploy/runtime/. The target directory is created if it
 // doesn't exist; existing files are overwritten (every build regenerates).
@@ -30,47 +33,28 @@ var embeddedRuntime embed.FS
 // can include them in a build summary and hash for reproducibility.
 func ExtractRuntime(outDir string) ([]string, error) {
 	runtimeDir := filepath.Join(outDir, "_nextdeploy", "runtime")
-	if err := os.MkdirAll(runtimeDir, 0o750); err != nil {
+
+	err := os.MkdirAll(runtimeDir, compiledArtifactDirPerm)
+	if err != nil {
 		return nil, fmt.Errorf("mkdir runtime: %w", err)
 	}
 
 	var written []string
 
-	err := fs.WalkDir(embeddedRuntime, "runtime_src", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	err = fs.WalkDir(embeddedRuntime, embeddedRuntimeRoot, func(embedPath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
 
-		if d.IsDir() {
-			return nil
-		}
-
-		if isDevOnlyRuntimeFile(p) {
+		if entry.IsDir() || isDevOnlyRuntimeFile(embedPath) {
 			// Co-located *.test.mjs / *.dev.mjs are dev-only; never ship them
 			// in a Worker.
 			return nil
 		}
 
-		// Strip the embed prefix so "runtime_src/dispatcher.mjs" lands as
-		// "<runtimeDir>/dispatcher.mjs".
-		rel, err := filepath.Rel("runtime_src", p)
-		if err != nil {
-			return err
-		}
-
-		target := filepath.Join(runtimeDir, rel)
-
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-			return err
-		}
-
-		data, err := embeddedRuntime.ReadFile(p)
-		if err != nil {
-			return fmt.Errorf("read embedded %s: %w", p, err)
-		}
-
-		if err := os.WriteFile(target, data, 0o640); err != nil {
-			return fmt.Errorf("write %s: %w", target, err)
+		target, extractErr := extractRuntimeFile(runtimeDir, embedPath)
+		if extractErr != nil {
+			return extractErr
 		}
 
 		written = append(written, target)
@@ -78,10 +62,40 @@ func ExtractRuntime(outDir string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("extract embedded runtime: %w", err)
 	}
 
 	return written, nil
+}
+
+// extractRuntimeFile writes the embedded file at embedPath to the matching
+// location under runtimeDir and returns the target path. The embed prefix is
+// stripped so "runtime_src/dispatcher.mjs" lands as
+// "<runtimeDir>/dispatcher.mjs".
+func extractRuntimeFile(runtimeDir, embedPath string) (string, error) {
+	rel, err := filepath.Rel(embeddedRuntimeRoot, embedPath)
+	if err != nil {
+		return "", fmt.Errorf("relativize %s: %w", embedPath, err)
+	}
+
+	target := filepath.Join(runtimeDir, rel)
+
+	err = os.MkdirAll(filepath.Dir(target), compiledArtifactDirPerm)
+	if err != nil {
+		return "", fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
+	}
+
+	data, err := embeddedRuntime.ReadFile(embedPath)
+	if err != nil {
+		return "", fmt.Errorf("read embedded %s: %w", embedPath, err)
+	}
+
+	err = os.WriteFile(target, data, compiledArtifactFilePerm)
+	if err != nil {
+		return "", fmt.Errorf("write %s: %w", target, err)
+	}
+
+	return target, nil
 }
 
 // RuntimeSourceFiles returns the list of .mjs files bundled in the
@@ -90,23 +104,24 @@ func ExtractRuntime(outDir string) ([]string, error) {
 func RuntimeSourceFiles() ([]string, error) {
 	var out []string
 
-	err := fs.WalkDir(embeddedRuntime, "runtime_src", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	collect := func(embedPath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
 
-		if d.IsDir() {
-			return nil
-		}
-
-		if filepath.Ext(p) == ".mjs" && !isDevOnlyRuntimeFile(p) {
-			out = append(out, p)
+		if !entry.IsDir() && filepath.Ext(embedPath) == compiledMJSExtension && !isDevOnlyRuntimeFile(embedPath) {
+			out = append(out, embedPath)
 		}
 
 		return nil
-	})
+	}
 
-	return out, err
+	err := fs.WalkDir(embeddedRuntime, embeddedRuntimeRoot, collect)
+	if err != nil {
+		return out, fmt.Errorf("list embedded runtime: %w", err)
+	}
+
+	return out, nil
 }
 
 // isDevOnlyRuntimeFile reports whether p is a co-located dev-only file: a unit
@@ -114,6 +129,6 @@ func RuntimeSourceFiles() ([]string, error) {
 // module (*.dev.mjs, e.g. route_trie.dev.mjs). These are embedded by
 // `//go:embed all:` but must never be extracted into a deployed Worker or
 // counted in the runtime content hash.
-func isDevOnlyRuntimeFile(p string) bool {
-	return strings.HasSuffix(p, ".test.mjs") || strings.HasSuffix(p, ".dev.mjs")
+func isDevOnlyRuntimeFile(embedPath string) bool {
+	return strings.HasSuffix(embedPath, ".test.mjs") || strings.HasSuffix(embedPath, ".dev.mjs")
 }

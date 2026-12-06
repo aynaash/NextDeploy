@@ -47,17 +47,22 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 
 	outDir := filepath.Join(dir, ".nextdeploy-cf")
 
+	payload := newScannerTestPayload(".next", nil)
+	payload.AppName = "turbo-app"
+	payload.HasAppRouter = true
+	payload.BuildID = "turbo-build-123"
+
 	bundle, err := Compile(context.Background(), CompileOpts{
 		StandaloneDir: dir,
 		OutDir:        outDir,
 		Target:        TargetCloudflareWorker,
 		Engine:        EngineAuto,
-		Payload: Payload{
-			AppName:      "turbo-app",
-			DistDir:      ".next",
-			HasAppRouter: true,
-			BuildID:      "turbo-build-123",
-		},
+		Payload:       payload,
+		Protection:    nil,
+		Extensions:    nil,
+		VFSInclude:    nil,
+		Verbose:       false,
+		Log:           nil,
 	})
 	if err != nil {
 		t.Fatalf("Compile(nextserver): %v", err)
@@ -82,7 +87,7 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 	}
 
 	if strings.Contains(vfsSrc, ".nft.json") {
-		t.Errorf("vfs.mjs should skip .nft.json trace files")
+		t.Error("vfs.mjs should skip .nft.json trace files")
 	}
 
 	chunksBytes, err := os.ReadFile(bundle.ChunksPath) // #nosec G304
@@ -107,10 +112,10 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 	}
 
 	if !strings.Contains(string(entryBytes), "next/dist/server/next-server.js") {
-		t.Errorf("worker_entry.mjs should target next/dist/server/next-server.js")
+		t.Error("worker_entry.mjs should target next/dist/server/next-server.js")
 	}
 
 	if !strings.Contains(chunksSrc, `decodeURIComponent`) || !strings.Contains(chunksSrc, `file://`) {
-		t.Errorf("chunks.mjs normalizeModuleKey must decode file:// URLs for dynamic routes")
+		t.Error("chunks.mjs normalizeModuleKey must decode file:// URLs for dynamic routes")
 	}
 }

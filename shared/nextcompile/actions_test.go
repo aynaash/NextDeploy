@@ -20,21 +20,21 @@ func TestDetectServerActions_NodeOnly(t *testing.T) {
 			"encryption": { "key": "deadbeef" }
 		}`)
 
-	m, err := DetectServerActions(dir, ".next")
+	manifest, err := DetectServerActions(dir, ".next")
 	if err != nil {
 		t.Fatalf("DetectServerActions: %v", err)
 	}
 
-	if got := len(m.Actions); got != 2 {
+	if got := len(manifest.Actions); got != 2 {
 		t.Errorf("action count: got %d, want 2", got)
 	}
 
-	if m.Actions["abc123"].Export != "createPost" {
-		t.Errorf("abc123 export: %+v", m.Actions["abc123"])
+	if manifest.Actions["abc123"].Export != "createPost" {
+		t.Errorf("abc123 export: %+v", manifest.Actions["abc123"])
 	}
 
-	if m.Actions["abc123"].Runtime != ActionRuntimeNode {
-		t.Errorf("abc123 runtime: got %s", m.Actions["abc123"].Runtime)
+	if manifest.Actions["abc123"].Runtime != ActionRuntimeNode {
+		t.Errorf("abc123 runtime: got %s", manifest.Actions["abc123"].Runtime)
 	}
 }
 
@@ -97,14 +97,14 @@ func TestDetectServerActions_Stable(t *testing.T) {
 			"edge": {}
 		}`)
 
-	for i := range 5 {
-		m, err := DetectServerActions(dir, ".next")
+	for run := range 5 {
+		manifest, err := DetectServerActions(dir, ".next")
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if got := m.Actions["multi"].Module; got != "aaa-mod" {
-			t.Errorf("run %d picked %q, want aaa-mod", i, got)
+		if got := manifest.Actions["multi"].Module; got != "aaa-mod" {
+			t.Errorf("run %d picked %q, want aaa-mod", run, got)
 		}
 	}
 }
@@ -136,14 +136,14 @@ func TestDetectServerActions_StandaloneFlatLayout(t *testing.T) {
 
 func TestEmitActionManifest_RoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	m := &ActionManifest{
+	manifest := &ActionManifest{
 		SchemaVersion: actionManifestSchemaVersion,
 		Actions: map[string]Action{
 			"a1": {ID: "a1", Module: "mod-1", Export: "doThing", Runtime: ActionRuntimeNode},
 		},
 	}
 
-	path, err := EmitActionManifest(m, dir)
+	path, err := EmitActionManifest(manifest, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,9 @@ func TestEmitActionManifest_RoundTrip(t *testing.T) {
 	}
 
 	var back ActionManifest
-	if err := json.Unmarshal(data, &back); err != nil {
+
+	err = json.Unmarshal(data, &back)
+	if err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, data)
 	}
 
@@ -186,7 +188,9 @@ func TestEmitActionManifest_EmptyStillWritten(t *testing.T) {
 	}
 
 	var back ActionManifest
-	if err := json.Unmarshal(data, &back); err != nil {
+
+	err = json.Unmarshal(data, &back)
+	if err != nil {
 		t.Fatalf("invalid JSON: %v", err)
 	}
 
