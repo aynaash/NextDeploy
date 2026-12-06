@@ -1,3 +1,7 @@
+// Command imgopt is the AWS Lambda behind next/image on the serverless
+// target. It fetches a source image (from the S3 source bucket for relative
+// URLs, or from an allow-listed remote origin), resizes it to a configured
+// device width and returns it base64-encoded through API Gateway.
 package main
 
 import (
@@ -10,14 +14,15 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
@@ -27,6 +32,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
+// ImageOptConfig is the JSON shape of IMAGE_CONFIG_JSON.
 type ImageOptConfig struct {
 	AllowedDomains []string  `json:"allowed_domains"`
 	RemotePatterns []Pattern `json:"remote_patterns"`
@@ -35,6 +41,7 @@ type ImageOptConfig struct {
 	Formats        []string  `json:"formats"`
 }
 
+// Pattern is one next.config images.remotePatterns entry.
 type Pattern struct {
 	Protocol string `json:"protocol"`
 	Hostname string `json:"hostname"`
@@ -42,106 +49,172 @@ type Pattern struct {
 	Pathname string `json:"pathname"`
 }
 
-var (
-	sourceBucket string
-	imageConfig  ImageOptConfig
-	s3Client     *s3.Client
+const (
+	envSourceBucket   = "SOURCE_BUCKET"
+	envImageConfig    = "IMAGE_CONFIG_JSON"
+	envAllowedDomains = "ALLOWED_DOMAINS"
+
+	defaultQuality = 75
+	maxRedirects   = 10
+
+	// remoteFetchTimeout bounds the whole remote fetch (connect, headers and
+	// body). Next.js's own optimizer gives up on an upstream after 7s; without
+	// it a slow-drip origin holds the Lambda until its 30s timeout.
+	remoteFetchTimeout = 7 * time.Second
+	// maxRemoteImageBytes caps how much of a remote body is read, matching
+	// Next.js's default images.maximumResponseBody (50 MB).
+	maxRemoteImageBytes = 50 << 20
+
+	headerContentType  = "Content-Type"
+	headerCacheControl = "Cache-Control"
+	cacheImmutable     = "public, max-age=31536000, immutable"
+	mimeJPEG           = "image/jpeg"
+	mimePNG            = "image/png"
+	formatPNG          = "png"
 )
 
-func init() {
-	sourceBucket = os.Getenv("SOURCE_BUCKET")
+var (
+	errS3NotInitialized   = errors.New("s3 client is not initialized")
+	errDomainNotPermitted = errors.New("domain is not permitted")
+	errTooManyRedirects   = errors.New("stopped after 10 redirects")
+	errRedirectBlocked    = errors.New("redirect to disallowed domain blocked")
+	errUpstreamStatus     = errors.New("upstream returned an error status")
+	errImageTooLarge      = errors.New("remote image exceeds the size limit")
+)
 
-	if configJSON := os.Getenv("IMAGE_CONFIG_JSON"); configJSON != "" {
-		err := json.Unmarshal([]byte(configJSON), &imageConfig)
+// objectGetter is the slice of the S3 client imgopt uses, so tests can fake it.
+type objectGetter interface {
+	GetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
+}
+
+// optimizer holds everything one Lambda instance needs to serve requests.
+type optimizer struct {
+	cfg     ImageOptConfig
+	bucket  string
+	objects objectGetter // nil when the AWS config could not be loaded.
+	client  *http.Client
+}
+
+// newOptimizer builds an optimizer whose remote fetches only ever connect to
+// public addresses (see dialPublic).
+func newOptimizer(cfg *ImageOptConfig, bucket string, objects objectGetter) *optimizer {
+	opt := &optimizer{cfg: *cfg, bucket: bucket, objects: objects, client: nil}
+	opt.client = newRemoteClient(&opt.cfg, dialPublic, remoteFetchTimeout)
+
+	return opt
+}
+
+// loadImageConfig reads the optimizer config from the environment. A bad
+// IMAGE_CONFIG_JSON is reported and ignored, as it always has been.
+func loadImageConfig(getenv func(string) string) ImageOptConfig {
+	var cfg ImageOptConfig
+
+	if configJSON := getenv(envImageConfig); configJSON != "" {
+		err := json.Unmarshal([]byte(configJSON), &cfg)
 		if err != nil {
 			fmt.Printf("Warning: failed to parse IMAGE_CONFIG_JSON: %v\n", err)
 		}
 	}
 
 	// Fallback to legacy ALLOWED_DOMAINS.
-	if len(imageConfig.AllowedDomains) == 0 {
-		if dm := os.Getenv("ALLOWED_DOMAINS"); dm != "" {
-			imageConfig.AllowedDomains = strings.Split(dm, ",")
+	if len(cfg.AllowedDomains) == 0 {
+		if domains := getenv(envAllowedDomains); domains != "" {
+			cfg.AllowedDomains = strings.Split(domains, ",")
 		}
 	}
 
-	// Default device sizes if not configured.
-	if len(imageConfig.DeviceSizes) == 0 {
-		imageConfig.DeviceSizes = []int{640, 750, 828, 1080, 1200, 1920, 2048, 3840}
+	if len(cfg.DeviceSizes) == 0 {
+		cfg.DeviceSizes = defaultDeviceSizes()
 	}
 
-	cfg, err := config.LoadDefaultConfig(context.Background())
-	if err == nil {
-		s3Client = s3.NewFromConfig(cfg)
-	} else {
-		fmt.Printf("Warning: failed to initialize AWS config: %v\n", err)
-	}
+	return cfg
 }
 
-func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
+// defaultDeviceSizes mirrors Next.js's default images.deviceSizes.
+func defaultDeviceSizes() []int {
+	return []int{640, 750, 828, 1080, 1200, 1920, 2048, 3840}
+}
+
+// queryInt parses an optional integer query parameter. Missing or malformed
+// values read as 0, which callers treat as "not set".
+func queryInt(raw string) int {
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0
+	}
+
+	return value
+}
+
+func (o *optimizer) handle(
+	ctx context.Context, req *events.APIGatewayV2HTTPRequest,
+) (events.APIGatewayV2HTTPResponse, error) {
 	params := req.QueryStringParameters
 	rawURL := params["url"]
-	width, _ := strconv.Atoi(params["w"])
-	quality, _ := strconv.Atoi(params["q"])
+	width := queryInt(params["w"])
 
+	quality := queryInt(params["q"])
 	if quality == 0 {
-		quality = 75
+		quality = defaultQuality
 	}
 
 	if rawURL == "" {
-		return errResponse(400, "Missing 'url' parameter"), nil
+		return errResponse(http.StatusBadRequest, "Missing 'url' parameter"), nil
 	}
 
-	// Validate width against configured device sizes.
-	if width > 0 && len(imageConfig.DeviceSizes) > 0 {
-		validWidth := slices.Contains(imageConfig.DeviceSizes, width)
-		if !validWidth {
-			return errResponse(400, fmt.Sprintf("Invalid width %d", width)), nil
-		}
+	if width > 0 && len(o.cfg.DeviceSizes) > 0 && !slices.Contains(o.cfg.DeviceSizes, width) {
+		return errResponse(http.StatusBadRequest, fmt.Sprintf("Invalid width %d", width)), nil
 	}
 
-	// 1. Fetch source image.
-	src, format, err := fetchImage(ctx, rawURL)
+	src, format, err := o.fetchImage(ctx, rawURL)
 	if err != nil {
 		fmt.Printf("Error fetching image %s: %v\n", rawURL, err)
 
-		return errResponse(404, "could not fetch image"), nil
+		return errResponse(http.StatusNotFound, "could not fetch image"), nil
 	}
 
-	// 2. Resize to requested width, preserve aspect ratio.
 	if width > 0 {
 		src = resizeToWidth(src, width)
 	}
 
-	// 3. Encode (fallback to JPEG/PNG since pure go webp encoding is complex for this scope).
-	var buf bytes.Buffer
-
-	contentType := "image/jpeg"
-
-	// Fast safe pure go fallback.
-	if format == "png" {
-		contentType = "image/png"
-		err = png.Encode(&buf, src)
-	} else {
-		err = jpeg.Encode(&buf, src, &jpeg.Options{Quality: quality})
-	}
-
+	body, contentType, err := encodeImage(src, format, quality)
 	if err != nil {
 		fmt.Printf("Error encoding image: %v\n", err)
 
-		return errResponse(500, "could not encode image"), nil
+		return errResponse(http.StatusInternalServerError, "could not encode image"), nil
 	}
 
-	// 4. Return base64 body.
 	return events.APIGatewayV2HTTPResponse{
-		StatusCode:      200,
+		StatusCode:      http.StatusOK,
 		IsBase64Encoded: true,
 		Headers: map[string]string{
-			"Content-Type":  contentType,
-			"Cache-Control": "public, max-age=31536000, immutable",
+			headerContentType:  contentType,
+			headerCacheControl: cacheImmutable,
 		},
-		Body: base64.StdEncoding.EncodeToString(buf.Bytes()),
+		Body: base64.StdEncoding.EncodeToString(body),
 	}, nil
+}
+
+// encodeImage re-encodes img as PNG when the source was PNG and as JPEG
+// otherwise (pure-Go WebP encoding is out of scope here).
+func encodeImage(img image.Image, format string, quality int) (body []byte, contentType string, err error) {
+	var buf bytes.Buffer
+
+	if format == formatPNG {
+		err = png.Encode(&buf, img)
+		if err != nil {
+			return nil, "", fmt.Errorf("encode png: %w", err)
+		}
+
+		return buf.Bytes(), mimePNG, nil
+	}
+
+	err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality})
+	if err != nil {
+		return nil, "", fmt.Errorf("encode jpeg: %w", err)
+	}
+
+	return buf.Bytes(), mimeJPEG, nil
 }
 
 // resizeToWidth scales src to the requested width, preserving aspect ratio
@@ -152,68 +225,66 @@ func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.AP
 // transitively-registered TIFF/BMP decoders (GHSA-q7pp-wcgr-pffx): a crafted
 // TIFF now fails to decode instead of being able to crash the function.
 func resizeToWidth(src image.Image, width int) image.Image {
-	b := src.Bounds()
-	if width <= 0 || b.Dx() <= 0 || b.Dy() <= 0 {
+	bounds := src.Bounds()
+	if width <= 0 || bounds.Dx() <= 0 || bounds.Dy() <= 0 {
 		return src
 	}
 
-	height := max(int(math.Round(float64(b.Dy())*float64(width)/float64(b.Dx()))), 1)
+	height := max(int(math.Round(float64(bounds.Dy())*float64(width)/float64(bounds.Dx()))), 1)
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, xdraw.Over, nil)
 
 	return dst
 }
 
-func fetchImage(ctx context.Context, rawURL string) (image.Image, string, error) {
+func (o *optimizer) fetchImage(ctx context.Context, rawURL string) (image.Image, string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("parse image url: %w", err)
 	}
 
 	if parsed.Host == "" {
-		// It's a relative URL, fetch directly from S3 using SDK instead of public HTTP.
-		if s3Client == nil {
-			return nil, "", errors.New("s3 client is not initialized")
-		}
-
-		objectKey := strings.TrimPrefix(rawURL, "/")
-
-		resp, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
-			Bucket: aws.String(sourceBucket),
-			Key:    aws.String(objectKey),
-		})
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to get S3 object: %w", err)
-		}
-		defer resp.Body.Close()
-
-		return image.Decode(resp.Body)
+		return o.fetchFromBucket(ctx, rawURL)
 	}
 
-	// It's an external URL, validate against allowed domains and remote patterns.
-	if !isAllowedDomain(parsed.Host, parsed.Scheme) {
-		return nil, "", fmt.Errorf("domain %s is not permitted", parsed.Host)
+	return o.fetchRemote(ctx, parsed)
+}
+
+// fetchFromBucket reads a relative image URL from the source bucket with the
+// SDK instead of going through public HTTP.
+func (o *optimizer) fetchFromBucket(ctx context.Context, rawURL string) (img image.Image, format string, err error) {
+	if o.objects == nil {
+		return nil, "", errS3NotInitialized
 	}
 
-	// The initial host is allow-listed, but http.Get follows redirects by
-	// default — an allowed origin could 302 to an internal address (SSRF). Use a
-	// client that re-validates every hop against the same allowlist so a
-	// redirect can never escape the permitted domains.
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
+	objectKey := strings.TrimPrefix(rawURL, "/")
 
-			if !isAllowedDomain(req.URL.Host, req.URL.Scheme) {
-				return fmt.Errorf("redirect to disallowed domain %s blocked", req.URL.Host)
-			}
-
-			return nil
-		},
+	resp, err := o.objects.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(o.bucket),
+		Key:    aws.String(objectKey),
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get S3 object: %w", err)
 	}
 
-	// Reconstruct a validated target URL to prevent SSRF.
+	defer func() { err = closeBody(resp.Body, err) }()
+
+	img, format, err = image.Decode(resp.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("decode s3 object %s: %w", objectKey, err)
+	}
+
+	return img, format, nil
+}
+
+// fetchRemote fetches an allow-listed external image. The URL is rebuilt from
+// its validated parts, every redirect hop is re-checked against the
+// allowlist, and o.client only connects to public addresses.
+func (o *optimizer) fetchRemote(ctx context.Context, parsed *url.URL) (img image.Image, format string, err error) {
+	if !o.cfg.allows(parsed.Host, parsed.Scheme) {
+		return nil, "", fmt.Errorf("%w: %s", errDomainNotPermitted, parsed.Host)
+	}
+
 	targetURL := &url.URL{
 		Scheme:   parsed.Scheme,
 		Host:     parsed.Host,
@@ -223,51 +294,92 @@ func fetchImage(ctx context.Context, rawURL string) (image.Image, string, error)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), http.NoBody)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("build image request: %w", err)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("fetch remote image: %w", err)
+	}
+
+	defer func() { err = closeBody(resp.Body, err) }()
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		return nil, "", fmt.Errorf("%w: HTTP %d", errUpstreamStatus, resp.StatusCode)
+	}
+
+	data, err := readCapped(resp.Body, maxRemoteImageBytes)
 	if err != nil {
 		return nil, "", err
 	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode >= 400 {
-		return nil, "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	img, format, err = image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("decode remote image: %w", err)
 	}
 
-	img, format, err := image.Decode(resp.Body)
-
-	return img, format, err
+	return img, format, nil
 }
 
-func isPrivateOrLocal(host string) bool {
-	h := host
-	if strings.Contains(h, ":") {
-		if parsedHost, _, err := net.SplitHostPort(h); err == nil {
-			h = parsedHost
-		}
+// readCapped reads all of reader, failing with errImageTooLarge instead of
+// buffering more than limit bytes.
+func readCapped(reader io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read remote image: %w", err)
 	}
 
-	if strings.EqualFold(h, "localhost") {
-		return true
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w (%d bytes)", errImageTooLarge, limit)
 	}
 
-	ip := net.ParseIP(h)
-	if ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return true
-		}
-
-		if ip.String() == "169.254.169.254" {
-			return true
-		}
-	}
-
-	return false
+	return data, nil
 }
 
-func isAllowedDomain(host, scheme string) bool {
+// closeBody closes a response body and folds a close failure into err.
+func closeBody(body io.Closer, err error) error {
+	closeErr := body.Close()
+	if closeErr != nil {
+		return errors.Join(err, fmt.Errorf("close response body: %w", closeErr))
+	}
+
+	return err
+}
+
+// newRemoteClient builds the HTTP client for remote images: bounded by
+// timeout, never using an environment proxy (which would bypass dial), and
+// re-validating every redirect against cfg.
+func newRemoteClient(cfg *ImageOptConfig, dial dialFunc, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:               nil,
+			DialContext:         dial,
+			TLSHandshakeTimeout: timeout,
+			ForceAttemptHTTP2:   true,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return checkRedirect(cfg, req, via)
+		},
+		Timeout: timeout,
+	}
+}
+
+func checkRedirect(cfg *ImageOptConfig, req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return errTooManyRedirects
+	}
+
+	if !cfg.allows(req.URL.Host, req.URL.Scheme) {
+		return fmt.Errorf("%w: %s", errRedirectBlocked, req.URL.Host)
+	}
+
+	return nil
+}
+
+// allows reports whether a remote host (as it appears in a URL, port
+// included) may be fetched. Private and local hosts are never allowed;
+// otherwise the host must match AllowedDomains or a RemotePattern.
+func (c *ImageOptConfig) allows(host, scheme string) bool {
 	if scheme != "http" && scheme != "https" {
 		return false
 	}
@@ -276,16 +388,22 @@ func isAllowedDomain(host, scheme string) bool {
 		return false
 	}
 
-	// Check allowed domains list.
-	for _, d := range imageConfig.AllowedDomains {
-		clean := strings.TrimSpace(d)
+	return c.domainAllowed(host) || c.patternAllowed(host, scheme)
+}
+
+func (c *ImageOptConfig) domainAllowed(host string) bool {
+	for _, domain := range c.AllowedDomains {
+		clean := strings.TrimSpace(domain)
 		if clean != "" && (host == clean || strings.HasPrefix(host, clean+":")) {
 			return true
 		}
 	}
 
-	// Check remote patterns.
-	for _, pattern := range imageConfig.RemotePatterns {
+	return false
+}
+
+func (c *ImageOptConfig) patternAllowed(host, scheme string) bool {
+	for _, pattern := range c.RemotePatterns {
 		if pattern.Protocol != "" && pattern.Protocol != scheme {
 			continue
 		}
@@ -297,7 +415,6 @@ func isAllowedDomain(host, scheme string) bool {
 		return true
 	}
 
-	// Deny by default if not explicitly allowed.
 	return false
 }
 
@@ -316,12 +433,47 @@ func errResponse(code int, msg string) events.APIGatewayV2HTTPResponse {
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode: code,
 		Headers: map[string]string{
-			"Content-Type": "text/plain",
+			headerContentType: "text/plain",
 		},
 		Body: msg,
 	}
 }
 
+// newS3Client loads the AWS config. A failure is reported and returns nil,
+// which leaves the S3 path disabled rather than stopping the Lambda, so
+// remote images keep working.
+func newS3Client(ctx context.Context, load awsConfigLoader) *s3.Client {
+	cfg, err := load(ctx)
+	if err != nil {
+		fmt.Printf("Warning: failed to initialize AWS config: %v\n", err)
+
+		return nil
+	}
+
+	return s3.NewFromConfig(cfg)
+}
+
+// awsConfigLoader matches config.LoadDefaultConfig without its options.
+type awsConfigLoader func(ctx context.Context) (aws.Config, error)
+
+func loadDefaultAWSConfig(ctx context.Context) (aws.Config, error) {
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return aws.Config{}, fmt.Errorf("load default aws config: %w", err)
+	}
+
+	return cfg, nil
+}
+
 func main() {
-	lambda.Start(handler)
+	cfg := loadImageConfig(os.Getenv)
+	opt := newOptimizer(&cfg, os.Getenv(envSourceBucket), nil)
+
+	// Assign only a non-nil client: a nil *s3.Client stored in the interface
+	// would not compare equal to nil and the S3 path would panic.
+	if client := newS3Client(context.Background(), loadDefaultAWSConfig); client != nil {
+		opt.objects = client
+	}
+
+	lambda.Start(opt.handle)
 }
