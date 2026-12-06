@@ -1578,3 +1578,30 @@ func TestRollbackFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestLogDistributionDomain(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newFakeAWSEndpoint(t)
+	endpoint.sequence("GET "+cloudFrontAPIPrefix+"/E1",
+		xmlResponse(`<Distribution><Id>E1</Id><DomainName>d1.cloudfront.net</DomainName></Distribution>`),
+		queryAWSError(http.StatusForbidden, "AccessDenied", "denied"),
+	)
+
+	var logs bytes.Buffer
+
+	prov := endpoint.provider()
+	prov.log.SetOutput(&logs)
+	prov.logDistributionDomain(t.Context(), "E1")
+
+	if !strings.Contains(logs.String(), "https://d1.cloudfront.net") {
+		t.Errorf("logs missing domain:\n%s", logs.String())
+	}
+
+	logs.Reset()
+	prov.logDistributionDomain(t.Context(), "E1")
+
+	if strings.Contains(logs.String(), "accessible at") {
+		t.Errorf("failed lookup must not print a URL:\n%s", logs.String())
+	}
+}
