@@ -24,12 +24,14 @@ func TestFindPublicImagesFindsImages(t *testing.T) {
 	dir := t.TempDir()
 
 	pub := filepath.Join(dir, "public")
-	if err := os.MkdirAll(filepath.Join(pub, "img"), 0o755); err != nil {
+
+	err := os.MkdirAll(filepath.Join(pub, "img"), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	for _, f := range []string{"img/logo.png", "robots.txt"} {
-		err := os.WriteFile(filepath.Join(pub, f), []byte("x"), 0o644)
+		err = os.WriteFile(filepath.Join(pub, f), []byte("x"), 0o600)
 		if err != nil {
 			t.Fatal(err)
 		}
