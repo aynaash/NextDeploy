@@ -29,38 +29,58 @@ func stateSafetyRecord(kind, name, resourceID string, adopted bool) cfstate.Reco
 	}
 }
 
-func TestResolveAdopted(t *testing.T) {
+func TestAdoptedFromHistory(t *testing.T) {
 	t.Parallel()
 
 	owned := stateSafetyRecord("d1", "db", "", false)
 	adopted := stateSafetyRecord("d1", "db", "", true)
-	none := stateSafetyRecord("", "", "", false)
 
 	cases := []struct {
-		name     string
-		kind     string
-		created  bool
-		prior    cfstate.Record
-		hadPrior bool
-		want     bool
+		name  string
+		kind  string
+		prior *cfstate.Record
+		want  bool
 	}{
-		{"created this run", "d1", true, none, false, false},
-		{"found by name, never recorded", "d1", false, none, false, true},
-		{"found, previously recorded as owned", "d1", false, owned, true, false},
-		{"found, previously recorded as adopted", "d1", false, adopted, true, true},
-		{"recreated after being adopted", "d1", true, adopted, true, false},
-		{"untracked kind is never adopted", "queue_consumer", false, none, false, false},
-		{"workflow is never adopted", "workflow", false, none, false, false},
+		{"found by name, never recorded", "d1", nil, true},
+		{"found, previously recorded as owned", "d1", &owned, false},
+		{"found, previously recorded as adopted", "d1", &adopted, true},
+		{"untracked kind is never adopted", "queue_consumer", nil, false},
+		{"workflow is never adopted", "workflow", nil, false},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := resolveAdopted(testCase.kind, testCase.created, &testCase.prior, testCase.hadPrior)
+			got := adoptedFromHistory(testCase.kind, testCase.prior)
 			if got != testCase.want {
-				t.Fatalf("resolveAdopted = %v, want %v", got, testCase.want)
+				t.Fatalf("adoptedFromHistory = %v, want %v", got, testCase.want)
 			}
 		})
+	}
+}
+
+// A resource created in this run is owned even if an earlier manifest
+// recorded it as adopted (it was deleted out of band and recreated).
+func TestMergeProvisionedRecords_CreatedThisRunIsOwned(t *testing.T) {
+	t.Parallel()
+
+	manifest := cfstate.New()
+	manifest.SetRecord(new(stateSafetyRecord("d1", "recreated", "old-id", true)))
+
+	snap := map[string]resourceMeta{
+		"d1:recreated": {ID: "new-id", ConfigHash: "", Protected: false, Created: true, Jurisdiction: ""},
+		"d1:found":     {ID: "found-id", ConfigHash: "", Protected: false, Created: false, Jurisdiction: ""},
+	}
+	newOfflineCFTestProvider().mergeProvisionedRecords(manifest, snap, "2026-12-02T00:00:00Z")
+
+	recreated, _ := manifest.Get("d1", "recreated")
+	if recreated.Adopted || recreated.ID != "new-id" {
+		t.Fatalf("recreated resource must be owned with the new id: %+v", recreated)
+	}
+
+	found, _ := manifest.Get("d1", "found")
+	if !found.Adopted {
+		t.Fatalf("a never-recorded resource found by name must be adopted: %+v", found)
 	}
 }
 

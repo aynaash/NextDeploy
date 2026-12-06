@@ -41,19 +41,19 @@ func TestRefuseSecretWipe(t *testing.T) {
 	live := map[string]string{"DATABASE_URL": "[secret]", "AUTH_SECRET": "[secret]"}
 
 	// Empty incoming set with live secrets → refuse, naming the dropped ones.
-	err := refuseSecretWipe(map[string]string{}, live, false)
+	err := refuseSecretWipe(map[string]string{}, live)
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("expected wipe refusal naming DATABASE_URL, got %v", err)
 	}
 
 	// Superset (keeps all live names) → allowed.
-	err = refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live, false)
+	err = refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live)
 	if err != nil {
 		t.Errorf("superset must be allowed, got %v", err)
 	}
 
 	// No live secrets → no-op.
-	err = refuseSecretWipe(map[string]string{}, nil, false)
+	err = refuseSecretWipe(map[string]string{}, nil)
 	if err != nil {
 		t.Errorf("no live secrets must be a no-op, got %v", err)
 	}
@@ -67,19 +67,17 @@ func TestRefuseSecretWipe_Local(t *testing.T) {
 		name    string
 		pending map[string]string
 		live    map[string]string
-		allow   bool
 		wantErr bool
 	}{
-		{"empty pending, 3 live, no override", nil, live3, false, true},
-		{"empty pending, 3 live, override", nil, live3, true, false},
-		{"pending covers all live", live3, live3, false, false},
-		{"pending drops one live", map[string]string{"A": "x", "B": "y"}, live3, false, true},
-		{"pending superset", map[string]string{"A": "x", "B": "y", "C": "z", "D": "w"}, live3, false, false},
-		{"no live secrets", nil, nil, false, false},
+		{"empty pending, 3 live", nil, live3, true},
+		{"pending covers all live", live3, live3, false},
+		{"pending drops one live", map[string]string{"A": "x", "B": "y"}, live3, true},
+		{"pending superset", map[string]string{"A": "x", "B": "y", "C": "z", "D": "w"}, live3, false},
+		{"no live secrets", nil, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := refuseSecretWipe(tc.pending, tc.live, tc.allow)
+			err := refuseSecretWipe(tc.pending, tc.live)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("refuseSecretWipe err=%v, wantErr=%v", err, tc.wantErr)
 			}
@@ -88,7 +86,7 @@ func TestRefuseSecretWipe_Local(t *testing.T) {
 
 	// The error must name the dropped secrets, sorted, so the operator knows
 	// exactly what's at risk.
-	err := refuseSecretWipe(nil, live3, false)
+	err := refuseSecretWipe(nil, live3)
 	if err == nil || !strings.Contains(err.Error(), "A, B, C") {
 		t.Fatalf("expected error naming A, B, C; got %v", err)
 	}

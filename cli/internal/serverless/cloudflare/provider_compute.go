@@ -149,7 +149,7 @@ func (p *CloudflareProvider) guardAgainstSecretWipe(
 		return nil
 	}
 
-	return refuseSecretWipe(p.pendingSecrets, live, false)
+	return refuseSecretWipe(p.pendingSecrets, live)
 }
 
 // prepareScriptMetadata builds the upload metadata and the deploy hash. The
@@ -736,11 +736,11 @@ func (p *CloudflareProvider) applyCronTriggers(ctx context.Context, workerName s
 // secret_text set removes any live secret whose name it omits. If pending drops
 // names the live Worker still has, this returns a fatal error naming the
 // at-risk secrets. No live secrets makes it a no-op. GetSecrets returns
-// map[name]"[secret]" — only the keys matter here.
-//
-//nolint:revive // flag-parameter: the allow flag is the signature fixes_test.go (outside this slice) calls.
-func refuseSecretWipe(pending, live map[string]string, allow bool) error {
-	if allow || len(live) == 0 {
+// map[name]"[secret]" — only the keys matter here. The operator's
+// allow_secret_wipe override is handled by guardAgainstSecretWipe, which
+// skips this check entirely.
+func refuseSecretWipe(pending, live map[string]string) error {
+	if len(live) == 0 {
 		return nil
 	}
 

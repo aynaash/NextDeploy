@@ -99,19 +99,21 @@ func isAdoptionTrackedKind(kind string) bool {
 	}
 }
 
-// resolveAdopted decides whether a recorded resource is adopted:
-//   - created by NextDeploy in this run      → owned (false)
+// adoptedFromHistory decides whether a resource that this run found (rather
+// than created) is adopted. prior is its record in an earlier manifest, or
+// nil when it was never recorded:
 //   - already recorded in an earlier manifest → keep that record's value
 //     (records written before this field existed read as owned)
 //   - existed before we ever recorded it      → adopted (true)
 //
-//nolint:revive // flag-parameter: signature is fixed by state_safety_test.go (outside this change).
-func resolveAdopted(kind string, created bool, prior *cfstate.Record, hadPrior bool) bool {
-	if !isAdoptionTrackedKind(kind) || created {
+// Untracked kinds are never adopted. A resource created by NextDeploy in this
+// run is always owned; callers check that before calling.
+func adoptedFromHistory(kind string, prior *cfstate.Record) bool {
+	if !isAdoptionTrackedKind(kind) {
 		return false
 	}
 
-	if hadPrior {
+	if prior != nil {
 		return prior.Adopted
 	}
 
@@ -540,7 +542,12 @@ func (p *CloudflareProvider) mergeProvisionedRecords(
 
 		priorRec, hadPrior := manifest.Get(kind, name)
 
-		adopted := resolveAdopted(kind, meta.Created, &priorRec, hadPrior)
+		var prior *cfstate.Record
+		if hadPrior {
+			prior = &priorRec
+		}
+
+		adopted := !meta.Created && adoptedFromHistory(kind, prior)
 		if adopted && !hadPrior {
 			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state,"+
 				" so `nextdeploy destroy` will leave it in place",

@@ -201,7 +201,7 @@ func TestProviderGuardAgainstSecretWipe(t *testing.T) {
 }
 
 func TestProviderRefuseSecretWipeMessage(t *testing.T) {
-	err := refuseSecretWipe(map[string]string{}, map[string]string{"B": "", "A": ""}, false)
+	err := refuseSecretWipe(map[string]string{}, map[string]string{"B": "", "A": ""})
 
 	want := "refusing to upload a Worker that would strip 2 live secret(s) (A, B): " +
 		"the incoming secret set omits them and CF uploads are replace-not-merge; " +
