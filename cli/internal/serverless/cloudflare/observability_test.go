@@ -47,7 +47,7 @@ func TestBuildObservability_SamplingRateClampedAndApplied(t *testing.T) {
 
 // Observability must land in the uploaded script metadata by default.
 func TestBuildScriptMetadata_IncludesObservability(t *testing.T) {
-	meta, err := buildScriptMetadata(nil, "auto-bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(nil, "auto-bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}

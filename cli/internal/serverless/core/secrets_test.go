@@ -389,9 +389,9 @@ func TestLoadLocalSecrets_WithDoppler(t *testing.T) {
 	}
 }
 
-// A cancelled ctx stops the `doppler secrets` subprocess, so Doppler-only
+// A canceled ctx stops the `doppler secrets` subprocess, so Doppler-only
 // values are not harvested and the lower-precedence .env value stays.
-func TestLoadLocalSecrets_CancelledContextSkipsDoppler(t *testing.T) {
+func TestLoadLocalSecrets_CanceledContextSkipsDoppler(t *testing.T) {
 	t.Chdir(t.TempDir())
 	clearDopplerEnv(t)
 	t.Setenv("DOPPLER_TOKEN", "dp.st.x")
@@ -409,7 +409,7 @@ func TestLoadLocalSecrets_CancelledContextSkipsDoppler(t *testing.T) {
 	}
 
 	if got["FROM_DOPPLER"] != "dotenv_kept" {
-		t.Fatalf("FROM_DOPPLER = %q, want dotenv_kept (doppler must not run on a cancelled ctx)", got["FROM_DOPPLER"])
+		t.Fatalf("FROM_DOPPLER = %q, want dotenv_kept (doppler must not run on a canceled ctx)", got["FROM_DOPPLER"])
 	}
 }
 

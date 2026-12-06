@@ -159,7 +159,7 @@ func goldenBindingsResolver(kind, name string) (string, bool) {
 func TestBuildScriptMetadata_GoldenWirePayload(t *testing.T) {
 	secrets := map[string]string{"Z_SECRET": "z", "A_SECRET": "a"}
 
-	meta, err := buildScriptMetadata(goldenBindingsFixture(), "auto-bucket", "worker.mjs",
+	meta, err := buildScriptMetadata(goldenBindingsFixture(), "auto-bucket",
 		goldenBindingsResolver, secrets)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)

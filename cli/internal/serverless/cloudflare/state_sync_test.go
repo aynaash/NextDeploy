@@ -281,7 +281,7 @@ func TestRefResolverWithFallback_FindsLiveResourceWhenNotInManifest(t *testing.T
 	}
 }
 
-func TestRefResolverWithFallback_CancelledContextSkipsLiveLookup(t *testing.T) {
+func TestRefResolverWithFallback_CanceledContextSkipsLiveLookup(t *testing.T) {
 	// Not parallel: the fallback reads NEXTDEPLOY_CF_STATE_KEY and the
 	// working directory's state file.
 	mock := new(d1Mock)
@@ -294,7 +294,7 @@ func TestRefResolverWithFallback_CancelledContextSkipsLiveLookup(t *testing.T) {
 	cancel()
 
 	if id, ok := provider.refResolverWithFallback(ctx)("d1", "app-db"); ok {
-		t.Fatalf("a cancelled ctx must stop the live Cloudflare lookup, got id %q", id)
+		t.Fatalf("a canceled ctx must stop the live Cloudflare lookup, got id %q", id)
 	}
 }
 

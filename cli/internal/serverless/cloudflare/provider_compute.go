@@ -168,7 +168,7 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 	// re-running ProvisionResources.
 	resolve := p.refResolverWithFallback(ctx)
 
-	scriptMeta, err = buildScriptMetadata(cfBlock, bucketName, workerBundleEntryName, resolve, p.pendingSecrets)
+	scriptMeta, err = buildScriptMetadata(cfBlock, bucketName, resolve, p.pendingSecrets)
 	if err != nil {
 		return scriptMeta, "", fmt.Errorf("build script metadata: %w", err)
 	}
@@ -228,7 +228,7 @@ func (p *CloudflareProvider) rolloutWorker(
 ) error {
 	if p.canaryPercent > 0 && p.canaryPercent < canaryPercentCeiling {
 		fallback, err := p.deployCanaryVersion(ctx, workerName, bundle.path, bundle.wasmPaths,
-			workerBundleEntryName, *scriptMeta, p.canaryPercent)
+			scriptMeta, p.canaryPercent)
 		if err != nil {
 			return err
 		}

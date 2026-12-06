@@ -78,7 +78,7 @@ func TestBuildScriptMetadata_PesastreamShape(t *testing.T) {
 		},
 	}
 
-	meta, err := buildScriptMetadata(cfg, "default-bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfg, "default-bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestBuildScriptMetadata_PesastreamShape(t *testing.T) {
 }
 
 func TestBuildScriptMetadata_DefaultsAppliedWhenCloudflareBlockNil(t *testing.T) {
-	meta, err := buildScriptMetadata(nil, "auto-bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(nil, "auto-bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestBuildScriptMetadata_UserR2OverridesAutoAssets(t *testing.T) {
 	bindings := new(config.CFBindings)
 	bindings.R2 = []config.CFR2Binding{r2Binding("ASSETS", "user-bucket", "")}
 
-	meta, err := buildScriptMetadata(cfgWithBindings(bindings), "auto-bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfgWithBindings(bindings), "auto-bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestBuildScriptMetadata_UserR2PreservesAutoAssetsWhenNameDiffers(t *testing
 	bindings := new(config.CFBindings)
 	bindings.R2 = []config.CFR2Binding{r2Binding("MEDIA", "media-bucket", "")}
 
-	meta, err := buildScriptMetadata(cfgWithBindings(bindings), "auto-bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfgWithBindings(bindings), "auto-bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -174,7 +174,7 @@ func hyperdriveRefConfig() *config.CloudflareConfig {
 }
 
 func TestBuildScriptMetadata_HyperdriveRefUnresolvedErrors(t *testing.T) {
-	_, err := buildScriptMetadata(hyperdriveRefConfig(), "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(hyperdriveRefConfig(), "bucket", noResolver, nil)
 	if err == nil {
 		t.Fatal("expected error for ref with no resolver match")
 	}
@@ -197,7 +197,7 @@ func TestBuildScriptMetadata_HyperdriveRefResolvedToID(t *testing.T) {
 		return "", false
 	}
 
-	meta, err := buildScriptMetadata(hyperdriveRefConfig(), "bucket", "worker.mjs", resolver, nil)
+	meta, err := buildScriptMetadata(hyperdriveRefConfig(), "bucket", resolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestBuildScriptMetadata_SecretsFoldedAsSecretText(t *testing.T) {
 		"API_KEY":      "sk-live-xxx",
 	}
 
-	meta, err := buildScriptMetadata(nil, "auto-bucket", "worker.mjs", noResolver, secrets)
+	meta, err := buildScriptMetadata(nil, "auto-bucket", noResolver, secrets)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestBuildScriptMetadata_SecretsFoldedAsSecretText(t *testing.T) {
 }
 
 func TestBuildScriptMetadata_NilSecretsEmitsNoSecretText(t *testing.T) {
-	meta, err := buildScriptMetadata(nil, "auto-bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(nil, "auto-bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestZoneNameFromPattern(t *testing.T) {
 }
 
 func TestBuildScriptMetadata_RejectsInvalidCompatibilityDate(t *testing.T) {
-	_, err := buildScriptMetadata(cfgWithCompat("2025-4-1", "nodejs_compat"), "auto-bucket", "worker.mjs",
+	_, err := buildScriptMetadata(cfgWithCompat("2025-4-1", "nodejs_compat"), "auto-bucket",
 		noResolver, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid compatibility_date format")
@@ -295,7 +295,7 @@ func TestBuildScriptMetadata_RejectsInvalidCompatibilityDate(t *testing.T) {
 }
 
 func TestBuildScriptMetadata_RejectsMissingNodeJSCompatFlag(t *testing.T) {
-	_, err := buildScriptMetadata(cfgWithCompat("2026-05-01", "no_global_navigator"), "auto-bucket", "worker.mjs",
+	_, err := buildScriptMetadata(cfgWithCompat("2026-05-01", "no_global_navigator"), "auto-bucket",
 		noResolver, nil)
 	if err == nil {
 		t.Fatal("expected error when nodejs_compat / nodejs_compat_v2 is absent")
@@ -311,7 +311,7 @@ func TestBuildScriptMetadata_RejectsMissingNodeJSCompatFlag(t *testing.T) {
 }
 
 func TestBuildScriptMetadata_AcceptsNodeJSCompatFlag(t *testing.T) {
-	_, err := buildScriptMetadata(cfgWithCompat("2026-05-01", "nodejs_compat"), "auto-bucket", "worker.mjs",
+	_, err := buildScriptMetadata(cfgWithCompat("2026-05-01", "nodejs_compat"), "auto-bucket",
 		noResolver, nil)
 	if err != nil {
 		t.Fatalf("expected nodejs_compat to be accepted, got: %v", err)
@@ -364,7 +364,7 @@ func TestBuildScriptMetadata_AllFullstackBindingsAndWorkerControls(t *testing.T)
 		return "", false
 	}
 
-	meta, err := buildScriptMetadata(fullstackBindingsConfig(), "auto-bucket", "worker.mjs", resolver, nil)
+	meta, err := buildScriptMetadata(fullstackBindingsConfig(), "auto-bucket", resolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}

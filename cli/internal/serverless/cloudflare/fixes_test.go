@@ -150,7 +150,7 @@ func TestPartitionAssets(t *testing.T) {
 func TestBuildScriptMetadata_RejectsDuplicateBindingName(t *testing.T) {
 	secrets := map[string]string{defaultR2AssetsBindingName: "shadow"}
 
-	_, err := buildScriptMetadata(nil, "my-bucket", "worker.mjs", noResolver, secrets)
+	_, err := buildScriptMetadata(nil, "my-bucket", noResolver, secrets)
 	if err == nil || !strings.Contains(err.Error(), defaultR2AssetsBindingName) {
 		t.Fatalf("expected duplicate-name error naming %q, got %v", defaultR2AssetsBindingName, err)
 	}

@@ -205,7 +205,7 @@ func TestBuildScriptMetadata_SecretsStoreBinding(t *testing.T) {
 		{Name: "STRIPE_KEY", StoreID: "store-1", Ref: "", SecretName: "stripe_live"},
 	}
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestBuildScriptMetadata_SecretsStoreValidation(t *testing.T) {
 		{Name: "X", StoreID: "", Ref: "", SecretName: "s"}, // missing store_id.
 	}
 
-	_, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err == nil {
 		t.Error("expected error for secrets_store binding missing store_id")
 	}

@@ -190,7 +190,7 @@ func d1BindingConfig(binding config.CFD1Binding) *config.CloudflareConfig {
 func TestBuildScriptMetadata_D1BindingExplicitID(t *testing.T) {
 	cfBlock := d1BindingConfig(config.CFD1Binding{Name: "DB", ID: "d1-uuid-123", Ref: ""})
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestBuildScriptMetadata_D1RefResolvedToID(t *testing.T) {
 		return "", false
 	}
 
-	meta, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", resolver, nil)
+	meta, err := buildScriptMetadata(cfBlock, "bucket", resolver, nil)
 	if err != nil {
 		t.Fatalf("buildScriptMetadata: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestBuildScriptMetadata_D1RefResolvedToID(t *testing.T) {
 func TestBuildScriptMetadata_D1RefUnresolvedErrors(t *testing.T) {
 	cfBlock := d1BindingConfig(config.CFD1Binding{Name: "DB", ID: "", Ref: "app-db"})
 
-	_, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err == nil || !strings.Contains(err.Error(), `ref "app-db" not found`) {
 		t.Fatalf("expected unresolved-ref error, got %v", err)
 	}
@@ -245,7 +245,7 @@ func TestBuildScriptMetadata_D1RefUnresolvedErrors(t *testing.T) {
 func TestBuildScriptMetadata_D1MissingIDAndRefErrors(t *testing.T) {
 	cfBlock := d1BindingConfig(config.CFD1Binding{Name: "DB", ID: "", Ref: ""})
 
-	_, err := buildScriptMetadata(cfBlock, "bucket", "worker.mjs", noResolver, nil)
+	_, err := buildScriptMetadata(cfBlock, "bucket", noResolver, nil)
 	if err == nil || !strings.Contains(err.Error(), "id or ref required") {
 		t.Fatalf("expected id-or-ref error, got %v", err)
 	}
