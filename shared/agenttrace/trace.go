@@ -2,17 +2,17 @@
 package agenttrace
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
+// Trace directory layout. These names are on-disk paths shared with other
+// tools (Handoff writes .handoff/), so they must not change.
 const (
 	NextDeployTraceDir = ".nextdeploy/trace"
 	LegacyHandoffDir   = ".handoff"
@@ -22,6 +22,22 @@ const (
 	LatestBriefFile    = "latest.md"
 )
 
+const (
+	// traceDirPerm keeps the trace directory private to the owner and group.
+	traceDirPerm os.FileMode = 0o750
+	// traceFilePerm keeps checkpoints, events and briefs readable only by the owner.
+	traceFilePerm os.FileMode = 0o600
+	// defaultEventSource is stamped on events that do not name a source.
+	defaultEventSource = "nextdeploy"
+	// jsonIndent is the indentation used for the JSON files in the trace directory.
+	jsonIndent = "  "
+)
+
+var (
+	errNoModifiedFiles = errors.New("no modified files found to open")
+	errNoEditor        = errors.New("no editor found (set $EDITOR or specify --editor)")
+)
+
 // DetectHandoff checks if either .nextdeploy/trace or .handoff exists.
 func DetectHandoff(projectDir string) bool {
 	return DetectTrace(projectDir)
@@ -29,28 +45,19 @@ func DetectHandoff(projectDir string) bool {
 
 // DetectTrace returns true if an active trace directory exists in the workspace.
 func DetectTrace(projectDir string) bool {
-	ndDir := filepath.Join(projectDir, NextDeployTraceDir)
-	if info, err := os.Stat(ndDir); err == nil && info.IsDir() {
-		return true
-	}
-
-	hDir := filepath.Join(projectDir, LegacyHandoffDir)
-	if info, err := os.Stat(hDir); err == nil && info.IsDir() {
-		return true
-	}
-
-	return false
+	return isDir(filepath.Join(projectDir, NextDeployTraceDir)) ||
+		isDir(filepath.Join(projectDir, LegacyHandoffDir))
 }
 
 // GetTraceDir resolves the active trace directory (.nextdeploy/trace or .handoff).
 func GetTraceDir(projectDir string) string {
 	ndDir := filepath.Join(projectDir, NextDeployTraceDir)
-	if info, err := os.Stat(ndDir); err == nil && info.IsDir() {
+	if isDir(ndDir) {
 		return ndDir
 	}
 
 	hDir := filepath.Join(projectDir, LegacyHandoffDir)
-	if info, err := os.Stat(hDir); err == nil && info.IsDir() {
+	if isDir(hDir) {
 		return hDir
 	}
 
@@ -60,7 +67,8 @@ func GetTraceDir(projectDir string) string {
 // EnsureTraceDir ensures the trace directory exists, preferring .nextdeploy/trace.
 func EnsureTraceDir(projectDir string) (string, error) {
 	dir := GetTraceDir(projectDir)
-	err := os.MkdirAll(dir, 0o755)
+
+	err := os.MkdirAll(dir, traceDirPerm)
 	if err != nil {
 		return "", fmt.Errorf("failed to create trace directory: %w", err)
 	}
@@ -71,43 +79,46 @@ func EnsureTraceDir(projectDir string) (string, error) {
 // ReadLatestCheckpoint reads and parses checkpoint.json from the active trace directory.
 func ReadLatestCheckpoint(projectDir string) (*HandoffCheckpoint, error) {
 	dir := GetTraceDir(projectDir)
-	path := filepath.Join(dir, CheckpointFile)
 
-	data, err := os.ReadFile(path)
+	data, err := readTraceFile(dir, CheckpointFile)
 	if err != nil {
 		return nil, err
 	}
 
-	var cp HandoffCheckpoint
-	if err := json.Unmarshal(data, &cp); err != nil {
-		return nil, fmt.Errorf("malformed checkpoint at %s: %w", path, err)
+	var checkpoint HandoffCheckpoint
+
+	err = json.Unmarshal(data, &checkpoint)
+	if err != nil {
+		return nil, fmt.Errorf("malformed checkpoint at %s: %w", filepath.Join(dir, CheckpointFile), err)
 	}
 
-	return &cp, nil
+	return &checkpoint, nil
 }
 
 // SaveCheckpoint snapshots current agent intent, model, and git modified files.
-func SaveCheckpoint(projectDir string, cp HandoffCheckpoint) error {
+//
+//nolint:gocritic // hugeParam: exported API used by cli/cmd; the copy lets us fill defaults safely.
+func SaveCheckpoint(projectDir string, checkpoint HandoffCheckpoint) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
 		return err
 	}
 
-	if cp.Timestamp.IsZero() {
-		cp.Timestamp = time.Now().UTC()
+	if checkpoint.Timestamp.IsZero() {
+		checkpoint.Timestamp = time.Now().UTC()
 	}
 
-	if len(cp.ModifiedFiles) == 0 {
-		cp.ModifiedFiles, _ = GetGitModifiedFiles(projectDir)
+	if len(checkpoint.ModifiedFiles) == 0 {
+		checkpoint.ModifiedFiles = modifiedFilesOrNil(context.Background(), projectDir)
 	}
 
-	data, err := json.MarshalIndent(cp, "", "  ")
+	data, err := json.MarshalIndent(checkpoint, "", jsonIndent)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode checkpoint: %w", err)
 	}
 
-	cpPath := filepath.Join(dir, CheckpointFile)
-	if err := os.WriteFile(cpPath, data, 0o644); err != nil {
+	err = writeTraceFile(dir, CheckpointFile, data)
+	if err != nil {
 		return err
 	}
 
@@ -118,22 +129,25 @@ func SaveCheckpoint(projectDir string, cp HandoffCheckpoint) error {
 // ReadEvents reads all events from events.json in the trace directory.
 func ReadEvents(projectDir string) ([]HandoffEvent, error) {
 	dir := GetTraceDir(projectDir)
-	eventsPath := filepath.Join(dir, EventsFile)
 
-	data, err := os.ReadFile(eventsPath)
+	data, err := readTraceFile(dir, EventsFile)
 	if err != nil {
 		return nil, err
 	}
 
 	var events []HandoffEvent
-	if err := json.Unmarshal(data, &events); err != nil {
-		return nil, err
+
+	err = json.Unmarshal(data, &events)
+	if err != nil {
+		return nil, fmt.Errorf("malformed events at %s: %w", filepath.Join(dir, EventsFile), err)
 	}
 
 	return events, nil
 }
 
 // RecordEvent appends an infrastructure event to events.json.
+//
+//nolint:gocritic // hugeParam: exported API used by cli/cmd; the copy lets us fill defaults safely.
 func RecordEvent(projectDir string, event HandoffEvent) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
@@ -145,207 +159,75 @@ func RecordEvent(projectDir string, event HandoffEvent) error {
 	}
 
 	if event.Source == "" {
-		event.Source = "nextdeploy"
+		event.Source = defaultEventSource
 	}
 
-	eventsPath := filepath.Join(dir, EventsFile)
+	events := append(existingEvents(dir), event)
+
+	data, err := json.MarshalIndent(events, "", jsonIndent)
+	if err != nil {
+		return fmt.Errorf("encode events: %w", err)
+	}
+
+	return writeTraceFile(dir, EventsFile, data)
+}
+
+// existingEvents returns the events already recorded in dir. A missing, empty
+// or unreadable events.json starts a fresh history rather than blocking the
+// deploy that is trying to record an event.
+func existingEvents(dir string) []HandoffEvent {
+	data, err := readTraceFile(dir, EventsFile)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
 
 	var events []HandoffEvent
 
-	if data, readErr := os.ReadFile(eventsPath); readErr == nil && len(data) > 0 {
-		_ = json.Unmarshal(data, &events)
-	}
-
-	events = append(events, event)
-
-	data, err := json.MarshalIndent(events, "", "  ")
+	err = json.Unmarshal(data, &events)
 	if err != nil {
-		return err
+		return nil
 	}
 
-	return os.WriteFile(eventsPath, data, 0o644)
+	return events
 }
 
-// UpdateTakeoverBrief appends or updates deployment status section in takeover.md and latest.md.
-func UpdateTakeoverBrief(projectDir, target, environment, status, liveURL string, deployErr error) error {
-	dir, err := EnsureTraceDir(projectDir)
-	if err != nil {
-		return err
-	}
+// isDir reports whether path exists and is a directory.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
 
-	briefPath := filepath.Join(dir, TakeoverFile)
-	latestPath := filepath.Join(dir, LatestBriefFile)
-
-	cp, _ := ReadLatestCheckpoint(projectDir)
-	modFiles, _ := GetGitModifiedFiles(projectDir)
-
-	var sb strings.Builder
-	sb.WriteString("# Developer Takeover Brief\n\n")
-
-	sb.WriteString("## Active AI Coding Agent\n")
-
-	if cp != nil {
-		fmt.Fprintf(&sb, "- **Agent & Model**: %s (%s)\n", cp.Agent, cp.Model)
-		fmt.Fprintf(&sb, "- **Session ID**: `%s`\n", cp.SessionID)
-		fmt.Fprintf(&sb, "- **Objective**: %s\n", cp.Objective)
-
-		if cp.UnfinishedWork != "" {
-			fmt.Fprintf(&sb, "- **Unfinished Work**: %s\n", cp.UnfinishedWork)
-		}
-	} else {
-		sb.WriteString("- **Status**: Interactive session in progress\n")
-	}
-
-	if target != "" || status != "" {
-		sb.WriteString("\n## NextDeploy Infrastructure Status\n")
-		fmt.Fprintf(&sb, "- **Target**: `%s` (environment: `%s`)\n", target, environment)
-		fmt.Fprintf(&sb, "- **Status**: `%s` (at %s)\n", status, time.Now().UTC().Format(time.RFC3339))
-
-		if liveURL != "" {
-			fmt.Fprintf(&sb, "- **Deployment URL**: %s\n", liveURL)
-		}
-
-		if deployErr != nil {
-			fmt.Fprintf(&sb, "- **Failure**: `%v`\n", deployErr)
-		}
-	}
-
-	sb.WriteString("\n## Modified Files & Git State\n")
-
-	if len(modFiles) > 0 {
-		for _, f := range modFiles {
-			fmt.Fprintf(&sb, "- `%s`\n", f)
-		}
-	} else {
-		sb.WriteString("- Clean working directory (no uncommitted diffs)\n")
-	}
-
-	sb.WriteString("\n## Quick Actions\n")
-	sb.WriteString("- Open touched files: `nextdeploy trace takeover -o`\n")
-	sb.WriteString("- View local dashboard: `nextdeploy trace ui` (http://localhost:4044)\n")
-	sb.WriteString("- Deploy changes: `nextdeploy ship`\n")
-
-	content := sb.String()
-	_ = os.WriteFile(briefPath, []byte(content), 0o644)
-
-	return os.WriteFile(latestPath, []byte(content), 0o644)
+	return err == nil && info.IsDir()
 }
 
-// GenerateTakeoverBrief returns the scannable takeover brief markdown.
-func GenerateTakeoverBrief(projectDir string) (string, error) {
-	dir := GetTraceDir(projectDir)
-	briefPath := filepath.Join(dir, TakeoverFile)
+// readTraceFile reads name from the trace directory dir.
+func readTraceFile(dir, name string) ([]byte, error) {
+	path := filepath.Clean(filepath.Join(dir, name))
 
-	data, err := os.ReadFile(briefPath)
-	if err == nil && len(data) > 0 {
-		return string(data), nil
-	}
-
-	latestPath := filepath.Join(dir, LatestBriefFile)
-
-	data, err = os.ReadFile(latestPath)
-	if err == nil && len(data) > 0 {
-		return string(data), nil
-	}
-
-	// Generate fresh if neither exists.
-	_ = UpdateTakeoverBrief(projectDir, "", "", "IN_PROGRESS", "", nil)
-
-	fresh, err := os.ReadFile(briefPath)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("read trace file: %w", err)
 	}
 
-	return string(fresh), nil
+	return data, nil
 }
 
-// OpenTakeoverInEditor launches $EDITOR with all modified files.
-func OpenTakeoverInEditor(projectDir, editorOverride string) error {
-	files, err := GetGitModifiedFiles(projectDir)
-	if err != nil || len(files) == 0 {
-		cp, _ := ReadLatestCheckpoint(projectDir)
-		if cp != nil && len(cp.ModifiedFiles) > 0 {
-			files = cp.ModifiedFiles
-		}
+// writeTraceFile writes data to name in the trace directory dir.
+func writeTraceFile(dir, name string, data []byte) error {
+	path := filepath.Clean(filepath.Join(dir, name))
+
+	err := os.WriteFile(path, data, traceFilePerm)
+	if err != nil {
+		return fmt.Errorf("write trace file: %w", err)
 	}
 
-	if len(files) == 0 {
-		return errors.New("no modified files found to open")
-	}
-
-	editor := editorOverride
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
-	}
-
-	if editor == "" {
-		// Fallbacks: nvim, code, vim, nano.
-		for _, candidate := range []string{"nvim", "code", "vim", "nano"} {
-			if _, err := exec.LookPath(candidate); err == nil {
-				editor = candidate
-
-				break
-			}
-		}
-	}
-
-	if editor == "" {
-		return errors.New("no editor found (set $EDITOR or specify --editor)")
-	}
-
-	args := append([]string{}, files...)
-	cmd := exec.Command(editor, args...)
-	cmd.Dir = projectDir
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	return cmd.Run()
+	return nil
 }
 
-// GetGitModifiedFiles parses `git status --porcelain` to return changed file paths.
-func GetGitModifiedFiles(projectDir string) ([]string, error) {
-	cmd := exec.Command("git", "status", "--porcelain")
-	cmd.Dir = projectDir
-
-	var out bytes.Buffer
-
-	cmd.Stdout = &out
-	err := cmd.Run()
+// checkpointOrNil returns the latest checkpoint, or nil when none can be read.
+func checkpointOrNil(projectDir string) *HandoffCheckpoint {
+	checkpoint, err := ReadLatestCheckpoint(projectDir)
 	if err != nil {
-		return nil, err
+		return nil
 	}
 
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-
-	var files []string
-
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if len(l) > 3 {
-			// Status is first 2 chars, followed by space, followed by filename.
-			filePart := strings.TrimSpace(l[2:])
-			// In case of rename: orig -> new.
-			if idx := strings.Index(filePart, "->"); idx != -1 {
-				filePart = strings.TrimSpace(filePart[idx+2:])
-			}
-
-			files = append(files, filePart)
-		}
-	}
-
-	return files, nil
-}
-
-// GetGitBranch returns the current active git branch.
-func GetGitBranch(projectDir string) (string, error) {
-	cmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
-	cmd.Dir = projectDir
-
-	out, err := cmd.Output()
-	if err != nil {
-		return "main", err
-	}
-
-	return strings.TrimSpace(string(out)), nil
+	return checkpoint
 }
