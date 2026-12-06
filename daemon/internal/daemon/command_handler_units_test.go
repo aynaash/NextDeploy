@@ -100,7 +100,6 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 	overrideDaemonPathForTest(t, &uploadsDir, filepath.Join(root, "uploads"))
 	overrideDaemonPathForTest(t, &workTmpDir, filepath.Join(root, "tmp"))
 	overrideDaemonPathForTest(t, &containerLogDir, filepath.Join(root, "containers"))
-	overrideDaemonPathForTest(t, &mainCaddyfilePath, filepath.Join(root, "no-caddy", "Caddyfile"))
 
 	for _, dir := range []string{appsDir, uploadsDir, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
 		writeCommandHandlerDir(t, dir)
@@ -115,6 +114,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 
 	caddy := new(CaddyManager)
 	caddy.configDir = filepath.Join(root, "caddy")
+	caddy.mainCaddyfile = filepath.Join(root, "no-caddy", "Caddyfile")
 
 	handler = &CommandHandler{
 		config:         new(wire.DaemonConfig),
@@ -1718,14 +1718,14 @@ func TestEnsureDirPermissions(t *testing.T) {
 
 func TestRestoreSidecarsWithoutChanges(t *testing.T) {
 	handler, root := newCommandHandlerTestSandbox(t)
-	overrideDaemonPathForTest(t, &mainCaddyfilePath, filepath.Join(root, "Caddyfile"))
+	handler.caddyManager.mainCaddyfile = filepath.Join(root, "Caddyfile")
 
 	// No apps directory: nothing to do, and Caddy is never touched.
 	overrideDaemonPathForTest(t, &appsDir, filepath.Join(root, "no-apps"))
 
 	err := handler.RestoreSidecars()
-	if err != nil || commandHandlerPathExists(mainCaddyfilePath) {
-		t.Fatalf("no apps: err=%v caddyfile written=%v", err, commandHandlerPathExists(mainCaddyfilePath))
+	if err != nil || commandHandlerPathExists(handler.caddyManager.mainCaddyfile) {
+		t.Fatalf("no apps: err=%v caddyfile written=%v", err, commandHandlerPathExists(handler.caddyManager.mainCaddyfile))
 	}
 
 	overrideDaemonPathForTest(t, &appsDir, filepath.Join(root, "apps"))
@@ -1755,7 +1755,7 @@ func TestRestoreSidecarsWithoutChanges(t *testing.T) {
 func TestRestoreSidecarsCannotWriteCaddyfile(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 
-	// mainCaddyfilePath's directory does not exist, so EnsureMainCaddyfile fails.
+	// The main Caddyfile's directory does not exist, so EnsureMainCaddyfile fails.
 	err := handler.RestoreSidecars()
 	if err == nil || !strings.Contains(err.Error(), "ensure Caddyfile before sidecar restore") {
 		t.Errorf("err = %v", err)

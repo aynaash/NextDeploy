@@ -70,25 +70,16 @@ func installCaddyFakeTools(t *testing.T, caddyExit, systemctlExit string) caddyF
 	return caddyFakeTools{logPath: logPath}
 }
 
-// setMainCaddyfileForTest points mainCaddyfilePath at path for one test.
-func setMainCaddyfileForTest(t *testing.T, path string) {
-	t.Helper()
-
-	orig := mainCaddyfilePath
-	mainCaddyfilePath = path
-
-	t.Cleanup(func() { mainCaddyfilePath = orig })
-}
-
 // newCaddyManagerForTest returns a manager over a fresh fragment dir with the
 // main Caddyfile path pointed into the test's temp tree.
 func newCaddyManagerForTest(t *testing.T) *CaddyManager {
 	t.Helper()
 
 	root := t.TempDir()
-	setMainCaddyfileForTest(t, filepath.Join(root, "Caddyfile"))
+	manager := newCaddyManagerAt(filepath.Join(root, "nextdeploy.d"))
+	manager.mainCaddyfile = filepath.Join(root, "Caddyfile")
 
-	return newCaddyManagerAt(filepath.Join(root, "nextdeploy.d"))
+	return manager
 }
 
 func writeCaddyTestFile(t *testing.T, path, body string) {
@@ -158,7 +149,7 @@ func TestCaddyPreCommitValidation(t *testing.T) {
 	}
 
 	prodDir := t.TempDir()
-	manager := &CaddyManager{configDir: prodDir}
+	manager := &CaddyManager{configDir: prodDir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
 
 	badFragment := []byte(`example.com {
 	reverse_proxy localhost:3000 {
@@ -211,6 +202,24 @@ func TestNewCaddyManagerAtCreatesTraversableDir(t *testing.T) {
 	}
 }
 
+func TestMainCaddyfilePath(t *testing.T) {
+	t.Parallel()
+
+	if got := new(CaddyManager).mainCaddyfilePath(); got != "/etc/caddy/Caddyfile" {
+		t.Errorf("zero manager main Caddyfile = %q, want /etc/caddy/Caddyfile", got)
+	}
+
+	manager := newCaddyManagerAt(t.TempDir())
+	if got := manager.mainCaddyfilePath(); got != "/etc/caddy/Caddyfile" {
+		t.Errorf("constructed manager main Caddyfile = %q, want /etc/caddy/Caddyfile", got)
+	}
+
+	manager.mainCaddyfile = "/tmp/Caddyfile"
+	if got := manager.mainCaddyfilePath(); got != "/tmp/Caddyfile" {
+		t.Errorf("configured main Caddyfile = %q, want /tmp/Caddyfile", got)
+	}
+}
+
 func TestNewCaddyManagerAtToleratesUncreatableDir(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "file")
 	writeCaddyTestFile(t, blocker, "x")
@@ -226,7 +235,7 @@ func TestCommitFragmentSafelyInstallsValidFragment(t *testing.T) {
 	manager := newCaddyManagerForTest(t)
 
 	writeCaddyTestFile(t, filepath.Join(manager.configDir, "other.caddy"), "other.com {\n}\n")
-	writeCaddyTestFile(t, mainCaddyfilePath, "import "+manager.configDir+"/*.caddy\n")
+	writeCaddyTestFile(t, manager.mainCaddyfile, "import "+manager.configDir+"/*.caddy\n")
 
 	content := []byte("example.com {\n\treverse_proxy localhost:3000\n}\n")
 
@@ -297,9 +306,8 @@ func TestCommitFragmentSafelyNamesConflictingApp(t *testing.T) {
 
 func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 	installCaddyFakeTools(t, "0", "0")
-	setMainCaddyfileForTest(t, filepath.Join(t.TempDir(), "Caddyfile"))
 
-	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent")}
+	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
 
 	err := manager.commitFragmentSafely(t.Context(), "app", []byte("a.com {\n}\n"))
 	if err == nil || !strings.Contains(err.Error(), "failed to create temp caddy fragment") {
@@ -308,7 +316,7 @@ func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 }
 
 func TestPreflightErrorWithoutConflict(t *testing.T) {
-	manager := &CaddyManager{configDir: t.TempDir()}
+	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
 	validateErr := errCaddyTestValidate
 
 	err := manager.preflightError("app", []byte("a.com {\n}\n"), []byte("bad"), validateErr)
@@ -373,13 +381,13 @@ func TestWriteCandidateMainCaddyfile(t *testing.T) {
 			root := t.TempDir()
 			live := filepath.Join(root, "live")
 			sandbox := t.TempDir()
-			setMainCaddyfileForTest(t, filepath.Join(root, "Caddyfile"))
+			mainPath := filepath.Join(root, "Caddyfile")
 
 			if testCase.existing != "" {
-				writeCaddyTestFile(t, mainCaddyfilePath, strings.ReplaceAll(testCase.existing, "LIVE", live))
+				writeCaddyTestFile(t, mainPath, strings.ReplaceAll(testCase.existing, "LIVE", live))
 			}
 
-			path, err := writeCandidateMainCaddyfile(sandbox, live)
+			path, err := writeCandidateMainCaddyfile(sandbox, live, mainPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,9 +400,7 @@ func TestWriteCandidateMainCaddyfile(t *testing.T) {
 }
 
 func TestWriteCandidateMainCaddyfileFailsOnMissingSandbox(t *testing.T) {
-	setMainCaddyfileForTest(t, filepath.Join(t.TempDir(), "Caddyfile"))
-
-	_, err := writeCandidateMainCaddyfile(filepath.Join(t.TempDir(), "absent"), "/live")
+	_, err := writeCandidateMainCaddyfile(filepath.Join(t.TempDir(), "absent"), "/live", filepath.Join(t.TempDir(), "Caddyfile"))
 	if err == nil {
 		t.Fatal("expected an error for a missing sandbox")
 	}
@@ -554,11 +560,11 @@ func TestEnsureMainCaddyfileCreatesMissingFile(t *testing.T) {
 	}
 
 	want := caddy.GlobalOptions() + "\n" + "import " + manager.configDir + "/*.caddy\n"
-	if got := readCaddyTestFile(t, mainCaddyfilePath); got != want {
+	if got := readCaddyTestFile(t, manager.mainCaddyfile); got != want {
 		t.Errorf("created %q, want %q", got, want)
 	}
 
-	info, err := os.Stat(mainCaddyfilePath)
+	info, err := os.Stat(manager.mainCaddyfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,14 +576,14 @@ func TestEnsureMainCaddyfileCreatesMissingFile(t *testing.T) {
 
 func TestEnsureMainCaddyfileUpdatesExistingFile(t *testing.T) {
 	manager := newCaddyManagerForTest(t)
-	writeCaddyTestFile(t, mainCaddyfilePath, ":80 {\n\troot * /usr/share/caddy\n}\n")
+	writeCaddyTestFile(t, manager.mainCaddyfile, ":80 {\n\troot * /usr/share/caddy\n}\n")
 
 	err := manager.EnsureMainCaddyfile()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	got := readCaddyTestFile(t, mainCaddyfilePath)
+	got := readCaddyTestFile(t, manager.mainCaddyfile)
 	if strings.Contains(got, ":80 {") || !strings.Contains(got, "import "+manager.configDir) {
 		t.Errorf("not converged: %q", got)
 	}
@@ -588,7 +594,7 @@ func TestEnsureMainCaddyfileUpdatesExistingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if again := readCaddyTestFile(t, mainCaddyfilePath); again != got {
+	if again := readCaddyTestFile(t, manager.mainCaddyfile); again != got {
 		t.Errorf("second run changed the file:\n%q\n%q", got, again)
 	}
 }
@@ -597,7 +603,7 @@ func TestEnsureMainCaddyfileErrors(t *testing.T) {
 	t.Run("unreadable path", func(t *testing.T) {
 		manager := newCaddyManagerForTest(t)
 
-		err := os.Mkdir(mainCaddyfilePath, 0o750)
+		err := os.Mkdir(manager.mainCaddyfile, 0o750)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -610,7 +616,7 @@ func TestEnsureMainCaddyfileErrors(t *testing.T) {
 
 	t.Run("missing parent dir", func(t *testing.T) {
 		manager := newCaddyManagerForTest(t)
-		setMainCaddyfileForTest(t, filepath.Join(t.TempDir(), "absent", "Caddyfile"))
+		manager.mainCaddyfile = filepath.Join(t.TempDir(), "absent", "Caddyfile")
 
 		err := manager.EnsureMainCaddyfile()
 		if err == nil {
@@ -798,12 +804,10 @@ func TestGenerateConfigRejectsBadNameAndValidationFailure(t *testing.T) {
 }
 
 func TestGenerateConfigReportsUnreadableFragmentDir(t *testing.T) {
-	setMainCaddyfileForTest(t, filepath.Join(t.TempDir(), "Caddyfile"))
-
 	notADir := filepath.Join(t.TempDir(), "file")
 	writeCaddyTestFile(t, notADir, "x")
 
-	manager := &CaddyManager{configDir: notADir}
+	manager := &CaddyManager{configDir: notADir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
 
 	err := manager.GenerateConfig(testAppSite("app", "/x", ""))
 	if err == nil || !strings.Contains(err.Error(), "failed to read caddy fragment dir") {
@@ -886,7 +890,7 @@ func TestRestorePreviousFragment(t *testing.T) {
 }
 
 func TestFragmentOperationsRejectBadNames(t *testing.T) {
-	manager := &CaddyManager{configDir: t.TempDir()}
+	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
 
 	_, _, readErr := manager.ReadConfigFragment("../x")
 	removeErr := manager.RemoveConfig("../x")

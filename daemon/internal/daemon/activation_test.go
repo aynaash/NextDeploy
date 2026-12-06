@@ -68,7 +68,6 @@ func newSandbox(t *testing.T) *sandbox {
 	setPath(t, &uploadsDir, filepath.Join(root, "uploads"))
 	setPath(t, &workTmpDir, filepath.Join(root, "tmp"))
 	setPath(t, &containerLogDir, filepath.Join(root, "containers"))
-	setPath(t, &mainCaddyfilePath, filepath.Join(root, "Caddyfile"))
 
 	for _, dir := range []string{appsDir, uploadsDir, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
 		mustMkdir(t, dir)
@@ -79,7 +78,7 @@ func newSandbox(t *testing.T) *sandbox {
 	t.Cleanup(sidecars.Shutdown)
 
 	handler := new(CommandHandler)
-	handler.caddyManager = &CaddyManager{configDir: filepath.Join(root, "caddy")}
+	handler.caddyManager = &CaddyManager{configDir: filepath.Join(root, "caddy"), mainCaddyfile: filepath.Join(root, "Caddyfile")}
 	handler.processManager = new(ProcessManager)
 	handler.processManager.systemdDir = filepath.Join(root, "systemd")
 	handler.sidecarManager = sidecars
@@ -131,11 +130,11 @@ func linkCurrent(t *testing.T, releaseDir string) {
 
 // requireNoReload fails the test unless rollback is sure to stop at
 // `caddy validate`, before it could run `systemctl reload caddy`.
-func requireNoReload(t *testing.T) {
+func requireNoReload(t *testing.T, sbx *sandbox) {
 	t.Helper()
 
-	if exists(mainCaddyfilePath) {
-		t.Fatalf("%s exists: rollback could reach systemctl reload caddy", mainCaddyfilePath)
+	if exists(sbx.ch.caddyManager.mainCaddyfile) {
+		t.Fatalf("%s exists: rollback could reach systemctl reload caddy", sbx.ch.caddyManager.mainCaddyfile)
 	}
 }
 
@@ -945,7 +944,7 @@ func TestSwitchTrafficStopsBeforeReload(t *testing.T) {
 			setup: func(t *testing.T, sbx *sandbox) {
 				t.Helper()
 
-				mainCaddyfilePath = filepath.Join(sbx.root, "missing", "Caddyfile")
+				sbx.ch.caddyManager.mainCaddyfile = filepath.Join(sbx.root, "missing", "Caddyfile")
 			},
 			wantErr: "update main Caddyfile",
 		},
@@ -1042,7 +1041,7 @@ func TestAbortCaddy(t *testing.T) {
 			act.ctx.AppName = test.app
 			act.fragmentChanged = true // No previous fragment: restoring removes ours.
 
-			requireNoReload(t)
+			requireNoReload(t, sbx)
 
 			err := act.abortCaddy("Caddy validation failed", errBadDirective, test.linkErr)
 			for _, want := range test.want {
@@ -1087,7 +1086,7 @@ func TestUndoRestoresPreviousState(t *testing.T) {
 
 	mustWrite(t, act.portFilePath, "4000\n")
 
-	requireNoReload(t)
+	requireNoReload(t, sbx)
 	act.undo()
 
 	if exists(fragment) {
