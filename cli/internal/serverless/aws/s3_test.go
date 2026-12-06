@@ -1299,7 +1299,7 @@ func TestDeploymentHistoryWrappersViaStubbedS3(t *testing.T) {
 		t.Fatalf("saveLambdaZipToS3: %v", err)
 	}
 
-	if !strings.HasSuffix(key, "-abcdef1.zip") {
+	if !strings.HasSuffix(key, "-abcdef1.zip") { // gitleaks:allow (an S3 object key ending in a short git SHA, not a credential)
 		t.Fatalf("key = %q", key)
 	}
 

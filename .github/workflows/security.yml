@@ -3,6 +3,9 @@ name: Security
 on:
   push:
     branches: [main]
+  # Also on PRs, so a finding blocks the merge instead of failing main after it.
+  pull_request:
+    branches: [main]
   schedule:
     - cron: "0 9 * * 1" # Monday 9am UTC
 
