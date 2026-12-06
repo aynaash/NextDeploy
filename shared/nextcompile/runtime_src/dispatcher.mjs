@@ -1,3 +1,4 @@
+// @ts-check
 // nextcompile runtime — request-time dispatcher.
 //
 // Bundled into every deployed Worker. Reads the build-time manifest +
@@ -35,35 +36,118 @@ import { initCacheIndex, isStale, clearStale } from "./cache.mjs";
 import { handleImageRequest } from "./image.mjs";
 import { middlewareMatches } from "./middleware_match.mjs";
 
-// Manifest-driven cache index init. Runs at module eval; dispatcher
-// invocations that follow see the populated tag→paths map. The manifest
-// is passed each call to dispatch() (since worker_entry.mjs holds it),
-// but the cache index needs it ahead of the first request.
+/**
+ * Worker bindings (context.mjs WorkerEnv), plus the one binding the
+ * dispatcher touches itself: ASSETS, the R2 bucket the ISR write-back
+ * persists into.
+ * @typedef {import("./context.mjs").WorkerEnv & { ASSETS?: R2Bucket }} WorkerEnv
+ */
+
+/** @typedef {import("./context.mjs").WorkerCtx} WorkerCtx */
+
+/**
+ * A compiled Next module namespace (route.js, page.js, middleware.js).
+ * @typedef {Record<string, unknown>} CompiledModule
+ */
+
+/**
+ * One staticTable entry (Go: dispatch.go renderEntryFields).
+ * @typedef {object} RouteEntry
+ * @property {string} kind          "page" | "api"
+ * @property {boolean} [usesRSC]
+ * @property {boolean} [hasActions]
+ * @property {boolean} [ppr]
+ * @property {string} [compiled]
+ * @property {() => Promise<CompiledModule>} load
+ */
+
+/**
+ * One dynamicTable entry: a RouteEntry plus its route pattern.
+ * @typedef {RouteEntry & import("./route_trie.mjs").TrieRouteEntry & { pattern?: RegExp }} DynamicRouteEntry
+ */
+
+/**
+ * middlewareRef / proxyRef (Go: writeOptionalRef).
+ * @typedef {object} MiddlewareRef
+ * @property {string} [compiled]
+ * @property {() => Promise<CompiledModule>} load
+ */
+
+/**
+ * @typedef {object} MiddlewareManifest
+ * @property {readonly import("./middleware_match.mjs").MatcherRule[] | null} [matchers]
+ */
+
+/**
+ * action_manifest.json (Go: nextcompile.ActionManifest).
+ * @typedef {object} ActionManifest
+ * @property {string} [schemaVersion]
+ * @property {Record<string, { module: string, export: string, runtime: string }>} actions
+ */
+
+/**
+ * The manifest.json fields the dispatcher reads (Go: nextcompile.Manifest).
+ * @typedef {object} Manifest
+ * @property {string} [basePath]
+ * @property {string} [assetVersion]
+ * @property {{ ssg?: Record<string, string>, isr?: Record<string, string> }} [routes]
+ * @property {{ tags?: Record<string, readonly string[] | null>, intervals?: Record<string, number> }} [isr]
+ * @property {MiddlewareManifest | null} [middleware]
+ * @property {MiddlewareManifest | null} [proxy]
+ * @property {{ remotePatterns?: unknown, domains?: unknown, formats?: unknown, unoptimized?: boolean }} [images]
+ */
+
+/**
+ * @typedef {(request: Request, env: WorkerEnv, ctx: WorkerCtx,
+ *   cfg: import("./guard.mjs").ProtectionConfig) => Promise<Response | null>} GuardFn
+ */
+
+/**
+ * Everything worker_entry.mjs hands to dispatch().
+ * @typedef {object} DispatchTables
+ * @property {Manifest} manifest
+ * @property {Record<string, RouteEntry>} staticTable
+ * @property {readonly DynamicRouteEntry[]} [dynamicTable]
+ * @property {MiddlewareRef | null | undefined} [middlewareRef]
+ * @property {MiddlewareRef | null | undefined} [proxyRef]
+ * @property {ActionManifest | null | undefined} [actionManifest]
+ * @property {Record<string, () => Promise<CompiledModule>> | undefined} [actionLoaders]
+ * @property {GuardFn} [guard]
+ * @property {import("./guard.mjs").ProtectionConfig | null} [protection]
+ * @property {boolean} [internalTrigger]  cron / queue invocations skip the guard.
+ * @property {import("./route_trie.mjs").TrieNode<DynamicRouteEntry>} [_routeTrie]  built on first use.
+ */
+
+// Manifest-driven cache index init, once per isolate on the first request.
+// The manifest is fixed for the lifetime of an isolate (one isolate runs one
+// deployment), so per-isolate state is correct here.
 let cacheIndexInitialized = false;
 
 /**
  * @param {Request} request
- * @param {Record<string, any>} env   Cloudflare Worker bindings.
- * @param {{ waitUntil: (p: Promise<any>) => void }} ctx
- * @param {{ manifest, staticTable, dynamicTable, middlewareRef, proxyRef,
- *          actionManifest, actionLoaders }} tables
+ * @param {WorkerEnv} env   Cloudflare Worker bindings.
+ * @param {WorkerCtx} ctx
+ * @param {DispatchTables} tables
  * @returns {Promise<Response>}
  */
 export async function dispatch(request, env, ctx, tables) {
   const { manifest } = tables;
-  ensureCacheIndexInit(manifest);
 
-  const url = new URL(request.url);
-  const pathname = stripBasePath(url.pathname, manifest.basePath);
+  let url = new URL(request.url);
+  let pathname = stripBasePath(url.pathname, manifest.basePath);
 
   // Expose the full binding set (KV, D1, R2, AI, secrets) to user proxy.ts /
   // app code that can't import runtime internals at next-build time. Read it
   // via globalThis.__nextdeployEnv (the scaffold ships a typed getEnv() helper).
-  globalThis.__nextdeployEnv = env;
+  // One isolate only ever runs one deployment, so every request in it carries
+  // the same bindings: overwriting this per request never mixes two apps.
+  nextdeployGlobals().__nextdeployEnv = env;
   pushEnvIntoProcess(env);
 
-  return runWithCloudflareContext({ env, ctx, cf: request?.cf }, async () => {
+  return await runWithCloudflareContext({ env, ctx, cf: request.cf }, async () => {
     try {
+      ensureCacheIndexInit(manifest);
+
       // Protection guard runs before everything else (IP / rate-limit / auth),
       // ahead of static assets, short-circuits, and the user middleware stack.
       // Skipped for internal Cloudflare triggers (scheduled cron / queue batches)
@@ -76,28 +160,35 @@ export async function dispatch(request, env, ctx, tables) {
       const short = await tryShortCircuits(request, env, ctx, pathname, tables);
       if (short) return short;
 
-      // Middleware / proxy may rewrite the request. Thread the (possibly
-      // new) request back into subsequent stages.
+      // Middleware / proxy may answer, continue (NextResponse.next()), or
+      // rewrite. Thread the (possibly new) request and path into the stages
+      // below, and carry the headers it set onto whatever answers.
       const mw = await runMiddlewareStack(request, env, ctx, tables);
       if (mw.response) return mw.response;
-      request = mw.request;
+      if (mw.request !== request) {
+        request = mw.request;
+        url = new URL(request.url);
+        pathname = stripBasePath(url.pathname, manifest.basePath);
+      }
+      if (mw.external) return withMiddlewareHeaders(await fetch(mw.external), mw.headers);
 
       const staticRes = await tryStaticAsset(env, pathname, manifest, request);
-      if (staticRes) return staticRes;
+      if (staticRes) return withMiddlewareHeaders(staticRes, mw.headers);
 
       const routed = await tryRouteDispatch(request, env, ctx, url, pathname, tables);
-      if (routed) return routed;
+      if (routed) return withMiddlewareHeaders(routed, mw.headers);
 
       const publicRoot = await serveRootPublicFromR2(env, pathname, manifest, request);
-      if (publicRoot) return publicRoot;
+      if (publicRoot) return withMiddlewareHeaders(publicRoot, mw.headers);
 
-      return notFound();
+      return withMiddlewareHeaders(notFound(), mw.headers);
     } catch (err) {
       return serverError(err);
     }
   });
 }
 
+/** @param {Manifest} manifest */
 function ensureCacheIndexInit(manifest) {
   if (cacheIndexInitialized) return;
   initCacheIndex(manifest.isr);
@@ -108,14 +199,27 @@ function ensureCacheIndexInit(manifest) {
  * Pre-middleware short-circuits: the /_next/image endpoint and Server
  * Action POSTs. Matches Next's dispatch priority — these must run before
  * middleware or proxy can intercept them.
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {string} pathname
+ * @param {DispatchTables} tables
+ * @returns {Promise<Response | null>}
  */
 async function tryShortCircuits(request, env, ctx, pathname, tables) {
-  if (pathname === "/_next/image" || pathname.startsWith("/_next/image?")) {
+  if (pathname === "/_next/image") {
     return handleImageRequest(request, env, tables.manifest);
   }
-  if (tables.actionManifest && isServerAction(request)) {
+  if (tables.actionManifest && tables.actionLoaders && isServerAction(request)) {
     const actionTables = {
       ...tables,
+      /**
+       * @param {string} path
+       * @param {string} origin
+       * @param {WorkerEnv} e
+       * @param {WorkerCtx} c
+       * @param {DispatchTables} t
+       */
       warmISRPath: (path, origin, e, c, t) =>
         tryRouteDispatch(new Request(origin + path, { method: "GET" }), e, c, new URL(origin + path), path, t),
     };
@@ -125,69 +229,178 @@ async function tryShortCircuits(request, env, ctx, pathname, tables) {
 }
 
 /**
- * Run proxy.ts then middleware.ts. Either may short-circuit with a
- * Response or mutate the request. Returns { response?, request }.
+ * What the middleware stack decided.
+ * @typedef {object} MiddlewareOutcome
+ * @property {Response | null} response  A final answer (redirect, 401, a page…).
+ * @property {Request} request           The request routing continues with.
+ * @property {Request | null} external   A rewrite to another origin, to proxy.
+ * @property {Headers} headers           Headers middleware set on next()/rewrite().
+ */
+
+/**
+ * Run proxy.ts then middleware.ts. Each may answer with a Response,
+ * continue (undefined or NextResponse.next()), rewrite
+ * (NextResponse.rewrite()), or hand back `{ request }`.
+ *
+ * Next marks "continue" with `x-middleware-next: 1` and a rewrite with
+ * `x-middleware-rewrite: <url>` on a Response; only a Response with neither
+ * marker is final. Treating every Response as final served next()'s empty
+ * body as a blank 200 instead of the page.
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {DispatchTables} tables
+ * @returns {Promise<MiddlewareOutcome>}
  */
 async function runMiddlewareStack(request, env, ctx, tables) {
+  const { manifest } = tables;
   const stack = [
     {
       ref: tables.proxyRef,
-      matchers: tables.manifest?.proxy?.matchers ?? tables.manifest?.middleware?.matchers,
+      // A declared proxy block owns its matchers, even when it has none (run
+      // everywhere). Only a manifest without a proxy block falls back to the
+      // middleware matchers.
+      matchers: manifest.proxy ? manifest.proxy.matchers : manifest.middleware?.matchers,
     },
     {
       ref: tables.middlewareRef,
-      matchers: tables.manifest?.middleware?.matchers,
+      matchers: manifest.middleware?.matchers,
     },
   ];
+  const headers = new Headers();
   for (const { ref, matchers } of stack) {
     if (!ref) continue;
     if (!middlewareMatches(request, matchers)) continue;
     const result = await runMiddlewareLike(ref, request, env, ctx);
-    if (result instanceof Response) return { response: result, request };
-    if (result?.request) request = result.request;
+    if (result instanceof Response) {
+      const rewrite = result.headers.get("x-middleware-rewrite");
+      const isNext = result.headers.get("x-middleware-next") === "1";
+      if (rewrite === null && !isNext) return { response: result, request, external: null, headers };
+      collectMiddlewareHeaders(result.headers, headers);
+      request = applyRequestOverrides(request, result.headers);
+      if (rewrite !== null) {
+        const target = new URL(rewrite, request.url);
+        const rewritten = new Request(target, request);
+        if (target.origin !== new URL(request.url).origin) {
+          return { response: null, request, external: rewritten, headers };
+        }
+        request = rewritten;
+      }
+      continue;
+    }
+    const next = rewrittenRequest(result);
+    if (next) request = next;
   }
-  return { response: null, request };
+  return { response: null, request, external: null, headers };
+}
+
+/**
+ * Copy the headers a continuing middleware response set, minus Next's
+ * internal x-middleware-* control headers.
+ * @param {Headers} from
+ * @param {Headers} into
+ */
+function collectMiddlewareHeaders(from, into) {
+  for (const [k, v] of from) {
+    if (k.startsWith("x-middleware-") || k === "set-cookie") continue;
+    into.set(k, v);
+  }
+  for (const cookie of from.getSetCookie()) into.append("set-cookie", cookie);
+}
+
+/**
+ * NextResponse.next({ request: { headers } }) passes new request headers as
+ * x-middleware-override-headers (the full name list) plus one
+ * x-middleware-request-<name> per header.
+ * @param {Request} request
+ * @param {Headers} res
+ * @returns {Request}
+ */
+function applyRequestOverrides(request, res) {
+  const list = res.get("x-middleware-override-headers");
+  if (list === null) return request;
+  const headers = new Headers();
+  for (const name of list.split(",").map((n) => n.trim()).filter(Boolean)) {
+    const value = res.get(`x-middleware-request-${name}`);
+    if (value !== null) headers.set(name, value);
+  }
+  return new Request(request, { headers });
+}
+
+/**
+ * Apply middleware headers to the response that answered. The answering
+ * route's own headers win (Next sets middleware headers first and lets the
+ * render overwrite them); Set-Cookie values accumulate.
+ * @param {Response} response
+ * @param {Headers} extra
+ * @returns {Response}
+ */
+function withMiddlewareHeaders(response, extra) {
+  if ([...extra.keys()].length === 0) return response;
+  const merged = new Headers(response.headers);
+  for (const [k, v] of extra) {
+    if (k === "set-cookie") continue;
+    if (!merged.has(k)) merged.set(k, v);
+  }
+  for (const cookie of extra.getSetCookie()) merged.append("set-cookie", cookie);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: merged });
+}
+
+/**
+ * The `{ request }` a middleware returns to continue with a new request.
+ * @param {unknown} result
+ * @returns {Request | null}
+ */
+function rewrittenRequest(result) {
+  if (typeof result !== "object" || result === null || !("request" in result)) return null;
+  return result.request instanceof Request ? result.request : null;
 }
 
 /**
  * Serve /_next/static/* and /public/* straight from R2. Returns the
  * Response on hit (including the 404 when a prefixed path isn't in R2),
  * or null when the path isn't in a static prefix.
+ * @param {WorkerEnv} env
+ * @param {string} pathname
+ * @param {Manifest} manifest
+ * @param {Request} request
+ * @returns {Promise<Response | null>}
  */
 async function tryStaticAsset(env, pathname, manifest, request) {
   if (!pathname.startsWith("/_next/static/") && !pathname.startsWith("/public/")) {
     return null;
   }
   const res = await serveStaticFromR2(env, pathname, manifest, request);
-  return res || notFound();
+  return res ?? notFound();
 }
 
 /**
  * Run route dispatch in priority order: static table → SSG → ISR →
  * dynamic table. Returns Response on match, null to fall through.
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {URL} url
+ * @param {string} pathname
+ * @param {DispatchTables} tables
+ * @returns {Promise<Response | null>}
  */
 async function tryRouteDispatch(request, env, ctx, url, pathname, tables) {
   const { manifest } = tables;
   const cached = await tryCachedRender(env, manifest, pathname, tables);
   if (cached.response) return cached.response;
 
-  const isrTarget = manifest.routes?.isr?.[pathname];
-  const canWriteBack = Boolean(
-    cached.stale &&
-      isrTarget &&
-      request.method === "GET" &&
-      env.ASSETS &&
-      typeof ctx?.waitUntil === "function",
-  );
+  const isrTarget = ownValue(manifest.routes?.isr, pathname);
+  const assets = env.ASSETS;
+  const canWriteBack = Boolean(cached.stale && isrTarget && request.method === "GET" && assets);
 
+  /** @type {Response | null} */
   let response = null;
-  const staticEntry = tables.staticTable[pathname];
+  const staticEntry = ownValue(tables.staticTable, pathname);
   if (staticEntry) {
-    response = await invokeCompiled(staticEntry, request, env, ctx, { params: {} }, url, manifest);
+    response = await invokeCompiled(staticEntry, request, env, ctx, buildRouteContext(url, {}), url, manifest);
   } else {
-    if (!tables._routeTrie) {
-      tables._routeTrie = buildRouteTrie(tables.dynamicTable || []);
-    }
+    tables._routeTrie ??= buildRouteTrie(tables.dynamicTable ?? []);
     const dyn = matchTrie(pathname, tables._routeTrie);
     if (dyn) {
       const routeCtx = buildRouteContext(url, dyn.params);
@@ -199,18 +412,20 @@ async function tryRouteDispatch(request, env, ctx, url, pathname, tables) {
   if (
     response &&
     canWriteBack &&
+    isrTarget &&
+    assets &&
     response.status === 200 &&
     !response.headers.has("set-cookie") &&
-    (response.headers.get("content-type") || "").includes("text/html")
+    (response.headers.get("content-type") ?? "").includes("text/html")
   ) {
     const clone = response.clone();
-    const r2Key = versionedKey(isrTarget.replace(/^\/+/, ""), manifest?.assetVersion);
+    const r2Key = versionedKey(isrTarget.replace(/^\/+/, ""), manifest.assetVersion);
     const tags = isrTagsFor(pathname, manifest);
     ctx.waitUntil(
       (async () => {
         try {
           const htmlBytes = await clone.arrayBuffer();
-          await env.ASSETS.put(r2Key, htmlBytes, {
+          await assets.put(r2Key, htmlBytes, {
             httpMetadata: { contentType: "text/html; charset=utf-8" },
             customMetadata: { revalidatedAt: String(Date.now()) },
           });
@@ -226,17 +441,34 @@ async function tryRouteDispatch(request, env, ctx, url, pathname, tables) {
 }
 
 /**
+ * Own-property lookup, so a path can never resolve to an Object.prototype
+ * member of a JSON map.
+ * @template T
+ * @param {Record<string, T> | null | undefined} map
+ * @param {string} key
+ * @returns {T | undefined}
+ */
+function ownValue(map, key) {
+  return map && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/**
  * Serve the pre-rendered HTML for SSG / ISR routes when the path isn't
  * marked stale or expired.
+ * @param {WorkerEnv} env
+ * @param {Manifest} manifest
+ * @param {string} pathname
+ * @param {DispatchTables} tables
+ * @returns {Promise<{ response: Response | null, stale: boolean }>}
  */
 async function tryCachedRender(env, manifest, pathname, tables) {
   // Never serve a partial PPR static shell directly as a finished SSG page;
   // fall through to renderRSC so dynamic Suspense holes stream via M3.
-  if (tables?.staticTable?.[pathname]?.ppr) {
+  if (ownValue(tables.staticTable, pathname)?.ppr) {
     return { response: null, stale: false };
   }
 
-  const ssgTarget = manifest.routes?.ssg?.[pathname];
+  const ssgTarget = ownValue(manifest.routes?.ssg, pathname);
   if (ssgTarget) {
     if (await isStale(pathname, isrTagsFor(pathname, manifest), env)) {
       return { response: null, stale: true };
@@ -245,12 +477,12 @@ async function tryCachedRender(env, manifest, pathname, tables) {
     if (res) return { response: res, stale: false };
   }
 
-  const isrTarget = manifest.routes?.isr?.[pathname];
+  const isrTarget = ownValue(manifest.routes?.isr, pathname);
   if (isrTarget) {
     if (await isStale(pathname, isrTagsFor(pathname, manifest), env)) {
       return { response: null, stale: true };
     }
-    const ttl = manifest.isr?.intervals?.[pathname] || 0;
+    const ttl = ownValue(manifest.isr?.intervals, pathname) ?? 0;
     const { response, expired } = await serveISRFromR2(env, isrTarget, manifest, ttl);
     if (expired) return { response: null, stale: true };
     if (response) return { response: response, stale: false };
@@ -261,6 +493,14 @@ async function tryCachedRender(env, manifest, pathname, tables) {
 /**
  * Import the compiled module and invoke it. Entry.kind + entry.usesRSC
  * drive which handler we use; context.mjs wraps everything.
+ * @param {RouteEntry} entry
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {import("./route_match.mjs").RouteContext} routeCtx
+ * @param {URL} url
+ * @param {Manifest} manifest
+ * @returns {Promise<Response>}
  */
 async function invokeCompiled(entry, request, env, ctx, routeCtx, url, manifest) {
   switch (entry.kind) {
@@ -288,34 +528,68 @@ async function invokeCompiled(entry, request, env, ctx, routeCtx, url, manifest)
 }
 
 /**
+ * @param {unknown} v
+ * @returns {Record<string, unknown> | undefined}
+ */
+function asRecord(v) {
+  return typeof v === "object" && v !== null ? /** @type {Record<string, unknown>} */ (v) : undefined;
+}
+
+/**
+ * A compiled handler. Next's exports carry no types; the call sites check
+ * `typeof === "function"` first, which is all JS can check.
+ * @param {unknown} v
+ * @returns {v is (...args: unknown[]) => unknown}
+ */
+function isCallable(v) {
+  return typeof v === "function";
+}
+
+/**
+ * First truthy value, the way `a || b || c` picks it.
+ * @param {...unknown} values
+ * @returns {unknown}
+ */
+function firstTruthy(...values) {
+  return values.find(Boolean);
+}
+
+/**
  * Route handlers (App Router route.js, Pages Router pages/api/*.js).
  * App Router: named method exports (GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS).
  * Pages Router: default export.
  *
  * Wrapped in context so handlers that call cookies()/headers() work.
+ * @param {CompiledModule} mod
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {import("./route_match.mjs").RouteContext} routeCtx
+ * @param {URL} url
+ * @returns {Promise<Response>}
  */
 async function invokeAPI(mod, request, env, ctx, routeCtx, url) {
   const method = request.method.toUpperCase();
-  const handlers = mod.routeModule?.userland || mod.routeModule?.methods || mod;
-  let handler = handlers[method] || mod[method] || mod.default;
+  const routeModule = asRecord(mod["routeModule"]);
+  const handlers = asRecord(routeModule?.["userland"]) ?? asRecord(routeModule?.["methods"]) ?? mod;
+  let handler = firstTruthy(handlers[method], mod[method], mod["default"]);
 
   // Next.js auto-implements HEAD via GET if GET exists
-  if (!handler && method === "HEAD" && (handlers.GET || mod.GET)) {
-    handler = handlers.GET || mod.GET;
+  if (!handler && method === "HEAD") {
+    handler = firstTruthy(handlers["GET"], mod["GET"]);
   }
 
-  if (typeof handler !== "function") {
+  if (!isCallable(handler)) {
     return new Response("Method Not Allowed", { status: 405 });
   }
 
-  pushEnvIntoProcess(env);
   const reqCtx = createRequestContext(request, env, url, routeCtx.params, ctx);
 
-  const rawParams = routeCtx.params || {};
-  const params = Promise.resolve(rawParams);
-  Object.assign(params, rawParams);
+  // Next 15 params are a Promise that also carries the values synchronously.
+  const rawParams = routeCtx.params;
+  const params = Object.assign(Promise.resolve(rawParams), rawParams);
 
-  return runWithContext(reqCtx, async () => {
+  return await runWithContext(reqCtx, async () => {
     const result = await handler(request, { params });
     return coerceToResponse(result, reqCtx);
   });
@@ -327,10 +601,17 @@ async function invokeAPI(mod, request, env, ctx, routeCtx, url) {
  *
  * Real App Router rendering lives in rsc.mjs; this path is the safety net
  * for apps that haven't adopted Server Components.
+ * @param {CompiledModule} mod
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {import("./route_match.mjs").RouteContext} routeCtx
+ * @param {URL} url
+ * @returns {Promise<Response>}
  */
 async function invokeLegacyPage(mod, request, env, ctx, routeCtx, url) {
-  const handler = mod.default || mod.handler;
-  if (typeof handler !== "function") {
+  const handler = firstTruthy(mod["default"], mod["handler"]);
+  if (!isCallable(handler)) {
     return new Response(
       "nextcompile: page module has no default export and is not RSC-tagged.\n" +
         "If this is a Server Components page, ensure the scanner detected usesRSC.\n" +
@@ -339,11 +620,10 @@ async function invokeLegacyPage(mod, request, env, ctx, routeCtx, url) {
     );
   }
 
-  pushEnvIntoProcess(env);
   const reqCtx = createRequestContext(request, env, url, routeCtx.params, ctx);
 
-  return runWithContext(reqCtx, async () => {
-    const result = await handler(request, { params: routeCtx.params || {} });
+  return await runWithContext(reqCtx, async () => {
+    const result = await handler(request, { params: routeCtx.params });
     return coerceToResponse(result, reqCtx);
   });
 }
@@ -354,23 +634,35 @@ async function invokeLegacyPage(mod, request, env, ctx, routeCtx, url) {
  *   - Response   → short-circuit
  *   - undefined  → continue
  *   - { request } → continue with a mutated request
+ * @param {MiddlewareRef} ref
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @returns {Promise<unknown>}
  */
 async function runMiddlewareLike(ref, request, env, ctx) {
   const mod = await ref.load();
-  const handler = mod.default || mod.middleware || mod.proxy;
-  if (typeof handler !== "function") return null;
+  const handler = firstTruthy(mod["default"], mod["middleware"], mod["proxy"]);
+  if (!isCallable(handler)) return null;
 
-  pushEnvIntoProcess(env);
   const url = new URL(request.url);
   const reqCtx = createRequestContext(request, env, url, {}, ctx);
-  const event = { waitUntil: (p) => ctx.waitUntil(p) };
+  const event = {
+    /** @param {Promise<unknown>} p */
+    waitUntil: (p) => {
+      ctx.waitUntil(p);
+    },
+  };
 
-  return runWithContext(reqCtx, async () => handler(request, event));
+  return await runWithContext(reqCtx, () => handler(request, event));
 }
 
 /**
  * Coerce a handler's return value into a Response while applying any
  * cookies/headers the handler set via the ALS context.
+ * @param {unknown} result
+ * @param {Pick<import("./context.mjs").RequestContext, "responseHeaders" | "setCookies">} reqCtx
+ * @returns {Response}
  */
 function coerceToResponse(result, reqCtx) {
   let response;
@@ -402,22 +694,35 @@ function coerceToResponse(result, reqCtx) {
 }
 
 /**
+ * The globals this module writes.
+ * @typedef {object} NextdeployGlobals
+ * @property {WorkerEnv} [__nextdeployEnv]
+ * @property {{ env?: Record<string, string | undefined> }} [process]
+ */
+
+/** @returns {NextdeployGlobals} */
+function nextdeployGlobals() {
+  return /** @type {NextdeployGlobals} */ (/** @type {unknown} */ (globalThis));
+}
+
+/**
  * Mirror Worker env bindings into globalThis.process.env so Next-compiled
  * code that reads process.env.X finds its secrets. Done lazily per request
  * rather than at module init because process may not exist until the first
  * request on nodejs_compat_v2.
+ *
+ * Only string bindings (vars, secrets) are copied. They are the deployment's
+ * own configuration: one isolate runs one deployment, so concurrent requests
+ * in it write identical values and nothing crosses between apps.
+ * @param {WorkerEnv} env
  */
 function pushEnvIntoProcess(env) {
-  if (typeof globalThis.process === "undefined") {
-    globalThis.process = { env: {} };
-  }
-  if (!globalThis.process.env) {
-    globalThis.process.env = {};
-  }
-  for (const key of Object.keys(env)) {
-    const val = env[key];
+  const g = nextdeployGlobals();
+  g.process ??= { env: {} };
+  const target = (g.process.env ??= {});
+  for (const [key, val] of Object.entries(env)) {
     if (typeof val === "string") {
-      globalThis.process.env[key] = val;
+      target[key] = val;
     }
   }
 }
@@ -426,10 +731,14 @@ function pushEnvIntoProcess(env) {
  * isrTagsFor returns the tag list the manifest associated with the given
  * path. Used by isStale to consult tag-based invalidation without the
  * caller having to thread the tag index through.
+ * @param {string} pathname
+ * @param {Manifest} manifest
+ * @returns {string[]}
  */
 function isrTagsFor(pathname, manifest) {
+  /** @type {string[]} */
   const tags = [];
-  const tagMap = manifest?.isr?.tags;
+  const tagMap = manifest.isr?.tags;
   if (!tagMap) return tags;
   for (const [tag, paths] of Object.entries(tagMap)) {
     if (Array.isArray(paths) && paths.includes(pathname)) tags.push(tag);
@@ -437,6 +746,11 @@ function isrTagsFor(pathname, manifest) {
   return tags;
 }
 
+/**
+ * @param {string} pathname
+ * @param {string | undefined} basePath
+ * @returns {string}
+ */
 function stripBasePath(pathname, basePath) {
   if (!basePath) return pathname;
   if (pathname === basePath) return "/";
