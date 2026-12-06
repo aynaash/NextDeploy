@@ -5,15 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	smTypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
 	"github.com/aynaash/nextdeploy/shared"
 )
+
+const (
+	// secretsMutateMaxAttempts bounds the compare-and-swap loop in
+	// mutateSecrets so heavy contention cannot live-lock a deploy.
+	secretsMutateMaxAttempts = 5
+	// secretsManagerTagValueMaxLen is the Secrets Manager limit on a tag value.
+	secretsManagerTagValueMaxLen = 256
+	// secretsSyncedMessage is logged after every successful secret write.
+	secretsSyncedMessage = "Secrets successfully synced to AWS."
+)
+
+// errSecretsConcurrentWriters is returned when mutateSecrets keeps losing the
+// compare-and-swap race to other writers.
+var errSecretsConcurrentWriters = errors.New("exceeded attempts due to concurrent writers")
 
 // SetSecret performs an optimistic read-modify-write that survives concurrent
 // writers. See mutateSecrets for the concurrency model.
@@ -56,14 +71,16 @@ func (p *AWSProvider) UnsetSecret(ctx context.Context, appName, key string) erro
 //
 // The mutator returns (changed bool, err) so a no-op (e.g. unsetting a key
 // that does not exist) skips the write entirely.
-func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate func(map[string]string) (bool, error)) error {
-	const maxAttempts = 5
-
+func (p *AWSProvider) mutateSecrets(
+	ctx context.Context,
+	appName string,
+	mutate func(map[string]string) (bool, error),
+) error {
 	client := secretsmanager.NewFromConfig(p.cfg)
 	secretName := p.secretName(appName)
 
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		current, versionId, err := p.fetchSecretsWithVersion(ctx, client, secretName)
+	for attempt := 1; attempt <= secretsMutateMaxAttempts; attempt++ {
+		current, versionID, err := fetchSecretBlob(ctx, client, secretName)
 		if err != nil {
 			return err
 		}
@@ -79,14 +96,14 @@ func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate 
 
 		// Re-check version right before write. If another writer committed
 		// between our initial fetch and now, retry the whole mutation.
-		_, latestVersion, err := p.fetchSecretsWithVersion(ctx, client, secretName)
+		_, latestVersion, err := fetchSecretBlob(ctx, client, secretName)
 		if err != nil {
 			return err
 		}
 
-		if latestVersion != versionId {
+		if latestVersion != versionID {
 			p.log.Warn("Concurrent write detected on %s (version %s → %s), retrying (%d/%d)...",
-				secretName, versionId, latestVersion, attempt, maxAttempts)
+				secretName, versionID, latestVersion, attempt, secretsMutateMaxAttempts)
 
 			continue
 		}
@@ -95,38 +112,39 @@ func (p *AWSProvider) mutateSecrets(ctx context.Context, appName string, mutate 
 		// has verified via CAS that the remote hasn't moved, so the diff-before-
 		// write inside public UpdateSecrets would be pure waste here. Skip it by
 		// calling writeSecretBlob directly.
-		if err := p.writeSecretBlob(ctx, client, secretName, current); err != nil {
-			return err
-		}
-
-		return nil
+		return p.writeSecretBlob(ctx, client, secretName, current)
 	}
 
-	return fmt.Errorf("mutateSecrets: exceeded %d attempts due to concurrent writers on %s", maxAttempts, secretName)
+	return fmt.Errorf("mutateSecrets: %w: %d attempts on %s",
+		errSecretsConcurrentWriters, secretsMutateMaxAttempts, secretName)
 }
 
 // fetchSecretBlob fetches the current secret map plus the AWSCURRENT VersionId.
 // Missing secrets return an empty map and "" version (no error). Used by both
 // the public GetSecrets path and the CAS loop in mutateSecrets.
-func (p *AWSProvider) fetchSecretBlob(ctx context.Context, client *secretsmanager.Client, secretName string) (map[string]string, string, error) {
+func fetchSecretBlob(
+	ctx context.Context,
+	client *secretsmanager.Client,
+	secretName string,
+) (secrets map[string]string, versionID string, err error) {
 	out, err := client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{
 		SecretId: aws.String(secretName),
 	})
 	if err != nil {
-		if _, ok := errors.AsType[*smTypes.ResourceNotFoundException](err); ok {
+		if _, ok := errors.AsType[*smtypes.ResourceNotFoundException](err); ok {
 			return map[string]string{}, "", nil
 		}
 
 		return nil, "", fmt.Errorf("fetch secret %s: %w", secretName, err)
 	}
 
-	versionId := aws.ToString(out.VersionId)
+	versionID = aws.ToString(out.VersionId)
 	if out.SecretString == nil {
-		return map[string]string{}, versionId, nil
+		return map[string]string{}, versionID, nil
 	}
 
-	var secrets map[string]string
-	if err := json.Unmarshal([]byte(*out.SecretString), &secrets); err != nil {
+	err = json.Unmarshal([]byte(*out.SecretString), &secrets)
+	if err != nil {
 		return nil, "", fmt.Errorf("unmarshal secret %s: %w", secretName, err)
 	}
 
@@ -134,18 +152,20 @@ func (p *AWSProvider) fetchSecretBlob(ctx context.Context, client *secretsmanage
 		secrets = map[string]string{}
 	}
 
-	return secrets, versionId, nil
+	return secrets, versionID, nil
 }
 
-func (p *AWSProvider) fetchSecretsWithVersion(ctx context.Context, client *secretsmanager.Client, secretName string) (map[string]string, string, error) {
-	return p.fetchSecretBlob(ctx, client, secretName)
-}
-
+// GetSecrets returns the decoded secret map for appName. A secret that does
+// not exist yet yields an empty map.
 func (p *AWSProvider) GetSecrets(ctx context.Context, appName string) (map[string]string, error) {
 	client := secretsmanager.NewFromConfig(p.cfg)
-	secrets, _, err := p.fetchSecretBlob(ctx, client, p.secretName(appName))
 
-	return secrets, err
+	secrets, _, err := fetchSecretBlob(ctx, client, p.secretName(appName))
+	if err != nil {
+		return nil, err
+	}
+
+	return secrets, nil
 }
 
 // UpdateSecrets is the public write entry point. It diffs against the remote
@@ -161,7 +181,8 @@ func (p *AWSProvider) UpdateSecrets(ctx context.Context, appName string, secrets
 	// Skip the write entirely if the remote already matches. Compares semantically
 	// (map equality) rather than byte-for-byte so JSON key ordering doesn't cause
 	// false diffs.
-	if existing, getErr := p.GetSecrets(ctx, appName); getErr == nil && secretsEqual(existing, secrets) {
+	existing, _, getErr := fetchSecretBlob(ctx, client, secretName)
+	if getErr == nil && secretsEqual(existing, secrets) {
 		p.log.Info("Secrets unchanged, skipping write to AWS.")
 
 		return nil
@@ -174,81 +195,116 @@ func (p *AWSProvider) UpdateSecrets(ctx context.Context, appName string, secrets
 // secretName. Creates the secret if it doesn't exist, restores + retries if
 // marked for deletion. No diffing — callers that need it should use
 // UpdateSecrets.
-func (p *AWSProvider) writeSecretBlob(ctx context.Context, client *secretsmanager.Client, secretName string, secrets map[string]string) error {
+func (p *AWSProvider) writeSecretBlob(
+	ctx context.Context,
+	client *secretsmanager.Client,
+	secretName string,
+	secrets map[string]string,
+) error {
 	secretString, err := json.Marshal(secrets)
 	if err != nil {
 		return fmt.Errorf("failed to marshal secrets: %w", err)
 	}
 
 	strVal := string(secretString)
-
-	updateIn := &secretsmanager.UpdateSecretInput{
-		SecretId:     aws.String(secretName),
-		SecretString: aws.String(strVal),
-	}
-	// KmsKeyId on UpdateSecret rotates the key on existing secrets; empty
-	// leaves the prior key in place (AWS treats omit as "no change").
-	if p.secretsKmsKeyId != "" {
-		updateIn.KmsKeyId = aws.String(p.secretsKmsKeyId)
-	}
+	updateIn := p.secretUpdateInput(secretName, strVal)
 
 	_, err = client.UpdateSecret(ctx, updateIn)
 	if err == nil {
 		p.refreshAuditTags(ctx, client, secretName)
-		p.log.Info("Secrets successfully synced to AWS.")
+		p.log.Info(secretsSyncedMessage)
 
 		return nil
 	}
 
-	if _, ok := errors.AsType[*smTypes.ResourceNotFoundException](err); ok {
-		p.log.Info("Secret %s does not exist, creating...", secretName)
-
-		createIn := &secretsmanager.CreateSecretInput{
-			Name:         aws.String(secretName),
-			SecretString: aws.String(strVal),
-			Tags:         p.auditTags(),
-		}
-		if p.secretsKmsKeyId != "" {
-			createIn.KmsKeyId = aws.String(p.secretsKmsKeyId)
-		}
-
-		if _, createErr := client.CreateSecret(ctx, createIn); createErr != nil {
-			return fmt.Errorf("failed to create secret: %w", createErr)
-		}
-
-		p.log.Info("Secrets successfully synced to AWS.")
-
-		return nil
+	if _, ok := errors.AsType[*smtypes.ResourceNotFoundException](err); ok {
+		return p.createSecretBlob(ctx, client, secretName, strVal)
 	}
 
 	if isSecretMarkedForDeletion(err) {
-		p.log.Info("Secret %s is marked for deletion. Restoring...", secretName)
-
-		if _, restoreErr := client.RestoreSecret(ctx, &secretsmanager.RestoreSecretInput{
-			SecretId: aws.String(secretName),
-		}); restoreErr != nil {
-			return fmt.Errorf("failed to restore secret: %w", restoreErr)
-		}
-
-		if _, retryErr := client.UpdateSecret(ctx, updateIn); retryErr != nil {
-			return fmt.Errorf("failed to update secret after restoration: %w", retryErr)
-		}
-
-		p.refreshAuditTags(ctx, client, secretName)
-		p.log.Info("Secrets successfully synced to AWS.")
-
-		return nil
+		return p.restoreAndUpdateSecret(ctx, client, secretName, updateIn)
 	}
 
 	return fmt.Errorf("failed to update secret %s: %w", secretName, err)
+}
+
+// secretUpdateInput builds the UpdateSecret request. KmsKeyId on UpdateSecret
+// rotates the key on existing secrets; empty leaves the prior key in place
+// (AWS treats omit as "no change").
+func (p *AWSProvider) secretUpdateInput(secretName, secretString string) *secretsmanager.UpdateSecretInput {
+	updateIn := &secretsmanager.UpdateSecretInput{
+		SecretId:     aws.String(secretName),
+		SecretString: aws.String(secretString),
+	}
+	if p.secretsKmsKeyID != "" {
+		updateIn.KmsKeyId = aws.String(p.secretsKmsKeyID)
+	}
+
+	return updateIn
+}
+
+// createSecretBlob creates a brand-new secret holding secretString, tagged
+// with the audit tags and encrypted with the configured KMS key if any.
+func (p *AWSProvider) createSecretBlob(
+	ctx context.Context,
+	client *secretsmanager.Client,
+	secretName, secretString string,
+) error {
+	p.log.Info("Secret %s does not exist, creating...", secretName)
+
+	createIn := &secretsmanager.CreateSecretInput{
+		Name:         aws.String(secretName),
+		SecretString: aws.String(secretString),
+		Tags:         p.auditTags(),
+	}
+	if p.secretsKmsKeyID != "" {
+		createIn.KmsKeyId = aws.String(p.secretsKmsKeyID)
+	}
+
+	_, err := client.CreateSecret(ctx, createIn)
+	if err != nil {
+		return fmt.Errorf("failed to create secret: %w", err)
+	}
+
+	p.log.Info(secretsSyncedMessage)
+
+	return nil
+}
+
+// restoreAndUpdateSecret restores a secret that is pending deletion and then
+// replays the UpdateSecret call.
+func (p *AWSProvider) restoreAndUpdateSecret(
+	ctx context.Context,
+	client *secretsmanager.Client,
+	secretName string,
+	updateIn *secretsmanager.UpdateSecretInput,
+) error {
+	p.log.Info("Secret %s is marked for deletion. Restoring...", secretName)
+
+	_, err := client.RestoreSecret(ctx, &secretsmanager.RestoreSecretInput{
+		SecretId: aws.String(secretName),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to restore secret: %w", err)
+	}
+
+	_, err = client.UpdateSecret(ctx, updateIn)
+	if err != nil {
+		return fmt.Errorf("failed to update secret after restoration: %w", err)
+	}
+
+	p.refreshAuditTags(ctx, client, secretName)
+	p.log.Info(secretsSyncedMessage)
+
+	return nil
 }
 
 // auditTags returns the LastDeployed* tags applied to every secret write.
 // Versions in Secrets Manager are immutable and cannot be tagged individually,
 // so these reflect only the latest write. Historical audit data lives in
 // CloudTrail (TagResource + PutSecretValue events).
-func (p *AWSProvider) auditTags() []smTypes.Tag {
-	return []smTypes.Tag{
+func (p *AWSProvider) auditTags() []smtypes.Tag {
+	return []smtypes.Tag{
 		{Key: aws.String("LastDeployedBy"), Value: aws.String(sanitizeTagValue(p.callerArn))},
 		{Key: aws.String("LastGitCommit"), Value: aws.String(sanitizeTagValue(shared.Commit))},
 		{Key: aws.String("LastDeployedAt"), Value: aws.String(time.Now().UTC().Format(time.RFC3339))},
@@ -271,16 +327,16 @@ func (p *AWSProvider) refreshAuditTags(ctx context.Context, client *secretsmanag
 
 // sanitizeTagValue trims a tag value to the 256-char Secrets Manager limit
 // and falls back to "unknown" on empty. Empty Value is rejected by the API.
-func sanitizeTagValue(v string) string {
-	if v == "" {
+func sanitizeTagValue(value string) string {
+	if value == "" {
 		return "unknown"
 	}
 
-	if len(v) > 256 {
-		return v[:256]
+	if len(value) > secretsManagerTagValueMaxLen {
+		return value[:secretsManagerTagValueMaxLen]
 	}
 
-	return v
+	return value
 }
 
 // isSecretMarkedForDeletion reports whether err signals that the target secret
@@ -293,7 +349,7 @@ func isSecretMarkedForDeletion(err error) bool {
 		return false
 	}
 
-	if _, ok := errors.AsType[*smTypes.InvalidRequestException](err); !ok {
+	if _, ok := errors.AsType[*smtypes.InvalidRequestException](err); !ok {
 		return false
 	}
 
@@ -301,16 +357,7 @@ func isSecretMarkedForDeletion(err error) bool {
 }
 
 // secretsEqual reports whether two flat secret maps are semantically equal.
-func secretsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
-		}
-	}
-
-	return true
+// A nil map and an empty map compare equal.
+func secretsEqual(left, right map[string]string) bool {
+	return maps.Equal(left, right)
 }
