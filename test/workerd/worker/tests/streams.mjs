@@ -5,7 +5,7 @@
 // injector, and Flight <script> interleaving in Web streams.
 import assert from "node:assert/strict";
 import { composeHtmlWithFlight, loadSSRDeps, renderToHtml } from "../../runtime_src/ssr.mjs";
-import { encodeFlightReply } from "../../runtime_src/actions.mjs";
+import { handleServerAction } from "../../runtime_src/actions.mjs";
 import { test } from "../t.mjs";
 
 /**
@@ -75,11 +75,21 @@ test("streams: an erroring Flight stream errors the composed stream", async () =
   await assert.rejects(new Response(out).text(), TypeError);
 });
 
-test("streams: actions' module-scope vendor import supplies the Flight encoder", async () => {
-  // actions.mjs starts import("./vendor/.../server.edge.mjs") at module scope.
-  // Let it settle, then encode with no page-level encoder.
-  await new Promise((r) => setTimeout(r, 0));
-  const stream = encodeFlightReply({}, { ok: 1 });
-  assert.ok(stream, "encodeFlightReply returned null: the vendored encoder never loaded");
-  assert.equal(await new Response(stream).text(), '0:{"ok":1}\n');
+test("streams: a server action with no page encoder replies through the vendored Flight encoder", async () => {
+  // actions.mjs loads the vendored server.edge.mjs on the first action request
+  // (not at module scope, which raced that request). The page module exports
+  // no renderToReadableStream, so the reply must come from the vendored one.
+  const origin = "https://app.test";
+  const page = { __next_app__: { require: () => ({ "act-ok": () => Promise.resolve({ ok: 1 }) }) } };
+  const manifest = { actions: { "act-ok": { module: "page.mjs", export: "42", runtime: "edge" } } };
+  const loaders = { "page.mjs": () => Promise.resolve(page) };
+  const req = new Request(origin + "/", {
+    method: "POST",
+    headers: { "next-action": "act-ok", "content-type": "application/json", origin },
+    body: "[]",
+  });
+  const res = await handleServerAction(req, {}, { waitUntil() {} }, manifest, loaders);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /^text\/x-component/);
+  assert.equal(await res.text(), '0:{"ok":1}\n');
 });

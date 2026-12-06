@@ -40,7 +40,9 @@ test("web api: NextResponse and NextRequest subclass workerd's Response and Requ
 test("web api: clientIP ignores X-Forwarded-For unless a trusted proxy is declared", () => {
   const req = new Request("https://app.test/", { headers: { "x-forwarded-for": "198.51.100.1, 10.0.0.1" } });
   assert.equal(clientIP(req, {}), "");
-  assert.equal(clientIP(req, { trustForwardedFor: true }), "198.51.100.1");
+  // Right-most entry: the one our trusted proxy appended. The left-most is
+  // whatever the client sent, so trusting it let clients forge their IP.
+  assert.equal(clientIP(req, { trustForwardedFor: true }), "10.0.0.1");
 });
 
 test("web api: notFound and serverError build the documented responses", async () => {
