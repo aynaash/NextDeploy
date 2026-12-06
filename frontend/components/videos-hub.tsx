@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  Clapperboard,
   ExternalLink,
   MessageSquare,
   Mic,
@@ -17,20 +18,18 @@ import { VIDEOS, type VideoCategory, type VideoItem } from "@/lib/videos";
 type FilterValue = "all" | VideoCategory;
 
 function CategoryPill({ category, label }: { category: VideoCategory; label: string }) {
-  const isTalk = category === "talk";
+  const style =
+    category === "talk"
+      ? "bg-brand-500/10 text-brand-300 border-brand-500/30"
+      : category === "clip"
+        ? "bg-accent-500/10 text-accent-300 border-accent-500/30"
+        : "bg-info-500/10 text-info-300 border-info-500/30";
+  const Icon = category === "talk" ? Mic : category === "clip" ? Clapperboard : Video;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium border ${
-        isTalk
-          ? "bg-brand-500/10 text-brand-300 border-brand-500/30"
-          : "bg-info-500/10 text-info-300 border-info-500/30"
-      }`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium border ${style}`}
     >
-      {isTalk ? (
-        <Mic className="w-3 h-3" aria-hidden="true" />
-      ) : (
-        <Video className="w-3 h-3" aria-hidden="true" />
-      )}
+      <Icon className="w-3 h-3" aria-hidden="true" />
       {label}
     </span>
   );
@@ -42,6 +41,7 @@ export default function VideosHub() {
 
   const talkCount = VIDEOS.filter((v) => v.category === "talk").length;
   const walkthroughCount = VIDEOS.filter((v) => v.category === "walkthrough").length;
+  const clipCount = VIDEOS.filter((v) => v.category === "clip").length;
 
   const filteredVideos =
     filter === "all" ? VIDEOS : VIDEOS.filter((v) => v.category === filter);
@@ -53,6 +53,7 @@ export default function VideosHub() {
     { value: "all", label: "All", count: VIDEOS.length },
     { value: "talk", label: "Talks", count: talkCount },
     { value: "walkthrough", label: "Walkthroughs", count: walkthroughCount },
+    { value: "clip", label: "Clips", count: clipCount },
   ];
 
   const handleSelectVideo = (video: VideoItem) => {
@@ -132,16 +133,29 @@ export default function VideosHub() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-8">
               <div className="aspect-video w-full rounded-2xl overflow-hidden border border-surface-800 bg-surface-900/50 shadow-2xl">
-                <iframe
-                  key={activeVideo.youtubeId}
-                  width="100%"
-                  height="100%"
-                  src={activeVideo.embedUrl}
-                  title={activeVideo.title}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  className="w-full h-full border-none"
-                />
+                {activeVideo.src ? (
+                  <video
+                    key={activeVideo.id}
+                    src={activeVideo.src}
+                    poster={activeVideo.thumbnailUrl}
+                    title={activeVideo.title}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full bg-surface-950"
+                  />
+                ) : (
+                  <iframe
+                    key={activeVideo.id}
+                    width="100%"
+                    height="100%"
+                    src={activeVideo.embedUrl}
+                    title={activeVideo.title}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    className="w-full h-full border-none"
+                  />
+                )}
               </div>
             </div>
 
@@ -203,7 +217,7 @@ export default function VideosHub() {
                   rel="noopener noreferrer"
                   className="w-full px-4 py-2.5 rounded-lg bg-brand-500 hover:bg-brand-400 text-surface-950 font-semibold text-sm transition-colors inline-flex items-center justify-center gap-2"
                 >
-                  Watch on YouTube
+                  {activeVideo.src ? "Open the MP4" : "Watch on YouTube"}
                   <ExternalLink className="w-4 h-4" aria-hidden="true" />
                 </a>
                 <Link
@@ -228,7 +242,9 @@ export default function VideosHub() {
                 ? "All Videos & Talks"
                 : filter === "talk"
                   ? "Talks"
-                  : "Walkthroughs"}
+                  : filter === "clip"
+                    ? "Clips"
+                    : "Walkthroughs"}
             </h2>
             <span className="text-xs font-mono text-surface-500">
               {filteredVideos.length}{" "}
@@ -335,7 +351,7 @@ export default function VideosHub() {
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-mono font-medium text-brand-400 hover:text-brand-300 transition-colors"
                         >
-                          YouTube
+                          {video.src ? "MP4" : "YouTube"}
                           <ExternalLink
                             className="w-3 h-3"
                             aria-hidden="true"
