@@ -107,6 +107,8 @@ type upgradeDaemonFetchers struct {
 
 // upgradeFetchDaemon downloads the release archive for tag into tmpDir and
 // extracts the daemon binary from it. It returns the binary's local path.
+//
+//coverage:ignore real GitHub download; upgradeFetchDaemonWith is tested with fakes.
 func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) {
 	return upgradeFetchDaemonWith(log, tmpDir, tag, upgradeDaemonFetchers{
 		download: updater.DownloadBinaryForCLI,
