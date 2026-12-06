@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -98,7 +99,7 @@ var ErrNoActionManifest = errors.New("server-reference-manifest.json not present
 //     builds sometimes flatten the tree)
 func DetectServerActions(standaloneDir, distDir string) (*ActionManifest, error) {
 	if distDir == "" {
-		distDir = ".next"
+		distDir = nextDefaultDistDirName
 	}
 
 	candidates := []string{
@@ -108,10 +109,10 @@ func DetectServerActions(standaloneDir, distDir string) (*ActionManifest, error)
 
 	var data []byte
 
-	for _, c := range candidates {
-		b, readErr := os.ReadFile(c) // #nosec G304
+	for _, candidate := range candidates {
+		content, readErr := os.ReadFile(filepath.Clean(candidate))
 		if readErr == nil {
-			data = b
+			data = content
 
 			break
 		}
@@ -120,7 +121,7 @@ func DetectServerActions(standaloneDir, distDir string) (*ActionManifest, error)
 		// in the way) on a file that DOES exist must not be masked as "no
 		// actions": that ships an empty action manifest and 500s every action.
 		if !errors.Is(readErr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("read %s: %w", c, readErr)
+			return nil, fmt.Errorf("read %s: %w", candidate, readErr)
 		}
 	}
 
@@ -153,108 +154,66 @@ type upstreamEntry struct {
 // moduleIDFromWorker extracts the webpack moduleId from a `workers` map value,
 // handling the Next 14 string form ("9459") and the Next 15 object form
 // ({"moduleId":"1149","async":false}). moduleId itself may be quoted or numeric;
-// the result is normalized to a bare string.
-func moduleIDFromWorker(raw json.RawMessage) (string, bool) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s, true
+// the result is normalized to a bare string. Unrecognized shapes yield "".
+func moduleIDFromWorker(raw json.RawMessage) string {
+	var moduleID string
+	if json.Unmarshal(raw, &moduleID) == nil {
+		return moduleID
 	}
 
 	var obj struct {
 		ModuleID json.RawMessage `json:"moduleId"`
 	}
 	if json.Unmarshal(raw, &obj) == nil && len(obj.ModuleID) > 0 {
-		return strings.Trim(string(obj.ModuleID), `"`), true
+		return strings.Trim(string(obj.ModuleID), `"`)
 	}
 
-	return "", false
+	return ""
 }
 
 func parseUpstreamManifest(data []byte) (*ActionManifest, error) {
-	var up upstreamManifest
-	err := json.Unmarshal(data, &up)
+	var upstream upstreamManifest
+
+	err := json.Unmarshal(data, &upstream)
 	if err != nil {
 		return nil, fmt.Errorf("parse server-reference-manifest: %w", err)
 	}
 
-	out := &ActionManifest{
-		SchemaVersion: actionManifestSchemaVersion,
-		Actions:       map[string]Action{},
-	}
+	out := newEmptyActionManifest()
 
-	flatten := func(src map[string]upstreamEntry, runtime ActionRuntime) {
-		for actionID, entry := range src {
-			for module, raw := range entry.Workers {
-				// Same action ID may repeat across node + edge when an app
-				// uses both runtimes for the same action. Prefer node (the
-				// default for most apps); edge only wins when node is absent.
-				if existing, ok := out.Actions[actionID]; ok {
-					if existing.Runtime == ActionRuntimeNode {
-						continue
-					}
-				}
-
-				moduleID, _ := moduleIDFromWorker(raw)
-				out.Actions[actionID] = Action{
-					ID:      actionID,
-					Module:  module,
-					Export:  moduleID,
-					Runtime: runtime,
-				}
-				// First worker entry wins per action; stabilize() below pins to
-				// the lexicographically smallest module for reproducibility.
-				break
-			}
-		}
-	}
-	flatten(up.Node, ActionRuntimeNode)
-	flatten(up.Edge, ActionRuntimeEdge)
-
-	// Stable pass over the map to resolve any per-action ambiguity
-	// deterministically — pick the lexicographically smallest moduleID
-	// when multiple workers were registered for the same action.
-	stabilize(out, up)
+	// Same action ID may repeat across node + edge when an app uses both
+	// runtimes for the same action. Node goes first so it wins (the default
+	// for most apps); edge only fills IDs node does not have.
+	addUpstreamActions(out, upstream.Node, ActionRuntimeNode)
+	addUpstreamActions(out, upstream.Edge, ActionRuntimeEdge)
 
 	return out, nil
 }
 
-// stabilize re-resolves modules by picking the lex-smallest moduleID per
-// action. Without this, map iteration order in parseUpstreamManifest
-// could pick different modules on different runs.
-func stabilize(out *ActionManifest, up upstreamManifest) {
-	pick := func(entries map[string]upstreamEntry, runtime ActionRuntime) {
-		for actionID, entry := range entries {
-			current, ok := out.Actions[actionID]
-			if !ok {
-				continue
-			}
-			// Only stabilize entries currently attributed to this runtime.
-			if current.Runtime != runtime {
-				continue
-			}
+// newEmptyActionManifest returns a manifest at the current schema version
+// with no actions.
+func newEmptyActionManifest() *ActionManifest {
+	return &ActionManifest{SchemaVersion: actionManifestSchemaVersion, Actions: map[string]Action{}}
+}
 
-			var modules []string
-			for m := range entry.Workers {
-				modules = append(modules, m)
-			}
+// addUpstreamActions records every action in entries that out does not hold
+// yet. When several workers are registered for one action, the
+// lexicographically smallest module path wins, so the result never depends
+// on map iteration order. Actions with no workers are skipped.
+func addUpstreamActions(out *ActionManifest, entries map[string]upstreamEntry, runtime ActionRuntime) {
+	for actionID, entry := range entries {
+		if _, exists := out.Actions[actionID]; exists || len(entry.Workers) == 0 {
+			continue
+		}
 
-			if len(modules) == 0 {
-				continue
-			}
-
-			sort.Strings(modules)
-			chosen := modules[0]
-			moduleID, _ := moduleIDFromWorker(entry.Workers[chosen])
-			out.Actions[actionID] = Action{
-				ID:      actionID,
-				Module:  chosen,
-				Export:  moduleID,
-				Runtime: runtime,
-			}
+		module := slices.Min(slices.Collect(maps.Keys(entry.Workers)))
+		out.Actions[actionID] = Action{
+			ID:      actionID,
+			Module:  module,
+			Export:  moduleIDFromWorker(entry.Workers[module]),
+			Runtime: runtime,
 		}
 	}
-	pick(up.Node, ActionRuntimeNode)
-	pick(up.Edge, ActionRuntimeEdge)
 }
 
 // EmitActionManifest writes the flattened manifest to
@@ -262,25 +221,29 @@ func stabilize(out *ActionManifest, up upstreamManifest) {
 // the manifest has zero actions, the file is still written (the runtime
 // dispatcher handles empty gracefully and its absence would be ambiguous
 // — "no actions" vs "file missing" vs "malformed build").
-func EmitActionManifest(m *ActionManifest, outDir string) (string, error) {
-	if m == nil {
-		m = &ActionManifest{SchemaVersion: actionManifestSchemaVersion, Actions: map[string]Action{}}
+func EmitActionManifest(manifest *ActionManifest, outDir string) (string, error) {
+	if manifest == nil {
+		manifest = newEmptyActionManifest()
 	}
 
 	dir := filepath.Join(outDir, "_nextdeploy")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+
+	err := os.MkdirAll(dir, compiledArtifactDirPerm)
+	if err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
 
 	path := filepath.Join(dir, "action_manifest.json")
 
-	buf, err := json.MarshalIndent(m, "", "  ")
+	buf, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal action manifest: %w", err)
 	}
 
 	buf = append(buf, '\n')
-	if err := os.WriteFile(path, buf, 0o640); err != nil {
+
+	err = os.WriteFile(path, buf, compiledArtifactFilePerm)
+	if err != nil {
 		return "", fmt.Errorf("write action manifest: %w", err)
 	}
 
