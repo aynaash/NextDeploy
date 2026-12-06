@@ -1,491 +1,217 @@
 package config
 
 import (
-	"errors"
-	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 var cfCompatDateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-// normalizeCloudflareShortcuts folds backward-compatible alias fields
-// (`class_name` → `class`, `id` → `namespace_id`, `index_name` → `index`,
-// `script_name` → `script`) and synthesizes explicit `bindings.*` entries from
-// inline `binding:` shorthands on `resources.*` so downstream consumers only
-// handle one canonical representation.
-func normalizeCloudflareShortcuts(cfg *NextDeployConfig) {
-	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
-		return
-	}
+// Cloudflare Worker runtime engines (serverless.cloudflare.engine). cfAuto is
+// also the "let Cloudflare decide" value of d1 read_replication.
+const (
+	cfAuto           = "auto"
+	engineNextServer = "nextserver"
+	engineLegacy     = "legacy"
+)
 
-	cf := cfg.Serverless.Cloudflare
+// Paid-plan CPU limit range for serverless.cloudflare.limits.cpu_ms.
+const (
+	cfMinCPUMs = 10
+	cfMaxCPUMs = 300000
+)
 
-	// Normalize alias fields on bindings.
-	if cf.Bindings != nil {
-		b := cf.Bindings
-		for i := range b.DurableObjects {
-			if b.DurableObjects[i].ClassName == "" && b.DurableObjects[i].ClassNameAlias != "" {
-				b.DurableObjects[i].ClassName = b.DurableObjects[i].ClassNameAlias
-			}
-
-			b.DurableObjects[i].ClassNameAlias = ""
-			if b.DurableObjects[i].Script == "" && b.DurableObjects[i].ScriptAlias != "" {
-				b.DurableObjects[i].Script = b.DurableObjects[i].ScriptAlias
-			}
-
-			b.DurableObjects[i].ScriptAlias = ""
-		}
-
-		for i := range b.KV {
-			if b.KV[i].NamespaceID == "" && b.KV[i].IDAlias != "" {
-				b.KV[i].NamespaceID = b.KV[i].IDAlias
-			}
-
-			b.KV[i].IDAlias = ""
-		}
-
-		for i := range b.Vectorize {
-			if b.Vectorize[i].Index == "" && b.Vectorize[i].IndexNameAlias != "" {
-				b.Vectorize[i].Index = b.Vectorize[i].IndexNameAlias
-			}
-
-			b.Vectorize[i].IndexNameAlias = ""
-		}
-	}
-
-	if cf.Resources == nil {
-		return
-	}
-
-	res := cf.Resources
-	ensureBindings := func() *CFBindings {
-		if cf.Bindings == nil {
-			cf.Bindings = &CFBindings{}
-		}
-
-		return cf.Bindings
-	}
-
-	hasR2 := func(name string) bool {
-		if cf.Bindings == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.R2 {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.R2 {
-		if r.Binding != "" && !hasR2(r.Binding) {
-			b := ensureBindings()
-			b.R2 = append(b.R2, CFR2Binding{Name: r.Binding, Bucket: r.Name, Ref: r.Name})
-		}
-	}
-
-	hasD1 := func(name string) bool {
-		if cf.Bindings == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.D1 {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.D1 {
-		if r.Binding != "" && !hasD1(r.Binding) {
-			b := ensureBindings()
-			b.D1 = append(b.D1, CFD1Binding{Name: r.Binding, Ref: r.Name})
-		}
-	}
-
-	hasKV := func(name string) bool {
-		if cf.Bindings == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.KV {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.KV {
-		if r.Binding != "" && !hasKV(r.Binding) {
-			b := ensureBindings()
-			b.KV = append(b.KV, CFKVBinding{Name: r.Binding, Ref: r.Name})
-		}
-	}
-
-	hasHD := func(name string) bool {
-		if cf.Bindings == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.Hyperdrive {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.Hyperdrive {
-		if r.Binding != "" && !hasHD(r.Binding) {
-			b := ensureBindings()
-			b.Hyperdrive = append(b.Hyperdrive, CFHyperdriveBinding{Name: r.Binding, Ref: r.Name})
-		}
-	}
-
-	hasQueueProducer := func(name string) bool {
-		if cf.Bindings == nil || cf.Bindings.Queues == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.Queues.Producers {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.Queues {
-		if r.Binding != "" && !hasQueueProducer(r.Binding) {
-			b := ensureBindings()
-			if b.Queues == nil {
-				b.Queues = &CFQueueBindings{}
-			}
-
-			b.Queues.Producers = append(b.Queues.Producers, CFQueueProducer{
-				Name:          r.Binding,
-				Queue:         r.Name,
-				DeliveryDelay: r.DeliveryDelay,
-			})
-		}
-	}
-
-	hasVec := func(name string) bool {
-		if cf.Bindings == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.Vectorize {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.Vectorize {
-		if r.Binding != "" && !hasVec(r.Binding) {
-			b := ensureBindings()
-			b.Vectorize = append(b.Vectorize, CFVectorizeBinding{Name: r.Binding, Index: r.Name})
-		}
-	}
-
-	hasDispatchNS := func(name string) bool {
-		if cf.Bindings == nil {
-			return false
-		}
-
-		for _, x := range cf.Bindings.DispatchNamespaces {
-			if x.Name == name {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, r := range res.DispatchNamespaces {
-		if r.Binding != "" && !hasDispatchNS(r.Binding) {
-			b := ensureBindings()
-			b.DispatchNamespaces = append(b.DispatchNamespaces, CFDispatchNamespaceBinding{
-				Name:      r.Binding,
-				Namespace: r.Name,
-				Ref:       r.Name,
-			})
-		}
-	}
-}
+// The only rate-limit periods (seconds) Cloudflare's ratelimit binding accepts.
+const (
+	rateLimitPeriodShort = 10
+	rateLimitPeriodLong  = 60
+)
 
 // ValidateCloudflareConfig runs fast pre-flight checks on serverless.cloudflare
 // so typos, duplicate binding names, invalid compatibility settings, and
 // malformed resource declarations fail immediately at config load time.
+// Every error wraps ErrInvalidCloudflareConfig.
 func ValidateCloudflareConfig(cfg *NextDeployConfig) error {
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
 		return nil
 	}
 
-	cf := cfg.Serverless.Cloudflare
+	cloudflare := cfg.Serverless.Cloudflare
 
-	if cf.Engine != "" {
-		switch strings.ToLower(strings.TrimSpace(cf.Engine)) {
-		case "auto", "nextserver", "legacy":
-		default:
-			return fmt.Errorf("serverless.cloudflare.engine %q is invalid (must be auto, nextserver, or legacy)", cf.Engine)
+	err := validateCFSettings(cloudflare)
+	if err != nil {
+		return err
+	}
+
+	if cloudflare.Resources != nil {
+		err = validateCFResources(cloudflare.Resources)
+		if err != nil {
+			return err
 		}
 	}
 
-	if cf.CompatibilityDate != "" && !cfCompatDateRe.MatchString(strings.TrimSpace(cf.CompatibilityDate)) {
-		return fmt.Errorf("serverless.cloudflare.compatibility_date %q must use YYYY-MM-DD format", cf.CompatibilityDate)
+	if cloudflare.Bindings != nil {
+		return validateCFBindings(cloudflare.Bindings)
 	}
 
-	if cf.Placement != nil && cf.Placement.Mode != "" {
-		switch strings.ToLower(strings.TrimSpace(cf.Placement.Mode)) {
-		case "smart", "off":
-		default:
-			return fmt.Errorf("serverless.cloudflare.placement.mode %q is invalid (must be smart or off)", cf.Placement.Mode)
-		}
-	}
+	return nil
+}
 
-	if cf.Limits != nil && cf.Limits.CPUMs != 0 && (cf.Limits.CPUMs < 10 || cf.Limits.CPUMs > 300000) {
-		return fmt.Errorf("serverless.cloudflare.limits.cpu_ms=%d out of range (10..300000)", cf.Limits.CPUMs)
-	}
-
-	if cf.StaticAssets != nil && cf.StaticAssets.Mode != "" {
-		switch strings.ToLower(strings.TrimSpace(cf.StaticAssets.Mode)) {
-		case "r2", "workers_assets":
-		default:
-			return fmt.Errorf("serverless.cloudflare.static_assets.mode %q is invalid (must be r2 or workers_assets)", cf.StaticAssets.Mode)
+// firstError runs checks in order and returns the first failure, so the
+// error a user sees does not depend on how validation is split into helpers.
+func firstError(checks ...func() error) error {
+	for _, check := range checks {
+		err := check()
+		if err != nil {
+			return err
 		}
 	}
 
-	if cf.CachePurge != nil && cf.CachePurge.Strategy != "" {
-		switch strings.ToLower(strings.TrimSpace(cf.CachePurge.Strategy)) {
-		case "hosts", "prefixes", "tags", "everything", "none":
-		default:
-			return fmt.Errorf("serverless.cloudflare.cache_purge.strategy %q is invalid (must be hosts, prefixes, tags, everything, or none)", cf.CachePurge.Strategy)
+	return nil
+}
+
+func cfInvalid(format string, args ...any) error {
+	return newConfigError(ErrInvalidCloudflareConfig, format, args...)
+}
+
+// isOneOf reports whether value, trimmed and lowercased, is in allowed.
+func isOneOf(value string, allowed ...string) bool {
+	return slices.Contains(allowed, strings.ToLower(strings.TrimSpace(value)))
+}
+
+// checkOptionalEnum accepts an empty value or one of allowed; anything else
+// yields an error formatted with the raw value.
+func checkOptionalEnum(value, format string, allowed ...string) error {
+	if value == "" || isOneOf(value, allowed...) {
+		return nil
+	}
+
+	return cfInvalid(format, value)
+}
+
+// validateCFSettings checks the scalar Worker settings.
+func validateCFSettings(cloudflare *CloudflareConfig) error {
+	return firstError(
+		func() error {
+			return checkOptionalEnum(cloudflare.Engine,
+				"serverless.cloudflare.engine %q is invalid (must be auto, nextserver, or legacy)",
+				cfAuto, engineNextServer, engineLegacy)
+		},
+		func() error { return validateCompatDate(cloudflare.CompatibilityDate) },
+		func() error {
+			return checkOptionalEnum(cloudflare.Placement.mode(),
+				"serverless.cloudflare.placement.mode %q is invalid (must be smart or off)",
+				"smart", "off")
+		},
+		func() error { return validateCPULimit(cloudflare.Limits) },
+		func() error {
+			return checkOptionalEnum(cloudflare.StaticAssets.mode(),
+				"serverless.cloudflare.static_assets.mode %q is invalid (must be r2 or workers_assets)",
+				"r2", "workers_assets")
+		},
+		func() error {
+			return checkOptionalEnum(cloudflare.CachePurge.strategy(),
+				"serverless.cloudflare.cache_purge.strategy %q is invalid "+
+					"(must be hosts, prefixes, tags, everything, or none)",
+				"hosts", "prefixes", "tags", "everything", "none")
+		},
+	)
+}
+
+func validateCompatDate(date string) error {
+	if date == "" || cfCompatDateRe.MatchString(strings.TrimSpace(date)) {
+		return nil
+	}
+
+	return cfInvalid("serverless.cloudflare.compatibility_date %q must use YYYY-MM-DD format", date)
+}
+
+func validateCPULimit(limits *CFLimits) error {
+	if limits == nil || limits.CPUMs == 0 || (limits.CPUMs >= cfMinCPUMs && limits.CPUMs <= cfMaxCPUMs) {
+		return nil
+	}
+
+	return cfInvalid("serverless.cloudflare.limits.cpu_ms=%d out of range (10..300000)", limits.CPUMs)
+}
+
+func (p *CFPlacement) mode() string {
+	if p == nil {
+		return ""
+	}
+
+	return p.Mode
+}
+
+func (s *CFStaticAssets) mode() string {
+	if s == nil {
+		return ""
+	}
+
+	return s.Mode
+}
+
+func (c *CFCachePurge) strategy() string {
+	if c == nil {
+		return ""
+	}
+
+	return c.Strategy
+}
+
+// validateCFResources checks resource declarations: Vectorize, then D1, then DNS.
+func validateCFResources(res *CFResources) error {
+	for i := range res.Vectorize {
+		err := validateVectorizeResource(&res.Vectorize[i])
+		if err != nil {
+			return err
 		}
 	}
 
-	// Validate resource declarations and index declared names for ref checks.
-	if cf.Resources != nil {
-		for _, v := range cf.Resources.Vectorize {
-			if v.Name == "" {
-				return errors.New("serverless.cloudflare.resources.vectorize entry requires name")
-			}
-
-			if v.Dimensions <= 0 {
-				return fmt.Errorf("serverless.cloudflare.resources.vectorize[%s]: dimensions must be > 0", v.Name)
-			}
-
-			switch strings.ToLower(strings.TrimSpace(v.Metric)) {
-			case "cosine", "euclidean", "dot-product":
-			default:
-				return fmt.Errorf("serverless.cloudflare.resources.vectorize[%s]: metric %q must be cosine, euclidean, or dot-product", v.Name, v.Metric)
-			}
-
-			for _, idx := range v.MetadataIndexes {
-				switch strings.ToLower(strings.TrimSpace(idx.Type)) {
-				case "string", "number", "boolean":
-				default:
-					return fmt.Errorf("serverless.cloudflare.resources.vectorize[%s].metadata_indexes[%s]: type %q must be string, number, or boolean", v.Name, idx.PropertyName, idx.Type)
-				}
-			}
-		}
-
-		for _, d := range cf.Resources.D1 {
-			if d.ReadReplication != "" {
-				switch strings.ToLower(strings.TrimSpace(d.ReadReplication)) {
-				case "auto", "disabled":
-				default:
-					return fmt.Errorf("serverless.cloudflare.resources.d1[%s]: read_replication %q must be auto or disabled", d.Name, d.ReadReplication)
-				}
-			}
-		}
-
-		for _, dnsRec := range cf.Resources.DNS {
-			switch strings.ToUpper(strings.TrimSpace(dnsRec.Type)) {
-			case "A", "AAAA", "CNAME", "TXT", "MX", "CAA", "NS", "SRV":
-			default:
-				return fmt.Errorf("serverless.cloudflare.resources.dns[%s]: unsupported record type %q", dnsRec.Name, dnsRec.Type)
-			}
+	for i := range res.D1 {
+		db := &res.D1[i]
+		if db.ReadReplication != "" && !isOneOf(db.ReadReplication, cfAuto, "disabled") {
+			return cfInvalid("serverless.cloudflare.resources.d1[%s]: read_replication %q must be auto or disabled",
+				db.Name, db.ReadReplication)
 		}
 	}
 
-	// Validate binding uniqueness across all Worker binding types.
-	if cf.Bindings != nil {
-		seen := make(map[string]string)
-		checkName := func(kind, name string) error {
-			if strings.TrimSpace(name) == "" {
-				return fmt.Errorf("serverless.cloudflare.bindings.%s: binding name is required", kind)
-			}
-
-			if prev, dup := seen[name]; dup {
-				return fmt.Errorf("duplicate Cloudflare Worker binding name %q (declared in both %s and %s)", name, prev, kind)
-			}
-
-			seen[name] = kind
-
-			return nil
+	for i := range res.DNS {
+		rec := &res.DNS[i]
+		if !isDNSRecordType(rec.Type) {
+			return cfInvalid("serverless.cloudflare.resources.dns[%s]: unsupported record type %q", rec.Name, rec.Type)
 		}
+	}
 
-		b := cf.Bindings
-		for _, x := range b.R2 {
-			err := checkName("r2", x.Name)
-			if err != nil {
-				return err
-			}
-		}
+	return nil
+}
 
-		for _, x := range b.D1 {
-			err := checkName("d1", x.Name)
-			if err != nil {
-				return err
-			}
-		}
+// isDNSRecordType reports whether recordType (any case) is a supported DNS
+// record type.
+func isDNSRecordType(recordType string) bool {
+	supported := []string{"A", "AAAA", "CNAME", "TXT", "MX", "CAA", "NS", "SRV"}
 
-		for _, x := range b.KV {
-			err := checkName("kv", x.Name)
-			if err != nil {
-				return err
-			}
-		}
+	return slices.Contains(supported, strings.ToUpper(strings.TrimSpace(recordType)))
+}
 
-		for _, x := range b.Hyperdrive {
-			err := checkName("hyperdrive", x.Name)
-			if err != nil {
-				return err
-			}
-		}
+func validateVectorizeResource(vec *CFVectorizeResource) error {
+	if vec.Name == "" {
+		return cfInvalid("serverless.cloudflare.resources.vectorize entry requires name")
+	}
 
-		if b.Queues != nil {
-			for _, x := range b.Queues.Producers {
-				err := checkName("queues.producers", x.Name)
-				if err != nil {
-					return err
-				}
-			}
-		}
+	if vec.Dimensions <= 0 {
+		return cfInvalid("serverless.cloudflare.resources.vectorize[%s]: dimensions must be > 0", vec.Name)
+	}
 
-		for _, x := range b.Vectorize {
-			err := checkName("vectorize", x.Name)
-			if err != nil {
-				return err
-			}
-		}
+	if !isOneOf(vec.Metric, "cosine", "euclidean", "dot-product") {
+		return cfInvalid("serverless.cloudflare.resources.vectorize[%s]: metric %q must be cosine, euclidean, or dot-product",
+			vec.Name, vec.Metric)
+	}
 
-		for _, x := range b.AI {
-			err := checkName("ai", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		for _, x := range b.DurableObjects {
-			err := checkName("durable_objects", x.Name)
-			if err != nil {
-				return err
-			}
-
-			if strings.TrimSpace(x.ClassName) == "" {
-				return fmt.Errorf("serverless.cloudflare.bindings.durable_objects[%s]: class (or class_name) is required", x.Name)
-			}
-		}
-
-		for _, x := range b.Workflows {
-			err := checkName("workflows", x.Binding)
-			if err != nil {
-				return err
-			}
-
-			if strings.TrimSpace(x.Name) == "" || strings.TrimSpace(x.ClassName) == "" {
-				return fmt.Errorf("serverless.cloudflare.bindings.workflows[%s]: name and class_name are required", x.Binding)
-			}
-		}
-
-		for _, x := range b.SecretsStore {
-			err := checkName("secrets_store", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		for _, x := range b.Images {
-			err := checkName("images", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		for _, x := range b.Services {
-			err := checkName("services", x.Name)
-			if err != nil {
-				return err
-			}
-
-			if strings.TrimSpace(x.Service) == "" {
-				return fmt.Errorf("serverless.cloudflare.bindings.services[%s]: target service name is required", x.Name)
-			}
-		}
-
-		for _, x := range b.Browser {
-			err := checkName("browser", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		for _, x := range b.AnalyticsEngine {
-			err := checkName("analytics_engine", x.Name)
-			if err != nil {
-				return err
-			}
-
-			if strings.TrimSpace(x.Dataset) == "" {
-				return fmt.Errorf("serverless.cloudflare.bindings.analytics_engine[%s]: dataset is required", x.Name)
-			}
-		}
-
-		for _, x := range b.DispatchNamespaces {
-			err := checkName("dispatch_namespaces", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		for _, x := range b.MTLSCertificates {
-			err := checkName("mtls_certificates", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		for _, x := range b.RateLimiters {
-			err := checkName("ratelimit", x.Name)
-			if err != nil {
-				return err
-			}
-
-			if x.Period != 10 && x.Period != 60 {
-				return fmt.Errorf("serverless.cloudflare.bindings.ratelimit[%s]: period must be 10 or 60 seconds (got %d)", x.Name, x.Period)
-			}
-		}
-
-		for _, x := range b.PlainText {
-			err := checkName("plain_text", x.Name)
-			if err != nil {
-				return err
-			}
-		}
-
-		if b.VersionMetadata != nil {
-			err := checkName("version_metadata", b.VersionMetadata.Name)
-			if err != nil {
-				return err
-			}
+	for _, idx := range vec.MetadataIndexes {
+		if !isOneOf(idx.Type, "string", "number", "boolean") {
+			return cfInvalid("serverless.cloudflare.resources.vectorize[%s].metadata_indexes[%s]: "+
+				"type %q must be string, number, or boolean", vec.Name, idx.PropertyName, idx.Type)
 		}
 	}
 

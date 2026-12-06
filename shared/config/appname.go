@@ -44,7 +44,7 @@ func ValidateAppName(name string) error {
 // appNameError renders the four-part constraint message — what's wrong, the
 // offending value, the rule, the fix — boxed so it can't scroll past unnoticed.
 func appNameError(name, why string) error {
-	return fmt.Errorf(
+	return newConfigError(ErrInvalidAppName,
 		"\n╭─ INVALID app.name ─────────────────────────────────────────────╮\n"+
 			"│ value : %q\n"+
 			"│ problem: %s\n"+
@@ -61,28 +61,9 @@ func appNameError(name, why string) error {
 // renaming an app would deploy under a different unit/directory than the user
 // asked for.
 func SlugifyAppName(s string) string {
-	var b strings.Builder
-
-	prevHyphen := false
-
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			b.WriteRune(r)
-
-			prevHyphen = false
-		default:
-			// Collapse any run of separators (dots, spaces, underscores) into one
-			// hyphen, so "my app.co.uk" → "my-app-co-uk", not "my--app-co-uk".
-			if !prevHyphen && b.Len() > 0 {
-				b.WriteByte('-')
-
-				prevHyphen = true
-			}
-		}
-	}
-
-	slug := strings.Trim(b.String(), "-")
+	// Collapse any run of separators (dots, spaces, underscores) into one
+	// hyphen, so "my app.co.uk" → "my-app-co-uk", not "my--app-co-uk".
+	slug := collapseRuns(strings.ToLower(s), isLowerAlnum, '-')
 	if len(slug) > AppNameMaxLen {
 		slug = strings.TrimRight(slug[:AppNameMaxLen], "-")
 	}
@@ -92,4 +73,35 @@ func SlugifyAppName(s string) string {
 	}
 
 	return slug
+}
+
+func isLowerAlnum(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+}
+
+// collapseRuns keeps the runes of s that satisfy keep and replaces every run of
+// other runes with a single sep. Leading and trailing separators are dropped,
+// so the result never starts or ends with sep.
+func collapseRuns(s string, keep func(rune) bool, sep rune) string {
+	var out strings.Builder
+
+	pendingSep := false
+
+	for _, char := range s {
+		if !keep(char) {
+			pendingSep = out.Len() > 0
+
+			continue
+		}
+
+		if pendingSep {
+			out.WriteRune(sep)
+
+			pendingSep = false
+		}
+
+		out.WriteRune(char)
+	}
+
+	return out.String()
 }

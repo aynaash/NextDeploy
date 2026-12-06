@@ -40,8 +40,9 @@ type SafeConfig struct {
 }
 
 type ServerlessConfig struct {
-	Provider          string `yaml:"provider"` // "aws" or "cloudflare".
-	Region            string `yaml:"region"`
+	Provider string `yaml:"provider"` // "aws" or "cloudflare".
+	Region   string `yaml:"region"`
+	//nolint:revive,staticcheck // renaming breaks cli/internal/serverless/aws, which reads it.
 	CloudFrontId      string `yaml:"cloudfront_id,omitempty"`
 	IAMRole           string `yaml:"iam_role,omitempty"`           // IAM Role ARN for Lambda.
 	Handler           string `yaml:"handler,omitempty"`            // Lambda handler (defaults to server.handler).
@@ -67,7 +68,7 @@ type ServerlessConfig struct {
 	// Empty uses the AWS-managed `aws/secretsmanager` key. Required by many
 	// multi-account and compliance setups where the default key can't be
 	// shared across boundaries.
-	KmsKeyId string `yaml:"kms_key_id,omitempty"`
+	KmsKeyId string `yaml:"kms_key_id,omitempty"` //nolint:revive,staticcheck // public field used across cli/.
 
 	// Cloudflare-specific config. Ignored when Provider != "cloudflare".
 	// Each field maps directly to a Cloudflare API call (or a chunk of one)
@@ -199,21 +200,28 @@ type CFEnvironmentOverride struct {
 // ResolveEngine returns the effective Cloudflare runtime engine ("auto",
 // "nextserver", or "legacy"), honoring the NEXTDEPLOY_CF_ENGINE env override.
 func (c *CloudflareConfig) ResolveEngine() string {
-	if env := strings.ToLower(strings.TrimSpace(os.Getenv("NEXTDEPLOY_CF_ENGINE"))); env != "" {
-		switch env {
-		case "nextserver", "legacy", "auto":
-			return env
-		}
+	if env := normalizeEngine(os.Getenv("NEXTDEPLOY_CF_ENGINE")); env != "" {
+		return env
 	}
 
 	if c != nil {
-		switch strings.ToLower(strings.TrimSpace(c.Engine)) {
-		case "nextserver", "legacy", "auto":
-			return strings.ToLower(strings.TrimSpace(c.Engine))
+		if engine := normalizeEngine(c.Engine); engine != "" {
+			return engine
 		}
 	}
 
-	return "auto"
+	return cfAuto
+}
+
+// normalizeEngine returns raw trimmed and lowercased when it names a known
+// engine, or "" otherwise.
+func normalizeEngine(raw string) string {
+	engine := strings.ToLower(strings.TrimSpace(raw))
+	if isOneOf(engine, cfAuto, engineNextServer, engineLegacy) {
+		return engine
+	}
+
+	return ""
 }
 
 // CFObservability mirrors the Workers observability metadata. Enabled is a
@@ -226,8 +234,9 @@ type CFObservability struct {
 // CFProtection is the request-protection spec compiled into the Worker's edge
 // guard. Empty/absent (or Enabled=false) means no guard is emitted.
 type CFProtection struct {
-	Enabled     bool         `yaml:"enabled,omitempty"`
-	PublicPaths []string     `yaml:"public_paths,omitempty"` // never guarded (globs, e.g. "/", "/login", "/api/webhooks/*").
+	Enabled bool `yaml:"enabled,omitempty"`
+	// PublicPaths are never guarded (globs, e.g. "/", "/login", "/api/webhooks/*").
+	PublicPaths []string     `yaml:"public_paths,omitempty"`
 	Auth        *CFAuth      `yaml:"auth,omitempty"`
 	RateLimit   *CFRateLimit `yaml:"rate_limit,omitempty"`
 	Allow       []string     `yaml:"allow,omitempty"` // IP allowlist (exact IP or CIDR); if set, only these pass.
@@ -247,7 +256,8 @@ type CFProtection struct {
 // by HMAC against a secret read from SecretEnv at runtime — no DB round-trip, so
 // it works the same whether the app uses D1 or a bring-your-own Postgres/MySQL.
 type CFAuth struct {
-	SecretEnv      string   `yaml:"secret_env,omitempty"`      // secret/env holding the signing key (default "AUTH_SECRET").
+	// SecretEnv names the secret/env holding the signing key (default "AUTH_SECRET").
+	SecretEnv      string   `yaml:"secret_env,omitempty"`
 	CookieName     string   `yaml:"cookie_name,omitempty"`     // session cookie name (default "session").
 	ProtectedPaths []string `yaml:"protected_paths,omitempty"` // require auth (globs); default = everything not public.
 	LoginPath      string   `yaml:"login_path,omitempty"`      // unauthenticated redirect target (default "/login").
@@ -255,8 +265,9 @@ type CFAuth struct {
 
 // CFRateLimit configures KV-backed or native Cloudflare ratelimit binding per-IP rate limiting.
 type CFRateLimit struct {
-	KVBinding         string   `yaml:"kv_binding,omitempty"`          // KV binding name (default "RATE_LIMIT").
-	Binding           string   `yaml:"binding,omitempty"`             // Optional native CF ratelimit binding name (env.<Binding>.limit({ key })).
+	KVBinding string `yaml:"kv_binding,omitempty"` // KV binding name (default "RATE_LIMIT").
+	// Binding is an optional native CF ratelimit binding name (env.<Binding>.limit({ key })).
+	Binding           string   `yaml:"binding,omitempty"`
 	RequestsPerMinute int      `yaml:"requests_per_minute,omitempty"` // window allowance (default 60).
 	Paths             []string `yaml:"paths,omitempty"`               // limited paths (globs); default = all.
 }
@@ -520,12 +531,15 @@ type CFD1Resource struct {
 }
 
 type CFHyperdriveResource struct {
-	Name                  string               `yaml:"name"`                               // e.g. pesastream-db.
-	Binding               string               `yaml:"binding,omitempty"`                  // Shorthand: auto-binds env.<Binding>.
-	Origin                string               `yaml:"origin,omitempty"`                   // postgres://… (prefer origin_env)
-	OriginEnv             string               `yaml:"origin_env,omitempty"`               // env var name to read origin from.
-	AccessClientIDEnv     string               `yaml:"access_client_id_env,omitempty"`     // Private Tunnel/Access origin.
-	AccessClientSecretEnv string               `yaml:"access_client_secret_env,omitempty"` // Private Tunnel/Access secret.
+	Name    string `yaml:"name"`              // e.g. pesastream-db.
+	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>.
+	Origin  string `yaml:"origin,omitempty"`  // postgres://… (prefer origin_env)
+	// OriginEnv is the env var name to read origin from.
+	OriginEnv string `yaml:"origin_env,omitempty"`
+	// AccessClientIDEnv names the env var with the Private Tunnel/Access client ID.
+	AccessClientIDEnv string `yaml:"access_client_id_env,omitempty"`
+	// AccessClientSecretEnv names the env var with the Private Tunnel/Access secret.
+	AccessClientSecretEnv string               `yaml:"access_client_secret_env,omitempty"`
 	Caching               *CFHyperdriveCaching `yaml:"caching,omitempty"`
 	Shared                bool                 `yaml:"shared,omitempty"`
 }
@@ -612,25 +626,29 @@ type CFZoneSettings struct {
 }
 
 type WebServer struct {
-	Type          string `yaml:"type"`
-	ConfigPath    string `yaml:"config_path,omitempty"`
-	SSL_Enabled   bool   `yaml:"ssl_enabled,omitempty"`
-	SSL_Cert_Path string `yaml:"ssl_cert_path,omitempty"`
-	SSL_Key_Path  string `yaml:"ssl_key_path,omitempty"`
+	Type        string `yaml:"type"`
+	ConfigPath  string `yaml:"config_path,omitempty"`
+	SSLEnabled  bool   `yaml:"ssl_enabled,omitempty"`
+	SSLCertPath string `yaml:"ssl_cert_path,omitempty"`
+	SSLKeyPath  string `yaml:"ssl_key_path,omitempty"`
 }
+
 type SSLConfig struct {
-	Domain      string `yaml:"domain"`
-	Email       string `yaml:"email"`
-	Staging     bool   `yaml:"staging"`
-	Wildcard    bool   `yaml:"wildcard"`
-	DNSProvider string `yaml:"dns_provider"`
-	Force       bool   `yaml:"force"`
-	SSL         struct {
-		Enabled   bool   `yaml:"enabled"`
-		Provider  string `yaml:"provider"`
-		Email     string `yaml:"email"`
-		AutoRenew bool   `yaml:"auto_renew"`
-	} `yaml:"ssl"`
+	Domain      string      `yaml:"domain"`
+	Email       string      `yaml:"email"`
+	Staging     bool        `yaml:"staging"`
+	Wildcard    bool        `yaml:"wildcard"`
+	DNSProvider string      `yaml:"dns_provider"`
+	Force       bool        `yaml:"force"`
+	SSL         SSLSettings `yaml:"ssl"`
+}
+
+// SSLSettings is the ssl_config.ssl block.
+type SSLSettings struct {
+	Enabled   bool   `yaml:"enabled"`
+	Provider  string `yaml:"provider"`
+	Email     string `yaml:"email"`
+	AutoRenew bool   `yaml:"auto_renew"`
 }
 
 type CloudProviderStruct struct {
@@ -697,16 +715,20 @@ func (g *GoSidecarConfig) ImageOptEnabled() bool {
 	return g.ImageOptimization == nil || *g.ImageOptimization
 }
 
+// Image-optimizer worker pool bounds for GoSidecarConfig.Workers.
+const (
+	defaultImageWorkers = 4
+	maxImageWorkers     = 64
+)
+
+// Workers returns the image-optimizer pool size: MaxImageWorkers clamped to
+// maxImageWorkers, or defaultImageWorkers when unset.
 func (g *GoSidecarConfig) Workers() int {
 	if g == nil || g.MaxImageWorkers <= 0 {
-		return 4
+		return defaultImageWorkers
 	}
 
-	if g.MaxImageWorkers > 64 {
-		return 64
-	}
-
-	return g.MaxImageWorkers
+	return min(g.MaxImageWorkers, maxImageWorkers)
 }
 
 func (cfg *NextDeployConfig) ResolveGoSidecar() *GoSidecarConfig {
@@ -747,13 +769,14 @@ type DomainConfig struct {
 // block form, keeping older configs valid.
 func (d *DomainConfig) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind == yaml.ScalarNode {
-		return value.Decode(&d.Name)
+		return decodeNode(value, &d.Name)
 	}
 
 	type rawDomain DomainConfig // alias avoids recursing into this method.
 
 	var raw rawDomain
-	err := value.Decode(&raw)
+
+	err := decodeNode(value, &raw)
 	if err != nil {
 		return err
 	}
@@ -762,6 +785,20 @@ func (d *DomainConfig) UnmarshalYAML(value *yaml.Node) error {
 
 	return nil
 }
+
+// decodeNode decodes value into out, returning yaml's error unchanged.
+func decodeNode(value *yaml.Node, out any) error {
+	// yaml.v3 type-asserts an unmarshaler's error to *yaml.TypeError (not
+	// errors.As) to merge it with sibling field errors; wrapping it would turn
+	// a collected type error into a hard abort.
+	return value.Decode(out) //nolint:wrapcheck // yaml.v3 needs the bare *yaml.TypeError, see above.
+}
+
+// Compile-time checks that DomainConfig keeps its custom YAML form.
+var (
+	_ yaml.Marshaler   = (*DomainConfig)(nil)
+	_ yaml.Unmarshaler = (*DomainConfig)(nil)
+)
 
 // MarshalYAML emits the compact scalar form when only the name is set, so
 // simple configs round-trip cleanly instead of expanding into a block.
@@ -792,8 +829,8 @@ type ResourceLimits struct {
 // intentionally strict — anything outside it (newlines, extra directives) is
 // rejected before it can reach the unit file.
 var (
-	cpuQuotaPattern = regexp.MustCompile(`^[1-9][0-9]*%$`)
-	memoryPattern   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?([KMGT])?$`)
+	cpuQuotaPattern = regexp.MustCompile(`^[1-9]\d*%$`)
+	memoryPattern   = regexp.MustCompile(`^\d+(\.\d+)?([KMGT])?$`)
 )
 
 // Validate rejects values that don't match systemd's resource-control grammar.
@@ -805,15 +842,18 @@ func (r *ResourceLimits) Validate() error {
 	}
 
 	if r.CPUQuota != "" && !cpuQuotaPattern.MatchString(r.CPUQuota) {
-		return fmt.Errorf("resources.cpu_quota %q invalid: want a percentage like \"80%%\"", r.CPUQuota)
+		return newConfigError(ErrInvalidResourceLimits,
+			"resources.cpu_quota %q invalid: want a percentage like \"80%%\"", r.CPUQuota)
 	}
 
 	if r.MemoryMax != "" && !memoryPattern.MatchString(r.MemoryMax) {
-		return fmt.Errorf("resources.memory_max %q invalid: want a size like \"1G\" or \"512M\"", r.MemoryMax)
+		return newConfigError(ErrInvalidResourceLimits,
+			"resources.memory_max %q invalid: want a size like \"1G\" or \"512M\"", r.MemoryMax)
 	}
 
 	if r.MemoryHigh != "" && !memoryPattern.MatchString(r.MemoryHigh) {
-		return fmt.Errorf("resources.memory_high %q invalid: want a size like \"800M\"", r.MemoryHigh)
+		return newConfigError(ErrInvalidResourceLimits,
+			"resources.memory_high %q invalid: want a size like \"800M\"", r.MemoryHigh)
 	}
 
 	return nil
@@ -884,7 +924,6 @@ type SecretsConfig struct {
 	Files    []SecretFile   `yaml:"files,omitempty"`
 	Project  string         `yaml:"project,omitempty"`
 	Config   string         `yaml:"config,omitempty"`
-	token    string         `yaml:"token,omitempty"`
 }
 
 type DopplerConfig struct {
@@ -965,7 +1004,8 @@ func SaveConfig(path string, cfg *NextDeployConfig) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	err = os.WriteFile(path, data, configFileMode)
+	if err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
@@ -984,7 +1024,7 @@ func (cfg *NextDeployConfig) ResolveTargetType(metaTarget string) string {
 	}
 	// If serverless block is present, assume serverless.
 	if cfg.Serverless != nil {
-		return "serverless"
+		return targetServerless
 	}
 	// Fallback to metadata if provided.
 	if metaTarget != "" {

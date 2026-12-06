@@ -1,10 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 )
 
+//nolint:lll // embedded YAML template is data; its comment lines are user-facing text.
 const commonHeader = `
 # ==============================
 # NEXTDEPLOY CONFIGURATION FILE
@@ -112,6 +114,7 @@ servers:
     # password: "" # Optional: SSH password (key_path takes precedence)
 `
 
+//nolint:lll // embedded YAML template is data; its comment lines are user-facing text.
 const serverlessTemplate = `
 # -----
 # TARGET TYPE — choose between "vps" (traditional server) or "serverless" (AWS Lambda + S3 + CloudFront)
@@ -219,9 +222,11 @@ serverless:
     # migrations, protection, and resources (d1, kv, hyperdrive, queues, vectorize, ai_gateway, dns, zone_settings).
 `
 
+// GetSampleConfigTemplate returns the commented sample nextdeploy.yml for
+// targetType: "serverless" (AWS), "cloudflare", or anything else for VPS.
 func GetSampleConfigTemplate(targetType string) string {
 	switch targetType {
-	case "serverless":
+	case targetServerless:
 		return commonHeader + serverlessTemplate + commonFooter
 	case "cloudflare":
 		return commonHeader + cloudflareTemplate + commonFooter
@@ -230,9 +235,15 @@ func GetSampleConfigTemplate(targetType string) string {
 	}
 }
 
+// GenerateSampleConfig writes the VPS sample config to nextdeploy.yml in the
+// current directory.
 func GenerateSampleConfig() error {
-	// Write the sample config to nextdeploy.yml in the current directory.
 	path := filepath.Join(".", "nextdeploy.yml")
 
-	return os.WriteFile(path, []byte(GetSampleConfigTemplate("vps")), 0o600)
+	err := os.WriteFile(path, []byte(GetSampleConfigTemplate("vps")), configFileMode)
+	if err != nil {
+		return fmt.Errorf("write sample config %s: %w", path, err)
+	}
+
+	return nil
 }
