@@ -49,7 +49,7 @@ test("chunked body over the cap is rejected without buffering it all", async () 
   let produced = 0;
   const body = new ReadableStream({
     pull(c) {
-      if (produced >= chunkCount) return void c.close();
+      if (produced >= chunkCount) { c.close(); return; }
       produced++;
       c.enqueue(new TextEncoder().encode(chunk));
     },

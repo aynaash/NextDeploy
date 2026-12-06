@@ -229,7 +229,7 @@ export async function resolveComponent(mod) {
 async function extractComponentFromTree(tree) {
   if (!tree || !Array.isArray(tree)) return undefined;
   const components = tree[2];
-  if (components && components.page) {
+  if (components?.page) {
     const pageLoader = Array.isArray(components.page) ? components.page[0] : components.page;
     if (typeof pageLoader === "function") {
       try {
@@ -258,7 +258,7 @@ async function extractLayoutsFromTree(t) {
   async function walk(node) {
     if (!node || !Array.isArray(node)) return;
     const comps = node[2];
-    if (comps && comps.layout) {
+    if (comps?.layout) {
       const loader = Array.isArray(comps.layout) ? comps.layout[0] : comps.layout;
       if (typeof loader === "function") {
         try {

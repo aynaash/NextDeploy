@@ -31,7 +31,7 @@
 export function clientIP(request, cfg) {
   const cf = request.headers.get("cf-connecting-ip");
   if (cf) return cf.trim();
-  if (cfg && cfg.trustForwardedFor) {
+  if (cfg?.trustForwardedFor) {
     // XFF is a comma list "client, proxy1, proxy2"; the left-most entry is the
     // originating client.
     const xff = request.headers.get("x-forwarded-for");
@@ -88,7 +88,7 @@ function ipv4ToInt(ip) {
  * into a 128-bit BigInt, or null if invalid.
  */
 function ipv6ToBigInt(ip) {
-  if (!ip || !ip.includes(":")) return null;
+  if (!ip?.includes(":")) return null;
   // Strip optional zone ID (e.g. %eth0)
   const clean = ip.split("%")[0].toLowerCase();
   const dbl = clean.split("::");

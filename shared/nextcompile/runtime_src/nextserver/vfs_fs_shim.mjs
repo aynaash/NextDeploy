@@ -232,7 +232,7 @@ export function stat(p, optsOrCb, maybeCb) {
 }
 
 export function lstat(p, optsOrCb, maybeCb) {
-  return stat(p, optsOrCb, maybeCb);
+  stat(p, optsOrCb, maybeCb);
 }
 
 export function access(p, modeOrCb, maybeCb) {

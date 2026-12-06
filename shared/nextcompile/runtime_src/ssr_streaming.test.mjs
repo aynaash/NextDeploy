@@ -91,7 +91,7 @@ test("renderToHtmlStreaming passes both serverConsumerManifest and ssrManifest t
       createFromReadableStream: (_stream, options) => {
         capturedOptions = options;
         // Mirror React 19 createResponseFromOptions dereferencing.
-        void options.serverConsumerManifest.moduleMap;
+        options.serverConsumerManifest.moduleMap;
         return Promise.resolve("r");
       },
     },

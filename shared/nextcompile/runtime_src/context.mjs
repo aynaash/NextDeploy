@@ -156,13 +156,13 @@ export function after(fn) {
     // when after() is called outside an HTTP request.
     Promise.resolve()
       .then(() => fn())
-      .catch((err) => console.error("after() threw:", err));
+      .catch((err) => { console.error("after() threw:", err); });
     return;
   }
   ctx.workerCtx.waitUntil(
     Promise.resolve()
       .then(() => fn())
-      .catch((err) => console.error("after() threw:", err)),
+      .catch((err) => { console.error("after() threw:", err); }),
   );
 }
 

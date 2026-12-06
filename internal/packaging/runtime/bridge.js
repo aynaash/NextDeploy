@@ -48,11 +48,11 @@ const fetchSecrets = async () => {
                     // extension response can echo bytes of the wrapped secret
                     // back into CloudWatch. The secret name is likewise omitted.
                     console.error('[bridge] Extension response was not valid JSON. Check the Secrets Extension layer.');
-                    return resolve({});
+                    resolve({}); return;
                 }
                 if (!envelope.SecretString) {
                     console.error('[bridge] Extension returned an envelope without SecretString. Check the Secrets Extension layer.');
-                    return resolve({});
+                    resolve({}); return;
                 }
                 try {
                     const secrets = JSON.parse(envelope.SecretString);
@@ -88,7 +88,7 @@ const waitForServer = async () => {
                     port: serverPort,
                     path: '/',
                     timeout: 500,
-                }, (res) => resolve(true));
+                }, (res) => { resolve(true); });
                 req.on('error', reject);
                 req.end();
             });
@@ -200,7 +200,7 @@ exports.__test__ = { handleRevalidate, fetchSecrets };
 
 exports.handler = async (event) => {
     await warmup;
-    const method = (event.requestContext && event.requestContext.http) ? event.requestContext.http.method : event.httpMethod;
+    const method = (event.requestContext?.http) ? event.requestContext.http.method : event.httpMethod;
     const rawPath = event.rawPath || event.path || '/';
 
     if (rawPath === '/_nextdeploy/revalidate' && method === 'POST') {

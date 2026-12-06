@@ -427,7 +427,7 @@ export async function renderToHtml(flightStream, bootstrap = {}, reqCtx = undefi
   const onError =
     typeof bootstrap.onError === "function"
       ? bootstrap.onError
-      : (err) => console.error("[nextcompile ssr]", err?.stack || String(err));
+      : (err) => { console.error("[nextcompile ssr]", err?.stack || String(err)); };
 
   // One Flight stream, two consumers: SSR decodes it into a React tree, and
   // the browser needs the identical bytes to hydrate against. tee() is what
@@ -462,7 +462,7 @@ export async function renderToHtml(flightStream, bootstrap = {}, reqCtx = undefi
       // Order is load-bearing: polyfills → webpack → framework → main-app →
       // page chunks, exactly as app-build-manifest.json lists them. A wrong
       // order surfaces as ChunkLoadError, not a silent degradation.
-      bootstrapScripts: bootstrap.scripts && bootstrap.scripts.length ? bootstrap.scripts : undefined,
+      bootstrapScripts: bootstrap.scripts?.length ? bootstrap.scripts : undefined,
       bootstrapScriptContent: FLIGHT_INIT,
       nonce: bootstrap.nonce,
       signal: reqCtx?.abortSignal,
