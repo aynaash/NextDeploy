@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +17,22 @@ import (
 	"github.com/aynaash/nextdeploy/shared/secrets"
 )
 
+const (
+	dotenvFile       = ".env"
+	dopplerVarPrefix = "DOPPLER_"
+)
+
+var errDopplerNoKeys = errors.New("doppler returned an empty key list (project/config not selected?)")
+
+// managedStorePath is the JSON store written by `nextdeploy secrets set/load`.
+func managedStorePath() string {
+	return filepath.Join(".nextdeploy", ".env")
+}
+
+func secretsLogger() *shared.Logger {
+	return shared.PackageLogger("serverless", "🔐 SECRETS")
+}
+
 // LoadLocalSecrets merges secrets from every supported source for the current
 // project. Precedence (lowest → highest):
 //
@@ -27,9 +45,33 @@ import (
 //     `nextdeploy secrets set/load`
 //
 // Higher-precedence sources override lower ones. The managed store wins
-// because it represents explicit user intent via the CLI.
-func LoadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
-	return loadLocalSecrets(cfg)
+// because it represents explicit user intent via the CLI. ctx bounds the
+// `doppler secrets` subprocess, so Ctrl-C and deploy timeouts cancel it.
+func LoadLocalSecrets(ctx context.Context, cfg *config.NextDeployConfig) (map[string]string, error) {
+	log := secretsLogger()
+	merged := map[string]string{}
+
+	mergeDotenv(merged, log)
+
+	err := mergeDeclaredFiles(merged, cfg, log)
+	if err != nil {
+		return nil, err
+	}
+
+	dopplerEnv, source := harvestDopplerEnv(ctx, cfg, log)
+	if source != "" {
+		mergeInto(merged, dopplerEnv)
+		log.Info("Loaded %d secrets from Doppler (%s)", len(dopplerEnv), source)
+	}
+
+	err = mergeManagedStore(merged, cfg, log)
+	if err != nil {
+		return nil, err
+	}
+
+	log.Info("Total secrets to sync: %d", len(merged))
+
+	return merged, nil
 }
 
 // SecretsDeclared reports whether the project references any secret source.
@@ -38,76 +80,87 @@ func LoadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
 // strips every live secret. When false (no declared sources) an empty set is
 // legitimately the intended state.
 func SecretsDeclared(cfg *config.NextDeployConfig) bool {
-	return secretsDeclared(cfg)
-}
-
-func secretsDeclared(cfg *config.NextDeployConfig) bool {
 	if cfg == nil {
 		return false
 	}
-	if len(cfg.Secrets.Files) > 0 {
+
+	if len(cfg.Secrets.Files) > 0 || cfg.Secrets.Doppler != nil || cfg.Secrets.Vault != nil {
 		return true
 	}
-	if cfg.Secrets.Doppler != nil || cfg.Secrets.Vault != nil {
-		return true
-	}
+
 	// Managed store, populated by `nextdeploy secrets set/load`.
-	if _, err := os.Stat(filepath.Join(".nextdeploy", ".env")); err == nil {
-		return true
-	}
-	return false
+	return fileExists(managedStorePath())
 }
 
-func loadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
-	log := shared.PackageLogger("serverless", "🔐 SECRETS")
-	merged := map[string]string{}
+// fileExists reports whether path can be stat'ed. Any error, not only "does
+// not exist", counts as absent, as the callers always treated it.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
 
-	// 1. Project-root .env (dotenv format) — silently skipped if missing.
-	if env, err := envstore.ReadEnvFile(".env"); err == nil {
-		mergeInto(merged, env)
-		log.Info("Loaded %d secrets from .env", len(env))
-	} else if !os.IsNotExist(err) {
-		log.Warn("Failed to read .env (non-fatal): %v", err)
+	return err == nil
+}
+
+// mergeDotenv merges the project-root .env (dotenv format). A missing file is
+// skipped silently; any other read failure is logged and skipped.
+func mergeDotenv(merged map[string]string, log *shared.Logger) {
+	env, err := envstore.ReadEnvFile(dotenvFile)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Warn("Failed to read .env (non-fatal): %v", err)
+		}
+
+		return
 	}
 
-	// 2. YAML-declared files (cfg.Secrets.Files). Each file is parsed as
-	// dotenv. We do not silently swallow parse errors here — a misconfigured
-	// secrets file should be loud.
-	for _, sf := range cfg.Secrets.Files {
-		if sf.Path == "" {
+	mergeInto(merged, env)
+	log.Info("Loaded %d secrets from .env", len(env))
+}
+
+// mergeDeclaredFiles merges each cfg.Secrets.Files entry, parsed as dotenv.
+// Parse errors are not swallowed: a misconfigured secrets file should be loud.
+func mergeDeclaredFiles(merged map[string]string, cfg *config.NextDeployConfig, log *shared.Logger) error {
+	for _, file := range cfg.Secrets.Files {
+		if file.Path == "" {
 			continue
 		}
-		env, err := envstore.ReadEnvFile(sf.Path)
+
+		env, err := envstore.ReadEnvFile(file.Path)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read secrets file %s: %w", sf.Path, err)
+			return fmt.Errorf("failed to read secrets file %s: %w", file.Path, err)
 		}
+
 		mergeInto(merged, env)
-		log.Info("Loaded %d secrets from %s", len(env), sf.Path)
+		log.Info("Loaded %d secrets from %s", len(env), file.Path)
 	}
 
-	// 3. Doppler — harvest process env when running under `doppler run --`.
-	if dopplerEnv, source := harvestDopplerEnv(cfg); source != "" {
-		mergeInto(merged, dopplerEnv)
-		log.Info("Loaded %d secrets from Doppler (%s)", len(dopplerEnv), source)
-	}
+	return nil
+}
 
-	// 4. Managed JSON store (.nextdeploy/.env). Highest precedence.
-	sm, err := secrets.NewSecretManager(secrets.WithConfig(cfg))
+// mergeManagedStore merges the managed JSON store, the highest-precedence
+// source. The secret manager is built first, as before, so a broken key setup
+// fails even when the store does not exist yet.
+func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, log *shared.Logger) error {
+	manager, err := secrets.NewSecretManager(secrets.WithConfig(cfg))
 	if err != nil {
-		return nil, fmt.Errorf("failed to init secret manager: %w", err)
-	}
-	managedPath := filepath.Join(".nextdeploy", ".env")
-	if _, statErr := os.Stat(managedPath); statErr == nil {
-		if err := sm.ImportSecrets(managedPath); err != nil {
-			return nil, fmt.Errorf("failed to load secrets from %s: %w", managedPath, err)
-		}
-		managed := sm.FlattenSecrets()
-		mergeInto(merged, managed)
-		log.Info("Loaded %d secrets from managed store", len(managed))
+		return fmt.Errorf("failed to init secret manager: %w", err)
 	}
 
-	log.Info("Total secrets to sync: %d", len(merged))
-	return merged, nil
+	managedPath := managedStorePath()
+
+	if !fileExists(managedPath) {
+		return nil
+	}
+
+	err = manager.ImportSecrets(managedPath)
+	if err != nil {
+		return fmt.Errorf("failed to load secrets from %s: %w", managedPath, err)
+	}
+
+	managed := manager.FlattenSecrets()
+	mergeInto(merged, managed)
+	log.Info("Loaded %d secrets from managed store", len(managed))
+
+	return nil
 }
 
 // harvestDopplerEnv inspects the process environment for Doppler-injected
@@ -137,65 +190,90 @@ func loadLocalSecrets(cfg *config.NextDeployConfig) (map[string]string, error) {
 // can never leak into a deploy, even if a future shell adds a brand-new
 // SCREAMING_SNAKE_CASE variable that no denylist anticipates.
 //
-// Fallback path: when the doppler CLI is unavailable or the call fails
-// (no network, expired token), we revert to the legacy denylist
-// heuristic and emit a loud warning so the operator knows what's
-// happening. Better to ship with the conservative filter than to fail
-// the deploy outright.
+// When the doppler CLI is unavailable or the call fails (no network,
+// expired token), nothing is harvested and a loud warning says why.
 //
 // The second return value is a short label describing the activation
 // source, used for logging. Empty string means "Doppler not active,
 // nothing was harvested".
-func harvestDopplerEnv(cfg *config.NextDeployConfig) (map[string]string, string) {
-	dopplerProject := os.Getenv("DOPPLER_PROJECT")
-	dopplerConfig := os.Getenv("DOPPLER_CONFIG")
-	dopplerEnvName := os.Getenv("DOPPLER_ENVIRONMENT")
-	dopplerToken := os.Getenv("DOPPLER_TOKEN")
-	autoDetected := dopplerProject != "" || dopplerConfig != "" || dopplerEnvName != "" || dopplerToken != ""
-
-	optIn := cfg != nil && cfg.Secrets.Doppler != nil && cfg.Secrets.Doppler.InjectEnv
-
-	if !autoDetected && !optIn {
+func harvestDopplerEnv(
+	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+) (harvested map[string]string, source string) {
+	source = dopplerSource(cfg, os.Getenv)
+	if source == "" {
 		return nil, ""
 	}
 
-	source := "config opt-in"
-	switch {
-	case autoDetected && dopplerProject != "" && dopplerConfig != "":
-		source = fmt.Sprintf("doppler run: project=%s config=%s", dopplerProject, dopplerConfig)
-	case autoDetected:
-		source = "doppler run"
-	}
-
-	log := shared.PackageLogger("serverless", "🔐 SECRETS")
-
-	allowlist, allowErr := dopplerKeyAllowlist()
-	envMap := envSliceToMap(os.Environ())
-
-	if allowErr != nil {
+	allowlist, err := dopplerKeyAllowlist(ctx)
+	if err != nil {
 		// Do NOT fall back to harvesting the whole shell environment — that
 		// leaks desktop/session vars (WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS,
 		// …) as Worker secret_text and churns the deploy hash every run. Ship
 		// only explicitly-declared secrets instead.
 		log.Warn("Could not query `doppler secrets --json` (%v). NOT harvesting the "+
 			"shell environment (would leak desktop/session vars as Worker secrets). "+
-			"Fix the doppler CLI, or declare secrets in secrets.files[].", allowErr)
+			"Fix the doppler CLI, or declare secrets in secrets.files[].", err)
+
 		return nil, source
 	}
 
-	out := make(map[string]string, len(allowlist))
-	for k := range allowlist {
-		// Skip Doppler's own bookkeeping vars even if they appear in the
-		// allowlist — DOPPLER_PROJECT/CONFIG/TOKEN must not be pushed to
-		// the application runtime.
-		if strings.HasPrefix(k, "DOPPLER_") {
-			continue
+	return filterAllowlisted(envSliceToMap(os.Environ()), allowlist), source
+}
+
+// dopplerSource says why Doppler is active, or "" when it is not: the
+// variables `doppler run` injects, or secrets.doppler.inject_env in config.
+func dopplerSource(cfg *config.NextDeployConfig, getenv func(string) string) string {
+	if !dopplerRunDetected(getenv) {
+		if dopplerOptIn(cfg) {
+			return "config opt-in"
 		}
-		if v, ok := envMap[k]; ok {
-			out[k] = v
+
+		return ""
+	}
+
+	project := getenv("DOPPLER_PROJECT")
+	configName := getenv("DOPPLER_CONFIG")
+
+	if project != "" && configName != "" {
+		return fmt.Sprintf("doppler run: project=%s config=%s", project, configName)
+	}
+
+	return "doppler run"
+}
+
+// dopplerRunDetected reports whether any variable `doppler run` injects is set.
+func dopplerRunDetected(getenv func(string) string) bool {
+	for _, name := range []string{"DOPPLER_PROJECT", "DOPPLER_CONFIG", "DOPPLER_ENVIRONMENT", "DOPPLER_TOKEN"} {
+		if getenv(name) != "" {
+			return true
 		}
 	}
-	return out, source
+
+	return false
+}
+
+// dopplerOptIn reports whether nextdeploy.yml sets secrets.doppler.inject_env.
+func dopplerOptIn(cfg *config.NextDeployConfig) bool {
+	return cfg != nil && cfg.Secrets.Doppler != nil && cfg.Secrets.Doppler.InjectEnv
+}
+
+// filterAllowlisted keeps the env vars named in allowlist. Doppler's own
+// bookkeeping vars are skipped even if listed: DOPPLER_PROJECT/CONFIG/TOKEN
+// must not be pushed to the application runtime.
+func filterAllowlisted(env map[string]string, allowlist map[string]struct{}) map[string]string {
+	out := make(map[string]string, len(allowlist))
+
+	for name := range allowlist {
+		if strings.HasPrefix(name, dopplerVarPrefix) {
+			continue
+		}
+
+		if value, found := env[name]; found {
+			out[name] = value
+		}
+	}
+
+	return out
 }
 
 // dopplerKeyAllowlist queries the local doppler CLI for the set of
@@ -204,45 +282,61 @@ func harvestDopplerEnv(cfg *config.NextDeployConfig) (map[string]string, string)
 // this matches whatever `doppler run` would inject.
 //
 // Returns (set, nil) on success, (nil, err) when the CLI is missing,
-// the call fails, or the JSON shape is unexpected. The caller is
-// expected to fall back to a heuristic on error rather than abort.
-func dopplerKeyAllowlist() (map[string]struct{}, error) {
+// the call fails, or the JSON shape is unexpected.
+func dopplerKeyAllowlist(ctx context.Context) (map[string]struct{}, error) {
 	bin, err := exec.LookPath("doppler")
 	if err != nil {
 		return nil, fmt.Errorf("doppler CLI not on PATH: %w", err)
 	}
+
 	// `doppler secrets --json` returns an object keyed by secret name.
 	// Values contain {computed, computedValueType, computedVisibility,
 	// note, ...}. We only need the keys.
-	cmd := exec.Command(bin, "secrets", "--json", "--no-check-version") // #nosec G204 — bin is from LookPath, args are static
+	// #nosec G204 -- bin comes from LookPath and every argument is a constant.
+	cmd := exec.CommandContext(ctx, bin, "secrets", "--json", "--no-check-version")
+
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("`doppler secrets --json`: %w", err)
 	}
+
+	return parseDopplerKeys(out)
+}
+
+// parseDopplerKeys returns the top-level keys of `doppler secrets --json`.
+func parseDopplerKeys(out []byte) (map[string]struct{}, error) {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(out, &raw); err != nil {
+
+	err := json.Unmarshal(out, &raw)
+	if err != nil {
 		return nil, fmt.Errorf("parse doppler json: %w", err)
 	}
+
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("doppler returned an empty key list (project/config not selected?)")
+		return nil, errDopplerNoKeys
 	}
+
 	keys := make(map[string]struct{}, len(raw))
-	for k := range raw {
-		keys[k] = struct{}{}
+	for name := range raw {
+		keys[name] = struct{}{}
 	}
+
 	return keys, nil
 }
 
 // envSliceToMap turns os.Environ() output into a name→value map.
 func envSliceToMap(env []string) map[string]string {
 	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		i := strings.IndexByte(kv, '=')
-		if i <= 0 {
+
+	for _, pair := range env {
+		name, value, found := strings.Cut(pair, "=")
+		if !found || name == "" {
 			continue
 		}
-		out[kv[:i]] = kv[i+1:]
+
+		out[name] = value
 	}
+
 	return out
 }
 

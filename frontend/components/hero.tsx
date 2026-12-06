@@ -112,7 +112,38 @@ export default function Hero() {
         </div>
       </div>
 
-      {/* The deploy itself is the picture. */}
+      {/* The 3-minute intro is the picture. */}
+      <div className="max-w-6xl mx-auto px-5 sm:px-8 pb-10 sm:pb-14">
+        <figure>
+          <div className="overflow-hidden rounded-lg border border-surface-800 bg-surface-900 shadow-2xl shadow-black/40">
+            <video
+              src="/videos/clips/nextdeploy-intro.mp4"
+              poster="/videos/clips/nextdeploy-intro.jpg"
+              title="NextDeploy in 3 minutes"
+              controls
+              playsInline
+              preload="metadata"
+              width={1920}
+              height={1080}
+              className="block w-full h-auto aspect-video"
+            />
+          </div>
+          <figcaption className="mt-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm text-surface-400">
+            <span>
+              <span className="text-surface-100 font-medium">NextDeploy in 3 minutes.</span> Why I
+              built it, then one file, one prepare, one ship, and a rollback.
+            </span>
+            <Link
+              href="/videos"
+              className="text-surface-100 underline decoration-surface-600 underline-offset-4 hover:decoration-brand-400"
+            >
+              More videos
+            </Link>
+          </figcaption>
+        </figure>
+      </div>
+
+      {/* The deploy itself, interactive. */}
       <div className="max-w-6xl mx-auto px-5 sm:px-8 pb-16 sm:pb-24">
         <HeroShipConsole />
       </div>

@@ -1,7 +1,7 @@
 package nextcore
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +11,6 @@ import (
 
 type PackageManager string
 
-var (
-	plog = shared.PackageLogger("cmd", "🚀 CMD")
-	dlog = shared.PackageLogger("docker", "🐳 DOCKER")
-	slog = shared.PackageLogger("secrets", "🔒 SECRETS")
-)
-
 const (
 	NPM     PackageManager = "npm"
 	Yarn    PackageManager = "yarn"
@@ -25,102 +19,171 @@ const (
 	Unknown PackageManager = "unknown"
 )
 
+// Scores DetectPackageManager adds per signal; the highest total wins.
+const (
+	pmScoreLockfile        = 100
+	pmScoreConfigFile      = 40
+	pmScoreStoreDir        = 30
+	pmScoreEnvVar          = 30
+	pmScorePackageJSONWord = 20
+	pmScorePackageJSONName = 50
+)
+
+// errNotNodeProject is returned by DetectPackageManager when the project has
+// no package.json.
+var errNotNodeProject = errors.New("not a Node.js project")
+
+// packageManagerIndicator is a file whose presence votes for a manager.
+type packageManagerIndicator struct {
+	file    string
+	manager PackageManager
+	weight  int
+}
+
+// packageManagerPriority orders managers for tie-breaking (earlier wins) and
+// for deterministic iteration.
+func packageManagerPriority() []PackageManager {
+	return []PackageManager{PNPM, Yarn, NPM, BUN}
+}
+
+func packageManagerIndicators() []packageManagerIndicator {
+	return []packageManagerIndicator{
+		{file: "pnpm-lock.yaml", manager: PNPM, weight: pmScoreLockfile},
+		{file: "yarn.lock", manager: Yarn, weight: pmScoreLockfile},
+		{file: "package-lock.json", manager: NPM, weight: pmScoreLockfile},
+		{file: "bun.lockb", manager: BUN, weight: pmScoreLockfile},
+		{file: "bun.lock", manager: BUN, weight: pmScoreLockfile},
+		{file: ".npmrc", manager: NPM, weight: pmScoreConfigFile},
+		{file: ".yarnrc", manager: Yarn, weight: pmScoreConfigFile},
+		{file: "pnpm-workspace.yaml", manager: PNPM, weight: pmScoreConfigFile},
+		{file: "bunfig.toml", manager: BUN, weight: pmScoreConfigFile},
+		{file: ".yarn", manager: Yarn, weight: pmScoreStoreDir},
+		{file: ".pnpm-store", manager: PNPM, weight: pmScoreStoreDir},
+		{file: "node_modules/.yarn", manager: Yarn, weight: pmScoreStoreDir},
+	}
+}
+
+// packageManagerEnvVars maps an environment variable a manager's installer
+// sets to that manager.
+func packageManagerEnvVars() []struct {
+	name    string
+	manager PackageManager
+} {
+	return []struct {
+		name    string
+		manager PackageManager
+	}{
+		{name: "BUN_INSTALL", manager: BUN},
+		{name: "PNPM_HOME", manager: PNPM},
+		{name: "YARN_VERSION", manager: Yarn},
+	}
+}
+
+// packageManagerLogger returns the logger DetectPackageManager reports to.
+func packageManagerLogger() *shared.Logger {
+	return shared.PackageLogger("cmd", "🚀 CMD")
+}
+
 func (pm PackageManager) String() string {
 	return string(pm)
 }
 
+// DetectPackageManager scores lockfiles, config files, package.json mentions
+// and installer env vars, and returns the highest-scoring manager. With no
+// signal at all it looks for manager binaries in node_modules/.bin and
+// finally defaults to npm.
 func DetectPackageManager(projectPath string) (PackageManager, error) {
-	plog.Debug("Detecting package manager in %s", projectPath)
+	logger := packageManagerLogger()
+	logger.Debug("Detecting package manager in %s", projectPath)
 
-	indicators := map[string]struct {
-		manager PackageManager
-		weight  int
-	}{
-		"pnpm-lock.yaml":      {PNPM, 100},
-		"yarn.lock":           {Yarn, 100},
-		"package-lock.json":   {NPM, 100},
-		"bun.lockb":           {BUN, 100},
-		"bun.lock":            {BUN, 100},
-		".npmrc":              {NPM, 40},
-		".yarnrc":             {Yarn, 40},
-		"pnpm-workspace.yaml": {PNPM, 40},
-		"bunfig.toml":         {BUN, 40},
-		".yarn":               {Yarn, 30},
-		".pnpm-store":         {PNPM, 30},
-		"node_modules/.yarn":  {Yarn, 30},
-	}
+	pkgPath := filepath.Join(projectPath, projectPackageJSONFileName)
 
-	pkgPath := filepath.Join(projectPath, "package.json")
-	if _, err := os.Stat(pkgPath); os.IsNotExist(err) {
-		plog.Error("No package.json found in %s", projectPath)
-		return Unknown, fmt.Errorf("not a Node.js project")
+	_, statErr := os.Stat(pkgPath)
+	if os.IsNotExist(statErr) {
+		logger.Error("No package.json found in %s", projectPath)
+
+		return Unknown, errNotNodeProject
 	}
 
 	scores := make(map[PackageManager]int)
-	for filename, data := range indicators {
-		if _, err := os.Stat(filepath.Join(projectPath, filename)); err == nil {
-			plog.Debug("Found indicator file: %s", filename)
-			scores[data.manager] += data.weight
-		}
+	addIndicatorFileScores(scores, projectPath, logger)
+
+	// #nosec G304 -- pkgPath is projectPath/package.json.
+	pkgJSON, readErr := os.ReadFile(pkgPath)
+	if readErr == nil {
+		addPackageJSONScores(scores, string(pkgJSON))
 	}
 
-	// #nosec G304
-	pkgJson, err := os.ReadFile(pkgPath)
-	if err == nil {
-		content := string(pkgJson)
-		if strings.Contains(content, "bun") {
-			scores[BUN] += 20
-		}
-		if strings.Contains(content, "pnpm") {
-			scores[PNPM] += 20
-		}
-		if strings.Contains(content, "yarn") {
-			scores[Yarn] += 20
-		}
-		if strings.Contains(content, `"bun"`) {
-			scores[BUN] += 50
-		}
-		if strings.Contains(content, `"pnpm"`) {
-			scores[PNPM] += 50
-		}
-		if strings.Contains(content, `"yarn"`) {
-			scores[Yarn] += 50
-		}
-	}
+	addEnvVarScores(scores)
 
-	if os.Getenv("BUN_INSTALL") != "" {
-		scores[BUN] += 30
-	}
-	if os.Getenv("PNPM_HOME") != "" {
-		scores[PNPM] += 30
-	}
-	if os.Getenv("YARN_VERSION") != "" {
-		scores[Yarn] += 30
-	}
-
-	var result PackageManager
-	maxScore := 0
-	for manager, score := range scores {
-		if score > maxScore {
-			maxScore = score
-			result = manager
-		}
-	}
-
+	result, maxScore := highestScoringPackageManager(scores)
 	if maxScore == 0 {
-		plog.Debug("No clear package manager detected, checking binaries")
-		if _, err := os.Stat(filepath.Join(projectPath, "node_modules", ".bin", "bun")); err == nil {
-			return BUN, nil
-		}
-		if _, err := os.Stat(filepath.Join(projectPath, "node_modules", ".bin", "pnpm")); err == nil {
-			return PNPM, nil
-		}
-		if _, err := os.Stat(filepath.Join(projectPath, "node_modules", ".bin", "yarn")); err == nil {
-			return Yarn, nil
-		}
-		return NPM, nil
+		logger.Debug("No clear package manager detected, checking binaries")
+
+		return packageManagerFromBinaries(projectPath), nil
 	}
 
-	plog.Info("Detected package manager: %s", result)
+	logger.Info("Detected package manager: %s", result)
+
 	return result, nil
+}
+
+func addIndicatorFileScores(scores map[PackageManager]int, projectPath string, logger *shared.Logger) {
+	for _, indicator := range packageManagerIndicators() {
+		if pathExists(filepath.Join(projectPath, indicator.file)) {
+			logger.Debug("Found indicator file: %s", indicator.file)
+
+			scores[indicator.manager] += indicator.weight
+		}
+	}
+}
+
+// addPackageJSONScores votes for managers mentioned in package.json: any
+// substring match scores a little, a quoted name (e.g. a "bun" key or
+// value) scores more.
+func addPackageJSONScores(scores map[PackageManager]int, content string) {
+	for _, manager := range []PackageManager{BUN, PNPM, Yarn} {
+		name := string(manager)
+		if strings.Contains(content, name) {
+			scores[manager] += pmScorePackageJSONWord
+		}
+
+		if strings.Contains(content, `"`+name+`"`) {
+			scores[manager] += pmScorePackageJSONName
+		}
+	}
+}
+
+func addEnvVarScores(scores map[PackageManager]int) {
+	for _, envVar := range packageManagerEnvVars() {
+		if os.Getenv(envVar.name) != "" {
+			scores[envVar.manager] += pmScoreEnvVar
+		}
+	}
+}
+
+// highestScoringPackageManager returns the manager with the strictly highest
+// positive score; ties go to the manager earlier in packageManagerPriority.
+// It returns ("", 0) when no manager scored.
+func highestScoringPackageManager(scores map[PackageManager]int) (best PackageManager, maxScore int) {
+	for _, manager := range packageManagerPriority() {
+		if scores[manager] > maxScore {
+			maxScore = scores[manager]
+			best = manager
+		}
+	}
+
+	return best, maxScore
+}
+
+// packageManagerFromBinaries picks a manager from node_modules/.bin, in the
+// order bun, pnpm, yarn, defaulting to npm.
+func packageManagerFromBinaries(projectPath string) PackageManager {
+	for _, manager := range []PackageManager{BUN, PNPM, Yarn} {
+		if pathExists(filepath.Join(projectPath, "node_modules", ".bin", string(manager))) {
+			return manager
+		}
+	}
+
+	return NPM
 }

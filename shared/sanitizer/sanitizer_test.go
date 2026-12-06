@@ -47,15 +47,18 @@ func TestFilePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FilePath valid: %v", err)
 	}
+
 	if !strings.HasPrefix(got, base) {
 		t.Fatalf("got %q, want prefix %q", got, base)
 	}
 
 	traversal := filepath.Join(base, "..", "outside.txt")
+
 	_, err = FilePath(traversal, base)
 	if err == nil {
 		t.Fatal("expected security error for path traversal")
 	}
+
 	if !IsSecurityError(err) {
 		t.Fatalf("expected IsSecurityError(err) to be true, got %T", err)
 	}
@@ -66,14 +69,71 @@ func TestSafeExecArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SafeExecArgs valid: %v", err)
 	}
+
 	if cmd != "git1" || len(args) != 2 || args[1] != "--shortrm" {
 		t.Fatalf("unexpected output: cmd=%q args=%v", cmd, args)
 	}
 
-	if _, _, err := SafeExecArgs(";;;", nil); !IsSecurityError(err) {
+	_, _, err = SafeExecArgs(";;;", nil)
+	if !IsSecurityError(err) {
 		t.Fatalf("expected SecurityError for empty command, got %v", err)
 	}
-	if _, _, err := SafeExecArgs("echo", []string{";;;"}); !IsSecurityError(err) {
+
+	_, _, err = SafeExecArgs("echo", []string{";;;"})
+	if !IsSecurityError(err) {
 		t.Fatalf("expected SecurityError for fully stripped arg, got %v", err)
+	}
+}
+
+// Regression: a plain string-prefix check let a sibling directory whose name
+// starts with the base directory's name (/srv/app-evil vs /srv/app) through.
+func TestFilePath_RejectsSiblingWithSharedPrefix(t *testing.T) {
+	parent := t.TempDir()
+	base := filepath.Join(parent, "app")
+	sibling := filepath.Join(parent, "app-evil", "secret.txt")
+
+	_, err := FilePath(sibling, base)
+	if !IsSecurityError(err) {
+		t.Fatalf("FilePath(%q, %q) error = %v, want a SecurityError", sibling, base, err)
+	}
+
+	got, err := FilePath(base, base)
+	if err != nil || got != base {
+		t.Errorf("FilePath(base, base) = %q, %v; want the base itself", got, err)
+	}
+}
+
+func TestWithin(t *testing.T) {
+	sep := string(filepath.Separator)
+	base := sep + filepath.Join("srv", "app")
+
+	for _, testCase := range []struct {
+		name   string
+		target string
+		want   bool
+	}{
+		{name: "base itself", target: base, want: true},
+		{name: "child", target: filepath.Join(base, "a", "b"), want: true},
+		{name: "dotdot-named child", target: filepath.Join(base, "..data"), want: true},
+		{name: "parent", target: filepath.Dir(base), want: false},
+		{name: "sibling with shared prefix", target: base + "-evil", want: false},
+		{name: "unrelated", target: sep + "etc", want: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := within(base, testCase.target); got != testCase.want {
+				t.Errorf("within(%q, %q) = %v, want %v", base, testCase.target, got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSecurityError_Message(t *testing.T) {
+	err := &SecurityError{Message: "nope"}
+	if err.Error() != "security error: nope" {
+		t.Errorf("Error() = %q", err.Error())
+	}
+
+	if IsSecurityError(nil) {
+		t.Error("IsSecurityError(nil) = true")
 	}
 }

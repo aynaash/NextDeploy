@@ -2,6 +2,7 @@ package nextcompile
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,15 +16,18 @@ import (
 func TestExtractRSCManifestJSON(t *testing.T) {
 	js := []byte(`globalThis.__RSC_MANIFEST=(globalThis.__RSC_MANIFEST||{});` +
 		`globalThis.__RSC_MANIFEST["/(marketing)/page"]={"clientModules":{"x":1},"ssrModuleMapping":{}};`)
+
 	got, ok := extractRSCManifestJSON(js)
 	if !ok {
 		t.Fatal("expected to extract JSON from a Next 15 .js manifest")
 	}
+
 	if string(got) != `{"clientModules":{"x":1},"ssrModuleMapping":{}}` {
 		t.Errorf("payload = %s", got)
 	}
 
-	if _, ok := extractRSCManifestJSON([]byte("module.exports = {}")); ok {
+	_, extracted := extractRSCManifestJSON([]byte("module.exports = {}"))
+	if extracted {
 		t.Error("expected no extraction from a non-manifest module")
 	}
 }
@@ -33,29 +37,39 @@ func TestExtractRSCManifestJSON(t *testing.T) {
 // hydration exception on Cloudflare.
 func TestAttachClientManifests_FromJS(t *testing.T) {
 	dir := t.TempDir()
+
 	pageDir := filepath.Join(dir, "server", "app", "(marketing)")
-	if err := os.MkdirAll(pageDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pageDir, "page.js"), []byte("//page"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manifest := `globalThis.__RSC_MANIFEST=(globalThis.__RSC_MANIFEST||{});` +
-		`globalThis.__RSC_MANIFEST["/(marketing)/page"]={"clientModules":{}}`
-	if err := os.WriteFile(filepath.Join(pageDir, "page_client-reference-manifest.js"), []byte(manifest), 0o600); err != nil {
+
+	err := os.MkdirAll(pageDir, 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	refs := []ModuleRef{{
-		Kind:         RouteKindPage,
-		CompiledPath: filepath.ToSlash(filepath.Join("server", "app", "(marketing)", "page.js")),
-	}}
-	out := attachClientManifests(refs, dir, filepath.Join(dir, "server"))
+	err = os.WriteFile(filepath.Join(pageDir, "page.js"), []byte("//page"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := `globalThis.__RSC_MANIFEST=(globalThis.__RSC_MANIFEST||{});` +
+		`globalThis.__RSC_MANIFEST["/(marketing)/page"]={"clientModules":{}}`
+
+	err = os.WriteFile(filepath.Join(pageDir, "page_client-reference-manifest.js"), []byte(manifest), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refs := []ModuleRef{
+		newScannerTestModuleRef("", RouteKindPage, filepath.ToSlash(filepath.Join("server", "app", "(marketing)", "page.js"))),
+	}
+
+	out := attachClientManifests(refs, dir)
 	if out[0].ClientManifestPath == "" {
 		t.Fatal("ClientManifestPath not set from a .js manifest — hydration would break")
 	}
-	if _, err := os.Stat(filepath.Join(dir, out[0].ClientManifestPath)); err != nil {
-		t.Errorf("materialized manifest not found at %s: %v", out[0].ClientManifestPath, err)
+
+	_, statErr := os.Stat(filepath.Join(dir, out[0].ClientManifestPath))
+	if statErr != nil {
+		t.Errorf("materialized manifest not found at %s: %v", out[0].ClientManifestPath, statErr)
 	}
 }
 
@@ -149,15 +163,19 @@ export async function GET() {
 	if ref.RoutePath != "/api/users" {
 		t.Errorf("RoutePath: got %q, want /api/users", ref.RoutePath)
 	}
+
 	if ref.Kind != RouteKindAPI {
 		t.Errorf("Kind: got %s, want api", ref.Kind)
 	}
+
 	if len(ref.EnvRefs) != 2 {
 		t.Errorf("EnvRefs: got %v, want 2 unique entries", ref.EnvRefs)
 	}
+
 	if !contains(ref.EnvRefs, "ALGOLIA_KEY") || !contains(ref.EnvRefs, "DATABASE_URL") {
 		t.Errorf("EnvRefs missing expected keys: %v", ref.EnvRefs)
 	}
+
 	if len(ref.FetchTargets) != 2 {
 		t.Errorf("FetchTargets: got %v, want 2", ref.FetchTargets)
 	}
@@ -179,9 +197,11 @@ export default function Page() { return null }
 	if err != nil {
 		t.Fatalf("analyzeModule: %v", err)
 	}
+
 	if !ref.UsesRSC {
 		t.Error("expected UsesRSC=true")
 	}
+
 	if !ref.HasActions {
 		t.Error("expected HasActions=true")
 	}
@@ -202,17 +222,13 @@ export default function mw() {}
 	// A chunk that should be skipped.
 	writeFile(t, filepath.Join(dir, ".next", "server", "chunks", "util.js"), `export const x = 1`)
 
-	payload := Payload{
-		DistDir: ".next",
-		Routes: RouteInfo{
-			APIRoutes: []string{"/api/users"},
-		},
-	}
+	payload := newScannerTestPayload(".next", []string{"/api/users"})
 
 	refs, err := ScanCompiledServer(context.Background(), dir, payload)
 	if err != nil {
 		t.Fatalf("ScanCompiledServer: %v", err)
 	}
+
 	if len(refs) != 3 {
 		t.Fatalf("got %d refs, want 3: %+v", len(refs), refs)
 	}
@@ -221,15 +237,19 @@ export default function mw() {}
 	for _, r := range refs {
 		byPath[r.RoutePath] = r
 	}
+
 	if byPath["/"].Kind != RouteKindPage {
 		t.Errorf("/ kind: got %s", byPath["/"].Kind)
 	}
+
 	if byPath["/api/users"].Kind != RouteKindAPI {
 		t.Errorf("/api/users kind: got %s", byPath["/api/users"].Kind)
 	}
+
 	if !contains(byPath["/api/users"].EnvRefs, "X") {
 		t.Errorf("/api/users env refs: %v", byPath["/api/users"].EnvRefs)
 	}
+
 	if byPath["/_middleware"].Kind != RouteKindMiddleware {
 		t.Errorf("middleware kind: got %s", byPath["/_middleware"].Kind)
 	}
@@ -239,7 +259,59 @@ func contains(xs []string, want string) bool {
 	return slices.Contains(xs, want)
 }
 
-// --- SSR M0: bootstrap chunk extraction -------------------------------------
+// newScannerTestModuleRef builds a ModuleRef with every field explicit so
+// test tables stay short while satisfying exhaustruct.
+func newScannerTestModuleRef(routePath string, kind RouteKind, compiledPath string) ModuleRef {
+	return ModuleRef{
+		RoutePath:          routePath,
+		Kind:               kind,
+		CompiledPath:       compiledPath,
+		HasActions:         false,
+		UsesRSC:            false,
+		UsesAfter:          false,
+		ClientManifestPath: "",
+		LayoutChain:        nil,
+		BootstrapChunks:    nil,
+		StylesheetChunks:   nil,
+		EnvRefs:            nil,
+		FetchTargets:       nil,
+		ByteSize:           0,
+		PPREnabled:         false,
+	}
+}
+
+// newScannerTestPayload builds a Payload with only DistDir and API routes set.
+func newScannerTestPayload(distDir string, apiRoutes []string) *Payload {
+	return &Payload{
+		AppName:      "",
+		DistDir:      distDir,
+		OutputMode:   "",
+		BasePath:     "",
+		AssetPrefix:  "",
+		HasAppRouter: false,
+		Routes: RouteInfo{
+			StaticRoutes:     nil,
+			DynamicRoutes:    nil,
+			SSGRoutes:        nil,
+			SSRRoutes:        nil,
+			ISRRoutes:        nil,
+			ISRDetail:        nil,
+			APIRoutes:        apiRoutes,
+			FallbackRoutes:   nil,
+			MiddlewareRoutes: nil,
+		},
+		Middleware:   nil,
+		Proxy:        nil,
+		ImageConfig:  nil,
+		I18n:         nil,
+		BuildID:      "",
+		AssetVersion: "",
+		GitCommit:    "",
+		PublicFiles:  nil,
+	}
+}
+
+// --- SSR M0: bootstrap chunk extraction -------------------------------------.
 
 func TestAppManifestKey(t *testing.T) {
 	cases := []struct {
@@ -286,6 +358,7 @@ func TestBootstrapChunksForRoute_UnionsLayoutAndPageInOrder(t *testing.T) {
 		"/page":   {"webpack.js", "framework.js", "shared.js", "main-app.js", "page.js"},
 	}
 	got := bootstrapChunksForRoute("server/app/page.js", pages)
+
 	want := []string{"webpack.js", "framework.js", "shared.js", "main-app.js", "layout.js", "page.js"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("bootstrap = %v\nwant %v", got, want)
@@ -299,6 +372,7 @@ func TestBootstrapChunksForRoute_NestedAncestors(t *testing.T) {
 		"/blog/[id]/page": {"w.js", "post.js"},
 	}
 	got := bootstrapChunksForRoute("server/app/blog/[id]/page.js", pages)
+
 	want := []string{"w.js", "root-layout.js", "blog-layout.js", "post.js"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("nested = %v\nwant %v", got, want)
@@ -320,14 +394,14 @@ func TestBootstrapChunksForRoute_PagesRouterIsSkipped(t *testing.T) {
 
 // End-to-end against the committed production Next 15 build.
 func TestAttachBootstrapChunks_RealFixture(t *testing.T) {
-	root := filepath.Join("testdata", "fixtures", "next15-appdir") // = the ".next" dir
+	root := filepath.Join("testdata", "fixtures", "next15-appdir") // = the ".next" dir.
 	refs := []ModuleRef{
-		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"},
-		{RoutePath: "/blog/[id]", Kind: RouteKindPage, CompiledPath: "server/app/blog/[id]/page.js"},
+		newScannerTestModuleRef("/", RouteKindPage, "server/app/page.js"),
+		newScannerTestModuleRef("/blog/[id]", RouteKindPage, "server/app/blog/[id]/page.js"),
 		// The route group "(authed)" is absent from the URL but present in the
 		// manifest key — the case that motivates keying off CompiledPath.
-		{RoutePath: "/staff/dashboard", Kind: RouteKindPage, CompiledPath: "server/app/staff/(authed)/dashboard/page.js"},
-		{RoutePath: "/api/x", Kind: RouteKindAPI, CompiledPath: "server/app/api/x/route.js"},
+		newScannerTestModuleRef("/staff/dashboard", RouteKindPage, "server/app/staff/(authed)/dashboard/page.js"),
+		newScannerTestModuleRef("/api/x", RouteKindAPI, "server/app/api/x/route.js"),
 	}
 	refs = attachBootstrapChunks(refs, root)
 
@@ -336,12 +410,15 @@ func TestAttachBootstrapChunks_RealFixture(t *testing.T) {
 	if len(home) != 6 {
 		t.Fatalf("want 6 deduped chunks for /, got %d: %v", len(home), home)
 	}
+
 	if !strings.HasPrefix(home[0], "static/chunks/webpack-") {
 		t.Errorf("first chunk = %q, want the webpack runtime", home[0])
 	}
+
 	if !strings.HasPrefix(home[len(home)-1], "static/chunks/app/page-") {
 		t.Errorf("last chunk = %q, want the page chunk", home[len(home)-1])
 	}
+
 	if !strings.HasPrefix(home[len(home)-2], "static/chunks/app/layout-") {
 		t.Errorf("penultimate chunk = %q, want the root layout chunk", home[len(home)-2])
 	}
@@ -351,6 +428,7 @@ func TestAttachBootstrapChunks_RealFixture(t *testing.T) {
 	if len(blog) != 7 {
 		t.Fatalf("want 7 chunks for /blog/[id], got %d: %v", len(blog), blog)
 	}
+
 	if !strings.HasPrefix(blog[len(blog)-1], "static/chunks/app/blog/[id]/page-") {
 		t.Errorf("last chunk = %q, want the blog page chunk", blog[len(blog)-1])
 	}
@@ -362,12 +440,15 @@ func TestAttachBootstrapChunks_RealFixture(t *testing.T) {
 	if len(dash) != 7 {
 		t.Fatalf("route-grouped page got %d chunks, want 7: %v", len(dash), dash)
 	}
+
 	var sawGroupLayout bool
+
 	for _, c := range dash {
 		if strings.Contains(c, "app/staff/(authed)/layout-") {
 			sawGroupLayout = true
 		}
 	}
+
 	if !sawGroupLayout {
 		t.Errorf("route-group layout chunk missing from %v", dash)
 	}
@@ -384,14 +465,16 @@ func TestAttachBootstrapChunks_RealFixture(t *testing.T) {
 			if seen[c] {
 				t.Fatalf("duplicate chunk %q for %s: %v", c, r.RoutePath, r.BootstrapChunks)
 			}
+
 			seen[c] = true
 		}
 	}
 }
 
 func TestAttachBootstrapChunks_MissingManifestIsNonFatal(t *testing.T) {
-	refs := []ModuleRef{{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"}}
-	refs = attachBootstrapChunks(refs, t.TempDir()) // no app-build-manifest.json
+	refs := []ModuleRef{newScannerTestModuleRef("/", RouteKindPage, "server/app/page.js")}
+
+	refs = attachBootstrapChunks(refs, t.TempDir()) // no app-build-manifest.json.
 	if refs[0].BootstrapChunks != nil {
 		t.Fatalf("want nil chunks when manifest absent, got %v", refs[0].BootstrapChunks)
 	}
@@ -399,10 +482,14 @@ func TestAttachBootstrapChunks_MissingManifestIsNonFatal(t *testing.T) {
 
 func TestAttachBootstrapChunks_MalformedManifestIsNonFatal(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "app-build-manifest.json"), []byte("{not json"), 0o600); err != nil {
+
+	err := os.WriteFile(filepath.Join(dir, "app-build-manifest.json"), []byte("{not json"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	refs := []ModuleRef{{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js"}}
+
+	refs := []ModuleRef{newScannerTestModuleRef("/", RouteKindPage, "server/app/page.js")}
+
 	refs = attachBootstrapChunks(refs, dir)
 	if refs[0].BootstrapChunks != nil {
 		t.Fatalf("want nil chunks for malformed manifest, got %v", refs[0].BootstrapChunks)
@@ -426,6 +513,7 @@ func TestParseEntryCSSFiles_StringForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	want := []string{"static/css/root.css", "static/css/page.css"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -440,6 +528,7 @@ func TestParseEntryCSSFiles_ObjectForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	want := []string{"static/css/root.css", "static/css/page.css"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -458,13 +547,14 @@ func TestParseEntryCSSFiles_PreservesManifestOrder(t *testing.T) {
 	}}`)
 	want := []string{"a.css", "b.css", "c.css"}
 	// Repeat: a map-based implementation would pass this only by luck.
-	for i := range 20 {
+	for iteration := range 20 {
 		got, err := parseEntryCSSFiles(src)
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if !slices.Equal(got, want) {
-			t.Fatalf("iteration %d: got %v, want %v", i, got, want)
+			t.Fatalf("iteration %d: got %v, want %v", iteration, got, want)
 		}
 	}
 }
@@ -477,6 +567,7 @@ func TestParseEntryCSSFiles_DedupesSharedSheets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if want := []string{"shared.css", "page.css"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -494,6 +585,7 @@ func TestParseEntryCSSFiles_EmptyAndAbsent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			if len(got) != 0 {
 				t.Errorf("want no stylesheets, got %v", got)
 			}
@@ -502,10 +594,13 @@ func TestParseEntryCSSFiles_EmptyAndAbsent(t *testing.T) {
 }
 
 func TestParseEntryCSSFiles_MalformedIsAnError(t *testing.T) {
-	if _, err := parseEntryCSSFiles([]byte(`{"entryCSSFiles": "not-an-object"}`)); err == nil {
-		t.Error("want an error for a non-object entryCSSFiles")
+	_, err := parseEntryCSSFiles([]byte(`{"entryCSSFiles": "not-an-object"}`))
+	if !errors.Is(err, errEntryCSSFilesNotObject) {
+		t.Errorf("want errEntryCSSFilesNotObject for a non-object entryCSSFiles, got %v", err)
 	}
-	if _, err := parseEntryCSSFiles([]byte(`{`)); err == nil {
+
+	_, err = parseEntryCSSFiles([]byte(`{`))
+	if err == nil {
 		t.Error("want an error for malformed JSON")
 	}
 }
@@ -513,39 +608,50 @@ func TestParseEntryCSSFiles_MalformedIsAnError(t *testing.T) {
 func TestAttachStylesheets_ReadsThePerRouteManifest(t *testing.T) {
 	dir := t.TempDir()
 	manifestRel := "server/app/page_client-reference-manifest.json"
-	if err := os.MkdirAll(filepath.Join(dir, "server", "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"entryCSSFiles":{"/abs/app/layout":["static/css/root.css"],"/abs/app/page":["static/css/page.css"]}}`
-	if err := os.WriteFile(filepath.Join(dir, manifestRel), []byte(body), 0o600); err != nil {
+
+	err := os.MkdirAll(filepath.Join(dir, "server", "app"), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
+	body := `{"entryCSSFiles":{"/abs/app/layout":["static/css/root.css"],"/abs/app/page":["static/css/page.css"]}}`
+
+	err = os.WriteFile(filepath.Join(dir, manifestRel), []byte(body), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pageRef := newScannerTestModuleRef("/", RouteKindPage, "server/app/page.js")
+	pageRef.ClientManifestPath = manifestRel
+	apiRef := newScannerTestModuleRef("/api/x", RouteKindAPI, "server/app/api/x/route.js")
+	apiRef.ClientManifestPath = manifestRel
 	refs := []ModuleRef{
-		{RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js", ClientManifestPath: manifestRel},
+		pageRef,
 		// No manifest wired → left alone rather than failing the pass.
-		{RoutePath: "/other", Kind: RouteKindPage, CompiledPath: "server/app/other/page.js"},
+		newScannerTestModuleRef("/other", RouteKindPage, "server/app/other/page.js"),
 		// API routes never carry stylesheets.
-		{RoutePath: "/api/x", Kind: RouteKindAPI, CompiledPath: "server/app/api/x/route.js", ClientManifestPath: manifestRel},
+		apiRef,
 	}
 	refs = attachStylesheets(refs, dir)
 
 	if want := []string{"static/css/root.css", "static/css/page.css"}; !slices.Equal(refs[0].StylesheetChunks, want) {
 		t.Errorf("page css = %v, want %v", refs[0].StylesheetChunks, want)
 	}
+
 	if refs[1].StylesheetChunks != nil {
 		t.Errorf("want nil for a page with no manifest, got %v", refs[1].StylesheetChunks)
 	}
+
 	if refs[2].StylesheetChunks != nil {
 		t.Errorf("want nil for an API route, got %v", refs[2].StylesheetChunks)
 	}
 }
 
 func TestAttachStylesheets_UnreadableManifestIsNonFatal(t *testing.T) {
-	refs := []ModuleRef{{
-		RoutePath: "/", Kind: RouteKindPage, CompiledPath: "server/app/page.js",
-		ClientManifestPath: "server/app/does-not-exist.json",
-	}}
+	ref := newScannerTestModuleRef("/", RouteKindPage, "server/app/page.js")
+	ref.ClientManifestPath = "server/app/does-not-exist.json"
+
+	refs := []ModuleRef{ref}
 	if refs = attachStylesheets(refs, t.TempDir()); refs[0].StylesheetChunks != nil {
 		t.Errorf("want nil chunks for a missing manifest, got %v", refs[0].StylesheetChunks)
 	}
@@ -556,22 +662,27 @@ func TestAttachStylesheets_UnreadableManifestIsNonFatal(t *testing.T) {
 // gets updated rather than silently continuing to prove nothing.
 func TestAttachStylesheets_RealFixtureHasNoCSS(t *testing.T) {
 	root := filepath.Join("testdata", "fixtures", "next15-appdir")
+
 	rel, err := filepath.Rel(root, filepath.Join(root, "server", "app", "page_client-reference-manifest.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, rel))
+
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(root, rel)))
 	if err != nil {
 		t.Skipf("fixture manifest unreadable: %v", err)
 	}
+
 	payload, ok := extractRSCManifestJSON(raw)
 	if !ok {
 		t.Fatal("could not extract JSON from the fixture manifest")
 	}
+
 	got, err := parseEntryCSSFiles(payload)
 	if err != nil {
 		t.Fatalf("fixture entryCSSFiles did not parse: %v", err)
 	}
+
 	if len(got) != 0 {
 		t.Fatalf("fixture now HAS css (%v) — populated-shape assumptions above are testable for real now; update them", got)
 	}

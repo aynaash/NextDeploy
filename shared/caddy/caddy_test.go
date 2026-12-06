@@ -9,7 +9,24 @@ const testAppDir = "/opt/nextdeploy/apps/demo/current"
 
 func generate(t *testing.T, mode string) string {
 	t.Helper()
-	return GenerateCaddyfile("demo", "example.com", mode, 3000, testAppDir, nil, ".next", "out")
+
+	spec := standaloneSpec("example.com")
+	spec.OutputMode = mode
+
+	return GenerateCaddyfile(spec)
+}
+
+// standaloneSpec is a Node-only standalone site for domain.
+func standaloneSpec(domain string) *SiteSpec {
+	return &SiteSpec{
+		Domain:      domain,
+		OutputMode:  "standalone",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 0,
+	}
 }
 
 // siteHeaderIsOneLine guards an assumption the daemon depends on: CaddyManager
@@ -23,6 +40,7 @@ func TestSiteHeaderStaysOnOneLine(t *testing.T) {
 			if !ok {
 				t.Fatal("no opening brace in the fragment")
 			}
+
 			if strings.Contains(strings.TrimSpace(head), "\n") {
 				t.Errorf("site header spans multiple lines, which breaks siteAddrs:\n%q", head)
 			}
@@ -37,6 +55,7 @@ func TestPublicAssetsAreServedByCaddyNotProxied(t *testing.T) {
 	if !strings.Contains(got, "root * "+testAppDir+"/public") {
 		t.Errorf("public/ is not rooted at the release dir:\n%s", got)
 	}
+
 	if !strings.Contains(got, "file_server @publicAsset") {
 		t.Errorf("no matched file_server for public assets:\n%s", got)
 	}
@@ -49,10 +68,20 @@ func TestPublicAssetsAreServedByCaddyNotProxied(t *testing.T) {
 
 func TestReleaseScopedCaddyRootsStayPinnedToCandidateRelease(t *testing.T) {
 	releaseDir := "/opt/nextdeploy/apps/demo/releases/123-release"
-	got := GenerateCaddyfile("demo", "example.com", "standalone", 3000, releaseDir, nil, ".next", "out", 4000)
+
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		AppDir:      releaseDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 4000,
+	})
 	if !strings.Contains(got, "root * "+releaseDir+"/public") {
 		t.Errorf("public assets are not pinned to the release:\n%s", got)
 	}
+
 	if !strings.Contains(got, "root * /opt/nextdeploy/apps/demo/shared_static") {
 		t.Errorf("shared static root is not app-scoped:\n%s", got)
 	}
@@ -70,6 +99,7 @@ func TestPublicMatcherCannotShadowRoutes(t *testing.T) {
 	if !strings.Contains(got, "not path */") {
 		t.Errorf("trailing-slash requests are not excluded from the file matcher:\n%s", got)
 	}
+
 	if strings.Contains(got, "\n\t\tfile_server\n\t\treverse_proxy") {
 		t.Error("an unmatched file_server precedes reverse_proxy — it would shadow all routes")
 	}
@@ -90,9 +120,11 @@ func TestPublicHandlerIsWrappedInRoute(t *testing.T) {
 	if routeIdx < 0 {
 		t.Fatalf("public handler is not wrapped in route{} — reverse_proxy would shadow file_server:\n%s", got)
 	}
+
 	fsIdx := strings.Index(got, "file_server @publicAsset")
+
 	rpIdx := strings.Index(got, "reverse_proxy localhost:")
-	if !(routeIdx < fsIdx && fsIdx < rpIdx) {
+	if routeIdx >= fsIdx || fsIdx >= rpIdx {
 		t.Errorf("expected route{ file_server @publicAsset ... reverse_proxy }, got:\n%s", got)
 	}
 }
@@ -106,10 +138,12 @@ func TestPublicAssetsAreNotCachedImmutably(t *testing.T) {
 	if idx < 0 {
 		t.Fatal("no public asset matcher")
 	}
+
 	tail := got[idx:]
 	if strings.Contains(tail, "immutable") {
 		t.Errorf("public assets are marked immutable:\n%s", tail)
 	}
+
 	if !strings.Contains(tail, `header @publicAsset Cache-Control "public, max-age=0, must-revalidate"`) {
 		t.Errorf("public assets do not carry a revalidating Cache-Control:\n%s", tail)
 	}
@@ -123,20 +157,31 @@ func TestHashedStaticAssetsStayImmutableAndShared(t *testing.T) {
 	if !strings.Contains(got, "handle_path /_next/static/*") {
 		t.Errorf("hashed asset handler missing:\n%s", got)
 	}
+
 	if !strings.Contains(got, "root * /opt/nextdeploy/apps/demo/shared_static") {
 		t.Errorf("hashed assets are not served from shared_static:\n%s", got)
 	}
+
 	if !strings.Contains(got, `Cache-Control "public, max-age=31536000, immutable"`) {
 		t.Errorf("hashed assets lost their immutable caching:\n%s", got)
 	}
 }
 
 func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
-	got := GenerateCaddyfile("demo", "example.com", "standalone", 3000, testAppDir, nil, ".next", "out", 4000)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 4000,
+	})
 
 	if !strings.Contains(got, "reverse_proxy localhost:4000 localhost:3000") {
 		t.Errorf("sidecar and Node upstreams missing:\n%s", got)
 	}
+
 	if !strings.Contains(got, "lb_policy first") ||
 		!strings.Contains(got, "fail_duration 5s") ||
 		!strings.Contains(got, "health_uri /_nextdeploy/sidecar-healthz") ||
@@ -146,7 +191,15 @@ func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
 }
 
 func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
-	got := GenerateCaddyfile("demo", "example.com", "standalone", 3000, testAppDir, nil, ".next", "out", 0)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 0,
+	})
 
 	if strings.Contains(got, "lb_policy first") || !strings.Contains(got, "reverse_proxy localhost:3000") {
 		t.Errorf("zero sidecar port should retain the Node-only upstream:\n%s", got)
@@ -155,14 +208,24 @@ func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
 
 func TestExportModeIsUnaffected(t *testing.T) {
 	// A static export has no Node process to offload anything from.
-	got := GenerateCaddyfile("demo", "example.com", "export", 3000, testAppDir, nil, ".next", "out", 4000)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "export",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 4000,
+	})
 
 	if strings.Contains(got, "reverse_proxy") {
 		t.Errorf("export mode should not proxy:\n%s", got)
 	}
+
 	if strings.Contains(got, "@publicAsset") {
 		t.Errorf("export mode should not carry the public/ matcher:\n%s", got)
 	}
+
 	if !strings.Contains(got, "root * "+testAppDir+"/out") {
 		t.Errorf("export mode is not rooted at the export dir:\n%s", got)
 	}
@@ -177,11 +240,11 @@ func TestDomainListCoversApexAndWWW(t *testing.T) {
 		{"www.example.com", "www.example.com, example.com"},
 		{"localhost", "localhost"},
 	}
-	for _, c := range cases {
-		t.Run(c.in, func(t *testing.T) {
-			got := GenerateCaddyfile("demo", c.in, "standalone", 3000, testAppDir, nil, ".next", "out")
-			if !strings.HasPrefix(got, c.want+" {") {
-				t.Errorf("site address = %q, want prefix %q", strings.SplitN(got, "\n", 2)[0], c.want)
+	for _, testCase := range cases {
+		t.Run(testCase.in, func(t *testing.T) {
+			got := GenerateCaddyfile(standaloneSpec(testCase.in))
+			if !strings.HasPrefix(got, testCase.want+" {") {
+				t.Errorf("site address = %q, want prefix %q", strings.SplitN(got, "\n", 2)[0], testCase.want)
 			}
 		})
 	}
@@ -189,10 +252,10 @@ func TestDomainListCoversApexAndWWW(t *testing.T) {
 
 func TestSchemeAndTrailingSlashAreStrippedFromTheDomain(t *testing.T) {
 	// A domain pasted from a browser bar must not become a broken site address.
-	for _, in := range []string{"https://example.com", "http://example.com", "example.com/"} {
-		got := GenerateCaddyfile("demo", in, "standalone", 3000, testAppDir, nil, ".next", "out")
+	for _, domain := range []string{"https://example.com", "http://example.com", "example.com/"} {
+		got := GenerateCaddyfile(standaloneSpec(domain))
 		if !strings.HasPrefix(got, "example.com, www.example.com {") {
-			t.Errorf("domain %q produced site address %q", in, strings.SplitN(got, "\n", 2)[0])
+			t.Errorf("domain %q produced site address %q", domain, strings.SplitN(got, "\n", 2)[0])
 		}
 	}
 }

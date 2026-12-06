@@ -11,6 +11,7 @@
 *.prof
 coverage.out
 coverage.html
+lint.json
 assets/lambda/*/bootstrap
 
 # ── Secrets and credentials ──────────────────────────────────────
@@ -113,3 +114,9 @@ graphify-out/
 /evals/.cache/
 /evals/.runs/
 __pycache__/
+
+# Personal notes, plans and learning material (never committed)
+/md/
+
+# Rendered promo/docs videos and frames (large; final clips live in frontend/public/videos)
+brag-output/

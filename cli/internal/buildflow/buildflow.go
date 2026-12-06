@@ -1,8 +1,9 @@
-// Package buildflow is the single entry point for "prepare a Next.js
+// Package buildflow is the single entry point for "prepare a Next.js.
 package buildflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +13,39 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextbuild"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/aynaash/nextdeploy/shared/utils"
+	"github.com/aynaash/nextdeploy/shared/releasepack"
+)
+
+const (
+	targetVPS          = "vps"
+	targetServerless   = "serverless"
+	providerCloudflare = "cloudflare"
+	engineLegacy       = "legacy"
+
+	// projectRoot is where every build step runs: buildflow works on the
+	// current working directory (see announceProjectDir).
+	projectRoot        = "."
+	standaloneSubdir   = "standalone"
+	standaloneBuildDir = ".next/standalone"
+	publicDir          = "public"
+	metadataSource     = ".nextdeploy/metadata.json"
+	metadataFile       = "metadata.json"
+	tarballName        = "app.tar.gz"
+
+	// AWS Lambda's 250MB limit is the strictest of the three targets; the
+	// audit warns at 200MB and flags 250MB regardless of target, so a
+	// CF-bound build can still flag a future AWS switch as risky.
+	lambdaBundleLimitMB = 250
+	lambdaBundleWarnMB  = 200
+)
+
+var (
+	errCfgRequired               = errors.New("buildflow: Cfg is required")
+	errLogRequired               = errors.New("buildflow: Log is required")
+	errServerlessNeedsStandalone = errors.New(
+		"serverless deployments require 'output: \"standalone\"' in next.config — set it and rebuild")
+	errServerActionsOnExport = errors.New(
+		"server actions detected with OutputMode=export — change Next.js config to a runtime-enabled mode")
 )
 
 // Opts configures a single Run invocation.
@@ -41,6 +74,25 @@ type Result struct {
 	Skipped bool
 }
 
+// deps is the expensive or project-reading work Run delegates to other
+// packages, gathered so tests can substitute fakes. File copies and the
+// tarball stay real: tests run them inside a temp project directory.
+type deps struct {
+	validateBuildState func(cfg *config.NextDeployConfig) error
+	generateMetadata   func() (nextcore.NextCorePayload, error)
+	refreshMetadata    func() (nextcore.NextCorePayload, error)
+	runNextBuild       func(ctx context.Context, opts nextbuild.Opts) error
+}
+
+func defaultDeps() deps {
+	return deps{
+		validateBuildState: nextcore.ValidateBuildState,
+		generateMetadata:   nextcore.GenerateMetadata,
+		refreshMetadata:    nextcore.RefreshMetadata,
+		runNextBuild:       nextbuild.Run,
+	}
+}
+
 // Run executes the unified build flow:
 //
 //  1. Incremental skip (unless Force): if the git commit AND the config
@@ -56,147 +108,238 @@ type Result struct {
 //     directory and create app.tar.gz.
 //  6. Audit the standalone tree — informational warnings for size.
 func Run(ctx context.Context, opts Opts) (*Result, error) {
+	dep := defaultDeps()
+
+	return dep.run(ctx, opts)
+}
+
+func (d *deps) run(ctx context.Context, opts Opts) (*Result, error) {
 	if opts.Cfg == nil {
-		return nil, fmt.Errorf("buildflow: Cfg is required")
+		return nil, errCfgRequired
 	}
+
 	if opts.Log == nil {
-		return nil, fmt.Errorf("buildflow: Log is required")
-	}
-	project := opts.ProjectDir
-	if project == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil, fmt.Errorf("get working directory: %w", err)
-		}
-		project = cwd
-		fmt.Printf("ProjectDir not set — using current working directory: %s\n", project)
+		return nil, errLogRequired
 	}
 
-	// ── 1. Incremental skip ────────────────────────────────────────────
-	skipAllowed := !opts.Force
-	if skipAllowed && requiresLegacyWebpackRebuild(opts.Cfg) && nextbuild.IsTurbopackOutput(".") {
-		skipAllowed = false
-	}
-	if skipAllowed {
-		if err := nextcore.ValidateBuildState(opts.Cfg); err == nil {
-			opts.Log.Info("Compile inputs unchanged — reusing build, refreshing artifact metadata.")
-			payload, mErr := nextcore.RefreshMetadata()
-			if mErr != nil {
-				return nil, fmt.Errorf("regenerate metadata after incremental skip: %w", mErr)
-			}
-			res := &Result{
-				Payload:         payload,
-				EffectiveTarget: opts.Cfg.ResolveTargetType(payload.Config.TargetType),
-				StandaloneDir:   filepath.Join(payload.DistDir, "standalone"),
-				Skipped:         true,
-			}
-			// Repackage even on skip. Skipping `next build` (expensive) is the
-			// point; skipping the repackage (cheap — a copy and a tar) is what
-			// shipped a tarball whose metadata.json predated the config edit.
-			// Leaving TarballPath empty also made `ship` fall back to whatever
-			// app.tar.gz happened to be on disk. The invariant: the artifact
-			// uploaded is always a function of the CURRENT config plus code.
-			if res.EffectiveTarget == "vps" {
-				releaseDir, tarballPath, bErr := buildVPSArtifact(payload, opts.Log)
-				if bErr != nil {
-					return nil, fmt.Errorf("repackage on incremental skip: %w", bErr)
-				}
-				res.ReleaseDir = releaseDir
-				res.TarballPath = tarballPath
-			}
-			return res, nil
-		}
-	}
-
-	// ── 2. Metadata ────────────────────────────────────────────────────
-	payload, err := nextcore.GenerateMetadata()
-	if err != nil {
-		return nil, fmt.Errorf("generate metadata: %w", err)
-	}
-	target := opts.Cfg.ResolveTargetType(payload.Config.TargetType)
-	opts.Log.Info("Build target: %s", target)
-
-	// ── 3. Validate ────────────────────────────────────────────────────
-	if vErr := validateForTarget(target, &payload, opts.Cfg, opts.Log); vErr != nil {
-		return nil, vErr
-	}
-
-	// ── 4. next build (if needed) ──────────────────────────────────────
-	rebuilt, err := ensureNextBuild(ctx, target, opts.Cfg, opts.Log)
+	err := announceProjectDir(opts.ProjectDir)
 	if err != nil {
 		return nil, err
 	}
+
+	res, skipped, err := d.incrementalSkip(opts)
+	if err != nil {
+		return nil, err
+	}
+
+	if skipped {
+		return res, nil
+	}
+
+	return d.fullBuild(ctx, opts)
+}
+
+// announceProjectDir reports the working directory when ProjectDir is unset.
+// Every step works relative to the current directory either way.
+func announceProjectDir(projectDir string) error {
+	if projectDir != "" {
+		return nil
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("get working directory: %w", err)
+	}
+
+	fmt.Printf("ProjectDir not set — using current working directory: %s\n", cwd)
+
+	return nil
+}
+
+// skipAllowed reports whether the incremental check may run at all. A legacy
+// Cloudflare engine sitting on Turbopack output must always rebuild.
+func skipAllowed(opts Opts) bool {
+	if opts.Force {
+		return false
+	}
+
+	return !requiresLegacyWebpackRebuild(opts.Cfg) || !nextbuild.IsTurbopackOutput(projectRoot)
+}
+
+// incrementalSkip reuses the existing build when compile inputs are
+// unchanged. It still refreshes metadata and, for VPS, repackages: skipping
+// `next build` (expensive) is the point; skipping the repackage (cheap — a
+// copy and a tar) is what shipped a tarball whose metadata.json predated the
+// config edit. Leaving TarballPath empty also made `ship` fall back to
+// whatever app.tar.gz happened to be on disk. The invariant: the artifact
+// uploaded is always a function of the CURRENT config plus code.
+func (d *deps) incrementalSkip(opts Opts) (res *Result, skipped bool, err error) {
+	if !skipAllowed(opts) || !d.inputsUnchanged(opts.Cfg) {
+		return nil, false, nil
+	}
+
+	opts.Log.Info("Compile inputs unchanged — reusing build, refreshing artifact metadata.")
+
+	payload, err := d.refreshMetadata()
+	if err != nil {
+		return nil, false, fmt.Errorf("regenerate metadata after incremental skip: %w", err)
+	}
+
+	res = newResult(&payload, opts.Cfg.ResolveTargetType(payload.Config.TargetType))
+	res.Skipped = true
+
+	if res.EffectiveTarget == targetVPS {
+		err = attachVPSArtifact(res, opts.Log)
+		if err != nil {
+			return nil, false, fmt.Errorf("repackage on incremental skip: %w", err)
+		}
+	}
+
+	return res, true, nil
+}
+
+// inputsUnchanged reports whether the git commit and config fingerprint
+// match the last build. Any validation failure just means "rebuild".
+func (d *deps) inputsUnchanged(cfg *config.NextDeployConfig) bool {
+	return d.validateBuildState(cfg) == nil
+}
+
+func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
+	payload, err := d.generateMetadata()
+	if err != nil {
+		return nil, fmt.Errorf("generate metadata: %w", err)
+	}
+
+	target := opts.Cfg.ResolveTargetType(payload.Config.TargetType)
+	opts.Log.Info("Build target: %s", target)
+
+	err = validateForTarget(target, &payload, opts.Cfg, opts.Log)
+	if err != nil {
+		return nil, err
+	}
+
+	rebuilt, err := d.ensureNextBuild(ctx, target, opts.Cfg, opts.Log)
+	if err != nil {
+		return nil, err
+	}
+
 	if rebuilt {
 		// Manifests changed underneath us — refresh without re-running `next build`.
-		payload, err = nextcore.RefreshMetadata()
+		payload, err = d.refreshMetadata()
 		if err != nil {
 			return nil, fmt.Errorf("regenerate metadata after build: %w", err)
 		}
 	}
 
-	standaloneDir := filepath.Join(payload.DistDir, "standalone")
-	result := &Result{
-		Payload:         payload,
-		EffectiveTarget: target,
-		StandaloneDir:   standaloneDir,
-	}
+	result := newResult(&payload, target)
 
-	// ── 5. VPS artifact ────────────────────────────────────────────────
-	if target == "vps" {
-		releaseDir, tarballPath, err := buildVPSArtifact(payload, opts.Log)
+	if target == targetVPS {
+		err = attachVPSArtifact(result, opts.Log)
 		if err != nil {
 			return nil, err
 		}
-		result.ReleaseDir = releaseDir
-		result.TarballPath = tarballPath
 	}
 
-	// ── 6. Audit ───────────────────────────────────────────────────────
-	if payload.OutputMode == nextcore.OutputModeStandalone {
-		if report, err := packaging.AuditStandaloneSize(standaloneDir); err == nil {
-			opts.Log.Info("Bundle audit: %.2fMB total (node_modules: %.2fMB)", report.TotalMB, report.NodeModulesMB)
-			if len(report.TopOffenders) > 0 {
-				top := report.TopOffenders[0]
-				opts.Log.Info("  Top offender: %s (%.2fMB)", top.Package, top.SizeMB)
-			}
-			// AWS Lambda's 250MB limit is the strictest of the three
-			// targets; flag at 200MB / fail at 250MB regardless of
-			// target so a CF-bound build can still flag a future AWS
-			// switch as risky.
-			if report.TotalMB > 250 {
-				opts.Log.Warn("Bundle %.2fMB exceeds AWS Lambda's 250MB limit.", report.TotalMB)
-			} else if report.TotalMB > 200 {
-				opts.Log.Warn("Bundle %.2fMB approaching AWS Lambda's 250MB limit.", report.TotalMB)
-			}
-		}
-	}
+	auditBundle(&payload, result.StandaloneDir, opts.Log)
 
 	return result, nil
+}
+
+func newResult(payload *nextcore.NextCorePayload, target string) *Result {
+	return &Result{
+		Payload:         *payload,
+		EffectiveTarget: target,
+		StandaloneDir:   filepath.Join(payload.DistDir, standaloneSubdir),
+		ReleaseDir:      "",
+		TarballPath:     "",
+		Skipped:         false,
+	}
+}
+
+// attachVPSArtifact builds the VPS release tarball and records it on res.
+func attachVPSArtifact(res *Result, log *shared.Logger) error {
+	releaseDir, tarballPath, err := buildVPSArtifact(&res.Payload, log)
+	if err != nil {
+		return err
+	}
+
+	res.ReleaseDir = releaseDir
+	res.TarballPath = tarballPath
+
+	return nil
+}
+
+// auditBundle logs the size of a standalone tree. It is informational: an
+// audit failure is ignored and never fails the build.
+func auditBundle(payload *nextcore.NextCorePayload, standaloneDir string, log *shared.Logger) {
+	if payload.OutputMode != nextcore.OutputModeStandalone {
+		return
+	}
+
+	report, err := packaging.AuditStandaloneSize(standaloneDir)
+	if err != nil {
+		return
+	}
+
+	log.Info("Bundle audit: %.2fMB total (node_modules: %.2fMB)", report.TotalMB, report.NodeModulesMB)
+
+	if len(report.TopOffenders) > 0 {
+		top := report.TopOffenders[0]
+		log.Info("  Top offender: %s (%.2fMB)", top.Package, top.SizeMB)
+	}
+
+	warnBundleSize(report.TotalMB, log)
+}
+
+func warnBundleSize(totalMB float64, log *shared.Logger) {
+	switch {
+	case totalMB > lambdaBundleLimitMB:
+		log.Warn("Bundle %.2fMB exceeds AWS Lambda's 250MB limit.", totalMB)
+	case totalMB > lambdaBundleWarnMB:
+		log.Warn("Bundle %.2fMB approaching AWS Lambda's 250MB limit.", totalMB)
+	default:
+		// Comfortably under the limit: nothing to say.
+	}
 }
 
 // validateForTarget enforces output-mode / feature constraints that fail
 // early in the build, not deep inside a packager. Errors are fatal;
 // warnings let the deploy continue.
-func validateForTarget(target string, payload *nextcore.NextCorePayload, cfg *config.NextDeployConfig, log *shared.Logger) error {
-	if target == "serverless" && payload.OutputMode != nextcore.OutputModeStandalone {
-		return fmt.Errorf("serverless deployments require 'output: \"standalone\"' in next.config — set it and rebuild")
-	}
-	if target == "vps" && payload.OutputMode == nextcore.OutputModeStandalone {
-		log.Warn("Targeting 'vps' with 'output: standalone' — works, but the default mode is often preferred for VPS.")
-	}
-	if payload.DetectedFeatures != nil && payload.DetectedFeatures.HasServerActions && payload.OutputMode == nextcore.OutputModeExport {
-		return fmt.Errorf("server actions detected with OutputMode=export — change Next.js config to a runtime-enabled mode")
+func validateForTarget(
+	target string, payload *nextcore.NextCorePayload, cfg *config.NextDeployConfig, log *shared.Logger,
+) error {
+	if target == targetServerless && payload.OutputMode != nextcore.OutputModeStandalone {
+		return errServerlessNeedsStandalone
 	}
 
-	if target == "serverless" && payload.DetectedFeatures != nil {
-		if len(payload.RouteInfo.ISRRoutes) > 0 && !cfg.App.CDNEnabled {
-			log.Warn("ISR routes detected but CDN is not enabled — revalidation may not work correctly.")
-		}
-		if payload.DetectedFeatures.HasStripe && os.Getenv("STRIPE_SECRET_KEY") == "" {
-			log.Warn("Stripe detected but STRIPE_SECRET_KEY is not set in environment.")
-		}
+	if target == targetVPS && payload.OutputMode == nextcore.OutputModeStandalone {
+		log.Warn("Targeting 'vps' with 'output: standalone' — works, but the default mode is often preferred for VPS.")
 	}
+
+	features := payload.DetectedFeatures
+	if features != nil && features.HasServerActions && payload.OutputMode == nextcore.OutputModeExport {
+		return errServerActionsOnExport
+	}
+
+	if target == targetServerless {
+		warnServerlessFeatures(payload, cfg, log)
+	}
+
 	return nil
+}
+
+func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextDeployConfig, log *shared.Logger) {
+	if payload.DetectedFeatures == nil {
+		return
+	}
+
+	if len(payload.RouteInfo.ISRRoutes) > 0 && !cfg.App.CDNEnabled {
+		log.Warn("ISR routes detected but CDN is not enabled — revalidation may not work correctly.")
+	}
+
+	if payload.DetectedFeatures.HasStripe && os.Getenv("STRIPE_SECRET_KEY") == "" {
+		log.Warn("Stripe detected but STRIPE_SECRET_KEY is not set in environment.")
+	}
 }
 
 // ensureNextBuild decides whether `next build` needs to run for the
@@ -219,78 +362,101 @@ func validateForTarget(target string, payload *nextcore.NextCorePayload, cfg *co
 // page from a dispatch table — Turbopack's runtime-resolved chunks crash
 // once esbuild bundles them. AWS and VPS ship the full standalone
 // server.js so either bundler works there.
-func ensureNextBuild(ctx context.Context, target string, cfg *config.NextDeployConfig, log *shared.Logger) (bool, error) {
-	standalone := ".next/standalone"
-	info, err := os.Stat(standalone)
-	hasBuild := err == nil && info.IsDir()
-
-	if target == "serverless" && cfg.Serverless != nil && cfg.Serverless.Provider == "cloudflare" {
-		if requiresLegacyWebpackRebuild(cfg) {
-			if hasBuild && !nextbuild.IsTurbopackOutput(".") {
-				log.Info("Existing Webpack standalone detected — skipping rebuild.")
-				return false, nil
-			}
-			if !hasBuild {
-				log.Info("No standalone build found — running `next build --webpack` (legacy engine).")
-			} else {
-				log.Warn("Turbopack standalone detected — legacy Cloudflare engine requires Webpack output.")
-				log.Info("Re-running `next build --webpack` (this overwrites .next/).")
-			}
-			if err := nextbuild.Run(ctx, nextbuild.Opts{
-				ProjectDir: ".",
-				Target:     nextbuild.TargetCloudflareWorker,
-				Log:        log,
-			}); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-		if hasBuild {
-			if nextbuild.IsTurbopackOutput(".") {
-				log.Info("Existing Turbopack standalone detected — using NextServer Worker engine.")
-			} else {
-				log.Info("Existing Webpack standalone detected — skipping rebuild.")
-			}
-			return false, nil
-		}
-		log.Info("No standalone build found — running `next build`.")
-		if err := nextbuild.Run(ctx, nextbuild.Opts{
-			ProjectDir: ".",
-			Target:     nextbuild.TargetGeneric,
-			Log:        log,
-		}); err != nil {
-			return false, err
-		}
-		return true, nil
+func (d *deps) ensureNextBuild(
+	ctx context.Context, target string, cfg *config.NextDeployConfig, log *shared.Logger,
+) (bool, error) {
+	if target == targetServerless && isCloudflare(cfg) {
+		return d.ensureCloudflareBuild(ctx, cfg, log)
 	}
 
-	if hasBuild {
+	if hasStandaloneBuild() {
 		log.Info("Existing standalone build detected — skipping rebuild.")
+
 		return false, nil
 	}
+
 	log.Info("No standalone build found — running `next build`.")
-	if err := nextbuild.Run(ctx, nextbuild.Opts{
-		ProjectDir: ".",
-		Target:     nextbuildTargetFor(target),
+
+	return d.runBuild(ctx, nextbuildTargetFor(target), log)
+}
+
+func (d *deps) ensureCloudflareBuild(
+	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+) (bool, error) {
+	if requiresLegacyWebpackRebuild(cfg) {
+		return d.ensureLegacyWebpackBuild(ctx, log)
+	}
+
+	if hasStandaloneBuild() {
+		if nextbuild.IsTurbopackOutput(projectRoot) {
+			log.Info("Existing Turbopack standalone detected — using NextServer Worker engine.")
+		} else {
+			log.Info("Existing Webpack standalone detected — skipping rebuild.")
+		}
+
+		return false, nil
+	}
+
+	log.Info("No standalone build found — running `next build`.")
+
+	return d.runBuild(ctx, nextbuild.TargetGeneric, log)
+}
+
+func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, log *shared.Logger) (bool, error) {
+	switch {
+	case !hasStandaloneBuild():
+		log.Info("No standalone build found — running `next build --webpack` (legacy engine).")
+	case !nextbuild.IsTurbopackOutput(projectRoot):
+		log.Info("Existing Webpack standalone detected — skipping rebuild.")
+
+		return false, nil
+	default:
+		log.Warn("Turbopack standalone detected — legacy Cloudflare engine requires Webpack output.")
+		log.Info("Re-running `next build --webpack` (this overwrites .next/).")
+	}
+
+	return d.runBuild(ctx, nextbuild.TargetCloudflareWorker, log)
+}
+
+// runBuild runs `next build` for target in the project root. The error is
+// returned as nextbuild produced it; it already says what failed.
+func (d *deps) runBuild(ctx context.Context, target nextbuild.Target, log *shared.Logger) (bool, error) {
+	err := d.runNextBuild(ctx, nextbuild.Opts{
+		ProjectDir: projectRoot,
+		Target:     target,
 		Log:        log,
-	}); err != nil {
+		ExtraArgs:  nil,
+	})
+	if err != nil {
 		return false, err
 	}
+
 	return true, nil
 }
 
+func hasStandaloneBuild() bool {
+	info, err := os.Stat(standaloneBuildDir)
+
+	return err == nil && info.IsDir()
+}
+
+func isCloudflare(cfg *config.NextDeployConfig) bool {
+	return cfg != nil && cfg.Serverless != nil && cfg.Serverless.Provider == providerCloudflare
+}
+
 func requiresLegacyWebpackRebuild(cfg *config.NextDeployConfig) bool {
-	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Provider != "cloudflare" {
+	if !isCloudflare(cfg) {
 		return false
 	}
-	return cfg.Serverless.Cloudflare.ResolveEngine() == "legacy"
+
+	return cfg.Serverless.Cloudflare.ResolveEngine() == engineLegacy
 }
 
 func nextbuildTargetFor(target string) nextbuild.Target {
 	switch target {
-	case "vps":
+	case targetVPS:
 		return nextbuild.TargetVPS
-	case "serverless":
+	case targetServerless:
 		return nextbuild.TargetAWSLambda
 	default:
 		return nextbuild.TargetGeneric
@@ -300,42 +466,86 @@ func nextbuildTargetFor(target string) nextbuild.Target {
 // buildVPSArtifact stages public/ + static/ + metadata.json into the
 // release directory and tars it into app.tar.gz. Mirrors what the old
 // `nextdeploy build` did for the VPS path.
-func buildVPSArtifact(payload nextcore.NextCorePayload, log *shared.Logger) (releaseDir, tarballPath string, err error) {
-	rd := ""
-	switch payload.OutputMode {
-	case nextcore.OutputModeStandalone:
-		rd = filepath.Join(payload.DistDir, "standalone")
-		// public/ is optional in Next.js.
-		if _, statErr := os.Stat("public"); statErr == nil {
-			log.Info("Copying public/ → %s/public/", rd)
-			if err := utils.CopyDir("public", filepath.Join(rd, "public")); err != nil {
-				return "", "", fmt.Errorf("copy public/: %w", err)
-			}
-		}
-		log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, rd, payload.DistDir)
-		if err := utils.CopyDir(filepath.Join(payload.DistDir, "static"), filepath.Join(rd, payload.DistDir, "static")); err != nil {
-			return "", "", fmt.Errorf("copy %s/static/: %w", payload.DistDir, err)
-		}
-		if err := utils.CopyFile(".nextdeploy/metadata.json", filepath.Join(rd, "metadata.json")); err != nil {
-			return "", "", fmt.Errorf("copy metadata.json: %w", err)
-		}
-	case nextcore.OutputModeExport:
-		rd = payload.ExportDir
-		if err := utils.CopyFile(".nextdeploy/metadata.json", filepath.Join(rd, "metadata.json")); err != nil {
-			return "", "", fmt.Errorf("copy metadata.json: %w", err)
-		}
-	default:
-		rd = "."
-		if err := utils.CopyFile(".nextdeploy/metadata.json", "metadata.json"); err != nil {
-			return "", "", fmt.Errorf("copy metadata.json: %w", err)
-		}
+func buildVPSArtifact(
+	payload *nextcore.NextCorePayload, log *shared.Logger,
+) (releaseDir, tarballPath string, err error) {
+	releaseDir, err = stageRelease(payload, log)
+	if err != nil {
+		return "", "", err
 	}
-	log.Info("Release directory: %s", rd)
 
-	tarball := "app.tar.gz"
-	log.Info("Creating tarball: %s", tarball)
-	if err := utils.CreateTarball(rd, tarball, "vps", &payload, log); err != nil {
+	log.Info("Release directory: %s", releaseDir)
+	log.Info("Creating tarball: %s", tarballName)
+
+	err = releasepack.CreateTarball(releaseDir, tarballName, targetVPS, payload, log)
+	if err != nil {
 		return "", "", fmt.Errorf("create tarball: %w", err)
 	}
-	return rd, tarball, nil
+
+	return releaseDir, tarballName, nil
+}
+
+// stageRelease copies what the release needs next to the server and returns
+// the directory to tar: the standalone tree, the export dir, or the project
+// root for the default output mode (and any unrecognized one).
+func stageRelease(payload *nextcore.NextCorePayload, log *shared.Logger) (string, error) {
+	if payload.OutputMode == nextcore.OutputModeStandalone {
+		return stageStandalone(payload, log)
+	}
+
+	releaseDir := projectRoot
+	if payload.OutputMode == nextcore.OutputModeExport {
+		releaseDir = payload.ExportDir
+	}
+
+	return stageWithMetadata(releaseDir)
+}
+
+// stageWithMetadata copies metadata.json into releaseDir and releases it.
+func stageWithMetadata(releaseDir string) (string, error) {
+	err := copyMetadata(filepath.Join(releaseDir, metadataFile))
+	if err != nil {
+		return "", err
+	}
+
+	return releaseDir, nil
+}
+
+func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (string, error) {
+	releaseDir := filepath.Join(payload.DistDir, standaloneSubdir)
+
+	// public/ is optional in Next.js.
+	_, statErr := os.Stat(publicDir)
+	if statErr == nil {
+		log.Info("Copying public/ → %s/public/", releaseDir)
+
+		err := releasepack.CopyDir(publicDir, filepath.Join(releaseDir, publicDir))
+		if err != nil {
+			return "", fmt.Errorf("copy public/: %w", err)
+		}
+	}
+
+	log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, releaseDir, payload.DistDir)
+
+	err := releasepack.CopyDir(filepath.Join(payload.DistDir, "static"),
+		filepath.Join(releaseDir, payload.DistDir, "static"))
+	if err != nil {
+		return "", fmt.Errorf("copy %s/static/: %w", payload.DistDir, err)
+	}
+
+	err = copyMetadata(filepath.Join(releaseDir, metadataFile))
+	if err != nil {
+		return "", err
+	}
+
+	return releaseDir, nil
+}
+
+func copyMetadata(dst string) error {
+	err := releasepack.CopyFile(metadataSource, dst)
+	if err != nil {
+		return fmt.Errorf("copy metadata.json: %w", err)
+	}
+
+	return nil
 }

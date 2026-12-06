@@ -22,14 +22,16 @@ const (
 	SourceDaemon LogSource = "DAEMON"
 )
 
-var (
-	sourceColors = map[LogSource]palette.Color{
-		SourceApp:    palette.Amber,
-		SourceAudit:  palette.Sand,
-		SourceWAF:    palette.Error,
-		SourceDaemon: palette.Sage,
-	}
+// JavaScript error class names shared by the app-error line detector and the
+// classifier's application-exception patterns.
+const (
+	jsTypeError      = "TypeError"
+	jsReferenceError = "ReferenceError"
+	jsSyntaxError    = "SyntaxError"
+	jsRangeError     = "RangeError"
+)
 
+var (
 	// Matches "Mar 05 19:39:47 hostname process[pid]: ".
 	journalMetadataRe  = regexp.MustCompile(`^[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+[^\s\[]+(?:\[\d+\])?: `)
 	urlRe              = regexp.MustCompile(`https?://\S+`)
@@ -43,6 +45,23 @@ type LogAggregator struct {
 	ShowTimestamp bool
 }
 
+// sourceColor returns the label color for source. Unknown sources get the
+// zero Color, matching the lookup miss of the map this replaced.
+func sourceColor(source LogSource) palette.Color {
+	switch source {
+	case SourceApp:
+		return palette.Amber
+	case SourceAudit:
+		return palette.Sand
+	case SourceWAF:
+		return palette.Error
+	case SourceDaemon:
+		return palette.Sage
+	default:
+		return palette.Color{R: 0, G: 0, B: 0, Index: 0}
+	}
+}
+
 // NewAggregator returns a LogAggregator that writes formatted logs to out.
 func NewAggregator(out io.Writer, appName string) *LogAggregator {
 	return &LogAggregator{
@@ -53,50 +72,71 @@ func NewAggregator(out io.Writer, appName string) *LogAggregator {
 }
 
 // WriteSource formats and writes each non-empty line in p tagged with source.
-func (a *LogAggregator) WriteSource(source LogSource, p []byte) (n int, err error) {
-	lines := strings.SplitSeq(string(p), "\n")
+func (a *LogAggregator) WriteSource(source LogSource, data []byte) (int, error) {
+	lines := strings.SplitSeq(string(data), "\n")
 	for line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if err := a.printLine(source, line); err != nil {
+
+		err := a.printLine(source, line)
+		if err != nil {
 			return 0, err
 		}
 	}
-	return len(p), nil
+
+	return len(data), nil
+}
+
+// GetWriter returns an io.Writer that tags all writes with source.
+func (a *LogAggregator) GetWriter(source LogSource) io.Writer {
+	return &SourceWriter{agg: a, source: source}
 }
 
 func (a *LogAggregator) printLine(source LogSource, content string) error {
 	timestamp := ""
 	if a.ShowTimestamp {
-		timestamp = palette.Muted.Wrap(time.Now().Format("15:04:05")) + " "
+		timestamp = palette.Muted.Wrap(time.Now().Format(time.TimeOnly)) + " "
 	}
 
-	sourceColor := sourceColors[source].FG()
 	reset := palette.Reset()
-	sourceLabel := fmt.Sprintf("%s% -6s%s ", sourceColor, source, reset)
+	sourceLabel := fmt.Sprintf("%s% -6s%s ", sourceColor(source).FG(), source, reset)
 
 	// Special case for journalctl metadata (Mar 05 19:39:47 ...)
 	content = stripJournalMetadata(content)
 
 	ownerBadge := ""
+
 	if source == SourceApp && looksLikeAppErrorLine(content) {
-		diag := Classify(Signal{Messages: []string{content}})
+		diag := Classify(&Signal{
+			Method:     "",
+			Path:       "",
+			URL:        "",
+			Status:     0,
+			Outcome:    "",
+			Headers:    nil,
+			Messages:   []string{content},
+			Exceptions: nil,
+		})
 		if diag.Owner != OwnerUnknown {
 			ownerBadge = OwnerBadge(diag.Owner) + " "
 		}
 	}
 
-	// Apply Next.js specific colorization
+	// Apply Next.js specific colorization.
 	content = colorizeNextJS(content)
 
-	// Apply Audit log labels if it's JSON
+	// Apply Audit log labels if it's JSON.
 	if source == SourceAudit && strings.HasPrefix(content, "{") {
 		content = formatAuditJSON(content)
 	}
 
 	_, err := fmt.Fprintf(a.Out, "%s%s %s%s\n", timestamp, sourceLabel, ownerBadge, content)
-	return err
+	if err != nil {
+		return fmt.Errorf("write %s log line: %w", source, err)
+	}
+
+	return nil
 }
 
 func looksLikeAppErrorLine(line string) bool {
@@ -104,10 +144,10 @@ func looksLikeAppErrorLine(line string) bool {
 		"⨯",
 		"Error:",
 		"[nextcompile",
-		"TypeError",
-		"ReferenceError",
-		"SyntaxError",
-		"RangeError",
+		jsTypeError,
+		jsReferenceError,
+		jsSyntaxError,
+		jsRangeError,
 		"ENOENT",
 		"externalRequire",
 		"unhandled",
@@ -116,6 +156,7 @@ func looksLikeAppErrorLine(line string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -124,7 +165,7 @@ func stripJournalMetadata(line string) string {
 }
 
 func colorizeNextJS(line string) string {
-	// Levels
+	// Levels.
 	line = strings.ReplaceAll(line, "✓ Starting...", palette.Sage.Wrap("✓ Starting..."))
 	line = strings.ReplaceAll(line, "✓ Ready", palette.Sage.Wrap("✓ Ready"))
 	line = strings.ReplaceAll(line, "▲ Next.js", palette.Bold()+"▲ Next.js"+palette.Reset())
@@ -132,7 +173,7 @@ func colorizeNextJS(line string) string {
 	line = strings.ReplaceAll(line, "- Local:", palette.Muted.Wrap("- Local:"))
 	line = strings.ReplaceAll(line, "- Network:", palette.Muted.Wrap("- Network:"))
 
-	// URLs
+	// URLs.
 	line = urlRe.ReplaceAllStringFunc(line, func(match string) string {
 		return palette.Underline() + palette.Amber.Wrap(match)
 	})
@@ -141,18 +182,21 @@ func colorizeNextJS(line string) string {
 }
 
 func formatAuditJSON(line string) string {
-	// Minimal JSON extract for audit logs
+	// Minimal JSON extract for audit logs.
 	if strings.Contains(line, `"CommandType"`) {
 		match := auditCommandTypeRe.FindStringSubmatch(line)
 		if len(match) > 1 {
 			cmdType := match[1]
+
 			res := palette.Sage.Wrap("SUCCESS")
 			if strings.Contains(line, `"Result":"false"`) {
 				res = palette.Error.Wrap("FAILED")
 			}
+
 			return fmt.Sprintf("Command: %s%s%s -> %s", palette.Bold(), cmdType, palette.Reset(), res)
 		}
 	}
+
 	return line
 }
 
@@ -162,11 +206,8 @@ type SourceWriter struct {
 	source LogSource
 }
 
-// GetWriter returns an io.Writer that tags all writes with source.
-func (a *LogAggregator) GetWriter(source LogSource) io.Writer {
-	return &SourceWriter{agg: a, source: source}
-}
-
-func (sw *SourceWriter) Write(p []byte) (n int, err error) {
-	return sw.agg.WriteSource(sw.source, p)
+// Write implements io.Writer by forwarding data to the aggregator under the
+// writer's source tag.
+func (sw *SourceWriter) Write(data []byte) (int, error) {
+	return sw.agg.WriteSource(sw.source, data)
 }

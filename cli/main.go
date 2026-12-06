@@ -12,15 +12,15 @@
 //
 // Author: aynaash (https://github.com/aynaash)
 // License: MIT
-// Source: https://github.com/aynaash/nextdeploy
-//
-// ─────────────────────────────────────────────────────────────────────────────
+// Source: https://github.com/aynaash/nextdeploy.
 package main
 
 import (
+	"os"
+
 	"github.com/aynaash/nextdeploy/cli/cmd"
 )
 
 func main() {
-	cmd.Execute()
+	os.Exit(cmd.Execute())
 }

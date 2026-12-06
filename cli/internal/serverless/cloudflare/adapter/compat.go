@@ -5,11 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,15 +20,24 @@ import (
 	"github.com/aynaash/nextdeploy/shared/nextcompile"
 )
 
+// errEmptyBundle reports a worker.mjs with no bytes.
+var errEmptyBundle = errors.New("is empty (0 bytes)")
+
 // Cloudflare Worker compressed script size thresholds (gzipped).
 const (
-	cfWorkerFreeGzipLimitBytes = 3 * 1024 * 1024  // 3 MiB free-tier limit
-	cfWorkerPaidGzipLimitBytes = 10 * 1024 * 1024 // 10 MiB paid-tier limit
+	cfWorkerFreeGzipLimitBytes = 3 * 1024 * 1024  // 3 MiB free-tier limit.
+	cfWorkerPaidGzipLimitBytes = 10 * 1024 * 1024 // 10 MiB paid-tier limit.
 
 	// Minimum Cloudflare compatibility_date required when the Worker uses
 	// NextServer or modern nodejs_compat built-ins (e.g. node:process, node:fs).
 	minNextServerCompatDate = "2025-09-01"
 	minLegacyCompatDate     = "2025-04-01"
+
+	compatReportDirPerm = 0o750
+	compatReportPerm    = 0o600
+
+	categoryStubbedBuiltin = "stubbed_builtin"
+	categoryTrimmedPackage = "trimmed_package"
 )
 
 // CapabilityStatus distinguishes detected app usage from actual adapter support.
@@ -52,7 +62,7 @@ type FeatureCapability struct {
 // handled during bundling so operators have full visibility into compatibility.
 type ModuleClassification struct {
 	Specifier         string   `json:"specifier"`
-	Category          string   `json:"category"` // "native_builtin", "stubbed_builtin", "trimmed_package"
+	Category          string   `json:"category"` // "native_builtin", "stubbed_builtin", "trimmed_package".
 	FrameworkInternal bool     `json:"framework_internal"`
 	Importers         []string `json:"importers,omitempty"`
 }
@@ -82,15 +92,27 @@ type CompatibilityReport struct {
 	Warnings                []string               `json:"warnings,omitempty"`
 }
 
-// partialCompatBuiltins lists Node.js built-ins that Cloudflare Workers
-// exposes under nodejs_compat with partial/restricted semantics (e.g. outbound
-// sockets only, no listening servers, DoH-only DNS).
-var partialCompatBuiltins = map[string]bool{
-	"net":          true,
-	"tls":          true,
-	"dns":          true,
-	"dns/promises": true,
-	"module":       true,
+// isPartialCompatBuiltin reports whether Cloudflare Workers exposes the
+// Node.js built-in under nodejs_compat with partial/restricted semantics
+// (e.g. outbound sockets only, no listening servers, DoH-only DNS).
+func isPartialCompatBuiltin(specifier string) bool {
+	switch specifier {
+	case nodeNet, nodeTLS, nodeDNS, nodeDNSPromises, nodeModule:
+		return true
+	default:
+		return false
+	}
+}
+
+// requiresNextServerCompatDate reports whether a native built-in needs the
+// newer compatibility_date (minNextServerCompatDate).
+func requiresNextServerCompatDate(specifier string) bool {
+	switch specifier {
+	case nodeProcess, nodeDNS, nodeDNSPromises, nodeTimersPromises:
+		return true
+	default:
+		return false
+	}
 }
 
 // compatibilityTracker collects thread-safe module resolution events across
@@ -105,6 +127,7 @@ type compatibilityTracker struct {
 
 func newCompatibilityTracker() *compatibilityTracker {
 	return &compatibilityTracker{
+		mu:               sync.Mutex{},
 		nativeBuiltins:   make(map[string]struct{}),
 		stubbedApp:       make(map[string]map[string]struct{}),
 		stubbedFramework: make(map[string]map[string]struct{}),
@@ -116,26 +139,33 @@ func (t *compatibilityTracker) recordNativeBuiltin(specifier string) {
 	if t == nil {
 		return
 	}
+
 	t.mu.Lock()
 	t.nativeBuiltins[specifier] = struct{}{}
 	t.mu.Unlock()
 }
 
-func (t *compatibilityTracker) recordStubbedBuiltin(specifier, importer string, frameworkInternal bool) {
+// recordStubbedAppBuiltin records a stubbed built-in imported by application
+// code (the user will be warned about it).
+func (t *compatibilityTracker) recordStubbedAppBuiltin(specifier, importer string) {
 	if t == nil {
 		return
 	}
+
 	t.mu.Lock()
-	target := t.stubbedApp
-	if frameworkInternal {
-		target = t.stubbedFramework
+	addImporter(t.stubbedApp, specifier, importer)
+	t.mu.Unlock()
+}
+
+// recordStubbedFrameworkBuiltin records a stubbed built-in imported by
+// Next.js / Turbopack / NextDeploy internals (expected dead-code requires).
+func (t *compatibilityTracker) recordStubbedFrameworkBuiltin(specifier, importer string) {
+	if t == nil {
+		return
 	}
-	if _, ok := target[specifier]; !ok {
-		target[specifier] = make(map[string]struct{})
-	}
-	if importer != "" {
-		target[specifier][shortenImporter(importer)] = struct{}{}
-	}
+
+	t.mu.Lock()
+	addImporter(t.stubbedFramework, specifier, importer)
 	t.mu.Unlock()
 }
 
@@ -143,14 +173,21 @@ func (t *compatibilityTracker) recordTrimmedPackage(specifier, importer string) 
 	if t == nil {
 		return
 	}
+
 	t.mu.Lock()
-	if _, ok := t.trimmed[specifier]; !ok {
-		t.trimmed[specifier] = make(map[string]struct{})
-	}
-	if importer != "" {
-		t.trimmed[specifier][shortenImporter(importer)] = struct{}{}
-	}
+	addImporter(t.trimmed, specifier, importer)
 	t.mu.Unlock()
+}
+
+// addImporter records specifier (and, when known, who imported it) in target.
+func addImporter(target map[string]map[string]struct{}, specifier, importer string) {
+	if _, ok := target[specifier]; !ok {
+		target[specifier] = make(map[string]struct{})
+	}
+
+	if importer != "" {
+		target[specifier][shortenImporter(importer)] = struct{}{}
+	}
 }
 
 func shortenImporter(importer string) string {
@@ -160,65 +197,126 @@ func shortenImporter(importer string) string {
 			return slash[idx+1:]
 		}
 	}
+
 	return filepath.Base(slash)
 }
 
-func mapToClassifications(m map[string]map[string]struct{}, category string, frameworkInternal bool) []ModuleClassification {
-	if len(m) == 0 {
+// trackerSnapshot is a sorted copy of everything a tracker recorded.
+type trackerSnapshot struct {
+	native   []string
+	partial  []string
+	stubApp  []ModuleClassification
+	stubFw   []ModuleClassification
+	trimmed  []ModuleClassification
+	needsNew bool // A native built-in requires minNextServerCompatDate.
+}
+
+func (t *compatibilityTracker) snapshot() trackerSnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	snap := trackerSnapshot{
+		native:   make([]string, 0, len(t.nativeBuiltins)),
+		partial:  nil,
+		stubApp:  mapToClassifications(t.stubbedApp, categoryStubbedBuiltin, false),
+		stubFw:   mapToClassifications(t.stubbedFramework, categoryStubbedBuiltin, true),
+		trimmed:  mapToClassifications(t.trimmed, categoryTrimmedPackage, false),
+		needsNew: false,
+	}
+
+	for specifier := range t.nativeBuiltins {
+		snap.native = append(snap.native, specifier)
+		if isPartialCompatBuiltin(specifier) {
+			snap.partial = append(snap.partial, specifier)
+		}
+
+		if requiresNextServerCompatDate(specifier) {
+			snap.needsNew = true
+		}
+	}
+
+	slices.Sort(snap.native)
+	slices.Sort(snap.partial)
+
+	return snap
+}
+
+func mapToClassifications(
+	importersBySpec map[string]map[string]struct{}, category string, frameworkInternal bool,
+) []ModuleClassification {
+	if len(importersBySpec) == 0 {
 		return nil
 	}
-	specs := make([]string, 0, len(m))
-	for s := range m {
-		specs = append(specs, s)
+
+	specs := make([]string, 0, len(importersBySpec))
+	for spec := range importersBySpec {
+		specs = append(specs, spec)
 	}
-	sort.Strings(specs)
+
+	slices.Sort(specs)
+
 	out := make([]ModuleClassification, 0, len(specs))
-	for _, s := range specs {
-		importers := make([]string, 0, len(m[s]))
-		for imp := range m[s] {
+	for _, spec := range specs {
+		importers := make([]string, 0, len(importersBySpec[spec]))
+		for imp := range importersBySpec[spec] {
 			importers = append(importers, imp)
 		}
-		sort.Strings(importers)
+
+		slices.Sort(importers)
 		out = append(out, ModuleClassification{
-			Specifier:         s,
+			Specifier:         spec,
 			Category:          category,
 			FrameworkInternal: frameworkInternal,
 			Importers:         importers,
 		})
 	}
+
 	return out
+}
+
+// hasKVBinding reports whether any KV namespace binding is configured.
+func hasKVBinding(cfg *config.NextDeployConfig) bool {
+	cfCfg := cloudflareConfig(cfg)
+
+	return cfCfg != nil && cfCfg.Bindings != nil && len(cfCfg.Bindings.KV) > 0
 }
 
 // evaluateFeatureCapabilities converts detected manifest flags into
 // engine-aware capability statuses (unused / supported / conditional / unsupported).
-func evaluateFeatureCapabilities(engine nextcompile.Engine, f nextcompile.ManifestFeatures, cfg *config.NextDeployConfig) []FeatureCapability {
+func evaluateFeatureCapabilities(
+	engine nextcompile.Engine, features nextcompile.ManifestFeatures, cfg *config.NextDeployConfig,
+) []FeatureCapability {
 	isNextServer := engine == nextcompile.EngineNextServer
-	hasKV := cfg != nil && cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil &&
-		cfg.Serverless.Cloudflare.Bindings != nil && len(cfg.Serverless.Cloudflare.Bindings.KV) > 0
 
-	capEntry := func(name string, detected bool, supportedStatus CapabilityStatus, note string) FeatureCapability {
+	// capabilityEntry reports one feature: unused when not detected, otherwise
+	// the engine-specific status and note.
+	capabilityEntry := func(name string, detected bool, supportedStatus CapabilityStatus, note string) FeatureCapability {
 		if !detected {
-			return FeatureCapability{Feature: name, Detected: false, Status: CapabilityUnused}
+			return FeatureCapability{Feature: name, Detected: false, Status: CapabilityUnused, Note: ""}
 		}
+
 		return FeatureCapability{Feature: name, Detected: true, Status: supportedStatus, Note: note}
 	}
 
 	pprStatus := CapabilityUnsupported
 	pprNote := "PPR requires the nextserver engine on Cloudflare Workers"
+
 	if isNextServer {
 		pprStatus = CapabilityConditional
 		pprNote = "Supported via NextNodeServer + R2 CacheHandler"
 	}
 
 	isrNote := "Backed by R2 CacheHandler (add KV binding NEXTCOMPILE_CACHE for cross-isolate tag revalidation)"
-	if hasKV {
+	if hasKVBinding(cfg) {
 		isrNote = "Backed by R2 CacheHandler + KV tag index"
 	}
 
 	// The legacy engine (webpack builds) doesn't load middleware/proxy and
 	// ignores i18n routing; it is maintenance-only, so report that honestly
 	// instead of claiming support.
-	routingStatus, middlewareNote, proxyNote, i18nNote := CapabilitySupported, "Edge Middleware", "Next.js Proxy", "Locale routing"
+	routingStatus := CapabilitySupported
+	middlewareNote, proxyNote, i18nNote := "Edge Middleware", "Next.js Proxy", "Locale routing"
+
 	if !isNextServer {
 		routingStatus = CapabilityUnsupported
 		middlewareNote = "Not run by the legacy (webpack) engine. " + upgradeHint
@@ -227,50 +325,151 @@ func evaluateFeatureCapabilities(engine nextcompile.Engine, f nextcompile.Manife
 	}
 
 	return []FeatureCapability{
-		capEntry("rsc", f.RSC, CapabilitySupported, "React Server Components"),
-		capEntry("serverActions", f.ServerActions, CapabilitySupported, "Server Actions"),
-		capEntry("middleware", f.Middleware, routingStatus, middlewareNote),
-		capEntry("proxy", f.Proxy, routingStatus, proxyNote),
-		capEntry("isr", f.ISR, CapabilityConditional, isrNote),
-		capEntry("imageOptimization", f.ImageOptimize, CapabilityConditional, "Served via /_next/image edge handler (R2 / CF Images)"),
-		capEntry("i18n", f.I18n, routingStatus, i18nNote),
-		capEntry("ppr", f.PPR, pprStatus, pprNote),
-		capEntry("after", f.After, CapabilitySupported, "Runs via ctx.waitUntil"),
+		capabilityEntry("rsc", features.RSC, CapabilitySupported, "React Server Components"),
+		capabilityEntry("serverActions", features.ServerActions, CapabilitySupported, "Server Actions"),
+		capabilityEntry("middleware", features.Middleware, routingStatus, middlewareNote),
+		capabilityEntry("proxy", features.Proxy, routingStatus, proxyNote),
+		capabilityEntry("isr", features.ISR, CapabilityConditional, isrNote),
+		capabilityEntry("imageOptimization", features.ImageOptimize, CapabilityConditional,
+			"Served via /_next/image edge handler (R2 / CF Images)"),
+		capabilityEntry("i18n", features.I18n, routingStatus, i18nNote),
+		capabilityEntry("ppr", features.PPR, pprStatus, pprNote),
+		capabilityEntry("after", features.After, CapabilitySupported, "Runs via ctx.waitUntil"),
 	}
+}
+
+// bundleOutput describes the final worker.mjs artifact.
+type bundleOutput struct {
+	rawBytes  int64
+	gzipBytes int64
+	sha256    string // Hex.
 }
 
 // inspectWorkerOutput validates the final worker.mjs artifact and returns its
 // uncompressed size, gzipped size, and deterministic SHA-256 fingerprint.
-func inspectWorkerOutput(workerPath string) (rawBytes int64, gzipBytes int64, shaHex string, err error) {
-	f, err := os.Open(workerPath) // #nosec G304 — reading our own bundle output
+func inspectWorkerOutput(workerPath string) (_ bundleOutput, err error) {
+	file, err := os.Open(workerPath) // #nosec G304 — reading our own bundle output
 	if err != nil {
-		return 0, 0, "", fmt.Errorf("open worker bundle: %w", err)
+		return bundleOutput{}, fmt.Errorf("open worker bundle: %w", err)
 	}
-	defer f.Close()
+
+	defer func() {
+		closeErr := file.Close()
+		if closeErr != nil && err == nil {
+			err = fmt.Errorf("close worker bundle: %w", closeErr)
+		}
+	}()
 
 	hasher := sha256.New()
-	cw := &countingWriter{}
-	gz := gzip.NewWriter(cw)
+	counter := &countingWriter{n: 0}
+	gzipWriter := gzip.NewWriter(counter)
 
-	n, copyErr := io.Copy(io.MultiWriter(hasher, gz), f)
+	size, copyErr := io.Copy(io.MultiWriter(hasher, gzipWriter), file)
 	if copyErr != nil {
-		_ = gz.Close()
-		return 0, 0, "", fmt.Errorf("hash/gzip worker bundle: %w", copyErr)
+		return bundleOutput{}, errors.Join(fmt.Errorf("hash/gzip worker bundle: %w", copyErr), gzipWriter.Close())
 	}
-	if closeErr := gz.Close(); closeErr != nil {
-		return 0, 0, "", fmt.Errorf("finalize gzip worker bundle: %w", closeErr)
+
+	closeErr := gzipWriter.Close()
+	if closeErr != nil {
+		return bundleOutput{}, fmt.Errorf("finalize gzip worker bundle: %w", closeErr)
 	}
-	if n == 0 {
-		return 0, 0, "", fmt.Errorf("worker bundle %s is empty (0 bytes)", workerPath)
+
+	if size == 0 {
+		return bundleOutput{}, fmt.Errorf("worker bundle %s %w", workerPath, errEmptyBundle)
 	}
-	return n, cw.n, hex.EncodeToString(hasher.Sum(nil)), nil
+
+	return bundleOutput{rawBytes: size, gzipBytes: counter.n, sha256: hex.EncodeToString(hasher.Sum(nil))}, nil
 }
 
 type countingWriter struct{ n int64 }
 
 func (w *countingWriter) Write(p []byte) (int, error) {
 	w.n += int64(len(p))
+
 	return len(p), nil
+}
+
+// bundleMetrics carries the size and timing measurements of one build.
+type bundleMetrics struct {
+	output     bundleOutput
+	compileDur time.Duration
+	esbuildDur time.Duration
+	totalDur   time.Duration
+}
+
+// minCompatDate returns the oldest compatibility_date the bundle can run on.
+func minCompatDate(engine nextcompile.Engine, snap *trackerSnapshot) string {
+	if engine == nextcompile.EngineNextServer || snap.needsNew {
+		return minNextServerCompatDate
+	}
+
+	return minLegacyCompatDate
+}
+
+// configuredCompatDate returns serverless.cloudflare.compatibility_date.
+func configuredCompatDate(cfg *config.NextDeployConfig) string {
+	cfCfg := cloudflareConfig(cfg)
+	if cfCfg == nil {
+		return ""
+	}
+
+	return cfCfg.CompatibilityDate
+}
+
+// gzipSizeWarning warns when the compressed bundle exceeds a Workers plan
+// limit, or returns "".
+func gzipSizeWarning(gzipBytes int64) string {
+	switch {
+	case gzipBytes > cfWorkerPaidGzipLimitBytes:
+		return fmt.Sprintf(
+			"compressed worker bundle is %s, exceeding Cloudflare Workers paid-tier 10 MiB compressed limit",
+			humanBytes(gzipBytes),
+		)
+	case gzipBytes > cfWorkerFreeGzipLimitBytes:
+		return fmt.Sprintf(
+			"compressed worker bundle is %s, exceeding Cloudflare Workers free-tier 3 MiB limit "+
+				"(requires Workers Paid plan)",
+			humanBytes(gzipBytes),
+		)
+	default:
+		return ""
+	}
+}
+
+// compatWarnings collects the report's operator-facing warnings, the legacy
+// engine upgrade notice first.
+func compatWarnings(
+	engine nextcompile.Engine, requested string, features nextcompile.ManifestFeatures,
+	configuredDate, minDate string, gzipBytes int64, stubApp []ModuleClassification,
+) []string {
+	var warnings []string
+
+	appendIf := func(warning string) {
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
+
+	appendIf(legacyEngineNotice(engine, requested, features))
+
+	if configuredDate != "" && configuredDate < minDate {
+		appendIf(fmt.Sprintf(
+			"cloudflare.compatibility_date is %q, which is older than %q recommended for engine=%s "+
+				"(node:* built-ins may fail at runtime)",
+			configuredDate, minDate, engine,
+		))
+	}
+
+	appendIf(gzipSizeWarning(gzipBytes))
+
+	for _, stubbed := range stubApp {
+		appendIf(fmt.Sprintf(
+			"unsupported Node built-in %q is imported outside Next.js internals (%v) and was stubbed",
+			stubbed.Specifier, stubbed.Importers,
+		))
+	}
+
+	return warnings
 }
 
 func buildCompatibilityReport(
@@ -278,69 +477,11 @@ func buildCompatibilityReport(
 	features nextcompile.ManifestFeatures,
 	cfg *config.NextDeployConfig,
 	tracker *compatibilityTracker,
-	rawBytes, gzipBytes int64,
-	bundleSHA string,
-	compileDur, esbuildDur, totalDur time.Duration,
+	metrics bundleMetrics,
 ) CompatibilityReport {
-	tracker.mu.Lock()
-	native := make([]string, 0, len(tracker.nativeBuiltins))
-	var partial []string
-	for s := range tracker.nativeBuiltins {
-		native = append(native, s)
-		if partialCompatBuiltins[s] {
-			partial = append(partial, s)
-		}
-	}
-	sort.Strings(native)
-	sort.Strings(partial)
-	stubApp := mapToClassifications(tracker.stubbedApp, "stubbed_builtin", false)
-	stubFw := mapToClassifications(tracker.stubbedFramework, "stubbed_builtin", true)
-	trimmed := mapToClassifications(tracker.trimmed, "trimmed_package", false)
-	tracker.mu.Unlock()
-
-	minDate := minLegacyCompatDate
-	if bundle.ResolvedEngine == nextcompile.EngineNextServer {
-		minDate = minNextServerCompatDate
-	}
-	for _, s := range native {
-		if s == "process" || s == "dns" || s == "dns/promises" || s == "timers/promises" {
-			minDate = minNextServerCompatDate
-			break
-		}
-	}
-
-	configuredDate := ""
-	if cfg != nil && cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil {
-		configuredDate = cfg.Serverless.Cloudflare.CompatibilityDate
-	}
-
-	var warnings []string
-	if notice := legacyEngineNotice(bundle.ResolvedEngine, requestedEngine(cfg), features); notice != "" {
-		warnings = append(warnings, notice)
-	}
-	if configuredDate != "" && configuredDate < minDate {
-		warnings = append(warnings, fmt.Sprintf(
-			"cloudflare.compatibility_date is %q, which is older than %q recommended for engine=%s (node:* built-ins may fail at runtime)",
-			configuredDate, minDate, bundle.ResolvedEngine,
-		))
-	}
-	if gzipBytes > cfWorkerPaidGzipLimitBytes {
-		warnings = append(warnings, fmt.Sprintf(
-			"compressed worker bundle is %s, exceeding Cloudflare Workers paid-tier 10 MiB compressed limit",
-			humanBytes(gzipBytes),
-		))
-	} else if gzipBytes > cfWorkerFreeGzipLimitBytes {
-		warnings = append(warnings, fmt.Sprintf(
-			"compressed worker bundle is %s, exceeding Cloudflare Workers free-tier 3 MiB limit (requires Workers Paid plan)",
-			humanBytes(gzipBytes),
-		))
-	}
-	for _, s := range stubApp {
-		warnings = append(warnings, fmt.Sprintf(
-			"unsupported Node built-in %q is imported outside Next.js internals (%v) and was stubbed",
-			s.Specifier, s.Importers,
-		))
-	}
+	snap := tracker.snapshot()
+	minDate := minCompatDate(bundle.ResolvedEngine, &snap)
+	configuredDate := configuredCompatDate(cfg)
 
 	return CompatibilityReport{
 		Engine:                  string(bundle.ResolvedEngine),
@@ -349,47 +490,57 @@ func buildCompatibilityReport(
 		MinCompatibilityDate:    minDate,
 		ConfiguredCompatDate:    configuredDate,
 		RequiredCompatFlags:     []string{"nodejs_compat"},
-		BundleSHA256:            bundleSHA,
-		BundleBytes:             rawBytes,
-		BundleGzipBytes:         gzipBytes,
-		CompileDurationMS:       compileDur.Milliseconds(),
-		EsbuildDurationMS:       esbuildDur.Milliseconds(),
-		TotalDurationMS:         totalDur.Milliseconds(),
+		BundleSHA256:            metrics.output.sha256,
+		BundleBytes:             metrics.output.rawBytes,
+		BundleGzipBytes:         metrics.output.gzipBytes,
+		CompileDurationMS:       metrics.compileDur.Milliseconds(),
+		EsbuildDurationMS:       metrics.esbuildDur.Milliseconds(),
+		TotalDurationMS:         metrics.totalDur.Milliseconds(),
 		Features:                evaluateFeatureCapabilities(bundle.ResolvedEngine, features, cfg),
-		NativeBuiltins:          native,
-		PartialBuiltins:         partial,
-		StubbedAppModules:       stubApp,
-		StubbedFrameworkModules: stubFw,
-		TrimmedPackages:         trimmed,
-		Warnings:                warnings,
+		NativeBuiltins:          snap.native,
+		PartialBuiltins:         snap.partial,
+		StubbedAppModules:       snap.stubApp,
+		StubbedFrameworkModules: snap.stubFw,
+		TrimmedPackages:         snap.trimmed,
+		Warnings: compatWarnings(bundle.ResolvedEngine, requestedEngine(cfg), features,
+			configuredDate, minDate, metrics.output.gzipBytes, snap.stubApp),
 	}
 }
 
-func emitCompatibilityReport(report CompatibilityReport, reportPath string, log *shared.Logger) {
+func emitCompatibilityReport(report *CompatibilityReport, reportPath string, log *shared.Logger) {
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		log.Debug("Could not marshal compatibility report (%v)", err)
+
 		return
 	}
+
 	data = append(data, '\n')
-	if err := os.MkdirAll(filepath.Dir(reportPath), 0o750); err != nil {
+
+	err = os.MkdirAll(filepath.Dir(reportPath), compatReportDirPerm)
+	if err != nil {
 		log.Debug("Could not create compatibility report directory (%v)", err)
+
 		return
 	}
-	if err := os.WriteFile(reportPath, data, 0o600); err != nil {
+
+	err = os.WriteFile(reportPath, data, compatReportPerm)
+	if err != nil {
 		log.Debug("Could not write compatibility report (%v)", err)
 	}
 }
 
 // upgradeHint is the action NextDeploy recommends to anyone on the legacy
 // engine: get onto Turbopack, which runs Next.js's own server on Workers.
-const upgradeHint = "Upgrade to Next.js 16 (Turbopack by default) or build with `next build --turbopack` (Next.js 15.5+)."
+const upgradeHint = "Upgrade to Next.js 16 (Turbopack by default) or build with " +
+	"`next build --turbopack` (Next.js 15.5+)."
 
 func requestedEngine(cfg *config.NextDeployConfig) string {
 	if cfg == nil || cfg.Serverless == nil {
 		return "auto"
 	}
-	return cfg.Serverless.Cloudflare.ResolveEngine() // nil-safe
+
+	return cfg.Serverless.Cloudflare.ResolveEngine() // nil-safe.
 }
 
 // legacyEngineNotice tells users on the legacy engine to upgrade. NextDeploy's
@@ -398,31 +549,44 @@ func requestedEngine(cfg *config.NextDeployConfig) string {
 // legacy engine, a hand-written runtime that is maintenance-only and lacks
 // middleware, Pages Router, next.config redirects/rewrites/headers and i18n.
 // Returns "" when the build is on nextserver.
-func legacyEngineNotice(resolved nextcompile.Engine, requested string, f nextcompile.ManifestFeatures) string {
+func legacyEngineNotice(resolved nextcompile.Engine, requested string, features nextcompile.ManifestFeatures) string {
 	if resolved != nextcompile.EngineLegacy {
 		return ""
 	}
-	var affected []string
-	if f.Middleware {
-		affected = append(affected, "middleware will not run")
-	}
-	if f.Proxy {
-		affected = append(affected, "proxy.ts will not run")
-	}
-	if f.I18n {
-		affected = append(affected, "i18n locale routing is ignored")
-	}
-	if f.PPR {
-		affected = append(affected, "Partial Prerendering is unsupported")
-	}
+
 	impact := "Pages Router, middleware and next.config redirects/rewrites/headers are not supported there."
-	if len(affected) > 0 {
-		impact = "In this app: " + strings.Join(affected, "; ") + ". Pages Router and next.config redirects/rewrites/headers are not supported either."
+	if affected := legacyAffectedFeatures(features); len(affected) > 0 {
+		impact = "In this app: " + strings.Join(affected, "; ") +
+			". Pages Router and next.config redirects/rewrites/headers are not supported either."
 	}
+
 	if requested == string(nextcompile.EngineLegacy) {
 		return "cloudflare.engine is set to \"legacy\", a maintenance-only engine. " + impact +
 			" Remove the setting (or use \"auto\") once the app builds with Turbopack. " + upgradeHint
 	}
-	return "This app was built with webpack, so it runs on NextDeploy's legacy Cloudflare engine, which is maintenance-only. " +
-		impact + " " + upgradeHint
+
+	return "This app was built with webpack, so it runs on NextDeploy's legacy Cloudflare engine, " +
+		"which is maintenance-only. " + impact + " " + upgradeHint
+}
+
+// legacyAffectedFeatures lists the app features the legacy engine drops.
+func legacyAffectedFeatures(features nextcompile.ManifestFeatures) []string {
+	var affected []string
+	if features.Middleware {
+		affected = append(affected, "middleware will not run")
+	}
+
+	if features.Proxy {
+		affected = append(affected, "proxy.ts will not run")
+	}
+
+	if features.I18n {
+		affected = append(affected, "i18n locale routing is ignored")
+	}
+
+	if features.PPR {
+		affected = append(affected, "Partial Prerendering is unsupported")
+	}
+
+	return affected
 }

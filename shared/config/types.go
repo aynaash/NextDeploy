@@ -11,8 +11,8 @@ import (
 
 type NextDeployConfig struct {
 	Version       string               `yaml:"version"`
-	TargetType    string               `yaml:"target_type"`      // e.g., "vps", "serverless"
-	Target        string               `yaml:"target,omitempty"` // alias for target_type
+	TargetType    string               `yaml:"target_type"`      // e.g., "vps", "serverless".
+	Target        string               `yaml:"target,omitempty"` // alias for target_type.
 	App           AppConfig            `yaml:"app"`
 	GoSidecar     *GoSidecarConfig     `yaml:"gosidecar,omitempty"`
 	Repository    Repository           `yaml:"repository"`
@@ -40,18 +40,18 @@ type SafeConfig struct {
 }
 
 type ServerlessConfig struct {
-	Provider          string `yaml:"provider"` // "aws" or "cloudflare"
+	Provider          string `yaml:"provider"` // "aws" or "cloudflare".
 	Region            string `yaml:"region"`
-	CloudFrontId      string `yaml:"cloudfront_id,omitempty"`
-	IAMRole           string `yaml:"iam_role,omitempty"`           // IAM Role ARN for Lambda
-	Handler           string `yaml:"handler,omitempty"`            // Lambda handler (defaults to server.handler)
-	Runtime           string `yaml:"runtime,omitempty"`            // Lambda runtime (defaults to nodejs20.x)
-	MemorySize        int32  `yaml:"memory_size,omitempty"`        // Lambda memory size in MB (defaults to 1024)
-	Timeout           int32  `yaml:"timeout,omitempty"`            // Lambda timeout in seconds (defaults to 30)
-	Profile           string `yaml:"profile,omitempty"`            // AWS CLI profile name
-	IsrRevalidation   bool   `yaml:"isr_revalidation,omitempty"`   // Deploy ISR Revalidation Lambda + SQS
-	ImageOptimization bool   `yaml:"image_optimization,omitempty"` // Deploy Image Optimizer Lambda + CF Behavior
-	Warmer            bool   `yaml:"warmer,omitempty"`             // Deploy EventBridge warmer cron
+	CloudFrontID      string `yaml:"cloudfront_id,omitempty"`
+	IAMRole           string `yaml:"iam_role,omitempty"`           // IAM Role ARN for Lambda.
+	Handler           string `yaml:"handler,omitempty"`            // Lambda handler (defaults to server.handler).
+	Runtime           string `yaml:"runtime,omitempty"`            // Lambda runtime (defaults to nodejs20.x).
+	MemorySize        int32  `yaml:"memory_size,omitempty"`        // Lambda memory size in MB (defaults to 1024).
+	Timeout           int32  `yaml:"timeout,omitempty"`            // Lambda timeout in seconds (defaults to 30).
+	Profile           string `yaml:"profile,omitempty"`            // AWS CLI profile name.
+	IsrRevalidation   bool   `yaml:"isr_revalidation,omitempty"`   // Deploy ISR Revalidation Lambda + SQS.
+	ImageOptimization bool   `yaml:"image_optimization,omitempty"` // Deploy Image Optimizer Lambda + CF Behavior.
+	Warmer            bool   `yaml:"warmer,omitempty"`             // Deploy EventBridge warmer cron.
 
 	// AllowSecretsInEnv opts in to the insecure fallback that injects every
 	// secret directly into the Lambda's environment variables when the IAM
@@ -62,12 +62,12 @@ type ServerlessConfig struct {
 	// published Lambda version.
 	AllowSecretsInEnv bool `yaml:"allow_secrets_in_env,omitempty"`
 
-	// KmsKeyId selects a customer-managed KMS key for Secrets Manager
+	// KMSKeyID selects a customer-managed KMS key for Secrets Manager
 	// encryption. Accepts a key ID, key ARN, or alias (e.g. "alias/prod-secrets").
 	// Empty uses the AWS-managed `aws/secretsmanager` key. Required by many
 	// multi-account and compliance setups where the default key can't be
 	// shared across boundaries.
-	KmsKeyId string `yaml:"kms_key_id,omitempty"`
+	KMSKeyID string `yaml:"kms_key_id,omitempty"`
 
 	// Cloudflare-specific config. Ignored when Provider != "cloudflare".
 	// Each field maps directly to a Cloudflare API call (or a chunk of one)
@@ -81,7 +81,7 @@ type ServerlessConfig struct {
 // Queues, Vectorize, AI Gateway, DNS, Zone settings) lives in
 // CloudflareConfig.Resources and is consumed by the plan/apply pipeline.
 type CloudflareConfig struct {
-	// Worker runtime
+	// Worker runtime.
 	CompatibilityDate  string   `yaml:"compatibility_date,omitempty"`  // default: "2026-05-01"
 	CompatibilityFlags []string `yaml:"compatibility_flags,omitempty"` // default: ["nodejs_compat"]
 
@@ -90,20 +90,20 @@ type CloudflareConfig struct {
 	Extensions []string        `yaml:"extensions,omitempty"`
 	Bundle     *CFBundleConfig `yaml:"bundle,omitempty"`
 
-	// Worker execution & routing controls
+	// Worker execution & routing controls.
 	Placement     *CFPlacement     `yaml:"placement,omitempty"`
 	Limits        *CFLimits        `yaml:"limits,omitempty"`
-	WorkersDev    *bool            `yaml:"workers_dev,omitempty"`  // false disables public *.workers.dev
-	PreviewURLs   *bool            `yaml:"preview_urls,omitempty"` // Workers Version preview URLs
+	WorkersDev    *bool            `yaml:"workers_dev,omitempty"`  // false disables public *.workers.dev.
+	PreviewURLs   *bool            `yaml:"preview_urls,omitempty"` // Workers Version preview URLs.
 	TailConsumers []CFTailConsumer `yaml:"tail_consumers,omitempty"`
 	Logpush       *bool            `yaml:"logpush,omitempty"`
-	StaticAssets  *CFStaticAssets  `yaml:"static_assets,omitempty"` // Native Workers Static Assets opt-in/mode
+	StaticAssets  *CFStaticAssets  `yaml:"static_assets,omitempty"` // Native Workers Static Assets opt-in/mode.
 
-	// Edge attachment
-	CustomDomains []CFCustomDomain `yaml:"custom_domains,omitempty"` // preferred over routes
-	Routes        []CFRoute        `yaml:"routes,omitempty"`         // legacy zone-routes
+	// Edge attachment.
+	CustomDomains []CFCustomDomain `yaml:"custom_domains,omitempty"` // preferred over routes.
+	Routes        []CFRoute        `yaml:"routes,omitempty"`         // legacy zone-routes.
 
-	// Triggers (separate post-upload call: Workers.Scripts.Schedules.Update)
+	// Triggers (separate post-upload call: Workers.Scripts.Schedules.Update).
 	Triggers *CFTriggers `yaml:"triggers,omitempty"`
 
 	// Bindings — one entry per binding type; each translates 1:1 to a
@@ -151,18 +151,18 @@ type CloudflareConfig struct {
 }
 
 type CFBundleConfig struct {
-	External    []string `yaml:"external,omitempty"`     // Extra esbuild externals
-	VFSInclude  []string `yaml:"vfs_include,omitempty"`  // Extra globs to inline into VFS
-	WasmModules bool     `yaml:"wasm_modules,omitempty"` // Emit & upload .wasm as multipart Worker modules
-	MaxGzipMB   float64  `yaml:"max_gzip_mb,omitempty"`  // Override size gate (default: warn 3MB, fail 10MB)
+	External    []string `yaml:"external,omitempty"`     // Extra esbuild externals.
+	VFSInclude  []string `yaml:"vfs_include,omitempty"`  // Extra globs to inline into VFS.
+	WasmModules bool     `yaml:"wasm_modules,omitempty"` // Emit & upload .wasm as multipart Worker modules.
+	MaxGzipMB   float64  `yaml:"max_gzip_mb,omitempty"`  // Override size gate (default: warn 3MB, fail 10MB).
 }
 
 type CFPlacement struct {
-	Mode string `yaml:"mode"` // "smart" | "off"
+	Mode string `yaml:"mode"` // "smart" | "off".
 }
 
 type CFLimits struct {
-	CPUMs int64 `yaml:"cpu_ms,omitempty"` // 10..300000 (Paid plan)
+	CPUMs int64 `yaml:"cpu_ms,omitempty"` // 10..300000 (Paid plan).
 }
 
 type CFTailConsumer struct {
@@ -172,14 +172,14 @@ type CFTailConsumer struct {
 }
 
 type CFStaticAssets struct {
-	Mode             string   `yaml:"mode,omitempty"`             // "r2" (legacy) | "workers_assets" (native CF)
-	Binding          string   `yaml:"binding,omitempty"`          // default "STATIC_ASSETS"
-	RunWorkerFirst   []string `yaml:"run_worker_first,omitempty"` // path globs hitting Worker before assets
+	Mode             string   `yaml:"mode,omitempty"`             // "r2" (legacy) | "workers_assets" (native CF).
+	Binding          string   `yaml:"binding,omitempty"`          // default "STATIC_ASSETS".
+	RunWorkerFirst   []string `yaml:"run_worker_first,omitempty"` // path globs hitting Worker before assets.
 	NotFoundHandling string   `yaml:"not_found_handling,omitempty"`
 }
 
 type CFCachePurge struct {
-	Strategy string   `yaml:"strategy,omitempty"` // "hosts" | "prefixes" | "tags" | "everything" | "none"
+	Strategy string   `yaml:"strategy,omitempty"` // "hosts" | "prefixes" | "tags" | "everything" | "none".
 	Hosts    []string `yaml:"hosts,omitempty"`
 	Prefixes []string `yaml:"prefixes,omitempty"`
 	Tags     []string `yaml:"tags,omitempty"`
@@ -191,7 +191,7 @@ type CFEnvironmentOverride struct {
 	Routes          []CFRoute        `yaml:"routes,omitempty"`
 	WorkersDev      *bool            `yaml:"workers_dev,omitempty"`
 	PreviewURLs     *bool            `yaml:"preview_urls,omitempty"`
-	ResourceScoping string           `yaml:"resource_scoping,omitempty"` // "suffix" (default for non-prod) | "none"
+	ResourceScoping string           `yaml:"resource_scoping,omitempty"` // "suffix" (default for non-prod) | "none".
 	Placement       *CFPlacement     `yaml:"placement,omitempty"`
 	Limits          *CFLimits        `yaml:"limits,omitempty"`
 }
@@ -199,37 +199,47 @@ type CFEnvironmentOverride struct {
 // ResolveEngine returns the effective Cloudflare runtime engine ("auto",
 // "nextserver", or "legacy"), honoring the NEXTDEPLOY_CF_ENGINE env override.
 func (c *CloudflareConfig) ResolveEngine() string {
-	if env := strings.ToLower(strings.TrimSpace(os.Getenv("NEXTDEPLOY_CF_ENGINE"))); env != "" {
-		switch env {
-		case "nextserver", "legacy", "auto":
-			return env
-		}
+	if env := normalizeEngine(os.Getenv("NEXTDEPLOY_CF_ENGINE")); env != "" {
+		return env
 	}
+
 	if c != nil {
-		switch strings.ToLower(strings.TrimSpace(c.Engine)) {
-		case "nextserver", "legacy", "auto":
-			return strings.ToLower(strings.TrimSpace(c.Engine))
+		if engine := normalizeEngine(c.Engine); engine != "" {
+			return engine
 		}
 	}
-	return "auto"
+
+	return cfAuto
+}
+
+// normalizeEngine returns raw trimmed and lowercased when it names a known
+// engine, or "" otherwise.
+func normalizeEngine(raw string) string {
+	engine := strings.ToLower(strings.TrimSpace(raw))
+	if isOneOf(engine, cfAuto, engineNextServer, engineLegacy) {
+		return engine
+	}
+
+	return ""
 }
 
 // CFObservability mirrors the Workers observability metadata. Enabled is a
 // pointer so "unset" can default to true while still allowing explicit false.
 type CFObservability struct {
-	Enabled          *bool   `yaml:"enabled,omitempty"`            // default true
-	HeadSamplingRate float64 `yaml:"head_sampling_rate,omitempty"` // 0..1, default 1
+	Enabled          *bool   `yaml:"enabled,omitempty"`            // default true.
+	HeadSamplingRate float64 `yaml:"head_sampling_rate,omitempty"` // 0..1, default 1.
 }
 
 // CFProtection is the request-protection spec compiled into the Worker's edge
 // guard. Empty/absent (or Enabled=false) means no guard is emitted.
 type CFProtection struct {
-	Enabled     bool         `yaml:"enabled,omitempty"`
-	PublicPaths []string     `yaml:"public_paths,omitempty"` // never guarded (globs, e.g. "/", "/login", "/api/webhooks/*")
+	Enabled bool `yaml:"enabled,omitempty"`
+	// PublicPaths are never guarded (globs, e.g. "/", "/login", "/api/webhooks/*").
+	PublicPaths []string     `yaml:"public_paths,omitempty"`
 	Auth        *CFAuth      `yaml:"auth,omitempty"`
 	RateLimit   *CFRateLimit `yaml:"rate_limit,omitempty"`
-	Allow       []string     `yaml:"allow,omitempty"` // IP allowlist (exact IP or CIDR); if set, only these pass
-	Deny        []string     `yaml:"deny,omitempty"`  // IP denylist (exact IP or CIDR)
+	Allow       []string     `yaml:"allow,omitempty"` // IP allowlist (exact IP or CIDR); if set, only these pass.
+	Deny        []string     `yaml:"deny,omitempty"`  // IP denylist (exact IP or CIDR).
 
 	// TrustForwardedFor lets the guard fall back to x-forwarded-for /
 	// x-real-ip when cf-connecting-ip is absent. Those headers are
@@ -245,33 +255,35 @@ type CFProtection struct {
 // by HMAC against a secret read from SecretEnv at runtime — no DB round-trip, so
 // it works the same whether the app uses D1 or a bring-your-own Postgres/MySQL.
 type CFAuth struct {
-	SecretEnv      string   `yaml:"secret_env,omitempty"`      // secret/env holding the signing key (default "AUTH_SECRET")
-	CookieName     string   `yaml:"cookie_name,omitempty"`     // session cookie name (default "session")
-	ProtectedPaths []string `yaml:"protected_paths,omitempty"` // require auth (globs); default = everything not public
-	LoginPath      string   `yaml:"login_path,omitempty"`      // unauthenticated redirect target (default "/login")
+	// SecretEnv names the secret/env holding the signing key (default "AUTH_SECRET").
+	SecretEnv      string   `yaml:"secret_env,omitempty"`
+	CookieName     string   `yaml:"cookie_name,omitempty"`     // session cookie name (default "session").
+	ProtectedPaths []string `yaml:"protected_paths,omitempty"` // require auth (globs); default = everything not public.
+	LoginPath      string   `yaml:"login_path,omitempty"`      // unauthenticated redirect target (default "/login").
 }
 
 // CFRateLimit configures KV-backed or native Cloudflare ratelimit binding per-IP rate limiting.
 type CFRateLimit struct {
-	KVBinding         string   `yaml:"kv_binding,omitempty"`          // KV binding name (default "RATE_LIMIT")
-	Binding           string   `yaml:"binding,omitempty"`             // Optional native CF ratelimit binding name (env.<Binding>.limit({ key }))
-	RequestsPerMinute int      `yaml:"requests_per_minute,omitempty"` // window allowance (default 60)
-	Paths             []string `yaml:"paths,omitempty"`               // limited paths (globs); default = all
+	KVBinding string `yaml:"kv_binding,omitempty"` // KV binding name (default "RATE_LIMIT").
+	// Binding is an optional native CF ratelimit binding name (env.<Binding>.limit({ key })).
+	Binding           string   `yaml:"binding,omitempty"`
+	RequestsPerMinute int      `yaml:"requests_per_minute,omitempty"` // window allowance (default 60).
+	Paths             []string `yaml:"paths,omitempty"`               // limited paths (globs); default = all.
 }
 
 type CFCustomDomain struct {
 	Hostname string `yaml:"hostname"`
-	ZoneID   string `yaml:"zone_id,omitempty"`   // optional; resolved from hostname if blank
-	ZoneName string `yaml:"zone_name,omitempty"` // optional zone domain name
+	ZoneID   string `yaml:"zone_id,omitempty"`   // optional; resolved from hostname if blank.
+	ZoneName string `yaml:"zone_name,omitempty"` // optional zone domain name.
 }
 
 type CFRoute struct {
-	Pattern string `yaml:"pattern"`        // e.g. "*.example.com/*"
-	Zone    string `yaml:"zone,omitempty"` // domain name; resolved to zone ID
+	Pattern string `yaml:"pattern"`        // e.g. "*.example.com/*".
+	Zone    string `yaml:"zone,omitempty"` // domain name; resolved to zone ID.
 }
 
 type CFTriggers struct {
-	Crons []string `yaml:"crons,omitempty"` // standard cron expressions
+	Crons []string `yaml:"crons,omitempty"` // standard cron expressions.
 }
 
 type CFBindings struct {
@@ -299,43 +311,43 @@ type CFBindings struct {
 // CFSecretStoreBinding binds env.<Name> to a secret stored in Cloudflare Secret
 // Store. The value is resolved at the edge from the store, never embedded here.
 type CFSecretStoreBinding struct {
-	Name       string `yaml:"name"`               // JS variable name
-	StoreID    string `yaml:"store_id,omitempty"` // Secret Store ID
-	Ref        string `yaml:"ref,omitempty"`      // OR: name of a store in resources.secrets_store
-	SecretName string `yaml:"secret_name"`        // name of the secret within the store
+	Name       string `yaml:"name"`               // JS variable name.
+	StoreID    string `yaml:"store_id,omitempty"` // Secret Store ID.
+	Ref        string `yaml:"ref,omitempty"`      // OR: name of a store in resources.secrets_store.
+	SecretName string `yaml:"secret_name"`        // name of the secret within the store.
 }
 
 type CFWorkflowBinding struct {
-	Name       string `yaml:"name"`                  // CF workflow name (e.g. "ingest-workflow")
-	Binding    string `yaml:"binding"`               // JS env var (e.g. "INGEST_WORKFLOW")
-	ClassName  string `yaml:"class_name"`            // Exported WorkflowEntrypoint class
-	ScriptName string `yaml:"script_name,omitempty"` // Defaults to current Worker
+	Name       string `yaml:"name"`                  // CF workflow name (e.g. "ingest-workflow").
+	Binding    string `yaml:"binding"`               // JS env var (e.g. "INGEST_WORKFLOW").
+	ClassName  string `yaml:"class_name"`            // Exported WorkflowEntrypoint class.
+	ScriptName string `yaml:"script_name,omitempty"` // Defaults to current Worker.
 }
 
 type CFImagesBinding struct {
-	Name string `yaml:"name"` // e.g. "IMAGES"
+	Name string `yaml:"name"` // e.g. "IMAGES".
 }
 
 type CFServiceBinding struct {
-	Name        string `yaml:"name"`                  // JS env var (e.g. "AUTH_SVC")
-	Service     string `yaml:"service"`               // Target Worker script name
-	Environment string `yaml:"environment,omitempty"` // Optional service environment
-	Entrypoint  string `yaml:"entrypoint,omitempty"`  // Optional named WorkerEntrypoint RPC class
+	Name        string `yaml:"name"`                  // JS env var (e.g. "AUTH_SVC").
+	Service     string `yaml:"service"`               // Target Worker script name.
+	Environment string `yaml:"environment,omitempty"` // Optional service environment.
+	Entrypoint  string `yaml:"entrypoint,omitempty"`  // Optional named WorkerEntrypoint RPC class.
 }
 
 type CFBrowserBinding struct {
-	Name string `yaml:"name"` // e.g. "BROWSER"
+	Name string `yaml:"name"` // e.g. "BROWSER".
 }
 
 type CFAnalyticsEngineBinding struct {
-	Name    string `yaml:"name"`    // JS env var (e.g. "METRICS")
-	Dataset string `yaml:"dataset"` // Analytics Engine dataset name
+	Name    string `yaml:"name"`    // JS env var (e.g. "METRICS").
+	Dataset string `yaml:"dataset"` // Analytics Engine dataset name.
 }
 
 type CFDispatchNamespaceBinding struct {
-	Name      string `yaml:"name"`                // JS env var (e.g. "TENANTS")
-	Namespace string `yaml:"namespace,omitempty"` // Explicit namespace name
-	Ref       string `yaml:"ref,omitempty"`       // OR: name of a resource in resources.dispatch_namespaces
+	Name      string `yaml:"name"`                // JS env var (e.g. "TENANTS").
+	Namespace string `yaml:"namespace,omitempty"` // Explicit namespace name.
+	Ref       string `yaml:"ref,omitempty"`       // OR: name of a resource in resources.dispatch_namespaces.
 }
 
 type CFMTLSBinding struct {
@@ -344,35 +356,35 @@ type CFMTLSBinding struct {
 }
 
 type CFRateLimiterBinding struct {
-	Name        string `yaml:"name"`         // JS env var (e.g. "API_LIMITER")
-	NamespaceID string `yaml:"namespace_id"` // Numeric rate limiter namespace ID
-	Limit       int    `yaml:"limit"`        // Requests per period
-	Period      int    `yaml:"period"`       // 10 or 60 seconds
+	Name        string `yaml:"name"`         // JS env var (e.g. "API_LIMITER").
+	NamespaceID string `yaml:"namespace_id"` // Numeric rate limiter namespace ID.
+	Limit       int    `yaml:"limit"`        // Requests per period.
+	Period      int    `yaml:"period"`       // 10 or 60 seconds.
 }
 
 type CFVersionMetadataBinding struct {
-	Name string `yaml:"name"` // e.g. "CF_VERSION_METADATA"
+	Name string `yaml:"name"` // e.g. "CF_VERSION_METADATA".
 }
 
 // CFD1Binding wires a D1 (serverless SQLite) database to env.<Name>. Mirrors
 // the Hyperdrive pattern: supply an explicit ID, or a Ref pointing at an entry
 // in resources.d1 that the provisioner creates and resolves to a UUID.
 type CFD1Binding struct {
-	Name string `yaml:"name"`          // JS variable name (e.g. "DB")
-	ID   string `yaml:"id,omitempty"`  // CF D1 database UUID
-	Ref  string `yaml:"ref,omitempty"` // OR: name of a resource in resources.d1
+	Name string `yaml:"name"`          // JS variable name (e.g. "DB").
+	ID   string `yaml:"id,omitempty"`  // CF D1 database UUID.
+	Ref  string `yaml:"ref,omitempty"` // OR: name of a resource in resources.d1.
 }
 
 type CFR2Binding struct {
-	Name   string `yaml:"name"`             // JS variable name (e.g. "ASSETS")
-	Bucket string `yaml:"bucket,omitempty"` // R2 bucket name; auto-derived if blank
-	Ref    string `yaml:"ref,omitempty"`    // OR: name of a resource in resources.r2
+	Name   string `yaml:"name"`             // JS variable name (e.g. "ASSETS").
+	Bucket string `yaml:"bucket,omitempty"` // R2 bucket name; auto-derived if blank.
+	Ref    string `yaml:"ref,omitempty"`    // OR: name of a resource in resources.r2.
 }
 
 type CFHyperdriveBinding struct {
-	Name string `yaml:"name"`          // JS variable name (e.g. "HYPERDRIVE_DB")
-	ID   string `yaml:"id,omitempty"`  // CF Hyperdrive config UUID
-	Ref  string `yaml:"ref,omitempty"` // OR: name of a resource in resources.hyperdrive
+	Name string `yaml:"name"`          // JS variable name (e.g. "HYPERDRIVE_DB").
+	ID   string `yaml:"id,omitempty"`  // CF Hyperdrive config UUID.
+	Ref  string `yaml:"ref,omitempty"` // OR: name of a resource in resources.hyperdrive.
 }
 
 type CFQueueBindings struct {
@@ -381,9 +393,9 @@ type CFQueueBindings struct {
 }
 
 type CFQueueProducer struct {
-	Name          string `yaml:"name"`                     // JS variable name
-	Queue         string `yaml:"queue"`                    // queue name
-	DeliveryDelay int    `yaml:"delivery_delay,omitempty"` // default delivery delay in seconds
+	Name          string `yaml:"name"`                     // JS variable name.
+	Queue         string `yaml:"queue"`                    // queue name.
+	DeliveryDelay int    `yaml:"delivery_delay,omitempty"` // default delivery delay in seconds.
 }
 
 // CFQueueConsumer is the consumer-side wiring; lives inside the Worker upload
@@ -393,40 +405,40 @@ type CFQueueConsumer struct {
 	Queue           string `yaml:"queue"`
 	MaxRetries      int    `yaml:"max_retries,omitempty"`
 	MaxBatchSize    int    `yaml:"max_batch_size,omitempty"`
-	MaxBatchTimeout int    `yaml:"max_batch_timeout,omitempty"` // seconds
-	MaxConcurrency  int    `yaml:"max_concurrency,omitempty"`   // max concurrent invocations
-	RetryDelay      int    `yaml:"retry_delay,omitempty"`       // seconds before retry
+	MaxBatchTimeout int    `yaml:"max_batch_timeout,omitempty"` // seconds.
+	MaxConcurrency  int    `yaml:"max_concurrency,omitempty"`   // max concurrent invocations.
+	RetryDelay      int    `yaml:"retry_delay,omitempty"`       // seconds before retry.
 	DeadLetterQueue string `yaml:"dead_letter_queue,omitempty"`
 }
 
 type CFVectorizeBinding struct {
-	Name           string `yaml:"name"`                 // JS variable name
-	Index          string `yaml:"index,omitempty"`      // Vectorize index name
-	IndexNameAlias string `yaml:"index_name,omitempty"` // Backward-compat alias normalized into Index
+	Name           string `yaml:"name"`                 // JS variable name.
+	Index          string `yaml:"index,omitempty"`      // Vectorize index name.
+	IndexNameAlias string `yaml:"index_name,omitempty"` // Backward-compat alias normalized into Index.
 }
 
 type CFAIBinding struct {
-	Name    string         `yaml:"name"`              // JS variable name (typically "AI")
-	Gateway *CFAIGatewayID `yaml:"gateway,omitempty"` // optional AI Gateway routing
+	Name    string         `yaml:"name"`              // JS variable name (typically "AI").
+	Gateway *CFAIGatewayID `yaml:"gateway,omitempty"` // optional AI Gateway routing.
 }
 
 type CFAIGatewayID struct {
-	ID string `yaml:"id"` // AI Gateway slug
+	ID string `yaml:"id"` // AI Gateway slug.
 }
 
 type CFDOBinding struct {
-	Name           string `yaml:"name"`                  // JS variable name
-	ClassName      string `yaml:"class,omitempty"`       // exported DO class
-	ClassNameAlias string `yaml:"class_name,omitempty"`  // Backward-compat alias normalized into ClassName
-	Script         string `yaml:"script,omitempty"`      // script name; defaults to self
-	ScriptAlias    string `yaml:"script_name,omitempty"` // Backward-compat alias normalized into Script
+	Name           string `yaml:"name"`                  // JS variable name.
+	ClassName      string `yaml:"class,omitempty"`       // exported DO class.
+	ClassNameAlias string `yaml:"class_name,omitempty"`  // Backward-compat alias normalized into ClassName.
+	Script         string `yaml:"script,omitempty"`      // script name; defaults to self.
+	ScriptAlias    string `yaml:"script_name,omitempty"` // Backward-compat alias normalized into Script.
 }
 
 type CFKVBinding struct {
 	Name        string `yaml:"name"`
-	NamespaceID string `yaml:"namespace_id,omitempty"` // explicit KV namespace UUID
-	IDAlias     string `yaml:"id,omitempty"`           // Backward-compat alias normalized into NamespaceID
-	Ref         string `yaml:"ref,omitempty"`          // OR: name of a resource in resources.kv
+	NamespaceID string `yaml:"namespace_id,omitempty"` // explicit KV namespace UUID.
+	IDAlias     string `yaml:"id,omitempty"`           // Backward-compat alias normalized into NamespaceID.
+	Ref         string `yaml:"ref,omitempty"`          // OR: name of a resource in resources.kv.
 }
 
 type CFPlainTextBinding struct {
@@ -473,17 +485,17 @@ type CFResources struct {
 }
 
 type CFR2Resource struct {
-	Name         string          `yaml:"name"`                    // Bucket name
-	Binding      string          `yaml:"binding,omitempty"`       // Shorthand: auto-binds env.<Binding>
-	LocationHint string          `yaml:"location_hint,omitempty"` // wnam | enam | weur | eeur | apac | oc
-	Jurisdiction string          `yaml:"jurisdiction,omitempty"`  // default | eu | fedramp
-	StorageClass string          `yaml:"storage_class,omitempty"` // Standard | InfrequentAccess
-	PublicDomain string          `yaml:"public_domain,omitempty"` // Custom R2 public domain
-	Zone         string          `yaml:"zone,omitempty"`          // Zone for public_domain
+	Name         string          `yaml:"name"`                    // Bucket name.
+	Binding      string          `yaml:"binding,omitempty"`       // Shorthand: auto-binds env.<Binding>.
+	LocationHint string          `yaml:"location_hint,omitempty"` // wnam | enam | weur | eeur | apac | oc.
+	Jurisdiction string          `yaml:"jurisdiction,omitempty"`  // default | eu | fedramp.
+	StorageClass string          `yaml:"storage_class,omitempty"` // Standard | InfrequentAccess.
+	PublicDomain string          `yaml:"public_domain,omitempty"` // Custom R2 public domain.
+	Zone         string          `yaml:"zone,omitempty"`          // Zone for public_domain.
 	CORS         []CFR2CORSRule  `yaml:"cors,omitempty"`
 	Lifecycle    []CFR2Lifecycle `yaml:"lifecycle,omitempty"`
-	Shared       bool            `yaml:"shared,omitempty"`  // Opt-in sharing across environments
-	Protect      bool            `yaml:"protect,omitempty"` // Never delete on `nextdeploy destroy`
+	Shared       bool            `yaml:"shared,omitempty"`  // Opt-in sharing across environments.
+	Protect      bool            `yaml:"protect,omitempty"` // Never delete on `nextdeploy destroy`.
 }
 
 type CFR2CORSRule struct {
@@ -508,36 +520,39 @@ type CFR2Lifecycle struct {
 // *.sql files not yet recorded in the _nextdeploy_migrations tracking table.
 // Forward-only, lexical order — compatible with drizzle-kit's numbered output.
 type CFD1Resource struct {
-	Name            string `yaml:"name"`                       // D1 database name
-	Binding         string `yaml:"binding,omitempty"`          // Shorthand: auto-binds env.<Binding>
-	MigrationsDir   string `yaml:"migrations_dir,omitempty"`   // dir of *.sql migrations to apply
-	LocationHint    string `yaml:"location_hint,omitempty"`    // optional primary region (e.g. "weur")
-	ReadReplication string `yaml:"read_replication,omitempty"` // "auto" | "disabled"
+	Name            string `yaml:"name"`                       // D1 database name.
+	Binding         string `yaml:"binding,omitempty"`          // Shorthand: auto-binds env.<Binding>.
+	MigrationsDir   string `yaml:"migrations_dir,omitempty"`   // dir of *.sql migrations to apply.
+	LocationHint    string `yaml:"location_hint,omitempty"`    // optional primary region (e.g. "weur").
+	ReadReplication string `yaml:"read_replication,omitempty"` // "auto" | "disabled".
 	Shared          bool   `yaml:"shared,omitempty"`
 	Protect         bool   `yaml:"protect,omitempty"`
 }
 
 type CFHyperdriveResource struct {
-	Name                  string               `yaml:"name"`                               // e.g. pesastream-db
-	Binding               string               `yaml:"binding,omitempty"`                  // Shorthand: auto-binds env.<Binding>
-	Origin                string               `yaml:"origin,omitempty"`                   // postgres://… (prefer origin_env)
-	OriginEnv             string               `yaml:"origin_env,omitempty"`               // env var name to read origin from
-	AccessClientIDEnv     string               `yaml:"access_client_id_env,omitempty"`     // Private Tunnel/Access origin
-	AccessClientSecretEnv string               `yaml:"access_client_secret_env,omitempty"` // Private Tunnel/Access secret
+	Name    string `yaml:"name"`              // e.g. pesastream-db.
+	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>.
+	Origin  string `yaml:"origin,omitempty"`  // postgres://… (prefer origin_env)
+	// OriginEnv is the env var name to read origin from.
+	OriginEnv string `yaml:"origin_env,omitempty"`
+	// AccessClientIDEnv names the env var with the Private Tunnel/Access client ID.
+	AccessClientIDEnv string `yaml:"access_client_id_env,omitempty"`
+	// AccessClientSecretEnv names the env var with the Private Tunnel/Access secret.
+	AccessClientSecretEnv string               `yaml:"access_client_secret_env,omitempty"`
 	Caching               *CFHyperdriveCaching `yaml:"caching,omitempty"`
 	Shared                bool                 `yaml:"shared,omitempty"`
 }
 
 type CFHyperdriveCaching struct {
 	Disabled             bool `yaml:"disabled,omitempty"`
-	MaxAge               int  `yaml:"max_age,omitempty"`                // seconds (default 60)
-	StaleWhileRevalidate int  `yaml:"stale_while_revalidate,omitempty"` // seconds (default 15)
+	MaxAge               int  `yaml:"max_age,omitempty"`                // seconds (default 60).
+	StaleWhileRevalidate int  `yaml:"stale_while_revalidate,omitempty"` // seconds (default 15).
 }
 
 type CFQueueResource struct {
-	Name          string `yaml:"name"`                     // whatsapp-inbound, whatsapp-inbound-dlq
-	Binding       string `yaml:"binding,omitempty"`        // Producer binding shorthand
-	DeliveryDelay int    `yaml:"delivery_delay,omitempty"` // default seconds
+	Name          string `yaml:"name"`                     // whatsapp-inbound, whatsapp-inbound-dlq.
+	Binding       string `yaml:"binding,omitempty"`        // Producer binding shorthand.
+	DeliveryDelay int    `yaml:"delivery_delay,omitempty"` // default seconds.
 	Shared        bool   `yaml:"shared,omitempty"`
 }
 
@@ -545,17 +560,17 @@ type CFQueueResource struct {
 // title if missing (titles are unique per account) and resolves a binding's
 // ref: to the resulting namespace UUID.
 type CFKVResource struct {
-	Name    string `yaml:"name"`              // KV namespace title (e.g. "app-rate-limit")
-	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>
+	Name    string `yaml:"name"`              // KV namespace title (e.g. "app-rate-limit").
+	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>.
 	Shared  bool   `yaml:"shared,omitempty"`
 	Protect bool   `yaml:"protect,omitempty"`
 }
 
 type CFVectorizeResource struct {
-	Name            string                 `yaml:"name"`              // openclaw-memory
-	Binding         string                 `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>
-	Dimensions      int                    `yaml:"dimensions"`        // immutable after create
-	Metric          string                 `yaml:"metric"`            // cosine|euclidean|dot-product; immutable
+	Name            string                 `yaml:"name"`              // openclaw-memory.
+	Binding         string                 `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>.
+	Dimensions      int                    `yaml:"dimensions"`        // immutable after create.
+	Metric          string                 `yaml:"metric"`            // cosine|euclidean|dot-product; immutable.
 	Description     string                 `yaml:"description,omitempty"`
 	MetadataIndexes []CFVectorizeMetaIndex `yaml:"metadata_indexes,omitempty"`
 	Shared          bool                   `yaml:"shared,omitempty"`
@@ -563,44 +578,44 @@ type CFVectorizeResource struct {
 
 type CFVectorizeMetaIndex struct {
 	PropertyName string `yaml:"property_name"`
-	Type         string `yaml:"type"` // string | number | boolean
+	Type         string `yaml:"type"` // string | number | boolean.
 }
 
 type CFAIGatewayResource struct {
-	Slug                  string `yaml:"slug"` // pesastream
+	Slug                  string `yaml:"slug"` // pesastream.
 	CacheTTL              int64  `yaml:"cache_ttl,omitempty"`
 	CollectLogs           *bool  `yaml:"collect_logs,omitempty"`
 	RateLimitingInterval  int64  `yaml:"rate_limiting_interval,omitempty"`
 	RateLimitingLimit     int64  `yaml:"rate_limiting_limit,omitempty"`
-	RateLimitingTechnique string `yaml:"rate_limiting_technique,omitempty"` // fixed | sliding
+	RateLimitingTechnique string `yaml:"rate_limiting_technique,omitempty"` // fixed | sliding.
 	Authentication        bool   `yaml:"authentication,omitempty"`
 	Shared                bool   `yaml:"shared,omitempty"`
 }
 
 type CFSecretsStoreResource struct {
 	Name    string            `yaml:"name"`
-	Secrets map[string]string `yaml:"secrets,omitempty"` // secret_name -> env_var_name to sync from
+	Secrets map[string]string `yaml:"secrets,omitempty"` // secret_name -> env_var_name to sync from.
 	Shared  bool              `yaml:"shared,omitempty"`
 }
 
 type CFDispatchNamespaceResource struct {
 	Name    string `yaml:"name"`
-	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>
+	Binding string `yaml:"binding,omitempty"` // Shorthand: auto-binds env.<Binding>.
 	Shared  bool   `yaml:"shared,omitempty"`
 }
 
 type CFDNSRecord struct {
-	Zone     string `yaml:"zone"`               // zone name (e.g. "example.com")
-	Name     string `yaml:"name"`               // "@" for apex, "*" for wildcard, or full FQDN
-	Type     string `yaml:"type"`               // A | AAAA | CNAME | TXT | MX | CAA | NS | SRV
-	Content  string `yaml:"content"`            // value
-	TTL      int    `yaml:"ttl,omitempty"`      // seconds; 1 = auto
-	Proxied  bool   `yaml:"proxied,omitempty"`  // CF orange-cloud
-	Priority *int   `yaml:"priority,omitempty"` // MX / SRV priority
+	Zone     string `yaml:"zone"`               // zone name (e.g. "example.com").
+	Name     string `yaml:"name"`               // "@" for apex, "*" for wildcard, or full FQDN.
+	Type     string `yaml:"type"`               // A | AAAA | CNAME | TXT | MX | CAA | NS | SRV.
+	Content  string `yaml:"content"`            // value.
+	TTL      int    `yaml:"ttl,omitempty"`      // seconds; 1 = auto.
+	Proxied  bool   `yaml:"proxied,omitempty"`  // CF orange-cloud.
+	Priority *int   `yaml:"priority,omitempty"` // MX / SRV priority.
 }
 
 type CFZoneSettings struct {
-	Zone string `yaml:"zone"` // zone name (e.g. "example.com")
+	Zone string `yaml:"zone"` // zone name (e.g. "example.com").
 	// MinTTL lowers the TTL of every existing DNS record in the zone whose
 	// current TTL is higher than this value. Used during cutovers to reduce
 	// DNS propagation time. Records with TTL=1 (CF "automatic") are skipped.
@@ -610,25 +625,29 @@ type CFZoneSettings struct {
 }
 
 type WebServer struct {
-	Type          string `yaml:"type"`
-	ConfigPath    string `yaml:"config_path,omitempty"`
-	SSL_Enabled   bool   `yaml:"ssl_enabled,omitempty"`
-	SSL_Cert_Path string `yaml:"ssl_cert_path,omitempty"`
-	SSL_Key_Path  string `yaml:"ssl_key_path,omitempty"`
+	Type        string `yaml:"type"`
+	ConfigPath  string `yaml:"config_path,omitempty"`
+	SSLEnabled  bool   `yaml:"ssl_enabled,omitempty"`
+	SSLCertPath string `yaml:"ssl_cert_path,omitempty"`
+	SSLKeyPath  string `yaml:"ssl_key_path,omitempty"`
 }
+
 type SSLConfig struct {
-	Domain      string `yaml:"domain"`
-	Email       string `yaml:"email"`
-	Staging     bool   `yaml:"staging"`
-	Wildcard    bool   `yaml:"wildcard"`
-	DNSProvider string `yaml:"dns_provider"`
-	Force       bool   `yaml:"force"`
-	SSL         struct {
-		Enabled   bool   `yaml:"enabled"`
-		Provider  string `yaml:"provider"`
-		Email     string `yaml:"email"`
-		AutoRenew bool   `yaml:"auto_renew"`
-	} `yaml:"ssl"`
+	Domain      string      `yaml:"domain"`
+	Email       string      `yaml:"email"`
+	Staging     bool        `yaml:"staging"`
+	Wildcard    bool        `yaml:"wildcard"`
+	DNSProvider string      `yaml:"dns_provider"`
+	Force       bool        `yaml:"force"`
+	SSL         SSLSettings `yaml:"ssl"`
+}
+
+// SSLSettings is the ssl_config.ssl block.
+type SSLSettings struct {
+	Enabled   bool   `yaml:"enabled"`
+	Provider  string `yaml:"provider"`
+	Email     string `yaml:"email"`
+	AutoRenew bool   `yaml:"auto_renew"`
 }
 
 type CloudProviderStruct struct {
@@ -637,8 +656,8 @@ type CloudProviderStruct struct {
 	// #nosec G117
 	AccessKey string `yaml:"access_key,omitempty"`
 	SecretKey string `yaml:"secret_key,omitempty"`
-	Profile   string `yaml:"profile,omitempty"`    // AWS CLI profile name
-	AccountID string `yaml:"account_id,omitempty"` // Cloudflare Account ID
+	Profile   string `yaml:"profile,omitempty"`    // AWS CLI profile name.
+	AccountID string `yaml:"account_id,omitempty"` // Cloudflare Account ID.
 }
 type ServerConfig struct {
 	WebServer *WebServer `yaml:"web_server,omitempty"`
@@ -673,16 +692,17 @@ type AppConfig struct {
 }
 
 type GoSidecarConfig struct {
-	Enabled           bool  `yaml:"enabled" json:"enabled"`
-	ImageOptimization *bool `yaml:"image_optimization,omitempty" json:"image_optimization,omitempty"`
-	MaxImageWorkers   int   `yaml:"max_image_workers,omitempty" json:"max_image_workers,omitempty"`
-	ISRCache          *bool `yaml:"isr_cache,omitempty" json:"isr_cache,omitempty"`
+	Enabled           bool  `json:"enabled"                      yaml:"enabled"`
+	ImageOptimization *bool `json:"image_optimization,omitempty" yaml:"image_optimization,omitempty"`
+	MaxImageWorkers   int   `json:"max_image_workers,omitempty"  yaml:"max_image_workers,omitempty"`
+	ISRCache          *bool `json:"isr_cache,omitempty"          yaml:"isr_cache,omitempty"`
 }
 
 func (g *GoSidecarConfig) ISRCacheEnabled() bool {
 	if g == nil || !g.Enabled {
 		return false
 	}
+
 	return g.ISRCache == nil || *g.ISRCache
 }
 
@@ -690,18 +710,24 @@ func (g *GoSidecarConfig) ImageOptEnabled() bool {
 	if g == nil || !g.Enabled {
 		return false
 	}
+
 	return g.ImageOptimization == nil || *g.ImageOptimization
 }
 
+// Image-optimizer worker pool bounds for GoSidecarConfig.Workers.
+const (
+	defaultImageWorkers = 4
+	maxImageWorkers     = 64
+)
+
+// Workers returns the image-optimizer pool size: MaxImageWorkers clamped to
+// maxImageWorkers, or defaultImageWorkers when unset.
 func (g *GoSidecarConfig) Workers() int {
 	if g == nil || g.MaxImageWorkers <= 0 {
-		return 4
+		return defaultImageWorkers
 	}
 
-	if g.MaxImageWorkers > 64 {
-		return 64
-	}
-	return g.MaxImageWorkers
+	return min(g.MaxImageWorkers, maxImageWorkers)
 }
 
 func (cfg *NextDeployConfig) ResolveGoSidecar() *GoSidecarConfig {
@@ -712,6 +738,7 @@ func (cfg *NextDeployConfig) ResolveGoSidecar() *GoSidecarConfig {
 	if cfg.App.GoSidecar != nil {
 		return cfg.App.GoSidecar
 	}
+
 	return cfg.GoSidecar
 }
 
@@ -741,16 +768,36 @@ type DomainConfig struct {
 // block form, keeping older configs valid.
 func (d *DomainConfig) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind == yaml.ScalarNode {
-		return value.Decode(&d.Name)
+		return decodeNode(value, &d.Name)
 	}
-	type rawDomain DomainConfig // alias avoids recursing into this method
+
+	type rawDomain DomainConfig // alias avoids recursing into this method.
+
 	var raw rawDomain
-	if err := value.Decode(&raw); err != nil {
+
+	err := decodeNode(value, &raw)
+	if err != nil {
 		return err
 	}
+
 	*d = DomainConfig(raw)
+
 	return nil
 }
+
+// decodeNode decodes value into out, returning yaml's error unchanged.
+func decodeNode(value *yaml.Node, out any) error {
+	// yaml.v3 type-asserts an unmarshaler's error to *yaml.TypeError (not
+	// errors.As) to merge it with sibling field errors; wrapping it would turn
+	// a collected type error into a hard abort.
+	return value.Decode(out) //nolint:wrapcheck // yaml.v3 needs the bare *yaml.TypeError, see above.
+}
+
+// Compile-time checks that DomainConfig keeps its custom YAML form.
+var (
+	_ yaml.Marshaler   = (*DomainConfig)(nil)
+	_ yaml.Unmarshaler = (*DomainConfig)(nil)
+)
 
 // MarshalYAML emits the compact scalar form when only the name is set, so
 // simple configs round-trip cleanly instead of expanding into a block.
@@ -758,7 +805,9 @@ func (d DomainConfig) MarshalYAML() (any, error) {
 	if d.Provider == "" && d.DNS == "" && d.Zone == "" {
 		return d.Name, nil
 	}
+
 	type rawDomain DomainConfig
+
 	return rawDomain(d), nil
 }
 
@@ -770,17 +819,17 @@ func (d DomainConfig) MarshalYAML() (any, error) {
 //   - MemoryMax:  hard cap, e.g. "1G" / "512M" (OOM-killed past this)
 //   - MemoryHigh: soft throttle, e.g. "800M" (reclaim pressure, not a kill)
 type ResourceLimits struct {
-	CPUQuota   string `yaml:"cpu_quota,omitempty"`
-	MemoryMax  string `yaml:"memory_max,omitempty"`
-	MemoryHigh string `yaml:"memory_high,omitempty"`
+	CPUQuota   string `json:"CPUQuota"   yaml:"cpu_quota,omitempty"`
+	MemoryMax  string `json:"MemoryMax"  yaml:"memory_max,omitempty"`
+	MemoryHigh string `json:"MemoryHigh" yaml:"memory_high,omitempty"`
 }
 
 // These values are written verbatim into a systemd unit, so the grammar is
 // intentionally strict — anything outside it (newlines, extra directives) is
 // rejected before it can reach the unit file.
 var (
-	cpuQuotaPattern = regexp.MustCompile(`^[1-9][0-9]*%$`)
-	memoryPattern   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?([KMGT])?$`)
+	cpuQuotaPattern = regexp.MustCompile(`^[1-9]\d*%$`)
+	memoryPattern   = regexp.MustCompile(`^\d+(\.\d+)?([KMGT])?$`)
 )
 
 // Validate rejects values that don't match systemd's resource-control grammar.
@@ -790,15 +839,22 @@ func (r *ResourceLimits) Validate() error {
 	if r == nil {
 		return nil
 	}
+
 	if r.CPUQuota != "" && !cpuQuotaPattern.MatchString(r.CPUQuota) {
-		return fmt.Errorf("resources.cpu_quota %q invalid: want a percentage like \"80%%\"", r.CPUQuota)
+		return newConfigError(ErrInvalidResourceLimits,
+			"resources.cpu_quota %q invalid: want a percentage like \"80%%\"", r.CPUQuota)
 	}
+
 	if r.MemoryMax != "" && !memoryPattern.MatchString(r.MemoryMax) {
-		return fmt.Errorf("resources.memory_max %q invalid: want a size like \"1G\" or \"512M\"", r.MemoryMax)
+		return newConfigError(ErrInvalidResourceLimits,
+			"resources.memory_max %q invalid: want a size like \"1G\" or \"512M\"", r.MemoryMax)
 	}
+
 	if r.MemoryHigh != "" && !memoryPattern.MatchString(r.MemoryHigh) {
-		return fmt.Errorf("resources.memory_high %q invalid: want a size like \"800M\"", r.MemoryHigh)
+		return newConfigError(ErrInvalidResourceLimits,
+			"resources.memory_high %q invalid: want a size like \"800M\"", r.MemoryHigh)
 	}
+
 	return nil
 }
 
@@ -867,7 +923,6 @@ type SecretsConfig struct {
 	Files    []SecretFile   `yaml:"files,omitempty"`
 	Project  string         `yaml:"project,omitempty"`
 	Config   string         `yaml:"config,omitempty"`
-	token    string         `yaml:"token,omitempty"`
 }
 
 type DopplerConfig struct {
@@ -948,7 +1003,8 @@ func SaveConfig(path string, cfg *NextDeployConfig) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	err = os.WriteFile(path, data, configFileMode)
+	if err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
@@ -961,17 +1017,18 @@ func (cfg *NextDeployConfig) ResolveTargetType(metaTarget string) string {
 	if cfg.TargetType != "" {
 		return cfg.TargetType
 	}
+
 	if cfg.Target != "" {
 		return cfg.Target
 	}
-	// If serverless block is present, assume serverless
+	// If serverless block is present, assume serverless.
 	if cfg.Serverless != nil {
-		return "serverless"
+		return targetServerless
 	}
-	// Fallback to metadata if provided
+	// Fallback to metadata if provided.
 	if metaTarget != "" {
 		return metaTarget
 	}
-	// Default to VPS
+	// Default to VPS.
 	return "vps"
 }

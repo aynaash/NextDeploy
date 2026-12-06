@@ -1,5 +1,5 @@
 // Package palette is the single source of truth for NextDeploy's terminal
-// colours. The values mirror the website palette in frontend/app/brand.css:
+// colors. The values mirror the website palette in frontend/app/brand.css:
 // warm graphite with an amber "phosphor terminal" accent and sage for success.
 // Keep the two in sync when either changes.
 //
@@ -9,7 +9,7 @@
 //   - Otherwise codes are only emitted when stderr is a terminal, so logs piped
 //     to a file, CI, or an AI agent stay plain text.
 //   - COLORTERM=truecolor|24bit selects 24-bit escapes (\033[38;2;R;G;Bm);
-//     otherwise the 256-colour fallback (\033[38;5;Nm) is used.
+//     otherwise the 256-color fallback (\033[38;5;Nm) is used.
 package palette
 
 import (
@@ -22,12 +22,28 @@ import (
 	"golang.org/x/term"
 )
 
-// Color is a palette entry with a truecolor value and a 256-colour fallback.
+// Color is a palette entry with a truecolor value and a 256-color fallback.
 type Color struct {
 	R, G, B uint8
-	Index   uint8 // xterm 256-colour fallback
+	Index   uint8 // xterm 256-color fallback.
 }
 
+// SGR parameters for extended colors: 38/48 select foreground/background,
+// followed by 2 (truecolor R;G;B) or 5 (256-color index).
+const (
+	sgrForeground = 38
+	sgrBackground = 48
+	sgrTruecolor  = 2
+	sgr256Color   = 5
+)
+
+// truecolorAttrCount is how many attributes a truecolor foreground takes.
+const truecolorAttrCount = 5
+
+// The palette entries are package-level values so callers can write
+// palette.Amber.FG(); a struct cannot be a constant.
+//
+//nolint:gochecknoglobals // read-only palette entries, the package's public API; never reassigned.
 var (
 	// Amber is the primary accent: titles, commands, highlights, [APP].
 	Amber = Color{255, 182, 39, 214}
@@ -45,57 +61,48 @@ var (
 	Dim = Color{88, 88, 88, 240}
 )
 
-// Enabled reports whether colour output is allowed: NO_COLOR is unset, and
+// Enabled reports whether color output is allowed: NO_COLOR is unset, and
 // either FORCE_COLOR is set or stderr is a terminal.
 func Enabled() bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
+
 	if v := os.Getenv("FORCE_COLOR"); v != "" && v != "0" {
 		return true
 	}
+
 	return stderrIsTerminal()
 }
 
-var (
-	ttyOnce sync.Once
-	ttyVal  bool
-)
+// stderrIsTerminal reports whether stderr is a terminal. It is checked once
+// per process: stderr does not change, and this runs for every color code.
+//
+//nolint:gochecknoglobals // process-wide memo of an immutable fact; a sync.OnceValue must be package-level.
+var stderrIsTerminal = sync.OnceValue(func() bool {
+	return term.IsTerminal(int(os.Stderr.Fd()))
+})
 
-func stderrIsTerminal() bool {
-	ttyOnce.Do(func() { ttyVal = term.IsTerminal(int(os.Stderr.Fd())) })
-	return ttyVal
-}
-
-// Truecolor reports whether the terminal advertises 24-bit colour support.
+// Truecolor reports whether the terminal advertises 24-bit color support.
 func Truecolor() bool {
 	switch strings.ToLower(os.Getenv("COLORTERM")) {
 	case "truecolor", "24bit":
 		return true
 	}
+
 	return false
 }
 
-func (c Color) seq(base int) string {
-	if !Enabled() {
-		return ""
-	}
-	if Truecolor() {
-		return fmt.Sprintf("\033[%d;2;%d;%d;%dm", base, c.R, c.G, c.B)
-	}
-	return fmt.Sprintf("\033[%d;5;%dm", base, c.Index)
-}
-
 // FG returns the foreground escape sequence for c, or "" when NO_COLOR is set.
-func (c Color) FG() string { return c.seq(38) }
+func (c Color) FG() string { return c.seq(sgrForeground) }
 
 // BG returns the background escape sequence for c, or "" when NO_COLOR is set.
-func (c Color) BG() string { return c.seq(48) }
+func (c Color) BG() string { return c.seq(sgrBackground) }
 
 // BoldFG returns Bold followed by the foreground sequence for c.
 func (c Color) BoldFG() string { return Bold() + c.FG() }
 
-// Wrap returns s coloured with c and terminated by Reset.
+// Wrap returns s colored with c and terminated by Reset.
 func (c Color) Wrap(s string) string { return c.FG() + s + Reset() }
 
 // Attrs returns fatih/color attributes for c's foreground, followed by extra.
@@ -103,13 +110,15 @@ func (c Color) Wrap(s string) string { return c.FG() + s + Reset() }
 // 38;2;R;G;B. fatih itself handles NO_COLOR and non-TTY output, so these
 // attributes are returned regardless of NO_COLOR.
 func (c Color) Attrs(extra ...color.Attribute) []color.Attribute {
-	var a []color.Attribute
+	attrs := make([]color.Attribute, 0, truecolorAttrCount+len(extra))
 	if Truecolor() {
-		a = []color.Attribute{38, 2, color.Attribute(c.R), color.Attribute(c.G), color.Attribute(c.B)}
+		attrs = append(attrs, sgrForeground, sgrTruecolor,
+			color.Attribute(c.R), color.Attribute(c.G), color.Attribute(c.B))
 	} else {
-		a = []color.Attribute{38, 5, color.Attribute(c.Index)}
+		attrs = append(attrs, sgrForeground, sgr256Color, color.Attribute(c.Index))
 	}
-	return append(a, extra...)
+
+	return append(attrs, extra...)
 }
 
 // New returns a *color.Color using c's foreground plus any extra attributes.
@@ -117,10 +126,25 @@ func (c Color) New(extra ...color.Attribute) *color.Color {
 	return color.New(c.Attrs(extra...)...)
 }
 
+// seq returns the SGR escape selecting c for base (sgrForeground or
+// sgrBackground), or "" when color is disabled.
+func (c Color) seq(base int) string {
+	if !Enabled() {
+		return ""
+	}
+
+	if Truecolor() {
+		return fmt.Sprintf("\033[%d;%d;%d;%d;%dm", base, sgrTruecolor, c.R, c.G, c.B)
+	}
+
+	return fmt.Sprintf("\033[%d;%d;%dm", base, sgr256Color, c.Index)
+}
+
 func code(s string) string {
 	if !Enabled() {
 		return ""
 	}
+
 	return s
 }
 

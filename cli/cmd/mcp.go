@@ -17,27 +17,38 @@ import (
 	"sync"
 	"time"
 
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/agenttrace"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
 
-var mcpCmd = &cobra.Command{
-	Use:   "mcp",
-	Short: "Start the Model Context Protocol (MCP) server or configure clients",
-	Long: "Runs the NextDeploy Model Context Protocol (MCP) server over stdio for AI coding agents " +
-		"(Claude Code, Cursor, Antigravity IDE, Windsurf). Deploy tools run the real nextdeploy CLI " +
-		"as a child process, so they do exactly what the matching CLI command does.",
-	Run: func(cmd *cobra.Command, args []string) {
-		// Run by hand, the server just waits for JSON-RPC on stdin and looks
-		// frozen. Say so on stderr; stdout stays clean for the protocol.
-		if term.IsTerminal(int(os.Stdin.Fd())) {
-			fmt.Fprintln(os.Stderr, mcpTerminalHint)
-		}
-		newMCPServer(os.Stdout).serve(os.Stdin)
-	},
+// newMCPCmd returns a fresh `mcp` command with its `init` subcommand.
+func newMCPCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   cmdMCP,
+		Short: "Start the Model Context Protocol (MCP) server or configure clients",
+		Long: "Runs the NextDeploy Model Context Protocol (MCP) server over stdio for AI coding agents " +
+			"(Claude Code, Cursor, Antigravity IDE, Windsurf). Deploy tools run the real nextdeploy CLI " +
+			"as a child process, so they do exactly what the matching CLI command does.",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			// Run by hand, the server just waits for JSON-RPC on stdin and looks
+			// frozen. Say so on stderr; stdout stays clean for the protocol.
+			if term.IsTerminal(int(os.Stdin.Fd())) {
+				fmt.Fprintln(os.Stderr, mcpTerminalHint)
+			}
+
+			newMCPServer(os.Stdout).serve(os.Stdin)
+
+			return nil
+		},
+	}
+
+	cmd.AddCommand(newMCPInitCmd())
+
+	return cmd
 }
 
 const mcpTerminalHint = `NextDeploy MCP server is running and waiting for an AI client on stdin.
@@ -45,22 +56,47 @@ You don't run this by hand: Claude Code, Cursor or another MCP client starts it 
 To set that up, run: nextdeploy mcp init
 Press Ctrl+C to stop.`
 
-var mcpInitCmd = &cobra.Command{
-	Use:   "init",
-	Short: "Scaffold MCP configuration for Claude Code, Cursor, Claude Desktop, or Antigravity IDE",
-	Run: func(cmd *cobra.Command, args []string) {
-		client, _ := cmd.Flags().GetString("client")
-		scaffoldMCPConfig(client)
-	},
+// Clients `nextdeploy mcp init --client` knows how to configure.
+const (
+	mcpClientAll         = "all"
+	mcpClientClaudeCode  = "claude-code"
+	mcpClientCursor      = "cursor"
+	mcpClientAntigravity = "antigravity"
+	mcpClientClaude      = "claude" // Claude Desktop.
+)
+
+// newMCPInitCmd returns a fresh `mcp init` command. Each call has its own
+// --client value.
+func newMCPInitCmd() *cobra.Command {
+	var client string
+
+	cmd := &cobra.Command{
+		Use:   cmdInit,
+		Short: "Scaffold MCP configuration for Claude Code, Cursor, Claude Desktop, or Antigravity IDE",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			scaffoldMCPConfig(client)
+
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVarP(&client, "client", "c", mcpClientAll,
+		"Client to configure: claude-code, cursor, claude (Desktop), antigravity, or all")
+
+	return cmd
 }
 
-func init() {
-	mcpInitCmd.Flags().StringP("client", "c", "all", "Client to configure: claude-code, cursor, claude (Desktop), antigravity, or all")
-	mcpCmd.AddCommand(mcpInitCmd)
-	rootCmd.AddCommand(mcpCmd)
-}
+// ─── JSON-RPC 2.0 types ──────────────────────────────────────────────────────.
 
-// ─── JSON-RPC 2.0 types ──────────────────────────────────────────────────────
+// mcpJSONRPCVersion is the only JSON-RPC version MCP speaks.
+const mcpJSONRPCVersion = "2.0"
+
+// JSON-RPC 2.0 error codes.
+const (
+	mcpCodeParseError     = -32700
+	mcpCodeMethodNotFound = -32601
+	mcpCodeInvalidParams  = -32602
+)
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -78,14 +114,14 @@ func (r *rpcRequest) isNotification() bool {
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
-	Result  interface{}     `json:"result,omitempty"`
+	Result  any             `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
 type rpcError struct {
-	Code    int         `json:"code"`
-	Message string      `json:"message"`
-	Data    interface{} `json:"data,omitempty"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 type mcpToolAnnotations struct {
@@ -99,7 +135,7 @@ type mcpToolAnnotations struct {
 type mcpTool struct {
 	Name        string              `json:"name"`
 	Description string              `json:"description"`
-	InputSchema interface{}         `json:"inputSchema"`
+	InputSchema any                 `json:"inputSchema"`
 	Annotations *mcpToolAnnotations `json:"annotations,omitempty"`
 }
 
@@ -113,11 +149,35 @@ type mcpToolResult struct {
 	IsError bool         `json:"isError,omitempty"`
 }
 
-// Protocol versions this server speaks, newest first. On initialize we echo
-// the client's version if we support it, otherwise offer our newest.
-var mcpSupportedProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+// mcpSupportedProtocolVersions lists the protocol versions this server
+// speaks, newest first. On initialize we echo the client's version if we
+// support it, otherwise offer our newest.
+func mcpSupportedProtocolVersions() []string {
+	return []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+}
 
-// ─── Server ──────────────────────────────────────────────────────────────────
+// ─── Server ──────────────────────────────────────────────────────────────────.
+
+// mcpMaxLineBytes is the read buffer for one newline-delimited message.
+const mcpMaxLineBytes = 1 << 20
+
+// mcpContentLengthHeader starts an LSP-style framed message.
+const mcpContentLengthHeader = "Content-Length:"
+
+// Keys of the JSON objects this server returns.
+const (
+	mcpKeyName    = "name"
+	mcpKeyVersion = "version"
+	mcpKeyTools   = "tools"
+	mcpKeyStatus  = "status"
+	mcpKeyHealthy = "healthy"
+	mcpKeyBrief   = "brief"
+	mcpKeyCommand = "command"
+	mcpKeyPlan    = "plan"
+)
+
+// mcpServerName is the server's name in serverInfo and in client configs.
+const mcpServerName = "nextdeploy"
 
 type mcpServer struct {
 	outMu sync.Mutex
@@ -133,19 +193,23 @@ type mcpServer struct {
 
 func newMCPServer(out io.Writer) *mcpServer {
 	return &mcpServer{
-		out:      out,
-		inflight: map[string]context.CancelFunc{},
-		runCLI:   runNextdeployCLI,
+		outMu:      sync.Mutex{},
+		out:        out,
+		inflightMu: sync.Mutex{},
+		inflight:   map[string]context.CancelFunc{},
+		wg:         sync.WaitGroup{},
+		runCLI:     runNextdeployCLI,
 	}
 }
 
 func (s *mcpServer) serve(in io.Reader) {
-	reader := bufio.NewReaderSize(in, 1<<20)
+	reader := bufio.NewReaderSize(in, mcpMaxLineBytes)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
 			s.handleLine(reader, line)
 		}
+
 		if err != nil {
 			break
 		}
@@ -158,272 +222,500 @@ func (s *mcpServer) handleLine(reader *bufio.Reader, line []byte) {
 	msg := bytes.TrimSpace(line)
 
 	// Tolerate LSP-style Content-Length framing from older clients.
-	if bytes.HasPrefix(msg, []byte("Content-Length:")) {
-		n, convErr := strconv.Atoi(strings.TrimSpace(string(msg[len("Content-Length:"):])))
-		for {
-			header, err := reader.ReadString('\n')
-			if err != nil || strings.TrimSpace(header) == "" {
-				break
-			}
-		}
-		if convErr != nil || n <= 0 {
-			s.sendError(nil, -32700, "Parse error: bad Content-Length header")
+	if bytes.HasPrefix(msg, []byte(mcpContentLengthHeader)) {
+		framed, ok := s.readFramedMessage(reader, msg)
+		if !ok {
 			return
 		}
-		buf := make([]byte, n)
-		if _, err := io.ReadFull(reader, buf); err != nil {
-			s.sendError(nil, -32700, "Parse error: "+err.Error())
-			return
-		}
-		msg = bytes.TrimSpace(buf)
+
+		msg = framed
 	}
 
 	var req rpcRequest
-	if err := json.Unmarshal(msg, &req); err != nil {
-		s.sendError(nil, -32700, "Parse error: "+err.Error())
+
+	err := json.Unmarshal(msg, &req)
+	if err != nil {
+		s.sendError(nil, mcpCodeParseError, "Parse error: "+err.Error())
+
 		return
 	}
+
 	s.handleRequest(&req)
+}
+
+// readFramedMessage reads the body of a Content-Length framed message whose
+// first header line is header. On failure it has already replied with a
+// parse error and returns false.
+func (s *mcpServer) readFramedMessage(reader *bufio.Reader, header []byte) ([]byte, bool) {
+	length, convErr := strconv.Atoi(strings.TrimSpace(string(header[len(mcpContentLengthHeader):])))
+
+	mcpSkipHeaders(reader)
+
+	if convErr != nil || length <= 0 {
+		s.sendError(nil, mcpCodeParseError, "Parse error: bad Content-Length header")
+
+		return nil, false
+	}
+
+	buf := make([]byte, length)
+
+	_, err := io.ReadFull(reader, buf)
+	if err != nil {
+		s.sendError(nil, mcpCodeParseError, "Parse error: "+err.Error())
+
+		return nil, false
+	}
+
+	return bytes.TrimSpace(buf), true
+}
+
+// mcpSkipHeaders consumes the remaining header lines, up to and including the
+// blank line that ends them.
+func mcpSkipHeaders(reader *bufio.Reader) {
+	for {
+		header, err := reader.ReadString('\n')
+		if err != nil || strings.TrimSpace(header) == "" {
+			return
+		}
+	}
 }
 
 func (s *mcpServer) write(resp rpcResponse) {
 	if resp.ID == nil {
 		resp.ID = json.RawMessage("null")
 	}
+
 	data, err := json.Marshal(resp)
 	if err != nil {
 		return
 	}
+
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
-	_, _ = s.out.Write(append(data, '\n'))
+
+	_, err = s.out.Write(append(data, '\n'))
+	if err != nil {
+		// stdout is the protocol channel, so the failure can only be reported
+		// on stderr, which MCP clients show as the server log.
+		fmt.Fprintf(os.Stderr, "nextdeploy mcp: write response: %v\n", err)
+	}
 }
 
-func (s *mcpServer) sendResult(id json.RawMessage, result interface{}) {
-	s.write(rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
+func (s *mcpServer) sendResult(id json.RawMessage, result any) {
+	s.write(rpcResponse{JSONRPC: mcpJSONRPCVersion, ID: id, Result: result, Error: nil})
 }
 
 func (s *mcpServer) sendError(id json.RawMessage, code int, message string) {
-	s.write(rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: message}})
+	s.write(rpcResponse{
+		JSONRPC: mcpJSONRPCVersion,
+		ID:      id,
+		Result:  nil,
+		Error:   &rpcError{Code: code, Message: message, Data: nil},
+	})
 }
 
 func (s *mcpServer) handleRequest(req *rpcRequest) {
 	if req.isNotification() {
 		s.handleNotification(req)
+
 		return
 	}
 
 	switch req.Method {
 	case "initialize":
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		version := mcpSupportedProtocolVersions[0]
-		for _, v := range mcpSupportedProtocolVersions {
-			if v == p.ProtocolVersion {
-				version = v
-				break
-			}
-		}
-		s.sendResult(req.ID, map[string]interface{}{
-			"protocolVersion": version,
-			"capabilities": map[string]interface{}{
-				"tools": map[string]interface{}{},
-			},
-			"serverInfo": map[string]interface{}{
-				"name":    "nextdeploy",
-				"version": shared.Version,
-			},
-			"instructions": "Use nextdeploy_plan before nextdeploy_ship. Ship to a named preview environment first. " +
-				"Production ship and rollback need confirm_production=true, and only after the user has approved it. " +
-				"Confirm every deploy with nextdeploy_status.",
-		})
+		s.handleInitialize(req)
 
 	case "ping":
-		s.sendResult(req.ID, map[string]interface{}{})
+		s.sendResult(req.ID, map[string]any{})
 
 	case "tools/list":
-		s.sendResult(req.ID, map[string]interface{}{"tools": getMCPTools()})
+		s.sendResult(req.ID, map[string]any{mcpKeyTools: getMCPTools()})
 
 	case "tools/call":
-		// Run tool calls concurrently so a long ship doesn't block pings
-		// or cancellation.
-		ctx, cancel := context.WithCancel(context.Background())
-		key := string(req.ID)
-		s.inflightMu.Lock()
-		s.inflight[key] = cancel
-		s.inflightMu.Unlock()
-
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer func() {
-				s.inflightMu.Lock()
-				delete(s.inflight, key)
-				s.inflightMu.Unlock()
-				cancel()
-			}()
-			s.handleToolCall(ctx, req)
-		}()
+		s.startToolCall(req)
 
 	default:
-		s.sendError(req.ID, -32601, fmt.Sprintf("Method '%s' not found", req.Method))
+		s.sendError(req.ID, mcpCodeMethodNotFound, fmt.Sprintf("Method '%s' not found", req.Method))
 	}
 }
 
-func (s *mcpServer) handleNotification(req *rpcRequest) {
-	if req.Method != "notifications/cancelled" {
-		return // notifications/initialized and anything unknown: no reply, ever
+func (s *mcpServer) handleInitialize(req *rpcRequest) {
+	s.sendResult(req.ID, map[string]any{
+		"protocolVersion": mcpNegotiateVersion(req.Params),
+		"capabilities": map[string]any{
+			mcpKeyTools: map[string]any{},
+		},
+		"serverInfo": map[string]any{
+			mcpKeyName:    mcpServerName,
+			mcpKeyVersion: shared.Version,
+		},
+		"instructions": "Use nextdeploy_plan before nextdeploy_ship. Ship to a named preview environment first. " +
+			"Production ship and rollback need confirm_production=true, and only after the user has approved it. " +
+			"Confirm every deploy with nextdeploy_status.",
+	})
+}
+
+// mcpNegotiateVersion returns the client's protocol version if we support
+// it, otherwise our newest. Params we can't decode name no version.
+func mcpNegotiateVersion(rawParams json.RawMessage) string {
+	var params struct {
+		ProtocolVersion string `json:"protocolVersion"`
 	}
-	var p struct {
+
+	supported := mcpSupportedProtocolVersions()
+
+	err := json.Unmarshal(rawParams, &params)
+	if err != nil {
+		return supported[0]
+	}
+
+	for _, version := range supported {
+		if version == params.ProtocolVersion {
+			return version
+		}
+	}
+
+	return supported[0]
+}
+
+// startToolCall runs a tool call in the background so a long ship doesn't
+// block pings or cancellation.
+func (s *mcpServer) startToolCall(req *rpcRequest) {
+	ctx, cancel := context.WithCancel(context.Background())
+	key := string(req.ID)
+
+	s.inflightMu.Lock()
+	s.inflight[key] = cancel
+	s.inflightMu.Unlock()
+
+	s.wg.Go(func() {
+		defer func() {
+			s.inflightMu.Lock()
+			delete(s.inflight, key)
+			s.inflightMu.Unlock()
+			cancel()
+		}()
+
+		s.handleToolCall(ctx, req)
+	})
+}
+
+func (s *mcpServer) handleNotification(req *rpcRequest) {
+	if req.Method != mcpCancelledMethod {
+		return // notifications/initialized and anything unknown: no reply, ever.
+	}
+
+	var params struct {
 		RequestID json.RawMessage `json:"requestId"`
 	}
-	if err := json.Unmarshal(req.Params, &p); err != nil {
+
+	err := json.Unmarshal(req.Params, &params)
+	if err != nil {
 		return
 	}
+
 	s.inflightMu.Lock()
-	cancel := s.inflight[string(p.RequestID)]
+	cancel := s.inflight[string(params.RequestID)]
 	s.inflightMu.Unlock()
+
 	if cancel != nil {
 		cancel()
 	}
 }
 
-// ─── Tool definitions ────────────────────────────────────────────────────────
+// ─── Tool definitions ────────────────────────────────────────────────────────.
 
-func strProp(desc string) map[string]interface{} {
-	return map[string]interface{}{"type": "string", "description": desc}
+// Keys of a tool's JSON input schema.
+const (
+	mcpSchemaType        = "type"
+	mcpSchemaDescription = "description"
+)
+
+func strProp(desc string) map[string]any {
+	return map[string]any{mcpSchemaType: "string", mcpSchemaDescription: desc}
 }
 
-func boolProp(desc string) map[string]interface{} {
-	return map[string]interface{}{"type": "boolean", "description": desc}
+func boolProp(desc string) map[string]any {
+	return map[string]any{mcpSchemaType: "boolean", mcpSchemaDescription: desc}
 }
 
-func intProp(desc string) map[string]interface{} {
-	return map[string]interface{}{"type": "integer", "description": desc}
+func intProp(desc string) map[string]any {
+	return map[string]any{mcpSchemaType: "integer", mcpSchemaDescription: desc}
 }
 
-func objSchema(props map[string]interface{}, required ...string) map[string]interface{} {
-	s := map[string]interface{}{"type": "object", "properties": props}
+func objSchema(props map[string]any, required ...string) map[string]any {
+	s := map[string]any{mcpSchemaType: "object", "properties": props}
 	if len(required) > 0 {
 		s["required"] = required
 	}
+
 	return s
 }
 
+// Tool names, as listed by tools/list and dispatched by tools/call.
+const (
+	mcpToolInspect       = "nextdeploy_inspect"
+	mcpToolPlan          = "nextdeploy_plan"
+	mcpToolShip          = "nextdeploy_ship"
+	mcpToolStatus        = "nextdeploy_status"
+	mcpToolLogs          = "nextdeploy_logs"
+	mcpToolTraffic       = "nextdeploy_traffic"
+	mcpToolSecurityCheck = "nextdeploy_security_check"
+	mcpToolRollback      = "nextdeploy_rollback"
+	mcpToolTrace         = "nextdeploy_trace"
+	mcpToolTakeover      = "nextdeploy_takeover"
+)
+
+// Tool argument names shared by several tools, or by a schema and its handler.
+const (
+	mcpArgProjectDir        = "project_dir"
+	mcpArgEnvironment       = "environment"
+	mcpArgConfirmProduction = "confirm_production"
+	mcpArgSince             = "since"
+	mcpArgAll               = "all"
+	mcpArgObjective         = "objective"
+	mcpArgUnfinishedWork    = "unfinished_work"
+)
+
 const (
 	envDesc        = "Named environment, e.g. 'staging' or 'pr-42'. Leave empty for production."
-	confirmProdDsc = "Must be true to act on production (no environment, or 'production'). Only set it after the user has explicitly approved a production change."
-	projectDirDesc = "Path to the Next.js project (the folder with nextdeploy.yml). Defaults to the server's working directory."
+	confirmProdDsc = "Must be true to act on production (no environment, or 'production'). " +
+		"Only set it after the user has explicitly approved a production change."
+	projectDirDesc = "Path to the Next.js project (the folder with nextdeploy.yml). " +
+		"Defaults to the server's working directory."
 )
 
 func getMCPTools() []mcpTool {
 	return []mcpTool{
-		{
-			Name:        "nextdeploy_inspect",
-			Description: "Returns the compiled Next.js metadata from the last `nextdeploy build`: routes and how each one renders, Server Actions, middleware matchers, and detected integrations. Returns status 'unbuilt' if the app hasn't been built yet.",
-			InputSchema: objSchema(map[string]interface{}{"project_dir": strProp(projectDirDesc)}),
-			Annotations: &mcpToolAnnotations{Title: "Inspect Next.js build", ReadOnlyHint: true, IdempotentHint: true},
-		},
-		{
-			Name:        "nextdeploy_plan",
-			Description: "Dry run: compares the Cloudflare resources declared in nextdeploy.yml with what exists in the account and returns the diff. Changes nothing. Cloudflare targets only. drift=true means an immutable resource differs and needs a human decision.",
-			InputSchema: objSchema(map[string]interface{}{
-				"environment": strProp(envDesc),
-				"only":        strProp("Limit the plan to modules: 'dataplane', 'edge', or 'dataplane,edge'."),
-				"project_dir": strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "Plan infrastructure changes", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_ship",
-			Description: "Builds and deploys the app to the target in nextdeploy.yml (VPS, Cloudflare Workers, or AWS) by running `nextdeploy ship --json`. Can take several minutes. Returns {result: {status, stage, error, live_url, preview_url, verified, build, git_commit, ...}} and, on failure, log_tail with the build or deploy output. Deploy to a named environment first; production requires confirm_production=true.",
-			InputSchema: objSchema(map[string]interface{}{
-				"environment":        strProp(envDesc),
-				"confirm_production": boolProp(confirmProdDsc),
-				"verify":             boolProp("Fail the deploy if the post-deploy smoke check fails. Defaults to true."),
-				"force":              boolProp("Full rebuild even if the incremental build cache matches."),
-				"canary":             intProp("Cloudflare only: percentage (1-99) of traffic to send to the new version."),
-				"project_dir":        strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "Deploy", DestructiveHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_status",
-			Description: "Runs `nextdeploy status --json`: queries the provider (or the VPS daemon) and probes the live URL. healthy=false means the app is degraded, unreachable, or not deployed.",
-			InputSchema: objSchema(map[string]interface{}{
-				"environment": strProp(envDesc),
-				"project_dir": strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "Deployment status", ReadOnlyHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_logs",
-			Description: "Returns recent error logs as a grouped triage summary by running `nextdeploy logs --errors --since <since> --json`. The historical query works for Cloudflare Workers; on other targets the stream is cut off after about 45 seconds.",
-			InputSchema: objSchema(map[string]interface{}{
-				"since":       strProp("How far back to look, as a Go duration: '15m', '1h', '24h'. Defaults to '15m'."),
-				"route":       strProp("Only show logs for this route, e.g. '/api/checkout'."),
-				"all":         boolProp("Include non-error events too."),
-				"environment": strProp(envDesc),
-				"project_dir": strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "Recent logs", ReadOnlyHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_traffic",
-			Description: "VPS only. Who is hitting the app, from the Caddy access log, by running `nextdeploy logs traffic --since <since> --json`: requests per visitor class (human, verified-bot, declared-bot, fake-bot, scanner, automation), per country, per serving layer (caddy-static, go-sidecar with HIT/STALE, node with the sidecar's fallback reason), crawler verification, and the IPs of fake bots and scanners.",
-			InputSchema: objSchema(map[string]interface{}{
-				"since":       strProp("How far back to analyze: '1h', '24h', '7d'. Defaults to '24h'."),
-				"top":         intProp("Rows per section (default 10)."),
-				"environment": strProp(envDesc),
-				"project_dir": strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "VPS traffic & bots", ReadOnlyHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_security_check",
-			Description: "VPS only. Looks for signs the server was hacked, by running `nextdeploy security check --json`: crypto-miners, programs running from /tmp, extra UID-0 accounts, an SSH login that succeeded after password guessing, app files changed after deploy, and new SSH keys/users/sudo rules/cron jobs/services since the baseline; plus open doors (password SSH, no firewall, updates off). Returns findings sorted by severity and a verdict. Read-only: it never accepts changes into the baseline.",
-			InputSchema: objSchema(map[string]interface{}{
-				"environment": strProp(envDesc),
-				"project_dir": strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "VPS security check", ReadOnlyHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_rollback",
-			Description: "Switches traffic back to an earlier release by running `nextdeploy rollback`. No rebuild. Production requires confirm_production=true.",
-			InputSchema: objSchema(map[string]interface{}{
-				"steps":              intProp("How many releases to go back (default 1, at most the retention limit of 5)."),
-				"to":                 strProp("Git commit SHA (full or short) of the release to restore. Can't be combined with steps."),
-				"environment":        strProp(envDesc),
-				"confirm_production": boolProp(confirmProdDsc),
-				"project_dir":        strProp(projectDirDesc),
-			}),
-			Annotations: &mcpToolAnnotations{Title: "Roll back", DestructiveHint: true, OpenWorldHint: true},
-		},
-		{
-			Name:        "nextdeploy_trace",
-			Description: "Records an agent checkpoint (objective, unfinished work, and git-modified files) in .nextdeploy/trace/ so a person or another agent can take over.",
-			InputSchema: objSchema(map[string]interface{}{
-				"objective":       strProp("What you're working on and what you've finished."),
-				"unfinished_work": strProp("What's left, or what's blocking you."),
-				"agent":           strProp("Agent name, e.g. 'claude-code', 'cursor', 'antigravity'."),
-				"model":           strProp("Model identifier."),
-				"project_dir":     strProp(projectDirDesc),
-			}, "objective"),
-			Annotations: &mcpToolAnnotations{Title: "Save checkpoint", IdempotentHint: false},
-		},
-		{
-			Name:        "nextdeploy_takeover",
-			Description: "Returns the Developer Takeover Brief built from the latest checkpoint and deploy events in .nextdeploy/trace/.",
-			InputSchema: objSchema(map[string]interface{}{"project_dir": strProp(projectDirDesc)}),
-			Annotations: &mcpToolAnnotations{Title: "Takeover brief", ReadOnlyHint: true, IdempotentHint: true},
+		mcpInspectTool(),
+		mcpPlanTool(),
+		mcpShipTool(),
+		mcpStatusTool(),
+		mcpLogsTool(),
+		mcpTrafficTool(),
+		mcpSecurityCheckTool(),
+		mcpRollbackTool(),
+		mcpTraceTool(),
+		mcpTakeoverTool(),
+	}
+}
+
+func mcpInspectTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolInspect,
+		Description: "Returns the compiled Next.js metadata from the last `nextdeploy build`: " +
+			"routes and how each one renders, Server Actions, middleware matchers, and detected integrations. " +
+			"Returns status 'unbuilt' if the app hasn't been built yet.",
+		InputSchema: objSchema(map[string]any{mcpArgProjectDir: strProp(projectDirDesc)}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Inspect Next.js build",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  true,
+			OpenWorldHint:   false,
 		},
 	}
 }
 
-// ─── Tool execution ──────────────────────────────────────────────────────────
+func mcpPlanTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolPlan,
+		Description: "Dry run: compares the Cloudflare resources declared in nextdeploy.yml " +
+			"with what exists in the account and returns the diff. Changes nothing. Cloudflare targets only. " +
+			"drift=true means an immutable resource differs and needs a human decision.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgEnvironment: strProp(envDesc),
+			"only":            strProp("Limit the plan to modules: 'dataplane', 'edge', or 'dataplane,edge'."),
+			mcpArgProjectDir:  strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Plan infrastructure changes",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  true,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpShipTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolShip,
+		Description: "Builds and deploys the app to the target in nextdeploy.yml (VPS, Cloudflare Workers, or AWS) " +
+			"by running `nextdeploy ship --json`. Can take several minutes. " +
+			"Returns {result: {status, stage, error, live_url, preview_url, verified, build, git_commit, ...}} " +
+			"and, on failure, log_tail with the build or deploy output. " +
+			"Deploy to a named environment first; production requires confirm_production=true.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgEnvironment:       strProp(envDesc),
+			mcpArgConfirmProduction: boolProp(confirmProdDsc),
+			"verify":                boolProp("Fail the deploy if the post-deploy smoke check fails. Defaults to true."),
+			"force":                 boolProp("Full rebuild even if the incremental build cache matches."),
+			"canary":                intProp("Cloudflare only: percentage (1-99) of traffic to send to the new version."),
+			mcpArgProjectDir:        strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Deploy",
+			ReadOnlyHint:    false,
+			DestructiveHint: true,
+			IdempotentHint:  false,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpStatusTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolStatus,
+		Description: "Runs `nextdeploy status --json`: queries the provider (or the VPS daemon) and probes the live URL. " +
+			"healthy=false means the app is degraded, unreachable, or not deployed.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgEnvironment: strProp(envDesc),
+			mcpArgProjectDir:  strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Deployment status",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  false,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpLogsTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolLogs,
+		Description: "Returns recent error logs as a grouped triage summary " +
+			"by running `nextdeploy logs --errors --since <since> --json`. " +
+			"The historical query works for Cloudflare Workers; " +
+			"on other targets the stream is cut off after about 45 seconds.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgSince:       strProp("How far back to look, as a Go duration: '15m', '1h', '24h'. Defaults to '15m'."),
+			"route":           strProp("Only show logs for this route, e.g. '/api/checkout'."),
+			mcpArgAll:         boolProp("Include non-error events too."),
+			mcpArgEnvironment: strProp(envDesc),
+			mcpArgProjectDir:  strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Recent logs",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  false,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpTrafficTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolTraffic,
+		Description: "VPS only. Who is hitting the app, from the Caddy access log, " +
+			"by running `nextdeploy logs traffic --since <since> --json`: " +
+			"requests per visitor class (human, verified-bot, declared-bot, fake-bot, scanner, automation), " +
+			"per country, per serving layer (caddy-static, go-sidecar with HIT/STALE, " +
+			"node with the sidecar's fallback reason), crawler verification, and the IPs of fake bots and scanners.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgSince:       strProp("How far back to analyze: '1h', '24h', '7d'. Defaults to '24h'."),
+			"top":             intProp("Rows per section (default 10)."),
+			mcpArgEnvironment: strProp(envDesc),
+			mcpArgProjectDir:  strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "VPS traffic & bots",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  false,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpSecurityCheckTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolSecurityCheck,
+		Description: "VPS only. Looks for signs the server was hacked, by running `nextdeploy security check --json`: " +
+			"crypto-miners, programs running from /tmp, extra UID-0 accounts, " +
+			"an SSH login that succeeded after password guessing, app files changed after deploy, " +
+			"and new SSH keys/users/sudo rules/cron jobs/services since the baseline; " +
+			"plus open doors (password SSH, no firewall, updates off). " +
+			"Returns findings sorted by severity and a verdict. Read-only: it never accepts changes into the baseline.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgEnvironment: strProp(envDesc),
+			mcpArgProjectDir:  strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "VPS security check",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  false,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpRollbackTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolRollback,
+		Description: "Switches traffic back to an earlier release by running `nextdeploy rollback`. No rebuild. " +
+			"Production requires confirm_production=true.",
+		InputSchema: objSchema(map[string]any{
+			"steps": intProp("How many releases to go back (default 1, at most the retention limit of 5)."),
+			"to": strProp("Git commit SHA (full or short) of the release to restore. " +
+				"Can't be combined with steps."),
+			mcpArgEnvironment:       strProp(envDesc),
+			mcpArgConfirmProduction: boolProp(confirmProdDsc),
+			mcpArgProjectDir:        strProp(projectDirDesc),
+		}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Roll back",
+			ReadOnlyHint:    false,
+			DestructiveHint: true,
+			IdempotentHint:  false,
+			OpenWorldHint:   true,
+		},
+	}
+}
+
+func mcpTraceTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolTrace,
+		Description: "Records an agent checkpoint (objective, unfinished work, and git-modified files) " +
+			"in .nextdeploy/trace/ so a person or another agent can take over.",
+		InputSchema: objSchema(map[string]any{
+			mcpArgObjective:      strProp("What you're working on and what you've finished."),
+			mcpArgUnfinishedWork: strProp("What's left, or what's blocking you."),
+			"agent":              strProp("Agent name, e.g. 'claude-code', 'cursor', 'antigravity'."),
+			"model":              strProp("Model identifier."),
+			mcpArgProjectDir:     strProp(projectDirDesc),
+		}, mcpArgObjective),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Save checkpoint",
+			ReadOnlyHint:    false,
+			DestructiveHint: false,
+			IdempotentHint:  false,
+			OpenWorldHint:   false,
+		},
+	}
+}
+
+func mcpTakeoverTool() mcpTool {
+	return mcpTool{
+		Name: mcpToolTakeover,
+		Description: "Returns the Developer Takeover Brief built from the latest checkpoint " +
+			"and deploy events in .nextdeploy/trace/.",
+		InputSchema: objSchema(map[string]any{mcpArgProjectDir: strProp(projectDirDesc)}),
+		Annotations: &mcpToolAnnotations{
+			Title:           "Takeover brief",
+			ReadOnlyHint:    true,
+			DestructiveHint: false,
+			IdempotentHint:  true,
+			OpenWorldHint:   false,
+		},
+	}
+}
+
+// ─── Tool execution ──────────────────────────────────────────────────────────.
 
 var (
 	mcpCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,40}$`)
@@ -440,10 +732,53 @@ const (
 	mcpOutputTailBytes = 12000
 )
 
-type toolArgs map[string]interface{}
+// Exit codes of child commands that still carry a valid JSON answer.
+const (
+	mcpExitPlanDrift        = 2 // plan: an immutable resource drifted.
+	mcpExitSecurityHigh     = 2 // security check: high findings.
+	mcpExitSecurityCritical = 3 // security check: critical findings.
+)
+
+// Limits on numeric tool arguments.
+const (
+	mcpCanaryMin       = 1
+	mcpCanaryMax       = 99
+	mcpTrafficTopMin   = 1
+	mcpTrafficTopMax   = 200
+	mcpRollbackStepMin = 1
+	mcpRollbackStepMax = 5
+)
+
+// Flags the MCP server passes to child commands.
+const (
+	mcpFlagEnvironment = "--environment"
+	mcpFlagSince       = "--since"
+)
+
+var (
+	errMCPNotWholeNumber     = errors.New("must be a whole number")
+	errMCPNotInteger         = errors.New("must be an integer")
+	errMCPInvalidEnv         = errors.New("invalid environment")
+	errMCPNotDirectory       = errors.New("is not a directory")
+	errMCPPlanOnly           = errors.New("only must be 'dataplane', 'edge', or 'dataplane,edge'")
+	errMCPLogsSince          = errors.New("since must be a positive duration like '15m' or '1h'")
+	errMCPLogsRoute          = errors.New("route must start with '/'")
+	errMCPTrafficSince       = errors.New("since must be a positive duration like '1h', '24h' or '7d'")
+	errMCPTrafficTop         = errors.New("top must be between 1 and 200")
+	errMCPCanaryRange        = errors.New("canary must be between 1 and 99")
+	errMCPRollbackStepsAndTo = errors.New("use either steps or to, not both")
+	errMCPRollbackCommit     = errors.New("to must be a git commit SHA (4-40 hex characters)")
+	errMCPRollbackSteps      = errors.New("steps must be between 1 and 5")
+)
+
+type toolArgs map[string]any
 
 func (a toolArgs) str(k string) string {
-	v, _ := a[k].(string)
+	v, ok := a[k].(string)
+	if !ok {
+		return ""
+	}
+
 	return strings.TrimSpace(v)
 }
 
@@ -451,61 +786,84 @@ func (a toolArgs) boolean(k string, def bool) bool {
 	if v, ok := a[k].(bool); ok {
 		return v
 	}
+
 	return def
 }
 
 // integer accepts JSON numbers (float64) and numeric strings.
-func (a toolArgs) integer(k string) (n int, present bool, err error) {
-	switch v := a[k].(type) {
+func (a toolArgs) integer(key string) (n int, present bool, err error) {
+	switch value := a[key].(type) {
 	case nil:
 		return 0, false, nil
 	case float64:
-		if v != float64(int(v)) {
-			return 0, true, fmt.Errorf("%s must be a whole number", k)
+		if value != float64(int(value)) {
+			return 0, true, fmt.Errorf("%s %w", key, errMCPNotWholeNumber)
 		}
-		return int(v), true, nil
+
+		return int(value), true, nil
 	case string:
-		n, err = strconv.Atoi(strings.TrimSpace(v))
+		n, err = strconv.Atoi(strings.TrimSpace(value))
 		if err != nil {
-			return 0, true, fmt.Errorf("%s must be an integer", k)
+			return 0, true, fmt.Errorf("%s %w", key, errMCPNotInteger)
 		}
+
 		return n, true, nil
 	default:
-		return 0, true, fmt.Errorf("%s must be an integer", k)
+		return 0, true, fmt.Errorf("%s %w", key, errMCPNotInteger)
 	}
 }
 
 // environmentArg validates the environment name before it reaches argv, so a
 // value like "--force" can't be smuggled in as a flag.
 func environmentArg(a toolArgs) (string, error) {
-	env := a.str("environment")
+	env := a.str(mcpArgEnvironment)
 	if env == "" {
 		return "", nil
 	}
+
 	if !environmentPattern.MatchString(env) {
-		return "", fmt.Errorf("invalid environment %q: use lowercase letters, digits and hyphens, e.g. pr-42 or staging", env)
+		return "", fmt.Errorf("%w %q: use lowercase letters, digits and hyphens, e.g. pr-42 or staging",
+			errMCPInvalidEnv, env)
 	}
+
 	return env, nil
 }
 
 func isProduction(env string) bool {
-	return env == "" || env == "production"
+	return env == "" || env == envProduction
+}
+
+// mcpAppendEnv adds --environment env to argv when env is set.
+func mcpAppendEnv(argv []string, env string) []string {
+	if env == "" {
+		return argv
+	}
+
+	return append(argv, mcpFlagEnvironment, env)
 }
 
 // projectDir resolves project_dir, defaulting to the working directory.
 func projectDir(a toolArgs) (string, error) {
-	dir := a.str("project_dir")
+	dir := a.str(mcpArgProjectDir)
 	if dir == "" {
-		return os.Getwd()
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("resolve working directory: %w", err)
+		}
+
+		return cwd, nil
 	}
+
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("resolve project_dir %q: %w", dir, err)
 	}
+
 	info, err := os.Stat(abs)
 	if err != nil || !info.IsDir() {
-		return "", fmt.Errorf("project_dir %q is not a directory", dir)
+		return "", fmt.Errorf("project_dir %q %w", dir, errMCPNotDirectory)
 	}
+
 	return abs, nil
 }
 
@@ -514,10 +872,14 @@ func (s *mcpServer) handleToolCall(ctx context.Context, req *rpcRequest) {
 		Name      string   `json:"name"`
 		Arguments toolArgs `json:"arguments"`
 	}
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		s.sendError(req.ID, -32602, "Invalid params: "+err.Error())
+
+	err := json.Unmarshal(req.Params, &params)
+	if err != nil {
+		s.sendError(req.ID, mcpCodeInvalidParams, "Invalid params: "+err.Error())
+
 		return
 	}
+
 	if params.Arguments == nil {
 		params.Arguments = toolArgs{}
 	}
@@ -525,326 +887,447 @@ func (s *mcpServer) handleToolCall(ctx context.Context, req *rpcRequest) {
 	payload, isErr, rpcErr := s.callTool(ctx, params.Name, params.Arguments)
 	if rpcErr != nil {
 		s.sendError(req.ID, rpcErr.Code, rpcErr.Message)
+
 		return
 	}
+
 	s.sendToolResult(req.ID, payload, isErr)
 }
 
-func toolError(msg string) (payload interface{}, isErr bool, rpcErr *rpcError) {
-	return map[string]interface{}{"error": msg}, true, nil
+// toolError is the payload of a tool call that failed validation or setup.
+func toolError(msg string) (payload any, isErr bool) {
+	return map[string]any{"error": msg}, true
 }
 
-// callTool is the dispatcher for every MCP tool: one flat switch arm per tool,
-// each validating its own args and mapping to one CLI invocation.
-//
-//nolint:gocognit,gocyclo,cyclop,funlen,maintidx // a flat per-tool switch; splitting it would scatter the tool table.
-func (s *mcpServer) callTool(ctx context.Context, name string, a toolArgs) (result interface{}, isErr bool, rpcErr *rpcError) {
-	known := false
-	for _, t := range getMCPTools() {
-		if t.Name == name {
-			known = true
-			break
-		}
+// mcpToolHandler runs one tool in the resolved project dir and returns its
+// payload and whether it is a tool error.
+type mcpToolHandler func(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool)
+
+// toolHandlers maps every tool in getMCPTools to the function that runs it.
+func (s *mcpServer) toolHandlers() map[string]mcpToolHandler {
+	return map[string]mcpToolHandler{
+		mcpToolInspect:       mcpRunInspect,
+		mcpToolPlan:          s.runPlanTool,
+		mcpToolStatus:        s.runStatusTool,
+		mcpToolLogs:          s.runLogsTool,
+		mcpToolTraffic:       s.runTrafficTool,
+		mcpToolSecurityCheck: s.runSecurityCheckTool,
+		mcpToolShip:          s.runShipTool,
+		mcpToolRollback:      s.runRollbackTool,
+		mcpToolTrace:         mcpRunTrace,
+		mcpToolTakeover:      mcpRunTakeover,
 	}
+}
+
+// callTool is the dispatcher for every MCP tool: each handler validates its
+// own args and maps to one CLI invocation.
+func (s *mcpServer) callTool(
+	ctx context.Context, name string, args toolArgs,
+) (result any, isErr bool, rpcErr *rpcError) {
+	handler, known := s.toolHandlers()[name]
 	if !known {
-		return nil, false, &rpcError{Code: -32602, Message: fmt.Sprintf("Unknown tool '%s'", name)}
+		return nil, false, &rpcError{Code: mcpCodeInvalidParams, Message: fmt.Sprintf("Unknown tool '%s'", name), Data: nil}
 	}
 
-	dir, err := projectDir(a)
+	dir, err := projectDir(args)
+	if err != nil {
+		result, isErr = toolError(err.Error())
+
+		return result, isErr, nil
+	}
+
+	result, isErr = handler(ctx, dir, args)
+
+	return result, isErr, nil
+}
+
+func mcpRunInspect(_ context.Context, dir string, _ toolArgs) (payload any, isErr bool) {
+	meta, err := loadMetadataIn(dir)
+	if err != nil {
+		return map[string]any{
+			mcpKeyStatus: "unbuilt",
+			"message":    "No compiled metadata found. Run `nextdeploy build` (or ship) first.",
+			"dir":        dir,
+		}, false
+	}
+
+	return meta, false
+}
+
+func (s *mcpServer) runPlanTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	switch name {
-	case "nextdeploy_inspect":
-		payload, err := loadMetadataIn(dir)
-		if err != nil {
-			return map[string]interface{}{
-				"status":  "unbuilt",
-				"message": "No compiled metadata found. Run `nextdeploy build` (or ship) first.",
-				"dir":     dir,
-			}, false, nil
-		}
-		return payload, false, nil
+	argv := mcpAppendEnv([]string{cmdPlan, flagJSON}, env)
 
-	case "nextdeploy_plan":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
+	if only := args.str("only"); only != "" {
+		if !mcpOnlyPattern.MatchString(only) {
+			return toolError(errMCPPlanOnly.Error())
 		}
-		args := []string{"plan", "--json"}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		if only := a.str("only"); only != "" {
-			if !mcpOnlyPattern.MatchString(only) {
-				return toolError("only must be 'dataplane', 'edge', or 'dataplane,edge'")
-			}
-			args = append(args, "--only", only)
-		}
-		res := s.runCLI(ctx, dir, mcpQueryTimeout, args...)
-		// Exit codes: 0 clean, 2 immutable drift (still a valid plan), anything else a failure.
-		if res.ExitCode == 0 || res.ExitCode == 2 {
-			if plan, ok := extractJSON(res.Stdout); ok {
-				return map[string]interface{}{"drift": res.ExitCode == 2, "plan": plan}, false, nil
-			}
-		}
-		return res.toPayload(), true, nil
 
-	case "nextdeploy_status":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		args := []string{"status", "--json"}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		res := s.runCLI(ctx, dir, mcpQueryTimeout, args...)
-		if status, ok := extractJSON(res.Stdout); ok {
-			// status exits 1 when the probe fails or nothing is deployed but
-			// still prints JSON. That's an answer, not a tool failure.
-			return map[string]interface{}{"healthy": res.ExitCode == 0, "status": status}, false, nil
-		}
-		return res.toPayload(), true, nil
-
-	case "nextdeploy_logs":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		since := a.str("since")
-		if since == "" {
-			since = "15m"
-		}
-		if d, err := time.ParseDuration(since); err != nil || d <= 0 {
-			return toolError("since must be a positive duration like '15m' or '1h'")
-		}
-		args := []string{"logs", "--errors", "--since", since, "--json"}
-		if route := a.str("route"); route != "" {
-			if !strings.HasPrefix(route, "/") {
-				return toolError("route must start with '/'")
-			}
-			args = append(args, "--route", route)
-		}
-		if a.boolean("all", false) {
-			args = append(args, "--all")
-		}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		res := s.runCLI(ctx, dir, mcpLogsTimeout, args...)
-		if res.ExitCode == 0 {
-			if logs, ok := extractJSON(res.Stdout); ok {
-				return logs, false, nil
-			}
-		}
-		// A timed-out stream still carries useful lines.
-		return res.toPayload(), res.ExitCode != 0 && !res.TimedOut, nil
-
-	case "nextdeploy_traffic":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		since := a.str("since")
-		if since == "" {
-			since = "24h"
-		}
-		if _, err := parseSince(since); err != nil {
-			return toolError("since must be a positive duration like '1h', '24h' or '7d'")
-		}
-		args := []string{"logs", "traffic", "--since", since, "--json"}
-		top, hasTop, err := a.integer("top")
-		if err != nil {
-			return toolError(err.Error())
-		}
-		if hasTop {
-			if top < 1 || top > 200 {
-				return toolError("top must be between 1 and 200")
-			}
-			args = append(args, "--top", strconv.Itoa(top))
-		}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		res := s.runCLI(ctx, dir, mcpTrafficTimeout, args...)
-		if res.ExitCode == 0 {
-			if rep, ok := extractJSON(res.Stdout); ok {
-				return rep, false, nil
-			}
-		}
-		return res.toPayload(), true, nil
-
-	case "nextdeploy_security_check":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		args := []string{"security", "check", "--json"}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		res := s.runCLI(ctx, dir, mcpQueryTimeout, args...)
-		// Exit 2/3 mean high/critical findings: that's the answer, not a
-		// tool failure.
-		if res.ExitCode == 0 || res.ExitCode == 2 || res.ExitCode == 3 {
-			if rep, ok := extractJSON(res.Stdout); ok {
-				return rep, false, nil
-			}
-		}
-		return res.toPayload(), true, nil
-
-	case "nextdeploy_ship":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		if isProduction(env) && !a.boolean("confirm_production", false) {
-			return toolError("Refusing to deploy to production without confirm_production=true. " +
-				"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production.")
-		}
-		args := []string{"ship", "--json"}
-		if a.boolean("verify", true) {
-			args = append(args, "--verify")
-		}
-		if a.boolean("force", false) {
-			args = append(args, "--force")
-		}
-		if canary, set, err := a.integer("canary"); err != nil {
-			return toolError(err.Error())
-		} else if set {
-			if canary < 1 || canary > 99 {
-				return toolError("canary must be between 1 and 99")
-			}
-			args = append(args, "--canary", strconv.Itoa(canary))
-		}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		res := s.runCLI(ctx, dir, mcpShipTimeout, args...)
-		report, ok := extractJSON(res.Stdout)
-		if !ok {
-			return res.toPayload(), true, nil
-		}
-		out := map[string]interface{}{"result": report}
-		if res.ExitCode != 0 {
-			// The report names the failed stage; the log tail has the details
-			// (for a build failure, the Next.js compiler output).
-			out["log_tail"] = tail(stripANSI(res.Stderr), mcpOutputTailBytes)
-		}
-		return out, res.ExitCode != 0, nil
-
-	case "nextdeploy_rollback":
-		env, err := environmentArg(a)
-		if err != nil {
-			return toolError(err.Error())
-		}
-		if isProduction(env) && !a.boolean("confirm_production", false) {
-			return toolError("Refusing to roll back production without confirm_production=true. Ask the user to approve it first.")
-		}
-		args := []string{"rollback"}
-		steps, stepsSet, err := a.integer("steps")
-		if err != nil {
-			return toolError(err.Error())
-		}
-		to := a.str("to")
-		switch {
-		case to != "" && stepsSet:
-			return toolError("use either steps or to, not both")
-		case to != "":
-			if !mcpCommitPattern.MatchString(to) {
-				return toolError("to must be a git commit SHA (4-40 hex characters)")
-			}
-			args = append(args, "--to", to)
-		case stepsSet:
-			if steps < 1 || steps > 5 {
-				return toolError("steps must be between 1 and 5")
-			}
-			args = append(args, "--steps", strconv.Itoa(steps))
-		}
-		if env != "" {
-			args = append(args, "--environment", env)
-		}
-		res := s.runCLI(ctx, dir, mcpRollbackTimeout, args...)
-		return res.toPayload(), res.ExitCode != 0, nil
-
-	case "nextdeploy_trace":
-		objective := a.str("objective")
-		if objective == "" {
-			objective = a.str("message") // accepted for older clients
-		}
-		if objective == "" {
-			return toolError("objective is required")
-		}
-		agent := a.str("agent")
-		if agent == "" {
-			agent = "ai-coding-agent"
-		}
-		modified, _ := agenttrace.GetGitModifiedFiles(dir)
-		cp := agenttrace.HandoffCheckpoint{
-			SessionID:      fmt.Sprintf("session-%d", time.Now().Unix()),
-			Agent:          agent,
-			Model:          a.str("model"),
-			Objective:      objective,
-			Timestamp:      time.Now().UTC(),
-			ModifiedFiles:  modified,
-			UnfinishedWork: a.str("unfinished_work"),
-		}
-		if err := agenttrace.SaveCheckpoint(dir, cp); err != nil {
-			return toolError(err.Error())
-		}
-		return map[string]interface{}{
-			"status":          "saved",
-			"objective":       cp.Objective,
-			"unfinished_work": cp.UnfinishedWork,
-			"modified_files":  cp.ModifiedFiles,
-			"trace_dir":       agenttrace.GetTraceDir(dir),
-		}, false, nil
-
-	case "nextdeploy_takeover":
-		brief, err := agenttrace.GenerateTakeoverBrief(dir)
-		if err != nil {
-			return map[string]interface{}{
-				"brief": "No agent trace found in .nextdeploy/trace/. Save one with nextdeploy_trace.",
-			}, false, nil
-		}
-		return map[string]interface{}{"brief": brief}, false, nil
+		argv = append(argv, "--only", only)
 	}
 
-	return nil, false, &rpcError{Code: -32602, Message: fmt.Sprintf("Unknown tool '%s'", name)}
+	res := s.runCLI(ctx, dir, mcpQueryTimeout, argv...)
+	// Exit codes: 0 clean, 2 immutable drift (still a valid plan), anything else a failure.
+	if res.ExitCode == 0 || res.ExitCode == mcpExitPlanDrift {
+		if plan, ok := extractJSON(res.Stdout); ok {
+			return map[string]any{"drift": res.ExitCode == mcpExitPlanDrift, mcpKeyPlan: plan}, false
+		}
+	}
+
+	return res.toPayload(), true
+}
+
+func (s *mcpServer) runStatusTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	res := s.runCLI(ctx, dir, mcpQueryTimeout, mcpAppendEnv([]string{cmdStatus, flagJSON}, env)...)
+	if status, ok := extractJSON(res.Stdout); ok {
+		// status exits 1 when the probe fails or nothing is deployed but
+		// still prints JSON. That's an answer, not a tool failure.
+		return map[string]any{mcpKeyHealthy: res.ExitCode == 0, mcpKeyStatus: status}, false
+	}
+
+	return res.toPayload(), true
+}
+
+func (s *mcpServer) runLogsTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	argv, err := mcpLogsArgv(args, env)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	res := s.runCLI(ctx, dir, mcpLogsTimeout, argv...)
+	if res.ExitCode == 0 {
+		if logs, ok := extractJSON(res.Stdout); ok {
+			return logs, false
+		}
+	}
+	// A timed-out stream still carries useful lines.
+	return res.toPayload(), res.ExitCode != 0 && !res.TimedOut
+}
+
+// mcpLogsArgv validates the logs tool's arguments and builds its argv.
+func mcpLogsArgv(args toolArgs, env string) ([]string, error) {
+	since := args.str(mcpArgSince)
+	if since == "" {
+		since = "15m"
+	}
+
+	dur, err := time.ParseDuration(since)
+	if err != nil || dur <= 0 {
+		return nil, errMCPLogsSince
+	}
+
+	argv := []string{cmdLogs, "--errors", mcpFlagSince, since, flagJSON}
+
+	if route := args.str("route"); route != "" {
+		if !strings.HasPrefix(route, "/") {
+			return nil, errMCPLogsRoute
+		}
+
+		argv = append(argv, "--route", route)
+	}
+
+	if args.boolean(mcpArgAll, false) {
+		argv = append(argv, "--all")
+	}
+
+	return mcpAppendEnv(argv, env), nil
+}
+
+func (s *mcpServer) runTrafficTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	argv, err := mcpTrafficArgv(args, env)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	res := s.runCLI(ctx, dir, mcpTrafficTimeout, argv...)
+	if res.ExitCode == 0 {
+		if rep, ok := extractJSON(res.Stdout); ok {
+			return rep, false
+		}
+	}
+
+	return res.toPayload(), true
+}
+
+// mcpTrafficArgv validates the traffic tool's arguments and builds its argv.
+func mcpTrafficArgv(args toolArgs, env string) ([]string, error) {
+	since := args.str(mcpArgSince)
+	if since == "" {
+		since = "24h"
+	}
+
+	_, err := parseSince(since)
+	if err != nil {
+		return nil, errMCPTrafficSince
+	}
+
+	argv := []string{cmdLogs, cmdTraffic, mcpFlagSince, since, flagJSON}
+
+	top, hasTop, err := args.integer("top")
+	if err != nil {
+		return nil, err
+	}
+
+	if hasTop {
+		if top < mcpTrafficTopMin || top > mcpTrafficTopMax {
+			return nil, errMCPTrafficTop
+		}
+
+		argv = append(argv, "--top", strconv.Itoa(top))
+	}
+
+	return mcpAppendEnv(argv, env), nil
+}
+
+func (s *mcpServer) runSecurityCheckTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	res := s.runCLI(ctx, dir, mcpQueryTimeout, mcpAppendEnv([]string{cmdSecurity, cmdCheck, flagJSON}, env)...)
+	// Exit 2/3 mean high/critical findings: that's the answer, not a
+	// tool failure.
+	if res.ExitCode == 0 || res.ExitCode == mcpExitSecurityHigh || res.ExitCode == mcpExitSecurityCritical {
+		if rep, ok := extractJSON(res.Stdout); ok {
+			return rep, false
+		}
+	}
+
+	return res.toPayload(), true
+}
+
+func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	if isProduction(env) && !args.boolean(mcpArgConfirmProduction, false) {
+		return toolError("Refusing to deploy to production without confirm_production=true. " +
+			"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production.")
+	}
+
+	argv, err := mcpShipArgv(args, env)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	res := s.runCLI(ctx, dir, mcpShipTimeout, argv...)
+
+	report, ok := extractJSON(res.Stdout)
+	if !ok {
+		return res.toPayload(), true
+	}
+
+	out := map[string]any{"result": report}
+	if res.ExitCode != 0 {
+		// The report names the failed stage; the log tail has the details
+		// (for a build failure, the Next.js compiler output).
+		out["log_tail"] = tail(stripANSI(res.Stderr), mcpOutputTailBytes)
+	}
+
+	return out, res.ExitCode != 0
+}
+
+// mcpShipArgv validates the ship tool's flags and builds its argv.
+func mcpShipArgv(args toolArgs, env string) ([]string, error) {
+	argv := []string{cmdShip, flagJSON}
+	if args.boolean("verify", true) {
+		argv = append(argv, "--verify")
+	}
+
+	if args.boolean("force", false) {
+		argv = append(argv, "--force")
+	}
+
+	canary, set, err := args.integer("canary")
+	if err != nil {
+		return nil, err
+	}
+
+	if set {
+		if canary < mcpCanaryMin || canary > mcpCanaryMax {
+			return nil, errMCPCanaryRange
+		}
+
+		argv = append(argv, "--canary", strconv.Itoa(canary))
+	}
+
+	return mcpAppendEnv(argv, env), nil
+}
+
+func (s *mcpServer) runRollbackTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	if isProduction(env) && !args.boolean(mcpArgConfirmProduction, false) {
+		return toolError("Refusing to roll back production without confirm_production=true. " +
+			"Ask the user to approve it first.")
+	}
+
+	argv, err := mcpRollbackArgv(args, env)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	res := s.runCLI(ctx, dir, mcpRollbackTimeout, argv...)
+
+	return res.toPayload(), res.ExitCode != 0
+}
+
+// mcpRollbackArgv validates steps/to and builds the rollback argv.
+func mcpRollbackArgv(args toolArgs, env string) ([]string, error) {
+	argv := []string{cmdRollback}
+
+	steps, stepsSet, err := args.integer("steps")
+	if err != nil {
+		return nil, err
+	}
+
+	commit := args.str("to")
+	switch {
+	case commit != "" && stepsSet:
+		return nil, errMCPRollbackStepsAndTo
+	case commit != "":
+		if !mcpCommitPattern.MatchString(commit) {
+			return nil, errMCPRollbackCommit
+		}
+
+		argv = append(argv, "--to", commit)
+	case stepsSet:
+		if steps < mcpRollbackStepMin || steps > mcpRollbackStepMax {
+			return nil, errMCPRollbackSteps
+		}
+
+		argv = append(argv, "--steps", strconv.Itoa(steps))
+	default:
+		// Neither: the CLI rolls back one release.
+	}
+
+	return mcpAppendEnv(argv, env), nil
+}
+
+func mcpRunTrace(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
+	objective := args.str(mcpArgObjective)
+	if objective == "" {
+		objective = args.str("message") // accepted for older clients.
+	}
+
+	if objective == "" {
+		return toolError("objective is required")
+	}
+
+	agent := args.str("agent")
+	if agent == "" {
+		agent = "ai-coding-agent"
+	}
+
+	modified, err := agenttrace.GetGitModifiedFiles(ctx, dir)
+	if err != nil {
+		// Not a git repo (or no git): save the checkpoint without a file list.
+		modified = nil
+	}
+
+	checkpoint := agenttrace.HandoffCheckpoint{
+		SessionID:      fmt.Sprintf("session-%d", time.Now().Unix()),
+		Agent:          agent,
+		Model:          args.str("model"),
+		Objective:      objective,
+		Timestamp:      time.Now().UTC(),
+		ModifiedFiles:  modified,
+		LastCommand:    "",
+		LastExitCode:   0,
+		UnfinishedWork: args.str(mcpArgUnfinishedWork),
+	}
+
+	err = agenttrace.SaveCheckpoint(ctx, dir, &checkpoint)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	return map[string]any{
+		mcpKeyStatus:         "saved",
+		mcpArgObjective:      checkpoint.Objective,
+		mcpArgUnfinishedWork: checkpoint.UnfinishedWork,
+		"modified_files":     checkpoint.ModifiedFiles,
+		"trace_dir":          agenttrace.GetTraceDir(dir),
+	}, false
+}
+
+func mcpRunTakeover(ctx context.Context, dir string, _ toolArgs) (payload any, isErr bool) {
+	brief, err := agenttrace.GenerateTakeoverBrief(ctx, dir)
+	if err != nil {
+		return map[string]any{
+			mcpKeyBrief: "No agent trace found in .nextdeploy/trace/. Save one with nextdeploy_trace.",
+		}, false
+	}
+
+	return map[string]any{mcpKeyBrief: brief}, false
 }
 
 // loadMetadataIn reads the compiled metadata relative to dir without
 // changing the process working directory (other tool calls run concurrently).
 func loadMetadataIn(dir string) (nextcore.NextCorePayload, error) {
 	var payload nextcore.NextCorePayload
+
 	path := nextcore.MetadataFileName
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(dir, path)
 	}
-	data, err := os.ReadFile(path)
+
+	// dir is the project the MCP client asked about; the server already runs
+	// the CLI there with the user's own permissions.
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return payload, err
+		return payload, fmt.Errorf("read %s: %w", path, err)
 	}
+
 	err = json.Unmarshal(data, &payload)
-	return payload, err
+	if err != nil {
+		return payload, fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	return payload, nil
 }
 
-func (s *mcpServer) sendToolResult(id json.RawMessage, payload interface{}, isError bool) {
+func (s *mcpServer) sendToolResult(requestID json.RawMessage, payload any, isError bool) {
 	data, err := json.MarshalIndent(payload, "", "  ")
+
 	text := string(data)
 	if err != nil {
 		text = fmt.Sprintf("failed to encode result: %v", err)
 		isError = true
 	}
-	s.sendResult(id, mcpToolResult{
+
+	s.sendResult(requestID, mcpToolResult{
 		Content: []mcpContent{{Type: "text", Text: text}},
 		IsError: isError,
 	})
 }
 
-// ─── Running the CLI ─────────────────────────────────────────────────────────
+// ─── Running the CLI ─────────────────────────────────────────────────────────.
 
 type cliResult struct {
 	Command  string
@@ -856,25 +1339,29 @@ type cliResult struct {
 	Err      error
 }
 
-func (r *cliResult) toPayload() map[string]interface{} {
-	out := map[string]interface{}{
-		"command":   r.Command,
-		"exit_code": r.ExitCode,
-		"output":    tail(stripANSI(r.Stdout), mcpOutputTailBytes),
+func (r *cliResult) toPayload() map[string]any {
+	out := map[string]any{
+		mcpKeyCommand: r.Command,
+		"exit_code":   r.ExitCode,
+		"output":      tail(stripANSI(r.Stdout), mcpOutputTailBytes),
 	}
 	// Logs and errors go to stderr, so that's usually where the answer is.
 	if errOut := strings.TrimSpace(stripANSI(r.Stderr)); errOut != "" {
 		out["stderr"] = tail(errOut, mcpOutputTailBytes)
 	}
+
 	if r.TimedOut {
 		out["timed_out"] = true
 	}
+
 	if r.Canceled {
 		out["canceled"] = true
 	}
+
 	if r.Err != nil && !r.TimedOut && !r.Canceled {
 		out["error"] = r.Err.Error()
 	}
+
 	return out
 }
 
@@ -882,12 +1369,29 @@ func (r *cliResult) toPayload() map[string]interface{} {
 // update check and the help footer.
 const mcpChildEnv = "NEXTDEPLOY_MCP_CHILD"
 
+// mcpCancelledMethod is the MCP cancel notification. The spec spells it with
+// two l's; a client sending this exact string is what stops a running tool.
+const mcpCancelledMethod = "notifications/cancelled" //nolint:misspell // MCP protocol method name, not prose
+
+// mcpChildWaitDelay is how long a canceled child gets to exit after its
+// output pipes are closed.
+const mcpChildWaitDelay = 5 * time.Second
+
 func runNextdeployCLI(ctx context.Context, dir string, timeout time.Duration, args ...string) cliResult {
-	res := cliResult{Command: "nextdeploy " + strings.Join(args, " ")}
+	res := cliResult{
+		Command:  "nextdeploy " + strings.Join(args, " "),
+		ExitCode: 0,
+		Stdout:   "",
+		Stderr:   "",
+		TimedOut: false,
+		Canceled: false,
+		Err:      nil,
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
 		res.ExitCode, res.Err = -1, fmt.Errorf("cannot locate nextdeploy binary: %w", err)
+
 		return res
 	}
 
@@ -898,10 +1402,12 @@ func runNextdeployCLI(ctx context.Context, dir string, timeout time.Duration, ar
 	cmd.Dir = dir
 	// No stdin: anything that tries to prompt gets EOF and fails instead of hanging.
 	cmd.Stdin = nil
+
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", mcpChildEnv+"=1")
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = mcpChildWaitDelay
 
 	var stdout, stderr bytes.Buffer
+
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -914,13 +1420,15 @@ func runNextdeployCLI(ctx context.Context, dir string, timeout time.Duration, ar
 	case ctx.Err() != nil:
 		res.Canceled, res.ExitCode = true, -1
 	case err != nil:
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			res.ExitCode = exitErr.ExitCode()
 		} else {
 			res.ExitCode, res.Err = -1, err
 		}
+	default:
+		// Exited 0.
 	}
+
 	return res
 }
 
@@ -928,12 +1436,13 @@ var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
 
 func stripANSI(s string) string { return ansiPattern.ReplaceAllString(s, "") }
 
-func tail(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
+func tail(text string, maxBytes int) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= maxBytes {
+		return text
 	}
-	return "…(earlier output truncated)…\n" + s[len(s)-n:]
+
+	return "…(earlier output truncated)…\n" + text[len(text)-maxBytes:]
 }
 
 // extractJSON finds the JSON document in CLI output. The CLI's logger also
@@ -942,99 +1451,163 @@ func tail(s string, n int) string {
 func extractJSON(out string) (json.RawMessage, bool) {
 	out = stripANSI(out)
 	offset := 0
+
 	for _, line := range strings.SplitAfter(out, "\n") {
 		trimmed := strings.TrimLeft(line, " \t")
 		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 			dec := json.NewDecoder(strings.NewReader(out[offset:]))
+
 			var raw json.RawMessage
-			if err := dec.Decode(&raw); err == nil {
+
+			err := dec.Decode(&raw)
+			if err == nil {
 				return raw, true
 			}
 		}
+
 		offset += len(line)
 	}
+
 	return nil, false
 }
 
-// ─── mcp init ────────────────────────────────────────────────────────────────
+// ─── mcp init ────────────────────────────────────────────────────────────────.
 
-func mcpServerEntry(execPath string) map[string]interface{} {
-	return map[string]interface{}{"command": execPath, "args": []string{"mcp"}}
+// File modes for the MCP config files `mcp init` writes.
+const (
+	mcpConfigDirPerm  = 0o750
+	mcpConfigFilePerm = 0o600
+)
+
+func mcpServerEntry(execPath string) map[string]any {
+	return map[string]any{mcpKeyCommand: execPath, "args": []string{cmdMCP}}
 }
 
 // mergeMCPConfig adds or replaces the "nextdeploy" server in an mcpServers
 // JSON file, keeping any other servers already configured there.
-func mergeMCPConfig(path string, entry map[string]interface{}) error {
-	doc := map[string]interface{}{}
-	if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &doc); err != nil {
+func mergeMCPConfig(path string, entry map[string]any) error {
+	// path is one of the fixed config locations scaffoldMCPConfig builds
+	// under the working directory.
+	path = filepath.Clean(path)
+	doc := map[string]any{}
+
+	data, readErr := os.ReadFile(path)
+	if readErr == nil && len(bytes.TrimSpace(data)) > 0 {
+		err := json.Unmarshal(data, &doc)
+		if err != nil {
 			return fmt.Errorf("%s is not valid JSON; not touching it: %w", path, err)
 		}
 	}
-	servers, _ := doc["mcpServers"].(map[string]interface{})
-	if servers == nil {
-		servers = map[string]interface{}{}
+
+	servers, ok := doc["mcpServers"].(map[string]any)
+	if !ok || servers == nil {
+		servers = map[string]any{}
 	}
-	servers["nextdeploy"] = entry
+
+	servers[mcpServerName] = entry
 	doc["mcpServers"] = servers
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(doc, "", "  ")
+	err := os.MkdirAll(filepath.Dir(path), mcpConfigDirPerm)
 	if err != nil {
-		return err
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o600)
+
+	data, err = json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+
+	err = os.WriteFile(path, append(data, '\n'), mcpConfigFilePerm)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// mcpWantsClient reports whether the --client value selects name.
+func mcpWantsClient(client, name string) bool {
+	return client == mcpClientAll || client == name
 }
 
 func scaffoldMCPConfig(client string) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Printf("✗ Error: %v\n", err)
+
 		return
 	}
 
 	// Project-level files are usually committed, so write the plain command
 	// name rather than this machine's absolute binary path.
 	const projectCmd = "nextdeploy"
+
 	client = strings.ToLower(client)
 	known := false
 
 	write := func(label, path string) {
-		if err := mergeMCPConfig(path, mcpServerEntry(projectCmd)); err != nil {
-			fmt.Printf("✗ %s: %v\n", label, err)
+		mergeErr := mergeMCPConfig(path, mcpServerEntry(projectCmd))
+		if mergeErr != nil {
+			fmt.Printf("✗ %s: %v\n", label, mergeErr)
+
 			return
 		}
+
 		fmt.Printf("✓ %s MCP config: %s\n", label, path)
 	}
 
-	if client == "all" || client == "claude-code" {
+	if mcpWantsClient(client, mcpClientClaudeCode) {
 		known = true
+
 		write("Claude Code", filepath.Join(cwd, ".mcp.json"))
 	}
-	if client == "all" || client == "cursor" {
+
+	if mcpWantsClient(client, mcpClientCursor) {
 		known = true
+
 		write("Cursor", filepath.Join(cwd, ".cursor", "mcp.json"))
 	}
-	if client == "all" || client == "antigravity" {
+
+	if mcpWantsClient(client, mcpClientAntigravity) {
 		known = true
+
 		write("Antigravity", filepath.Join(cwd, ".antigravity", "mcp_servers.json"))
 	}
-	if client == "all" || client == "claude" {
+
+	if mcpWantsClient(client, mcpClientClaude) {
 		known = true
-		// Claude Desktop doesn't inherit your shell PATH, so use the absolute path.
-		execPath, err := os.Executable()
-		if err != nil {
-			execPath = "nextdeploy"
-		}
-		home, _ := os.UserHomeDir()
-		claudeFile := filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json")
-		entry, _ := json.MarshalIndent(map[string]interface{}{"nextdeploy": mcpServerEntry(execPath)}, "  ", "  ")
-		fmt.Printf("ℹ Claude Desktop: add this under \"mcpServers\" in %s, then restart Claude Desktop:\n  %s\n", claudeFile, entry)
+
+		mcpPrintClaudeDesktopConfig(projectCmd)
 	}
 
 	if !known {
 		fmt.Printf("✗ Unknown client %q. Use claude-code, cursor, claude, antigravity, or all.\n", client)
 	}
+}
+
+// mcpPrintClaudeDesktopConfig prints the entry to paste into Claude Desktop's
+// config. fallbackCmd is used when this binary's path can't be found.
+func mcpPrintClaudeDesktopConfig(fallbackCmd string) {
+	// Claude Desktop doesn't inherit your shell PATH, so use the absolute path.
+	execPath, err := os.Executable()
+	if err != nil {
+		execPath = fallbackCmd
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "" // the printed path is then relative, as before.
+	}
+
+	claudeFile := filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+
+	entry, err := json.MarshalIndent(map[string]any{mcpServerName: mcpServerEntry(execPath)}, "  ", "  ")
+	if err != nil {
+		fmt.Printf("✗ Claude Desktop: %v\n", err)
+
+		return
+	}
+
+	fmt.Printf("ℹ Claude Desktop: add this under \"mcpServers\" in %s, then restart Claude Desktop:\n  %s\n",
+		claudeFile, entry)
 }

@@ -12,34 +12,37 @@ func TestBootstrapScriptIsPOSIXShellSyntax(t *testing.T) {
 	// The script is piped into whatever /bin/sh the target has. A bashism here
 	// fails on dash/ash with a syntax error that says nothing useful, so pin
 	// that it parses under a POSIX shell.
-	sh, err := exec.LookPath("sh")
+	prepareRequireSh(t)
+
+	scriptPath := filepath.Join(t.TempDir(), "bootstrap.sh")
+
+	err := os.WriteFile(scriptPath, []byte(bootstrapScript("--skip-runtimes")), 0o600)
 	if err != nil {
-		t.Skip("no sh available")
-	}
-	p := filepath.Join(t.TempDir(), "bootstrap.sh")
-	if err := os.WriteFile(p, []byte(bootstrapScript("--skip-runtimes")), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	// -n parses without executing.
-	if out, err := exec.Command(sh, "-n", p).CombinedOutput(); err != nil {
+	out, err := exec.CommandContext(t.Context(), "sh", "-n", scriptPath).CombinedOutput() //nolint:gosec // sh parsing a script this test wrote
+	if err != nil {
 		t.Fatalf("bootstrap script is not valid POSIX sh: %v\n%s", err, out)
 	}
 }
 
 func TestBootstrapScriptPassesPrepareFlags(t *testing.T) {
-	s := bootstrapScript("--skip-runtimes --skip-hardening")
-	if !strings.Contains(s, "nextdeployd prepare --skip-runtimes --skip-hardening") {
-		t.Errorf("prepare flags not forwarded:\n%s", s)
+	script := bootstrapScript("--skip-runtimes --skip-hardening")
+	if !strings.Contains(script, "nextdeployd prepare --skip-runtimes --skip-hardening") {
+		t.Errorf("prepare flags not forwarded:\n%s", script)
 	}
 }
 
 func TestBootstrapScriptHandlesMissingSudo(t *testing.T) {
 	// A minimal image running as root frequently has no sudo binary at all.
-	s := bootstrapScript("")
-	if !strings.Contains(s, `[ "$(id -u)" = "0" ]`) {
+	script := bootstrapScript("")
+	if !strings.Contains(script, `[ "$(id -u)" = "0" ]`) {
 		t.Error("script does not check for root before requiring sudo")
 	}
-	if strings.Contains(s, "\nsudo ") {
+
+	if strings.Contains(script, "\nsudo ") {
 		t.Error("script invokes sudo unconditionally instead of via $SUDO")
 	}
 }
@@ -47,18 +50,18 @@ func TestBootstrapScriptHandlesMissingSudo(t *testing.T) {
 func TestBootstrapScriptAcceptsEitherFetcher(t *testing.T) {
 	// Requiring a specific downloader would reintroduce exactly the kind of
 	// target-side dependency the agent path exists to remove.
-	s := bootstrapScript("")
+	script := bootstrapScript("")
 	for _, want := range []string{"command -v curl", "command -v wget"} {
-		if !strings.Contains(s, want) {
+		if !strings.Contains(script, want) {
 			t.Errorf("script missing fetcher probe %q", want)
 		}
 	}
 }
 
 func TestBootstrapScriptMapsArchitectures(t *testing.T) {
-	s := bootstrapScript("")
+	script := bootstrapScript("")
 	for _, want := range []string{"x86_64)", "aarch64)", "unsupported architecture"} {
-		if !strings.Contains(s, want) {
+		if !strings.Contains(script, want) {
 			t.Errorf("script missing arch handling %q", want)
 		}
 	}
@@ -67,20 +70,20 @@ func TestBootstrapScriptMapsArchitectures(t *testing.T) {
 func TestBootstrapScriptVerifiesTheDownloadIsABinary(t *testing.T) {
 	// GitHub answers a bad release URL with an HTML 404 page. Without checking
 	// the extracted binary, the install fails later with a confusing message.
-	s := bootstrapScript("")
-	if !strings.Contains(s, "7f 45 4c 46") {
+	script := bootstrapScript("")
+	if !strings.Contains(script, "7f 45 4c 46") {
 		t.Error("script does not verify the ELF magic of the extracted binary")
 	}
 }
 
 func TestBootstrapScriptUsesGoReleaserDaemonArchive(t *testing.T) {
-	s := bootstrapScript("")
+	script := bootstrapScript("")
 	for _, want := range []string{
 		`VERSION="${TAG#v}"`,
 		`ARCHIVE="nextdeployd_${VERSION}_linux_${ARCH}.tar.gz"`,
 		`tar -xzf /tmp/nextdeployd.tar.gz -C /tmp nextdeployd`,
 	} {
-		if !strings.Contains(s, want) {
+		if !strings.Contains(script, want) {
 			t.Errorf("bootstrap script missing release archive handling %q", want)
 		}
 	}
@@ -89,13 +92,11 @@ func TestBootstrapScriptUsesGoReleaserDaemonArchive(t *testing.T) {
 func TestBootstrapScriptArchMappingMatchesReleaseNames(t *testing.T) {
 	// Run the script's own case statement for each uname -m we claim to support
 	// and check it yields the arch string used in the release asset name.
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh available")
-	}
+	prepareRequireSh(t)
+
 	cases := map[string]string{"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
-	for in, want := range cases {
-		script := `ARCH="` + in + `"
+	for uname, want := range cases {
+		script := `ARCH="` + uname + `"
 case "$ARCH" in
   x86_64)  ARCH=amd64 ;;
   aarch64) ARCH=arm64 ;;
@@ -103,13 +104,26 @@ case "$ARCH" in
   *) exit 1 ;;
 esac
 printf '%s' "$ARCH"`
-		out, err := exec.Command(sh, "-c", script).Output()
+
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output() //nolint:gosec // runs the test's own case statement
 		if err != nil {
-			t.Errorf("uname -m %q was rejected: %v", in, err)
+			t.Errorf("uname -m %q was rejected: %v", uname, err)
+
 			continue
 		}
+
 		if string(out) != want {
-			t.Errorf("uname -m %q mapped to %q, want %q", in, out, want)
+			t.Errorf("uname -m %q mapped to %q, want %q", uname, out, want)
 		}
+	}
+}
+
+// prepareRequireSh skips the test when there is no sh on PATH.
+func prepareRequireSh(t *testing.T) {
+	t.Helper()
+
+	_, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh available")
 	}
 }

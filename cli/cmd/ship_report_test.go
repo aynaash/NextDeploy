@@ -12,72 +12,107 @@ import (
 	"github.com/aynaash/nextdeploy/shared/nextbuild"
 )
 
-func withShipJSON(t *testing.T) (out *bytes.Buffer, exitCode *int) {
+var (
+	errShipTestExitStatus = errors.New("exit status 1")
+	errShipTestNotBuild   = errors.New("not a build error")
+)
+
+// shipTestJSONOptions are the flags of `ship --json`.
+func shipTestJSONOptions() shipOptions {
+	var opts shipOptions
+
+	opts.json = true
+
+	return opts
+}
+
+func newTestShipRun(t *testing.T, opts shipOptions) (*shipRun, *bytes.Buffer) {
 	t.Helper()
-	var buf bytes.Buffer
-	code := -1
-	oldJSON, oldOut, oldExit, oldStdout := shipJSON, shipJSONOut, shipExit, os.Stdout
-	t.Cleanup(func() {
-		shipJSON, shipJSONOut, shipExit, os.Stdout = oldJSON, oldOut, oldExit, oldStdout
-	})
-	shipJSON = true
-	startShipReport()
-	if os.Stdout != os.Stderr {
+
+	oldStdout := os.Stdout
+
+	t.Cleanup(func() { os.Stdout = oldStdout })
+
+	log := shared.New(&bytes.Buffer{}, "", 0, shared.LevelDebug)
+	run := newShipRun(t.Context(), opts, log)
+
+	if opts.json && os.Stdout != os.Stderr {
 		t.Fatal("--json mode must point os.Stdout at stderr during the run")
 	}
-	shipJSONOut = &buf
-	shipExit = func(c int) { code = c }
-	return &buf, &code
+
+	var buf bytes.Buffer
+
+	run.jsonOut = &buf
+
+	return run, &buf
+}
+
+// shipExitCode is the exit code err makes the CLI return, or -1 for nil.
+func shipExitCode(err error) int {
+	if err == nil {
+		return -1
+	}
+
+	exitErr, ok := errors.AsType[exitCodeError](err)
+	if ok {
+		return exitErr.code
+	}
+
+	return 1
 }
 
 func TestShipFailEmitsReport(t *testing.T) {
-	out, exitCode := withShipJSON(t)
-	shipRep.App = "my-app"
-	shipRep.Target = "serverless"
+	run, out := newTestShipRun(t, shipTestJSONOptions())
+	run.rep.App = "my-app"
+	run.rep.Target = "serverless"
 
-	log := shared.New(&bytes.Buffer{}, "", 0, shared.LevelDebug)
-	shipFail(log, "build", "Build flow failed: %v", "Type error in app/page.tsx")
-
-	if *exitCode != 1 {
-		t.Errorf("exit code = %d, want 1", *exitCode)
+	err := run.failf("build", "Build flow failed: %v", "Type error in app/page.tsx")
+	if code := shipExitCode(err); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
 	}
+
 	var rep shipReport
-	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+
+	err = json.Unmarshal(out.Bytes(), &rep)
+	if err != nil {
 		t.Fatalf("stdout is not one JSON object: %q", out.String())
 	}
+
 	if rep.Status != "failed" || rep.Stage != "build" || rep.App != "my-app" {
 		t.Errorf("unexpected report: %+v", rep)
 	}
+
 	if rep.Error != "Build flow failed: Type error in app/page.tsx" {
 		t.Errorf("error = %q", rep.Error)
 	}
 }
 
 func TestShipSuccessEmitsReport(t *testing.T) {
-	out, exitCode := withShipJSON(t)
-	shipRep.LiveURL = "https://app.example.com"
-	shipRep.Verified = true
-	finishShipReport()
+	run, out := newTestShipRun(t, shipTestJSONOptions())
+	run.rep.LiveURL = "https://app.example.com"
+	run.rep.Verified = true
 
-	if *exitCode != -1 {
-		t.Error("success must not exit")
-	}
+	run.finish()
+
 	var rep shipReport
-	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+
+	err := json.Unmarshal(out.Bytes(), &rep)
+	if err != nil {
 		t.Fatalf("stdout is not one JSON object: %q", out.String())
 	}
+
 	if rep.Status != "success" || rep.LiveURL != "https://app.example.com" || !rep.Verified {
 		t.Errorf("unexpected report: %+v", rep)
 	}
 }
 
 func TestShipReportSilentWithoutJSON(t *testing.T) {
-	oldJSON, oldOut := shipJSON, shipJSONOut
-	t.Cleanup(func() { shipJSON, shipJSONOut = oldJSON, oldOut })
-	var out bytes.Buffer
-	shipJSON = false
-	shipJSONOut = &out
-	finishShipReport()
+	var opts shipOptions // --json not set.
+
+	run, out := newTestShipRun(t, opts)
+
+	run.finish()
+
 	if out.Len() != 0 {
 		t.Errorf("report printed without --json: %q", out.String())
 	}
@@ -88,43 +123,53 @@ func TestParseDaemonStatus(t *testing.T) {
 	if got["status"] != "Online" || got["pid"] != "4242" || got["memory"] != "52.10MB" {
 		t.Errorf("unexpected parse: %v", got)
 	}
+
 	if len(got) != 3 {
 		t.Errorf("noise should be ignored: %v", got)
 	}
+
 	if parseDaemonStatus("Status: Failed")["status"] != "Failed" {
 		t.Error("failed status not parsed")
 	}
 }
 
 func TestShipReportIncludesBuildDiagnostics(t *testing.T) {
-	out, _ := withShipJSON(t)
-	log := shared.New(&bytes.Buffer{}, "", 0, shared.LevelDebug)
+	run, out := newTestShipRun(t, shipTestJSONOptions())
 
-	buildOutput := "app/page.tsx(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\nFailed to type check.\n"
-	err := fmt.Errorf("generate metadata: %w", nextbuild.NewBuildError(errors.New("exit status 1"), buildOutput, "."))
+	buildOutput := "app/page.tsx(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n" +
+		"Failed to type check.\n"
+	buildErr := fmt.Errorf("generate metadata: %w", nextbuild.NewBuildError(errShipTestExitStatus, buildOutput, "."))
 
-	first := recordBuildDiagnostics(log, err)
+	first := run.recordBuildDiagnostics(buildErr)
 	if first == nil || first.Kind != nextbuild.KindTypeError {
 		t.Fatalf("expected a type_error diagnostic, got %+v", first)
 	}
-	shipFail(log, "build", "Build flow failed: %v", err)
+
+	if code := shipExitCode(run.failf("build", "Build flow failed: %v", buildErr)); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
 
 	var rep shipReport
-	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+
+	err := json.Unmarshal(out.Bytes(), &rep)
+	if err != nil {
 		t.Fatalf("bad report: %v", err)
 	}
+
 	if len(rep.Diagnostics) != 1 || rep.Diagnostics[0].File != "app/page.tsx" || rep.Diagnostics[0].Line != 1 {
 		t.Errorf("diagnostics missing from report: %+v", rep.Diagnostics)
 	}
-	if rep.Error != "Build flow failed: generate metadata: next build failed: app/page.tsx:1:7 type_error: Type 'string' is not assignable to type 'number'." {
+
+	if rep.Error != "Build flow failed: generate metadata: next build failed: app/page.tsx:1:7 type_error: "+
+		"Type 'string' is not assignable to type 'number'." {
 		t.Errorf("error = %q", rep.Error)
 	}
 }
 
 func TestRecordBuildDiagnosticsIgnoresOtherErrors(t *testing.T) {
-	_, _ = withShipJSON(t)
-	log := shared.New(&bytes.Buffer{}, "", 0, shared.LevelDebug)
-	if d := recordBuildDiagnostics(log, errors.New("not a build error")); d != nil || shipRep.Diagnostics != nil {
+	run, _ := newTestShipRun(t, shipTestJSONOptions())
+
+	if d := run.recordBuildDiagnostics(errShipTestNotBuild); d != nil || run.rep.Diagnostics != nil {
 		t.Errorf("unexpected diagnostics: %+v", d)
 	}
 }

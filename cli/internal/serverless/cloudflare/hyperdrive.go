@@ -2,15 +2,15 @@ package cloudflare
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/crypto/argon2"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -20,147 +20,268 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/hyperdrive"
 )
 
-func (p *CloudflareProvider) ensureHyperdrive(ctx context.Context, cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (string, error) {
-	id, _, err := p.ensureHyperdriveWithHash(ctx, cfg, decl)
-	return id, err
-}
+const (
+	hyperdriveSchemePostgres      = "postgres"
+	hyperdriveSchemePostgresql    = "postgresql"
+	hyperdriveSchemeMySQL         = "mysql"
+	hyperdriveDefaultPostgresPort = 5432
+	hyperdriveDefaultMySQLPort    = 3306
+)
 
-func (p *CloudflareProvider) ensureHyperdriveWithHash(ctx context.Context, cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (string, string, error) {
-	parsed, err := resolveHyperdriveOriginWithConfig(decl, cfg)
+// Sentinel errors for Hyperdrive origin problems. Each is wrapped with the
+// resource name, so the final message reads `hyperdrive "<name>": <detail>`.
+var (
+	errHyperdriveAccessCredsIncomplete = errors.New(
+		"both access_client_id_env and access_client_secret_env must be non-empty when configured")
+	errHyperdriveOriginEnvEmpty = errors.New("is empty")
+	errHyperdriveOriginRequired = errors.New("origin or origin_env is required")
+	errHyperdriveOriginInvalid  = errors.New("parse origin: not a valid URL " +
+		"(percent-encode special characters in the user and password, e.g. % as %25, @ as %40)")
+	errHyperdriveUnsupportedScheme = errors.New("unsupported scheme")
+	errHyperdriveOriginMissingHost = errors.New("origin missing host")
+	errHyperdriveBadPort           = errors.New("bad port")
+	errHyperdriveMissingUserPass   = errors.New("origin must include user:password")
+	errHyperdriveMissingDatabase   = errors.New("origin must include database name in path")
+)
+
+// ensureHyperdriveWithHash creates or updates the Hyperdrive config named by
+// decl and returns its ID together with the config fingerprint that plan uses
+// to detect drift.
+func (p *CloudflareProvider) ensureHyperdriveWithHash(
+	ctx context.Context, cfg *config.NextDeployConfig, decl *config.CFHyperdriveResource,
+) (id, cfgHash string, err error) {
+	parsed, err := resolveHyperdriveOriginWithConfig(ctx, decl, cfg)
 	if err != nil {
 		return "", "", err
 	}
+
 	sensitive.Register(parsed.password)
 
-	var originUnion hyperdrive.HyperdriveOriginUnionParam
-	var accessClientID string
-	if decl.AccessClientIDEnv != "" || decl.AccessClientSecretEnv != "" {
-		cid := resolveSecretOrEnv(decl.AccessClientIDEnv, cfg)
-		csec := resolveSecretOrEnv(decl.AccessClientSecretEnv, cfg)
-		if cid == "" || csec == "" {
-			return "", "", fmt.Errorf("hyperdrive %q: both access_client_id_env and access_client_secret_env must be non-empty when configured", decl.Name)
-		}
-		sensitive.Register(cid, csec)
-		accessClientID = cid
-		originUnion = hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelParam{
-			AccessClientID:     cloudflare.F(cid),
-			AccessClientSecret: cloudflare.F(csec),
-			Database:           cloudflare.F(parsed.database),
-			Host:               cloudflare.F(parsed.host),
-			Password:           cloudflare.F(parsed.password),
-			Scheme:             cloudflare.F(hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelScheme(parsed.scheme)),
-			User:               cloudflare.F(parsed.user),
-		}
+	body := hyperdrive.HyperdriveParam{Name: cloudflare.F(decl.Name)}
+
+	accessClientID, err := setHyperdriveOrigin(ctx, &body, decl, cfg, &parsed)
+	if err != nil {
+		return "", "", err
+	}
+
+	if decl.Caching != nil {
+		body.Caching = cloudflare.F[hyperdrive.HyperdriveCachingUnionParam](hyperdriveCachingParam(decl.Caching))
+	}
+
+	existingID, err := p.findHyperdriveID(ctx, decl.Name)
+	if err != nil {
+		return "", "", fmt.Errorf("list hyperdrive configs: %w", err)
+	}
+
+	cfgHash = hashHyperdriveConfig(&parsed, accessClientID, decl.Caching)
+
+	if existingID != "" {
+		id, err = p.updateHyperdriveConfig(ctx, existingID, decl.Name, &body)
 	} else {
-		originUnion = hyperdrive.HyperdriveOriginPublicDatabaseParam{
+		id, err = p.createHyperdriveConfig(ctx, decl.Name, &body)
+	}
+
+	if err != nil {
+		return "", "", err
+	}
+
+	return id, cfgHash, nil
+}
+
+// updateHyperdriveConfig replaces the existing config existingID with body.
+func (p *CloudflareProvider) updateHyperdriveConfig(
+	ctx context.Context, existingID, name string, body *hyperdrive.HyperdriveParam,
+) (string, error) {
+	updated, err := p.cf.Hyperdrive.Configs.Update(ctx, existingID, hyperdrive.ConfigUpdateParams{
+		AccountID:  cloudflare.F(p.accountID),
+		Hyperdrive: *body,
+	})
+	if err != nil {
+		return "", fmt.Errorf("update hyperdrive %q: %w", name, err)
+	}
+
+	p.log.Info("Hyperdrive config updated: %s (id=%s)", name, updated.ID)
+
+	return updated.ID, nil
+}
+
+// createHyperdriveConfig creates a new config from body and records that this
+// run created it (so teardown knows it is owned, not adopted).
+func (p *CloudflareProvider) createHyperdriveConfig(
+	ctx context.Context, name string, body *hyperdrive.HyperdriveParam,
+) (string, error) {
+	created, err := p.cf.Hyperdrive.Configs.New(ctx, hyperdrive.ConfigNewParams{
+		AccountID:  cloudflare.F(p.accountID),
+		Hyperdrive: *body,
+	})
+	if err != nil {
+		return "", fmt.Errorf("create hyperdrive %q: %w", name, err)
+	}
+
+	p.markCreated(cfResourceKindHyperdrive, name)
+	p.log.Info("Hyperdrive config created: %s (id=%s)", name, created.ID)
+
+	return created.ID, nil
+}
+
+// setHyperdriveOrigin sets body.Origin to a Cloudflare Access-protected tunnel
+// origin when Access credentials are configured, or a public database
+// otherwise. It returns the Access client ID (empty for public origins)
+// because it feeds the config hash.
+func setHyperdriveOrigin(
+	ctx context.Context, body *hyperdrive.HyperdriveParam, decl *config.CFHyperdriveResource,
+	cfg *config.NextDeployConfig, parsed *hyperdriveOrigin,
+) (string, error) {
+	if decl.AccessClientIDEnv == "" && decl.AccessClientSecretEnv == "" {
+		body.Origin = cloudflare.F[hyperdrive.HyperdriveOriginUnionParam](hyperdrive.HyperdriveOriginPublicDatabaseParam{
 			Database: cloudflare.F(parsed.database),
 			Host:     cloudflare.F(parsed.host),
 			Password: cloudflare.F(parsed.password),
 			Port:     cloudflare.F(int64(parsed.port)),
 			Scheme:   cloudflare.F(hyperdrive.HyperdriveOriginPublicDatabaseScheme(parsed.scheme)),
 			User:     cloudflare.F(parsed.user),
-		}
-	}
-
-	// Find existing by name.
-	existingID, err := p.findHyperdriveID(ctx, decl.Name)
-	if err != nil {
-		return "", "", fmt.Errorf("list hyperdrive configs: %w", err)
-	}
-
-	body := hyperdrive.HyperdriveParam{
-		Name:   cloudflare.F(decl.Name),
-		Origin: cloudflare.F[hyperdrive.HyperdriveOriginUnionParam](originUnion),
-	}
-	if decl.Caching != nil {
-		cachingParam := hyperdrive.HyperdriveCachingHyperdriveHyperdriveCachingEnabledParam{
-			Disabled: cloudflare.F(decl.Caching.Disabled),
-		}
-		if decl.Caching.MaxAge > 0 {
-			cachingParam.MaxAge = cloudflare.F(int64(decl.Caching.MaxAge))
-		}
-		if decl.Caching.StaleWhileRevalidate > 0 {
-			cachingParam.StaleWhileRevalidate = cloudflare.F(int64(decl.Caching.StaleWhileRevalidate))
-		}
-		body.Caching = cloudflare.F[hyperdrive.HyperdriveCachingUnionParam](cachingParam)
-	}
-
-	cfgHash := hashHyperdriveConfig(parsed, accessClientID, decl.Caching)
-
-	if existingID != "" {
-		updated, err := p.cf.Hyperdrive.Configs.Update(ctx, existingID, hyperdrive.ConfigUpdateParams{
-			AccountID:  cloudflare.F(p.accountID),
-			Hyperdrive: body,
 		})
-		if err != nil {
-			return "", "", fmt.Errorf("update hyperdrive %q: %w", decl.Name, err)
-		}
-		p.log.Info("Hyperdrive config updated: %s (id=%s)", decl.Name, updated.ID)
-		return updated.ID, cfgHash, nil
+
+		return "", nil
 	}
 
-	created, err := p.cf.Hyperdrive.Configs.New(ctx, hyperdrive.ConfigNewParams{
-		AccountID:  cloudflare.F(p.accountID),
-		Hyperdrive: body,
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("create hyperdrive %q: %w", decl.Name, err)
+	clientID := resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg)
+
+	clientSecret := resolveSecretOrEnv(ctx, decl.AccessClientSecretEnv, cfg)
+	if clientID == "" || clientSecret == "" {
+		return "", fmt.Errorf("hyperdrive %q: %w", decl.Name, errHyperdriveAccessCredsIncomplete)
 	}
-	p.markCreated("hyperdrive", decl.Name)
-	p.log.Info("Hyperdrive config created: %s (id=%s)", decl.Name, created.ID)
-	return created.ID, cfgHash, nil
+
+	sensitive.Register(clientID, clientSecret)
+
+	scheme := hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelScheme(parsed.scheme)
+	body.Origin = cloudflare.F[hyperdrive.HyperdriveOriginUnionParam](
+		hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelParam{
+			AccessClientID:     cloudflare.F(clientID),
+			AccessClientSecret: cloudflare.F(clientSecret),
+			Database:           cloudflare.F(parsed.database),
+			Host:               cloudflare.F(parsed.host),
+			Password:           cloudflare.F(parsed.password),
+			Scheme:             cloudflare.F(scheme),
+			User:               cloudflare.F(parsed.user),
+		})
+
+	return clientID, nil
 }
 
-func resolveSecretOrEnv(envName string, cfg *config.NextDeployConfig) string {
+// hyperdriveCachingParam converts the declared caching block. Zero MaxAge and
+// StaleWhileRevalidate are left unset so Cloudflare keeps its defaults.
+func hyperdriveCachingParam(
+	caching *config.CFHyperdriveCaching,
+) hyperdrive.HyperdriveCachingHyperdriveHyperdriveCachingEnabledParam {
+	param := hyperdrive.HyperdriveCachingHyperdriveHyperdriveCachingEnabledParam{
+		Disabled: cloudflare.F(caching.Disabled),
+	}
+	if caching.MaxAge > 0 {
+		param.MaxAge = cloudflare.F(int64(caching.MaxAge))
+	}
+
+	if caching.StaleWhileRevalidate > 0 {
+		param.StaleWhileRevalidate = cloudflare.F(int64(caching.StaleWhileRevalidate))
+	}
+
+	return param
+}
+
+// resolveSecretOrEnv returns the trimmed value of envName from the process
+// environment, falling back to NextDeploy's local/managed secrets. It returns
+// "" when envName is empty or the value is set nowhere.
+func resolveSecretOrEnv(ctx context.Context, envName string, cfg *config.NextDeployConfig) string {
 	if envName == "" {
 		return ""
 	}
-	if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
+
+	val := strings.TrimSpace(os.Getenv(envName))
+	if val != "" {
 		return val
 	}
+
 	if cfg == nil {
-		cfg = &config.NextDeployConfig{}
+		cfg = new(config.NextDeployConfig)
 	}
-	if localSecrets, err := core.LoadLocalSecrets(cfg); err == nil {
-		return strings.TrimSpace(localSecrets[envName])
+
+	localSecrets, err := core.LoadLocalSecrets(ctx, cfg)
+	if err != nil {
+		return ""
 	}
-	return ""
+
+	return strings.TrimSpace(localSecrets[envName])
 }
 
-func hashHyperdriveConfig(o hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%d|%s|%s|%s|%s", o.scheme, o.host, o.port, o.user, o.password, o.database, accessClientID)
+// Hyperdrive fingerprints use argon2id. The fingerprint covers the database
+// password and is stored in cfstate (synced to R2), so a fast hash like
+// SHA-256 would let anyone holding the state brute-force the password
+// offline. argon2id makes each guess cost hyperdriveHashMemoryKiB of memory.
+const (
+	hyperdriveHashPrefix    = "argon2id:"
+	hyperdriveHashTime      = 1
+	hyperdriveHashMemoryKiB = 64 * 1024
+	hyperdriveHashThreads   = 4
+	hyperdriveHashLen       = 32
+)
+
+// hashHyperdriveConfig fingerprints every field that, when changed, needs the
+// remote config updated. It is deterministic so plan can compare it with the
+// stored one. The non-secret origin fields salt it, so one precomputed table
+// can't serve every NextDeploy user.
+func hashHyperdriveConfig(origin *hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
+	payload := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s",
+		origin.scheme, origin.host, origin.port, origin.user, origin.password, origin.database, accessClientID)
 	if caching != nil {
-		fmt.Fprintf(h, "|%v|%d|%d", caching.Disabled, caching.MaxAge, caching.StaleWhileRevalidate)
+		payload += fmt.Sprintf("|%v|%d|%d", caching.Disabled, caching.MaxAge, caching.StaleWhileRevalidate)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+
+	salt := fmt.Sprintf("nextdeploy-hyperdrive-v1|%s|%s|%d|%s|%s",
+		origin.scheme, origin.host, origin.port, origin.user, origin.database)
+
+	sum := argon2.IDKey([]byte(payload), []byte(salt),
+		hyperdriveHashTime, hyperdriveHashMemoryKiB, hyperdriveHashThreads, hyperdriveHashLen)
+
+	return hyperdriveHashPrefix + hex.EncodeToString(sum)
 }
 
-func (p *CloudflareProvider) computeHyperdriveConfigHash(cfg *config.NextDeployConfig, decl config.CFHyperdriveResource) (string, error) {
-	parsed, err := resolveHyperdriveOriginWithConfig(decl, cfg)
+// computeHyperdriveConfigHash returns the fingerprint plan compares against the
+// one stored in cfstate.
+func (*CloudflareProvider) computeHyperdriveConfigHash(
+	ctx context.Context, cfg *config.NextDeployConfig, decl *config.CFHyperdriveResource,
+) (string, error) {
+	parsed, err := resolveHyperdriveOriginWithConfig(ctx, decl, cfg)
 	if err != nil {
 		return "", err
 	}
-	accessClientID := resolveSecretOrEnv(decl.AccessClientIDEnv, cfg)
-	return hashHyperdriveConfig(parsed, accessClientID, decl.Caching), nil
+
+	accessClientID := resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg)
+
+	return hashHyperdriveConfig(&parsed, accessClientID, decl.Caching), nil
 }
 
+// lookupStoredConfigHash returns the ConfigHash recorded for kind:name in the
+// encrypted state manifest, or "" when there is no readable record.
 func (p *CloudflareProvider) lookupStoredConfigHash(kind, name string) string {
 	if p.apiToken == "" {
 		return ""
 	}
+
 	key, err := p.cfStateEncryptionKey()
 	if err != nil {
 		return ""
 	}
+
 	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
 	if err != nil {
 		return ""
 	}
+
 	rec, ok := manifest.Get(kind, name)
 	if !ok {
 		return ""
 	}
+
 	return rec.ConfigHash
 }
 
@@ -171,26 +292,16 @@ func (p *CloudflareProvider) findHyperdriveID(ctx context.Context, name string) 
 	iter := p.cf.Hyperdrive.Configs.ListAutoPaging(ctx, hyperdrive.ConfigListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
-	for iter.Next() {
-		h := iter.Current()
-		if h.Name == name {
-			return h.ID, nil
-		}
-	}
-	if err := iter.Err(); err != nil {
-		var apiErr *cloudflare.Error
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			return "", nil
-		}
-		return "", err
-	}
-	return "", nil
+
+	return findIDInCFListPager(iter, func(item hyperdrive.Hyperdrive) (string, bool) {
+		return item.ID, item.Name == name
+	})
 }
 
 // hyperdriveOrigin holds the parsed components of a Postgres/MySQL connection
-// string. Kept unexported — only ensureHyperdrive consumes it.
+// string. Kept unexported — only the Hyperdrive ensure/hash code consumes it.
 type hyperdriveOrigin struct {
-	scheme   string // "postgres" | "mysql"
+	scheme   string // "postgres" | "mysql".
 	host     string
 	port     int
 	user     string
@@ -198,34 +309,17 @@ type hyperdriveOrigin struct {
 	database string
 }
 
-// resolveHyperdriveOrigin pulls the connection string out of decl and parses
-// it. decl.Origin (literal) takes precedence over decl.OriginEnv (env var).
-// Errors are descriptive — connection-string mistakes are the #1 user pain.
-func resolveHyperdriveOrigin(decl config.CFHyperdriveResource) (hyperdriveOrigin, error) {
-	return resolveHyperdriveOriginWithConfig(decl, nil)
-}
-
 // resolveHyperdriveOriginWithConfig resolves decl.Origin or decl.OriginEnv,
 // checking os.Getenv first and falling back to NextDeploy's local/managed
 // secrets (.env, secrets.files, Doppler, .nextdeploy/.env) when unset.
-func resolveHyperdriveOriginWithConfig(decl config.CFHyperdriveResource, cfg *config.NextDeployConfig) (hyperdriveOrigin, error) {
-	raw := strings.TrimSpace(decl.Origin)
-	if raw == "" && decl.OriginEnv != "" {
-		raw = strings.TrimSpace(os.Getenv(decl.OriginEnv))
-		if raw == "" {
-			if cfg == nil {
-				cfg = &config.NextDeployConfig{}
-			}
-			if localSecrets, err := core.LoadLocalSecrets(cfg); err == nil {
-				raw = strings.TrimSpace(localSecrets[decl.OriginEnv])
-			}
-		}
-		if raw == "" {
-			return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: env var %s is empty (export %s or run `nextdeploy secrets set %s <url>`)", decl.Name, decl.OriginEnv, decl.OriginEnv, decl.OriginEnv)
-		}
-	}
-	if raw == "" {
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: origin or origin_env is required", decl.Name)
+// decl.Origin (literal) takes precedence over decl.OriginEnv (env var).
+// Errors are descriptive — connection-string mistakes are the #1 user pain.
+func resolveHyperdriveOriginWithConfig(
+	ctx context.Context, decl *config.CFHyperdriveResource, cfg *config.NextDeployConfig,
+) (hyperdriveOrigin, error) {
+	raw, err := rawHyperdriveOrigin(ctx, decl, cfg)
+	if err != nil {
+		return hyperdriveOrigin{}, err
 	}
 
 	// The origin carries the database password. Register it for log redaction
@@ -233,47 +327,69 @@ func resolveHyperdriveOriginWithConfig(decl config.CFHyperdriveResource, cfg *co
 	// URL, and even its inner error quotes the offending escape (e.g. "%zz"),
 	// which is part of the password.
 	sensitive.Register(raw)
-	u, err := url.Parse(raw)
+
+	return parseHyperdriveOrigin(decl.Name, raw)
+}
+
+// rawHyperdriveOrigin returns the trimmed connection string: the literal
+// decl.Origin if set, else the value of decl.OriginEnv from the environment or
+// local secrets.
+func rawHyperdriveOrigin(
+	ctx context.Context, decl *config.CFHyperdriveResource, cfg *config.NextDeployConfig,
+) (string, error) {
+	raw := strings.TrimSpace(decl.Origin)
+	if raw != "" {
+		return raw, nil
+	}
+
+	if decl.OriginEnv == "" {
+		return "", fmt.Errorf("hyperdrive %q: %w", decl.Name, errHyperdriveOriginRequired)
+	}
+
+	raw = resolveSecretOrEnv(ctx, decl.OriginEnv, cfg)
+	if raw == "" {
+		return "", fmt.Errorf("hyperdrive %q: env var %s %w (export %s or run `nextdeploy secrets set %s <url>`)",
+			decl.Name, decl.OriginEnv, errHyperdriveOriginEnvEmpty, decl.OriginEnv, decl.OriginEnv)
+	}
+
+	return raw, nil
+}
+
+// parseHyperdriveOrigin splits a postgres:// or mysql:// URL into the fields
+// Hyperdrive needs, applying the scheme's default port.
+func parseHyperdriveOrigin(name, raw string) (hyperdriveOrigin, error) {
+	parsedURL, err := url.Parse(raw)
 	if err != nil {
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: parse origin: not a valid URL "+
-			"(percent-encode special characters in the user and password, e.g. %% as %%25, @ as %%40)", decl.Name)
+		// Deliberately drops err: it would echo the password (see caller).
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: %w", name, errHyperdriveOriginInvalid)
 	}
 
-	scheme := strings.ToLower(u.Scheme)
-	switch scheme {
-	case "postgres", "postgresql":
-		scheme = "postgres"
-	case "mysql":
-		// mysql kept as-is; CF accepts both
-	default:
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: unsupported scheme %q (want postgres/postgresql/mysql)", decl.Name, u.Scheme)
+	scheme, ok := normalizeHyperdriveScheme(parsedURL.Scheme)
+	if !ok {
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: %w %q (want postgres/postgresql/mysql)",
+			name, errHyperdriveUnsupportedScheme, parsedURL.Scheme)
 	}
 
-	host := u.Hostname()
+	host := parsedURL.Hostname()
 	if host == "" {
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: origin missing host", decl.Name)
-	}
-	port := 5432
-	if scheme == "mysql" {
-		port = 3306
-	}
-	if ps := u.Port(); ps != "" {
-		n, err := strconv.Atoi(ps)
-		if err != nil {
-			return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: bad port %q", decl.Name, ps)
-		}
-		port = n
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: %w", name, errHyperdriveOriginMissingHost)
 	}
 
-	user := u.User.Username()
-	password, _ := u.User.Password()
+	port, err := hyperdrivePort(scheme, parsedURL.Port())
+	if err != nil {
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: %w", name, err)
+	}
+
+	user := parsedURL.User.Username()
+
+	password, _ := parsedURL.User.Password()
 	if user == "" || password == "" {
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: origin must include user:password (got user=%q)", decl.Name, user)
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: %w (got user=%q)", name, errHyperdriveMissingUserPass, user)
 	}
 
-	database := strings.TrimPrefix(u.Path, "/")
+	database := strings.TrimPrefix(parsedURL.Path, "/")
 	if database == "" {
-		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: origin must include database name in path", decl.Name)
+		return hyperdriveOrigin{}, fmt.Errorf("hyperdrive %q: %w", name, errHyperdriveMissingDatabase)
 	}
 
 	return hyperdriveOrigin{
@@ -284,4 +400,37 @@ func resolveHyperdriveOriginWithConfig(decl config.CFHyperdriveResource, cfg *co
 		password: password,
 		database: database,
 	}, nil
+}
+
+// normalizeHyperdriveScheme maps a URL scheme to the one Hyperdrive expects
+// ("postgresql" becomes "postgres") and reports whether it is supported.
+func normalizeHyperdriveScheme(scheme string) (string, bool) {
+	switch strings.ToLower(scheme) {
+	case hyperdriveSchemePostgres, hyperdriveSchemePostgresql:
+		return hyperdriveSchemePostgres, true
+	case hyperdriveSchemeMySQL:
+		// mysql kept as-is; CF accepts both.
+		return hyperdriveSchemeMySQL, true
+	default:
+		return "", false
+	}
+}
+
+// hyperdrivePort returns the explicit port from the URL, or the scheme's
+// default when the URL has none.
+func hyperdrivePort(scheme, portStr string) (int, error) {
+	if portStr == "" {
+		if scheme == hyperdriveSchemeMySQL {
+			return hyperdriveDefaultMySQLPort, nil
+		}
+
+		return hyperdriveDefaultPostgresPort, nil
+	}
+
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return 0, fmt.Errorf("%w %q", errHyperdriveBadPort, portStr)
+	}
+
+	return port, nil
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -14,50 +15,152 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // localSocketIdentity labels a Unix-socket peer in rate-limit keys and audit
 // logs. It is a display/bucketing label only — authorization for the local
-// transport is decided by the isLocal flag threaded from the listener, never by
-// comparing this string.
+// transport is decided by the PeerTransport threaded from the listener, never
+// by comparing this string.
 const localSocketIdentity = "local-unix-socket"
 
+// PeerTransport says which listener accepted a peer. The two transports have
+// different identity models: the Unix socket is gated by filesystem
+// permissions, a TCP peer by the IP allow-list. The zero value is TransportTCP,
+// the stricter of the two, so a forgotten value never relaxes a check.
+type PeerTransport int
+
+const (
+	// TransportTCP is a networked peer accepted on the TLS/TCP listener.
+	TransportTCP PeerTransport = iota
+	// TransportUnix is a local peer accepted on the Unix socket.
+	TransportUnix
+)
+
+const (
+	// socketConnDeadline bounds one control connection, long enough for a
+	// full ship (upload, build, health checks).
+	socketConnDeadline = 10 * time.Minute
+	// socketAcceptRetryDelay is the pause after a transient Accept error.
+	socketAcceptRetryDelay = 100 * time.Millisecond
+	// socketFilePerm lets root and the nextdeploy group use the socket.
+	socketFilePerm = 0o660
+	// socketDirPerm is applied to a dedicated socket directory.
+	socketDirPerm = 0o770
+	// socketGroupName owns the socket so non-root operators can use the CLI.
+	socketGroupName = "nextdeploy"
+)
+
+// SocketServer listens for  daemon commands on a unix socket  and when configured
+// a mutually authenticated TLS TCP socket.
 type SocketServer struct {
-	config         *types.DaemonConfig
+	config         *wire.DaemonConfig
 	unixListener   net.Listener
 	tcpListener    net.Listener
 	commandHandler *CommandHandler
+	// lookupGroup resolves socketGroupName; user.LookupGroup in production.
+	lookupGroup func(name string) (*user.Group, error)
 }
 
-func NewSocketServer(config *types.DaemonConfig, commandHandler *CommandHandler) *SocketServer {
+var (
+	errClosingListers = errors.New("error closing listeners")
+	// errSocketTCPRequiresMutualTLS is why a TCP listener without client
+	// certificate verification is refused.
+	errSocketTCPRequiresMutualTLS = errors.New(
+		"tls_cert_file, tls_key_file and tls_ca_file must all be configured")
+	errSocketGroupIDNotNumeric = errors.New("group id is not numeric")
+)
+
+// NewSocketServer creates socker server  wired to the given config  and commandHandler
+// Listeners are not open until Start is called.
+func NewSocketServer(config *wire.DaemonConfig, commandHandler *CommandHandler) *SocketServer {
 	return &SocketServer{
 		config:         config,
 		commandHandler: commandHandler,
+		unixListener:   nil,
+		tcpListener:    nil,
+		lookupGroup:    user.LookupGroup,
 	}
 }
 
+// Start opens the configued listens  Unix first then tcp.
 func (ss *SocketServer) Start() error {
-	if err := ss.startUnixListener(); err != nil {
+	err := ss.startUnixListener()
+	if err != nil {
 		return err
 	}
+
 	return ss.startTCPListener()
+}
+
+// Close shuts down  all open listeners and  remove the unix socket file.
+func (ss *SocketServer) Close() error {
+	var errs []error
+
+	if ss.unixListener != nil {
+		err := ss.unixListener.Close()
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, fmt.Errorf("closing unix listener: %w", err))
+		}
+	}
+
+	err := os.Remove(ss.config.SocketPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, fmt.Errorf("removing unix sockekt  %q: %w", ss.config.SocketPath, err))
+	}
+
+	if ss.tcpListener != nil {
+		closeErr := ss.tcpListener.Close()
+		if closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			errs = append(errs, fmt.Errorf("closing tcp listener: %w", closeErr))
+		}
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("%w: %w", errClosingListers, errors.Join(errs...))
+	}
+
+	return nil
+}
+
+// AcceptConnections spwans one accept loop per active connection.
+func (ss *SocketServer) AcceptConnections() {
+	if ss.unixListener != nil {
+		// The transport is decided by the LISTENER, not by inspecting the connection.
+		// Which transport accepted a peer is the one fact about its trust model
+		// we know for certain; deriving it later from an address string is how
+		// a sentinel typo silently reopens the hole.
+		go ss.acceptOnListener(ss.unixListener, TransportUnix)
+	}
+
+	if ss.tcpListener != nil {
+		go ss.acceptOnListener(ss.tcpListener, TransportTCP)
+	}
 }
 
 func (ss *SocketServer) startUnixListener() error {
 	if ss.config.SocketPath == "" {
 		return nil
 	}
+
 	ss.cleanupSocket()
-	ul, err := net.Listen("unix", ss.config.SocketPath)
+
+	var lc net.ListenConfig
+
+	ul, err := lc.Listen(context.Background(), "unix", ss.config.SocketPath)
 	if err != nil {
 		return fmt.Errorf("failed to listen on unix socket: %w", err)
 	}
+
 	ss.unixListener = ul
-	if err := ss.setSocketPermissions(); err != nil {
+
+	err = ss.setSocketPermissions()
+	if err != nil {
 		return err
 	}
+
 	log.Printf("[socket] Listening on unix:%s", ss.config.SocketPath)
+
 	return nil
 }
 
@@ -71,30 +174,30 @@ func (ss *SocketServer) startTCPListener() error {
 	// send commands; require a server cert/key AND a client CA so only holders
 	// of a CA-issued client certificate can connect.
 	if ss.config.TLSCertFile == "" || ss.config.TLSKeyFile == "" || ss.config.TLSCAFile == "" {
-		return fmt.Errorf(
-			"refusing to start TCP listener on %s without mutual TLS: "+
-				"tls_cert_file, tls_key_file and tls_ca_file must all be configured",
-			ss.config.TCPListenAddr,
-		)
+		return fmt.Errorf("refusing to start TCP listener on %s without mutual TLS: %w",
+			ss.config.TCPListenAddr, errSocketTCPRequiresMutualTLS)
 	}
 
 	tlsConfig, err := ss.loadTLSConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load TLS config: %w", err)
 	}
-	tl, err := tls.Listen("tcp", ss.config.TCPListenAddr, tlsConfig)
+
+	tlsListener, err := tls.Listen("tcp", ss.config.TCPListenAddr, tlsConfig)
 	if err != nil {
 		return fmt.Errorf("failed to listen on tcp+tls: %w", err)
 	}
+
 	log.Printf("[socket] Listening on tcp+tls:%s (mTLS enforced)", ss.config.TCPListenAddr)
-	ss.tcpListener = tl
+	ss.tcpListener = tlsListener
+
 	return nil
 }
 
 func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(ss.config.TLSCertFile, ss.config.TLSKeyFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load TLS key pair %s: %w", ss.config.TLSCertFile, err)
 	}
 
 	tlsConfig := &tls.Config{
@@ -103,10 +206,11 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 	}
 
 	if ss.config.TLSCAFile != "" {
-		caCert, err := os.ReadFile(ss.config.TLSCAFile)
-		if err != nil {
-			return nil, err
+		caCert, readErr := os.ReadFile(ss.config.TLSCAFile)
+		if readErr != nil {
+			return nil, fmt.Errorf("read client CA %s: %w", ss.config.TLSCAFile, readErr)
 		}
+
 		caCertPool := x509.NewCertPool()
 		caCertPool.AppendCertsFromPEM(caCert)
 		tlsConfig.ClientCAs = caCertPool
@@ -116,9 +220,14 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
-func (ss *SocketServer) handleConnection(conn net.Conn, isLocal bool) {
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
+func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport) {
+	defer closeSocketConn(conn)
+
+	err := conn.SetDeadline(time.Now().Add(socketConnDeadline))
+	if err != nil {
+		log.Printf("[socket] Warning: set connection deadline: %v", err)
+	}
+
 	decoder := json.NewDecoder(conn)
 	encoder := json.NewEncoder(conn)
 
@@ -126,101 +235,141 @@ func (ss *SocketServer) handleConnection(conn net.Conn, isLocal bool) {
 	if clientIdentity == "" || clientIdentity == "@" {
 		clientIdentity = localSocketIdentity
 	}
-	var cmd types.Command
-	if err := decoder.Decode(&cmd); err != nil {
+
+	var cmd wire.Command
+
+	err = decoder.Decode(&cmd)
+	if err != nil {
 		return
 	}
-	if err := ss.commandHandler.ValidateCommand(cmd); err != nil {
-		resp := types.Response{
+
+	err = ss.commandHandler.ValidateCommand(cmd)
+	if err != nil {
+		writeSocketResponse(encoder, wire.Response{
 			Success: false,
 			Message: fmt.Sprintf("invalid command: %v", err),
-		}
-		_ = encoder.Encode(resp)
+			Data:    nil,
+		})
+
 		return
 	}
-	response := ss.commandHandler.HandleCommand(cmd, clientIdentity, isLocal)
-	CommandsHandled.Add(2)
-	_ = encoder.Encode(response)
+
+	response := ss.commandHandler.HandleCommand(cmd, clientIdentity, transport)
+
+	CommandsHandled.Add(1)
+
+	writeSocketResponse(encoder, response)
+}
+
+// writeSocketResponse sends one reply. The peer may already be gone, so a
+// failure is logged rather than returned.
+func writeSocketResponse(encoder *json.Encoder, response wire.Response) {
+	err := encoder.Encode(response)
+	if err != nil {
+		log.Printf("[socket] Warning: write response: %v", err)
+	}
+}
+
+func closeSocketConn(conn net.Conn) {
+	err := conn.Close()
+	if err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Printf("[socket] Warning: close connection: %v", err)
+	}
 }
 
 func (ss *SocketServer) cleanupSocket() {
-	if _, err := os.Stat(ss.config.SocketPath); err == nil {
-		_ = os.Remove(ss.config.SocketPath)
+	_, err := os.Stat(ss.config.SocketPath)
+	if err != nil {
+		return
+	}
+
+	err = os.Remove(ss.config.SocketPath)
+	if err != nil {
+		log.Printf("[socket] Warning: remove stale socket %s: %v", ss.config.SocketPath, err)
 	}
 }
 
 func (ss *SocketServer) setSocketPermissions() error {
-	// #nosec G302
-	if err := os.Chmod(ss.config.SocketPath, 0660); err != nil {
+	// #nosec G302 -- group access is how non-root operators reach the daemon.
+	err := os.Chmod(ss.config.SocketPath, socketFilePerm)
+	if err != nil {
 		return fmt.Errorf("failed to set socket permissions: %w", err)
 	}
-	g, err := user.LookupGroup("nextdeploy")
-	var gid int
-	if err == nil {
-		gid, _ = strconv.Atoi(g.Gid)
-		if chownErr := os.Chown(ss.config.SocketPath, 0, gid); chownErr != nil {
-			log.Printf("[socket] Warning: failed to chown socket to nextdeploy group: %v", chownErr)
-		}
+
+	gid, groupErr := ss.socketGroupID()
+	if groupErr != nil {
+		log.Printf("[socket] Warning: nextdeploy group not found, socket group ownership not set: %v", groupErr)
 	} else {
-		log.Printf("[socket] Warning: nextdeploy group not found, socket group ownership not set: %v", err)
+		chownSocketPathToGroup(ss.config.SocketPath, gid, "socket")
 	}
 
 	socketDir := filepath.Dir(ss.config.SocketPath)
-	if socketDir != "/var/run" && socketDir != "/run" {
-		// #nosec G302
-		if err := os.Chmod(socketDir, 0770); err != nil {
-			return fmt.Errorf("failed to set socket directory permissions: %w", err)
-		}
-		if g != nil {
-			_ = os.Chown(socketDir, 0, gid)
-		}
+	if socketDir == "/var/run" || socketDir == "/run" {
+		return nil
 	}
+
+	// #nosec G302 -- dedicated socket directory shared with the nextdeploy group.
+	err = os.Chmod(socketDir, socketDirPerm)
+	if err != nil {
+		return fmt.Errorf("failed to set socket directory permissions: %w", err)
+	}
+
+	if groupErr == nil {
+		chownSocketPathToGroup(socketDir, gid, "socket directory")
+	}
+
 	return nil
 }
 
-func (ss *SocketServer) AcceptConnections() {
-	if ss.unixListener != nil {
-		// isLocal is decided by the LISTENER, not by inspecting the connection.
-		// Which transport accepted a peer is the one fact about its trust model
-		// we know for certain; deriving it later from an address string is how
-		// a sentinel typo silently reopens the hole.
-		go ss.acceptOnListener(ss.unixListener, true)
+// socketGroupID is the numeric ID of the nextdeploy group.
+func (ss *SocketServer) socketGroupID() (int, error) {
+	lookup := ss.lookupGroup
+	if lookup == nil {
+		lookup = user.LookupGroup
 	}
-	if ss.tcpListener != nil {
-		go ss.acceptOnListener(ss.tcpListener, false)
+
+	group, err := lookup(socketGroupName)
+	if err != nil {
+		return 0, fmt.Errorf("look up group %s: %w", socketGroupName, err)
+	}
+
+	gid, err := strconv.Atoi(group.Gid)
+	if err != nil {
+		return 0, fmt.Errorf("%w: group %s has gid %q", errSocketGroupIDNotNumeric, socketGroupName, group.Gid)
+	}
+
+	return gid, nil
+}
+
+// chownSocketPathToGroup hands path to root:gid. Failure only costs non-root
+// access, so it is logged, not returned.
+func chownSocketPathToGroup(path string, gid int, what string) {
+	err := os.Chown(path, 0, gid)
+	if err != nil {
+		log.Printf("[socket] Warning: failed to chown %s to nextdeploy group: %v", what, err)
 	}
 }
 
-func (ss *SocketServer) acceptOnListener(l net.Listener, isLocal bool) {
+func (ss *SocketServer) acceptOnListener(listener net.Listener, transport PeerTransport) {
 	for {
-		conn, err := l.Accept()
+		conn, err := listener.Accept()
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) {
-				time.Sleep(100 * time.Millisecond)
+			// A closed listener is the normal shutdown path. It must be
+			// checked first: its *net.OpError also satisfies net.Error,
+			// which would otherwise retry forever.
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+
+			if _, ok := errors.AsType[net.Error](err); ok {
+				time.Sleep(socketAcceptRetryDelay)
+
 				continue
 			}
+
 			return
 		}
-		go ss.handleConnection(conn, isLocal)
-	}
-}
 
-func (ss *SocketServer) Close() error {
-	var errs []error
-	if ss.unixListener != nil {
-		if err := ss.unixListener.Close(); err != nil {
-			errs = append(errs, err)
-		}
-		_ = os.Remove(ss.config.SocketPath)
+		go ss.handleConnection(conn, transport)
 	}
-	if ss.tcpListener != nil {
-		if err := ss.tcpListener.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if len(errs) > 0 {
-		return fmt.Errorf("errors closing listeners: %v", errs)
-	}
-	return nil
 }

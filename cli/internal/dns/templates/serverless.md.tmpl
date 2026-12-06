@@ -1,0 +1,71 @@
+{{template "header" .}}
+{{template "notice" .}}
+{{template "propagation" .}}
+## 🎯 Step 1: Point Domain to CloudFront
+
+{{if .CloudFrontDomain -}}
+These records connect your domain to AWS's global edge network.
+
+### 📍 Root Domain Record
+
+DNS does not allow a CNAME on the root domain (`@`), so use your provider's alias type:
+
+- **Route 53**: an Alias `A` record pointing at the CloudFront distribution
+- **Cloudflare**: a `CNAME` on `@` works, because Cloudflare flattens it
+- **Other providers**: an `ALIAS` or `ANAME` record
+
+{{template "record" .Apex}}
+### 🔄 WWW Subdomain Record
+
+{{template "record" .WWW}}
+{{- else -}}
+> [!WARNING]
+> CloudFront domain not yet available. Run `nextdeploy ship` after SSL validation.
+{{end}}
+## 🔒 Step 2: SSL Certificate Validation
+
+{{if .Validations -}}
+AWS needs to verify you own `{{.Domain}}` before issuing HTTPS certificates.
+
+Add **each** of these CNAME records exactly as shown:
+{{range .Validations}}
+### Validation Record {{.Number}}
+**Purpose**: {{.Purpose}}
+
+{{template "record" .Row}}
+{{- end}}
+{{- else -}}
+No validation records needed - certificate may already be issued!
+Check AWS Certificate Manager console to verify.
+{{end}}
+{{template "providers" .}}
+{{template "pitfalls" .}}
+## 🔍 How to Verify Records
+
+After adding records, check them against Google's resolver:
+
+```bash
+{{- if .CloudFrontDomain}}
+# Root domain: should print CloudFront IP addresses
+dig @8.8.8.8 {{.Domain}} A +short
+
+# www: should print {{.CloudFrontDomain}}.
+dig @8.8.8.8 www.{{.Domain}} CNAME +short
+{{- end}}
+{{- range .Validations}}
+
+# {{.Purpose}}: should print {{.Row.Value}}.
+dig @8.8.8.8 {{.Lookup}} CNAME +short
+{{- end}}
+```
+
+## Final Checklist
+
+- [ ] All {{.RecordCount}} records added
+- [ ] Host fields don't include domain name
+- [ ] No trailing dots in any fields
+- [ ] Waited 10+ minutes for propagation
+- [ ] Verified each record with `dig @8.8.8.8`
+- [ ] Run `nextdeploy ship` to complete
+
+{{template "footer" .}}

@@ -1,17 +1,17 @@
 {
   "schema_version": "1.0",
   "source": ".nextdeploy/metadata.json + .next manifests",
-  "synced_at": "2026-12-01T20:46:16.217Z",
-  "generated_at": "2026-12-01T23:45:50+03:00",
+  "synced_at": "2026-12-06T04:56:47.359Z",
+  "generated_at": "2026-12-06T07:51:28+03:00",
   "app_name": "nextdeploy-frontend",
   "domain": "nextdeploy.org",
   "output_mode": "standalone",
   "package_manager": "npm",
   "dist_dir": ".next",
   "export_dir": "out",
-  "build_id": "Zzrq9jvnPqpp_MeqMY4Q6",
+  "build_id": "ytyrDtD2o6D-Aqqh9y-LP",
   "has_app_router": true,
-  "git_commit": "b87e5eb",
+  "git_commit": "3e0d64a",
   "git_dirty": true,
   "config": {
     "app_name": "nextdeploy-frontend",
@@ -21,9 +21,9 @@
     "target_type": "serverless"
   },
   "build_lock": {
-    "git_commit": "b87e5eb",
+    "git_commit": "3e0d64a",
     "git_dirty": true,
-    "generated_at": "2026-12-01T23:45:50+03:00",
+    "generated_at": "2026-12-06T07:51:28+03:00",
     "metadata_file": ".nextdeploy/metadata.json",
     "config_hash": "939fd4e8fd608d49dfa4720602e8b5498497bb5cd4815f14cb5fa5c8dd47c09f"
   },
@@ -36,11 +36,11 @@
   },
   "route_info": {
     "counts": {
-      "static_routes": 39,
+      "static_routes": 38,
       "dynamic_routes": 10,
-      "isr_routes": 81,
+      "isr_routes": 82,
       "api_routes": 9,
-      "public_assets": 34
+      "public_assets": 46
     },
     "static_routes": [
       "/",
@@ -65,7 +65,6 @@
       "/icon.png",
       "/login",
       "/manifest.webmanifest",
-      "/opengraph-image.png",
       "/robots.txt",
       "/routes",
       "/routes/actions",
@@ -458,6 +457,13 @@
         ]
       },
       {
+        "path": "/docs/operations/security-check",
+        "revalidate": 3600,
+        "tags": [
+          "/docs/operations/security-check"
+        ]
+      },
+      {
         "path": "/docs/reference/faq",
         "revalidate": 3600,
         "tags": [
@@ -710,7 +716,19 @@
     "/placeholder.jpg",
     "/placeholder.svg",
     "/preview.gif",
-    "/site.webmanifest"
+    "/site.webmanifest",
+    "/videos/clips/build-metadata.jpg",
+    "/videos/clips/build-metadata.mp4",
+    "/videos/clips/nextdeploy-intro.jpg",
+    "/videos/clips/nextdeploy-intro.mp4",
+    "/videos/clips/nextdeploy.jpg",
+    "/videos/clips/nextdeploy.mp4",
+    "/videos/clips/no-chunkloaderror.jpg",
+    "/videos/clips/no-chunkloaderror.mp4",
+    "/videos/clips/rollback.jpg",
+    "/videos/clips/rollback.mp4",
+    "/videos/clips/zero-downtime.jpg",
+    "/videos/clips/zero-downtime.mp4"
   ],
   "detected_features": {
     "HasYouTube": true,

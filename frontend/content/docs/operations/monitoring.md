@@ -78,6 +78,15 @@ nextdeploy logs traffic --follow      # live, one labelled line per request
 nextdeploy logs traffic --json        # for scripts and agents
 ```
 
+**On a server prepared before v1.3.0**, do two things first. The traffic analysis runs inside `nextdeployd`, so an older daemon answers with `The server's nextdeployd predates traffic`. And older servers have no country database, so every country shows as `??`.
+
+```bash
+nextdeploy upgrade-daemon                        # from your project folder
+ssh root@<server-ip> sudo nextdeployd geoip update   # installs the country database
+```
+
+`upgrade-daemon` restarts only `nextdeployd`. Your app keeps serving while it runs.
+
 **Who sent it:**
 
 | Label | Meaning |
@@ -101,12 +110,41 @@ Crawlers are checked the way Google and Bing document: reverse DNS on the IP mus
 | `node-direct` | Node answered without the sidecar, because none is deployed or it was down. |
 | `blocked` | Rejected before the app (WAF / 403). |
 | `caddy-error` | Caddy couldn't reach the app (502/503/504). |
+| `caddy-other` | Caddy answered by itself. On most servers this is almost all redirects: `http://` to `https://`, and `www` to your bare domain (or the other way round). A big number here is normal. |
 
 **Where it came from:** if the request came through Cloudflare, the country is Cloudflare's `CF-IPCountry` header. That header is only trusted when the connection really came from a Cloudflare IP, because anyone hitting your server directly can set it. Otherwise the country comes from the free [DB-IP Lite](https://db-ip.com) database, which `nextdeployd prepare` installs and refreshes every month (`sudo nextdeployd geoip update` does it by hand). IP Geolocation by DB-IP.
 
 The report ends with the fake bots and scanners by IP, with sample paths and the reason for each label, so you can decide who to block. The analysis runs on the server; only the summary and those IPs come back over SSH.
 
-If your domain is behind Cloudflare, Caddy needs to know Cloudflare's IP ranges to see the real visitor IP. NextDeploy sets this up (`trusted_proxies` in the main Caddyfile) on the next ship or prepare. Until then the report shows a warning, because every visitor looks like a Cloudflare edge IP.
+Two things to know before you block an IP from that list:
+
+- **One IP can show up more than once.** Clients are grouped by IP and user agent together, so a scanner that rotates user agents gets a row for each one.
+- **Some IPs are shared by many people.** Addresses like `104.28.x.x` belong to Cloudflare WARP and iCloud Private Relay. A scanner can hide behind them, but so do ordinary iPhone and WARP users. Blocking one of those IPs blocks everyone behind it.
+
+**Stopping `--follow`:** in v1.3.0, pressing Ctrl-C stops the CLI but can leave `nextdeployd traffic --follow` running on the server. It's harmless (it only reads the log), but it adds up. Clean it up with:
+
+```bash
+ssh root@<server-ip> 'sudo pkill -f "nextdeployd traffic --follow"'
+```
+
+#### Behind Cloudflare, or not
+
+If your domain is proxied through Cloudflare (the orange cloud), Caddy sees Cloudflare's IP on every request, not the visitor's. To fix that, v1.3.0 adds a `trusted_proxies` block to `/etc/caddy/Caddyfile` on the next ship or prepare. That block tells Caddy to trust the visitor IP that Cloudflare passes along.
+
+There's a problem with the v1.3.0 version of that block. It trusts the `X-Forwarded-For` header from any Cloudflare IP. Cloudflare Workers also connect from Cloudflare IPs, anyone can run one for free, and a Worker can set `X-Forwarded-For` to whatever it likes. So a scanner running in a Worker can pick the IP your logs and fail2ban see. It can dodge a ban, or get someone else's IP banned. I've seen scanners on Workers hitting a real NextDeploy server, so this isn't theoretical. A fix is coming in the next release. Until then, edit the global block at the top of `/etc/caddy/Caddyfile` by hand:
+
+- **Your domain is not behind Cloudflare** (`dig +short yourdomain.com` returns your server's IP): you don't need the block at all. Replace it with this, and Caddy will just use the real connecting IP:
+  ```caddyfile
+  {
+  	order coraza_waf first
+  	# client_ip_headers CF-Connecting-IP  (off: this site is not behind Cloudflare)
+  }
+  ```
+- **Your domain is behind Cloudflare:** keep the block, but delete ` X-Forwarded-For` from the end of the `client_ip_headers` line so it reads `client_ip_headers CF-Connecting-IP`.
+
+Then run `sudo systemctl reload caddy`. NextDeploy won't undo either edit: ship and prepare leave the global block alone once it contains the text `client_ip_headers CF-Connecting-IP`, and the commented-out line in the first version counts.
+
+The report also warns when a request "logged a Cloudflare edge as the visitor IP" and tells you to re-ship. If your domain isn't behind Cloudflare, ignore that warning. It comes from those Worker-based scanners, and re-shipping would only turn on the block above.
 
 ---
 

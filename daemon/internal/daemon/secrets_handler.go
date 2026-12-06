@@ -4,49 +4,79 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
-	"os/exec"
+	"os/user"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 const (
 	errMissingKey  = "missing 'key' argument"
 	errLoadSecrets = "failed to load secrets: %v"
+	// secretsMsgMissingAppName is the wire message for a secrets call with no app.
+	secretsMsgMissingAppName = "missing 'appName' argument"
+	// renderedEnvFileName is the systemd EnvironmentFile= the daemon renders per release.
+	renderedEnvFileName = ".env.nextdeploy"
+	// secretsDirPerm keeps the secret store readable by root only.
+	secretsDirPerm os.FileMode = 0o700
+	// secretsFilePerm keeps secret files and rendered env files root-only.
+	secretsFilePerm os.FileMode = 0o600
+	// defaultSecretsDir is the root-only secret store on a server. A handler
+	// whose secretsDir is empty uses it.
+	defaultSecretsDir = "/opt/nextdeploy/secrets" // #nosec G101 -- a directory path, not a credential.
+	// envFileOwner is the service user that must read the rendered env file.
+	envFileOwner = "nextdeploy"
 )
 
-// secretsDir is a var (not const) so tests can point the store at a temp dir.
-// #nosec G101
-var secretsDir = "/opt/nextdeploy/secrets"
+// Secrets actions accepted by handleSecrets; the names are the wire values.
+const (
+	secretsActionSet   = "set"
+	secretsActionGet   = "get"
+	secretsActionUnset = "unset"
+	secretsActionList  = "list"
+)
 
-func (ch *CommandHandler) handleSecrets(args map[string]any) types.Response {
-	action, ok := StringArg(args, "action")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'action' argument"}
+// secretsStoreDir is where this handler keeps per-app secret files.
+func (ch *CommandHandler) secretsStoreDir() string {
+	if ch.secretsDir == "" {
+		return defaultSecretsDir
 	}
 
-	appName, ok := StringArg(args, "appName")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'appName' argument"}
+	return ch.secretsDir
+}
+
+func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
+	action, found := StringArg(args, "action")
+	if !found {
+		return secretsFailure("missing 'action' argument")
 	}
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+
+	appName, found := StringArg(args, "appName")
+	if !found {
+		return secretsFailure(secretsMsgMissingAppName)
+	}
+
+	err := validateAppName(appName)
+	if err != nil {
+		return secretsFailure(err.Error())
 	}
 
 	switch action {
-	case "set":
+	case secretsActionSet:
 		return ch.setSecret(appName, args)
-	case "get":
+	case secretsActionGet:
 		return ch.getSecret(appName, args)
-	case "unset":
+	case secretsActionUnset:
 		return ch.unsetSecret(appName, args)
-	case "list":
+	case secretsActionList:
 		return ch.listSecrets(appName)
 	default:
-		return types.Response{Success: false, Message: fmt.Sprintf("unknown secrets action: %s", action)}
+		return secretsFailure("unknown secrets action: " + action)
 	}
 }
 
@@ -55,43 +85,50 @@ func (ch *CommandHandler) renderEnvFile(appName, dir string, extra map[string]st
 	if err != nil {
 		return fmt.Errorf("load secrets for %s: %w", appName, err)
 	}
-	for k, v := range extra {
-		if v != "" {
-			secrets[k] = v
+
+	for key, value := range extra {
+		if value != "" {
+			secrets[key] = value
 		}
 	}
+
 	if len(secrets) == 0 {
 		return nil
 	}
 
-	keys := make([]string, 0, len(secrets))
-	for k := range secrets {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	for _, k := range keys {
-		fmt.Fprintf(&b, "%s=%s\n", k, quoteEnvValue(secrets[k]))
-	}
-	envPath := filepath.Join(dir, ".env.nextdeploy")
-	if err := os.WriteFile(envPath, []byte(b.String()), 0o600); err != nil {
+	envPath := filepath.Join(dir, renderedEnvFileName)
+
+	err = os.WriteFile(envPath, []byte(formatEnvFile(secrets)), secretsFilePerm)
+	if err != nil {
 		return fmt.Errorf("write %s: %w", envPath, err)
 	}
-	//nolint:gosec,noctx // fixed ownership + resolved system chown binary; short-lived, context not needed
-	_ = exec.Command(resolveTool("chown"), "nextdeploy:nextdeploy", envPath).Run()
+
+	// The app runs as nextdeploy and must read its env file. A failed chown is
+	// logged, not fatal: systemd reads EnvironmentFile= as root before dropping
+	// privileges, so the service still starts.
+	chownErr := chownToUser(envPath, envFileOwner)
+	if chownErr != nil {
+		log.Printf("[secrets] Warning: %v", chownErr)
+	}
+
 	return nil
 }
 
 func (ch *CommandHandler) syncAppSecrets(appName string) error {
-	currentLink := filepath.Join(appsDir, appName, "current")
-	if _, err := os.Stat(currentLink); os.IsNotExist(err) {
+	currentLink := filepath.Join(ch.dirs().apps, appName, "current")
+
+	_, err := os.Stat(currentLink)
+	if os.IsNotExist(err) {
 		return nil
 	}
+
 	releaseDir, err := filepath.EvalSymlinks(currentLink)
 	if err != nil {
 		releaseDir = currentLink
 	}
-	if err := ch.renderEnvFile(appName, releaseDir, nil); err != nil {
+
+	err = ch.renderEnvFile(appName, releaseDir, nil)
+	if err != nil {
 		return err
 	}
 	// Units are named nextdeploy-{app}-{releaseID}.service — resolve via
@@ -100,147 +137,217 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 	if err != nil {
 		return fmt.Errorf("no active service for %s: %w", appName, err)
 	}
+
 	log.Printf("[secrets] Updated %s/.env.nextdeploy, restarting %s...", releaseDir, serviceName)
+
 	return ch.processManager.RestartService(serviceName)
 }
 
-func (ch *CommandHandler) setSecret(appName string, args map[string]any) types.Response {
-	key, ok := StringArg(args, "key")
-	if !ok {
-		return types.Response{Success: false, Message: errMissingKey}
+func (ch *CommandHandler) setSecret(appName string, args map[string]any) wire.Response {
+	key, found := StringArg(args, "key")
+	if !found {
+		return secretsFailure(errMissingKey)
 	}
-	value, ok := StringArg(args, "value")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'value' argument"}
+
+	value, found := StringArg(args, "value")
+	if !found {
+		return secretsFailure("missing 'value' argument")
 	}
 
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf(errLoadSecrets, err)}
+		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
 	}
 
 	secrets[key] = value
 
-	if err := ch.saveSecrets(appName, secrets); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to save secrets: %v", err)}
+	err = ch.saveSecrets(appName, secrets)
+	if err != nil {
+		return secretsFailure(fmt.Sprintf("failed to save secrets: %v", err))
 	}
 
-	if err := ch.syncAppSecrets(appName); err != nil {
-		return types.Response{Success: true, Message: fmt.Sprintf("secret set but sync failed: %v", err)}
+	err = ch.syncAppSecrets(appName)
+	if err != nil {
+		return secretsSuccess(fmt.Sprintf("secret set but sync failed: %v", err))
 	}
 
-	return types.Response{Success: true, Message: fmt.Sprintf("secret %s set successfully", key)}
+	return secretsSuccess(fmt.Sprintf("secret %s set successfully", key))
 }
 
-func (ch *CommandHandler) getSecret(appName string, args map[string]any) types.Response {
-	key, ok := StringArg(args, "key")
-	if !ok {
-		return types.Response{Success: false, Message: errMissingKey}
+func (ch *CommandHandler) getSecret(appName string, args map[string]any) wire.Response {
+	key, found := StringArg(args, "key")
+	if !found {
+		return secretsFailure(errMissingKey)
 	}
 
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf(errLoadSecrets, err)}
+		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
 	}
 
 	value, exists := secrets[key]
 	if !exists {
-		return types.Response{Success: false, Message: fmt.Sprintf("secret %s not found", key)}
+		return secretsFailure(fmt.Sprintf("secret %s not found", key))
 	}
 
-	return types.Response{Success: true, Message: value}
+	return secretsSuccess(value)
 }
 
-func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) types.Response {
-	key, ok := StringArg(args, "key")
-	if !ok {
-		return types.Response{Success: false, Message: errMissingKey}
+func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) wire.Response {
+	key, found := StringArg(args, "key")
+	if !found {
+		return secretsFailure(errMissingKey)
 	}
 
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf(errLoadSecrets, err)}
+		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
 	}
 
 	if _, exists := secrets[key]; !exists {
-		return types.Response{Success: false, Message: fmt.Sprintf("secret %s not found", key)}
+		return secretsFailure(fmt.Sprintf("secret %s not found", key))
 	}
 
 	delete(secrets, key)
 
-	if err := ch.saveSecrets(appName, secrets); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to save secrets: %v", err)}
+	err = ch.saveSecrets(appName, secrets)
+	if err != nil {
+		return secretsFailure(fmt.Sprintf("failed to save secrets: %v", err))
 	}
 
-	// Hot-reload application environment
-	if err := ch.syncAppSecrets(appName); err != nil {
-		return types.Response{Success: true, Message: fmt.Sprintf("secret unset but sync failed: %v", err)}
+	// Hot-reload application environment.
+	err = ch.syncAppSecrets(appName)
+	if err != nil {
+		return secretsSuccess(fmt.Sprintf("secret unset but sync failed: %v", err))
 	}
 
-	return types.Response{Success: true, Message: fmt.Sprintf("secret %s unset successfully", key)}
+	return secretsSuccess(fmt.Sprintf("secret %s unset successfully", key))
 }
 
-func (ch *CommandHandler) listSecrets(appName string) types.Response {
+func (ch *CommandHandler) listSecrets(appName string) wire.Response {
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf(errLoadSecrets, err)}
+		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
 	}
 
-	keys := make([]string, 0, len(secrets))
-	for k := range secrets {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	return secretsSuccess(strings.Join(slices.Sorted(maps.Keys(secrets)), "\n"))
+}
 
-	return types.Response{
-		Success: true,
-		Message: strings.Join(keys, "\n"),
+// chownToUser gives path to username and that user's primary group, the
+// equivalent of `chown user:group path` for a user whose group shares its
+// name. It looks the user up instead of running a chown binary, so it does not
+// depend on PATH, and its error says which step failed.
+func chownToUser(path, username string) error {
+	owner, err := user.Lookup(username)
+	if err != nil {
+		return fmt.Errorf("chown %s: look up user %s: %w", path, username, err)
 	}
+
+	uid, gid, err := numericOwner(owner)
+	if err != nil {
+		return fmt.Errorf("chown %s: %w", path, err)
+	}
+
+	err = os.Chown(path, uid, gid)
+	if err != nil {
+		return fmt.Errorf("chown %s to %s: %w", path, username, err)
+	}
+
+	return nil
+}
+
+// numericOwner parses a looked-up user's uid and primary gid.
+func numericOwner(owner *user.User) (uid, gid int, err error) {
+	uid, err = strconv.Atoi(owner.Uid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("user %s has a non-numeric uid %q: %w", owner.Username, owner.Uid, err)
+	}
+
+	gid, err = strconv.Atoi(owner.Gid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("user %s has a non-numeric gid %q: %w", owner.Username, owner.Gid, err)
+	}
+
+	return uid, gid, nil
 }
 
 func (ch *CommandHandler) loadSecrets(appName string) (map[string]string, error) {
-	path := filepath.Join(secretsDir, fmt.Sprintf("%s.json", appName))
-	// #nosec G304
-	data, err := os.ReadFile(path)
+	path := filepath.Join(ch.secretsStoreDir(), appName+".json")
+
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return make(map[string]string), nil
 		}
-		return nil, err
+
+		return nil, fmt.Errorf("read secrets for %s: %w", appName, err)
 	}
 
 	var secrets map[string]string
-	if err := json.Unmarshal(data, &secrets); err != nil {
-		return nil, err
+
+	err = json.Unmarshal(data, &secrets)
+	if err != nil {
+		return nil, fmt.Errorf("parse secrets for %s: %w", appName, err)
 	}
 
 	return secrets, nil
 }
 
 func (ch *CommandHandler) saveSecrets(appName string, secrets map[string]string) error {
-	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
-		return err
+	dir := ch.secretsStoreDir()
+
+	err := os.MkdirAll(dir, secretsDirPerm)
+	if err != nil {
+		return fmt.Errorf("create secrets dir: %w", err)
 	}
 
-	path := filepath.Join(secretsDir, fmt.Sprintf("%s.json", appName))
+	path := filepath.Join(dir, appName+".json")
+
 	data, err := json.MarshalIndent(secrets, "", "  ")
 	if err != nil {
-		return err
+		return fmt.Errorf("encode secrets for %s: %w", appName, err)
 	}
 
-	return os.WriteFile(path, data, 0o600)
+	err = os.WriteFile(path, data, secretsFilePerm)
+	if err != nil {
+		return fmt.Errorf("write secrets for %s: %w", appName, err)
+	}
+
+	return nil
+}
+
+// secretsFailure is a failed secrets response carrying message.
+func secretsFailure(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
+}
+
+// secretsSuccess is a successful secrets response carrying message.
+func secretsSuccess(message string) wire.Response {
+	return wire.Response{Success: true, Message: message, Data: nil}
+}
+
+// formatEnvFile renders secrets as sorted KEY="value" lines for systemd.
+func formatEnvFile(secrets map[string]string) string {
+	var builder strings.Builder
+
+	for _, key := range slices.Sorted(maps.Keys(secrets)) {
+		fmt.Fprintf(&builder, "%s=%s\n", key, quoteEnvValue(secrets[key]))
+	}
+
+	return builder.String()
 }
 
 // quoteEnvValue wraps a secret value so that it is safely consumed by
 // systemd's EnvironmentFile= parser. systemd recognizes the escapes \\, \",
 // \n and \r inside double-quoted values, so we escape those four characters
 // and wrap the result in double quotes.
-func quoteEnvValue(v string) string {
-	r := strings.NewReplacer(
+func quoteEnvValue(value string) string {
+	replacer := strings.NewReplacer(
 		`\`, `\\`,
 		`"`, `\"`,
 		"\n", `\n`,
 		"\r", `\r`,
 	)
-	return `"` + r.Replace(v) + `"`
+
+	return `"` + replacer.Replace(value) + `"`
 }

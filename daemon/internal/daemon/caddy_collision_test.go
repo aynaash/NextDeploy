@@ -10,16 +10,21 @@ import (
 
 func newTestCaddyManager(t *testing.T) *CaddyManager {
 	t.Helper()
-	return &CaddyManager{configDir: t.TempDir()}
+
+	return &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
 }
 
-func writeFragment(t *testing.T, cm *CaddyManager, appName, body string) string {
+func writeFragment(t *testing.T, manager *CaddyManager, appName, body string) string {
 	t.Helper()
-	p := filepath.Join(cm.configDir, appName+".caddy")
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+
+	path := filepath.Join(manager.configDir, appName+".caddy")
+
+	err := os.WriteFile(path, []byte(body), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return p
+
+	return path
 }
 
 func TestSiteAddrs(t *testing.T) {
@@ -45,21 +50,26 @@ func TestSiteAddrs(t *testing.T) {
 }
 
 func TestSupersedeConflictsRemovesStaleFragment(t *testing.T) {
-	cm := newTestCaddyManager(t)
-	stale := writeFragment(t, cm, "old", "a.com, www.a.com {\n\troot * /old\n}\n")
-	unrelated := writeFragment(t, cm, "other", "b.com {\n\troot * /other\n}\n")
+	manager := newTestCaddyManager(t)
+	stale := writeFragment(t, manager, "old", "a.com, www.a.com {\n\troot * /old\n}\n")
+	unrelated := writeFragment(t, manager, "other", "b.com {\n\troot * /other\n}\n")
 
-	superseded, err := cm.supersedeConflicts("new", []string{"a.com", "www.a.com"})
+	superseded, err := manager.supersedeConflicts("new", []string{"a.com", "www.a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if !reflect.DeepEqual(superseded, []string{"old"}) {
 		t.Errorf("superseded = %v, want [old]", superseded)
 	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+
+	_, err = os.Stat(stale)
+	if !os.IsNotExist(err) {
 		t.Error("stale fragment was not removed")
 	}
-	if _, err := os.Stat(unrelated); err != nil {
+
+	_, err = os.Stat(unrelated)
+	if err != nil {
 		t.Errorf("unrelated fragment was removed: %v", err)
 	}
 }
@@ -67,13 +77,14 @@ func TestSupersedeConflictsRemovesStaleFragment(t *testing.T) {
 func TestSupersedeConflictsPartialOverlapStillCollides(t *testing.T) {
 	// Caddy's constraint is per site address, so sharing even ONE address is a
 	// collision — the old fragment must go even if its other address differs.
-	cm := newTestCaddyManager(t)
-	writeFragment(t, cm, "old", "a.com, legacy.a.com {\n}\n")
+	manager := newTestCaddyManager(t)
+	writeFragment(t, manager, "old", "a.com, legacy.a.com {\n}\n")
 
-	superseded, err := cm.supersedeConflicts("new", []string{"a.com", "www.a.com"})
+	superseded, err := manager.supersedeConflicts("new", []string{"a.com", "www.a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if !reflect.DeepEqual(superseded, []string{"old"}) {
 		t.Errorf("superseded = %v, want [old]", superseded)
 	}
@@ -83,65 +94,81 @@ func TestSupersedeConflictsSpareOwnFragment(t *testing.T) {
 	// Re-deploying the same app must not delete its own fragment — the commit
 	// step overwrites it atomically, and removing it first would open a window
 	// where the site is unrouted.
-	cm := newTestCaddyManager(t)
-	own := writeFragment(t, cm, "myapp", "a.com {\n}\n")
+	manager := newTestCaddyManager(t)
+	own := writeFragment(t, manager, "myapp", "a.com {\n}\n")
 
-	superseded, err := cm.supersedeConflicts("myapp", []string{"a.com"})
+	superseded, err := manager.supersedeConflicts("myapp", []string{"a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
-	if _, err := os.Stat(own); err != nil {
+
+	_, err = os.Stat(own)
+	if err != nil {
 		t.Errorf("own fragment was removed: %v", err)
 	}
 }
 
 func TestSupersedeConflictsNoOpWhenNoOverlap(t *testing.T) {
-	cm := newTestCaddyManager(t)
-	keep := writeFragment(t, cm, "other", "b.com {\n}\n")
+	manager := newTestCaddyManager(t)
+	keep := writeFragment(t, manager, "other", "b.com {\n}\n")
 
-	superseded, err := cm.supersedeConflicts("new", []string{"a.com"})
+	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
-	if _, err := os.Stat(keep); err != nil {
+
+	_, err = os.Stat(keep)
+	if err != nil {
 		t.Errorf("unrelated fragment was removed: %v", err)
 	}
 }
 
 func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
-	cm := newTestCaddyManager(t)
-	notes := filepath.Join(cm.configDir, "notes.txt")
-	if err := os.WriteFile(notes, []byte("a.com {\n}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(cm.configDir, "sub.caddy"), 0o755); err != nil {
+	manager := newTestCaddyManager(t)
+
+	notes := filepath.Join(manager.configDir, "notes.txt")
+
+	err := os.WriteFile(notes, []byte("a.com {\n}\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	superseded, err := cm.supersedeConflicts("new", []string{"a.com"})
+	err = os.MkdirAll(filepath.Join(manager.configDir, "sub.caddy"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
-	if _, err := os.Stat(notes); err != nil {
+
+	_, err = os.Stat(notes)
+	if err != nil {
 		t.Error("a non-.caddy file was removed")
 	}
 }
 
 func TestSupersedeConflictsMissingDirIsNotAnError(t *testing.T) {
-	cm := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent")}
-	superseded, err := cm.supersedeConflicts("new", []string{"a.com"})
+	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+
+	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
 	if err != nil {
 		t.Fatalf("supersedeConflicts on a missing dir: %v", err)
 	}
+
 	if len(superseded) != 0 {
 		t.Errorf("superseded = %v, want none", superseded)
 	}
@@ -150,14 +177,15 @@ func TestSupersedeConflictsMissingDirIsNotAnError(t *testing.T) {
 func TestFragmentsClaimingNamesTheConflict(t *testing.T) {
 	// This is what turns the opaque "ambiguous site definition" JSON dump into
 	// an answer: the daemon already knows which app owns the domain.
-	cm := newTestCaddyManager(t)
-	writeFragment(t, cm, "exampleapp-old", "example.com {\n}\n")
-	writeFragment(t, cm, "elsewhere", "other.example.com {\n}\n")
+	manager := newTestCaddyManager(t)
+	writeFragment(t, manager, "exampleapp-old", "example.com {\n}\n")
+	writeFragment(t, manager, "elsewhere", "other.example.com {\n}\n")
 
-	claiming, err := cm.fragmentsClaiming([]string{"example.com"}, "exampleapp")
+	claiming, err := manager.fragmentsClaiming([]string{"example.com"}, "exampleapp")
 	if err != nil {
 		t.Fatalf("fragmentsClaiming: %v", err)
 	}
+
 	if !reflect.DeepEqual(claiming, []string{"exampleapp-old"}) {
 		t.Fatalf("claiming = %v, want [exampleapp-old]", claiming)
 	}

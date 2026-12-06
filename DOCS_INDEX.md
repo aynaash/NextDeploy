@@ -12,7 +12,6 @@ A comprehensive directory of all technical, operational, architectural, and deve
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Complete technical blueprint of NextDeploy: CLI, daemon, nextcompile, targets, and data flow. |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Guide for setting up local development, running test suites, and submitting PRs. |
 | [CODE_QUALITY.md](./CODE_QUALITY.md) | Go code quality standards: size targets, error handling, decoupling, and concurrency. |
-| [agentrace.md](./agentrace.md) | Architectural specification of Agent-First Infrastructure and Handoff (Agent Trace). |
 | [CLOUDFLARE_PARITY.md](./CLOUDFLARE_PARITY.md) | Feature matrix and parity tracker for Cloudflare Workers capabilities. |
 | [CHANGELOG.md](./CHANGELOG.md) | Release history and version updates. |
 | [sample.nextdeploy.yml](./sample.nextdeploy.yml) | Fully annotated reference configuration file. |
@@ -104,13 +103,3 @@ The documentation powering the official Next.js 16 website (`nextdeploy.org`).
 * [Troubleshooting](./frontend/content/docs/reference/troubleshooting.md): Diagnosis and resolution guide for common errors.
 * [FAQ](./frontend/content/docs/reference/faq.md): Frequently asked technical questions.
 * [Roadmap](./frontend/content/docs/roadmap.md): Architectural roadmap and planned features.
-
----
-
-## 3. VitePress Documentation (`docs/`)
-
-Maintained for static deployment at `nextdeploy.org/docs` or via `mage docs`:
-* [`docs/guide/`](./docs/guide/): Getting Started, Core Architecture, Configuration Reference, Agent-First Infra.
-* [`docs/targets/`](./docs/targets/): VPS, Cloudflare Workers, and AWS Serverless guides.
-* [`docs/cli/`](./docs/cli/): Detailed CLI flag documentation for all commands.
-* [`docs/internals/`](./docs/internals/): Low-level documentation on atomic cutover, chunk pooling, Go sidecar, and agent trace.

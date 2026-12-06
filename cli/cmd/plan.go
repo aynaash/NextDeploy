@@ -3,27 +3,56 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"strings"
+
+	"github.com/spf13/cobra"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/spf13/cobra"
 )
 
-var (
-	planOnlyFlag         string
-	planDetailedExitCode bool
-	planJSONFlag         bool
-	planEnvironment      string
+// planExitDrift is the exit code for immutable drift, or for any change when
+// --detailed-exitcode is set.
+const planExitDrift = 2
+
+// planKindQueue is the plan item kind of a Cloudflare queue.
+const planKindQueue = "queue"
+
+// Modules that --only can scope the plan to.
+const (
+	planModuleDataplane = "dataplane"
+	planModuleEdge      = "edge"
 )
 
-var planCmd = &cobra.Command{
-	Use:   "plan",
-	Short: "Dry-run: show what nextdeploy would create or change",
-	Long: `Reads cloudflare.resources.* from nextdeploy.yml, queries the Cloudflare
+var errPlanUnknownModule = errors.New("unknown module")
+
+// planOptions holds the flag values of one `plan` run.
+type planOptions struct {
+	only             string
+	detailedExitCode bool
+	json             bool
+	environment      string
+}
+
+// planActionCounts tallies plan items by action.
+type planActionCounts struct {
+	creates int
+	updates int
+	noops   int
+	drifts  int
+}
+
+// newPlanCmd returns a fresh `plan` command with its own flag values.
+func newPlanCmd() *cobra.Command {
+	var opts planOptions
+
+	cmd := &cobra.Command{
+		Use:   cmdPlan,
+		Short: "Dry-run: show what nextdeploy would create or change",
+		Long: `Reads cloudflare.resources.* from nextdeploy.yml, queries the Cloudflare
 API for current state, and prints the diff without making any changes.
 
 Exit codes:
@@ -34,111 +63,180 @@ Exit codes:
 Currently supports the IaC layer (hyperdrive, queues, vectorize, ai_gateway,
 dns). Worker bindings, custom domains, and routes are evaluated at deploy
 time and are not part of the plan.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("plan", "📋 PLAN")
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return runPlan(&opts)
+		},
+	}
 
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
-		if err := applyEnvironmentOverride(cfg, planEnvironment); err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
+	cmd.Flags().StringVar(&opts.only, "only", "",
+		"Scope plan to module(s): comma-separated list of {dataplane,edge}")
+	cmd.Flags().BoolVar(&opts.detailedExitCode, "detailed-exitcode", false,
+		"Exit code 2 when drift or infrastructure changes are detected (for CI/CD pipelines)")
+	cmd.Flags().BoolVar(&opts.json, "json", false, "Output machine-readable JSON plan for AI agents and scripts")
+	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
+		"Plan against a named environment (e.g. staging, pr-42)")
+	registerExplain(cmd, planExplanation())
 
-		if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
-			log.Error("plan only supports Cloudflare deployments — no serverless.cloudflare block found")
-			os.Exit(1)
-		}
-
-		ctx := context.Background()
-		provider := serverless.NewCloudflareProvider()
-		if err := provider.Initialize(ctx, cfg); err != nil {
-			log.Error("Cloudflare initialize failed: %v", err)
-			os.Exit(1)
-		}
-
-		result, err := provider.Plan(ctx, cfg)
-		if err != nil {
-			log.Error("Plan failed: %v", err)
-			os.Exit(1)
-		}
-
-		if planOnlyFlag != "" {
-			filtered, err := filterPlanByModules(result, planOnlyFlag)
-			if err != nil {
-				log.Error("--only: %v", err)
-				os.Exit(1)
-			}
-			result = filtered
-		}
-
-		if planJSONFlag {
-			data, err := json.MarshalIndent(result, "", "  ")
-			if err != nil {
-				log.Error("JSON marshal failed: %v", err)
-				os.Exit(1)
-			}
-			fmt.Println(string(data))
-		} else {
-			renderPlan(result)
-		}
-
-		if result.HasDrift() || (planDetailedExitCode && result.HasChanges()) {
-			os.Exit(2)
-		}
-	},
+	return cmd
 }
 
-func renderPlan(r *serverless.PlanResult) {
-	if len(r.Items) == 0 {
+func runPlan(opts *planOptions) error {
+	log := shared.PackageLogger(cmdPlan, "📋 PLAN")
+
+	result, ok := planCompute(log, opts)
+	if !ok {
+		return exitWith(1)
+	}
+
+	return planReport(log, result, opts)
+}
+
+// planReport prints result as text or --json and returns the exit code the
+// plan calls for: 2 on immutable drift, or on any change with
+// --detailed-exitcode.
+func planReport(log *shared.Logger, result *serverless.PlanResult, opts *planOptions) error {
+	if opts.json {
+		data, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			log.Error("JSON marshal failed: %v", err)
+
+			return exitWith(1)
+		}
+
+		fmt.Println(string(data))
+	} else {
+		renderPlan(result)
+	}
+
+	if result.HasDrift() || (opts.detailedExitCode && result.HasChanges()) {
+		return exitWith(planExitDrift)
+	}
+
+	return nil
+}
+
+// planCompute loads the config, asks Cloudflare for the plan and applies
+// --only. It logs the error and returns false on failure.
+func planCompute(log *shared.Logger, opts *planOptions) (*serverless.PlanResult, bool) {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
+
+		return nil, false
+	}
+
+	err = applyEnvironmentOverride(cfg, opts.environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return nil, false
+	}
+
+	if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
+		log.Error("plan only supports Cloudflare deployments — no serverless.cloudflare block found")
+
+		return nil, false
+	}
+
+	ctx := context.Background()
+
+	provider := serverless.NewCloudflareProvider()
+
+	err = provider.Initialize(ctx, cfg)
+	if err != nil {
+		log.Error("Cloudflare initialize failed: %v", err)
+
+		return nil, false
+	}
+
+	result, err := provider.Plan(ctx, cfg)
+	if err != nil {
+		log.Error("Plan failed: %v", err)
+
+		return nil, false
+	}
+
+	if opts.only != "" {
+		result, err = filterPlanByModules(result, opts.only)
+		if err != nil {
+			log.Error("--only: %v", err)
+
+			return nil, false
+		}
+	}
+
+	return result, true
+}
+
+func renderPlan(result *serverless.PlanResult) {
+	if len(result.Items) == 0 {
 		fmt.Println("No declared resources found under cloudflare.resources.*")
-		renderPlanWarnings(r)
+		renderPlanWarnings(result)
+
 		return
 	}
 
-	creates, updates, noops, drifts := 0, 0, 0, 0
-	for _, it := range r.Items {
-		switch it.Action {
-		case serverless.PlanCreate:
-			creates++
-		case serverless.PlanUpdate:
-			updates++
-		case serverless.PlanNoOp:
-			noops++
-		case serverless.PlanImmutableDrift:
-			drifts++
-		}
-	}
+	counts := planCountActions(result.Items)
 
 	fmt.Println()
 	fmt.Println("Cloudflare IaC Plan")
 	fmt.Println("===================")
-	for _, it := range r.Items {
-		var marker string
-		switch it.Action {
-		case serverless.PlanCreate:
-			marker = success("+")
-		case serverless.PlanUpdate:
-			marker = warning("~")
-		case serverless.PlanNoOp:
-			marker = " "
-		case serverless.PlanImmutableDrift:
-			marker = errorMsg("!")
+
+	for _, item := range result.Items {
+		line := fmt.Sprintf("  %s %-12s %s", planActionMarker(item.Action), item.Kind, item.Name)
+		if item.Detail != "" {
+			line += "  " + item.Detail
 		}
-		line := fmt.Sprintf("  %s %-12s %s", marker, it.Kind, it.Name)
-		if it.Detail != "" {
-			line += "  " + it.Detail
-		}
+
 		fmt.Println(line)
 	}
+
 	fmt.Println()
-	fmt.Printf("Summary: %d create, %d update, %d no-op, %d drift\n", creates, updates, noops, drifts)
-	renderPlanWarnings(r)
-	if drifts > 0 {
+	fmt.Printf("Summary: %d create, %d update, %d no-op, %d drift\n",
+		counts.creates, counts.updates, counts.noops, counts.drifts)
+	renderPlanWarnings(result)
+
+	if counts.drifts > 0 {
 		fmt.Println()
 		fmt.Println(errorMsg("✗ Immutable drift detected — manual intervention required."))
+	}
+}
+
+// planCountActions tallies items by action. Unknown actions count nowhere.
+func planCountActions(items []serverless.PlanItem) planActionCounts {
+	counts := planActionCounts{creates: 0, updates: 0, noops: 0, drifts: 0}
+
+	for _, item := range items {
+		switch item.Action {
+		case serverless.PlanCreate:
+			counts.creates++
+		case serverless.PlanUpdate:
+			counts.updates++
+		case serverless.PlanNoOp:
+			counts.noops++
+		case serverless.PlanImmutableDrift:
+			counts.drifts++
+		default:
+		}
+	}
+
+	return counts
+}
+
+// planActionMarker is the one-character marker printed before a plan line.
+// Unknown actions get no marker (an empty string).
+func planActionMarker(action serverless.PlanAction) string {
+	switch action {
+	case serverless.PlanCreate:
+		return success("+")
+	case serverless.PlanUpdate:
+		return warning("~")
+	case serverless.PlanNoOp:
+		return " "
+	case serverless.PlanImmutableDrift:
+		return errorMsg("!")
+	default:
+		return ""
 	}
 }
 
@@ -146,68 +244,65 @@ func renderPlan(r *serverless.PlanResult) {
 // resource — most importantly orphaned resources, which is what a rename in
 // nextdeploy.yml looks like from the account's side. They never change the
 // exit code; they exist so the gap isn't silent.
-func renderPlanWarnings(r *serverless.PlanResult) {
-	if len(r.Warnings) == 0 {
+func renderPlanWarnings(result *serverless.PlanResult) {
+	if len(result.Warnings) == 0 {
 		return
 	}
+
 	fmt.Println()
 	fmt.Println(warning("Warnings"))
-	for _, w := range r.Warnings {
+
+	for _, w := range result.Warnings {
 		fmt.Printf("  %s %s\n", warning("!"), w)
 	}
 }
 
-var kindToModule = map[string]string{
-	"r2":                 "dataplane",
-	"d1":                 "dataplane",
-	"kv":                 "dataplane",
-	"hyperdrive":         "dataplane",
-	"queue":              "dataplane",
-	"queue_consumer":     "dataplane",
-	"vectorize":          "dataplane",
-	"ai_gateway":         "dataplane",
-	"secrets_store":      "dataplane",
-	"dispatch_namespace": "dataplane",
-	"workflow":           "dataplane",
-	"cron":               "edge",
-	"custom_domain":      "edge",
-	"dns":                "edge",
-	"zone_settings":      "edge",
+// planKindModule maps a plan item's resource kind to its --only module.
+// Kinds not listed here belong to no module, so any --only filter drops them.
+func planKindModule(kind string) string {
+	switch kind {
+	case "r2", "d1", "kv", "hyperdrive", planKindQueue, "queue_consumer", "vectorize",
+		"ai_gateway", "secrets_store", "dispatch_namespace", "workflow":
+		return planModuleDataplane
+	case "cron", "custom_domain", "dns", "zone_settings":
+		return planModuleEdge
+	default:
+		return ""
+	}
 }
 
-var validModules = map[string]bool{
-	"dataplane": true,
-	"edge":      true,
+// planValidModule reports whether module is a valid --only value.
+func planValidModule(module string) bool {
+	return module == planModuleDataplane || module == planModuleEdge
 }
 
-func filterPlanByModules(r *serverless.PlanResult, only string) (*serverless.PlanResult, error) {
+func filterPlanByModules(result *serverless.PlanResult, only string) (*serverless.PlanResult, error) {
 	want := map[string]bool{}
-	for m := range strings.SplitSeq(only, ",") {
-		m = strings.TrimSpace(strings.ToLower(m))
-		if m == "" {
+
+	for module := range strings.SplitSeq(only, ",") {
+		module = strings.TrimSpace(strings.ToLower(module))
+		if module == "" {
 			continue
 		}
-		if !validModules[m] {
-			return nil, fmt.Errorf("unknown module %q (valid: dataplane, edge)", m)
-		}
-		want[m] = true
-	}
-	if len(want) == 0 {
-		return r, nil
-	}
-	out := &serverless.PlanResult{}
-	for _, it := range r.Items {
-		if want[kindToModule[it.Kind]] {
-			out.Items = append(out.Items, it)
-		}
-	}
-	return out, nil
-}
 
-func init() {
-	planCmd.Flags().StringVar(&planOnlyFlag, "only", "", "Scope plan to module(s): comma-separated list of {dataplane,edge}")
-	planCmd.Flags().BoolVar(&planDetailedExitCode, "detailed-exitcode", false, "Exit code 2 when drift or infrastructure changes are detected (for CI/CD pipelines)")
-	planCmd.Flags().BoolVar(&planJSONFlag, "json", false, "Output machine-readable JSON plan for AI agents and scripts")
-	planCmd.Flags().StringVarP(&planEnvironment, "environment", "e", "", "Plan against a named environment (e.g. staging, pr-42)")
-	rootCmd.AddCommand(planCmd)
+		if !planValidModule(module) {
+			return nil, fmt.Errorf("%w %q (valid: dataplane, edge)", errPlanUnknownModule, module)
+		}
+
+		want[module] = true
+	}
+
+	if len(want) == 0 {
+		return result, nil
+	}
+
+	out := &serverless.PlanResult{Items: nil, Warnings: nil}
+
+	for _, item := range result.Items {
+		if want[planKindModule(item.Kind)] {
+			out.Items = append(out.Items, item)
+		}
+	}
+
+	return out, nil
 }

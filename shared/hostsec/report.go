@@ -11,7 +11,7 @@ package hostsec
 import (
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -26,18 +26,43 @@ const (
 	High     Severity = "high"
 	Medium   Severity = "medium"
 	Info     Severity = "info"
-	OK       Severity = "ok"
+	//nolint:varnamelen // exported API: the five levels mirror their JSON values; "OK" is the natural name.
+	OK Severity = "ok"
 )
 
-var severityRank = map[Severity]int{Critical: 0, High: 1, Medium: 2, Info: 3, OK: 4}
+// Verdicts, part of the JSON contract (Report.Verdict).
+const (
+	verdictPossibleCompromise = "possible-compromise"
+	verdictAtRisk             = "at-risk"
+	verdictNeedsAttention     = "needs-attention"
+	verdictNoSignsFound       = "no-signs-found"
+)
+
+// Exit codes returned by Report.ExitCode.
+const (
+	exitClean    = 0
+	exitHigh     = 2
+	exitCritical = 3
+)
+
+// maxDetailLines caps the detail lines Format prints per finding.
+const maxDetailLines = 12
+
+// rank orders severities from most (0) to least serious. An unknown severity
+// ranks with Critical, as the original map lookup's zero value did.
+func (s Severity) rank() int {
+	return max(slices.Index([]Severity{Critical, High, Medium, Info, OK}, s), 0)
+}
 
 // Finding is one result.
 type Finding struct {
 	Severity Severity `json:"severity"`
-	Check    string   `json:"check"` // ssh, firewall, listeners, processes, accounts, ssh-keys, sudoers, cron, services, logins, updates, fail2ban, integrity
-	Title    string   `json:"title"`
-	Detail   []string `json:"detail,omitempty"`
-	Fix      string   `json:"fix,omitempty"`
+	// Check is one of: ssh, firewall, listeners, processes, accounts, ssh-keys,
+	// sudoers, cron, services, logins, updates, fail2ban, integrity.
+	Check  string   `json:"check"`
+	Title  string   `json:"title"`
+	Detail []string `json:"detail,omitempty"`
+	Fix    string   `json:"fix,omitempty"`
 }
 
 // Report is the JSON contract of `nextdeployd security-check --json` and
@@ -55,22 +80,24 @@ type Report struct {
 
 // Finalize sorts findings and computes the verdict.
 func (r *Report) Finalize() {
-	sort.SliceStable(r.Findings, func(i, j int) bool {
-		return severityRank[r.Findings[i].Severity] < severityRank[r.Findings[j].Severity]
+	slices.SortStableFunc(r.Findings, func(a, b Finding) int {
+		return a.Severity.rank() - b.Severity.rank()
 	})
-	r.Counts = map[Severity]int{}
-	for _, f := range r.Findings {
-		r.Counts[f.Severity]++
+
+	r.Counts = make(map[Severity]int)
+	for i := range r.Findings {
+		r.Counts[r.Findings[i].Severity]++
 	}
+
 	switch {
 	case r.Counts[Critical] > 0:
-		r.Verdict = "possible-compromise"
+		r.Verdict = verdictPossibleCompromise
 	case r.Counts[High] > 0:
-		r.Verdict = "at-risk"
+		r.Verdict = verdictAtRisk
 	case r.Counts[Medium] > 0:
-		r.Verdict = "needs-attention"
+		r.Verdict = verdictNeedsAttention
 	default:
-		r.Verdict = "no-signs-found"
+		r.Verdict = verdictNoSignsFound
 	}
 }
 
@@ -78,59 +105,139 @@ func (r *Report) Finalize() {
 func (r *Report) ExitCode() int {
 	switch {
 	case r.Counts[Critical] > 0:
-		return 3
+		return exitCritical
 	case r.Counts[High] > 0:
-		return 2
+		return exitHigh
+	default:
+		return exitClean
 	}
-	return 0
 }
 
-var icon = map[Severity]string{Critical: "✖ CRITICAL", High: "▲ HIGH    ", Medium: "● MEDIUM  ", Info: "· info    ", OK: "✓ ok      "}
-
-var verdictText = map[string]string{
-	"possible-compromise": "POSSIBLE COMPROMISE — investigate the critical findings now",
-	"at-risk":             "No compromise detected, but there are open doors or unexplained changes",
-	"needs-attention":     "No signs of compromise; some hardening is missing",
-	"no-signs-found":      "No signs of compromise found",
+// severityLabel is the fixed-width label Format prints before a finding.
+func severityLabel(s Severity) string {
+	switch s {
+	case Critical:
+		return "✖ CRITICAL"
+	case High:
+		return "▲ HIGH    "
+	case Medium:
+		return "● MEDIUM  "
+	case Info:
+		return "· info    "
+	case OK:
+		return "✓ ok      "
+	default:
+		return ""
+	}
 }
 
-// Format renders the report for a terminal.
-func Format(w io.Writer, r *Report, showOK bool) {
-	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
-	host := r.Hostname
+// verdictSummary is the one-line explanation of a verdict.
+func verdictSummary(verdict string) string {
+	switch verdict {
+	case verdictPossibleCompromise:
+		return "POSSIBLE COMPROMISE — investigate the critical findings now"
+	case verdictAtRisk:
+		return "No compromise detected, but there are open doors or unexplained changes"
+	case verdictNeedsAttention:
+		return "No signs of compromise; some hardening is missing"
+	case verdictNoSignsFound:
+		return "No signs of compromise found"
+	default:
+		return ""
+	}
+}
+
+// reportWriter remembers the first write error and skips every later write,
+// so Format doesn't need an error check after each line.
+type reportWriter struct {
+	out io.Writer
+	err error
+}
+
+func (rw *reportWriter) printf(format string, args ...any) {
+	if rw.err != nil {
+		return
+	}
+
+	_, rw.err = fmt.Fprintf(rw.out, format, args...)
+}
+
+// localTime renders timestamps in the operator's zone for the terminal view.
+func localTime(t time.Time) time.Time {
+	return t.In(time.Local) //nolint:gosmopolitan // terminal output is meant for the operator's local clock.
+}
+
+func (rw *reportWriter) header(rep *Report) {
+	host := rep.Hostname
 	if host == "" {
 		host = "server"
 	}
-	p("\nSecurity check — %s — %s\n", host, r.GeneratedAt.Local().Format("Jan 02 15:04"))
-	p("%s\n", verdictText[r.Verdict])
-	p("%d critical · %d high · %d medium\n\n", r.Counts[Critical], r.Counts[High], r.Counts[Medium])
-	for _, f := range r.Findings {
-		if f.Severity == OK && !showOK {
+
+	rw.printf("\nSecurity check — %s — %s\n", host, localTime(rep.GeneratedAt).Format("Jan 02 15:04"))
+	rw.printf("%s\n", verdictSummary(rep.Verdict))
+	rw.printf("%d critical · %d high · %d medium\n\n", rep.Counts[Critical], rep.Counts[High], rep.Counts[Medium])
+}
+
+func (rw *reportWriter) finding(item *Finding) {
+	rw.printf("%s  [%s] %s\n", severityLabel(item.Severity), item.Check, item.Title)
+
+	for i, line := range item.Detail {
+		if i >= maxDetailLines {
+			rw.printf("               … %d more\n", len(item.Detail)-i)
+
+			break
+		}
+
+		rw.printf("               %s\n", line)
+	}
+
+	if item.Fix != "" {
+		rw.printf("               fix: %s\n", item.Fix)
+	}
+}
+
+func (rw *reportWriter) baselineNote(rep *Report) {
+	switch {
+	case rep.BaselineCreated:
+		rw.printf("\nBaseline recorded now. Later checks report changes since this moment, " +
+			"so it assumes the server is clean today.\n")
+	case rep.BaselineAccepted:
+		rw.printf("\nBaseline updated: the current users, keys, cron jobs, services and listeners " +
+			"are now the expected state.\n")
+	case !rep.BaselineAt.IsZero():
+		rw.printf("\nChanges are compared with the baseline from %s. "+
+			"If they're yours, accept them: nextdeploy security check --accept\n",
+			localTime(rep.BaselineAt).Format("Jan 02 2006 15:04"))
+	default:
+	}
+}
+
+// FormatOptions controls what Format prints.
+type FormatOptions struct {
+	// Verbose lists the checks that passed instead of only counting them
+	// (the CLI's and daemon's --verbose).
+	Verbose bool
+}
+
+// Format renders the report for a terminal. A write error stops the output;
+// there is nothing more useful to do with a broken terminal.
+func Format(w io.Writer, rep *Report, opts FormatOptions) {
+	out := &reportWriter{out: w, err: nil}
+	out.header(rep)
+
+	for i := range rep.Findings {
+		if rep.Findings[i].Severity == OK && !opts.Verbose {
 			continue
 		}
-		p("%s  [%s] %s\n", icon[f.Severity], f.Check, f.Title)
-		for i, d := range f.Detail {
-			if i >= 12 {
-				p("               … %d more\n", len(f.Detail)-i)
-				break
-			}
-			p("               %s\n", d)
-		}
-		if f.Fix != "" {
-			p("               fix: %s\n", f.Fix)
-		}
+
+		out.finding(&rep.Findings[i])
 	}
-	if !showOK && r.Counts[OK] > 0 {
-		p("\n%d checks passed (--verbose to list them).\n", r.Counts[OK])
+
+	if !opts.Verbose && rep.Counts[OK] > 0 {
+		out.printf("\n%d checks passed (--verbose to list them).\n", rep.Counts[OK])
 	}
-	switch {
-	case r.BaselineCreated:
-		p("\nBaseline recorded now. Later checks report changes since this moment, so it assumes the server is clean today.\n")
-	case r.BaselineAccepted:
-		p("\nBaseline updated: the current users, keys, cron jobs, services and listeners are now the expected state.\n")
-	case !r.BaselineAt.IsZero():
-		p("\nChanges are compared with the baseline from %s. If they're yours, accept them: nextdeploy security check --accept\n",
-			r.BaselineAt.Local().Format("Jan 02 2006 15:04"))
-	}
-	p("A check that runs on the server can be fooled by an attacker who already has root: this finds the common signs, it can't prove a host is clean.\n")
+
+	out.baselineNote(rep)
+	out.printf("A check that runs on the server can be fooled by an attacker who already has root: " +
+		"this finds the common signs, it can't prove a host is clean.\n")
 }

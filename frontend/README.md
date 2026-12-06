@@ -1,10 +1,10 @@
 ## 📚 Documentation
 
-For a deep dive into the architecture, commands, and security of NextDeploy, visit our **[Documentation Site](docs/README.md)**.
+For a deep dive into the architecture, commands, and security of NextDeploy, visit our **[Documentation Site](https://nextdeploy.org/docs)**.
 
-- **[Introduction](docs/INTRODUCTION.md)**: Why NextDeploy?
-- **[Architecture](docs/ARCHITECTURE.md)**: How it works under the hood.
-- **[Command Reference](docs/COMMANDS.md)**: Complete CLI guide.
+- **[How it works](https://nextdeploy.org/docs/concepts/how-it-works)**: Why NextDeploy?
+- **[Architecture](https://nextdeploy.org/docs/concepts/architecture)**: How it works under the hood.
+- **[Command Reference](https://nextdeploy.org/docs/cli/reference)**: Complete CLI guide.
 
 NextDeploy is an open-source CLI and daemon for deploying and managing Next.js applications on your own infrastructure.
 No lock-in. No magic. Just Native Execution, SSH, and full control.
@@ -40,12 +40,12 @@ If you have Go installed on your system, you can easily install the CLI directly
 
 **Install CLI (Windows, macOS, Linux):**
 ```bash
-go install github.com/aynaash/NextDeploy/cli@latest
+go install github.com/aynaash/nextdeploy/cli@latest
 ```
 
 **Install Daemon (Linux only):**
 ```bash
-go install github.com/aynaash/NextDeploy/daemon/cmd/nextdeployd@latest
+go install github.com/aynaash/nextdeploy/daemon/cmd/nextdeployd@latest
 ```
 ```
 curl -fsSL https://nextdeploy.org/daemon.sh | bash

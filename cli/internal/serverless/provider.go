@@ -2,6 +2,7 @@ package serverless
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/aws"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare"
@@ -32,6 +33,7 @@ type (
 	PlanAction         = cloudflare.PlanAction
 	PlanItem           = cloudflare.PlanItem
 	PlanResult         = cloudflare.PlanResult
+	ApplyDriftError    = cloudflare.ApplyDriftError
 	UnmanagedResource  = cloudflare.UnmanagedResource
 	CFTailMessage      = cloudflare.CFTailMessage
 	CFTailLogEntry     = cloudflare.CFTailLogEntry
@@ -79,5 +81,10 @@ func BuildWorkerBundle(
 	cfg *config.NextDeployConfig,
 	log *shared.Logger,
 ) (string, error) {
-	return adapter.BuildWorkerBundle(ctx, standaloneDir, meta, cfg, log)
+	bundlePath, err := adapter.BuildWorkerBundle(ctx, standaloneDir, meta, cfg, log)
+	if err != nil {
+		return "", fmt.Errorf("build worker bundle: %w", err)
+	}
+
+	return bundlePath, nil
 }

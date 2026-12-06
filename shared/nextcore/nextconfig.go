@@ -2,313 +2,367 @@ package nextcore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
 
+// errNextConfigNotFound is returned by ParseNextConfigFile when none of the
+// candidate next.config files exist.
+var errNextConfigNotFound = errors.New("could not find next.config file")
+
 // ParseNextConfigFile reads next.config.mjs/js and returns a parsed NextConfig
 // It uses a JS runtime (bun/node) to evaluate the config accurately.
 func ParseNextConfigFile(configPath string) (*NextConfig, error) {
-	paths := []string{
-		configPath,
-		strings.Replace(configPath, ".mjs", ".js", 1),
-		strings.Replace(configPath, ".mjs", ".ts", 1),
-	}
-
-	var usedPath string
-	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			usedPath = p
-			break
-		}
-	}
-
+	usedPath := firstExistingNextConfigPath(nextConfigPathCandidates(configPath))
 	if usedPath == "" {
-		return nil, fmt.Errorf("could not find next.config file at %s", configPath)
+		return nil, fmt.Errorf("%w at %s", errNextConfigNotFound, configPath)
 	}
 
 	NextCoreLogger.Info("Evaluating Next.js config via JS runtime: %s", usedPath)
+
 	configObj, err := evaluateConfigViaRuntime(usedPath)
 	if err != nil {
 		NextCoreLogger.Error("Failed to evaluate config via runtime: %v", err)
+
 		return nil, fmt.Errorf("failed to evaluate config object: %w", err)
 	}
 
 	return parseConfigObject(configObj)
 }
 
-func parseConfigObject(config map[string]any) (*NextConfig, error) {
-	result := &NextConfig{
-		Env:                 make(map[string]string),
-		PublicRuntimeConfig: make(map[string]any),
-		ServerRuntimeConfig: make(map[string]any),
+// nextConfigPathCandidates lists the paths ParseNextConfigFile tries, in
+// order: the given path, then its .js and .ts siblings when it ends in .mjs.
+func nextConfigPathCandidates(configPath string) []string {
+	return []string{
+		configPath,
+		strings.Replace(configPath, ".mjs", ".js", 1),
+		strings.Replace(configPath, ".mjs", ".ts", 1),
 	}
-
-	getString := func(key string) string {
-		if val, ok := config[key].(string); ok {
-			return val
-		}
-		return ""
-	}
-
-	getBool := func(key string) bool {
-		if val, ok := config[key].(bool); ok {
-			return val
-		}
-		return false
-	}
-
-	getStringSlice := func(key string) []string {
-		if arr, ok := config[key].([]any); ok {
-			var res []string
-			for _, v := range arr {
-				if s, ok := v.(string); ok {
-					res = append(res, s)
-				}
-			}
-			return res
-		}
-		return nil
-	}
-
-	result.BasePath = getString("basePath")
-	result.Output = getString("output")
-	result.ReactStrictMode = getBool("reactStrictMode")
-	result.PoweredByHeader = getBool("poweredByHeader")
-	result.TrailingSlash = getBool("trailingSlash")
-	result.PageExtensions = getStringSlice("pageExtensions")
-	result.AssetPrefix = getString("assetPrefix")
-	result.DistDir = getString("distDir")
-	result.CleanDistDir = getBool("cleanDistDir")
-
-	if val, ok := config["generateBuildId"]; ok {
-		result.GenerateBuildId = val
-	}
-
-	result.OnDemandEntries = toMap(config["onDemandEntries"])
-	result.CompileOptions = toMap(config["compileOptions"])
-	result.SkipMiddlewareUrlNormalize = getBool("skipMiddlewareUrlNormalize")
-	result.SkipTrailingSlashRedirect = getBool("skipTrailingSlashRedirect")
-	result.Webpack5 = getBool("webpack5")
-	result.AnalyticsId = getString("analyticsId")
-	result.MdxRs = getBool("mdxRs")
-	result.EdgeRuntime = getString("edgeRuntime")
-
-	if images, ok := config["images"].(map[string]any); ok {
-		result.Images = &ImageConfig{
-			Domains:               getStringSliceFromMap(images, "domains"),
-			Formats:               getStringSliceFromMap(images, "formats"),
-			DeviceSizes:           getIntSliceFromMap(images, "deviceSizes"),
-			ImageSizes:            getIntSliceFromMap(images, "imageSizes"),
-			Qualities:             getIntSliceFromMap(images, "qualities"),
-			Path:                  getStringFromMap(images, "path"),
-			Loader:                getStringFromMap(images, "loader"),
-			LoaderFile:            getStringFromMap(images, "loaderFile"),
-			MinimumCacheTTL:       getIntFromMap(images, "minimumCacheTTL"),
-			Unoptimized:           getBoolFromMap(images, "unoptimized"),
-			ContentSecurityPolicy: getStringFromMap(images, "contentSecurityPolicy"),
-		}
-		if patterns, ok := images["remotePatterns"].([]any); ok {
-			for _, p := range patterns {
-				if pattern, ok := p.(map[string]any); ok {
-					search, searchConfigured := pattern["search"]
-					searchValue, _ := search.(string)
-					result.Images.RemotePatterns = append(result.Images.RemotePatterns, ImageRemotePattern{
-						Protocol:         getStringFromMap(pattern, "protocol"),
-						Hostname:         getStringFromMap(pattern, "hostname"),
-						Port:             getStringFromMap(pattern, "port"),
-						Pathname:         getStringFromMap(pattern, "pathname"),
-						Search:           searchValue,
-						SearchConfigured: searchConfigured,
-					})
-				}
-			}
-		}
-	}
-
-	if experimental, ok := config["experimental"].(map[string]any); ok {
-		result.Experimental = &ExperimentalConfig{
-			AppDir:                            getBoolFromMap(experimental, "appDir"),
-			CaseSensitiveRoutes:               getBoolFromMap(experimental, "caseSensitiveRoutes"),
-			UseDeploymentId:                   getBoolFromMap(experimental, "useDeploymentId"),
-			UseDeploymentIdServerActions:      getBoolFromMap(experimental, "useDeploymentIdServerActions"),
-			DeploymentId:                      getStringFromMap(experimental, "deploymentId"),
-			ServerComponents:                  getBoolFromMap(experimental, "serverComponents"),
-			ServerActions:                     getBoolFromMap(experimental, "serverActions"),
-			ServerActionsBodySizeLimit:        getIntFromMap(experimental, "serverActionsBodySizeLimit"),
-			OptimizeCss:                       getBoolFromMap(experimental, "optimizeCss"),
-			OptimisticClientCache:             getBoolFromMap(experimental, "optimisticClientCache"),
-			ClientRouterFilter:                getBoolFromMap(experimental, "clientRouterFilter"),
-			ClientRouterFilterRedirects:       getBoolFromMap(experimental, "clientRouterFilterRedirects"),
-			ClientRouterFilterAllowedRate:     getFloat64FromMap(experimental, "clientRouterFilterAllowedRate"),
-			ExternalDir:                       getStringFromMap(experimental, "externalDir"),
-			ExternalMiddlewareRewritesResolve: getBoolFromMap(experimental, "externalMiddlewareRewritesResolve"),
-			FallbackNodePolyfills:             getBoolFromMap(experimental, "fallbackNodePolyfills"),
-			ForceSwcTransforms:                getBoolFromMap(experimental, "forceSwcTransforms"),
-			FullySpecified:                    getBoolFromMap(experimental, "fullySpecified"),
-			SwcFileReading:                    getBoolFromMap(experimental, "swcFileReading"),
-			SwcMinify:                         getBoolFromMap(experimental, "swcMinify"),
-			SwcPlugins:                        toSlice(experimental["swcPlugins"]),
-			SwcTraceProfiling:                 getBoolFromMap(experimental, "swcTraceProfiling"),
-			Turbo:                             toMap(experimental["turbo"]),
-			Turbotrace:                        toMap(experimental["turbotrace"]),
-			ScrollRestoration:                 getBoolFromMap(experimental, "scrollRestoration"),
-			NewNextLinkBehavior:               getBoolFromMap(experimental, "newNextLinkBehavior"),
-			ManualClientBasePath:              getBoolFromMap(experimental, "manualClientBasePath"),
-			LegacyBrowsers:                    getBoolFromMap(experimental, "legacyBrowsers"),
-			DisableOptimizedLoading:           getBoolFromMap(experimental, "disableOptimizedLoading"),
-			GzipSize:                          getBoolFromMap(experimental, "gzipSize"),
-			SharedPool:                        getBoolFromMap(experimental, "sharedPool"),
-			WebVitalsAttribution:              getStringSliceFromMap(experimental, "webVitalsAttribution"),
-			InstrumentationHook:               getStringFromMap(experimental, "instrumentationHook"),
-		}
-	}
-
-	if i18n, ok := config["i18n"].(map[string]any); ok {
-		var domains []Domain
-		if i18nDomains, ok := i18n["domains"].([]any); ok {
-			for _, d := range i18nDomains {
-				if domain, ok := d.(map[string]any); ok {
-					domains = append(domains, Domain{
-						Domain:        getStringFromMap(domain, "domain"),
-						Locales:       getStringSliceFromMap(domain, "locales"),
-						DefaultLocale: getStringFromMap(domain, "defaultLocale"),
-					})
-				}
-			}
-		}
-		result.I18n = &I18nConfig{
-			Locales:         getStringSliceFromMap(i18n, "locales"),
-			DefaultLocale:   getStringFromMap(i18n, "defaultLocale"),
-			Domains:         domains,
-			LocaleDetection: getBoolFromMap(i18n, "localeDetection"),
-		}
-	}
-
-	if env, ok := config["env"].(map[string]any); ok {
-		for k, v := range env {
-			if s, ok := v.(string); ok {
-				result.Env[k] = s
-			}
-		}
-	}
-
-	if headers, ok := config["headers"].([]any); ok {
-		result.Headers = headers
-	}
-
-	if redirects, ok := config["redirects"].([]any); ok {
-		result.Redirects = redirects
-	}
-
-	if rewrites, ok := config["rewrites"].([]any); ok {
-		result.Rewrites = rewrites
-	}
-
-	if publicRuntimeConfig, ok := config["publicRuntimeConfig"].(map[string]any); ok {
-		result.PublicRuntimeConfig = publicRuntimeConfig
-	}
-
-	if serverRuntimeConfig, ok := config["serverRuntimeConfig"].(map[string]any); ok {
-		result.ServerRuntimeConfig = serverRuntimeConfig
-	}
-
-	if webpack, ok := config["webpack"]; ok {
-		// Just store a stub or exact representation, avoiding duplicates
-		result.Webpack = webpack
-	}
-
-	if turbopack, ok := config["turbopack"]; ok {
-		result.Turbopack = turbopack
-	}
-
-	return result, nil
 }
 
-func getStringFromMap(m map[string]any, key string) string {
-	if val, ok := m[key].(string); ok {
-		return val
+// firstExistingNextConfigPath returns the first path that os.Stat accepts,
+// or "" when none exist.
+func firstExistingNextConfigPath(paths []string) string {
+	for _, candidate := range paths {
+		_, statErr := os.Stat(candidate)
+		if statErr == nil {
+			return candidate
+		}
 	}
+
 	return ""
 }
 
-func getBoolFromMap(m map[string]any, key string) bool {
-	if val, ok := m[key].(bool); ok {
+// parseConfigObject projects the JSON-decoded next.config object onto
+// NextConfig. Unknown keys and values of the wrong type are ignored.
+func parseConfigObject(config map[string]any) (*NextConfig, error) {
+	return &NextConfig{
+		BasePath:                   getStringFromMap(config, "basePath"),
+		Output:                     getStringFromMap(config, "output"),
+		Images:                     parseImageConfig(config["images"]),
+		ReactStrictMode:            getBoolFromMap(config, "reactStrictMode"),
+		PoweredByHeader:            getBoolFromMap(config, "poweredByHeader"),
+		TrailingSlash:              getBoolFromMap(config, "trailingSlash"),
+		PageExtensions:             getStringSliceFromMap(config, "pageExtensions"),
+		AssetPrefix:                getStringFromMap(config, "assetPrefix"),
+		DistDir:                    getStringFromMap(config, "distDir"),
+		CleanDistDir:               getBoolFromMap(config, "cleanDistDir"),
+		GenerateBuildID:            config["generateBuildId"],
+		OnDemandEntries:            toMap(config["onDemandEntries"]),
+		CompileOptions:             toMap(config["compileOptions"]),
+		Headers:                    toSlice(config["headers"]),
+		Redirects:                  toSlice(config["redirects"]),
+		Rewrites:                   toSlice(config["rewrites"]),
+		SkipMiddlewareURLNormalize: getBoolFromMap(config, "skipMiddlewareUrlNormalize"),
+		SkipTrailingSlashRedirect:  getBoolFromMap(config, "skipTrailingSlashRedirect"),
+		Env:                        parseNextConfigEnv(config["env"]),
+		PublicRuntimeConfig:        toMap(config["publicRuntimeConfig"]),
+		ServerRuntimeConfig:        toMap(config["serverRuntimeConfig"]),
+		Compiler:                   nil,
+		Webpack:                    config["webpack"],
+		Webpack5:                   getBoolFromMap(config, "webpack5"),
+		Turbopack:                  config["turbopack"],
+		Experimental:               parseExperimentalConfig(config["experimental"]),
+		EdgeRegions:                nil,
+		EdgeRuntime:                getStringFromMap(config, "edgeRuntime"),
+		I18n:                       parseI18nConfig(config["i18n"]),
+		AnalyticsID:                getStringFromMap(config, "analyticsId"),
+		MdxRs:                      getBoolFromMap(config, "mdxRs"),
+	}, nil
+}
+
+// parseNextConfigEnv keeps the string-valued entries of next.config `env`.
+// The result is never nil.
+func parseNextConfigEnv(raw any) map[string]string {
+	env := make(map[string]string)
+
+	rawEnv, isMap := raw.(map[string]any)
+	if !isMap {
+		return env
+	}
+
+	for key, value := range rawEnv {
+		if str, isString := value.(string); isString {
+			env[key] = str
+		}
+	}
+
+	return env
+}
+
+// parseImageConfig projects next.config `images`; nil when it is not an object.
+func parseImageConfig(raw any) *ImageConfig {
+	images, isMap := raw.(map[string]any)
+	if !isMap {
+		return nil
+	}
+
+	return &ImageConfig{
+		Domains:               getStringSliceFromMap(images, "domains"),
+		Formats:               getStringSliceFromMap(images, "formats"),
+		DeviceSizes:           getIntSliceFromMap(images, "deviceSizes"),
+		ImageSizes:            getIntSliceFromMap(images, "imageSizes"),
+		Qualities:             getIntSliceFromMap(images, "qualities"),
+		Path:                  getStringFromMap(images, "path"),
+		Loader:                getStringFromMap(images, "loader"),
+		LoaderFile:            getStringFromMap(images, "loaderFile"),
+		MinimumCacheTTL:       getIntFromMap(images, "minimumCacheTTL"),
+		Unoptimized:           getBoolFromMap(images, "unoptimized"),
+		ContentSecurityPolicy: getStringFromMap(images, "contentSecurityPolicy"),
+		RemotePatterns:        parseImageRemotePatterns(images["remotePatterns"]),
+	}
+}
+
+// parseImageRemotePatterns projects `images.remotePatterns`, skipping entries
+// that are not objects. SearchConfigured records whether `search` was present
+// at all, so an explicit empty search can be told apart from an omitted one.
+func parseImageRemotePatterns(raw any) []ImageRemotePattern {
+	rawPatterns, isSlice := raw.([]any)
+	if !isSlice {
+		return nil
+	}
+
+	var patterns []ImageRemotePattern
+
+	for _, rawPattern := range rawPatterns {
+		pattern, isMap := rawPattern.(map[string]any)
+		if !isMap {
+			continue
+		}
+
+		_, searchConfigured := pattern["search"]
+		patterns = append(patterns, ImageRemotePattern{
+			Protocol:         getStringFromMap(pattern, "protocol"),
+			Hostname:         getStringFromMap(pattern, "hostname"),
+			Port:             getStringFromMap(pattern, "port"),
+			Pathname:         getStringFromMap(pattern, "pathname"),
+			Search:           getStringFromMap(pattern, "search"),
+			SearchConfigured: searchConfigured,
+		})
+	}
+
+	return patterns
+}
+
+// parseExperimentalConfig projects next.config `experimental`; nil when it is
+// not an object.
+func parseExperimentalConfig(raw any) *ExperimentalConfig {
+	exp, isMap := raw.(map[string]any)
+	if !isMap {
+		return nil
+	}
+
+	return &ExperimentalConfig{
+		AppDir:                            getBoolFromMap(exp, "appDir"),
+		CaseSensitiveRoutes:               getBoolFromMap(exp, "caseSensitiveRoutes"),
+		UseDeploymentID:                   getBoolFromMap(exp, "useDeploymentId"),
+		UseDeploymentIDServerActions:      getBoolFromMap(exp, "useDeploymentIdServerActions"),
+		DeploymentID:                      getStringFromMap(exp, "deploymentId"),
+		ServerComponents:                  getBoolFromMap(exp, "serverComponents"),
+		ServerActions:                     getBoolFromMap(exp, "serverActions"),
+		ServerActionsBodySizeLimit:        getIntFromMap(exp, "serverActionsBodySizeLimit"),
+		OptimizeCSS:                       getBoolFromMap(exp, "optimizeCss"),
+		OptimisticClientCache:             getBoolFromMap(exp, "optimisticClientCache"),
+		ClientRouterFilter:                getBoolFromMap(exp, "clientRouterFilter"),
+		ClientRouterFilterRedirects:       getBoolFromMap(exp, "clientRouterFilterRedirects"),
+		ClientRouterFilterAllowedRate:     getFloat64FromMap(exp, "clientRouterFilterAllowedRate"),
+		ExternalDir:                       getStringFromMap(exp, "externalDir"),
+		ExternalMiddlewareRewritesResolve: getBoolFromMap(exp, "externalMiddlewareRewritesResolve"),
+		FallbackNodePolyfills:             getBoolFromMap(exp, "fallbackNodePolyfills"),
+		ForceSwcTransforms:                getBoolFromMap(exp, "forceSwcTransforms"),
+		FullySpecified:                    getBoolFromMap(exp, "fullySpecified"),
+		SwcFileReading:                    getBoolFromMap(exp, "swcFileReading"),
+		SwcMinify:                         getBoolFromMap(exp, "swcMinify"),
+		SwcPlugins:                        toSlice(exp["swcPlugins"]),
+		SwcTraceProfiling:                 getBoolFromMap(exp, "swcTraceProfiling"),
+		Turbo:                             toMap(exp["turbo"]),
+		Turbotrace:                        toMap(exp["turbotrace"]),
+		ScrollRestoration:                 getBoolFromMap(exp, "scrollRestoration"),
+		NewNextLinkBehavior:               getBoolFromMap(exp, "newNextLinkBehavior"),
+		ManualClientBasePath:              getBoolFromMap(exp, "manualClientBasePath"),
+		LegacyBrowsers:                    getBoolFromMap(exp, "legacyBrowsers"),
+		DisableOptimizedLoading:           getBoolFromMap(exp, "disableOptimizedLoading"),
+		GzipSize:                          getBoolFromMap(exp, "gzipSize"),
+		SharedPool:                        getBoolFromMap(exp, "sharedPool"),
+		WebVitalsAttribution:              getStringSliceFromMap(exp, "webVitalsAttribution"),
+		InstrumentationHook:               getStringFromMap(exp, "instrumentationHook"),
+	}
+}
+
+// parseI18nConfig projects next.config `i18n`; nil when it is not an object.
+func parseI18nConfig(raw any) *I18nConfig {
+	i18n, isMap := raw.(map[string]any)
+	if !isMap {
+		return nil
+	}
+
+	return &I18nConfig{
+		Locales:         getStringSliceFromMap(i18n, "locales"),
+		DefaultLocale:   getStringFromMap(i18n, "defaultLocale"),
+		Domains:         parseI18nDomains(i18n["domains"]),
+		LocaleDetection: getBoolFromMap(i18n, "localeDetection"),
+	}
+}
+
+// parseI18nDomains projects `i18n.domains`, skipping entries that are not
+// objects.
+func parseI18nDomains(raw any) []Domain {
+	rawDomains, isSlice := raw.([]any)
+	if !isSlice {
+		return nil
+	}
+
+	var domains []Domain
+
+	for _, rawDomain := range rawDomains {
+		domain, isMap := rawDomain.(map[string]any)
+		if !isMap {
+			continue
+		}
+
+		domains = append(domains, Domain{
+			Domain:        getStringFromMap(domain, "domain"),
+			Locales:       getStringSliceFromMap(domain, "locales"),
+			DefaultLocale: getStringFromMap(domain, "defaultLocale"),
+		})
+	}
+
+	return domains
+}
+
+func getStringFromMap(values map[string]any, key string) string {
+	if val, ok := values[key].(string); ok {
 		return val
 	}
+
+	return ""
+}
+
+func getBoolFromMap(values map[string]any, key string) bool {
+	if val, ok := values[key].(bool); ok {
+		return val
+	}
+
 	return false
 }
 
-func getIntFromMap(m map[string]any, key string) int {
-	if num, ok := m[key].(json.Number); ok {
-		if val, err := num.Int64(); err == nil {
-			return int(val)
+// getIntFromMap reads an integer that may arrive as json.Number, float64
+// (truncated) or int. A json.Number that is not an integer yields 0.
+func getIntFromMap(values map[string]any, key string) int {
+	switch val := values[key].(type) {
+	case json.Number:
+		parsed, err := val.Int64()
+		if err != nil {
+			return 0
 		}
-	}
-	if val, ok := m[key].(float64); ok {
+
+		return int(parsed)
+	case float64:
 		return int(val)
-	}
-	if val, ok := m[key].(int); ok {
+	case int:
 		return val
+	default:
+		return 0
 	}
-	return 0
 }
 
-func getFloat64FromMap(m map[string]any, key string) float64 {
-	if num, ok := m[key].(json.Number); ok {
-		if val, err := num.Float64(); err == nil {
-			return val
+// getFloat64FromMap reads a number that may arrive as json.Number or float64.
+func getFloat64FromMap(values map[string]any, key string) float64 {
+	switch val := values[key].(type) {
+	case json.Number:
+		parsed, err := val.Float64()
+		if err != nil {
+			return 0
 		}
-	}
-	if val, ok := m[key].(float64); ok {
+
+		return parsed
+	case float64:
 		return val
+	default:
+		return 0
 	}
-	return 0
 }
 
-func getStringSliceFromMap(m map[string]any, key string) []string {
-	if arr, ok := m[key].([]any); ok {
-		var result []string
-		for _, v := range arr {
-			if s, ok := v.(string); ok {
-				result = append(result, s)
-			}
-		}
-		return result
+func getStringSliceFromMap(values map[string]any, key string) []string {
+	arr, isSlice := values[key].([]any)
+	if !isSlice {
+		return nil
 	}
-	return nil
+
+	var result []string
+
+	for _, item := range arr {
+		if str, isString := item.(string); isString {
+			result = append(result, str)
+		}
+	}
+
+	return result
 }
 
-func getIntSliceFromMap(m map[string]any, key string) []int {
-	if arr, ok := m[key].([]any); ok {
-		var result []int
-		for _, v := range arr {
-			if num, ok := v.(json.Number); ok {
-				if i, err := num.Int64(); err == nil {
-					result = append(result, int(i))
-				}
-			} else if i, ok := v.(int); ok {
-				result = append(result, i)
-			} else if f, ok := v.(float64); ok {
-				result = append(result, int(f))
-			}
-		}
-		return result
+// getIntSliceFromMap reads an array of integers, skipping elements that are
+// not json.Number integers, ints or float64s (which are truncated).
+func getIntSliceFromMap(values map[string]any, key string) []int {
+	arr, isSlice := values[key].([]any)
+	if !isSlice {
+		return nil
 	}
-	return nil
+
+	var result []int
+
+	for _, item := range arr {
+		switch num := item.(type) {
+		case json.Number:
+			parsed, err := num.Int64()
+			if err == nil {
+				result = append(result, int(parsed))
+			}
+		case int:
+			result = append(result, num)
+		case float64:
+			result = append(result, int(num))
+		default:
+			// Not a number: skip it.
+		}
+	}
+
+	return result
 }
 
 func toMap(value any) map[string]any {
-	if m, ok := value.(map[string]any); ok {
-		return m
+	if converted, ok := value.(map[string]any); ok {
+		return converted
 	}
+
 	return make(map[string]any)
 }
 
 func toSlice(value any) []any {
-	if s, ok := value.([]any); ok {
-		return s
+	if converted, ok := value.([]any); ok {
+		return converted
 	}
+
 	return nil
 }

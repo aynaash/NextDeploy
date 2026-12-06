@@ -1,84 +1,75 @@
 package daemon
 
 import (
-	"context"
+	"sync"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
+// healthMonitorDefaultInterval is how often monitored apps are checked.
+const healthMonitorDefaultInterval = 30 * time.Second
+
+// HealthMonitor periodically checks monitored apps. The Docker-based checks it
+// once ran were removed; today a check only records when it happened.
 type HealthMonitor struct {
-	config        *types.DaemonConfig
+	config        *wire.DaemonConfig
 	monitoredApps map[string]*MonitoredApp
-	ctx           context.Context
-	cancel        context.CancelFunc
+	interval      time.Duration
+	stop          chan struct{}
+	stopOnce      sync.Once
 }
 
 type MonitoredApp struct {
 	ContainerName string
-	DesiredState  string // "running" or "stopped"
-	RestartPolicy string // "always", "on-failure", "never"
+	DesiredState  string // "running" or "stopped".
+	RestartPolicy string // "always", "on-failure", "never".
 	MaxRestarts   int
 	RestartCount  int
 	LastCheck     time.Time
 }
 
-func NewHealthMonitor(config *types.DaemonConfig) *HealthMonitor {
-	ctx, cancel := context.WithCancel(context.Background())
+func NewHealthMonitor(config *wire.DaemonConfig) *HealthMonitor {
 	return &HealthMonitor{
 		config:        config,
 		monitoredApps: make(map[string]*MonitoredApp),
-		ctx:           ctx,
-		cancel:        cancel,
+		interval:      healthMonitorDefaultInterval,
+		stop:          make(chan struct{}),
+		stopOnce:      sync.Once{},
 	}
 }
 
+// Start runs the check loop in the background until Stop.
 func (hm *HealthMonitor) Start() {
-	go hm.monitorLoop()
+	ticker := time.NewTicker(hm.interval)
+
+	go func() {
+		defer ticker.Stop()
+
+		hm.monitorLoop(ticker.C)
+	}()
 }
 
-// Stop cancels the monitor's context, ending monitorLoop and releasing the
-// cancel function created in NewHealthMonitor. Without this the context's
-// cancel is never called — a goroutine + context leak (gosec G118).
+// Stop ends monitorLoop. Without it the loop goroutine would leak (gosec
+// G118). It is safe to call more than once.
 func (hm *HealthMonitor) Stop() {
-	hm.cancel()
+	hm.stopOnce.Do(func() { close(hm.stop) })
 }
 
-func (hm *HealthMonitor) monitorLoop() {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-
+// monitorLoop checks every app on each tick until Stop.
+func (hm *HealthMonitor) monitorLoop(ticks <-chan time.Time) {
 	for {
 		select {
-		case <-ticker.C:
-			hm.checkAllContainers()
-		case <-hm.ctx.Done():
+		case now := <-ticks:
+			hm.checkAllContainers(now)
+		case <-hm.stop:
 			return
 		}
 	}
 }
 
-func (hm *HealthMonitor) checkAllContainers() {
+func (hm *HealthMonitor) checkAllContainers(now time.Time) {
 	for _, app := range hm.monitoredApps {
-		hm.checkContainerHealth(app)
+		app.LastCheck = now
 	}
-}
-
-func (hm *HealthMonitor) checkContainerHealth(app *MonitoredApp) {
-	// Docker logic removed
-}
-func (hm *HealthMonitor) isApplicationHealthy(containerName string) bool {
-	return true
-}
-func (hm *HealthMonitor) restartContainer(app *MonitoredApp) {
-	app.RestartCount++
-}
-func (app *MonitoredApp) shouldRestart() bool {
-	if app.RestartPolicy == "never" {
-		return false
-	}
-	if app.MaxRestarts > 0 && app.RestartCount >= app.MaxRestarts {
-		return false
-	}
-	return true
 }

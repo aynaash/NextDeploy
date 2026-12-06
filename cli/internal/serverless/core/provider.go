@@ -23,30 +23,41 @@ type RollbackOptions struct {
 	ToCommit string
 }
 
+// SecretStore reads and writes an application's secrets on the provider.
+type SecretStore interface {
+	// GetSecrets retrieves all secrets for the application.
+	GetSecrets(ctx context.Context, appName string) (map[string]string, error)
+
+	// SetSecret sets a single secret for the application.
+	SetSecret(ctx context.Context, appName, key, value string) error
+
+	// UnsetSecret removes a single secret from the application.
+	UnsetSecret(ctx context.Context, appName, key string) error
+
+	// UpdateSecrets securely injects/syncs a batch of secrets.
+	UpdateSecrets(ctx context.Context, appName string, secrets map[string]string) error
+}
+
 // Provider defines the interface for deploying to various serverless platforms
-// (e.g., AWS, Cloudflare, GCP, Azure).
+// (e.g., AWS, Cloudflare, GCP, Azure). Its method set is unchanged by grouping
+// the secret methods into SecretStore.
 type Provider interface {
 	// Initialize validates credentials and prepares the environment.
 	Initialize(ctx context.Context, cfg *config.NextDeployConfig) error
 
 	// DeployStatic uploads static assets (public/, .next/static/) to a CDN/Storage bucket.
-	DeployStatic(ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) error
+	DeployStatic(
+		ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload,
+	) error
 
-	// GetSecrets retrieves all secrets for the application.
-	GetSecrets(ctx context.Context, appName string) (map[string]string, error)
-
-	// SetSecret sets a single secret for the application.
-	SetSecret(ctx context.Context, appName string, key, value string) error
-
-	// UnsetSecret removes a single secret from the application.
-	UnsetSecret(ctx context.Context, appName string, key string) error
-
-	// UpdateSecrets securely injects/syncs a batch of secrets.
-	UpdateSecrets(ctx context.Context, appName string, secrets map[string]string) error
+	// SecretStore manages the application's secrets.
+	SecretStore
 
 	// DeployCompute packages the standalone build and updates the compute layer
 	// (e.g., AWS Lambda + Web Adapter, Cloudflare Workers).
-	DeployCompute(ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) error
+	DeployCompute(
+		ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload,
+	) error
 
 	// InvalidateCache clears the CDN cache to ensure fresh assets are served.
 	InvalidateCache(ctx context.Context, cfg *config.NextDeployConfig) error
@@ -80,7 +91,7 @@ type ResourceSummary struct {
 
 // ServerlessResourceMap holds the metadata for the visual report.
 type ServerlessResourceMap struct {
-	Provider             string // "cloudflare" | "aws"
+	Provider             string // "cloudflare" | "aws".
 	AppName              string
 	Environment          string
 	Region               string
@@ -100,8 +111,8 @@ type ServerlessResourceMap struct {
 	CloudFrontDomain     string
 	CustomDomain         string
 	CertificateARN       string
-	CertificateStatus    string // "PENDING_VALIDATION", "ISSUED", "FAILED"
+	CertificateStatus    string // "PENDING_VALIDATION", "ISSUED", "FAILED".
 	ValidationRecords    []dns.ValidationRecord
 	DeploymentTime       time.Time
-	DNSProvider          string // "namecheap", "cloudflare", "godaddy", "route53", "other"
+	DNSProvider          string // "namecheap", "cloudflare", "godaddy", "route53", "other".
 }

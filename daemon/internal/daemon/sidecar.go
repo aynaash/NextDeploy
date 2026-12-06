@@ -2,14 +2,17 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +23,53 @@ import (
 
 const (
 	sidecarHealthURI = "/_nextdeploy/sidecar-healthz"
+
+	// sidecarDefaultDistDir is the Next.js build directory when metadata does
+	// not name a custom distDir.
+	sidecarDefaultDistDir = ".next"
+	// sidecarImageOptimizerPath is the Next.js image optimizer endpoint.
+	sidecarImageOptimizerPath = "/_next/image"
+	// sidecarNodeLoopbackHost is where the app's Node.js server listens.
+	sidecarNodeLoopbackHost = "127.0.0.1"
+	sidecarMaxTCPPort       = 65535
+
+	sidecarImageCacheDirPerm = 0o750
+	// sidecarDefaultImageWorkers bounds concurrent image work when metadata
+	// carries no go_sidecar block.
+	sidecarDefaultImageWorkers = 4
+	// sidecarStatsLogInterval logs request counters every N requests.
+	sidecarStatsLogInterval = 100
+
+	sidecarNodeMaxIdleConns    = 512
+	sidecarNodeIdleConnTimeout = 90 * time.Second
+
+	sidecarImageTLSHandshakeTimeout   = 5 * time.Second
+	sidecarImageResponseHeaderTimeout = 10 * time.Second
+	sidecarImageIdleConnTimeout       = 30 * time.Second
+	sidecarImageClientTimeout         = 15 * time.Second
+	sidecarImageMaxRedirects          = 5
+
+	sidecarStatsLogFormat = "[gosidecar] request stats: requests=%d html_hits=%d rsc_hits=%d image_hits=%d " +
+		"node_fallbacks=%d revalidation_failures=%d"
 )
+
+var (
+	errSidecarMetadataRequired     = errors.New("sidecar metadata is required")
+	errSidecarInvalidNodePort      = errors.New("invalid Node.js port")
+	errSidecarReleaseDirNotAbs     = errors.New("release directory must be absolute")
+	errSidecarInvalidDistDir       = errors.New("invalid Next.js dist directory")
+	errSidecarImageRedirectBlocked = errors.New("image redirect is not allowed")
+	errSidecarRouteEscapesRoot     = errors.New("route escapes its root")
+	errSidecarPathNotLocal         = errors.New("path is not local")
+	errSidecarPrerenderNotRegular  = errors.New("prerender path is not a regular file")
+	errSidecarPrerenderTooLarge    = errors.New("prerender file exceeded")
+)
+
+// sidecarDefaultDeviceSizes mirrors Next.js's default deviceSizes, used when
+// the build metadata carries no image size configuration.
+func sidecarDefaultDeviceSizes() []int {
+	return []int{640, 750, 828, 1080, 1200, 1920, 2048, 3840}
+}
 
 type cachedEntry struct {
 	htmlPath    string
@@ -35,6 +84,8 @@ type cachedEntry struct {
 	mu          sync.RWMutex
 }
 
+// SidecarHandler serves prerendered routes and optimized images for one
+// release, and reverse-proxies everything else to the release's Node.js server.
 type SidecarHandler struct {
 	releaseDir    string
 	distDir       string
@@ -55,12 +106,15 @@ type SidecarHandler struct {
 	imageClient    *http.Client
 	imageTransport *http.Transport
 	logger         *log.Logger
-	ctx            context.Context
-	cancel         context.CancelFunc
-	lifecycleMu    sync.Mutex
-	closed         bool
-	revalidations  sync.WaitGroup
-	stats          sidecarStats
+	// ctx lives as long as the handler. http.Handler has no constructor-level
+	// context to thread, and Close must abort in-flight proxied requests and
+	// background revalidations that outlive the request that started them.
+	ctx           context.Context //nolint:containedctx // handler-lifetime context; Close cancels it (see comment above).
+	cancel        context.CancelFunc
+	lifecycleMu   sync.Mutex
+	closed        bool
+	revalidations sync.WaitGroup
+	stats         sidecarStats
 }
 
 type sidecarStats struct {
@@ -92,121 +146,50 @@ func (s *sidecarStats) snapshot() sidecarStatsSnapshot {
 	}
 }
 
-func NewSidecarHandler(releaseDir, sharedStatic, imageCacheDir string, nodePort int, meta *nextcore.NextCorePayload) (*SidecarHandler, error) {
-	if meta == nil {
-		return nil, fmt.Errorf("sidecar metadata is required")
+// NewSidecarHandler builds the handler for one release. releaseDir must be
+// absolute; sharedStatic defaults to the release's own static directory.
+func NewSidecarHandler(
+	releaseDir, sharedStatic, imageCacheDir string,
+	nodePort int,
+	meta *nextcore.NextCorePayload,
+) (*SidecarHandler, error) {
+	err := validateSidecarInputs(releaseDir, nodePort, meta)
+	if err != nil {
+		return nil, err
 	}
-	if nodePort < 1 || nodePort > 65535 {
-		return nil, fmt.Errorf("invalid Node.js port %d", nodePort)
+
+	resolvedDist, err := resolveSidecarDistDir(releaseDir, meta.DistDir)
+	if err != nil {
+		return nil, err
 	}
-	if !filepath.IsAbs(releaseDir) {
-		return nil, fmt.Errorf("release directory must be absolute")
-	}
-	distDir := meta.DistDir
-	if distDir == "" {
-		distDir = ".next"
-	}
-	if !filepath.IsLocal(distDir) {
-		return nil, fmt.Errorf("invalid Next.js dist directory %q", distDir)
-	}
-	resolvedDist := filepath.Join(releaseDir, distDir)
-	if _, err := os.Stat(resolvedDist); err != nil {
-		if !os.IsNotExist(err) || distDir == ".next" {
-			return nil, fmt.Errorf("stat Next.js dist directory %s: %w", resolvedDist, err)
-		}
-		legacyDist := filepath.Join(releaseDir, ".next")
-		if _, legacyErr := os.Stat(legacyDist); legacyErr != nil {
-			return nil, fmt.Errorf("next.js dist directory %s is unavailable: %w", resolvedDist, err)
-		}
-		resolvedDist = legacyDist
-	}
+
 	if sharedStatic == "" {
 		sharedStatic = filepath.Join(resolvedDist, "static")
 	}
-	if err := os.MkdirAll(imageCacheDir, 0o750); err != nil {
+
+	err = os.MkdirAll(imageCacheDir, sidecarImageCacheDirPerm)
+	if err != nil {
 		return nil, fmt.Errorf("create image cache directory: %w", err)
 	}
 
-	nodeOrigin := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", nodePort)}
-	var h *SidecarHandler
-	transport := &http.Transport{
-		MaxIdleConns:        512,
-		MaxIdleConnsPerHost: 512,
-		IdleConnTimeout:     90 * time.Second,
-	}
-	proxy := httputil.NewSingleHostReverseProxy(nodeOrigin)
-	proxy.Transport = transport
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		if h != nil {
-			h.logf("[gosidecar] proxy to Node.js failed: %v", err)
-		} else {
-			log.Printf("[gosidecar] proxy to Node.js failed: %v", err)
-		}
-		http.Error(w, "upstream application unavailable", http.StatusBadGateway)
+	nodeOrigin, err := sidecarNodeOrigin(nodePort)
+	if err != nil {
+		return nil, err
 	}
 
-	workers := 4
-	if meta.GoSidecar != nil {
-		workers = meta.GoSidecar.Workers()
-	}
-	workers = memoryAwareImageWorkers(workers)
-	deviceSizes := make(map[int]struct{})
-	if meta.ImageConfig != nil {
-		sizes := append(append([]int(nil), meta.ImageConfig.DeviceSizes...), meta.ImageConfig.ImageSizes...)
-		for _, size := range sizes {
-			if size > 0 {
-				deviceSizes[size] = struct{}{}
-			}
-		}
-	}
-	if len(deviceSizes) == 0 {
-		for _, size := range []int{640, 750, 828, 1080, 1200, 1920, 2048, 3840} {
-			deviceSizes[size] = struct{}{}
-		}
-	}
-	handlerCtx, cancel := context.WithCancel(context.Background())
-	h = &SidecarHandler{
-		releaseDir:    releaseDir,
-		distDir:       resolvedDist,
-		publicDir:     filepath.Join(releaseDir, "public"),
-		sharedStatic:  sharedStatic,
-		imageCacheDir: imageCacheDir,
-		basePath:      strings.TrimSuffix(meta.BasePath, "/"),
-		meta:          meta,
-		routes:        make(map[string]*cachedEntry),
-		hasMiddleware: (meta.Middleware != nil && len(meta.Middleware.Matchers) > 0) || len(meta.RouteInfo.MiddlewareRoutes) > 0,
-		imageSem:      make(chan struct{}, workers),
-		deviceSizes:   deviceSizes,
-		nodeOrigin:    nodeOrigin,
-		nodeTransport: transport,
-		nodeProxy:     proxy,
-		logger:        log.Default(),
-		ctx:           handlerCtx,
-		cancel:        cancel,
-	}
-	h.imageTransport = &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialPublicImageHost,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 10 * time.Second,
-		IdleConnTimeout:       30 * time.Second,
-	}
-	h.imageClient = &http.Client{
-		Transport: h.imageTransport,
-		Timeout:   15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !h.remoteImageAllowed(req.URL) {
-				return fmt.Errorf("image redirect is not allowed")
-			}
-			return nil
-		},
-	}
+	handler := newSidecarHandlerState(releaseDir, resolvedDist, sharedStatic, imageCacheDir, nodeOrigin, meta)
+	handler.nodeTransport, handler.nodeProxy = newSidecarNodeProxy(nodeOrigin, handler.logf)
+	handler.imageTransport, handler.imageClient = newSidecarImageClient(handler.remoteImageAllowed)
+
 	if meta.GoSidecar != nil && meta.GoSidecar.ISRCacheEnabled() {
-		h.indexPrerenderedRoutes()
+		handler.indexPrerenderedRoutes()
 	}
-	return h, nil
+
+	return handler, nil
 }
 
+// Close stops background revalidation, waits for it to drain, logs the final
+// request counters and releases idle upstream connections. It is idempotent.
 func (s *SidecarHandler) Close() {
 	s.lifecycleMu.Lock()
 	if !s.closed {
@@ -217,32 +200,395 @@ func (s *SidecarHandler) Close() {
 	}
 	s.lifecycleMu.Unlock()
 	s.revalidations.Wait()
-	stats := s.stats.snapshot()
-	if stats.Requests > 0 {
-		s.logf("[gosidecar] request stats: requests=%d html_hits=%d rsc_hits=%d image_hits=%d node_fallbacks=%d revalidation_failures=%d",
-			stats.Requests, stats.HTMLHits, stats.RSCHits, stats.ImageHits, stats.NodeFallbacks, stats.RevalidationFailures)
+
+	if s.stats.requests.Load() > 0 {
+		s.logStats()
 	}
+
 	if s.nodeTransport != nil {
 		s.nodeTransport.CloseIdleConnections()
 	}
+
 	if s.imageTransport != nil {
 		s.imageTransport.CloseIdleConnections()
 	}
+}
+
+// ServeHTTP answers from the prerender or image cache when the request is
+// safe to serve without Node.js, and proxies to Node.js otherwise.
+func (s *SidecarHandler) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
+	req, release := s.bindRequestToHandlerLifetime(req)
+	defer release()
+
+	writer.Header().Set("X-Nextdeploy-Sidecar", "go")
+
+	if req.URL.Path == sidecarHealthURI {
+		writer.WriteHeader(http.StatusOK)
+
+		return
+	}
+
+	if s.stats.requests.Add(1)%sidecarStatsLogInterval == 0 {
+		s.logStats()
+	}
+
+	class := s.classifyRequest(req)
+
+	if class.servableByGo() && class.path == sidecarImageOptimizerPath && s.imageOptimizationEnabled() {
+		s.handleImageOptimization(writer, req)
+
+		return
+	}
+
+	if class.servableByGo() && s.tryServePrerendered(writer, req, class) {
+		return
+	}
+
+	writer.Header().Set("X-Nextdeploy-Cache", "MISS-SSR")
+	s.proxyToNode(writer, req, class.fallbackReason())
+}
+
+// newSidecarHandlerState fills in every handler field except the upstream
+// clients, which need the handler itself for logging and redirect checks.
+func newSidecarHandlerState(
+	releaseDir, resolvedDist, sharedStatic, imageCacheDir string,
+	nodeOrigin *url.URL,
+	meta *nextcore.NextCorePayload,
+) *SidecarHandler {
+	handlerCtx, cancel := context.WithCancel(context.Background())
+
+	return &SidecarHandler{
+		releaseDir:     releaseDir,
+		distDir:        resolvedDist,
+		publicDir:      filepath.Join(releaseDir, "public"),
+		sharedStatic:   sharedStatic,
+		imageCacheDir:  imageCacheDir,
+		basePath:       strings.TrimSuffix(meta.BasePath, "/"),
+		meta:           meta,
+		routes:         make(map[string]*cachedEntry),
+		hasMiddleware:  sidecarHasMiddleware(meta),
+		imageSem:       make(chan struct{}, memoryAwareImageWorkers(sidecarImageWorkers(meta))),
+		deviceSizes:    sidecarDeviceSizes(meta),
+		nodeOrigin:     nodeOrigin,
+		nodeTransport:  nil,
+		nodeProxy:      nil,
+		imageClient:    nil,
+		imageTransport: nil,
+		logger:         log.Default(),
+		ctx:            handlerCtx,
+		cancel:         cancel,
+		lifecycleMu:    sync.Mutex{},
+		closed:         false,
+		revalidations:  sync.WaitGroup{},
+		stats: sidecarStats{
+			requests:             atomic.Uint64{},
+			htmlHits:             atomic.Uint64{},
+			rscHits:              atomic.Uint64{},
+			imageHits:            atomic.Uint64{},
+			nodeFallbacks:        atomic.Uint64{},
+			revalidationFailures: atomic.Uint64{},
+		},
+	}
+}
+
+// validateSidecarInputs rejects arguments that would make the handler serve
+// the wrong files or proxy to the wrong port.
+func validateSidecarInputs(releaseDir string, nodePort int, meta *nextcore.NextCorePayload) error {
+	if meta == nil {
+		return errSidecarMetadataRequired
+	}
+
+	if nodePort < 1 || nodePort > sidecarMaxTCPPort {
+		return fmt.Errorf("%w %d", errSidecarInvalidNodePort, nodePort)
+	}
+
+	if !filepath.IsAbs(releaseDir) {
+		return errSidecarReleaseDirNotAbs
+	}
+
+	return nil
+}
+
+// resolveSidecarDistDir finds the release's Next.js build directory. A custom
+// distDir that is missing on disk falls back to the legacy .next directory.
+func resolveSidecarDistDir(releaseDir, distDir string) (string, error) {
+	if distDir == "" {
+		distDir = sidecarDefaultDistDir
+	}
+
+	if !filepath.IsLocal(distDir) {
+		return "", fmt.Errorf("%w %q", errSidecarInvalidDistDir, distDir)
+	}
+
+	resolvedDist := filepath.Join(releaseDir, distDir)
+
+	_, err := os.Stat(resolvedDist)
+	if err == nil {
+		return resolvedDist, nil
+	}
+
+	if !os.IsNotExist(err) || distDir == sidecarDefaultDistDir {
+		return "", fmt.Errorf("stat Next.js dist directory %s: %w", resolvedDist, err)
+	}
+
+	legacyDist := filepath.Join(releaseDir, sidecarDefaultDistDir)
+
+	_, legacyErr := os.Stat(legacyDist)
+	if legacyErr != nil {
+		return "", fmt.Errorf("next.js dist directory %s is unavailable: %w", resolvedDist, err)
+	}
+
+	return legacyDist, nil
+}
+
+// sidecarNodeOrigin is the loopback URL of the release's Node.js server.
+func sidecarNodeOrigin(nodePort int) (*url.URL, error) {
+	origin, err := url.Parse("http://" + net.JoinHostPort(sidecarNodeLoopbackHost, strconv.Itoa(nodePort)))
+	if err != nil {
+		return nil, fmt.Errorf("build Node.js origin for port %d: %w", nodePort, err)
+	}
+
+	return origin, nil
+}
+
+// sidecarHasMiddleware reports whether the build declares any middleware, in
+// which case requests must be checked against its matchers before caching.
+func sidecarHasMiddleware(meta *nextcore.NextCorePayload) bool {
+	return (meta.Middleware != nil && len(meta.Middleware.Matchers) > 0) || len(meta.RouteInfo.MiddlewareRoutes) > 0
+}
+
+// sidecarImageWorkers is the configured image worker count before the
+// memory-aware cap is applied.
+func sidecarImageWorkers(meta *nextcore.NextCorePayload) int {
+	if meta.GoSidecar != nil {
+		return meta.GoSidecar.Workers()
+	}
+
+	return sidecarDefaultImageWorkers
+}
+
+// sidecarDeviceSizes is the set of widths the image optimizer accepts:
+// deviceSizes plus imageSizes from next.config, or Next.js's defaults.
+func sidecarDeviceSizes(meta *nextcore.NextCorePayload) map[int]struct{} {
+	deviceSizes := make(map[int]struct{})
+
+	if meta.ImageConfig != nil {
+		sizes := append(append([]int(nil), meta.ImageConfig.DeviceSizes...), meta.ImageConfig.ImageSizes...)
+		for _, size := range sizes {
+			if size > 0 {
+				deviceSizes[size] = struct{}{}
+			}
+		}
+	}
+
+	if len(deviceSizes) == 0 {
+		for _, size := range sidecarDefaultDeviceSizes() {
+			deviceSizes[size] = struct{}{}
+		}
+	}
+
+	return deviceSizes
+}
+
+// newSidecarNodeProxy builds the pooled transport and reverse proxy to the
+// release's Node.js server. Proxy failures are logged through logf and
+// answered with 502.
+func newSidecarNodeProxy(
+	nodeOrigin *url.URL,
+	logf func(format string, args ...any),
+) (*http.Transport, *httputil.ReverseProxy) {
+	transport := &http.Transport{
+		MaxIdleConns:        sidecarNodeMaxIdleConns,
+		MaxIdleConnsPerHost: sidecarNodeMaxIdleConns,
+		IdleConnTimeout:     sidecarNodeIdleConnTimeout,
+	}
+	proxy := httputil.NewSingleHostReverseProxy(nodeOrigin)
+	proxy.Transport = transport
+	proxy.ErrorHandler = func(writer http.ResponseWriter, _ *http.Request, err error) {
+		logf("[gosidecar] proxy to Node.js failed: %v", err)
+		http.Error(writer, "upstream application unavailable", http.StatusBadGateway)
+	}
+
+	return transport, proxy
+}
+
+// newSidecarImageClient builds the client for remote image sources. It dials
+// only public IPs, has tight timeouts, and follows a redirect only while the
+// target stays inside the configured remote patterns.
+func newSidecarImageClient(remoteAllowed func(*url.URL) bool) (*http.Transport, *http.Client) {
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           dialPublicImageHost,
+		TLSHandshakeTimeout:   sidecarImageTLSHandshakeTimeout,
+		ResponseHeaderTimeout: sidecarImageResponseHeaderTimeout,
+		IdleConnTimeout:       sidecarImageIdleConnTimeout,
+	}
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   sidecarImageClientTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= sidecarImageMaxRedirects || !remoteAllowed(req.URL) {
+				return errSidecarImageRedirectBlocked
+			}
+
+			return nil
+		},
+	}
+
+	return transport, client
 }
 
 func (s *SidecarHandler) startRevalidation(run func()) bool {
 	s.lifecycleMu.Lock()
 	if s.closed {
 		s.lifecycleMu.Unlock()
+
 		return false
 	}
+
 	s.revalidations.Add(1)
+
 	s.lifecycleMu.Unlock()
 	go func() {
 		defer s.revalidations.Done()
+
 		run()
 	}()
+
 	return true
+}
+
+// cancelWhenClosed arranges for cancel to run when the handler is closed. The
+// returned stop func detaches it again; it reports whether it did so.
+func (s *SidecarHandler) cancelWhenClosed(cancel context.CancelFunc) func() bool {
+	if s.ctx == nil {
+		return func() bool { return false }
+	}
+
+	return context.AfterFunc(s.ctx, cancel)
+}
+
+// bindRequestToHandlerLifetime derives a request whose context ends when
+// either the client goes away or the handler is closed. Call release when the
+// request is done.
+func (s *SidecarHandler) bindRequestToHandlerLifetime(req *http.Request) (bound *http.Request, release func()) {
+	ctx, cancel := context.WithCancel(req.Context())
+	stop := s.cancelWhenClosed(cancel)
+
+	return req.WithContext(ctx), func() {
+		stop()
+		cancel()
+	}
+}
+
+func (s *SidecarHandler) imageOptimizationEnabled() bool {
+	return s.meta.GoSidecar != nil && s.meta.GoSidecar.ImageOptEnabled()
+}
+
+// stripBasePath removes the configured basePath so routes can be looked up
+// by their build-time paths.
+func (s *SidecarHandler) stripBasePath(reqPath string) string {
+	if s.basePath == "" || (reqPath != s.basePath && !strings.HasPrefix(reqPath, s.basePath+"/")) {
+		return reqPath
+	}
+
+	reqPath = strings.TrimPrefix(reqPath, s.basePath)
+	if reqPath == "" {
+		return "/"
+	}
+
+	return reqPath
+}
+
+// sidecarRequestClass captures what the router needs to know about a request
+// to decide between the Go caches and Node.js.
+type sidecarRequestClass struct {
+	path            string
+	rscHeader       string
+	cacheable       bool
+	middlewareMatch bool
+	hasQuery        bool
+}
+
+func (s *SidecarHandler) classifyRequest(req *http.Request) sidecarRequestClass {
+	reqPath := s.stripBasePath(req.URL.Path)
+
+	return sidecarRequestClass{
+		path:            reqPath,
+		rscHeader:       req.Header.Get("Rsc"),
+		cacheable:       isSidecarCacheableRequest(req),
+		middlewareMatch: s.middlewareMayMatch(req, reqPath),
+		hasQuery:        req.URL.RawQuery != "",
+	}
+}
+
+// isSidecarCacheableRequest reports whether a request may be answered from a
+// cache: a body-less GET/HEAD that is not a preview or a server action.
+func isSidecarCacheableRequest(req *http.Request) bool {
+	return (req.Method == http.MethodGet || req.Method == http.MethodHead) &&
+		(req.Body == nil || req.ContentLength == 0) && !hasBypassCookie(req) &&
+		req.Header.Get("Next-Action") == ""
+}
+
+func (c sidecarRequestClass) servableByGo() bool {
+	return c.cacheable && !c.middlewareMatch
+}
+
+// fallbackReason is the X-Nextdeploy-Fallback value when Node.js answers.
+func (c sidecarRequestClass) fallbackReason() string {
+	switch {
+	case c.middlewareMatch:
+		return "middleware"
+	case !c.cacheable:
+		return "request-not-cacheable"
+	case c.path == sidecarImageOptimizerPath:
+		return "image-disabled"
+	case c.hasQuery:
+		return "query-string"
+	default:
+		return "not-prerendered"
+	}
+}
+
+// prerenderLookup maps a request path to its prerender table key and the
+// representation (HTML or RSC payload) the client asked for.
+func (c sidecarRequestClass) prerenderLookup() (route string, kind prerenderKind) {
+	cleanRoute := c.path
+	if cleanRoute != "/" {
+		cleanRoute = strings.TrimSuffix(cleanRoute, "/")
+	}
+
+	routeWithoutRSC, isRSCSuffix := strings.CutSuffix(cleanRoute, ".rsc")
+	if isRSCSuffix {
+		cleanRoute = routeWithoutRSC
+		if cleanRoute == "" {
+			cleanRoute = "/"
+		}
+	}
+
+	if c.rscHeader == "1" || isRSCSuffix {
+		return cleanRoute, prerenderRSC
+	}
+
+	return cleanRoute, prerenderHTML
+}
+
+// tryServePrerendered answers from the prerender table and reports whether it
+// wrote a response. Requests with a query string always go to Node.js.
+func (s *SidecarHandler) tryServePrerendered(
+	writer http.ResponseWriter,
+	req *http.Request,
+	class sidecarRequestClass,
+) bool {
+	route, kind := class.prerenderLookup()
+
+	entry, ok := s.routes[route]
+	if !ok || class.hasQuery {
+		return false
+	}
+
+	return s.servePrerendered(writer, req, route, entry, kind)
 }
 
 func (s *SidecarHandler) indexPrerenderedRoutes() {
@@ -250,16 +596,23 @@ func (s *SidecarHandler) indexPrerenderedRoutes() {
 	for _, detail := range s.meta.RouteInfo.ISRDetail {
 		isrTTLs[detail.Path] = detail.Revalidate
 	}
+
 	for route := range s.meta.RouteInfo.SSGRoutes {
-		if entry := s.loadRouteFiles(route, 0); entry != nil {
+		entry := s.loadRouteFiles(route, 0)
+		if entry != nil {
 			s.routes[route] = entry
 		}
 	}
+
 	for route := range s.meta.RouteInfo.ISRRoutes {
-		if ttl := isrTTLs[route]; ttl > 0 {
-			if entry := s.loadRouteFiles(route, time.Duration(ttl)*time.Second); entry != nil {
-				s.routes[route] = entry
-			}
+		ttl := isrTTLs[route]
+		if ttl <= 0 {
+			continue
+		}
+
+		entry := s.loadRouteFiles(route, time.Duration(ttl)*time.Second)
+		if entry != nil {
+			s.routes[route] = entry
 		}
 	}
 }
@@ -268,36 +621,67 @@ func (s *SidecarHandler) loadRouteFiles(route string, revalidate time.Duration) 
 	relative, err := routeFileName(route)
 	if err != nil {
 		s.logf("[gosidecar] ignoring unsafe prerender route %q: %v", route, err)
+
 		return nil
 	}
+
 	for _, router := range []string{"app", "pages"} {
 		root := filepath.Join(s.distDir, "server", router)
-		htmlPath, html, htmlModTime, err := readWithinRoot(root, relative+".html")
-		if err != nil {
+
+		html, readErr := readWithinRoot(root, relative+".html")
+		if readErr != nil {
 			continue
 		}
-		entry := &cachedEntry{
-			htmlPath:    htmlPath,
-			revalidate:  revalidate,
-			htmlUpdated: htmlModTime,
-			htmlBody:    html,
+
+		entry := newCachedEntry(html, revalidate)
+
+		rsc, rscErr := readWithinRoot(root, relative+".rsc")
+		if rscErr == nil {
+			entry.rscPath = rsc.path
+			entry.rscBody = rsc.body
+			entry.rscUpdated = rsc.modTime
 		}
-		if rscPath, rsc, rscModTime, rscErr := readWithinRoot(root, relative+".rsc"); rscErr == nil {
-			entry.rscPath = rscPath
-			entry.rscBody = rsc
-			entry.rscUpdated = rscModTime
-		}
-		if generatedAt, parseErr := time.Parse(time.RFC3339, s.meta.GeneratedAt); parseErr == nil {
-			if generatedAt.Before(entry.htmlUpdated) {
-				entry.htmlUpdated = generatedAt
-			}
-			if !entry.rscUpdated.IsZero() && generatedAt.Before(entry.rscUpdated) {
-				entry.rscUpdated = generatedAt
-			}
-		}
+
+		entry.clampUpdatedTo(s.meta.GeneratedAt)
+
 		return entry
 	}
+
 	return nil
+}
+
+// newCachedEntry builds a prerender table entry from its HTML file.
+func newCachedEntry(html prerenderFile, revalidate time.Duration) *cachedEntry {
+	return &cachedEntry{
+		htmlPath:    html.path,
+		rscPath:     "",
+		htmlBody:    html.body,
+		rscBody:     nil,
+		revalidate:  revalidate,
+		htmlUpdated: html.modTime,
+		rscUpdated:  time.Time{},
+		htmlReval:   atomic.Bool{},
+		rscReval:    atomic.Bool{},
+		mu:          sync.RWMutex{},
+	}
+}
+
+// clampUpdatedTo treats the build time as the newest possible freshness for
+// files copied after the build (copying bumps mtimes), so ISR TTLs count from
+// when the page was generated. An unparsable timestamp leaves times alone.
+func (e *cachedEntry) clampUpdatedTo(generatedAtRFC3339 string) {
+	generatedAt, err := time.Parse(time.RFC3339, generatedAtRFC3339)
+	if err != nil {
+		return
+	}
+
+	if generatedAt.Before(e.htmlUpdated) {
+		e.htmlUpdated = generatedAt
+	}
+
+	if !e.rscUpdated.IsZero() && generatedAt.Before(e.rscUpdated) {
+		e.rscUpdated = generatedAt
+	}
 }
 
 func routeFileName(route string) (string, error) {
@@ -305,126 +689,85 @@ func routeFileName(route string) (string, error) {
 	if route == "" {
 		route = "index"
 	}
+
 	relative := filepath.FromSlash(route)
 	if !filepath.IsLocal(relative) {
-		return "", fmt.Errorf("route escapes its root")
+		return "", errSidecarRouteEscapesRoot
 	}
+
 	return relative, nil
 }
 
-func readWithinRoot(root, relative string) (string, []byte, time.Time, error) {
-	if !filepath.IsLocal(relative) {
-		return "", nil, time.Time{}, fmt.Errorf("path is not local")
-	}
-	rootHandle, err := os.OpenRoot(root)
-	if err != nil {
-		return "", nil, time.Time{}, err
-	}
-	defer rootHandle.Close()
-	file, err := rootHandle.Open(relative)
-	if err != nil {
-		return "", nil, time.Time{}, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", nil, time.Time{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return "", nil, time.Time{}, fmt.Errorf("prerender path is not a regular file")
-	}
-	body, err := io.ReadAll(io.LimitReader(file, maxRouteBody+1))
-	if err != nil {
-		return "", nil, time.Time{}, err
-	}
-	if len(body) > maxRouteBody {
-		return "", nil, time.Time{}, fmt.Errorf("prerender file exceeded %d bytes", maxRouteBody)
-	}
-	return filepath.Join(root, relative), body, info.ModTime(), nil
+// prerenderFile is one prerendered file read from the build output.
+type prerenderFile struct {
+	path    string
+	body    []byte
+	modTime time.Time
 }
 
-func (s *SidecarHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	parent := s.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(parent, cancel)
-	defer func() {
-		stop()
-		cancel()
-	}()
-	r = r.WithContext(ctx)
+// readWithinRoot reads root/relative through an os.Root, so symlinks cannot
+// escape root, and refuses non-regular files and files over maxRouteBody.
+func readWithinRoot(root, relative string) (prerenderFile, error) {
+	var file prerenderFile
 
-	w.Header().Set("X-NextDeploy-Sidecar", "go")
-	if r.URL.Path == sidecarHealthURI {
-		w.WriteHeader(http.StatusOK)
-		return
+	if !filepath.IsLocal(relative) {
+		return file, errSidecarPathNotLocal
 	}
-	requests := s.stats.requests.Add(1)
-	if requests%100 == 0 {
-		s.logStats()
-	}
-	reqPath := r.URL.Path
-	if s.basePath != "" && (reqPath == s.basePath || strings.HasPrefix(reqPath, s.basePath+"/")) {
-		reqPath = strings.TrimPrefix(reqPath, s.basePath)
-		if reqPath == "" {
-			reqPath = "/"
-		}
-	}
-	middlewareMatch := s.middlewareMayMatch(r, reqPath)
-	eligible := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-		(r.Body == nil || r.ContentLength == 0) && !hasBypassCookie(r) &&
-		r.Header.Get("Next-Action") == ""
 
-	if eligible && !middlewareMatch && reqPath == "/_next/image" &&
-		s.meta.GoSidecar != nil && s.meta.GoSidecar.ImageOptEnabled() {
-		s.handleImageOptimization(w, r)
-		return
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		return file, fmt.Errorf("open prerender root %s: %w", root, err)
 	}
-	fallbackReason := "not-prerendered"
-	if middlewareMatch {
-		fallbackReason = "middleware"
-	} else if !eligible {
-		fallbackReason = "request-not-cacheable"
-	} else if reqPath == "/_next/image" {
-		fallbackReason = "image-disabled"
-	} else if len(r.URL.RawQuery) != 0 {
-		fallbackReason = "query-string"
+
+	defer closeSidecarReadOnly(rootHandle, root)
+
+	handle, err := rootHandle.Open(relative)
+	if err != nil {
+		return file, fmt.Errorf("open prerender file %s: %w", relative, err)
 	}
-	if eligible && !middlewareMatch {
-		cleanRoute := reqPath
-		if cleanRoute != "/" {
-			cleanRoute = strings.TrimSuffix(cleanRoute, "/")
-		}
-		routeWithoutRSC, isRSCSuffix := strings.CutSuffix(cleanRoute, ".rsc")
-		isRSC := r.Header.Get("RSC") == "1" || isRSCSuffix
-		if isRSCSuffix {
-			cleanRoute = routeWithoutRSC
-			if cleanRoute == "" {
-				cleanRoute = "/"
-			}
-		}
-		if entry, ok := s.routes[cleanRoute]; ok && len(r.URL.RawQuery) == 0 {
-			if s.servePrerendered(w, r, cleanRoute, entry, isRSC) {
-				return
-			}
-		}
+
+	defer closeSidecarReadOnly(handle, relative)
+
+	info, err := handle.Stat()
+	if err != nil {
+		return file, fmt.Errorf("stat prerender file %s: %w", relative, err)
 	}
-	w.Header().Set("X-NextDeploy-Cache", "MISS-SSR")
-	s.proxyToNode(w, r, fallbackReason)
+
+	if !info.Mode().IsRegular() {
+		return file, errSidecarPrerenderNotRegular
+	}
+
+	body, err := io.ReadAll(io.LimitReader(handle, maxRouteBody+1))
+	if err != nil {
+		return file, fmt.Errorf("read prerender file %s: %w", relative, err)
+	}
+
+	if len(body) > maxRouteBody {
+		return file, fmt.Errorf("%w %d bytes", errSidecarPrerenderTooLarge, maxRouteBody)
+	}
+
+	return prerenderFile{path: filepath.Join(root, relative), body: body, modTime: info.ModTime()}, nil
+}
+
+// closeSidecarReadOnly closes a handle that was only read. A close error
+// cannot lose data here, so it is logged rather than returned.
+func closeSidecarReadOnly(closer io.Closer, name string) {
+	err := closer.Close()
+	if err != nil {
+		log.Printf("[gosidecar] close %s: %v", name, err)
+	}
 }
 
 func (s *SidecarHandler) proxyToNode(w http.ResponseWriter, r *http.Request, reason string) {
-	w.Header().Set("X-NextDeploy-Handler", "node")
-	w.Header().Set("X-NextDeploy-Fallback", reason)
+	w.Header().Set("X-Nextdeploy-Handler", "node")
+	w.Header().Set("X-Nextdeploy-Fallback", reason)
 	s.stats.nodeFallbacks.Add(1)
 	s.nodeProxy.ServeHTTP(w, r)
 }
 
 func (s *SidecarHandler) logStats() {
 	stats := s.stats.snapshot()
-	s.logf("[gosidecar] request stats: requests=%d html_hits=%d rsc_hits=%d image_hits=%d node_fallbacks=%d revalidation_failures=%d",
+	s.logf(sidecarStatsLogFormat,
 		stats.Requests, stats.HTMLHits, stats.RSCHits, stats.ImageHits, stats.NodeFallbacks, stats.RevalidationFailures)
 }
 
@@ -433,14 +776,17 @@ func (s *SidecarHandler) logf(format string, args ...any) {
 	if logger == nil {
 		logger = log.Default()
 	}
+
 	logger.Printf(format, args...)
 }
 
-func hasBypassCookie(r *http.Request) bool {
+func hasBypassCookie(req *http.Request) bool {
 	for _, name := range []string{"__prerender_bypass", "__next_preview_data"} {
-		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
+		cookie, err := req.Cookie(name)
+		if err == nil && cookie.Value != "" {
 			return true
 		}
 	}
+
 	return false
 }

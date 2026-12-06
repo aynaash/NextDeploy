@@ -2,12 +2,35 @@ package nextcore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+)
+
+const (
+	// projectPackageJSONFileName is the npm manifest every Node project has.
+	projectPackageJSONFileName = "package.json"
+	// nextPackageName is the npm package name of Next.js.
+	nextPackageName = "next"
+)
+
+// Sentinel errors for Next.js project detection. Messages are kept identical
+// to the previous inline errors; detail is appended with %w wrapping.
+var (
+	errNextPackageJSONNotFound = errors.New("package.json not found")
+	errNextDependencyNotFound  = errors.New("next.js dependency not found in package.json")
+	errNotNextJSProject        = errors.New("is not a Next.js project")
+	errNotLikelyNextJSProject  = errors.New("directory doesn't appear to be a Next.js project")
+	errProjectDirNotExist      = errors.New("does not exist")
+	errProjectPathNotDir       = errors.New("is not a directory")
+	// errNoPackageJSON is internal: readPackageJSON returns it when the
+	// project has no package.json, which IsNextJSProject reports as a reason.
+	errNoPackageJSON = errors.New("no package.json found")
 )
 
 type PackageJSON struct {
@@ -19,29 +42,40 @@ type PackageJSON struct {
 	Private         bool              `json:"private"`
 }
 
+// GetNextJsVersion returns the `next` version range from dependencies, or
+// devDependencies when it is not a runtime dependency.
 func GetNextJsVersion(packageJSONPath string) (string, error) {
-	// #nosec G304
+	// #nosec G304 -- the caller passes the project's own package.json path.
 	data, err := os.ReadFile(packageJSONPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("package.json not found at %s", packageJSONPath)
+			return "", fmt.Errorf("%w at %s", errNextPackageJSONNotFound, packageJSONPath)
 		}
+
 		return "", fmt.Errorf("error reading package.json: %w", err)
 	}
+
 	var pkg PackageJSON
-	if err := json.Unmarshal(data, &pkg); err != nil {
+
+	err = json.Unmarshal(data, &pkg)
+	if err != nil {
 		return "", fmt.Errorf("error parsing package.json: %w", err)
 	}
-	if version, exists := pkg.Dependencies["next"]; exists {
+
+	if version, exists := pkg.Dependencies[nextPackageName]; exists {
 		return version, nil
 	}
-	if version, exists := pkg.DevDependencies["next"]; exists {
+
+	if version, exists := pkg.DevDependencies[nextPackageName]; exists {
 		return version, nil
 	}
-	return "", fmt.Errorf("next.js dependency not found in package.json")
+
+	return "", errNextDependencyNotFound
 }
 
-func ValidateNextJSProject(cmd *cobra.Command, args []string) error {
+// ValidateNextJSProject is a cobra PreRunE that checks args[0] (default ".")
+// is a Next.js project directory.
+func ValidateNextJSProject(_ *cobra.Command, args []string) error {
 	targetDir := "."
 	if len(args) > 0 {
 		targetDir = args[0]
@@ -51,20 +85,25 @@ func ValidateNextJSProject(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to get absolute path for directory '%s': %w", targetDir, err)
 	}
+
 	err = validateDirectory(absPath)
 	if err != nil {
 		return fmt.Errorf("failed to validate directory '%s': %w", absPath, err)
 	}
+
 	isNextJS, reason, err := IsNextJSProject(absPath)
 	if err != nil {
 		return fmt.Errorf("failed to validate Next.js project: %w", err)
 	}
+
 	if !isNextJS {
 		if reason != "" {
-			return fmt.Errorf("directory '%s' is not a Next.js project: %s", absPath, reason)
+			return fmt.Errorf("directory '%s' %w: %s", absPath, errNotNextJSProject, reason)
 		}
-		return fmt.Errorf("directory doesn't appear to be a Next.js project")
+
+		return errNotLikelyNextJSProject
 	}
+
 	return nil
 }
 
@@ -72,23 +111,29 @@ func validateDirectory(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("directory '%s' does not exist", path)
+			return fmt.Errorf("directory '%s' %w", path, errProjectDirNotExist)
 		}
+
 		return fmt.Errorf("failed to access directory: %w", err)
 	}
+
 	if !info.IsDir() {
-		return fmt.Errorf("'%s' is not a directory", path)
+		return fmt.Errorf("'%s' %w", path, errProjectPathNotDir)
 	}
+
 	return nil
 }
 
-func IsNextJSProject(dir string) (bool, string, error) {
+// IsNextJSProject reports whether dir looks like a Next.js project and, when
+// it does not, a human-readable reason.
+func IsNextJSProject(dir string) (isNextJS bool, reason string, err error) {
 	pkg, err := readPackageJSON(dir)
+	if errors.Is(err, errNoPackageJSON) {
+		return false, errNoPackageJSON.Error(), nil
+	}
+
 	if err != nil {
 		return false, "", err
-	}
-	if pkg == nil {
-		return false, "no package.json found", nil
 	}
 
 	if hasNextDependency(pkg.Dependencies) || hasNextDependency(pkg.DevDependencies) {
@@ -106,19 +151,25 @@ func IsNextJSProject(dir string) (bool, string, error) {
 	return false, "no Next.js dependencies, scripts, or project structure found", nil
 }
 
+// readPackageJSON decodes dir/package.json. It returns errNoPackageJSON when
+// the file does not exist.
 func readPackageJSON(dir string) (*PackageJSON, error) {
-	path := filepath.Join(dir, "package.json")
-	// #nosec G304
+	path := filepath.Join(dir, projectPackageJSONFileName)
+
+	// #nosec G304 -- path is dir/package.json for the project being inspected.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, errNoPackageJSON
 		}
+
 		return nil, fmt.Errorf("error reading package.json: %w", err)
 	}
 
 	var pkg PackageJSON
-	if err := json.Unmarshal(data, &pkg); err != nil {
+
+	err = json.Unmarshal(data, &pkg)
+	if err != nil {
 		return nil, fmt.Errorf("error parsing package.json: %w", err)
 	}
 
@@ -126,55 +177,51 @@ func readPackageJSON(dir string) (*PackageJSON, error) {
 }
 
 func hasNextDependency(deps map[string]string) bool {
-	if deps == nil {
-		return false
-	}
-	_, exists := deps["next"]
+	_, exists := deps[nextPackageName]
+
 	return exists
 }
 
 func hasNextScript(scripts map[string]string) bool {
-	if scripts == nil {
-		return false
-	}
 	for _, script := range scripts {
-		if strings.Contains(strings.ToLower(script), "next") {
+		if strings.Contains(strings.ToLower(script), nextPackageName) {
 			return true
 		}
 	}
+
 	return false
 }
 
+// hasNextJSStructure reports whether dir contains a Next.js marker file, or a
+// top-level entry that is a directory named (case-insensitively) like a
+// Next.js source dir.
 func hasNextJSStructure(dir string) bool {
-	nextjsFiles := []string{
-		"next.config.js",
-		"next.config.mjs",
-		"next.config.ts",
+	markerFiles := []string{
+		nextConfigJSFileName,
+		nextConfigMJSFileName,
+		nextConfigTSFileName,
 		"next-env.d.ts",
 	}
 
-	for _, file := range nextjsFiles {
-		if _, err := os.Stat(filepath.Join(dir, file)); err == nil {
+	for _, file := range markerFiles {
+		if pathExists(filepath.Join(dir, file)) {
 			return true
 		}
 	}
 
-	nextjsDirs := []string{
-		"pages",
-		"src/pages",
-		"app",
-		"src/app",
-		"public",
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
 	}
 
-	for _, dirPath := range nextjsDirs {
-		if entries, err := os.ReadDir(dir); err == nil {
-			for _, entry := range entries {
-				if strings.EqualFold(entry.Name(), dirPath) && entry.IsDir() {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	// Only top-level entry names are compared, so the nested "src/pages" and
+	// "src/app" candidates have never matched; they are kept so this refactor
+	// does not change which projects are detected.
+	markerDirs := []string{"pages", "src/pages", nextAppRouterDirName, "src/app", PublicDir}
+
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		return entry.IsDir() && slices.ContainsFunc(markerDirs, func(name string) bool {
+			return strings.EqualFold(entry.Name(), name)
+		})
+	})
 }

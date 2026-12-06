@@ -1,8 +1,32 @@
 package adapter
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+)
+
+// Sentinel errors for malformed JavaScript the dynamic-require rewriter
+// refuses to pass through. Callers match them with errors.Is; the wrapped
+// message keeps the byte offset of the offending delimiter.
+var (
+	errUnbalancedRequireParen  = errors.New("unbalanced '('")
+	errUnbalancedInterpolation = errors.New("unbalanced '${'")
+)
+
+// JavaScript identifiers and keywords the scanner reacts to.
+const (
+	jsRequire             = "require"
+	jsFunction            = "function"
+	jsCatch               = "catch"
+	jsClass               = "class"
+	jsAwait               = "await"
+	jsDynImportEsmDefault = "dynamicImportEsmDefault"
+
+	dynRequireCall   = "__ndDynRequire("
+	dynImportCallee  = "__ndDynImport"
+	optionalChainLen = len("?.")
+	interpolationLen = len("${")
 )
 
 // patchDynamicRequires rewrites dynamic `require(expr)` calls, optional-chained
@@ -30,13 +54,16 @@ import (
 func patchDynamicRequires(src string) (string, error) {
 	var out strings.Builder
 	out.Grow(len(src))
+
 	changed, err := scanJS(src, &out, 0)
 	if err != nil {
 		return "", err
 	}
+
 	if !changed {
 		return src, nil
 	}
+
 	return out.String(), nil
 }
 
@@ -47,529 +74,723 @@ const (
 	tokPunct
 	tokDot
 	tokClose
-	tokControlClose // closing `)` of `if (...)`, `while (...)`, `for (...)`, `with (...)`
-	tokBlockClose   // closing `}` of a block
+	tokControlClose // closing `)` of `if (...)`, `while (...)`, `for (...)`, `with (...)`.
+	tokBlockClose   // closing `}` of a block.
 	tokIdent
 	tokValue
 )
 
-// scanJS copies src into out while applying dynamic-require rewrites.
-// shadowDepth > 0 indicates `require` is already shadowed by an enclosing scope.
-func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, error) {
-	n := len(src)
-	i := 0
-	lastEmit := 0
-	changed := false
+// jsScanner is the state of one scanJS pass over a slice of JavaScript.
+//
+// It tracks just enough lexical context to tell code from strings, comments,
+// regex literals and template text, and to know whether `require` is
+// shadowed by an enclosing binding:
+//   - `function f(require) { ... }` / `function(require) { ... }`
+//   - `(require) => { ... }` / `require => ...`
+//   - `catch (require) { ... }`
+//   - `const/let/var require = ...`
+type jsScanner struct {
+	src      string
+	out      *strings.Builder
+	pos      int
+	lastEmit int
+	changed  bool
 
-	prevKind := tokStart
-	prevWord := ""
+	prevKind jsTokKind
+	prevWord string
 
-	// Paren stack tracks whether each `(` belongs to a control-flow keyword
-	// (`if`, `while`, `for`, `with`) so `if (x) /regex/` is lexed as a regex.
-	var parenIsControl []bool
+	// parenIsControl records, per open `(`, whether it belongs to a
+	// control-flow keyword (`if`, `while`, `for`, `with`) so `if (x) /regex/`
+	// is lexed as a regex.
+	parenIsControl []bool
 
-	// Lightweight lexical scope stack for detecting shadowed `require` bindings:
-	//   - `function f(require) { ... }` / `function(require) { ... }`
-	//   - `(require) => { ... }` / `require => ...`
-	//   - `catch (require) { ... }`
-	//   - `const/let/var require = ...`
-	braceDepth := 0
-	// Each entry records the braceDepth at which a `require` shadow expires.
-	var shadowScopes []int
+	braceDepth int
+	// shadowScopes records the braceDepth at which each `require` shadow
+	// expires; -1 means shadowed for the entire slice.
+	shadowScopes []int
+
+	pendingBlockShadow bool
+	// exprArrowShadow covers an expression-body arrow `(require) => require(x)`
+	// without `{}`; it ends when the enclosing paren depth closes.
+	exprArrowShadow     bool
+	exprArrowParenDepth int
+}
+
+func newJSScanner(src string, out *strings.Builder, initialShadowCount int) *jsScanner {
+	scanner := &jsScanner{
+		src:                 src,
+		out:                 out,
+		pos:                 0,
+		lastEmit:            0,
+		changed:             false,
+		prevKind:            tokStart,
+		prevWord:            "",
+		parenIsControl:      nil,
+		braceDepth:          0,
+		shadowScopes:        nil,
+		pendingBlockShadow:  false,
+		exprArrowShadow:     false,
+		exprArrowParenDepth: 0,
+	}
 	if initialShadowCount > 0 {
-		shadowScopes = append(shadowScopes, -1) // shadowed for entire slice
-	}
-	pendingBlockShadow := false
-	// Expression-body arrow `(require) => require(x)` without `{}`:
-	exprArrowShadow := false
-	exprArrowParenDepth := 0
-
-	isRequireShadowed := func() bool {
-		return len(shadowScopes) > 0 || exprArrowShadow
+		scanner.shadowScopes = append(scanner.shadowScopes, -1)
 	}
 
-	for i < n {
-		c := src[i]
+	return scanner
+}
 
-		// Whitespace
-		if isJSWhitespace(c) {
-			i++
-			continue
+// scanJS copies src into out while applying dynamic-require rewrites.
+// initialShadowCount > 0 indicates `require` is already shadowed by an
+// enclosing scope.
+func scanJS(src string, out *strings.Builder, initialShadowCount int) (bool, error) {
+	scanner := newJSScanner(src, out, initialShadowCount)
+
+	for scanner.pos < len(src) {
+		err := scanner.step()
+		if err != nil {
+			return false, err
 		}
-
-		// Line comment
-		if c == '/' && i+1 < n && src[i+1] == '/' {
-			i += 2
-			for i < n && src[i] != '\n' && src[i] != '\r' {
-				i++
-			}
-			continue
-		}
-
-		// Block comment
-		if c == '/' && i+1 < n && src[i+1] == '*' {
-			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
-				i++
-			}
-			if i+1 < n {
-				i += 2
-			} else {
-				i = n
-			}
-			continue
-		}
-
-		// String literals
-		if c == '\'' || c == '"' {
-			i = skipQuotedString(src, i)
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-
-		// Template literal (scan inside ${...} interpolations)
-		if c == '`' {
-			end, subChanged, err := scanTemplateLiteral(src, i, &lastEmit, out, len(shadowScopes))
-			if err != nil {
-				return false, err
-			}
-			if subChanged {
-				changed = true
-			}
-			i = end
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-
-		// Regex literal (only when `/` can start an expression)
-		if c == '/' && canStartRegex(prevKind, prevWord) {
-			i = skipRegexLiteral(src, i)
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-
-		// Arrow `=>` operator (may start an expression-bodied arrow with shadowed `require`)
-		if c == '=' && i+1 < n && src[i+1] == '>' {
-			i += 2
-			if pendingBlockShadow {
-				next := skipTrivia(src, i)
-				if next < n && src[next] != '{' {
-					// Expression-bodied arrow: `(require) => require(x)`
-					pendingBlockShadow = false
-					exprArrowShadow = true
-					exprArrowParenDepth = len(parenIsControl)
-				}
-			}
-			prevKind = tokPunct
-			prevWord = ""
-			continue
-		}
-
-		// Identifier / keyword
-		if isIdentStart(c) {
-			start := i
-			i++
-			for i < n && isIdentPart(src[i]) {
-				i++
-			}
-			word := src[start:i]
-
-			// Check for `function ...(...require...)` or `catch (require)`
-			if (word == "function" || word == "catch") && prevKind != tokDot {
-				next := skipTrivia(src, i)
-				// Optional function name (and generator `*`)
-				if word == "function" && next < n && src[next] == '*' {
-					next = skipTrivia(src, next+1)
-				}
-				if word == "function" && next < n && isIdentStart(src[next]) {
-					for next < n && isIdentPart(src[next]) {
-						next++
-					}
-					next = skipTrivia(src, next)
-				}
-				if next < n && src[next] == '(' {
-					closeP := findMatchingParen(src, next)
-					if closeP > next && paramListDeclaresIdent(src[next+1:closeP], "require") {
-						pendingBlockShadow = true
-					}
-				}
-			}
-
-			// Check for `const require`, `let require`, `var require`
-			if (word == "const" || word == "let" || word == "var") && prevKind != tokDot {
-				next := skipTrivia(src, i)
-				if next < n && isIdentStart(src[next]) {
-					idEnd := next + 1
-					for idEnd < n && isIdentPart(src[idEnd]) {
-						idEnd++
-					}
-					if src[next:idEnd] == "require" {
-						shadowScopes = append(shadowScopes, braceDepth)
-					}
-				}
-			}
-
-			// Single-param unparenthesized arrow: `require => ...`
-			if word == "require" && prevKind != tokDot {
-				next := skipTrivia(src, i)
-				if next+1 < n && src[next] == '=' && src[next+1] == '>' {
-					pendingBlockShadow = true
-					prevKind = tokIdent
-					prevWord = word
-					continue
-				}
-			}
-
-			// Dynamic `require(expr)` or `require?.(expr)`
-			if word == "require" && !isRequireShadowed() && prevKind != tokDot && prevWord != "function" && prevWord != "class" {
-				after := skipTrivia(src, i)
-				if after+1 < n && src[after] == '?' && src[after+1] == '.' {
-					after = skipTrivia(src, after+2)
-				}
-				if after < n && src[after] == '(' {
-					closeParen := findMatchingParen(src, after)
-					if closeParen < 0 {
-						return false, fmt.Errorf("unbalanced '(' in require call at byte offset %d", start)
-					}
-					argSrc := src[after+1 : closeParen]
-					if !isStaticStringArg(argSrc) && strings.TrimSpace(argSrc) != "" {
-						out.WriteString(src[lastEmit:start])
-						out.WriteString("__ndDynRequire(")
-						var inner strings.Builder
-						subChanged, err := scanJS(argSrc, &inner, len(shadowScopes))
-						if err != nil {
-							return false, err
-						}
-						if subChanged {
-							out.WriteString(inner.String())
-						} else {
-							out.WriteString(argSrc)
-						}
-						out.WriteByte(')')
-						changed = true
-						i = closeParen + 1
-						lastEmit = i
-						prevKind = tokValue
-						prevWord = ""
-						continue
-					}
-				}
-			}
-
-			// `await dynamicImportEsmDefault(...)`
-			if word == "dynamicImportEsmDefault" && prevKind != tokDot && prevWord == "await" {
-				openParen := skipTrivia(src, i)
-				if openParen < n && src[openParen] == '(' {
-					out.WriteString(src[lastEmit:start])
-					out.WriteString("__ndDynImport")
-					changed = true
-					lastEmit = i
-					prevKind = tokIdent
-					prevWord = "__ndDynImport"
-					continue
-				}
-			}
-
-			prevKind = tokIdent
-			prevWord = word
-			continue
-		}
-
-		// Numbers
-		if c >= '0' && c <= '9' {
-			i++
-			for i < n && (isIdentPart(src[i]) || src[i] == '.') {
-				i++
-			}
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-
-		// Punctuation & delimiter tracking
-		switch c {
-		case '(':
-			isCtrl := prevKind == tokIdent && isControlFlowKeyword(prevWord)
-			parenIsControl = append(parenIsControl, isCtrl)
-			// Check for parenthesized arrow params `(..., require, ...) =>`
-			if !isCtrl {
-				if closeP := findMatchingParen(src, i); closeP > i {
-					afterClose := skipTrivia(src, closeP+1)
-					if afterClose+1 < n && src[afterClose] == '=' && src[afterClose+1] == '>' {
-						if paramListDeclaresIdent(src[i+1:closeP], "require") {
-							pendingBlockShadow = true
-						}
-					}
-				}
-			}
-			prevKind = tokPunct
-		case ')':
-			if exprArrowShadow && len(parenIsControl) == exprArrowParenDepth {
-				exprArrowShadow = false
-			}
-			if len(parenIsControl) > 0 {
-				isCtrl := parenIsControl[len(parenIsControl)-1]
-				parenIsControl = parenIsControl[:len(parenIsControl)-1]
-				if isCtrl {
-					prevKind = tokControlClose
-				} else {
-					prevKind = tokClose
-				}
-			} else {
-				prevKind = tokClose
-			}
-		case '{':
-			braceDepth++
-			if pendingBlockShadow {
-				shadowScopes = append(shadowScopes, braceDepth)
-				pendingBlockShadow = false
-			}
-			prevKind = tokPunct
-		case '}':
-			if exprArrowShadow && len(parenIsControl) <= exprArrowParenDepth {
-				exprArrowShadow = false
-			}
-			for len(shadowScopes) > 0 && shadowScopes[len(shadowScopes)-1] >= braceDepth {
-				shadowScopes = shadowScopes[:len(shadowScopes)-1]
-			}
-			if braceDepth > 0 {
-				braceDepth--
-			}
-			prevKind = tokBlockClose
-		case ';', ',':
-			if exprArrowShadow && len(parenIsControl) <= exprArrowParenDepth {
-				exprArrowShadow = false
-			}
-			prevKind = tokPunct
-		case '.':
-			prevKind = tokDot
-		case ']':
-			prevKind = tokClose
-		default:
-			prevKind = tokPunct
-		}
-		prevWord = ""
-		i++
 	}
 
-	if changed {
-		out.WriteString(src[lastEmit:])
+	if scanner.changed {
+		out.WriteString(src[scanner.lastEmit:])
 	}
-	return changed, nil
+
+	return scanner.changed, nil
+}
+
+// step consumes one token (or one piece of trivia) at the current position.
+func (s *jsScanner) step() error {
+	cur := s.src[s.pos]
+
+	if isJSWhitespace(cur) {
+		s.pos++
+
+		return nil
+	}
+
+	next, isComment := skipComment(s.src, s.pos)
+	if isComment {
+		s.pos = next
+
+		return nil
+	}
+
+	return s.scanToken(cur)
+}
+
+// scanToken consumes the literal, identifier or punctuation starting with cur.
+func (s *jsScanner) scanToken(cur byte) error {
+	switch {
+	case cur == '\'' || cur == '"':
+		s.pos = skipQuotedString(s.src, s.pos)
+		s.setPrev(tokValue, "")
+	case cur == '`':
+		return s.scanTemplate()
+	case cur == '/' && canStartRegex(s.prevKind, s.prevWord):
+		s.pos = skipRegexLiteral(s.src, s.pos)
+		s.setPrev(tokValue, "")
+	case isArrowAt(s.src, s.pos):
+		s.scanArrow()
+	case isIdentStart(cur):
+		return s.scanIdent()
+	case isASCIIDigit(cur):
+		s.pos = skipNumber(s.src, s.pos)
+		s.setPrev(tokValue, "")
+	default:
+		s.scanPunct(cur)
+	}
+
+	return nil
+}
+
+func (s *jsScanner) setPrev(kind jsTokKind, word string) {
+	s.prevKind = kind
+	s.prevWord = word
+}
+
+func (s *jsScanner) isRequireShadowed() bool {
+	return len(s.shadowScopes) > 0 || s.exprArrowShadow
+}
+
+// scanTemplate scans a template literal, rewriting inside `${...}`.
+func (s *jsScanner) scanTemplate() error {
+	end, subChanged, err := scanTemplateLiteral(s.src, s.pos, &s.lastEmit, s.out, len(s.shadowScopes))
+	if err != nil {
+		return err
+	}
+
+	if subChanged {
+		s.changed = true
+	}
+
+	s.pos = end
+	s.setPrev(tokValue, "")
+
+	return nil
+}
+
+// scanArrow consumes `=>`. An arrow that follows a parameter list binding
+// `require` and has an expression body shadows `require` until that
+// expression ends.
+func (s *jsScanner) scanArrow() {
+	s.pos += len("=>")
+
+	if s.pendingBlockShadow {
+		next := skipTrivia(s.src, s.pos)
+		if next < len(s.src) && s.src[next] != '{' {
+			s.pendingBlockShadow = false
+			s.exprArrowShadow = true
+			s.exprArrowParenDepth = len(s.parenIsControl)
+		}
+	}
+
+	s.setPrev(tokPunct, "")
+}
+
+// scanIdent consumes an identifier or keyword and applies the rewrites and
+// shadow tracking that depend on it. Nothing applies after a `.` (member
+// access such as `obj.require(x)`).
+func (s *jsScanner) scanIdent() error {
+	start := s.pos
+	s.pos = identEnd(s.src, s.pos+1)
+	word := s.src[start:s.pos]
+
+	if s.prevKind != tokDot {
+		handled, err := s.handleKeyword(word, start)
+		if err != nil || handled {
+			return err
+		}
+	}
+
+	s.setPrev(tokIdent, word)
+
+	return nil
+}
+
+// handleKeyword reacts to the identifiers the scanner cares about. It reports
+// handled=true when it already consumed input and set the previous token.
+func (s *jsScanner) handleKeyword(word string, start int) (bool, error) {
+	switch word {
+	case jsFunction, jsCatch:
+		s.noteParamShadow(word)
+	case "const", "let", "var":
+		s.noteDeclShadow()
+	case jsRequire:
+		return s.handleRequire(start)
+	case jsDynImportEsmDefault:
+		return s.rewriteDynImport(start), nil
+	default:
+	}
+
+	return false, nil
+}
+
+// noteParamShadow marks the next block as shadowing `require` when a
+// `function ...(...)` or `catch (...)` parameter list binds it.
+func (s *jsScanner) noteParamShadow(word string) {
+	next := skipTrivia(s.src, s.pos)
+	if word == jsFunction {
+		next = skipFunctionName(s.src, next)
+	}
+
+	if next >= len(s.src) || s.src[next] != '(' {
+		return
+	}
+
+	closeParen := findMatchingParen(s.src, next)
+	if closeParen > next && paramListDeclaresRequire(s.src[next+1:closeParen]) {
+		s.pendingBlockShadow = true
+	}
+}
+
+// noteDeclShadow records `const require` / `let require` / `var require` as a
+// shadow lasting until the enclosing block closes.
+func (s *jsScanner) noteDeclShadow() {
+	next := skipTrivia(s.src, s.pos)
+	if next >= len(s.src) || !isIdentStart(s.src[next]) {
+		return
+	}
+
+	if s.src[next:identEnd(s.src, next+1)] == jsRequire {
+		s.shadowScopes = append(s.shadowScopes, s.braceDepth)
+	}
+}
+
+// handleRequire processes a bare `require` identifier: either the single
+// parameter of an unparenthesized arrow (`require => ...`) or a candidate
+// dynamic call.
+func (s *jsScanner) handleRequire(start int) (bool, error) {
+	if isArrowAt(s.src, skipTrivia(s.src, s.pos)) {
+		s.pendingBlockShadow = true
+
+		return false, nil
+	}
+
+	if s.isRequireShadowed() || s.prevWord == jsFunction || s.prevWord == jsClass {
+		return false, nil
+	}
+
+	return s.rewriteRequireCall(start)
+}
+
+// rewriteRequireCall rewrites `require(expr)` / `require?.(expr)` to
+// `__ndDynRequire(expr)` when expr is not a single static string literal.
+func (s *jsScanner) rewriteRequireCall(start int) (bool, error) {
+	after := skipTrivia(s.src, s.pos)
+	if strings.HasPrefix(s.src[after:], "?.") {
+		after = skipTrivia(s.src, after+optionalChainLen)
+	}
+
+	if after >= len(s.src) || s.src[after] != '(' {
+		return false, nil
+	}
+
+	closeParen := findMatchingParen(s.src, after)
+	if closeParen < 0 {
+		return false, fmt.Errorf("%w in require call at byte offset %d", errUnbalancedRequireParen, start)
+	}
+
+	argSrc := s.src[after+1 : closeParen]
+	if isStaticStringArg(argSrc) || strings.TrimSpace(argSrc) == "" {
+		return false, nil
+	}
+
+	s.out.WriteString(s.src[s.lastEmit:start])
+	s.out.WriteString(dynRequireCall)
+
+	var inner strings.Builder
+
+	subChanged, err := scanJS(argSrc, &inner, len(s.shadowScopes))
+	if err != nil {
+		return false, err
+	}
+
+	if subChanged {
+		s.out.WriteString(inner.String())
+	} else {
+		s.out.WriteString(argSrc)
+	}
+
+	s.out.WriteByte(')')
+
+	s.changed = true
+	s.pos = closeParen + 1
+	s.lastEmit = s.pos
+	s.setPrev(tokValue, "")
+
+	return true, nil
+}
+
+// rewriteDynImport rewrites the callee of `await dynamicImportEsmDefault(...)`
+// to `__ndDynImport`.
+func (s *jsScanner) rewriteDynImport(start int) bool {
+	if s.prevWord != jsAwait {
+		return false
+	}
+
+	openParen := skipTrivia(s.src, s.pos)
+	if openParen >= len(s.src) || s.src[openParen] != '(' {
+		return false
+	}
+
+	s.out.WriteString(s.src[s.lastEmit:start])
+	s.out.WriteString(dynImportCallee)
+
+	s.changed = true
+	s.lastEmit = s.pos
+	s.setPrev(tokIdent, dynImportCallee)
+
+	return true
+}
+
+// scanPunct tracks delimiters and other punctuation.
+func (s *jsScanner) scanPunct(cur byte) {
+	switch cur {
+	case '(':
+		s.openParen()
+	case ')':
+		s.closeParen()
+	case '{':
+		s.openBrace()
+	case '}':
+		s.closeBrace()
+	case ';', ',':
+		s.endExprArrowShadow()
+		s.prevKind = tokPunct
+	case '.':
+		s.prevKind = tokDot
+	case ']':
+		s.prevKind = tokClose
+	default:
+		s.prevKind = tokPunct
+	}
+
+	s.prevWord = ""
+	s.pos++
+}
+
+func (s *jsScanner) openParen() {
+	isCtrl := s.prevKind == tokIdent && isControlFlowKeyword(s.prevWord)
+	s.parenIsControl = append(s.parenIsControl, isCtrl)
+
+	if !isCtrl && s.parenOpensRequireArrowParams() {
+		s.pendingBlockShadow = true
+	}
+
+	s.prevKind = tokPunct
+}
+
+// parenOpensRequireArrowParams reports whether the `(` at the current
+// position starts arrow parameters that bind `require`: `(..., require) =>`.
+func (s *jsScanner) parenOpensRequireArrowParams() bool {
+	closeParen := findMatchingParen(s.src, s.pos)
+	if closeParen <= s.pos {
+		return false
+	}
+
+	return isArrowAt(s.src, skipTrivia(s.src, closeParen+1)) &&
+		paramListDeclaresRequire(s.src[s.pos+1:closeParen])
+}
+
+func (s *jsScanner) closeParen() {
+	if s.exprArrowShadow && len(s.parenIsControl) == s.exprArrowParenDepth {
+		s.exprArrowShadow = false
+	}
+
+	s.prevKind = tokClose
+
+	last := len(s.parenIsControl) - 1
+	if last < 0 {
+		return
+	}
+
+	if s.parenIsControl[last] {
+		s.prevKind = tokControlClose
+	}
+
+	s.parenIsControl = s.parenIsControl[:last]
+}
+
+func (s *jsScanner) openBrace() {
+	s.braceDepth++
+	if s.pendingBlockShadow {
+		s.shadowScopes = append(s.shadowScopes, s.braceDepth)
+		s.pendingBlockShadow = false
+	}
+
+	s.prevKind = tokPunct
+}
+
+func (s *jsScanner) closeBrace() {
+	s.endExprArrowShadow()
+
+	for len(s.shadowScopes) > 0 && s.shadowScopes[len(s.shadowScopes)-1] >= s.braceDepth {
+		s.shadowScopes = s.shadowScopes[:len(s.shadowScopes)-1]
+	}
+
+	if s.braceDepth > 0 {
+		s.braceDepth--
+	}
+
+	s.prevKind = tokBlockClose
+}
+
+func (s *jsScanner) endExprArrowShadow() {
+	if s.exprArrowShadow && len(s.parenIsControl) <= s.exprArrowParenDepth {
+		s.exprArrowShadow = false
+	}
 }
 
 func isControlFlowKeyword(word string) bool {
 	switch word {
 	case "if", "while", "for", "with":
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
-// paramListDeclaresIdent reports whether a parameter list slice (the text
-// between `(` and `)`) binds an identifier with the given name (supports plain
+// paramList tracks nesting and default-value context while scanning a
+// parameter list.
+type paramList struct {
+	depth     int
+	inDefault bool
+}
+
+func (p *paramList) punct(cur byte) {
+	switch cur {
+	case '(', '[', '{':
+		p.depth++
+	case ')', ']', '}':
+		if p.depth > 0 {
+			p.depth--
+		}
+	case '=':
+		if p.depth == 0 {
+			p.inDefault = true
+		}
+	case ',':
+		if p.depth == 0 {
+			p.inDefault = false
+		}
+	default:
+	}
+}
+
+// paramListDeclaresRequire reports whether a parameter list slice (the text
+// between `(` and `)`) binds `require` (supports plain
 // params, defaults like `require = fn`, rest `...require`, and destructuring).
-func paramListDeclaresIdent(params, target string) bool {
-	i := 0
-	n := len(params)
-	inDefault := false
-	depth := 0
-	for i < n {
-		c := params[i]
-		if isJSWhitespace(c) {
-			i++
-			continue
-		}
-		if c == '\'' || c == '"' {
-			i = skipQuotedString(params, i)
-			continue
-		}
-		if c == '(' || c == '[' || c == '{' {
-			depth++
-			i++
-			continue
-		}
-		if c == ')' || c == ']' || c == '}' {
-			if depth > 0 {
-				depth--
-			}
-			i++
-			continue
-		}
-		if c == '=' && depth == 0 {
-			inDefault = true
-			i++
-			continue
-		}
-		if c == ',' && depth == 0 {
-			inDefault = false
-			i++
-			continue
-		}
-		if isIdentStart(c) {
-			start := i
-			i++
-			for i < n && isIdentPart(params[i]) {
-				i++
-			}
-			if !inDefault && params[start:i] == target {
+func paramListDeclaresRequire(params string) bool {
+	state := paramList{depth: 0, inDefault: false}
+
+	for pos := 0; pos < len(params); {
+		cur := params[pos]
+
+		switch {
+		case cur == '\'' || cur == '"':
+			pos = skipQuotedString(params, pos)
+		case isIdentStart(cur):
+			end := identEnd(params, pos+1)
+			if !state.inDefault && params[pos:end] == jsRequire {
 				return true
 			}
-			continue
+
+			pos = end
+		default:
+			state.punct(cur)
+
+			pos++
 		}
-		i++
 	}
+
 	return false
 }
 
 func canStartRegex(prevKind jsTokKind, prevWord string) bool {
-	switch prevKind {
-	case tokStart, tokPunct, tokControlClose, tokBlockClose:
+	if prevKind == tokIdent {
+		return isRegexPrefixKeyword(prevWord)
+	}
+
+	return prevKind == tokStart || prevKind == tokPunct || prevKind == tokControlClose || prevKind == tokBlockClose
+}
+
+// isRegexPrefixKeyword reports whether a `/` after this keyword starts a
+// regex literal rather than a division.
+func isRegexPrefixKeyword(word string) bool {
+	switch word {
+	case "return", "throw", "case", "in", "of", "typeof", "void", "delete", "new", "yield", jsAwait, "else", "do":
 		return true
-	case tokIdent:
-		switch prevWord {
-		case "return", "throw", "case", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do":
-			return true
-		}
+	default:
+		return false
 	}
-	return false
 }
 
-func isJSWhitespace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+func isJSWhitespace(cur byte) bool {
+	return cur == ' ' || cur == '\t' || cur == '\n' || cur == '\r' || cur == '\f' || cur == '\v'
 }
 
-func isIdentStart(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 0x80
+func isASCIIDigit(cur byte) bool {
+	return cur >= '0' && cur <= '9'
 }
 
-func isIdentPart(c byte) bool {
-	return isIdentStart(c) || (c >= '0' && c <= '9')
+func isIdentStart(cur byte) bool {
+	return (cur >= 'a' && cur <= 'z') || (cur >= 'A' && cur <= 'Z') || cur == '_' || cur == '$' || cur >= 0x80
 }
 
-func skipTrivia(src string, i int) int {
-	n := len(src)
-	for i < n {
-		c := src[i]
-		if isJSWhitespace(c) {
-			i++
-			continue
-		}
-		if c == '/' && i+1 < n && src[i+1] == '/' {
-			i += 2
-			for i < n && src[i] != '\n' && src[i] != '\r' {
-				i++
-			}
-			continue
-		}
-		if c == '/' && i+1 < n && src[i+1] == '*' {
-			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
-				i++
-			}
-			if i+1 < n {
-				i += 2
-			} else {
-				i = n
-			}
-			continue
-		}
-		break
+func isIdentPart(cur byte) bool {
+	return isIdentStart(cur) || isASCIIDigit(cur)
+}
+
+// isArrowAt reports whether src has `=>` at pos.
+func isArrowAt(src string, pos int) bool {
+	return pos+1 < len(src) && src[pos] == '=' && src[pos+1] == '>'
+}
+
+// identEnd returns the index just past the identifier characters starting
+// at pos.
+func identEnd(src string, pos int) int {
+	for pos < len(src) && isIdentPart(src[pos]) {
+		pos++
 	}
-	return i
+
+	return pos
+}
+
+// skipNumber returns the index just past a numeric literal starting at pos.
+func skipNumber(src string, pos int) int {
+	pos++
+	for pos < len(src) && (isIdentPart(src[pos]) || src[pos] == '.') {
+		pos++
+	}
+
+	return pos
+}
+
+// skipFunctionName skips an optional generator `*` and function name after
+// the `function` keyword, returning the position of what follows.
+func skipFunctionName(src string, pos int) int {
+	if pos < len(src) && src[pos] == '*' {
+		pos = skipTrivia(src, pos+1)
+	}
+
+	if pos < len(src) && isIdentStart(src[pos]) {
+		pos = skipTrivia(src, identEnd(src, pos))
+	}
+
+	return pos
+}
+
+// skipComment returns the index just past a `//` or `/*` comment starting at
+// pos, and whether there was one.
+func skipComment(src string, pos int) (next int, ok bool) {
+	if pos+1 >= len(src) || src[pos] != '/' {
+		return pos, false
+	}
+
+	switch src[pos+1] {
+	case '/':
+		return skipLineComment(src, pos+len("//")), true
+	case '*':
+		return skipBlockComment(src, pos+len("/*")), true
+	default:
+		return pos, false
+	}
+}
+
+func skipLineComment(src string, pos int) int {
+	for pos < len(src) && src[pos] != '\n' && src[pos] != '\r' {
+		pos++
+	}
+
+	return pos
+}
+
+func skipBlockComment(src string, pos int) int {
+	end := strings.Index(src[pos:], "*/")
+	if end < 0 {
+		return len(src)
+	}
+
+	return pos + end + len("*/")
+}
+
+func skipTrivia(src string, pos int) int {
+	for pos < len(src) {
+		if isJSWhitespace(src[pos]) {
+			pos++
+
+			continue
+		}
+
+		next, isComment := skipComment(src, pos)
+		if !isComment {
+			break
+		}
+
+		pos = next
+	}
+
+	return pos
 }
 
 func skipQuotedString(src string, start int) int {
 	quote := src[start]
-	i := start + 1
-	n := len(src)
-	for i < n {
-		if src[i] == '\\' {
-			i += 2
-			continue
+
+	for pos := start + 1; pos < len(src); pos++ {
+		switch src[pos] {
+		case '\\':
+			pos++
+		case quote:
+			return pos + 1
+		case '\n', '\r':
+			return pos
+		default:
 		}
-		if src[i] == quote {
-			return i + 1
-		}
-		if src[i] == '\n' || src[i] == '\r' {
-			return i
-		}
-		i++
 	}
-	return n
+
+	return len(src)
 }
 
 func skipRegexLiteral(src string, start int) int {
-	i := start + 1
-	n := len(src)
 	inClass := false
-	for i < n {
-		c := src[i]
-		if c == '\\' {
-			i += 2
-			continue
-		}
-		if c == '[' {
+
+	for pos := start + 1; pos < len(src); pos++ {
+		switch cur := src[pos]; {
+		case cur == '\\':
+			pos++
+		case cur == '[':
 			inClass = true
-		} else if c == ']' {
+		case cur == ']':
 			inClass = false
-		} else if c == '/' && !inClass {
-			i++
-			for i < n && isIdentPart(src[i]) {
-				i++
-			}
-			return i
-		} else if c == '\n' || src[i] == '\r' {
-			return i
+		case cur == '/' && !inClass:
+			return identEnd(src, pos+1)
+		case cur == '\n' || cur == '\r':
+			return pos
+		default:
 		}
-		i++
 	}
-	return n
+
+	return len(src)
 }
 
 // scanTemplateLiteral advances past a template literal starting at start (`).
 // Any `${...}` interpolation expressions inside it are scanned for dynamic
 // require rewrites while literal text is left untouched.
-func scanTemplateLiteral(src string, start int, lastEmit *int, out *strings.Builder, shadowCount int) (int, bool, error) {
-	i := start + 1
-	n := len(src)
-	changed := false
-	for i < n {
-		c := src[i]
-		if c == '\\' {
-			i += 2
-			continue
-		}
-		if c == '`' {
-			return i + 1, changed, nil
-		}
-		if c == '$' && i+1 < n && src[i+1] == '{' {
-			exprStart := i + 2
-			exprEnd := findMatchingBrace(src, i+1)
-			if exprEnd < 0 {
-				return n, false, fmt.Errorf("unbalanced '${' in template literal at byte offset %d", i)
+func scanTemplateLiteral(
+	src string, start int, lastEmit *int, out *strings.Builder, shadowCount int,
+) (end int, changed bool, err error) {
+	pos := start + 1
+
+	for pos < len(src) {
+		switch {
+		case src[pos] == '\\':
+			pos += len(`\x`)
+		case src[pos] == '`':
+			return pos + 1, changed, nil
+		case strings.HasPrefix(src[pos:], "${"):
+			next, subChanged, interpErr := scanInterpolation(src, pos, lastEmit, out, shadowCount)
+			if interpErr != nil {
+				return len(src), false, interpErr
 			}
-			exprSrc := src[exprStart:exprEnd]
-			var rewritten strings.Builder
-			subChanged, err := scanJS(exprSrc, &rewritten, shadowCount)
-			if err != nil {
-				return n, false, err
-			}
-			if subChanged {
-				out.WriteString(src[*lastEmit:exprStart])
-				out.WriteString(rewritten.String())
-				*lastEmit = exprEnd
-				changed = true
-			}
-			i = exprEnd + 1
-			continue
+
+			changed = changed || subChanged
+			pos = next
+		default:
+			pos++
 		}
-		i++
 	}
-	return n, changed, nil
+
+	return len(src), changed, nil
+}
+
+// scanInterpolation rewrites the expression of a `${...}` starting at dollar
+// and returns the index just past its closing `}`.
+func scanInterpolation(
+	src string, dollar int, lastEmit *int, out *strings.Builder, shadowCount int,
+) (next int, changed bool, err error) {
+	exprStart := dollar + interpolationLen
+
+	exprEnd := findMatchingBrace(src, dollar+1)
+	if exprEnd < 0 {
+		return 0, false, fmt.Errorf("%w in template literal at byte offset %d", errUnbalancedInterpolation, dollar)
+	}
+
+	var rewritten strings.Builder
+
+	subChanged, err := scanJS(src[exprStart:exprEnd], &rewritten, shadowCount)
+	if err != nil {
+		return 0, false, err
+	}
+
+	if subChanged {
+		out.WriteString(src[*lastEmit:exprStart])
+		out.WriteString(rewritten.String())
+
+		*lastEmit = exprEnd
+	}
+
+	return exprEnd + 1, subChanged, nil
 }
 
 func findMatchingParen(src string, openIdx int) int {
@@ -580,157 +801,162 @@ func findMatchingBrace(src string, openIdx int) int {
 	return findMatchingDelim(src, openIdx, '{', '}')
 }
 
-func findMatchingDelim(src string, openIdx int, openCh, closeCh byte) int {
-	n := len(src)
-	depth := 1
-	i := openIdx + 1
-	prevKind := tokPunct
-	prevWord := ""
+// delimLexer skips over the tokens that can hide delimiters (strings,
+// templates, regexes, comments) while looking for a matching delimiter.
+type delimLexer struct {
+	src      string
+	prevKind jsTokKind
+	prevWord string
+}
 
-	for i < n && depth > 0 {
-		c := src[i]
-		if isJSWhitespace(c) {
-			i++
+// skipOpaque skips whitespace, comments, literals and identifiers at pos.
+// It reports ok=false when the byte at pos is punctuation.
+func (lx *delimLexer) skipOpaque(pos int) (next int, ok bool) {
+	cur := lx.src[pos]
+
+	if isJSWhitespace(cur) {
+		return pos + 1, true
+	}
+
+	next, isComment := skipComment(lx.src, pos)
+	if isComment {
+		return next, true
+	}
+
+	switch {
+	case cur == '\'' || cur == '"':
+		lx.prevKind, lx.prevWord = tokValue, ""
+
+		return skipQuotedString(lx.src, pos), true
+	case cur == '`':
+		lx.prevKind, lx.prevWord = tokValue, ""
+
+		return skipTemplateLiteral(lx.src, pos), true
+	case cur == '/' && canStartRegex(lx.prevKind, lx.prevWord):
+		lx.prevKind, lx.prevWord = tokValue, ""
+
+		return skipRegexLiteral(lx.src, pos), true
+	case isIdentStart(cur):
+		end := identEnd(lx.src, pos+1)
+		lx.prevKind, lx.prevWord = tokIdent, lx.src[pos:end]
+
+		return end, true
+	default:
+		return pos, false
+	}
+}
+
+func findMatchingDelim(src string, openIdx int, openCh, closeCh byte) int {
+	lexer := delimLexer{src: src, prevKind: tokPunct, prevWord: ""}
+	depth := 1
+
+	for pos := openIdx + 1; pos < len(src); {
+		next, skipped := lexer.skipOpaque(pos)
+		if skipped {
+			pos = next
+
 			continue
 		}
-		if c == '/' && i+1 < n && src[i+1] == '/' {
-			i += 2
-			for i < n && src[i] != '\n' && src[i] != '\r' {
-				i++
-			}
-			continue
-		}
-		if c == '/' && i+1 < n && src[i+1] == '*' {
-			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
-				i++
-			}
-			if i+1 < n {
-				i += 2
-			} else {
-				i = n
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			i = skipQuotedString(src, i)
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-		if c == '`' {
-			i = skipTemplateLiteral(src, i)
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-		if c == '/' && canStartRegex(prevKind, prevWord) {
-			i = skipRegexLiteral(src, i)
-			prevKind = tokValue
-			prevWord = ""
-			continue
-		}
-		if isIdentStart(c) {
-			start := i
-			i++
-			for i < n && isIdentPart(src[i]) {
-				i++
-			}
-			prevKind = tokIdent
-			prevWord = src[start:i]
-			continue
-		}
-		if c == openCh {
+
+		switch cur := src[pos]; cur {
+		case openCh:
 			depth++
-			prevKind = tokPunct
-			prevWord = ""
-			i++
-			continue
-		}
-		if c == closeCh {
+			lexer.prevKind = tokPunct
+		case closeCh:
 			depth--
 			if depth == 0 {
-				return i
+				return pos
 			}
-			prevKind = tokClose
-			prevWord = ""
-			i++
-			continue
-		}
-		switch c {
-		case '.':
-			prevKind = tokDot
-		case ')', ']', '}':
-			prevKind = tokClose
+
+			lexer.prevKind = tokClose
 		default:
-			prevKind = tokPunct
+			lexer.prevKind = punctKind(cur)
 		}
-		prevWord = ""
-		i++
+
+		lexer.prevWord = ""
+		pos++
 	}
+
 	return -1
 }
 
-func skipTemplateLiteral(src string, start int) int {
-	i := start + 1
-	n := len(src)
-	for i < n {
-		c := src[i]
-		if c == '\\' {
-			i += 2
-			continue
-		}
-		if c == '`' {
-			return i + 1
-		}
-		if c == '$' && i+1 < n && src[i+1] == '{' {
-			end := findMatchingBrace(src, i+1)
-			if end < 0 {
-				return n
-			}
-			i = end + 1
-			continue
-		}
-		i++
+// punctKind classifies punctuation for regex-vs-division decisions while
+// matching delimiters.
+func punctKind(cur byte) jsTokKind {
+	switch cur {
+	case '.':
+		return tokDot
+	case ')', ']', '}':
+		return tokClose
+	default:
+		return tokPunct
 	}
-	return n
+}
+
+func skipTemplateLiteral(src string, start int) int {
+	pos := start + 1
+
+	for pos < len(src) {
+		switch {
+		case src[pos] == '\\':
+			pos += len(`\x`)
+		case src[pos] == '`':
+			return pos + 1
+		case strings.HasPrefix(src[pos:], "${"):
+			end := findMatchingBrace(src, pos+1)
+			if end < 0 {
+				return len(src)
+			}
+
+			pos = end + 1
+		default:
+			pos++
+		}
+	}
+
+	return len(src)
 }
 
 // isStaticStringArg reports whether arg consists solely of a single static
 // string literal (`"..."`, `'...'`, or a template literal without `${...}`),
 // surrounded only by optional whitespace or comments.
 func isStaticStringArg(arg string) bool {
-	i := skipTrivia(arg, 0)
-	if i >= len(arg) {
+	pos := skipTrivia(arg, 0)
+	if pos >= len(arg) {
 		return false
 	}
-	c := arg[i]
+
 	var end int
-	switch c {
+
+	switch arg[pos] {
 	case '\'', '"':
-		end = skipQuotedString(arg, i)
+		end = skipQuotedString(arg, pos)
 	case '`':
-		// A template literal is static only if it contains no `${` interpolation.
-		j := i + 1
-		for j < len(arg) {
-			if arg[j] == '\\' {
-				j += 2
-				continue
-			}
-			if arg[j] == '$' && j+1 < len(arg) && arg[j+1] == '{' {
-				return false
-			}
-			if arg[j] == '`' {
-				end = j + 1
-				break
-			}
-			j++
-		}
+		end = staticTemplateEnd(arg, pos)
 		if end == 0 {
 			return false
 		}
 	default:
 		return false
 	}
+
 	return skipTrivia(arg, end) == len(arg)
+}
+
+// staticTemplateEnd returns the index just past a template literal starting
+// at start, or 0 when it has a `${` interpolation or is unterminated.
+func staticTemplateEnd(arg string, start int) int {
+	for pos := start + 1; pos < len(arg); pos++ {
+		switch {
+		case arg[pos] == '\\':
+			pos++
+		case strings.HasPrefix(arg[pos:], "${"):
+			return 0
+		case arg[pos] == '`':
+			return pos + 1
+		default:
+		}
+	}
+
+	return 0
 }

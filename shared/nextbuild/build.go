@@ -1,7 +1,10 @@
+// Package nextbuild runs `next build` for a deploy target and turns a failed
+// build's output into structured diagnostics.
 package nextbuild
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,10 +33,17 @@ type Opts struct {
 	ExtraArgs []string
 }
 
+var (
+	errProjectDirRequired = errors.New("nextbuild: ProjectDir is required")
+	errNextNotInstalled   = errors.New("node_modules/.bin/next not found")
+	errNextCLIMissing     = errors.New("could not locate `next` CLI")
+)
+
 func Run(ctx context.Context, opts Opts) error {
 	if opts.ProjectDir == "" {
-		return fmt.Errorf("nextbuild: ProjectDir is required")
+		return errProjectDirRequired
 	}
+
 	log := opts.Log
 	if log == nil {
 		log = shared.PackageLogger("nextbuild", "🔧 BUILD")
@@ -44,60 +54,79 @@ func Run(ctx context.Context, opts Opts) error {
 		return err
 	}
 
-	args := []string{"build"}
-	args = append(args, flagsForTarget(opts.Target)...)
-	args = append(args, opts.ExtraArgs...)
+	args := buildArgs(opts.Target, opts.ExtraArgs)
 
 	log.Info("Running %s %v (cwd=%s)", filepath.Base(binPath), args, opts.ProjectDir)
 
 	// Stream the build to the terminal as before, and keep the tail so a
 	// failure can be turned into structured diagnostics.
 	captured := NewTailBuffer(CaptureLimit)
+	//nolint:gosec // G204: binPath is the project's own node_modules/.bin/next, found by resolveNextBinary.
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = opts.ProjectDir
 	cmd.Stdout = io.MultiWriter(os.Stderr, captured)
 	cmd.Stderr = io.MultiWriter(os.Stderr, captured)
 	cmd.Env = buildEnv(opts.Target)
-	if err := cmd.Run(); err != nil {
-		return NewBuildError(err, captured.String(), opts.ProjectDir)
+
+	runErr := cmd.Run()
+	if runErr != nil {
+		return NewBuildError(runErr, captured.String(), opts.ProjectDir)
 	}
+
 	log.Info("next build complete")
+
 	return nil
+}
+
+// buildArgs is the `next` argv: "build", then target flags, then extras.
+func buildArgs(target Target, extra []string) []string {
+	flags := flagsForTarget(target)
+
+	args := make([]string, 0, 1+len(flags)+len(extra))
+	args = append(args, "build")
+	args = append(args, flags...)
+	args = append(args, extra...)
+
+	return args
 }
 
 func scrubBundlerEnv(env []string) []string {
 	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		i := indexByte(kv, '=')
-		if i <= 0 {
-			out = append(out, kv)
+	for _, entry := range env {
+		sepIdx := indexByte(entry, '=')
+		if sepIdx <= 0 {
+			out = append(out, entry)
+
 			continue
 		}
-		k := kv[:i]
-		if k == "TURBOPACK" || k == "NEXT_DISABLE_TURBOPACK" {
+
+		key := entry[:sepIdx]
+		if key == "TURBOPACK" || key == "NEXT_DISABLE_TURBOPACK" {
 			continue
 		}
-		out = append(out, kv)
+
+		out = append(out, entry)
 	}
+
 	return out
 }
 
 func indexByte(s string, b byte) int {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] == b {
 			return i
 		}
 	}
+
 	return -1
 }
 
 func flagsForTarget(t Target) []string {
-	switch t {
-	case TargetCloudflareWorker:
+	if t == TargetCloudflareWorker {
 		return []string{"--webpack"}
-	default:
-		return nil
 	}
+
+	return nil
 }
 
 func buildEnv(t Target) []string {
@@ -105,25 +134,30 @@ func buildEnv(t Target) []string {
 	if t == TargetCloudflareWorker {
 		env = scrubBundlerEnv(env)
 	}
+
 	return env
 }
 
 func resolveNextBinary(projectDir string) (string, error) {
 	local := filepath.Join(projectDir, "node_modules", ".bin", "next")
-	if info, err := os.Stat(local); err == nil && !info.IsDir() {
+
+	info, statErr := os.Stat(local)
+	if statErr == nil && !info.IsDir() {
 		return local, nil
 	}
-	if path, err := exec.LookPath("npx"); err == nil {
-		_ = path
+
+	_, lookErr := exec.LookPath("npx")
+	if lookErr == nil {
 		return "", fmt.Errorf(
-			"node_modules/.bin/next not found in %s — run `bun install`/`pnpm install`/`npm install` first, "+
+			"%w in %s — run `bun install`/`pnpm install`/`npm install` first, "+
 				"or ensure your CI step installs dependencies before nextdeploy ship",
-			projectDir,
+			errNextNotInstalled, projectDir,
 		)
 	}
+
 	return "", fmt.Errorf(
-		"could not locate `next` CLI (no node_modules/.bin/next, no npx on PATH); "+
+		"%w (no node_modules/.bin/next, no npx on PATH); "+
 			"install Next.js as a project dependency in %s",
-		projectDir,
+		errNextCLIMissing, projectDir,
 	)
 }

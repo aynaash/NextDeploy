@@ -1,5 +1,9 @@
+// Package nextdeploy models the legacy Docker-based nextdeploy.yml schema
+// (app, repository, docker build, container deployment) with helpers to load,
+// edit and save it.
 package nextdeploy
 
+// Config is the root of a nextdeploy.yml file.
 type Config struct {
 	Version    string       `yaml:"version"`
 	App        AppConfig    `yaml:"app"`

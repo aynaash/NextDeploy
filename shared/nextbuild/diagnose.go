@@ -14,11 +14,11 @@ import (
 // shape an agent (or a person skimming CI) can act on without reading the log.
 type Diagnostic struct {
 	Kind    string `json:"kind"`
-	File    string `json:"file,omitempty"` // relative to the project
+	File    string `json:"file,omitempty"` // relative to the project.
 	Line    int    `json:"line,omitempty"`
 	Column  int    `json:"column,omitempty"`
-	Route   string `json:"route,omitempty"` // for prerender errors
-	Code    string `json:"code,omitempty"`  // e.g. TS2322
+	Route   string `json:"route,omitempty"` // for prerender errors.
+	Code    string `json:"code,omitempty"`  // e.g. TS2322.
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
 	DocsURL string `json:"docs_url,omitempty"`
@@ -40,6 +40,40 @@ const (
 	maxMessageLen          = 500
 )
 
+// How far past a matched line the parser looks for related context.
+const (
+	prerenderLookahead = 4  // lines after "Error occurred prerendering" for "Error: ...".
+	swcFrameLookahead  = 12 // lines after a webpack file line for an SWC frame.
+	fallbackLookahead  = 3  // lines after "Failed to compile." for a message.
+	locLineDocsSpan    = 25 // lines after a Turbopack location for a docs link.
+	fileLineDocsSpan   = 15 // lines after a webpack file line for a docs link.
+)
+
+// Fix hints attached by classify. Long hints are split with + only for line
+// length; the resulting strings are unchanged.
+const (
+	hintTypeError      = "Fix the type error at this location. Run `npx tsc --noEmit` to see every type error at once."
+	hintMissingFile    = "The file imported as %q doesn't exist. Fix the import path or create the file."
+	hintMissingPackage = "The package %q isn't installed. Add it to dependencies with your package manager " +
+		"(e.g. `npm install %s`), or fix the import."
+	hintClientOnlyInServer = `Add "use client" at the top of this file, or move the hook or browser API ` +
+		`into a separate Client Component and render that from here.`
+	hintServerOnlyInClient = "This server-only API can't run in a Client Component. " +
+		"Call it in a Server Component (or a Server Action) and pass the result down as props."
+	hintDynamicUsage = "The route reads %s, so it can't be prerendered. " +
+		"Remove `export const dynamic = \"error\"` / `\"force-static\"` from the route, " +
+		"or move the %s call into a component wrapped in <Suspense>."
+	hintMissingSuspense = "Wrap the component that calls it in <Suspense> (in the page or a layout), " +
+		"or make the route dynamic."
+	hintPrerender = "The page threw while being prerendered at build time. " +
+		"Usually a missing environment variable or a database/API that isn't reachable during the build. " +
+		"Make sure the build has the env vars it needs (`nextdeploy secrets`), " +
+		"or make the route dynamic so it renders per request."
+	hintOutOfMemory = "The build ran out of memory. Raise Node's heap, " +
+		"e.g. NODE_OPTIONS=--max-old-space-size=4096, or build on a bigger machine."
+	hintSyntax = "Fix the syntax at this location."
+)
+
 func (d Diagnostic) String() string {
 	loc := d.File
 	if loc != "" && d.Line > 0 {
@@ -48,13 +82,31 @@ func (d Diagnostic) String() string {
 			loc = fmt.Sprintf("%s:%d", loc, d.Column)
 		}
 	}
+
 	if loc == "" {
 		loc = d.Route
 	}
+
 	if loc == "" {
 		return fmt.Sprintf("%s: %s", d.Kind, d.Message)
 	}
+
 	return fmt.Sprintf("%s %s: %s", loc, d.Kind, d.Message)
+}
+
+// newDiagnostic returns a Diagnostic with only kind and message set.
+func newDiagnostic(kind, message string) Diagnostic {
+	return Diagnostic{
+		Kind:    kind,
+		File:    "",
+		Line:    0,
+		Column:  0,
+		Route:   "",
+		Code:    "",
+		Message: message,
+		Hint:    "",
+		DocsURL: "",
+	}
 }
 
 // BuildError is returned when `next build` exits non-zero. It keeps the
@@ -65,20 +117,27 @@ type BuildError struct {
 	Diagnostics []Diagnostic
 }
 
+// NewBuildError wraps err with the diagnostics found in output.
+func NewBuildError(err error, output, projectDir string) *BuildError {
+	return &BuildError{Err: err, Diagnostics: Diagnose(output, projectDir)}
+}
+
 func (e *BuildError) Error() string {
 	if len(e.Diagnostics) == 0 {
 		return fmt.Sprintf("next build failed: %v", e.Err)
 	}
+
 	msg := "next build failed: " + e.Diagnostics[0].String()
 	if n := len(e.Diagnostics) - 1; n > 0 {
 		msg += fmt.Sprintf(" (and %d more)", n)
 	}
+
 	return msg
 }
 
 func (e *BuildError) Unwrap() error { return e.Err }
 
-// ─── Output capture ──────────────────────────────────────────────────────────
+// ─── Output capture ──────────────────────────────────────────────────────────.
 
 // TailBuffer is an io.Writer that keeps only the last max bytes written. The
 // interesting part of a failed build is at the end, and builds can be chatty.
@@ -88,38 +147,39 @@ type TailBuffer struct {
 	buf []byte
 }
 
-func NewTailBuffer(max int) *TailBuffer { return &TailBuffer{max: max} }
+func NewTailBuffer(limit int) *TailBuffer {
+	return &TailBuffer{mu: sync.Mutex{}, max: limit, buf: nil}
+}
 
-func (t *TailBuffer) Write(p []byte) (int, error) {
+func (t *TailBuffer) Write(data []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.buf = append(t.buf, p...)
+
+	t.buf = append(t.buf, data...)
 	if over := len(t.buf) - t.max; over > 0 {
 		t.buf = append(t.buf[:0:0], t.buf[over:]...)
 	}
-	return len(p), nil
+
+	return len(data), nil
 }
 
 func (t *TailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
 	return string(t.buf)
 }
 
 // CaptureLimit is how much build output is kept for diagnosis.
 const CaptureLimit = 512 * 1024
 
-// NewBuildError wraps err with the diagnostics found in output.
-func NewBuildError(err error, output, projectDir string) *BuildError {
-	return &BuildError{Err: err, Diagnostics: Diagnose(output, projectDir)}
-}
-
-// ─── Parsing ─────────────────────────────────────────────────────────────────
+// ─── Parsing ─────────────────────────────────────────────────────────────────.
 
 const srcExt = `(?:tsx|ts|jsx|js|mjs|cjs|mts|cts|mdx|css|scss|sass)`
 
 var (
-	ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	// ANSI CSI escape: ESC [ params intermediates(0x20-0x2f) final(0x40-0x7e).
+	ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[\x20-\x2f]*[\x40-\x7e]`)
 
 	// tsc style, used by Next 15+: app/page.tsx(1,7): error TS2322: Type 'string' ...
 	tscRe = regexp.MustCompile(`^\s*(\S+\.` + srcExt + `)\((\d+),(\d+)\): error (TS\d+): (.+)$`)
@@ -131,117 +191,216 @@ var (
 	// Webpack: ./app/page.tsx on its own line, then "Module not found: ..." or "Error: ...".
 	fileLineRe = regexp.MustCompile(`^(\./[^\s:()]+\.` + srcExt + `)$`)
 
-	// SWC code frame header: ,-[/abs/path/app/page.tsx:3:1]
+	// SWC code frame header: ,-[/abs/path/app/page.tsx:3:1].
 	swcFrameRe = regexp.MustCompile(`,-\[(.+?):(\d+):(\d+)\]`)
 
 	prerenderRe = regexp.MustCompile(`Error occurred prerendering page "([^"]+)"(?:\. Read more: (\S+))?`)
-	suspenseRe  = regexp.MustCompile(`(\w+\(\)) should be wrapped in a suspense boundary at page "([^"]+)"(?:\. Read more: (\S+))?`)
-	atSourceRe  = regexp.MustCompile(`^\s+at .*?\(?((?:\./)?[^\s():]+\.` + srcExt + `):(\d+):(\d+)\)?$`)
-	nextDocsRe  = regexp.MustCompile(`https://nextjs\.org/docs/messages/[\w-]+`)
-	resolveRe   = regexp.MustCompile(`Can't resolve '([^']+)'`)
-	usedAPIRe   = regexp.MustCompile("because it used `([^`]+)`")
+	suspenseRe  = regexp.MustCompile(
+		`(\w+\(\)) should be wrapped in a suspense boundary at page "([^"]+)"(?:\. Read more: (\S+))?`)
+	atSourceRe = regexp.MustCompile(`^\s+at .*?\(?((?:\./)?[^\s():]+\.` + srcExt + `):(\d+):(\d+)\)?$`)
+	nextDocsRe = regexp.MustCompile(`https://nextjs\.org/docs/messages/[\w-]+`)
+	resolveRe  = regexp.MustCompile(`Can't resolve '([^']+)'`)
+	usedAPIRe  = regexp.MustCompile("because it used `([^`]+)`")
 )
+
+// lineParser tries to read one diagnostic starting at lines[idx]; line is
+// lines[idx] with trailing blanks trimmed.
+// It returns nil when the line doesn't start a diagnostic.
+type lineParser func(lines []string, idx int, line string) *Diagnostic
+
+// lineParsers are tried in order; the first match wins for a line.
+func lineParsers() []lineParser {
+	return []lineParser{
+		parseTSCLine,
+		parseSuspenseLine,
+		parsePrerenderLine,
+		parseLocationLine,
+		parseFileLine,
+		parseOutOfMemoryLine,
+	}
+}
+
+// diagnosisCollector normalizes, classifies and dedupes diagnostics.
+type diagnosisCollector struct {
+	roots []string
+	seen  map[string]bool
+	diags []Diagnostic
+}
+
+func (c *diagnosisCollector) add(diag *Diagnostic) {
+	diag.File = relPath(diag.File, c.roots)
+
+	diag.Message = truncate(strings.TrimSpace(diag.Message), maxMessageLen)
+	if diag.Message == "" {
+		return
+	}
+
+	classify(diag)
+
+	key := fmt.Sprintf("%s|%s|%d|%s", diag.Kind, diag.File, diag.Line, diag.Message)
+	if c.seen[key] || len(c.diags) >= maxDiagnostics {
+		return
+	}
+
+	c.seen[key] = true
+	c.diags = append(c.diags, *diag)
+}
 
 // Diagnose extracts build failures from `next build` output (Next 14-16,
 // Turbopack and webpack). It returns nil when it recognizes nothing.
 func Diagnose(output, projectDir string) []Diagnostic {
 	output = ansiRe.ReplaceAllString(strings.ReplaceAll(output, "\r\n", "\n"), "")
 	lines := strings.Split(output, "\n")
-	roots := projectRoots(projectDir)
+	collector := &diagnosisCollector{roots: projectRoots(projectDir), seen: map[string]bool{}, diags: nil}
+	parsers := lineParsers()
 
-	var diags []Diagnostic
-	seen := map[string]bool{}
-	add := func(d Diagnostic) {
-		d.File = relPath(d.File, roots)
-		d.Message = truncate(strings.TrimSpace(d.Message), maxMessageLen)
-		if d.Message == "" {
-			return
-		}
-		classify(&d)
-		key := fmt.Sprintf("%s|%s|%d|%s", d.Kind, d.File, d.Line, d.Message)
-		if seen[key] || len(diags) >= maxDiagnostics {
-			return
-		}
-		seen[key] = true
-		diags = append(diags, d)
-	}
+	for idx := range lines {
+		line := strings.TrimRight(lines[idx], " \t")
 
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimRight(lines[i], " \t")
+		for _, parse := range parsers {
+			if diag := parse(lines, idx, line); diag != nil {
+				collector.add(diag)
 
-		if m := tscRe.FindStringSubmatch(line); m != nil {
-			add(Diagnostic{Kind: KindTypeError, File: m[1], Line: atoi(m[2]), Column: atoi(m[3]), Code: m[4], Message: m[5]})
-			continue
-		}
-
-		if m := suspenseRe.FindStringSubmatch(line); m != nil {
-			add(Diagnostic{
-				Kind:    KindMissingSuspense,
-				Route:   m[2],
-				Message: fmt.Sprintf("%s should be wrapped in a suspense boundary at page %q", m[1], m[2]),
-				DocsURL: m[3],
-			})
-			continue
-		}
-
-		if m := prerenderRe.FindStringSubmatch(line); m != nil {
-			d := Diagnostic{Kind: KindPrerenderError, Route: m[1], DocsURL: m[2]}
-			for j := i + 1; j < len(lines) && j <= i+4; j++ {
-				if msg, ok := strings.CutPrefix(strings.TrimSpace(lines[j]), "Error: "); ok {
-					d.Message = msg
-					if j+1 < len(lines) {
-						if loc := atSourceRe.FindStringSubmatch(lines[j+1]); loc != nil && isSourcePath(loc[1]) {
-							d.File, d.Line, d.Column = loc[1], atoi(loc[2]), atoi(loc[3])
-						}
-					}
-					break
-				}
+				break
 			}
-			if d.Message == "" {
-				d.Message = genericPrerenderMessage(m[1])
-			}
-			add(d)
-			continue
-		}
-
-		if m := locLineRe.FindStringSubmatch(line); m != nil && i+1 < len(lines) {
-			if msg, ok := messageAfter(lines, i+1); ok {
-				d := Diagnostic{Kind: KindBuildError, File: m[1], Line: atoi(m[2]), Column: atoi(m[3]), Message: msg}
-				if rest, ok := strings.CutPrefix(msg, "Type error: "); ok {
-					d.Kind, d.Message = KindTypeError, rest
-				}
-				d.DocsURL = docsNear(lines, i, 25)
-				add(d)
-				continue
-			}
-		}
-
-		if m := fileLineRe.FindStringSubmatch(line); m != nil && i+1 < len(lines) {
-			if msg, ok := messageAfter(lines, i+1); ok {
-				d := Diagnostic{Kind: KindBuildError, File: m[1], Message: msg}
-				for j := i + 1; j < len(lines) && j <= i+12; j++ {
-					if f := swcFrameRe.FindStringSubmatch(lines[j]); f != nil {
-						d.File, d.Line, d.Column = f[1], atoi(f[2]), atoi(f[3])
-						break
-					}
-				}
-				d.DocsURL = docsNear(lines, i, 15)
-				add(d)
-				continue
-			}
-		}
-
-		if strings.Contains(line, "JavaScript heap out of memory") {
-			add(Diagnostic{Kind: KindOutOfMemory, Message: strings.TrimSpace(line)})
 		}
 	}
 
-	if len(diags) == 0 {
+	if len(collector.diags) == 0 {
 		if msg := fallbackMessage(lines); msg != "" {
-			add(Diagnostic{Kind: KindBuildError, Message: msg})
+			diag := newDiagnostic(KindBuildError, msg)
+			collector.add(&diag)
 		}
 	}
-	return dropRedundantPrerender(diags)
+
+	return dropRedundantPrerender(collector.diags)
+}
+
+func parseTSCLine(_ []string, _ int, line string) *Diagnostic {
+	match := tscRe.FindStringSubmatch(line)
+	if match == nil {
+		return nil
+	}
+
+	diag := newDiagnostic(KindTypeError, match[5])
+	diag.File, diag.Line, diag.Column, diag.Code = match[1], atoi(match[2]), atoi(match[3]), match[4]
+
+	return &diag
+}
+
+func parseSuspenseLine(_ []string, _ int, line string) *Diagnostic {
+	match := suspenseRe.FindStringSubmatch(line)
+	if match == nil {
+		return nil
+	}
+
+	diag := newDiagnostic(KindMissingSuspense,
+		fmt.Sprintf("%s should be wrapped in a suspense boundary at page %q", match[1], match[2]))
+	diag.Route = match[2]
+	diag.DocsURL = match[3]
+
+	return &diag
+}
+
+func parsePrerenderLine(lines []string, idx int, line string) *Diagnostic {
+	match := prerenderRe.FindStringSubmatch(line)
+	if match == nil {
+		return nil
+	}
+
+	diag := newDiagnostic(KindPrerenderError, "")
+	diag.Route = match[1]
+	diag.DocsURL = match[2]
+
+	fillPrerenderDetail(&diag, lines, idx)
+
+	if diag.Message == "" {
+		diag.Message = genericPrerenderMessage(match[1])
+	}
+
+	return &diag
+}
+
+// fillPrerenderDetail looks a few lines past a prerender failure for the
+// thrown "Error: ..." and, right after it, a source location in the stack.
+func fillPrerenderDetail(diag *Diagnostic, lines []string, idx int) {
+	for next := idx + 1; next < len(lines) && next <= idx+prerenderLookahead; next++ {
+		msg, ok := strings.CutPrefix(strings.TrimSpace(lines[next]), "Error: ")
+		if !ok {
+			continue
+		}
+
+		diag.Message = msg
+
+		if next+1 < len(lines) {
+			loc := atSourceRe.FindStringSubmatch(lines[next+1])
+			if len(loc) > 3 && isSourcePath(loc[1]) {
+				diag.File, diag.Line, diag.Column = loc[1], atoi(loc[2]), atoi(loc[3])
+			}
+		}
+
+		return
+	}
+}
+
+func parseLocationLine(lines []string, idx int, line string) *Diagnostic {
+	match := locLineRe.FindStringSubmatch(line)
+	if match == nil || idx+1 >= len(lines) {
+		return nil
+	}
+
+	msg, ok := messageAfter(lines, idx+1)
+	if !ok {
+		return nil
+	}
+
+	diag := newDiagnostic(KindBuildError, msg)
+	diag.File, diag.Line, diag.Column = match[1], atoi(match[2]), atoi(match[3])
+
+	if rest, isType := strings.CutPrefix(msg, "Type error: "); isType {
+		diag.Kind, diag.Message = KindTypeError, rest
+	}
+
+	diag.DocsURL = docsNear(lines, idx, locLineDocsSpan)
+
+	return &diag
+}
+
+func parseFileLine(lines []string, idx int, line string) *Diagnostic {
+	match := fileLineRe.FindStringSubmatch(line)
+	if match == nil || idx+1 >= len(lines) {
+		return nil
+	}
+
+	msg, ok := messageAfter(lines, idx+1)
+	if !ok {
+		return nil
+	}
+
+	diag := newDiagnostic(KindBuildError, msg)
+	diag.File = match[1]
+
+	for next := idx + 1; next < len(lines) && next <= idx+swcFrameLookahead; next++ {
+		if frame := swcFrameRe.FindStringSubmatch(lines[next]); frame != nil {
+			diag.File, diag.Line, diag.Column = frame[1], atoi(frame[2]), atoi(frame[3])
+
+			break
+		}
+	}
+
+	diag.DocsURL = docsNear(lines, idx, fileLineDocsSpan)
+
+	return &diag
+}
+
+func parseOutOfMemoryLine(_ []string, _ int, line string) *Diagnostic {
+	if !strings.Contains(line, "JavaScript heap out of memory") {
+		return nil
+	}
+
+	diag := newDiagnostic(KindOutOfMemory, strings.TrimSpace(line))
+
+	return &diag
 }
 
 func genericPrerenderMessage(route string) string {
@@ -253,21 +412,27 @@ func genericPrerenderMessage(route string) string {
 // same route.
 func dropRedundantPrerender(diags []Diagnostic) []Diagnostic {
 	specific := map[string]bool{}
-	for _, d := range diags {
-		if d.Route != "" && d.Kind != KindPrerenderError {
-			specific[d.Route] = true
+
+	for i := range diags {
+		if diags[i].Route != "" && diags[i].Kind != KindPrerenderError {
+			specific[diags[i].Route] = true
 		}
 	}
+
 	out := diags[:0]
-	for _, d := range diags {
-		if d.Kind == KindPrerenderError && specific[d.Route] && d.Message == genericPrerenderMessage(d.Route) {
+	for i := range diags {
+		diag := &diags[i]
+		if diag.Kind == KindPrerenderError && specific[diag.Route] && diag.Message == genericPrerenderMessage(diag.Route) {
 			continue
 		}
-		out = append(out, d)
+
+		out = append(out, *diag)
 	}
+
 	if len(out) == 0 {
 		return nil
 	}
+
 	return out
 }
 
@@ -282,8 +447,10 @@ func messageAfter(lines []string, i int) (string, bool) {
 	case strings.HasPrefix(l, "Error:"):
 		msg := strings.TrimSpace(strings.TrimPrefix(l, "Error:"))
 		msg = strings.TrimSpace(strings.TrimPrefix(msg, "x "))
+
 		return msg, msg != ""
 	}
+
 	return "", false
 }
 
@@ -293,6 +460,7 @@ func docsNear(lines []string, i, span int) string {
 			return u
 		}
 	}
+
 	return ""
 }
 
@@ -300,66 +468,93 @@ func fallbackMessage(lines []string) string {
 	for i, l := range lines {
 		t := strings.TrimSpace(l)
 		if t == "> Build error occurred" || t == "Failed to compile." {
-			for j := i + 1; j < len(lines) && j <= i+3; j++ {
+			for j := i + 1; j < len(lines) && j <= i+fallbackLookahead; j++ {
 				if msg := strings.TrimSpace(lines[j]); msg != "" {
 					return strings.TrimPrefix(msg, "Error: ")
 				}
 			}
 		}
 	}
+
 	return ""
 }
 
-// classify refines the kind and adds a fix hint based on the message.
-func classify(d *Diagnostic) {
-	msg := d.Message
+// classify refines the kind and adds a fix hint based on the message. The
+// order matters: message patterns for module/RSC/dynamic errors win over
+// the parser-assigned kind, except for type errors.
+func classify(diag *Diagnostic) {
+	msg := diag.Message
 	switch {
-	case d.Kind == KindTypeError:
-		d.Hint = "Fix the type error at this location. Run `npx tsc --noEmit` to see every type error at once."
-
+	case diag.Kind == KindTypeError:
+		diag.Hint = hintTypeError
 	case strings.Contains(msg, "Module not found"):
-		d.Kind = KindModuleNotFound
-		d.Message = strings.TrimSpace(strings.TrimPrefix(msg, "Module not found:"))
-		if m := resolveRe.FindStringSubmatch(msg); m != nil {
-			spec := m[1]
-			if isPathSpecifier(spec) {
-				d.Hint = fmt.Sprintf("The file imported as %q doesn't exist. Fix the import path or create the file.", spec)
-			} else {
-				pkg := packageName(spec)
-				d.Hint = fmt.Sprintf("The package %q isn't installed. Add it to dependencies with your package manager (e.g. `npm install %s`), or fix the import.", pkg, pkg)
-			}
-		}
-
+		classifyModuleNotFound(diag)
 	case strings.Contains(msg, "into a React Server Component module"):
-		d.Kind = KindClientOnlyInServer
-		d.Hint = `Add "use client" at the top of this file, or move the hook or browser API into a separate Client Component and render that from here.`
-
+		diag.Kind = KindClientOnlyInServer
+		diag.Hint = hintClientOnlyInServer
 	case strings.Contains(msg, "into a React Client Component module"):
-		d.Kind = KindServerOnlyInClient
-		d.Hint = "This server-only API can't run in a Client Component. Call it in a Server Component (or a Server Action) and pass the result down as props."
-
+		diag.Kind = KindServerOnlyInClient
+		diag.Hint = hintServerOnlyInClient
 	case strings.Contains(msg, "couldn't be rendered statically because it used"):
-		d.Kind = KindDynamicServerUsage
-		api := "request data"
-		if m := usedAPIRe.FindStringSubmatch(msg); m != nil {
-			api = "`" + m[1] + "`"
-		}
-		d.Hint = fmt.Sprintf("The route reads %s, so it can't be prerendered. Remove `export const dynamic = \"error\"` / `\"force-static\"` from the route, or move the %s call into a component wrapped in <Suspense>.", api, api)
-
-	case d.Kind == KindMissingSuspense:
-		d.Hint = "Wrap the component that calls it in <Suspense> (in the page or a layout), or make the route dynamic."
-
-	case d.Kind == KindPrerenderError:
-		d.Hint = "The page threw while being prerendered at build time. Usually a missing environment variable or a database/API that isn't reachable during the build. Make sure the build has the env vars it needs (`nextdeploy secrets`), or make the route dynamic so it renders per request."
-
-	case d.Kind == KindOutOfMemory:
-		d.Hint = "The build ran out of memory. Raise Node's heap, e.g. NODE_OPTIONS=--max-old-space-size=4096, or build on a bigger machine."
-
-	case strings.Contains(msg, "Unexpected token"), strings.Contains(msg, "Expected "),
-		strings.Contains(msg, "Syntax Error"), strings.Contains(msg, "Parsing ecmascript source code failed"):
-		d.Kind = KindSyntaxError
-		d.Hint = "Fix the syntax at this location."
+		classifyDynamicUsage(diag)
+	default:
+		classifyByKind(diag)
 	}
+}
+
+func classifyModuleNotFound(diag *Diagnostic) {
+	msg := diag.Message
+	diag.Kind = KindModuleNotFound
+	diag.Message = strings.TrimSpace(strings.TrimPrefix(msg, "Module not found:"))
+
+	match := resolveRe.FindStringSubmatch(msg)
+	if match == nil {
+		return
+	}
+
+	spec := match[1]
+	if isPathSpecifier(spec) {
+		diag.Hint = fmt.Sprintf(hintMissingFile, spec)
+
+		return
+	}
+
+	pkg := packageName(spec)
+	diag.Hint = fmt.Sprintf(hintMissingPackage, pkg, pkg)
+}
+
+func classifyDynamicUsage(diag *Diagnostic) {
+	diag.Kind = KindDynamicServerUsage
+
+	api := "request data"
+	if match := usedAPIRe.FindStringSubmatch(diag.Message); match != nil {
+		api = "`" + match[1] + "`"
+	}
+
+	diag.Hint = fmt.Sprintf(hintDynamicUsage, api, api)
+}
+
+// classifyByKind adds hints for parser-assigned kinds, and recognizes
+// syntax errors in otherwise generic build errors.
+func classifyByKind(diag *Diagnostic) {
+	switch diag.Kind {
+	case KindMissingSuspense:
+		diag.Hint = hintMissingSuspense
+	case KindPrerenderError:
+		diag.Hint = hintPrerender
+	case KindOutOfMemory:
+		diag.Hint = hintOutOfMemory
+	default:
+		if isSyntaxMessage(diag.Message) {
+			diag.Kind = KindSyntaxError
+			diag.Hint = hintSyntax
+		}
+	}
+}
+
+func isSyntaxMessage(msg string) bool {
+	return strings.Contains(msg, "Unexpected token") || strings.Contains(msg, "Expected ") ||
+		strings.Contains(msg, "Syntax Error") || strings.Contains(msg, "Parsing ecmascript source code failed")
 }
 
 func isPathSpecifier(spec string) bool {
@@ -372,11 +567,12 @@ func packageName(spec string) string {
 	if strings.HasPrefix(spec, "@") && len(parts) > 1 {
 		return parts[0] + "/" + parts[1]
 	}
+
 	return parts[0]
 }
 
-func isSourcePath(p string) bool {
-	return !strings.Contains(p, "node_modules") && !strings.Contains(p, ".next/")
+func isSourcePath(path string) bool {
+	return !strings.Contains(path, "node_modules") && !strings.Contains(path, ".next/")
 }
 
 // projectRoots returns the project dir and its symlink-resolved form, so
@@ -385,36 +581,55 @@ func projectRoots(dir string) []string {
 	if dir == "" {
 		dir = "."
 	}
+
 	var roots []string
-	if abs, err := filepath.Abs(dir); err == nil {
+
+	abs, absErr := filepath.Abs(dir)
+	if absErr == nil {
 		roots = append(roots, abs)
-		if real, err := filepath.EvalSymlinks(abs); err == nil && real != abs {
-			roots = append(roots, real)
+
+		resolved, evalErr := filepath.EvalSymlinks(abs)
+		if evalErr == nil && resolved != abs {
+			roots = append(roots, resolved)
 		}
 	}
-	if wd, err := os.Getwd(); err == nil && dir == "." {
-		roots = append(roots, wd)
+
+	if dir == "." {
+		wd, wdErr := os.Getwd()
+		if wdErr == nil {
+			roots = append(roots, wd)
+		}
 	}
+
 	return roots
 }
 
-func relPath(p string, roots []string) string {
-	if p == "" {
+func relPath(path string, roots []string) string {
+	if path == "" {
 		return ""
 	}
-	if filepath.IsAbs(p) {
-		for _, r := range roots {
-			if rel, err := filepath.Rel(r, p); err == nil && !strings.HasPrefix(rel, "..") {
-				return filepath.ToSlash(rel)
-			}
-		}
-		return p
+
+	if !filepath.IsAbs(path) {
+		return strings.TrimPrefix(filepath.ToSlash(path), "./")
 	}
-	return strings.TrimPrefix(filepath.ToSlash(p), "./")
+
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, path)
+		if err == nil && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(rel)
+		}
+	}
+
+	return path
 }
 
+// atoi parses a regexp-captured run of digits; anything unparsable is 0.
 func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+
 	return n
 }
 
@@ -422,5 +637,6 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+
 	return s[:n] + "…"
 }

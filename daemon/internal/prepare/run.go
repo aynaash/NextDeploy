@@ -1,27 +1,43 @@
 package prepare
 
 import (
-	"fmt"
+	"errors"
 	"io"
 	"os"
 )
 
+// errNotRoot is RequireRoot's error. The second line is the fix, so the
+// operator never has to look anything up.
+var errNotRoot = errors.New("nextdeployd prepare must run as root — " +
+	"it creates a system user and writes to /opt, /etc and /usr/local.\n" +
+	"Re-run with: sudo nextdeployd prepare")
+
 // Run provisions this machine and returns the report. It never panics on a
 // failed step — the report carries the outcome so the caller can decide the
 // exit code and print a summary.
-func Run(h Host, opts Options, out io.Writer) *Report {
-	fmt.Fprintf(out, "nextdeployd prepare — provisioning this host\n")
-	if pm := DetectPackageManager(h); pm == PkgUnknown {
-		fmt.Fprintf(out, "  package manager: none detected (apt/dnf/yum) — package steps will fail\n")
+func Run(host Host, opts Options, out io.Writer) *Report {
+	return runPlan(host, Plan(host, opts), out)
+}
+
+// runPlan prints the header, runs steps and prints the summary.
+func runPlan(host Host, steps []Step, out io.Writer) *Report {
+	live := newProgress(out)
+	live.print("nextdeployd prepare — provisioning this host\n")
+
+	pm := DetectPackageManager(host)
+	if pm == PkgUnknown {
+		live.print("  package manager: none detected (apt/dnf/yum) — package steps will fail\n")
 	} else {
-		fmt.Fprintf(out, "  package manager: %s\n", pm)
+		live.printf("  package manager: %s\n", pm)
 	}
-	fmt.Fprintln(out)
 
-	report := RunSteps(h, Plan(h, opts), out)
+	live.print("\n")
 
-	fmt.Fprintln(out)
-	fmt.Fprint(out, report.Summary())
+	report := RunSteps(host, steps, out)
+
+	live.print("\n")
+	live.print(report.Summary())
+
 	return report
 }
 
@@ -30,10 +46,15 @@ func Run(h Host, opts Options, out io.Writer) *Report {
 // creates a system user, so failing here beats failing halfway through with a
 // pile of permission errors.
 func RequireRoot() error {
-	if os.Geteuid() == 0 {
+	return requireUID(os.Geteuid())
+}
+
+// requireUID is RequireRoot with the effective uid injected, so both branches
+// are testable without running the tests as root.
+func requireUID(euid int) error {
+	if euid == 0 {
 		return nil
 	}
-	return fmt.Errorf(
-		"nextdeployd prepare must run as root — it creates a system user and writes to /opt, /etc and /usr/local.\n" +
-			"Re-run with: sudo nextdeployd prepare")
+
+	return errNotRoot
 }

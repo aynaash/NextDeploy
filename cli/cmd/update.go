@@ -1,20 +1,28 @@
 package cmd
 
 import (
+	"github.com/spf13/cobra"
+
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/updater"
-	"github.com/spf13/cobra"
 )
 
-var updateCmd = &cobra.Command{
-	Use:   "update",
-	Short: "Check for and install CLI updates",
-	Long:  `Automatically check for the latest version of the NextDeploy CLI and upgrade the local binary if a newer version is available.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return updater.SelfUpdate(shared.Version)
-	},
-}
+// updateCmdName is the command's name, shared by Use and the explain text.
+const updateCmdName = "update"
 
-func init() {
-	rootCmd.AddCommand(updateCmd)
+// newUpdateCmd returns a fresh `update` command.
+func newUpdateCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   updateCmdName,
+		Short: "Check for and install CLI updates",
+		Long: "Automatically check for the latest version of the NextDeploy CLI and " +
+			"upgrade the local binary if a newer version is available.",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return updater.SelfUpdate(shared.Version)
+		},
+	}
+
+	registerExplain(cmd, updateExplanation())
+
+	return cmd
 }

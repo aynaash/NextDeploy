@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -14,6 +15,8 @@ import (
 // making `ship -e Foo/Bar` and `ship -e foo-bar` collide on the same stack —
 // or produce a name the API rejects deep into the deploy.
 var environmentPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$|^[a-z0-9]$`)
+
+var errEnvInvalid = errors.New("invalid --environment")
 
 // applyEnvironmentOverride points cfg at a named environment (e.g. "pr-42",
 // "staging"). Empty leaves the config's own value untouched, which the
@@ -32,85 +35,120 @@ func applyEnvironmentOverride(cfg *config.NextDeployConfig, environment string) 
 	if environment == "" {
 		return nil
 	}
+
 	env := strings.TrimSpace(environment)
 	if !environmentPattern.MatchString(env) {
 		return fmt.Errorf(
-			"invalid --environment %q: use lowercase letters, digits and hyphens (1-32 chars, "+
-				"not starting or ending with a hyphen), e.g. pr-42 or staging", environment)
+			"%w %q: use lowercase letters, digits and hyphens (1-32 chars, "+
+				"not starting or ending with a hyphen), e.g. pr-42 or staging", errEnvInvalid, environment)
 	}
+
 	cfg.App.Environment = env
 
 	if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
 		return nil
 	}
+
 	applyCloudflareEnvironmentOverride(cfg, cfg.Serverless.Cloudflare, env)
+
 	return nil
 }
 
-func applyCloudflareEnvironmentOverride(cfg *config.NextDeployConfig, cf *config.CloudflareConfig, env string) {
-	isProd := env == "" || env == "production"
-
-	var ov *config.CFEnvironmentOverride
-	if cf.Environments != nil {
-		ov = cf.Environments[env]
-		if ov == nil && strings.HasPrefix(env, "pr-") {
-			ov = cf.Environments["preview"]
-		}
-	}
+func applyCloudflareEnvironmentOverride(cfg *config.NextDeployConfig, cloudflare *config.CloudflareConfig, env string) {
+	isProd := env == "" || env == envProduction
+	override := envOverrideFor(cloudflare, env)
 
 	if !isProd {
-		// Never inherit production custom domains or routes into preview/staging
-		// unless the environment override explicitly declares them.
-		cf.CustomDomains = nil
-		cf.Routes = nil
-		if cf.Resources != nil {
-			cf.Resources.DNS = nil
-			cf.Resources.ZoneSettings = nil
-		}
+		envStripProductionRouting(cloudflare)
 	}
 
-	if ov != nil {
-		if ov.Domain != "" {
-			cfg.App.Domain.Name = ov.Domain
-		}
-		if len(ov.CustomDomains) > 0 {
-			cf.CustomDomains = append([]config.CFCustomDomain(nil), ov.CustomDomains...)
-		}
-		if len(ov.Routes) > 0 {
-			cf.Routes = append([]config.CFRoute(nil), ov.Routes...)
-		}
-		if ov.WorkersDev != nil {
-			v := *ov.WorkersDev
-			cf.WorkersDev = &v
-		}
-		if ov.PreviewURLs != nil {
-			v := *ov.PreviewURLs
-			cf.PreviewURLs = &v
-		}
-		if ov.Placement != nil {
-			p := *ov.Placement
-			cf.Placement = &p
-		}
-		if ov.Limits != nil {
-			l := *ov.Limits
-			cf.Limits = &l
-		}
+	if override != nil {
+		envApplyOverride(cfg, cloudflare, override)
 	}
 
 	if isProd {
 		return
 	}
-	if ov != nil && strings.EqualFold(strings.TrimSpace(ov.ResourceScoping), "none") {
+
+	if override != nil && strings.EqualFold(strings.TrimSpace(override.ResourceScoping), "none") {
 		return
 	}
 
 	// Workflows are bindings, not resources, so they're scoped even when no
 	// resources block is declared.
-	scopeCloudflareWorkflows(cf, env)
-	if cf.Resources == nil {
+	scopeCloudflareWorkflows(cloudflare, env)
+
+	if cloudflare.Resources == nil {
 		return
 	}
-	scopeCloudflareResources(cf, env)
+
+	scopeCloudflareResources(cloudflare, env)
+}
+
+// envOverrideFor returns the `environments[<env>]` block, falling back to
+// `environments["preview"]` for `pr-*` environments. Nil if neither exists.
+func envOverrideFor(cloudflare *config.CloudflareConfig, env string) *config.CFEnvironmentOverride {
+	if cloudflare.Environments == nil {
+		return nil
+	}
+
+	override := cloudflare.Environments[env]
+	if override == nil && strings.HasPrefix(env, "pr-") {
+		override = cloudflare.Environments["preview"]
+	}
+
+	return override
+}
+
+// envStripProductionRouting drops production custom domains, routes, DNS and
+// zone settings. Never inherit them into preview/staging unless the
+// environment override explicitly declares them.
+func envStripProductionRouting(cloudflare *config.CloudflareConfig) {
+	cloudflare.CustomDomains = nil
+
+	cloudflare.Routes = nil
+	if cloudflare.Resources != nil {
+		cloudflare.Resources.DNS = nil
+		cloudflare.Resources.ZoneSettings = nil
+	}
+}
+
+// envApplyOverride copies every field the override sets onto the config.
+// Pointer fields are copied by value so the override block stays untouched.
+func envApplyOverride(
+	cfg *config.NextDeployConfig, cloudflare *config.CloudflareConfig, override *config.CFEnvironmentOverride,
+) {
+	if override.Domain != "" {
+		cfg.App.Domain.Name = override.Domain
+	}
+
+	if len(override.CustomDomains) > 0 {
+		cloudflare.CustomDomains = append([]config.CFCustomDomain(nil), override.CustomDomains...)
+	}
+
+	if len(override.Routes) > 0 {
+		cloudflare.Routes = append([]config.CFRoute(nil), override.Routes...)
+	}
+
+	if override.WorkersDev != nil {
+		workersDev := *override.WorkersDev
+		cloudflare.WorkersDev = &workersDev
+	}
+
+	if override.PreviewURLs != nil {
+		previewURLs := *override.PreviewURLs
+		cloudflare.PreviewURLs = &previewURLs
+	}
+
+	if override.Placement != nil {
+		placement := *override.Placement
+		cloudflare.Placement = &placement
+	}
+
+	if override.Limits != nil {
+		limits := *override.Limits
+		cloudflare.Limits = &limits
+	}
 }
 
 // scopeCloudflareWorkflows suffixes self-hosted workflow names per environment.
@@ -119,13 +157,14 @@ func applyCloudflareEnvironmentOverride(cfg *config.NextDeployConfig, cf *config
 // production workflow at the preview Worker, and destroying the preview leaves
 // production bound to a deleted script. Workflows hosted by an explicitly named
 // other Worker (script_name set) are left alone: that Worker isn't env-scoped.
-func scopeCloudflareWorkflows(cf *config.CloudflareConfig, env string) {
-	if cf.Bindings == nil {
+func scopeCloudflareWorkflows(cloudflare *config.CloudflareConfig, env string) {
+	if cloudflare.Bindings == nil {
 		return
 	}
-	for i := range cf.Bindings.Workflows {
-		if cf.Bindings.Workflows[i].ScriptName == "" {
-			cf.Bindings.Workflows[i].Name = suffixEnv(cf.Bindings.Workflows[i].Name, env)
+
+	for i := range cloudflare.Bindings.Workflows {
+		if cloudflare.Bindings.Workflows[i].ScriptName == "" {
+			cloudflare.Bindings.Workflows[i].Name = suffixEnv(cloudflare.Bindings.Workflows[i].Name, env)
 		}
 	}
 }
@@ -135,147 +174,183 @@ func suffixEnv(name, env string) string {
 	if name == "" || strings.HasSuffix(name, suffix) {
 		return name
 	}
+
 	return name + suffix
 }
 
-func scopeCloudflareResources(cf *config.CloudflareConfig, env string) {
-	res := cf.Resources
-	renamed := map[string]string{}
-	record := func(kind, oldName, newName string) {
-		if oldName != "" && newName != oldName {
-			renamed[kind+":"+oldName] = newName
-		}
-	}
+// Resource kinds, as used in envRenames keys ("<kind>:<old name>").
+const (
+	envKindR2                = "r2"
+	envKindD1                = "d1"
+	envKindKV                = "kv"
+	envKindHyperdrive        = "hyperdrive"
+	envKindQueue             = "queue"
+	envKindVectorize         = "vectorize"
+	envKindAIGateway         = "ai_gateway"
+	envKindSecretsStore      = "secrets_store"
+	envKindDispatchNamespace = "dispatch_namespace"
+)
 
-	for i := range res.R2 {
-		if !res.R2[i].Shared {
-			old := res.R2[i].Name
-			res.R2[i].Name = suffixEnv(old, env)
-			record("r2", old, res.R2[i].Name)
-		}
-	}
-	for i := range res.D1 {
-		if !res.D1[i].Shared {
-			old := res.D1[i].Name
-			res.D1[i].Name = suffixEnv(old, env)
-			record("d1", old, res.D1[i].Name)
-		}
-	}
-	for i := range res.KV {
-		if !res.KV[i].Shared {
-			old := res.KV[i].Name
-			res.KV[i].Name = suffixEnv(old, env)
-			record("kv", old, res.KV[i].Name)
-		}
-	}
-	for i := range res.Hyperdrive {
-		if !res.Hyperdrive[i].Shared {
-			old := res.Hyperdrive[i].Name
-			res.Hyperdrive[i].Name = suffixEnv(old, env)
-			record("hyperdrive", old, res.Hyperdrive[i].Name)
-		}
-	}
-	for i := range res.Queues {
-		if !res.Queues[i].Shared {
-			old := res.Queues[i].Name
-			res.Queues[i].Name = suffixEnv(old, env)
-			record("queue", old, res.Queues[i].Name)
-		}
-	}
-	for i := range res.Vectorize {
-		if !res.Vectorize[i].Shared {
-			old := res.Vectorize[i].Name
-			res.Vectorize[i].Name = suffixEnv(old, env)
-			record("vectorize", old, res.Vectorize[i].Name)
-		}
-	}
-	for i := range res.AIGateway {
-		if !res.AIGateway[i].Shared {
-			old := res.AIGateway[i].Slug
-			res.AIGateway[i].Slug = suffixEnv(old, env)
-			record("ai_gateway", old, res.AIGateway[i].Slug)
-		}
-	}
-	for i := range res.SecretsStore {
-		if !res.SecretsStore[i].Shared {
-			old := res.SecretsStore[i].Name
-			res.SecretsStore[i].Name = suffixEnv(old, env)
-			record("secrets_store", old, res.SecretsStore[i].Name)
-		}
-	}
-	for i := range res.DispatchNamespaces {
-		if !res.DispatchNamespaces[i].Shared {
-			old := res.DispatchNamespaces[i].Name
-			res.DispatchNamespaces[i].Name = suffixEnv(old, env)
-			record("dispatch_namespace", old, res.DispatchNamespaces[i].Name)
-		}
-	}
+// envRenames maps "<kind>:<old name>" to the env-suffixed name, so bindings
+// that referenced the old resource name can be pointed at the new one.
+type envRenames map[string]string
 
-	if cf.Bindings == nil || len(renamed) == 0 {
+// scope suffixes *name with -<env> and records the rename. Callers skip
+// shared resources.
+func (r envRenames) scope(kind string, name *string, env string) {
+	oldName := *name
+	*name = suffixEnv(oldName, env)
+
+	if oldName != "" && *name != oldName {
+		r[kind+":"+oldName] = *name
+	}
+}
+
+// rewrite points *ref at the renamed resource, if that resource was renamed.
+func (r envRenames) rewrite(kind string, ref *string) {
+	if newName, ok := r[kind+":"+*ref]; ok {
+		*ref = newName
+	}
+}
+
+func scopeCloudflareResources(cloudflare *config.CloudflareConfig, env string) {
+	renamed := envScopeResources(cloudflare.Resources, env)
+
+	if cloudflare.Bindings == nil || len(renamed) == 0 {
 		return
 	}
-	b := cf.Bindings
-	for i := range b.R2 {
-		if nw, ok := renamed["r2:"+b.R2[i].Ref]; ok {
-			b.R2[i].Ref = nw
-		}
-		if nw, ok := renamed["r2:"+b.R2[i].Bucket]; ok {
-			b.R2[i].Bucket = nw
-		}
-	}
-	for i := range b.D1 {
-		if nw, ok := renamed["d1:"+b.D1[i].Ref]; ok {
-			b.D1[i].Ref = nw
-		}
-	}
-	for i := range b.KV {
-		if nw, ok := renamed["kv:"+b.KV[i].Ref]; ok {
-			b.KV[i].Ref = nw
-		}
-	}
-	for i := range b.Hyperdrive {
-		if nw, ok := renamed["hyperdrive:"+b.Hyperdrive[i].Ref]; ok {
-			b.Hyperdrive[i].Ref = nw
-		}
-	}
-	if b.Queues != nil {
-		for i := range b.Queues.Producers {
-			if nw, ok := renamed["queue:"+b.Queues.Producers[i].Queue]; ok {
-				b.Queues.Producers[i].Queue = nw
-			}
-		}
-		for i := range b.Queues.Consumers {
-			if nw, ok := renamed["queue:"+b.Queues.Consumers[i].Queue]; ok {
-				b.Queues.Consumers[i].Queue = nw
-			}
-			if nw, ok := renamed["queue:"+b.Queues.Consumers[i].DeadLetterQueue]; ok {
-				b.Queues.Consumers[i].DeadLetterQueue = nw
-			}
+
+	envRewriteBindings(cloudflare.Bindings, renamed)
+}
+
+// envScopeResources suffixes every non-shared resource name and returns the
+// renames it made.
+func envScopeResources(res *config.CFResources, env string) envRenames {
+	renamed := envRenames{}
+
+	envScopeStorage(res, env, renamed)
+	envScopeData(res, env, renamed)
+	envScopePlatform(res, env, renamed)
+
+	return renamed
+}
+
+// envScopeStorage scopes R2 buckets, D1 databases and KV namespaces.
+func envScopeStorage(res *config.CFResources, env string, renamed envRenames) {
+	for i := range res.R2 {
+		if !res.R2[i].Shared {
+			renamed.scope(envKindR2, &res.R2[i].Name, env)
 		}
 	}
-	for i := range b.Vectorize {
-		if nw, ok := renamed["vectorize:"+b.Vectorize[i].Index]; ok {
-			b.Vectorize[i].Index = nw
+
+	for i := range res.D1 {
+		if !res.D1[i].Shared {
+			renamed.scope(envKindD1, &res.D1[i].Name, env)
 		}
 	}
-	for i := range b.AI {
-		if b.AI[i].Gateway != nil {
-			if nw, ok := renamed["ai_gateway:"+b.AI[i].Gateway.ID]; ok {
-				b.AI[i].Gateway.ID = nw
-			}
+
+	for i := range res.KV {
+		if !res.KV[i].Shared {
+			renamed.scope(envKindKV, &res.KV[i].Name, env)
 		}
 	}
-	for i := range b.SecretsStore {
-		if nw, ok := renamed["secrets_store:"+b.SecretsStore[i].Ref]; ok {
-			b.SecretsStore[i].Ref = nw
+}
+
+// envScopeData scopes Hyperdrive configs, queues and Vectorize indexes.
+func envScopeData(res *config.CFResources, env string, renamed envRenames) {
+	for i := range res.Hyperdrive {
+		if !res.Hyperdrive[i].Shared {
+			renamed.scope(envKindHyperdrive, &res.Hyperdrive[i].Name, env)
 		}
 	}
-	for i := range b.DispatchNamespaces {
-		if nw, ok := renamed["dispatch_namespace:"+b.DispatchNamespaces[i].Ref]; ok {
-			b.DispatchNamespaces[i].Ref = nw
+
+	for i := range res.Queues {
+		if !res.Queues[i].Shared {
+			renamed.scope(envKindQueue, &res.Queues[i].Name, env)
 		}
-		if nw, ok := renamed["dispatch_namespace:"+b.DispatchNamespaces[i].Namespace]; ok {
-			b.DispatchNamespaces[i].Namespace = nw
+	}
+
+	for i := range res.Vectorize {
+		if !res.Vectorize[i].Shared {
+			renamed.scope(envKindVectorize, &res.Vectorize[i].Name, env)
 		}
+	}
+}
+
+// envScopePlatform scopes AI gateways, secrets stores and dispatch namespaces.
+func envScopePlatform(res *config.CFResources, env string, renamed envRenames) {
+	for i := range res.AIGateway {
+		if !res.AIGateway[i].Shared {
+			renamed.scope(envKindAIGateway, &res.AIGateway[i].Slug, env)
+		}
+	}
+
+	for i := range res.SecretsStore {
+		if !res.SecretsStore[i].Shared {
+			renamed.scope(envKindSecretsStore, &res.SecretsStore[i].Name, env)
+		}
+	}
+
+	for i := range res.DispatchNamespaces {
+		if !res.DispatchNamespaces[i].Shared {
+			renamed.scope(envKindDispatchNamespace, &res.DispatchNamespaces[i].Name, env)
+		}
+	}
+}
+
+// envRewriteBindings points every binding that referenced a renamed resource
+// at its new name.
+func envRewriteBindings(bindings *config.CFBindings, renamed envRenames) {
+	for i := range bindings.R2 {
+		renamed.rewrite(envKindR2, &bindings.R2[i].Ref)
+		renamed.rewrite(envKindR2, &bindings.R2[i].Bucket)
+	}
+
+	for i := range bindings.D1 {
+		renamed.rewrite(envKindD1, &bindings.D1[i].Ref)
+	}
+
+	for i := range bindings.KV {
+		renamed.rewrite(envKindKV, &bindings.KV[i].Ref)
+	}
+
+	for i := range bindings.Hyperdrive {
+		renamed.rewrite(envKindHyperdrive, &bindings.Hyperdrive[i].Ref)
+	}
+
+	envRewriteQueues(bindings.Queues, renamed)
+
+	for i := range bindings.Vectorize {
+		renamed.rewrite(envKindVectorize, &bindings.Vectorize[i].Index)
+	}
+
+	for i := range bindings.AI {
+		if bindings.AI[i].Gateway != nil {
+			renamed.rewrite(envKindAIGateway, &bindings.AI[i].Gateway.ID)
+		}
+	}
+
+	for i := range bindings.SecretsStore {
+		renamed.rewrite(envKindSecretsStore, &bindings.SecretsStore[i].Ref)
+	}
+
+	for i := range bindings.DispatchNamespaces {
+		renamed.rewrite(envKindDispatchNamespace, &bindings.DispatchNamespaces[i].Ref)
+		renamed.rewrite(envKindDispatchNamespace, &bindings.DispatchNamespaces[i].Namespace)
+	}
+}
+
+func envRewriteQueues(queues *config.CFQueueBindings, renamed envRenames) {
+	if queues == nil {
+		return
+	}
+
+	for i := range queues.Producers {
+		renamed.rewrite(envKindQueue, &queues.Producers[i].Queue)
+	}
+
+	for i := range queues.Consumers {
+		renamed.rewrite(envKindQueue, &queues.Consumers[i].Queue)
+		renamed.rewrite(envKindQueue, &queues.Consumers[i].DeadLetterQueue)
 	}
 }

@@ -1,4 +1,4 @@
-// Package daemon is the main daemon at vps
+// Package daemon is the main daemon at vps.
 package daemon
 
 import (
@@ -7,6 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+)
+
+const (
+	// auditLogDirPerm and auditLogFilePerm keep the audit trail readable by
+	// root (and the daemon's group for the directory) only.
+	auditLogDirPerm  = 0o750
+	auditLogFilePerm = 0o600
 )
 
 type AuditEntry struct {
@@ -23,32 +30,53 @@ type AuditLogger struct {
 }
 
 func NewAuditLogger(path string) *AuditLogger {
-	// Ensure log directory exists
-	_ = os.MkdirAll(filepath.Dir(path), 0o750)
+	// Ensure log directory exists. A failure here is not fatal: Log reports
+	// each write it cannot make.
+	err := os.MkdirAll(filepath.Dir(path), auditLogDirPerm)
+	if err != nil {
+		log.Printf("[audit] Error creating audit log directory: %v", err)
+	}
+
 	return &AuditLogger{path: path}
 }
 
-func (al *AuditLogger) Log(entry AuditEntry) {
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = time.Now()
+// Log appends one JSON line to the audit log. Audit failures are logged, not
+// returned: they must never block the command they describe. A zero
+// Timestamp is stamped with the current time in the written record only; the
+// caller's entry is not modified.
+func (al *AuditLogger) Log(entry *AuditEntry) {
+	record := *entry
+	if record.Timestamp.IsZero() {
+		record.Timestamp = time.Now()
 	}
 
-	data, err := json.Marshal(entry)
+	data, err := json.Marshal(&record)
 	if err != nil {
 		log.Printf("[audit] Error marshaling audit entry: %v", err)
+
 		return
 	}
 
-	// Use O_APPEND to keep a history
-	// #nosec G304
-	f, err := os.OpenFile(al.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	al.appendLine(append(data, '\n'))
+}
+
+// appendLine writes one record with O_APPEND so history is kept.
+func (al *AuditLogger) appendLine(line []byte) {
+	// #nosec G304 -- the audit path comes from daemon config, not from clients.
+	file, err := os.OpenFile(al.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, auditLogFilePerm)
 	if err != nil {
 		log.Printf("[audit] Error opening audit log: %v", err)
+
 		return
 	}
-	defer f.Close()
 
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		log.Printf("[audit] Error writing audit log: %v", err)
+	_, writeErr := file.Write(line)
+	if writeErr != nil {
+		log.Printf("[audit] Error writing audit log: %v", writeErr)
+	}
+
+	closeErr := file.Close()
+	if closeErr != nil {
+		log.Printf("[audit] Error closing audit log: %v", closeErr)
 	}
 }

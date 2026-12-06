@@ -24,7 +24,7 @@ type NextCorePayload struct {
 	AssetVersion      string            `json:"asset_version,omitempty"`
 	GitDirty          bool              `json:"git_dirty,omitempty"`
 	GeneratedAt       string            `json:"generated_at,omitempty"`
-	Config            config.SafeConfig `json:"config,omitempty"`
+	Config            config.SafeConfig `json:"config"`
 	ImageAssets       ImageAssets       `json:"image_assets"`
 	RouteInfo         RouteInfo         `json:"route_info"`
 	ImageConfig       *ImageConfig      `json:"image_config,omitempty"`
@@ -106,81 +106,81 @@ type MiddlewareCondition struct {
 }
 
 type NextConfig struct {
-	BasePath                   string                 `json:"basePath,omitempty"`
-	Output                     string                 `json:"output,omitempty"`
-	Images                     *ImageConfig           `json:"images,omitempty"`
-	ReactStrictMode            bool                   `json:"reactStrictMode,omitempty"`
-	PoweredByHeader            bool                   `json:"poweredByHeader,omitempty"`
-	TrailingSlash              bool                   `json:"trailingSlash,omitempty"`
-	PageExtensions             []string               `json:"pageExtensions,omitempty"`
-	AssetPrefix                string                 `json:"assetPrefix,omitempty"`
-	DistDir                    string                 `json:"distDir,omitempty"`
-	CleanDistDir               bool                   `json:"cleanDistDir,omitempty"`
-	GenerateBuildId            interface{}            `json:"generateBuildId,omitempty"`
-	OnDemandEntries            map[string]interface{} `json:"onDemandEntries,omitempty"`
-	CompileOptions             map[string]interface{} `json:"compileOptions,omitempty"`
-	Headers                    []interface{}          `json:"headers,omitempty"`
-	Redirects                  []interface{}          `json:"redirects,omitempty"`
-	Rewrites                   []interface{}          `json:"rewrites,omitempty"`
-	SkipMiddlewareUrlNormalize bool                   `json:"skipMiddlewareUrlNormalize,omitempty"`
-	SkipTrailingSlashRedirect  bool                   `json:"skipTrailingSlashRedirect,omitempty"`
-	Env                        map[string]string      `json:"env,omitempty"`
-	PublicRuntimeConfig        map[string]interface{} `json:"publicRuntimeConfig,omitempty"`
-	ServerRuntimeConfig        map[string]interface{} `json:"serverRuntimeConfig,omitempty"`
-	Compiler                   *CompilerConfig        `json:"compiler,omitempty"`
-	Webpack                    interface{}            `json:"webpack,omitempty"`
-	Webpack5                   bool                   `json:"webpack5,omitempty"`
-	Turbopack                  interface{}            `json:"turbopack,omitempty"`
-	Experimental               *ExperimentalConfig    `json:"experimental,omitempty"`
-	EdgeRegions                []string               `json:"edgeRegions,omitempty"`
-	EdgeRuntime                string                 `json:"edgeRuntime,omitempty"`
-	I18n                       *I18nConfig            `json:"i18n,omitempty"`
-	AnalyticsId                string                 `json:"analyticsId,omitempty"`
-	MdxRs                      bool                   `json:"mdxRs,omitempty"`
+	BasePath                   string              `json:"basePath,omitempty"`
+	Output                     string              `json:"output,omitempty"`
+	Images                     *ImageConfig        `json:"images,omitempty"`
+	ReactStrictMode            bool                `json:"reactStrictMode,omitempty"`
+	PoweredByHeader            bool                `json:"poweredByHeader,omitempty"`
+	TrailingSlash              bool                `json:"trailingSlash,omitempty"`
+	PageExtensions             []string            `json:"pageExtensions,omitempty"`
+	AssetPrefix                string              `json:"assetPrefix,omitempty"`
+	DistDir                    string              `json:"distDir,omitempty"`
+	CleanDistDir               bool                `json:"cleanDistDir,omitempty"`
+	GenerateBuildID            any                 `json:"generateBuildId,omitempty"`
+	OnDemandEntries            map[string]any      `json:"onDemandEntries,omitempty"`
+	CompileOptions             map[string]any      `json:"compileOptions,omitempty"`
+	Headers                    []any               `json:"headers,omitempty"`
+	Redirects                  []any               `json:"redirects,omitempty"`
+	Rewrites                   []any               `json:"rewrites,omitempty"`
+	SkipMiddlewareURLNormalize bool                `json:"skipMiddlewareUrlNormalize,omitempty"`
+	SkipTrailingSlashRedirect  bool                `json:"skipTrailingSlashRedirect,omitempty"`
+	Env                        map[string]string   `json:"env,omitempty"`
+	PublicRuntimeConfig        map[string]any      `json:"publicRuntimeConfig,omitempty"`
+	ServerRuntimeConfig        map[string]any      `json:"serverRuntimeConfig,omitempty"`
+	Compiler                   *CompilerConfig     `json:"compiler,omitempty"`
+	Webpack                    any                 `json:"webpack,omitempty"`
+	Webpack5                   bool                `json:"webpack5,omitempty"`
+	Turbopack                  any                 `json:"turbopack,omitempty"`
+	Experimental               *ExperimentalConfig `json:"experimental,omitempty"`
+	EdgeRegions                []string            `json:"edgeRegions,omitempty"`
+	EdgeRuntime                string              `json:"edgeRuntime,omitempty"`
+	I18n                       *I18nConfig         `json:"i18n,omitempty"`
+	AnalyticsID                string              `json:"analyticsId,omitempty"`
+	MdxRs                      bool                `json:"mdxRs,omitempty"`
 }
 
 type CompilerConfig struct {
-	Emotion               interface{} `json:"emotion,omitempty"`
-	ReactRemoveProperties interface{} `json:"reactRemoveProperties,omitempty"`
-	RemoveConsole         interface{} `json:"removeConsole,omitempty"`
-	StyledComponents      interface{} `json:"styledComponents,omitempty"`
-	Relay                 interface{} `json:"relay,omitempty"`
+	Emotion               any `json:"emotion,omitempty"`
+	ReactRemoveProperties any `json:"reactRemoveProperties,omitempty"`
+	RemoveConsole         any `json:"removeConsole,omitempty"`
+	StyledComponents      any `json:"styledComponents,omitempty"`
+	Relay                 any `json:"relay,omitempty"`
 }
 
 type ExperimentalConfig struct {
-	AppDir                            bool                   `json:"appDir,omitempty"`
-	CaseSensitiveRoutes               bool                   `json:"caseSensitiveRoutes,omitempty"`
-	UseDeploymentId                   bool                   `json:"useDeploymentId,omitempty"`
-	UseDeploymentIdServerActions      bool                   `json:"useDeploymentIdServerActions,omitempty"`
-	DeploymentId                      string                 `json:"deploymentId,omitempty"`
-	ServerComponents                  bool                   `json:"serverComponents,omitempty"`
-	ServerActions                     bool                   `json:"serverActions,omitempty"`
-	ServerActionsBodySizeLimit        int                    `json:"serverActionsBodySizeLimit,omitempty"`
-	OptimizeCss                       bool                   `json:"optimizeCss,omitempty"`
-	OptimisticClientCache             bool                   `json:"optimisticClientCache,omitempty"`
-	ClientRouterFilter                bool                   `json:"clientRouterFilter,omitempty"`
-	ClientRouterFilterRedirects       bool                   `json:"clientRouterFilterRedirects,omitempty"`
-	ClientRouterFilterAllowedRate     float64                `json:"clientRouterFilterAllowedRate,omitempty"`
-	ExternalDir                       string                 `json:"externalDir,omitempty"`
-	ExternalMiddlewareRewritesResolve bool                   `json:"externalMiddlewareRewritesResolve,omitempty"`
-	FallbackNodePolyfills             bool                   `json:"fallbackNodePolyfills,omitempty"`
-	ForceSwcTransforms                bool                   `json:"forceSwcTransforms,omitempty"`
-	FullySpecified                    bool                   `json:"fullySpecified,omitempty"`
-	SwcFileReading                    bool                   `json:"swcFileReading,omitempty"`
-	SwcMinify                         bool                   `json:"swcMinify,omitempty"`
-	SwcPlugins                        []interface{}          `json:"swcPlugins,omitempty"`
-	SwcTraceProfiling                 bool                   `json:"swcTraceProfiling,omitempty"`
-	Turbo                             map[string]interface{} `json:"turbo,omitempty"`
-	Turbotrace                        map[string]interface{} `json:"turbotrace,omitempty"`
-	ScrollRestoration                 bool                   `json:"scrollRestoration,omitempty"`
-	NewNextLinkBehavior               bool                   `json:"newNextLinkBehavior,omitempty"`
-	ManualClientBasePath              bool                   `json:"manualClientBasePath,omitempty"`
-	LegacyBrowsers                    bool                   `json:"legacyBrowsers,omitempty"`
-	DisableOptimizedLoading           bool                   `json:"disableOptimizedLoading,omitempty"`
-	GzipSize                          bool                   `json:"gzipSize,omitempty"`
-	SharedPool                        bool                   `json:"sharedPool,omitempty"`
-	WebVitalsAttribution              []string               `json:"webVitalsAttribution,omitempty"`
-	InstrumentationHook               string                 `json:"instrumentationHook,omitempty"`
+	AppDir                            bool           `json:"appDir,omitempty"`
+	CaseSensitiveRoutes               bool           `json:"caseSensitiveRoutes,omitempty"`
+	UseDeploymentID                   bool           `json:"useDeploymentId,omitempty"`
+	UseDeploymentIDServerActions      bool           `json:"useDeploymentIdServerActions,omitempty"`
+	DeploymentID                      string         `json:"deploymentId,omitempty"`
+	ServerComponents                  bool           `json:"serverComponents,omitempty"`
+	ServerActions                     bool           `json:"serverActions,omitempty"`
+	ServerActionsBodySizeLimit        int            `json:"serverActionsBodySizeLimit,omitempty"`
+	OptimizeCSS                       bool           `json:"optimizeCss,omitempty"`
+	OptimisticClientCache             bool           `json:"optimisticClientCache,omitempty"`
+	ClientRouterFilter                bool           `json:"clientRouterFilter,omitempty"`
+	ClientRouterFilterRedirects       bool           `json:"clientRouterFilterRedirects,omitempty"`
+	ClientRouterFilterAllowedRate     float64        `json:"clientRouterFilterAllowedRate,omitempty"`
+	ExternalDir                       string         `json:"externalDir,omitempty"`
+	ExternalMiddlewareRewritesResolve bool           `json:"externalMiddlewareRewritesResolve,omitempty"`
+	FallbackNodePolyfills             bool           `json:"fallbackNodePolyfills,omitempty"`
+	ForceSwcTransforms                bool           `json:"forceSwcTransforms,omitempty"`
+	FullySpecified                    bool           `json:"fullySpecified,omitempty"`
+	SwcFileReading                    bool           `json:"swcFileReading,omitempty"`
+	SwcMinify                         bool           `json:"swcMinify,omitempty"`
+	SwcPlugins                        []any          `json:"swcPlugins,omitempty"`
+	SwcTraceProfiling                 bool           `json:"swcTraceProfiling,omitempty"`
+	Turbo                             map[string]any `json:"turbo,omitempty"`
+	Turbotrace                        map[string]any `json:"turbotrace,omitempty"`
+	ScrollRestoration                 bool           `json:"scrollRestoration,omitempty"`
+	NewNextLinkBehavior               bool           `json:"newNextLinkBehavior,omitempty"`
+	ManualClientBasePath              bool           `json:"manualClientBasePath,omitempty"`
+	LegacyBrowsers                    bool           `json:"legacyBrowsers,omitempty"`
+	DisableOptimizedLoading           bool           `json:"disableOptimizedLoading,omitempty"`
+	GzipSize                          bool           `json:"gzipSize,omitempty"`
+	SharedPool                        bool           `json:"sharedPool,omitempty"`
+	WebVitalsAttribution              []string       `json:"webVitalsAttribution,omitempty"`
+	InstrumentationHook               string         `json:"instrumentationHook,omitempty"`
 }
 
 type ImageConfig struct {
@@ -242,8 +242,8 @@ type RouteInfo struct {
 	DynamicRoutes    []string          `json:"dynamic_routes"`
 	SSGRoutes        map[string]string `json:"ssg_routes"`
 	SSRRoutes        []string          `json:"ssr_routes"`
-	ISRRoutes        map[string]string `json:"isr_routes"` // Route -> HTML File Path
-	ISRDetail        []ISRRoute        `json:"isr_detail"` // Extended tagging info for ISR
+	ISRRoutes        map[string]string `json:"isr_routes"` // Route -> HTML File Path.
+	ISRDetail        []ISRRoute        `json:"isr_detail"` // Extended tagging info for ISR.
 	APIRoutes        []string          `json:"api_routes"`
 	FallbackRoutes   map[string]string `json:"fallback_routes"`
 	MiddlewareRoutes []string          `json:"middleware_routes"`

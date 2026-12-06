@@ -12,103 +12,208 @@ import (
 	"github.com/aynaash/nextdeploy/shared/sensitive"
 )
 
+// secretsStoreKind is the plan / resource-state kind for a Secrets Store.
+const secretsStoreKind = "secrets_store"
+
+var (
+	// errSecretsStoreNameRequired is returned for a store declared without a name.
+	errSecretsStoreNameRequired = errors.New("secrets_store: name is required")
+	// errSecretsStoreSecretEmpty is returned when a declared secret's source
+	// env var has no value in the environment or the local secret files.
+	errSecretsStoreSecretEmpty = errors.New("is empty")
+)
+
+// secretsStoreListResponse is the body of GET .../secrets_store/stores.
+type secretsStoreListResponse struct {
+	Success bool                `json:"success"`
+	Result  []secretsStoreEntry `json:"result"`
+}
+
+// secretsStoreEntry is one store in a list response.
+type secretsStoreEntry struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// secretsStoreCreateRequest is the body of POST .../secrets_store/stores.
+type secretsStoreCreateRequest struct {
+	Name string `json:"name"`
+}
+
+// secretsStoreCreateResponse is the response to a store create.
+type secretsStoreCreateResponse struct {
+	Result secretsStoreCreateResult `json:"result"`
+}
+
+// secretsStoreCreateResult carries the new store's ID.
+type secretsStoreCreateResult struct {
+	ID string `json:"id"`
+}
+
+// secretsStoreSecret is one entry of the bulk secret upsert body.
+type secretsStoreSecret struct {
+	Name   string   `json:"name"`
+	Value  string   `json:"value"`
+	Scopes []string `json:"scopes"`
+}
+
+// findSecretsStoreID returns the ID of the store named name, or "" if there
+// is none (or the account has no Secrets Store access, which reports 404).
 func (p *CloudflareProvider) findSecretsStoreID(ctx context.Context, name string) (string, error) {
-	var resp struct {
-		Success bool `json:"success"`
-		Result  []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"result"`
-	}
+	var resp secretsStoreListResponse
+
 	path := fmt.Sprintf("/accounts/%s/secrets_store/stores", p.accountID)
-	if err := p.cf.Get(ctx, path, nil, &resp); err != nil {
+
+	err := p.cf.Get(ctx, path, nil, &resp)
+	if err != nil {
 		if isCFNotFound(err) {
 			return "", nil
 		}
-		return "", err
+
+		return "", fmt.Errorf("GET %s: %w", path, err)
 	}
-	for _, s := range resp.Result {
-		if s.Name == name {
-			return s.ID, nil
+
+	for _, store := range resp.Result {
+		if store.Name == name {
+			return store.ID, nil
 		}
 	}
+
 	return "", nil
 }
 
-func (p *CloudflareProvider) planSecretsStore(ctx context.Context, decl config.CFSecretsStoreResource) (PlanItem, error) {
+func (p *CloudflareProvider) planSecretsStore(
+	ctx context.Context, decl config.CFSecretsStoreResource,
+) (PlanItem, error) {
 	if strings.TrimSpace(decl.Name) == "" {
-		return PlanItem{}, errors.New("secrets_store: name is required")
+		return PlanItem{}, errSecretsStoreNameRequired
 	}
-	id, err := p.findSecretsStoreID(ctx, decl.Name)
+
+	storeID, err := p.findSecretsStoreID(ctx, decl.Name)
 	if err != nil {
 		return PlanItem{}, fmt.Errorf("plan secrets_store %q: %w", decl.Name, err)
 	}
+
 	detail := ""
 	if len(decl.Secrets) > 0 {
 		detail = fmt.Sprintf("%d secret(s) synced", len(decl.Secrets))
 	}
-	if id == "" {
-		return PlanItem{Kind: "secrets_store", Name: decl.Name, Action: PlanCreate, Detail: detail}, nil
+
+	if storeID == "" {
+		return PlanItem{Kind: secretsStoreKind, Name: decl.Name, Action: PlanCreate, Detail: detail}, nil
 	}
+
 	if len(decl.Secrets) > 0 {
-		return PlanItem{Kind: "secrets_store", Name: decl.Name, Action: PlanUpdate, Detail: detail}, nil
+		return PlanItem{Kind: secretsStoreKind, Name: decl.Name, Action: PlanUpdate, Detail: detail}, nil
 	}
-	return PlanItem{Kind: "secrets_store", Name: decl.Name, Action: PlanNoOp}, nil
+
+	return PlanItem{Kind: secretsStoreKind, Name: decl.Name, Action: PlanNoOp, Detail: ""}, nil
 }
 
-func (p *CloudflareProvider) ensureSecretsStore(ctx context.Context, cfg *config.NextDeployConfig, decl config.CFSecretsStoreResource) (string, error) {
+// ensureSecretsStore creates the store if it is missing, then upserts every
+// declared secret. Returns the store ID.
+func (p *CloudflareProvider) ensureSecretsStore(
+	ctx context.Context, cfg *config.NextDeployConfig, decl config.CFSecretsStoreResource,
+) (string, error) {
 	if strings.TrimSpace(decl.Name) == "" {
-		return "", errors.New("secrets_store: name is required")
+		return "", errSecretsStoreNameRequired
 	}
-	id, err := p.findSecretsStoreID(ctx, decl.Name)
+
+	storeID, err := p.findSecretsStoreID(ctx, decl.Name)
 	if err != nil {
 		return "", fmt.Errorf("list secrets_store stores: %w", err)
 	}
-	if id == "" {
-		var resp struct {
-			Result struct {
-				ID string `json:"id"`
-			} `json:"result"`
+
+	if storeID == "" {
+		storeID, err = p.createSecretsStore(ctx, decl.Name)
+		if err != nil {
+			return "", err
 		}
-		path := fmt.Sprintf("/accounts/%s/secrets_store/stores", p.accountID)
-		if err := p.cf.Post(ctx, path, map[string]string{"name": decl.Name}, &resp); err != nil {
-			return "", fmt.Errorf("create secrets_store %q: %w", decl.Name, err)
-		}
-		id = resp.Result.ID
-		p.markCreated("secrets_store", decl.Name)
-		p.log.Info("Secrets Store created: %s (id=%s)", decl.Name, id)
 	} else {
-		p.log.Info("Secrets Store already exists: %s (id=%s)", decl.Name, id)
+		p.log.Info("Secrets Store already exists: %s (id=%s)", decl.Name, storeID)
 	}
 
-	if len(decl.Secrets) > 0 {
-		localSecrets, _ := core.LoadLocalSecrets(cfg)
-		var batch []map[string]any
-		for secretName, envVar := range decl.Secrets {
-			val := strings.TrimSpace(os.Getenv(envVar))
-			if val == "" && localSecrets != nil {
-				val = strings.TrimSpace(localSecrets[envVar])
-			}
-			if val == "" {
-				return "", fmt.Errorf("secrets_store %q secret %q: env var %s is empty", decl.Name, secretName, envVar)
-			}
-			sensitive.Register(val)
-			batch = append(batch, map[string]any{
-				"name":   secretName,
-				"value":  val,
-				"scopes": []string{"workers"},
-			})
-		}
-		secretsPath := fmt.Sprintf("/accounts/%s/secrets_store/stores/%s/secrets", p.accountID, id)
-		if err := p.cf.Post(ctx, secretsPath, batch, nil); err != nil {
-			return "", fmt.Errorf("sync secrets to store %q: %w", decl.Name, err)
-		}
-		p.log.Info("Secrets Store %s: synced %d secret(s)", decl.Name, len(batch))
+	if len(decl.Secrets) == 0 {
+		return storeID, nil
 	}
-	return id, nil
+
+	batch, err := p.secretsStoreBatch(ctx, cfg, &decl)
+	if err != nil {
+		return "", err
+	}
+
+	secretsPath := fmt.Sprintf("/accounts/%s/secrets_store/stores/%s/secrets", p.accountID, storeID)
+
+	err = p.cf.Post(ctx, secretsPath, batch, nil)
+	if err != nil {
+		return "", fmt.Errorf("sync secrets to store %q: %w", decl.Name, err)
+	}
+
+	p.log.Info("Secrets Store %s: synced %d secret(s)", decl.Name, len(batch))
+
+	return storeID, nil
 }
 
-func (p *CloudflareProvider) deleteSecretsStore(ctx context.Context, id string) error {
-	path := fmt.Sprintf("/accounts/%s/secrets_store/stores/%s", p.accountID, id)
-	return p.cf.Delete(ctx, path, nil, nil)
+// createSecretsStore creates a store named name and records it as created
+// this run.
+func (p *CloudflareProvider) createSecretsStore(ctx context.Context, name string) (string, error) {
+	var resp secretsStoreCreateResponse
+
+	path := fmt.Sprintf("/accounts/%s/secrets_store/stores", p.accountID)
+
+	err := p.cf.Post(ctx, path, secretsStoreCreateRequest{Name: name}, &resp)
+	if err != nil {
+		return "", fmt.Errorf("create secrets_store %q: %w", name, err)
+	}
+
+	p.markCreated(secretsStoreKind, name)
+	p.log.Info("Secrets Store created: %s (id=%s)", name, resp.Result.ID)
+
+	return resp.Result.ID, nil
+}
+
+// secretsStoreBatch resolves every declared secret (secret name → env var
+// name) to its value: the process environment first, then the project's
+// local secret sources. Every value is registered for log redaction.
+func (p *CloudflareProvider) secretsStoreBatch(
+	ctx context.Context, cfg *config.NextDeployConfig, decl *config.CFSecretsStoreResource,
+) ([]secretsStoreSecret, error) {
+	// Local sources are a fallback only: a value already in the environment
+	// still syncs if they fail to load, so the failure is logged, not fatal.
+	localSecrets, err := core.LoadLocalSecrets(ctx, cfg)
+	if err != nil {
+		p.log.Warn("Secrets Store %s: local secret sources unavailable, using the environment only: %v",
+			decl.Name, err)
+	}
+
+	batch := make([]secretsStoreSecret, 0, len(decl.Secrets))
+
+	for secretName, envVar := range decl.Secrets {
+		val := strings.TrimSpace(os.Getenv(envVar))
+		if val == "" && localSecrets != nil {
+			val = strings.TrimSpace(localSecrets[envVar])
+		}
+
+		if val == "" {
+			return nil, fmt.Errorf("secrets_store %q secret %q: env var %s %w",
+				decl.Name, secretName, envVar, errSecretsStoreSecretEmpty)
+		}
+
+		sensitive.Register(val)
+
+		batch = append(batch, secretsStoreSecret{Name: secretName, Value: val, Scopes: []string{"workers"}})
+	}
+
+	return batch, nil
+}
+
+func (p *CloudflareProvider) deleteSecretsStore(ctx context.Context, storeID string) error {
+	path := fmt.Sprintf("/accounts/%s/secrets_store/stores/%s", p.accountID, storeID)
+
+	err := p.cf.Delete(ctx, path, nil, nil)
+	if err != nil {
+		return fmt.Errorf("delete secrets store %s: %w", storeID, err)
+	}
+
+	return nil
 }

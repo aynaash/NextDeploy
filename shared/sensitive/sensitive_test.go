@@ -16,14 +16,17 @@ func TestRegisterAndScrub(t *testing.T) {
 	if !strings.Contains(got, "short") {
 		t.Fatalf("short value (<%d chars) should not be scrubbed: %q", minRedactLen, got)
 	}
+
 	if strings.Contains(got, "super-secret-token-value") {
 		t.Fatalf("registered secret should be scrubbed: %q", got)
 	}
+
 	if !strings.Contains(got, redaction) {
 		t.Fatalf("expected replacement %q in %q", redaction, got)
 	}
 
 	Clear()
+
 	if after := Scrub("super-secret-token-value"); after != "super-secret-token-value" {
 		t.Fatalf("expected Clear to empty registry, got %q", after)
 	}
@@ -65,14 +68,15 @@ func TestScrub_CommonPatterns(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out := Scrub(tt.in)
-			if strings.Contains(out, tt.secret) {
-				t.Fatalf("secret %q leaked in %q", tt.secret, out)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			out := Scrub(testCase.in)
+			if strings.Contains(out, testCase.secret) {
+				t.Fatalf("secret %q leaked in %q", testCase.secret, out)
 			}
-			if !strings.Contains(out, tt.keep+redaction) {
-				t.Fatalf("got %q, want substring %q", out, tt.keep+redaction)
+
+			if !strings.Contains(out, testCase.keep+redaction) {
+				t.Fatalf("got %q, want substring %q", out, testCase.keep+redaction)
 			}
 		})
 	}
@@ -84,13 +88,19 @@ func TestSafeWriters(t *testing.T) {
 	Register("very-secret-credential")
 
 	var buf bytes.Buffer
-	if _, err := Fprint(&buf, "val=", "very-secret-credential"); err != nil {
+
+	_, err := Fprint(&buf, "val=", "very-secret-credential")
+	if err != nil {
 		t.Fatalf("Fprint: %v", err)
 	}
-	if _, err := Fprintln(&buf, " line=", "very-secret-credential"); err != nil {
+
+	_, err = Fprintln(&buf, " line=", "very-secret-credential")
+	if err != nil {
 		t.Fatalf("Fprintln: %v", err)
 	}
-	if _, err := Fprintf(&buf, "fmt=%s", "very-secret-credential"); err != nil {
+
+	_, err = Fprintf(&buf, "fmt=%s", "very-secret-credential")
+	if err != nil {
 		t.Fatalf("Fprintf: %v", err)
 	}
 
@@ -98,6 +108,7 @@ func TestSafeWriters(t *testing.T) {
 	if strings.Contains(out, "very-secret-credential") {
 		t.Fatalf("secret leaked in writer output: %q", out)
 	}
+
 	if strings.Count(out, redaction) != 3 {
 		t.Fatalf("expected 3 redactions, got %d in %q", strings.Count(out, redaction), out)
 	}

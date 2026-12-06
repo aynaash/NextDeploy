@@ -1,12 +1,49 @@
 package core
 
+// These tests chdir into temp projects and set process env, so they are not
+// parallel.
+
 import (
+	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 )
+
+// configWithFiles returns a config that declares the given secrets files.
+func configWithFiles(paths ...string) *config.NextDeployConfig {
+	var cfg config.NextDeployConfig
+
+	for _, path := range paths {
+		cfg.Secrets.Files = append(cfg.Secrets.Files, config.SecretFile{Path: path, Secret: ""})
+	}
+
+	return &cfg
+}
+
+// clearDopplerEnv makes sure the developer's own shell cannot switch Doppler
+// harvesting on during a test.
+func clearDopplerEnv(t *testing.T) {
+	t.Helper()
+
+	for _, name := range []string{"DOPPLER_PROJECT", "DOPPLER_CONFIG", "DOPPLER_ENVIRONMENT", "DOPPLER_TOKEN"} {
+		t.Setenv(name, "")
+	}
+}
+
+func testLogger() (*shared.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+
+	return shared.New(&buf, "", 0, shared.LevelDebug), &buf
+}
 
 // TestLoadLocalSecrets_Precedence verifies the merge order:
 //
@@ -15,37 +52,34 @@ import (
 // This is the regression net for the YAML-merge fix in deploy.go.
 func TestLoadLocalSecrets_Precedence(t *testing.T) {
 	dir := t.TempDir()
-	chdir(t, dir)
+	t.Chdir(dir)
+	clearDopplerEnv(t)
 
-	// 1. Project-root .env (lowest precedence)
+	// 1. Project-root .env (lowest precedence).
 	writeFile(t, ".env", "FOO=from_dotenv\nSHARED=dotenv_loses\nDOTENV_ONLY=1\n")
 
-	// 2. YAML-declared file (middle precedence)
+	// 2. YAML-declared file (middle precedence).
 	yamlFile := filepath.Join(dir, "secrets.env")
 	writeFile(t, yamlFile, "BAR=from_yaml\nSHARED=yaml_loses\nYAML_ONLY=1\n")
 
-	// 3. Managed JSON store (highest precedence)
-	if err := os.MkdirAll(".nextdeploy", 0o755); err != nil {
+	// 3. Managed JSON store (highest precedence).
+	err := os.MkdirAll(".nextdeploy", 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	writeFile(t, ".nextdeploy/.env", `{
   "BAZ": {"value": "from_managed", "is_encrypted": false},
   "SHARED": {"value": "managed_wins", "is_encrypted": false},
   "MANAGED_ONLY": {"value": "1", "is_encrypted": false}
 }`)
 
-	cfg := &config.NextDeployConfig{
-		Secrets: config.SecretsConfig{
-			Files: []config.SecretFile{{Path: yamlFile}},
-		},
-	}
-
-	got, err := loadLocalSecrets(cfg)
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles("", yamlFile))
 	if err != nil {
-		t.Fatalf("loadLocalSecrets: %v", err)
+		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
 
-	// Precedence checks
+	// Precedence checks.
 	want := map[string]string{
 		"FOO":          "from_dotenv",
 		"BAR":          "from_yaml",
@@ -55,22 +89,23 @@ func TestLoadLocalSecrets_Precedence(t *testing.T) {
 		"YAML_ONLY":    "1",
 		"MANAGED_ONLY": "1",
 	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("key %q: got %q, want %q", k, got[k], v)
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("key %q: got %q, want %q", name, got[name], value)
 		}
 	}
 }
 
 // TestLoadLocalSecrets_NoSources returns an empty map without error.
 func TestLoadLocalSecrets_NoSources(t *testing.T) {
-	dir := t.TempDir()
-	chdir(t, dir)
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
 
-	got, err := loadLocalSecrets(&config.NextDeployConfig{})
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles())
 	if err != nil {
-		t.Fatalf("loadLocalSecrets: %v", err)
+		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
+
 	if len(got) != 0 {
 		t.Errorf("expected empty map, got %d entries", len(got))
 	}
@@ -78,17 +113,62 @@ func TestLoadLocalSecrets_NoSources(t *testing.T) {
 
 // TestLoadLocalSecrets_MissingYamlFile fails loudly (no silent skip).
 func TestLoadLocalSecrets_MissingYamlFile(t *testing.T) {
-	dir := t.TempDir()
-	chdir(t, dir)
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
 
-	cfg := &config.NextDeployConfig{
-		Secrets: config.SecretsConfig{
-			Files: []config.SecretFile{{Path: "does/not/exist.env"}},
-		},
+	_, err := LoadLocalSecrets(t.Context(), configWithFiles("does/not/exist.env"))
+	if err == nil || !strings.Contains(err.Error(), "failed to read secrets file does/not/exist.env") {
+		t.Fatalf("err = %v, want a secrets file error", err)
 	}
-	_, err := loadLocalSecrets(cfg)
-	if err == nil {
-		t.Fatal("expected error for missing YAML-declared file, got nil")
+}
+
+// A corrupt managed store must fail the load rather than be skipped.
+func TestLoadLocalSecrets_CorruptManagedStore(t *testing.T) {
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
+
+	err := os.MkdirAll(".nextdeploy", 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, ".nextdeploy/.env", "{not json")
+
+	_, err = LoadLocalSecrets(t.Context(), configWithFiles())
+	if err == nil || !strings.Contains(err.Error(), "failed to load secrets from") {
+		t.Fatalf("err = %v, want a managed store error", err)
+	}
+}
+
+// A missing .env is the common case and is skipped without a warning, even
+// though envstore now wraps the open error.
+func TestMergeDotenv_MissingIsSilent(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	merged := map[string]string{}
+	log, buf := testLogger()
+	mergeDotenv(merged, log)
+
+	if len(merged) != 0 || strings.Contains(buf.String(), "Failed to read .env") {
+		t.Fatalf("merged=%v log=%s", merged, buf.String())
+	}
+}
+
+// An unreadable .env is reported and skipped, not fatal.
+func TestMergeDotenv_UnreadableIsNonFatal(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	err := os.Mkdir(dotenvFile, 0o750) // A directory cannot be read as a file.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	merged := map[string]string{}
+	log, buf := testLogger()
+	mergeDotenv(merged, log)
+
+	if len(merged) != 0 || !strings.Contains(buf.String(), "Failed to read .env (non-fatal)") {
+		t.Fatalf("merged=%v log=%s", merged, buf.String())
 	}
 }
 
@@ -96,57 +176,267 @@ func TestLoadLocalSecrets_MissingYamlFile(t *testing.T) {
 // a declared secret source that fails to load must be a fatal combination, not
 // a silent empty-set substitution.
 func TestPushSecrets_FailsClosedOnLoadError(t *testing.T) {
-	dir := t.TempDir()
-	chdir(t, dir)
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
 
-	cfg := &config.NextDeployConfig{
-		Secrets: config.SecretsConfig{
-			Files: []config.SecretFile{{Path: "does/not/exist.env"}},
-		},
+	cfg := configWithFiles("does/not/exist.env")
+	if !SecretsDeclared(cfg) {
+		t.Fatal("SecretsDeclared should be true when Secrets.Files is set")
 	}
-	if !secretsDeclared(cfg) {
-		t.Fatal("secretsDeclared should be true when Secrets.Files is set")
-	}
-	if _, err := loadLocalSecrets(cfg); err == nil {
-		t.Fatal("loadLocalSecrets should error on an unreadable declared file")
+
+	_, err := LoadLocalSecrets(t.Context(), cfg)
+	if err == nil {
+		t.Fatal("LoadLocalSecrets should error on an unreadable declared file")
 	}
 	// declared==true AND load error ⇒ pushSecrets returns the fatal error.
 }
 
-// S1 — secretsDeclared is true only when a secret source is configured.
+// S1 — SecretsDeclared is true only when a secret source is configured.
 func TestSecretsDeclared(t *testing.T) {
-	if secretsDeclared(nil) {
+	t.Chdir(t.TempDir())
+
+	if SecretsDeclared(nil) {
 		t.Error("nil config declares no secrets")
 	}
-	if secretsDeclared(&config.NextDeployConfig{}) {
+
+	if SecretsDeclared(configWithFiles()) {
 		t.Error("empty config declares no secrets")
 	}
-	withFiles := &config.NextDeployConfig{Secrets: config.SecretsConfig{Files: []config.SecretFile{{}}}}
-	if !secretsDeclared(withFiles) {
+
+	if !SecretsDeclared(configWithFiles("")) {
 		t.Error("Secrets.Files should count as declared")
 	}
-	withDoppler := &config.NextDeployConfig{Secrets: config.SecretsConfig{Doppler: &config.DopplerConfig{}}}
-	if !secretsDeclared(withDoppler) {
+
+	withDoppler := configWithFiles()
+	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false}
+
+	if !SecretsDeclared(withDoppler) {
 		t.Error("Secrets.Doppler should count as declared")
+	}
+
+	withVault := configWithFiles()
+	withVault.Secrets.Vault = new(config.VaultConfig)
+
+	if !SecretsDeclared(withVault) {
+		t.Error("Secrets.Vault should count as declared")
+	}
+
+	writeFile(t, managedStorePath(), "{}")
+
+	if !SecretsDeclared(configWithFiles()) {
+		t.Error("a managed store on disk should count as declared")
 	}
 }
 
-// chdir switches CWD for the duration of a test, restoring on cleanup.
-func chdir(t *testing.T, dir string) {
+func TestDopplerSource(t *testing.T) {
+	optIn := configWithFiles()
+	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true}
+
+	cases := []struct {
+		name string
+		env  map[string]string
+		cfg  *config.NextDeployConfig
+		want string
+	}{
+		{"inactive", map[string]string{}, configWithFiles(), ""},
+		{"nil config", map[string]string{}, nil, ""},
+		{
+			"project and config",
+			map[string]string{"DOPPLER_PROJECT": "shop", "DOPPLER_CONFIG": "prd"},
+			nil,
+			"doppler run: project=shop config=prd",
+		},
+		{"token only", map[string]string{"DOPPLER_TOKEN": "dp.st.x"}, nil, "doppler run"},
+		{"environment only", map[string]string{"DOPPLER_ENVIRONMENT": "prd"}, optIn, "doppler run"},
+		{"config opt-in", map[string]string{}, optIn, "config opt-in"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := dopplerSource(testCase.cfg, func(name string) string { return testCase.env[name] })
+			if got != testCase.want {
+				t.Fatalf("dopplerSource = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestFilterAllowlisted(t *testing.T) {
+	env := map[string]string{"API_KEY": "k", "DOPPLER_TOKEN": "t", "WAYLAND_DISPLAY": "w"}
+	allowlist := map[string]struct{}{"API_KEY": {}, "DOPPLER_TOKEN": {}, "NOT_SET": {}}
+
+	got := filterAllowlisted(env, allowlist)
+	if len(got) != 1 || got["API_KEY"] != "k" {
+		t.Fatalf("filterAllowlisted = %v, want only API_KEY", got)
+	}
+}
+
+func TestParseDopplerKeys(t *testing.T) {
+	keys, err := parseDopplerKeys([]byte(`{"API_KEY":{"computed":"x"},"DB_URL":{}}`))
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("keys=%v err=%v", keys, err)
+	}
+
+	_, err = parseDopplerKeys([]byte(`{}`))
+	if !errors.Is(err, errDopplerNoKeys) {
+		t.Fatalf("empty: err = %v, want errDopplerNoKeys", err)
+	}
+
+	_, err = parseDopplerKeys([]byte(`[1,2]`))
+	if err == nil || !strings.Contains(err.Error(), "parse doppler json") {
+		t.Fatalf("bad json: err = %v", err)
+	}
+}
+
+func TestEnvSliceToMap(t *testing.T) {
+	got := envSliceToMap([]string{"A=1", "B=x=y", "=hidden", "NOEQUALS", "EMPTY="})
+
+	want := map[string]string{"A": "1", "B": "x=y", "EMPTY": ""}
+	if len(got) != len(want) {
+		t.Fatalf("envSliceToMap = %v, want %v", got, want)
+	}
+
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s = %q, want %q", name, got[name], value)
+		}
+	}
+}
+
+// fakeDoppler puts a `doppler` script on PATH that prints stdout and exits
+// with code, standing in for the real CLI.
+func fakeDoppler(t *testing.T, stdout string, code int) {
 	t.Helper()
-	prev, err := os.Getwd()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake doppler CLI is a shell script")
+	}
+
+	dir := t.TempDir()
+	outFile := filepath.Join(dir, "out.json")
+	writeFile(t, outFile, stdout)
+
+	// PATH holds only this dir, so the script calls cat by absolute path.
+	script := "#!/bin/sh\n/bin/cat '" + outFile + "'\nexit " + strconv.Itoa(code) + "\n"
+
+	err := os.WriteFile(filepath.Join(dir, "doppler"), []byte(script), 0o700) // #nosec G306 -- test helper must be executable.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
+
+	t.Setenv("PATH", dir)
+}
+
+func TestHarvestDopplerEnv(t *testing.T) {
+	t.Run("inactive", func(t *testing.T) {
+		clearDopplerEnv(t)
+
+		log, _ := testLogger()
+
+		got, source := harvestDopplerEnv(context.Background(), configWithFiles(), log)
+		if got != nil || source != "" {
+			t.Fatalf("got %v, %q; want nothing", got, source)
+		}
+	})
+
+	t.Run("allowlisted vars only", func(t *testing.T) {
+		clearDopplerEnv(t)
+		t.Setenv("DOPPLER_PROJECT", "shop")
+		t.Setenv("DOPPLER_CONFIG", "prd")
+		t.Setenv("API_KEY", "secret-value")
+		t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+		fakeDoppler(t, `{"API_KEY":{},"DOPPLER_PROJECT":{}}`, 0)
+
+		log, _ := testLogger()
+
+		got, source := harvestDopplerEnv(context.Background(), configWithFiles(), log)
+		if source != "doppler run: project=shop config=prd" {
+			t.Fatalf("source = %q", source)
+		}
+
+		if len(got) != 1 || got["API_KEY"] != "secret-value" {
+			t.Fatalf("harvested %v, want only API_KEY", got)
+		}
+	})
+
+	t.Run("cli fails", func(t *testing.T) {
+		clearDopplerEnv(t)
+		t.Setenv("DOPPLER_TOKEN", "dp.st.x")
+		fakeDoppler(t, "", 1)
+
+		log, buf := testLogger()
+
+		got, source := harvestDopplerEnv(context.Background(), configWithFiles(), log)
+		if got != nil || source != "doppler run" || !strings.Contains(buf.String(), "NOT harvesting") {
+			t.Fatalf("got %v, %q, log %s", got, source, buf.String())
+		}
+	})
+
+	t.Run("cli missing", func(t *testing.T) {
+		clearDopplerEnv(t)
+		t.Setenv("DOPPLER_TOKEN", "dp.st.x")
+		t.Setenv("PATH", t.TempDir())
+
+		_, err := dopplerKeyAllowlist(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "doppler CLI not on PATH") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+// Doppler secrets land between declared files and the managed store.
+func TestLoadLocalSecrets_WithDoppler(t *testing.T) {
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
+	t.Setenv("DOPPLER_TOKEN", "dp.st.x")
+	t.Setenv("FROM_DOPPLER", "yes")
+	fakeDoppler(t, `{"FROM_DOPPLER":{}}`, 0)
+
+	writeFile(t, ".env", "FROM_DOPPLER=dotenv_loses\n")
+
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles())
+	if err != nil {
+		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chdir(prev) })
+
+	if got["FROM_DOPPLER"] != "yes" {
+		t.Fatalf("FROM_DOPPLER = %q, want yes", got["FROM_DOPPLER"])
+	}
+}
+
+// A canceled ctx stops the `doppler secrets` subprocess, so Doppler-only
+// values are not harvested and the lower-precedence .env value stays.
+func TestLoadLocalSecrets_CanceledContextSkipsDoppler(t *testing.T) {
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
+	t.Setenv("DOPPLER_TOKEN", "dp.st.x")
+	t.Setenv("FROM_DOPPLER", "yes")
+	fakeDoppler(t, `{"FROM_DOPPLER":{}}`, 0)
+
+	writeFile(t, ".env", "FROM_DOPPLER=dotenv_kept\n")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	got, err := LoadLocalSecrets(ctx, configWithFiles())
+	if err != nil {
+		t.Fatalf("LoadLocalSecrets: %v", err)
+	}
+
+	if got["FROM_DOPPLER"] != "dotenv_kept" {
+		t.Fatalf("FROM_DOPPLER = %q, want dotenv_kept (doppler must not run on a canceled ctx)", got["FROM_DOPPLER"])
+	}
 }
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+
+	err := os.MkdirAll(filepath.Dir(path), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 }

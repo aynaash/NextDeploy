@@ -21,8 +21,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,18 +40,34 @@ const (
 	disabledMarker = "telemetry-disabled"
 	noticeMarker   = "telemetry-notice"
 	idFile         = "telemetry-id"
+
+	// configDirPerm and configFilePerm keep the telemetry ID and markers
+	// private to the current user.
+	configDirPerm  = 0o700
+	configFilePerm = 0o600
+
+	// idBytes is the number of random bytes in an install ID or nonce.
+	idBytes = 16
+
+	targetCloudflare = "cloudflare"
+	targetAWS        = "aws"
+	targetVPS        = "vps"
+	targetOther      = "other"
 )
+
+// errBadEndpoint means NEXTDEPLOY_TELEMETRY_URL is not an absolute http(s) URL.
+var errBadEndpoint = errors.New("telemetry endpoint must be an absolute http(s) URL")
 
 // Event is the entire telemetry payload. Anonymous by construction.
 type Event struct {
-	ID      string `json:"id"`      // random per-install UUID — not identifying
-	Event   string `json:"event"`   // e.g. "ship.success"
-	Target  string `json:"target"`  // vps | aws | cloudflare | other
-	Version string `json:"version"` // nextdeploy version
-	OS      string `json:"os"`      // runtime.GOOS
-	Arch    string `json:"arch"`    // runtime.GOARCH
-	TS      int64  `json:"ts"`      // unix seconds
-	Nonce   string `json:"nonce"`   // random per-event — replay protection / dedup
+	ID      string `json:"id"`      // random per-install UUID — not identifying.
+	Event   string `json:"event"`   // e.g. "ship.success".
+	Target  string `json:"target"`  // vps | aws | cloudflare | other.
+	Version string `json:"version"` // nextdeploy version.
+	OS      string `json:"os"`      // runtime.GOOS.
+	Arch    string `json:"arch"`    // runtime.GOARCH.
+	TS      int64  `json:"ts"`      // unix seconds.
+	Nonce   string `json:"nonce"`   // random per-event — replay protection / dedup.
 }
 
 // signingKeyB64 is a base64-encoded Ed25519 private key (seed or full key),
@@ -59,7 +78,7 @@ type Event struct {
 // It is intentionally absent from the source tree (it ships only inside
 // official release binaries). Builds without it send unsigned events, which the
 // server is expected to reject — so only official builds increment the counter.
-var signingKeyB64 string
+var signingKeyB64 string //nolint:gochecknoglobals // set by -ldflags -X at release build time; must be a package var
 
 // canonical is the exact byte sequence that gets signed/verified. It is derived
 // from the typed fields (not the raw JSON) so client and server agree
@@ -71,15 +90,18 @@ func canonical(ev *Event) string {
 
 // sign returns an Ed25519 signature over the canonical message, base64-encoded,
 // or "" if no signing key is built in.
-func sign(ev *Event) string {
+func sign(event *Event) string {
 	if signingKeyB64 == "" {
 		return ""
 	}
+
 	raw, err := base64.StdEncoding.DecodeString(signingKeyB64)
 	if err != nil {
 		return ""
 	}
+
 	var priv ed25519.PrivateKey
+
 	switch len(raw) {
 	case ed25519.SeedSize:
 		priv = ed25519.NewKeyFromSeed(raw)
@@ -88,7 +110,8 @@ func sign(ev *Event) string {
 	default:
 		return ""
 	}
-	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(canonical(ev))))
+
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(canonical(event))))
 }
 
 // RecordShipSuccess reports one successful deploy. It resolves opt-out, prints
@@ -98,8 +121,10 @@ func RecordShipSuccess(target, version string) {
 	if !Enabled() {
 		return
 	}
+
 	maybePrintNotice()
-	send(&Event{
+
+	sendErr := send(&Event{
 		ID:      installID(),
 		Event:   "ship.success",
 		Target:  normalizeTarget(target),
@@ -109,6 +134,9 @@ func RecordShipSuccess(target, version string) {
 		TS:      time.Now().Unix(),
 		Nonce:   randomID(),
 	})
+	if sendErr != nil {
+		return // telemetry must never affect a deploy.
+	}
 }
 
 // Enabled reports whether telemetry should run. Opt-out model: on unless the
@@ -118,16 +146,20 @@ func Enabled() bool {
 	case "1", "true", "yes":
 		return false
 	}
+
 	switch strings.ToLower(os.Getenv("NEXTDEPLOY_TELEMETRY")) {
 	case "0", "false", "off", "no":
 		return false
 	}
-	if dir, err := configDir(); err == nil {
-		if _, err := os.Stat(filepath.Join(dir, disabledMarker)); err == nil {
-			return false
-		}
+
+	dir, err := configDir()
+	if err != nil {
+		return true
 	}
-	return true
+
+	_, statErr := os.Stat(filepath.Join(dir, disabledMarker))
+
+	return statErr != nil
 }
 
 // Disable writes the local opt-out marker.
@@ -136,10 +168,8 @@ func Disable() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, disabledMarker), []byte("disabled\n"), 0o600)
+
+	return writePrivateFile(dir, disabledMarker, []byte("disabled\n"))
 }
 
 // Enable removes the local opt-out marker (no-op if absent).
@@ -148,9 +178,28 @@ func Enable() error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, disabledMarker)); err != nil && !os.IsNotExist(err) {
-		return err
+
+	err = os.Remove(filepath.Join(dir, disabledMarker))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove telemetry opt-out marker: %w", err)
 	}
+
+	return nil
+}
+
+// writePrivateFile creates dir (0700) if needed and writes name inside it with
+// 0600 permissions.
+func writePrivateFile(dir, name string, data []byte) error {
+	err := os.MkdirAll(dir, configDirPerm)
+	if err != nil {
+		return fmt.Errorf("create telemetry config dir: %w", err)
+	}
+
+	err = os.WriteFile(filepath.Join(dir, name), data, configFilePerm)
+	if err != nil {
+		return fmt.Errorf("write telemetry file %s: %w", name, err)
+	}
+
 	return nil
 }
 
@@ -159,27 +208,29 @@ func StatusLine() string {
 	if Enabled() {
 		return "telemetry is ON (anonymous). Disable with: nextdeploy telemetry off"
 	}
+
 	return "telemetry is OFF."
 }
 
 func normalizeTarget(target string) string {
 	switch strings.ToLower(strings.TrimSpace(target)) {
-	case "cloudflare", "cf":
-		return "cloudflare"
-	case "aws", "aws_lambda", "lambda":
-		return "aws"
-	case "vps":
-		return "vps"
+	case targetCloudflare, "cf":
+		return targetCloudflare
+	case targetAWS, "aws_lambda", "lambda":
+		return targetAWS
+	case targetVPS:
+		return targetVPS
 	default:
-		return "other"
+		return targetOther
 	}
 }
 
 func configDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("locate user config dir: %w", err)
 	}
+
 	return filepath.Join(dir, "nextdeploy"), nil
 }
 
@@ -190,25 +241,34 @@ func installID() string {
 	if err != nil {
 		return randomID()
 	}
-	path := filepath.Join(dir, idFile)
-	if b, err := os.ReadFile(path); err == nil {
-		if id := strings.TrimSpace(string(b)); id != "" {
-			return id
+
+	stored, readErr := os.ReadFile(filepath.Clean(filepath.Join(dir, idFile)))
+	if readErr == nil {
+		existing := strings.TrimSpace(string(stored))
+		if existing != "" {
+			return existing
 		}
 	}
-	id := randomID()
-	if err := os.MkdirAll(dir, 0o700); err == nil {
-		_ = os.WriteFile(path, []byte(id), 0o600)
+
+	fresh := randomID()
+
+	writeErr := writePrivateFile(dir, idFile, []byte(fresh))
+	if writeErr != nil {
+		return fresh // not persisted; a fresh random ID is still anonymous.
 	}
-	return id
+
+	return fresh
 }
 
 func randomID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	buf := make([]byte, idBytes)
+
+	_, err := rand.Read(buf)
+	if err != nil {
 		return "unknown"
 	}
-	return hex.EncodeToString(b)
+
+	return hex.EncodeToString(buf)
 }
 
 const noticeText = `
@@ -223,39 +283,80 @@ func maybePrintNotice() {
 	if err != nil {
 		return
 	}
-	marker := filepath.Join(dir, noticeMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return // already shown
+
+	_, statErr := os.Stat(filepath.Join(dir, noticeMarker))
+	if statErr == nil {
+		return // already shown.
 	}
+
 	fmt.Fprint(os.Stderr, noticeText)
-	if err := os.MkdirAll(dir, 0o700); err == nil {
-		_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+
+	writeErr := writePrivateFile(dir, noticeMarker, []byte(time.Now().UTC().Format(time.RFC3339)))
+	if writeErr != nil {
+		return // marker not saved; the notice shows again next time.
 	}
 }
 
-func send(ev *Event) {
-	body, err := json.Marshal(ev)
+// send posts the event to the telemetry endpoint. Callers ignore the error;
+// it exists so tests can see why a send did not happen.
+func send(event *Event) error {
+	body, err := json.Marshal(event)
 	if err != nil {
-		return
+		return fmt.Errorf("marshal telemetry event: %w", err)
 	}
-	endpoint := os.Getenv("NEXTDEPLOY_TELEMETRY_URL")
-	if endpoint == "" {
-		endpoint = defaultEndpoint
+
+	endpoint, err := telemetryEndpoint()
+	if err != nil {
+		return err
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body)) // #nosec G107 -- telemetry endpoint, intentionally overridable via env
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return
+		return fmt.Errorf("build telemetry request: %w", err)
 	}
+
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "nextdeploy-telemetry/"+ev.Version)
-	if sig := sign(ev); sig != "" {
-		req.Header.Set("X-NextDeploy-Signature", "ed25519="+sig)
+	req.Header.Set("User-Agent", "nextdeploy-telemetry/"+event.Version)
+
+	sig := sign(event)
+	if sig != "" {
+		req.Header.Set("X-Nextdeploy-Signature", "ed25519="+sig)
 	}
-	resp, err := http.DefaultClient.Do(req)
+
+	client := &http.Client{Timeout: sendTimeout}
+
+	resp, err := client.Do(req)
 	if err != nil {
-		return
+		return fmt.Errorf("post telemetry event: %w", err)
 	}
-	_ = resp.Body.Close()
+
+	err = resp.Body.Close()
+	if err != nil {
+		return fmt.Errorf("close telemetry response: %w", err)
+	}
+
+	return nil
+}
+
+// telemetryEndpoint returns NEXTDEPLOY_TELEMETRY_URL when set, else the
+// default. Only absolute http(s) URLs are accepted.
+func telemetryEndpoint() (string, error) {
+	endpoint := os.Getenv("NEXTDEPLOY_TELEMETRY_URL")
+	if endpoint == "" {
+		return defaultEndpoint, nil
+	}
+
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return "", fmt.Errorf("parse NEXTDEPLOY_TELEMETRY_URL: %w", err)
+	}
+
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("%w: %q", errBadEndpoint, endpoint)
+	}
+
+	return endpoint, nil
 }

@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -10,537 +11,634 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsConfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	"github.com/aws/aws-sdk-go-v2/service/cloudfront"
-	cfTypes "github.com/aws/aws-sdk-go-v2/service/cloudfront/types"
+	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudfront/types"
 
-	cfgTypes "github.com/aynaash/nextdeploy/shared/config"
+	cfgtypes "github.com/aynaash/nextdeploy/shared/config"
+)
+
+const (
+	// Origin IDs inside the managed distribution.
+	cfS3OriginID     = "S3Assets"
+	cfLambdaOriginID = "LambdaCompute"
+	cfImgOptOriginID = "LambdaImgOpt"
+
+	// Lambda function URL origins only speak HTTPS; the HTTP port is unused
+	// but CloudFront requires one.
+	cfOriginHTTPPort         int32 = 80
+	cfOriginHTTPSPort        int32 = 443
+	cfOriginKeepaliveSeconds int32 = 5
+
+	// cfPlaceholderDistributionID is the example ID shipped in sample configs.
+	cfPlaceholderDistributionID = "E1234567890ABC"
+	// cfDistributionStatusDeployed is the status a distribution settles in.
+	cfDistributionStatusDeployed = "Deployed"
+	// cfDeployPollInterval and cfDeployPollMaxAttempts bound
+	// waitForCloudFrontDeployed; CloudFront disable can take several minutes.
+	cfDeployPollInterval    = 10 * time.Second
+	cfDeployPollMaxAttempts = 60
+
+	cfOneDaySeconds  int64 = 86400
+	cfOneYearSeconds int64 = 31536000
+	// cfHSTSMaxAgeSeconds is one year, the HSTS preload list minimum.
+	cfHSTSMaxAgeSeconds int32 = 31536000
+
+	// Fallback IDs of the AWS managed cache policies, used when discovery fails.
+	cfCachingOptimizedFallbackID = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+	cfCachingDisabledFallbackID  = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+
+	cfCachingOptimizedPolicyName = "Managed-CachingOptimized"
+	cfCachingDisabledPolicyName  = "Managed-CachingDisabled"
+	cfAllViewerPolicyName        = "Managed-AllViewerExceptHostHeader"
+	cfSSRCachePolicyName         = "NextDeploy-SSR-RespectOriginCC-v1"
+	cfImageCachePolicyName       = "NextDeploy-NextImage-Cache-v1"
+	cfSecurityHeadersPolicyName  = "NextDeploy-Strict-Security-Headers-v2"
+
+	cfS3OACName     = "nextdeploy-s3-oac"
+	cfLambdaOACName = "nextdeploy-lambda-oac"
+
+	// cfStrictContentSecurityPolicy is the CSP header value sent by the
+	// security headers policy. It is split only to keep lines short; the
+	// bytes are pinned by TestCloudFrontStrictContentSecurityPolicyBytes.
+	cfStrictContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self' https:;"
+)
+
+var (
+	errCloudFrontDeployWaitTimedOut = errors.New("timed out waiting for CloudFront distribution")
+	errCloudFrontPolicyNotFound     = errors.New("not found")
 )
 
 var cfDistributionIDPattern = regexp.MustCompile(`^E[A-Z0-9]{10,14}$`)
 
-func isPlaceholderDistributionID(id string) bool {
-	return id == "E1234567890ABC" || !cfDistributionIDPattern.MatchString(id)
+// cloudFrontCachePolicyAPI finds and creates cache policies.
+type cloudFrontCachePolicyAPI interface {
+	ListCachePolicies(
+		ctx context.Context, params *cloudfront.ListCachePoliciesInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.ListCachePoliciesOutput, error)
+	CreateCachePolicy(
+		ctx context.Context, params *cloudfront.CreateCachePolicyInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.CreateCachePolicyOutput, error)
 }
 
-func (p *AWSProvider) ensureCloudFrontDistributionExists(ctx context.Context, sCfg *cfgTypes.ServerlessConfig, bucketName, functionUrl, imgOptUrl, domain string) (string, error) {
+// cloudFrontOriginRequestPolicyLister finds origin request policies.
+type cloudFrontOriginRequestPolicyLister interface {
+	ListOriginRequestPolicies(
+		ctx context.Context, params *cloudfront.ListOriginRequestPoliciesInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.ListOriginRequestPoliciesOutput, error)
+}
+
+// cloudFrontResponseHeadersPolicyAPI finds and creates response headers
+// policies.
+type cloudFrontResponseHeadersPolicyAPI interface {
+	ListResponseHeadersPolicies(
+		ctx context.Context, params *cloudfront.ListResponseHeadersPoliciesInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.ListResponseHeadersPoliciesOutput, error)
+	CreateResponseHeadersPolicy(
+		ctx context.Context, params *cloudfront.CreateResponseHeadersPolicyInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.CreateResponseHeadersPolicyOutput, error)
+}
+
+// cloudFrontPolicyAPI is everything resolveCloudFrontPolicies needs.
+type cloudFrontPolicyAPI interface {
+	cloudFrontCachePolicyAPI
+	cloudFrontOriginRequestPolicyLister
+	cloudFrontResponseHeadersPolicyAPI
+}
+
+// cloudFrontOACAPI finds and creates Origin Access Controls.
+type cloudFrontOACAPI interface {
+	ListOriginAccessControls(
+		ctx context.Context, params *cloudfront.ListOriginAccessControlsInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.ListOriginAccessControlsOutput, error)
+	CreateOriginAccessControl(
+		ctx context.Context, params *cloudfront.CreateOriginAccessControlInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.CreateOriginAccessControlOutput, error)
+}
+
+// cloudFrontSetupAPI is everything prepareDistributionSettings needs.
+type cloudFrontSetupAPI interface {
+	cloudFrontPolicyAPI
+	cloudFrontOACAPI
+}
+
+// cloudFrontDistributionGetter reads one distribution.
+type cloudFrontDistributionGetter interface {
+	GetDistribution(
+		ctx context.Context, params *cloudfront.GetDistributionInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.GetDistributionOutput, error)
+}
+
+// cloudFrontDistributionAPI creates and updates the managed distribution.
+type cloudFrontDistributionAPI interface {
+	cloudFrontDistributionGetter
+	GetDistributionConfig(
+		ctx context.Context, params *cloudfront.GetDistributionConfigInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.GetDistributionConfigOutput, error)
+	UpdateDistribution(
+		ctx context.Context, params *cloudfront.UpdateDistributionInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.UpdateDistributionOutput, error)
+	CreateDistribution(
+		ctx context.Context, params *cloudfront.CreateDistributionInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.CreateDistributionOutput, error)
+}
+
+// cloudFrontDistributionLister lists distributions page by page.
+type cloudFrontDistributionLister interface {
+	ListDistributions(
+		ctx context.Context, params *cloudfront.ListDistributionsInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.ListDistributionsOutput, error)
+}
+
+// cloudFrontInvalidator creates cache invalidations.
+type cloudFrontInvalidator interface {
+	CreateInvalidation(
+		ctx context.Context, params *cloudfront.CreateInvalidationInput, optFns ...func(*cloudfront.Options),
+	) (*cloudfront.CreateInvalidationOutput, error)
+}
+
+// cloudFrontPolicyIDs are the cache, origin request and response headers
+// policies the managed distribution's behaviors point at.
+type cloudFrontPolicyIDs struct {
+	cachingOptimized string
+	ssrCache         string
+	imageCache       string
+	allViewer        string
+	securityHeaders  string
+}
+
+// cloudFrontDistributionSettings is everything applyDistributionConfig needs
+// to know to build or reconcile the managed distribution.
+type cloudFrontDistributionSettings struct {
+	callerRef         string
+	domain            string
+	certARN           string
+	certIssued        bool
+	bucketName        string
+	region            string
+	functionURL       string
+	imgOptURL         string
+	originReadTimeout int32
+	s3OacID           string
+	lambdaOacID       string
+	policies          cloudFrontPolicyIDs
+}
+
+func isPlaceholderDistributionID(id string) bool {
+	return id == cfPlaceholderDistributionID || !cfDistributionIDPattern.MatchString(id)
+}
+
+func (p *AWSProvider) ensureCloudFrontDistributionExists(
+	ctx context.Context, _ *cfgtypes.ServerlessConfig, bucketName, functionURL, imgOptURL, domain string,
+) (string, error) {
 	client := cloudfront.NewFromConfig(p.cfg)
-	callerRef := fmt.Sprintf("nextdeploy-%s", strings.ToLower(bucketName))
 
-	needsLambdaOrigin := functionUrl != ""
-	needsImgOptOrigin := imgOptUrl != ""
-
-	// 1. Ensure Origin Access Control (OAC) for S3
-	oacId, err := p.ensureS3OACExists(ctx, client)
+	settings, err := p.prepareDistributionSettings(ctx, client, bucketName, functionURL, imgOptURL, domain)
 	if err != nil {
-		return "", fmt.Errorf("failed to ensure S3 OAC exists: %w", err)
+		return "", err
 	}
 
-	// 1.5 Ensure Origin Access Control (OAC) for Lambda
-	var lambdaOacId string
-	if needsLambdaOrigin || needsImgOptOrigin {
-		lambdaOacId, err = p.ensureLambdaOACExists(ctx, client)
+	p.log.Info("Checking for existing CloudFront distribution...")
+
+	dists, err := p.findManagedDistributions(ctx, client, settings.callerRef, domain)
+	if err != nil {
+		return "", fmt.Errorf("failed to discover distributions: %w", err)
+	}
+
+	if len(dists) > 0 && dists[0] != "" {
+		return p.updateManagedDistribution(ctx, client, dists[0], settings)
+	}
+
+	return p.createManagedDistribution(ctx, client, settings)
+}
+
+// prepareDistributionSettings ensures the OACs, certificate and policies the
+// distribution depends on and gathers their IDs.
+func (p *AWSProvider) prepareDistributionSettings(
+	ctx context.Context, client cloudFrontSetupAPI, bucketName, functionURL, imgOptURL, domain string,
+) (*cloudFrontDistributionSettings, error) {
+	// 1. Ensure Origin Access Control (OAC) for S3.
+	s3OacID, err := ensureOriginAccessControl(ctx, client, cfS3OACName, cftypes.OriginAccessControlOriginTypesS3)
+	if err != nil {
+		return nil, fmt.Errorf("failed to ensure S3 OAC exists: %w", err)
+	}
+
+	// 1.5 Ensure Origin Access Control (OAC) for Lambda.
+	var lambdaOacID string
+
+	if functionURL != "" || imgOptURL != "" {
+		lambdaOacID, err = ensureOriginAccessControl(
+			ctx, client, cfLambdaOACName, cftypes.OriginAccessControlOriginTypesLambda)
 		if err != nil {
-			return "", fmt.Errorf("failed to ensure Lambda OAC exists: %w", err)
+			return nil, fmt.Errorf("failed to ensure Lambda OAC exists: %w", err)
 		}
 	}
 
-	// Handle custom domain cert
-	var certARN string
-	certIssued := false
-	if domain != "" {
-		certARN, err = p.ensureACMCertificateExists(ctx, domain)
-		if err != nil {
-			p.log.Warn("Failed to ensure ACM certificate for domain %s: %v", domain, err)
-		}
-		certIssued = certARN != "" && p.isCertificateIssued(ctx, certARN)
+	certARN, certIssued := p.resolveDistributionCertificate(ctx, domain)
+
+	policies, err := p.resolveCloudFrontPolicies(ctx, client)
+	if err != nil {
+		return nil, err
 	}
 
+	return &cloudFrontDistributionSettings{
+		callerRef:         "nextdeploy-" + strings.ToLower(bucketName),
+		domain:            domain,
+		certARN:           certARN,
+		certIssued:        certIssued,
+		bucketName:        bucketName,
+		region:            p.cfg.Region,
+		functionURL:       functionURL,
+		imgOptURL:         imgOptURL,
+		originReadTimeout: p.originReadTimeout(),
+		s3OacID:           s3OacID,
+		lambdaOacID:       lambdaOacID,
+		policies:          policies,
+	}, nil
+}
+
+// resolveDistributionCertificate ensures an ACM certificate for a custom
+// domain and reports whether it is issued. No domain means no certificate.
+func (p *AWSProvider) resolveDistributionCertificate(ctx context.Context, domain string) (string, bool) {
+	if domain == "" {
+		return "", false
+	}
+
+	certARN, err := p.ensureACMCertificateExists(ctx, domain)
+	if err != nil {
+		p.log.Warn("Failed to ensure ACM certificate for domain %s: %v", domain, err)
+	}
+
+	return certARN, certARN != "" && p.isCertificateIssued(ctx, certARN)
+}
+
+// resolveCloudFrontPolicies discovers the managed policies and ensures our
+// custom ones, falling back to managed policies where a custom one fails.
+func (p *AWSProvider) resolveCloudFrontPolicies(
+	ctx context.Context, client cloudFrontPolicyAPI,
+) (cloudFrontPolicyIDs, error) {
 	p.log.Info("Discovering CloudFront policy IDs...")
 
-	cachingOptimizedId, err := p.getManagedCachePolicyID(ctx, client, "Managed-CachingOptimized")
+	cachingOptimizedID, err := getManagedCachePolicyID(ctx, client, cfCachingOptimizedPolicyName)
 	if err != nil {
 		p.log.Warn("Failed to find Managed-CachingOptimized, using default: %v", err)
-		cachingOptimizedId = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+
+		cachingOptimizedID = cfCachingOptimizedFallbackID
 	}
 
-	cachingDisabledId, err := p.getManagedCachePolicyID(ctx, client, "Managed-CachingDisabled")
+	cachingDisabledID, err := getManagedCachePolicyID(ctx, client, cfCachingDisabledPolicyName)
 	if err != nil {
 		p.log.Warn("Failed to find Managed-CachingDisabled, using default: %v", err)
-		cachingDisabledId = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+
+		cachingDisabledID = cfCachingDisabledFallbackID
 	}
 
-	allViewerPolicyId, err := p.getManagedOriginRequestPolicyID(ctx, client, "Managed-AllViewerExceptHostHeader")
+	allViewerPolicyID, err := getManagedOriginRequestPolicyID(ctx, client, cfAllViewerPolicyName)
 	if err != nil {
-		return "", fmt.Errorf("failed to discover Managed-AllViewerExceptHostHeader: %w", err)
+		return cloudFrontPolicyIDs{}, fmt.Errorf("failed to discover Managed-AllViewerExceptHostHeader: %w", err)
 	}
 
-	securityHeadersPolicyId, err := p.ensureSecurityResponseHeadersPolicy(ctx, client)
+	securityHeadersPolicyID, err := p.ensureSecurityResponseHeadersPolicy(ctx, client)
 	if err != nil {
 		p.log.Warn("Failed to ensure Security Response Headers Policy, continuing without it: %v", err)
 	}
 
 	// Custom cache policy for /_next/image* — keys on url/w/q query strings
 	// to avoid size collisions (see C7 in REVIEW.md).
-	imageCachePolicyId, err := p.ensureImageCachePolicy(ctx, client)
+	imageCachePolicyID, err := p.ensureImageCachePolicy(ctx, client)
 	if err != nil {
 		p.log.Warn("Failed to ensure Image Cache Policy, falling back to CachingOptimized (sizes may collide): %v", err)
-		imageCachePolicyId = cachingOptimizedId
+
+		imageCachePolicyID = cachingOptimizedID
 	}
 
 	// Custom SSR cache policy that honors origin Cache-Control headers
 	// instead of disabling all SSR caching wholesale (see C18 in REVIEW.md).
-	ssrCachePolicyId, err := p.ensureSSRCachePolicy(ctx, client)
+	ssrCachePolicyID, err := p.ensureSSRCachePolicy(ctx, client)
 	if err != nil {
 		p.log.Warn("Failed to ensure SSR Cache Policy, falling back to CachingDisabled (no SSR cache): %v", err)
-		ssrCachePolicyId = cachingDisabledId
+
+		ssrCachePolicyID = cachingDisabledID
 	}
 
-	p.log.Info("Checking for existing CloudFront distribution...")
-	var existingDistID string
-	dists, err := p.findManagedDistributions(ctx, client, callerRef, domain)
+	return cloudFrontPolicyIDs{
+		cachingOptimized: cachingOptimizedID,
+		ssrCache:         ssrCachePolicyID,
+		imageCache:       imageCachePolicyID,
+		allViewer:        allViewerPolicyID,
+		securityHeaders:  securityHeadersPolicyID,
+	}, nil
+}
+
+// updateManagedDistribution reconciles an existing distribution's config
+// and pushes it only when something changed.
+func (p *AWSProvider) updateManagedDistribution(
+	ctx context.Context, client cloudFrontDistributionAPI, distID string, settings *cloudFrontDistributionSettings,
+) (string, error) {
+	p.log.Info("Existing CloudFront distribution found: %s. Verifying config...", distID)
+
+	getConfig, err := client.GetDistributionConfig(ctx, &cloudfront.GetDistributionConfigInput{
+		Id: aws.String(distID),
+	})
 	if err != nil {
-		return "", fmt.Errorf("failed to discover distributions: %w", err)
+		return "", fmt.Errorf("failed to get distribution config: %w", err)
 	}
 
-	if len(dists) > 0 {
-		existingDistID = dists[0]
-	}
+	distConfig := getConfig.DistributionConfig
+	if applyDistributionConfig(distConfig, settings) {
+		p.log.Info("CloudFront configuration update required, applying changes...")
 
-	if existingDistID != "" {
-		p.log.Info("Existing CloudFront distribution found: %s. Verifying config...", existingDistID)
-
-		getConfig, err := client.GetDistributionConfig(ctx, &cloudfront.GetDistributionConfigInput{
-			Id: aws.String(existingDistID),
+		_, err = client.UpdateDistribution(ctx, &cloudfront.UpdateDistributionInput{
+			Id:                 aws.String(distID),
+			IfMatch:            getConfig.ETag,
+			DistributionConfig: distConfig,
 		})
 		if err != nil {
-			return "", fmt.Errorf("failed to get distribution config: %w", err)
+			return "", fmt.Errorf("failed to update CloudFront distribution: %w", err)
 		}
 
-		distConfig := getConfig.DistributionConfig
-		needsUpdate := p.applyDistributionConfig(ctx, distConfig, callerRef, domain, certARN, oacId, lambdaOacId, cachingOptimizedId, cachingDisabledId, ssrCachePolicyId, imageCachePolicyId, allViewerPolicyId, securityHeadersPolicyId, bucketName, functionUrl, imgOptUrl)
-
-		if needsUpdate {
-			p.log.Info("CloudFront configuration update required, applying changes...")
-			_, err = client.UpdateDistribution(ctx, &cloudfront.UpdateDistributionInput{
-				Id:                 aws.String(existingDistID),
-				IfMatch:            getConfig.ETag,
-				DistributionConfig: distConfig,
-			})
-			if err != nil {
-				return "", fmt.Errorf("failed to update CloudFront distribution: %w", err)
-			}
-			p.log.Info("CloudFront distribution configuration updated successfully.")
-		} else {
-			p.log.Info("CloudFront configuration is already up to date.")
-		}
-
-		// Re-emit DNS guidance even on update branch so users who re-run
-		// `nextdeploy deploy` while their cert is still pending validation
-		// continue to see what records they need to add. See C13 in REVIEW.md.
-		cfDomain := p.lookupDistributionDomain(ctx, client, existingDistID)
-		p.emitDNSGuide(ctx, domain, certARN, cfDomain, certIssued)
-
-		return existingDistID, nil
+		p.log.Info("CloudFront distribution configuration updated successfully.")
+	} else {
+		p.log.Info("CloudFront configuration is already up to date.")
 	}
 
+	// Re-emit DNS guidance even on update branch so users who re-run
+	// `nextdeploy deploy` while their cert is still pending validation
+	// continue to see what records they need to add. See C13 in REVIEW.md.
+	p.emitDNSGuide(ctx, settings, distributionDomainName(ctx, client, distID))
+
+	return distID, nil
+}
+
+// createManagedDistribution creates the distribution from scratch.
+func (p *AWSProvider) createManagedDistribution(
+	ctx context.Context, client cloudFrontDistributionAPI, settings *cloudFrontDistributionSettings,
+) (string, error) {
 	p.log.Info("CloudFront distribution not found, creating one (this may take a few minutes to be fully active)...")
 
-	distConfig := &cfTypes.DistributionConfig{}
-	p.applyDistributionConfig(ctx, distConfig, callerRef, domain, certARN, oacId, lambdaOacId, cachingOptimizedId, cachingDisabledId, ssrCachePolicyId, imageCachePolicyId, allViewerPolicyId, securityHeadersPolicyId, bucketName, functionUrl, imgOptUrl)
+	distConfig := &cftypes.DistributionConfig{}
+	applyDistributionConfig(distConfig, settings)
 
 	createOutput, err := client.CreateDistribution(ctx, &cloudfront.CreateDistributionInput{
 		DistributionConfig: distConfig,
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "CNAMEAlreadyExists") {
-			return "", fmt.Errorf("CNAME conflict: The domain %s is already associated with another CloudFront distribution. "+
-				"Please ensure this domain is not being used by another project in this or another AWS account. "+
-				"Error: %w", domain, err)
-		}
-		return "", fmt.Errorf("failed to create CloudFront distribution: %w", err)
+		return "", cloudFrontCreateDistributionError(settings.domain, err)
 	}
 
-	cfDomain := *createOutput.Distribution.DomainName
-	p.log.Info("CloudFront distribution created: %s (%s)", *createOutput.Distribution.Id, cfDomain)
-	p.emitDNSGuide(ctx, domain, certARN, cfDomain, certIssued)
+	var distID, cfDomain string
+	if createOutput.Distribution != nil {
+		distID = aws.ToString(createOutput.Distribution.Id)
+		cfDomain = aws.ToString(createOutput.Distribution.DomainName)
+	}
 
-	return *createOutput.Distribution.Id, nil
+	p.log.Info("CloudFront distribution created: %s (%s)", distID, cfDomain)
+	p.emitDNSGuide(ctx, settings, cfDomain)
+
+	return distID, nil
 }
 
-// lookupDistributionDomain fetches the *.cloudfront.net domain for an
+// cloudFrontCreateDistributionError explains the common CNAME conflict and
+// wraps anything else.
+func cloudFrontCreateDistributionError(domain string, err error) error {
+	if strings.Contains(err.Error(), "CNAMEAlreadyExists") {
+		return fmt.Errorf("CNAME conflict: The domain %s is already associated with another CloudFront distribution. "+
+			"Please ensure this domain is not being used by another project in this or another AWS account. "+
+			"Error: %w", domain, err)
+	}
+
+	return fmt.Errorf("failed to create CloudFront distribution: %w", err)
+}
+
+// distributionDomainName fetches the *.cloudfront.net domain for an
 // existing distribution. Returns "" on any failure (caller treats it as
 // "we couldn't enrich the DNS guide with the CF host").
-func (p *AWSProvider) lookupDistributionDomain(ctx context.Context, client *cloudfront.Client, distID string) string {
+func distributionDomainName(ctx context.Context, client cloudFrontDistributionGetter, distID string) string {
 	out, err := client.GetDistribution(ctx, &cloudfront.GetDistributionInput{
 		Id: aws.String(distID),
 	})
 	if err != nil || out.Distribution == nil || out.Distribution.DomainName == nil {
 		return ""
 	}
+
 	return *out.Distribution.DomainName
 }
 
 // emitDNSGuide writes/refreshes dns.md and prints the action-required banner.
 // Safe to call from both the create and update branches; no-ops if there is
 // no domain or no cert (i.e. the user is on the default cloudfront.net host).
-func (p *AWSProvider) emitDNSGuide(ctx context.Context, domain, certARN, cfDomain string, certIssued bool) {
-	if domain == "" || certARN == "" {
+func (p *AWSProvider) emitDNSGuide(ctx context.Context, settings *cloudFrontDistributionSettings, cfDomain string) {
+	if settings.domain == "" || settings.certARN == "" {
 		return
 	}
-	acmCfg, err := awsConfig.LoadDefaultConfig(ctx, awsConfig.WithRegion("us-east-1"))
+
+	acmCfg, err := loadACMRegionConfig(ctx)
 	if err != nil {
 		p.log.Warn("Could not load us-east-1 config for DNS guide: %v", err)
+
 		return
 	}
-	acmClient := acm.NewFromConfig(acmCfg)
-	if certIssued {
-		p.writeDNSFileCloudFrontOnly(domain, cfDomain)
+
+	if settings.certIssued {
+		p.writeDNSFileCloudFrontOnly(settings.domain, cfDomain)
+
 		return
 	}
-	p.printDNSValidationRecordsWithCF(ctx, acmClient, certARN, domain, cfDomain)
+
+	p.printDNSValidationRecordsWithCF(ctx, acm.NewFromConfig(acmCfg), settings.certARN, settings.domain, cfDomain)
 }
 
-func (p *AWSProvider) applyDistributionConfig(ctx context.Context, dc *cfTypes.DistributionConfig, callerRef, domain, certARN, s3OacId, lambdaOacId, cachingOptimizedId, cachingDisabledId, ssrCachePolicyId, imageCachePolicyId, allViewerPolicyId, securityHeadersPolicyId, bucketName, functionUrl, imgOptUrl string) bool {
-	_ = cachingDisabledId // discovered by caller for legacy paths; SSR uses ssrCachePolicyId
+// applyDistributionConfig makes distConfig match settings and reports whether
+// anything changed (i.e. whether an UpdateDistribution call is needed).
+func applyDistributionConfig(distConfig *cftypes.DistributionConfig, settings *cloudFrontDistributionSettings) bool {
+	lambdaHost := originHostFromURL(settings.functionURL)
+	imgOptHost := originHostFromURL(settings.imgOptURL)
+
+	changed := applyDistributionIdentity(distConfig, settings.callerRef)
+
+	// 1. Handle Domain Aliases and the viewer certificate.
+	if applyViewerCertificate(distConfig, settings) {
+		changed = true
+	}
+
+	// 3. Handle Origins.
+	if reconcileDistributionOrigins(distConfig, expectedDistributionOrigins(settings, lambdaHost, imgOptHost)) {
+		changed = true
+	}
+
+	// 4. Handle Default Cache Behavior.
+	if reconcileDefaultCacheBehavior(distConfig, newDefaultCacheBehavior(settings, lambdaHost)) {
+		changed = true
+	}
+
+	// 5. Handle Cache Behaviors (for static assets when Lambda is active).
+	if lambdaHost == "" {
+		return clearCacheBehaviors(distConfig) || changed
+	}
+
+	if reconcileCacheBehaviors(distConfig, expectedCacheBehaviors(settings, imgOptHost)) {
+		changed = true
+	}
+
+	return changed
+}
+
+// applyDistributionIdentity sets the caller reference (once), the comment we
+// find the distribution by, and enables it.
+func applyDistributionIdentity(distConfig *cftypes.DistributionConfig, callerRef string) bool {
 	changed := false
 
-	if dc.CallerReference == nil || *dc.CallerReference == "" {
-		dc.CallerReference = aws.String(callerRef)
-		changed = true
-	}
-	if dc.Comment == nil || *dc.Comment != callerRef {
-		dc.Comment = aws.String(callerRef)
-		changed = true
-	}
-	if dc.Enabled == nil || !*dc.Enabled {
-		dc.Enabled = aws.Bool(true)
+	if distConfig.CallerReference == nil || *distConfig.CallerReference == "" {
+		distConfig.CallerReference = aws.String(callerRef)
 		changed = true
 	}
 
-	// 1. Handle Domain Aliases
-	if domain != "" {
-		if certARN != "" && p.isCertificateIssued(ctx, certARN) {
-			// Ensure Aliases
-			found := false
-			if dc.Aliases != nil {
-				if slices.Contains(dc.Aliases.Items, domain) {
-					found = true
-				}
-			}
-			if !found {
-				if dc.Aliases == nil {
-					dc.Aliases = &cfTypes.Aliases{Items: []string{}, Quantity: aws.Int32(0)}
-				}
-				dc.Aliases.Items = append(dc.Aliases.Items, domain)
-				dc.Aliases.Quantity = aws.Int32(int32Len(len(dc.Aliases.Items)))
-				changed = true
-			}
-
-			// Ensure Viewer Certificate
-			if dc.ViewerCertificate == nil || dc.ViewerCertificate.ACMCertificateArn == nil || *dc.ViewerCertificate.ACMCertificateArn != certARN {
-				dc.ViewerCertificate = &cfTypes.ViewerCertificate{
-					ACMCertificateArn:            aws.String(certARN),
-					SSLSupportMethod:             cfTypes.SSLSupportMethodSniOnly,
-					MinimumProtocolVersion:       cfTypes.MinimumProtocolVersionTLSv122021,
-					CloudFrontDefaultCertificate: aws.Bool(false),
-				}
-				changed = true
-			}
-		} else {
-			// If certificate is not issued yet, we keep the default certificate and NO aliases
-			if dc.ViewerCertificate == nil {
-				dc.ViewerCertificate = &cfTypes.ViewerCertificate{
-					CloudFrontDefaultCertificate: aws.Bool(true),
-				}
-				changed = true
-			}
-			// Important: Don't add aliases yet if the cert isn't ready.
-		}
-	} else if dc.ViewerCertificate == nil {
-		dc.ViewerCertificate = &cfTypes.ViewerCertificate{
-			CloudFrontDefaultCertificate: aws.Bool(true),
-		}
+	if distConfig.Comment == nil || *distConfig.Comment != callerRef {
+		distConfig.Comment = aws.String(callerRef)
 		changed = true
 	}
 
-	// 3. Handle Origins
-	s3OriginId := "S3Assets"
-	lambdaOriginId := "LambdaCompute"
-	imgOptOriginId := "LambdaImgOpt"
-	s3Domain := fmt.Sprintf("%s.s3.%s.amazonaws.com", bucketName, p.cfg.Region)
-
-	var lambdaHost string
-	if functionUrl != "" {
-		lambdaHost = strings.TrimPrefix(functionUrl, "https://")
-		lambdaHost = strings.TrimSuffix(lambdaHost, "/")
+	if distConfig.Enabled == nil || !*distConfig.Enabled {
+		distConfig.Enabled = aws.Bool(true)
+		changed = true
 	}
 
-	var imgOptHost string
-	if imgOptUrl != "" {
-		imgOptHost = strings.TrimPrefix(imgOptUrl, "https://")
-		imgOptHost = strings.TrimSuffix(imgOptHost, "/")
+	return changed
+}
+
+// applyViewerCertificate attaches the custom domain and its certificate once
+// the certificate is issued. Until then (or with no custom domain) the
+// distribution keeps the default *.cloudfront.net certificate and NO aliases.
+func applyViewerCertificate(distConfig *cftypes.DistributionConfig, settings *cloudFrontDistributionSettings) bool {
+	if settings.domain != "" && settings.certARN != "" && settings.certIssued {
+		aliasChanged := ensureDistributionAlias(distConfig, settings.domain)
+		certChanged := ensureACMViewerCertificate(distConfig, settings.certARN)
+
+		return aliasChanged || certChanged
 	}
 
-	expectedOrigins := []cfTypes.Origin{
+	if distConfig.ViewerCertificate != nil {
+		return false
+	}
+
+	distConfig.ViewerCertificate = &cftypes.ViewerCertificate{
+		CloudFrontDefaultCertificate: aws.Bool(true),
+	}
+
+	return true
+}
+
+// ensureDistributionAlias adds domain to the distribution's aliases.
+func ensureDistributionAlias(distConfig *cftypes.DistributionConfig, domain string) bool {
+	if distConfig.Aliases != nil && slices.Contains(distConfig.Aliases.Items, domain) {
+		return false
+	}
+
+	if distConfig.Aliases == nil {
+		distConfig.Aliases = &cftypes.Aliases{Items: []string{}, Quantity: aws.Int32(0)}
+	}
+
+	distConfig.Aliases.Items = append(distConfig.Aliases.Items, domain)
+	distConfig.Aliases.Quantity = aws.Int32(int32Len(len(distConfig.Aliases.Items)))
+
+	return true
+}
+
+// ensureACMViewerCertificate points the distribution at certARN (SNI, TLS 1.2+).
+func ensureACMViewerCertificate(distConfig *cftypes.DistributionConfig, certARN string) bool {
+	current := distConfig.ViewerCertificate
+	if current != nil && current.ACMCertificateArn != nil && *current.ACMCertificateArn == certARN {
+		return false
+	}
+
+	distConfig.ViewerCertificate = &cftypes.ViewerCertificate{
+		ACMCertificateArn:            aws.String(certARN),
+		SSLSupportMethod:             cftypes.SSLSupportMethodSniOnly,
+		MinimumProtocolVersion:       cftypes.MinimumProtocolVersionTLSv122021,
+		CloudFrontDefaultCertificate: aws.Bool(false),
+	}
+
+	return true
+}
+
+// originHostFromURL turns a Lambda function URL into the bare host
+// CloudFront wants as an origin domain. An empty URL gives "".
+func originHostFromURL(functionURL string) string {
+	host := strings.TrimPrefix(functionURL, "https://")
+
+	return strings.TrimSuffix(host, "/")
+}
+
+// expectedDistributionOrigins lists the origins the distribution should
+// have: always S3, plus the Lambda and image optimizer origins when present.
+func expectedDistributionOrigins(
+	settings *cloudFrontDistributionSettings, lambdaHost, imgOptHost string,
+) []cftypes.Origin {
+	origins := []cftypes.Origin{
 		{
-			Id:                    aws.String(s3OriginId),
-			DomainName:            aws.String(s3Domain),
+			Id:                    aws.String(cfS3OriginID),
+			DomainName:            aws.String(fmt.Sprintf("%s.s3.%s.amazonaws.com", settings.bucketName, settings.region)),
 			OriginPath:            aws.String(""),
-			OriginAccessControlId: aws.String(s3OacId),
-			CustomHeaders:         &cfTypes.CustomHeaders{Quantity: aws.Int32(0)},
-			S3OriginConfig: &cfTypes.S3OriginConfig{
+			OriginAccessControlId: aws.String(settings.s3OacID),
+			CustomHeaders:         &cftypes.CustomHeaders{Quantity: aws.Int32(0)},
+			S3OriginConfig: &cftypes.S3OriginConfig{
 				OriginAccessIdentity: aws.String(""),
 			},
 		},
 	}
+
 	if lambdaHost != "" {
-		expectedOrigins = append(expectedOrigins, cfTypes.Origin{
-			Id:                    aws.String(lambdaOriginId),
-			DomainName:            aws.String(lambdaHost),
-			OriginPath:            aws.String(""),
-			OriginAccessControlId: aws.String(lambdaOacId),
-			CustomHeaders:         &cfTypes.CustomHeaders{Quantity: aws.Int32(0)},
-			CustomOriginConfig: &cfTypes.CustomOriginConfig{
-				HTTPPort:               aws.Int32(80),
-				HTTPSPort:              aws.Int32(443),
-				OriginProtocolPolicy:   cfTypes.OriginProtocolPolicyHttpsOnly,
-				OriginSslProtocols:     &cfTypes.OriginSslProtocols{Quantity: aws.Int32(1), Items: []cfTypes.SslProtocol{cfTypes.SslProtocolTLSv12}},
-				OriginReadTimeout:      aws.Int32(p.originReadTimeout()),
-				OriginKeepaliveTimeout: aws.Int32(5),
-			},
-		})
+		origins = append(origins,
+			newLambdaURLOrigin(cfLambdaOriginID, lambdaHost, settings.lambdaOacID, settings.originReadTimeout))
 	}
 
 	if imgOptHost != "" {
-		expectedOrigins = append(expectedOrigins, cfTypes.Origin{
-			Id:                    aws.String(imgOptOriginId),
-			DomainName:            aws.String(imgOptHost),
-			OriginPath:            aws.String(""),
-			OriginAccessControlId: aws.String(lambdaOacId),
-			CustomHeaders:         &cfTypes.CustomHeaders{Quantity: aws.Int32(0)},
-			CustomOriginConfig: &cfTypes.CustomOriginConfig{
-				HTTPPort:               aws.Int32(80),
-				HTTPSPort:              aws.Int32(443),
-				OriginProtocolPolicy:   cfTypes.OriginProtocolPolicyHttpsOnly,
-				OriginSslProtocols:     &cfTypes.OriginSslProtocols{Quantity: aws.Int32(1), Items: []cfTypes.SslProtocol{cfTypes.SslProtocolTLSv12}},
-				OriginReadTimeout:      aws.Int32(p.originReadTimeout()),
-				OriginKeepaliveTimeout: aws.Int32(5),
+		origins = append(origins,
+			newLambdaURLOrigin(cfImgOptOriginID, imgOptHost, settings.lambdaOacID, settings.originReadTimeout))
+	}
+
+	return origins
+}
+
+// newLambdaURLOrigin builds an HTTPS-only custom origin for a Lambda URL.
+func newLambdaURLOrigin(originID, host, oacID string, readTimeout int32) cftypes.Origin {
+	return cftypes.Origin{
+		Id:                    aws.String(originID),
+		DomainName:            aws.String(host),
+		OriginPath:            aws.String(""),
+		OriginAccessControlId: aws.String(oacID),
+		CustomHeaders:         &cftypes.CustomHeaders{Quantity: aws.Int32(0)},
+		CustomOriginConfig: &cftypes.CustomOriginConfig{
+			HTTPPort:             aws.Int32(cfOriginHTTPPort),
+			HTTPSPort:            aws.Int32(cfOriginHTTPSPort),
+			OriginProtocolPolicy: cftypes.OriginProtocolPolicyHttpsOnly,
+			OriginSslProtocols: &cftypes.OriginSslProtocols{
+				Quantity: aws.Int32(1),
+				Items:    []cftypes.SslProtocol{cftypes.SslProtocolTLSv12},
 			},
-		})
-	}
-
-	if dc.Origins == nil || int(aws.ToInt32(dc.Origins.Quantity)) != len(expectedOrigins) {
-		dc.Origins = &cfTypes.Origins{
-			Quantity: aws.Int32(int32Len(len(expectedOrigins))),
-			Items:    expectedOrigins,
-		}
-		changed = true
-	} else {
-		// Verify each origin host/OAC
-		for i := range dc.Origins.Items {
-			origin := &dc.Origins.Items[i]
-			for _, expected := range expectedOrigins {
-				if *origin.Id == *expected.Id {
-					if *origin.DomainName != *expected.DomainName {
-						origin.DomainName = expected.DomainName
-						changed = true
-					}
-					if aws.ToString(origin.OriginAccessControlId) != aws.ToString(expected.OriginAccessControlId) {
-						origin.OriginAccessControlId = expected.OriginAccessControlId
-						changed = true
-					}
-					// Ensure CustomOriginConfig for Lambda if missing
-					if (*origin.Id == lambdaOriginId || *origin.Id == imgOptOriginId) && origin.CustomOriginConfig == nil {
-						origin.CustomOriginConfig = expected.CustomOriginConfig
-						changed = true
-					}
-				}
-			}
-		}
-	}
-
-	// 4. Handle Default Cache Behavior
-	//
-	// For Lambda-backed SSR we use the custom SSR cache policy which honors
-	// origin Cache-Control headers (so the app can opt cacheable responses
-	// into edge caching) instead of CachingDisabled which forces every
-	// request to hit Lambda. See C18 in REVIEW.md.
-	targetOrigin := s3OriginId
-	if lambdaHost != "" {
-		targetOrigin = lambdaOriginId
-	}
-	cachePolicy := cachingOptimizedId
-	if lambdaHost != "" {
-		cachePolicy = ssrCachePolicyId
-	}
-
-	var orpId *string
-	if lambdaHost != "" {
-		orpId = aws.String(allViewerPolicyId)
-	}
-
-	allowedMethods := &cfTypes.AllowedMethods{
-		Quantity: aws.Int32(2),
-		Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-		CachedMethods: &cfTypes.CachedMethods{
-			Quantity: aws.Int32(2),
-			Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
+			OriginReadTimeout:      aws.Int32(readTimeout),
+			OriginKeepaliveTimeout: aws.Int32(cfOriginKeepaliveSeconds),
 		},
 	}
-	if lambdaHost != "" {
-		allowedMethods = &cfTypes.AllowedMethods{
-			Quantity: aws.Int32(7),
-			Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead, cfTypes.MethodOptions, cfTypes.MethodPut, cfTypes.MethodPatch, cfTypes.MethodPost, cfTypes.MethodDelete},
-			CachedMethods: &cfTypes.CachedMethods{
-				Quantity: aws.Int32(2),
-				Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-			},
+}
+
+// reconcileDistributionOrigins replaces the origins when their count is off,
+// otherwise patches each known origin's host, OAC and Lambda config.
+func reconcileDistributionOrigins(distConfig *cftypes.DistributionConfig, expected []cftypes.Origin) bool {
+	if distConfig.Origins == nil || int(aws.ToInt32(distConfig.Origins.Quantity)) != len(expected) {
+		distConfig.Origins = &cftypes.Origins{
+			Quantity: aws.Int32(int32Len(len(expected))),
+			Items:    expected,
 		}
+
+		return true
 	}
 
-	if dc.DefaultCacheBehavior == nil {
-		dc.DefaultCacheBehavior = &cfTypes.DefaultCacheBehavior{
-			TargetOriginId:             aws.String(targetOrigin),
-			ViewerProtocolPolicy:       cfTypes.ViewerProtocolPolicyRedirectToHttps,
-			CachePolicyId:              aws.String(cachePolicy),
-			OriginRequestPolicyId:      orpId,
-			AllowedMethods:             allowedMethods,
-			FieldLevelEncryptionId:     aws.String(""),
-			LambdaFunctionAssociations: &cfTypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
-			FunctionAssociations:       &cfTypes.FunctionAssociations{Quantity: aws.Int32(0)},
-			ResponseHeadersPolicyId:    aws.String(securityHeadersPolicyId),
-		}
-		changed = true
-	} else {
-		dcb := dc.DefaultCacheBehavior
-		if *dcb.TargetOriginId != targetOrigin {
-			dcb.TargetOriginId = aws.String(targetOrigin)
-			changed = true
-		}
-		if *dcb.CachePolicyId != cachePolicy {
-			dcb.CachePolicyId = aws.String(cachePolicy)
-			changed = true
-		}
-		if aws.ToString(dcb.ResponseHeadersPolicyId) != securityHeadersPolicyId {
-			dcb.ResponseHeadersPolicyId = aws.String(securityHeadersPolicyId)
-			changed = true
-		}
-		if aws.ToString(dcb.OriginRequestPolicyId) != aws.ToString(orpId) {
-			dcb.OriginRequestPolicyId = orpId
-			changed = true
-		}
-		if dcb.AllowedMethods == nil || *dcb.AllowedMethods.Quantity != *allowedMethods.Quantity {
-			dcb.AllowedMethods = allowedMethods
-			changed = true
-		}
-	}
+	changed := false
 
-	// 5. Handle Cache Behaviors (for static assets when Lambda is active)
-	if lambdaHost != "" {
-		imageTargetOrigin := s3OriginId
-		if imgOptHost != "" {
-			imageTargetOrigin = imgOptOriginId
-		}
-
-		expectedBehaviors := []cfTypes.CacheBehavior{
-			{
-				PathPattern:          aws.String("/_next/image*"),
-				TargetOriginId:       aws.String(imageTargetOrigin),
-				ViewerProtocolPolicy: cfTypes.ViewerProtocolPolicyRedirectToHttps,
-				// Custom policy keys on url/w/q so different sizes don't collide
-				// (see C7 in REVIEW.md).
-				CachePolicyId:         aws.String(imageCachePolicyId),
-				OriginRequestPolicyId: orpId,
-				SmoothStreaming:       aws.Bool(false),
-				Compress:              aws.Bool(true),
-				AllowedMethods: &cfTypes.AllowedMethods{
-					Quantity: aws.Int32(2),
-					Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-					CachedMethods: &cfTypes.CachedMethods{
-						Quantity: aws.Int32(2),
-						Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-					},
-				},
-				FieldLevelEncryptionId:     aws.String(""),
-				LambdaFunctionAssociations: &cfTypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
-				FunctionAssociations:       &cfTypes.FunctionAssociations{Quantity: aws.Int32(0)},
-				ResponseHeadersPolicyId:    aws.String(securityHeadersPolicyId),
-			},
-			{
-				PathPattern:          aws.String("/_next/*"),
-				TargetOriginId:       aws.String(s3OriginId),
-				ViewerProtocolPolicy: cfTypes.ViewerProtocolPolicyRedirectToHttps,
-				CachePolicyId:        aws.String(cachingOptimizedId),
-				SmoothStreaming:      aws.Bool(false),
-				Compress:             aws.Bool(true),
-				AllowedMethods: &cfTypes.AllowedMethods{
-					Quantity: aws.Int32(2),
-					Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-					CachedMethods: &cfTypes.CachedMethods{
-						Quantity: aws.Int32(2),
-						Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-					},
-				},
-				FieldLevelEncryptionId:     aws.String(""),
-				LambdaFunctionAssociations: &cfTypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
-				FunctionAssociations:       &cfTypes.FunctionAssociations{Quantity: aws.Int32(0)},
-				ResponseHeadersPolicyId:    aws.String(securityHeadersPolicyId),
-			},
-			{
-				PathPattern:          aws.String("/assets/*"),
-				TargetOriginId:       aws.String(s3OriginId),
-				ViewerProtocolPolicy: cfTypes.ViewerProtocolPolicyRedirectToHttps,
-				CachePolicyId:        aws.String(cachingOptimizedId),
-				SmoothStreaming:      aws.Bool(false),
-				Compress:             aws.Bool(true),
-				AllowedMethods: &cfTypes.AllowedMethods{
-					Quantity: aws.Int32(2),
-					Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-					CachedMethods: &cfTypes.CachedMethods{
-						Quantity: aws.Int32(2),
-						Items:    []cfTypes.Method{cfTypes.MethodGet, cfTypes.MethodHead},
-					},
-				},
-				FieldLevelEncryptionId:     aws.String(""),
-				LambdaFunctionAssociations: &cfTypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
-				FunctionAssociations:       &cfTypes.FunctionAssociations{Quantity: aws.Int32(0)},
-				ResponseHeadersPolicyId:    aws.String(securityHeadersPolicyId),
-			},
-		}
-
-		if imgOptHost == "" {
-			// If no imgOpt URL, we don't intercept /_next/image*
-			expectedBehaviors = expectedBehaviors[1:]
-		}
-
-		updateBehaviors := false
-		if dc.CacheBehaviors == nil || int(aws.ToInt32(dc.CacheBehaviors.Quantity)) != len(expectedBehaviors) {
-			updateBehaviors = true
-		} else {
-			for i, eb := range expectedBehaviors {
-				ab := dc.CacheBehaviors.Items[i]
-				if aws.ToString(ab.PathPattern) != aws.ToString(eb.PathPattern) ||
-					aws.ToString(ab.TargetOriginId) != aws.ToString(eb.TargetOriginId) ||
-					aws.ToString(ab.CachePolicyId) != aws.ToString(eb.CachePolicyId) ||
-					aws.ToString(ab.ResponseHeadersPolicyId) != aws.ToString(eb.ResponseHeadersPolicyId) {
-					updateBehaviors = true
-					break
-				}
-			}
-		}
-
-		if updateBehaviors {
-			dc.CacheBehaviors = &cfTypes.CacheBehaviors{
-				Quantity: aws.Int32(int32Len(len(expectedBehaviors))),
-				Items:    expectedBehaviors,
-			}
-			changed = true
-		}
-	} else {
-		if dc.CacheBehaviors != nil && aws.ToInt32(dc.CacheBehaviors.Quantity) > 0 {
-			dc.CacheBehaviors = &cfTypes.CacheBehaviors{Quantity: aws.Int32(0), Items: []cfTypes.CacheBehavior{}}
+	for i := range distConfig.Origins.Items {
+		if reconcileOrigin(&distConfig.Origins.Items[i], expected) {
 			changed = true
 		}
 	}
@@ -548,78 +646,375 @@ func (p *AWSProvider) applyDistributionConfig(ctx context.Context, dc *cfTypes.D
 	return changed
 }
 
-// waitForCloudFrontDeployed polls until a distribution reaches the Deployed
-// state. This is required before a DeleteDistribution call can succeed.
-func (p *AWSProvider) waitForCloudFrontDeployed(ctx context.Context, client *cloudfront.Client, distributionId string) error {
-	maxRetries := 60 // CloudFront disable can take several minutes
-	for range maxRetries {
-		out, err := client.GetDistribution(ctx, &cloudfront.GetDistributionInput{
-			Id: aws.String(distributionId),
-		})
-		if err != nil {
-			return err
+// reconcileOrigin patches origin from the expected origin with the same ID.
+func reconcileOrigin(origin *cftypes.Origin, expected []cftypes.Origin) bool {
+	changed := false
+
+	for i := range expected {
+		want := &expected[i]
+		if aws.ToString(origin.Id) != aws.ToString(want.Id) {
+			continue
 		}
-		if out.Distribution != nil && out.Distribution.Status != nil && *out.Distribution.Status == "Deployed" {
-			return nil
+
+		if aws.ToString(origin.DomainName) != aws.ToString(want.DomainName) {
+			origin.DomainName = want.DomainName
+			changed = true
 		}
-		p.log.Info("CloudFront distribution %s status: %s — waiting...", distributionId, aws.ToString(out.Distribution.Status))
-		time.Sleep(10 * time.Second)
+
+		if aws.ToString(origin.OriginAccessControlId) != aws.ToString(want.OriginAccessControlId) {
+			origin.OriginAccessControlId = want.OriginAccessControlId
+			changed = true
+		}
+
+		// Ensure CustomOriginConfig for Lambda if missing.
+		if isLambdaOriginID(aws.ToString(origin.Id)) && origin.CustomOriginConfig == nil {
+			origin.CustomOriginConfig = want.CustomOriginConfig
+			changed = true
+		}
 	}
-	return fmt.Errorf("timed out waiting for CloudFront distribution %s to reach Deployed state", distributionId)
+
+	return changed
 }
 
-func (p *AWSProvider) InvalidateCache(ctx context.Context, appCfg *cfgTypes.NextDeployConfig) error {
-	// 1. Prioritize configured CloudFront ID.
-	distId := appCfg.Serverless.CloudFrontId
-	if isPlaceholderDistributionID(distId) {
-		distId = ""
+// isLambdaOriginID reports whether originID is one of the Lambda URL origins.
+func isLambdaOriginID(originID string) bool {
+	return originID == cfLambdaOriginID || originID == cfImgOptOriginID
+}
+
+// readOnlyAllowedMethods allows and caches GET and HEAD.
+func readOnlyAllowedMethods() *cftypes.AllowedMethods {
+	methods := []cftypes.Method{cftypes.MethodGet, cftypes.MethodHead}
+
+	return &cftypes.AllowedMethods{
+		Quantity:      aws.Int32(int32Len(len(methods))),
+		Items:         methods,
+		CachedMethods: cachedReadMethods(),
+	}
+}
+
+// allHTTPAllowedMethods allows every method SSR needs but caches only reads.
+func allHTTPAllowedMethods() *cftypes.AllowedMethods {
+	methods := []cftypes.Method{
+		cftypes.MethodGet, cftypes.MethodHead, cftypes.MethodOptions, cftypes.MethodPut,
+		cftypes.MethodPatch, cftypes.MethodPost, cftypes.MethodDelete,
 	}
 
-	if distId == "" {
-		// 2. Fallback to discovering the managed distribution
-		bucketName := p.getS3BucketName(appCfg)
-		callerRef := fmt.Sprintf("nextdeploy-%s", strings.ToLower(bucketName))
+	return &cftypes.AllowedMethods{
+		Quantity:      aws.Int32(int32Len(len(methods))),
+		Items:         methods,
+		CachedMethods: cachedReadMethods(),
+	}
+}
 
-		client := cloudfront.NewFromConfig(p.cfg)
-		var marker *string
-		for {
-			listOutput, _ := client.ListDistributions(ctx, &cloudfront.ListDistributionsInput{
-				Marker: marker,
-			})
-			if listOutput != nil && listOutput.DistributionList != nil {
-				for _, dist := range listOutput.DistributionList.Items {
-					if dist.Comment != nil && *dist.Comment == callerRef {
-						distId = *dist.Id
-						break
-					}
-				}
-			}
-			if distId != "" || listOutput == nil || listOutput.DistributionList == nil || listOutput.DistributionList.NextMarker == nil || *listOutput.DistributionList.NextMarker == "" {
-				break
-			}
-			marker = listOutput.DistributionList.NextMarker
+// cachedReadMethods caches GET and HEAD responses.
+func cachedReadMethods() *cftypes.CachedMethods {
+	methods := []cftypes.Method{cftypes.MethodGet, cftypes.MethodHead}
+
+	return &cftypes.CachedMethods{
+		Quantity: aws.Int32(int32Len(len(methods))),
+		Items:    methods,
+	}
+}
+
+// newDefaultCacheBehavior is the default behavior the distribution should
+// have. For Lambda-backed SSR we use the custom SSR cache policy which honors
+// origin Cache-Control headers (so the app can opt cacheable responses into
+// edge caching) instead of CachingDisabled which forces every request to hit
+// Lambda. See C18 in REVIEW.md.
+func newDefaultCacheBehavior(
+	settings *cloudFrontDistributionSettings, lambdaHost string,
+) *cftypes.DefaultCacheBehavior {
+	behavior := &cftypes.DefaultCacheBehavior{
+		TargetOriginId:             aws.String(cfS3OriginID),
+		ViewerProtocolPolicy:       cftypes.ViewerProtocolPolicyRedirectToHttps,
+		CachePolicyId:              aws.String(settings.policies.cachingOptimized),
+		OriginRequestPolicyId:      nil,
+		AllowedMethods:             readOnlyAllowedMethods(),
+		FieldLevelEncryptionId:     aws.String(""),
+		LambdaFunctionAssociations: &cftypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
+		FunctionAssociations:       &cftypes.FunctionAssociations{Quantity: aws.Int32(0)},
+		ResponseHeadersPolicyId:    aws.String(settings.policies.securityHeaders),
+	}
+
+	if lambdaHost != "" {
+		behavior.TargetOriginId = aws.String(cfLambdaOriginID)
+		behavior.CachePolicyId = aws.String(settings.policies.ssrCache)
+		behavior.OriginRequestPolicyId = aws.String(settings.policies.allViewer)
+		behavior.AllowedMethods = allHTTPAllowedMethods()
+	}
+
+	return behavior
+}
+
+// reconcileDefaultCacheBehavior installs want when there is no default
+// behavior, otherwise patches the fields we manage.
+func reconcileDefaultCacheBehavior(distConfig *cftypes.DistributionConfig, want *cftypes.DefaultCacheBehavior) bool {
+	current := distConfig.DefaultCacheBehavior
+	if current == nil {
+		distConfig.DefaultCacheBehavior = want
+
+		return true
+	}
+
+	changed := false
+
+	if aws.ToString(current.TargetOriginId) != aws.ToString(want.TargetOriginId) {
+		current.TargetOriginId = want.TargetOriginId
+		changed = true
+	}
+
+	if aws.ToString(current.CachePolicyId) != aws.ToString(want.CachePolicyId) {
+		current.CachePolicyId = want.CachePolicyId
+		changed = true
+	}
+
+	if aws.ToString(current.ResponseHeadersPolicyId) != aws.ToString(want.ResponseHeadersPolicyId) {
+		current.ResponseHeadersPolicyId = want.ResponseHeadersPolicyId
+		changed = true
+	}
+
+	if aws.ToString(current.OriginRequestPolicyId) != aws.ToString(want.OriginRequestPolicyId) {
+		current.OriginRequestPolicyId = want.OriginRequestPolicyId
+		changed = true
+	}
+
+	if current.AllowedMethods == nil ||
+		aws.ToInt32(current.AllowedMethods.Quantity) != aws.ToInt32(want.AllowedMethods.Quantity) {
+		current.AllowedMethods = want.AllowedMethods
+		changed = true
+	}
+
+	return changed
+}
+
+// expectedCacheBehaviors lists the path behaviors used when a Lambda origin
+// is active: /_next/image* (only with an image optimizer), then /_next/* and
+// /assets/* served from S3.
+func expectedCacheBehaviors(settings *cloudFrontDistributionSettings, imgOptHost string) []cftypes.CacheBehavior {
+	policies := settings.policies
+	staticBehaviors := []cftypes.CacheBehavior{
+		newCacheBehavior("/_next/*", cfS3OriginID, policies.cachingOptimized, nil, policies.securityHeaders),
+		newCacheBehavior("/assets/*", cfS3OriginID, policies.cachingOptimized, nil, policies.securityHeaders),
+	}
+
+	// If no imgOpt URL, we don't intercept /_next/image*.
+	if imgOptHost == "" {
+		return staticBehaviors
+	}
+
+	// Custom policy keys on url/w/q so different sizes don't collide
+	// (see C7 in REVIEW.md).
+	imageBehavior := newCacheBehavior(
+		"/_next/image*", cfImgOptOriginID, policies.imageCache, aws.String(policies.allViewer),
+		policies.securityHeaders)
+
+	return append([]cftypes.CacheBehavior{imageBehavior}, staticBehaviors...)
+}
+
+// newCacheBehavior builds a compressed, HTTPS-redirecting, read-only path
+// behavior.
+func newCacheBehavior(
+	pathPattern, targetOriginID, cachePolicyID string, originRequestPolicyID *string, responseHeadersPolicyID string,
+) cftypes.CacheBehavior {
+	return cftypes.CacheBehavior{
+		PathPattern:                aws.String(pathPattern),
+		TargetOriginId:             aws.String(targetOriginID),
+		ViewerProtocolPolicy:       cftypes.ViewerProtocolPolicyRedirectToHttps,
+		CachePolicyId:              aws.String(cachePolicyID),
+		OriginRequestPolicyId:      originRequestPolicyID,
+		SmoothStreaming:            aws.Bool(false),
+		Compress:                   aws.Bool(true),
+		AllowedMethods:             readOnlyAllowedMethods(),
+		FieldLevelEncryptionId:     aws.String(""),
+		LambdaFunctionAssociations: &cftypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
+		FunctionAssociations:       &cftypes.FunctionAssociations{Quantity: aws.Int32(0)},
+		ResponseHeadersPolicyId:    aws.String(responseHeadersPolicyID),
+	}
+}
+
+// reconcileCacheBehaviors replaces the path behaviors when they differ from
+// expected.
+func reconcileCacheBehaviors(distConfig *cftypes.DistributionConfig, expected []cftypes.CacheBehavior) bool {
+	if !cacheBehaviorsDiffer(distConfig.CacheBehaviors, expected) {
+		return false
+	}
+
+	distConfig.CacheBehaviors = &cftypes.CacheBehaviors{
+		Quantity: aws.Int32(int32Len(len(expected))),
+		Items:    expected,
+	}
+
+	return true
+}
+
+// cacheBehaviorsDiffer compares the fields we manage, in order.
+func cacheBehaviorsDiffer(actual *cftypes.CacheBehaviors, expected []cftypes.CacheBehavior) bool {
+	if actual == nil || int(aws.ToInt32(actual.Quantity)) != len(expected) || len(actual.Items) < len(expected) {
+		return true
+	}
+
+	for i := range expected {
+		have, want := &actual.Items[i], &expected[i]
+		if aws.ToString(have.PathPattern) != aws.ToString(want.PathPattern) ||
+			aws.ToString(have.TargetOriginId) != aws.ToString(want.TargetOriginId) ||
+			aws.ToString(have.CachePolicyId) != aws.ToString(want.CachePolicyId) ||
+			aws.ToString(have.ResponseHeadersPolicyId) != aws.ToString(want.ResponseHeadersPolicyId) {
+			return true
 		}
 	}
 
-	if distId == "" {
+	return false
+}
+
+// clearCacheBehaviors removes all path behaviors (static-only deployments
+// serve everything through the default behavior).
+func clearCacheBehaviors(distConfig *cftypes.DistributionConfig) bool {
+	if distConfig.CacheBehaviors == nil || aws.ToInt32(distConfig.CacheBehaviors.Quantity) <= 0 {
+		return false
+	}
+
+	distConfig.CacheBehaviors = &cftypes.CacheBehaviors{Quantity: aws.Int32(0), Items: []cftypes.CacheBehavior{}}
+
+	return true
+}
+
+// waitForCloudFrontDeployed polls until a distribution reaches the Deployed
+// state. This is required before a DeleteDistribution call can succeed.
+func (p *AWSProvider) waitForCloudFrontDeployed(
+	ctx context.Context, client *cloudfront.Client, distributionID string,
+) error {
+	return p.waitForCloudFrontDeployedEvery(ctx, client, distributionID, cfDeployPollInterval, cfDeployPollMaxAttempts)
+}
+
+// waitForCloudFrontDeployedEvery does the work of waitForCloudFrontDeployed
+// with an injectable client, poll interval and attempt budget.
+func (p *AWSProvider) waitForCloudFrontDeployedEvery(
+	ctx context.Context,
+	client cloudFrontDistributionGetter,
+	distributionID string,
+	interval time.Duration,
+	maxAttempts int,
+) error {
+	for range maxAttempts {
+		out, err := client.GetDistribution(ctx, &cloudfront.GetDistributionInput{
+			Id: aws.String(distributionID),
+		})
+		if err != nil {
+			return fmt.Errorf("get CloudFront distribution %s: %w", distributionID, err)
+		}
+
+		var status string
+		if out.Distribution != nil {
+			status = aws.ToString(out.Distribution.Status)
+		}
+
+		if status == cfDistributionStatusDeployed {
+			return nil
+		}
+
+		p.log.Info("CloudFront distribution %s status: %s — waiting...", distributionID, status)
+
+		if !pauseUnlessContextDone(ctx, interval) {
+			return fmt.Errorf("wait for CloudFront distribution %s: %w", distributionID, ctx.Err())
+		}
+	}
+
+	return fmt.Errorf("%w %s to reach Deployed state", errCloudFrontDeployWaitTimedOut, distributionID)
+}
+
+// InvalidateCache invalidates every path on the app's distribution: the one
+// configured in nextdeploy.yml, or else the one NextDeploy manages. Having no
+// distribution is not an error.
+func (p *AWSProvider) InvalidateCache(ctx context.Context, appCfg *cfgtypes.NextDeployConfig) error {
+	// 1. Prioritize configured CloudFront ID.
+	distID := configuredDistributionID(appCfg)
+
+	if distID == "" {
+		// 2. Fallback to discovering the managed distribution.
+		callerRef := "nextdeploy-" + strings.ToLower(p.getS3BucketName(appCfg))
+		distID = p.findDistributionIDByComment(ctx, cloudfront.NewFromConfig(p.cfg), callerRef)
+	}
+
+	if distID == "" {
 		p.log.Info("No CloudFront distribution found to invalidate.")
+
 		return nil
 	}
 
-	return p.invalidateCloudFront(ctx, distId)
+	return p.invalidateCloudFront(ctx, distID)
 }
 
-func (p *AWSProvider) invalidateCloudFront(ctx context.Context, distributionId string) error {
-	p.log.Info("Invalidating CloudFront Distribution (%s)...", distributionId)
+// configuredDistributionID returns the CloudFront ID from nextdeploy.yml, or
+// "" when it is missing or still the sample placeholder.
+func configuredDistributionID(appCfg *cfgtypes.NextDeployConfig) string {
+	if appCfg.Serverless == nil || isPlaceholderDistributionID(appCfg.Serverless.CloudFrontID) {
+		return ""
+	}
 
-	client := cloudfront.NewFromConfig(p.cfg)
+	return appCfg.Serverless.CloudFrontID
+}
+
+// findDistributionIDByComment pages through distributions and returns the
+// first whose comment is callerRef, or "" if none is found or listing fails.
+func (p *AWSProvider) findDistributionIDByComment(
+	ctx context.Context, client cloudFrontDistributionLister, callerRef string,
+) string {
+	var marker *string
+
+	for {
+		listOutput, err := client.ListDistributions(ctx, &cloudfront.ListDistributionsInput{
+			Marker: marker,
+		})
+		if err != nil {
+			p.log.Warn("Could not list CloudFront distributions: %v", err)
+
+			return ""
+		}
+
+		list := listOutput.DistributionList
+		if list == nil {
+			return ""
+		}
+
+		distID := distributionIDWithComment(list, callerRef)
+		if distID != "" || aws.ToString(list.NextMarker) == "" {
+			return distID
+		}
+
+		marker = list.NextMarker
+	}
+}
+
+// distributionIDWithComment returns the ID of the first distribution on the
+// page whose comment is callerRef.
+func distributionIDWithComment(list *cftypes.DistributionList, callerRef string) string {
+	for i := range list.Items {
+		dist := &list.Items[i]
+		if dist.Comment != nil && *dist.Comment == callerRef {
+			return aws.ToString(dist.Id)
+		}
+	}
+
+	return ""
+}
+
+func (p *AWSProvider) invalidateCloudFront(ctx context.Context, distributionID string) error {
+	return p.createCloudFrontInvalidation(ctx, cloudfront.NewFromConfig(p.cfg), distributionID)
+}
+
+// createCloudFrontInvalidation invalidates /* on the distribution.
+func (p *AWSProvider) createCloudFrontInvalidation(
+	ctx context.Context, client cloudFrontInvalidator, distributionID string,
+) error {
+	p.log.Info("Invalidating CloudFront Distribution (%s)...", distributionID)
+
 	callerRef := fmt.Sprintf("nextdeploy-%d", time.Now().UnixNano())
 
 	out, err := client.CreateInvalidation(ctx, &cloudfront.CreateInvalidationInput{
-		DistributionId: aws.String(distributionId),
-		InvalidationBatch: &cfTypes.InvalidationBatch{
+		DistributionId: aws.String(distributionID),
+		InvalidationBatch: &cftypes.InvalidationBatch{
 			CallerReference: aws.String(callerRef),
-			Paths: &cfTypes.Paths{
+			Paths: &cftypes.Paths{
 				Quantity: aws.Int32(1),
 				Items: []string{
 					"/*",
@@ -627,131 +1022,175 @@ func (p *AWSProvider) invalidateCloudFront(ctx context.Context, distributionId s
 			},
 		},
 	})
-
 	if err != nil {
 		return fmt.Errorf("failed to create invalidation: %w", err)
 	}
 
 	p.log.Info("CloudFront invalidation triggered successfully.")
+
 	if out != nil && out.Invalidation != nil {
-		p.verboseLog("  Invalidation ID: %s (distribution: %s)", aws.ToString(out.Invalidation.Id), distributionId)
+		p.verboseLog("  Invalidation ID: %s (distribution: %s)", aws.ToString(out.Invalidation.Id), distributionID)
 	}
+
 	return nil
 }
 
-// getManagedCachePolicyID finds a managed CloudFront cache policy by name.
-func (p *AWSProvider) getManagedCachePolicyID(ctx context.Context, client *cloudfront.Client, name string) (string, error) {
+// findCachePolicyIDByName pages through cache policies and returns the ID of
+// the one called name, or "" when there is none.
+func findCachePolicyIDByName(ctx context.Context, client cloudFrontCachePolicyAPI, name string) (string, error) {
 	var marker *string
+
 	for {
-		list, err := client.ListCachePolicies(ctx, &cloudfront.ListCachePoliciesInput{
-			Marker: marker,
-		})
+		list, err := client.ListCachePolicies(ctx, &cloudfront.ListCachePoliciesInput{Marker: marker})
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("list cache policies: %w", err)
 		}
-		if list.CachePolicyList != nil {
-			for _, item := range list.CachePolicyList.Items {
-				if item.CachePolicy != nil && item.CachePolicy.CachePolicyConfig != nil && *item.CachePolicy.CachePolicyConfig.Name == name {
-					return *item.CachePolicy.Id, nil
-				}
-			}
-			if list.CachePolicyList.NextMarker == nil || *list.CachePolicyList.NextMarker == "" {
-				break
-			}
-			marker = list.CachePolicyList.NextMarker
-		} else {
-			break
+
+		if list.CachePolicyList == nil {
+			return "", nil
+		}
+
+		policyID := cachePolicyIDWithName(list.CachePolicyList, name)
+		if policyID != "" || aws.ToString(list.CachePolicyList.NextMarker) == "" {
+			return policyID, nil
+		}
+
+		marker = list.CachePolicyList.NextMarker
+	}
+}
+
+// cachePolicyIDWithName returns the ID of the policy called name on one page.
+func cachePolicyIDWithName(list *cftypes.CachePolicyList, name string) string {
+	for i := range list.Items {
+		policy := list.Items[i].CachePolicy
+		if policy != nil && policy.CachePolicyConfig != nil && aws.ToString(policy.CachePolicyConfig.Name) == name {
+			return aws.ToString(policy.Id)
 		}
 	}
-	return "", fmt.Errorf("managed cache policy %s not found", name)
+
+	return ""
+}
+
+// getManagedCachePolicyID finds a managed CloudFront cache policy by name.
+func getManagedCachePolicyID(ctx context.Context, client cloudFrontCachePolicyAPI, name string) (string, error) {
+	policyID, err := findCachePolicyIDByName(ctx, client, name)
+	if err != nil {
+		return "", err
+	}
+
+	if policyID == "" {
+		return "", fmt.Errorf("managed cache policy %s %w", name, errCloudFrontPolicyNotFound)
+	}
+
+	return policyID, nil
 }
 
 // getManagedOriginRequestPolicyID finds a managed CloudFront origin request
 // policy by name.
-func (p *AWSProvider) getManagedOriginRequestPolicyID(ctx context.Context, client *cloudfront.Client, name string) (string, error) {
+func getManagedOriginRequestPolicyID(
+	ctx context.Context, client cloudFrontOriginRequestPolicyLister, name string,
+) (string, error) {
 	var marker *string
+
 	for {
 		list, err := client.ListOriginRequestPolicies(ctx, &cloudfront.ListOriginRequestPoliciesInput{
 			Marker: marker,
 		})
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("list origin request policies: %w", err)
 		}
-		if list.OriginRequestPolicyList != nil {
-			for _, item := range list.OriginRequestPolicyList.Items {
-				if item.OriginRequestPolicy != nil && item.OriginRequestPolicy.OriginRequestPolicyConfig != nil && *item.OriginRequestPolicy.OriginRequestPolicyConfig.Name == name {
-					return *item.OriginRequestPolicy.Id, nil
-				}
-			}
-			if list.OriginRequestPolicyList.NextMarker == nil || *list.OriginRequestPolicyList.NextMarker == "" {
-				break
-			}
-			marker = list.OriginRequestPolicyList.NextMarker
-		} else {
+
+		if list.OriginRequestPolicyList == nil {
 			break
 		}
+
+		policyID := originRequestPolicyIDWithName(list.OriginRequestPolicyList, name)
+		if policyID != "" {
+			return policyID, nil
+		}
+
+		if aws.ToString(list.OriginRequestPolicyList.NextMarker) == "" {
+			break
+		}
+
+		marker = list.OriginRequestPolicyList.NextMarker
 	}
-	return "", fmt.Errorf("managed origin request policy %s not found", name)
+
+	return "", fmt.Errorf("managed origin request policy %s %w", name, errCloudFrontPolicyNotFound)
 }
 
-func (p *AWSProvider) ensureLambdaOACExists(ctx context.Context, client *cloudfront.Client) (string, error) {
-	name := "nextdeploy-lambda-oac"
+// originRequestPolicyIDWithName returns the ID of the policy called name on
+// one page.
+func originRequestPolicyIDWithName(list *cftypes.OriginRequestPolicyList, name string) string {
+	for i := range list.Items {
+		policy := list.Items[i].OriginRequestPolicy
+		if policy != nil && policy.OriginRequestPolicyConfig != nil &&
+			aws.ToString(policy.OriginRequestPolicyConfig.Name) == name {
+			return aws.ToString(policy.Id)
+		}
+	}
+
+	return ""
+}
+
+// ensureOriginAccessControl returns the ID of the OAC called name, creating
+// it (always-sign, SigV4) for originType if it does not exist.
+func ensureOriginAccessControl(
+	ctx context.Context, client cloudFrontOACAPI, name string, originType cftypes.OriginAccessControlOriginTypes,
+) (string, error) {
 	listOutput, err := client.ListOriginAccessControls(ctx, &cloudfront.ListOriginAccessControlsInput{})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("list origin access controls: %w", err)
 	}
 
 	if listOutput.OriginAccessControlList != nil {
-		for _, oac := range listOutput.OriginAccessControlList.Items {
-			if oac.Name != nil && *oac.Name == name {
-				return *oac.Id, nil
+		items := listOutput.OriginAccessControlList.Items
+		for i := range items {
+			if items[i].Name != nil && *items[i].Name == name {
+				return aws.ToString(items[i].Id), nil
 			}
 		}
 	}
 
 	createOutput, err := client.CreateOriginAccessControl(ctx, &cloudfront.CreateOriginAccessControlInput{
-		OriginAccessControlConfig: &cfTypes.OriginAccessControlConfig{
+		OriginAccessControlConfig: &cftypes.OriginAccessControlConfig{
 			Name:                          aws.String(name),
-			OriginAccessControlOriginType: cfTypes.OriginAccessControlOriginTypesLambda,
-			SigningBehavior:               cfTypes.OriginAccessControlSigningBehaviorsAlways,
-			SigningProtocol:               cfTypes.OriginAccessControlSigningProtocolsSigv4,
+			OriginAccessControlOriginType: originType,
+			SigningBehavior:               cftypes.OriginAccessControlSigningBehaviorsAlways,
+			SigningProtocol:               cftypes.OriginAccessControlSigningProtocolsSigv4,
 		},
 	})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("create origin access control %s: %w", name, err)
 	}
 
-	return *createOutput.OriginAccessControl.Id, nil
+	return aws.ToString(createOutput.OriginAccessControl.Id), nil
 }
 
-func (p *AWSProvider) ensureS3OACExists(ctx context.Context, client *cloudfront.Client) (string, error) {
-	name := "nextdeploy-s3-oac"
-	listOutput, err := client.ListOriginAccessControls(ctx, &cloudfront.ListOriginAccessControlsInput{})
+// ensureCachePolicy returns the ID of the cache policy called
+// config.Name, creating it from config if it does not exist.
+func (p *AWSProvider) ensureCachePolicy(
+	ctx context.Context, client cloudFrontCachePolicyAPI, config *cftypes.CachePolicyConfig,
+) (string, error) {
+	policyName := aws.ToString(config.Name)
+
+	policyID, err := findCachePolicyIDByName(ctx, client, policyName)
 	if err != nil {
 		return "", err
 	}
 
-	if listOutput.OriginAccessControlList != nil {
-		for _, oac := range listOutput.OriginAccessControlList.Items {
-			if oac.Name != nil && *oac.Name == name {
-				return *oac.Id, nil
-			}
-		}
+	if policyID != "" {
+		return policyID, nil
 	}
 
-	createOutput, err := client.CreateOriginAccessControl(ctx, &cloudfront.CreateOriginAccessControlInput{
-		OriginAccessControlConfig: &cfTypes.OriginAccessControlConfig{
-			Name:                          aws.String(name),
-			OriginAccessControlOriginType: cfTypes.OriginAccessControlOriginTypesS3,
-			SigningBehavior:               cfTypes.OriginAccessControlSigningBehaviorsAlways,
-			SigningProtocol:               cfTypes.OriginAccessControlSigningProtocolsSigv4,
-		},
-	})
+	p.log.Info("Creating CloudFront cache policy: %s", policyName)
+
+	out, err := client.CreateCachePolicy(ctx, &cloudfront.CreateCachePolicyInput{CachePolicyConfig: config})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("create cache policy %s: %w", policyName, err)
 	}
 
-	return *createOutput.OriginAccessControl.Id, nil
+	return aws.ToString(out.CachePolicy.Id), nil
 }
 
 // ensureSSRCachePolicy returns the ID of a custom cache policy used as the
@@ -763,184 +1202,153 @@ func (p *AWSProvider) ensureS3OACExists(ctx context.Context, client *cloudfront.
 //
 // Cache key includes all query strings and a small set of headers needed for
 // SSR variation (Accept-Language, Cookie). See C18 in REVIEW.md.
-func (p *AWSProvider) ensureSSRCachePolicy(ctx context.Context, client *cloudfront.Client) (string, error) {
-	const policyName = "NextDeploy-SSR-RespectOriginCC-v1"
+func (p *AWSProvider) ensureSSRCachePolicy(ctx context.Context, client cloudFrontCachePolicyAPI) (string, error) {
+	return p.ensureCachePolicy(ctx, client, newSSRCachePolicyConfig())
+}
 
-	var marker *string
-	for {
-		list, err := client.ListCachePolicies(ctx, &cloudfront.ListCachePoliciesInput{Marker: marker})
-		if err != nil {
-			return "", fmt.Errorf("list cache policies: %w", err)
-		}
-		if list.CachePolicyList != nil {
-			for _, item := range list.CachePolicyList.Items {
-				if item.CachePolicy != nil && item.CachePolicy.CachePolicyConfig != nil &&
-					aws.ToString(item.CachePolicy.CachePolicyConfig.Name) == policyName {
-					return aws.ToString(item.CachePolicy.Id), nil
-				}
-			}
-			if list.CachePolicyList.NextMarker == nil || *list.CachePolicyList.NextMarker == "" {
-				break
-			}
-			marker = list.CachePolicyList.NextMarker
-		} else {
-			break
-		}
-	}
+// newSSRCachePolicyConfig describes the SSR cache policy.
+func newSSRCachePolicyConfig() *cftypes.CachePolicyConfig {
+	headers := []string{"Accept-Language", "Authorization"}
 
-	p.log.Info("Creating CloudFront cache policy: %s", policyName)
-	out, err := client.CreateCachePolicy(ctx, &cloudfront.CreateCachePolicyInput{
-		CachePolicyConfig: &cfTypes.CachePolicyConfig{
-			Name:       aws.String(policyName),
-			Comment:    aws.String("NextDeploy: respects origin Cache-Control for SSR responses"),
-			MinTTL:     aws.Int64(0),
-			DefaultTTL: aws.Int64(0),        // origin headers decide
-			MaxTTL:     aws.Int64(31536000), // 1 year ceiling
-			ParametersInCacheKeyAndForwardedToOrigin: &cfTypes.ParametersInCacheKeyAndForwardedToOrigin{
-				EnableAcceptEncodingGzip:   aws.Bool(true),
-				EnableAcceptEncodingBrotli: aws.Bool(true),
-				HeadersConfig: &cfTypes.CachePolicyHeadersConfig{
-					HeaderBehavior: cfTypes.CachePolicyHeaderBehaviorWhitelist,
-					Headers: &cfTypes.Headers{
-						Quantity: aws.Int32(2),
-						Items:    []string{"Accept-Language", "Authorization"},
-					},
-				},
-				CookiesConfig: &cfTypes.CachePolicyCookiesConfig{
-					CookieBehavior: cfTypes.CachePolicyCookieBehaviorAll,
-				},
-				QueryStringsConfig: &cfTypes.CachePolicyQueryStringsConfig{
-					QueryStringBehavior: cfTypes.CachePolicyQueryStringBehaviorAll,
+	return &cftypes.CachePolicyConfig{
+		Name:       aws.String(cfSSRCachePolicyName),
+		Comment:    aws.String("NextDeploy: respects origin Cache-Control for SSR responses"),
+		MinTTL:     aws.Int64(0),
+		DefaultTTL: aws.Int64(0),                // origin headers decide.
+		MaxTTL:     aws.Int64(cfOneYearSeconds), // 1 year ceiling.
+		ParametersInCacheKeyAndForwardedToOrigin: &cftypes.ParametersInCacheKeyAndForwardedToOrigin{
+			EnableAcceptEncodingGzip:   aws.Bool(true),
+			EnableAcceptEncodingBrotli: aws.Bool(true),
+			HeadersConfig: &cftypes.CachePolicyHeadersConfig{
+				HeaderBehavior: cftypes.CachePolicyHeaderBehaviorWhitelist,
+				Headers: &cftypes.Headers{
+					Quantity: aws.Int32(int32Len(len(headers))),
+					Items:    headers,
 				},
 			},
+			CookiesConfig: &cftypes.CachePolicyCookiesConfig{
+				CookieBehavior: cftypes.CachePolicyCookieBehaviorAll,
+			},
+			QueryStringsConfig: &cftypes.CachePolicyQueryStringsConfig{
+				QueryStringBehavior: cftypes.CachePolicyQueryStringBehaviorAll,
+			},
 		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("create cache policy %s: %w", policyName, err)
 	}
-	return aws.ToString(out.CachePolicy.Id), nil
 }
 
 // ensureImageCachePolicy returns the ID of a custom cache policy that keys
 // cached responses on the query strings Next.js uses for the image loader
 // (`url`, `w`, `q`). Without this, all sizes of the same source image collide
 // on a single cached response (see C7 in REVIEW.md).
-func (p *AWSProvider) ensureImageCachePolicy(ctx context.Context, client *cloudfront.Client) (string, error) {
-	const policyName = "NextDeploy-NextImage-Cache-v1"
-
-	// 1. Look for existing
-	var marker *string
-	for {
-		list, err := client.ListCachePolicies(ctx, &cloudfront.ListCachePoliciesInput{Marker: marker})
-		if err != nil {
-			return "", fmt.Errorf("list cache policies: %w", err)
-		}
-		if list.CachePolicyList != nil {
-			for _, item := range list.CachePolicyList.Items {
-				if item.CachePolicy != nil && item.CachePolicy.CachePolicyConfig != nil &&
-					aws.ToString(item.CachePolicy.CachePolicyConfig.Name) == policyName {
-					return aws.ToString(item.CachePolicy.Id), nil
-				}
-			}
-			if list.CachePolicyList.NextMarker == nil || *list.CachePolicyList.NextMarker == "" {
-				break
-			}
-			marker = list.CachePolicyList.NextMarker
-		} else {
-			break
-		}
-	}
-
-	// 2. Create
-	p.log.Info("Creating CloudFront cache policy: %s", policyName)
-	out, err := client.CreateCachePolicy(ctx, &cloudfront.CreateCachePolicyInput{
-		CachePolicyConfig: &cfTypes.CachePolicyConfig{
-			Name:       aws.String(policyName),
-			Comment:    aws.String("NextDeploy: cache key includes Next.js image loader query strings (url, w, q)"),
-			MinTTL:     aws.Int64(0),
-			DefaultTTL: aws.Int64(86400),    // 1 day
-			MaxTTL:     aws.Int64(31536000), // 1 year
-			ParametersInCacheKeyAndForwardedToOrigin: &cfTypes.ParametersInCacheKeyAndForwardedToOrigin{
-				EnableAcceptEncodingGzip:   aws.Bool(true),
-				EnableAcceptEncodingBrotli: aws.Bool(true),
-				HeadersConfig: &cfTypes.CachePolicyHeadersConfig{
-					HeaderBehavior: cfTypes.CachePolicyHeaderBehaviorNone,
-				},
-				CookiesConfig: &cfTypes.CachePolicyCookiesConfig{
-					CookieBehavior: cfTypes.CachePolicyCookieBehaviorNone,
-				},
-				QueryStringsConfig: &cfTypes.CachePolicyQueryStringsConfig{
-					QueryStringBehavior: cfTypes.CachePolicyQueryStringBehaviorWhitelist,
-					QueryStrings: &cfTypes.QueryStringNames{
-						Quantity: aws.Int32(3),
-						Items:    []string{"url", "w", "q"},
-					},
-				},
-			},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("create cache policy %s: %w", policyName, err)
-	}
-	return aws.ToString(out.CachePolicy.Id), nil
+func (p *AWSProvider) ensureImageCachePolicy(ctx context.Context, client cloudFrontCachePolicyAPI) (string, error) {
+	return p.ensureCachePolicy(ctx, client, newImageCachePolicyConfig())
 }
 
-func (p *AWSProvider) ensureSecurityResponseHeadersPolicy(ctx context.Context, client *cloudfront.Client) (string, error) {
-	policyName := "NextDeploy-Strict-Security-Headers-v2"
-	p.log.Info("Ensuring CloudFront Response Headers Policy exists: %s", policyName)
+// newImageCachePolicyConfig describes the /_next/image cache policy.
+func newImageCachePolicyConfig() *cftypes.CachePolicyConfig {
+	queryStrings := []string{"url", "w", "q"}
 
-	// 1. Check if it exists
-	res, err := client.ListResponseHeadersPolicies(ctx, &cloudfront.ListResponseHeadersPoliciesInput{})
-	if err == nil && res.ResponseHeadersPolicyList != nil {
-		for _, item := range res.ResponseHeadersPolicyList.Items {
-			if item.ResponseHeadersPolicy != nil && item.ResponseHeadersPolicy.ResponseHeadersPolicyConfig != nil && *item.ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name == policyName {
-				return *item.ResponseHeadersPolicy.Id, nil
-			}
-		}
-	}
-
-	// 2. Create it
-	p.log.Info("Creating new strict Response Headers Policy...")
-	createRes, err := client.CreateResponseHeadersPolicy(ctx, &cloudfront.CreateResponseHeadersPolicyInput{
-		ResponseHeadersPolicyConfig: &cfTypes.ResponseHeadersPolicyConfig{
-			Name:    aws.String(policyName),
-			Comment: aws.String("NextDeploy strict security headers policy"),
-			SecurityHeadersConfig: &cfTypes.ResponseHeadersPolicySecurityHeadersConfig{
-				ContentSecurityPolicy: &cfTypes.ResponseHeadersPolicyContentSecurityPolicy{
-					ContentSecurityPolicy: aws.String("default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self' https:;"),
-					Override:              aws.Bool(true),
-				},
-				ContentTypeOptions: &cfTypes.ResponseHeadersPolicyContentTypeOptions{
-					Override: aws.Bool(true),
-				},
-				FrameOptions: &cfTypes.ResponseHeadersPolicyFrameOptions{
-					FrameOption: cfTypes.FrameOptionsListDeny,
-					Override:    aws.Bool(true),
-				},
-				ReferrerPolicy: &cfTypes.ResponseHeadersPolicyReferrerPolicy{
-					ReferrerPolicy: "strict-origin-when-cross-origin",
-					Override:       aws.Bool(true),
-				},
-				StrictTransportSecurity: &cfTypes.ResponseHeadersPolicyStrictTransportSecurity{
-					AccessControlMaxAgeSec: aws.Int32(31536000),
-					IncludeSubdomains:      aws.Bool(true),
-					Preload:                aws.Bool(true),
-					Override:               aws.Bool(true),
-				},
-				XSSProtection: &cfTypes.ResponseHeadersPolicyXSSProtection{
-					Protection: aws.Bool(true),
-					ModeBlock:  aws.Bool(true),
-					Override:   aws.Bool(true),
+	return &cftypes.CachePolicyConfig{
+		Name:       aws.String(cfImageCachePolicyName),
+		Comment:    aws.String("NextDeploy: cache key includes Next.js image loader query strings (url, w, q)"),
+		MinTTL:     aws.Int64(0),
+		DefaultTTL: aws.Int64(cfOneDaySeconds),  // 1 day.
+		MaxTTL:     aws.Int64(cfOneYearSeconds), // 1 year.
+		ParametersInCacheKeyAndForwardedToOrigin: &cftypes.ParametersInCacheKeyAndForwardedToOrigin{
+			EnableAcceptEncodingGzip:   aws.Bool(true),
+			EnableAcceptEncodingBrotli: aws.Bool(true),
+			HeadersConfig: &cftypes.CachePolicyHeadersConfig{
+				HeaderBehavior: cftypes.CachePolicyHeaderBehaviorNone,
+			},
+			CookiesConfig: &cftypes.CachePolicyCookiesConfig{
+				CookieBehavior: cftypes.CachePolicyCookieBehaviorNone,
+			},
+			QueryStringsConfig: &cftypes.CachePolicyQueryStringsConfig{
+				QueryStringBehavior: cftypes.CachePolicyQueryStringBehaviorWhitelist,
+				QueryStrings: &cftypes.QueryStringNames{
+					Quantity: aws.Int32(int32Len(len(queryStrings))),
+					Items:    queryStrings,
 				},
 			},
 		},
-	})
+	}
+}
 
+func (p *AWSProvider) ensureSecurityResponseHeadersPolicy(
+	ctx context.Context, client cloudFrontResponseHeadersPolicyAPI,
+) (string, error) {
+	p.log.Info("Ensuring CloudFront Response Headers Policy exists: %s", cfSecurityHeadersPolicyName)
+
+	// 1. Check if it exists. A failed lookup falls through to creating it.
+	res, err := client.ListResponseHeadersPolicies(ctx, &cloudfront.ListResponseHeadersPoliciesInput{})
+	if err == nil && res.ResponseHeadersPolicyList != nil {
+		policyID := responseHeadersPolicyIDWithName(res.ResponseHeadersPolicyList, cfSecurityHeadersPolicyName)
+		if policyID != "" {
+			return policyID, nil
+		}
+	}
+
+	// 2. Create it.
+	p.log.Info("Creating new strict Response Headers Policy...")
+
+	createRes, err := client.CreateResponseHeadersPolicy(ctx, &cloudfront.CreateResponseHeadersPolicyInput{
+		ResponseHeadersPolicyConfig: newStrictSecurityHeadersPolicyConfig(),
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to create response headers policy: %w", err)
 	}
 
-	return *createRes.ResponseHeadersPolicy.Id, nil
+	return aws.ToString(createRes.ResponseHeadersPolicy.Id), nil
+}
+
+// responseHeadersPolicyIDWithName returns the ID of the policy called name.
+func responseHeadersPolicyIDWithName(list *cftypes.ResponseHeadersPolicyList, name string) string {
+	for i := range list.Items {
+		policy := list.Items[i].ResponseHeadersPolicy
+		if policy != nil && policy.ResponseHeadersPolicyConfig != nil &&
+			aws.ToString(policy.ResponseHeadersPolicyConfig.Name) == name {
+			return aws.ToString(policy.Id)
+		}
+	}
+
+	return ""
+}
+
+// newStrictSecurityHeadersPolicyConfig describes the security headers
+// (CSP, nosniff, DENY framing, referrer policy, HSTS preload, XSS block).
+func newStrictSecurityHeadersPolicyConfig() *cftypes.ResponseHeadersPolicyConfig {
+	return &cftypes.ResponseHeadersPolicyConfig{
+		Name:    aws.String(cfSecurityHeadersPolicyName),
+		Comment: aws.String("NextDeploy strict security headers policy"),
+		SecurityHeadersConfig: &cftypes.ResponseHeadersPolicySecurityHeadersConfig{
+			ContentSecurityPolicy: &cftypes.ResponseHeadersPolicyContentSecurityPolicy{
+				ContentSecurityPolicy: aws.String(cfStrictContentSecurityPolicy),
+				Override:              aws.Bool(true),
+			},
+			ContentTypeOptions: &cftypes.ResponseHeadersPolicyContentTypeOptions{
+				Override: aws.Bool(true),
+			},
+			FrameOptions: &cftypes.ResponseHeadersPolicyFrameOptions{
+				FrameOption: cftypes.FrameOptionsListDeny,
+				Override:    aws.Bool(true),
+			},
+			ReferrerPolicy: &cftypes.ResponseHeadersPolicyReferrerPolicy{
+				ReferrerPolicy: "strict-origin-when-cross-origin",
+				Override:       aws.Bool(true),
+			},
+			StrictTransportSecurity: &cftypes.ResponseHeadersPolicyStrictTransportSecurity{
+				AccessControlMaxAgeSec: aws.Int32(cfHSTSMaxAgeSeconds),
+				IncludeSubdomains:      aws.Bool(true),
+				Preload:                aws.Bool(true),
+				Override:               aws.Bool(true),
+			},
+			XSSProtection: &cftypes.ResponseHeadersPolicyXSSProtection{
+				Protection: aws.Bool(true),
+				ModeBlock:  aws.Bool(true),
+				Override:   aws.Bool(true),
+			},
+		},
+	}
 }
 
 // int32Len safely narrows a slice length to the int32 the AWS SDK Quantity
@@ -950,5 +1358,6 @@ func int32Len(n int) int32 {
 	if n < 0 || n > math.MaxInt32 {
 		return math.MaxInt32
 	}
+
 	return int32(n)
 }

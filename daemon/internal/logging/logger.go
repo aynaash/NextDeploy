@@ -1,3 +1,5 @@
+// Package logging builds the daemon's logger, which writes to stdout and,
+// when the log directory is usable, to a log file as well.
 package logging
 
 import (
@@ -6,32 +8,52 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
-func SetupLogger(config types.LoggerConfig) *log.Logger {
-	var writer io.Writer = os.Stdout // default: stdout only
+const (
+	// logDirMode lets the daemon's group read logs; others get nothing.
+	logDirMode = 0o750
+	// logFileMode keeps the log file owner-only: it can carry deploy details.
+	logFileMode = 0o600
+)
 
-	if err := os.MkdirAll(config.LogDir, 0750); err != nil {
-		log.Printf("Warning: failed to create log directory %q: %v — logging to stdout only\n", config.LogDir, err)
-	} else {
-		logFilePath := filepath.Join(config.LogDir, config.LogFileName)
-		// #nosec G304
-		logFile, err := os.OpenFile(logFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-		if err != nil {
-			log.Printf("Warning: failed to open log file %q: %v — logging to stdout only\n", logFilePath, err)
-		} else {
-			writer = io.MultiWriter(os.Stdout, logFile)
-		}
-	}
-
-	return log.New(writer, "NEXTDEPLOY: ", log.LstdFlags|log.Lshortfile)
+// SetupLogger returns a logger writing to stdout and, if possible, to
+// config.LogDir/config.LogFileName. When the file cannot be opened it logs a
+// warning and falls back to stdout only.
+func SetupLogger(config wire.LoggerConfig) *log.Logger {
+	return log.New(logWriter(config), "NEXTDEPLOY: ", log.LstdFlags|log.Lshortfile)
 }
 
-func LogInfo(logger *log.Logger, config types.LoggerConfig, message string) {
+// logWriter returns stdout teed into the log file, or stdout alone when the
+// log directory or file is unusable.
+func logWriter(config wire.LoggerConfig) io.Writer {
+	err := os.MkdirAll(config.LogDir, logDirMode)
+	if err != nil {
+		log.Printf("Warning: failed to create log directory %q: %v — logging to stdout only\n", config.LogDir, err)
+
+		return os.Stdout
+	}
+
+	logFilePath := filepath.Join(config.LogDir, config.LogFileName)
+
+	// #nosec G304
+	logFile, err := os.OpenFile(logFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, logFileMode)
+	if err != nil {
+		log.Printf("Warning: failed to open log file %q: %v — logging to stdout only\n", logFilePath, err)
+
+		return os.Stdout
+	}
+
+	return io.MultiWriter(os.Stdout, logFile)
+}
+
+// LogInfo logs message at INFO level.
+func LogInfo(logger *log.Logger, _ wire.LoggerConfig, message string) {
 	logger.Println("INFO:", message)
 }
 
-func LogError(logger *log.Logger, config types.LoggerConfig, message string) {
+// LogError logs message at ERROR level.
+func LogError(logger *log.Logger, _ wire.LoggerConfig, message string) {
 	logger.Println("ERROR:", message)
 }

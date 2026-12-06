@@ -23,6 +23,7 @@ func TestRenderDispatchTable_ActionLoaderHasDistDirPrefix(t *testing.T) {
 	if !strings.Contains(src, `import("../.next/server/app/actions/page.js")`) {
 		t.Errorf("action loader missing dist-dir prefix:\n%s", src)
 	}
+
 	if strings.Contains(src, `import("../server/app/actions/page.js")`) {
 		t.Errorf("action loader still drops the dist-dir segment:\n%s", src)
 	}
@@ -37,22 +38,25 @@ func TestRenderDispatchTable_ActionLoaderHasDistDirPrefix(t *testing.T) {
 // C2 — the root layout must appear exactly once in a page's layout chain.
 func TestAttachLayoutChains_NoDuplicateRootLayout(t *testing.T) {
 	refs := []ModuleRef{
-		{Kind: RouteKindLayout, CompiledPath: ".next/server/app/layout.js"},
-		{Kind: RouteKindLayout, CompiledPath: ".next/server/app/dashboard/layout.js"},
-		{Kind: RouteKindPage, CompiledPath: ".next/server/app/dashboard/page.js"},
+		fixesTestRef(RouteKindLayout, ".next/server/app/layout.js"),
+		fixesTestRef(RouteKindLayout, ".next/server/app/dashboard/layout.js"),
+		fixesTestRef(RouteKindPage, ".next/server/app/dashboard/page.js"),
 	}
 
 	out := attachLayoutChains(refs, "/app", "/app/.next")
 
 	var page *ModuleRef
+
 	for i := range out {
 		if out[i].Kind == RouteKindPage {
 			page = &out[i]
 		}
 	}
+
 	if page == nil {
 		t.Fatal("page ref missing from output")
 	}
+
 	want := []string{
 		".next/server/app/layout.js",
 		".next/server/app/dashboard/layout.js",
@@ -67,36 +71,44 @@ func TestAttachLayoutChains_NoDuplicateRootLayout(t *testing.T) {
 func TestCollectCompiledFiles_KeepsUserChunksRoute(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite := func(rel, body string) {
-		p := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+
+		err := os.MkdirAll(filepath.Dir(target), 0o750)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+
+		err = os.WriteFile(target, []byte(body), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	mustWrite("chunks/webpack-runtime.js", "// Next internal") // must be skipped
-	mustWrite("app/chunks/page.js", "export default null")     // user route: keep
+	mustWrite("chunks/webpack-runtime.js", "// Next internal") // must be skipped.
+	mustWrite("app/chunks/page.js", "export default null")     // user route: keep.
 	mustWrite("app/media/page.js", "export default null")
 
 	got, err := collectCompiledFiles(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	has := func(suffix string) bool {
 		for _, p := range got {
 			if strings.HasSuffix(filepath.ToSlash(p), suffix) {
 				return true
 			}
 		}
+
 		return false
 	}
 	if !has("app/chunks/page.js") {
 		t.Errorf("user route app/chunks/page.js was dropped; got %v", got)
 	}
+
 	if !has("app/media/page.js") {
 		t.Errorf("app/media/page.js missing; got %v", got)
 	}
+
 	if has("chunks/webpack-runtime.js") {
 		t.Errorf("internal <serverDir>/chunks was not skipped; got %v", got)
 	}
@@ -108,10 +120,13 @@ func TestDetectServerActions_ReadErrorNotSwallowed(t *testing.T) {
 	// Place a DIRECTORY where the manifest file is expected → os.ReadFile
 	// returns a non-NotExist error on a path that "exists".
 	blocker := filepath.Join(dir, ".next", "server", "server-reference-manifest.json")
-	if err := os.MkdirAll(blocker, 0o750); err != nil {
+
+	err := os.MkdirAll(blocker, 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := DetectServerActions(dir, ".next")
+
+	_, err = DetectServerActions(dir, ".next")
 	if err == nil || errors.Is(err, ErrNoActionManifest) {
 		t.Fatalf("expected a real read error, got %v", err)
 	}
@@ -120,29 +135,41 @@ func TestDetectServerActions_ReadErrorNotSwallowed(t *testing.T) {
 // C7 — version detection must climb to the repo-root package.json.
 func TestReadDepVersions_ClimbsToRepoRoot(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "package.json"),
-		[]byte(`{"dependencies":{"next":"14.2.3","react":"18.3.1"}}`), 0o600); err != nil {
+	pkgJSON := []byte(`{"dependencies":{"next":"14.2.3","react":"18.3.1"}}`)
+
+	err := os.WriteFile(filepath.Join(root, "package.json"), pkgJSON, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	standalone := filepath.Join(root, ".next", "standalone")
-	if err := os.MkdirAll(standalone, 0o750); err != nil {
+
+	err = os.MkdirAll(standalone, 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
-	nv, _, err := readDepVersions(standalone)
+
+	nextVersion, _, err := readDepVersions(standalone)
 	if err != nil {
 		t.Fatalf("expected resolution from repo root, got %v", err)
 	}
-	if nv != "14.2.3" {
-		t.Errorf("next version = %q, want 14.2.3", nv)
+
+	if nextVersion != "14.2.3" {
+		t.Errorf("next version = %q, want 14.2.3", nextVersion)
 	}
 }
 
 // C8 — Features.After reflects UsesAfter on any scanned module.
 func TestBuildFeatures_DetectsAfter(t *testing.T) {
-	if !buildFeatures(Payload{}, []ModuleRef{{Kind: RouteKindPage, UsesAfter: true}}).After {
+	payload := manifestTestPayload("")
+	usesAfter := manifestTestRef(RouteKindPage)
+	usesAfter.UsesAfter = true
+
+	if !buildFeatures(&payload, []ModuleRef{usesAfter}).After {
 		t.Error("Features.After should be true when a module uses after()")
 	}
-	if buildFeatures(Payload{}, []ModuleRef{{Kind: RouteKindPage}}).After {
+
+	if buildFeatures(&payload, []ModuleRef{manifestTestRef(RouteKindPage)}).After {
 		t.Error("Features.After should be false with no after() usage")
 	}
 }
@@ -151,30 +178,51 @@ func TestBuildFeatures_DetectsAfter(t *testing.T) {
 // wall-clock GeneratedAt.
 func TestHashBundle_DeterministicAcrossRoots(t *testing.T) {
 	writeTree := func() string {
-		d := t.TempDir()
-		if err := os.WriteFile(filepath.Join(d, "a.js"), []byte("console.log(1)"), 0o600); err != nil {
+		treeDir := t.TempDir()
+
+		err := os.WriteFile(filepath.Join(treeDir, "a.js"), []byte("console.log(1)"), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, "b.js"), []byte("console.log(2)"), 0o600); err != nil {
+
+		err = os.WriteFile(filepath.Join(treeDir, "b.js"), []byte("console.log(2)"), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return d
+
+		return treeDir
 	}
 	rootA, rootB := writeTree(), writeTree()
 
 	// Same content, different GeneratedAt → identical hash.
-	mA := Manifest{AppName: "app", GeneratedAt: "2020-01-01T00:00:00Z"}
-	mB := Manifest{AppName: "app", GeneratedAt: "2099-12-31T23:59:59Z"}
+	manifestA := manifestTestEmpty()
+	manifestA.AppName = "app"
+	manifestA.GeneratedAt = "2020-01-01T00:00:00Z"
 
-	hA, _, err := hashBundle(rootA, &mA, []string{filepath.Join(rootA, "a.js"), filepath.Join(rootA, "b.js")})
+	manifestB := manifestTestEmpty()
+	manifestB.AppName = "app"
+	manifestB.GeneratedAt = "2099-12-31T23:59:59Z"
+
+	hashA, _, err := hashBundle(rootA, &manifestA, []string{filepath.Join(rootA, "a.js"), filepath.Join(rootA, "b.js")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	hB, _, err := hashBundle(rootB, &mB, []string{filepath.Join(rootB, "a.js"), filepath.Join(rootB, "b.js")})
+
+	hashB, _, err := hashBundle(rootB, &manifestB, []string{filepath.Join(rootB, "a.js"), filepath.Join(rootB, "b.js")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hA != hB {
-		t.Errorf("hashBundle not deterministic across roots/timestamps:\n  A=%s\n  B=%s", hA, hB)
+
+	if hashA != hashB {
+		t.Errorf("hashBundle not deterministic across roots/timestamps:\n  A=%s\n  B=%s", hashA, hashB)
 	}
+}
+
+// fixesTestRef builds a ModuleRef of the given kind and compiled path with
+// every other field zero.
+func fixesTestRef(kind RouteKind, compiledPath string) ModuleRef {
+	ref := manifestTestRef(kind)
+	ref.CompiledPath = compiledPath
+
+	return ref
 }

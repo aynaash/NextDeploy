@@ -269,7 +269,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
 
       // 3. Static assets (/_next/static/* and /public/*) served straight from R2.
       if (pathname.startsWith("/_next/static/") || pathname.startsWith("/public/")) {
-        const staticRes = await serveStaticFromR2(env, pathname, manifest);
+        const staticRes = await serveStaticFromR2(env, pathname, manifest, request);
         if (staticRes) return staticRes;
       }
 
@@ -298,7 +298,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       // 5. If NextNodeServer returned 404 for a dotted root file (/robots.txt,
       //    /favicon.ico, etc.), check R2 public assets before returning 404.
       if (response.status === 404 && request.method === "GET") {
-        const publicRoot = await serveRootPublicFromR2(env, pathname, manifest);
+        const publicRoot = await serveRootPublicFromR2(env, pathname, manifest, request);
         if (publicRoot) return publicRoot;
       }
 

@@ -4,8 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/internal/packaging"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
+
+	"github.com/aynaash/nextdeploy/internal/packaging"
 )
 
 // P2's dnsRecordFQDN regression case lives in cloudflare_dns_test.go's
@@ -16,6 +17,7 @@ func TestIsSingleValued(t *testing.T) {
 	if !isSingleValued("CNAME") {
 		t.Error("CNAME should be single-valued")
 	}
+
 	for _, rt := range []string{"A", "AAAA", "TXT", "MX"} {
 		if isSingleValued(rt) {
 			t.Errorf("%s should be multi-valued", rt)
@@ -28,6 +30,7 @@ func TestSQLQuote(t *testing.T) {
 	if got := sqlQuote("0003_add_users.sql"); got != "'0003_add_users.sql'" {
 		t.Errorf("sqlQuote = %q", got)
 	}
+
 	if got := sqlQuote("o'brien.sql"); got != "'o''brien.sql'" {
 		t.Errorf("sqlQuote escape = %q", got)
 	}
@@ -38,18 +41,20 @@ func TestRefuseSecretWipe(t *testing.T) {
 	live := map[string]string{"DATABASE_URL": "[secret]", "AUTH_SECRET": "[secret]"}
 
 	// Empty incoming set with live secrets → refuse, naming the dropped ones.
-	err := refuseSecretWipe(map[string]string{}, live, false)
+	err := refuseSecretWipe(map[string]string{}, live)
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("expected wipe refusal naming DATABASE_URL, got %v", err)
 	}
 
 	// Superset (keeps all live names) → allowed.
-	if err := refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live, false); err != nil {
+	err = refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live)
+	if err != nil {
 		t.Errorf("superset must be allowed, got %v", err)
 	}
 
 	// No live secrets → no-op.
-	if err := refuseSecretWipe(map[string]string{}, nil, false); err != nil {
+	err = refuseSecretWipe(map[string]string{}, nil)
+	if err != nil {
 		t.Errorf("no live secrets must be a no-op, got %v", err)
 	}
 }
@@ -62,19 +67,17 @@ func TestRefuseSecretWipe_Local(t *testing.T) {
 		name    string
 		pending map[string]string
 		live    map[string]string
-		allow   bool
 		wantErr bool
 	}{
-		{"empty pending, 3 live, no override", nil, live3, false, true},
-		{"empty pending, 3 live, override", nil, live3, true, false},
-		{"pending covers all live", live3, live3, false, false},
-		{"pending drops one live", map[string]string{"A": "x", "B": "y"}, live3, false, true},
-		{"pending superset", map[string]string{"A": "x", "B": "y", "C": "z", "D": "w"}, live3, false, false},
-		{"no live secrets", nil, nil, false, false},
+		{"empty pending, 3 live", nil, live3, true},
+		{"pending covers all live", live3, live3, false},
+		{"pending drops one live", map[string]string{"A": "x", "B": "y"}, live3, true},
+		{"pending superset", map[string]string{"A": "x", "B": "y", "C": "z", "D": "w"}, live3, false},
+		{"no live secrets", nil, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := refuseSecretWipe(tc.pending, tc.live, tc.allow)
+			err := refuseSecretWipe(tc.pending, tc.live)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("refuseSecretWipe err=%v, wantErr=%v", err, tc.wantErr)
 			}
@@ -83,7 +86,7 @@ func TestRefuseSecretWipe_Local(t *testing.T) {
 
 	// The error must name the dropped secrets, sorted, so the operator knows
 	// exactly what's at risk.
-	err := refuseSecretWipe(nil, live3, false)
+	err := refuseSecretWipe(nil, live3)
 	if err == nil || !strings.Contains(err.Error(), "A, B, C") {
 		t.Fatalf("expected error naming A, B, C; got %v", err)
 	}
@@ -104,27 +107,36 @@ func TestPickActiveVersion(t *testing.T) {
 	}
 }
 
+// fixesTestAsset returns a packaged asset with only its S3 key set.
+func fixesTestAsset(key string) packaging.S3Asset {
+	return packaging.S3Asset{LocalPath: "", S3Key: key, CacheControl: "", ContentType: ""}
+}
+
 // D1 — partitionAssets separates immutable hashed chunks from mutable assets.
 func TestPartitionAssets(t *testing.T) {
 	assets := []packaging.S3Asset{
-		{S3Key: "index.html"},
-		{S3Key: "_next/static/chunks/main-abc123.js"},
-		{S3Key: "about.rsc"},
-		{S3Key: "_next/static/css/app-def456.css"},
-		{S3Key: "favicon.ico"},
+		fixesTestAsset("index.html"),
+		fixesTestAsset("_next/static/chunks/main-abc123.js"),
+		fixesTestAsset("about.rsc"),
+		fixesTestAsset("_next/static/css/app-def456.css"),
+		fixesTestAsset("favicon.ico"),
 	}
+
 	immutable, mutable := partitionAssets(assets)
 	if len(immutable) != 2 {
 		t.Fatalf("expected 2 immutable, got %d: %+v", len(immutable), immutable)
 	}
+
 	for _, a := range immutable {
 		if !strings.HasPrefix(a.S3Key, "_next/static/") {
 			t.Errorf("immutable partition has non-hashed key %q", a.S3Key)
 		}
 	}
+
 	if len(mutable) != 3 {
 		t.Fatalf("expected 3 mutable, got %d: %+v", len(mutable), mutable)
 	}
+
 	for _, a := range mutable {
 		if strings.HasPrefix(a.S3Key, "_next/static/") {
 			t.Errorf("mutable partition leaked a hashed chunk %q (reintroduces the race)", a.S3Key)
@@ -135,7 +147,8 @@ func TestPartitionAssets(t *testing.T) {
 // P6 — buildScriptMetadata rejects a secret that collides with the auto ASSETS binding.
 func TestBuildScriptMetadata_RejectsDuplicateBindingName(t *testing.T) {
 	secrets := map[string]string{defaultR2AssetsBindingName: "shadow"}
-	_, err := buildScriptMetadata(nil, "my-bucket", "worker.mjs", noResolver, secrets)
+
+	_, err := buildScriptMetadata(nil, "my-bucket", noResolver, secrets)
 	if err == nil || !strings.Contains(err.Error(), defaultR2AssetsBindingName) {
 		t.Fatalf("expected duplicate-name error naming %q, got %v", defaultR2AssetsBindingName, err)
 	}

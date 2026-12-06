@@ -1,84 +1,56 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
-func (ch *CommandHandler) handleStatus(args map[string]any) types.Response {
-	appName, ok := StringArg(args, "appName")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'appName' argument"}
-	}
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+const (
+	// statusMissingAppNameMessage is the reply when a status or logs command
+	// carries no appName.
+	statusMissingAppNameMessage = "missing 'appName' argument"
+	// statusDataKeyStatus is the Response.Data key the CLI reads the state from.
+	statusDataKeyStatus = "status"
+	// statusAppNotDeployedMessage tells the CLI's logs command there is no
+	// unit to follow; cli/cmd/logs.go matches it exactly.
+	statusAppNotDeployedMessage = "APP_NOT_DEPLOYED"
+
+	systemdStateActive     = "active"
+	systemdStateActivating = "activating"
+	systemdStateFailed     = "failed"
+
+	statusBytesPerMegabyte = 1024 * 1024
+	// systemdPropertyFields is NAME and VALUE in a `systemctl show` line.
+	systemdPropertyFields = 2
+)
+
+var errNoAppServices = errors.New("no services found for app")
+
+func (ch *CommandHandler) handleStatus(args map[string]any) wire.Response {
+	appName, failure := requireStatusAppName(args)
+	if failure != nil {
+		return *failure
 	}
 
 	serviceName, err := ch.findActiveService(appName)
 	if err != nil {
-		// Check if app directory exists to distinguish between "not yet deployed" and "decommissioned"
-		appDir := filepath.Join(appsDir, appName)
-		if _, statErr := os.Stat(appDir); os.IsNotExist(statErr) {
-			return types.Response{
-				Success: true,
-				Message: "Status: Decommissioned\nThe application has been destroyed and all resources decommissioned.",
-				Data: map[string]any{
-					"status": "Decommissioned",
-				},
-			}
-		}
-
-		return types.Response{Success: false, Message: fmt.Sprintf("Application '%s' has not been deployed yet. Please run 'nextdeploy ship' first.", appName)}
+		return ch.undeployedStatusResponse(appName)
 	}
 
-	// #nosec G204
-	systemctl := resolveTool("systemctl")
-	// #nosec G204
-	cmd := exec.Command(systemctl, "show", serviceName, "--property=ActiveState,MainPID,MemoryCurrent,SubState")
-	out, err := cmd.CombinedOutput()
+	out, err := ch.processManager.runCommand(context.Background(), resolveTool("systemctl"),
+		"show", serviceName, "--property=ActiveState,MainPID,MemoryCurrent,SubState")
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to get service status: %v", err)}
-	}
-	props := parseProps(string(out))
-	status := "Offline"
-	switch props["ActiveState"] {
-	case "active":
-		status = "Online"
-	case "failed":
-		status = "Failed"
-	case "activating":
-		status = "Starting..."
+		return statusFailureResponse(fmt.Sprintf("failed to get service status: %v", err))
 	}
 
-	pid := props["MainPID"]
-	if pid == "0" {
-		pid = "N/A"
-	}
-
-	memory := props["MemoryCurrent"]
-	if memory == "[not set]" || memory == "0" || memory == "" {
-		memory = "0MB"
-	} else {
-		var bytes int64
-		_, _ = fmt.Sscanf(memory, "%d", &bytes) // #nosec G104
-		memory = fmt.Sprintf("%.2fMB", float64(bytes)/(1024*1024))
-	}
-	msg := fmt.Sprintf("Status: %s\nPID: %s\nMemory: %s", status, pid, memory)
-	return types.Response{
-		Success: true,
-		Message: msg,
-		Data: map[string]any{
-			"status": status,
-			"pid":    pid,
-			"memory": memory,
-		},
-	}
+	return serviceStatusResponse(parseProps(string(out)))
 }
 
 func (ch *CommandHandler) findActiveService(appName string) (string, error) {
@@ -86,58 +58,162 @@ func (ch *CommandHandler) findActiveService(appName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if len(services) == 0 {
-		return "", fmt.Errorf("no services found for app %s", appName)
+		return "", fmt.Errorf("%w %s", errNoAppServices, appName)
 	}
 
-	// Sort to find the latest timestamped service
-	sort.Strings(services)
+	// Sort to find the latest timestamped service.
+	slices.Sort(services)
 
-	// Search for the first one that is active or activating (checking from latest to oldest)
-	for i := len(services) - 1; i >= 0; i-- {
-		s := services[i]
-		// #nosec G204
-		systemctl := resolveTool("systemctl")
-		// #nosec G204
-		cmd := exec.Command(systemctl, "is-active", s)
-		out, _ := cmd.CombinedOutput()
-		state := strings.TrimSpace(string(out))
-		if state == "active" || state == "activating" {
-			return s, nil
+	// Search for the first one that is active or activating (checking from latest to oldest).
+	for _, service := range slices.Backward(services) {
+		state := ch.systemdUnitState(context.Background(), service)
+		if state == systemdStateActive || state == systemdStateActivating {
+			return service, nil
 		}
 	}
 
-	// If none are active, return the most recent one
+	// If none are active, return the most recent one.
 	return services[len(services)-1], nil
 }
 
-func (ch *CommandHandler) handleLogs(args map[string]any) types.Response {
-	appName, ok := StringArg(args, "appName")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'appName' argument"}
-	}
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+func (ch *CommandHandler) handleLogs(args map[string]any) wire.Response {
+	appName, failure := requireStatusAppName(args)
+	if failure != nil {
+		return *failure
 	}
 
 	serviceName, err := ch.findActiveService(appName)
 	if err != nil {
-		return types.Response{Success: true, Message: "APP_NOT_DEPLOYED"}
+		return wire.Response{Success: true, Message: statusAppNotDeployedMessage, Data: nil}
 	}
-	return types.Response{
+
+	return wire.Response{
 		Success: true,
 		Message: serviceName,
+		Data:    nil,
 	}
+}
+
+// systemdUnitState is `systemctl is-active` for one unit. is-active exits
+// non-zero for every state but active while still printing the state, so the
+// output is used whenever there is any.
+func (ch *CommandHandler) systemdUnitState(ctx context.Context, unit string) string {
+	out, err := ch.processManager.runCommand(ctx, resolveTool("systemctl"), "is-active", unit)
+	if err != nil && len(out) == 0 {
+		return ""
+	}
+
+	return strings.TrimSpace(string(out))
+}
+
+// requireStatusAppName reads and validates the appName argument. On failure
+// it returns the response to send instead.
+func requireStatusAppName(args map[string]any) (string, *wire.Response) {
+	appName, ok := StringArg(args, "appName")
+	if !ok {
+		failure := statusFailureResponse(statusMissingAppNameMessage)
+
+		return "", &failure
+	}
+
+	err := validateAppName(appName)
+	if err != nil {
+		failure := statusFailureResponse(err.Error())
+
+		return "", &failure
+	}
+
+	return appName, nil
+}
+
+func statusFailureResponse(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
+}
+
+// undeployedStatusResponse tells "destroyed" (no app directory) apart from
+// "never deployed" when an app has no systemd unit.
+func (ch *CommandHandler) undeployedStatusResponse(appName string) wire.Response {
+	_, statErr := os.Stat(filepath.Join(ch.dirs().apps, appName))
+	if os.IsNotExist(statErr) {
+		return wire.Response{
+			Success: true,
+			Message: "Status: Decommissioned\nThe application has been destroyed and all resources decommissioned.",
+			Data: map[string]any{
+				statusDataKeyStatus: "Decommissioned",
+			},
+		}
+	}
+
+	return statusFailureResponse(fmt.Sprintf(
+		"Application '%s' has not been deployed yet. Please run 'nextdeploy ship' first.", appName))
+}
+
+// serviceStatusResponse turns `systemctl show` properties into the status
+// reply the CLI prints.
+func serviceStatusResponse(props map[string]string) wire.Response {
+	status := describeActiveState(props["ActiveState"])
+
+	pid := props["MainPID"]
+	if pid == "0" {
+		pid = "N/A"
+	}
+
+	memory := formatMemoryCurrent(props["MemoryCurrent"])
+
+	return wire.Response{
+		Success: true,
+		Message: fmt.Sprintf("Status: %s\nPID: %s\nMemory: %s", status, pid, memory),
+		Data: map[string]any{
+			statusDataKeyStatus: status,
+			"pid":               pid,
+			"memory":            memory,
+		},
+	}
+}
+
+// describeActiveState maps systemd's ActiveState to the label users see.
+func describeActiveState(activeState string) string {
+	switch activeState {
+	case systemdStateActive:
+		return "Online"
+	case systemdStateFailed:
+		return "Failed"
+	case systemdStateActivating:
+		return "Starting..."
+	default:
+		return "Offline"
+	}
+}
+
+// formatMemoryCurrent renders systemd's MemoryCurrent (bytes) as megabytes.
+// Unset or unparsable values read as zero.
+func formatMemoryCurrent(raw string) string {
+	if raw == "[not set]" || raw == "0" || raw == "" {
+		return "0MB"
+	}
+
+	var bytes int64
+
+	_, err := fmt.Sscanf(raw, "%d", &bytes)
+	if err != nil {
+		bytes = 0
+	}
+
+	return fmt.Sprintf("%.2fMB", float64(bytes)/statusBytesPerMegabyte)
 }
 
 func parseProps(input string) map[string]string {
 	props := make(map[string]string)
+
 	lines := strings.SplitSeq(input, "\n")
 	for line := range lines {
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) == 2 {
+		parts := strings.SplitN(line, "=", systemdPropertyFields)
+		if len(parts) == systemdPropertyFields {
 			props[parts[0]] = parts[1]
 		}
 	}
+
 	return props
 }

@@ -412,12 +412,79 @@ func FmtCheck() error {
 	return nil
 }
 
-// Lint runs golangci-lint (installing it if missing).
+// Lint runs golangci-lint (installing it if missing). The version is pinned to
+// match GOLANGCI_LINT_VERSION in .github/workflows/ci.yml. .golangci.yml uses
+// `default: all`, so a different version would turn on different linters.
 func Lint() error {
-	if err := ensureTool("golangci-lint", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"); err != nil {
+	if err := ensureTool("golangci-lint", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@"+golangciLintVersion); err != nil {
 		return err
 	}
 	return sh.RunV("golangci-lint", "run", "--timeout=5m")
+}
+
+// golangciLintVersion must match GOLANGCI_LINT_VERSION in ci.yml.
+const golangciLintVersion = "v2.15.0"
+
+// lintJSON lints the whole module the way CI does and writes lint.json for
+// tools/lintratchet. It always lints as linux/amd64: some files are
+// OS-specific (shared/crypto_unix.go vs crypto_windows.go, //go:build files),
+// so a Mac would otherwise lint a different set of files than CI.
+//
+// --issues-exit-code=0 makes findings exit 0, so any non-zero exit is a real
+// failure (bad config, lock, crash) and is returned as an error, never read
+// as "zero findings". lintratchet separately refuses a run that type-check
+// errors cut short, which golangci-lint reports with exit 0.
+func lintJSON() error {
+	if err := ensureTool("golangci-lint", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@"+golangciLintVersion); err != nil {
+		return err
+	}
+	version, err := sh.Output("golangci-lint", "version")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(version, strings.TrimPrefix(golangciLintVersion, "v")+" ") {
+		return fmt.Errorf("lint ratchet needs golangci-lint %s (the baseline is counted with it), found: %s\n"+
+			"install it with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@%s",
+			golangciLintVersion, version, golangciLintVersion)
+	}
+	_ = os.Remove("lint.json") // never read a previous run's output
+	fmt.Println("==> Linting (linux/amd64)...")
+	env := map[string]string{"GOOS": "linux", "GOARCH": "amd64"}
+	if err := sh.RunWith(env, "golangci-lint", "run", "--allow-parallel-runners",
+		"--issues-exit-code=0", "--output.json.path=lint.json", "--output.text.path=/dev/null", "./..."); err != nil {
+		return fmt.Errorf("golangci-lint failed, so there are no counts to check (this is not zero findings): %w", err)
+	}
+	return nil
+}
+
+// LintRatchet is the lint backlog gate CI runs. It fails when any (package,
+// linter) pair has more findings than .lint-baseline.json, or fewer findings
+// that the baseline has not been lowered to (run `mage lintBump`).
+// Usage: mage lintRatchet
+func LintRatchet() error {
+	if err := lintJSON(); err != nil {
+		return err
+	}
+	return sh.RunV("go", "run", "./tools/lintratchet", "check")
+}
+
+// LintBump lowers .lint-baseline.json to the current counts (never raises
+// them). Run after fixing findings and commit the file. Usage: mage lintBump
+func LintBump() error {
+	if err := lintJSON(); err != nil {
+		return err
+	}
+	return sh.RunV("go", "run", "./tools/lintratchet", "bump")
+}
+
+// LintRecord overwrites .lint-baseline.json with the current counts, raising
+// them if needed. Only for a golangci-lint upgrade or a .golangci.yml change;
+// never to make a failing lintRatchet pass. Usage: mage lintRecord
+func LintRecord() error {
+	if err := lintJSON(); err != nil {
+		return err
+	}
+	return sh.RunV("go", "run", "./tools/lintratchet", "record")
 }
 
 // SecurityScan runs gosec and govulncheck.
@@ -524,16 +591,49 @@ func TestCover() error {
 	return sh.RunV("go", "tool", "cover", "-func=coverage.out")
 }
 
-// CoverRatchet enforces the non-regressing coverage floor (.coverage-floor) and
-// reports the gap to the 45% target. Usage: mage coverRatchet
-func CoverRatchet() error {
-	return sh.RunV("bash", "scripts/coverage-ratchet.sh")
+// coverProfile runs the unit tests once and writes coverage.out.
+func coverProfile() error {
+	pkgs, err := testPkgs()
+	if err != nil {
+		return err
+	}
+	fmt.Println("==> Measuring coverage...")
+	args := append([]string{"test", "-covermode=atomic", "-coverprofile=coverage.out"}, pkgs...)
+	return sh.Run("go", args...)
 }
 
-// CoverBump raises .coverage-floor to the current coverage (run after adding
-// tests, then commit the file). Usage: mage coverBump
+// coverBase is the ref new functions are measured against (COVER_BASE, default
+// origin/main).
+func coverBase() string {
+	if b := os.Getenv("COVER_BASE"); b != "" {
+		return b
+	}
+	return "origin/main"
+}
+
+// CoverRatchet is the coverage gate CI runs. It fails when any package (or the
+// total) loses coverage, when coverage has risen past .coverage-baseline.json
+// without the baseline being raised, or when a function added since COVER_BASE
+// (default origin/main) is run by no test. Usage: mage coverRatchet
+func CoverRatchet() error {
+	if err := coverProfile(); err != nil {
+		return err
+	}
+	checkErr := sh.RunV("go", "run", "./tools/covratchet", "check")
+	newErr := sh.RunV("go", "run", "./tools/covratchet", "newfuncs", "-base", coverBase())
+	if checkErr != nil {
+		return checkErr
+	}
+	return newErr
+}
+
+// CoverBump raises .coverage-baseline.json to current coverage (never lowers
+// it). Run after adding tests and commit the file. Usage: mage coverBump
 func CoverBump() error {
-	return sh.RunV("bash", "scripts/coverage-ratchet.sh", "--bump")
+	if err := coverProfile(); err != nil {
+		return err
+	}
+	return sh.RunV("go", "run", "./tools/covratchet", "bump")
 }
 
 // ScaffoldTests drops a skipped test stub into every package lacking tests.
@@ -792,27 +892,6 @@ func Info() {
 	fmt.Printf("Build date: %s\n", buildDate())
 	fmt.Printf("Go version: %s\n", runtime.Version())
 	fmt.Printf("GOOS/ARCH : %s/%s\n", runtime.GOOS, runtime.GOARCH)
-}
-
-// Docs starts the local VitePress documentation development server.
-func Docs() error {
-	fmt.Println("==> Starting documentation server...")
-	cmd := exec.Command("npm", "run", "docs:dev")
-	cmd.Dir = "docs"
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-	return cmd.Run()
-}
-
-// DocsBuild builds the VitePress documentation site for production.
-func DocsBuild() error {
-	fmt.Println("==> Building documentation site...")
-	cmd := exec.Command("npm", "run", "docs:build")
-	cmd.Dir = "docs"
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
 }
 
 // ── internal ─────────────────────────────────────────────────────────────────

@@ -82,13 +82,13 @@ export async function dispatch(request, env, ctx, tables) {
       if (mw.response) return mw.response;
       request = mw.request;
 
-      const staticRes = await tryStaticAsset(env, pathname, manifest);
+      const staticRes = await tryStaticAsset(env, pathname, manifest, request);
       if (staticRes) return staticRes;
 
       const routed = await tryRouteDispatch(request, env, ctx, url, pathname, tables);
       if (routed) return routed;
 
-      const publicRoot = await serveRootPublicFromR2(env, pathname, manifest);
+      const publicRoot = await serveRootPublicFromR2(env, pathname, manifest, request);
       if (publicRoot) return publicRoot;
 
       return notFound();
@@ -154,11 +154,11 @@ async function runMiddlewareStack(request, env, ctx, tables) {
  * Response on hit (including the 404 when a prefixed path isn't in R2),
  * or null when the path isn't in a static prefix.
  */
-async function tryStaticAsset(env, pathname, manifest) {
+async function tryStaticAsset(env, pathname, manifest, request) {
   if (!pathname.startsWith("/_next/static/") && !pathname.startsWith("/public/")) {
     return null;
   }
-  const res = await serveStaticFromR2(env, pathname, manifest);
+  const res = await serveStaticFromR2(env, pathname, manifest, request);
   return res || notFound();
 }
 

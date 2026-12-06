@@ -17,11 +17,13 @@ type HandoffCheckpoint struct {
 
 // HandoffEvent represents an event record appended to .handoff/events.json.
 type HandoffEvent struct {
-	Type        string    `json:"type"` // e.g. "nextdeploy_ship_start", "nextdeploy_build_error", "nextdeploy_ship_success", "nextdeploy_probe_failure"
+	// Type is e.g. "nextdeploy_ship_start", "nextdeploy_build_error",
+	// "nextdeploy_ship_success", "nextdeploy_probe_failure".
+	Type        string    `json:"type"`
 	Timestamp   time.Time `json:"timestamp"`
-	Source      string    `json:"source"`                // "nextdeploy"
-	Target      string    `json:"target,omitempty"`      // "vps", "cloudflare", "aws"
-	Environment string    `json:"environment,omitempty"` // "production", "preview"
+	Source      string    `json:"source"`                // "nextdeploy".
+	Target      string    `json:"target,omitempty"`      // "vps", "cloudflare", "aws".
+	Environment string    `json:"environment,omitempty"` // "production", "preview".
 	Details     string    `json:"details,omitempty"`
 	LiveURL     string    `json:"live_url,omitempty"`
 	ErrorCode   string    `json:"error_code,omitempty"`

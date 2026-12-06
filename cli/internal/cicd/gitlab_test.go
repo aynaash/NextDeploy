@@ -9,19 +9,22 @@ import (
 
 func TestRenderGitLabCIWorkflow_IsValidYAML(t *testing.T) {
 	yml := RenderGitLabCIWorkflow()
+
 	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(yml), &doc); err != nil {
+
+	err := yaml.Unmarshal([]byte(yml), &doc)
+	if err != nil {
 		t.Fatalf("rendered GitLab CI workflow is not valid YAML: %v", err)
 	}
 
-	stages, ok := doc["stages"].([]any)
-	if !ok || len(stages) == 0 {
-		t.Fatalf("stages missing or empty in GitLab CI workflow")
+	stages, isList := doc["stages"].([]any)
+	if !isList || len(stages) == 0 {
+		t.Fatal("stages missing or empty in GitLab CI workflow")
 	}
 
-	deploy, ok := doc["deploy"].(map[string]any)
-	if !ok {
-		t.Fatalf("deploy job missing in GitLab CI workflow")
+	deploy, isMap := doc["deploy"].(map[string]any)
+	if !isMap {
+		t.Fatal("deploy job missing in GitLab CI workflow")
 	}
 
 	if deploy["stage"] != "deploy" {
@@ -66,23 +69,31 @@ func TestRenderGitLabCIWorkflow_SingleTarget(t *testing.T) {
 	for _, target := range []string{TargetCloudflare, TargetAWS, TargetVPS} {
 		t.Run(target, func(t *testing.T) {
 			yml := RenderGitLabCIWorkflow(target)
+
 			var doc map[string]any
-			if err := yaml.Unmarshal([]byte(yml), &doc); err != nil {
+
+			err := yaml.Unmarshal([]byte(yml), &doc)
+			if err != nil {
 				t.Fatalf("not valid YAML: %v", err)
 			}
+
 			for _, gone := range []string{`case "$TYPE"`, "nextdeploy target", "Could not determine deployment type"} {
 				if strings.Contains(yml, gone) {
 					t.Errorf("single-target GitLab workflow still contains %q", gone)
 				}
 			}
+
 			if !strings.Contains(yml, "export NEXTDEPLOY_DEPLOYMENT_TYPE="+target) {
 				t.Errorf("deployment type not pinned to %s", target)
 			}
+
 			hasApply := strings.Contains(yml, "nextdeploy apply --yes")
 			hasSSH := strings.Contains(yml, "~/.ssh/id_ed25519")
+
 			if hasApply != (target == TargetCloudflare) {
 				t.Errorf("apply present = %v for %s", hasApply, target)
 			}
+
 			if hasSSH != (target == TargetVPS) {
 				t.Errorf("SSH setup present = %v for %s", hasSSH, target)
 			}

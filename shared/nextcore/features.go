@@ -5,183 +5,251 @@ import (
 	"strings"
 )
 
+const (
+	// nextBuildDistDirDefault is the Next.js build output directory used when
+	// next.config does not set distDir.
+	nextBuildDistDirDefault = ".next"
+	// nextExportDirDefault is the directory `next export` writes to by default.
+	nextExportDirDefault = "out"
+
+	cspSourceSelf         = "'self'"
+	cspSourceUnsafeInline = "'unsafe-inline'"
+	cspHeaderName         = "content-security-policy"
+)
+
 type DetectedFeatures struct {
-	HasYouTube         bool
-	HasGoogleFonts     bool
-	HasGoogleAnalytics bool
-	HasStripe          bool
-	HasCloudinary      bool
-	HasExternalImages  []string
-	HasServerActions   bool
-	HasI18n            bool
-	UserDefinedCSP     bool
-	AllowedOrigins     []string
-	DistDir            string
-	ExportDir          string
+	HasYouTube         bool     `json:"HasYouTube"`
+	HasGoogleFonts     bool     `json:"HasGoogleFonts"`
+	HasGoogleAnalytics bool     `json:"HasGoogleAnalytics"`
+	HasStripe          bool     `json:"HasStripe"`
+	HasCloudinary      bool     `json:"HasCloudinary"`
+	HasExternalImages  []string `json:"HasExternalImages"`
+	HasServerActions   bool     `json:"HasServerActions"`
+	HasI18n            bool     `json:"HasI18n"`
+	UserDefinedCSP     bool     `json:"UserDefinedCSP"`
+	AllowedOrigins     []string `json:"AllowedOrigins"`
+	DistDir            string   `json:"DistDir"`
+	ExportDir          string   `json:"ExportDir"`
 }
 
 // DetectFeatures inspects a NextConfig and returns what external services
 // the app uses — this drives the dynamic CSP generation in Caddy.
 func DetectFeatures(config *NextConfig) *DetectedFeatures {
-	if config == nil {
-		return &DetectedFeatures{
-			DistDir:   ".next",
-			ExportDir: "out",
-		}
+	features := &DetectedFeatures{
+		HasYouTube:         false,
+		HasGoogleFonts:     false,
+		HasGoogleAnalytics: false,
+		HasStripe:          false,
+		HasCloudinary:      false,
+		HasExternalImages:  nil,
+		HasServerActions:   false,
+		HasI18n:            false,
+		UserDefinedCSP:     false,
+		AllowedOrigins:     nil,
+		DistDir:            nextBuildDistDirDefault,
+		// ExportDir is usually not in next.config.mjs; `next export -o [dir]`
+		// is the usual way to change it.
+		ExportDir: nextExportDirDefault,
 	}
 
-	f := &DetectedFeatures{}
+	if config == nil {
+		return features
+	}
 
-	// --- image domains & remote patterns ---
 	if config.Images != nil {
 		for _, domain := range config.Images.Domains {
-			f.AllowedOrigins = append(f.AllowedOrigins, domain)
-			f.HasExternalImages = append(f.HasExternalImages, domain)
-			detectWellKnownService(f, domain)
+			features.addExternalImageHost(domain)
 		}
-		for _, pattern := range config.Images.RemotePatterns {
-			host := pattern.Hostname
-			f.AllowedOrigins = append(f.AllowedOrigins, host)
-			f.HasExternalImages = append(f.HasExternalImages, host)
-			detectWellKnownService(f, host)
+
+		for idx := range config.Images.RemotePatterns {
+			features.addExternalImageHost(config.Images.RemotePatterns[idx].Hostname)
 		}
 	}
 
-	// --- experimental flags ---
-	if config.Experimental != nil {
-		if config.Experimental.ServerActions {
-			f.HasServerActions = true
-		}
-	}
+	features.HasServerActions = config.Experimental != nil && config.Experimental.ServerActions
+	features.HasI18n = config.I18n != nil
+	// If the user already set a CSP in headers we must NOT override it in Caddy.
+	features.UserDefinedCSP = headersDefineCSP(config.Headers)
 
-	// --- i18n ---
-	if config.I18n != nil {
-		f.HasI18n = true
-	}
-
-	// --- check if user already set a CSP in headers ---
-	// if so, we should NOT override it in Caddy
-	for _, h := range config.Headers {
-		if hMap, ok := h.(map[string]any); ok {
-			if headers, ok := hMap["headers"].([]any); ok {
-				for _, header := range headers {
-					if hItem, ok := header.(map[string]any); ok {
-						key, _ := hItem["key"].(string)
-						if strings.EqualFold(key, "content-security-policy") {
-							f.UserDefinedCSP = true
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// --- dynamic paths ---
-	f.DistDir = ".next"
 	if config.DistDir != "" {
-		f.DistDir = config.DistDir
+		features.DistDir = config.DistDir
 	}
 
-	f.ExportDir = "out"
-	// Note: ExportDir is usually not in next.config.mjs but we can support it if added
-	// next export -o [dir] is the usual way
+	return features
+}
 
-	return f
+// addExternalImageHost records an external image host as an allowed origin
+// and flags any well-known service it belongs to.
+func (f *DetectedFeatures) addExternalImageHost(host string) {
+	f.AllowedOrigins = append(f.AllowedOrigins, host)
+	f.HasExternalImages = append(f.HasExternalImages, host)
+	detectWellKnownService(f, host)
+}
+
+// headersDefineCSP reports whether any next.config `headers()` entry sets a
+// Content-Security-Policy header (key compared case-insensitively).
+func headersDefineCSP(headerRules []any) bool {
+	for _, rawRule := range headerRules {
+		rule, isMap := rawRule.(map[string]any)
+		if !isMap {
+			continue
+		}
+
+		headers, isSlice := rule["headers"].([]any)
+		if !isSlice {
+			continue
+		}
+
+		if slices.ContainsFunc(headers, isCSPHeaderEntry) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isCSPHeaderEntry reports whether a single {key, value} header entry is a
+// Content-Security-Policy header.
+func isCSPHeaderEntry(rawHeader any) bool {
+	header, isMap := rawHeader.(map[string]any)
+	if !isMap {
+		return false
+	}
+
+	key, isString := header["key"].(string)
+
+	return isString && strings.EqualFold(key, cspHeaderName)
+}
+
+// wellKnownServiceRule maps hostname substrings to the feature flag they set.
+type wellKnownServiceRule struct {
+	needles []string
+	mark    func(features *DetectedFeatures)
+}
+
+// wellKnownServiceRules returns the ordered detection rules; the first rule
+// with a matching needle wins.
+func wellKnownServiceRules() []wellKnownServiceRule {
+	return []wellKnownServiceRule{
+		{
+			needles: []string{"youtube.com", "ytimg.com", "youtu.be"},
+			mark:    func(features *DetectedFeatures) { features.HasYouTube = true },
+		},
+		{
+			needles: []string{"fonts.googleapis.com", "gstatic.com", "fonts.google.com"},
+			mark:    func(features *DetectedFeatures) { features.HasGoogleFonts = true },
+		},
+		{
+			needles: []string{"google-analytics.com", "googletagmanager.com"},
+			mark:    func(features *DetectedFeatures) { features.HasGoogleAnalytics = true },
+		},
+		{
+			needles: []string{"stripe.com", "stripe.network"},
+			mark:    func(features *DetectedFeatures) { features.HasStripe = true },
+		},
+		{
+			needles: []string{"cloudinary.com", "res.cloudinary.com"},
+			mark:    func(features *DetectedFeatures) { features.HasCloudinary = true },
+		},
+	}
 }
 
 // detectWellKnownService checks a hostname against known services
 // and sets the relevant feature flag.
-func detectWellKnownService(f *DetectedFeatures, host string) {
-	h := strings.ToLower(host)
+func detectWellKnownService(features *DetectedFeatures, host string) {
+	lowerHost := strings.ToLower(host)
 
-	switch {
-	case strings.Contains(h, "youtube.com") || strings.Contains(h, "ytimg.com") || strings.Contains(h, "youtu.be"):
-		f.HasYouTube = true
+	for _, rule := range wellKnownServiceRules() {
+		matches := slices.ContainsFunc(rule.needles, func(needle string) bool {
+			return strings.Contains(lowerHost, needle)
+		})
+		if matches {
+			rule.mark(features)
 
-	case strings.Contains(h, "fonts.googleapis.com") || strings.Contains(h, "gstatic.com") || strings.Contains(h, "fonts.google.com"):
-		f.HasGoogleFonts = true
-
-	case strings.Contains(h, "google-analytics.com") || strings.Contains(h, "googletagmanager.com"):
-		f.HasGoogleAnalytics = true
-
-	case strings.Contains(h, "stripe.com") || strings.Contains(h, "stripe.network"):
-		f.HasStripe = true
-
-	case strings.Contains(h, "cloudinary.com") || strings.Contains(h, "res.cloudinary.com"):
-		f.HasCloudinary = true
+			return
+		}
 	}
 }
 
-// BuildCSP generates a Content-Security-Policy header value
-// based on what the app actually uses.
-func BuildCSP(f *DetectedFeatures) string {
-	if f == nil || f.UserDefinedCSP {
-		return defaultCSP()
+// cspSources holds the source lists of each CSP directive BuildCSP emits.
+type cspSources struct {
+	defaultSrc []string
+	scriptSrc  []string
+	styleSrc   []string
+	imgSrc     []string
+	frameSrc   []string
+	connectSrc []string
+	fontSrc    []string
+	mediaSrc   []string
+}
+
+// newBaseCSPSources returns the same-origin baseline every policy starts from.
+func newBaseCSPSources() *cspSources {
+	return &cspSources{
+		defaultSrc: []string{cspSourceSelf},
+		scriptSrc:  []string{cspSourceSelf, cspSourceUnsafeInline}, // removed 'unsafe-eval' for better score.
+		styleSrc:   []string{cspSourceSelf, cspSourceUnsafeInline},
+		imgSrc:     []string{cspSourceSelf, "data:"},
+		frameSrc:   []string{cspSourceSelf},
+		connectSrc: []string{cspSourceSelf},
+		fontSrc:    []string{cspSourceSelf},
+		mediaSrc:   []string{cspSourceSelf},
 	}
+}
 
-	defaultSrc := []string{"'self'"}
-	scriptSrc := []string{"'self'", "'unsafe-inline'"} // removed 'unsafe-eval' for better score
-	styleSrc := []string{"'self'", "'unsafe-inline'"}
-	imgSrc := []string{"'self'", "data:"}
-	frameSrc := []string{"'self'"}
-	connectSrc := []string{"'self'"}
-	fontSrc := []string{"'self'"}
-	mediaSrc := []string{"'self'"}
+func (s *cspSources) allowYouTube() {
+	s.frameSrc = append(s.frameSrc, "https://www.youtube.com", "https://www.youtube-nocookie.com")
+	s.imgSrc = append(s.imgSrc, "https://i.ytimg.com", "https://img.youtube.com")
+	s.scriptSrc = append(s.scriptSrc, "https://www.youtube.com")
+	s.connectSrc = append(s.connectSrc, "https://www.youtube.com")
+	s.mediaSrc = append(s.mediaSrc, "https://www.youtube.com")
+}
 
-	// YouTube
-	if f.HasYouTube {
-		frameSrc = append(frameSrc, "https://www.youtube.com", "https://www.youtube-nocookie.com")
-		imgSrc = append(imgSrc, "https://i.ytimg.com", "https://img.youtube.com")
-		scriptSrc = append(scriptSrc, "https://www.youtube.com")
-		connectSrc = append(connectSrc, "https://www.youtube.com")
-		mediaSrc = append(mediaSrc, "https://www.youtube.com")
-	}
+func (s *cspSources) allowGoogleFonts() {
+	s.styleSrc = append(s.styleSrc, "https://fonts.googleapis.com")
+	s.fontSrc = append(s.fontSrc, "https://fonts.gstatic.com")
+}
 
-	// Google Fonts
-	if f.HasGoogleFonts {
-		styleSrc = append(styleSrc, "https://fonts.googleapis.com")
-		fontSrc = append(fontSrc, "https://fonts.gstatic.com")
-	}
+func (s *cspSources) allowGoogleAnalytics() {
+	s.scriptSrc = append(s.scriptSrc, "https://www.googletagmanager.com", "https://www.google-analytics.com")
+	s.connectSrc = append(s.connectSrc, "https://www.google-analytics.com", "https://analytics.google.com")
+	s.imgSrc = append(s.imgSrc, "https://www.google-analytics.com")
+}
 
-	// Google Analytics
-	if f.HasGoogleAnalytics {
-		scriptSrc = append(scriptSrc, "https://www.googletagmanager.com", "https://www.google-analytics.com")
-		connectSrc = append(connectSrc, "https://www.google-analytics.com", "https://analytics.google.com")
-		imgSrc = append(imgSrc, "https://www.google-analytics.com")
-	}
+func (s *cspSources) allowStripe() {
+	s.scriptSrc = append(s.scriptSrc, "https://js.stripe.com")
+	s.frameSrc = append(s.frameSrc, "https://js.stripe.com", "https://hooks.stripe.com")
+	s.connectSrc = append(s.connectSrc, "https://api.stripe.com")
+}
 
-	// Stripe
-	if f.HasStripe {
-		scriptSrc = append(scriptSrc, "https://js.stripe.com")
-		frameSrc = append(frameSrc, "https://js.stripe.com", "https://hooks.stripe.com")
-		connectSrc = append(connectSrc, "https://api.stripe.com")
-	}
+func (s *cspSources) allowCloudinary() {
+	s.imgSrc = append(s.imgSrc, "https://res.cloudinary.com")
+	s.connectSrc = append(s.connectSrc, "https://res.cloudinary.com")
+}
 
-	// Cloudinary
-	if f.HasCloudinary {
-		imgSrc = append(imgSrc, "https://res.cloudinary.com")
-		connectSrc = append(connectSrc, "https://res.cloudinary.com")
-	}
-
-	// any other external image hosts
-	for _, origin := range f.HasExternalImages {
+// allowExternalImages adds https://<origin> to img-src and connect-src,
+// skipping origins a well-known service already added to img-src.
+func (s *cspSources) allowExternalImages(origins []string) {
+	for _, origin := range origins {
 		host := "https://" + origin
-		// avoid duplicates from well known services
-		if !contains(imgSrc, host) {
-			imgSrc = append(imgSrc, host)
-			connectSrc = append(connectSrc, host)
+		if !contains(s.imgSrc, host) {
+			s.imgSrc = append(s.imgSrc, host)
+			s.connectSrc = append(s.connectSrc, host)
 		}
 	}
+}
 
+// header renders the sources as a Content-Security-Policy header value.
+func (s *cspSources) header() string {
 	return strings.Join([]string{
-		"default-src " + strings.Join(defaultSrc, " "),
-		"script-src " + strings.Join(scriptSrc, " "),
-		"style-src " + strings.Join(styleSrc, " "),
-		"img-src " + strings.Join(imgSrc, " "),
-		"frame-src " + strings.Join(frameSrc, " "),
-		"connect-src " + strings.Join(connectSrc, " "),
-		"font-src " + strings.Join(fontSrc, " "),
-		"media-src " + strings.Join(mediaSrc, " "),
+		"default-src " + strings.Join(s.defaultSrc, " "),
+		"script-src " + strings.Join(s.scriptSrc, " "),
+		"style-src " + strings.Join(s.styleSrc, " "),
+		"img-src " + strings.Join(s.imgSrc, " "),
+		"frame-src " + strings.Join(s.frameSrc, " "),
+		"connect-src " + strings.Join(s.connectSrc, " "),
+		"font-src " + strings.Join(s.fontSrc, " "),
+		"media-src " + strings.Join(s.mediaSrc, " "),
 		"object-src 'none'",
 		"base-uri 'self'",
 		"form-action 'self'",
@@ -189,8 +257,44 @@ func BuildCSP(f *DetectedFeatures) string {
 	}, "; ") + ";"
 }
 
+// BuildCSP generates a Content-Security-Policy header value
+// based on what the app actually uses.
+func BuildCSP(features *DetectedFeatures) string {
+	if features == nil || features.UserDefinedCSP {
+		return defaultCSP()
+	}
+
+	sources := newBaseCSPSources()
+
+	if features.HasYouTube {
+		sources.allowYouTube()
+	}
+
+	if features.HasGoogleFonts {
+		sources.allowGoogleFonts()
+	}
+
+	if features.HasGoogleAnalytics {
+		sources.allowGoogleAnalytics()
+	}
+
+	if features.HasStripe {
+		sources.allowStripe()
+	}
+
+	if features.HasCloudinary {
+		sources.allowCloudinary()
+	}
+
+	sources.allowExternalImages(features.HasExternalImages)
+
+	return sources.header()
+}
+
 func defaultCSP() string {
-	return "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
+	return "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
+		"form-action 'self'; upgrade-insecure-requests;"
 }
 
 func contains(slice []string, item string) bool {

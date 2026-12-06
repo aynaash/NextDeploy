@@ -6,113 +6,184 @@ import (
 	"strings"
 )
 
-func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*RouteInfo, error) {
+func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) *RouteInfo {
 	if distDir == "" {
-		distDir = ".next"
+		distDir = nextcoreDefaultDistDir
 	}
+
 	info := &RouteInfo{
-		SSGRoutes:      make(map[string]string),
-		ISRRoutes:      make(map[string]string),
-		FallbackRoutes: make(map[string]string),
+		StaticRoutes:     routesManifestPages(buildMeta.RoutesManifest, "staticRoutes"),
+		DynamicRoutes:    routesManifestPages(buildMeta.RoutesManifest, "dynamicRoutes"),
+		SSGRoutes:        make(map[string]string),
+		SSRRoutes:        nil,
+		ISRRoutes:        make(map[string]string),
+		ISRDetail:        nil,
+		APIRoutes:        nil,
+		FallbackRoutes:   make(map[string]string),
+		MiddlewareRoutes: nil,
 	}
-	if routesManifest, ok := buildMeta.RoutesManifest.(map[string]any); ok {
-		if staticRoutes, ok := routesManifest["staticRoutes"].([]any); ok {
-			for _, route := range staticRoutes {
-				if routeMap, ok := route.(map[string]any); ok {
-					if page, ok := routeMap["page"].(string); ok {
-						info.StaticRoutes = append(info.StaticRoutes, page)
-					}
-				}
-			}
+
+	if prerenderManifest, isMap := buildMeta.PrerenderManifest.(map[string]any); isMap {
+		if routes, hasRoutes := prerenderManifest["routes"].(map[string]any); hasRoutes {
+			addPrerenderedRoutes(info, routes, distDir)
 		}
-		if dynamicRoutes, ok := routesManifest["dynamicRoutes"].([]any); ok {
-			for _, route := range dynamicRoutes {
-				if routeMap, ok := route.(map[string]any); ok {
-					if page, ok := routeMap["page"].(string); ok {
-						info.DynamicRoutes = append(info.DynamicRoutes, page)
-					}
-				}
-			}
-		}
-	}
-	if prerenderManifest, ok := buildMeta.PrerenderManifest.(map[string]any); ok {
-		if routes, ok := prerenderManifest["routes"].(map[string]any); ok {
-			for route, details := range routes {
-				detailMap, ok := details.(map[string]any)
-				if !ok {
-					continue
-				}
 
-				// initialRevalidateSeconds shape varies across Next versions:
-				//   number > 0 → ISR with that revalidate window
-				//   number 0   → SSG (no revalidation)
-				//   false      → SSG (Next 16 App Router default for pure static pages)
-				//   nil        → SSG (older Next versions)
-				// The previous code only handled the float64 case, so Next 16
-				// App Router routes with `false` were silently dropped. The
-				// runtime then had nothing to serve from R2 and fell through to
-				// the compiled-module dispatch path, which can't invoke an
-				// App Router page module.
-				revalSecs, isNumber := detailMap["initialRevalidateSeconds"].(float64)
-
-				// Both branches (SSG and ISR) store the R2 key for the
-				// prerendered HTML — the runtime's serveSSGFromR2 needs
-				// the same shape regardless of bucket. Earlier code
-				// stored a local .rsc path in ISRRoutes, which made the
-				// runtime serve nothing for ISR routes (the value
-				// wasn't an R2 key). The ISRDetail slice still carries
-				// the revalidation metadata for tag-based invalidation.
-				r2Key := resolveSSGR2Key(distDir, route)
-				if r2Key == "" {
-					// No prerendered HTML on disk — skip; runtime falls
-					// through to the live dispatcher.
-					continue
-				}
-
-				switch {
-				case isNumber && revalSecs > 0:
-					info.ISRRoutes[route] = r2Key
-
-					isrRoute := ISRRoute{
-						Path:       route,
-						Revalidate: int(revalSecs),
-						Tags:       []string{route},
-					}
-					if routeTagsIfc, hasTags := detailMap["tags"].([]any); hasTags {
-						for _, t := range routeTagsIfc {
-							if tagStr, isStr := t.(string); isStr {
-								isrRoute.Tags = append(isrRoute.Tags, tagStr)
-							}
-						}
-					}
-					info.ISRDetail = append(info.ISRDetail, isrRoute)
-
-				default:
-					// Pure SSG (initialRevalidateSeconds is false / 0 / nil).
-					info.SSGRoutes[route] = r2Key
-				}
-			}
-		}
-		if dynamicRoutes, ok := prerenderManifest["dynamicRoutes"].(map[string]any); ok {
-			for route, details := range dynamicRoutes {
-				if detailMap, ok := details.(map[string]any); ok {
-					if fallback, ok := detailMap["fallback"].(string); ok && fallback != "" {
-						info.FallbackRoutes[route] = fallback
-					}
-				}
-			}
+		if dynamicRoutes, hasDynamic := prerenderManifest["dynamicRoutes"].(map[string]any); hasDynamic {
+			addFallbackRoutes(info, dynamicRoutes)
 		}
 	}
 
-	if buildManifest, ok := buildMeta.BuildManifest.(map[string]any); ok {
-		if middleware, ok := buildManifest["middleware"].(map[string]any); ok {
-			for route := range middleware {
-				info.MiddlewareRoutes = append(info.MiddlewareRoutes, route)
-			}
+	info.MiddlewareRoutes = buildManifestMiddlewareRoutes(buildMeta.BuildManifest)
+
+	return info
+}
+
+// routesManifestPages returns the "page" of every entry in
+// routesManifest[key] (staticRoutes or dynamicRoutes), skipping malformed entries.
+func routesManifestPages(routesManifest any, key string) []string {
+	var pages []string
+
+	manifest, isMap := routesManifest.(map[string]any)
+	if !isMap {
+		return pages
+	}
+
+	entries, isList := manifest[key].([]any)
+	if !isList {
+		return pages
+	}
+
+	for _, entry := range entries {
+		routeMap, isRouteMap := entry.(map[string]any)
+		if !isRouteMap {
+			continue
+		}
+
+		if page, isString := routeMap["page"].(string); isString {
+			pages = append(pages, page)
 		}
 	}
 
-	return info, nil
+	return pages
+}
+
+// addPrerenderedRoutes sorts every prerender-manifest route that has
+// prerendered HTML on disk into info.SSGRoutes or info.ISRRoutes.
+func addPrerenderedRoutes(info *RouteInfo, routes map[string]any, distDir string) {
+	for route, details := range routes {
+		detailMap, isMap := details.(map[string]any)
+		if !isMap {
+			continue
+		}
+
+		// Both branches (SSG and ISR) store the R2 key for the
+		// prerendered HTML — the runtime's serveSSGFromR2 needs
+		// the same shape regardless of bucket. Earlier code
+		// stored a local .rsc path in ISRRoutes, which made the
+		// runtime serve nothing for ISR routes (the value
+		// wasn't an R2 key). The ISRDetail slice still carries
+		// the revalidation metadata for tag-based invalidation.
+		r2Key := resolveSSGR2Key(distDir, route)
+		if r2Key == "" {
+			// No prerendered HTML on disk — skip; runtime falls
+			// through to the live dispatcher.
+			continue
+		}
+
+		revalSecs, isISR := isrRevalidateSeconds(detailMap)
+		if !isISR {
+			// Pure SSG (initialRevalidateSeconds is false / 0 / nil).
+			info.SSGRoutes[route] = r2Key
+
+			continue
+		}
+
+		info.ISRRoutes[route] = r2Key
+		info.ISRDetail = append(info.ISRDetail, ISRRoute{
+			Path:       route,
+			Tags:       isrRouteTags(route, detailMap),
+			Revalidate: int(revalSecs),
+		})
+	}
+}
+
+// isrRevalidateSeconds reports whether a prerender-manifest route is ISR and
+// with what revalidate window.
+//
+// initialRevalidateSeconds shape varies across Next versions:
+//
+//	number > 0 → ISR with that revalidate window
+//	number 0   → SSG (no revalidation)
+//	false      → SSG (Next 16 App Router default for pure static pages)
+//	nil        → SSG (older Next versions)
+//
+// The previous code only handled the float64 case, so Next 16
+// App Router routes with `false` were silently dropped. The
+// runtime then had nothing to serve from R2 and fell through to
+// the compiled-module dispatch path, which can't invoke an
+// App Router page module.
+func isrRevalidateSeconds(detailMap map[string]any) (float64, bool) {
+	revalSecs, isNumber := detailMap["initialRevalidateSeconds"].(float64)
+	if !isNumber || revalSecs <= 0 {
+		return 0, false
+	}
+
+	return revalSecs, true
+}
+
+// isrRouteTags returns the cache tags of an ISR route: the route itself
+// followed by any string tags from the prerender manifest.
+func isrRouteTags(route string, detailMap map[string]any) []string {
+	tags := []string{route}
+
+	manifestTags, hasTags := detailMap["tags"].([]any)
+	if !hasTags {
+		return tags
+	}
+
+	for _, tag := range manifestTags {
+		if tagStr, isStr := tag.(string); isStr {
+			tags = append(tags, tagStr)
+		}
+	}
+
+	return tags
+}
+
+// addFallbackRoutes records the non-empty string fallback of each dynamic
+// prerender route in info.FallbackRoutes.
+func addFallbackRoutes(info *RouteInfo, dynamicRoutes map[string]any) {
+	for route, details := range dynamicRoutes {
+		detailMap, isMap := details.(map[string]any)
+		if !isMap {
+			continue
+		}
+
+		if fallback, isString := detailMap["fallback"].(string); isString && fallback != "" {
+			info.FallbackRoutes[route] = fallback
+		}
+	}
+}
+
+// buildManifestMiddlewareRoutes lists the keys of buildManifest["middleware"].
+func buildManifestMiddlewareRoutes(buildManifest any) []string {
+	var routes []string
+
+	manifest, isMap := buildManifest.(map[string]any)
+	if !isMap {
+		return routes
+	}
+
+	middleware, hasMiddleware := manifest["middleware"].(map[string]any)
+	if !hasMiddleware {
+		return routes
+	}
+
+	for route := range middleware {
+		routes = append(routes, route)
+	}
+
+	return routes
 }
 
 // resolveSSGR2Key returns the R2 object key the runtime should look up
@@ -133,29 +204,36 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) (*Rout
 // confirmation that the file exists somewhere so the packager will
 // upload it.
 func resolveSSGR2Key(distDir, route string) string {
+	if !prerenderedHTMLExists(distDir, route) {
+		return ""
+	}
+
+	if route == "/" || route == "" {
+		return "index.html"
+	}
+
+	return strings.TrimPrefix(route, "/") + ".html"
+}
+
+// prerenderedHTMLExists reports whether `next build` wrote prerendered HTML
+// for route under the App Router or Pages Router server output.
+func prerenderedHTMLExists(distDir, route string) bool {
 	rel := route
 	if rel == "/" || rel == "" {
 		rel = "/index"
 	}
+
 	probes := []string{
 		filepath.Join(distDir, "server", "app", rel+".html"),
 		filepath.Join(distDir, "server", "pages", rel+".html"),
 	}
-	exists := false
-	for _, p := range probes {
-		if _, err := os.Stat(p); err == nil {
-			exists = true
-			break
+
+	for _, probe := range probes {
+		_, err := os.Stat(probe)
+		if err == nil {
+			return true
 		}
 	}
-	if !exists {
-		return ""
-	}
 
-	r2Key := route
-	if r2Key == "/" || r2Key == "" {
-		return "index.html"
-	}
-	r2Key = strings.TrimPrefix(r2Key, "/")
-	return r2Key + ".html"
+	return false
 }

@@ -1,11 +1,18 @@
 package packaging
 
 import (
+	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
+
+// maxTopOffenders caps how many node_modules packages the report lists.
+const maxTopOffenders = 10
+
+const nodeModulesSegment = "node_modules/"
 
 type SizeReport struct {
 	TotalMB       float64
@@ -20,52 +27,81 @@ type OffenderEntry struct {
 }
 
 func AuditStandaloneSize(standaloneDir string) (*SizeReport, error) {
-	report := &SizeReport{}
+	report := &SizeReport{TotalMB: 0, NodeModulesMB: 0, ServerCodeMB: 0, TopOffenders: nil}
 	moduleSizes := map[string]int64{}
 
-	err := filepath.Walk(standaloneDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
+	err := filepath.Walk(standaloneDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil || info.IsDir() {
+			return walkErr
 		}
 
-		rel, _ := filepath.Rel(standaloneDir, path)
-		sizeMB := float64(info.Size()) / (1024 * 1024)
+		rel, relErr := filepath.Rel(standaloneDir, path)
+		if relErr != nil {
+			return fmt.Errorf("relative path of %s: %w", path, relErr)
+		}
+
+		sizeMB := float64(info.Size()) / bytesPerMB
 		report.TotalMB += sizeMB
 
-		if strings.Contains(rel, "node_modules/") {
-			report.NodeModulesMB += sizeMB
-			parts := strings.SplitN(rel, "node_modules/", 2)
-			if len(parts) == 2 {
-				pkgParts := strings.Split(parts[1], string(os.PathSeparator))
-				pkg := pkgParts[0]
-				// Handle scoped packages
-				if strings.HasPrefix(pkg, "@") && len(pkgParts) > 1 {
-					pkg = pkg + "/" + pkgParts[1]
-				}
-				moduleSizes[pkg] += info.Size()
-			}
-		} else {
+		if !strings.Contains(rel, nodeModulesSegment) {
 			report.ServerCodeMB += sizeMB
+
+			return nil
+		}
+
+		report.NodeModulesMB += sizeMB
+
+		if pkg, ok := nodeModulePackage(rel); ok {
+			moduleSizes[pkg] += info.Size()
 		}
 
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("audit %s: %w", standaloneDir, err)
 	}
 
-	for pkg, size := range moduleSizes {
-		report.TopOffenders = append(report.TopOffenders, OffenderEntry{
-			Package: pkg,
-			SizeMB:  float64(size) / (1024 * 1024),
-		})
-	}
-	sort.Slice(report.TopOffenders, func(i, j int) bool {
-		return report.TopOffenders[i].SizeMB > report.TopOffenders[j].SizeMB
-	})
-	if len(report.TopOffenders) > 10 {
-		report.TopOffenders = report.TopOffenders[:10]
-	}
+	report.TopOffenders = topOffenders(moduleSizes)
 
 	return report, nil
+}
+
+// nodeModulePackage returns the package name owning a path that contains
+// node_modules/, including the scope for @scope/name packages.
+func nodeModulePackage(rel string) (string, bool) {
+	_, afterModules, found := strings.Cut(rel, nodeModulesSegment)
+	if !found {
+		return "", false
+	}
+
+	pkgParts := strings.Split(afterModules, string(os.PathSeparator))
+	pkg := pkgParts[0]
+	// Handle scoped packages.
+	if strings.HasPrefix(pkg, "@") && len(pkgParts) > 1 {
+		pkg = pkg + "/" + pkgParts[1]
+	}
+
+	return pkg, true
+}
+
+// topOffenders sorts packages by size, largest first, keeping at most
+// maxTopOffenders.
+func topOffenders(moduleSizes map[string]int64) []OffenderEntry {
+	var offenders []OffenderEntry
+	for pkg, size := range moduleSizes {
+		offenders = append(offenders, OffenderEntry{
+			Package: pkg,
+			SizeMB:  float64(size) / bytesPerMB,
+		})
+	}
+
+	slices.SortFunc(offenders, func(a, b OffenderEntry) int {
+		return cmp.Compare(b.SizeMB, a.SizeMB)
+	})
+
+	if len(offenders) > maxTopOffenders {
+		offenders = offenders[:maxTopOffenders]
+	}
+
+	return offenders
 }

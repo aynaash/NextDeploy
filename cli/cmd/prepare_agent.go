@@ -6,7 +6,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/palette"
 )
@@ -25,13 +24,10 @@ import (
 // same source the legacy playbook used, so both paths install identical bits.
 const releaseAPIURL = "https://api.github.com/repos/aynaash/nextdeploy/releases/latest"
 
-// bootstrapScript installs nextdeployd on the target and runs `prepare`.
-//
-// Written as POSIX sh (not bash) with no here-doc trickery so it survives being
-// passed through an SSH command line on a minimal image. Every step is
-// re-runnable: an already-current binary is reused rather than re-downloaded.
-func bootstrapScript(prepareArgs string) string {
-	return `set -eu
+// prepareBootstrapDetect is the start of bootstrapScript: it works out how
+// to escalate (sudo or not), the target's architecture, and which fetcher to
+// use.
+const prepareBootstrapDetect = `set -eu
 
 # A minimal image running as root often has no sudo at all, so don't assume it.
 if [ "$(id -u)" = "0" ]; then
@@ -63,7 +59,15 @@ else
   echo "neither curl nor wget is available on this host — install one and re-run" >&2
   exit 1
 fi
+`
 
+// bootstrapScript installs nextdeployd on the target and runs `prepare`.
+//
+// Written as POSIX sh (not bash) with no here-doc trickery so it survives being
+// passed through an SSH command line on a minimal image. Every step is
+// re-runnable: an already-current binary is reused rather than re-downloaded.
+func bootstrapScript(prepareArgs string) string {
+	return prepareBootstrapDetect + `
 TAG="$($FETCH ` + releaseAPIURL + ` | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
 if [ -z "$TAG" ]; then
   echo "could not resolve the latest nextdeploy release tag (no network, or GitHub rate limit)" >&2
@@ -107,24 +111,33 @@ $SUDO /usr/local/bin/nextdeployd prepare ` + prepareArgs + `
 // runPrepareAgent provisions serverName by installing nextdeployd there and
 // running its prepare subcommand. Returns an error rather than exiting so the
 // caller owns the exit path.
-func runPrepareAgent(ctx context.Context, serverName string, serverCfg config.ServerConfig, out io.Writer, opts agentOptions) error {
-	_, _ = palette.Amber.New().Fprintf(out,
+func runPrepareAgent(
+	ctx context.Context,
+	serverName string,
+	serverCfg *config.ServerConfig,
+	out io.Writer,
+	opts agentOptions,
+	openSSH func() (sshDeploySession, error),
+) error {
+	prepareNoteWrite(palette.Amber.New().Fprintf(out,
 		"\n Preparing server: %s (%s) — agent mode, no Python/Ansible required\n\n",
-		serverName, serverCfg.Host)
+		serverName, serverCfg.Host))
 
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := openSSH()
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", serverName, err)
 	}
-	defer srv.CloseSSHConnection()
+	defer func() { prepareLogIgnored("close SSH connection", srv.CloseSSHConnection()) }()
 
 	var args []string
 	if opts.SkipRuntimes {
 		args = append(args, "--skip-runtimes")
 	}
+
 	if opts.SkipHardening {
 		args = append(args, "--skip-hardening")
 	}
+
 	if opts.SkipFirewall {
 		args = append(args, "--skip-firewall")
 	}
@@ -133,9 +146,11 @@ func runPrepareAgent(ctx context.Context, serverName string, serverCfg config.Se
 
 	// Stream so the operator watches each step land, and so a hang is visible
 	// rather than looking like a silent stall.
-	if _, err := srv.ExecuteCommand(ctx, serverName, script, out); err != nil {
+	_, err = srv.ExecuteCommand(ctx, serverName, script, out)
+	if err != nil {
 		return fmt.Errorf("prepare on %s: %w", serverName, err)
 	}
+
 	return nil
 }
 
@@ -149,8 +164,8 @@ type agentOptions struct {
 // legacyAnsibleNotice is printed when the operator opts back into the playbook,
 // so the Python requirement is a stated choice rather than a surprise.
 func legacyAnsibleNotice(out io.Writer) {
-	_, _ = palette.Warn.New().Fprintln(out,
+	prepareNoteWrite(palette.Warn.New().Fprintln(out,
 		"Using the legacy Ansible path. It requires ansible-playbook locally AND a Python\n"+
 			"interpreter on the target. The default agent path (`nextdeploy prepare`) needs\n"+
-			"neither — it runs the same provisioning from the nextdeployd static binary.")
+			"neither — it runs the same provisioning from the nextdeployd static binary."))
 }

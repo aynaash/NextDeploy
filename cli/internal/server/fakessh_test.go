@@ -1,0 +1,437 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/aynaash/nextdeploy/shared/config"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// Commands the fake SSH server understands. Anything else exits 127.
+const (
+	fakeCmdPing   = "echo ping"
+	fakeCmdUptime = "uptime"
+	fakeCmdCat    = "cat"
+	fakeCmdFail   = "fail"
+	fakeCmdHang   = "hang"
+
+	fakeUptime    = "up 3 days"
+	fakeFailMsg   = "boom: disk full"
+	fakeUser      = "deploy"
+	fakeLoopback  = "127.0.0.1"
+	exitKilled    = 137
+	exitNotFound  = 127
+	exitFailure   = 1
+	privateKeyPEM = "OPENSSH PRIVATE KEY"
+)
+
+var errFakeUnauthorized = errors.New("fake ssh server: key not authorized")
+
+// exitStatusMsg is the payload of an SSH "exit-status" channel request.
+type exitStatusMsg struct {
+	Status uint32
+}
+
+// execMsg is the payload of an SSH "exec" request.
+type execMsg struct {
+	Command string
+}
+
+// subsystemMsg is the payload of an SSH "subsystem" request.
+type subsystemMsg struct {
+	Name string
+}
+
+// fakeSSHServer is an in-process SSH server on loopback that runs a few canned
+// commands and serves SFTP from the real filesystem. It lets the client code
+// in this package run end to end with no network access.
+type fakeSSHServer struct {
+	t        *testing.T
+	listener net.Listener
+	config   *ssh.ServerConfig
+	conns    []net.Conn
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	port     int
+	keyPath  string
+	hostKey  ssh.PublicKey
+	// uptimeFails makes the uptime command exit non-zero with fakeFailMsg.
+	uptimeFails atomic.Bool
+}
+
+// startFakeSSHServer starts a fake server, writes the client's private key to
+// a temp file and points $HOME at a temp dir so known_hosts stays hermetic.
+func startFakeSSHServer(t *testing.T) *fakeSSHServer {
+	t.Helper()
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(strictHostKeyEnv, "")
+
+	hostSigner := newTestKeyPair(t).signer
+
+	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate client key: %v", err)
+	}
+
+	authorized, err := ssh.NewPublicKey(clientPub)
+	if err != nil {
+		t.Fatalf("client public key: %v", err)
+	}
+
+	serverConfig := &ssh.ServerConfig{
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(key.Marshal(), authorized.Marshal()) {
+				return &ssh.Permissions{CriticalOptions: nil, Extensions: nil}, nil
+			}
+
+			return nil, errFakeUnauthorized
+		},
+	}
+	serverConfig.AddHostKey(hostSigner)
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(context.Background(), "tcp", net.JoinHostPort(fakeLoopback, "0"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener address %v is not TCP", listener.Addr())
+	}
+
+	srv := &fakeSSHServer{
+		t:        t,
+		listener: listener,
+		config:   serverConfig,
+		conns:    nil,
+		wg:       sync.WaitGroup{},
+		mu:       sync.Mutex{},
+		port:     tcpAddr.Port,
+		keyPath:  writeTestPrivateKey(t, clientPriv, ""),
+		hostKey:  hostSigner.PublicKey(),
+
+		uptimeFails: atomic.Bool{},
+	}
+
+	srv.wg.Go(srv.acceptLoop)
+	t.Cleanup(srv.shutdown)
+
+	return srv
+}
+
+// serverConfig returns a nextdeploy server entry pointing at the fake server.
+func (f *fakeSSHServer) serverConfig(name string) config.ServerConfig {
+	return testServerConfig(name, fakeLoopback, f.port, f.keyPath)
+}
+
+// readTestFile reads a file the test itself created.
+func readTestFile(t *testing.T, filePath string) []byte {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Clean(filePath))
+	if err != nil {
+		t.Fatalf("read %s: %v", filePath, err)
+	}
+
+	return data
+}
+
+func (f *fakeSSHServer) shutdown() {
+	closeErr := f.listener.Close()
+	if closeErr != nil {
+		f.t.Logf("close listener: %v", closeErr)
+	}
+
+	f.mu.Lock()
+	for _, conn := range f.conns {
+		closeQuietly("fake ssh conn", conn)
+	}
+	f.mu.Unlock()
+
+	f.wg.Wait()
+}
+
+func (f *fakeSSHServer) acceptLoop() {
+	for {
+		conn, err := f.listener.Accept()
+		if err != nil {
+			return
+		}
+
+		f.mu.Lock()
+		f.conns = append(f.conns, conn)
+		f.mu.Unlock()
+
+		f.wg.Go(func() { f.serveConn(conn) })
+	}
+}
+
+func (f *fakeSSHServer) serveConn(conn net.Conn) {
+	_, chans, reqs, err := ssh.NewServerConn(conn, f.config)
+	if err != nil {
+		closeQuietly("rejected conn", conn)
+
+		return
+	}
+
+	f.wg.Go(func() { ssh.DiscardRequests(reqs) })
+
+	for newChannel := range chans {
+		if newChannel.ChannelType() != "session" {
+			rejectErr := newChannel.Reject(ssh.UnknownChannelType, "only sessions")
+			if rejectErr != nil {
+				f.t.Logf("reject channel: %v", rejectErr)
+			}
+
+			continue
+		}
+
+		channel, chanReqs, acceptErr := newChannel.Accept()
+		if acceptErr != nil {
+			continue
+		}
+
+		f.wg.Go(func() { f.serveSession(channel, chanReqs) })
+	}
+}
+
+func (f *fakeSSHServer) serveSession(channel ssh.Channel, reqs <-chan *ssh.Request) {
+	killed := make(chan struct{})
+
+	var killOnce sync.Once
+
+	for req := range reqs {
+		switch req.Type {
+		case "exec":
+			var msg execMsg
+
+			f.reply(req, ssh.Unmarshal(req.Payload, &msg) == nil)
+			f.wg.Go(func() { f.runCommand(channel, msg.Command, killed) })
+		case "subsystem":
+			var msg subsystemMsg
+
+			isSFTP := ssh.Unmarshal(req.Payload, &msg) == nil && msg.Name == "sftp"
+			f.reply(req, isSFTP)
+
+			if isSFTP {
+				f.wg.Go(func() { f.serveSFTP(channel) })
+			}
+		case "signal":
+			killOnce.Do(func() { close(killed) })
+		default:
+			f.reply(req, false)
+		}
+	}
+}
+
+func (f *fakeSSHServer) reply(req *ssh.Request, accepted bool) {
+	if !req.WantReply {
+		return
+	}
+
+	err := req.Reply(accepted, nil)
+	if err != nil {
+		f.t.Logf("reply %s: %v", req.Type, err)
+	}
+}
+
+func (f *fakeSSHServer) serveSFTP(channel ssh.Channel) {
+	sftpServer, err := sftp.NewServer(channel)
+	if err != nil {
+		f.t.Logf("sftp server: %v", err)
+		closeQuietly("sftp channel", channel)
+
+		return
+	}
+
+	serveErr := sftpServer.Serve()
+	if serveErr != nil && !errors.Is(serveErr, io.EOF) {
+		f.t.Logf("sftp serve: %v", serveErr)
+	}
+
+	closeQuietly("sftp server", sftpServer)
+}
+
+func (f *fakeSSHServer) runCommand(channel ssh.Channel, command string, killed <-chan struct{}) {
+	status := f.exec(channel, command, killed)
+
+	_, err := channel.SendRequest("exit-status", false, ssh.Marshal(&exitStatusMsg{Status: status}))
+	if err != nil {
+		f.t.Logf("send exit-status: %v", err)
+	}
+
+	closeQuietly("session channel", channel)
+}
+
+func (f *fakeSSHServer) exec(channel ssh.Channel, command string, killed <-chan struct{}) uint32 {
+	switch command {
+	case fakeCmdPing:
+		f.write(channel, "ping\n")
+
+		return 0
+	case fakeCmdUptime:
+		if f.uptimeFails.Load() {
+			f.write(channel.Stderr(), fakeFailMsg+"\n")
+
+			return exitFailure
+		}
+
+		f.write(channel, fakeUptime)
+
+		return 0
+	case fakeCmdCat:
+		_, err := io.Copy(channel, channel)
+		if err != nil {
+			f.t.Logf("cat: %v", err)
+		}
+
+		return 0
+	case fakeCmdFail:
+		f.write(channel, "partial output\n")
+		f.write(channel.Stderr(), fakeFailMsg+"\n")
+
+		return exitFailure
+	case fakeCmdHang:
+		<-killed
+
+		return exitKilled
+	default:
+		f.write(channel.Stderr(), "unknown command\n")
+
+		return exitNotFound
+	}
+}
+
+func (f *fakeSSHServer) write(dst io.Writer, text string) {
+	_, err := io.WriteString(dst, text)
+	if err != nil {
+		f.t.Logf("write %q: %v", text, err)
+	}
+}
+
+// testKeyPair is a fresh ed25519 SSH key.
+type testKeyPair struct {
+	signer ssh.Signer
+}
+
+// newTestKeyPair returns a fresh ed25519 SSH key.
+func newTestKeyPair(t *testing.T) testKeyPair {
+	t.Helper()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+
+	return testKeyPair{signer: signer}
+}
+
+// writeTestPrivateKey writes priv as an OpenSSH PEM file (encrypted when
+// passphrase is non-empty) and returns its path.
+func writeTestPrivateKey(t *testing.T, priv ed25519.PrivateKey, passphrase string) string {
+	t.Helper()
+
+	var (
+		block *pem.Block
+		err   error
+	)
+
+	if passphrase == "" {
+		block, err = ssh.MarshalPrivateKey(priv, "test")
+	} else {
+		block, err = ssh.MarshalPrivateKeyWithPassphrase(priv, "test", []byte(passphrase))
+	}
+
+	if err != nil {
+		t.Fatalf("marshal private key: %v", err)
+	}
+
+	if block.Type != privateKeyPEM {
+		t.Fatalf("unexpected PEM type %q", block.Type)
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "id_ed25519")
+
+	err = os.WriteFile(keyPath, pem.EncodeToMemory(block), knownHostsPerm)
+	if err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+
+	return keyPath
+}
+
+// testServerConfig builds a fully specified server entry.
+func testServerConfig(name, host string, port int, keyPath string) config.ServerConfig {
+	return config.ServerConfig{
+		WebServer:     nil,
+		Name:          name,
+		Host:          host,
+		Port:          port,
+		Username:      fakeUser,
+		Password:      "",
+		KeyPath:       keyPath,
+		SSHKey:        "",
+		KeyPassphrase: "",
+	}
+}
+
+// testConfig returns a NextDeployConfig holding only servers.
+func testConfig(servers ...config.ServerConfig) *config.NextDeployConfig {
+	cfg := new(config.NextDeployConfig)
+	cfg.Servers = servers
+
+	return cfg
+}
+
+// newTestServer returns a ServerStruct with cfg loaded and no connections.
+func newTestServer(cfg *config.NextDeployConfig) *ServerStruct {
+	return &ServerStruct{
+		config:     cfg,
+		sshClients: make(map[string]*SSHClient),
+		mu:         sync.RWMutex{},
+	}
+}
+
+// connectTestServer connects a ServerStruct to the fake server as
+// testServerName.
+func connectTestServer(t *testing.T, fake *fakeSSHServer) *ServerStruct {
+	t.Helper()
+
+	srv := newTestServer(testConfig(fake.serverConfig(testServerName)))
+
+	err := WithSSH()(srv)
+	if err != nil {
+		t.Fatalf("WithSSH: %v", err)
+	}
+
+	t.Cleanup(func() {
+		closeErr := srv.CloseSSHConnection()
+		if closeErr != nil {
+			t.Logf("CloseSSHConnection: %v", closeErr)
+		}
+	})
+
+	return srv
+}

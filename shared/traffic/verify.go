@@ -14,10 +14,13 @@ import (
 type Verdict int
 
 const (
-	VerdictUnknown  Verdict = iota // DNS failed/timed out — never treated as fake
-	VerdictVerified                // forward-confirmed reverse DNS matches the operator
-	VerdictFake                    // IP provably does not belong to the claimed operator
+	VerdictUnknown  Verdict = iota // DNS failed/timed out — never treated as fake.
+	VerdictVerified                // forward-confirmed reverse DNS matches the operator.
+	VerdictFake                    // IP provably does not belong to the claimed operator.
 )
+
+// defaultLookupTimeout bounds each DNS lookup when DNSVerifier.Timeout is unset.
+const defaultLookupTimeout = 2 * time.Second
 
 // Verifier checks whether ip really belongs to bot's operator.
 type Verifier interface {
@@ -49,71 +52,124 @@ type DNSVerifier struct {
 
 // NewDNSVerifier uses the system resolver with a 2s per-lookup timeout.
 func NewDNSVerifier() *DNSVerifier {
-	return &DNSVerifier{Resolver: net.DefaultResolver, Timeout: 2 * time.Second}
+	return &DNSVerifier{
+		Resolver: net.DefaultResolver,
+		Timeout:  defaultLookupTimeout,
+		mu:       sync.Mutex{},
+		cache:    nil,
+	}
 }
 
-func (v *DNSVerifier) Verify(ctx context.Context, ip netip.Addr, bot *Bot) Verdict {
-	if !bot.Verifiable() || !ip.IsValid() {
+// Verify checks addr against bot's operator, caching the verdict per
+// (IP, operator) pair.
+func (v *DNSVerifier) Verify(ctx context.Context, addr netip.Addr, bot *Bot) Verdict {
+	if !bot.Verifiable() || !addr.IsValid() {
 		return VerdictUnknown
 	}
-	key := ip.String() + "|" + bot.Operator
-	v.mu.Lock()
-	if v.cache == nil {
-		v.cache = make(map[string]Verdict)
-	}
-	if got, ok := v.cache[key]; ok {
-		v.mu.Unlock()
+
+	key := addr.String() + "|" + bot.Operator
+
+	if got, ok := v.cached(key); ok {
 		return got
 	}
-	v.mu.Unlock()
 
-	verdict := v.verify(ctx, ip, bot)
+	verdict := v.forwardConfirmed(ctx, addr, bot)
 
 	v.mu.Lock()
 	v.cache[key] = verdict
 	v.mu.Unlock()
+
 	return verdict
 }
 
-func (v *DNSVerifier) verify(ctx context.Context, ip netip.Addr, bot *Bot) Verdict {
-	timeout := v.Timeout
-	if timeout <= 0 {
-		timeout = 2 * time.Second
+// cached returns a previous verdict for key, creating the cache on first use.
+func (v *DNSVerifier) cached(key string) (Verdict, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if v.cache == nil {
+		v.cache = make(map[string]Verdict)
 	}
+
+	got, ok := v.cache[key]
+
+	return got, ok
+}
+
+func (v *DNSVerifier) lookupTimeout() time.Duration {
+	if v.Timeout <= 0 {
+		return defaultLookupTimeout
+	}
+
+	return v.Timeout
+}
+
+// forwardConfirmed runs the two-step PTR → A/AAAA check.
+func (v *DNSVerifier) forwardConfirmed(ctx context.Context, addr netip.Addr, bot *Bot) Verdict {
+	timeout := v.lookupTimeout()
+
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	names, err := v.Resolver.LookupAddr(rctx, ip.String())
+	names, err := v.Resolver.LookupAddr(rctx, addr.String())
+
 	cancel()
+
 	if err != nil {
 		if isNotFound(err) {
 			// Real Google/Bing/Apple crawler IPs always have PTR records.
 			return VerdictFake
 		}
+
 		return VerdictUnknown
 	}
+
 	sawTransientError := false
+
 	for _, name := range names {
 		host := strings.TrimSuffix(strings.ToLower(name), ".")
 		if !hasAnySuffix(host, bot.RDNSSuffixes) {
 			continue
 		}
-		fctx, fcancel := context.WithTimeout(ctx, timeout)
-		addrs, ferr := v.Resolver.LookupHost(fctx, host)
-		fcancel()
-		if ferr != nil {
-			if !isNotFound(ferr) {
-				sawTransientError = true
-			}
-			continue
+
+		verdict := v.confirmHost(ctx, timeout, host, addr)
+		if verdict == VerdictVerified {
+			return VerdictVerified
 		}
-		for _, a := range addrs {
-			if pa, perr := netip.ParseAddr(a); perr == nil && pa.Unmap() == ip {
-				return VerdictVerified
-			}
+
+		if verdict == VerdictUnknown {
+			sawTransientError = true
 		}
 	}
+
 	if sawTransientError {
 		return VerdictUnknown
 	}
+
+	return VerdictFake
+}
+
+// confirmHost resolves host forward: VerdictVerified if it maps back to
+// addr, VerdictUnknown on a transient DNS error, VerdictFake otherwise.
+func (v *DNSVerifier) confirmHost(ctx context.Context, timeout time.Duration, host string, addr netip.Addr) Verdict {
+	fctx, cancel := context.WithTimeout(ctx, timeout)
+	addrs, err := v.Resolver.LookupHost(fctx, host)
+
+	cancel()
+
+	if err != nil {
+		if isNotFound(err) {
+			return VerdictFake
+		}
+
+		return VerdictUnknown
+	}
+
+	for _, candidate := range addrs {
+		parsed, perr := netip.ParseAddr(candidate)
+		if perr == nil && parsed.Unmap() == addr {
+			return VerdictVerified
+		}
+	}
+
 	return VerdictFake
 }
 
@@ -123,10 +179,12 @@ func hasAnySuffix(host string, suffixes []string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
 func isNotFound(err error) bool {
 	var dnsErr *net.DNSError
+
 	return errors.As(err, &dnsErr) && dnsErr.IsNotFound
 }

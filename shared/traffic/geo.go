@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 // country database.
 const DefaultGeoDBPath = "/var/lib/nextdeploy/geo/dbip-country-lite.mmdb"
 
-// GeoAttribution is required by the DB-IP Lite licence (CC BY 4.0) wherever
+// GeoAttribution is required by the DB-IP Lite license (CC BY 4.0) wherever
 // its data is shown.
 const GeoAttribution = "IP Geolocation by DB-IP (https://db-ip.com)"
 
@@ -32,35 +33,54 @@ type CountryLookup interface {
 // GeoLite2-Country — both use the same "country.iso_code" layout).
 type MMDBLookup struct{ r *maxminddb.Reader }
 
-// OpenMMDB opens a .mmdb file.
-func OpenMMDB(path string) (*MMDBLookup, error) {
-	r, err := maxminddb.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	return &MMDBLookup{r: r}, nil
+// isoCountry is the "country" record of a MaxMind-format country database.
+type isoCountry struct {
+	ISOCode string `maxminddb:"iso_code"`
 }
 
-func (m *MMDBLookup) Country(ip netip.Addr) string {
-	if m == nil || m.r == nil || !ip.IsValid() || isPrivate(ip) {
+type countryRecord struct {
+	Country isoCountry `maxminddb:"country"`
+}
+
+// OpenMMDB opens a .mmdb file.
+func OpenMMDB(path string) (*MMDBLookup, error) {
+	reader, err := maxminddb.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open geo database %s: %w", path, err)
+	}
+
+	return &MMDBLookup{r: reader}, nil
+}
+
+// Country returns addr's upper-case ISO country code, or "" for private,
+// invalid or unknown addresses.
+func (m *MMDBLookup) Country(addr netip.Addr) string {
+	if m == nil || m.r == nil || !addr.IsValid() || isPrivate(addr) {
 		return ""
 	}
-	var rec struct {
-		Country struct {
-			ISOCode string `maxminddb:"iso_code"`
-		} `maxminddb:"country"`
-	}
-	if err := m.r.Lookup(ip).Decode(&rec); err != nil {
+
+	var rec countryRecord
+
+	err := m.r.Lookup(addr).Decode(&rec)
+	if err != nil {
 		return ""
 	}
+
 	return strings.ToUpper(rec.Country.ISOCode)
 }
 
+// Close releases the database; safe on a nil or unopened lookup.
 func (m *MMDBLookup) Close() error {
 	if m == nil || m.r == nil {
 		return nil
 	}
-	return m.r.Close()
+
+	err := m.r.Close()
+	if err != nil {
+		return fmt.Errorf("close geo database: %w", err)
+	}
+
+	return nil
 }
 
 func isPrivate(ip netip.Addr) bool {
@@ -71,16 +91,18 @@ func isPrivate(ip netip.Addr) bool {
 // from. CF-IPCountry wins, but ONLY when the TCP peer is a Cloudflare edge:
 // a client connecting straight to the origin can send any CF-IPCountry it
 // likes. "T1" (Tor) is kept as a pseudo-country because it is useful signal.
-func ResolveCountry(e Entry, geo CountryLookup) (country, source string) {
-	if e.ViaCloudflare() {
-		if c := strings.ToUpper(Header(e.ReqHeaders, "CF-IPCountry")); c != "" && c != "XX" {
-			return c, GeoSourceCloudflare
+func ResolveCountry(entry *Entry, geo CountryLookup) (country, source string) {
+	if entry.ViaCloudflare() {
+		if code := strings.ToUpper(Header(entry.ReqHeaders, "CF-IPCountry")); code != "" && code != "XX" {
+			return code, GeoSourceCloudflare
 		}
 	}
+
 	if geo != nil {
-		if c := geo.Country(e.Addr()); c != "" {
-			return c, GeoSourceDB
+		if code := geo.Country(entry.Addr()); code != "" {
+			return code, GeoSourceDB
 		}
 	}
+
 	return "", GeoSourceNone
 }

@@ -1,38 +1,59 @@
 package traffic
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math"
+	"net/http"
 	"net/netip"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
 
-// Thresholds for the behavioural (per-client) rules. Exported so docs and
+// Thresholds for the behavioral (per-client) rules. Exported so docs and
 // tests reference one source of truth.
 const (
-	// A browser UA that requests this many documents without ever fetching a
-	// script, stylesheet, image or RSC payload is a scraper wearing a
-	// browser's user agent: real browsers load sub-resources.
+	// NoAssetPageThreshold is how many documents a browser UA may request
+	// without ever fetching a script, stylesheet, image or RSC payload before
+	// it counts as a scraper wearing a browser's user agent: real browsers
+	// load sub-resources.
 	NoAssetPageThreshold = 5
-	// This many 4xx-not-found responses, making up most of a client's
-	// traffic, is path enumeration.
+	// NotFoundStormThreshold is how many 4xx-not-found responses, making up
+	// most of a client's traffic, count as path enumeration.
 	NotFoundStormThreshold = 10
-	// Cap on distinct routes tracked per visitor class (scanners hit
-	// unbounded random paths; the rest fold into "(other)").
+	// maxRoutesPerClass caps distinct routes tracked per visitor class
+	// (scanners hit unbounded random paths; the rest fold into "(other)").
 	maxRoutesPerClass = 5000
-	// Cap on clients tracked; beyond it, new clients fold into one bucket.
+	// maxClients caps clients tracked; beyond it, new clients fold into one
+	// bucket.
 	maxClients = 500_000
-	// Cap on DNS verifications per report (each is up to two lookups).
+	// DefaultMaxVerify caps DNS verifications per report (each is up to two
+	// lookups).
 	DefaultMaxVerify = 500
+)
+
+const (
+	defaultTopN = 10
+	// blockedScannerThreshold is how many WAF/Caddy blocks make a scanner.
+	blockedScannerThreshold = 3
+	// maxSamplePaths is how many suspicious request lines a client keeps.
+	maxSamplePaths = 3
+	sampleMaxLen   = 120
+	suspectUAMax   = 160
+	// suspectsPerTopN makes the suspects list twice as long as other tables.
+	suspectsPerTopN = 2
+	// verifyConcurrency bounds parallel DNS verifications.
+	verifyConcurrency = 16
+	otherRoute        = "(other)"
+	unknownCountry    = "??"
 )
 
 // Options configures an analysis run.
 type Options struct {
 	Since, Until time.Time
-	Hosts        []string // only these hosts (exact, lower-case); empty = all
+	Hosts        []string // only these hosts (exact, lower-case); empty = all.
 	Geo          CountryLookup
 	Verifier     Verifier
 	MaxVerify    int
@@ -57,6 +78,14 @@ type client struct {
 	reason   string
 }
 
+func newClient(addr netip.Addr, ipStr, ua string, kind UAKind, bot *Bot) *client {
+	return &client{
+		ip: addr, ipStr: ipStr, ua: ua, kind: kind, bot: bot,
+		requests: 0, pages: 0, assets: 0, notFound: 0, probes: 0, blocked: 0,
+		country: "", samples: nil, visitor: "", reason: "",
+	}
+}
+
 // Analyzer accumulates a two-pass analysis. Use Analyze unless streaming.
 type Analyzer struct {
 	opts      Options
@@ -79,95 +108,85 @@ type Analyzer struct {
 
 type layerAcc struct {
 	stat LayerStat
-	hist [len(latencyBucketsMs) + 1]int64
+	hist [numLatencyBuckets + 1]int64
 }
 
-// NewAnalyzer creates an empty analyzer.
-func NewAnalyzer(opts Options) *Analyzer {
-	if opts.MaxVerify == 0 {
-		opts.MaxVerify = DefaultMaxVerify
+// NewAnalyzer creates an empty analyzer from a copy of *opts.
+func NewAnalyzer(opts *Options) *Analyzer {
+	cfg := *opts
+	if cfg.MaxVerify == 0 {
+		cfg.MaxVerify = DefaultMaxVerify
 	}
-	if opts.TopN <= 0 {
-		opts.TopN = 10
+
+	if cfg.TopN <= 0 {
+		cfg.TopN = defaultTopN
 	}
-	for i, h := range opts.Hosts {
-		opts.Hosts[i] = strings.ToLower(h)
+
+	for i, host := range cfg.Hosts {
+		cfg.Hosts[i] = strings.ToLower(host)
 	}
+
 	return &Analyzer{
-		opts:      opts,
-		clients:   make(map[string]*client),
-		rep:       &Report{},
-		routes:    make(map[Visitor]map[string]int64),
-		countries: make(map[string]*CountryStat),
-		bots:      make(map[string]*BotStat),
-		layers:    make(map[Layer]*layerAcc),
-		handlers:  make(map[string]int64),
-		cache:     make(map[string]int64),
-		fallbacks: make(map[string]int64),
-		statuses:  make(map[string]int64),
-		geoSrc:    make(map[string]int64),
+		opts:             cfg,
+		clients:          make(map[string]*client),
+		overflow:         nil,
+		finalized:        false,
+		rep:              newReport(),
+		routes:           make(map[Visitor]map[string]int64),
+		countries:        make(map[string]*CountryStat),
+		bots:             make(map[string]*BotStat),
+		layers:           make(map[Layer]*layerAcc),
+		handlers:         make(map[string]int64),
+		cache:            make(map[string]int64),
+		fallbacks:        make(map[string]int64),
+		statuses:         make(map[string]int64),
+		geoSrc:           make(map[string]int64),
+		cfEdgeUnresolved: 0,
 	}
 }
 
 // Accept applies the time window and host filter.
-func (a *Analyzer) Accept(e Entry) bool {
-	if !a.opts.Since.IsZero() && e.Time.Before(a.opts.Since) {
+func (a *Analyzer) Accept(entry *Entry) bool {
+	if !a.opts.Since.IsZero() && entry.Time.Before(a.opts.Since) {
 		return false
 	}
-	if !a.opts.Until.IsZero() && e.Time.After(a.opts.Until) {
+
+	if !a.opts.Until.IsZero() && entry.Time.After(a.opts.Until) {
 		return false
 	}
+
 	if len(a.opts.Hosts) == 0 {
 		return true
 	}
-	return slices.Contains(a.opts.Hosts, e.Host)
+
+	return slices.Contains(a.opts.Hosts, entry.Host)
 }
 
-func clientKey(e Entry) string { return e.ClientIP + "|" + e.UserAgent() }
+// Observe is pass 1: build per-client behavior profiles.
+func (a *Analyzer) Observe(entry *Entry) {
+	visitor := a.clientFor(entry)
+	visitor.requests++
 
-func (a *Analyzer) clientFor(e Entry) *client {
-	key := clientKey(e)
-	if c, ok := a.clients[key]; ok {
-		return c
-	}
-	if len(a.clients) >= maxClients {
-		if a.overflow == nil {
-			a.overflow = &client{ipStr: "(overflow)", kind: UAUnknown}
-		}
-		return a.overflow
-	}
-	ua := e.UserAgent()
-	kind, bot := ClassifyUA(ua)
-	c := &client{ip: e.Addr(), ipStr: e.ClientIP, ua: ua, kind: kind, bot: bot}
-	a.clients[key] = c
-	return c
-}
+	served := ClassifyServed(entry)
+	probe := IsProbePath(entry.Path) && entry.Status >= http.StatusBadRequest
+	visitor.countKind(entry, probe)
 
-// Observe is pass 1: build per-client behaviour profiles.
-func (a *Analyzer) Observe(e Entry) {
-	c := a.clientFor(e)
-	c.requests++
-	served := ClassifyServed(e)
-	probe := IsProbePath(e.Path) && e.Status >= 400
-	switch {
-	case probe:
-		c.probes++
-	case IsAsset(e):
-		c.assets++
-	case e.Method == "GET" || e.Method == "HEAD":
-		c.pages++
+	notFound := isNotFoundStatus(entry.Status)
+	if notFound {
+		visitor.notFound++
 	}
-	if e.Status == 404 || e.Status == 410 {
-		c.notFound++
+
+	blocked := served.Layer == LayerBlocked
+	if blocked {
+		visitor.blocked++
 	}
-	if served.Layer == LayerBlocked {
-		c.blocked++
+
+	if (probe || entry.Status == http.StatusNotFound || blocked) && len(visitor.samples) < maxSamplePaths {
+		visitor.samples = append(visitor.samples, truncate(entry.Method+" "+entry.URI, sampleMaxLen))
 	}
-	if (probe || e.Status == 404 || served.Layer == LayerBlocked) && len(c.samples) < 3 {
-		c.samples = append(c.samples, truncate(e.Method+" "+e.URI, 120))
-	}
-	if c.country == "" {
-		c.country, _ = ResolveCountry(e, a.opts.Geo)
+
+	if visitor.country == "" {
+		visitor.country, _ = ResolveCountry(entry, a.opts.Geo)
 	}
 }
 
@@ -177,266 +196,337 @@ func (a *Analyzer) FinalizeClients(ctx context.Context) {
 	if a.finalized {
 		return
 	}
+
 	a.finalized = true
 	verdicts := a.verifyClaims(ctx)
+
 	all := make([]*client, 0, len(a.clients)+1)
-	for _, c := range a.clients {
-		all = append(all, c)
+	for _, known := range a.clients {
+		all = append(all, known)
 	}
+
 	if a.overflow != nil {
 		all = append(all, a.overflow)
 	}
-	for _, c := range all {
-		c.visitor, c.reason = classifyClient(c, verdicts[c.ipStr+"|"+botOperator(c.bot)])
-	}
-}
 
-func botOperator(b *Bot) string {
-	if b == nil {
-		return ""
+	for _, known := range all {
+		known.visitor, known.reason = classifyClient(known, verdicts[known.ipStr+"|"+botOperator(known.bot)])
 	}
-	return b.Operator
-}
-
-func (a *Analyzer) verifyClaims(ctx context.Context) map[string]Verdict {
-	out := make(map[string]Verdict)
-	if a.opts.Verifier == nil || a.opts.MaxVerify < 0 {
-		return out
-	}
-	type claim struct {
-		ip    netip.Addr
-		key   string
-		bot   *Bot
-		count int64
-	}
-	byKey := make(map[string]*claim)
-	for _, c := range a.clients {
-		if c.kind != UAKnownBot || !c.bot.Verifiable() {
-			continue
-		}
-		k := c.ipStr + "|" + c.bot.Operator
-		if cl, ok := byKey[k]; ok {
-			cl.count += c.requests
-			continue
-		}
-		byKey[k] = &claim{ip: c.ip, key: k, bot: c.bot, count: c.requests}
-	}
-	claims := make([]*claim, 0, len(byKey))
-	for _, cl := range byKey {
-		claims = append(claims, cl)
-	}
-	sort.Slice(claims, func(i, j int) bool { return claims[i].count > claims[j].count })
-	if len(claims) > a.opts.MaxVerify {
-		a.rep.Notes = append(a.rep.Notes, fmt.Sprintf(
-			"%d crawler IPs claimed a verifiable identity; verified the busiest %d, the rest are reported as declared-bot (unverified).",
-			len(claims), a.opts.MaxVerify))
-		claims = claims[:a.opts.MaxVerify]
-	}
-	results := make(chan [2]any, len(claims))
-	sem := make(chan struct{}, 16)
-	for _, cl := range claims {
-		sem <- struct{}{}
-		go func(cl *claim) {
-			defer func() { <-sem }()
-			results <- [2]any{cl.key, a.opts.Verifier.Verify(ctx, cl.ip, cl.bot)}
-		}(cl)
-	}
-	for range claims {
-		r := <-results
-		out[r[0].(string)] = r[1].(Verdict)
-	}
-	return out
-}
-
-func classifyClient(c *client, verdict Verdict) (Visitor, string) {
-	switch {
-	case c.kind == UAAttackTool:
-		return VisitorScanner, "attack-tool user agent"
-	case c.probes > 0:
-		return VisitorScanner, fmt.Sprintf("%d vulnerability probe(s)", c.probes)
-	case c.blocked >= 3:
-		return VisitorScanner, fmt.Sprintf("blocked %d times by WAF/Caddy", c.blocked)
-	case c.notFound >= NotFoundStormThreshold && c.notFound*2 > c.requests:
-		return VisitorScanner, fmt.Sprintf("404 storm (%d of %d requests)", c.notFound, c.requests)
-	}
-	switch c.kind {
-	case UAKnownBot:
-		if c.bot.Verifiable() {
-			switch verdict {
-			case VerdictVerified:
-				return VisitorVerifiedBot, "forward-confirmed reverse DNS"
-			case VerdictFake:
-				return VisitorFakeBot, fmt.Sprintf("claims %s but IP is not %s's", c.bot.Name, c.bot.Operator)
-			}
-			return VisitorDeclaredBot, "identity not verified (DNS unavailable or over budget)"
-		}
-		return VisitorDeclaredBot, c.bot.Operator + " publishes no DNS verification"
-	case UAGenericBot:
-		return VisitorDeclaredBot, "self-declared bot"
-	case UAAutomation:
-		return VisitorAutomation, "HTTP library / headless client"
-	case UAEmpty:
-		return VisitorAutomation, "no user agent"
-	case UAUnknown:
-		return VisitorAutomation, "unrecognised client"
-	}
-	if c.pages >= NoAssetPageThreshold && c.assets == 0 {
-		return VisitorAutomation, fmt.Sprintf("browser UA but %d pages with zero assets", c.pages)
-	}
-	return VisitorHuman, ""
 }
 
 // Tally is pass 2: count every request under its client's final label.
-func (a *Analyzer) Tally(e Entry) {
-	c := a.clientFor(e)
-	v := c.visitor
-	if v == "" {
-		v = VisitorAutomation
-	}
-	r := a.rep
-	r.Requests++
-	r.Bytes += e.Size
-	if r.From.IsZero() || e.Time.Before(r.From) {
-		r.From = e.Time
-	}
-	if e.Time.After(r.To) {
-		r.To = e.Time
+func (a *Analyzer) Tally(entry *Entry) {
+	known := a.clientFor(entry)
+
+	visitor := known.visitor
+	if visitor == "" {
+		visitor = VisitorAutomation
 	}
 
-	served := ClassifyServed(e)
-	la := a.layers[served.Layer]
-	if la == nil {
-		la = &layerAcc{stat: LayerStat{Layer: served.Layer}}
-		a.layers[served.Layer] = la
-	}
-	la.stat.Requests++
-	if v == VisitorHuman {
-		la.stat.Humans++
-	} else {
-		la.stat.Bots++
-	}
-	la.hist[latencyBucket(e.Duration)]++
+	a.tallyTotals(entry)
 
-	if served.Layer == LayerSidecar || served.Layer == LayerNode {
-		if served.Handler != "" {
-			a.handlers[served.Handler]++
-		}
-		if served.Cache != "" {
-			a.cache[served.Cache]++
-		}
-		if served.Fallback != "" {
-			a.fallbacks[served.Fallback]++
-		}
-	}
-	a.statuses[statusClass(e.Status)]++
+	served := ClassifyServed(entry)
+	a.tallyLayer(entry, served, visitor)
+	a.tallySidecar(served)
+	a.statuses[statusClass(entry.Status)]++
+	a.tallyCountry(entry, visitor)
 
-	country, src := ResolveCountry(e, a.opts.Geo)
-	a.geoSrc[src]++
-	if country == "" {
-		country = "??"
-	}
-	cs := a.countries[country]
-	if cs == nil {
-		cs = &CountryStat{Country: country}
-		a.countries[country] = cs
-	}
-	cs.Requests++
-	switch v {
-	case VisitorHuman:
-		cs.Human++
-	case VisitorFakeBot:
-		cs.Fake++
-		cs.Bots++
-	case VisitorScanner:
-		cs.Scanner++
-		cs.Bots++
-	default:
-		cs.Bots++
-	}
-	if e.ClientIP == e.RemoteIP && e.ViaCloudflare() {
+	if entry.ClientIP == entry.RemoteIP && entry.ViaCloudflare() {
 		a.cfEdgeUnresolved++
 	}
 
-	if c.bot != nil && (v == VisitorVerifiedBot || v == VisitorDeclaredBot || v == VisitorFakeBot) {
-		bs := a.bots[c.bot.Name]
-		if bs == nil {
-			bs = &BotStat{Name: c.bot.Name, Operator: c.bot.Operator}
-			a.bots[c.bot.Name] = bs
-		}
-		bs.Requests++
-		switch v {
-		case VisitorVerifiedBot:
-			bs.Verified++
-		case VisitorFakeBot:
-			bs.Fake++
-		default:
-			bs.Unverified++
-		}
-	}
-
-	rm := a.routes[v]
-	if rm == nil {
-		rm = make(map[string]int64)
-		a.routes[v] = rm
-	}
-	route := e.Path
-	if _, ok := rm[route]; !ok && len(rm) >= maxRoutesPerClass {
-		route = "(other)"
-	}
-	rm[route]++
+	a.tallyBot(known.bot, visitor)
+	a.tallyRoute(visitor, entry.Path)
 }
 
-// Report finalises and returns the report.
+// Report finalizes and returns the report.
 func (a *Analyzer) Report() *Report {
-	r := a.rep
-	r.GeneratedAt = time.Now().UTC()
-	r.Hosts = a.opts.Hosts
+	rep := a.rep
+	rep.GeneratedAt = time.Now().UTC()
+	rep.Hosts = a.opts.Hosts
 	topN := a.opts.TopN
 
+	a.buildVisitors(rep)
+	a.buildLayers(rep)
+	rep.Sidecar = a.sidecarStat()
+	rep.Countries = sortedByRequests(a.countries, func(stat CountryStat) int64 { return stat.Requests })
+	rep.Bots = sortedByRequests(a.bots, func(stat BotStat) int64 { return stat.Requests })
+
+	rep.TopRoutes = make(map[Visitor][]Count)
+	for visitor, routes := range a.routes {
+		rep.TopRoutes[visitor] = rank(routes, topN)
+	}
+
+	rep.Statuses = rank(a.statuses, 0)
+	rep.Suspects = a.suspects(topN * suspectsPerTopN)
+	rep.Geo = GeoInfo{Sources: a.geoSrc, Attribution: ""}
+
+	if a.geoSrc[GeoSourceDB] > 0 {
+		rep.Geo.Attribution = GeoAttribution
+	}
+
+	rep.Notes = append(rep.Notes, a.notes()...)
+
+	return rep
+}
+
+func (a *Analyzer) clientFor(entry *Entry) *client {
+	key := clientKey(entry)
+	if known, ok := a.clients[key]; ok {
+		return known
+	}
+
+	if len(a.clients) >= maxClients {
+		if a.overflow == nil {
+			a.overflow = newClient(netip.Addr{}, "(overflow)", "", UAUnknown, nil)
+		}
+
+		return a.overflow
+	}
+
+	ua := entry.UserAgent()
+	kind, bot := ClassifyUA(ua)
+	known := newClient(entry.Addr(), entry.ClientIP, ua, kind, bot)
+	a.clients[key] = known
+
+	return known
+}
+
+// claim is one (IP, operator) pair whose crawler identity can be DNS-verified.
+type claim struct {
+	ip    netip.Addr
+	key   string
+	bot   *Bot
+	count int64
+}
+
+type claimResult struct {
+	key     string
+	verdict Verdict
+}
+
+func (a *Analyzer) verifyClaims(ctx context.Context) map[string]Verdict {
+	if a.opts.Verifier == nil || a.opts.MaxVerify < 0 {
+		return make(map[string]Verdict)
+	}
+
+	claims := a.collectClaims()
+	if len(claims) > a.opts.MaxVerify {
+		a.rep.Notes = append(a.rep.Notes, fmt.Sprintf(
+			"%d crawler IPs claimed a verifiable identity; verified the busiest %d, "+
+				"the rest are reported as declared-bot (unverified).",
+			len(claims), a.opts.MaxVerify))
+		claims = claims[:a.opts.MaxVerify]
+	}
+
+	return runVerifications(ctx, a.opts.Verifier, claims)
+}
+
+// collectClaims groups verifiable crawler clients by (IP, operator), busiest
+// first.
+func (a *Analyzer) collectClaims() []*claim {
+	byKey := make(map[string]*claim)
+
+	for _, known := range a.clients {
+		if known.kind != UAKnownBot || !known.bot.Verifiable() {
+			continue
+		}
+
+		key := known.ipStr + "|" + known.bot.Operator
+		if existing, ok := byKey[key]; ok {
+			existing.count += known.requests
+
+			continue
+		}
+
+		byKey[key] = &claim{ip: known.ip, key: key, bot: known.bot, count: known.requests}
+	}
+
+	claims := make([]*claim, 0, len(byKey))
+	for _, pending := range byKey {
+		claims = append(claims, pending)
+	}
+
+	slices.SortFunc(claims, func(x, y *claim) int { return cmp.Compare(y.count, x.count) })
+
+	return claims
+}
+
+// runVerifications verifies claims with bounded concurrency.
+func runVerifications(ctx context.Context, verifier Verifier, claims []*claim) map[string]Verdict {
+	results := make(chan claimResult, len(claims))
+	sem := make(chan struct{}, verifyConcurrency)
+
+	for _, pending := range claims {
+		sem <- struct{}{}
+
+		go func(pending *claim) {
+			defer func() { <-sem }()
+
+			results <- claimResult{key: pending.key, verdict: verifier.Verify(ctx, pending.ip, pending.bot)}
+		}(pending)
+	}
+
+	out := make(map[string]Verdict, len(claims))
+	for range claims {
+		res := <-results
+		out[res.key] = res.verdict
+	}
+
+	return out
+}
+
+func (a *Analyzer) tallyTotals(entry *Entry) {
+	rep := a.rep
+	rep.Requests++
+	rep.Bytes += entry.Size
+
+	if rep.From.IsZero() || entry.Time.Before(rep.From) {
+		rep.From = entry.Time
+	}
+
+	if entry.Time.After(rep.To) {
+		rep.To = entry.Time
+	}
+}
+
+func (a *Analyzer) tallyLayer(entry *Entry, served Served, visitor Visitor) {
+	acc := a.layers[served.Layer]
+	if acc == nil {
+		acc = &layerAcc{stat: newLayerStat(served.Layer), hist: [numLatencyBuckets + 1]int64{}}
+		a.layers[served.Layer] = acc
+	}
+
+	acc.stat.Requests++
+	if visitor == VisitorHuman {
+		acc.stat.Humans++
+	} else {
+		acc.stat.Bots++
+	}
+
+	acc.hist[latencyBucket(entry.Duration)]++
+}
+
+func (a *Analyzer) tallySidecar(served Served) {
+	if served.Layer != LayerSidecar && served.Layer != LayerNode {
+		return
+	}
+
+	if served.Handler != "" {
+		a.handlers[served.Handler]++
+	}
+
+	if served.Cache != "" {
+		a.cache[served.Cache]++
+	}
+
+	if served.Fallback != "" {
+		a.fallbacks[served.Fallback]++
+	}
+}
+
+func (a *Analyzer) tallyCountry(entry *Entry, visitor Visitor) {
+	country, src := ResolveCountry(entry, a.opts.Geo)
+	a.geoSrc[src]++
+
+	if country == "" {
+		country = unknownCountry
+	}
+
+	stat := a.countries[country]
+	if stat == nil {
+		stat = newCountryStat(country)
+		a.countries[country] = stat
+	}
+
+	stat.add(visitor)
+}
+
+func (a *Analyzer) tallyBot(bot *Bot, visitor Visitor) {
+	if bot == nil || !isCrawlerVisitor(visitor) {
+		return
+	}
+
+	stat := a.bots[bot.Name]
+	if stat == nil {
+		stat = newBotStat(bot)
+		a.bots[bot.Name] = stat
+	}
+
+	stat.add(visitor)
+}
+
+func (a *Analyzer) tallyRoute(visitor Visitor, path string) {
+	routes := a.routes[visitor]
+	if routes == nil {
+		routes = make(map[string]int64)
+		a.routes[visitor] = routes
+	}
+
+	route := path
+	if _, ok := routes[route]; !ok && len(routes) >= maxRoutesPerClass {
+		route = otherRoute
+	}
+
+	routes[route]++
+}
+
+func (a *Analyzer) buildVisitors(rep *Report) {
 	perVisitor := make(map[Visitor]*VisitorStat)
-	for _, v := range AllVisitors {
-		perVisitor[v] = &VisitorStat{Visitor: v}
-	}
-	for _, c := range a.clients {
-		if c.visitor == "" {
-			continue // seen in pass 1 but filtered out of pass 2
-		}
-		vs := perVisitor[c.visitor]
-		vs.Clients++
-	}
-	for v, rm := range a.routes {
-		var n int64
-		for _, cnt := range rm {
-			n += cnt
-		}
-		perVisitor[v].Requests = n
-	}
-	for _, v := range AllVisitors {
-		vs := perVisitor[v]
-		vs.Pct = pct(vs.Requests, r.Requests)
-		r.Visitors = append(r.Visitors, *vs)
-		if vs.Clients > 0 {
-			r.Clients += vs.Clients
-		}
+	for _, visitor := range AllVisitors() {
+		perVisitor[visitor] = &VisitorStat{Visitor: visitor, Requests: 0, Clients: 0, Pct: 0}
 	}
 
-	for _, la := range a.layers {
-		s := la.stat
-		s.Pct = pct(s.Requests, r.Requests)
-		s.P50Ms = histPercentile(la.hist[:], 0.50)
-		s.P95Ms = histPercentile(la.hist[:], 0.95)
-		r.Layers = append(r.Layers, s)
-	}
-	sort.Slice(r.Layers, func(i, j int) bool { return r.Layers[i].Requests > r.Layers[j].Requests })
+	for _, known := range a.clients {
+		if known.visitor == "" {
+			continue // seen in pass 1 but filtered out of pass 2.
+		}
 
-	var goServed, toNode int64
-	if l := a.layers[LayerSidecar]; l != nil {
-		goServed = l.stat.Requests
+		perVisitor[known.visitor].Clients++
 	}
-	if l := a.layers[LayerNode]; l != nil {
-		toNode = l.stat.Requests
+
+	for visitor, routes := range a.routes {
+		var total int64
+		for _, count := range routes {
+			total += count
+		}
+
+		perVisitor[visitor].Requests = total
 	}
-	r.Sidecar = SidecarStat{
+
+	for _, visitor := range AllVisitors() {
+		stat := perVisitor[visitor]
+		stat.Pct = pct(stat.Requests, rep.Requests)
+		rep.Visitors = append(rep.Visitors, *stat)
+		rep.Clients += stat.Clients
+	}
+}
+
+func (a *Analyzer) buildLayers(rep *Report) {
+	for _, acc := range a.layers {
+		stat := acc.stat
+		stat.Pct = pct(stat.Requests, rep.Requests)
+		stat.P50Ms = histPercentile(acc.hist[:], p50)
+		stat.P95Ms = histPercentile(acc.hist[:], p95)
+		rep.Layers = append(rep.Layers, stat)
+	}
+
+	slices.SortFunc(rep.Layers, func(x, y LayerStat) int { return cmp.Compare(y.Requests, x.Requests) })
+}
+
+func (a *Analyzer) layerRequests(layer Layer) int64 {
+	if acc := a.layers[layer]; acc != nil {
+		return acc.stat.Requests
+	}
+
+	return 0
+}
+
+func (a *Analyzer) sidecarStat() SidecarStat {
+	goServed := a.layerRequests(LayerSidecar)
+	toNode := a.layerRequests(LayerNode)
+
+	return SidecarStat{
 		Requests:        goServed + toNode,
 		ServedByGo:      goServed,
 		ForwardedToNode: toNode,
@@ -445,82 +535,206 @@ func (a *Analyzer) Report() *Report {
 		Cache:           rank(a.cache, 0),
 		FallbackReasons: rank(a.fallbacks, 0),
 	}
+}
 
-	for _, cs := range a.countries {
-		r.Countries = append(r.Countries, *cs)
-	}
-	sort.Slice(r.Countries, func(i, j int) bool { return r.Countries[i].Requests > r.Countries[j].Requests })
+// suspects lists fake bots and scanners, busiest first, at most limit.
+func (a *Analyzer) suspects(limit int) []Suspect {
+	var out []Suspect
 
-	for _, bs := range a.bots {
-		r.Bots = append(r.Bots, *bs)
-	}
-	sort.Slice(r.Bots, func(i, j int) bool { return r.Bots[i].Requests > r.Bots[j].Requests })
-
-	r.TopRoutes = make(map[Visitor][]Count)
-	for v, rm := range a.routes {
-		r.TopRoutes[v] = rank(rm, topN)
-	}
-	r.Statuses = rank(a.statuses, 0)
-
-	for _, c := range a.clients {
-		if c.visitor != VisitorFakeBot && c.visitor != VisitorScanner {
+	for _, known := range a.clients {
+		if known.visitor != VisitorFakeBot && known.visitor != VisitorScanner {
 			continue
 		}
-		r.Suspects = append(r.Suspects, Suspect{
-			IP: c.ipStr, Country: c.country, UserAgent: truncate(c.ua, 160),
-			Visitor: c.visitor, Requests: c.requests, Reason: c.reason, SamplePaths: c.samples,
+
+		out = append(out, Suspect{
+			IP: known.ipStr, Country: known.country, UserAgent: truncate(known.ua, suspectUAMax),
+			Visitor: known.visitor, Requests: known.requests, Reason: known.reason, SamplePaths: known.samples,
 		})
 	}
-	sort.Slice(r.Suspects, func(i, j int) bool { return r.Suspects[i].Requests > r.Suspects[j].Requests })
-	if len(r.Suspects) > topN*2 {
-		r.Suspects = r.Suspects[:topN*2]
+
+	slices.SortFunc(out, func(x, y Suspect) int { return cmp.Compare(y.Requests, x.Requests) })
+
+	if len(out) > limit {
+		out = out[:limit]
 	}
 
-	r.Geo = GeoInfo{Sources: a.geoSrc}
-	if a.geoSrc[GeoSourceDB] > 0 {
-		r.Geo.Attribution = GeoAttribution
-	}
+	return out
+}
+
+// notes are the operator-facing warnings appended at the end of a report.
+func (a *Analyzer) notes() []string {
+	var out []string
+
 	if a.geoSrc[GeoSourceNone] > 0 && a.opts.Geo == nil {
-		r.Notes = append(r.Notes, "No GeoIP database on this host — countries only come from Cloudflare. Run `sudo nextdeployd geoip update` (or re-run prepare).")
+		out = append(out, "No GeoIP database on this host — countries only come from Cloudflare. "+
+			"Run `sudo nextdeployd geoip update` (or re-run prepare).")
 	}
+
 	if a.cfEdgeUnresolved > 0 {
-		r.Notes = append(r.Notes, fmt.Sprintf(
-			"%d request(s) logged a Cloudflare edge as the visitor IP — Caddy isn't resolving real client IPs yet. Re-ship to apply trusted_proxies.",
+		out = append(out, fmt.Sprintf(
+			"%d request(s) logged a Cloudflare edge as the visitor IP — Caddy isn't resolving real client IPs yet. "+
+				"Re-ship to apply trusted_proxies.",
 			a.cfEdgeUnresolved))
 	}
+
 	if a.overflow != nil {
-		r.Notes = append(r.Notes, fmt.Sprintf("More than %d distinct clients; extra clients were pooled.", maxClients))
+		out = append(out, fmt.Sprintf("More than %d distinct clients; extra clients were pooled.", maxClients))
 	}
-	return r
+
+	return out
+}
+
+// countKind counts a request as a probe, an asset or a page view.
+func (c *client) countKind(entry *Entry, probe bool) {
+	switch {
+	case probe:
+		c.probes++
+	case IsAsset(entry):
+		c.assets++
+	case entry.Method == http.MethodGet || entry.Method == http.MethodHead:
+		c.pages++
+	default:
+		// Other methods (POST, PUT, …) are neither pages nor assets.
+	}
+}
+
+func isNotFoundStatus(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusGone
+}
+
+func isCrawlerVisitor(visitor Visitor) bool {
+	return visitor == VisitorVerifiedBot || visitor == VisitorDeclaredBot || visitor == VisitorFakeBot
+}
+
+func clientKey(entry *Entry) string { return entry.ClientIP + "|" + entry.UserAgent() }
+
+func botOperator(b *Bot) string {
+	if b == nil {
+		return ""
+	}
+
+	return b.Operator
+}
+
+func classifyClient(known *client, verdict Verdict) (visitor Visitor, reason string) {
+	if why, ok := scannerReason(known); ok {
+		return VisitorScanner, why
+	}
+
+	if label, why, ok := classifyByUA(known, verdict); ok {
+		return label, why
+	}
+
+	if known.pages >= NoAssetPageThreshold && known.assets == 0 {
+		return VisitorAutomation, fmt.Sprintf("browser UA but %d pages with zero assets", known.pages)
+	}
+
+	return VisitorHuman, ""
+}
+
+// scannerReason reports why a client is a scanner, if it is one.
+func scannerReason(known *client) (string, bool) {
+	switch {
+	case known.kind == UAAttackTool:
+		return "attack-tool user agent", true
+	case known.probes > 0:
+		return fmt.Sprintf("%d vulnerability probe(s)", known.probes), true
+	case known.blocked >= blockedScannerThreshold:
+		return fmt.Sprintf("blocked %d times by WAF/Caddy", known.blocked), true
+	case known.notFound >= NotFoundStormThreshold && known.notFound*2 > known.requests:
+		return fmt.Sprintf("404 storm (%d of %d requests)", known.notFound, known.requests), true
+	default:
+		return "", false
+	}
+}
+
+// classifyByUA labels non-browser user agents; ok=false for browsers, whose
+// label depends on behavior instead.
+func classifyByUA(known *client, verdict Verdict) (visitor Visitor, reason string, ok bool) {
+	if known.kind == UAKnownBot {
+		visitor, reason = knownBotLabel(known.bot, verdict)
+
+		return visitor, reason, true
+	}
+
+	if known.kind == UAGenericBot {
+		return VisitorDeclaredBot, "self-declared bot", true
+	}
+
+	if known.kind == UAAutomation {
+		return VisitorAutomation, "HTTP library / headless client", true
+	}
+
+	if known.kind == UAEmpty {
+		return VisitorAutomation, "no user agent", true
+	}
+
+	if known.kind == UAUnknown {
+		return VisitorAutomation, "unrecognized client", true
+	}
+
+	return "", "", false
+}
+
+// knownBotLabel turns a DNS verdict for a known crawler into a label.
+func knownBotLabel(bot *Bot, verdict Verdict) (visitor Visitor, reason string) {
+	if !bot.Verifiable() {
+		return VisitorDeclaredBot, bot.Operator + " publishes no DNS verification"
+	}
+
+	if verdict == VerdictVerified {
+		return VisitorVerifiedBot, "forward-confirmed reverse DNS"
+	}
+
+	if verdict == VerdictFake {
+		return VisitorFakeBot, fmt.Sprintf("claims %s but IP is not %s's", bot.Name, bot.Operator)
+	}
+
+	return VisitorDeclaredBot, "identity not verified (DNS unavailable or over budget)"
 }
 
 // Source replays the input once per call; Analyze calls it twice.
 type Source func(fn func(Entry) error) error
 
-// Analyze runs both passes over src.
-func Analyze(ctx context.Context, src Source, opts Options) (*Report, error) {
-	a := NewAnalyzer(opts)
+// Analyze runs both passes over src. opts is only read.
+func Analyze(ctx context.Context, src Source, opts *Options) (*Report, error) {
+	analyzer := NewAnalyzer(opts)
+
 	var lines int64
-	if err := src(func(e Entry) error {
+
+	observe := func(entry Entry) error {
 		lines++
-		if a.Accept(e) {
-			a.Observe(e)
+
+		if analyzer.Accept(&entry) {
+			analyzer.Observe(&entry)
 		}
+
 		return ctx.Err()
-	}); err != nil {
+	}
+
+	err := src(observe)
+	if err != nil {
 		return nil, err
 	}
-	a.FinalizeClients(ctx)
-	if err := src(func(e Entry) error {
-		if a.Accept(e) {
-			a.Tally(e)
+
+	analyzer.FinalizeClients(ctx)
+
+	tally := func(entry Entry) error {
+		if analyzer.Accept(&entry) {
+			analyzer.Tally(&entry)
 		}
+
 		return ctx.Err()
-	}); err != nil {
+	}
+
+	err = src(tally)
+	if err != nil {
 		return nil, err
 	}
-	rep := a.Report()
+
+	rep := analyzer.Report()
 	rep.Lines = lines
+
 	return rep, nil
 }
 
@@ -528,88 +742,147 @@ func Analyze(ctx context.Context, src Source, opts Options) (*Report, error) {
 // seen so far about each client (no second pass).
 type Live struct{ a *Analyzer }
 
-// NewLive creates a streaming classifier.
-func NewLive(opts Options) *Live { return &Live{a: NewAnalyzer(opts)} }
+// NewLive creates a streaming classifier. opts is only read.
+func NewLive(opts *Options) *Live { return &Live{a: NewAnalyzer(opts)} }
 
-// Classify observes e and returns the client's current label.
-func (l *Live) Classify(ctx context.Context, e Entry) (Visitor, string, string) {
-	l.a.Observe(e)
-	c := l.a.clientFor(e)
+// Classify observes entry and returns the client's current label. entry is
+// only read and not retained.
+func (l *Live) Classify(ctx context.Context, entry *Entry) (visitor Visitor, reason, country string) {
+	l.a.Observe(entry)
+	known := l.a.clientFor(entry)
+
 	verdict := VerdictUnknown
-	if c.kind == UAKnownBot && c.bot.Verifiable() && l.a.opts.Verifier != nil {
-		verdict = l.a.opts.Verifier.Verify(ctx, c.ip, c.bot)
+	if known.kind == UAKnownBot && known.bot.Verifiable() && l.a.opts.Verifier != nil {
+		verdict = l.a.opts.Verifier.Verify(ctx, known.ip, known.bot)
 	}
-	v, reason := classifyClient(c, verdict)
-	return v, reason, c.country
+
+	visitor, reason = classifyClient(known, verdict)
+
+	return visitor, reason, known.country
 }
 
 // Accept exposes the filter for the live path.
-func (l *Live) Accept(e Entry) bool { return l.a.Accept(e) }
+func (l *Live) Accept(entry *Entry) bool { return l.a.Accept(entry) }
 
-var latencyBucketsMs = [...]float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}
+// Latency histogram percentiles reported per layer.
+const (
+	p50 = 0.50
+	p95 = 0.95
+)
+
+// numLatencyBuckets is len(latencyBucketsMs()); layerAcc adds one overflow
+// bucket on top.
+const numLatencyBuckets = 13
+
+// latencyBucketsMs are the histogram upper bounds in milliseconds.
+func latencyBucketsMs() [numLatencyBuckets]float64 {
+	return [numLatencyBuckets]float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}
+}
 
 func latencyBucket(d time.Duration) int {
 	ms := float64(d) / float64(time.Millisecond)
-	for i, b := range latencyBucketsMs {
-		if ms <= b {
-			return i
+	for idx, bound := range latencyBucketsMs() {
+		if ms <= bound {
+			return idx
 		}
 	}
-	return len(latencyBucketsMs)
+
+	return numLatencyBuckets
 }
 
-// histPercentile returns the upper bound (ms) of the bucket holding the q-th
-// request; -1 for the overflow bucket.
-func histPercentile(h []int64, q float64) float64 {
+// histPercentile returns the upper bound (ms) of the bucket holding the
+// quantile-th request; -1 for the overflow bucket.
+func histPercentile(hist []int64, quantile float64) float64 {
 	var total int64
-	for _, n := range h {
+	for _, n := range hist {
 		total += n
 	}
+
 	if total == 0 {
 		return 0
 	}
-	target := max(int64(float64(total)*q+0.5), 1)
+
+	target := max(int64(math.Round(float64(total)*quantile)), 1)
+	bounds := latencyBucketsMs()
+
 	var seen int64
-	for i, n := range h {
+	for bucket, n := range hist {
 		seen += n
-		if seen >= target {
-			if i < len(latencyBucketsMs) {
-				return latencyBucketsMs[i]
-			}
-			return -1
+		if seen < target {
+			continue
 		}
+
+		if bucket < len(bounds) {
+			return bounds[bucket]
+		}
+
+		return -1
 	}
+
 	return -1
 }
 
-func statusClass(s int) string {
-	if s < 100 {
+// statusClassWidth groups HTTP statuses into 1xx…5xx.
+const statusClassWidth = 100
+
+func statusClass(status int) string {
+	if status < statusClassWidth {
 		return "other"
 	}
-	return fmt.Sprintf("%dxx", s/100)
+
+	return fmt.Sprintf("%dxx", status/statusClassWidth)
 }
 
+// pct rounds via per-mille so percentages keep one decimal place.
+const (
+	perMille           = 1000
+	perMillePerPercent = 10
+)
+
+// pct returns n as a percentage of total, rounded to one decimal place.
 func pct(n, total int64) float64 {
 	if total == 0 {
 		return 0
 	}
-	return float64(int(float64(n)/float64(total)*1000+0.5)) / 10
+
+	return math.Round(float64(n)/float64(total)*perMille) / perMillePerPercent
 }
 
-func rank(m map[string]int64, limit int) []Count {
-	out := make([]Count, 0, len(m))
-	for k, v := range m {
-		out = append(out, Count{Key: k, Count: v})
+func rank(counts map[string]int64, limit int) []Count {
+	out := make([]Count, 0, len(counts))
+	for key, count := range counts {
+		out = append(out, Count{Key: key, Count: count})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
+
+	slices.SortFunc(out, func(x, y Count) int {
+		if c := cmp.Compare(y.Count, x.Count); c != 0 {
+			return c
 		}
-		return out[i].Key < out[j].Key
+
+		return cmp.Compare(x.Key, y.Key)
 	})
+
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
+
+	return out
+}
+
+// sortedByRequests flattens a stats map into a slice, busiest first.
+// It returns nil for an empty map so the JSON report keeps emitting null.
+func sortedByRequests[T any](stats map[string]*T, requests func(T) int64) []T {
+	if len(stats) == 0 {
+		return nil
+	}
+
+	out := make([]T, 0, len(stats))
+	for _, stat := range stats {
+		out = append(out, *stat)
+	}
+
+	slices.SortFunc(out, func(x, y T) int { return cmp.Compare(requests(y), requests(x)) })
+
 	return out
 }
 
@@ -617,5 +890,6 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+
 	return s[:n-1] + "…"
 }

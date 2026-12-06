@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
+  Clapperboard,
   ExternalLink,
   Mic,
   Play,
@@ -13,28 +14,29 @@ import {
 import { VIDEOS, type VideoItem } from "@/lib/videos";
 
 function CategoryBadge({ video }: { video: VideoItem }) {
-  const isTalk = video.category === "talk";
+  const style =
+    video.category === "talk"
+      ? "bg-brand-500/10 text-brand-300 border-brand-500/30"
+      : video.category === "clip"
+        ? "bg-accent-500/10 text-accent-300 border-accent-500/30"
+        : "bg-info-500/10 text-info-300 border-info-500/30";
+  const Icon = video.category === "talk" ? Mic : video.category === "clip" ? Clapperboard : Video;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium border ${
-        isTalk
-          ? "bg-brand-500/10 text-brand-300 border-brand-500/30"
-          : "bg-info-500/10 text-info-300 border-info-500/30"
-      }`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium border ${style}`}
     >
-      {isTalk ? (
-        <Mic className="w-3 h-3" aria-hidden="true" />
-      ) : (
-        <Video className="w-3 h-3" aria-hidden="true" />
-      )}
+      <Icon className="w-3 h-3" aria-hidden="true" />
       {video.categoryLabel}
     </span>
   );
 }
 
+// The home page shows the first few; /videos has all of them.
+const HOME_VIDEOS = VIDEOS.slice(0, 4);
+
 export default function VideosSection() {
-  const [activeId, setActiveId] = useState<string>(VIDEOS[0].id);
-  const activeVideo = VIDEOS.find((v) => v.id === activeId) ?? VIDEOS[0];
+  const [activeId, setActiveId] = useState<string>(HOME_VIDEOS[0].id);
+  const activeVideo = HOME_VIDEOS.find((v) => v.id === activeId) ?? HOME_VIDEOS[0];
 
   return (
     <section
@@ -69,17 +71,30 @@ export default function VideosSection() {
           {/* Primary Spotlight Player */}
           <div className="lg:col-span-7 min-w-0 rounded-2xl bg-surface-900/40 border border-surface-800 overflow-hidden">
             <div className="aspect-video w-full bg-surface-950 border-b border-surface-800">
-              <iframe
-                key={activeVideo.youtubeId}
-                width="100%"
-                height="100%"
-                loading="lazy"
-                src={activeVideo.embedUrl}
-                title={activeVideo.title}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                allowFullScreen
-                className="w-full h-full border-none"
-              />
+              {activeVideo.src ? (
+                <video
+                  key={activeVideo.id}
+                  src={activeVideo.src}
+                  poster={activeVideo.thumbnailUrl}
+                  title={activeVideo.title}
+                  controls
+                  playsInline
+                  preload="none"
+                  className="w-full h-full bg-surface-950"
+                />
+              ) : (
+                <iframe
+                  key={activeVideo.id}
+                  width="100%"
+                  height="100%"
+                  loading="lazy"
+                  src={activeVideo.embedUrl}
+                  title={activeVideo.title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  allowFullScreen
+                  className="w-full h-full border-none"
+                />
+              )}
             </div>
 
             <div className="p-5 sm:p-6">
@@ -125,7 +140,7 @@ export default function VideosSection() {
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-brand-400 hover:text-brand-300 transition-colors"
                 >
-                  Watch on YouTube
+                  {activeVideo.src ? "Open the MP4" : "Watch on YouTube"}
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
@@ -136,11 +151,11 @@ export default function VideosSection() {
           <div className="lg:col-span-5 flex flex-col gap-3 min-w-0">
             <div className="flex items-center justify-between px-1 mb-1">
               <span className="text-sm text-surface-400">
-                {VIDEOS.length} videos. Pick one to play it.
+                {HOME_VIDEOS.length} videos. Pick one to play it.
               </span>
             </div>
 
-            {VIDEOS.map((video) => {
+            {HOME_VIDEOS.map((video) => {
               const isActive = video.id === activeVideo.id;
               return (
                 <button

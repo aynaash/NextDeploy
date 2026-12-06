@@ -1,16 +1,35 @@
 package aws
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
+	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/internal/packaging"
+	cfgtypes "github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/shared/nextcore"
+)
+
+var (
+	errStubS3UploadFailure = errors.New("temporary s3 upload failure")
+	errStubS3Failure       = errors.New("stub s3 failure")
+	errStubCloseFailure    = errors.New("stub close failure")
 )
 
 type fakeUploader struct {
@@ -18,27 +37,61 @@ type fakeUploader struct {
 	calls             int
 }
 
-func (f *fakeUploader) UploadObject(_ context.Context, _ *transfermanager.UploadObjectInput, _ ...func(*transfermanager.Options)) (*transfermanager.UploadObjectOutput, error) {
+func (f *fakeUploader) UploadObject(
+	_ context.Context, _ *transfermanager.UploadObjectInput, _ ...func(*transfermanager.Options),
+) (*transfermanager.UploadObjectOutput, error) {
 	f.calls++
 	if *f.failuresRemaining > 0 {
 		*f.failuresRemaining--
-		return nil, &smithy.OperationError{Err: errors.New("temporary s3 upload failure")}
+
+		return nil, &smithy.OperationError{Err: errStubS3UploadFailure}
 	}
+
 	return &transfermanager.UploadObjectOutput{}, nil
+}
+
+// newS3TestAppConfig builds a config with only the fields these tests use.
+func newS3TestAppConfig(name, environment, region string) *cfgtypes.NextDeployConfig {
+	appCfg := new(cfgtypes.NextDeployConfig)
+	appCfg.App.Name = name
+	appCfg.App.Environment = environment
+	appCfg.Serverless = new(cfgtypes.ServerlessConfig)
+	appCfg.Serverless.Region = region
+
+	return appCfg
+}
+
+// newS3TestGitMeta builds build metadata carrying only git information.
+func newS3TestGitMeta(commit string, dirty bool, generatedAt string) *nextcore.NextCorePayload {
+	meta := new(nextcore.NextCorePayload)
+	meta.GitCommit = commit
+	meta.GitDirty = dirty
+	meta.GeneratedAt = generatedAt
+
+	return meta
+}
+
+func writeTestAsset(t *testing.T, name, content string) string {
+	t.Helper()
+
+	assetPath := filepath.Join(t.TempDir(), name)
+
+	err := os.WriteFile(assetPath, []byte(content), 0o600)
+	if err != nil {
+		t.Fatalf("write temp asset: %v", err)
+	}
+
+	return assetPath
 }
 
 func TestUploadAssetWithRetryEventuallySucceeds(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	assetPath := filepath.Join(tmpDir, "asset.txt")
-	if err := os.WriteFile(assetPath, []byte("hello"), 0o644); err != nil {
-		t.Fatalf("write temp asset: %v", err)
-	}
+	assetPath := writeTestAsset(t, "asset.txt", "hello")
 
 	remainingFailures := 2
 	provider := NewAWSProvider(false)
-	uploader := &fakeUploader{failuresRemaining: &remainingFailures}
+	uploader := &fakeUploader{failuresRemaining: &remainingFailures, calls: 0}
 	asset := packaging.S3Asset{
 		LocalPath:    assetPath,
 		S3Key:        "static/asset.txt",
@@ -46,7 +99,8 @@ func TestUploadAssetWithRetryEventuallySucceeds(t *testing.T) {
 		CacheControl: "public, max-age=60",
 	}
 
-	if err := provider.uploadAssetWithRetry(context.Background(), uploader, "bucket", asset); err != nil {
+	err := provider.uploadAssetWithRetry(context.Background(), uploader, "bucket", asset)
+	if err != nil {
 		t.Fatalf("expected upload to succeed after retries, got error: %v", err)
 	}
 
@@ -58,15 +112,11 @@ func TestUploadAssetWithRetryEventuallySucceeds(t *testing.T) {
 func TestUploadAssetWithRetryFailsAfterMaxAttempts(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	assetPath := filepath.Join(tmpDir, "asset.txt")
-	if err := os.WriteFile(assetPath, []byte("hello"), 0o644); err != nil {
-		t.Fatalf("write temp asset: %v", err)
-	}
+	assetPath := writeTestAsset(t, "asset.txt", "hello")
 
 	remainingFailures := s3UploadMaxAttempts
 	provider := NewAWSProvider(false)
-	uploader := &fakeUploader{failuresRemaining: &remainingFailures}
+	uploader := &fakeUploader{failuresRemaining: &remainingFailures, calls: 0}
 	asset := packaging.S3Asset{
 		LocalPath:    assetPath,
 		S3Key:        "static/asset.txt",
@@ -78,7 +128,1187 @@ func TestUploadAssetWithRetryFailsAfterMaxAttempts(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected upload to fail after max attempts")
 	}
+
 	if uploader.calls != s3UploadMaxAttempts {
 		t.Fatalf("expected %d upload attempts, got %d", s3UploadMaxAttempts, uploader.calls)
+	}
+}
+
+func TestUploadAssetWithRetryErrors(t *testing.T) {
+	t.Parallel()
+
+	provider := NewAWSProvider(false)
+
+	t.Run("missing local file", func(t *testing.T) {
+		t.Parallel()
+
+		remaining := 0
+		uploader := &fakeUploader{failuresRemaining: &remaining, calls: 0}
+		asset := packaging.S3Asset{
+			LocalPath:    filepath.Join(t.TempDir(), "missing.txt"),
+			S3Key:        "k",
+			ContentType:  "",
+			CacheControl: "",
+		}
+
+		err := provider.uploadAssetWithRetry(context.Background(), uploader, "bucket", asset)
+		if err == nil || !strings.Contains(err.Error(), "failed to open local asset") || uploader.calls != 0 {
+			t.Fatalf("err = %v, calls = %d", err, uploader.calls)
+		}
+	})
+
+	t.Run("canceled while waiting to retry", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		remaining := 1
+		uploader := &fakeUploader{failuresRemaining: &remaining, calls: 0}
+		asset := packaging.S3Asset{
+			LocalPath:    writeTestAsset(t, "a.txt", "x"),
+			S3Key:        "k",
+			ContentType:  "",
+			CacheControl: "",
+		}
+
+		err := provider.uploadAssetWithRetry(ctx, uploader, "bucket", asset)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestUploadStaticAssetsContinuesPastFailures(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the failing asset gives up at its first retry wait.
+
+	remaining := 1
+	uploader := &fakeUploader{failuresRemaining: &remaining, calls: 0}
+	assets := []packaging.S3Asset{
+		{LocalPath: writeTestAsset(t, "a.css", "a"), S3Key: "a.css", ContentType: "text/css", CacheControl: ""},
+		{LocalPath: writeTestAsset(t, "b.css", "b"), S3Key: "b.css", ContentType: "text/css", CacheControl: ""},
+	}
+
+	NewAWSProvider(true).uploadStaticAssets(ctx, uploader, "bucket", assets)
+
+	if uploader.calls != 2 {
+		t.Fatalf("upload calls = %d, want 2 (one failed, one succeeded)", uploader.calls)
+	}
+}
+
+func TestLogStaticAssetUpload(t *testing.T) {
+	t.Parallel()
+
+	provider := NewAWSProvider(true)
+	present := packaging.S3Asset{
+		LocalPath:    writeTestAsset(t, "a.js", "x"),
+		S3Key:        "a.js",
+		ContentType:  "text/javascript",
+		CacheControl: "",
+	}
+	missing := packaging.S3Asset{
+		LocalPath:    filepath.Join(t.TempDir(), "gone.js"),
+		S3Key:        "gone.js",
+		ContentType:  "",
+		CacheControl: "",
+	}
+
+	// Neither call may panic; the missing asset is skipped silently.
+	provider.logStaticAssetUpload("bucket", present)
+	provider.logStaticAssetUpload("bucket", missing)
+}
+
+func TestGetS3BucketName(t *testing.T) {
+	t.Parallel()
+
+	appCfg := newS3TestAppConfig("Shop", "Production", "")
+
+	provider := NewAWSProvider(false)
+	if got := provider.getS3BucketName(appCfg); got != "nextdeploy-shop-production-assets" {
+		t.Errorf("without account = %q", got)
+	}
+
+	provider.accountID = "123456789012"
+	if got := provider.getS3BucketName(appCfg); got != "nextdeploy-shop-production-assets-123456789012" {
+		t.Errorf("with account = %q", got)
+	}
+}
+
+func TestNewCreateBucketInput(t *testing.T) {
+	t.Parallel()
+
+	east := newCreateBucketInput("b", "us-east-1")
+	if east.CreateBucketConfiguration != nil {
+		t.Errorf("us-east-1 must not send a LocationConstraint: %+v", east.CreateBucketConfiguration)
+	}
+
+	west := newCreateBucketInput("b", "eu-west-1")
+	if west.CreateBucketConfiguration == nil ||
+		west.CreateBucketConfiguration.LocationConstraint != s3types.BucketLocationConstraintEuWest1 {
+		t.Errorf("eu-west-1 config = %+v", west.CreateBucketConfiguration)
+	}
+
+	if aws.ToString(west.Bucket) != "b" {
+		t.Errorf("bucket = %q", aws.ToString(west.Bucket))
+	}
+}
+
+// s3StubRequestLog records the method and path of each stubbed S3 call.
+type s3StubRequestLog struct {
+	calls []string
+}
+
+func (l *s3StubRequestLog) record(method, path string) {
+	l.calls = append(l.calls, method+" "+path)
+}
+
+func TestEnsureBucketExistsViaStubbedS3(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		headCode  int
+		putCode   int
+		wantErr   bool
+		wantCalls int
+	}{
+		{name: "bucket exists", headCode: 200, putCode: 0, wantErr: false, wantCalls: 1},
+		{name: "bucket created", headCode: 404, putCode: 200, wantErr: false, wantCalls: 2},
+		{name: "create fails", headCode: 404, putCode: 409, wantErr: true, wantCalls: 2},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			requests := &s3StubRequestLog{calls: nil}
+			provider := newProviderWithStubbedAWSHTTP(t, func(writer http.ResponseWriter, req *http.Request) {
+				requests.record(req.Method, req.URL.Path)
+
+				if req.Method == http.MethodHead {
+					writer.WriteHeader(testCase.headCode)
+
+					return
+				}
+
+				writer.WriteHeader(testCase.putCode)
+			})
+
+			err := provider.ensureBucketExists(context.Background(), s3.NewFromConfig(provider.cfg), "b", "eu-west-1")
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, testCase.wantErr)
+			}
+
+			if len(requests.calls) != testCase.wantCalls {
+				t.Fatalf("calls = %v, want %d", requests.calls, testCase.wantCalls)
+			}
+		})
+	}
+}
+
+func TestDeployStaticViaStubbedS3(t *testing.T) {
+	t.Parallel()
+
+	appCfg := newS3TestAppConfig("shop", "prod", "us-east-1")
+
+	pkg := new(packaging.PackageResult)
+	pkg.S3Assets = []packaging.S3Asset{{
+		LocalPath:    writeTestAsset(t, "app.css", "body{}"),
+		S3Key:        "_next/static/app.css",
+		ContentType:  "text/css",
+		CacheControl: "public, max-age=31536000, immutable",
+	}}
+
+	t.Run("uploads assets", func(t *testing.T) {
+		t.Parallel()
+
+		requests := &s3StubRequestLog{calls: nil}
+		provider := newProviderWithStubbedAWSHTTP(t, func(writer http.ResponseWriter, req *http.Request) {
+			requests.record(req.Method, req.URL.Path)
+			writer.Header().Set("ETag", `"etag"`)
+			writer.WriteHeader(http.StatusOK)
+		})
+
+		err := provider.DeployStatic(context.Background(), pkg, appCfg, nil)
+		if err != nil {
+			t.Fatalf("DeployStatic: %v", err)
+		}
+
+		joined := strings.Join(requests.calls, "\n")
+		if !strings.Contains(joined, "PUT /_next/static/app.css") {
+			t.Fatalf("asset upload not seen in calls:\n%s", joined)
+		}
+	})
+
+	t.Run("bucket cannot be created", func(t *testing.T) {
+		t.Parallel()
+
+		provider := newProviderWithStubbedAWSHTTP(t, failEveryAWSRequest)
+
+		err := provider.DeployStatic(context.Background(), pkg, appCfg, nil)
+		if err == nil || !strings.Contains(err.Error(), "failed to ensure S3 bucket exists") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+// fakeS3BucketEmptier serves list pages and records DeleteObjects calls.
+type fakeS3BucketEmptier struct {
+	versionPages   []*s3.ListObjectVersionsOutput
+	versionListErr error
+	objectPages    []*s3.ListObjectsV2Output
+	objectListErr  error
+	deleteErr      error
+	deleted        [][]s3types.ObjectIdentifier
+	versionCalls   int
+	objectCalls    int
+}
+
+func newFakeS3BucketEmptier() *fakeS3BucketEmptier {
+	return &fakeS3BucketEmptier{
+		versionPages:   nil,
+		versionListErr: nil,
+		objectPages:    nil,
+		objectListErr:  nil,
+		deleteErr:      nil,
+		deleted:        nil,
+		versionCalls:   0,
+		objectCalls:    0,
+	}
+}
+
+func (f *fakeS3BucketEmptier) ListObjectVersions(
+	_ context.Context, _ *s3.ListObjectVersionsInput, _ ...func(*s3.Options),
+) (*s3.ListObjectVersionsOutput, error) {
+	f.versionCalls++
+	if f.versionListErr != nil {
+		return nil, f.versionListErr
+	}
+
+	if len(f.versionPages) == 0 {
+		return &s3.ListObjectVersionsOutput{}, nil
+	}
+
+	page := f.versionPages[f.versionCalls-1]
+	if f.versionCalls < len(f.versionPages) {
+		page.IsTruncated = aws.Bool(true)
+		page.NextKeyMarker = aws.String(fmt.Sprintf("marker-%d", f.versionCalls))
+	}
+
+	return page, nil
+}
+
+func (f *fakeS3BucketEmptier) ListObjectsV2(
+	_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options),
+) (*s3.ListObjectsV2Output, error) {
+	f.objectCalls++
+	if f.objectListErr != nil {
+		return nil, f.objectListErr
+	}
+
+	if len(f.objectPages) == 0 {
+		return &s3.ListObjectsV2Output{}, nil
+	}
+
+	page := f.objectPages[f.objectCalls-1]
+	if f.objectCalls < len(f.objectPages) {
+		page.IsTruncated = aws.Bool(true)
+		page.NextContinuationToken = aws.String(fmt.Sprintf("token-%d", f.objectCalls))
+	}
+
+	return page, nil
+}
+
+func (f *fakeS3BucketEmptier) DeleteObjects(
+	_ context.Context, params *s3.DeleteObjectsInput, _ ...func(*s3.Options),
+) (*s3.DeleteObjectsOutput, error) {
+	f.deleted = append(f.deleted, params.Delete.Objects)
+	if f.deleteErr != nil {
+		return nil, f.deleteErr
+	}
+
+	return &s3.DeleteObjectsOutput{}, nil
+}
+
+func TestEmptyS3BucketWithDeletesVersionsAndObjects(t *testing.T) {
+	t.Parallel()
+
+	client := newFakeS3BucketEmptier()
+	client.versionPages = []*s3.ListObjectVersionsOutput{
+		{
+			Versions:      []s3types.ObjectVersion{{Key: aws.String("a"), VersionId: aws.String("v1")}},
+			DeleteMarkers: []s3types.DeleteMarkerEntry{{Key: aws.String("b"), VersionId: aws.String("m1")}},
+		},
+		{}, // empty page: nothing to delete.
+		{Versions: []s3types.ObjectVersion{{Key: aws.String("c"), VersionId: aws.String("v2")}}},
+	}
+	client.objectPages = []*s3.ListObjectsV2Output{
+		{Contents: []s3types.Object{{Key: aws.String("d")}, {Key: aws.String("e")}}},
+	}
+
+	err := emptyS3BucketWith(context.Background(), client, "bucket")
+	if err != nil {
+		t.Fatalf("emptyS3BucketWith: %v", err)
+	}
+
+	if client.versionCalls != 3 || client.objectCalls != 1 {
+		t.Fatalf("list calls: versions=%d objects=%d", client.versionCalls, client.objectCalls)
+	}
+
+	if len(client.deleted) != 3 {
+		t.Fatalf("DeleteObjects calls = %d, want 3", len(client.deleted))
+	}
+
+	first := client.deleted[0]
+	if len(first) != 2 || aws.ToString(first[0].VersionId) != "v1" || aws.ToString(first[1].VersionId) != "m1" {
+		t.Fatalf("first batch = %+v", first)
+	}
+
+	if last := client.deleted[2]; len(last) != 2 || last[0].VersionId != nil {
+		t.Fatalf("current-object batch = %+v", last)
+	}
+}
+
+func TestEmptyS3BucketWithErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		setup           func(*fakeS3BucketEmptier)
+		wantErr         error
+		wantObjectCalls int
+	}{
+		{
+			name:            "bucket gone while listing versions",
+			setup:           func(f *fakeS3BucketEmptier) { f.versionListErr = &s3types.NoSuchBucket{} },
+			wantErr:         nil,
+			wantObjectCalls: 0,
+		},
+		{
+			name:            "bucket gone while listing objects",
+			setup:           func(f *fakeS3BucketEmptier) { f.objectListErr = &s3types.NoSuchBucket{} },
+			wantErr:         nil,
+			wantObjectCalls: 1,
+		},
+		{
+			name:            "version listing fails",
+			setup:           func(f *fakeS3BucketEmptier) { f.versionListErr = errStubS3Failure },
+			wantErr:         errStubS3Failure,
+			wantObjectCalls: 0,
+		},
+		{
+			name:            "object listing fails",
+			setup:           func(f *fakeS3BucketEmptier) { f.objectListErr = errStubS3Failure },
+			wantErr:         errStubS3Failure,
+			wantObjectCalls: 1,
+		},
+		{
+			name: "version delete fails",
+			setup: func(f *fakeS3BucketEmptier) {
+				f.versionPages = []*s3.ListObjectVersionsOutput{
+					{Versions: []s3types.ObjectVersion{{Key: aws.String("a"), VersionId: aws.String("v")}}},
+				}
+				f.deleteErr = errStubS3Failure
+			},
+			wantErr:         errStubS3Failure,
+			wantObjectCalls: 0,
+		},
+		{
+			name: "object delete fails",
+			setup: func(f *fakeS3BucketEmptier) {
+				f.objectPages = []*s3.ListObjectsV2Output{{Contents: []s3types.Object{{Key: aws.String("a")}}}}
+				f.deleteErr = errStubS3Failure
+			},
+			wantErr:         errStubS3Failure,
+			wantObjectCalls: 1,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := newFakeS3BucketEmptier()
+			testCase.setup(client)
+
+			err := emptyS3BucketWith(context.Background(), client, "bucket")
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
+			}
+
+			if client.objectCalls != testCase.wantObjectCalls {
+				t.Fatalf("object list calls = %d, want %d", client.objectCalls, testCase.wantObjectCalls)
+			}
+		})
+	}
+}
+
+func TestEmptyS3BucketWrapperUsesClient(t *testing.T) {
+	t.Parallel()
+
+	provider := newProviderWithStubbedAWSHTTP(t, failEveryAWSRequest)
+
+	err := provider.emptyS3Bucket(context.Background(), s3.NewFromConfig(provider.cfg), "bucket")
+	if err == nil || !strings.Contains(err.Error(), "list object versions in bucket") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestS3ListingError(t *testing.T) {
+	t.Parallel()
+
+	err := s3ListingError("op", "b", &s3types.NoSuchBucket{})
+	if !errors.Is(err, errS3BucketAlreadyGone) {
+		t.Errorf("NoSuchBucket -> %v", err)
+	}
+
+	err = s3ListingError("list things", "b", errStubS3Failure)
+	if !errors.Is(err, errStubS3Failure) || err.Error() != "list things in b: stub s3 failure" {
+		t.Errorf("other -> %v", err)
+	}
+}
+
+func TestIsS3NoSuchBucket(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "typed", err: &s3types.NoSuchBucket{}, want: true},
+		{name: "generic API error code", err: fmt.Errorf("delete: %w", &smithy.GenericAPIError{Code: "NoSuchBucket"}), want: true},
+		{name: "other API error code", err: &smithy.GenericAPIError{Code: "AccessDenied"}, want: false},
+		{name: "not an API error", err: errStubS3Failure, want: false},
+		{name: "nil", err: nil, want: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := isS3NoSuchBucket(testCase.err); got != testCase.want {
+				t.Errorf("isS3NoSuchBucket(%v) = %v, want %v", testCase.err, got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestDeleteS3ObjectBatchSkipsEmptyBatch(t *testing.T) {
+	t.Parallel()
+
+	client := newFakeS3BucketEmptier()
+
+	err := deleteS3ObjectBatch(context.Background(), client, "b", nil)
+	if err != nil || len(client.deleted) != 0 {
+		t.Fatalf("err = %v, deleted = %v", err, client.deleted)
+	}
+}
+
+// legacyOACPolicyJSON rebuilds the policy the way the old map-based code
+// did, so the typed structs can be checked byte for byte against it.
+func legacyOACPolicyJSON(t *testing.T, existing []any, bucketName, accountID, distributionID string) []byte {
+	t.Helper()
+
+	statement := map[string]any{
+		"Sid":       "AllowCloudFrontServicePrincipal",
+		"Effect":    "Allow",
+		"Principal": map[string]any{"Service": "cloudfront.amazonaws.com"},
+		"Action":    []string{"s3:GetObject", "s3:ListBucket"},
+		"Resource": []string{
+			fmt.Sprintf("arn:aws:s3:::%s/*", bucketName),
+			"arn:aws:s3:::" + bucketName,
+		},
+		"Condition": map[string]any{
+			"StringEquals": map[string]any{
+				"AWS:SourceArn": fmt.Sprintf("arn:aws:cloudfront::%s:distribution/%s", accountID, distributionID),
+			},
+		},
+	}
+
+	policy, err := json.Marshal(map[string]any{
+		"Version":   "2012-10-17",
+		"Statement": append(existing, statement),
+	})
+	if err != nil {
+		t.Fatalf("marshal legacy policy: %v", err)
+	}
+
+	return policy
+}
+
+func TestMergeOACBucketPolicyMatchesLegacyEncoding(t *testing.T) {
+	t.Parallel()
+
+	keep := map[string]any{"Sid": "KeepMe", "Effect": "Deny", "Action": "s3:*"}
+	existing := `{"Version":"2012-10-17","Statement":[` +
+		`{"Sid":"KeepMe","Effect":"Deny","Action":"s3:*"},` +
+		`{"Sid":"AllowCloudFrontServicePrincipal","Effect":"Allow"},` +
+		`"not-an-object"]}`
+
+	tests := []struct {
+		name     string
+		existing string
+		retained []any
+	}{
+		{name: "no existing policy", existing: "", retained: nil},
+		{name: "unparsable policy", existing: "{not json", retained: nil},
+		{name: "statement is not a list", existing: `{"Statement":{"Sid":"x"}}`, retained: nil},
+		{name: "old OAC statement replaced", existing: existing, retained: []any{keep, "not-an-object"}},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := mergeOACBucketPolicy(
+				testCase.existing, newS3OACPolicyStatement("assets", "123456789012", "E2ABCDEFGHIJ"))
+			if err != nil {
+				t.Fatalf("mergeOACBucketPolicy: %v", err)
+			}
+
+			want := legacyOACPolicyJSON(t, testCase.retained, "assets", "123456789012", "E2ABCDEFGHIJ")
+			if !bytes.Equal(got, want) {
+				t.Fatalf("policy mismatch\n got: %s\nwant: %s", got, want)
+			}
+		})
+	}
+}
+
+func TestIsOACBucketPolicyStatement(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		stmt any
+		want bool
+	}{
+		{name: "ours", stmt: map[string]any{"Sid": "AllowCloudFrontServicePrincipal"}, want: true},
+		{name: "other sid", stmt: map[string]any{"Sid": "Other"}, want: false},
+		{name: "not an object", stmt: "x", want: false},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := isOACBucketPolicyStatement(testCase.stmt); got != testCase.want {
+				t.Fatalf("got %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+// fakeS3BucketPolicyEditor is an in-memory s3BucketPolicyEditor.
+type fakeS3BucketPolicyEditor struct {
+	policy    *string
+	getErr    error
+	putErr    error
+	putPolicy string
+}
+
+func (f *fakeS3BucketPolicyEditor) GetBucketPolicy(
+	_ context.Context, _ *s3.GetBucketPolicyInput, _ ...func(*s3.Options),
+) (*s3.GetBucketPolicyOutput, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+
+	return &s3.GetBucketPolicyOutput{Policy: f.policy}, nil
+}
+
+func (f *fakeS3BucketPolicyEditor) PutBucketPolicy(
+	_ context.Context, params *s3.PutBucketPolicyInput, _ ...func(*s3.Options),
+) (*s3.PutBucketPolicyOutput, error) {
+	f.putPolicy = aws.ToString(params.Policy)
+	if f.putErr != nil {
+		return nil, f.putErr
+	}
+
+	return &s3.PutBucketPolicyOutput{}, nil
+}
+
+func TestUpdateS3BucketPolicyForOACWith(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		editor       *fakeS3BucketPolicyEditor
+		wantErr      error
+		wantRetained string
+	}{
+		{
+			name: "keeps other statements",
+			editor: &fakeS3BucketPolicyEditor{
+				policy:    aws.String(`{"Statement":[{"Sid":"Mine"}]}`),
+				getErr:    nil,
+				putErr:    nil,
+				putPolicy: "",
+			},
+			wantErr:      nil,
+			wantRetained: `"Sid":"Mine"`,
+		},
+		{
+			name:         "no existing policy",
+			editor:       &fakeS3BucketPolicyEditor{policy: nil, getErr: errStubS3Failure, putErr: nil, putPolicy: ""},
+			wantErr:      nil,
+			wantRetained: "",
+		},
+		{
+			name:         "put fails",
+			editor:       &fakeS3BucketPolicyEditor{policy: nil, getErr: nil, putErr: errStubS3Failure, putPolicy: ""},
+			wantErr:      errStubS3Failure,
+			wantRetained: "",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			provider := NewAWSProvider(false)
+			provider.accountID = "123456789012"
+
+			err := provider.updateS3BucketPolicyForOACWith(context.Background(), testCase.editor, "assets", "E2ABCDEFGHIJ")
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
+			}
+
+			put := testCase.editor.putPolicy
+			if !strings.Contains(put, `"AWS:SourceArn":"arn:aws:cloudfront::123456789012:distribution/E2ABCDEFGHIJ"`) {
+				t.Fatalf("policy missing OAC condition: %s", put)
+			}
+
+			if testCase.wantRetained != "" && !strings.Contains(put, testCase.wantRetained) {
+				t.Fatalf("policy dropped %s: %s", testCase.wantRetained, put)
+			}
+		})
+	}
+}
+
+func TestUpdateS3BucketPolicyForOACWrapper(t *testing.T) {
+	t.Parallel()
+
+	provider := newProviderWithStubbedAWSHTTP(t, failEveryAWSRequest)
+
+	err := provider.updateS3BucketPolicyForOAC(context.Background(), "assets", "E2ABCDEFGHIJ")
+	if err == nil || !strings.Contains(err.Error(), "failed to update S3 bucket policy for OAC") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFormatBytes(t *testing.T) {
+	t.Parallel()
+
+	tests := map[int64]string{
+		0:                 "0 B",
+		1023:              "1023 B",
+		1024:              "1.0 KB",
+		1536:              "1.5 KB",
+		1024 * 1024:       "1.0 MB",
+		5*1024*1024 + 512: "5.0 MB",
+	}
+
+	for size, want := range tests {
+		if got := formatBytes(size); got != want {
+			t.Errorf("formatBytes(%d) = %q, want %q", size, got, want)
+		}
+	}
+}
+
+func TestDeploymentManifestNormalizeAndAppend(t *testing.T) {
+	t.Parallel()
+
+	manifest := newEmptyDeploymentManifest()
+	manifest.Deployments = []string{"k1", "k2"}
+
+	manifest.normalize()
+
+	if manifest.SchemaVersion != 2 || manifest.Deployments != nil || len(manifest.Entries) != 2 ||
+		manifest.Entries[1].S3Key != "k2" {
+		t.Fatalf("normalized manifest = %+v", manifest)
+	}
+
+	for i := range manifestMaxHistory + 2 {
+		manifest.appendEntry(DeploymentEntry{S3Key: fmt.Sprintf("n%d", i), GitCommit: "", GitDirty: false, GeneratedAt: ""})
+	}
+
+	if len(manifest.Entries) != manifestMaxHistory {
+		t.Fatalf("entries = %d, want %d", len(manifest.Entries), manifestMaxHistory)
+	}
+
+	if manifest.Entries[len(manifest.Entries)-1].S3Key != "n6" || manifest.Entries[0].S3Key != "n2" {
+		t.Fatalf("trimmed wrong end: %+v", manifest.Entries)
+	}
+}
+
+func rollbackHistory(commits ...string) []DeploymentEntry {
+	history := make([]DeploymentEntry, 0, len(commits))
+	for i, commit := range commits {
+		history = append(history, DeploymentEntry{
+			S3Key:       fmt.Sprintf("k%d", i),
+			GitCommit:   commit,
+			GitDirty:    false,
+			GeneratedAt: "",
+		})
+	}
+
+	return history
+}
+
+func TestSelectRollbackTarget(t *testing.T) {
+	t.Parallel()
+
+	history := rollbackHistory("aaa1111", "bbb2222", "AAA3333", "ccc4444")
+
+	tests := []struct {
+		name    string
+		history []DeploymentEntry
+		opts    core.RollbackOptions
+		wantKey string
+		wantErr error
+		wantMsg string
+	}{
+		{
+			name:    "empty history",
+			history: nil,
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: ""},
+			wantKey: "",
+			wantErr: errNoLambdaDeploymentHistory,
+			wantMsg: "no deployment history available; ship your app first",
+		},
+		{
+			name:    "default one step",
+			history: history,
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: ""},
+			wantKey: "k2",
+			wantErr: nil,
+			wantMsg: "",
+		},
+		{
+			name:    "two steps",
+			history: history,
+			opts:    core.RollbackOptions{Steps: 2, ToCommit: ""},
+			wantKey: "k1",
+			wantErr: nil,
+			wantMsg: "",
+		},
+		{
+			name:    "too many steps",
+			history: history,
+			opts:    core.RollbackOptions{Steps: 4, ToCommit: ""},
+			wantKey: "",
+			wantErr: errRollbackHistoryTooShort,
+			wantMsg: "not enough deployment history to rollback 4 step(s) (found 4, need at least 5). " +
+				"Ship your app more times or use a smaller --steps",
+		},
+		{
+			name:    "commit prefix picks newest match, case-insensitive",
+			history: history,
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: " aaa "},
+			wantKey: "k2",
+			wantErr: nil,
+			wantMsg: "",
+		},
+		{
+			name:    "active commit is never returned",
+			history: history,
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: "ccc"},
+			wantKey: "",
+			wantErr: errRollbackCommitNotInHistory,
+			wantMsg: `commit "ccc" not found in deployment history (retention=5). Older deployments may have been pruned`,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := selectRollbackTarget(testCase.history, testCase.opts)
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
+			}
+
+			if err != nil && err.Error() != testCase.wantMsg {
+				t.Fatalf("message = %q, want %q", err.Error(), testCase.wantMsg)
+			}
+
+			if got.S3Key != testCase.wantKey {
+				t.Fatalf("target = %q, want %q", got.S3Key, testCase.wantKey)
+			}
+		})
+	}
+}
+
+func TestShortCommit(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]string{
+		"":                 "nogit",
+		"abc":              "abc",
+		"abcdef1":          "abcdef1",
+		"abcdef1234567890": "abcdef1",
+	}
+
+	for input, want := range tests {
+		if got := shortCommit(input); got != want {
+			t.Errorf("shortCommit(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestDeploymentKeysAndEntry(t *testing.T) {
+	t.Parallel()
+
+	deployedAt := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.FixedZone("x", 3600))
+	if got := deploymentZipKey("fn", deployedAt, "abcdef123"); got != "deployments/fn/20260304T040607Z-abcdef1.zip" {
+		t.Errorf("zip key = %q", got)
+	}
+
+	if got := deploymentManifestKey("fn"); got != "deployments/fn/history.json" {
+		t.Errorf("manifest key = %q", got)
+	}
+
+	if got := newDeploymentEntry("k", nil); got.GitCommit != "" || got.S3Key != "k" {
+		t.Errorf("entry without meta = %+v", got)
+	}
+
+	meta := newS3TestGitMeta("abc", true, "2026-01-01")
+	if got := newDeploymentEntry("k", meta); got.GitCommit != "abc" || !got.GitDirty || got.GeneratedAt != "2026-01-01" {
+		t.Errorf("entry with meta = %+v", got)
+	}
+}
+
+// fakeS3DeploymentStore is an in-memory s3DeploymentStore keyed by object key.
+type fakeS3DeploymentStore struct {
+	objects     map[string][]byte
+	getErr      error
+	putErrByKey map[string]error
+	bodyCloses  int
+}
+
+func newFakeS3DeploymentStore() *fakeS3DeploymentStore {
+	return &fakeS3DeploymentStore{
+		objects:     map[string][]byte{},
+		getErr:      nil,
+		putErrByKey: map[string]error{},
+		bodyCloses:  0,
+	}
+}
+
+func (f *fakeS3DeploymentStore) PutObject(
+	_ context.Context, params *s3.PutObjectInput, _ ...func(*s3.Options),
+) (*s3.PutObjectOutput, error) {
+	key := aws.ToString(params.Key)
+
+	err := f.putErrByKey[key]
+	if err != nil {
+		return nil, err
+	}
+
+	body, err := io.ReadAll(params.Body)
+	if err != nil {
+		return nil, fmt.Errorf("fake s3: read body: %w", err)
+	}
+
+	f.objects[key] = body
+
+	return &s3.PutObjectOutput{}, nil
+}
+
+func (f *fakeS3DeploymentStore) GetObject(
+	_ context.Context, params *s3.GetObjectInput, _ ...func(*s3.Options),
+) (*s3.GetObjectOutput, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+
+	body, ok := f.objects[aws.ToString(params.Key)]
+	if !ok {
+		return nil, &s3types.NoSuchKey{}
+	}
+
+	return &s3.GetObjectOutput{Body: &countingReadCloser{Reader: strings.NewReader(string(body)), closes: &f.bodyCloses}}, nil
+}
+
+type countingReadCloser struct {
+	io.Reader
+
+	closes *int
+}
+
+func (c *countingReadCloser) Close() error {
+	*c.closes++
+
+	return nil
+}
+
+func readStoredManifest(t *testing.T, store *fakeS3DeploymentStore) deploymentManifest {
+	t.Helper()
+
+	var manifest deploymentManifest
+
+	err := json.Unmarshal(store.objects["deployments/fn/history.json"], &manifest)
+	if err != nil {
+		t.Fatalf("decode stored manifest: %v", err)
+	}
+
+	return manifest
+}
+
+func TestSaveLambdaZipWith(t *testing.T) {
+	t.Parallel()
+
+	deployedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	meta := newS3TestGitMeta("deadbeef99", true, "gen")
+	wantKey := "deployments/fn/20260102T030405Z-deadbee.zip"
+
+	tests := []struct {
+		name        string
+		existing    string
+		wantEntries int
+	}{
+		{name: "no manifest yet", existing: "", wantEntries: 1},
+		{name: "corrupt manifest is reset", existing: "{broken", wantEntries: 1},
+		{name: "legacy v1 manifest is migrated", existing: `{"deployments":["old1","old2"]}`, wantEntries: 3},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := newFakeS3DeploymentStore()
+			if testCase.existing != "" {
+				store.objects["deployments/fn/history.json"] = []byte(testCase.existing)
+			}
+
+			zipPath := writeTestAsset(t, "fn.zip", "zip-bytes")
+
+			key, err := NewAWSProvider(false).saveLambdaZipWith(
+				context.Background(), store, "bucket", "fn", zipPath, meta, deployedAt)
+			if err != nil {
+				t.Fatalf("saveLambdaZipWith: %v", err)
+			}
+
+			if key != wantKey || string(store.objects[wantKey]) != "zip-bytes" {
+				t.Fatalf("key = %q, stored = %q", key, store.objects[wantKey])
+			}
+
+			manifest := readStoredManifest(t, store)
+			if manifest.SchemaVersion != 2 || len(manifest.Entries) != testCase.wantEntries {
+				t.Fatalf("manifest = %+v", manifest)
+			}
+
+			last := manifest.Entries[len(manifest.Entries)-1]
+			if last.S3Key != wantKey || last.GitCommit != "deadbeef99" || !last.GitDirty || last.GeneratedAt != "gen" {
+				t.Fatalf("last entry = %+v", last)
+			}
+
+			if testCase.existing != "" && store.bodyCloses != 1 {
+				t.Fatalf("manifest body closes = %d, want 1", store.bodyCloses)
+			}
+		})
+	}
+}
+
+func TestSaveLambdaZipWithErrors(t *testing.T) {
+	t.Parallel()
+
+	deployedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	zipKey := "deployments/fn/20260102T030405Z-nogit.zip"
+
+	t.Run("zip missing", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), newFakeS3DeploymentStore(),
+			"bucket", "fn", filepath.Join(t.TempDir(), "missing.zip"), nil, deployedAt)
+		if err == nil || !strings.Contains(err.Error(), "failed to open lambda zip") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("zip upload fails", func(t *testing.T) {
+		t.Parallel()
+
+		store := newFakeS3DeploymentStore()
+		store.putErrByKey[zipKey] = errStubS3Failure
+
+		key, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), store,
+			"bucket", "fn", writeTestAsset(t, "fn.zip", "z"), nil, deployedAt)
+		if !errors.Is(err, errStubS3Failure) || key != "" {
+			t.Fatalf("key = %q, err = %v", key, err)
+		}
+	})
+
+	t.Run("manifest upload fails but key is returned", func(t *testing.T) {
+		t.Parallel()
+
+		store := newFakeS3DeploymentStore()
+		store.putErrByKey["deployments/fn/history.json"] = errStubS3Failure
+
+		key, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), store,
+			"bucket", "fn", writeTestAsset(t, "fn.zip", "z"), nil, deployedAt)
+		if !errors.Is(err, errStubS3Failure) || key != zipKey {
+			t.Fatalf("key = %q, err = %v", key, err)
+		}
+
+		if !strings.Contains(err.Error(), "failed to update deployment manifest") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestUploadLambdaZipUnreadableBody(t *testing.T) {
+	t.Parallel()
+
+	// A directory opens and stats fine, but reading it as the request body
+	// fails, which must surface as an upload error.
+	err := NewAWSProvider(false).uploadLambdaZip(
+		context.Background(), newFakeS3DeploymentStore(), "bucket", "k", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "failed to upload lambda zip to S3") {
+		t.Fatalf("err = %v, want an upload error for a directory", err)
+	}
+}
+
+type failingCloser struct{}
+
+func (failingCloser) Close() error {
+	return errStubCloseFailure
+}
+
+func TestCloseAfterS3ReadLogsFailure(t *testing.T) {
+	t.Parallel()
+
+	// Must not panic or return anything; the failure is only logged.
+	NewAWSProvider(false).closeAfterS3Read(failingCloser{}, "thing")
+}
+
+func TestReadDeploymentHistory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		stored   string
+		getErr   error
+		wantKeys []string
+		wantMsg  string
+	}{
+		{
+			name:     "v2 manifest",
+			stored:   `{"schema_version":2,"entries":[{"s3_key":"a","git_commit":"c1"}]}`,
+			getErr:   nil,
+			wantKeys: []string{"a"},
+			wantMsg:  "",
+		},
+		{
+			name:     "legacy manifest",
+			stored:   `{"deployments":["x","y"]}`,
+			getErr:   nil,
+			wantKeys: []string{"x", "y"},
+			wantMsg:  "",
+		},
+		{
+			name:     "missing manifest",
+			stored:   "",
+			getErr:   errStubS3Failure,
+			wantKeys: nil,
+			wantMsg:  "no deployment history found",
+		},
+		{
+			name:     "corrupt manifest",
+			stored:   "{nope",
+			getErr:   nil,
+			wantKeys: nil,
+			wantMsg:  "failed to parse deployment manifest",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := newFakeS3DeploymentStore()
+			store.getErr = testCase.getErr
+			store.objects["deployments/fn/history.json"] = []byte(testCase.stored)
+
+			entries, err := NewAWSProvider(false).readDeploymentHistory(context.Background(), store, "bucket", "fn")
+			if testCase.wantMsg != "" {
+				if err == nil || !strings.Contains(err.Error(), testCase.wantMsg) {
+					t.Fatalf("err = %v, want %q", err, testCase.wantMsg)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("readDeploymentHistory: %v", err)
+			}
+
+			keys := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				keys = append(keys, entry.S3Key)
+			}
+
+			if strings.Join(keys, ",") != strings.Join(testCase.wantKeys, ",") {
+				t.Fatalf("keys = %v, want %v", keys, testCase.wantKeys)
+			}
+		})
+	}
+}
+
+func TestDeploymentHistoryWrappersViaStubbedS3(t *testing.T) {
+	t.Parallel()
+
+	stored := map[string]string{}
+	provider := newProviderWithStubbedAWSHTTP(t, func(writer http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodPut:
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				writer.WriteHeader(http.StatusInternalServerError)
+
+				return
+			}
+
+			stored[req.URL.Path] = string(body)
+
+			writer.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			body, ok := stored[req.URL.Path]
+			if !ok {
+				writer.WriteHeader(http.StatusNotFound)
+
+				return
+			}
+
+			_, err := io.WriteString(writer, body)
+			if err != nil {
+				writer.WriteHeader(http.StatusInternalServerError)
+			}
+		default:
+			writer.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	zipPath := writeTestAsset(t, "fn.zip", "zip")
+	meta := newS3TestGitMeta("abcdef123", false, "")
+
+	key, err := provider.saveLambdaZipToS3(context.Background(), "bucket", "fn", zipPath, meta)
+	if err != nil {
+		t.Fatalf("saveLambdaZipToS3: %v", err)
+	}
+
+	if !strings.HasSuffix(key, "-abcdef1.zip") {
+		t.Fatalf("key = %q", key)
+	}
+
+	history, err := provider.getLambdaDeploymentHistory(context.Background(), "bucket", "fn")
+	if err != nil {
+		t.Fatalf("getLambdaDeploymentHistory: %v", err)
+	}
+
+	if len(history) != 1 || history[0].S3Key != key {
+		t.Fatalf("history = %+v", history)
 	}
 }

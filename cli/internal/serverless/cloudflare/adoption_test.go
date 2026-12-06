@@ -1,14 +1,22 @@
 package cloudflare
 
 import (
+	"errors"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/aynaash/nextdeploy/shared/config"
+
+	"github.com/cloudflare/cloudflare-go/v6"
 )
+
+var errAdoptionTestOther = errors.New("boom")
 
 func TestIsUnmanaged(t *testing.T) {
 	declared := map[string]struct{}{"shop-db": {}}
+
 	cases := []struct {
 		name string
 		want bool
@@ -33,6 +41,7 @@ func TestUnmanagedScanPrefix_EmptyAppDisablesScan(t *testing.T) {
 	if got := unmanagedScanPrefix("  "); got != "" {
 		t.Errorf("blank app name should disable the scan, got %q", got)
 	}
+
 	if got := unmanagedScanPrefix("  Shop "); got != "shop" {
 		t.Errorf("prefix = %q, want shop", got)
 	}
@@ -42,10 +51,12 @@ func TestUnmanagedWarnings(t *testing.T) {
 	if got := unmanagedWarnings(nil); got != nil {
 		t.Errorf("no findings should produce no warnings, got %v", got)
 	}
+
 	lines := unmanagedWarnings([]UnmanagedResource{
 		{Kind: "d1", Name: "shop-db-old"},
 		{Kind: "kv", Name: "shop-cache-v1"},
 	})
+
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{"shop-db-old", "shop-cache-v1", "will NOT rename", "orphaned"} {
 		if !strings.Contains(joined, want) {
@@ -54,25 +65,38 @@ func TestUnmanagedWarnings(t *testing.T) {
 	}
 }
 
+// newAdoptionTestConsumer returns a queue consumer with only Queue set.
+func newAdoptionTestConsumer(queue string) config.CFQueueConsumer {
+	var consumer config.CFQueueConsumer
+
+	consumer.Queue = queue
+
+	return consumer
+}
+
 func TestQueueConsumerWarnings(t *testing.T) {
-	cf := &config.CloudflareConfig{
-		Resources: &config.CFResources{
-			Queues: []config.CFQueueResource{{Name: "jobs"}},
-		},
-		Bindings: &config.CFBindings{
-			Queues: &config.CFQueueBindings{
-				Consumers: []config.CFQueueConsumer{
-					{Queue: "jobs"},    // declared → no warning
-					{Queue: "unknown"}, // not declared → warning
-					{Queue: ""},        // ignored
-				},
-			},
+	res := new(config.CFResources)
+	res.Queues = []config.CFQueueResource{planTestQueue("jobs")}
+
+	bindings := new(config.CFBindings)
+	bindings.Queues = &config.CFQueueBindings{
+		Producers: nil,
+		Consumers: []config.CFQueueConsumer{
+			newAdoptionTestConsumer("jobs"),    // declared → no warning.
+			newAdoptionTestConsumer("unknown"), // not declared → warning.
+			newAdoptionTestConsumer(""),        // ignored.
 		},
 	}
-	got := queueConsumerWarnings(cf)
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Resources = res
+	cfCfg.Bindings = bindings
+
+	got := queueConsumerWarnings(cfCfg)
 	if len(got) != 1 {
 		t.Fatalf("want 1 warning, got %d: %v", len(got), got)
 	}
+
 	if !strings.Contains(got[0], "unknown") {
 		t.Errorf("warning should name the undeclared queue: %q", got[0])
 	}
@@ -82,7 +106,127 @@ func TestQueueConsumerWarnings_NilSafe(t *testing.T) {
 	if got := queueConsumerWarnings(nil); got != nil {
 		t.Errorf("nil config should yield no warnings, got %v", got)
 	}
-	if got := queueConsumerWarnings(&config.CloudflareConfig{}); got != nil {
+
+	if got := queueConsumerWarnings(new(config.CloudflareConfig)); got != nil {
 		t.Errorf("empty config should yield no warnings, got %v", got)
+	}
+}
+
+func TestScanUnmanaged_ReportsUndeclaredSorted(t *testing.T) {
+	t.Parallel()
+
+	api := newPlanFakeCFAPI(t).
+		list(planFlowD1Suffix, []map[string]any{
+			{"uuid": "1", "name": "shop-db"},
+			{"uuid": "2", "name": "shop-db-old"},
+			{"uuid": "3", "name": "other-db"},
+		}).
+		list(planFlowKVSuffix, []map[string]any{
+			{"id": "k2", "title": "shop-sessions"},
+			{"id": "k1", "title": "shop-cache"},
+		}).
+		list(planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop"}})
+
+	res := new(config.CFResources)
+	res.D1 = []config.CFD1Resource{planTestD1("shop-db")}
+
+	got, err := newPlanFakeProvider(t, api).scanUnmanaged(t.Context(), newPlanTestConfig("Shop", res))
+	if err != nil {
+		t.Fatalf("scanUnmanaged: %v", err)
+	}
+
+	want := []UnmanagedResource{
+		{Kind: "d1", Name: "shop-db-old"},
+		{Kind: "kv", Name: "shop-cache"},
+		{Kind: "kv", Name: "shop-sessions"},
+		{Kind: "queue", Name: "shop"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestScanUnmanaged_ErrorsAreJoinedAndNotFoundIgnored(t *testing.T) {
+	t.Parallel()
+
+	api := newPlanFakeCFAPI(t).
+		fail(http.MethodGet, planFlowD1Suffix, http.StatusNotFound).
+		fail(http.MethodGet, planFlowKVSuffix, http.StatusForbidden).
+		list(planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop-jobs"}})
+
+	got, err := newPlanFakeProvider(t, api).scanUnmanaged(t.Context(), newPlanTestConfig("shop", nil))
+	if err == nil || !strings.Contains(err.Error(), "list kv") {
+		t.Fatalf("want a list kv error, got %v", err)
+	}
+
+	if strings.Contains(err.Error(), "list d1") {
+		t.Errorf("a 404 from d1 must be ignored, got %v", err)
+	}
+
+	if !reflect.DeepEqual(got, []UnmanagedResource{{Kind: "queue", Name: "shop-jobs"}}) {
+		t.Errorf("partial results lost: %+v", got)
+	}
+}
+
+func TestScanUnmanaged_BlankAppSkipsScan(t *testing.T) {
+	t.Parallel()
+
+	// No routes: any API call would fail the test.
+	got, err := newPlanFakeProvider(t, newPlanFakeCFAPI(t)).scanUnmanaged(t.Context(), newPlanTestConfig(" ", nil))
+	if err != nil || got != nil {
+		t.Fatalf("got %v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestAppendAdvisories_ScanFailureBecomesWarning(t *testing.T) {
+	t.Parallel()
+
+	api := newPlanFakeCFAPI(t).
+		fail(http.MethodGet, planFlowD1Suffix, http.StatusInternalServerError).
+		list(planFlowKVSuffix, []any{}).
+		list(planFlowQueueSuffix, []any{})
+
+	out := &PlanResult{Items: nil, Warnings: nil}
+	newPlanFakeProvider(t, api).appendAdvisories(t.Context(), newPlanTestConfig("shop", nil), out)
+
+	if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], "could not check for orphaned resources: list d1") {
+		t.Errorf("warnings = %q", out.Warnings)
+	}
+}
+
+func TestCompareUnmanagedResources(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		left, right UnmanagedResource
+		want        int
+	}{
+		{UnmanagedResource{Kind: "d1", Name: "z"}, UnmanagedResource{Kind: "kv", Name: "a"}, -1},
+		{UnmanagedResource{Kind: "kv", Name: "b"}, UnmanagedResource{Kind: "kv", Name: "a"}, 1},
+		{UnmanagedResource{Kind: "kv", Name: "a"}, UnmanagedResource{Kind: "kv", Name: "a"}, 0},
+	}
+	for _, testCase := range cases {
+		if got := compareUnmanagedResources(testCase.left, testCase.right); got != testCase.want {
+			t.Errorf("compare(%v, %v) = %d, want %d", testCase.left, testCase.right, got, testCase.want)
+		}
+	}
+}
+
+func TestIgnoreNotFound(t *testing.T) {
+	t.Parallel()
+
+	err := ignoreNotFound(nil)
+	if err != nil {
+		t.Errorf("nil: got %v", err)
+	}
+
+	err = ignoreNotFound(errAdoptionTestOther)
+	if !errors.Is(err, errAdoptionTestOther) {
+		t.Errorf("other error must pass through, got %v", err)
+	}
+
+	err = ignoreNotFound(&cloudflare.Error{StatusCode: http.StatusNotFound})
+	if err != nil {
+		t.Errorf("404 must be ignored, got %v", err)
 	}
 }

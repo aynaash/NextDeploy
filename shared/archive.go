@@ -4,8 +4,11 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,16 +17,112 @@ import (
 	"github.com/aynaash/nextdeploy/shared/sensitive"
 )
 
-// withinDir reports whether the cleaned path p is dest itself or lies beneath
-// it. Used to reject archive entries (and symlink/hardlink targets) that would
-// escape the extraction directory ("zip slip").
-func withinDir(dest, p string) bool {
+const (
+	// archiveDirPerm is the mode for directories created while extracting.
+	archiveDirPerm fs.FileMode = 0o750
+	// archiveDefaultFilePerm is used when a tar entry carries no permission bits.
+	archiveDefaultFilePerm fs.FileMode = 0o600
+)
+
+var (
+	errUnsafeEntryPath = errors.New("unsafe archive entry path")
+	errEntryEscapes    = errors.New("archive entry escapes destination")
+	errLinkEscapes     = errors.New("escapes destination")
+	errNotDirectory    = errors.New("is not a directory")
+	errThroughSymlink  = errors.New("archive entry path goes through a symlink")
+)
+
+// joinClose closes closer and folds a close failure into err. Use it in a
+// defer for writers, where a failed Close can mean data never reached the
+// disk:
+//
+//	defer func() { err = joinClose(err, file, path) }()
+func joinClose(err error, closer io.Closer, what string) error {
+	cerr := closer.Close()
+	if cerr == nil {
+		return err
+	}
+
+	return errors.Join(err, fmt.Errorf("close %s: %w", what, cerr))
+}
+
+// logClose closes a read-only resource and logs a failure. A failed Close on
+// something we only read from cannot lose data, so it is not worth failing
+// the whole operation over.
+func logClose(closer io.Closer, what string) {
+	cerr := closer.Close()
+	if cerr != nil {
+		SharedLogger.Warn("close %s: %v", what, cerr)
+	}
+}
+
+// withinDir reports whether the cleaned path candidate is dest itself or lies
+// beneath it. Used to reject archive entries (and symlink/hardlink targets)
+// that would escape the extraction directory ("zip slip").
+func withinDir(dest, candidate string) bool {
 	dest = filepath.Clean(dest)
-	p = filepath.Clean(p)
-	if p == dest {
+
+	candidate = filepath.Clean(candidate)
+	if candidate == dest {
 		return true
 	}
-	return strings.HasPrefix(p, dest+string(os.PathSeparator))
+
+	return strings.HasPrefix(candidate, dest+string(os.PathSeparator))
+}
+
+// joinWithin joins name onto root and reports whether the cleaned result is
+// still inside root. Callers must reject the path when ok is false.
+func joinWithin(root, name string) (string, bool) {
+	joined := filepath.Join(root, name)
+
+	return joined, withinDir(root, joined)
+}
+
+// ensureNoSymlinkBelow fails if any existing component of path below root is
+// a symlink. The lexical checks (joinWithin, withinDir) assume the path on
+// disk means what it says; a symlink an earlier entry created breaks that.
+// For example "a -> ." then "a/q/evil -> ../.." looks inside root on paper,
+// yet lands one level above it. Archives NextDeploy builds never put entries
+// under a symlink (directory walkers don't descend into links).
+func ensureNoSymlinkBelow(root, path string) error {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return fmt.Errorf("relate %s to %s: %w", path, root, err)
+	}
+
+	if rel == "." {
+		return nil
+	}
+
+	current := root
+
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+
+		info, statErr := os.Lstat(current)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return nil
+		}
+
+		if statErr != nil {
+			return fmt.Errorf("inspect %s: %w", current, statErr)
+		}
+
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", errThroughSymlink, current)
+		}
+	}
+
+	return nil
+}
+
+// isMacMetadata reports whether name is a macOS AppleDouble metadata file or a
+// desktop services file. These binary metadata forks break esbuild when scanned
+// in server/chunks, so extraction skips them.
+func isMacMetadata(name string) bool {
+	base := filepath.Base(name)
+
+	return strings.HasPrefix(base, "._") || base == ".DS_Store"
 }
 
 // ExtractTarGz extracts a gzipped tarball into dest using a pure-Go reader.
@@ -35,143 +134,261 @@ func ExtractTarGz(src, dest string) error {
 	if err != nil {
 		return fmt.Errorf("resolve dest %s: %w", dest, err)
 	}
-	if err := os.MkdirAll(destAbs, 0750); err != nil {
+
+	err = os.MkdirAll(destAbs, archiveDirPerm)
+	if err != nil {
 		return fmt.Errorf("mkdir %s: %w", destAbs, err)
 	}
 
 	// #nosec G304 — src is validated by the caller (must be within uploadsDir).
-	f, err := os.Open(src)
+	file, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open archive %s: %w", src, err)
 	}
-	defer f.Close()
+	defer logClose(file, src)
 
-	gz, err := gzip.NewReader(f)
+	gzReader, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("gzip reader: %w", err)
 	}
-	defer gz.Close()
+	defer logClose(gzReader, "gzip reader for "+src)
 
-	tr := tar.NewReader(gz)
+	return extractTarEntries(tar.NewReader(gzReader), destAbs)
+}
+
+// extractTarEntries walks every entry of reader and materializes it under
+// destAbs, stopping at the first error.
+func extractTarEntries(reader *tar.Reader, destAbs string) error {
 	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
+		hdr, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
+
 		if err != nil {
 			return fmt.Errorf("read tar entry: %w", err)
 		}
 
-		// Reject absolute paths. Do NOT do a naive strings.Contains(name, "..")
-		// here: Next.js catch-all route directories like "[...slug]" legitimately
-		// contain "..", and a substring check false-rejects them. Real traversal
-		// is caught by withinDir below, which joins+cleans the path (resolving any
-		// genuine ".." segments) and verifies the result stays inside destAbs.
-		if filepath.IsAbs(hdr.Name) {
-			return fmt.Errorf("unsafe archive entry path: %q", hdr.Name)
-		}
-
-		// Skip macOS AppleDouble metadata files and desktop services files.
-		// These binary metadata forks break esbuild when scanned in server/chunks.
-		base := filepath.Base(hdr.Name)
-		if strings.HasPrefix(base, "._") || base == ".DS_Store" {
-			continue
-		}
-
-		target := filepath.Join(destAbs, hdr.Name)
-		if !withinDir(destAbs, target) {
-			return fmt.Errorf("archive entry escapes destination: %q", hdr.Name)
-		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0750); err != nil {
-				return fmt.Errorf("mkdir %s: %w", target, err)
-			}
-
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
-				return fmt.Errorf("mkdir parent of %s: %w", target, err)
-			}
-			mode := hdr.FileInfo().Mode().Perm()
-			if mode == 0 {
-				mode = 0600
-			}
-			// #nosec G304 — target is validated to be within destAbs above.
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-			if err != nil {
-				return fmt.Errorf("create %s: %w", target, err)
-			}
-			// #nosec G110 — decompression bomb is a DoS concern, out of scope here.
-			if _, err := io.Copy(out, tr); err != nil {
-				_ = out.Close()
-				return fmt.Errorf("write %s: %w", target, err)
-			}
-			if err := out.Close(); err != nil {
-				return fmt.Errorf("close %s: %w", target, err)
-			}
-
-		case tar.TypeSymlink:
-			// Resolve the link target relative to the symlink's own location
-			// and refuse anything that would point outside destAbs.
-			var resolved string
-			if filepath.IsAbs(hdr.Linkname) {
-				resolved = filepath.Clean(hdr.Linkname)
-			} else {
-				resolved = filepath.Join(filepath.Dir(target), hdr.Linkname)
-			}
-			if !withinDir(destAbs, resolved) {
-				return fmt.Errorf("symlink %q -> %q escapes destination", hdr.Name, hdr.Linkname)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
-				return fmt.Errorf("mkdir parent of symlink %s: %w", target, err)
-			}
-			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
-				return fmt.Errorf("symlink %s: %w", target, err)
-			}
-
-		case tar.TypeLink:
-			// Hardlink target is relative to the archive root (destAbs).
-			linkTarget := filepath.Join(destAbs, hdr.Linkname)
-			if !withinDir(destAbs, linkTarget) {
-				return fmt.Errorf("hardlink %q -> %q escapes destination", hdr.Name, hdr.Linkname)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
-				return fmt.Errorf("mkdir parent of hardlink %s: %w", target, err)
-			}
-			_ = os.Remove(target)
-			if err := os.Link(linkTarget, target); err != nil {
-				return fmt.Errorf("hardlink %s: %w", target, err)
-			}
-
-		default:
-			// Skip char/block devices, FIFOs, etc. — not needed for app artifacts.
-			continue
+		err = extractTarEntry(reader, hdr, destAbs)
+		if err != nil {
+			return err
 		}
 	}
+}
+
+// tarEntryTarget validates hdr's name and returns where it extracts to under
+// destAbs. skip is true for entries extraction ignores (macOS metadata).
+func tarEntryTarget(hdr *tar.Header, destAbs string) (target string, skip bool, err error) {
+	// Reject absolute paths. Do NOT do a naive strings.Contains(name, "..")
+	// here: Next.js catch-all route directories like "[...slug]" legitimately
+	// contain "..", and a substring check false-rejects them. Real traversal
+	// is caught by joinWithin below, which joins+cleans the path (resolving any
+	// genuine ".." segments) and verifies the result stays inside destAbs.
+	if filepath.IsAbs(hdr.Name) {
+		return "", false, fmt.Errorf("%w: %q", errUnsafeEntryPath, hdr.Name)
+	}
+
+	if isMacMetadata(hdr.Name) {
+		return "", true, nil
+	}
+
+	target, ok := joinWithin(destAbs, hdr.Name)
+	if !ok {
+		return "", false, fmt.Errorf("%w: %q", errEntryEscapes, hdr.Name)
+	}
+
+	err = ensureNoSymlinkBelow(destAbs, filepath.Dir(target))
+	if err != nil {
+		return "", false, fmt.Errorf("entry %q: %w", hdr.Name, err)
+	}
+
+	return target, false, nil
+}
+
+// extractTarEntry writes one validated entry under destAbs.
+// body is the reader positioned at the entry's content.
+func extractTarEntry(body io.Reader, hdr *tar.Header, destAbs string) error {
+	target, skip, err := tarEntryTarget(hdr, destAbs)
+	if err != nil || skip {
+		return err
+	}
+
+	switch hdr.Typeflag {
+	case tar.TypeDir:
+		err = os.MkdirAll(target, archiveDirPerm)
+		if err != nil {
+			return fmt.Errorf("mkdir %s: %w", target, err)
+		}
+
+		return nil
+	case tar.TypeReg:
+		return writeTarFile(body, hdr, target)
+	case tar.TypeSymlink:
+		return writeTarSymlink(hdr, destAbs, target)
+	case tar.TypeLink:
+		return writeTarHardlink(hdr, destAbs, target)
+	default:
+		// Skip char/block devices, FIFOs, etc. — not needed for app artifacts.
+		return nil
+	}
+}
+
+// tarFileMode returns the permission bits to create a regular file with,
+// falling back to owner read/write when the archive recorded none.
+func tarFileMode(hdr *tar.Header) fs.FileMode {
+	mode := hdr.FileInfo().Mode().Perm()
+	if mode == 0 {
+		return archiveDefaultFilePerm
+	}
+
+	return mode
+}
+
+// writeTarFile copies a regular file entry from body to target, which must
+// already be validated to sit inside the extraction root.
+func writeTarFile(body io.Reader, hdr *tar.Header, target string) error {
+	err := os.MkdirAll(filepath.Dir(target), archiveDirPerm)
+	if err != nil {
+		return fmt.Errorf("mkdir parent of %s: %w", target, err)
+	}
+
+	// A symlink already at target is replaced, never written through.
+	info, err := os.Lstat(target)
+	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		err = removeIfExists(target)
+		if err != nil {
+			return err
+		}
+	}
+	// #nosec G304 — target is validated to be within destAbs by the caller.
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, tarFileMode(hdr))
+	if err != nil {
+		return fmt.Errorf("create %s: %w", target, err)
+	}
+	// #nosec G110 — decompression bomb is a DoS concern, out of scope here.
+	_, err = io.Copy(out, body)
+	if err != nil {
+		return joinClose(fmt.Errorf("write %s: %w", target, err), out, target)
+	}
+
+	err = out.Close()
+	if err != nil {
+		return fmt.Errorf("close %s: %w", target, err)
+	}
+
+	return nil
+}
+
+// removeIfExists deletes path so a link can be created in its place. A path
+// that is already absent is not an error.
+func removeIfExists(path string) error {
+	err := os.Remove(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove existing %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// symlinkDestination resolves a symlink's link name the way the OS will:
+// absolute names stand alone, relative names are relative to the directory
+// that holds the link.
+func symlinkDestination(target, linkname string) string {
+	if filepath.IsAbs(linkname) {
+		return filepath.Clean(linkname)
+	}
+
+	return filepath.Join(filepath.Dir(target), linkname)
+}
+
+// writeTarSymlink creates a symlink at target after refusing any link name
+// that would resolve outside destAbs.
+func writeTarSymlink(hdr *tar.Header, destAbs, target string) error {
+	if !withinDir(destAbs, symlinkDestination(target, hdr.Linkname)) {
+		return fmt.Errorf("symlink %q -> %q %w", hdr.Name, hdr.Linkname, errLinkEscapes)
+	}
+
+	err := os.MkdirAll(filepath.Dir(target), archiveDirPerm)
+	if err != nil {
+		return fmt.Errorf("mkdir parent of symlink %s: %w", target, err)
+	}
+
+	err = removeIfExists(target)
+	if err != nil {
+		return err
+	}
+
+	err = os.Symlink(hdr.Linkname, target)
+	if err != nil {
+		return fmt.Errorf("symlink %s: %w", target, err)
+	}
+
+	return nil
+}
+
+// writeTarHardlink creates a hard link at target. Hardlink names in a tar are
+// relative to the archive root (destAbs), and must stay inside it.
+func writeTarHardlink(hdr *tar.Header, destAbs, target string) error {
+	linkTarget, ok := joinWithin(destAbs, hdr.Linkname)
+	if !ok {
+		return fmt.Errorf("hardlink %q -> %q %w", hdr.Name, hdr.Linkname, errLinkEscapes)
+	}
+
+	err := ensureNoSymlinkBelow(destAbs, linkTarget)
+	if err != nil {
+		return fmt.Errorf("hardlink %q -> %q: %w", hdr.Name, hdr.Linkname, err)
+	}
+
+	err = os.MkdirAll(filepath.Dir(target), archiveDirPerm)
+	if err != nil {
+		return fmt.Errorf("mkdir parent of hardlink %s: %w", target, err)
+	}
+
+	err = removeIfExists(target)
+	if err != nil {
+		return err
+	}
+
+	err = os.Link(linkTarget, target)
+	if err != nil {
+		return fmt.Errorf("hardlink %s: %w", target, err)
+	}
+
 	return nil
 }
 
 // CreateTarGz packs srcDir into a gzipped tar at targetTar. Entries are
 // relative to srcDir (no leading dir component). Uses system `tar` when
-// available so behaviour matches `ExtractTarGz`; no pure-Go fallback yet
+// available so behavior matches `ExtractTarGz`; no pure-Go fallback yet
 // because every supported dev/CI host ships tar.
 func CreateTarGz(srcDir, targetTar string) error {
+	return CreateTarGzContext(context.Background(), srcDir, targetTar)
+}
+
+// CreateTarGzContext is CreateTarGz with a context that bounds the `tar`
+// subprocess: canceling ctx kills it.
+func CreateTarGzContext(ctx context.Context, srcDir, targetTar string) error {
 	absTarget, err := filepath.Abs(targetTar)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve tar target %s: %w", targetTar, err)
 	}
+
 	absSrc, err := filepath.Abs(srcDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve tar source %s: %w", srcDir, err)
 	}
-	if info, err := os.Stat(absSrc); err != nil {
+
+	info, err := os.Stat(absSrc)
+	if err != nil {
 		return fmt.Errorf("tar source %s: %w", absSrc, err)
-	} else if !info.IsDir() {
-		return fmt.Errorf("tar source %s is not a directory", absSrc)
 	}
-	if err := os.MkdirAll(filepath.Dir(absTarget), 0o750); err != nil {
+
+	if !info.IsDir() {
+		return fmt.Errorf("tar source %s %w", absSrc, errNotDirectory)
+	}
+
+	err = os.MkdirAll(filepath.Dir(absTarget), archiveDirPerm)
+	if err != nil {
 		return fmt.Errorf("mkdir for tar target: %w", err)
 	}
 
@@ -182,91 +399,176 @@ func CreateTarGz(srcDir, targetTar string) error {
 
 	// -C srcDir, then pack '.' so entries are stored without a leading
 	// directory — symmetric with ExtractTarGz.
-	// #nosec G204
-	cmd := exec.Command(tarPath, "-czf", absTarget, "-C", absSrc, ".")
+	// #nosec G204 -- tarPath comes from LookPath and the paths are passed as
+	// separate argv entries, never through a shell.
+	cmd := exec.CommandContext(ctx, tarPath, "-czf", absTarget, "-C", absSrc, ".")
+
 	cmd.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("tar creation failed: %w - %s", err, string(out))
 	}
+
 	return nil
 }
 
+// CreateZip packs srcDir into a zip at targetZip. It prefers the system `zip`
+// binary and falls back to a pure-Go writer when zip is missing or fails.
 func CreateZip(srcDir, targetZip string) error {
-	absTarget, _ := filepath.Abs(targetZip)
-	absSrc, _ := filepath.Abs(srcDir)
+	return CreateZipContext(context.Background(), srcDir, targetZip)
+}
+
+// CreateZipContext is CreateZip with a context that bounds the `zip`
+// subprocess.
+func CreateZipContext(ctx context.Context, srcDir, targetZip string) error {
+	absTarget, err := filepath.Abs(targetZip)
+	if err != nil {
+		return fmt.Errorf("resolve zip target %s: %w", targetZip, err)
+	}
+
+	absSrc, err := filepath.Abs(srcDir)
+	if err != nil {
+		return fmt.Errorf("resolve zip source %s: %w", srcDir, err)
+	}
 
 	zipPath, err := exec.LookPath("zip")
 	if err == nil {
-		cmd := exec.Command(zipPath, "-rq9", absTarget, ".")
-		cmd.Dir = absSrc
-		if out, err := cmd.CombinedOutput(); err != nil {
-			sensitive.Printf("System zip failed, falling back: %v - %s\n", err, string(out))
-		} else {
+		out, cmdErr := runSystemZip(ctx, zipPath, absSrc, absTarget)
+		if cmdErr == nil {
 			return nil
+		}
+		// Best-effort warning on stdout; the pure-Go fallback below runs
+		// whether or not the warning could be printed.
+		_, printErr := sensitive.Printf("System zip failed, falling back: %v - %s\n", cmdErr, string(out))
+		if printErr != nil {
+			SharedLogger.Debug("print zip fallback warning: %v", printErr)
 		}
 	}
 
-	zipFile, err := os.Create(targetZip)
+	return writeZipFile(srcDir, targetZip, absTarget)
+}
+
+// runSystemZip runs `zip -rq9 absTarget .` inside absSrc and returns its
+// combined output.
+func runSystemZip(ctx context.Context, zipPath, absSrc, absTarget string) ([]byte, error) {
+	// #nosec G204 -- zipPath comes from LookPath and arguments are passed as
+	// separate argv entries, never through a shell.
+	cmd := exec.CommandContext(ctx, zipPath, "-rq9", absTarget, ".")
+	cmd.Dir = absSrc
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return out, fmt.Errorf("run %s: %w", zipPath, err)
+	}
+
+	return out, nil
+}
+
+// writeZipFile creates targetZip and fills it with the contents of srcDir.
+// absTarget is skipped during the walk so the archive never contains itself.
+func writeZipFile(srcDir, targetZip, absTarget string) (err error) {
+	zipFile, err := os.Create(filepath.Clean(targetZip))
+	if err != nil {
+		return fmt.Errorf("create zip %s: %w", targetZip, err)
+	}
+	defer func() { err = joinClose(err, zipFile, targetZip) }()
+
+	return writeZipArchive(zipFile, srcDir, absTarget)
+}
+
+// writeZipArchive writes a zip of srcDir to out. The zip writer's Close error
+// is returned because that is where the central directory gets flushed: a
+// failure there means the archive is corrupt.
+func writeZipArchive(out io.Writer, srcDir, absTarget string) (err error) {
+	archive := zip.NewWriter(out)
+	defer func() { err = joinClose(err, archive, "zip writer") }()
+
+	walkErr := filepath.WalkDir(srcDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+
+		return addZipEntry(archive, srcDir, absTarget, path, entry)
+	})
+	if walkErr != nil {
+		return fmt.Errorf("walk %s: %w", srcDir, walkErr)
+	}
+
+	return nil
+}
+
+// addZipEntry writes one walked path into archive, naming it relative to
+// srcDir. The root itself and the output archive (absTarget) are skipped.
+func addZipEntry(archive *zip.Writer, srcDir, absTarget, path string, entry fs.DirEntry) error {
+	absPath, err := filepath.Abs(path)
+	if err == nil && absPath == absTarget {
+		return nil
+	}
+
+	relPath, err := filepath.Rel(srcDir, path)
+	if err != nil {
+		return fmt.Errorf("relative path of %s: %w", path, err)
+	}
+
+	if relPath == "." {
+		return nil
+	}
+
+	header, err := zipHeaderFor(entry, relPath)
 	if err != nil {
 		return err
 	}
-	defer zipFile.Close()
 
-	archive := zip.NewWriter(zipFile)
-	defer archive.Close()
+	writer, err := archive.CreateHeader(header)
+	if err != nil {
+		return fmt.Errorf("zip header %s: %w", header.Name, err)
+	}
 
-	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+	if entry.IsDir() {
+		return nil
+	}
 
-		absPath, _ := filepath.Abs(path)
-		if absPath == absTarget {
-			return nil
-		}
+	return copyFileTo(writer, path)
+}
 
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
+// zipHeaderFor builds the zip header for entry stored under relPath:
+// directories get a trailing slash and are stored, files are deflated.
+func zipHeaderFor(entry fs.DirEntry, relPath string) (*zip.FileHeader, error) {
+	info, err := entry.Info()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", relPath, err)
+	}
 
-		relPath, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if relPath == "." {
-			return nil
-		}
+	header, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return nil, fmt.Errorf("zip header for %s: %w", relPath, err)
+	}
 
-		header, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		header.Name = filepath.ToSlash(relPath)
+	header.Name = filepath.ToSlash(relPath)
+	if entry.IsDir() {
+		header.Name += "/"
+		header.Method = zip.Store
+	} else {
+		header.Method = zip.Deflate
+	}
 
-		if d.IsDir() {
-			header.Name += "/"
-			header.Method = zip.Store
-		} else {
-			header.Method = zip.Deflate
-		}
+	return header, nil
+}
 
-		writer, err := archive.CreateHeader(header)
-		if err != nil {
-			return err
-		}
+// copyFileTo streams the file at path into writer.
+func copyFileTo(writer io.Writer, path string) error {
+	// WalkDir paths are already clean; Clean documents that for gosec.
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer logClose(file, path)
 
-		if d.IsDir() {
-			return nil
-		}
+	_, err = io.Copy(writer, file)
+	if err != nil {
+		return fmt.Errorf("copy %s: %w", path, err)
+	}
 
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-
-		_, err = io.Copy(writer, file)
-		return err
-	})
+	return nil
 }

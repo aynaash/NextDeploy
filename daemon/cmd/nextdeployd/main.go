@@ -1,475 +1,308 @@
 //go:build !windows
 
+// Package main is nextdeployd: the NextDeploy host daemon, plus the local
+// subcommands (ship, status, rollback, traffic, security-check, ...) that
+// either talk to the running daemon over its socket or run in-process.
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
+	"time"
 
 	daemoniclient "github.com/aynaash/nextdeploy/daemon/internal/client"
 	"github.com/aynaash/nextdeploy/daemon/internal/config"
 	"github.com/aynaash/nextdeploy/daemon/internal/daemon"
 	"github.com/aynaash/nextdeploy/daemon/internal/prepare"
-	daemontypes "github.com/aynaash/nextdeploy/daemon/internal/types"
-	"github.com/aynaash/nextdeploy/shared"
+	daemonwire "github.com/aynaash/nextdeploy/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/shared/hostsec"
+	"github.com/aynaash/nextdeploy/shared/traffic"
 	"github.com/aynaash/nextdeploy/shared/updater"
-	"github.com/gofrs/flock"
 )
 
-// socketPathOverride is set by --socket-path flag at startup and used by
-// subcommands (ship, status, etc.) that need to contact the running daemon.
-var socketPathOverride string
+// Process exit codes. exitUsage matches what the flag package uses for a bad
+// flag under flag.ExitOnError.
+const (
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
+)
+
+// Subcommand names. Several double as the daemon command type sent on the
+// wire, so they must not change.
+const (
+	cmdUpdate        = "update"
+	cmdPrepare       = "prepare"
+	cmdShip          = "ship"
+	cmdSecrets       = "secrets"
+	cmdStatus        = "status"
+	cmdLogs          = "logs"
+	cmdRollback      = "rollback"
+	cmdTraffic       = "traffic"
+	cmdGeoIP         = "geoip"
+	cmdSecurityCheck = "security-check"
+	cmdDestroy       = "destroy"
+	cmdStop          = "stop"
+	cmdRemove        = "remove"
+	cmdHelp          = "help"
+	cmdVersion       = "version"
+)
+
+var (
+	errAppNameRequired = errors.New("--appName is required")
+	errTarballRequired = errors.New("--tarball is required")
+	errAlreadyRunning  = errors.New("another instance of nextdeployd is already running")
+	errUnknownCommand  = errors.New("unknown command")
+	errInvalidSteps    = errors.New("--steps must be a non-negative integer")
+	errDaemonRejected  = errors.New("daemon rejected the command")
+	errPrepareFailed   = errors.New("prepare failed")
+	errNeedsRoot       = errors.New("needs root")
+	errGeoIPUsage      = errors.New("geoip: missing 'update'")
+)
+
+// subcommand runs one `nextdeployd <name>` invocation with the arguments
+// that follow the name.
+type subcommand func(ctx context.Context, args []string) error
+
+// cli is one invocation of the binary. Everything a subcommand touches
+// outside its own arguments (process identity, output streams, the daemon
+// socket, the host) goes through a field, so tests can swap in fakes.
+type cli struct {
+	stdout *console
+	stderr *console
+	stdin  io.Reader
+	// logger reproduces the standard logger (timestamped, stderr) that the
+	// daemon start path has always used for its fatal errors.
+	logger *log.Logger
+
+	euid    int
+	uid     int
+	pid     int
+	getenv  func(key string) string
+	homeDir func() (string, error)
+	tempDir func() string
+	now     func() time.Time
+
+	// socketPathOverride is set by --socket-path and used to reach the
+	// running daemon.
+	socketPathOverride string
+	// geoDBPath is the country database the security check enriches logins with.
+	geoDBPath string
+	// followPoll is how often `traffic --follow` polls the log (0 = library default).
+	followPoll time.Duration
+
+	loadConfig  func(path string) (*daemonwire.DaemonConfig, error)
+	sendCommand func(cfg *daemoniclient.ClientConfig, cmd daemonwire.Command) (*daemonwire.Response, error)
+	selfUpdate  func(currentVersion string) error
+	requireRoot func() error
+	prepareHost func(opts prepare.Options, out io.Writer) *prepare.Report
+	localSystem func() hostsec.System
+	openGeo     func(path string) (*traffic.MMDBLookup, error)
+	// updateGeoDB is traffic.UpdateGeoDB (nil client = the library's default).
+	updateGeoDB   func(ctx context.Context, client *http.Client, path string, now time.Time) (string, error)
+	executable    func() (string, error)
+	startDetached func(ctx context.Context, name string, args []string, logFile *os.File) (int, error)
+	startMetrics  func(addr string)
+	startDaemon   func(configPath, socketPath string) error
+}
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version", "--version", "-v":
-			fmt.Printf("nextdeployd %s\n", shared.Version)
-			return
-		case "update":
-			if err := updater.SelfUpdateDaemon(shared.Version); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-				os.Exit(1)
-			}
-			return
-		case "prepare":
-			handlePrepareSubcommand()
-			return
-		case "ship":
-			handleShipSubcommand()
-			return
-		case "secrets":
-			handleSecretsSubcommand()
-			return
-		case "status":
-			handleStatusSubcommand()
-			return
-		case "logs":
-			handleLogsSubcommand()
-			return
-		case "rollback":
-			handleRollbackSubcommand()
-			return
-		case "traffic":
-			handleTrafficSubcommand()
-			return
-		case "geoip":
-			handleGeoIPSubcommand()
-			return
-		case "security-check":
-			handleSecurityCheckSubcommand()
-			return
-		case "destroy":
-			handleDestroySubcommand()
-			return
-		case "stop":
-			handleStopSubcommand()
-			return
-		case "remove":
-			handleDestroySubcommand() // remove is an alias for destroy
-			return
-		case "help", "--help", "-h":
-			handleHelpSubcommand()
-			return
-		default:
-			if strings.HasPrefix(os.Args[1], "-") {
-				// Likely a flag for the daemon itself, fall through
-				break
-			}
-			fmt.Fprintf(os.Stderr, "Unknown command: %s\nRun 'nextdeployd help' for usage.\n", os.Args[1])
-			os.Exit(1)
-		}
-	}
-
-	defaultConfig := "/etc/nextdeployd/config.json"
-	if os.Geteuid() != 0 {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			defaultConfig = home + "/.nextdeploy/config.json"
-		}
-	}
-
-	configPath := flag.String("config", defaultConfig, "Path to config file")
-	foreground := flag.Bool("foreground", false, "Run in foreground")
-	socketPath := flag.String("socket-path", "", "Override Unix socket path (default: /run/nextdeployd/nextdeployd.sock for root, ~/.nextdeploy/daemon.sock for others)")
-	flag.Parse()
-
-	// Store override for subcommand resolution (not used in daemon-start path,
-	// but available to getSocketPath if ever called after flag.Parse).
-	socketPathOverride = *socketPath
-
-	if !*foreground {
-		daemonize()
-		return
-	}
-
-	runDaemon(*configPath, *socketPath)
+	os.Exit(newCLI().run(context.Background(), os.Args))
 }
 
-// getSocketPath returns the Unix socket path the *running* daemon is listening
-// on. This is called by CLI subcommands (ship, status, rollback, …) that send
-// commands to the already-running daemon process.
-func getSocketPath() string {
-	// CLI subcommands may themselves receive --socket-path; honour it.
-	if socketPathOverride != "" {
-		return socketPathOverride
+// newCLI wires a cli to the real process and host.
+func newCLI() *cli {
+	stderr := &console{out: os.Stderr, err: nil}
+
+	return &cli{
+		stdout:             &console{out: os.Stdout, err: nil},
+		stderr:             stderr,
+		stdin:              os.Stdin,
+		logger:             log.New(stderr, "", log.LstdFlags),
+		euid:               os.Geteuid(),
+		uid:                os.Getuid(),
+		pid:                os.Getpid(),
+		getenv:             os.Getenv,
+		homeDir:            os.UserHomeDir,
+		tempDir:            os.TempDir,
+		now:                time.Now,
+		socketPathOverride: "",
+		geoDBPath:          traffic.DefaultGeoDBPath,
+		followPoll:         0,
+		loadConfig:         config.LoadConfig,
+		sendCommand:        daemoniclient.SendCommand,
+		selfUpdate:         updater.SelfUpdateDaemon,
+		requireRoot:        prepare.RequireRoot,
+		prepareHost:        prepareRealHost,
+		localSystem:        hostsec.LocalSystem,
+		openGeo:            traffic.OpenMMDB,
+		updateGeoDB:        traffic.UpdateGeoDB,
+		executable:         os.Executable,
+		startDetached:      startDetached,
+		startMetrics:       daemon.StartMetricsServer,
+		startDaemon:        startNextDeployDaemon,
 	}
-	if os.Geteuid() == 0 {
-		// Primary path: inside the RuntimeDirectory that systemd creates.
-		return "/run/nextdeployd/nextdeployd.sock"
+}
+
+// run executes one invocation (args[0] is the program name) and returns the
+// process exit code.
+func (c *cli) run(ctx context.Context, args []string) int {
+	err := c.dispatch(ctx, args)
+	if err == nil && c.stdout.err != nil {
+		err = fail(c.stdout.err, "Error: write output: %v", c.stdout.err)
 	}
-	home, err := os.UserHomeDir()
+
+	return c.exitCode(err)
+}
+
+// dispatch picks the subcommand named by args[1]. Anything starting with
+// "-" that is not a known alias is a flag for the daemon itself.
+func (c *cli) dispatch(ctx context.Context, args []string) error {
+	if len(args) > 1 {
+		handler, ok := c.subcommands()[args[1]]
+		if ok {
+			return handler(ctx, args[2:])
+		}
+
+		if !strings.HasPrefix(args[1], "-") {
+			return fail(errUnknownCommand, "Unknown command: %s\nRun 'nextdeployd help' for usage.", args[1])
+		}
+	}
+
+	return c.runDaemonCommand(ctx, args)
+}
+
+func (c *cli) subcommands() map[string]subcommand {
+	return map[string]subcommand{
+		cmdVersion:       c.runVersion,
+		"--version":      c.runVersion,
+		"-v":             c.runVersion,
+		cmdUpdate:        c.runUpdate,
+		cmdPrepare:       c.runPrepare,
+		cmdShip:          c.runShip,
+		cmdSecrets:       c.runSecrets,
+		cmdStatus:        c.runStatus,
+		cmdLogs:          c.runLogs,
+		cmdRollback:      c.runRollback,
+		cmdTraffic:       c.runTraffic,
+		cmdGeoIP:         c.runGeoIP,
+		cmdSecurityCheck: c.runSecurityCheck,
+		cmdDestroy:       c.runDestroy,
+		cmdStop:          c.runStop,
+		cmdRemove:        c.runDestroy, // remove is an alias for destroy.
+		cmdHelp:          c.runHelp,
+		"--help":         c.runHelp,
+		"-h":             c.runHelp,
+	}
+}
+
+// exitCode prints err for the user and maps it to an exit status.
+func (c *cli) exitCode(err error) int {
 	if err == nil {
-		return filepath.Join(home, ".nextdeploy", "daemon.sock")
+		return exitOK
 	}
-	return "/run/nextdeployd/nextdeployd.sock"
+
+	var exitErr *exitError
+	if !errors.As(err, &exitErr) {
+		c.stderr.printf("Error: %v\n", err)
+
+		return exitFailure
+	}
+
+	if exitErr.text != "" {
+		c.stderr.printf("%s\n", exitErr.text)
+	}
+
+	return exitErr.code
 }
 
-func sendDaemonCommand(cmd daemontypes.Command) {
-	socketPath := getSocketPath()
-
-	// Load config for security settings
-	defaultConfig := "/etc/nextdeployd/config.json"
-	if os.Geteuid() != 0 {
-		home, _ := os.UserHomeDir()
-		defaultConfig = filepath.Join(home, ".nextdeploy", "config.json")
-	}
-	cfg, _ := config.LoadConfig(defaultConfig)
-
-	clientCfg := daemoniclient.ClientConfig{
-		Address:  socketPath,
-		Secret:   cfg.SecuritySecret,
-		CertFile: cfg.TLSCertFile,
-		KeyFile:  cfg.TLSKeyFile,
-		CAFile:   cfg.TLSCAFile,
-	}
-
-	resp, err := daemoniclient.SendCommand(clientCfg, cmd)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error contacting daemon: %v (Is nextdeployd running?)\n", err)
-		os.Exit(1)
-	}
-	if resp != nil {
-		if !resp.Success {
-			fmt.Fprintf(os.Stderr, "Error: %s\n", resp.Message)
-			os.Exit(1)
-		}
-		fmt.Print(resp.Message)
-		if !strings.HasSuffix(resp.Message, "\n") {
-			fmt.Println()
-		}
-	}
+// exitError is an error meant for the person at the terminal: text is
+// printed to stderr verbatim (nothing when empty) and code becomes the exit
+// status. cause keeps the underlying error for errors.Is in tests.
+type exitError struct {
+	cause error
+	text  string
+	code  int
 }
 
-func handleShipSubcommand() {
-	tarball := ""
-	dopplerToken := ""
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--tarball="); ok {
-			tarball = after
-			tarball = strings.Trim(tarball, "\"'")
-		} else if after, ok := strings.CutPrefix(arg, "--dopplerToken="); ok {
-			dopplerToken = after
-		} else if after, ok := strings.CutPrefix(arg, "--socket-path="); ok {
-			socketPathOverride = after
-		}
+func (e *exitError) Error() string {
+	if e.text != "" {
+		return e.text
 	}
-	if tarball == "" {
-		fmt.Fprintln(os.Stderr, "Error: --tarball is required")
-		os.Exit(1)
-	}
-	args := map[string]any{"tarball": tarball}
-	if dopplerToken != "" {
-		args["dopplerToken"] = dopplerToken
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "ship", Args: args})
+
+	return e.cause.Error()
 }
 
-func handleSecretsSubcommand() {
-	action := ""
-	appName := ""
-	key := ""
-	value := ""
-	useStdin := false
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--action="); ok {
-			action = after
-		} else if after, ok := strings.CutPrefix(arg, "--appName="); ok {
-			appName = after
-		} else if after, ok := strings.CutPrefix(arg, "--key="); ok {
-			key = after
-		} else if after, ok := strings.CutPrefix(arg, "--value="); ok {
-			value = after
-			value = strings.Trim(value, "\"'")
-		} else if arg == "--stdin" || arg == "--value-stdin" {
-			useStdin = true
-		}
-	}
-	if useStdin && value == "" {
-		if data, err := io.ReadAll(os.Stdin); err == nil {
-			value = strings.TrimRight(string(data), "\r\n")
-		}
-	}
-	args := map[string]any{
-		"action":  action,
-		"appName": appName,
-		"key":     key,
-		"value":   value,
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "secrets", Args: args})
+func (e *exitError) Unwrap() error { return e.cause }
+
+// fail returns an exit-status-1 error whose stderr text is format applied to
+// args. Each call site keeps the exact wording the binary has always printed.
+func fail(cause error, format string, args ...any) error {
+	return &exitError{cause: cause, text: fmt.Sprintf(format, args...), code: exitFailure}
 }
 
-func handleStatusSubcommand() {
-	appName := ""
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
-			appName = after
-		}
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "status", Args: map[string]any{"appName": appName}})
+// fatal replaces log.Fatalf: it logs the same timestamped line, then returns
+// an error that exits with status 1 after deferred cleanup has run.
+func (c *cli) fatal(cause error, format string, args ...any) error {
+	c.logger.Printf(format, args...)
+
+	return &exitError{cause: cause, text: "", code: exitFailure}
 }
 
-func handleLogsSubcommand() {
-	appName := ""
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
-			appName = after
-		}
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "logs", Args: map[string]any{"appName": appName}})
+// newFlagSet returns a flag set that reports errors instead of exiting, so
+// deferred cleanup runs; parseFlags restores flag.ExitOnError's exit codes.
+func newFlagSet(name string, output io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(output)
+
+	return fs
 }
 
-func handleRollbackSubcommand() {
-	appName := ""
-	dopplerToken := ""
-	toCommit := ""
-	steps := 0
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
-			appName = after
-		} else if after, ok := strings.CutPrefix(arg, "--dopplerToken="); ok {
-			dopplerToken = after
-		} else if after, ok := strings.CutPrefix(arg, "--toCommit="); ok {
-			toCommit = after
-		} else if after, ok := strings.CutPrefix(arg, "--steps="); ok {
-			n, err := strconv.Atoi(after)
-			if err != nil || n < 0 {
-				fmt.Fprintln(os.Stderr, "Error: --steps must be a non-negative integer")
-				os.Exit(1)
-			}
-			steps = n
-		}
+// parseFlags parses args like flag.ExitOnError would: -h/--help exits 0,
+// any other flag error exits 2. The flag package has already printed the
+// message and usage, so the returned error prints nothing more.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	err := fs.Parse(args)
+	if err == nil {
+		return nil
 	}
-	if appName == "" {
-		fmt.Fprintln(os.Stderr, "Error: --appName is required")
-		os.Exit(1)
+
+	if errors.Is(err, flag.ErrHelp) {
+		return &exitError{cause: err, text: "", code: exitOK}
 	}
-	args := map[string]any{"appName": appName}
-	if dopplerToken != "" {
-		args["dopplerToken"] = dopplerToken
-	}
-	if toCommit != "" {
-		args["toCommit"] = toCommit
-	}
-	if steps > 0 {
-		// JSON over the wire decodes numbers as float64; encode as such for symmetry.
-		args["steps"] = float64(steps)
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "rollback", Args: args})
+
+	return &exitError{cause: err, text: "", code: exitUsage}
 }
 
-func handleStopSubcommand() {
-	appName := ""
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
-			appName = after
-		}
-	}
-	if appName == "" {
-		fmt.Fprintln(os.Stderr, "Error: --appName is required")
-		os.Exit(1)
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "stop", Args: map[string]any{"appName": appName}})
+// console is an io.Writer for user-facing output that remembers the first
+// write error, so a command can print many lines and check once at the end
+// (the errWriter pattern from https://go.dev/blog/errors-are-values).
+type console struct {
+	out io.Writer
+	err error
 }
 
-func handleHelpSubcommand() {
-	fmt.Println("NextDeploy Daemon (nextdeployd)")
-	fmt.Println("Usage: nextdeployd <command> [arguments]")
-	fmt.Println()
-	fmt.Println("Available commands:")
-	fmt.Println("  prepare                   Provision this host for NextDeploy (idempotent)")
-	fmt.Println("  ship --tarball=<path>     Deploy a new release")
-	fmt.Println("  status --appName=<name>   Check app status")
-	fmt.Println("  stop --appName=<name>     Stop an application")
-	fmt.Println("  destroy --appName=<name>  Remove an application")
-	fmt.Println("  remove --appName=<name>   Remove an application (alias for destroy)")
-	fmt.Println("  logs --appName=<name>     Stream app logs")
-	fmt.Println("  traffic [--since=24h]     Who is visiting: humans vs bots vs fakes, countries, Go sidecar vs Node")
-	fmt.Println("  geoip update              Refresh the DB-IP Lite country database")
-	fmt.Println("  security-check [--accept] Look for signs of compromise (new keys/users/cron, miners, tampered app files)")
-	fmt.Println("  rollback --appName=<name> Rollback to previous release")
-	fmt.Println("  secrets --action=...      Manage application secrets")
-	fmt.Println("  version                   Show version information")
-	fmt.Println("  update                    Update nextdeployd to latest version")
-	fmt.Println()
-	fmt.Println("Run as daemon:")
-	fmt.Println("  nextdeployd [--config <path>] [--socket-path <path>] [--foreground]")
+func (c *console) Write(buf []byte) (int, error) {
+	if c.err != nil {
+		return 0, c.err
+	}
+
+	var n int
+
+	n, c.err = c.out.Write(buf)
+
+	return n, c.err
 }
 
-// handlePrepareSubcommand provisions the host in-process. This is the Go
-// replacement for the Ansible playbook: nextdeployd is a static binary, so the
-// target needs no Python interpreter and the control node needs no Ansible.
-func handlePrepareSubcommand() {
-	fs := flag.NewFlagSet("prepare", flag.ExitOnError)
-	skipRuntimes := fs.Bool("skip-runtimes", false, "Do not install Node/Corepack (host manages runtimes separately)")
-	skipHardening := fs.Bool("skip-hardening", false, "Do not install logrotate, fail2ban, SSH hardening, firewall or automatic updates")
-	skipFirewall := fs.Bool("skip-firewall", false, "Harden the host but leave the firewall alone")
-	_ = fs.Parse(os.Args[2:])
-
-	if err := prepare.RequireRoot(); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
-	}
-
-	report := prepare.Run(prepare.NewHost(), prepare.Options{
-		SkipRuntimes:  *skipRuntimes,
-		SkipHardening: *skipHardening,
-		SkipFirewall:  *skipFirewall,
-	}, os.Stdout)
-
-	if report.Failed() {
-		fmt.Fprintln(os.Stderr, "prepare failed — the host is NOT ready. Fix the failure above and re-run; completed steps are skipped.")
-		os.Exit(1)
-	}
-	fmt.Println("Host prepared. Run `nextdeploy ship` from your project to deploy.")
-}
-
-func handleDestroySubcommand() {
-	appName := ""
-	for _, arg := range os.Args[2:] {
-		if after, ok := strings.CutPrefix(arg, "--appName="); ok {
-			appName = after
-		}
-	}
-	if appName == "" {
-		fmt.Fprintln(os.Stderr, "Error: --appName is required")
-		os.Exit(1)
-	}
-	sendDaemonCommand(daemontypes.Command{Type: "destroy", Args: map[string]any{"appName": appName}})
-}
-
-func daemonize() {
-	execPath, err := os.Executable()
-	if err != nil {
-		log.Fatalf("Error getting executable path: %v", err)
-	}
-	args := []string{"--foreground=true"}
-	if len(os.Args) > 1 {
-		for _, arg := range os.Args[1:] {
-			if arg != "--foreground" && !strings.HasPrefix(arg, "--foreground=") {
-				args = append(args, arg)
-			}
-		}
-	}
-	// #nosec G204 G702
-	cmd := exec.Command(execPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	logDir := "/var/log/nextdeployd"
-	if os.Geteuid() != 0 {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			logDir = home + "/.nextdeploy/log"
-		}
-	}
-	if err := os.MkdirAll(logDir, 0750); err != nil {
-		log.Fatalf("Error creating log directory: %v", err)
-	}
-	logFilePath := filepath.Join(logDir, "nextdeployd.log")
-	// #nosec G304
-	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		log.Fatalf("Error opening log file: %v", err)
-	}
-	defer logFile.Close()
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	if err := cmd.Start(); err != nil {
-		log.Fatalf("Error starting daemon: %v", err)
-	}
-	fmt.Printf("Daemon started with PID %d\n", cmd.Process.Pid)
-	fmt.Printf("Logs are being written to %s\n", logFilePath)
-	os.Exit(0)
-}
-
-func acquireLock() error {
-	var lockPath string
-	if os.Geteuid() == 0 {
-		lockPath = "/run/nextdeployd/nextdeployd.lock"
-	} else {
-		// 1. Try XDG per-user runtime dir
-		if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
-			lockPath = filepath.Join(xdg, "nextdeployd.lock")
-		} else if home, err := os.UserHomeDir(); err == nil {
-			// 2. Try home dir
-			lockPath = filepath.Join(home, ".nextdeploy", "nextdeployd.lock")
-		} else {
-			// 3. Fallback to a UID-protected subdirectory in /tmp
-			lockPath = filepath.Join(os.TempDir(), fmt.Sprintf("nextdeployd-%d", os.Getuid()), "nextdeployd.lock")
-		}
-	}
-
-	// #nosec G301 G703
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0750); err != nil {
-		return err
-	}
-
-	fileLock := flock.New(lockPath)
-	locked, err := fileLock.TryLock()
-	if err != nil {
-		return fmt.Errorf("error acquiring lock: %w", err)
-	}
-	if !locked {
-		return fmt.Errorf("another instance of nextdeployd is already running")
-	}
-
-	pidPath := strings.TrimSuffix(lockPath, ".lock") + ".pid"
-	// #nosec G306 G703
-	if err := os.WriteFile(pidPath, fmt.Appendf(nil, "%d\n", os.Getpid()), 0o600); err != nil {
-		_ = fileLock.Unlock() // #nosec G104
-		return fmt.Errorf("error writing PID file: %w", err)
-	}
-
-	return nil
-}
-
-func runDaemon(configPath string, socketPathFlag string) {
-	if err := acquireLock(); err != nil {
-		log.Fatalf("Lock error: %v", err)
-	}
-	daemon.StartMetricsServer("127.0.0.1:6060")
-	d, err := daemon.NewNextDeployDaemon(configPath, socketPathFlag)
-	if err != nil {
-		log.Fatalf("Error initializing daemon: %v", err)
-	}
-	if err := d.Start(); err != nil {
-		log.Fatalf("Error starting daemon: %v", err)
-	}
-}
-
-func isRoot() bool {
-	return os.Geteuid() == 0
-}
-
-func getSysProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{
-		Setsid: true,
+func (c *console) printf(format string, args ...any) {
+	if c.err == nil {
+		_, c.err = fmt.Fprintf(c.out, format, args...)
 	}
 }

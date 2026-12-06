@@ -1,22 +1,26 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/hostsec"
@@ -26,14 +30,124 @@ import (
 
 const (
 	baseDir       = "/opt/nextdeploy"
-	appsDir       = "/opt/nextdeploy/apps"
-	uploadsDir    = "/opt/nextdeploy/uploads"
-	workTmpDir    = "/opt/nextdeploy/tmp"
 	nextdeployDir = ".nextdeploy"
 )
 
+// Command types the daemon accepts. They are the "type" field of the signed
+// wire command, so their values must never change.
+const (
+	commandTypeSetupCaddy    = "setupCaddy"
+	commandTypeStopDaemon    = "stopdaemon"
+	commandTypeRestartDaemon = "restartDaemon"
+	commandTypeShip          = "ship"
+	commandTypeRollback      = "rollback"
+	commandTypeSecrets       = "secrets"
+	commandTypeStatus        = "status"
+	commandTypeLogs          = "logs"
+	commandTypeDestroy       = "destroy"
+	commandTypeStop          = "stop"
+)
+
+// Secrets actions whose successful responses carry secret material, so the
+// audit log records a fixed summary instead of the response message.
+const (
+	auditedSecretsActionGet  = "get"
+	auditedSecretsActionList = "list"
+)
+
+const (
+	// defaultCommandRateLimit and defaultCommandRateBurst apply when the
+	// daemon config leaves rate_limit_rate or rate_limit_burst at zero.
+	defaultCommandRateLimit = 10 // requests per second.
+	defaultCommandRateBurst = 20
+	// commandReplayWindow is how far a command timestamp may drift from now.
+	commandReplayWindow = 5 * time.Minute
+	// daemonRestartGracePeriod lets the replacement daemon bind the socket
+	// before this one shuts down.
+	daemonRestartGracePeriod = 100 * time.Millisecond
+	// setupCaddyTargetPath is where setupCaddy installs the operator's Caddyfile.
+	setupCaddyTargetPath = "/etc/caddy/Caddyfile"
+	// setupCaddyfileMode keeps the installed Caddyfile root-only.
+	setupCaddyfileMode = 0o600
+	// releaseDirMode is used for app, release and work directories.
+	releaseDirMode = 0o750
+	// sharedStaticDirMode lets Caddy traverse the shared static directory.
+	sharedStaticDirMode = 0o755
+	// portFileMode keeps port files readable by the services that need them.
+	portFileMode = 0o644
+	// candidateHealthTimeout bounds how long a new release may take to serve.
+	candidateHealthTimeout = 5 * time.Minute
+	// retainedReleaseCount is how many releases (and their static assets)
+	// survive pruning after a deploy.
+	retainedReleaseCount = 5
+	// minReleasesForRollback is the active release plus one to return to.
+	minReleasesForRollback = 2
+	// releaseShortShaLength is the git SHA prefix used in release IDs.
+	releaseShortShaLength = 7
+	// maxTCPPort is the highest valid TCP port number.
+	maxTCPPort = 65535
+)
+
+// Health probe tuning for waitForHealthy.
+const (
+	healthProbeRequestTimeout = 3 * time.Second
+	healthProbeDialTimeout    = 1 * time.Second
+	healthProbeInitialBackoff = 100 * time.Millisecond
+	healthProbeMaxBackoff     = 2 * time.Second
+	healthProbeBackoffFactor  = 2
+	// healthProbeScheme is plain HTTP on purpose: the probe never leaves loopback.
+	healthProbeScheme = "http"
+)
+
+var (
+	errSidecarRestoreWarnings        = errors.New("sidecar restore warnings")
+	errRestoreReleaseOutsideReleases = errors.New("current release is outside releases directory")
+	errRestoredNodePortInvalid       = errors.New("invalid Node.js port")
+	errCommandNotAllowed             = errors.New("command not allowed")
+	errMissingTarballArg             = errors.New("missing 'tarball' argument")
+	errTarballOutsideUploads         = errors.New("security error: tarball path must be within uploads directory")
+	errMissingAppNameArg             = errors.New("missing 'appName' argument")
+	errRollbackSelectorsExclusive    = errors.New("--toCommit and --steps are mutually exclusive")
+	errNotEnoughReleases             = errors.New("not enough releases to rollback")
+	errRollbackCommitNotFound        = errors.New("not found in release history (retention window may have pruned it)")
+	errReleaseMetadataNotFound       = errors.New("metadata.json not found in tarball")
+	errUnexpectedListenerAddr        = errors.New("unexpected listener address type")
+	errAppNotHealthy                 = errors.New("app did not become healthy")
+	errSharedStaticNotDirectory      = errors.New("is not a real directory")
+	errSharedStaticMissing           = errors.New("shared static directory does not exist")
+)
+
+// The server directories the handler works in.
+const (
+	defaultAppsDir    = "/opt/nextdeploy/apps"
+	defaultUploadsDir = "/opt/nextdeploy/uploads"
+	defaultWorkTmpDir = "/opt/nextdeploy/tmp"
+	// defaultContainerLogDir is a legacy log location destroy still sweeps.
+	defaultContainerLogDir = "/var/log/containers"
+)
+
+// daemonPaths are the directories a CommandHandler reads and writes. Tests
+// point them at a temp tree; production uses defaultDaemonPaths.
+type daemonPaths struct {
+	apps          string
+	uploads       string
+	workTmp       string
+	containerLogs string
+}
+
+func defaultDaemonPaths() *daemonPaths {
+	return &daemonPaths{
+		apps:          defaultAppsDir,
+		uploads:       defaultUploadsDir,
+		workTmp:       defaultWorkTmpDir,
+		containerLogs: defaultContainerLogDir,
+	}
+}
+
+// CommandHandler authorizes daemon commands and runs them: ship, rollback,
+// destroy, stop, secrets, status and logs, plus daemon lifecycle commands.
 type CommandHandler struct {
-	config         *types.DaemonConfig
+	config         *wire.DaemonConfig
 	caddyManager   *CaddyManager
 	processManager *ProcessManager
 	sidecarManager *SidecarManager
@@ -42,6 +156,18 @@ type CommandHandler struct {
 	rateLimiter    *RateLimiter
 	replayGuard    *ReplayGuard
 	deployLocks    *appLocker
+	// paths are the server directories the handler works in. Nil means
+	// defaultDaemonPaths.
+	paths *daemonPaths
+	// secretsDir is the per-app secret store. Empty means defaultSecretsDir;
+	// tests point it at a temp dir.
+	secretsDir string
+	// selfUpdate downloads a newer daemon release and replaces the running
+	// binary (updater.SelfUpdateDaemon in production). Nil skips the check.
+	selfUpdate func(version string) error
+	// restartUnit queues a systemd restart of the daemon's unit. Nil means
+	// queueDaemonUnitRestart; tests pass a fake.
+	restartUnit func(ctx context.Context) error
 }
 
 // appLocker serializes mutating operations (ship, rollback, destroy) per app so
@@ -55,175 +181,138 @@ type appLocker struct {
 }
 
 func newAppLocker() *appLocker {
-	return &appLocker{locks: make(map[string]*sync.Mutex)}
+	return &appLocker{mu: sync.Mutex{}, locks: make(map[string]*sync.Mutex)}
 }
 
 // tryAcquire grabs the per-app lock without blocking. The returned release func
 // is nil and ok is false if another operation already holds the lock.
 func (a *appLocker) tryAcquire(app string) (release func(), ok bool) {
 	a.mu.Lock()
-	m, exists := a.locks[app]
+
+	appLock, exists := a.locks[app]
 	if !exists {
-		m = &sync.Mutex{}
-		a.locks[app] = m
+		appLock = &sync.Mutex{}
+		a.locks[app] = appLock
 	}
 	a.mu.Unlock()
 
-	if !m.TryLock() {
+	if !appLock.TryLock() {
 		return nil, false
 	}
-	return m.Unlock, true
+
+	return appLock.Unlock, true
 }
 
-func NewCommandHandler(config *types.DaemonConfig) *CommandHandler {
-	statePath := "/var/lib/nextdeployd/state.json"
-	if os.Geteuid() != 0 {
-		home, _ := os.UserHomeDir()
-		statePath = filepath.Join(home, ".nextdeploy", "state.json")
-	}
-
-	auditPath := filepath.Join(config.LogDir, "audit.log")
-
-	rate := config.RateLimitRate
-	if rate == 0 {
-		rate = 10 // default 10 requests per second
-	}
-	burst := config.RateLimitBurst
-	if burst == 0 {
-		burst = 20
-	}
+// NewCommandHandler builds a handler from the daemon config. State lives under
+// /var/lib/nextdeployd as root and under ~/.nextdeploy otherwise.
+func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
+	auditPath := filepath.Join(cfg.LogDir, "audit.log")
+	rate, burst := commandRateLimits(cfg)
+	paths := defaultDaemonPaths()
 
 	return &CommandHandler{
-		config:         config,
+		config:         cfg,
 		caddyManager:   NewCaddyManager(),
 		processManager: NewProcessManager(),
-		sidecarManager: NewSidecarManager(),
-		stateManager:   NewStateManager(statePath),
+		sidecarManager: newSidecarManagerAt(paths.apps),
+		stateManager:   NewStateManager(defaultStatePath(os.Geteuid())),
 		auditLogger:    NewAuditLogger(auditPath),
 		rateLimiter:    NewRateLimiter(rate, burst),
-		replayGuard:    NewReplayGuard(5 * time.Minute),
+		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
+		paths:          paths,
+		secretsDir:     defaultSecretsDir,
+		selfUpdate:     updater.SelfUpdateDaemon,
+		restartUnit:    queueDaemonUnitRestart,
 	}
 }
 
+// commandRateLimits returns the configured command rate and burst, with
+// defaults for settings left at zero.
+func commandRateLimits(cfg *wire.DaemonConfig) (rate, burst float64) {
+	rate = cfg.RateLimitRate
+	if rate == 0 {
+		rate = defaultCommandRateLimit
+	}
+
+	burst = cfg.RateLimitBurst
+	if burst == 0 {
+		burst = defaultCommandRateBurst
+	}
+
+	return rate, burst
+}
+
+// defaultStatePath returns where the daemon keeps state for a process running
+// as euid: a system path for root, the user's home otherwise.
+func defaultStatePath(euid int) string {
+	if euid == 0 {
+		return "/var/lib/nextdeployd/state.json"
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		// Same result as before this was checked: a path relative to the
+		// working directory. Say so, since it is rarely what anyone wants.
+		log.Printf("Warning: cannot resolve home directory for daemon state, using a relative path: %v", err)
+	}
+
+	return filepath.Join(home, ".nextdeploy", "state.json")
+}
+
+// RestoreSidecars runs at daemon startup. It brings back the Go sidecar and
+// Caddy routing for every app whose active release has the sidecar enabled.
+// A failure for one app is collected and does not stop the others.
 func (ch *CommandHandler) RestoreSidecars() error {
-	apps, err := os.ReadDir(appsDir)
+	apps, err := os.ReadDir(ch.dirs().apps)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
+
 		return fmt.Errorf("read apps directory for sidecar restore: %w", err)
 	}
-	if err := ch.caddyManager.EnsureMainCaddyfile(); err != nil {
+
+	err = ch.caddyManager.EnsureMainCaddyfile()
+	if err != nil {
 		return fmt.Errorf("ensure Caddyfile before sidecar restore: %w", err)
 	}
 
-	var restoreErrors []string
-	changed := false
-	for _, app := range apps {
-		if !app.IsDir() || validateAppName(app.Name()) != nil {
-			continue
-		}
-		appDir := filepath.Join(appsDir, app.Name())
-		current := filepath.Join(appDir, "current")
-		releaseDir, err := filepath.EvalSymlinks(current)
-		if err != nil {
-			continue
-		}
-		relative, err := filepath.Rel(filepath.Join(appDir, "releases"), releaseDir)
-		if err != nil || !filepath.IsLocal(relative) {
-			restoreErrors = append(restoreErrors, fmt.Sprintf("%s: current release is outside releases directory", app.Name()))
-			continue
-		}
-		meta, err := readMetadata(releaseDir)
-		if err != nil {
-			restoreErrors = append(restoreErrors, fmt.Sprintf("%s: read active release metadata: %v", app.Name(), err))
-			continue
-		}
-		if meta.GoSidecar == nil || !meta.GoSidecar.Enabled || meta.OutputMode == nextcore.OutputModeExport {
-			continue
-		}
-		portData, err := os.ReadFile(filepath.Join(releaseDir, ".nextdeploy", "node.port"))
-		if os.IsNotExist(err) {
-			portData, err = os.ReadFile(filepath.Join(appDir, "port"))
-		}
-		if err != nil {
-			restoreErrors = append(restoreErrors, fmt.Sprintf("%s: read Node.js port: %v", app.Name(), err))
-			continue
-		}
-		nodePort, err := strconv.Atoi(strings.TrimSpace(string(portData)))
-		if err != nil || nodePort < 1 || nodePort > 65535 {
-			restoreErrors = append(restoreErrors, fmt.Sprintf("%s: invalid Node.js port", app.Name()))
-			continue
-		}
-		sharedStaticDir := filepath.Join(appDir, "shared_static")
-		sidecarPort, err := ch.sidecarManager.Upsert(app.Name(), releaseDir, sharedStaticDir, nodePort, meta)
-		if err != nil {
-			log.Printf("[gosidecar] restore %s failed; configuring Node.js fallback: %v", app.Name(), err)
-		}
-		if err := ch.caddyManager.GenerateConfig(
-			app.Name(), Coalesce(meta.Domain, "localhost"), string(meta.OutputMode), nodePort,
-			releaseDir, meta.DetectedFeatures, meta.DistDir, meta.ExportDir, sidecarPort,
-		); err != nil {
-			if sidecarPort > 0 {
-				_ = ch.sidecarManager.Stop(app.Name())
-				if fallbackErr := ch.caddyManager.GenerateConfig(
-					app.Name(), Coalesce(meta.Domain, "localhost"), string(meta.OutputMode), nodePort,
-					releaseDir, meta.DetectedFeatures, meta.DistDir, meta.ExportDir, 0,
-				); fallbackErr == nil {
-					log.Printf("[gosidecar] restore %s Caddy fragment failed; installed Node.js-only config: %v", app.Name(), err)
-					changed = true
-					continue
-				}
-			}
-			restoreErrors = append(restoreErrors, fmt.Sprintf("%s: configure Caddy: %v", app.Name(), err))
-			continue
-		}
-		changed = true
-	}
-
+	changed, restoreErrors := ch.restoreAllSidecars(apps)
 	if changed {
-		if err := ch.caddyManager.Validate(); err != nil {
-			return fmt.Errorf("validate restored sidecar Caddy config: %w", err)
-		}
-		if err := ch.caddyManager.Reload(); err != nil {
-			return fmt.Errorf("reload restored sidecar Caddy config: %w", err)
+		err = ch.reloadRestoredSidecarCaddy()
+		if err != nil {
+			return err
 		}
 	}
+
 	if len(restoreErrors) > 0 {
-		return fmt.Errorf("sidecar restore warnings: %s", strings.Join(restoreErrors, "; "))
+		return fmt.Errorf("%w: %s", errSidecarRestoreWarnings, strings.Join(restoreErrors, "; "))
 	}
+
 	return nil
 }
 
-var allowedCommands = map[string]struct{}{
-	"setupCaddy":    {},
-	"stopdaemon":    {},
-	"restartDaemon": {},
-	"ship":          {},
-	"rollback":      {},
-	"secrets":       {},
-	"status":        {},
-	"logs":          {},
-	"destroy":       {},
-	"stop":          {},
-}
-
-func (ch *CommandHandler) ValidateCommand(cmd types.Command) error {
-	if _, ok := allowedCommands[cmd.Type]; !ok {
-		return fmt.Errorf("command not allowed: %s", cmd.Type)
+// ValidateCommand rejects any command type not on the allowlist.
+func (ch *CommandHandler) ValidateCommand(cmd wire.Command) error {
+	_, allowed := ch.commandHandlers()[cmd.Type]
+	if !allowed {
+		return fmt.Errorf("%w: %s", errCommandNotAllowed, cmd.Type)
 	}
+
 	return nil
 }
 
-// HandleCommand authorizes and dispatches one command. isLocal says the peer
-// arrived on the Unix socket, which the caller knows from WHICH listener
-// accepted it — the two transports have different identity models and must not
-// share one authz check.
-func (ch *CommandHandler) HandleCommand(cmd types.Command, clientIdentity string, isLocal bool) types.Response {
-	// 1. Rate Limiting
+// HandleCommand authorizes and dispatches one command. transport says which
+// listener accepted the peer, which the caller knows for certain — the two
+// transports have different identity models and must not share one authz
+// check.
+func (ch *CommandHandler) HandleCommand(
+	cmd wire.Command, clientIdentity string, transport PeerTransport,
+) wire.Response {
+	// 1. Rate Limiting.
 	if !ch.rateLimiter.Allow(clientIdentity) {
-		return types.Response{Success: false, Message: "rate limit exceeded"}
+		return commandHandlerFailure("rate limit exceeded")
 	}
 
 	// 2. IP allow-listing applies only to networked (TCP) peers. The Unix socket
@@ -231,66 +320,34 @@ func (ch *CommandHandler) HandleCommand(cmd types.Command, clientIdentity string
 	// and has no IP at all — running its identity through IsIPAllowed parsed to
 	// nil and returned false, so adding ip_whitelist to lock down TCP silently
 	// killed every local ship/rollback/status through the primary channel.
-	if !isLocal {
+	if transport != TransportUnix {
 		if !IsIPAllowed(clientIdentity, ch.config.IPWhitelist) {
-			return types.Response{Success: false, Message: "IP not whitelisted"}
+			return commandHandlerFailure("IP not whitelisted")
 		}
 	}
 
-	// 3. Signature Verification
-	// We marshal the type, args, timestamp and nonce to verify the signature.
-	// These four fields must match exactly what the client signed in client.go.
-	payload, _ := json.Marshal(map[string]interface{}{
-		"type":      cmd.Type,
-		"args":      cmd.Args,
-		"timestamp": cmd.Timestamp,
-		"nonce":     cmd.Nonce,
-	})
-	if !VerifySignature(payload, cmd.Signature, ch.config.SecuritySecret) {
-		return types.Response{Success: false, Message: "invalid command signature"}
+	// 3. Signature Verification.
+	payload, err := commandSignaturePayload(cmd)
+	if err != nil || !VerifySignature(payload, cmd.Signature, ch.config.SecuritySecret) {
+		return commandHandlerFailure("invalid command signature")
 	}
 
 	// 3b. Replay Protection: reject stale or already-seen commands. Because the
 	// timestamp and nonce are part of the signed payload above, an attacker
 	// cannot alter them without invalidating the signature.
-	if err := ch.replayGuard.Check(cmd.Timestamp, cmd.Nonce); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("replay protection: %v", err)}
+	err = ch.replayGuard.Check(cmd.Timestamp, cmd.Nonce)
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("replay protection: %v", err))
 	}
 
-	var resp types.Response
-	switch cmd.Type {
-	case "setupCaddy":
-		resp = ch.setUpCaddy(cmd.Args)
-	case "stopdaemon":
-		resp = ch.stopDaemon(cmd.Args)
-	case "restartDaemon":
-		resp = ch.restartDaemon(cmd.Args)
-	case "ship":
-		resp = ch.handleShip(cmd.Args)
-	case "rollback":
-		resp = ch.handleRollback(cmd.Args)
-	case "secrets":
-		resp = ch.handleSecrets(cmd.Args)
-	case "status":
-		resp = ch.handleStatus(cmd.Args)
-	case "logs":
-		resp = ch.handleLogs(cmd.Args)
-	case "destroy":
-		resp = ch.handleDestroy(cmd.Args)
-	case "stop":
-		resp = ch.handleStopApp(cmd.Args)
-	default:
-		resp = types.Response{
-			Success: false,
-			Message: fmt.Sprintf("unknown command: %s", cmd.Type),
-		}
-	}
+	resp := ch.dispatch(cmd)
 
-	// 4. Audit Logging
-	ch.auditLogger.Log(AuditEntry{
+	// 4. Audit Logging.
+	ch.auditLogger.Log(&AuditEntry{
+		Timestamp:      time.Time{}, // Log stamps the entry.
 		CommandType:    cmd.Type,
 		ClientIdentity: clientIdentity,
-		Result:         fmt.Sprintf("%v", resp.Success),
+		Result:         strconv.FormatBool(resp.Success),
 		ErrorDetails:   auditResponseDetails(cmd, resp),
 		Args:           sanitizeAuditArgs(cmd.Args),
 	})
@@ -298,266 +355,694 @@ func (ch *CommandHandler) HandleCommand(cmd types.Command, clientIdentity string
 	return resp
 }
 
-var redactedAuditArgKeys = map[string]struct{}{
-	"value":        {},
-	"dopplertoken": {},
-	"token":        {},
-	"secret":       {},
-	"password":     {},
-}
-
-func auditResponseDetails(cmd types.Command, resp types.Response) string {
-	if cmd.Type == "secrets" && resp.Success {
-		action, _ := StringArg(cmd.Args, "action")
-		switch action {
-		case "get":
-			return "secret value retrieved"
-		case "list":
-			return "secret keys listed"
-		}
-	}
-	return resp.Message
-}
-
-func sanitizeAuditArgs(args map[string]interface{}) map[string]interface{} {
-	if len(args) == 0 {
-		return nil
-	}
-	sanitized := make(map[string]interface{}, len(args))
-	for k, v := range args {
-		if _, redact := redactedAuditArgKeys[strings.ToLower(k)]; redact {
-			continue
-		}
-		sanitized[k] = v
-	}
-	return sanitized
-}
-
-func (ch *CommandHandler) stopDaemon(args map[string]interface{}) types.Response {
-	log.Println("Stopping daemon...")
-	ch.Shutdown()
-	return types.Response{Success: true, Message: "daemon stopped"}
-}
-
-func (ch *CommandHandler) restartDaemon(args map[string]interface{}) types.Response {
-	log.Println("Restarting daemon...")
-
-	execPath, err := os.Executable()
-	if err != nil {
-		return types.Response{
-			Success: false,
-			Message: fmt.Sprintf("failed to resolve executable path: %v", err),
-		}
-	}
-
-	// #nosec G204
-	cmd := exec.Command(execPath, "--foreground=true", "--config="+ch.config.ConfigPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		return types.Response{
-			Success: false,
-			Message: fmt.Sprintf("failed to start new daemon process: %v", err),
-		}
-	}
-
-	log.Printf("New daemon process started (pid %d), shutting down current...", cmd.Process.Pid)
-
-	// Minimal delay to let the new process bind the socket if necessary
-	time.Sleep(100 * time.Millisecond)
-	ch.Shutdown()
-
-	return types.Response{Success: true, Message: "daemon restarted"}
-}
-
-func (ch *CommandHandler) Shutdown() {
+// Shutdown sends SIGINT to the daemon's own process so the normal
+// signal-driven shutdown path runs.
+func (*CommandHandler) Shutdown() {
 	log.Println("Shutting down daemon...")
+
 	proc, err := os.FindProcess(os.Getpid())
 	if err != nil {
 		log.Printf("Failed to find own process: %v", err)
+
 		return
 	}
-	if err := proc.Signal(os.Interrupt); err != nil {
+
+	err = proc.Signal(os.Interrupt)
+	if err != nil {
 		log.Printf("Failed to send interrupt: %v", err)
 	}
 }
 
-func (ch *CommandHandler) setUpCaddy(args map[string]interface{}) types.Response {
-	setup, ok := args["setup"].(bool)
-	if !ok || !setup {
-		return types.Response{
-			Success: false,
-			Message: "setupCaddy requires 'setup: true'",
+// restoreAllSidecars restores every validly named app directory in apps.
+// changed reports whether any Caddy fragment was written; failures holds one
+// "app: error" entry per app that could not be restored.
+func (ch *CommandHandler) restoreAllSidecars(apps []os.DirEntry) (changed bool, failures []string) {
+	for _, app := range apps {
+		if !app.IsDir() || validateAppName(app.Name()) != nil {
+			continue
 		}
+
+		appChanged, restoreErr := ch.restoreAppSidecar(app.Name())
+		if restoreErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", app.Name(), restoreErr))
+		}
+
+		changed = changed || appChanged
 	}
 
-	homeDir, err := os.UserHomeDir()
+	return changed, failures
+}
+
+// reloadRestoredSidecarCaddy validates and reloads Caddy after sidecar restore
+// rewrote at least one fragment.
+func (ch *CommandHandler) reloadRestoredSidecarCaddy() error {
+	err := ch.caddyManager.Validate()
 	if err != nil {
-		return types.Response{
-			Success: false,
-			Message: fmt.Sprintf("failed to resolve home directory: %v", err),
-		}
+		return fmt.Errorf("validate restored sidecar Caddy config: %w", err)
 	}
-	caddyfilePath := filepath.Join(homeDir, "app", nextdeployDir, "caddy", "Caddyfile")
 
-	log.Printf("Reading Caddyfile from: %s", caddyfilePath)
-	// #nosec G304
-	caddyfileContent, err := os.ReadFile(caddyfilePath)
+	err = ch.caddyManager.Reload()
 	if err != nil {
-		return types.Response{
-			Success: false,
-			Message: fmt.Sprintf("failed to read Caddyfile at %s: %v", caddyfilePath, err),
+		return fmt.Errorf("reload restored sidecar Caddy config: %w", err)
+	}
+
+	return nil
+}
+
+// restoreAppSidecar restores one app's sidecar and Caddy fragment. changed
+// reports whether a Caddy fragment was written. An app with no active release,
+// or with the sidecar off, returns (false, nil).
+func (ch *CommandHandler) restoreAppSidecar(appName string) (changed bool, err error) {
+	appDir := filepath.Join(ch.dirs().apps, appName)
+
+	releaseDir, meta, err := activeSidecarRelease(appDir)
+	if err != nil || meta == nil {
+		return false, err
+	}
+
+	nodePort, err := readRestoredNodePort(appDir, releaseDir)
+	if err != nil {
+		return false, err
+	}
+
+	return ch.restoreSidecarRouting(appName, releaseDir, nodePort, meta)
+}
+
+// activeSidecarRelease returns the app's active release directory and its
+// metadata when that release runs the Go sidecar. With no active release, or
+// with the sidecar off, it returns a nil meta and a nil error. Only a missing
+// (or dangling) current link means "no active release". Any other failure to
+// resolve it, such as a permission error or a symlink loop, is returned so the
+// restore loop reports it with its cause instead of silently skipping the app.
+func activeSidecarRelease(appDir string) (releaseDir string, meta *nextcore.NextCorePayload, err error) {
+	releaseDir, err = filepath.EvalSymlinks(filepath.Join(appDir, "current"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, nil
+	}
+
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve active release: %w", err)
+	}
+
+	relative, err := filepath.Rel(filepath.Join(appDir, "releases"), releaseDir)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", nil, errRestoreReleaseOutsideReleases
+	}
+
+	meta, err = readMetadata(releaseDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("read active release metadata: %w", err)
+	}
+
+	if !restorableSidecar(meta) {
+		return "", nil, nil
+	}
+
+	return releaseDir, meta, nil
+}
+
+// restorableSidecar reports whether a release's metadata enables the Go
+// sidecar in an output mode that has a Node.js server behind it.
+func restorableSidecar(meta *nextcore.NextCorePayload) bool {
+	return meta.GoSidecar != nil && meta.GoSidecar.Enabled && meta.OutputMode != nextcore.OutputModeExport
+}
+
+// restoreSidecarRouting starts the sidecar for the active release and writes
+// its Caddy fragment. If the sidecar fails, or Caddy rejects the sidecar
+// fragment, it falls back to routing straight to Node.js.
+func (ch *CommandHandler) restoreSidecarRouting(
+	appName, releaseDir string, nodePort int, meta *nextcore.NextCorePayload,
+) (changed bool, err error) {
+	configure := func(sidecarPort int) error {
+		return ch.caddyManager.GenerateConfig(&AppSite{
+			AppName:     appName,
+			Domain:      Coalesce(meta.Domain, "localhost"),
+			OutputMode:  string(meta.OutputMode),
+			Port:        nodePort,
+			AppDir:      releaseDir,
+			Features:    meta.DetectedFeatures,
+			DistDir:     meta.DistDir,
+			ExportDir:   meta.ExportDir,
+			SidecarPort: sidecarPort,
+		})
+	}
+
+	sharedStaticDir := filepath.Join(ch.dirs().apps, appName, "shared_static")
+
+	sidecarPort, upsertErr := ch.sidecarManager.Upsert(appName, releaseDir, sharedStaticDir, nodePort, meta)
+	if upsertErr != nil {
+		log.Printf("[gosidecar] restore %s failed; configuring Node.js fallback: %v", appName, upsertErr)
+	}
+
+	configErr := configure(sidecarPort)
+	if configErr == nil {
+		return true, nil
+	}
+
+	if sidecarPort > 0 {
+		stopErr := ch.sidecarManager.Stop(appName)
+		if stopErr != nil {
+			log.Printf("[gosidecar] restore %s: failed to stop sidecar after Caddy error: %v", appName, stopErr)
+		}
+
+		if configure(0) == nil {
+			log.Printf("[gosidecar] restore %s Caddy fragment failed; installed Node.js-only config: %v", appName, configErr)
+
+			return true, nil
 		}
 	}
 
-	if err := os.WriteFile("/etc/caddy/Caddyfile", caddyfileContent, 0o600); err != nil {
-		return types.Response{
-			Success: false,
-			Message: fmt.Sprintf("failed to write /etc/caddy/Caddyfile: %v", err),
+	return false, fmt.Errorf("configure Caddy: %w", configErr)
+}
+
+// readRestoredNodePort reads the Node.js port saved with the release, falling
+// back to the app-level port file that releases from older daemons used.
+func readRestoredNodePort(appDir, releaseDir string) (int, error) {
+	portData, err := os.ReadFile(filepath.Clean(filepath.Join(releaseDir, nextdeployDir, "node.port")))
+	if os.IsNotExist(err) {
+		portData, err = os.ReadFile(filepath.Clean(filepath.Join(appDir, "port")))
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("read Node.js port: %w", err)
+	}
+
+	nodePort, err := strconv.Atoi(strings.TrimSpace(string(portData)))
+	if err != nil || nodePort < 1 || nodePort > maxTCPPort {
+		return 0, errRestoredNodePortInvalid
+	}
+
+	return nodePort, nil
+}
+
+// commandHandlers maps every allowed command type to its handler. It is the
+// single source of truth for both the allowlist and dispatch.
+func (ch *CommandHandler) commandHandlers() map[string]func(map[string]any) wire.Response {
+	return map[string]func(map[string]any) wire.Response{
+		commandTypeSetupCaddy:    ch.setUpCaddy,
+		commandTypeStopDaemon:    ch.stopDaemon,
+		commandTypeRestartDaemon: ch.restartDaemon,
+		commandTypeShip:          ch.handleShip,
+		commandTypeRollback:      ch.handleRollback,
+		commandTypeSecrets:       ch.handleSecrets,
+		commandTypeStatus:        ch.handleStatus,
+		commandTypeLogs:          ch.handleLogs,
+		commandTypeDestroy:       ch.handleDestroy,
+		commandTypeStop:          ch.handleStopApp,
+	}
+}
+
+// dispatch runs an already-authorized command.
+func (ch *CommandHandler) dispatch(cmd wire.Command) wire.Response {
+	handler, known := ch.commandHandlers()[cmd.Type]
+	if !known {
+		return commandHandlerFailure("unknown command: " + cmd.Type)
+	}
+
+	return handler(cmd.Args)
+}
+
+// commandSignaturePayload is the JSON the client signs: type, args, timestamp
+// and nonce. These four fields must match exactly what client.go signs.
+func commandSignaturePayload(cmd wire.Command) ([]byte, error) {
+	payload, err := json.Marshal(map[string]any{
+		"type":      cmd.Type,
+		"args":      cmd.Args,
+		"timestamp": cmd.Timestamp,
+		"nonce":     cmd.Nonce,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode signed command payload: %w", err)
+	}
+
+	return payload, nil
+}
+
+// commandHandlerFailure is a failed command response.
+func commandHandlerFailure(message string) wire.Response {
+	return wire.Response{Success: false, Message: message, Data: nil}
+}
+
+// commandHandlerSuccess is a successful command response with no data.
+func commandHandlerSuccess(message string) wire.Response {
+	return wire.Response{Success: true, Message: message, Data: nil}
+}
+
+// appOperationBusyMessage tells the operator another mutating operation holds
+// the app's lock.
+func appOperationBusyMessage(appName string) string {
+	return fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)
+}
+
+// requireAppNameArg returns the validated "appName" argument.
+func requireAppNameArg(args map[string]any) (string, error) {
+	appName, present := StringArg(args, "appName")
+	if !present {
+		return "", errMissingAppNameArg
+	}
+
+	err := validateAppName(appName)
+	if err != nil {
+		return "", err
+	}
+
+	return appName, nil
+}
+
+// isRedactedAuditArg reports whether an argument holds secret material that
+// must never reach the audit log. The match ignores case.
+func isRedactedAuditArg(key string) bool {
+	switch strings.ToLower(key) {
+	case "value", "dopplertoken", "token", "secret", "password":
+		return true
+	default:
+		return false
+	}
+}
+
+func auditResponseDetails(cmd wire.Command, resp wire.Response) string {
+	if cmd.Type == commandTypeSecrets && resp.Success {
+		action, _ := StringArg(cmd.Args, "action")
+		switch action {
+		case auditedSecretsActionGet:
+			return "secret value retrieved"
+		case auditedSecretsActionList:
+			return "secret keys listed"
+		default:
 		}
 	}
 
-	systemctl := resolveTool("systemctl")
-	if out, err := exec.Command("caddy", "reload", "--config", "/etc/caddy/Caddyfile").CombinedOutput(); err != nil {
-		log.Printf("caddy reload failed (%v: %s), attempting systemctl start...", err, string(out))
-		// #nosec G204
-		if out2, err2 := exec.Command(systemctl, "start", "caddy").CombinedOutput(); err2 != nil {
-			return types.Response{
-				Success: false,
-				Message: fmt.Sprintf("failed to start Caddy service: %v — %s", err2, string(out2)),
-			}
+	return resp.Message
+}
+
+func sanitizeAuditArgs(args map[string]any) map[string]any {
+	if len(args) == 0 {
+		return nil
+	}
+
+	sanitized := make(map[string]any, len(args))
+	for key, value := range args {
+		if isRedactedAuditArg(key) {
+			continue
 		}
+
+		sanitized[key] = value
+	}
+
+	return sanitized
+}
+
+func (ch *CommandHandler) stopDaemon(_ map[string]any) wire.Response {
+	log.Println("Stopping daemon...")
+	ch.Shutdown()
+
+	return commandHandlerSuccess("daemon stopped")
+}
+
+// daemonUnitName is the systemd unit prepare installs for the daemon.
+const daemonUnitName = "nextdeployd.service"
+
+// restartDaemon replaces the running daemon. Under systemd it asks systemd to
+// restart the unit; run by hand, it starts a replacement and stops this one.
+func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
+	log.Println("Restarting daemon...")
+
+	// systemd sets INVOCATION_ID in every service it starts.
+	if os.Getenv("INVOCATION_ID") != "" {
+		return ch.restartDaemonViaSystemd()
+	}
+
+	return ch.restartDaemonDetached()
+}
+
+// restartDaemonViaSystemd queues a restart of the daemon's unit. A replacement
+// spawned from here would share this unit's cgroup: when this process then
+// exits cleanly, systemd marks the unit stopped and kills the whole cgroup,
+// replacement included, and Restart=on-failure never brings it back. With
+// --no-block, systemctl returns at once and systemd itself stops and starts
+// the daemon after this reply is sent.
+func (ch *CommandHandler) restartDaemonViaSystemd() wire.Response {
+	restart := ch.restartUnit
+	if restart == nil {
+		restart = queueDaemonUnitRestart
+	}
+
+	err := restart(context.Background())
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to queue a restart of %s: %v", daemonUnitName, err))
+	}
+
+	return commandHandlerSuccess("daemon restart queued with systemd")
+}
+
+// queueDaemonUnitRestart runs `systemctl --no-block restart nextdeployd.service`.
+//
+//coverage:ignore restarts the host's real daemon; restartDaemonViaSystemd is tested with a fake.
+func queueDaemonUnitRestart(ctx context.Context) error {
+	out, err := exec.CommandContext(ctx, "systemctl", "--no-block", "restart", daemonUnitName).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl restart: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// restartDaemonDetached starts a replacement daemon, then stops this one.
+// For a daemon run by hand, outside systemd.
+func (ch *CommandHandler) restartDaemonDetached() wire.Response {
+	execPath, err := os.Executable()
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to resolve executable path: %v", err))
+	}
+
+	// The new daemon must outlive this request, so it gets a context that is never canceled.
+	// #nosec G204
+	cmd := exec.CommandContext(context.Background(), execPath, "--foreground=true", "--config="+ch.config.ConfigPath)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	err = cmd.Start()
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to start new daemon process: %v", err))
+	}
+
+	log.Printf("New daemon process started (pid %d), shutting down current...", cmd.Process.Pid)
+
+	// Reap the replacement if it exits while this process is still running,
+	// so it never lingers as a zombie, and say why it stopped.
+	go func() {
+		waitErr := cmd.Wait()
+		if waitErr != nil {
+			log.Printf("Replacement daemon (pid %d) exited: %v", cmd.Process.Pid, waitErr)
+		}
+	}()
+
+	// Minimal delay to let the new process bind the socket if necessary.
+	time.Sleep(daemonRestartGracePeriod)
+	ch.Shutdown()
+
+	return commandHandlerSuccess("daemon restarted")
+}
+
+func (*CommandHandler) setUpCaddy(args map[string]any) wire.Response {
+	setup, isBool := args["setup"].(bool)
+	if !isBool || !setup {
+		return commandHandlerFailure("setupCaddy requires 'setup: true'")
+	}
+
+	caddyfileContent, err := readOperatorCaddyfile()
+	if err != nil {
+		return commandHandlerFailure(err.Error())
+	}
+
+	// The destination is a fixed path. Only the content comes from the operator's own Caddyfile.
+	err = os.WriteFile(setupCaddyTargetPath, caddyfileContent, setupCaddyfileMode) // #nosec G703
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to write %s: %v", setupCaddyTargetPath, err))
+	}
+
+	err = reloadOrStartCaddy(context.Background(), "caddy", resolveTool("systemctl"))
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
 	log.Println("Caddy configured and running.")
-	return types.Response{Success: true, Message: "Caddy configured and running"}
+
+	return commandHandlerSuccess("Caddy configured and running")
 }
 
-func (ch *CommandHandler) handleShip(args map[string]any) types.Response {
-	// Auto-update check before processing deployment
-	// This ensures the daemon updates itself when a new version is available
+// readOperatorCaddyfile reads ~/app/.nextdeploy/caddy/Caddyfile, the file
+// setupCaddy installs.
+func readOperatorCaddyfile() ([]byte, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve home directory: %w", err)
+	}
+
+	caddyfilePath := filepath.Join(homeDir, "app", nextdeployDir, "caddy", "Caddyfile")
+
+	log.Printf("Reading Caddyfile from: %s", caddyfilePath)
+
+	content, err := os.ReadFile(filepath.Clean(caddyfilePath))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read Caddyfile at %s: %w", caddyfilePath, err)
+	}
+
+	return content, nil
+}
+
+// reloadOrStartCaddy reloads the running Caddy with the installed Caddyfile
+// and, if that fails, starts the Caddy service instead. caddyBin and
+// systemctlBin name the binaries to run.
+func reloadOrStartCaddy(ctx context.Context, caddyBin, systemctlBin string) error {
+	// #nosec G204 -- fixed binaries chosen by the daemon, constant arguments
+	out, err := exec.CommandContext(ctx, caddyBin, "reload", "--config", setupCaddyTargetPath).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+
+	log.Printf("caddy reload failed (%v: %s), attempting systemctl start...", err, string(out))
+
+	// #nosec G204
+	startOut, startErr := exec.CommandContext(ctx, systemctlBin, "start", "caddy").CombinedOutput()
+	if startErr != nil {
+		return fmt.Errorf("failed to start Caddy service: %w — %s", startErr, string(startOut))
+	}
+
+	return nil
+}
+
+// selfUpdateInBackground checks for a newer daemon on every ship so servers
+// pick up releases without a separate upgrade step. The returned channel is
+// closed when the check has finished; ship does not wait for it. A handler
+// without a selfUpdate func (one not built by NewCommandHandler) skips the
+// check.
+func (ch *CommandHandler) selfUpdateInBackground() <-chan struct{} {
+	done := make(chan struct{})
+	if ch.selfUpdate == nil {
+		close(done)
+
+		return done
+	}
+
 	go func() {
-		// INFO: this might be a bad idea but we will see
-		if err := updater.SelfUpdateDaemon(shared.Version); err != nil {
+		defer close(done)
+		// INFO: this might be a bad idea but we will see.
+		err := ch.selfUpdate(shared.Version)
+		if err != nil {
 			if !strings.Contains(err.Error(), "up to date") {
 				log.Printf("[ship] Warning: auto-update check failed: %v", err)
 			}
 		}
 	}()
 
-	tarballPath, ok := StringArg(args, "tarball")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'tarball' argument"}
+	return done
+}
+
+// removeFileBestEffort removes one file or symlink (never a tree) and logs any
+// failure other than the path already being gone.
+func removeFileBestEffort(logPrefix, path string) {
+	err := os.Remove(path)
+	if err != nil && !os.IsNotExist(err) {
+		log.Printf("%s Warning: failed to remove %s: %v", logPrefix, path, err)
+	}
+}
+
+// removeTreeBestEffort removes path and everything under it, logging failure.
+func removeTreeBestEffort(logPrefix, path string) {
+	err := os.RemoveAll(path)
+	if err != nil {
+		log.Printf("%s Warning: failed to remove %s: %v", logPrefix, path, err)
+	}
+}
+
+// installRelease moves the unpacked tree into releaseDir. If uploads and apps
+// are on different filesystems, it copies the tree instead.
+func installRelease(tmpDir, releaseDir string) error {
+	err := os.Rename(tmpDir, releaseDir)
+	if err == nil {
+		return nil
 	}
 
-	// Path sanitization
+	if !isCrossDevice(err) {
+		return fmt.Errorf("failed to move release: %w", err)
+	}
+
+	log.Print("[ship] Cross-device rename, falling back to copy...")
+
+	err = copyDir(tmpDir, releaseDir)
+	if err != nil {
+		return fmt.Errorf("failed to copy release: %w", err)
+	}
+
+	removeTreeBestEffort("[ship]", tmpDir)
+
+	return nil
+}
+
+// unpackUpload checks that the "tarball" arg is a file inside the uploads dir, then
+// extracts it into a fresh directory under the work tmp dir. The caller must remove
+// tmpDir. If extraction fails, unpackUpload removes it itself.
+func (ch *CommandHandler) unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
+	tarballPath, present := StringArg(args, "tarball")
+	if !present {
+		return "", "", errMissingTarballArg
+	}
+	// Require the separator: a bare prefix check would also accept a sibling
+	// directory such as /opt/nextdeploy/uploads-other.
 	tarballPath = filepath.Clean(tarballPath)
-	if !strings.HasPrefix(tarballPath, uploadsDir) {
-		return types.Response{Success: false, Message: "security error: tarball path must be within uploads directory"}
+	if !strings.HasPrefix(tarballPath, ch.dirs().uploads+string(filepath.Separator)) {
+		return "", "", errTarballOutsideUploads
 	}
 
 	log.Printf("[ship] Starting deployment from: %s", tarballPath)
 
-	// Ensure workTmpDir exists
-	if err := os.MkdirAll(workTmpDir, 0o750); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to ensure tmp dir: %v", err)}
+	err = os.MkdirAll(ch.dirs().workTmp, releaseDirMode)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to ensure tmp dir: %w", err)
 	}
 
-	tmpDir, err := os.MkdirTemp(workTmpDir, "unpack-*")
+	tmpDir, err = os.MkdirTemp(ch.dirs().workTmp, "unpack-*")
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to create temp dir in %s: %v", workTmpDir, err)}
+		return "", "", fmt.Errorf("failed to create temp dir in %s: %w", ch.dirs().workTmp, err)
 	}
+
+	log.Printf("[ship] Extracting to %s...", tmpDir)
+
+	err = shared.ExtractTarGz(tarballPath, tmpDir)
+	if err != nil {
+		removeTreeBestEffort("[ship]", tmpDir)
+
+		return "", "", fmt.Errorf("extraction failed: %w", err)
+	}
+
+	return tarballPath, tmpDir, nil
+}
+
+func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
+	ch.selfUpdateInBackground()
+
+	tarballPath, tmpDir, err := ch.unpackUpload(args)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
+	}
+
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
-			_ = os.RemoveAll(tmpDir)
+			removeTreeBestEffort("[ship]", tmpDir)
 		}
 	}()
 
-	log.Printf("[ship] Extracting to %s...", tmpDir)
-	if er := shared.ExtractTarGz(tarballPath, tmpDir); er != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("extraction failed: %v", err)}
-	}
-
 	meta, err := readMetadata(tmpDir)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("metadata error: %v", err)}
+		return commandHandlerFailure(fmt.Sprintf("metadata error: %v", err))
 	}
 
 	appName := Coalesce(meta.AppName, "default-app")
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+
+	err = validateAppName(appName)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
 	// Serialize mutating ops per app: a concurrent ship/rollback/destroy for the
 	// same app must not interleave symlink flips or port writes.
-	release, ok := ch.deployLocks.tryAcquire(appName)
-	if !ok {
-		return types.Response{Success: false, Message: fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)}
+	release, acquired := ch.deployLocks.tryAcquire(appName)
+	if !acquired {
+		return commandHandlerFailure(appOperationBusyMessage(appName))
 	}
 	defer release()
 
 	domain := Coalesce(meta.Domain, "localhost")
-	if err := validateDomain(domain); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+
+	err = validateDomain(domain)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
-	outputMode := string(meta.OutputMode)
+	log.Printf("[ship] App=%s domain=%s mode=%s pkg=%s", appName, domain, meta.OutputMode, meta.PackageManager)
 
-	log.Printf("[ship] App=%s domain=%s mode=%s pkg=%s", appName, domain, outputMode, meta.PackageManager)
+	releaseID := newShipReleaseID(time.Now(), meta.GitCommit)
 
-	// Release IDs are {unix-timestamp}-{shortSha}. The leading timestamp keeps
-	// lexicographic ordering aligned with chronological ordering (so the existing
-	// sort.Strings rollback walk still works), while the trailing short SHA gives
-	// a human-readable identity for operators and lets --toCommit lookups avoid
-	// reading every metadata.json. Falls back to "nogit" when the build had no
-	// git context (e.g. CI without a checkout).
-	timestamp := time.Now().Unix()
-	releaseID := fmt.Sprintf("%d-%s", timestamp, shortSha(meta.GitCommit))
-	releaseDir := filepath.Join(appsDir, appName, "releases", releaseID)
-
-	// #nosec G301 G703
-	if err := os.MkdirAll(filepath.Dir(releaseDir), 0o750); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to create releases dir: %v", err)}
+	releaseDir, err := ch.placeShipRelease(appName, releaseID, tmpDir)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
-	// Ensure the app directory is owned by nextdeploy
-	ch.ensureAppDirOwnership(appName)
-
-	log.Printf("[ship] Moving %s -> %s", tmpDir, releaseDir)
-	if err := os.Rename(tmpDir, releaseDir); err != nil {
-		if isCrossDevice(err) {
-			log.Printf("[ship] Cross-device rename, falling back to copy...")
-			if er := copyDir(tmpDir, releaseDir); er != nil {
-				return types.Response{Success: false, Message: fmt.Sprintf("failed to copy release: %v", err)}
-			}
-			_ = os.RemoveAll(tmpDir)
-		} else {
-			return types.Response{Success: false, Message: fmt.Sprintf("failed to move release: %v", err)}
-		}
-	}
 	cleanupTmp = false
 
-	// Fix permissions and ownership for the release directory
-	ch.ensureDirPermissions(releaseDir)
-
-	// Fingerprint the release BEFORE it runs, into a root-only directory the
-	// app can't write: `nextdeploy security check` compares against it to
-	// catch app files modified in place (webshells, backdoored node_modules).
-	// Best-effort: a failure here must not block a deploy.
-	if err := hostsec.WriteReleaseManifest(hostsec.DefaultIntegrityDir, appsDir, appName, releaseID, releaseDir); err != nil {
-		log.Printf("[ship] Warning: could not fingerprint release for tamper detection: %v", err)
-	}
+	ch.fingerprintShipRelease(hostsec.DefaultIntegrityDir, appName, releaseID, releaseDir)
 
 	dopplerToken, _ := StringArg(args, "dopplerToken")
+
 	log.Printf("[ship] %s extracted to %s, activating...", appName, releaseDir)
 
-	ctx := ReleaseContext{
+	return ch.activateRelease(newReleaseContext(appName, domain, releaseDir, releaseID, dopplerToken, tarballPath, meta))
+}
+
+// newShipReleaseID builds a release ID: {unix-timestamp}-{shortSha}. The
+// leading timestamp keeps lexicographic ordering aligned with chronological
+// ordering (so the existing sort.Strings rollback walk still works), while the
+// trailing short SHA gives a human-readable identity for operators and lets
+// --toCommit lookups avoid reading every metadata.json. Falls back to "nogit"
+// when the build had no git context (e.g. CI without a checkout).
+func newShipReleaseID(deployedAt time.Time, gitCommit string) string {
+	return fmt.Sprintf("%d-%s", deployedAt.Unix(), shortSha(gitCommit))
+}
+
+// placeShipRelease moves the unpacked upload in tmpDir to the app's releases
+// directory and fixes ownership and permissions. It returns the release
+// directory. On error, tmpDir may still exist and is the caller's to remove.
+func (ch *CommandHandler) placeShipRelease(appName, releaseID, tmpDir string) (string, error) {
+	releaseDir := filepath.Join(ch.dirs().apps, appName, "releases", releaseID)
+
+	// #nosec G301 G703
+	err := os.MkdirAll(filepath.Dir(releaseDir), releaseDirMode)
+	if err != nil {
+		return "", fmt.Errorf("failed to create releases dir: %w", err)
+	}
+
+	// Ensure the app directory is owned by nextdeploy.
+	ensureDirPermissions(filepath.Join(ch.dirs().apps, appName))
+
+	log.Printf("[ship] Moving %s -> %s", tmpDir, releaseDir)
+
+	err = installRelease(tmpDir, releaseDir)
+	if err != nil {
+		return "", err
+	}
+
+	// Fix permissions and ownership for the release directory.
+	ensureDirPermissions(releaseDir)
+
+	return releaseDir, nil
+}
+
+// fingerprintShipRelease fingerprints the release BEFORE it runs, into a
+// root-only directory the app can't write: `nextdeploy security check`
+// compares against it to catch app files modified in place (webshells,
+// backdoored node_modules). Best-effort: a failure here must not block a deploy.
+// integrityDir is hostsec.DefaultIntegrityDir outside tests.
+func (ch *CommandHandler) fingerprintShipRelease(integrityDir, appName, releaseID, releaseDir string) {
+	err := hostsec.WriteReleaseManifest(integrityDir, ch.dirs().apps, appName, releaseID, releaseDir)
+	if err != nil {
+		log.Printf("[ship] Warning: could not fingerprint release for tamper detection: %v", err)
+	}
+}
+
+// newReleaseContext describes a release on disk for activateRelease. Ship
+// passes the uploaded tarball so it is deleted after a successful activation;
+// rollback passes "".
+func newReleaseContext(
+	appName, domain, releaseDir, releaseID, dopplerToken, tarballPath string, meta *nextcore.NextCorePayload,
+) *ReleaseContext {
+	return &ReleaseContext{
 		AppName:          appName,
 		Domain:           domain,
 		ReleaseDir:       releaseDir,
 		ReleaseID:        releaseID,
-		OutputMode:       outputMode,
+		OutputMode:       string(meta.OutputMode),
 		DopplerToken:     dopplerToken,
 		PackageManager:   meta.PackageManager,
 		TarballPath:      tarballPath,
@@ -568,9 +1053,10 @@ func (ch *CommandHandler) handleShip(args map[string]any) types.Response {
 		HealthPath:       meta.HealthPath,
 		Metadata:         meta,
 	}
-	return ch.activateRelease(ctx)
 }
 
+// ReleaseContext describes one release to activate. ship builds it from a
+// fresh upload; rollback builds it from a release already on disk.
 type ReleaseContext struct {
 	AppName          string
 	Domain           string
@@ -588,341 +1074,640 @@ type ReleaseContext struct {
 	Metadata         *nextcore.NextCorePayload
 }
 
-func (ch *CommandHandler) activateRelease(ctx ReleaseContext) types.Response {
+// runtimeDriftWarningFormat streams a host runtime drift warning to the
+// operator's CLI through the daemon log.
+const runtimeDriftWarningFormat = "[drift] ⚠️  Host environment drift detected — %s. " +
+	"The artifact was compiled against a different runtime and may misbehave; " +
+	"re-prepare or rebuild if it crashes."
+
+func (ch *CommandHandler) activateRelease(ctx *ReleaseContext) wire.Response {
 	// Host runtime drift: records the baseline on first deploy; on later deploys
 	// warns loudly if Node/glibc/arch changed out from under the compiled
 	// artifact (e.g. an apt upgrade). Streams to the operator's CLI.
-	for _, w := range CheckRuntimeDrift(ch.stateManager) {
-		log.Printf("[drift] ⚠️  Host environment drift detected — %s. The artifact was compiled against a different runtime and may misbehave; re-prepare or rebuild if it crashes.", w)
+	for _, warning := range CheckRuntimeDrift(ch.stateManager) {
+		log.Printf(runtimeDriftWarningFormat, warning)
 	}
 
-	currentSymlink := filepath.Join(appsDir, ctx.AppName, "current")
-	appDir := filepath.Join(appsDir, ctx.AppName)
-	previousTarget, hadCurrent, err := readSymlinkTarget(currentSymlink)
+	activation, err := ch.newActivation(ctx)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to inspect current release link: %v", err)}
+		return commandHandlerFailure(err.Error())
 	}
-	previousReleaseDir := ""
-	if hadCurrent {
-		previousReleaseDir = previousTarget
-	}
-	previousPort := ch.stateManager.GetPort(ctx.AppName)
-	portFilePath := filepath.Join(appDir, "port")
-	previousPortFile, hadPortFile, err := readOptionalFile(portFilePath)
-	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to inspect current app port file: %v", err)}
-	}
-	var serviceName string
-	var serviceGenerated bool
-	var portAcquired int
-
-	// Port selection with persistence
-	port := previousPort
-	var cleanupPort func() error
-	if port == 0 || !isPortAvailable(port) {
-		p, closePort, er := findFreePort()
-		if er != nil {
-			return types.Response{Success: false, Message: fmt.Sprintf("failed to allocate port: %v", err)}
-		}
-		cleanupPort = closePort
-		portAcquired = p
-		port = p
-		ch.stateManager.SetPort(ctx.AppName, port)
-		if er := ch.stateManager.Save(); er != nil {
-			log.Printf("[activate] Warning: failed to save state: %v", err)
-		}
-		// Defer port cleanup in case of failure
-		defer func() {
-			if portAcquired != 0 && cleanupPort != nil {
-				_ = cleanupPort()
-			}
-		}()
-	}
-
-	log.Printf("[activate] Allocated port %d for release %s", port, ctx.ReleaseID)
-	sidecarPrepared := false
-	activationCommitted := false
-	pointerMoved := false
-	var oldFragment []byte
-	var hadOldFragment bool
-	fragmentChanged := false
+	// Defers run last-in first-out: undo first, then close any port
+	// reservation that is still open.
+	defer activation.freePortReservation()
 	defer func() {
-		if activationCommitted {
-			return
-		}
-		// The release pointer moves before Caddy does. If we bail out after
-		// that rename, put current back so a failed reload cannot leave the
-		// symlink naming a release Caddy is not serving.
-		if pointerMoved {
-			if linkErr := restoreSymlink(currentSymlink, previousTarget, hadCurrent); linkErr != nil {
-				log.Printf("[activate] failed to restore current symlink for %s: %v", ctx.AppName, linkErr)
-			}
-		}
-		if fragmentChanged {
-			if restoreErr := ch.rollbackCaddyActivation(ctx.AppName, oldFragment, hadOldFragment); restoreErr != nil {
-				log.Printf("[activate] failed to restore prior Caddy routing for %s: %v", ctx.AppName, restoreErr)
-			}
-		}
-		if sidecarPrepared {
-			if stopErr := ch.sidecarManager.StopRelease(ctx.AppName, ctx.ReleaseDir); stopErr != nil {
-				log.Printf("[gosidecar] failed to stop candidate sidecar for %s: %v", ctx.AppName, stopErr)
-			}
-		}
-		if serviceGenerated && serviceName != "" {
-			if removeErr := ch.processManager.RemoveService(serviceName); removeErr != nil {
-				log.Printf("[activate] failed to remove candidate service %s: %v", serviceName, removeErr)
-			}
-		}
-		ch.stateManager.SetPort(ctx.AppName, previousPort)
-		if saveErr := ch.stateManager.Save(); saveErr != nil {
-			log.Printf("[activate] failed to restore app port state for %s: %v", ctx.AppName, saveErr)
-		}
-		if restoreErr := restoreOptionalFile(portFilePath, previousPortFile, hadPortFile); restoreErr != nil {
-			log.Printf("[activate] failed to restore app port file for %s: %v", ctx.AppName, restoreErr)
+		if !activation.committed {
+			activation.undo()
 		}
 	}()
 
+	log.Printf("[activate] Allocated port %d for release %s", activation.port, ctx.ReleaseID)
+
+	steps := []func() error{activation.startCandidate, activation.prepareCandidate, activation.switchTraffic}
+	for _, step := range steps {
+		stepErr := step()
+		if stepErr != nil {
+			return commandHandlerFailure(stepErr.Error())
+		}
+	}
+
+	activation.committed = true
+
+	activation.retirePreviousRelease()
+
+	return commandHandlerSuccess(fmt.Sprintf("Successfully activated release %s for %s", ctx.ReleaseID, ctx.AppName))
+}
+
+// releaseActivation holds the state of one activation: what was live before
+// it started, the candidate's port, and which steps have run. If the
+// activation fails, undo uses that record to put things back.
+type releaseActivation struct {
+	ch  *CommandHandler
+	ctx *ReleaseContext
+
+	// What was live before this activation.
+	currentSymlink   string
+	portFilePath     string
+	previousTarget   string // "" when the app had no current release.
+	hadCurrent       bool
+	previousPort     int
+	previousPortFile []byte
+	hadPortFile      bool
+
+	port        int
+	releasePort func() error // closes our port reservation; nil once closed.
+
+	// Steps that have run, so undo knows what to revert.
+	serviceName      string
+	serviceGenerated bool
+	sidecarPort      int
+	sidecarStarted   bool
+	oldFragment      []byte
+	hadOldFragment   bool
+	fragmentChanged  bool
+	committed        bool
+}
+
+// newActivation records what is live now and reserves a port for the
+// candidate. It reuses the app's previous port when that port is still free.
+func (ch *CommandHandler) newActivation(ctx *ReleaseContext) (*releaseActivation, error) {
+	appDir := filepath.Join(ch.dirs().apps, ctx.AppName)
+	activation := &releaseActivation{
+		ch:               ch,
+		ctx:              ctx,
+		currentSymlink:   filepath.Join(appDir, "current"),
+		portFilePath:     filepath.Join(appDir, "port"),
+		previousTarget:   "",
+		hadCurrent:       false,
+		previousPort:     ch.stateManager.GetPort(ctx.AppName),
+		previousPortFile: nil,
+		hadPortFile:      false,
+		port:             0,
+		releasePort:      nil,
+		serviceName:      "",
+		serviceGenerated: false,
+		sidecarPort:      0,
+		sidecarStarted:   false,
+		oldFragment:      nil,
+		hadOldFragment:   false,
+		fragmentChanged:  false,
+		committed:        false,
+	}
+
+	var err error
+
+	activation.previousTarget, activation.hadCurrent, err = readSymlinkTarget(activation.currentSymlink)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect current release link: %w", err)
+	}
+
+	activation.previousPortFile, activation.hadPortFile, err = readOptionalFile(activation.portFilePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect current app port file: %w", err)
+	}
+
+	activation.port = activation.previousPort
+	if activation.port != 0 && isPortAvailable(activation.port) {
+		return activation, nil
+	}
+
+	port, release, err := findFreePort()
+	if err != nil {
+		return nil, fmt.Errorf("failed to allocate port: %w", err)
+	}
+
+	activation.port, activation.releasePort = port, release
+	ch.stateManager.SetPort(ctx.AppName, port)
+
+	err = ch.stateManager.Save()
+	if err != nil {
+		log.Printf("[activate] Warning: failed to save state: %v", err)
+	}
+
+	return activation, nil
+}
+
+// freePortReservation closes the listener holding the candidate's port, if
+// one is open. It is safe to call more than once.
+func (a *releaseActivation) freePortReservation() {
+	if a.releasePort == nil {
+		return
+	}
+
+	err := a.releasePort()
+	if err != nil {
+		log.Printf("[activate] Warning: failed to close reservation for port %d: %v", a.port, err)
+	}
+
+	a.releasePort = nil
+}
+
+// startCandidate renders secrets, installs and starts the release's systemd
+// unit, and waits for it to serve a non-5xx response.
+func (a *releaseActivation) startCandidate() error {
+	handler, ctx := a.ch, a.ctx
 	// Persisted secrets: render the store into this release's EnvironmentFile
 	// before the unit exists. Fail hard — starting a release without its known
 	// secrets is exactly the failure mode this prevents.
-	if er := ch.renderEnvFile(ctx.AppName, ctx.ReleaseDir, map[string]string{
-		"DOPPLER_TOKEN": ctx.DopplerToken,
-	}); er != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to render secrets env file: %v", err)}
+	overrides := map[string]string{"DOPPLER_TOKEN": ctx.DopplerToken}
+
+	err := handler.renderEnvFile(ctx.AppName, ctx.ReleaseDir, overrides)
+	if err != nil {
+		return fmt.Errorf("failed to render secrets env file: %w", err)
 	}
 
-	serviceName, serviceGenerated, err = ch.processManager.GenerateServiceFile(
-		ctx.AppName, ctx.ReleaseDir, ctx.OutputMode, ctx.DopplerToken, port, ctx.PackageManager, ctx.ReleaseID, ctx.Resources,
+	a.serviceName, a.serviceGenerated, err = handler.processManager.GenerateServiceFile(
+		ctx.AppName, ctx.ReleaseDir, ctx.OutputMode, ctx.DopplerToken, a.port,
+		ctx.PackageManager, ctx.ReleaseID, ctx.Resources,
 	)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to generate service file: %v", err)}
+		return fmt.Errorf("failed to generate service file: %w", err)
 	}
 
-	if serviceGenerated {
-		// Port release: we must close our listener BEFORE starting the service so it can bind to the port
-		if portAcquired != 0 && cleanupPort != nil {
-			log.Printf("[activate] Releasing reserved port %d before starting service", port)
-			_ = cleanupPort()
-			portAcquired = 0 // Mark as released
-		}
-
-		if er := ch.processManager.StartService(serviceName); er != nil {
-			_ = ch.processManager.RemoveService(serviceName)
-			return types.Response{Success: false, Message: fmt.Sprintf("failed to start service: %v", err)}
+	if a.serviceGenerated {
+		err = a.startCandidateService(handler.processManager)
+		if err != nil {
+			return err
 		}
 	}
 
-	log.Printf("[activate] Waiting for app to become healthy on port %d...", port)
-	if er := waitForHealthy(port, ctx.HealthPath, 5*time.Minute); er != nil {
-		log.Printf("[activate] Health check failed on port %d, cleaning up...", port)
-		return types.Response{Success: false, Message: fmt.Sprintf("health check failed after 5m: %v", err)}
+	log.Printf("[activate] Waiting for app to become healthy on port %d...", a.port)
+
+	err = waitForHealthy(a.port, ctx.HealthPath, candidateHealthTimeout)
+	if err != nil {
+		log.Printf("[activate] Health check failed on port %d, cleaning up...", a.port)
+
+		return fmt.Errorf("health check failed after 5m: %w", err)
+	}
+	// The healthy service owns the port now; close our listener if still open.
+	a.freePortReservation()
+
+	return nil
+}
+
+// candidateServiceRunner is the part of ProcessManager that starts a
+// candidate's systemd unit, so tests can stand in for systemctl.
+type candidateServiceRunner interface {
+	StartService(serviceName string) error
+	RemoveService(serviceName string) error
+}
+
+// startCandidateService starts the freshly generated unit. A unit that fails
+// to start is removed again.
+func (a *releaseActivation) startCandidateService(runner candidateServiceRunner) error {
+	// Our listener must close BEFORE the service starts, or it can't bind the port.
+	if a.releasePort != nil {
+		log.Printf("[activate] Releasing reserved port %d before starting service", a.port)
+		a.freePortReservation()
 	}
 
-	// Port is now in use by the healthy service - close our listener if it was still open
-	if portAcquired != 0 && cleanupPort != nil {
-		_ = cleanupPort()
-		portAcquired = 0 // Mark as released
+	err := runner.StartService(a.serviceName)
+	if err != nil {
+		removeErr := runner.RemoveService(a.serviceName)
+		if removeErr != nil {
+			log.Printf("[activate] failed to remove service %s after failed start: %v", a.serviceName, removeErr)
+		}
+
+		return fmt.Errorf("failed to start service: %w", err)
 	}
 
+	return nil
+}
+
+// prepareCandidate saves the candidate's port with its release, syncs its
+// static assets, and starts its Go sidecar if enabled.
+func (a *releaseActivation) prepareCandidate() error {
+	ctx := a.ctx
 	// Persist the candidate's port with its release. Startup can then recover
 	// the correct port even if the daemon restarts during the symlink handoff.
-	releaseStateDir := filepath.Join(ctx.ReleaseDir, ".nextdeploy")
-	if err := os.MkdirAll(releaseStateDir, 0o750); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to create release state directory: %v", err)}
-	}
-	if err := writeReleasePort(filepath.Join(releaseStateDir, "node.port"), port); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to persist candidate release port: %v", err)}
-	}
+	releaseStateDir := filepath.Join(ctx.ReleaseDir, nextdeployDir)
 
-	// Persistent Static Assets Sync
-	// We sync .next/static to a shared directory so old client sessions don't break when Caddy switches roots
-	sharedStaticDir := filepath.Join(appsDir, ctx.AppName, "shared_static")
-	sourceStaticDir := filepath.Join(ctx.ReleaseDir, ctx.DistDir, "static")
-	if _, err := os.Stat(sourceStaticDir); err == nil {
-		// #nosec G301 -- static assets dir is served by Caddy, needs group/other traversal
-		if err := os.MkdirAll(sharedStaticDir, 0o755); err != nil {
-			return types.Response{Success: false, Message: fmt.Sprintf("failed to create shared static directory: %v", err)}
-		} else {
-			// Use cp -R to copy assets, overwriting existing ones to ensure newest versions are served
-			cpPath := resolveTool("cp")
-			// #nosec G204
-			cmd := exec.Command(cpPath, "-R", sourceStaticDir+string(filepath.Separator)+".", sharedStaticDir)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return types.Response{Success: false, Message: fmt.Sprintf("failed to sync shared static assets: %v - %s", err, string(out))}
-			} else {
-				log.Printf("[activate] Synced static assets to %s", sharedStaticDir)
-				_ = exec.Command(resolveTool("chown"), "-R", "nextdeploy:nextdeploy", sharedStaticDir).Run()
-			}
-		}
-	}
-
-	sidecarPort := 0
-	sidecarEnabled := false
-	var sidecarConfig *config.GoSidecarConfig
-	if ctx.Metadata != nil {
-		sidecarConfig = ctx.Metadata.GoSidecar
-	}
-	if ctx.OutputMode != string(nextcore.OutputModeExport) && sidecarConfig != nil && sidecarConfig.Enabled {
-		sidecarEnabled = true
-		sidecarPort, err = ch.sidecarManager.Upsert(ctx.AppName, ctx.ReleaseDir, sharedStaticDir, port, ctx.Metadata)
-		if err != nil {
-			sidecarEnabled = false
-			log.Printf("[gosidecar] failed to start sidecar for %s release %s; continuing with Node.js fallback: %v", ctx.AppName, ctx.ReleaseID, err)
-		} else {
-			sidecarPrepared = true
-		}
-	}
-
-	if err := ch.caddyManager.EnsureMainCaddyfile(); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to update main Caddyfile: %v", err)}
-	}
-
-	oldFragment, hadOldFragment, err = ch.caddyManager.ReadConfigFragment(ctx.AppName)
+	err := os.MkdirAll(releaseStateDir, releaseDirMode)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to snapshot existing Caddy config: %v", err)}
-	}
-	if err := ch.caddyManager.GenerateConfig(ctx.AppName, ctx.Domain, ctx.OutputMode, port, ctx.ReleaseDir, ctx.DetectedFeatures, ctx.DistDir, ctx.ExportDir, sidecarPort); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to configure Caddy: %v", err)}
-	}
-	fragmentChanged = true
-
-	if err := ch.caddyManager.Validate(); err != nil {
-		rollbackErr := ch.rollbackCaddyActivation(ctx.AppName, oldFragment, hadOldFragment)
-		fragmentChanged = false
-		return types.Response{Success: false, Message: activationError("Caddy validation failed", err, rollbackErr)}
-	}
-	if err := ch.caddyManager.Reload(); err != nil {
-		rollbackErr := ch.rollbackCaddyActivation(ctx.AppName, oldFragment, hadOldFragment)
-		fragmentChanged = false
-		return types.Response{Success: false, Message: activationError("failed to reload Caddy", err, rollbackErr)}
+		return fmt.Errorf("failed to create release state directory: %w", err)
 	}
 
-	tmpSymlink := currentSymlink + ".tmp"
-	_ = os.Remove(tmpSymlink)
-	if err := os.Symlink(ctx.ReleaseDir, tmpSymlink); err != nil {
-		rollbackErr := ch.rollbackCaddyActivation(ctx.AppName, oldFragment, hadOldFragment)
-		fragmentChanged = false
-		return types.Response{Success: false, Message: activationError("failed to create candidate current symlink", err, rollbackErr)}
+	err = writeReleasePort(filepath.Join(releaseStateDir, "node.port"), a.port)
+	if err != nil {
+		return fmt.Errorf("failed to persist candidate release port: %w", err)
 	}
-	if err := os.Rename(tmpSymlink, currentSymlink); err != nil {
-		_ = os.Remove(tmpSymlink)
-		rollbackErr := ch.rollbackCaddyActivation(ctx.AppName, oldFragment, hadOldFragment)
-		fragmentChanged = false
-		return types.Response{Success: false, Message: activationError("failed to switch current symlink", err, rollbackErr)}
+
+	sharedStaticDir := filepath.Join(a.ch.dirs().apps, ctx.AppName, "shared_static")
+
+	err = syncSharedStatic(filepath.Join(ctx.ReleaseDir, ctx.DistDir, "static"), sharedStaticDir)
+	if err != nil {
+		return err
 	}
-	if err := writeReleasePort(portFilePath, port); err != nil {
-		linkErr := restoreSymlink(currentSymlink, previousTarget, hadCurrent)
-		rollbackErr := ch.rollbackCaddyActivation(ctx.AppName, oldFragment, hadOldFragment)
-		fragmentChanged = false
-		if linkErr != nil {
-			if rollbackErr != nil {
-				rollbackErr = fmt.Errorf("%v; restore current symlink: %w", rollbackErr, linkErr)
-			} else {
-				rollbackErr = fmt.Errorf("restore current symlink: %w", linkErr)
-			}
+
+	a.startSidecar(sharedStaticDir)
+
+	return nil
+}
+
+// startSidecar starts the release's Go sidecar when the metadata enables it.
+// If the sidecar fails to start, the release is served by Node.js alone.
+func (a *releaseActivation) startSidecar(sharedStaticDir string) {
+	ctx := a.ctx
+	if ctx.Metadata == nil || ctx.Metadata.GoSidecar == nil || !ctx.Metadata.GoSidecar.Enabled ||
+		ctx.OutputMode == string(nextcore.OutputModeExport) {
+		return
+	}
+
+	port, err := a.ch.sidecarManager.Upsert(ctx.AppName, ctx.ReleaseDir, sharedStaticDir, a.port, ctx.Metadata)
+	if err != nil {
+		log.Printf("[gosidecar] failed to start sidecar for %s release %s; continuing with Node.js fallback: %v",
+			ctx.AppName, ctx.ReleaseID, err)
+
+		return
+	}
+
+	a.sidecarPort, a.sidecarStarted = port, true
+}
+
+// switchTraffic points Caddy at the candidate, then flips `current` and the
+// app's port file. Caddy changes before the pointer, so if any step fails the
+// previous Caddy fragment is restored and the old release keeps serving.
+func (a *releaseActivation) switchTraffic() error {
+	err := a.routeCaddyToCandidate()
+	if err != nil {
+		return err
+	}
+
+	return a.pointCurrentAtCandidate()
+}
+
+// routeCaddyToCandidate snapshots the app's Caddy fragment, writes one for
+// the candidate, and validates and reloads Caddy.
+func (a *releaseActivation) routeCaddyToCandidate() error {
+	caddy, ctx := a.ch.caddyManager, a.ctx
+
+	err := caddy.EnsureMainCaddyfile()
+	if err != nil {
+		return fmt.Errorf("failed to update main Caddyfile: %w", err)
+	}
+
+	a.oldFragment, a.hadOldFragment, err = caddy.ReadConfigFragment(ctx.AppName)
+	if err != nil {
+		return fmt.Errorf("failed to snapshot existing Caddy config: %w", err)
+	}
+
+	err = caddy.GenerateConfig(&AppSite{
+		AppName:     ctx.AppName,
+		Domain:      ctx.Domain,
+		OutputMode:  ctx.OutputMode,
+		Port:        a.port,
+		AppDir:      ctx.ReleaseDir,
+		Features:    ctx.DetectedFeatures,
+		DistDir:     ctx.DistDir,
+		ExportDir:   ctx.ExportDir,
+		SidecarPort: a.sidecarPort,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to configure Caddy: %w", err)
+	}
+
+	a.fragmentChanged = true
+
+	err = caddy.Validate()
+	if err != nil {
+		return a.abortCaddy("Caddy validation failed", err, nil)
+	}
+
+	err = caddy.Reload()
+	if err != nil {
+		return a.abortCaddy("failed to reload Caddy", err, nil)
+	}
+
+	return nil
+}
+
+// pointCurrentAtCandidate atomically repoints `current` at the candidate and
+// records its port in the app's port file.
+func (a *releaseActivation) pointCurrentAtCandidate() error {
+	tmpSymlink := a.currentSymlink + ".tmp"
+
+	removeFileBestEffort("[activate]", tmpSymlink)
+
+	err := os.Symlink(a.ctx.ReleaseDir, tmpSymlink)
+	if err != nil {
+		return a.abortCaddy("failed to create candidate current symlink", err, nil)
+	}
+
+	err = os.Rename(tmpSymlink, a.currentSymlink)
+	if err != nil {
+		removeFileBestEffort("[activate]", tmpSymlink)
+
+		return a.abortCaddy("failed to switch current symlink", err, nil)
+	}
+	// The pointer has moved. If the port file can't follow, move it back
+	// before restoring Caddy.
+	err = writeReleasePort(a.portFilePath, a.port)
+	if err != nil {
+		linkErr := a.restoreCurrentSymlink()
+
+		return a.abortCaddy("failed to persist active app port", err, linkErr)
+	}
+
+	return nil
+}
+
+// abortCaddy restores the previous Caddy fragment at once, so the returned
+// error can say whether that worked. It clears fragmentChanged so undo does
+// not restore it a second time. linkErr is a failed symlink restore to
+// report alongside, or nil.
+func (a *releaseActivation) abortCaddy(action string, cause, linkErr error) error {
+	caddyErr := a.rollbackCaddy()
+	a.fragmentChanged = false
+
+	return activationFailure(action, cause, combineRollbackErrors(caddyErr, linkErr))
+}
+
+// combineRollbackErrors merges a failed Caddy restore and a failed symlink
+// restore into one error, or nil when both succeeded.
+func combineRollbackErrors(caddyErr, linkErr error) error {
+	switch {
+	case linkErr == nil:
+		return caddyErr
+	case caddyErr == nil:
+		return fmt.Errorf("restore current symlink: %w", linkErr)
+	default:
+		return fmt.Errorf("%w; restore current symlink: %w", caddyErr, linkErr)
+	}
+}
+
+// undo reverts the steps of a failed activation, newest first, so the
+// previous release keeps serving as before. Each revert is best-effort and
+// only logs its failure.
+func (a *releaseActivation) undo() {
+	handler, app := a.ch, a.ctx.AppName
+	if a.fragmentChanged {
+		err := a.rollbackCaddy()
+		if err != nil {
+			log.Printf("[activate] failed to restore prior Caddy routing for %s: %v", app, err)
 		}
-		return types.Response{Success: false, Message: activationError("failed to persist active app port", err, rollbackErr)}
 	}
-	activationCommitted = true
 
-	if hadCurrent && previousReleaseDir != ctx.ReleaseDir {
-		if err := ch.sidecarManager.StopRelease(ctx.AppName, previousReleaseDir); err != nil {
-			log.Printf("[gosidecar] failed to retire prior release %s for %s: %v", previousReleaseDir, ctx.AppName, err)
+	if a.sidecarStarted {
+		err := handler.sidecarManager.StopRelease(app, a.ctx.ReleaseDir)
+		if err != nil {
+			log.Printf("[gosidecar] failed to stop candidate sidecar for %s: %v", app, err)
 		}
 	}
-	if !sidecarEnabled {
-		if err := ch.sidecarManager.StopRelease(ctx.AppName, ctx.ReleaseDir); err != nil {
+
+	if a.serviceGenerated && a.serviceName != "" {
+		err := handler.processManager.RemoveService(a.serviceName)
+		if err != nil {
+			log.Printf("[activate] failed to remove candidate service %s: %v", a.serviceName, err)
+		}
+	}
+
+	handler.stateManager.SetPort(app, a.previousPort)
+
+	err := handler.stateManager.Save()
+	if err != nil {
+		log.Printf("[activate] failed to restore app port state for %s: %v", app, err)
+	}
+
+	err = a.restorePortFile()
+	if err != nil {
+		log.Printf("[activate] failed to restore app port file for %s: %v", app, err)
+	}
+}
+
+// restorePortFile puts the app's port file back as it was before the
+// activation: the old content, or no file at all.
+func (a *releaseActivation) restorePortFile() error {
+	if !a.hadPortFile {
+		return removeIfPresent(a.portFilePath)
+	}
+
+	return writeAtomicPort(a.portFilePath, a.previousPortFile)
+}
+
+// restoreCurrentSymlink points `current` back at the previous release, or
+// removes it when the app had no current release.
+func (a *releaseActivation) restoreCurrentSymlink() error {
+	if !a.hadCurrent {
+		return removeIfPresent(a.currentSymlink)
+	}
+
+	return replaceSymlink(a.currentSymlink, a.previousTarget)
+}
+
+// syncSharedStatic copies a release's static assets into the app's shared
+// static directory. Clients still on the old release keep loading their chunks
+// after Caddy switches roots. A release with no static directory is skipped.
+// Any other stat failure fails the step: skipping the sync would make old
+// clients' chunk loads fail after the switch, with nothing reported.
+func syncSharedStatic(sourceStaticDir, sharedStaticDir string) error {
+	_, err := os.Stat(sourceStaticDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("stat release static directory: %w", err)
+	}
+	// #nosec G301 -- static assets dir is served by Caddy, needs group/other traversal
+	err = os.MkdirAll(sharedStaticDir, sharedStaticDirMode)
+	if err != nil {
+		return fmt.Errorf("failed to create shared static directory: %w", err)
+	}
+	// cp -R overwrites existing files, so the newest versions are served.
+	ctx := context.Background()
+	source := sourceStaticDir + string(filepath.Separator) + "."
+	// #nosec G204 -- resolved system binary, paths built from validated app name
+	out, err := exec.CommandContext(ctx, resolveTool("cp"), "-R", source, sharedStaticDir).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to sync shared static assets: %w - %s", err, string(out))
+	}
+
+	log.Printf("[activate] Synced static assets to %s", sharedStaticDir)
+	// #nosec G204 -- resolved system binary, paths built from validated app name
+	chownOut, err := exec.CommandContext(ctx, resolveTool("chown"), "-R", "nextdeploy:nextdeploy", sharedStaticDir).
+		CombinedOutput()
+	if err != nil {
+		log.Printf("[activate] Warning: failed to chown %s: %v - %s", sharedStaticDir, err, string(chownOut))
+	}
+
+	return nil
+}
+
+// retirePreviousRelease runs after the new release is live. It stops the old
+// release's sidecar, removes stale units, prunes old releases and deletes the
+// upload. Each step is best-effort: the deploy has already succeeded.
+// previousTarget is empty on an app's first deploy. When the new release did
+// not start a sidecar, any sidecar still registered for it is stopped.
+func (a *releaseActivation) retirePreviousRelease() {
+	handler, ctx := a.ch, a.ctx
+
+	if a.previousTarget != "" && a.previousTarget != ctx.ReleaseDir {
+		err := handler.sidecarManager.StopRelease(ctx.AppName, a.previousTarget)
+		if err != nil {
+			log.Printf("[gosidecar] failed to retire prior release %s for %s: %v", a.previousTarget, ctx.AppName, err)
+		}
+	}
+
+	if !a.sidecarStarted {
+		err := handler.sidecarManager.StopRelease(ctx.AppName, ctx.ReleaseDir)
+		if err != nil {
 			log.Printf("[gosidecar] failed to stop disabled sidecar for %s release %s: %v", ctx.AppName, ctx.ReleaseID, err)
 		}
 	}
 
-	if services, err := ch.processManager.FindAppServices(ctx.AppName); err == nil {
-		for _, s := range services {
-			if s != serviceName {
-				log.Printf("[activate] Cleaning up old service: %s", s)
-				_ = ch.processManager.RemoveService(s)
-			}
-		}
-	}
-
-	if err := pruneReleases(ctx.AppName, 5); err != nil {
-		log.Printf("[activate] Warning: failed to prune releases: %v", err)
-	} else if err := pruneSharedStatic(ctx.AppName, 5); err != nil {
-		log.Printf("[activate] Warning: failed to prune shared static assets: %v", err)
-	}
+	handler.removeStaleServices(ctx.AppName, a.serviceName)
+	handler.pruneAppHistory(ctx.AppName)
 
 	if ctx.TarballPath != "" {
-		_ = os.Remove(ctx.TarballPath)
-	}
-
-	return types.Response{
-		Success: true,
-		Message: fmt.Sprintf("Successfully activated release %s for %s", ctx.ReleaseID, ctx.AppName),
+		removeFileBestEffort("[activate]", ctx.TarballPath)
 	}
 }
 
-func (ch *CommandHandler) rollbackCaddyActivation(appName string, previousFragment []byte, fragmentExisted bool) error {
-	if err := ch.caddyManager.RestoreConfigFragment(appName, previousFragment, fragmentExisted); err != nil {
+// removeStaleServices removes every unit of the app except keepService.
+func (ch *CommandHandler) removeStaleServices(appName, keepService string) {
+	services, err := ch.processManager.FindAppServices(appName)
+	if err != nil {
+		return
+	}
+
+	for _, service := range services {
+		if service == keepService {
+			continue
+		}
+
+		log.Printf("[activate] Cleaning up old service: %s", service)
+
+		removeErr := ch.processManager.RemoveService(service)
+		if removeErr != nil {
+			log.Printf("[activate] Warning: failed to remove old service %s: %v", service, removeErr)
+		}
+	}
+}
+
+// pruneAppHistory deletes releases beyond the retention window, then the
+// shared static files only those releases used.
+func (ch *CommandHandler) pruneAppHistory(appName string) {
+	err := ch.pruneReleases(appName, retainedReleaseCount)
+	if err != nil {
+		log.Printf("[activate] Warning: failed to prune releases: %v", err)
+
+		return
+	}
+
+	err = ch.pruneSharedStatic(appName, retainedReleaseCount)
+	if err != nil {
+		log.Printf("[activate] Warning: failed to prune shared static assets: %v", err)
+	}
+}
+
+// rollbackCaddy puts back the app's Caddy fragment as it was before this
+// activation, then validates and reloads Caddy.
+func (a *releaseActivation) rollbackCaddy() error {
+	err := a.restorePreviousFragment()
+	if err != nil {
 		return fmt.Errorf("restore previous fragment: %w", err)
 	}
-	if err := ch.caddyManager.Validate(); err != nil {
+
+	err = a.ch.caddyManager.Validate()
+	if err != nil {
 		return fmt.Errorf("validate restored fragment: %w", err)
 	}
-	if err := ch.caddyManager.Reload(); err != nil {
+
+	err = a.ch.caddyManager.Reload()
+	if err != nil {
 		return fmt.Errorf("reload restored fragment: %w", err)
 	}
+
 	return nil
 }
 
-func activationError(action string, err, rollbackErr error) string {
-	message := fmt.Sprintf("%s: %v", action, err)
-	if rollbackErr != nil {
-		message += fmt.Sprintf("; rollback failed: %v", rollbackErr)
+// restorePreviousFragment re-commits the fragment captured before this
+// activation, or removes the app's fragment when it had none.
+func (a *releaseActivation) restorePreviousFragment() error {
+	if !a.hadOldFragment {
+		return a.ch.caddyManager.RemoveConfig(a.ctx.AppName)
 	}
-	return message
+
+	return a.ch.caddyManager.RestoreConfigFragment(a.ctx.AppName, a.oldFragment)
 }
 
-func readSymlinkTarget(path string) (string, bool, error) {
-	target, err := os.Readlink(path)
+// activationFailure reports a failed activation step and, when restoring the
+// previous state also failed, that failure too. Both errors stay wrapped.
+func activationFailure(action string, cause, rollbackErr error) error {
+	if rollbackErr == nil {
+		return fmt.Errorf("%s: %w", action, cause)
+	}
+
+	return fmt.Errorf("%s: %w; rollback failed: %w", action, cause, rollbackErr)
+}
+
+func readSymlinkTarget(path string) (target string, exists bool, err error) {
+	target, err = os.Readlink(path)
 	if os.IsNotExist(err) {
 		return "", false, nil
 	}
+
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("read symlink %s: %w", path, err)
 	}
+
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	target, err = filepath.Abs(target)
+
+	absolute, err := filepath.Abs(target)
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("resolve symlink target %s: %w", target, err)
 	}
-	return filepath.Clean(target), true, nil
+
+	return filepath.Clean(absolute), true, nil
 }
 
-func readOptionalFile(path string) ([]byte, bool, error) {
-	data, err := os.ReadFile(path)
+func readOptionalFile(path string) (content []byte, exists bool, err error) {
+	data, err := os.ReadFile(filepath.Clean(path))
 	if os.IsNotExist(err) {
 		return nil, false, nil
 	}
+
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
 	}
+
 	return data, true, nil
 }
 
-func restoreOptionalFile(path string, content []byte, existed bool) error {
-	if !existed {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
+// removeIfPresent removes path, treating an already missing path as success.
+func removeIfPresent(path string) error {
+	err := os.Remove(path)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove %s: %w", path, err)
 	}
-	return writeAtomicPort(path, content)
+
+	return nil
 }
 
 func writeReleasePort(path string, port int) error {
-	return writeAtomicPort(path, []byte(fmt.Sprintf("%d\n", port)))
+	return writeAtomicPort(path, fmt.Appendf(nil, "%d\n", port))
 }
 
 func writeAtomicPort(path string, content []byte) error {
@@ -930,138 +1715,172 @@ func writeAtomicPort(path string, content []byte) error {
 	if err != nil {
 		return fmt.Errorf("create temporary port file: %w", err)
 	}
+
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("set restored port file permissions: %w", err)
+	// After a successful rename tmpPath is gone, so this only cleans up failures.
+	defer removeFileBestEffort("[activate]", tmpPath)
+
+	err = tmp.Chmod(portFileMode)
+	if err != nil {
+		return closeFileAfterError(tmp, fmt.Errorf("set restored port file permissions: %w", err))
 	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write restored port file: %w", err)
+
+	_, err = tmp.Write(content)
+	if err != nil {
+		return closeFileAfterError(tmp, fmt.Errorf("write restored port file: %w", err))
 	}
-	if err := tmp.Close(); err != nil {
+
+	err = tmp.Close()
+	if err != nil {
 		return fmt.Errorf("close restored port file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+
+	err = os.Rename(tmpPath, path)
+	if err != nil {
 		return fmt.Errorf("restore port file: %w", err)
 	}
+
 	return nil
 }
 
-func restoreSymlink(path, target string, existed bool) error {
-	if !existed {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
+// closeFileAfterError closes file after cause made the caller give up on it,
+// returning cause joined with any close failure.
+func closeFileAfterError(file *os.File, cause error) error {
+	closeErr := file.Close()
+	if closeErr != nil {
+		return errors.Join(cause, fmt.Errorf("close %s: %w", file.Name(), closeErr))
 	}
+
+	return cause
+}
+
+// replaceSymlink atomically points the symlink at path to target.
+func replaceSymlink(path, target string) error {
 	tmp := path + ".rollback"
-	_ = os.Remove(tmp)
-	if err := os.Symlink(target, tmp); err != nil {
+
+	removeFileBestEffort("[rollback]", tmp)
+
+	err := os.Symlink(target, tmp)
+	if err != nil {
 		return fmt.Errorf("create rollback symlink: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+
+	err = os.Rename(tmp, path)
+	if err != nil {
+		removeFileBestEffort("[rollback]", tmp)
+
 		return fmt.Errorf("restore current symlink: %w", err)
 	}
+
 	return nil
 }
 
-func (ch *CommandHandler) handleRollback(args map[string]interface{}) types.Response {
-	appName, ok := StringArg(args, "appName")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'appName' argument"}
-	}
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
+	appName, err := requireAppNameArg(args)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
-	release, ok := ch.deployLocks.tryAcquire(appName)
-	if !ok {
-		return types.Response{Success: false, Message: fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)}
+	release, acquired := ch.deployLocks.tryAcquire(appName)
+	if !acquired {
+		return commandHandlerFailure(appOperationBusyMessage(appName))
 	}
 	defer release()
 
-	// Optional rollback selectors. JSON-over-socket decodes numbers as float64.
-	steps := 1
-	if v, ok := args["steps"].(float64); ok && v > 0 {
-		steps = int(v)
-	}
-	toCommit, _ := StringArg(args, "toCommit")
-	if toCommit != "" && steps != 1 {
-		return types.Response{Success: false, Message: "--toCommit and --steps are mutually exclusive"}
+	steps, toCommit, err := rollbackSelectors(args)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
-	releasesDir := filepath.Join(appsDir, appName, "releases")
+	releasesDir := filepath.Join(ch.dirs().apps, appName, "releases")
+
+	previousReleaseID, err := pickRollbackRelease(releasesDir, steps, toCommit)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
+	}
+
+	previousReleaseDir := filepath.Join(releasesDir, previousReleaseID)
+
+	meta, err := readMetadata(previousReleaseDir)
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to read metadata of previous release: %v", err))
+	}
+
+	dopplerToken, _ := StringArg(args, "dopplerToken")
+
+	log.Printf("[rollback] Reverting %s to release %s", appName, previousReleaseID)
+
+	ctx := newReleaseContext(
+		appName, Coalesce(meta.Domain, "localhost"), previousReleaseDir, previousReleaseID, dopplerToken, "", meta,
+	)
+
+	return ch.activateRelease(ctx)
+}
+
+// rollbackSelectors reads the optional "steps" and "toCommit" arguments.
+// JSON-over-socket decodes numbers as float64; a missing or non-positive
+// steps means one step back.
+func rollbackSelectors(args map[string]any) (steps int, toCommit string, err error) {
+	steps = 1
+	if requested, isNumber := args["steps"].(float64); isNumber && requested > 0 {
+		steps = int(requested)
+	}
+
+	toCommit, _ = StringArg(args, "toCommit")
+	if toCommit != "" && steps != 1 {
+		return 0, "", errRollbackSelectorsExclusive
+	}
+
+	return steps, toCommit, nil
+}
+
+// pickRollbackRelease lists the release directories under releasesDir and
+// returns the ID to roll back to.
+func pickRollbackRelease(releasesDir string, steps int, toCommit string) (string, error) {
 	entries, err := os.ReadDir(releasesDir)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to read releases: %v", err)}
+		return "", fmt.Errorf("failed to read releases: %w", err)
 	}
 
-	var releases []string
-	for _, e := range entries {
-		if e.IsDir() {
-			releases = append(releases, e.Name())
-		}
-	}
-
-	if len(releases) < 2 {
-		return types.Response{Success: false, Message: "not enough releases to rollback"}
+	releases := releaseDirNames(entries)
+	if len(releases) < minReleasesForRollback {
+		return "", errNotEnoughReleases
 	}
 
 	// Lex sort works because releaseID is {unix-ts}-{shortSha}; the timestamp
 	// prefix preserves chronological order. Legacy bare-timestamp release dirs
 	// from older daemon versions still sort correctly because they share the
 	// same numeric leading segment.
-	sort.Strings(releases)
+	slices.Sort(releases)
 
-	previousReleaseID, err := resolveRollbackTarget(releasesDir, releases, steps, toCommit)
-	if err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+	return resolveRollbackTarget(releasesDir, releases, steps, toCommit)
+}
+
+// releaseDirNames returns the names of the directories among entries.
+func releaseDirNames(entries []os.DirEntry) []string {
+	var names []string
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
 	}
-	previousReleaseDir := filepath.Join(releasesDir, previousReleaseID)
 
-	meta, err := readMetadata(previousReleaseDir)
-	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to read metadata of previous release: %v", err)}
-	}
-
-	domain := Coalesce(meta.Domain, "localhost")
-	outputMode := string(meta.OutputMode)
-	dopplerToken, _ := StringArg(args, "dopplerToken")
-
-	log.Printf("[rollback] Reverting %s to release %s", appName, previousReleaseID)
-
-	ctx := ReleaseContext{
-		AppName:          appName,
-		Domain:           domain,
-		ReleaseDir:       previousReleaseDir,
-		ReleaseID:        previousReleaseID,
-		OutputMode:       outputMode,
-		DopplerToken:     dopplerToken,
-		PackageManager:   meta.PackageManager,
-		TarballPath:      "",
-		DetectedFeatures: meta.DetectedFeatures,
-		DistDir:          meta.DistDir,
-		ExportDir:        meta.ExportDir,
-		Resources:        meta.Resources,
-		HealthPath:       meta.HealthPath,
-		Metadata:         meta,
-	}
-	return ch.activateRelease(ctx)
+	return names
 }
 
 // shortSha returns a 7-char prefix of a git commit hash, or "nogit" when the
 // commit is unavailable. Kept identical in spirit to the AWS-side helper so
 // release identifiers are consistent across deploy targets.
 func shortSha(full string) string {
-	if len(full) >= 7 {
-		return full[:7]
+	if len(full) >= releaseShortShaLength {
+		return full[:releaseShortShaLength]
 	}
+
 	if full == "" {
 		return "nogit"
 	}
+
 	return full
 }
 
@@ -1076,41 +1895,57 @@ func shortSha(full string) string {
 //   - steps (default 1): returns the entry `steps` positions before the active
 //     one. Errors if `steps` exceeds available history.
 func resolveRollbackTarget(releasesDir string, releases []string, steps int, toCommit string) (string, error) {
-	if len(releases) < 2 {
-		return "", fmt.Errorf("not enough releases to rollback (found %d, need at least 2)", len(releases))
+	if len(releases) < minReleasesForRollback {
+		return "", fmt.Errorf("%w (found %d, need at least 2)", errNotEnoughReleases, len(releases))
 	}
 
 	if toCommit != "" {
-		needle := strings.ToLower(strings.TrimSpace(toCommit))
-		// Walk newest-first, skipping the active deployment (last entry).
-		for i := len(releases) - 2; i >= 0; i-- {
-			id := releases[i]
-			// Fast path: releaseID is "{ts}-{shortSha}" since the rename, so a
-			// suffix prefix-match avoids touching disk.
-			if dash := strings.LastIndex(id, "-"); dash >= 0 {
-				if strings.HasPrefix(strings.ToLower(id[dash+1:]), needle) {
-					return id, nil
-				}
-			}
-			// Fallback: legacy bare-timestamp releases — read metadata.json.
-			meta, err := readMetadata(filepath.Join(releasesDir, id))
-			if err == nil && strings.HasPrefix(strings.ToLower(meta.GitCommit), needle) {
-				return id, nil
-			}
-		}
-		return "", fmt.Errorf("commit %q not found in release history (retention window may have pruned it)", toCommit)
+		return findReleaseByCommit(releasesDir, releases, toCommit)
 	}
 
 	if steps <= 0 {
 		steps = 1
 	}
+
 	if len(releases) < steps+1 {
-		return "", fmt.Errorf("not enough releases to rollback %d step(s) (found %d, need at least %d)", steps, len(releases), steps+1)
+		return "", fmt.Errorf("%w %d step(s) (found %d, need at least %d)",
+			errNotEnoughReleases, steps, len(releases), steps+1)
 	}
+
 	return releases[len(releases)-1-steps], nil
 }
 
-// ExtractTarGz is now handled universally by shared.ExtractTarGz
+// findReleaseByCommit walks releases newest-first, skipping the active
+// deployment (last entry), and returns the first one built from toCommit.
+func findReleaseByCommit(releasesDir string, releases []string, toCommit string) (string, error) {
+	needle := strings.ToLower(strings.TrimSpace(toCommit))
+
+	for _, releaseID := range slices.Backward(releases[:len(releases)-1]) {
+		if releaseMatchesCommit(releasesDir, releaseID, needle) {
+			return releaseID, nil
+		}
+	}
+
+	return "", fmt.Errorf("commit %q %w", toCommit, errRollbackCommitNotFound)
+}
+
+// releaseMatchesCommit reports whether a release was built from a commit
+// whose SHA starts with needle (lower-case). Fast path: releaseID is
+// "{ts}-{shortSha}", so a suffix match avoids touching disk. Fallback: legacy
+// bare-timestamp releases are checked through their metadata.json.
+func releaseMatchesCommit(releasesDir, releaseID, needle string) bool {
+	if dash := strings.LastIndex(releaseID, "-"); dash >= 0 {
+		if strings.HasPrefix(strings.ToLower(releaseID[dash+1:]), needle) {
+			return true
+		}
+	}
+
+	meta, err := readMetadata(filepath.Join(releasesDir, releaseID))
+
+	return err == nil && strings.HasPrefix(strings.ToLower(meta.GitCommit), needle)
+}
+
+// ExtractTarGz is now handled universally by shared.ExtractTarGz.
 
 func readMetadata(unpackDir string) (*nextcore.NextCorePayload, error) {
 	candidates := []string{
@@ -1118,36 +1953,117 @@ func readMetadata(unpackDir string) (*nextcore.NextCorePayload, error) {
 		filepath.Join(unpackDir, "metadata.json"),
 	}
 	for _, path := range candidates {
-		// #nosec G304
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			continue
 		}
+
 		var meta nextcore.NextCorePayload
-		if err := json.Unmarshal(data, &meta); err != nil {
+
+		err = json.Unmarshal(data, &meta)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
+
 		return &meta, nil
 	}
-	return nil, fmt.Errorf("metadata.json not found in tarball (checked %v)", candidates)
+
+	return nil, fmt.Errorf("%w (checked %v)", errReleaseMetadataNotFound, candidates)
 }
 
+// isPortAvailable reports whether a loopback listener can bind port right now.
 func isPortAvailable(port int) bool {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(context.Background(), "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return false
 	}
-	_ = ln.Close()
-	return true
+
+	// A listener that will not close may still hold the port: treat it as taken.
+	return listener.Close() == nil
 }
 
-func findFreePort() (int, func() error, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+// findFreePort reserves a loopback port. The caller holds the listener open,
+// so no one else can take the port, until it calls release.
+func findFreePort() (port int, release func() error, err error) {
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to find free port: %w", err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	return port, ln.Close, nil
+
+	addr, isTCP := listener.Addr().(*net.TCPAddr)
+	if !isTCP {
+		addrErr := fmt.Errorf("%w %T", errUnexpectedListenerAddr, listener.Addr())
+
+		closeErr := listener.Close()
+		if closeErr != nil {
+			return 0, nil, errors.Join(addrErr, fmt.Errorf("close listener: %w", closeErr))
+		}
+
+		return 0, nil, addrErr
+	}
+
+	return addr.Port, listener.Close, nil
+}
+
+// healthProbe checks one candidate release over loopback: a TCP dial, then an
+// HTTP GET that must answer with a status below 500.
+type healthProbe struct {
+	addr   string
+	url    string
+	dialer *net.Dialer
+	client *http.Client
+	req    *http.Request
+}
+
+// healthy runs one probe and reports whether the app served a non-5xx response.
+func (probe *healthProbe) healthy(ctx context.Context) bool {
+	// Gate 1: TCP dial — cheap liveness while the process is still binding.
+	conn, err := probe.dialer.DialContext(ctx, "tcp", probe.addr)
+	if err != nil {
+		return false
+	}
+
+	closeErr := conn.Close()
+	if closeErr != nil {
+		log.Printf("[activate] Warning: closing health probe connection to %s: %v", probe.addr, closeErr)
+	}
+
+	// Gate 2: HTTP probe — require the app to actually serve a non-5xx
+	// response before we consider it healthy.
+	resp, err := probe.client.Do(probe.req)
+	if err != nil {
+		return false
+	}
+
+	closeErr = resp.Body.Close()
+	if closeErr != nil {
+		log.Printf("[activate] Warning: closing health probe response from %s: %v", probe.url, closeErr)
+	}
+
+	if resp.StatusCode < http.StatusInternalServerError {
+		return true
+	}
+
+	log.Printf("[activate] %s returned %d, still waiting for a healthy response...", probe.url, resp.StatusCode)
+
+	return false
+}
+
+// normalizeHealthPath returns healthPath as an absolute URL path, "/" if empty.
+func normalizeHealthPath(healthPath string) string {
+	if healthPath == "" {
+		return "/"
+	}
+
+	if !strings.HasPrefix(healthPath, "/") {
+		return "/" + healthPath
+	}
+
+	return healthPath
 }
 
 // waitForHealthy gates the cutover. It first waits for the port to accept a TCP
@@ -1157,54 +2073,51 @@ func findFreePort() (int, func() error, error) {
 // broken ISR) — the HTTP probe stops the daemon from flipping `current` onto a
 // release that is "up" but serving errors. healthPath defaults to "/".
 func waitForHealthy(port int, healthPath string, timeout time.Duration) error {
-	if healthPath == "" {
-		healthPath = "/"
-	}
-	if !strings.HasPrefix(healthPath, "/") {
-		healthPath = "/" + healthPath
-	}
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	url := fmt.Sprintf("http://%s%s", addr, healthPath)
-	deadline := time.Now().Add(timeout)
+	probeURL := (&url.URL{Scheme: healthProbeScheme, Host: addr}).String() + normalizeHealthPath(healthPath)
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	backoff := 100 * time.Millisecond
-	maxBackoff := 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 
-	for time.Now().Before(deadline) {
-		// Gate 1: TCP dial — cheap liveness while the process is still binding.
-		conn, err := net.DialTimeout("tcp", addr, 1*time.Second)
-		if err == nil {
-			_ = conn.Close()
-
-			// Gate 2: HTTP probe — require the app to actually serve a non-5xx
-			// response before we consider it healthy.
-			resp, herr := client.Get(url)
-			if herr == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode < 500 {
-					return nil
-				}
-				log.Printf("[activate] %s returned %d, still waiting for a healthy response...", url, resp.StatusCode)
-			}
-		}
-
-		time.Sleep(backoff)
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, http.NoBody)
+	if err != nil {
+		return fmt.Errorf("build health check request for %s: %w", probeURL, err)
 	}
-	return fmt.Errorf("app did not become healthy on %s within %s", url, timeout)
+
+	probe := &healthProbe{
+		addr:   addr,
+		url:    probeURL,
+		dialer: &net.Dialer{Timeout: healthProbeDialTimeout},
+		client: &http.Client{Timeout: healthProbeRequestTimeout},
+		req:    req,
+	}
+	backoff := healthProbeInitialBackoff
+
+	for ctx.Err() == nil {
+		if probe.healthy(ctx) {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+
+		backoff = min(backoff*healthProbeBackoffFactor, healthProbeMaxBackoff)
+	}
+
+	return fmt.Errorf("%w on %s within %s", errAppNotHealthy, probeURL, timeout)
 }
 
-func pruneReleases(appName string, keep int) error {
-	releasesDir := filepath.Join(appsDir, appName, "releases")
+func (ch *CommandHandler) pruneReleases(appName string, keep int) error {
+	releasesDir := filepath.Join(ch.dirs().apps, appName, "releases")
+
 	entries, err := os.ReadDir(releasesDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
+
 		return fmt.Errorf("read releases dir: %w", err)
 	}
 
@@ -1212,142 +2125,229 @@ func pruneReleases(appName string, keep int) error {
 	// returns lexically-sorted names, but relying on that ordering is brittle:
 	// a single non-conforming dir name (legacy bare-timestamp, manual dir) could
 	// otherwise prune the wrong release. The release-ID scheme {unix-ts}-{sha}
-	// makes lexical order == chronological order, so sort.Strings is canonical —
+	// makes lexical order == chronological order, so sorting is canonical —
 	// mirroring the explicit sort in handleRollback.
-	var names []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			names = append(names, entry.Name())
+	for _, name := range releasesToPrune(releaseDirNames(entries), keep) {
+		path := filepath.Join(releasesDir, name)
+		log.Printf("[prune] Removing old release: %s", path)
+
+		removeErr := os.RemoveAll(path)
+		if removeErr != nil {
+			log.Printf("[prune] Warning: failed to remove %s: %v", path, removeErr)
 		}
 	}
 
-	for _, name := range releasesToPrune(names, keep) {
-		path := filepath.Join(releasesDir, name)
-		log.Printf("[prune] Removing old release: %s", path)
-		if err := os.RemoveAll(path); err != nil {
-			log.Printf("[prune] Warning: failed to remove %s: %v", path, err)
-		}
-	}
 	return nil
 }
 
-func pruneSharedStatic(appName string, keep int) error {
-	if err := validateAppName(appName); err != nil {
+func (ch *CommandHandler) pruneSharedStatic(appName string, keep int) error {
+	err := validateAppName(appName)
+	if err != nil {
 		return err
 	}
-	return pruneSharedStaticAt(filepath.Join(appsDir, appName), keep)
+
+	return pruneSharedStaticAt(filepath.Join(ch.dirs().apps, appName), keep)
 }
 
+// pruneSharedStaticAt deletes files in appDir/shared_static that none of the
+// newest `keep` releases reference.
 func pruneSharedStaticAt(appDir string, keep int) error {
 	releasesDir := filepath.Join(appDir, "releases")
+
 	entries, err := os.ReadDir(releasesDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
+
 		return fmt.Errorf("read releases for static cleanup: %w", err)
 	}
-	var releaseIDs []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			releaseIDs = append(releaseIDs, entry.Name())
-		}
+
+	needed, err := collectRetainedStatic(releasesDir, entries, keep)
+	if err != nil {
+		return err
 	}
-	sort.Strings(releaseIDs)
+
+	return removeUnreferencedStatic(filepath.Join(appDir, "shared_static"), needed)
+}
+
+// collectRetainedStatic returns the static file paths (relative to each
+// release's static dir) used by the newest `keep` releases.
+func collectRetainedStatic(releasesDir string, entries []os.DirEntry, keep int) (map[string]struct{}, error) {
+	releaseIDs := releaseDirNames(entries)
+	slices.Sort(releaseIDs)
+
 	if keep < 1 {
 		keep = 1
 	}
+
 	if len(releaseIDs) > keep {
 		releaseIDs = releaseIDs[len(releaseIDs)-keep:]
 	}
 
 	needed := make(map[string]struct{})
+
 	for _, releaseID := range releaseIDs {
 		releaseDir := filepath.Join(releasesDir, releaseID)
-		meta, err := readMetadata(releaseDir)
+
+		meta, metaErr := readMetadata(releaseDir)
+		if metaErr != nil {
+			return nil, fmt.Errorf("read retained release %s metadata before static cleanup: %w", releaseID, metaErr)
+		}
+
+		staticDir := filepath.Join(releaseDir, Coalesce(meta.DistDir, ".next"), "static")
+
+		err := collectStaticFiles(staticDir, needed)
 		if err != nil {
-			return fmt.Errorf("read retained release %s metadata before static cleanup: %w", releaseID, err)
-		}
-		distDir := meta.DistDir
-		if distDir == "" {
-			distDir = ".next"
-		}
-		staticDir := filepath.Join(releaseDir, distDir, "static")
-		walkErr := filepath.WalkDir(staticDir, func(file string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				if os.IsNotExist(walkErr) && file == staticDir {
-					return nil
-				}
-				return walkErr
-			}
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			if !entry.Type().IsRegular() {
-				return nil
-			}
-			relative, err := filepath.Rel(staticDir, file)
-			if err != nil {
-				return err
-			}
-			needed[filepath.Clean(relative)] = struct{}{}
-			return nil
-		})
-		if walkErr != nil {
-			return fmt.Errorf("collect static files from release %s: %w", releaseID, walkErr)
+			return nil, fmt.Errorf("collect static files from release %s: %w", releaseID, err)
 		}
 	}
 
-	sharedDir := filepath.Join(appDir, "shared_static")
-	info, err := os.Lstat(sharedDir)
-	if os.IsNotExist(err) {
+	return needed, nil
+}
+
+// collectStaticFiles adds every regular file under staticDir to needed, keyed
+// by its path relative to staticDir. A missing staticDir adds nothing.
+func collectStaticFiles(staticDir string, needed map[string]struct{}) error {
+	err := filepath.WalkDir(staticDir, func(file string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) && file == staticDir {
+				return nil
+			}
+
+			return walkErr
+		}
+
+		if !entry.Type().IsRegular() {
+			return nil // directories, symlinks and special files are not assets.
+		}
+
+		relative, err := filepath.Rel(staticDir, file)
+		if err != nil {
+			return fmt.Errorf("relative path of %s: %w", file, err)
+		}
+
+		needed[filepath.Clean(relative)] = struct{}{}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("walk %s: %w", staticDir, err)
+	}
+
+	return nil
+}
+
+// removeUnreferencedStatic deletes regular files under sharedDir that are not
+// in needed, then removes directories left empty. All deletes go through an
+// os.Root, so a symlink swapped in mid-walk cannot send a delete outside
+// sharedDir.
+func removeUnreferencedStatic(sharedDir string, needed map[string]struct{}) error {
+	root, err := openSharedStaticRoot(sharedDir)
+	if errors.Is(err, errSharedStaticMissing) {
 		return nil
 	}
+
 	if err != nil {
-		return fmt.Errorf("inspect shared static directory: %w", err)
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("shared static path %s is not a real directory", sharedDir)
+		return err
 	}
 
-	var dirs []string
-	if err := filepath.WalkDir(sharedDir, func(file string, entry os.DirEntry, walkErr error) error {
+	defer closeRootBestEffort(root)
+
+	dirs, err := removeUnreferencedFiles(root, sharedDir, needed)
+	if err != nil {
+		return err
+	}
+
+	return removeEmptyStaticDirs(root, dirs)
+}
+
+// openSharedStaticRoot opens sharedDir as an os.Root. It returns
+// errSharedStaticMissing when sharedDir does not exist, and an error when
+// sharedDir is a symlink or not a directory.
+func openSharedStaticRoot(sharedDir string) (*os.Root, error) {
+	info, err := os.Lstat(sharedDir)
+	if os.IsNotExist(err) {
+		return nil, errSharedStaticMissing
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("inspect shared static directory: %w", err)
+	}
+
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("shared static path %s %w", sharedDir, errSharedStaticNotDirectory)
+	}
+
+	root, err := os.OpenRoot(sharedDir)
+	if err != nil {
+		return nil, fmt.Errorf("open shared static directory: %w", err)
+	}
+
+	return root, nil
+}
+
+// closeRootBestEffort closes an os.Root used only for reads and deletes,
+// logging a failure since there is nothing left to flush.
+func closeRootBestEffort(root *os.Root) {
+	err := root.Close()
+	if err != nil {
+		log.Printf("Warning: failed to close %s: %v", root.Name(), err)
+	}
+}
+
+// removeEmptyStaticDirs removes the directories in dirs that are empty,
+// deepest first, so a parent becomes empty before we try it. A directory that
+// still has files fails with ENOTEMPTY (os.IsExist) and stays.
+func removeEmptyStaticDirs(root *os.Root, dirs []string) error {
+	for _, dir := range slices.Backward(dirs) {
+		err := root.Remove(dir)
+		if err != nil && !os.IsNotExist(err) && !os.IsExist(err) {
+			return fmt.Errorf("remove empty shared static directory %s: %w", dir, err)
+		}
+	}
+
+	return nil
+}
+
+// removeUnreferencedFiles walks root and deletes regular files not in needed.
+// It returns every subdirectory it saw, parents before children.
+func removeUnreferencedFiles(root *os.Root, sharedDir string, needed map[string]struct{}) (dirs []string, err error) {
+	err = fs.WalkDir(root.FS(), ".", func(rel string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
+
 		if entry.IsDir() {
-			if file != sharedDir {
-				dirs = append(dirs, file)
+			if rel != "." {
+				dirs = append(dirs, rel)
 			}
+
 			return nil
 		}
+
 		if !entry.Type().IsRegular() {
+			return nil // leave symlinks and special files alone.
+		}
+
+		if _, ok := needed[filepath.FromSlash(rel)]; ok {
 			return nil
 		}
-		relative, err := filepath.Rel(sharedDir, file)
-		if err != nil {
-			return err
+
+		rmErr := root.Remove(rel)
+		if rmErr != nil && !os.IsNotExist(rmErr) {
+			return fmt.Errorf("remove unreferenced shared static file %s: %w", rel, rmErr)
 		}
-		if _, ok := needed[filepath.Clean(relative)]; ok {
-			return nil
-		}
-		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove unreferenced shared static file %s: %w", file, err)
-		}
-		log.Printf("[prune] Removed unreferenced shared static asset %s", file)
+
+		log.Printf("[prune] Removed unreferenced shared static asset %s", filepath.Join(sharedDir, rel))
+
 		return nil
-	}); err != nil {
-		return fmt.Errorf("walk shared static directory: %w", err)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk shared static directory: %w", err)
 	}
-	for i := len(dirs) - 1; i >= 0; i-- {
-		if err := os.Remove(dirs[i]); err != nil && !os.IsNotExist(err) && !os.IsExist(err) {
-			return fmt.Errorf("remove empty shared static directory %s: %w", dirs[i], err)
-		}
-	}
-	return nil
+
+	return dirs, nil
 }
 
 // releasesToPrune returns the release IDs to delete, keeping the newest `keep`
@@ -1357,241 +2357,367 @@ func releasesToPrune(names []string, keep int) []string {
 	if len(names) <= keep {
 		return nil
 	}
-	sorted := append([]string(nil), names...)
-	sort.Strings(sorted)
+
+	sorted := slices.Clone(names)
+	slices.Sort(sorted)
+
 	return sorted[:len(sorted)-keep]
 }
 
+// copyDir copies the tree at src into dst. Symlinks are copied as symlinks
+// with their targets unchanged. Every write goes through an os.Root scoped to
+// dst, so nothing lands outside it.
 func copyDir(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	// #nosec G301 G703
+	err := os.MkdirAll(dst, releaseDirMode)
+	if err != nil {
+		return fmt.Errorf("create copy destination %s: %w", dst, err)
+	}
+
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return fmt.Errorf("open copy destination %s: %w", dst, err)
+	}
+
+	defer closeRootBestEffort(root)
+
+	err = filepath.WalkDir(src, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			// #nosec G301 G703
-			return os.MkdirAll(target, 0o750)
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			linkTarget, err := os.Readlink(path)
-			if err != nil {
-				return fmt.Errorf("readlink %s: %w", path, err)
-			}
-			// #nosec G301 G703
-			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-				return err
-			}
-			return os.Symlink(linkTarget, target)
-		}
-		return copyFile(path, target)
+
+		return copyTreeEntry(root, src, path, entry)
 	})
+	if err != nil {
+		return fmt.Errorf("copy %s to %s: %w", src, dst, err)
+	}
+
+	return nil
 }
 
-func copyFile(src, dst string) error {
-	// #nosec G304
-	in, err := os.Open(src)
+// copyTreeEntry copies one WalkDir entry at path, under src, into root.
+func copyTreeEntry(root *os.Root, src, path string, entry fs.DirEntry) error {
+	rel, err := filepath.Rel(src, path)
 	if err != nil {
-		return err
+		return fmt.Errorf("relative path of %s: %w", path, err)
 	}
-	defer in.Close()
 
-	// #nosec G301 G703
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return err
+	if entry.IsDir() {
+		err = root.MkdirAll(rel, releaseDirMode)
+		if err != nil {
+			return fmt.Errorf("create directory %s: %w", rel, err)
+		}
+
+		return nil
 	}
-	// #nosec G304 G703
-	out, err := os.Create(dst)
+
+	err = root.MkdirAll(filepath.Dir(rel), releaseDirMode)
 	if err != nil {
-		return err
+		return fmt.Errorf("create parent of %s: %w", rel, err)
 	}
-	defer out.Close()
 
-	_, err = io.Copy(out, in)
-	return err
+	if entry.Type()&os.ModeSymlink == 0 {
+		return copyFileInto(root, path, rel)
+	}
+
+	linkTarget, err := os.Readlink(path)
+	if err != nil {
+		return fmt.Errorf("readlink %s: %w", path, err)
+	}
+
+	err = root.Symlink(linkTarget, rel)
+	if err != nil {
+		return fmt.Errorf("create symlink %s: %w", rel, err)
+	}
+
+	return nil
+}
+
+// copyFileInto copies the file at src to rel inside root.
+func copyFileInto(root *os.Root, src, rel string) error {
+	source, err := os.Open(filepath.Clean(src))
+	if err != nil {
+		return fmt.Errorf("open %s: %w", src, err)
+	}
+
+	defer func() {
+		closeErr := source.Close()
+		if closeErr != nil {
+			log.Printf("Warning: failed to close %s: %v", src, closeErr)
+		}
+	}()
+
+	target, err := root.Create(rel)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", rel, err)
+	}
+
+	_, err = io.Copy(target, source)
+	if err != nil {
+		return closeFileAfterError(target, fmt.Errorf("copy %s to %s: %w", src, rel, err))
+	}
+
+	err = target.Close()
+	if err != nil {
+		return fmt.Errorf("close %s: %w", rel, err)
+	}
+
+	return nil
 }
 
 func isCrossDevice(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "invalid cross-device link")
 }
 
-func (ch *CommandHandler) ensureAppDirOwnership(appName string) {
-	appDir := filepath.Join(appsDir, appName)
-	ch.ensureDirPermissions(appDir)
-}
-
-func (ch *CommandHandler) ensureDirPermissions(root string) {
+// ensureDirPermissions gives the tree at root to the nextdeploy user, with
+// directories at 0750 and files at 0644, except the secrets env file. Every
+// step is best-effort and only logs its failure.
+func ensureDirPermissions(root string) {
 	findPath := resolveTool("find")
 	chownPath := resolveTool("chown")
 	chmodPath := resolveTool("chmod")
 
+	ctx := context.Background()
+
 	// Optimization: Skip chown if already correct.
 	// #nosec G204
-	chownCmd := exec.Command(findPath, root, "(", "!", "-user", "nextdeploy", "-o", "!", "-group", "nextdeploy", ")", "-exec", chownPath, "nextdeploy:nextdeploy", "{}", "+")
-	if out, err := chownCmd.CombinedOutput(); err != nil {
+	chownCmd := exec.CommandContext(ctx, findPath, root,
+		"(", "!", "-user", "nextdeploy", "-o", "!", "-group", "nextdeploy", ")",
+		"-exec", chownPath, "nextdeploy:nextdeploy", "{}", "+")
+
+	out, err := chownCmd.CombinedOutput()
+	if err != nil {
 		log.Printf("[ship] Warning: optimized chown failed: %v - %s", err, string(out))
 		// #nosec G204
-		_ = exec.Command(chownPath, "-R", "nextdeploy:nextdeploy", root).Run()
+		fallbackOut, fallbackErr := exec.CommandContext(ctx, chownPath, "-R", "nextdeploy:nextdeploy", root).
+			CombinedOutput()
+		if fallbackErr != nil {
+			log.Printf("[ship] Warning: chown -R %s failed: %v - %s", root, fallbackErr, string(fallbackOut))
+		}
 	}
 
 	// #nosec G204
-	chmodDirCmd := exec.Command(findPath, root, "-type", "d", "!", "-perm", "0750", "-exec", chmodPath, "0750", "{}", "+")
-	if out, err := chmodDirCmd.CombinedOutput(); err != nil {
+	chmodDirCmd := exec.CommandContext(ctx, findPath, root,
+		"-type", "d", "!", "-perm", "0750", "-exec", chmodPath, "0750", "{}", "+")
+
+	out, err = chmodDirCmd.CombinedOutput()
+	if err != nil {
 		log.Printf("[ship] Warning: failed to chmod dirs in %s: %v - %s", root, err, string(out))
 	}
 
 	// .env.nextdeploy holds secrets and must stay 0600 — the next ship runs
 	// this pass over the whole app dir, so without the exclusion the live
 	// release's env file would become world-readable one deploy later.
-	//nolint:gosec,noctx // fixed args + resolved system binaries; a deploy-time find/chmod, context cancellation not needed
-	chmodFileCmd := exec.Command(findPath, root, "-type", "f", "!", "-name", ".env.nextdeploy", "!", "-perm", "0644", "-exec", chmodPath, "0644", "{}", "+")
-	if out, err := chmodFileCmd.CombinedOutput(); err != nil {
+	// #nosec G204
+	chmodFileCmd := exec.CommandContext(ctx, findPath, root,
+		"-type", "f", "!", "-name", ".env.nextdeploy", "!", "-perm", "0644", "-exec", chmodPath, "0644", "{}", "+")
+
+	out, err = chmodFileCmd.CombinedOutput()
+	if err != nil {
 		log.Printf("[ship] Warning: failed to chmod files in %s: %v - %s", root, err, string(out))
 	}
 }
 
-func (ch *CommandHandler) handleDestroy(args map[string]interface{}) types.Response {
-	appName, ok := StringArg(args, "appName")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'appName' argument"}
-	}
+func (ch *CommandHandler) handleDestroy(args map[string]any) wire.Response {
 	// Validate the path component BEFORE any filesystem op touches it. destroy
-	// runs os.RemoveAll(filepath.Join(appsDir, appName)), and filepath.Join
+	// runs os.RemoveAll(filepath.Join(the apps dir, appName)), and filepath.Join
 	// *cleans* its result — "../../../etc" resolves to "/etc", turning cleanup
 	// into an arbitrary recursive delete as the daemon user. RemoveConfig also
 	// validates, but its error is only appended to warnings, so execution falls
 	// through: a best-effort step is not a security boundary.
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+	appName, err := requireAppNameArg(args)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
-	release, ok := ch.deployLocks.tryAcquire(appName)
-	if !ok {
-		return types.Response{Success: false, Message: fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)}
+	release, acquired := ch.deployLocks.tryAcquire(appName)
+	if !acquired {
+		return commandHandlerFailure(appOperationBusyMessage(appName))
 	}
 	defer release()
 
-	var errors []string
 	log.Printf("[destroy] Destroying app: %s", appName)
-	if err := ch.sidecarManager.Stop(appName); err != nil {
-		errors = append(errors, fmt.Sprintf("failed to stop Go sidecar: %v", err))
-	}
 
-	// 1. Stop and remove services
-	services, err := ch.processManager.FindAppServices(appName)
-	if err != nil {
-		errors = append(errors, fmt.Sprintf("failed to find app services: %v", err))
-	} else {
-		for _, s := range services {
-			log.Printf("[destroy] Removing service: %s", s)
-			if err := ch.processManager.RemoveService(s); err != nil {
-				errors = append(errors, fmt.Sprintf("failed to remove service %s: %v", s, err))
-			}
-		}
-	}
+	warnings := ch.destroyAppResources(appName)
 
-	// 2. Remove Caddy configuration
-	if err := ch.caddyManager.RemoveConfig(appName); err != nil {
-		log.Printf("[destroy] Warning: failed to remove Caddy config: %v", err)
-		errors = append(errors, fmt.Sprintf("failed to remove Caddy config: %v", err))
-	}
-	if err := ch.caddyManager.Reload(); err != nil {
-		errors = append(errors, fmt.Sprintf("failed to reload Caddy: %v", err))
-	}
-
-	// 3. Remove application files
-	appDir := filepath.Join(appsDir, appName)
-	if _, err := os.Stat(appDir); err == nil {
-		if err := os.RemoveAll(appDir); err != nil {
-			log.Printf("[destroy] Warning: failed to remove app directory %s: %v", appDir, err)
-			errors = append(errors, fmt.Sprintf("failed to remove app directory: %v", err))
-		}
-	}
-
-	// 4. Remove uploads
-	if entries, err := os.ReadDir(uploadsDir); err == nil {
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), appName) {
-				path := filepath.Join(uploadsDir, entry.Name())
-				log.Printf("[destroy] Removing upload artifact: %s", path)
-				_ = os.Remove(path)
-			}
-		}
-	}
-
-	// 5. Remove logs
-	// We check common log locations
-	logPaths := []string{
-		fmt.Sprintf("/var/log/containers/%s.log", appName),
-		filepath.Join("/var/log/containers", appName),
-	}
-	for _, lp := range logPaths {
-		if _, err := os.Stat(lp); err == nil {
-			log.Printf("[destroy] Removing log artifact: %s", lp)
-			if err := os.RemoveAll(lp); err != nil {
-				log.Printf("[destroy] Warning: failed to remove log %s: %v", lp, err)
-			}
-		}
-	}
-
-	// 6. Clean up state
-	ch.stateManager.SetPort(appName, 0)
-	if err := ch.stateManager.Save(); err != nil {
-		errors = append(errors, fmt.Sprintf("failed to save state: %v", err))
-	}
-
-	if len(errors) > 0 {
-		msg := fmt.Sprintf("App %s destruction completed with warnings:\n- %s", appName, strings.Join(errors, "\n- "))
+	if len(warnings) > 0 {
+		msg := fmt.Sprintf("App %s destruction completed with warnings:\n- %s", appName, strings.Join(warnings, "\n- "))
 		log.Printf("[destroy] %s", msg)
-		return types.Response{Success: true, Message: msg}
+
+		return commandHandlerSuccess(msg)
 	}
 
 	log.Printf("[destroy] App %s successfully destroyed with deep cleanup", appName)
-	return types.Response{Success: true, Message: fmt.Sprintf("app %s successfully destroyed with deep cleanup", appName)}
+
+	return commandHandlerSuccess(fmt.Sprintf("app %s successfully destroyed with deep cleanup", appName))
 }
 
-func (ch *CommandHandler) handleStopApp(args map[string]interface{}) types.Response {
-	appName, ok := StringArg(args, "appName")
-	if !ok {
-		return types.Response{Success: false, Message: "missing 'appName' argument"}
+// destroyAppResources removes everything the daemon created for appName and
+// returns one warning per step that failed. Every step runs regardless.
+func (ch *CommandHandler) destroyAppResources(appName string) []string {
+	var warnings []string
+
+	err := ch.sidecarManager.Stop(appName)
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("failed to stop Go sidecar: %v", err))
 	}
+
+	// 1. Stop and remove services.
+	warnings = append(warnings, ch.removeAppServices(appName)...)
+
+	// 2. Remove Caddy configuration.
+	warnings = append(warnings, ch.removeAppCaddyConfig(appName)...)
+
+	// 3. Remove application files.
+	appDir := filepath.Join(ch.dirs().apps, appName)
+
+	err = os.RemoveAll(appDir)
+	if err != nil {
+		log.Printf("[destroy] Warning: failed to remove app directory %s: %v", appDir, err)
+		warnings = append(warnings, fmt.Sprintf("failed to remove app directory: %v", err))
+	}
+
+	// 4 + 5. Remove uploads and logs (best-effort).
+	ch.removeUploadArtifacts(appName)
+	ch.removeLogArtifacts(appName)
+
+	// 6. Clean up state.
+	ch.stateManager.SetPort(appName, 0)
+
+	err = ch.stateManager.Save()
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("failed to save state: %v", err))
+	}
+
+	return warnings
+}
+
+// removeAppServices stops and removes every systemd unit of appName.
+func (ch *CommandHandler) removeAppServices(appName string) []string {
+	var warnings []string
+
+	services, err := ch.processManager.FindAppServices(appName)
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("failed to find app services: %v", err))
+	}
+
+	for _, service := range services {
+		log.Printf("[destroy] Removing service: %s", service)
+
+		removeErr := ch.processManager.RemoveService(service)
+		if removeErr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to remove service %s: %v", service, removeErr))
+		}
+	}
+
+	return warnings
+}
+
+// removeAppCaddyConfig deletes the app's Caddy fragment and reloads Caddy.
+func (ch *CommandHandler) removeAppCaddyConfig(appName string) []string {
+	var warnings []string
+
+	err := ch.caddyManager.RemoveConfig(appName)
+	if err != nil {
+		log.Printf("[destroy] Warning: failed to remove Caddy config: %v", err)
+		warnings = append(warnings, fmt.Sprintf("failed to remove Caddy config: %v", err))
+	}
+
+	err = ch.caddyManager.Reload()
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("failed to reload Caddy: %v", err))
+	}
+
+	return warnings
+}
+
+// removeUploadArtifacts deletes uploaded tarballs whose names start with appName.
+func (ch *CommandHandler) removeUploadArtifacts(appName string) {
+	entries, err := os.ReadDir(ch.dirs().uploads)
+	if err != nil {
+		return
+	}
+
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), appName) {
+			path := filepath.Join(ch.dirs().uploads, entry.Name())
+			log.Printf("[destroy] Removing upload artifact: %s", path)
+			removeFileBestEffort("[destroy]", path)
+		}
+	}
+}
+
+// removeLogArtifacts deletes the app's logs from the legacy container log location.
+func (ch *CommandHandler) removeLogArtifacts(appName string) {
+	logPaths := []string{
+		filepath.Join(ch.dirs().containerLogs, appName+".log"),
+		filepath.Join(ch.dirs().containerLogs, appName),
+	}
+	for _, logPath := range logPaths {
+		_, statErr := os.Stat(logPath)
+		if statErr != nil {
+			continue
+		}
+
+		log.Printf("[destroy] Removing log artifact: %s", logPath)
+
+		err := os.RemoveAll(logPath)
+		if err != nil {
+			log.Printf("[destroy] Warning: failed to remove log %s: %v", logPath, err)
+		}
+	}
+}
+
+func (ch *CommandHandler) handleStopApp(args map[string]any) wire.Response {
 	// Same guard as ship/rollback/destroy: appName feeds systemd unit lookups,
 	// so it must be known-safe before it leaves this function.
-	if err := validateAppName(appName); err != nil {
-		return types.Response{Success: false, Message: err.Error()}
+	appName, err := requireAppNameArg(args)
+	if err != nil {
+		return commandHandlerFailure(err.Error())
 	}
 
 	log.Printf("[stop] Stopping app: %s", appName)
-	if err := ch.sidecarManager.Stop(appName); err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to stop Go sidecar: %v", err)}
+
+	err = ch.sidecarManager.Stop(appName)
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to stop Go sidecar: %v", err))
 	}
 
 	services, err := ch.processManager.FindAppServices(appName)
 	if err != nil {
-		return types.Response{Success: false, Message: fmt.Sprintf("failed to find app services: %v", err)}
+		return commandHandlerFailure(fmt.Sprintf("failed to find app services: %v", err))
 	}
 
 	if len(services) == 0 {
-		return types.Response{Success: false, Message: fmt.Sprintf("no services found for app %s", appName)}
+		return commandHandlerFailure("no services found for app " + appName)
 	}
 
-	var errors []string
-	for _, s := range services {
-		log.Printf("[stop] Stopping service: %s", s)
-		if err := ch.processManager.StopService(s); err != nil {
-			errors = append(errors, fmt.Sprintf("failed to stop service %s: %v", s, err))
+	var failures []string
+
+	for _, service := range services {
+		log.Printf("[stop] Stopping service: %s", service)
+
+		stopErr := ch.processManager.StopService(service)
+		if stopErr != nil {
+			failures = append(failures, fmt.Sprintf("failed to stop service %s: %v", service, stopErr))
 		}
 	}
 
-	if len(errors) > 0 {
-		return types.Response{
-			Success: false,
-			Message: fmt.Sprintf("Failed to stop some services for %s:\n- %s", appName, strings.Join(errors, "\n- ")),
-		}
+	if len(failures) > 0 {
+		return commandHandlerFailure(
+			fmt.Sprintf("Failed to stop some services for %s:\n- %s", appName, strings.Join(failures, "\n- ")),
+		)
 	}
 
-	return types.Response{Success: true, Message: fmt.Sprintf("App %s stopped successfully", appName)}
+	return commandHandlerSuccess(fmt.Sprintf("App %s stopped successfully", appName))
+}
+
+// dirs returns the directories this handler works in: its own paths, or the
+// server defaults for a handler built without them.
+func (ch *CommandHandler) dirs() *daemonPaths {
+	if ch.paths == nil {
+		return defaultDaemonPaths()
+	}
+
+	return ch.paths
 }

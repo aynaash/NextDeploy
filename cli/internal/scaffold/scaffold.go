@@ -10,11 +10,12 @@ package scaffold
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/cli/internal/cicd"
@@ -28,8 +29,8 @@ type DBVariant string
 
 const (
 	DBD1   DBVariant = "d1"
-	DBBYO  DBVariant = "byo"  // bring-your-own Postgres via Hyperdrive
-	DBNone DBVariant = "none" // no database
+	DBBYO  DBVariant = "byo"  // bring-your-own Postgres via Hyperdrive.
+	DBNone DBVariant = "none" // no database.
 )
 
 // Platform selects the deployment target platform.
@@ -47,7 +48,7 @@ type Options struct {
 	Platform        Platform
 	DBVariant       DBVariant
 	EnableGoSidecar bool
-	Dir             string // target directory (created if missing)
+	Dir             string // target directory (created if missing).
 	// InfraOnly skips starter app pages/package.json/tsconfig/README and writes
 	// only deployment infra (nextdeploy.yml, middleware.ts/proxy.ts, lib/env.ts,
 	// migrations, CI). Used when scaffolding Cloudflare infra into an existing
@@ -59,20 +60,113 @@ type Options struct {
 	NextVersion string
 }
 
-// placeholder tokens replaced in every template file.
-const appNameToken = "__APP_NAME__"
+// Placeholder strings replaced in every template file.
+const (
+	appNamePlaceholder      = "__APP_NAME__"
+	platformNamePlaceholder = "__PLATFORM_NAME__"
+	platformSlugPlaceholder = "__PLATFORM_SLUG__"
+)
+
+// Embedded template roots.
+const (
+	tmplBase               = "templates/base"
+	tmplPlatformCloudflare = "templates/platform-cloudflare"
+	tmplPlatformVPS        = "templates/platform-vps"
+	tmplPlatformAWS        = "templates/platform-aws"
+	tmplDBPrefix           = "templates/db-"
+)
+
+const (
+	middlewareFile = "middleware.ts"
+	proxyFile      = "proxy.ts"
+
+	// dirPerm and filePerm match what a developer's editor would create in a
+	// project checkout: owner-writable, group-readable.
+	dirPerm  = 0o750
+	filePerm = 0o640
+
+	// proxyMinMajor is the first Next.js major that uses proxy.ts.
+	proxyMinMajor = 16
+	decimalBase   = 10
+
+	sidecarEnabledLine  = "enabled: true # High-performance Go sidecar"
+	sidecarDisabledLine = "enabled: false # High-performance Go sidecar"
+)
+
+var (
+	errAppNameRequired   = errors.New("app name is required")
+	errTargetDirRequired = errors.New("target dir is required")
+	errUnknownDBVariant  = errors.New("unknown db variant")
+	errUnknownPlatform   = errors.New("unknown platform")
+)
+
+// platformLayout is the resolved set of template roots and display strings
+// for one platform.
+type platformLayout struct {
+	platform Platform
+	name     string
+	slug     string
+	roots    []string
+}
 
 // Scaffold writes the base template plus platform overlays into opts.Dir,
 // substituting the app name and platform details. Existing files are never
 // overwritten — their paths are returned in `skipped` so the caller can report
 // them. Returns the written (created) paths and the skipped (pre-existing) paths,
-// both sorted.
-func Scaffold(opts Options) (written, skipped []string, err error) {
-	if opts.AppName == "" {
-		return nil, nil, fmt.Errorf("app name is required")
+// both sorted. opts is only read.
+func Scaffold(opts *Options) (written, skipped []string, err error) {
+	layout, err := resolveLayout(opts)
+	if err != nil {
+		return nil, nil, err
 	}
+
+	copier := newTreeCopier(opts, layout)
+	for _, root := range layout.roots {
+		rootWritten, rootSkipped, copyErr := copier.copyTree(root)
+		if copyErr != nil {
+			return nil, nil, copyErr
+		}
+
+		written = append(written, rootWritten...)
+		skipped = append(skipped, rootSkipped...)
+	}
+
+	// For VPS, adjust sidecar setting if explicitly disabled.
+	if layout.platform == PlatformVPS && !opts.EnableGoSidecar {
+		err = disableGoSidecar(filepath.Join(opts.Dir, "nextdeploy.yml"))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	// The deploy workflow is rendered, not templated.
+	wfPath := filepath.Join(opts.Dir, filepath.FromSlash(cicd.WorkflowPath))
+	if pathExists(wfPath) {
+		skipped = append(skipped, wfPath)
+	} else {
+		err = writeProjectFile(wfPath, []byte(cicd.RenderDeployWorkflow()))
+		if err != nil {
+			return nil, nil, err
+		}
+
+		written = append(written, wfPath)
+	}
+
+	slices.Sort(written)
+	slices.Sort(skipped)
+
+	return written, skipped, nil
+}
+
+// resolveLayout validates opts and picks the template roots and platform
+// display strings.
+func resolveLayout(opts *Options) (platformLayout, error) {
+	if opts.AppName == "" {
+		return platformLayout{}, errAppNameRequired
+	}
+
 	if opts.Dir == "" {
-		return nil, nil, fmt.Errorf("target dir is required")
+		return platformLayout{}, errTargetDirRequired
 	}
 
 	platform := opts.Platform
@@ -80,181 +174,281 @@ func Scaffold(opts Options) (written, skipped []string, err error) {
 		platform = PlatformCloudflare
 	}
 
-	var roots []string
-	platformName := "Cloudflare Workers"
-	platformSlug := "cloudflare"
-
 	switch platform {
 	case PlatformVPS:
-		platformName = "VPS (Self-Hosted)"
-		platformSlug = "vps"
-		roots = []string{"templates/base", "templates/platform-vps"}
+		return platformLayout{
+			platform: platform,
+			name:     "VPS (Self-Hosted)",
+			slug:     "vps",
+			roots:    []string{tmplBase, tmplPlatformVPS},
+		}, nil
 	case PlatformAWS:
-		platformName = "AWS Serverless"
-		platformSlug = "aws"
-		roots = []string{"templates/base", "templates/platform-aws"}
+		return platformLayout{
+			platform: platform,
+			name:     "AWS Serverless",
+			slug:     "aws",
+			roots:    []string{tmplBase, tmplPlatformAWS},
+		}, nil
 	case PlatformCloudflare:
-		variant := opts.DBVariant
-		if variant == "" {
-			variant = DBD1
-		}
-		if variant != DBD1 && variant != DBBYO && variant != DBNone {
-			return nil, nil, fmt.Errorf("unknown db variant %q (want d1, byo, or none)", variant)
-		}
-		if opts.InfraOnly {
-			roots = []string{"templates/platform-cloudflare", "templates/db-" + string(variant)}
-		} else {
-			roots = []string{"templates/base", "templates/platform-cloudflare", "templates/db-" + string(variant)}
-		}
-	default:
-		return nil, nil, fmt.Errorf("unknown platform %q (want cloudflare, vps, or aws)", platform)
-	}
-
-	for _, root := range roots {
-		w, s, err := copyTree(root, opts.Dir, opts.AppName, platformName, platformSlug, opts.InfraOnly, opts.NextVersion)
+		roots, err := cloudflareRoots(opts)
 		if err != nil {
-			return nil, nil, err
+			return platformLayout{}, err
 		}
-		written = append(written, w...)
-		skipped = append(skipped, s...)
+
+		return platformLayout{platform: platform, name: "Cloudflare Workers", slug: "cloudflare", roots: roots}, nil
+	default:
+		return platformLayout{}, fmt.Errorf("%w %q (want cloudflare, vps, or aws)", errUnknownPlatform, platform)
+	}
+}
+
+// cloudflareRoots returns the Cloudflare template roots for the chosen DB
+// variant; InfraOnly drops the starter app base.
+func cloudflareRoots(opts *Options) ([]string, error) {
+	variant := opts.DBVariant
+	if variant == "" {
+		variant = DBD1
 	}
 
-	// For VPS, adjust sidecar setting if explicitly disabled.
-	if platform == PlatformVPS && !opts.EnableGoSidecar {
-		cfgPath := filepath.Join(opts.Dir, "nextdeploy.yml")
-		if data, err := os.ReadFile(cfgPath); err == nil {
-			modified := strings.Replace(string(data), "enabled: true # High-performance Go sidecar", "enabled: false # High-performance Go sidecar", 1)
-			_ = os.WriteFile(cfgPath, []byte(modified), 0o640)
-		}
+	if variant != DBD1 && variant != DBBYO && variant != DBNone {
+		return nil, fmt.Errorf("%w %q (want d1, byo, or none)", errUnknownDBVariant, variant)
 	}
 
-	// The deploy workflow is rendered, not templated.
-	wfPath := filepath.Join(opts.Dir, filepath.FromSlash(cicd.WorkflowPath))
-	if _, statErr := os.Stat(wfPath); statErr == nil {
-		skipped = append(skipped, wfPath)
-	} else {
-		if err := os.MkdirAll(filepath.Dir(wfPath), 0o750); err != nil {
-			return nil, nil, err
-		}
-		if err := os.WriteFile(wfPath, []byte(cicd.RenderDeployWorkflow()), 0o640); err != nil {
-			return nil, nil, fmt.Errorf("write %s: %w", wfPath, err)
-		}
-		written = append(written, wfPath)
+	dbRoot := tmplDBPrefix + string(variant)
+	if opts.InfraOnly {
+		return []string{tmplPlatformCloudflare, dbRoot}, nil
 	}
 
-	sort.Strings(written)
-	sort.Strings(skipped)
+	return []string{tmplBase, tmplPlatformCloudflare, dbRoot}, nil
+}
+
+// disableGoSidecar flips the template's sidecar line in nextdeploy.yml. A
+// missing file is ignored.
+func disableGoSidecar(cfgPath string) error {
+	if !pathExists(cfgPath) {
+		return nil
+	}
+
+	data, err := os.ReadFile(filepath.Clean(cfgPath))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", cfgPath, err)
+	}
+
+	modified := strings.Replace(string(data), sidecarEnabledLine, sidecarDisabledLine, 1)
+
+	return writeProjectFile(cfgPath, []byte(modified))
+}
+
+// treeCopier renders embedded template trees into a destination directory.
+type treeCopier struct {
+	destDir      string
+	appName      string
+	platformName string
+	platformSlug string
+	infraOnly    bool
+	useProxy     bool
+	useSrcDir    bool
+}
+
+func newTreeCopier(opts *Options, layout platformLayout) *treeCopier {
+	return &treeCopier{
+		destDir:      opts.Dir,
+		appName:      opts.AppName,
+		platformName: layout.name,
+		platformSlug: layout.slug,
+		infraOnly:    opts.InfraOnly,
+		useProxy:     usesProxyConvention(opts.NextVersion),
+		useSrcDir:    opts.InfraOnly && hasSrcAppLayout(opts.Dir),
+	}
+}
+
+func (c *treeCopier) copyTree(root string) (written, skipped []string, err error) {
+	walkErr := fs.WalkDir(tmplFS, root, func(tmplPath string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if entry.IsDir() {
+			return nil
+		}
+
+		writtenPath, skippedPath, copyErr := c.copyFile(root, tmplPath)
+		if copyErr != nil {
+			return copyErr
+		}
+
+		if writtenPath != "" {
+			written = append(written, writtenPath)
+		}
+
+		if skippedPath != "" {
+			skipped = append(skipped, skippedPath)
+		}
+
+		return nil
+	})
+	if walkErr != nil {
+		return written, skipped, fmt.Errorf("copy template tree %s: %w", root, walkErr)
+	}
+
 	return written, skipped, nil
 }
 
-func copyTree(root, destDir, appName, platformName, platformSlug string, infraOnly bool, nextVersion string) (written, skipped []string, err error) {
-	useProxy := usesProxyConvention(nextVersion)
-	useSrcDir := infraOnly && hasSrcAppLayout(destDir)
+// copyFile renders one template into the project. It returns the path it
+// wrote, or the existing path it left alone (both empty when the template
+// doesn't apply).
+func (c *treeCopier) copyFile(root, tmplPath string) (writtenPath, skippedPath string, err error) {
+	rel, err := filepath.Rel(root, tmplPath)
+	if err != nil {
+		return "", "", fmt.Errorf("relative path of %s: %w", tmplPath, err)
+	}
 
-	walkErr := fs.WalkDir(tmplFS, root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		slashRel := filepath.ToSlash(rel)
-		if infraOnly && (strings.HasPrefix(slashRel, "app/") || slashRel == "README.md") {
-			return nil
-		}
+	slashRel := filepath.ToSlash(rel)
 
-		targetRel := rel
-		isInterceptor := slashRel == "middleware.ts"
-		if isInterceptor {
-			// If the project already has any Next.js middleware/proxy file, keep it
-			// rather than introducing a conflicting sibling.
-			if existing := findExistingInterceptor(destDir); existing != "" {
-				skipped = append(skipped, existing)
-				return nil
-			}
-			name := "middleware.ts"
-			if useProxy {
-				name = "proxy.ts"
-			}
-			if useSrcDir {
-				targetRel = filepath.Join("src", name)
-			} else {
-				targetRel = name
-			}
-		}
+	target, skippedPath, skip := c.planTarget(slashRel)
+	if skip {
+		return "", skippedPath, nil
+	}
 
-		target := filepath.Join(destDir, targetRel)
+	if pathExists(target) {
+		return "", target, nil
+	}
 
-		if _, statErr := os.Stat(target); statErr == nil {
-			skipped = append(skipped, target)
-			return nil
-		}
+	err = c.writeTemplate(tmplPath, slashRel, target)
+	if err != nil {
+		return "", "", err
+	}
 
-		data, err := tmplFS.ReadFile(p)
-		if err != nil {
-			return fmt.Errorf("read template %s: %w", p, err)
-		}
-		out := strings.ReplaceAll(string(data), appNameToken, appName)
-		out = strings.ReplaceAll(out, "__PLATFORM_NAME__", platformName)
-		out = strings.ReplaceAll(out, "__PLATFORM_SLUG__", platformSlug)
-		if isInterceptor && useProxy {
-			out = renderAsProxyTS(out)
-		}
+	return target, "", nil
+}
 
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-			return err
-		}
-		if err := os.WriteFile(target, []byte(out), 0o640); err != nil {
-			return fmt.Errorf("write %s: %w", target, err)
-		}
-		written = append(written, target)
-		return nil
-	})
-	return written, skipped, walkErr
+// planTarget decides where the template at slashRel lands. When skip is
+// true the template is not written; skippedPath is then an existing file to
+// report to the user, or empty when the template simply doesn't apply.
+func (c *treeCopier) planTarget(slashRel string) (target, skippedPath string, skip bool) {
+	if c.infraOnly && (strings.HasPrefix(slashRel, "app/") || slashRel == "README.md") {
+		return "", "", true
+	}
+
+	if slashRel != middlewareFile {
+		return filepath.Join(c.destDir, filepath.FromSlash(slashRel)), "", false
+	}
+
+	// If the project already has any Next.js middleware/proxy file, keep it
+	// rather than introducing a conflicting sibling.
+	existing := findExistingInterceptor(c.destDir)
+	if existing != "" {
+		return "", existing, true
+	}
+
+	return filepath.Join(c.destDir, c.interceptorRel()), "", false
+}
+
+// interceptorRel is the project-relative path of the middleware/proxy file.
+func (c *treeCopier) interceptorRel() string {
+	name := middlewareFile
+	if c.useProxy {
+		name = proxyFile
+	}
+
+	if c.useSrcDir {
+		return filepath.Join("src", name)
+	}
+
+	return name
+}
+
+// render substitutes placeholders and, for the interceptor on Next 16+,
+// rewrites middleware.ts into proxy.ts.
+func (c *treeCopier) render(src, slashRel string) string {
+	out := strings.ReplaceAll(src, appNamePlaceholder, c.appName)
+	out = strings.ReplaceAll(out, platformNamePlaceholder, c.platformName)
+	out = strings.ReplaceAll(out, platformSlugPlaceholder, c.platformSlug)
+
+	if slashRel == middlewareFile && c.useProxy {
+		out = renderAsProxyTS(out)
+	}
+
+	return out
+}
+
+func (c *treeCopier) writeTemplate(tmplPath, slashRel, target string) error {
+	data, err := tmplFS.ReadFile(tmplPath)
+	if err != nil {
+		return fmt.Errorf("read template %s: %w", tmplPath, err)
+	}
+
+	return writeProjectFile(target, []byte(c.render(string(data), slashRel)))
+}
+
+// writeProjectFile creates path's parent dirs and writes data to it.
+func writeProjectFile(path string, data []byte) error {
+	cleanPath := filepath.Clean(path)
+
+	err := os.MkdirAll(filepath.Dir(cleanPath), dirPerm)
+	if err != nil {
+		return fmt.Errorf("create dir for %s: %w", path, err)
+	}
+
+	//nolint:gosec // G703: the destination is the project dir the user chose to scaffold into.
+	err = os.WriteFile(cleanPath, data, filePerm)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	return nil
 }
 
 // usesProxyConvention reports whether the target Next.js version uses proxy.ts
 // (Next.js 16+) instead of middleware.ts (Next.js 15 and earlier).
 func usesProxyConvention(nextVersion string) bool {
-	v := strings.TrimSpace(strings.ToLower(nextVersion))
-	if v == "" {
-		return false // default scaffold ships Next.js 15
+	version := strings.TrimSpace(strings.ToLower(nextVersion))
+	if version == "" {
+		return false // default scaffold ships Next.js 15.
 	}
-	if v == "latest" || v == "canary" || strings.HasPrefix(v, "canary") {
+
+	if version == "latest" || strings.HasPrefix(version, "canary") {
 		return true
 	}
-	// Extract the first integer major version from strings like "^16.0.0", ">=16", "v16.1.0".
+
+	major, ok := leadingMajor(version)
+
+	return ok && major >= proxyMinMajor
+}
+
+// leadingMajor extracts the first run of digits from strings like "^16.0.0",
+// ">=16", "v16.1.0".
+func leadingMajor(version string) (int, bool) {
 	major := 0
 	foundDigit := false
-	for i := 0; i < len(v); i++ {
-		c := v[i]
+
+	for i := range len(version) {
+		c := version[i]
 		if c >= '0' && c <= '9' {
-			major = major*10 + int(c-'0')
+			major = major*decimalBase + int(c-'0')
 			foundDigit = true
 		} else if foundDigit {
 			break
 		}
 	}
-	return foundDigit && major >= 16
+
+	return major, foundDigit
 }
 
 // hasSrcAppLayout reports whether dir uses a src/app or src/pages layout
 // without a root app/ or pages/ directory.
 func hasSrcAppLayout(dir string) bool {
 	for _, rootDir := range []string{"app", "pages"} {
-		if info, err := os.Stat(filepath.Join(dir, rootDir)); err == nil && info.IsDir() {
+		if isDir(filepath.Join(dir, rootDir)) {
 			return false
 		}
 	}
+
 	for _, srcDir := range []string{filepath.Join("src", "app"), filepath.Join("src", "pages")} {
-		if info, err := os.Stat(filepath.Join(dir, srcDir)); err == nil && info.IsDir() {
+		if isDir(filepath.Join(dir, srcDir)) {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -266,17 +460,31 @@ func findExistingInterceptor(dir string) string {
 		filepath.Join("src", "proxy.ts"), filepath.Join("src", "proxy.js"),
 	}
 	for _, rel := range candidates {
-		p := filepath.Join(dir, rel)
-		if _, err := os.Stat(p); err == nil {
-			return p
+		candidate := filepath.Join(dir, rel)
+		if pathExists(candidate) {
+			return candidate
 		}
 	}
+
 	return ""
+}
+
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+
+	return err == nil
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+
+	return err == nil && info.IsDir()
 }
 
 func renderAsProxyTS(middlewareSrc string) string {
 	out := strings.Replace(middlewareSrc, "// middleware.ts — Next.js middleware", "// proxy.ts — Next.js 16+ proxy", 1)
 	out = strings.Replace(out, "export function middleware(", "export default function proxy(", 1)
+
 	return out
 }
 
@@ -286,21 +494,30 @@ func TemplateFiles(variant DBVariant) ([]string, error) {
 	if variant == "" {
 		variant = DBD1
 	}
+
 	seen := map[string]bool{}
-	for _, root := range []string{"templates/base", "templates/platform-cloudflare", "templates/db-" + string(variant)} {
-		err := fs.WalkDir(tmplFS, root, func(p string, d fs.DirEntry, err error) error {
+
+	for _, root := range []string{tmplBase, tmplPlatformCloudflare, tmplDBPrefix + string(variant)} {
+		err := fs.WalkDir(tmplFS, root, func(tmplPath string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() {
+
+			if entry.IsDir() {
 				return nil
 			}
-			rel, _ := filepath.Rel(root, p)
+
+			rel, relErr := filepath.Rel(root, tmplPath)
+			if relErr != nil {
+				return fmt.Errorf("relative path of %s: %w", tmplPath, relErr)
+			}
+
 			seen[rel] = true
+
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("list templates in %s: %w", root, err)
 		}
 	}
 	// Rendered, not embedded — but Scaffold does write it, so the init
@@ -311,6 +528,8 @@ func TemplateFiles(variant DBVariant) ([]string, error) {
 	for k := range seen {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+
+	slices.Sort(out)
+
 	return out, nil
 }

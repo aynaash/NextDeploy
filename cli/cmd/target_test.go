@@ -6,6 +6,20 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
+// targetTestConfig builds a config with only the fields resolveCITarget reads.
+// provider "" leaves the serverless block out.
+func targetTestConfig(targetType, provider string) *config.NextDeployConfig {
+	cfg := new(config.NextDeployConfig)
+	cfg.TargetType = targetType
+
+	if provider != "" {
+		cfg.Serverless = new(config.ServerlessConfig)
+		cfg.Serverless.Provider = provider
+	}
+
+	return cfg
+}
+
 func TestTargetResolution(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -13,43 +27,26 @@ func TestTargetResolution(t *testing.T) {
 		wantDeploy string
 	}{
 		{
-			name: "vps explicit",
-			cfg: &config.NextDeployConfig{
-				TargetType: "vps",
-			},
+			name:       "vps explicit",
+			cfg:        targetTestConfig("vps", ""),
 			wantDeploy: "vps",
 		},
 		{
-			name: "cloudflare serverless",
-			cfg: &config.NextDeployConfig{
-				TargetType: "serverless",
-				Serverless: &config.ServerlessConfig{
-					Provider: "cloudflare",
-				},
-			},
+			name:       "cloudflare serverless",
+			cfg:        targetTestConfig("serverless", "cloudflare"),
 			wantDeploy: "cloudflare",
 		},
 		{
-			name: "aws serverless",
-			cfg: &config.NextDeployConfig{
-				TargetType: "serverless",
-				Serverless: &config.ServerlessConfig{
-					Provider: "aws",
-				},
-			},
+			name:       "aws serverless",
+			cfg:        targetTestConfig("serverless", "aws"),
 			wantDeploy: "aws",
 		},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			target, provider := resolveCITarget(tc.cfg)
-			deployType := target
-			if target == "serverless" && provider != "" {
-				deployType = provider
-			}
-			if deployType != tc.wantDeploy {
-				t.Errorf("deployment type = %q, want %q", deployType, tc.wantDeploy)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := targetDeployType(resolveCITarget(testCase.cfg)); got != testCase.wantDeploy {
+				t.Errorf("deployment type = %q, want %q", got, testCase.wantDeploy)
 			}
 		})
 	}

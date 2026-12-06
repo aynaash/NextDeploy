@@ -8,7 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -55,22 +55,22 @@ type Manifest struct {
 // whose runtime is not yet wired return a clear 501 rather than fail
 // silently.
 type ManifestFeatures struct {
-	RSC           bool `json:"rsc"`               // any page or layout uses Server Components
-	ServerActions bool `json:"serverActions"`     // any module carries action markers
-	Middleware    bool `json:"middleware"`        // Edge-runtime middleware.ts present
-	Proxy         bool `json:"proxy"`             // Node-runtime proxy.ts present (Next 15+)
-	ISR           bool `json:"isr"`               // any route has ISR revalidation
-	ImageOptimize bool `json:"imageOptimization"` // /_next/image is expected to work
-	I18n          bool `json:"i18n"`              // locales declared
-	PPR           bool `json:"ppr"`               // any page opts into Partial Prerendering
-	After         bool `json:"after"`             // any module uses the after() API
+	RSC           bool `json:"rsc"`               // any page or layout uses Server Components.
+	ServerActions bool `json:"serverActions"`     // any module carries action markers.
+	Middleware    bool `json:"middleware"`        // Edge-runtime middleware.ts present.
+	Proxy         bool `json:"proxy"`             // Node-runtime proxy.ts present (Next 15+).
+	ISR           bool `json:"isr"`               // any route has ISR revalidation.
+	ImageOptimize bool `json:"imageOptimization"` // /_next/image is expected to work.
+	I18n          bool `json:"i18n"`              // locales declared.
+	PPR           bool `json:"ppr"`               // any page opts into Partial Prerendering.
+	After         bool `json:"after"`             // any module uses the after() API.
 }
 
 // ManifestRoutes is the dispatch classification the runtime consults in
 // priority order: middleware → static → ssg → isr → dynamic (ssr/page) → api.
 type ManifestRoutes struct {
 	Static     []string          `json:"static"`
-	SSG        map[string]string `json:"ssg"` // route -> HTML path
+	SSG        map[string]string `json:"ssg"` // route -> HTML path.
 	SSR        []string          `json:"ssr"`
 	ISR        map[string]string `json:"isr"`
 	API        []string          `json:"api"`
@@ -126,64 +126,83 @@ type ManifestI18n struct {
 // BuildManifest constructs the Manifest from Payload + version info + the
 // scanned refs (for feature detection). Pure — no I/O — so tests can call
 // it without a filesystem.
-func BuildManifest(p Payload, next NextVersion, react ReactVersion, refs []ModuleRef, generatedAt time.Time) Manifest {
-	assetVersion := p.AssetVersion
+func BuildManifest(
+	payload *Payload,
+	next NextVersion,
+	react ReactVersion,
+	refs []ModuleRef,
+	generatedAt time.Time,
+) Manifest {
+	assetVersion := payload.AssetVersion
 	if assetVersion == "" {
-		assetVersion = AssetVersionForBuild(p.BuildID)
+		assetVersion = AssetVersionForBuild(payload.BuildID)
 	}
-	m := Manifest{
+
+	return Manifest{
 		SchemaVersion: manifestSchemaVersion,
 		GeneratedAt:   generatedAt.UTC().Format(time.RFC3339),
-		AppName:       p.AppName,
-		BasePath:      p.BasePath,
-		AssetPrefix:   p.AssetPrefix,
+		AppName:       payload.AppName,
+		BasePath:      payload.BasePath,
+		AssetPrefix:   payload.AssetPrefix,
 		NextVersion:   next.Raw,
 		ReactVersion:  react.Raw,
-		BuildID:       p.BuildID,
+		BuildID:       payload.BuildID,
 		AssetVersion:  assetVersion,
-		GitCommit:     p.GitCommit,
-		HasAppRouter:  p.HasAppRouter,
-		OutputMode:    p.OutputMode,
-		Routes:        buildManifestRoutes(p.Routes),
-		ISR:           buildManifestISR(p.Routes.ISRDetail),
-		Features:      buildFeatures(p, refs),
-		PublicFiles:   sortedCopy(p.PublicFiles),
+		GitCommit:     payload.GitCommit,
+		Routes:        buildManifestRoutes(&payload.Routes),
+		ISR:           buildManifestISR(payload.Routes.ISRDetail),
+		Middleware:    convertMiddlewareConfig(payload.Middleware),
+		Proxy:         convertMiddlewareConfig(payload.Proxy),
+		Images:        convertImageConfig(payload.ImageConfig),
+		I18n:          convertI18nConfig(payload.I18n),
+		HasAppRouter:  payload.HasAppRouter,
+		OutputMode:    payload.OutputMode,
+		Features:      buildFeatures(payload, refs),
+		PublicFiles:   sortedCopy(payload.PublicFiles),
+	}
+}
+
+// convertMiddlewareConfig projects a middleware.ts / proxy.ts config into
+// its manifest shape. A nil config stays nil so the JSON key is omitted.
+func convertMiddlewareConfig(config *MiddlewareConfig) *ManifestMiddle {
+	if config == nil {
+		return nil
 	}
 
-	if p.Middleware != nil {
-		m.Middleware = &ManifestMiddle{
-			Path:     p.Middleware.Path,
-			Runtime:  p.Middleware.Runtime,
-			Matchers: convertMatchers(p.Middleware.Matchers),
-		}
+	return &ManifestMiddle{
+		Path:     config.Path,
+		Matchers: convertMatchers(config.Matchers),
+		Runtime:  config.Runtime,
+	}
+}
+
+// convertImageConfig projects next.config images into the manifest, with
+// list fields sorted for byte-identical output. Nil stays nil.
+func convertImageConfig(config *ImageConfig) *ManifestImages {
+	if config == nil {
+		return nil
 	}
 
-	if p.Proxy != nil {
-		m.Proxy = &ManifestMiddle{
-			Path:     p.Proxy.Path,
-			Runtime:  p.Proxy.Runtime,
-			Matchers: convertMatchers(p.Proxy.Matchers),
-		}
+	return &ManifestImages{
+		RemotePatterns: convertRemotePatterns(config.RemotePatterns),
+		Domains:        sortedCopy(config.Domains),
+		Formats:        sortedCopy(config.Formats),
+		Unoptimized:    config.Unoptimized,
+	}
+}
+
+// convertI18nConfig projects next.config i18n into the manifest, with the
+// locale list sorted. Nil stays nil.
+func convertI18nConfig(config *I18nConfig) *ManifestI18n {
+	if config == nil {
+		return nil
 	}
 
-	if p.ImageConfig != nil {
-		m.Images = &ManifestImages{
-			RemotePatterns: convertRemotePatterns(p.ImageConfig.RemotePatterns),
-			Domains:        sortedCopy(p.ImageConfig.Domains),
-			Formats:        sortedCopy(p.ImageConfig.Formats),
-			Unoptimized:    p.ImageConfig.Unoptimized,
-		}
+	return &ManifestI18n{
+		Locales:         sortedCopy(config.Locales),
+		DefaultLocale:   config.DefaultLocale,
+		LocaleDetection: config.LocaleDetection,
 	}
-
-	if p.I18n != nil {
-		m.I18n = &ManifestI18n{
-			Locales:         sortedCopy(p.I18n.Locales),
-			DefaultLocale:   p.I18n.DefaultLocale,
-			LocaleDetection: p.I18n.LocaleDetection,
-		}
-	}
-
-	return m
 }
 
 // AssetVersionForBuild returns a path-safe fallback identifier when a
@@ -192,20 +211,22 @@ func AssetVersionForBuild(buildID string) string {
 	if buildID == "" {
 		return ""
 	}
+
 	sum := sha256.Sum256([]byte(buildID))
+
 	return hex.EncodeToString(sum[:])
 }
 
-func buildManifestRoutes(r RouteInfo) ManifestRoutes {
+func buildManifestRoutes(routes *RouteInfo) ManifestRoutes {
 	return ManifestRoutes{
-		Static:     sortedCopy(r.StaticRoutes),
-		SSG:        copyMap(r.SSGRoutes),
-		SSR:        sortedCopy(r.SSRRoutes),
-		ISR:        copyMap(r.ISRRoutes),
-		API:        sortedCopy(r.APIRoutes),
-		Dynamic:    sortedCopy(r.DynamicRoutes),
-		Fallback:   copyMap(r.FallbackRoutes),
-		Middleware: sortedCopy(r.MiddlewareRoutes),
+		Static:     sortedCopy(routes.StaticRoutes),
+		SSG:        copyMap(routes.SSGRoutes),
+		SSR:        sortedCopy(routes.SSRRoutes),
+		ISR:        copyMap(routes.ISRRoutes),
+		API:        sortedCopy(routes.APIRoutes),
+		Dynamic:    sortedCopy(routes.DynamicRoutes),
+		Fallback:   copyMap(routes.FallbackRoutes),
+		Middleware: sortedCopy(routes.MiddlewareRoutes),
 	}
 }
 
@@ -214,33 +235,35 @@ func buildManifestRoutes(r RouteInfo) ManifestRoutes {
 // concrete evidence the app uses it. "True but runtime not wired" is the
 // operator's signal to check the runtime version or wait for the next
 // nextcompile release.
-func buildFeatures(p Payload, refs []ModuleRef) ManifestFeatures {
-	f := ManifestFeatures{
-		ISR:           len(p.Routes.ISRRoutes) > 0 || len(p.Routes.ISRDetail) > 0,
-		ImageOptimize: p.ImageConfig != nil && !p.ImageConfig.Unoptimized,
-		I18n:          p.I18n != nil && len(p.I18n.Locales) > 0,
+func buildFeatures(payload *Payload, refs []ModuleRef) ManifestFeatures {
+	features := ManifestFeatures{
+		RSC:           false,
+		ServerActions: false,
+		Middleware:    false,
+		Proxy:         false,
+		ISR:           len(payload.Routes.ISRRoutes) > 0 || len(payload.Routes.ISRDetail) > 0,
+		ImageOptimize: payload.ImageConfig != nil && !payload.ImageConfig.Unoptimized,
+		I18n:          payload.I18n != nil && len(payload.I18n.Locales) > 0,
+		PPR:           false,
+		After:         false,
 	}
-	for _, r := range refs {
-		switch r.Kind {
-		case RouteKindMiddleware:
-			f.Middleware = true
-		case RouteKindProxy:
-			f.Proxy = true
-		}
-		if r.UsesRSC {
-			f.RSC = true
-		}
-		if r.HasActions {
-			f.ServerActions = true
-		}
-		if r.PPREnabled {
-			f.PPR = true
-		}
-		if r.UsesAfter {
-			f.After = true
-		}
+
+	for i := range refs {
+		mergeModuleRefFeatures(&features, &refs[i])
 	}
-	return f
+
+	return features
+}
+
+// mergeModuleRefFeatures ORs one scanned module's evidence into features.
+// Flags only ever flip false -> true, so ref order does not matter.
+func mergeModuleRefFeatures(features *ManifestFeatures, ref *ModuleRef) {
+	features.Middleware = features.Middleware || ref.Kind == RouteKindMiddleware
+	features.Proxy = features.Proxy || ref.Kind == RouteKindProxy
+	features.RSC = features.RSC || ref.UsesRSC
+	features.ServerActions = features.ServerActions || ref.HasActions
+	features.PPR = features.PPR || ref.PPREnabled
+	features.After = features.After || ref.UsesAfter
 }
 
 // buildManifestISR reshapes ISRDetail into the tag-indexed form the runtime
@@ -251,100 +274,122 @@ func buildManifestISR(details []ISRRoute) ManifestISR {
 		Tags:      map[string][]string{},
 		Intervals: map[string]int{},
 	}
-	for _, d := range details {
-		if d.Revalidate > 0 {
-			out.Intervals[d.Path] = d.Revalidate
+
+	for _, detail := range details {
+		if detail.Revalidate > 0 {
+			out.Intervals[detail.Path] = detail.Revalidate
 		}
-		for _, tag := range d.Tags {
-			out.Tags[tag] = append(out.Tags[tag], d.Path)
+
+		for _, tag := range detail.Tags {
+			out.Tags[tag] = append(out.Tags[tag], detail.Path)
 		}
 	}
+
 	for tag := range out.Tags {
-		sort.Strings(out.Tags[tag])
+		slices.Sort(out.Tags[tag])
 	}
+
 	return out
 }
 
-func convertMatchers(in []MiddlewareMatcher) []ManifestMiddleMat {
-	if len(in) == 0 {
+func convertMatchers(matchers []MiddlewareMatcher) []ManifestMiddleMat {
+	if len(matchers) == 0 {
 		return nil
 	}
-	out := make([]ManifestMiddleMat, len(in))
-	for i, m := range in {
+
+	out := make([]ManifestMiddleMat, len(matchers))
+	for i := range matchers {
+		matcher := &matchers[i]
 		// Not a struct conversion: Has/Missing are distinct named types on
 		// each side, so the fields must be copied explicitly.
 		out[i] = ManifestMiddleMat{
-			Pathname: m.Pathname,
-			Pattern:  m.Pattern,
-			Has:      convertConds(m.Has),
-			Missing:  convertConds(m.Missing),
+			Pathname: matcher.Pathname,
+			Pattern:  matcher.Pattern,
+			Has:      convertConds(matcher.Has),
+			Missing:  convertConds(matcher.Missing),
 		}
 	}
+
 	return out
 }
 
-func convertConds(in []MiddlewareCondition) []ManifestMiddleCond {
-	if len(in) == 0 {
+func convertConds(conds []MiddlewareCondition) []ManifestMiddleCond {
+	if len(conds) == 0 {
 		return nil
 	}
-	out := make([]ManifestMiddleCond, len(in))
-	for i, c := range in {
-		out[i] = ManifestMiddleCond{Type: c.Type, Key: c.Key, Value: c.Value}
+
+	out := make([]ManifestMiddleCond, len(conds))
+	for i, cond := range conds {
+		out[i] = ManifestMiddleCond(cond)
 	}
+
 	return out
 }
 
-func convertRemotePatterns(in []ImageRemotePattern) []ManifestImagePat {
-	if len(in) == 0 {
+func convertRemotePatterns(patterns []ImageRemotePattern) []ManifestImagePat {
+	if len(patterns) == 0 {
 		return nil
 	}
-	out := make([]ManifestImagePat, len(in))
-	for i, p := range in {
-		out[i] = ManifestImagePat(p)
+
+	out := make([]ManifestImagePat, len(patterns))
+	for i, pattern := range patterns {
+		out[i] = ManifestImagePat(pattern)
 	}
+
 	return out
 }
 
 // sortedCopy returns a defensively-copied + sorted slice. Sorting is load-
 // bearing for byte-identical output across runs.
-func sortedCopy(s []string) []string {
-	if len(s) == 0 {
+func sortedCopy(values []string) []string {
+	if len(values) == 0 {
 		return nil
 	}
-	out := make([]string, len(s))
-	copy(out, s)
-	sort.Strings(out)
+
+	out := make([]string, len(values))
+	copy(out, values)
+	slices.Sort(out)
+
 	return out
 }
 
-func copyMap(m map[string]string) map[string]string {
-	if len(m) == 0 {
+func copyMap(source map[string]string) map[string]string {
+	if len(source) == 0 {
 		return map[string]string{}
 	}
-	out := make(map[string]string, len(m))
-	maps.Copy(out, m)
+
+	out := make(map[string]string, len(source))
+	maps.Copy(out, source)
+
 	return out
 }
 
 // EmitManifest writes the manifest JSON to <outDir>/_nextdeploy/manifest.json.
 // Returns the final path. Uses 2-space indent + trailing newline for human-
 // friendly diffs; encoding/json's sorted map key emission is what gives us
-// byte-identical output across runs.
-func EmitManifest(m Manifest, outDir string) (string, error) {
+// byte-identical output across runs. The file is written owner-only
+// (compilerOutputFilePerm), like every other compiler artifact.
+func EmitManifest(manifest *Manifest, outDir string) (string, error) {
 	dir := filepath.Join(outDir, "_nextdeploy")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+
+	err := os.MkdirAll(dir, compilerOutputDirPerm)
+	if err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
+
 	path := filepath.Join(dir, "manifest.json")
 
-	buf, err := json.MarshalIndent(m, "", "  ")
+	buf, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal manifest: %w", err)
 	}
+
 	buf = append(buf, '\n')
 
-	if err := os.WriteFile(path, buf, 0o640); err != nil {
+	err = os.WriteFile(path, buf, compilerOutputFilePerm)
+	if err != nil {
 		return "", fmt.Errorf("write manifest: %w", err)
 	}
+
 	return path, nil
 }

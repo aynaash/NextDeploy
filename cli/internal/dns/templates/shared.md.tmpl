@@ -1,0 +1,79 @@
+Sections shared by vps.md.tmpl and serverless.md.tmpl.
+
+{{define "header" -}}
+# 🌐 NextDeploy DNS Setup Guide
+
+Target Domain: **{{.Domain}}**
+Deployment Type: **{{.DeploymentType}}**
+Generated: `{{.Generated.Format "2006-01-02 15:04:05 MST"}}`
+{{end}}
+
+{{define "notice" -}}
+> [!IMPORTANT]
+> This guide contains **exact** values for your domain. Copy them precisely.
+> DNS changes can take 5-60 minutes to propagate worldwide.
+> 📚 [Full Documentation]({{.DocsURL}})
+{{end}}
+
+{{define "propagation" -}}
+### ⏱️ DNS Propagation Timeline
+
+| DNS Server | Typical Time |
+| :--- | :--- |
+| Your DNS provider | ⚡ Instant (once saved) |
+| Google (8.8.8.8) | 5-30 minutes |
+| Cloudflare (1.1.1.1) | 5-30 minutes |
+| Worldwide | 24-48 hours max |
+{{end}}
+
+{{define "record" -}}
+| Field | Value |
+| :--- | :--- |
+| **Type** | `{{.Type}}` |
+| **Host/Name** | `{{.Host}}` |
+| **Value/Target** | `{{.Value}}` |
+| **TTL** | `{{.TTL}}` |
+{{end}}
+
+{{define "providers" -}}
+## 📋 Provider-Specific Instructions
+
+### Namecheap
+
+| Do | Don't |
+| :--- | :--- |
+| ✅ Use `@` for root domain | ❌ Never include `.{{.Domain}}` in Host field |
+| ✅ For www SSL: `_hash.www` in Host | ❌ Don't add trailing dots |
+| ✅ Copy values exactly as shown | ❌ Don't add extra spaces |
+
+### Cloudflare
+
+⚠️ **Critical**: For SSL validation records, ensure the cloud icon is **gray** (DNS only)
+
+| Record Type | Proxy Status |
+| :--- | :--- |
+| SSL Validation Records | ⚪ Gray cloud (DNS only) |
+| Root/WWW (after SSL) | 🟠 Orange cloud (proxied) optional |
+
+### GoDaddy
+
+- Use **@** for root domain
+- Points to field should NOT have trailing dot
+- TTL can be left as 1 hour
+{{end}}
+
+{{define "pitfalls" -}}
+## ⚠️ Common Pitfalls to Avoid
+
+| ❌ Wrong | ✅ Correct | Why |
+| :--- | :--- | :--- |
+| `_hash.{{.Domain}}` | `_hash` | Host field should NOT include your domain name |
+| `_hash.www.{{.Domain}}` | `_hash.www` | For www SSL records, stop at '.www' |
+| `value.acm-validations.aws.` | `value.acm-validations.aws` | Most providers don't want trailing dots in the Value field |
+| `Waiting 2 minutes and giving up` | `Waiting 30+ minutes for propagation` | DNS propagation takes time - be patient! |
+{{end}}
+
+{{define "footer" -}}
+---
+*Need help? Visit [nextdeploy.org/docs]({{.DocsURL}}) or run `nextdeploy support`*
+{{- end}}

@@ -201,6 +201,8 @@ nextdeploy logs --all
 ### `nextdeploy logs traffic`
 VPS only. Reads Caddy's access log on the server and reports who visited (human, verified-bot, declared-bot, fake-bot, scanner, automation), from which countries, and which layer served them (Caddy static, Go sidecar, Node). See [Monitoring](/docs/operations/monitoring) for what each label means.
 
+It needs the v1.3.0 daemon. On a server prepared with an older version, run `nextdeploy upgrade-daemon` first, then `sudo nextdeployd geoip update` on the server for countries.
+
 ```bash
 nextdeploy logs traffic --since 7d
 nextdeploy logs traffic --follow

@@ -6,23 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudfront"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
-	cwTypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
+	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
-	lambdaTypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
+	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/internal/packaging"
-	cfgTypes "github.com/aynaash/nextdeploy/shared/config"
+	cfgtypes "github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
@@ -37,6 +38,263 @@ const (
 	defaultSecretsExtensionLayerVersion = "11"
 )
 
+// Lambda defaults, environment variable names and permission identifiers.
+const (
+	lambdaDefaultHandler        = "bridge.handler"
+	lambdaDefaultMemoryMB int32 = 1024
+	lambdaDefaultTimeout  int32 = 30
+	// lambdaAuxiliaryMemoryMB sizes the Go imgopt / revalidator functions.
+	lambdaAuxiliaryMemoryMB int32 = 512
+
+	lambdaEnvSecretName     = "ND_SECRET_NAME"
+	lambdaEnvNodeEnv        = "NODE_ENV"
+	lambdaEnvSecretsMode    = "ND_SECRETS_MODE" //nolint:gosec // G101 false positive: an env var name, not a credential
+	lambdaEnvDistributionID = "DISTRIBUTION_ID"
+	// lambdaSecretsModeEnv tells bridge.js that secrets live in env vars.
+	lambdaSecretsModeEnv = "env"
+
+	lambdaStatementCloudFrontOAC       = "AllowCloudFrontOACAccess"
+	lambdaStatementCloudFrontOACInvoke = "AllowCloudFrontOACAccessInvoke"
+	lambdaStatementPublicFunctionURL   = "AllowPublicFunctionUrl"
+	// lambdaStalePublicURLStatements is how many numbered legacy
+	// AllowPublicFunctionUrl-N statements are purged.
+	lambdaStalePublicURLStatements = 20
+	// staleFunctionURLFixedStatements counts the un-numbered statements purged.
+	staleFunctionURLFixedStatements = 3
+	lambdaActionInvokeFunctionURL   = "lambda:InvokeFunctionUrl"
+	lambdaActionInvokeFunction      = "lambda:InvokeFunction"
+
+	// lambdaLayerVersionRadix is the base of layer version numbers.
+	lambdaLayerVersionRadix = 10
+
+	lambdaLogRetentionDays int32 = 30
+	// lambdaErrorAlarmPeriodSeconds is the alarm evaluation window (5 minutes).
+	lambdaErrorAlarmPeriodSeconds int32 = 300
+
+	imageOptFormatWebP = "image/webp"
+)
+
+// Retry budgets. Delays are passed into the helpers so tests can use tiny
+// ones.
+const (
+	lambdaConfigUpdateAttempts   = 5
+	lambdaConfigUpdateRetryDelay = 2 * time.Second
+	lambdaCreateAttempts         = 10
+	lambdaCreateRetryDelay       = 5 * time.Second
+	lambdaStablePollAttempts     = 20
+	lambdaStablePollDelay        = 2 * time.Second
+	lambdaPermissionAttempts     = 5
+	lambdaPermissionRetryDelay   = 2 * time.Second
+)
+
+// missingLayerBlockedErr is the error returned to the caller when a deploy is
+// refused for lack of lambda:GetLayerVersion. Wrapped with %w at the call site
+// so errors.Is/As keep working.
+const missingLayerBlockedErr = "missing lambda:GetLayerVersion IAM permission; refusing to leak secrets into " +
+	"Lambda env (set serverless.allow_secrets_in_env to override)"
+
+var (
+	// errMissingLayerBlocked is the sentinel form of missingLayerBlockedErr.
+	errMissingLayerBlocked = errors.New(missingLayerBlockedErr)
+	// errLambdaRoleNotPropagated means CreateFunction kept rejecting a new role.
+	errLambdaRoleNotPropagated = errors.New("IAM role did not propagate in time")
+	// errLambdaUpdateFailed means Lambda reported LastUpdateStatus=Failed.
+	errLambdaUpdateFailed = errors.New("lambda update failed")
+	// errLambdaStabilityTimeout means the function never left InProgress.
+	errLambdaStabilityTimeout = errors.New("timed out waiting for lambda stability")
+	// errAuxLambdaCreateFailed prefixes auxiliary CreateFunction failures.
+	errAuxLambdaCreateFailed = errors.New("failed to create Auxiliary Lambda")
+)
+
+// lambdaRetryPolicy bounds a retry loop.
+type lambdaRetryPolicy struct {
+	attempts int
+	delay    time.Duration
+}
+
+// ImageOptConfig is the JSON contract consumed by the imgopt Lambda binary.
+// AllowedDomains is the flattened list of every Next.js image source — both
+// the legacy `images.domains[]` and the hostnames extracted from
+// `images.remotePatterns[]`. The nextcore feature detector merges both into
+// HasExternalImages, so the imgopt lambda only needs the flat list.
+type ImageOptConfig struct {
+	AllowedDomains []string `json:"allowed_domains"`
+	DeviceSizes    []int    `json:"device_sizes"`
+	ImageSizes     []int    `json:"image_sizes"`
+	Formats        []string `json:"formats"`
+}
+
+// mainLambdaConfig is everything UpdateFunctionConfiguration needs for the
+// main (bridge) function.
+type mainLambdaConfig struct {
+	functionName      string
+	appName           string
+	handler           string
+	layerARN          string
+	envVars           map[string]string
+	allowSecretsInEnv bool
+}
+
+// DeployCompute deploys the Lambda function, its auxiliary functions and the
+// CloudFront distribution in front of them.
+func (p *AWSProvider) DeployCompute(
+	ctx context.Context,
+	pkg *packaging.PackageResult,
+	appCfg *cfgtypes.NextDeployConfig,
+	meta *nextcore.NextCorePayload,
+) error {
+	if meta.OutputMode == nextcore.OutputModeExport {
+		p.deployStaticOnlyDistribution(ctx, appCfg, meta)
+
+		return nil
+	}
+
+	p.log.Info("Deploying Compute Layer to AWS Lambda for app: %s...", appCfg.App.Name)
+	p.refreshManagedRoleIfNeeded(ctx, appCfg.Serverless)
+
+	client := lambda.NewFromConfig(p.cfg)
+	functionName := p.getLambdaFunctionName(appCfg)
+	p.verboseLog("  Lambda function name: %s", functionName)
+
+	bucketForHistory, s3ZipKey, err := p.stageLambdaZip(ctx, appCfg, pkg, functionName, meta)
+	if err != nil {
+		return err
+	}
+
+	p.ensureLambdaObservability(ctx, functionName)
+
+	// 5. Ensure Lambda function exists (provision if missing).
+	functionJustCreated, err := p.ensureLambdaFunctionExists(
+		ctx, client, functionName, appCfg.App.Name, appCfg.Serverless, bucketForHistory, s3ZipKey)
+	if err != nil {
+		return err
+	}
+
+	functionURL, err := p.ensureLambdaFunctionURLExists(ctx, client, functionName)
+	if err != nil {
+		p.log.Warn("Failed to ensure Lambda Function URL (distribution might fail): %v", err)
+	}
+
+	revalQueueURL := p.deployAuxiliaryAndEdge(ctx, client, appCfg, meta, functionName, functionURL)
+
+	if !functionJustCreated {
+		err = p.updateMainLambdaCode(ctx, client, functionName, bucketForHistory, s3ZipKey)
+		if err != nil {
+			return err
+		}
+	}
+
+	mainCfg := p.mainLambdaConfigFor(appCfg, functionName, revalQueueURL)
+
+	err = p.configureMainLambda(ctx, client, &mainCfg,
+		lambdaRetryPolicy{attempts: lambdaConfigUpdateAttempts, delay: lambdaConfigUpdateRetryDelay})
+	if err != nil {
+		return err
+	}
+
+	p.publishDeployVersion(ctx, client, functionName)
+
+	return nil
+}
+
+// deployAuxiliaryAndEdge provisions the auxiliary infrastructure that
+// CloudFront depends on (or is independent of) BEFORE creating the
+// distribution, then the distribution itself. It returns the ISR queue URL.
+//
+// Ordering rules:
+//  1. SQS queue (cached for reuse — see C1 in REVIEW.md).
+//  2. Image-optimization Lambda + URL (CloudFront needs its origin URL).
+//  3. CloudFront distribution → backfill discovered ID into config.
+//  4. ISR revalidation Lambda LAST, so it sees a real DISTRIBUTION_ID
+//     (see C2 in REVIEW.md — first-deploy bug where reval booted with "").
+func (p *AWSProvider) deployAuxiliaryAndEdge(
+	ctx context.Context,
+	client *lambda.Client,
+	appCfg *cfgtypes.NextDeployConfig,
+	meta *nextcore.NextCorePayload,
+	functionName, functionURL string,
+) string {
+	p.log.Info("Ensuring Auxiliary Lambdas exist (ISR: %v, ImgOpt: %v)...",
+		appCfg.Serverless.IsrRevalidation, appCfg.Serverless.ImageOptimization)
+
+	revalQueueURL, revalQueueARN := p.ensureRevalidationQueueFor(ctx, appCfg)
+	imgOptURL := p.deployImageOptimizer(ctx, client, appCfg, functionName, meta)
+	p.deployCloudFrontForLambda(ctx, appCfg, meta, functionURL, imgOptURL)
+	p.deployRevalidator(ctx, client, appCfg, functionName, revalQueueURL, revalQueueARN)
+
+	return revalQueueURL
+}
+
+// Rollback reverts the Lambda function to a previous deployed zip using the S3
+// deployment history. Target selection:
+//   - opts.ToCommit: prefix-match against history GitCommit (errors if not found
+//     within retention).
+//   - opts.Steps (default 1): walk N entries back from the current (last) one.
+//
+// This is instant — no HTTP download required.
+func (p *AWSProvider) Rollback(
+	ctx context.Context,
+	appCfg *cfgtypes.NextDeployConfig,
+	opts core.RollbackOptions,
+) error {
+	client := lambda.NewFromConfig(p.cfg)
+	functionName := p.getLambdaFunctionName(appCfg)
+	bucketName := p.getS3BucketName(appCfg)
+
+	p.log.Info("Rolling back Lambda function %s...", functionName)
+
+	// Fetch deployment history from S3 manifest.
+	history, err := p.getLambdaDeploymentHistory(ctx, bucketName, functionName)
+	if err != nil {
+		return fmt.Errorf("rollback failed: %w", err)
+	}
+
+	target, err := selectRollbackTarget(history, opts)
+	if err != nil {
+		return err
+	}
+
+	if target.GitDirty {
+		p.log.Warn("Target deployment %s was built from a dirty working tree", shortCommit(target.GitCommit))
+	}
+
+	label := target.S3Key
+	if target.GitCommit != "" {
+		label = fmt.Sprintf("%s (commit %s)", target.S3Key, shortCommit(target.GitCommit))
+	}
+
+	p.log.Info("Rolling back to: %s", label)
+
+	// Update Lambda code directly from S3 — no download needed.
+	_, err = client.UpdateFunctionCode(ctx, &lambda.UpdateFunctionCodeInput{
+		FunctionName: aws.String(functionName),
+		S3Bucket:     aws.String(bucketName),
+		S3Key:        aws.String(target.S3Key),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to restore Lambda code from S3: %w", err)
+	}
+
+	p.log.Info("Lambda code restored. Waiting for stabilization...")
+
+	waitErr := p.waitForLambdaStable(ctx, client, functionName)
+	if waitErr != nil {
+		p.log.Warn("Timed out waiting for Lambda stability after rollback: %v", waitErr)
+	}
+
+	p.publishRollbackVersion(ctx, client, functionName, target.GitCommit)
+
+	// Invalidate CloudFront cache.
+	invalidateErr := p.InvalidateCache(ctx, appCfg)
+	if invalidateErr != nil {
+		p.log.Warn("Cache invalidation after rollback failed (non-fatal): %v", invalidateErr)
+	}
+
+	p.log.Info("Rollback complete! Lambda is running the previous deployment.")
+
+	return nil
+}
+
 // isMissingGetLayerVersion reports whether err is an IAM AccessDenied on
 // lambda:GetLayerVersion — the one error code we want to react to with the
 // opt-in allow_secrets_in_env fallback. Typed API check + substring match:
@@ -45,14 +303,46 @@ func isMissingGetLayerVersion(err error) bool {
 	if err == nil {
 		return false
 	}
+
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) {
 		return false
 	}
+
 	if apiErr.ErrorCode() != "AccessDeniedException" {
 		return false
 	}
+
 	return strings.Contains(err.Error(), "lambda:GetLayerVersion")
+}
+
+// isLambdaResourceConflict reports whether Lambda rejected a call because
+// another update is still in progress.
+func isLambdaResourceConflict(err error) bool {
+	var conflict *lambdatypes.ResourceConflictException
+
+	return errors.As(err, &conflict)
+}
+
+// isIAMRolePropagationError reports whether CreateFunction rejected the role,
+// which happens for a few seconds after a role is created.
+func isIAMRolePropagationError(err error) bool {
+	var invalidParam *lambdatypes.InvalidParameterValueException
+
+	return errors.As(err, &invalidParam) && strings.Contains(err.Error(), "role")
+}
+
+// sleepWithContext waits for delay or until ctx is canceled.
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("retry wait interrupted: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
 }
 
 // secretsExtensionLayerARN returns the layer ARN for the given region using
@@ -63,6 +353,7 @@ func (p *AWSProvider) secretsExtensionLayerARN(region string) string {
 	if version == "" {
 		version = defaultSecretsExtensionLayerVersion
 	}
+
 	return fmt.Sprintf(
 		"arn:aws:lambda:%s:%s:layer:%s:%s",
 		region,
@@ -76,25 +367,34 @@ func (p *AWSProvider) secretsExtensionLayerARN(region string) string {
 // of the Secrets Extension layer. Returns the version as a string, or "" when
 // the caller lacks lambda:ListLayerVersions or the call fails — the caller
 // should then fall back to defaultSecretsExtensionLayerVersion.
-func (p *AWSProvider) resolveSecretsExtensionLayerVersion(ctx context.Context, client *lambda.Client, region string) string {
+func (p *AWSProvider) resolveSecretsExtensionLayerVersion(
+	ctx context.Context,
+	client *lambda.Client,
+	region string,
+) string {
 	layerNameARN := fmt.Sprintf(
 		"arn:aws:lambda:%s:%s:layer:%s",
 		region,
 		secretsExtensionLayerAccount,
 		secretsExtensionLayerName,
 	)
+
 	out, err := client.ListLayerVersions(ctx, &lambda.ListLayerVersionsInput{
 		LayerName: aws.String(layerNameARN),
 		MaxItems:  aws.Int32(1),
 	})
 	if err != nil {
-		p.log.Warn("Could not list Secrets Extension layer versions (falling back to pinned :%s): %v", defaultSecretsExtensionLayerVersion, err)
+		p.log.Warn("Could not list Secrets Extension layer versions (falling back to pinned :%s): %v",
+			defaultSecretsExtensionLayerVersion, err)
+
 		return ""
 	}
+
 	if len(out.LayerVersions) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d", out.LayerVersions[0].Version)
+
+	return strconv.FormatInt(out.LayerVersions[0].Version, lambdaLayerVersionRadix)
 }
 
 // probeSecretsExtensionLayer calls GetLayerVersion as a lightweight IAM probe.
@@ -109,10 +409,11 @@ func (p *AWSProvider) resolveSecretsExtensionLayerVersion(ctx context.Context, c
 //     layer drop — defense in depth).
 //   - any other error → nil (probe is advisory; don't block deploys on
 //     transient list/describe failures)
-func (p *AWSProvider) probeSecretsExtensionLayer(ctx context.Context, appCfg *cfgTypes.NextDeployConfig) error {
+func (p *AWSProvider) probeSecretsExtensionLayer(ctx context.Context, appCfg *cfgtypes.NextDeployConfig) error {
 	if appCfg == nil || appCfg.Serverless == nil {
 		return nil
 	}
+
 	region := p.cfg.Region
 	if region == "" {
 		return nil
@@ -123,11 +424,12 @@ func (p *AWSProvider) probeSecretsExtensionLayer(ctx context.Context, appCfg *cf
 	// Resolve the latest version up front so every subsequent CreateFunction /
 	// UpdateFunctionConfiguration uses the same ARN. Silent fallback to the
 	// pinned default if List is unavailable — non-fatal.
-	if v := p.resolveSecretsExtensionLayerVersion(ctx, client, region); v != "" {
-		p.secretsLayerVersion = v
+	if version := p.resolveSecretsExtensionLayerVersion(ctx, client, region); version != "" {
+		p.secretsLayerVersion = version
 	}
 
 	layerARN := p.secretsExtensionLayerARN(region)
+
 	probeVersion := p.secretsLayerVersion
 	if probeVersion == "" {
 		probeVersion = defaultSecretsExtensionLayerVersion
@@ -144,25 +446,34 @@ func (p *AWSProvider) probeSecretsExtensionLayer(ctx context.Context, appCfg *cf
 	if isMissingGetLayerVersion(err) {
 		if !appCfg.Serverless.AllowSecretsInEnv {
 			p.log.Error("\n%s", missingLayerBlockedBanner)
-			return errors.New(missingLayerBlockedErr)
+
+			return errMissingLayerBlocked
 		}
+
 		p.log.Warn("\n%s", missingLayerFallbackBanner)
+
 		return nil
 	}
 
 	p.log.Warn("Secrets Extension layer probe returned a non-IAM error (continuing anyway): %v", err)
+
 	return nil
 }
 
-func mustAtoi64(s string) *int64 {
-	var n int64
-	for _, c := range s {
-		if c < '0' || c > '9' {
+// mustAtoi64 parses a non-negative decimal string, returning nil when it
+// contains anything but digits.
+func mustAtoi64(digits string) *int64 {
+	var value int64
+
+	for _, char := range digits {
+		if char < '0' || char > '9' {
 			return nil
 		}
-		n = n*10 + int64(c-'0')
+
+		value = value*lambdaLayerVersionRadix + int64(char-'0')
 	}
-	return &n
+
+	return &value
 }
 
 // missingLayerBlockedBanner is shown when the IAM principal lacks
@@ -193,475 +504,609 @@ These will be visible in the AWS console and persist in every Lambda version.
 Add lambda:GetLayerVersion to IAM and unset this flag as soon as possible.
 ════════════════════════════════════════════════════════════`
 
-// missingLayerBlockedErr is the error returned to the caller when a deploy is
-// refused for lack of lambda:GetLayerVersion. Wrapped with %w at the call site
-// so errors.Is/As keep working.
-const missingLayerBlockedErr = "missing lambda:GetLayerVersion IAM permission; refusing to leak secrets into Lambda env (set serverless.allow_secrets_in_env to override)"
-
-// ImageOptConfig is the JSON contract consumed by the imgopt Lambda binary.
-// AllowedDomains is the flattened list of every Next.js image source — both
-// the legacy `images.domains[]` and the hostnames extracted from
-// `images.remotePatterns[]`. The nextcore feature detector merges both into
-// HasExternalImages, so the imgopt lambda only needs the flat list.
-type ImageOptConfig struct {
-	AllowedDomains []string `json:"allowed_domains"`
-	DeviceSizes    []int    `json:"device_sizes"`
-	ImageSizes     []int    `json:"image_sizes"`
-	Formats        []string `json:"formats"`
-}
-
-func (p *AWSProvider) extractImageConfig(meta *nextcore.NextCorePayload) string {
+// lambdaImageOptConfigJSON renders the imgopt Lambda's IMAGE_CONFIG_JSON.
+func lambdaImageOptConfigJSON(meta *nextcore.NextCorePayload) (string, error) {
 	cfg := ImageOptConfig{
 		AllowedDomains: []string{},
 		DeviceSizes:    []int{640, 750, 828, 1080, 1200, 1920, 2048, 3840},
 		ImageSizes:     []int{16, 32, 48, 64, 96, 128, 256, 384},
-		Formats:        []string{"image/webp"},
+		Formats:        []string{imageOptFormatWebP},
 	}
 
 	if meta.DetectedFeatures != nil && len(meta.DetectedFeatures.HasExternalImages) > 0 {
 		cfg.AllowedDomains = meta.DetectedFeatures.HasExternalImages
 	}
 
-	jsonBytes, _ := json.Marshal(cfg)
-	return string(jsonBytes)
+	jsonBytes, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("encode image optimization config: %w", err)
+	}
+
+	return string(jsonBytes), nil
 }
 
-func (p *AWSProvider) getLambdaFunctionName(appCfg *cfgTypes.NextDeployConfig) string {
+func (*AWSProvider) getLambdaFunctionName(appCfg *cfgtypes.NextDeployConfig) string {
 	return strings.ToLower(fmt.Sprintf("%s-%s", appCfg.App.Name, appCfg.App.Environment))
 }
 
-func (p *AWSProvider) DeployCompute(ctx context.Context, pkg *packaging.PackageResult, appCfg *cfgTypes.NextDeployConfig, meta *nextcore.NextCorePayload) error {
-	if meta.OutputMode == nextcore.OutputModeExport {
-		p.log.Info("Export Mode detected. Skipping Lambda deployment (static only).")
-		// Update CloudFront for static only
-		bucketName := p.getS3BucketName(appCfg)
-		// Determine domain
-		domain := meta.Domain
-		if domain == "" {
-			domain = appCfg.App.Domain.Name
-		}
-
-		_, err := p.ensureCloudFrontDistributionExists(ctx, appCfg.Serverless, bucketName, "", "", domain)
-		if err != nil {
-			p.log.Warn("Failed to ensure CloudFront Distribution for static site: %v", err)
-		}
-		return nil
+// deploymentDomain prefers the domain detected in the build over the one in
+// nextdeploy.yml.
+func deploymentDomain(appCfg *cfgtypes.NextDeployConfig, meta *nextcore.NextCorePayload) string {
+	if meta.Domain != "" {
+		return meta.Domain
 	}
 
-	p.log.Info("Deploying Compute Layer to AWS Lambda for app: %s...", appCfg.App.Name)
+	return appCfg.App.Domain.Name
+}
 
-	if appCfg.Serverless == nil || appCfg.Serverless.IAMRole == "" || strings.Contains(appCfg.Serverless.IAMRole, "role-name") {
-		p.log.Info("Ensuring managed 'nextdeploy-serverless-role' policies are up to date...")
-		_, roleErr := p.ensureExecutionRoleExists(ctx)
-		if roleErr != nil {
-			p.log.Warn("Failed to update IAM execution role, permissions may be stale: %v", roleErr)
-		}
+// deployStaticOnlyDistribution points CloudFront at the bucket for a static
+// export. Failures are only warnings.
+func (p *AWSProvider) deployStaticOnlyDistribution(
+	ctx context.Context,
+	appCfg *cfgtypes.NextDeployConfig,
+	meta *nextcore.NextCorePayload,
+) {
+	p.log.Info("Export Mode detected. Skipping Lambda deployment (static only).")
+
+	bucketName := p.getS3BucketName(appCfg)
+
+	_, err := p.ensureCloudFrontDistributionExists(ctx, appCfg.Serverless, bucketName, "", "",
+		deploymentDomain(appCfg, meta))
+	if err != nil {
+		p.log.Warn("Failed to ensure CloudFront Distribution for static site: %v", err)
+	}
+}
+
+// usesManagedExecutionRole reports whether the deploy relies on the
+// NextDeploy-managed IAM role rather than a user-supplied one.
+func usesManagedExecutionRole(sCfg *cfgtypes.ServerlessConfig) bool {
+	return sCfg == nil || sCfg.IAMRole == "" || strings.Contains(sCfg.IAMRole, "role-name")
+}
+
+// refreshManagedRoleIfNeeded keeps the managed role's policies current.
+func (p *AWSProvider) refreshManagedRoleIfNeeded(ctx context.Context, sCfg *cfgtypes.ServerlessConfig) {
+	if !usesManagedExecutionRole(sCfg) {
+		return
 	}
 
-	client := lambda.NewFromConfig(p.cfg)
-	functionName := p.getLambdaFunctionName(appCfg)
-	p.verboseLog("  Lambda function name: %s", functionName)
+	p.log.Info("Ensuring managed 'nextdeploy-serverless-role' policies are up to date...")
 
-	// Use pre-built zip from packager. We never read it into memory: it's
-	// streamed to S3 below and Lambda is pointed at the S3 object via
-	// FunctionCode.S3Key. This keeps a 250MB-class zip off the heap and also
-	// sidesteps the 50MB ceiling on direct ZipFile uploads.
+	_, roleErr := p.ensureExecutionRoleExists(ctx)
+	if roleErr != nil {
+		p.log.Warn("Failed to update IAM execution role, permissions may be stale: %v", roleErr)
+	}
+}
+
+// stageLambdaZip streams the packaged zip to the deploy bucket. We never read
+// it into memory: Lambda is pointed at the S3 object via FunctionCode.S3Key,
+// which keeps a 250MB-class zip off the heap and sidesteps the 50MB ceiling on
+// direct ZipFile uploads. The object is the deploy artifact AND the rollback
+// history entry, so a failure here is fatal.
+func (p *AWSProvider) stageLambdaZip(
+	ctx context.Context,
+	appCfg *cfgtypes.NextDeployConfig,
+	pkg *packaging.PackageResult,
+	functionName string,
+	meta *nextcore.NextCorePayload,
+) (bucket, key string, err error) {
 	zipPath := pkg.LambdaZipPath
 	p.verboseLog("  Lambda zip size: %s (%s)", formatBytes(pkg.LambdaZipSize), zipPath)
 
-	// 3a. Stream the zip to S3. This is the deploy artifact (CreateFunction /
-	// UpdateFunctionCode reference it) AND the rollback-history entry, so a
-	// failure here is fatal — unlike the old best-effort history save.
-	bucketForHistory := p.getS3BucketName(appCfg)
-	if err := p.ensureBucketExists(ctx, s3.NewFromConfig(p.cfg), bucketForHistory, appCfg.Serverless.Region); err != nil {
-		return fmt.Errorf("failed to ensure deploy bucket exists: %w", err)
-	}
-	s3ZipKey, err := p.saveLambdaZipToS3(ctx, bucketForHistory, functionName, zipPath, meta)
+	bucket = p.getS3BucketName(appCfg)
+
+	err = p.ensureBucketExists(ctx, s3.NewFromConfig(p.cfg), bucket, appCfg.Serverless.Region)
 	if err != nil {
-		return fmt.Errorf("failed to stage lambda zip in S3: %w", err)
-	}
-	p.log.Info("Deployment zip staged: s3://%s/%s", bucketForHistory, s3ZipKey)
-	// 4. Ensure Log Group and Alarms exist for observability
-	if err := p.ensureLogGroupExists(ctx, functionName); err != nil {
-		p.log.Warn("Failed to ensure Log Group: %v", err)
-	}
-	if err := p.ensureLambdaErrorAlarm(ctx, functionName); err != nil {
-		p.log.Warn("Failed to ensure CloudWatch Alarm: %v", err)
+		return "", "", fmt.Errorf("failed to ensure deploy bucket exists: %w", err)
 	}
 
-	// 5. Ensure Lambda function exists (provision if missing).
-	functionJustCreated, err := p.ensureLambdaFunctionExists(ctx, client, functionName, appCfg.App.Name, appCfg.Serverless, bucketForHistory, s3ZipKey)
+	key, err = p.saveLambdaZipToS3(ctx, bucket, functionName, zipPath, meta)
 	if err != nil {
-		return err
+		return "", "", fmt.Errorf("failed to stage lambda zip in S3: %w", err)
 	}
 
-	// 5. Ensure Lambda Function URL exists
-	functionUrl, err := p.ensureLambdaFunctionURLExists(ctx, client, functionName)
+	p.log.Info("Deployment zip staged: s3://%s/%s", bucket, key)
+
+	return bucket, key, nil
+}
+
+// ensureLambdaObservability creates the log group and error alarm. Both are
+// best-effort.
+func (p *AWSProvider) ensureLambdaObservability(ctx context.Context, functionName string) {
+	logErr := p.ensureLogGroupExists(ctx, functionName)
+	if logErr != nil {
+		p.log.Warn("Failed to ensure Log Group: %v", logErr)
+	}
+
+	alarmErr := p.ensureLambdaErrorAlarm(ctx, functionName)
+	if alarmErr != nil {
+		p.log.Warn("Failed to ensure CloudWatch Alarm: %v", alarmErr)
+	}
+}
+
+// ensureRevalidationQueueFor creates the ISR SQS queue when ISR is enabled.
+// It is the single source of truth for the queue URL and ARN.
+func (p *AWSProvider) ensureRevalidationQueueFor(
+	ctx context.Context,
+	appCfg *cfgtypes.NextDeployConfig,
+) (queueURL, queueARN string) {
+	if appCfg.Serverless == nil || !appCfg.Serverless.IsrRevalidation {
+		return "", ""
+	}
+
+	queueURL, queueARN, err := p.ensureRevalidationQueueExists(ctx, appCfg.App.Name)
 	if err != nil {
-		p.log.Warn("Failed to ensure Lambda Function URL (distribution might fail): %v", err)
+		p.log.Warn("Failed to ensure Revalidation SQS Queue: %v", err)
+
+		return "", ""
 	}
 
-	// 6. Provision auxiliary infrastructure that CloudFront depends on (or is
-	// independent of) BEFORE creating the distribution.
-	//
-	// Ordering rules:
-	//   1. SQS queue (cached for reuse — see C1 in REVIEW.md).
-	//   2. Image-optimization Lambda + URL (CloudFront needs its origin URL).
-	//   3. CloudFront distribution → backfill discovered ID into config.
-	//   4. ISR revalidation Lambda LAST, so it sees a real DISTRIBUTION_ID
-	//      (see C2 in REVIEW.md — first-deploy bug where reval booted with "").
-	p.log.Info("Ensuring Auxiliary Lambdas exist (ISR: %v, ImgOpt: %v)...", appCfg.Serverless.IsrRevalidation, appCfg.Serverless.ImageOptimization)
+	return queueURL, queueARN
+}
 
-	// 6a. SQS queue (single source of truth for queueUrl/queueArn)
-	var (
-		revalQueueUrl string
-		revalQueueArn string
-	)
-	if appCfg.Serverless != nil && appCfg.Serverless.IsrRevalidation {
-		qUrl, qArn, qErr := p.ensureRevalidationQueueExists(ctx, appCfg.App.Name)
-		if qErr != nil {
-			p.log.Warn("Failed to ensure Revalidation SQS Queue: %v", qErr)
-		} else {
-			revalQueueUrl = qUrl
-			revalQueueArn = qArn
-		}
+// deployImageOptimizer deploys the imgopt Lambda (a CloudFront origin) and
+// returns its Function URL, or "" if image optimization is off or failed.
+func (p *AWSProvider) deployImageOptimizer(
+	ctx context.Context,
+	client *lambda.Client,
+	appCfg *cfgtypes.NextDeployConfig,
+	functionName string,
+	meta *nextcore.NextCorePayload,
+) string {
+	if appCfg.Serverless == nil || !appCfg.Serverless.ImageOptimization {
+		return ""
 	}
 
-	// 6b. Image-optimization Lambda (CloudFront origin)
-	var imgOptUrl string
-	if appCfg.Serverless != nil && appCfg.Serverless.ImageOptimization {
-		imgOptName := functionName + "-imgopt"
-		p.verboseLog("  Image Optimization Lambda name: %s", imgOptName)
-		zipBytes, err := getEmbeddedLambdaZip("imgopt")
-		if err != nil {
-			p.log.Warn("Failed to load embedded imgopt lambda (is it built?): %v", err)
-		} else {
-			// Extract image config from metadata
-			imageConfigJSON := p.extractImageConfig(meta)
+	imgOptName := functionName + "-imgopt"
+	p.verboseLog("  Image Optimization Lambda name: %s", imgOptName)
 
-			envVars := map[string]string{
-				"DISTRIBUTION_ID":   appCfg.Serverless.CloudFrontId,
-				"SOURCE_BUCKET":     p.getS3BucketName(appCfg),
-				"IMAGE_CONFIG_JSON": imageConfigJSON,
-			}
-			_, err = p.ensureAuxiliaryLambdaExists(ctx, client, imgOptName, zipBytes, envVars)
-			if err != nil {
-				p.log.Warn("Failed to ensure Image Optimization Lambda: %v", err)
-			} else {
-				imgOptUrl, err = p.ensureLambdaFunctionURLExists(ctx, client, imgOptName)
-				if err != nil {
-					p.log.Warn("Failed to ensure Function URL for Image Optimization Lambda: %v", err)
-				}
-			}
-		}
+	zipBytes, err := getEmbeddedLambdaZip("imgopt")
+	if err != nil {
+		p.log.Warn("Failed to load embedded imgopt lambda (is it built?): %v", err)
+
+		return ""
 	}
 
-	// 6c. CloudFront distribution
+	imageConfigJSON, err := lambdaImageOptConfigJSON(meta)
+	if err != nil {
+		p.log.Warn("Failed to ensure Image Optimization Lambda: %v", err)
+
+		return ""
+	}
+
+	envVars := map[string]string{
+		lambdaEnvDistributionID: appCfg.Serverless.CloudFrontID,
+		"SOURCE_BUCKET":         p.getS3BucketName(appCfg),
+		"IMAGE_CONFIG_JSON":     imageConfigJSON,
+	}
+
+	err = p.ensureAuxiliaryLambdaExists(ctx, client, imgOptName, zipBytes, envVars)
+	if err != nil {
+		p.log.Warn("Failed to ensure Image Optimization Lambda: %v", err)
+
+		return ""
+	}
+
+	imgOptURL, err := p.ensureLambdaFunctionURLExists(ctx, client, imgOptName)
+	if err != nil {
+		p.log.Warn("Failed to ensure Function URL for Image Optimization Lambda: %v", err)
+	}
+
+	return imgOptURL
+}
+
+// deployCloudFrontForLambda creates or updates the distribution in front of
+// the Lambda, backfills its ID into the config, wires the bucket policy and
+// invalidates the cache.
+func (p *AWSProvider) deployCloudFrontForLambda(
+	ctx context.Context,
+	appCfg *cfgtypes.NextDeployConfig,
+	meta *nextcore.NextCorePayload,
+	functionURL, imgOptURL string,
+) {
 	bucketName := p.getS3BucketName(appCfg)
-	domain := meta.Domain
-	if domain == "" {
-		domain = appCfg.App.Domain.Name
-	}
+	domain := deploymentDomain(appCfg, meta)
 
 	p.log.Info("Ensuring CloudFront distribution exists for Lambda origin (Domain: %s)...", domain)
-	distributionId, err := p.ensureCloudFrontDistributionExists(ctx, appCfg.Serverless, bucketName, functionUrl, imgOptUrl, domain)
+
+	distributionID, err := p.ensureCloudFrontDistributionExists(
+		ctx, appCfg.Serverless, bucketName, functionURL, imgOptURL, domain)
 	if err != nil {
 		p.log.Warn("Failed to ensure CloudFront Distribution: %v", err)
-	} else {
-		p.verboseLog("  CloudFront distribution ID: %s", distributionId)
 
-		// Backfill so downstream consumers (reval lambda env, resource map)
-		// see the discovered ID even on first deploy. See C2 in REVIEW.md.
-		if appCfg.Serverless != nil {
-			appCfg.Serverless.CloudFrontId = distributionId
-		}
-
-		// 7. Update S3 Bucket Policy for OAC
-		if err := p.updateS3BucketPolicyForOAC(ctx, bucketName, distributionId); err != nil {
-			p.log.Warn("Failed to update S3 Bucket Policy for OAC: %v", err)
-		}
-
-		// Get distribution domain name to show the user
-		cfClient := cloudfront.NewFromConfig(p.cfg)
-		dist, _ := cfClient.GetDistribution(ctx, &cloudfront.GetDistributionInput{Id: aws.String(distributionId)})
-		if dist != nil && dist.Distribution != nil {
-			p.log.Info("🚀 Application is accessible at: https://%s", *dist.Distribution.DomainName)
-		}
-
-		// Trigger invalidation for the newly managed distribution
-		if err := p.invalidateCloudFront(ctx, distributionId); err != nil {
-			p.log.Warn("Cache invalidation failed (non-fatal): %v", err)
-		}
+		return
 	}
 
-	// 6d. ISR revalidation Lambda — created AFTER CloudFront so DISTRIBUTION_ID
-	// is real, and reuses the cached queueUrl/queueArn from 6a.
-	if appCfg.Serverless != nil && appCfg.Serverless.IsrRevalidation && revalQueueUrl != "" {
-		revalName := functionName + "-reval"
-		p.verboseLog("  ISR Revalidation Lambda name: %s", revalName)
-		zipBytes, zipErr := getEmbeddedLambdaZip("revalidator")
-		if zipErr != nil {
-			p.log.Warn("Failed to load embedded revalidator lambda (is it built?): %v", zipErr)
-		} else {
-			envVars := map[string]string{
-				"DISTRIBUTION_ID": appCfg.Serverless.CloudFrontId,
-				"CACHE_BUCKET":    p.getS3BucketName(appCfg),
-				"QUEUE_URL":       revalQueueUrl,
-			}
-			if _, auxErr := p.ensureAuxiliaryLambdaExists(ctx, client, revalName, zipBytes, envVars); auxErr != nil {
-				p.log.Warn("Failed to ensure Revalidation Lambda: %v", auxErr)
-			} else if trigErr := p.ensureLambdaSQSTrigger(ctx, client, revalName, revalQueueArn); trigErr != nil {
-				p.log.Warn("Failed to ensure SQS mapping for Revalidation Lambda: %v", trigErr)
-			}
-		}
+	p.verboseLog("  CloudFront distribution ID: %s", distributionID)
+
+	// Backfill so downstream consumers (reval lambda env, resource map)
+	// see the discovered ID even on first deploy. See C2 in REVIEW.md.
+	if appCfg.Serverless != nil {
+		appCfg.Serverless.CloudFrontID = distributionID
 	}
 
-	if !functionJustCreated {
-		p.log.Info("Updating Lambda function code...")
-		_, err := client.UpdateFunctionCode(ctx, &lambda.UpdateFunctionCodeInput{
-			FunctionName: aws.String(functionName),
-			S3Bucket:     aws.String(bucketForHistory),
-			S3Key:        aws.String(s3ZipKey),
-		})
-		if err != nil {
-			return fmt.Errorf("failed to update Lambda code: %w", err)
-		}
-		p.log.Info("Lambda code updated successfully. Waiting for update to stabilize...")
-
-		if err := p.waitForLambdaStable(ctx, client, functionName); err != nil {
-			p.log.Warn("Timed out waiting for Lambda stability: %v", err)
-		}
+	// 7. Update S3 Bucket Policy for OAC.
+	err = p.updateS3BucketPolicyForOAC(ctx, bucketName, distributionID)
+	if err != nil {
+		p.log.Warn("Failed to update S3 Bucket Policy for OAC: %v", err)
 	}
 
-	secretName := p.secretName(appCfg.App.Name)
+	p.logDistributionDomain(ctx, distributionID)
 
-	handler := "bridge.handler"
+	// Trigger invalidation for the newly managed distribution.
+	err = p.invalidateCloudFront(ctx, distributionID)
+	if err != nil {
+		p.log.Warn("Cache invalidation failed (non-fatal): %v", err)
+	}
+}
+
+// logDistributionDomain tells the user where the app is reachable.
+func (p *AWSProvider) logDistributionDomain(ctx context.Context, distributionID string) {
+	cfClient := cloudfront.NewFromConfig(p.cfg)
+
+	dist, err := cfClient.GetDistribution(ctx, &cloudfront.GetDistributionInput{Id: aws.String(distributionID)})
+	if err != nil {
+		p.verboseLog("  Could not describe CloudFront distribution %s: %v", distributionID, err)
+
+		return
+	}
+
+	if dist.Distribution != nil {
+		p.log.Info("🚀 Application is accessible at: https://%s", aws.ToString(dist.Distribution.DomainName))
+	}
+}
+
+// deployRevalidator deploys the ISR revalidation Lambda. It runs AFTER
+// CloudFront so DISTRIBUTION_ID is real, and reuses the queue from
+// ensureRevalidationQueueFor.
+func (p *AWSProvider) deployRevalidator(
+	ctx context.Context,
+	client *lambda.Client,
+	appCfg *cfgtypes.NextDeployConfig,
+	functionName, queueURL, queueARN string,
+) {
+	if appCfg.Serverless == nil || !appCfg.Serverless.IsrRevalidation || queueURL == "" {
+		return
+	}
+
+	revalName := functionName + "-reval"
+	p.verboseLog("  ISR Revalidation Lambda name: %s", revalName)
+
+	zipBytes, err := getEmbeddedLambdaZip("revalidator")
+	if err != nil {
+		p.log.Warn("Failed to load embedded revalidator lambda (is it built?): %v", err)
+
+		return
+	}
+
+	envVars := map[string]string{
+		lambdaEnvDistributionID: appCfg.Serverless.CloudFrontID,
+		"CACHE_BUCKET":          p.getS3BucketName(appCfg),
+		"QUEUE_URL":             queueURL,
+	}
+
+	err = p.ensureAuxiliaryLambdaExists(ctx, client, revalName, zipBytes, envVars)
+	if err != nil {
+		p.log.Warn("Failed to ensure Revalidation Lambda: %v", err)
+
+		return
+	}
+
+	err = p.ensureLambdaSQSTrigger(ctx, client, revalName, queueARN)
+	if err != nil {
+		p.log.Warn("Failed to ensure SQS mapping for Revalidation Lambda: %v", err)
+	}
+}
+
+// updateMainLambdaCode points an existing function at the freshly staged zip.
+func (p *AWSProvider) updateMainLambdaCode(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName, bucket, key string,
+) error {
+	p.log.Info("Updating Lambda function code...")
+
+	_, err := client.UpdateFunctionCode(ctx, &lambda.UpdateFunctionCodeInput{
+		FunctionName: aws.String(functionName),
+		S3Bucket:     aws.String(bucket),
+		S3Key:        aws.String(key),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to update Lambda code: %w", err)
+	}
+
+	p.log.Info("Lambda code updated successfully. Waiting for update to stabilize...")
+
+	waitErr := p.waitForLambdaStable(ctx, client, functionName)
+	if waitErr != nil {
+		p.log.Warn("Timed out waiting for Lambda stability: %v", waitErr)
+	}
+
+	return nil
+}
+
+// mainLambdaConfigFor builds the configuration for the main function. The
+// queue URL cached by ensureRevalidationQueueFor is reused, which avoids a
+// second AWS API call and ensures ND_REVALIDATION_QUEUE is never silently
+// dropped on transient errors.
+func (p *AWSProvider) mainLambdaConfigFor(
+	appCfg *cfgtypes.NextDeployConfig,
+	functionName, revalQueueURL string,
+) mainLambdaConfig {
+	handler := lambdaDefaultHandler
 	if appCfg.Serverless != nil && appCfg.Serverless.Handler != "" {
 		handler = appCfg.Serverless.Handler
 	}
 
-	p.log.Info("Updating Lambda configuration (Handler: %s)...", handler)
-	secretsExtensionLayer := p.secretsExtensionLayerARN(p.cfg.Region)
-
-	// Reuse the queue URL cached in 6a — avoids a second AWS API call and
-	// ensures we never silently drop ND_REVALIDATION_QUEUE on transient errors.
 	envVars := map[string]string{
-		"ND_SECRET_NAME":  secretName,
-		"NODE_ENV":        "production",
-		"ND_CACHE_BUCKET": fmt.Sprintf("nextdeploy-%s-%s-assets-%s", appCfg.App.Name, appCfg.App.Environment, p.accountID),
+		lambdaEnvSecretName: p.secretName(appCfg.App.Name),
+		lambdaEnvNodeEnv:    awsDefaultEnvironmentName,
+		"ND_CACHE_BUCKET": fmt.Sprintf("nextdeploy-%s-%s-assets-%s",
+			appCfg.App.Name, appCfg.App.Environment, p.accountID),
 	}
 
-	if revalQueueUrl != "" {
-		envVars["ND_REVALIDATION_QUEUE"] = revalQueueUrl
+	if revalQueueURL != "" {
+		envVars["ND_REVALIDATION_QUEUE"] = revalQueueURL
 	}
 
-	maxRetries := 5
-	layersToApply := []string{secretsExtensionLayer}
-	layerFallbackApplied := false
-	for i := 0; i < maxRetries; i++ {
-		// If we're in fallback mode, we need to manually fetch and merge secrets into the environment
-		if layerFallbackApplied {
-			p.log.Info("Fallback mode active: Fetching and merging secrets into Lambda environment...")
-			cloudSecrets, err := p.GetSecrets(ctx, appCfg.App.Name)
-			if err != nil {
-				p.log.Warn("Failed to fetch cloud secrets for environment injection: %v", err)
-			} else {
-				maps.Copy(envVars, cloudSecrets)
-				p.log.Success("Injected %d secrets directly into Lambda environment.", len(cloudSecrets))
-			}
+	return mainLambdaConfig{
+		functionName:      functionName,
+		appName:           appCfg.App.Name,
+		handler:           handler,
+		layerARN:          p.secretsExtensionLayerARN(p.cfg.Region),
+		envVars:           envVars,
+		allowSecretsInEnv: appCfg.Serverless.AllowSecretsInEnv,
+	}
+}
+
+// configureMainLambda applies handler, env vars and the Secrets Extension
+// layer, retrying while Lambda is busy.
+//
+// Insecure fallback: only triggered when the IAM principal lacks
+// lambda:GetLayerVersion AND the user has explicitly opted in via
+// `serverless.allow_secrets_in_env`. Without opt-in we fail loudly so secrets
+// are never silently leaked into Lambda env vars / console / CloudTrail /
+// version history. Usually the S5 precheck in Initialize has already bailed;
+// this branch is defense in depth.
+func (p *AWSProvider) configureMainLambda(
+	ctx context.Context,
+	client *lambda.Client,
+	cfg *mainLambdaConfig,
+	retry lambdaRetryPolicy,
+) error {
+	p.log.Info("Updating Lambda configuration (Handler: %s)...", cfg.handler)
+
+	layers := []string{cfg.layerARN}
+	fallbackApplied := false
+
+	for attempt := 0; attempt < retry.attempts; attempt++ {
+		// In fallback mode, secrets are fetched and merged into the environment.
+		if fallbackApplied {
+			p.mergeCloudSecretsIntoEnv(ctx, cfg.appName, cfg.envVars)
 		}
 
 		_, err := client.UpdateFunctionConfiguration(ctx, &lambda.UpdateFunctionConfigurationInput{
-			FunctionName: aws.String(functionName),
-			Handler:      aws.String(handler),
-			Environment: &lambdaTypes.Environment{
-				Variables: envVars,
-			},
-			Layers: layersToApply,
+			FunctionName: aws.String(cfg.functionName),
+			Handler:      aws.String(cfg.handler),
+			Environment:  &lambdatypes.Environment{Variables: cfg.envVars},
+			Layers:       layers,
 		})
 		if err == nil {
-			break
+			return nil
 		}
 
-		// Insecure fallback: only triggered when the IAM principal lacks
-		// lambda:GetLayerVersion AND the user has explicitly opted in via
-		// `serverless.allow_secrets_in_env`. Without opt-in we fail loudly so
-		// secrets are never silently leaked into Lambda env vars / console /
-		// CloudTrail / version history. Usually the S5 precheck in Initialize
-		// has already bailed; this branch is defense in depth.
-		if isMissingGetLayerVersion(err) && len(layersToApply) > 0 {
-			if !appCfg.Serverless.AllowSecretsInEnv {
-				p.log.Error("\n%s", missingLayerBlockedBanner)
-				return errors.New(missingLayerBlockedErr)
+		if isMissingGetLayerVersion(err) && len(layers) > 0 {
+			fallbackErr := p.enableSecretsEnvFallback(cfg)
+			if fallbackErr != nil {
+				return fallbackErr
 			}
-			if !layerFallbackApplied {
-				p.log.Warn("\n%s", missingLayerFallbackBanner)
-				layersToApply = nil // remove the layer and retry immediately
-				// Signal fallback to bridge.js so it skips the extension fetch
-				// and does not FATAL on "no secrets returned".
-				envVars["ND_SECRETS_MODE"] = "env"
-				layerFallbackApplied = true
-				i-- // safe: only happens once, guarded by flag
-				continue
-			}
-		}
 
-		var conflict *lambdaTypes.ResourceConflictException
-		if errors.As(err, &conflict) && i < maxRetries-1 {
-			p.log.Warn("Lambda is busy, retrying configuration update (%d/%d)...", i+1, maxRetries)
-			time.Sleep(2 * time.Second)
+			layers = nil // remove the layer and retry immediately.
+			fallbackApplied = true
+			attempt-- // safe: only happens once, the layer is gone afterwards.
+
 			continue
 		}
-		p.log.Error("Failed to update Lambda configuration: %v", err)
-		return fmt.Errorf("failed to update Lambda configuration: %w", err)
+
+		stopErr := p.waitToRetryConfigUpdate(ctx, err, attempt, retry)
+		if stopErr != nil {
+			return stopErr
+		}
 	}
 
+	return nil
+}
+
+// waitToRetryConfigUpdate returns nil after waiting when a failed
+// configuration update should be retried (Lambda busy, attempts left), or the
+// error to give up with.
+func (p *AWSProvider) waitToRetryConfigUpdate(
+	ctx context.Context,
+	updateErr error,
+	attempt int,
+	retry lambdaRetryPolicy,
+) error {
+	if !isLambdaResourceConflict(updateErr) || attempt >= retry.attempts-1 {
+		p.log.Error("Failed to update Lambda configuration: %v", updateErr)
+
+		return fmt.Errorf("failed to update Lambda configuration: %w", updateErr)
+	}
+
+	p.log.Warn("Lambda is busy, retrying configuration update (%d/%d)...", attempt+1, retry.attempts)
+
+	return sleepWithContext(ctx, retry.delay)
+}
+
+// enableSecretsEnvFallback refuses the insecure fallback unless the user
+// opted in; otherwise it warns and signals the fallback to bridge.js so it
+// skips the extension fetch and does not FATAL on "no secrets returned".
+func (p *AWSProvider) enableSecretsEnvFallback(cfg *mainLambdaConfig) error {
+	if !cfg.allowSecretsInEnv {
+		p.log.Error("\n%s", missingLayerBlockedBanner)
+
+		return errMissingLayerBlocked
+	}
+
+	p.log.Warn("\n%s", missingLayerFallbackBanner)
+
+	cfg.envVars[lambdaEnvSecretsMode] = lambdaSecretsModeEnv
+
+	return nil
+}
+
+// mergeCloudSecretsIntoEnv copies the app's secrets into envVars for the
+// insecure env-var fallback.
+func (p *AWSProvider) mergeCloudSecretsIntoEnv(ctx context.Context, appName string, envVars map[string]string) {
+	p.log.Info("Fallback mode active: Fetching and merging secrets into Lambda environment...")
+
+	cloudSecrets, err := p.GetSecrets(ctx, appName)
+	if err != nil {
+		p.log.Warn("Failed to fetch cloud secrets for environment injection: %v", err)
+
+		return
+	}
+
+	maps.Copy(envVars, cloudSecrets)
+	p.log.Success("Injected %d secrets directly into Lambda environment.", len(cloudSecrets))
+}
+
+// publishDeployVersion waits for the configuration update to settle and
+// publishes a numbered version for rollback support.
+func (p *AWSProvider) publishDeployVersion(ctx context.Context, client *lambda.Client, functionName string) {
 	p.log.Info("Waiting for Lambda configuration update to stabilize...")
-	if err := p.waitForLambdaStable(ctx, client, functionName); err != nil {
-		p.log.Warn("Timed out waiting for Lambda stability after config update: %v", err)
+
+	waitErr := p.waitForLambdaStable(ctx, client, functionName)
+	if waitErr != nil {
+		p.log.Warn("Timed out waiting for Lambda stability after config update: %v", waitErr)
 	}
 
-	// Publish a numbered version for rollback support
 	pubOutput, err := client.PublishVersion(ctx, &lambda.PublishVersionInput{
 		FunctionName: aws.String(functionName),
-		Description:  aws.String(fmt.Sprintf("nextdeploy deploy %s", time.Now().Format(time.RFC3339))),
+		Description:  aws.String("nextdeploy deploy " + time.Now().Format(time.RFC3339)),
 	})
 	if err != nil {
 		p.log.Warn("Failed to publish Lambda version (rollback may not work): %v", err)
-	} else {
-		p.log.Info("Published Lambda version %s for rollback support.", *pubOutput.Version)
+
+		return
 	}
 
-	return nil
+	p.log.Info("Published Lambda version %s for rollback support.", aws.ToString(pubOutput.Version))
 }
 
-// Rollback reverts the Lambda function to a previous deployed zip using the S3
-// deployment history. Target selection:
-//   - opts.ToCommit: prefix-match against history GitCommit (errors if not found
-//     within retention).
-//   - opts.Steps (default 1): walk N entries back from the current (last) one.
-//
-// This is instant — no HTTP download required.
-func (p *AWSProvider) Rollback(ctx context.Context, appCfg *cfgTypes.NextDeployConfig, opts core.RollbackOptions) error {
-	client := lambda.NewFromConfig(p.cfg)
-	functionName := p.getLambdaFunctionName(appCfg)
-	bucketName := p.getS3BucketName(appCfg)
-
-	p.log.Info("Rolling back Lambda function %s...", functionName)
-
-	// Fetch deployment history from S3 manifest
-	history, err := p.getLambdaDeploymentHistory(ctx, bucketName, functionName)
-	if err != nil {
-		return fmt.Errorf("rollback failed: %w", err)
-	}
-
-	target, err := selectRollbackTarget(history, opts)
-	if err != nil {
-		return err
-	}
-
-	if target.GitDirty {
-		p.log.Warn("Target deployment %s was built from a dirty working tree", shortCommit(target.GitCommit))
-	}
-
-	label := target.S3Key
-	if target.GitCommit != "" {
-		label = fmt.Sprintf("%s (commit %s)", target.S3Key, shortCommit(target.GitCommit))
-	}
-	p.log.Info("Rolling back to: %s", label)
-
-	// Update Lambda code directly from S3 — no download needed
-	_, err = client.UpdateFunctionCode(ctx, &lambda.UpdateFunctionCodeInput{
+// publishRollbackVersion publishes the rollback as a new version, tagged with
+// the target commit so the Lambda console shows what is actually running.
+func (p *AWSProvider) publishRollbackVersion(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName, gitCommit string,
+) {
+	_, err := client.PublishVersion(ctx, &lambda.PublishVersionInput{
 		FunctionName: aws.String(functionName),
-		S3Bucket:     aws.String(bucketName),
-		S3Key:        aws.String(target.S3Key),
+		Description:  aws.String(rollbackVersionDescription(gitCommit, time.Now())),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to restore Lambda code from S3: %w", err)
+		p.log.Warn("Failed to publish Lambda version for rollback (non-fatal): %v", err)
 	}
-
-	p.log.Info("Lambda code restored. Waiting for stabilization...")
-	if err := p.waitForLambdaStable(ctx, client, functionName); err != nil {
-		p.log.Warn("Timed out waiting for Lambda stability after rollback: %v", err)
-	}
-
-	// Publish the rollback as a new version, tagged with the target commit so
-	// the Lambda console shows what is actually running.
-	pubDesc := fmt.Sprintf("nextdeploy rollback at %s", time.Now().Format(time.RFC3339))
-	if target.GitCommit != "" {
-		pubDesc = fmt.Sprintf("nextdeploy rollback to %s at %s", shortCommit(target.GitCommit), time.Now().Format(time.RFC3339))
-	}
-	_, _ = client.PublishVersion(ctx, &lambda.PublishVersionInput{
-		FunctionName: aws.String(functionName),
-		Description:  aws.String(pubDesc),
-	})
-
-	// Invalidate CloudFront cache
-	if err := p.InvalidateCache(ctx, appCfg); err != nil {
-		p.log.Warn("Cache invalidation after rollback failed (non-fatal): %v", err)
-	}
-
-	p.log.Info("Rollback complete! Lambda is running the previous deployment.")
-	return nil
 }
 
-func (p *AWSProvider) ensureLambdaFunctionExists(ctx context.Context, client *lambda.Client, name, appName string, sCfg *cfgTypes.ServerlessConfig, s3Bucket, s3Key string) (justCreated bool, err error) {
+// rollbackVersionDescription labels the version published by a rollback.
+func rollbackVersionDescription(gitCommit string, now time.Time) string {
+	if gitCommit == "" {
+		return "nextdeploy rollback at " + now.Format(time.RFC3339)
+	}
+
+	return fmt.Sprintf("nextdeploy rollback to %s at %s", shortCommit(gitCommit), now.Format(time.RFC3339))
+}
+
+func (p *AWSProvider) ensureLambdaFunctionExists(
+	ctx context.Context,
+	client *lambda.Client,
+	name, appName string,
+	sCfg *cfgtypes.ServerlessConfig,
+	s3Bucket, s3Key string,
+) (justCreated bool, err error) {
 	_, err = client.GetFunction(ctx, &lambda.GetFunctionInput{
 		FunctionName: aws.String(name),
 	})
 	if err == nil {
-		return false, nil // Already exists
+		return false, nil // Already exists.
 	}
 
-	var notFound *lambdaTypes.ResourceNotFoundException
-	if !errors.As(err, &notFound) {
+	if _, ok := errors.AsType[*lambdatypes.ResourceNotFoundException](err); !ok {
 		return false, fmt.Errorf("failed to check Lambda function status: %w", err)
 	}
 
-	// Function does not exist — create it
-	handler := "bridge.handler"
-	if sCfg.Handler != "" {
-		handler = sCfg.Handler
+	roleArn, err := p.resolveLambdaRoleARN(ctx, sCfg)
+	if err != nil {
+		return false, err
 	}
 
-	runtime := lambdaTypes.RuntimeNodejs20x
-	if sCfg.Runtime != "" {
-		runtime = lambdaTypes.Runtime(sCfg.Runtime)
+	createInput := p.mainLambdaCreateInput(name, appName, roleArn, sCfg, s3Bucket, s3Key)
+
+	p.log.Info("Lambda function %s does not exist, creating with role %s (Handler: %s, Runtime: %s)...",
+		name, roleArn, aws.ToString(createInput.Handler), createInput.Runtime)
+
+	err = p.createMainLambda(ctx, client, createInput, sCfg,
+		lambdaRetryPolicy{attempts: lambdaCreateAttempts, delay: lambdaCreateRetryDelay})
+	if err != nil {
+		return false, err
 	}
 
-	memory := int32(1024)
-	if sCfg.MemorySize != 0 {
-		memory = sCfg.MemorySize
-	}
+	return true, nil
+}
 
-	timeout := int32(30)
-	if sCfg.Timeout != 0 {
-		timeout = sCfg.Timeout
-	}
-
-	// Determine IAM Role (Manual vs Auto-Provisioned)
-	var roleArn string
+// resolveLambdaRoleARN returns the user-supplied role (with ACCOUNT_ID filled
+// in) or the managed NextDeploy role.
+func (p *AWSProvider) resolveLambdaRoleARN(ctx context.Context, sCfg *cfgtypes.ServerlessConfig) (string, error) {
 	if sCfg.IAMRole != "" && !strings.Contains(sCfg.IAMRole, "role-name") {
-		roleArn = sCfg.IAMRole
+		roleArn := sCfg.IAMRole
 		if strings.Contains(roleArn, "ACCOUNT_ID") && p.accountID != "" {
 			roleArn = strings.ReplaceAll(roleArn, "ACCOUNT_ID", p.accountID)
 			p.log.Info("Automatically replaced ACCOUNT_ID placeholder in IAM Role ARN.")
 		}
-	} else {
-		p.log.Info("No valid IAM Role provided, attempting to use/create managed 'nextdeploy-serverless-role'...")
-		roleArn, err = p.ensureExecutionRoleExists(ctx)
-		if err != nil {
-			return false, fmt.Errorf("failed to ensure IAM execution role exists: %w", err)
-		}
+
+		return roleArn, nil
 	}
 
-	p.log.Info("Lambda function %s does not exist, creating with role %s (Handler: %s, Runtime: %s)...", name, roleArn, handler, runtime)
+	p.log.Info("No valid IAM Role provided, attempting to use/create managed 'nextdeploy-serverless-role'...")
 
-	// Managed Layer for Secrets Extension (Node.js 20 compatible)
-	secretsExtensionLayer := p.secretsExtensionLayerARN(p.cfg.Region)
+	roleArn, err := p.ensureExecutionRoleExists(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to ensure IAM execution role exists: %w", err)
+	}
 
-	createInput := &lambda.CreateFunctionInput{
-		Code: &lambdaTypes.FunctionCode{
+	return roleArn, nil
+}
+
+// mainLambdaCreateInput builds CreateFunction for the main function with the
+// configured handler, runtime, memory and timeout (or their defaults) and the
+// managed Secrets Extension layer (Node.js 20 compatible).
+func (p *AWSProvider) mainLambdaCreateInput(
+	name, appName, roleArn string,
+	sCfg *cfgtypes.ServerlessConfig,
+	s3Bucket, s3Key string,
+) *lambda.CreateFunctionInput {
+	handler := lambdaDefaultHandler
+	if sCfg.Handler != "" {
+		handler = sCfg.Handler
+	}
+
+	runtime := lambdatypes.RuntimeNodejs20x
+	if sCfg.Runtime != "" {
+		runtime = lambdatypes.Runtime(sCfg.Runtime)
+	}
+
+	memory := lambdaDefaultMemoryMB
+	if sCfg.MemorySize != 0 {
+		memory = sCfg.MemorySize
+	}
+
+	timeout := lambdaDefaultTimeout
+	if sCfg.Timeout != 0 {
+		timeout = sCfg.Timeout
+	}
+
+	return &lambda.CreateFunctionInput{
+		Code: &lambdatypes.FunctionCode{
 			S3Bucket: aws.String(s3Bucket),
 			S3Key:    aws.String(s3Key),
 		},
@@ -669,289 +1114,417 @@ func (p *AWSProvider) ensureLambdaFunctionExists(ctx context.Context, client *la
 		Role:         aws.String(roleArn),
 		Handler:      aws.String(handler),
 		Runtime:      runtime,
-		Environment: &lambdaTypes.Environment{
+		Environment: &lambdatypes.Environment{
 			Variables: map[string]string{
-				"NODE_ENV":       "production",
-				"ND_SECRET_NAME": p.secretName(appName),
+				lambdaEnvNodeEnv:    awsDefaultEnvironmentName,
+				lambdaEnvSecretName: p.secretName(appName),
 			},
 		},
 		Timeout:    aws.Int32(timeout),
 		MemorySize: aws.Int32(memory),
-		Layers:     []string{secretsExtensionLayer},
+		Layers:     []string{p.secretsExtensionLayerARN(p.cfg.Region)},
 	}
+}
 
-	maxRetries := 10
-	retryDelay := 5 * time.Second
-	layerFallbackApplied := false
-	for i := 0; i < maxRetries; i++ {
+// createMainLambda calls CreateFunction, retrying while a new IAM role
+// propagates and dropping the Secrets Extension layer if the user opted into
+// the env-var fallback. See configureMainLambda for the security rationale.
+func (p *AWSProvider) createMainLambda(
+	ctx context.Context,
+	client *lambda.Client,
+	createInput *lambda.CreateFunctionInput,
+	sCfg *cfgtypes.ServerlessConfig,
+	retry lambdaRetryPolicy,
+) error {
+	for attempt := 0; attempt < retry.attempts; attempt++ {
 		_, createErr := client.CreateFunction(ctx, createInput)
 		if createErr == nil {
-			p.log.Info("Lambda function %s created successfully.", name)
-			return true, nil
+			p.log.Info("Lambda function %s created successfully.", aws.ToString(createInput.FunctionName))
+
+			return nil
 		}
 
-		// See UpdateFunctionConfiguration block above for the security rationale.
 		if isMissingGetLayerVersion(createErr) && len(createInput.Layers) > 0 {
 			if !sCfg.AllowSecretsInEnv {
 				p.log.Error("\n%s", missingLayerBlockedBanner)
-				return false, fmt.Errorf("%s. underlying: %w", missingLayerBlockedErr, createErr)
-			}
-			if !layerFallbackApplied {
-				p.log.Warn("\n%s", missingLayerFallbackBanner)
-				createInput.Layers = nil // remove the layer and retry immediately
-				// Mirror the UpdateFunctionConfiguration fallback: tell bridge.js
-				// to skip the extension fetch and avoid the FATAL-on-empty guard.
-				if createInput.Environment != nil && createInput.Environment.Variables != nil {
-					createInput.Environment.Variables["ND_SECRETS_MODE"] = "env"
-				}
-				layerFallbackApplied = true
-				i-- // safe: only happens once, guarded by flag
-				continue
-			}
-		}
 
-		var invalidParam *lambdaTypes.InvalidParameterValueException
-		if errors.As(createErr, &invalidParam) && strings.Contains(createErr.Error(), "role") && i < maxRetries-1 {
-			p.log.Warn("IAM role not yet propagated, retrying CreateFunction (%d/%d) in %s...", i+1, maxRetries, retryDelay)
-			time.Sleep(retryDelay)
+				return fmt.Errorf("%w. underlying: %w", errMissingLayerBlocked, createErr)
+			}
+
+			p.log.Warn("\n%s", missingLayerFallbackBanner)
+			dropSecretsLayer(createInput)
+
+			attempt-- // safe: only happens once, the layer is gone afterwards.
+
 			continue
 		}
 
-		return false, fmt.Errorf("failed to create Lambda function: %w", createErr)
+		if isIAMRolePropagationError(createErr) && attempt < retry.attempts-1 {
+			p.log.Warn("IAM role not yet propagated, retrying CreateFunction (%d/%d) in %s...",
+				attempt+1, retry.attempts, retry.delay)
+
+			sleepErr := sleepWithContext(ctx, retry.delay)
+			if sleepErr != nil {
+				return sleepErr
+			}
+
+			continue
+		}
+
+		return fmt.Errorf("failed to create Lambda function: %w", createErr)
 	}
 
-	return false, fmt.Errorf("failed to create Lambda function after %d retries: IAM role did not propagate in time", maxRetries)
+	return fmt.Errorf("failed to create Lambda function after %d retries: %w",
+		retry.attempts, errLambdaRoleNotPropagated)
+}
+
+// dropSecretsLayer removes the Secrets Extension layer and, mirroring the
+// UpdateFunctionConfiguration fallback, tells bridge.js to skip the extension
+// fetch and avoid the FATAL-on-empty guard.
+func dropSecretsLayer(createInput *lambda.CreateFunctionInput) {
+	createInput.Layers = nil
+
+	if createInput.Environment != nil && createInput.Environment.Variables != nil {
+		createInput.Environment.Variables[lambdaEnvSecretsMode] = lambdaSecretsModeEnv
+	}
 }
 
 func (p *AWSProvider) waitForLambdaStable(ctx context.Context, client *lambda.Client, functionName string) error {
-	maxRetries := 20
-	for range maxRetries {
+	return p.waitForLambdaStableWithPolicy(ctx, client, functionName,
+		lambdaRetryPolicy{attempts: lambdaStablePollAttempts, delay: lambdaStablePollDelay})
+}
+
+// waitForLambdaStableWithPolicy polls GetFunction until the last update has
+// succeeded or failed.
+func (p *AWSProvider) waitForLambdaStableWithPolicy(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName string,
+	poll lambdaRetryPolicy,
+) error {
+	for range poll.attempts {
 		output, err := client.GetFunction(ctx, &lambda.GetFunctionInput{
 			FunctionName: aws.String(functionName),
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("get Lambda function %s: %w", functionName, err)
 		}
 
 		status := output.Configuration.LastUpdateStatus
 		p.verboseLog("  Lambda update status: %s", status)
 
-		if status == lambdaTypes.LastUpdateStatusSuccessful {
+		if status == lambdatypes.LastUpdateStatusSuccessful {
 			return nil
 		}
-		if status == lambdaTypes.LastUpdateStatusFailed {
-			return fmt.Errorf("lambda update failed: %s", *output.Configuration.LastUpdateStatusReason)
+
+		if status == lambdatypes.LastUpdateStatusFailed {
+			return fmt.Errorf("%w: %s", errLambdaUpdateFailed, aws.ToString(output.Configuration.LastUpdateStatusReason))
 		}
 
-		time.Sleep(2 * time.Second)
+		sleepErr := sleepWithContext(ctx, poll.delay)
+		if sleepErr != nil {
+			return sleepErr
+		}
 	}
-	return fmt.Errorf("timed out waiting for lambda stability")
+
+	return errLambdaStabilityTimeout
 }
 
-func (p *AWSProvider) ensureLambdaFunctionURLExists(ctx context.Context, client *lambda.Client, functionName string) (string, error) {
+func (p *AWSProvider) ensureLambdaFunctionURLExists(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName string,
+) (string, error) {
 	p.log.Info("Ensuring Lambda Function URL exists for %s...", functionName)
 
-	var functionUrl string
-	// 1. Check if it already exists
-	getOutput, err := client.GetFunctionUrlConfig(ctx, &lambda.GetFunctionUrlConfigInput{
-		FunctionName: aws.String(functionName),
-	})
-
-	if err == nil {
-		functionUrl = *getOutput.FunctionUrl
-		p.log.Info("Lambda Function URL found: %s", functionUrl)
-
-		if getOutput.AuthType != lambdaTypes.FunctionUrlAuthTypeAwsIam {
-			p.log.Info("Updating Function URL AuthType to AWS_IAM for CloudFront OAC...")
-			_, err = client.UpdateFunctionUrlConfig(ctx, &lambda.UpdateFunctionUrlConfigInput{
-				FunctionName: aws.String(functionName),
-				AuthType:     lambdaTypes.FunctionUrlAuthTypeAwsIam,
-			})
-			if err != nil {
-				return "", fmt.Errorf("failed to update Function URL AuthType to AWS_IAM: %w", err)
-			}
-		}
-	} else {
-		var notFound *lambdaTypes.ResourceNotFoundException
-		if !errors.As(err, &notFound) {
-			return "", fmt.Errorf("failed to check for Function URL: %w", err)
-		}
-
-		// 2. Create it
-		p.log.Info("Creating new Function URL for %s...", functionName)
-		createOutput, err := client.CreateFunctionUrlConfig(ctx, &lambda.CreateFunctionUrlConfigInput{
-			FunctionName: aws.String(functionName),
-			AuthType:     lambdaTypes.FunctionUrlAuthTypeAwsIam,
-		})
-		if err != nil {
-			return "", fmt.Errorf("failed to create Function URL: %w", err)
-		}
-		functionUrl = *createOutput.FunctionUrl
+	functionURL, err := p.findOrCreateFunctionURL(ctx, client, functionName)
+	if err != nil {
+		return "", err
 	}
 
-	// 3. Purge existing public permissions to avoid collisions and stale states
-	p.log.Info("Hardening Function URL permissions (purging old statements)...")
-	policyOutput, err := client.GetPolicy(ctx, &lambda.GetPolicyInput{
-		FunctionName: aws.String(functionName),
-	})
-	if err == nil && policyOutput.Policy != nil {
-		sidsToRemove := []string{"AllowPublicFunctionUrl", "AllowCloudFrontOACAccess", "AllowCloudFrontOACAccessInvoke"}
-		for i := range 20 {
-			sidsToRemove = append(sidsToRemove, fmt.Sprintf("AllowPublicFunctionUrl-%d", i))
-		}
+	p.purgeStaleFunctionURLPermissions(ctx, client, functionName)
 
-		for _, sid := range sidsToRemove {
-			if strings.Contains(*policyOutput.Policy, sid) {
-				_, _ = client.RemovePermission(ctx, &lambda.RemovePermissionInput{
-					FunctionName: aws.String(functionName),
-					StatementId:  aws.String(sid),
-				})
-			}
-		}
-	}
-
-	// 4. Add fresh permission for CloudFront OAC access
+	// Add fresh permission for CloudFront OAC access.
 	p.log.Info("Applying fresh CloudFront OAC access permissions (InvokeFunctionUrl and InvokeFunction)...")
 
 	stsClient := sts.NewFromConfig(p.cfg)
-	callerId, err := stsClient.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+
+	callerID, err := stsClient.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
 		return "", fmt.Errorf("failed to get caller identity: %w", err)
 	}
-	accountId := *callerId.Account
 
-	// Define permissions we need to add. AWS recently requires both lambda:InvokeFunctionUrl and lambda:InvokeFunction
-	// for newer Function URLs behind CloudFront OAC.
-	permissions := []struct {
-		StatementId string
-		Action      string
-	}{
-		{
-			StatementId: "AllowCloudFrontOACAccess",
-			Action:      "lambda:InvokeFunctionUrl",
-		},
-		{
-			StatementId: "AllowCloudFrontOACAccessInvoke",
-			Action:      "lambda:InvokeFunction",
-		},
-	}
+	accountID := aws.ToString(callerID.Account)
+	retry := lambdaRetryPolicy{attempts: lambdaPermissionAttempts, delay: lambdaPermissionRetryDelay}
 
-	for _, perm := range permissions {
-		maxRetries := 5
-		for i := range maxRetries {
-			input := &lambda.AddPermissionInput{
-				FunctionName:  aws.String(functionName),
-				StatementId:   aws.String(perm.StatementId),
-				Action:        aws.String(perm.Action),
-				Principal:     aws.String("cloudfront.amazonaws.com"),
-				SourceAccount: aws.String(accountId),
-				SourceArn:     aws.String(fmt.Sprintf("arn:aws:cloudfront::%s:distribution/*", accountId)),
-			}
+	// AWS requires both lambda:InvokeFunctionUrl and lambda:InvokeFunction for
+	// newer Function URLs behind CloudFront OAC.
+	p.addCloudFrontInvokePermission(ctx, client, functionName, accountID,
+		lambdaStatementCloudFrontOAC, lambdaActionInvokeFunctionURL, retry)
+	p.addCloudFrontInvokePermission(ctx, client, functionName, accountID,
+		lambdaStatementCloudFrontOACInvoke, lambdaActionInvokeFunction, retry)
 
-			if perm.Action == "lambda:InvokeFunctionUrl" {
-				input.FunctionUrlAuthType = lambdaTypes.FunctionUrlAuthTypeAwsIam
-			}
-
-			_, err = client.AddPermission(ctx, input)
-			if err == nil {
-				p.log.Info("CloudFront OAC access permission '%s' applied successfully.", perm.Action)
-				break
-			}
-			if strings.Contains(err.Error(), "already exists") {
-				p.log.Info("CloudFront OAC access permission '%s' already exists.", perm.Action)
-				break
-			}
-
-			var conflict *lambdaTypes.ResourceConflictException
-			if (errors.As(err, &conflict) || strings.Contains(err.Error(), "InProgress")) && i < maxRetries-1 {
-				p.log.Warn("Lambda is busy, retrying permission application '%s' (%d/%d)...", perm.Action, i+1, maxRetries)
-				time.Sleep(2 * time.Second)
-				continue
-			}
-			p.log.Warn("Failed to add CloudFront permission '%s': %v", perm.Action, err)
-			break
-		}
-	}
-
-	return functionUrl, nil
+	return functionURL, nil
 }
 
-func (p *AWSProvider) ensureAuxiliaryLambdaExists(ctx context.Context, client *lambda.Client, name string, zipContents []byte, envVars map[string]string) (bool, error) {
+// findOrCreateFunctionURL returns the function's URL, creating it (or
+// switching it to AWS_IAM auth for CloudFront OAC) as needed.
+func (p *AWSProvider) findOrCreateFunctionURL(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName string,
+) (string, error) {
+	getOutput, err := client.GetFunctionUrlConfig(ctx, &lambda.GetFunctionUrlConfigInput{
+		FunctionName: aws.String(functionName),
+	})
+	if err == nil {
+		functionURL := aws.ToString(getOutput.FunctionUrl)
+		p.log.Info("Lambda Function URL found: %s", functionURL)
+
+		if getOutput.AuthType == lambdatypes.FunctionUrlAuthTypeAwsIam {
+			return functionURL, nil
+		}
+
+		p.log.Info("Updating Function URL AuthType to AWS_IAM for CloudFront OAC...")
+
+		_, err = client.UpdateFunctionUrlConfig(ctx, &lambda.UpdateFunctionUrlConfigInput{
+			FunctionName: aws.String(functionName),
+			AuthType:     lambdatypes.FunctionUrlAuthTypeAwsIam,
+		})
+		if err != nil {
+			return "", fmt.Errorf("failed to update Function URL AuthType to AWS_IAM: %w", err)
+		}
+
+		return functionURL, nil
+	}
+
+	if _, ok := errors.AsType[*lambdatypes.ResourceNotFoundException](err); !ok {
+		return "", fmt.Errorf("failed to check for Function URL: %w", err)
+	}
+
+	p.log.Info("Creating new Function URL for %s...", functionName)
+
+	createOutput, err := client.CreateFunctionUrlConfig(ctx, &lambda.CreateFunctionUrlConfigInput{
+		FunctionName: aws.String(functionName),
+		AuthType:     lambdatypes.FunctionUrlAuthTypeAwsIam,
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to create Function URL: %w", err)
+	}
+
+	return aws.ToString(createOutput.FunctionUrl), nil
+}
+
+// staleFunctionURLStatementIDs lists the permission statements NextDeploy
+// has ever added to a Function URL policy.
+func staleFunctionURLStatementIDs() []string {
+	sids := make([]string, 0, staleFunctionURLFixedStatements+lambdaStalePublicURLStatements)
+	sids = append(sids, lambdaStatementPublicFunctionURL, lambdaStatementCloudFrontOAC, lambdaStatementCloudFrontOACInvoke)
+
+	for i := range lambdaStalePublicURLStatements {
+		sids = append(sids, fmt.Sprintf("%s-%d", lambdaStatementPublicFunctionURL, i))
+	}
+
+	return sids
+}
+
+// purgeStaleFunctionURLPermissions removes old public and OAC statements to
+// avoid collisions and stale states. Best-effort.
+func (p *AWSProvider) purgeStaleFunctionURLPermissions(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName string,
+) {
+	p.log.Info("Hardening Function URL permissions (purging old statements)...")
+
+	policyOutput, err := client.GetPolicy(ctx, &lambda.GetPolicyInput{
+		FunctionName: aws.String(functionName),
+	})
+	if err != nil || policyOutput.Policy == nil {
+		return
+	}
+
+	for _, sid := range staleFunctionURLStatementIDs() {
+		if !strings.Contains(*policyOutput.Policy, sid) {
+			continue
+		}
+
+		_, removeErr := client.RemovePermission(ctx, &lambda.RemovePermissionInput{
+			FunctionName: aws.String(functionName),
+			StatementId:  aws.String(sid),
+		})
+		if removeErr != nil {
+			p.verboseLog("  Could not remove permission %s: %v", sid, removeErr)
+		}
+	}
+}
+
+// addCloudFrontInvokePermission grants CloudFront (any distribution in the
+// account) the given invoke action, retrying while Lambda is busy. Failures
+// are only warnings.
+func (p *AWSProvider) addCloudFrontInvokePermission(
+	ctx context.Context,
+	client *lambda.Client,
+	functionName, accountID, statementID, action string,
+	retry lambdaRetryPolicy,
+) {
+	input := &lambda.AddPermissionInput{
+		FunctionName:  aws.String(functionName),
+		StatementId:   aws.String(statementID),
+		Action:        aws.String(action),
+		Principal:     aws.String("cloudfront.amazonaws.com"),
+		SourceAccount: aws.String(accountID),
+		SourceArn:     aws.String(fmt.Sprintf("arn:aws:cloudfront::%s:distribution/*", accountID)),
+	}
+
+	if action == lambdaActionInvokeFunctionURL {
+		input.FunctionUrlAuthType = lambdatypes.FunctionUrlAuthTypeAwsIam
+	}
+
+	for attempt := range retry.attempts {
+		_, err := client.AddPermission(ctx, input)
+		if err == nil {
+			p.log.Info("CloudFront OAC access permission '%s' applied successfully.", action)
+
+			return
+		}
+
+		if strings.Contains(err.Error(), "already exists") {
+			p.log.Info("CloudFront OAC access permission '%s' already exists.", action)
+
+			return
+		}
+
+		busy := isLambdaResourceConflict(err) || strings.Contains(err.Error(), "InProgress")
+		if !busy || attempt >= retry.attempts-1 {
+			p.log.Warn("Failed to add CloudFront permission '%s': %v", action, err)
+
+			return
+		}
+
+		p.log.Warn("Lambda is busy, retrying permission application '%s' (%d/%d)...", action, attempt+1, retry.attempts)
+
+		sleepErr := sleepWithContext(ctx, retry.delay)
+		if sleepErr != nil {
+			p.log.Warn("Failed to add CloudFront permission '%s': %v", action, sleepErr)
+
+			return
+		}
+	}
+}
+
+// ensureAuxiliaryLambdaExists creates or updates one of the embedded Go
+// Lambdas (imgopt, revalidator).
+func (p *AWSProvider) ensureAuxiliaryLambdaExists(
+	ctx context.Context,
+	client *lambda.Client,
+	name string,
+	zipContents []byte,
+	envVars map[string]string,
+) error {
 	_, err := client.GetFunction(ctx, &lambda.GetFunctionInput{
 		FunctionName: aws.String(name),
 	})
 	if err == nil {
-		// Update code directly since it exists
-		p.verboseLog("Updating Auxiliary Lambda %s code...", name)
-		_, err := client.UpdateFunctionCode(ctx, &lambda.UpdateFunctionCodeInput{
-			FunctionName: aws.String(name),
-			ZipFile:      zipContents,
-		})
-		if err != nil {
-			return false, fmt.Errorf("failed to update Auxiliary Lambda code: %w", err)
-		}
-
-		err = p.waitForLambdaStable(ctx, client, name)
-
-		// Update env vars
-		_, err = client.UpdateFunctionConfiguration(ctx, &lambda.UpdateFunctionConfigurationInput{
-			FunctionName: aws.String(name),
-			Environment: &lambdaTypes.Environment{
-				Variables: envVars,
-			},
-		})
-		if err != nil {
-			p.log.Warn("Failed to update config for auxiliary lambda %s: %v", name, err)
-		}
-
-		return false, nil
+		return p.updateAuxiliaryLambda(ctx, client, name, zipContents, envVars)
 	}
 
-	var notFound *lambdaTypes.ResourceNotFoundException
-	if !errors.As(err, &notFound) {
-		return false, fmt.Errorf("failed to check Auxiliary Lambda status: %w", err)
+	if _, ok := errors.AsType[*lambdatypes.ResourceNotFoundException](err); !ok {
+		return fmt.Errorf("failed to check Auxiliary Lambda status: %w", err)
 	}
 
 	roleArn, err := p.ensureExecutionRoleExists(ctx)
 	if err != nil {
-		return false, fmt.Errorf("failed to ensure IAM execution role for lambda exists: %w", err)
+		return fmt.Errorf("failed to ensure IAM execution role for lambda exists: %w", err)
 	}
 
 	p.log.Info("Creating Auxiliary Lambda function %s...", name)
 
 	createInput := &lambda.CreateFunctionInput{
-		Code:         &lambdaTypes.FunctionCode{ZipFile: zipContents},
+		Code:         &lambdatypes.FunctionCode{ZipFile: zipContents},
 		FunctionName: aws.String(name),
 		Role:         aws.String(roleArn),
 		Handler:      aws.String("bootstrap"),
-		Runtime:      lambdaTypes.RuntimeProvidedal2023,
-		Environment: &lambdaTypes.Environment{
+		Runtime:      lambdatypes.RuntimeProvidedal2023,
+		Environment: &lambdatypes.Environment{
 			Variables: envVars,
 		},
-		Timeout:    aws.Int32(30),
-		MemorySize: aws.Int32(512),
+		Timeout:    aws.Int32(lambdaDefaultTimeout),
+		MemorySize: aws.Int32(lambdaAuxiliaryMemoryMB),
 	}
 
-	maxRetries := 10
-	retryDelay := 5 * time.Second
-	for i := range maxRetries {
+	return p.createAuxiliaryLambda(ctx, client, createInput,
+		lambdaRetryPolicy{attempts: lambdaCreateAttempts, delay: lambdaCreateRetryDelay})
+}
+
+// updateAuxiliaryLambda uploads new code and env vars to an existing
+// auxiliary function. A failed env update is only a warning.
+func (p *AWSProvider) updateAuxiliaryLambda(
+	ctx context.Context,
+	client *lambda.Client,
+	name string,
+	zipContents []byte,
+	envVars map[string]string,
+) error {
+	p.verboseLog("Updating Auxiliary Lambda %s code...", name)
+
+	_, err := client.UpdateFunctionCode(ctx, &lambda.UpdateFunctionCodeInput{
+		FunctionName: aws.String(name),
+		ZipFile:      zipContents,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to update Auxiliary Lambda code: %w", err)
+	}
+
+	waitErr := p.waitForLambdaStable(ctx, client, name)
+	if waitErr != nil {
+		p.log.Warn("Auxiliary Lambda %s did not stabilize after code update: %v", name, waitErr)
+	}
+
+	_, err = client.UpdateFunctionConfiguration(ctx, &lambda.UpdateFunctionConfigurationInput{
+		FunctionName: aws.String(name),
+		Environment: &lambdatypes.Environment{
+			Variables: envVars,
+		},
+	})
+	if err != nil {
+		p.log.Warn("Failed to update config for auxiliary lambda %s: %v", name, err)
+	}
+
+	return nil
+}
+
+// createAuxiliaryLambda calls CreateFunction, retrying while a new IAM role
+// propagates.
+func (p *AWSProvider) createAuxiliaryLambda(
+	ctx context.Context,
+	client *lambda.Client,
+	createInput *lambda.CreateFunctionInput,
+	retry lambdaRetryPolicy,
+) error {
+	name := aws.ToString(createInput.FunctionName)
+
+	for attempt := range retry.attempts {
 		_, err := client.CreateFunction(ctx, createInput)
 		if err == nil {
 			p.log.Info("Auxiliary Lambda function %s created successfully.", name)
-			return true, nil
+
+			return nil
 		}
 
-		var invalidParam *lambdaTypes.InvalidParameterValueException
-		if errors.As(err, &invalidParam) && strings.Contains(err.Error(), "role") && i < maxRetries-1 {
-			p.log.Warn("IAM role not yet propagated, retrying CreateFunction (%d/%d)...", i+1, maxRetries)
-			time.Sleep(retryDelay)
-			continue
+		if !isIAMRolePropagationError(err) || attempt >= retry.attempts-1 {
+			return fmt.Errorf("%w %s: %w", errAuxLambdaCreateFailed, name, err)
 		}
 
-		return false, fmt.Errorf("failed to create Auxiliary Lambda %s: %w", name, err)
+		p.log.Warn("IAM role not yet propagated, retrying CreateFunction (%d/%d)...", attempt+1, retry.attempts)
+
+		sleepErr := sleepWithContext(ctx, retry.delay)
+		if sleepErr != nil {
+			return sleepErr
+		}
 	}
 
-	return false, fmt.Errorf("failed to create Auxiliary Lambda %s after retries", name)
+	return fmt.Errorf("%w %s after retries", errAuxLambdaCreateFailed, name)
 }
 
 func (p *AWSProvider) ensureLogGroupExists(ctx context.Context, functionName string) error {
@@ -962,15 +1535,13 @@ func (p *AWSProvider) ensureLogGroupExists(ctx context.Context, functionName str
 	_, err := client.CreateLogGroup(ctx, &cloudwatchlogs.CreateLogGroupInput{
 		LogGroupName: aws.String(logGroupName),
 	})
-	if err != nil {
-		if !strings.Contains(err.Error(), "AlreadyExists") {
-			return fmt.Errorf("failed to create log group: %w", err)
-		}
+	if err != nil && !strings.Contains(err.Error(), "AlreadyExists") {
+		return fmt.Errorf("failed to create log group: %w", err)
 	}
 
 	_, err = client.PutRetentionPolicy(ctx, &cloudwatchlogs.PutRetentionPolicyInput{
 		LogGroupName:    aws.String(logGroupName),
-		RetentionInDays: aws.Int32(30),
+		RetentionInDays: aws.Int32(lambdaLogRetentionDays),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to set log retention policy: %w", err)
@@ -983,18 +1554,19 @@ func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName s
 	p.log.Info("Ensuring CloudWatch Alarm (Error Rate > 1%%) exists for %s...", functionName)
 	client := cloudwatch.NewFromConfig(p.cfg)
 
-	alarmName := fmt.Sprintf("%s-error-rate", functionName)
+	alarmName := functionName + "-error-rate"
+
 	_, err := client.PutMetricAlarm(ctx, &cloudwatch.PutMetricAlarmInput{
 		AlarmName:          aws.String(alarmName),
 		AlarmDescription:   aws.String("Alarm if Lambda error rate exceeds 1% over 5 minutes"),
 		MetricName:         aws.String("Errors"),
 		Namespace:          aws.String("AWS/Lambda"),
 		Statistic:          "Sum",
-		Period:             aws.Int32(300), // 5 minutes
+		Period:             aws.Int32(lambdaErrorAlarmPeriodSeconds),
 		EvaluationPeriods:  aws.Int32(1),
 		Threshold:          aws.Float64(1.0),
 		ComparisonOperator: "GreaterThanOrEqualToThreshold",
-		Dimensions: []cwTypes.Dimension{
+		Dimensions: []cwtypes.Dimension{
 			{
 				Name:  aws.String("FunctionName"),
 				Value: aws.String(functionName),
@@ -1004,5 +1576,6 @@ func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName s
 	if err != nil {
 		return fmt.Errorf("failed to create cloudwatch alarm: %w", err)
 	}
+
 	return nil
 }

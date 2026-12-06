@@ -20,6 +20,7 @@ func TestClassify_PublicVsSecret(t *testing.T) {
 	if _, ok := vars["NEXT_PUBLIC_URL"]; !ok {
 		t.Error("NEXT_PUBLIC_URL should be a var")
 	}
+
 	if _, ok := vars["ANALYTICS_ID"]; !ok {
 		t.Error("explicitly-public ANALYTICS_ID should be a var")
 	}
@@ -27,6 +28,7 @@ func TestClassify_PublicVsSecret(t *testing.T) {
 	if _, ok := secrets["NODE_ENV"]; !ok {
 		t.Error("unknown key NODE_ENV should default to secret")
 	}
+
 	if _, ok := secrets["STRIPE_SECRET"]; !ok {
 		t.Error("STRIPE_SECRET should be a secret")
 	}
@@ -49,6 +51,7 @@ func TestRegisterSecrets_ScrubsValues(t *testing.T) {
 	t.Cleanup(sensitive.Clear)
 	sensitive.Clear()
 	RegisterSecrets(map[string]string{"API_KEY": "super-secret-value-123"})
+
 	out := sensitive.Scrub("token is super-secret-value-123 here")
 	if strings.Contains(out, "super-secret-value-123") {
 		t.Errorf("secret not scrubbed: %q", out)
@@ -62,6 +65,7 @@ func TestIsLikelySecret(t *testing.T) {
 			t.Errorf("%s should be flagged secret", k)
 		}
 	}
+
 	notSecret := []string{"NEXT_PUBLIC_TOKEN", "PORT", "NODE_ENV", "REGION"}
 	for _, k := range notSecret {
 		if IsLikelySecret(k) {
@@ -73,12 +77,13 @@ func TestIsLikelySecret(t *testing.T) {
 func TestPlaintextSecretWarnings(t *testing.T) {
 	warnings := PlaintextSecretWarnings(map[string]string{
 		"STRIPE_SECRET_KEY": "sk_live_x",
-		"EMPTY_SECRET":      "", // empty → no warning
+		"EMPTY_SECRET":      "", // empty → no warning.
 		"NODE_ENV":          "production",
 	})
 	if len(warnings) != 1 {
 		t.Fatalf("expected 1 warning, got %d: %v", len(warnings), warnings)
 	}
+
 	if !strings.Contains(warnings[0], "STRIPE_SECRET_KEY") {
 		t.Errorf("warning should name the key: %q", warnings[0])
 	}
@@ -87,7 +92,7 @@ func TestPlaintextSecretWarnings(t *testing.T) {
 func TestPreflight(t *testing.T) {
 	// Clean: gitignored env, no plaintext secrets, using a managed store.
 	clean := Preflight(PreflightInput{
-		Gitignore: ".env\n", HasEnvFile: true, UsingSecretStore: true,
+		Gitignore: ".env\n", HasEnvFile: true, PlainText: nil, UsingDoppler: false, UsingSecretStore: true,
 	})
 	if len(clean) != 0 {
 		t.Errorf("expected no warnings, got %v", clean)
@@ -95,24 +100,30 @@ func TestPreflight(t *testing.T) {
 
 	// Dirty: uncommitted-safe env, plaintext secret, no managed store.
 	dirty := Preflight(PreflightInput{
-		Gitignore:  "node_modules\n",
-		HasEnvFile: true,
-		PlainText:  map[string]string{"STRIPE_SECRET_KEY": "sk_live"},
+		Gitignore:        "node_modules\n",
+		HasEnvFile:       true,
+		PlainText:        map[string]string{"STRIPE_SECRET_KEY": "sk_live"},
+		UsingDoppler:     false,
+		UsingSecretStore: false,
 	})
+
 	joined := strings.Join(dirty, "\n")
 	if !strings.Contains(joined, "not gitignored") {
 		t.Errorf("expected gitignore warning: %v", dirty)
 	}
+
 	if !strings.Contains(joined, "STRIPE_SECRET_KEY") {
 		t.Errorf("expected plaintext-secret warning: %v", dirty)
 	}
+
 	if !strings.Contains(joined, "Doppler") || !strings.Contains(joined, "Secret Store") {
 		t.Errorf("expected managed-store nudge: %v", dirty)
 	}
 }
 
 func TestPreflight_StoreInUseSkipsNudge(t *testing.T) {
-	if w := Preflight(PreflightInput{UsingDoppler: true}); len(w) != 0 {
+	input := PreflightInput{Gitignore: "", HasEnvFile: false, PlainText: nil, UsingDoppler: true, UsingSecretStore: false}
+	if w := Preflight(input); len(w) != 0 {
 		t.Errorf("Doppler in use should suppress nudge, got %v", w)
 	}
 }
@@ -124,6 +135,7 @@ func TestGitignoreCovered(t *testing.T) {
 			t.Errorf(".gitignore should be considered covered:\n%s", g)
 		}
 	}
+
 	if GitignoreCovered("node_modules\ndist\n") {
 		t.Error(".gitignore without env entry should not be covered")
 	}

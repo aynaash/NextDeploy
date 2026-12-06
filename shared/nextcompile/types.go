@@ -39,6 +39,14 @@ import (
 	"github.com/aynaash/nextdeploy/shared/protection"
 )
 
+// Modes of everything the compiler writes under <outDir>/_nextdeploy. Worker
+// bundles contain code that can reference secrets via bindings, so only the
+// build user may read them.
+const (
+	compiledArtifactDirPerm  = 0o750
+	compiledArtifactFilePerm = 0o600
+)
+
 // Target selects which deploy surface the bundle is compiled for.
 // The same scan phase feeds every target; emit phases diverge.
 type Target string
@@ -176,7 +184,7 @@ type Payload struct {
 type RouteInfo struct {
 	StaticRoutes     []string
 	DynamicRoutes    []string
-	SSGRoutes        map[string]string // route -> HTML path
+	SSGRoutes        map[string]string // route -> HTML path.
 	SSRRoutes        []string
 	ISRRoutes        map[string]string
 	ISRDetail        []ISRRoute
@@ -321,10 +329,10 @@ type ModuleRef struct {
 // BindingHint is a compiler-derived suggestion for the deployment config.
 // Emitted as warnings rather than errors — the user has final say.
 type BindingHint struct {
-	Kind    string   // "secret" | "kv" | "r2" | "d1" | "service" | "queue"
-	Name    string   // env var name or logical binding name
-	Reason  string   // human-readable justification
-	Sources []string // ModuleRef.CompiledPath list where the hint was derived
+	Kind    string   // "secret" | "kv" | "r2" | "d1" | "service" | "queue".
+	Name    string   // env var name or logical binding name.
+	Reason  string   // human-readable justification.
+	Sources []string // ModuleRef.CompiledPath list where the hint was derived.
 }
 
 // CompileStats is the post-run summary. Logged in full at info, content-hashed
@@ -376,6 +384,6 @@ type Logger interface {
 // empty — this is a discard sink, not a stub.
 type nopLogger struct{}
 
-func (nopLogger) Info(string, ...any)  { /* intentional no-op: discard sink */ }
-func (nopLogger) Warn(string, ...any)  { /* intentional no-op: discard sink */ }
-func (nopLogger) Debug(string, ...any) { /* intentional no-op: discard sink */ }
+func (nopLogger) Info(string, ...any)  { /* intentional no-op: discard sink. */ }
+func (nopLogger) Warn(string, ...any)  { /* intentional no-op: discard sink. */ }
+func (nopLogger) Debug(string, ...any) { /* intentional no-op: discard sink. */ }

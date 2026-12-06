@@ -1,61 +1,142 @@
-// Package config provides all the config state nextdeploy needs
+// Package config provides all the config state nextdeploy needs.
 package config
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/daemon/internal/types"
+	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/shared/config"
 
 	"gopkg.in/yaml.v3"
 )
 
-func LoadConfig(filePath string) (*types.DaemonConfig, error) {
-	// Default socket lives inside the RuntimeDirectory that systemd creates
-	// (/run/nextdeployd/) so ProtectSystem=strict doesn't block writes.
-	socketPath := "/run/nextdeployd/nextdeployd.sock"
-	logDir := "/var/log/nextdeployd"
+// Defaults for a daemon running as root under systemd. The socket lives
+// inside the RuntimeDirectory that systemd creates (/run/nextdeployd/) so
+// ProtectSystem=strict doesn't block writes.
+const (
+	rootSocketPath = "/run/nextdeployd/nextdeployd.sock"
+	rootLogDir     = "/var/log/nextdeployd"
+)
 
-	if os.Geteuid() != 0 {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			socketPath = home + "/.nextdeploy/daemon.sock"
-			logDir = home + "/.nextdeploy/log"
-		}
+// Per-user locations, relative to the home directory, for a non-root daemon.
+const (
+	userSocketSuffix = "/.nextdeploy/daemon.sock"
+	userLogSuffix    = "/.nextdeploy/log"
+)
+
+// Defaults for the remaining DaemonConfig fields.
+const (
+	defaultSocketMode      = "0666"
+	defaultDockerSocket    = "/var/run/docker.sock"
+	defaultContainerPrefix = "nextdeploy_"
+	defaultLogLevel        = "info"
+	defaultLogMaxSizeMB    = 10
+	defaultLogMaxBackups   = 5
+	defaultRateLimitRate   = 10
+	defaultRateLimitBurst  = 20
+)
+
+const (
+	// securitySecretBytes is the length of a generated HMAC secret.
+	securitySecretBytes = 32
+	// configDirMode keeps the directory holding the secret owner-only.
+	configDirMode = 0o700
+	// configFileMode keeps the persisted secret owner-only.
+	configFileMode = 0o600
+	// rootUID is the effective uid of root.
+	rootUID = 0
+)
+
+// LoadConfig returns the daemon configuration: the defaults, overlaid with
+// the JSON at filePath when that file exists. A missing file is not an error.
+func LoadConfig(filePath string) (*wire.DaemonConfig, error) {
+	socketPath, logDir := defaultPaths(os.Geteuid(), os.UserHomeDir)
+	cfg := defaultDaemonConfig(socketPath, logDir)
+
+	if filePath == "" {
+		return cfg, nil
 	}
 
-	config := &types.DaemonConfig{
+	err := overlayConfigFile(filePath, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+// defaultPaths picks the socket path and log directory: system locations for
+// root, the user's ~/.nextdeploy otherwise. If the home directory cannot be
+// found a non-root daemon falls back to the system locations.
+func defaultPaths(euid int, homeDir func() (string, error)) (socketPath, logDir string) {
+	if euid == rootUID {
+		return rootSocketPath, rootLogDir
+	}
+
+	home, err := homeDir()
+	if err != nil {
+		return rootSocketPath, rootLogDir
+	}
+
+	return home + userSocketSuffix, home + userLogSuffix
+}
+
+// defaultDaemonConfig returns the built-in configuration.
+func defaultDaemonConfig(socketPath, logDir string) *wire.DaemonConfig {
+	return &wire.DaemonConfig{
 		SocketPath:      socketPath,
-		SocketMode:      "0666",
-		DockerSocket:    "/var/run/docker.sock",
-		ContainerPrefix: "nextdeploy_",
-		LogLevel:        "info",
+		SocketMode:      defaultSocketMode,
+		DockerSocket:    defaultDockerSocket,
+		ContainerPrefix: defaultContainerPrefix,
+		LogLevel:        defaultLogLevel,
 		LogDir:          logDir,
-		LogMaxSize:      10,
-		LogMaxBackups:   5,
-		RateLimitRate:   10,
-		RateLimitBurst:  20,
+		LogMaxSize:      defaultLogMaxSizeMB,
+		LogMaxBackups:   defaultLogMaxBackups,
+		ConfigPath:      "",
+		SecuritySecret:  "",
+		IPWhitelist:     nil,
+		RateLimitRate:   defaultRateLimitRate,
+		RateLimitBurst:  defaultRateLimitBurst,
+		TLSCertFile:     "",
+		TLSKeyFile:      "",
+		TLSCAFile:       "",
+		TCPListenAddr:   "",
+	}
+}
+
+// overlayConfigFile decodes the JSON file at path over cfg, so fields the
+// file omits keep their defaults. A missing file leaves cfg unchanged.
+func overlayConfigFile(path string, cfg *wire.DaemonConfig) (err error) {
+	// #nosec G304 -- the path is the operator's own daemon config file.
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
 
-	if filePath != "" {
-		// #nosec G304
-		file, err := os.Open(filePath)
-		if err == nil {
-			defer file.Close()
-			decoder := json.NewDecoder(file)
-			if err = decoder.Decode(config); err != nil {
-				return nil, err
-			}
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
+	if err != nil {
+		return fmt.Errorf("open daemon config %s: %w", path, err)
 	}
-	return config, nil
+
+	defer func() {
+		closeErr := file.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close daemon config %s: %w", path, closeErr))
+		}
+	}()
+
+	err = json.NewDecoder(file).Decode(cfg)
+	if err != nil {
+		return fmt.Errorf("decode daemon config %s: %w", path, err)
+	}
+
+	return nil
 }
 
 // EnsureSecuritySecret guarantees the daemon has a non-empty HMAC secret.
@@ -66,15 +147,18 @@ func LoadConfig(filePath string) (*types.DaemonConfig, error) {
 // never from the client, so the client never invents its own secret.
 //
 // Returns true when a new secret was generated.
-func EnsureSecuritySecret(configPath string, cfg *types.DaemonConfig) (bool, error) {
+func EnsureSecuritySecret(configPath string, cfg *wire.DaemonConfig) (bool, error) {
 	if cfg.SecuritySecret != "" {
 		return false, nil
 	}
 
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	buf := make([]byte, securitySecretBytes)
+
+	_, err := rand.Read(buf)
+	if err != nil {
 		return false, fmt.Errorf("generate security secret: %w", err)
 	}
+
 	cfg.SecuritySecret = hex.EncodeToString(buf)
 
 	if configPath == "" {
@@ -82,28 +166,43 @@ func EnsureSecuritySecret(configPath string, cfg *types.DaemonConfig) (bool, err
 		return true, nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
-		return true, fmt.Errorf("create config dir: %w", err)
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return true, fmt.Errorf("marshal config: %w", err)
-	}
-	if err := os.WriteFile(configPath, data, 0o600); err != nil {
-		return true, fmt.Errorf("persist config with generated secret: %w", err)
-	}
-	return true, nil
+	return true, persistConfig(configPath, cfg)
 }
 
+// persistConfig writes cfg as indented JSON to configPath, owner-only.
+func persistConfig(configPath string, cfg *wire.DaemonConfig) error {
+	err := os.MkdirAll(filepath.Dir(configPath), configDirMode)
+	if err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+
+	err = os.WriteFile(configPath, data, configFileMode)
+	if err != nil {
+		return fmt.Errorf("persist config with generated secret: %w", err)
+	}
+
+	return nil
+}
+
+// ReadConfigInServer parses the nextdeploy.yml at path.
 func ReadConfigInServer(path string) (*config.NextDeployConfig, error) {
 	// #nosec G304
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("config file not found: %w", err)
 	}
+
 	var cfg config.NextDeployConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+
+	err = yaml.Unmarshal(data, &cfg)
+	if err != nil {
 		return nil, fmt.Errorf("invalid config format: %w", err)
 	}
+
 	return &cfg, nil
 }

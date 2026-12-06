@@ -1,0 +1,640 @@
+package cloudflare
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5" // #nosec G501 — R2 ETag is content MD5; not used for security
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/cloudflare/cloudflare-go/v6"
+	"github.com/cloudflare/cloudflare-go/v6/r2"
+
+	"github.com/aynaash/nextdeploy/internal/packaging"
+	"github.com/aynaash/nextdeploy/shared/config"
+	"github.com/aynaash/nextdeploy/shared/nextcore"
+	"github.com/aynaash/nextdeploy/shared/sensitive"
+)
+
+const (
+	r2ReleasesRetained = 5
+
+	mutableAssetPrefix = "_nextdeploy/releases/"
+
+	// immutableKeyPrefix marks content-hashed assets that are safe to upload before
+	// any mutable HTML/RSC (see the two-phase upload in DeployStatic): new hashes
+	// never collide with old ones and old ones are never deleted. The packager
+	// emits these under _next/static/ with a "…, immutable" Cache-Control; the key
+	// prefix is the authoritative signal — packaging.S3Asset has no Immutable field.
+	immutableKeyPrefix = "_next/static/"
+
+	r2ReleasesIndexKey = "_nextdeploy/releases/index.json"
+
+	// r2CacheReleasePrefix holds per-build ISR cache objects pruned with releases.
+	r2CacheReleasePrefix = "_nextdeploy/cache/"
+
+	// cfR2UploadConcurrency bounds parallel R2 object uploads.
+	cfR2UploadConcurrency = 8
+
+	// r2ParentKeyLogPrefixLen is how much of the parent key id is logged.
+	r2ParentKeyLogPrefixLen = 8
+
+	// assetVersionLogPrefixLen is how much of an asset version hash is logged.
+	assetVersionLogPrefixLen = 12
+)
+
+var (
+	errCFR2NoCredentials = errors.New("R2 access needs credentials. The CLOUDFLARE_API_TOKEN you\n" +
+		"provided didn't expose a token id — that's unexpected. Check that\n" +
+		"the token has 'Workers R2 Storage: Edit' scope. As a fallback you\n" +
+		"can export an explicit pair (R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY)\n" +
+		"or just R2_PARENT_ACCESS_KEY_ID — see\n" +
+		"https://dash.cloudflare.com/?to=/:account/r2/api-tokens",
+	)
+	errCFR2NotEnabled = errors.New("R2 is not enabled on your Cloudflare account yet")
+)
+
+// pendingR2Release is an asset version uploaded by DeployStatic whose release
+// bookkeeping (index.json + pruning) waits for a successful DeployCompute.
+type pendingR2Release struct {
+	bucket  string
+	version string
+}
+
+// deployStaticViaWorkersAssets uploads assets through Workers Static Assets
+// and still ensures the companion R2 bucket exists (non-fatal).
+func (p *CloudflareProvider) deployStaticViaWorkersAssets(
+	ctx context.Context,
+	pkg *packaging.PackageResult,
+	cfg *config.NextDeployConfig,
+) error {
+	workerName := p.getWorkerName(cfg)
+	p.log.Info("Uploading %d static assets via Workers Static Assets for %s...", len(pkg.S3Assets), workerName)
+
+	jwt, err := p.uploadWorkersStaticAssets(ctx, workerName, pkg.S3Assets)
+	if err != nil {
+		return fmt.Errorf("workers static assets upload failed: %w", err)
+	}
+
+	p.assetsCompletionJWT = jwt
+	// Still ensure the R2 bucket exists so ISR cache and ASSETS fallback remain available.
+	bucketName := p.getBucketName(cfg)
+
+	bucketErr := p.ensureR2BucketExists(ctx, bucketName)
+	if bucketErr != nil {
+		p.log.Warn("Could not ensure companion R2 bucket %s (non-fatal for workers_assets mode): %v",
+			bucketName, bucketErr)
+	}
+
+	return nil
+}
+
+// versionMutableForRelease fingerprints the mutable assets of a non-export
+// build, records the version on meta and moves them under the release prefix.
+// Static exports and empty sets are returned unchanged.
+func (p *CloudflareProvider) versionMutableForRelease(
+	mutable []packaging.S3Asset,
+	meta *nextcore.NextCorePayload,
+) ([]packaging.S3Asset, error) {
+	if meta == nil || meta.OutputMode == nextcore.OutputModeExport || len(mutable) == 0 {
+		return mutable, nil
+	}
+
+	version, err := assetVersionForAssets(mutable)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint mutable assets: %w", err)
+	}
+
+	meta.AssetVersion = version
+	versioned := versionMutableAssets(mutable, version)
+	p.log.Info("Versioning %d mutable R2 assets for build %s", len(versioned), version[:assetVersionLogPrefixLen])
+
+	return versioned, nil
+}
+
+// uploadAssetPhases uploads immutable chunks, then mutable assets, and logs a
+// combined summary. The first batch fully completes before the second starts.
+func (p *CloudflareProvider) uploadAssetPhases(
+	ctx context.Context,
+	bucketName string,
+	immutable, mutable []packaging.S3Asset,
+) error {
+	upImm, skImm, err := p.uploadBatch(ctx, bucketName, immutable)
+	if err != nil {
+		return fmt.Errorf("upload immutable assets: %w", err)
+	}
+
+	upMut, skMut, err := p.uploadBatch(ctx, bucketName, mutable)
+	if err != nil {
+		return fmt.Errorf("upload mutable assets: %w", err)
+	}
+
+	uploaded, skipped := upImm+upMut, skImm+skMut
+	if skipped > 0 {
+		p.log.Info("R2 asset sync: %d uploaded, %d skipped (content unchanged)", uploaded, skipped)
+	} else {
+		p.log.Info("R2 asset sync: %d uploaded to %s", uploaded, bucketName)
+	}
+
+	return nil
+}
+
+// commitPendingRelease records the now-live asset version and prunes releases
+// beyond the retention window. Called once the new Worker is serving.
+func (p *CloudflareProvider) commitPendingRelease(ctx context.Context) {
+	rel := p.pendingRelease
+	p.pendingRelease = nil
+
+	if rel == nil {
+		return
+	}
+
+	p.pruneOldR2Releases(ctx, rel.bucket, rel.version, r2ReleasesRetained)
+}
+
+func versionMutableAssets(assets []packaging.S3Asset, version string) []packaging.S3Asset {
+	versioned := make([]packaging.S3Asset, len(assets))
+	for i, asset := range assets {
+		asset.S3Key = mutableAssetPrefix + version + "/" + strings.TrimLeft(asset.S3Key, "/")
+		versioned[i] = asset
+	}
+
+	return versioned
+}
+
+func assetVersionForAssets(assets []packaging.S3Asset) (string, error) {
+	ordered := append([]packaging.S3Asset(nil), assets...)
+	slices.SortFunc(ordered, func(a, b packaging.S3Asset) int {
+		return strings.Compare(a.S3Key, b.S3Key)
+	})
+
+	hash := sha256.New()
+	for _, asset := range ordered {
+		err := writeAssetFingerprint(hash, asset)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// writeAssetFingerprint writes one asset's length-prefixed key and content
+// digest into the running asset-version hash.
+func writeAssetFingerprint(hash io.Writer, asset packaging.S3Asset) error {
+	_, err := fmt.Fprintf(hash, "%d:", len(asset.S3Key))
+	if err != nil {
+		return fmt.Errorf("hash key length for %s: %w", asset.S3Key, err)
+	}
+
+	_, err = io.WriteString(hash, asset.S3Key)
+	if err != nil {
+		return fmt.Errorf("hash key %s: %w", asset.S3Key, err)
+	}
+
+	contentSum, err := sha256OfFile(asset.LocalPath)
+	if err != nil {
+		return fmt.Errorf("hash %s: %w", asset.LocalPath, err)
+	}
+
+	_, err = hash.Write(contentSum[:])
+	if err != nil {
+		return fmt.Errorf("hash content digest for %s: %w", asset.S3Key, err)
+	}
+
+	return nil
+}
+
+// partitionAssets splits the packaged asset set into immutable content-hashed
+// chunks (uploaded first) and mutable stable-key assets (prerendered HTML/RSC +
+// public/, uploaded second, after the chunks they reference exist in R2).
+func partitionAssets(assets []packaging.S3Asset) (immutable, mutable []packaging.S3Asset) {
+	for _, a := range assets {
+		if strings.HasPrefix(a.S3Key, immutableKeyPrefix) {
+			immutable = append(immutable, a)
+		} else {
+			mutable = append(mutable, a)
+		}
+	}
+
+	return immutable, mutable
+}
+
+// uploadBatch uploads assets to R2 with bounded concurrency, HEAD-skipping
+// objects whose content is unchanged. Returns per-batch counts so the two-phase
+// caller can log a combined summary. Wait() makes the return a hard barrier.
+func (p *CloudflareProvider) uploadBatch(
+	ctx context.Context,
+	bucket string,
+	assets []packaging.S3Asset,
+) (uploaded, skipped int64, err error) {
+	sem := make(chan struct{}, cfR2UploadConcurrency)
+	errs := make(chan error, len(assets))
+
+	var uploadGroup sync.WaitGroup
+
+	var uploadedCount, skippedCount atomic.Int64
+
+	for _, asset := range assets {
+		sem <- struct{}{}
+
+		uploadGroup.Go(func() {
+			defer func() { <-sem }()
+
+			didUpload, uploadErr := p.uploadToR2IfChanged(ctx, bucket, asset)
+			if uploadErr != nil {
+				errs <- fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
+
+				return
+			}
+
+			if didUpload {
+				uploadedCount.Add(1)
+			} else {
+				skippedCount.Add(1)
+			}
+		})
+	}
+
+	uploadGroup.Wait()
+	close(errs)
+
+	for e := range errs {
+		if e != nil {
+			return uploadedCount.Load(), skippedCount.Load(), e
+		}
+	}
+
+	return uploadedCount.Load(), skippedCount.Load(), nil
+}
+
+// ensureR2Client lazily initializes the S3-compatible R2 client (p.r2s3) used
+// for object uploads and teardown sweeps. Credential tiers: an explicit
+// parent-key opt-in (R2_PARENT_ACCESS_KEY_ID) mints short-lived creds, otherwise
+// creds are derived from the API token. No-op when already initialized.
+func (p *CloudflareProvider) ensureR2Client(ctx context.Context, bucketName string) error {
+	if p.r2s3 != nil {
+		return nil
+	}
+
+	if p.r2ParentKeyID != "" {
+		// Explicit opt-in wins: the user set R2_PARENT_ACCESS_KEY_ID because
+		// their API token lacks R2 scope.
+		p.log.Info("Minting short-lived R2 creds for bucket %s (parent: %s…)",
+			bucketName, p.r2ParentKeyID[:min(r2ParentKeyLogPrefixLen, len(p.r2ParentKeyID))])
+
+		creds, err := p.mintR2TempCreds(ctx, bucketName)
+		if err != nil {
+			return fmt.Errorf("R2 temp credential minting failed: %w", err)
+		}
+
+		p.r2s3 = newR2S3Client(p.accountID, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)
+	} else {
+		// Tier 2: derive R2 creds from the API token. Default zero-config path.
+		akid, secret, ok := deriveR2CredsFromAPIToken(p.apiTokenID, p.apiToken)
+		if ok {
+			sensitive.Register(secret)
+			p.log.Info("Using R2 credentials derived from API token (zero-config path)")
+			p.r2s3 = newR2S3Client(p.accountID, akid, secret, "")
+		}
+	}
+
+	if p.r2s3 == nil {
+		return errCFR2NoCredentials
+	}
+
+	return nil
+}
+
+// uploadToR2IfChanged HEADs the object first and skips the PUT when the
+// remote ETag (R2 sets it to MD5 of the object body for non-multipart
+// uploads) matches the local file's MD5. Returns (didUpload, err) so the
+// caller can count uploaded vs. skipped.
+//
+// HeadObject costs one round trip but no body transfer; PUT pays the full
+// transfer cost. For large asset sets that change rarely (the common case
+// for /_next/static and /public), this turns N PUTs of N MB into N HEADs
+// of zero bytes — the dominant savings on a redeploy.
+func (p *CloudflareProvider) uploadToR2IfChanged(
+	ctx context.Context,
+	bucket string,
+	asset packaging.S3Asset,
+) (bool, error) {
+	localETag, err := md5OfFile(asset.LocalPath)
+	if err != nil {
+		return false, fmt.Errorf("hash %s: %w", asset.LocalPath, err)
+	}
+
+	remoteETag, ok := p.headR2ETag(ctx, bucket, asset.S3Key)
+	if ok && remoteETag == localETag {
+		return false, nil
+	}
+
+	err = p.putToR2(ctx, bucket, asset)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// headR2ETag returns the remote ETag (with the surrounding quotes that S3
+// returns trimmed off). Returns (_, false) on any error — including 404,
+// permission errors, network errors — so callers fall through to PUT.
+// Skipping a PUT we *should* have done just costs an extra round trip
+// next time; doing one we shouldn't have wastes bandwidth. We err toward
+// uploading.
+func (p *CloudflareProvider) headR2ETag(ctx context.Context, bucket, key string) (string, bool) {
+	out, err := p.r2s3.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: awsv2.String(bucket),
+		Key:    awsv2.String(key),
+	})
+	if err != nil || out.ETag == nil {
+		return "", false
+	}
+
+	return strings.Trim(*out.ETag, `"`), true
+}
+
+// joinProviderCloseErr closes closer and returns err unchanged when the close
+// succeeds, or joined with the close failure otherwise. Used from a deferred
+// func so a close error is never silently dropped:
+//
+//	defer func() { err = joinProviderCloseErr(err, file, path) }()
+func joinProviderCloseErr(err error, closer io.Closer, path string) error {
+	closeErr := closer.Close()
+	if closeErr == nil {
+		return err
+	}
+
+	return errors.Join(err, fmt.Errorf("close %s: %w", path, closeErr))
+}
+
+// md5OfFile streams a file through md5 and returns the lowercase hex
+// digest. Used to compare against R2 ETags. md5 is not used for any
+// security purpose here — R2's ETag scheme (S3-compatible) just happens
+// to be the content MD5 for single-part uploads, so we have to match it.
+func md5OfFile(path string) (digest string, err error) {
+	file, err := os.Open(path) // #nosec G304 — caller-validated path
+	if err != nil {
+		return "", fmt.Errorf("md5: %w", err)
+	}
+	defer func() { err = joinProviderCloseErr(err, file, path) }()
+
+	hasher := md5.New() // #nosec G401 — see comment on import
+
+	_, err = io.Copy(hasher, file)
+	if err != nil {
+		return "", fmt.Errorf("md5 read %s: %w", path, err)
+	}
+
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// sha256OfFile streams a file through SHA-256 and returns the raw digest.
+// Used to fingerprint the Worker bundle for the deploy-hash skip check
+// without reading the (multi-MB) bundle into memory.
+func sha256OfFile(path string) (sum [sha256.Size]byte, err error) {
+	file, err := os.Open(path) // #nosec G304 — caller-validated path (packager output)
+	if err != nil {
+		return sum, fmt.Errorf("sha256: %w", err)
+	}
+	defer func() { err = joinProviderCloseErr(err, file, path) }()
+
+	hasher := sha256.New()
+
+	_, err = io.Copy(hasher, file)
+	if err != nil {
+		return sum, fmt.Errorf("sha256 read %s: %w", path, err)
+	}
+
+	copy(sum[:], hasher.Sum(nil))
+
+	return sum, nil
+}
+
+func (p *CloudflareProvider) putToR2(ctx context.Context, bucket string, asset packaging.S3Asset) (err error) {
+	file, err := os.Open(asset.LocalPath) // #nosec G304 — packager output path
+	if err != nil {
+		return fmt.Errorf("open asset: %w", err)
+	}
+	defer func() { err = joinProviderCloseErr(err, file, asset.LocalPath) }()
+
+	input := &s3.PutObjectInput{
+		Bucket:      awsv2.String(bucket),
+		Key:         awsv2.String(asset.S3Key),
+		Body:        file,
+		ContentType: awsv2.String(asset.ContentType),
+	}
+	if asset.CacheControl != "" {
+		input.CacheControl = awsv2.String(asset.CacheControl)
+	}
+
+	_, err = p.r2s3.PutObject(ctx, input)
+	if err != nil {
+		return fmt.Errorf("put object %s: %w", asset.S3Key, err)
+	}
+
+	return nil
+}
+
+// ensureR2BucketExists checks for the bucket and creates it on 404.
+// Other API errors propagate, with one well-known case translated into
+// a friendlier message: code 10042 ("Please enable R2 through the
+// Cloudflare Dashboard") fires before R2 is opted in on the account
+// and there is nothing the API token can do about it — the user has
+// to click through the dashboard once to add a payment method and
+// accept R2's terms. Same shape as AWS's S3 ToS gate.
+func (p *CloudflareProvider) ensureR2BucketExists(ctx context.Context, name string) error {
+	_, err := p.cf.R2.Buckets.Get(ctx, name, r2.BucketGetParams{
+		AccountID: cloudflare.F(p.accountID),
+	})
+	if err == nil {
+		return nil
+	}
+
+	if isR2NotEnabled(err) {
+		return r2NotEnabledError(p.accountID)
+	}
+
+	var apiErr *cloudflare.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("get bucket: %w", err)
+	}
+
+	_, err = p.cf.R2.Buckets.New(ctx, r2.BucketNewParams{
+		AccountID: cloudflare.F(p.accountID),
+		Name:      cloudflare.F(name),
+	})
+	if isR2NotEnabled(err) {
+		return r2NotEnabledError(p.accountID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("create bucket %s: %w", name, err)
+	}
+
+	return nil
+}
+
+// isR2NotEnabled returns true when an error is CF code 10042, which
+// means the account hasn't enabled R2 yet. The SDK doesn't expose error
+// codes as constants; we string-match on the well-known number.
+func isR2NotEnabled(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "10042")
+}
+
+// r2NotEnabledError returns a clear, actionable error for the one-time
+// R2 enablement gate. Includes the dashboard URL so the user goes
+// straight to the right page instead of digging through CF's nav.
+func r2NotEnabledError(accountID string) error {
+	return fmt.Errorf(
+		"%w.\n\n"+
+			"This is a one-time per-account step (free tier exists, but a payment\n"+
+			"method must be on file). Open this URL, click 'Purchase R2 Plan',\n"+
+			"add payment, accept terms — then re-run nextdeploy ship:\n\n"+
+			"  https://dash.cloudflare.com/%s/r2/overview",
+		errCFR2NotEnabled, accountID,
+	)
+}
+
+// pruneOldR2Releases tracks deployed mutable asset versions in R2 and deletes
+// old `_nextdeploy/releases/<old>/` and `_nextdeploy/cache/<old>/` prefixes
+// beyond the `retain` most recent builds so R2 storage stays bounded.
+func (p *CloudflareProvider) pruneOldR2Releases(ctx context.Context, bucket, currentVersion string, retain int) {
+	if p.r2s3 == nil || bucket == "" || currentVersion == "" || retain <= 0 {
+		return
+	}
+
+	keep, toPrune := nextR2ReleaseIndex(p.readR2ReleaseIndex(ctx, bucket), currentVersion, retain)
+
+	for _, old := range toPrune {
+		p.deleteR2Prefix(ctx, bucket, mutableAssetPrefix+old+"/")
+		p.deleteR2Prefix(ctx, bucket, r2CacheReleasePrefix+old+"/")
+	}
+
+	if len(toPrune) > 0 {
+		p.log.Info("R2 GC: pruned %d old release(s) from %s (retained latest %d)", len(toPrune), bucket, retain)
+	}
+
+	p.writeR2ReleaseIndex(ctx, bucket, keep)
+}
+
+// nextR2ReleaseIndex moves currentVersion to the front (most recent) without
+// duplicates or empty entries, then splits off everything past retain.
+func nextR2ReleaseIndex(versions []string, currentVersion string, retain int) (keep, toPrune []string) {
+	keep = make([]string, 0, len(versions)+1)
+
+	keep = append(keep, currentVersion)
+	for _, version := range versions {
+		if version != "" && version != currentVersion {
+			keep = append(keep, version)
+		}
+	}
+
+	if len(keep) > retain {
+		toPrune = keep[retain:]
+		keep = keep[:retain]
+	}
+
+	return keep, toPrune
+}
+
+// readR2ReleaseIndex returns the version list stored in the release index.
+// A missing or unreadable index yields whatever could be decoded (often nil):
+// garbage collection is best-effort and must never fail a deploy.
+func (p *CloudflareProvider) readR2ReleaseIndex(ctx context.Context, bucket string) []string {
+	obj, err := p.r2s3.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: awsv2.String(bucket),
+		Key:    awsv2.String(r2ReleasesIndexKey),
+	})
+	if err != nil || obj == nil || obj.Body == nil {
+		return nil
+	}
+
+	data, readErr := io.ReadAll(obj.Body)
+
+	closeErr := obj.Body.Close()
+	if closeErr != nil {
+		p.log.Debug("R2 GC: closing release index body: %v", closeErr)
+	}
+
+	if readErr != nil {
+		return nil
+	}
+
+	var versions []string
+
+	decodeErr := json.Unmarshal(data, &versions)
+	if decodeErr != nil {
+		p.log.Debug("R2 GC: release index in %s is not a JSON string list (%v)", bucket, decodeErr)
+	}
+
+	return versions
+}
+
+// writeR2ReleaseIndex stores the retained version list. Failures are logged:
+// the next deploy rebuilds the index from its own version.
+func (p *CloudflareProvider) writeR2ReleaseIndex(ctx context.Context, bucket string, versions []string) {
+	payload, err := json.Marshal(versions)
+	if err != nil {
+		p.log.Debug("R2 GC: encoding release index: %v", err)
+
+		return
+	}
+
+	_, err = p.r2s3.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      awsv2.String(bucket),
+		Key:         awsv2.String(r2ReleasesIndexKey),
+		Body:        bytes.NewReader(payload),
+		ContentType: awsv2.String("application/json"),
+	})
+	if err != nil {
+		p.log.Warn("R2 GC: could not update release index in %s (non-fatal): %v", bucket, err)
+	}
+}
+
+func (p *CloudflareProvider) deleteR2Prefix(ctx context.Context, bucket, prefix string) {
+	paginator := s3.NewListObjectsV2Paginator(p.r2s3, &s3.ListObjectsV2Input{
+		Bucket: awsv2.String(bucket),
+		Prefix: awsv2.String(prefix),
+	})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil || len(page.Contents) == 0 {
+			return
+		}
+
+		objs := make([]s3types.ObjectIdentifier, 0, len(page.Contents))
+		for i := range page.Contents {
+			if page.Contents[i].Key != nil {
+				objs = append(objs, s3types.ObjectIdentifier{Key: page.Contents[i].Key})
+			}
+		}
+
+		if len(objs) == 0 {
+			continue
+		}
+
+		_, err = p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: awsv2.String(bucket),
+			Delete: &s3types.Delete{Objects: objs, Quiet: awsv2.Bool(true)},
+		})
+		if err != nil {
+			p.log.Warn("R2 GC: deleting objects under %s in %s failed (non-fatal): %v", prefix, bucket, err)
+		}
+	}
+}

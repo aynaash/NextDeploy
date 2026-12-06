@@ -8,176 +8,285 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless"
+	"github.com/spf13/cobra"
+
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/spf13/cobra"
 )
 
-var (
-	destroyForce       bool
-	destroyYes         bool
-	destroyEnvironment string
+// destroyCmdName is the command's name, shared by Use, the logger and the explain text.
+const destroyCmdName = "destroy"
+
+// destroyMetadataPath is where `build` leaves the deployment metadata.
+const destroyMetadataPath = ".nextdeploy/metadata.json"
+
+// How long each teardown may take before it is canceled.
+const (
+	destroyServerlessTimeout = 10 * time.Minute
+	destroyVPSTimeout        = 5 * time.Minute
 )
 
-func destroyBlocked(protected, force bool) (bool, string) {
-	if protected && !force {
+// destroyOptions holds the flag values of one `destroy` run.
+type destroyOptions struct {
+	force       bool
+	yes         bool
+	environment string
+}
+
+// destroyGuard decides whether deletion_protection stops a destroy.
+type destroyGuard struct {
+	protected bool
+	force     bool
+}
+
+// destroyMetadata is the part of .nextdeploy/metadata.json that destroy reads.
+type destroyMetadata struct {
+	AppName string `json:"app_name"`
+}
+
+// check reports whether the destroy is blocked, and why.
+func (g destroyGuard) check() (blocked bool, reason string) {
+	if g.protected && !g.force {
 		return true, "deletion_protection is enabled for this app — refusing to destroy. " +
 			"Re-run with --force to override (this can delete the R2 bucket and its data)."
 	}
+
 	return false, ""
 }
 
-var destroyCmd = &cobra.Command{
-	Use:   "destroy",
-	Short: "Remove the application and its provisioned resources",
-	Long: "Decommissions the deployment. For VPS this removes the app files/services; " +
-		"for serverless it deletes the Worker and its R2 bucket. This is destructive and " +
-		"can erase data — guarded by deletion_protection and an interactive confirmation.",
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("destroy", " DESTROY")
-		log.Info("Starting NextDeploy destruction process...")
+// newDestroyCmd returns a fresh `destroy` command with its own flag values.
+func newDestroyCmd() *cobra.Command {
+	var opts destroyOptions
 
-		cfg, err := config.Load()
+	cmd := &cobra.Command{
+		Use:   destroyCmdName,
+		Short: "Remove the application and its provisioned resources",
+		Long: "Decommissions the deployment. For VPS this removes the app files/services; " +
+			"for serverless it deletes the Worker and its R2 bucket. This is destructive and " +
+			"can erase data — guarded by deletion_protection and an interactive confirmation.",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return runDestroy(&opts, defaultRemoteCommandDeps())
+		},
+	}
+
+	cmd.Flags().BoolVar(&opts.force, "force", false, "Override deletion_protection")
+	cmd.Flags().BoolVar(&opts.yes, "yes", false, "Skip the interactive confirmation (non-interactive)")
+	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
+		"Destroy a named environment's stack (e.g. pr-42) instead of the configured one")
+	registerExplain(cmd, destroyExplanation())
+
+	return cmd
+}
+
+func runDestroy(opts *destroyOptions, deps remoteCommandDeps) error {
+	log := shared.PackageLogger(destroyCmdName, " DESTROY")
+	log.Info("Starting NextDeploy destruction process...")
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
+
+		return exitWith(1)
+	}
+
+	// Env-scoped teardown. Because the environment is the namespace, a
+	// preview teardown can never reach production: a different environment
+	// means a different Worker script and a different R2 bucket entirely.
+	err = applyEnvironmentOverride(cfg, opts.environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
+	if opts.environment != "" {
+		log.Info("Destroying environment: %s", cfg.App.Environment)
+	}
+
+	guard := destroyGuard{protected: cfg.App.DeletionProtection, force: opts.force}
+	if blocked, reason := guard.check(); blocked {
+		log.Error("%s", reason)
+
+		return exitWith(1)
+	}
+
+	if !opts.yes && !destroyConfirm(log, cfg.App.Name) {
+		log.Info("Aborted — name did not match; nothing was destroyed.")
+
+		return nil
+	}
+
+	appName := destroyAppName(log, cfg.App.Name)
+	if !destroyTarget(log, cfg, appName, deps) {
+		return exitWith(1)
+	}
+
+	log.Info("\n App and all associated resources (services, Caddy configs, and files) have been decommissioned.")
+	log.Info("Note: Manual DNS records or project-specific external integrations may still require manual cleanup.")
+
+	return nil
+}
+
+// destroyTarget runs the teardown for the configured target. It logs the
+// error and returns false on failure.
+func destroyTarget(log *shared.Logger, cfg *config.NextDeployConfig, appName string, deps remoteCommandDeps) bool {
+	switch strings.ToLower(cfg.ResolveTargetType("")) {
+	case targetServerless:
+		return destroyServerless(log, cfg, deps)
+	case targetVPS:
+		return destroyVPS(log, cfg, appName, deps)
+	default:
+		log.Error("Unknown or unsupported target_type: %s", cfg.TargetType)
+		log.Info("Supported types are: vps, serverless")
+
+		return false
+	}
+}
+
+// destroyConfirm warns, then asks the user to type the app name. It reports
+// whether the typed name matched.
+func destroyConfirm(log *shared.Logger, appName string) bool {
+	log.Warn("This will permanently destroy app %q and its resources "+
+		"(services, Caddy config, or the Worker + R2 bucket).", appName)
+	fmt.Printf("Type the app name %q to confirm destruction: ", appName)
+
+	return confirmExact(appName)
+}
+
+// destroyAppName returns the app name from the deployment metadata, falling
+// back to cfgName when there is no metadata or it names no app.
+func destroyAppName(log *shared.Logger, cfgName string) string {
+	var meta destroyMetadata
+
+	metadataBytes, err := os.ReadFile(destroyMetadataPath)
+	if err != nil {
+		log.Warn("No deployment metadata found (did you deploy yet?). destruction may be incomplete.")
+	} else {
+		err = json.Unmarshal(metadataBytes, &meta)
 		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
+			log.Debug("Ignoring unreadable %s: %v", destroyMetadataPath, err)
 		}
+	}
 
-		// Env-scoped teardown. Because the environment is the namespace, a
-		// preview teardown can never reach production: a different environment
-		// means a different Worker script and a different R2 bucket entirely.
-		err = applyEnvironmentOverride(cfg, destroyEnvironment)
-		if err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
-		if destroyEnvironment != "" {
-			log.Info("Destroying environment: %s", cfg.App.Environment)
-		}
+	if meta.AppName != "" {
+		return meta.AppName
+	}
 
-		if blocked, reason := destroyBlocked(cfg.App.DeletionProtection, destroyForce); blocked {
-			log.Error("%s", reason)
-			os.Exit(1)
-		}
-		if !destroyYes {
-			log.Warn("This will permanently destroy app %q and its resources (services, Caddy config, or the Worker + R2 bucket).", cfg.App.Name)
-			fmt.Printf("Type the app name %q to confirm destruction: ", cfg.App.Name)
-			if !confirmExact(cfg.App.Name) {
-				log.Info("Aborted — name did not match; nothing was destroyed.")
-				return
-			}
-		}
+	return cfgName
+}
 
-		var meta nextcore.NextCorePayload
-		metadataBytes, err := os.ReadFile(".nextdeploy/metadata.json")
-		if err != nil {
-			log.Warn("No deployment metadata found (did you deploy yet?). destruction may be incomplete.")
-		} else {
-			_ = json.Unmarshal(metadataBytes, &meta)
-		}
+// destroyServerless tears down the Worker/Lambda stack. It logs the error
+// and returns false on failure.
+func destroyServerless(log *shared.Logger, cfg *config.NextDeployConfig, deps remoteCommandDeps) bool {
+	log.Info("Targeting SERVERLESS for destruction...")
 
-		appName := cfg.App.Name
-		if meta.AppName != "" {
-			appName = meta.AppName
-		}
+	if cfg.Serverless == nil {
+		log.Error("TargetType is 'serverless' but 'serverless' config block is missing.")
 
-		switch strings.ToLower(cfg.ResolveTargetType("")) {
-		case "serverless":
-			log.Info("Targeting SERVERLESS for destruction...")
+		return false
+	}
 
-			if cfg.Serverless == nil {
-				log.Error("TargetType is 'serverless' but 'serverless' config block is missing.")
-				os.Exit(1)
-			}
+	switch cfg.Serverless.Provider {
+	case providerAWS, providerCloudflare:
+	default:
+		log.Error("Unsupported serverless provider: %s", cfg.Serverless.Provider)
 
-			var p serverless.Provider
-			switch cfg.Serverless.Provider {
-			case "aws":
-				p = serverless.NewAWSProvider(false)
-			case "cloudflare":
-				p = serverless.NewCloudflareProvider()
-			default:
-				log.Error("Unsupported serverless provider: %s", cfg.Serverless.Provider)
-				os.Exit(1)
-			}
+		return false
+	}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			defer cancel()
+	provider, err := deps.newProvider(cfg.Serverless.Provider, false)
+	if err != nil {
+		log.Error("Failed to initialize serverless provider: %v", err)
 
-			if err := p.Initialize(ctx, cfg); err != nil {
-				log.Error("Failed to initialize serverless provider: %v", err)
-				os.Exit(1)
-			}
+		return false
+	}
 
-			if err := p.Destroy(ctx, cfg); err != nil {
-				log.Error("Serverless destruction failed: %v", err)
-				os.Exit(1)
-			}
+	ctx, cancel := context.WithTimeout(context.Background(), destroyServerlessTimeout)
+	defer cancel()
 
-			log.Info(" Serverless resources successfully destroyed.")
+	err = provider.Initialize(ctx, cfg)
+	if err != nil {
+		log.Error("Failed to initialize serverless provider: %v", err)
 
-		case "vps":
-			if len(cfg.Servers) == 0 {
-				log.Error("TargetType is 'vps' but no servers are defined in config.")
-				os.Exit(1)
-			}
+		return false
+	}
 
-			log.Info("Targeting VPS for destruction of app: %s", appName)
+	err = provider.Destroy(ctx, cfg)
+	if err != nil {
+		log.Error("Serverless destruction failed: %v", err)
 
-			srv, err := server.New(server.WithConfig(), server.WithSSH())
-			if err != nil {
-				log.Error("Failed to initialize server connection: %v", err)
-				os.Exit(1)
-			}
-			defer srv.CloseSSHConnection()
+		return false
+	}
 
-			deploymentServer, err := srv.GetDeploymentServer()
-			if err != nil {
-				log.Error("Failed to get deployment server: %v", err)
-				os.Exit(1)
-			}
+	log.Info(" Serverless resources successfully destroyed.")
 
-			log.Info("Connecting to %s...", deploymentServer)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
+	return true
+}
 
-			// 4. Trigger daemon to destroy app
-			log.Info("Triggering daemon to destroy app: %s...", appName)
-			destroyCmd := fmt.Sprintf("sudo /usr/local/bin/nextdeployd destroy --appName=%s --socket-path=/run/nextdeployd/nextdeployd.sock", shellQuote(appName))
-			output, err := srv.ExecuteCommand(ctx, deploymentServer, destroyCmd, os.Stdout)
-			if err != nil {
-				log.Error("Failed to destroy app via daemon: %v\nOutput: %s", err, output)
-				os.Exit(1)
-			}
+// destroyVPS asks the daemon on the deployment server to remove the app. It
+// logs the error and returns false on failure.
+func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string, deps remoteCommandDeps) bool {
+	if len(cfg.Servers) == 0 {
+		log.Error("TargetType is 'vps' but no servers are defined in config.")
 
-			log.Info("App resources successfully destroyed by daemon.")
+		return false
+	}
 
-		default:
-			log.Error("Unknown or unsupported target_type: %s", cfg.TargetType)
-			log.Info("Supported types are: vps, serverless")
-			os.Exit(1)
-		}
+	log.Info("Targeting VPS for destruction of app: %s", appName)
 
-		log.Info("\n App and all associated resources (services, Caddy configs, and files) have been decommissioned.")
-		log.Info("Note: Manual DNS records or project-specific external integrations may still require manual cleanup.")
-	},
+	srv, err := deps.openSSH()
+	if err != nil {
+		log.Error("Failed to initialize server connection: %v", err)
+
+		return false
+	}
+	defer destroyCloseSSH(log, srv)
+
+	deploymentServer, err := srv.GetDeploymentServer()
+	if err != nil {
+		log.Error("Failed to get deployment server: %v", err)
+
+		return false
+	}
+
+	log.Info("Connecting to %s...", deploymentServer)
+
+	ctx, cancel := context.WithTimeout(context.Background(), destroyVPSTimeout)
+	defer cancel()
+
+	// 4. Trigger daemon to destroy app.
+	log.Info("Triggering daemon to destroy app: %s...", appName)
+	daemonCmd := fmt.Sprintf("sudo /usr/local/bin/nextdeployd destroy --appName=%s "+
+		"--socket-path=/run/nextdeployd/nextdeployd.sock", shellQuote(appName))
+
+	output, err := srv.ExecuteCommand(ctx, deploymentServer, daemonCmd, os.Stdout)
+	if err != nil {
+		log.Error("Failed to destroy app via daemon: %v\nOutput: %s", err, output)
+
+		return false
+	}
+
+	log.Info("App resources successfully destroyed by daemon.")
+
+	return true
+}
+
+// destroyCloseSSH closes the SSH connection once the daemon call is done. A
+// failure there can't undo the teardown, so it is only logged at debug level.
+func destroyCloseSSH(log *shared.Logger, srv sshDeploySession) {
+	err := srv.CloseSSHConnection()
+	if err != nil {
+		log.Debug("Closing SSH connection: %v", err)
+	}
 }
 
 func confirmExact(expected string) bool {
 	var answer string
-	if _, err := fmt.Scanln(&answer); err != nil {
+
+	_, err := fmt.Scanln(&answer)
+	if err != nil {
 		return false
 	}
-	return answer == expected
-}
 
-func init() {
-	destroyCmd.Flags().BoolVar(&destroyForce, "force", false, "Override deletion_protection")
-	destroyCmd.Flags().BoolVar(&destroyYes, "yes", false, "Skip the interactive confirmation (non-interactive)")
-	destroyCmd.Flags().StringVarP(&destroyEnvironment, "environment", "e", "",
-		"Destroy a named environment's stack (e.g. pr-42) instead of the configured one")
-	rootCmd.AddCommand(destroyCmd)
+	return answer == expected
 }

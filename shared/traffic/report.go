@@ -3,6 +3,7 @@ package traffic
 import (
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 )
@@ -48,13 +49,13 @@ type LayerStat struct {
 	Pct      float64 `json:"pct"`
 	Humans   int64   `json:"humans"`
 	Bots     int64   `json:"bots"`
-	P50Ms    float64 `json:"p50_ms"` // bucket upper bound; -1 = over 10s
+	P50Ms    float64 `json:"p50_ms"` // bucket upper bound; -1 = over 10s.
 	P95Ms    float64 `json:"p95_ms"`
 }
 
 // SidecarStat answers "how much did the Go sidecar serve vs hand to Node".
 type SidecarStat struct {
-	Requests        int64   `json:"requests"` // requests that reached the sidecar
+	Requests        int64   `json:"requests"` // requests that reached the sidecar.
 	ServedByGo      int64   `json:"served_by_go"`
 	ForwardedToNode int64   `json:"forwarded_to_node"`
 	GoPct           float64 `json:"go_pct"`
@@ -64,10 +65,10 @@ type SidecarStat struct {
 }
 
 type CountryStat struct {
-	Country  string `json:"country"` // ISO-3166 alpha-2, "T1" = Tor, "??" = unknown
+	Country  string `json:"country"` // ISO-3166 alpha-2, "T1" = Tor, "??" = unknown.
 	Requests int64  `json:"requests"`
 	Human    int64  `json:"human"`
-	Bots     int64  `json:"bots"` // all non-human, including fake + scanner
+	Bots     int64  `json:"bots"` // all non-human, including fake + scanner.
 	Fake     int64  `json:"fake"`
 	Scanner  int64  `json:"scanner"`
 }
@@ -101,174 +102,385 @@ type GeoInfo struct {
 	Attribution string           `json:"attribution,omitempty"`
 }
 
-var visitorBlurb = map[Visitor]string{
-	VisitorHuman:       "real browsers",
-	VisitorVerifiedBot: "crawlers proven by DNS (Google, Bing, Apple…)",
-	VisitorDeclaredBot: "honest bot UAs, identity unproven",
-	VisitorFakeBot:     "claim a crawler identity their IP doesn't own",
-	VisitorScanner:     "vulnerability probes / WAF hits / 404 storms",
-	VisitorAutomation:  "scripts, headless, browser UA w/o assets",
+func newReport() *Report {
+	return &Report{
+		GeneratedAt: time.Time{}, From: time.Time{}, To: time.Time{},
+		Hosts: nil, Files: nil, Lines: 0, ParseErrors: 0,
+		Requests: 0, Clients: 0, Bytes: 0,
+		Visitors: nil, Layers: nil, Sidecar: SidecarStat{
+			Requests: 0, ServedByGo: 0, ForwardedToNode: 0, GoPct: 0,
+			Handlers: nil, Cache: nil, FallbackReasons: nil,
+		},
+		Countries: nil, Bots: nil, TopRoutes: nil, Statuses: nil, Suspects: nil,
+		Geo: GeoInfo{Sources: nil, Attribution: ""}, Notes: nil,
+	}
 }
 
-var layerBlurb = map[Layer]string{
-	LayerCaddyStatic: "Caddy file_server (/_next/static, public/)",
-	LayerSidecar:     "Go sidecar answered (prerendered HTML/RSC, images)",
-	LayerNode:        "sidecar forwarded to Node",
-	LayerNodeDirect:  "Node without sidecar (none deployed or it was down)",
-	LayerBlocked:     "rejected before the app (WAF / 403)",
-	LayerCaddyError:  "upstream unreachable (502/503/504)",
-	LayerOther:       "answered by Caddy, origin unclear",
+func newLayerStat(layer Layer) LayerStat {
+	return LayerStat{Layer: layer, Requests: 0, Pct: 0, Humans: 0, Bots: 0, P50Ms: 0, P95Ms: 0}
 }
 
-// Format renders a human-readable report.
-func Format(w io.Writer, r *Report, topN int) {
-	if topN <= 0 {
-		topN = 10
-	}
-	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
-	window := "(no requests)"
-	if !r.From.IsZero() {
-		window = fmt.Sprintf("%s → %s", r.From.Local().Format("Jan 02 15:04"), r.To.Local().Format("Jan 02 15:04"))
-	}
-	p("\nTraffic report  %s\n", window)
-	if len(r.Hosts) > 0 {
-		p("Hosts: %s\n", strings.Join(r.Hosts, ", "))
-	}
-	p("%d requests · %d clients · %s\n", r.Requests, r.Clients, humanBytes(r.Bytes))
-	if r.Requests == 0 {
-		for _, n := range r.Notes {
-			p("\n! %s\n", n)
-		}
+func newCountryStat(country string) *CountryStat {
+	return &CountryStat{Country: country, Requests: 0, Human: 0, Bots: 0, Fake: 0, Scanner: 0}
+}
+
+// add counts one request from visitor; Bots includes fakes and scanners.
+func (c *CountryStat) add(visitor Visitor) {
+	c.Requests++
+
+	if visitor == VisitorHuman {
+		c.Human++
+
 		return
 	}
 
-	p("\nWho is visiting\n")
-	for _, v := range r.Visitors {
-		if v.Requests == 0 {
+	c.Bots++
+
+	if visitor == VisitorFakeBot {
+		c.Fake++
+	}
+
+	if visitor == VisitorScanner {
+		c.Scanner++
+	}
+}
+
+func newBotStat(bot *Bot) *BotStat {
+	return &BotStat{Name: bot.Name, Operator: bot.Operator, Requests: 0, Verified: 0, Unverified: 0, Fake: 0}
+}
+
+// add counts one request from a crawler-claiming visitor.
+func (b *BotStat) add(visitor Visitor) {
+	b.Requests++
+
+	if visitor == VisitorVerifiedBot {
+		b.Verified++
+
+		return
+	}
+
+	if visitor == VisitorFakeBot {
+		b.Fake++
+
+		return
+	}
+
+	b.Unverified++
+}
+
+// blurb is the one-line explanation shown next to a visitor class.
+func (v Visitor) blurb() string {
+	switch v {
+	case VisitorHuman:
+		return "real browsers"
+	case VisitorVerifiedBot:
+		return "crawlers proven by DNS (Google, Bing, Apple…)"
+	case VisitorDeclaredBot:
+		return "honest bot UAs, identity unproven"
+	case VisitorFakeBot:
+		return "claim a crawler identity their IP doesn't own"
+	case VisitorScanner:
+		return "vulnerability probes / WAF hits / 404 storms"
+	case VisitorAutomation:
+		return "scripts, headless, browser UA w/o assets"
+	default:
+		return ""
+	}
+}
+
+// blurb is the one-line explanation shown next to a serving layer.
+func (l Layer) blurb() string {
+	switch l {
+	case LayerCaddyStatic:
+		return "Caddy file_server (/_next/static, public/)"
+	case LayerSidecar:
+		return "Go sidecar answered (prerendered HTML/RSC, images)"
+	case LayerNode:
+		return "sidecar forwarded to Node"
+	case LayerNodeDirect:
+		return "Node without sidecar (none deployed or it was down)"
+	case LayerBlocked:
+		return "rejected before the app (WAF / 403)"
+	case LayerCaddyError:
+		return "upstream unreachable (502/503/504)"
+	case LayerOther:
+		return "answered by Caddy, origin unclear"
+	default:
+		return ""
+	}
+}
+
+// Column widths and row limits of the text report.
+const (
+	barWidth        = 16
+	countsShown     = 6
+	botNameWidth    = 22
+	operatorWidth   = 12
+	routesShown     = 5
+	routeWidth      = 90
+	suspectUAWidth  = 100
+	liveServedWidth = 22
+	liveURIWidth    = 48
+	liveUAWidth     = 40
+	percent         = 100
+	msPerSecond     = 1000
+	kib             = 1 << 10
+	mib             = 1 << 20
+	gib             = 1 << 30
+)
+
+// Format renders a human-readable report. The report is built in memory and
+// written in one call, so a failed write is the only error.
+func Format(writer io.Writer, rep *Report, topN int) error {
+	if topN <= 0 {
+		topN = defaultTopN
+	}
+
+	var out strings.Builder
+
+	renderReport(&out, rep, topN)
+
+	_, err := io.WriteString(writer, out.String())
+	if err != nil {
+		return fmt.Errorf("write traffic report: %w", err)
+	}
+
+	return nil
+}
+
+// renderReport writes the whole text report into out.
+func renderReport(out *strings.Builder, rep *Report, topN int) {
+	renderHeader(out, rep)
+
+	if rep.Requests == 0 {
+		for _, note := range rep.Notes {
+			fmt.Fprintf(out, "\n! %s\n", note)
+		}
+
+		return
+	}
+
+	renderVisitors(out, rep)
+	renderLayers(out, rep)
+	renderSidecar(out, &rep.Sidecar)
+	renderCountries(out, rep, topN)
+	renderBots(out, rep, topN)
+	renderRoutes(out, rep)
+	renderSuspects(out, rep, topN)
+	renderFooter(out, rep)
+}
+
+// localClock formats t in the host's local time zone.
+func localClock(t time.Time, layout string) string {
+	//nolint:gosmopolitan // operator-facing output is intentionally shown in the server's local time.
+	return t.Local().Format(layout)
+}
+
+func renderHeader(out *strings.Builder, rep *Report) {
+	window := "(no requests)"
+	if !rep.From.IsZero() {
+		window = fmt.Sprintf("%s → %s", localClock(rep.From, "Jan 02 15:04"), localClock(rep.To, "Jan 02 15:04"))
+	}
+
+	fmt.Fprintf(out, "\nTraffic report  %s\n", window)
+
+	if len(rep.Hosts) > 0 {
+		fmt.Fprintf(out, "Hosts: %s\n", strings.Join(rep.Hosts, ", "))
+	}
+
+	fmt.Fprintf(out, "%d requests · %d clients · %s\n", rep.Requests, rep.Clients, humanBytes(rep.Bytes))
+}
+
+func renderVisitors(out *strings.Builder, rep *Report) {
+	out.WriteString("\nWho is visiting\n")
+
+	for _, stat := range rep.Visitors {
+		if stat.Requests == 0 {
 			continue
 		}
-		p("  %-13s %8d  %5.1f%%  %s  %6d clients  %s\n", v.Visitor, v.Requests, v.Pct, bar(v.Pct, 16), v.Clients, visitorBlurb[v.Visitor])
+
+		fmt.Fprintf(out, "  %-13s %8d  %5.1f%%  %s  %6d clients  %s\n",
+			stat.Visitor, stat.Requests, stat.Pct, bar(stat.Pct, barWidth), stat.Clients, stat.Visitor.blurb())
+	}
+}
+
+func renderLayers(out *strings.Builder, rep *Report) {
+	out.WriteString("\nWho served it\n")
+
+	for _, stat := range rep.Layers {
+		lat := fmt.Sprintf("p50≤%s p95≤%s", fmtMs(stat.P50Ms), fmtMs(stat.P95Ms))
+		fmt.Fprintf(out, "  %-13s %8d  %5.1f%%  %-22s  %s\n", stat.Layer, stat.Requests, stat.Pct, lat, stat.Layer.blurb())
+	}
+}
+
+func renderSidecar(out *strings.Builder, sidecar *SidecarStat) {
+	if sidecar.Requests <= 0 {
+		return
 	}
 
-	p("\nWho served it\n")
-	for _, l := range r.Layers {
-		lat := fmt.Sprintf("p50≤%s p95≤%s", fmtMs(l.P50Ms), fmtMs(l.P95Ms))
-		p("  %-13s %8d  %5.1f%%  %-22s  %s\n", l.Layer, l.Requests, l.Pct, lat, layerBlurb[l.Layer])
-	}
-	if s := r.Sidecar; s.Requests > 0 {
-		p("\nGo sidecar: served %d of %d requests it received (%.1f%%), forwarded %d to Node\n",
-			s.ServedByGo, s.Requests, s.GoPct, s.ForwardedToNode)
-		if len(s.Handlers) > 0 {
-			p("  handlers:  %s\n", joinCounts(s.Handlers, 6))
-		}
-		if len(s.Cache) > 0 {
-			p("  cache:     %s\n", joinCounts(s.Cache, 6))
-		}
-		if len(s.FallbackReasons) > 0 {
-			p("  why Node:  %s\n", joinCounts(s.FallbackReasons, 6))
-		}
+	fmt.Fprintf(out, "\nGo sidecar: served %d of %d requests it received (%.1f%%), forwarded %d to Node\n",
+		sidecar.ServedByGo, sidecar.Requests, sidecar.GoPct, sidecar.ForwardedToNode)
+
+	if len(sidecar.Handlers) > 0 {
+		fmt.Fprintf(out, "  handlers:  %s\n", joinCounts(sidecar.Handlers))
 	}
 
-	p("\nCountries\n")
-	p("  %-8s %8s %8s %8s %8s %8s\n", "country", "requests", "human", "bots", "fake", "scanner")
-	for i, c := range r.Countries {
+	if len(sidecar.Cache) > 0 {
+		fmt.Fprintf(out, "  cache:     %s\n", joinCounts(sidecar.Cache))
+	}
+
+	if len(sidecar.FallbackReasons) > 0 {
+		fmt.Fprintf(out, "  why Node:  %s\n", joinCounts(sidecar.FallbackReasons))
+	}
+}
+
+func renderCountries(out *strings.Builder, rep *Report, topN int) {
+	out.WriteString("\nCountries\n")
+	fmt.Fprintf(out, "  %-8s %8s %8s %8s %8s %8s\n", "country", "requests", "human", "bots", "fake", "scanner")
+
+	for i, stat := range rep.Countries {
 		if i >= topN {
 			break
 		}
-		p("  %-8s %8d %8d %8d %8d %8d\n", c.Country, c.Requests, c.Human, c.Bots, c.Fake, c.Scanner)
+
+		fmt.Fprintf(out, "  %-8s %8d %8d %8d %8d %8d\n",
+			stat.Country, stat.Requests, stat.Human, stat.Bots, stat.Fake, stat.Scanner)
+	}
+}
+
+func renderBots(out *strings.Builder, rep *Report, topN int) {
+	if len(rep.Bots) == 0 {
+		return
 	}
 
-	if len(r.Bots) > 0 {
-		p("\nCrawlers\n")
-		p("  %-22s %-12s %8s %8s %10s %8s\n", "bot", "operator", "requests", "verified", "unverified", "FAKE")
-		for i, b := range r.Bots {
-			if i >= topN {
-				break
-			}
-			p("  %-22s %-12s %8d %8d %10d %8d\n", truncate(b.Name, 22), truncate(b.Operator, 12), b.Requests, b.Verified, b.Unverified, b.Fake)
+	out.WriteString("\nCrawlers\n")
+	fmt.Fprintf(out, "  %-22s %-12s %8s %8s %10s %8s\n", "bot", "operator", "requests", "verified", "unverified", "FAKE")
+
+	for i, stat := range rep.Bots {
+		if i >= topN {
+			break
 		}
-	}
 
-	for _, v := range []Visitor{VisitorHuman, VisitorVerifiedBot, VisitorScanner} {
-		routes := r.TopRoutes[v]
+		fmt.Fprintf(out, "  %-22s %-12s %8d %8d %10d %8d\n",
+			truncate(stat.Name, botNameWidth), truncate(stat.Operator, operatorWidth),
+			stat.Requests, stat.Verified, stat.Unverified, stat.Fake)
+	}
+}
+
+func renderRoutes(out *strings.Builder, rep *Report) {
+	for _, visitor := range []Visitor{VisitorHuman, VisitorVerifiedBot, VisitorScanner} {
+		routes := rep.TopRoutes[visitor]
 		if len(routes) == 0 {
 			continue
 		}
-		p("\nTop routes — %s\n", v)
-		for i, c := range routes {
-			if i >= 5 {
+
+		fmt.Fprintf(out, "\nTop routes — %s\n", visitor)
+
+		for i, route := range routes {
+			if i >= routesShown {
 				break
 			}
-			p("  %8d  %s\n", c.Count, truncate(c.Key, 90))
+
+			fmt.Fprintf(out, "  %8d  %s\n", route.Count, truncate(route.Key, routeWidth))
 		}
 	}
+}
 
-	if len(r.Suspects) > 0 {
-		p("\nFake & hostile clients (candidates for a ban)\n")
-		for i, s := range r.Suspects {
-			if i >= topN {
-				break
-			}
-			p("  %-39s %-3s %-10s %6d req  %s\n", s.IP, orDash(s.Country), s.Visitor, s.Requests, s.Reason)
-			if len(s.SamplePaths) > 0 {
-				p("      e.g. %s\n", strings.Join(s.SamplePaths, " · "))
-			}
-			if s.UserAgent != "" {
-				p("      UA: %s\n", truncate(s.UserAgent, 100))
-			}
+func renderSuspects(out *strings.Builder, rep *Report, topN int) {
+	if len(rep.Suspects) == 0 {
+		return
+	}
+
+	out.WriteString("\nFake & hostile clients (candidates for a ban)\n")
+
+	for i := range rep.Suspects {
+		if i >= topN {
+			break
 		}
+
+		renderSuspect(out, &rep.Suspects[i])
+	}
+}
+
+func renderSuspect(out *strings.Builder, suspect *Suspect) {
+	fmt.Fprintf(out, "  %-39s %-3s %-10s %6d req  %s\n",
+		suspect.IP, orDash(suspect.Country), suspect.Visitor, suspect.Requests, suspect.Reason)
+
+	if len(suspect.SamplePaths) > 0 {
+		fmt.Fprintf(out, "      e.g. %s\n", strings.Join(suspect.SamplePaths, " · "))
 	}
 
-	p("\nStatus: %s\n", joinCounts(r.Statuses, 6))
-	for _, n := range r.Notes {
-		p("! %s\n", n)
+	if suspect.UserAgent != "" {
+		fmt.Fprintf(out, "      UA: %s\n", truncate(suspect.UserAgent, suspectUAWidth))
 	}
-	if r.Geo.Attribution != "" {
-		p("%s\n", r.Geo.Attribution)
+}
+
+func renderFooter(out *strings.Builder, rep *Report) {
+	fmt.Fprintf(out, "\nStatus: %s\n", joinCounts(rep.Statuses))
+
+	for _, note := range rep.Notes {
+		fmt.Fprintf(out, "! %s\n", note)
+	}
+
+	if rep.Geo.Attribution != "" {
+		fmt.Fprintf(out, "%s\n", rep.Geo.Attribution)
 	}
 }
 
 // FormatLive renders one classified request for --follow.
-func FormatLive(e Entry, v Visitor, country string) string {
-	s := ClassifyServed(e)
-	who := string(s.Layer)
-	if s.Handler != "" && s.Layer == LayerSidecar {
-		who = s.Handler
-		if s.Cache != "" {
-			who += "/" + s.Cache
-		}
-	} else if s.Layer == LayerNode && s.Fallback != "" {
-		who = "node(" + s.Fallback + ")"
-	}
+func FormatLive(entry *Entry, visitor Visitor, country string) string {
 	return fmt.Sprintf("%s  %-3s %-13s %-22s %3d %-6s %-48s %6s  %s",
-		e.Time.Local().Format("15:04:05"), orDash(country), v, truncate(who, 22), e.Status, e.Method,
-		truncate(e.URI, 48), fmtDur(e.Duration), truncate(e.UserAgent(), 40))
+		localClock(entry.Time, time.TimeOnly), orDash(country), visitor,
+		truncate(servedBy(ClassifyServed(entry)), liveServedWidth), entry.Status, entry.Method,
+		truncate(entry.URI, liveURIWidth), fmtDur(entry.Duration), truncate(entry.UserAgent(), liveUAWidth))
 }
 
-func joinCounts(cs []Count, n int) string {
-	parts := make([]string, 0, n)
-	for i, c := range cs {
-		if i >= n {
+// servedBy is the "served by" column of a live line: the sidecar handler
+// (plus cache state), node(<fallback reason>), or the layer name.
+func servedBy(served Served) string {
+	switch {
+	case served.Handler != "" && served.Layer == LayerSidecar:
+		if served.Cache != "" {
+			return served.Handler + "/" + served.Cache
+		}
+
+		return served.Handler
+	case served.Layer == LayerNode && served.Fallback != "":
+		return "node(" + served.Fallback + ")"
+	default:
+		return string(served.Layer)
+	}
+}
+
+// joinCounts renders the first countsShown counts as "key n · key n".
+func joinCounts(counts []Count) string {
+	parts := make([]string, 0, countsShown)
+
+	for i, count := range counts {
+		if i >= countsShown {
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s %d", c.Key, c.Count))
+
+		parts = append(parts, fmt.Sprintf("%s %d", count.Key, count.Count))
 	}
+
 	return strings.Join(parts, " · ")
 }
 
 func bar(pct float64, width int) string {
-	n := min(int(pct/100*float64(width)+0.5), width)
-	return strings.Repeat("█", n) + strings.Repeat("·", width-n)
+	filled := min(int(math.Round(pct/percent*float64(width))), width)
+
+	return strings.Repeat("█", filled) + strings.Repeat("·", width-filled)
 }
 
-func fmtMs(ms float64) string {
+func fmtMs(millis float64) string {
 	switch {
-	case ms < 0:
+	case millis < 0:
 		return ">10s"
-	case ms >= 1000:
-		return fmt.Sprintf("%gs", ms/1000)
+	case millis >= msPerSecond:
+		return fmt.Sprintf("%gs", millis/msPerSecond)
 	default:
-		return fmt.Sprintf("%gms", ms)
+		return fmt.Sprintf("%gms", millis)
 	}
 }
 
@@ -276,6 +488,7 @@ func fmtDur(d time.Duration) string {
 	if d >= time.Second {
 		return fmt.Sprintf("%.1fs", d.Seconds())
 	}
+
 	return fmt.Sprintf("%dms", d.Milliseconds())
 }
 
@@ -283,17 +496,19 @@ func orDash(s string) string {
 	if s == "" {
 		return "-"
 	}
+
 	return s
 }
 
-func humanBytes(n int64) string {
+func humanBytes(size int64) string {
 	switch {
-	case n >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	case size >= gib:
+		return fmt.Sprintf("%.1f GB", float64(size)/gib)
+	case size >= mib:
+		return fmt.Sprintf("%.1f MB", float64(size)/mib)
+	case size >= kib:
+		return fmt.Sprintf("%.1f KB", float64(size)/kib)
+	default:
+		return fmt.Sprintf("%d B", size)
 	}
-	return fmt.Sprintf("%d B", n)
 }

@@ -1,11 +1,11 @@
 package cloudflare
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -60,7 +60,10 @@ type UnmanagedResource struct {
 // Read-only, and every error is swallowed into the returned error rather than
 // failing the plan: this is advisory, and a token without list permission on
 // one product should not block planning the others.
-func (p *CloudflareProvider) scanUnmanaged(ctx context.Context, cfg *config.NextDeployConfig) ([]UnmanagedResource, error) {
+func (p *CloudflareProvider) scanUnmanaged(
+	ctx context.Context,
+	cfg *config.NextDeployConfig,
+) ([]UnmanagedResource, error) {
 	prefix := unmanagedScanPrefix(cfg.App.Name)
 	if prefix == "" {
 		return nil, nil
@@ -76,57 +79,105 @@ func (p *CloudflareProvider) scanUnmanaged(ctx context.Context, cfg *config.Next
 		declaredQueues = declaredNames(len(res.Queues), func(i int) string { return res.Queues[i].Name })
 	}
 
-	var (
-		out  []UnmanagedResource
-		errs []error
-	)
+	d1Found, d1Err := p.scanUnmanagedD1(ctx, prefix, declaredD1)
+	kvFound, kvErr := p.scanUnmanagedKV(ctx, prefix, declaredKV)
+	queueFound, queueErr := p.scanUnmanagedQueues(ctx, prefix, declaredQueues)
 
-	d1Iter := p.cf.D1.Database.ListAutoPaging(ctx, d1.DatabaseListParams{
+	out := slices.Concat(d1Found, kvFound, queueFound)
+	slices.SortFunc(out, compareUnmanagedResources)
+
+	return out, errors.Join(d1Err, kvErr, queueErr)
+}
+
+// compareUnmanagedResources orders scan results by kind, then name.
+func compareUnmanagedResources(left, right UnmanagedResource) int {
+	byKind := cmp.Compare(left.Kind, right.Kind)
+	if byKind != 0 {
+		return byKind
+	}
+
+	return cmp.Compare(left.Name, right.Name)
+}
+
+// scanUnmanagedD1 lists the account's D1 databases matching prefix that are
+// not declared. A 404 from the list endpoint is treated as "none".
+func (p *CloudflareProvider) scanUnmanagedD1(
+	ctx context.Context,
+	prefix string,
+	declared map[string]struct{},
+) ([]UnmanagedResource, error) {
+	var out []UnmanagedResource
+
+	iter := p.cf.D1.Database.ListAutoPaging(ctx, d1.DatabaseListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
-	for d1Iter.Next() {
-		name := d1Iter.Current().Name
-		if isUnmanaged(name, prefix, declaredD1) {
-			out = append(out, UnmanagedResource{Kind: "d1", Name: name})
+	for iter.Next() {
+		name := iter.Current().Name
+		if isUnmanaged(name, prefix, declared) {
+			out = append(out, UnmanagedResource{Kind: planItemKindD1, Name: name})
 		}
 	}
-	if err := ignoreNotFound(d1Iter.Err()); err != nil {
-		errs = append(errs, fmt.Errorf("list d1: %w", err))
+
+	err := ignoreNotFound(iter.Err())
+	if err != nil {
+		return out, fmt.Errorf("list d1: %w", err)
 	}
 
-	kvIter := p.cf.KV.Namespaces.ListAutoPaging(ctx, kv.NamespaceListParams{
+	return out, nil
+}
+
+// scanUnmanagedKV lists the account's KV namespaces matching prefix that are
+// not declared. A 404 from the list endpoint is treated as "none".
+func (p *CloudflareProvider) scanUnmanagedKV(
+	ctx context.Context,
+	prefix string,
+	declared map[string]struct{},
+) ([]UnmanagedResource, error) {
+	var out []UnmanagedResource
+
+	iter := p.cf.KV.Namespaces.ListAutoPaging(ctx, kv.NamespaceListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
-	for kvIter.Next() {
-		title := kvIter.Current().Title
-		if isUnmanaged(title, prefix, declaredKV) {
-			out = append(out, UnmanagedResource{Kind: "kv", Name: title})
+	for iter.Next() {
+		title := iter.Current().Title
+		if isUnmanaged(title, prefix, declared) {
+			out = append(out, UnmanagedResource{Kind: planItemKindKV, Name: title})
 		}
 	}
-	if err := ignoreNotFound(kvIter.Err()); err != nil {
-		errs = append(errs, fmt.Errorf("list kv: %w", err))
+
+	err := ignoreNotFound(iter.Err())
+	if err != nil {
+		return out, fmt.Errorf("list kv: %w", err)
 	}
 
-	qIter := p.cf.Queues.ListAutoPaging(ctx, queues.QueueListParams{
+	return out, nil
+}
+
+// scanUnmanagedQueues lists the account's queues matching prefix that are not
+// declared. A 404 from the list endpoint is treated as "none".
+func (p *CloudflareProvider) scanUnmanagedQueues(
+	ctx context.Context,
+	prefix string,
+	declared map[string]struct{},
+) ([]UnmanagedResource, error) {
+	var out []UnmanagedResource
+
+	iter := p.cf.Queues.ListAutoPaging(ctx, queues.QueueListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
-	for qIter.Next() {
-		name := qIter.Current().QueueName
-		if isUnmanaged(name, prefix, declaredQueues) {
-			out = append(out, UnmanagedResource{Kind: "queue", Name: name})
+	for iter.Next() {
+		name := iter.Current().QueueName
+		if isUnmanaged(name, prefix, declared) {
+			out = append(out, UnmanagedResource{Kind: planItemKindQueue, Name: name})
 		}
-	}
-	if err := ignoreNotFound(qIter.Err()); err != nil {
-		errs = append(errs, fmt.Errorf("list queues: %w", err))
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Kind != out[j].Kind {
-			return out[i].Kind < out[j].Kind
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out, errors.Join(errs...)
+	err := ignoreNotFound(iter.Err())
+	if err != nil {
+		return out, fmt.Errorf("list queues: %w", err)
+	}
+
+	return out, nil
 }
 
 // unmanagedScanPrefix is the naming convention the scan keys off: resources
@@ -140,10 +191,13 @@ func isUnmanaged(name, prefix string, declared map[string]struct{}) bool {
 	if name == "" {
 		return false
 	}
+
 	if _, ok := declared[name]; ok {
 		return false
 	}
+
 	lower := strings.ToLower(name)
+
 	return lower == prefix || strings.HasPrefix(lower, prefix+"-")
 }
 
@@ -154,17 +208,17 @@ func declaredNames(n int, at func(int) string) map[string]struct{} {
 			out[name] = struct{}{}
 		}
 	}
+
 	return out
 }
 
+// ignoreNotFound maps a Cloudflare 404 to nil and passes every other error
+// through unchanged.
 func ignoreNotFound(err error) error {
-	if err == nil {
+	if err == nil || isCFNotFound(err) {
 		return nil
 	}
-	var apiErr *cloudflare.Error
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-		return nil
-	}
+
 	return err
 }
 
@@ -173,6 +227,7 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 	if len(found) == 0 {
 		return nil
 	}
+
 	out := []string{
 		fmt.Sprintf("%d resource(s) on this account match the app name but are not declared "+
 			"in nextdeploy.yml:", len(found)),
@@ -180,6 +235,7 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 	for _, r := range found {
 		out = append(out, fmt.Sprintf("    %-6s %s", r.Kind, r.Name))
 	}
+
 	out = append(out,
 		"  To manage one of these, declare it under cloudflare.resources.* with EXACTLY this",
 		"  name — provisioning matches on name, so an existing resource is adopted, not recreated.",
@@ -188,6 +244,7 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 		"  it back, or migrate the data before shipping.",
 		"  If you dropped it on purpose, delete it in the Cloudflare dashboard — removing it from",
 		"  the config does not delete it.")
+
 	return out
 }
 
@@ -197,23 +254,28 @@ func unmanagedWarnings(found []UnmanagedResource) []string {
 // Registration happens after the script upload (ensureQueueConsumer) and hard-
 // fails there if the queue doesn't exist. Surfacing it at plan time turns a
 // mid-deploy error into something you can fix before shipping.
-func queueConsumerWarnings(cf *config.CloudflareConfig) []string {
-	if cf == nil || cf.Bindings == nil || cf.Bindings.Queues == nil || cf.Resources == nil {
+func queueConsumerWarnings(cfCfg *config.CloudflareConfig) []string {
+	if cfCfg == nil || cfCfg.Bindings == nil || cfCfg.Bindings.Queues == nil || cfCfg.Resources == nil {
 		return nil
 	}
-	declared := declaredNames(len(cf.Resources.Queues), func(i int) string {
-		return cf.Resources.Queues[i].Name
+
+	declared := declaredNames(len(cfCfg.Resources.Queues), func(i int) string {
+		return cfCfg.Resources.Queues[i].Name
 	})
+
 	var out []string
-	for _, c := range cf.Bindings.Queues.Consumers {
-		if c.Queue == "" {
+
+	for _, consumer := range cfCfg.Bindings.Queues.Consumers {
+		if consumer.Queue == "" {
 			continue
 		}
-		if _, ok := declared[c.Queue]; !ok {
+
+		if _, ok := declared[consumer.Queue]; !ok {
 			out = append(out, fmt.Sprintf(
 				"queue consumer targets %q, which is not declared under cloudflare.resources.queues "+
-					"— the deploy will fail when it registers the consumer", c.Queue))
+					"— the deploy will fail when it registers the consumer", consumer.Queue))
 		}
 	}
+
 	return out
 }

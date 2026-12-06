@@ -96,3 +96,103 @@ test("serveRootPublicFromR2 tolerates a malformed percent-escape", async () => {
   const res = await serveRootPublicFromR2(env, "/bad%E0%A4%A.txt", manifest);
   assert.strictEqual(res, null);
 });
+
+// Range support: Safari won't play or seek a video unless Range gets a 206.
+// This mock behaves like R2: get(key, { range: Headers }) parses the header
+// and returns the slice plus a `range` field; size is the full object size.
+// Mirrors R2: head() gives size; get() takes an {offset,length}/{suffix}
+// object and returns a body slice. Its range echo is deliberately unusable
+// (production R2 gave us "NaN-NaN"), so the code must not depend on it.
+function mockRangeEnv(key, bytes, contentType = "application/octet-stream") {
+  const size = bytes.length;
+  const meta = (h) => h.set("content-type", contentType);
+  return {
+    ASSETS: {
+      head: async (k) => (k === key ? { size, writeHttpMetadata: meta } : null),
+      get: async (k, opts) => {
+        if (k !== key) return null;
+        const r = opts?.range;
+        if (!r) return { body: bytes, size, writeHttpMetadata: meta };
+        if (r instanceof Headers) throw new Error("expected an explicit range object");
+        const offset = "suffix" in r ? size - r.suffix : r.offset;
+        const length = "suffix" in r ? r.suffix : (r.length ?? size - r.offset);
+        if (offset >= size || offset + length > size) throw new Error("unsatisfiable");
+        return { body: bytes.slice(offset, offset + length), size, range: {}, writeHttpMetadata: meta };
+      },
+    },
+  };
+}
+const rangeReq = (r) => new Request("https://nextdeploy.org/clip.mp4", r ? { headers: { range: r } } : {});
+const VIDEO = new Uint8Array(1000);
+
+test("a Range request gets 206 with Content-Range", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO, "video/mp4");
+  const res = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq("bytes=0-1"));
+  assert.strictEqual(res.status, 206);
+  assert.strictEqual(res.headers.get("content-range"), "bytes 0-1/1000");
+  assert.strictEqual(res.headers.get("content-length"), "2");
+  assert.strictEqual(res.headers.get("accept-ranges"), "bytes");
+});
+
+test("an open-ended and a suffix Range map to the right bytes", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO, "video/mp4");
+  const open = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq("bytes=900-"));
+  assert.strictEqual(open.headers.get("content-range"), "bytes 900-999/1000");
+  const suffix = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq("bytes=-100"));
+  assert.strictEqual(suffix.status, 206);
+  assert.strictEqual(suffix.headers.get("content-range"), "bytes 900-999/1000");
+});
+
+test("no Range gets 200 and still advertises Accept-Ranges", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO, "video/mp4");
+  const res = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq());
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(res.headers.get("accept-ranges"), "bytes");
+  assert.strictEqual(res.headers.get("content-range"), null);
+});
+
+test("an unsatisfiable Range falls back to the full 200 body", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO, "video/mp4");
+  const res = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq("bytes=5000-"));
+  assert.strictEqual(res.status, 200);
+});
+
+test("an old octet-stream video is served as video/mp4", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO); // stored before the packager knew .mp4
+  const res = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq());
+  assert.strictEqual(res.headers.get("content-type"), "video/mp4");
+});
+
+test("a non-media octet-stream file keeps its type", async () => {
+  const env = mockRangeEnv("data.bin", VIDEO);
+  const res = await serveRootPublicFromR2(env, "/data.bin", undefined, new Request("https://nextdeploy.org/data.bin"));
+  assert.strictEqual(res.headers.get("content-type"), "application/octet-stream");
+});
+
+test("serveStaticFromR2 honors Range for /public/ paths too", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO, "video/mp4");
+  const res = await serveStaticFromR2(env, "/public/clip.mp4", undefined, rangeReq("bytes=10-19"));
+  assert.strictEqual(res.status, 206);
+  assert.strictEqual(res.headers.get("content-range"), "bytes 10-19/1000");
+});
+
+test("parseRange covers the forms browsers send", async () => {
+  const { parseRange } = await import("./serve.mjs");
+  assert.deepStrictEqual(parseRange("bytes=0-1", 1000), { start: 0, end: 1 });
+  assert.deepStrictEqual(parseRange("bytes=0-", 1000), { start: 0, end: 999 });
+  assert.deepStrictEqual(parseRange("bytes=990-5000", 1000), { start: 990, end: 999 });
+  assert.deepStrictEqual(parseRange("bytes=-100", 1000), { start: 900, end: 999 });
+  assert.deepStrictEqual(parseRange("bytes=-5000", 1000), { start: 0, end: 999 });
+  assert.strictEqual(parseRange("bytes=1000-", 1000), null);
+  assert.strictEqual(parseRange("bytes=5-2", 1000), null);
+  assert.strictEqual(parseRange("bytes=0-1,5-6", 1000), null);
+  assert.strictEqual(parseRange("items=0-1", 1000), null);
+});
+
+test("a range past the end is clamped, and the body length matches", async () => {
+  const env = mockRangeEnv("clip.mp4", VIDEO, "video/mp4");
+  const res = await serveRootPublicFromR2(env, "/clip.mp4", undefined, rangeReq("bytes=990-5000"));
+  assert.strictEqual(res.status, 206);
+  assert.strictEqual(res.headers.get("content-range"), "bytes 990-999/1000");
+  assert.strictEqual((await res.arrayBuffer()).byteLength, 10);
+});

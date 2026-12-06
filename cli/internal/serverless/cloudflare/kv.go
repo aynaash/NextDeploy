@@ -2,9 +2,7 @@ package cloudflare
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/kv"
@@ -17,14 +15,17 @@ import (
 // `cloudflare.protection.rate_limit` becomes turnkey: declare a resources.kv
 // entry + a ref binding and the namespace is provisioned automatically.
 func (p *CloudflareProvider) ensureKVNamespace(ctx context.Context, title string) (string, error) {
-	id, err := p.findKVNamespaceID(ctx, title)
+	existingID, err := p.findKVNamespaceID(ctx, title)
 	if err != nil {
 		return "", fmt.Errorf("list kv namespaces: %w", err)
 	}
-	if id != "" {
-		p.log.Info("KV namespace already exists: %s (id=%s)", title, id)
-		return id, nil
+
+	if existingID != "" {
+		p.log.Info("KV namespace already exists: %s (id=%s)", title, existingID)
+
+		return existingID, nil
 	}
+
 	created, err := p.cf.KV.Namespaces.New(ctx, kv.NamespaceNewParams{
 		AccountID: cloudflare.F(p.accountID),
 		Title:     cloudflare.F(title),
@@ -32,8 +33,10 @@ func (p *CloudflareProvider) ensureKVNamespace(ctx context.Context, title string
 	if err != nil {
 		return "", fmt.Errorf("create kv namespace %q: %w", title, err)
 	}
-	p.markCreated("kv", title)
+
+	p.markCreated(cfResourceKindKV, title)
 	p.log.Info("KV namespace created: %s (id=%s)", title, created.ID)
+
 	return created.ID, nil
 }
 
@@ -43,18 +46,8 @@ func (p *CloudflareProvider) findKVNamespaceID(ctx context.Context, title string
 	iter := p.cf.KV.Namespaces.ListAutoPaging(ctx, kv.NamespaceListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
-	for iter.Next() {
-		ns := iter.Current()
-		if ns.Title == title {
-			return ns.ID, nil
-		}
-	}
-	if err := iter.Err(); err != nil {
-		var apiErr *cloudflare.Error
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			return "", nil
-		}
-		return "", err
-	}
-	return "", nil
+
+	return findIDInCFListPager(iter, func(ns kv.Namespace) (string, bool) {
+		return ns.ID, ns.Title == title
+	})
 }

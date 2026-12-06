@@ -11,31 +11,45 @@ import (
 	"time"
 )
 
-const maxSecretNameLen = 256
+const (
+	maxSecretNameLen  = 256
+	minSecretValueLen = 12
 
-var reservedSecretNames = map[string]bool{
-	"PATH":                  true,
-	"HOME":                  true,
-	"USER":                  true,
-	"LOGNAME":               true,
-	"SHELL":                 true,
-	"PWD":                   true,
-	"OLDPWD":                true,
-	"TERM":                  true,
-	"HOSTNAME":              true,
-	"HOST":                  true,
-	"PORT":                  true,
-	"IFS":                   true,
-	"LD_PRELOAD":            true,
-	"LD_LIBRARY_PATH":       true,
-	"LD_AUDIT":              true,
-	"DYLD_INSERT_LIBRARIES": true,
-	"DYLD_LIBRARY_PATH":     true,
-	"DYLD_FRAMEWORK_PATH":   true,
-	"NODE_OPTIONS":          true,
+	// secretFileMode keeps exported secret files readable by the owner only.
+	secretFileMode os.FileMode = 0o600
+)
+
+var (
+	errSecretTooShort = errors.New("secret must be at least 12 characters long")
+	errConfigNotSet   = errors.New("configuration is not set")
+)
+
+// isReservedSecretName reports whether upper (an upper-cased name) is a system
+// or runtime variable that a secret must never override.
+func isReservedSecretName(upper string) bool {
+	switch upper {
+	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TERM",
+		"HOSTNAME", "HOST", "PORT", "IFS",
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+		"DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+		"NODE_OPTIONS":
+		return true
+	default:
+		return false
+	}
 }
 
-var reservedSecretPrefixes = []string{"ND_", "NEXTDEPLOY_", "DOPPLER_"}
+// hasReservedSecretPrefix reports whether upper (an upper-cased name) uses a
+// prefix reserved for NextDeploy or Doppler internals.
+func hasReservedSecretPrefix(upper string) bool {
+	for _, prefix := range [...]string{"ND_", "NEXTDEPLOY_", "DOPPLER_"} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+
+	return false
+}
 
 // ValidateSecretName enforces POSIX environment identifier rules and blocks
 // reserved system, runtime, and internal NextDeploy secret keys.
@@ -43,52 +57,64 @@ func ValidateSecretName(name string) error {
 	if name == "" || len(name) > maxSecretNameLen {
 		return fmt.Errorf("%w: name length must be between 1 and %d", ErrInvalidSecretName, maxSecretNameLen)
 	}
+
 	if !isValidSecretIdentifier(name) {
 		return fmt.Errorf("%w: %q must match [A-Za-z_][A-Za-z0-9_]*", ErrInvalidSecretName, name)
 	}
+
 	upper := strings.ToUpper(name)
-	if reservedSecretNames[upper] {
+	if isReservedSecretName(upper) || hasReservedSecretPrefix(upper) {
 		return fmt.Errorf("%w: %q", ErrReservedSecretName, name)
 	}
-	for _, prefix := range reservedSecretPrefixes {
-		if strings.HasPrefix(upper, prefix) {
-			return fmt.Errorf("%w: %q", ErrReservedSecretName, name)
-		}
-	}
+
 	return nil
 }
 
+// isIdentStart reports whether c may start a POSIX identifier: [A-Za-z_].
+func isIdentStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+// isIdentChar reports whether c may appear in a POSIX identifier: [A-Za-z0-9_].
+func isIdentChar(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
 func isValidSecretIdentifier(name string) bool {
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		isLetter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
-		isDigit := c >= '0' && c <= '9'
-		if i == 0 && !isLetter {
+	for i := range len(name) {
+		if i == 0 && !isIdentStart(name[i]) {
 			return false
 		}
-		if !isLetter && !isDigit {
+
+		if !isIdentChar(name[i]) {
 			return false
 		}
 	}
+
 	return true
 }
 
 // ValidateSecret validates a secret's name and minimum value length.
-func (sm *SecretManager) ValidateSecret(name, value string) error {
-	if err := ValidateSecretName(name); err != nil {
+func (*SecretManager) ValidateSecret(name, value string) error {
+	err := ValidateSecretName(name)
+	if err != nil {
 		return err
 	}
-	if len(value) < 12 {
-		return errors.New("secret must be at least 12 characters long")
+
+	if len(value) < minSecretValueLen {
+		return errSecretTooShort
 	}
 
 	return nil
 }
 
-func (sm *SecretManager) SecureCompare(a, b string) bool {
+// SecureCompare compares a and b in constant time.
+func (*SecretManager) SecureCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// RotateSecrets re-encrypts every encrypted secret with a fresh salt under the
+// current platform key. Secrets that fail to rotate are logged and left as is.
 func (sm *SecretManager) RotateSecrets() error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -103,49 +129,56 @@ func (sm *SecretManager) RotateSecrets() error {
 			continue
 		}
 
-		oldKey, err := sm.getCachedKey(name)
-		if err != nil {
-			SLogs.Warn("Failed to get cached key for %s: %v", name, err)
-			continue
+		rotateErr := sm.rotateSecret(name, secret, newKey)
+		if rotateErr != nil {
+			logger().Warn("%v", rotateErr)
 		}
-
-		decrypted, err := decryptSecretValue(secret, []byte(oldKey))
-		if err != nil {
-			SLogs.Warn("Failed to decrypt secret %s: %v", name, err)
-			continue
-		}
-
-		encVal, alg, salt, iv, err := encryptSecretValue(decrypted, []byte(newKey))
-		if err != nil {
-			SLogs.Warn("Failed to re-encrypt secret %s: %v", name, err)
-			continue
-		}
-
-		secret.Value = encVal
-		secret.Alg = alg
-		secret.Salt = salt
-		secret.IV = iv
-		secret.Version++
-		secret.ModifiedAt = time.Now().Unix()
-		sm.keyCache[name] = []byte(newKey)
 	}
 
 	return nil
 }
+
+// rotateSecret decrypts secret with its cached key and re-encrypts it under
+// newKey, bumping its version. The caller must hold sm.mu.
+func (sm *SecretManager) rotateSecret(name string, secret *Secret, newKey string) error {
+	oldKey, err := sm.getCachedKey(name)
+	if err != nil {
+		return fmt.Errorf("failed to get cached key for %s: %w", name, err)
+	}
+
+	decrypted, err := decryptSecretValue(secret, []byte(oldKey))
+	if err != nil {
+		return fmt.Errorf("failed to decrypt secret %s: %w", name, err)
+	}
+
+	sealed, err := encryptSecretValue(decrypted, []byte(newKey))
+	if err != nil {
+		return fmt.Errorf("failed to re-encrypt secret %s: %w", name, err)
+	}
+
+	sealed.applyTo(secret)
+	secret.Version++
+	secret.ModifiedAt = time.Now().Unix()
+	sm.keyCache[name] = []byte(newKey)
+
+	return nil
+}
+
+// PrepareSecretsContext checks that a config is set and that every registered
+// provider accepts the secret format.
 func (sm *SecretManager) PrepareSecretsContext() error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+
 	if sm.cfg == nil {
-		return fmt.Errorf("configuration is not set")
-	}
-	if sm.manager == nil {
-		sm.manager = &providerManager{
-			providers: make(map[string]SecretProvider),
-		}
+		return errConfigNotSet
 	}
 
+	sm.ensureProviderManager()
+
 	for _, provider := range sm.manager.providers {
-		if err := provider.ValidateSecretFormat(""); err != nil {
+		err := provider.ValidateSecretFormat("")
+		if err != nil {
 			return fmt.Errorf("invalid secret format: %w", err)
 		}
 	}
@@ -153,10 +186,56 @@ func (sm *SecretManager) PrepareSecretsContext() error {
 	return nil
 }
 
-// SetSecret validates the secret name and stores a new secret, optionally
-// encrypting it at rest with per-secret encryption metadata.
-func (sm *SecretManager) SetSecret(name, value string, encrypt bool) error {
-	if err := ValidateSecretName(name); err != nil {
+// newSecret returns a version-1 secret holding value, created and modified at
+// nowSec (Unix seconds).
+func newSecret(value string, nowSec int64, encrypted bool) *Secret {
+	return &Secret{
+		Value:       value,
+		Version:     1,
+		CreatedAt:   nowSec,
+		ModifiedAt:  nowSec,
+		IsEncrypted: encrypted,
+		Alg:         "",
+		Salt:        "",
+		IV:          "",
+	}
+}
+
+// SetSecret validates the secret name and stores a new plaintext secret.
+func (sm *SecretManager) SetSecret(name, value string) error {
+	return sm.insertSecret(name, func(nowSec int64) (*Secret, error) {
+		return newSecret(value, nowSec, false), nil
+	})
+}
+
+// SetEncryptedSecret validates the secret name and stores a new secret
+// encrypted at rest with per-secret encryption metadata.
+func (sm *SecretManager) SetEncryptedSecret(name, value string) error {
+	return sm.insertSecret(name, func(nowSec int64) (*Secret, error) {
+		secret := newSecret(value, nowSec, true)
+
+		key, keyErr := sm.GeneratePlatformKey()
+		if keyErr != nil {
+			return nil, keyErr
+		}
+
+		sealed, encErr := encryptSecretValue([]byte(value), []byte(key))
+		if encErr != nil {
+			return nil, encErr
+		}
+
+		sealed.applyTo(secret)
+
+		return secret, nil
+	})
+}
+
+// insertSecret validates name and, under the lock, stores the secret build
+// returns unless name is already taken. build runs with the lock held and
+// only once the name is known to be free.
+func (sm *SecretManager) insertSecret(name string, build func(nowSec int64) (*Secret, error)) error {
+	err := ValidateSecretName(name)
+	if err != nil {
 		return err
 	}
 
@@ -167,48 +246,29 @@ func (sm *SecretManager) SetSecret(name, value string, encrypt bool) error {
 		return ErrSecretAlreadyExists
 	}
 
-	now := time.Now().Unix()
-	secret := &Secret{
-		Value:       value,
-		Version:     1,
-		CreatedAt:   now,
-		ModifiedAt:  now,
-		IsEncrypted: encrypt,
-	}
-
-	if encrypt {
-		key, err := sm.GeneratePlatformKey()
-		if err != nil {
-			return err
-		}
-		encVal, alg, salt, iv, err := encryptSecretValue([]byte(value), []byte(key))
-		if err != nil {
-			return err
-		}
-		secret.Value = encVal
-		secret.Alg = alg
-		secret.Salt = salt
-		secret.IV = iv
+	secret, err := build(time.Now().Unix())
+	if err != nil {
+		return err
 	}
 
 	sm.secrets[name] = secret
+
 	return nil
 }
 
-// GetSecret retrieves and decrypts a secret by name.
+// GetSecret retrieves and decrypts a secret by name, falling back to the
+// registered providers when the secret is not stored locally.
 func (sm *SecretManager) GetSecret(name string) (string, error) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
 	secret, exists := sm.secrets[name]
 	if !exists {
-		if sm.manager != nil {
-			for _, provider := range sm.manager.providers {
-				if value, err := provider.GetSecret(name); err == nil {
-					return value, nil
-				}
-			}
+		value, found := sm.lookupProviders(name)
+		if found {
+			return value, nil
 		}
+
 		return "", ErrSecretNotFound
 	}
 
@@ -229,6 +289,25 @@ func (sm *SecretManager) GetSecret(name string) (string, error) {
 	return string(decrypted), nil
 }
 
+// lookupProviders returns the first value any registered provider has for
+// name. The caller must hold sm.mu.
+func (sm *SecretManager) lookupProviders(name string) (string, bool) {
+	if sm.manager == nil {
+		return "", false
+	}
+
+	for _, provider := range sm.manager.providers {
+		value, err := provider.GetSecret(name)
+		if err == nil {
+			return value, true
+		}
+	}
+
+	return "", false
+}
+
+// ImportSecrets merges the secrets in a JSON file written by ExportSecrets,
+// overwriting entries with the same name.
 func (sm *SecretManager) ImportSecrets(filePath string) error {
 	// #nosec G304
 	data, err := os.ReadFile(filePath)
@@ -237,7 +316,9 @@ func (sm *SecretManager) ImportSecrets(filePath string) error {
 	}
 
 	var secrets map[string]*Secret
-	if err := json.Unmarshal(data, &secrets); err != nil {
+
+	err = json.Unmarshal(data, &secrets)
+	if err != nil {
 		return fmt.Errorf("failed to parse secrets: %w", err)
 	}
 
@@ -249,6 +330,8 @@ func (sm *SecretManager) ImportSecrets(filePath string) error {
 	return nil
 }
 
+// ExportSecrets writes all secrets, still encrypted, as indented JSON to
+// filePath with owner-only permissions.
 func (sm *SecretManager) ExportSecrets(filePath string) error {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -258,7 +341,8 @@ func (sm *SecretManager) ExportSecrets(filePath string) error {
 		return fmt.Errorf("failed to marshal secrets: %w", err)
 	}
 
-	if err := os.WriteFile(filePath, data, 0600); err != nil {
+	err = os.WriteFile(filePath, data, secretFileMode)
+	if err != nil {
 		return fmt.Errorf("failed to write secrets file: %w", err)
 	}
 
@@ -275,18 +359,21 @@ func (sm *SecretManager) FlattenSecrets() map[string]string {
 	for name, secret := range sm.secrets {
 		if !secret.IsEncrypted {
 			result[name] = secret.Value
+
 			continue
 		}
 
 		key, err := sm.GeneratePlatformKey()
 		if err != nil {
-			SLogs.Warn("Skipping secret %s — failed to derive key: %v", name, err)
+			logger().Warn("Skipping secret %s — failed to derive key: %v", name, err)
+
 			continue
 		}
 
 		decrypted, err := decryptSecretValue(secret, []byte(key))
 		if err != nil {
-			SLogs.Warn("Skipping secret %s — decryption failed: %v", name, err)
+			logger().Warn("Skipping secret %s — decryption failed: %v", name, err)
+
 			continue
 		}
 

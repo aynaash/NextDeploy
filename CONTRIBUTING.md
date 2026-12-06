@@ -36,7 +36,6 @@ mage buildLambdas   # Compile embedded AWS Lambdas (imgopt, revalidator)
 mage dev            # Live-reload CLI via Air
 mage fmt            # Run gofmt + goimports
 mage testUnit       # Run unit tests with race detector
-mage docs           # Preview the VitePress docs locally
 ```
 
 ## Pull Request Workflow
@@ -68,11 +67,51 @@ mage docs           # Preview the VitePress docs locally
 - `gofmt` formatting (`mage fmtCheck`)
 - Cross-platform CLI builds (Linux & macOS), auxiliary Lambda builds, and Linux
   daemon build
-- Unit tests (`mage testUnit`) and coverage ratchet (`mage coverRatchet`)
-- `golangci-lint` on newly introduced issues (`.golangci.yml`)
+- Unit tests (`mage testUnit`) and the coverage ratchet (`mage coverRatchet`, see below)
+- The lint ratchet (`mage lintRatchet`, see below)
+- `golangci-lint` over the whole module (`.golangci.yml`): any finding fails the build
 - `govulncheck` vulnerability scan
 - Pre-commit hook smoke test (`.githooks/pre-commit`)
-- VitePress docs build (when `docs/**` is modified)
+
+## Coverage Ratchet
+
+Coverage only goes up. `mage coverRatchet` runs the tests and fails when:
+
+- **Any package loses coverage**, or the total does
+  (`.coverage-baseline.json` holds the best each package has reached).
+- **Coverage rose but the baseline didn't.** Once a package is more than 1
+  point above its recorded value, run `mage coverBump` and commit
+  `.coverage-baseline.json`. That's what moves the floor up.
+- **A function you added isn't run by any test.** Every new function or
+  method since `origin/main` must be called by at least one test. If one truly
+  can't run in a unit test, put a reason in its doc comment:
+
+  ```go
+  //coverage:ignore needs a live SSH server; covered by the integration suite
+  func dialAndUpload(...) error {
+  ```
+
+`main()`, `init()`, generated files and files with a `//go:build` line are
+exempt. To lower a floor on purpose (for example, after deleting tests that
+were wrong), edit `.coverage-baseline.json` by hand in the same PR and say why.
+
+## Lint Ratchet
+
+The lint backlog only goes down. `.golangci.yml` turns on every linter, and
+the existing findings are counted per package and linter in
+`.lint-baseline.json`. `mage lintRatchet` lints the whole repo as linux/amd64
+(like CI) and fails when:
+
+- **A (package, linter) pair gains findings.** Fix them. A bare `//nolint`
+  is not a fix; a `//nolint:<linter> // <reason>` that a reviewer accepts is.
+- **Findings were fixed but the baseline still allows them.** Run
+  `mage lintBump` and commit `.lint-baseline.json`, so they can't come back.
+
+`mage lintRecord` overwrites the baseline, raising counts if needed. Use it
+only when upgrading golangci-lint (keep `GOLANGCI_LINT_VERSION` in `ci.yml`
+and `golangciLintVersion` in `magefile.go` the same) or changing
+`.golangci.yml`, and say which in the PR. Never use it to make a failing check
+pass.
 
 ## Reporting Security Issues
 
