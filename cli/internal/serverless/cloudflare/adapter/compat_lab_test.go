@@ -9,7 +9,6 @@ import (
 
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
 // TestWorkerCompatibilityLab runs an end-to-end compatibility matrix against a
@@ -173,33 +172,18 @@ class NextNodeServer {
 module.exports = NextNodeServer;
 `)
 
-	meta := &nextcore.NextCorePayload{
-		AppName:    "worker-compat-lab",
-		DistDir:    ".next",
-		OutputMode: nextcore.OutputModeStandalone,
-		NextBuildMetadata: nextcore.NextBuildMetadata{
-			BuildID:      "compat-lab-v1",
-			HasAppRouter: true,
-		},
-	}
-	cfg := &config.NextDeployConfig{
-		Serverless: &config.ServerlessConfig{
-			Provider: "cloudflare",
-			Cloudflare: &config.CloudflareConfig{
-				CompatibilityDate:  "2026-05-01",
-				CompatibilityFlags: []string{"nodejs_compat"},
-				Protection: &config.CFProtection{
-					Enabled:     true,
-					PublicPaths: []string{"/ssr-cookies", "/old-path", "/stream", "/docs/*", "/isr-*", "/lab-builtins", "/login"},
-					Auth: &config.CFAuth{
-						SecretEnv:      "AUTH_SECRET",
-						ProtectedPaths: []string{"/admin/*"},
-						LoginPath:      "/login",
-					},
-				},
-			},
-		},
-	}
+	meta := newStandaloneMeta("worker-compat-lab", "compat-lab-v1")
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.CompatibilityDate = "2026-05-01"
+	cfCfg.CompatibilityFlags = []string{"nodejs_compat"}
+	cfCfg.Protection = new(config.CFProtection)
+	cfCfg.Protection.Enabled = true
+	cfCfg.Protection.PublicPaths = []string{"/ssr-cookies", "/old-path", "/stream", "/docs/*", "/isr-*", "/lab-builtins", "/login"}
+	cfCfg.Protection.Auth = new(config.CFAuth)
+	cfCfg.Protection.Auth.SecretEnv = "AUTH_SECRET"
+	cfCfg.Protection.Auth.ProtectedPaths = []string{"/admin/*"}
+	cfCfg.Protection.Auth.LoginPath = "/login"
+	cfg := newCloudflareTestConfig("", cfCfg)
 
 	log := shared.PackageLogger("compat-lab", "LAB")
 

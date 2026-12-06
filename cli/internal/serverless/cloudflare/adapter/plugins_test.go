@@ -1,0 +1,431 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/evanw/esbuild/pkg/api"
+
+	"github.com/aynaash/nextdeploy/shared/nextcompile"
+)
+
+func TestBuiltinResolver_Resolve(t *testing.T) {
+	t.Parallel()
+
+	tracker := newCompatibilityTracker()
+	log, buf := newCapturingLogger(t)
+	resolver := newBuiltinResolver(tracker, log, false)
+
+	got := resolver.resolve("node:path", "/app/page.js", api.ResolveJSImportStatement)
+	if got.Path != "node:path" || !got.External {
+		t.Errorf("native import: %+v", got)
+	}
+
+	got = resolver.resolve("path", "/app/page.js", api.ResolveJSRequireCall)
+	if got.Path != "node:path" || got.Namespace != nodeNativeNamespace {
+		t.Errorf("native require: %+v", got)
+	}
+
+	got = resolver.resolve("child_process", "/src/app/lib.js", api.ResolveJSImportStatement)
+	if got.Path != "child_process" || got.Namespace != nodeStubNamespace {
+		t.Errorf("stubbed import: %+v", got)
+	}
+
+	// The same app importer warns only once.
+	resolver.resolve("child_process", "/src/app/lib.js", api.ResolveJSImportStatement)
+
+	if count := strings.Count(buf.String(), `Unsupported Node built-in "child_process"`); count != 1 {
+		t.Errorf("warning count = %d, want 1:\n%s", count, buf.String())
+	}
+
+	got = resolver.resolve("node:some-future-module", "", api.ResolveJSRequireCall)
+	if got.Namespace != nodeStubNamespace {
+		t.Errorf("unknown node: require must be stubbed: %+v", got)
+	}
+
+	if got = resolver.resolve("lodash", "/app/page.js", api.ResolveJSImportStatement); got.Path != "" {
+		t.Errorf("non-builtin must fall through: %+v", got)
+	}
+
+	snap := tracker.snapshot()
+	if len(snap.stubApp) != 1 || snap.stubApp[0].Specifier != "child_process" {
+		t.Errorf("app stubs = %+v", snap.stubApp)
+	}
+
+	if len(snap.stubFw) != 1 || snap.stubFw[0].Specifier != "some-future-module" {
+		t.Errorf("framework stubs = %+v", snap.stubFw)
+	}
+}
+
+func TestBuiltinResolver_NilLoggerAndNativeHTTP(t *testing.T) {
+	t.Parallel()
+
+	resolver := newBuiltinResolver(newCompatibilityTracker(), nil, true)
+
+	got := resolver.resolve("http", "/app/page.js", api.ResolveJSImportStatement)
+	if !got.External {
+		t.Errorf("http must be native when nativeHTTP is set: %+v", got)
+	}
+
+	// Must not panic without a logger.
+	resolver.recordStub("child_process", "/src/app/lib.js")
+}
+
+func TestSiblingRuntime(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"next/dist/compiled/next-server/app-page-turbo.runtime.prod.js": "next/dist/compiled/next-server/app-page.runtime.prod.js",
+		"next/dist/compiled/next-server/app-page.runtime.prod.js":       "next/dist/compiled/next-server/app-page-turbo.runtime.prod.js",
+	}
+	for in, want := range cases {
+		if got := siblingRuntime(in); got != want {
+			t.Errorf("siblingRuntime(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveNextServerRuntime(t *testing.T) {
+	t.Parallel()
+
+	nodeModules := filepath.Join(t.TempDir(), "node_modules")
+	turbo := filepath.Join(nodeModules, "next", "dist", "compiled", "next-server", "app-page-turbo.runtime.prod.js")
+	writeTestFile(t, turbo, "// turbo")
+
+	tracker := newCompatibilityTracker()
+	nodePaths := []string{nodeModules}
+
+	const base = "next/dist/compiled/next-server/"
+
+	if got := resolveNextServerRuntime(base+"app-page-turbo.runtime.prod.js", "imp", nodePaths, tracker); got.Path != turbo {
+		t.Errorf("direct hit: %+v", got)
+	}
+
+	if got := resolveNextServerRuntime(base+"app-page.runtime.prod.js", "imp", nodePaths, tracker); got.Path != turbo {
+		t.Errorf("sibling redirect: %+v", got)
+	}
+
+	got := resolveNextServerRuntime(base+"pages.runtime.prod.js", "imp", nodePaths, tracker)
+	if got.Namespace != trimStubNamespace {
+		t.Errorf("missing runtime must be stubbed: %+v", got)
+	}
+
+	got = resolveNextServerRuntime(base+"app-page-experimental.runtime.prod.js", "imp", nodePaths, tracker)
+	if got.Namespace != trimStubNamespace {
+		t.Errorf("experimental runtime must be stubbed: %+v", got)
+	}
+
+	if trimmed := tracker.snapshot().trimmed; len(trimmed) != 2 {
+		t.Errorf("trimmed = %+v", trimmed)
+	}
+}
+
+func TestResolveNextCompiledReactServer(t *testing.T) {
+	t.Parallel()
+
+	nodeModules := filepath.Join(t.TempDir(), "node_modules")
+	target := filepath.Join(nodeModules, "next", "dist", "compiled", "react-server-dom-webpack", "client.edge.js")
+	writeTestFile(t, target, "")
+
+	if got := resolveNextCompiledReactServer("react-server-dom-webpack/client", []string{nodeModules}); got != target {
+		t.Errorf("got %q, want %q", got, target)
+	}
+
+	if got := resolveNextCompiledReactServer("react-server-dom-webpack/server", []string{nodeModules}); got != "" {
+		t.Errorf("missing module resolved to %q", got)
+	}
+}
+
+func TestNextServerModuleShimAndPatchSelection(t *testing.T) {
+	t.Parallel()
+
+	src, ok := nextServerModuleShim("/x/node_modules/next/dist/server/require-hook.js")
+	if !ok || src != requireHookShimJS {
+		t.Error("require-hook shim not selected")
+	}
+
+	if _, ok = nextServerModuleShim("/x/node_modules/next/dist/server/base-server.js"); ok {
+		t.Error("unexpected shim for base-server.js")
+	}
+
+	cases := map[string]bool{
+		"/x/.next/server/chunks/[turbopack]_runtime.js":        true,
+		"/x/node_modules/next/dist/server/base-server.js":      true,
+		"/x/node_modules/next/dist/server/compiled/foo.js":     false,
+		"/x/node_modules/react/index.js":                       false,
+		"/x/node_modules/next/dist/compiled/next-server/a.js":  false,
+		"/x/node_modules/next/dist/server/lib/router-utils.js": true,
+	}
+	for path, want := range cases {
+		if got := needsDynamicRequirePatch(path); got != want {
+			t.Errorf("needsDynamicRequirePatch(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestLoadWithDynamicRequirePatch(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	shimPath := filepath.Join(root, "node_modules", "next", "dist", "server", "node-environment.js")
+
+	got, err := loadWithDynamicRequirePatch(shimPath)
+	if err != nil || got.Contents == nil || *got.Contents != nodeEnvironmentShimJS {
+		t.Fatalf("shim load: %+v %v", got, err)
+	}
+
+	got, err = loadWithDynamicRequirePatch(filepath.Join(root, "node_modules", "react", "index.js"))
+	if err != nil || got.Contents != nil {
+		t.Fatalf("untouched module: %+v %v", got, err)
+	}
+
+	serverDir := filepath.Join(root, "node_modules", "next", "dist", "server")
+
+	plain := filepath.Join(serverDir, "plain.js")
+	writeTestFile(t, plain, `module.exports = require("./static");`)
+
+	got, err = loadWithDynamicRequirePatch(plain)
+	if err != nil || got.Contents != nil {
+		t.Fatalf("static requires need no patch: %+v %v", got, err)
+	}
+
+	dynamic := filepath.Join(serverDir, "dynamic.js")
+	writeTestFile(t, dynamic, `const mod = require(name);`)
+
+	got, err = loadWithDynamicRequirePatch(dynamic)
+	if err != nil || got.Contents == nil || !strings.HasPrefix(*got.Contents, dynamicRequireHelper+"\n") {
+		t.Fatalf("dynamic require not patched: %+v %v", got, err)
+	}
+
+	broken := filepath.Join(serverDir, "broken.js")
+	writeTestFile(t, broken, `const mod = require(name;`)
+
+	got, err = loadWithDynamicRequirePatch(broken)
+	if err != nil || len(got.Errors) != 1 || !strings.Contains(got.Errors[0].Text, "dynamic require rewrite failed") {
+		t.Fatalf("unbalanced source must yield a plugin error: %+v %v", got, err)
+	}
+
+	_, err = loadWithDynamicRequirePatch(filepath.Join(serverDir, "absent.js"))
+	if err == nil || !strings.HasPrefix(err.Error(), "read module for dynamic require rewrite: ") {
+		t.Fatalf("missing file: %v", err)
+	}
+}
+
+func TestResolveReactImport(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	ssrReact := filepath.Join(root, "vendor", "react", "index.js")
+	writeTestFile(t, ssrReact, "")
+
+	const ssrImporter = "/x/vendor/react-dom/server.js"
+
+	if got := resolveReactImport(ssrImporter, ssrReact, "/rs/react.js"); got.Path != ssrReact {
+		t.Errorf("SSR importer: %+v", got)
+	}
+
+	missing := filepath.Join(root, "missing.js")
+	if got := resolveReactImport(ssrImporter, missing, "/rs/react.js"); len(got.Errors) != 1 {
+		t.Errorf("SSR without vendored React must error: %+v", got)
+	}
+
+	if got := resolveReactImport(ssrImporter, missing, ""); got.Path != "" || len(got.Errors) != 0 {
+		t.Errorf("no react-server build: %+v", got)
+	}
+
+	if got := resolveReactImport("/x/app/page.js", ssrReact, "/rs/react.js"); got.Path != "/rs/react.js" {
+		t.Errorf("RSC importer: %+v", got)
+	}
+
+	if !isSSRImporter(`C:/x/runtime/ssr.mjs`) || isSSRImporter("/x/app/page.js") {
+		t.Error("isSSRImporter misclassified")
+	}
+}
+
+func TestPluginAdapters(t *testing.T) {
+	t.Parallel()
+
+	result, err := resolveTo("/fixed.js")(api.OnResolveArgs{})
+	if err != nil || result.Path != "/fixed.js" {
+		t.Fatalf("resolveTo: %+v %v", result, err)
+	}
+
+	load, err := loadCallback(func(args api.OnLoadArgs) api.OnLoadResult {
+		return pluginError(nativeAddonMessage(args.Path))
+	})(api.OnLoadArgs{Path: "addon.node"})
+	if err != nil || len(load.Errors) != 1 || !strings.Contains(load.Errors[0].Text, `"addon.node"`) {
+		t.Fatalf("loadCallback: %+v %v", load, err)
+	}
+}
+
+func TestWriteMetafile(t *testing.T) {
+	t.Parallel()
+
+	log, buf := newCapturingLogger(t)
+	dir := t.TempDir()
+
+	metaPath := filepath.Join(dir, "sub", "meta.json")
+	writeMetafile(log, metaPath, "")
+
+	if fileOrDirExists(metaPath) {
+		t.Fatal("empty metafile must not be written")
+	}
+
+	writeMetafile(log, metaPath, "{}")
+
+	if got := readTestFile(t, metaPath); got != "{}" {
+		t.Fatalf("metafile = %q", got)
+	}
+
+	// A regular file where the directory should be makes MkdirAll fail.
+	blocker := filepath.Join(dir, "blocker")
+	writeTestFile(t, blocker, "")
+	writeMetafile(log, filepath.Join(blocker, "meta.json"), "{}")
+
+	if !strings.Contains(buf.String(), "Could not create metafile directory") {
+		t.Errorf("mkdir failure not logged: %s", buf.String())
+	}
+
+	buf.Reset()
+	writeMetafile(log, filepath.Join(dir, "sub"), "{}")
+
+	if !strings.Contains(buf.String(), "Could not write esbuild metafile") {
+		t.Errorf("write failure not logged: %s", buf.String())
+	}
+}
+
+func TestLogEsbuildWarnings(t *testing.T) {
+	t.Parallel()
+
+	log, buf := newCapturingLogger(t)
+
+	logEsbuildWarnings(nil, []api.Message{{Text: "ignored"}})
+	logEsbuildWarnings(log, nil)
+
+	if buf.Len() != 0 {
+		t.Fatalf("unexpected output: %s", buf.String())
+	}
+
+	logEsbuildWarnings(log, []api.Message{{Text: "suspicious import"}})
+
+	if !strings.Contains(buf.String(), "esbuild warning:") || !strings.Contains(buf.String(), "suspicious import") {
+		t.Errorf("warning not logged: %s", buf.String())
+	}
+}
+
+func TestBuildWithContext_Canceled(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	opts := api.BuildOptions{
+		Stdin:  &api.StdinOptions{Contents: "export const x = 1;"},
+		Write:  false,
+		Bundle: false,
+	}
+
+	_, err := buildWithContext(ctx, &opts)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestEmitCompatibilityReport(t *testing.T) {
+	t.Parallel()
+
+	log, buf := newCapturingLogger(t)
+	dir := t.TempDir()
+
+	report := new(CompatibilityReport)
+	report.Engine = string(nextcompile.EngineNextServer)
+
+	reportPath := filepath.Join(dir, "out", "compat.json")
+	emitCompatibilityReport(report, reportPath, log)
+
+	var decoded CompatibilityReport
+
+	err := json.Unmarshal([]byte(readTestFile(t, reportPath)), &decoded)
+	if err != nil || decoded.Engine != report.Engine {
+		t.Fatalf("report round-trip: %+v %v", decoded, err)
+	}
+
+	blocker := filepath.Join(dir, "blocker")
+	writeTestFile(t, blocker, "")
+	emitCompatibilityReport(report, filepath.Join(blocker, "compat.json"), log)
+
+	if !strings.Contains(buf.String(), "Could not create compatibility report directory") {
+		t.Errorf("mkdir failure not logged: %s", buf.String())
+	}
+
+	buf.Reset()
+	emitCompatibilityReport(report, filepath.Join(dir, "out"), log)
+
+	if !strings.Contains(buf.String(), "Could not write compatibility report") {
+		t.Errorf("write failure not logged: %s", buf.String())
+	}
+}
+
+func TestResolveExtensionPathAndWorkerExports(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	ext := filepath.Join(root, "cf", "index.ts")
+	writeTestFile(t, ext, "export class A {}")
+
+	got, err := resolveExtensionPath(ext, nil)
+	if err != nil || got != ext {
+		t.Fatalf("absolute path: %q %v", got, err)
+	}
+
+	_, err = resolveExtensionPath(filepath.Join(root, "absent.ts"), nil)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("missing absolute path: %v", err)
+	}
+
+	got, err = resolveExtensionPath("cf/index.ts", []string{filepath.Join(root, "other"), root})
+	if err != nil || got != ext {
+		t.Fatalf("relative path: %q %v", got, err)
+	}
+
+	_, err = resolveExtensionPath("cf/absent.ts", []string{root})
+	if !errors.Is(err, errExtensionNotFound) {
+		t.Fatalf("missing relative path: %v", err)
+	}
+
+	if absOrSelf(ext) != ext {
+		t.Error("absOrSelf changed an absolute path")
+	}
+
+	metaPath := filepath.Join(root, "meta.json")
+	writeTestFile(t, metaPath, `{"outputs":{"out/worker.mjs":{"exports":["default","MyDO"]},"x.map":{}}}`)
+
+	exports, err := workerExports(metaPath)
+	if err != nil || len(exports) != 2 || exports[1] != "MyDO" {
+		t.Fatalf("workerExports: %v %v", exports, err)
+	}
+
+	writeTestFile(t, metaPath, `{"outputs":{}}`)
+
+	exports, err = workerExports(metaPath)
+	if err != nil || exports != nil {
+		t.Fatalf("no worker output: %v %v", exports, err)
+	}
+
+	writeTestFile(t, metaPath, `{`)
+
+	_, err = workerExports(metaPath)
+	if err == nil || !strings.Contains(err.Error(), "parse esbuild metafile") {
+		t.Fatalf("malformed metafile: %v", err)
+	}
+
+	_, err = workerExports(filepath.Join(root, "absent.json"))
+	if err == nil || !strings.Contains(err.Error(), "read esbuild metafile") {
+		t.Fatalf("missing metafile: %v", err)
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
 func buildMinimalNextServerFixture(t *testing.T, dir string) {
@@ -72,29 +71,17 @@ export class IngestWorkflow {
 }
 `)
 
-	cfg := &config.NextDeployConfig{
-		App: config.AppConfig{Name: "ext-app"},
-		Serverless: &config.ServerlessConfig{
-			Provider: "cloudflare",
-			Cloudflare: &config.CloudflareConfig{
-				Extensions: []string{"cf-worker/index.ts"},
-				Protection: &config.CFProtection{
-					Enabled: true,
-					Allow:   []string{"2001:db8::/32"},
-				},
-				Bindings: &config.CFBindings{
-					DurableObjects: []config.CFDOBinding{
-						{Name: "COURSE_DO", ClassName: "CourseAuthoringDO"},
-					},
-					Workflows: []config.CFWorkflowBinding{
-						{Name: "ingest-wf", Binding: "INGEST_WF", ClassName: "IngestWorkflow"},
-					},
-				},
-			},
-		},
-	}
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Extensions = []string{"cf-worker/index.ts"}
+	cfCfg.Protection = new(config.CFProtection)
+	cfCfg.Protection.Enabled = true
+	cfCfg.Protection.Allow = []string{"2001:db8::/32"}
+	cfCfg.Bindings = new(config.CFBindings)
+	cfCfg.Bindings.DurableObjects = []config.CFDOBinding{newDOBinding("COURSE_DO", "CourseAuthoringDO")}
+	cfCfg.Bindings.Workflows = []config.CFWorkflowBinding{newWorkflowBinding("ingest-wf", "INGEST_WF", "IngestWorkflow")}
+	cfg := newCloudflareTestConfig("ext-app", cfCfg)
 
-	workerOut, err := BuildWorkerBundle(context.Background(), standaloneDir, &nextcore.NextCorePayload{AppName: "ext-app"}, cfg, nil)
+	workerOut, err := BuildWorkerBundle(context.Background(), standaloneDir, newTestMeta("ext-app"), cfg, nil)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle with extensions failed: %v", err)
 	}
@@ -154,7 +141,7 @@ try {
 if (!retriedAll || !threw) throw new Error("expected retryAll + throw on 500 queue handler");
 console.log("PHASE2_OK");
 `
-	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script, workerOut)
+	cmd := exec.CommandContext(t.Context(), nodeBin, "--input-type=module", "-e", script, workerOut) //nolint:gosec // G204: node from exec.LookPath runs this test's own script.
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -170,21 +157,12 @@ func TestBuildWorkerBundle_MissingExtensionClassFailsFast(t *testing.T) {
 	dir := t.TempDir()
 	buildMinimalNextServerFixture(t, dir)
 
-	cfg := &config.NextDeployConfig{
-		App: config.AppConfig{Name: "missing-do"},
-		Serverless: &config.ServerlessConfig{
-			Provider: "cloudflare",
-			Cloudflare: &config.CloudflareConfig{
-				Bindings: &config.CFBindings{
-					DurableObjects: []config.CFDOBinding{
-						{Name: "MISSING", ClassName: "MissingDurableObject"},
-					},
-				},
-			},
-		},
-	}
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Bindings = new(config.CFBindings)
+	cfCfg.Bindings.DurableObjects = []config.CFDOBinding{newDOBinding("MISSING", "MissingDurableObject")}
+	cfg := newCloudflareTestConfig("missing-do", cfCfg)
 
-	_, err := BuildWorkerBundle(context.Background(), dir, &nextcore.NextCorePayload{AppName: "missing-do"}, cfg, nil)
+	_, err := BuildWorkerBundle(context.Background(), dir, newTestMeta("missing-do"), cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "MissingDurableObject") || !strings.Contains(err.Error(), "extensions") {
 		t.Fatalf("expected missing DO class export error pointing to extensions, got %v", err)
 	}
@@ -194,19 +172,12 @@ func TestBuildWorkerBundle_GzipSizeGateFailsFast(t *testing.T) {
 	dir := t.TempDir()
 	buildMinimalNextServerFixture(t, dir)
 
-	cfg := &config.NextDeployConfig{
-		App: config.AppConfig{Name: "size-gate"},
-		Serverless: &config.ServerlessConfig{
-			Provider: "cloudflare",
-			Cloudflare: &config.CloudflareConfig{
-				Bundle: &config.CFBundleConfig{
-					MaxGzipMB: 0.0001, // ~100 bytes — guaranteed to trigger.
-				},
-			},
-		},
-	}
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Bundle = new(config.CFBundleConfig)
+	cfCfg.Bundle.MaxGzipMB = 0.0001 // ~100 bytes — guaranteed to trigger.
+	cfg := newCloudflareTestConfig("size-gate", cfCfg)
 
-	_, err := BuildWorkerBundle(context.Background(), dir, &nextcore.NextCorePayload{AppName: "size-gate"}, cfg, nil)
+	_, err := BuildWorkerBundle(context.Background(), dir, newTestMeta("size-gate"), cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "exceeds limit") {
 		t.Fatalf("expected gzip size gate error, got %v", err)
 	}
