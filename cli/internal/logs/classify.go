@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 // Owner identifies which layer is responsible for an error.
 type Owner string
 
+// Fault owners a Diagnosis can name.
 const (
 	OwnerApp        Owner = "APP"
 	OwnerNextDeploy Owner = "NEXTDEPLOY"
@@ -17,10 +19,33 @@ const (
 	OwnerUnknown    Owner = "UNKNOWN"
 )
 
+const (
+	// unknownOwnerLabel is the badge text for OwnerUnknown and any unrecognized owner.
+	unknownOwnerLabel = "[UNKNOWN]"
+	// detailPreviewMaxLen caps the one-line message preview produced by BestDetail.
+	detailPreviewMaxLen = 140
+	// crossMark is the "⨯" prefix Next.js puts on error log lines.
+	crossMark = "⨯"
+)
+
+// HTTP status codes the classifier keys on.
+const (
+	statusTooManyRequests     = 429
+	statusBadGateway          = 502
+	statusServiceUnavailable  = 503
+	statusGatewayTimeout      = 504
+	statusClientErrorMin      = 400
+	statusServerErrorMin      = 500
+	nextRouterSegmentPrefetch = "next-router-segment-prefetch"
+)
+
+// errInvalidOwner is returned by ParseOwner for an unrecognized owner filter.
+var errInvalidOwner = errors.New("invalid owner")
+
 // ParseOwner parses a user-supplied owner filter string.
 // An empty string means "no filter" and returns "" with nil error.
-func ParseOwner(s string) (Owner, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
+func ParseOwner(raw string) (Owner, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
 		return "", nil
 	case "app":
@@ -32,7 +57,7 @@ func ParseOwner(s string) (Owner, error) {
 	case "unknown":
 		return OwnerUnknown, nil
 	default:
-		return "", fmt.Errorf("invalid owner %q (expected: app, nextdeploy, platform, unknown)", s)
+		return "", fmt.Errorf("%w %q (expected: app, nextdeploy, platform, unknown)", errInvalidOwner, raw)
 	}
 }
 
@@ -56,26 +81,11 @@ type Signal struct {
 	Exceptions []string
 }
 
-func (s Signal) header(name string) string {
-	if len(s.Headers) == 0 {
-		return ""
-	}
-
-	if v, ok := s.Headers[name]; ok {
-		return v
-	}
-
-	want := strings.ToLower(name)
-	for k, v := range s.Headers {
-		if strings.EqualFold(k, want) {
-			return v
-		}
-	}
-
-	return ""
+func (s *Signal) header(name string) string {
+	return headerLookup(s.Headers, name)
 }
 
-// ownerLabel returns the uncoloured badge text for o.
+// ownerLabel returns the uncolored badge text for o.
 func ownerLabel(o Owner) string {
 	switch o {
 	case OwnerApp:
@@ -84,8 +94,11 @@ func ownerLabel(o Owner) string {
 		return "[NEXTDEPLOY]"
 	case OwnerPlatform:
 		return "[PLATFORM]"
+	case OwnerUnknown:
+		return unknownOwnerLabel
 	default:
-		return "[UNKNOWN]"
+		// Any unrecognized owner renders as UNKNOWN.
+		return ownerLabel(OwnerUnknown)
 	}
 }
 
@@ -99,8 +112,11 @@ func OwnerBadge(o Owner) string {
 		return palette.Error.BoldFG() + label + palette.Reset()
 	case OwnerPlatform:
 		return palette.Sand.BoldFG() + label + palette.Reset()
-	default:
+	case OwnerUnknown:
 		return palette.Muted.Wrap(label)
+	default:
+		// Any unrecognized owner renders as UNKNOWN.
+		return OwnerBadge(OwnerUnknown)
 	}
 }
 
@@ -113,78 +129,23 @@ func paddedOwnerBadge(o Owner, width int) string {
 	return OwnerBadge(o) + strings.Repeat(" ", pad)
 }
 
+// dedupItem is one candidate message for DedupeMessages: the trimmed original
+// text plus its normalised form used for comparison.
+type dedupItem struct {
+	raw  string
+	norm string
+}
+
 // DedupeMessages collapses Cloudflare's multi-fragment log bursts (e.g. request echo,
 // bare "⨯", short stack, full stack) into distinct, non-redundant messages.
 func DedupeMessages(msgs []string) []string {
-	type item struct {
-		raw  string
-		norm string
-	}
-
-	var (
-		nonEcho  []item
-		echoOnly []item
-	)
-
-	for _, m := range msgs {
-		trimmed := strings.TrimSpace(m)
-		if trimmed == "" {
-			continue
-		}
-
-		norm := normalizeForDedup(trimmed)
-		if norm == "" {
-			continue
-		}
-
-		if isRequestEchoMessage(norm) {
-			echoOnly = append(echoOnly, item{raw: trimmed, norm: norm})
-
-			continue
-		}
-
-		nonEcho = append(nonEcho, item{raw: trimmed, norm: norm})
-	}
-
-	candidates := nonEcho
-	if len(candidates) == 0 {
-		candidates = echoOnly
-	}
+	candidates := dedupCandidates(msgs)
 
 	// Keep the longest/most informative version when one normalized message is a
 	// prefix or suffix of another, preserving order of first appearance.
-	kept := make([]item, 0, len(candidates))
-	for _, c := range candidates {
-		merged := false
-
-		for i, k := range kept {
-			if k.norm == c.norm {
-				if len(c.raw) > len(k.raw) {
-					kept[i] = c
-				}
-
-				merged = true
-
-				break
-			}
-
-			if strings.Contains(k.norm, c.norm) {
-				merged = true
-
-				break
-			}
-
-			if strings.Contains(c.norm, k.norm) {
-				kept[i] = c
-				merged = true
-
-				break
-			}
-		}
-
-		if !merged {
-			kept = append(kept, c)
-		}
+	kept := make([]dedupItem, 0, len(candidates))
+	for _, candidate := range candidates {
+		kept = mergeDedupItem(kept, candidate)
 	}
 
 	out := make([]string, len(kept))
@@ -195,6 +156,64 @@ func DedupeMessages(msgs []string) []string {
 	return out
 }
 
+// dedupCandidates drops blank messages and request echoes. Echo lines are only
+// returned when nothing else is left, so a request with no other log line
+// still keeps one message.
+func dedupCandidates(msgs []string) []dedupItem {
+	var nonEcho, echoOnly []dedupItem
+
+	for _, msg := range msgs {
+		trimmed := strings.TrimSpace(msg)
+		if trimmed == "" {
+			continue
+		}
+
+		norm := normalizeForDedup(trimmed)
+		if norm == "" {
+			continue
+		}
+
+		item := dedupItem{raw: trimmed, norm: norm}
+		if isRequestEchoMessage(norm) {
+			echoOnly = append(echoOnly, item)
+
+			continue
+		}
+
+		nonEcho = append(nonEcho, item)
+	}
+
+	if len(nonEcho) == 0 {
+		return echoOnly
+	}
+
+	return nonEcho
+}
+
+// mergeDedupItem folds candidate into kept: an equal message keeps the longer
+// raw text, a message contained in a kept one is dropped, a message that
+// contains a kept one replaces it, and anything else is appended.
+func mergeDedupItem(kept []dedupItem, candidate dedupItem) []dedupItem {
+	for idx, existing := range kept {
+		switch {
+		case existing.norm == candidate.norm:
+			if len(candidate.raw) > len(existing.raw) {
+				kept[idx] = candidate
+			}
+
+			return kept
+		case strings.Contains(existing.norm, candidate.norm):
+			return kept
+		case strings.Contains(candidate.norm, existing.norm):
+			kept[idx] = candidate
+
+			return kept
+		}
+	}
+
+	return append(kept, candidate)
+}
+
 // BestDetail extracts a concise single-line preview from deduplicated messages.
 func BestDetail(msgs []string) string {
 	deduped := DedupeMessages(msgs)
@@ -202,31 +221,37 @@ func BestDetail(msgs []string) string {
 		return ""
 	}
 
-	for _, m := range deduped {
-		lines := strings.SplitSeq(m, "\n")
+	for _, msg := range deduped {
+		lines := strings.SplitSeq(msg, "\n")
 		for ln := range lines {
-			clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "⨯"))
+			clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), crossMark))
 			if clean == "" {
 				continue
 			}
 
-			return truncateOneLine(clean, 140)
+			return truncateOneLine(clean, detailPreviewMaxLen)
 		}
 	}
 
-	return truncateOneLine(deduped[0], 140)
+	return truncateOneLine(deduped[0], detailPreviewMaxLen)
 }
 
-func normalizeForDedup(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "⨯")
+func normalizeForDedup(msg string) string {
+	msg = strings.TrimSpace(msg)
+	msg = strings.TrimPrefix(msg, crossMark)
 
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(msg)
 }
 
-func isRequestEchoMessage(s string) bool {
+// isRequestEchoMessage reports whether msg is a single-line "METHOD http(s)://..."
+// request echo that Cloudflare logs alongside the real error.
+func isRequestEchoMessage(msg string) bool {
+	if strings.Contains(msg, "\n") || !containsAny(msg, "http://", "https://") {
+		return false
+	}
+
 	for _, method := range []string{"GET ", "POST ", "PUT ", "PATCH ", "DELETE ", "HEAD ", "OPTIONS "} {
-		if strings.HasPrefix(s, method) && (strings.Contains(s, "http://") || strings.Contains(s, "https://")) && !strings.Contains(s, "\n") {
+		if strings.HasPrefix(msg, method) {
 			return true
 		}
 	}
@@ -234,265 +259,85 @@ func isRequestEchoMessage(s string) bool {
 	return false
 }
 
-func truncateOneLine(s string, max int) string {
-	s = strings.ReplaceAll(s, "\r", "")
+func truncateOneLine(text string, maxLen int) string {
+	text = strings.ReplaceAll(text, "\r", "")
 
-	s = strings.ReplaceAll(s, "\n", " | ")
-	if len(s) > max {
-		return s[:max] + "..."
+	text = strings.ReplaceAll(text, "\n", " | ")
+	if len(text) > maxLen {
+		return text[:maxLen] + "..."
 	}
 
-	return s
+	return text
 }
 
-// Classify determines whether a failure belongs to APP, NEXTDEPLOY, PLATFORM, or UNKNOWN.
-func Classify(sig Signal) Diagnosis {
-	var allParts []string
+// classifyInput is the precomputed view of a Signal shared by every rule.
+type classifyInput struct {
+	sig          *Signal
+	rawText      string
+	lowerText    string
+	lowerOutcome string
+	appException bool
+}
 
+func newClassifyInput(sig *Signal) *classifyInput {
+	allParts := make([]string, 0, len(sig.Messages)+len(sig.Exceptions))
 	allParts = append(allParts, sig.Messages...)
 	allParts = append(allParts, sig.Exceptions...)
 	rawText := strings.Join(allParts, "\n")
 	lowerText := strings.ToLower(rawText)
-	lowerOutcome := strings.ToLower(strings.TrimSpace(sig.Outcome))
 
-	// Rule group A: Cloudflare / Platform limits & edge blocks.
-	switch lowerOutcome {
-	case "exceededcpu":
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_cpu_limit",
-			Summary: "Worker exceeded Cloudflare CPU time limit",
-			Hint:    "Optimize hot server paths or move heavy computation off the request path.",
-		}
-	case "exceededmemory":
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_memory_limit",
-			Summary: "Worker exceeded Cloudflare memory limit",
-			Hint:    "Reduce in-memory bundle/payload size or stream large responses instead of buffering.",
-		}
-	case "exceededresources":
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_resource_limit",
-			Summary: "Worker exceeded Cloudflare runtime resource limits",
-			Hint:    "Inspect worker CPU/memory usage and subrequest count.",
-		}
-	case "scriptstartup":
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_script_startup",
-			Summary: "Worker failed Cloudflare script startup limits",
-			Hint:    "Reduce top-level module initialization work and bundle size.",
-		}
-	case "canceled":
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_canceled",
-			Summary: "Request canceled before Worker completed",
-			Hint:    "Client disconnected early or Cloudflare terminated an overdue request.",
-		}
-	case "responsestreamdisconnected":
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_stream_disconnected",
-			Summary: "Client disconnected during response stream",
-			Hint:    "Usually benign client abort during streaming/SSR.",
-		}
+	return &classifyInput{
+		sig:          sig,
+		rawText:      rawText,
+		lowerText:    lowerText,
+		lowerOutcome: strings.ToLower(strings.TrimSpace(sig.Outcome)),
+		appException: hasAppExceptionPattern(rawText, lowerText),
+	}
+}
+
+// classifyRule returns a diagnosis and true when it recognizes the input.
+type classifyRule func(input *classifyInput) (Diagnosis, bool)
+
+// Classify determines whether a failure belongs to APP, NEXTDEPLOY, PLATFORM, or UNKNOWN.
+// Rules run in priority order; the first match wins.
+//
+//nolint:gocritic // hugeParam: exported signature; cloudflare and cli callers pass by value.
+func Classify(sig Signal) Diagnosis {
+	input := newClassifyInput(&sig)
+
+	rules := [...]classifyRule{
+		// Rule group A: Cloudflare / Platform limits & edge blocks.
+		platformOutcomeRule,
+		platformRateLimitRule,
+		platformUpstreamTimeoutRule,
+		// Rule group B: Explicit NextDeploy runtime / adapter errors.
+		nextDeployCacheRule,
+		nextDeployRuntimeRule,
+		nextDeployGuardKVRule,
+		nextDeployAdapterRule,
+		nextDeployPolyfillRule,
+		nextDeployVFSMissingRule,
+		// Rule group C: Context.externalRequire during module evaluation.
+		externalRequireRule,
+		// Rule group D: Next.js 16 RSC segment prefetch failing in NextDeploy Worker.
+		rscSegmentPrefetchRule,
+		// Rule group E: Application code errors.
+		appGetEnvRule,
+		appReadonlyHeadersRule,
+		appServerActionRule,
+		appAfterCallbackRule,
+		appFSReadMissingRule,
+		appRuntimeExceptionRule,
+		appRouteErrorRule,
+		appHTTP4xxRule,
+		// Rule group F: Fallback.
+		rscRenderFallbackRule,
 	}
 
-	if sig.Status == 429 && !containsAny(lowerText, "rate_limit kv", "kvbinding") {
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_rate_limited",
-			Summary: "Request blocked by edge rate limiter (429)",
-			Hint:    "Adjust rate_limit in nextdeploy.yml if this threshold is too low.",
-		}
-	}
-
-	if (sig.Status == 502 || sig.Status == 503 || sig.Status == 504) &&
-		containsAny(lowerText, "timeout", "timed out", "upstream", "gateway", "network connection lost") {
-		return Diagnosis{
-			Owner:   OwnerPlatform,
-			Code:    "platform_upstream_timeout",
-			Summary: fmt.Sprintf("Platform/upstream gateway failure (HTTP %d)", sig.Status),
-			Hint:    "Check upstream API latency, external fetch timeouts, or Cloudflare transient errors.",
-		}
-	}
-
-	// Rule group B: Explicit NextDeploy runtime / adapter errors.
-	if containsAny(lowerText, "[nextcompile cachehandler", "[nextcompile isr write-back failed]") {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_cache_r2",
-			Summary: "NextDeploy R2 cache/ISR write failed",
-			Hint:    "Verify ASSETS R2 binding permissions and bucket health.",
-		}
-	}
-
-	if strings.Contains(lowerText, "[nextcompile ") {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_runtime_error",
-			Summary: "NextDeploy Worker runtime handler failed",
-			Hint:    "Run with --raw to inspect the underlying stack; report if reproducible.",
-		}
-	}
-
-	if containsAny(lowerText, "rate_limit kvbinding", "rate_limit kv.get failed", "rate_limit kv.put failed") {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_guard_kv",
-			Summary: "NextDeploy edge guard KV binding error",
-			Hint:    "Check the KV namespace binding name in nextdeploy.yml and Cloudflare KV quotas.",
-		}
-	}
-
-	if containsAny(lowerText, "__nextdeployvfs", "__nextdeployloadmodule", "__nextdeploycachehandler", "vfs_fs_shim", "http_bridge", "nextserver_driver", "cf_cache_handler") {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_adapter_internal",
-			Summary: "NextDeploy Cloudflare adapter runtime error",
-			Hint:    "Run with --raw to inspect the adapter stack and update/report NextDeploy CLI.",
-		}
-	}
-
-	if strings.Contains(lowerText, "[unenv]") && strings.Contains(lowerText, "not implemented") {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_node_polyfill",
-			Summary: "Unimplemented Node.js API polyfill in Worker runtime",
-			Hint:    "Raise compatibility_date in nextdeploy.yml or avoid this Node API on Workers.",
-		}
-	}
-
-	if strings.Contains(lowerText, "enoent") && containsAny(lowerText, ".next/", "build_id", "routes-manifest.json") {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_vfs_missing",
-			Summary: "Missing .next build file in NextDeploy virtual filesystem",
-			Hint:    "Rebuild and redeploy; if it persists, file a NextDeploy bug.",
-		}
-	}
-
-	// Rule group C: Context.externalRequire during module evaluation.
-	if strings.Contains(lowerText, "context.externalrequire") {
-		if containsAny(lowerText, "next/dist/", "__nextdeploy") {
-			return Diagnosis{
-				Owner:   OwnerNextDeploy,
-				Code:    "nextdeploy_external_require",
-				Summary: "NextDeploy bundle failed to resolve internal Next.js module",
-				Hint:    "Rebuild with latest NextDeploy CLI or report bundle externalization bug.",
-			}
-		}
-
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_external_require",
-			Summary: "Route failed to load a Node-only module on Workers (externalRequire)",
-			Hint:    "Check server imports on this route for Node-only deps (fs, gray-matter, child_process, native addons), bundle data at build time, or set compatibility_date >= 2025-09-01 in nextdeploy.yml.",
-		}
-	}
-
-	// Rule group D: Next.js 16 RSC segment prefetch failing in NextDeploy Worker.
-	hasSegmentPrefetchHeader := sig.header("next-router-segment-prefetch") != ""
-	isRSCPrefetch := strings.Contains(sig.URL, "_rsc=") && sig.header("next-router-prefetch") == "1"
-	hasExplicitAppException := hasAppExceptionPattern(rawText, lowerText)
-
-	if (hasSegmentPrefetchHeader || isRSCPrefetch) &&
-		(sig.Status >= 500 || strings.Contains(rawText, "NextNodeServer.renderToResponseWithComponentsImpl")) &&
-		!hasExplicitAppException {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_rsc_segment_prefetch",
-			Summary: "Next.js RSC segment prefetch failed in NextDeploy Worker runtime",
-			Hint:    "Pre-rendered .segment.rsc files are not served from R2 for next-router-segment-prefetch requests (NextDeploy runtime issue; normal page loads still work).",
-		}
-	}
-
-	// Rule group E: Application code errors.
-	if containsAny(lowerText, "cloudflare env not available", "getenv() must be called inside a request") {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_getenv_outside_request",
-			Summary: "App called getEnv() outside a request context",
-			Hint:    "Call getEnv() inside a Server Component, Route Handler, Server Action, or proxy.ts request.",
-		}
-	}
-
-	if strings.Contains(lowerText, "headers() returns a read-only headers") {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_readonly_headers",
-			Summary: "App attempted to mutate read-only headers()",
-			Hint:    "Set response headers on the NextResponse / Response object instead of mutating headers().",
-		}
-	}
-
-	if strings.Contains(lowerText, "unsupported content-type for server action") {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_invalid_server_action",
-			Summary: "Unsupported Content-Type sent to Server Action",
-			Hint:    "Ensure Server Action forms/requests use multipart/form-data, text/plain, or application/x-www-form-urlencoded.",
-		}
-	}
-
-	if strings.Contains(lowerText, "after() threw:") {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_after_callback_error",
-			Summary: "Background after() callback threw an error",
-			Hint:    "Add try/catch error handling inside your next/server after() callback.",
-		}
-	}
-
-	if strings.Contains(lowerText, "enoent") {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_fs_read_missing",
-			Summary: "App tried to read a local file that does not exist on Workers",
-			Hint:    "Cloudflare Workers have no local project filesystem — inline/prebuild data into JSON or store it in R2.",
-		}
-	}
-
-	if hasExplicitAppException {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_runtime_exception",
-			Summary: "Unhandled exception in application code",
-			Hint:    "Inspect the failing route handler/component and add input/null guards or error handling.",
-		}
-	}
-
-	if hasUserSourcePath(rawText) {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_route_error",
-			Summary: "Error originated in application route/component source",
-			Hint:    "Inspect the referenced app/src/lib file and stack trace with --raw.",
-		}
-	}
-
-	if sig.Status >= 400 && sig.Status < 500 {
-		return Diagnosis{
-			Owner:   OwnerApp,
-			Code:    "app_http_4xx",
-			Summary: fmt.Sprintf("Application returned HTTP %d", sig.Status),
-			Hint:    "Check route matching, auth checks, or request validation in your app.",
-		}
-	}
-
-	// Rule group F: Fallback.
-	if sig.Status >= 500 &&
-		strings.Contains(rawText, "NextNodeServer.") &&
-		strings.Contains(sig.URL, "_rsc=") &&
-		hasEmptyCrossError(sig.Messages) {
-		return Diagnosis{
-			Owner:   OwnerNextDeploy,
-			Code:    "nextdeploy_rsc_render_error",
-			Summary: "Next.js RSC render failed inside NextDeploy Worker with no app error",
-			Hint:    "Likely a missing R2 static/segment artifact or Next.js Worker shim gap; run with --raw to inspect.",
+	for _, rule := range rules {
+		diag, ok := rule(input)
+		if ok {
+			return diag
 		}
 	}
 
@@ -502,6 +347,274 @@ func Classify(sig Signal) Diagnosis {
 		Summary: "Unclassified server error",
 		Hint:    "Run with --raw to inspect full logs, or add try/catch logging in your route.",
 	}
+}
+
+// platformOutcomeRule maps Cloudflare Worker outcomes that signal a platform limit.
+func platformOutcomeRule(input *classifyInput) (Diagnosis, bool) {
+	switch input.lowerOutcome {
+	case "exceededcpu":
+		return Diagnosis{
+			Owner:   OwnerPlatform,
+			Code:    "platform_cpu_limit",
+			Summary: "Worker exceeded Cloudflare CPU time limit",
+			Hint:    "Optimize hot server paths or move heavy computation off the request path.",
+		}, true
+	case "exceededmemory":
+		return Diagnosis{
+			Owner:   OwnerPlatform,
+			Code:    "platform_memory_limit",
+			Summary: "Worker exceeded Cloudflare memory limit",
+			Hint:    "Reduce in-memory bundle/payload size or stream large responses instead of buffering.",
+		}, true
+	case "exceededresources":
+		return Diagnosis{
+			Owner:   OwnerPlatform,
+			Code:    "platform_resource_limit",
+			Summary: "Worker exceeded Cloudflare runtime resource limits",
+			Hint:    "Inspect worker CPU/memory usage and subrequest count.",
+		}, true
+	default:
+		return platformLifecycleOutcome(input.lowerOutcome)
+	}
+}
+
+// platformLifecycleOutcome maps startup, cancellation and stream outcomes.
+func platformLifecycleOutcome(lowerOutcome string) (Diagnosis, bool) {
+	switch lowerOutcome {
+	case "scriptstartup":
+		return Diagnosis{
+			Owner:   OwnerPlatform,
+			Code:    "platform_script_startup",
+			Summary: "Worker failed Cloudflare script startup limits",
+			Hint:    "Reduce top-level module initialization work and bundle size.",
+		}, true
+	case "canceled":
+		return Diagnosis{
+			Owner:   OwnerPlatform,
+			Code:    "platform_canceled",
+			Summary: "Request canceled before Worker completed",
+			Hint:    "Client disconnected early or Cloudflare terminated an overdue request.",
+		}, true
+	case "responsestreamdisconnected":
+		return Diagnosis{
+			Owner:   OwnerPlatform,
+			Code:    "platform_stream_disconnected",
+			Summary: "Client disconnected during response stream",
+			Hint:    "Usually benign client abort during streaming/SSR.",
+		}, true
+	default:
+		return Diagnosis{Owner: "", Code: "", Summary: "", Hint: ""}, false
+	}
+}
+
+func platformRateLimitRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerPlatform,
+		Code:    "platform_rate_limited",
+		Summary: "Request blocked by edge rate limiter (429)",
+		Hint:    "Adjust rate_limit in nextdeploy.yml if this threshold is too low.",
+	}, input.sig.Status == statusTooManyRequests &&
+		!containsAny(input.lowerText, "rate_limit kv", "kvbinding")
+}
+
+func platformUpstreamTimeoutRule(input *classifyInput) (Diagnosis, bool) {
+	status := input.sig.Status
+	isGatewayStatus := status == statusBadGateway || status == statusServiceUnavailable ||
+		status == statusGatewayTimeout
+
+	return Diagnosis{
+		Owner:   OwnerPlatform,
+		Code:    "platform_upstream_timeout",
+		Summary: fmt.Sprintf("Platform/upstream gateway failure (HTTP %d)", status),
+		Hint:    "Check upstream API latency, external fetch timeouts, or Cloudflare transient errors.",
+	}, isGatewayStatus &&
+		containsAny(input.lowerText, "timeout", "timed out", "upstream", "gateway", "network connection lost")
+}
+
+func nextDeployCacheRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_cache_r2",
+		Summary: "NextDeploy R2 cache/ISR write failed",
+		Hint:    "Verify ASSETS R2 binding permissions and bucket health.",
+	}, containsAny(input.lowerText, "[nextcompile cachehandler", "[nextcompile isr write-back failed]")
+}
+
+func nextDeployRuntimeRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_runtime_error",
+		Summary: "NextDeploy Worker runtime handler failed",
+		Hint:    "Run with --raw to inspect the underlying stack; report if reproducible.",
+	}, strings.Contains(input.lowerText, "[nextcompile ")
+}
+
+func nextDeployGuardKVRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_guard_kv",
+		Summary: "NextDeploy edge guard KV binding error",
+		Hint:    "Check the KV namespace binding name in nextdeploy.yml and Cloudflare KV quotas.",
+	}, containsAny(input.lowerText, "rate_limit kvbinding", "rate_limit kv.get failed", "rate_limit kv.put failed")
+}
+
+func nextDeployAdapterRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_adapter_internal",
+		Summary: "NextDeploy Cloudflare adapter runtime error",
+		Hint:    "Run with --raw to inspect the adapter stack and update/report NextDeploy CLI.",
+	}, containsAny(input.lowerText,
+		"__nextdeployvfs", "__nextdeployloadmodule", "__nextdeploycachehandler",
+		"vfs_fs_shim", "http_bridge", "nextserver_driver", "cf_cache_handler")
+}
+
+func nextDeployPolyfillRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_node_polyfill",
+		Summary: "Unimplemented Node.js API polyfill in Worker runtime",
+		Hint:    "Raise compatibility_date in nextdeploy.yml or avoid this Node API on Workers.",
+	}, strings.Contains(input.lowerText, "[unenv]") &&
+		strings.Contains(input.lowerText, "not implemented")
+}
+
+func nextDeployVFSMissingRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_vfs_missing",
+		Summary: "Missing .next build file in NextDeploy virtual filesystem",
+		Hint:    "Rebuild and redeploy; if it persists, file a NextDeploy bug.",
+	}, strings.Contains(input.lowerText, "enoent") &&
+		containsAny(input.lowerText, ".next/", "build_id", "routes-manifest.json")
+}
+
+// externalRequireRule splits Context.externalRequire failures between a
+// NextDeploy bundling bug (internal Next.js module) and an app import problem.
+func externalRequireRule(input *classifyInput) (Diagnosis, bool) {
+	if !strings.Contains(input.lowerText, "context.externalrequire") {
+		return Diagnosis{Owner: "", Code: "", Summary: "", Hint: ""}, false
+	}
+
+	if containsAny(input.lowerText, "next/dist/", "__nextdeploy") {
+		return Diagnosis{
+			Owner:   OwnerNextDeploy,
+			Code:    "nextdeploy_external_require",
+			Summary: "NextDeploy bundle failed to resolve internal Next.js module",
+			Hint:    "Rebuild with latest NextDeploy CLI or report bundle externalization bug.",
+		}, true
+	}
+
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_external_require",
+		Summary: "Route failed to load a Node-only module on Workers (externalRequire)",
+		Hint: "Check server imports on this route for Node-only deps " +
+			"(fs, gray-matter, child_process, native addons), bundle data at build time, " +
+			"or set compatibility_date >= 2025-09-01 in nextdeploy.yml.",
+	}, true
+}
+
+func rscSegmentPrefetchRule(input *classifyInput) (Diagnosis, bool) {
+	hasSegmentPrefetchHeader := input.sig.header(nextRouterSegmentPrefetch) != ""
+	isRSCPrefetch := strings.Contains(input.sig.URL, "_rsc=") && input.sig.header("next-router-prefetch") == "1"
+	failedRender := input.sig.Status >= statusServerErrorMin ||
+		strings.Contains(input.rawText, "NextNodeServer.renderToResponseWithComponentsImpl")
+
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_rsc_segment_prefetch",
+		Summary: "Next.js RSC segment prefetch failed in NextDeploy Worker runtime",
+		Hint: "Pre-rendered .segment.rsc files are not served from R2 for next-router-segment-prefetch " +
+			"requests (NextDeploy runtime issue; normal page loads still work).",
+	}, (hasSegmentPrefetchHeader || isRSCPrefetch) && failedRender && !input.appException
+}
+
+func appGetEnvRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_getenv_outside_request",
+		Summary: "App called getEnv() outside a request context",
+		Hint:    "Call getEnv() inside a Server Component, Route Handler, Server Action, or proxy.ts request.",
+	}, containsAny(input.lowerText, "cloudflare env not available", "getenv() must be called inside a request")
+}
+
+func appReadonlyHeadersRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_readonly_headers",
+		Summary: "App attempted to mutate read-only headers()",
+		Hint:    "Set response headers on the NextResponse / Response object instead of mutating headers().",
+	}, strings.Contains(input.lowerText, "headers() returns a read-only headers")
+}
+
+func appServerActionRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_invalid_server_action",
+		Summary: "Unsupported Content-Type sent to Server Action",
+		Hint: "Ensure Server Action forms/requests use multipart/form-data, text/plain, " +
+			"or application/x-www-form-urlencoded.",
+	}, strings.Contains(input.lowerText, "unsupported content-type for server action")
+}
+
+func appAfterCallbackRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_after_callback_error",
+		Summary: "Background after() callback threw an error",
+		Hint:    "Add try/catch error handling inside your next/server after() callback.",
+	}, strings.Contains(input.lowerText, "after() threw:")
+}
+
+func appFSReadMissingRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_fs_read_missing",
+		Summary: "App tried to read a local file that does not exist on Workers",
+		Hint:    "Cloudflare Workers have no local project filesystem — inline/prebuild data into JSON or store it in R2.",
+	}, strings.Contains(input.lowerText, "enoent")
+}
+
+func appRuntimeExceptionRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_runtime_exception",
+		Summary: "Unhandled exception in application code",
+		Hint:    "Inspect the failing route handler/component and add input/null guards or error handling.",
+	}, input.appException
+}
+
+func appRouteErrorRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_route_error",
+		Summary: "Error originated in application route/component source",
+		Hint:    "Inspect the referenced app/src/lib file and stack trace with --raw.",
+	}, hasUserSourcePath(input.rawText)
+}
+
+func appHTTP4xxRule(input *classifyInput) (Diagnosis, bool) {
+	status := input.sig.Status
+
+	return Diagnosis{
+		Owner:   OwnerApp,
+		Code:    "app_http_4xx",
+		Summary: fmt.Sprintf("Application returned HTTP %d", status),
+		Hint:    "Check route matching, auth checks, or request validation in your app.",
+	}, status >= statusClientErrorMin && status < statusServerErrorMin
+}
+
+func rscRenderFallbackRule(input *classifyInput) (Diagnosis, bool) {
+	return Diagnosis{
+		Owner:   OwnerNextDeploy,
+		Code:    "nextdeploy_rsc_render_error",
+		Summary: "Next.js RSC render failed inside NextDeploy Worker with no app error",
+		Hint:    "Likely a missing R2 static/segment artifact or Next.js Worker shim gap; run with --raw to inspect.",
+	}, input.sig.Status >= statusServerErrorMin &&
+		strings.Contains(input.rawText, "NextNodeServer.") &&
+		strings.Contains(input.sig.URL, "_rsc=") &&
+		hasEmptyCrossError(input.sig.Messages)
 }
 
 func containsAny(haystack string, needles ...string) bool {
@@ -516,10 +629,10 @@ func containsAny(haystack string, needles ...string) bool {
 
 func hasAppExceptionPattern(rawText, lowerText string) bool {
 	for _, tok := range []string{
-		"TypeError",
-		"ReferenceError",
-		"SyntaxError",
-		"RangeError",
+		jsTypeError,
+		jsReferenceError,
+		jsSyntaxError,
+		jsRangeError,
 		"URIError",
 		"ZodError",
 		"PrismaClient",
@@ -544,11 +657,10 @@ func hasAppExceptionPattern(rawText, lowerText string) bool {
 func hasNonEmptyErrorColon(rawText string) bool {
 	for line := range strings.SplitSeq(rawText, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if _, after, ok := strings.Cut(trimmed, "Error:"); ok {
-			after := strings.TrimSpace(after)
-			if after != "" {
-				return true
-			}
+
+		_, rest, found := strings.Cut(trimmed, "Error:")
+		if found && strings.TrimSpace(rest) != "" {
+			return true
 		}
 	}
 
@@ -561,10 +673,8 @@ func hasUserSourcePath(rawText string) bool {
 			continue
 		}
 
-		for _, seg := range []string{"app/", "pages/", "src/", "lib/", "components/"} {
-			if strings.Contains(line, seg) {
-				return true
-			}
+		if containsAny(line, "app/", "pages/", "src/", "lib/", "components/") {
+			return true
 		}
 	}
 
@@ -572,9 +682,9 @@ func hasUserSourcePath(rawText string) bool {
 }
 
 func hasEmptyCrossError(msgs []string) bool {
-	for _, m := range msgs {
-		t := strings.TrimSpace(m)
-		if after, ok := strings.CutPrefix(t, "⨯"); ok {
+	for _, msg := range msgs {
+		trimmed := strings.TrimSpace(msg)
+		if after, ok := strings.CutPrefix(trimmed, crossMark); ok {
 			rest := strings.TrimSpace(after)
 			if rest == "" || strings.HasPrefix(rest, "at ") {
 				return true
