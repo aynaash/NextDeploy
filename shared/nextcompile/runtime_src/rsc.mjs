@@ -1,3 +1,4 @@
+// @ts-check
 // React Server Components rendering.
 //
 // Bridge from a compiled Next App Router page to a streaming HTML Response.
@@ -33,52 +34,155 @@ import {
   bootstrapScriptURLs,
   stylesheetLinkTags,
   ssrLoadFailure,
-  htmlEscapeJsonString,
+  loadSSRDeps,
+  escapeAttr,
+  nonceAttribute,
+  flightChunkScript,
+  quietCancel,
+  FLIGHT_INIT,
 } from "./ssr.mjs";
 import { resolveMetadata, renderMetadataTags } from "./metadata.mjs";
 
-let vendoredLoader = null;
-let vendoredLoadError = null;
+/**
+ * @typedef {import("./vendor/react-server-dom-webpack/server.edge.mjs").ClientManifest} ClientManifest
+ * @typedef {Pick<typeof import("./vendor/react-server-dom-webpack/server.edge.mjs"), "renderToReadableStream">} FlightServer
+ * @typedef {{ server: FlightServer, error?: undefined } | { server?: undefined, error: unknown }} FlightServerLoad
+ * @typedef {import("./ssr.mjs").SSRDeps} SSRDeps
+ * @typedef {Record<string, unknown>} Env  Worker env bindings (opaque here).
+ * @typedef {{ waitUntil(promise: Promise<unknown>): void }} WaitUntilCtx
+ * @typedef {() => Promise<unknown>} ModuleLoader
+ * @typedef {{
+ *   ppr?: boolean,
+ *   compiled?: string,
+ *   load: ModuleLoader,
+ *   loadClientManifest?: ModuleLoader | null,
+ *   loadLayouts?: ModuleLoader[],
+ *   bootstrap?: string[],
+ *   css?: string[],
+ * }} RSCEntry  A dispatch-table entry, as dispatch.go renderEntryFields emits it.
+ * @typedef {{ params?: Record<string, string> | null | undefined }} RouteCtx
+ * @typedef {{ assetPrefix?: unknown, basePath?: unknown, rootMainFiles?: unknown }} RuntimeManifest
+ *   The runtime manifest fields used here. JSON, so each is checked before use.
+ * @typedef {(props: Record<string, unknown>) => unknown} Component
+ * @typedef {{
+ *   responseHeaders: Headers,
+ *   setCookies: string[],
+ *   nonce?: string | undefined,
+ *   abortSignal?: AbortSignal | undefined,
+ * }} RSCRequestContext  The parts of context.mjs's RequestContext used here.
+ * @typedef {{
+ *   loadFlightServer?: () => Promise<FlightServerLoad>,
+ *   loadSSRDeps?: () => Promise<SSRDeps | null>,
+ * }} RenderDeps  Where the vendored React builds come from; tests inject fakes.
+ */
 
+/**
+ * @param {unknown} v
+ * @returns {v is Record<string, unknown>}
+ */
+function isRecord(v) {
+  return (typeof v === "object" || typeof v === "function") && v !== null;
+}
+
+/**
+ * @param {unknown} v
+ * @returns {v is Component}
+ */
+function isComponent(v) {
+  return typeof v === "function";
+}
+
+/**
+ * @param {unknown} v
+ * @returns {v is FlightServer}
+ */
+function isFlightServer(v) {
+  return isRecord(v) && typeof v["renderToReadableStream"] === "function";
+}
+
+/**
+ * @param {unknown} v
+ * @returns {v is () => unknown}
+ */
+function isLoader(v) {
+  return typeof v === "function";
+}
+
+/**
+ * The first truthy value, like `a || b || c` over unknown module shapes.
+ *
+ * @param {...unknown} values
+ * @returns {unknown}
+ */
+function firstTruthy(...values) {
+  return values.find(Boolean);
+}
+
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+function errorText(err) {
+  return err instanceof Error ? err.stack ?? err.message : String(err);
+}
+
+// Per-isolate cache of the vendored Flight server (or of the failure to load
+// it). Module objects only, never request data.
+/** @type {FlightServerLoad | null} */
+let vendored = null;
+
+/**
+ * Import the vendored Flight server on first use (never at module scope:
+ * workerd forbids I/O there) and cache the outcome either way.
+ *
+ * @returns {Promise<FlightServerLoad>}
+ */
 async function loadVendored() {
-  if (vendoredLoader) return vendoredLoader;
-  if (vendoredLoadError) return null;
+  if (vendored) return vendored;
   try {
-    vendoredLoader = await import("./vendor/react-server-dom-webpack/server.edge.mjs");
-    return vendoredLoader;
+    /** @type {unknown} */
+    const mod = await import("./vendor/react-server-dom-webpack/server.edge.mjs");
+    vendored = isFlightServer(mod)
+      ? { server: mod }
+      : { error: new TypeError("vendored react-server-dom-webpack/server.edge exports no renderToReadableStream") };
   } catch (err) {
-    vendoredLoadError = err;
-    return null;
+    vendored = { error: err };
   }
+  return vendored;
 }
 
 /**
  * Render a Server Component page module to a streaming Response.
  *
- * @param {object} entry       dispatch-table entry with load, loadLayouts, loadClientManifest, ppr
+ * @param {RSCEntry} entry  dispatch-table entry with load, loadLayouts, loadClientManifest, ppr
  * @param {Request} request
- * @param {Record<string, any>} env
- * @param {{ waitUntil: (p: Promise<any>) => void }} ctx
- * @param {{ params, searchParams }} routeCtx
- * @param {object} [manifest]  runtime manifest; supplies assetPrefix/basePath
- *                             so hydration script URLs match where the client
- *                             chunks were actually uploaded.
+ * @param {Env} env
+ * @param {WaitUntilCtx | null | undefined} ctx
+ * @param {RouteCtx} routeCtx
+ * @param {RuntimeManifest | null} [manifest]  runtime manifest; supplies
+ *   assetPrefix/basePath so hydration script URLs match where the client
+ *   chunks were actually uploaded.
+ * @param {RenderDeps} [deps]
  * @returns {Promise<Response>}
  */
-export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
+export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, deps = {}) {
   const isPPRFallback = Boolean(entry.ppr);
+  const loadFlightServer = deps.loadFlightServer ?? loadVendored;
 
   const url = new URL(request.url);
-  const reqCtx = createRequestContext(request, env, url, routeCtx.params, ctx);
+  const rawParams = routeCtx.params ?? {};
+  /** @type {RSCRequestContext} */
+  const reqCtx = createRequestContext(request, env, url, rawParams, ctx);
 
-  return runWithContext(reqCtx, async () => {
-    const vendored = await loadVendored();
-    if (!vendored) {
-      return vendorMissingResponse();
+  return await runWithContext(reqCtx, async () => {
+    const flight = await loadFlightServer();
+    if (!flight.server) {
+      return vendorMissingResponse(flight.error);
     }
 
     // Load module + layouts + client manifest in parallel.
     const loadLayouts = Array.isArray(entry.loadLayouts) ? entry.loadLayouts : [];
+    /** @type {unknown[]} */
     const [pageModule, clientManifest, ...layoutModules] = await Promise.all([
       entry.load(),
       entry.loadClientManifest ? entry.loadClientManifest() : Promise.resolve(null),
@@ -86,69 +190,57 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
     ]);
 
     const PageComponent = await resolveComponent(pageModule);
-    if (typeof PageComponent !== "function") {
+    if (!PageComponent || !isRecord(pageModule)) {
       return new Response(describeMissingComponent(pageModule, entry), {
         status: 500,
         headers: { "content-type": "text/plain; charset=utf-8" },
       });
     }
 
-    const rawParams = reqCtx.params || {};
-    const params = Promise.resolve(rawParams);
-    Object.assign(params, rawParams);
-
+    // Next 15 passes params/searchParams as Promises; older pages read them
+    // synchronously. A Promise that also carries the values serves both.
+    const params = Object.assign(Promise.resolve(rawParams), rawParams);
     const rawSearchParams = Object.fromEntries(url.searchParams);
-    const searchParams = Promise.resolve(rawSearchParams);
-    Object.assign(searchParams, rawSearchParams);
+    const searchParams = Object.assign(Promise.resolve(rawSearchParams), rawSearchParams);
 
     // Build the rendering tree — layouts wrap the page, root-first.
-    const treeProps = {
-      params,
-      searchParams,
-    };
+    const treeProps = { params, searchParams };
+    /** @type {unknown} */
     let tree;
     try {
+      /** @type {Component[]} */
       let layouts = [];
       if (layoutModules.length > 0) {
         for (const m of layoutModules) {
           const comp = await resolveComponent(m);
-          if (typeof comp === "function") layouts.push(comp);
+          if (comp) layouts.push(comp);
         }
       } else {
-        const rootTree = pageModule.tree || pageModule.routeModule?.userland?.loaderTree;
+        const routeModule = pageModule["routeModule"];
+        const routeUserland = isRecord(routeModule) ? routeModule["userland"] : undefined;
+        const rootTree = firstTruthy(pageModule["tree"], isRecord(routeUserland) ? routeUserland["loaderTree"] : undefined);
         if (rootTree) {
           layouts = await extractLayoutsFromTree(rootTree);
         }
       }
       tree = await buildLayoutTree(layouts, PageComponent, treeProps);
     } catch (err) {
-      const msg = err?.digest || err?.message || String(err);
-      if (msg.includes("NEXT_HTTP_ERROR_FALLBACK;404")) {
-        return new Response("<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>", {
-          status: 404,
-          headers: { "content-type": "text/html; charset=utf-8" },
-        });
-      }
-      if (typeof msg === "string" && msg.startsWith("NEXT_REDIRECT")) {
-        const parts = msg.split(";");
-        const redirectUrl = parts[2] || "/";
-        const redirectStatus = parseInt(parts[3], 10) || 307;
-        return Response.redirect(new URL(redirectUrl, request.url).toString(), redirectStatus);
-      }
+      const special = nextControlFlowResponse(err, request.url);
+      if (special) return special;
       return serverError(err, "nextcompile layout composition");
     }
 
     // Pull the bundlerConfig out of the client manifest. Next emits it as
     // `.default.clientModules` for bundler consumption; some minors use
     // top-level `.clientModules`. Try both.
-    const bundlerConfig =
-      (clientManifest &&
-        (clientManifest.default?.clientModules || clientManifest.clientModules)) ||
-      {};
+    // Next's own build output; React reads it per client reference, so only
+    // the container shape is checked here.
+    const bundlerConfig = /** @type {ClientManifest} */ (clientModulesOf(clientManifest));
 
+    /** @type {ReadableStream<Uint8Array>} */
     let flightStream;
     try {
-      flightStream = await vendored.renderToReadableStream(tree, bundlerConfig);
+      flightStream = flight.server.renderToReadableStream(tree, bundlerConfig);
     } catch (err) {
       return serverError(err, "nextcompile RSC render");
     }
@@ -158,11 +250,11 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
     // the page ships with no <title> or Open Graph tags whatsoever.
     let metaMarkup = "";
     try {
-      const pageUserland = pageModule?.routeModule?.userland || pageModule?.userland || pageModule;
+      const pageUserland = userlandOf(pageModule) ?? pageModule;
       const chain = [...layoutModules, pageUserland];
       metaMarkup = renderMetadataTags(await resolveMetadata(chain, treeProps));
     } catch (err) {
-      console.error("[nextcompile metadata]", err?.stack || String(err));
+      console.error("[nextcompile metadata]", errorText(err));
     }
 
     // Layer 2 — SSR. Renders the Flight stream to HTML and inlines the same
@@ -174,6 +266,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
       manifest,
       reqCtx,
       metaMarkup,
+      deps.loadSSRDeps ?? loadSSRDeps,
     );
 
     const respHeaders = new Headers(reqCtx.responseHeaders);
@@ -193,87 +286,205 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest) {
 }
 
 /**
+ * Map Next's control-flow throws (notFound(), redirect()) during layout
+ * composition to the response they mean. Next identifies them by the error's
+ * `digest` ("NEXT_HTTP_ERROR_FALLBACK;404", "NEXT_REDIRECT;<type>;<url>;<status>;").
+ *
+ * @param {unknown} err
+ * @param {string} requestURL
+ * @returns {Response | null} null when err is an ordinary error
+ */
+export function nextControlFlowResponse(err, requestURL) {
+  const digest = isRecord(err) && typeof err["digest"] === "string" && err["digest"] ? err["digest"] : "";
+  const msg = digest || (err instanceof Error ? err.message : String(err));
+  if (msg.includes("NEXT_HTTP_ERROR_FALLBACK;404")) {
+    return new Response("<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>", {
+      status: 404,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+  if (msg.startsWith("NEXT_REDIRECT")) {
+    const parts = msg.split(";");
+    const target = parts[2];
+    const redirectUrl = target === undefined || target === "" ? "/" : target;
+    const status = Number.parseInt(parts[3] ?? "", 10);
+    // Response.redirect throws a RangeError for any other status, which used
+    // to turn a redirect() with an odd status into a 500.
+    const redirectStatus = REDIRECT_STATUSES.has(status) ? status : 307;
+    /** @type {URL} */
+    let location;
+    try {
+      location = new URL(redirectUrl, requestURL);
+    } catch {
+      return null;
+    }
+    return Response.redirect(location.toString(), redirectStatus);
+  }
+  return null;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * @param {Record<string, unknown>} mod
+ * @returns {Record<string, unknown> | undefined}
+ */
+function userlandOf(mod) {
+  const routeModule = mod["routeModule"];
+  const fromRouteModule = isRecord(routeModule) ? routeModule["userland"] : undefined;
+  if (isRecord(fromRouteModule)) return fromRouteModule;
+  const own = mod["userland"];
+  return isRecord(own) ? own : undefined;
+}
+
+/**
+ * The `clientModules` map of an imported client manifest JSON module (nested
+ * under `.default` for import(), top level for require()), or {}.
+ *
+ * @param {unknown} cm
+ * @returns {Record<string, unknown>}
+ */
+function clientModulesOf(cm) {
+  if (!isRecord(cm)) return {};
+  const d = cm["default"];
+  const fromDefault = isRecord(d) ? d["clientModules"] : undefined;
+  const found = isRecord(fromDefault) ? fromDefault : cm["clientModules"];
+  return isRecord(found) ? found : {};
+}
+
+/**
  * Pick the React component out of a compiled Next page module. Next
  * commonly puts it on default; some legacy emits use `Page`. Production
  * route modules put it on routeModule.userland.default or inside tree.
+ *
+ * @param {unknown} mod
+ * @returns {Promise<Component | undefined>}
  */
 export async function resolveComponent(mod) {
-  if (!mod) return undefined;
-  if (typeof mod === "function") return mod;
-  if (typeof mod.default === "function") return mod.default;
-  if (typeof mod.Page === "function") return mod.Page;
-  if (typeof mod.Component === "function") return mod.Component;
+  if (isComponent(mod)) return mod;
+  if (!isRecord(mod)) return undefined;
+  const direct = componentOn(mod);
+  if (direct) return direct;
 
   // Next's internal route module userland export.
-  const userland =
-    mod.routeModule?.userland ||
-    mod.routeModule?.definition?.userland ||
-    mod.userland;
-  if (userland) {
-    if (typeof userland === "function") return userland;
-    if (typeof userland.default === "function") return userland.default;
-    if (typeof userland.Page === "function") return userland.Page;
-    if (typeof userland.Component === "function") return userland.Component;
+  const routeModule = mod["routeModule"];
+  const definition = isRecord(routeModule) ? routeModule["definition"] : undefined;
+  const userland = firstTruthy(
+    isRecord(routeModule) ? routeModule["userland"] : undefined,
+    isRecord(definition) ? definition["userland"] : undefined,
+    mod["userland"],
+  );
+  if (isComponent(userland)) return userland;
+  if (isRecord(userland)) {
+    const fromUserland = componentOn(userland);
+    if (fromUserland) return fromUserland;
   }
 
   // Next's recursive App Router tree layout representation.
-  const tree = mod.tree || mod.routeModule?.userland?.loaderTree;
+  const routeUserland = isRecord(routeModule) ? routeModule["userland"] : undefined;
+  const tree = firstTruthy(mod["tree"], isRecord(routeUserland) ? routeUserland["loaderTree"] : undefined);
   if (tree) {
-    const fromTree = await extractComponentFromTree(tree);
-    if (typeof fromTree === "function") return fromTree;
+    return extractComponentFromTree(tree);
   }
 
   return undefined;
 }
 
+/**
+ * @param {Record<string, unknown>} obj
+ * @returns {Component | undefined}
+ */
+function componentOn(obj) {
+  for (const key of ["default", "Page", "Component"]) {
+    const v = obj[key];
+    if (isComponent(v)) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Call a loader-tree loader and pick the component out of what it yields.
+ *
+ * @param {unknown} entry a tree component slot: a loader or [loader, path]
+ * @param {readonly string[]} keys export names to try on a module result
+ * @returns {Promise<Component | undefined>}
+ */
+async function loadTreeComponent(entry, keys) {
+  const loader = Array.isArray(entry) ? /** @type {unknown[]} */ (entry)[0] : entry;
+  if (!isLoader(loader)) return undefined;
+  try {
+    /** @type {unknown} */
+    const res = await loader();
+    if (isComponent(res)) return res;
+    if (isRecord(res)) {
+      for (const key of keys) {
+        const v = res[key];
+        if (isComponent(v)) return v;
+      }
+    }
+  } catch {
+    // A loader that throws contributes nothing; the caller keeps looking.
+  }
+  return undefined;
+}
+
+/**
+ * Children of a loader-tree node: `[segment, parallelRoutes, components]`.
+ *
+ * @param {unknown} node
+ * @returns {{ components: Record<string, unknown> | undefined, parallel: unknown[] } | undefined}
+ */
+function treeNode(node) {
+  if (!Array.isArray(node)) return undefined;
+  /** @type {unknown[]} */
+  const parts = node;
+  const components = parts[2];
+  const parallel = parts[1];
+  return {
+    components: isRecord(components) ? components : undefined,
+    parallel: isRecord(parallel) ? Object.values(parallel) : [],
+  };
+}
+
+/**
+ * @param {unknown} tree
+ * @returns {Promise<Component | undefined>}
+ */
 async function extractComponentFromTree(tree) {
-  if (!tree || !Array.isArray(tree)) return undefined;
-  const components = tree[2];
-  if (components?.page) {
-    const pageLoader = Array.isArray(components.page) ? components.page[0] : components.page;
-    if (typeof pageLoader === "function") {
-      try {
-        let res = pageLoader();
-        if (res && typeof res.then === "function") {
-          res = await res;
-        }
-        if (typeof res === "function") return res;
-        if (res && typeof res.default === "function") return res.default;
-        if (res && typeof res.Page === "function") return res.Page;
-      } catch {}
-    }
+  const node = treeNode(tree);
+  if (!node) return undefined;
+  const page = node.components?.["page"];
+  if (page) {
+    const found = await loadTreeComponent(page, ["default", "Page"]);
+    if (found) return found;
   }
-  const parallelRoutes = tree[1];
-  if (parallelRoutes && typeof parallelRoutes === "object") {
-    for (const sub of Object.values(parallelRoutes)) {
-      const found = await extractComponentFromTree(sub);
-      if (found) return found;
-    }
+  for (const sub of node.parallel) {
+    const found = await extractComponentFromTree(sub);
+    if (found) return found;
   }
   return undefined;
 }
 
+/**
+ * Collect layout components from a loader tree, root → leaf.
+ *
+ * @param {unknown} t
+ * @returns {Promise<Component[]>}
+ */
 async function extractLayoutsFromTree(t) {
+  /** @type {Component[]} */
   const layouts = [];
-  async function walk(node) {
-    if (!node || !Array.isArray(node)) return;
-    const comps = node[2];
-    if (comps?.layout) {
-      const loader = Array.isArray(comps.layout) ? comps.layout[0] : comps.layout;
-      if (typeof loader === "function") {
-        try {
-          let res = loader();
-          if (res && typeof res.then === "function") res = await res;
-          const comp = typeof res === "function" ? res : res?.default;
-          if (typeof comp === "function") layouts.push(comp);
-        } catch {}
-      }
+  /** @param {unknown} n */
+  async function walk(n) {
+    const node = treeNode(n);
+    if (!node) return;
+    const layout = node.components?.["layout"];
+    if (layout) {
+      const comp = await loadTreeComponent(layout, ["default"]);
+      if (comp) layouts.push(comp);
     }
-    const parallel = node[1];
-    if (parallel && typeof parallel === "object") {
-      for (const sub of Object.values(parallel)) {
-        await walk(sub);
-      }
+    for (const sub of node.parallel) {
+      await walk(sub);
     }
   }
   await walk(t);
@@ -289,9 +500,13 @@ async function extractLayoutsFromTree(t) {
  * module (`routeModule` / `tree` / `pages`), which this renderer does not know
  * how to drive. Detecting that shape specifically turns a generic 500 into an
  * actionable one, rather than leaving someone to guess from a key list.
+ *
+ * @param {unknown} mod
+ * @param {{ compiled?: string | undefined } | null | undefined} entry
+ * @returns {string}
  */
 export function describeMissingComponent(mod, entry) {
-  const keys = mod ? Object.keys(mod) : [];
+  const keys = isRecord(mod) ? Object.keys(mod) : [];
   const nextInternals = ["routeModule", "tree", "pages", "workAsyncStorage", "handler"].filter(
     (k) => keys.includes(k),
   );
@@ -326,17 +541,52 @@ export function describeMissingComponent(mod, entry) {
  * Each compiled layout exports a component that takes { children }. We
  * invoke them as functions (not JSX) because this runtime doesn't depend
  * on JSX syntax at module top level.
+ *
+ * @param {readonly Component[]} layouts root → leaf
+ * @param {Component} PageComponent
+ * @param {Record<string, unknown>} props
+ * @returns {Promise<unknown>}
  */
 async function buildLayoutTree(layouts, PageComponent, props) {
+  /** @type {unknown} */
   let node = await PageComponent(props);
   // Apply layouts innermost first — because our layouts array is
   // root → leaf, we iterate in reverse so the root wraps everything.
   for (let i = layouts.length - 1; i >= 0; i--) {
     const LayoutComponent = layouts[i];
-    if (typeof LayoutComponent !== "function") continue;
+    if (!LayoutComponent) continue;
     node = await LayoutComponent({ ...props, children: node });
   }
   return node;
+}
+
+/**
+ * The ordered client chunks to bootstrap when the entry carries none: the
+ * manifest's rootMainFiles, then every .js chunk the client manifest lists.
+ *
+ * @param {RuntimeManifest | null | undefined} manifest
+ * @param {unknown} clientManifest
+ * @returns {string[]}
+ */
+function fallbackBootstrapChunks(manifest, clientManifest) {
+  /** @type {string[]} */
+  const rawChunks = [];
+  const rootMainFiles = manifest?.rootMainFiles;
+  if (Array.isArray(rootMainFiles)) {
+    for (const f of /** @type {unknown[]} */ (rootMainFiles)) {
+      if (typeof f === "string") rawChunks.push(f);
+    }
+  }
+  for (const mod of Object.values(clientModulesOf(clientManifest))) {
+    const chunks = isRecord(mod) ? mod["chunks"] : undefined;
+    if (!Array.isArray(chunks)) continue;
+    for (const c of /** @type {unknown[]} */ (chunks)) {
+      if (typeof c === "string" && c.endsWith(".js") && !rawChunks.includes(c)) {
+        rawChunks.push(c);
+      }
+    }
+  }
+  return rawChunks;
 }
 
 /**
@@ -348,47 +598,32 @@ async function buildLayoutTree(layouts, PageComponent, props) {
  * left to build a fallback shell from. Teeing costs one buffered copy and
  * makes the fallback always available; the unused branch is cancelled so it
  * doesn't retain the payload.
+ *
+ * @param {ReadableStream<Uint8Array>} flightStream
+ * @param {RSCEntry} entry
+ * @param {unknown} clientManifest
+ * @param {RuntimeManifest | null | undefined} manifest
+ * @param {RSCRequestContext} reqCtx
+ * @param {string} headExtra
+ * @param {() => Promise<SSRDeps | null>} loadDeps
+ * @returns {Promise<ReadableStream<Uint8Array>>}
  */
-async function renderHtmlOrShell(
-  flightStream,
-  entry,
-  clientManifest,
-  manifest,
-  reqCtx,
-  headExtra = "",
-) {
+async function renderHtmlOrShell(flightStream, entry, clientManifest, manifest, reqCtx, headExtra, loadDeps) {
   const [primary, fallback] = flightStream.tee();
 
   const assetOpts = {
-    assetPrefix: manifest?.assetPrefix,
-    basePath: manifest?.basePath,
+    assetPrefix: typeof manifest?.assetPrefix === "string" ? manifest.assetPrefix : undefined,
+    basePath: typeof manifest?.basePath === "string" ? manifest.basePath : undefined,
   };
-  let bootstrapChunks = entry.bootstrap;
-  if (!bootstrapChunks || bootstrapChunks.length === 0) {
-    const rawChunks = [];
-    if (Array.isArray(manifest?.rootMainFiles)) {
-      rawChunks.push(...manifest.rootMainFiles);
-    }
-    const cm = clientManifest?.default || clientManifest || {};
-    const clientModules = cm.clientModules || {};
-    for (const mod of Object.values(clientModules)) {
-      if (Array.isArray(mod?.chunks)) {
-        for (const c of mod.chunks) {
-          if (typeof c === "string" && c.endsWith(".js") && !rawChunks.includes(c)) {
-            rawChunks.push(c);
-          }
-        }
-      }
-    }
-    if (rawChunks.length > 0) {
-      bootstrapChunks = rawChunks;
-    }
+  let bootstrapChunks = entry.bootstrap ?? [];
+  if (bootstrapChunks.length === 0) {
+    bootstrapChunks = fallbackBootstrapChunks(manifest, clientManifest);
   }
   const scripts = bootstrapScriptURLs(bootstrapChunks, assetOpts);
   // Metadata before stylesheets: <title>/<meta> are what a crawler or preview
   // bot reads out of a truncated head, so they should never sit behind a
   // stylesheet list.
-  const headMarkup = headExtra + stylesheetLinkTags(entry.css, { ...assetOpts, nonce: reqCtx?.nonce });
+  const headMarkup = headExtra + stylesheetLinkTags(entry.css, { ...assetOpts, nonce: reqCtx.nonce });
 
   try {
     const html = await renderToHtml(
@@ -397,12 +632,13 @@ async function renderHtmlOrShell(
         scripts,
         headMarkup,
         ssrManifest: buildSSRManifest(clientManifest),
-        nonce: reqCtx?.nonce,
+        nonce: reqCtx.nonce,
       },
       reqCtx,
+      loadDeps,
     );
     if (html) {
-      safeCancel(fallback);
+      quietCancel(fallback);
       return html;
     }
     // Vendored SSR builds absent — an older bundle. Not an error.
@@ -413,25 +649,13 @@ async function renderHtmlOrShell(
   } catch (err) {
     // A render failure must not 500 the route: a blank-but-served page beats
     // an error page, and the Flight payload is still on the wire for debugging.
-    console.error(
-      "[nextcompile ssr] render failed, falling back to Flight shell:",
-      err?.stack || String(err),
-    );
+    console.error("[nextcompile ssr] render failed, falling back to Flight shell:", errorText(err));
   }
 
-  safeCancel(primary);
+  // renderToHtml either never touched primary (SSR unavailable) or cancelled
+  // its own copies of it on failure; this releases the branch in both cases.
+  quietCancel(primary);
   return wrapFlightInHtmlShell(fallback, reqCtx, headMarkup, scripts);
-}
-
-// Cancelling a stream that renderToHtml already locked throws synchronously;
-// neither that nor a rejected cancel should affect the response.
-function safeCancel(stream) {
-  try {
-    const p = stream.cancel();
-    if (p && typeof p.catch === "function") p.catch(() => {});
-  } catch {
-    /* already locked or cancelled — nothing to reclaim */
-  }
 }
 
 /**
@@ -444,51 +668,56 @@ function safeCancel(stream) {
  *      scripts so Next's client hydrator receives the component payload.
  *   4. Emits bootstrap <script src="..." async> tags for webpack, main-app,
  *      and page chunks so the browser executes Next.js hydration.
+ *
+ * A Flight stream error errors the shell; a consumer cancel cancels the
+ * Flight stream.
+ *
+ * @param {ReadableStream<Uint8Array>} flightStream
+ * @param {RSCRequestContext} reqCtx
+ * @param {string} headMarkup
+ * @param {readonly string[]} scripts
+ * @returns {ReadableStream<Uint8Array>}
  */
-function wrapFlightInHtmlShell(flightStream, reqCtx, headMarkup = "", scripts = []) {
+export function wrapFlightInHtmlShell(flightStream, reqCtx, headMarkup, scripts) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8");
-  const nonce = reqCtx?.nonce;
-  const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
+  const nonceAttr = nonceAttribute(reqCtx.nonce);
+  const reader = flightStream.getReader();
 
   const shellPrefix = encoder.encode(
-    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${headMarkup}</head><body><div id="__next"></div><script${nonceAttr}>(self.__next_f=self.__next_f||[]).push([0])</script>`,
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${headMarkup}</head><body><div id="__next"></div><script${nonceAttr}>${FLIGHT_INIT}</script>`,
   );
 
-  const scriptTags = (scripts || [])
-    .map((src) => `<script src="${src}" async${nonceAttr}></script>`)
+  const scriptTags = scripts
+    .map((src) => `<script src="${escapeAttr(src)}" async${nonceAttr}></script>`)
     .join("");
   const shellSuffix = encoder.encode(`${scriptTags}</body></html>`);
 
   return new ReadableStream({
     async start(controller) {
       controller.enqueue(shellPrefix);
-      const reader = flightStream.getReader();
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const text = decoder.decode(value, { stream: true });
-        if (text) {
-          const chunkScript = `<script${nonceAttr}>(self.__next_f=self.__next_f||[]).push([1,${htmlEscapeJsonString(
-            JSON.stringify(text),
-          )}])</script>`;
-          controller.enqueue(encoder.encode(chunkScript));
-        }
+      for (;;) {
+        const step = await reader.read();
+        if (step.done) break;
+        const text = decoder.decode(step.value, { stream: true });
+        if (text) controller.enqueue(encoder.encode(flightChunkScript(text, reqCtx.nonce)));
       }
       const tail = decoder.decode();
-      if (tail) {
-        const chunkScript = `<script${nonceAttr}>(self.__next_f=self.__next_f||[]).push([1,${htmlEscapeJsonString(
-          JSON.stringify(tail),
-        )}])</script>`;
-        controller.enqueue(encoder.encode(chunkScript));
-      }
+      if (tail) controller.enqueue(encoder.encode(flightChunkScript(tail, reqCtx.nonce)));
       controller.enqueue(shellSuffix);
       controller.close();
+    },
+    cancel(reason) {
+      quietCancel(reader, reason);
     },
   });
 }
 
-function vendorMissingResponse() {
+/**
+ * @param {unknown} loadError
+ * @returns {Response}
+ */
+function vendorMissingResponse(loadError) {
   const body =
     "nextcompile: React Server Components runtime not vendored.\n\n" +
     "This deployment contains App Router pages that use Server Components,\n" +
@@ -497,7 +726,7 @@ function vendorMissingResponse() {
     "Fix: invoke nextcompile's adapter build step with RSC vendoring enabled,\n" +
     "or ship the matching react-server-dom-webpack bundle for the detected\n" +
     "React version. See runtime/vendor/README.md for the exact steps.\n\n" +
-    "Load error: " + String(vendoredLoadError);
+    "Load error: " + String(loadError);
   return new Response(body, {
     status: 501,
     headers: {
