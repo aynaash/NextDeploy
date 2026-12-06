@@ -164,3 +164,46 @@ func TestTarballAppNameMissingFile(t *testing.T) {
 		t.Error("want an error for a missing file")
 	}
 }
+
+func TestTarballAppNameBadMetadata(t *testing.T) {
+	tarballPath := makeTarball(t, map[string]string{".nextdeploy/metadata.json": "{not json"})
+
+	_, err := tarballAppName(shipTestLog(), tarballPath)
+	if err == nil || errors.Is(err, errNoMetadata) {
+		t.Errorf("want a parse error, got %v", err)
+	}
+}
+
+func TestTarballAppNameSkipsEmptyAppName(t *testing.T) {
+	tarballPath := makeTarball(t, map[string]string{"metadata.json": `{"app_name":""}`})
+
+	_, err := tarballAppName(shipTestLog(), tarballPath)
+	if !errors.Is(err, errNoMetadata) {
+		t.Errorf("an empty app_name must not count, got %v", err)
+	}
+}
+
+func TestTarballAppNameCorruptTar(t *testing.T) {
+	var buf bytes.Buffer
+
+	gzWriter := gzip.NewWriter(&buf)
+
+	_, err := gzWriter.Write([]byte("this is gzip, but not a tar stream at all, and long enough to fail"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shipCloseForTest(t, gzWriter.Close)
+
+	tarballPath := filepath.Join(t.TempDir(), "corrupt.tar.gz")
+
+	err = os.WriteFile(tarballPath, buf.Bytes(), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = tarballAppName(shipTestLog(), tarballPath)
+	if err == nil || errors.Is(err, errNoMetadata) {
+		t.Errorf("want a tar read error, got %v", err)
+	}
+}
