@@ -15,7 +15,14 @@
     "ratchet": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs check",
     "ratchet:bump": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs bump",
     "ratchet:record": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs record",
-    "test:tools": "node tools/jsenv/check-node.mjs && node --test tools/jsratchet/ tools/jsenv/"
+    "test:tools": "node tools/jsenv/check-node.mjs && node --test tools/jsratchet/ tools/jsenv/",
+    "test": "node tools/jsenv/check-node.mjs && node tools/jstest/jstest.mjs unit",
+    "test:workerd": "node tools/jsenv/check-node.mjs && node --test test/workerd/workerd.suite.mjs",
+    "test:coverage": "node tools/jsenv/check-node.mjs && node tools/jstest/jstest.mjs unit --coverage",
+    "coverage:ratchet": "npm run test:coverage && node tools/jscovratchet/jscovratchet.mjs check",
+    "coverage:bump": "npm run test:coverage && node tools/jscovratchet/jscovratchet.mjs bump",
+    "coverage:record": "npm run test:coverage && node tools/jscovratchet/jscovratchet.mjs record",
+    "test:aws": "node tools/jsenv/check-node.mjs && node tools/kumo/kumo.mjs -- node tools/jstest/jstest.mjs kumo"
   },
   "devDependencies": {
     "@aws-sdk/client-sqs": "3.1185.0",
@@ -26,7 +33,8 @@
     "globals": "17.15.0",
     "typescript": "6.0.3",
     "typescript-7": "npm:typescript@7.0.2",
-    "typescript-eslint": "8.74.0"
+    "typescript-eslint": "8.74.0",
+    "workerd": "1.20261201.1"
   },
   "//": [
     "typescript (6.0.3) is only typescript-eslint's parser engine: typescript-eslint 8.74 supports TS < 6.1.",

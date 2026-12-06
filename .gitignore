@@ -122,3 +122,8 @@ __pycache__/
 brag-output/
 js-lint.json
 js-tsc.txt
+
+# JS runtime test coverage (npm run test:coverage) and the pinned kumo binary
+# (tools/kumo/kumo.mjs installs it here when kumo is not on PATH)
+/coverage/
+/.cache/kumo/

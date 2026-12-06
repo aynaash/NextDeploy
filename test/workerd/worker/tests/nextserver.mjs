@@ -1,0 +1,113 @@
+// @ts-check
+// Proves: the NextServer engine's request path works in workerd with a fake
+// Next server: installNextServerGlobals + dispatchNextServer boot the server
+// once, the handler reads the build through the VFS-backed fs from the builtin
+// loader, sees env vars in process.env (secrets never come from the host), sees
+// its own bindings through getCloudflareContext's symbol, and static assets are
+// served from R2 without touching the server.
+import assert from "node:assert/strict";
+import {
+  dispatchNextServer,
+  ensureProcessCompat,
+  installNextServerGlobals,
+  resetNextServerHandlerForTests,
+} from "../../runtime_src/nextserver/nextserver_driver.mjs";
+import { fakeR2 } from "../fakes.mjs";
+import { test } from "../t.mjs";
+
+/** @typedef {import("node:http").IncomingMessage} Req */
+/** @typedef {import("node:http").ServerResponse} Res */
+
+const CF_SYMBOL = Symbol.for("__cloudflare-context__");
+
+test("nextserver: ensureProcessCompat leaves a usable process object", () => {
+  const p = ensureProcessCompat();
+  assert.equal(typeof p, "object");
+  assert.equal(typeof p.env, "object");
+  assert.equal(p.on("exit", () => {}), p);
+  assert.equal(typeof p.cwd(), "string");
+  assert.equal(typeof p.hrtime.bigint(), "bigint");
+});
+
+test("nextserver: dispatch boots the server once and runs requests through the bridge", async () => {
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({
+    vfs: { files: { ".next/BUILD_ID": "b-42" }, dirs: { ".next": ["BUILD_ID"] } },
+    loadServerModule: () => undefined,
+    assetVersion: "",
+  });
+  let created = 0;
+  let prepared = 0;
+  const createServer = async () => {
+    created++;
+    return {
+      prepare: async () => { prepared++; },
+      getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+        const g = /** @type {Record<string | symbol, any>} */ (/** @type {unknown} */ (globalThis));
+        const fs = g["__nextdeployLoadBuiltin"]("fs");
+        const cf = g[CF_SYMBOL];
+        await new Promise((r) => setTimeout(r, 1));
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({
+          url: req.url,
+          buildId: fs.readFileSync("/var/task/.next/BUILD_ID", "utf8"),
+          nodeEnv: g["process"].env.NODE_ENV,
+          cfEnv: cf?.env?.APP_NAME,
+        }));
+      },
+    };
+  };
+  /** @type {Promise<unknown>[]} */
+  const waited = [];
+  const ctx = { waitUntil: (/** @type {Promise<unknown>} */ p) => { waited.push(p); } };
+  const call = (/** @type {string} */ path, /** @type {string} */ name) =>
+    dispatchNextServer(new Request(`https://app.test${path}`), { APP_NAME: name, ASSETS: fakeR2({}) }, ctx, { manifest: {}, createServer });
+  const [a, b] = await Promise.all([call("/a?x=1", "one"), call("/b", "two")]);
+  assert.equal(a.status, 200);
+  const ja = /** @type {Record<string, string>} */ (await a.json());
+  const jb = /** @type {Record<string, string>} */ (await b.json());
+  assert.equal(ja["url"], "/a?x=1");
+  assert.equal(ja["buildId"], "b-42");
+  assert.equal(ja["nodeEnv"], "production");
+  assert.equal(ja["cfEnv"], "one", "request a saw another request's bindings");
+  assert.equal(jb["cfEnv"], "two", "request b saw another request's bindings");
+  assert.equal(created, 1);
+  assert.equal(prepared, 1);
+  await Promise.all(waited);
+});
+
+test("nextserver: a server that fails to boot gives a 500 and is retried next request", async () => {
+  resetNextServerHandlerForTests();
+  let attempts = 0;
+  const createServer = async () => {
+    attempts++;
+    if (attempts === 1) throw new TypeError("boot failed");
+    return { getRequestHandler: () => (/** @type {Req} */ _req, /** @type {Res} */ res) => { res.end("ok"); } };
+  };
+  const prev = console.error;
+  console.error = () => {};
+  try {
+    const first = await dispatchNextServer(new Request("https://app.test/"), {}, { waitUntil: () => {} }, { manifest: {}, createServer });
+    assert.equal(first.status, 500);
+    const second = await dispatchNextServer(new Request("https://app.test/"), {}, { waitUntil: () => {} }, { manifest: {}, createServer });
+    assert.equal(second.status, 200);
+    assert.equal(await second.text(), "ok");
+  } finally {
+    console.error = prev;
+    resetNextServerHandlerForTests();
+  }
+});
+
+test("nextserver: /_next/static is served from R2 without booting the server", async () => {
+  resetNextServerHandlerForTests();
+  let created = 0;
+  const createServer = async () => {
+    created++;
+    return { getRequestHandler: () => () => {} };
+  };
+  const env = { ASSETS: fakeR2({ "_next/static/c/x.css": { body: "body{}", contentType: "text/css" } }) };
+  const res = await dispatchNextServer(new Request("https://app.test/_next/static/c/x.css"), env, { waitUntil: () => {} }, { manifest: {}, createServer });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), "body{}");
+  assert.equal(created, 0);
+});
