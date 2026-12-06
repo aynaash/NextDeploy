@@ -260,7 +260,7 @@ func TestUploadWorkersStaticAssets_AllCached(t *testing.T) {
 	t.Parallel()
 
 	capture := &staticAssetsManifestCapture{mu: sync.Mutex{}, manifest: nil}
-	api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix, staticAssetsTestSession(t, nil, capture))
+	api := newPlanFakeCFAPI(t).customPost(staticAssetsTestSessionSuffix, staticAssetsTestSession(t, nil, capture))
 	assets := staticAssetsTestBundle(t, map[string]string{"/a.css": "body{}"})
 
 	// The production wrapper is safe to call here: with no buckets to upload it
@@ -281,7 +281,7 @@ func TestUploadWorkersStaticAssetsWith_UploadsBuckets(t *testing.T) {
 	assets := staticAssetsTestBundle(t, map[string]string{"/a.js": "aaa", "/b.js": "bbb", "/c.js": "ccc"})
 	hashA, hashB, hashC := staticAssetsTestHash(t, "aaa"), staticAssetsTestHash(t, "bbb"), staticAssetsTestHash(t, "ccc")
 
-	api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix,
+	api := newPlanFakeCFAPI(t).customPost(staticAssetsTestSessionSuffix,
 		staticAssetsTestSession(t, [][]string{{hashA, hashB}, {hashC}}, nil))
 	recorder := newStaticAssetsUploadRecorder(t, http.StatusCreated,
 		`{"success":true,"result":{}}`, `{"success":true,"result":{"jwt":"completion-jwt"}}`)
@@ -349,7 +349,7 @@ func TestUploadWorkersStaticAssetsWith_Errors(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix, testCase.session)
+			api := newPlanFakeCFAPI(t).customPost(staticAssetsTestSessionSuffix, testCase.session)
 			recorder := newStaticAssetsUploadRecorder(t, testCase.status, testCase.response)
 
 			_, err := newPlanFakeProvider(t, api).uploadWorkersStaticAssetsWith(t.Context(), "shop-worker", assets,

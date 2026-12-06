@@ -81,11 +81,11 @@ func (f *planFakeCFAPI) object(method, suffix string, result any) *planFakeCFAPI
 	return f
 }
 
-// custom registers a handler that writes the whole response for method + path
-// suffix (for envelopes the canned routes cannot express).
-func (f *planFakeCFAPI) custom(method, suffix string, handler http.HandlerFunc) *planFakeCFAPI {
+// customPost registers a handler that writes the whole response for a POST to
+// the path suffix (for envelopes the canned routes cannot express).
+func (f *planFakeCFAPI) customPost(suffix string, handler http.HandlerFunc) *planFakeCFAPI {
 	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: http.StatusOK, result: nil, list: false, handler: handler,
+		method: http.MethodPost, suffix: suffix, status: http.StatusOK, result: nil, list: false, handler: handler,
 	})
 
 	return f
