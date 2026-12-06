@@ -4,7 +4,7 @@ contact_links:
     url: https://discord.gg/xd9Cub9fm
     about: Ask questions, troubleshoot setups, or discuss ideas before opening a PR.
   - name: Documentation
-    url: https://aynaash.github.io/NextDeploy/
+    url: https://nextdeploy.org/docs
     about: Browse guides, CLI references, and target documentation.
   - name: Report a Security Vulnerability
     url: https://github.com/aynaash/NextDeploy/security/advisories/new

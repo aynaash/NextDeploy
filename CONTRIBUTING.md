@@ -36,7 +36,6 @@ mage buildLambdas   # Compile embedded AWS Lambdas (imgopt, revalidator)
 mage dev            # Live-reload CLI via Air
 mage fmt            # Run gofmt + goimports
 mage testUnit       # Run unit tests with race detector
-mage docs           # Preview the VitePress docs locally
 ```
 
 ## Pull Request Workflow
@@ -70,10 +69,9 @@ mage docs           # Preview the VitePress docs locally
   daemon build
 - Unit tests (`mage testUnit`) and the coverage ratchet (`mage coverRatchet`, see below)
 - The lint ratchet (`mage lintRatchet`, see below)
-- `golangci-lint` on newly introduced issues (`.golangci.yml`)
+- `golangci-lint` over the whole module (`.golangci.yml`): any finding fails the build
 - `govulncheck` vulnerability scan
 - Pre-commit hook smoke test (`.githooks/pre-commit`)
-- VitePress docs build (when `docs/**` is modified)
 
 ## Coverage Ratchet
 

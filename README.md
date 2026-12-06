@@ -33,9 +33,9 @@ One deployment engine. Multiple infrastructure targets — switch targets in `ne
 
 | Target | Status | Architecture & Capabilities | Guides |
 | :--- | :--- | :--- | :--- |
-| **Linux VPS** | stable | Bare-metal Ubuntu/Debian with `nextdeployd`, Caddy reverse proxy, automatic HTTPS, atomic port-switching, systemd isolation, Coraza WAF, and instant rollback | [VPS Quickstart](https://nextdeploy.org/docs/getting-started/vps-quickstart) · [`docs/targets/vps.md`](./docs/targets/vps.md) |
-| **AWS** | stable | Automated provisioning of AWS Lambda, S3, CloudFront, ACM SSL certificates, SQS ISR revalidation, Sharp image optimization, and AWS Secrets Manager | [AWS Quickstart](https://nextdeploy.org/docs/getting-started/aws-quickstart) · [`docs/targets/aws.md`](./docs/targets/aws.md) |
-| **Cloudflare Workers** | stable | Compiled via `nextcompile` (`nextserver` engine) for Cloudflare Workers, R2 static assets, KV, D1, Hyperdrive, Queues, and Durable Objects (Next.js 14/15/16 + Turbopack) | [Cloudflare Quickstart](https://nextdeploy.org/docs/getting-started/cloudflare-quickstart) · [`docs/targets/cloudflare.md`](./docs/targets/cloudflare.md) |
+| **Linux VPS** | stable | Bare-metal Ubuntu/Debian with `nextdeployd`, Caddy reverse proxy, automatic HTTPS, atomic port-switching, systemd isolation, Coraza WAF, and instant rollback | [VPS Quickstart](https://nextdeploy.org/docs/getting-started/vps-quickstart) · [VPS guide](https://nextdeploy.org/docs/vps/overview) |
+| **AWS** | stable | Automated provisioning of AWS Lambda, S3, CloudFront, ACM SSL certificates, SQS ISR revalidation, Sharp image optimization, and AWS Secrets Manager | [AWS Quickstart](https://nextdeploy.org/docs/getting-started/aws-quickstart) · [AWS Lambda guide](https://nextdeploy.org/docs/aws/lambda) |
+| **Cloudflare Workers** | stable | Compiled via `nextcompile` (`nextserver` engine) for Cloudflare Workers, R2 static assets, KV, D1, Hyperdrive, Queues, and Durable Objects (Next.js 14/15/16 + Turbopack) | [Cloudflare Quickstart](https://nextdeploy.org/docs/getting-started/cloudflare-quickstart) · [Cloudflare guide](https://nextdeploy.org/docs/cloudflare/overview) |
 
 ---
 
@@ -124,7 +124,7 @@ go build -o nextdeploy ./cli
 
 ### Live reloading with Air
 
-For rapid local iteration, run `mage dev` (or `air -c .air.cli.toml`) to automatically recompile `nextdeploy` to `~/.nextdeploy/bin/nextdeploy` on every code change. See [`docs/local-development-air.md`](./docs/local-development-air.md).
+For rapid local iteration, run `mage dev` (or `air -c .air.cli.toml`) to automatically recompile `nextdeploy` to `~/.nextdeploy/bin/nextdeploy` on every code change. See [Local development](https://nextdeploy.org/docs/advanced/local-development).
 
 Requires Go 1.26+. To embed the auxiliary AWS Lambdas (`imgopt`, `revalidator`) in a local build, run `./build-lambdas.sh` (or `mage buildLambdas`) before `go build`. Official release binaries on GitHub compile them automatically via GoReleaser; see [`.goreleaser.yml`](./.goreleaser.yml).
 
@@ -146,11 +146,11 @@ sample.nextdeploy.yml      Annotated reference config
 - **Getting Started**: <https://nextdeploy.org/docs/getting-started/installation>
 - **Build Metadata & Intelligence**: <https://nextdeploy.org/docs/concepts/metadata>
 - **Security Model**: <https://nextdeploy.org/docs/concepts/security>
-- **Docs Source**: Maintained in [`docs/`](./docs/) and [`frontend/content/docs/`](./frontend/content/docs/). Run `mage docs` (or `cd docs && npm run docs:dev`) to preview VitePress docs locally.
-- **VPS Deployment & Go Sidecar**: [`docs/targets/vps.md`](./docs/targets/vps.md)
-- **Cloudflare Workers Target**: [`docs/targets/cloudflare.md`](./docs/targets/cloudflare.md)
-- **AWS Serverless Target**: [`docs/targets/aws.md`](./docs/targets/aws.md)
-- **Multi-Server Stress Testing**: [`docs/guide/multiserver-stress-testing.md`](./docs/guide/multiserver-stress-testing.md)  Local Linux cluster emulation with NGINX load balancing, heavy
+- **Docs Source**: Maintained in [`frontend/content/docs/`](./frontend/content/docs/). Run `cd frontend && npm run dev` and open <http://localhost:3000/docs> to preview them locally.
+- **VPS Deployment & Go Sidecar**: <https://nextdeploy.org/docs/vps/overview>, <https://nextdeploy.org/docs/vps/go-sidecar>
+- **Cloudflare Workers Target**: <https://nextdeploy.org/docs/cloudflare/overview>
+- **AWS Serverless Target**: <https://nextdeploy.org/docs/aws/lambda>
+- **Multi-Server Stress Testing**: [`scripts/run-linux-stress-test.sh`](./scripts/run-linux-stress-test.sh) with the app in [`test/stress/`](./test/stress/):  Local Linux cluster emulation with NGINX load balancing, heavy
 SSR, and zero-downtime rolling deploys in progress
 - **Sample Configuration**: [`sample.nextdeploy.yml`](./sample.nextdeploy.yml)
 - **Inline Help**: Each CLI command includes `nextdeploy <cmd> explain` for interactive architecture walk-throughs.
