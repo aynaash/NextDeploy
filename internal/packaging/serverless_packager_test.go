@@ -2,6 +2,7 @@ package packaging
 
 import (
 	"archive/zip"
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -458,6 +459,135 @@ func TestBuildLambdaZip_BrokenSymlinkStillFinalizes(t *testing.T) {
 
 	if names := zipEntryNames(t, zipPath); !slices.Contains(names, "bridge.js") {
 		t.Fatalf("bridge.js missing after walk error: %v", names)
+	}
+}
+
+// writeZipEntriesErr runs writeLambdaZipEntries into a throwaway zip and
+// returns its error.
+func writeZipEntriesErr(t *testing.T, packager *Packager) error {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	zipWriter := zip.NewWriter(&buf)
+	err := packager.writeLambdaZipEntries(zipWriter)
+
+	closeErr := zipWriter.Close()
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	return err
+}
+
+var errPkgTestBridge = errors.New("bridge write failed")
+
+func TestWriteLambdaZipEntries_NamesThePathThatStoppedTheWalk(t *testing.T) {
+	tests := []struct {
+		name       string
+		link       func(t *testing.T, standalone string) string
+		wantReason string
+	}{
+		{
+			name: "symlink to a directory (pnpm)",
+			link: func(t *testing.T, standalone string) string {
+				t.Helper()
+				writePkgFile(t, filepath.Join(standalone, "node_modules", ".pnpm", "next", "index.js"), "x")
+
+				linkPath := filepath.Join(standalone, "node_modules", "next")
+
+				err := os.Symlink(filepath.Join(standalone, "node_modules", ".pnpm", "next"), linkPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return linkPath
+			},
+			wantReason: "it is a symlink to a directory (as in a pnpm node_modules tree)",
+		},
+		{
+			name: "broken symlink",
+			link: func(t *testing.T, standalone string) string {
+				t.Helper()
+
+				linkPath := filepath.Join(standalone, "a-broken")
+
+				err := os.Symlink(filepath.Join(standalone, "nowhere"), linkPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return linkPath
+			},
+			wantReason: "it is a symlink whose target cannot be read",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			packager, projectRoot := newTestPackager(t, testPayload(nil, nil, nil))
+			standalone := filepath.Join(projectRoot, ".next", "standalone")
+			linkPath := testCase.link(t, standalone)
+
+			err := writeZipEntriesErr(t, packager)
+
+			stop, ok := errors.AsType[*lambdaWalkStopError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *lambdaWalkStopError", err)
+			}
+
+			if stop.path != linkPath || stop.reason != testCase.wantReason {
+				t.Errorf("stop = %q / %q, want %q / %q", stop.path, stop.reason, linkPath, testCase.wantReason)
+			}
+
+			warning := lambdaZipWarning(err)
+			if !strings.Contains(warning, "the walk stopped at "+linkPath+" because "+testCase.wantReason) {
+				t.Errorf("warning does not name the path and reason: %q", warning)
+			}
+		})
+	}
+}
+
+func TestLambdaAddFailureReason(t *testing.T) {
+	dir := t.TempDir()
+	regular := filepath.Join(dir, "file.js")
+	writePkgFile(t, regular, "x")
+
+	fileLink := filepath.Join(dir, "file-link")
+
+	err := os.Symlink(regular, fileLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := map[string]string{
+		regular:                       "it could not be added to the zip",
+		filepath.Join(dir, "missing"): "it could not be added to the zip",
+		fileLink:                      "it is a symlink that could not be added to the zip",
+	}
+	for path, want := range tests {
+		if got := lambdaAddFailureReason(path); got != want {
+			t.Errorf("lambdaAddFailureReason(%s) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestLambdaZipWarningWithoutWalkStop(t *testing.T) {
+	t.Parallel()
+
+	got := lambdaZipWarning(errPkgTestBridge)
+	if got != "warning: lambda zip may be incomplete: "+errPkgTestBridge.Error() {
+		t.Errorf("warning = %q", got)
+	}
+}
+
+func TestLambdaWalkStopUnwraps(t *testing.T) {
+	t.Parallel()
+
+	stop := &lambdaWalkStopError{path: "/p", reason: "it could not be read", cause: errPkgTestBridge}
+	if !errors.Is(stop, errPkgTestBridge) || stop.Error() != "walk stopped at /p: it could not be read: "+
+		errPkgTestBridge.Error() {
+		t.Errorf("stop = %v", stop)
 	}
 }
 
