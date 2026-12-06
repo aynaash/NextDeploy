@@ -107,7 +107,7 @@ func (c *cli) checkHost(sys hostsec.System, opts *securityFlags) error {
 		return writeJSON(c.stdout, rep)
 	}
 
-	hostsec.Format(c.stdout, rep, opts.verbose)
+	hostsec.Format(c.stdout, rep, hostsec.FormatOptions{Verbose: opts.verbose})
 
 	return nil
 }

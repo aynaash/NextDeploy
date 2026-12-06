@@ -212,23 +212,28 @@ func (rw *reportWriter) baselineNote(rep *Report) {
 	}
 }
 
+// FormatOptions controls what Format prints.
+type FormatOptions struct {
+	// Verbose lists the checks that passed instead of only counting them
+	// (the CLI's and daemon's --verbose).
+	Verbose bool
+}
+
 // Format renders the report for a terminal. A write error stops the output;
 // there is nothing more useful to do with a broken terminal.
-//
-//nolint:revive // flag-parameter: exported API used by the CLI and the daemon; showOK maps to --verbose.
-func Format(w io.Writer, rep *Report, showOK bool) {
+func Format(w io.Writer, rep *Report, opts FormatOptions) {
 	out := &reportWriter{out: w, err: nil}
 	out.header(rep)
 
 	for i := range rep.Findings {
-		if rep.Findings[i].Severity == OK && !showOK {
+		if rep.Findings[i].Severity == OK && !opts.Verbose {
 			continue
 		}
 
 		out.finding(&rep.Findings[i])
 	}
 
-	if !showOK && rep.Counts[OK] > 0 {
+	if !opts.Verbose && rep.Counts[OK] > 0 {
 		out.printf("\n%d checks passed (--verbose to list them).\n", rep.Counts[OK])
 	}
 

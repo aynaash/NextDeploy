@@ -208,7 +208,7 @@ func TestFormat(t *testing.T) {
 			}
 
 			var buf strings.Builder
-			Format(&buf, &local, test.showOK)
+			Format(&buf, &local, FormatOptions{Verbose: test.showOK})
 
 			out := buf.String()
 			for _, want := range test.want {
@@ -248,7 +248,7 @@ func TestFormatStopsAfterFirstWriteError(t *testing.T) {
 	rep := newReport(newFinding(High, "ssh", "x"))
 	rep.Finalize()
 
-	Format(writer, rep, true)
+	Format(writer, rep, FormatOptions{Verbose: true})
 
 	if writer.calls != 1 {
 		t.Errorf("Format kept writing after an error: %d writes", writer.calls)

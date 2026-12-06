@@ -1,6 +1,6 @@
-// Package utils stores shared file-copy and tarball helpers used by the CLI
-// build flow.
-package utils //nolint:revive,nolintlint // package-naming: renaming an imported package is out of scope (utils_test.go)
+// Package releasepack copies a build into a release directory and packs it
+// into the tarball the CLI build flow ships.
+package releasepack
 
 import (
 	"archive/tar"

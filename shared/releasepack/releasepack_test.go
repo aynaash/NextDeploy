@@ -1,4 +1,4 @@
-package utils //nolint:revive,nolintlint // revive package-naming: "utils" is imported by cli/internal/buildflow, renaming it is out of scope; nolintlint: revive reports this once per directory on whichever file it visits first, so the directive is only used on some runs.
+package releasepack
 
 import (
 	"archive/tar"

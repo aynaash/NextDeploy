@@ -460,8 +460,8 @@ type unresolvedHint struct {
 // resolved host and no unresolved environment variable placeholders in host,
 // username, or key_path.
 //
-//nolint:gocritic // hugeParam: public value-taking API; cli/internal/server calls it with a value.
-func ValidateServerConfig(srv ServerConfig) error {
+// srv is only read.
+func ValidateServerConfig(srv *ServerConfig) error {
 	name := strings.TrimSpace(srv.Name)
 	if name == "" {
 		name = "unnamed"
@@ -503,7 +503,7 @@ func ValidateServers(servers []ServerConfig) error {
 	}
 
 	for i := range servers {
-		err := ValidateServerConfig(servers[i])
+		err := ValidateServerConfig(&servers[i])
 		if err != nil {
 			return err
 		}

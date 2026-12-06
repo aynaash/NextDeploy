@@ -92,9 +92,15 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 		return err
 	}
 
-	caddyConfig := caddy.GenerateCaddyfile(
-		appName, site.Domain, site.OutputMode, site.Port, site.AppDir, site.Features,
-		site.DistDir, site.ExportDir, site.SidecarPort)
+	caddyConfig := caddy.GenerateCaddyfile(&caddy.SiteSpec{
+		Domain:      site.Domain,
+		OutputMode:  site.OutputMode,
+		AppDir:      site.AppDir,
+		ExportDir:   site.ExportDir,
+		Features:    site.Features,
+		Port:        site.Port,
+		SidecarPort: site.SidecarPort,
+	})
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
 	// and a site address may only appear in one block. Shipping the same domain

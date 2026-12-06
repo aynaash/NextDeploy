@@ -278,7 +278,7 @@ func TestServerErrorsWrapSentinels(t *testing.T) {
 
 	var empty ServerConfig
 
-	err = ValidateServerConfig(empty)
+	err = ValidateServerConfig(&empty)
 	if !errors.Is(err, ErrInvalidServerConfig) {
 		t.Fatalf("ValidateServerConfig(empty) = %v, want ErrInvalidServerConfig", err)
 	}

@@ -72,7 +72,7 @@ func TestWithProvider(t *testing.T) {
 func TestLoadEnvFile(t *testing.T) {
 	mgr := newTestManager(t, "loadenv")
 
-	err := mgr.SetSecret("EXISTING", "keep-me", false)
+	err := mgr.SetSecret("EXISTING", "keep-me")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}

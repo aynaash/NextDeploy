@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -327,11 +328,17 @@ func (t *tailer) poll() error {
 }
 
 // checkRotation reopens the log after rename-style rotation and rewinds after
-// copytruncate. A log that is briefly missing mid-rotation is left alone.
+// copytruncate. A log that is briefly missing mid-rotation is left alone. Any
+// other stat failure (EACCES after a rotation changed permissions, say) is
+// returned: carrying on would keep reading a stale handle forever, silently.
 func (t *tailer) checkRotation() error {
 	cur, statErr := os.Stat(t.path)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return nil // between rename and create: keep reading the open handle.
+	}
+
 	if statErr != nil {
-		return nil //nolint:nilerr // the file vanishing mid-rotation is expected; keep reading the open handle.
+		return fmt.Errorf("stat %s: %w", t.path, statErr)
 	}
 
 	if !os.SameFile(cur, t.info) {

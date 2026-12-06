@@ -79,6 +79,7 @@ func (s *Store[T]) Create(key string, value T) error {
 	return nil
 }
 
+// Read returns the value stored under key, or ErrKeyNotFound.
 //
 //nolint:ireturn // T is the store's type parameter, not an interface chosen by Read.
 func (s *Store[T]) Read(key string) (T, error) {
@@ -136,9 +137,9 @@ func ReadEnvFile(filename string) (map[string]string, error) {
 	// #nosec G304
 	file, err := os.Open(filename)
 	if err != nil {
-		// Returned as-is: the *PathError already names the file, and callers
-		// test it with os.IsNotExist, which does not see through %w.
-		return nil, err //nolint:wrapcheck // callers rely on os.IsNotExist(err); see comment above.
+		// Wrapped with %w: callers test for a missing file with
+		// errors.Is(err, fs.ErrNotExist), which sees through the wrap.
+		return nil, fmt.Errorf("read env file: %w", err)
 	}
 
 	logger := storeLogger()

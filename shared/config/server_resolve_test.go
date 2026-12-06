@@ -288,7 +288,7 @@ servers:
 	empty := new(ServerConfig)
 	empty.Name = "production"
 
-	errEmpty := ValidateServerConfig(*empty)
+	errEmpty := ValidateServerConfig(empty)
 	if errEmpty == nil {
 		t.Fatal("ValidateServerConfig succeeded for empty host, want error")
 	}

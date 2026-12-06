@@ -8,12 +8,12 @@ import (
 	"github.com/aynaash/nextdeploy/shared/caddy"
 )
 
-// cloudflarePrefixes is caddy.CloudflareProxyRanges parsed once. ViaCloudflare
+// cloudflarePrefixes is caddy.CloudflareProxyRanges() parsed once. ViaCloudflare
 // runs several times per log line, so re-parsing the CIDRs on every call
 // would put ~20 ParsePrefix calls on the hot path of a multi-million-line scan.
 //
 //nolint:gochecknoglobals // read-only cache of parsed constant data, built once at init.
-var cloudflarePrefixes = parsePrefixes(caddy.CloudflareProxyRanges)
+var cloudflarePrefixes = parsePrefixes(caddy.CloudflareProxyRanges())
 
 // parsePrefixes parses CIDR strings, skipping any that are malformed.
 func parsePrefixes(cidrs []string) []netip.Prefix {
@@ -77,12 +77,7 @@ type Served struct {
 // response it touches (X-NextDeploy-Sidecar/Handler/Cache/Fallback), which
 // Caddy records in resp_headers. Responses without them never reached the
 // sidecar, so they are attributed from path and status.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func ClassifyServed(e Entry) Served { return attribute(&e) }
-
-// attribute is ClassifyServed without copying the entry.
-func attribute(entry *Entry) Served {
+func ClassifyServed(entry *Entry) Served {
 	headers := entry.ResHeaders
 	served := Served{
 		Layer:    "",

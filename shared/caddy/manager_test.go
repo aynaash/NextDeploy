@@ -368,12 +368,12 @@ func TestSiteAddresses(t *testing.T) {
 func TestUpstreamDirective(t *testing.T) {
 	t.Parallel()
 
-	if got := upstreamDirective(3000); got != "reverse_proxy localhost:3000" {
-		t.Errorf("node only = %q", got)
-	}
-
 	if got := upstreamDirective(3000, 0); got != "reverse_proxy localhost:3000" {
 		t.Errorf("zero sidecar = %q", got)
+	}
+
+	if got := upstreamDirective(3000, -1); got != "reverse_proxy localhost:3000" {
+		t.Errorf("negative sidecar = %q", got)
 	}
 
 	got := upstreamDirective(3000, 4000)

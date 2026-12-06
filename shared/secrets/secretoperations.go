@@ -201,11 +201,39 @@ func newSecret(value string, nowSec int64, encrypted bool) *Secret {
 	}
 }
 
-// SetSecret validates the secret name and stores a new secret, optionally
-// encrypting it at rest with per-secret encryption metadata.
-//
-//nolint:revive // flag-parameter: exported API; changing the signature is a breaking change.
-func (sm *SecretManager) SetSecret(name, value string, encrypt bool) error {
+// SetSecret validates the secret name and stores a new plaintext secret.
+func (sm *SecretManager) SetSecret(name, value string) error {
+	return sm.insertSecret(name, func(nowSec int64) (*Secret, error) {
+		return newSecret(value, nowSec, false), nil
+	})
+}
+
+// SetEncryptedSecret validates the secret name and stores a new secret
+// encrypted at rest with per-secret encryption metadata.
+func (sm *SecretManager) SetEncryptedSecret(name, value string) error {
+	return sm.insertSecret(name, func(nowSec int64) (*Secret, error) {
+		secret := newSecret(value, nowSec, true)
+
+		key, keyErr := sm.GeneratePlatformKey()
+		if keyErr != nil {
+			return nil, keyErr
+		}
+
+		sealed, encErr := encryptSecretValue([]byte(value), []byte(key))
+		if encErr != nil {
+			return nil, encErr
+		}
+
+		sealed.applyTo(secret)
+
+		return secret, nil
+	})
+}
+
+// insertSecret validates name and, under the lock, stores the secret build
+// returns unless name is already taken. build runs with the lock held and
+// only once the name is known to be free.
+func (sm *SecretManager) insertSecret(name string, build func(nowSec int64) (*Secret, error)) error {
 	err := ValidateSecretName(name)
 	if err != nil {
 		return err
@@ -218,20 +246,9 @@ func (sm *SecretManager) SetSecret(name, value string, encrypt bool) error {
 		return ErrSecretAlreadyExists
 	}
 
-	secret := newSecret(value, time.Now().Unix(), encrypt)
-
-	if encrypt {
-		key, keyErr := sm.GeneratePlatformKey()
-		if keyErr != nil {
-			return keyErr
-		}
-
-		sealed, encErr := encryptSecretValue([]byte(value), []byte(key))
-		if encErr != nil {
-			return encErr
-		}
-
-		sealed.applyTo(secret)
+	secret, err := build(time.Now().Unix())
+	if err != nil {
+		return err
 	}
 
 	sm.secrets[name] = secret

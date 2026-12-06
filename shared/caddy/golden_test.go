@@ -19,13 +19,77 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 
 	features.HasStripe = true
 
+	var all nextcore.DetectedFeatures
+
+	all.HasStripe = true
+	all.HasYouTube = true
+	all.HasGoogleFonts = true
+
 	cases := map[string]string{
-		"standalone": GenerateCaddyfile("demo", "example.com", "standalone", 3000, testAppDir, nil, ".next", "out"),
-		"sidecar_release": GenerateCaddyfile("demo", "https://www.example.com/", "standalone", 3100,
-			"/opt/nextdeploy/apps/demo/releases/42", &features, ".next", "out", 4000),
-		"export_default_dir": GenerateCaddyfile("demo", "localhost", "export", 3000, testAppDir, nil, ".next", ""),
-		"default_empty":      GenerateCaddyfile("demo", "", "default", 3000, testAppDir, &features, ".next", "out", 0),
-		"global_options":     GlobalOptions(),
+		"standalone": GenerateCaddyfile(&SiteSpec{
+			Domain:      "example.com",
+			OutputMode:  "standalone",
+			AppDir:      testAppDir,
+			ExportDir:   "out",
+			Features:    nil,
+			Port:        3000,
+			SidecarPort: 0,
+		}),
+		"sidecar_release": GenerateCaddyfile(&SiteSpec{
+			Domain:      "https://www.example.com/",
+			OutputMode:  "standalone",
+			AppDir:      "/opt/nextdeploy/apps/demo/releases/42",
+			ExportDir:   "out",
+			Features:    &features,
+			Port:        3100,
+			SidecarPort: 4000,
+		}),
+		"export_default_dir": GenerateCaddyfile(&SiteSpec{
+			Domain:      "localhost",
+			OutputMode:  "export",
+			AppDir:      testAppDir,
+			ExportDir:   "",
+			Features:    nil,
+			Port:        3000,
+			SidecarPort: 0,
+		}),
+		"default_empty": GenerateCaddyfile(&SiteSpec{
+			Domain:      "",
+			OutputMode:  "default",
+			AppDir:      testAppDir,
+			ExportDir:   "out",
+			Features:    &features,
+			Port:        3000,
+			SidecarPort: 0,
+		}),
+		"global_options": GlobalOptions(),
+		"sidecar_nil_features": GenerateCaddyfile(&SiteSpec{
+			Domain:      "app.example.org",
+			OutputMode:  "standalone",
+			AppDir:      "/srv/apps/demo/current",
+			ExportDir:   "out",
+			Features:    nil,
+			Port:        3000,
+			SidecarPort: 4000,
+		}),
+		"export_custom_dir": GenerateCaddyfile(&SiteSpec{
+			Domain:      "http://127.0.0.1/",
+			OutputMode:  "export",
+			AppDir:      testAppDir,
+			ExportDir:   "dist",
+			Features:    &all,
+			Port:        3000,
+			SidecarPort: 4000,
+		}),
+		"multi_sidecar": GenerateCaddyfile(&SiteSpec{
+			Domain:      "www.shop.test",
+			OutputMode:  "standalone",
+			AppDir:      "/opt/nextdeploy/apps/shop/releases/7",
+			ExportDir:   "",
+			Features:    &all,
+			Port:        3200,
+			SidecarPort: 4100,
+		}),
 	}
 	for name, got := range cases {
 		t.Run(name, func(t *testing.T) {

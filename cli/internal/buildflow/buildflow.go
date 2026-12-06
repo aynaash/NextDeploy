@@ -13,7 +13,7 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextbuild"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
-	"github.com/aynaash/nextdeploy/shared/utils"
+	"github.com/aynaash/nextdeploy/shared/releasepack"
 )
 
 const (
@@ -477,7 +477,7 @@ func buildVPSArtifact(
 	log.Info("Release directory: %s", releaseDir)
 	log.Info("Creating tarball: %s", tarballName)
 
-	err = utils.CreateTarball(releaseDir, tarballName, targetVPS, payload, log)
+	err = releasepack.CreateTarball(releaseDir, tarballName, targetVPS, payload, log)
 	if err != nil {
 		return "", "", fmt.Errorf("create tarball: %w", err)
 	}
@@ -519,7 +519,7 @@ func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (str
 	if statErr == nil {
 		log.Info("Copying public/ → %s/public/", releaseDir)
 
-		err := utils.CopyDir(publicDir, filepath.Join(releaseDir, publicDir))
+		err := releasepack.CopyDir(publicDir, filepath.Join(releaseDir, publicDir))
 		if err != nil {
 			return "", fmt.Errorf("copy public/: %w", err)
 		}
@@ -527,7 +527,8 @@ func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (str
 
 	log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, releaseDir, payload.DistDir)
 
-	err := utils.CopyDir(filepath.Join(payload.DistDir, "static"), filepath.Join(releaseDir, payload.DistDir, "static"))
+	err := releasepack.CopyDir(filepath.Join(payload.DistDir, "static"),
+		filepath.Join(releaseDir, payload.DistDir, "static"))
 	if err != nil {
 		return "", fmt.Errorf("copy %s/static/: %w", payload.DistDir, err)
 	}
@@ -541,7 +542,7 @@ func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (str
 }
 
 func copyMetadata(dst string) error {
-	err := utils.CopyFile(metadataSource, dst)
+	err := releasepack.CopyFile(metadataSource, dst)
 	if err != nil {
 		return fmt.Errorf("copy metadata.json: %w", err)
 	}

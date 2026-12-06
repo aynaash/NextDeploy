@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -195,16 +196,26 @@ func logsTrafficRun(
 		return nil
 	}
 
+	return printTrafficReport(log, os.Stdout, out, flags.top)
+}
+
+// printTrafficReport decodes the server's JSON report and renders it to writer.
+func printTrafficReport(log *shared.Logger, writer io.Writer, body string, top int) error {
 	var rep traffic.Report
 
-	err = json.Unmarshal([]byte(out), &rep)
+	err := json.Unmarshal([]byte(body), &rep)
 	if err != nil {
 		log.Error("Unexpected response from the server (is nextdeployd up to date?): %v", err)
 
 		return exitWith(1)
 	}
 
-	traffic.Format(os.Stdout, &rep, flags.top)
+	err = traffic.Format(writer, &rep, top)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
 
 	return nil
 }

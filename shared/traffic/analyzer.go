@@ -167,7 +167,7 @@ func (a *Analyzer) Observe(entry *Entry) {
 	visitor := a.clientFor(entry)
 	visitor.requests++
 
-	served := attribute(entry)
+	served := ClassifyServed(entry)
 	probe := IsProbePath(entry.Path) && entry.Status >= http.StatusBadRequest
 	visitor.countKind(entry, probe)
 
@@ -225,7 +225,7 @@ func (a *Analyzer) Tally(entry *Entry) {
 
 	a.tallyTotals(entry)
 
-	served := attribute(entry)
+	served := ClassifyServed(entry)
 	a.tallyLayer(entry, served, visitor)
 	a.tallySidecar(served)
 	a.statuses[statusClass(entry.Status)]++
@@ -696,11 +696,9 @@ func knownBotLabel(bot *Bot, verdict Verdict) (visitor Visitor, reason string) {
 // Source replays the input once per call; Analyze calls it twice.
 type Source func(fn func(Entry) error) error
 
-// Analyze runs both passes over src.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func Analyze(ctx context.Context, src Source, opts Options) (*Report, error) {
-	analyzer := NewAnalyzer(&opts)
+// Analyze runs both passes over src. opts is only read.
+func Analyze(ctx context.Context, src Source, opts *Options) (*Report, error) {
+	analyzer := NewAnalyzer(opts)
 
 	var lines int64
 
@@ -744,17 +742,14 @@ func Analyze(ctx context.Context, src Source, opts Options) (*Report, error) {
 // seen so far about each client (no second pass).
 type Live struct{ a *Analyzer }
 
-// NewLive creates a streaming classifier.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func NewLive(opts Options) *Live { return &Live{a: NewAnalyzer(&opts)} }
+// NewLive creates a streaming classifier. opts is only read.
+func NewLive(opts *Options) *Live { return &Live{a: NewAnalyzer(opts)} }
 
-// Classify observes e and returns the client's current label.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func (l *Live) Classify(ctx context.Context, e Entry) (visitor Visitor, reason, country string) {
-	l.a.Observe(&e)
-	known := l.a.clientFor(&e)
+// Classify observes entry and returns the client's current label. entry is
+// only read and not retained.
+func (l *Live) Classify(ctx context.Context, entry *Entry) (visitor Visitor, reason, country string) {
+	l.a.Observe(entry)
+	known := l.a.clientFor(entry)
 
 	verdict := VerdictUnknown
 	if known.kind == UAKnownBot && known.bot.Verifiable() && l.a.opts.Verifier != nil {
@@ -767,9 +762,7 @@ func (l *Live) Classify(ctx context.Context, e Entry) (visitor Visitor, reason, 
 }
 
 // Accept exposes the filter for the live path.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func (l *Live) Accept(e Entry) bool { return l.a.Accept(&e) }
+func (l *Live) Accept(entry *Entry) bool { return l.a.Accept(entry) }
 
 // Latency histogram percentiles reported per layer.
 const (

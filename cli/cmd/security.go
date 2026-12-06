@@ -124,7 +124,7 @@ func runSecurityCheck(cmd *cobra.Command, opts *securityCheckOptions, deps remot
 	if opts.asJSON {
 		fmt.Print(out)
 	} else {
-		hostsec.Format(os.Stdout, &rep, opts.showPassed)
+		hostsec.Format(os.Stdout, &rep, hostsec.FormatOptions{Verbose: opts.showPassed})
 	}
 
 	return exitWith(rep.ExitCode())

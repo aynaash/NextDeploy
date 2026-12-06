@@ -44,8 +44,8 @@ func compilerTestRoutes(static, api []string) RouteInfo {
 }
 
 // compilerTestOpts builds CompileOpts with every field explicit.
-func compilerTestOpts(standaloneDir, outDir string, payload *Payload, target Target) CompileOpts {
-	return CompileOpts{
+func compilerTestOpts(standaloneDir, outDir string, payload *Payload, target Target) *CompileOpts {
+	return &CompileOpts{
 		StandaloneDir: standaloneDir,
 		Payload:       *payload,
 		OutDir:        outDir,

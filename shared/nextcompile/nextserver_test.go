@@ -52,12 +52,12 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 	payload.HasAppRouter = true
 	payload.BuildID = "turbo-build-123"
 
-	bundle, err := Compile(context.Background(), CompileOpts{
+	bundle, err := Compile(context.Background(), &CompileOpts{
 		StandaloneDir: dir,
 		OutDir:        outDir,
 		Target:        TargetCloudflareWorker,
 		Engine:        EngineAuto,
-		Payload:       payload,
+		Payload:       *payload,
 		Protection:    nil,
 		Extensions:    nil,
 		VFSInclude:    nil,

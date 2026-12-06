@@ -199,7 +199,7 @@ func TestCleanHardenedServer(t *testing.T) {
 	rep := box.check(&base)
 	if rep.Counts[Critical]+rep.Counts[High] != 0 {
 		var buf strings.Builder
-		Format(&buf, rep, false)
+		Format(&buf, rep, FormatOptions{Verbose: false})
 		t.Fatalf("clean server flagged:\n%s", buf.String())
 	}
 
@@ -248,7 +248,7 @@ func TestCompromisedServer(t *testing.T) {
 	for check, sev := range want {
 		if len(findings(rep, sev, check)) == 0 {
 			var buf strings.Builder
-			Format(&buf, rep, false)
+			Format(&buf, rep, FormatOptions{Verbose: false})
 			t.Errorf("expected a %s %s finding:\n%s", sev, check, buf.String())
 		}
 	}

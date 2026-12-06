@@ -281,8 +281,8 @@ func newScannerTestModuleRef(routePath string, kind RouteKind, compiledPath stri
 }
 
 // newScannerTestPayload builds a Payload with only DistDir and API routes set.
-func newScannerTestPayload(distDir string, apiRoutes []string) Payload {
-	return Payload{
+func newScannerTestPayload(distDir string, apiRoutes []string) *Payload {
+	return &Payload{
 		AppName:      "",
 		DistDir:      distDir,
 		OutputMode:   "",

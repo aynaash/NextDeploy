@@ -428,8 +428,15 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 		return
 	}
 
-	caddyPlan := caddy.GenerateCaddyfile(meta.AppName, domain, string(meta.OutputMode), meta.Config.Port,
-		"/opt/nextdeploy/apps/"+meta.AppName+"/current", meta.DetectedFeatures, meta.DistDir, meta.ExportDir)
+	caddyPlan := caddy.GenerateCaddyfile(&caddy.SiteSpec{
+		Domain:      domain,
+		OutputMode:  string(meta.OutputMode),
+		AppDir:      "/opt/nextdeploy/apps/" + meta.AppName + "/current",
+		ExportDir:   meta.ExportDir,
+		Features:    meta.DetectedFeatures,
+		Port:        meta.Config.Port,
+		SidecarPort: 0,
+	})
 
 	log.Info("  Caddy Configuration Plan Preview:")
 

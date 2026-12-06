@@ -38,10 +38,8 @@ const (
 // The caller's Payload supplies route classification; the scanner's job is
 // to attach compiled file paths to each classified route and extract the
 // static-analysis facts (env refs, fetch targets, RSC markers) that later
-// phases consume.
-//
-//nolint:gocritic // hugeParam: exported signature is called from compiler.go and cli/cmd/ship_explain.go.
-func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Payload) ([]ModuleRef, error) {
+// phases consume. payload is only read.
+func ScanCompiledServer(ctx context.Context, standaloneDir string, payload *Payload) ([]ModuleRef, error) {
 	serverDir := filepath.Join(standaloneDir, payloadDistDir(payload), "server")
 
 	_, statErr := os.Stat(serverDir)
@@ -67,7 +65,7 @@ func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Paylo
 	// Tag each ref against the route classification. This is the bit that
 	// distinguishes an /api/users handler from a /dashboard page — the
 	// compiled path alone is ambiguous (both land under server/app/...).
-	refs = classifyRefs(refs, &payload)
+	refs = classifyRefs(refs, payload)
 
 	// Second pass: attach client reference manifests + layout chains to
 	// page refs. Cheap — each is a stat(). Done after classification so we
@@ -483,11 +481,9 @@ func layoutChainForDir(pageDir string, layoutByDir map[string]string) []string {
 const nextDefaultDistDirName = ".next"
 
 // payloadDistDir returns the configured dist directory or the Next default.
-//
-//nolint:gocritic // hugeParam: signature is shared with compiler.go and dispatch.go, outside this slice.
-func payloadDistDir(p Payload) string {
-	if p.DistDir != "" {
-		return p.DistDir
+func payloadDistDir(payload *Payload) string {
+	if payload.DistDir != "" {
+		return payload.DistDir
 	}
 
 	return nextDefaultDistDirName

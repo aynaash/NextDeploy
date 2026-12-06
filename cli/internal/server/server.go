@@ -212,7 +212,7 @@ func (s *ServerStruct) GetDeploymentServer() (string, error) {
 
 	first := &s.config.Servers[0]
 
-	err := config.ValidateServerConfig(*first)
+	err := config.ValidateServerConfig(first)
 	if err != nil {
 		return "", fmt.Errorf("invalid deployment server: %w", err)
 	}
@@ -250,7 +250,7 @@ func (s *ServerStruct) ServerHost(name string) (string, error) {
 			continue
 		}
 
-		err := config.ValidateServerConfig(*srv)
+		err := config.ValidateServerConfig(srv)
 		if err != nil {
 			return "", fmt.Errorf("invalid server %q: %w", name, err)
 		}
@@ -396,7 +396,7 @@ func isValidHostname(hostname string) bool {
 }
 
 func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
-	err := config.ValidateServerConfig(*cfg)
+	err := config.ValidateServerConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("invalid server config: %w", err)
 	}

@@ -140,6 +140,20 @@ func TestLoadLocalSecrets_CorruptManagedStore(t *testing.T) {
 	}
 }
 
+// A missing .env is the common case and is skipped without a warning, even
+// though envstore now wraps the open error.
+func TestMergeDotenv_MissingIsSilent(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	merged := map[string]string{}
+	log, buf := testLogger()
+	mergeDotenv(merged, log)
+
+	if len(merged) != 0 || strings.Contains(buf.String(), "Failed to read .env") {
+		t.Fatalf("merged=%v log=%s", merged, buf.String())
+	}
+}
+
 // An unreadable .env is reported and skipped, not fatal.
 func TestMergeDotenv_UnreadableIsNonFatal(t *testing.T) {
 	t.Chdir(t.TempDir())

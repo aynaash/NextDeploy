@@ -2,6 +2,7 @@ package envstore
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,15 +48,19 @@ func TestReadEnvFile(t *testing.T) {
 }
 
 // Callers (cli/internal/serverless/core) skip a missing .env with
-// os.IsNotExist, which only works if the open error is returned unwrapped.
+// errors.Is(err, fs.ErrNotExist), so the wrapped error must still match it.
 func TestReadEnvFile_MissingIsNotExist(t *testing.T) {
 	_, err := ReadEnvFile(filepath.Join(t.TempDir(), "missing.env"))
 	if err == nil {
 		t.Fatal("expected error reading missing env file")
 	}
 
-	if !os.IsNotExist(err) {
-		t.Errorf("os.IsNotExist(%v) = false; callers would warn on a missing .env", err)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("errors.Is(%v, fs.ErrNotExist) = false; callers would warn on a missing .env", err)
+	}
+
+	if !strings.Contains(err.Error(), "missing.env") {
+		t.Errorf("error %q does not name the file", err)
 	}
 }
 
@@ -205,7 +210,7 @@ func TestGetEnv_FileRemovedAfterLoad(t *testing.T) {
 	}
 
 	_, err = store.GetEnv("ENVSTORE_TEST_SURELY_UNSET")
-	if !os.IsNotExist(err) {
+	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("GetEnv after file removal: err = %v, want not-exist", err)
 	}
 }

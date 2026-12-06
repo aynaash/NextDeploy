@@ -229,8 +229,9 @@ const (
 	gib             = 1 << 30
 )
 
-// Format renders a human-readable report.
-func Format(writer io.Writer, rep *Report, topN int) {
+// Format renders a human-readable report. The report is built in memory and
+// written in one call, so a failed write is the only error.
+func Format(writer io.Writer, rep *Report, topN int) error {
 	if topN <= 0 {
 		topN = defaultTopN
 	}
@@ -239,8 +240,12 @@ func Format(writer io.Writer, rep *Report, topN int) {
 
 	renderReport(&out, rep, topN)
 
-	//nolint:errcheck // Format has no error result (exported API used by cli and daemon); nobody to report to.
-	_, _ = io.WriteString(writer, out.String())
+	_, err := io.WriteString(writer, out.String())
+	if err != nil {
+		return fmt.Errorf("write traffic report: %w", err)
+	}
+
+	return nil
 }
 
 // renderReport writes the whole text report into out.
@@ -423,12 +428,10 @@ func renderFooter(out *strings.Builder, rep *Report) {
 }
 
 // FormatLive renders one classified request for --follow.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func FormatLive(entry Entry, visitor Visitor, country string) string {
+func FormatLive(entry *Entry, visitor Visitor, country string) string {
 	return fmt.Sprintf("%s  %-3s %-13s %-22s %3d %-6s %-48s %6s  %s",
 		localClock(entry.Time, time.TimeOnly), orDash(country), visitor,
-		truncate(servedBy(attribute(&entry)), liveServedWidth), entry.Status, entry.Method,
+		truncate(servedBy(ClassifyServed(entry)), liveServedWidth), entry.Status, entry.Method,
 		truncate(entry.URI, liveURIWidth), fmtDur(entry.Duration), truncate(entry.UserAgent(), liveUAWidth))
 }
 

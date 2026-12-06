@@ -247,3 +247,36 @@ func TestNewLogsTrafficCmdFlags(t *testing.T) {
 		}
 	}
 }
+
+// A report that cannot be written (stdout closed, say) fails the command
+// instead of exiting 0 with nothing printed.
+func TestPrintTrafficReportWriteFailure(t *testing.T) {
+	var err error
+
+	_, stderr := captureCmdStreams(t, func() {
+		err = printTrafficReport(newCmdTestLogger(), logsTestFailWriter{}, `{"lines":1}`, logsTrafficDefaultTop)
+	})
+
+	wantExitCode(t, err, 1)
+
+	if !strings.Contains(stderr, "write traffic report") {
+		t.Errorf("stderr = %q, want the write error", stderr)
+	}
+}
+
+func TestPrintTrafficReportWritesReport(t *testing.T) {
+	var (
+		buf strings.Builder
+		err error
+	)
+
+	captureCmdStreams(t, func() {
+		err = printTrafficReport(newCmdTestLogger(), &buf, `{"lines":3}`, logsTrafficDefaultTop)
+	})
+
+	wantExitCode(t, err, 0)
+
+	if buf.Len() == 0 {
+		t.Error("nothing was written")
+	}
+}

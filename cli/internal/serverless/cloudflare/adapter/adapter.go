@@ -218,7 +218,7 @@ func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildSta
 	opts.OutDir = stagingDir
 	compileStart := time.Now()
 
-	bundle, err := nextcompile.Compile(ctx, opts)
+	bundle, err := nextcompile.Compile(ctx, &opts)
 	if err != nil {
 		return bundleOutput{}, fmt.Errorf("nextcompile: %w", err)
 	}
