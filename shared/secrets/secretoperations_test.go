@@ -309,7 +309,7 @@ func TestSecretManager_SetEncryptedSecret(t *testing.T) {
 		t.Fatalf("encrypted secret stored unexpectedly: %+v", stored)
 	}
 
-	err = mgr.SetEncryptedSecret("ENC_KEY", "other-123456")
+	err = mgr.SetEncryptedSecret("ENC_KEY", "other-123456") // gitleaks:allow (dummy test value)
 	if !errors.Is(err, ErrSecretAlreadyExists) {
 		t.Fatalf("duplicate SetEncryptedSecret = %v, want ErrSecretAlreadyExists", err)
 	}
