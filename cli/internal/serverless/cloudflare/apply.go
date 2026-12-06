@@ -8,6 +8,10 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
+// errApplyImmutableDrift is returned by Apply when the plan contains a change
+// that cannot be made in place (it would destroy data).
+var errApplyImmutableDrift = errors.New("immutable drift detected — resolve it before applying (see plan)")
+
 // Apply reconciles the declared IaC layer: it computes a read-only plan (the
 // diff), then provisions everything that is missing (create-if-absent),
 // returning the plan so the caller can report what was created / updated /
@@ -21,7 +25,11 @@ import (
 // schema exactly once.
 //
 // Apply stops on the first immutable drift (e.g. Vectorize dimension change),
-// surfacing it instead of silently destroying data.
+// surfacing it instead of silently destroying data. In that case it returns
+// the plan together with errApplyImmutableDrift so the caller can show the
+// drift and pick a drift-specific exit code. A provisioning failure returns no
+// plan: it is drift-free by then, so there is nothing more for the caller to
+// inspect.
 func (p *CloudflareProvider) Apply(ctx context.Context, cfg *config.NextDeployConfig) (*PlanResult, error) {
 	plan, err := p.Plan(ctx, cfg)
 	if err != nil {
@@ -29,11 +37,13 @@ func (p *CloudflareProvider) Apply(ctx context.Context, cfg *config.NextDeployCo
 	}
 
 	if plan.HasDrift() {
-		return plan, errors.New("immutable drift detected — resolve it before applying (see plan)")
+		// The plan is the error report: cli/cmd/apply.go checks HasDrift on it to exit with applyExitDrift.
+		return plan, errApplyImmutableDrift //nolint:nilnil // caller needs the drifting plan alongside the error
 	}
 
-	if err := p.ProvisionResources(ctx, cfg); err != nil {
-		return plan, fmt.Errorf("provision: %w", err)
+	err = p.ProvisionResources(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("provision: %w", err)
 	}
 
 	return plan, nil
