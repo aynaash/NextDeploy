@@ -1,0 +1,255 @@
+//go:build !windows
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/gofrs/flock"
+
+	"github.com/aynaash/nextdeploy/daemon/internal/daemon"
+)
+
+const (
+	rootLogDir   = "/var/log/nextdeployd"
+	rootLockPath = "/run/nextdeployd/nextdeployd.lock"
+	metricsAddr  = "127.0.0.1:6060"
+	logFileName  = "nextdeployd.log"
+	lockFileName = "nextdeployd.lock"
+	// privateDirPerm and privateFilePerm keep logs, locks and PID files
+	// readable only by the daemon's user (and group, for directories).
+	privateDirPerm  os.FileMode = 0o750
+	privateFilePerm os.FileMode = 0o600
+	foregroundFlag              = "--foreground"
+)
+
+// runDaemonCommand is `nextdeployd [--config ...] [--socket-path ...]
+// [--foreground]`: it re-executes itself detached unless --foreground is
+// set, in which case it runs the daemon in this process.
+func (c *cli) runDaemonCommand(ctx context.Context, args []string) error {
+	progName, flagArgs := "nextdeployd", []string(nil)
+	if len(args) > 0 {
+		progName, flagArgs = args[0], args[1:]
+	}
+
+	flagSet := newFlagSet(progName, c.stderr)
+	configPath := flagSet.String("config", c.defaultConfigPath(), "Path to config file")
+	foreground := flagSet.Bool("foreground", false, "Run in foreground")
+	socketPath := flagSet.String("socket-path", "",
+		"Override Unix socket path (default: /run/nextdeployd/nextdeployd.sock for root, "+
+			"~/.nextdeploy/daemon.sock for others)")
+
+	err := parseFlags(flagSet, flagArgs)
+	if err != nil {
+		return err
+	}
+
+	c.socketPathOverride = *socketPath
+
+	if !*foreground {
+		return c.daemonize(ctx, flagArgs)
+	}
+
+	return c.runDaemon(*configPath, *socketPath)
+}
+
+// defaultConfigPath is the daemon's --config default.
+func (c *cli) defaultConfigPath() string {
+	if c.euid == 0 {
+		return rootConfigPath
+	}
+
+	home, err := c.homeDir()
+	if err != nil {
+		return rootConfigPath
+	}
+
+	return home + "/" + userStateDir + "/config.json"
+}
+
+// logDir is where a detached daemon's stdout and stderr go.
+func (c *cli) logDir() string {
+	if c.euid == 0 {
+		return rootLogDir
+	}
+
+	home, err := c.homeDir()
+	if err != nil {
+		return rootLogDir
+	}
+
+	return home + "/" + userStateDir + "/log"
+}
+
+// daemonize starts a detached copy of this binary with --foreground=true and
+// the caller's other arguments, logging to logDir.
+func (c *cli) daemonize(ctx context.Context, args []string) (err error) {
+	execPath, err := c.executable()
+	if err != nil {
+		return c.fatal(err, "Error getting executable path: %v", err)
+	}
+
+	logDir := c.logDir()
+
+	err = os.MkdirAll(logDir, privateDirPerm)
+	if err != nil {
+		return c.fatal(err, "Error creating log directory: %v", err)
+	}
+
+	logFilePath := filepath.Join(logDir, logFileName)
+
+	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, privateFilePerm) // #nosec G304
+	if err != nil {
+		return c.fatal(err, "Error opening log file: %v", err)
+	}
+
+	// The child has its own copy of the descriptor; ours can close.
+	defer func() {
+		closeErr := logFile.Close()
+		if closeErr != nil && err == nil {
+			err = c.fatal(closeErr, "Error closing log file: %v", closeErr)
+		}
+	}()
+
+	pid, err := c.startDetached(ctx, execPath, daemonArgs(args), logFile)
+	if err != nil {
+		return c.fatal(err, "Error starting daemon: %v", err)
+	}
+
+	c.stdout.printf("Daemon started with PID %d\n", pid)
+	c.stdout.printf("Logs are being written to %s\n", logFilePath)
+
+	return nil
+}
+
+// daemonArgs is the child's argv: --foreground=true first, then every
+// argument except the caller's own --foreground flags.
+func daemonArgs(args []string) []string {
+	out := []string{foregroundFlag + "=true"}
+
+	for _, arg := range args {
+		if arg != foregroundFlag && !strings.HasPrefix(arg, foregroundFlag+"=") {
+			out = append(out, arg)
+		}
+	}
+
+	return out
+}
+
+// startDetached starts name in its own session with output to logFile and
+// returns its PID without waiting for it.
+func startDetached(ctx context.Context, name string, args []string, logFile *os.File) (int, error) {
+	// The daemon must outlive this process: never let ctx cancellation kill it.
+	// #nosec G204 G702 -- name is this binary's own path and args its own argv.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+
+	err := cmd.Start()
+	if err != nil {
+		return 0, fmt.Errorf("start %s: %w", name, err)
+	}
+
+	return cmd.Process.Pid, nil
+}
+
+// runDaemon holds the single-instance lock for as long as the daemon runs.
+func (c *cli) runDaemon(configPath, socketPath string) (err error) {
+	lock, err := acquireLock(c.lockPath(), c.pid)
+	if err != nil {
+		return c.fatal(err, "Lock error: %v", err)
+	}
+
+	defer func() {
+		unlockErr := lock.Unlock()
+		if unlockErr != nil && err == nil {
+			err = c.fatal(unlockErr, "Error releasing lock: %v", unlockErr)
+		}
+	}()
+
+	c.startMetrics(metricsAddr)
+
+	err = c.startDaemon(configPath, socketPath)
+	if err != nil {
+		// err reads "initializing daemon: ..." or "starting daemon: ...".
+		return c.fatal(err, "Error %v", err)
+	}
+
+	return nil
+}
+
+// startNextDeployDaemon builds the daemon and serves until it stops.
+func startNextDeployDaemon(configPath, socketPath string) error {
+	nd, err := daemon.NewNextDeployDaemon(configPath, socketPath)
+	if err != nil {
+		return fmt.Errorf("initializing daemon: %w", err)
+	}
+
+	err = nd.Start()
+	if err != nil {
+		return fmt.Errorf("starting daemon: %w", err)
+	}
+
+	return nil
+}
+
+// lockPath is the single-instance lock file for this user.
+func (c *cli) lockPath() string {
+	if c.euid == 0 {
+		return rootLockPath
+	}
+
+	// 1. Try XDG per-user runtime dir.
+	xdg := c.getenv("XDG_RUNTIME_DIR")
+	if xdg != "" {
+		return filepath.Join(xdg, lockFileName)
+	}
+
+	// 2. Try home dir.
+	home, err := c.homeDir()
+	if err == nil {
+		return filepath.Join(home, userStateDir, lockFileName)
+	}
+
+	// 3. Fallback to a UID-protected subdirectory in /tmp.
+	return filepath.Join(c.tempDir(), fmt.Sprintf("nextdeployd-%d", c.uid), lockFileName)
+}
+
+// acquireLock takes the single-instance lock at lockPath and writes pid next
+// to it. The caller must keep the returned lock and Unlock it on exit: once
+// it is unreachable the garbage collector may close its file, which silently
+// releases the lock and lets a second daemon start.
+func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
+	err := os.MkdirAll(filepath.Dir(lockPath), privateDirPerm) // #nosec G301 G703
+	if err != nil {
+		return nil, fmt.Errorf("create lock directory: %w", err)
+	}
+
+	fileLock := flock.New(lockPath)
+
+	locked, err := fileLock.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("error acquiring lock: %w", err)
+	}
+
+	if !locked {
+		return nil, errAlreadyRunning
+	}
+
+	pidPath := strings.TrimSuffix(lockPath, ".lock") + ".pid"
+
+	err = os.WriteFile(pidPath, fmt.Appendf(nil, "%d\n", pid), privateFilePerm) // #nosec G306 G703
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("error writing PID file: %w", err), fileLock.Unlock())
+	}
+
+	return fileLock, nil
+}
