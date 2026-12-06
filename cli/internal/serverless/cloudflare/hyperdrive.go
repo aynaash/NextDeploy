@@ -190,6 +190,8 @@ func hyperdriveCachingParam(
 // resolveSecretOrEnv returns the trimmed value of envName from the process
 // environment, falling back to NextDeploy's local/managed secrets. It returns
 // "" when envName is empty or the value is set nowhere.
+//
+//nolint:contextcheck // core.LoadLocalSecrets takes no ctx (core/secrets.go is outside this lint slice); follow-up: add a ctx variant.
 func resolveSecretOrEnv(envName string, cfg *config.NextDeployConfig) string {
 	if envName == "" {
 		return ""

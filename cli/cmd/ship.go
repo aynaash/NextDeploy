@@ -522,6 +522,8 @@ func (r *shipRun) checkArtifact(
 // "silent" bugs are the tool never saying what it was about to do — a reused
 // cached build on a dirty tree is exactly the state where config and artifact
 // diverge.
+//
+//nolint:contextcheck // git.IsDirty takes no ctx (shared/git is outside this lint slice); follow-up: add a ctx variant.
 func shipLogInputs(
 	log *shared.Logger, cfg *config.NextDeployConfig, result *buildflow.Result, target shipVPSTarget, tarball string,
 ) {
@@ -679,6 +681,8 @@ func (r *shipRun) recordEvent(event *agenttrace.HandoffEvent) {
 
 // traceOutcome records event and rewrites the takeover brief with status,
 // when an agent session is active. Best effort, like recordEvent.
+//
+//nolint:contextcheck // agenttrace.UpdateTakeoverBrief takes no ctx (shared/agenttrace is outside this lint slice); follow-up: add a ctx variant.
 func (r *shipRun) traceOutcome(event *agenttrace.HandoffEvent, status string, deployErr error) {
 	if !agenttrace.DetectHandoff(shipTraceDir) {
 		return

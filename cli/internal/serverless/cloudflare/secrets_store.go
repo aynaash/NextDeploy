@@ -175,6 +175,8 @@ func (p *CloudflareProvider) createSecretsStore(ctx context.Context, name string
 // secretsStoreBatch resolves every declared secret (secret name → env var
 // name) to its value: the process environment first, then the project's
 // local secret sources. Every value is registered for log redaction.
+//
+//nolint:contextcheck // core.LoadLocalSecrets takes no ctx (core/secrets.go is outside this lint slice); follow-up: add a ctx variant.
 func (p *CloudflareProvider) secretsStoreBatch(
 	cfg *config.NextDeployConfig, decl *config.CFSecretsStoreResource,
 ) ([]secretsStoreSecret, error) {

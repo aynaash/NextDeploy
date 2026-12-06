@@ -306,7 +306,7 @@ func logPackageSplit(log *shared.Logger, target string, pkgResult *packaging.Pac
 // then folded into the script upload as secret_text bindings during
 // DeployCompute. This avoids the per-secret PUT rate limit (CF error 10013).
 func pushSecrets(ctx context.Context, provider Provider, cfg *config.NextDeployConfig, log *shared.Logger) error {
-	appSecrets, err := core.LoadLocalSecrets(cfg)
+	appSecrets, err := core.LoadLocalSecrets(cfg) //nolint:contextcheck // core.LoadLocalSecrets takes no ctx (core/secrets.go is outside this lint slice).
 	if err != nil {
 		// Only tolerable when nothing was declared. If the project references
 		// secret sources, a load failure must abort — shipping an empty set

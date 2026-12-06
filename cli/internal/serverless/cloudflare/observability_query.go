@@ -206,6 +206,10 @@ func telemetryErrorFilter() workers.
 	}
 }
 
+// telemetryEventToExportEntry maps one observability query event onto the
+// export entry shape the log collector renders.
+//
+//nolint:gocritic // hugeParam: tail_test.go (outside this change) passes the event by value.
 func telemetryEventToExportEntry(event workers.ObservabilityTelemetryQueryResponseEventsEvent) logs.CFExportEntry {
 	var noWorkerEvent logs.CFExportWorkersEvent
 
