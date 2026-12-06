@@ -668,3 +668,40 @@ func TestLookupStoredConfigHash(t *testing.T) {
 		t.Errorf("same name, other kind: got %q, want empty", got)
 	}
 }
+
+// The fingerprint covers the database password and is synced to R2 with
+// cfstate, so it must be a slow argon2id hash, salted per database, that
+// never contains the password and still detects a password change.
+func TestHashHyperdriveConfig_ProtectsThePassword(t *testing.T) {
+	t.Parallel()
+
+	origin := hyperdriveOrigin{scheme: "postgres", host: "db.example.com", port: 5432, user: "app", password: "hunter2", database: "shop"}
+
+	first := hashHyperdriveConfig(&origin, "", nil)
+	if !strings.HasPrefix(first, hyperdriveHashPrefix) || len(first) != len(hyperdriveHashPrefix)+2*hyperdriveHashLen {
+		t.Fatalf("hash = %q, want %s followed by %d hex bytes", first, hyperdriveHashPrefix, hyperdriveHashLen)
+	}
+
+	if again := hashHyperdriveConfig(&origin, "", nil); again != first {
+		t.Errorf("not deterministic: %q then %q", first, again)
+	}
+
+	if strings.Contains(first, origin.password) {
+		t.Errorf("hash %q contains the password", first)
+	}
+
+	changedPassword := origin
+	changedPassword.password = "hunter3"
+
+	if hashHyperdriveConfig(&changedPassword, "", nil) == first {
+		t.Error("a password change must change the fingerprint")
+	}
+
+	// Same password on another database: the salt differs, so the hashes do.
+	otherDatabase := origin
+	otherDatabase.database = "billing"
+
+	if hashHyperdriveConfig(&otherDatabase, "", nil) == first {
+		t.Error("two databases with one password must not share a fingerprint")
+	}
+}

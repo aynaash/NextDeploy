@@ -2,7 +2,6 @@ package cloudflare
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/crypto/argon2"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -212,8 +213,22 @@ func resolveSecretOrEnv(ctx context.Context, envName string, cfg *config.NextDep
 	return strings.TrimSpace(localSecrets[envName])
 }
 
+// Hyperdrive fingerprints use argon2id. The fingerprint covers the database
+// password and is stored in cfstate (synced to R2), so a fast hash like
+// SHA-256 would let anyone holding the state brute-force the password
+// offline. argon2id makes each guess cost hyperdriveHashMemoryKiB of memory.
+const (
+	hyperdriveHashPrefix    = "argon2id:"
+	hyperdriveHashTime      = 1
+	hyperdriveHashMemoryKiB = 64 * 1024
+	hyperdriveHashThreads   = 4
+	hyperdriveHashLen       = 32
+)
+
 // hashHyperdriveConfig fingerprints every field that, when changed, needs the
-// remote config updated.
+// remote config updated. It is deterministic so plan can compare it with the
+// stored one. The non-secret origin fields salt it, so one precomputed table
+// can't serve every NextDeploy user.
 func hashHyperdriveConfig(origin *hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
 	payload := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s",
 		origin.scheme, origin.host, origin.port, origin.user, origin.password, origin.database, accessClientID)
@@ -221,9 +236,13 @@ func hashHyperdriveConfig(origin *hyperdriveOrigin, accessClientID string, cachi
 		payload += fmt.Sprintf("|%v|%d|%d", caching.Disabled, caching.MaxAge, caching.StaleWhileRevalidate)
 	}
 
-	sum := sha256.Sum256([]byte(payload))
+	salt := fmt.Sprintf("nextdeploy-hyperdrive-v1|%s|%s|%d|%s|%s",
+		origin.scheme, origin.host, origin.port, origin.user, origin.database)
 
-	return hex.EncodeToString(sum[:])
+	sum := argon2.IDKey([]byte(payload), []byte(salt),
+		hyperdriveHashTime, hyperdriveHashMemoryKiB, hyperdriveHashThreads, hyperdriveHashLen)
+
+	return hyperdriveHashPrefix + hex.EncodeToString(sum)
 }
 
 // computeHyperdriveConfigHash returns the fingerprint plan compares against the
