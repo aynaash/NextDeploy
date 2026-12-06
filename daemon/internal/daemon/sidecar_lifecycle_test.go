@@ -16,8 +16,9 @@ import (
 )
 
 // newSidecarLifecycleFixture builds a handler over a release with a
-// prerendered index page and a Node.js stand-in that echoes "node".
-func newSidecarLifecycleFixture(t *testing.T, basePath string, imageOptimization bool) (*SidecarHandler, *synchronizedBuffer) {
+// prerendered index page, image optimization off, and a Node.js stand-in
+// that echoes "node".
+func newSidecarLifecycleFixture(t *testing.T, basePath string) (*SidecarHandler, *synchronizedBuffer) {
 	t.Helper()
 
 	release := t.TempDir()
@@ -32,6 +33,9 @@ func newSidecarLifecycleFixture(t *testing.T, basePath string, imageOptimization
 
 	meta := sidecarTestMeta(".next")
 	meta.BasePath = basePath
+	// Image optimization is off so /_next/image requests show the
+	// image-disabled fallback.
+	imageOptimization := false
 	meta.GoSidecar.ImageOptimization = &imageOptimization
 
 	handler, err := NewSidecarHandler(release, "", filepath.Join(t.TempDir(), "cache"), testHTTPPort(t, node), meta)
@@ -48,7 +52,7 @@ func newSidecarLifecycleFixture(t *testing.T, basePath string, imageOptimization
 }
 
 func TestSidecarServeHTTPRoutesByBasePathAndRequestShape(t *testing.T) {
-	handler, _ := newSidecarLifecycleFixture(t, "/docs/", false)
+	handler, _ := newSidecarLifecycleFixture(t, "/docs/")
 
 	if handler.basePath != "/docs" || handler.sharedStatic != filepath.Join(handler.distDir, "static") {
 		t.Fatalf("basePath = %q, sharedStatic = %q", handler.basePath, handler.sharedStatic)
@@ -86,7 +90,7 @@ func TestSidecarServeHTTPRoutesByBasePathAndRequestShape(t *testing.T) {
 }
 
 func TestSidecarHealthCheckIsNotCounted(t *testing.T) {
-	handler, _ := newSidecarLifecycleFixture(t, "", false)
+	handler, _ := newSidecarLifecycleFixture(t, "")
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, newSidecarFixtureRequest(t, http.MethodGet, sidecarHealthURI))
@@ -101,7 +105,7 @@ func TestSidecarHealthCheckIsNotCounted(t *testing.T) {
 }
 
 func TestSidecarLogsStatsEveryIntervalAndOnClose(t *testing.T) {
-	handler, logs := newSidecarLifecycleFixture(t, "", false)
+	handler, logs := newSidecarLifecycleFixture(t, "")
 	handler.stats.requests.Store(sidecarStatsLogInterval - 1)
 
 	handler.ServeHTTP(httptest.NewRecorder(), newSidecarFixtureRequest(t, http.MethodGet, "/"))
@@ -119,7 +123,7 @@ func TestSidecarLogsStatsEveryIntervalAndOnClose(t *testing.T) {
 }
 
 func TestSidecarCloseStopsRevalidationsAndCancelsInFlightRequests(t *testing.T) {
-	handler, _ := newSidecarLifecycleFixture(t, "", false)
+	handler, _ := newSidecarLifecycleFixture(t, "")
 
 	bound, release := handler.bindRequestToHandlerLifetime(newSidecarFixtureRequest(t, http.MethodGet, "/"))
 	defer release()
@@ -242,9 +246,9 @@ func TestReadWithinRoot(t *testing.T) {
 		"missing file": {root: root, relative: "missing.html", wantErr: os.ErrNotExist},
 		"missing root": {root: filepath.Join(root, "nope"), relative: "page.html", wantErr: os.ErrNotExist},
 	} {
-		_, err := readWithinRoot(test.root, test.relative)
-		if !errors.Is(err, test.wantErr) {
-			t.Errorf("%s: err = %v, want %v", name, err, test.wantErr)
+		_, readErr := readWithinRoot(test.root, test.relative)
+		if !errors.Is(readErr, test.wantErr) {
+			t.Errorf("%s: err = %v, want %v", name, readErr, test.wantErr)
 		}
 	}
 }
