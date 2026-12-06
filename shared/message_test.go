@@ -19,7 +19,9 @@ func TestEncryptDecryptMessage_RoundTrip(t *testing.T) {
 	}
 
 	var envelope SecureMessage
-	if err := json.Unmarshal(data, &envelope); err != nil {
+
+	err = json.Unmarshal(data, &envelope)
+	if err != nil {
 		t.Fatalf("envelope is not JSON: %v", err)
 	}
 
@@ -38,17 +40,19 @@ func TestEncryptDecryptMessage_RoundTrip(t *testing.T) {
 }
 
 func TestEncryptMessage_Errors(t *testing.T) {
-	if _, err := EncryptMessage(testMessageKey(), 1, make(chan int)); err == nil {
+	_, err := EncryptMessage(testMessageKey(), 1, make(chan int))
+	if err == nil {
 		t.Fatal("expected marshal error for a channel payload")
 	}
 
-	if _, err := EncryptMessage([]byte("short"), 1, "x"); err == nil {
+	_, err = EncryptMessage([]byte("short"), 1, "x")
+	if err == nil {
 		t.Fatal("expected cipher error for a bad key")
 	}
 }
 
-// sealedMessage returns a valid encrypted envelope stamped at ts.
-func sealedMessage(t *testing.T, ts time.Time) SecureMessage {
+// sealedMessage returns a valid encrypted envelope stamped at stamp.
+func sealedMessage(t *testing.T, stamp time.Time) SecureMessage {
 	t.Helper()
 
 	data, err := EncryptMessage(testMessageKey(), 7, "payload")
@@ -57,11 +61,13 @@ func sealedMessage(t *testing.T, ts time.Time) SecureMessage {
 	}
 
 	var msg SecureMessage
-	if err := json.Unmarshal(data, &msg); err != nil {
+
+	err = json.Unmarshal(data, &msg)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	msg.Timestamp = ts.Unix()
+	msg.Timestamp = stamp.Unix()
 
 	return msg
 }
@@ -95,24 +101,24 @@ func TestDecryptMessageAt(t *testing.T) {
 		wantErr bool
 		wantIs  error
 	}{
-		{name: "fresh", key: testMessageKey(), data: encode(&fresh)},
-		{name: "exactly max age", key: testMessageKey(), data: encode(&edge)},
+		{name: "fresh", key: testMessageKey(), data: encode(&fresh), wantErr: false, wantIs: nil},
+		{name: "exactly max age", key: testMessageKey(), data: encode(&edge), wantErr: false, wantIs: nil},
 		{name: "too old", key: testMessageKey(), data: encode(&stale), wantErr: true, wantIs: errMessageTooOld},
-		{name: "not json", key: testMessageKey(), data: []byte("nope"), wantErr: true},
-		{name: "bad key", key: []byte("short"), data: encode(&fresh), wantErr: true},
+		{name: "not json", key: testMessageKey(), data: []byte("nope"), wantErr: true, wantIs: nil},
+		{name: "bad key", key: []byte("short"), data: encode(&fresh), wantErr: true, wantIs: nil},
 		{name: "bad nonce length", key: testMessageKey(), data: encode(&badIV), wantErr: true, wantIs: errBadNonceLength},
-		{name: "tampered tag", key: testMessageKey(), data: encode(&badTag), wantErr: true},
+		{name: "tampered tag", key: testMessageKey(), data: encode(&badTag), wantErr: true, wantIs: nil},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			plaintext, seq, err := decryptMessageAt(tc.key, tc.data, now)
-			if tc.wantErr {
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plaintext, seq, err := decryptMessageAt(test.key, test.data, now)
+			if test.wantErr {
 				if err == nil {
 					t.Fatal("expected an error")
 				}
 
-				if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
-					t.Fatalf("got %v, want %v", err, tc.wantIs)
+				if test.wantIs != nil && !errors.Is(err, test.wantIs) {
+					t.Fatalf("got %v, want %v", err, test.wantIs)
 				}
 
 				return

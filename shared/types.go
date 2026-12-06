@@ -65,7 +65,7 @@ type StatusPayload struct {
 	Load    SystemLoad     `json:"load"`
 }
 
-// SystemLoad is CPU, memory and disk utilisation.
+// SystemLoad is CPU, memory and disk utilization.
 type SystemLoad struct {
 	CPU    float64 `json:"cpu"`
 	Memory float64 `json:"memory"`
@@ -105,10 +105,14 @@ func NewCommandMessage(agentID string, command CommandPayload) (AgentMessage, er
 	}
 
 	return AgentMessage{
+		Source:    "",
+		Target:    "",
 		Type:      TypeCommand,
+		Payload:   payload,
 		Timestamp: GetCurrentTimestamp(),
 		AgentID:   agentID,
-		Payload:   payload,
+		Signature: "",
+		Context:   nil,
 	}, nil
 }
 
@@ -120,10 +124,14 @@ func NewStatusMessage(agentID string, status StatusPayload) (AgentMessage, error
 	}
 
 	return AgentMessage{
+		Source:    "",
+		Target:    "",
 		Type:      TypeStatus,
+		Payload:   payload,
 		Timestamp: GetCurrentTimestamp(),
 		AgentID:   agentID,
-		Payload:   payload,
+		Signature: "",
+		Context:   nil,
 	}, nil
 }
 
@@ -207,6 +215,9 @@ type EnvFile struct {
 	Raw       []byte
 }
 
+// envLineParts is the number of pieces a KEY=VALUE line splits into.
+const envLineParts = 2
+
 // ParseEnvFile parses KEY=VALUE lines, skipping blank lines and # comments.
 // Lines without "=" or with an empty key or value are an error.
 func ParseEnvFile(content []byte) (*EnvFile, error) {
@@ -218,8 +229,8 @@ func ParseEnvFile(content []byte) (*EnvFile, error) {
 			continue
 		}
 
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
+		parts := strings.SplitN(line, "=", envLineParts)
+		if len(parts) != envLineParts {
 			SharedLogger.Error("Invalid line in .env file: %s", line)
 
 			return nil, fmt.Errorf("%w: %s", errInvalidEnvLine, line)

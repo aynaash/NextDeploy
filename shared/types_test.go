@@ -8,12 +8,12 @@ import (
 )
 
 func TestGetCurrentTimestamp(t *testing.T) {
-	before := time.Now().Unix()
+	beforeSec := time.Now().Unix()
 	got := GetCurrentTimestamp()
 
-	after := time.Now().Unix()
-	if got < before || got > after {
-		t.Fatalf("timestamp %d not in [%d, %d]", got, before, after)
+	afterSec := time.Now().Unix()
+	if got < beforeSec || got > afterSec {
+		t.Fatalf("timestamp %d not in [%d, %d]", got, beforeSec, afterSec)
 	}
 }
 
@@ -25,12 +25,15 @@ func TestNewCommandMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if msg.Type != TypeCommand || msg.AgentID != "agent-9" || msg.Timestamp == 0 {
+	if msg.Type != TypeCommand || msg.AgentID != "agent-9" || msg.Timestamp == 0 ||
+		msg.Source != "" || msg.Target != "" || msg.Signature != "" || msg.Context != nil {
 		t.Fatalf("unexpected message: %+v", msg)
 	}
 
 	var decoded CommandPayload
-	if err := json.Unmarshal(msg.Payload, &decoded); err != nil {
+
+	err = json.Unmarshal(msg.Payload, &decoded)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -39,7 +42,9 @@ func TestNewCommandMessage(t *testing.T) {
 	}
 
 	bad := CommandPayload{Name: "x", Args: nil, ID: "y", Meta: make(chan int)}
-	if _, err := NewCommandMessage("a", bad); err == nil {
+
+	_, err = NewCommandMessage("a", bad)
+	if err == nil {
 		t.Fatal("expected marshal error")
 	}
 }
@@ -65,8 +70,14 @@ func TestNewStatusMessage(t *testing.T) {
 		t.Fatalf("payload = %s, want %s", msg.Payload, want)
 	}
 
-	bad := StatusPayload{Status: "x", Metrics: map[string]any{"c": make(chan int)}, Load: SystemLoad{}}
-	if _, err := NewStatusMessage("a", bad); err == nil {
+	bad := StatusPayload{
+		Status:  "x",
+		Metrics: map[string]any{"c": make(chan int)},
+		Load:    SystemLoad{CPU: 0, Memory: 0, Disk: 0},
+	}
+
+	_, err = NewStatusMessage("a", bad)
+	if err == nil {
 		t.Fatal("expected marshal error")
 	}
 }
@@ -83,37 +94,42 @@ func TestParseEnvFile(t *testing.T) {
 			name:    "valid with comments and blanks",
 			content: "# comment\nFOO=bar\n\n BAZ = qux \nURL=http://x/?a=b\n",
 			want:    map[string]string{"FOO": "bar", "BAZ": "qux", "URL": "http://x/?a=b"},
+			wantIs:  nil,
+			wantErr: "",
 		},
-		{name: "empty", content: "", want: map[string]string{}},
+		{name: "empty", content: "", want: map[string]string{}, wantIs: nil, wantErr: ""},
 		{
 			name:    "missing equals",
 			content: "FOO\n",
+			want:    nil,
 			wantIs:  errInvalidEnvLine,
 			wantErr: "invalid line in .env file: FOO",
 		},
 		{
 			name:    "empty value",
 			content: "FOO=\n",
+			want:    nil,
 			wantIs:  errEmptyEnvKeyOrValue,
 			wantErr: "empty key or value in .env file: FOO=",
 		},
 		{
 			name:    "empty key",
 			content: " =bar\n",
+			want:    nil,
 			wantIs:  errEmptyEnvKeyOrValue,
 			wantErr: "empty key or value in .env file:  =bar",
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := ParseEnvFile([]byte(tc.content))
-			if tc.wantIs != nil {
-				if !errors.Is(err, tc.wantIs) {
-					t.Fatalf("got %v, want %v", err, tc.wantIs)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ParseEnvFile([]byte(test.content))
+			if test.wantIs != nil {
+				if !errors.Is(err, test.wantIs) {
+					t.Fatalf("got %v, want %v", err, test.wantIs)
 				}
 
-				if err.Error() != tc.wantErr {
-					t.Fatalf("error text = %q, want %q", err.Error(), tc.wantErr)
+				if err.Error() != test.wantErr {
+					t.Fatalf("error text = %q, want %q", err.Error(), test.wantErr)
 				}
 
 				return
@@ -123,15 +139,15 @@ func TestParseEnvFile(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			if string(got.Raw) != tc.content {
+			if string(got.Raw) != test.content {
 				t.Fatalf("Raw = %q", got.Raw)
 			}
 
-			if len(got.Variables) != len(tc.want) {
-				t.Fatalf("variables = %v, want %v", got.Variables, tc.want)
+			if len(got.Variables) != len(test.want) {
+				t.Fatalf("variables = %v, want %v", got.Variables, test.want)
 			}
 
-			for key, value := range tc.want {
+			for key, value := range test.want {
 				if got.Variables[key] != value {
 					t.Fatalf("%s = %q, want %q", key, got.Variables[key], value)
 				}
