@@ -41,7 +41,7 @@ func (ch *CommandHandler) handleStatus(args map[string]any) wire.Response {
 
 	serviceName, err := ch.findActiveService(appName)
 	if err != nil {
-		return undeployedStatusResponse(appName)
+		return ch.undeployedStatusResponse(appName)
 	}
 
 	out, err := ch.processManager.runCommand(context.Background(), resolveTool("systemctl"),
@@ -134,8 +134,8 @@ func statusFailureResponse(message string) wire.Response {
 
 // undeployedStatusResponse tells "destroyed" (no app directory) apart from
 // "never deployed" when an app has no systemd unit.
-func undeployedStatusResponse(appName string) wire.Response {
-	_, statErr := os.Stat(filepath.Join(appsDir, appName))
+func (ch *CommandHandler) undeployedStatusResponse(appName string) wire.Response {
+	_, statErr := os.Stat(filepath.Join(ch.dirs().apps, appName))
 	if os.IsNotExist(statErr) {
 		return wire.Response{
 			Success: true,

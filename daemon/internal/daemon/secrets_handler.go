@@ -115,7 +115,7 @@ func (ch *CommandHandler) renderEnvFile(appName, dir string, extra map[string]st
 }
 
 func (ch *CommandHandler) syncAppSecrets(appName string) error {
-	currentLink := filepath.Join(appsDir, appName, "current")
+	currentLink := filepath.Join(ch.dirs().apps, appName, "current")
 
 	_, err := os.Stat(currentLink)
 	if os.IsNotExist(err) {

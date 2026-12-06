@@ -70,10 +70,8 @@ func TestHandleStatusFailures(t *testing.T) {
 }
 
 func TestHandleStatusWithoutUnits(t *testing.T) {
-	root := t.TempDir()
-	setPath(t, &appsDir, filepath.Join(root, "apps"))
-
 	handler := newStatusFixtureHandler(t, newFakeProcessCommandRunner(nil))
+	handler.paths = sandboxPaths(t.TempDir())
 
 	resp := handler.handleStatus(map[string]any{"appName": "shop"})
 
@@ -82,7 +80,7 @@ func TestHandleStatusWithoutUnits(t *testing.T) {
 		t.Fatalf("destroyed app status = %+v", resp)
 	}
 
-	mustMkdirSidecarFixture(t, filepath.Join(appsDir, "shop"))
+	mustMkdirSidecarFixture(t, filepath.Join(handler.paths.apps, "shop"))
 
 	resp = handler.handleStatus(map[string]any{"appName": "shop"})
 	if resp.Success || !strings.Contains(resp.Message, "has not been deployed yet") {

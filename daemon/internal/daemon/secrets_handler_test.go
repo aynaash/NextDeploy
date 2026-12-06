@@ -20,25 +20,15 @@ func newSecretsTestHandler(t *testing.T) *CommandHandler {
 	return secretsTestHandlerAt(t.TempDir())
 }
 
-// secretsTestHandlerAt returns a handler whose secret store is dir.
+// secretsTestHandlerAt returns a handler whose secret store is dir. Its other
+// directories sit under dir too and do not exist, so secret syncs find no
+// deployed release and never reach systemd.
 func secretsTestHandlerAt(dir string) *CommandHandler {
 	handler := new(CommandHandler)
 	handler.secretsDir = dir
+	handler.paths = sandboxPaths(dir)
 
 	return handler
-}
-
-// withTempAppsDirForSecrets points appsDir at an empty temp dir so secret
-// syncs find no deployed release and never reach systemd.
-func withTempAppsDirForSecrets(t *testing.T) string {
-	t.Helper()
-
-	orig := appsDir
-	appsDir = t.TempDir()
-
-	t.Cleanup(func() { appsDir = orig })
-
-	return appsDir
 }
 
 func readSecretsTestFile(t *testing.T, path string) string {
@@ -254,8 +244,6 @@ func TestFormatEnvFileSortsKeys(t *testing.T) {
 }
 
 func TestHandleSecretsLifecycle(t *testing.T) {
-	withTempAppsDirForSecrets(t)
-
 	handler := newSecretsTestHandler(t)
 
 	steps := []struct {
@@ -318,8 +306,6 @@ func TestHandleSecretsLifecycle(t *testing.T) {
 }
 
 func TestHandleSecretsRejectsBadArguments(t *testing.T) {
-	withTempAppsDirForSecrets(t)
-
 	handler := newSecretsTestHandler(t)
 
 	tests := []struct {
@@ -361,7 +347,6 @@ func TestHandleSecretsRejectsBadArguments(t *testing.T) {
 
 func TestHandleSecretsCorruptStore(t *testing.T) {
 	dir := t.TempDir()
-	withTempAppsDirForSecrets(t)
 
 	err := os.WriteFile(filepath.Join(dir, "app.json"), []byte("{bad"), 0o600)
 	if err != nil {
@@ -385,7 +370,6 @@ func TestHandleSecretsCorruptStore(t *testing.T) {
 
 func TestHandleSecretsSaveFailure(t *testing.T) {
 	dir := t.TempDir()
-	withTempAppsDirForSecrets(t)
 
 	// A dangling symlink reads as "no store yet", but writing through it
 	// fails because the target's directory does not exist.
@@ -405,7 +389,8 @@ func TestHandleSecretsSaveFailure(t *testing.T) {
 }
 
 func TestSetSecretReportsSyncFailure(t *testing.T) {
-	apps := withTempAppsDirForSecrets(t)
+	handler := newSecretsTestHandler(t)
+	apps := handler.paths.apps
 
 	release := filepath.Join(apps, "app", "releases", "r1")
 
@@ -419,7 +404,6 @@ func TestSetSecretReportsSyncFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := newSecretsTestHandler(t)
 	handler.processManager = new(ProcessManager)
 	handler.processManager.systemdDir = t.TempDir() // no units → no active service.
 

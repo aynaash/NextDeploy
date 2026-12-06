@@ -59,7 +59,7 @@ type managedSidecar struct {
 
 // NewSidecarManager returns a manager over the daemon's apps directory.
 func NewSidecarManager() *SidecarManager {
-	return newSidecarManagerAt(appsDir)
+	return newSidecarManagerAt(defaultAppsDir)
 }
 
 // newSidecarManagerAt returns a manager over appsRoot; tests pass a temp dir.

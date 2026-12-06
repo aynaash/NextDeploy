@@ -117,15 +117,32 @@ var (
 	errSharedStaticMissing           = errors.New("shared static directory does not exist")
 )
 
-// These are vars (not consts) so tests can point them at temp dirs. Nothing
-// else assigns them.
-var (
-	appsDir    = "/opt/nextdeploy/apps"    //nolint:gochecknoglobals // test seam, see above.
-	uploadsDir = "/opt/nextdeploy/uploads" //nolint:gochecknoglobals // test seam, see above.
-	workTmpDir = "/opt/nextdeploy/tmp"     //nolint:gochecknoglobals // test seam, see above.
-	// containerLogDir is a legacy log location destroy still sweeps.
-	containerLogDir = "/var/log/containers" //nolint:gochecknoglobals // test seam, see above.
+// The server directories the handler works in.
+const (
+	defaultAppsDir    = "/opt/nextdeploy/apps"
+	defaultUploadsDir = "/opt/nextdeploy/uploads"
+	defaultWorkTmpDir = "/opt/nextdeploy/tmp"
+	// defaultContainerLogDir is a legacy log location destroy still sweeps.
+	defaultContainerLogDir = "/var/log/containers"
 )
+
+// daemonPaths are the directories a CommandHandler reads and writes. Tests
+// point them at a temp tree; production uses defaultDaemonPaths.
+type daemonPaths struct {
+	apps          string
+	uploads       string
+	workTmp       string
+	containerLogs string
+}
+
+func defaultDaemonPaths() *daemonPaths {
+	return &daemonPaths{
+		apps:          defaultAppsDir,
+		uploads:       defaultUploadsDir,
+		workTmp:       defaultWorkTmpDir,
+		containerLogs: defaultContainerLogDir,
+	}
+}
 
 // CommandHandler authorizes daemon commands and runs them: ship, rollback,
 // destroy, stop, secrets, status and logs, plus daemon lifecycle commands.
@@ -139,6 +156,9 @@ type CommandHandler struct {
 	rateLimiter    *RateLimiter
 	replayGuard    *ReplayGuard
 	deployLocks    *appLocker
+	// paths are the server directories the handler works in. Nil means
+	// defaultDaemonPaths.
+	paths *daemonPaths
 	// secretsDir is the per-app secret store. Empty means defaultSecretsDir;
 	// tests point it at a temp dir.
 	secretsDir string
@@ -185,17 +205,19 @@ func (a *appLocker) tryAcquire(app string) (release func(), ok bool) {
 func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 	auditPath := filepath.Join(cfg.LogDir, "audit.log")
 	rate, burst := commandRateLimits(cfg)
+	paths := defaultDaemonPaths()
 
 	return &CommandHandler{
 		config:         cfg,
 		caddyManager:   NewCaddyManager(),
 		processManager: NewProcessManager(),
-		sidecarManager: NewSidecarManager(),
+		sidecarManager: newSidecarManagerAt(paths.apps),
 		stateManager:   NewStateManager(defaultStatePath(os.Geteuid())),
 		auditLogger:    NewAuditLogger(auditPath),
 		rateLimiter:    NewRateLimiter(rate, burst),
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
+		paths:          paths,
 		secretsDir:     defaultSecretsDir,
 		selfUpdate:     updater.SelfUpdateDaemon,
 	}
@@ -238,7 +260,7 @@ func defaultStatePath(euid int) string {
 // Caddy routing for every app whose active release has the sidecar enabled.
 // A failure for one app is collected and does not stop the others.
 func (ch *CommandHandler) RestoreSidecars() error {
-	apps, err := os.ReadDir(appsDir)
+	apps, err := os.ReadDir(ch.dirs().apps)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -387,7 +409,7 @@ func (ch *CommandHandler) reloadRestoredSidecarCaddy() error {
 // reports whether a Caddy fragment was written. An app with no active release,
 // or with the sidecar off, returns (false, nil).
 func (ch *CommandHandler) restoreAppSidecar(appName string) (changed bool, err error) {
-	appDir := filepath.Join(appsDir, appName)
+	appDir := filepath.Join(ch.dirs().apps, appName)
 
 	releaseDir, meta, err := activeSidecarRelease(appDir)
 	if err != nil || meta == nil {
@@ -461,7 +483,7 @@ func (ch *CommandHandler) restoreSidecarRouting(
 		})
 	}
 
-	sharedStaticDir := filepath.Join(appsDir, appName, "shared_static")
+	sharedStaticDir := filepath.Join(ch.dirs().apps, appName, "shared_static")
 
 	sidecarPort, upsertErr := ch.sidecarManager.Upsert(appName, releaseDir, sharedStaticDir, nodePort, meta)
 	if upsertErr != nil {
@@ -797,10 +819,10 @@ func installRelease(tmpDir, releaseDir string) error {
 	return nil
 }
 
-// unpackUpload checks that the "tarball" arg is a file inside uploadsDir, then
-// extracts it into a fresh directory under workTmpDir. The caller must remove
+// unpackUpload checks that the "tarball" arg is a file inside the uploads dir, then
+// extracts it into a fresh directory under the work tmp dir. The caller must remove
 // tmpDir. If extraction fails, unpackUpload removes it itself.
-func unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
+func (ch *CommandHandler) unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
 	tarballPath, present := StringArg(args, "tarball")
 	if !present {
 		return "", "", errMissingTarballArg
@@ -808,20 +830,20 @@ func unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
 	// Require the separator: a bare prefix check would also accept a sibling
 	// directory such as /opt/nextdeploy/uploads-other.
 	tarballPath = filepath.Clean(tarballPath)
-	if !strings.HasPrefix(tarballPath, uploadsDir+string(filepath.Separator)) {
+	if !strings.HasPrefix(tarballPath, ch.dirs().uploads+string(filepath.Separator)) {
 		return "", "", errTarballOutsideUploads
 	}
 
 	log.Printf("[ship] Starting deployment from: %s", tarballPath)
 
-	err = os.MkdirAll(workTmpDir, releaseDirMode)
+	err = os.MkdirAll(ch.dirs().workTmp, releaseDirMode)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to ensure tmp dir: %w", err)
 	}
 
-	tmpDir, err = os.MkdirTemp(workTmpDir, "unpack-*")
+	tmpDir, err = os.MkdirTemp(ch.dirs().workTmp, "unpack-*")
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create temp dir in %s: %w", workTmpDir, err)
+		return "", "", fmt.Errorf("failed to create temp dir in %s: %w", ch.dirs().workTmp, err)
 	}
 
 	log.Printf("[ship] Extracting to %s...", tmpDir)
@@ -839,7 +861,7 @@ func unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
 func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
 	ch.selfUpdateInBackground()
 
-	tarballPath, tmpDir, err := unpackUpload(args)
+	tarballPath, tmpDir, err := ch.unpackUpload(args)
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
@@ -882,14 +904,14 @@ func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
 
 	releaseID := newShipReleaseID(time.Now(), meta.GitCommit)
 
-	releaseDir, err := placeShipRelease(appName, releaseID, tmpDir)
+	releaseDir, err := ch.placeShipRelease(appName, releaseID, tmpDir)
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
 
 	cleanupTmp = false
 
-	fingerprintShipRelease(hostsec.DefaultIntegrityDir, appName, releaseID, releaseDir)
+	ch.fingerprintShipRelease(hostsec.DefaultIntegrityDir, appName, releaseID, releaseDir)
 
 	dopplerToken, _ := StringArg(args, "dopplerToken")
 
@@ -911,8 +933,8 @@ func newShipReleaseID(deployedAt time.Time, gitCommit string) string {
 // placeShipRelease moves the unpacked upload in tmpDir to the app's releases
 // directory and fixes ownership and permissions. It returns the release
 // directory. On error, tmpDir may still exist and is the caller's to remove.
-func placeShipRelease(appName, releaseID, tmpDir string) (string, error) {
-	releaseDir := filepath.Join(appsDir, appName, "releases", releaseID)
+func (ch *CommandHandler) placeShipRelease(appName, releaseID, tmpDir string) (string, error) {
+	releaseDir := filepath.Join(ch.dirs().apps, appName, "releases", releaseID)
 
 	// #nosec G301 G703
 	err := os.MkdirAll(filepath.Dir(releaseDir), releaseDirMode)
@@ -921,7 +943,7 @@ func placeShipRelease(appName, releaseID, tmpDir string) (string, error) {
 	}
 
 	// Ensure the app directory is owned by nextdeploy.
-	ensureDirPermissions(filepath.Join(appsDir, appName))
+	ensureDirPermissions(filepath.Join(ch.dirs().apps, appName))
 
 	log.Printf("[ship] Moving %s -> %s", tmpDir, releaseDir)
 
@@ -941,8 +963,8 @@ func placeShipRelease(appName, releaseID, tmpDir string) (string, error) {
 // compares against it to catch app files modified in place (webshells,
 // backdoored node_modules). Best-effort: a failure here must not block a deploy.
 // integrityDir is hostsec.DefaultIntegrityDir outside tests.
-func fingerprintShipRelease(integrityDir, appName, releaseID, releaseDir string) {
-	err := hostsec.WriteReleaseManifest(integrityDir, appsDir, appName, releaseID, releaseDir)
+func (ch *CommandHandler) fingerprintShipRelease(integrityDir, appName, releaseID, releaseDir string) {
+	err := hostsec.WriteReleaseManifest(integrityDir, ch.dirs().apps, appName, releaseID, releaseDir)
 	if err != nil {
 		log.Printf("[ship] Warning: could not fingerprint release for tamper detection: %v", err)
 	}
@@ -1068,7 +1090,7 @@ type releaseActivation struct {
 // newActivation records what is live now and reserves a port for the
 // candidate. It reuses the app's previous port when that port is still free.
 func (ch *CommandHandler) newActivation(ctx *ReleaseContext) (*releaseActivation, error) {
-	appDir := filepath.Join(appsDir, ctx.AppName)
+	appDir := filepath.Join(ch.dirs().apps, ctx.AppName)
 	activation := &releaseActivation{
 		ch:               ch,
 		ctx:              ctx,
@@ -1229,7 +1251,7 @@ func (a *releaseActivation) prepareCandidate() error {
 		return fmt.Errorf("failed to persist candidate release port: %w", err)
 	}
 
-	sharedStaticDir := filepath.Join(appsDir, ctx.AppName, "shared_static")
+	sharedStaticDir := filepath.Join(a.ch.dirs().apps, ctx.AppName, "shared_static")
 
 	err = syncSharedStatic(filepath.Join(ctx.ReleaseDir, ctx.DistDir, "static"), sharedStaticDir)
 	if err != nil {
@@ -1493,7 +1515,7 @@ func (a *releaseActivation) retirePreviousRelease() {
 	}
 
 	handler.removeStaleServices(ctx.AppName, a.serviceName)
-	pruneAppHistory(ctx.AppName)
+	handler.pruneAppHistory(ctx.AppName)
 
 	if ctx.TarballPath != "" {
 		removeFileBestEffort("[activate]", ctx.TarballPath)
@@ -1523,15 +1545,15 @@ func (ch *CommandHandler) removeStaleServices(appName, keepService string) {
 
 // pruneAppHistory deletes releases beyond the retention window, then the
 // shared static files only those releases used.
-func pruneAppHistory(appName string) {
-	err := pruneReleases(appName, retainedReleaseCount)
+func (ch *CommandHandler) pruneAppHistory(appName string) {
+	err := ch.pruneReleases(appName, retainedReleaseCount)
 	if err != nil {
 		log.Printf("[activate] Warning: failed to prune releases: %v", err)
 
 		return
 	}
 
-	err = pruneSharedStatic(appName, retainedReleaseCount)
+	err = ch.pruneSharedStatic(appName, retainedReleaseCount)
 	if err != nil {
 		log.Printf("[activate] Warning: failed to prune shared static assets: %v", err)
 	}
@@ -1709,7 +1731,7 @@ func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
 		return commandHandlerFailure(err.Error())
 	}
 
-	releasesDir := filepath.Join(appsDir, appName, "releases")
+	releasesDir := filepath.Join(ch.dirs().apps, appName, "releases")
 
 	previousReleaseID, err := pickRollbackRelease(releasesDir, steps, toCommit)
 	if err != nil {
@@ -2026,8 +2048,8 @@ func waitForHealthy(port int, healthPath string, timeout time.Duration) error {
 	return fmt.Errorf("%w on %s within %s", errAppNotHealthy, probeURL, timeout)
 }
 
-func pruneReleases(appName string, keep int) error {
-	releasesDir := filepath.Join(appsDir, appName, "releases")
+func (ch *CommandHandler) pruneReleases(appName string, keep int) error {
+	releasesDir := filepath.Join(ch.dirs().apps, appName, "releases")
 
 	entries, err := os.ReadDir(releasesDir)
 	if err != nil {
@@ -2057,13 +2079,13 @@ func pruneReleases(appName string, keep int) error {
 	return nil
 }
 
-func pruneSharedStatic(appName string, keep int) error {
+func (ch *CommandHandler) pruneSharedStatic(appName string, keep int) error {
 	err := validateAppName(appName)
 	if err != nil {
 		return err
 	}
 
-	return pruneSharedStaticAt(filepath.Join(appsDir, appName), keep)
+	return pruneSharedStaticAt(filepath.Join(ch.dirs().apps, appName), keep)
 }
 
 // pruneSharedStaticAt deletes files in appDir/shared_static that none of the
@@ -2437,7 +2459,7 @@ func ensureDirPermissions(root string) {
 
 func (ch *CommandHandler) handleDestroy(args map[string]any) wire.Response {
 	// Validate the path component BEFORE any filesystem op touches it. destroy
-	// runs os.RemoveAll(filepath.Join(appsDir, appName)), and filepath.Join
+	// runs os.RemoveAll(filepath.Join(the apps dir, appName)), and filepath.Join
 	// *cleans* its result — "../../../etc" resolves to "/etc", turning cleanup
 	// into an arbitrary recursive delete as the daemon user. RemoveConfig also
 	// validates, but its error is only appended to warnings, so execution falls
@@ -2486,7 +2508,7 @@ func (ch *CommandHandler) destroyAppResources(appName string) []string {
 	warnings = append(warnings, ch.removeAppCaddyConfig(appName)...)
 
 	// 3. Remove application files.
-	appDir := filepath.Join(appsDir, appName)
+	appDir := filepath.Join(ch.dirs().apps, appName)
 
 	err = os.RemoveAll(appDir)
 	if err != nil {
@@ -2495,8 +2517,8 @@ func (ch *CommandHandler) destroyAppResources(appName string) []string {
 	}
 
 	// 4 + 5. Remove uploads and logs (best-effort).
-	removeUploadArtifacts(appName)
-	removeLogArtifacts(appName)
+	ch.removeUploadArtifacts(appName)
+	ch.removeLogArtifacts(appName)
 
 	// 6. Clean up state.
 	ch.stateManager.SetPort(appName, 0)
@@ -2549,15 +2571,15 @@ func (ch *CommandHandler) removeAppCaddyConfig(appName string) []string {
 }
 
 // removeUploadArtifacts deletes uploaded tarballs whose names start with appName.
-func removeUploadArtifacts(appName string) {
-	entries, err := os.ReadDir(uploadsDir)
+func (ch *CommandHandler) removeUploadArtifacts(appName string) {
+	entries, err := os.ReadDir(ch.dirs().uploads)
 	if err != nil {
 		return
 	}
 
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), appName) {
-			path := filepath.Join(uploadsDir, entry.Name())
+			path := filepath.Join(ch.dirs().uploads, entry.Name())
 			log.Printf("[destroy] Removing upload artifact: %s", path)
 			removeFileBestEffort("[destroy]", path)
 		}
@@ -2565,10 +2587,10 @@ func removeUploadArtifacts(appName string) {
 }
 
 // removeLogArtifacts deletes the app's logs from the legacy container log location.
-func removeLogArtifacts(appName string) {
+func (ch *CommandHandler) removeLogArtifacts(appName string) {
 	logPaths := []string{
-		filepath.Join(containerLogDir, appName+".log"),
-		filepath.Join(containerLogDir, appName),
+		filepath.Join(ch.dirs().containerLogs, appName+".log"),
+		filepath.Join(ch.dirs().containerLogs, appName),
 	}
 	for _, logPath := range logPaths {
 		_, statErr := os.Stat(logPath)
@@ -2627,4 +2649,14 @@ func (ch *CommandHandler) handleStopApp(args map[string]any) wire.Response {
 	}
 
 	return commandHandlerSuccess(fmt.Sprintf("App %s stopped successfully", appName))
+}
+
+// dirs returns the directories this handler works in: its own paths, or the
+// server defaults for a handler built without them.
+func (ch *CommandHandler) dirs() *daemonPaths {
+	if ch.paths == nil {
+		return defaultDaemonPaths()
+	}
+
+	return ch.paths
 }

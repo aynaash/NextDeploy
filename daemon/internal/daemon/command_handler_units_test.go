@@ -74,17 +74,6 @@ func captureCommandHandlerLog(t *testing.T) *lockedLogBuffer {
 	return captured
 }
 
-// overrideDaemonPathForTest points a package path var at value until the
-// test ends.
-func overrideDaemonPathForTest(t *testing.T, target *string, value string) {
-	t.Helper()
-
-	previous := *target
-	*target = value
-
-	t.Cleanup(func() { *target = previous })
-}
-
 // newCommandHandlerTestSandbox returns a handler whose paths and managers all
 // live in a fresh temp tree. The main Caddyfile never exists, so any Caddy
 // reload stops at validation and never reaches systemctl.
@@ -96,16 +85,13 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		t.Fatal(err)
 	}
 
-	overrideDaemonPathForTest(t, &appsDir, filepath.Join(root, "apps"))
-	overrideDaemonPathForTest(t, &uploadsDir, filepath.Join(root, "uploads"))
-	overrideDaemonPathForTest(t, &workTmpDir, filepath.Join(root, "tmp"))
-	overrideDaemonPathForTest(t, &containerLogDir, filepath.Join(root, "containers"))
+	paths := sandboxPaths(root)
 
-	for _, dir := range []string{appsDir, uploadsDir, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
+	for _, dir := range []string{paths.apps, paths.uploads, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
 		writeCommandHandlerDir(t, dir)
 	}
 
-	sidecars := newSidecarManagerAt(appsDir)
+	sidecars := newSidecarManagerAt(paths.apps)
 	sidecars.SetLogger(log.New(new(lockedLogBuffer), "", 0))
 	t.Cleanup(sidecars.Shutdown)
 
@@ -126,6 +112,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		rateLimiter:    NewRateLimiter(100, 100),
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
+		paths:          paths,
 		secretsDir:     filepath.Join(root, "secrets"),
 		selfUpdate:     nil, // No network in tests; stubSelfUpdateForTest installs a fake.
 	}
@@ -172,10 +159,10 @@ func commandHandlerPathExists(path string) bool {
 
 // writeCommandHandlerRelease creates releases/<id> for commandHandlerTestApp
 // with an optional metadata.json (skipped when metadataJSON is "").
-func writeCommandHandlerRelease(t *testing.T, releaseID, metadataJSON string) string {
+func writeCommandHandlerRelease(t *testing.T, handler *CommandHandler, releaseID, metadataJSON string) string {
 	t.Helper()
 
-	dir := filepath.Join(appsDir, commandHandlerTestApp, "releases", releaseID)
+	dir := filepath.Join(handler.paths.apps, commandHandlerTestApp, "releases", releaseID)
 	writeCommandHandlerDir(t, dir)
 
 	if metadataJSON != "" {
@@ -720,7 +707,7 @@ func TestHandleShipRejectsBeforeInstalling(t *testing.T) {
 			handler, _ := newCommandHandlerTestSandbox(t)
 			updateRan := stubSelfUpdateForTest(t, handler)
 
-			tarball := filepath.Join(uploadsDir, "upload.tar.gz")
+			tarball := filepath.Join(handler.paths.uploads, "upload.tar.gz")
 			writeShipTarballForTest(t, tarball, map[string]string{"metadata.json": test.metadata})
 
 			if test.lockApp != "" {
@@ -737,12 +724,12 @@ func TestHandleShipRejectsBeforeInstalling(t *testing.T) {
 			waitForSelfUpdateStub(t, updateRan)
 			requireFailureContaining(t, resp, test.want)
 
-			leftovers, err := filepath.Glob(filepath.Join(workTmpDir, "unpack-*"))
+			leftovers, err := filepath.Glob(filepath.Join(handler.paths.workTmp, "unpack-*"))
 			if err != nil || len(leftovers) != 0 {
 				t.Errorf("unpack dirs left behind: %v (%v)", leftovers, err)
 			}
 
-			if commandHandlerPathExists(filepath.Join(appsDir, commandHandlerTestApp, "releases")) {
+			if commandHandlerPathExists(filepath.Join(handler.paths.apps, commandHandlerTestApp, "releases")) {
 				t.Error("a rejected ship created a releases directory")
 			}
 		})
@@ -774,17 +761,17 @@ func TestNewShipReleaseID(t *testing.T) {
 }
 
 func TestPlaceShipRelease(t *testing.T) {
-	newCommandHandlerTestSandbox(t)
+	handler, _ := newCommandHandlerTestSandbox(t)
 
-	tmpDir := filepath.Join(workTmpDir, "unpack-1")
+	tmpDir := filepath.Join(handler.paths.workTmp, "unpack-1")
 	writeCommandHandlerFile(t, filepath.Join(tmpDir, "server.js"), "console.log(1)")
 
-	releaseDir, err := placeShipRelease(commandHandlerTestApp, "100-abc", tmpDir)
+	releaseDir, err := handler.placeShipRelease(commandHandlerTestApp, "100-abc", tmpDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if releaseDir != filepath.Join(appsDir, commandHandlerTestApp, "releases", "100-abc") {
+	if releaseDir != filepath.Join(handler.paths.apps, commandHandlerTestApp, "releases", "100-abc") {
 		t.Errorf("release dir = %q", releaseDir)
 	}
 
@@ -798,28 +785,28 @@ func TestPlaceShipRelease(t *testing.T) {
 }
 
 func TestPlaceShipReleaseCannotCreateReleasesDir(t *testing.T) {
-	_, root := newCommandHandlerTestSandbox(t)
+	handler, root := newCommandHandlerTestSandbox(t)
 
-	// appsDir is a regular file, so the releases directory cannot exist.
+	// The apps dir is a regular file, so the releases directory cannot exist.
 	blocker := filepath.Join(root, "apps-file")
 	writeCommandHandlerFile(t, blocker, "x")
-	overrideDaemonPathForTest(t, &appsDir, blocker)
+	handler.paths.apps = blocker
 
-	_, err := placeShipRelease(commandHandlerTestApp, "100-abc", t.TempDir())
+	_, err := handler.placeShipRelease(commandHandlerTestApp, "100-abc", t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "failed to create releases dir") {
 		t.Errorf("err = %v", err)
 	}
 }
 
 func TestFingerprintShipRelease(t *testing.T) {
-	newCommandHandlerTestSandbox(t)
+	handler, _ := newCommandHandlerTestSandbox(t)
 	captured := captureCommandHandlerLog(t)
 
-	releaseDir := writeCommandHandlerRelease(t, "100-abc", "")
+	releaseDir := writeCommandHandlerRelease(t, handler, "100-abc", "")
 	writeCommandHandlerFile(t, filepath.Join(releaseDir, "server.js"), "x")
 
 	integrityDir := t.TempDir()
-	fingerprintShipRelease(integrityDir, commandHandlerTestApp, "100-abc", releaseDir)
+	handler.fingerprintShipRelease(integrityDir, commandHandlerTestApp, "100-abc", releaseDir)
 
 	written, err := filepath.Glob(filepath.Join(integrityDir, "*", "*"))
 	if err != nil || len(written) == 0 {
@@ -829,7 +816,7 @@ func TestFingerprintShipRelease(t *testing.T) {
 	// An unwritable integrity dir only logs: a deploy must not fail on it.
 	blocker := filepath.Join(t.TempDir(), "file")
 	writeCommandHandlerFile(t, blocker, "x")
-	fingerprintShipRelease(blocker, commandHandlerTestApp, "100-abc", releaseDir)
+	handler.fingerprintShipRelease(blocker, commandHandlerTestApp, "100-abc", releaseDir)
 
 	if !strings.Contains(captured.String(), "could not fingerprint release") {
 		t.Errorf("fingerprint failure was not logged: %q", captured.String())
@@ -1376,8 +1363,8 @@ func TestHandleRollbackStopsBeforeActivation(t *testing.T) {
 		"failed to read releases")
 
 	// Two releases without metadata: rollback stops before touching anything live.
-	writeCommandHandlerRelease(t, "100-aaaaaaa", "")
-	writeCommandHandlerRelease(t, "200-bbbbbbb", "")
+	writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "")
+	writeCommandHandlerRelease(t, handler, "200-bbbbbbb", "")
 	requireFailureContaining(t, handler.handleRollback(map[string]any{"appName": commandHandlerTestApp}),
 		"failed to read metadata of previous release")
 }
@@ -1719,22 +1706,22 @@ func TestRestoreSidecarsWithoutChanges(t *testing.T) {
 	handler.caddyManager.mainCaddyfile = filepath.Join(root, "Caddyfile")
 
 	// No apps directory: nothing to do, and Caddy is never touched.
-	overrideDaemonPathForTest(t, &appsDir, filepath.Join(root, "no-apps"))
+	handler.paths.apps = filepath.Join(root, "no-apps")
 
 	err := handler.RestoreSidecars()
 	if err != nil || commandHandlerPathExists(handler.caddyManager.mainCaddyfile) {
 		t.Fatalf("no apps: err=%v caddyfile written=%v", err, commandHandlerPathExists(handler.caddyManager.mainCaddyfile))
 	}
 
-	overrideDaemonPathForTest(t, &appsDir, filepath.Join(root, "apps"))
+	handler.paths.apps = filepath.Join(root, "apps")
 	// Skipped: a file, an invalid name, and an app with no active release.
-	writeCommandHandlerFile(t, filepath.Join(appsDir, "stray-file"), "x")
-	writeCommandHandlerDir(t, filepath.Join(appsDir, "Bad Name"))
-	writeCommandHandlerDir(t, filepath.Join(appsDir, "fresh"))
+	writeCommandHandlerFile(t, filepath.Join(handler.paths.apps, "stray-file"), "x")
+	writeCommandHandlerDir(t, filepath.Join(handler.paths.apps, "Bad Name"))
+	writeCommandHandlerDir(t, filepath.Join(handler.paths.apps, "fresh"))
 	// Fails: current points outside releases/.
-	writeCommandHandlerDir(t, filepath.Join(appsDir, commandHandlerTestApp))
+	writeCommandHandlerDir(t, filepath.Join(handler.paths.apps, commandHandlerTestApp))
 
-	err = os.Symlink(root, filepath.Join(appsDir, commandHandlerTestApp, "current"))
+	err = os.Symlink(root, filepath.Join(handler.paths.apps, commandHandlerTestApp, "current"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1771,10 +1758,10 @@ func TestReloadRestoredSidecarCaddyStopsAtValidation(t *testing.T) {
 }
 
 func TestActiveSidecarRelease(t *testing.T) {
-	newCommandHandlerTestSandbox(t)
+	handler, _ := newCommandHandlerTestSandbox(t)
 
-	appDir := filepath.Join(appsDir, commandHandlerTestApp)
-	releaseDir := writeCommandHandlerRelease(t, "100-aaaaaaa",
+	appDir := filepath.Join(handler.paths.apps, commandHandlerTestApp)
+	releaseDir := writeCommandHandlerRelease(t, handler, "100-aaaaaaa",
 		`{"output_mode":"standalone","go_sidecar":{"enabled":false}}`)
 
 	err := os.Symlink(releaseDir, filepath.Join(appDir, "current"))
@@ -1818,10 +1805,10 @@ func TestRestorableSidecar(t *testing.T) {
 func TestHandleDestroyCleansUpWithoutServices(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 
-	writeCommandHandlerRelease(t, "100-aaaaaaa", "{}")
-	writeCommandHandlerFile(t, filepath.Join(uploadsDir, commandHandlerTestApp+"-1.tar.gz"), "x")
-	writeCommandHandlerFile(t, filepath.Join(uploadsDir, "other-1.tar.gz"), "x")
-	writeCommandHandlerFile(t, filepath.Join(containerLogDir, commandHandlerTestApp+".log"), "x")
+	writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "{}")
+	writeCommandHandlerFile(t, filepath.Join(handler.paths.uploads, commandHandlerTestApp+"-1.tar.gz"), "x")
+	writeCommandHandlerFile(t, filepath.Join(handler.paths.uploads, "other-1.tar.gz"), "x")
+	writeCommandHandlerFile(t, filepath.Join(handler.paths.containerLogs, commandHandlerTestApp+".log"), "x")
 	handler.stateManager.SetPort(commandHandlerTestApp, 4000)
 
 	resp := handler.handleDestroy(map[string]any{"appName": commandHandlerTestApp})
@@ -1832,19 +1819,19 @@ func TestHandleDestroyCleansUpWithoutServices(t *testing.T) {
 		t.Fatalf("destroy = %+v", resp)
 	}
 
-	if commandHandlerPathExists(filepath.Join(appsDir, commandHandlerTestApp)) {
+	if commandHandlerPathExists(filepath.Join(handler.paths.apps, commandHandlerTestApp)) {
 		t.Error("app directory survived destroy")
 	}
 
-	if commandHandlerPathExists(filepath.Join(uploadsDir, commandHandlerTestApp+"-1.tar.gz")) {
+	if commandHandlerPathExists(filepath.Join(handler.paths.uploads, commandHandlerTestApp+"-1.tar.gz")) {
 		t.Error("app upload survived destroy")
 	}
 
-	if !commandHandlerPathExists(filepath.Join(uploadsDir, "other-1.tar.gz")) {
+	if !commandHandlerPathExists(filepath.Join(handler.paths.uploads, "other-1.tar.gz")) {
 		t.Error("another app's upload was removed")
 	}
 
-	if commandHandlerPathExists(filepath.Join(containerLogDir, commandHandlerTestApp+".log")) {
+	if commandHandlerPathExists(filepath.Join(handler.paths.containerLogs, commandHandlerTestApp+".log")) {
 		t.Error("legacy log survived destroy")
 	}
 
@@ -1911,18 +1898,18 @@ func TestRemoveStaleServicesKeepsLiveUnit(t *testing.T) {
 }
 
 func TestPruneAppHistory(t *testing.T) {
-	newCommandHandlerTestSandbox(t)
+	handler, _ := newCommandHandlerTestSandbox(t)
 
 	for index := range 7 {
 		releaseID := fmt.Sprintf("%d-sha", 100+index)
-		releaseDir := writeCommandHandlerRelease(t, releaseID, `{"dist_dir":".next"}`)
+		releaseDir := writeCommandHandlerRelease(t, handler, releaseID, `{"dist_dir":".next"}`)
 		writeCommandHandlerFile(t, filepath.Join(releaseDir, ".next", "static", releaseID+".js"), "x")
-		writeCommandHandlerFile(t, filepath.Join(appsDir, commandHandlerTestApp, "shared_static", releaseID+".js"), "x")
+		writeCommandHandlerFile(t, filepath.Join(handler.paths.apps, commandHandlerTestApp, "shared_static", releaseID+".js"), "x")
 	}
 
-	pruneAppHistory(commandHandlerTestApp)
+	handler.pruneAppHistory(commandHandlerTestApp)
 
-	entries, err := os.ReadDir(filepath.Join(appsDir, commandHandlerTestApp, "releases"))
+	entries, err := os.ReadDir(filepath.Join(handler.paths.apps, commandHandlerTestApp, "releases"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1931,19 +1918,19 @@ func TestPruneAppHistory(t *testing.T) {
 		t.Errorf("kept releases = %v", names)
 	}
 
-	shared := filepath.Join(appsDir, commandHandlerTestApp, "shared_static")
+	shared := filepath.Join(handler.paths.apps, commandHandlerTestApp, "shared_static")
 	if commandHandlerPathExists(filepath.Join(shared, "100-sha.js")) || !commandHandlerPathExists(filepath.Join(shared, "106-sha.js")) {
 		t.Error("shared static was not pruned to the retained releases")
 	}
 }
 
 func TestPruneAppHistoryLogsStaticFailure(t *testing.T) {
-	newCommandHandlerTestSandbox(t)
+	handler, _ := newCommandHandlerTestSandbox(t)
 	captured := captureCommandHandlerLog(t)
 
 	// A retained release without metadata makes static cleanup refuse to run.
-	writeCommandHandlerRelease(t, "100-sha", "")
-	pruneAppHistory(commandHandlerTestApp)
+	writeCommandHandlerRelease(t, handler, "100-sha", "")
+	handler.pruneAppHistory(commandHandlerTestApp)
 
 	if !strings.Contains(captured.String(), "failed to prune shared static assets") {
 		t.Errorf("static prune failure was not logged: %q", captured.String())
@@ -2037,7 +2024,7 @@ func TestStartCandidateService(t *testing.T) {
 // commandHandlerSandboxActivation is a first-deploy activation for
 // commandHandlerTestApp, wired to the sandbox handler.
 func commandHandlerSandboxActivation(handler *CommandHandler, releaseDir string) *releaseActivation {
-	activation := commandHandlerTestActivation(filepath.Join(appsDir, commandHandlerTestApp))
+	activation := commandHandlerTestActivation(filepath.Join(handler.paths.apps, commandHandlerTestApp))
 	activation.ch = handler
 	activation.ctx = newReleaseContext(commandHandlerTestApp, "example.com", releaseDir,
 		filepath.Base(releaseDir), "", "", new(nextcore.NextCorePayload))
@@ -2048,7 +2035,7 @@ func commandHandlerSandboxActivation(handler *CommandHandler, releaseDir string)
 
 func TestPointCurrentAtCandidate(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
-	releaseDir := writeCommandHandlerRelease(t, "200-bbbbbbb", "")
+	releaseDir := writeCommandHandlerRelease(t, handler, "200-bbbbbbb", "")
 	activation := commandHandlerSandboxActivation(handler, releaseDir)
 
 	err := activation.pointCurrentAtCandidate()
@@ -2069,8 +2056,8 @@ func TestPointCurrentAtCandidate(t *testing.T) {
 func TestPointCurrentAtCandidateRollsBackOnFailure(t *testing.T) {
 	t.Run("port file cannot be written", func(t *testing.T) {
 		handler, _ := newCommandHandlerTestSandbox(t)
-		previous := writeCommandHandlerRelease(t, "100-aaaaaaa", "")
-		candidate := writeCommandHandlerRelease(t, "200-bbbbbbb", "")
+		previous := writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "")
+		candidate := writeCommandHandlerRelease(t, handler, "200-bbbbbbb", "")
 		activation := commandHandlerSandboxActivation(handler, candidate)
 
 		err := os.Symlink(previous, activation.currentSymlink)
@@ -2079,7 +2066,7 @@ func TestPointCurrentAtCandidateRollsBackOnFailure(t *testing.T) {
 		}
 
 		activation.previousTarget, activation.hadCurrent = previous, true
-		activation.portFilePath = filepath.Join(appsDir, commandHandlerTestApp, "missing", "port")
+		activation.portFilePath = filepath.Join(handler.paths.apps, commandHandlerTestApp, "missing", "port")
 		activation.fragmentChanged = true
 
 		err = activation.pointCurrentAtCandidate()
@@ -2099,7 +2086,7 @@ func TestPointCurrentAtCandidateRollsBackOnFailure(t *testing.T) {
 
 	t.Run("current cannot be replaced", func(t *testing.T) {
 		handler, _ := newCommandHandlerTestSandbox(t)
-		candidate := writeCommandHandlerRelease(t, "200-bbbbbbb", "")
+		candidate := writeCommandHandlerRelease(t, handler, "200-bbbbbbb", "")
 		activation := commandHandlerSandboxActivation(handler, candidate)
 		writeCommandHandlerFile(t, filepath.Join(activation.currentSymlink, "keep"), "x")
 
@@ -2129,7 +2116,7 @@ func TestActivateReleaseUndoesFailedStart(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 	writeCommandHandlerFile(t, filepath.Join(handler.secretsDir, commandHandlerTestApp+".json"), "{not json")
 
-	releaseDir := writeCommandHandlerRelease(t, "200-bbbbbbb", "")
+	releaseDir := writeCommandHandlerRelease(t, handler, "200-bbbbbbb", "")
 	ctx := newReleaseContext(commandHandlerTestApp, "example.com", releaseDir, "200-bbbbbbb", "", "",
 		new(nextcore.NextCorePayload))
 
@@ -2140,11 +2127,11 @@ func TestActivateReleaseUndoesFailedStart(t *testing.T) {
 		t.Errorf("state port = %d, want the pre-deploy value 0", port)
 	}
 
-	if commandHandlerPathExists(filepath.Join(appsDir, commandHandlerTestApp, "port")) {
+	if commandHandlerPathExists(filepath.Join(handler.paths.apps, commandHandlerTestApp, "port")) {
 		t.Error("a failed first deploy left an app port file")
 	}
 
-	if commandHandlerPathExists(filepath.Join(appsDir, commandHandlerTestApp, "current")) {
+	if commandHandlerPathExists(filepath.Join(handler.paths.apps, commandHandlerTestApp, "current")) {
 		t.Error("a failed deploy created the current link")
 	}
 }
@@ -2153,11 +2140,43 @@ func TestActivateReleaseReportsInspectionFailure(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 
 	// A directory where the port file belongs cannot be read as a file.
-	writeCommandHandlerDir(t, filepath.Join(appsDir, commandHandlerTestApp, "port"))
+	writeCommandHandlerDir(t, filepath.Join(handler.paths.apps, commandHandlerTestApp, "port"))
 
-	releaseDir := writeCommandHandlerRelease(t, "200-bbbbbbb", "")
+	releaseDir := writeCommandHandlerRelease(t, handler, "200-bbbbbbb", "")
 	ctx := newReleaseContext(commandHandlerTestApp, "example.com", releaseDir, "200-bbbbbbb", "", "",
 		new(nextcore.NextCorePayload))
 
 	requireFailureContaining(t, handler.activateRelease(ctx), "failed to inspect current app port file")
+}
+
+// The server directories are pinned literally: existing servers keep their
+// apps, uploads and logs there.
+func TestHandlerDirsDefaultToServerPaths(t *testing.T) {
+	t.Parallel()
+
+	want := daemonPaths{
+		apps:          "/opt/nextdeploy/apps",
+		uploads:       "/opt/nextdeploy/uploads",
+		workTmp:       "/opt/nextdeploy/tmp",
+		containerLogs: "/var/log/containers",
+	}
+
+	if got := *new(CommandHandler).dirs(); got != want {
+		t.Errorf("zero handler dirs = %+v, want %+v", got, want)
+	}
+
+	if got := *defaultDaemonPaths(); got != want {
+		t.Errorf("defaultDaemonPaths = %+v, want %+v", got, want)
+	}
+
+	if got := NewSidecarManager().appsRoot; got != want.apps {
+		t.Errorf("NewSidecarManager root = %q, want %q", got, want.apps)
+	}
+
+	handler := new(CommandHandler)
+	handler.paths = sandboxPaths("/tmp/sandbox")
+
+	if got := handler.dirs().apps; got != "/tmp/sandbox/apps" {
+		t.Errorf("configured apps dir = %q, want /tmp/sandbox/apps", got)
+	}
 }
