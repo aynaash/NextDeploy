@@ -91,6 +91,8 @@ docs/.vitepress/cache/
 # ── Misc ─────────────────────────────────────────────────────────
 /daemon.md
 vendor/
+# Typed stand-ins for the vendored React bundles (tsconfig.runtime.json rootDirs)
+!types/runtime_src/vendor/
 # Embedded vendor README is part of the runtime source tree.
 !shared/nextcompile/runtime_src/vendor/
 shared/nextcompile/runtime_src/vendor/*
