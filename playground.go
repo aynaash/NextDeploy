@@ -167,7 +167,7 @@ func GenerateVPSGuide(domain, serverIP string) error {
 		// Step 2: WWW CNAME record.
 		builder.WriteString("## 🔄 Step 2: WWW Subdomain\n\n")
 		fmt.Fprintf(builder, "Ensures `www.%s` works properly.\n\n", domain)
-		writeCNAMERecordInstructions(builder, "www", domain, "CNAME")
+		writeCNAMERecordInstructions(builder, "www", domain)
 		builder.WriteString("\n")
 
 		writeProviderGuidance(builder, domain)
@@ -222,11 +222,11 @@ func writeRoutingSection(builder *strings.Builder, cfDomain string) {
 
 	// Root record.
 	builder.WriteString("### 📍 Root Domain Record\n\n")
-	writeCNAMERecordInstructions(builder, "@", cfDomain, "CNAME")
+	writeCNAMERecordInstructions(builder, "@", cfDomain)
 
 	// WWW record.
 	builder.WriteString("### 🔄 WWW Subdomain Record\n\n")
-	writeCNAMERecordInstructions(builder, "www", cfDomain, "CNAME")
+	writeCNAMERecordInstructions(builder, "www", cfDomain)
 }
 
 func writeSSLValidationSection(builder *strings.Builder, domain string, records []ValidationRecord) {
@@ -249,14 +249,14 @@ func writeSSLValidationSection(builder *strings.Builder, domain string, records 
 	for i, record := range records {
 		fmt.Fprintf(builder, "### Validation Record %d\n", i+1)
 		fmt.Fprintf(builder, "**Purpose**: %s\n\n", getRecordPurpose(record, domain))
-		writeCNAMERecordInstructions(builder, record.Name, record.Value, "CNAME")
+		writeCNAMERecordInstructions(builder, record.Name, record.Value)
 	}
 }
 
-func writeCNAMERecordInstructions(builder *strings.Builder, host, value, recordType string) {
+func writeCNAMERecordInstructions(builder *strings.Builder, host, value string) {
 	builder.WriteString("| Field | Value |\n")
 	builder.WriteString("| :--- | :--- |\n")
-	fmt.Fprintf(builder, "| **Type** | `%s` |\n", recordType)
+	builder.WriteString("| **Type** | `CNAME` |\n")
 	fmt.Fprintf(builder, "| **Host/Name** | `%s` |\n", host)
 	fmt.Fprintf(builder, "| **Value/Target** | `%s` |\n", value)
 	builder.WriteString("| **TTL** | `Automatic` (or 5-30 minutes) |\n\n")

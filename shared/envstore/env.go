@@ -1,7 +1,10 @@
+// Package envstore reads dotenv files and offers a small generic key/value
+// store seeded from them.
 package envstore
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -14,13 +17,26 @@ type Store[T any] struct {
 	filename string
 }
 
-var storeLogger = shared.PackageLogger("ENV", "🌱 ENV")
+// keyValueParts is the number of parts in a KEY=VALUE line.
+const keyValueParts = 2
+
+// Errors returned by Store and GetEnv; check them with errors.Is.
+var (
+	ErrKeyExists   = errors.New("key already exists")
+	ErrKeyNotFound = errors.New("key not found")
+	ErrEnvNotFound = errors.New("environment variable not found")
+)
+
+// storeLogger returns the package logger.
+func storeLogger() *shared.Logger {
+	return shared.PackageLogger("ENV", "🌱 ENV")
+}
 
 type Option[T any] func(*Store[T]) error
 
 func WithEnvFile[T any](filename string) Option[T] {
-	return func(s *Store[T]) error {
-		s.filename = filename
+	return func(store *Store[T]) error {
+		store.filename = filename
 
 		envData, err := ReadEnvFile(filename)
 		if err != nil {
@@ -30,7 +46,7 @@ func WithEnvFile[T any](filename string) Option[T] {
 		for k := range envData {
 			var value T
 
-			s.data[k] = value
+			store.data[k] = value
 		}
 
 		return nil
@@ -38,23 +54,24 @@ func WithEnvFile[T any](filename string) Option[T] {
 }
 
 func New[T any](opts ...Option[T]) (*Store[T], error) {
-	s := &Store[T]{
-		data: make(map[string]T),
+	store := &Store[T]{
+		data:     make(map[string]T),
+		filename: "",
 	}
 
 	for _, opt := range opts {
-		err := opt(s)
+		err := opt(store)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	return s, nil
+	return store, nil
 }
 
 func (s *Store[T]) Create(key string, value T) error {
 	if _, exists := s.data[key]; exists {
-		return fmt.Errorf("key %s already exists", key)
+		return fmt.Errorf("%w: %s", ErrKeyExists, key)
 	}
 
 	s.data[key] = value
@@ -62,10 +79,12 @@ func (s *Store[T]) Create(key string, value T) error {
 	return nil
 }
 
+//
+//nolint:ireturn // T is the store's type parameter, not an interface chosen by Read.
 func (s *Store[T]) Read(key string) (T, error) {
 	value, exists := s.data[key]
 	if !exists {
-		return value, fmt.Errorf("key %s not found", key)
+		return value, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
 	}
 
 	return value, nil
@@ -73,7 +92,7 @@ func (s *Store[T]) Read(key string) (T, error) {
 
 func (s *Store[T]) Update(key string, value T) error {
 	if _, exists := s.data[key]; !exists {
-		return fmt.Errorf("key %s not found", key)
+		return fmt.Errorf("%w: %s", ErrKeyNotFound, key)
 	}
 
 	s.data[key] = value
@@ -83,7 +102,7 @@ func (s *Store[T]) Update(key string, value T) error {
 
 func (s *Store[T]) Delete(key string) error {
 	if _, exists := s.data[key]; !exists {
-		return fmt.Errorf("key %s not found", key)
+		return fmt.Errorf("%w: %s", ErrKeyNotFound, key)
 	}
 
 	delete(s.data, key)
@@ -107,7 +126,7 @@ func (s *Store[T]) GetEnv(key string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("environment variable %s not found", key)
+	return "", fmt.Errorf("%w: %s", ErrEnvNotFound, key)
 }
 
 // ReadEnvFile parses a dotenv-format file (KEY=VALUE per line, # comments
@@ -117,15 +136,18 @@ func ReadEnvFile(filename string) (map[string]string, error) {
 	// #nosec G304
 	file, err := os.Open(filename)
 	if err != nil {
-		return nil, err
+		// Returned as-is: the *PathError already names the file, and callers
+		// test it with os.IsNotExist, which does not see through %w.
+		return nil, err //nolint:wrapcheck // callers rely on os.IsNotExist(err); see comment above.
 	}
 
-	storeLogger.Debug("Reading env file: %v", filename)
+	logger := storeLogger()
+	logger.Debug("Reading env file: %v", filename)
 
 	defer func() {
-		err := file.Close()
-		if err != nil {
-			storeLogger.Error("Failed to close env file: %v", err)
+		closeErr := file.Close()
+		if closeErr != nil {
+			logger.Error("Failed to close env file: %v", closeErr)
 		}
 	}()
 
@@ -133,24 +155,34 @@ func ReadEnvFile(filename string) (map[string]string, error) {
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+		key, value, ok := parseEnvLine(scanner.Text())
+		if ok {
+			env[key] = value
 		}
-
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
-		env[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
 	}
 
-	if err := scanner.Err(); err != nil {
-		return nil, err
+	err = scanner.Err()
+	if err != nil {
+		return nil, fmt.Errorf("read env file %s: %w", filename, err)
 	}
 
 	return env, nil
+}
+
+// parseEnvLine splits one dotenv line into a trimmed key and value. Blank
+// lines, # comments and lines without `=` report ok=false.
+func parseEnvLine(raw string) (key, value string, ok bool) {
+	line := strings.TrimSpace(raw)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", "", false
+	}
+
+	parts := strings.SplitN(line, "=", keyValueParts)
+	if len(parts) != keyValueParts {
+		return "", "", false
+	}
+
+	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), true
 }
 
 func CreateFn[T any](key string, value T) func(*Store[T]) error {
@@ -159,14 +191,14 @@ func CreateFn[T any](key string, value T) func(*Store[T]) error {
 	}
 }
 
-func ReadFn[T any](key string, fn func(T) error) func(*Store[T]) error {
+func ReadFn[T any](key string, consume func(T) error) func(*Store[T]) error {
 	return func(s *Store[T]) error {
 		value, err := s.Read(key)
 		if err != nil {
 			return err
 		}
 
-		return fn(value)
+		return consume(value)
 	}
 }
 

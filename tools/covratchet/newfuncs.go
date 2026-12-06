@@ -87,6 +87,8 @@ func newFn(fset *token.FileSet, decl *ast.FuncDecl) *fn {
 		line:       fset.Position(decl.Pos()).Line,
 		start:      fset.Position(decl.Pos()),
 		end:        fset.Position(decl.End()),
+		ignore:     "",
+		hasIgnore:  false,
 		exemptName: decl.Recv == nil && (name == "main" || name == "init"),
 	}
 
@@ -104,22 +106,22 @@ func newFn(fset *token.FileSet, decl *ast.FuncDecl) *fn {
 	return out
 }
 
-// existedBefore reports whether f was already in the old file. A method also
+// existedBefore reports whether fun was already in the old file. A method also
 // counts as existing when the old file had a method of the same name on a
 // receiver type the new file no longer has: the type was renamed, and its
 // methods were not written anew.
-func existedBefore(f *fn, old, cur []*fn) bool {
+func existedBefore(fun *fn, old, cur []*fn) bool {
 	curRecvs := map[string]bool{}
 	for _, c := range cur {
 		curRecvs[c.recv] = true
 	}
 
 	for _, o := range old {
-		if o.key == f.key {
+		if o.key == fun.key {
 			return true
 		}
 
-		if f.recv != "" && o.recv != "" && o.name == f.name && !curRecvs[o.recv] {
+		if fun.recv != "" && o.recv != "" && o.name == fun.name && !curRecvs[o.recv] {
 			return true
 		}
 	}
@@ -147,30 +149,31 @@ func funcRecv(decl *ast.FuncDecl) string {
 }
 
 func recvName(expr ast.Expr) string {
-	switch t := expr.(type) { //nolint:exhaustive // only receiver shapes matter; default covers the rest.
+	switch typed := expr.(type) { //nolint:exhaustive // only receiver shapes matter; default covers the rest.
 	case *ast.StarExpr:
-		return recvName(t.X)
+		return recvName(typed.X)
 	case *ast.IndexExpr:
-		return recvName(t.X)
+		return recvName(typed.X)
 	case *ast.IndexListExpr:
-		return recvName(t.X)
+		return recvName(typed.X)
 	case *ast.Ident:
-		return t.Name
+		return typed.Name
 	default:
 		return "?"
 	}
 }
 
-// funcCoverage counts the statements inside f and how many of them ran.
-func funcCoverage(blocks []block, f *fn) (stmts, covered int) {
-	for _, b := range blocks {
-		afterStart := b.startLine > f.start.Line || (b.startLine == f.start.Line && b.startCol >= f.start.Column)
-		beforeEnd := b.endLine < f.end.Line || (b.endLine == f.end.Line && b.endCol <= f.end.Column)
+// funcCoverage counts the statements inside fun and how many of them ran.
+func funcCoverage(blocks []block, fun *fn) (stmts, covered int) {
+	for _, blk := range blocks {
+		afterStart := blk.startLine > fun.start.Line ||
+			(blk.startLine == fun.start.Line && blk.startCol >= fun.start.Column)
+		beforeEnd := blk.endLine < fun.end.Line || (blk.endLine == fun.end.Line && blk.endCol <= fun.end.Column)
 
 		if afterStart && beforeEnd {
-			stmts += b.stmts
-			if b.count > 0 {
-				covered += b.stmts
+			stmts += blk.stmts
+			if blk.count > 0 {
+				covered += blk.stmts
 			}
 		}
 	}
@@ -202,7 +205,9 @@ type source func(rev, file string) ([]byte, error)
 // checkNewFuncs finds functions added since the base that no test runs.
 // Only files in packages present in the profile are checked, so files the
 // coverage run does not build (other modules, fixtures) are left alone.
-func checkNewFuncs(changes []change, baseRev string, prof *profile, read source) (bad []finding, skipped []string, err error) {
+func checkNewFuncs(
+	changes []change, baseRev string, prof *profile, read source,
+) (bad []finding, skipped []string, err error) {
 	pkgs := map[string]bool{}
 	for file := range prof.files {
 		pkgs[path.Dir(file)] = true
@@ -228,62 +233,73 @@ func checkNewFuncs(changes []change, baseRev string, prof *profile, read source)
 }
 
 // checkFile applies the new-function rule to one changed file.
-func checkFile(c change, baseRev string, prof *profile, read source) (bad []finding, skipped []string, err error) {
-	src, err := read("", c.path)
+func checkFile(chg change, baseRev string, prof *profile, read source) (bad []finding, skipped []string, err error) {
+	src, err := read("", chg.path)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	funcs, skip, err := declaredFuncs(c.path, src)
+	funcs, skip, err := declaredFuncs(chg.path, src)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	if skip {
-		return nil, []string{c.path + " (generated or has a //go:build constraint)"}, nil
+		return nil, []string{chg.path + " (generated or has a //go:build constraint)"}, nil
 	}
 
-	oldFuncs, err := baseFuncs(c, baseRev, read)
+	oldFuncs, err := baseFuncs(chg, baseRev, read)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	blocks, inProfile := prof.files[c.path]
+	blocks, inProfile := prof.files[chg.path]
 
-	for _, f := range funcs {
-		if f.exemptName || existedBefore(f, oldFuncs, funcs) {
+	for _, fun := range funcs {
+		if fun.exemptName || existedBefore(fun, oldFuncs, funcs) {
 			continue
 		}
 
-		switch {
-		case f.hasIgnore && f.ignore == "":
-			bad = append(bad, finding{c.path, f.line, f.key, ignoreDirective + " needs a reason after it"})
-		case f.hasIgnore:
-			// Exempted with a reason.
-		case !inProfile:
-			skipped = append(skipped, fmt.Sprintf("%s:%d %s (file not built in this coverage run)", c.path, f.line, f.key))
-		default:
-			if stmts, covered := funcCoverage(blocks, f); stmts > 0 && covered == 0 {
-				bad = append(bad, finding{c.path, f.line, f.key, "new function, no test runs it"})
-			}
-		}
+		funBad, funSkipped := judgeNewFunc(chg.path, fun, blocks, inProfile)
+		bad = append(bad, funBad...)
+		skipped = append(skipped, funSkipped...)
 	}
 
 	return bad, skipped, nil
 }
 
+// judgeNewFunc applies the rule to one new function in file. It returns at
+// most one finding or one skip note.
+func judgeNewFunc(file string, fun *fn, blocks []block, inProfile bool) (bad []finding, skipped []string) {
+	switch {
+	case fun.hasIgnore && fun.ignore == "":
+		return []finding{{file, fun.line, fun.key, ignoreDirective + " needs a reason after it"}}, nil
+	case fun.hasIgnore:
+		return nil, nil // Exempted with a reason.
+	case !inProfile:
+		return nil, []string{fmt.Sprintf("%s:%d %s (file not built in this coverage run)", file, fun.line, fun.key)}
+	default:
+		stmts, covered := funcCoverage(blocks, fun)
+		if stmts > 0 && covered == 0 {
+			return []finding{{file, fun.line, fun.key, "new function, no test runs it"}}, nil
+		}
+
+		return nil, nil
+	}
+}
+
 // baseFuncs returns the functions the file had at the base revision.
-func baseFuncs(c change, baseRev string, read source) ([]*fn, error) {
-	if c.oldPath == "" {
+func baseFuncs(chg change, baseRev string, read source) ([]*fn, error) {
+	if chg.oldPath == "" {
 		return nil, nil
 	}
 
-	src, err := read(baseRev, c.oldPath)
+	src, err := read(baseRev, chg.oldPath)
 	if err != nil {
 		return nil, err
 	}
 
-	funcs, _, err := declaredFuncs(c.oldPath, src)
+	funcs, _, err := declaredFuncs(chg.oldPath, src)
 	if err != nil {
 		return nil, fmt.Errorf("at base: %w", err)
 	}
@@ -351,7 +367,8 @@ func changedGoFiles(base string) (mergeBase string, changes []change, err error)
 }
 
 func git(args ...string) (string, error) {
-	out, err := exec.CommandContext(context.Background(), "git", args...).Output() //nolint:gosec // G204: fixed binary, args built by this tool.
+	//nolint:gosec // G204: fixed binary, args built by this tool.
+	out, err := exec.CommandContext(context.Background(), "git", args...).Output()
 	if err == nil {
 		return string(out), nil
 	}

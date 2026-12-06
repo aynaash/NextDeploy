@@ -1,11 +1,25 @@
+// Package git reads commit, branch and dirty-tree information from the git
+// repository in the current working directory by shelling out to git.
 package git
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+)
+
+// minCommits is how many commits GetSecondLatestCommitHash needs.
+const minCommits = 2
+
+// Errors returned by this package; check them with errors.Is.
+var (
+	ErrGitNotFound   = errors.New("git command not found")
+	ErrNoBranch      = errors.New("not a git repository or unable to get branch")
+	ErrEmptyBranch   = errors.New("could not determine current branch")
+	ErrTooFewCommits = errors.New("not enough commits in repository")
 )
 
 type RepositoryInfo struct {
@@ -15,64 +29,76 @@ type RepositoryInfo struct {
 }
 
 func GetRepositoryInfo() (*RepositoryInfo, error) {
-	hash, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	ctx := context.Background()
+
+	hash, err := exec.CommandContext(ctx, "git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("git rev-parse --short HEAD: %w", err)
 	}
 
-	branch, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output()
+	branch, err := exec.CommandContext(ctx, "git", "rev-parse", "--abbrev-ref", "HEAD").Output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("git rev-parse --abbrev-ref HEAD: %w", err)
 	}
 
-	dirty, _ := exec.Command("git", "status", "--porcelain").Output()
+	// A failing `git status` is treated as a clean tree.
+	dirty, statusErr := exec.CommandContext(ctx, "git", "status", "--porcelain").Output()
+	if statusErr != nil {
+		dirty = nil
+	}
 
 	return &RepositoryInfo{
 		CommitHash: strings.TrimSpace(string(hash)),
 		BranchName: strings.TrimSpace(string(branch)),
-		IsDirty:    len(strings.TrimSpace(string(dirty))) > 0,
+		IsDirty:    strings.TrimSpace(string(dirty)) != "",
 	}, nil
 }
 
 func GetCurrentBranch() (string, error) {
-	if _, err := exec.LookPath("git"); err != nil {
-		return "", errors.New("git command not found")
+	_, err := exec.LookPath("git")
+	if err != nil {
+		return "", ErrGitNotFound
 	}
 
-	cmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--abbrev-ref", "HEAD")
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", errors.New("not a git repository or unable to get branch: " + err.Error())
+		return "", fmt.Errorf("%w: %w", ErrNoBranch, err)
 	}
 
 	branch := strings.TrimSpace(string(output))
 	if branch == "" {
-		return "", errors.New("could not determine current branch")
+		return "", ErrEmptyBranch
 	}
 
 	return branch, nil
 }
 
 func GetSecondLatestCommitHash() (string, error) {
-	cmd := exec.Command("git", "log", "--pretty=format:%H", "-n", "2")
+	cmd := exec.CommandContext(context.Background(), "git", "log", "--pretty=format:%H", "-n", "2")
 
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get git log: %w", err)
 	}
 
-	commits := strings.Split(strings.TrimSpace(string(output)), "\n")
+	return secondLine(string(output))
+}
 
-	if len(commits) < 2 {
-		return "", fmt.Errorf("not enough commits in repository (need at least 2, got %d)", len(commits))
+// secondLine returns the second line of git log output (the parent commit).
+func secondLine(output string) (string, error) {
+	commits := strings.Split(strings.TrimSpace(output), "\n")
+
+	if len(commits) < minCommits {
+		return "", fmt.Errorf("%w (need at least 2, got %d)", ErrTooFewCommits, len(commits))
 	}
 
 	return commits[1], nil
 }
 
 func GetSecondLatestCommitHashAlt() (string, error) {
-	cmd := exec.Command("git", "rev-parse", "HEAD~1")
+	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "HEAD~1")
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -83,7 +109,7 @@ func GetSecondLatestCommitHashAlt() (string, error) {
 }
 
 func GetCommitHash() (string, error) {
-	cmd := exec.Command("git", "rev-parse", "--short=7", "HEAD")
+	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--short=7", "HEAD")
 
 	var out bytes.Buffer
 
@@ -97,19 +123,25 @@ func GetCommitHash() (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
+// IsDirty reports whether the working tree has uncommitted changes. Outside a
+// repository (or without git) it reports false.
 func IsDirty() bool {
-	cmd := exec.Command("git", "status", "--porcelain")
+	cmd := exec.CommandContext(context.Background(), "git", "status", "--porcelain")
 
 	var out bytes.Buffer
 
 	cmd.Stdout = &out
-	_ = cmd.Run()
+
+	err := cmd.Run()
+	if err != nil {
+		return false
+	}
 
 	return out.Len() > 0
 }
 
 func GetGitCommitHash() (string, error) {
-	cmd := exec.Command("git", "rev-parse", "HEAD")
+	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "HEAD")
 
 	var out bytes.Buffer
 
@@ -118,7 +150,7 @@ func GetGitCommitHash() (string, error) {
 
 	err := cmd.Run()
 	if err != nil {
-		return "", fmt.Errorf("Failed to get Git commit hash: %w\n%s", err, out.String())
+		return "", fmt.Errorf("failed to get Git commit hash: %w\n%s", err, out.String())
 	}
 
 	return strings.TrimSpace(out.String()), nil

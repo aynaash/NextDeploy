@@ -14,16 +14,59 @@ import (
 )
 
 // isolateConfig points os.UserConfigDir at a temp dir (via XDG_CONFIG_HOME on
-// Linux) and clears the opt-out env, so each test starts from a clean,
-// enabled-by-default state without touching the real user config.
+// Linux and HOME on macOS) and clears the opt-out env, so each test starts
+// from a clean, enabled-by-default state without touching the real user
+// config.
 func isolateConfig(t *testing.T) string {
 	t.Helper()
+
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
 	t.Setenv("DO_NOT_TRACK", "")
 	t.Setenv("NEXTDEPLOY_TELEMETRY", "")
 
-	return filepath.Join(dir, "nextdeploy")
+	cfg, err := configDir()
+	if err != nil {
+		t.Fatalf("configDir: %v", err)
+	}
+
+	if !strings.HasPrefix(cfg, dir) {
+		t.Fatalf("config dir %q escaped the temp dir %q", cfg, dir)
+	}
+
+	return cfg
+}
+
+// breakConfig makes os.UserConfigDir fail on every platform this repo tests on.
+func breakConfig(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("NEXTDEPLOY_TELEMETRY", "")
+}
+
+// decodeEvent reads an Event from a request body, failing the test on error.
+func decodeEvent(t *testing.T, req *http.Request) Event {
+	t.Helper()
+
+	var event Event
+
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Errorf("read body: %v", err)
+
+		return event
+	}
+
+	err = json.Unmarshal(body, &event)
+	if err != nil {
+		t.Errorf("decode body: %v", err)
+	}
+
+	return event
 }
 
 func TestEnabled_DefaultOptOut(t *testing.T) {
@@ -101,15 +144,15 @@ func TestNormalizeTarget(t *testing.T) {
 func TestInstallID_StableAndAnonymous(t *testing.T) {
 	isolateConfig(t)
 
-	a := installID()
+	first := installID()
 
-	b := installID()
-	if a != b {
-		t.Errorf("installID not stable across calls: %q vs %q", a, b)
+	second := installID()
+	if first != second {
+		t.Errorf("installID not stable across calls: %q vs %q", first, second)
 	}
 
-	if len(a) != 32 { // 16 random bytes hex-encoded.
-		t.Errorf("installID = %q, want 32 hex chars", a)
+	if len(first) != 32 { // 16 random bytes hex-encoded.
+		t.Errorf("installID = %q, want 32 hex chars", first)
 	}
 }
 
@@ -123,8 +166,7 @@ func TestRecordShipSuccess_SendsAnonymousPayload(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
-		body, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(body, &got)
+		got = decodeEvent(t, r)
 
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -147,7 +189,11 @@ func TestRecordShipSuccess_SendsAnonymousPayload(t *testing.T) {
 	}
 
 	// Anonymity guard: the raw JSON must not leak anything path/project-like.
-	raw, _ := json.Marshal(got)
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
 	for _, banned := range []string{"/", "home", "nextdeployfrontend"} {
 		if strings.Contains(string(raw), banned) {
 			t.Errorf("payload appears to contain %q: %s", banned, raw)
@@ -176,7 +222,8 @@ func TestRecordShipSuccess_SkipsWhenDisabled(t *testing.T) {
 		t.Errorf("disabled telemetry must send nothing, got %d requests", hits)
 	}
 
-	if _, err := os.Stat(filepath.Join(cfgDir, idFile)); err == nil {
+	_, err := os.Stat(filepath.Join(cfgDir, idFile))
+	if err == nil {
 		t.Error("disabled telemetry should not create an install id")
 	}
 }
@@ -204,8 +251,7 @@ func TestSign_VerifiableWithPublicKey(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sigHeader = r.Header.Get("X-Nextdeploy-Signature")
-		body, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(body, &got)
+		got = decodeEvent(t, r)
 
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -246,7 +292,8 @@ func TestSign_NoKeyMeansNoSignature(t *testing.T) {
 
 	t.Cleanup(func() { signingKeyB64 = orig })
 
-	if sig := sign(&Event{ID: "x", Event: "ship.success"}); sig != "" {
+	event := &Event{ID: "x", Event: "ship.success", Target: "", Version: "", OS: "", Arch: "", TS: 0, Nonce: ""}
+	if sig := sign(event); sig != "" {
 		t.Errorf("expected empty signature without a key, got %q", sig)
 	}
 }

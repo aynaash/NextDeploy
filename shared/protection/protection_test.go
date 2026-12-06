@@ -3,126 +3,157 @@ package protection
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestBuildRuntime_NilOrDisabledReturnsNil(t *testing.T) {
-	for _, c := range []*Config{nil, {Enabled: false}, {Enabled: false, Auth: &Auth{}}} {
-		rt, err := BuildRuntime(c)
+	disabled := newConfig()
+	disabled.Enabled = false
+
+	disabledWithAuth := newConfig()
+	disabledWithAuth.Enabled = false
+	disabledWithAuth.Auth = newAuth()
+
+	for _, cfg := range []*Config{nil, disabled, disabledWithAuth} {
+		runtime, err := BuildRuntime(cfg)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if rt != nil {
-			t.Errorf("expected nil runtime for %+v, got %+v", c, rt)
+		if runtime != nil {
+			t.Errorf("expected nil runtime for %+v, got %+v", cfg, runtime)
 		}
 	}
 }
 
 func TestBuildRuntime_EnabledWithoutRulesErrors(t *testing.T) {
-	_, err := BuildRuntime(&Config{Enabled: true})
-	if err == nil || !strings.Contains(err.Error(), "no rules set") {
+	_, err := BuildRuntime(newConfig())
+	if !errors.Is(err, errNoRules) || !strings.Contains(err.Error(), "no rules set") {
 		t.Fatalf("expected no-rules error, got %v", err)
 	}
 }
 
 func TestBuildRuntime_AuthDefaultsApplied(t *testing.T) {
-	rt, err := BuildRuntime(&Config{Enabled: true, Auth: &Auth{}})
+	cfg := newConfig()
+	cfg.Auth = newAuth()
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	if rt.Auth == nil {
+	if runtime.Auth == nil {
 		t.Fatal("auth runtime missing")
 	}
 
-	if rt.Auth.SecretEnv != DefaultSecretEnv || rt.Auth.CookieName != DefaultCookieName || rt.Auth.LoginPath != DefaultLoginPath {
-		t.Errorf("auth defaults wrong: %+v", rt.Auth)
+	if runtime.Auth.SecretEnv != DefaultSecretEnv || runtime.Auth.CookieName != DefaultCookieName || runtime.Auth.LoginPath != DefaultLoginPath {
+		t.Errorf("auth defaults wrong: %+v", runtime.Auth)
 	}
 
-	if len(rt.Auth.ProtectedPaths) != 1 || rt.Auth.ProtectedPaths[0] != "/*" {
-		t.Errorf("protected paths default wrong: %v", rt.Auth.ProtectedPaths)
+	if len(runtime.Auth.ProtectedPaths) != 1 || runtime.Auth.ProtectedPaths[0] != "/*" {
+		t.Errorf("protected paths default wrong: %v", runtime.Auth.ProtectedPaths)
 	}
 }
 
 func TestBuildRuntime_AuthOverrides(t *testing.T) {
-	rt, err := BuildRuntime(&Config{Enabled: true, Auth: &Auth{
+	cfg := newConfig()
+	cfg.Auth = &Auth{
 		SecretEnv:      "SESSION_KEY",
 		CookieName:     "sid",
 		LoginPath:      "/signin",
 		ProtectedPaths: []string{"/app/*", "/account"},
-	}})
+	}
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	if rt.Auth.SecretEnv != "SESSION_KEY" || rt.Auth.CookieName != "sid" || rt.Auth.LoginPath != "/signin" {
-		t.Errorf("overrides not applied: %+v", rt.Auth)
+	if runtime.Auth.SecretEnv != "SESSION_KEY" || runtime.Auth.CookieName != "sid" || runtime.Auth.LoginPath != "/signin" {
+		t.Errorf("overrides not applied: %+v", runtime.Auth)
 	}
 
-	if len(rt.Auth.ProtectedPaths) != 2 {
-		t.Errorf("protected paths not honored: %v", rt.Auth.ProtectedPaths)
+	if len(runtime.Auth.ProtectedPaths) != 2 {
+		t.Errorf("protected paths not honored: %v", runtime.Auth.ProtectedPaths)
 	}
 }
 
 func TestBuildRuntime_LoginPathBecomesPublic(t *testing.T) {
-	rt, err := BuildRuntime(&Config{Enabled: true, Auth: &Auth{LoginPath: "/signin"}})
+	cfg := newConfig()
+	cfg.Auth = newAuth()
+	cfg.Auth.LoginPath = "/signin"
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	if !contains(rt.PublicPaths, "/signin") {
-		t.Errorf("login path not auto-added to publicPaths: %v", rt.PublicPaths)
+	if !contains(runtime.PublicPaths, "/signin") {
+		t.Errorf("login path not auto-added to publicPaths: %v", runtime.PublicPaths)
 	}
 }
 
 func TestBuildRuntime_AlwaysPublicIncluded(t *testing.T) {
-	rt, err := BuildRuntime(&Config{Enabled: true, Deny: []string{"1.2.3.4"}})
+	cfg := newConfig()
+	cfg.Deny = []string{"1.2.3.4"}
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
 	for _, p := range []string{"/_next/*", "/favicon.ico", "/robots.txt"} {
-		if !contains(rt.PublicPaths, p) {
-			t.Errorf("always-public path %q missing: %v", p, rt.PublicPaths)
+		if !contains(runtime.PublicPaths, p) {
+			t.Errorf("always-public path %q missing: %v", p, runtime.PublicPaths)
 		}
 	}
 }
 
 func TestBuildRuntime_RateLimitDefaultsAndValidation(t *testing.T) {
-	rt, err := BuildRuntime(&Config{Enabled: true, RateLimit: &RateLimit{}})
+	cfg := newConfig()
+	cfg.RateLimit = newRateLimit()
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	if rt.RateLimit.KVBinding != DefaultKVBinding || rt.RateLimit.RequestsPerMinute != DefaultRequestsPerM {
-		t.Errorf("rate-limit defaults wrong: %+v", rt.RateLimit)
+	if runtime.RateLimit.KVBinding != DefaultKVBinding || runtime.RateLimit.RequestsPerMinute != DefaultRequestsPerM {
+		t.Errorf("rate-limit defaults wrong: %+v", runtime.RateLimit)
 	}
 
-	if len(rt.RateLimit.Paths) != 1 || rt.RateLimit.Paths[0] != "/*" {
-		t.Errorf("rate-limit paths default wrong: %v", rt.RateLimit.Paths)
+	if len(runtime.RateLimit.Paths) != 1 || runtime.RateLimit.Paths[0] != "/*" {
+		t.Errorf("rate-limit paths default wrong: %v", runtime.RateLimit.Paths)
 	}
 
-	if _, err := BuildRuntime(&Config{Enabled: true, RateLimit: &RateLimit{RequestsPerMinute: -1}}); err == nil {
-		t.Fatal("expected error for negative requests_per_minute")
+	cfg.RateLimit.RequestsPerMinute = -1
+
+	_, err = BuildRuntime(cfg)
+	if !errors.Is(err, errNegativeRPM) {
+		t.Fatalf("expected errNegativeRPM for negative requests_per_minute, got %v", err)
+	}
+
+	if err.Error() != "rate_limit.requests_per_minute must be >= 0, got -1" {
+		t.Errorf("error text changed: %q", err.Error())
 	}
 }
 
 func TestBuildRuntime_PublicPathsDedupedAndSorted(t *testing.T) {
-	rt, err := BuildRuntime(&Config{
-		Enabled:     true,
-		Deny:        []string{"1.1.1.1"},
-		PublicPaths: []string{"/about", "/about", "/", ""},
-	})
+	cfg := newConfig()
+	cfg.Deny = []string{"1.1.1.1"}
+	cfg.PublicPaths = []string{"/about", "/about", "/", ""}
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 	// dedup: "/about" appears once; blank dropped; sorted.
 	count := 0
 
-	for _, p := range rt.PublicPaths {
+	for _, p := range runtime.PublicPaths {
 		if p == "/about" {
 			count++
 		}
@@ -133,51 +164,53 @@ func TestBuildRuntime_PublicPathsDedupedAndSorted(t *testing.T) {
 	}
 
 	if count != 1 {
-		t.Errorf("publicPaths not deduped: %v", rt.PublicPaths)
+		t.Errorf("publicPaths not deduped: %v", runtime.PublicPaths)
 	}
 
-	if !sortedAsc(rt.PublicPaths) {
-		t.Errorf("publicPaths not sorted: %v", rt.PublicPaths)
+	if !sortedAsc(runtime.PublicPaths) {
+		t.Errorf("publicPaths not sorted: %v", runtime.PublicPaths)
 	}
 }
 
 func TestBuildRuntime_AllowDenyBlankStripped(t *testing.T) {
-	rt, err := BuildRuntime(&Config{
-		Enabled: true,
-		Allow:   []string{"9.9.9.9", ""},
-		Deny:    []string{""},
-	})
+	cfg := newConfig()
+	cfg.Allow = []string{"9.9.9.9", ""}
+	cfg.Deny = []string{""}
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	if len(rt.Allow) != 1 || rt.Allow[0] != "9.9.9.9" {
-		t.Errorf("allow not stripped: %v", rt.Allow)
+	if len(runtime.Allow) != 1 || runtime.Allow[0] != "9.9.9.9" {
+		t.Errorf("allow not stripped: %v", runtime.Allow)
 	}
 
-	if len(rt.Deny) != 0 {
-		t.Errorf("deny should be empty after stripping blanks: %v", rt.Deny)
+	if len(runtime.Deny) != 0 {
+		t.Errorf("deny should be empty after stripping blanks: %v", runtime.Deny)
 	}
 }
 
 func TestRuntimeJSON_ShapeAndKeys(t *testing.T) {
-	rt, err := BuildRuntime(&Config{
-		Enabled:   true,
-		Auth:      &Auth{},
-		RateLimit: &RateLimit{},
-		Deny:      []string{"6.6.6.6"},
-	})
+	cfg := newConfig()
+	cfg.Auth = newAuth()
+	cfg.RateLimit = newRateLimit()
+	cfg.Deny = []string{"6.6.6.6"}
+
+	runtime, err := BuildRuntime(cfg)
 	if err != nil {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	raw, err := rt.JSON()
+	raw, err := runtime.JSON()
 	if err != nil {
 		t.Fatalf("JSON: %v", err)
 	}
 	// Must be valid JSON and round-trip back to the same camelCase keys guard.mjs reads.
 	var back map[string]any
-	if err := json.Unmarshal(raw, &back); err != nil {
+
+	err = json.Unmarshal(raw, &back)
+	if err != nil {
 		t.Fatalf("emitted invalid JSON: %v\n%s", err, raw)
 	}
 
@@ -193,18 +226,57 @@ func TestRuntimeJSON_ShapeAndKeys(t *testing.T) {
 }
 
 func TestRuntimeJSON_Deterministic(t *testing.T) {
-	c := &Config{Enabled: true, Auth: &Auth{}, PublicPaths: []string{"/b", "/a"}}
-	rt1, _ := BuildRuntime(c)
-	rt2, _ := BuildRuntime(c)
-	j1, _ := rt1.JSON()
+	cfg := newConfig()
+	cfg.Auth = newAuth()
+	cfg.PublicPaths = []string{"/b", "/a"}
 
-	j2, _ := rt2.JSON()
+	j1 := mustJSON(t, cfg)
+
+	j2 := mustJSON(t, cfg)
 	if !bytes.Equal(j1, j2) {
 		t.Errorf("JSON not deterministic:\n%s\nvs\n%s", j1, j2)
 	}
 }
 
 // --- helpers -----------------------------------------------------------------.
+
+// newConfig returns an enabled Config with every field zeroed; tests set only
+// what they exercise.
+func newConfig() *Config {
+	return &Config{
+		Enabled:           true,
+		PublicPaths:       nil,
+		Auth:              nil,
+		RateLimit:         nil,
+		Allow:             nil,
+		Deny:              nil,
+		TrustForwardedFor: false,
+	}
+}
+
+func newAuth() *Auth {
+	return &Auth{SecretEnv: "", CookieName: "", ProtectedPaths: nil, LoginPath: ""}
+}
+
+func newRateLimit() *RateLimit {
+	return &RateLimit{KVBinding: "", Binding: "", RequestsPerMinute: 0, Paths: nil}
+}
+
+func mustJSON(t *testing.T, cfg *Config) []byte {
+	t.Helper()
+
+	runtime, err := BuildRuntime(cfg)
+	if err != nil {
+		t.Fatalf("BuildRuntime: %v", err)
+	}
+
+	raw, err := runtime.JSON()
+	if err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+
+	return raw
+}
 
 func contains(ss []string, want string) bool {
 	return slices.Contains(ss, want)
