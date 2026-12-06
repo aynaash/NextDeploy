@@ -7,8 +7,8 @@
 # no code could satisfy both), or would cause outages if its fixes were
 # followed. "Too many findings" is not a reason.
 #
-# CI uses `only-new-issues: true` (.github/workflows/ci.yml), so the backlog
-# does not fail PRs. New code on changed lines must be clean.
+# The backlog is zero. CI fails on any finding anywhere in the module, so
+# every new linter golangci-lint adds must be satisfied before it merges.
 #
 # `default: all` turns on new linters whenever golangci-lint is upgraded.
 # That is deliberate. Pin the same version in CI (GOLANGCI_LINT_VERSION) and

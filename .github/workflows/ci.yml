@@ -135,11 +135,8 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     needs: [modules]
-    # PR-only gate. only-new-issues diffs against the PR base, which has no
-    # meaning on a push to main (no base) — there it fails or dumps the whole
-    # backlog. Re-linting main on push is redundant anyway: it only advances via
-    # already-linted squash-merges. So lint PRs, not pushes.
-    if: github.event_name == 'pull_request'
+    # The backlog is zero (chore/strict-lint-zero), so lint runs on every push
+    # and PR and fails on any finding anywhere in the module.
     permissions:
       contents: read
       pull-requests: read
@@ -157,16 +154,12 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: --timeout 10m
-          # The repo carries a large pre-existing lint backlog being burned down
-          # incrementally. Fail only on issues a PR newly introduces, so CI stays
-          # green for untouched legacy code while still blocking new regressions.
-          only-new-issues: true
       - name: Install mage
         if: success() || failure()
         run: go install github.com/magefile/mage@latest
-      - name: Lint ratchet (whole-repo backlog may only go down)
-        # The step above gates changed lines; this gates the whole backlog per
-        # (package, linter) against .lint-baseline.json. It runs even when the
+      - name: Lint ratchet (backlog must stay at zero)
+        # The step above already fails on any finding; this keeps
+        # .lint-baseline.json honest (it must read zero). It runs even when the
         # step above fails, so a PR sees both results at once. If the action
         # left golangci-lint off PATH, mage installs the pinned version.
         if: success() || failure()
