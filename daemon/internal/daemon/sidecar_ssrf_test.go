@@ -2,8 +2,8 @@ package daemon
 
 // SSRF checks for the Go image sidecar, written for the "How one image URL can
 // leak your cloud keys" episode (docs/content/ssrf-image-video.md). All tests
-// here pass except TestSidecarSSRFGap_ThisNetworkRange, which documents a
-// small hardening gap and is EXPECTED TO FAIL. Do not commit as-is.
+// here pass. TestSidecarSSRFGap_ThisNetworkRange documented a hardening gap
+// (0.0.0.0/8 counted as public) that isPublicImageIP now closes.
 
 import (
 	"context"
@@ -45,9 +45,9 @@ func TestSidecarSSRFDialRefusesNamesAndFormsThatResolvePrivate(t *testing.T) {
 	}
 }
 
-// Small hardening gap: 0.0.0.0/8 ("this network") is neither unspecified (only
-// 0.0.0.0 is) nor in the reserved list, so isPublicImageIP calls 0.1.2.3
-// public. Next.js's ipaddr.js check classes the whole /8 as "unspecified".
+// 0.0.0.0/8 ("this network") is not unspecified (only 0.0.0.0 is), so it must
+// be in the reserved list. Next.js's ipaddr.js check classes the whole /8 as
+// "unspecified" too.
 func TestSidecarSSRFGap_ThisNetworkRange(t *testing.T) {
 	if isPublicImageIP(netip.MustParseAddr("0.1.2.3")) {
 		t.Fatal("isPublicImageIP(0.1.2.3) = true; 0.0.0.0/8 is not a public range")

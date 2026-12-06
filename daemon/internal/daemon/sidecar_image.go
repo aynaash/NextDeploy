@@ -420,11 +420,33 @@ func dialPublicImageHost(ctx context.Context, network, address string) (net.Conn
 	return nil, fmt.Errorf("connect to remote image host: %w", lastErr)
 }
 
+// isPublicImageIP reports whether the image sidecar may connect to ip. Only
+// globally routable unicast addresses pass; every special-purpose range in the
+// IANA registries that the netip predicates do not already cover is refused.
 func isPublicImageIP(ip netip.Addr) bool {
-	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+	ip = ip.Unmap()
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return false
 	}
-	reserved := []string{
+
+	if ip.Is4() {
+		return !inAnyPrefix(ip, reservedIPv4Prefixes())
+	}
+
+	if !netip.MustParsePrefix("2000::/3").Contains(ip) {
+		return false
+	}
+
+	return !inAnyPrefix(ip, reservedIPv6Prefixes())
+}
+
+// reservedIPv4Prefixes lists IPv4 special-purpose ranges that are not public.
+// 0.0.0.0/8 ("this network") matters because IsUnspecified only matches
+// 0.0.0.0 itself; Next.js (ipaddr.js) refuses the whole /8 too.
+func reservedIPv4Prefixes() []string {
+	return []string{
+		"0.0.0.0/8",
 		"100.64.0.0/10",
 		"192.0.0.0/24",
 		"192.0.2.0/24",
@@ -433,30 +455,27 @@ func isPublicImageIP(ip netip.Addr) bool {
 		"198.51.100.0/24",
 		"203.0.113.0/24",
 		"240.0.0.0/4",
+	}
+}
+
+// reservedIPv6Prefixes lists IPv6 special-purpose ranges inside 2000::/3.
+func reservedIPv6Prefixes() []string {
+	return []string{
 		"2001::/23",
 		"2001:db8::/32",
 		"2002::/16",
 		"3fff::/20",
 	}
-	if ip.Is4() {
-		for _, rawPrefix := range reserved[:8] {
-			prefix := netip.MustParsePrefix(rawPrefix)
-			if prefix.Contains(ip) {
-				return false
-			}
-		}
-		return true
-	}
-	if !netip.MustParsePrefix("2000::/3").Contains(ip) {
-		return false
-	}
-	for _, rawPrefix := range reserved[8:] {
-		prefix := netip.MustParsePrefix(rawPrefix)
-		if prefix.Contains(ip) {
-			return false
+}
+
+func inAnyPrefix(ip netip.Addr, prefixes []string) bool {
+	for _, raw := range prefixes {
+		if netip.MustParsePrefix(raw).Contains(ip) {
+			return true
 		}
 	}
-	return true
+
+	return false
 }
 
 func (s *SidecarHandler) remoteImageAllowed(target *url.URL) bool {
