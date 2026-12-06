@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
+	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -663,6 +665,30 @@ func TestNewS3Client(t *testing.T) {
 	working := func(context.Context) (aws.Config, error) { return aws.Config{Region: "us-east-1"}, nil }
 	if got := newS3Client(context.Background(), working); got == nil {
 		t.Fatal("got nil, want an S3 client")
+	}
+}
+
+// handle takes the API Gateway event by pointer; the Lambda runtime must still
+// decode a JSON payload into it.
+func TestHandle_ThroughLambdaRuntime(t *testing.T) {
+	t.Parallel()
+
+	handler := lambda.NewHandler(newBucketOptimizer(nil).handle)
+
+	out, err := handler.Invoke(context.Background(), []byte(`{"queryStringParameters":{"w":"123","url":"/a.png"}}`))
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+
+	var resp events.APIGatewayV2HTTPResponse
+
+	err = json.Unmarshal(out, &resp)
+	if err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if resp.StatusCode != http.StatusBadRequest || resp.Body != "Invalid width 123" {
+		t.Fatalf("got %d %q, want 400 Invalid width 123", resp.StatusCode, resp.Body)
 	}
 }
 
