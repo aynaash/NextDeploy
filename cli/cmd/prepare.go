@@ -145,7 +145,7 @@ Pass --ansible to use the legacy playbook instead. That path requires
 ansible-playbook here AND python3 on the target, because Ansible executes its
 modules in Python on the managed host.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runPrepare(cmd, opts)
+			return runPrepare(cmd, opts, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -185,13 +185,14 @@ func rootCredentialBlocked(username string, opts *prepareOptions) (blocked bool,
 	return false, ""
 }
 
-func runPrepare(cmd *cobra.Command, opts *prepareOptions) error {
+func runPrepare(cmd *cobra.Command, opts *prepareOptions, deps remoteCommandDeps) error {
 	log := prepareLogger()
 
 	ctx, cancel := context.WithTimeout(context.Background(), opts.timeout)
 	defer cancel()
 
-	prepareCancelOnSignal(log, cancel)
+	stopSignals := prepareCancelOnSignal(log, cancel)
+	defer stopSignals()
 
 	out := cmd.OutOrStdout()
 
@@ -217,7 +218,7 @@ func runPrepare(cmd *cobra.Command, opts *prepareOptions) error {
 	}
 
 	for i := range targets {
-		err = prepareServer(ctx, log, out, &targets[i], opts)
+		err = prepareServer(ctx, log, out, &targets[i], opts, deps)
 		if err != nil {
 			return err
 		}
@@ -226,23 +227,39 @@ func runPrepare(cmd *cobra.Command, opts *prepareOptions) error {
 	return nil
 }
 
-// prepareCancelOnSignal cancels the run on SIGINT/SIGTERM.
-func prepareCancelOnSignal(log *shared.Logger, cancel context.CancelFunc) {
+// prepareCancelOnSignal cancels the run on SIGINT/SIGTERM until the returned
+// stop function is called. Stopping unregisters the handler and ends the
+// watcher goroutine, so a finished run leaves nothing behind.
+func prepareCancelOnSignal(log *shared.Logger, cancel context.CancelFunc) (stop func()) {
 	sigChan := make(chan os.Signal, 1)
+	done := make(chan struct{})
 
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		<-sigChan
-		cancel()
-		log.Warn("Received interrupt signal, canceling preparation...")
+		select {
+		case <-sigChan:
+			cancel()
+			log.Warn("Received interrupt signal, canceling preparation...")
+		case <-done:
+		}
 	}()
+
+	return func() {
+		signal.Stop(sigChan)
+		close(done)
+	}
 }
 
 // prepareServer provisions one server. Failures are logged here and returned
 // as exitWith(1).
 func prepareServer(
-	ctx context.Context, log *shared.Logger, out io.Writer, serverCfg *config.ServerConfig, opts *prepareOptions,
+	ctx context.Context,
+	log *shared.Logger,
+	out io.Writer,
+	serverCfg *config.ServerConfig,
+	opts *prepareOptions,
+	deps remoteCommandDeps,
 ) error {
 	serverName := serverCfg.Name
 	if serverName == "" {
@@ -262,7 +279,7 @@ func prepareServer(
 	// available behind --ansible until the Go path has proven parity in the
 	// field, but it is no longer what a new user pays for.
 	if !opts.useAnsible {
-		err := runPrepareAgent(ctx, serverName, serverCfg, out, opts.agent)
+		err := runPrepareAgent(ctx, serverName, serverCfg, out, opts.agent, deps.openSSH)
 		if err != nil {
 			log.Error("Preparation failed: %v", err)
 
