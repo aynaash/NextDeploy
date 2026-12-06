@@ -10,6 +10,7 @@ func TestGoSidecarConfigResolvesAndAppliesDefaults(t *testing.T) {
 	var cfg NextDeployConfig
 
 	input := []byte("app:\n  gosidecar:\n    enabled: true\n")
+
 	err := yaml.Unmarshal(input, &cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -29,6 +30,7 @@ func TestGoSidecarConfigTopLevelAndOverrides(t *testing.T) {
 	var cfg NextDeployConfig
 
 	input := []byte("gosidecar:\n  enabled: true\n  image_optimization: false\n  isr_cache: false\n  max_image_workers: 8\napp:\n  gosidecar:\n    enabled: true\n    image_optimization: true\n")
+
 	err := yaml.Unmarshal(input, &cfg)
 	if err != nil {
 		t.Fatal(err)

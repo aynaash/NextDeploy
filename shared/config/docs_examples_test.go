@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,57 +17,31 @@ import (
 // `process.env.<BINDING>` snippets.
 func TestDocsYAMLConfigsValid(t *testing.T) {
 	docsRoot := filepath.Join("..", "..", "frontend", "content", "docs")
-	if _, err := os.Stat(docsRoot); os.IsNotExist(err) {
+
+	_, err := os.Stat(docsRoot)
+	if os.IsNotExist(err) {
 		t.Skipf("docs root %s not present", docsRoot)
 	}
 
-	staleBindingRe := regexp.MustCompile(`process\.env\.(DB|USER_UPLOADS|EMAIL_QUEUE|CHAT_ROOM|PROD_DB_URL)\b`)
-
+	// os.DirFS keeps every read scoped under docsRoot.
+	docsFS := os.DirFS(docsRoot)
 	checked := 0
 
-	err := filepath.WalkDir(docsRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(docsFS, ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			return nil
 		}
 
-		raw, err := os.ReadFile(path) // #nosec G304 — test scanning repo docs
-		if err != nil {
-			return err
+		raw, readErr := fs.ReadFile(docsFS, path)
+		if readErr != nil {
+			return fmt.Errorf("read %s: %w", path, readErr)
 		}
 
-		content := string(raw)
-		rel, _ := filepath.Rel(docsRoot, path)
-
-		if strings.HasPrefix(rel, "cloudflare"+string(filepath.Separator)) {
-			if match := staleBindingRe.FindString(content); match != "" {
-				t.Errorf("%s references Cloudflare binding via %q instead of globalThis.__nextdeployEnv / getEnv()", rel, match)
-			}
-		}
-
-		blocks := extractYAMLBlocks(content)
-		for idx, blk := range blocks {
-			yamlSrc, ok := prepareServerlessYAML(blk.content)
-			if !ok {
-				continue
-			}
-
-			checked++
-
-			tmp := filepath.Join(t.TempDir(), "nextdeploy.yml")
-			err := os.WriteFile(tmp, []byte(yamlSrc), 0o600)
-			if err != nil {
-				t.Fatalf("write temp yaml: %v", err)
-			}
-
-			if _, err := LoadFromPath(tmp); err != nil {
-				t.Errorf("%s (yaml block #%d at line %d) failed config validation: %v\n---\n%s",
-					rel, idx+1, blk.line, err, blk.content)
-			}
-		}
+		checked += checkDocFile(t, path, string(raw))
 
 		return nil
 	})
@@ -77,6 +52,46 @@ func TestDocsYAMLConfigsValid(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("expected at least one serverless nextdeploy.yml block in docs")
 	}
+}
+
+var staleBindingRe = regexp.MustCompile(`process\.env\.(DB|USER_UPLOADS|EMAIL_QUEUE|CHAT_ROOM|PROD_DB_URL)\b`)
+
+// checkDocFile validates every serverless YAML block in one doc (rel is its
+// slash-separated path under the docs root) and returns how many it checked.
+func checkDocFile(t *testing.T, rel, content string) int {
+	t.Helper()
+
+	if strings.HasPrefix(rel, "cloudflare/") {
+		if match := staleBindingRe.FindString(content); match != "" {
+			t.Errorf("%s references Cloudflare binding via %q instead of globalThis.__nextdeployEnv / getEnv()", rel, match)
+		}
+	}
+
+	checked := 0
+
+	for idx, blk := range extractYAMLBlocks(content) {
+		yamlSrc, ok := prepareServerlessYAML(blk.content)
+		if !ok {
+			continue
+		}
+
+		checked++
+
+		tmp := filepath.Join(t.TempDir(), "nextdeploy.yml")
+
+		err := os.WriteFile(tmp, []byte(yamlSrc), configFileMode)
+		if err != nil {
+			t.Fatalf("write temp yaml: %v", err)
+		}
+
+		_, err = LoadFromPath(tmp)
+		if err != nil {
+			t.Errorf("%s (yaml block #%d at line %d) failed config validation: %v\n---\n%s",
+				rel, idx+1, blk.line, err, blk.content)
+		}
+	}
+
+	return checked
 }
 
 type yamlBlock struct {
@@ -123,11 +138,11 @@ func extractYAMLBlocks(md string) []yamlBlock {
 // prepareServerlessYAML returns a complete nextdeploy.yml document for any YAML
 // fence containing a top-level `serverless:` block (skipping GitHub Actions
 // workflows or ellipsis excerpts).
-func prepareServerlessYAML(y string) (string, bool) {
+func prepareServerlessYAML(doc string) (string, bool) {
 	hasServerless := false
 	hasApp := false
 
-	for line := range strings.SplitSeq(y, "\n") {
+	for line := range strings.SplitSeq(doc, "\n") {
 		if strings.HasPrefix(line, "serverless:") {
 			hasServerless = true
 		}
@@ -146,8 +161,8 @@ func prepareServerlessYAML(y string) (string, bool) {
 	}
 
 	if hasApp {
-		return y, true
+		return doc, true
 	}
 
-	return "version: \"1.0\"\ntarget_type: serverless\napp:\n  name: doc-example\n  environment: production\n" + y, true
+	return "version: \"1.0\"\ntarget_type: serverless\napp:\n  name: doc-example\n  environment: production\n" + doc, true
 }

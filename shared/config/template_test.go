@@ -11,6 +11,7 @@ func TestVPSInitTemplateIncludesOptInGoSidecarFields(t *testing.T) {
 	raw := GetSampleConfigTemplate("vps")
 
 	var cfg NextDeployConfig
+
 	err := yaml.Unmarshal([]byte(raw), &cfg)
 	if err != nil {
 		t.Fatalf("parse generated VPS config: %v", err)
