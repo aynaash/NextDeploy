@@ -14,6 +14,8 @@ import "github.com/aynaash/nextdeploy/shared/caddy"
 // a tiny race window (writes between copy and truncate are lost) versus a
 // `postrotate systemctl reload caddy` that costs a reload. For access logs the
 // race is the cheaper side.
+//
+//nolint:dupword // "su caddy caddy" is logrotate's `su <user> <group>`, not a typo
 const logrotateCaddy = `/var/log/caddy/*.log {
   daily
   rotate 14
@@ -109,9 +111,11 @@ bantime  = 7200
 // `order coraza_waf first` is what makes every generated fragment parseable;
 // without the Coraza module present, Caddy rejects this file outright, which is
 // why the module step runs before the service is started.
-var mainCaddyfile = caddy.GlobalOptions() + `
+func mainCaddyfile() string {
+	return caddy.GlobalOptions() + `
 import /etc/caddy/nextdeploy.d/*.caddy
 `
+}
 
 // caddyUnit is written ONLY when the package manager didn't supply one (the
 // static-binary fallback path on hosts where neither the Cloudsmith repo nor
@@ -183,6 +187,8 @@ WantedBy=multi-user.target
 // geoCron refreshes the GeoIP database on the 4th of each month (DB-IP
 // publishes at the start of the month). A random minute spreads load off the
 // top of the hour; failures leave the previous database in place.
+//
+//nolint:lll // a crontab entry is one line; wrapping it would change the job
 const geoCron = `# Managed by nextdeployd prepare — refresh DB-IP Lite country database
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

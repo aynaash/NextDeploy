@@ -3,6 +3,7 @@ package prepare
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -32,6 +33,40 @@ const (
 	NodeMajor = "22"
 )
 
+// File modes prepare provisions with. Named once so a reviewer can see every
+// permission the host ends up with in one place.
+const (
+	// privateDirPerm keeps app trees and daemon config out of other users'
+	// reach; Caddy gets in through group membership.
+	privateDirPerm os.FileMode = 0o750
+	// publicDirPerm is for system config and log directories other daemons
+	// (sshd, fail2ban, Caddy) must traverse.
+	publicDirPerm os.FileMode = 0o755
+	// configFilePerm is world-readable config with nothing secret in it.
+	configFilePerm os.FileMode = 0o644
+	// secretFilePerm is for the HMAC secret: root only.
+	secretFilePerm os.FileMode = 0o600
+)
+
+// caddyAccount is the user and group Caddy runs as, from the package or from
+// ensureCaddyService on the static fallback.
+const caddyAccount = "caddy"
+
+// fail2banClient is the binary whose presence means fail2ban is installed.
+const fail2banClient = "fail2ban-client"
+
+// errNoPackageManager is returned wherever prepare needs apt, dnf or yum and
+// the host has none of them.
+var errNoPackageManager = errors.New("no supported package manager (apt/dnf/yum) on this host")
+
+// errNotOnPath means an installer reported success but its binary can't be
+// found, so it can't be linked where systemd units look.
+var errNotOnPath = errors.New("installed but not on PATH")
+
+// errFail2banMissing means the jails can't be installed because fail2ban
+// itself isn't there.
+var errFail2banMissing = errors.New("fail2ban is not installed — ban-on-abuse is off")
+
 // Options tunes what a run provisions.
 type Options struct {
 	// SkipRuntimes leaves Node/Corepack alone. Useful when the host is
@@ -57,37 +92,119 @@ const (
 
 // DetectPackageManager picks the host's package manager, preferring dnf over
 // yum (dnf is yum's successor and present alongside it on modern RHEL).
-func DetectPackageManager(h Host) PackageManager {
-	for _, c := range []struct {
-		bin string
-		pm  PackageManager
+func DetectPackageManager(host Host) PackageManager {
+	for _, candidate := range []struct {
+		bin     string
+		manager PackageManager
 	}{
 		{"apt-get", PkgApt},
 		{"dnf", PkgDnf},
 		{"yum", PkgYum},
 	} {
-		if _, ok := h.LookPath(c.bin); ok {
-			return c.pm
+		if _, ok := host.LookPath(candidate.bin); ok {
+			return candidate.manager
 		}
 	}
 
 	return PkgUnknown
 }
 
-// installCmd renders the non-interactive install invocation for pm.
-func installCmd(pm PackageManager, pkgs ...string) (string, error) {
+// installCmd renders the non-interactive install invocation for manager.
+func installCmd(manager PackageManager, pkgs ...string) (string, error) {
 	list := strings.Join(pkgs, " ")
 
-	switch pm {
+	switch manager {
 	case PkgApt:
 		return "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + list, nil
 	case PkgDnf:
 		return "dnf install -y -q " + list, nil
 	case PkgYum:
 		return "yum install -y -q " + list, nil
+	case PkgUnknown:
+		return "", fmt.Errorf("%w — install %s manually", errNoPackageManager, list)
 	default:
-		return "", fmt.Errorf("no supported package manager (apt/dnf/yum) on this host — install %s manually", list)
+		return "", fmt.Errorf("%w (unrecognized %q) — install %s manually", errNoPackageManager, string(manager), list)
 	}
+}
+
+// installPackages installs pkgs with the host's package manager.
+func installPackages(host Host, manager PackageManager, pkgs ...string) error {
+	cmd, err := installCmd(manager, pkgs...)
+	if err != nil {
+		return err
+	}
+
+	return runScript(host, "install "+strings.Join(pkgs, " "), cmd)
+}
+
+// runCmd runs a command whose output prepare doesn't need, and wraps any
+// failure with what the command was for.
+func runCmd(host Host, what, name string, args ...string) error {
+	_, err := host.Run(name, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	return nil
+}
+
+// runScript is runCmd for shell scripts.
+func runScript(host Host, what, script string) error {
+	_, err := host.RunShell(script)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	return nil
+}
+
+// writeFile writes content to path and names the path on failure.
+func writeFile(host Host, path, content string, perm os.FileMode) error {
+	err := host.WriteFile(path, []byte(content), perm)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// mkdirAll creates path and names it on failure.
+func mkdirAll(host Host, path string, perm os.FileMode) error {
+	err := host.MkdirAll(path, perm)
+	if err != nil {
+		return fmt.Errorf("mkdir %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// fileHasContent reports whether path exists with exactly want in it.
+func fileHasContent(host Host, path, want string) bool {
+	got, err := host.ReadFile(path)
+
+	return err == nil && string(got) == want
+}
+
+// allExist reports whether every path exists.
+func allExist(host Host, paths ...string) bool {
+	for _, path := range paths {
+		if !host.Exists(path) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// allOnPath reports whether every binary resolves on PATH.
+func allOnPath(host Host, names ...string) bool {
+	for _, name := range names {
+		if _, ok := host.LookPath(name); !ok {
+			return false
+		}
+	}
+
+	return true
 }
 
 // Plan builds the ordered provisioning steps for this host.
@@ -95,114 +212,39 @@ func installCmd(pm PackageManager, pkgs ...string) (string, error) {
 // Order matters and encodes real dependencies: the group must exist before the
 // user that joins it, the user before the directories it owns, Node before the
 // Corepack shims that Node provides.
-func Plan(h Host, opts Options) []Step {
-	pm := DetectPackageManager(h)
+func Plan(host Host, opts Options) []Step {
+	return buildPlan(DetectPackageManager(host), opts, defaultSocketWait())
+}
 
-	var steps []Step
-
-	steps = append(steps,
-		Step{
-			Name: "Refresh package index",
-			Apply: func(h Host) error {
-				switch pm {
-				case PkgApt:
-					_, err := h.RunShell("DEBIAN_FRONTEND=noninteractive apt-get update -qq")
-
-					return err
-				case PkgDnf, PkgYum:
-					// dnf/yum refresh on demand; an explicit clean is enough.
-					_, err := h.RunShell(string(pm) + " clean all -q")
-
-					return err
-				}
-
-				return errors.New("no supported package manager (apt/dnf/yum) on this host")
-			},
-		},
-		Step{
-			Name: "Install base packages (curl, tar, ca-certificates)",
-			Done: func(h Host) bool {
-				for _, b := range []string{"curl", "tar"} {
-					if _, ok := h.LookPath(b); !ok {
-						return false
-					}
-				}
-
-				return true
-			},
-			Apply: func(h Host) error {
-				cmd, err := installCmd(pm, "curl", "tar", "ca-certificates", "unzip")
-				if err != nil {
-					return err
-				}
-
-				_, err = h.RunShell(cmd)
-
-				return err
-			},
-		},
-		Step{
-			Name: "Create " + ServiceGroup + " group",
-			Done: func(h Host) bool { return h.GroupExists(ServiceGroup) },
-			Apply: func(h Host) error {
-				_, err := h.Run("groupadd", "--system", ServiceGroup)
-
-				return err
-			},
-		},
-		Step{
-			Name: "Create " + ServiceUser + " system user",
-			Done: func(h Host) bool { return h.UserExists(ServiceUser) },
-			Apply: func(h Host) error {
-				_, err := h.Run("useradd", "--system", "--gid", ServiceGroup,
-					"--shell", "/sbin/nologin", "--no-create-home", ServiceUser)
-
-				return err
-			},
-		},
-		Step{
-			Name: "Create " + AppRoot + " directory tree",
-			Done: func(h Host) bool {
-				for _, d := range []string{AppRoot, AppsDir, UploadsDir, TmpDir} {
-					if !h.Exists(d) {
-						return false
-					}
-				}
-
-				return true
-			},
-			Apply: func(h Host) error {
-				for _, d := range []string{AppRoot, AppsDir, UploadsDir, TmpDir} {
-					err := h.MkdirAll(d, 0o750)
-					if err != nil {
-						return fmt.Errorf("mkdir %s: %w", d, err)
-					}
-
-					err = h.Chown(d, ServiceUser, ServiceGroup)
-					if err != nil {
-						return fmt.Errorf("chown %s: %w", d, err)
-					}
-				}
-
-				return nil
-			},
-		},
-	)
+// buildPlan is Plan with the package manager and the socket wait injected, so
+// tests can drive every branch without paying the production timeouts.
+func buildPlan(manager PackageManager, opts Options, wait socketWait) []Step {
+	steps := []Step{
+		refreshIndexStep(manager),
+		basePackagesStep(manager),
+		serviceGroupStep(),
+		serviceUserStep(),
+		appTreeStep(),
+	}
 
 	if !opts.SkipRuntimes {
-		steps = append(steps, runtimeSteps(pm)...)
+		steps = append(steps, runtimeSteps(manager)...)
 		steps = append(steps, dopplerStep())
 	}
 
 	// Edge before control plane before hardening. The daemon unit is ordered
 	// After=caddy.service, and the hardening steps chown /var/log/caddy to the
 	// caddy user — which only exists once Caddy is installed.
-	steps = append(steps, caddySteps(pm)...)
-	steps = append(steps, daemonSteps()...)
+	steps = append(steps, caddySteps(manager)...)
+	steps = append(steps, daemonSteps(wait)...)
 
 	if !opts.SkipHardening {
-		steps = append(steps, hardeningSteps(pm)...)
-		steps = append(steps, securitySteps(pm, opts.SkipFirewall)...)
+		steps = append(steps, hardeningSteps(manager)...)
+		steps = append(steps, securitySteps(manager)...)
+
+		if !opts.SkipFirewall {
+			steps = append(steps, firewallStep(manager))
+		}
 	}
 
 	steps = append(steps, geoSteps()...)
@@ -210,6 +252,89 @@ func Plan(h Host, opts Options) []Step {
 	steps = append(steps, baselineStep())
 
 	return steps
+}
+
+func refreshIndexStep(manager PackageManager) Step {
+	return Step{
+		Name: "Refresh package index",
+		Done: nil,
+		Apply: func(host Host) error {
+			switch manager {
+			case PkgApt:
+				return runScript(host, "refresh package index", "DEBIAN_FRONTEND=noninteractive apt-get update -qq")
+			case PkgDnf, PkgYum:
+				// dnf/yum refresh on demand; an explicit clean is enough.
+				return runScript(host, "clean package cache", string(manager)+" clean all -q")
+			case PkgUnknown:
+				return errNoPackageManager
+			default:
+				return fmt.Errorf("%w (unrecognized %q)", errNoPackageManager, string(manager))
+			}
+		},
+		Optional: false,
+	}
+}
+
+func basePackagesStep(manager PackageManager) Step {
+	return Step{
+		Name: "Install base packages (curl, tar, ca-certificates)",
+		Done: func(host Host) bool { return allOnPath(host, "curl", "tar") },
+		Apply: func(host Host) error {
+			return installPackages(host, manager, "curl", "tar", "ca-certificates", "unzip")
+		},
+		Optional: false,
+	}
+}
+
+func serviceGroupStep() Step {
+	return Step{
+		Name: "Create " + ServiceGroup + " group",
+		Done: func(host Host) bool { return host.GroupExists(ServiceGroup) },
+		Apply: func(host Host) error {
+			return runCmd(host, "create "+ServiceGroup+" group", "groupadd", "--system", ServiceGroup)
+		},
+		Optional: false,
+	}
+}
+
+func serviceUserStep() Step {
+	return Step{
+		Name: "Create " + ServiceUser + " system user",
+		Done: func(host Host) bool { return host.UserExists(ServiceUser) },
+		Apply: func(host Host) error {
+			return runCmd(host, "create "+ServiceUser+" user", "useradd", "--system", "--gid", ServiceGroup,
+				"--shell", "/sbin/nologin", "--no-create-home", ServiceUser)
+		},
+		Optional: false,
+	}
+}
+
+// appTreeDirs is the directory tree the daemon deploys into, parents first.
+func appTreeDirs() []string {
+	return []string{AppRoot, AppsDir, UploadsDir, TmpDir}
+}
+
+func appTreeStep() Step {
+	return Step{
+		Name: "Create " + AppRoot + " directory tree",
+		Done: func(host Host) bool { return allExist(host, appTreeDirs()...) },
+		Apply: func(host Host) error {
+			for _, dir := range appTreeDirs() {
+				err := mkdirAll(host, dir, privateDirPerm)
+				if err != nil {
+					return err
+				}
+
+				err = host.Chown(dir, ServiceUser, ServiceGroup)
+				if err != nil {
+					return fmt.Errorf("chown %s: %w", dir, err)
+				}
+			}
+
+			return nil
+		},
+		Optional: false,
+	}
 }
 
 // GeoDBPath / GeoCronPath: the country database `nextdeployd traffic` reads
@@ -227,23 +352,18 @@ func geoSteps() []Step {
 	return []Step{
 		{
 			Name: "Install GeoIP country database (DB-IP Lite)",
-			Done: func(h Host) bool { return h.Exists(GeoDBPath) },
-			Apply: func(h Host) error {
-				_, err := h.Run("/usr/local/bin/nextdeployd", "geoip", "update", "--path="+GeoDBPath)
-
-				return err
+			Done: func(host Host) bool { return host.Exists(GeoDBPath) },
+			Apply: func(host Host) error {
+				return runCmd(host, "download GeoIP database",
+					BinDir+"/nextdeployd", "geoip", "update", "--path="+GeoDBPath)
 			},
 			Optional: true,
 		},
 		{
 			Name: "Schedule monthly GeoIP refresh",
-			Done: func(h Host) bool {
-				b, err := h.ReadFile(GeoCronPath)
-
-				return err == nil && string(b) == geoCron
-			},
-			Apply: func(h Host) error {
-				return h.WriteFile(GeoCronPath, []byte(geoCron), 0o644)
+			Done: func(host Host) bool { return fileHasContent(host, GeoCronPath, geoCron) },
+			Apply: func(host Host) error {
+				return writeFile(host, GeoCronPath, geoCron, configFilePerm)
 			},
 			Optional: true,
 		},
@@ -257,66 +377,80 @@ func geoSteps() []Step {
 // ships "successfully" and then fails at unit start. A support matrix in one
 // component and a provisioning list in another that disagree is a latent
 // outage — this function IS the provisioning half of that matrix.
-func runtimeSteps(pm PackageManager) []Step {
-	return []Step{
-		{
-			Name: "Install Node.js " + NodeMajor + " (NodeSource, signed apt repo)",
-			Done: func(h Host) bool { return h.Exists(BinDir+"/node") || hasWorkingNode(h) },
-			Apply: func(h Host) error {
-				if pm == PkgApt {
-					// A signed apt repo with the major pinned is reproducible
-					// and auditable in a way `curl https://webi.sh/node | sh`
-					// never is: apt verifies the GPG signature of what it
-					// installs, and the version is not "whatever is latest".
-					script := fmt.Sprintf(
-						"set -e\n"+
-							"curl -fsSL --retry 3 --retry-delay 2 https://deb.nodesource.com/setup_%s.x | bash -\n"+
-							"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs\n", NodeMajor)
-					if _, err := h.RunShell(script); err != nil {
-						return err
-					}
-				} else {
-					if _, err := h.RunShell(fmt.Sprintf(
-						"set -e\ncurl -fsSL --retry 3 --retry-delay 2 https://rpm.nodesource.com/setup_%s.x | bash -\n%s install -y -q nodejs\n",
-						NodeMajor, string(pm))); err != nil {
-						return err
-					}
-				}
+func runtimeSteps(manager PackageManager) []Step {
+	return []Step{nodeStep(manager), corepackStep()}
+}
 
-				return linkIntoBinDir(h, "node", "npm", "npx")
-			},
-		},
-		{
-			Name: "Enable Corepack shims (pnpm, yarn)",
-			Done: func(h Host) bool {
-				return h.Exists(BinDir+"/pnpm") && h.Exists(BinDir+"/yarn")
-			},
-			Apply: func(h Host) error {
-				// Corepack is Node's built-in package-manager manager. The shim
-				// reads the app's own "packageManager" field and fetches that
-				// exact version on first run, so the version follows the app
-				// rather than being pinned to whatever the host installed.
-				if _, err := h.RunShell(
-					"set -e\n" +
-						"corepack enable\n" +
-						"corepack prepare pnpm@latest --activate\n" +
-						"corepack prepare yarn@stable --activate\n"); err != nil {
-					return err
-				}
+// nodeInstallScript renders the NodeSource install for manager.
+//
+// On apt, a signed repo with the major pinned is reproducible and auditable in
+// a way `curl https://webi.sh/node | sh` never is: apt verifies the GPG
+// signature of what it installs, and the version is not "whatever is latest".
+func nodeInstallScript(manager PackageManager) string {
+	if manager == PkgApt {
+		return fmt.Sprintf(
+			"set -e\n"+
+				"curl -fsSL --retry 3 --retry-delay 2 https://deb.nodesource.com/setup_%s.x | bash -\n"+
+				"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs\n", NodeMajor)
+	}
 
-				return linkIntoBinDir(h, "pnpm", "yarn")
-			},
+	return fmt.Sprintf(
+		"set -e\n"+
+			"curl -fsSL --retry 3 --retry-delay 2 https://rpm.nodesource.com/setup_%s.x | bash -\n"+
+			"%s install -y -q nodejs\n",
+		NodeMajor, string(manager))
+}
+
+func nodeStep(manager PackageManager) Step {
+	return Step{
+		Name: "Install Node.js " + NodeMajor + " (NodeSource, signed apt repo)",
+		Done: func(host Host) bool { return host.Exists(BinDir+"/node") || hasWorkingNode(host) },
+		Apply: func(host Host) error {
+			err := runScript(host, "install Node.js "+NodeMajor, nodeInstallScript(manager))
+			if err != nil {
+				return err
+			}
+
+			return linkIntoBinDir(host, "node", "npm", "npx")
 		},
+		Optional: false,
+	}
+}
+
+// corepackScript enables the pnpm and yarn shims.
+//
+// Corepack is Node's built-in package-manager manager. The shim reads the
+// app's own "packageManager" field and fetches that exact version on first
+// run, so the version follows the app rather than being pinned to whatever
+// the host installed.
+const corepackScript = "set -e\n" +
+	"corepack enable\n" +
+	"corepack prepare pnpm@latest --activate\n" +
+	"corepack prepare yarn@stable --activate\n"
+
+func corepackStep() Step {
+	return Step{
+		Name: "Enable Corepack shims (pnpm, yarn)",
+		Done: func(host Host) bool { return allExist(host, BinDir+"/pnpm", BinDir+"/yarn") },
+		Apply: func(host Host) error {
+			err := runScript(host, "enable Corepack", corepackScript)
+			if err != nil {
+				return err
+			}
+
+			return linkIntoBinDir(host, "pnpm", "yarn")
+		},
+		Optional: false,
 	}
 }
 
 // hasWorkingNode reports whether node resolves and runs, wherever it lives.
-func hasWorkingNode(h Host) bool {
-	if _, ok := h.LookPath("node"); !ok {
+func hasWorkingNode(host Host) bool {
+	if _, ok := host.LookPath("node"); !ok {
 		return false
 	}
 
-	_, err := h.Run("node", "--version")
+	_, err := host.Run("node", "--version")
 
 	return err == nil
 }
@@ -325,23 +459,24 @@ func hasWorkingNode(h Host) bool {
 // needs an absolute path (units don't inherit a login PATH), which is why the
 // daemon's resolveBinary hard-codes /usr/local/bin — so whatever a package
 // manager or installer put elsewhere has to be reachable there.
-func linkIntoBinDir(h Host, names ...string) error {
-	for _, n := range names {
-		target := BinDir + "/" + n
-		if h.Exists(target) {
+func linkIntoBinDir(host Host, names ...string) error {
+	for _, name := range names {
+		target := BinDir + "/" + name
+		if host.Exists(target) {
 			continue
 		}
 
-		src, ok := h.LookPath(n)
+		src, ok := host.LookPath(name)
 		if !ok {
-			return fmt.Errorf("%s installed but not on PATH — cannot link into %s", n, BinDir)
+			return fmt.Errorf("%s %w — cannot link into %s", name, errNotOnPath, BinDir)
 		}
 
 		if src == target {
 			continue
 		}
 
-		if _, err := h.Run("ln", "-sf", src, target); err != nil {
+		_, err := host.Run("ln", "-sf", src, target)
+		if err != nil {
 			return fmt.Errorf("link %s -> %s: %w", src, target, err)
 		}
 	}
@@ -351,123 +486,156 @@ func linkIntoBinDir(h Host, names ...string) error {
 
 // hardeningSteps provisions the ops safety net: log rotation and the fail2ban
 // jails, including one that actually reads the WAF's audit log.
-func hardeningSteps(pm PackageManager) []Step {
+func hardeningSteps(manager PackageManager) []Step {
 	return []Step{
-		{
-			// The jail step below needs fail2ban to already be here. It used to
-			// only check for it and warn, which meant the ban-on-abuse layer
-			// was silently off on every host that didn't happen to ship it.
-			Name: "Install fail2ban",
-			Done: func(h Host) bool {
-				_, ok := h.LookPath("fail2ban-client")
-				return ok
-			},
-			Apply: func(h Host) error {
-				cmd, err := installCmd(pm, "fail2ban")
+		fail2banInstallStep(manager),
+		caddyLogDirStep(),
+		logrotateStep(CaddyLogDir, "/etc/logrotate.d/caddy", logrotateCaddy),
+		logrotateStep(DaemonLogDir, "/etc/logrotate.d/nextdeployd", logrotateNextdeployd),
+		fail2banJailsStep(),
+	}
+}
+
+// fail2banInstallStep installs fail2ban. The jail step needs it to already be
+// here. It used to only check for it and warn, which meant the ban-on-abuse
+// layer was silently off on every host that didn't happen to ship it.
+func fail2banInstallStep(manager PackageManager) Step {
+	return Step{
+		Name: "Install fail2ban",
+		Done: func(host Host) bool { return allOnPath(host, fail2banClient) },
+		Apply: func(host Host) error {
+			return installPackages(host, manager, "fail2ban")
+		},
+		// A host that can't reach its package mirror still serves traffic.
+		Optional: true,
+	}
+}
+
+// caddyLogFiles are the logs Caddy and Coraza append to.
+func caddyLogFiles() []string {
+	return []string{"access.log", "audit.log", "debug.log"}
+}
+
+func caddyLogDirStep() Step {
+	return Step{
+		Name: "Create " + CaddyLogDir + " and Caddy fragment dir",
+		Done: nil,
+		Apply: func(host Host) error {
+			err := ensureCaddyLogDir(host)
+			if err != nil {
+				return err
+			}
+
+			for _, name := range caddyLogFiles() {
+				err = ensureCaddyLogFile(host, CaddyLogDir+"/"+name)
 				if err != nil {
 					return err
 				}
+			}
 
-				_, err = h.RunShell(cmd)
-
-				return err
-			},
-			// A host that can't reach its package mirror still serves traffic.
-			Optional: true,
+			return nil
 		},
-		{
-			Name: "Create " + CaddyLogDir + " and Caddy fragment dir",
-			Apply: func(h Host) error {
-				for _, d := range []string{CaddyLogDir, CaddyFragmentDir} {
-					err := h.MkdirAll(d, 0o755)
-					if err != nil {
-						return err
-					}
-				}
+		Optional: false,
+	}
+}
 
-				err := h.Chown(CaddyLogDir, "caddy", "caddy")
-				if err != nil {
-					return fmt.Errorf("set Caddy log directory ownership: %w", err)
-				}
+// ensureCaddyLogDir creates the log and fragment directories and hands the log
+// directory to the caddy user.
+func ensureCaddyLogDir(host Host) error {
+	for _, dir := range []string{CaddyLogDir, CaddyFragmentDir} {
+		err := mkdirAll(host, dir, publicDirPerm)
+		if err != nil {
+			return err
+		}
+	}
 
-				if _, err := h.Run("chmod", "0755", CaddyLogDir); err != nil {
-					return fmt.Errorf("set Caddy log directory permissions: %w", err)
-				}
+	err := host.Chown(CaddyLogDir, caddyAccount, caddyAccount)
+	if err != nil {
+		return fmt.Errorf("set Caddy log directory ownership: %w", err)
+	}
 
-				for _, name := range []string{"access.log", "audit.log", "debug.log"} {
-					path := CaddyLogDir + "/" + name
-					if _, err := h.Run("touch", path); err != nil {
-						return fmt.Errorf("create Caddy log %s: %w", path, err)
-					}
+	return runCmd(host, "set Caddy log directory permissions", "chmod", "0755", CaddyLogDir)
+}
 
-					err := h.Chown(path, "caddy", "caddy")
-					if err != nil {
-						return fmt.Errorf("set Caddy log ownership for %s: %w", path, err)
-					}
+// ensureCaddyLogFile creates one Caddy log owned by caddy, readable by all.
+func ensureCaddyLogFile(host Host, path string) error {
+	err := runCmd(host, "create Caddy log "+path, "touch", path)
+	if err != nil {
+		return err
+	}
 
-					if _, err := h.Run("chmod", "0644", path); err != nil {
-						return fmt.Errorf("set Caddy log permissions for %s: %w", path, err)
-					}
-				}
+	err = host.Chown(path, caddyAccount, caddyAccount)
+	if err != nil {
+		return fmt.Errorf("set Caddy log ownership for %s: %w", path, err)
+	}
 
-				return nil
-			},
+	return runCmd(host, "set Caddy log permissions for "+path, "chmod", "0644", path)
+}
+
+// logrotateStep installs a logrotate policy for logDir at path.
+func logrotateStep(logDir, path, policy string) Step {
+	return Step{
+		Name: "Install logrotate policy for " + logDir,
+		Done: func(host Host) bool { return host.Exists(path) },
+		Apply: func(host Host) error {
+			return writeFile(host, path, policy, configFilePerm)
 		},
-		{
-			Name: "Install logrotate policy for " + CaddyLogDir,
-			Done: func(h Host) bool { return h.Exists("/etc/logrotate.d/caddy") },
-			Apply: func(h Host) error {
-				return h.WriteFile("/etc/logrotate.d/caddy", []byte(logrotateCaddy), 0o644)
-			},
-		},
-		{
-			Name: "Install logrotate policy for " + DaemonLogDir,
-			Done: func(h Host) bool { return h.Exists("/etc/logrotate.d/nextdeployd") },
-			Apply: func(h Host) error {
-				return h.WriteFile("/etc/logrotate.d/nextdeployd", []byte(logrotateNextdeployd), 0o644)
-			},
-		},
-		{
-			Name: "Install fail2ban filters and jails (access log + Coraza WAF)",
-			// Compare content, not existence: hosts prepared before the
-			// client_ip fix must get the corrected filter on re-run.
-			Done: func(h Host) bool {
-				filter, err := h.ReadFile("/etc/fail2ban/filter.d/caddy-auth.conf")
+		Optional: false,
+	}
+}
 
-				return err == nil && string(filter) == filterCaddyAuth &&
-					h.Exists("/etc/fail2ban/jail.d/caddy.conf") &&
-					h.Exists("/etc/fail2ban/jail.d/caddy-waf.conf")
-			},
-			Apply: func(h Host) error {
-				if _, ok := h.LookPath("fail2ban-client"); !ok {
-					return errors.New("fail2ban is not installed — ban-on-abuse is off")
-				}
+// fail2banFile is one fail2ban filter or jail prepare owns.
+type fail2banFile struct {
+	path    string
+	content string
+}
 
-				files := map[string]string{
-					"/etc/fail2ban/filter.d/caddy-auth.conf": filterCaddyAuth,
-					"/etc/fail2ban/filter.d/caddy-waf.conf":  filterCaddyWAF,
-					"/etc/fail2ban/jail.d/caddy.conf":        jailCaddy,
-					"/etc/fail2ban/jail.d/caddy-waf.conf":    jailCaddyWAF,
-				}
-				for path, content := range files {
-					err := h.MkdirAll(dirOf(path), 0o755)
-					if err != nil {
-						return err
-					}
+func fail2banFiles() []fail2banFile {
+	return []fail2banFile{
+		{path: "/etc/fail2ban/filter.d/caddy-auth.conf", content: filterCaddyAuth},
+		{path: "/etc/fail2ban/filter.d/caddy-waf.conf", content: filterCaddyWAF},
+		{path: "/etc/fail2ban/jail.d/caddy.conf", content: jailCaddy},
+		{path: "/etc/fail2ban/jail.d/caddy-waf.conf", content: jailCaddyWAF},
+	}
+}
 
-					err = h.WriteFile(path, []byte(content), 0o644)
-					if err != nil {
-						return fmt.Errorf("write %s: %w", path, err)
-					}
-				}
+// fail2banJailsInstalled compares content, not existence: hosts prepared
+// before the client_ip fix must get the corrected filter on re-run.
+func fail2banJailsInstalled(host Host) bool {
+	return fileHasContent(host, "/etc/fail2ban/filter.d/caddy-auth.conf", filterCaddyAuth) &&
+		host.Exists("/etc/fail2ban/jail.d/caddy.conf") &&
+		host.Exists("/etc/fail2ban/jail.d/caddy-waf.conf")
+}
 
-				_, err := h.Run("systemctl", "restart", "fail2ban")
+// installFail2banJails writes every filter and jail, then restarts fail2ban
+// so they take effect.
+func installFail2banJails(host Host) error {
+	if _, ok := host.LookPath(fail2banClient); !ok {
+		return errFail2banMissing
+	}
 
-				return err
-			},
-			// A host without fail2ban still runs apps; warn, don't abort.
-			Optional: true,
-		},
+	for _, file := range fail2banFiles() {
+		err := mkdirAll(host, dirOf(file.path), publicDirPerm)
+		if err != nil {
+			return err
+		}
+
+		err = writeFile(host, file.path, file.content, configFilePerm)
+		if err != nil {
+			return err
+		}
+	}
+
+	return runCmd(host, "restart fail2ban", "systemctl", "restart", "fail2ban")
+}
+
+func fail2banJailsStep() Step {
+	return Step{
+		Name:  "Install fail2ban filters and jails (access log + Coraza WAF)",
+		Done:  fail2banJailsInstalled,
+		Apply: installFail2banJails,
+		// A host without fail2ban still runs apps; warn, don't abort.
+		Optional: true,
 	}
 }
 

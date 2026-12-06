@@ -31,9 +31,36 @@ const (
 	corazaPlugin = "github.com/corazawaf/coraza-caddy/v2"
 )
 
-// socketWaitTimeout bounds the wait for the daemon to bind its socket after
-// start. A var so tests don't pay for it.
-var socketWaitTimeout = 30 * time.Second
+const (
+	// defaultSocketWaitTimeout bounds the wait for the daemon to bind its
+	// socket after start.
+	defaultSocketWaitTimeout = 30 * time.Second
+	// defaultSocketPollInterval is how often the wait checks for the socket.
+	defaultSocketPollInterval = 250 * time.Millisecond
+	// secretBytes is the HMAC secret's length before hex encoding (256 bits).
+	secretBytes = 32
+)
+
+var (
+	// errCaddyNotOnPath means the Caddy installer ran but left no caddy binary.
+	errCaddyNotOnPath = errors.New("caddy is still not on PATH after installation")
+	// errNoCaddyUser means there is no caddy account to grant group access to.
+	errNoCaddyUser = errors.New("the caddy user does not exist")
+	// errSocketTimeout means the daemon started but never bound its socket.
+	errSocketTimeout = errors.New("nextdeployd did not create its control socket")
+)
+
+// socketWait is how long, and how often, prepare waits for the daemon's
+// socket. A value rather than a package variable so tests can shorten it
+// without mutating shared state.
+type socketWait struct {
+	timeout time.Duration
+	poll    time.Duration
+}
+
+func defaultSocketWait() socketWait {
+	return socketWait{timeout: defaultSocketWaitTimeout, poll: defaultSocketPollInterval}
+}
 
 // archScript maps uname -m onto the release-artifact arch names, and is
 // prepended to any script that downloads a binary.
@@ -57,6 +84,17 @@ else
 fi
 `
 
+// dopplerScript installs the Doppler CLI with whichever downloader exists.
+const dopplerScript = `set -e
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL --tlsv1.2 --proto "=https" --retry 3 https://cli.doppler.com/install.sh | sh
+elif command -v wget >/dev/null 2>&1; then
+  wget -t 3 -qO- https://cli.doppler.com/install.sh | sh
+else
+  echo "neither curl nor wget is available — cannot install Doppler" >&2; exit 1
+fi
+`
+
 // dopplerStep installs the Doppler CLI.
 //
 // The daemon only emits `doppler run -- <cmd>` when a deploy actually carries
@@ -66,35 +104,21 @@ fi
 func dopplerStep() Step {
 	return Step{
 		Name: "Install Doppler CLI",
-		Done: func(h Host) bool { return h.Exists(BinDir + "/doppler") },
-		Apply: func(h Host) error {
-			if _, err := h.RunShell(`set -e
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --tlsv1.2 --proto "=https" --retry 3 https://cli.doppler.com/install.sh | sh
-elif command -v wget >/dev/null 2>&1; then
-  wget -t 3 -qO- https://cli.doppler.com/install.sh | sh
-else
-  echo "neither curl nor wget is available — cannot install Doppler" >&2; exit 1
-fi
-`); err != nil {
+		Done: func(host Host) bool { return host.Exists(BinDir + "/doppler") },
+		Apply: func(host Host) error {
+			err := runScript(host, "install Doppler CLI", dopplerScript)
+			if err != nil {
 				return err
 			}
 
-			return linkIntoBinDir(h, "doppler")
+			return linkIntoBinDir(host, "doppler")
 		},
 		Optional: true,
 	}
 }
 
-// caddyInstallScript renders the package-manager-specific install.
-//
-// The rpm path degrades through COPR to a static binary because COPR is not
-// available on every RHEL derivative and a hard failure there would strand the
-// host with no web server at all.
-func caddyInstallScript(pm PackageManager) (string, error) {
-	switch pm {
-	case PkgApt:
-		return `set -e
+// caddyAptScript installs Caddy from its signed apt repository.
+const caddyAptScript = `set -e
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https gnupg
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
   | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
@@ -102,12 +126,13 @@ curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
   > /etc/apt/sources.list.d/caddy-stable.list
 DEBIAN_FRONTEND=noninteractive apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy
-`, nil
+`
 
-	case PkgDnf, PkgYum:
-		mgr := string(pm)
-
-		return `set -e
+// caddyRPMScript installs Caddy with mgr (dnf or yum): COPR first, then the
+// static release. The two long download lines are split across Go string
+// literals only to fit the line limit; the script bytes are unchanged.
+func caddyRPMScript(mgr string) string {
+	return `set -e
 ` + archScript + fetchScript + `
 # Try COPR first — it gives us the caddy user and a unit file for free.
 if [ "` + mgr + `" = "dnf" ]; then
@@ -127,15 +152,31 @@ echo "COPR unavailable — falling back to the static Caddy release"
 VER="$(curl -fsSL --retry 3 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null \
   | grep '"tag_name"' | head -1 | sed 's/.*"v\([^"]*\)".*/\1/')"
 [ -z "$VER" ] && { echo "could not resolve the latest Caddy release" >&2; exit 1; }
-$FETCH_OUT /tmp/caddy.tar.gz "https://github.com/caddyserver/caddy/releases/download/v${VER}/caddy_${VER}_linux_${ARCH}.tar.gz"
-tar -tzf /tmp/caddy.tar.gz >/dev/null 2>&1 || { echo "downloaded Caddy tarball is corrupt" >&2; rm -f /tmp/caddy.tar.gz; exit 1; }
+$FETCH_OUT /tmp/caddy.tar.gz ` +
+		`"https://github.com/caddyserver/caddy/releases/download/v${VER}/caddy_${VER}_linux_${ARCH}.tar.gz"
+tar -tzf /tmp/caddy.tar.gz >/dev/null 2>&1 || ` +
+		`{ echo "downloaded Caddy tarball is corrupt" >&2; rm -f /tmp/caddy.tar.gz; exit 1; }
 tar -xzf /tmp/caddy.tar.gz --no-same-owner -C /tmp caddy
 install -m 0755 /tmp/caddy /usr/local/bin/caddy
 rm -f /tmp/caddy.tar.gz /tmp/caddy
-`, nil
+`
+}
 
+// caddyInstallScript renders the package-manager-specific install.
+//
+// The rpm path degrades through COPR to a static binary because COPR is not
+// available on every RHEL derivative and a hard failure there would strand the
+// host with no web server at all.
+func caddyInstallScript(manager PackageManager) (string, error) {
+	switch manager {
+	case PkgApt:
+		return caddyAptScript, nil
+	case PkgDnf, PkgYum:
+		return caddyRPMScript(string(manager)), nil
+	case PkgUnknown:
+		return "", fmt.Errorf("%w — install Caddy manually", errNoPackageManager)
 	default:
-		return "", errors.New("no supported package manager (apt/dnf/yum) on this host — install Caddy manually")
+		return "", fmt.Errorf("%w (unrecognized %q) — install Caddy manually", errNoPackageManager, string(manager))
 	}
 }
 
@@ -147,76 +188,76 @@ rm -f /tmp/caddy.tar.gz /tmp/caddy
 // and fails there — after the release is unpacked and the unit is running,
 // which is the most confusing possible place to discover the host was never
 // fully provisioned.
-func caddySteps(pm PackageManager) []Step {
+func caddySteps(manager PackageManager) []Step {
 	return []Step{
-		{
-			Name: "Install Caddy",
-			Done: func(h Host) bool {
-				_, ok := h.LookPath("caddy")
-				return ok
-			},
-			Apply: func(h Host) error {
-				script, err := caddyInstallScript(pm)
-				if err != nil {
-					return err
-				}
+		caddyInstallStep(manager),
+		caddyGroupStep(),
+		corazaStep(),
+		caddyfileStep(),
+		caddyServiceStep(),
+	}
+}
 
-				if _, err := h.RunShell(script); err != nil {
-					return err
-				}
-
-				if _, ok := h.LookPath("caddy"); !ok {
-					return errors.New("caddy is still not on PATH after installation")
-				}
-
-				return ensureCaddyService(h)
-			},
-		},
-		{
-			// Caddy serves /_next/static/* straight from
-			// /opt/nextdeploy/apps/<app>/shared_static, but every directory on
-			// the way in is 0750 nextdeploy:nextdeploy. Without this membership
-			// the caddy user cannot even traverse /opt/nextdeploy, so every
-			// hashed asset 403s and the app loads without its JS or CSS while
-			// the deploy reports success.
-			//
-			// The playbook does this in its first phase with ignore_errors,
-			// because Caddy might not be installed yet. Running it here instead
-			// — right after the install step — means the account exists and a
-			// failure is real.
-			Name: "Add caddy to the " + ServiceGroup + " group",
-			Done: func(h Host) bool { return h.UserInGroup("caddy", ServiceGroup) },
-			Apply: func(h Host) error {
-				if !h.UserExists("caddy") {
-					return fmt.Errorf("the caddy user does not exist — cannot grant it %s group access", ServiceGroup)
-				}
-
-				_, err := h.Run("usermod", "-aG", ServiceGroup, "caddy")
-
+func caddyInstallStep(manager PackageManager) Step {
+	return Step{
+		Name: "Install Caddy",
+		Done: func(host Host) bool { return allOnPath(host, caddyAccount) },
+		Apply: func(host Host) error {
+			script, err := caddyInstallScript(manager)
+			if err != nil {
 				return err
-			},
+			}
+
+			err = runScript(host, "install Caddy", script)
+			if err != nil {
+				return err
+			}
+
+			if !allOnPath(host, caddyAccount) {
+				return errCaddyNotOnPath
+			}
+
+			return ensureCaddyService(host)
 		},
-		{
-			// The module ID is http.handlers.waf; the directive is coraza_waf.
-			// Match either so this doesn't start silently rebuilding Caddy on
-			// every run if upstream renames one of them.
-			Name: "Ensure Caddy has the Coraza WAF module",
-			Done: func(h Host) bool {
-				out, err := h.RunShell("caddy list-modules 2>/dev/null")
-				if err != nil {
-					return false
-				}
+		Optional: false,
+	}
+}
 
-				lower := strings.ToLower(out)
+// caddyGroupStep adds caddy to the service group.
+//
+// Caddy serves /_next/static/* straight from
+// /opt/nextdeploy/apps/<app>/shared_static, but every directory on the way in
+// is 0750 nextdeploy:nextdeploy. Without this membership the caddy user cannot
+// even traverse /opt/nextdeploy, so every hashed asset 403s and the app loads
+// without its JS or CSS while the deploy reports success.
+//
+// The playbook does this in its first phase with ignore_errors, because Caddy
+// might not be installed yet. Running it here instead — right after the
+// install step — means the account exists and a failure is real.
+func caddyGroupStep() Step {
+	return Step{
+		Name: "Add caddy to the " + ServiceGroup + " group",
+		Done: func(host Host) bool { return host.UserInGroup(caddyAccount, ServiceGroup) },
+		Apply: func(host Host) error {
+			if !host.UserExists(caddyAccount) {
+				return fmt.Errorf("%w — cannot grant it %s group access", errNoCaddyUser, ServiceGroup)
+			}
 
-				return strings.Contains(lower, "coraza") || strings.Contains(lower, "http.handlers.waf")
-			},
-			Apply: func(h Host) error {
-				// Caddy's download API serves a prebuilt binary with the plugin
-				// compiled in. The playbook used xcaddy, which drags a full Go
-				// toolchain onto the host to compile a binary upstream will
-				// hand us ready-made — a build dependency for no benefit.
-				if _, err := h.RunShell(`set -e
+			return runCmd(host, "add caddy to the "+ServiceGroup+" group",
+				"usermod", "-aG", ServiceGroup, caddyAccount)
+		},
+		Optional: false,
+	}
+}
+
+// corazaScript swaps the installed caddy for Caddy's prebuilt download with
+// the Coraza plugin compiled in.
+//
+// Caddy's download API serves a prebuilt binary with the plugin compiled in.
+// The playbook used xcaddy, which drags a full Go toolchain onto the host to
+// compile a binary upstream will hand us ready-made — a build dependency for
+// no benefit.
+const corazaScript = `set -e
 ` + archScript + fetchScript + `
 CADDY_BIN="$(command -v caddy)"
 [ -n "$CADDY_BIN" ] || { echo "caddy not found on PATH" >&2; exit 1; }
@@ -231,103 +272,171 @@ head -c 4 /tmp/caddy.coraza | od -An -tx1 | grep -q '7f 45 4c 46' || {
 }
 install -m 0755 /tmp/caddy.coraza "$CADDY_BIN"
 rm -f /tmp/caddy.coraza
-`); err != nil {
-					return err
-				}
-				// Only restarts if it is already running; a no-op pre-start.
-				_, _ = h.Run("systemctl", "try-restart", "caddy")
+`
 
-				return nil
-			},
-		},
-		{
-			Name: "Seed " + CaddyfilePath + " and " + CaddyFragmentDir,
-			Done: func(h Host) bool {
-				data, err := h.ReadFile(CaddyfilePath)
-				if err != nil {
-					return false
-				}
+// hasCorazaModule matches either the module ID (http.handlers.waf) or the
+// directive (coraza_waf), so this doesn't start silently rebuilding Caddy on
+// every run if upstream renames one of them.
+func hasCorazaModule(host Host) bool {
+	out, err := host.RunShell("caddy list-modules 2>/dev/null")
+	if err != nil {
+		return false
+	}
 
-				body := string(data)
+	lower := strings.ToLower(out)
 
-				return strings.Contains(body, "order coraza_waf") &&
-					strings.Contains(body, caddy.GlobalOptionsMarker) &&
-					strings.Contains(body, "import "+CaddyFragmentDir)
-			},
-			Apply: func(h Host) error {
-				// 0755 on the fragment dir matches what NewCaddyManager
-				// converges to at deploy time; seeding it tighter just means
-				// the first deploy widens it again.
-				err := h.MkdirAll(CaddyFragmentDir, 0o755)
-				if err != nil {
-					return err
-				}
-				// Existing NextDeploy Caddyfile: upgrade the global block in
-				// place so per-host additions survive; otherwise seed it.
-				if data, err := h.ReadFile(CaddyfilePath); err == nil {
-					if upgraded, ok := caddy.UpgradeGlobalOptions(string(data)); ok &&
-						strings.Contains(upgraded, "import "+CaddyFragmentDir) {
-						return h.WriteFile(CaddyfilePath, []byte(upgraded), 0o644)
-					}
-				}
+	return strings.Contains(lower, "coraza") || strings.Contains(lower, "http.handlers.waf")
+}
 
-				return h.WriteFile(CaddyfilePath, []byte(mainCaddyfile), 0o644)
-			},
-		},
-		{
-			Name: "Enable and start Caddy",
-			Done: func(h Host) bool {
-				_, err := h.Run("systemctl", "is-active", "--quiet", "caddy")
-
-				return err == nil
-			},
-			Apply: func(h Host) error {
-				if _, err := h.Run("systemctl", "daemon-reload"); err != nil {
-					return err
-				}
-
-				_, err := h.Run("systemctl", "enable", "--now", "caddy")
-
+func corazaStep() Step {
+	return Step{
+		Name: "Ensure Caddy has the Coraza WAF module",
+		Done: hasCorazaModule,
+		Apply: func(host Host) error {
+			err := runScript(host, "install Caddy with the Coraza WAF module", corazaScript)
+			if err != nil {
 				return err
-			},
+			}
+
+			restartIfRunning(host, caddyAccount)
+
+			return nil
 		},
+		Optional: false,
+	}
+}
+
+// restartIfRunning asks systemd to restart unit only if it is already running;
+// before the first start it is a no-op. Its outcome is deliberately not
+// checked here: a later step checks `systemctl is-active` on the same unit and
+// starts it, so a failed restart surfaces there with its own context.
+func restartIfRunning(host Host, unit string) {
+	//nolint:errcheck // best-effort; the later "start" step verifies the unit is active and reports failures
+	_, _ = host.Run("systemctl", "try-restart", unit)
+}
+
+// caddyfileSeeded reports whether the main Caddyfile already has everything
+// the generated fragments rely on.
+func caddyfileSeeded(host Host) bool {
+	data, err := host.ReadFile(CaddyfilePath)
+	if err != nil {
+		return false
+	}
+
+	body := string(data)
+
+	return strings.Contains(body, "order coraza_waf") &&
+		strings.Contains(body, caddy.GlobalOptionsMarker) &&
+		strings.Contains(body, "import "+CaddyFragmentDir)
+}
+
+// desiredCaddyfile returns what the main Caddyfile should become. An existing
+// NextDeploy Caddyfile has its global block upgraded in place so per-host
+// additions survive; anything else is replaced with the seed.
+func desiredCaddyfile(host Host) string {
+	data, err := host.ReadFile(CaddyfilePath)
+	if err != nil {
+		return mainCaddyfile()
+	}
+
+	upgraded, ok := caddy.UpgradeGlobalOptions(string(data))
+	if ok && strings.Contains(upgraded, "import "+CaddyFragmentDir) {
+		return upgraded
+	}
+
+	return mainCaddyfile()
+}
+
+func caddyfileStep() Step {
+	return Step{
+		Name: "Seed " + CaddyfilePath + " and " + CaddyFragmentDir,
+		Done: caddyfileSeeded,
+		Apply: func(host Host) error {
+			// 0755 on the fragment dir matches what NewCaddyManager converges
+			// to at deploy time; seeding it tighter just means the first
+			// deploy widens it again.
+			err := mkdirAll(host, CaddyFragmentDir, publicDirPerm)
+			if err != nil {
+				return err
+			}
+
+			return writeFile(host, CaddyfilePath, desiredCaddyfile(host), configFilePerm)
+		},
+		Optional: false,
+	}
+}
+
+// unitActive reports whether systemd says unit is running.
+func unitActive(host Host, unit string) bool {
+	_, err := host.Run("systemctl", "is-active", "--quiet", unit)
+
+	return err == nil
+}
+
+func caddyServiceStep() Step {
+	return Step{
+		Name: "Enable and start Caddy",
+		Done: func(host Host) bool { return unitActive(host, caddyAccount) },
+		Apply: func(host Host) error {
+			err := runCmd(host, "reload systemd", "systemctl", "daemon-reload")
+			if err != nil {
+				return err
+			}
+
+			return runCmd(host, "enable and start Caddy", "systemctl", "enable", "--now", caddyAccount)
+		},
+		Optional: false,
+	}
+}
+
+// packagedCaddyUnits are where a Caddy package (or a previous run) leaves its
+// systemd unit.
+func packagedCaddyUnits() []string {
+	return []string{
+		CaddyUnitPath,
+		"/lib/systemd/system/caddy.service",
+		"/usr/lib/systemd/system/caddy.service",
 	}
 }
 
 // ensureCaddyService backfills what a package install would have provided but
 // the static-binary fallback does not: the service account Caddy drops to, and
 // a unit to run it under. Both are no-ops when the package supplied them.
-func ensureCaddyService(h Host) error {
-	if !h.GroupExists("caddy") {
-		if _, err := h.Run("groupadd", "--system", "caddy"); err != nil {
-			return fmt.Errorf("create caddy group: %w", err)
-		}
-	}
-
-	if !h.UserExists("caddy") {
-		if _, err := h.Run("useradd", "--system", "--gid", "caddy",
-			"--shell", "/sbin/nologin", "--home-dir", "/var/lib/caddy",
-			"--create-home", "caddy"); err != nil {
-			return fmt.Errorf("create caddy user: %w", err)
-		}
+func ensureCaddyService(host Host) error {
+	err := ensureCaddyAccount(host)
+	if err != nil {
+		return err
 	}
 	// Package units live under /lib or /usr/lib; only write ours if neither the
 	// package nor a previous run left one.
-	if slices.ContainsFunc([]string{
-		CaddyUnitPath,
-		"/lib/systemd/system/caddy.service",
-		"/usr/lib/systemd/system/caddy.service",
-	}, h.Exists) {
+	if slices.ContainsFunc(packagedCaddyUnits(), host.Exists) {
 		return nil
 	}
 
-	if err := h.WriteFile(CaddyUnitPath, []byte(caddyUnit), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", CaddyUnitPath, err)
+	err = writeFile(host, CaddyUnitPath, caddyUnit, configFilePerm)
+	if err != nil {
+		return err
 	}
 
-	_, err := h.Run("systemctl", "daemon-reload")
+	return runCmd(host, "reload systemd", "systemctl", "daemon-reload")
+}
 
-	return err
+// ensureCaddyAccount creates the caddy group and user if they are missing.
+func ensureCaddyAccount(host Host) error {
+	if !host.GroupExists(caddyAccount) {
+		err := runCmd(host, "create caddy group", "groupadd", "--system", caddyAccount)
+		if err != nil {
+			return err
+		}
+	}
+
+	if host.UserExists(caddyAccount) {
+		return nil
+	}
+
+	return runCmd(host, "create caddy user", "useradd", "--system", "--gid", caddyAccount,
+		"--shell", "/sbin/nologin", "--home-dir", "/var/lib/caddy",
+		"--create-home", caddyAccount)
 }
 
 // daemonSteps brings up the control plane: the HMAC secret the command
@@ -337,116 +446,129 @@ func ensureCaddyService(h Host) error {
 // Everything else prepare does is inert without this. `nextdeployd ship` on the
 // host is only a socket client — if no daemon is listening, a fully provisioned
 // server still rejects every deploy with "is nextdeployd running?".
-func daemonSteps() []Step {
+func daemonSteps(wait socketWait) []Step {
 	return []Step{
-		{
-			Name: "Write " + DaemonConfPath + " with an HMAC secret",
-			Done: func(h Host) bool { return h.Exists(DaemonConfPath) },
-			Apply: func(h Host) error {
-				// The daemon self-generates a secret on first start if this is
-				// absent, but writing it here closes that window and pins the
-				// file at 0600: the socket is group-readable so the nextdeploy
-				// group can connect, and only root can read the secret needed
-				// to sign a command.
-				secret, err := randomHex(32)
-				if err != nil {
-					return err
-				}
-
-				if err := h.MkdirAll(DaemonConfDir, 0o750); err != nil {
-					return err
-				}
-
-				body := fmt.Sprintf("{\n  \"security_secret\": %q\n}\n", secret)
-
-				return h.WriteFile(DaemonConfPath, []byte(body), 0o600)
-			},
-		},
-		{
-			Name: "Install the nextdeployd systemd unit",
-			Done: func(h Host) bool {
-				data, err := h.ReadFile(DaemonUnitPath)
-
-				return err == nil && string(data) == daemonUnit
-			},
-			Apply: func(h Host) error {
-				err := h.WriteFile(DaemonUnitPath, []byte(daemonUnit), 0o644)
-				if err != nil {
-					return err
-				}
-
-				if _, err := h.Run("systemctl", "daemon-reload"); err != nil {
-					return err
-				}
-				// Pick up a changed unit if the daemon is already running;
-				// no-op otherwise, so this is safe before the first start.
-				_, _ = h.Run("systemctl", "try-restart", "nextdeployd")
-
-				return nil
-			},
-		},
-		{
-			Name: "Start nextdeployd and secure its control socket",
-			Done: func(h Host) bool {
-				if !h.Exists(DaemonSockPath) {
-					return false
-				}
-
-				_, err := h.Run("systemctl", "is-active", "--quiet", "nextdeployd")
-
-				return err == nil
-			},
-			Apply: func(h Host) error {
-				if _, err := h.Run("systemctl", "enable", "--now", "nextdeployd"); err != nil {
-					return err
-				}
-
-				err := waitForSocket(h, DaemonSockPath, socketWaitTimeout)
-				if err != nil {
-					return err
-				}
-				// 0660 root:nextdeploy is the whole local authorization model —
-				// HandleCommand skips the IP allow-list for unix peers precisely
-				// because these permissions already gate them.
-				err = h.Chown(DaemonSockPath, "root", ServiceGroup)
-				if err != nil {
-					return fmt.Errorf("chown %s: %w", DaemonSockPath, err)
-				}
-
-				if _, err := h.Run("chmod", "0660", DaemonSockPath); err != nil {
-					return fmt.Errorf("chmod %s: %w", DaemonSockPath, err)
-				}
-
-				return nil
-			},
-		},
+		daemonConfigStep(),
+		daemonUnitStep(),
+		daemonStartStep(wait),
 	}
+}
+
+// daemonConfig renders the daemon's config.json around secret.
+func daemonConfig(secret string) string {
+	return fmt.Sprintf("{\n  \"security_secret\": %q\n}\n", secret)
+}
+
+func daemonConfigStep() Step {
+	return Step{
+		Name: "Write " + DaemonConfPath + " with an HMAC secret",
+		Done: func(host Host) bool { return host.Exists(DaemonConfPath) },
+		Apply: func(host Host) error {
+			// The daemon self-generates a secret on first start if this is
+			// absent, but writing it here closes that window and pins the
+			// file at 0600: the socket is group-readable so the nextdeploy
+			// group can connect, and only root can read the secret needed
+			// to sign a command.
+			secret, err := randomHex(secretBytes)
+			if err != nil {
+				return err
+			}
+
+			err = mkdirAll(host, DaemonConfDir, privateDirPerm)
+			if err != nil {
+				return err
+			}
+
+			return writeFile(host, DaemonConfPath, daemonConfig(secret), secretFilePerm)
+		},
+		Optional: false,
+	}
+}
+
+func daemonUnitStep() Step {
+	return Step{
+		Name: "Install the nextdeployd systemd unit",
+		Done: func(host Host) bool { return fileHasContent(host, DaemonUnitPath, daemonUnit) },
+		Apply: func(host Host) error {
+			err := writeFile(host, DaemonUnitPath, daemonUnit, configFilePerm)
+			if err != nil {
+				return err
+			}
+
+			err = runCmd(host, "reload systemd", "systemctl", "daemon-reload")
+			if err != nil {
+				return err
+			}
+			// Pick up a changed unit if the daemon is already running;
+			// no-op otherwise, so this is safe before the first start.
+			restartIfRunning(host, "nextdeployd")
+
+			return nil
+		},
+		Optional: false,
+	}
+}
+
+func daemonStartStep(wait socketWait) Step {
+	return Step{
+		Name: "Start nextdeployd and secure its control socket",
+		Done: func(host Host) bool {
+			return host.Exists(DaemonSockPath) && unitActive(host, "nextdeployd")
+		},
+		Apply: func(host Host) error {
+			err := runCmd(host, "enable and start nextdeployd", "systemctl", "enable", "--now", "nextdeployd")
+			if err != nil {
+				return err
+			}
+
+			err = waitForSocket(host, DaemonSockPath, wait)
+			if err != nil {
+				return err
+			}
+
+			return secureSocket(host, DaemonSockPath)
+		},
+		Optional: false,
+	}
+}
+
+// secureSocket sets the control socket to 0660 root:nextdeploy. That is the
+// whole local authorization model — HandleCommand skips the IP allow-list for
+// unix peers precisely because these permissions already gate them.
+func secureSocket(host Host, path string) error {
+	err := host.Chown(path, "root", ServiceGroup)
+	if err != nil {
+		return fmt.Errorf("chown %s: %w", path, err)
+	}
+
+	return runCmd(host, "chmod "+path, "chmod", "0660", path)
 }
 
 // waitForSocket polls until the daemon has bound its socket. systemd returns
 // from `enable --now` once the process is forked, not once it is listening, so
 // without this the chown below races the bind and fails on a fast return.
-func waitForSocket(h Host, path string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+func waitForSocket(host Host, path string, wait socketWait) error {
+	deadline := time.Now().Add(wait.timeout)
 
 	for {
-		if h.Exists(path) {
+		if host.Exists(path) {
 			return nil
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf(
-				"nextdeployd did not create %s within %s — check `journalctl -u nextdeployd`",
-				path, timeout)
+			return fmt.Errorf("%w: %s not there after %s — check `journalctl -u nextdeployd`",
+				errSocketTimeout, path, wait.timeout)
 		}
 
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(wait.poll)
 	}
 }
 
 func randomHex(n int) (string, error) {
 	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
+
+	_, err := rand.Read(buf)
+	if err != nil {
 		return "", fmt.Errorf("generate random secret: %w", err)
 	}
 
