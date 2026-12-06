@@ -12,65 +12,115 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config represents the structure of a nextdeploy.yml file
-// New creates a new Config with default values.
-var (
-	ylogger = shared.PackageLogger("YAML", "↪ YAML")
+const (
+	configFileName = "nextdeploy.yml"
+
+	defaultPort               = 3000
+	defaultHealthcheckRetries = 3
+	defaultCPUThreshold       = 80
+	defaultMemoryThreshold    = 75
+	defaultDiskThreshold      = 90
+	defaultRetentionDays      = 7
+
+	configDirPerm  = 0o750
+	configFilePerm = 0o600
 )
 
+var (
+	errVolumeExists      = errors.New("volume already exists")
+	errVolumeNotFound    = errors.New("volume not found")
+	errPortExists        = errors.New("port already exists")
+	errPortNotFound      = errors.New("port not found")
+	errWebhookNotFound   = errors.New("webhook not found")
+	errAppNameRequired   = errors.New("app name is required")
+	errAppDomainRequired = errors.New("app domain is required")
+	errRepoURLRequired   = errors.New("repository URL is required")
+	errServerHostMissing = errors.New("deployment server host is required")
+	errConfigMissing     = errors.New("nextdeploy.yml missing - run 'init' first")
+)
+
+// New creates a new Config with default values.
 func New() *Config {
 	return &Config{
 		Version: "1.0",
 		App: AppConfig{
+			Name:        "",
 			Environment: "production",
-			Port:        3000,
+			Domain:      "",
+			Port:        defaultPort,
 		},
 		Repository: Repository{
-			Branch:     "main",
-			AutoDeploy: true,
+			URL:           "",
+			Branch:        "main",
+			AutoDeploy:    true,
+			WebhookSecret: "",
 		},
-		Docker: DockerConfig{
-			Build: DockerBuild{
-				Context:    ".",
-				Dockerfile: "Dockerfile",
-				NoCache:    false,
-				Args:       make(map[string]string),
-			},
-			Push: true,
-		},
-		Deployment: Deployment{
-			Server: Server{
-				UseSudo: false,
-			},
-			Container: Container{
-				Restart: "always",
-				Healthcheck: ContainerHealthcheck{
-					Interval: "30s",
-					Timeout:  "5s",
-					Retries:  3,
-				},
-			},
-		},
+		Docker:     defaultDocker(),
+		Deployment: defaultDeployment(),
+		Database:   Database{Type: "", Host: "", Port: 0, Username: "", Password: "", Name: "", MigrateOnDeploy: false},
 		Logging: Logging{
 			Enabled:    true,
 			Provider:   "nextdeploy",
 			StreamLogs: true,
+			LogPath:    "",
 		},
 		Monitoring: Monitoring{
 			Enabled:         true,
-			CPUThreshold:    80,
-			MemoryThreshold: 75,
-			DiskThreshold:   90,
+			CPUThreshold:    defaultCPUThreshold,
+			MemoryThreshold: defaultMemoryThreshold,
+			DiskThreshold:   defaultDiskThreshold,
+			Alert:           Alert{Email: "", SlackWebhook: "", NotifyOn: nil},
 		},
 		Backup: Backup{
 			Enabled:       true,
 			Frequency:     "daily",
-			RetentionDays: 7,
+			RetentionDays: defaultRetentionDays,
+			Storage:       Storage{Provider: "", Bucket: "", Region: "", AccessKey: "", SecretKey: ""},
 		},
 		SSL: SSL{
 			Enabled:   true,
 			Provider:  "letsencrypt",
+			Email:     "",
 			AutoRenew: true,
+		},
+		Webhook: Webhook{OnSuccess: nil, OnFailure: nil},
+	}
+}
+
+func defaultDocker() DockerConfig {
+	return DockerConfig{
+		Build: DockerBuild{
+			Context:    ".",
+			Dockerfile: "Dockerfile",
+			NoCache:    false,
+			Args:       make(map[string]string),
+		},
+		Image:    "",
+		Registry: "",
+		Push:     true,
+	}
+}
+
+func defaultDeployment() Deployment {
+	return Deployment{
+		Server: Server{
+			Host:    "",
+			User:    "",
+			SSHKey:  "",
+			UseSudo: false,
+		},
+		Container: Container{
+			Name:    "",
+			Restart: "always",
+			EnvFile: "",
+			Volumes: nil,
+			Ports:   nil,
+			Healthcheck: ContainerHealthcheck{
+				Path:     "",
+				Interval: "30s",
+				Timeout:  "5s",
+				Retries:  defaultHealthcheckRetries,
+			},
 		},
 	}
 }
@@ -87,7 +137,7 @@ func Load(filename string) (*Config, error) {
 
 	err = yaml.Unmarshal(data, config)
 	if err != nil {
-		ylogger.Error("Failed to parse YAML")
+		shared.PackageLogger("YAML", "↪ YAML").Error("Failed to parse YAML")
 
 		return nil, fmt.Errorf("failed to parse YAML: %w", err)
 	}
@@ -105,13 +155,13 @@ func (c *Config) Save(filename string) error {
 	// Ensure the directory exists.
 	dir := filepath.Dir(filename)
 	if dir != "" {
-		err := os.MkdirAll(dir, 0o750)
+		err = os.MkdirAll(dir, configDirPerm)
 		if err != nil {
 			return fmt.Errorf("failed to create directory: %w", err)
 		}
 	}
 
-	err = os.WriteFile(filename, data, 0o600)
+	err = os.WriteFile(filename, data, configFilePerm)
 	if err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
@@ -152,7 +202,7 @@ func (c *Config) RemoveDockerBuildArg(key string) {
 // AddContainerVolume adds a volume to the container configuration.
 func (c *Config) AddContainerVolume(volume string) error {
 	if slices.Contains(c.Deployment.Container.Volumes, volume) {
-		return errors.New("volume already exists")
+		return errVolumeExists
 	}
 
 	c.Deployment.Container.Volumes = append(c.Deployment.Container.Volumes, volume)
@@ -162,21 +212,13 @@ func (c *Config) AddContainerVolume(volume string) error {
 
 // RemoveContainerVolume removes a volume from the container configuration.
 func (c *Config) RemoveContainerVolume(volume string) error {
-	for i, v := range c.Deployment.Container.Volumes {
-		if v == volume {
-			c.Deployment.Container.Volumes = append(c.Deployment.Container.Volumes[:i], c.Deployment.Container.Volumes[i+1:]...)
-
-			return nil
-		}
-	}
-
-	return errors.New("volume not found")
+	return removeFirst(&c.Deployment.Container.Volumes, volume, errVolumeNotFound)
 }
 
 // AddContainerPort adds a port mapping to the container configuration.
 func (c *Config) AddContainerPort(port string) error {
 	if slices.Contains(c.Deployment.Container.Ports, port) {
-		return errors.New("port already exists")
+		return errPortExists
 	}
 
 	c.Deployment.Container.Ports = append(c.Deployment.Container.Ports, port)
@@ -186,15 +228,7 @@ func (c *Config) AddContainerPort(port string) error {
 
 // RemoveContainerPort removes a port mapping from the container configuration.
 func (c *Config) RemoveContainerPort(port string) error {
-	for i, p := range c.Deployment.Container.Ports {
-		if p == port {
-			c.Deployment.Container.Ports = append(c.Deployment.Container.Ports[:i], c.Deployment.Container.Ports[i+1:]...)
-
-			return nil
-		}
-	}
-
-	return errors.New("port not found")
+	return removeFirst(&c.Deployment.Container.Ports, port, errPortNotFound)
 }
 
 // AddSuccessWebhook adds a webhook to be triggered on successful deployment.
@@ -204,15 +238,7 @@ func (c *Config) AddSuccessWebhook(url string) {
 
 // RemoveSuccessWebhook removes a webhook from the success list.
 func (c *Config) RemoveSuccessWebhook(url string) error {
-	for i, u := range c.Webhook.OnSuccess {
-		if u == url {
-			c.Webhook.OnSuccess = append(c.Webhook.OnSuccess[:i], c.Webhook.OnSuccess[i+1:]...)
-
-			return nil
-		}
-	}
-
-	return errors.New("webhook not found")
+	return removeFirst(&c.Webhook.OnSuccess, url, errWebhookNotFound)
 }
 
 // AddFailureWebhook adds a webhook to be triggered on failed deployment.
@@ -222,53 +248,57 @@ func (c *Config) AddFailureWebhook(url string) {
 
 // RemoveFailureWebhook removes a webhook from the failure list.
 func (c *Config) RemoveFailureWebhook(url string) error {
-	for i, u := range c.Webhook.OnFailure {
-		if u == url {
-			c.Webhook.OnFailure = append(c.Webhook.OnFailure[:i], c.Webhook.OnFailure[i+1:]...)
-
-			return nil
-		}
-	}
-
-	return errors.New("webhook not found")
+	return removeFirst(&c.Webhook.OnFailure, url, errWebhookNotFound)
 }
 
-// Validate checks if the configuration is valid.
-func (c *Config) Validate(Config *Config) error {
-	if Config.App.Name == "" {
-		return errors.New("app name is required")
+// removeFirst deletes the first occurrence of value from *list, or returns
+// notFound when it is absent.
+func removeFirst(list *[]string, value string, notFound error) error {
+	index := slices.Index(*list, value)
+	if index < 0 {
+		return notFound
 	}
 
-	if Config.App.Domain == "" {
-		return errors.New("app domain is required")
-	}
-
-	if Config.Repository.URL == "" {
-		return errors.New("repository URL is required")
-	}
-
-	if Config.Deployment.Server.Host == "" {
-		return errors.New("deployment server host is required")
-	}
+	*list = slices.Delete(*list, index, index+1)
 
 	return nil
 }
 
+// Validate checks that cfg has the fields a deployment needs. The receiver is
+// unused; the method is kept for API compatibility.
+func (*Config) Validate(cfg *Config) error {
+	switch {
+	case cfg.App.Name == "":
+		return errAppNameRequired
+	case cfg.App.Domain == "":
+		return errAppDomainRequired
+	case cfg.Repository.URL == "":
+		return errRepoURLRequired
+	case cfg.Deployment.Server.Host == "":
+		return errServerHostMissing
+	default:
+		return nil
+	}
+}
+
+// ConfigOkay loads nextdeploy.yml from the current directory and validates it.
 func (c *Config) ConfigOkay() (bool, error) {
-	if _, err := os.Stat("nextdeploy.yml"); err != nil {
+	_, err := os.Stat(configFileName)
+	if err != nil {
 		if os.IsNotExist(err) {
-			return false, errors.New("nextdeploy.yml missing - run 'init' first")
+			return false, errConfigMissing
 		}
 
 		return false, fmt.Errorf("config file error: %w", err)
 	}
 
-	Config, err := Load("nextdeploy.yml")
+	loaded, err := Load(configFileName)
 	if err != nil {
 		return false, fmt.Errorf("failed to load nextdeploy.yml: %w", err)
 	}
 
-	if err := c.Validate(Config); err != nil {
+	err = c.Validate(loaded)
+	if err != nil {
 		return false, fmt.Errorf("invalid config: %w", err)
 	}
 

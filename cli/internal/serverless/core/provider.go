@@ -23,15 +23,8 @@ type RollbackOptions struct {
 	ToCommit string
 }
 
-// Provider defines the interface for deploying to various serverless platforms
-// (e.g., AWS, Cloudflare, GCP, Azure).
-type Provider interface {
-	// Initialize validates credentials and prepares the environment.
-	Initialize(ctx context.Context, cfg *config.NextDeployConfig) error
-
-	// DeployStatic uploads static assets (public/, .next/static/) to a CDN/Storage bucket.
-	DeployStatic(ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) error
-
+// SecretStore reads and writes an application's secrets on the provider.
+type SecretStore interface {
 	// GetSecrets retrieves all secrets for the application.
 	GetSecrets(ctx context.Context, appName string) (map[string]string, error)
 
@@ -43,10 +36,28 @@ type Provider interface {
 
 	// UpdateSecrets securely injects/syncs a batch of secrets.
 	UpdateSecrets(ctx context.Context, appName string, secrets map[string]string) error
+}
+
+// Provider defines the interface for deploying to various serverless platforms
+// (e.g., AWS, Cloudflare, GCP, Azure). Its method set is unchanged by grouping
+// the secret methods into SecretStore.
+type Provider interface {
+	// Initialize validates credentials and prepares the environment.
+	Initialize(ctx context.Context, cfg *config.NextDeployConfig) error
+
+	// DeployStatic uploads static assets (public/, .next/static/) to a CDN/Storage bucket.
+	DeployStatic(
+		ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload,
+	) error
+
+	// SecretStore manages the application's secrets.
+	SecretStore
 
 	// DeployCompute packages the standalone build and updates the compute layer
 	// (e.g., AWS Lambda + Web Adapter, Cloudflare Workers).
-	DeployCompute(ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) error
+	DeployCompute(
+		ctx context.Context, pkg *packaging.PackageResult, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload,
+	) error
 
 	// InvalidateCache clears the CDN cache to ensure fresh assets are served.
 	InvalidateCache(ctx context.Context, cfg *config.NextDeployConfig) error

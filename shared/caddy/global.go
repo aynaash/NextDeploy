@@ -5,6 +5,8 @@ import "strings"
 // CloudflareProxyRanges are Cloudflare's published edge ranges
 // (https://www.cloudflare.com/ips/). They change rarely; when they do, update
 // this list and re-ship — EnsureMainCaddyfile rewrites the global block.
+//
+//nolint:gochecknoglobals // exported, read by shared/traffic; turning it into a func would change its API.
 var CloudflareProxyRanges = []string{
 	"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
 	"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
@@ -27,17 +29,18 @@ const GlobalOptionsMarker = "client_ip_headers CF-Connecting-IP"
 // that actually arrive from a Cloudflare range may set the header, so a
 // direct-to-origin client cannot spoof its IP.
 func GlobalOptions() string {
-	var b strings.Builder
-	b.WriteString("{\n\torder coraza_waf first\n\tservers {\n\t\ttrusted_proxies static")
+	var builder strings.Builder
 
-	for _, r := range CloudflareProxyRanges {
-		b.WriteString(" ")
-		b.WriteString(r)
+	builder.WriteString("{\n\torder coraza_waf first\n\tservers {\n\t\ttrusted_proxies static")
+
+	for _, cidr := range CloudflareProxyRanges {
+		builder.WriteString(" ")
+		builder.WriteString(cidr)
 	}
 
-	b.WriteString("\n\t\t" + GlobalOptionsMarker + " X-Forwarded-For\n\t}\n}\n")
+	builder.WriteString("\n\t\t" + GlobalOptionsMarker + " X-Forwarded-For\n\t}\n}\n")
 
-	return b.String()
+	return builder.String()
 }
 
 // UpgradeGlobalOptions rewrites the legacy NextDeploy global block
