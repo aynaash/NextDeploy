@@ -23,18 +23,26 @@ import (
 	"os/user"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	// defaultCommandTimeout bounds any single command so a hung package
-	// manager can't wedge the whole run with no output.
+	// defaultCommandTimeout bounds any single command so a hung command can't
+	// wedge the whole run with no output.
 	defaultCommandTimeout = 10 * time.Minute
-	// commandWaitDelay is how long a timed-out command's output pipes may stay
-	// open after the kill. `curl | bash` installers leave grandchildren holding
-	// the pipe; without a WaitDelay CombinedOutput would wait for them and the
-	// timeout would bound nothing.
-	commandWaitDelay = 5 * time.Second
+	// packageManagerTimeout bounds apt-get, dnf, yum and the NodeSource
+	// installer. A package install on a small VPS or behind a slow mirror can
+	// legitimately take longer than defaultCommandTimeout, and stopping one
+	// mid-transaction leaves "dpkg was interrupted" for the operator to fix.
+	packageManagerTimeout = 30 * time.Minute
+	// commandWaitDelay is how long a timed-out command has, after SIGTERM, to
+	// exit before it is killed and its output pipes are closed. SIGTERM first
+	// lets a package manager finish or roll back its transaction cleanly. The
+	// pipe close matters too: `curl | bash` installers leave grandchildren
+	// holding the pipe, and without a WaitDelay CombinedOutput would wait for
+	// them and the timeout would bound nothing.
+	commandWaitDelay = 30 * time.Second
 )
 
 // Commander runs programs on the host.
@@ -81,22 +89,32 @@ type Host interface {
 
 // LocalHost is the production Host: it actually touches the machine.
 type LocalHost struct {
-	// timeout bounds any single command so a hung package manager can't wedge
-	// the whole run with no output.
+	// timeout bounds any single command so a hung command can't wedge the
+	// whole run with no output.
 	timeout time.Duration
+	// packageTimeout replaces timeout for package-manager commands and
+	// scripts (see isPackageManagerCommand).
+	packageTimeout time.Duration
+	// waitDelay is how long a timed-out command has after SIGTERM before it
+	// is killed.
+	waitDelay time.Duration
 }
 
 // NewHost returns a Host backed by the real machine.
-func NewHost() *LocalHost { return &LocalHost{timeout: defaultCommandTimeout} }
+func NewHost() *LocalHost {
+	return &LocalHost{
+		timeout:        defaultCommandTimeout,
+		packageTimeout: packageManagerTimeout,
+		waitDelay:      commandWaitDelay,
+	}
+}
 
 // Run executes name with args and returns the combined output.
 func (h *LocalHost) Run(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), h.timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), h.timeoutFor(append([]string{name}, args...)...))
 	defer cancel()
 
-	// #nosec G204 — command names are literals from this package, not user input
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.WaitDelay = commandWaitDelay
+	cmd := h.command(ctx, name, args...)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -108,12 +126,10 @@ func (h *LocalHost) Run(name string, args ...string) (string, error) {
 
 // RunShell executes script with /bin/sh -c.
 func (h *LocalHost) RunShell(script string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), h.timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), h.timeoutFor(script))
 	defer cancel()
 
-	// #nosec G204 — scripts are literals from this package
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
-	cmd.WaitDelay = commandWaitDelay
+	cmd := h.command(ctx, "/bin/sh", "-c", script)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -220,4 +236,53 @@ func (*LocalHost) UserInGroup(username, group string) bool {
 	}
 
 	return slices.Contains(gids, grp.Gid)
+}
+
+// timeoutFor returns the limit for a command whose name and arguments (or
+// shell script) are words.
+func (h *LocalHost) timeoutFor(words ...string) time.Duration {
+	if isPackageManagerCommand(words...) {
+		return h.packageTimeout
+	}
+
+	return h.timeout
+}
+
+// isPackageManagerCommand reports whether any word of a command line or shell
+// script names a package manager. Words are split on anything other than
+// letters, digits, '-' and '_', so "deb.nodesource.com" yields "nodesource".
+func isPackageManagerCommand(words ...string) bool {
+	return slices.ContainsFunc(words, func(word string) bool {
+		return slices.ContainsFunc(strings.FieldsFunc(word, isNotCommandWordRune), isPackageManagerToken)
+	})
+}
+
+func isNotCommandWordRune(char rune) bool {
+	isWord := char == '-' || char == '_' ||
+		(char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9')
+
+	return !isWord
+}
+
+// isPackageManagerToken reports whether token is a package manager. The
+// NodeSource setup script runs the package manager itself.
+func isPackageManagerToken(token string) bool {
+	switch token {
+	case aptGetBinary, string(PkgApt), "dpkg", string(PkgDnf), string(PkgYum), "rpm", "nodesource":
+		return true
+	default:
+		return false
+	}
+}
+
+// command builds an exec.Cmd bounded by ctx that stops gracefully: when ctx
+// ends it gets SIGTERM, and only if it is still running waitDelay later is it
+// killed and its pipes closed.
+func (h *LocalHost) command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	// #nosec G204 — command names and scripts are literals from this package, not user input
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = h.waitDelay
+
+	return cmd
 }
