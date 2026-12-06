@@ -20,9 +20,22 @@ import (
 
 // localSocketIdentity labels a Unix-socket peer in rate-limit keys and audit
 // logs. It is a display/bucketing label only — authorization for the local
-// transport is decided by the isLocal flag threaded from the listener, never by
-// comparing this string.
+// transport is decided by the PeerTransport threaded from the listener, never
+// by comparing this string.
 const localSocketIdentity = "local-unix-socket"
+
+// PeerTransport says which listener accepted a peer. The two transports have
+// different identity models: the Unix socket is gated by filesystem
+// permissions, a TCP peer by the IP allow-list. The zero value is TransportTCP,
+// the stricter of the two, so a forgotten value never relaxes a check.
+type PeerTransport int
+
+const (
+	// TransportTCP is a networked peer accepted on the TLS/TCP listener.
+	TransportTCP PeerTransport = iota
+	// TransportUnix is a local peer accepted on the Unix socket.
+	TransportUnix
+)
 
 const (
 	// socketConnDeadline bounds one control connection, long enough for a
@@ -113,15 +126,15 @@ func (ss *SocketServer) Close() error {
 // AcceptConnections spwans one accept loop per active connection.
 func (ss *SocketServer) AcceptConnections() {
 	if ss.unixListener != nil {
-		// isLocal is decided by the LISTENER, not by inspecting the connection.
+		// The transport is decided by the LISTENER, not by inspecting the connection.
 		// Which transport accepted a peer is the one fact about its trust model
 		// we know for certain; deriving it later from an address string is how
 		// a sentinel typo silently reopens the hole.
-		go ss.acceptOnListener(ss.unixListener, true)
+		go ss.acceptOnListener(ss.unixListener, TransportUnix)
 	}
 
 	if ss.tcpListener != nil {
-		go ss.acceptOnListener(ss.tcpListener, false)
+		go ss.acceptOnListener(ss.tcpListener, TransportTCP)
 	}
 }
 
@@ -207,7 +220,7 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
-func (ss *SocketServer) handleConnection(conn net.Conn, isLocal bool) {
+func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport) {
 	defer closeSocketConn(conn)
 
 	err := conn.SetDeadline(time.Now().Add(socketConnDeadline))
@@ -241,7 +254,7 @@ func (ss *SocketServer) handleConnection(conn net.Conn, isLocal bool) {
 		return
 	}
 
-	response := ss.commandHandler.HandleCommand(cmd, clientIdentity, isLocal)
+	response := ss.commandHandler.HandleCommand(cmd, clientIdentity, transport)
 
 	CommandsHandled.Add(1)
 
@@ -337,7 +350,7 @@ func chownSocketPathToGroup(path string, gid int, what string) {
 	}
 }
 
-func (ss *SocketServer) acceptOnListener(listener net.Listener, isLocal bool) {
+func (ss *SocketServer) acceptOnListener(listener net.Listener, transport PeerTransport) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -357,6 +370,6 @@ func (ss *SocketServer) acceptOnListener(listener net.Listener, isLocal bool) {
 			return
 		}
 
-		go ss.handleConnection(conn, isLocal)
+		go ss.handleConnection(conn, transport)
 	}
 }

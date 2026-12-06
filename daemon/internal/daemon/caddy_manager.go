@@ -63,23 +63,36 @@ func newCaddyManagerAt(dir string) *CaddyManager {
 	return &CaddyManager{configDir: dir}
 }
 
-// GenerateConfig renders appName's fragment, supersedes any other app's
+// AppSite is everything GenerateConfig needs to render one app's fragment.
+type AppSite struct {
+	AppName    string
+	Domain     string
+	OutputMode string
+	// Port is the Node.js server's loopback port.
+	Port     int
+	AppDir   string
+	Features *nextcore.DetectedFeatures
+	DistDir  string
+	// ExportDir is the static export directory; empty means "out".
+	ExportDir string
+	// SidecarPort routes through the Go sidecar first when > 0; 0 means no
+	// sidecar.
+	SidecarPort int
+}
+
+// GenerateConfig renders the site's fragment, supersedes any other app's
 // fragment claiming the same site address, and commits it after validation.
-func (cm *CaddyManager) GenerateConfig( //nolint:revive // argument-limit: signature is used by command_handler.go.
-	appName, domain, outputMode string,
-	port int,
-	appDir string,
-	features *nextcore.DetectedFeatures,
-	distDir, exportDir string,
-	sidecarPorts ...int,
-) error {
+func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
+	appName := site.AppName
+
 	err := sanitizeAppName(appName)
 	if err != nil {
 		return err
 	}
 
 	caddyConfig := caddy.GenerateCaddyfile(
-		appName, domain, outputMode, port, appDir, features, distDir, exportDir, sidecarPorts...)
+		appName, site.Domain, site.OutputMode, site.Port, site.AppDir, site.Features,
+		site.DistDir, site.ExportDir, site.SidecarPort)
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
 	// and a site address may only appear in one block. Shipping the same domain
@@ -176,20 +189,12 @@ func (cm *CaddyManager) ReadConfigFragment(appName string) (content []byte, exis
 	return data, true, nil
 }
 
-// RestoreConfigFragment puts back a fragment captured by ReadConfigFragment:
-// it re-commits content when the fragment existed and removes it otherwise.
-func (cm *CaddyManager) RestoreConfigFragment( //nolint:revive // flag-parameter: signature used by command_handler.go.
-	appName string,
-	content []byte,
-	existed bool,
-) error {
+// RestoreConfigFragment re-commits a fragment captured by ReadConfigFragment.
+// When ReadConfigFragment reported no fragment, call RemoveConfig instead.
+func (cm *CaddyManager) RestoreConfigFragment(appName string, content []byte) error {
 	err := sanitizeAppName(appName)
 	if err != nil {
 		return err
-	}
-
-	if !existed {
-		return cm.RemoveConfig(appName)
 	}
 
 	err = cm.commitFragmentSafely(context.Background(), appName, content)

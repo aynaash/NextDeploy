@@ -318,7 +318,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"value":   storedValue,
 	}, "nonce-set")
 
-	setResp := handler.HandleCommand(setCmd, localSocketIdentity, true)
+	setResp := handler.HandleCommand(setCmd, localSocketIdentity, TransportUnix)
 	if !setResp.Success {
 		t.Fatalf("secrets set failed: %+v", setResp)
 	}
@@ -350,7 +350,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"key":     "DATABASE_URL",
 	}, "nonce-get")
 
-	getResp := handler.HandleCommand(getCmd, localSocketIdentity, true)
+	getResp := handler.HandleCommand(getCmd, localSocketIdentity, TransportUnix)
 	if !getResp.Success || getResp.Message != storedValue {
 		t.Fatalf("secrets get = %+v, want success with secret value", getResp)
 	}
@@ -371,7 +371,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"appName": "audit-test-app",
 	}, "nonce-list")
 
-	listResp := handler.HandleCommand(listCmd, localSocketIdentity, true)
+	listResp := handler.HandleCommand(listCmd, localSocketIdentity, TransportUnix)
 	if !listResp.Success || listResp.Message != "DATABASE_URL" {
 		t.Fatalf("secrets list = %+v, want success with DATABASE_URL", listResp)
 	}
@@ -390,7 +390,7 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"key":     "DOES_NOT_EXIST",
 	}, "nonce-missing")
 
-	missingResp := handler.HandleCommand(missingCmd, localSocketIdentity, true)
+	missingResp := handler.HandleCommand(missingCmd, localSocketIdentity, TransportUnix)
 	if missingResp.Success {
 		t.Fatalf("expected missing secret lookup to fail, got %+v", missingResp)
 	}

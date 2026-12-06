@@ -1306,12 +1306,13 @@ func TestRetirePreviousRelease(t *testing.T) {
 	tarball := filepath.Join(uploadsDir, "demo-7.tar.gz")
 	mustWrite(t, tarball, "")
 
-	ctx := newContext()
-	ctx.ReleaseDir = current
-	ctx.ReleaseID = filepath.Base(current)
-	ctx.TarballPath = tarball
+	act := sbx.activation(current)
+	act.ctx.TarballPath = tarball
+	act.previousTarget = previous
+	act.serviceName = filepath.Base(liveUnit)
+	act.sidecarStarted = true
 
-	sbx.ch.retirePreviousRelease(ctx, previous, filepath.Base(liveUnit), true)
+	act.retirePreviousRelease()
 
 	if sbx.sidecarRunning(previous) {
 		t.Error("previous release's sidecar still running")
@@ -1348,11 +1349,9 @@ func TestRetirePreviousReleaseStopsDisabledSidecar(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First deploy (no previous release) with the sidecar now turned off.
-	ctx := newContext()
-	ctx.ReleaseDir = current
-
-	sbx.ch.retirePreviousRelease(ctx, "", "", false)
+	// First deploy (no previous release) with the sidecar now turned off:
+	// previousTarget, serviceName and sidecarStarted keep their zero values.
+	sbx.activation(current).retirePreviousRelease()
 
 	if sbx.sidecarRunning(current) {
 		t.Error("sidecar still running although this release disables it")

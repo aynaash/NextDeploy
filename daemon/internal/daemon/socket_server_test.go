@@ -133,7 +133,7 @@ func TestSocketHandleConnRepliesAndCounts(t *testing.T) {
 			go func() {
 				defer close(done)
 
-				server.handleConnection(serverSide, true)
+				server.handleConnection(serverSide, TransportUnix)
 			}()
 
 			resp := exchangeSocketFixtureCommand(t, client, test.cmd)
@@ -160,7 +160,7 @@ func TestSocketHandleConnIgnoresGarbage(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		server.handleConnection(serverSide, true)
+		server.handleConnection(serverSide, TransportUnix)
 	}()
 
 	_, err := client.Write([]byte("not json\n"))
@@ -266,7 +266,7 @@ func TestSocketAcceptLoopExitsOnClose(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		server.acceptOnListener(listener, false)
+		server.acceptOnListener(listener, TransportTCP)
 	}()
 
 	err = listener.Close()

@@ -402,16 +402,16 @@ func TestHandleCommandRejectsBeforeDispatch(t *testing.T) {
 		handler.rateLimiter = NewRateLimiter(1, 1)
 
 		first := signTestCommand(t, "test-secret", "status", map[string]any{}, "nonce-rate-1")
-		handler.HandleCommand(first, localSocketIdentity, true)
+		handler.HandleCommand(first, localSocketIdentity, TransportUnix)
 
 		second := signTestCommand(t, "test-secret", "status", map[string]any{}, "nonce-rate-2")
-		requireFailure(t, handler.HandleCommand(second, localSocketIdentity, true), "rate limit exceeded")
+		requireFailure(t, handler.HandleCommand(second, localSocketIdentity, TransportUnix), "rate limit exceeded")
 	})
 
 	t.Run("wrong secret", func(t *testing.T) {
 		handler := newTestHandler(t, nil)
 		cmd := signTestCommand(t, "not-the-secret", "status", map[string]any{}, "nonce-badsig")
-		requireFailure(t, handler.HandleCommand(cmd, localSocketIdentity, true), "invalid command signature")
+		requireFailure(t, handler.HandleCommand(cmd, localSocketIdentity, TransportUnix), "invalid command signature")
 	})
 
 	t.Run("unencodable args fail closed", func(t *testing.T) {
@@ -423,17 +423,17 @@ func TestHandleCommandRejectsBeforeDispatch(t *testing.T) {
 			Timestamp: time.Now().Unix(),
 			Nonce:     "nonce-chan",
 		}
-		requireFailure(t, handler.HandleCommand(cmd, localSocketIdentity, true), "invalid command signature")
+		requireFailure(t, handler.HandleCommand(cmd, localSocketIdentity, TransportUnix), "invalid command signature")
 	})
 
 	t.Run("replayed nonce", func(t *testing.T) {
 		handler := newTestHandler(t, nil)
 		cmd := signTestCommand(t, "test-secret", "bogus", map[string]any{}, "nonce-replay")
 
-		first := handler.HandleCommand(cmd, localSocketIdentity, true)
+		first := handler.HandleCommand(cmd, localSocketIdentity, TransportUnix)
 		requireFailure(t, first, "unknown command: bogus")
 
-		requireFailureContaining(t, handler.HandleCommand(cmd, localSocketIdentity, true), "replay protection:")
+		requireFailureContaining(t, handler.HandleCommand(cmd, localSocketIdentity, TransportUnix), "replay protection:")
 	})
 }
 
@@ -441,7 +441,7 @@ func TestHandleCommandAuditsDispatchedCommand(t *testing.T) {
 	handler := newTestHandler(t, nil)
 	cmd := signTestCommand(t, "test-secret", "bogus", map[string]any{"appName": "x", "token": "hidden"}, "nonce-audit")
 
-	resp := handler.HandleCommand(cmd, "203.0.113.5:4000", false)
+	resp := handler.HandleCommand(cmd, "203.0.113.5:4000", TransportTCP)
 	requireFailure(t, resp, "unknown command: bogus")
 
 	_, entries := readAuditEntries(t, handler.auditLogger.path)

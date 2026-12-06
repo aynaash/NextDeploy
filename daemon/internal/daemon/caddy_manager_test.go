@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -713,14 +714,59 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+// testAppSite is a standalone example.com site on port 3000 with no sidecar.
+func testAppSite(appName, appDir, distDir string) *AppSite {
+	return &AppSite{
+		AppName:     appName,
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		Port:        3000,
+		AppDir:      appDir,
+		Features:    nil,
+		DistDir:     distDir,
+		ExportDir:   "",
+		SidecarPort: 0,
+	}
+}
+
+// A positive SidecarPort routes through the sidecar first; zero routes
+// straight to Node.js, exactly as passing no sidecar port did before.
+func TestGenerateConfigSidecarPort(t *testing.T) {
+	installCaddyFakeTools(t, "0", "0")
+	manager := newCaddyManagerForTest(t)
+
+	site := testAppSite("app", filepath.Join(t.TempDir(), "releases", "r1"), ".next")
+	site.SidecarPort = 4100
+
+	err := manager.GenerateConfig(site)
+	if err != nil {
+		t.Fatalf("GenerateConfig: %v", err)
+	}
+
+	fragment := filepath.Join(manager.configDir, "app.caddy")
+	if got := readCaddyTestFile(t, fragment); !strings.Contains(got, "reverse_proxy localhost:4100 localhost:3000") {
+		t.Errorf("sidecar fragment does not route through the sidecar first: %q", got)
+	}
+
+	site.SidecarPort = 0
+
+	err = manager.GenerateConfig(site)
+	if err != nil {
+		t.Fatalf("GenerateConfig: %v", err)
+	}
+
+	if got := readCaddyTestFile(t, fragment); strings.Contains(got, "4100") {
+		t.Errorf("fragment still routes to the sidecar: %q", got)
+	}
+}
+
 func TestGenerateConfigSupersedesOtherAppsDomain(t *testing.T) {
 	installCaddyFakeTools(t, "0", "0")
 	manager := newCaddyManagerForTest(t)
 
 	writeCaddyTestFile(t, filepath.Join(manager.configDir, "old-app.caddy"), "example.com {\n}\n")
 
-	err := manager.GenerateConfig("new-app", "example.com", "standalone", 3000,
-		filepath.Join(t.TempDir(), "releases", "r1"), nil, ".next", "")
+	err := manager.GenerateConfig(testAppSite("new-app", filepath.Join(t.TempDir(), "releases", "r1"), ".next"))
 	if err != nil {
 		t.Fatalf("GenerateConfig: %v", err)
 	}
@@ -740,12 +786,12 @@ func TestGenerateConfigRejectsBadNameAndValidationFailure(t *testing.T) {
 	installCaddyFakeTools(t, "1", "0")
 	manager := newCaddyManagerForTest(t)
 
-	err := manager.GenerateConfig("../evil", "example.com", "standalone", 3000, "/x", nil, "", "")
+	err := manager.GenerateConfig(testAppSite("../evil", "/x", ""))
 	if err == nil {
 		t.Fatal("expected traversal name to be rejected")
 	}
 
-	err = manager.GenerateConfig("app", "example.com", "standalone", 3000, "/x", nil, "", "")
+	err = manager.GenerateConfig(testAppSite("app", "/x", ""))
 	if err == nil || !strings.Contains(err.Error(), "pre-flight") {
 		t.Fatalf("err = %v, want pre-flight failure", err)
 	}
@@ -759,7 +805,7 @@ func TestGenerateConfigReportsUnreadableFragmentDir(t *testing.T) {
 
 	manager := &CaddyManager{configDir: notADir}
 
-	err := manager.GenerateConfig("app", "example.com", "standalone", 3000, "/x", nil, "", "")
+	err := manager.GenerateConfig(testAppSite("app", "/x", ""))
 	if err == nil || !strings.Contains(err.Error(), "failed to read caddy fragment dir") {
 		t.Fatalf("err = %v, want fragment dir read failure", err)
 	}
@@ -774,7 +820,7 @@ func TestFragmentReadRemoveRestore(t *testing.T) {
 		t.Fatalf("missing fragment: content=%q existed=%v err=%v", content, existed, err)
 	}
 
-	err = manager.RestoreConfigFragment("app", []byte("a.com {\n}\n"), true)
+	err = manager.RestoreConfigFragment("app", []byte("a.com {\n}\n"))
 	if err != nil {
 		t.Fatalf("restore existed: %v", err)
 	}
@@ -784,14 +830,14 @@ func TestFragmentReadRemoveRestore(t *testing.T) {
 		t.Fatalf("after restore: content=%q existed=%v err=%v", content, existed, err)
 	}
 
-	err = manager.RestoreConfigFragment("app", nil, false)
+	err = manager.RemoveConfig("app")
 	if err != nil {
-		t.Fatalf("restore absent: %v", err)
+		t.Fatalf("remove: %v", err)
 	}
 
 	_, existed, err = manager.ReadConfigFragment("app")
 	if err != nil || existed {
-		t.Fatalf("restore(existed=false) left the fragment: existed=%v err=%v", existed, err)
+		t.Fatalf("remove left the fragment: existed=%v err=%v", existed, err)
 	}
 
 	// Removing an already-absent fragment is not an error.
@@ -801,12 +847,50 @@ func TestFragmentReadRemoveRestore(t *testing.T) {
 	}
 }
 
+// restorePreviousFragment picks between re-committing the captured fragment
+// and removing the app's fragment, based on whether one existed before.
+func TestRestorePreviousFragment(t *testing.T) {
+	installCaddyFakeTools(t, "0", "0")
+
+	act := new(releaseActivation)
+	act.ch = new(CommandHandler)
+	act.ch.caddyManager = newCaddyManagerForTest(t)
+	act.ctx = new(ReleaseContext)
+	act.ctx.AppName = "app"
+
+	fragment := filepath.Join(act.ch.caddyManager.configDir, "app.caddy")
+
+	act.oldFragment, act.hadOldFragment = []byte("old.com {\n}\n"), true
+
+	err := act.restorePreviousFragment()
+	if err != nil {
+		t.Fatalf("restore existing: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Clean(fragment))
+	if err != nil || string(data) != "old.com {\n}\n" {
+		t.Fatalf("restored fragment = %q, %v", data, err)
+	}
+
+	act.oldFragment, act.hadOldFragment = nil, false
+
+	err = act.restorePreviousFragment()
+	if err != nil {
+		t.Fatalf("restore absent: %v", err)
+	}
+
+	_, err = os.Stat(fragment)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("fragment still present after restoring an absent one: %v", err)
+	}
+}
+
 func TestFragmentOperationsRejectBadNames(t *testing.T) {
 	manager := &CaddyManager{configDir: t.TempDir()}
 
 	_, _, readErr := manager.ReadConfigFragment("../x")
 	removeErr := manager.RemoveConfig("../x")
-	restoreErr := manager.RestoreConfigFragment("../x", nil, true)
+	restoreErr := manager.RestoreConfigFragment("../x", nil)
 
 	for name, err := range map[string]error{"read": readErr, "remove": removeErr, "restore": restoreErr} {
 		if err == nil {
@@ -836,7 +920,7 @@ func TestFragmentOperationsReportIOErrors(t *testing.T) {
 		t.Error("remove of a non-empty directory should fail")
 	}
 
-	err = manager.RestoreConfigFragment("app", []byte("a.com {\n}\n"), true)
+	err = manager.RestoreConfigFragment("app", []byte("a.com {\n}\n"))
 	if err == nil || !strings.Contains(err.Error(), "restore caddy config") {
 		t.Errorf("err = %v, want wrapped restore failure", err)
 	}

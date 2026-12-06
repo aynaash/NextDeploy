@@ -273,13 +273,13 @@ func (ch *CommandHandler) ValidateCommand(cmd types.Command) error {
 	return nil
 }
 
-// HandleCommand authorizes and dispatches one command. isLocal says the peer
-// arrived on the Unix socket, which the caller knows from WHICH listener
-// accepted it — the two transports have different identity models and must not
-// share one authz check.
-//
-//nolint:revive // flag-parameter: isLocal is part of the exported API that socket_server.go calls.
-func (ch *CommandHandler) HandleCommand(cmd types.Command, clientIdentity string, isLocal bool) types.Response {
+// HandleCommand authorizes and dispatches one command. transport says which
+// listener accepted the peer, which the caller knows for certain — the two
+// transports have different identity models and must not share one authz
+// check.
+func (ch *CommandHandler) HandleCommand(
+	cmd types.Command, clientIdentity string, transport PeerTransport,
+) types.Response {
 	// 1. Rate Limiting.
 	if !ch.rateLimiter.Allow(clientIdentity) {
 		return commandHandlerFailure("rate limit exceeded")
@@ -290,7 +290,7 @@ func (ch *CommandHandler) HandleCommand(cmd types.Command, clientIdentity string
 	// and has no IP at all — running its identity through IsIPAllowed parsed to
 	// nil and returned false, so adding ip_whitelist to lock down TCP silently
 	// killed every local ship/rollback/status through the primary channel.
-	if !isLocal {
+	if transport != TransportUnix {
 		if !IsIPAllowed(clientIdentity, ch.config.IPWhitelist) {
 			return commandHandlerFailure("IP not whitelisted")
 		}
@@ -444,10 +444,17 @@ func (ch *CommandHandler) restoreSidecarRouting(
 	appName, releaseDir string, nodePort int, meta *nextcore.NextCorePayload,
 ) (changed bool, err error) {
 	configure := func(sidecarPort int) error {
-		return ch.caddyManager.GenerateConfig(
-			appName, Coalesce(meta.Domain, "localhost"), string(meta.OutputMode), nodePort,
-			releaseDir, meta.DetectedFeatures, meta.DistDir, meta.ExportDir, sidecarPort,
-		)
+		return ch.caddyManager.GenerateConfig(&AppSite{
+			AppName:     appName,
+			Domain:      Coalesce(meta.Domain, "localhost"),
+			OutputMode:  string(meta.OutputMode),
+			Port:        nodePort,
+			AppDir:      releaseDir,
+			Features:    meta.DetectedFeatures,
+			DistDir:     meta.DistDir,
+			ExportDir:   meta.ExportDir,
+			SidecarPort: sidecarPort,
+		})
 	}
 
 	sharedStaticDir := filepath.Join(appsDir, appName, "shared_static")
@@ -1016,7 +1023,7 @@ func (ch *CommandHandler) activateRelease(ctx *ReleaseContext) types.Response {
 
 	activation.committed = true
 
-	ch.retirePreviousRelease(ctx, activation.previousTarget, activation.serviceName, activation.sidecarStarted)
+	activation.retirePreviousRelease()
 
 	return commandHandlerSuccess(fmt.Sprintf("Successfully activated release %s for %s", ctx.ReleaseID, ctx.AppName))
 }
@@ -1274,10 +1281,17 @@ func (a *releaseActivation) routeCaddyToCandidate() error {
 		return fmt.Errorf("failed to snapshot existing Caddy config: %w", err)
 	}
 
-	err = caddy.GenerateConfig(
-		ctx.AppName, ctx.Domain, ctx.OutputMode, a.port, ctx.ReleaseDir,
-		ctx.DetectedFeatures, ctx.DistDir, ctx.ExportDir, a.sidecarPort,
-	)
+	err = caddy.GenerateConfig(&AppSite{
+		AppName:     ctx.AppName,
+		Domain:      ctx.Domain,
+		OutputMode:  ctx.OutputMode,
+		Port:        a.port,
+		AppDir:      ctx.ReleaseDir,
+		Features:    ctx.DetectedFeatures,
+		DistDir:     ctx.DistDir,
+		ExportDir:   ctx.ExportDir,
+		SidecarPort: a.sidecarPort,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to configure Caddy: %w", err)
 	}
@@ -1332,7 +1346,7 @@ func (a *releaseActivation) pointCurrentAtCandidate() error {
 // not restore it a second time. linkErr is a failed symlink restore to
 // report alongside, or nil.
 func (a *releaseActivation) abortCaddy(action string, cause, linkErr error) error {
-	caddyErr := a.ch.rollbackCaddyActivation(a.ctx.AppName, a.oldFragment, a.hadOldFragment)
+	caddyErr := a.rollbackCaddy()
 	a.fragmentChanged = false
 
 	return activationFailure(action, cause, combineRollbackErrors(caddyErr, linkErr))
@@ -1357,7 +1371,7 @@ func combineRollbackErrors(caddyErr, linkErr error) error {
 func (a *releaseActivation) undo() {
 	handler, app := a.ch, a.ctx.AppName
 	if a.fragmentChanged {
-		err := handler.rollbackCaddyActivation(app, a.oldFragment, a.hadOldFragment)
+		err := a.rollbackCaddy()
 		if err != nil {
 			log.Printf("[activate] failed to restore prior Caddy routing for %s: %v", app, err)
 		}
@@ -1452,27 +1466,26 @@ func syncSharedStatic(sourceStaticDir, sharedStaticDir string) error {
 // retirePreviousRelease runs after the new release is live. It stops the old
 // release's sidecar, removes stale units, prunes old releases and deletes the
 // upload. Each step is best-effort: the deploy has already succeeded.
-// previousReleaseDir is empty on an app's first deploy.
-//
-//nolint:revive // flag-parameter: the signature is called from activation_test.go, which another work item owns.
-func (ch *CommandHandler) retirePreviousRelease(
-	ctx *ReleaseContext, previousReleaseDir, serviceName string, sidecarEnabled bool,
-) {
-	if previousReleaseDir != "" && previousReleaseDir != ctx.ReleaseDir {
-		err := ch.sidecarManager.StopRelease(ctx.AppName, previousReleaseDir)
+// previousTarget is empty on an app's first deploy. When the new release did
+// not start a sidecar, any sidecar still registered for it is stopped.
+func (a *releaseActivation) retirePreviousRelease() {
+	handler, ctx := a.ch, a.ctx
+
+	if a.previousTarget != "" && a.previousTarget != ctx.ReleaseDir {
+		err := handler.sidecarManager.StopRelease(ctx.AppName, a.previousTarget)
 		if err != nil {
-			log.Printf("[gosidecar] failed to retire prior release %s for %s: %v", previousReleaseDir, ctx.AppName, err)
+			log.Printf("[gosidecar] failed to retire prior release %s for %s: %v", a.previousTarget, ctx.AppName, err)
 		}
 	}
 
-	if !sidecarEnabled {
-		err := ch.sidecarManager.StopRelease(ctx.AppName, ctx.ReleaseDir)
+	if !a.sidecarStarted {
+		err := handler.sidecarManager.StopRelease(ctx.AppName, ctx.ReleaseDir)
 		if err != nil {
 			log.Printf("[gosidecar] failed to stop disabled sidecar for %s release %s: %v", ctx.AppName, ctx.ReleaseID, err)
 		}
 	}
 
-	ch.removeStaleServices(ctx.AppName, serviceName)
+	handler.removeStaleServices(ctx.AppName, a.serviceName)
 	pruneAppHistory(ctx.AppName)
 
 	if ctx.TarballPath != "" {
@@ -1517,23 +1530,35 @@ func pruneAppHistory(appName string) {
 	}
 }
 
-func (ch *CommandHandler) rollbackCaddyActivation(appName string, previousFragment []byte, fragmentExisted bool) error {
-	err := ch.caddyManager.RestoreConfigFragment(appName, previousFragment, fragmentExisted)
+// rollbackCaddy puts back the app's Caddy fragment as it was before this
+// activation, then validates and reloads Caddy.
+func (a *releaseActivation) rollbackCaddy() error {
+	err := a.restorePreviousFragment()
 	if err != nil {
 		return fmt.Errorf("restore previous fragment: %w", err)
 	}
 
-	err = ch.caddyManager.Validate()
+	err = a.ch.caddyManager.Validate()
 	if err != nil {
 		return fmt.Errorf("validate restored fragment: %w", err)
 	}
 
-	err = ch.caddyManager.Reload()
+	err = a.ch.caddyManager.Reload()
 	if err != nil {
 		return fmt.Errorf("reload restored fragment: %w", err)
 	}
 
 	return nil
+}
+
+// restorePreviousFragment re-commits the fragment captured before this
+// activation, or removes the app's fragment when it had none.
+func (a *releaseActivation) restorePreviousFragment() error {
+	if !a.hadOldFragment {
+		return a.ch.caddyManager.RemoveConfig(a.ctx.AppName)
+	}
+
+	return a.ch.caddyManager.RestoreConfigFragment(a.ctx.AppName, a.oldFragment)
 }
 
 // activationFailure reports a failed activation step and, when restoring the
