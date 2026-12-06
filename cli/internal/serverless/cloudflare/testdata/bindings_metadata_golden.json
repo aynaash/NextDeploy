@@ -1,0 +1,252 @@
+{
+  "bindings": [
+    {
+      "bucket_name": "auto-bucket",
+      "name": "ASSETS",
+      "type": "r2_bucket"
+    },
+    {
+      "bucket_name": "eu-media",
+      "jurisdiction": "eu",
+      "name": "MEDIA",
+      "type": "r2_bucket"
+    },
+    {
+      "bucket_name": "uploads-resolved",
+      "name": "UPLOADS",
+      "type": "r2_bucket"
+    },
+    {
+      "bucket_name": "unresolved-ref",
+      "name": "RAW",
+      "type": "r2_bucket"
+    },
+    {
+      "bucket_name": "auto-bucket",
+      "name": "FALLBACK",
+      "type": "r2_bucket"
+    },
+    {
+      "bucket_name": "plain-bucket",
+      "name": "PLAIN",
+      "type": "r2_bucket"
+    },
+    {
+      "id": "d1-explicit",
+      "name": "DB",
+      "type": "d1"
+    },
+    {
+      "id": "d1-resolved",
+      "name": "DB2",
+      "type": "d1"
+    },
+    {
+      "id": "hd-explicit",
+      "name": "HD",
+      "type": "hyperdrive"
+    },
+    {
+      "id": "hd-resolved",
+      "name": "HD2",
+      "type": "hyperdrive"
+    },
+    {
+      "name": "Q",
+      "queue_name": "jobs",
+      "type": "queue"
+    },
+    {
+      "index_name": "idx",
+      "name": "VEC",
+      "type": "vectorize"
+    },
+    {
+      "name": "AI",
+      "type": "ai"
+    },
+    {
+      "class_name": "SessionDO",
+      "name": "SESSION",
+      "type": "durable_object_namespace"
+    },
+    {
+      "class_name": "RemoteDO",
+      "name": "REMOTE",
+      "script_name": "other-worker",
+      "type": "durable_object_namespace"
+    },
+    {
+      "name": "CACHE",
+      "namespace_id": "kv-explicit",
+      "type": "kv_namespace"
+    },
+    {
+      "name": "CACHE2",
+      "namespace_id": "kv-resolved",
+      "type": "kv_namespace"
+    },
+    {
+      "name": "ENVIRONMENT",
+      "text": "production",
+      "type": "plain_text"
+    },
+    {
+      "name": "STRIPE",
+      "secret_name": "stripe_key",
+      "store_id": "store-resolved",
+      "type": "secrets_store_secret"
+    },
+    {
+      "class_name": "OnboardWF",
+      "name": "ONBOARD",
+      "type": "workflow",
+      "workflow_name": "onboard"
+    },
+    {
+      "class_name": "RemoteWF",
+      "name": "REMOTE_WF",
+      "script_name": "wf-worker",
+      "type": "workflow",
+      "workflow_name": "remote-wf"
+    },
+    {
+      "name": "IMAGES",
+      "type": "images"
+    },
+    {
+      "name": "AUTH",
+      "service": "auth-worker",
+      "type": "service"
+    },
+    {
+      "entrypoint": "BillingRPC",
+      "environment": "staging",
+      "name": "BILLING",
+      "service": "billing",
+      "type": "service"
+    },
+    {
+      "name": "BROWSER",
+      "type": "browser"
+    },
+    {
+      "dataset": "app_metrics",
+      "name": "METRICS",
+      "type": "analytics_engine"
+    },
+    {
+      "name": "TENANTS",
+      "namespace": "tenant-workers",
+      "type": "dispatch_namespace"
+    },
+    {
+      "name": "TENANTS2",
+      "namespace": "ns-resolved",
+      "type": "dispatch_namespace"
+    },
+    {
+      "name": "TENANTS3",
+      "namespace": "unresolved-ns",
+      "type": "dispatch_namespace"
+    },
+    {
+      "certificate_id": "cert-1",
+      "name": "CERT",
+      "type": "mtls_certificate"
+    },
+    {
+      "name": "RL10",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 5,
+        "period": 10
+      },
+      "type": "ratelimit"
+    },
+    {
+      "name": "RL60",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 100,
+        "period": 60
+      },
+      "type": "ratelimit"
+    },
+    {
+      "name": "CF_VERSION_METADATA",
+      "type": "version_metadata"
+    },
+    {
+      "name": "A_SECRET",
+      "text": "a",
+      "type": "secret_text"
+    },
+    {
+      "name": "Z_SECRET",
+      "text": "z",
+      "type": "secret_text"
+    }
+  ],
+  "compatibility_date": "2026-01-15",
+  "compatibility_flags": [
+    "nodejs_compat_v2",
+    "no_global_navigator"
+  ],
+  "limits": {
+    "cpu_ms": 50000
+  },
+  "logpush": true,
+  "main_module": "worker.mjs",
+  "migrations": {
+    "new_tag": "v2",
+    "steps": [
+      {
+        "deleted_classes": [
+          "GoneDO"
+        ],
+        "new_classes": [
+          "LegacyDO"
+        ],
+        "new_sqlite_classes": [
+          "SessionDO"
+        ],
+        "renamed_classes": [
+          {
+            "from": "Old",
+            "to": "New"
+          }
+        ],
+        "transferred_classes": [
+          {
+            "from": "A",
+            "from_script": "other",
+            "to": "B"
+          }
+        ]
+      },
+      {}
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.25,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
+  },
+  "placement": {
+    "mode": "smart"
+  },
+  "tail_consumers": [
+    {
+      "service": "log-sink"
+    },
+    {
+      "environment": "production",
+      "namespace": "tenants",
+      "service": "audit"
+    }
+  ]
+}
