@@ -10,10 +10,11 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	_ "image/gif"
+	_ "image/gif" // Registers the GIF decoder so image.DecodeConfig can identify (and refuse) GIFs.
 	"image/jpeg"
-	_ "image/png"
+	_ "image/png" // Registers the PNG decoder used by image.Decode.
 	"io"
+	"io/fs"
 	"math"
 	"mime"
 	"net"
@@ -24,6 +25,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,182 +44,515 @@ const (
 	maxEncodedImageBytes    = 20 << 20
 )
 
-func (s *SidecarHandler) handleImageOptimization(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("X-Nextdeploy-Handler", "go-image")
+const (
+	// imageHandlerHeaderValue tags responses the Go image optimizer produced.
+	imageHandlerHeaderValue = "go-image"
+	// imageLoaderDefault is the only next.config image loader the Go path serves.
+	imageLoaderDefault = "default"
+	// imageFormatJPEG and imageFormatPNG are image package format names.
+	imageFormatJPEG = "jpeg"
+	imageFormatPNG  = "png"
+	// imageURLSchemeHTTP and imageURLSchemeHTTPS are the remote schemes allowed.
+	imageURLSchemeHTTP  = "http"
+	imageURLSchemeHTTPS = "https"
+	// defaultImageQuality is Next.js's default q when the query omits it.
+	defaultImageQuality = 75
+	// maxImageQuality is the highest JPEG quality a query may ask for.
+	maxImageQuality = 100
+	// defaultImageCacheTTLSeconds is Next.js's floor for optimized image caching.
+	defaultImageCacheTTLSeconds = 60
+	// imageCacheFilePerm keeps cached images readable by the daemon group only.
+	imageCacheFilePerm os.FileMode = 0o640
+	// imageDialTimeout bounds connecting to a remote image host.
+	imageDialTimeout = 5 * time.Second
+	// imageDialKeepAlive is the TCP keep-alive for remote image connections.
+	imageDialKeepAlive = 30 * time.Second
+	// imageBytesPerPixel is the RGBA cost of one decoded pixel.
+	imageBytesPerPixel = 4
+)
+
+// PNG header layout (signature, then the IHDR chunk) and the values that make
+// a PNG unsupported by the Go encoder path.
+const (
+	pngMinHeaderLen       = 26
+	pngSignatureLen       = 8
+	pngBitDepthOffset     = 24
+	pngColorTypeOffset    = 25
+	pngMaxBitDepth        = 8
+	pngColorTypeGrayAlpha = 4
+	pngColorTypeRGBA      = 6
+)
+
+// Accept header specificity, from least to most specific.
+const (
+	acceptSpecificityNone     = -1
+	acceptSpecificityAny      = 0
+	acceptSpecificityWildcard = 1
+	acceptSpecificityExact    = 2
+)
+
+var (
+	errImageOutputTooLarge = errors.New("encoded image exceeds output size limit")
+	errImageSourceTooLarge = errors.New("image source exceeds input size limit")
+
+	// Query validation failures; the text is the HTTP 400 response body.
+	errImageQueryInvalid         = errors.New("invalid image optimization query")
+	errImageWidthInvalid         = errors.New("invalid image width")
+	errImageWidthNotConfigured   = errors.New("image width is not configured")
+	errImageQualityInvalid       = errors.New("invalid image quality")
+	errImageQualityNotConfigured = errors.New("image quality is not configured")
+
+	// Source loading failures; the text is the HTTP response body and also
+	// drives imageSourceErrorStatus.
+	errImageLocalPathInvalid       = errors.New("invalid local image path")
+	errImageLocalNotRegular        = errors.New("invalid local image")
+	errImageRemoteURLInvalid       = errors.New("invalid remote image URL")
+	errImageRemoteHostNotPermitted = errors.New("remote image host is not permitted")
+	errImageRemoteHTTPStatus       = errors.New("remote image returned HTTP")
+	errImageHostNoAddresses        = errors.New("remote image host resolved to no addresses")
+	errImageHostNonPublic          = errors.New("remote image host resolves to a non-public address")
+)
+
+// imageOptimizationRequest is a validated /_next/image query.
+type imageOptimizationRequest struct {
+	sourceURL string
+	width     int
+	quality   int
+}
+
+type limitedImageBuffer struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func (b *limitedImageBuffer) Write(p []byte) (int, error) {
+	if b.buffer.Len()+len(p) > b.limit {
+		return 0, errImageOutputTooLarge
+	}
+
+	written, err := b.buffer.Write(p)
+	if err != nil {
+		return written, fmt.Errorf("buffer encoded image: %w", err)
+	}
+
+	return written, nil
+}
+
+func (b *limitedImageBuffer) Bytes() []byte {
+	return b.buffer.Bytes()
+}
+
+func (s *SidecarHandler) handleImageOptimization(writer http.ResponseWriter, req *http.Request) {
+	writer.Header().Set("X-Nextdeploy-Handler", imageHandlerHeaderValue)
 
 	cfg := s.meta.ImageConfig
-	if cfg != nil && (cfg.Unoptimized || (cfg.Loader != "" && cfg.Loader != "default")) {
-		s.proxyToNode(w, r, "image-config")
+	if reason := imageConfigBypassReason(req.Header.Get("Accept"), cfg); reason != "" {
+		s.proxyToNode(writer, req, reason)
 
 		return
 	}
 
-	if !sidecarCanServeJPEG(r.Header.Get("Accept"), cfg) {
-		s.proxyToNode(w, r, "image-format")
+	params, err := parseImageOptimizationQuery(req.URL.Query(), s.deviceSizes, cfg)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusBadRequest)
 
 		return
 	}
 
-	query := r.URL.Query()
+	cachePath := imageCachePath(s.imageCacheDir, params)
+	cacheTTL := imageCacheTTLSeconds(cfg)
+
+	if s.serveCachedImage(writer, req, cachePath, cacheTTL) {
+		return
+	}
+
+	if !s.acquireImageSlot(writer, req) {
+		return
+	}
+	defer func() { <-s.imageSem }()
+
+	s.optimizeAndServeImage(writer, req, params, cachePath, cacheTTL)
+}
+
+// serveCachedImage writes a fresh cached optimization, reporting whether it
+// did. A missing, stale or unreadable entry falls through to re-optimizing.
+func (s *SidecarHandler) serveCachedImage(
+	writer http.ResponseWriter, req *http.Request, cachePath string, cacheTTL int,
+) bool {
+	// #nosec G703 -- cachePath is imageCacheDir plus a sha256 hex name.
+	info, err := os.Stat(cachePath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.logf("[gosidecar] inspect optimized image cache %q: %v", cachePath, err)
+		}
+
+		return false
+	}
+
+	if time.Since(info.ModTime()) >= time.Duration(cacheTTL)*time.Second {
+		return false
+	}
+
+	// #nosec G304 G703 -- cachePath is imageCacheDir plus a sha256 hex name.
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		s.logf("[gosidecar] read optimized image cache %q: %v", cachePath, err)
+
+		return false
+	}
+
+	s.writeOptimizedImage(writer, req, data, cacheTTL)
+
+	return true
+}
+
+// acquireImageSlot takes an optimizer slot without waiting. It answers 503
+// when every slot is busy and reports whether the caller now holds a slot.
+func (s *SidecarHandler) acquireImageSlot(writer http.ResponseWriter, req *http.Request) bool {
+	select {
+	case s.imageSem <- struct{}{}:
+		return true
+	case <-req.Context().Done():
+		return false
+	default:
+		http.Error(writer, "image optimizer is busy", http.StatusServiceUnavailable)
+
+		return false
+	}
+}
+
+// optimizeAndServeImage loads, transcodes, caches and writes one image. Any
+// input the Go path cannot reproduce exactly is handed to Node instead.
+func (s *SidecarHandler) optimizeAndServeImage(
+	writer http.ResponseWriter, req *http.Request, params imageOptimizationRequest, cachePath string, cacheTTL int,
+) {
+	source, err := s.loadImageSource(req.Context(), params.sourceURL)
+	if err != nil {
+		if errors.Is(err, errImageSourceTooLarge) {
+			s.proxyToNode(writer, req, "image-source-too-large")
+
+			return
+		}
+
+		http.Error(writer, err.Error(), imageSourceErrorStatus(err))
+
+		return
+	}
+
+	output, reason, err := transcodeImageToJPEG(source, params.width, params.quality)
+	if reason != "" {
+		s.proxyToNode(writer, req, reason)
+
+		return
+	}
+
+	if err != nil {
+		http.Error(writer, "failed to encode optimized image", http.StatusInternalServerError)
+
+		return
+	}
+
+	err = writeAtomicFile(cachePath, output)
+	if err != nil {
+		s.logf("[gosidecar] cache optimized image: %v", err)
+	}
+
+	s.writeOptimizedImage(writer, req, output, cacheTTL)
+}
+
+func (s *SidecarHandler) writeOptimizedImage(writer http.ResponseWriter, req *http.Request, data []byte, ttl int) {
+	writer.Header().Set("X-Nextdeploy-Handler", imageHandlerHeaderValue)
+	writer.Header().Set("Content-Type", "image/jpeg")
+	writer.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", ttl))
+	writer.Header().Add("Vary", "Accept")
+	writer.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	s.stats.imageHits.Add(1)
+	writer.WriteHeader(http.StatusOK)
+
+	if req.Method == http.MethodHead {
+		return
+	}
+
+	_, err := writer.Write(data)
+	if err != nil {
+		s.logf("[gosidecar] write optimized image: %v", err)
+	}
+}
+
+func (s *SidecarHandler) loadImageSource(ctx context.Context, source string) ([]byte, error) {
+	if strings.HasPrefix(source, "/") && !strings.HasPrefix(source, "//") {
+		return s.loadLocalImageSource(source)
+	}
+
+	return s.loadRemoteImageSource(ctx, source)
+}
+
+// loadLocalImageSource reads a public/ asset, refusing anything that could
+// leave the public directory.
+func (s *SidecarHandler) loadLocalImageSource(source string) ([]byte, error) {
+	relative, err := localImageRelativePath(source)
+	if err != nil {
+		return nil, err
+	}
+
+	root, err := os.OpenRoot(s.publicDir)
+	if err != nil {
+		return nil, fmt.Errorf("open public image directory: %w", err)
+	}
+	defer s.closeImageResource(root, "public image directory")
+
+	file, err := root.Open(relative)
+	if err != nil {
+		return nil, fmt.Errorf("open local image: %w", err)
+	}
+	defer s.closeImageResource(file, "local image")
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat local image: %w", err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, errImageLocalNotRegular
+	}
+
+	if info.Size() > maxImageBytes {
+		return nil, errImageSourceTooLarge
+	}
+
+	return readImageBytes(file, "read local image")
+}
+
+// loadRemoteImageSource fetches an allow-listed remote image through the
+// public-IP-only image client.
+func (s *SidecarHandler) loadRemoteImageSource(ctx context.Context, source string) ([]byte, error) {
+	parsed, err := url.Parse(source)
+	if err != nil || (parsed.Scheme != imageURLSchemeHTTPS && parsed.Scheme != imageURLSchemeHTTP) ||
+		parsed.User != nil || parsed.Host == "" {
+		return nil, errImageRemoteURLInvalid
+	}
+
+	if !s.remoteImageAllowed(parsed) {
+		return nil, errImageRemoteHostNotPermitted
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("create remote image request: %w", err)
+	}
+
+	resp, err := s.imageClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch remote image: %w", err)
+	}
+	defer s.closeImageResource(resp.Body, "remote image body")
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w %d", errImageRemoteHTTPStatus, resp.StatusCode)
+	}
+
+	return readImageBytes(resp.Body, "read remote image")
+}
+
+// closeImageResource closes a read-only image resource, logging a failure:
+// nothing was written, so there is nothing to lose but the descriptor.
+func (s *SidecarHandler) closeImageResource(closer io.Closer, what string) {
+	err := closer.Close()
+	if err != nil {
+		s.logf("[gosidecar] close %s: %v", what, err)
+	}
+}
+
+func (s *SidecarHandler) remoteImageAllowed(target *url.URL) bool {
+	cfg := s.meta.ImageConfig
+	if cfg == nil {
+		return false
+	}
+
+	for i := range cfg.RemotePatterns {
+		if remotePatternMatches(&cfg.RemotePatterns[i], target) {
+			return true
+		}
+	}
+
+	return slices.ContainsFunc(cfg.Domains, func(domain string) bool {
+		return exactHostnameMatches(domain, target.Hostname())
+	})
+}
+
+// imageConfigBypassReason names why Node must handle this image request, or
+// returns "" when the Go optimizer can serve it.
+func imageConfigBypassReason(accept string, cfg *nextcore.ImageConfig) string {
+	if cfg != nil && (cfg.Unoptimized || (cfg.Loader != "" && cfg.Loader != imageLoaderDefault)) {
+		return "image-config"
+	}
+
+	if !sidecarCanServeJPEG(accept, cfg) {
+		return "image-format"
+	}
+
+	return ""
+}
+
+// parseImageOptimizationQuery validates url, w and q the way Next.js does:
+// exactly one url and w, at most one q, w from the configured sizes and q
+// from the configured qualities.
+func parseImageOptimizationQuery(
+	query url.Values, deviceSizes map[int]struct{}, cfg *nextcore.ImageConfig,
+) (imageOptimizationRequest, error) {
+	var params imageOptimizationRequest
+
 	if len(query["url"]) != 1 || len(query["w"]) != 1 || len(query["q"]) > 1 {
-		http.Error(w, "invalid image optimization query", http.StatusBadRequest)
-
-		return
+		return params, errImageQueryInvalid
 	}
 
 	width, err := strconv.Atoi(query.Get("w"))
 	if err != nil || width <= 0 {
-		http.Error(w, "invalid image width", http.StatusBadRequest)
-
-		return
+		return params, errImageWidthInvalid
 	}
 
-	if _, allowed := s.deviceSizes[width]; !allowed {
-		http.Error(w, "image width is not configured", http.StatusBadRequest)
-
-		return
+	if _, allowed := deviceSizes[width]; !allowed {
+		return params, errImageWidthNotConfigured
 	}
 
-	quality := 75
-	if query.Get("q") != "" {
-		quality, err = strconv.Atoi(query.Get("q"))
-		if err != nil || quality < 1 || quality > 100 {
-			http.Error(w, "invalid image quality", http.StatusBadRequest)
+	quality, err := parseImageQuality(query.Get("q"), cfg)
+	if err != nil {
+		return params, err
+	}
 
-			return
+	params.sourceURL = query.Get("url")
+	params.width = width
+	params.quality = quality
+
+	return params, nil
+}
+
+// parseImageQuality validates the q parameter; empty means the default.
+func parseImageQuality(raw string, cfg *nextcore.ImageConfig) (int, error) {
+	quality := defaultImageQuality
+
+	if raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > maxImageQuality {
+			return 0, errImageQualityInvalid
 		}
+
+		quality = parsed
 	}
 
 	if !imageQualityAllowed(quality, cfg) {
-		http.Error(w, "image quality is not configured", http.StatusBadRequest)
-
-		return
+		return 0, errImageQualityNotConfigured
 	}
 
-	sourceURL := query.Get("url")
-	cacheKey := sha256.Sum256([]byte(sourceURL + "\x00" + strconv.Itoa(width) + "\x00" + strconv.Itoa(quality)))
-	cachePath := filepath.Join(s.imageCacheDir, hex.EncodeToString(cacheKey[:])+".jpg")
+	return quality, nil
+}
 
-	cacheTTL := 60
-	if cfg != nil && cfg.MinimumCacheTTL > cacheTTL {
-		cacheTTL = cfg.MinimumCacheTTL
+// imageCachePath is where the optimized result for params is cached: the
+// sha256 of url, width and quality, so the name never carries user input.
+func imageCachePath(cacheDir string, params imageOptimizationRequest) string {
+	cacheKey := sha256.Sum256([]byte(params.sourceURL + "\x00" + strconv.Itoa(params.width) +
+		"\x00" + strconv.Itoa(params.quality)))
+
+	return filepath.Join(cacheDir, hex.EncodeToString(cacheKey[:])+".jpg")
+}
+
+// imageCacheTTLSeconds is the configured minimumCacheTTL, never below the
+// Next.js default.
+func imageCacheTTLSeconds(cfg *nextcore.ImageConfig) int {
+	if cfg != nil && cfg.MinimumCacheTTL > defaultImageCacheTTLSeconds {
+		return cfg.MinimumCacheTTL
 	}
 
-	if info, err := os.Stat(cachePath); err == nil && time.Since(info.ModTime()) < time.Duration(cacheTTL)*time.Second {
-		if data, readErr := os.ReadFile(cachePath); readErr == nil {
-			s.writeOptimizedImage(w, r, data, cacheTTL)
+	return defaultImageCacheTTLSeconds
+}
 
-			return
-		} else {
-			s.logf("[gosidecar] read optimized image cache %q: %v", cachePath, readErr)
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		s.logf("[gosidecar] inspect optimized image cache %q: %v", cachePath, err)
-	}
-
-	select {
-	case s.imageSem <- struct{}{}:
-		defer func() { <-s.imageSem }()
-	case <-r.Context().Done():
-		return
+// imageSourceErrorStatus maps a source-loading error to an HTTP status. It
+// matches on the message on purpose: wrapped transport errors carry the same
+// words, and this mapping predates the sentinel errors.
+func imageSourceErrorStatus(err error) int {
+	switch {
+	case strings.Contains(err.Error(), "not permitted"):
+		return http.StatusForbidden
+	case strings.Contains(err.Error(), "invalid"):
+		return http.StatusBadRequest
 	default:
-		http.Error(w, "image optimizer is busy", http.StatusServiceUnavailable)
+		return http.StatusBadGateway
+	}
+}
 
-		return
+// transcodeImageToJPEG decodes source and re-encodes it as a JPEG at most
+// width pixels wide. A non-empty fallbackReason means Node must handle the
+// image; err is set only when encoding failed for another reason.
+func transcodeImageToJPEG(source []byte, width, quality int) (output []byte, fallbackReason string, err error) {
+	decoded, reason := decodeSidecarImage(source)
+	if reason != "" {
+		return nil, reason, nil
 	}
 
-	source, err := s.loadImageSource(r.Context(), sourceURL)
-	if err != nil {
-		if errors.Is(err, errImageSourceTooLarge) {
-			s.proxyToNode(w, r, "image-source-too-large")
+	return resizeAndEncodeJPEG(decoded, width, quality)
+}
 
-			return
-		}
-
-		status := http.StatusBadGateway
-		if strings.Contains(err.Error(), "not permitted") {
-			status = http.StatusForbidden
-		} else if strings.Contains(err.Error(), "invalid") {
-			status = http.StatusBadRequest
-		}
-
-		http.Error(w, err.Error(), status)
-
-		return
-	}
-
+// decodeSidecarImage decodes source when the Go path can reproduce what Next
+// would serve, or returns the reason it cannot.
+func decodeSidecarImage(source []byte) (decoded image.Image, fallbackReason string) {
 	imageConfig, sourceFormat, err := image.DecodeConfig(bytes.NewReader(source))
 	if err != nil {
-		s.proxyToNode(w, r, "image-decode-config")
-
-		return
+		return nil, "image-decode-config"
 	}
 
 	if !imagePixelCountWithin(imageConfig.Width, imageConfig.Height, maxImagePixels) {
-		s.proxyToNode(w, r, "image-dimensions")
-
-		return
+		return nil, "image-dimensions"
 	}
 
 	if !sidecarSupportsImageSource(source, sourceFormat) {
-		s.proxyToNode(w, r, "image-source-format")
-
-		return
+		return nil, "image-source-format"
 	}
 
 	decoded, format, err := image.Decode(bytes.NewReader(source))
 	if err != nil {
-		s.proxyToNode(w, r, "image-decode")
-
-		return
+		return nil, "image-decode"
 	}
 
-	if format != "jpeg" && format != "png" {
-		s.proxyToNode(w, r, "image-decoded-format")
-
-		return
+	if format != imageFormatJPEG && format != imageFormatPNG {
+		return nil, "image-decoded-format"
 	}
 
 	if _, cmyk := decoded.(*image.CMYK); cmyk {
-		s.proxyToNode(w, r, "image-colorspace")
-
-		return
+		return nil, "image-colorspace"
 	}
 
+	return decoded, ""
+}
+
+// resizeAndEncodeJPEG scales decoded onto a white background and encodes it.
+func resizeAndEncodeJPEG(
+	decoded image.Image, width, quality int,
+) (output []byte, fallbackReason string, err error) {
 	bounds := decoded.Bounds()
 	targetWidth := min(width, bounds.Dx())
 
 	targetHeight := max(1, int(math.Round(float64(bounds.Dy())*float64(targetWidth)/float64(bounds.Dx()))))
 	if targetWidth > maxImageOutputDimension || targetHeight > maxImageOutputDimension ||
 		!imagePixelCountWithin(targetWidth, targetHeight, maxImageOutputPixels) {
-		s.proxyToNode(w, r, "image-output-dimensions")
-
-		return
+		return nil, "image-output-dimensions", nil
 	}
 
 	resized := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
 	draw.Draw(resized, resized.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
 	xdraw.CatmullRom.Scale(resized, resized.Bounds(), decoded, bounds, draw.Over, nil)
 
-	encoded := &limitedImageBuffer{limit: maxEncodedImageBytes}
-	if err := jpeg.Encode(encoded, resized, &jpeg.Options{Quality: quality}); err != nil {
-		if errors.Is(err, errImageOutputTooLarge) {
-			s.proxyToNode(w, r, "image-output-too-large")
+	encoded := &limitedImageBuffer{buffer: bytes.Buffer{}, limit: maxEncodedImageBytes}
 
-			return
+	err = jpeg.Encode(encoded, resized, &jpeg.Options{Quality: quality})
+	if err != nil {
+		if errors.Is(err, errImageOutputTooLarge) {
+			return nil, "image-output-too-large", nil
 		}
 
-		http.Error(w, "failed to encode optimized image", http.StatusInternalServerError)
-
-		return
+		return nil, "", fmt.Errorf("encode optimized image: %w", err)
 	}
 
-	output := encoded.Bytes()
-	if err := writeAtomicFile(cachePath, output); err != nil {
-		s.logf("[gosidecar] cache optimized image: %v", err)
-	}
-
-	s.writeOptimizedImage(w, r, output, cacheTTL)
+	return encoded.Bytes(), "", nil
 }
 
 func sidecarCanServeJPEG(accept string, cfg *nextcore.ImageConfig) bool {
@@ -245,34 +580,16 @@ func sidecarCanServeJPEG(accept string, cfg *nextcore.ImageConfig) bool {
 }
 
 func acceptsImageFormat(accept, format string) bool {
-	bestSpecificity := -1
+	bestSpecificity := acceptSpecificityNone
 	bestQuality := 0.0
 
-	for _, item := range strings.Split(accept, ",") {
-		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
-		if err != nil {
+	for item := range strings.SplitSeq(accept, ",") {
+		mediaType, quality, ok := parseAcceptItem(item)
+		if !ok {
 			continue
 		}
 
-		quality := 1.0
-		if q, exists := params["q"]; exists {
-			quality, err = strconv.ParseFloat(q, 64)
-			if err != nil || quality < 0 || quality > 1 {
-				continue
-			}
-		}
-
-		specificity := -1
-
-		switch mediaType {
-		case format:
-			specificity = 2
-		case "image/*":
-			specificity = 1
-		case "*/*":
-			specificity = 0
-		}
-
+		specificity := acceptSpecificity(mediaType, format)
 		if specificity > bestSpecificity {
 			bestSpecificity = specificity
 			bestQuality = quality
@@ -281,7 +598,44 @@ func acceptsImageFormat(accept, format string) bool {
 		}
 	}
 
-	return bestSpecificity >= 0 && bestQuality > 0
+	return bestSpecificity >= acceptSpecificityAny && bestQuality > 0
+}
+
+// parseAcceptItem parses one Accept list item into its media type and q
+// value (1 when absent). ok is false for an item the client could not mean.
+func parseAcceptItem(item string) (mediaType string, quality float64, ok bool) {
+	mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+	if err != nil {
+		return "", 0, false
+	}
+
+	quality = 1.0
+
+	raw, exists := params["q"]
+	if !exists {
+		return mediaType, quality, true
+	}
+
+	quality, err = strconv.ParseFloat(raw, 64)
+	if err != nil || quality < 0 || quality > 1 {
+		return "", 0, false
+	}
+
+	return mediaType, quality, true
+}
+
+// acceptSpecificity ranks how specifically mediaType names format.
+func acceptSpecificity(mediaType, format string) int {
+	switch mediaType {
+	case format:
+		return acceptSpecificityExact
+	case "image/*":
+		return acceptSpecificityWildcard
+	case "*/*":
+		return acceptSpecificityAny
+	default:
+		return acceptSpecificityNone
+	}
 }
 
 func imageQualityAllowed(quality int, cfg *nextcore.ImageConfig) bool {
@@ -289,26 +643,14 @@ func imageQualityAllowed(quality int, cfg *nextcore.ImageConfig) bool {
 		return true
 	}
 
-	for _, allowed := range cfg.Qualities {
-		if quality == allowed {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(cfg.Qualities, quality)
 }
 
 func memoryAwareImageWorkers(configured int) int {
-	if configured < 1 {
-		configured = 1
-	}
+	configured = max(configured, 1)
 
-	perWorker := int64(maxImagePixels*4 + maxImageOutputPixels*4 + 2*maxImageBytes)
-
-	memoryWorkers := int(int64(imageMemoryBudget) / perWorker)
-	if memoryWorkers < 1 {
-		memoryWorkers = 1
-	}
+	perWorker := int64(maxImagePixels*imageBytesPerPixel + maxImageOutputPixels*imageBytesPerPixel + 2*maxImageBytes)
+	memoryWorkers := max(int(int64(imageMemoryBudget)/perWorker), 1)
 
 	return min(configured, memoryWorkers)
 }
@@ -319,9 +661,9 @@ func imagePixelCountWithin(width, height, limit int) bool {
 
 func sidecarSupportsImageSource(source []byte, format string) bool {
 	switch format {
-	case "jpeg":
+	case imageFormatJPEG:
 		return !jpegHasUnsupportedMetadata(source)
-	case "png":
+	case imageFormatPNG:
 		return !pngRequiresNode(source)
 	default:
 		return false
@@ -334,15 +676,17 @@ func jpegHasUnsupportedMetadata(source []byte) bool {
 }
 
 func pngRequiresNode(source []byte) bool {
-	if len(source) < 26 || !bytes.Equal(source[:8], []byte{137, 80, 78, 71, 13, 10, 26, 10}) {
+	if len(source) < pngMinHeaderLen ||
+		!bytes.Equal(source[:pngSignatureLen], []byte{137, 80, 78, 71, 13, 10, 26, 10}) {
 		return true
 	}
 
-	if source[24] > 8 {
+	if source[pngBitDepthOffset] > pngMaxBitDepth {
 		return true
 	}
 
-	if source[25] == 4 || source[25] == 6 {
+	colorType := source[pngColorTypeOffset]
+	if colorType == pngColorTypeGrayAlpha || colorType == pngColorTypeRGBA {
 		return true
 	}
 
@@ -361,110 +705,32 @@ func pngRequiresNode(source []byte) bool {
 	return false
 }
 
-var (
-	errImageOutputTooLarge = errors.New("encoded image exceeds output size limit")
-	errImageSourceTooLarge = errors.New("image source exceeds input size limit")
-)
+// localImageRelativePath turns a "/foo.png" image URL into a path relative to
+// public/, refusing encoded traversal and anything that is not local.
+func localImageRelativePath(source string) (string, error) {
+	decodedPath, err := url.PathUnescape(source)
+	if err != nil {
+		return "", errImageLocalPathInvalid
+	}
 
-type limitedImageBuffer struct {
-	buffer bytes.Buffer
-	limit  int
+	if slices.Contains(strings.Split(decodedPath, "/"), "..") {
+		return "", errImageLocalPathInvalid
+	}
+
+	relative := strings.TrimPrefix(path.Clean(decodedPath), "/")
+	if relative == "" || relative == "." || !filepath.IsLocal(filepath.FromSlash(relative)) {
+		return "", errImageLocalPathInvalid
+	}
+
+	return filepath.FromSlash(relative), nil
 }
 
-func (b *limitedImageBuffer) Write(p []byte) (int, error) {
-	if b.buffer.Len()+len(p) > b.limit {
-		return 0, errImageOutputTooLarge
-	}
-
-	return b.buffer.Write(p)
-}
-
-func (b *limitedImageBuffer) Bytes() []byte {
-	return b.buffer.Bytes()
-}
-
-func (s *SidecarHandler) loadImageSource(ctx context.Context, source string) ([]byte, error) {
-	if strings.HasPrefix(source, "/") && !strings.HasPrefix(source, "//") {
-		decodedPath, err := url.PathUnescape(source)
-		if err != nil {
-			return nil, errors.New("invalid local image path")
-		}
-
-		for _, segment := range strings.Split(decodedPath, "/") {
-			if segment == ".." {
-				return nil, errors.New("invalid local image path")
-			}
-		}
-
-		relative := strings.TrimPrefix(path.Clean(decodedPath), "/")
-		if relative == "" || relative == "." || !filepath.IsLocal(filepath.FromSlash(relative)) {
-			return nil, errors.New("invalid local image path")
-		}
-
-		root, err := os.OpenRoot(s.publicDir)
-		if err != nil {
-			return nil, fmt.Errorf("open public image directory: %w", err)
-		}
-		defer root.Close()
-
-		file, err := root.Open(filepath.FromSlash(relative))
-		if err != nil {
-			return nil, fmt.Errorf("open local image: %w", err)
-		}
-		defer file.Close()
-
-		info, err := file.Stat()
-		if err != nil {
-			return nil, fmt.Errorf("stat local image: %w", err)
-		}
-
-		if !info.Mode().IsRegular() {
-			return nil, errors.New("invalid local image")
-		}
-
-		if info.Size() > maxImageBytes {
-			return nil, errImageSourceTooLarge
-		}
-
-		data, err := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
-		if err != nil {
-			return nil, fmt.Errorf("read local image: %w", err)
-		}
-
-		if len(data) > maxImageBytes {
-			return nil, errImageSourceTooLarge
-		}
-
-		return data, nil
-	}
-
-	parsed, err := url.Parse(source)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.User != nil || parsed.Host == "" {
-		return nil, errors.New("invalid remote image URL")
-	}
-
-	if !s.remoteImageAllowed(parsed) {
-		return nil, errors.New("remote image host is not permitted")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), http.NoBody)
+// readImageBytes reads at most maxImageBytes from reader, returning
+// errImageSourceTooLarge when there is more.
+func readImageBytes(reader io.Reader, what string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxImageBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("create remote image request: %w", err)
-	}
-
-	resp, err := s.imageClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch remote image: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("remote image returned HTTP %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read remote image: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 
 	if len(data) > maxImageBytes {
@@ -486,51 +752,51 @@ func dialPublicImageHost(ctx context.Context, network, address string) (net.Conn
 	}
 
 	if len(ips) == 0 {
-		return nil, errors.New("remote image host resolved to no addresses")
+		return nil, errImageHostNoAddresses
 	}
 
 	for _, resolved := range ips {
-		ip, ok := netip.AddrFromSlice(resolved.IP)
-		if !ok || !isPublicImageIP(ip.Unmap()) {
-			return nil, errors.New("remote image host resolves to a non-public address")
+		addr, ok := netip.AddrFromSlice(resolved.IP)
+		if !ok || !isPublicImageIP(addr.Unmap()) {
+			return nil, errImageHostNonPublic
 		}
 	}
 
-	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: imageDialTimeout, KeepAlive: imageDialKeepAlive}
 
 	var lastErr error
 
 	for _, resolved := range ips {
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(resolved.IP.String(), port))
-		if err == nil {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(resolved.IP.String(), port))
+		if dialErr == nil {
 			return conn, nil
 		}
 
-		lastErr = err
+		lastErr = dialErr
 	}
 
 	return nil, fmt.Errorf("connect to remote image host: %w", lastErr)
 }
 
-// isPublicImageIP reports whether the image sidecar may connect to ip. Only
+// isPublicImageIP reports whether the image sidecar may connect to addr. Only
 // globally routable unicast addresses pass; every special-purpose range in the
 // IANA registries that the netip predicates do not already cover is refused.
-func isPublicImageIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
-		ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+func isPublicImageIP(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() || addr.IsUnspecified() || addr.IsMulticast() {
 		return false
 	}
 
-	if ip.Is4() {
-		return !inAnyPrefix(ip, reservedIPv4Prefixes())
+	if addr.Is4() {
+		return !inAnyPrefix(addr, reservedIPv4Prefixes())
 	}
 
-	if !netip.MustParsePrefix("2000::/3").Contains(ip) {
+	if !netip.MustParsePrefix("2000::/3").Contains(addr) {
 		return false
 	}
 
-	return !inAnyPrefix(ip, reservedIPv6Prefixes())
+	return !inAnyPrefix(addr, reservedIPv6Prefixes())
 }
 
 // reservedIPv4Prefixes lists IPv4 special-purpose ranges that are not public.
@@ -570,52 +836,33 @@ func inAnyPrefix(ip netip.Addr, prefixes []string) bool {
 	return false
 }
 
-func (s *SidecarHandler) remoteImageAllowed(target *url.URL) bool {
-	cfg := s.meta.ImageConfig
-	if cfg == nil {
+// remotePatternMatches reports whether target satisfies one next.config
+// images.remotePatterns entry. Empty fields other than hostname match anything.
+func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL) bool {
+	if pattern.Hostname == "" || !hostnameMatches(pattern.Hostname, target.Hostname()) {
 		return false
 	}
 
-	for _, pattern := range cfg.RemotePatterns {
-		if pattern.Hostname == "" || !hostnameMatches(pattern.Hostname, target.Hostname()) {
-			continue
-		}
-
-		if pattern.Protocol != "" && strings.TrimSuffix(pattern.Protocol, ":") != target.Scheme {
-			continue
-		}
-
-		if pattern.Port != "" && pattern.Port != target.Port() {
-			continue
-		}
-
-		if pattern.Pathname != "" && !wildcardMatch(pattern.Pathname, target.Path) {
-			continue
-		}
-
-		if pattern.SearchConfigured && target.RawQuery != strings.TrimPrefix(pattern.Search, "?") {
-			continue
-		}
-
-		return true
+	if pattern.Protocol != "" && strings.TrimSuffix(pattern.Protocol, ":") != target.Scheme {
+		return false
 	}
 
-	for _, domain := range cfg.Domains {
-		if exactHostnameMatches(domain, target.Hostname()) {
-			return true
-		}
+	if pattern.Port != "" && pattern.Port != target.Port() {
+		return false
 	}
 
-	return false
+	if pattern.Pathname != "" && !wildcardMatch(pattern.Pathname, target.Path) {
+		return false
+	}
+
+	return !pattern.SearchConfigured || target.RawQuery == strings.TrimPrefix(pattern.Search, "?")
 }
 
 func hostnameMatches(pattern, host string) bool {
 	pattern = strings.ToLower(strings.TrimSuffix(pattern, "."))
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 
-	if strings.HasPrefix(pattern, "**.") {
-		suffix := strings.TrimPrefix(pattern, "**.")
-
+	if suffix, ok := strings.CutPrefix(pattern, "**."); ok {
 		return host == suffix || strings.HasSuffix(host, "."+suffix)
 	}
 
@@ -646,58 +893,60 @@ func wildcardMatch(pattern, value string) bool {
 	return err == nil && re.MatchString(value)
 }
 
-func writeAtomicFile(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".image-cache-*")
+// writeAtomicFile writes data to dest via a temp file and rename, so readers
+// never see a partial image.
+func writeAtomicFile(dest string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".image-cache-*")
 	if err != nil {
 		return fmt.Errorf("create image cache temp file: %w", err)
 	}
 
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
 
-	if err := tmp.Chmod(0o640); err != nil {
-		_ = tmp.Close()
+	defer func() {
+		// After a successful rename the temp name is gone; that is the
+		// expected case, not a failure.
+		removeErr := os.Remove(tmpPath)
+		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove image cache temp file: %w", removeErr))
+		}
+	}()
 
-		return fmt.Errorf("chmod image cache: %w", err)
+	err = writeImageCacheTemp(tmp, data)
+	if err != nil {
+		return err
 	}
 
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-
-		return fmt.Errorf("write image cache: %w", err)
-	}
-
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-
-		return fmt.Errorf("sync image cache: %w", err)
-	}
-
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close image cache: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, path); err != nil {
+	// #nosec G703 -- dest is imageCacheDir plus a sha256 hex name.
+	err = os.Rename(tmpPath, dest)
+	if err != nil {
 		return fmt.Errorf("commit image cache: %w", err)
 	}
 
 	return nil
 }
 
-func (s *SidecarHandler) writeOptimizedImage(w http.ResponseWriter, r *http.Request, data []byte, ttl int) {
-	w.Header().Set("X-Nextdeploy-Handler", "go-image")
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", ttl))
-	w.Header().Add("Vary", "Accept")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	s.stats.imageHits.Add(1)
-	w.WriteHeader(http.StatusOK)
-
-	if r.Method == http.MethodHead {
-		return
+// writeImageCacheTemp sets the mode, writes and syncs data, and closes tmp.
+func writeImageCacheTemp(tmp *os.File, data []byte) error {
+	err := tmp.Chmod(imageCacheFilePerm)
+	if err != nil {
+		return errors.Join(fmt.Errorf("chmod image cache: %w", err), tmp.Close())
 	}
 
-	if _, err := w.Write(data); err != nil {
-		s.logf("[gosidecar] write optimized image: %v", err)
+	_, err = tmp.Write(data)
+	if err != nil {
+		return errors.Join(fmt.Errorf("write image cache: %w", err), tmp.Close())
 	}
+
+	err = tmp.Sync()
+	if err != nil {
+		return errors.Join(fmt.Errorf("sync image cache: %w", err), tmp.Close())
+	}
+
+	err = tmp.Close()
+	if err != nil {
+		return fmt.Errorf("close image cache: %w", err)
+	}
+
+	return nil
 }
