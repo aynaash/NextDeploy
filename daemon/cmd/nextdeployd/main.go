@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/gofrs/flock"
+
 	daemoniclient "github.com/aynaash/nextdeploy/daemon/internal/client"
 	"github.com/aynaash/nextdeploy/daemon/internal/config"
 	"github.com/aynaash/nextdeploy/daemon/internal/daemon"
@@ -21,12 +24,18 @@ import (
 	daemontypes "github.com/aynaash/nextdeploy/daemon/internal/types"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/updater"
-	"github.com/gofrs/flock"
 )
 
 // socketPathOverride is set by --socket-path flag at startup and used by
 // subcommands (ship, status, etc.) that need to contact the running daemon.
 var socketPathOverride string
+
+var (
+	errAppNameRequired = errors.New("--appName required")
+	errTarballRequired = errors.New("--tarbal  is required")
+	errAlreadyRunning  = errors.New("another instance of nextdeployd is runnning")
+	unKnownCommand     = errors.New("Unknown command")
+)
 
 func main() {
 	if len(os.Args) > 1 {
@@ -389,12 +398,12 @@ func daemonize() {
 			logDir = home + "/.nextdeploy/log"
 		}
 	}
-	if err := os.MkdirAll(logDir, 0750); err != nil {
+	if err := os.MkdirAll(logDir, 0o750); err != nil {
 		log.Fatalf("Error creating log directory: %v", err)
 	}
 	logFilePath := filepath.Join(logDir, "nextdeployd.log")
 	// #nosec G304
-	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		log.Fatalf("Error opening log file: %v", err)
 	}
@@ -427,7 +436,7 @@ func acquireLock() error {
 	}
 
 	// #nosec G301 G703
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o750); err != nil {
 		return err
 	}
 
@@ -450,7 +459,7 @@ func acquireLock() error {
 	return nil
 }
 
-func runDaemon(configPath string, socketPathFlag string) {
+func runDaemon(configPath, socketPathFlag string) {
 	if err := acquireLock(); err != nil {
 		log.Fatalf("Lock error: %v", err)
 	}

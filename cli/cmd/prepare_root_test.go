@@ -7,36 +7,41 @@ import (
 )
 
 func TestRootCredentialBlocked(t *testing.T) {
-	blocked, reason := rootCredentialBlocked("root", false)
+	strict := newPrepareOptions()
+	allowRoot := newPrepareOptions()
+	allowRoot.allowRoot = true
+
+	blocked, reason := rootCredentialBlocked("root", strict)
 	if !blocked {
 		t.Fatal("root login without --allow-root must be blocked")
 	}
+
 	if !strings.Contains(reason, "sudo-capable") || !strings.Contains(reason, "--allow-root") {
 		t.Errorf("reason should guide the user: %q", reason)
 	}
 
-	if blocked, _ := rootCredentialBlocked("root", true); blocked {
+	blocked, _ = rootCredentialBlocked("root", allowRoot)
+	if blocked {
 		t.Error("--allow-root must override the root block")
 	}
 
-	if blocked, _ := rootCredentialBlocked("  root  ", false); !blocked {
+	blocked, _ = rootCredentialBlocked("  root  ", strict)
+	if !blocked {
 		t.Error("username trimming should catch a root login with whitespace")
 	}
 
-	for _, u := range []string{"ubuntu", "deploy", "ec2-user", ""} {
-		if blocked, _ := rootCredentialBlocked(u, false); blocked {
-			t.Errorf("non-root user %q should not be blocked", u)
+	for _, user := range []string{"ubuntu", "deploy", "ec2-user", ""} {
+		blocked, _ = rootCredentialBlocked(user, strict)
+		if blocked {
+			t.Errorf("non-root user %q should not be blocked", user)
 		}
 	}
 }
 
 func TestResolveTargetServersRespectsServerSelection(t *testing.T) {
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	tmp := t.TempDir()
-	if err := os.WriteFile(tmp+"/nextdeploy.yml", []byte(`version: "1"
+
+	err := os.WriteFile(tmp+"/nextdeploy.yml", []byte(`version: "1"
 app:
   name: demo
   port: 3000
@@ -50,42 +55,43 @@ servers:
   - name: staging
     host: staging.example.com
     username: deploy
-`), 0600); err != nil {
+`), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(tmp); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(oldDir)
 
-	oldAll := prepareAllServers
-	oldServerName := prepareServerName
-	defer func() {
-		prepareAllServers = oldAll
-		prepareServerName = oldServerName
-	}()
+	t.Chdir(tmp)
 
-	prepareAllServers = false
-	prepareServerName = "staging"
-	targets, err := resolveTargetServers()
+	opts := newPrepareOptions()
+	opts.allServers = false
+	opts.serverName = "staging"
+
+	targets, err := resolveTargetServers(opts)
 	if err != nil {
 		t.Fatalf("selecting a named server should work: %v", err)
 	}
+
 	if len(targets) != 1 || targets[0].Name != "staging" {
 		t.Fatalf("selected target = %#v, want one staging server", targets)
 	}
 
-	prepareServerName = ""
-	prepareAllServers = true
-	if targets, err = resolveTargetServers(); err != nil {
+	opts.serverName = ""
+	opts.allServers = true
+
+	targets, err = resolveTargetServers(opts)
+	if err != nil {
 		t.Fatalf("all servers should resolve without error: %v", err)
-	} else if len(targets) != 2 {
+	}
+
+	if len(targets) != 2 {
 		t.Fatalf("all targets = %d, want 2", len(targets))
 	}
 
-	prepareServerName = "prod"
-	prepareAllServers = true
-	if _, err = resolveTargetServers(); err == nil {
+	opts.serverName = "prod"
+	opts.allServers = true
+
+	_, err = resolveTargetServers(opts)
+	if err == nil {
 		t.Fatal("--all and --server should be rejected together")
 	}
 }

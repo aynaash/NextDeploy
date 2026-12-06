@@ -3,22 +3,63 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/traffic"
-	"github.com/spf13/cobra"
 )
 
-var logsTrafficCmd = &cobra.Command{
-	Use:   "traffic",
-	Short: "VPS: who is hitting your app — humans vs verified/fake bots vs scanners, by country and serving layer",
-	Long: `Analyzes Caddy's access log on the VPS and labels every request:
+const (
+	// logsTrafficLoggerTag is the display name of the `logs traffic` logger.
+	logsTrafficLoggerTag = "🌍 TRAFFIC"
+	// logsDay is one day, the unit of the "7d" --since suffix.
+	logsDay = 24 * time.Hour
+	// logsTrafficDefaultTop is the default --top for `logs traffic`.
+	logsTrafficDefaultTop = 10
+	// logsDaemonTraffic is nextdeployd's traffic subcommand.
+	logsDaemonTraffic = "traffic"
+)
+
+var errLogsInvalidSince = errors.New("invalid --since")
+
+// logsTrafficFlags holds the flags of the `logs traffic` command.
+type logsTrafficFlags struct {
+	since       string
+	host        string
+	allHosts    bool
+	asJSON      bool
+	top         int
+	follow      bool
+	noVerify    bool
+	environment string
+}
+
+// logsTrafficRequest is what buildTrafficCommand asks the daemon for.
+type logsTrafficRequest struct {
+	since    time.Duration
+	hosts    []string
+	top      int
+	follow   bool
+	noVerify bool
+	asJSON   bool
+}
+
+// newLogsTrafficCmd returns a fresh `logs traffic` command.
+func newLogsTrafficCmd() *cobra.Command {
+	var flags logsTrafficFlags
+
+	cmd := &cobra.Command{
+		Use:   cmdTraffic,
+		Short: "VPS: who is hitting your app — humans vs verified/fake bots vs scanners, by country and serving layer",
+		Long: `Analyzes Caddy's access log on the VPS and labels every request:
 
   Visitor   human · verified-bot (DNS-proven Google/Bing/Apple…) · declared-bot ·
             fake-bot (claims a crawler identity its IP doesn't own) · scanner · automation
@@ -33,103 +74,162 @@ clients) comes back over SSH.
 Examples:
   nextdeploy logs traffic                 # last 24h for this app's domain
   nextdeploy logs traffic --since 7d --top 20
-  nextdeploy logs traffic --follow        # live, one labelled line per request
+  nextdeploy logs traffic --follow        # live, one labeled line per request
   nextdeploy logs traffic --json          # machine-readable (agents, MCP)`,
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("traffic", "🌍 TRAFFIC")
-		sinceStr, _ := cmd.Flags().GetString("since")
-		hostFlag, _ := cmd.Flags().GetString("host")
-		allHosts, _ := cmd.Flags().GetBool("all-hosts")
-		asJSON, _ := cmd.Flags().GetBool("json")
-		top, _ := cmd.Flags().GetInt("top")
-		follow, _ := cmd.Flags().GetBool("follow")
-		noVerify, _ := cmd.Flags().GetBool("no-verify")
-		envFlag, _ := cmd.Flags().GetString("environment")
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runLogsTraffic(cmd, &flags)
+		},
+	}
 
-		since, err := parseSince(sinceStr)
-		if err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
-		if err := applyEnvironmentOverride(cfg, envFlag); err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
-		if strings.ToLower(cfg.ResolveTargetType("")) == "serverless" {
-			log.Error("`logs traffic` reads the VPS Caddy access log. For Cloudflare use `nextdeploy logs --since 24h`.")
-			os.Exit(1)
-		}
+	flagSet := cmd.Flags()
+	flagSet.StringVar(&flags.since, "since", "24h", "How far back to analyze (e.g. 1h, 24h, 7d)")
+	flagSet.StringVar(&flags.host, "host", "", "Comma-separated hosts (default: app domain + www variant)")
+	flagSet.BoolVar(&flags.allHosts, "all-hosts", false, "Include every site on the server")
+	flagSet.BoolVar(&flags.asJSON, "json", false, "Output JSON (report; NDJSON lines with --follow)")
+	flagSet.IntVar(&flags.top, "top", logsTrafficDefaultTop, "Rows per section")
+	flagSet.BoolVarP(&flags.follow, "follow", "F", false, "Stream live requests with visitor, country and serving layer")
+	flagSet.BoolVar(&flags.noVerify, "no-verify", false, "Skip DNS verification of crawler identities")
+	flagSet.StringVar(&flags.environment, "environment", "", "Analyze a named environment (e.g. staging)")
 
-		hosts := trafficHosts(hostFlag, cfg.App.Domain.Name)
-		if allHosts {
-			hosts = nil
-		}
-		remote := buildTrafficCommand(since, hosts, top, follow, noVerify, asJSON || !follow)
+	return cmd
+}
 
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		srv, err := server.New(server.WithConfig(), server.WithSSH())
-		if err != nil {
-			log.Error("Failed to initialize server connection: %v", err)
-			os.Exit(1)
-		}
-		defer srv.CloseSSHConnection()
-		target, err := srv.GetDeploymentServer()
-		if err != nil {
-			log.Error("Failed to get deployment server: %v", err)
-			os.Exit(1)
-		}
+func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags) error {
+	log := shared.PackageLogger(cmdTraffic, logsTrafficLoggerTag)
 
-		if follow {
-			// The server formats live lines (or NDJSON with --json); stream as-is.
-			if _, err := srv.ExecuteCommand(ctx, target, remote, os.Stdout); err != nil && ctx.Err() == nil {
-				explainTrafficError(log, err)
-				os.Exit(1)
-			}
-			return
-		}
+	since, err := parseSince(flags.since)
+	if err != nil {
+		log.Error("%v", err)
 
-		out, err := srv.ExecuteCommand(ctx, target, remote, nil)
-		if err != nil {
+		return exitWith(1)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
+
+		return exitWith(1)
+	}
+
+	er := applyEnvironmentOverride(cfg, flags.environment)
+	if er != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
+	if strings.ToLower(cfg.ResolveTargetType("")) == targetServerless {
+		log.Error("`logs traffic` reads the VPS Caddy access log. For Cloudflare use `nextdeploy logs --since 24h`.")
+
+		return exitWith(1)
+	}
+
+	hosts := trafficHosts(flags.host, cfg.App.Domain.Name)
+	if flags.allHosts {
+		hosts = nil
+	}
+
+	remote := buildTrafficCommand(&logsTrafficRequest{
+		since:    since,
+		hosts:    hosts,
+		top:      flags.top,
+		follow:   flags.follow,
+		noVerify: flags.noVerify,
+		asJSON:   flags.asJSON || !flags.follow,
+	})
+
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	return logsTrafficRun(ctx, log, remote, flags)
+}
+
+// logsTrafficRun runs the remote traffic analysis over SSH and prints it.
+func logsTrafficRun(ctx context.Context, log *shared.Logger, remote string, flags *logsTrafficFlags) error {
+	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	if err != nil {
+		log.Error("Failed to initialize server connection: %v", err)
+
+		return exitWith(1)
+	}
+
+	defer func() {
+		cerr := srv.CloseSSHConnection()
+		if cerr != nil {
+			log.Error("Failed to close ssh connection %v:", cerr)
+		}
+	}()
+
+	target, err := srv.GetDeploymentServer()
+	if err != nil {
+		log.Error("Failed to get deployment server: %v", err)
+
+		return exitWith(1)
+	}
+
+	if flags.follow {
+		// The server formats live lines (or NDJSON with --json); stream as-is.
+		_, followErr := srv.ExecuteCommand(ctx, target, remote, os.Stdout)
+		if followErr != nil && ctx.Err() == nil {
 			explainTrafficError(log, err)
-			os.Exit(1)
+
+			return exitWith(1)
 		}
-		if asJSON {
-			fmt.Print(out)
-			return
-		}
-		var rep traffic.Report
-		if err := json.Unmarshal([]byte(out), &rep); err != nil {
-			log.Error("Unexpected response from the server (is nextdeployd up to date?): %v", err)
-			os.Exit(1)
-		}
-		traffic.Format(os.Stdout, &rep, top)
-	},
+
+		return nil
+	}
+
+	out, err := srv.ExecuteCommand(ctx, target, remote, nil)
+	if err != nil {
+		explainTrafficError(log, err)
+
+		return exitWith(1)
+	}
+
+	if flags.asJSON {
+		fmt.Print(out)
+
+		return nil
+	}
+
+	var rep traffic.Report
+
+	err = json.Unmarshal([]byte(out), &rep)
+	if err != nil {
+		log.Error("Unexpected response from the server (is nextdeployd up to date?): %v", err)
+
+		return exitWith(1)
+	}
+
+	traffic.Format(os.Stdout, &rep, flags.top)
+
+	return nil
 }
 
 // parseSince accepts Go durations plus a "d" day suffix ("7d").
-func parseSince(s string) (time.Duration, error) {
-	if s == "" {
-		return 24 * time.Hour, nil
+func parseSince(value string) (time.Duration, error) {
+	if value == "" {
+		return logsDay, nil
 	}
-	if d, ok := strings.CutSuffix(s, "d"); ok {
-		var n int
-		if _, err := fmt.Sscanf(d, "%d", &n); err != nil || n <= 0 {
-			return 0, fmt.Errorf("invalid --since %q", s)
+
+	if days, ok := strings.CutSuffix(value, "d"); ok {
+		var count int
+
+		_, err := fmt.Sscanf(days, "%d", &count)
+		if err != nil || count <= 0 {
+			return 0, fmt.Errorf("%w %q", errLogsInvalidSince, value)
 		}
-		return time.Duration(n) * 24 * time.Hour, nil
+
+		return time.Duration(count) * logsDay, nil
 	}
-	dur, err := time.ParseDuration(s)
+
+	dur, err := time.ParseDuration(value)
 	if err != nil || dur <= 0 {
-		return 0, fmt.Errorf("invalid --since %q (use e.g. 1h, 24h, 7d)", s)
+		return 0, fmt.Errorf("%w %q (use e.g. 1h, 24h, 7d)", errLogsInvalidSince, value)
 	}
+
 	return dur, nil
 }
 
@@ -138,42 +238,52 @@ func parseSince(s string) (time.Duration, error) {
 func trafficHosts(flag, domain string) []string {
 	if flag != "" {
 		var out []string
+
 		for h := range strings.SplitSeq(flag, ",") {
 			if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
 				out = append(out, h)
 			}
 		}
+
 		return out
 	}
+
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	if domain == "" {
 		return nil
 	}
+
 	if root, ok := strings.CutPrefix(domain, "www."); ok {
 		return []string{domain, root}
 	}
+
 	return []string{domain, "www." + domain}
 }
 
-func buildTrafficCommand(since time.Duration, hosts []string, top int, follow, noVerify, asJSON bool) string {
-	args := []string{"sudo", "/usr/local/bin/nextdeployd", "traffic"}
-	if follow {
+func buildTrafficCommand(req *logsTrafficRequest) string {
+	args := []string{logsSudo, "/usr/local/bin/nextdeployd", logsDaemonTraffic}
+	if req.follow {
 		args = append(args, "--follow")
 	} else {
-		args = append(args, "--since="+since.String())
+		args = append(args, "--since="+req.since.String())
 	}
-	if len(hosts) > 0 {
-		args = append(args, shellQuote("--host="+strings.Join(hosts, ",")))
+
+	if len(req.hosts) > 0 {
+		args = append(args, shellQuote("--host="+strings.Join(req.hosts, ",")))
 	}
-	if top > 0 {
-		args = append(args, fmt.Sprintf("--top=%d", top))
+
+	if req.top > 0 {
+		args = append(args, fmt.Sprintf("--top=%d", req.top))
 	}
-	if noVerify {
+
+	if req.noVerify {
 		args = append(args, "--no-verify")
 	}
-	if asJSON {
+
+	if req.asJSON {
 		args = append(args, "--json")
 	}
+
 	return strings.Join(args, " ")
 }
 
@@ -181,19 +291,9 @@ func explainTrafficError(log *shared.Logger, err error) {
 	msg := err.Error()
 	if strings.Contains(msg, "Unknown command: traffic") {
 		log.Error("The server's nextdeployd predates `traffic`. Run `nextdeploy upgrade-daemon`, then retry.")
+
 		return
 	}
-	log.Error("Traffic analysis failed: %v", err)
-}
 
-func init() {
-	logsTrafficCmd.Flags().String("since", "24h", "How far back to analyze (e.g. 1h, 24h, 7d)")
-	logsTrafficCmd.Flags().String("host", "", "Comma-separated hosts (default: app domain + www variant)")
-	logsTrafficCmd.Flags().Bool("all-hosts", false, "Include every site on the server")
-	logsTrafficCmd.Flags().Bool("json", false, "Output JSON (report; NDJSON lines with --follow)")
-	logsTrafficCmd.Flags().Int("top", 10, "Rows per section")
-	logsTrafficCmd.Flags().BoolP("follow", "F", false, "Stream live requests with visitor, country and serving layer")
-	logsTrafficCmd.Flags().Bool("no-verify", false, "Skip DNS verification of crawler identities")
-	logsTrafficCmd.Flags().String("environment", "", "Analyze a named environment (e.g. staging)")
-	logsCmd.AddCommand(logsTrafficCmd)
+	log.Error("Traffic analysis failed: %v", err)
 }

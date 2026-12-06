@@ -8,85 +8,145 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/spf13/cobra"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/spf13/cobra"
 )
 
-var (
-	devEnvironment     string
-	devWriteConfigOnly bool
-	devPort            int
+// devCmdName is the command's name, shared by Use and the logger.
+const devCmdName = "dev"
+
+// Package-manager programs `dev` can start, and the npm-style script it runs.
+const (
+	devBinBun    = "bun"
+	devBinPNPM   = "pnpm"
+	devBinYarn   = "yarn"
+	devBinNPM    = "npm"
+	devRunArg    = "run"
+	devScriptArg = "dev"
 )
 
-var devCmd = &cobra.Command{
-	Use:   "dev",
-	Short: "Run local Next.js dev server with Cloudflare bindings bridged from nextdeploy.yml",
-	Long: `Generates a local Wrangler/Miniflare config (.nextdeploy/dev-wrangler.json) and a
+const (
+	devDirPerm = 0o750
+	// devFilePerm is owner-only: dev-wrangler.json holds plain-text vars.
+	devFilePerm = 0o600
+)
+
+// devOptions are the `dev` flags.
+type devOptions struct {
+	environment     string
+	writeConfigOnly bool
+	port            int
+}
+
+// newDevCmd returns a fresh `dev` command. Each call has its own flag values.
+func newDevCmd() *cobra.Command {
+	var opts devOptions
+
+	cmd := &cobra.Command{
+		Use:   devCmdName,
+		Short: "Run local Next.js dev server with Cloudflare bindings bridged from nextdeploy.yml",
+		Long: `Generates a local Wrangler/Miniflare config (.nextdeploy/dev-wrangler.json) and a
 Node preload hook (.nextdeploy/dev-preload.mjs) from nextdeploy.yml so globalThis.__nextdeployEnv
 and local Cloudflare bindings are available during 'next dev'.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("dev", "🧪 DEV")
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runDev(cmd.Context(), opts)
+		},
+	}
 
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
-		if err := applyEnvironmentOverride(cfg, devEnvironment); err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
+	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
+		"Use a named environment override from nextdeploy.yml")
+	cmd.Flags().BoolVar(&opts.writeConfigOnly, "write-config-only", false,
+		"Write .nextdeploy/dev-wrangler.json and preload hook without starting next dev")
+	cmd.Flags().IntVarP(&opts.port, "port", "p", 0, "Port to pass to the Next.js dev server")
 
-		wranglerPath, preloadPath, err := writeDevBridgeFiles(".", cfg)
-		if err != nil {
-			log.Error("Failed to prepare local dev bridge: %v", err)
-			os.Exit(1)
-		}
-		log.Info("Generated local dev bindings config: %s", wranglerPath)
-		log.Info("Generated local dev preload hook:    %s", preloadPath)
+	return cmd
+}
 
-		if devWriteConfigOnly {
-			return
-		}
+func runDev(parent context.Context, opts devOptions) error {
+	log := shared.PackageLogger(devCmdName, "🧪 DEV")
 
-		pmBin, pmArgs := detectDevServerCommand(".", devPort)
-		log.Info("Starting local dev server: %s %s", pmBin, strings.Join(pmArgs, " "))
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-		child := exec.CommandContext(ctx, pmBin, pmArgs...)
-		child.Stdout = os.Stdout
-		child.Stderr = os.Stderr
-		child.Stdin = os.Stdin
-		child.Env = buildDevEnv(os.Environ(), wranglerPath, preloadPath, cfg)
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
 
-		if err := child.Run(); err != nil && ctx.Err() == nil {
-			log.Error("Dev server exited with error: %v", err)
-			os.Exit(1)
-		}
-	},
+		return exitWith(1)
+	}
+
+	err = applyEnvironmentOverride(cfg, opts.environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
+	wranglerPath, preloadPath, err := writeDevBridgeFiles(".", cfg)
+	if err != nil {
+		log.Error("Failed to prepare local dev bridge: %v", err)
+
+		return exitWith(1)
+	}
+
+	log.Info("Generated local dev bindings config: %s", wranglerPath)
+	log.Info("Generated local dev preload hook:    %s", preloadPath)
+
+	if opts.writeConfigOnly {
+		return nil
+	}
+
+	pmBin, pmArgs := detectDevServerCommand(".", opts.port)
+	log.Info("Starting local dev server: %s %s", pmBin, strings.Join(pmArgs, " "))
+
+	// pmBin is one of the devBin* constants and pmArgs are constant script
+	// arguments plus a numeric port. They go straight to execve, no shell.
+	child := exec.CommandContext(ctx, pmBin, pmArgs...) //nolint:gosec // fixed program names, see above
+	child.Stdout = os.Stdout
+	child.Stderr = os.Stderr
+	child.Stdin = os.Stdin
+	child.Env = buildDevEnv(os.Environ(), wranglerPath, preloadPath, cfg)
+
+	err = child.Run()
+	if err != nil && ctx.Err() == nil {
+		log.Error("Dev server exited with error: %v", err)
+
+		return exitWith(1)
+	}
+
+	return nil
 }
 
 // writeDevBridgeFiles writes `.nextdeploy/dev-wrangler.json` and
 // `.nextdeploy/dev-preload.mjs` under projectDir from nextdeploy.yml.
-func writeDevBridgeFiles(projectDir string, cfg *config.NextDeployConfig) (wranglerPath, preloadPath string, err error) {
+func writeDevBridgeFiles(
+	projectDir string, cfg *config.NextDeployConfig,
+) (wranglerPath, preloadPath string, err error) {
 	ndDir := filepath.Join(projectDir, ".nextdeploy")
-	if err := os.MkdirAll(ndDir, 0o750); err != nil {
+
+	err = os.MkdirAll(ndDir, devDirPerm)
+	if err != nil {
 		return "", "", fmt.Errorf("create .nextdeploy dir: %w", err)
 	}
 
 	wranglerDoc := buildDevWranglerConfig(cfg)
+
 	wranglerBytes, err := json.MarshalIndent(wranglerDoc, "", "  ")
 	if err != nil {
 		return "", "", fmt.Errorf("marshal dev-wrangler.json: %w", err)
 	}
+
 	wranglerPath = filepath.Join(ndDir, "dev-wrangler.json")
-	if err := os.WriteFile(wranglerPath, append(wranglerBytes, '\n'), 0o600); err != nil {
+
+	err = os.WriteFile(wranglerPath, append(wranglerBytes, '\n'), devFilePerm)
+	if err != nil {
 		return "", "", fmt.Errorf("write dev-wrangler.json: %w", err)
 	}
 
@@ -110,176 +170,339 @@ if (!globalThis[cfCtxSym]) {
   globalThis[cfCtxSym] = { env: globalThis.__nextdeployEnv, ctx: undefined, cf: undefined };
 }
 `
+
 	preloadPath = filepath.Join(ndDir, "dev-preload.mjs")
-	if err := os.WriteFile(preloadPath, []byte(preloadSrc), 0o600); err != nil {
+
+	err = os.WriteFile(preloadPath, []byte(preloadSrc), devFilePerm)
+	if err != nil {
 		return "", "", fmt.Errorf("write dev-preload.mjs: %w", err)
 	}
+
 	return wranglerPath, preloadPath, nil
 }
 
-func buildDevWranglerConfig(cfg *config.NextDeployConfig) map[string]any {
-	appName := "nextdeploy-app"
-	envName := "production"
-	if cfg != nil {
-		if cfg.App.Name != "" {
-			appName = cfg.App.Name
-		}
-		if cfg.App.Environment != "" {
-			envName = cfg.App.Environment
-		}
-	}
-	doc := map[string]any{
-		"name":                serverless.CloudflareWorkerName(appName, envName),
-		"compatibility_date":  "2026-05-01",
-		"compatibility_flags": []string{"nodejs_compat"},
+// devWranglerConfig is .nextdeploy/dev-wrangler.json. Fields are in
+// alphabetical order of their JSON names, and every nested entry type below
+// follows the same rule, so the file stays sorted the way Wrangler users are
+// used to reading it. Kinds with no bindings are left out (omitempty).
+type devWranglerConfig struct {
+	AI                 *devAIEntry         `json:"ai,omitempty"`
+	CompatibilityDate  string              `json:"compatibility_date"`
+	CompatibilityFlags []string            `json:"compatibility_flags"`
+	D1Databases        []devD1Entry        `json:"d1_databases,omitempty"`
+	DurableObjects     *devDurableObjects  `json:"durable_objects,omitempty"`
+	Hyperdrive         []devIDEntry        `json:"hyperdrive,omitempty"`
+	KVNamespaces       []devIDEntry        `json:"kv_namespaces,omitempty"`
+	Name               string              `json:"name"`
+	Placement          *devPlacement       `json:"placement,omitempty"`
+	Queues             *devQueues          `json:"queues,omitempty"`
+	R2Buckets          []devR2Entry        `json:"r2_buckets,omitempty"`
+	Vars               map[string]string   `json:"vars,omitempty"`
+	Vectorize          []devVectorizeEntry `json:"vectorize,omitempty"`
+	Workflows          []devWorkflowEntry  `json:"workflows,omitempty"`
+}
+
+func buildDevWranglerConfig(cfg *config.NextDeployConfig) *devWranglerConfig {
+	appName, envName := devWorkerIdentity(cfg)
+
+	doc := &devWranglerConfig{
+		AI:                 nil,
+		CompatibilityDate:  "2026-05-01",
+		CompatibilityFlags: []string{"nodejs_compat"},
+		D1Databases:        nil,
+		DurableObjects:     nil,
+		Hyperdrive:         nil,
+		KVNamespaces:       nil,
+		Name:               serverless.CloudflareWorkerName(appName, envName),
+		Placement:          nil,
+		Queues:             nil,
+		R2Buckets:          nil,
+		Vars:               nil,
+		Vectorize:          nil,
+		Workflows:          nil,
 	}
 	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
 		return doc
 	}
-	cf := cfg.Serverless.Cloudflare
-	if cf.CompatibilityDate != "" {
-		doc["compatibility_date"] = cf.CompatibilityDate
+
+	cloudflare := cfg.Serverless.Cloudflare
+	if cloudflare.CompatibilityDate != "" {
+		doc.CompatibilityDate = cloudflare.CompatibilityDate
 	}
-	if len(cf.CompatibilityFlags) > 0 {
-		doc["compatibility_flags"] = cf.CompatibilityFlags
+
+	if len(cloudflare.CompatibilityFlags) > 0 {
+		doc.CompatibilityFlags = cloudflare.CompatibilityFlags
 	}
-	if cf.Placement != nil && cf.Placement.Mode != "" {
-		doc["placement"] = map[string]string{"mode": cf.Placement.Mode}
+
+	if cloudflare.Placement != nil && cloudflare.Placement.Mode != "" {
+		doc.Placement = &devPlacement{Mode: cloudflare.Placement.Mode}
 	}
-	if cf.Bindings == nil {
-		return doc
+
+	if cloudflare.Bindings != nil {
+		devAddBindings(doc, cloudflare.Bindings)
 	}
-	b := cf.Bindings
-	if len(b.D1) > 0 {
-		arr := make([]map[string]string, 0, len(b.D1))
-		for _, d := range b.D1 {
-			name := d.Ref
-			if name == "" {
-				name = d.Name
-			}
-			id := d.ID
-			if id == "" {
-				id = "local-" + name
-			}
-			arr = append(arr, map[string]string{"binding": d.Name, "database_name": name, "database_id": id})
-		}
-		doc["d1_databases"] = arr
-	}
-	if len(b.KV) > 0 {
-		arr := make([]map[string]string, 0, len(b.KV))
-		for _, k := range b.KV {
-			id := k.NamespaceID
-			if id == "" {
-				id = "local-" + k.Name
-			}
-			arr = append(arr, map[string]string{"binding": k.Name, "id": id})
-		}
-		doc["kv_namespaces"] = arr
-	}
-	if len(b.R2) > 0 {
-		arr := make([]map[string]string, 0, len(b.R2))
-		for _, r := range b.R2 {
-			bucket := r.Bucket
-			if bucket == "" {
-				bucket = r.Ref
-			}
-			if bucket == "" {
-				bucket = strings.ToLower(r.Name)
-			}
-			arr = append(arr, map[string]string{"binding": r.Name, "bucket_name": bucket})
-		}
-		doc["r2_buckets"] = arr
-	}
-	if len(b.Hyperdrive) > 0 {
-		arr := make([]map[string]string, 0, len(b.Hyperdrive))
-		for _, h := range b.Hyperdrive {
-			id := h.ID
-			if id == "" {
-				id = "local-" + h.Name
-			}
-			arr = append(arr, map[string]string{"binding": h.Name, "id": id})
-		}
-		doc["hyperdrive"] = arr
-	}
-	if b.Queues != nil && len(b.Queues.Producers) > 0 {
-		prods := make([]map[string]string, 0, len(b.Queues.Producers))
-		for _, q := range b.Queues.Producers {
-			prods = append(prods, map[string]string{"binding": q.Name, "queue": q.Queue})
-		}
-		doc["queues"] = map[string]any{"producers": prods}
-	}
-	if len(b.Vectorize) > 0 {
-		arr := make([]map[string]string, 0, len(b.Vectorize))
-		for _, v := range b.Vectorize {
-			arr = append(arr, map[string]string{"binding": v.Name, "index_name": v.Index})
-		}
-		doc["vectorize"] = arr
-	}
-	if len(b.AI) > 0 {
-		doc["ai"] = map[string]string{"binding": b.AI[0].Name}
-	}
-	if len(b.DurableObjects) > 0 {
-		arr := make([]map[string]string, 0, len(b.DurableObjects))
-		for _, d := range b.DurableObjects {
-			entry := map[string]string{"name": d.Name, "class_name": d.ClassName}
-			if d.Script != "" {
-				entry["script_name"] = d.Script
-			}
-			arr = append(arr, entry)
-		}
-		doc["durable_objects"] = map[string]any{"bindings": arr}
-	}
-	if len(b.Workflows) > 0 {
-		arr := make([]map[string]string, 0, len(b.Workflows))
-		for _, w := range b.Workflows {
-			arr = append(arr, map[string]string{"name": w.Name, "binding": w.Binding, "class_name": w.ClassName})
-		}
-		doc["workflows"] = arr
-	}
-	if len(b.PlainText) > 0 {
-		vars := make(map[string]string, len(b.PlainText))
-		for _, pt := range b.PlainText {
-			vars[pt.Name] = pt.Value
-		}
-		doc["vars"] = vars
-	}
+
 	return doc
 }
 
-func detectDevServerCommand(projectDir string, port int) (string, []string) {
+// devWorkerIdentity returns the app and environment names the local Worker
+// is named after, with the same defaults ship uses.
+func devWorkerIdentity(cfg *config.NextDeployConfig) (appName, envName string) {
+	appName = "nextdeploy-app"
+	envName = envProduction
+
+	if cfg == nil {
+		return appName, envName
+	}
+
+	if cfg.App.Name != "" {
+		appName = cfg.App.Name
+	}
+
+	if cfg.App.Environment != "" {
+		envName = cfg.App.Environment
+	}
+
+	return appName, envName
+}
+
+// The dev-wrangler.json entries, one type per binding shape, with fields in
+// alphabetical order of their JSON names.
+type (
+	devPlacement struct {
+		Mode string `json:"mode"`
+	}
+	devD1Entry struct {
+		Binding      string `json:"binding"`
+		DatabaseID   string `json:"database_id"`
+		DatabaseName string `json:"database_name"`
+	}
+	devIDEntry struct {
+		Binding string `json:"binding"`
+		ID      string `json:"id"`
+	}
+	devR2Entry struct {
+		Binding    string `json:"binding"`
+		BucketName string `json:"bucket_name"`
+	}
+	devQueues struct {
+		Producers []devQueueEntry `json:"producers"`
+	}
+	devQueueEntry struct {
+		Binding string `json:"binding"`
+		Queue   string `json:"queue"`
+	}
+	devVectorizeEntry struct {
+		Binding   string `json:"binding"`
+		IndexName string `json:"index_name"`
+	}
+	devAIEntry struct {
+		Binding string `json:"binding"`
+	}
+	devDurableObjects struct {
+		Bindings []devDurableObjectEntry `json:"bindings"`
+	}
+	devDurableObjectEntry struct {
+		ClassName  string `json:"class_name"`
+		Name       string `json:"name"`
+		ScriptName string `json:"script_name,omitempty"`
+	}
+	devWorkflowEntry struct {
+		Binding   string `json:"binding"`
+		ClassName string `json:"class_name"`
+		Name      string `json:"name"`
+	}
+)
+
+// devAddBindings fills one doc field per binding kind. Empty kinds stay
+// empty and are left out of the file.
+func devAddBindings(doc *devWranglerConfig, bindings *config.CFBindings) {
+	doc.D1Databases = devD1Entries(bindings.D1)
+	doc.KVNamespaces = devKVEntries(bindings.KV)
+	doc.R2Buckets = devR2Entries(bindings.R2)
+	doc.Hyperdrive = devHyperdriveEntries(bindings.Hyperdrive)
+
+	if producers := devQueueEntries(bindings.Queues); len(producers) > 0 {
+		doc.Queues = &devQueues{Producers: producers}
+	}
+
+	doc.Vectorize = devVectorizeEntries(bindings.Vectorize)
+
+	if len(bindings.AI) > 0 {
+		doc.AI = &devAIEntry{Binding: bindings.AI[0].Name}
+	}
+
+	if objects := devDurableObjectEntries(bindings.DurableObjects); len(objects) > 0 {
+		doc.DurableObjects = &devDurableObjects{Bindings: objects}
+	}
+
+	doc.Workflows = devWorkflowEntries(bindings.Workflows)
+
+	vars := make(map[string]string, len(bindings.PlainText))
+	for _, plain := range bindings.PlainText {
+		vars[plain.Name] = plain.Value
+	}
+
+	doc.Vars = vars
+}
+
+// devOrLocal returns id, or a stable "local-<name>" placeholder Miniflare
+// accepts when nextdeploy.yml has no real ID.
+func devOrLocal(id, name string) string {
+	if id != "" {
+		return id
+	}
+
+	return "local-" + name
+}
+
+func devD1Entries(list []config.CFD1Binding) []devD1Entry {
+	out := make([]devD1Entry, 0, len(list))
+	for _, database := range list {
+		name := database.Ref
+		if name == "" {
+			name = database.Name
+		}
+
+		out = append(out, devD1Entry{Binding: database.Name, DatabaseID: devOrLocal(database.ID, name), DatabaseName: name})
+	}
+
+	return out
+}
+
+func devKVEntries(list []config.CFKVBinding) []devIDEntry {
+	out := make([]devIDEntry, 0, len(list))
+	for _, kv := range list {
+		out = append(out, devIDEntry{Binding: kv.Name, ID: devOrLocal(kv.NamespaceID, kv.Name)})
+	}
+
+	return out
+}
+
+func devR2Entries(list []config.CFR2Binding) []devR2Entry {
+	out := make([]devR2Entry, 0, len(list))
+	for _, binding := range list {
+		bucket := binding.Bucket
+		if bucket == "" {
+			bucket = binding.Ref
+		}
+
+		if bucket == "" {
+			bucket = strings.ToLower(binding.Name)
+		}
+
+		out = append(out, devR2Entry{Binding: binding.Name, BucketName: bucket})
+	}
+
+	return out
+}
+
+func devHyperdriveEntries(list []config.CFHyperdriveBinding) []devIDEntry {
+	out := make([]devIDEntry, 0, len(list))
+	for _, hd := range list {
+		out = append(out, devIDEntry{Binding: hd.Name, ID: devOrLocal(hd.ID, hd.Name)})
+	}
+
+	return out
+}
+
+func devQueueEntries(queues *config.CFQueueBindings) []devQueueEntry {
+	if queues == nil {
+		return nil
+	}
+
+	out := make([]devQueueEntry, 0, len(queues.Producers))
+	for _, producer := range queues.Producers {
+		out = append(out, devQueueEntry{Binding: producer.Name, Queue: producer.Queue})
+	}
+
+	return out
+}
+
+func devVectorizeEntries(list []config.CFVectorizeBinding) []devVectorizeEntry {
+	out := make([]devVectorizeEntry, 0, len(list))
+	for _, vec := range list {
+		out = append(out, devVectorizeEntry{Binding: vec.Name, IndexName: vec.Index})
+	}
+
+	return out
+}
+
+func devDurableObjectEntries(list []config.CFDOBinding) []devDurableObjectEntry {
+	out := make([]devDurableObjectEntry, 0, len(list))
+	for i := range list {
+		object := &list[i]
+		out = append(out, devDurableObjectEntry{ClassName: object.ClassName, Name: object.Name, ScriptName: object.Script})
+	}
+
+	return out
+}
+
+func devWorkflowEntries(list []config.CFWorkflowBinding) []devWorkflowEntry {
+	out := make([]devWorkflowEntry, 0, len(list))
+	for _, flow := range list {
+		out = append(out, devWorkflowEntry{Binding: flow.Binding, ClassName: flow.ClassName, Name: flow.Name})
+	}
+
+	return out
+}
+
+func detectDevServerCommand(projectDir string, port int) (bin string, args []string) {
 	portArgs := []string{}
 	if port > 0 {
-		portArgs = []string{"-p", fmt.Sprintf("%d", port)}
+		portArgs = []string{"-p", strconv.Itoa(port)}
 	}
-	if _, err := os.Stat(filepath.Join(projectDir, "bun.lockb")); err == nil {
-		if _, err := exec.LookPath("bun"); err == nil {
-			return "bun", append([]string{"run", "dev", "--"}, portArgs...)
-		}
+
+	if devHasLockAndTool(projectDir, "bun.lockb", devBinBun) {
+		return devBinBun, append([]string{devRunArg, devScriptArg, "--"}, portArgs...)
 	}
-	if _, err := os.Stat(filepath.Join(projectDir, "pnpm-lock.yaml")); err == nil {
-		if _, err := exec.LookPath("pnpm"); err == nil {
-			return "pnpm", append([]string{"dev"}, portArgs...)
-		}
+
+	if devHasLockAndTool(projectDir, "pnpm-lock.yaml", devBinPNPM) {
+		return devBinPNPM, append([]string{devScriptArg}, portArgs...)
 	}
-	if _, err := os.Stat(filepath.Join(projectDir, "yarn.lock")); err == nil {
-		if _, err := exec.LookPath("yarn"); err == nil {
-			return "yarn", append([]string{"dev"}, portArgs...)
-		}
+
+	if devHasLockAndTool(projectDir, "yarn.lock", devBinYarn) {
+		return devBinYarn, append([]string{devScriptArg}, portArgs...)
 	}
+
 	if len(portArgs) > 0 {
-		return "npm", append([]string{"run", "dev", "--"}, portArgs...)
+		return devBinNPM, append([]string{devRunArg, devScriptArg, "--"}, portArgs...)
 	}
-	return "npm", []string{"run", "dev"}
+
+	return devBinNPM, []string{devRunArg, devScriptArg}
+}
+
+// devHasLockAndTool reports whether projectDir has lockfile and tool is on PATH.
+func devHasLockAndTool(projectDir, lockfile, tool string) bool {
+	_, statErr := os.Stat(filepath.Join(projectDir, lockfile))
+	if statErr != nil {
+		return false
+	}
+
+	_, lookErr := exec.LookPath(tool)
+
+	return lookErr == nil
+}
+
+// devBindings returns the Cloudflare bindings block, or nil if any level of
+// the config above it is missing.
+func devBindings(cfg *config.NextDeployConfig) *config.CFBindings {
+	if cfg == nil || cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
+		return nil
+	}
+
+	return cfg.Serverless.Cloudflare.Bindings
 }
 
 func buildDevEnv(base []string, wranglerPath, preloadPath string, cfg *config.NextDeployConfig) []string {
 	absWrangler, _ := filepath.Abs(wranglerPath)
 	absPreload, _ := filepath.Abs(preloadPath)
+
 	out := append([]string(nil), base...)
 	out = append(out, "NEXTDEPLOY_DEV_CONFIG="+absWrangler)
 
-	if cfg != nil && cfg.Serverless != nil && cfg.Serverless.Cloudflare != nil && cfg.Serverless.Cloudflare.Bindings != nil {
-		for _, pt := range cfg.Serverless.Cloudflare.Bindings.PlainText {
+	if bindings := devBindings(cfg); bindings != nil {
+		for _, pt := range bindings.PlainText {
 			out = append(out, pt.Name+"="+pt.Value)
 		}
 	}
@@ -287,22 +510,19 @@ func buildDevEnv(base []string, wranglerPath, preloadPath string, cfg *config.Ne
 	// Prepend --import for the ESM preload hook into NODE_OPTIONS.
 	importFlag := "--import=" + absPreload
 	found := false
+
 	for i, kv := range out {
 		if strings.HasPrefix(kv, "NODE_OPTIONS=") {
 			out[i] = kv + " " + importFlag
 			found = true
+
 			break
 		}
 	}
+
 	if !found {
 		out = append(out, "NODE_OPTIONS="+importFlag)
 	}
-	return out
-}
 
-func init() {
-	devCmd.Flags().StringVarP(&devEnvironment, "environment", "e", "", "Use a named environment override from nextdeploy.yml")
-	devCmd.Flags().BoolVar(&devWriteConfigOnly, "write-config-only", false, "Write .nextdeploy/dev-wrangler.json and preload hook without starting next dev")
-	devCmd.Flags().IntVarP(&devPort, "port", "p", 0, "Port to pass to the Next.js dev server")
-	rootCmd.AddCommand(devCmd)
+	return out
 }

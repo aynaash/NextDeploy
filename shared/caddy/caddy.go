@@ -15,13 +15,17 @@ import (
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
-type CaddyManager struct {
+// Manager talks to a running Caddy through its admin API and reads and
+// writes config files.
+type Manager struct {
 	adminAPI string
 	client   *http.Client
 }
 
-func New(adminAPI string) *CaddyManager {
-	return &CaddyManager{
+// New returns a Manager for the Caddy admin API at adminAPI
+// (e.g. http://localhost:2019).
+func New(adminAPI string) *Manager {
+	return &Manager{
 		adminAPI: strings.TrimSuffix(adminAPI, "/"),
 		client: &http.Client{
 			Timeout: 10 * time.Second,
@@ -29,66 +33,28 @@ func New(adminAPI string) *CaddyManager {
 	}
 }
 
+// Config is a Caddy config and its format: "json" or "caddyfile".
 type Config struct {
 	Content string
 	Format  string
 }
 
+// GenerateCaddyfile renders the site block for one app. An export build is
+// served as files from appDir/exportDir. Any other build is proxied to Node on
+// port, or to a Go sidecar first when sidecarPorts[0] > 0. /_next/static and
+// public/ are served from disk.
+//
+// distDir is not used: hashed assets are served from the app's shared_static
+// directory, which the daemon fills from each release's <distDir>/static.
+// It stays in the signature so callers don't change.
 func GenerateCaddyfile(appName, domain, outputMode string, port int, appDir string, features *nextcore.DetectedFeatures, distDir, exportDir string, sidecarPorts ...int) string {
-	if distDir == "" {
-		distDir = ".next"
-	}
 	if exportDir == "" {
 		exportDir = "out"
 	}
 
-	csp := nextcore.BuildCSP(features)
-	// Coraza's SecDebugLogLevel below is 1 (errors only), not 3. Level 3 logs
-	// every rule evaluation for every request — a dev default that fills the
-	// disk in production, and a full /var takes Caddy, the daemon and the app
-	// down together. Raise it temporarily when debugging a rule, then put it
-	// back. Prepare provisions /var/log/caddy/debug.log and rotates all *.log
-	// files in that directory.
-	commonHeaders := fmt.Sprintf(`
-	encode zstd gzip
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "SAMEORIGIN"
-		X-XSS-Protection "1; mode=block"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
-		X-Permitted-Cross-Domain-Policies "none"
-		Content-Security-Policy "%s"
-	}
-	coraza_waf {
-		load_owasp_crs
-		directives "
-			SecRuleEngine On
-			SecRequestBodyAccess On
-			SecAuditLog /var/log/caddy/audit.log
-			SecAuditLogType Serial
-			SecDebugLog /var/log/caddy/debug.log
-			SecDebugLogLevel 1
-		"
-	}`, csp)
+	commonHeaders := siteHeaders(features)
 
-	sDomain := domain
-	sDomain = strings.TrimPrefix(sDomain, "https://")
-	sDomain = strings.TrimPrefix(sDomain, "http://")
-	sDomain = strings.TrimSuffix(sDomain, "/")
-
-	if sDomain == "" {
-		sDomain = "localhost"
-	}
-
-	domainList := sDomain
-	if after, ok := strings.CutPrefix(sDomain, "www."); ok {
-		root := after
-		domainList = fmt.Sprintf("%s, %s", sDomain, root)
-	} else if !strings.Contains(sDomain, "localhost") && !strings.Contains(sDomain, "127.0.0.1") && !strings.Contains(sDomain, "::1") {
-		domainList = fmt.Sprintf("%s, www.%s", sDomain, sDomain)
-	}
+	domainList := siteAddresses(domain)
 
 	if outputMode == "export" {
 		staticDir := filepath.Join(appDir, exportDir)
@@ -104,19 +70,7 @@ func GenerateCaddyfile(appName, domain, outputMode string, port int, appDir stri
 	}
 	sharedStaticDir := filepath.Join(appParent, "shared_static")
 	publicDir := filepath.Join(appDir, "public")
-	upstream := fmt.Sprintf("reverse_proxy localhost:%d", port)
-	if len(sidecarPorts) > 0 && sidecarPorts[0] > 0 {
-		upstream = fmt.Sprintf(`reverse_proxy localhost:%d localhost:%d {
-			lb_policy first
-			health_uri /_nextdeploy/sidecar-healthz
-			health_interval 10s
-			health_timeout 2s
-			health_status 2xx
-			max_fails 1
-			fail_duration 5s
-			unhealthy_status 5xx
-		}`, sidecarPorts[0], port)
-	}
+	upstream := upstreamDirective(port, sidecarPorts...)
 
 	// public/ is served by Caddy rather than proxied to Node.
 	//
@@ -170,7 +124,86 @@ func GenerateCaddyfile(appName, domain, outputMode string, port int, appDir stri
 }`, domainList, commonHeaders, sharedStaticDir, publicDir, upstream)
 }
 
-func (cm *CaddyManager) GetConfig(ctx context.Context) (*Config, error) {
+// siteHeaders returns the directives every site gets: compression, security
+// headers with a CSP built from the detected features, and the Coraza WAF.
+func siteHeaders(features *nextcore.DetectedFeatures) string {
+	csp := nextcore.BuildCSP(features)
+	// Coraza's SecDebugLogLevel below is 1 (errors only), not 3. Level 3 logs
+	// every rule evaluation for every request — a dev default that fills the
+	// disk in production, and a full /var takes Caddy, the daemon and the app
+	// down together. Raise it temporarily when debugging a rule, then put it
+	// back. Prepare provisions /var/log/caddy/debug.log and rotates all *.log
+	// files in that directory.
+	return fmt.Sprintf(`
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		X-XSS-Protection "1; mode=block"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		X-Permitted-Cross-Domain-Policies "none"
+		Content-Security-Policy "%s"
+	}
+	coraza_waf {
+		load_owasp_crs
+		directives "
+			SecRuleEngine On
+			SecRequestBodyAccess On
+			SecAuditLog /var/log/caddy/audit.log
+			SecAuditLogType Serial
+			SecDebugLog /var/log/caddy/debug.log
+			SecDebugLogLevel 1
+		"
+	}`, csp)
+}
+
+// siteAddresses turns the configured domain into the site address list. It
+// strips the scheme and trailing slash and adds the www/apex twin, except
+// for local addresses.
+func siteAddresses(domain string) string {
+	sDomain := domain
+	sDomain = strings.TrimPrefix(sDomain, "https://")
+	sDomain = strings.TrimPrefix(sDomain, "http://")
+	sDomain = strings.TrimSuffix(sDomain, "/")
+
+	if sDomain == "" {
+		sDomain = "localhost"
+	}
+
+	domainList := sDomain
+	if after, ok := strings.CutPrefix(sDomain, "www."); ok {
+		root := after
+		domainList = fmt.Sprintf("%s, %s", sDomain, root)
+	} else if !strings.Contains(sDomain, "localhost") && !strings.Contains(sDomain, "127.0.0.1") && !strings.Contains(sDomain, "::1") {
+		domainList = fmt.Sprintf("%s, www.%s", sDomain, sDomain)
+	}
+	return domainList
+}
+
+// upstreamDirective proxies to Node on port. When a sidecar port is given,
+// the sidecar is tried first and Node takes over whenever the sidecar's
+// health check fails.
+func upstreamDirective(port int, sidecarPorts ...int) string {
+	upstream := fmt.Sprintf("reverse_proxy localhost:%d", port)
+	if len(sidecarPorts) > 0 && sidecarPorts[0] > 0 {
+		upstream = fmt.Sprintf(`reverse_proxy localhost:%d localhost:%d {
+			lb_policy first
+			health_uri /_nextdeploy/sidecar-healthz
+			health_interval 10s
+			health_timeout 2s
+			health_status 2xx
+			max_fails 1
+			fail_duration 5s
+			unhealthy_status 5xx
+		}`, sidecarPorts[0], port)
+	}
+	return upstream
+}
+
+// GetConfig fetches the running config as JSON.
+func (cm *Manager) GetConfig(ctx context.Context) (*Config, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", cm.adminAPI+"/config/", http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -181,7 +214,7 @@ func (cm *CaddyManager) GetConfig(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
@@ -198,7 +231,9 @@ func (cm *CaddyManager) GetConfig(ctx context.Context) (*Config, error) {
 	}, nil
 }
 
-func (cm *CaddyManager) ApplyConfig(ctx context.Context, config *Config) error {
+// ApplyConfig replaces the running config. A caddyfile is sent to /load,
+// JSON to /config/.
+func (cm *Manager) ApplyConfig(ctx context.Context, config *Config) error {
 	var (
 		url  string
 		body io.Reader
@@ -231,7 +266,7 @@ func (cm *CaddyManager) ApplyConfig(ctx context.Context, config *Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to apply config: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		errorBody, _ := io.ReadAll(resp.Body)
@@ -241,31 +276,31 @@ func (cm *CaddyManager) ApplyConfig(ctx context.Context, config *Config) error {
 	return nil
 }
 
-func (cm *CaddyManager) ValidateConfig(ctx context.Context, config *Config) error {
-	var req *http.Request
-	var err error
-
+// ValidateConfig asks Caddy to check config. A caddyfile goes to /adapt.
+// JSON goes to /load, so a valid JSON config is also applied.
+func (cm *Manager) ValidateConfig(ctx context.Context, config *Config) error {
+	var endpoint, contentType string
 	switch config.Format {
 	case "caddyfile":
-		req, err = http.NewRequestWithContext(ctx, "POST", cm.adminAPI+"/adapt", strings.NewReader(config.Content))
-		req.Header.Set("Content-Type", "text/caddyfile")
+		endpoint, contentType = "/adapt", "text/caddyfile"
 	case "json":
-		req, err = http.NewRequestWithContext(ctx, "POST", cm.adminAPI+"/load", strings.NewReader(config.Content))
-		req.Header.Set("Content-Type", "application/json")
+		endpoint, contentType = "/load", "application/json"
 	default:
 		return fmt.Errorf("unsupported config format: %s", config.Format)
 	}
 
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cm.adminAPI+endpoint, strings.NewReader(config.Content))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+	req.Header.Set("Content-Type", contentType)
 
 	// #nosec G704
 	resp, err := cm.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to validate config: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		errorBody, _ := io.ReadAll(resp.Body)
@@ -275,7 +310,8 @@ func (cm *CaddyManager) ValidateConfig(ctx context.Context, config *Config) erro
 	return nil
 }
 
-func (cm *CaddyManager) PatchConfig(ctx context.Context, path string, config any) error {
+// PatchConfig sends config as JSON to PATCH the admin API at path.
+func (cm *Manager) PatchConfig(ctx context.Context, path string, config any) error {
 	jsonData, err := json.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("failed to marshal config: %w", err)
@@ -292,7 +328,7 @@ func (cm *CaddyManager) PatchConfig(ctx context.Context, path string, config any
 	if err != nil {
 		return fmt.Errorf("failed to patch config: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		errorBody, _ := io.ReadAll(resp.Body)
@@ -302,7 +338,9 @@ func (cm *CaddyManager) PatchConfig(ctx context.Context, path string, config any
 	return nil
 }
 
-func (cm *CaddyManager) LoadConfig(filePath string) (*Config, error) {
+// LoadConfig reads a config file. Files ending in .json are JSON; anything
+// else is treated as a Caddyfile.
+func (cm *Manager) LoadConfig(filePath string) (*Config, error) {
 	// #nosec G304
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -319,7 +357,8 @@ func (cm *CaddyManager) LoadConfig(filePath string) (*Config, error) {
 	}, nil
 }
 
-func (cm *CaddyManager) SaveConfig(config *Config, filePath string) error {
+// SaveConfig writes config to filePath atomically (temp file, then rename).
+func (cm *Manager) SaveConfig(config *Config, filePath string) error {
 	tmp := filePath + ".tmp"
 	if err := os.WriteFile(tmp, []byte(config.Content), 0o600); err != nil {
 		return err

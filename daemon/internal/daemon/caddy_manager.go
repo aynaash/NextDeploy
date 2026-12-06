@@ -13,7 +13,9 @@ import (
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
-const mainCaddyfilePath = "/etc/caddy/Caddyfile"
+// mainCaddyfilePath is a var (not const) so tests never touch the real
+// Caddyfile. Nothing else assigns it.
+var mainCaddyfilePath = "/etc/caddy/Caddyfile" //nolint:gochecknoglobals // test seam, see above.
 
 // sanitizeAppName bounds what can become a fragment filename. appName flows into
 // filepath.Join(configDir, appName+".caddy"); without this guard a value like

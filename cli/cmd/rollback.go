@@ -6,116 +6,190 @@ import (
 	"os"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/spf13/cobra"
 )
 
-var (
-	rollbackSteps       int
-	rollbackToCommit    string
-	rollbackEnvironment string
-)
+// rollbackOptions holds the flag values of one `rollback` run.
+type rollbackOptions struct {
+	steps       int
+	toCommit    string
+	environment string
+}
 
-var rollbackCmd = &cobra.Command{
-	Use:   "rollback",
-	Short: "Rollback to a previous deployment instantly",
-	Long: `Roll back to a previous deployment.
+// newRollbackCmd returns a fresh `rollback` command with its own flag values.
+func newRollbackCmd() *cobra.Command {
+	var opts rollbackOptions
+
+	cmd := &cobra.Command{
+		Use:   cmdRollback,
+		Short: "Rollback to a previous deployment instantly",
+		Long: `Roll back to a previous deployment.
 
 By default, rolls back one step (the deployment immediately before the active one).
 Use --steps N to walk further back (up to the retention limit, currently 5).
 Use --to <commit> to roll back to a specific git commit (full or short SHA prefix);
 the commit must still be within the retention window.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("rollback", "⏪ ROLLBACK")
-		log.Info("Starting NextDeploy rollback process...")
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return runRollback(&opts)
+		},
+	}
 
-		if rollbackSteps < 0 {
-			log.Error("--steps must be >= 0")
-			os.Exit(1)
-		}
-		if rollbackToCommit != "" && rollbackSteps > 1 {
-			log.Error("--to and --steps are mutually exclusive")
-			os.Exit(1)
-		}
+	cmd.Flags().IntVar(&opts.steps, "steps", 1,
+		"number of deployments to walk back from the active one (max = retention, currently 5)")
+	cmd.Flags().StringVar(&opts.toCommit, "to", "",
+		"git commit (full or short SHA prefix) to roll back to; must be within the retention window")
+	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
+		"Rollback a named environment (e.g. staging, pr-42)")
+	registerExplain(cmd, rollbackExplanation())
 
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
-		if err := applyEnvironmentOverride(cfg, rollbackEnvironment); err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
-
-		switch strings.ToLower(cfg.ResolveTargetType("")) {
-		case "serverless":
-			log.Info("Deployment Target: SERVERLESS (No VPS required)")
-			if cfg.Serverless == nil {
-				log.Error("TargetType is 'serverless' but 'serverless' config block is missing.")
-				os.Exit(1)
-			}
-
-			opts := serverless.RollbackOptions{
-				Steps:    rollbackSteps,
-				ToCommit: rollbackToCommit,
-			}
-			if err := serverless.Rollback(context.Background(), cfg, opts); err != nil {
-				log.Error("Serverless rollback failed: %v", err)
-				os.Exit(1)
-			}
-			log.Info("Serverless rollback successful!")
-
-		case "vps":
-			log.Info("Deployment Target: VPS (Daemon execution)")
-
-			if len(cfg.Servers) == 0 {
-				log.Error("TargetType is 'vps' but no servers are defined in config.")
-				os.Exit(1)
-			}
-
-			srv, err := server.New(server.WithConfig(), server.WithSSH())
-			if err != nil {
-				log.Error("Failed to initialize server connection: %v", err)
-				os.Exit(1)
-			}
-			defer srv.CloseSSHConnection()
-
-			deploymentServer, err := srv.GetDeploymentServer()
-			if err != nil {
-				log.Error("Failed to get deployment server: %v", err)
-				os.Exit(1)
-			}
-
-			log.Info("Triggering daemon to rollback %s on %s...", cfg.App.Name, deploymentServer)
-			daemonCmd := fmt.Sprintf("sudo /usr/local/bin/nextdeployd rollback --appName=%s", shellQuote(cfg.App.Name))
-			if rollbackToCommit != "" {
-				daemonCmd += fmt.Sprintf(" --toCommit=%s", shellQuote(rollbackToCommit))
-			} else if rollbackSteps > 0 {
-				daemonCmd += fmt.Sprintf(" --steps=%d", rollbackSteps)
-			}
-			output, err := srv.ExecuteCommand(context.Background(), deploymentServer, daemonCmd, os.Stdout)
-			if err != nil {
-				log.Error("Rollback failed: %v\nOutput: %s", err, output)
-				os.Exit(1)
-			}
-
-			log.Info("Rollback successful!")
-
-		default:
-			log.Error("Unknown or unsupported target_type: %s", cfg.TargetType)
-			log.Info("Supported types are: vps, serverless")
-			os.Exit(1)
-		}
-	},
+	return cmd
 }
 
-func init() {
-	rollbackCmd.Flags().IntVar(&rollbackSteps, "steps", 1, "number of deployments to walk back from the active one (max = retention, currently 5)")
-	rollbackCmd.Flags().StringVar(&rollbackToCommit, "to", "", "git commit (full or short SHA prefix) to roll back to; must be within the retention window")
-	rollbackCmd.Flags().StringVarP(&rollbackEnvironment, "environment", "e", "", "Rollback a named environment (e.g. staging, pr-42)")
-	rootCmd.AddCommand(rollbackCmd)
+func runRollback(opts *rollbackOptions) error {
+	log := shared.PackageLogger(cmdRollback, "⏪ ROLLBACK")
+	log.Info("Starting NextDeploy rollback process...")
+
+	if opts.steps < 0 {
+		log.Error("--steps must be >= 0")
+
+		return exitWith(1)
+	}
+
+	if opts.toCommit != "" && opts.steps > 1 {
+		log.Error("--to and --steps are mutually exclusive")
+
+		return exitWith(1)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
+
+		return exitWith(1)
+	}
+
+	err = applyEnvironmentOverride(cfg, opts.environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
+	if !rollbackTarget(log, cfg, opts) {
+		return exitWith(1)
+	}
+
+	return nil
+}
+
+// rollbackTarget runs the rollback for the configured target. It logs the
+// error and returns false on failure.
+func rollbackTarget(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions) bool {
+	switch strings.ToLower(cfg.ResolveTargetType("")) {
+	case targetServerless:
+		return rollbackServerless(log, cfg, opts)
+	case targetVPS:
+		return rollbackVPS(log, cfg, opts)
+	default:
+		log.Error("Unknown or unsupported target_type: %s", cfg.TargetType)
+		log.Info("Supported types are: vps, serverless")
+
+		return false
+	}
+}
+
+// rollbackServerless re-activates an older Worker/Lambda version. It logs the
+// error and returns false on failure.
+func rollbackServerless(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions) bool {
+	log.Info("Deployment Target: SERVERLESS (No VPS required)")
+
+	if cfg.Serverless == nil {
+		log.Error("TargetType is 'serverless' but 'serverless' config block is missing.")
+
+		return false
+	}
+
+	rollbackOpts := serverless.RollbackOptions{
+		Steps:    opts.steps,
+		ToCommit: opts.toCommit,
+	}
+
+	err := serverless.Rollback(context.Background(), cfg, rollbackOpts)
+	if err != nil {
+		log.Error("Serverless rollback failed: %v", err)
+
+		return false
+	}
+
+	log.Info("Serverless rollback successful!")
+
+	return true
+}
+
+// rollbackVPS asks the daemon on the deployment server to flip back to an
+// older release. It logs the error and returns false on failure.
+func rollbackVPS(log *shared.Logger, cfg *config.NextDeployConfig, opts *rollbackOptions) bool {
+	log.Info("Deployment Target: VPS (Daemon execution)")
+
+	if len(cfg.Servers) == 0 {
+		log.Error("TargetType is 'vps' but no servers are defined in config.")
+
+		return false
+	}
+
+	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	if err != nil {
+		log.Error("Failed to initialize server connection: %v", err)
+
+		return false
+	}
+	defer rollbackCloseSSH(log, srv)
+
+	deploymentServer, err := srv.GetDeploymentServer()
+	if err != nil {
+		log.Error("Failed to get deployment server: %v", err)
+
+		return false
+	}
+
+	log.Info("Triggering daemon to rollback %s on %s...", cfg.App.Name, deploymentServer)
+
+	output, err := srv.ExecuteCommand(context.Background(), deploymentServer,
+		rollbackDaemonCommand(cfg.App.Name, opts), os.Stdout)
+	if err != nil {
+		log.Error("Rollback failed: %v\nOutput: %s", err, output)
+
+		return false
+	}
+
+	log.Info("Rollback successful!")
+
+	return true
+}
+
+// rollbackDaemonCommand builds the nextdeployd command line for the rollback.
+// --to wins over --steps; --steps 0 sends neither and the daemon uses its default.
+func rollbackDaemonCommand(appName string, opts *rollbackOptions) string {
+	daemonCmd := "sudo /usr/local/bin/nextdeployd rollback --appName=" + shellQuote(appName)
+	if opts.toCommit != "" {
+		daemonCmd += " --toCommit=" + shellQuote(opts.toCommit)
+	} else if opts.steps > 0 {
+		daemonCmd += fmt.Sprintf(" --steps=%d", opts.steps)
+	}
+
+	return daemonCmd
+}
+
+// rollbackCloseSSH closes the SSH connection once the daemon call is done. A
+// failure there can't undo the rollback, so it is only logged at debug level.
+func rollbackCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+	err := srv.CloseSSHConnection()
+	if err != nil {
+		log.Debug("Closing SSH connection: %v", err)
+	}
 }

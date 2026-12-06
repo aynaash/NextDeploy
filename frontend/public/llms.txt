@@ -93,6 +93,15 @@ Secrets, apply, destroy and promote are CLI only.
 
 https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy has a skill with the full deploy workflow. Put it in `~/.claude/skills/nextjs-deploy/`.
 
+## Known issues in v1.3.0
+
+- `field provider not found in type config.Storage`: under `backup.storage`, rename `provider` to `type` and delete `region`. Serverless configs: rename `isrRevalidation` to `isr_revalidation`, `imageOptimization` to `image_optimization`.
+- AWS deploys fail with `failed to open lambda zip`: use v1.2.2 for AWS (`NEXTDEPLOY_VERSION=v1.2.2` with the installer).
+- `The server's nextdeployd predates traffic`: run `nextdeploy upgrade-daemon`, then `sudo nextdeployd geoip update` on the server.
+- `logs traffic --follow` can leave `nextdeployd traffic --follow` running on the server after Ctrl-C.
+- The v1.3.0 Caddy `trusted_proxies` block trusts `X-Forwarded-For` from Cloudflare IPs, which a Cloudflare Worker can fake. Don't re-ship just to apply it. Fix: https://nextdeploy.org/docs/operations/monitoring
+- Details: https://nextdeploy.org/docs/reference/troubleshooting
+
 ## Docs
 
 - Docs home: https://nextdeploy.org/docs

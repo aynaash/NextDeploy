@@ -7,15 +7,18 @@ import (
 )
 
 func TestFilterPlanByModules(t *testing.T) {
-	full := &serverless.PlanResult{Items: []serverless.PlanItem{
-		{Kind: "d1", Name: "app-db", Action: serverless.PlanCreate},
-		{Kind: "kv", Name: "rate-limit", Action: serverless.PlanNoOp},
-		{Kind: "hyperdrive", Name: "db", Action: serverless.PlanCreate},
-		{Kind: "queue", Name: "q1", Action: serverless.PlanNoOp},
-		{Kind: "vectorize", Name: "v1", Action: serverless.PlanCreate},
-		{Kind: "ai_gateway", Name: "g1", Action: serverless.PlanNoOp},
-		{Kind: "dns", Name: "A/api.example.com", Action: serverless.PlanUpdate},
-	}}
+	full := &serverless.PlanResult{
+		Items: []serverless.PlanItem{
+			{Kind: "d1", Name: "app-db", Action: serverless.PlanCreate, Detail: ""},
+			{Kind: "kv", Name: "rate-limit", Action: serverless.PlanNoOp, Detail: ""},
+			{Kind: "hyperdrive", Name: "db", Action: serverless.PlanCreate, Detail: ""},
+			{Kind: "queue", Name: "q1", Action: serverless.PlanNoOp, Detail: ""},
+			{Kind: "vectorize", Name: "v1", Action: serverless.PlanCreate, Detail: ""},
+			{Kind: "ai_gateway", Name: "g1", Action: serverless.PlanNoOp, Detail: ""},
+			{Kind: "dns", Name: "A/api.example.com", Action: serverless.PlanUpdate, Detail: ""},
+		},
+		Warnings: nil,
+	}
 
 	cases := []struct {
 		name      string
@@ -32,23 +35,27 @@ func TestFilterPlanByModules(t *testing.T) {
 		{"unknown module", "frontend", 0, nil, true},
 		{"one valid one invalid", "dataplane,frontend", 0, nil, true},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := filterPlanByModules(full, tc.only)
-			if tc.wantErr {
+	for _, tcase := range cases {
+		t.Run(tcase.name, func(t *testing.T) {
+			got, err := filterPlanByModules(full, tcase.only)
+			if tcase.wantErr {
 				if err == nil {
 					t.Fatal("want error, got nil")
 				}
+
 				return
 			}
+
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if len(got.Items) != tc.wantCount {
-				t.Errorf("got %d items, want %d", len(got.Items), tc.wantCount)
+
+			if len(got.Items) != tcase.wantCount {
+				t.Errorf("got %d items, want %d", len(got.Items), tcase.wantCount)
 			}
-			if tc.wantKinds != nil {
-				for i, want := range tc.wantKinds {
+
+			if tcase.wantKinds != nil {
+				for i, want := range tcase.wantKinds {
 					if got.Items[i].Kind != want {
 						t.Errorf("item %d: got kind %q, want %q", i, got.Items[i].Kind, want)
 					}
@@ -58,14 +65,14 @@ func TestFilterPlanByModules(t *testing.T) {
 	}
 }
 
-// TestKindToModule_AllPlanKindsCovered guards against adding a new resource
-// kind to Plan() but forgetting to register it in kindToModule — without this
+// TestPlanKindModule_AllPlanKindsCovered guards against adding a new resource
+// kind to Plan() but forgetting to register it in planKindModule — without this
 // guard, `--only dataplane` would silently drop the new resource.
-func TestKindToModule_AllPlanKindsCovered(t *testing.T) {
+func TestPlanKindModule_AllPlanKindsCovered(t *testing.T) {
 	knownKinds := []string{"d1", "kv", "hyperdrive", "queue", "vectorize", "ai_gateway", "dns"}
-	for _, k := range knownKinds {
-		if _, ok := kindToModule[k]; !ok {
-			t.Errorf("kind %q is emitted by Plan() but missing from kindToModule — --only would silently drop it", k)
+	for _, kind := range knownKinds {
+		if planKindModule(kind) == "" {
+			t.Errorf("kind %q is emitted by Plan() but missing from planKindModule — --only would silently drop it", kind)
 		}
 	}
 }

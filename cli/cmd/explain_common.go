@@ -28,30 +28,49 @@ type explanation struct {
 	DataFlow    string
 }
 
+// Layout widths of the explain output, in characters.
+const (
+	// explainRuleWidth is how many times a rule character repeats.
+	explainRuleWidth = 60
+	// explainNarrativeWidth wraps a step's narrative in the plain-English mode.
+	explainNarrativeWidth = 72
+	// explainNoteWidth wraps a step's notes in the plain-English mode.
+	explainNoteWidth = 70
+	// explainCodeWidth wraps the why/note text in --code mode.
+	explainCodeWidth = 60
+)
+
 type subPipeline struct {
 	Title  string
 	Entry  string
 	Phases []phase
 }
 
-func registerExplain(parent *cobra.Command, e *explanation) {
+func registerExplain(parent *cobra.Command, expl *explanation) {
 	var codeFlag bool
+
 	explainCmd := &cobra.Command{
 		Use:   "explain",
-		Short: "Explain what `" + e.Name + "` does end-to-end",
-		Long: "Prints a step-by-step explanation of `" + e.Name + "` so you\n" +
+		Short: "Explain what `" + expl.Name + "` does end-to-end",
+		Long: "Prints a step-by-step explanation of `" + expl.Name + "` so you\n" +
 			"understand what will happen before you run it.\n\n" +
 			"Default output is a plain-English narrative. With --code, each step is\n" +
 			"annotated with the file:line of the Go function that runs it and the\n" +
 			"input/output types — useful for tracing a real run through the codebase.",
-		Run: func(cmd *cobra.Command, args []string) {
-			var b strings.Builder
+		RunE: func(_ *cobra.Command, _ []string) error {
+			var out strings.Builder
 			if codeFlag {
-				renderExplainCodeMode(&b, e)
+				renderExplainCodeMode(&out, expl)
 			} else {
-				renderExplainNarrativeMode(&b, e)
+				renderExplainNarrativeMode(&out, expl)
 			}
-			fmt.Fprint(os.Stdout, b.String())
+
+			_, err := fmt.Fprint(os.Stdout, out.String())
+			if err != nil {
+				return fmt.Errorf("write explanation: %w", err)
+			}
+
+			return nil
 		},
 	}
 	explainCmd.Flags().BoolVar(&codeFlag, "code", false,
@@ -59,85 +78,100 @@ func registerExplain(parent *cobra.Command, e *explanation) {
 	parent.AddCommand(explainCmd)
 }
 
-func renderExplainNarrativeMode(b *strings.Builder, e *explanation) {
-	fmt.Fprintf(b, "nextdeploy %s — end-to-end pipeline\n", e.Name)
-	b.WriteString(strings.Repeat("==", 60))
-	b.WriteString("\n\n")
-	if e.Summary != "" {
-		b.WriteString(wrap(e.Summary, 72, "") + "\n\n")
+func renderExplainNarrativeMode(out *strings.Builder, expl *explanation) {
+	fmt.Fprintf(out, "nextdeploy %s — end-to-end pipeline\n", expl.Name)
+	out.WriteString(strings.Repeat("==", explainRuleWidth))
+	out.WriteString("\n\n")
+
+	if expl.Summary != "" {
+		out.WriteString(wrap(expl.Summary, explainNarrativeWidth, "") + "\n\n")
 	}
 
-	if len(e.Phases) == 0 {
-		b.WriteString("  (no steps documented — this command is atomic)\n\n")
+	if len(expl.Phases) == 0 {
+		out.WriteString("  (no steps documented — this command is atomic)\n\n")
 	}
-	for _, p := range e.Phases {
-		fmt.Fprintf(b, "%2d. %s\n", p.Num, p.Title)
-		fmt.Fprintf(b, "    %s\n", wrap(p.Narrative, 72, "    "))
-		for _, note := range p.Notes {
-			fmt.Fprintf(b, "    — %s\n", wrap(note, 70, "      "))
+
+	for i := range expl.Phases {
+		step := &expl.Phases[i]
+		fmt.Fprintf(out, "%2d. %s\n", step.Num, step.Title)
+		fmt.Fprintf(out, "    %s\n", wrap(step.Narrative, explainNarrativeWidth, "    "))
+
+		for _, note := range step.Notes {
+			fmt.Fprintf(out, "    — %s\n", wrap(note, explainNoteWidth, "      "))
 		}
-		b.WriteString("\n")
+
+		out.WriteString("\n")
 	}
 
-	b.WriteString(strings.Repeat("─", 60) + "\n")
-	b.WriteString("Tip: run with --code for file:line refs and data flow.\n")
+	out.WriteString(strings.Repeat("─", explainRuleWidth) + "\n")
+	out.WriteString("Tip: run with --code for file:line refs and data flow.\n")
 }
 
-func renderExplainCodeMode(b *strings.Builder, e *explanation) {
-	fmt.Fprintf(b, "nextdeploy %s — code-level trace\n", e.Name)
-	b.WriteString(strings.Repeat("═", 60) + "\n\n")
-	b.WriteString("Each phase annotated with the Go function that runs it and its\n")
-	b.WriteString("primary input/output types. Line numbers reflect the current\n")
-	b.WriteString("main branch and may drift — use the function names as the\n")
-	b.WriteString("stable anchor.\n\n")
+func renderExplainCodeMode(out *strings.Builder, expl *explanation) {
+	fmt.Fprintf(out, "nextdeploy %s — code-level trace\n", expl.Name)
+	out.WriteString(strings.Repeat("═", explainRuleWidth) + "\n\n")
+	out.WriteString("Each phase annotated with the Go function that runs it and its\n")
+	out.WriteString("primary input/output types. Line numbers reflect the current\n")
+	out.WriteString("main branch and may drift — use the function names as the\n")
+	out.WriteString("stable anchor.\n\n")
 
-	for _, p := range e.Phases {
-		writeCodePhase(b, p)
+	for i := range expl.Phases {
+		writeCodePhase(out, &expl.Phases[i])
 	}
 
-	if e.SubPipeline != nil {
-		b.WriteString(strings.Repeat("─", 60) + "\n")
-		b.WriteString(e.SubPipeline.Title + "\n")
-		b.WriteString(strings.Repeat("─", 60) + "\n\n")
-		if e.SubPipeline.Entry != "" {
-			fmt.Fprintf(b, "Entry: %s\n\n", e.SubPipeline.Entry)
+	if expl.SubPipeline != nil {
+		out.WriteString(strings.Repeat("─", explainRuleWidth) + "\n")
+		out.WriteString(expl.SubPipeline.Title + "\n")
+		out.WriteString(strings.Repeat("─", explainRuleWidth) + "\n\n")
+
+		if expl.SubPipeline.Entry != "" {
+			fmt.Fprintf(out, "Entry: %s\n\n", expl.SubPipeline.Entry)
 		}
-		for _, p := range e.SubPipeline.Phases {
-			writeCodePhase(b, p)
+
+		for i := range expl.SubPipeline.Phases {
+			writeCodePhase(out, &expl.SubPipeline.Phases[i])
 		}
 	}
 
-	if e.DataFlow != "" {
-		b.WriteString(strings.Repeat("─", 60) + "\n")
-		b.WriteString("Data flow\n\n")
-		b.WriteString(e.DataFlow)
-		if !strings.HasSuffix(e.DataFlow, "\n") {
-			b.WriteString("\n")
+	if expl.DataFlow != "" {
+		out.WriteString(strings.Repeat("─", explainRuleWidth) + "\n")
+		out.WriteString("Data flow\n\n")
+		out.WriteString(expl.DataFlow)
+
+		if !strings.HasSuffix(expl.DataFlow, "\n") {
+			out.WriteString("\n")
 		}
 	}
 }
 
-func writeCodePhase(b *strings.Builder, p phase) {
-	fmt.Fprintf(b, "  [%2d] %s\n", p.Num, p.Title)
-	if p.Ref != "" {
-		fmt.Fprintf(b, "       ref:      %s\n", p.Ref)
+func writeCodePhase(out *strings.Builder, step *phase) {
+	fmt.Fprintf(out, "  [%2d] %s\n", step.Num, step.Title)
+
+	if step.Ref != "" {
+		fmt.Fprintf(out, "       ref:      %s\n", step.Ref)
 	}
-	if p.Function != "" {
-		fmt.Fprintf(b, "       func:     %s\n", p.Function)
+
+	if step.Function != "" {
+		fmt.Fprintf(out, "       func:     %s\n", step.Function)
 	}
-	if p.Input != "" {
-		fmt.Fprintf(b, "       input:    %s\n", p.Input)
+
+	if step.Input != "" {
+		fmt.Fprintf(out, "       input:    %s\n", step.Input)
 	}
-	if p.Output != "" {
-		fmt.Fprintf(b, "       output:   %s\n", p.Output)
+
+	if step.Output != "" {
+		fmt.Fprintf(out, "       output:   %s\n", step.Output)
 	}
-	if p.Narrative != "" {
-		fmt.Fprintf(b, "       why:      %s\n", wrap(p.Narrative, 60, "                 "))
+
+	if step.Narrative != "" {
+		fmt.Fprintf(out, "       why:      %s\n", wrap(step.Narrative, explainCodeWidth, "                 "))
 	}
-	for _, note := range p.Notes {
-		fmt.Fprintf(b, "       note:     %s\n", wrap(note, 60, "                 "))
+
+	for _, note := range step.Notes {
+		fmt.Fprintf(out, "       note:     %s\n", wrap(note, explainCodeWidth, "                 "))
 	}
-	b.WriteString("\n")
+
+	out.WriteString("\n")
 }
 
 func wrap(s string, width int, indent string) string {
@@ -145,19 +179,25 @@ func wrap(s string, width int, indent string) string {
 	if len(words) == 0 {
 		return ""
 	}
+
 	var out strings.Builder
+
 	lineLen := 0
-	for i, w := range words {
-		if i > 0 && lineLen+1+len(w) > width {
+	for idx, word := range words {
+		if idx > 0 && lineLen+1+len(word) > width {
 			out.WriteString("\n")
 			out.WriteString(indent)
+
 			lineLen = 0
-		} else if i > 0 {
+		} else if idx > 0 {
 			out.WriteString(" ")
+
 			lineLen++
 		}
-		out.WriteString(w)
-		lineLen += len(w)
+
+		out.WriteString(word)
+		lineLen += len(word)
 	}
+
 	return out.String()
 }

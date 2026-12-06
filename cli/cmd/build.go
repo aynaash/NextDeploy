@@ -1,8 +1,7 @@
 package cmd
 
 import (
-	"context"
-	"os"
+	"fmt"
 
 	"github.com/aynaash/nextdeploy/cli/internal/buildflow"
 	"github.com/aynaash/nextdeploy/shared"
@@ -11,44 +10,57 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var forceBuild bool
+// buildCmdName is the command's name, shared by Use, the logger and the explain text.
+const buildCmdName = "build"
 
-var buildCmd = &cobra.Command{
-	Use:   "build",
-	Short: "Validate, run `next build`, and prepare a deployable artifact",
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("build", "BUILD")
-		log.Info("Starting NextDeploy build process...")
+// newBuildCmd returns a fresh `build` command. Each call has its own --force
+// value, so nothing leaks between runs (or between tests).
+func newBuildCmd() *cobra.Command {
+	var force bool
 
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
+	cmd := &cobra.Command{
+		Use:   buildCmdName,
+		Short: "Validate, run `next build`, and prepare a deployable artifact",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runBuild(cmd, force)
+		},
+	}
 
-		result, err := buildflow.Run(context.Background(), buildflow.Opts{
-			ProjectDir: ".",
-			Cfg:        cfg,
-			Force:      forceBuild,
-			Log:        log,
-		})
-		if err != nil {
-			log.Error("Build failed: %v", err)
-			os.Exit(1)
-		}
-		if result.Skipped {
-			os.Exit(0)
-		}
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "Force a full build even if git commit is unchanged")
+	registerExplain(cmd, buildExplanation())
 
-		if result.TarballPath != "" {
-			log.Info("Build complete. Artifact: %s", result.TarballPath)
-		} else {
-			log.Info("Build complete. Standalone tree at %s", result.StandaloneDir)
-		}
-	},
+	return cmd
 }
 
-func init() {
-	buildCmd.Flags().BoolVarP(&forceBuild, "force", "f", false, "Force a full build even if git commit is unchanged")
-	rootCmd.AddCommand(buildCmd)
+func runBuild(cmd *cobra.Command, force bool) error {
+	log := shared.PackageLogger(buildCmdName, "BUILD")
+	log.Info("Starting NextDeploy build process...")
+
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	result, err := buildflow.Run(cmd.Context(), buildflow.Opts{
+		ProjectDir: ".",
+		Cfg:        cfg,
+		Force:      force,
+		Log:        log,
+	})
+	if err != nil {
+		return fmt.Errorf("build failed: %w", err)
+	}
+
+	verb := "Build complete."
+	if result.Skipped {
+		verb = "Build reused (inputs unchanged)."
+	}
+
+	if result.TarballPath != "" {
+		log.Info("%s Artifact: %s", verb, result.TarballPath)
+	} else {
+		log.Info("%s Standalone tree at %s", verb, result.StandaloneDir)
+	}
+
+	return nil
 }

@@ -3,23 +3,38 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
+
+	"github.com/spf13/cobra"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/spf13/cobra"
 )
 
-var (
-	applyYes         bool
-	applyEnvironment string
-)
+// applyCmdName is the command's name, shared by Use and the logger.
+const applyCmdName = "apply"
 
-var applyCmd = &cobra.Command{
-	Use:   "apply",
-	Short: "Reconcile: create every declared Cloudflare resource that's missing",
-	Long: `Computes the plan (like 'nextdeploy plan'), then provisions everything
+// applyExitDrift is the exit code for immutable drift: nothing was applied.
+// The help text documents it.
+const applyExitDrift = 2
+
+// applyAnswerYes is the long form of "y" that confirm accepts.
+const applyAnswerYes = "yes"
+
+// applyOptions are the `apply` flags.
+type applyOptions struct {
+	yes         bool
+	environment string
+}
+
+// newApplyCmd returns a fresh `apply` command. Each call has its own flag values.
+func newApplyCmd() *cobra.Command {
+	var opts applyOptions
+
+	cmd := &cobra.Command{
+		Use:   applyCmdName,
+		Short: "Reconcile: create every declared Cloudflare resource that's missing",
+		Long: `Computes the plan (like 'nextdeploy plan'), then provisions everything
 declared under cloudflare.resources.* that doesn't already exist — D1 databases
 (with migrations), KV namespaces, Hyperdrive configs, queues, Vectorize indexes,
 AI gateways, and DNS records.
@@ -32,92 +47,140 @@ Exit codes:
   0  reconcile applied cleanly
   1  unable to apply (auth, network, etc.)
   2  immutable drift detected — nothing applied`,
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("apply", "🛠️  APPLY")
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return runApply(opts)
+		},
+	}
 
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
+	cmd.Flags().BoolVar(&opts.yes, "yes", false, "Skip the confirmation prompt (non-interactive)")
+	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
+		"Reconcile a named environment's resources (e.g. pr-42, staging) instead of the configured one")
+
+	return cmd
+}
+
+func runApply(opts applyOptions) error {
+	log := shared.PackageLogger(applyCmdName, "🛠️  APPLY")
+
+	cfg, err := applyLoadConfig(log, opts.environment)
+	if err != nil {
+		return err
+	}
+
+	if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
+		log.Error("apply only supports Cloudflare deployments : no serverless.cloudflare block found")
+
+		return exitWith(1)
+	}
+
+	ctx := context.Background()
+	provider := serverless.NewCloudflareProvider()
+
+	er := provider.Initialize(ctx, cfg)
+	if er != nil {
+		log.Error("Cloudflare initialize failed: %v", err)
+
+		return exitWith(1)
+	}
+
+	plan, err := provider.Plan(ctx, cfg)
+	if err != nil {
+		log.Error("Plan failed: %v", err)
+
+		return exitWith(1)
+	}
+
+	renderPlan(plan)
+
+	if plan.HasDrift() {
+		return exitWith(applyExitDrift)
+	}
+
+	if pendingChanges(plan) == 0 {
+		fmt.Println("Nothing to apply — all declared resources already exist.")
+
+		return nil
+	}
+
+	if !opts.yes && !confirm("Apply these changes to Cloudflare?") {
+		fmt.Println("Aborted.")
+
+		return nil
+	}
+
+	return applyChanges(ctx, log, provider, cfg)
+}
+
+// applyChanges provisions the planned resources. A failure caused by
+// immutable drift exits with applyExitDrift, any other failure with 1.
+func applyChanges(
+	ctx context.Context, log *shared.Logger, provider *serverless.CloudflareProvider, cfg *config.NextDeployConfig,
+) error {
+	result, err := provider.Apply(ctx, cfg)
+	if err != nil {
+		log.Error("Apply failed: %v", err)
+
+		if result != nil && result.HasDrift() {
+			return exitWith(applyExitDrift)
 		}
 
-		// Provision into a named environment so preview/staging stacks get
-		// their own resources instead of sharing (or colliding with) the
-		// configured environment's.
-		err = applyEnvironmentOverride(cfg, applyEnvironment)
-		if err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
-		if applyEnvironment != "" {
-			log.Info("Applying to environment: %s", cfg.App.Environment)
-		}
+		return exitWith(1)
+	}
 
-		if cfg.Serverless == nil || cfg.Serverless.Cloudflare == nil {
-			log.Error("apply only supports Cloudflare deployments : no serverless.cloudflare block found")
-			os.Exit(1)
-		}
+	fmt.Println()
+	fmt.Println(success("Reconcile complete — declared resources are in place."))
 
-		ctx := context.Background()
-		provider := serverless.NewCloudflareProvider()
-		if er := provider.Initialize(ctx, cfg); er != nil {
-			log.Error("Cloudflare initialize failed: %v", err)
-			os.Exit(1)
-		}
+	return nil
+}
 
-		plan, err := provider.Plan(ctx, cfg)
-		if err != nil {
-			log.Error("Plan failed: %v", err)
-			os.Exit(1)
-		}
-		renderPlan(plan)
-		if plan.HasDrift() {
-			os.Exit(2)
-		}
-		if pendingChanges(plan) == 0 {
-			fmt.Println("Nothing to apply — all declared resources already exist.")
-			return
-		}
-		if !applyYes && !confirm("Apply these changes to Cloudflare?") {
-			fmt.Println("Aborted.")
-			return
-		}
+// applyLoadConfig loads nextdeploy.yml and points it at the --environment, if
+// one was given. Errors are already logged; the returned error is the exit code.
+func applyLoadConfig(log *shared.Logger, environment string) (*config.NextDeployConfig, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
 
-		result, err := provider.Apply(ctx, cfg)
-		if err != nil {
-			log.Error("Apply failed: %v", err)
-			if result != nil && result.HasDrift() {
-				os.Exit(2)
-			}
-			os.Exit(1)
-		}
-		fmt.Println()
-		fmt.Println(success("Reconcile complete — declared resources are in place."))
-	},
+		return nil, exitWith(1)
+	}
+
+	// Provision into a named environment so preview/staging stacks get
+	// their own resources instead of sharing (or colliding with) the
+	// configured environment's.
+	err = applyEnvironmentOverride(cfg, environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return nil, exitWith(1)
+	}
+
+	if environment != "" {
+		log.Info("Applying to environment: %s", cfg.App.Environment)
+	}
+
+	return cfg, nil
 }
 
 func pendingChanges(r *serverless.PlanResult) int {
-	n := 0
+	count := 0
+
 	for _, it := range r.Items {
 		if it.Action == serverless.PlanCreate || it.Action == serverless.PlanUpdate {
-			n++
+			count++
 		}
 	}
-	return n
+
+	return count
 }
 
 func confirm(prompt string) bool {
 	fmt.Printf("%s [y/N]: ", prompt)
+
 	var answer string
-	if _, err := fmt.Scanln(&answer); err != nil {
+
+	_, err := fmt.Scanln(&answer)
+	if err != nil {
 		return false
 	}
-	return answer == "y" || answer == "Y" || answer == "yes"
-}
 
-func init() {
-	applyCmd.Flags().BoolVar(&applyYes, "yes", false, "Skip the confirmation prompt (non-interactive)")
-	applyCmd.Flags().StringVarP(&applyEnvironment, "environment", "e", "",
-		"Reconcile a named environment's resources (e.g. pr-42, staging) instead of the configured one")
-	rootCmd.AddCommand(applyCmd)
+	return answer == "y" || answer == "Y" || answer == applyAnswerYes
 }

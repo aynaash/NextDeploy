@@ -9,15 +9,15 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsConfig "github.com/aws/aws-sdk-go-v2/config"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
-	acmTypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
+	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 
 	"github.com/aynaash/nextdeploy/cli/internal/dns"
 )
 
 func (p *AWSProvider) ensureACMCertificateExists(ctx context.Context, domain string) (string, error) {
-	acmCfg, err := awsConfig.LoadDefaultConfig(ctx, awsConfig.WithRegion("us-east-1"))
+	acmCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion("us-east-1"))
 	if err != nil {
 		return "", fmt.Errorf("failed to load ACM config for us-east-1: %w", err)
 	}
@@ -46,7 +46,7 @@ func (p *AWSProvider) ensureACMCertificateExists(ctx context.Context, domain str
 	reqOutput, err := client.RequestCertificate(ctx, &acm.RequestCertificateInput{
 		DomainName:              aws.String(domain),
 		SubjectAlternativeNames: sans,
-		ValidationMethod:        acmTypes.ValidationMethodDns,
+		ValidationMethod:        acmtypes.ValidationMethodDns,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to request ACM certificate: %w", err)
@@ -75,9 +75,9 @@ func (p *AWSProvider) ensureACMCertificateExists(ctx context.Context, domain str
 
 func (p *AWSProvider) findExistingCertificate(ctx context.Context, client *acm.Client, domain string) (string, error) {
 	paginator := acm.NewListCertificatesPaginator(client, &acm.ListCertificatesInput{
-		CertificateStatuses: []acmTypes.CertificateStatus{
-			acmTypes.CertificateStatusIssued,
-			acmTypes.CertificateStatusPendingValidation,
+		CertificateStatuses: []acmtypes.CertificateStatus{
+			acmtypes.CertificateStatusIssued,
+			acmtypes.CertificateStatusPendingValidation,
 		},
 	})
 
@@ -122,12 +122,13 @@ func (p *AWSProvider) printDNSValidationRecordsWithCF(ctx context.Context, clien
 	}
 
 	cert := descOutput.Certificate
-	if cert.Status == acmTypes.CertificateStatusIssued && cfDomain != "" {
+	if cert.Status == acmtypes.CertificateStatusIssued && cfDomain != "" {
 		// Cert is valid — just show the CloudFront CNAME
 		p.writeDNSFileCloudFrontOnly(domain, cfDomain)
 		return
 	}
-	if cert.Status == acmTypes.CertificateStatusIssued {
+
+	if cert.Status == acmtypes.CertificateStatusIssued {
 		p.log.Info("ACM certificate is already validated and issued!")
 		return
 	}
@@ -183,10 +184,11 @@ func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
 }
 
 func (p *AWSProvider) isCertificateIssued(ctx context.Context, certARN string) bool {
-	acmCfg, err := awsConfig.LoadDefaultConfig(ctx, awsConfig.WithRegion("us-east-1"))
+	acmCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion("us-east-1"))
 	if err != nil {
 		return false
 	}
+
 	client := acm.NewFromConfig(acmCfg)
 	descOutput, err := client.DescribeCertificate(ctx, &acm.DescribeCertificateInput{
 		CertificateArn: aws.String(certARN),
@@ -194,5 +196,6 @@ func (p *AWSProvider) isCertificateIssued(ctx context.Context, certARN string) b
 	if err != nil {
 		return false
 	}
-	return descOutput.Certificate.Status == acmTypes.CertificateStatusIssued
+
+	return descOutput.Certificate.Status == acmtypes.CertificateStatusIssued
 }

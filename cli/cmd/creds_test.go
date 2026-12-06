@@ -16,91 +16,127 @@ func TestResolveCredsTarget(t *testing.T) {
 	}{
 		{
 			name:         "vps positional shorthand",
+			providerFlag: "",
+			serverFlag:   "",
 			args:         []string{"vps"},
 			wantProvider: "vps",
 			wantKey:      "vps",
+			wantErr:      false,
 		},
 		{
 			name:         "vps via --provider flag",
 			providerFlag: "vps",
+			serverFlag:   "",
+			args:         nil,
 			wantProvider: "vps",
 			wantKey:      "vps",
+			wantErr:      false,
 		},
 		{
 			name:         "vps with --server scopes storeKey",
-			args:         []string{"vps"},
+			providerFlag: "",
 			serverFlag:   "Staging-01",
+			args:         []string{"vps"},
 			wantProvider: "vps",
 			wantKey:      "vps-staging-01",
+			wantErr:      false,
 		},
 		{
 			name:         "cloudflare positional",
+			providerFlag: "",
+			serverFlag:   "",
 			args:         []string{"cloudflare"},
 			wantProvider: "cloudflare",
 			wantKey:      "cloudflare",
+			wantErr:      false,
 		},
 		{
 			name:         "aws flag",
 			providerFlag: "aws",
+			serverFlag:   "",
+			args:         nil,
 			wantProvider: "aws",
 			wantKey:      "aws",
+			wantErr:      false,
 		},
 		{
-			name:    "missing provider",
-			wantErr: true,
+			name:         "missing provider",
+			providerFlag: "",
+			serverFlag:   "",
+			args:         nil,
+			wantProvider: "",
+			wantKey:      "",
+			wantErr:      true,
 		},
 		{
-			name:    "unknown provider",
-			args:    []string{"gcp"},
-			wantErr: true,
+			name:         "unknown provider",
+			providerFlag: "",
+			serverFlag:   "",
+			args:         []string{"gcp"},
+			wantProvider: "",
+			wantKey:      "",
+			wantErr:      true,
 		},
 		{
 			name:         "conflicting arg and flag",
 			providerFlag: "aws",
+			serverFlag:   "",
 			args:         []string{"vps"},
+			wantProvider: "",
+			wantKey:      "",
 			wantErr:      true,
 		},
 		{
-			name:       "--server rejected for non-vps provider",
-			args:       []string{"cloudflare"},
-			serverFlag: "prod",
-			wantErr:    true,
+			name:         "--server rejected for non-vps provider",
+			providerFlag: "",
+			serverFlag:   "prod",
+			args:         []string{"cloudflare"},
+			wantProvider: "",
+			wantKey:      "",
+			wantErr:      true,
 		},
 		{
-			name:       "invalid server path traversal rejected",
-			args:       []string{"vps"},
-			serverFlag: "../evil",
-			wantErr:    true,
+			name:         "invalid server path traversal rejected",
+			providerFlag: "",
+			serverFlag:   "../evil",
+			args:         []string{"vps"},
+			wantProvider: "",
+			wantKey:      "",
+			wantErr:      true,
 		},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			gotProvider, gotKey, err := resolveCredsTarget(tc.providerFlag, tc.serverFlag, tc.args)
-			if tc.wantErr {
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			gotProvider, gotKey, err := resolveCredsTarget(testCase.providerFlag, testCase.serverFlag, testCase.args)
+			if testCase.wantErr {
 				if err == nil {
 					t.Fatalf("resolveCredsTarget(%q, %q, %v) = (%q, %q), want error",
-						tc.providerFlag, tc.serverFlag, tc.args, gotProvider, gotKey)
+						testCase.providerFlag, testCase.serverFlag, testCase.args, gotProvider, gotKey)
 				}
+
 				return
 			}
+
 			if err != nil {
 				t.Fatalf("resolveCredsTarget(%q, %q, %v) unexpected error: %v",
-					tc.providerFlag, tc.serverFlag, tc.args, err)
+					testCase.providerFlag, testCase.serverFlag, testCase.args, err)
 			}
-			if gotProvider != tc.wantProvider || gotKey != tc.wantKey {
+
+			if gotProvider != testCase.wantProvider || gotKey != testCase.wantKey {
 				t.Fatalf("resolveCredsTarget = (%q, %q), want (%q, %q)",
-					gotProvider, gotKey, tc.wantProvider, tc.wantKey)
+					gotProvider, gotKey, testCase.wantProvider, testCase.wantKey)
 			}
 		})
 	}
 }
 
 func TestVPSCredsSchema(t *testing.T) {
-	schema, ok := providerSchemas["vps"]
-	if !ok {
-		t.Fatal("providerSchemas missing \"vps\"")
+	schema := credsSchema(targetVPS)
+	if schema == nil {
+		t.Fatal("credsSchema missing \"vps\"")
 	}
+
 	wantKeys := map[string]bool{
 		"host":           true,
 		"username":       false,
@@ -108,17 +144,22 @@ func TestVPSCredsSchema(t *testing.T) {
 		"key_passphrase": false,
 	}
 	seen := make(map[string]bool)
-	for _, f := range schema {
-		req, expected := wantKeys[f.Key]
+
+	for _, field := range schema {
+		req, expected := wantKeys[field.Key]
 		if !expected {
-			t.Errorf("unexpected vps field %q", f.Key)
+			t.Errorf("unexpected vps field %q", field.Key)
+
 			continue
 		}
-		if f.Required != req {
-			t.Errorf("vps field %q Required = %v, want %v", f.Key, f.Required, req)
+
+		if field.Required != req {
+			t.Errorf("vps field %q Required = %v, want %v", field.Key, field.Required, req)
 		}
-		seen[f.Key] = true
+
+		seen[field.Key] = true
 	}
+
 	for k := range wantKeys {
 		if !seen[k] {
 			t.Errorf("vps schema missing field %q", k)

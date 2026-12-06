@@ -1,94 +1,267 @@
+# NextDeploy lint config: every linter on, at its strictest.
+#
+# This is infrastructure. It runs as root, rewrites Caddy, and flips live
+# traffic. A visible backlog is better than a hidden bug, so the rule here is
+# that a linter is ON unless it is listed under `disable` with a reason. A
+# linter only goes there if it is deprecated, contradicts another linter (so
+# no code could satisfy both), or would cause outages if its fixes were
+# followed. "Too many findings" is not a reason.
+#
+# CI uses `only-new-issues: true` (.github/workflows/ci.yml), so the backlog
+# does not fail PRs. New code on changed lines must be clean.
+#
+# `default: all` turns on new linters whenever golangci-lint is upgraded.
+# That is deliberate. Pin the same version in CI (GOLANGCI_LINT_VERSION) and
+# the magefile so local and CI runs agree.
 version: "2"
 
+run:
+  tests: true
+
 linters:
-  default: none
-  enable:
-    # Correctness
-    - govet
-    - staticcheck
-    - errcheck
-    - unused
-    - ineffassign
-    - bodyclose
-    - contextcheck
-    - noctx
-    - rowserrcheck
-    - sqlclosecheck
+  default: all
+  disable:
+    # Deprecated. Each is replaced by a successor that stays enabled
+    # (exhaustruct_v5, gomodguard_v2, wsl_v5).
+    - exhaustruct
+    - gomodguard
+    - wsl
 
-    # Style
-    - misspell
-    - whitespace
-    - unconvert
-    - predeclared
+    # Contradicts gocritic's unnamedResult, which asks for named results
+    # whenever a function returns several values of the same type.
+    - nonamedreturns
 
-    # Complexity & Maintainability
-    - cyclop
-    - gocognit
-    - gocyclo
-    - maintidx
-    - funlen
+    # Its fixes would break production. Renaming json/yaml tags changes the
+    # CLI↔daemon wire format and the nextdeploy.yml schema. Existing daemons
+    # and configs would stop parsing.
+    - tagliatelle
 
-    # Security
-    - gosec
+    # Requires a separate _test package, so unexported functions could not be
+    # tested. The safety-critical tests (waitForHealthy, pruneSharedStaticAt,
+    # releasesToPrune) test exactly those functions.
+    - testpackage
 
-    # Performance
-    - prealloc
-    - makezero
+    # Asks for t.Parallel() in every test. Many daemon tests touch shared
+    # paths and process state, and making them parallel blindly would bring in
+    # flaky races. tparallel stays on to catch inconsistent use of t.Parallel().
+    - paralleltest
 
-    # Best Practices
-    - godot
-    - gocritic
-    - revive
-    - exhaustive
-    - errorlint
-    - nilerr
+    # Needs a license-header template this repo does not have. Without one it
+    # does nothing useful.
+    - goheader
 
   settings:
+    # ── Correctness ─────────────────────────────────────────────────────
+    errcheck:
+      check-type-assertions: true # v := x.(T) without ok panics
+      check-blank: true # `_ = f()` needs //nolint:errcheck with a reason
+
+    govet:
+      enable-all: true
+      disable:
+        # Reorders struct fields for memory layout. It catches no bugs and
+        # breaks up fields that are grouped by meaning.
+        - fieldalignment
+      settings:
+        shadow:
+          strict: true
+
+    staticcheck:
+      checks: ["all"]
+
+    gosec:
+      severity: low
+      confidence: low
+      # G304 (file path from variable) is NOT excluded: the daemon runs as root.
+
+    exhaustive:
+      check: [switch, mapliteral, typeswitch]
+      default-signifies-exhaustive: false
+
+    nilnil:
+      detect-opposite: true
+
+    unparam:
+      check-exported: true
+
+    nakedret:
+      max-func-lines: 0 # no naked returns at all
+
+    errorlint:
+      errorf: true
+      errorf-multi: true
+      asserts: true
+      comparison: true
+
+    # Specific identifiers that are mistakes in a long-running daemon.
+    forbidigo:
+      forbid:
+        - pattern: ^print(ln)?$
+          msg: builtin print writes to stderr unbuffered and unformatted; use log or fmt.
+        - pattern: ^http\.(Get|Head|Post|PostForm)$
+          msg: uses http.DefaultClient, which has no timeout; build an http.Client with Timeout.
+        - pattern: ^http\.DefaultClient$
+          msg: http.DefaultClient has no timeout; a hung peer hangs the daemon.
+        - pattern: ^log\.(Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$
+          msg: exits or panics without running defers (locks, temp files, rollbacks); return an error.
+      exclude-godoc-examples: true
+
+    depguard:
+      rules:
+        main:
+          deny:
+            - pkg: io/ioutil
+              desc: deprecated since Go 1.16; use io and os.
+            - pkg: github.com/pkg/errors
+              desc: use the standard errors package and fmt.Errorf with %w.
+            - pkg: math/rand$
+              desc: use math/rand/v2, or crypto/rand for anything security-related.
+            - pkg: golang.org/x/exp/slices
+              desc: use the standard slices package.
+            - pkg: golang.org/x/exp/maps
+              desc: use the standard maps package.
+
+    exhaustruct_v5:
+      # Only our own types, where a forgotten field is a real bug. Requiring
+      # every field of http.Client etc. would just be noise. In v5,
+      # enforce-patterns only narrows the check when explicit-mode is on;
+      # without it every type is checked and the pattern adds nothing.
+      explicit-mode: true
+      enforce-patterns:
+        - ^github\.com/aynaash/nextdeploy/.+$
+
+    nolintlint:
+      require-explanation: true # every //nolint must say why
+      require-specific: true # and name the linter it silences
+      allow-unused: false # stale //nolint directives are errors
+
+    # ── Complexity (strict) ─────────────────────────────────────────────
     cyclop:
-      max-complexity: 15
-    gocognit:
-      min-complexity: 20
+      max-complexity: 10
+      package-average: 5
     gocyclo:
+      min-complexity: 10
+    gocognit:
       min-complexity: 15
+    nestif:
+      min-complexity: 4
     funlen:
-      lines: 80
-      statements: 50
+      lines: 60
+      statements: 40
+      ignore-comments: true
     maintidx:
       under: 20
-    gosec:
-      excludes:
-        - G304 # file path from variable - acceptable in CLI tools
-    revive:
-      rules:
-        - name: exported
-        - name: var-naming
-        - name: error-return
-        - name: error-strings
-        - name: increment-decrement
+    interfacebloat:
+      max: 8
+
+    # ── Style / maintainability ─────────────────────────────────────────
     gocritic:
-      enabled-tags:
-        - diagnostic
-        - performance
-        - style
+      enable-all: true
+      settings:
+        hugeParam:
+          sizeThreshold: 80
+        rangeValCopy:
+          sizeThreshold: 80
+
+    revive:
+      enable-all-rules: true
+      rules:
+        # These duplicate a dedicated linter that is already on (lll, mnd,
+        # cyclop/gocognit/funlen, errcheck). They are off here so each issue
+        # is counted once.
+        - name: line-length-limit
+          disabled: true
+        - name: add-constant
+          disabled: true
+        - name: cognitive-complexity
+          disabled: true
+        - name: cyclomatic
+          disabled: true
+        - name: function-length
+          disabled: true
+        - name: unhandled-error
+          disabled: true
+        # Need project-specific arguments this repo does not have.
+        - name: file-header
+          disabled: true
+        - name: banned-characters
+          disabled: true
+        - name: max-public-structs
+          disabled: true
+        # Demands a doc comment on every exported identifier, including plain
+        # vars and consts whose name already says what they are. ~470 findings
+        # of comment-for-the-sake-of-it. Write docs where they add something.
+        - name: exported
+          disabled: true
+
+    goconst:
+      min-len: 3
+      min-occurrences: 2
+
+    godot:
+      scope: all
+
+    lll:
+      line-length: 120
+
+    usestdlibvars:
+      http-method: true
+      http-status-code: true
+      time-weekday: true
+      time-month: true
+      time-layout: true
+      crypto-hash: true
+      default-rpc-path: true
+      sql-isolation-level: true
+      tls-signature-scheme: true
+      constant-kind: true
+
+    misspell:
+      locale: US
 
   exclusions:
+    generated: strict
+    # No presets: they hide real findings (e.g. unchecked Close errors).
     rules:
+      # Table-driven tests are long and repetitive by design. Correctness
+      # linters (errcheck, gosec, govet, ...) still apply to tests.
       - path: _test\.go
         linters:
-          - errcheck
           - funlen
+          - dupl
+          - maintidx
           - gocognit
           - cyclop
+          - gocyclo
+          - mnd
+          - goconst
+          - lll
       - path: magefile\.go
         linters:
           - funlen
           - gocognit
+          - forbidigo
 
 formatters:
   enable:
-    - gofmt
+    - gofumpt
     - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+    goimports:
+      local-prefixes:
+        - github.com/aynaash/nextdeploy
 
 issues:
-  max-issues-per-linter: 50
-  max-same-issues: 10
+  # Show everything. The old caps (50 per linter, 10 per message) hid most of
+  # the backlog, so a file could look clean while it wasn't.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # Report every finding on a line, not just one. With this on (the default),
+  # golangci-lint keeps whichever finding on a line arrives first, which
+  # changes run to run: about 20 findings swapped linters or vanished between
+  # identical runs, so per-linter counts (tools/lintratchet) never held still.
+  uniq-by-line: false

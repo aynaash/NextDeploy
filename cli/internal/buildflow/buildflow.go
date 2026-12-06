@@ -3,6 +3,7 @@ package buildflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,15 +60,18 @@ func Run(ctx context.Context, opts Opts) (*Result, error) {
 	if opts.Cfg == nil {
 		return nil, fmt.Errorf("buildflow: Cfg is required")
 	}
+
 	if opts.Log == nil {
-		return nil, fmt.Errorf("buildflow: Log is required")
+		return nil, errors.New("buildflow: Log is required")
 	}
+
 	project := opts.ProjectDir
 	if project == "" {
 		cwd, err := os.Getwd()
 		if err != nil {
 			return nil, fmt.Errorf("get working directory: %w", err)
 		}
+
 		project = cwd
 		fmt.Printf("ProjectDir not set — using current working directory: %s\n", project)
 	}

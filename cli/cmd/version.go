@@ -3,19 +3,25 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/shared"
 	"github.com/spf13/cobra"
+
+	"github.com/aynaash/nextdeploy/shared"
 )
 
-var versionCmd = &cobra.Command{
-	Use:   "version",
-	Short: "Show the current version of the NextDeploy CLI",
-	Long:  `Display the version number and build metadata of the NextDeploy command-line tool.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("nextdeploy %s\n", shared.Version)
-	},
-}
+// newVersionCmd returns a fresh `version` command.
+func newVersionCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   cmdVersion,
+		Short: "Show the current version of the NextDeploy CLI",
+		Long:  `Display the version number and build metadata of the NextDeploy command-line tool.`,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			fmt.Printf("nextdeploy %s\n", shared.Version)
 
-func init() {
-	rootCmd.AddCommand(versionCmd)
+			return nil
+		},
+	}
+
+	registerExplain(cmd, versionExplanation())
+
+	return cmd
 }

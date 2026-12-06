@@ -13,41 +13,10 @@ import (
 // and giving it a shell and sudo would undo that isolation.
 const rootGuideUser = "deploy"
 
-// rootLoginSetupGuide is printed when prepare refuses a root SSH login. It
-// gives the exact, copy-pasteable steps to create a sudo-capable deploy user
-// for this server, so a fresh root-only VPS isn't a dead end.
-//
-// The pasted block is flush-left on purpose: a heredoc terminator only works
-// at the start of a line, and an indented "SETUP" would leave the shell
-// waiting for input. The server-side commands are safe to run twice, and the
-// sudoers file is checked with visudo before it's installed: a broken sudoers
-// file locks sudo out for every user on the box.
-func rootLoginSetupGuide(server *config.ServerConfig) string {
-	user := rootGuideUser
-	port := server.Port
-	if port == 0 {
-		port = 22
-	}
-	keyFlag := ""
-	if server.KeyPath != "" {
-		keyFlag = " -i " + shellArg(server.KeyPath)
-	}
-	target := func(login string) string {
-		return login + "@" + shellArg(server.Host)
-	}
-	sshCmd := func(login string) string {
-		if port == 22 {
-			return "ssh" + keyFlag + " " + target(login)
-		}
-		return fmt.Sprintf("ssh%s -p %d %s", keyFlag, port, target(login))
-	}
-	name := server.Name
-	if name == "" {
-		name = server.Host
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, `
+// prepareRootGuideTemplate is the text of rootLoginSetupGuide. Arguments:
+// 1 the deploy user, 2 the root ssh command, 3 the deploy-user ssh command,
+// 4 the server's name in nextdeploy.yml.
+const prepareRootGuideTemplate = `
 Your server only lets you in as root, so I stopped. Running everything as root
 means one leaked key owns the whole box. Instead, make a %[1]s user once.
 It takes about a minute.
@@ -85,25 +54,67 @@ Once step 2 works you can turn off root logins. Log in as %[1]s, set
 Keep that session open until a fresh login as %[1]s works.
 
 If you really want to provision as root, run: nextdeploy prepare --allow-root
-`, user, sshCmd("root"), sshCmd(user), name)
-	return b.String()
+`
+
+// rootLoginSetupGuide is printed when prepare refuses a root SSH login. It
+// gives the exact, copy-pasteable steps to create a sudo-capable deploy user
+// for this server, so a fresh root-only VPS isn't a dead end.
+//
+// The pasted block is flush-left on purpose: a heredoc terminator only works
+// at the start of a line, and an indented "SETUP" would leave the shell
+// waiting for input. The server-side commands are safe to run twice, and the
+// sudoers file is checked with visudo before it's installed: a broken sudoers
+// file locks sudo out for every user on the box.
+func rootLoginSetupGuide(server *config.ServerConfig) string {
+	user := rootGuideUser
+
+	port := server.Port
+	if port == 0 {
+		port = prepareDefaultSSHPort
+	}
+
+	keyFlag := ""
+	if server.KeyPath != "" {
+		keyFlag = " -i " + shellArg(server.KeyPath)
+	}
+
+	target := func(login string) string {
+		return login + "@" + shellArg(server.Host)
+	}
+	sshCmd := func(login string) string {
+		if port == prepareDefaultSSHPort {
+			return "ssh" + keyFlag + " " + target(login)
+		}
+
+		return fmt.Sprintf("ssh%s -p %d %s", keyFlag, port, target(login))
+	}
+
+	name := server.Name
+	if name == "" {
+		name = server.Host
+	}
+
+	return fmt.Sprintf(prepareRootGuideTemplate, user, sshCmd("root"), sshCmd(user), name)
 }
 
 var shellSafeArg = regexp.MustCompile(`^[A-Za-z0-9@%_+=:,./-]+$`)
 
-// shellArg quotes s for a POSIX shell only when it needs it, so ordinary hosts
+// shellArg quotes arg for a POSIX shell only when it needs it, so ordinary hosts
 // and paths stay readable. A leading "~/" stays unquoted so the shell still
 // expands it to the home directory.
-func shellArg(s string) string {
-	if strings.HasPrefix(s, "~/") {
-		rest := s[2:]
+func shellArg(arg string) string {
+	if strings.HasPrefix(arg, "~/") {
+		rest := arg[2:]
 		if rest == "" || shellSafeArg.MatchString(rest) {
-			return s
+			return arg
 		}
+
 		return "~/" + shellQuote(rest)
 	}
-	if s != "" && shellSafeArg.MatchString(s) {
-		return s
+
+	if arg != "" && shellSafeArg.MatchString(arg) {
+		return arg
 	}
-	return shellQuote(s)
+
+	return shellQuote(arg)
 }

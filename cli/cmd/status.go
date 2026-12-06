@@ -3,234 +3,412 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/spf13/cobra"
 )
 
-var (
-	statusJSONFlag    bool
-	statusEnvironment string
+const (
+	// statusQueryTimeout bounds the daemon query or provider calls plus the live probe.
+	statusQueryTimeout = 30 * time.Second
+	// statusProbeTimeout bounds a single HTTP probe of the live URL.
+	statusProbeTimeout = 10 * time.Second
+	// statusMaxRedirects is how many redirects a probe follows before giving up.
+	statusMaxRedirects = 10
+
+	// statusOnline is the daemon's healthy service state, and the default
+	// serverless state when the provider reports none.
+	statusOnline = "Online"
+	// statusNotDeployed is the serverless state for an app with no deployment.
+	statusNotDeployed = "Not Deployed"
+
+	// statusRule separates the status block from the rest of the output.
+	statusRule = "──────────────────────────────────────────────────"
 )
 
-var statusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Show the current status of your deployed application",
-	Long:  "Queries the target provider (serverless or VPS daemon) for active PID, uptime, memory, routes, and health status.",
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("status", "📊 STATUS")
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
-		if err := applyEnvironmentOverride(cfg, statusEnvironment); err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
+var errStatusTooManyRedirects = errors.New("stopped after 10 redirects")
 
-		appName := cfg.App.Name
-		log.Info("Querying status for %s...", appName)
-
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
-		}
-
-		target := strings.ToLower(cfg.ResolveTargetType(""))
-		if target == "serverless" {
-			statusServerless(ctx, log, cfg)
-			return
-		}
-
-		statusVPS(ctx, log, cfg)
-	},
+// statusOptions holds the `status` flag values.
+type statusOptions struct {
+	jsonOutput  bool
+	environment string
 }
 
-func statusVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig) {
+// statusVPSReport is the `status --json` shape for a VPS target. Fields are in
+// alphabetical key order, matching the map it replaced byte for byte; the MCP
+// server reads live_url and healthy, so keys must not change.
+type statusVPSReport struct {
+	App         string            `json:"app"`
+	Environment string            `json:"environment"`
+	Healthy     bool              `json:"healthy"`
+	LiveURL     string            `json:"live_url"`
+	ProbedAt    time.Time         `json:"probed_at"`
+	RawStatus   string            `json:"raw_status"`
+	Service     map[string]string `json:"service"`
+	Status      string            `json:"status"`
+	Target      string            `json:"target"`
+}
+
+// statusServerlessReport is the `status --json` shape for a serverless target.
+// Same key-order and stability rules as statusVPSReport.
+type statusServerlessReport struct {
+	App         string                            `json:"app"`
+	Environment string                            `json:"environment"`
+	Healthy     bool                              `json:"healthy"`
+	LiveURL     string                            `json:"live_url"`
+	ProbedAt    time.Time                         `json:"probed_at"`
+	Provider    string                            `json:"provider"`
+	Resources   *serverless.ServerlessResourceMap `json:"resources"`
+	Status      string                            `json:"status"`
+	Target      string                            `json:"target"`
+}
+
+// newStatusCmd returns a fresh `status` command with its own flag values.
+func newStatusCmd() *cobra.Command {
+	var opts statusOptions
+
+	cmd := &cobra.Command{
+		Use:   cmdStatus,
+		Short: "Show the current status of your deployed application",
+		Long: "Queries the target provider (serverless or VPS daemon) for active PID, uptime, memory, " +
+			"routes, and health status.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runStatus(cmd.Context(), opts)
+		},
+	}
+
+	cmd.Flags().BoolVar(&opts.jsonOutput, "json", false,
+		"Output machine-readable JSON status for AI agents and scripts")
+	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
+		"Check status for a named environment (e.g. staging, pr-42)")
+	registerExplain(cmd, statusExplanation())
+
+	return cmd
+}
+
+func runStatus(ctx context.Context, opts statusOptions) error {
+	log := shared.PackageLogger(cmdStatus, "📊 STATUS")
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
+
+		return exitWith(1)
+	}
+
+	err = applyEnvironmentOverride(cfg, opts.environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
+	log.Info("Querying status for %s...", cfg.App.Name)
+
+	// Cobra's Execute always sets the command context, so ctx is never nil here.
+	target := strings.ToLower(cfg.ResolveTargetType(""))
+	if target == targetServerless {
+		return statusServerless(ctx, log, cfg, opts)
+	}
+
+	return statusVPS(ctx, log, cfg, opts)
+}
+
+func statusVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig, opts statusOptions) error {
 	appName := cfg.App.Name
 
 	srv, err := server.New(server.WithConfig(), server.WithSSH())
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
-		os.Exit(1)
+
+		return exitWith(1)
 	}
-	defer srv.CloseSSHConnection()
+	defer statusCloseSSH(log, srv)
 
 	deploymentServer, err := srv.GetDeploymentServer()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
-		os.Exit(1)
+
+		return exitWith(1)
 	}
 
-	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeoutCtx, cancel := context.WithTimeout(ctx, statusQueryTimeout)
 	defer cancel()
 
-	daemonCmd := fmt.Sprintf("sudo /usr/local/bin/nextdeployd status --appName=%s", shellQuote(appName))
+	daemonCmd := "sudo /usr/local/bin/nextdeployd status --appName=" + shellQuote(appName)
+
 	output, err := srv.ExecuteCommand(timeoutCtx, deploymentServer, daemonCmd, nil)
 	if err != nil {
 		log.Error("Failed to query daemon: %v\nOutput: %s", err, output)
-		os.Exit(1)
+
+		return exitWith(1)
 	}
 
-	// Strip shell noise — only keep lines starting from "Status:" header
+	// Strip shell noise — only keep lines starting from "Status:" header.
 	output = strings.TrimSpace(output)
 	if idx := strings.Index(output, "Status:"); idx >= 0 {
 		output = output[idx:]
 	}
 
-	if statusJSONFlag {
-		daemon := parseDaemonStatus(output)
-		service := daemon["status"]
-		healthy := service == "Online"
-		statusDesc := service
-		if statusDesc == "" {
-			statusDesc = "Unknown"
-		}
-
-		liveURL := ""
-		if cfg.App.Domain.Name != "" {
-			liveURL = "https://" + cfg.App.Domain.Name
-		}
-		if healthy && liveURL != "" {
-			probe := probeEndpoint(timeoutCtx, liveURL)
-			switch {
-			case probe.err != nil:
-				statusDesc = fmt.Sprintf("Unreachable (%v)", probe.err)
-				healthy = false
-			case probe.statusCode >= 200 && probe.statusCode < 400:
-				statusDesc = fmt.Sprintf("Online (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond))
-			default:
-				statusDesc = fmt.Sprintf("Degraded (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond))
-				healthy = false
-			}
-		}
-
-		out := map[string]interface{}{
-			"app":         appName,
-			"target":      "vps",
-			"environment": cfg.App.Environment,
-			"healthy":     healthy,
-			"status":      statusDesc,
-			"live_url":    liveURL,
-			"service":     daemon,
-			"raw_status":  output,
-			"probed_at":   time.Now().UTC(),
-		}
-		data, _ := json.MarshalIndent(out, "", "  ")
-		fmt.Println(string(data))
-		if !healthy {
-			os.Exit(1)
-		}
-		return
+	if opts.jsonOutput {
+		return statusPrintVPSJSON(timeoutCtx, cfg, output)
 	}
 
 	fmt.Printf("\n🚀 NextDeploy Status: %s\n", appName)
-	fmt.Println("──────────────────────────────────────────────────")
+	fmt.Println(statusRule)
 	fmt.Println(output)
-	fmt.Println("──────────────────────────────────────────────────")
+	fmt.Println(statusRule)
+
+	return nil
 }
 
-func statusServerless(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig) {
-	if cfg.Serverless == nil {
-		log.Error("Target is 'serverless' but 'serverless' config block is missing.")
-		os.Exit(1)
+// statusCloseSSH closes the SSH session at the end of a VPS status query. A
+// close failure doesn't change the result, so it is only logged at debug level.
+func statusCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+	err := srv.CloseSSHConnection()
+	if err != nil {
+		log.Debug("Failed to close SSH connection: %v", err)
+	}
+}
+
+// statusPrintVPSJSON prints the VPS `status --json` report. It probes the live
+// URL when the daemon says the service is online, and exits 1 when unhealthy.
+func statusPrintVPSJSON(ctx context.Context, cfg *config.NextDeployConfig, output string) error {
+	daemon := parseDaemonStatus(output)
+	service := daemon["status"]
+	healthy := service == statusOnline
+
+	statusDesc := service
+	if statusDesc == "" {
+		statusDesc = "Unknown"
 	}
 
-	appName := cfg.App.Name
-	providerName := "aws"
+	liveURL := ""
+	if cfg.App.Domain.Name != "" {
+		liveURL = "https://" + cfg.App.Domain.Name
+	}
+
+	if healthy && liveURL != "" {
+		statusDesc, healthy = statusDescribeProbe(probeEndpoint(ctx, liveURL))
+	}
+
+	err := statusPrintJSON(statusVPSReport{
+		App:         cfg.App.Name,
+		Environment: cfg.App.Environment,
+		Healthy:     healthy,
+		LiveURL:     liveURL,
+		ProbedAt:    time.Now().UTC(),
+		RawStatus:   output,
+		Service:     daemon,
+		Status:      statusDesc,
+		Target:      targetVPS,
+	})
+	if err != nil {
+		return err
+	}
+
+	if !healthy {
+		return exitWith(1)
+	}
+
+	return nil
+}
+
+// statusDescribeProbe turns a probe result into the status text and whether
+// the endpoint counts as healthy (any 2xx or 3xx answer).
+func statusDescribeProbe(probe probeResult) (desc string, healthy bool) {
+	switch {
+	case probe.err != nil:
+		return fmt.Sprintf("Unreachable (%v)", probe.err), false
+	case probe.statusCode >= 200 && probe.statusCode < 400:
+		return fmt.Sprintf("Online (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond)), true
+	default:
+		return fmt.Sprintf("Degraded (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond)), false
+	}
+}
+
+// statusPrintJSON prints report as indented JSON on stdout.
+func statusPrintJSON(report any) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode status JSON: %w", err)
+	}
+
+	fmt.Println(string(data))
+
+	return nil
+}
+
+func statusServerless(
+	ctx context.Context,
+	log *shared.Logger,
+	cfg *config.NextDeployConfig,
+	opts statusOptions,
+) error {
+	if cfg.Serverless == nil {
+		log.Error("Target is 'serverless' but 'serverless' config block is missing.")
+
+		return exitWith(1)
+	}
+
+	providerName := providerAWS
 	if cfg.Serverless.Provider != "" {
 		providerName = strings.ToLower(cfg.Serverless.Provider)
 	}
 
-	p, err := serverless.New(providerName, false)
-	if err != nil {
-		log.Error("Failed to initialize serverless provider: %v", err)
-		os.Exit(1)
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeoutCtx, cancel := context.WithTimeout(ctx, statusQueryTimeout)
 	defer cancel()
 
-	if err := p.Initialize(timeoutCtx, cfg); err != nil {
-		log.Error("Failed to initialize provider: %v", err)
-		os.Exit(1)
+	resMap, err := statusFetchResources(timeoutCtx, log, cfg, providerName)
+	if err != nil {
+		return err
 	}
 
-	resMap, err := p.GetResourceMap(timeoutCtx, cfg)
+	probeURL := statusServerlessProbeURL(resMap)
+	statusDesc, healthy := statusServerlessHealth(timeoutCtx, probeURL, resMap)
+
+	if opts.jsonOutput {
+		err = statusPrintJSON(statusServerlessReport{
+			App:         cfg.App.Name,
+			Environment: cfg.App.Environment,
+			Healthy:     healthy,
+			LiveURL:     probeURL,
+			ProbedAt:    time.Now().UTC(),
+			Provider:    providerName,
+			Resources:   resMap,
+			Status:      statusDesc,
+			Target:      targetServerless,
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		statusPrintServerlessTable(cfg, providerName, statusDesc, resMap)
+	}
+
+	if !healthy {
+		return exitWith(1)
+	}
+
+	return nil
+}
+
+// statusFetchResources asks the serverless provider for the app's resource
+// map. Failures are printed here and returned as exit code 1.
+func statusFetchResources(
+	ctx context.Context,
+	log *shared.Logger,
+	cfg *config.NextDeployConfig,
+	providerName string,
+) (*serverless.ServerlessResourceMap, error) {
+	provider, err := serverless.New(providerName, false)
+	if err != nil {
+		log.Error("Failed to initialize serverless provider: %v", err)
+
+		return nil, exitWith(1)
+	}
+
+	err = provider.Initialize(ctx, cfg)
+	if err != nil {
+		log.Error("Failed to initialize provider: %v", err)
+
+		return nil, exitWith(1)
+	}
+
+	resMap, err := provider.GetResourceMap(ctx, cfg)
 	if err != nil {
 		log.Error("Failed to query serverless resources: %v", err)
-		os.Exit(1)
+
+		return nil, exitWith(1)
 	}
 
-	probeURL := ""
-	if resMap.CustomDomain != "" {
-		probeURL = resMap.CustomDomain
-	} else if resMap.WorkerURL != "" {
-		probeURL = resMap.WorkerURL
-	} else if resMap.CloudFrontDomain != "" {
-		probeURL = resMap.CloudFrontDomain
-	} else if resMap.FunctionURL != "" {
-		probeURL = resMap.FunctionURL
-	}
+	return &resMap, nil
+}
 
-	statusDesc := resMap.Status
+// statusServerlessHealth returns the status text and health of a serverless
+// app. A deployed app with a URL is probed; "Not Deployed" is never healthy.
+func statusServerlessHealth(
+	ctx context.Context,
+	probeURL string,
+	resMap *serverless.ServerlessResourceMap,
+) (statusDesc string, healthy bool) {
+	statusDesc = resMap.Status
 	if statusDesc == "" {
-		statusDesc = "Online"
+		statusDesc = statusOnline
 	}
 
-	probeFailed := false
-	if probeURL != "" && resMap.Status != "Not Deployed" {
-		probe := probeEndpoint(timeoutCtx, probeURL)
-		if probe.err != nil {
-			statusDesc = fmt.Sprintf("Unreachable (%v)", probe.err)
-			probeFailed = true
-		} else if probe.statusCode >= 200 && probe.statusCode < 400 {
-			statusDesc = fmt.Sprintf("Online (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond))
-		} else {
-			statusDesc = fmt.Sprintf("Degraded (HTTP %d - %v)", probe.statusCode, probe.duration.Round(time.Millisecond))
-			probeFailed = true
-		}
+	if resMap.Status == statusNotDeployed {
+		return statusDesc, false
 	}
 
-	if statusJSONFlag {
-		out := map[string]interface{}{
-			"app":         appName,
-			"target":      "serverless",
-			"provider":    providerName,
-			"environment": cfg.App.Environment,
-			"healthy":     !probeFailed && resMap.Status != "Not Deployed",
-			"status":      statusDesc,
-			"live_url":    probeURL,
-			"resources":   resMap,
-			"probed_at":   time.Now().UTC(),
-		}
-		data, _ := json.MarshalIndent(out, "", "  ")
-		fmt.Println(string(data))
-		if probeFailed || resMap.Status == "Not Deployed" {
-			os.Exit(1)
-		}
-		return
+	if probeURL == "" {
+		return statusDesc, true
 	}
 
-	fmt.Printf("\n🚀 NextDeploy Status: %s\n", appName)
-	fmt.Println("──────────────────────────────────────────────────")
+	return statusDescribeProbe(probeEndpoint(ctx, probeURL))
+}
+
+// statusServerlessProbeURL picks the URL to probe: the custom domain first,
+// then the worker URL, CloudFront domain, and function URL.
+func statusServerlessProbeURL(resMap *serverless.ServerlessResourceMap) string {
+	switch {
+	case resMap.CustomDomain != "":
+		return resMap.CustomDomain
+	case resMap.WorkerURL != "":
+		return resMap.WorkerURL
+	case resMap.CloudFrontDomain != "":
+		return resMap.CloudFrontDomain
+	case resMap.FunctionURL != "":
+		return resMap.FunctionURL
+	default:
+		return ""
+	}
+}
+
+// statusPrintServerlessTable prints the human-readable serverless status block.
+func statusPrintServerlessTable(
+	cfg *config.NextDeployConfig,
+	providerName, statusDesc string,
+	resMap *serverless.ServerlessResourceMap,
+) {
+	fmt.Printf("\n🚀 NextDeploy Status: %s\n", cfg.App.Name)
+	fmt.Println(statusRule)
 	fmt.Printf("Target:        Serverless (%s)\n", providerName)
+
 	if cfg.App.Environment != "" {
 		fmt.Printf("Environment:   %s\n", cfg.App.Environment)
 	}
+
 	fmt.Printf("Status:        %s\n", statusDesc)
 
+	statusPrintComputeLines(providerName, resMap)
+	statusPrintEndpointLines(resMap)
+	statusPrintStorageLines(providerName, resMap)
+
+	if providerName == providerCloudflare {
+		statusPrintCloudflareLines(resMap)
+	}
+
+	if !resMap.DeploymentTime.IsZero() {
+		fmt.Printf("Deployed At:   %s\n", resMap.DeploymentTime.Format(time.RFC1123))
+	}
+
+	fmt.Println(statusRule)
+}
+
+// statusPrintComputeLines prints the function/worker identity and active version.
+func statusPrintComputeLines(providerName string, resMap *serverless.ServerlessResourceMap) {
 	if resMap.WorkerName != "" {
-		if providerName == "aws" {
+		if providerName == providerAWS {
 			fmt.Printf("Function:      %s\n", resMap.WorkerName)
 		} else {
 			fmt.Printf("Worker:        %s\n", resMap.WorkerName)
@@ -242,60 +420,69 @@ func statusServerless(ctx context.Context, log *shared.Logger, cfg *config.NextD
 	if resMap.ActiveVersion != "" {
 		fmt.Printf("Active Ver:    %s\n", resMap.ActiveVersion)
 	}
+}
 
+// statusPrintEndpointLines prints the domain, URLs, placement, and bundle size.
+func statusPrintEndpointLines(resMap *serverless.ServerlessResourceMap) {
 	if resMap.CustomDomain != "" {
-		fmt.Printf("Domain:        https://%s\n", strings.TrimPrefix(strings.TrimPrefix(resMap.CustomDomain, "https://"), "http://"))
+		fmt.Printf("Domain:        https://%s\n",
+			strings.TrimPrefix(strings.TrimPrefix(resMap.CustomDomain, "https://"), "http://"))
 	}
+
 	if resMap.WorkerURL != "" {
 		fmt.Printf("Worker URL:    %s\n", resMap.WorkerURL)
 	}
+
 	if resMap.PlacementMode != "" {
 		fmt.Printf("Placement:     %s\n", resMap.PlacementMode)
 	}
+
 	if resMap.BundleSizeKB > 0 {
 		fmt.Printf("Bundle Size:   %d KB raw (%d KB gzip)\n", resMap.BundleSizeKB, resMap.BundleGzipKB)
 	}
+
 	if resMap.CloudFrontDomain != "" {
 		fmt.Printf("CloudFront:    %s\n", resMap.CloudFrontDomain)
 	}
+
 	if resMap.FunctionURL != "" {
 		fmt.Printf("Function URL:  %s\n", resMap.FunctionURL)
 	}
+}
+
+// statusPrintStorageLines prints the asset bucket and certificate status.
+func statusPrintStorageLines(providerName string, resMap *serverless.ServerlessResourceMap) {
 	if resMap.S3BucketName != "" {
-		if providerName == "cloudflare" {
+		if providerName == providerCloudflare {
 			fmt.Printf("Storage (R2):  %s\n", resMap.S3BucketName)
 		} else {
 			fmt.Printf("Storage (S3):  %s\n", resMap.S3BucketName)
 		}
 	}
+
 	if resMap.CertificateStatus != "" {
 		fmt.Printf("SSL Status:    %s\n", resMap.CertificateStatus)
 	}
+}
 
-	if providerName == "cloudflare" {
-		if len(resMap.Bindings) > 0 {
-			parts := make([]string, 0, len(resMap.Bindings))
-			for _, b := range resMap.Bindings {
-				parts = append(parts, fmt.Sprintf("%s (%s)", b.Name, b.Type))
-			}
-			fmt.Printf("Bindings:      %s\n", strings.Join(parts, ", "))
+// statusPrintCloudflareLines prints the Worker bindings and provisioned resources.
+func statusPrintCloudflareLines(resMap *serverless.ServerlessResourceMap) {
+	if len(resMap.Bindings) > 0 {
+		parts := make([]string, 0, len(resMap.Bindings))
+		for _, binding := range resMap.Bindings {
+			parts = append(parts, fmt.Sprintf("%s (%s)", binding.Name, binding.Type))
 		}
-		if len(resMap.ProvisionedResources) > 0 {
-			parts := make([]string, 0, len(resMap.ProvisionedResources))
-			for _, r := range resMap.ProvisionedResources {
-				parts = append(parts, fmt.Sprintf("%s:%s", r.Kind, r.Name))
-			}
-			fmt.Printf("Resources:     %s\n", strings.Join(parts, ", "))
-		}
+
+		fmt.Printf("Bindings:      %s\n", strings.Join(parts, ", "))
 	}
 
-	if !resMap.DeploymentTime.IsZero() {
-		fmt.Printf("Deployed At:   %s\n", resMap.DeploymentTime.Format(time.RFC1123))
-	}
-	fmt.Println("──────────────────────────────────────────────────")
+	if len(resMap.ProvisionedResources) > 0 {
+		parts := make([]string, 0, len(resMap.ProvisionedResources))
+		for _, resource := range resMap.ProvisionedResources {
+			parts = append(parts, fmt.Sprintf("%s:%s", resource.Kind, resource.Name))
+		}
 
-	if probeFailed || resMap.Status == "Not Deployed" {
-		os.Exit(1)
+		fmt.Printf("Resources:     %s\n", strings.Join(parts, ", "))
 	}
 }
 
@@ -309,35 +496,36 @@ func probeEndpoint(ctx context.Context, rawURL string) probeResult {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		rawURL = "https://" + rawURL
 	}
+
 	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
+		Timeout: statusProbeTimeout,
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) >= statusMaxRedirects {
+				return errStatusTooManyRedirects
 			}
+
 			return nil
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
 	if err != nil {
-		return probeResult{err: err}
+		return probeResult{statusCode: 0, duration: 0, err: err}
 	}
+
 	req.Header.Set("User-Agent", "NextDeploy-Status-Probe/"+shared.Version)
 
 	start := time.Now()
+
 	resp, err := client.Do(req)
+
 	duration := time.Since(start)
 	if err != nil {
-		return probeResult{duration: duration, err: err}
+		return probeResult{statusCode: 0, duration: duration, err: err}
 	}
 	defer resp.Body.Close()
-	return probeResult{statusCode: resp.StatusCode, duration: duration}
-}
 
-func init() {
-	statusCmd.Flags().BoolVar(&statusJSONFlag, "json", false, "Output machine-readable JSON status for AI agents and scripts")
-	statusCmd.Flags().StringVarP(&statusEnvironment, "environment", "e", "", "Check status for a named environment (e.g. staging, pr-42)")
-	rootCmd.AddCommand(statusCmd)
+	return probeResult{statusCode: resp.StatusCode, duration: duration, err: nil}
 }
 
 // parseDaemonStatus turns the daemon's "Key: Value" status lines
@@ -345,17 +533,22 @@ func init() {
 // lowercase keys. Unknown lines are ignored, so older daemons still parse.
 func parseDaemonStatus(output string) map[string]string {
 	out := map[string]string{}
-	for _, line := range strings.Split(output, "\n") {
+
+	for line := range strings.SplitSeq(output, "\n") {
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
+
 		key = strings.ToLower(strings.TrimSpace(key))
+
 		value = strings.TrimSpace(value)
 		if key == "" || value == "" || strings.Contains(key, " ") {
 			continue
 		}
+
 		out[key] = value
 	}
+
 	return out
 }

@@ -12,7 +12,6 @@ A comprehensive directory of all technical, operational, architectural, and deve
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Complete technical blueprint of NextDeploy: CLI, daemon, nextcompile, targets, and data flow. |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Guide for setting up local development, running test suites, and submitting PRs. |
 | [CODE_QUALITY.md](./CODE_QUALITY.md) | Go code quality standards: size targets, error handling, decoupling, and concurrency. |
-| [agentrace.md](./agentrace.md) | Architectural specification of Agent-First Infrastructure and Handoff (Agent Trace). |
 | [CLOUDFLARE_PARITY.md](./CLOUDFLARE_PARITY.md) | Feature matrix and parity tracker for Cloudflare Workers capabilities. |
 | [CHANGELOG.md](./CHANGELOG.md) | Release history and version updates. |
 | [sample.nextdeploy.yml](./sample.nextdeploy.yml) | Fully annotated reference configuration file. |

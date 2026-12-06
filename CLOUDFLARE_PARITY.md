@@ -2,7 +2,7 @@
 
 `nextdeploy ship` to Cloudflare Workers (`serverless.provider: cloudflare`) compiles a Next.js `output: "standalone"` build into a single ESM Worker bundle (`nextcompile` + in-process `esbuild`), reconciles declared Cloudflare developer-platform resources via native Go IaC, and serves static/prerendered assets from R2 or native Workers Static Assets.
 
-This document is the **engineering source of truth** for the Cloudflare target. See `frontend/cloudflare-fullstack-infra-plan.md` for the full architectural blueprint and implementation record.
+This document is the **engineering source of truth** for the Cloudflare target.
 
 ---
 

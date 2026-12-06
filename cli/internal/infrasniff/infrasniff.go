@@ -24,6 +24,7 @@ import (
 type Resource string
 
 const (
+	// ResD1 is the sniffed d1 database.
 	ResD1         Resource = "d1"
 	ResR2         Resource = "r2"
 	ResKV         Resource = "kv"
@@ -61,36 +62,20 @@ type Result struct {
 // Resources returns the unique detected resources, sorted.
 func (r *Result) Resources() []Resource {
 	seen := map[Resource]bool{}
+
 	var out []Resource
+
 	for _, s := range r.Signals {
 		if !seen[s.Resource] {
 			seen[s.Resource] = true
 			out = append(out, s.Resource)
 		}
 	}
+
 	slices.Sort(out)
+
 	return out
 }
-
-// depSignals maps a package.json dependency (exact name or import-path prefix)
-// to the resource it implies. Checked against dependency *names*.
-var depSignals = []struct {
-	dep      string
-	resource Resource
-}{
-	{"@libsql/client", ResD1},
-	{"@neondatabase/serverless", ResHyperdrive},
-	{"postgres", ResHyperdrive},
-	{"pg", ResHyperdrive},
-	{"mysql2", ResHyperdrive},
-	{"@cloudflare/ai", ResAI},
-	{"openai", ResAI},
-	{"ai", ResAI},
-	{"@vectorize/client", ResVectorize},
-}
-
-// authDeps imply an auth layer (→ protection.auth + AUTH_SECRET).
-var authDeps = []string{"better-auth", "next-auth", "@auth/core", "@clerk/nextjs", "lucia"}
 
 // sourceSignals are regexes run over source files. The first capture is unused;
 // presence is the signal. Ordered for deterministic reason strings.
@@ -153,11 +138,13 @@ func isInfraEnvVar(name string) bool {
 	if infraEnvExact[name] {
 		return true
 	}
+
 	for _, p := range infraEnvPrefixes {
 		if strings.HasPrefix(name, p) {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -173,10 +160,28 @@ func Sniff(projectDir string) (*Result, error) {
 		if signalSet[key] {
 			return
 		}
+
 		signalSet[key] = true
+
 		res.Signals = append(res.Signals, Signal{Resource: r, Reason: reason})
 	}
 
+	// depSignals maps a package.json dependency (exact name or import-path prefix)
+	// to the resource it implies. Checked against dependency *names*.
+	depSignals := []struct {
+		dep      string
+		resource Resource
+	}{
+		{"@libsql/client", ResD1},
+		{"@neondatabase/serverless", ResHyperdrive},
+		{"postgres", ResHyperdrive},
+		{"pg", ResHyperdrive},
+		{"mysql2", ResHyperdrive},
+		{"@cloudflare/ai", ResAI},
+		{"openai", ResAI},
+		{"ai", ResAI},
+		{"@vectorize/client", ResVectorize},
+	}
 	// 1. package.json dependencies.
 	if deps, err := readDeps(projectDir); err == nil {
 		for _, ds := range depSignals {
@@ -184,6 +189,9 @@ func Sniff(projectDir string) (*Result, error) {
 				addSignal(ds.resource, `dep "`+ds.dep+`"`)
 			}
 		}
+		// authDeps imply an auth layer (→ protection.auth + AUTH_SECRET).
+		authDeps := []string{"better-auth", "next-auth", "@auth/core", "@clerk/nextjs", "lucia"}
+
 		for _, ad := range authDeps {
 			if deps[ad] {
 				res.Auth = true
@@ -194,6 +202,7 @@ func Sniff(projectDir string) (*Result, error) {
 
 	// 2. wrangler config — authoritative declared bindings.
 	wranglerVars := map[string]bool{}
+
 	w, wErr := readWrangler(projectDir)
 	if wErr != nil {
 		res.Warnings = append(res.Warnings, "failed to parse wrangler config: "+wErr.Error())
@@ -202,30 +211,39 @@ func Sniff(projectDir string) (*Result, error) {
 		for _, b := range w.D1 {
 			addSignal(ResD1, "wrangler d1_databases["+b.Name+"]")
 		}
+
 		for _, b := range w.KV {
 			addSignal(ResKV, "wrangler kv_namespaces["+b.Name+"]")
 		}
+
 		for _, b := range w.R2 {
 			addSignal(ResR2, "wrangler r2_buckets["+b.Name+"]")
 		}
+
 		for _, b := range w.Hyperdrive {
 			addSignal(ResHyperdrive, "wrangler hyperdrive["+b.Name+"]")
 		}
+
 		for _, b := range w.Vectorize {
 			addSignal(ResVectorize, "wrangler vectorize["+b.Name+"]")
 		}
+
 		for _, b := range w.Queues {
 			addSignal(ResQueue, "wrangler queues["+b.Name+"]")
 		}
+
 		for _, b := range w.QueueConsumers {
 			addSignal(ResQueue, "wrangler queues.consumers["+b.Queue+"]")
 		}
+
 		for _, b := range w.DurableObjects {
 			addSignal(ResDO, "wrangler durable_objects["+b.Name+"]")
 		}
+
 		if w.AI != "" {
 			addSignal(ResAI, "wrangler ai["+w.AI+"]")
 		}
+
 		for _, v := range w.Vars {
 			wranglerVars[v] = true
 		}
@@ -236,6 +254,7 @@ func Sniff(projectDir string) (*Result, error) {
 	for _, candidate := range []string{"migrations", "drizzle"} {
 		if info, err := os.Stat(filepath.Join(projectDir, candidate)); err == nil && info.IsDir() {
 			res.MigrationsDir = candidate
+
 			break
 		}
 	}
@@ -245,12 +264,15 @@ func Sniff(projectDir string) (*Result, error) {
 		if err != nil {
 			return nil // skip unreadable
 		}
+
 		if d.IsDir() {
 			if skipDirs[d.Name()] {
 				return filepath.SkipDir
 			}
+
 			return nil
 		}
+
 		if !sourceExts[strings.ToLower(filepath.Ext(path))] {
 			return nil
 		}
@@ -260,10 +282,12 @@ func Sniff(projectDir string) (*Result, error) {
 		if strings.HasPrefix(filepath.Base(path), ".pnp") {
 			return nil
 		}
+
 		data, err := os.ReadFile(path) // #nosec G304 — scanning the user's own project
 		if err != nil {
 			return nil
 		}
+
 		res.FilesParsed++
 		src := string(data)
 
@@ -272,17 +296,21 @@ func Sniff(projectDir string) (*Result, error) {
 				addSignal(ss.resource, ss.reason)
 			}
 		}
+
 		for _, m := range envRef.FindAllStringSubmatch(src, -1) {
 			name := m[1]
 			if strings.HasPrefix(name, "NEXT_PUBLIC_") || bindingNames[name] || isInfraEnvVar(name) || wranglerVars[name] {
 				continue
 			}
+
 			secretSet[name] = true
 		}
+
 		return nil
 	})
 
 	res.Secrets = sortedKeys(secretSet)
+
 	return res, nil
 }
 
@@ -291,6 +319,7 @@ func readDeps(projectDir string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var pkg struct {
 		Dependencies    map[string]string `json:"dependencies"`
 		DevDependencies map[string]string `json:"devDependencies"`
@@ -298,13 +327,16 @@ func readDeps(projectDir string) (map[string]bool, error) {
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		return nil, err
 	}
+
 	out := map[string]bool{}
 	for name := range pkg.Dependencies {
 		out[name] = true
 	}
+
 	for name := range pkg.DevDependencies {
 		out[name] = true
 	}
+
 	return out, nil
 }
 
@@ -313,6 +345,8 @@ func sortedKeys(m map[string]bool) []string {
 	for k := range m {
 		out = append(out, k)
 	}
+
 	sort.Strings(out)
+
 	return out
 }

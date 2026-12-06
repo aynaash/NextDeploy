@@ -12,6 +12,58 @@ related:
     href: /docs/agent-trace/architecture
 ---
 
+## Known issues in v1.3.0
+
+These are bugs in v1.3.0. Each one has a workaround here until the fix ships.
+
+### `field provider not found in type config.Storage`
+Any command fails with:
+
+```text
+Failed to load config: ⚠️ Invalid config format in nextdeploy.yml: yaml: unmarshal errors:
+  line 90: field provider not found in type config.Storage
+  line 92: field region not found in type config.Storage
+```
+
+- Cause: v1.3.0 is the first release that rejects keys it doesn't know. The `nextdeploy.yml` that `nextdeploy init` writes (and older copies of it) uses keys the config never had. Before v1.3.0 they were silently ignored.
+- Fix: under `backup.storage`, rename `provider` to `type` and delete the `region` line. Nothing reads `region`.
+  ```yaml
+  backup:
+    storage:
+      type: s3
+      bucket: nextdeploy-backups
+  ```
+- Serverless configs from `init` can also fail on `field isrRevalidation not found` and `field imageOptimization not found`. Rename them to `isr_revalidation` and `image_optimization`.
+
+### AWS deploy fails with `failed to open lambda zip`
+```text
+failed to stage lambda zip in S3: failed to open lambda zip : open : no such file or directory
+```
+
+- Cause: a packaging bug in v1.3.0 skips the Lambda zip for AWS (and builds it for Cloudflare, which doesn't need it). Every AWS deploy hits this.
+- Fix: deploy AWS apps with v1.2.2 until the fix ships:
+  ```bash
+  NEXTDEPLOY_VERSION=v1.2.2 curl -fsSL https://nextdeploy.org/install.sh | sh
+  ```
+
+### `The server's nextdeployd predates traffic`
+`nextdeploy logs traffic` needs the v1.3.0 daemon on your server. Run `nextdeploy upgrade-daemon` from your project folder, then `sudo nextdeployd geoip update` on the server so countries show up. See [Who's visiting](/docs/operations/monitoring).
+
+### `nextdeploy logs traffic --follow` keeps running on the server
+After Ctrl-C, `nextdeployd traffic --follow` can stay running on the server. Stop it with:
+
+```bash
+ssh root@<server-ip> 'sudo pkill -f "nextdeployd traffic --follow"'
+```
+
+### Caddy trusts `X-Forwarded-For` from any Cloudflare IP
+The `trusted_proxies` block that v1.3.0 adds to `/etc/caddy/Caddyfile` lets a Cloudflare Worker fake the visitor IP that your logs and fail2ban see. See [Behind Cloudflare, or not](/docs/operations/monitoring) for the two-line edit that fixes it.
+
+### `curl: (56) The requested URL returned error: 404` right after a release
+The installer fetched a release whose binaries were still uploading. Building and uploading takes about 10 minutes after a release appears on GitHub. Wait a few minutes and run the installer again.
+
+---
+
 ## Cloudflare deploys
 
 ### `Error: KV PUT failed: 429 Too Many Requests` (`checkRateLimit`)

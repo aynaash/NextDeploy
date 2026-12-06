@@ -7,52 +7,76 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/spf13/cobra"
+
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
-	"github.com/spf13/cobra"
 )
 
-var promoteEnvironment string
+// newPromoteCmd returns a fresh `promote` command with its own --environment value.
+func newPromoteCmd() *cobra.Command {
+	var environment string
 
-var promoteCmd = &cobra.Command{
-	Use:   "promote",
-	Short: "Promote the active Cloudflare Worker canary deployment to 100% traffic",
-	Long:  "Shifts 100% of traffic to the canary version deployed with `nextdeploy ship --canary <pct>` and purges the configured edge cache.",
-	Run: func(cmd *cobra.Command, args []string) {
-		log := shared.PackageLogger("promote", "🚀 PROMOTE")
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
+	cmd := &cobra.Command{
+		Use:   "promote",
+		Short: "Promote the active Cloudflare Worker canary deployment to 100% traffic",
+		Long: "Shifts 100% of traffic to the canary version deployed with " +
+			"`nextdeploy ship --canary <pct>` and purges the configured edge cache.",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return runPromote(environment)
+		},
+	}
 
-		cfg, err := config.Load()
-		if err != nil {
-			log.Error("Failed to load config: %v", err)
-			os.Exit(1)
-		}
-		if err := applyEnvironmentOverride(cfg, promoteEnvironment); err != nil {
-			log.Error("%v", err)
-			os.Exit(1)
-		}
-		if cfg.Serverless == nil || !strings.EqualFold(cfg.Serverless.Provider, "cloudflare") {
-			log.Error("`nextdeploy promote` currently requires `serverless.provider: cloudflare`.")
-			os.Exit(1)
-		}
+	cmd.Flags().StringVarP(&environment, "environment", "e", "", "Target environment (e.g. staging, pr-42)")
 
-		p := serverless.NewCloudflareProvider()
-		if err := p.Initialize(ctx, cfg); err != nil {
-			log.Error("Cloudflare initialization failed: %v", err)
-			os.Exit(1)
-		}
-		versionID, err := p.Promote(ctx, cfg)
-		if err != nil {
-			log.Error("Promote failed: %v", err)
-			os.Exit(1)
-		}
-		log.Success("Promoted %s to 100%% traffic (version %s)", serverless.CloudflareWorkerName(cfg.App.Name, cfg.App.Environment), versionID)
-	},
+	return cmd
 }
 
-func init() {
-	promoteCmd.Flags().StringVarP(&promoteEnvironment, "environment", "e", "", "Target environment (e.g. staging, pr-42)")
-	rootCmd.AddCommand(promoteCmd)
+func runPromote(environment string) error {
+	log := shared.PackageLogger("promote", "🚀 PROMOTE")
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("Failed to load config: %v", err)
+
+		return exitWith(1)
+	}
+
+	err = applyEnvironmentOverride(cfg, environment)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
+	if cfg.Serverless == nil || !strings.EqualFold(cfg.Serverless.Provider, providerCloudflare) {
+		log.Error("`nextdeploy promote` currently requires `serverless.provider: cloudflare`.")
+
+		return exitWith(1)
+	}
+
+	provider := serverless.NewCloudflareProvider()
+
+	err = provider.Initialize(ctx, cfg)
+	if err != nil {
+		log.Error("Cloudflare initialization failed: %v", err)
+
+		return exitWith(1)
+	}
+
+	versionID, err := provider.Promote(ctx, cfg)
+	if err != nil {
+		log.Error("Promote failed: %v", err)
+
+		return exitWith(1)
+	}
+
+	log.Success("Promoted %s to 100%% traffic (version %s)",
+		serverless.CloudflareWorkerName(cfg.App.Name, cfg.App.Environment), versionID)
+
+	return nil
 }

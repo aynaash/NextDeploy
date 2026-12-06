@@ -1,34 +1,103 @@
-/*
-NextDeploy - A clean and powerful CLI for Next.js deployments
-*/
+// Package cmd implements the nextdeploy command-line interface: one
+// constructor per command, all assembled by newRootCmd.
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+
+	"github.com/fatih/color"
+	"github.com/spf13/cobra"
 
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/palette"
 	"github.com/aynaash/nextdeploy/shared/updater"
-	"github.com/fatih/color"
-	"github.com/spf13/cobra"
 )
 
-var (
-	title     = palette.Amber.New(color.Bold).SprintFunc()
-	success   = palette.Sage.New().SprintFunc()
-	warning   = palette.Warn.New(color.Bold).SprintFunc()
-	errorMsg  = palette.Error.New(color.Bold).SprintFunc()
-	command   = palette.Amber.New().SprintFunc()
-	highlight = color.New(color.Bold).SprintFunc()
-)
+// Terminal colors for CLI output. Each call builds its color, so there is no
+// package-level state and color.NoColor is read at print time.
+func title(a ...any) string     { return palette.Amber.New(color.Bold).Sprint(a...) }
+func success(a ...any) string   { return palette.Sage.New().Sprint(a...) }
+func warning(a ...any) string   { return palette.Warn.New(color.Bold).Sprint(a...) }
+func errorMsg(a ...any) string  { return palette.Error.New(color.Bold).Sprint(a...) }
+func command(a ...any) string   { return palette.Amber.New().Sprint(a...) }
+func highlight(a ...any) string { return color.New(color.Bold).Sprint(a...) }
 
-var rootCmd = &cobra.Command{
-	Use:     "nextdeploy",
-	Version: shared.Version,
-	Short:   "CLI for automating Next.js deployments on Serverless (Cloudflare Workers, AWS Lambda) and VPS.",
-	Long: fmt.Sprintf(`%s %s
+// exitCodeError makes Execute exit with code without printing anything more:
+// the command has already told the user what went wrong.
+type exitCodeError struct{ code int }
+
+func (e exitCodeError) Error() string { return "exit status " + strconv.Itoa(e.code) }
+
+// exitWith is what a command returns instead of calling os.Exit(code) after it
+// has printed its own error.
+func exitWith(code int) error { return exitCodeError{code: code} }
+
+// newRootCmd builds the whole command tree. Every call returns a fresh tree, so
+// tools that read it (RootCommand) and Execute never share flag state.
+func newRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:     cliName,
+		Version: shared.Version,
+		// Execute prints the error itself; without this Cobra prints it too.
+		SilenceErrors: true,
+		// Runs after flags parse and before any command's RunE: from here on a
+		// failure is not a usage mistake, so don't print the usage text with it.
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			cmd.SilenceUsage = true
+		},
+		Short: "CLI for automating Next.js deployments on Serverless (Cloudflare Workers, AWS Lambda) and VPS.",
+		Long:  rootLongHelp(),
+		Run:   rootWelcome,
+	}
+
+	root.AddCommand(rootSubcommands()...)
+
+	root.SetHelpTemplate(title("✨ NextDeploy CLI Toolkit") +
+		"\n{{if or .Runnable .HasSubCommands}}{{.UsageString}}{{end}}")
+	root.SetUsageTemplate(rootUsageTemplate())
+
+	return root
+}
+
+// rootSubcommands returns every top-level command, each freshly built.
+func rootSubcommands() []*cobra.Command {
+	return []*cobra.Command{
+		newApplyCmd(),
+		newBuildCmd(),
+		newCredsCmd(),
+		newDestroyCmd(),
+		newDevCmd(),
+		newGenerateCICmd(),
+		newInitCmd(),
+		newInspectCmd(),
+		newLogsCmd(),
+		newMCPCmd(),
+		newPlanCmd(),
+		newPrepareCmd(),
+		newPromoteCmd(),
+		newRollbackCmd(),
+		newSecretsCmd(),
+		newSecurityCmd(),
+		newShipCmd(),
+		newStatusCmd(),
+		newTargetCmd(),
+		newTelemetryCmd(),
+		newTraceCmd(),
+		newTraceTakeoverAliasCmd(),
+		newTypesCmd(),
+		newUpdateCmd(),
+		newUpgradeDaemonCmd(),
+		newVersionCmd(),
+	}
+}
+
+// rootLongHelp is the banner shown by `nextdeploy --help`.
+func rootLongHelp() string {
+	return fmt.Sprintf(`%s %s
 
 %s
 Deploy your Next.js app to Serverless (Cloudflare Workers, AWS Lambda) or VPS — with SSL, logs, and zero downtime.
@@ -49,52 +118,64 @@ Deploy your Next.js app to Serverless (Cloudflare Workers, AWS Lambda) or VPS �
 		success("✓"),
 		success("✓"),
 		warning("Tip:"), command("nextdeploy --help"),
-	),
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("\n%s %s\n\n",
-			success("✨ Welcome to"), highlight("NextDeploy CLI"),
-		)
-
-		if len(args) == 0 {
-			fmt.Println(highlight("Quick Start:"))
-			fmt.Printf("  %s - Initialize a new project\n", command("nextdeploy init"))
-			fmt.Printf("  %s - Prepare a target server (VPS)\n", command("nextdeploy prepare"))
-			fmt.Printf("  %s - Build your app locally\n", command("nextdeploy build"))
-			fmt.Printf("  %s - Deploy your app (Serverless or VPS)\n\n", command("nextdeploy ship"))
-
-			fmt.Printf("%s %s\n\n",
-				warning("Docs →"), command("https://nextdeploy.org/docs"),
-			)
-		}
-	},
+	)
 }
 
-func Execute() {
-	isMCP := len(os.Args) > 1 && os.Args[1] == "mcp" && (len(os.Args) == 2 || os.Args[2] != "init")
+// rootWelcome is what bare `nextdeploy` prints.
+func rootWelcome(_ *cobra.Command, args []string) {
+	fmt.Printf("\n%s %s\n\n",
+		success("✨ Welcome to"), highlight("NextDeploy CLI"),
+	)
+
+	if len(args) == 0 {
+		fmt.Println(highlight("Quick Start:"))
+		fmt.Printf("  %s - Initialize a new project\n", command("nextdeploy init"))
+		fmt.Printf("  %s - Prepare a target server (VPS)\n", command("nextdeploy prepare"))
+		fmt.Printf("  %s - Build your app locally\n", command("nextdeploy build"))
+		fmt.Printf("  %s - Deploy your app (Serverless or VPS)\n\n", command("nextdeploy ship"))
+
+		fmt.Printf("%s %s\n\n",
+			warning("Docs →"), command("https://nextdeploy.org/docs"),
+		)
+	}
+}
+
+// Execute runs the CLI and returns the process exit code; main passes it to os.Exit.
+func Execute() int {
+	isMCP := len(os.Args) > 1 && os.Args[1] == cmdMCP && (len(os.Args) == 2 || os.Args[2] != cmdInit)
 	// Keep machine-readable output clean: no update notice or help footer
 	// when the MCP server is driving the CLI or the caller asked for JSON.
-	quiet := isMCP || os.Getenv(mcpChildEnv) != "" || hasArg(os.Args[1:], "--json")
+	quiet := isMCP || os.Getenv(mcpChildEnv) != "" || hasArg(os.Args[1:], flagJSON)
 
 	if !quiet {
 		go updater.CheckAndPrint(shared.Version)
 	}
 
-	if err := rootCmd.Execute(); err != nil {
+	err := newRootCmd().Execute()
+
+	if exitErr, ok := errors.AsType[exitCodeError](err); ok {
+		return exitErr.code
+	}
+
+	if err != nil {
 		fmt.Printf("\n%s %s\n\n",
 			errorMsg("Error:"), err,
 		)
-		os.Exit(1)
+
+		return 1
 	}
 
 	if !quiet {
-		fmt.Println(strings.Repeat("─", 60))
+		fmt.Println(strings.Repeat("─", rootRuleWidth))
 		fmt.Printf("%s %s\n",
 			command("Need help?"),
 			warning("Docs: https://nextdeploy.org/docs  ·  Repo: https://github.com/aynaash/NextDeploy"),
 		)
-		fmt.Println(strings.Repeat("─", 60))
+		fmt.Println(strings.Repeat("─", rootRuleWidth))
 		fmt.Println()
 	}
+
+	return 0
 }
 
 func hasArg(args []string, flag string) bool {
@@ -103,16 +184,13 @@ func hasArg(args []string, flag string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
-func init() {
-	rootCmd.SetHelpTemplate(fmt.Sprintf(`%s
-{{if or .Runnable .HasSubCommands}}{{.UsageString}}{{end}}`,
-		title("✨ NextDeploy CLI Toolkit"),
-	))
-
-	rootCmd.SetUsageTemplate(`
+// rootUsageTemplate is the colored usage text every command prints.
+func rootUsageTemplate() string {
+	return `
 ` + warning("Usage:") + `
   {{.UseLine}}
 
@@ -127,5 +205,5 @@ func init() {
 {{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
 
 Use "{{.CommandPath}} [command] --help" for more information about a command.
-`)
+`
 }
