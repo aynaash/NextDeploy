@@ -15,11 +15,13 @@ import (
 // testPayload builds a payload with only the fields the packager reads.
 func testPayload(ssg, isr map[string]string, static []string) *nextcore.NextCorePayload {
 	var routes nextcore.RouteInfo
+
 	routes.SSGRoutes = ssg
 	routes.ISRRoutes = isr
 	routes.StaticRoutes = static
 
 	var payload nextcore.NextCorePayload
+
 	payload.DistDir = ".next"
 	payload.RouteInfo = routes
 
@@ -28,11 +30,11 @@ func testPayload(ssg, isr map[string]string, static []string) *nextcore.NextCore
 
 // newTestPackager creates a project with a standalone dir and a packager
 // whose temp dir lives under t.TempDir().
-func newTestPackager(t *testing.T, payload *nextcore.NextCorePayload) (*Packager, string) {
+func newTestPackager(t *testing.T, payload *nextcore.NextCorePayload) (packager *Packager, projectRoot string) {
 	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir())
 
-	projectRoot := t.TempDir()
+	projectRoot = t.TempDir()
 	writePkgFile(t, filepath.Join(projectRoot, ".next", "standalone", "server.js"), "console.log(1)")
 
 	packager, err := NewPackager(projectRoot, payload)
@@ -213,6 +215,7 @@ func TestPackage_PublicWalkErrorIsReturned(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
+		//nolint:gosec // G302: a directory needs its search bit back so t.TempDir cleanup can remove it.
 		chmodErr := os.Chmod(locked, 0o700)
 		if chmodErr != nil {
 			t.Error(chmodErr)
@@ -240,17 +243,17 @@ func TestLambdaZipSizeCheck(t *testing.T) {
 		{name: "at hard limit", size: lambdaZipHardLimitBytes, wantWarning: true, wantErr: nil},
 		{name: "over limit", size: lambdaZipHardLimitBytes + 1, wantWarning: false, wantErr: errLambdaZipTooLarge},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			warning, err := lambdaZipSizeCheck(tc.size)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			warning, err := lambdaZipSizeCheck(testCase.size)
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
 			}
 
-			if (warning != "") != tc.wantWarning {
-				t.Fatalf("warning = %q, wantWarning %v", warning, tc.wantWarning)
+			if (warning != "") != testCase.wantWarning {
+				t.Fatalf("warning = %q, wantWarning %v", warning, testCase.wantWarning)
 			}
 		})
 	}
@@ -286,9 +289,11 @@ func TestWalkAssetDir_MissingRoot(t *testing.T) {
 	t.Parallel()
 
 	assets, err := walkAssetDir(filepath.Join(t.TempDir(), "nope"), func(string) (S3Asset, error) {
-		t.Fatal("toAsset must not be called")
+		t.Error("toAsset must not be called")
 
-		return S3Asset{}, nil
+		var zero S3Asset
+
+		return zero, nil
 	})
 	if err != nil || assets != nil {
 		t.Fatalf("assets = %v, err = %v", assets, err)
@@ -320,13 +325,13 @@ func TestRouteKeyAndFSPath(t *testing.T) {
 		{route: "/docs", wantKey: "docs", wantFS: "/docs"},
 		{route: "/blog/post", wantKey: "blog/post", wantFS: "/blog/post"},
 	}
-	for _, tc := range tests {
-		t.Run(tc.route, func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(testCase.route, func(t *testing.T) {
 			t.Parallel()
 
-			key, fsPath := routeKeyAndFSPath(tc.route)
-			if key != tc.wantKey || fsPath != tc.wantFS {
-				t.Fatalf("routeKeyAndFSPath(%q) = %q, %q", tc.route, key, fsPath)
+			key, fsPath := routeKeyAndFSPath(testCase.route)
+			if key != testCase.wantKey || fsPath != testCase.wantFS {
+				t.Fatalf("routeKeyAndFSPath(%q) = %q, %q", testCase.route, key, fsPath)
 			}
 		})
 	}
@@ -496,7 +501,7 @@ func TestAddBytesToZip_RoundTrip(t *testing.T) {
 
 	zipPath := filepath.Join(t.TempDir(), "bytes.zip")
 
-	file, err := os.Create(zipPath)
+	file, err := os.Create(filepath.Clean(zipPath))
 	if err != nil {
 		t.Fatal(err)
 	}

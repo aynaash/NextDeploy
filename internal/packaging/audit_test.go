@@ -56,13 +56,13 @@ func TestNodeModulePackage(t *testing.T) {
 		{rel: "apps/web/node_modules/lodash/a.js", want: "lodash", wantOK: true, comment: "nested"},
 		{rel: "server.js", want: "", wantOK: false, comment: "not a module"},
 	}
-	for _, tc := range tests {
-		t.Run(tc.comment, func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(testCase.comment, func(t *testing.T) {
 			t.Parallel()
 
-			got, ok := nodeModulePackage(tc.rel)
-			if got != tc.want || ok != tc.wantOK {
-				t.Fatalf("nodeModulePackage(%q) = %q, %v", tc.rel, got, ok)
+			got, ok := nodeModulePackage(testCase.rel)
+			if got != testCase.want || ok != testCase.wantOK {
+				t.Fatalf("nodeModulePackage(%q) = %q, %v", testCase.rel, got, ok)
 			}
 		})
 	}

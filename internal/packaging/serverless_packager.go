@@ -251,8 +251,7 @@ func (p *Packager) staticAsset(path string) (S3Asset, error) {
 // toAsset. A missing root yields no assets and no error; any walk error is
 // returned so a partially-read tree never silently ships as complete.
 func walkAssetDir(root string, toAsset func(path string) (S3Asset, error)) ([]S3Asset, error) {
-	_, statErr := os.Stat(root)
-	if statErr != nil {
+	if !pathExists(root) {
 		return nil, nil
 	}
 
@@ -277,6 +276,13 @@ func walkAssetDir(root string, toAsset func(path string) (S3Asset, error)) ([]S3
 	}
 
 	return assets, nil
+}
+
+// pathExists reports whether path can be stat'd.
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+
+	return err == nil
 }
 
 // collectPrerenderedAssets queues the prerendered HTML/RSC for every route.
