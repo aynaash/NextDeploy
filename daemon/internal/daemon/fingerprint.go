@@ -1,13 +1,21 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
+
+// fingerprintProbeTimeout bounds each runtime probe (`node -v`, `ldd
+// --version`). They normally finish in milliseconds; the limit only stops a
+// wedged binary from stalling a deploy.
+const fingerprintProbeTimeout = 10 * time.Second
 
 // EnvFingerprint captures the host runtime parameters a locally-compiled
 // Next.js artifact is sensitive to. The baseline is recorded on the first
@@ -29,18 +37,24 @@ type EnvFingerprint struct {
 // tool yields an empty field rather than an error, so a partial fingerprint is
 // still useful (and Arch/OS are always present from the Go runtime).
 func CaptureEnvFingerprint() *EnvFingerprint {
+	ctx := context.Background()
+
 	return &EnvFingerprint{
-		Node:  parseVersionOutput(runCmdOutput("node", "-v")),
-		Bun:   parseVersionOutput(runCmdOutput("bun", "--version")),
-		Glibc: parseGlibcVersion(runCmdOutput("ldd", "--version")),
+		Node:  parseVersionOutput(runCmdOutput(ctx, "node", "-v")),
+		Bun:   parseVersionOutput(runCmdOutput(ctx, "bun", "--version")),
+		Glibc: parseGlibcVersion(runCmdOutput(ctx, "ldd", "--version")),
 		Arch:  runtime.GOARCH,
 		OS:    runtime.GOOS,
 	}
 }
 
-// runCmdOutput runs a fixed command and returns stdout, or "" on any error.
-func runCmdOutput(name string, args ...string) string {
-	out, err := exec.Command(name, args...).Output() // #nosec G204 -- fixed, non-user args
+// runCmdOutput runs a fixed command and returns stdout, or "" on any error,
+// including running past fingerprintProbeTimeout.
+func runCmdOutput(ctx context.Context, name string, args ...string) string {
+	probeCtx, cancel := context.WithTimeout(ctx, fingerprintProbeTimeout)
+	defer cancel()
+
+	out, err := exec.CommandContext(probeCtx, name, args...).Output() // #nosec G204 -- fixed, non-user args
 	if err != nil {
 		return ""
 	}
@@ -50,8 +64,8 @@ func runCmdOutput(name string, args ...string) string {
 
 // parseVersionOutput normalizes `node -v` / `bun --version` output: first line,
 // trimmed, with a leading "v" stripped. Empty input → "".
-func parseVersionOutput(s string) string {
-	line := firstLine(s)
+func parseVersionOutput(output string) string {
+	line := firstLine(output)
 
 	return strings.TrimPrefix(line, "v")
 }
@@ -61,8 +75,8 @@ func parseVersionOutput(s string) string {
 // trailing token is the stable version; the parenthetical distro-packaging
 // string changes on every patch and would cause false drift, so we take the
 // last whitespace-separated token. Empty input → "".
-func parseGlibcVersion(s string) string {
-	line := firstLine(s)
+func parseGlibcVersion(output string) string {
+	line := firstLine(output)
 	if line == "" {
 		return ""
 	}
@@ -72,13 +86,15 @@ func parseGlibcVersion(s string) string {
 	return fields[len(fields)-1]
 }
 
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if before, _, ok := strings.Cut(s, "\n"); ok {
+// firstLine returns the first line of text, with surrounding whitespace
+// trimmed from both the text and the line.
+func firstLine(text string) string {
+	text = strings.TrimSpace(text)
+	if before, _, found := strings.Cut(text, "\n"); found {
 		return strings.TrimSpace(before)
 	}
 
-	return s
+	return text
 }
 
 // Hash is a stable token over the whole fingerprint, for quick equality checks.
@@ -117,16 +133,18 @@ func DriftWarnings(baseline, current *EnvFingerprint) []string {
 // CheckRuntimeDrift records the baseline fingerprint on first use and, on
 // later deploys, returns warnings describing any host runtime drift. The caller
 // surfaces them to the operator (daemon log, which streams to the CLI).
-func CheckRuntimeDrift(sm *StateManager) []string {
+func CheckRuntimeDrift(state *StateManager) []string {
 	current := CaptureEnvFingerprint()
 
-	baseline := sm.GetFingerprint()
+	baseline := state.GetFingerprint()
 	if baseline == nil {
-		sm.SetFingerprint(current)
+		state.SetFingerprint(current)
 
-		err := sm.Save()
+		// The baseline stays in memory either way; a failed save only means it
+		// is recorded again after the next daemon restart.
+		err := state.Save()
 		if err != nil {
-			return nil
+			log.Printf("[drift] Warning: could not persist runtime baseline: %v", err)
 		}
 
 		return nil

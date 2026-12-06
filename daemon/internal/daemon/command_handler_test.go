@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -62,40 +64,44 @@ func TestReleasesToPrune(t *testing.T) {
 }
 
 func TestAppLocker(t *testing.T) {
-	l := newAppLocker()
+	t.Parallel()
 
-	release, ok := l.tryAcquire("app1")
-	if !ok {
+	locker := newAppLocker()
+
+	release, acquired := locker.tryAcquire("app1")
+	if !acquired {
 		t.Fatal("first acquire of app1 should succeed")
 	}
 
-	if _, ok := l.tryAcquire("app1"); ok {
+	_, again := locker.tryAcquire("app1")
+	if again {
 		t.Error("second concurrent acquire of app1 should fail fast")
 	}
 
 	// A different app is independent.
-	if r2, ok := l.tryAcquire("app2"); !ok {
-		t.Error("acquire of app2 should succeed while app1 is held")
+	releaseOther, otherAcquired := locker.tryAcquire("app2")
+	if otherAcquired {
+		releaseOther()
 	} else {
-		r2()
+		t.Error("acquire of app2 should succeed while app1 is held")
 	}
 
 	// Releasing app1 lets it be re-acquired.
 	release()
 
-	r3, ok := l.tryAcquire("app1")
-	if !ok {
-		t.Error("app1 should be re-acquirable after release")
+	releaseAgain, reacquired := locker.tryAcquire("app1")
+	if reacquired {
+		releaseAgain()
 	} else {
-		r3()
+		t.Error("app1 should be re-acquirable after release")
 	}
 }
 
 // portOf extracts the TCP port an httptest server is listening on.
-func portOf(t *testing.T, ts *httptest.Server) int {
+func portOf(t *testing.T, server *httptest.Server) int {
 	t.Helper()
 
-	_, portStr, err := net.SplitHostPort(ts.Listener.Addr().String())
+	_, portStr, err := net.SplitHostPort(server.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("split host port: %v", err)
 	}
@@ -110,42 +116,42 @@ func portOf(t *testing.T, ts *httptest.Server) int {
 
 func TestWaitForHealthy(t *testing.T) {
 	t.Run("200 on / is healthy", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.WriteHeader(http.StatusOK)
 		}))
-		defer ts.Close()
+		defer server.Close()
 
-		err := waitForHealthy(portOf(t, ts), "/", 2*time.Second)
+		err := waitForHealthy(portOf(t, server), "/", 2*time.Second)
 		if err != nil {
 			t.Errorf("expected healthy, got %v", err)
 		}
 	})
 
 	t.Run("custom health path is probed", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/healthz" {
-				w.WriteHeader(http.StatusOK)
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/healthz" {
+				writer.WriteHeader(http.StatusOK)
 
 				return
 			}
 
-			w.WriteHeader(http.StatusNotFound)
+			writer.WriteHeader(http.StatusNotFound)
 		}))
-		defer ts.Close()
+		defer server.Close()
 
-		err := waitForHealthy(portOf(t, ts), "/healthz", 2*time.Second)
+		err := waitForHealthy(portOf(t, server), "/healthz", 2*time.Second)
 		if err != nil {
 			t.Errorf("expected healthy on /healthz, got %v", err)
 		}
 	})
 
 	t.Run("port open but 500 fails activation", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.WriteHeader(http.StatusInternalServerError)
 		}))
-		defer ts.Close()
+		defer server.Close()
 		// Short timeout: a TCP-only gate would pass here; the HTTP gate must not.
-		err := waitForHealthy(portOf(t, ts), "/", 600*time.Millisecond)
+		err := waitForHealthy(portOf(t, server), "/", 600*time.Millisecond)
 		if err == nil {
 			t.Error("expected health check to fail on persistent 500")
 		}
@@ -153,31 +159,29 @@ func TestWaitForHealthy(t *testing.T) {
 
 	t.Run("nothing listening times out", func(t *testing.T) {
 		// Grab a port then release it, so the dial reliably fails.
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
+		port := closedLoopbackPort(t)
+
+		err := waitForHealthy(port, "/", 400*time.Millisecond)
+		if err == nil {
+			t.Error("expected timeout when nothing is listening")
 		}
 
-		_, portStr, _ := net.SplitHostPort(ln.Addr().String())
-		port, _ := strconv.Atoi(portStr)
-		_ = ln.Close()
-
-		if err := waitForHealthy(port, "/", 400*time.Millisecond); err == nil {
-			t.Error("expected timeout when nothing is listening")
+		if !errors.Is(err, errAppNotHealthy) {
+			t.Errorf("err = %v, want errAppNotHealthy", err)
 		}
 	})
 
 	t.Run("empty path defaults to root", func(t *testing.T) {
 		var gotPath string
 
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotPath = r.URL.Path
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			gotPath = req.URL.Path
 
-			w.WriteHeader(http.StatusOK)
+			writer.WriteHeader(http.StatusOK)
 		}))
-		defer ts.Close()
+		defer server.Close()
 
-		err := waitForHealthy(portOf(t, ts), "", 2*time.Second)
+		err := waitForHealthy(portOf(t, server), "", 2*time.Second)
 		if err != nil {
 			t.Fatalf("expected healthy, got %v", err)
 		}
@@ -215,6 +219,7 @@ func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, 
 	cmd := types.Command{
 		Type:      cmdType,
 		Args:      args,
+		Signature: "",
 		Timestamp: time.Now().Unix(),
 		Nonce:     nonce,
 	}
@@ -229,9 +234,9 @@ func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, 
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write(payload)
-	cmd.Signature = hex.EncodeToString(h.Sum(nil))
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	cmd.Signature = hex.EncodeToString(mac.Sum(nil))
 
 	return cmd
 }
@@ -239,7 +244,7 @@ func signTestCommand(t *testing.T, secret, cmdType string, args map[string]any, 
 func readAuditEntries(t *testing.T, path string) ([]byte, []AuditEntry) {
 	t.Helper()
 
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("read audit log %s: %v", path, err)
 	}
@@ -253,9 +258,10 @@ func readAuditEntries(t *testing.T, path string) ([]byte, []AuditEntry) {
 		}
 
 		var entry AuditEntry
-		err := json.Unmarshal([]byte(line), &entry)
-		if err != nil {
-			t.Fatalf("unmarshal audit entry %q: %v", line, err)
+
+		unmarshalErr := json.Unmarshal([]byte(line), &entry)
+		if unmarshalErr != nil {
+			t.Fatalf("unmarshal audit entry %q: %v", line, unmarshalErr)
 		}
 
 		entries = append(entries, entry)
@@ -265,7 +271,10 @@ func readAuditEntries(t *testing.T, path string) ([]byte, []AuditEntry) {
 }
 
 func TestSanitizeAuditArgs(t *testing.T) {
-	in := map[string]any{
+	t.Parallel()
+
+	//nolint:gosec // G101: fake fixture values the test proves are redacted.
+	input := map[string]any{
 		"action":       "set",
 		"appName":      "myapp",
 		"key":          "DATABASE_URL",
@@ -274,7 +283,7 @@ func TestSanitizeAuditArgs(t *testing.T) {
 		"dopplerToken": "dp.st.secret",
 	}
 
-	got := sanitizeAuditArgs(in)
+	got := sanitizeAuditArgs(input)
 
 	want := map[string]any{
 		"action":  "set",
@@ -286,8 +295,8 @@ func TestSanitizeAuditArgs(t *testing.T) {
 		t.Errorf("sanitizeAuditArgs() = %#v, want %#v", got, want)
 	}
 
-	if in["value"] != "postgres://secret" || in["dopplerToken"] != "dp.st.secret" {
-		t.Errorf("sanitizeAuditArgs mutated input map in place: %#v", in)
+	if input["value"] != "postgres://secret" || input["dopplerToken"] != "dp.st.secret" {
+		t.Errorf("sanitizeAuditArgs mutated input map in place: %#v", input)
 	}
 
 	if sanitizeAuditArgs(nil) != nil {
@@ -297,25 +306,26 @@ func TestSanitizeAuditArgs(t *testing.T) {
 
 func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 	withTempSecretsDir(t)
-	ch := newTestHandler(t, nil)
 
-	const secretVal = "postgres://user:super-secret-value@host/db"
+	handler := newTestHandler(t, nil)
+
+	const storedValue = "postgres://fixture-host:5432/appdb"
 
 	// 1. secrets set: raw value must not be logged in args or message.
 	setCmd := signTestCommand(t, "test-secret", "secrets", map[string]any{
 		"action":  "set",
 		"appName": "audit-test-app",
 		"key":     "DATABASE_URL",
-		"value":   secretVal,
+		"value":   storedValue,
 	}, "nonce-set")
 
-	setResp := ch.HandleCommand(setCmd, localSocketIdentity, true)
+	setResp := handler.HandleCommand(setCmd, localSocketIdentity, true)
 	if !setResp.Success {
 		t.Fatalf("secrets set failed: %+v", setResp)
 	}
 
-	raw, entries := readAuditEntries(t, ch.auditLogger.path)
-	if strings.Contains(string(raw), secretVal) {
+	raw, entries := readAuditEntries(t, handler.auditLogger.path)
+	if strings.Contains(string(raw), storedValue) {
 		t.Fatalf("audit log leaked secret value on secrets set: %s", string(raw))
 	}
 
@@ -341,13 +351,13 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"key":     "DATABASE_URL",
 	}, "nonce-get")
 
-	getResp := ch.HandleCommand(getCmd, localSocketIdentity, true)
-	if !getResp.Success || getResp.Message != secretVal {
+	getResp := handler.HandleCommand(getCmd, localSocketIdentity, true)
+	if !getResp.Success || getResp.Message != storedValue {
 		t.Fatalf("secrets get = %+v, want success with secret value", getResp)
 	}
 
-	raw, entries = readAuditEntries(t, ch.auditLogger.path)
-	if strings.Contains(string(raw), secretVal) {
+	raw, entries = readAuditEntries(t, handler.auditLogger.path)
+	if strings.Contains(string(raw), storedValue) {
 		t.Fatalf("audit log leaked secret value on secrets get: %s", string(raw))
 	}
 
@@ -362,12 +372,12 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"appName": "audit-test-app",
 	}, "nonce-list")
 
-	listResp := ch.HandleCommand(listCmd, localSocketIdentity, true)
+	listResp := handler.HandleCommand(listCmd, localSocketIdentity, true)
 	if !listResp.Success || listResp.Message != "DATABASE_URL" {
 		t.Fatalf("secrets list = %+v, want success with DATABASE_URL", listResp)
 	}
 
-	_, entries = readAuditEntries(t, ch.auditLogger.path)
+	_, entries = readAuditEntries(t, handler.auditLogger.path)
 
 	last = entries[len(entries)-1]
 	if last.ErrorDetails != "secret keys listed" {
@@ -381,12 +391,12 @@ func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
 		"key":     "DOES_NOT_EXIST",
 	}, "nonce-missing")
 
-	missingResp := ch.HandleCommand(missingCmd, localSocketIdentity, true)
+	missingResp := handler.HandleCommand(missingCmd, localSocketIdentity, true)
 	if missingResp.Success {
 		t.Fatalf("expected missing secret lookup to fail, got %+v", missingResp)
 	}
 
-	_, entries = readAuditEntries(t, ch.auditLogger.path)
+	_, entries = readAuditEntries(t, handler.auditLogger.path)
 
 	last = entries[len(entries)-1]
 	if last.Result != "false" || !strings.Contains(last.ErrorDetails, "not found") {

@@ -44,36 +44,36 @@ func TestVerifySignature_AcceptsValidRejectsInvalid(t *testing.T) {
 }
 
 func TestReplayGuard(t *testing.T) {
-	rg := NewReplayGuard(5 * time.Minute)
-	now := time.Now().Unix()
+	guard := NewReplayGuard(5 * time.Minute)
+	nowSec := time.Now().Unix()
 
-	err := rg.Check(now, "nonce-1")
+	err := guard.Check(nowSec, "nonce-1")
 	if err != nil {
 		t.Fatalf("first use of a fresh nonce should pass: %v", err)
 	}
 
-	err = rg.Check(now, "nonce-1")
+	err = guard.Check(nowSec, "nonce-1")
 	if err == nil {
 		t.Fatal("replayed nonce must be rejected")
 	}
 
-	err = rg.Check(now, "nonce-2")
+	err = guard.Check(nowSec, "nonce-2")
 	if err != nil {
 		t.Fatalf("a different fresh nonce should pass: %v", err)
 	}
 
 	// Freshness and presence checks.
-	err = rg.Check(time.Now().Add(-10*time.Minute).Unix(), "old")
+	err = guard.Check(time.Now().Add(-10*time.Minute).Unix(), "old")
 	if err == nil {
 		t.Fatal("stale timestamp must be rejected")
 	}
 
-	err = rg.Check(0, "x")
+	err = guard.Check(0, "x")
 	if err == nil {
 		t.Fatal("missing timestamp must be rejected")
 	}
 
-	err = rg.Check(now, "")
+	err = guard.Check(nowSec, "")
 	if err == nil {
 		t.Fatal("missing nonce must be rejected")
 	}
