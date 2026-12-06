@@ -207,7 +207,7 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 	}
 
 	for _, h := range res.Hyperdrive {
-		id, cfgHash, err := p.ensureHyperdriveWithHash(ctx, cfg, h)
+		id, cfgHash, err := p.ensureHyperdriveWithHash(ctx, cfg, &h)
 		if err != nil {
 			return fmt.Errorf("hyperdrive %q: %w", h.Name, err)
 		}
