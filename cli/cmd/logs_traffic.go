@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/traffic"
@@ -77,7 +76,7 @@ Examples:
   nextdeploy logs traffic --follow        # live, one labeled line per request
   nextdeploy logs traffic --json          # machine-readable (agents, MCP)`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runLogsTraffic(cmd, &flags)
+			return runLogsTraffic(cmd, &flags, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -94,7 +93,7 @@ Examples:
 	return cmd
 }
 
-func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags) error {
+func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags, deps remoteCommandDeps) error {
 	log := shared.PackageLogger(cmdTraffic, logsTrafficLoggerTag)
 
 	since, err := parseSince(flags.since)
@@ -111,8 +110,8 @@ func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags) error {
 		return exitWith(1)
 	}
 
-	er := applyEnvironmentOverride(cfg, flags.environment)
-	if er != nil {
+	err = applyEnvironmentOverride(cfg, flags.environment)
+	if err != nil {
 		log.Error("%v", err)
 
 		return exitWith(1)
@@ -143,12 +142,14 @@ func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags) error {
 		ctx = context.Background()
 	}
 
-	return logsTrafficRun(ctx, log, remote, flags)
+	return logsTrafficRun(ctx, log, remote, flags, deps)
 }
 
 // logsTrafficRun runs the remote traffic analysis over SSH and prints it.
-func logsTrafficRun(ctx context.Context, log *shared.Logger, remote string, flags *logsTrafficFlags) error {
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+func logsTrafficRun(
+	ctx context.Context, log *shared.Logger, remote string, flags *logsTrafficFlags, deps remoteCommandDeps,
+) error {
+	srv, err := deps.openSSH()
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -173,7 +174,7 @@ func logsTrafficRun(ctx context.Context, log *shared.Logger, remote string, flag
 		// The server formats live lines (or NDJSON with --json); stream as-is.
 		_, followErr := srv.ExecuteCommand(ctx, target, remote, os.Stdout)
 		if followErr != nil && ctx.Err() == nil {
-			explainTrafficError(log, err)
+			explainTrafficError(log, followErr)
 
 			return exitWith(1)
 		}

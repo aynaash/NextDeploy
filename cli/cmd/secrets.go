@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -71,7 +70,7 @@ func newSecretsCmd() *cobra.Command {
 // --environment value parsed for this invocation.
 func secretsActionRunE(action string, environment *string) func(*cobra.Command, []string) error {
 	return func(_ *cobra.Command, args []string) error {
-		return runSecretAction(action, args, *environment)
+		return runSecretAction(action, args, *environment, defaultRemoteCommandDeps())
 	}
 }
 
@@ -123,7 +122,7 @@ func newSecretsLoadCmd(environment *string) *cobra.Command {
 				filename = args[0]
 			}
 
-			return runSecretsLoad(filename, *environment)
+			return runSecretsLoad(filename, *environment, defaultRemoteCommandDeps())
 		},
 	}
 }
@@ -135,7 +134,7 @@ func newSecretsSyncCmd(environment *string) *cobra.Command {
 		Long: `Reads secrets from local allowlisted sources (Doppler if active via doppler run,
 .env, and secrets.files[]) and updates the remote target (Cloudflare Worker secrets or AWS Secrets Manager).`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runSecretsSync(*environment)
+			return runSecretsSync(*environment, defaultRemoteCommandDeps())
 		},
 	}
 }
@@ -161,7 +160,7 @@ KITTY_PID, WAYLAND_DISPLAY, GNOME_DESKTOP_SESSION_ID) to a Cloudflare
 Worker. Prints the diff and exits without changes by default — pass
 --apply to actually delete.`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runSecretsPrune(secretsPruneOptions{apply: apply, environment: *environment})
+			return runSecretsPrune(secretsPruneOptions{apply: apply, environment: *environment}, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -225,10 +224,11 @@ func secretsOpenStore(
 	ctx context.Context,
 	cfg *config.NextDeployConfig,
 	log *shared.Logger,
+	deps remoteCommandDeps,
 ) (secretsServerlessStore, error) {
 	providerName := secretsProviderName(cfg)
 
-	provider, err := serverless.New(providerName, false)
+	provider, err := deps.newProvider(providerName, false)
 	if err != nil {
 		log.Error("Failed to initialize serverless provider: %v", err)
 
@@ -277,7 +277,7 @@ func secretsLoadLocal(cfg *config.NextDeployConfig, log *shared.Logger) (map[str
 // The dry-run-by-default policy is intentional: deleting secrets is
 // destructive and the user should see exactly what will be removed
 // before authorizing it.
-func runSecretsPrune(opts secretsPruneOptions) error {
+func runSecretsPrune(opts secretsPruneOptions, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
 	cfg, err := secretsLoadConfig(opts.environment, log)
@@ -294,7 +294,7 @@ func runSecretsPrune(opts secretsPruneOptions) error {
 
 	ctx := context.Background()
 
-	store, err := secretsOpenStore(ctx, cfg, log)
+	store, err := secretsOpenStore(ctx, cfg, log, deps)
 	if err != nil {
 		return err
 	}
@@ -404,7 +404,7 @@ func diffPruneCandidates(remote, local map[string]string) []string {
 	return out
 }
 
-func runSecretAction(action string, args []string, environment string) error {
+func runSecretAction(action string, args []string, environment string, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
 	cfg, err := secretsLoadConfig(environment, log)
@@ -423,24 +423,26 @@ func runSecretAction(action string, args []string, environment string) error {
 
 	switch target {
 	case targetServerless:
-		return runServerlessSecretAction(action, args, cfg, log)
+		return runServerlessSecretAction(action, args, cfg, log, deps)
 	case targetVPS:
 		log.Info("Using Server Secrets (VPS NextDeploy Daemon)")
 
-		return runVPSSecretAction(action, args, appName, log)
+		return runVPSSecretAction(action, args, appName, log, deps)
 	default:
 		log.Warn("Unknown target_type '%s', attempting VPS fallback", target)
 
-		return runVPSSecretAction(action, args, appName, log)
+		return runVPSSecretAction(action, args, appName, log, deps)
 	}
 }
 
-func runServerlessSecretAction(action string, args []string, cfg *config.NextDeployConfig, log *shared.Logger) error {
+func runServerlessSecretAction(
+	action string, args []string, cfg *config.NextDeployConfig, log *shared.Logger, deps remoteCommandDeps,
+) error {
 	log.Info("Using Cloud Secrets (%s)", secretsStoreName(secretsProviderName(cfg)))
 
 	ctx := context.Background()
 
-	store, err := secretsOpenStore(ctx, cfg, log)
+	store, err := secretsOpenStore(ctx, cfg, log, deps)
 	if err != nil {
 		return err
 	}
@@ -550,7 +552,7 @@ func secretsDaemonSetCmd(appName, key string) string {
 
 // secretsCloseSSH closes the SSH connection. A failed close changes nothing
 // for the user, so it is only logged at debug level.
-func secretsCloseSSH(srv *server.ServerStruct, log *shared.Logger) {
+func secretsCloseSSH(srv sshDeploySession, log *shared.Logger) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("Failed to close SSH connection: %v", err)
@@ -558,14 +560,15 @@ func secretsCloseSSH(srv *server.ServerStruct, log *shared.Logger) {
 }
 
 // secretsConnectVPS opens the SSH connection and resolves the deployment
-// server. On failure it has already logged the error and returns exitWith(1);
-// on success the caller must close the connection with secretsCloseSSH.
-func secretsConnectVPS(log *shared.Logger) (*server.ServerStruct, string, error) {
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+// server, returning appName's store there. On failure it has already logged
+// the error and returns exitWith(1); on success the caller must close the
+// connection with secretsCloseSSH(store.srv, log).
+func secretsConnectVPS(log *shared.Logger, deps remoteCommandDeps, appName string) (secretsVPSStore, error) {
+	srv, err := deps.openSSH()
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
-		return nil, "", exitWith(1)
+		return secretsVPSStore{srv: nil, host: "", appName: appName}, exitWith(1)
 	}
 
 	deploymentServer, err := srv.GetDeploymentServer()
@@ -573,30 +576,30 @@ func secretsConnectVPS(log *shared.Logger) (*server.ServerStruct, string, error)
 		log.Error("Failed to get deployment server: %v", err)
 		secretsCloseSSH(srv, log)
 
-		return nil, "", exitWith(1)
+		return secretsVPSStore{srv: nil, host: "", appName: appName}, exitWith(1)
 	}
 
-	return srv, deploymentServer, nil
+	return secretsVPSStore{srv: srv, host: deploymentServer, appName: appName}, nil
 }
 
 // secretsVPSStore is one app's secret store in the VPS daemon.
 type secretsVPSStore struct {
-	srv     *server.ServerStruct
+	srv     sshDeploySession
 	host    string
 	appName string
 }
 
-func runVPSSecretAction(action string, args []string, appName string, log *shared.Logger) error {
-	srv, deploymentServer, err := secretsConnectVPS(log)
+func runVPSSecretAction(
+	action string, args []string, appName string, log *shared.Logger, deps remoteCommandDeps,
+) error {
+	store, err := secretsConnectVPS(log, deps, appName)
 	if err != nil {
 		return err
 	}
-	defer secretsCloseSSH(srv, log)
+	defer secretsCloseSSH(store.srv, log)
 
 	ctx, cancel := context.WithTimeout(context.Background(), secretsVPSActionTimeout)
 	defer cancel()
-
-	store := secretsVPSStore{srv: srv, host: deploymentServer, appName: appName}
 
 	switch action {
 	case secretsActionSet:
@@ -673,7 +676,7 @@ func (s secretsVPSStore) unset(ctx context.Context, keys []string, log *shared.L
 	}
 }
 
-func runSecretsLoad(filename, environment string) error {
+func runSecretsLoad(filename, environment string, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
 	// The path is the user's own CLI argument, read with the user's own
@@ -695,7 +698,7 @@ func runSecretsLoad(filename, environment string) error {
 
 	log.Info("Loading %d secrets from %s...", len(secrets), filename)
 
-	return runSecretAction(secretsActionSet, secrets, environment)
+	return runSecretAction(secretsActionSet, secrets, environment, deps)
 }
 
 // secretsParseEnvLines keeps the KEY=VALUE lines of a .env file, skipping
@@ -725,7 +728,7 @@ func secretsParseEnvLines(data string) []string {
 	return secrets
 }
 
-func runSecretsSync(environment string) error {
+func runSecretsSync(environment string, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
 	cfg, err := secretsLoadConfig(environment, log)
@@ -747,7 +750,7 @@ func runSecretsSync(environment string) error {
 	}
 
 	if target == targetVPS {
-		return secretsSyncVPS(cfg.App.Name, local, log)
+		return secretsSyncVPS(cfg.App.Name, local, log, deps)
 	}
 
 	if target != targetServerless {
@@ -756,17 +759,17 @@ func runSecretsSync(environment string) error {
 		return exitWith(1)
 	}
 
-	return secretsSyncServerless(cfg, local, log)
+	return secretsSyncServerless(cfg, local, log, deps)
 }
 
-func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger) error {
+func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger, deps remoteCommandDeps) error {
 	log.Info("Syncing %d secret(s) to VPS NextDeploy Daemon...", len(local))
 
-	srv, deploymentServer, err := secretsConnectVPS(log)
+	store, err := secretsConnectVPS(log, deps, appName)
 	if err != nil {
 		return err
 	}
-	defer secretsCloseSSH(srv, log)
+	defer secretsCloseSSH(store.srv, log)
 
 	ctx, cancel := context.WithTimeout(context.Background(), secretsVPSSyncTimeout)
 	defer cancel()
@@ -774,7 +777,7 @@ func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger)
 	for key, value := range local {
 		daemonCmd := secretsDaemonSetCmd(appName, key)
 
-		_, err = srv.ExecuteCommandWithStdin(ctx, deploymentServer, daemonCmd, strings.NewReader(value), nil)
+		_, err = store.srv.ExecuteCommandWithStdin(ctx, store.host, daemonCmd, strings.NewReader(value), nil)
 		if err != nil {
 			log.Error("Failed to set secret %s: %v", key, err)
 		} else {
@@ -787,10 +790,12 @@ func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger)
 	return nil
 }
 
-func secretsSyncServerless(cfg *config.NextDeployConfig, local map[string]string, log *shared.Logger) error {
+func secretsSyncServerless(
+	cfg *config.NextDeployConfig, local map[string]string, log *shared.Logger, deps remoteCommandDeps,
+) error {
 	ctx := context.Background()
 
-	store, err := secretsOpenStore(ctx, cfg, log)
+	store, err := secretsOpenStore(ctx, cfg, log, deps)
 	if err != nil {
 		return err
 	}

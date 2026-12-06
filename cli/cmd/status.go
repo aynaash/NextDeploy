@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -82,7 +81,7 @@ func newStatusCmd() *cobra.Command {
 		Long: "Queries the target provider (serverless or VPS daemon) for active PID, uptime, memory, " +
 			"routes, and health status.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runStatus(cmd.Context(), opts)
+			return runStatus(cmd.Context(), opts, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -95,7 +94,7 @@ func newStatusCmd() *cobra.Command {
 	return cmd
 }
 
-func runStatus(ctx context.Context, opts statusOptions) error {
+func runStatus(ctx context.Context, opts statusOptions, deps remoteCommandDeps) error {
 	log := shared.PackageLogger(cmdStatus, "📊 STATUS")
 
 	cfg, err := config.Load()
@@ -117,16 +116,22 @@ func runStatus(ctx context.Context, opts statusOptions) error {
 	// Cobra's Execute always sets the command context, so ctx is never nil here.
 	target := strings.ToLower(cfg.ResolveTargetType(""))
 	if target == targetServerless {
-		return statusServerless(ctx, log, cfg, opts)
+		return statusServerless(ctx, log, cfg, opts, deps)
 	}
 
-	return statusVPS(ctx, log, cfg, opts)
+	return statusVPS(ctx, log, cfg, opts, deps)
 }
 
-func statusVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig, opts statusOptions) error {
+func statusVPS(
+	ctx context.Context,
+	log *shared.Logger,
+	cfg *config.NextDeployConfig,
+	opts statusOptions,
+	deps remoteCommandDeps,
+) error {
 	appName := cfg.App.Name
 
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := deps.openSSH()
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -173,7 +178,7 @@ func statusVPS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployCo
 
 // statusCloseSSH closes the SSH session at the end of a VPS status query. A
 // close failure doesn't change the result, so it is only logged at debug level.
-func statusCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+func statusCloseSSH(log *shared.Logger, srv sshDeploySession) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("Failed to close SSH connection: %v", err)
@@ -253,6 +258,7 @@ func statusServerless(
 	log *shared.Logger,
 	cfg *config.NextDeployConfig,
 	opts statusOptions,
+	deps remoteCommandDeps,
 ) error {
 	if cfg.Serverless == nil {
 		log.Error("Target is 'serverless' but 'serverless' config block is missing.")
@@ -268,7 +274,7 @@ func statusServerless(
 	timeoutCtx, cancel := context.WithTimeout(ctx, statusQueryTimeout)
 	defer cancel()
 
-	resMap, err := statusFetchResources(timeoutCtx, log, cfg, providerName)
+	resMap, err := statusFetchResources(timeoutCtx, log, cfg, providerName, deps)
 	if err != nil {
 		return err
 	}
@@ -309,8 +315,9 @@ func statusFetchResources(
 	log *shared.Logger,
 	cfg *config.NextDeployConfig,
 	providerName string,
+	deps remoteCommandDeps,
 ) (*serverless.ServerlessResourceMap, error) {
-	provider, err := serverless.New(providerName, false)
+	provider, err := deps.newProvider(providerName, false)
 	if err != nil {
 		log.Error("Failed to initialize serverless provider: %v", err)
 
@@ -523,7 +530,13 @@ func probeEndpoint(ctx context.Context, rawURL string) probeResult {
 	if err != nil {
 		return probeResult{statusCode: 0, duration: duration, err: err}
 	}
-	defer resp.Body.Close()
+
+	// The status code has already arrived, so a failure to close the unread
+	// body can't change the probe result; it is only logged at debug level.
+	closeErr := resp.Body.Close()
+	if closeErr != nil {
+		shared.PackageLogger(cmdStatus, "📊 STATUS").Debug("close probe response body: %v", closeErr)
+	}
 
 	return probeResult{statusCode: resp.StatusCode, duration: duration, err: nil}
 }

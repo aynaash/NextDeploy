@@ -284,7 +284,12 @@ func runTraceResume(targetAgent string) error {
 		return exitWith(1)
 	}
 
-	modFiles, _ := agenttrace.GetGitModifiedFiles(traceProjectDir)
+	// Without git (or outside a repo) the prompt still goes out, just with no
+	// file list; say why on stderr so the prompt on stdout stays clean.
+	modFiles, gitErr := agenttrace.GetGitModifiedFiles(traceProjectDir)
+	if gitErr != nil {
+		fmt.Fprintf(os.Stderr, "%s Could not list modified files: %v\n", warning("!"), gitErr)
+	}
 
 	fmt.Printf("\n%s Ready to transfer to %s:\n\n", success("✓"), highlight(targetAgent))
 	fmt.Println("--- AGENT HANDOFF PROMPT ---")

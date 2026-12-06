@@ -48,7 +48,7 @@ Exit codes:
   1  unable to apply (auth, network, etc.)
   2  immutable drift detected — nothing applied`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runApply(opts)
+			return runApply(opts, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -59,7 +59,7 @@ Exit codes:
 	return cmd
 }
 
-func runApply(opts applyOptions) error {
+func runApply(opts applyOptions, deps remoteCommandDeps) error {
 	log := shared.PackageLogger(applyCmdName, "🛠️  APPLY")
 
 	cfg, err := applyLoadConfig(log, opts.environment)
@@ -74,10 +74,10 @@ func runApply(opts applyOptions) error {
 	}
 
 	ctx := context.Background()
-	provider := serverless.NewCloudflareProvider()
+	provider := deps.newCloudflare()
 
-	er := provider.Initialize(ctx, cfg)
-	if er != nil {
+	err = provider.Initialize(ctx, cfg)
+	if err != nil {
 		log.Error("Cloudflare initialize failed: %v", err)
 
 		return exitWith(1)
@@ -114,7 +114,7 @@ func runApply(opts applyOptions) error {
 // applyChanges provisions the planned resources. A failure caused by
 // immutable drift exits with applyExitDrift, any other failure with 1.
 func applyChanges(
-	ctx context.Context, log *shared.Logger, provider *serverless.CloudflareProvider, cfg *config.NextDeployConfig,
+	ctx context.Context, log *shared.Logger, provider cloudflareControlPlane, cfg *config.NextDeployConfig,
 ) error {
 	result, err := provider.Apply(ctx, cfg)
 	if err != nil {

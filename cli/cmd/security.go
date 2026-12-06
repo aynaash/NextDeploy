@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/hostsec"
@@ -62,7 +61,7 @@ yours, accept it with --accept.
 Exit codes: 0 no high/critical findings · 2 high · 3 critical (possible compromise).
 Run it from cron or CI to get alerted.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSecurityCheck(cmd, &opts)
+			return runSecurityCheck(cmd, &opts, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -75,7 +74,7 @@ Run it from cron or CI to get alerted.`,
 	return cmd
 }
 
-func runSecurityCheck(cmd *cobra.Command, opts *securityCheckOptions) error {
+func runSecurityCheck(cmd *cobra.Command, opts *securityCheckOptions, deps remoteCommandDeps) error {
 	log := shared.PackageLogger(cmdSecurity, "🛡  SECURITY")
 
 	cfg, err := config.Load()
@@ -108,7 +107,7 @@ func runSecurityCheck(cmd *cobra.Command, opts *securityCheckOptions) error {
 		remote += " --accept"
 	}
 
-	out, err := securityRunRemote(ctx, log, remote)
+	out, err := securityRunRemote(ctx, log, remote, deps)
 	if err != nil {
 		return err
 	}
@@ -133,8 +132,8 @@ func runSecurityCheck(cmd *cobra.Command, opts *securityCheckOptions) error {
 
 // securityRunRemote runs the remote security-check command on the deployment
 // server and returns its JSON report.
-func securityRunRemote(ctx context.Context, log *shared.Logger, remote string) (string, error) {
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+func securityRunRemote(ctx context.Context, log *shared.Logger, remote string, deps remoteCommandDeps) (string, error) {
+	srv, err := deps.openSSH()
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -165,7 +164,7 @@ func securityRunRemote(ctx context.Context, log *shared.Logger, remote string) (
 
 // securityCloseSSH closes the SSH connection once the check has its report.
 // The report is already in hand, so a close failure is only logged at debug level.
-func securityCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+func securityCloseSSH(log *shared.Logger, srv sshDeploySession) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("Failed to close SSH connection: %v", err)

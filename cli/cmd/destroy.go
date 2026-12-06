@@ -10,8 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
-	"github.com/aynaash/nextdeploy/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/shared"
 	"github.com/aynaash/nextdeploy/shared/config"
 )
@@ -67,7 +65,7 @@ func newDestroyCmd() *cobra.Command {
 			"for serverless it deletes the Worker and its R2 bucket. This is destructive and " +
 			"can erase data — guarded by deletion_protection and an interactive confirmation.",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runDestroy(&opts)
+			return runDestroy(&opts, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -80,7 +78,7 @@ func newDestroyCmd() *cobra.Command {
 	return cmd
 }
 
-func runDestroy(opts *destroyOptions) error {
+func runDestroy(opts *destroyOptions, deps remoteCommandDeps) error {
 	log := shared.PackageLogger(destroyCmdName, " DESTROY")
 	log.Info("Starting NextDeploy destruction process...")
 
@@ -119,7 +117,7 @@ func runDestroy(opts *destroyOptions) error {
 	}
 
 	appName := destroyAppName(log, cfg.App.Name)
-	if !destroyTarget(log, cfg, appName) {
+	if !destroyTarget(log, cfg, appName, deps) {
 		return exitWith(1)
 	}
 
@@ -131,12 +129,12 @@ func runDestroy(opts *destroyOptions) error {
 
 // destroyTarget runs the teardown for the configured target. It logs the
 // error and returns false on failure.
-func destroyTarget(log *shared.Logger, cfg *config.NextDeployConfig, appName string) bool {
+func destroyTarget(log *shared.Logger, cfg *config.NextDeployConfig, appName string, deps remoteCommandDeps) bool {
 	switch strings.ToLower(cfg.ResolveTargetType("")) {
 	case targetServerless:
-		return destroyServerless(log, cfg)
+		return destroyServerless(log, cfg, deps)
 	case targetVPS:
-		return destroyVPS(log, cfg, appName)
+		return destroyVPS(log, cfg, appName, deps)
 	default:
 		log.Error("Unknown or unsupported target_type: %s", cfg.TargetType)
 		log.Info("Supported types are: vps, serverless")
@@ -179,7 +177,7 @@ func destroyAppName(log *shared.Logger, cfgName string) string {
 
 // destroyServerless tears down the Worker/Lambda stack. It logs the error
 // and returns false on failure.
-func destroyServerless(log *shared.Logger, cfg *config.NextDeployConfig) bool {
+func destroyServerless(log *shared.Logger, cfg *config.NextDeployConfig, deps remoteCommandDeps) bool {
 	log.Info("Targeting SERVERLESS for destruction...")
 
 	if cfg.Serverless == nil {
@@ -188,15 +186,17 @@ func destroyServerless(log *shared.Logger, cfg *config.NextDeployConfig) bool {
 		return false
 	}
 
-	var provider serverless.Provider
-
 	switch cfg.Serverless.Provider {
-	case providerAWS:
-		provider = serverless.NewAWSProvider(false)
-	case providerCloudflare:
-		provider = serverless.NewCloudflareProvider()
+	case providerAWS, providerCloudflare:
 	default:
 		log.Error("Unsupported serverless provider: %s", cfg.Serverless.Provider)
+
+		return false
+	}
+
+	provider, err := deps.newProvider(cfg.Serverless.Provider, false)
+	if err != nil {
+		log.Error("Failed to initialize serverless provider: %v", err)
 
 		return false
 	}
@@ -204,7 +204,7 @@ func destroyServerless(log *shared.Logger, cfg *config.NextDeployConfig) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), destroyServerlessTimeout)
 	defer cancel()
 
-	err := provider.Initialize(ctx, cfg)
+	err = provider.Initialize(ctx, cfg)
 	if err != nil {
 		log.Error("Failed to initialize serverless provider: %v", err)
 
@@ -225,7 +225,7 @@ func destroyServerless(log *shared.Logger, cfg *config.NextDeployConfig) bool {
 
 // destroyVPS asks the daemon on the deployment server to remove the app. It
 // logs the error and returns false on failure.
-func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string) bool {
+func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string, deps remoteCommandDeps) bool {
 	if len(cfg.Servers) == 0 {
 		log.Error("TargetType is 'vps' but no servers are defined in config.")
 
@@ -234,7 +234,7 @@ func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string
 
 	log.Info("Targeting VPS for destruction of app: %s", appName)
 
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := deps.openSSH()
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -273,7 +273,7 @@ func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string
 
 // destroyCloseSSH closes the SSH connection once the daemon call is done. A
 // failure there can't undo the teardown, so it is only logged at debug level.
-func destroyCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+func destroyCloseSSH(log *shared.Logger, srv sshDeploySession) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("Closing SSH connection: %v", err)

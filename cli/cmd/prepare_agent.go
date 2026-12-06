@@ -6,7 +6,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/cli/internal/server"
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/palette"
 )
@@ -113,13 +112,18 @@ $SUDO /usr/local/bin/nextdeployd prepare ` + prepareArgs + `
 // running its prepare subcommand. Returns an error rather than exiting so the
 // caller owns the exit path.
 func runPrepareAgent(
-	ctx context.Context, serverName string, serverCfg *config.ServerConfig, out io.Writer, opts agentOptions,
+	ctx context.Context,
+	serverName string,
+	serverCfg *config.ServerConfig,
+	out io.Writer,
+	opts agentOptions,
+	openSSH func() (sshDeploySession, error),
 ) error {
 	prepareNoteWrite(palette.Amber.New().Fprintf(out,
 		"\n Preparing server: %s (%s) — agent mode, no Python/Ansible required\n\n",
 		serverName, serverCfg.Host))
 
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := openSSH()
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", serverName, err)
 	}
