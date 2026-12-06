@@ -4,6 +4,7 @@ package caddy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,26 @@ import (
 	"time"
 
 	"github.com/aynaash/nextdeploy/shared/nextcore"
+)
+
+const (
+	defaultAdminTimeout = 10 * time.Second
+	configFilePerm      = 0o600
+
+	formatJSON      = "json"
+	formatCaddyfile = "caddyfile"
+
+	headerContentType    = "Content-Type"
+	contentTypeJSON      = "application/json"
+	contentTypeCaddyfile = "text/caddyfile"
+)
+
+var (
+	errUnexpectedStatus  = errors.New("unexpected status code")
+	errUnsupportedFormat = errors.New("unsupported config format")
+	errApplyFailed       = errors.New("failed to apply config")
+	errValidateFailed    = errors.New("config validation failed")
+	errPatchFailed       = errors.New("failed to patch config")
 )
 
 // Manager talks to a running Caddy through its admin API and reads and
@@ -28,7 +49,7 @@ func New(adminAPI string) *Manager {
 	return &Manager{
 		adminAPI: strings.TrimSuffix(adminAPI, "/"),
 		client: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: defaultAdminTimeout,
 		},
 	}
 }
@@ -46,8 +67,14 @@ type Config struct {
 //
 // distDir is not used: hashed assets are served from the app's shared_static
 // directory, which the daemon fills from each release's <distDir>/static.
-// It stays in the signature so callers don't change.
-func GenerateCaddyfile(appName, domain, outputMode string, port int, appDir string, features *nextcore.DetectedFeatures, distDir, exportDir string, sidecarPorts ...int) string {
+// It stays in the signature so callers don't change, as does appName (the
+// first parameter), which the fragment no longer needs either.
+//
+//nolint:revive // argument-limit: exported signature shared by cli/cmd/ship.go and the daemon's caddy_manager.go.
+func GenerateCaddyfile(
+	_, domain, outputMode string, port int, appDir string, features *nextcore.DetectedFeatures,
+	_, exportDir string, sidecarPorts ...int,
+) string {
 	if exportDir == "" {
 		exportDir = "out"
 	}
@@ -144,7 +171,8 @@ func siteHeaders(features *nextcore.DetectedFeatures) string {
 		X-Frame-Options "SAMEORIGIN"
 		X-XSS-Protection "1; mode=block"
 		Referrer-Policy "strict-origin-when-cross-origin"
-		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), `+
+		`magnetometer=(), microphone=(), payment=(), usb=()"
 		X-Permitted-Cross-Domain-Policies "none"
 		Content-Security-Policy "%s"
 	}
@@ -174,24 +202,33 @@ func siteAddresses(domain string) string {
 		sDomain = "localhost"
 	}
 
-	domainList := sDomain
-	if after, ok := strings.CutPrefix(sDomain, "www."); ok {
-		root := after
-		domainList = fmt.Sprintf("%s, %s", sDomain, root)
-	} else if !strings.Contains(sDomain, "localhost") && !strings.Contains(sDomain, "127.0.0.1") && !strings.Contains(sDomain, "::1") {
-		domainList = fmt.Sprintf("%s, www.%s", sDomain, sDomain)
+	if apex, isWWW := strings.CutPrefix(sDomain, "www."); isWWW {
+		return fmt.Sprintf("%s, %s", sDomain, apex)
 	}
 
-	return domainList
+	if isLocalAddress(sDomain) {
+		return sDomain
+	}
+
+	return fmt.Sprintf("%s, www.%s", sDomain, sDomain)
+}
+
+// isLocalAddress reports whether domain names this machine, which gets no
+// www twin.
+func isLocalAddress(domain string) bool {
+	return strings.Contains(domain, "localhost") || strings.Contains(domain, "127.0.0.1") ||
+		strings.Contains(domain, "::1")
 }
 
 // upstreamDirective proxies to Node on port. When a sidecar port is given,
 // the sidecar is tried first and Node takes over whenever the sidecar's
 // health check fails.
 func upstreamDirective(port int, sidecarPorts ...int) string {
-	upstream := fmt.Sprintf("reverse_proxy localhost:%d", port)
-	if len(sidecarPorts) > 0 && sidecarPorts[0] > 0 {
-		upstream = fmt.Sprintf(`reverse_proxy localhost:%d localhost:%d {
+	if len(sidecarPorts) == 0 || sidecarPorts[0] <= 0 {
+		return "reverse_proxy " + localUpstream(port)
+	}
+
+	return "reverse_proxy " + localUpstream(sidecarPorts[0]) + " " + localUpstream(port) + ` {
 			lb_policy first
 			health_uri /_nextdeploy/sidecar-healthz
 			health_interval 10s
@@ -199,10 +236,12 @@ func upstreamDirective(port int, sidecarPorts ...int) string {
 			health_status 2xx
 			max_fails 1
 			fail_duration 5s
-			unhealthy_status 5xx`, sidecarPorts[0], port)
-	}
+			unhealthy_status 5xx`
+}
 
-	return upstream
+// localUpstream is the dial address of a process on this machine.
+func localUpstream(port int) string {
+	return fmt.Sprintf("localhost:%d", port)
 }
 
 // GetConfig fetches the running config as JSON.
@@ -212,109 +251,47 @@ func (cm *Manager) GetConfig(ctx context.Context) (*Config, error) {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// #nosec G704
-	resp, err := cm.client.Do(req)
+	status, body, err := cm.adminCall(req, "failed to get config")
 	if err != nil {
-		return nil, fmt.Errorf("failed to get config: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return nil, err
 	}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%w: %d", errUnexpectedStatus, status)
 	}
 
 	return &Config{
 		Content: string(body),
-		Format:  "json",
+		Format:  formatJSON,
 	}, nil
 }
 
 // ApplyConfig replaces the running config. A caddyfile is sent to /load,
 // JSON to /config/.
 func (cm *Manager) ApplyConfig(ctx context.Context, config *Config) error {
-	var (
-		url  string
-		body io.Reader
-	)
-
-	switch config.Format {
-	case "json":
-		url = cm.adminAPI + "/config/"
-		body = strings.NewReader(config.Content)
-	case "caddyfile":
-		url = cm.adminAPI + "/load"
-		body = strings.NewReader(config.Content)
-	default:
-		return fmt.Errorf("unsupported config format: %s", config.Format)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, body)
+	endpoint, contentType, err := formatRoute(config.Format, "/config/", "/load")
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return err
 	}
 
-	if config.Format == "caddyfile" {
-		req.Header.Set("Content-Type", "text/caddyfile")
-	} else {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	// #nosec G704
-	resp, err := cm.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to apply config: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		errorBody, _ := io.ReadAll(resp.Body)
-
-		return fmt.Errorf("failed to apply config (status %d): %s", resp.StatusCode, string(errorBody))
-	}
-
-	return nil
+	return cm.sendConfig(ctx, &configRequest{
+		method: http.MethodPut, endpoint: endpoint, contentType: contentType, content: config.Content,
+		action: "failed to apply config", rejected: errApplyFailed,
+	})
 }
 
 // ValidateConfig asks Caddy to check config. A caddyfile goes to /adapt.
 // JSON goes to /load, so a valid JSON config is also applied.
 func (cm *Manager) ValidateConfig(ctx context.Context, config *Config) error {
-	var endpoint, contentType string
-
-	switch config.Format {
-	case "caddyfile":
-		endpoint, contentType = "/adapt", "text/caddyfile"
-	case "json":
-		endpoint, contentType = "/load", "application/json"
-	default:
-		return fmt.Errorf("unsupported config format: %s", config.Format)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cm.adminAPI+endpoint, strings.NewReader(config.Content))
+	endpoint, contentType, err := formatRoute(config.Format, "/load", "/adapt")
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return err
 	}
 
-	req.Header.Set("Content-Type", contentType)
-
-	// #nosec G704
-	resp, err := cm.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to validate config: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		errorBody, _ := io.ReadAll(resp.Body)
-
-		return fmt.Errorf("config validation failed (status %d): %s", resp.StatusCode, string(errorBody))
-	}
-
-	return nil
+	return cm.sendConfig(ctx, &configRequest{
+		method: http.MethodPost, endpoint: endpoint, contentType: contentType, content: config.Content,
+		action: "failed to validate config", rejected: errValidateFailed,
+	})
 }
 
 // PatchConfig sends config as JSON to PATCH the admin API at path.
@@ -324,41 +301,36 @@ func (cm *Manager) PatchConfig(ctx context.Context, path string, config any) err
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, cm.adminAPI+path, strings.NewReader(string(jsonData)))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+	return cm.sendConfig(ctx, &configRequest{
+		method: http.MethodPatch, endpoint: path, contentType: contentTypeJSON, content: string(jsonData),
+		action: "failed to patch config", rejected: errPatchFailed,
+	})
+}
+
+// formatRoute picks the admin endpoint and Content-Type for a config format.
+func formatRoute(format, jsonEndpoint, caddyfileEndpoint string) (endpoint, contentType string, err error) {
+	switch format {
+	case formatJSON:
+		return jsonEndpoint, contentTypeJSON, nil
+	case formatCaddyfile:
+		return caddyfileEndpoint, contentTypeCaddyfile, nil
+	default:
+		return "", "", fmt.Errorf("%w: %s", errUnsupportedFormat, format)
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-
-	// #nosec G704
-	resp, err := cm.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to patch config: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		errorBody, _ := io.ReadAll(resp.Body)
-
-		return fmt.Errorf("failed to patch config (status %d): %s", resp.StatusCode, string(errorBody))
-	}
-
-	return nil
 }
 
 // LoadConfig reads a config file. Files ending in .json are JSON; anything
 // else is treated as a Caddyfile.
-func (cm *Manager) LoadConfig(filePath string) (*Config, error) {
+func (*Manager) LoadConfig(filePath string) (*Config, error) {
 	// #nosec G304
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	format := "caddyfile"
+	format := formatCaddyfile
 	if strings.HasSuffix(filePath, ".json") {
-		format = "json"
+		format = formatJSON
 	}
 
 	return &Config{
@@ -368,12 +340,75 @@ func (cm *Manager) LoadConfig(filePath string) (*Config, error) {
 }
 
 // SaveConfig writes config to filePath atomically (temp file, then rename).
-func (cm *Manager) SaveConfig(config *Config, filePath string) error {
+func (*Manager) SaveConfig(config *Config, filePath string) error {
 	tmp := filePath + ".tmp"
-	err := os.WriteFile(tmp, []byte(config.Content), 0o600)
+
+	err := os.WriteFile(tmp, []byte(config.Content), configFilePerm)
+	if err != nil {
+		return fmt.Errorf("write config %s: %w", tmp, err)
+	}
+
+	err = os.Rename(tmp, filePath)
+	if err != nil {
+		return fmt.Errorf("move config into place at %s: %w", filePath, err)
+	}
+
+	return nil
+}
+
+// configRequest describes one config upload to the admin API.
+type configRequest struct {
+	method      string
+	endpoint    string
+	contentType string
+	content     string
+	action      string // Prefix for transport failures, e.g. "failed to apply config".
+	rejected    error  // Sentinel for a non-200 answer.
+}
+
+// sendConfig sends a config to the admin API. A transport failure is reported
+// as "<action>: <err>"; a non-200 answer as "<rejected> (status N): <body>".
+func (cm *Manager) sendConfig(ctx context.Context, cfgReq *configRequest) error {
+	req, err := http.NewRequestWithContext(ctx, cfgReq.method, cm.adminAPI+cfgReq.endpoint,
+		strings.NewReader(cfgReq.content))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set(headerContentType, cfgReq.contentType)
+
+	status, body, err := cm.adminCall(req, cfgReq.action)
 	if err != nil {
 		return err
 	}
 
-	return os.Rename(tmp, filePath)
+	if status != http.StatusOK {
+		return fmt.Errorf("%w (status %d): %s", cfgReq.rejected, status, string(body))
+	}
+
+	return nil
+}
+
+// adminCall performs req against the admin API and returns the status code
+// and full body. A transport failure is wrapped with action (e.g. "failed to
+// apply config"); a failure to read or close the body is reported too.
+func (cm *Manager) adminCall(req *http.Request, action string) (status int, body []byte, err error) {
+	resp, err := cm.client.Do(req) // #nosec G704 -- the admin API URL comes from the operator's config.
+	if err != nil {
+		return 0, nil, fmt.Errorf("%s: %w", action, err)
+	}
+
+	defer func() {
+		closeErr := resp.Body.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close response body: %w", closeErr))
+		}
+	}()
+
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	return resp.StatusCode, body, nil
 }
