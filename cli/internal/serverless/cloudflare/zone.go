@@ -11,6 +11,12 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/dns"
 )
 
+var (
+	errZoneSettingsZoneRequired = errors.New("zone_settings: zone is required")
+	errZoneSettingsAutoMinTTL   = errors.New(
+		"zone_settings: min_ttl=1 (auto) is not a valid floor; pick an explicit seconds value")
+)
+
 // ensureZoneSettings applies zone-level overrides for cutover scenarios.
 // Currently supports MinTTL: lowers the TTL of every DNS record in the zone
 // whose current TTL exceeds MinTTL.
@@ -23,63 +29,95 @@ import (
 // Because this affects records NOT declared in resources.dns, it's a blunt
 // instrument; reserve for cutover prep where you want every record in the
 // zone to drop to the same low TTL.
-func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CFZoneSettings) error {
-	if s.Zone == "" {
-		return errors.New("zone_settings: zone is required")
+func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, settings config.CFZoneSettings) error {
+	if settings.Zone == "" {
+		return errZoneSettingsZoneRequired
 	}
 
-	if s.MinTTL <= 0 {
+	if settings.MinTTL <= 0 {
 		// nothing to do — settings block exists but no overrides set.
 		return nil
 	}
 
-	if s.MinTTL == 1 {
-		return errors.New("zone_settings: min_ttl=1 (auto) is not a valid floor; pick an explicit seconds value")
+	if settings.MinTTL == dnsAutoTTL {
+		return errZoneSettingsAutoMinTTL
 	}
 
-	zoneID, err := p.getZoneID(ctx, s.Zone)
+	zoneID, err := p.getZoneID(ctx, settings.Zone)
 	if err != nil {
-		return fmt.Errorf("zone_settings %q: resolve zone: %w", s.Zone, err)
+		return fmt.Errorf("zone_settings %q: resolve zone: %w", settings.Zone, err)
 	}
 
-	target := dns.TTL(s.MinTTL)
+	lowered, err := p.lowerZoneRecordTTLs(ctx, zoneID, &settings)
+	if err != nil {
+		return err
+	}
+
+	p.log.Info("Zone TTL pass complete: %s lowered %d record(s) to %ds", settings.Zone, lowered, settings.MinTTL)
+
+	return nil
+}
+
+// lowerZoneRecordTTLs walks every record in the zone and lowers the TTL of
+// those above settings.MinTTL (skipping CF-automatic TTLs). Returns how many
+// records were edited.
+func (p *CloudflareProvider) lowerZoneRecordTTLs(
+	ctx context.Context, zoneID string, settings *config.CFZoneSettings,
+) (int, error) {
+	target := dns.TTL(settings.MinTTL)
 	lowered := 0
 
 	iter := p.cf.DNS.Records.ListAutoPaging(ctx, dns.RecordListParams{
 		ZoneID: cloudflare.F(zoneID),
 	})
 	for iter.Next() {
-		r := iter.Current()
-		if r.TTL <= target || r.TTL == 1 {
+		record := iter.Current()
+		if record.TTL <= target || record.TTL == dnsAutoTTL {
 			continue
 		}
 
-		editBody, ok := zoneTTLEditBody(&r, s.MinTTL)
-		if !ok {
-			p.log.Info("zone_settings: skipping %s %s (type not supported by TTL override)", r.Type, r.Name)
-
-			continue
+		edited, err := p.lowerZoneRecordTTL(ctx, zoneID, &record, settings)
+		if err != nil {
+			return lowered, err
 		}
 
-		if _, err := p.cf.DNS.Records.Edit(ctx, r.ID, dns.RecordEditParams{
-			ZoneID: cloudflare.F(zoneID),
-			Body:   editBody,
-		}); err != nil {
-			return fmt.Errorf("zone_settings %q: lower TTL for %s %s: %w", s.Zone, r.Type, r.Name, err)
+		if edited {
+			lowered++
 		}
-
-		p.log.Info("Zone TTL lowered: %s %s %d → %d", r.Type, r.Name, int(r.TTL), s.MinTTL)
-
-		lowered++
 	}
 
-	if err := iter.Err(); err != nil {
-		return fmt.Errorf("zone_settings %q: list records: %w", s.Zone, err)
+	err := iter.Err()
+	if err != nil {
+		return lowered, fmt.Errorf("zone_settings %q: list records: %w", settings.Zone, err)
 	}
 
-	p.log.Info("Zone TTL pass complete: %s lowered %d record(s) to %ds", s.Zone, lowered, s.MinTTL)
+	return lowered, nil
+}
 
-	return nil
+// lowerZoneRecordTTL edits one record down to settings.MinTTL. Returns false
+// (and no error) for record types the TTL override cannot round-trip.
+func (p *CloudflareProvider) lowerZoneRecordTTL(
+	ctx context.Context, zoneID string, record *dns.RecordResponse, settings *config.CFZoneSettings,
+) (bool, error) {
+	editBody, ok := zoneTTLEditBody(record, settings.MinTTL)
+	if !ok {
+		p.log.Info("zone_settings: skipping %s %s (type not supported by TTL override)", record.Type, record.Name)
+
+		return false, nil
+	}
+
+	_, err := p.cf.DNS.Records.Edit(ctx, record.ID, dns.RecordEditParams{
+		ZoneID: cloudflare.F(zoneID),
+		Body:   editBody,
+	})
+	if err != nil {
+		return false, fmt.Errorf("zone_settings %q: lower TTL for %s %s: %w",
+			settings.Zone, record.Type, record.Name, err)
+	}
+
+	p.log.Info("Zone TTL lowered: %s %s %d → %d", record.Type, record.Name, int(record.TTL), settings.MinTTL)
+
+	return true, nil
 }
 
 // zoneTTLEditBody builds the edit body that lowers one existing record's TTL
@@ -89,19 +127,22 @@ func (p *CloudflareProvider) ensureZoneSettings(ctx context.Context, s config.CF
 // MX must carry the record's own priority: the shared body builder defaults
 // MX priority to 10, so the TTL pass used to reset every MX record in the zone
 // to priority 10 and destroy the mail failover order.
-func zoneTTLEditBody(r *dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUnion, bool) {
+//
+//nolint:ireturn // returns the SDK's sealed edit-body union; the concrete type depends on the record type.
+func zoneTTLEditBody(record *dns.RecordResponse, ttl int) (dns.RecordEditParamsBodyUnion, bool) {
 	var priority *int
 
-	switch string(r.Type) {
-	case "A", "AAAA", "CNAME", "TXT", "NS":
-	case "MX":
-		prio := int(r.Priority)
+	switch string(record.Type) {
+	case dnsRecTypeA, dnsRecTypeAAAA, dnsRecTypeCNAME, dnsRecTypeTXT, dnsRecTypeNS:
+	case dnsRecTypeMX:
+		prio := int(record.Priority)
 		priority = &prio
 	default:
 		return nil, false
 	}
 
-	_, editBody, err := buildDNSRecordBodyWithPriority(r.Name, string(r.Type), r.Content, ttl, r.Proxied, priority)
+	_, editBody, err := buildDNSRecordBodyWithPriority(record.Name, string(record.Type), record.Content, ttl,
+		record.Proxied, priority)
 	if err != nil {
 		return nil, false
 	}

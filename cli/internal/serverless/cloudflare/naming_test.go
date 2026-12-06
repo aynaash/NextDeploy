@@ -79,12 +79,14 @@ func TestCloudflareNames_EnvironmentsAreDisjoint(t *testing.T) {
 // The exported helpers must agree with what the provider actually deploys —
 // the preview URL is composed from them.
 func TestCloudflareWorkerName_MatchesProvider(t *testing.T) {
-	p := &CloudflareProvider{environment: "pr-7"}
-	if got, want := p.workerName("myapp"), CloudflareWorkerName("myapp", "pr-7"); got != want {
+	provider := new(CloudflareProvider)
+	provider.environment = "pr-7"
+
+	if got, want := provider.workerName("myapp"), CloudflareWorkerName("myapp", "pr-7"); got != want {
 		t.Errorf("provider workerName = %q, exported = %q", got, want)
 	}
 
-	if got, want := p.bucketNameFromApp("myapp"), CloudflareAssetBucketName("myapp", "pr-7"); got != want {
+	if got, want := provider.bucketNameFromApp("myapp"), CloudflareAssetBucketName("myapp", "pr-7"); got != want {
 		t.Errorf("provider bucketName = %q, exported = %q", got, want)
 	}
 }
@@ -128,7 +130,8 @@ func TestFindDeploymentByCommit(t *testing.T) {
 		t.Fatalf("got (%v, %v), want d-old", got, err)
 	}
 
-	if _, err := findDeploymentByCommit(deps, "deadbeef"); err == nil {
+	_, err = findDeploymentByCommit(deps, "deadbeef")
+	if err == nil {
 		t.Fatal("expected error for unknown commit")
 	}
 }
