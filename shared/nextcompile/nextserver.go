@@ -601,18 +601,7 @@ func EmitNextServerEntry(outDir string, extensions ...string) (string, error) {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
 
-	var extLines strings.Builder
-
-	for _, ext := range extensions {
-		ext = strings.TrimSpace(ext)
-		if ext == "" {
-			continue
-		}
-
-		fmt.Fprintf(&extLines, "export * from %s;\n", jsStringLiteral(filepath.ToSlash(ext)))
-	}
-
-	content := fmt.Sprintf(nextServerEntryTemplate, extLines.String())
+	content := fmt.Sprintf(nextServerEntryTemplate, workerExtensionExports(extensions))
 
 	path := filepath.Join(dir, "worker_entry.mjs")
 

@@ -136,7 +136,8 @@ export default {
     if (!res.ok) {
       if (typeof batch.retryAll === "function") batch.retryAll();
       const body = await res.text().catch(() => "");
-      throw new Error("Queue handler /api/queue/" + (batch.queue || "") + " failed (" + res.status + "): " + body.slice(0, 200));
+      throw new Error("Queue handler /api/queue/" + (batch.queue || "") +` +
+	` " failed (" + res.status + "): " + body.slice(0, 200));
     }
     const ct = res.headers.get("content-type") || "";
     if (ct.includes("application/json")) {
@@ -161,11 +162,28 @@ export default {
 // together. The output path is what the adapter feeds to esbuild.
 func EmitWorkerEntry(outDir string, extensions ...string) (string, error) {
 	dir := filepath.Join(outDir, "_nextdeploy")
-	err := os.MkdirAll(dir, 0o750)
+
+	err := os.MkdirAll(dir, compiledArtifactDirPerm)
 	if err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
 
+	content := fmt.Sprintf(entryTemplate, workerExtensionExports(extensions))
+
+	path := filepath.Join(dir, "worker_entry.mjs")
+
+	err = os.WriteFile(path, []byte(content), compiledArtifactFilePerm)
+	if err != nil {
+		return "", fmt.Errorf("write worker_entry.mjs: %w", err)
+	}
+
+	return path, nil
+}
+
+// workerExtensionExports renders one `export * from "<path>";` line per
+// non-blank extension path, so Cloudflare sees the user's Durable Object,
+// Workflow and RPC classes as exports of the Worker entrypoint.
+func workerExtensionExports(extensions []string) string {
 	var extLines strings.Builder
 
 	for _, ext := range extensions {
@@ -177,13 +195,5 @@ func EmitWorkerEntry(outDir string, extensions ...string) (string, error) {
 		fmt.Fprintf(&extLines, "export * from %s;\n", jsStringLiteral(filepath.ToSlash(ext)))
 	}
 
-	content := fmt.Sprintf(entryTemplate, extLines.String())
-
-	path := filepath.Join(dir, "worker_entry.mjs")
-	err = os.WriteFile(path, []byte(content), 0o640)
-	if err != nil {
-		return "", fmt.Errorf("write worker_entry.mjs: %w", err)
-	}
-
-	return path, nil
+	return extLines.String()
 }
