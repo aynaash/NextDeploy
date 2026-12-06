@@ -65,7 +65,7 @@ func TestValidateServerConfig_ErrorText(t *testing.T) {
 			srv.Username = test.username
 			srv.KeyPath = test.keyPath
 
-			err := ValidateServerConfig(*srv)
+			err := ValidateServerConfig(srv)
 			if err == nil {
 				t.Fatalf("want error %q, got nil", test.want)
 			}
