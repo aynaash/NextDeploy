@@ -1116,7 +1116,7 @@
       "wrapcheck": 25,
       "wsl_v5": 122
     },
-    "shared/utils": {
+    "shared/releasepack": {
       "cyclop": 2,
       "err113": 1,
       "errcheck": 13,
