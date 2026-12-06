@@ -46,6 +46,14 @@ type Report struct {
 	Results []Result
 }
 
+// Tally counts a run's results by status.
+type Tally struct {
+	OK      int
+	Skipped int
+	Warned  int
+	Failed  int
+}
+
 // Failed reports whether any required step failed.
 func (r *Report) Failed() bool {
 	for _, res := range r.Results {
@@ -58,44 +66,95 @@ func (r *Report) Failed() bool {
 }
 
 // Counts summarizes the run for a one-line ending.
-func (r *Report) Counts() (ok, skipped, warned, failed int) {
+func (r *Report) Counts() Tally {
+	var tally Tally
+
 	for _, res := range r.Results {
 		switch res.Status {
 		case StatusOK:
-			ok++
+			tally.OK++
 		case StatusSkipped:
-			skipped++
+			tally.Skipped++
 		case StatusWarned:
-			warned++
+			tally.Warned++
 		case StatusFailed:
-			failed++
+			tally.Failed++
+		default:
+			// An unknown status is not counted, matching Summary, which does
+			// not print it.
 		}
 	}
 
-	return ok, skipped, warned, failed
+	return tally
 }
 
 // Summary renders the run as a human-readable block.
 func (r *Report) Summary() string {
-	var b strings.Builder
+	var builder strings.Builder
 
 	for _, res := range r.Results {
-		switch res.Status {
-		case StatusSkipped:
-			fmt.Fprintf(&b, "  [skip] %s (already satisfied)\n", res.Name)
-		case StatusOK:
-			fmt.Fprintf(&b, "  [ ok ] %s\n", res.Name)
-		case StatusWarned:
-			fmt.Fprintf(&b, "  [warn] %s: %v\n", res.Name, res.Err)
-		case StatusFailed:
-			fmt.Fprintf(&b, "  [FAIL] %s: %v\n", res.Name, res.Err)
-		}
+		builder.WriteString(summaryLine(res))
 	}
 
-	ok, skipped, warned, failed := r.Counts()
-	fmt.Fprintf(&b, "\n%d applied, %d already satisfied, %d warnings, %d failed\n", ok, skipped, warned, failed)
+	tally := r.Counts()
+	fmt.Fprintf(&builder, "\n%d applied, %d already satisfied, %d warnings, %d failed\n",
+		tally.OK, tally.Skipped, tally.Warned, tally.Failed)
 
-	return b.String()
+	return builder.String()
+}
+
+// summaryLine renders one result for Summary, or "" for an unknown status.
+func summaryLine(res Result) string {
+	switch res.Status {
+	case StatusSkipped:
+		return fmt.Sprintf("  [skip] %s (already satisfied)\n", res.Name)
+	case StatusOK:
+		return fmt.Sprintf("  [ ok ] %s\n", res.Name)
+	case StatusWarned:
+		return fmt.Sprintf("  [warn] %s: %v\n", res.Name, res.Err)
+	case StatusFailed:
+		return fmt.Sprintf("  [FAIL] %s: %v\n", res.Name, res.Err)
+	default:
+		return ""
+	}
+}
+
+// progress writes the live per-step lines. Output is best-effort: a broken
+// stdout must not abort provisioning halfway through (a half-provisioned host
+// is worse than a quiet one), so the first write error only stops further
+// writes and the run carries on. The Report still records every outcome.
+type progress struct {
+	out io.Writer
+	err error
+}
+
+func newProgress(out io.Writer) *progress {
+	return &progress{out: out, err: nil}
+}
+
+func (p *progress) printf(format string, args ...any) {
+	if p.err != nil {
+		return
+	}
+
+	_, p.err = fmt.Fprintf(p.out, format, args...)
+}
+
+func (p *progress) print(text string) {
+	if p.err != nil {
+		return
+	}
+
+	_, p.err = io.WriteString(p.out, text)
+}
+
+// failureTag is the live-progress label for a failed step.
+func failureTag(status Status) string {
+	if status == StatusWarned {
+		return "warn"
+	}
+
+	return "FAIL"
 }
 
 // RunSteps executes steps in order, skipping satisfied ones and stopping at the
@@ -105,39 +164,45 @@ func (r *Report) Summary() string {
 // earlier ones landed (the app user must exist before its directories are
 // chowned), so pressing on would turn one clear error into a cascade of
 // confusing ones.
-func RunSteps(h Host, steps []Step, out io.Writer) *Report {
-	report := &Report{}
+func RunSteps(host Host, steps []Step, out io.Writer) *Report {
+	report := &Report{Results: nil}
+	live := newProgress(out)
 
-	for _, s := range steps {
-		if s.Done != nil && s.Done(h) {
-			report.Results = append(report.Results, Result{Name: s.Name, Status: StatusSkipped})
-			fmt.Fprintf(out, "  [skip] %s\n", s.Name)
+	for _, step := range steps {
+		res := runStep(host, step, live)
+		report.Results = append(report.Results, res)
 
-			continue
+		if res.Status == StatusFailed {
+			return report
 		}
-
-		fmt.Fprintf(out, "  [ .. ] %s\n", s.Name)
-
-		err := s.Apply(h)
-		if err != nil {
-			status := StatusFailed
-			if s.Optional {
-				status = StatusWarned
-			}
-
-			report.Results = append(report.Results, Result{Name: s.Name, Status: status, Err: err})
-			fmt.Fprintf(out, "  [%s] %s: %v\n", map[Status]string{StatusFailed: "FAIL", StatusWarned: "warn"}[status], s.Name, err)
-
-			if status == StatusFailed {
-				return report
-			}
-
-			continue
-		}
-
-		report.Results = append(report.Results, Result{Name: s.Name, Status: StatusOK})
-		fmt.Fprintf(out, "  [ ok ] %s\n", s.Name)
 	}
 
 	return report
+}
+
+// runStep runs one step and reports what happened to it.
+func runStep(host Host, step Step, live *progress) Result {
+	if step.Done != nil && step.Done(host) {
+		live.printf("  [skip] %s\n", step.Name)
+
+		return Result{Name: step.Name, Status: StatusSkipped, Err: nil}
+	}
+
+	live.printf("  [ .. ] %s\n", step.Name)
+
+	err := step.Apply(host)
+	if err != nil {
+		status := StatusFailed
+		if step.Optional {
+			status = StatusWarned
+		}
+
+		live.printf("  [%s] %s: %v\n", failureTag(status), step.Name, err)
+
+		return Result{Name: step.Name, Status: status, Err: err}
+	}
+
+	live.printf("  [ ok ] %s\n", step.Name)
+
+	return Result{Name: step.Name, Status: StatusOK, Err: nil}
 }

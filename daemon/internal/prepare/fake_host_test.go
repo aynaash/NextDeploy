@@ -1,10 +1,26 @@
 package prepare
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
+
+var (
+	// errFakeNoFile / errFakeNoPath are what the fake reports for paths it
+	// doesn't have.
+	errFakeNoFile = errors.New("no such file")
+	errFakeNoPath = errors.New("chown: no such path")
+	// errInjected is a command failure a test injects through failCmd.
+	errInjected = errors.New("injected failure")
+)
+
+// defaultOptions is a full run: nothing skipped.
+func defaultOptions() Options {
+	return Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false}
+}
 
 // fakeHost is an in-memory Host. It exists so the whole provisioning plan can
 // be exercised without a machine — which is the point of moving provisioning
@@ -27,7 +43,7 @@ type fakeHost struct {
 	outputs map[string]string
 	// onRun lets a test mutate host state as a side effect of a command,
 	// modeling what a real installer would do.
-	onRun func(h *fakeHost, cmd string)
+	onRun func(host *fakeHost, cmd string)
 }
 
 func newFakeHost() *fakeHost {
@@ -39,44 +55,108 @@ func newFakeHost() *fakeHost {
 		users:       map[string]bool{},
 		owners:      map[string]string{},
 		memberships: map[string][]string{},
+		ran:         nil,
 		failCmd:     map[string]error{},
 		outputs:     map[string]string{},
+		onRun:       nil,
 	}
 }
 
 // aptHost is a plausible bare Debian box: a package manager and a shell, and
 // nothing NextDeploy needs.
 func aptHost() *fakeHost {
-	h := newFakeHost()
-	h.bins["apt-get"] = "/usr/bin/apt-get"
-	h.bins["sh"] = "/bin/sh"
-	withSSHD(h)
+	host := newFakeHost()
+	host.bins["apt-get"] = "/usr/bin/apt-get"
+	host.bins["sh"] = "/bin/sh"
+	withSSHD(host)
 
-	return h
+	return host
 }
 
 // withSSHD models what every real VPS has: sshd on port 22, with root logging
 // in by key (how `nextdeploy` connects). The SSH/firewall steps key off this.
-func withSSHD(h *fakeHost) {
-	h.bins["sshd"] = "/usr/sbin/sshd"
-	h.outputs["sshd -T"] = "port 22\npasswordauthentication yes\n"
-	h.outputs["getent passwd root"] = "root:x:0:0:root:/root:/bin/bash"
-	h.files["/root/.ssh/authorized_keys"] = []byte("ssh-ed25519 AAAAC3Nza operator@laptop\n")
+func withSSHD(host *fakeHost) {
+	host.bins["sshd"] = "/usr/sbin/sshd"
+	host.outputs["sshd -T"] = "port 22\npasswordauthentication yes\n"
+	host.outputs["getent passwd root"] = "root:x:0:0:root:/root:/bin/bash"
+	host.files["/root/.ssh/authorized_keys"] = []byte("ssh-ed25519 AAAAC3Nza operator@laptop\n")
 }
 
-func (h *fakeHost) record(cmd string) (string, error) {
-	h.ran = append(h.ran, cmd)
-	for frag, err := range h.failCmd {
+func (host *fakeHost) Run(name string, args ...string) (string, error) {
+	return host.record(strings.TrimSpace(name + " " + strings.Join(args, " ")))
+}
+
+func (host *fakeHost) RunShell(script string) (string, error) {
+	return host.record(script)
+}
+
+func (host *fakeHost) LookPath(name string) (string, bool) {
+	p, ok := host.bins[name]
+
+	return p, ok
+}
+
+func (host *fakeHost) Exists(path string) bool {
+	if host.dirs[path] {
+		return true
+	}
+
+	_, ok := host.files[path]
+
+	return ok
+}
+
+func (host *fakeHost) ReadFile(path string) ([]byte, error) {
+	d, ok := host.files[path]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", errFakeNoFile, path)
+	}
+
+	return d, nil
+}
+
+func (host *fakeHost) WriteFile(path string, data []byte, _ os.FileMode) error {
+	host.files[path] = data
+
+	return nil
+}
+
+func (host *fakeHost) MkdirAll(path string, _ os.FileMode) error {
+	host.dirs[path] = true
+
+	return nil
+}
+
+func (host *fakeHost) Chown(path, owner, group string) error {
+	if !host.Exists(path) {
+		return fmt.Errorf("%w: %s", errFakeNoPath, path)
+	}
+
+	host.owners[path] = owner + ":" + group
+
+	return nil
+}
+
+func (host *fakeHost) GroupExists(name string) bool { return host.groups[name] }
+func (host *fakeHost) UserExists(name string) bool  { return host.users[name] }
+
+func (host *fakeHost) UserInGroup(username, group string) bool {
+	return slices.Contains(host.memberships[username], group)
+}
+
+func (host *fakeHost) record(cmd string) (string, error) {
+	host.ran = append(host.ran, cmd)
+	for frag, err := range host.failCmd {
 		if strings.Contains(cmd, frag) {
 			return "", err
 		}
 	}
 
-	if h.onRun != nil {
-		h.onRun(h, cmd)
+	if host.onRun != nil {
+		host.onRun(host, cmd)
 	}
 
-	for frag, out := range h.outputs {
+	for frag, out := range host.outputs {
 		if strings.Contains(cmd, frag) {
 			return out, nil
 		}
@@ -85,79 +165,11 @@ func (h *fakeHost) record(cmd string) (string, error) {
 	return "", nil
 }
 
-func (h *fakeHost) Run(name string, args ...string) (string, error) {
-	return h.record(strings.TrimSpace(name + " " + strings.Join(args, " ")))
-}
-
-func (h *fakeHost) RunShell(script string) (string, error) {
-	return h.record(script)
-}
-
-func (h *fakeHost) LookPath(name string) (string, bool) {
-	p, ok := h.bins[name]
-
-	return p, ok
-}
-
-func (h *fakeHost) Exists(path string) bool {
-	if h.dirs[path] {
-		return true
-	}
-
-	_, ok := h.files[path]
-
-	return ok
-}
-
-func (h *fakeHost) ReadFile(path string) ([]byte, error) {
-	d, ok := h.files[path]
-	if !ok {
-		return nil, fmt.Errorf("no such file: %s", path)
-	}
-
-	return d, nil
-}
-
-func (h *fakeHost) WriteFile(path string, data []byte, _ os.FileMode) error {
-	h.files[path] = data
-
-	return nil
-}
-
-func (h *fakeHost) MkdirAll(path string, _ os.FileMode) error {
-	h.dirs[path] = true
-
-	return nil
-}
-
-func (h *fakeHost) Chown(path, owner, group string) error {
-	if !h.Exists(path) {
-		return fmt.Errorf("chown: no such path: %s", path)
-	}
-
-	h.owners[path] = owner + ":" + group
-
-	return nil
-}
-
-func (h *fakeHost) GroupExists(name string) bool { return h.groups[name] }
-func (h *fakeHost) UserExists(name string) bool  { return h.users[name] }
-
-func (h *fakeHost) UserInGroup(username, group string) bool {
-	for _, g := range h.memberships[username] {
-		if g == group {
-			return true
-		}
-	}
-
-	return false
-}
-
 // commandsMatching returns every recorded command containing frag.
-func (h *fakeHost) commandsMatching(frag string) []string {
+func (host *fakeHost) commandsMatching(frag string) []string {
 	var out []string
 
-	for _, c := range h.ran {
+	for _, c := range host.ran {
 		if strings.Contains(c, frag) {
 			out = append(out, c)
 		}
