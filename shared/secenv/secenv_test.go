@@ -92,7 +92,7 @@ func TestPlaintextSecretWarnings(t *testing.T) {
 func TestPreflight(t *testing.T) {
 	// Clean: gitignored env, no plaintext secrets, using a managed store.
 	clean := Preflight(PreflightInput{
-		Gitignore: ".env\n", HasEnvFile: true, UsingSecretStore: true,
+		Gitignore: ".env\n", HasEnvFile: true, PlainText: nil, UsingDoppler: false, UsingSecretStore: true,
 	})
 	if len(clean) != 0 {
 		t.Errorf("expected no warnings, got %v", clean)
@@ -100,9 +100,11 @@ func TestPreflight(t *testing.T) {
 
 	// Dirty: uncommitted-safe env, plaintext secret, no managed store.
 	dirty := Preflight(PreflightInput{
-		Gitignore:  "node_modules\n",
-		HasEnvFile: true,
-		PlainText:  map[string]string{"STRIPE_SECRET_KEY": "sk_live"},
+		Gitignore:        "node_modules\n",
+		HasEnvFile:       true,
+		PlainText:        map[string]string{"STRIPE_SECRET_KEY": "sk_live"},
+		UsingDoppler:     false,
+		UsingSecretStore: false,
 	})
 
 	joined := strings.Join(dirty, "\n")
@@ -120,7 +122,8 @@ func TestPreflight(t *testing.T) {
 }
 
 func TestPreflight_StoreInUseSkipsNudge(t *testing.T) {
-	if w := Preflight(PreflightInput{UsingDoppler: true}); len(w) != 0 {
+	input := PreflightInput{Gitignore: "", HasEnvFile: false, PlainText: nil, UsingDoppler: true, UsingSecretStore: false}
+	if w := Preflight(input); len(w) != 0 {
 		t.Errorf("Doppler in use should suppress nudge, got %v", w)
 	}
 }
