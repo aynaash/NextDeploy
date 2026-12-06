@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,12 @@ type fakeAWSResponse struct {
 
 type fakeAWSRoute func(req fakeAWSRequest) fakeAWSResponse
 
+// fakeAWSPrefixRoute answers every key that starts with prefix.
+type fakeAWSPrefixRoute struct {
+	prefix string
+	route  fakeAWSRoute
+}
+
 // fakeAWSEndpoint is a hermetic stand-in for every AWS service the provider
 // talks to. All SDK clients built from its Config point at an httptest server
 // on 127.0.0.1, so nothing ever leaves the machine.
@@ -46,6 +53,7 @@ type fakeAWSEndpoint struct {
 
 	mu       sync.Mutex
 	routes   map[string]fakeAWSRoute
+	prefixes []fakeAWSPrefixRoute
 	requests []fakeAWSRequest
 }
 
@@ -57,6 +65,7 @@ func newFakeAWSEndpoint(t *testing.T) *fakeAWSEndpoint {
 		server:   nil,
 		mu:       sync.Mutex{},
 		routes:   map[string]fakeAWSRoute{},
+		prefixes: nil,
 		requests: nil,
 	}
 	endpoint.server = httptest.NewServer(http.HandlerFunc(endpoint.serveHTTP))
@@ -103,6 +112,31 @@ func (e *fakeAWSEndpoint) handle(key string, route fakeAWSRoute) {
 	defer e.mu.Unlock()
 
 	e.routes[key] = route
+}
+
+// handlePrefix registers a route for every key starting with prefix. Exact
+// routes win over prefix routes, and later prefixes win over earlier ones.
+func (e *fakeAWSEndpoint) handlePrefix(prefix string, route fakeAWSRoute) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.prefixes = append(e.prefixes, fakeAWSPrefixRoute{prefix: prefix, route: route})
+}
+
+// lookupLocked finds the route for key. The caller holds e.mu.
+func (e *fakeAWSEndpoint) lookupLocked(key string) (fakeAWSRoute, bool) {
+	if route, ok := e.routes[key]; ok {
+		return route, true
+	}
+
+	// Later registrations win, so a test can override a shared setup.
+	for _, candidate := range slices.Backward(e.prefixes) {
+		if strings.HasPrefix(key, candidate.prefix) {
+			return candidate.route, true
+		}
+	}
+
+	return nil, false
 }
 
 // sequence registers a route that answers with each response in turn and then
@@ -170,7 +204,7 @@ func (e *fakeAWSEndpoint) serveHTTP(writer http.ResponseWriter, httpReq *http.Re
 
 	e.mu.Lock()
 	e.requests = append(e.requests, req)
-	route, ok := e.routes[req.Key]
+	route, ok := e.lookupLocked(req.Key)
 	e.mu.Unlock()
 
 	if !ok {
