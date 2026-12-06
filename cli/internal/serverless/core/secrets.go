@@ -105,7 +105,7 @@ func fileExists(path string) bool {
 func mergeDotenv(merged map[string]string, log *shared.Logger) {
 	env, err := envstore.ReadEnvFile(dotenvFile)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			log.Warn("Failed to read .env (non-fatal): %v", err)
 		}
 
