@@ -3,6 +3,7 @@ package cloudflare
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -150,7 +151,7 @@ func (m *workerAPIMock) serveVersion(reply workerAPIReply, versionID string) {
 
 // workerAPISettingsTags extracts the tags from a script-settings PATCH.
 // Settings.Edit sends multipart; the tags live in the "settings" part. A
-// plain JSON body is accepted too.
+// plain JSON body is accepted too. Bodies are read through a size limit.
 func workerAPISettingsTags(t *testing.T, writer http.ResponseWriter, req *http.Request) []string {
 	t.Helper()
 
@@ -160,14 +161,9 @@ func workerAPISettingsTags(t *testing.T, writer http.ResponseWriter, req *http.R
 		Tags []string `json:"tags"`
 	}
 
-	err := req.ParseMultipartForm(workerAPIMockMaxBody)
+	reader, err := req.MultipartReader()
 	if err != nil {
-		raw, readErr := io.ReadAll(req.Body)
-		if readErr != nil {
-			t.Errorf("mock: read settings body: %v", readErr)
-		}
-
-		decodeErr := json.Unmarshal(raw, &settings)
+		decodeErr := json.NewDecoder(req.Body).Decode(&settings)
 		if decodeErr != nil {
 			t.Errorf("mock: decode settings body: %v", decodeErr)
 		}
@@ -175,17 +171,29 @@ func workerAPISettingsTags(t *testing.T, writer http.ResponseWriter, req *http.R
 		return settings.Tags
 	}
 
-	value := req.FormValue("settings")
-	if value == "" {
-		return nil
-	}
+	for {
+		part, partErr := reader.NextPart()
+		if errors.Is(partErr, io.EOF) {
+			return nil
+		}
 
-	err = json.Unmarshal([]byte(value), &settings)
-	if err != nil {
-		t.Errorf("mock: decode settings part: %v", err)
-	}
+		if partErr != nil {
+			t.Errorf("mock: read multipart: %v", partErr)
 
-	return settings.Tags
+			return nil
+		}
+
+		if part.FormName() != "settings" {
+			continue
+		}
+
+		decodeErr := json.NewDecoder(part).Decode(&settings)
+		if decodeErr != nil {
+			t.Errorf("mock: decode settings part: %v", decodeErr)
+		}
+
+		return settings.Tags
+	}
 }
 
 func (m *workerAPIMock) hit(substr string) bool {
