@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -20,6 +21,9 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
+// workerAPIMockMaxBody bounds request bodies the mock parses.
+const workerAPIMockMaxBody = 1 << 20
+
 // workerAPIMock fakes the Workers deployments / versions / script-settings
 // endpoints closely enough for canary, promote and deploy-hash logic.
 type workerAPIMock struct {
@@ -32,88 +36,164 @@ type workerAPIMock struct {
 	requests       []string
 }
 
+func newWorkerAPIMock() *workerAPIMock {
+	return &workerAPIMock{
+		mu:             sync.Mutex{},
+		listStatus:     0,
+		deployments:    nil,
+		versionNumbers: nil,
+		tags:           nil,
+		created:        nil,
+		requests:       nil,
+	}
+}
+
+// workerAPIReply writes CF-envelope responses for the mock and reports write
+// failures to the test.
+type workerAPIReply struct {
+	t      *testing.T
+	writer http.ResponseWriter
+}
+
+func (reply workerAPIReply) ok(result any) {
+	body, err := json.Marshal(map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": result})
+	if err != nil {
+		reply.t.Errorf("mock: marshal result: %v", err)
+
+		return
+	}
+
+	_, err = reply.writer.Write(body)
+	if err != nil {
+		reply.t.Errorf("mock: write: %v", err)
+	}
+}
+
+func (reply workerAPIReply) fail(status int) {
+	reply.writer.WriteHeader(status)
+
+	_, err := fmt.Fprintf(reply.writer,
+		`{"success":false,"errors":[{"code":%d,"message":"mock failure"}],"messages":[],"result":null}`, status)
+	if err != nil {
+		reply.t.Errorf("mock: write failure: %v", err)
+	}
+}
+
 func (m *workerAPIMock) handler(t *testing.T) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+
+	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
-		m.requests = append(m.requests, r.Method+" "+r.URL.Path)
+		m.requests = append(m.requests, req.Method+" "+req.URL.Path)
 
-		w.Header().Set("Content-Type", "application/json")
+		writer.Header().Set("Content-Type", "application/json")
 
-		ok := func(result any) {
-			body, _ := json.Marshal(map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": result})
-			_, _ = w.Write(body)
-		}
-		fail := func(status int) {
-			w.WriteHeader(status)
-			_, _ = fmt.Fprintf(w, `{"success":false,"errors":[{"code":%d,"message":"mock failure"}],"messages":[],"result":null}`, status)
-		}
+		reply := workerAPIReply{t: t, writer: writer}
+		path := req.URL.Path
 
-		path := r.URL.Path
 		switch {
-		case strings.HasSuffix(path, "/deployments") && r.Method == http.MethodGet:
-			if m.listStatus != 0 {
-				fail(m.listStatus)
-
-				return
-			}
-
-			ok(map[string]any{"deployments": m.deployments})
-		case strings.HasSuffix(path, "/deployments") && r.Method == http.MethodPost:
-			var body map[string]any
-
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			m.created = append(m.created, body)
-
-			ok(map[string]any{"id": "dep-new"})
-		case strings.Contains(path, "/versions/") && r.Method == http.MethodGet:
-			id := path[strings.LastIndex(path, "/")+1:]
-
-			n, found := m.versionNumbers[id]
-			if !found {
-				fail(http.StatusNotFound)
-
-				return
-			}
-
-			ok(map[string]any{"id": id, "number": n})
-		case strings.HasSuffix(path, "/script-settings") && r.Method == http.MethodGet:
-			ok(map[string]any{"tags": m.tags})
-		case strings.HasSuffix(path, "/script-settings") && r.Method == http.MethodPatch:
-			// Settings.Edit sends multipart; pull the tags out of the "settings" part.
-			err := r.ParseMultipartForm(1 << 20)
-			if err == nil { // #nosec G120 -- in-test mock server, bounded to 1 MiB
-				var s struct {
-					Tags []string `json:"tags"`
-				}
-				if v := r.FormValue("settings"); v != "" {
-					_ = json.Unmarshal([]byte(v), &s)
-					m.tags = s.Tags
-				}
-			} else {
-				var s struct {
-					Tags []string `json:"tags"`
-				}
-
-				_ = json.NewDecoder(r.Body).Decode(&s)
-				m.tags = s.Tags
-			}
-
-			ok(map[string]any{"tags": m.tags})
+		case strings.HasSuffix(path, "/deployments") && req.Method == http.MethodGet:
+			m.serveDeploymentList(reply)
+		case strings.HasSuffix(path, "/deployments") && req.Method == http.MethodPost:
+			m.serveDeploymentCreate(t, reply, req)
+		case strings.Contains(path, "/versions/") && req.Method == http.MethodGet:
+			m.serveVersion(reply, path[strings.LastIndex(path, "/")+1:])
+		case strings.HasSuffix(path, "/script-settings") && req.Method == http.MethodGet:
+			reply.ok(map[string]any{"tags": m.tags})
+		case strings.HasSuffix(path, "/script-settings") && req.Method == http.MethodPatch:
+			m.tags = workerAPISettingsTags(t, writer, req)
+			reply.ok(map[string]any{"tags": m.tags})
 		default:
-			t.Errorf("unexpected request %s %s", r.Method, path)
-			fail(http.StatusNotImplemented)
+			t.Errorf("unexpected request %s %s", req.Method, path)
+			reply.fail(http.StatusNotImplemented)
 		}
 	})
+}
+
+func (m *workerAPIMock) serveDeploymentList(reply workerAPIReply) {
+	if m.listStatus != 0 {
+		reply.fail(m.listStatus)
+
+		return
+	}
+
+	reply.ok(map[string]any{"deployments": m.deployments})
+}
+
+func (m *workerAPIMock) serveDeploymentCreate(t *testing.T, reply workerAPIReply, req *http.Request) {
+	t.Helper()
+
+	var body map[string]any
+
+	err := json.NewDecoder(req.Body).Decode(&body)
+	if err != nil {
+		t.Errorf("mock: decode deployment body: %v", err)
+	}
+
+	m.created = append(m.created, body)
+
+	reply.ok(map[string]any{"id": "dep-new"})
+}
+
+func (m *workerAPIMock) serveVersion(reply workerAPIReply, versionID string) {
+	number, found := m.versionNumbers[versionID]
+	if !found {
+		reply.fail(http.StatusNotFound)
+
+		return
+	}
+
+	reply.ok(map[string]any{"id": versionID, "number": number})
+}
+
+// workerAPISettingsTags extracts the tags from a script-settings PATCH.
+// Settings.Edit sends multipart; the tags live in the "settings" part. A
+// plain JSON body is accepted too.
+func workerAPISettingsTags(t *testing.T, writer http.ResponseWriter, req *http.Request) []string {
+	t.Helper()
+
+	req.Body = http.MaxBytesReader(writer, req.Body, workerAPIMockMaxBody)
+
+	var settings struct {
+		Tags []string `json:"tags"`
+	}
+
+	err := req.ParseMultipartForm(workerAPIMockMaxBody)
+	if err != nil {
+		raw, readErr := io.ReadAll(req.Body)
+		if readErr != nil {
+			t.Errorf("mock: read settings body: %v", readErr)
+		}
+
+		decodeErr := json.Unmarshal(raw, &settings)
+		if decodeErr != nil {
+			t.Errorf("mock: decode settings body: %v", decodeErr)
+		}
+
+		return settings.Tags
+	}
+
+	value := req.FormValue("settings")
+	if value == "" {
+		return nil
+	}
+
+	err = json.Unmarshal([]byte(value), &settings)
+	if err != nil {
+		t.Errorf("mock: decode settings part: %v", err)
+	}
+
+	return settings.Tags
 }
 
 func (m *workerAPIMock) hit(substr string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for _, r := range m.requests {
-		if strings.Contains(r, substr) {
+	for _, req := range m.requests {
+		if strings.Contains(req, substr) {
 			return true
 		}
 	}
@@ -123,17 +203,22 @@ func (m *workerAPIMock) hit(substr string) bool {
 
 func newWorkerAPITestProvider(t *testing.T, m *workerAPIMock) *CloudflareProvider {
 	t.Helper()
+
 	srv := httptest.NewServer(m.handler(t))
 	t.Cleanup(srv.Close)
 
-	return &CloudflareProvider{
-		log:       shared.PackageLogger("test", ""),
-		cf:        cloudflare.NewClient(option.WithBaseURL(srv.URL+"/"), option.WithAPIToken("test-token"), option.WithMaxRetries(0)),
-		accountID: "acc123",
-	}
+	provider := new(CloudflareProvider)
+	provider.log = shared.PackageLogger("test", "")
+	provider.cf = cloudflare.NewClient(
+		option.WithBaseURL(srv.URL+"/"), option.WithAPIToken("test-token"), option.WithMaxRetries(0))
+	provider.accountID = "acc123"
+
+	return provider
 }
 
-func split(pairs ...any) []map[string]any {
+// canaryDeploymentSplit builds a single deployment whose versions are the
+// given (version_id, percentage) pairs.
+func canaryDeploymentSplit(pairs ...any) []map[string]any {
 	var versions []map[string]any
 	for i := 0; i+1 < len(pairs); i += 2 {
 		versions = append(versions, map[string]any{"version_id": pairs[i], "percentage": pairs[i+1]})
@@ -142,49 +227,84 @@ func split(pairs ...any) []map[string]any {
 	return []map[string]any{{"id": "dep-1", "versions": versions}}
 }
 
+// canaryCreatedVersions returns the versions of the idx-th created deployment.
+func canaryCreatedVersions(t *testing.T, m *workerAPIMock, idx int) []map[string]any {
+	t.Helper()
+
+	rawVersions, ok := m.created[idx]["versions"].([]any)
+	if !ok {
+		t.Fatalf("created deployment %d has no versions list: %v", idx, m.created[idx])
+	}
+
+	versions := make([]map[string]any, 0, len(rawVersions))
+	for _, raw := range rawVersions {
+		version, isMap := raw.(map[string]any)
+		if !isMap {
+			t.Fatalf("version entry is not an object: %v", raw)
+		}
+
+		versions = append(versions, version)
+	}
+
+	return versions
+}
+
+func canaryTestConfig() *config.NextDeployConfig {
+	cfg := new(config.NextDeployConfig)
+	cfg.App.Name = "myapp"
+
+	return cfg
+}
+
 func TestDeployCanaryVersion_ListErrorAborts(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			m := &workerAPIMock{listStatus: status}
-			p := newWorkerAPITestProvider(t, m)
+			mock := newWorkerAPIMock()
+			mock.listStatus = status
+			provider := newWorkerAPITestProvider(t, mock)
 
-			fallback, err := p.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil, "worker.mjs", workers.ScriptUpdateParamsMetadata{}, 5)
+			fallback, err := provider.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil, "worker.mjs",
+				workers.ScriptUpdateParamsMetadata{}, 5)
 			if err == nil || fallback {
 				t.Fatalf("status %d must abort the canary, got fallback=%v err=%v", status, fallback, err)
 			}
 
-			if m.hit("/versions") || len(m.created) != 0 {
-				t.Fatalf("nothing may be uploaded or deployed after a failed list; requests=%v", m.requests)
+			if mock.hit("/versions") || len(mock.created) != 0 {
+				t.Fatalf("nothing may be uploaded or deployed after a failed list; requests=%v", mock.requests)
 			}
 		})
 	}
 }
 
 func TestDeployCanaryVersion_NoDeploymentFallsBackToFull(t *testing.T) {
-	for name, m := range map[string]*workerAPIMock{
-		"404":   {listStatus: http.StatusNotFound},
-		"empty": {deployments: []map[string]any{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := newWorkerAPITestProvider(t, m)
+	notFound := newWorkerAPIMock()
+	notFound.listStatus = http.StatusNotFound
 
-			fallback, err := p.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil, "worker.mjs", workers.ScriptUpdateParamsMetadata{}, 5)
+	empty := newWorkerAPIMock()
+	empty.deployments = []map[string]any{}
+
+	for name, mock := range map[string]*workerAPIMock{"404": notFound, "empty": empty} {
+		t.Run(name, func(t *testing.T) {
+			provider := newWorkerAPITestProvider(t, mock)
+
+			fallback, err := provider.deployCanaryVersion(context.Background(), "app", "unused.mjs", nil, "worker.mjs",
+				workers.ScriptUpdateParamsMetadata{}, 5)
 			if err != nil || !fallback {
-				t.Fatalf("a Worker with no deployment should fall back to a full upload, got fallback=%v err=%v", fallback, err)
+				t.Fatalf("a Worker with no deployment should fall back to a full upload, got fallback=%v err=%v",
+					fallback, err)
 			}
 		})
 	}
 }
 
 func TestPromote_AdvancesNewestVersionNotLowestPercentage(t *testing.T) {
-	m := &workerAPIMock{
-		deployments:    split("v-old", 40.0, "v-new", 60.0),
-		versionNumbers: map[string]float64{"v-old": 3, "v-new": 4},
-		tags:           []string{"team:web", deployHashTagPrefix + "abc"},
-	}
-	p := newWorkerAPITestProvider(t, m)
+	mock := newWorkerAPIMock()
+	mock.deployments = canaryDeploymentSplit("v-old", 40.0, "v-new", 60.0)
+	mock.versionNumbers = map[string]float64{"v-old": 3, "v-new": 4}
+	mock.tags = []string{"team:web", deployHashTagPrefix + "abc"}
+	provider := newWorkerAPITestProvider(t, mock)
 
-	got, err := p.Promote(context.Background(), &config.NextDeployConfig{App: config.AppConfig{Name: "myapp"}})
+	got, err := provider.Promote(context.Background(), canaryTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,25 +313,23 @@ func TestPromote_AdvancesNewestVersionNotLowestPercentage(t *testing.T) {
 		t.Fatalf("promoted %q, want v-new", got)
 	}
 
-	if len(m.created) != 1 {
-		t.Fatalf("expected one deployment, got %v", m.created)
+	if len(mock.created) != 1 {
+		t.Fatalf("expected one deployment, got %v", mock.created)
 	}
 
-	versions := m.created[0]["versions"].([]any)
-
-	only := versions[0].(map[string]any)
-	if len(versions) != 1 || only["version_id"] != "v-new" || only["percentage"] != 100.0 {
+	versions := canaryCreatedVersions(t, mock, 0)
+	if len(versions) != 1 || versions[0]["version_id"] != "v-new" || versions[0]["percentage"] != 100.0 {
 		t.Fatalf("expected v-new at 100%%, got %v", versions)
 	}
 
-	for _, tag := range m.tags {
+	for _, tag := range mock.tags {
 		if strings.HasPrefix(tag, deployHashTagPrefix) {
-			t.Fatalf("promote must clear the deploy-hash tag, tags=%v", m.tags)
+			t.Fatalf("promote must clear the deploy-hash tag, tags=%v", mock.tags)
 		}
 	}
 
-	if len(m.tags) != 1 || m.tags[0] != "team:web" {
-		t.Fatalf("user tags must be preserved, tags=%v", m.tags)
+	if len(mock.tags) != 1 || mock.tags[0] != "team:web" {
+		t.Fatalf("user tags must be preserved, tags=%v", mock.tags)
 	}
 }
 
@@ -223,56 +341,59 @@ func TestWorkerAlreadyAtHash_RequiresSingleLiveVersion(t *testing.T) {
 		hash        string
 		want        bool
 	}{
-		"matching hash, 100% live":   {split("v1", 100.0), "h1", true},
-		"matching hash, canary live": {split("v1", 90.0, "v2", 10.0), "h1", false},
-		"different hash":             {split("v1", 100.0), "h2", false},
+		"matching hash, 100% live":   {canaryDeploymentSplit("v1", 100.0), "h1", true},
+		"matching hash, canary live": {canaryDeploymentSplit("v1", 90.0, "v2", 10.0), "h1", false},
+		"different hash":             {canaryDeploymentSplit("v1", 100.0), "h2", false},
 	}
-	for name, tc := range cases {
+	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
-			m := &workerAPIMock{deployments: tc.deployments, tags: tags}
+			mock := newWorkerAPIMock()
+			mock.deployments = testCase.deployments
+			mock.tags = tags
 
-			p := newWorkerAPITestProvider(t, m)
-			if got := p.workerAlreadyAtHash(context.Background(), "app", tc.hash); got != tc.want {
-				t.Fatalf("workerAlreadyAtHash = %v, want %v", got, tc.want)
+			provider := newWorkerAPITestProvider(t, mock)
+			if got := provider.workerAlreadyAtHash(context.Background(), "app", testCase.hash); got != testCase.want {
+				t.Fatalf("workerAlreadyAtHash = %v, want %v", got, testCase.want)
 			}
 		})
 	}
 }
 
 func TestCommitPendingRelease_OnlyOnce(t *testing.T) {
-	p := &CloudflareProvider{log: shared.PackageLogger("test", "")}
-	p.pendingRelease = &pendingR2Release{bucket: "b", version: "v1"}
-	p.commitPendingRelease(context.Background()) // r2s3 nil: prune is a no-op.
+	provider := new(CloudflareProvider)
+	provider.log = shared.PackageLogger("test", "")
+	provider.pendingRelease = &pendingR2Release{bucket: "b", version: "v1"}
+	provider.commitPendingRelease(context.Background()) // r2s3 nil: prune is a no-op.
 
-	if p.pendingRelease != nil {
+	if provider.pendingRelease != nil {
 		t.Fatal("pending release must be consumed after commit")
 	}
 }
 
 func TestRollback_ClearsDeployHashTag(t *testing.T) {
-	m := &workerAPIMock{
-		deployments: []map[string]any{
-			{"id": "dep-2", "versions": []map[string]any{{"version_id": "v2", "percentage": 100.0}}},
-			{"id": "dep-1", "versions": []map[string]any{{"version_id": "v1", "percentage": 100.0}}},
-		},
-		tags: []string{deployHashTagPrefix + "hash-of-v2"},
+	mock := newWorkerAPIMock()
+	mock.deployments = []map[string]any{
+		{"id": "dep-2", "versions": []map[string]any{{"version_id": "v2", "percentage": 100.0}}},
+		{"id": "dep-1", "versions": []map[string]any{{"version_id": "v1", "percentage": 100.0}}},
 	}
+	mock.tags = []string{deployHashTagPrefix + "hash-of-v2"}
 
-	p := newWorkerAPITestProvider(t, m)
-	err := p.Rollback(context.Background(), &config.NextDeployConfig{App: config.AppConfig{Name: "myapp"}}, core.RollbackOptions{Steps: 1})
+	provider := newWorkerAPITestProvider(t, mock)
+
+	err := provider.Rollback(context.Background(), canaryTestConfig(), core.RollbackOptions{Steps: 1, ToCommit: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(m.created) != 1 {
-		t.Fatalf("expected one rollback deployment, got %v", m.created)
+	if len(mock.created) != 1 {
+		t.Fatalf("expected one rollback deployment, got %v", mock.created)
 	}
 
-	if v := m.created[0]["versions"].([]any)[0].(map[string]any)["version_id"]; v != "v1" {
-		t.Fatalf("rolled back to %v, want v1", v)
+	if versionID := canaryCreatedVersions(t, mock, 0)[0]["version_id"]; versionID != "v1" {
+		t.Fatalf("rolled back to %v, want v1", versionID)
 	}
 	// Re-shipping the v2 build must not be skipped as "unchanged" now that v1 serves.
-	if len(m.tags) != 0 {
-		t.Fatalf("rollback must clear the deploy-hash tag, tags=%v", m.tags)
+	if len(mock.tags) != 0 {
+		t.Fatalf("rollback must clear the deploy-hash tag, tags=%v", mock.tags)
 	}
 }
