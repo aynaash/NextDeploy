@@ -4,6 +4,8 @@ import (
 	"errors"
 )
 
+// Sentinel errors returned by the crypto and auth helpers. Match them with
+// errors.Is.
 var (
 	ErrNilKey                = errors.New("crypto: nil key provided")
 	ErrInvalidClientID       = errors.New("auth: invalid client ID")

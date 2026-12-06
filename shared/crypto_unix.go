@@ -9,6 +9,8 @@ import (
 	"unsafe"
 )
 
+// SecureKeyMemory locks key's pages in RAM so the OS does not swap them to
+// disk. Failure is logged, not returned: it is a hardening step, not required.
 func SecureKeyMemory(key []byte) {
 	if len(key) == 0 {
 		return
@@ -20,6 +22,8 @@ func SecureKeyMemory(key []byte) {
 	}
 }
 
+// ZeroKey overwrites key with zeros and unlocks the memory locked by
+// SecureKeyMemory. Unlock failures are logged.
 func ZeroKey(key []byte) {
 	if len(key) == 0 {
 		return
