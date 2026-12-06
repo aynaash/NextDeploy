@@ -145,6 +145,10 @@ func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 	var ndjson bytes.Buffer
 
 	rep, err := AnalyzeReader(strings.NewReader(sampleCFExportWithTruncatedTail), AnalyzeOptions{
+		RouteFilter:     "",
+		OwnerFilter:     "",
+		AllLevels:       false,
+		RawNDJSONOut:    nil,
 		MergedNDJSONOut: &ndjson,
 	})
 	if err != nil {
@@ -152,7 +156,7 @@ func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 	}
 
 	if !rep.Truncated {
-		t.Errorf("expected Truncated=true for cut-off JSON array")
+		t.Error("expected Truncated=true for cut-off JSON array")
 	}
 
 	if rep.TotalRawEvents != 6 {
@@ -189,9 +193,10 @@ func TestAnalyzeReader_CorrelatesAndSurvivesTruncatedTail(t *testing.T) {
 
 	for i, ln := range lines {
 		var rec ErrRecord
-		err := json.Unmarshal([]byte(ln), &rec)
-		if err != nil {
-			t.Errorf("line %d invalid JSON: %v", i, err)
+
+		unmarshalErr := json.Unmarshal([]byte(ln), &rec)
+		if unmarshalErr != nil {
+			t.Errorf("line %d invalid JSON: %v", i, unmarshalErr)
 		}
 	}
 
@@ -214,14 +219,18 @@ func TestAnalyzeReader_NDJSONAndFilters(t *testing.T) {
 	}, "\n")
 
 	rep, err := AnalyzeReader(strings.NewReader(ndjsonInput), AnalyzeOptions{
-		OwnerFilter: OwnerApp,
+		RouteFilter:     "",
+		OwnerFilter:     OwnerApp,
+		AllLevels:       false,
+		RawNDJSONOut:    nil,
+		MergedNDJSONOut: nil,
 	})
 	if err != nil {
 		t.Fatalf("AnalyzeReader NDJSON error: %v", err)
 	}
 
 	if rep.Truncated {
-		t.Errorf("expected Truncated=false for valid NDJSON")
+		t.Error("expected Truncated=false for valid NDJSON")
 	}
 
 	if rep.DistinctRequests != 1 {
@@ -233,7 +242,11 @@ func TestAnalyzeReader_NDJSONAndFilters(t *testing.T) {
 	}
 
 	routeRep, err := AnalyzeReader(strings.NewReader(ndjsonInput), AnalyzeOptions{
-		RouteFilter: "/routes/isr",
+		RouteFilter:     "/routes/isr",
+		OwnerFilter:     "",
+		AllLevels:       false,
+		RawNDJSONOut:    nil,
+		MergedNDJSONOut: nil,
 	})
 	if err != nil {
 		t.Fatalf("AnalyzeReader RouteFilter error: %v", err)
