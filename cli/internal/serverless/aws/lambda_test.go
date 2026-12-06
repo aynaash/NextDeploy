@@ -1517,7 +1517,7 @@ func TestRollback(t *testing.T) {
 	endpoint.sequence("POST "+testFnPath+"/versions", jsonResponse(`{"Version":"4"}`))
 
 	appCfg := newTestAppConfig()
-	appCfg.Serverless.CloudFrontId = "E1"
+	appCfg.Serverless.CloudFrontID = "E1"
 
 	prov := endpoint.provider()
 

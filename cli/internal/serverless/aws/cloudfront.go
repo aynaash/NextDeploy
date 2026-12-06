@@ -947,11 +947,11 @@ func (p *AWSProvider) InvalidateCache(ctx context.Context, appCfg *cfgtypes.Next
 // configuredDistributionID returns the CloudFront ID from nextdeploy.yml, or
 // "" when it is missing or still the sample placeholder.
 func configuredDistributionID(appCfg *cfgtypes.NextDeployConfig) string {
-	if appCfg.Serverless == nil || isPlaceholderDistributionID(appCfg.Serverless.CloudFrontId) {
+	if appCfg.Serverless == nil || isPlaceholderDistributionID(appCfg.Serverless.CloudFrontID) {
 		return ""
 	}
 
-	return appCfg.Serverless.CloudFrontId
+	return appCfg.Serverless.CloudFrontID
 }
 
 // findDistributionIDByComment pages through distributions and returns the
