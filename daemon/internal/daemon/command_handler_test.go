@@ -305,9 +305,8 @@ func TestSanitizeAuditArgs(t *testing.T) {
 }
 
 func TestHandleCommandAuditRedactsSecrets(t *testing.T) {
-	withTempSecretsDir(t)
-
 	handler := newTestHandler(t, nil)
+	handler.secretsDir = t.TempDir()
 
 	const storedValue = "postgres://fixture-host:5432/appdb"
 

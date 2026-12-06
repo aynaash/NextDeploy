@@ -2,26 +2,32 @@ package daemon
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aynaash/nextdeploy/daemon/internal/types"
 )
 
 // testDatabaseURL is a fixture value with the shape of a real secret; it is
 // not a credential for anything.
 const testDatabaseURL = "postgres://u:p@localhost:5432/db" //nolint:gosec // G101: test fixture, not a credential.
 
-// withTempSecretsDir points the package-level secrets store at a temp dir for
-// the duration of one test. renderEnvFile/loadSecrets/saveSecrets all read it.
-func withTempSecretsDir(t *testing.T) string {
+// newSecretsTestHandler returns a handler whose secret store is a fresh temp
+// dir. renderEnvFile/loadSecrets/saveSecrets all read handler.secretsDir.
+func newSecretsTestHandler(t *testing.T) *CommandHandler {
 	t.Helper()
 
-	orig := secretsDir
-	secretsDir = t.TempDir()
+	return secretsTestHandlerAt(t.TempDir())
+}
 
-	t.Cleanup(func() { secretsDir = orig })
+// secretsTestHandlerAt returns a handler whose secret store is dir.
+func secretsTestHandlerAt(dir string) *CommandHandler {
+	handler := new(CommandHandler)
+	handler.secretsDir = dir
 
-	return secretsDir
+	return handler
 }
 
 // withTempAppsDirForSecrets points appsDir at an empty temp dir so secret
@@ -49,9 +55,7 @@ func readSecretsTestFile(t *testing.T, path string) string {
 }
 
 func TestRenderEnvFileWritesSortedQuotedEnv(t *testing.T) {
-	withTempSecretsDir(t)
-
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 
 	// Seed the store through the real writer so the test also covers the
 	// save→load round-trip.
@@ -101,9 +105,7 @@ ZED="last"
 }
 
 func TestRenderEnvFileEmptyStoreWritesNothing(t *testing.T) {
-	withTempSecretsDir(t) // empty store: no <app>.json exists.
-
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 	releaseDir := t.TempDir()
 
 	err := handler.renderEnvFile("myapp", releaseDir, nil)
@@ -118,9 +120,7 @@ func TestRenderEnvFileEmptyStoreWritesNothing(t *testing.T) {
 }
 
 func TestRenderEnvFileEmptyExtraOnlyWritesNothing(t *testing.T) {
-	withTempSecretsDir(t)
-
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 	releaseDir := t.TempDir()
 
 	// Empty store + extras whose values are all empty (the no-Doppler ship
@@ -137,8 +137,8 @@ func TestRenderEnvFileEmptyExtraOnlyWritesNothing(t *testing.T) {
 }
 
 func TestRenderEnvFileCorruptStoreFails(t *testing.T) {
-	dir := withTempSecretsDir(t)
-	handler := new(CommandHandler)
+	dir := t.TempDir()
+	handler := secretsTestHandlerAt(dir)
 
 	err := os.WriteFile(filepath.Join(dir, "myapp.json"), []byte("{not json"), 0o600)
 	if err != nil {
@@ -152,9 +152,7 @@ func TestRenderEnvFileCorruptStoreFails(t *testing.T) {
 }
 
 func TestRenderEnvFileUnwritableDirFails(t *testing.T) {
-	withTempSecretsDir(t)
-
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 
 	err := handler.renderEnvFile("myapp", filepath.Join(t.TempDir(), "absent"), map[string]string{"A": "1"})
 	if err == nil || !strings.Contains(err.Error(), "write ") {
@@ -163,9 +161,7 @@ func TestRenderEnvFileUnwritableDirFails(t *testing.T) {
 }
 
 func TestSecretsSaveLoadRoundTrip(t *testing.T) {
-	withTempSecretsDir(t)
-
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 
 	input := map[string]string{"A": "1", "B": "two words", "C": ""}
 
@@ -201,15 +197,12 @@ func TestSecretsSaveLoadRoundTrip(t *testing.T) {
 }
 
 func TestSecretsStoreIOErrors(t *testing.T) {
-	handler := new(CommandHandler)
+	t.Parallel()
 
 	// A file where the store directory should be breaks both directions.
-	orig := secretsDir
-	secretsDir = filepath.Join(t.TempDir(), "file")
+	handler := secretsTestHandlerAt(filepath.Join(t.TempDir(), "file"))
 
-	t.Cleanup(func() { secretsDir = orig })
-
-	err := os.WriteFile(secretsDir, []byte("x"), 0o600)
+	err := os.WriteFile(handler.secretsDir, []byte("x"), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,9 +219,9 @@ func TestSecretsStoreIOErrors(t *testing.T) {
 
 	// A directory where the app's file should be: MkdirAll passes, the
 	// write fails.
-	secretsDir = t.TempDir()
+	handler = newSecretsTestHandler(t)
 
-	err = os.Mkdir(filepath.Join(secretsDir, "app.json"), 0o700)
+	err = os.Mkdir(filepath.Join(handler.secretsDir, "app.json"), 0o700)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,10 +256,9 @@ func TestFormatEnvFileSortsKeys(t *testing.T) {
 }
 
 func TestHandleSecretsLifecycle(t *testing.T) {
-	withTempSecretsDir(t)
 	withTempAppsDirForSecrets(t)
 
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 
 	steps := []struct {
 		name        string
@@ -328,10 +320,9 @@ func TestHandleSecretsLifecycle(t *testing.T) {
 }
 
 func TestHandleSecretsRejectsBadArguments(t *testing.T) {
-	withTempSecretsDir(t)
 	withTempAppsDirForSecrets(t)
 
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 
 	tests := []struct {
 		name        string
@@ -371,7 +362,7 @@ func TestHandleSecretsRejectsBadArguments(t *testing.T) {
 }
 
 func TestHandleSecretsCorruptStore(t *testing.T) {
-	dir := withTempSecretsDir(t)
+	dir := t.TempDir()
 	withTempAppsDirForSecrets(t)
 
 	err := os.WriteFile(filepath.Join(dir, "app.json"), []byte("{bad"), 0o600)
@@ -379,7 +370,7 @@ func TestHandleSecretsCorruptStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := new(CommandHandler)
+	handler := secretsTestHandlerAt(dir)
 
 	for _, args := range []map[string]any{
 		{"action": "set", "appName": "app", "key": "A", "value": "1"},
@@ -395,7 +386,7 @@ func TestHandleSecretsCorruptStore(t *testing.T) {
 }
 
 func TestHandleSecretsSaveFailure(t *testing.T) {
-	dir := withTempSecretsDir(t)
+	dir := t.TempDir()
 	withTempAppsDirForSecrets(t)
 
 	// A dangling symlink reads as "no store yet", but writing through it
@@ -407,7 +398,7 @@ func TestHandleSecretsSaveFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := new(CommandHandler)
+	handler := secretsTestHandlerAt(dir)
 
 	resp := handler.handleSecrets(map[string]any{"action": "set", "appName": "app", "key": "A", "value": "1"})
 	if resp.Success || !strings.HasPrefix(resp.Message, "failed to save secrets: ") {
@@ -416,7 +407,6 @@ func TestHandleSecretsSaveFailure(t *testing.T) {
 }
 
 func TestSetSecretReportsSyncFailure(t *testing.T) {
-	withTempSecretsDir(t)
 	apps := withTempAppsDirForSecrets(t)
 
 	release := filepath.Join(apps, "app", "releases", "r1")
@@ -431,7 +421,7 @@ func TestSetSecretReportsSyncFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := new(CommandHandler)
+	handler := newSecretsTestHandler(t)
 	handler.processManager = new(ProcessManager)
 	handler.processManager.systemdDir = t.TempDir() // no units → no active service.
 
@@ -448,5 +438,85 @@ func TestSetSecretReportsSyncFailure(t *testing.T) {
 	resp = handler.handleSecrets(map[string]any{"action": "unset", "appName": "app", "key": "A"})
 	if !resp.Success || !strings.HasPrefix(resp.Message, "secret unset but sync failed: ") {
 		t.Fatalf("got {%v %q}, want success with sync failure", resp.Success, resp.Message)
+	}
+}
+
+func TestSecretsStoreDirDefaultsToServerPath(t *testing.T) {
+	t.Parallel()
+
+	if got := new(CommandHandler).secretsStoreDir(); got != defaultSecretsDir {
+		t.Errorf("zero handler store = %q, want %q", got, defaultSecretsDir)
+	}
+
+	if got := NewCommandHandler(new(types.DaemonConfig)).secretsStoreDir(); got != "/opt/nextdeploy/secrets" {
+		t.Errorf("constructed handler store = %q, want /opt/nextdeploy/secrets", got)
+	}
+
+	if got := secretsTestHandlerAt("/tmp/x").secretsStoreDir(); got != "/tmp/x" {
+		t.Errorf("configured store = %q, want /tmp/x", got)
+	}
+}
+
+// Chowning a file to the user running the test needs no privileges, so the
+// success path runs anywhere.
+func TestChownToUserCurrentUser(t *testing.T) {
+	t.Parallel()
+
+	current, err := user.Current()
+	if err != nil {
+		t.Skipf("no current user: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "env")
+
+	err = os.WriteFile(path, nil, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = chownToUser(path, current.Username)
+	if err != nil {
+		t.Fatalf("chown to self: %v", err)
+	}
+}
+
+func TestChownToUserFailsClearly(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "env")
+
+	err := chownToUser(path, "nextdeploy-no-such-user-for-tests")
+	if err == nil || !strings.Contains(err.Error(), "look up user nextdeploy-no-such-user-for-tests") {
+		t.Errorf("unknown user err = %v, want a lookup failure", err)
+	}
+
+	current, lookupErr := user.Current()
+	if lookupErr != nil {
+		t.Skipf("no current user: %v", lookupErr)
+	}
+
+	// The user exists but the file does not: the chown step itself fails.
+	err = chownToUser(path, current.Username)
+	if err == nil || !strings.Contains(err.Error(), "chown "+path+" to "+current.Username) {
+		t.Errorf("missing file err = %v, want a chown failure", err)
+	}
+}
+
+func TestNumericOwner(t *testing.T) {
+	t.Parallel()
+
+	uid, gid, err := numericOwner(&user.User{Uid: "998", Gid: "997", Username: "nextdeploy", Name: "", HomeDir: ""})
+	if err != nil || uid != 998 || gid != 997 {
+		t.Errorf("numeric = (%d, %d, %v), want (998, 997, nil)", uid, gid, err)
+	}
+
+	_, _, err = numericOwner(&user.User{Uid: "S-1-5-21", Gid: "1", Username: "win", Name: "", HomeDir: ""})
+	if err == nil || !strings.Contains(err.Error(), `non-numeric uid "S-1-5-21"`) {
+		t.Errorf("bad uid err = %v", err)
+	}
+
+	_, _, err = numericOwner(&user.User{Uid: "1", Gid: "grp", Username: "odd", Name: "", HomeDir: ""})
+	if err == nil || !strings.Contains(err.Error(), `non-numeric gid "grp"`) {
+		t.Errorf("bad gid err = %v", err)
 	}
 }

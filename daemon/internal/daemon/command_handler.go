@@ -117,8 +117,8 @@ var (
 	errSharedStaticMissing           = errors.New("shared static directory does not exist")
 )
 
-// These are vars (not consts) so tests can point them at temp dirs, as with
-// secretsDir. Nothing else assigns them.
+// These are vars (not consts) so tests can point them at temp dirs. Nothing
+// else assigns them.
 var (
 	appsDir    = "/opt/nextdeploy/apps"    //nolint:gochecknoglobals // test seam, see above.
 	uploadsDir = "/opt/nextdeploy/uploads" //nolint:gochecknoglobals // test seam, see above.
@@ -139,6 +139,9 @@ type CommandHandler struct {
 	rateLimiter    *RateLimiter
 	replayGuard    *ReplayGuard
 	deployLocks    *appLocker
+	// secretsDir is the per-app secret store. Empty means defaultSecretsDir;
+	// tests point it at a temp dir.
+	secretsDir string
 }
 
 // appLocker serializes mutating operations (ship, rollback, destroy) per app so
@@ -190,6 +193,7 @@ func NewCommandHandler(cfg *types.DaemonConfig) *CommandHandler {
 		rateLimiter:    NewRateLimiter(rate, burst),
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
+		secretsDir:     defaultSecretsDir,
 	}
 }
 

@@ -69,7 +69,6 @@ func newSandbox(t *testing.T) *sandbox {
 	setPath(t, &workTmpDir, filepath.Join(root, "tmp"))
 	setPath(t, &containerLogDir, filepath.Join(root, "containers"))
 	setPath(t, &mainCaddyfilePath, filepath.Join(root, "Caddyfile"))
-	setPath(t, &secretsDir, filepath.Join(root, "secrets"))
 
 	for _, dir := range []string{appsDir, uploadsDir, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
 		mustMkdir(t, dir)
@@ -86,6 +85,7 @@ func newSandbox(t *testing.T) *sandbox {
 	handler.sidecarManager = sidecars
 	handler.stateManager = NewStateManager(filepath.Join(root, "state", "state.json"))
 	handler.deployLocks = newAppLocker()
+	handler.secretsDir = filepath.Join(root, "secrets")
 
 	return &sandbox{root: root, ch: handler}
 }
@@ -753,7 +753,7 @@ func TestFreePortReservationRunsOnce(t *testing.T) {
 
 func TestStartCandidateStopsOnBadSecrets(t *testing.T) {
 	sbx := newSandbox(t)
-	mustWrite(t, filepath.Join(secretsDir, testApp+".json"), "{not json")
+	mustWrite(t, filepath.Join(sbx.ch.secretsDir, testApp+".json"), "{not json")
 
 	act := sbx.activation(newRelease(t, "r1", nil))
 

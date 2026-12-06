@@ -101,7 +101,6 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 	overrideDaemonPathForTest(t, &workTmpDir, filepath.Join(root, "tmp"))
 	overrideDaemonPathForTest(t, &containerLogDir, filepath.Join(root, "containers"))
 	overrideDaemonPathForTest(t, &mainCaddyfilePath, filepath.Join(root, "no-caddy", "Caddyfile"))
-	overrideDaemonPathForTest(t, &secretsDir, filepath.Join(root, "secrets"))
 
 	for _, dir := range []string{appsDir, uploadsDir, filepath.Join(root, "caddy"), filepath.Join(root, "systemd")} {
 		writeCommandHandlerDir(t, dir)
@@ -127,6 +126,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		rateLimiter:    NewRateLimiter(100, 100),
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
+		secretsDir:     filepath.Join(root, "secrets"),
 	}
 
 	return handler, root
@@ -2129,7 +2129,7 @@ func TestPointCurrentAtCandidateRollsBackOnFailure(t *testing.T) {
 
 func TestActivateReleaseUndoesFailedStart(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
-	writeCommandHandlerFile(t, filepath.Join(secretsDir, commandHandlerTestApp+".json"), "{not json")
+	writeCommandHandlerFile(t, filepath.Join(handler.secretsDir, commandHandlerTestApp+".json"), "{not json")
 
 	releaseDir := writeCommandHandlerRelease(t, "200-bbbbbbb", "")
 	ctx := newReleaseContext(commandHandlerTestApp, "example.com", releaseDir, "200-bbbbbbb", "", "",

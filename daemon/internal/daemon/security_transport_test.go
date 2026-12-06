@@ -62,6 +62,7 @@ func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 		rateLimiter:    NewRateLimiter(100, 100),
 		replayGuard:    NewReplayGuard(5 * time.Minute),
 		deployLocks:    newAppLocker(),
+		secretsDir:     t.TempDir(),
 	}
 }
 
