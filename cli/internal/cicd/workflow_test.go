@@ -17,7 +17,9 @@ func TestCLIVersionMatchesReleaseManifest(t *testing.T) {
 	}
 
 	var manifest map[string]string
-	if err := json.Unmarshal(data, &manifest); err != nil {
+
+	err = json.Unmarshal(data, &manifest)
+	if err != nil {
 		t.Fatalf("parse release manifest: %v", err)
 	}
 
@@ -62,6 +64,7 @@ func TestRenderDeployWorkflow_TargetAware(t *testing.T) {
 // indentation without breaking the Go build. Parse it to catch that.
 func TestRenderDeployWorkflow_IsValidYAML(t *testing.T) {
 	var doc map[string]any
+
 	err := yaml.Unmarshal([]byte(RenderDeployWorkflow()), &doc)
 	if err != nil {
 		t.Fatalf("rendered workflow is not valid YAML: %v", err)
@@ -71,18 +74,18 @@ func TestRenderDeployWorkflow_IsValidYAML(t *testing.T) {
 		t.Errorf("name = %v, want deploy", doc["name"])
 	}
 
-	jobs, ok := doc["jobs"].(map[string]any)
-	if !ok {
+	jobs, isMap := doc["jobs"].(map[string]any)
+	if !isMap {
 		t.Fatalf("jobs block missing or wrong shape: %T", doc["jobs"])
 	}
 
-	deploy, ok := jobs["deploy"].(map[string]any)
-	if !ok {
+	deploy, isMap := jobs["deploy"].(map[string]any)
+	if !isMap {
 		t.Fatalf("deploy job missing: %v", jobs)
 	}
 
-	steps, ok := deploy["steps"].([]any)
-	if !ok {
+	steps, isList := deploy["steps"].([]any)
+	if !isList {
 		t.Fatalf("steps missing: %T", deploy["steps"])
 	}
 	// checkout, setup-node, deps, CLI, detect, + 3 deploy branches.
@@ -198,6 +201,7 @@ func TestRenderPreviewWorkflows_AreValidYAML(t *testing.T) {
 		"cleanup": RenderPreviewCleanupWorkflow(),
 	} {
 		var doc map[string]any
+
 		err := yaml.Unmarshal([]byte(yml), &doc)
 		if err != nil {
 			t.Errorf("%s workflow is not valid YAML: %v", name, err)
@@ -259,16 +263,34 @@ func TestRenderDeployWorkflow_TargetDetectionPatterns(t *testing.T) {
 
 // secretsByTarget is each target's deploy-only credentials: none of them may
 // appear in a workflow pinned to a different target.
-var secretsByTarget = map[string][]string{
-	TargetCloudflare: {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "NEXTDEPLOY_CF_STATE_KEY"},
-	TargetAWS:        {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"},
-	TargetVPS:        {"VPS_HOST", "SSH_PRIVATE_KEY", "SSH_KNOWN_HOSTS", "NEXTDEPLOY_STRICT_HOST_KEY"},
+func secretsByTarget() map[string][]string {
+	return map[string][]string{
+		TargetCloudflare: {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "NEXTDEPLOY_CF_STATE_KEY"},
+		TargetAWS:        {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"},
+		TargetVPS:        {"VPS_HOST", "SSH_PRIVATE_KEY", "SSH_KNOWN_HOSTS", "NEXTDEPLOY_STRICT_HOST_KEY"},
+	}
 }
 
-var deployStepName = map[string]string{
-	TargetCloudflare: "Deploy to Cloudflare",
-	TargetAWS:        "Deploy to AWS",
-	TargetVPS:        "Deploy to VPS",
+// deployStepName is the display name of each target's deploy step.
+func deployStepName(target string) string {
+	return map[string]string{
+		TargetCloudflare: "Deploy to Cloudflare",
+		TargetAWS:        "Deploy to AWS",
+		TargetVPS:        "Deploy to VPS",
+	}[target]
+}
+
+// workflowDoc is the slice of a rendered deploy workflow the tests inspect.
+type workflowDoc struct {
+	Jobs workflowJobs `yaml:"jobs"`
+}
+
+type workflowJobs struct {
+	Deploy workflowJob `yaml:"deploy"`
+}
+
+type workflowJob struct {
+	Steps []map[string]any `yaml:"steps"`
 }
 
 func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
@@ -276,13 +298,8 @@ func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			yml := RenderDeployWorkflow(target)
 
-			var doc struct {
-				Jobs struct {
-					Deploy struct {
-						Steps []map[string]any `yaml:"steps"`
-					} `yaml:"deploy"`
-				} `yaml:"jobs"`
-			}
+			var doc workflowDoc
+
 			err := yaml.Unmarshal([]byte(yml), &doc)
 			if err != nil {
 				t.Fatalf("not valid YAML: %v", err)
@@ -295,8 +312,8 @@ func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
 			}
 
 			last := steps[len(steps)-1]
-			if last["name"] != deployStepName[target] {
-				t.Errorf("last step = %v, want %q", last["name"], deployStepName[target])
+			if last["name"] != deployStepName(target) {
+				t.Errorf("last step = %v, want %q", last["name"], deployStepName(target))
 			}
 
 			if _, gated := last["if"]; gated {
@@ -325,7 +342,7 @@ func TestRenderDeployWorkflow_SingleTarget(t *testing.T) {
 func assertOnlyOwnSecrets(t *testing.T, yml, target string) {
 	t.Helper()
 
-	for other, secrets := range secretsByTarget {
+	for other, secrets := range secretsByTarget() {
 		for _, sec := range secrets {
 			has := strings.Contains(yml, "secrets."+sec+" ")
 			if other == target && !has {
@@ -355,7 +372,7 @@ func TestRenderDeployWorkflow_AutoIsMultiTarget(t *testing.T) {
 }
 
 func TestSingleTarget(t *testing.T) {
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		in   string
 		want bool
 	}{
@@ -368,8 +385,8 @@ func TestSingleTarget(t *testing.T) {
 		{"serverless", false},
 		{"gcp", false},
 	} {
-		if got := SingleTarget(tc.in); got != tc.want {
-			t.Errorf("SingleTarget(%q) = %v, want %v", tc.in, got, tc.want)
+		if got := SingleTarget(testCase.in); got != testCase.want {
+			t.Errorf("SingleTarget(%q) = %v, want %v", testCase.in, got, testCase.want)
 		}
 	}
 }

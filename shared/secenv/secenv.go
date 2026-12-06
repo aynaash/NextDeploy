@@ -9,7 +9,7 @@
 package secenv
 
 import (
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/shared/sensitive"
@@ -19,13 +19,26 @@ import (
 // these into the client bundle, so they are never secret).
 const PublicPrefix = "NEXT_PUBLIC_"
 
-// secretHints are case-insensitive substrings that strongly imply a value is
-// sensitive. Used only for *warnings* (e.g. a hinted key sitting in plaintext
-// YAML) — classification itself defaults unknown keys to secret regardless.
-var secretHints = []string{
-	"SECRET", "TOKEN", "PASSWORD", "PASSWD", "PRIVATE",
-	"CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "DATABASE_URL", "DSN",
+// secretHints returns case-insensitive substrings that strongly imply a value
+// is sensitive. Used only for *warnings* (e.g. a hinted key sitting in
+// plaintext YAML) — classification itself defaults unknown keys to secret
+// regardless.
+func secretHints() []string {
+	return []string{
+		"SECRET", "TOKEN", "PASSWORD", "PASSWD", "PRIVATE",
+		"CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "DATABASE_URL", "DSN",
+	}
 }
+
+// Warning texts. Split only to keep source lines short.
+const (
+	plaintextSecretAdvice = " is set in plaintext — move it to an encrypted store " +
+		"(Doppler, the credstore, or CF Secret Store)"
+	envNotIgnoredWarning = ".env exists but is not gitignored — " +
+		"add \".env*\" to .gitignore so secrets aren't committed"
+	managedStoreTip = "tip: prefer Doppler or Cloudflare Secret Store over plaintext/.env for secrets " +
+		"(safer rotation + audit; for CF use bindings.secrets_store)"
+)
 
 // Classify splits env into vars (public) and secrets. A key is a var iff it has
 // the NEXT_PUBLIC_ prefix or is listed in publicKeys; everything else is a
@@ -70,7 +83,7 @@ func IsLikelySecret(key string) bool {
 	}
 
 	upper := strings.ToUpper(key)
-	for _, h := range secretHints {
+	for _, h := range secretHints() {
 		if strings.Contains(upper, h) {
 			return true
 		}
@@ -92,11 +105,15 @@ func PlaintextSecretWarnings(inline map[string]string) []string {
 		}
 	}
 
-	sort.Strings(keys)
+	if len(keys) == 0 {
+		return nil
+	}
 
-	var out []string
+	slices.Sort(keys)
+
+	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, "secret-looking key "+k+" is set in plaintext — move it to an encrypted store (Doppler, the credstore, or CF Secret Store)")
+		out = append(out, "secret-looking key "+k+plaintextSecretAdvice)
 	}
 
 	return out
@@ -116,18 +133,18 @@ type PreflightInput struct {
 // committable .env, secret-looking values stored in plaintext, and (when
 // neither a managed store is in use) a nudge toward Doppler or Cloudflare
 // Secret Store. Empty slice means all clear.
-func Preflight(in PreflightInput) []string {
-	var w []string
-	if in.HasEnvFile && !GitignoreCovered(in.Gitignore) {
-		w = append(w, ".env exists but is not gitignored — add \".env*\" to .gitignore so secrets aren't committed")
+func Preflight(input PreflightInput) []string {
+	var warnings []string
+	if input.HasEnvFile && !GitignoreCovered(input.Gitignore) {
+		warnings = append(warnings, envNotIgnoredWarning)
 	}
 
-	w = append(w, PlaintextSecretWarnings(in.PlainText)...)
-	if !in.UsingDoppler && !in.UsingSecretStore {
-		w = append(w, "tip: prefer Doppler or Cloudflare Secret Store over plaintext/.env for secrets (safer rotation + audit; for CF use bindings.secrets_store)")
+	warnings = append(warnings, PlaintextSecretWarnings(input.PlainText)...)
+	if !input.UsingDoppler && !input.UsingSecretStore {
+		warnings = append(warnings, managedStoreTip)
 	}
 
-	return w
+	return warnings
 }
 
 // GitignoreCovered reports whether the given .gitignore content ignores env

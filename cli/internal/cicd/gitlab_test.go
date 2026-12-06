@@ -11,19 +11,20 @@ func TestRenderGitLabCIWorkflow_IsValidYAML(t *testing.T) {
 	yml := RenderGitLabCIWorkflow()
 
 	var doc map[string]any
+
 	err := yaml.Unmarshal([]byte(yml), &doc)
 	if err != nil {
 		t.Fatalf("rendered GitLab CI workflow is not valid YAML: %v", err)
 	}
 
-	stages, ok := doc["stages"].([]any)
-	if !ok || len(stages) == 0 {
-		t.Fatalf("stages missing or empty in GitLab CI workflow")
+	stages, isList := doc["stages"].([]any)
+	if !isList || len(stages) == 0 {
+		t.Fatal("stages missing or empty in GitLab CI workflow")
 	}
 
-	deploy, ok := doc["deploy"].(map[string]any)
-	if !ok {
-		t.Fatalf("deploy job missing in GitLab CI workflow")
+	deploy, isMap := doc["deploy"].(map[string]any)
+	if !isMap {
+		t.Fatal("deploy job missing in GitLab CI workflow")
 	}
 
 	if deploy["stage"] != "deploy" {
@@ -70,6 +71,7 @@ func TestRenderGitLabCIWorkflow_SingleTarget(t *testing.T) {
 			yml := RenderGitLabCIWorkflow(target)
 
 			var doc map[string]any
+
 			err := yaml.Unmarshal([]byte(yml), &doc)
 			if err != nil {
 				t.Fatalf("not valid YAML: %v", err)
