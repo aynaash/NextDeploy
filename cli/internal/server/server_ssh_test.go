@@ -57,6 +57,24 @@ func TestExecuteCommandOverSSH(t *testing.T) {
 		}
 	})
 
+	// Regression: stdout and stderr are copied by two goroutines that both
+	// write to the caller's stream. A bytes.Buffer is not safe for concurrent
+	// writes, so without lockedWriter this fails under -race.
+	t.Run("serializes stdout and stderr into one stream", func(t *testing.T) {
+		var stream bytes.Buffer
+
+		_, err := srv.ExecuteCommand(context.Background(), testServerName, fakeCmdFail, &stream)
+		if err == nil {
+			t.Fatal("ExecuteCommand(fail) succeeded, want error")
+		}
+
+		for _, want := range []string{"partial output\n", fakeFailMsg} {
+			if !strings.Contains(stream.String(), want) {
+				t.Errorf("stream %q is missing %q", stream.String(), want)
+			}
+		}
+	})
+
 	t.Run("streams stdin to the remote command", func(t *testing.T) {
 		out, err := srv.ExecuteCommandWithStdin(context.Background(), testServerName, fakeCmdCat,
 			strings.NewReader("hello stdin"), nil)
@@ -209,6 +227,16 @@ func TestUploadAndDownloadOverSFTP(t *testing.T) {
 		}
 	})
 
+	t.Run("download stops when the context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		downloadErr := srv.DownloadFile(ctx, testServerName, remotePath, filepath.Join(dir, "canceled"))
+		if !errors.Is(downloadErr, context.Canceled) {
+			t.Errorf("DownloadFile error = %v, want context.Canceled", downloadErr)
+		}
+	})
+
 	t.Run("upload with a canceled context never starts", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -345,6 +373,38 @@ func TestWithSSHPartialFailure(t *testing.T) {
 
 	if got := srv.ListServers(); !slices.Equal(got, []string{testServerName}) {
 		t.Errorf("ListServers = %v, want only the server that connected", got)
+	}
+
+	closeErr := srv.CloseSSHConnection()
+	if closeErr != nil {
+		t.Errorf("CloseSSHConnection: %v", closeErr)
+	}
+}
+
+// Regression: WithSSH used to write every connected client into the shared
+// map from its own dial goroutine. With two servers that is a concurrent map
+// write, which -race reports and the runtime can abort on.
+func TestWithSSHConnectsServersConcurrently(t *testing.T) {
+	fake := startFakeSSHServer(t)
+	names := []string{"alpha", "beta", "gamma"}
+
+	servers := make([]config.ServerConfig, 0, len(names))
+	for _, name := range names {
+		servers = append(servers, fake.serverConfig(name))
+	}
+
+	srv := newTestServer(testConfig(servers...))
+
+	err := WithSSH()(srv)
+	if err != nil {
+		t.Fatalf("WithSSH: %v", err)
+	}
+
+	got := srv.ListServers()
+	slices.Sort(got)
+
+	if !slices.Equal(got, names) {
+		t.Errorf("ListServers = %v, want %v", got, names)
 	}
 
 	closeErr := srv.CloseSSHConnection()
