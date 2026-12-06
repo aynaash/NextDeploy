@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/shared/caddy"
-	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
@@ -376,18 +375,12 @@ func (*CaddyManager) reloadCaddy(ctx context.Context) error {
 // filepath.Join(configDir, appName+".caddy"); without this guard a value like
 // "../../etc/cron.d/x" would let a fragment escape the import directory.
 //
-// It delegates to the shared rule rather than carrying its own regex. The old
-// local pattern (`^[a-zA-Z0-9_-]+$`) accepted uppercase and underscores that
-// validateAppName rejects — two opinions about one field is how a name ends up
-// valid in one layer and fatal in the next.
+// It delegates to validateAppName (and so the shared rule) rather than
+// carrying its own regex. The old local pattern (`^[a-zA-Z0-9_-]+$`) accepted
+// uppercase and underscores that validateAppName rejects — two opinions about
+// one field is how a name ends up valid in one layer and fatal in the next.
 func sanitizeAppName(appName string) error {
-	err := config.ValidateAppName(appName)
-	if err != nil {
-		// Bare %w keeps the boxed message byte-identical: the CLI prints it as is.
-		return fmt.Errorf("%w", err)
-	}
-
-	return nil
+	return validateAppName(appName)
 }
 
 // siteAddrs extracts the site-address tokens a fragment declares — everything
