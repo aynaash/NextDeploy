@@ -10,12 +10,12 @@ func TestMigrateToProvider(t *testing.T) {
 	provider := newFakeProvider(nil)
 	mgr := newTestManager(t, "migrate", WithProvider("fake", provider))
 
-	err := mgr.SetSecret("PLAIN_KEY", "plain-value", false)
+	err := mgr.SetSecret("PLAIN_KEY", "plain-value")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
 
-	err = mgr.SetSecret("ENC_KEY", "encrypted-value", true)
+	err = mgr.SetEncryptedSecret("ENC_KEY", "encrypted-value")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestMigrateToProvider_Errors(t *testing.T) {
 		provider.setErr = errFakeProvider
 		mgr := newTestManager(t, "migrate-fail", WithProvider("fake", provider))
 
-		err := mgr.SetSecret("PLAIN_KEY", "plain-value", false)
+		err := mgr.SetSecret("PLAIN_KEY", "plain-value")
 		if err != nil {
 			t.Fatalf("SetSecret: %v", err)
 		}

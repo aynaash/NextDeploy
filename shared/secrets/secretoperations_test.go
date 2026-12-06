@@ -19,7 +19,7 @@ func TestSecretManager_SetGetRoundTrip(t *testing.T) {
 	)
 
 	// 1. Set secret with encryption.
-	err := mgr.SetSecret(dbKey, dbValue, true)
+	err := mgr.SetEncryptedSecret(dbKey, dbValue)
 	if err != nil {
 		t.Fatalf("SetSecret failed: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestSecretManager_GetKeyNilConfigSafety(t *testing.T) {
 func TestSecretManager_KeyFilePermissions(t *testing.T) {
 	mgr := newTestManager(t, "permtest")
 
-	err := mgr.SetSecret("API_KEY", "super-secret-key-1234", true)
+	err := mgr.SetEncryptedSecret("API_KEY", "super-secret-key-1234")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
@@ -139,12 +139,12 @@ func TestValidateSecretName(t *testing.T) {
 	t.Run("SetSecret rejects invalid and reserved keys", func(t *testing.T) {
 		mgr := newTestManager(t, "nametest")
 
-		err := mgr.SetSecret("BAD-KEY", "val", false)
+		err := mgr.SetSecret("BAD-KEY", "val")
 		if !errors.Is(err, ErrInvalidSecretName) {
 			t.Fatalf("SetSecret(BAD-KEY): got %v, want ErrInvalidSecretName", err)
 		}
 
-		err = mgr.SetSecret("PATH", "val", false)
+		err = mgr.SetSecret("PATH", "val")
 		if !errors.Is(err, ErrReservedSecretName) {
 			t.Fatalf("SetSecret(PATH): got %v, want ErrReservedSecretName", err)
 		}
@@ -270,7 +270,7 @@ func TestSecretManager_SecureCompare(t *testing.T) {
 func TestSecretManager_SetSecretDuplicateAndPlain(t *testing.T) {
 	mgr := newTestManager(t, "dup")
 
-	err := mgr.SetSecret("PLAIN_KEY", "plain-value", false)
+	err := mgr.SetSecret("PLAIN_KEY", "plain-value")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestSecretManager_SetSecretDuplicateAndPlain(t *testing.T) {
 		t.Fatalf("plain secret stored unexpectedly: %+v", stored)
 	}
 
-	err = mgr.SetSecret("PLAIN_KEY", "other", false)
+	err = mgr.SetSecret("PLAIN_KEY", "other")
 	if !errors.Is(err, ErrSecretAlreadyExists) {
 		t.Fatalf("duplicate SetSecret = %v, want ErrSecretAlreadyExists", err)
 	}
@@ -288,6 +288,40 @@ func TestSecretManager_SetSecretDuplicateAndPlain(t *testing.T) {
 	got, err := mgr.GetSecret("PLAIN_KEY")
 	if err != nil || got != "plain-value" {
 		t.Fatalf("GetSecret(plain) = %q, %v", got, err)
+	}
+}
+
+func TestSecretManager_SetEncryptedSecret(t *testing.T) {
+	mgr := newTestManager(t, "enc")
+
+	err := mgr.SetEncryptedSecret("bad-name", "value-123456")
+	if !errors.Is(err, ErrInvalidSecretName) {
+		t.Fatalf("SetEncryptedSecret(bad-name) = %v, want ErrInvalidSecretName", err)
+	}
+
+	err = mgr.SetEncryptedSecret("ENC_KEY", "value-123456")
+	if err != nil {
+		t.Fatalf("SetEncryptedSecret: %v", err)
+	}
+
+	stored := mgr.secrets["ENC_KEY"]
+	if !stored.IsEncrypted || stored.Value == "value-123456" || stored.Alg == "" || stored.Version != 1 {
+		t.Fatalf("encrypted secret stored unexpectedly: %+v", stored)
+	}
+
+	err = mgr.SetEncryptedSecret("ENC_KEY", "other-123456")
+	if !errors.Is(err, ErrSecretAlreadyExists) {
+		t.Fatalf("duplicate SetEncryptedSecret = %v, want ErrSecretAlreadyExists", err)
+	}
+
+	err = mgr.SetSecret("ENC_KEY", "plain")
+	if !errors.Is(err, ErrSecretAlreadyExists) {
+		t.Fatalf("SetSecret over an encrypted secret = %v, want ErrSecretAlreadyExists", err)
+	}
+
+	got, err := mgr.GetSecret("ENC_KEY")
+	if err != nil || got != "value-123456" {
+		t.Fatalf("GetSecret(encrypted) = %q, %v", got, err)
 	}
 }
 
@@ -362,12 +396,12 @@ func TestSecretManager_PrepareSecretsContext(t *testing.T) {
 func TestSecretManager_RotateSecretSkipsUndecryptable(t *testing.T) {
 	mgr := newTestManager(t, "rotate-bad")
 
-	err := mgr.SetSecret("GOOD_KEY", "good-value-123", true)
+	err := mgr.SetEncryptedSecret("GOOD_KEY", "good-value-123")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
 
-	err = mgr.SetSecret("PLAIN_KEY", "plain-value-123", false)
+	err = mgr.SetSecret("PLAIN_KEY", "plain-value-123")
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
@@ -406,7 +440,7 @@ func TestSecretManager_KeyErrorsPropagate(t *testing.T) {
 	mgr.secrets["ENC_KEY"] = newSecret("x", 1, true)
 	mgr.cfg.App.Name = ""
 
-	err := mgr.SetSecret("NEW_KEY", "value-123456", true)
+	err := mgr.SetEncryptedSecret("NEW_KEY", "value-123456")
 	if !errors.Is(err, errAppNameNotSet) {
 		t.Fatalf("SetSecret = %v, want errAppNameNotSet", err)
 	}
@@ -491,7 +525,7 @@ func TestSecretManager_EncryptionMetadata(t *testing.T) {
 		val = "super-secret-jwt-value"
 	)
 
-	err := mgr.SetSecret(key, val, true)
+	err := mgr.SetEncryptedSecret(key, val)
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
@@ -592,7 +626,7 @@ func TestSecretManager_EncryptionMetadataRotateAndTamper(t *testing.T) {
 		val = "super-secret-jwt-value"
 	)
 
-	err := mgr.SetSecret(key, val, true)
+	err := mgr.SetEncryptedSecret(key, val)
 	if err != nil {
 		t.Fatalf("SetSecret: %v", err)
 	}
