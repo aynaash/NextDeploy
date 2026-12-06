@@ -72,7 +72,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	// path BuildWorkerBundle takes, minus the final exec.
 	payload := toCompilePayload(meta, nil)
 
-	bundle, err := nextcompile.Compile(context.Background(), nextcompile.CompileOpts{
+	bundle, err := nextcompile.Compile(context.Background(), &nextcompile.CompileOpts{
 		StandaloneDir: dir,
 		Payload:       payload,
 		OutDir:        filepath.Join(dir, ".nextdeploy-cf"),

@@ -339,7 +339,7 @@ func TestClassifyRefs(t *testing.T) {
 		newScannerTestModuleRef("/home", RouteKindPage, "server/app/home/page.js"),
 	}
 
-	refs = classifyRefs(refs, &payload)
+	refs = classifyRefs(refs, payload)
 
 	got := []RouteKind{refs[0].Kind, refs[1].Kind, refs[2].Kind}
 	if want := []RouteKind{RouteKindAPI, RouteKindMiddleware, RouteKindPage}; !slices.Equal(got, want) {

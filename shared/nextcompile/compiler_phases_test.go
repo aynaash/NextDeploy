@@ -137,7 +137,7 @@ func TestMaybeVendorRSC_NonWorkerTargetSkips(t *testing.T) {
 
 	features.RSC = true
 
-	vendored, err := maybeVendorRSC(&opts, features, ReactVersion{Major: 19, Minor: 0, Patch: 0, Raw: "19.0.0"},
+	vendored, err := maybeVendorRSC(opts, features, ReactVersion{Major: 19, Minor: 0, Patch: 0, Raw: "19.0.0"},
 		nopLogger{})
 	if !errors.Is(err, errRSCVendoringSkipped) {
 		t.Fatalf("want errRSCVendoringSkipped, got %v", err)
@@ -164,7 +164,7 @@ func TestMaybeVendorRSC_WrapsUnexpectedVendorError(t *testing.T) {
 
 	var features ManifestFeatures
 
-	_, err := maybeVendorRSC(&opts, features, ReactVersion{Major: 0, Minor: 0, Patch: 0, Raw: ""}, nopLogger{})
+	_, err := maybeVendorRSC(opts, features, ReactVersion{Major: 0, Minor: 0, Patch: 0, Raw: ""}, nopLogger{})
 	if err == nil || !strings.Contains(err.Error(), "vendor RSC/SSR") {
 		t.Fatalf("want wrapped vendor error, got %v", err)
 	}
@@ -185,7 +185,7 @@ func TestMaybeVendorRSC_MissingPackageWithoutRSCWritesStubs(t *testing.T) {
 
 	var features ManifestFeatures
 
-	_, err := maybeVendorRSC(&opts, features, ReactVersion{Major: 0, Minor: 0, Patch: 0, Raw: ""}, log)
+	_, err := maybeVendorRSC(opts, features, ReactVersion{Major: 0, Minor: 0, Patch: 0, Raw: ""}, log)
 	if !errors.Is(err, errRSCVendoringSkipped) {
 		t.Fatalf("want errRSCVendoringSkipped, got %v", err)
 	}
@@ -312,7 +312,7 @@ func TestNormalizeOpts(t *testing.T) {
 
 	standalone := t.TempDir()
 	opts := compilerTestOpts(standalone, "", &payload, "")
-	normalizeOpts(&opts)
+	normalizeOpts(opts)
 
 	if opts.Target != TargetCloudflareWorker {
 		t.Errorf("Target = %q", opts.Target)
@@ -328,7 +328,7 @@ func TestNormalizeOpts(t *testing.T) {
 
 	kept := compilerTestOpts("/s", "/custom", &payload, TargetAWSLambda)
 	kept.Log = newCompilerRecordingLogger()
-	normalizeOpts(&kept)
+	normalizeOpts(kept)
 
 	if kept.Target != TargetAWSLambda || kept.OutDir != "/custom" {
 		t.Errorf("explicit values overwritten: %+v", kept)
@@ -442,7 +442,7 @@ func TestDetectActionManifestOrWarn(t *testing.T) {
 		log := newCompilerRecordingLogger()
 		opts.Log = log
 
-		if got := detectActionManifestOrWarn(&opts); got != nil {
+		if got := detectActionManifestOrWarn(opts); got != nil {
 			t.Errorf("want nil manifest, got %+v", got)
 		}
 
@@ -463,7 +463,7 @@ func TestDetectActionManifestOrWarn(t *testing.T) {
 		log := newCompilerRecordingLogger()
 		opts.Log = log
 
-		if got := detectActionManifestOrWarn(&opts); got != nil {
+		if got := detectActionManifestOrWarn(opts); got != nil {
 			t.Errorf("want nil manifest on parse failure, got %+v", got)
 		}
 
@@ -471,6 +471,27 @@ func TestDetectActionManifestOrWarn(t *testing.T) {
 			t.Errorf("expected a warning: %v", log.lines)
 		}
 	})
+}
+
+// Compile takes its options by pointer but fills defaults on a local copy, so
+// a caller that reuses its CompileOpts never sees them change.
+func TestCompile_LeavesRequestUntouched(t *testing.T) {
+	t.Parallel()
+
+	routes := compilerTestRoutes(nil, nil)
+	payload := compilerTestPayload("x", false, &routes)
+	request := compilerTestOpts(t.TempDir(), "", &payload, "")
+	request.Log = nil
+
+	_, err := Compile(context.Background(), request)
+	if err == nil {
+		t.Fatal("want an error from a standalone dir without package.json")
+	}
+
+	if request.Target != "" || request.OutDir != "" || request.Log != nil {
+		t.Fatalf("Compile modified the caller's options: target=%q outDir=%q log=%v",
+			request.Target, request.OutDir, request.Log)
+	}
 }
 
 func TestCompile_ErrorPaths(t *testing.T) {

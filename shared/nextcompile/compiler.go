@@ -61,13 +61,13 @@ type compileArtifacts struct {
 //     and re-run on retry) rather than expect partial success.
 //   - On success, every path in the returned CompiledBundle exists.
 //   - CompileStats.ContentHash is deterministic for identical input.
-//
-//nolint:gocritic // hugeParam: exported by-value signature is called from cli/internal/serverless/cloudflare/adapter.
-func Compile(ctx context.Context, opts CompileOpts) (*CompiledBundle, error) {
+//   - request is not modified: defaults are filled in on a local copy.
+func Compile(ctx context.Context, request *CompileOpts) (*CompiledBundle, error) {
+	opts := *request
 	normalizeOpts(&opts)
 
 	start := time.Now()
-	distDir := payloadDistDir(opts.Payload)
+	distDir := payloadDistDir(&opts.Payload)
 	resolvedEngine := ResolveEngine(opts.Engine, opts.StandaloneDir, distDir)
 	opts.Log.Info("nextcompile: starting (target=%s, engine=%s, standalone=%s)",
 		opts.Target, resolvedEngine, opts.StandaloneDir)
@@ -116,7 +116,7 @@ func analyzeStandalone(ctx context.Context, opts *CompileOpts) (*compileAnalysis
 		nextVer.Raw, reactVer.Raw, nextVer.RuntimeVariant())
 
 	// Phase 2 — scan compiled server tree in parallel.
-	refs, err := ScanCompiledServer(ctx, opts.StandaloneDir, opts.Payload)
+	refs, err := ScanCompiledServer(ctx, opts.StandaloneDir, &opts.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("scan compiled server: %w", err)
 	}
