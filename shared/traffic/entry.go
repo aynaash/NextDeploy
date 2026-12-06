@@ -9,6 +9,7 @@ package traffic
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -32,18 +33,21 @@ type Entry struct {
 	ResHeaders map[string][]string
 }
 
+// caddyRequest is the "request" object of a Caddy access-log line.
+type caddyRequest struct {
+	RemoteIP string              `json:"remote_ip"`
+	ClientIP string              `json:"client_ip"`
+	Proto    string              `json:"proto"`
+	Method   string              `json:"method"`
+	Host     string              `json:"host"`
+	URI      string              `json:"uri"`
+	Headers  map[string][]string `json:"headers"`
+}
+
 type caddyLine struct {
-	Ts      json.RawMessage `json:"ts"`
-	Msg     string          `json:"msg"`
-	Request struct {
-		RemoteIP string              `json:"remote_ip"`
-		ClientIP string              `json:"client_ip"`
-		Proto    string              `json:"proto"`
-		Method   string              `json:"method"`
-		Host     string              `json:"host"`
-		URI      string              `json:"uri"`
-		Headers  map[string][]string `json:"headers"`
-	} `json:"request"`
+	TS          json.RawMessage     `json:"ts"`
+	Msg         string              `json:"msg"`
+	Request     caddyRequest        `json:"request"`
 	Duration    float64             `json:"duration"`
 	Size        int64               `json:"size"`
 	Status      int                 `json:"status"`
@@ -54,22 +58,31 @@ type caddyLine struct {
 // and non-access entries (Caddy writes other loggers to the same file on some
 // setups); err only for malformed JSON.
 func ParseLine(line []byte) (Entry, bool, error) {
-	if len(strings.TrimSpace(string(line))) == 0 {
-		return Entry{}, false, nil
+	var none Entry
+
+	if strings.TrimSpace(string(line)) == "" {
+		return none, false, nil
 	}
 
-	var c caddyLine
-	err := json.Unmarshal(line, &c)
+	var raw caddyLine
+
+	err := json.Unmarshal(line, &raw)
 	if err != nil {
-		return Entry{}, false, err
+		return none, false, fmt.Errorf("decode caddy access log line: %w", err)
 	}
 
-	if c.Request.URI == "" && c.Request.Method == "" {
-		return Entry{}, false, nil
+	if raw.Request.URI == "" && raw.Request.Method == "" {
+		return none, false, nil
 	}
 
-	e := Entry{
-		Time:       parseTs(c.Ts),
+	return raw.entry(), true, nil
+}
+
+// entry converts a decoded access-log line into an Entry: the path loses its
+// query/fragment and a missing client IP falls back to the TCP peer.
+func (c *caddyLine) entry() Entry {
+	entry := Entry{
+		Time:       parseTS(c.TS),
 		RemoteIP:   c.Request.RemoteIP,
 		ClientIP:   c.Request.ClientIP,
 		Method:     c.Request.Method,
@@ -83,34 +96,37 @@ func ParseLine(line []byte) (Entry, bool, error) {
 		ReqHeaders: c.Request.Headers,
 		ResHeaders: c.RespHeaders,
 	}
-	if i := strings.IndexAny(e.Path, "?#"); i >= 0 {
-		e.Path = e.Path[:i]
+
+	if i := strings.IndexAny(entry.Path, "?#"); i >= 0 {
+		entry.Path = entry.Path[:i]
 	}
 
-	if e.ClientIP == "" {
-		e.ClientIP = e.RemoteIP
+	if entry.ClientIP == "" {
+		entry.ClientIP = entry.RemoteIP
 	}
 
-	return e, true, nil
+	return entry
 }
 
-// parseTs accepts Caddy's default unix-seconds float as well as the string
+// parseTS accepts Caddy's default unix-seconds float as well as the string
 // formats (RFC3339 / wall clock) an operator may have configured.
-func parseTs(raw json.RawMessage) time.Time {
-	s := strings.Trim(string(raw), `"`)
-	if s == "" {
+func parseTS(raw json.RawMessage) time.Time {
+	text := strings.Trim(string(raw), `"`)
+	if text == "" {
 		return time.Time{}
 	}
 
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		sec := int64(f)
+	secs, err := strconv.ParseFloat(text, 64)
+	if err == nil {
+		whole := int64(secs)
 
-		return time.Unix(sec, int64((f-float64(sec))*1e9)).UTC()
+		return time.Unix(whole, int64((secs-float64(whole))*float64(time.Second))).UTC()
 	}
 
 	for _, layout := range []string{time.RFC3339Nano, "2006/01/02 15:04:05.000", "2006-01-02T15:04:05.000Z0700"} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC()
+		parsed, perr := time.Parse(layout, text)
+		if perr == nil {
+			return parsed.UTC()
 		}
 	}
 
@@ -144,32 +160,25 @@ func Header(h map[string][]string, name string) string {
 }
 
 // UserAgent is the request's User-Agent ("" when absent).
-func (e Entry) UserAgent() string { return Header(e.ReqHeaders, "User-Agent") }
+func (e *Entry) UserAgent() string { return Header(e.ReqHeaders, "User-Agent") }
 
 // Addr parses the visitor IP; invalid → zero Addr.
-func (e Entry) Addr() netip.Addr {
-	a, err := netip.ParseAddr(e.ClientIP)
+func (e *Entry) Addr() netip.Addr {
+	addr, err := netip.ParseAddr(e.ClientIP)
 	if err != nil {
 		return netip.Addr{}
 	}
 
-	return a.Unmap()
+	return addr.Unmap()
 }
 
 // ViaCloudflare reports whether the TCP peer is a Cloudflare edge — the only
 // case in which Cloudflare-set request headers (CF-IPCountry) can be trusted.
-func (e Entry) ViaCloudflare() bool {
-	a, err := netip.ParseAddr(e.RemoteIP)
+func (e *Entry) ViaCloudflare() bool {
+	peer, err := netip.ParseAddr(e.RemoteIP)
 	if err != nil {
 		return false
 	}
 
-	a = a.Unmap()
-	for _, p := range cloudflarePrefixes {
-		if p.Contains(a) {
-			return true
-		}
-	}
-
-	return false
+	return isCloudflareEdge(peer.Unmap())
 }
