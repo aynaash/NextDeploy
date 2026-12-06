@@ -71,7 +71,11 @@ func TestVendorRSC_PrefersProductionOverDev(t *testing.T) {
 		t.Errorf("expected production, got %s", got.BuildKind)
 	}
 
-	data, _ := os.ReadFile(got.TargetPath) // #nosec G304
+	data, err := os.ReadFile(got.TargetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if string(data) != "// prod" {
 		t.Errorf("wrong build vendored: %q", data)
 	}
@@ -101,7 +105,9 @@ func TestVendorRSC_AppRootFallback(t *testing.T) {
 	root := t.TempDir()
 
 	standalone := filepath.Join(root, ".next", "standalone")
-	if err := os.MkdirAll(standalone, 0o755); err != nil {
+
+	err := os.MkdirAll(standalone, 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -114,7 +120,11 @@ func TestVendorRSC_AppRootFallback(t *testing.T) {
 		t.Fatalf("expected fallback to succeed: %v", err)
 	}
 
-	data, _ := os.ReadFile(got.TargetPath) // #nosec G304
+	data, err := os.ReadFile(got.TargetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if string(data) != "// root-level" {
 		t.Errorf("unexpected content: %q", data)
 	}
@@ -142,7 +152,7 @@ func TestVendorRSC_PackageWithoutServerEdge(t *testing.T) {
 	}
 
 	if errors.Is(err, ErrRSCPackageNotFound) {
-		t.Errorf("should NOT be ErrRSCPackageNotFound — package exists, build is missing")
+		t.Error("should NOT be ErrRSCPackageNotFound — package exists, build is missing")
 	}
 }
 
@@ -190,18 +200,19 @@ func TestVendorRSC_VendorsSSRCompanions(t *testing.T) {
 		"react-server-dom-webpack/client.edge.mjs",
 		"react-dom/server.edge.mjs",
 	} {
-		if _, err := os.Stat(filepath.Join(vendorRoot, filepath.FromSlash(rel))); err != nil {
-			t.Errorf("companion not vendored: %s (%v)", rel, err)
+		_, statErr := os.Stat(filepath.Join(vendorRoot, filepath.FromSlash(rel)))
+		if statErr != nil {
+			t.Errorf("companion not vendored: %s (%v)", rel, statErr)
 		}
 	}
 	// ESM sources need no interop shim.
-	for _, p := range append([]VendoredPackage{*pkg}, pkg.Extra...) {
-		if p.Format != "esm" {
-			t.Errorf("%s: format = %q, want esm", p.Name, p.Format)
+	for _, vendored := range append([]VendoredPackage{*pkg}, pkg.Extra...) {
+		if vendored.Format != "esm" {
+			t.Errorf("%s: format = %q, want esm", vendored.Name, vendored.Format)
 		}
 
-		if p.ShimPath != "" {
-			t.Errorf("%s: unexpected shim %s for an ESM payload", p.Name, p.ShimPath)
+		if vendored.ShimPath != "" {
+			t.Errorf("%s: unexpected shim %s for an ESM payload", vendored.Name, vendored.ShimPath)
 		}
 	}
 }
@@ -242,50 +253,51 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 	}
 
 	all := append([]VendoredPackage{*pkg}, pkg.Extra...)
-	for _, p := range all {
-		if p.Format != "cjs" {
-			t.Errorf("%s: format = %q, want cjs", p.Name, p.Format)
+	for _, vendored := range all {
+		if vendored.Format != "cjs" {
+			t.Errorf("%s: format = %q, want cjs", vendored.Name, vendored.Format)
 		}
 
-		if p.BuildKind != "production" {
+		if vendored.BuildKind != "production" {
 			t.Errorf("%s: buildKind = %q, want production (the concrete cjs/ impl, not the shim)",
-				p.Name, p.BuildKind)
+				vendored.Name, vendored.BuildKind)
 		}
 		// The concrete implementation must be vendored — never the shim,
 		// whose relative require would dangle.
-		body, err := os.ReadFile(p.TargetPath) // #nosec G304
-		if err != nil {
-			t.Fatalf("%s: %v", p.Name, err)
+		body, readErr := os.ReadFile(vendored.TargetPath)
+		if readErr != nil {
+			t.Fatalf("%s: %v", vendored.Name, readErr)
 		}
 
 		if strings.Contains(string(body), "require('./cjs/") {
-			t.Errorf("%s: vendored the shim, not the implementation:\n%s", p.Name, body)
+			t.Errorf("%s: vendored the shim, not the implementation:\n%s", vendored.Name, body)
 		}
 		// A stable .mjs specifier must exist for every payload.
-		if p.ShimPath == "" {
-			t.Fatalf("%s: CJS payload has no interop shim", p.Name)
+		if vendored.ShimPath == "" {
+			t.Fatalf("%s: CJS payload has no interop shim", vendored.Name)
 		}
 
-		if filepath.Ext(p.TargetPath) != ".cjs" {
-			t.Errorf("%s: CJS payload should be named .cjs, got %s", p.Name, p.TargetPath)
+		if filepath.Ext(vendored.TargetPath) != ".cjs" {
+			t.Errorf("%s: CJS payload should be named .cjs, got %s", vendored.Name, vendored.TargetPath)
 		}
 
-		shim, err := os.ReadFile(p.ShimPath) // #nosec G304
-		if err != nil {
-			t.Fatalf("%s shim: %v", p.Name, err)
+		shim, readErr := os.ReadFile(vendored.ShimPath)
+		if readErr != nil {
+			t.Fatalf("%s shim: %v", vendored.Name, readErr)
 		}
 
-		want := "./" + filepath.Base(p.TargetPath)
+		want := "./" + filepath.Base(vendored.TargetPath)
 		if !strings.Contains(string(shim), want) {
-			t.Errorf("%s: shim does not re-export %s:\n%s", p.Name, want, shim)
+			t.Errorf("%s: shim does not re-export %s:\n%s", vendored.Name, want, shim)
 		}
 	}
 
 	// rsc.mjs imports ./vendor/react-server-dom-webpack/server.edge.mjs
 	// unconditionally — that specifier must resolve regardless of how React
 	// happened to be published.
-	if _, err := os.Stat(filepath.Join(out, "_nextdeploy", "runtime", "vendor",
-		"react-server-dom-webpack", "server.edge.mjs")); err != nil {
+	_, err = os.Stat(filepath.Join(out, "_nextdeploy", "runtime", "vendor",
+		"react-server-dom-webpack", "server.edge.mjs"))
+	if err != nil {
 		t.Errorf("stable .mjs specifier missing: %v", err)
 	}
 }
@@ -350,30 +362,22 @@ func TestDetectModuleFormat(t *testing.T) {
 	esm := filepath.Join(dir, "esm", "x.js")
 	writeFile(t, esm, `module.exports = 1`) // contents deliberately contradict.
 
-	if got, _ := detectModuleFormat(esm); got != "esm" {
-		t.Errorf("esm/ dir should win, got %q", got)
-	}
+	assertDetectedModuleFormat(t, esm, "esm")
 
 	cjs := filepath.Join(dir, "cjs", "y.js")
 	writeFile(t, cjs, `export const y = 1`)
 
-	if got, _ := detectModuleFormat(cjs); got != "cjs" {
-		t.Errorf("cjs/ dir should win, got %q", got)
-	}
+	assertDetectedModuleFormat(t, cjs, "cjs")
 	// Flat files fall back to a content sniff.
 	flat := filepath.Join(dir, "flat.js")
 	writeFile(t, flat, `'use strict'; module.exports = require('./cjs/impl.js')`)
 
-	if got, _ := detectModuleFormat(flat); got != "cjs" {
-		t.Errorf("flat shim should sniff as cjs, got %q", got)
-	}
+	assertDetectedModuleFormat(t, flat, "cjs")
 
 	flatESM := filepath.Join(dir, "flat-esm.js")
 	writeFile(t, flatESM, `export function renderToReadableStream(){}`)
 
-	if got, _ := detectModuleFormat(flatESM); got != "esm" {
-		t.Errorf("flat esm should sniff as esm, got %q", got)
-	}
+	assertDetectedModuleFormat(t, flatESM, "esm")
 }
 
 func TestVendorRSC_VendorsStandardReactWhenPresent(t *testing.T) {
@@ -396,7 +400,23 @@ func TestVendorRSC_VendorsStandardReactWhenPresent(t *testing.T) {
 		t.Fatalf("want 3 companions (client.edge, react-dom, react), got %d", len(pkg.Extra))
 	}
 
-	if _, err := os.Stat(filepath.Join(out, "_nextdeploy", "runtime", "vendor", "react", "index.mjs")); err != nil {
+	_, err = os.Stat(filepath.Join(out, "_nextdeploy", "runtime", "vendor", "react", "index.mjs"))
+	if err != nil {
 		t.Fatalf("vendored standard react interop shim missing: %v", err)
+	}
+}
+
+// assertDetectedModuleFormat fails the test unless detectModuleFormat
+// classifies path as want without error.
+func assertDetectedModuleFormat(t *testing.T, path, want string) {
+	t.Helper()
+
+	got, err := detectModuleFormat(path)
+	if err != nil {
+		t.Fatalf("detectModuleFormat(%s): %v", path, err)
+	}
+
+	if got != want {
+		t.Errorf("detectModuleFormat(%s) = %q, want %q", path, got, want)
 	}
 }

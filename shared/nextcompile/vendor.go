@@ -61,6 +61,40 @@ type VendoredPackage struct {
 	Extra []VendoredPackage
 }
 
+// Values of VendoredPackage.BuildKind.
+const (
+	vendorBuildKindProduction  = "production"
+	vendorBuildKindDevelopment = "development"
+	vendorBuildKindLegacy      = "legacy"
+)
+
+// Values of VendoredPackage.Format, which double as React's directory names
+// for each module flavor (esm/, cjs/).
+const (
+	vendorModuleFormatESM = "esm"
+	vendorModuleFormatCJS = "cjs"
+)
+
+const (
+	// vendoredCJSExtension names a vendored CommonJS payload; ESM payloads and
+	// interop shims use compiledMJSExtension.
+	vendoredCJSExtension = ".cjs"
+
+	// vendorAncestorSearchDepth caps the upward node_modules walk so a
+	// pathological filesystem cannot make the search unbounded.
+	vendorAncestorSearchDepth = 5
+
+	// vendoredDirPerm / vendoredFilePerm are the modes of everything written
+	// under _nextdeploy/runtime/vendor. Worker bundles contain code that can
+	// reference secrets via bindings, so only the build user gets access.
+	vendoredDirPerm  = 0o750
+	vendoredFilePerm = 0o600
+)
+
+// errEdgeBuildNotFound is returned by findEdgeBuild when no recognized
+// build of the requested entry exists in a package.
+var errEdgeBuildNotFound = errors.New("edge build not found")
+
 // VendorRSC resolves react-server-dom-webpack from the standalone tree's
 // node_modules and copies its server.edge ESM bundle into
 // <bundleDir>/_nextdeploy/runtime/vendor/react-server-dom-webpack/server.edge.mjs.
@@ -73,6 +107,39 @@ type VendoredPackage struct {
 // Workers runtime has no npm at request time, so vendoring is the only
 // way Server Components render without OpenNext.
 func VendorRSC(standaloneDir, bundleDir string) (*VendoredPackage, error) {
+	primary, err := vendorRSCServerAndClient(standaloneDir, bundleDir)
+	if err != nil {
+		return nil, err
+	}
+
+	// SSR companion 2 — react-dom/server.edge streams that element tree to
+	// HTML. Different package, resolved from the same node_modules root.
+	domPkg, err := vendorReactDOMServer(standaloneDir, bundleDir)
+	if err != nil {
+		return nil, err
+	}
+
+	primary.Extra = append(primary.Extra, *domPkg)
+
+	// SSR companion 3 — standard (non-react-server) react build for Fizz SSR.
+	// Optional: an app without a resolvable react package simply skips it.
+	reactPkg, reactErr := vendorStandardReact(standaloneDir, bundleDir)
+
+	if reactErr != nil && !errors.Is(reactErr, ErrReactPackageNotFound) {
+		return nil, reactErr
+	}
+
+	if reactErr == nil {
+		primary.Extra = append(primary.Extra, *reactPkg)
+	}
+
+	return primary, nil
+}
+
+// vendorRSCServerAndClient vendors react-server-dom-webpack's server.edge
+// (the primary payload) and its client.edge companion, returning the primary
+// with the companion recorded in Extra.
+func vendorRSCServerAndClient(standaloneDir, bundleDir string) (*VendoredPackage, error) {
 	pkgDir, err := locateRSCPackage(standaloneDir)
 	if err != nil {
 		return nil, err
@@ -106,8 +173,12 @@ func VendorRSC(standaloneDir, bundleDir string) (*VendoredPackage, error) {
 	clientPkg.Version = meta.Version
 	primary.Extra = append(primary.Extra, *clientPkg)
 
-	// SSR companion 2 — react-dom/server.edge streams that element tree to
-	// HTML. Different package, resolved from the same node_modules root.
+	return primary, nil
+}
+
+// vendorReactDOMServer vendors react-dom/server.edge into
+// _nextdeploy/runtime/vendor/react-dom.
+func vendorReactDOMServer(standaloneDir, bundleDir string) (*VendoredPackage, error) {
 	domDir, err := locateReactDOMPackage(standaloneDir)
 	if err != nil {
 		return nil, err
@@ -127,16 +198,8 @@ func VendorRSC(standaloneDir, bundleDir string) (*VendoredPackage, error) {
 	}
 
 	domPkg.Version = domMeta.Version
-	primary.Extra = append(primary.Extra, *domPkg)
 
-	// SSR companion 3 — standard (non-react-server) react build for Fizz SSR.
-	if reactPkg, err := vendorStandardReact(standaloneDir, bundleDir); err == nil {
-		primary.Extra = append(primary.Extra, *reactPkg)
-	} else if !errors.Is(err, ErrReactPackageNotFound) {
-		return nil, err
-	}
-
-	return primary, nil
+	return domPkg, nil
 }
 
 // locateRSCPackage walks upward from standaloneDir looking for a
@@ -153,47 +216,92 @@ func VendorRSC(standaloneDir, bundleDir string) (*VendoredPackage, error) {
 // Symlink-transparent by design — pnpm's flat .pnpm store resolves
 // because os.Stat follows symlinks.
 func locateRSCPackage(standaloneDir string) (string, error) {
-	var firstPkg string
+	return locateEdgePackage(standaloneDir, "react-server-dom-webpack", ErrRSCPackageNotFound)
+}
 
-	check := func(dir string) (string, bool) {
-		current := dir
-		for range 5 {
-			candidates := []string{
-				filepath.Join(current, "node_modules", "react-server-dom-webpack"),
-				filepath.Join(current, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack"),
+// locateReactDOMPackage mirrors locateRSCPackage for the react-dom package.
+func locateReactDOMPackage(standaloneDir string) (string, error) {
+	return locateEdgePackage(standaloneDir, "react-dom", ErrReactDOMPackageNotFound)
+}
+
+// locateEdgePackage finds pkgName in node_modules above standaloneDir,
+// preferring a copy that ships a server.edge build and falling back to the
+// first installed copy. It returns notFound when no copy is installed.
+func locateEdgePackage(standaloneDir, pkgName string, notFound error) (string, error) {
+	hasServerEdge := func(candidate string) bool {
+		_, _, err := findEdgeBuild(candidate, pkgName, "server.edge")
+
+		return err == nil
+	}
+
+	return pickVendorPackage(findPackageInAncestors(standaloneDir, pkgName, hasServerEdge), notFound)
+}
+
+// vendorPackageSearch is the outcome of findPackageInAncestors: matched is the
+// first copy that passed the build probe, fallback the first installed copy.
+type vendorPackageSearch struct {
+	matched  string
+	fallback string
+}
+
+// pickVendorPackage returns the matched copy, else the fallback, else
+// notFound.
+func pickVendorPackage(search vendorPackageSearch, notFound error) (string, error) {
+	if search.matched != "" {
+		return search.matched, nil
+	}
+
+	if search.fallback != "" {
+		return search.fallback, nil
+	}
+
+	return "", notFound
+}
+
+// findPackageInAncestors walks up to vendorAncestorSearchDepth directories
+// from startDir, checking <dir>/node_modules/<pkgName> and Next's compiled
+// copy at <dir>/node_modules/next/dist/compiled/<pkgName>. The walk stops at
+// the first installed copy (one with a package.json) for which hasBuild
+// reports true.
+func findPackageInAncestors(startDir, pkgName string, hasBuild func(pkgDir string) bool) vendorPackageSearch {
+	search := vendorPackageSearch{matched: "", fallback: ""}
+
+	current := startDir
+	for range vendorAncestorSearchDepth {
+		for _, candidate := range vendorPackageCandidates(current, pkgName) {
+			_, statErr := os.Stat(filepath.Join(candidate, "package.json"))
+			if statErr != nil {
+				continue
 			}
-			for _, candidate := range candidates {
-				if _, err := os.Stat(filepath.Join(candidate, "package.json")); err == nil {
-					if _, _, err := findEdgeBuild(candidate, "react-server-dom-webpack", "server.edge"); err == nil {
-						return candidate, true
-					}
 
-					if firstPkg == "" {
-						firstPkg = candidate
-					}
-				}
+			if hasBuild(candidate) {
+				search.matched = candidate
+
+				return search
 			}
 
-			parent := filepath.Dir(current)
-			if parent == current {
-				break // hit root.
+			if search.fallback == "" {
+				search.fallback = candidate
 			}
-
-			current = parent
 		}
 
-		return "", false
+		parent := filepath.Dir(current)
+		if parent == current {
+			break // hit root.
+		}
+
+		current = parent
 	}
 
-	if match, ok := check(standaloneDir); ok {
-		return match, nil
-	}
+	return search
+}
 
-	if firstPkg != "" {
-		return firstPkg, nil
+// vendorPackageCandidates lists where pkgName may be installed under dir.
+func vendorPackageCandidates(dir, pkgName string) []string {
+	return []string{
+		filepath.Join(dir, "node_modules", pkgName),
+		filepath.Join(dir, "node_modules", "next", "dist", "compiled", pkgName),
 	}
-
-	return "", ErrRSCPackageNotFound
 }
 
 type rscPackageMeta struct {
@@ -202,17 +310,43 @@ type rscPackageMeta struct {
 }
 
 func readRSCPackageMeta(pkgDir string) (rscPackageMeta, error) {
-	data, err := os.ReadFile(filepath.Join(pkgDir, "package.json")) // #nosec G304
+	manifestPath := filepath.Join(pkgDir, "package.json")
+
+	data, err := os.ReadFile(filepath.Clean(manifestPath))
 	if err != nil {
-		return rscPackageMeta{}, err
+		return rscPackageMeta{}, fmt.Errorf("read %s: %w", manifestPath, err)
 	}
 
-	var m rscPackageMeta
-	if err := json.Unmarshal(data, &m); err != nil {
-		return rscPackageMeta{}, err
+	var meta rscPackageMeta
+
+	err = json.Unmarshal(data, &meta)
+	if err != nil {
+		return rscPackageMeta{}, fmt.Errorf("decode %s: %w", manifestPath, err)
 	}
 
-	return m, nil
+	return meta, nil
+}
+
+// vendorBuildCandidate is one file a package may publish, paired with the
+// BuildKind it represents.
+type vendorBuildCandidate struct {
+	rel       string
+	buildKind string
+}
+
+// firstExistingVendorBuild returns the first candidate that exists under
+// pkgDir.
+func firstExistingVendorBuild(pkgDir string, candidates []vendorBuildCandidate) (path, buildKind string, found bool) {
+	for _, candidate := range candidates {
+		abs := filepath.Join(pkgDir, candidate.rel)
+
+		_, statErr := os.Stat(abs)
+		if statErr == nil {
+			return abs, candidate.buildKind, true
+		}
+	}
+
+	return "", "", false
 }
 
 // findEdgeBuild locates a React edge build inside an installed package and
@@ -229,27 +363,24 @@ func readRSCPackageMeta(pkgDir string) (rscPackageMeta, error) {
 // the shim alone copies a module whose relative require points at a file that
 // was never copied — it resolves to nothing at bundle time. Ranking the cjs/
 // implementation above it is what makes React 19 work at all.
-func findEdgeBuild(pkgDir, pkgName, entry string) (string, string, error) {
-	candidates := []struct {
-		rel       string
-		buildKind string
-	}{
-		{fmt.Sprintf("esm/%s-%s.production.js", pkgName, entry), "production"},
-		{entry + ".production.js", "production"},
-		{fmt.Sprintf("cjs/%s-%s.production.js", pkgName, entry), "production"},
-		{fmt.Sprintf("esm/%s-%s.development.js", pkgName, entry), "development"},
-		{entry + ".development.js", "development"},
-		{fmt.Sprintf("cjs/%s-%s.development.js", pkgName, entry), "development"},
-		{entry + ".js", "legacy"},
-	}
-	for _, c := range candidates {
-		p := filepath.Join(pkgDir, c.rel)
-		if _, err := os.Stat(p); err == nil {
-			return p, c.buildKind, nil
-		}
+func findEdgeBuild(pkgDir, pkgName, entry string) (path, buildKind string, err error) {
+	candidates := []vendorBuildCandidate{
+		{fmt.Sprintf("esm/%s-%s.production.js", pkgName, entry), vendorBuildKindProduction},
+		{entry + ".production.js", vendorBuildKindProduction},
+		{fmt.Sprintf("cjs/%s-%s.production.js", pkgName, entry), vendorBuildKindProduction},
+		{fmt.Sprintf("esm/%s-%s.development.js", pkgName, entry), vendorBuildKindDevelopment},
+		{entry + ".development.js", vendorBuildKindDevelopment},
+		{fmt.Sprintf("cjs/%s-%s.development.js", pkgName, entry), vendorBuildKindDevelopment},
+		{entry + compiledJSExtension, vendorBuildKindLegacy},
 	}
 
-	return "", "", fmt.Errorf("no %s build found in %s (tried esm/, cjs/, and flat layouts)", entry, pkgDir)
+	path, buildKind, found := firstExistingVendorBuild(pkgDir, candidates)
+	if !found {
+		return "", "", fmt.Errorf("%w: no %s build in %s (tried esm/, cjs/, and flat layouts)",
+			errEdgeBuildNotFound, entry, pkgDir)
+	}
+
+	return path, buildKind, nil
 }
 
 // vendorEdgeBuild copies one React edge build into targetDir, naming it by the
@@ -263,39 +394,51 @@ func vendorEdgeBuild(pkgDir, targetDir, pkgName, entry, displayName string, notF
 		return nil, notFound
 	}
 
+	return vendorBuildFile(src, buildKind, targetDir, entry, displayName)
+}
+
+// vendorBuildFile copies src into targetDir as <stem>.mjs (ESM) or
+// <stem>.cjs plus a <stem>.mjs interop shim (CJS). displayName becomes the
+// VendoredPackage's Name; callers fill in Version.
+func vendorBuildFile(src, buildKind, targetDir, stem, displayName string) (*VendoredPackage, error) {
 	format, err := detectModuleFormat(src)
 	if err != nil {
 		return nil, fmt.Errorf("classify %s: %w", src, err)
 	}
 
-	if err := os.MkdirAll(targetDir, 0o750); err != nil {
+	err = os.MkdirAll(targetDir, vendoredDirPerm)
+	if err != nil {
 		return nil, fmt.Errorf("mkdir vendor %s: %w", displayName, err)
 	}
 
-	ext := ".mjs"
-	if format == "cjs" {
-		ext = ".cjs"
+	ext := compiledMJSExtension
+	if format == vendorModuleFormatCJS {
+		ext = vendoredCJSExtension
 	}
 
-	dst := filepath.Join(targetDir, entry+ext)
+	dst := filepath.Join(targetDir, stem+ext)
 
-	n, err := copyFile(src, dst)
+	written, err := copyVendorFile(src, dst)
 	if err != nil {
 		return nil, fmt.Errorf("copy %s → %s: %w", src, dst, err)
 	}
 
 	out := &VendoredPackage{
 		Name:       displayName,
+		Version:    "",
 		SourcePath: src,
 		TargetPath: dst,
-		Bytes:      n,
+		Bytes:      written,
 		BuildKind:  buildKind,
 		Format:     format,
+		ShimPath:   "",
+		Extra:      nil,
 	}
 
-	if format == "cjs" {
-		shim := filepath.Join(targetDir, entry+".mjs")
-		err := writeInteropShim(shim, entry+ext)
+	if format == vendorModuleFormatCJS {
+		shim := filepath.Join(targetDir, stem+compiledMJSExtension)
+
+		err = writeInteropShim(shim, stem+ext)
 		if err != nil {
 			return nil, err
 		}
@@ -319,7 +462,8 @@ func writeInteropShim(shimPath, payloadFile string) error {
 export * from %q;
 export { default } from %q;
 `, payloadFile, "./"+payloadFile, "./"+payloadFile)
-	err := os.WriteFile(shimPath, []byte(body), 0o640)
+
+	err := os.WriteFile(shimPath, []byte(body), vendoredFilePerm)
 	if err != nil {
 		return fmt.Errorf("write interop shim %s: %w", shimPath, err)
 	}
@@ -332,133 +476,51 @@ export { default } from %q;
 // own contents do, which correctly catches the flat `<entry>.js` shims.
 func detectModuleFormat(path string) (string, error) {
 	slash := filepath.ToSlash(path)
+
 	switch {
-	case strings.Contains(slash, "/esm/"):
-		return "esm", nil
-	case strings.Contains(slash, "/cjs/"):
-		return "cjs", nil
+	case strings.Contains(slash, "/"+vendorModuleFormatESM+"/"):
+		return vendorModuleFormatESM, nil
+	case strings.Contains(slash, "/"+vendorModuleFormatCJS+"/"):
+		return vendorModuleFormatCJS, nil
 	}
 
-	data, err := os.ReadFile(path) // #nosec G304 — reading a package we resolved ourselves
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 
 	if bytes.Contains(data, []byte("module.exports")) || bytes.Contains(data, []byte("exports.")) {
-		return "cjs", nil
+		return vendorModuleFormatCJS, nil
 	}
 
-	return "esm", nil
-}
-
-// locateReactDOMPackage mirrors locateRSCPackage for the react-dom package.
-func locateReactDOMPackage(standaloneDir string) (string, error) {
-	var firstPkg string
-
-	check := func(dir string) (string, bool) {
-		current := dir
-		for range 5 {
-			candidates := []string{
-				filepath.Join(current, "node_modules", "react-dom"),
-				filepath.Join(current, "node_modules", "next", "dist", "compiled", "react-dom"),
-			}
-			for _, candidate := range candidates {
-				if _, err := os.Stat(filepath.Join(candidate, "package.json")); err == nil {
-					if _, _, err := findEdgeBuild(candidate, "react-dom", "server.edge"); err == nil {
-						return candidate, true
-					}
-
-					if firstPkg == "" {
-						firstPkg = candidate
-					}
-				}
-			}
-
-			parent := filepath.Dir(current)
-			if parent == current {
-				break
-			}
-
-			current = parent
-		}
-
-		return "", false
-	}
-
-	if match, ok := check(standaloneDir); ok {
-		return match, nil
-	}
-
-	if firstPkg != "" {
-		return firstPkg, nil
-	}
-
-	return "", ErrReactDOMPackageNotFound
+	return vendorModuleFormatESM, nil
 }
 
 func findStandardReactBuild(pkgDir string) (srcPath, buildKind string, err error) {
-	candidates := []struct {
-		rel       string
-		buildKind string
-	}{
-		{"cjs/react.production.js", "production"},
-		{"cjs/react.production.min.js", "production"},
-		{"esm/react.production.js", "production"},
-		{"cjs/react.development.js", "development"},
-		{"index.js", "legacy"},
-	}
-	for _, c := range candidates {
-		p := filepath.Join(pkgDir, c.rel)
-		if _, statErr := os.Stat(p); statErr == nil {
-			return p, c.buildKind, nil
-		}
+	candidates := []vendorBuildCandidate{
+		{"cjs/react.production.js", vendorBuildKindProduction},
+		{"cjs/react.production.min.js", vendorBuildKindProduction},
+		{"esm/react.production.js", vendorBuildKindProduction},
+		{"cjs/react.development.js", vendorBuildKindDevelopment},
+		{"index.js", vendorBuildKindLegacy},
 	}
 
-	return "", "", ErrReactStandardNotFound
-}
-
-func findReactInAncestors(startDir string) (matched, fallback string) {
-	current := startDir
-	for range 5 {
-		for _, candidate := range []string{
-			filepath.Join(current, "node_modules", "react"),
-			filepath.Join(current, "node_modules", "next", "dist", "compiled", "react"),
-		} {
-			if _, err := os.Stat(filepath.Join(candidate, "package.json")); err != nil {
-				continue
-			}
-
-			if _, _, err := findStandardReactBuild(candidate); err == nil {
-				return candidate, fallback
-			}
-
-			if fallback == "" {
-				fallback = candidate
-			}
-		}
-
-		parent := filepath.Dir(current)
-		if parent == current {
-			break
-		}
-
-		current = parent
+	srcPath, buildKind, found := firstExistingVendorBuild(pkgDir, candidates)
+	if !found {
+		return "", "", ErrReactStandardNotFound
 	}
 
-	return "", fallback
+	return srcPath, buildKind, nil
 }
 
 func locateReactPackage(standaloneDir string) (string, error) {
-	match, firstPkg := findReactInAncestors(standaloneDir)
-	if match != "" {
-		return match, nil
+	hasStandardBuild := func(candidate string) bool {
+		_, _, err := findStandardReactBuild(candidate)
+
+		return err == nil
 	}
 
-	if firstPkg != "" {
-		return firstPkg, nil
-	}
-
-	return "", ErrReactPackageNotFound
+	return pickVendorPackage(findPackageInAncestors(standaloneDir, "react", hasStandardBuild), ErrReactPackageNotFound)
 }
 
 func vendorStandardReact(standaloneDir, bundleDir string) (*VendoredPackage, error) {
@@ -477,65 +539,50 @@ func vendorStandardReact(standaloneDir, bundleDir string) (*VendoredPackage, err
 		return nil, err
 	}
 
-	format, err := detectModuleFormat(src)
-	if err != nil {
-		return nil, fmt.Errorf("classify %s: %w", src, err)
-	}
-
 	targetDir := filepath.Join(bundleDir, "_nextdeploy", "runtime", "vendor", "react")
-	if err := os.MkdirAll(targetDir, 0o750); err != nil {
-		return nil, fmt.Errorf("mkdir vendor react: %w", err)
-	}
 
-	ext := ".mjs"
-	if format == "cjs" {
-		ext = ".cjs"
-	}
-
-	dst := filepath.Join(targetDir, "index"+ext)
-
-	n, err := copyFile(src, dst)
+	out, err := vendorBuildFile(src, buildKind, targetDir, "index", "react")
 	if err != nil {
-		return nil, fmt.Errorf("copy %s → %s: %w", src, dst, err)
+		return nil, err
 	}
 
-	out := &VendoredPackage{
-		Name:       "react",
-		Version:    meta.Version,
-		SourcePath: src,
-		TargetPath: dst,
-		Bytes:      n,
-		BuildKind:  buildKind,
-		Format:     format,
-	}
-	if format == "cjs" {
-		shim := filepath.Join(targetDir, "index.mjs")
-		err := writeInteropShim(shim, "index"+ext)
-		if err != nil {
-			return nil, err
-		}
-
-		out.ShimPath = shim
-	}
+	out.Version = meta.Version
 
 	return out, nil
 }
 
-// copyFile byte-copies src to dst and returns the number of bytes written.
-// Uses 0640 on the target — worker bundles contain code that can reference
-// secrets via bindings, so conservative permissions are correct.
-func copyFile(src, dst string) (int64, error) {
-	in, err := os.Open(src) // #nosec G304
+// copyVendorFile byte-copies src to dst and returns the number of bytes
+// written. dst gets vendoredFilePerm. A failed Close of dst is reported, since
+// it can mean the copy never reached disk.
+func copyVendorFile(src, dst string) (written int64, err error) {
+	source, err := os.Open(filepath.Clean(src))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("open source: %w", err)
 	}
-	defer in.Close()
 
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640) // #nosec G304
+	defer func() {
+		closeErr := source.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close source: %w", closeErr))
+		}
+	}()
+
+	target, err := os.OpenFile(filepath.Clean(dst), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, vendoredFilePerm)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("create target: %w", err)
 	}
-	defer out.Close()
 
-	return io.Copy(out, in)
+	defer func() {
+		closeErr := target.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close target: %w", closeErr))
+		}
+	}()
+
+	written, err = io.Copy(target, source)
+	if err != nil {
+		return written, fmt.Errorf("copy bytes: %w", err)
+	}
+
+	return written, nil
 }
