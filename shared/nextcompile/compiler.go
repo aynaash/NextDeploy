@@ -215,14 +215,14 @@ func emitManifestAndDispatch(
 	opts *CompileOpts, distDir string, analysis *compileAnalysis, artifacts *compileArtifacts,
 ) error {
 	// Phase 7 — build + emit manifest.json.
-	artifacts.manifest = BuildManifest(opts.Payload, analysis.nextVer, analysis.reactVer, analysis.kept, time.Now())
+	artifacts.manifest = BuildManifest(&opts.Payload, analysis.nextVer, analysis.reactVer, analysis.kept, time.Now())
 	// The per-module marker scan misses Turbopack chunks; Next's own
 	// server-reference-manifest is authoritative for whether actions exist.
 	if actionManifestCount(analysis.actionManifest) > 0 {
 		artifacts.manifest.Features.ServerActions = true
 	}
 
-	manifestPath, err := EmitManifest(artifacts.manifest, opts.OutDir)
+	manifestPath, err := EmitManifest(&artifacts.manifest, opts.OutDir)
 	if err != nil {
 		return fmt.Errorf("emit manifest: %w", err)
 	}
