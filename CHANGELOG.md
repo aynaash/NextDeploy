@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/aynaash/NextDeploy/compare/v2.0.0...v2.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **cicd:** golden workflow tests no longer break on every release ([#92](https://github.com/aynaash/NextDeploy/issues/92)) ([c066cff](https://github.com/aynaash/NextDeploy/commit/c066cffccdc312d91529f8528103c4aff4646ddb))
+
 ## [2.0.0](https://github.com/aynaash/NextDeploy/compare/v1.3.0...v2.0.0) (2026-12-06)
 
 
