@@ -14,6 +14,7 @@
 // Do NOT expand this package into a generic cloud-everything IaC clone (WAF rules,
 // Zero Trust org policies, Load Balancers, Magic Transit, etc.) — external infra
 // integrates via explicit IDs / env refs or an optional user-managed OpenTofu step.
+
 package cloudflare
 
 import (
@@ -27,6 +28,8 @@ import (
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/cloudflare/cfstate"
 	"github.com/aynaash/nextdeploy/shared/config"
 )
+
+var errUnknownResourceKind = errors.New("unknown resource kind")
 
 type resourceMeta struct {
 	ID         string
@@ -49,7 +52,7 @@ type resourceMap struct {
 }
 
 func newResourceMap() *resourceMap {
-	return &resourceMap{m: map[string]resourceMeta{}, created: map[string]bool{}}
+	return &resourceMap{mu: sync.RWMutex{}, m: map[string]resourceMeta{}, created: map[string]bool{}}
 }
 
 // markCreated records that kind:name was created (not adopted) in this run.
@@ -83,12 +86,17 @@ func (p *CloudflareProvider) markCreated(kind, name string) {
 	}
 }
 
-// adoptionTrackedKinds are the resource kinds whose ensure* functions call
-// markCreated. Only these can be classified as adopted; other kinds (workflow,
-// queue_consumer) are always bound to this app's own Worker.
-var adoptionTrackedKinds = map[string]bool{
-	"r2": true, "d1": true, "kv": true, "hyperdrive": true, "queue": true,
-	"vectorize": true, "ai_gateway": true, "secrets_store": true, "dispatch_namespace": true,
+// isAdoptionTrackedKind reports whether kind's ensure* function calls
+// markCreated. Only these kinds can be classified as adopted; other kinds
+// (workflow, queue_consumer) are always bound to this app's own Worker.
+func isAdoptionTrackedKind(kind string) bool {
+	switch kind {
+	case cfResourceKindR2, cfResourceKindD1, cfResourceKindKV, cfResourceKindHyperdrive, cfResourceKindQueue,
+		cfResourceKindVectorize, cfResourceKindAIGateway, cfResourceKindSecretsStore, cfResourceKindDispatchNamespace:
+		return true
+	default:
+		return false
+	}
 }
 
 // resolveAdopted decides whether a recorded resource is adopted:
@@ -96,8 +104,10 @@ var adoptionTrackedKinds = map[string]bool{
 //   - already recorded in an earlier manifest → keep that record's value
 //     (records written before this field existed read as owned)
 //   - existed before we ever recorded it      → adopted (true)
+//
+//nolint:revive // flag-parameter: signature is fixed by state_safety_test.go (outside this change).
 func resolveAdopted(kind string, created bool, prior *cfstate.Record, hadPrior bool) bool {
-	if !adoptionTrackedKinds[kind] || created {
+	if !isAdoptionTrackedKind(kind) || created {
 		return false
 	}
 
@@ -116,7 +126,9 @@ func (r *resourceMap) setWithMeta(kind, name, id, configHash string, protected b
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.m[kind+":"+name] = resourceMeta{ID: id, ConfigHash: configHash, Protected: protected}
+	r.m[kind+":"+name] = resourceMeta{
+		ID: id, ConfigHash: configHash, Protected: protected, Created: false, Jurisdiction: "",
+	}
 }
 
 func (r *resourceMap) get(kind, name string) (string, bool) {
@@ -154,106 +166,199 @@ func (p *CloudflareProvider) ProvisionResources(ctx context.Context, cfg *config
 	}
 
 	res := cfg.Serverless.Cloudflare.Resources
-	if p.remoteStateEnabled() {
-		bucket := p.getBucketName(cfg)
-		err := p.ensureR2BucketExists(ctx, bucket)
-		if err != nil {
-			return fmt.Errorf("ensure R2 bucket for remote state: %w", err)
-		}
 
-		err = p.SyncResourceState(ctx, cfg)
-		if err != nil {
-			return err
-		}
+	err := p.pullRemoteResourceState(ctx, cfg)
+	if err != nil {
+		return err
 	}
 
 	if p.provisioned == nil {
 		p.provisioned = newResourceMap()
 	}
 	// Persist whatever we manage to provision even if a later resource fails —
-	// each loop below returns on first error, and without this a partial
+	// each step below returns on first error, and without this a partial
 	// provision would leave already-created (paid) resources unrecorded and
 	// invisible to orphan detection / `nextdeploy destroy`.
 	defer func() {
-		err := p.persistResourceState(ctx, cfg)
-		if err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("persist resource state: %w", err))
+		persistErr := p.persistResourceState(ctx, cfg)
+		if persistErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("persist resource state: %w", persistErr))
 		}
 	}()
 
 	for _, drv := range p.resourceDrivers() {
-		err := drv.Apply(ctx, cfg, p.provisioned)
+		err = drv.Apply(ctx, cfg, p.provisioned)
 		if err != nil {
 			return fmt.Errorf("%s: %w", drv.Kind(), err)
 		}
 	}
 
-	for _, d := range res.D1 {
-		id, err := p.ensureD1Database(ctx, d)
-		if err != nil {
-			return fmt.Errorf("d1 %q: %w", d.Name, err)
-		}
+	return p.provisionDeclaredResources(ctx, res, cfg)
+}
 
-		p.provisioned.setWithMeta("d1", d.Name, id, "", d.Protect)
+// pullRemoteResourceState makes sure the shared state bucket exists and pulls
+// the latest manifest from it when remote state is enabled.
+func (p *CloudflareProvider) pullRemoteResourceState(ctx context.Context, cfg *config.NextDeployConfig) error {
+	if !p.remoteStateEnabled() {
+		return nil
 	}
 
-	for _, k := range res.KV {
-		id, err := p.ensureKVNamespace(ctx, k.Name)
-		if err != nil {
-			return fmt.Errorf("kv %q: %w", k.Name, err)
-		}
+	bucket := p.getBucketName(cfg)
 
-		p.provisioned.setWithMeta("kv", k.Name, id, "", k.Protect)
+	err := p.ensureR2BucketExists(ctx, bucket)
+	if err != nil {
+		return fmt.Errorf("ensure R2 bucket for remote state: %w", err)
 	}
 
-	for _, h := range res.Hyperdrive {
-		id, cfgHash, err := p.ensureHyperdriveWithHash(ctx, cfg, &h)
-		if err != nil {
-			return fmt.Errorf("hyperdrive %q: %w", h.Name, err)
-		}
+	return p.SyncResourceState(ctx, cfg)
+}
 
-		p.provisioned.setWithMeta("hyperdrive", h.Name, id, cfgHash, false)
+// provisionDeclaredResources runs the per-kind ensure steps that are not yet
+// ResourceDrivers, in a fixed order, stopping at the first failure.
+func (p *CloudflareProvider) provisionDeclaredResources(
+	ctx context.Context, res *config.CFResources, cfg *config.NextDeployConfig,
+) error {
+	steps := []func(context.Context, *config.CFResources, *config.NextDeployConfig) error{
+		p.provisionD1Resources,
+		p.provisionKVResources,
+		p.provisionHyperdriveResources,
+		p.provisionQueueResources,
+		p.provisionVectorizeResources,
+		p.provisionAIGatewayResources,
+		p.provisionDNSResources,
+		p.provisionZoneSettingsResource,
 	}
-
-	for _, q := range res.Queues {
-		id, err := p.ensureQueue(ctx, q.Name)
+	for _, step := range steps {
+		err := step(ctx, res, cfg)
 		if err != nil {
-			return fmt.Errorf("queue %q: %w", q.Name, err)
-		}
-
-		p.provisioned.set("queue", q.Name, id)
-	}
-
-	for _, v := range res.Vectorize {
-		id, err := p.ensureVectorizeIndex(ctx, v)
-		if err != nil {
-			return fmt.Errorf("vectorize %q: %w", v.Name, err)
-		}
-
-		p.provisioned.set("vectorize", v.Name, id)
-	}
-
-	for _, g := range res.AIGateway {
-		slug, err := p.ensureAIGateway(ctx, g)
-		if err != nil {
-			return fmt.Errorf("ai_gateway %q: %w", g.Slug, err)
-		}
-
-		p.provisioned.set("ai_gateway", g.Slug, slug)
-	}
-
-	for _, d := range res.DNS {
-		err := p.ensureDNSRecord(ctx, d)
-		if err != nil {
-			return fmt.Errorf("dns %s/%s: %w", d.Type, d.Name, err)
+			return err
 		}
 	}
 
-	if res.ZoneSettings != nil {
-		err := p.ensureZoneSettings(ctx, *res.ZoneSettings)
+	return nil
+}
+
+func (p *CloudflareProvider) provisionD1Resources(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	for i := range res.D1 {
+		decl := &res.D1[i]
+
+		id, err := p.ensureD1Database(ctx, *decl)
 		if err != nil {
-			return fmt.Errorf("zone_settings: %w", err)
+			return fmt.Errorf("d1 %q: %w", decl.Name, err)
 		}
+
+		p.provisioned.setWithMeta(cfResourceKindD1, decl.Name, id, "", decl.Protect)
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionKVResources(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	for _, decl := range res.KV {
+		id, err := p.ensureKVNamespace(ctx, decl.Name)
+		if err != nil {
+			return fmt.Errorf("kv %q: %w", decl.Name, err)
+		}
+
+		p.provisioned.setWithMeta(cfResourceKindKV, decl.Name, id, "", decl.Protect)
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionHyperdriveResources(
+	ctx context.Context, res *config.CFResources, cfg *config.NextDeployConfig,
+) error {
+	for i := range res.Hyperdrive {
+		decl := &res.Hyperdrive[i]
+
+		id, cfgHash, err := p.ensureHyperdriveWithHash(ctx, cfg, decl)
+		if err != nil {
+			return fmt.Errorf("hyperdrive %q: %w", decl.Name, err)
+		}
+
+		p.provisioned.setWithMeta(cfResourceKindHyperdrive, decl.Name, id, cfgHash, false)
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionQueueResources(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	for _, decl := range res.Queues {
+		id, err := p.ensureQueue(ctx, decl.Name)
+		if err != nil {
+			return fmt.Errorf("queue %q: %w", decl.Name, err)
+		}
+
+		p.provisioned.set(cfResourceKindQueue, decl.Name, id)
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionVectorizeResources(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	for i := range res.Vectorize {
+		decl := &res.Vectorize[i]
+
+		id, err := p.ensureVectorizeIndex(ctx, *decl)
+		if err != nil {
+			return fmt.Errorf("vectorize %q: %w", decl.Name, err)
+		}
+
+		p.provisioned.set(cfResourceKindVectorize, decl.Name, id)
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionAIGatewayResources(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	for _, decl := range res.AIGateway {
+		slug, err := p.ensureAIGateway(ctx, decl)
+		if err != nil {
+			return fmt.Errorf("ai_gateway %q: %w", decl.Slug, err)
+		}
+
+		p.provisioned.set(cfResourceKindAIGateway, decl.Slug, slug)
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionDNSResources(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	for i := range res.DNS {
+		decl := &res.DNS[i]
+
+		err := p.ensureDNSRecord(ctx, *decl)
+		if err != nil {
+			return fmt.Errorf("dns %s/%s: %w", decl.Type, decl.Name, err)
+		}
+	}
+
+	return nil
+}
+
+func (p *CloudflareProvider) provisionZoneSettingsResource(
+	ctx context.Context, res *config.CFResources, _ *config.NextDeployConfig,
+) error {
+	if res.ZoneSettings == nil {
+		return nil
+	}
+
+	err := p.ensureZoneSettings(ctx, *res.ZoneSettings)
+	if err != nil {
+		return fmt.Errorf("zone_settings: %w", err)
 	}
 
 	return nil
@@ -279,7 +384,8 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 	return func(kind, name string) (string, bool) {
 		// Fast path: in-memory map from a ProvisionResources call in this process.
 		if p.provisioned != nil {
-			if id, ok := p.provisioned.get(kind, name); ok {
+			id, ok := p.provisioned.get(kind, name)
+			if ok {
 				return id, true
 			}
 		}
@@ -288,59 +394,72 @@ func (p *CloudflareProvider) refResolverWithFallback() refResolver {
 			return "", false
 		}
 
-		key, err := p.cfStateEncryptionKey()
-		if err != nil {
-			return "", false
-		}
+		return p.resolveRefFromStateOrLive(kind, name)
+	}
+}
 
-		manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
-		if err != nil {
-			p.log.Warn("ref resolution: could not read state manifest (%v)", err)
+// resolveRefFromStateOrLive looks kind:name up in the encrypted state
+// manifest and, when it is not recorded there, asks the Cloudflare API.
+func (p *CloudflareProvider) resolveRefFromStateOrLive(kind, name string) (string, bool) {
+	key, err := p.cfStateEncryptionKey()
+	if err != nil {
+		return "", false
+	}
 
-			return "", false
-		}
-
-		rec, ok := manifest.Get(kind, name)
-		if ok {
-			p.log.Info("Resolved ref %s:%s from state manifest (id=%s)", kind, name, rec.ID)
-
-			return rec.ID, true
-		}
-		// Fallback: if not found in state manifest (e.g. cache was invalidated on token rotation),
-		// query Cloudflare API directly.
-		liveID, liveErr := p.findResourceIDLive(context.Background(), kind, name)
-		if liveErr == nil && liveID != "" {
-			p.log.Info("Resolved ref %s:%s live from Cloudflare (id=%s)", kind, name, liveID)
-
-			return liveID, true
-		}
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	if err != nil {
+		p.log.Warn("ref resolution: could not read state manifest (%v)", err)
 
 		return "", false
 	}
+
+	rec, ok := manifest.Get(kind, name)
+	if ok {
+		p.log.Info("Resolved ref %s:%s from state manifest (id=%s)", kind, name, rec.ID)
+
+		return rec.ID, true
+	}
+	// Fallback: if not found in state manifest (e.g. cache was invalidated on token rotation),
+	// query Cloudflare API directly.
+	liveID, liveErr := p.findResourceIDLive(context.Background(), kind, name)
+	if liveErr == nil && liveID != "" {
+		p.log.Info("Resolved ref %s:%s live from Cloudflare (id=%s)", kind, name, liveID)
+
+		return liveID, true
+	}
+
+	return "", false
 }
 
 // findResourceIDLive queries the Cloudflare API directly to find the UUID / ID
 // of an existing resource by name when it is not in the local state manifest.
 func (p *CloudflareProvider) findResourceIDLive(ctx context.Context, kind, name string) (string, error) {
 	for _, drv := range p.resourceDrivers() {
-		if drv.Kind() == kind {
-			return drv.FindLiveID(ctx, name)
+		if drv.Kind() != kind {
+			continue
 		}
+
+		id, err := drv.FindLiveID(ctx, name)
+		if err != nil {
+			return "", fmt.Errorf("find live %s %q: %w", kind, name, err)
+		}
+
+		return id, nil
 	}
 
 	switch kind {
-	case "d1":
+	case cfResourceKindD1:
 		return p.findD1ID(ctx, name)
-	case "kv":
+	case cfResourceKindKV:
 		return p.findKVNamespaceID(ctx, name)
-	case "hyperdrive":
+	case cfResourceKindHyperdrive:
 		return p.findHyperdriveID(ctx, name)
-	case "queue":
+	case cfResourceKindQueue:
 		return p.findQueueID(ctx, name)
-	case "vectorize", "ai_gateway", "workflow":
+	case cfResourceKindVectorize, cfResourceKindAIGateway, cfResourceKindWorkflow:
 		return name, nil
 	default:
-		return "", fmt.Errorf("unknown resource kind: %s", kind)
+		return "", fmt.Errorf("%w: %s", errUnknownResourceKind, kind)
 	}
 }
 
@@ -358,48 +477,73 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 
 	statePath := p.cfStatePath()
 
-	prior, err := p.loadResourceManifest(statePath, key)
+	manifest, err := p.loadResourceManifest(statePath, key)
 	if err != nil {
 		return fmt.Errorf("read prior manifest: %w", err)
 	}
 
 	snap := p.provisioned.snapshot()
+	p.warnResourceOrphans(manifest, snap)
+	// Merge into the prior manifest rather than rebuilding from scratch. The old
+	// cfstate.New() dropped orphans (recorded earlier, no longer declared) right
+	// after warning about them — destroying the only record that made cleanup
+	// possible. Keeping them means they stay visible every run until `destroy`.
+	p.mergeProvisionedRecords(manifest, snap, stateRecordTimestamp())
 
+	err = cfstate.Save(statePath, manifest, key)
+	if err != nil {
+		return fmt.Errorf("save local manifest: %w", err)
+	}
+
+	p.log.Info("Recorded %d resource(s) to encrypted state manifest (%s)", len(snap), statePath)
+
+	if p.remoteStateEnabled() {
+		return p.SyncResourceState(ctx, cfg)
+	}
+
+	return nil
+}
+
+// warnResourceOrphans logs every record in prior that is no longer declared.
+func (p *CloudflareProvider) warnResourceOrphans(prior *cfstate.Manifest, snap map[string]resourceMeta) {
 	declared := make(map[string]bool, len(snap))
 	for k := range snap {
 		declared[k] = true
 	}
 
-	for _, orphan := range prior.Orphans(declared) {
+	orphans := prior.Orphans(declared)
+	for i := range orphans {
+		orphan := &orphans[i]
 		// Resource state is saved once before the worker deploy, when queue
 		// consumers aren't wired yet. They're only orphans if they're still
 		// missing after wiring.
-		if orphan.Kind == "queue_consumer" && !p.consumersWired {
+		if orphan.Kind == cfResourceKindQueueConsumer && !p.consumersWired {
 			continue
 		}
 
-		p.log.Warn("orphaned resource: %s %q (id=%s) was provisioned earlier but is no longer in nextdeploy.yml — clean up manually if unused",
+		p.log.Warn("orphaned resource: %s %q (id=%s) was provisioned earlier but is no longer in nextdeploy.yml"+
+			" — clean up manually if unused",
 			orphan.Kind, orphan.Name, orphan.ID)
 	}
+}
 
-	now := stateRecordTimestamp()
-	// Merge into the prior manifest rather than rebuilding from scratch. The old
-	// cfstate.New() dropped orphans (recorded earlier, no longer declared) right
-	// after warning about them — destroying the only record that made cleanup
-	// possible. Keeping them means they stay visible every run until `destroy`.
-	manifest := prior
-
+// mergeProvisionedRecords writes one record per provisioned resource into
+// manifest, keeping each resource's adoption status stable across runs.
+func (p *CloudflareProvider) mergeProvisionedRecords(
+	manifest *cfstate.Manifest, snap map[string]resourceMeta, now string,
+) {
 	for k, meta := range snap {
 		kind, name, found := strings.Cut(k, ":")
 		if !found {
 			continue
 		}
 
-		priorRec, hadPrior := prior.Get(kind, name)
+		priorRec, hadPrior := manifest.Get(kind, name)
 
 		adopted := resolveAdopted(kind, meta.Created, &priorRec, hadPrior)
 		if adopted && !hadPrior {
-			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state, so `nextdeploy destroy` will leave it in place",
+			p.log.Info("Adopted existing %s %q (id=%s): it predates this app's state,"+
+				" so `nextdeploy destroy` will leave it in place",
 				kind, name, meta.ID)
 		}
 
@@ -408,25 +552,11 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 			Name:         name,
 			ID:           meta.ID,
 			UpdatedAt:    now,
+			DeletedAt:    "",
 			ConfigHash:   meta.ConfigHash,
 			Protected:    meta.Protected,
 			Adopted:      adopted,
 			Jurisdiction: meta.Jurisdiction,
 		})
 	}
-
-	if err := cfstate.Save(statePath, manifest, key); err != nil {
-		return fmt.Errorf("save local manifest: %w", err)
-	}
-
-	p.log.Info("Recorded %d resource(s) to encrypted state manifest (%s)", len(snap), statePath)
-
-	if p.remoteStateEnabled() {
-		err := p.SyncResourceState(ctx, cfg)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
