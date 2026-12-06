@@ -11,7 +11,8 @@ func TestIsTurbopackOutput(t *testing.T) {
 		dir := t.TempDir()
 
 		chunkDir := filepath.Join(dir, ".next", "server", "chunks", "ssr")
-		err := os.MkdirAll(chunkDir, 0o755)
+
+		err := os.MkdirAll(chunkDir, 0o750)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -19,7 +20,7 @@ func TestIsTurbopackOutput(t *testing.T) {
 		err = os.WriteFile(
 			filepath.Join(chunkDir, "[turbopack]_runtime.js"),
 			[]byte("// turbopack runtime\n"),
-			0o644,
+			0o600,
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -34,7 +35,8 @@ func TestIsTurbopackOutput(t *testing.T) {
 		dir := t.TempDir()
 
 		chunkDir := filepath.Join(dir, ".next", "server", "chunks")
-		err := os.MkdirAll(chunkDir, 0o755)
+
+		err := os.MkdirAll(chunkDir, 0o750)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,7 +44,7 @@ func TestIsTurbopackOutput(t *testing.T) {
 		err = os.WriteFile(
 			filepath.Join(chunkDir, "[root-of-the-server]__abc123._.js"),
 			[]byte("// turbopack root chunk\n"),
-			0o644,
+			0o600,
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -57,7 +59,8 @@ func TestIsTurbopackOutput(t *testing.T) {
 		dir := t.TempDir()
 
 		chunkDir := filepath.Join(dir, ".next", "server", "chunks")
-		err := os.MkdirAll(chunkDir, 0o755)
+
+		err := os.MkdirAll(chunkDir, 0o750)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +68,7 @@ func TestIsTurbopackOutput(t *testing.T) {
 		err = os.WriteFile(
 			filepath.Join(chunkDir, "247.js"),
 			[]byte("// webpack chunk\n"),
-			0o644,
+			0o600,
 		)
 		if err != nil {
 			t.Fatal(err)

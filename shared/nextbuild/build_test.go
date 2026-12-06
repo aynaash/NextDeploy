@@ -2,6 +2,7 @@ package nextbuild
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,6 +84,7 @@ func fakeNext(t *testing.T, dir, recordPath string, exitCode int) {
 	t.Helper()
 
 	binDir := filepath.Join(dir, "node_modules", ".bin")
+
 	err := os.MkdirAll(binDir, 0o750)
 	if err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -99,14 +101,19 @@ func fakeNext(t *testing.T, dir, recordPath string, exitCode int) {
 	}
 }
 
+// testOpts returns Opts with every field explicit.
+func testOpts(dir string, target Target, extra ...string) Opts {
+	return Opts{ProjectDir: dir, Target: target, Log: nil, ExtraArgs: extra}
+}
+
 func TestRun(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake next binary is a /bin/sh script")
 	}
 
 	t.Run("empty ProjectDir", func(t *testing.T) {
-		err := Run(context.Background(), Opts{})
-		if err == nil || !strings.Contains(err.Error(), "ProjectDir is required") {
+		err := Run(context.Background(), testOpts("", ""))
+		if !errors.Is(err, errProjectDirRequired) || err.Error() != "nextbuild: ProjectDir is required" {
 			t.Fatalf("want ProjectDir error, got %v", err)
 		}
 	})
@@ -114,7 +121,7 @@ func TestRun(t *testing.T) {
 	t.Run("missing next binary", func(t *testing.T) {
 		dir := t.TempDir()
 
-		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric})
+		err := Run(context.Background(), testOpts(dir, TargetGeneric))
 		if err == nil || !strings.Contains(err.Error(), "node_modules/.bin/next not found") {
 			t.Fatalf("want missing-binary error, got %v", err)
 		}
@@ -126,7 +133,7 @@ func TestRun(t *testing.T) {
 		fakeNext(t, dir, rec, 0)
 		t.Setenv("TURBOPACK", "1")
 
-		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetCloudflareWorker})
+		err := Run(context.Background(), testOpts(dir, TargetCloudflareWorker))
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -146,7 +153,7 @@ func TestRun(t *testing.T) {
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 0)
 
-		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric})
+		err := Run(context.Background(), testOpts(dir, TargetGeneric))
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -161,7 +168,7 @@ func TestRun(t *testing.T) {
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 0)
 
-		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric, ExtraArgs: []string{"--debug"}})
+		err := Run(context.Background(), testOpts(dir, TargetGeneric, "--debug"))
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -176,7 +183,7 @@ func TestRun(t *testing.T) {
 		rec := filepath.Join(dir, "rec.txt")
 		fakeNext(t, dir, rec, 1)
 
-		err := Run(context.Background(), Opts{ProjectDir: dir, Target: TargetGeneric})
+		err := Run(context.Background(), testOpts(dir, TargetGeneric))
 		if err == nil || !strings.Contains(err.Error(), "next build failed") {
 			t.Fatalf("want next build failed, got %v", err)
 		}
@@ -190,7 +197,7 @@ func TestRun(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		err := Run(ctx, Opts{ProjectDir: dir, Target: TargetGeneric})
+		err := Run(ctx, testOpts(dir, TargetGeneric))
 		if err == nil {
 			t.Fatal("want error from canceled context, got nil")
 		}
@@ -202,13 +209,16 @@ func TestResolveNextBinary(t *testing.T) {
 		dir := t.TempDir()
 
 		binDir := filepath.Join(dir, "node_modules", ".bin")
-		if err := os.MkdirAll(binDir, 0o750); err != nil {
+
+		err := os.MkdirAll(binDir, 0o750)
+		if err != nil {
 			t.Fatal(err)
 		}
 
 		bin := filepath.Join(binDir, "next")
 		// #nosec G306 -- fake next binary must be executable for the test to run it
-		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		err = os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -220,15 +230,17 @@ func TestResolveNextBinary(t *testing.T) {
 
 	t.Run("dir-as-binary is rejected", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "node_modules", ".bin", "next"), 0o750); err != nil {
+
+		err := os.MkdirAll(filepath.Join(dir, "node_modules", ".bin", "next"), 0o750)
+		if err != nil {
 			t.Fatal(err)
 		}
 
 		t.Setenv("PATH", t.TempDir()) // no npx.
 
-		_, err := resolveNextBinary(dir)
-		if err == nil {
-			t.Fatal("want error when .bin/next is a directory")
+		_, err = resolveNextBinary(dir)
+		if !errors.Is(err, errNextCLIMissing) {
+			t.Fatalf("want errNextCLIMissing when .bin/next is a directory, got %v", err)
 		}
 	})
 
@@ -236,14 +248,15 @@ func TestResolveNextBinary(t *testing.T) {
 		dir := t.TempDir()
 		npxDir := t.TempDir()
 		// #nosec G306 -- fake npx must be executable for the test to run it
-		if err := os.WriteFile(filepath.Join(npxDir, "npx"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		err := os.WriteFile(filepath.Join(npxDir, "npx"), []byte("#!/bin/sh\n"), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 
 		t.Setenv("PATH", npxDir)
 
-		_, err := resolveNextBinary(dir)
-		if err == nil || !strings.Contains(err.Error(), "install") {
+		_, err = resolveNextBinary(dir)
+		if !errors.Is(err, errNextNotInstalled) || !strings.Contains(err.Error(), "install") {
 			t.Fatalf("want install hint, got %v", err)
 		}
 	})
@@ -262,10 +275,10 @@ func TestResolveNextBinary(t *testing.T) {
 func readFile(t *testing.T, p string) string {
 	t.Helper()
 
-	b, err := os.ReadFile(p)
+	data, err := os.ReadFile(filepath.Clean(p))
 	if err != nil {
 		t.Fatalf("read %s: %v", p, err)
 	}
 
-	return string(b)
+	return string(data)
 }
