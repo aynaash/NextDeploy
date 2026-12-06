@@ -11,23 +11,27 @@ import (
 // MajorVersion parses a semver-ish string like "16.1.6", "^16.0.0", "~15.2" and
 // returns the major component. Returns 0 if it cannot be parsed (which the
 // callers treat as "don't apply Next 16-specific behavior").
-func MajorVersion(v string) int {
-	v = strings.TrimSpace(v)
+func MajorVersion(version string) int {
+	version = strings.TrimSpace(version)
 
-	v = strings.TrimLeft(v, "^~>=<v ")
-	if v == "" {
+	version = strings.TrimLeft(version, "^~>=<v ")
+	if version == "" {
 		return 0
 	}
 
-	parts := strings.SplitN(v, ".", 2)
+	majorPart, _, _ := strings.Cut(version, ".")
 
-	n, err := strconv.Atoi(parts[0])
+	major, err := strconv.Atoi(majorPart)
 	if err != nil {
 		return 0
 	}
 
-	return n
+	return major
 }
+
+// turbopackDefaultMajorVersion is the first Next.js major release where
+// `next build` uses Turbopack unless told otherwise.
+const turbopackDefaultMajorVersion = 16
 
 // needsWebpackFlag decides whether we should force `next build --webpack`.
 // Starting with Next 16 Turbopack is the default builder; a project that ships
@@ -43,7 +47,7 @@ func needsWebpackFlag(cfg *NextConfig, nextVersion string) bool {
 		return false
 	}
 
-	return MajorVersion(nextVersion) >= 16
+	return MajorVersion(nextVersion) >= turbopackDefaultMajorVersion
 }
 
 // scriptEndsWithNextBuild reports whether the final command in an npm-style
@@ -120,12 +124,29 @@ func readBuildScriptBody(projectDir string) string {
 	}
 
 	var pkg PackageJSON
-	if err := json.Unmarshal(data, &pkg); err != nil {
+
+	err = json.Unmarshal(data, &pkg)
+	if err != nil {
 		return ""
 	}
 
 	return pkg.Scripts["build"]
 }
+
+// Messages logged by MaybeInjectWebpackFlag. Split with + only to stay under
+// the line-length limit; the resulting strings are byte-for-byte the originals.
+const (
+	webpackFlagUnreadableScriptWarning = "Detected Next >=16 with webpack config but no turbopack key, " +
+		"and could not read scripts.build from package.json — leaving build command unchanged. " +
+		"Add `turbopack: {}` to next.config or run `next build --webpack` manually."
+	webpackFlagExoticScriptWarning = "Detected Next >=16 with webpack config but no turbopack key. " +
+		"Your `build` script doesn't end with a plain `next build` invocation (got: %q), " +
+		"so NextDeploy cannot safely inject --webpack. " +
+		"The build will likely fail under Turbopack — either add `turbopack: {}` to next.config " +
+		"or pin `--webpack` in your build script."
+	webpackFlagInjectedInfo = "Next >=16 detected with webpack config but no turbopack key — " +
+		"appending `-- --webpack` to build command so Turbopack is bypassed."
+)
 
 // buildFlagLogger is a minimal subset of the project logger surface — kept
 // narrow so this file stays testable without pulling the whole logger.
@@ -161,7 +182,7 @@ func MaybeInjectWebpackFlag(
 	script := readBuildScriptBody(projectDir)
 	if script == "" {
 		if log != nil {
-			log.Warn("Detected Next >=16 with webpack config but no turbopack key, and could not read scripts.build from package.json — leaving build command unchanged. Add `turbopack: {}` to next.config or run `next build --webpack` manually.")
+			log.Warn(webpackFlagUnreadableScriptWarning)
 		}
 
 		return buildCmd
@@ -173,14 +194,14 @@ func MaybeInjectWebpackFlag(
 
 	if !scriptEndsWithNextBuild(script) {
 		if log != nil {
-			log.Warn("Detected Next >=16 with webpack config but no turbopack key. Your `build` script doesn't end with a plain `next build` invocation (got: %q), so NextDeploy cannot safely inject --webpack. The build will likely fail under Turbopack — either add `turbopack: {}` to next.config or pin `--webpack` in your build script.", script)
+			log.Warn(webpackFlagExoticScriptWarning, script)
 		}
 
 		return buildCmd
 	}
 
 	if log != nil {
-		log.Info("Next >=16 detected with webpack config but no turbopack key — appending `-- --webpack` to build command so Turbopack is bypassed.")
+		log.Info(webpackFlagInjectedInfo)
 	}
 
 	return buildCmd + " -- --webpack"
