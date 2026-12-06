@@ -8,13 +8,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
+)
+
+// errNoRunner is returned when a System has no command runner.
+var errNoRunner = errors.New("no runner")
+
+const (
+	// stateDirPerm and stateFilePerm keep baselines and manifests root-only.
+	stateDirPerm  = 0o700
+	stateFilePerm = 0o600
+
+	rootUser = "root"
+
+	// passwdFields is the number of colon-separated fields in /etc/passwd.
+	passwdFields = 7
 )
 
 // System is the machine being checked. Root prefixes every file path (tests
@@ -30,13 +44,21 @@ type System struct {
 // LocalSystem is the real host.
 func LocalSystem() System {
 	return System{
-		Run: func(name string, args ...string) (string, error) {
-			out, err := exec.CommandContext(context.Background(), name, args...).CombinedOutput() // #nosec G204 — fixed commands
-
-			return string(out), err
-		},
-		Now: time.Now,
+		Root:    "",
+		Run:     runLocal,
+		Country: nil,
+		Now:     time.Now,
 	}
+}
+
+// runLocal runs a command on this host and returns its combined output.
+func runLocal(name string, args ...string) (string, error) {
+	out, err := exec.CommandContext(context.Background(), name, args...).CombinedOutput() // #nosec G204 — fixed commands
+	if err != nil {
+		return string(out), fmt.Errorf("run %s: %w", name, err)
+	}
+
+	return string(out), nil
 }
 
 func (s System) path(p string) string {
@@ -47,21 +69,31 @@ func (s System) path(p string) string {
 	return filepath.Join(s.Root, p)
 }
 
-func (s System) read(p string) ([]byte, error) { return os.ReadFile(s.path(p)) } // #nosec G304
-
-func (s System) glob(pattern string) []string {
-	matches, _ := filepath.Glob(s.path(pattern))
-
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		if s.Root != "" {
-			m = strings.TrimPrefix(m, s.Root)
-		}
-
-		out = append(out, m)
+func (s System) read(p string) ([]byte, error) {
+	data, err := os.ReadFile(s.path(p)) // #nosec G304
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", p, err)
 	}
 
-	sort.Strings(out)
+	return data, nil
+}
+
+func (s System) glob(pattern string) []string {
+	matches, err := filepath.Glob(s.path(pattern))
+	if err != nil {
+		return []string{} // only a malformed pattern fails; ours are constant.
+	}
+
+	out := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if s.Root != "" {
+			match = strings.TrimPrefix(match, s.Root)
+		}
+
+		out = append(out, match)
+	}
+
+	slices.Sort(out)
 
 	return out
 }
@@ -76,7 +108,7 @@ func (s System) now() time.Time {
 
 func (s System) run(name string, args ...string) (string, error) {
 	if s.Run == nil {
-		return "", errors.New("no runner")
+		return "", errNoRunner
 	}
 
 	return s.Run(name, args...)
@@ -96,65 +128,86 @@ type Baseline struct {
 }
 
 // CollectBaseline snapshots the current state.
-func CollectBaseline(s System) Baseline {
-	b := Baseline{CreatedAt: s.now().UTC(), SSHKeys: map[string][]string{}, Files: map[string]string{}}
-	for _, u := range loginUsers(s) {
-		b.Users = append(b.Users, u.key())
-		if keys := authorizedKeys(s, u.home); len(keys) > 0 {
-			b.SSHKeys[u.name] = keys
+func CollectBaseline(sys System) Baseline {
+	base := Baseline{
+		CreatedAt: sys.now().UTC(),
+		Users:     nil,
+		SSHKeys:   map[string][]string{},
+		Files:     hashFiles(sys, watchedFiles(sys)),
+		Services:  enabledServices(sys),
+		Listeners: nil,
+	}
+
+	for _, u := range loginUsers(sys) {
+		base.Users = append(base.Users, u.key())
+		if keys := authorizedKeys(sys, u.home); len(keys) > 0 {
+			base.SSHKeys[u.name] = keys
 		}
 	}
 
-	b.Files = hashFiles(s, watchedFiles(s))
-
-	b.Services = enabledServices(s)
-	for _, l := range listeners(s) {
-		if l.public && !slices.Contains(b.Listeners, l.baselineKey()) {
-			b.Listeners = append(b.Listeners, l.baselineKey())
+	for _, l := range listeners(sys) {
+		if l.public && !slices.Contains(base.Listeners, l.baselineKey()) {
+			base.Listeners = append(base.Listeners, l.baselineKey())
 		}
 	}
 
-	sort.Strings(b.Listeners)
+	slices.Sort(base.Listeners)
 
-	return b
+	return base
 }
 
 // LoadBaseline reads a baseline; ok=false when none exists yet.
 func LoadBaseline(path string) (Baseline, bool, error) {
+	var base Baseline
+
 	data, err := os.ReadFile(path) // #nosec G304
-	if os.IsNotExist(err) {
-		return Baseline{}, false, nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return base, false, nil
 	}
 
 	if err != nil {
-		return Baseline{}, false, err
+		return Baseline{}, false, fmt.Errorf("read baseline %s: %w", path, err)
 	}
 
-	var b Baseline
-	if err := json.Unmarshal(data, &b); err != nil {
+	err = json.Unmarshal(data, &base)
+	if err != nil {
 		return Baseline{}, false, fmt.Errorf("corrupt baseline %s: %w", path, err)
 	}
 
-	return b, true, nil
+	return base, true, nil
 }
 
 // SaveBaseline writes it root-only and atomically.
-func SaveBaseline(path string, b *Baseline) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+func SaveBaseline(path string, base *Baseline) error {
+	data, err := json.MarshalIndent(base, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode baseline: %w", err)
 	}
 
-	data, err := json.MarshalIndent(b, "", "  ")
+	return writeFileAtomic(path, data)
+}
+
+// writeFileAtomic writes data root-only to path via a temp file and rename,
+// creating the parent directory (root-only) if needed.
+func writeFileAtomic(path string, data []byte) error {
+	err := os.MkdirAll(filepath.Dir(path), stateDirPerm)
 	if err != nil {
-		return err
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
+
+	err = os.WriteFile(tmp, data, stateFilePerm)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
 	}
 
-	return os.Rename(tmp, path)
+	err = os.Rename(tmp, path)
+	if err != nil {
+		return fmt.Errorf("rename %s: %w", tmp, err)
+	}
+
+	return nil
 }
 
 type user struct {
@@ -163,11 +216,20 @@ type user struct {
 
 func (u user) key() string { return u.name + ":" + u.uid + ":" + u.shell }
 
-var noLoginShells = []string{"/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false", "/bin/sync", "/sbin/shutdown", "/sbin/halt", ""}
+// isNoLoginShell reports shells that can't give an interactive login.
+func isNoLoginShell(shell string) bool {
+	switch shell {
+	case "/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false",
+		"/bin/sync", "/sbin/shutdown", "/sbin/halt", "":
+		return true
+	default:
+		return false
+	}
+}
 
 // loginUsers returns accounts that can log in (a real shell), plus root.
-func loginUsers(s System) []user {
-	data, err := s.read("/etc/passwd")
+func loginUsers(sys System) []user {
+	data, err := sys.read("/etc/passwd")
 	if err != nil {
 		return nil
 	}
@@ -175,14 +237,14 @@ func loginUsers(s System) []user {
 	var out []user
 
 	for line := range strings.SplitSeq(string(data), "\n") {
-		f := strings.Split(line, ":")
-		if len(f) < 7 {
+		fields := strings.Split(line, ":")
+		if len(fields) < passwdFields {
 			continue
 		}
 
-		u := user{name: f[0], uid: f[2], home: f[5], shell: f[6]}
-		if u.name == "root" || !slices.Contains(noLoginShells, u.shell) {
-			out = append(out, u)
+		acct := user{name: fields[0], uid: fields[2], home: fields[5], shell: fields[6]}
+		if acct.name == rootUser || !isNoLoginShell(acct.shell) {
+			out = append(out, acct)
 		}
 	}
 
@@ -191,7 +253,7 @@ func loginUsers(s System) []user {
 
 // authorizedKeys returns "SHA256:<fp> <comment>" per key — the same
 // fingerprint `ssh-keygen -lf` prints, so the operator can match it.
-func authorizedKeys(s System, home string) []string {
+func authorizedKeys(sys System, home string) []string {
 	if home == "" {
 		return nil
 	}
@@ -199,7 +261,7 @@ func authorizedKeys(s System, home string) []string {
 	var out []string
 
 	for _, name := range []string{"authorized_keys", "authorized_keys2"} {
-		data, err := s.read(filepath.Join(home, ".ssh", name))
+		data, err := sys.read(filepath.Join(home, ".ssh", name))
 		if err != nil {
 			continue
 		}
@@ -211,9 +273,14 @@ func authorizedKeys(s System, home string) []string {
 		}
 	}
 
-	sort.Strings(out)
+	slices.Sort(out)
 
 	return out
+}
+
+// isKeyType reports a token that names an SSH public-key algorithm.
+func isKeyType(token string) bool {
+	return strings.HasPrefix(token, "ssh-") || strings.HasPrefix(token, "ecdsa-") || strings.HasPrefix(token, "sk-")
 }
 
 func keyFingerprint(line string) string {
@@ -222,31 +289,41 @@ func keyFingerprint(line string) string {
 		return ""
 	}
 
-	fields := strings.Fields(line)
-	for i := 0; i+1 < len(fields); i++ {
-		t := fields[i]
-		if strings.HasPrefix(t, "ssh-") || strings.HasPrefix(t, "ecdsa-") || strings.HasPrefix(t, "sk-") {
-			blob, err := base64.StdEncoding.DecodeString(fields[i+1])
-			if err != nil {
-				continue
-			}
-
-			sum := sha256.Sum256(blob)
-
-			fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
-			if comment := strings.Join(fields[i+2:], " "); comment != "" {
-				fp += " " + comment
-			}
-
-			return fp
-		}
+	if fp, ok := fingerprintFields(strings.Fields(line)); ok {
+		return fp
 	}
 
 	return "unparsed:" + shortHash([]byte(line))
 }
 
+// fingerprintFields finds the "<type> <base64 blob> [comment…]" part of an
+// authorized_keys line (after any options) and fingerprints the blob.
+func fingerprintFields(fields []string) (string, bool) {
+	for idx := 0; idx+1 < len(fields); idx++ {
+		if !isKeyType(fields[idx]) {
+			continue
+		}
+
+		blob, err := base64.StdEncoding.DecodeString(fields[idx+1])
+		if err != nil {
+			continue
+		}
+
+		sum := sha256.Sum256(blob)
+
+		fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+		if comment := strings.Join(fields[idx+2:], " "); comment != "" {
+			fp += " " + comment
+		}
+
+		return fp, true
+	}
+
+	return "", false
+}
+
 // watchedFiles: sudo rules and every cron location.
-func watchedFiles(s System) []string {
+func watchedFiles(sys System) []string {
 	var out []string
 
 	for _, pat := range []string{
@@ -254,8 +331,9 @@ func watchedFiles(s System) []string {
 		"/etc/crontab", "/etc/cron.d/*", "/etc/cron.hourly/*", "/etc/cron.daily/*",
 		"/etc/cron.weekly/*", "/etc/cron.monthly/*", "/var/spool/cron/*", "/var/spool/cron/crontabs/*",
 	} {
-		for _, p := range s.glob(pat) {
-			if info, err := os.Stat(s.path(p)); err == nil && info.Mode().IsRegular() {
+		for _, p := range sys.glob(pat) {
+			info, err := os.Stat(sys.path(p))
+			if err == nil && info.Mode().IsRegular() {
 				out = append(out, p)
 			}
 		}
@@ -264,10 +342,11 @@ func watchedFiles(s System) []string {
 	return out
 }
 
-func hashFiles(s System, paths []string) map[string]string {
+func hashFiles(sys System, paths []string) map[string]string {
 	out := make(map[string]string, len(paths))
 	for _, p := range paths {
-		if data, err := s.read(p); err == nil {
+		data, err := sys.read(p)
+		if err == nil {
 			out[p] = shortHash(data)
 		}
 	}
@@ -281,8 +360,9 @@ func shortHash(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func enabledServices(s System) []string {
-	out, err := s.run("systemctl", "list-unit-files", "--state=enabled", "--type=service,timer", "--no-legend", "--no-pager")
+func enabledServices(sys System) []string {
+	out, err := sys.run("systemctl", "list-unit-files",
+		"--state=enabled", "--type=service,timer", "--no-legend", "--no-pager")
 	if err != nil {
 		return nil
 	}
@@ -295,7 +375,7 @@ func enabledServices(s System) []string {
 		}
 	}
 
-	sort.Strings(units)
+	slices.Sort(units)
 
 	return units
 }
