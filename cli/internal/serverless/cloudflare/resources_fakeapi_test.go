@@ -147,15 +147,23 @@ func writeFakeCFResult(t *testing.T, writer http.ResponseWriter, result any) {
 	}
 }
 
-// writeFakeCFError writes a failed Cloudflare v4 envelope with status.
+// writeFakeCFError writes a failed Cloudflare v4 envelope with status and
+// the generic error code 10000.
 func writeFakeCFError(t *testing.T, writer http.ResponseWriter, status int, message string) {
+	t.Helper()
+	writeFakeCFErrorWithCode(t, writer, status, 10000, message)
+}
+
+// writeFakeCFErrorWithCode writes a failed envelope carrying a specific
+// Cloudflare error code (e.g. 11004 for "queue already has a consumer").
+func writeFakeCFErrorWithCode(t *testing.T, writer http.ResponseWriter, status, code int, message string) {
 	t.Helper()
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 
 	err := json.NewEncoder(writer).Encode(map[string]any{
 		"success": false, "messages": []any{}, "result": nil,
-		"errors": []map[string]any{{"code": 10000, "message": message}},
+		"errors": []map[string]any{{"code": code, "message": message}},
 	})
 	if err != nil {
 		t.Errorf("encode fake Cloudflare error: %v", err)
