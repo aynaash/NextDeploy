@@ -332,15 +332,17 @@ void test("handleServerAction: a failing ISR warm-up never rejects the waitUntil
   await Promise.all(ctx.pending);
 });
 
-// Bug: revalidatePath() takes app-supplied paths, and a character above U+00FF
-// made Headers.set throw after the action had already run: the mutation
-// happened but the client got a 500.
-void test("handleServerAction: a non-ASCII revalidated path is percent-encoded, not a 500", async () => {
+// Bug: revalidatePath() takes app-supplied paths that can carry request data.
+// A CR/LF/NUL in one made Headers.set throw (workerd and Node) after the
+// action had already run: the mutation happened but the client got a 500.
+// Non-ASCII threw in Node; workerd sent it raw. Both are percent-encoded now.
+void test("handleServerAction: control and non-ASCII chars in revalidated paths are percent-encoded, not a 500", async () => {
+  const path = "/posts/a\r\nb\u0000/ブログ/ü";
   const mod = fakePageModule({
     wrapInDefault: true,
     actions: {
       "act-mutate": async () => {
-        await revalidatePath("/ブログ/ü");
+        await revalidatePath(path);
         return { ok: true };
       },
     },
@@ -348,7 +350,8 @@ void test("handleServerAction: a non-ASCII revalidated path is percent-encoded, 
   const res = await run(actionReq("act-mutate"), { mod, actionId: "act-mutate" });
   assert.equal(res.status, 200);
   const header = res.headers.get("x-nextcompile-revalidated-paths") ?? "";
-  assert.equal(decodeURIComponent(header), "/ブログ/ü");
+  assert.match(header, /^[\x20-\x7e]+$/, "header must be printable ASCII");
+  assert.equal(decodeURIComponent(header), path);
 });
 
 // ── handleServerAction: rejections ──────────────────────────────────────────

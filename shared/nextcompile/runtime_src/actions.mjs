@@ -647,10 +647,12 @@ function errorMessage(err) {
 
 /**
  * Percent-encode every byte of `s` outside printable ASCII so it is always a
- * legal header value. revalidatePath() takes app-supplied paths; a path with a
- * character above U+00FF or a control character made Headers.set throw a
- * TypeError after the action had already run, turning a successful mutation
- * into a 500. ASCII paths pass through unchanged.
+ * legal header value. revalidatePath() takes app-supplied paths, which can
+ * carry request data (`/posts/${slug}`). A CR, LF or NUL in one made
+ * Headers.set throw a TypeError in workerd after the action had already run,
+ * turning a completed mutation into a 500. (Non-ASCII was accepted raw by
+ * workerd and threw in Node; it is now percent-encoded too, so the header is
+ * plain ASCII everywhere.) Printable-ASCII paths pass through unchanged.
  *
  * @param {string} s
  * @returns {string}
