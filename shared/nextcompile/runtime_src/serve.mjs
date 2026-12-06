@@ -13,29 +13,23 @@
 
 /**
  * Serve a /_next/static or /public path from R2. Returns null on miss so
- * the dispatcher can fall through to a 404 or compute route.
+ * the dispatcher can fall through to a 404 or compute route. Pass the
+ * request so Range headers are honored (Safari needs 206 for video).
  */
-export async function serveStaticFromR2(env, pathname, manifest) {
+export async function serveStaticFromR2(env, pathname, manifest, request) {
   if (!env.ASSETS) return null;
 
   const key = r2KeyForStatic(pathname, manifest?.assetVersion);
   if (!key) return null;
 
-  const obj = await env.ASSETS.get(key);
-  if (!obj) return null;
-
-  const headers = new Headers();
-  obj.writeHttpMetadata?.(headers);
-  if (obj.httpEtag) headers.set("etag", obj.httpEtag);
-  if (!headers.has("cache-control")) {
-    headers.set(
-      "cache-control",
-      pathname.startsWith("/_next/static/")
-        ? "public, max-age=31536000, immutable"
-        : "public, max-age=300",
-    );
-  }
-  return new Response(obj.body, { headers });
+  return respondFromR2(
+    env,
+    key,
+    request,
+    pathname.startsWith("/_next/static/")
+      ? "public, max-age=31536000, immutable"
+      : "public, max-age=300",
+  );
 }
 
 /**
@@ -46,7 +40,7 @@ export async function serveStaticFromR2(env, pathname, manifest) {
  * key. Restricted to paths whose final segment contains a "." to keep
  * real 404s from spending an R2 GET each.
  */
-export async function serveRootPublicFromR2(env, pathname, manifest) {
+export async function serveRootPublicFromR2(env, pathname, manifest, request) {
   if (!env.ASSETS) return null;
   if (pathname.length < 2 || pathname.endsWith("/")) return null;
   const last = pathname.slice(pathname.lastIndexOf("/") + 1);
@@ -60,14 +54,91 @@ export async function serveRootPublicFromR2(env, pathname, manifest) {
   // "/dashboard".
   if (isPrerenderedPageKey(key, manifest)) return null;
 
-  const obj = await env.ASSETS.get(versionedKey(key, manifest?.assetVersion));
+  return respondFromR2(env, versionedKey(key, manifest?.assetVersion), request, "public, max-age=300");
+}
+
+// Media types for files uploaded before the packager knew them (they were
+// stored as application/octet-stream, which Safari refuses to play).
+const MEDIA_TYPES = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  ogv: "video/ogg",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  vtt: "text/vtt; charset=utf-8",
+};
+
+/**
+ * GET an R2 object and build the response. When the request has a Range
+ * header, the range is forwarded to R2 and answered with 206 and
+ * Content-Range; browsers (Safari above all) need that to play or seek
+ * video. A Range R2 can't satisfy falls back to the full 200 body, which
+ * RFC 9110 allows. Returns null on a miss.
+ */
+// parseRange turns a single "bytes=a-b" / "bytes=a-" / "bytes=-n" header into
+// an inclusive [start, end] within size, or null when it is malformed,
+// multi-range or unsatisfiable (the caller then serves the whole file).
+export function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if (!m || (m[1] === "" && m[2] === "") || size <= 0) return null;
+  let start, end;
+  if (m[1] === "") {
+    const n = Number(m[2]);
+    if (n === 0) return null;
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || end < start) return null;
+  return { start, end };
+}
+
+async function respondFromR2(env, key, request, cacheControl) {
+  const rangeHeader = request?.headers?.get?.("range");
+  let obj = null;
+  let span = null;
+  // Work out the byte span ourselves from the object's size, then ask R2 for
+  // exactly that, so Content-Range never depends on R2's own range echo.
+  if (rangeHeader && typeof env.ASSETS.head === "function") {
+    try {
+      const meta = await env.ASSETS.head(key);
+      if (!meta) return null;
+      span = parseRange(rangeHeader, meta.size);
+      if (span) {
+        obj = await env.ASSETS.get(key, { range: { offset: span.start, length: span.end - span.start + 1 } });
+        if (obj && typeof obj.size === "number") span.size = obj.size;
+        else if (obj) span.size = meta.size;
+      }
+    } catch {
+      obj = null;
+      span = null;
+    }
+    if (!obj) span = null;
+  }
+  if (!obj) obj = await env.ASSETS.get(key);
   if (!obj) return null;
 
   const headers = new Headers();
   obj.writeHttpMetadata?.(headers);
   if (obj.httpEtag) headers.set("etag", obj.httpEtag);
-  if (!headers.has("cache-control")) {
-    headers.set("cache-control", "public, max-age=300");
+  if (!headers.has("cache-control")) headers.set("cache-control", cacheControl);
+  const ct = headers.get("content-type");
+  if (!ct || ct === "application/octet-stream") {
+    const ext = key.slice(key.lastIndexOf(".") + 1).toLowerCase();
+    if (MEDIA_TYPES[ext]) headers.set("content-type", MEDIA_TYPES[ext]);
+  }
+  headers.set("accept-ranges", "bytes");
+
+  if (span) {
+    headers.set("content-range", `bytes ${span.start}-${span.end}/${span.size}`);
+    headers.set("content-length", String(span.end - span.start + 1));
+    return new Response(obj.body, { status: 206, headers });
   }
   return new Response(obj.body, { headers });
 }
