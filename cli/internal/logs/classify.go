@@ -406,13 +406,15 @@ func platformLifecycleOutcome(lowerOutcome string) (Diagnosis, bool) {
 }
 
 func platformRateLimitRule(input *classifyInput) (Diagnosis, bool) {
+	matched := input.sig.Status == statusTooManyRequests &&
+		!containsAny(input.lowerText, "rate_limit kv", "kvbinding")
+
 	return Diagnosis{
 		Owner:   OwnerPlatform,
 		Code:    "platform_rate_limited",
 		Summary: "Request blocked by edge rate limiter (429)",
 		Hint:    "Adjust rate_limit in nextdeploy.yml if this threshold is too low.",
-	}, input.sig.Status == statusTooManyRequests &&
-		!containsAny(input.lowerText, "rate_limit kv", "kvbinding")
+	}, matched
 }
 
 func platformUpstreamTimeoutRule(input *classifyInput) (Diagnosis, bool) {
@@ -420,13 +422,15 @@ func platformUpstreamTimeoutRule(input *classifyInput) (Diagnosis, bool) {
 	isGatewayStatus := status == statusBadGateway || status == statusServiceUnavailable ||
 		status == statusGatewayTimeout
 
+	matched := isGatewayStatus &&
+		containsAny(input.lowerText, "timeout", "timed out", "upstream", "gateway", "network connection lost")
+
 	return Diagnosis{
 		Owner:   OwnerPlatform,
 		Code:    "platform_upstream_timeout",
 		Summary: fmt.Sprintf("Platform/upstream gateway failure (HTTP %d)", status),
 		Hint:    "Check upstream API latency, external fetch timeouts, or Cloudflare transient errors.",
-	}, isGatewayStatus &&
-		containsAny(input.lowerText, "timeout", "timed out", "upstream", "gateway", "network connection lost")
+	}, matched
 }
 
 func nextDeployCacheRule(input *classifyInput) (Diagnosis, bool) {
@@ -457,34 +461,40 @@ func nextDeployGuardKVRule(input *classifyInput) (Diagnosis, bool) {
 }
 
 func nextDeployAdapterRule(input *classifyInput) (Diagnosis, bool) {
+	matched := containsAny(input.lowerText,
+		"__nextdeployvfs", "__nextdeployloadmodule", "__nextdeploycachehandler",
+		"vfs_fs_shim", "http_bridge", "nextserver_driver", "cf_cache_handler")
+
 	return Diagnosis{
 		Owner:   OwnerNextDeploy,
 		Code:    "nextdeploy_adapter_internal",
 		Summary: "NextDeploy Cloudflare adapter runtime error",
 		Hint:    "Run with --raw to inspect the adapter stack and update/report NextDeploy CLI.",
-	}, containsAny(input.lowerText,
-		"__nextdeployvfs", "__nextdeployloadmodule", "__nextdeploycachehandler",
-		"vfs_fs_shim", "http_bridge", "nextserver_driver", "cf_cache_handler")
+	}, matched
 }
 
 func nextDeployPolyfillRule(input *classifyInput) (Diagnosis, bool) {
+	matched := strings.Contains(input.lowerText, "[unenv]") &&
+		strings.Contains(input.lowerText, "not implemented")
+
 	return Diagnosis{
 		Owner:   OwnerNextDeploy,
 		Code:    "nextdeploy_node_polyfill",
 		Summary: "Unimplemented Node.js API polyfill in Worker runtime",
 		Hint:    "Raise compatibility_date in nextdeploy.yml or avoid this Node API on Workers.",
-	}, strings.Contains(input.lowerText, "[unenv]") &&
-		strings.Contains(input.lowerText, "not implemented")
+	}, matched
 }
 
 func nextDeployVFSMissingRule(input *classifyInput) (Diagnosis, bool) {
+	matched := strings.Contains(input.lowerText, "enoent") &&
+		containsAny(input.lowerText, ".next/", "build_id", "routes-manifest.json")
+
 	return Diagnosis{
 		Owner:   OwnerNextDeploy,
 		Code:    "nextdeploy_vfs_missing",
 		Summary: "Missing .next build file in NextDeploy virtual filesystem",
 		Hint:    "Rebuild and redeploy; if it persists, file a NextDeploy bug.",
-	}, strings.Contains(input.lowerText, "enoent") &&
-		containsAny(input.lowerText, ".next/", "build_id", "routes-manifest.json")
+	}, matched
 }
 
 // externalRequireRule splits Context.externalRequire failures between a
@@ -604,15 +614,17 @@ func appHTTP4xxRule(input *classifyInput) (Diagnosis, bool) {
 }
 
 func rscRenderFallbackRule(input *classifyInput) (Diagnosis, bool) {
+	matched := input.sig.Status >= statusServerErrorMin &&
+		strings.Contains(input.rawText, "NextNodeServer.") &&
+		strings.Contains(input.sig.URL, "_rsc=") &&
+		hasEmptyCrossError(input.sig.Messages)
+
 	return Diagnosis{
 		Owner:   OwnerNextDeploy,
 		Code:    "nextdeploy_rsc_render_error",
 		Summary: "Next.js RSC render failed inside NextDeploy Worker with no app error",
 		Hint:    "Likely a missing R2 static/segment artifact or Next.js Worker shim gap; run with --raw to inspect.",
-	}, input.sig.Status >= statusServerErrorMin &&
-		strings.Contains(input.rawText, "NextNodeServer.") &&
-		strings.Contains(input.sig.URL, "_rsc=") &&
-		hasEmptyCrossError(input.sig.Messages)
+	}, matched
 }
 
 func containsAny(haystack string, needles ...string) bool {

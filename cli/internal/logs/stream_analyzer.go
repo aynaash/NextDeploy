@@ -33,6 +33,10 @@ const (
 // errArrayStart is returned when a JSON array export does not begin with '['.
 var errArrayStart = errors.New("expected '[' array start")
 
+// errUnterminatedArray is returned for an array export that ends before its
+// first entry and has no closing ']'.
+var errUnterminatedArray = errors.New("array export ends before its first entry")
+
 // FlexTimestamp parses either an ISO-8601 string or a Unix-millisecond integer/float.
 type FlexTimestamp string
 
@@ -296,11 +300,17 @@ func (s *cfEntryStream) readArray() (bool, error) {
 }
 
 // readArrayEnd consumes the closing ']'. A missing bracket after at least one
-// entry is a truncated tail; on an empty array it is ignored.
+// entry is a truncated tail. Before any entry it is an error: "[" alone is
+// not an export. Go 1.27's Decoder.More reports true at EOF inside an array,
+// so Decode catches that case first; Go 1.26 reports false and lands here.
 func (s *cfEntryStream) readArrayEnd() (bool, error) {
 	_, err := s.dec.Token()
-	if err == nil || !s.decodedAny {
+	if err == nil {
 		return false, nil
+	}
+
+	if !s.decodedAny {
+		return false, fmt.Errorf("read array end: %w: %w", errUnterminatedArray, err)
 	}
 
 	return s.classifyDecodeErr(err, "read array end")

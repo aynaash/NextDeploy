@@ -230,7 +230,7 @@ func TestAddBytesToZip_Failures(t *testing.T) {
 		wantErr string
 	}{
 		{"header cannot be written", strings.Repeat("n", 8192), []byte("x"), "zip entry "},
-		{"data cannot be written", "bridge.js", randomBytes(t, 64*1024), "write zip entry "},
+		{"data cannot be written", "bridge.js", randomBytes(t, 1<<20), "write zip entry "}, // Larger than any deflate buffer, so the sink sees a write.
 	}
 
 	for _, testCase := range cases {
