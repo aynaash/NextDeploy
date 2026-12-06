@@ -18,8 +18,6 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
-
-	"github.com/aynaash/nextdeploy/shared/config"
 )
 
 // canaryWorkerFake serves the Workers deployments and versions endpoints.
@@ -117,13 +115,6 @@ func canaryDeployment(versions ...map[string]any) []map[string]any {
 
 func canaryVersion(versionID string, percentage float64) map[string]any {
 	return map[string]any{"version_id": versionID, "percentage": percentage}
-}
-
-func canaryTestConfig() *config.NextDeployConfig {
-	cfg := new(config.NextDeployConfig)
-	cfg.App.Name = "myapp"
-
-	return cfg
 }
 
 func TestSetCanaryPercent(t *testing.T) {

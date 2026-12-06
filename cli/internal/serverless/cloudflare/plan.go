@@ -43,9 +43,6 @@ const (
 	planItemKindCustomDomain  = "custom_domain"
 )
 
-// dnsAutoTTL is Cloudflare's sentinel TTL value meaning "automatic".
-const dnsAutoTTL = 1
-
 // Validation errors returned by the per-resource planners. Their text is
 // part of the plan error output ("plan kv \"x\": name is required").
 var (
