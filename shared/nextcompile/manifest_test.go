@@ -502,3 +502,9 @@ func TestSortedCopyAndCopyMap(t *testing.T) {
 		t.Error("copyMap must not alias the source map")
 	}
 }
+
+func TestConvertSlices_EmptyInputIsNil(t *testing.T) {
+	if convertMatchers(nil) != nil || convertConds(nil) != nil || convertRemotePatterns(nil) != nil {
+		t.Error("empty inputs must convert to nil so omitempty drops the JSON key")
+	}
+}
