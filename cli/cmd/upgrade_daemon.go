@@ -98,9 +98,25 @@ func runUpgradeDaemon() error {
 	return upgradeInstallDaemon(log, newBin, latest.TagName)
 }
 
+// upgradeDaemonFetchers are the release download and extract steps. Real runs
+// use shared/updater; tests pass fakes so no network is needed.
+type upgradeDaemonFetchers struct {
+	download func(version, binaryName, destPath string, opts *updater.UpdateOptions) error
+	extract  func(archivePath, binaryName, destPath string) error
+}
+
 // upgradeFetchDaemon downloads the release archive for tag into tmpDir and
 // extracts the daemon binary from it. It returns the binary's local path.
 func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) {
+	return upgradeFetchDaemonWith(log, tmpDir, tag, upgradeDaemonFetchers{
+		download: updater.DownloadBinaryForCLI,
+		extract:  updater.ExtractBinaryForCLI,
+	})
+}
+
+// upgradeFetchDaemonWith is upgradeFetchDaemon with its download and extract
+// steps passed in.
+func upgradeFetchDaemonWith(log *shared.Logger, tmpDir, tag string, fetch upgradeDaemonFetchers) (string, error) {
 	// Detect platform (assuming linux/amd64 for VPS for now, we can enhance this)
 	// Usually VPS are linux/amd64.
 	binaryBase := "nextdeployd"
@@ -120,7 +136,7 @@ func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) 
 	fmt.Printf("📥 Downloading %s...\n", archiveName)
 
 	// Reuses the download logic from shared/updater, adapted for CLI use.
-	err := updater.DownloadBinaryForCLI(tag, archiveName, archivePath, opts)
+	err := fetch.download(tag, archiveName, archivePath, opts)
 	if err != nil {
 		log.Error("Download failed: %v", err)
 
@@ -129,7 +145,7 @@ func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) 
 
 	fmt.Println("📦 Extracting binary...")
 
-	err = updater.ExtractBinaryForCLI(archivePath, binaryBase, newBin)
+	err = fetch.extract(archivePath, binaryBase, newBin)
 	if err != nil {
 		log.Error("Extraction failed: %v", err)
 

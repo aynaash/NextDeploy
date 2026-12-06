@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aynaash/nextdeploy/shared/updater"
 )
 
 var (
@@ -16,7 +18,90 @@ var (
 	errUpgradeTestUpload   = errors.New("scp failed")
 	errUpgradeTestInstall  = errors.New("systemctl failed")
 	errUpgradeTestClose    = errors.New("close failed")
+	errUpgradeTestDownload = errors.New("404 not found")
+	errUpgradeTestExtract  = errors.New("not a tarball")
 )
+
+// upgradeTestFetchers records what the fetch steps were asked for (fields
+// joined with "|") and fails them with the given errors.
+func upgradeTestFetchers(calls *[]string, downloadErr, extractErr error) upgradeDaemonFetchers {
+	return upgradeDaemonFetchers{
+		download: func(version, binaryName, destPath string, opts *updater.UpdateOptions) error {
+			if opts == nil {
+				return errUpgradeTestDownload
+			}
+
+			*calls = append(*calls, strings.Join([]string{"download", version, binaryName, filepath.Base(destPath)}, "|"))
+
+			return downloadErr
+		},
+		extract: func(archivePath, binaryName, destPath string) error {
+			*calls = append(*calls,
+				strings.Join([]string{"extract", filepath.Base(archivePath), binaryName, filepath.Base(destPath)}, "|"))
+
+			return extractErr
+		},
+	}
+}
+
+func TestUpgradeFetchDaemonWith(t *testing.T) {
+	tests := []struct {
+		name        string
+		downloadErr error
+		extractErr  error
+		wantCalls   int
+		wantLogs    string
+	}{
+		{name: "ok", downloadErr: nil, extractErr: nil, wantCalls: 2, wantLogs: ""},
+		{
+			name: "download fails", downloadErr: errUpgradeTestDownload, extractErr: nil, wantCalls: 1,
+			wantLogs: "Download failed: 404 not found",
+		},
+		{
+			name: "extract fails", downloadErr: nil, extractErr: errUpgradeTestExtract, wantCalls: 2,
+			wantLogs: "Extraction failed: not a tarball",
+		},
+	}
+
+	for _, tcase := range tests {
+		t.Run(tcase.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+
+			var (
+				calls  []string
+				buf    bytes.Buffer
+				newBin string
+				err    error
+			)
+
+			_, _ = rootTestCaptureOutput(t, func() {
+				newBin, err = upgradeFetchDaemonWith(rootTestLogger(&buf), tmpDir, "v1.3.0",
+					upgradeTestFetchers(&calls, tcase.downloadErr, tcase.extractErr))
+			})
+
+			if len(calls) != tcase.wantCalls ||
+				calls[0] != "download|v1.3.0|nextdeployd_1.3.0_Linux_amd64.tar.gz|nextdeployd_1.3.0_Linux_amd64.tar.gz" {
+				t.Errorf("calls = %q", calls)
+			}
+
+			if tcase.wantLogs != "" {
+				if rootTestExitCode(err) != 1 || newBin != "" || !strings.Contains(buf.String(), tcase.wantLogs) {
+					t.Errorf("err = %v, bin = %q, log = %q", err, newBin, buf.String())
+				}
+
+				return
+			}
+
+			if err != nil || newBin != filepath.Join(tmpDir, "nextdeployd") {
+				t.Errorf("bin = %q, err = %v", newBin, err)
+			}
+
+			if calls[1] != "extract|nextdeployd_1.3.0_Linux_amd64.tar.gz|nextdeployd|nextdeployd" {
+				t.Errorf("extract call = %q", calls[1])
+			}
+		})
+	}
+}
 
 // upgradeTestServer is a fake upgradeDaemonServer.
 type upgradeTestServer struct {

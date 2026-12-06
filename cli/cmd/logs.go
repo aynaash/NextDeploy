@@ -744,7 +744,7 @@ func logsVPSStream(
 
 // logsCloseSSH closes the SSH connection; a failure is only logged at debug
 // level, as before.
-func logsCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
+func logsCloseSSH(log *shared.Logger, srv interface{ CloseSSHConnection() error }) {
 	err := srv.CloseSSHConnection()
 	if err != nil {
 		log.Debug("close ssh connection: %v", err)

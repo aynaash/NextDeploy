@@ -798,3 +798,16 @@ func TestLogsVPSNeedsConfig(t *testing.T) {
 		t.Errorf("err = %v, log = %q", err, buf.String())
 	}
 }
+
+func TestLogsCloseSSHLogsFailure(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	logsCloseSSH(rootTestLogger(&buf), upgradeTestCloser{err: nil})
+	logsCloseSSH(rootTestLogger(&buf), upgradeTestCloser{err: errLogsTestRemote})
+
+	if strings.Count(buf.String(), "close ssh connection") != 1 {
+		t.Errorf("only the failed close should be logged: %q", buf.String())
+	}
+}
