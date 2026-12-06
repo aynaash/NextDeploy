@@ -15,21 +15,50 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/queues"
 )
 
+// queueConsumerStateKind is the resource-state kind for a queue → worker
+// consumer link. Its name is "<queue>:<script>", its ID "<queueID>/<consumerID>".
+const queueConsumerStateKind = "queue_consumer"
+
+// queueBatchTimeoutMillisPerSecond converts max_batch_timeout (seconds, as
+// declared) to the API's max_wait_time_ms.
+const queueBatchTimeoutMillisPerSecond = 1000
+
+// cfErrCodeQueueAlreadyHasConsumer is Cloudflare's "Queue '…' already has a
+// consumer." error code.
+const cfErrCodeQueueAlreadyHasConsumer = 11004
+
+// queueConsumerSettings is the settings block shared by consumer create and
+// update requests.
+type queueConsumerSettings = queues.ConsumerNewParamsBodyMqWorkerConsumerRequestSettings
+
+var (
+	// errQueueConsumerQueueMissing is returned when a consumer names a queue
+	// that is not on the account.
+	errQueueConsumerQueueMissing = errors.New(
+		"queue does not exist (declare it under cloudflare.resources.queues)")
+	// errQueueConsumerDLQMissing is returned when a consumer's
+	// dead_letter_queue is not on the account.
+	errQueueConsumerDLQMissing = errors.New("does not exist (declare it under cloudflare.resources.queues)")
+	// errQueueHasOtherConsumer is returned when another worker already
+	// consumes the queue.
+	errQueueHasOtherConsumer = errors.New("a queue can only have one consumer")
+)
+
 // ensureQueue creates a Queue with the given name if one doesn't already
 // exist on the account. Returns the CF queue ID.
 //
 // CF queue names are unique per account. List + match-by-name is the only way
 // to detect existence — there is no "get by name" endpoint.
 func (p *CloudflareProvider) ensureQueue(ctx context.Context, name string) (string, error) {
-	id, err := p.findQueueID(ctx, name)
+	queueID, err := p.findQueueID(ctx, name)
 	if err != nil {
 		return "", fmt.Errorf("list queues: %w", err)
 	}
 
-	if id != "" {
-		p.log.Info("Queue already exists: %s (id=%s)", name, id)
+	if queueID != "" {
+		p.log.Info("Queue already exists: %s (id=%s)", name, queueID)
 
-		return id, nil
+		return queueID, nil
 	}
 
 	created, err := p.cf.Queues.New(ctx, queues.QueueNewParams{
@@ -53,9 +82,9 @@ func (p *CloudflareProvider) findQueueID(ctx context.Context, name string) (stri
 		AccountID: cloudflare.F(p.accountID),
 	})
 	for iter.Next() {
-		q := iter.Current()
-		if q.QueueName == name {
-			return q.QueueID, nil
+		queue := iter.Current()
+		if queue.QueueName == name {
+			return queue.QueueID, nil
 		}
 	}
 
@@ -66,7 +95,7 @@ func (p *CloudflareProvider) findQueueID(ctx context.Context, name string) (stri
 			return "", nil
 		}
 
-		return "", err
+		return "", fmt.Errorf("page queues: %w", err)
 	}
 
 	return "", nil
@@ -78,64 +107,103 @@ func (p *CloudflareProvider) findQueueID(ctx context.Context, name string) (stri
 //
 // queueName resolves to its ID via findQueueID — caller may pass either the
 // consumer's source queue's name or look it up themselves first.
-func (p *CloudflareProvider) ensureQueueConsumer(ctx context.Context, scriptName string, c config.CFQueueConsumer) error {
-	queueID, err := p.findQueueID(ctx, c.Queue)
+func (p *CloudflareProvider) ensureQueueConsumer(
+	ctx context.Context, scriptName string, consumer config.CFQueueConsumer,
+) error {
+	queueID, err := p.resolveQueueConsumerTargets(ctx, &consumer)
 	if err != nil {
-		return fmt.Errorf("resolve queue %q: %w", c.Queue, err)
+		return err
 	}
 
-	if queueID == "" {
-		return fmt.Errorf("consumer for queue %q: queue does not exist (declare it under cloudflare.resources.queues)", c.Queue)
-	}
-
-	if c.DeadLetterQueue != "" {
-		dlqID, err := p.findQueueID(ctx, c.DeadLetterQueue)
-		if err != nil {
-			return fmt.Errorf("verify dead_letter_queue %q: %w", c.DeadLetterQueue, err)
-		}
-
-		if dlqID == "" {
-			return fmt.Errorf("consumer for queue %q: dead_letter_queue %q does not exist (declare it under cloudflare.resources.queues)", c.Queue, c.DeadLetterQueue)
-		}
-	}
-
-	settings := queues.ConsumerNewParamsBodyMqWorkerConsumerRequestSettings{}
-	if c.MaxRetries > 0 {
-		settings.MaxRetries = cloudflare.F(float64(c.MaxRetries))
-	}
-
-	if c.MaxBatchSize > 0 {
-		settings.BatchSize = cloudflare.F(float64(c.MaxBatchSize))
-	}
-
-	if c.MaxBatchTimeout > 0 {
-		settings.MaxWaitTimeMs = cloudflare.F(float64(c.MaxBatchTimeout * 1000))
-	}
-
-	if c.MaxConcurrency > 0 {
-		settings.MaxConcurrency = cloudflare.F(float64(c.MaxConcurrency))
-	}
-
-	if c.RetryDelay > 0 {
-		settings.RetryDelay = cloudflare.F(float64(c.RetryDelay))
-	}
-
-	body := queues.ConsumerNewParamsBodyMqWorkerConsumerRequest{
-		ScriptName: cloudflare.F(scriptName),
-		Type:       cloudflare.F(queues.ConsumerNewParamsBodyMqWorkerConsumerRequestTypeWorker),
-		Settings:   cloudflare.F(settings),
-	}
-	if c.DeadLetterQueue != "" {
-		body.DeadLetterQueue = cloudflare.F(c.DeadLetterQueue)
-	}
+	settings := queueConsumerSettingsFor(&consumer)
 
 	existingID, err := p.findConsumerID(ctx, queueID, scriptName)
 	if err != nil {
-		return fmt.Errorf("list consumers for %q: %w", c.Queue, err)
+		return fmt.Errorf("list consumers for %q: %w", consumer.Queue, err)
 	}
 
 	if existingID != "" {
-		return p.updateQueueConsumer(ctx, queueID, existingID, scriptName, c, settings)
+		return p.updateQueueConsumer(ctx, queueID, existingID, scriptName, &consumer, &settings)
+	}
+
+	return p.createQueueConsumer(ctx, queueID, scriptName, &consumer, &settings)
+}
+
+// resolveQueueConsumerTargets returns the ID of the consumer's source queue
+// after checking that it, and its dead-letter queue if any, exist.
+func (p *CloudflareProvider) resolveQueueConsumerTargets(
+	ctx context.Context, consumer *config.CFQueueConsumer,
+) (string, error) {
+	queueID, err := p.findQueueID(ctx, consumer.Queue)
+	if err != nil {
+		return "", fmt.Errorf("resolve queue %q: %w", consumer.Queue, err)
+	}
+
+	if queueID == "" {
+		return "", fmt.Errorf("consumer for queue %q: %w", consumer.Queue, errQueueConsumerQueueMissing)
+	}
+
+	if consumer.DeadLetterQueue == "" {
+		return queueID, nil
+	}
+
+	dlqID, err := p.findQueueID(ctx, consumer.DeadLetterQueue)
+	if err != nil {
+		return "", fmt.Errorf("verify dead_letter_queue %q: %w", consumer.DeadLetterQueue, err)
+	}
+
+	if dlqID == "" {
+		return "", fmt.Errorf("consumer for queue %q: dead_letter_queue %q %w",
+			consumer.Queue, consumer.DeadLetterQueue, errQueueConsumerDLQMissing)
+	}
+
+	return queueID, nil
+}
+
+// queueConsumerSettingsFor maps the declared consumer tuning onto the API
+// settings, leaving unset (zero) values to Cloudflare's defaults.
+func queueConsumerSettingsFor(consumer *config.CFQueueConsumer) queueConsumerSettings {
+	var settings queueConsumerSettings
+
+	if consumer.MaxRetries > 0 {
+		settings.MaxRetries = cloudflare.F(float64(consumer.MaxRetries))
+	}
+
+	if consumer.MaxBatchSize > 0 {
+		settings.BatchSize = cloudflare.F(float64(consumer.MaxBatchSize))
+	}
+
+	if consumer.MaxBatchTimeout > 0 {
+		settings.MaxWaitTimeMs = cloudflare.F(float64(consumer.MaxBatchTimeout * queueBatchTimeoutMillisPerSecond))
+	}
+
+	if consumer.MaxConcurrency > 0 {
+		settings.MaxConcurrency = cloudflare.F(float64(consumer.MaxConcurrency))
+	}
+
+	if consumer.RetryDelay > 0 {
+		settings.RetryDelay = cloudflare.F(float64(consumer.RetryDelay))
+	}
+
+	return settings
+}
+
+// createQueueConsumer creates the consumer. If Cloudflare reports the queue
+// already has one, it falls back to updating ours (found another way) or
+// explains which worker owns the queue.
+func (p *CloudflareProvider) createQueueConsumer(
+	ctx context.Context,
+	queueID, scriptName string,
+	consumer *config.CFQueueConsumer,
+	settings *queueConsumerSettings,
+) error {
+	body := queues.ConsumerNewParamsBodyMqWorkerConsumerRequest{
+		ScriptName: cloudflare.F(scriptName),
+		Type:       cloudflare.F(queues.ConsumerNewParamsBodyMqWorkerConsumerRequestTypeWorker),
+		Settings:   cloudflare.F(*settings),
+	}
+	if consumer.DeadLetterQueue != "" {
+		body.DeadLetterQueue = cloudflare.F(consumer.DeadLetterQueue)
 	}
 
 	created, err := p.cf.Queues.Consumers.New(ctx, queueID, queues.ConsumerNewParams{
@@ -143,63 +211,83 @@ func (p *CloudflareProvider) ensureQueueConsumer(ctx context.Context, scriptName
 		Body:      body,
 	})
 	if err != nil {
-		if !isQueueAlreadyHasConsumer(err) {
-			return fmt.Errorf("create consumer for %q: %w", c.Queue, err)
-		}
-		// A queue takes one worker consumer. The lookup above can miss ours
-		// (list failed or named the field differently), so find it another way
-		// and update it rather than failing a deploy that already went out.
-		id, owner := p.resolveExistingConsumer(ctx, queueID, scriptName, c.Queue)
-		if id == "" {
-			if owner != "" && owner != scriptName {
-				return fmt.Errorf("queue %q is already consumed by worker %q, and a queue can only have one consumer. "+
-					"Remove that consumer in the Cloudflare dashboard (Queues → %s → Consumers) or point this worker at a different queue",
-					c.Queue, owner, c.Queue)
-			}
-
-			return fmt.Errorf("create consumer for %q: %w", c.Queue, err)
-		}
-
-		return p.updateQueueConsumer(ctx, queueID, id, scriptName, c, settings)
+		return p.recoverQueueConsumerConflict(ctx, queueID, scriptName, consumer, settings, err)
 	}
 
-	if p.provisioned == nil {
-		p.provisioned = newResourceMap()
-	}
-
-	p.provisioned.set("queue_consumer", c.Queue+":"+scriptName, queueID+"/"+created.ConsumerID)
-	p.log.Info("Queue consumer created: %s ← %s (dlq=%s)", c.Queue, scriptName, c.DeadLetterQueue)
+	p.recordQueueConsumer(consumer.Queue, scriptName, queueID+"/"+created.ConsumerID)
+	p.log.Info("Queue consumer created: %s ← %s (dlq=%s)", consumer.Queue, scriptName, consumer.DeadLetterQueue)
 
 	return nil
 }
 
+// recoverQueueConsumerConflict handles a failed consumer create. A queue takes
+// one worker consumer. The lookup before the create can miss ours (list failed
+// or named the field differently), so on "already has a consumer" it finds it
+// another way and updates it rather than failing a deploy that already went out.
+func (p *CloudflareProvider) recoverQueueConsumerConflict(
+	ctx context.Context,
+	queueID, scriptName string,
+	consumer *config.CFQueueConsumer,
+	settings *queueConsumerSettings,
+	createErr error,
+) error {
+	if !isQueueAlreadyHasConsumer(createErr) {
+		return fmt.Errorf("create consumer for %q: %w", consumer.Queue, createErr)
+	}
+
+	consumerID, owner := p.resolveExistingConsumer(ctx, queueID, scriptName, consumer.Queue)
+	if consumerID != "" {
+		return p.updateQueueConsumer(ctx, queueID, consumerID, scriptName, consumer, settings)
+	}
+
+	if owner != "" && owner != scriptName {
+		return fmt.Errorf("queue %q is already consumed by worker %q, and %w. "+
+			"Remove that consumer in the Cloudflare dashboard (Queues → %s → Consumers) "+
+			"or point this worker at a different queue",
+			consumer.Queue, owner, errQueueHasOtherConsumer, consumer.Queue)
+	}
+
+	return fmt.Errorf("create consumer for %q: %w", consumer.Queue, createErr)
+}
+
 // updateQueueConsumer applies the declared settings to an existing consumer
 // and records it in the resource state.
-func (p *CloudflareProvider) updateQueueConsumer(ctx context.Context, queueID, consumerID, scriptName string, c config.CFQueueConsumer, settings queues.ConsumerNewParamsBodyMqWorkerConsumerRequestSettings) error {
+func (p *CloudflareProvider) updateQueueConsumer(
+	ctx context.Context,
+	queueID, consumerID, scriptName string,
+	consumer *config.CFQueueConsumer,
+	settings *queueConsumerSettings,
+) error {
 	updateBody := queues.ConsumerUpdateParamsBodyMqWorkerConsumerRequest{
 		ScriptName: cloudflare.F(scriptName),
 		Type:       cloudflare.F(queues.ConsumerUpdateParamsBodyMqWorkerConsumerRequestTypeWorker),
-		Settings:   cloudflare.F(queues.ConsumerUpdateParamsBodyMqWorkerConsumerRequestSettings(settings)),
+		Settings:   cloudflare.F(queues.ConsumerUpdateParamsBodyMqWorkerConsumerRequestSettings(*settings)),
 	}
-	if c.DeadLetterQueue != "" {
-		updateBody.DeadLetterQueue = cloudflare.F(c.DeadLetterQueue)
+	if consumer.DeadLetterQueue != "" {
+		updateBody.DeadLetterQueue = cloudflare.F(consumer.DeadLetterQueue)
 	}
 
-	if _, err := p.cf.Queues.Consumers.Update(ctx, queueID, consumerID, queues.ConsumerUpdateParams{
+	_, err := p.cf.Queues.Consumers.Update(ctx, queueID, consumerID, queues.ConsumerUpdateParams{
 		AccountID: cloudflare.F(p.accountID),
 		Body:      updateBody,
-	}); err != nil {
-		return fmt.Errorf("update consumer for %q: %w", c.Queue, err)
+	})
+	if err != nil {
+		return fmt.Errorf("update consumer for %q: %w", consumer.Queue, err)
 	}
 
+	p.recordQueueConsumer(consumer.Queue, scriptName, queueID+"/"+consumerID)
+	p.log.Info("Queue consumer updated: %s ← %s (dlq=%s)", consumer.Queue, scriptName, consumer.DeadLetterQueue)
+
+	return nil
+}
+
+// recordQueueConsumer stores the consumer link in the provisioned resources.
+func (p *CloudflareProvider) recordQueueConsumer(queueName, scriptName, compositeID string) {
 	if p.provisioned == nil {
 		p.provisioned = newResourceMap()
 	}
 
-	p.provisioned.set("queue_consumer", c.Queue+":"+scriptName, queueID+"/"+consumerID)
-	p.log.Info("Queue consumer updated: %s ← %s (dlq=%s)", c.Queue, scriptName, c.DeadLetterQueue)
-
-	return nil
+	p.provisioned.set(queueConsumerStateKind, queueName+":"+scriptName, compositeID)
 }
 
 // resolveExistingConsumer finds the consumer already attached to a queue after
@@ -208,16 +296,40 @@ func (p *CloudflareProvider) updateQueueConsumer(ctx context.Context, queueID, c
 //
 // It tries the live list first, then the consumer ID NextDeploy recorded in
 // its own state manifest on an earlier deploy.
-func (p *CloudflareProvider) resolveExistingConsumer(ctx context.Context, queueID, scriptName, queueName string) (id, owner string) {
+func (p *CloudflareProvider) resolveExistingConsumer(
+	ctx context.Context, queueID, scriptName, queueName string,
+) (consumerID, owner string) {
+	consumerID, owner = p.liveQueueConsumer(ctx, queueID, scriptName)
+	if consumerID != "" || owner != "" {
+		return consumerID, owner
+	}
+
+	recConsumer := p.recordedQueueConsumerID(queueID, scriptName, queueName)
+	if recConsumer == "" {
+		return "", ""
+	}
+
+	p.log.Info("Queue %s already has a consumer; reusing the one recorded for %s (id=%s)",
+		queueName, scriptName, recConsumer)
+
+	return recConsumer, scriptName
+}
+
+// liveQueueConsumer scans the queue's consumers. It returns scriptName's
+// consumer ID if listed, otherwise the last other worker seen as owner. List
+// errors are ignored: the caller falls back to recorded state.
+func (p *CloudflareProvider) liveQueueConsumer(
+	ctx context.Context, queueID, scriptName string,
+) (consumerID, owner string) {
 	iter := p.cf.Queues.Consumers.ListAutoPaging(ctx, queueID, queues.ConsumerListParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
 	for iter.Next() {
-		c := iter.Current()
+		current := iter.Current()
 
-		name := consumerScript(c)
+		name := consumerScript(&current)
 		if name == scriptName {
-			return c.ConsumerID, name
+			return current.ConsumerID, name
 		}
 
 		if name != "" {
@@ -225,48 +337,49 @@ func (p *CloudflareProvider) resolveExistingConsumer(ctx context.Context, queueI
 		}
 	}
 
-	if owner != "" {
-		return "", owner
-	}
+	return "", owner
+}
 
+// recordedQueueConsumerID returns the consumer ID recorded for
+// queueName:scriptName in the state manifest, if it belongs to queueID.
+func (p *CloudflareProvider) recordedQueueConsumerID(queueID, scriptName, queueName string) string {
 	key, err := p.cfStateEncryptionKey()
 	if err != nil {
-		return "", ""
+		return ""
 	}
 
 	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
 	if err != nil || manifest == nil {
-		return "", ""
+		return ""
 	}
 
-	rec, ok := manifest.Get("queue_consumer", queueName+":"+scriptName)
-	if !ok {
-		return "", ""
+	rec, found := manifest.Get(queueConsumerStateKind, queueName+":"+scriptName)
+	if !found {
+		return ""
 	}
 
-	recQueue, recConsumer, ok := strings.Cut(rec.ID, "/")
-	if !ok || recQueue != queueID || recConsumer == "" {
-		return "", ""
+	recQueue, recConsumer, hasSep := strings.Cut(rec.ID, "/")
+	if !hasSep || recQueue != queueID || recConsumer == "" {
+		return ""
 	}
 
-	p.log.Info("Queue %s already has a consumer; reusing the one recorded for %s (id=%s)", queueName, scriptName, recConsumer)
-
-	return recConsumer, scriptName
+	return recConsumer
 }
 
 // consumerScript returns the worker a consumer is attached to. The SDK maps
 // `script_name`, but list responses can carry the name as `script`, so fall
 // back to the raw JSON.
-func consumerScript(c queues.Consumer) string {
-	if c.ScriptName != "" {
-		return c.ScriptName
+func consumerScript(consumer *queues.Consumer) string {
+	if consumer.ScriptName != "" {
+		return consumer.ScriptName
 	}
 
 	var raw struct {
 		Script     string `json:"script"`
 		ScriptName string `json:"script_name"`
 	}
-	err := json.Unmarshal([]byte(c.JSON.RawJSON()), &raw)
+
+	err := json.Unmarshal([]byte(consumer.JSON.RawJSON()), &raw)
 	if err == nil {
 		if raw.ScriptName != "" {
 			return raw.ScriptName
@@ -286,8 +399,8 @@ func isQueueAlreadyHasConsumer(err error) bool {
 		return false
 	}
 
-	for _, e := range apiErr.Errors {
-		if e.Code == 11004 {
+	for i := range apiErr.Errors {
+		if apiErr.Errors[i].Code == cfErrCodeQueueAlreadyHasConsumer {
 			return true
 		}
 	}
@@ -295,6 +408,8 @@ func isQueueAlreadyHasConsumer(err error) bool {
 	return false
 }
 
+// deleteQueueConsumerRecord deletes the consumer named by a recorded
+// "<queueID>/<consumerID>" ID. A malformed ID is ignored.
 func (p *CloudflareProvider) deleteQueueConsumerRecord(ctx context.Context, compositeID string) error {
 	queueID, consumerID, ok := strings.Cut(compositeID, "/")
 	if !ok || queueID == "" || consumerID == "" {
@@ -304,14 +419,19 @@ func (p *CloudflareProvider) deleteQueueConsumerRecord(ctx context.Context, comp
 	_, err := p.cf.Queues.Consumers.Delete(ctx, queueID, consumerID, queues.ConsumerDeleteParams{
 		AccountID: cloudflare.F(p.accountID),
 	})
+	if err != nil {
+		return fmt.Errorf("delete queue consumer %s: %w", compositeID, err)
+	}
 
-	return err
+	return nil
 }
 
 // reconcileRemovedQueueConsumers removes queue consumers previously attached
 // to scriptName by NextDeploy (tracked in cfstate) that are no longer declared
 // in cfBlock.Bindings.Queues.Consumers.
-func (p *CloudflareProvider) reconcileRemovedQueueConsumers(ctx context.Context, scriptName string, cfBlock *config.CloudflareConfig) {
+func (p *CloudflareProvider) reconcileRemovedQueueConsumers(
+	ctx context.Context, scriptName string, cfBlock *config.CloudflareConfig,
+) {
 	if p.apiToken == "" || p.cf == nil {
 		return
 	}
@@ -328,24 +448,46 @@ func (p *CloudflareProvider) reconcileRemovedQueueConsumers(ctx context.Context,
 		return
 	}
 
-	declared := map[string]bool{}
-
-	if cfBlock != nil && cfBlock.Bindings != nil && cfBlock.Bindings.Queues != nil {
-		for _, c := range cfBlock.Bindings.Queues.Consumers {
-			declared[c.Queue+":"+scriptName] = true
-		}
+	declared := declaredQueueConsumerKeys(scriptName, cfBlock)
+	if !p.pruneStaleQueueConsumers(ctx, manifest, scriptName, declared) {
+		return
 	}
 
+	err = cfstate.Save(statePath, manifest, key)
+	if err != nil {
+		p.log.Warn("Failed to save queue consumer tombstone state: %v", err)
+	}
+}
+
+// declaredQueueConsumerKeys returns the "<queue>:<script>" state names of the
+// consumers cfBlock declares for scriptName.
+func declaredQueueConsumerKeys(scriptName string, cfBlock *config.CloudflareConfig) map[string]bool {
+	declared := map[string]bool{}
+
+	if cfBlock == nil || cfBlock.Bindings == nil || cfBlock.Bindings.Queues == nil {
+		return declared
+	}
+
+	for i := range cfBlock.Bindings.Queues.Consumers {
+		declared[cfBlock.Bindings.Queues.Consumers[i].Queue+":"+scriptName] = true
+	}
+
+	return declared
+}
+
+// pruneStaleQueueConsumers deletes and tombstones every recorded consumer of
+// scriptName that is not declared. It reports whether the manifest changed.
+func (p *CloudflareProvider) pruneStaleQueueConsumers(
+	ctx context.Context, manifest *cfstate.Manifest, scriptName string, declared map[string]bool,
+) bool {
 	suffix := ":" + scriptName
 	changed := false
 	now := stateRecordTimestamp()
+	records := manifest.List()
 
-	for _, rec := range manifest.List() {
-		if rec.Kind != "queue_consumer" || !strings.HasSuffix(rec.Name, suffix) {
-			continue
-		}
-
-		if declared[rec.Name] {
+	for i := range records {
+		rec := &records[i]
+		if rec.Kind != queueConsumerStateKind || !strings.HasSuffix(rec.Name, suffix) || declared[rec.Name] {
 			continue
 		}
 
@@ -356,19 +498,14 @@ func (p *CloudflareProvider) reconcileRemovedQueueConsumers(ctx context.Context,
 			continue
 		}
 
-		manifest.Tombstone("queue_consumer", rec.Name, now)
+		manifest.Tombstone(queueConsumerStateKind, rec.Name, now)
 
 		changed = true
 
 		p.log.Info("Removed stale queue consumer: %s", rec.Name)
 	}
 
-	if changed {
-		err := cfstate.Save(statePath, manifest, key)
-		if err != nil {
-			p.log.Warn("Failed to save queue consumer tombstone state: %v", err)
-		}
-	}
+	return changed
 }
 
 // findConsumerID returns the consumer ID that targets scriptName for queueID,
@@ -378,9 +515,9 @@ func (p *CloudflareProvider) findConsumerID(ctx context.Context, queueID, script
 		AccountID: cloudflare.F(p.accountID),
 	})
 	for iter.Next() {
-		c := iter.Current()
-		if consumerScript(c) == scriptName {
-			return c.ConsumerID, nil
+		current := iter.Current()
+		if consumerScript(&current) == scriptName {
+			return current.ConsumerID, nil
 		}
 	}
 
@@ -391,7 +528,7 @@ func (p *CloudflareProvider) findConsumerID(ctx context.Context, queueID, script
 			return "", nil
 		}
 
-		return "", err
+		return "", fmt.Errorf("page consumers of queue %s: %w", queueID, err)
 	}
 
 	return "", nil

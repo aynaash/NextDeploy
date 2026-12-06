@@ -13,49 +13,77 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
+// errPhase3EnterpriseOnlyPurge mimics the Cloudflare error returned when a
+// scoped purge is attempted on a non-Enterprise zone.
+var errPhase3EnterpriseOnlyPurge = errors.New("cloudflare code 1107: enterprise only")
+
 func TestBuildCachePurgeBody_Modes(t *testing.T) {
-	b1, m1 := buildCachePurgeBody(nil, "example.com")
-	if m1 != "everything" {
-		t.Fatalf("nil purgeCfg mode = %q, want everything", m1)
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		purgeCfg *config.CFCachePurge
+		wantMode string
+		wantFrag string
+	}{
+		{
+			name:     "nil config purges everything",
+			purgeCfg: nil,
+			wantMode: "everything",
+			wantFrag: `"purge_everything":true`,
+		},
+		{
+			name:     "hosts derives apex and www",
+			purgeCfg: &config.CFCachePurge{Strategy: "hosts", Hosts: nil, Prefixes: nil, Tags: nil},
+			wantMode: "hosts",
+			wantFrag: `"hosts":["example.com","www.example.com"]`,
+		},
+		{
+			name: "prefixes",
+			purgeCfg: &config.CFCachePurge{
+				Strategy: "prefixes", Hosts: nil, Prefixes: []string{"example.com/blog"}, Tags: nil,
+			},
+			wantMode: "prefixes",
+			wantFrag: `"prefixes":["example.com/blog"]`,
+		},
+		{
+			name:     "tags",
+			purgeCfg: &config.CFCachePurge{Strategy: "tags", Hosts: nil, Prefixes: nil, Tags: []string{"posts"}},
+			wantMode: "tags",
+			wantFrag: `"tags":["posts"]`,
+		},
 	}
 
-	raw1, _ := json.Marshal(b1)
-	if !strings.Contains(string(raw1), `"purge_everything":true`) {
-		t.Fatalf("expected purge_everything, got %s", raw1)
-	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 
-	b2, m2 := buildCachePurgeBody(&config.CFCachePurge{Strategy: "hosts"}, "example.com")
-	if m2 != "hosts" {
-		t.Fatalf("hosts mode = %q", m2)
-	}
+			body, mode := buildCachePurgeBody(testCase.purgeCfg, "example.com")
+			if mode != testCase.wantMode {
+				t.Fatalf("mode = %q, want %q", mode, testCase.wantMode)
+			}
 
-	raw2, _ := json.Marshal(b2)
-	if !strings.Contains(string(raw2), `"hosts":["example.com","www.example.com"]`) {
-		t.Fatalf("expected auto hosts, got %s", raw2)
-	}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("marshal purge body: %v", err)
+			}
 
-	b3, m3 := buildCachePurgeBody(&config.CFCachePurge{Strategy: "prefixes", Prefixes: []string{"example.com/blog"}}, "example.com")
-	if m3 != "prefixes" {
-		t.Fatalf("prefixes mode = %q", m3)
+			if !strings.Contains(string(raw), testCase.wantFrag) {
+				t.Fatalf("expected %s, got %s", testCase.wantFrag, raw)
+			}
+		})
 	}
+}
 
-	raw3, _ := json.Marshal(b3)
-	if !strings.Contains(string(raw3), `"prefixes":["example.com/blog"]`) {
-		t.Fatalf("expected prefixes, got %s", raw3)
-	}
+func TestIsScopedPurgeUnsupported_Error1107(t *testing.T) {
+	t.Parallel()
 
-	b4, m4 := buildCachePurgeBody(&config.CFCachePurge{Strategy: "tags", Tags: []string{"posts"}}, "example.com")
-	if m4 != "tags" {
-		t.Fatalf("tags mode = %q", m4)
-	}
-
-	raw4, _ := json.Marshal(b4)
-	if !strings.Contains(string(raw4), `"tags":["posts"]`) {
-		t.Fatalf("expected tags, got %s", raw4)
-	}
-
-	if !isScopedPurgeUnsupported(errors.New("cloudflare code 1107: enterprise only")) {
+	if !isScopedPurgeUnsupported(errPhase3EnterpriseOnlyPurge) {
 		t.Fatal("expected error 1107 to trigger fallback")
+	}
+
+	if isScopedPurgeUnsupported(nil) {
+		t.Fatal("nil error must not trigger fallback")
 	}
 }
 
@@ -63,21 +91,24 @@ func TestBuildWorkersAssetsMetadataAndHash(t *testing.T) {
 	dir := t.TempDir()
 
 	assetPath := filepath.Join(dir, "app.js")
-	if err := os.WriteFile(assetPath, []byte("console.log('hi');"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	h, sz, err := hashAssetForWorkers(assetPath)
+	err := os.WriteFile(assetPath, []byte("console.log('hi');"), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(h) != 32 || sz != 18 {
-		t.Fatalf("got hash len=%d size=%d, want 32 and 18", len(h), sz)
+	assetHash, assetSize, err := hashAssetForWorkers(assetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(assetHash) != 32 || assetSize != 18 {
+		t.Fatalf("got hash len=%d size=%d, want 32 and 18", len(assetHash), assetSize)
 	}
 
 	meta := buildWorkersAssetsMetadata("jwt-tok", &config.CFStaticAssets{
 		Mode:             "workers_assets",
+		Binding:          "",
 		NotFoundHandling: "none",
 		RunWorkerFirst:   []string{"/api/*"},
 	})
@@ -99,12 +130,14 @@ func TestMeasureBundleSizesAndDiscoverWasm(t *testing.T) {
 	dir := t.TempDir()
 
 	bundle := filepath.Join(dir, "worker.mjs")
+
 	err := os.WriteFile(bundle, []byte(strings.Repeat("export default {};\n", 200)), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	wasm := filepath.Join(dir, "resvg.wasm")
+
 	err = os.WriteFile(wasm, []byte{0x00, 0x61, 0x73, 0x6d}, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -149,16 +182,17 @@ func TestPickNewestVersion(t *testing.T) {
 			want:     "v-b",
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := pickNewestVersion(tc.versions, tc.numbers)
-			if err != nil || got != tc.want {
-				t.Fatalf("pickNewestVersion = %q, %v; want %q", got, err, tc.want)
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := pickNewestVersion(testCase.versions, testCase.numbers)
+			if err != nil || got != testCase.want {
+				t.Fatalf("pickNewestVersion = %q, %v; want %q", got, err, testCase.want)
 			}
 		})
 	}
 
-	if _, err := pickNewestVersion([]workers.DeploymentVersion{{VersionID: "x"}}, map[string]float64{}); err == nil {
+	_, err := pickNewestVersion([]workers.DeploymentVersion{{VersionID: "x"}}, map[string]float64{})
+	if err == nil {
 		t.Fatal("expected an error when a version number is unknown")
 	}
 }
