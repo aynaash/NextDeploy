@@ -429,7 +429,7 @@ func TestBuildBindings_R2JurisdictionFromResources(t *testing.T) {
 func TestResolveHyperdriveOrigin_ParseErrorDoesNotLeakPassword(t *testing.T) {
 	const password = "p%zzw0rd-very-secret" // #nosec G101 -- test fixture asserting it never leaks
 
-	_, err := resolveHyperdriveOrigin(config.CFHyperdriveResource{
+	_, err := resolveHyperdriveOriginWithConfig(t.Context(), &config.CFHyperdriveResource{
 		Name:                  "db",
 		Binding:               "",
 		Origin:                "postgres://admin:" + password + "@db.example.com:5432/app",
@@ -438,7 +438,7 @@ func TestResolveHyperdriveOrigin_ParseErrorDoesNotLeakPassword(t *testing.T) {
 		AccessClientSecretEnv: "",
 		Caching:               nil,
 		Shared:                false,
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected a parse error for an unescaped % in the password")
 	}

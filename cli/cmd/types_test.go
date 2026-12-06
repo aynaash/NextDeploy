@@ -118,7 +118,7 @@ func TestTypesSecretNamesSkipsUnreadableSecrets(t *testing.T) {
 
 	var names []string
 
-	_, _ = rootTestCaptureOutput(t, func() { names = typesSecretNames(cfg) })
+	_, _ = rootTestCaptureOutput(t, func() { names = typesSecretNames(t.Context(), cfg) })
 	if len(names) != 0 {
 		t.Errorf("names = %q, want none", names)
 	}

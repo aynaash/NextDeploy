@@ -137,7 +137,7 @@ func (p *CloudflareProvider) ensureSecretsStore(
 		return storeID, nil
 	}
 
-	batch, err := p.secretsStoreBatch(cfg, &decl)
+	batch, err := p.secretsStoreBatch(ctx, cfg, &decl)
 	if err != nil {
 		return "", err
 	}
@@ -175,14 +175,12 @@ func (p *CloudflareProvider) createSecretsStore(ctx context.Context, name string
 // secretsStoreBatch resolves every declared secret (secret name → env var
 // name) to its value: the process environment first, then the project's
 // local secret sources. Every value is registered for log redaction.
-//
-//nolint:contextcheck // core.LoadLocalSecrets takes no ctx (core/secrets.go is outside this lint slice); follow-up: add a ctx variant.
 func (p *CloudflareProvider) secretsStoreBatch(
-	cfg *config.NextDeployConfig, decl *config.CFSecretsStoreResource,
+	ctx context.Context, cfg *config.NextDeployConfig, decl *config.CFSecretsStoreResource,
 ) ([]secretsStoreSecret, error) {
 	// Local sources are a fallback only: a value already in the environment
 	// still syncs if they fail to load, so the failure is logged, not fatal.
-	localSecrets, err := core.LoadLocalSecrets(cfg)
+	localSecrets, err := core.LoadLocalSecrets(ctx, cfg)
 	if err != nil {
 		p.log.Warn("Secrets Store %s: local secret sources unavailable, using the environment only: %v",
 			decl.Name, err)

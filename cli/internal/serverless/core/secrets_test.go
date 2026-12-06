@@ -74,7 +74,7 @@ func TestLoadLocalSecrets_Precedence(t *testing.T) {
   "MANAGED_ONLY": {"value": "1", "is_encrypted": false}
 }`)
 
-	got, err := LoadLocalSecrets(configWithFiles("", yamlFile))
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles("", yamlFile))
 	if err != nil {
 		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestLoadLocalSecrets_NoSources(t *testing.T) {
 	t.Chdir(t.TempDir())
 	clearDopplerEnv(t)
 
-	got, err := LoadLocalSecrets(configWithFiles())
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles())
 	if err != nil {
 		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestLoadLocalSecrets_MissingYamlFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	clearDopplerEnv(t)
 
-	_, err := LoadLocalSecrets(configWithFiles("does/not/exist.env"))
+	_, err := LoadLocalSecrets(t.Context(), configWithFiles("does/not/exist.env"))
 	if err == nil || !strings.Contains(err.Error(), "failed to read secrets file does/not/exist.env") {
 		t.Fatalf("err = %v, want a secrets file error", err)
 	}
@@ -134,7 +134,7 @@ func TestLoadLocalSecrets_CorruptManagedStore(t *testing.T) {
 
 	writeFile(t, ".nextdeploy/.env", "{not json")
 
-	_, err = LoadLocalSecrets(configWithFiles())
+	_, err = LoadLocalSecrets(t.Context(), configWithFiles())
 	if err == nil || !strings.Contains(err.Error(), "failed to load secrets from") {
 		t.Fatalf("err = %v, want a managed store error", err)
 	}
@@ -170,7 +170,7 @@ func TestPushSecrets_FailsClosedOnLoadError(t *testing.T) {
 		t.Fatal("SecretsDeclared should be true when Secrets.Files is set")
 	}
 
-	_, err := LoadLocalSecrets(cfg)
+	_, err := LoadLocalSecrets(t.Context(), cfg)
 	if err == nil {
 		t.Fatal("LoadLocalSecrets should error on an unreadable declared file")
 	}
@@ -379,13 +379,37 @@ func TestLoadLocalSecrets_WithDoppler(t *testing.T) {
 
 	writeFile(t, ".env", "FROM_DOPPLER=dotenv_loses\n")
 
-	got, err := LoadLocalSecrets(configWithFiles())
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles())
 	if err != nil {
 		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
 
 	if got["FROM_DOPPLER"] != "yes" {
 		t.Fatalf("FROM_DOPPLER = %q, want yes", got["FROM_DOPPLER"])
+	}
+}
+
+// A cancelled ctx stops the `doppler secrets` subprocess, so Doppler-only
+// values are not harvested and the lower-precedence .env value stays.
+func TestLoadLocalSecrets_CancelledContextSkipsDoppler(t *testing.T) {
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
+	t.Setenv("DOPPLER_TOKEN", "dp.st.x")
+	t.Setenv("FROM_DOPPLER", "yes")
+	fakeDoppler(t, `{"FROM_DOPPLER":{}}`, 0)
+
+	writeFile(t, ".env", "FROM_DOPPLER=dotenv_kept\n")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	got, err := LoadLocalSecrets(ctx, configWithFiles())
+	if err != nil {
+		t.Fatalf("LoadLocalSecrets: %v", err)
+	}
+
+	if got["FROM_DOPPLER"] != "dotenv_kept" {
+		t.Fatalf("FROM_DOPPLER = %q, want dotenv_kept (doppler must not run on a cancelled ctx)", got["FROM_DOPPLER"])
 	}
 }
 

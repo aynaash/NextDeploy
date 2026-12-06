@@ -372,7 +372,7 @@ func TestSecretsStoreBatch_BrokenLocalSourcesStillUseEnv(t *testing.T) {
 	provider := newApplySliceProvider(nil, "")
 	decl := secretsStoreDecl("app-secrets", map[string]string{"token": "W17_TOKEN"})
 
-	batch, err := provider.secretsStoreBatch(cfg, &decl)
+	batch, err := provider.secretsStoreBatch(t.Context(), cfg, &decl)
 	if err != nil {
 		t.Fatalf("secretsStoreBatch: %v", err)
 	}

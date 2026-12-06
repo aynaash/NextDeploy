@@ -589,7 +589,7 @@ func (p *CloudflareProvider) planHyperdrive(
 	// Compare SHA-256 fingerprint of desired origin + caching against cfstate
 	// ConfigHash so unchanged Hyperdrive configs report PlanNoOp (keeping
 	// `nextdeploy plan --detailed-exitcode` idempotent in CI).
-	desiredHash, hashErr := p.computeHyperdriveConfigHash(cfg, *decl)
+	desiredHash, hashErr := p.computeHyperdriveConfigHash(ctx, cfg, decl)
 	if hashErr == nil && desiredHash != "" &&
 		p.lookupStoredConfigHash(planItemKindHyperdrive, decl.Name) == desiredHash {
 		return PlanItem{Kind: planItemKindHyperdrive, Name: decl.Name, Action: PlanNoOp, Detail: ""}, nil

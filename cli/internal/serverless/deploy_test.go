@@ -798,7 +798,7 @@ func TestLoadLocalSecrets(t *testing.T) {
 	setupProject(t)
 	writeTestFile(t, ".env", "TOKEN=xyz\n")
 
-	secrets, err := LoadLocalSecrets(serverlessConfig(providerCloudflare))
+	secrets, err := LoadLocalSecrets(t.Context(), serverlessConfig(providerCloudflare))
 	if err != nil || secrets["TOKEN"] != "xyz" {
 		t.Errorf("LoadLocalSecrets = %v, %v", secrets, err)
 	}
@@ -806,7 +806,7 @@ func TestLoadLocalSecrets(t *testing.T) {
 	cfg := serverlessConfig(providerCloudflare)
 	cfg.Secrets.Files = []config.SecretFile{{Path: "missing.env", Secret: ""}}
 
-	_, err = LoadLocalSecrets(cfg)
+	_, err = LoadLocalSecrets(t.Context(), cfg)
 	if err == nil || !strings.HasPrefix(err.Error(), "read secret sources: ") {
 		t.Errorf("want wrapped error, got %v", err)
 	}
