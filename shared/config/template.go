@@ -165,7 +165,7 @@ serverless:
   cloudfront_id: "" # [OPTIONAL] If provided, NextDeploy will trigger an invalidation after deploy
   # iam_role: "arn:aws:iam::ACCOUNT_ID:role/nextdeploy-serverless-role" # [OPTIONAL] Created automatically if not provided
   # handler: "server.handler" # [OPTIONAL] Lambda handler (defaults to server.handler)
-  # runtime: "nodejs20.x"    # [OPTIONAL] Lambda runtime (defaults to nodejs20.x)
+  # runtime: "` + LatestLambdaNodeRuntime + `"    # [OPTIONAL] Lambda runtime (defaults to ` + LatestLambdaNodeRuntime + `; older values warn on deploy)
   # memory_size: 1024        # [OPTIONAL] Memory in MB (defaults to 1024)
   # timeout: 30              # [OPTIONAL] Timeout in seconds (defaults to 30)
 `
@@ -207,9 +207,8 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags:
-      - nodejs_compat_v2
+    compatibility_date: "` + LatestCFCompatDate + `"  # older dates warn on deploy
+    # Node.js compatibility is on by default from ` + CFNodeCompatDefaultDate + `; no flag needed.
     # custom_domains:
     #   - hostname: app.example.com
     # triggers:

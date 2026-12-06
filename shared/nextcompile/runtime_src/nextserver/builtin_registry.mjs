@@ -1,3 +1,4 @@
+// @ts-check
 // Built-in Node.js module registry for Turbopack `Context.externalRequire`
 // calls inside Next.js server chunks on Cloudflare Workers (`nodejs_compat`).
 //
@@ -32,12 +33,37 @@ import * as zlibMod from "node:zlib";
 
 import fsShim, { promises as fsPromisesShim } from "./vfs_fs_shim.mjs";
 
+/**
+ * A `node:*` namespace import whose `default` export is the CommonJS module
+ * object resolves to that object, so `require("x")` callers see the same
+ * shape as in Node.
+ *
+ * @param {object} mod
+ * @returns {unknown}
+ */
 function unwrapCjs(mod) {
-  if (mod && (typeof mod.default === "function" || (typeof mod.default === "object" && mod.default !== null))) {
-    return mod.default;
+  const def = "default" in mod ? mod.default : undefined;
+  if (typeof def === "function" || (typeof def === "object" && def !== null)) {
+    return def;
   }
   return mod;
 }
+
+/**
+ * Globals read here that are optional in workerd (or missing from the
+ * merged workers-types / @types/node global type): read as properties so a
+ * missing one is `undefined`, never a ReferenceError.
+ *
+ * @type {typeof globalThis & {
+ *   process?: unknown,
+ *   console?: unknown,
+ *   performance?: unknown,
+ *   PerformanceObserver?: unknown,
+ *   ByteLengthQueuingStrategy?: unknown,
+ *   CountQueuingStrategy?: unknown,
+ * }}
+ */
+const g = globalThis;
 
 const osStub = {
   EOL: "\n",
@@ -56,6 +82,9 @@ const osStub = {
 /**
  * Resolve a Node built-in module specifier (with or without `node:` prefix).
  * Returns `undefined` when `spec` is not a registered built-in.
+ *
+ * @param {unknown} spec
+ * @returns {unknown}
  */
 export function loadBuiltinModule(spec) {
   if (typeof spec !== "string" || !spec) return undefined;
@@ -69,13 +98,13 @@ export function loadBuiltinModule(spec) {
     case "path":
       return unwrapCjs(pathMod);
     case "path/posix":
-      return pathMod.posix || unwrapCjs(pathMod).posix;
+      return pathMod.posix;
     case "path/win32":
-      return pathMod.win32 || unwrapCjs(pathMod).win32;
+      return pathMod.win32;
     case "assert":
       return unwrapCjs(assertMod);
     case "assert/strict":
-      return assertMod.strict || unwrapCjs(assertMod).strict || unwrapCjs(assertMod);
+      return assertMod.strict;
     case "async_hooks":
       return unwrapCjs(asyncHooksMod);
     case "buffer":
@@ -106,11 +135,11 @@ export function loadBuiltinModule(spec) {
       return unwrapCjs(streamConsumersMod);
     case "stream/web":
       return {
-        ReadableStream: globalThis.ReadableStream,
-        WritableStream: globalThis.WritableStream,
-        TransformStream: globalThis.TransformStream,
-        ByteLengthQueuingStrategy: globalThis.ByteLengthQueuingStrategy,
-        CountQueuingStrategy: globalThis.CountQueuingStrategy,
+        ReadableStream,
+        WritableStream,
+        TransformStream,
+        ByteLengthQueuingStrategy: g.ByteLengthQueuingStrategy,
+        CountQueuingStrategy: g.CountQueuingStrategy,
       };
     case "string_decoder":
       return unwrapCjs(stringDecoderMod);
@@ -127,17 +156,17 @@ export function loadBuiltinModule(spec) {
     case "util":
       return unwrapCjs(utilMod);
     case "util/types":
-      return utilMod.types || unwrapCjs(utilMod).types;
+      return utilMod.types;
     case "zlib":
       return unwrapCjs(zlibMod);
     case "process":
-      return globalThis.process;
+      return g.process;
     case "console":
-      return globalThis.console;
+      return g.console;
     case "perf_hooks":
       return {
-        performance: globalThis.performance,
-        PerformanceObserver: globalThis.PerformanceObserver,
+        performance: g.performance,
+        PerformanceObserver: g.PerformanceObserver,
       };
     case "os":
       return osStub;

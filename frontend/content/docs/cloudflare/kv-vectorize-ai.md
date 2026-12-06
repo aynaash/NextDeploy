@@ -26,9 +26,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
     resources:
       kv:
         - name: rate-limit-kv
@@ -58,9 +56,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
     resources:
       vectorize:
         - name: docs-embeddings

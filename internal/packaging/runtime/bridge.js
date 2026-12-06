@@ -1,271 +1,739 @@
-const http = require('http');
-const path = require('path');
-const { spawn } = require('child_process');
+// @ts-check
+'use strict';
 
-let serverReady = false;
-let serverPort = 3000;
+// bridge.js is the AWS Lambda entry point (handler "bridge.handler", runtime
+// nodejs26.x). It starts Next's standalone server.js as a child process and
+// proxies every Function URL invocation to it over loopback HTTP.
+//
+// Source of truth for the copy embedded in the Go binary
+// (internal/packaging/serverless_packager.go). What is tested here ships as-is.
 
-const serverPath = path.join(__dirname, 'server.js');
+const http = require('node:http');
+const net = require('node:net');
+const path = require('node:path');
+const nodeCrypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { setTimeout: sleep } = require('node:timers/promises');
 
-// Mode signal from the Go deploy side.
-// - "env": secrets were baked into Lambda env vars (insecure opt-in fallback).
-//   Skip the extension entirely; secrets are already in process.env.
-// - unset / anything else: secrets live in Secrets Manager behind the AWS
-//   Parameters and Secrets Lambda Extension at localhost:2773. bridge must
-//   fetch and fail hard if it comes back empty.
-const secretsMode = process.env.ND_SECRETS_MODE || '';
-const secretName = process.env.ND_SECRET_NAME || '';
+/**
+ * @typedef {object} LambdaHttpEvent
+ * One Lambda HTTP invocation. Function URLs and API Gateway HTTP APIs send
+ * payload format 2.0; API Gateway REST APIs send 1.0. NextDeploy deploys a
+ * Function URL behind CloudFront, so 2.0 is the production shape.
+ * @property {string} [version] "2.0" for payload format 2.0.
+ * @property {string} [rawPath] 2.0: the request path.
+ * @property {string} [rawQueryString] 2.0: the query string without "?".
+ * @property {string[] | null} [cookies] 2.0: request cookies. 2.0 moves the Cookie header here.
+ * @property {Record<string, string | undefined> | null} [headers]
+ * @property {Record<string, string[] | undefined> | null} [multiValueHeaders] 1.0 only.
+ * @property {string} [httpMethod] 1.0 only.
+ * @property {string} [path] 1.0 only.
+ * @property {Record<string, string | undefined> | null} [queryStringParameters] 1.0 (decoded values).
+ * @property {Record<string, string[] | undefined> | null} [multiValueQueryStringParameters] 1.0 (decoded values).
+ * @property {{ http?: { method?: string } }} [requestContext]
+ * @property {string | null} [body]
+ * @property {boolean} [isBase64Encoded]
+ */
 
-const fetchSecrets = async () => {
-    if (!secretName) return {};
-    if (secretsMode === 'env') {
-        console.log('[bridge] ND_SECRETS_MODE=env — secrets already in process.env, skipping extension fetch');
+/**
+ * @typedef {object} LambdaHttpResult
+ * @property {number} statusCode
+ * @property {Record<string, string>} headers
+ * @property {Record<string, string[]>} [multiValueHeaders] 1.0 responses: Set-Cookie lives here.
+ * @property {string[]} [cookies] 2.0 responses: Set-Cookie lives here.
+ * @property {string} body
+ * @property {boolean} isBase64Encoded
+ */
+
+/** @typedef {Record<string, string>} SecretMap */
+
+/** @typedef {Pick<import('@aws-sdk/client-sqs').SQSClient, 'send'>} SqsSender */
+
+const SERVER_HOST = '127.0.0.1';
+const SERVER_PORT = 3000;
+const SERVER_PATH = path.join(__dirname, 'server.js');
+const DEFAULT_EXTENSION_PORT = 2773;
+const EXTENSION_TIMEOUT_MS = 1000;
+const SERVER_READY_DEADLINE_MS = 10_000;
+const SERVER_PROBE_INTERVAL_MS = 100;
+const SERVER_PROBE_TIMEOUT_MS = 500;
+const REVALIDATE_PATH = '/_nextdeploy/revalidate';
+const REVALIDATION_SECRET_KEY = 'ND_REVALIDATION_SECRET';
+const MIN_REVALIDATION_SECRET_LENGTH = 16;
+const MAX_REVALIDATE_FIELD_LENGTH = 1024;
+// The revalidation queue is FIFO (cli/internal/serverless/aws/sqs.go). SQS
+// rejects a FIFO SendMessage without a MessageGroupId. Content-based
+// deduplication is on, so no deduplication id is needed.
+const REVALIDATE_MESSAGE_GROUP = 'nextdeploy-revalidate';
+
+// Hop-by-hop headers describe one connection, not the message (RFC 9110
+// section 7.6.1). They must not be copied across the proxy in either direction.
+const HOP_BY_HOP = new Set([
+    'connection', 'keep-alive', 'proxy-connection', 'te', 'trailer',
+    'transfer-encoding', 'upgrade',
+]);
+
+/** Thrown when secrets mode needs secrets and they could not be loaded. */
+class SecretsError extends Error {
+    /**
+     * @param {string} code machine-readable reason
+     * @param {string} message fixed remedy text. Never secret bytes.
+     */
+    constructor(code, message) {
+        super(message);
+        this.name = 'SecretsError';
+        this.code = code;
+    }
+}
+
+/** Thrown when server.js exits or never starts listening. */
+class ServerStartError extends Error {
+    /** @param {string} message */
+    constructor(message) {
+        super(message);
+        this.name = 'ServerStartError';
+    }
+}
+
+/**
+ * Reads an env var, treating the empty string as unset.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} key
+ * @returns {string | undefined}
+ */
+const envValue = (env, key) => {
+    const value = env[key];
+    return value === undefined || value === '' ? undefined : value;
+};
+
+/**
+ * Port of the AWS Parameters and Secrets Lambda Extension. The extension reads
+ * PARAMETERS_SECRETS_EXTENSION_HTTP_PORT too, so honouring it keeps both sides
+ * on the same port when a user changes it.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {number}
+ */
+const extensionPort = (env) => {
+    const raw = envValue(env, 'PARAMETERS_SECRETS_EXTENSION_HTTP_PORT');
+    if (raw === undefined) return DEFAULT_EXTENSION_PORT;
+    const port = Number(raw);
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_EXTENSION_PORT;
+};
+
+/**
+ * Validates the parsed SecretString and turns it into env entries.
+ * Error messages name keys (env var names) but never values.
+ * @param {unknown} parsed
+ * @returns {SecretMap}
+ */
+const toSecretMap = (parsed) => {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new SecretsError('not-object', 'SecretString must be a JSON object of key/value pairs.');
+    }
+    /** @type {SecretMap} */
+    const secrets = {};
+    for (const [key, value] of Object.entries(parsed)) {
+        if (key === '' || key.includes('=') || key.includes('\0')) {
+            throw new SecretsError('bad-key', 'A secret key is empty or contains "=" or a NUL byte; it cannot be an environment variable name.');
+        }
+        let text;
+        if (typeof value === 'string') text = value;
+        else if (typeof value === 'number' || typeof value === 'boolean') text = String(value);
+        else throw new SecretsError('bad-value', `Secret "${key}" must be a string, number or boolean, not an object, array or null.`);
+        if (text.includes('\0')) {
+            throw new SecretsError('bad-value', `Secret "${key}" contains a NUL byte, which an environment variable cannot hold.`);
+        }
+        secrets[key] = text;
+    }
+    if (Object.keys(secrets).length === 0) {
+        throw new SecretsError('empty', 'The secret blob is an empty JSON object.');
+    }
+    return secrets;
+};
+
+/**
+ * Loads the app's secrets from the AWS Parameters and Secrets Lambda Extension.
+ *
+ * Mode signal from the Go deploy side (cli/internal/serverless/aws/lambda.go):
+ * - ND_SECRET_NAME unset: the app has no secrets; resolves {}.
+ * - ND_SECRETS_MODE=env: secrets were baked into Lambda env vars (insecure
+ *   opt-in fallback) and are already in process.env; resolves {}.
+ * - otherwise: secrets live in Secrets Manager behind the extension on
+ *   localhost. Any failure rejects with SecretsError so the caller can refuse
+ *   to start the app (fail hard).
+ *
+ * Nothing logged or thrown here contains response bytes: a JSON.parse message
+ * can echo the secret blob, so those messages are dropped.
+ * @param {{ env?: NodeJS.ProcessEnv, log?: (msg: string) => void }} [opts]
+ * @returns {Promise<SecretMap>}
+ */
+const fetchSecrets = async (opts = {}) => {
+    const env = opts.env ?? process.env;
+    const log = opts.log ?? ((msg) => { console.log(msg); });
+    const secretName = envValue(env, 'ND_SECRET_NAME');
+    if (secretName === undefined) return {};
+    if (env['ND_SECRETS_MODE'] === 'env') {
+        log('[bridge] ND_SECRETS_MODE=env: secrets are already in process.env, skipping the extension fetch');
         return {};
     }
 
-    const options = {
-        hostname: 'localhost',
-        port: 2773,
-        path: '/secretsmanager/get?secretId=' + encodeURIComponent(secretName),
-        headers: { 'X-Aws-Parameters-Secrets-Token': process.env.AWS_SESSION_TOKEN || '' },
-        timeout: 1000
-    };
-
-    console.log('[bridge] Attempting to fetch secrets from AWS Extension...');
-    return new Promise((resolve) => {
-        const req = http.get(options, (res) => {
-            let data = '';
-            res.on('data', (chunk) => data += chunk);
-            res.on('end', () => {
-                // Two JSON.parse calls, two distinct failure modes. Tagging each
-                // so CloudWatch shows which layer broke. Never log `data` or the
-                // SecretString contents themselves — they're the secrets.
-                let envelope;
-                try {
-                    envelope = JSON.parse(data);
-                } catch (e) {
-                    // Never log e.message here: a JSON.parse failure on the
-                    // extension response can echo bytes of the wrapped secret
-                    // back into CloudWatch. The secret name is likewise omitted.
-                    console.error('[bridge] Extension response was not valid JSON. Check the Secrets Extension layer.');
-                    return resolve({});
-                }
-                if (!envelope.SecretString) {
-                    console.error('[bridge] Extension returned an envelope without SecretString. Check the Secrets Extension layer.');
-                    return resolve({});
-                }
-                try {
-                    const secrets = JSON.parse(envelope.SecretString);
-                    console.log('[bridge] Successfully fetched secrets from extension');
-                    resolve(secrets);
-                } catch (e) {
-                    // Same reasoning: parsing SecretString, so e.message can
-                    // contain the secret blob itself — log only the remedy.
-                    console.error('[bridge] SecretString is not valid JSON — the blob in Secrets Manager must be a JSON object of key/value pairs.');
-                    resolve({});
-                }
-            });
+    log('[bridge] Fetching secrets from the AWS Parameters and Secrets Lambda Extension...');
+    const body = await new Promise(/** @param {(body: string) => void} resolve @param {(err: SecretsError) => void} reject */ (resolve, reject) => {
+        const req = http.get({
+            hostname: 'localhost',
+            port: extensionPort(env),
+            path: '/secretsmanager/get?secretId=' + encodeURIComponent(secretName),
+            headers: { 'X-Aws-Parameters-Secrets-Token': env['AWS_SESSION_TOKEN'] ?? '' },
+            timeout: EXTENSION_TIMEOUT_MS,
+        }, (res) => {
+            if (res.statusCode !== 200) {
+                res.resume();
+                reject(new SecretsError('http-status', `The extension answered HTTP ${String(res.statusCode)}. Check IAM (secretsmanager:GetSecretValue) and that the secret exists.`));
+                return;
+            }
+            /** @type {Buffer[]} */
+            const chunks = [];
+            res.on('data', (/** @type {Buffer} */ chunk) => { chunks.push(chunk); });
+            res.on('end', () => { resolve(Buffer.concat(chunks).toString('utf8')); });
+            res.on('error', () => { reject(new SecretsError('unreachable', 'The extension response was cut off.')); });
         });
         req.on('error', (err) => {
-            console.log('[bridge] Secrets Extension unreachable:', err.message);
-            resolve({});
+            const code = 'code' in err && typeof err.code === 'string' ? err.code : err.name;
+            reject(new SecretsError('unreachable', `The Secrets Extension is unreachable (${code}). Check that the extension layer is attached.`));
         });
         req.on('timeout', () => {
+            reject(new SecretsError('timeout', 'The Secrets Extension request timed out.'));
             req.destroy();
-            console.log('[bridge] Secrets Extension request timed out');
-            resolve({});
         });
-        req.end();
     });
-};
 
-const waitForServer = async () => {
-    for (let i = 0; i < 50; i++) {
-        try {
-            await new Promise((resolve, reject) => {
-                const req = http.get({
-                    hostname: '127.0.0.1',
-                    port: serverPort,
-                    path: '/',
-                    timeout: 500,
-                }, (res) => resolve(true));
-                req.on('error', reject);
-                req.end();
-            });
-            return true;
-        } catch (e) { await new Promise(r => setTimeout(r, 100)); }
+    /** @type {unknown} */
+    let envelope;
+    try {
+        envelope = JSON.parse(body);
+    } catch {
+        throw new SecretsError('bad-envelope', 'The extension response was not valid JSON. Check the Secrets Extension layer.');
     }
-    throw new Error('Server timed out');
-};
-
-const startServer = async () => {
-    const secrets = await fetchSecrets();
-
-    // FATAL guard: in extension mode the app MUST receive secrets. Booting
-    // Next.js with an empty secret map guarantees a 500 on the first DB/API
-    // call with a stack trace that won't point at the root cause. Exiting
-    // here surfaces the real issue (IAM, missing blob, malformed JSON) in
-    // CloudWatch and makes Lambda retry the cold start cleanly.
-    if (secretName && secretsMode !== 'env' && Object.keys(secrets).length === 0) {
-        console.error('[bridge] FATAL: ND_SECRET_NAME is set but no secrets were returned. Refusing to start server. Check the Secrets Extension layer, IAM (secretsmanager:GetSecretValue), and that the secret blob is non-empty JSON.');
-        process.exit(1);
+    const secretString = typeof envelope === 'object' && envelope !== null && 'SecretString' in envelope ? envelope.SecretString : undefined;
+    if (typeof secretString !== 'string' || secretString === '') {
+        throw new SecretsError('bad-envelope', 'The extension returned an envelope without SecretString. Check the Secrets Extension layer.');
     }
-
-    const env = { ...process.env, ...secrets, PORT: String(serverPort), HOSTNAME: '127.0.0.1', NODE_ENV: 'production' };
-    const serverProcess = spawn('node', [serverPath], { env: env, stdio: 'inherit' });
-    serverProcess.on('exit', () => { serverReady = false; });
-    await waitForServer();
-    serverReady = true;
+    /** @type {unknown} */
+    let parsed;
+    try {
+        parsed = JSON.parse(secretString);
+    } catch {
+        throw new SecretsError('bad-json', 'SecretString is not valid JSON. The blob in Secrets Manager must be a JSON object of key/value pairs.');
+    }
+    const secrets = toSecretMap(parsed);
+    log(`[bridge] Fetched ${String(Object.keys(secrets).length)} secrets from the extension`);
+    return secrets;
 };
 
-// ND_BRIDGE_NO_WARMUP=1 short-circuits the child-process spawn so the module
-// can be required in unit tests without starting Next.js. Lambda never sets
-// this — bridge.js is the runtime entry point there.
-const warmup = process.env.ND_BRIDGE_NO_WARMUP === '1' ? Promise.resolve() : startServer();
+/**
+ * One TCP connect attempt. Resolves true when something accepts on the port.
+ * @param {string} host
+ * @param {number} port
+ * @param {number} timeoutMs
+ * @returns {Promise<boolean>}
+ */
+const probeOnce = (host, port, timeoutMs) => new Promise((resolve) => {
+    const socket = net.connect({ host, port });
+    const done = (/** @type {boolean} */ ok) => {
+        socket.destroy();
+        resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => { done(false); });
+    socket.once('connect', () => { done(true); });
+    socket.once('error', () => { done(false); });
+});
 
-// Lazy-init SQS client: only constructed on the first revalidation request.
-// Keeps cold-start cost zero for request-path invocations and lets us skip the
-// SDK import entirely in environments where the queue isn't configured.
-let sqsClient = null;
-let SendMessageCommand = null;
+/**
+ * Waits until server.js accepts TCP connections. A TCP accept is enough: Next's
+ * standalone server queues requests that arrive while it finishes booting, and
+ * a connect probe does not render a page on every cold start.
+ *
+ * Rejects with ServerStartError as soon as isAlive() turns false (server.js
+ * crashed or exited) or after deadlineMs, so a broken start never hangs an
+ * invocation until the Lambda timeout.
+ * @param {{ host?: string, port?: number, deadlineMs?: number, intervalMs?: number, probeTimeoutMs?: number, isAlive?: () => boolean }} [opts]
+ * @returns {Promise<void>}
+ */
+const waitForServer = async (opts = {}) => {
+    const host = opts.host ?? SERVER_HOST;
+    const port = opts.port ?? SERVER_PORT;
+    const deadline = Date.now() + (opts.deadlineMs ?? SERVER_READY_DEADLINE_MS);
+    const intervalMs = opts.intervalMs ?? SERVER_PROBE_INTERVAL_MS;
+    const probeTimeoutMs = opts.probeTimeoutMs ?? SERVER_PROBE_TIMEOUT_MS;
+    const isAlive = opts.isAlive ?? (() => true);
+    for (;;) {
+        if (!isAlive()) throw new ServerStartError('server.js exited before it started listening');
+        const remaining = deadline - Date.now();
+        if (await probeOnce(host, port, Math.max(1, Math.min(probeTimeoutMs, remaining)))) return;
+        if (!isAlive()) throw new ServerStartError('server.js exited before it started listening');
+        if (Date.now() + intervalMs >= deadline) {
+            throw new ServerStartError(`server.js did not accept connections on ${host}:${String(port)} in time`);
+        }
+        await sleep(intervalMs);
+    }
+};
+
+/** @type {SecretMap} */
+let startupSecrets = {};
+
+/**
+ * @typedef {object} StartDeps
+ * @property {() => Promise<SecretMap>} fetchSecrets
+ * @property {(env: NodeJS.ProcessEnv) => import('node:child_process').ChildProcess} spawnServer
+ * @property {(opts: { isAlive: () => boolean }) => Promise<void>} waitForServer
+ * @property {(code: number) => void} exit
+ * @property {NodeJS.ProcessEnv} env
+ */
+
+/** @type {StartDeps} */
+const defaultStartDeps = {
+    fetchSecrets: () => fetchSecrets(),
+    // process.execPath is the Node that runs this bridge, so server.js runs on
+    // the same version instead of whatever "node" is first on PATH.
+    spawnServer: (env) => spawn(process.execPath, [SERVER_PATH], { env, stdio: 'inherit' }),
+    waitForServer: (opts) => waitForServer(opts),
+    exit: (code) => { process.exit(code); },
+    env: process.env,
+};
+
+/**
+ * Loads secrets, starts server.js and waits for it to listen.
+ *
+ * Any start failure exits the process: Lambda reports an init error and the
+ * next invocation gets a fresh sandbox, instead of a sandbox that fails or
+ * hangs on every request. Once running, if server.js exits the bridge exits
+ * too, for the same reason.
+ * @param {StartDeps} [deps]
+ * @returns {Promise<void>}
+ */
+const startServer = async (deps = defaultStartDeps) => {
+    /** @type {SecretMap} */
+    let secrets;
+    try {
+        secrets = await deps.fetchSecrets();
+    } catch (err) {
+        const reason = err instanceof SecretsError ? err.message : 'unexpected error while loading secrets';
+        // In extension mode the app MUST receive secrets. Booting Next.js with
+        // an empty secret map guarantees a 500 on the first DB/API call with a
+        // stack trace that does not point at the root cause.
+        console.error(`[bridge] FATAL: ND_SECRET_NAME is set but secrets could not be loaded: ${reason} Refusing to start server.js.`);
+        deps.exit(1);
+        return;
+    }
+    startupSecrets = secrets;
+
+    const env = { ...deps.env, ...secrets, PORT: String(SERVER_PORT), HOSTNAME: SERVER_HOST, NODE_ENV: 'production' };
+    // An object, not two lets: the child callbacks mutate it, which
+    // control-flow narrowing cannot see.
+    const state = { alive: true, ready: false };
+    /** @type {import('node:child_process').ChildProcess} */
+    let child;
+    try {
+        child = deps.spawnServer(env);
+    } catch (err) {
+        // spawn() error messages quote env values, which include secrets.
+        const name = err instanceof Error ? err.name : 'error';
+        console.error(`[bridge] FATAL: could not spawn server.js (${name}).`);
+        deps.exit(1);
+        return;
+    }
+    child.on('error', (err) => {
+        state.alive = false;
+        console.error(`[bridge] server.js process error (${'code' in err && typeof err.code === 'string' ? err.code : err.name}).`);
+        if (state.ready) deps.exit(1);
+    });
+    child.on('exit', (code, signal) => {
+        state.alive = false;
+        console.error(`[bridge] server.js exited (code ${String(code)}, signal ${String(signal)}).`);
+        // After a successful start, exit so Lambda replaces this sandbox.
+        // Before it, waitForServer sees alive === false and fails the start.
+        if (state.ready) deps.exit(1);
+    });
+
+    try {
+        await deps.waitForServer({ isAlive: () => state.alive });
+    } catch (err) {
+        const reason = err instanceof Error ? err.message : 'unknown error';
+        console.error(`[bridge] FATAL: ${reason}.`);
+        if (state.alive) child.kill();
+        deps.exit(1);
+        return;
+    }
+    state.ready = true;
+};
+
+// ND_BRIDGE_NO_WARMUP=1 skips the server start so the module can be required
+// in unit tests without starting Next.js. Lambda never sets this: bridge.js is
+// the runtime entry point there.
+const warmup = process.env['ND_BRIDGE_NO_WARMUP'] === '1' ? Promise.resolve() : startServer();
+
+// Lazy SQS client: built on the first revalidation request, so request-path
+// invocations never load the SDK. The nodejs26.x runtime ships AWS SDK v3.
+/** @type {import('@aws-sdk/client-sqs').SQSClient | undefined} */
+let sqsClient;
+/** @returns {SqsSender} */
 const getSQS = () => {
     if (sqsClient) return sqsClient;
+    /** @type {typeof import('@aws-sdk/client-sqs')} */
     const sdk = require('@aws-sdk/client-sqs');
-    SendMessageCommand = sdk.SendMessageCommand;
     sqsClient = new sdk.SQSClient({});
     return sqsClient;
 };
 
-// handleRevalidate enqueues {tag?, path?} to the ISR revalidation queue.
-// The auxiliary revalidator Lambda consumes the queue and calls
-// CloudFront CreateInvalidation. Without this endpoint, Next.js
-// revalidatePath/revalidateTag only invalidates in-process caches — the CDN
-// keeps serving stale HTML until the distribution's TTL expires.
-const handleRevalidate = async (event) => {
-    const queueUrl = process.env.ND_REVALIDATION_QUEUE;
-    if (!queueUrl) {
-        return {
-            statusCode: 503,
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ error: 'revalidation queue not configured (ND_REVALIDATION_QUEUE unset)' }),
-        };
+/**
+ * Lowercases header names and folds the 1.0 / 2.0 header shapes into one map.
+ * 2.0 delivers cookies in event.cookies and no Cookie header, so they are put
+ * back here; without this the app never sees request cookies.
+ * @param {LambdaHttpEvent} event
+ * @returns {Record<string, string>}
+ */
+const requestHeaders = (event) => {
+    /** @type {Record<string, string>} */
+    const out = {};
+    const multi = event.multiValueHeaders;
+    if (multi) {
+        for (const [name, values] of Object.entries(multi)) {
+            if (!values || values.length === 0) continue;
+            const key = name.toLowerCase();
+            out[key] = values.join(key === 'cookie' ? '; ' : ', ');
+        }
+    }
+    for (const [name, value] of Object.entries(event.headers ?? {})) {
+        const key = name.toLowerCase();
+        if (value === undefined || key in out) continue;
+        out[key] = value;
+    }
+    if (Array.isArray(event.cookies) && event.cookies.length > 0) {
+        out['cookie'] = event.cookies.join('; ');
+    }
+    return out;
+};
+
+/**
+ * @param {LambdaHttpEvent} event
+ * @returns {string}
+ */
+const requestMethod = (event) => (event.requestContext?.http?.method ?? event.httpMethod ?? 'GET').toUpperCase();
+
+/**
+ * Path plus query string for the loopback request. 1.0 events carry decoded
+ * query parameters, which are re-encoded here.
+ * @param {LambdaHttpEvent} event
+ * @returns {string}
+ */
+const requestTarget = (event) => {
+    let rawPath = event.rawPath ?? event.path ?? '/';
+    if (!rawPath.startsWith('/')) rawPath = '/' + rawPath;
+    let query = event.rawQueryString ?? '';
+    if (query === '' && event.rawQueryString === undefined) {
+        /** @type {string[]} */
+        const parts = [];
+        const enc = encodeURIComponent;
+        if (event.multiValueQueryStringParameters) {
+            for (const [k, values] of Object.entries(event.multiValueQueryStringParameters)) {
+                for (const v of values ?? []) parts.push(`${enc(k)}=${enc(v)}`);
+            }
+        } else if (event.queryStringParameters) {
+            for (const [k, v] of Object.entries(event.queryStringParameters)) {
+                if (v !== undefined) parts.push(`${enc(k)}=${enc(v)}`);
+            }
+        }
+        query = parts.join('&');
+    }
+    return rawPath + (query ? '?' + query : '');
+};
+
+/**
+ * Decodes the event body.
+ * @param {LambdaHttpEvent} event
+ * @returns {Buffer}
+ */
+const requestBody = (event) => {
+    if (typeof event.body !== 'string' || event.body === '') return Buffer.alloc(0);
+    return event.isBase64Encoded === true ? Buffer.from(event.body, 'base64') : Buffer.from(event.body, 'utf8');
+};
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * The public host the app should see in Host / X-Forwarded-Host.
+ *
+ * Behind CloudFront the Host header is the Function URL's own domain
+ * (Managed-AllViewerExceptHostHeader drops the viewer's Host), and any
+ * X-Forwarded-Host or Origin header was written by the client, so neither can
+ * be trusted on its own. In order:
+ * 1. ND_CUSTOM_DOMAIN, then ND_CF_DOMAIN: deploy configuration.
+ * 2. For a state-changing request that the browser marks same-origin
+ *    (Sec-Fetch-Site: same-origin, a header page scripts cannot set), the
+ *    Origin's host: the browser has just told us it equals the request's own
+ *    origin. This keeps Server Actions working without configuration while a
+ *    cross-site POST (Sec-Fetch-Site: cross-site) keeps the Function URL host,
+ *    so Next's Origin vs Host CSRF check rejects it.
+ * 3. The Host header.
+ * GET/HEAD never take the Origin, because CloudFront caches them and the
+ * cache key does not include Origin.
+ * @param {Record<string, string>} headers lowercased request headers
+ * @param {string} method uppercase method
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string}
+ */
+const publicHost = (headers, method, env) => {
+    const configured = envValue(env, 'ND_CUSTOM_DOMAIN') ?? envValue(env, 'ND_CF_DOMAIN');
+    if (configured !== undefined) return configured;
+    const origin = headers['origin'];
+    if (origin !== undefined && !SAFE_METHODS.has(method) && headers['sec-fetch-site'] === 'same-origin') {
+        try {
+            const url = new URL(origin);
+            if ((url.protocol === 'https:' || url.protocol === 'http:') && url.host !== '') return url.host;
+        } catch {
+            // Not a URL (e.g. "null"): fall through to the Host header.
+        }
+    }
+    return headers['host'] ?? 'localhost';
+};
+
+/**
+ * Converts the child's response into the Lambda result for the event's
+ * payload format. Set-Cookie goes to `cookies` (2.0) or `multiValueHeaders`
+ * (1.0): a single header string cannot carry several cookies.
+ * @param {number | undefined} statusCode
+ * @param {import('node:http').IncomingHttpHeaders} rawHeaders
+ * @param {Buffer} body
+ * @param {boolean} v2 payload format 2.0
+ * @returns {LambdaHttpResult}
+ */
+const toLambdaResult = (statusCode, rawHeaders, body, v2) => {
+    /** @type {Record<string, string>} */
+    const headers = {};
+    /** @type {string[]} */
+    let setCookies = [];
+    for (const [name, value] of Object.entries(rawHeaders)) {
+        if (value === undefined || HOP_BY_HOP.has(name)) continue;
+        if (name === 'set-cookie') {
+            setCookies = Array.isArray(value) ? value : [value];
+            continue;
+        }
+        headers[name] = Array.isArray(value) ? value.join(', ') : value;
+    }
+    /** @type {LambdaHttpResult} */
+    const result = {
+        statusCode: statusCode ?? 502,
+        headers,
+        body: body.toString('base64'),
+        isBase64Encoded: true,
+    };
+    if (setCookies.length > 0) {
+        if (v2) result.cookies = setCookies;
+        else result.multiValueHeaders = { 'set-cookie': setCookies };
+    }
+    return result;
+};
+
+/**
+ * Proxies one invocation to server.js.
+ * @param {LambdaHttpEvent} event
+ * @param {{ port?: number, env?: NodeJS.ProcessEnv }} [opts]
+ * @returns {Promise<LambdaHttpResult>}
+ */
+const proxyToServer = (event, opts = {}) => new Promise((resolve, reject) => {
+    const env = opts.env ?? process.env;
+    const method = requestMethod(event);
+    const incoming = requestHeaders(event);
+    const host = publicHost(incoming, method, env);
+    const body = requestBody(event);
+
+    /** @type {Record<string, string>} */
+    const headers = {};
+    for (const [name, value] of Object.entries(incoming)) {
+        if (HOP_BY_HOP.has(name) || name === 'content-length') continue;
+        headers[name] = value;
+    }
+    // Function URLs are HTTPS-only on port 443, and so is the CloudFront
+    // viewer side; client-sent values would only let a client lie about it.
+    headers['x-forwarded-proto'] = 'https';
+    headers['x-forwarded-port'] = '443';
+    headers['x-forwarded-host'] = host;
+    headers['host'] = host;
+    if (body.length > 0 || !SAFE_METHODS.has(method)) headers['content-length'] = String(body.length);
+
+    const v2 = event.version === '2.0' || event.requestContext?.http !== undefined;
+    const req = http.request({
+        hostname: SERVER_HOST,
+        port: opts.port ?? SERVER_PORT,
+        path: requestTarget(event),
+        method,
+        headers,
+    }, (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (/** @type {Buffer} */ chunk) => { chunks.push(chunk); });
+        res.on('end', () => { resolve(toLambdaResult(res.statusCode, res.headers, Buffer.concat(chunks), v2)); });
+        res.on('error', reject);
+        // A response cut off mid-body emits 'close' without 'end' and without
+        // 'error'. Without this the invocation would hang until the timeout.
+        res.on('close', () => {
+            if (!res.complete) reject(new Error('server.js closed the connection before the response finished'));
+        });
+    });
+    req.on('error', reject);
+    req.end(body);
+});
+
+/**
+ * The shared secret that authenticates /_nextdeploy/revalidate. It comes from
+ * the Secrets Manager blob (key ND_REVALIDATION_SECRET) or, in env mode, from
+ * the Lambda environment.
+ * @returns {string | undefined}
+ */
+const revalidationSecret = () => startupSecrets[REVALIDATION_SECRET_KEY] ?? envValue(process.env, REVALIDATION_SECRET_KEY);
+
+/**
+ * Constant-time check of "Authorization: Bearer <secret>".
+ * @param {string | undefined} authorization
+ * @param {string} secret
+ * @returns {boolean}
+ */
+const bearerMatches = (authorization, secret) => {
+    if (authorization?.startsWith('Bearer ') !== true) return false;
+    const given = nodeCrypto.createHash('sha256').update(authorization.slice('Bearer '.length)).digest();
+    const want = nodeCrypto.createHash('sha256').update(secret).digest();
+    return nodeCrypto.timingSafeEqual(given, want);
+};
+
+/**
+ * @param {number} statusCode
+ * @param {Record<string, unknown>} payload
+ * @returns {LambdaHttpResult}
+ */
+const jsonResult = (statusCode, payload) => ({
+    statusCode,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    isBase64Encoded: false,
+});
+
+/**
+ * Checks a revalidation request body and keeps only the fields the revalidator
+ * reads (cmd/revalidator: {tag, path}).
+ * @param {unknown} payload
+ * @returns {{ tag?: string, path?: string } | string} the message, or an error text
+ */
+const revalidateMessage = (payload) => {
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return 'body must be a JSON object';
+    /** @type {{ tag?: string, path?: string }} */
+    const msg = {};
+    const tag = 'tag' in payload ? payload.tag : undefined;
+    const target = 'path' in payload ? payload.path : undefined;
+    if (tag !== undefined && tag !== null && tag !== '') {
+        if (typeof tag !== 'string' || tag.length > MAX_REVALIDATE_FIELD_LENGTH) return '"tag" must be a string of at most 1024 characters';
+        msg.tag = tag;
+    }
+    if (target !== undefined && target !== null && target !== '') {
+        if (typeof target !== 'string' || !target.startsWith('/') || target.length > MAX_REVALIDATE_FIELD_LENGTH) {
+            return '"path" must be a string that starts with "/", at most 1024 characters';
+        }
+        msg.path = target;
+    }
+    if (msg.tag === undefined && msg.path === undefined) return 'body must include "tag" or "path"';
+    return msg;
+};
+
+/**
+ * @typedef {object} RevalidateDeps
+ * @property {string | undefined} secret shared secret; unset disables the endpoint
+ * @property {string | undefined} queueUrl ND_REVALIDATION_QUEUE
+ * @property {() => SqsSender} sqs
+ * @property {typeof import('@aws-sdk/client-sqs').SendMessageCommand} [SendMessageCommand]
+ */
+
+/**
+ * handleRevalidate enqueues {tag?, path?} to the ISR revalidation queue. The
+ * auxiliary revalidator Lambda consumes the queue and calls CloudFront
+ * CreateInvalidation. Without this endpoint, Next.js revalidatePath and
+ * revalidateTag only invalidate in-process caches, and the CDN keeps serving
+ * stale HTML until the distribution's TTL expires.
+ *
+ * The endpoint is reachable from the internet through CloudFront, and every
+ * accepted request costs a CloudFront invalidation, so it requires
+ * "Authorization: Bearer <ND_REVALIDATION_SECRET>". With no secret configured
+ * it is disabled.
+ * @param {LambdaHttpEvent} event
+ * @param {RevalidateDeps} [deps]
+ * @returns {Promise<LambdaHttpResult>}
+ */
+const handleRevalidate = async (event, deps) => {
+    const d = deps ?? { secret: revalidationSecret(), queueUrl: envValue(process.env, 'ND_REVALIDATION_QUEUE'), sqs: getSQS };
+    if (d.secret === undefined || d.secret.length < MIN_REVALIDATION_SECRET_LENGTH) {
+        return jsonResult(403, { error: `revalidation endpoint disabled: set ${REVALIDATION_SECRET_KEY} (at least ${String(MIN_REVALIDATION_SECRET_LENGTH)} characters) in the app secrets` });
+    }
+    if (!bearerMatches(requestHeaders(event)['authorization'], d.secret)) {
+        return { ...jsonResult(401, { error: 'missing or invalid Authorization: Bearer token' }), headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer' } };
+    }
+    if (d.queueUrl === undefined) {
+        return jsonResult(503, { error: 'revalidation queue not configured (ND_REVALIDATION_QUEUE unset)' });
     }
 
+    /** @type {unknown} */
     let payload;
     try {
-        const raw = event.isBase64Encoded && event.body
-            ? Buffer.from(event.body, 'base64').toString('utf8')
-            : (event.body || '{}');
-        payload = JSON.parse(raw);
-    } catch (e) {
-        return {
-            statusCode: 400,
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ error: 'invalid JSON body: ' + e.message }),
-        };
+        const raw = requestBody(event).toString('utf8');
+        payload = JSON.parse(raw === '' ? '{}' : raw);
+    } catch {
+        return jsonResult(400, { error: 'invalid JSON body' });
     }
-
-    if (!payload.tag && !payload.path) {
-        return {
-            statusCode: 400,
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ error: 'body must include "tag" or "path"' }),
-        };
-    }
+    const msg = revalidateMessage(payload);
+    if (typeof msg === 'string') return jsonResult(400, { error: msg });
 
     try {
-        const client = getSQS();
-        await client.send(new SendMessageCommand({
-            QueueUrl: queueUrl,
-            MessageBody: JSON.stringify(payload),
+        const Command = d.SendMessageCommand ?? require('@aws-sdk/client-sqs').SendMessageCommand;
+        await d.sqs().send(new Command({
+            QueueUrl: d.queueUrl,
+            MessageBody: JSON.stringify(msg),
+            MessageGroupId: REVALIDATE_MESSAGE_GROUP,
         }));
-        return {
-            statusCode: 202,
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ enqueued: true }),
-        };
-    } catch (e) {
-        console.error('[bridge] SQS SendMessage failed:', e.message);
-        return {
-            statusCode: 502,
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ error: 'failed to enqueue revalidation: ' + e.message }),
-        };
+        return jsonResult(202, { enqueued: true });
+    } catch (err) {
+        // The SQS error goes to CloudWatch only: it can name the account and
+        // queue, which the caller does not need.
+        console.error('[bridge] SQS SendMessage failed:', err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error');
+        return jsonResult(502, { error: 'failed to enqueue revalidation' });
     }
 };
 
-// Internal surface for unit tests. Consumers outside bridge.test.js must not
-// rely on this shape — it's an implementation detail.
-exports.__test__ = { handleRevalidate, fetchSecrets };
-
-exports.handler = async (event) => {
+/**
+ * Lambda entry point.
+ * @param {LambdaHttpEvent} event
+ * @returns {Promise<LambdaHttpResult>}
+ */
+const handler = async (event) => {
     await warmup;
-    const method = (event.requestContext && event.requestContext.http) ? event.requestContext.http.method : event.httpMethod;
-    const rawPath = event.rawPath || event.path || '/';
-
-    if (rawPath === '/_nextdeploy/revalidate' && method === 'POST') {
+    const target = event.rawPath ?? event.path ?? '/';
+    if (target === REVALIDATE_PATH && requestMethod(event) === 'POST') {
         return handleRevalidate(event);
     }
+    return proxyToServer(event);
+};
 
-    return new Promise((resolve, reject) => {
-        const queryString = event.rawQueryString || '';
+exports.handler = handler;
 
-        const incomingHeaders = event.headers || {};
-        const getHeader = (name) => {
-            const lowerName = name.toLowerCase();
-            for (const key in incomingHeaders) {
-                if (key.toLowerCase() === lowerName) return incomingHeaders[key];
-            }
-            return null;
-        };
-
-        // Recover original Host for Server Action CSRF bypass
-        const cfDomain = process.env.ND_CF_DOMAIN;
-        const customDomain = process.env.ND_CUSTOM_DOMAIN;
-        const origin = getHeader('origin');
-        const incomingProto = getHeader('x-forwarded-proto') || 'https';
-        let fwHost = getHeader('x-forwarded-host') || getHeader('host') || 'localhost';
-
-        if (origin) {
-            fwHost = origin.replace(/^https?:\/\//, '');
-        } else if (customDomain) {
-            fwHost = customDomain;
-        } else if (cfDomain) {
-            fwHost = cfDomain;
-        }
-
-        const headers = {
-            ...incomingHeaders,
-            'x-forwarded-proto': incomingProto,
-            'x-forwarded-port': '3000',
-            'x-forwarded-host': fwHost,
-            'host': fwHost,
-        };
-
-        const options = {
-            hostname: '127.0.0.1',
-            port: serverPort,
-            path: rawPath + (queryString ? '?' + queryString : ''),
-            method: method,
-            headers: headers,
-        };
-        const req = http.request(options, (res) => {
-            const chunks = [];
-            res.on('data', (chunk) => chunks.push(chunk));
-            res.on('end', () => {
-                const body = Buffer.concat(chunks);
-                resolve({
-                    statusCode: res.statusCode,
-                    headers: res.headers,
-                    body: body.toString('base64'),
-                    isBase64Encoded: true
-                });
-            });
-        });
-        if (event.body) {
-            req.write(event.isBase64Encoded ? Buffer.from(event.body, 'base64') : event.body);
-        }
-        req.on('error', reject);
-        req.end();
-    });
+// Internal surface for unit tests. Consumers outside the bridge tests must not
+// rely on this shape: it's an implementation detail.
+exports.__test__ = {
+    SecretsError,
+    ServerStartError,
+    fetchSecrets,
+    waitForServer,
+    startServer,
+    handleRevalidate,
+    proxyToServer,
+    publicHost,
+    requestHeaders,
+    requestTarget,
+    toLambdaResult,
+    REVALIDATE_MESSAGE_GROUP,
 };

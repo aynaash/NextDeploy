@@ -3,3 +3,5 @@ ad2d7e8ebdda15a1bfa6c0f79ab71e083ac41054:shared/sensitive/sensitive_test.go:gene
 # #85 (4dbc1cb): an S3 object key suffix and a dummy secret value.
 4dbc1cb8f3726ef2ceb2b3afc52408623db9f223:cli/internal/serverless/aws/s3_test.go:generic-api-key:1302
 4dbc1cb8f3726ef2ceb2b3afc52408623db9f223:shared/secrets/secretoperations_test.go:generic-api-key:312
+# #87: fake revalidation secret in bridge.test.js, replaced in a later commit with 'not-a-real-secret'.
+27064cbee10c4f79a9600b1fe6ea3aa433c73d1c:internal/packaging/runtime/bridge.test.js:generic-api-key:455

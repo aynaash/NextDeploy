@@ -1,10 +1,11 @@
+// @ts-check
 // Per-request context propagation via AsyncLocalStorage.
 //
 // Next 15 moved cookies() / headers() / draftMode() to async — they now
 // return Promises, but the *values* they resolve to are still scoped to
 // the request that's being handled. ALS is the standard primitive for
 // request-scoped state on the Node runtime; Cloudflare Workers provides
-// it through `nodejs_compat_v2`.
+// it through Node compat (`nodejs_compat`, built in from 2026-08-04).
 //
 // Contract enforced here:
 //   - Every page / api / action / middleware handler must run inside
@@ -16,28 +17,91 @@
 //
 // The Request / URL / env are captured at the top of fetch() so the
 // accessors don't have to thread them through every call.
+//
+// Module state and isolation: one workerd isolate serves many users'
+// requests concurrently, and module state outlives every request. The only
+// module-level request data here is `cfContextFallback`, and it is never
+// written from inside a request scope (see the setter below), so one
+// request can never read another request's Cloudflare context.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /**
- * @typedef {{
- *   request: Request,
- *   env: Record<string, any>,
- *   url: URL,
- *   params: Record<string, string>,
- *   // Draft mode flag — mutated by draftMode().enable()/disable()
- *   draft: { enabled: boolean },
- *   // Mutable response headers the dispatcher will merge into the final Response.
- *   responseHeaders: Headers,
- *   // Cookies the handler adds via cookies().set() — applied on response build.
- *   setCookies: string[],
- * }} RequestContext
+ * The Worker's `env` argument: wrangler bindings (KV, R2, D1, queues) and
+ * vars/secrets. Its keys are per-app, so every consumer narrows the value it
+ * reads instead of trusting a shape here.
+ *
+ * @typedef {Record<string, unknown>} WorkerEnv
  */
 
+/**
+ * The part of the Worker `ExecutionContext` the runtime relies on. Typed
+ * structurally so tests can pass a plain `{ waitUntil() {} }` fake; the real
+ * workerd `ExecutionContext` satisfies it.
+ *
+ * @typedef {object} WorkerCtx
+ * @property {(promise: Promise<unknown>) => void} waitUntil
+ *   Keeps the isolate alive until `promise` settles, after the Response is sent.
+ */
+
+/**
+ * Request-scoped state every page / api / action / middleware handler runs
+ * with. Built by createRequestContext and activated by runWithContext.
+ *
+ * @typedef {object} RequestContext
+ * @property {Request} request  The incoming request.
+ * @property {WorkerEnv} env  The Worker env bindings.
+ * @property {URL} url  Parsed `request.url`.
+ * @property {Record<string, string>} params  Dynamic route params.
+ * @property {{ enabled: boolean }} draft  Draft mode flag, mutated by draftMode().enable()/disable().
+ * @property {Headers} responseHeaders  Response headers the dispatcher merges into the final Response.
+ * @property {string[]} setCookies  Set-Cookie values added via cookies().set(), applied on response build.
+ * @property {string[]} revalidatedPaths  Paths passed to revalidatePath() during this request.
+ * @property {string[]} revalidatedTags  Tags passed to revalidateTag() during this request.
+ * @property {WorkerCtx | null} workerCtx  Provides waitUntil for after(); null outside a real Worker.
+ */
+
+/**
+ * The value `@opennextjs/cloudflare`'s `getCloudflareContext()` reads from
+ * `globalThis[Symbol.for("__cloudflare-context__")]`.
+ *
+ * @typedef {object} CloudflareContext
+ * @property {WorkerEnv} env
+ * @property {WorkerCtx | undefined} ctx
+ * @property {unknown} cf  `request.cf` (geo, colo, TLS data); undefined off Cloudflare.
+ */
+
+/**
+ * Input to runWithCloudflareContext. Every field may be missing: callers pass
+ * what the Worker's fetch() received.
+ *
+ * @typedef {object} CloudflareContextInput
+ * @property {WorkerEnv | undefined} [env]
+ * @property {WorkerCtx | null | undefined} [ctx]
+ * @property {unknown} [cf]
+ */
+
+/** @type {AsyncLocalStorage<RequestContext>} */
 const als = new AsyncLocalStorage();
 const CLOUDFLARE_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
+/** @type {AsyncLocalStorage<CloudflareContext>} */
 const cfContextALS = new AsyncLocalStorage();
+/**
+ * What the global getter returns outside any request scope: a value that was
+ * on the global before we installed the getter, or one assigned outside a
+ * request (startup code). Never written from inside a request scope.
+ *
+ * @type {unknown}
+ */
 let cfContextFallback = undefined;
+/**
+ * Values assigned to the global from inside a request scope, keyed by that
+ * request's store, so the assignment is visible to that request only and is
+ * collected with it.
+ *
+ * @type {WeakMap<CloudflareContext, unknown>}
+ */
+const cfContextOverrides = new WeakMap();
 let cfContextGetterInstalled = false;
 
 function ensureCloudflareContextGetter() {
@@ -45,7 +109,7 @@ function ensureCloudflareContextGetter() {
   cfContextGetterInstalled = true;
 
   const existing = Object.getOwnPropertyDescriptor(globalThis, CLOUDFLARE_CONTEXT_SYMBOL);
-  if (existing && (existing.get || existing.configurable === false)) {
+  if (existing && (existing.get !== undefined || existing.configurable === false)) {
     return;
   }
   if (existing && "value" in existing) {
@@ -56,10 +120,21 @@ function ensureCloudflareContextGetter() {
     configurable: true,
     enumerable: false,
     get() {
-      return cfContextALS.getStore() ?? cfContextFallback;
+      const store = cfContextALS.getStore();
+      if (store === undefined) return cfContextFallback;
+      return cfContextOverrides.has(store) ? cfContextOverrides.get(store) : store;
     },
+    /** @param {unknown} val */
     set(val) {
-      cfContextFallback = val;
+      const store = cfContextALS.getStore();
+      if (store === undefined) {
+        cfContextFallback = val;
+      } else {
+        // Inside a request: scope the write to this request. Writing the
+        // shared fallback here would hand this request's ctx/cf to any later
+        // code that reads the global outside a request scope.
+        cfContextOverrides.set(store, val);
+      }
     },
   });
 }
@@ -68,9 +143,15 @@ function ensureCloudflareContextGetter() {
  * Populate `@opennextjs/cloudflare`'s `globalThis[Symbol.for("__cloudflare-context__")]`
  * per request via AsyncLocalStorage so `getCloudflareContext()` sees live
  * `{ env, ctx, cf }` bindings without cross-request leakage.
+ *
+ * @template T
+ * @param {CloudflareContextInput | null | undefined} cfCtx
+ * @param {() => T} fn
+ * @returns {T}
  */
 export function runWithCloudflareContext(cfCtx, fn) {
   ensureCloudflareContextGetter();
+  /** @type {CloudflareContext} */
   const store = {
     env: cfCtx?.env ?? {},
     ctx: cfCtx?.ctx ?? undefined,
@@ -84,13 +165,19 @@ export function runWithCloudflareContext(cfCtx, fn) {
  * awaited work inside fn, and any transitively-awaited work, will see
  * the context via getContext(). This is the single primitive that lets
  * cookies() / headers() work from deep in a page render.
+ *
+ * @template T
+ * @param {RequestContext} ctx
+ * @param {() => T} fn
+ * @returns {T}
  */
 export function runWithContext(ctx, fn) {
   ensureCloudflareContextGetter();
+  /** @type {CloudflareContext} */
   const cfStore = {
-    env: ctx?.env ?? {},
-    ctx: ctx?.workerCtx ?? undefined,
-    cf: ctx?.request?.cf ?? undefined,
+    env: ctx.env,
+    ctx: ctx.workerCtx ?? undefined,
+    cf: ctx.request.cf ?? undefined,
   };
   return cfContextALS.run(cfStore, () => als.run(ctx, fn));
 }
@@ -99,6 +186,9 @@ export function runWithContext(ctx, fn) {
  * Access the active RequestContext. Throws if called outside runWithContext —
  * this prevents accidental module-top-level usage that would otherwise
  * silently leak state between requests.
+ *
+ * @returns {RequestContext}
+ * @throws {Error} outside a request scope.
  */
 export function getContext() {
   const ctx = als.getStore();
@@ -116,13 +206,20 @@ export function getContext() {
  * Build the RequestContext a dispatcher hands to runWithContext. Keeps
  * the construction shape in one place so handlers that need to extend
  * context (e.g. action dispatch) don't drift.
+ *
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {URL} url
+ * @param {Record<string, string> | null | undefined} params
+ * @param {WorkerCtx | null | undefined} ctx  The Worker ExecutionContext.
+ * @returns {RequestContext}
  */
 export function createRequestContext(request, env, url, params, ctx) {
   return {
     request,
     env,
     url,
-    params: params || {},
+    params: params ?? {},
     draft: { enabled: false },
     responseHeaders: new Headers(),
     setCookies: [],
@@ -130,40 +227,72 @@ export function createRequestContext(request, env, url, params, ctx) {
     revalidatedTags: [],
     // workerCtx provides waitUntil — required by after(). Passing it here
     // (instead of fishing it out globally) keeps the primitive testable.
-    workerCtx: ctx || null,
+    workerCtx: ctx ?? null,
   };
 }
 
 /**
- * Next 14.2+: `after(fn)` queues fn to run post-response. On Cloudflare
- * Workers this hooks into ctx.waitUntil so the runtime keeps the isolate
- * alive until fn settles, even after the Response has been sent to the
- * client.
- *
- * fn may return a Promise; nextcompile awaits it inside waitUntil. Errors
- * are swallowed (matching Next's semantics — after() is fire-and-forget)
- * but logged to console so operators can see them in Workers tail logs.
+ * @param {unknown} err
  */
-export function after(fn) {
-  if (typeof fn !== "function") {
-    throw new TypeError("after() expects a function argument");
+function logAfterError(err) {
+  console.error("after() threw:", err);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is PromiseLike<unknown>}
+ */
+function isThenable(value) {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
+/**
+ * Next 14.2+: `after(task)` queues work to run post-response. On Cloudflare
+ * Workers this hooks into ctx.waitUntil so the runtime keeps the isolate
+ * alive until the task settles, even after the Response has been sent to
+ * the client.
+ *
+ * task is a function (which may return a Promise) or a Promise, matching
+ * Next's signature. Errors are swallowed (matching Next's semantics —
+ * after() is fire-and-forget) but logged to console so operators can see
+ * them in Workers tail logs. The only throws are Next's own: a task that is
+ * neither a function nor a Promise, and a call outside a request scope.
+ *
+ * @param {(() => unknown) | PromiseLike<unknown>} task
+ * @returns {void}
+ */
+export function after(task) {
+  /** @type {() => unknown} */
+  let run;
+  if (typeof task === "function") {
+    run = task;
+  } else if (isThenable(task)) {
+    run = () => task;
+  } else {
+    throw new TypeError("after() expects a function or a Promise argument");
   }
   const ctx = getContext();
-  if (!ctx.workerCtx || typeof ctx.workerCtx.waitUntil !== "function") {
-    // No waitUntil (tests, or weird invocation path) — run synchronously
-    // as a best effort. The promise may be dropped if the request ends
-    // before it settles, which is the same failure mode Next exhibits
-    // when after() is called outside an HTTP request.
-    Promise.resolve()
-      .then(() => fn())
-      .catch((err) => console.error("after() threw:", err));
+  const pending = Promise.resolve().then(run).catch(logAfterError);
+  const workerCtx = ctx.workerCtx;
+  if (!workerCtx) {
+    // No waitUntil (tests, or weird invocation path): the task still runs as
+    // a best effort. The promise may be dropped if the request ends before
+    // it settles, which is the same failure mode Next exhibits when after()
+    // is called outside an HTTP request.
     return;
   }
-  ctx.workerCtx.waitUntil(
-    Promise.resolve()
-      .then(() => fn())
-      .catch((err) => console.error("after() threw:", err)),
-  );
+  try {
+    workerCtx.waitUntil(pending);
+  } catch (err) {
+    // waitUntil can refuse (e.g. called after the request's IoContext is
+    // gone). The task is already running; never throw into the caller.
+    logAfterError(err);
+  }
 }
 
 // ── Next.js public async APIs ────────────────────────────────────────────────
@@ -174,33 +303,55 @@ export function after(fn) {
 // our ALS instead of Next's private runtime.
 
 /**
+ * The active RequestContext as a Promise: rejects (rather than throws) outside
+ * a request scope, the same way the async Next 15 accessors fail.
+ *
+ * @returns {Promise<RequestContext>}
+ */
+function contextPromise() {
+  return new Promise((resolve) => {
+    resolve(getContext());
+  });
+}
+
+/**
  * Next 15: async. Returns a RequestCookies-like object for reading the
  * incoming Cookie header, and a ResponseCookies-like API for setting
  * cookies on the response.
+ *
+ * @returns {Promise<RequestCookiesImpl>}
  */
-export async function cookies() {
-  const ctx = getContext();
-  return new RequestCookiesImpl(ctx);
+export function cookies() {
+  return contextPromise().then((ctx) => new RequestCookiesImpl(ctx));
 }
 
 /**
  * Next 15: async. Returns a read-only Headers view of the incoming
  * request headers. Mutation methods throw — matching Next's semantics,
  * which warn then no-op in dev and throw in prod.
+ *
+ * @returns {Promise<ReadonlyHeadersImpl>}
  */
-export async function headers() {
-  const ctx = getContext();
-  return new ReadonlyHeadersImpl(ctx.request.headers);
+export function headers() {
+  return contextPromise().then((ctx) => new ReadonlyHeadersImpl(ctx.request.headers));
 }
+
+/**
+ * @typedef {object} DraftMode
+ * @property {boolean} isEnabled
+ * @property {() => void} enable
+ * @property {() => void} disable
+ */
 
 /**
  * Next 15: async. Returns a DraftMode handle with enable()/disable()/isEnabled.
  * Draft mode in Next flips a cookie; we store the flag on context and the
  * dispatcher applies it on response build.
+ *
+ * @returns {Promise<DraftMode>}
  */
-export async function draftMode() {
-  const ctx = getContext();
-  return {
+export function draftMode() {
+  return contextPromise().then((ctx) => ({
     get isEnabled() {
       return ctx.draft.enabled;
     },
@@ -216,76 +367,230 @@ export async function draftMode() {
         "__prerender_bypass=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
       );
     },
-  };
+  }));
+}
+
+// ── Cookie parsing ───────────────────────────────────────────────────────────
+
+/**
+ * decodeURIComponent that never throws: a malformed escape (`%zz`, a lone
+ * `%`) comes from the client, so it must not crash the render. The raw
+ * text is returned instead, like Next's own cookie parser.
+ *
+ * @param {string} s
+ * @returns {string}
+ */
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/**
+ * Parse a Cookie request header into name → value. The first occurrence of
+ * a name wins. Values may contain `=` (base64, JWTs); only the first `=`
+ * separates name from value.
+ *
+ * @param {string | null | undefined} header
+ * @returns {Map<string, string>}
+ */
+export function parseCookieHeader(header) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  if (!header) return map;
+  for (const piece of header.split(/;\s*/)) {
+    if (!piece) continue;
+    const idx = piece.indexOf("=");
+    if (idx < 0) continue;
+    const name = safeDecode(piece.slice(0, idx).trim());
+    const value = safeDecode(piece.slice(idx + 1).trim());
+    if (!name) continue;
+    if (!map.has(name)) map.set(name, value);
+  }
+  return map;
+}
+
+/**
+ * Apply one Set-Cookie value we generated (see RequestCookiesImpl.set) to a
+ * name → value view: `Max-Age=0` deletes, anything else sets.
+ *
+ * @param {Map<string, string>} map
+ * @param {string} setCookie
+ */
+function applySetCookie(map, setCookie) {
+  const [pair = "", ...attrs] = setCookie.split(/;\s*/);
+  const idx = pair.indexOf("=");
+  if (idx <= 0) return;
+  const name = safeDecode(pair.slice(0, idx));
+  const value = safeDecode(pair.slice(idx + 1));
+  if (attrs.some((a) => a.toLowerCase() === "max-age=0")) map.delete(name);
+  else map.set(name, value);
 }
 
 // ── Implementations ──────────────────────────────────────────────────────────
 
+/**
+ * @typedef {object} CookieOptions
+ * @property {string} [path]  Defaults to "/".
+ * @property {string} [domain]
+ * @property {number} [maxAge]  Seconds.
+ * @property {Date | number | string} [expires]  Date, epoch milliseconds, or an HTTP date string.
+ * @property {boolean} [httpOnly]  Defaults to true.
+ * @property {boolean} [secure]  Defaults to true.
+ * @property {"lax" | "strict" | "none" | "Lax" | "Strict" | "None" | boolean} [sameSite]  Defaults to Lax; true means Strict.
+ */
+
+/**
+ * @typedef {CookieOptions & { name: string, value?: string }} CookieInit
+ */
+
+/**
+ * @typedef {{ name: string, value: string }} Cookie
+ */
+
+/**
+ * @param {Date | number | string} expires
+ * @returns {string}
+ */
+function formatExpires(expires) {
+  if (expires instanceof Date) return expires.toUTCString();
+  if (typeof expires === "number") return new Date(expires).toUTCString();
+  return expires;
+}
+
+/**
+ * @param {CookieOptions["sameSite"]} sameSite
+ * @returns {string}
+ */
+function formatSameSite(sameSite) {
+  if (sameSite === true) return "Strict";
+  if (typeof sameSite === "string" && sameSite.length > 0) return sameSite;
+  return "Lax";
+}
+
 class RequestCookiesImpl {
+  /** @param {RequestContext} ctx */
   constructor(ctx) {
+    /** @private */
     this._ctx = ctx;
-    this._cache = null;
   }
-  _parse() {
-    if (this._cache) return this._cache;
-    const header = this._ctx.request.headers.get("cookie") || "";
-    const map = new Map();
-    for (const piece of header.split(/;\s*/)) {
-      if (!piece) continue;
-      const idx = piece.indexOf("=");
-      if (idx < 0) continue;
-      const name = decodeURIComponent(piece.slice(0, idx).trim());
-      const value = decodeURIComponent(piece.slice(idx + 1).trim());
-      if (!map.has(name)) map.set(name, value);
-    }
-    this._cache = map;
+
+  /**
+   * The request's cookies with this request's own cookies().set()/delete()
+   * calls applied on top, so a read after a write sees the write (Next's
+   * behaviour). Derived from ctx.setCookies, which every cookies() handle
+   * of this request shares.
+   *
+   * @private
+   * @returns {Map<string, string>}
+   */
+  _view() {
+    const map = parseCookieHeader(this._ctx.request.headers.get("cookie"));
+    for (const sc of this._ctx.setCookies) applySetCookie(map, sc);
     return map;
   }
-  get(name) {
-    const v = this._parse().get(name);
+
+  get size() {
+    return this._view().size;
+  }
+
+  /**
+   * @param {string | { name: string }} nameOrCookie
+   * @returns {Cookie | undefined}
+   */
+  get(nameOrCookie) {
+    const name = typeof nameOrCookie === "string" ? nameOrCookie : nameOrCookie.name;
+    const v = this._view().get(name);
     return v === undefined ? undefined : { name, value: v };
   }
+
+  /**
+   * @param {string} name
+   * @returns {boolean}
+   */
   has(name) {
-    return this._parse().has(name);
+    return this._view().has(name);
   }
-  getAll(name) {
-    const v = this._parse().get(name);
+
+  /**
+   * @param {string | { name: string }} [nameOrCookie]  Omit for every cookie.
+   * @returns {Cookie[]}
+   */
+  getAll(nameOrCookie) {
+    const view = this._view();
+    const name = typeof nameOrCookie === "object" ? nameOrCookie.name : nameOrCookie;
     if (!name) {
-      const out = [];
-      for (const [n, val] of this._parse()) out.push({ name: n, value: val });
-      return out;
+      return [...view].map(([n, value]) => ({ name: n, value }));
     }
+    const v = view.get(name);
     return v === undefined ? [] : [{ name, value: v }];
   }
-  set(name, value, options = {}) {
-    this._cache = null; // subsequent gets should reflect the write
-    const attrs = [];
-    if (options.path) attrs.push(`Path=${options.path}`);
-    else attrs.push("Path=/");
-    if (options.domain) attrs.push(`Domain=${options.domain}`);
-    if (options.maxAge !== undefined) attrs.push(`Max-Age=${options.maxAge}`);
-    if (options.expires)
-      attrs.push(`Expires=${options.expires instanceof Date ? options.expires.toUTCString() : options.expires}`);
-    if (options.httpOnly !== false) attrs.push("HttpOnly");
-    if (options.secure !== false) attrs.push("Secure");
-    if (options.sameSite) attrs.push(`SameSite=${options.sameSite}`);
-    else attrs.push("SameSite=Lax");
+
+  /**
+   * Next accepts both `set(name, value, options?)` and `set({ name, value, ...options })`.
+   *
+   * @param {string | CookieInit} nameOrInit
+   * @param {string} [value]
+   * @param {CookieOptions} [options]
+   * @returns {this}
+   */
+  set(nameOrInit, value, options = {}) {
+    /** @type {string} */
+    let name;
+    /** @type {CookieOptions} */
+    let opts;
+    if (typeof nameOrInit === "object") {
+      const { name: n, value: v, ...rest } = nameOrInit;
+      name = n;
+      value = v;
+      opts = rest;
+    } else {
+      name = nameOrInit;
+      opts = options;
+    }
+    const attrs = [`Path=${opts.path ?? "/"}`];
+    if (opts.domain) attrs.push(`Domain=${opts.domain}`);
+    if (opts.maxAge !== undefined) attrs.push(`Max-Age=${String(opts.maxAge)}`);
+    if (opts.expires !== undefined) attrs.push(`Expires=${formatExpires(opts.expires)}`);
+    if (opts.httpOnly !== false) attrs.push("HttpOnly");
+    if (opts.secure !== false) attrs.push("Secure");
+    attrs.push(`SameSite=${formatSameSite(opts.sameSite)}`);
     this._ctx.setCookies.push(
-      `${encodeURIComponent(name)}=${encodeURIComponent(value)}; ${attrs.join("; ")}`,
+      `${encodeURIComponent(name)}=${encodeURIComponent(value ?? "")}; ${attrs.join("; ")}`,
     );
+    return this;
   }
-  delete(name, options = {}) {
-    this.set(name, "", { ...options, maxAge: 0 });
+
+  /**
+   * @param {string | CookieInit} nameOrInit
+   * @param {CookieOptions} [options]
+   * @returns {this}
+   */
+  delete(nameOrInit, options = {}) {
+    if (typeof nameOrInit === "object") {
+      const { name, ...rest } = nameOrInit;
+      return this.set(name, "", { ...rest, maxAge: 0 });
+    }
+    return this.set(nameOrInit, "", { ...options, maxAge: 0 });
   }
 }
 
+const READONLY_HEADERS_MESSAGE =
+  "headers() returns a read-only Headers. Set response headers on the Response object instead.";
+
 class ReadonlyHeadersImpl {
-  constructor(headers) {
-    this._h = headers;
+  /** @param {Headers} h */
+  constructor(h) {
+    /** @private */
+    this._h = h;
   }
+  /** @param {string} name */
   get(name) {
     return this._h.get(name);
   }
+  /** @param {string} name */
   has(name) {
     return this._h.has(name);
   }
@@ -298,20 +603,24 @@ class ReadonlyHeadersImpl {
   entries() {
     return this._h.entries();
   }
+  /** @param {(value: string, key: string, parent: Headers) => void} cb */
   forEach(cb) {
-    return this._h.forEach(cb);
+    this._h.forEach(cb);
   }
   [Symbol.iterator]() {
-    return this._h[Symbol.iterator]();
+    return this._h.entries();
   }
   // Mutation methods — match Next's runtime error.
+  /** @returns {never} */
   append() {
-    throw new Error("headers() returns a read-only Headers. Set response headers on the Response object instead.");
+    throw new Error(READONLY_HEADERS_MESSAGE);
   }
+  /** @returns {never} */
   set() {
-    throw new Error("headers() returns a read-only Headers. Set response headers on the Response object instead.");
+    throw new Error(READONLY_HEADERS_MESSAGE);
   }
+  /** @returns {never} */
   delete() {
-    throw new Error("headers() returns a read-only Headers. Set response headers on the Response object instead.");
+    throw new Error(READONLY_HEADERS_MESSAGE);
   }
 }

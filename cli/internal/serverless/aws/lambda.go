@@ -50,6 +50,8 @@ const (
 	lambdaEnvNodeEnv        = "NODE_ENV"
 	lambdaEnvSecretsMode    = "ND_SECRETS_MODE" //nolint:gosec // G101 false positive: an env var name, not a credential
 	lambdaEnvDistributionID = "DISTRIBUTION_ID"
+	// lambdaEnvCustomDomain is the public host bridge.js gives Next.
+	lambdaEnvCustomDomain = "ND_CUSTOM_DOMAIN"
 	// lambdaSecretsModeEnv tells bridge.js that secrets live in env vars.
 	lambdaSecretsModeEnv = "env"
 
@@ -130,6 +132,7 @@ type mainLambdaConfig struct {
 	functionName      string
 	appName           string
 	handler           string
+	runtime           lambdatypes.Runtime
 	layerARN          string
 	envVars           map[string]string
 	allowSecretsInEnv bool
@@ -150,6 +153,7 @@ func (p *AWSProvider) DeployCompute(
 	}
 
 	p.log.Info("Deploying Compute Layer to AWS Lambda for app: %s...", appCfg.App.Name)
+	p.warnOutdatedRuntime(appCfg.Serverless)
 	p.refreshManagedRoleIfNeeded(ctx, appCfg.Serverless)
 
 	client := lambda.NewFromConfig(p.cfg)
@@ -848,10 +852,18 @@ func (p *AWSProvider) mainLambdaConfigFor(
 		envVars["ND_REVALIDATION_QUEUE"] = revalQueueURL
 	}
 
+	// bridge.js uses the public domain as Host for Next. Behind CloudFront the
+	// Lambda only sees its own Function URL host, so without this Next builds
+	// absolute URLs (redirects, metadata) on the internal hostname.
+	if appCfg.App.Domain.Name != "" {
+		envVars[lambdaEnvCustomDomain] = appCfg.App.Domain.Name
+	}
+
 	return mainLambdaConfig{
 		functionName:      functionName,
 		appName:           appCfg.App.Name,
 		handler:           handler,
+		runtime:           mainLambdaRuntime(appCfg.Serverless),
 		layerARN:          p.secretsExtensionLayerARN(p.cfg.Region),
 		envVars:           envVars,
 		allowSecretsInEnv: appCfg.Serverless.AllowSecretsInEnv,
@@ -873,7 +885,7 @@ func (p *AWSProvider) configureMainLambda(
 	cfg *mainLambdaConfig,
 	retry lambdaRetryPolicy,
 ) error {
-	p.log.Info("Updating Lambda configuration (Handler: %s)...", cfg.handler)
+	p.log.Info("Updating Lambda configuration (Handler: %s, Runtime: %s)...", cfg.handler, cfg.runtime)
 
 	layers := []string{cfg.layerARN}
 	fallbackApplied := false
@@ -887,6 +899,7 @@ func (p *AWSProvider) configureMainLambda(
 		_, err := client.UpdateFunctionConfiguration(ctx, &lambda.UpdateFunctionConfigurationInput{
 			FunctionName: aws.String(cfg.functionName),
 			Handler:      aws.String(cfg.handler),
+			Runtime:      cfg.runtime,
 			Environment:  &lambdatypes.Environment{Variables: cfg.envVars},
 			Layers:       layers,
 		})
@@ -1090,10 +1103,7 @@ func (p *AWSProvider) mainLambdaCreateInput(
 		handler = sCfg.Handler
 	}
 
-	runtime := lambdatypes.RuntimeNodejs20x
-	if sCfg.Runtime != "" {
-		runtime = lambdatypes.Runtime(sCfg.Runtime)
-	}
+	runtime := mainLambdaRuntime(sCfg)
 
 	memory := lambdaDefaultMemoryMB
 	if sCfg.MemorySize != 0 {
@@ -1578,4 +1588,27 @@ func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName s
 	}
 
 	return nil
+}
+
+// mainLambdaRuntime returns serverless.runtime, or the latest Node runtime
+// NextDeploy is tested on. It is applied on create and on every update, so a
+// config change (or a new default) reaches functions that already exist.
+func mainLambdaRuntime(sCfg *cfgtypes.ServerlessConfig) lambdatypes.Runtime {
+	if sCfg != nil && sCfg.Runtime != "" {
+		return lambdatypes.Runtime(sCfg.Runtime)
+	}
+
+	return lambdatypes.Runtime(cfgtypes.LatestLambdaNodeRuntime)
+}
+
+// warnOutdatedRuntime is loud on purpose: an old runtime misses security
+// patches, and a deprecated one will stop accepting updates.
+func (p *AWSProvider) warnOutdatedRuntime(sCfg *cfgtypes.ServerlessConfig) {
+	if sCfg == nil {
+		return
+	}
+
+	if advice := cfgtypes.LambdaRuntimeAdvice(sCfg.Runtime); advice != "" {
+		p.log.Warn("%s", advice)
+	}
 }

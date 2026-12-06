@@ -102,7 +102,7 @@ jobs:
       - name: Setup Go & Bun / Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 26
           cache: 'npm'
 
       - name: Install NextDeploy CLI

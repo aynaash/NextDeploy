@@ -1,3 +1,4 @@
+// @ts-check
 // nextcompile runtime — middleware/proxy matcher evaluation.
 //
 // Next's `matcher` config gates which requests run middleware. A request runs
@@ -13,6 +14,24 @@
 import { pathMatches } from "./guard.mjs";
 
 /**
+ * One has/missing condition, as manifest.json carries it (Go:
+ * ManifestMiddleCond; `key` and `value` are omitempty).
+ * @typedef {object} MatcherCondition
+ * @property {string} type    "header" | "cookie" | "query" | "host"
+ * @property {string} [key]
+ * @property {string} [value]
+ */
+
+/**
+ * One matcher rule (Go: ManifestMiddleMat; every field is omitempty).
+ * @typedef {object} MatcherRule
+ * @property {string} [pathname]  Glob, matched with guard.mjs pathMatches.
+ * @property {string} [pattern]   Next-compiled regex source; wins over pathname.
+ * @property {readonly MatcherCondition[]} [has]
+ * @property {readonly MatcherCondition[]} [missing]
+ */
+
+/**
  * Should the middleware/proxy run for this request, given its matcher list?
  *
  * An empty/absent matcher list returns true: Next runs middleware broadly when
@@ -20,11 +39,11 @@ import { pathMatches } from "./guard.mjs";
  * for apps that rely on it. Rules only ever *restrict*.
  *
  * @param {Request} request
- * @param {Array<{pathname?: string, pattern?: string, has?: Array, missing?: Array}>} matchers
+ * @param {readonly (MatcherRule | null | undefined)[] | null | undefined} matchers
  * @returns {boolean}
  */
 export function middlewareMatches(request, matchers) {
-  if (!Array.isArray(matchers) || matchers.length === 0) return true;
+  if (!matchers || matchers.length === 0) return true;
   let url;
   try {
     url = new URL(request.url);
@@ -34,20 +53,31 @@ export function middlewareMatches(request, matchers) {
   return matchers.some((rule) => ruleMatches(rule, request, url));
 }
 
+/**
+ * @param {MatcherRule | null | undefined} rule
+ * @param {Request} request
+ * @param {URL} url
+ * @returns {boolean}
+ */
 function ruleMatches(rule, request, url) {
   if (!rule || typeof rule !== "object") return false;
   if (!pathRuleMatches(rule, url.pathname)) return false;
-  for (const cond of rule.has || []) {
+  for (const cond of rule.has ?? []) {
     if (!conditionPresent(cond, request, url)) return false;
   }
-  for (const cond of rule.missing || []) {
+  for (const cond of rule.missing ?? []) {
     if (conditionPresent(cond, request, url)) return false;
   }
   return true;
 }
 
-// Path leg: prefer the compiled regex `pattern` (Next emits it); fall back to
-// the glob `pathname` via guard.mjs's pathMatches. No path constraint → match.
+/**
+ * Path leg: prefer the compiled regex `pattern` (Next emits it); fall back to
+ * the glob `pathname` via guard.mjs's pathMatches. No path constraint → match.
+ * @param {MatcherRule} rule
+ * @param {string} pathname
+ * @returns {boolean}
+ */
 function pathRuleMatches(rule, pathname) {
   if (rule.pattern) {
     try {
@@ -60,22 +90,35 @@ function pathRuleMatches(rule, pathname) {
   return true;
 }
 
+/**
+ * @param {MatcherCondition | null | undefined} cond
+ * @param {Request} request
+ * @param {URL} url
+ * @returns {boolean}
+ */
 function conditionPresent(cond, request, url) {
   if (!cond || typeof cond !== "object") return false;
   const actual = readCondition(cond, request, url);
-  if (actual === null || actual === undefined) return false;
+  if (actual === null) return false;
   if (!cond.value) return true; // presence-only
   return actual === cond.value;
 }
 
+/**
+ * @param {MatcherCondition} cond
+ * @param {Request} request
+ * @param {URL} url
+ * @returns {string | null}
+ */
 function readCondition(cond, request, url) {
+  const key = cond.key ?? "";
   switch (cond.type) {
     case "header":
-      return request.headers.get(cond.key);
+      return key === "" ? null : request.headers.get(key);
     case "cookie":
-      return readCookie(request, cond.key);
+      return readCookie(request, key);
     case "query":
-      return url.searchParams.get(cond.key);
+      return url.searchParams.get(key);
     case "host":
       return url.hostname; // Next's host condition ignores `key`
     default:
@@ -83,6 +126,13 @@ function readCondition(cond, request, url) {
   }
 }
 
+/**
+ * Value of cookie `name`, percent-decoded the way Next's cookie parser does
+ * (a malformed escape keeps the raw value instead of throwing).
+ * @param {Request} request
+ * @param {string} name
+ * @returns {string | null}
+ */
 function readCookie(request, name) {
   const raw = request.headers.get("cookie");
   if (!raw) return null;
@@ -90,7 +140,12 @@ function readCookie(request, name) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
     if (part.slice(0, idx).trim() === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      const value = part.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
     }
   }
   return null;

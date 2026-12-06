@@ -193,8 +193,7 @@ CloudProvider:
 # serverless:
 #   provider: cloudflare
 #   cloudflare:
-#     compatibility_date: "2025-04-01"
-#     compatibility_flags: [nodejs_compat_v2]
+#     compatibility_date: "2026-12-01"   # older dates warn on deploy
 #
 #     # Custom domains attached to the Worker. The zone must already exist
 #     # on your Cloudflare account (zone auto-creation is a roadmap item).

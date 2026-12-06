@@ -1,0 +1,13 @@
+{
+  // JS test tooling and the workerd harness (Node side): tools/**/*.mjs and
+  // test/workerd/*.mjs. Nothing here ships. The in-Worker half has its own
+  // config (tsconfig.harness-worker.json) because it runs in workerd.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2024"],
+    "types": ["node"]
+  },
+  "include": ["tools/**/*.mjs", "test/workerd/*.mjs", "test/workerd/*.d.ts"]
+}

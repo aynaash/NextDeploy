@@ -1,3 +1,4 @@
+// @ts-check
 // App Router metadata → <head> tags.
 //
 // Why this exists: rsc.mjs composes the layout chain by hand rather than going
@@ -14,39 +15,105 @@
 // and canonical URLs. Not covered: file-convention metadata (opengraph-image.tsx
 // et al, which needs a build-time scan), `alternates.languages`, `manifest`,
 // `appleWebApp`, verification tokens. Unhandled keys are ignored, never crash.
+//
+// Every value here is app-authored and routinely interpolates user data (post
+// titles, product names), so nothing is trusted: values of an unexpected type
+// are skipped, and every string is HTML-escaped where it is written into the
+// markup (escapeText / escapeAttr below).
+
+/**
+ * A metadata object as an app exports it. Keys and value shapes are Next's
+ * `Metadata` type, but nothing guarantees them at runtime, so values are
+ * `unknown` and narrowed where they are read.
+ *
+ * @typedef {Record<string, unknown>} Metadata
+ */
+
+/**
+ * The props Next passes to generateMetadata.
+ *
+ * @typedef {object} MetadataProps
+ * @property {unknown} [params]
+ * @property {unknown} [searchParams]
+ */
+
+/**
+ * @param {unknown} v
+ * @returns {v is Record<string, unknown>}
+ */
+function isRecord(v) {
+  return typeof v === "object" && v !== null;
+}
+
+/**
+ * A metadata leaf value as text: strings as-is, finite numbers (image
+ * width/height) and URL objects stringified. Anything else (objects, arrays,
+ * booleans) has no sensible text form and is skipped.
+ *
+ * @param {unknown} v
+ * @returns {string | undefined}
+ */
+function textOf(v) {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  if (v instanceof URL) return v.href;
+  return undefined;
+}
+
+/**
+ * @param {unknown} v
+ * @returns {unknown[]}  v itself when it is an array, [] for null/undefined, else [v].
+ */
+function asList(v) {
+  if (v === undefined || v === null) return [];
+  return Array.isArray(v) ? v : [v];
+}
 
 /**
  * Walk the layout chain and the page, resolving each module's metadata and
  * merging root → leaf.
  *
- * @param {any[]} modules  layout modules root→leaf, page module LAST
- * @param {{params?: object, searchParams?: object}} props
- * @returns {Promise<object>} the merged metadata object
+ * @param {readonly unknown[]} modules  layout modules root→leaf, page module LAST
+ * @param {MetadataProps} [props]
+ * @returns {Promise<Metadata>} the merged metadata object
  */
 export async function resolveMetadata(modules, props = {}) {
+  /** @type {Metadata} */
   let merged = {};
   for (const mod of modules) {
-    if (!mod) continue;
+    if (!isRecord(mod)) continue;
     let own;
     try {
       own = await readModuleMetadata(mod, props, merged);
-    } catch {
+    } catch (err) {
       // A throwing generateMetadata must not take the page down; Next would
-      // surface it as an error boundary, and we have no equivalent yet.
+      // surface it as an error boundary, and we have no equivalent yet. Log
+      // it so the missing tags are traceable in Workers tail logs.
+      console.error("[nextcompile metadata] generateMetadata threw:", err);
       continue;
     }
-    if (own && typeof own === "object") merged = mergeMetadata(merged, own);
+    if (isRecord(own)) merged = mergeMetadata(merged, own);
   }
   return merged;
 }
 
+/**
+ * @param {Record<string, unknown>} mod
+ * @param {MetadataProps} props
+ * @param {Metadata} parentSoFar
+ * @returns {Promise<unknown>}
+ */
 async function readModuleMetadata(mod, props, parentSoFar) {
-  if (typeof mod.generateMetadata === "function") {
+  const generate = mod["generateMetadata"];
+  if (typeof generate === "function") {
     // Next passes a `parent` promise as the 2nd arg; callers commonly await it
     // to extend inherited values. Resolved-so-far is the closest honest answer.
-    return await mod.generateMetadata(props, Promise.resolve(parentSoFar));
+    /** @type {unknown} */
+    const result = await Reflect.apply(generate, mod, [props, Promise.resolve(parentSoFar)]);
+    return result;
   }
-  if (mod.metadata && typeof mod.metadata === "object") return mod.metadata;
+  const metadata = mod["metadata"];
+  if (isRecord(metadata)) return metadata;
   return null;
 }
 
@@ -57,53 +124,74 @@ async function readModuleMetadata(mod, props, parentSoFar) {
  * `openGraph` replaces the parent's wholesale rather than blending fields.
  * Title is the exception, because a parent's `template` has to be applied to
  * the child's string title.
+ *
+ * @param {Metadata} parent
+ * @param {Metadata} child
+ * @returns {Metadata}
  */
 export function mergeMetadata(parent, child) {
+  /** @type {Metadata} */
   const out = { ...parent, ...child };
-  out.title = mergeTitle(parent.title, child.title);
-  if (out.title === undefined) delete out.title;
+  const title = mergeTitle(parent["title"], child["title"]);
+  if (title === undefined) delete out["title"];
+  else out["title"] = title;
   return out;
 }
 
+/**
+ * @param {unknown} parentTitle
+ * @param {unknown} childTitle
+ * @returns {unknown}
+ */
 function mergeTitle(parentTitle, childTitle) {
-  const template = parentTitle && typeof parentTitle === "object" ? parentTitle.template : null;
-
-  if (childTitle === undefined || childTitle === null) {
-    // No child title: a parent's `default` applies, otherwise inherit as-is.
-    if (parentTitle && typeof parentTitle === "object") {
-      return parentTitle.default !== undefined ? parentTitle : parentTitle;
-    }
-    return parentTitle;
-  }
-  if (typeof childTitle === "object") {
-    // `absolute` opts out of the parent template entirely.
-    if (childTitle.absolute !== undefined) return childTitle;
-    return childTitle;
-  }
-  if (template && typeof template === "string") {
-    return template.includes("%s") ? template.replace("%s", childTitle) : template;
+  // No child title: inherit the parent's as-is (its `default` applies).
+  if (childTitle === undefined || childTitle === null) return parentTitle;
+  // An object title (`absolute` opts out of the parent template entirely) is
+  // taken as-is too.
+  if (typeof childTitle !== "string") return childTitle;
+  const template = isRecord(parentTitle) ? parentTitle["template"] : undefined;
+  if (typeof template === "string") {
+    // A function replacer: a string replacement would expand `$&`, `$'`, `$$`
+    // in the user's title ("Save $$" → "Save $").
+    return template.includes("%s") ? template.replace("%s", () => childTitle) : template;
   }
   return childTitle;
 }
 
-/** Flatten a resolved title (string | {default,template,absolute}) to text. */
+/**
+ * Flatten a resolved title (string | {default,template,absolute}) to text.
+ *
+ * @param {unknown} title
+ * @returns {string | null}
+ */
 export function titleText(title) {
-  if (title === undefined || title === null) return null;
   if (typeof title === "string") return title;
-  if (typeof title === "object") {
-    if (typeof title.absolute === "string") return title.absolute;
-    if (typeof title.default === "string") return title.default;
+  if (isRecord(title)) {
+    const absolute = title["absolute"];
+    if (typeof absolute === "string") return absolute;
+    const def = title["default"];
+    if (typeof def === "string") return def;
   }
   return null;
 }
 
 // --- rendering --------------------------------------------------------------
 
+/**
+ * Escape text for an element body (<title> is RCDATA: `<` must not survive).
+ *
+ * @param {string} s
+ */
 const escapeText = (s) =>
-  String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+/**
+ * Escape text for a double-quoted attribute value.
+ *
+ * @param {string} s
+ */
 const escapeAttr = (s) =>
-  String(s)
+  s
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
@@ -120,32 +208,56 @@ const escapeAttr = (s) =>
  * Returns the input unchanged when there's no base or it's already absolute,
  * so this is safe to apply unconditionally.
  *
- * @param {string|URL|undefined} value
- * @param {string|URL|undefined} base  metadata.metadataBase
+ * @param {unknown} value  string | URL; anything else without a text form yields undefined.
+ * @param {unknown} base  metadata.metadataBase (string | URL)
+ * @returns {string | undefined}
  */
 export function resolveMetadataURL(value, base) {
-  if (value === undefined || value === null) return value;
-  const str = value instanceof URL ? value.href : String(value);
-  if (!base) return str;
+  const str = textOf(value);
+  if (str === undefined) return undefined;
+  const baseStr = textOf(base);
+  if (!baseStr) return str;
   // Already absolute (has a scheme, or protocol-relative) — leave it alone.
   if (/^[a-z][a-z0-9+.-]*:/i.test(str) || str.startsWith("//")) return str;
   try {
-    return new URL(str, base instanceof URL ? base : String(base)).href;
+    return new URL(str, baseStr).href;
   } catch {
     // A malformed base must not lose the URL entirely.
     return str;
   }
 }
 
-const metaName = (name, content) =>
-  content === undefined || content === null || content === ""
+/**
+ * @param {string} name
+ * @param {unknown} content
+ */
+const metaName = (name, content) => {
+  const text = textOf(content);
+  return text === undefined || text === ""
     ? ""
-    : `<meta name="${escapeAttr(name)}" content="${escapeAttr(content)}">`;
+    : `<meta name="${escapeAttr(name)}" content="${escapeAttr(text)}">`;
+};
 
-const metaProp = (prop, content) =>
-  content === undefined || content === null || content === ""
+/**
+ * @param {string} prop
+ * @param {unknown} content
+ */
+const metaProp = (prop, content) => {
+  const text = textOf(content);
+  return text === undefined || text === ""
     ? ""
-    : `<meta property="${escapeAttr(prop)}" content="${escapeAttr(content)}">`;
+    : `<meta property="${escapeAttr(prop)}" content="${escapeAttr(text)}">`;
+};
+
+/**
+ * The URL of an image/icon entry: a bare string/URL or an object with `url`.
+ *
+ * @param {unknown} entry
+ * @returns {unknown}
+ */
+function entryURL(entry) {
+  return isRecord(entry) && !(entry instanceof URL) ? entry["url"] : entry;
+}
 
 /**
  * Render resolved metadata to head markup.
@@ -154,104 +266,124 @@ const metaProp = (prop, content) =>
  * Everything is escaped for its context — metadata is app-authored but
  * routinely interpolates user data (post titles, product names).
  *
- * @param {object} metadata
+ * @param {unknown} metadata
  * @returns {string} markup, or "" when there is nothing to emit
  */
 export function renderMetadataTags(metadata) {
-  if (!metadata || typeof metadata !== "object") return "";
-  const base = metadata.metadataBase;
+  if (!isRecord(metadata)) return "";
+  const base = metadata["metadataBase"];
   const out = [];
 
-  const title = titleText(metadata.title);
+  const title = titleText(metadata["title"]);
   if (title) out.push(`<title>${escapeText(title)}</title>`);
 
-  out.push(metaName("description", metadata.description));
+  out.push(metaName("description", metadata["description"]));
 
-  if (Array.isArray(metadata.keywords)) {
-    out.push(metaName("keywords", metadata.keywords.join(", ")));
-  } else if (typeof metadata.keywords === "string") {
-    out.push(metaName("keywords", metadata.keywords));
+  const keywords = metadata["keywords"];
+  if (Array.isArray(keywords)) {
+    out.push(metaName("keywords", keywords.map((k) => textOf(k) ?? "").filter(Boolean).join(", ")));
+  } else {
+    out.push(metaName("keywords", keywords));
   }
 
-  if (typeof metadata.robots === "string") out.push(metaName("robots", metadata.robots));
-  if (typeof metadata.authors === "object" && metadata.authors) {
-    for (const a of [].concat(metadata.authors)) {
-      if (a?.name) out.push(metaName("author", a.name));
-    }
+  if (typeof metadata["robots"] === "string") out.push(metaName("robots", metadata["robots"]));
+  for (const a of asList(metadata["authors"])) {
+    if (isRecord(a)) out.push(metaName("author", a["name"]));
   }
-  if (metadata.themeColor) out.push(metaName("theme-color", metadata.themeColor));
+  out.push(metaName("theme-color", metadata["themeColor"]));
 
-  const canonical = resolveMetadataURL(metadata.alternates?.canonical, base);
+  const alternates = metadata["alternates"];
+  const canonical = isRecord(alternates) ? resolveMetadataURL(alternates["canonical"], base) : undefined;
   if (canonical) out.push(`<link rel="canonical" href="${escapeAttr(canonical)}">`);
 
-  out.push(renderOpenGraph(metadata.openGraph, base));
-  out.push(renderTwitter(metadata.twitter, base));
-  out.push(renderIcons(metadata.icons));
+  out.push(renderOpenGraph(metadata["openGraph"], base));
+  out.push(renderTwitter(metadata["twitter"], base));
+  out.push(renderIcons(metadata["icons"]));
 
   return out.filter(Boolean).join("");
 }
 
+/**
+ * @param {unknown} og
+ * @param {unknown} base
+ * @returns {string}
+ */
 function renderOpenGraph(og, base) {
-  if (!og || typeof og !== "object") return "";
+  if (!isRecord(og)) return "";
   const out = [
-    metaProp("og:title", titleText(og.title)),
-    metaProp("og:description", og.description),
-    metaProp("og:url", resolveMetadataURL(og.url, base)),
-    metaProp("og:site_name", og.siteName),
-    metaProp("og:type", og.type),
-    metaProp("og:locale", og.locale),
+    metaProp("og:title", titleText(og["title"])),
+    metaProp("og:description", og["description"]),
+    metaProp("og:url", resolveMetadataURL(og["url"], base)),
+    metaProp("og:site_name", og["siteName"]),
+    metaProp("og:type", og["type"]),
+    metaProp("og:locale", og["locale"]),
   ];
-  // images: string | {url,...} | array of either
-  for (const img of [].concat(og.images ?? [])) {
-    const url = typeof img === "string" ? img : img?.url;
+  // images: string | URL | {url,...} | array of either
+  for (const img of asList(og["images"])) {
+    const url = resolveMetadataURL(entryURL(img), base);
     if (!url) continue;
-    out.push(metaProp("og:image", resolveMetadataURL(url, base)));
-    if (typeof img === "object") {
-      out.push(metaProp("og:image:width", img.width));
-      out.push(metaProp("og:image:height", img.height));
-      out.push(metaProp("og:image:alt", img.alt));
+    out.push(metaProp("og:image", url));
+    if (isRecord(img) && !(img instanceof URL)) {
+      out.push(metaProp("og:image:width", img["width"]));
+      out.push(metaProp("og:image:height", img["height"]));
+      out.push(metaProp("og:image:alt", img["alt"]));
     }
   }
   return out.filter(Boolean).join("");
 }
 
+/**
+ * @param {unknown} tw
+ * @param {unknown} base
+ * @returns {string}
+ */
 function renderTwitter(tw, base) {
-  if (!tw || typeof tw !== "object") return "";
+  if (!isRecord(tw)) return "";
   const out = [
-    metaName("twitter:card", tw.card),
-    metaName("twitter:title", titleText(tw.title)),
-    metaName("twitter:description", tw.description),
-    metaName("twitter:site", tw.site),
-    metaName("twitter:creator", tw.creator),
+    metaName("twitter:card", tw["card"]),
+    metaName("twitter:title", titleText(tw["title"])),
+    metaName("twitter:description", tw["description"]),
+    metaName("twitter:site", tw["site"]),
+    metaName("twitter:creator", tw["creator"]),
   ];
-  for (const img of [].concat(tw.images ?? [])) {
-    const url = typeof img === "string" ? img : img?.url;
-    if (url) out.push(metaName("twitter:image", resolveMetadataURL(url, base)));
+  for (const img of asList(tw["images"])) {
+    const url = resolveMetadataURL(entryURL(img), base);
+    if (url) out.push(metaName("twitter:image", url));
   }
   return out.filter(Boolean).join("");
 }
 
+/**
+ * @param {string} rel  a constant from the rel map below, never user data
+ * @param {unknown} entry
+ * @returns {string}
+ */
+function iconLink(rel, entry) {
+  const url = textOf(entryURL(entry));
+  return url ? `<link rel="${rel}" href="${escapeAttr(url)}">` : "";
+}
+
+/**
+ * @param {unknown} icons
+ * @returns {string}
+ */
 function renderIcons(icons) {
-  if (!icons) return "";
-  // Shorthand: a bare string or array is the favicon.
-  if (typeof icons === "string" || Array.isArray(icons)) {
-    return []
-      .concat(icons)
-      .map((i) => {
-        const url = typeof i === "string" ? i : i?.url;
-        return url ? `<link rel="icon" href="${escapeAttr(url)}">` : "";
-      })
-      .filter(Boolean)
+  // Shorthand: a bare string/URL or an array is the favicon.
+  if (typeof icons === "string" || icons instanceof URL || Array.isArray(icons)) {
+    return asList(icons)
+      .map((i) => iconLink("icon", i))
       .join("");
   }
-  if (typeof icons !== "object") return "";
-  const rels = { icon: "icon", shortcut: "shortcut icon", apple: "apple-touch-icon" };
+  if (!isRecord(icons)) return "";
+  /** @type {[string, string][]} */
+  const rels = [
+    ["icon", "icon"],
+    ["shortcut", "shortcut icon"],
+    ["apple", "apple-touch-icon"],
+  ];
   const out = [];
-  for (const [key, rel] of Object.entries(rels)) {
-    for (const i of [].concat(icons[key] ?? [])) {
-      const url = typeof i === "string" ? i : i?.url;
-      if (url) out.push(`<link rel="${rel}" href="${escapeAttr(url)}">`);
-    }
+  for (const [key, rel] of rels) {
+    for (const i of asList(icons[key])) out.push(iconLink(rel, i));
   }
   return out.join("");
 }

@@ -15,7 +15,6 @@ import (
 
 // Defaults applied when CloudflareConfig fields are unset.
 const (
-	defaultCFCompatibilityDate = "2026-05-01"
 	defaultR2AssetsBindingName = "ASSETS"
 
 	cfNodeCompatFlag   = "nodejs_compat"
@@ -44,8 +43,16 @@ var (
 type workerBindingUnion = workers.ScriptUpdateParamsMetadataBindingUnion
 
 // defaultCFCompatibilityFlags returns the compatibility flags used when the
-// config sets none. A fresh slice each call keeps callers from sharing state.
-func defaultCFCompatibilityFlags() []string { return []string{cfNodeCompatFlag} }
+// config sets none. From config.CFNodeCompatDefaultDate on, workerd enables
+// Node.js compatibility by itself, so no flag is sent. A fresh slice each call
+// keeps callers from sharing state.
+func defaultCFCompatibilityFlags(compatDate string) []string {
+	if config.CFNodeCompatIsDefault(compatDate) {
+		return []string{}
+	}
+
+	return []string{cfNodeCompatFlag}
+}
 
 // refResolver returns a CF resource UUID for a (kind, name) pair previously
 // stashed by ProvisionResources. Returns ("", false) if unknown.
@@ -116,22 +123,16 @@ func buildScriptMetadata(
 // workerCompatSettings returns the compatibility date and flags from cfg,
 // falling back to the NextDeploy defaults for unset values.
 func workerCompatSettings(cfg *config.CloudflareConfig) (compatDate string, flags []string) {
-	compatDate = defaultCFCompatibilityDate
-	flags = defaultCFCompatibilityFlags()
-
-	if cfg == nil {
-		return compatDate, flags
-	}
-
-	if cfg.CompatibilityDate != "" {
+	compatDate = config.LatestCFCompatDate
+	if cfg != nil && cfg.CompatibilityDate != "" {
 		compatDate = cfg.CompatibilityDate
 	}
 
-	if len(cfg.CompatibilityFlags) > 0 {
-		flags = cfg.CompatibilityFlags
+	if cfg != nil && len(cfg.CompatibilityFlags) > 0 {
+		return compatDate, cfg.CompatibilityFlags
 	}
 
-	return compatDate, flags
+	return compatDate, defaultCFCompatibilityFlags(compatDate)
 }
 
 // appendSecretTextBindings appends one secret_text binding per secret, in
@@ -227,16 +228,19 @@ func buildTailConsumers(tailConsumers []config.CFTailConsumer) []workers.Consume
 }
 
 // validateWorkerCompatibility ensures Cloudflare Worker metadata specifies a
-// valid YYYY-MM-DD compatibility_date and enables Node.js compatibility
-// (`nodejs_compat` or `nodejs_compat_v2`), which NextDeploy Worker bundles
-// require for `node:*` imports (`node:crypto`, `node:process`, `node:async_hooks`, etc.).
+// valid YYYY-MM-DD compatibility_date and enables Node.js compatibility, which
+// NextDeploy Worker bundles require for `node:*` imports (`node:crypto`,
+// `node:process`, `node:async_hooks`, etc.). Before
+// config.CFNodeCompatDefaultDate that takes `nodejs_compat` or
+// `nodejs_compat_v2`; from that date on workerd enables it by default.
 func validateWorkerCompatibility(compatDate string, flags []string) error {
 	_, err := time.Parse(time.DateOnly, compatDate)
 	if err != nil {
 		return fmt.Errorf("%w %q: expected YYYY-MM-DD format", errInvalidWorkerCompatDate, compatDate)
 	}
 
-	hasNodeCompat := slices.Contains(flags, cfNodeCompatFlag) || slices.Contains(flags, cfNodeCompatV2Flag)
+	hasNodeCompat := config.CFNodeCompatIsDefault(compatDate) ||
+		slices.Contains(flags, cfNodeCompatFlag) || slices.Contains(flags, cfNodeCompatV2Flag)
 	if !hasNodeCompat {
 		return fmt.Errorf(
 			"cloudflare compatibility_flags %v %w (required by NextDeploy Worker bundles for node:* built-ins)",

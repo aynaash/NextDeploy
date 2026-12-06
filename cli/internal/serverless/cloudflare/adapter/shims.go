@@ -175,8 +175,15 @@ class ImmediateTracker {
   hasPendingImmediates() { return false; }
   scheduleIdleCheck() {}
   onIdle(callback) {
+    // Next's contract: idle is reported in a native immediate, after the
+    // immediates already queued. Timer fallback where setImmediate is absent.
     let canceled = false;
-    const id = setTimeout(() => { if (!canceled) callback(); }, 0);
+    const run = () => { if (!canceled) callback(); };
+    if (typeof globalThis.setImmediate === "function") {
+      const id = globalThis.setImmediate(run);
+      return () => { canceled = true; globalThis.clearImmediate(id); };
+    }
+    const id = setTimeout(run, 0);
     return () => { canceled = true; clearTimeout(id); };
   }
 }

@@ -33,12 +33,10 @@ serverless:
   provider: cloudflare
   cloudflare:
     engine: auto # auto | nextserver | legacy
-    compatibility_date: "2026-05-01" # validated YYYY-MM-DD (min 2025-09-01 for node:fs)
-    compatibility_flags:
-      - nodejs_compat # requires nodejs_compat or nodejs_compat_v2
+    compatibility_date: "2026-12-01"  # validated YYYY-MM-DD; older dates warn on deploy
 ```
 
-Before uploading, NextDeploy checks that `compatibility_date` is a valid `YYYY-MM-DD` and that `nodejs_compat` or `nodejs_compat_v2` is set. With `nodejs_compat` on a recent `workerd`, Cloudflare provides `node:async_hooks` (`AsyncLocalStorage`), `node:buffer`, `node:constants`, `node:crypto`, `node:diagnostics_channel`, `node:events`, `node:path`, `node:perf_hooks`, `node:process`, `node:querystring`, `node:stream` (`stream/promises`, `stream/consumers`), `node:string_decoder`, `node:timers` (`timers/promises`), `node:url`, `node:util`, `node:zlib`, `node:assert`, and partial implementations of `node:net`, `node:tls`, `node:dns` (`dns/promises`), and `node:module`.
+Before uploading, NextDeploy checks that `compatibility_date` is a valid `YYYY-MM-DD`. From `2026-08-04` workerd turns Node.js compatibility on by default, so no flag is needed; for older dates `nodejs_compat` or `nodejs_compat_v2` must be set. A date older than the one NextDeploy is tested on (`2026-12-01`) prints an `OUTDATED` warning on every deploy. With Node.js compatibility on a recent `workerd`, Cloudflare provides `node:async_hooks` (`AsyncLocalStorage`), `node:buffer`, `node:constants`, `node:crypto`, `node:diagnostics_channel`, `node:events`, `node:path`, `node:perf_hooks`, `node:process`, `node:querystring`, `node:stream` (`stream/promises`, `stream/consumers`), `node:string_decoder`, `node:timers` (`timers/promises`), `node:url`, `node:util`, `node:zlib`, `node:assert`, and partial implementations of `node:net`, `node:tls`, `node:dns` (`dns/promises`), and `node:module`.
 
 For Node APIs that `workerd` does not implement (or leaves as throwing `[unenv]` stubs):
 

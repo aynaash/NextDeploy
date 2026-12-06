@@ -118,8 +118,8 @@ func TestBuildScriptMetadata_DefaultsAppliedWhenCloudflareBlockNil(t *testing.T)
 
 	got := marshalBindingsMeta(t, &meta)
 	for _, frag := range []string{
-		`"compatibility_date":"2026-05-01"`,
-		`"compatibility_flags":["nodejs_compat"]`,
+		`"compatibility_date":"` + config.LatestCFCompatDate + `"`,
+		`"compatibility_flags":[]`,
 		`"name":"ASSETS"`, `"bucket_name":"auto-bucket"`,
 		`"main_module":"worker.mjs"`,
 	} {
@@ -612,8 +612,8 @@ func TestBindingName_CoversEveryEmittedKind(t *testing.T) {
 
 func TestWorkerCompatSettings(t *testing.T) {
 	date, flags := workerCompatSettings(nil)
-	if date != defaultCFCompatibilityDate || len(flags) != 1 || flags[0] != cfNodeCompatFlag {
-		t.Errorf("nil cfg = %q %v, want defaults", date, flags)
+	if date != config.LatestCFCompatDate || len(flags) != 0 {
+		t.Errorf("nil cfg = %q %v, want latest date and no flags (Node compat is default)", date, flags)
 	}
 
 	date, flags = workerCompatSettings(cfgWithCompat("2025-01-02", "nodejs_compat_v2"))
@@ -621,12 +621,36 @@ func TestWorkerCompatSettings(t *testing.T) {
 		t.Errorf("custom cfg = %q %v", date, flags)
 	}
 
+	// An old date with no flags still gets nodejs_compat, or node:* breaks.
+	date, flags = workerCompatSettings(cfgWithCompat("2025-09-01"))
+	if date != "2025-09-01" || len(flags) != 1 || flags[0] != cfNodeCompatFlag {
+		t.Errorf("old date = %q %v, want nodejs_compat", date, flags)
+	}
+
 	// Mutating the returned default must not leak into the next call.
-	_, first := workerCompatSettings(nil)
+	old := cfgWithCompat("2025-09-01")
+	_, first := workerCompatSettings(old)
 	first[0] = "mutated"
 
-	if _, second := workerCompatSettings(nil); second[0] != cfNodeCompatFlag {
+	if _, second := workerCompatSettings(old); second[0] != cfNodeCompatFlag {
 		t.Errorf("default flags shared between calls: %v", second)
+	}
+}
+
+func TestValidateWorkerCompatibility_NodeCompatDefaultDate(t *testing.T) {
+	err := validateWorkerCompatibility(config.CFNodeCompatDefaultDate, nil)
+	if err != nil {
+		t.Errorf("no flags on %s should pass: %v", config.CFNodeCompatDefaultDate, err)
+	}
+
+	err = validateWorkerCompatibility("2026-08-03", nil)
+	if !errors.Is(err, errWorkerMissingNodeCompat) {
+		t.Errorf("no flags the day before must fail with errWorkerMissingNodeCompat, got %v", err)
+	}
+
+	err = validateWorkerCompatibility("2026-08-03", []string{cfNodeCompatFlag})
+	if err != nil {
+		t.Errorf("flag before the default date should pass: %v", err)
 	}
 }
 

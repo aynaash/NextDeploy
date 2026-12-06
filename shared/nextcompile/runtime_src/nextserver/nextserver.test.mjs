@@ -1,12 +1,13 @@
-// Unit tests for the nextserver Worker runtime (VFS, HTTP bridge, CacheHandler, driver).
+// @ts-check
+// Behaviour tests for the nextserver Worker driver (dispatchNextServer and its
+// globals). The VFS, HTTP bridge, cache handler and builtin registry have
+// their own *.test.mjs files next to this one.
 // Run with: node --test shared/nextcompile/runtime_src/nextserver/nextserver.test.mjs
 
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
-import fsShim, { normalizeVFSPath, readFileSync, existsSync, statSync, readdirSync, promises as fsPromises } from "./vfs_fs_shim.mjs";
-import { invokeNodeHandler, createStreamingServerResponse } from "./http_bridge.mjs";
-import { CloudflareCacheHandler, resetLocalCacheForTests } from "./cf_cache_handler.mjs";
+import { resetLocalCacheForTests, CloudflareCacheHandler } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 import {
   ensureProcessCompat,
@@ -15,336 +16,386 @@ import {
   resetNextServerHandlerForTests,
 } from "./nextserver_driver.mjs";
 
+/** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
+/** @typedef {import("./nextserver_driver.mjs").CreateServer} CreateServer */
+/** @typedef {import("./nextserver_driver.mjs").GuardFn} GuardFn */
+
+/**
+ * @type {typeof globalThis & {
+ *   __nextdeployVFS?: unknown,
+ *   __nextdeployLoadModule?: unknown,
+ *   __nextdeployLoadBuiltin?: unknown,
+ *   __nextdeployAssetVersion?: unknown,
+ *   __nextdeployCacheHandler?: unknown,
+ *   __nextdeployEnv?: unknown,
+ *   __nextdeployWorkerCtx?: unknown,
+ * }}
+ */
+const g = globalThis;
+
+const CF_CONTEXT = Symbol.for("__cloudflare-context__");
+const CACHE_HANDLERS = Symbol.for("@next/cache-handlers");
+
+/** A Worker ctx whose waitUntil promises are collected. */
+function workerCtx() {
+  /** @type {Promise<unknown>[]} */
+  const pending = [];
+  return {
+    pending,
+    /** @param {Promise<unknown>} p */
+    waitUntil(p) {
+      pending.push(p);
+    },
+  };
+}
+
+/**
+ * An R2 binding serving fixed text objects.
+ *
+ * @param {Record<string, string>} objects
+ */
+function fakeAssets(objects) {
+  return {
+    /** @param {string} k */
+    get(k) {
+      const body = Object.prototype.hasOwnProperty.call(objects, k) ? objects[k] : undefined;
+      if (body === undefined) return Promise.resolve(null);
+      return Promise.resolve({
+        body,
+        text: () => Promise.resolve(body),
+        arrayBuffer: () => Promise.resolve(new TextEncoder().encode(body).buffer),
+        writeHttpMetadata() {
+          // The fake carries no stored HTTP metadata.
+        },
+        httpMetadata: {},
+        size: new TextEncoder().encode(body).byteLength,
+        etag: "e",
+        httpEtag: '"e"',
+      });
+    },
+  };
+}
+
+/**
+ * A createServer whose request handler records the URLs it served.
+ *
+ * @param {NodeRequestHandler} [handler]
+ */
+function fakeServer(handler) {
+  /** @type {string[]} */
+  const hits = [];
+  /** @type {NodeRequestHandler} */
+  const defaultHandler = (req, res) => {
+    res.statusCode = 200;
+    res.setHeader("content-type", "text/html");
+    res.end(`server:${req.url}`);
+  };
+  /** @type {CreateServer} */
+  const createServer = () =>
+    Promise.resolve({
+      getRequestHandler: () => (req, res) => {
+        hits.push(req.url);
+        return (handler ?? defaultHandler)(req, res);
+      },
+    });
+  return { hits, createServer };
+}
+
+/**
+ * Read a process.env value (process is typed `any` by the merged globals).
+ *
+ * @param {string} key
+ * @returns {unknown}
+ */
+function processEnvVar(key) {
+  /** @type {unknown} */
+  const proc = Reflect.get(globalThis, "process");
+  assert.ok(typeof proc === "object" && proc !== null);
+  /** @type {unknown} */
+  const env = Reflect.get(proc, "env");
+  assert.ok(typeof env === "object" && env !== null);
+  /** @type {unknown} */
+  const value = Reflect.get(env, key);
+  return value;
+}
+
+/**
+ * Call `obj[name](...args)` with `obj` as `this`.
+ *
+ * @param {unknown} obj
+ * @param {string} name
+ * @param {...unknown} args
+ * @returns {unknown}
+ */
+function callMember(obj, name, ...args) {
+  assert.ok((typeof obj === "object" || typeof obj === "function") && obj !== null);
+  /** @type {unknown} */
+  const fn = Reflect.get(obj, name);
+  assert.equal(typeof fn, "function", name);
+  return Reflect.apply(/** @type {(...a: unknown[]) => unknown} */ (fn), obj, args);
+}
+
+/** Silence console.error for tests that trigger logged failures on purpose. */
+function quietConsoleError() {
+  const original = console.error;
+  console.error = () => undefined;
+  return () => {
+    console.error = original;
+  };
+}
+
 beforeEach(() => {
   resetLocalCacheForTests();
   resetNextServerHandlerForTests();
-  installNextServerGlobals({
-    vfs: {
-      files: {
-        "package.json": '{"name":"demo"}',
-        ".next/BUILD_ID": "build-turbo-1",
-        ".next/routes-manifest.json": '{"version":3}',
-      },
-      dirs: {
-        "": ["package.json", ".next"],
-        ".next": ["BUILD_ID", "routes-manifest.json"],
-      },
-    },
-    assetVersion: "v1",
-  });
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "v1" });
 });
 
-// ── VFS tests ────────────────────────────────────────────────────────────────
+void test("installNextServerGlobals publishes the VFS, loaders and CacheHandler on globalThis", () => {
+  const vfs = { files: { "package.json": "{}" }, dirs: { "": ["package.json"] } };
+  /** @param {string} spec */
+  const loadServerModule = (spec) => `mod:${spec}`;
+  installNextServerGlobals({ vfs, loadServerModule, assetVersion: "abc" });
+  assert.equal(g.__nextdeployVFS, vfs);
+  assert.equal(g.__nextdeployLoadModule, loadServerModule);
+  assert.equal(g.__nextdeployLoadBuiltin, loadBuiltinModule);
+  assert.equal(g.__nextdeployAssetVersion, "abc");
+  assert.equal(g.__nextdeployCacheHandler, CloudflareCacheHandler);
+  /** @type {unknown} */
+  const handlers = Reflect.get(globalThis, CACHE_HANDLERS);
+  assert.ok(typeof handlers === "object" && handlers !== null);
+  assert.equal(Reflect.get(handlers, "FetchCache"), CloudflareCacheHandler);
 
-test("VFS reads inlined manifest files with relative, leading-slash, and mounted paths", async () => {
-  assert.equal(normalizeVFSPath("/.next/BUILD_ID"), ".next/BUILD_ID");
-  assert.equal(normalizeVFSPath("/var/task/.next/routes-manifest.json"), ".next/routes-manifest.json");
-  assert.equal(existsSync(".next/BUILD_ID"), true);
-  assert.equal(readFileSync("/.next/BUILD_ID", "utf8"), "build-turbo-1");
-  assert.equal(await fsPromises.readFile("/.next/routes-manifest.json", "utf8"), '{"version":3}');
-  assert.equal(statSync(".next/BUILD_ID").isFile(), true);
-  assert.equal(statSync(".next").isDirectory(), true);
-  assert.deepEqual(readdirSync(".next"), ["BUILD_ID", "routes-manifest.json"]);
+  installNextServerGlobals({});
+  assert.deepEqual(g.__nextdeployVFS, { files: {}, dirs: {} });
+  assert.equal(g.__nextdeployAssetVersion, "");
+  assert.equal(typeof g.__nextdeployLoadModule, "function");
 });
 
-test("VFS throws ENOENT for missing files", () => {
-  assert.equal(existsSync(".next/does-not-exist.json"), false);
-  assert.throws(
-    () => fsShim.readFileSync(".next/does-not-exist.json", "utf8"),
-    (err) => err.code === "ENOENT",
-  );
-});
-
-// ── HTTP bridge tests ────────────────────────────────────────────────────────
-
-test("http_bridge streams progressive chunks before handler finishes", async () => {
-  let releaseSecondChunk;
-  const secondChunkGate = new Promise((resolve) => {
-    releaseSecondChunk = resolve;
-  });
-
-  const handler = async (req, res) => {
-    assert.equal(req.method, "POST");
-    assert.equal(req.url, "/api/echo?x=1");
-    assert.equal(req.headers["x-test"], "yes");
-
-    const bodyParts = [];
-    for await (const chunk of req) bodyParts.push(chunk);
-    const reqBody = Buffer.concat(bodyParts).toString("utf8");
-
-    res.statusCode = 200;
-    res.setHeader("content-type", "text/html; charset=utf-8");
-    res.appendHeader("set-cookie", "a=1; Path=/");
-    res.appendHeader("set-cookie", "b=2; Path=/");
-    res.write(`<shell>${reqBody}</shell>`);
-    await secondChunkGate;
-    res.end("<resolved>done</resolved>");
+void test("installNextServerGlobals keeps cache handlers another module already registered", () => {
+  const custom = function CustomFetchCache() {
+    // Stands in for another module's handler class.
   };
-
-  const waitUntilPromises = [];
-  const req = new Request("https://app.example.com/api/echo?x=1", {
-    method: "POST",
-    headers: { "x-test": "yes", "content-type": "text/plain" },
-    body: "hello",
-  });
-
-  const response = await invokeNodeHandler(handler, req, {
-    waitUntil: (p) => waitUntilPromises.push(p),
-  });
-
-  assert.equal(response.status, 200);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-
-  // First chunk MUST arrive before secondChunkGate resolves (true streaming!).
-  const first = await reader.read();
-  assert.equal(first.done, false);
-  assert.equal(decoder.decode(first.value), "<shell>hello</shell>");
-
-  releaseSecondChunk();
-  const second = await reader.read();
-  assert.equal(decoder.decode(second.value), "<resolved>done</resolved>");
-  const end = await reader.read();
-  assert.equal(end.done, true);
-  await Promise.all(waitUntilPromises);
+  Reflect.set(globalThis, CACHE_HANDLERS, { FetchCache: custom });
+  try {
+    installNextServerGlobals({});
+    /** @type {unknown} */
+    const handlers = Reflect.get(globalThis, CACHE_HANDLERS);
+    assert.ok(typeof handlers === "object" && handlers !== null);
+    assert.equal(Reflect.get(handlers, "FetchCache"), custom);
+    assert.equal(Reflect.get(handlers, "Default"), CloudflareCacheHandler);
+  } finally {
+    Reflect.deleteProperty(globalThis, CACHE_HANDLERS);
+  }
 });
 
-// ── CloudflareCacheHandler tests ─────────────────────────────────────────────
-
-test("CloudflareCacheHandler persists to R2 and invalidates via revalidateTag", async () => {
-  const r2Store = new Map();
-  const kvStore = new Map();
-  const waitUntilPromises = [];
-
-  globalThis.__nextdeployEnv = {
-    ASSETS: {
-      get: async (k) => (r2Store.has(k) ? { body: r2Store.get(k), json: async () => JSON.parse(r2Store.get(k)) } : null),
-      put: async (k, v) => {
-        r2Store.set(k, v);
-      },
-    },
-    NEXTCOMPILE_CACHE: {
-      get: async (k) => kvStore.get(k) ?? null,
-      put: async (k, v) => {
-        kvStore.set(k, v);
-      },
-    },
-  };
-  globalThis.__nextdeployWorkerCtx = {
-    waitUntil: (p) => waitUntilPromises.push(p),
-  };
-
-  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
-  await handler.set("/blog", { kind: "APP_PAGE", html: "<h1>v1</h1>" }, { tags: ["posts"] });
-  await Promise.all(waitUntilPromises);
-
-  // Confirm persisted to R2 and readable even after clearing L1.
-  resetLocalCacheForTests();
-  const hit = await handler.get("/blog");
-  assert.equal(hit?.value?.html, "<h1>v1</h1>");
-
-  // Revalidate tag — subsequent get must miss.
-  await new Promise((r) => setTimeout(r, 5));
-  await handler.revalidateTag("posts");
-  await Promise.all(waitUntilPromises);
-  assert.equal(await handler.get("/blog"), null);
-});
-
-test("CloudflareCacheHandler loads build-time prerendered HTML and RSC payloads from R2 release assets", async () => {
-  const releaseStore = new Map([
-    ["_nextdeploy/releases/v1/docs/advanced/nextcompile.html", { body: "<h1>NextCompile</h1>" }],
-    ["_nextdeploy/releases/v1/docs/advanced/nextcompile.rsc", { body: "0:[\"$\",\"h1\",null,{\"children\":\"NextCompile\"}]\n" }],
-    ["_nextdeploy/releases/v1/_not-found.html", { body: "<h1>Not Found</h1>" }],
-  ]);
-  globalThis.__nextdeployEnv = {
-    ASSETS: {
-      get: async (k) => releaseStore.get(k) || null,
-    },
-  };
-  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
-  const hit = await handler.get("/docs/advanced/nextcompile", { kind: "APP_PAGE" });
-  assert.equal(hit?.value?.kind, "APP_PAGE");
-  assert.equal(hit?.value?.html, "<h1>NextCompile</h1>");
-  assert.equal(hit?.value?.status, undefined);
-  assert.ok(Buffer.isBuffer(hit?.value?.rscData));
-  assert.equal(hit.value.rscData.toString("utf8"), "0:[\"$\",\"h1\",null,{\"children\":\"NextCompile\"}]\n");
-
-  // /_not-found must preserve HTTP 404 status so NextNodeServer never returns 200 for missing routes.
-  const notFoundHit = await handler.get("/_not-found", { kind: "APP_PAGE" });
-  assert.equal(notFoundHit?.value?.status, 404);
-
-  // FETCH cache lookups must never collide with release HTML files.
-  resetLocalCacheForTests();
-  assert.equal(await handler.get("/docs/advanced/nextcompile", { kind: "FETCH" }), null);
-});
-
-// ── NextServer driver tests ──────────────────────────────────────────────────
-
-test("dispatchNextServer runs guard, serves R2 static assets, and delegates dynamic routes to NextNodeServer", async () => {
-  const r2Assets = {
-    "_next/static/chunks/app.js": "console.log('static')",
-    "_nextdeploy/releases/v1/robots.txt": "User-agent: *",
-  };
+void test("static assets come straight from R2; dynamic routes go to NextNodeServer; root files fall back to R2 on 404", async () => {
   const env = {
-    ASSETS: {
-      get: async (k) => (r2Assets[k] ? { body: r2Assets[k], writeHttpMetadata() {} } : null),
-    },
+    ASSETS: fakeAssets({
+      "_next/static/chunks/app.js": "console.log('static')",
+      "_nextdeploy/releases/v1/robots.txt": "User-agent: *",
+    }),
   };
   const manifest = { assetVersion: "v1" };
-
-  let serverHits = 0;
-  const createServer = async () => ({
-    prepare: async () => {},
-    getRequestHandler: () => async (req, res) => {
-      serverHits++;
-      if (req.url === "/robots.txt") {
-        res.statusCode = 404;
-        res.end("not found");
-        return;
-      }
-      res.statusCode = 200;
-      res.setHeader("content-type", "text/html");
-      res.end(`rendered:${req.url}`);
-    },
+  const { hits, createServer } = fakeServer((req, res) => {
+    if (req.url === "/robots.txt") {
+      res.statusCode = 404;
+      res.end("not found");
+      return;
+    }
+    res.end(`rendered:${req.url}`);
   });
 
-  // Static asset bypasses NextNodeServer completely.
   const staticRes = await dispatchNextServer(
     new Request("https://app.example.com/_next/static/chunks/app.js"),
     env,
-    {},
+    workerCtx(),
     { manifest, createServer },
   );
   assert.equal(staticRes.status, 200);
   assert.equal(await staticRes.text(), "console.log('static')");
-  assert.equal(serverHits, 0);
+  assert.deepEqual(hits, []);
 
-  // Dynamic route hits NextNodeServer.
-  const pageRes = await dispatchNextServer(
-    new Request("https://app.example.com/docs/intro"),
-    env,
-    {},
-    { manifest, createServer },
-  );
-  assert.equal(pageRes.status, 200);
+  const pageRes = await dispatchNextServer(new Request("https://app.example.com/docs/intro"), env, workerCtx(), {
+    manifest,
+    createServer,
+  });
   assert.equal(await pageRes.text(), "rendered:/docs/intro");
-  assert.equal(serverHits, 1);
+  assert.deepEqual(hits, ["/docs/intro"]);
 
-  // Root public file falls back to R2 when NextNodeServer returns 404.
-  const robotsRes = await dispatchNextServer(
-    new Request("https://app.example.com/robots.txt"),
-    env,
-    {},
-    { manifest, createServer },
-  );
+  const robotsRes = await dispatchNextServer(new Request("https://app.example.com/robots.txt"), env, workerCtx(), {
+    manifest,
+    createServer,
+  });
   assert.equal(robotsRes.status, 200);
   assert.equal(await robotsRes.text(), "User-agent: *");
 });
 
-test("dispatchNextServer serves pure SSG from R2, routing RSC Flight and ISR through NextNodeServer", async () => {
-  const freshDate = new Date();
-  const staleDate = new Date(Date.now() - 120_000);
-  const r2Assets = {
-    "_nextdeploy/releases/v1/docs/advanced/nextcompile.html": {
-      body: "<h1>Pre-rendered SSG Doc</h1>",
-      writeHttpMetadata() {},
-    },
-    "_nextdeploy/releases/v1/blog/fresh.html": {
-      body: "<h1>Fresh ISR</h1>",
-      uploaded: freshDate,
-      writeHttpMetadata() {},
-    },
-    "_nextdeploy/releases/v1/blog/stale.html": {
-      body: "<h1>Stale ISR</h1>",
-      uploaded: staleDate,
-      writeHttpMetadata() {},
-    },
-  };
+void test("pure SSG is served from R2 while RSC Flight, ISR and tagged routes go through NextNodeServer", async () => {
   const env = {
-    ASSETS: {
-      get: async (k) => r2Assets[k] || null,
-    },
+    ASSETS: fakeAssets({
+      "_nextdeploy/releases/v1/docs/advanced/nextcompile.html": "<h1>Pre-rendered SSG Doc</h1>",
+      "_nextdeploy/releases/v1/blog/fresh.html": "<h1>Fresh ISR</h1>",
+      "_nextdeploy/releases/v1/tagged.html": "<h1>Tagged</h1>",
+    }),
   };
   const manifest = {
     assetVersion: "v1",
     routes: {
       ssg: {
         "/docs/advanced/nextcompile": "/docs/advanced/nextcompile.html",
+        "/tagged": "/tagged.html",
       },
-      isr: {
-        "/blog/fresh": "/blog/fresh.html",
-        "/blog/stale": "/blog/stale.html",
-      },
+      isr: { "/blog/fresh": "/blog/fresh.html" },
     },
-    isr: {
-      intervals: {
-        "/blog/fresh": 60,
-        "/blog/stale": 60,
-      },
-    },
+    isr: { pathTags: { "/tagged": ["posts"] } },
   };
+  const { hits, createServer } = fakeServer();
+  /** @param {Request} request */
+  const dispatch = (request) => dispatchNextServer(request, env, workerCtx(), { manifest, createServer });
 
-  let serverHits = 0;
-  const createServer = async () => ({
-    prepare: async () => {},
-    getRequestHandler: () => async (req, res) => {
-      serverHits++;
-      res.statusCode = 200;
-      res.setHeader("content-type", "text/html");
-      res.end(`server:${req.url}`);
-    },
-  });
-
-  // 1. SSG route GET hits R2 directly, 0 NextNodeServer hits.
-  const ssgRes = await dispatchNextServer(
-    new Request("https://app.example.com/docs/advanced/nextcompile"),
-    env,
-    {},
-    { manifest, createServer },
-  );
-  assert.equal(ssgRes.status, 200);
+  const ssgRes = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile"));
   assert.equal(await ssgRes.text(), "<h1>Pre-rendered SSG Doc</h1>");
-  assert.equal(serverHits, 0);
+  assert.deepEqual(hits, []);
 
-  // 2. RSC Flight request on the same SSG route falls through to NextNodeServer.
-  const rscRes = await dispatchNextServer(
-    new Request("https://app.example.com/docs/advanced/nextcompile", {
-      headers: { rsc: "1" },
-    }),
-    env,
-    {},
-    { manifest, createServer },
-  );
-  assert.equal(rscRes.status, 200);
+  const rscRes = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile", { headers: { rsc: "1" } }));
   assert.equal(await rscRes.text(), "server:/docs/advanced/nextcompile");
-  assert.equal(serverHits, 1);
 
-  // 3. ISR routes MUST pass through NextNodeServer -> CloudflareCacheHandler
-  //    so on-demand revalidatePath / revalidateTag is never bypassed by build-time R2 HTML.
-  const freshRes = await dispatchNextServer(
-    new Request("https://app.example.com/blog/fresh"),
-    env,
-    {},
-    { manifest, createServer },
-  );
-  assert.equal(freshRes.status, 200);
-  assert.equal(await freshRes.text(), "server:/blog/fresh");
-  assert.equal(serverHits, 2);
+  const flightQuery = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile?_rsc=x"));
+  assert.equal(await flightQuery.text(), "server:/docs/advanced/nextcompile?_rsc=x");
 
-  // 4. Expired ISR also passes through NextNodeServer for regeneration.
-  const staleRes = await dispatchNextServer(
-    new Request("https://app.example.com/blog/stale"),
-    env,
-    {},
-    { manifest, createServer },
-  );
-  assert.equal(staleRes.status, 200);
-  assert.equal(await staleRes.text(), "server:/blog/stale");
-  assert.equal(serverHits, 3);
+  const isrRes = await dispatch(new Request("https://app.example.com/blog/fresh"));
+  assert.equal(await isrRes.text(), "server:/blog/fresh");
+
+  const taggedRes = await dispatch(new Request("https://app.example.com/tagged"));
+  assert.equal(await taggedRes.text(), "server:/tagged");
+
+  const postRes = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile", { method: "POST" }));
+  assert.equal(await postRes.text(), "server:/docs/advanced/nextcompile");
+  assert.equal(hits.length, 5);
 });
 
-test("ensureProcessCompat polyfills minimal workerd process and replaces throwing unenv stubs", () => {
-  const workerdLikeProcess = {
+void test("the guard runs first and can block, but internal triggers skip it", async () => {
+  /** @type {string[]} */
+  const guarded = [];
+  /** @type {GuardFn} */
+  const guard = (request) => {
+    guarded.push(new URL(request.url).pathname);
+    return Promise.resolve(new Response("blocked", { status: 403 }));
+  };
+  const { hits, createServer } = fakeServer();
+  const opts = { manifest: {}, guard, protection: { enabled: true }, createServer };
+
+  const blocked = await dispatchNextServer(new Request("https://app.example.com/x"), {}, workerCtx(), opts);
+  assert.equal(blocked.status, 403);
+  assert.deepEqual(hits, []);
+
+  const internal = await dispatchNextServer(new Request("https://app.example.com/api/cron"), {}, workerCtx(), {
+    ...opts,
+    internalTrigger: true,
+  });
+  assert.equal(internal.status, 200);
+  assert.deepEqual(guarded, ["/x"]);
+
+  const noProtection = await dispatchNextServer(new Request("https://app.example.com/y"), {}, workerCtx(), {
+    ...opts,
+    protection: undefined,
+  });
+  assert.equal(noProtection.status, 200);
+});
+
+void test("basePath is stripped before routing static assets", async () => {
+  const env = { ASSETS: fakeAssets({ "_next/static/a.js": "a" }) };
+  const { hits, createServer } = fakeServer();
+  const res = await dispatchNextServer(new Request("https://app.example.com/base/_next/static/a.js"), env, workerCtx(), {
+    manifest: { basePath: "/base" },
+    createServer,
+  });
+  assert.equal(await res.text(), "a");
+  assert.deepEqual(hits, []);
+});
+
+void test("a failed server boot returns a 500 and is retried on the next request", async () => {
+  const restore = quietConsoleError();
+  try {
+    let attempts = 0;
+    /** @type {CreateServer} */
+    const createServer = () => {
+      attempts++;
+      if (attempts === 1) return Promise.reject(new Error("boot failed"));
+      return Promise.resolve({
+        prepare: () => Promise.resolve(),
+        getRequestHandler: () => (_req, res) => {
+          res.end("up");
+        },
+      });
+    };
+    const first = await dispatchNextServer(new Request("https://app.example.com/"), {}, workerCtx(), {
+      manifest: {},
+      createServer,
+    });
+    assert.equal(first.status, 500);
+    const second = await dispatchNextServer(new Request("https://app.example.com/"), {}, workerCtx(), {
+      manifest: {},
+      createServer,
+    });
+    assert.equal(await second.text(), "up");
+    const third = await dispatchNextServer(new Request("https://app.example.com/"), {}, workerCtx(), {
+      manifest: {},
+      createServer,
+    });
+    assert.equal(await third.text(), "up");
+    assert.equal(attempts, 2);
+  } finally {
+    restore();
+  }
+});
+
+void test("string env vars reach process.env and the request's globals are set", async () => {
+  const ctx = workerCtx();
+  const env = { API_URL: "https://api.example.com", BINDING: { not: "a string" } };
+  const { createServer } = fakeServer((_req, res) => {
+    const apiUrl = processEnvVar("API_URL");
+    res.end(typeof apiUrl === "string" ? apiUrl : "missing");
+  });
+  const res = await dispatchNextServer(new Request("https://app.example.com/"), env, ctx, {
+    manifest: { assetVersion: "v9" },
+    createServer,
+  });
+  assert.equal(await res.text(), "https://api.example.com");
+  assert.equal(processEnvVar("NODE_ENV"), "production");
+  assert.equal(processEnvVar("BINDING"), undefined);
+  assert.equal(g.__nextdeployEnv, env);
+  assert.equal(g.__nextdeployWorkerCtx, ctx);
+  assert.equal(g.__nextdeployAssetVersion, "v9");
+  await Promise.all(ctx.pending);
+});
+
+void test("Symbol.for('__cloudflare-context__') holds this request's env, ctx and cf only during the request", async () => {
+  const dbBinding = { prepare: () => "d1" };
+  const env = { DB: dbBinding };
+  const ctx = workerCtx();
+  const cf = { country: "US" };
+  const req = new Request("https://hersi.dev/api/blog/comments");
+  Object.defineProperty(req, "cf", { value: cf });
+
+  /** @type {unknown} */
+  let seenInside;
+  const { createServer } = fakeServer((_req, res) => {
+    seenInside = Reflect.get(globalThis, CF_CONTEXT);
+    res.end("ok");
+  });
+  const res = await dispatchNextServer(req, env, ctx, { manifest: { routes: { ssg: {}, isr: {} }, isr: {} }, createServer });
+  assert.equal(await res.text(), "ok");
+  assert.ok(typeof seenInside === "object" && seenInside !== null);
+  assert.equal(Reflect.get(seenInside, "env"), env);
+  assert.equal(Reflect.get(seenInside, "ctx"), ctx);
+  assert.equal(Reflect.get(seenInside, "cf"), cf);
+  assert.equal(Reflect.get(globalThis, CF_CONTEXT), undefined);
+});
+
+void test("ensureProcessCompat polyfills a minimal workerd process and replaces throwing unenv stubs", () => {
+  /** @type {Record<string, unknown>} */
+  const workerdLike = {
     env: {},
     cwd() {
       throw new Error("[unenv] process.cwd is not implemented yet!");
@@ -353,217 +404,60 @@ test("ensureProcessCompat polyfills minimal workerd process and replaces throwin
       throw new Error("[unenv] process.uptime is not implemented yet!");
     },
   };
-  ensureProcessCompat(workerdLikeProcess);
-  assert.deepEqual(workerdLikeProcess.listeners("unhandledRejection"), []);
-  assert.equal(workerdLikeProcess.on("exit", () => {}), workerdLikeProcess);
-  assert.equal(workerdLikeProcess.cwd(), "/");
-  assert.equal(workerdLikeProcess.uptime(), 0);
-  assert.equal(typeof workerdLikeProcess.hrtime.bigint(), "bigint");
-  assert.equal(workerdLikeProcess.stdout.isTTY, false);
-  assert.equal(workerdLikeProcess.versions.node, "22.0.0");
-});
-
-// ── Built-in registry & segmentData cache tests ──────────────────────────────
-
-test("loadBuiltinModule resolves workerd node:* built-ins and VFS fs shims", () => {
-  assert.equal(loadBuiltinModule("fs"), fsShim);
-  assert.equal(loadBuiltinModule("node:fs"), fsShim);
-  assert.equal(loadBuiltinModule("fs/promises"), fsPromises);
-  assert.equal(loadBuiltinModule("node:fs/promises"), fsPromises);
-  assert.equal(typeof loadBuiltinModule("path")?.join, "function");
-  assert.equal(typeof loadBuiltinModule("node:path")?.resolve, "function");
-  assert.equal(typeof loadBuiltinModule("crypto")?.createHash, "function");
-  assert.equal(typeof loadBuiltinModule("node:crypto")?.randomUUID, "function");
-  assert.equal(loadBuiltinModule("process"), globalThis.process);
-  assert.equal(loadBuiltinModule("os")?.platform(), "linux");
-  assert.equal(typeof loadBuiltinModule("node:stream/promises")?.pipeline, "function");
-  assert.equal(typeof loadBuiltinModule("timers/promises")?.setTimeout, "function");
-  assert.equal(typeof loadBuiltinModule("node:perf_hooks")?.performance?.now, "function");
-  assert.ok(loadBuiltinModule("node:net"));
-  assert.ok(loadBuiltinModule("node:dns"));
-  assert.ok(loadBuiltinModule("node:module"));
-  assert.ok(loadBuiltinModule("node:constants"));
-  assert.equal(loadBuiltinModule("sys"), loadBuiltinModule("util"));
-  assert.equal(loadBuiltinModule("nonexistent-pkg"), undefined);
-});
-
-test("CloudflareCacheHandler round-trips APP_PAGE rscData + segmentData Map through R2 and guards stale legacy entries", async () => {
-  const r2Store = new Map();
-  const waitUntilPromises = [];
-
-  globalThis.__nextdeployEnv = {
-    ASSETS: {
-      get: async (k) => (r2Store.has(k) ? { body: r2Store.get(k), json: async () => JSON.parse(r2Store.get(k)) } : null),
-      put: async (k, v) => {
-        r2Store.set(k, v);
-      },
-    },
+  const p = ensureProcessCompat(workerdLike);
+  assert.equal(p, workerdLike);
+  /**
+   * @param {string} name
+   * @param {...unknown} args
+   */
+  const call = (name, ...args) => {
+    const fn = p[name];
+    assert.equal(typeof fn, "function", name);
+    return Reflect.apply(/** @type {(...a: unknown[]) => unknown} */ (fn), p, args);
   };
-  globalThis.__nextdeployWorkerCtx = {
-    waitUntil: (p) => waitUntilPromises.push(p),
-  };
-
-  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
-  const segMap = new Map([
-    ["/_tree", Buffer.from("tree-payload")],
-    ["/_index", Buffer.from("index-payload")],
-  ]);
-  await handler.set("/docs", {
-    kind: "APP_PAGE",
-    html: "<h1>Docs</h1>",
-    rscData: Buffer.from("flight-payload"),
-    segmentData: segMap,
-  });
-  await Promise.all(waitUntilPromises);
-
-  // Simulate cold isolate by clearing L1 and verify Buffer + Map revival from R2.
-  resetLocalCacheForTests();
-  const hit = await handler.get("/docs", { kind: "APP_PAGE" });
-  assert.ok(Buffer.isBuffer(hit?.value?.rscData));
-  assert.equal(hit.value.rscData.toString("utf8"), "flight-payload");
-  assert.ok(hit?.value?.segmentData instanceof Map);
-  assert.ok(Buffer.isBuffer(hit.value.segmentData.get("/_tree")));
-  assert.equal(hit.value.segmentData.get("/_tree").toString("utf8"), "tree-payload");
-  assert.equal(hit.value.segmentData.get("/_index").toString("utf8"), "index-payload");
-
-  // Guard against stale legacy R2 entries where Map serialized as `{}`.
-  r2Store.set(
-    "_nextdeploy/cache/v1/legacy-docs.json",
-    JSON.stringify({
-      value: {
-        kind: "APP_PAGE",
-        html: "<h1>Legacy</h1>",
-        segmentData: {},
-      },
-      lastModified: Date.now(),
-      tags: [],
-    }),
-  );
-  resetLocalCacheForTests();
-  const legacyHit = await handler.get("/legacy-docs", { kind: "APP_PAGE" });
-  assert.equal(legacyHit?.value?.html, "<h1>Legacy</h1>");
-  assert.equal(legacyHit?.value?.segmentData, undefined);
+  assert.deepEqual(call("listeners", "unhandledRejection"), []);
+  assert.equal(call("on", "exit", () => undefined), p);
+  assert.equal(call("emit", "x"), false);
+  assert.equal(call("cwd"), "/");
+  assert.equal(call("uptime"), 0);
+  const first = call("hrtime");
+  assert.ok(Array.isArray(first) && first.length === 2);
+  const diff = call("hrtime", first);
+  assert.ok(Array.isArray(diff));
+  /** @type {unknown} */
+  const dSec = Reflect.get(diff, 0);
+  /** @type {unknown} */
+  const dNs = Reflect.get(diff, 1);
+  assert.ok(typeof dSec === "number" && dSec >= 0);
+  assert.ok(typeof dNs === "number" && dNs >= 0 && dNs < 1e9);
+  assert.equal(typeof callMember(p["hrtime"], "bigint"), "bigint");
+  assert.deepEqual(p["argv"], ["node"]);
+  assert.deepEqual(p["versions"], { node: "22.0.0" });
+  assert.equal(p["version"], "v22.0.0");
+  assert.equal(p["platform"], "linux");
+  assert.equal(Reflect.get(/** @type {object} */ (p["stdout"]), "isTTY"), false);
 });
 
-test("CloudflareCacheHandler loads .segments/**/*.segment.rsc using VFS .meta segmentPaths", async () => {
-  installNextServerGlobals({
-    vfs: {
-      files: {
-        "package.json": '{"name":"demo"}',
-        ".next/BUILD_ID": "build-turbo-1",
-        ".next/server/app/docs.meta": JSON.stringify({
-          segmentPaths: ["/_tree", "/docs/__PAGE__"],
-          headers: { "x-next-meta": "ok" },
-        }),
-      },
-      dirs: {
-        "": ["package.json", ".next"],
-        ".next": ["BUILD_ID", "server"],
-        ".next/server": ["app"],
-        ".next/server/app": ["docs.meta"],
-      },
-    },
-    assetVersion: "v1",
-  });
-
-  const releaseStore = new Map([
-    ["_nextdeploy/releases/v1/docs.html", { body: "<h1>Docs Shell</h1>" }],
-    ["_nextdeploy/releases/v1/docs.rsc", { body: "0:[\"$\",\"div\",null,{}]\n" }],
-    ["_nextdeploy/releases/v1/docs.segments/_tree.segment.rsc", { body: "seg-tree-data" }],
-    ["_nextdeploy/releases/v1/docs.segments/docs/__PAGE__.segment.rsc", { body: "seg-page-data" }],
-  ]);
-  globalThis.__nextdeployEnv = {
-    ASSETS: {
-      get: async (k) => releaseStore.get(k) || null,
-    },
-  };
-
-  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
-  const hit = await handler.get("/docs", { kind: "APP_PAGE" });
-  assert.equal(hit?.value?.kind, "APP_PAGE");
-  assert.equal(hit?.value?.html, "<h1>Docs Shell</h1>");
-  assert.deepEqual(hit?.value?.headers, { "x-next-meta": "ok" });
-  assert.ok(hit?.value?.segmentData instanceof Map);
-  assert.equal(hit.value.segmentData.get("/_tree").toString("utf8"), "seg-tree-data");
-  assert.equal(hit.value.segmentData.get("/docs/__PAGE__").toString("utf8"), "seg-page-data");
+void test("ensureProcessCompat keeps working methods and adds hrtime.bigint to an existing hrtime", () => {
+  const hrtime = () => [1, 2];
+  /** @type {Record<string, unknown>} */
+  const proc = { env: { A: "1" }, cwd: () => "/srv", uptime: () => 5, hrtime, platform: "darwin" };
+  ensureProcessCompat(proc);
+  assert.deepEqual(proc["env"], { A: "1" });
+  assert.equal(Reflect.apply(/** @type {() => unknown} */ (proc["cwd"]), proc, []), "/srv");
+  assert.equal(proc["hrtime"], hrtime);
+  assert.equal(typeof Reflect.get(hrtime, "bigint"), "function");
+  assert.equal(proc["platform"], "darwin");
 });
 
-test("vfs statSync reports UTF-8 byte length for multibyte files", () => {
-  const multibyte = "NextDeploy — 🚀";
-  installNextServerGlobals({
-    vfs: {
-      files: { ".next/meta.json": multibyte },
-      dirs: { "": [".next"], ".next": ["meta.json"] },
-    },
-  });
-  const st = fsShim.statSync("/.next/meta.json");
-  assert.equal(st.size, Buffer.byteLength(multibyte, "utf8"));
-  assert.notEqual(st.size, multibyte.length);
-});
-
-test("http_bridge destroy before headersSent does not leak internal error text", async () => {
-  const { res, responsePromise } = createStreamingServerResponse("GET");
-  res.destroy(new Error("SECRET_DB_PASSWORD_LEAK"));
-  const response = await responsePromise;
-  assert.equal(response.status, 500);
-  const body = await response.text();
-  assert.equal(body, "Internal Server Error");
-  assert.ok(!body.includes("SECRET_DB_PASSWORD_LEAK"));
-});
-
-test("CloudflareCacheHandler bounds L1 cache with LRU eviction and tolerates circular values", async () => {
-  resetLocalCacheForTests();
-  globalThis.__nextdeployEnv = {
-    ASSETS: {
-      get: async () => null,
-      put: async () => {},
-    },
-  };
-  globalThis.__nextdeployWorkerCtx = null;
-
-  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
-  for (let i = 0; i < 270; i++) {
-    await handler.set(`/k/${i}`, { n: i });
+void test("ensureProcessCompat creates a process object when there is none", () => {
+  /** @type {unknown} */
+  const original = Reflect.get(globalThis, "process");
+  try {
+    const p = ensureProcessCompat(null);
+    assert.equal(Reflect.get(globalThis, "process"), p);
+    assert.equal(typeof p["cwd"], "function");
+  } finally {
+    Reflect.set(globalThis, "process", original);
   }
-  // Oldest keys (0..13) were evicted; newest key remains hot in L1.
-  assert.equal(await handler.get("/k/0"), null);
-  const newest = await handler.get("/k/269");
-  assert.equal(newest?.value?.n, 269);
-
-  // Circular value must not throw from set() during R2 JSON serialization.
-  const circular = { name: "loop" };
-  circular.self = circular;
-  await handler.set("/circular", circular);
-  const circHit = await handler.get("/circular");
-  assert.equal(circHit?.value?.name, "loop");
-});
-
-test("dispatchNextServer populates Symbol.for('__cloudflare-context__') per request", async () => {
-  const dbBinding = { prepare: () => "d1" };
-  const env = { DB: dbBinding };
-  const workerCtx = { waitUntil: () => {} };
-  const cf = { country: "US" };
-  const req = new Request("https://hersi.dev/api/blog/comments");
-  Object.defineProperty(req, "cf", { value: cf });
-
-  let seenInside;
-  const res = await dispatchNextServer(req, env, workerCtx, {
-    manifest: { routes: { ssg: {}, isr: {} }, isr: {} },
-    createServer: async () => ({
-      getRequestHandler: () => (_nodeReq, nodeRes) => {
-        seenInside = globalThis[Symbol.for("__cloudflare-context__")];
-        nodeRes.statusCode = 200;
-        nodeRes.setHeader("content-type", "application/json");
-        nodeRes.end(JSON.stringify({ ok: seenInside?.env?.DB === dbBinding }));
-      },
-    }),
-  });
-
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.ok, true);
-  assert.equal(seenInside?.env, env);
-  assert.equal(seenInside?.ctx, workerCtx);
-  assert.equal(seenInside?.cf, cf);
-  assert.equal(globalThis[Symbol.for("__cloudflare-context__")], undefined);
 });

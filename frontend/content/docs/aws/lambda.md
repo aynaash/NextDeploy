@@ -34,7 +34,7 @@ serverless:
   region: us-east-1
   memory_size: 1536       # Megabytes (default: 1024, recommended: 1536)
   timeout: 30             # Execution timeout in seconds (default: 30)
-  runtime: nodejs20.x     # Node.js runtime version
+  runtime: nodejs26.x     # Node.js runtime version (default; older versions warn on deploy)
   handler: server.handler # Exported bridge handler
   warmer: true            # Enables EventBridge warmer ping every 5 minutes
 ```

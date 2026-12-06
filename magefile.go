@@ -14,12 +14,14 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -506,9 +508,10 @@ func SecurityScan() error {
 // Test is an alias for TestUnit.
 func Test() error { return TestUnit() }
 
-// TestUnit runs unit tests (skips integration build tag).
+// TestUnit runs the Go unit tests (skips integration build tag). The JS
+// runtime tests, bridge.test.js included, run in `mage jsCheck` and CI's
+// "JS Runtime" job on the pinned Node.
 func TestUnit() error {
-	mg.Deps(TestBridge)
 	pkgs, err := testPkgs()
 	if err != nil {
 		return err
@@ -518,10 +521,144 @@ func TestUnit() error {
 	return sh.RunV("go", args...)
 }
 
-// TestBridge runs the Node.js bridge.js runtime tests.
+// TestBridge runs the Lambda bridge.js tests on the Node version in .nvmrc.
 func TestBridge() error {
 	fmt.Println("Running bridge.js tests...")
-	return sh.RunWithV(nil, "bash", "-c", "cd internal/packaging/runtime && node --test bridge.test.js")
+
+	node, prefix, err := pinnedNode()
+	if err != nil {
+		return err
+	}
+
+	return runV(node, slices.Concat(prefix, []string{"--test", "internal/packaging/runtime/bridge.test.js"}))
+}
+
+// JS runtime targets: tests, coverage and kumo suites on the pinned Node.
+
+// nodeBin is the Node executable name on PATH.
+const nodeBin = "node"
+
+// npmRun is the npm subcommand that runs a package.json script.
+const npmRun = "run"
+
+// errJSChecks reports that one or more `mage jsCheck` steps failed.
+var errJSChecks = errors.New("JS checks failed")
+
+// runV runs a command with output shown and wraps its error with the command.
+func runV(cmd string, args []string) error {
+	err := sh.RunV(cmd, args...)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", cmd, strings.Join(args, " "), err)
+	}
+
+	return nil
+}
+
+// pinnedNode returns how to run the Node version in .nvmrc: plain `node` when
+// that is what PATH has, else `npx -y node@<version>`, which fetches the
+// exact version once. CI's "JS Runtime" job uses the same .nvmrc, so local
+// runs and CI agree (lesson 7 of md/learning/js-strict-zero/KICKOFF.md).
+func pinnedNode() (cmd string, prefix []string, err error) {
+	data, err := os.ReadFile(".nvmrc")
+	if err != nil {
+		return "", nil, fmt.Errorf("read .nvmrc: %w", err)
+	}
+
+	want := strings.TrimSpace(string(data))
+
+	have, err := sh.Output(nodeBin, "--version")
+	if err == nil && strings.TrimPrefix(strings.TrimSpace(have), "v") == want {
+		return nodeBin, nil, nil
+	}
+
+	fmt.Printf("==> node on PATH is %q, .nvmrc wants %s: using npx -y node@%s\n", strings.TrimSpace(have), want, want)
+
+	return "npx", []string{"-y", "node@" + want}, nil
+}
+
+// pinnedNpm returns how to run npm under the pinned Node: npm's own CLI script
+// run by that Node, so every npm script and its children see the same version.
+func pinnedNpm() (cmd string, prefix []string, err error) {
+	node, nodePrefix, err := pinnedNode()
+	if err != nil {
+		return "", nil, err
+	}
+
+	if node == nodeBin {
+		return "npm", nil, nil
+	}
+
+	npmPath, err := exec.LookPath("npm")
+	if err != nil {
+		return "", nil, fmt.Errorf("npm not found on PATH: %w", err)
+	}
+
+	return node, slices.Concat(nodePrefix, []string{npmPath}), nil
+}
+
+// JSCheck runs the steps of CI's "JS Runtime" job, in the same order and on
+// the same Node: npm ci, lint, typecheck, lint/type ratchet, unit tests,
+// workerd tests, coverage ratchet, then the kumo suites (testKumo). Every step
+// runs even if an earlier one fails, and all failures are reported at the end.
+// Usage: mage jsCheck.
+func JSCheck() error {
+	npm, prefix, err := pinnedNpm()
+	if err != nil {
+		return err
+	}
+
+	// npm ci and npm test are npm commands; the rest are package.json scripts.
+	steps := []string{"ci", "lint", "typecheck", "ratchet", "test", "test:workerd", "coverage:ratchet"}
+
+	var failed []string
+
+	for _, step := range steps {
+		args := []string{step}
+		if step != "ci" && step != "test" {
+			args = []string{npmRun, step}
+		}
+
+		name := "npm " + strings.Join(args, " ")
+		fmt.Println("==> " + name)
+
+		stepErr := runV(npm, slices.Concat(prefix, args))
+		if stepErr != nil {
+			failed = append(failed, name)
+		}
+	}
+
+	fmt.Println("==> mage testKumo")
+
+	kumoErr := TestKumo()
+	if kumoErr != nil {
+		failed = append(failed, "mage testKumo")
+	}
+
+	if len(failed) > 0 {
+		return fmt.Errorf("%w: %s", errJSChecks, strings.Join(failed, ", "))
+	}
+
+	fmt.Println("==> JS checks passed")
+
+	return nil
+}
+
+// TestKumo starts kumo (a local AWS emulator, github.com/sivchari/kumo) once,
+// runs the Go tests tagged `kumo` and the JS *.kumo.test.* suites against it,
+// and always stops it. With KUMO_ENDPOINT already set (CI's service container)
+// it uses that kumo instead. Go kumo tests must have "Kumo" in their name.
+// Usage: mage testKumo.
+func TestKumo() error {
+	node, prefix, err := pinnedNode()
+	if err != nil {
+		return err
+	}
+
+	return runV(node, slices.Concat(prefix, []string{
+		"tools/kumo/kumo.mjs",
+		"--", "go", "test", "-tags=kumo", "-count=1", "-run", "Kumo", "./cli/...", "./internal/...",
+		"--", nodeBin, "tools/jstest/jstest.mjs", "kumo",
+	}))
 }
 
 // EvalSelfcheck checks every agent-eval scenario fails as written and passes

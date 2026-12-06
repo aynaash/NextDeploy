@@ -1,3 +1,4 @@
+// @ts-check
 // Worker request driver for NextDeploy's `nextserver` engine.
 //
 // Runs Next.js's own NextNodeServer inside Cloudflare Workers while keeping
@@ -11,7 +12,7 @@
 //   5. Root public/* fallback from R2 on 404 (e.g. /robots.txt, /favicon.ico)
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { serveStaticFromR2, serveSSGFromR2, serveISRFromR2, serveRootPublicFromR2 } from "../serve.mjs";
+import { serveStaticFromR2, serveSSGFromR2, serveRootPublicFromR2 } from "../serve.mjs";
 import { handleImageRequest } from "../image.mjs";
 import { serverError } from "../errors.mjs";
 import { runWithCloudflareContext } from "../context.mjs";
@@ -19,9 +20,77 @@ import { invokeNodeHandler } from "./http_bridge.mjs";
 import { CloudflareCacheHandler } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 
+/** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
+/** @typedef {import("./vfs_fs_shim.mjs").VirtualFS} VirtualFS */
+
+/**
+ * The NextNodeServer surface the driver uses.
+ *
+ * @typedef {{ prepare?: (() => unknown) | undefined, getRequestHandler: () => NodeRequestHandler }} NextServerLike
+ */
+
+/** @typedef {(opts: { CacheHandler: typeof CloudflareCacheHandler }) => Promise<NextServerLike>} CreateServer */
+
+/**
+ * The generated entry's manifest.json: what serve.mjs / image.mjs read, plus
+ * the basePath and ISR tag map the driver routes on.
+ *
+ * @typedef {import("../image.mjs").ImageManifest & {
+ *   basePath?: string,
+ *   isr?: { pathTags?: Record<string, unknown> },
+ * }} DriverManifest
+ */
+
+/** @typedef {import("../context.mjs").WorkerCtx} WorkerContext */
+
+/** @typedef {(request: Request, env: Record<string, unknown>, ctx: WorkerContext | null | undefined, protection: unknown) => Promise<Response | null | undefined>} GuardFn */
+
+/**
+ * @typedef {object} DispatchOptions
+ * @property {DriverManifest} manifest
+ * @property {GuardFn | undefined} [guard]
+ * @property {unknown} [protection]
+ * @property {CreateServer} createServer
+ * @property {boolean | undefined} [internalTrigger] cron / queue requests skip the guard
+ */
+
+/**
+ * @type {typeof globalThis & {
+ *   __nextdeployVFS?: VirtualFS | undefined,
+ *   __nextdeployLoadModule?: ((spec: string) => unknown) | undefined,
+ *   __nextdeployLoadBuiltin?: ((spec: unknown) => unknown) | undefined,
+ *   __nextdeployAssetVersion?: string | undefined,
+ *   __nextdeployCacheHandler?: typeof CloudflareCacheHandler | undefined,
+ *   __nextdeployEnv?: Record<string, unknown> | undefined,
+ *   __nextdeployWorkerCtx?: WorkerContext | null | undefined,
+ *   __nextdeployWorkerCtxALS?: AsyncLocalStorage<WorkerContext | null> | undefined,
+ * }}
+ */
+const g = globalThis;
+
+/**
+ * The NextNodeServer request handler, created once per isolate on the first
+ * request that needs it (never at module scope: workerd forbids I/O there).
+ *
+ * @type {Promise<NodeRequestHandler> | null}
+ */
 let cachedHandlerPromise = null;
+/** @type {AsyncLocalStorage<WorkerContext | null>} */
 const workerCtxALS = new AsyncLocalStorage();
 
+/**
+ * @param {unknown} v
+ * @returns {v is Record<string, unknown>}
+ */
+function isRecord(v) {
+  return typeof v === "object" && v !== null;
+}
+
+/**
+ * @param {Record<string, unknown>} proc
+ * @param {string} key
+ * @param {unknown} value
+ */
 function setProcessProp(proc, key, value) {
   try {
     proc[key] = value;
@@ -38,22 +107,53 @@ function setProcessProp(proc, key, value) {
   }
 }
 
+/** @returns {number} milliseconds from a monotonic-ish clock */
+function nowMs() {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function hrtimeBigint() {
+  return BigInt(Math.floor(nowMs() * 1e6));
+}
+
+/**
+ * @param {Record<string, unknown>} p
+ * @param {string} method
+ */
+function callReturnsType(p, method) {
+  const fn = p[method];
+  if (typeof fn !== "function") return undefined;
+  try {
+    /** @type {unknown} */
+    const out = Reflect.apply(fn, p, []);
+    return typeof out;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Polyfill Node `process` properties that Cloudflare `workerd`'s
  * `nodejs_compat_v2` omits or leaves as throwing unenv stubs (such as
  * `process.listeners`, `process.on`, `process.cwd`, `process.uptime`,
  * `process.hrtime`, `process.stdout`, `process.stderr`).
+ *
+ * @param {unknown} [proc]
+ * @returns {Record<string, unknown>}
  */
 export function ensureProcessCompat(proc = globalThis.process) {
-  let p = proc;
-  if (!p || typeof p !== "object") {
+  /** @type {Record<string, unknown>} */
+  let p;
+  if (isRecord(proc)) {
+    p = proc;
+  } else {
     p = { env: {} };
-    globalThis.process = p;
+    Reflect.set(globalThis, "process", p);
   }
-  if (!p.env || typeof p.env !== "object") {
+  if (!isRecord(p["env"])) {
     setProcessProp(p, "env", {});
   }
-  if (typeof p.listeners !== "function") {
+  if (typeof p["listeners"] !== "function") {
     setProcessProp(p, "listeners", () => []);
   }
   const chainMethods = [
@@ -71,42 +171,31 @@ export function ensureProcessCompat(proc = globalThis.process) {
       setProcessProp(p, m, () => p);
     }
   }
-  if (typeof p.emit !== "function") {
+  if (typeof p["emit"] !== "function") {
     setProcessProp(p, "emit", () => false);
   }
-  if (typeof p.emitWarning !== "function") {
-    setProcessProp(p, "emitWarning", () => {});
+  if (typeof p["emitWarning"] !== "function") {
+    setProcessProp(p, "emitWarning", () => undefined);
   }
-  let cwdOk = false;
-  if (typeof p.cwd === "function") {
-    try {
-      cwdOk = typeof p.cwd() === "string";
-    } catch {
-      cwdOk = false;
-    }
-  }
-  if (!cwdOk) {
+  if (callReturnsType(p, "cwd") !== "string") {
     setProcessProp(p, "cwd", () => "/");
   }
-  let uptimeOk = false;
-  if (typeof p.uptime === "function") {
-    try {
-      uptimeOk = typeof p.uptime() === "number";
-    } catch {
-      uptimeOk = false;
-    }
-  }
-  if (!uptimeOk) {
+  if (callReturnsType(p, "uptime") !== "number") {
     setProcessProp(p, "uptime", () => 0);
   }
-  if (typeof p.hrtime !== "function") {
+  const existingHrtime = p["hrtime"];
+  if (typeof existingHrtime !== "function") {
+    /**
+     * @param {unknown} [prev]
+     * @returns {[number, number]}
+     */
     const hrtime = (prev) => {
-      const ms = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const ms = nowMs();
       const sec = Math.floor(ms / 1000);
       const ns = Math.floor((ms % 1000) * 1e6);
       if (Array.isArray(prev)) {
-        let dSec = sec - prev[0];
-        let dNs = ns - prev[1];
+        let dSec = sec - Number(prev[0]);
+        let dNs = ns - Number(prev[1]);
         if (dNs < 0) {
           dSec -= 1;
           dNs += 1e9;
@@ -115,37 +204,28 @@ export function ensureProcessCompat(proc = globalThis.process) {
       }
       return [sec, ns];
     };
-    hrtime.bigint = () => {
-      const ms = typeof performance !== "undefined" ? performance.now() : Date.now();
-      return BigInt(Math.floor(ms * 1e6));
-    };
+    hrtime.bigint = hrtimeBigint;
     setProcessProp(p, "hrtime", hrtime);
-  } else if (typeof p.hrtime.bigint !== "function") {
-    try {
-      p.hrtime.bigint = () => {
-        const ms = typeof performance !== "undefined" ? performance.now() : Date.now();
-        return BigInt(Math.floor(ms * 1e6));
-      };
-    } catch {
-      // Non-extensible
-    }
+  } else if (!("bigint" in existingHrtime) || typeof existingHrtime.bigint !== "function") {
+    // Fails quietly (returns false) when hrtime is non-extensible.
+    Reflect.set(existingHrtime, "bigint", hrtimeBigint);
   }
-  if (!p.stdout) {
+  if (!p["stdout"]) {
     setProcessProp(p, "stdout", { isTTY: false, write: () => true });
   }
-  if (!p.stderr) {
+  if (!p["stderr"]) {
     setProcessProp(p, "stderr", { isTTY: false, write: () => true });
   }
-  if (!Array.isArray(p.argv)) {
+  if (!Array.isArray(p["argv"])) {
     setProcessProp(p, "argv", ["node"]);
   }
-  if (!p.versions || typeof p.versions !== "object") {
+  if (!isRecord(p["versions"])) {
     setProcessProp(p, "versions", { node: "22.0.0" });
   }
-  if (typeof p.version !== "string") {
+  if (typeof p["version"] !== "string") {
     setProcessProp(p, "version", "v22.0.0");
   }
-  if (typeof p.platform !== "string") {
+  if (typeof p["platform"] !== "string") {
     setProcessProp(p, "platform", "linux");
   }
   return p;
@@ -154,30 +234,39 @@ export function ensureProcessCompat(proc = globalThis.process) {
 /**
  * Install the build-time Virtual Filesystem and static server-chunk loader on
  * globalThis before NextNodeServer boots.
+ *
+ * @param {{
+ *   vfs?: VirtualFS | null | undefined,
+ *   loadServerModule?: ((spec: string) => unknown) | null | undefined,
+ *   assetVersion?: string | null | undefined,
+ * }} options
  */
 export function installNextServerGlobals({ vfs, loadServerModule, assetVersion }) {
   ensureProcessCompat();
-  globalThis.__nextdeployVFS = vfs || { files: {}, dirs: {} };
-  globalThis.__nextdeployLoadModule = loadServerModule || (() => undefined);
-  globalThis.__nextdeployLoadBuiltin = loadBuiltinModule;
-  globalThis.__nextdeployAssetVersion = assetVersion || "";
-  globalThis.__nextdeployCacheHandler = CloudflareCacheHandler;
-  // Next.js 15/16 reads Symbol.for("@next/cache-handlers") across module
-  // boundaries when creating per-route IncrementalCache instances and
-  // Next.js 16 `"use cache"` remote/default handlers; registering
-  // CloudflareCacheHandler here prevents silent fallback to FileSystemCache.
+  g.__nextdeployVFS = vfs ?? { files: {}, dirs: {} };
+  g.__nextdeployLoadModule = loadServerModule ?? (() => undefined);
+  g.__nextdeployLoadBuiltin = loadBuiltinModule;
+  g.__nextdeployAssetVersion = assetVersion ?? "";
+  g.__nextdeployCacheHandler = CloudflareCacheHandler;
+  // IncrementalCache (ISR, fetch cache) reads `FetchCache` from
+  // Symbol.for("@next/cache-handlers") when no cacheHandler is configured, so
+  // every per-route IncrementalCache uses CloudflareCacheHandler instead of
+  // FileSystemCache. Next's "use cache" handlers read `DefaultCache` /
+  // `RemoteCache` (a different interface), not the `Default` / `Remote` keys
+  // set here, which Next 16 ignores.
   const cacheHandlersSym = Symbol.for("@next/cache-handlers");
-  const existing = globalThis[cacheHandlersSym];
-  if (!existing || typeof existing !== "object") {
-    globalThis[cacheHandlersSym] = {
+  /** @type {unknown} */
+  const existing = Reflect.get(globalThis, cacheHandlersSym);
+  if (!isRecord(existing)) {
+    Reflect.set(globalThis, cacheHandlersSym, {
       FetchCache: CloudflareCacheHandler,
       Default: CloudflareCacheHandler,
       Remote: CloudflareCacheHandler,
-    };
+    });
   } else {
-    if (!existing.FetchCache) existing.FetchCache = CloudflareCacheHandler;
-    if (!existing.Default) existing.Default = CloudflareCacheHandler;
-    if (!existing.Remote) existing.Remote = CloudflareCacheHandler;
+    existing["FetchCache"] ??= CloudflareCacheHandler;
+    existing["Default"] ??= CloudflareCacheHandler;
+    existing["Remote"] ??= CloudflareCacheHandler;
   }
 }
 
@@ -188,39 +277,62 @@ export function resetNextServerHandlerForTests() {
   cachedHandlerPromise = null;
 }
 
-async function getOrCreateRequestHandler(createServer) {
-  if (!cachedHandlerPromise) {
-    cachedHandlerPromise = (async () => {
-      const server = await createServer({ CacheHandler: CloudflareCacheHandler });
-      if (typeof server.prepare === "function") {
-        await server.prepare();
-      }
-      return server.getRequestHandler();
-    })().catch((err) => {
-      cachedHandlerPromise = null;
-      throw err;
-    });
-  }
+/**
+ * @param {CreateServer} createServer
+ * @returns {Promise<NodeRequestHandler>}
+ */
+function getOrCreateRequestHandler(createServer) {
+  cachedHandlerPromise ??= (async () => {
+    const server = await createServer({ CacheHandler: CloudflareCacheHandler });
+    if (typeof server.prepare === "function") {
+      await server.prepare();
+    }
+    return server.getRequestHandler();
+  })().catch((/** @type {unknown} */ err) => {
+    // A failed boot is retried by the next request instead of cached.
+    cachedHandlerPromise = null;
+    throw err;
+  });
   return cachedHandlerPromise;
 }
 
+/**
+ * Next-compiled code reads configuration from process.env; Workers deliver
+ * vars and secrets as the `env` argument instead.
+ *
+ * @param {Record<string, unknown> | null | undefined} env
+ */
 function pushEnvIntoProcess(env) {
-  if (typeof globalThis.process === "undefined") {
-    globalThis.process = { env: {} };
-  }
-  if (!globalThis.process.env) {
-    globalThis.process.env = {};
-  }
-  globalThis.process.env.NODE_ENV = "production";
+  const proc = ensureProcessEnv();
+  proc["NODE_ENV"] = "production";
   if (!env) return;
   for (const key of Object.keys(env)) {
     const val = env[key];
     if (typeof val === "string") {
-      globalThis.process.env[key] = val;
+      proc[key] = val;
     }
   }
 }
 
+/** @returns {Record<string, unknown>} process.env, created when missing */
+function ensureProcessEnv() {
+  /** @type {unknown} */
+  let proc = Reflect.get(globalThis, "process");
+  if (!isRecord(proc)) {
+    proc = { env: {} };
+    Reflect.set(globalThis, "process", proc);
+  }
+  const procRecord = /** @type {Record<string, unknown>} */ (proc);
+  if (!isRecord(procRecord["env"])) {
+    procRecord["env"] = {};
+  }
+  return /** @type {Record<string, unknown>} */ (procRecord["env"]);
+}
+
+/**
+ * @param {string} pathname
+ * @param {string | undefined} basePath
+ */
 function stripBasePath(pathname, basePath) {
   if (!basePath) return pathname;
   if (pathname === basePath) return "/";
@@ -232,27 +344,24 @@ function stripBasePath(pathname, basePath) {
  * Main fetch dispatcher for the `nextserver` Worker engine.
  *
  * @param {Request} request
- * @param {Record<string, any>} env
- * @param {{ waitUntil?: (p: Promise<any>) => void }} ctx
- * @param {{
- *   manifest: any,
- *   guard?: Function,
- *   protection?: any,
- *   createServer: (opts: { CacheHandler: any }) => Promise<{ prepare?: Function, getRequestHandler: Function }>,
- * }} opts
+ * @param {Record<string, unknown>} env
+ * @param {WorkerContext | null | undefined} ctx
+ * @param {DispatchOptions} opts
+ * @returns {Promise<Response>}
  */
 export async function dispatchNextServer(request, env, ctx, opts) {
   const { manifest, guard, protection, createServer } = opts;
 
-  globalThis.__nextdeployEnv = env;
-  globalThis.__nextdeployWorkerCtx = ctx || null;
-  globalThis.__nextdeployWorkerCtxALS = workerCtxALS;
-  globalThis.__nextdeployAssetVersion = manifest?.assetVersion || "";
+  g.__nextdeployEnv = env;
+  g.__nextdeployWorkerCtx = ctx ?? null;
+  g.__nextdeployWorkerCtxALS = workerCtxALS;
+  g.__nextdeployAssetVersion = manifest.assetVersion ?? "";
   pushEnvIntoProcess(env);
 
+  /** @returns {Promise<Response>} */
   const run = async () => {
     const url = new URL(request.url);
-    const pathname = stripBasePath(url.pathname, manifest?.basePath);
+    const pathname = stripBasePath(url.pathname, manifest.basePath);
 
     try {
       // 1. Edge protection runs ahead of everything (IP / rate-limit / auth),
@@ -263,7 +372,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       }
 
       // 2. /_next/image handled natively at the edge (R2 + IMAGES / cf.image / Wasm).
-      if (pathname === "/_next/image" || pathname.startsWith("/_next/image?")) {
+      if (pathname === "/_next/image") {
         return await handleImageRequest(request, env, manifest);
       }
 
@@ -278,12 +387,11 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       //     CloudflareCacheHandler so on-demand revalidatePath / revalidateTag
       //     and stale-while-revalidate regeneration are never bypassed.
       const isRSCFlightReq = request.headers.has("rsc") || url.searchParams.has("_rsc");
-      const isISRRoute = Boolean(manifest?.routes?.isr?.[pathname]);
-      const hasISRTags =
-        Array.isArray(manifest?.isr?.pathTags?.[pathname]) &&
-        manifest.isr.pathTags[pathname].length > 0;
-      if (request.method === "GET" && env?.ASSETS && !isRSCFlightReq && !isISRRoute && !hasISRTags) {
-        const ssgTarget = manifest?.routes?.ssg?.[pathname];
+      const isISRRoute = Boolean(manifest.routes?.isr?.[pathname]);
+      const pathTags = manifest.isr?.pathTags?.[pathname];
+      const hasISRTags = Array.isArray(pathTags) && pathTags.length > 0;
+      if (request.method === "GET" && env["ASSETS"] && !isRSCFlightReq && !isISRRoute && !hasISRTags) {
+        const ssgTarget = manifest.routes?.ssg?.[pathname];
         if (ssgTarget) {
           const ssgRes = await serveSSGFromR2(env, ssgTarget, manifest);
           if (ssgRes) return ssgRes;
@@ -308,8 +416,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
     }
   };
 
-  return runWithCloudflareContext(
-    { env, ctx: ctx || undefined, cf: request?.cf },
-    () => workerCtxALS.run(ctx || null, run),
+  return await runWithCloudflareContext({ env, ctx: ctx ?? undefined, cf: request.cf }, () =>
+    workerCtxALS.run(ctx ?? null, run),
   );
 }

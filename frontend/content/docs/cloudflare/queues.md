@@ -34,9 +34,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
     resources:
       queues:
         - name: transactional-emails

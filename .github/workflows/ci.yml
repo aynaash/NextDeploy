@@ -48,7 +48,7 @@ jobs:
           cache-dependency-path: go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install docs tooling
@@ -130,6 +130,72 @@ jobs:
           name: coverage
           path: coverage.out
           retention-days: 7
+
+  js-runtime:
+    # The JS runtimes embedded in the Go binary: the Worker runtime
+    # (shared/nextcompile/runtime_src, run in workerd) and the Lambda bridge
+    # (internal/packaging/runtime/bridge.js). Same steps as `mage jsCheck`.
+    # Every step after `npm ci` runs even if an earlier one fails, so a PR
+    # sees all results at once.
+    name: JS Runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      kumo:
+        # Local AWS emulator (github.com/sivchari/kumo) for the Go tests tagged
+        # `kumo` and the *.kumo.test.* suites. No auth, in memory. Pinned by
+        # digest; bump tag and digest together.
+        image: ghcr.io/sivchari/kumo:0.33.1@sha256:7b15ae8b6e4b0d33244a289592087991d79cd90ae880e30318bc8511ec19e86c
+        ports:
+          - 4566:4566
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Install mage
+        run: go install github.com/magefile/mage@latest
+      - name: Install JS tooling
+        id: install
+        run: npm ci
+      - name: Lint (eslint, zero warnings)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run lint
+      - name: Type-check (tsc strict)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+      - name: Lint and type ratchet
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run ratchet
+      - name: Unit tests (Node, runtime_src + bridge + tools)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+      - name: workerd tests (2026-12-01 and 2025-09-01 + nodejs_compat)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:workerd
+      - name: Coverage ratchet (no file may drop; new runtime files need tests)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run coverage:ratchet
+      - name: kumo suites (Go -tags=kumo and JS *.kumo.test.*)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          KUMO_ENDPOINT: http://localhost:4566
+        run: mage testKumo
+      - name: Upload JS coverage
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: js-coverage
+          path: coverage/js-lcov.info
+          retention-days: 7
+          if-no-files-found: ignore
 
   lint:
     name: Lint
