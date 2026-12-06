@@ -109,10 +109,12 @@ export default function RoutesMatrixClient() {
         method: spec.probeMethod,
         redirect: spec.probeRedirect ?? "follow",
         cache: "no-store",
-        headers:
-          spec.probeMethod === "POST" && spec.probeBody
+        headers: {
+          ...(spec.probeMethod === "POST" && spec.probeBody
             ? { "Content-Type": "application/json" }
-            : undefined,
+            : {}),
+          ...spec.probeHeaders,
+        },
         body: spec.probeBody,
       });
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
@@ -120,13 +122,21 @@ export default function RoutesMatrixClient() {
       const status: number | "REDIRECT" = isOpaqueRedirect
         ? "REDIRECT"
         : res.status;
-      const ok = isOpaqueRedirect
+      const statusOk = isOpaqueRedirect
         ? spec.expectedStatus.some((s) => s >= 300 && s < 400)
         : spec.expectedStatus.includes(res.status);
+      let ok = statusOk;
 
       let snippet = "";
       if (isOpaqueRedirect) {
         snippet = "Edge/server redirect intercepted (redirect: manual)";
+      } else if (spec.probeExpectBody) {
+        const text = await res.text();
+        const found = text.includes(spec.probeExpectBody);
+        ok = statusOk && found;
+        snippet = found
+          ? `Found "${spec.probeExpectBody}" in the response`
+          : `Missing "${spec.probeExpectBody}": ${text.replace(/\s+/g, " ").slice(0, 100)}`;
       } else if (spec.id === "api-stream") {
         const text = await res.text();
         snippet = text.split("\n").slice(0, 2).join(" ");

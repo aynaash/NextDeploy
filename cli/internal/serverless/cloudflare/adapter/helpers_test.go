@@ -147,3 +147,21 @@ func writeTestFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// writeFakeRouterServer writes node_modules/next/dist/server/lib/router-server.js
+// for a fixture whose fake NextNodeServer lives in next-server.js. Like the
+// real router-server, initialize() reads the config from
+// __NEXT_PRIVATE_STANDALONE_CONFIG and builds NextNodeServer from it.
+func writeFakeRouterServer(t *testing.T, root string) {
+	t.Helper()
+
+	writeTestFile(t, filepath.Join(root, "node_modules", "next", "dist", "server", "lib", "router-server.js"), `
+const NextNodeServer = require("../next-server.js");
+exports.initialize = async function initialize(opts) {
+  const conf = JSON.parse(process.env.__NEXT_PRIVATE_STANDALONE_CONFIG || "{}");
+  const server = new NextNodeServer({ dir: opts.dir, dev: opts.dev, conf, minimalMode: opts.minimalMode });
+  if (typeof server.prepare === "function") await server.prepare();
+  return { requestHandler: server.getRequestHandler() };
+};
+`)
+}

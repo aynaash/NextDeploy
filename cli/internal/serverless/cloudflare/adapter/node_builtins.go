@@ -27,7 +27,11 @@ const (
 
 	// esbuild namespaces for built-ins bridged to workerd and for stubs.
 	nodeNativeNamespace = "node-native"
-	nodeStubNamespace   = "node-stub"
+	// nodeNativeRequireNamespace holds the CommonJS wrapper require() callers
+	// get; it requires the ESM bridge through nodeNativeESMPrefix.
+	nodeNativeRequireNamespace = "node-native-require"
+	nodeNativeESMPrefix        = "nd-native-esm:"
+	nodeStubNamespace          = "node-stub"
 )
 
 // isNativeNodeModule reports whether workerd implements specifier natively
@@ -128,7 +132,7 @@ func (r *builtinResolver) resolve(path, importer string, kind api.ResolveKind) a
 
 		prefixed := nodePrefix + specifier
 		if isRequire {
-			return api.OnResolveResult{Path: prefixed, Namespace: nodeNativeNamespace}
+			return api.OnResolveResult{Path: prefixed, Namespace: nodeNativeRequireNamespace}
 		}
 
 		return api.OnResolveResult{Path: prefixed, External: true}
@@ -160,8 +164,14 @@ func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativ
 	onResolve := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
 		return resolver.resolve(args.Path, args.Importer, args.Kind)
 	})
+	onResolveESMBridge := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
+		return api.OnResolveResult{Path: strings.TrimPrefix(args.Path, nodeNativeESMPrefix), Namespace: nodeNativeNamespace}
+	})
 	onLoadNative := loadCallback(func(args api.OnLoadArgs) api.OnLoadResult {
 		return jsLoadResult(fmt.Sprintf(nodeNativeBridgeJS, args.Path, args.Path), "")
+	})
+	onLoadNativeRequire := loadCallback(func(args api.OnLoadArgs) api.OnLoadResult {
+		return jsLoadResult(fmt.Sprintf(nodeNativeRequireJS, nodeNativeESMPrefix+args.Path), "")
 	})
 	onLoadStub := loadCallback(func(api.OnLoadArgs) api.OnLoadResult {
 		return jsLoadResult(nodeStubJS, "")
@@ -171,7 +181,9 @@ func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativ
 		Name: "node-builtins",
 		Setup: func(build api.PluginBuild) {
 			build.OnResolve(api.OnResolveOptions{Filter: `^(node:|[a-z0-9_/-]+$)`}, onResolve)
+			build.OnResolve(api.OnResolveOptions{Filter: "^" + nodeNativeESMPrefix}, onResolveESMBridge)
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: nodeNativeNamespace}, onLoadNative)
+			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: nodeNativeRequireNamespace}, onLoadNativeRequire)
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: nodeStubNamespace}, onLoadStub)
 		},
 	}

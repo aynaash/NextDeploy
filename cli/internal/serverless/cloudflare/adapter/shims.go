@@ -83,6 +83,57 @@ function addHookAliases(aliases = []) {
 module.exports = { addHookAliases, defaultOverrides, hookPropertyMap };
 `
 
+// configTSRequireHookShimJS replaces next/dist/build/next-config-ts/require-hook.js,
+// which reads require.extensions at load time (undefined in workerd). It only
+// serves next.config.ts transpilation, which never runs on Workers: the config
+// arrives pre-resolved in __NEXT_PRIVATE_STANDALONE_CONFIG.
+const configTSRequireHookShimJS = `
+function unsupported() {
+  throw new Error("next.config.ts transpilation is not available on Cloudflare Workers");
+}
+module.exports = { registerHook: unsupported, deregisterHook: unsupported, requireFromString: unsupported };
+`
+
+// serveStaticShimJS replaces next/dist/server/serve-static.js. The original
+// loads Next's compiled send, whose depd dependency calls new Function at load
+// time (eval is forbidden in workerd). router-server only uses serveStatic for
+// public/ and .next/static files on disk; the Worker serves those from
+// ASSETS/R2 before Next runs and the VFS holds none, so serveStatic reports
+// ENOENT and router-server falls through. getContentType/getExtension keep
+// working from a fixed table (image-optimizer's fallback path uses them).
+const serveStaticShimJS = `
+const types = {
+  avif: "image/avif", bmp: "image/bmp", css: "text/css", csv: "text/csv", gif: "image/gif",
+  heic: "image/heic", htm: "text/html", html: "text/html", icns: "image/x-icns", ico: "image/x-icon",
+  jpeg: "image/jpeg", jpg: "image/jpeg", js: "application/javascript", json: "application/json",
+  jxl: "image/jxl", map: "application/json", mjs: "application/javascript", mp3: "audio/mpeg",
+  mp4: "video/mp4", otf: "font/otf", pdf: "application/pdf", png: "image/png", svg: "image/svg+xml",
+  tif: "image/tiff", tiff: "image/tiff", ttf: "font/ttf", txt: "text/plain", wasm: "application/wasm",
+  webm: "video/webm", webmanifest: "application/manifest+json", webp: "image/webp", woff: "font/woff",
+  woff2: "font/woff2", xml: "application/xml",
+};
+const extensions = {};
+for (const [ext, type] of Object.entries(types)) {
+  if (!(type in extensions)) extensions[type] = ext;
+}
+// Preferred extensions where a type has several, as send's mime answers.
+extensions["image/jpeg"] = "jpeg";
+extensions["text/html"] = "html";
+extensions["image/tiff"] = "tiff";
+function getContentType(extWithoutDot) {
+  return types[String(extWithoutDot).toLowerCase()] || null;
+}
+function getExtension(contentType) {
+  return extensions[String(contentType).split(";")[0].trim().toLowerCase()] || null;
+}
+function serveStatic() {
+  const err = new Error("No static file serving from the Worker VFS");
+  err.code = "ENOENT";
+  return Promise.reject(err);
+}
+module.exports = { getContentType, getExtension, serveStatic };
+`
+
 // nodeEnvironmentShimJS replaces next/dist/server/node-environment.js and
 // keeps only the AsyncLocalStorage baseline that is safe in workerd.
 const nodeEnvironmentShimJS = `
@@ -236,6 +287,16 @@ const stub = new Proxy(function() {}, {
 module.exports = stub;
 `
 
-// nodeNativeBridgeJS re-exports a workerd-native `node:*` module for
-// require() callers. %q is the prefixed specifier.
+// nodeNativeBridgeJS re-exports a workerd-native `node:*` module as ESM.
+// %q is the prefixed specifier.
 const nodeNativeBridgeJS = "import * as mod from %q;\nexport default (mod.default ?? mod);\nexport * from %q;\n"
+
+// nodeNativeRequireJS is what require("<builtin>") returns. A CommonJS require
+// of an ESM bridge yields its namespace object, but Node returns the module's
+// own export: require("stream") IS the Stream class, require("events") IS
+// EventEmitter. Code that subclasses them (util.inherits(X, require("stream")),
+// as Next's compiled send does) breaks on a namespace, so a function default
+// is returned as itself. Object-shaped modules (util, path) keep the namespace.
+// %q is the ESM bridge specifier (nodeNativeESMPrefix + "node:<mod>").
+const nodeNativeRequireJS = "const ns = require(%q);\n" +
+	"module.exports = typeof ns.default === \"function\" ? ns.default : ns;\n"

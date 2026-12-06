@@ -30,6 +30,9 @@ func TestShimSourcesArePinned(t *testing.T) {
 		{name: "fastSetImmediateShimJS", value: fastSetImmediateShimJS, sha256: "85ee953f68e2aaf644b1dc92619ab426e48b7b42ef344ffe8386fa9970fdb6b4"},
 		{name: "nodeStubJS", value: nodeStubJS, sha256: "e8880f9ed2f63fe2ec4f8d50ef08fec8f40bb9b0e27a8233cbf734c4eb951142"},
 		{name: "nodeNativeBridgeJS", value: nodeNativeBridgeJS, sha256: "5917ea46dc533a01cb291067d5ec79c5ac36eb93c015bea07583f98e5cbdff5c"},
+		{name: "nodeNativeRequireJS", value: nodeNativeRequireJS, sha256: "356ed58959b00e650b5ef855db0d3476864289f420efedf9fa1408c2ace7e601"},
+		{name: "configTSRequireHookShimJS", value: configTSRequireHookShimJS, sha256: "f1b9eaf6ff8b5499a6631c225406cac56f24496888362aaa14cc3eb963f451f6"},
+		{name: "serveStaticShimJS", value: serveStaticShimJS, sha256: "64963a3d80193cb1f77a5c9b0823bc8a2474525aaae9b1ce7950a0a9e66cf393"},
 		{name: "trimFilter", value: trimFilter, sha256: "f9af621721c7a47e6e3899b82ed6a0d0b78ea1a96c099ff20560d208ce8c9ea2"},
 	}
 	for _, testCase := range cases {

@@ -22,6 +22,12 @@ const (
 		`next/dist/compiled/next-server/.*\.runtime\.dev\.js|next/dist/telemetry/.*|next/dist/trace/.*|` +
 		`next/dist/build/.*)$`
 
+	// routerDevOnlyFilter matches the dev-only modules router-server and the
+	// next() wrapper require behind `if (dev)`. Standalone output tracing
+	// omits them, so they are stubbed when missing from the build.
+	routerDevOnlyFilter = `^(\./router-utils/setup-dev-bundler|\.\./\.\./lib/upgrade/nudge|\./dev/next-dev-server|` +
+		`next/dist/compiled/browserslist)$`
+
 	nextServerRuntimeFilter = `^next/dist/compiled/next-server/.*\.runtime\.prod\.js$`
 	turboRuntimeSuffix      = "-turbo.runtime.prod.js"
 	prodRuntimeSuffix       = ".runtime.prod.js"
@@ -191,6 +197,37 @@ func resolveNextServerRuntime(
 	return trimStub(tracker, spec, importer)
 }
 
+// resolveRouterDevOnly stubs a dev-only module that router-server (or the
+// next() wrapper) requires behind `if (dev)`, but only when it is missing from
+// the standalone build and the importer is Next.js itself. A module that is
+// present resolves normally (an empty result defers to esbuild).
+func resolveRouterDevOnly(
+	spec, importer, resolveDir string, nodePaths []string, tracker *compatibilityTracker,
+) api.OnResolveResult {
+	if !strings.Contains(filepath.ToSlash(importer), "/next/dist/") {
+		return api.OnResolveResult{}
+	}
+
+	if moduleOnDisk(spec, resolveDir, nodePaths) {
+		return api.OnResolveResult{}
+	}
+
+	return trimStub(tracker, spec, importer)
+}
+
+// moduleOnDisk reports whether spec (relative to resolveDir, or a bare
+// specifier under nodePaths) names a file in the build.
+func moduleOnDisk(spec, resolveDir string, nodePaths []string) bool {
+	if strings.HasPrefix(spec, ".") {
+		base := filepath.Join(resolveDir, filepath.FromSlash(spec))
+
+		return isFile(base) || isFile(base+".js")
+	}
+
+	return findInNodePaths(nodePaths, spec) != "" || findInNodePaths(nodePaths, spec+".js") != "" ||
+		findInNodePaths(nodePaths, spec+"/index.js") != ""
+}
+
 // nextServerTrimPlugin stubs build-time / native-binary packages conditionally
 // referenced by NextNodeServer (sharp, swc, webpack, terser, telemetry, etc.)
 // and resolves our internal Cloudflare CacheHandler specifier + Next's compiled
@@ -211,6 +248,9 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 	onTrimmed := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
 		return trimStub(tracker, args.Path, args.Importer)
 	})
+	onDevOnly := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
+		return resolveRouterDevOnly(args.Path, args.Importer, args.ResolveDir, nodePaths, tracker)
+	})
 	onLoadStub := loadCallback(func(api.OnLoadArgs) api.OnLoadResult {
 		return jsLoadResult(trimStubJS, "")
 	})
@@ -222,6 +262,7 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 			build.OnResolve(api.OnResolveOptions{Filter: `^react-server-dom-(webpack|turbopack)/`}, onReactServerDOM)
 			build.OnResolve(api.OnResolveOptions{Filter: nextServerRuntimeFilter}, onServerRuntime)
 			build.OnResolve(api.OnResolveOptions{Filter: trimFilter}, onTrimmed)
+			build.OnResolve(api.OnResolveOptions{Filter: routerDevOnlyFilter}, onDevOnly)
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: trimStubNamespace}, onLoadStub)
 		},
 	}
@@ -231,6 +272,11 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 // modules that cannot run on Workers as shipped:
 //   - require-hook.js monkey-patches Node's Module.prototype.require, which
 //     does not exist in Cloudflare Workers / ESM bundles.
+//   - build/next-config-ts/require-hook.js reads require.extensions at load
+//     time; router-server's config loader imports it, but it only transpiles
+//     next.config.ts, which never happens on Workers.
+//   - serve-static.js loads Next's compiled send, whose depd dependency calls
+//     new Function at load time; the Worker never serves files from disk.
 //   - node-environment.js loads Node-only process/console/crypto monkey-patches
 //     (e.g. unhandled-rejection.js calling process.listeners, which does not
 //     exist in Cloudflare workerd).
@@ -241,6 +287,8 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 func nextServerModuleShim(slashPath string) (string, bool) {
 	shims := []struct{ suffix, source string }{
 		{suffix: "/next/dist/server/require-hook.js", source: requireHookShimJS},
+		{suffix: "/next/dist/build/next-config-ts/require-hook.js", source: configTSRequireHookShimJS},
+		{suffix: "/next/dist/server/serve-static.js", source: serveStaticShimJS},
 		{suffix: "/next/dist/server/node-environment.js", source: nodeEnvironmentShimJS},
 		{suffix: "/next/dist/server/load-manifest.external.js", source: loadManifestShimJS},
 		{
