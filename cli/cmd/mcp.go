@@ -1304,10 +1304,7 @@ func loadMetadataIn(dir string) (nextcore.NextCorePayload, error) {
 		return payload, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	// metadata.json is written by json.Marshal of this same type, so the
-	// untagged nested fields (nextcore.DetectedFeatures, config.ResourceLimits)
-	// round-trip by their Go names. Tagging them would change the file format.
-	err = json.Unmarshal(data, &payload) //nolint:musttag // see above: written and read with the same untagged types
+	err = json.Unmarshal(data, &payload)
 	if err != nil {
 		return payload, fmt.Errorf("parse %s: %w", path, err)
 	}

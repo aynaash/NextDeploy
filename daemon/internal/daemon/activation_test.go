@@ -109,9 +109,7 @@ func newRelease(t *testing.T, id string, meta *nextcore.NextCorePayload) string 
 		return dir
 	}
 
-	// readMetadata decodes this same type; its untagged nested config is
-	// already a recorded musttag finding there.
-	data, err := json.Marshal(meta) //nolint:musttag // mirrors what readMetadata decodes.
+	data, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
 	}

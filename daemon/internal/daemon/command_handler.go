@@ -1828,9 +1828,7 @@ func readMetadata(unpackDir string) (*nextcore.NextCorePayload, error) {
 
 		var meta nextcore.NextCorePayload
 
-		// NextCorePayload lives in shared/nextcore and embeds config types
-		// whose field names are the wire format; tagging them is out of scope.
-		err = json.Unmarshal(data, &meta) //nolint:musttag // payload type is owned by shared/nextcore.
+		err = json.Unmarshal(data, &meta)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
