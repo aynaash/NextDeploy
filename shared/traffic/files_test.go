@@ -378,3 +378,89 @@ func TestTailerReadsLargeAppendsInChunks(t *testing.T) {
 		t.Errorf("second Close = %v, want nil", err)
 	}
 }
+
+// A log that vanishes between logrotate's rename and create is expected:
+// the tailer keeps its open handle and reports nothing.
+func TestCheckRotationIgnoresMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	writeLog(t, path, newReq("1.1.1.1", chromeUA, "/"))
+
+	tail := newTailer(path, func(Entry) error { return nil })
+
+	err := tail.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { closeTailer(t, tail) })
+
+	err = os.Remove(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = tail.checkRotation()
+	if err != nil {
+		t.Fatalf("checkRotation on a missing log = %v, want nil", err)
+	}
+}
+
+// Any other stat failure must surface, or Follow would read a stale handle
+// forever without saying so.
+func TestCheckRotationSurfacesPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+
+	dir := filepath.Join(t.TempDir(), "caddy")
+
+	err := os.Mkdir(dir, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "access.log")
+	writeLog(t, path, newReq("1.1.1.1", chromeUA, "/"))
+
+	tail := newTailer(path, func(Entry) error { return nil })
+
+	err = tail.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { closeTailer(t, tail) })
+
+	err = os.Chmod(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		// TempDir's cleanup can only delete the log once the dir is searchable again.
+		chmodErr := os.Chmod(dir, 0o700) //nolint:gosec // G302: a directory needs its search bit; 0600 would not do.
+		if chmodErr != nil {
+			t.Errorf("restore %s: %v", dir, chmodErr)
+		}
+	})
+
+	err = tail.checkRotation()
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("checkRotation with an unsearchable log dir = %v, want ErrPermission", err)
+	}
+
+	err = tail.poll()
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("poll = %v, want the stat error to stop tailing", err)
+	}
+}
+
+// closeTailer closes tail at the end of a test, reporting a failed close.
+func closeTailer(t *testing.T, tail *tailer) {
+	t.Helper()
+
+	err := tail.Close()
+	if err != nil {
+		t.Errorf("close tailer: %v", err)
+	}
+}
