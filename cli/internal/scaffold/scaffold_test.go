@@ -1,17 +1,20 @@
 package scaffold
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/aynaash/nextdeploy/cli/internal/cicd"
 )
 
 func read(t *testing.T, path string) string {
 	t.Helper()
 
-	data, err := os.ReadFile(path) // #nosec G304
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -19,13 +22,69 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
-func TestScaffold_WritesDeploymentInfra(t *testing.T) {
-	dir := t.TempDir()
+// testOptions returns Options with every field explicit; tests override
+// what they need.
+func testOptions(appName, dir string) Options {
+	return Options{
+		AppName:         appName,
+		Platform:        "",
+		DBVariant:       "",
+		EnableGoSidecar: false,
+		Dir:             dir,
+		InfraOnly:       false,
+		NextVersion:     "",
+	}
+}
 
-	written, skipped, err := Scaffold(Options{AppName: "shop", DBVariant: DBD1, Dir: dir})
+// mustScaffold runs Scaffold and fails the test on error.
+func mustScaffold(t *testing.T, opts *Options) (written, skipped []string) {
+	t.Helper()
+
+	written, skipped, err := Scaffold(*opts)
 	if err != nil {
 		t.Fatalf("Scaffold: %v", err)
 	}
+
+	return written, skipped
+}
+
+// mustScaffoldDefaults scaffolds app "a" into dir with default options.
+func mustScaffoldDefaults(t *testing.T, dir string) (written, skipped []string) {
+	t.Helper()
+
+	opts := testOptions("a", dir)
+
+	return mustScaffold(t, &opts)
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+
+	return err == nil
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+
+	err := os.MkdirAll(filepath.Dir(path), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScaffold_WritesDeploymentInfra(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	opts := testOptions("shop", dir)
+	opts.DBVariant = DBD1
+
+	written, skipped := mustScaffold(t, &opts)
 
 	if len(skipped) != 0 {
 		t.Errorf("fresh scaffold should skip nothing, got %v", skipped)
@@ -38,8 +97,8 @@ func TestScaffold_WritesDeploymentInfra(t *testing.T) {
 		"next.config.mjs", "tsconfig.json",
 		"migrations/0001_example.sql",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
-			t.Errorf("expected infra file %s: %v", rel, err)
+		if !exists(filepath.Join(dir, rel)) {
+			t.Errorf("expected infra file %s", rel)
 		}
 	}
 
@@ -47,12 +106,16 @@ func TestScaffold_WritesDeploymentInfra(t *testing.T) {
 		t.Errorf("expected several files written, got %d", len(written))
 	}
 
+	if !slices.IsSorted(written) {
+		t.Errorf("written not sorted: %v", written)
+	}
+
 	// We must NOT ship app business logic — that's the user's job.
 	for _, rel := range []string{
 		"lib/auth.ts", "lib/session.ts", "lib/schema.ts", "lib/db.ts",
 		"app/api/login/route.ts", "drizzle.config.ts",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+		if exists(filepath.Join(dir, rel)) {
 			t.Errorf("scaffold must NOT ship app logic file %s — NextDeploy is a deploy pipeline, not an app generator", rel)
 		}
 	}
@@ -63,17 +126,20 @@ func TestScaffold_WritesDeploymentInfra(t *testing.T) {
 	}
 
 	for _, rel := range written {
-		if strings.Contains(read(t, rel), appNameToken) {
-			t.Errorf("unsubstituted token left in %s", rel)
+		body := read(t, rel)
+		for _, placeholder := range []string{appNamePlaceholder, platformNamePlaceholder, platformSlugPlaceholder} {
+			if strings.Contains(body, placeholder) {
+				t.Errorf("unsubstituted %s left in %s", placeholder, rel)
+			}
 		}
 	}
 }
 
 func TestScaffold_PackageJSON_NoAppFrameworkDeps(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "a", Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
+	mustScaffoldDefaults(t, dir)
 
 	pkg := read(t, filepath.Join(dir, "package.json"))
 	// Auth/ORM are the user's choices — don't impose them.
@@ -91,88 +157,93 @@ func TestScaffold_PackageJSON_NoAppFrameworkDeps(t *testing.T) {
 }
 
 func TestScaffold_D1Variant_ConfiguresD1(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "a", DBVariant: DBD1, Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 
-	y := read(t, filepath.Join(dir, "nextdeploy.yml"))
-	if !strings.Contains(y, "d1:") || !strings.Contains(y, "migrations_dir: migrations") {
-		t.Errorf("d1 variant nextdeploy.yml wrong:\n%s", y)
+	dir := t.TempDir()
+	opts := testOptions("a", dir)
+	opts.DBVariant = DBD1
+	mustScaffold(t, &opts)
+
+	yml := read(t, filepath.Join(dir, "nextdeploy.yml"))
+	if !strings.Contains(yml, "d1:") || !strings.Contains(yml, "migrations_dir: migrations") {
+		t.Errorf("d1 variant nextdeploy.yml wrong:\n%s", yml)
 	}
 }
 
 func TestScaffold_BYOVariant_ConfiguresHyperdrive(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "a", DBVariant: DBBYO, Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 
-	y := read(t, filepath.Join(dir, "nextdeploy.yml"))
-	if !strings.Contains(y, "hyperdrive:") || !strings.Contains(y, "origin_env: DATABASE_URL") {
-		t.Errorf("byo variant nextdeploy.yml wrong:\n%s", y)
+	dir := t.TempDir()
+	opts := testOptions("a", dir)
+	opts.DBVariant = DBBYO
+	mustScaffold(t, &opts)
+
+	yml := read(t, filepath.Join(dir, "nextdeploy.yml"))
+	if !strings.Contains(yml, "hyperdrive:") || !strings.Contains(yml, "origin_env: DATABASE_URL") {
+		t.Errorf("byo variant nextdeploy.yml wrong:\n%s", yml)
 	}
 }
 
 func TestScaffold_NoneVariant_OmitsDatabase(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "marketing", DBVariant: DBNone, Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 
-	y := read(t, filepath.Join(dir, "nextdeploy.yml"))
+	dir := t.TempDir()
+	opts := testOptions("marketing", dir)
+	opts.DBVariant = DBNone
+	mustScaffold(t, &opts)
+
+	yml := read(t, filepath.Join(dir, "nextdeploy.yml"))
 	for _, forbidden := range []string{"d1:", "hyperdrive:", "migrations_dir:"} {
-		if strings.Contains(y, forbidden) {
-			t.Errorf("none variant should not include %q:\n%s", forbidden, y)
+		if strings.Contains(yml, forbidden) {
+			t.Errorf("none variant should not include %q:\n%s", forbidden, yml)
 		}
 	}
 
 	for _, want := range []string{"provider: cloudflare", `domain: ""`, "r2:", "kv:", "protection:"} {
-		if !strings.Contains(y, want) {
-			t.Errorf("none variant missing %q:\n%s", want, y)
+		if !strings.Contains(yml, want) {
+			t.Errorf("none variant missing %q:\n%s", want, yml)
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "migrations")); err == nil {
+	if exists(filepath.Join(dir, "migrations")) {
 		t.Error("none variant should not create migrations/ directory")
 	}
 }
 
 func TestScaffold_DefaultsToD1(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "a", Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 
-	if y := read(t, filepath.Join(dir, "nextdeploy.yml")); !strings.Contains(y, "d1:") {
-		t.Errorf("empty variant should default to d1:\n%s", y)
+	dir := t.TempDir()
+	mustScaffoldDefaults(t, dir)
+
+	if yml := read(t, filepath.Join(dir, "nextdeploy.yml")); !strings.Contains(yml, "d1:") {
+		t.Errorf("empty variant should default to d1:\n%s", yml)
 	}
 }
 
 func TestScaffold_ConfigHasProtectionAndObservability(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "a", Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 
-	y := read(t, filepath.Join(dir, "nextdeploy.yml"))
+	dir := t.TempDir()
+	mustScaffoldDefaults(t, dir)
+
+	yml := read(t, filepath.Join(dir, "nextdeploy.yml"))
 	for _, frag := range []string{"protection:", "rate_limit:", "secrets_store:"} {
-		if !strings.Contains(y, frag) {
-			t.Errorf("nextdeploy.yml missing infra block %q:\n%s", frag, y)
+		if !strings.Contains(yml, frag) {
+			t.Errorf("nextdeploy.yml missing infra block %q:\n%s", frag, yml)
 		}
 	}
 }
 
 func TestScaffold_NeverOverwrites(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"existing"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 
-	written, skipped, err := Scaffold(Options{AppName: "new", DBVariant: DBD1, Dir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "package.json"), `{"name":"existing"}`)
+
+	opts := testOptions("new", dir)
+	opts.DBVariant = DBD1
+	written, skipped := mustScaffold(t, &opts)
 
 	if read(t, filepath.Join(dir, "package.json")) != `{"name":"existing"}` {
 		t.Error("existing package.json was overwritten")
@@ -187,11 +258,29 @@ func TestScaffold_NeverOverwrites(t *testing.T) {
 	}
 }
 
-func TestScaffold_AttributionInReadme(t *testing.T) {
+func TestScaffold_ExistingWorkflowIsSkipped(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
-	if _, _, err := Scaffold(Options{AppName: "a", Dir: dir}); err != nil {
-		t.Fatal(err)
+	wfPath := filepath.Join(dir, filepath.FromSlash(cicd.WorkflowPath))
+	writeTestFile(t, wfPath, "name: mine\n")
+
+	written, skipped := mustScaffoldDefaults(t, dir)
+
+	if !containsPath(skipped, wfPath) || containsPath(written, wfPath) {
+		t.Fatalf("workflow should be skipped: written=%v skipped=%v", written, skipped)
 	}
+
+	if read(t, wfPath) != "name: mine\n" {
+		t.Error("existing workflow was overwritten")
+	}
+}
+
+func TestScaffold_AttributionInReadme(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	mustScaffoldDefaults(t, dir)
 
 	readme := read(t, filepath.Join(dir, "README.md"))
 	if !strings.Contains(readme, "aynaash") || !strings.Contains(readme, "Hersi") {
@@ -200,29 +289,82 @@ func TestScaffold_AttributionInReadme(t *testing.T) {
 }
 
 func TestScaffold_Validation(t *testing.T) {
-	if _, _, err := Scaffold(Options{Dir: t.TempDir()}); err == nil {
-		t.Error("expected error for empty app name")
-	}
+	t.Parallel()
 
-	if _, _, err := Scaffold(Options{AppName: "a"}); err == nil {
-		t.Error("expected error for empty dir")
-	}
+	badVariant := testOptions("a", t.TempDir())
+	badVariant.DBVariant = "mongo"
 
-	if _, _, err := Scaffold(Options{AppName: "a", DBVariant: "mongo", Dir: t.TempDir()}); err == nil {
-		t.Error("expected error for unknown variant")
+	badPlatform := testOptions("a", t.TempDir())
+	badPlatform.Platform = "heroku"
+
+	tests := []struct {
+		name    string
+		opts    Options
+		wantErr error
+		wantMsg string
+	}{
+		{name: "empty app name", opts: testOptions("", t.TempDir()), wantErr: errAppNameRequired, wantMsg: "app name is required"},
+		{name: "empty dir", opts: testOptions("a", ""), wantErr: errTargetDirRequired, wantMsg: "target dir is required"},
+		{
+			name: "unknown variant", opts: badVariant, wantErr: errUnknownDBVariant,
+			wantMsg: `unknown db variant "mongo" (want d1, byo, or none)`,
+		},
+		{
+			name: "unknown platform", opts: badPlatform, wantErr: errUnknownPlatform,
+			wantMsg: `unknown platform "heroku" (want cloudflare, vps, or aws)`,
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := Scaffold(testCase.opts)
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
+			}
+
+			if err.Error() != testCase.wantMsg {
+				t.Fatalf("message = %q, want %q", err.Error(), testCase.wantMsg)
+			}
+		})
+	}
+}
+
+func TestScaffold_WriteErrorIsReturned(t *testing.T) {
+	t.Parallel()
+
+	// A regular file where lib/ must be a directory makes the write fail.
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "lib"), "not a dir")
+
+	_, _, err := Scaffold(testOptions("a", dir))
+	if err == nil || !strings.Contains(err.Error(), "copy template tree") {
+		t.Fatalf("err = %v, want copy template tree error", err)
 	}
 }
 
 func TestTemplateFiles_AllVariants(t *testing.T) {
-	for _, v := range []DBVariant{DBD1, DBBYO, DBNone} {
-		files, err := TemplateFiles(v)
+	t.Parallel()
+
+	for _, variant := range []DBVariant{DBD1, DBBYO, DBNone, ""} {
+		files, err := TemplateFiles(variant)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if !containsPath(files, "package.json") || !containsPath(files, "nextdeploy.yml") || !containsPath(files, "middleware.ts") {
-			t.Errorf("variant %s missing core infra files: %v", v, files)
+		if !containsPath(files, "package.json") || !containsPath(files, "nextdeploy.yml") ||
+			!containsPath(files, "middleware.ts") || !containsPath(files, filepath.FromSlash(cicd.WorkflowPath)) {
+			t.Errorf("variant %s missing core infra files: %v", variant, files)
 		}
+	}
+}
+
+func TestTemplateFiles_UnknownVariant(t *testing.T) {
+	t.Parallel()
+
+	_, err := TemplateFiles("mongo")
+	if err == nil || !strings.Contains(err.Error(), "list templates in templates/db-mongo") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -231,17 +373,14 @@ func containsPath(ss []string, want string) bool {
 }
 
 func TestScaffold_VPSPlatform(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
 
-	written, skipped, err := Scaffold(Options{
-		AppName:         "vps-app",
-		Platform:        PlatformVPS,
-		EnableGoSidecar: true,
-		Dir:             dir,
-	})
-	if err != nil {
-		t.Fatalf("Scaffold VPS: %v", err)
-	}
+	dir := t.TempDir()
+	opts := testOptions("vps-app", dir)
+	opts.Platform = PlatformVPS
+	opts.EnableGoSidecar = true
+
+	written, skipped := mustScaffold(t, &opts)
 
 	if len(skipped) != 0 {
 		t.Errorf("fresh VPS scaffold should skip nothing, got %v", skipped)
@@ -252,14 +391,14 @@ func TestScaffold_VPSPlatform(t *testing.T) {
 		"Dockerfile", ".dockerignore", "README.md",
 		"app/globals.css", "app/layout.tsx", "app/page.tsx", "app/api/health/route.ts",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
-			t.Errorf("expected VPS file %s: %v", rel, err)
+		if !exists(filepath.Join(dir, rel)) {
+			t.Errorf("expected VPS file %s", rel)
 		}
 	}
 
 	// Should NOT include Cloudflare-specific files.
 	for _, rel := range []string{"middleware.ts", "proxy.ts"} {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+		if exists(filepath.Join(dir, rel)) {
 			t.Errorf("VPS scaffold should not include %s", rel)
 		}
 	}
@@ -270,7 +409,7 @@ func TestScaffold_VPSPlatform(t *testing.T) {
 		t.Errorf("VPS config missing 'target: vps':\n%s", yml)
 	}
 
-	if !strings.Contains(yml, "enabled: true") {
+	if !strings.Contains(yml, sidecarEnabledLine) {
 		t.Errorf("VPS config should have sidecar enabled:\n%s", yml)
 	}
 
@@ -279,17 +418,38 @@ func TestScaffold_VPSPlatform(t *testing.T) {
 	}
 }
 
-func TestScaffold_AWSPlatform(t *testing.T) {
-	dir := t.TempDir()
+func TestScaffold_VPSPlatformSidecarDisabled(t *testing.T) {
+	t.Parallel()
 
-	written, skipped, err := Scaffold(Options{
-		AppName:  "aws-app",
-		Platform: PlatformAWS,
-		Dir:      dir,
-	})
-	if err != nil {
-		t.Fatalf("Scaffold AWS: %v", err)
+	dir := t.TempDir()
+	opts := testOptions("vps-app", dir)
+	opts.Platform = PlatformVPS
+
+	mustScaffold(t, &opts)
+
+	yml := read(t, filepath.Join(dir, "nextdeploy.yml"))
+	if !strings.Contains(yml, sidecarDisabledLine) || strings.Contains(yml, sidecarEnabledLine) {
+		t.Errorf("VPS config should have sidecar disabled:\n%s", yml)
 	}
+}
+
+func TestDisableGoSidecar_MissingFileIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	err := disableGoSidecar(filepath.Join(t.TempDir(), "nextdeploy.yml"))
+	if err != nil {
+		t.Fatalf("disableGoSidecar: %v", err)
+	}
+}
+
+func TestScaffold_AWSPlatform(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	opts := testOptions("aws-app", dir)
+	opts.Platform = PlatformAWS
+
+	written, skipped := mustScaffold(t, &opts)
 
 	if len(skipped) != 0 {
 		t.Errorf("fresh AWS scaffold should skip nothing, got %v", skipped)
@@ -300,8 +460,8 @@ func TestScaffold_AWSPlatform(t *testing.T) {
 		"README.md", "app/globals.css", "app/layout.tsx", "app/page.tsx",
 		"app/api/health/route.ts",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
-			t.Errorf("expected AWS file %s: %v", rel, err)
+		if !exists(filepath.Join(dir, rel)) {
+			t.Errorf("expected AWS file %s", rel)
 		}
 	}
 
@@ -317,25 +477,22 @@ func TestScaffold_AWSPlatform(t *testing.T) {
 }
 
 func TestScaffold_CloudflareInfraOnlySkipsStarterAppPages(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
 
-	written, _, err := Scaffold(Options{
-		AppName:   "existing-app",
-		Platform:  PlatformCloudflare,
-		DBVariant: DBD1,
-		Dir:       dir,
-		InfraOnly: true,
-	})
-	if err != nil {
-		t.Fatalf("Scaffold InfraOnly: %v", err)
-	}
+	dir := t.TempDir()
+	opts := testOptions("existing-app", dir)
+	opts.Platform = PlatformCloudflare
+	opts.DBVariant = DBD1
+	opts.InfraOnly = true
+
+	written, _ := mustScaffold(t, &opts)
 
 	for _, want := range []string{
 		"nextdeploy.yml", "middleware.ts", "lib/env.ts",
 		"migrations/0001_example.sql", ".github/workflows/nextdeploy.yml",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, want)); err != nil {
-			t.Errorf("expected infra file %s: %v", want, err)
+		if !exists(filepath.Join(dir, want)) {
+			t.Errorf("expected infra file %s", want)
 		}
 	}
 
@@ -343,7 +500,7 @@ func TestScaffold_CloudflareInfraOnlySkipsStarterAppPages(t *testing.T) {
 		"package.json", "tsconfig.json", "next.config.mjs", "README.md",
 		"app/page.tsx", "app/layout.tsx", "app/app/page.tsx", "app/login/page.tsx",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, forbidden)); err == nil {
+		if exists(filepath.Join(dir, forbidden)) {
 			t.Errorf("InfraOnly must not create %s", forbidden)
 		}
 	}
@@ -359,68 +516,226 @@ func TestScaffold_CloudflareInfraOnlySkipsStarterAppPages(t *testing.T) {
 }
 
 func TestScaffold_CloudflareNext16UsesProxyAndSrcLayout(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
+
 	err := os.MkdirAll(filepath.Join(dir, "src", "app"), 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, err := Scaffold(Options{
-		AppName:     "next16-app",
-		Platform:    PlatformCloudflare,
-		DBVariant:   DBNone,
-		Dir:         dir,
-		InfraOnly:   true,
-		NextVersion: "^16.0.0",
-	}); err != nil {
-		t.Fatalf("Scaffold Next 16: %v", err)
-	}
+	opts := testOptions("next16-app", dir)
+	opts.Platform = PlatformCloudflare
+	opts.DBVariant = DBNone
+	opts.InfraOnly = true
+	opts.NextVersion = "^16.0.0"
+	mustScaffold(t, &opts)
 
-	proxyPath := filepath.Join(dir, "src", "proxy.ts")
-
-	body := read(t, proxyPath)
+	body := read(t, filepath.Join(dir, "src", "proxy.ts"))
 	if !strings.Contains(body, "export default function proxy(") {
 		t.Errorf("expected Next 16 proxy export in src/proxy.ts:\n%s", body)
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "middleware.ts")); err == nil {
+	if exists(filepath.Join(dir, "middleware.ts")) {
 		t.Error("Next 16 src/app project should not create root middleware.ts")
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "proxy.ts")); err == nil {
+	if exists(filepath.Join(dir, "proxy.ts")) {
 		t.Error("src/app project should place proxy.ts inside src/, not root")
 	}
 }
 
 func TestScaffold_CloudflareSkipsWhenInterceptorAlreadyExists(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
-
 	existing := filepath.Join(dir, "src", "middleware.ts")
-	if err := os.MkdirAll(filepath.Dir(existing), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, existing, "export function middleware() {}")
 
-	if err := os.WriteFile(existing, []byte("export function middleware() {}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	opts := testOptions("has-mw", dir)
+	opts.Platform = PlatformCloudflare
+	opts.DBVariant = DBNone
+	opts.InfraOnly = true
+	opts.NextVersion = "^16.0.0"
 
-	_, skipped, err := Scaffold(Options{
-		AppName:     "has-mw",
-		Platform:    PlatformCloudflare,
-		DBVariant:   DBNone,
-		Dir:         dir,
-		InfraOnly:   true,
-		NextVersion: "^16.0.0",
-	})
-	if err != nil {
-		t.Fatalf("Scaffold: %v", err)
-	}
+	_, skipped := mustScaffold(t, &opts)
 
 	if !containsPath(skipped, existing) {
 		t.Errorf("expected existing %s to be skipped, got %v", existing, skipped)
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "proxy.ts")); err == nil {
+	if exists(filepath.Join(dir, "proxy.ts")) {
 		t.Error("must not create conflicting proxy.ts when src/middleware.ts already exists")
+	}
+}
+
+func TestUsesProxyConvention(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]bool{
+		"":          false,
+		"  ":        false,
+		"^15.1.0":   false,
+		"14":        false,
+		"^16.0.0":   true,
+		">=16":      true,
+		"v17.2.0":   true,
+		"latest":    true,
+		"LATEST":    true,
+		"canary":    true,
+		"canary-15": true,
+		"next":      false,
+	}
+	for version, want := range tests {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+
+			if got := usesProxyConvention(version); got != want {
+				t.Fatalf("usesProxyConvention(%q) = %v, want %v", version, got, want)
+			}
+		})
+	}
+}
+
+func TestLeadingMajor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		version string
+		want    int
+		wantOK  bool
+	}{
+		{version: "^16.0.0", want: 16, wantOK: true},
+		{version: "v9", want: 9, wantOK: true},
+		{version: "~15.2.3-canary.1", want: 15, wantOK: true},
+		{version: "latest", want: 0, wantOK: false},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.version, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := leadingMajor(testCase.version)
+			if got != testCase.want || ok != testCase.wantOK {
+				t.Fatalf("leadingMajor(%q) = %d, %v", testCase.version, got, ok)
+			}
+		})
+	}
+}
+
+func TestPlanTargetAndInterceptorRel(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	copier := &treeCopier{
+		destDir:      dir,
+		appName:      "a",
+		platformName: "P",
+		platformSlug: "p",
+		infraOnly:    true,
+		useProxy:     false,
+		useSrcDir:    false,
+	}
+
+	if _, skippedPath, skip := copier.planTarget("app/page.tsx"); !skip || skippedPath != "" {
+		t.Error("infra-only should silently skip app/ pages")
+	}
+
+	if _, _, skip := copier.planTarget("README.md"); !skip {
+		t.Error("infra-only should skip README.md")
+	}
+
+	if target, _, skip := copier.planTarget("lib/env.ts"); skip || target != filepath.Join(dir, "lib", "env.ts") {
+		t.Errorf("lib/env.ts target = %q skip=%v", target, skip)
+	}
+
+	if target, _, _ := copier.planTarget(middlewareFile); target != filepath.Join(dir, "middleware.ts") {
+		t.Errorf("middleware target = %q", target)
+	}
+
+	copier.useProxy = true
+	copier.useSrcDir = true
+
+	if got := copier.interceptorRel(); got != filepath.Join("src", "proxy.ts") {
+		t.Errorf("interceptorRel = %q", got)
+	}
+
+	writeTestFile(t, filepath.Join(dir, "proxy.js"), "")
+
+	if _, skippedPath, skip := copier.planTarget(middlewareFile); !skip || skippedPath != filepath.Join(dir, "proxy.js") {
+		t.Errorf("existing proxy.js should be reported: %q %v", skippedPath, skip)
+	}
+}
+
+func TestRender(t *testing.T) {
+	t.Parallel()
+
+	copier := &treeCopier{
+		destDir:      "",
+		appName:      "shop",
+		platformName: "Cloudflare Workers",
+		platformSlug: "cloudflare",
+		infraOnly:    false,
+		useProxy:     true,
+		useSrcDir:    false,
+	}
+	src := "// middleware.ts — Next.js middleware\n__APP_NAME__ on __PLATFORM_NAME__ (__PLATFORM_SLUG__)\n" +
+		"export function middleware(req) {}\n"
+
+	got := copier.render(src, middlewareFile)
+	want := "// proxy.ts — Next.js 16+ proxy\nshop on Cloudflare Workers (cloudflare)\n" +
+		"export default function proxy(req) {}\n"
+
+	if got != want {
+		t.Fatalf("render =\n%s\nwant\n%s", got, want)
+	}
+
+	if other := copier.render(src, "lib/env.ts"); strings.Contains(other, "proxy") {
+		t.Fatalf("non-interceptor files must not be rewritten:\n%s", other)
+	}
+}
+
+func TestHasSrcAppLayout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		dirs []string
+		want bool
+	}{
+		{name: "empty", dirs: nil, want: false},
+		{name: "src/app", dirs: []string{"src/app"}, want: true},
+		{name: "src/pages", dirs: []string{"src/pages"}, want: true},
+		{name: "root app wins", dirs: []string{"app", "src/app"}, want: false},
+		{name: "root pages wins", dirs: []string{"pages", "src/pages"}, want: false},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for _, sub := range testCase.dirs {
+				err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(sub)), 0o750)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := hasSrcAppLayout(dir); got != testCase.want {
+				t.Fatalf("hasSrcAppLayout = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestWriteProjectFile_ParentIsFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "blocker"), "x")
+
+	err := writeProjectFile(filepath.Join(dir, "blocker", "child.txt"), []byte("y"))
+	if err == nil || !strings.Contains(err.Error(), "create dir for") {
+		t.Fatalf("err = %v", err)
 	}
 }
