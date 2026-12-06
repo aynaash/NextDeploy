@@ -74,15 +74,37 @@ func (p *CloudflareProvider) QueryLogs(
 		MergedNDJSONOut: opts.NDJSONOut,
 	})
 
+	err := p.collectTelemetryPages(ctx, &window, maxEvents, collector)
+	if err != nil {
+		return nil, err
+	}
+
+	report := collector.Finalize()
+
+	// The collector swallows NDJSON write failures while streaming; surface
+	// them here so `logs --out` never reports success over a truncated file.
+	err = collector.Err()
+	if err != nil {
+		return nil, fmt.Errorf("write merged NDJSON output: %w", err)
+	}
+
+	return report, nil
+}
+
+// collectTelemetryPages pages through the telemetry query, feeding every
+// event into collector, until maxEvents are fetched or the pages run out.
+func (p *CloudflareProvider) collectTelemetryPages(
+	ctx context.Context, window *telemetryQueryWindow, maxEvents int, collector *logs.StreamCollector,
+) error {
 	offset := ""
 	fetched := 0
 
 	for fetched < maxEvents {
 		limit := min(observabilityPageSize, maxEvents-fetched)
 
-		events, err := p.fetchTelemetryPage(ctx, &window, limit, offset)
+		events, err := p.fetchTelemetryPage(ctx, window, limit, offset)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		for i := range events {
@@ -93,13 +115,13 @@ func (p *CloudflareProvider) QueryLogs(
 
 		next, more := nextTelemetryOffset(events, limit, offset)
 		if !more {
-			break
+			return nil
 		}
 
 		offset = next
 	}
 
-	return collector.Finalize(), nil
+	return nil
 }
 
 // fetchTelemetryPage runs one telemetry query and returns its events (empty
