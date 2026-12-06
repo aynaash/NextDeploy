@@ -179,7 +179,7 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 		p.log.Info("Folding %d secret_text bindings into Worker upload", len(p.pendingSecrets))
 	}
 
-	deployHash = computeDeployHash(bundleSum, scriptMeta, p.pendingSecrets)
+	deployHash = computeDeployHash(bundleSum, &scriptMeta, p.pendingSecrets)
 	annotateScriptCommit(&scriptMeta, meta)
 
 	return scriptMeta, deployHash, nil
@@ -410,9 +410,7 @@ func (p *CloudflareProvider) finishComputeDeploy(
 // values don't end up in the metadata JSON before we hash it (they're
 // already in scriptMeta as secret_text bindings, but we double-hash them
 // to make the dependency explicit and keep tests deterministic).
-//
-//nolint:gocritic // hugeParam: by-value meta is the signature idempotency_test.go (outside this slice) calls.
-func computeDeployHash(bundleSum [32]byte, meta workers.ScriptUpdateParamsMetadata, secrets map[string]string) string {
+func computeDeployHash(bundleSum [32]byte, meta *workers.ScriptUpdateParamsMetadata, secrets map[string]string) string {
 	hasher := sha256.New()
 	hasher.Write([]byte("nextdeploy-deploy-hash/v1\n"))
 

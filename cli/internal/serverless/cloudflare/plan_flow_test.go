@@ -239,7 +239,7 @@ func TestPlanLookupErrorsPropagate(t *testing.T) {
 		t.Error("hyperdrive: want error")
 	}
 
-	_, err = provider.planD1(t.Context(), planTestD1("d"))
+	_, err = provider.planD1(t.Context(), new(planTestD1("d")))
 	if err == nil {
 		t.Error("d1: want error")
 	}

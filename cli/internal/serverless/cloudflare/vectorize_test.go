@@ -139,7 +139,7 @@ func TestEnsureVectorizeIndex_Validation(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := provider.ensureVectorizeIndex(t.Context(), *testCase.decl)
+			_, err := provider.ensureVectorizeIndex(t.Context(), testCase.decl)
 			if !errors.Is(err, testCase.want) {
 				t.Fatalf("want %v, got %v", testCase.want, err)
 			}
@@ -161,7 +161,7 @@ func TestEnsureVectorizeIndex_AdoptsExistingAndCreatesMetadataIndex(t *testing.T
 
 	decl := newPlanTestVectorize(768, "cosine", config.CFVectorizeMetaIndex{PropertyName: "tag", Type: " String "})
 
-	name, err := newPlanFakeProvider(t, api).ensureVectorizeIndex(t.Context(), *decl)
+	name, err := newPlanFakeProvider(t, api).ensureVectorizeIndex(t.Context(), decl)
 	if err != nil || name != "memory" {
 		t.Fatalf("got %q, %v", name, err)
 	}
@@ -176,7 +176,7 @@ func TestEnsureVectorizeIndex_RefusesDrift(t *testing.T) {
 
 	api := newPlanFakeCFAPI(t).object(http.MethodGet, planTestIndexSuffix, vectorizeTestLiveIndex())
 
-	_, err := newPlanFakeProvider(t, api).ensureVectorizeIndex(t.Context(), *newPlanTestVectorize(1536, "cosine"))
+	_, err := newPlanFakeProvider(t, api).ensureVectorizeIndex(t.Context(), newPlanTestVectorize(1536, "cosine"))
 	if !errors.Is(err, errVectorizeImmutableDrift) {
 		t.Fatalf("want errVectorizeImmutableDrift, got %v", err)
 	}
@@ -194,7 +194,7 @@ func TestEnsureVectorizeIndex_CreatesMissing(t *testing.T) {
 	decl := newPlanTestVectorize(768, "cosine")
 	decl.Description = "agent memory"
 
-	name, err := provider.ensureVectorizeIndex(t.Context(), *decl)
+	name, err := provider.ensureVectorizeIndex(t.Context(), decl)
 	if err != nil || name != "memory" {
 		t.Fatalf("got %q, %v", name, err)
 	}
@@ -252,7 +252,7 @@ func TestEnsureVectorizeIndex_APIErrors(t *testing.T) {
 
 			decl := newPlanTestVectorize(768, "cosine", config.CFVectorizeMetaIndex{PropertyName: "tag", Type: "string"})
 
-			_, err := newPlanFakeProvider(t, api).ensureVectorizeIndex(t.Context(), *decl)
+			_, err := newPlanFakeProvider(t, api).ensureVectorizeIndex(t.Context(), decl)
 			if err == nil || !strings.HasPrefix(err.Error(), testCase.want) {
 				t.Fatalf("got %v, want prefix %q", err, testCase.want)
 			}

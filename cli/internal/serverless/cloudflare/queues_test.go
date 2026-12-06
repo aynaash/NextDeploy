@@ -514,10 +514,10 @@ func TestReconcileRemovedQueueConsumers_TombstonesOnlyStaleOnes(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(queueConsumerStateRecord("jobs:app", "q-1/c-1"))     // still declared.
-	manifest.SetRecord(queueConsumerStateRecord("old:app", "q-2/c-2"))      // removed → delete.
-	manifest.SetRecord(queueConsumerStateRecord("jobs:other", "q-1/c-3"))   // another worker.
-	manifest.SetRecord(queueConsumerStateRecord("broken:app", "malformed")) // malformed ID → tombstone only.
+	manifest.SetRecord(new(queueConsumerStateRecord("jobs:app", "q-1/c-1")))     // still declared.
+	manifest.SetRecord(new(queueConsumerStateRecord("old:app", "q-2/c-2")))      // removed → delete.
+	manifest.SetRecord(new(queueConsumerStateRecord("jobs:other", "q-1/c-3")))   // another worker.
+	manifest.SetRecord(new(queueConsumerStateRecord("broken:app", "malformed"))) // malformed ID → tombstone only.
 
 	err = cfstate.Save(provider.cfStatePath(), manifest, key)
 	if err != nil {
@@ -563,7 +563,7 @@ func TestReconcileRemovedQueueConsumers_FailedDeleteKeepsRecord(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(queueConsumerStateRecord("old:app", "q-2/c-2"))
+	manifest.SetRecord(new(queueConsumerStateRecord("old:app", "q-2/c-2")))
 
 	err = cfstate.Save(provider.cfStatePath(), manifest, key)
 	if err != nil {
@@ -609,8 +609,8 @@ func TestRecordedQueueConsumerID(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(queueConsumerStateRecord("jobs:app", "q-1/c-1"))
-	manifest.SetRecord(queueConsumerStateRecord("mail:app", "q-9/"))
+	manifest.SetRecord(new(queueConsumerStateRecord("jobs:app", "q-1/c-1")))
+	manifest.SetRecord(new(queueConsumerStateRecord("mail:app", "q-9/")))
 
 	err = cfstate.Save(provider.cfStatePath(), manifest, key)
 	if err != nil {

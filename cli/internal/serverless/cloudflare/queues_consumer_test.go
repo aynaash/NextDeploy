@@ -171,7 +171,7 @@ func TestEnsureQueueConsumer_RecoversFromStateWhenListFails(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(stateRecordForTest("queue_consumer", testQueueName+":"+testWorker, testQueueID+"/"+testConsumerID))
+	manifest.SetRecord(new(stateRecordForTest("queue_consumer", testQueueName+":"+testWorker, testQueueID+"/"+testConsumerID)))
 
 	err = cfstate.Save(prov.cfStatePath(), manifest, key)
 	if err != nil {

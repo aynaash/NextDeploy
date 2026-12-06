@@ -157,8 +157,8 @@ func TestTeardown_LeavesAdoptedResourcesInPlace(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(stateSafetyRecord("d1", "shared-db", "uuid-shared", true))
-	manifest.SetRecord(stateSafetyRecord("kv", "app-kv", "ns-app", false))
+	manifest.SetRecord(new(stateSafetyRecord("d1", "shared-db", "uuid-shared", true)))
+	manifest.SetRecord(new(stateSafetyRecord("kv", "app-kv", "ns-app", false)))
 
 	err = cfstate.Save(provider.cfStatePath(), manifest, key)
 	if err != nil {

@@ -324,7 +324,7 @@ func TestEnsureR2Resource_SendsJurisdictionEverywhere(t *testing.T) {
 		MaxAgeSeconds:  0,
 	}})
 
-	_, err := provider.ensureR2Resource(context.Background(), decl)
+	_, err := provider.ensureR2Resource(context.Background(), &decl)
 	if err != nil {
 		t.Fatal(err)
 	}

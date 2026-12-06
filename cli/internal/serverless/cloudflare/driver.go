@@ -23,7 +23,7 @@ type ResourceDriver interface {
 	Kind() string
 	Plan(ctx context.Context, cfg *config.NextDeployConfig) ([]PlanItem, error)
 	Apply(ctx context.Context, cfg *config.NextDeployConfig, provisioned *resourceMap) error
-	Destroy(ctx context.Context, rec cfstate.Record) error
+	Destroy(ctx context.Context, rec *cfstate.Record) error
 	FindLiveID(ctx context.Context, name string) (string, error)
 }
 
@@ -57,14 +57,12 @@ func (d funcResourceDriver) Apply(ctx context.Context, cfg *config.NextDeployCon
 }
 
 // Destroy deletes the live resource recorded in rec.
-//
-//nolint:gocritic // hugeParam: by-value ResourceDriver signature; teardown.go (outside this slice) calls it.
-func (d funcResourceDriver) Destroy(ctx context.Context, rec cfstate.Record) error {
+func (d funcResourceDriver) Destroy(ctx context.Context, rec *cfstate.Record) error {
 	if d.destroyFn == nil {
 		return nil
 	}
 
-	return d.destroyFn(ctx, &rec)
+	return d.destroyFn(ctx, rec)
 }
 
 // FindLiveID resolves the live ID of the named resource, or "" if absent.
@@ -131,7 +129,7 @@ func (p *CloudflareProvider) planDeclaredR2Buckets(
 	var items []PlanItem
 
 	for i := range buckets {
-		item, err := p.planR2Resource(ctx, buckets[i])
+		item, err := p.planR2Resource(ctx, &buckets[i])
 		if err != nil {
 			return nil, err
 		}
@@ -151,7 +149,7 @@ func (p *CloudflareProvider) applyDeclaredR2Buckets(
 	for i := range buckets {
 		bucket := &buckets[i]
 
-		bucketID, err := p.ensureR2Resource(ctx, *bucket)
+		bucketID, err := p.ensureR2Resource(ctx, bucket)
 		if err != nil {
 			return err
 		}

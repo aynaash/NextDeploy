@@ -406,7 +406,7 @@ func mergeResourceManifests(local, remote *cfstate.Manifest) *cfstate.Manifest {
 
 			current, exists := merged.GetRaw(record.Kind, record.Name)
 			if !exists || resourceRecordNewerOrEqual(record, &current) {
-				merged.SetRecord(*record)
+				merged.SetRecord(record)
 			}
 		}
 	}

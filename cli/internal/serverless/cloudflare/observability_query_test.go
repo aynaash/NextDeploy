@@ -148,7 +148,7 @@ func TestTelemetryEventToExportEntry_ScriptVersion(t *testing.T) {
 	event.Timestamp = 0
 	event.Workers.ScriptVersion = map[string]any{"id": "v-123"}
 
-	entry := telemetryEventToExportEntry(event)
+	entry := telemetryEventToExportEntry(&event)
 	if entry.Workers.ScriptVersion.ID != "v-123" {
 		t.Errorf("script version = %+v", entry.Workers.ScriptVersion)
 	}

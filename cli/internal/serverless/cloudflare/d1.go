@@ -30,16 +30,14 @@ const wranglerMigrationsTable = "d1_migrations"
 // ensureD1Database creates a D1 database with decl.Name if one doesn't already
 // exist (name is unique per account), then applies any pending migrations from
 // decl.MigrationsDir. Returns the database UUID for binding resolution.
-//
-//nolint:gocritic // hugeParam: by-value signature is shared with resources.go (another slice); change both together.
-func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.CFD1Resource) (string, error) {
+func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl *config.CFD1Resource) (string, error) {
 	dbID, err := p.findD1ID(ctx, decl.Name)
 	if err != nil {
 		return "", fmt.Errorf("list d1 databases: %w", err)
 	}
 
 	if dbID == "" {
-		dbID, err = p.createD1Database(ctx, &decl)
+		dbID, err = p.createD1Database(ctx, decl)
 		if err != nil {
 			return "", err
 		}
@@ -48,14 +46,14 @@ func (p *CloudflareProvider) ensureD1Database(ctx context.Context, decl config.C
 	}
 
 	if decl.ReadReplication != "" {
-		err = p.applyD1ReadReplication(ctx, dbID, &decl)
+		err = p.applyD1ReadReplication(ctx, dbID, decl)
 		if err != nil {
 			return "", err
 		}
 	}
 
 	if decl.MigrationsDir != "" {
-		err = p.applyD1Migrations(ctx, dbID, &decl)
+		err = p.applyD1Migrations(ctx, dbID, decl)
 		if err != nil {
 			return "", fmt.Errorf("d1 %q migrations: %w", decl.Name, err)
 		}

@@ -382,7 +382,7 @@ func TestEnsureDNSRecord(t *testing.T) {
 
 			provider := newCFRouteStubProvider(t, stub)
 
-			err := provider.ensureDNSRecord(t.Context(), testCase.decl)
+			err := provider.ensureDNSRecord(t.Context(), &testCase.decl)
 			if testCase.wantErr == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -413,7 +413,7 @@ func TestEnsureDNSRecord_EditSendsNewContent(t *testing.T) {
 	decl := dnsDecl("example.com", "www", "CNAME", "new.example.com")
 	decl.Proxied = true
 
-	err := provider.ensureDNSRecord(t.Context(), decl)
+	err := provider.ensureDNSRecord(t.Context(), &decl)
 	if err != nil {
 		t.Fatalf("ensureDNSRecord: %v", err)
 	}

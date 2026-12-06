@@ -465,7 +465,7 @@ func TestTelemetryEventToExportEntry(t *testing.T) {
 		},
 	}
 
-	entry := telemetryEventToExportEntry(event)
+	entry := telemetryEventToExportEntry(&event)
 	if entry.Metadata.RequestID != "req-1" || entry.Source.Level != "error" || entry.Source.MessageString() != "TypeError: boom" {
 		t.Fatalf("unexpected mapped entry metadata/source: %+v", entry)
 	}

@@ -151,7 +151,7 @@ func (p *CloudflareProvider) appendDeclaredResourcePlans(
 		func() error {
 			return appendPlanItems(ctx, out, res.D1,
 				func(decl *config.CFD1Resource) string { return fmt.Sprintf("plan d1 %q", decl.Name) },
-				func(ctx context.Context, decl *config.CFD1Resource) (PlanItem, error) { return p.planD1(ctx, *decl) })
+				func(ctx context.Context, decl *config.CFD1Resource) (PlanItem, error) { return p.planD1(ctx, decl) })
 		},
 		func() error {
 			return appendPlanItems(ctx, out, res.KV,
@@ -469,9 +469,7 @@ func (p *CloudflareProvider) appendAdvisories(ctx context.Context, cfg *config.N
 // planD1 reports create, update (when pending SQL migrations exist), or no-op
 // for a D1 database. For an existing DB with MigrationsDir, it queries
 // _nextdeploy_migrations read-only to surface exact pending migration names.
-//
-//nolint:gocritic // hugeParam: by-value signature is called from d1_test.go, which is outside this slice.
-func (p *CloudflareProvider) planD1(ctx context.Context, decl config.CFD1Resource) (PlanItem, error) {
+func (p *CloudflareProvider) planD1(ctx context.Context, decl *config.CFD1Resource) (PlanItem, error) {
 	if decl.Name == "" {
 		return PlanItem{}, errPlanNameRequired
 	}
@@ -767,7 +765,7 @@ func dnsRecordPlanItem(decl *config.CFDNSRecord, fqdn, recType string, existing 
 
 	// Index to avoid copying the large dns.RecordResponse per iteration.
 	for i := range existing {
-		if dnsRecordMatches(existing[i], decl.Content, ttl, decl.Proxied) {
+		if dnsRecordMatches(&existing[i], decl.Content, ttl, decl.Proxied) {
 			return PlanItem{Kind: planItemKindDNS, Name: itemName, Action: PlanNoOp, Detail: ""}
 		}
 	}

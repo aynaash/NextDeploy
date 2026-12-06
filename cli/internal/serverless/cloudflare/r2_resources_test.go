@@ -200,21 +200,21 @@ func (a *r2FakeAPI) body(suffix string) string {
 func TestPlanR2Resource(t *testing.T) {
 	ctx := context.Background()
 
-	_, err := newOfflineCFTestProvider().planR2Resource(ctx, r2TestDecl("  "))
+	_, err := newOfflineCFTestProvider().planR2Resource(ctx, new(r2TestDecl("  ")))
 	if !errors.Is(err, errR2ResourceNameRequired) {
 		t.Fatalf("got %v, want errR2ResourceNameRequired", err)
 	}
 
 	missing := newR2FakeAPI(t).provider()
 
-	item, err := missing.planR2Resource(ctx, r2TestDecl(r2TestBucket))
+	item, err := missing.planR2Resource(ctx, new(r2TestDecl(r2TestBucket)))
 	if err != nil || item.Action != PlanCreate || item.Kind != "r2" {
 		t.Fatalf("got (%+v, %v), want create", item, err)
 	}
 
 	existing := newR2FakeAPI(t).withExistingBucket().provider()
 
-	item, err = existing.planR2Resource(ctx, r2TestDecl(r2TestBucket))
+	item, err = existing.planR2Resource(ctx, new(r2TestDecl(r2TestBucket)))
 	if err != nil || item.Action != PlanNoOp {
 		t.Fatalf("got (%+v, %v), want no-op", item, err)
 	}
@@ -222,7 +222,7 @@ func TestPlanR2Resource(t *testing.T) {
 	withCORS := r2TestDecl(r2TestBucket)
 	withCORS.CORS = []config.CFR2CORSRule{r2TestCORSRule()}
 
-	item, err = existing.planR2Resource(ctx, withCORS)
+	item, err = existing.planR2Resource(ctx, &withCORS)
 	if err != nil || item.Action != PlanUpdate || item.Detail != "reconcile cors=1" {
 		t.Fatalf("got (%+v, %v), want update with detail", item, err)
 	}
@@ -232,7 +232,7 @@ func TestPlanR2Resource(t *testing.T) {
 		writeFakeCFError(t, writer, http.StatusForbidden, "denied")
 	})
 
-	_, err = denied.provider().planR2Resource(ctx, r2TestDecl(r2TestBucket))
+	_, err = denied.provider().planR2Resource(ctx, new(r2TestDecl(r2TestBucket)))
 	if err == nil || !strings.Contains(err.Error(), `plan r2 "uploads"`) {
 		t.Fatalf("got %v, want wrapped lookup error", err)
 	}
@@ -249,7 +249,7 @@ func TestEnsureR2Resource_CreatesAndReconcilesEverything(t *testing.T) {
 	decl.Lifecycle = []config.CFR2Lifecycle{r2TestLifecycleRule()}
 	decl.PublicDomain = "cdn.example.com"
 
-	name, err := prov.ensureR2Resource(context.Background(), decl)
+	name, err := prov.ensureR2Resource(context.Background(), &decl)
 	if err != nil || name != r2TestBucket {
 		t.Fatalf("got (%q, %v)", name, err)
 	}
@@ -279,7 +279,7 @@ func TestEnsureR2Resource_CreatesAndReconcilesEverything(t *testing.T) {
 func TestEnsureR2Resource_ExistingBucketIsNotRecreated(t *testing.T) {
 	api := newR2FakeAPI(t).withExistingBucket()
 
-	name, err := api.provider().ensureR2Resource(context.Background(), r2TestDecl(r2TestBucket))
+	name, err := api.provider().ensureR2Resource(context.Background(), new(r2TestDecl(r2TestBucket)))
 	if err != nil || name != r2TestBucket {
 		t.Fatalf("got (%q, %v)", name, err)
 	}
@@ -305,7 +305,7 @@ func TestEnsureR2Resource_CustomDomainConflictIsSuccess(t *testing.T) {
 	decl.PublicDomain = "cdn.example.com"
 	decl.Zone = "example.com"
 
-	_, err := api.provider().ensureR2Resource(context.Background(), decl)
+	_, err := api.provider().ensureR2Resource(context.Background(), &decl)
 	if err != nil {
 		t.Fatalf("409 on attach means already attached, got %v", err)
 	}
@@ -376,7 +376,7 @@ func TestEnsureR2Resource_Errors(t *testing.T) {
 			decl := r2TestDecl(r2TestBucket)
 			testCase.mutate(&decl)
 
-			_, err := api.provider().ensureR2Resource(context.Background(), decl)
+			_, err := api.provider().ensureR2Resource(context.Background(), &decl)
 			if err == nil || !strings.Contains(err.Error(), testCase.wantSub) {
 				t.Fatalf("got %v, want error containing %q", err, testCase.wantSub)
 			}
@@ -385,7 +385,7 @@ func TestEnsureR2Resource_Errors(t *testing.T) {
 }
 
 func TestEnsureR2Resource_NameRequired(t *testing.T) {
-	_, err := newOfflineCFTestProvider().ensureR2Resource(context.Background(), r2TestDecl(""))
+	_, err := newOfflineCFTestProvider().ensureR2Resource(context.Background(), new(r2TestDecl("")))
 	if !errors.Is(err, errR2ResourceNameRequired) {
 		t.Fatalf("got %v, want errR2ResourceNameRequired", err)
 	}

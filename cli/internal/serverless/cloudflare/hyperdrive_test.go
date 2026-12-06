@@ -650,7 +650,7 @@ func TestLookupStoredConfigHash(t *testing.T) {
 	}
 
 	manifest := cfstate.New()
-	manifest.SetRecord(cfstate.Record{
+	manifest.SetRecord(&cfstate.Record{
 		Kind: "hyperdrive", Name: "app-db", ID: "hd-1", UpdatedAt: "", ConfigHash: "abc123",
 		Protected: false, Adopted: false, Jurisdiction: "", DeletedAt: "",
 	})

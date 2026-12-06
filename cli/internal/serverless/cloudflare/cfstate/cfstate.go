@@ -106,14 +106,13 @@ func (m *Manifest) Set(kind, name, resourceID, updatedAt string) {
 
 // SetRecord writes a full Record verbatim (used by drivers setting ConfigHash /
 // Protected and by state_sync merges preserving tombstones).
-//
-//nolint:gocritic // hugeParam: exported API taking a Record value; changing it would break every caller.
-func (m *Manifest) SetRecord(rec Record) {
+// The manifest stores a copy, so the caller may reuse rec afterwards.
+func (m *Manifest) SetRecord(rec *Record) {
 	if m.Resources == nil {
 		m.Resources = map[string]Record{}
 	}
 
-	m.Resources[Key(rec.Kind, rec.Name)] = rec
+	m.Resources[Key(rec.Kind, rec.Name)] = *rec
 }
 
 // Tombstone marks a resource as deleted at deletedAt so remote state merges

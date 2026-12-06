@@ -244,7 +244,7 @@ func (p *CloudflareProvider) provisionD1Resources(
 	for i := range res.D1 {
 		decl := &res.D1[i]
 
-		id, err := p.ensureD1Database(ctx, *decl)
+		id, err := p.ensureD1Database(ctx, decl)
 		if err != nil {
 			return fmt.Errorf("d1 %q: %w", decl.Name, err)
 		}
@@ -308,7 +308,7 @@ func (p *CloudflareProvider) provisionVectorizeResources(
 	for i := range res.Vectorize {
 		decl := &res.Vectorize[i]
 
-		id, err := p.ensureVectorizeIndex(ctx, *decl)
+		id, err := p.ensureVectorizeIndex(ctx, decl)
 		if err != nil {
 			return fmt.Errorf("vectorize %q: %w", decl.Name, err)
 		}
@@ -340,7 +340,7 @@ func (p *CloudflareProvider) provisionDNSResources(
 	for i := range res.DNS {
 		decl := &res.DNS[i]
 
-		err := p.ensureDNSRecord(ctx, *decl)
+		err := p.ensureDNSRecord(ctx, decl)
 		if err != nil {
 			return fmt.Errorf("dns %s/%s: %w", decl.Type, decl.Name, err)
 		}
@@ -547,7 +547,7 @@ func (p *CloudflareProvider) mergeProvisionedRecords(
 				kind, name, meta.ID)
 		}
 
-		manifest.SetRecord(cfstate.Record{
+		manifest.SetRecord(&cfstate.Record{
 			Kind:         kind,
 			Name:         name,
 			ID:           meta.ID,

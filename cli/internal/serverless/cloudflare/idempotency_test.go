@@ -30,7 +30,7 @@ func TestComputeDeployHash_Deterministic(t *testing.T) {
 		"API_KEY":      "sk-live-xxx",
 	}
 
-	firstHash := computeDeployHash(bytes1, meta1, secrets1)
+	firstHash := computeDeployHash(bytes1, &meta1, secrets1)
 
 	// Same secrets, different map iteration order. Go map iteration is
 	// randomized so this isn't a synthetic test — re-running with a fresh
@@ -39,7 +39,7 @@ func TestComputeDeployHash_Deterministic(t *testing.T) {
 		"API_KEY":      "sk-live-xxx",
 		"DATABASE_URL": "postgres://db.internal/app",
 	}
-	secondHash := computeDeployHash(bytes1, meta1, secrets2)
+	secondHash := computeDeployHash(bytes1, &meta1, secrets2)
 
 	if firstHash != secondHash {
 		t.Fatalf("hash not deterministic across map ordering:\n  a=%s\n  b=%s", firstHash, secondHash)
@@ -122,31 +122,31 @@ func TestComputeDeployHash_DetectsEachInputChange(t *testing.T) {
 	meta := workers.ScriptUpdateParamsMetadata{MainModule: cloudflare.F("worker.mjs")}
 	secrets := map[string]string{"K": "v"}
 
-	original := computeDeployHash(base, meta, secrets)
+	original := computeDeployHash(base, &meta, secrets)
 
-	bundleChanged := computeDeployHash(bundleSum("worker bundle v2"), meta, secrets)
+	bundleChanged := computeDeployHash(bundleSum("worker bundle v2"), &meta, secrets)
 	if bundleChanged == original {
 		t.Error("bundle change didn't flip hash — would cause stale-code skips")
 	}
 
-	metaChanged := computeDeployHash(base, workers.ScriptUpdateParamsMetadata{
+	metaChanged := computeDeployHash(base, &workers.ScriptUpdateParamsMetadata{
 		MainModule: cloudflare.F("other.mjs"),
 	}, secrets)
 	if metaChanged == original {
 		t.Error("metadata change didn't flip hash — would cause binding-drift skips")
 	}
 
-	secretsChanged := computeDeployHash(base, meta, map[string]string{"K": "v2"})
+	secretsChanged := computeDeployHash(base, &meta, map[string]string{"K": "v2"})
 	if secretsChanged == original {
 		t.Error("secret change didn't flip hash — would cause stale-secret skips")
 	}
 
-	secretAdded := computeDeployHash(base, meta, map[string]string{"K": "v", "X": "y"})
+	secretAdded := computeDeployHash(base, &meta, map[string]string{"K": "v", "X": "y"})
 	if secretAdded == original {
 		t.Error("adding a secret didn't flip hash")
 	}
 
-	secretRemoved := computeDeployHash(base, meta, map[string]string{})
+	secretRemoved := computeDeployHash(base, &meta, map[string]string{})
 	if secretRemoved == original {
 		t.Error("removing all secrets didn't flip hash")
 	}
