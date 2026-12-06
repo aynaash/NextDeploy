@@ -984,10 +984,53 @@ func TestDestroyToleratesMissingResources(t *testing.T) {
 		t.Fatalf("Destroy: %v", err)
 	}
 
-	for _, want := range []string{"Lambda function shop-prod not found", "Secret nextdeploy/apps/shop/production not found"} {
+	for _, want := range []string{
+		"Lambda function shop-prod not found",
+		"S3 bucket " + testProviderBucket + " not found",
+		"Secret nextdeploy/apps/shop/production not found",
+	} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs missing %q:\n%s", want, logs.String())
 		}
+	}
+}
+
+// A bucket deleted out of band is gone before the listing too. S3 answers
+// ListObjectVersions with a generic NoSuchBucket error, which must count as
+// already empty instead of "Failed to empty S3 bucket".
+func TestDestroyBucketGoneBeforeListing(t *testing.T) {
+	t.Parallel()
+
+	noSuchBucket := fakeAWSResponse{
+		Status:  http.StatusNotFound,
+		Headers: map[string]string{"Content-Type": "application/xml"},
+		Body:    `<Error><Code>NoSuchBucket</Code><Message>missing</Message></Error>`,
+	}
+
+	endpoint := newFakeAWSEndpoint(t)
+	endpoint.sequence("GET "+cloudFrontAPIPrefix, queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
+	endpoint.sequence("DELETE "+lambdaFunctionsPrefix+testProviderFunction,
+		restJSONError(http.StatusNotFound, "ResourceNotFoundException", "missing"))
+	endpoint.sequence("GET /"+testProviderBucket, noSuchBucket)
+	endpoint.sequence("DELETE /"+testProviderBucket, noSuchBucket)
+	endpoint.sequence("DeleteSecret", jsonAWSError("ResourceNotFoundException", "missing"))
+
+	var logs bytes.Buffer
+
+	prov := endpoint.provider()
+	prov.log.SetOutput(&logs)
+
+	err := prov.Destroy(t.Context(), newTestAppConfig())
+	if err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+
+	if !strings.Contains(logs.String(), "S3 bucket "+testProviderBucket+" not found") {
+		t.Errorf("logs missing the bucket not-found line:\n%s", logs.String())
+	}
+
+	if strings.Contains(logs.String(), "Failed to empty S3 bucket") || strings.Contains(logs.String(), "Failed to delete S3 bucket") {
+		t.Errorf("a missing bucket was logged as a failure:\n%s", logs.String())
 	}
 }
 

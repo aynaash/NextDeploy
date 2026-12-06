@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/smithy-go"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -327,11 +329,25 @@ func deleteAllS3CurrentObjects(ctx context.Context, client s3BucketEmptier, buck
 // s3ListingError turns NoSuchBucket into errS3BucketAlreadyGone and wraps
 // anything else with the operation and bucket.
 func s3ListingError(operation, bucketName string, err error) error {
-	if _, ok := errors.AsType[*s3types.NoSuchBucket](err); ok {
+	if isS3NoSuchBucket(err) {
 		return errS3BucketAlreadyGone
 	}
 
 	return fmt.Errorf("%s in %s: %w", operation, bucketName, err)
+}
+
+// isS3NoSuchBucket reports whether err says the bucket does not exist. The
+// SDK returns the typed *s3types.NoSuchBucket only for operations that model
+// it (ListObjectsV2); DeleteBucket and ListObjectVersions return a generic
+// API error with the code "NoSuchBucket", so the code is checked too.
+func isS3NoSuchBucket(err error) bool {
+	if _, ok := errors.AsType[*s3types.NoSuchBucket](err); ok {
+		return true
+	}
+
+	apiErr, ok := errors.AsType[smithy.APIError](err)
+
+	return ok && apiErr.ErrorCode() == "NoSuchBucket"
 }
 
 // s3VersionIdentifiers lists every version and delete marker on a page.

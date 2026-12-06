@@ -185,10 +185,13 @@ func TestEncryptEnvFile(t *testing.T) {
 		dir := t.TempDir()
 		t.Chdir(dir)
 
-		// A directory matching *.env is globbed but cannot be read.
-		err := os.Mkdir(filepath.Join(dir, "broken.env"), 0o700)
+		if os.Geteuid() == 0 {
+			t.Skip("root reads mode-0 files")
+		}
+
+		err := os.WriteFile(filepath.Join(dir, "broken.env"), []byte("A=1\n"), 0)
 		if err != nil {
-			t.Fatalf("Mkdir: %v", err)
+			t.Fatalf("WriteFile: %v", err)
 		}
 
 		mgr := newTestManager(t, "envenc")
@@ -196,6 +199,74 @@ func TestEncryptEnvFile(t *testing.T) {
 		_, err = mgr.EncryptEnvFile("master")
 		if !errors.Is(err, ErrEncryptionFailed) {
 			t.Fatalf("EncryptEnvFile = %v, want ErrEncryptionFailed", err)
+		}
+	})
+
+	t.Run("glob characters in the directory path are literal", func(t *testing.T) {
+		// Globbing cwd/*.env used to fail with ErrBadPattern for "app[1"
+		// and match the wrong paths for "app[1]".
+		dir := filepath.Join(t.TempDir(), "app[1]")
+
+		err := os.Mkdir(dir, 0o700)
+		if err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+
+		t.Chdir(dir)
+
+		for name, data := range map[string]string{"prod.env": "A=1\n", ".env": "B=2\n", "notes.txt": "x"} {
+			err = os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600)
+			if err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+		}
+
+		// A directory named like an env file is skipped, not encrypted.
+		err = os.Mkdir(filepath.Join(dir, "dir.env"), 0o700)
+		if err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+
+		mgr := newTestManager(t, "envenc")
+
+		results, err := mgr.EncryptEnvFile("master")
+		if err != nil {
+			t.Fatalf("EncryptEnvFile: %v", err)
+		}
+
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("Getwd: %v", err)
+		}
+
+		if len(results) != 2 || results[filepath.Join(cwd, "prod.env")] == "" || results[filepath.Join(cwd, ".env")] == "" {
+			t.Fatalf("results = %v, want prod.env and .env", results)
+		}
+	})
+
+	t.Run("unreadable working directory fails", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root lists mode-0 directories")
+		}
+
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		err := os.Chmod(dir, 0o300) //nolint:gosec // G302: write+search but no read, so the listing fails.
+		if err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+
+		t.Cleanup(func() {
+			restoreErr := os.Chmod(dir, 0o700) //nolint:gosec // G302: restore so TempDir cleanup works.
+			if restoreErr != nil {
+				t.Logf("restore %s: %v", dir, restoreErr)
+			}
+		})
+
+		_, err = newTestManager(t, "envenc").EncryptEnvFile("master")
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("EncryptEnvFile = %v, want a permission error", err)
 		}
 	})
 }

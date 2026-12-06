@@ -20,7 +20,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -461,7 +460,7 @@ func (p *AWSProvider) destroyAssetBucket(ctx context.Context, bucketName string)
 		return
 	}
 
-	if _, ok := errors.AsType[*s3types.NoSuchBucket](err); ok {
+	if isS3NoSuchBucket(err) {
 		p.log.Info("S3 bucket %s not found.", bucketName)
 	} else {
 		p.log.Warn("Failed to delete S3 bucket: %v", err)

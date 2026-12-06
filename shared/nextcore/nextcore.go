@@ -2,6 +2,7 @@
 package nextcore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -921,103 +922,198 @@ func interceptorMatcherRoutes(paths []string) []MiddlewareRoute {
 	return matchers
 }
 
-func parseConfigObjectMatchers(content string) ([]MiddlewareRoute, bool) {
-	configObjRegex := regexp.MustCompile(`(?:export\s+const\s+)?config\s*=\s*{([^}]*)}`)
+var (
+	configObjectStart = regexp.MustCompile(`(?:export\s+const\s+)?config\s*=\s*{`)
+	inlineMatcherKey  = regexp.MustCompile(`matcher:\s*`)
+	jsObjectKey       = regexp.MustCompile(`([{,]\s*)([A-Za-z_$][\w$]*)\s*:`)
+	jsTrailingComma   = regexp.MustCompile(`,(\s*[}\]])`)
+)
 
-	configMatches := configObjRegex.FindStringSubmatch(content)
-	if len(configMatches) <= 1 {
+// parseConfigObjectMatchers reads the matcher out of `export const config =
+// {...}`. The object is cut out by matching braces, so nested matcher objects
+// ({source, has, missing}) survive.
+func parseConfigObjectMatchers(content string) ([]MiddlewareRoute, bool) {
+	loc := configObjectStart.FindStringIndex(content)
+	if loc == nil {
 		return nil, false
 	}
 
-	cleaned := normalizeJSObjectToJSON(configMatches[1])
+	object, ok := balancedSpan(content, loc[1]-1)
+	if !ok {
+		return nil, false
+	}
 
+	return decodeMatcherConfig(normalizeJSObjectToJSON(object[1 : len(object)-1]))
+}
+
+// parseInlineMatcher reads a `matcher: ...` value found outside a config
+// object: a string, an array, or an object.
+func parseInlineMatcher(content string) ([]MiddlewareRoute, bool) {
+	loc := inlineMatcherKey.FindStringIndex(content)
+	if len(loc) < 2 || loc[1] >= len(content) {
+		return nil, false
+	}
+
+	value, ok := matcherValue(content, loc[1])
+	if !ok {
+		return nil, false
+	}
+
+	return decodeMatcherConfig(normalizeJSObjectToJSON("matcher: " + value))
+}
+
+// matcherValue returns the JS value that starts at content[start]: a balanced
+// [...] or {...}, or a quoted string.
+func matcherValue(content string, start int) (string, bool) {
+	switch content[start] {
+	case '[', '{':
+		return balancedSpan(content, start)
+	case '"', '\'':
+		end := strings.IndexByte(content[start+1:], content[start])
+		if end < 0 {
+			return "", false
+		}
+
+		return content[start : start+end+2], true
+	default:
+		return "", false
+	}
+}
+
+// balancedSpan returns content[open:] up to and including the bracket that
+// closes content[open]. Brackets inside quoted strings are ignored.
+func balancedSpan(content string, open int) (string, bool) {
+	var scan jsBracketScanner
+
+	for idx := open; idx < len(content); idx++ {
+		if scan.step(content[idx]) {
+			return content[open : idx+1], true
+		}
+	}
+
+	return "", false
+}
+
+// jsBracketScanner tracks bracket depth through JS source, skipping string
+// and template literals.
+type jsBracketScanner struct {
+	depth   int
+	quote   byte
+	escaped bool
+}
+
+// step consumes one byte and reports whether it closed the outermost bracket.
+func (s *jsBracketScanner) step(char byte) bool {
+	if s.quote != 0 {
+		s.stepQuoted(char)
+
+		return false
+	}
+
+	switch char {
+	case '"', '\'', '`':
+		s.quote = char
+	case '{', '[':
+		s.depth++
+	case '}', ']':
+		s.depth--
+
+		return s.depth == 0
+	default:
+	}
+
+	return false
+}
+
+// stepQuoted consumes one byte inside a string literal.
+func (s *jsBracketScanner) stepQuoted(char byte) {
+	switch {
+	case s.escaped:
+		s.escaped = false
+	case char == '\\':
+		s.escaped = true
+	case char == s.quote:
+		s.quote = 0
+	default:
+	}
+}
+
+// normalizeJSObjectToJSON turns the body of a simple JS object literal
+// (single quotes, bare keys, trailing commas) into a JSON object.
+func normalizeJSObjectToJSON(body string) string {
+	cleaned := "{" + strings.ReplaceAll(body, "'", `"`) + "}"
+	cleaned = jsObjectKey.ReplaceAllString(cleaned, `$1"$2":`)
+	cleaned = strings.ReplaceAll(cleaned, "\n", "")
+
+	return jsTrailingComma.ReplaceAllString(cleaned, `$1`)
+}
+
+// decodeMatcherConfig decodes {"matcher": ...} where the matcher is a path,
+// a matcher object, or an array mixing both, as Next.js allows.
+func decodeMatcherConfig(cleaned string) ([]MiddlewareRoute, bool) {
 	var cfg struct {
 		Matcher json.RawMessage `json:"matcher"`
 	}
 
 	err := json.Unmarshal([]byte(cleaned), &cfg)
-	if err != nil {
+	if err != nil || len(cfg.Matcher) == 0 {
 		return nil, false
 	}
 
-	var paths []string
+	var items []json.RawMessage
 
-	err = json.Unmarshal(cfg.Matcher, &paths)
+	err = json.Unmarshal(cfg.Matcher, &items)
+	if err != nil {
+		items = []json.RawMessage{cfg.Matcher}
+	}
+
+	routes := make([]MiddlewareRoute, 0, len(items))
+
+	for _, item := range items {
+		route, ok := decodeMatcherItem(item)
+		if !ok {
+			return nil, false
+		}
+
+		routes = append(routes, route)
+	}
+
+	return routes, true
+}
+
+// matcherObject is one Next.js matcher object. Next.js names the path
+// `source` and the compiled pattern `regexp`; pathname/pattern are accepted
+// too.
+type matcherObject struct {
+	Source   string                `json:"source"`
+	Pathname string                `json:"pathname"`
+	Regexp   string                `json:"regexp"`
+	Pattern  string                `json:"pattern"`
+	Has      []MiddlewareCondition `json:"has"`
+	Missing  []MiddlewareCondition `json:"missing"`
+}
+
+// decodeMatcherItem decodes one matcher entry: a path string or an object.
+func decodeMatcherItem(item json.RawMessage) (MiddlewareRoute, bool) {
+	var path string
+
+	err := json.Unmarshal(item, &path)
 	if err == nil {
-		return interceptorMatcherRoutes(paths), true
+		return interceptorMatcherRoute(path, ""), true
 	}
 
-	var routes []MiddlewareRoute
+	var obj matcherObject
 
-	err = json.Unmarshal(cfg.Matcher, &routes)
-	if err == nil {
-		return routes, true
-	}
-
-	return nil, false
-}
-
-func normalizeJSObjectToJSON(body string) string {
-	cleaned := strings.ReplaceAll(body, "'", `"`)
-	keyRegex := regexp.MustCompile(`(\s*)([a-zA-Z0-9_]+):`)
-	cleaned = keyRegex.ReplaceAllString(cleaned, `$1"$2":`)
-	trailingCommaRegex := regexp.MustCompile(`,(\s*[}\]])`)
-	cleaned = trailingCommaRegex.ReplaceAllString(cleaned, `$1`)
-	cleaned = strings.ReplaceAll(cleaned, "\n", "")
-	cleaned = fmt.Sprintf("{%s}", cleaned)
-
-	return trailingCommaRegex.ReplaceAllString(cleaned, `$1`)
-}
-
-func parseInlineMatcher(content string) ([]MiddlewareRoute, bool) {
-	matcherRegex := regexp.MustCompile(`matcher:\s*(\[[^\]]+\]|{[^}]+}|"[^"]+"|'[^']+')`)
-
-	matcherMatches := matcherRegex.FindStringSubmatch(content)
-	if len(matcherMatches) <= 1 {
-		return nil, false
-	}
-
-	cleaned := strings.ReplaceAll(matcherMatches[1], "'", `"`)
-	cleaned = strings.ReplaceAll(cleaned, "\n", "")
-
-	switch {
-	case strings.HasPrefix(cleaned, "["):
-		return parseInlineMatcherArray(cleaned)
-	case strings.HasPrefix(cleaned, `"`):
-		return []MiddlewareRoute{interceptorMatcherRoute(strings.Trim(cleaned, `"`), "")}, true
-	case strings.HasPrefix(cleaned, "{"):
-		return parseInlineMatcherObject(cleaned)
-	default:
-		return nil, false
-	}
-}
-
-// parseInlineMatcherArray decodes `matcher: ["/a", "/b"]` (already JSON-quoted).
-func parseInlineMatcherArray(cleaned string) ([]MiddlewareRoute, bool) {
-	var paths []string
-
-	err := json.Unmarshal([]byte(cleaned), &paths)
+	err = json.Unmarshal(item, &obj)
 	if err != nil {
-		return nil, false
+		return interceptorMatcherRoute("", ""), false
 	}
 
-	return interceptorMatcherRoutes(paths), true
-}
+	route := interceptorMatcherRoute(cmp.Or(obj.Source, obj.Pathname), cmp.Or(obj.Regexp, obj.Pattern))
+	route.Has = obj.Has
+	route.Missing = obj.Missing
 
-// parseInlineMatcherObject decodes `matcher: {pathname: ..., pattern: ...}`
-// once its keys are JSON-quoted.
-func parseInlineMatcherObject(cleaned string) ([]MiddlewareRoute, bool) {
-	var matcher struct {
-		Pathname string `json:"pathname"`
-		Pattern  string `json:"pattern"`
-	}
-
-	err := json.Unmarshal([]byte(cleaned), &matcher)
-	if err != nil {
-		return nil, false
-	}
-
-	return []MiddlewareRoute{interceptorMatcherRoute(matcher.Pathname, matcher.Pattern)}, true
+	return route, route.Pathname != "" || route.Pattern != ""
 }
 
 func parseSimplePathMatchers(content string) []MiddlewareRoute {

@@ -102,7 +102,11 @@ func TestParseInlineMatcher(t *testing.T) {
 			want:    []MiddlewareRoute{interceptorMatcherRoute("/p", "^/p")},
 			wantOK:  true,
 		},
-		{name: "invalid object", content: `matcher: {pathname: '/p'}`, want: nil, wantOK: false},
+		{name: "bare-key object", content: `matcher: {pathname: '/p'}`, want: []MiddlewareRoute{interceptorMatcherRoute("/p", "")}, wantOK: true},
+		{name: "object without a path", content: `matcher: {locale: false}`, want: nil, wantOK: false},
+		{name: "unterminated string", content: `matcher: '/p`, want: nil, wantOK: false},
+		{name: "unterminated array", content: `matcher: ['/p'`, want: nil, wantOK: false},
+		{name: "number", content: `matcher: 5`, want: nil, wantOK: false},
 	}
 
 	for _, testCase := range tests {

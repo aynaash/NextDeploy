@@ -43,7 +43,7 @@ func (sm *SecretManager) EncryptEnvFile(masterKey string) (map[string]string, er
 		return nil, fmt.Errorf("failed to get current working directory: %w", err)
 	}
 
-	files, err := filepath.Glob(filepath.Join(cwd, "*.env"))
+	files, err := envFilesIn(cwd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find .env files: %w", err)
 	}
@@ -72,6 +72,26 @@ func (sm *SecretManager) EncryptEnvFile(masterKey string) (map[string]string, er
 	}
 
 	return results, nil
+}
+
+// envFilesIn lists the *.env files directly in dir, sorted by name. It reads
+// the directory instead of globbing dir/*.env, so a dir path holding glob
+// characters ("app[1]") is taken literally. Directories are skipped.
+func envFilesIn(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+
+	var files []string
+
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".env") {
+			files = append(files, filepath.Join(dir, entry.Name()))
+		}
+	}
+
+	return files, nil
 }
 
 // EncryptFile encrypts filename to filename.enc using key as the password.

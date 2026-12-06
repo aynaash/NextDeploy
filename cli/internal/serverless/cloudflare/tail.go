@@ -114,12 +114,19 @@ func (p *CloudflareProvider) TailLogsWithOptions(
 	return p.tailWithReconnect(ctx, p.getWorkerName(cfg), opts, out, tailReconnectDelay)
 }
 
+// errTailNotConnected marks a tail session that failed before its WebSocket
+// connected.
+var errTailNotConnected = errors.New("tail did not connect")
+
 // tailWithReconnect runs tail sessions back to back until ctx is canceled,
 // waiting delay after a session fails. Cancellation is a clean stop, so it
-// returns nil.
+// returns nil. If the first attempt never connects, it returns that error
+// (wrapping errTailNotConnected) instead of retrying.
 func (p *CloudflareProvider) tailWithReconnect(
 	ctx context.Context, workerName string, opts TailOptions, out io.Writer, delay time.Duration,
 ) error {
+	connected := false
+
 	for !tailContextDone(ctx) {
 		err := p.runTailSession(ctx, workerName, opts, out)
 		if tailContextDone(ctx) {
@@ -127,7 +134,18 @@ func (p *CloudflareProvider) tailWithReconnect(
 		}
 
 		if err == nil {
+			connected = true
+
 			continue
+		}
+
+		if !errors.Is(err, errTailNotConnected) {
+			connected = true
+		} else if !connected {
+			// Never connected: a bad token, unknown worker or missing tail
+			// permission won't fix itself. Return so the caller can fall
+			// back (logs uses wrangler) instead of retrying forever.
+			return err
 		}
 
 		p.log.Warn("Tail connection closed (%v). Reconnecting in %s...", err, delay)
@@ -162,14 +180,14 @@ func (p *CloudflareProvider) runTailSession(
 		Body:      map[string]any{},
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create tail session: %w", err)
+		return fmt.Errorf("%w: failed to create tail session: %w", errTailNotConnected, err)
 	}
 
 	defer p.deleteTailSession(ctx, workerName, tail.ID)
 
 	conn, err := p.dialTailWebSocket(ctx, tail.URL)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errTailNotConnected, err)
 	}
 
 	defer p.closeTailConn(conn)

@@ -571,6 +571,30 @@ func TestS3ListingError(t *testing.T) {
 	}
 }
 
+func TestIsS3NoSuchBucket(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "typed", err: &s3types.NoSuchBucket{}, want: true},
+		{name: "generic API error code", err: fmt.Errorf("delete: %w", &smithy.GenericAPIError{Code: "NoSuchBucket"}), want: true},
+		{name: "other API error code", err: &smithy.GenericAPIError{Code: "AccessDenied"}, want: false},
+		{name: "not an API error", err: errStubS3Failure, want: false},
+		{name: "nil", err: nil, want: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := isS3NoSuchBucket(testCase.err); got != testCase.want {
+				t.Errorf("isS3NoSuchBucket(%v) = %v, want %v", testCase.err, got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestDeleteS3ObjectBatchSkipsEmptyBatch(t *testing.T) {
 	t.Parallel()
 

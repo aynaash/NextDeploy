@@ -417,15 +417,28 @@ func TestTailLogs_CancelledContextReturnsImmediately(t *testing.T) {
 	}
 }
 
-func TestTailWithReconnect_CancelDuringBackoff(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	t.Cleanup(cancel)
-
+func TestTailWithReconnect_FirstAttemptFailureIsReturned(t *testing.T) {
 	api := newFakeCFAPI(t) // tail create always fails.
 
-	err := api.provider().tailWithReconnect(ctx, "app-worker", tailTestOptions(), io.Discard, time.Minute)
+	err := api.provider().tailWithReconnect(t.Context(), "app-worker", tailTestOptions(), io.Discard, time.Minute)
+	if !errors.Is(err, errTailNotConnected) || !strings.Contains(err.Error(), "failed to create tail session") {
+		t.Fatalf("got %v, want the first attempt's errTailNotConnected so logs can fall back to wrangler", err)
+	}
+}
+
+func TestTailWithReconnect_CancelDuringBackoffAfterConnecting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	t.Cleanup(cancel)
+
+	servers := newTailFakeServers(t, func(int32) {})
+
+	err := servers.api.provider().tailWithReconnect(ctx, "app-worker", tailTestOptions(), io.Discard, time.Minute)
 	if err != nil {
 		t.Fatalf("got %v, want nil once the context expires during backoff", err)
+	}
+
+	if got := servers.created.Load(); got != 1 {
+		t.Errorf("created=%d, want 1: the dropped session must wait out the backoff", got)
 	}
 }
 
