@@ -688,6 +688,22 @@ func logsVPS(ctx context.Context, log *shared.Logger, opts *logsVPSOpts) error {
 		return exitWith(1)
 	}
 
+	logsVPSStream(ctx, log, srv, deploymentServer, opts)
+
+	return nil
+}
+
+// logsRemoteRunner runs a command on a named server and streams its output to
+// stream. *server.ServerStruct satisfies it; tests pass a fake.
+type logsRemoteRunner interface {
+	ExecuteCommand(ctx context.Context, serverName, command string, stream io.Writer) (string, error)
+}
+
+// logsVPSStream prints the stream header and follows the log streams opts
+// selects until they end or ctx is canceled.
+func logsVPSStream(
+	ctx context.Context, log *shared.Logger, srv logsRemoteRunner, deploymentServer string, opts *logsVPSOpts,
+) {
 	agg := logs.NewAggregator(os.Stdout, opts.appName)
 
 	fmt.Printf("\n%sNextDeploy Unified Log Stream: %s%s\n", palette.Amber.BoldFG(), opts.appName, palette.Reset())
@@ -724,8 +740,6 @@ func logsVPS(ctx context.Context, log *shared.Logger, opts *logsVPSOpts) error {
 	default:
 		streamAppLogs(ctx, log, srv, deploymentServer, opts, agg.GetWriter(logs.SourceApp))
 	}
-
-	return nil
 }
 
 // logsCloseSSH closes the SSH connection; a failure is only logged at debug
@@ -740,7 +754,7 @@ func logsCloseSSH(log *shared.Logger, srv *server.ServerStruct) {
 // logsRemoteTail runs a streaming tail under sudo until ctx is canceled. The
 // stream's end is not an error for the user, so it is only logged at debug.
 func logsRemoteTail(
-	ctx context.Context, log *shared.Logger, srv *server.ServerStruct, serverName, remoteCmd string, out io.Writer,
+	ctx context.Context, log *shared.Logger, srv logsRemoteRunner, serverName, remoteCmd string, out io.Writer,
 ) {
 	_, err := srv.ExecuteCommand(ctx, serverName, logsSudo+" "+remoteCmd, out)
 	if err != nil {
@@ -751,7 +765,7 @@ func logsRemoteTail(
 func streamAppLogs(
 	ctx context.Context,
 	log *shared.Logger,
-	srv *server.ServerStruct,
+	srv logsRemoteRunner,
 	serverName string,
 	opts *logsVPSOpts,
 	out io.Writer,
