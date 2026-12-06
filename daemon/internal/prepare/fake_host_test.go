@@ -44,6 +44,8 @@ type fakeHost struct {
 	// onRun lets a test mutate host state as a side effect of a command,
 	// modeling what a real installer would do.
 	onRun func(host *fakeHost, cmd string)
+	// failPath makes WriteFile, MkdirAll and Chown fail for an exact path.
+	failPath map[string]error
 }
 
 func newFakeHost() *fakeHost {
@@ -59,6 +61,7 @@ func newFakeHost() *fakeHost {
 		failCmd:     map[string]error{},
 		outputs:     map[string]string{},
 		onRun:       nil,
+		failPath:    map[string]error{},
 	}
 }
 
@@ -116,18 +119,33 @@ func (host *fakeHost) ReadFile(path string) ([]byte, error) {
 }
 
 func (host *fakeHost) WriteFile(path string, data []byte, _ os.FileMode) error {
+	err := host.failPath[path]
+	if err != nil {
+		return err
+	}
+
 	host.files[path] = data
 
 	return nil
 }
 
 func (host *fakeHost) MkdirAll(path string, _ os.FileMode) error {
+	err := host.failPath[path]
+	if err != nil {
+		return err
+	}
+
 	host.dirs[path] = true
 
 	return nil
 }
 
 func (host *fakeHost) Chown(path, owner, group string) error {
+	err := host.failPath[path]
+	if err != nil {
+		return err
+	}
+
 	if !host.Exists(path) {
 		return fmt.Errorf("%w: %s", errFakeNoPath, path)
 	}
