@@ -12,6 +12,18 @@ import (
 
 var errBadProfile = errors.New("bad cover profile")
 
+const (
+	// scanBufInitial and scanBufMax size the profile scanner. Cover profile
+	// lines are short, but generated files can make them long.
+	scanBufInitial = 64 * 1024
+	scanBufMax     = 4 * 1024 * 1024
+
+	// percentScale turns a ratio into a percentage; pctRounding keeps two
+	// decimals.
+	percentScale = 100
+	pctRounding  = 100
+)
+
 // block is one line of a Go cover profile: a span of source and how many
 // statements in it ran.
 type block struct {
@@ -31,7 +43,7 @@ type profile struct {
 // File names are import paths; the module prefix is stripped so keys match
 // paths on disk. A block listed twice (profiles appended per package) keeps
 // its highest count.
-func parseProfile(r io.Reader, modulePath string) (*profile, error) {
+func parseProfile(reader io.Reader, modulePath string) (*profile, error) {
 	type key struct {
 		file string
 		pos  [4]int
@@ -41,57 +53,57 @@ func parseProfile(r io.Reader, modulePath string) (*profile, error) {
 
 	var order []key
 
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, scanBufInitial), scanBufMax)
 
 	lineNo := 0
-	for sc.Scan() {
+	for scanner.Scan() {
 		lineNo++
 
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "mode:") {
 			continue
 		}
 
-		i := strings.LastIndex(line, ":")
-		if i < 0 {
+		sep := strings.LastIndex(line, ":")
+		if sep < 0 {
 			return nil, fmt.Errorf("%w: line %d has no file separator: %q", errBadProfile, lineNo, line)
 		}
 
-		var b block
+		var blk block
 
-		_, err := fmt.Sscanf(line[i+1:], "%d.%d,%d.%d %d %d",
-			&b.startLine, &b.startCol, &b.endLine, &b.endCol, &b.stmts, &b.count)
+		_, err := fmt.Sscanf(line[sep+1:], "%d.%d,%d.%d %d %d",
+			&blk.startLine, &blk.startCol, &blk.endLine, &blk.endCol, &blk.stmts, &blk.count)
 		if err != nil {
 			return nil, fmt.Errorf("%w: line %d: %w", errBadProfile, lineNo, err)
 		}
 
-		file := strings.TrimPrefix(line[:i], modulePath+"/")
+		file := strings.TrimPrefix(line[:sep], modulePath+"/")
 
-		k := key{file, [4]int{b.startLine, b.startCol, b.endLine, b.endCol}}
-		if prev, ok := merged[k]; ok {
-			if b.count > prev.count {
-				prev.count = b.count
+		blockKey := key{file, [4]int{blk.startLine, blk.startCol, blk.endLine, blk.endCol}}
+		if prev, ok := merged[blockKey]; ok {
+			if blk.count > prev.count {
+				prev.count = blk.count
 			}
 
 			continue
 		}
 
-		merged[k] = &b
-		order = append(order, k)
+		merged[blockKey] = &blk
+		order = append(order, blockKey)
 	}
 
-	err := sc.Err()
+	err := scanner.Err()
 	if err != nil {
 		return nil, fmt.Errorf("read cover profile: %w", err)
 	}
 
-	p := &profile{files: map[string][]block{}}
-	for _, k := range order {
-		p.files[k.file] = append(p.files[k.file], *merged[k])
+	prof := &profile{files: map[string][]block{}}
+	for _, blockKey := range order {
+		prof.files[blockKey.file] = append(prof.files[blockKey.file], *merged[blockKey])
 	}
 
-	return p, nil
+	return prof, nil
 }
 
 // summary returns statement coverage for the whole profile and per package
@@ -107,31 +119,31 @@ func (p *profile) summary() baseline {
 	for file, blocks := range p.files {
 		dir := path.Dir(file)
 
-		t := pkgs[dir]
-		if t == nil {
-			t = &tally{}
-			pkgs[dir] = t
+		pkgTally := pkgs[dir]
+		if pkgTally == nil {
+			pkgTally = &tally{stmts: 0, covered: 0}
+			pkgs[dir] = pkgTally
 		}
 
-		for _, b := range blocks {
-			t.stmts += b.stmts
+		for _, blk := range blocks {
+			pkgTally.stmts += blk.stmts
 
-			all.stmts += b.stmts
-			if b.count > 0 {
-				t.covered += b.stmts
-				all.covered += b.stmts
+			all.stmts += blk.stmts
+			if blk.count > 0 {
+				pkgTally.covered += blk.stmts
+				all.covered += blk.stmts
 			}
 		}
 	}
 
-	out := baseline{Packages: map[string]float64{}}
+	out := baseline{Total: 0, Packages: map[string]float64{}}
 	if all.stmts > 0 {
 		out.Total = pct(all.covered, all.stmts)
 	}
 
-	for dir, t := range pkgs {
-		if t.stmts > 0 {
-			out.Packages[dir] = pct(t.covered, t.stmts)
+	for dir, pkgTally := range pkgs {
+		if pkgTally.stmts > 0 {
+			out.Packages[dir] = pct(pkgTally.covered, pkgTally.stmts)
 		}
 	}
 
@@ -139,7 +151,7 @@ func (p *profile) summary() baseline {
 }
 
 func pct(covered, total int) float64 {
-	return math.Round(float64(covered)*10000/float64(total)) / 100
+	return math.Round(float64(covered)*percentScale*pctRounding/float64(total)) / pctRounding
 }
 
 // readModulePath returns the module path declared in a go.mod file.

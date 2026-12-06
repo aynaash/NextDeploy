@@ -82,7 +82,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // emit writes msg and returns code, or exitFail when the write fails.
 func emit(w io.Writer, msg string, code int) int {
-	if _, err := io.WriteString(w, msg); err != nil {
+	_, err := io.WriteString(w, msg)
+	if err != nil {
 		return exitFail
 	}
 

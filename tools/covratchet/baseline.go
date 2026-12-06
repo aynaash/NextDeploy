@@ -23,6 +23,10 @@ const (
 	// staleTol is how far real coverage may run ahead of the baseline before
 	// the check demands a bump. This is what makes the floor keep rising.
 	staleTol = 1.0
+
+	// baselinePerm is 0644: the baseline is a committed, world-readable repo
+	// file.
+	baselinePerm = 0o644
 )
 
 // report is the outcome of comparing current coverage to the baseline.
@@ -35,26 +39,26 @@ func (r report) ok() bool { return len(r.regressions) == 0 && len(r.stale) == 0 
 
 // compare checks current coverage against the baseline.
 func compare(base, cur baseline) report {
-	var r report
+	var rep report
 	if cur.Total < base.Total-slackTotal {
-		r.regressions = append(r.regressions,
+		rep.regressions = append(rep.regressions,
 			fmt.Sprintf("total: %.2f%% -> %.2f%%", base.Total, cur.Total))
 	} else if cur.Total > base.Total+staleTol {
-		r.stale = append(r.stale,
+		rep.stale = append(rep.stale,
 			fmt.Sprintf("total: baseline %.2f%%, now %.2f%%", base.Total, cur.Total))
 	}
 
 	for _, pkg := range sortedKeys(cur.Packages) {
-		c := cur.Packages[pkg]
+		now := cur.Packages[pkg]
 
-		b, known := base.Packages[pkg]
+		floor, known := base.Packages[pkg]
 		switch {
 		case !known:
-			r.stale = append(r.stale, fmt.Sprintf("%s: new package at %.2f%%, not in baseline", pkg, c))
-		case c < b-slackPkg:
-			r.regressions = append(r.regressions, fmt.Sprintf("%s: %.2f%% -> %.2f%%", pkg, b, c))
-		case c > b+staleTol:
-			r.stale = append(r.stale, fmt.Sprintf("%s: baseline %.2f%%, now %.2f%%", pkg, b, c))
+			rep.stale = append(rep.stale, fmt.Sprintf("%s: new package at %.2f%%, not in baseline", pkg, now))
+		case now < floor-slackPkg:
+			rep.regressions = append(rep.regressions, fmt.Sprintf("%s: %.2f%% -> %.2f%%", pkg, floor, now))
+		case now > floor+staleTol:
+			rep.stale = append(rep.stale, fmt.Sprintf("%s: baseline %.2f%%, now %.2f%%", pkg, floor, now))
 		default:
 			// Within slack and tolerance: nothing to report.
 		}
@@ -62,11 +66,11 @@ func compare(base, cur baseline) report {
 
 	for _, pkg := range sortedKeys(base.Packages) {
 		if _, ok := cur.Packages[pkg]; !ok {
-			r.stale = append(r.stale, pkg+": in baseline but gone (deleted or renamed)")
+			rep.stale = append(rep.stale, pkg+": in baseline but gone (deleted or renamed)")
 		}
 	}
 
-	return r
+	return rep
 }
 
 // bump records current coverage wherever it beats the baseline. It never
@@ -86,27 +90,27 @@ func bump(base, cur baseline) baseline {
 }
 
 func loadBaseline(file string) (baseline, error) {
-	b := baseline{Packages: map[string]float64{}}
+	base := baseline{Total: 0, Packages: map[string]float64{}}
 
 	data, err := os.ReadFile(file) //nolint:gosec // G304: path is a CLI flag the developer passes on purpose.
 	if os.IsNotExist(err) {
-		return b, nil
+		return base, nil
 	}
 
 	if err != nil {
-		return b, fmt.Errorf("read baseline: %w", err)
+		return base, fmt.Errorf("read baseline: %w", err)
 	}
 
-	err = json.Unmarshal(data, &b)
+	err = json.Unmarshal(data, &base)
 	if err != nil {
-		return b, fmt.Errorf("%s: %w", file, err)
+		return base, fmt.Errorf("%s: %w", file, err)
 	}
 
-	if b.Packages == nil {
-		b.Packages = map[string]float64{}
+	if base.Packages == nil {
+		base.Packages = map[string]float64{}
 	}
 
-	return b, nil
+	return base, nil
 }
 
 func saveBaseline(file string, b baseline) error {
@@ -115,8 +119,7 @@ func saveBaseline(file string, b baseline) error {
 		return fmt.Errorf("encode baseline: %w", err)
 	}
 
-	// 0644: the baseline is a committed, world-readable repo file.
-	err = os.WriteFile(file, append(data, '\n'), 0o644) //nolint:gosec // G306: see above.
+	err = os.WriteFile(file, append(data, '\n'), baselinePerm) //nolint:gosec // G306: committed, world-readable repo file.
 	if err != nil {
 		return fmt.Errorf("write baseline: %w", err)
 	}

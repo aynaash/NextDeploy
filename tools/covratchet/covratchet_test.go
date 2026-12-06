@@ -36,45 +36,46 @@ example.com/m/sub/b.go:3.14,5.2 3 0
 `
 
 func TestParseProfileMergesDuplicates(t *testing.T) {
-	p, err := parseProfile(strings.NewReader(testProfile), "example.com/m")
+	prof, err := parseProfile(strings.NewReader(testProfile), "example.com/m")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	a := p.files["a.go"]
-	if len(a) != 2 {
-		t.Fatalf("a.go blocks = %d, want 2 (duplicate merged)", len(a))
+	aBlocks := prof.files["a.go"]
+	if len(aBlocks) != 2 {
+		t.Fatalf("a.go blocks = %d, want 2 (duplicate merged)", len(aBlocks))
 	}
 
-	if a[1].count != 4 {
-		t.Errorf("merged count = %d, want the higher 4", a[1].count)
+	if aBlocks[1].count != 4 {
+		t.Errorf("merged count = %d, want the higher 4", aBlocks[1].count)
 	}
 
-	if _, ok := p.files["sub/b.go"]; !ok {
-		t.Errorf("module prefix not stripped: %v", p.files)
+	if _, ok := prof.files["sub/b.go"]; !ok {
+		t.Errorf("module prefix not stripped: %v", prof.files)
 	}
 }
 
 func TestParseProfileRejectsBadLines(t *testing.T) {
 	for _, in := range []string{"no-colon-here\n", "a.go:1.1,2.2 x y\n"} {
-		if _, err := parseProfile(strings.NewReader(in), "m"); err == nil {
+		_, err := parseProfile(strings.NewReader(in), "m")
+		if err == nil {
 			t.Errorf("parseProfile(%q) = nil error, want error", in)
 		}
 	}
 }
 
 func TestSummary(t *testing.T) {
-	p, err := parseProfile(strings.NewReader(testProfile), "example.com/m")
+	prof, err := parseProfile(strings.NewReader(testProfile), "example.com/m")
 	must(t, err)
 
-	s := p.summary()
+	sum := prof.summary()
 	// 6 statements, 3 covered (2 in Old, 1 in the merged block).
-	if s.Total != 50 {
-		t.Errorf("total = %v, want 50", s.Total)
+	if sum.Total != 50 {
+		t.Errorf("total = %v, want 50", sum.Total)
 	}
 
-	if s.Packages["."] != 100 || s.Packages["sub"] != 0 {
-		t.Errorf("packages = %v", s.Packages)
+	if sum.Packages["."] != 100 || sum.Packages["sub"] != 0 {
+		t.Errorf("packages = %v", sum.Packages)
 	}
 
 	empty := (&profile{files: map[string][]block{"x/y.go": nil}}).summary()
@@ -101,31 +102,31 @@ func TestCompare(t *testing.T) {
 		"new": 30,   // not recorded.
 	}}
 
-	r := compare(base, cur)
-	if len(r.regressions) != 1 || !strings.HasPrefix(r.regressions[0], "b:") {
-		t.Errorf("regressions = %v", r.regressions)
+	rep := compare(base, cur)
+	if len(rep.regressions) != 1 || !strings.HasPrefix(rep.regressions[0], "b:") {
+		t.Errorf("regressions = %v", rep.regressions)
 	}
 
-	if len(r.stale) != 2 {
-		t.Errorf("stale = %v, want new package + gone package", r.stale)
+	if len(rep.stale) != 2 {
+		t.Errorf("stale = %v, want new package + gone package", rep.stale)
 	}
 
-	if r.ok() {
+	if rep.ok() {
 		t.Error("ok() = true")
 	}
 
-	r = compare(base, baseline{Total: 40, Packages: map[string]float64{"a": 60, "b": 80, "gone": 10}})
-	if len(r.regressions) != 1 || !strings.HasPrefix(r.regressions[0], "total") {
-		t.Errorf("total regression not caught: %v", r.regressions)
+	rep = compare(base, baseline{Total: 40, Packages: map[string]float64{"a": 60, "b": 80, "gone": 10}})
+	if len(rep.regressions) != 1 || !strings.HasPrefix(rep.regressions[0], "total") {
+		t.Errorf("total regression not caught: %v", rep.regressions)
 	}
 
-	if len(r.stale) != 1 || !strings.HasPrefix(r.stale[0], "a:") {
-		t.Errorf("package ahead of baseline not flagged stale: %v", r.stale)
+	if len(rep.stale) != 1 || !strings.HasPrefix(rep.stale[0], "a:") {
+		t.Errorf("package ahead of baseline not flagged stale: %v", rep.stale)
 	}
 
-	r = compare(base, baseline{Total: 52, Packages: base.Packages})
-	if len(r.stale) != 1 || !strings.HasPrefix(r.stale[0], "total") {
-		t.Errorf("total ahead of baseline not flagged stale: %v", r.stale)
+	rep = compare(base, baseline{Total: 52, Packages: base.Packages})
+	if len(rep.stale) != 1 || !strings.HasPrefix(rep.stale[0], "total") {
+		t.Errorf("total ahead of baseline not flagged stale: %v", rep.stale)
 	}
 
 	if !compare(base, base).ok() {
@@ -156,37 +157,40 @@ func TestBumpNeverLowers(t *testing.T) {
 
 func TestBaselineRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	file := filepath.Join(dir, "b.json")
+	file := filepath.Join(dir, "loaded.json")
 
-	b, err := loadBaseline(file)
-	if err != nil || b.Total != 0 || b.Packages == nil {
-		t.Fatalf("missing file: %+v, %v", b, err)
+	loaded, err := loadBaseline(file)
+	if err != nil || loaded.Total != 0 || loaded.Packages == nil {
+		t.Fatalf("missing file: %+v, %v", loaded, err)
 	}
 
 	must(t, saveBaseline(file, baseline{Total: 12.5, Packages: map[string]float64{"x": 1}}))
 
-	b, err = loadBaseline(file)
-	if err != nil || b.Total != 12.5 || b.Packages["x"] != 1 {
-		t.Fatalf("round trip: %+v, %v", b, err)
+	loaded, err = loadBaseline(file)
+	if err != nil || loaded.Total != 12.5 || loaded.Packages["x"] != 1 {
+		t.Fatalf("round trip: %+v, %v", loaded, err)
 	}
 
 	must(t, os.WriteFile(file, []byte(`{"total": 3}`), 0o600))
 
-	if b, err = loadBaseline(file); err != nil || b.Packages == nil {
-		t.Errorf("null packages: %+v, %v", b, err)
+	loaded, err = loadBaseline(file)
+	if err != nil || loaded.Packages == nil {
+		t.Errorf("null packages: %+v, %v", loaded, err)
 	}
 
 	must(t, os.WriteFile(file, []byte("{"), 0o600))
 
-	if _, err = loadBaseline(file); err == nil {
+	_, err = loadBaseline(file)
+	if err == nil {
 		t.Error("bad JSON accepted")
 	}
 
-	if _, err = loadBaseline(dir); err == nil {
+	_, err = loadBaseline(dir)
+	if err == nil {
 		t.Error("reading a directory should fail")
 	}
 
-	err = saveBaseline(filepath.Join(dir, "no", "such", "b.json"), b)
+	err = saveBaseline(filepath.Join(dir, "no", "such", "loaded.json"), loaded)
 	if err == nil {
 		t.Error("save into missing dir should fail")
 	}
@@ -262,16 +266,19 @@ func TestDeclaredFuncsSkipsAndErrors(t *testing.T) {
 		"build-tag":  "//go:build linux\n\npackage m\n\nfunc F() {}\n",
 		"build-late": "// doc\n\n//go:build mage\n\npackage m\n\nfunc F() {}\n",
 	} {
-		if _, skip, err := declaredFuncs("x.go", []byte(src)); err != nil || !skip {
+		_, skip, err := declaredFuncs("x.go", []byte(src))
+		if err != nil || !skip {
 			t.Errorf("%s: skip=%v err=%v, want skip", name, skip, err)
 		}
 	}
 
-	if _, skip, err := declaredFuncs("x.go", []byte("// just a comment\npackage m\n// after\nfunc F() {}\n")); err != nil || skip {
+	_, skip, err := declaredFuncs("x.go", []byte("// just a comment\npackage m\n// after\nfunc F() {}\n"))
+	if err != nil || skip {
 		t.Error("ordinary comments should not skip the file")
 	}
 
-	if _, _, err := declaredFuncs("x.go", []byte("not go")); err == nil {
+	_, _, err = declaredFuncs("x.go", []byte("not go"))
+	if err == nil {
 		t.Error("parse error not returned")
 	}
 }
@@ -396,7 +403,7 @@ func TestCheckNewFuncs(t *testing.T) {
 		t.Errorf("skipped = %v, want gen.go and unbuilt.go", skipped)
 	}
 
-	for name, c := range map[string]change{
+	for name, chg := range map[string]change{
 		"missing file":     {"nope.go", ""},
 		"missing base":     {"a.go", "nope.go"},
 		"unparseable":      {"bad.go", ""},
@@ -405,7 +412,8 @@ func TestCheckNewFuncs(t *testing.T) {
 		files["bad.go"] = "nope"
 		files["base:badbase.go"] = "nope"
 
-		if _, _, err = checkNewFuncs([]change{c}, "base", prof, read); err == nil {
+		_, _, err = checkNewFuncs([]change{chg}, "base", prof, read)
+		if err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -413,36 +421,39 @@ func TestCheckNewFuncs(t *testing.T) {
 
 // TestRunEndToEnd drives the command in a throwaway git repo.
 func TestRunEndToEnd(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
+	_, err := exec.LookPath("git")
+	if err != nil {
 		t.Skip("git not installed")
 	}
 
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	sh := func(args ...string) {
+	gitRun := func(args ...string) {
 		t.Helper()
 
 		gitArgs := append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)
 
 		cmd := exec.CommandContext(t.Context(), "git", gitArgs...) //nolint:gosec // G204: test drives git with fixed args.
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+
+		out, runErr := cmd.CombinedOutput()
+		if runErr != nil {
+			t.Fatalf("git %v: %v\n%s", args, runErr, out)
 		}
 	}
 	write := func(name, body string) {
 		t.Helper()
 
-		err := os.WriteFile(name, []byte(body), 0o600)
-		if err != nil {
-			t.Fatal(err)
+		writeErr := os.WriteFile(name, []byte(body), 0o600)
+		if writeErr != nil {
+			t.Fatal(writeErr)
 		}
 	}
 	write("go.mod", "module example.com/m\n\ngo 1.26\n")
 	write("a.go", "package m\n\nfunc Old() int {\n\treturn 1\n}\n")
-	sh("init", "-q")
-	sh("add", ".")
-	sh("commit", "-qm", "base")
+	gitRun("init", "-q")
+	gitRun("add", ".")
+	gitRun("commit", "-qm", "base")
 
 	write("a.go", "package m\n\nfunc Old() int {\n\treturn 1\n}\n\nfunc New() int {\n\treturn 2\n}\n")
 	write("b.go", "package m\n\nfunc B() int {\n\treturn 3\n}\n")
@@ -541,11 +552,13 @@ func TestRunEndToEnd(t *testing.T) {
 }
 
 func TestReadSource(t *testing.T) {
-	if _, err := readSource("", "does-not-exist.go"); err == nil {
+	_, err := readSource("", "does-not-exist.go")
+	if err == nil {
 		t.Error("missing working-tree file read without error")
 	}
 
-	if _, err := git("definitely-not-a-git-command"); err == nil {
+	_, err = git("definitely-not-a-git-command")
+	if err == nil {
 		t.Error("bad git command returned no error")
 	}
 }
