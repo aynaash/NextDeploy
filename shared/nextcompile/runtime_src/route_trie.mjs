@@ -1,3 +1,4 @@
+// @ts-check
 // Segment-trie router for dynamic routes in dispatcher.mjs.
 //
 // Replaces the O(routes) linear regex scan in route_match.mjs with a
@@ -16,8 +17,35 @@ const DYN = 1; // [slug]        — one non-empty segment
 const CATCH = 2; // [...slug]   — one or more remaining segments
 const OPT = 3; // [[...slug]]   — zero or more remaining segments
 
-/** Split a route pattern or pathname into segments, mirroring the regex's
- *  optional trailing slash (`\/?$`) and leading-slash anchor. */
+/**
+ * The fields of a dynamicTable entry the trie reads. Real entries carry more
+ * (kind, load, pattern…); the trie hands the same object back untouched.
+ * @typedef {object} TrieRouteEntry
+ * @property {string} route                  Next route pattern, e.g. "/blog/[slug]".
+ * @property {readonly string[]} paramNames  Param names in route order.
+ */
+
+/**
+ * @template {TrieRouteEntry} E
+ * @typedef {object} TrieNode
+ * @property {Map<string, TrieNode<E>>} literals  segment string -> node
+ * @property {TrieNode<E> | null} dyn  node reached by consuming one dynamic segment
+ * @property {E | null} catchAll       terminal entry for [...x]
+ * @property {E | null} optCatchAll    terminal entry for [[...x]]
+ * @property {E | null} entry          terminal entry for a route ending exactly here
+ */
+
+/**
+ * @template {TrieRouteEntry} E
+ * @typedef {{ entry: E, params: Record<string, string> }} TrieMatch
+ */
+
+/**
+ * Split a route pattern or pathname into segments, mirroring the regex's
+ * optional trailing slash (`\/?$`) and leading-slash anchor.
+ * @param {string} p
+ * @returns {string[]}
+ */
 function segments(p) {
   let s = p;
   if (s.length > 1 && s.endsWith("/")) s = s.slice(0, -1); // optional trailing /
@@ -25,6 +53,10 @@ function segments(p) {
   return s === "" ? [] : s.split("/");
 }
 
+/**
+ * @param {string} seg
+ * @returns {number} 0 for a literal, else DYN, CATCH or OPT.
+ */
 function classify(seg) {
   if (seg.startsWith("[[...") && seg.endsWith("]]")) return OPT;
   if (seg.startsWith("[...") && seg.endsWith("]")) return CATCH;
@@ -32,27 +64,34 @@ function classify(seg) {
   return 0; // literal
 }
 
+/**
+ * @template {TrieRouteEntry} E
+ * @returns {TrieNode<E>}
+ */
 function newNode() {
   return {
-    literals: new Map(), // segment string -> node
-    dyn: null, // node reached by consuming one dynamic segment
-    catchAll: null, // terminal entry for [...x]
-    optCatchAll: null, // terminal entry for [[...x]]
-    entry: null, // terminal entry for a route ending exactly here
+    literals: new Map(),
+    dyn: null,
+    catchAll: null,
+    optCatchAll: null,
+    entry: null,
   };
 }
 
 /**
  * Build a trie from a dynamicTable (the array emitted into dispatch.mjs).
  * Only entry.route and entry.paramNames are read; the RegExp is ignored.
+ * @template {TrieRouteEntry} E
+ * @param {readonly E[]} dynamicTable
+ * @returns {TrieNode<E>}
  */
 export function buildRouteTrie(dynamicTable) {
+  /** @type {TrieNode<E>} */
   const root = newNode();
   for (const entry of dynamicTable) {
     let node = root;
     const segs = segments(entry.route);
-    for (let i = 0; i < segs.length; i++) {
-      const seg = segs[i];
+    for (const [i, seg] of segs.entries()) {
       const kind = classify(seg);
       const last = i === segs.length - 1;
       if (kind === CATCH) {
@@ -64,7 +103,7 @@ export function buildRouteTrie(dynamicTable) {
         break;
       }
       if (kind === DYN) {
-        if (!node.dyn) node.dyn = newNode();
+        node.dyn ??= newNode();
         node = node.dyn;
       } else {
         let next = node.literals.get(seg);
@@ -87,6 +126,10 @@ export function buildRouteTrie(dynamicTable) {
  * collected raw captures against entry.paramNames — identical semantics to
  * route_match.mjs's paramsFromMatch (match[i+1] indexing, decodeURIComponent
  * with raw fallthrough).
+ * @template {TrieRouteEntry} E
+ * @param {string} pathname
+ * @param {TrieNode<E>} root
+ * @returns {TrieMatch<E> | null}
  */
 export function matchTrie(pathname, root) {
   const segs = segments(pathname);
@@ -95,9 +138,18 @@ export function matchTrie(pathname, root) {
   return { entry: hit.entry, params: zipParams(hit.captures, hit.entry.paramNames) };
 }
 
-// Depth-first, priority-ordered, backtracking. Returns { entry, captures } or null.
+/**
+ * Depth-first, priority-ordered, backtracking. Returns { entry, captures } or null.
+ * @template {TrieRouteEntry} E
+ * @param {TrieNode<E>} node
+ * @param {readonly string[]} segs
+ * @param {number} idx
+ * @param {readonly (string | undefined)[]} captures
+ * @returns {{ entry: E, captures: readonly (string | undefined)[] } | null}
+ */
 function walk(node, segs, idx, captures) {
-  if (idx === segs.length) {
+  const seg = segs[idx];
+  if (seg === undefined) {
     // Exact end wins over an optional catch-all matching zero segments.
     if (node.entry) return { entry: node.entry, captures };
     if (node.optCatchAll) {
@@ -105,8 +157,6 @@ function walk(node, segs, idx, captures) {
     }
     return null;
   }
-
-  const seg = segs[idx];
 
   // 1. literal — most specific
   if (seg.length > 0) {
@@ -138,15 +188,21 @@ function walk(node, segs, idx, captures) {
   return null;
 }
 
+/**
+ * @param {readonly (string | undefined)[]} rawValues
+ * @param {readonly string[]} names
+ * @returns {Record<string, string>}
+ */
 function zipParams(rawValues, names) {
+  /** @type {Record<string, string>} */
   const out = {};
-  for (let i = 0; i < names.length; i++) {
+  for (const [i, name] of names.entries()) {
     const raw = rawValues[i];
     if (raw === undefined) continue;
     try {
-      out[names[i]] = decodeURIComponent(raw);
+      out[name] = decodeURIComponent(raw);
     } catch {
-      out[names[i]] = raw;
+      out[name] = raw;
     }
   }
   return out;
