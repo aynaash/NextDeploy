@@ -10,7 +10,23 @@ const testAppDir = "/opt/nextdeploy/apps/demo/current"
 func generate(t *testing.T, mode string) string {
 	t.Helper()
 
-	return GenerateCaddyfile("demo", "example.com", mode, 3000, testAppDir, nil, ".next", "out")
+	spec := standaloneSpec("example.com")
+	spec.OutputMode = mode
+
+	return GenerateCaddyfile(spec)
+}
+
+// standaloneSpec is a Node-only standalone site for domain.
+func standaloneSpec(domain string) *SiteSpec {
+	return &SiteSpec{
+		Domain:      domain,
+		OutputMode:  "standalone",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 0,
+	}
 }
 
 // siteHeaderIsOneLine guards an assumption the daemon depends on: CaddyManager
@@ -53,7 +69,15 @@ func TestPublicAssetsAreServedByCaddyNotProxied(t *testing.T) {
 func TestReleaseScopedCaddyRootsStayPinnedToCandidateRelease(t *testing.T) {
 	releaseDir := "/opt/nextdeploy/apps/demo/releases/123-release"
 
-	got := GenerateCaddyfile("demo", "example.com", "standalone", 3000, releaseDir, nil, ".next", "out", 4000)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		AppDir:      releaseDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 4000,
+	})
 	if !strings.Contains(got, "root * "+releaseDir+"/public") {
 		t.Errorf("public assets are not pinned to the release:\n%s", got)
 	}
@@ -144,7 +168,15 @@ func TestHashedStaticAssetsStayImmutableAndShared(t *testing.T) {
 }
 
 func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
-	got := GenerateCaddyfile("demo", "example.com", "standalone", 3000, testAppDir, nil, ".next", "out", 4000)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 4000,
+	})
 
 	if !strings.Contains(got, "reverse_proxy localhost:4000 localhost:3000") {
 		t.Errorf("sidecar and Node upstreams missing:\n%s", got)
@@ -159,7 +191,15 @@ func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
 }
 
 func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
-	got := GenerateCaddyfile("demo", "example.com", "standalone", 3000, testAppDir, nil, ".next", "out", 0)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "standalone",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 0,
+	})
 
 	if strings.Contains(got, "lb_policy first") || !strings.Contains(got, "reverse_proxy localhost:3000") {
 		t.Errorf("zero sidecar port should retain the Node-only upstream:\n%s", got)
@@ -168,7 +208,15 @@ func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
 
 func TestExportModeIsUnaffected(t *testing.T) {
 	// A static export has no Node process to offload anything from.
-	got := GenerateCaddyfile("demo", "example.com", "export", 3000, testAppDir, nil, ".next", "out", 4000)
+	got := GenerateCaddyfile(&SiteSpec{
+		Domain:      "example.com",
+		OutputMode:  "export",
+		AppDir:      testAppDir,
+		ExportDir:   "out",
+		Features:    nil,
+		Port:        3000,
+		SidecarPort: 4000,
+	})
 
 	if strings.Contains(got, "reverse_proxy") {
 		t.Errorf("export mode should not proxy:\n%s", got)
@@ -192,11 +240,11 @@ func TestDomainListCoversApexAndWWW(t *testing.T) {
 		{"www.example.com", "www.example.com, example.com"},
 		{"localhost", "localhost"},
 	}
-	for _, c := range cases {
-		t.Run(c.in, func(t *testing.T) {
-			got := GenerateCaddyfile("demo", c.in, "standalone", 3000, testAppDir, nil, ".next", "out")
-			if !strings.HasPrefix(got, c.want+" {") {
-				t.Errorf("site address = %q, want prefix %q", strings.SplitN(got, "\n", 2)[0], c.want)
+	for _, testCase := range cases {
+		t.Run(testCase.in, func(t *testing.T) {
+			got := GenerateCaddyfile(standaloneSpec(testCase.in))
+			if !strings.HasPrefix(got, testCase.want+" {") {
+				t.Errorf("site address = %q, want prefix %q", strings.SplitN(got, "\n", 2)[0], testCase.want)
 			}
 		})
 	}
@@ -204,10 +252,10 @@ func TestDomainListCoversApexAndWWW(t *testing.T) {
 
 func TestSchemeAndTrailingSlashAreStrippedFromTheDomain(t *testing.T) {
 	// A domain pasted from a browser bar must not become a broken site address.
-	for _, in := range []string{"https://example.com", "http://example.com", "example.com/"} {
-		got := GenerateCaddyfile("demo", in, "standalone", 3000, testAppDir, nil, ".next", "out")
+	for _, domain := range []string{"https://example.com", "http://example.com", "example.com/"} {
+		got := GenerateCaddyfile(standaloneSpec(domain))
 		if !strings.HasPrefix(got, "example.com, www.example.com {") {
-			t.Errorf("domain %q produced site address %q", in, strings.SplitN(got, "\n", 2)[0])
+			t.Errorf("domain %q produced site address %q", domain, strings.SplitN(got, "\n", 2)[0])
 		}
 	}
 }

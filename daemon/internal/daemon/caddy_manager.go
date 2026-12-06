@@ -70,7 +70,7 @@ func (cm *CaddyManager) GenerateConfig( //nolint:revive // argument-limit: signa
 	port int,
 	appDir string,
 	features *nextcore.DetectedFeatures,
-	distDir, exportDir string,
+	_, exportDir string,
 	sidecarPorts ...int,
 ) error {
 	err := sanitizeAppName(appName)
@@ -78,8 +78,20 @@ func (cm *CaddyManager) GenerateConfig( //nolint:revive // argument-limit: signa
 		return err
 	}
 
-	caddyConfig := caddy.GenerateCaddyfile(
-		appName, domain, outputMode, port, appDir, features, distDir, exportDir, sidecarPorts...)
+	sidecarPort := 0
+	if len(sidecarPorts) > 0 {
+		sidecarPort = sidecarPorts[0]
+	}
+
+	caddyConfig := caddy.GenerateCaddyfile(&caddy.SiteSpec{
+		Domain:      domain,
+		OutputMode:  outputMode,
+		AppDir:      appDir,
+		ExportDir:   exportDir,
+		Features:    features,
+		Port:        port,
+		SidecarPort: sidecarPort,
+	})
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
 	// and a site address may only appear in one block. Shipping the same domain

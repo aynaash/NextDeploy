@@ -60,21 +60,38 @@ type Config struct {
 	Format  string
 }
 
+// SiteSpec describes the one app a Caddy site block is rendered for.
+type SiteSpec struct {
+	// Domain is the configured domain; a scheme and trailing slash are
+	// stripped and the www/apex twin is added. Empty means localhost.
+	Domain string
+	// OutputMode is the Next.js output mode; "export" is served as files.
+	OutputMode string
+	// AppDir is the release (or current) directory of the app on the server.
+	AppDir string
+	// ExportDir is the export build's directory under AppDir; empty means "out".
+	ExportDir string
+	// Features drives the Content-Security-Policy; nil means none detected.
+	Features *nextcore.DetectedFeatures
+	// Port is the Node server's local port.
+	Port int
+	// SidecarPort is the Go sidecar's local port; 0 means no sidecar.
+	SidecarPort int
+}
+
 // GenerateCaddyfile renders the site block for one app. An export build is
-// served as files from appDir/exportDir. Any other build is proxied to Node on
-// port, or to a Go sidecar first when sidecarPorts[0] > 0. /_next/static and
+// served as files from AppDir/ExportDir. Any other build is proxied to Node on
+// Port, or to a Go sidecar first when SidecarPort > 0. /_next/static and
 // public/ are served from disk.
 //
-// distDir is not used: hashed assets are served from the app's shared_static
-// directory, which the daemon fills from each release's <distDir>/static.
-// It stays in the signature so callers don't change, as does appName (the
-// first parameter), which the fragment no longer needs either.
-//
-//nolint:revive // argument-limit: exported signature shared by cli/cmd/ship.go and the daemon's caddy_manager.go.
-func GenerateCaddyfile(
-	_, domain, outputMode string, port int, appDir string, features *nextcore.DetectedFeatures,
-	_, exportDir string, sidecarPorts ...int,
-) string {
+// The build's distDir is not needed: hashed assets are served from the app's
+// shared_static directory, which the daemon fills from each release's
+// <distDir>/static.
+func GenerateCaddyfile(spec *SiteSpec) string {
+	domain, outputMode, appDir, port := spec.Domain, spec.OutputMode, spec.AppDir, spec.Port
+	features := spec.Features
+
+	exportDir := spec.ExportDir
 	if exportDir == "" {
 		exportDir = "out"
 	}
@@ -99,7 +116,7 @@ func GenerateCaddyfile(
 
 	sharedStaticDir := filepath.Join(appParent, "shared_static")
 	publicDir := filepath.Join(appDir, "public")
-	upstream := upstreamDirective(port, sidecarPorts...)
+	upstream := upstreamDirective(port, spec.SidecarPort)
 
 	// public/ is served by Caddy rather than proxied to Node.
 	//
@@ -220,15 +237,15 @@ func isLocalAddress(domain string) bool {
 		strings.Contains(domain, "::1")
 }
 
-// upstreamDirective proxies to Node on port. When a sidecar port is given,
+// upstreamDirective proxies to Node on port. When sidecarPort is positive,
 // the sidecar is tried first and Node takes over whenever the sidecar's
 // health check fails.
-func upstreamDirective(port int, sidecarPorts ...int) string {
-	if len(sidecarPorts) == 0 || sidecarPorts[0] <= 0 {
+func upstreamDirective(port, sidecarPort int) string {
+	if sidecarPort <= 0 {
 		return "reverse_proxy " + localUpstream(port)
 	}
 
-	return "reverse_proxy " + localUpstream(sidecarPorts[0]) + " " + localUpstream(port) + ` {
+	return "reverse_proxy " + localUpstream(sidecarPort) + " " + localUpstream(port) + ` {
 			lb_policy first
 			health_uri /_nextdeploy/sidecar-healthz
 			health_interval 10s
