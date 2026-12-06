@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
@@ -432,6 +433,17 @@ func TestRestoreAppSidecarConfiguresCaddy(t *testing.T) {
 	}
 }
 
+// A handler not built by NewCommandHandler has no updater and skips the check.
+func TestSelfUpdateInBackgroundWithoutUpdater(t *testing.T) {
+	t.Parallel()
+
+	select {
+	case <-new(CommandHandler).selfUpdateInBackground():
+	case <-time.After(time.Second):
+		t.Fatal("check without an updater did not finish at once")
+	}
+}
+
 func TestSelfUpdateInBackground(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -447,21 +459,19 @@ func TestSelfUpdateInBackground(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var gotVersion string
 
-			orig := selfUpdateDaemon
-			selfUpdateDaemon = func(version string) error {
+			handler := new(CommandHandler)
+			handler.selfUpdate = func(version string) error {
 				gotVersion = version
 
 				return test.err
 			}
-
-			t.Cleanup(func() { selfUpdateDaemon = orig })
 
 			logs := new(synchronizedBuffer)
 
 			log.SetOutput(logs)
 			t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-			<-selfUpdateInBackground()
+			<-handler.selfUpdateInBackground()
 
 			if gotVersion == "" {
 				t.Error("updater not called with the daemon version")

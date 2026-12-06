@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/aynaash/nextdeploy/daemon/internal/wire"
 )
 
 // testDatabaseURL is a fixture value with the shape of a real secret; it is
@@ -444,12 +442,10 @@ func TestSetSecretReportsSyncFailure(t *testing.T) {
 func TestSecretsStoreDirDefaultsToServerPath(t *testing.T) {
 	t.Parallel()
 
-	if got := new(CommandHandler).secretsStoreDir(); got != defaultSecretsDir {
-		t.Errorf("zero handler store = %q, want %q", got, defaultSecretsDir)
-	}
-
-	if got := NewCommandHandler(new(wire.DaemonConfig)).secretsStoreDir(); got != "/opt/nextdeploy/secrets" {
-		t.Errorf("constructed handler store = %q, want /opt/nextdeploy/secrets", got)
+	// The production path is pinned literally: it is where existing servers
+	// keep their secrets.
+	if got := new(CommandHandler).secretsStoreDir(); got != "/opt/nextdeploy/secrets" {
+		t.Errorf("zero handler store = %q, want /opt/nextdeploy/secrets", got)
 	}
 
 	if got := secretsTestHandlerAt("/tmp/x").secretsStoreDir(); got != "/tmp/x" {

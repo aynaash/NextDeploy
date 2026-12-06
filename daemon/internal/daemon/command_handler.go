@@ -142,6 +142,9 @@ type CommandHandler struct {
 	// secretsDir is the per-app secret store. Empty means defaultSecretsDir;
 	// tests point it at a temp dir.
 	secretsDir string
+	// selfUpdate downloads a newer daemon release and replaces the running
+	// binary (updater.SelfUpdateDaemon in production). Nil skips the check.
+	selfUpdate func(version string) error
 }
 
 // appLocker serializes mutating operations (ship, rollback, destroy) per app so
@@ -194,6 +197,7 @@ func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
 		secretsDir:     defaultSecretsDir,
+		selfUpdate:     updater.SelfUpdateDaemon,
 	}
 }
 
@@ -725,20 +729,23 @@ func reloadOrStartCaddy(ctx context.Context, caddyBin, systemctlBin string) erro
 	return nil
 }
 
-// selfUpdateDaemon is a var so tests can stand in for the real updater,
-// which downloads a release and replaces the running binary. Nothing else
-// assigns it.
-var selfUpdateDaemon = updater.SelfUpdateDaemon //nolint:gochecknoglobals // test seam, see above.
-
 // selfUpdateInBackground checks for a newer daemon on every ship so servers
 // pick up releases without a separate upgrade step. The returned channel is
-// closed when the check has finished; ship does not wait for it.
-func selfUpdateInBackground() <-chan struct{} {
+// closed when the check has finished; ship does not wait for it. A handler
+// without a selfUpdate func (one not built by NewCommandHandler) skips the
+// check.
+func (ch *CommandHandler) selfUpdateInBackground() <-chan struct{} {
 	done := make(chan struct{})
+	if ch.selfUpdate == nil {
+		close(done)
+
+		return done
+	}
+
 	go func() {
 		defer close(done)
 		// INFO: this might be a bad idea but we will see.
-		err := selfUpdateDaemon(shared.Version)
+		err := ch.selfUpdate(shared.Version)
 		if err != nil {
 			if !strings.Contains(err.Error(), "up to date") {
 				log.Printf("[ship] Warning: auto-update check failed: %v", err)
@@ -830,7 +837,7 @@ func unpackUpload(args map[string]any) (tarballPath, tmpDir string, err error) {
 }
 
 func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
-	selfUpdateInBackground()
+	ch.selfUpdateInBackground()
 
 	tarballPath, tmpDir, err := unpackUpload(args)
 	if err != nil {

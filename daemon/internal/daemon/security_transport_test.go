@@ -63,6 +63,7 @@ func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 		replayGuard:    NewReplayGuard(5 * time.Minute),
 		deployLocks:    newAppLocker(),
 		secretsDir:     t.TempDir(),
+		selfUpdate:     nil,
 	}
 }
 

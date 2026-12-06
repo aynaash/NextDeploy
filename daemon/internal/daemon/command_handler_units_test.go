@@ -127,6 +127,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
 		secretsDir:     filepath.Join(root, "secrets"),
+		selfUpdate:     nil, // No network in tests; stubSelfUpdateForTest installs a fake.
 	}
 
 	return handler, root
@@ -251,18 +252,15 @@ func closedLoopbackPort(t *testing.T) int {
 // stubSelfUpdateForTest replaces the updater and returns a channel that
 // receives once the background update check has run. Waiting on it before the
 // test ends keeps the real updater from ever running.
-func stubSelfUpdateForTest(t *testing.T) <-chan struct{} {
+func stubSelfUpdateForTest(t *testing.T, handler *CommandHandler) <-chan struct{} {
 	t.Helper()
 
 	called := make(chan struct{}, 1)
-	previous := selfUpdateDaemon
-	selfUpdateDaemon = func(string) error {
+	handler.selfUpdate = func(string) error {
 		called <- struct{}{}
 
 		return errCommandHandlerTestUpToDate
 	}
-
-	t.Cleanup(func() { selfUpdateDaemon = previous })
 
 	return called
 }
@@ -720,7 +718,7 @@ func TestHandleShipRejectsBeforeInstalling(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			handler, _ := newCommandHandlerTestSandbox(t)
-			updateRan := stubSelfUpdateForTest(t)
+			updateRan := stubSelfUpdateForTest(t, handler)
 
 			tarball := filepath.Join(uploadsDir, "upload.tar.gz")
 			writeShipTarballForTest(t, tarball, map[string]string{"metadata.json": test.metadata})
@@ -753,7 +751,7 @@ func TestHandleShipRejectsBeforeInstalling(t *testing.T) {
 
 func TestHandleShipMissingTarball(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
-	updateRan := stubSelfUpdateForTest(t)
+	updateRan := stubSelfUpdateForTest(t, handler)
 
 	resp := handler.handleShip(map[string]any{})
 
