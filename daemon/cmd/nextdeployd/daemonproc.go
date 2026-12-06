@@ -105,7 +105,8 @@ func (c *cli) daemonize(ctx context.Context, args []string) (err error) {
 
 	logFilePath := filepath.Join(logDir, logFileName)
 
-	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, privateFilePerm) // #nosec G304 -- logDir is fixed or under $HOME
+	// #nosec G304 -- logDir is fixed or under $HOME.
+	logFile, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, privateFilePerm)
 	if err != nil {
 		return c.fatal(err, "Error opening log file: %v", err)
 	}
@@ -228,7 +229,8 @@ func (c *cli) lockPath() string {
 // it is unreachable the garbage collector may close its file, which silently
 // releases the lock and lets a second daemon start.
 func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
-	err := os.MkdirAll(filepath.Dir(lockPath), privateDirPerm) // #nosec G301 G703 -- lockPath is built from fixed names
+	// #nosec G301 G703 -- lockPath is built from fixed names.
+	err := os.MkdirAll(filepath.Dir(lockPath), privateDirPerm)
 	if err != nil {
 		return nil, fmt.Errorf("create lock directory: %w", err)
 	}
@@ -246,7 +248,8 @@ func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
 
 	pidPath := strings.TrimSuffix(lockPath, ".lock") + ".pid"
 
-	err = os.WriteFile(pidPath, fmt.Appendf(nil, "%d\n", pid), privateFilePerm) // #nosec G306 G703 -- next to the lock file
+	// #nosec G306 G703 -- next to the lock file.
+	err = os.WriteFile(pidPath, fmt.Appendf(nil, "%d\n", pid), privateFilePerm)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("error writing PID file: %w", err), fileLock.Unlock())
 	}
