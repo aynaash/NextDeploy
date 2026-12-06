@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 )
 
 // Config is the decoupled mirror of config.CFProtection.
@@ -53,9 +53,17 @@ const (
 	DefaultRequestsPerM = 60
 )
 
-// alwaysPublic paths must never be guarded — the guard runs ahead of static
+// alwaysPublicPaths must never be guarded — the guard runs ahead of static
 // asset serving, so blocking these would break the app shell itself.
-var alwaysPublic = []string{"/_next/*", "/favicon.ico", "/robots.txt"}
+func alwaysPublicPaths() []string {
+	return []string{"/_next/*", "/favicon.ico", "/robots.txt"}
+}
+
+// Validation errors returned by BuildRuntime.
+var (
+	errNoRules     = errors.New("protection enabled but no rules set (configure auth, rate_limit, allow, or deny)")
+	errNegativeRPM = errors.New("rate_limit.requests_per_minute must be >= 0")
+)
 
 // Runtime is the normalized, fully-defaulted shape guard.mjs consumes.
 type Runtime struct {
@@ -84,75 +92,103 @@ type RateLimitRT struct {
 	Paths             []string `json:"paths"`
 }
 
-// BuildRuntime validates c and resolves defaults. Returns (nil, nil) when
+// BuildRuntime validates cfg and resolves defaults. Returns (nil, nil) when
 // protection is absent or disabled (caller emits no guard). Returns an error
 // when Enabled but no actual rule (auth / rate-limit / allow / deny) is set —
 // a guard that does nothing is almost always a config mistake.
-func BuildRuntime(c *Config) (*Runtime, error) {
-	if c == nil || !c.Enabled {
+func BuildRuntime(cfg *Config) (*Runtime, error) {
+	if cfg == nil || !cfg.Enabled {
+		//nolint:nilnil // documented contract: "no guard" is (nil, nil); callers outside this package rely on it.
 		return nil, nil
 	}
 
-	if c.Auth == nil && c.RateLimit == nil && len(nonEmpty(c.Allow)) == 0 && len(nonEmpty(c.Deny)) == 0 {
-		return nil, errors.New("protection enabled but no rules set (configure auth, rate_limit, allow, or deny)")
+	if !hasRules(cfg) {
+		return nil, errNoRules
 	}
 
-	rt := &Runtime{
-		Version:           1,
-		Allow:             nonEmpty(c.Allow),
-		Deny:              nonEmpty(c.Deny),
-		TrustForwardedFor: c.TrustForwardedFor,
+	rateLimit, err := buildRateLimit(cfg.RateLimit)
+	if err != nil {
+		return nil, err
 	}
 
-	public := append([]string{}, alwaysPublic...)
-	public = append(public, nonEmpty(c.PublicPaths)...)
+	auth := buildAuth(cfg.Auth)
 
-	if c.Auth != nil {
-		auth := &AuthRT{
-			SecretEnv:      defaultStr(c.Auth.SecretEnv, DefaultSecretEnv),
-			CookieName:     defaultStr(c.Auth.CookieName, DefaultCookieName),
-			LoginPath:      defaultStr(c.Auth.LoginPath, DefaultLoginPath),
-			ProtectedPaths: defaultSlice(nonEmpty(c.Auth.ProtectedPaths), []string{"/*"}),
-		}
+	public := append(alwaysPublicPaths(), nonEmpty(cfg.PublicPaths)...)
+	if auth != nil {
 		// The login path must be public, otherwise redirecting an
 		// unauthenticated user there loops forever.
 		public = append(public, auth.LoginPath)
-		rt.Auth = auth
 	}
 
-	if c.RateLimit != nil {
-		rpm := c.RateLimit.RequestsPerMinute
-		if rpm < 0 {
-			return nil, fmt.Errorf("rate_limit.requests_per_minute must be >= 0, got %d", rpm)
-		}
+	return &Runtime{
+		Version:           1,
+		PublicPaths:       dedup(public),
+		Allow:             nonEmpty(cfg.Allow),
+		Deny:              nonEmpty(cfg.Deny),
+		Auth:              auth,
+		RateLimit:         rateLimit,
+		TrustForwardedFor: cfg.TrustForwardedFor,
+	}, nil
+}
 
-		if rpm == 0 {
-			rpm = DefaultRequestsPerM
-		}
+// hasRules reports whether cfg sets at least one rule the guard can enforce.
+func hasRules(cfg *Config) bool {
+	return cfg.Auth != nil || cfg.RateLimit != nil || len(nonEmpty(cfg.Allow)) > 0 || len(nonEmpty(cfg.Deny)) > 0
+}
 
-		rl := &RateLimitRT{
-			Binding:           c.RateLimit.Binding,
-			RequestsPerMinute: rpm,
-			Paths:             defaultSlice(nonEmpty(c.RateLimit.Paths), []string{"/*"}),
-		}
-		if rl.Binding == "" {
-			rl.KVBinding = defaultStr(c.RateLimit.KVBinding, DefaultKVBinding)
-		} else {
-			rl.KVBinding = c.RateLimit.KVBinding
-		}
-
-		rt.RateLimit = rl
+// buildAuth resolves auth defaults. A nil spec yields a nil runtime block.
+func buildAuth(spec *Auth) *AuthRT {
+	if spec == nil {
+		return nil
 	}
 
-	rt.PublicPaths = dedup(public)
+	return &AuthRT{
+		SecretEnv:      defaultStr(spec.SecretEnv, DefaultSecretEnv),
+		CookieName:     defaultStr(spec.CookieName, DefaultCookieName),
+		LoginPath:      defaultStr(spec.LoginPath, DefaultLoginPath),
+		ProtectedPaths: defaultSlice(nonEmpty(spec.ProtectedPaths), []string{"/*"}),
+	}
+}
 
-	return rt, nil
+// buildRateLimit validates and resolves rate-limit defaults. A nil spec yields
+// a nil runtime block. The KV binding defaults only when no native binding is
+// set.
+func buildRateLimit(spec *RateLimit) (*RateLimitRT, error) {
+	if spec == nil {
+		return nil, nil //nolint:nilnil // nil spec means "no rate limit", which is not an error.
+	}
+
+	rpm := spec.RequestsPerMinute
+	if rpm < 0 {
+		return nil, fmt.Errorf("%w, got %d", errNegativeRPM, rpm)
+	}
+
+	if rpm == 0 {
+		rpm = DefaultRequestsPerM
+	}
+
+	kvBinding := spec.KVBinding
+	if spec.Binding == "" {
+		kvBinding = defaultStr(spec.KVBinding, DefaultKVBinding)
+	}
+
+	return &RateLimitRT{
+		KVBinding:         kvBinding,
+		Binding:           spec.Binding,
+		RequestsPerMinute: rpm,
+		Paths:             defaultSlice(nonEmpty(spec.Paths), []string{"/*"}),
+	}, nil
 }
 
 // JSON renders the runtime config deterministically (stable key order via the
 // struct field order; slices are already deduped/sorted where it matters).
 func (r *Runtime) JSON() ([]byte, error) {
-	return json.MarshalIndent(r, "", "  ")
+	out, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal protection runtime: %w", err)
+	}
+
+	return out, nil
 }
 
 // --- helpers -----------------------------------------------------------------.
@@ -192,16 +228,16 @@ func dedup(in []string) []string {
 
 	var out []string
 
-	for _, s := range in {
-		if s == "" || seen[s] {
+	for _, entry := range in {
+		if entry == "" || seen[entry] {
 			continue
 		}
 
-		seen[s] = true
-		out = append(out, s)
+		seen[entry] = true
+		out = append(out, entry)
 	}
 
-	sort.Strings(out)
+	slices.Sort(out)
 
 	return out
 }
