@@ -13,9 +13,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -42,97 +44,143 @@ type facts struct {
 }
 
 func main() {
-	f := facts{MCPTools: cmd.MCPToolNames()}
+	all := buildFacts()
 
-	keys := map[string]bool{}
-	open := map[string]bool{}
-	walkType(reflect.TypeFor[config.NextDeployConfig](), "", keys, open, map[reflect.Type]bool{})
-	f.ConfigKeys = sortedKeys(keys)
-	f.OpenKeys = sortedKeys(open)
+	err := writeFacts(os.Stdout, &all)
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+// buildFacts collects config keys, the command tree and MCP tool names.
+func buildFacts() facts {
+	keys, open := configKeys(reflect.TypeFor[config.NextDeployConfig]())
 
 	// Cobra adds `help`, `completion` and --version lazily at Execute time;
 	// add them now so the docs may mention them.
 	root := cmd.RootCommand()
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
-	walkCommand(root, &f.Commands)
 
-	enc := json.NewEncoder(os.Stdout)
+	var commands []command
+
+	walkCommand(root, &commands)
+
+	return facts{
+		ConfigKeys: keys,
+		OpenKeys:   open,
+		Commands:   commands,
+		MCPTools:   cmd.MCPToolNames(),
+	}
+}
+
+// writeFacts encodes the facts as indented JSON.
+func writeFacts(writer io.Writer, all *facts) error {
+	enc := json.NewEncoder(writer)
 	enc.SetIndent("", "  ")
 
-	err := enc.Encode(f)
+	err := enc.Encode(all)
 	if err != nil {
-		os.Exit(1)
+		return fmt.Errorf("encode facts: %w", err)
 	}
+
+	return nil
 }
 
-func walkType(t reflect.Type, prefix string, keys, open map[string]bool, seen map[reflect.Type]bool) {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
+// configKeys returns every yaml key path under root (sorted) and the paths
+// below which any key is allowed.
+func configKeys(root reflect.Type) (keys, open []string) {
+	walk := &typeWalker{keys: map[string]bool{}, open: map[string]bool{}, seen: map[reflect.Type]bool{}}
+	walk.walkType(root, "")
+
+	return sortedKeys(walk.keys), sortedKeys(walk.open)
+}
+
+// typeWalker records yaml key paths while walking a config type.
+type typeWalker struct {
+	keys map[string]bool       // every key path.
+	open map[string]bool       // paths below which any key is allowed.
+	seen map[reflect.Type]bool // structs on the current path, to stop recursion.
+}
+
+func (w *typeWalker) walkType(typ reflect.Type, prefix string) {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
 	}
 
-	switch t.Kind() {
+	switch typ.Kind() { //nolint:exhaustive // only container kinds hold keys; default covers scalars.
 	case reflect.Struct:
-		if seen[t] {
-			return // recursive type; the keys are already recorded at the first level.
-		}
-
-		seen[t] = true
-		defer delete(seen, t)
-
-		for field := range t.Fields() {
-			field := field
-			if !field.IsExported() {
-				continue
-			}
-
-			name, inline := yamlName(field)
-			if name == "-" {
-				continue
-			}
-
-			if inline || (field.Anonymous && name == "") {
-				walkType(field.Type, prefix, keys, open, seen)
-
-				continue
-			}
-
-			if name == "" {
-				name = strings.ToLower(field.Name) // yaml.v3 default.
-			}
-
-			path := join(prefix, name)
-			keys[path] = true
-			walkType(field.Type, path, keys, open, seen)
-		}
+		w.walkStruct(typ, prefix)
 	case reflect.Slice, reflect.Array:
-		walkType(t.Elem(), prefix+"[]", keys, open, seen)
+		w.walkType(typ.Elem(), prefix+"[]")
 	case reflect.Map:
-		elem := t.Elem()
-		for elem.Kind() == reflect.Pointer {
-			elem = elem.Elem()
-		}
-
-		if elem.Kind() == reflect.Interface {
-			open[prefix] = true
-
-			return
-		}
-
-		walkType(t.Elem(), prefix+".*", keys, open, seen)
+		w.walkMap(typ, prefix)
 	case reflect.Interface:
 		if prefix != "" {
-			open[prefix] = true
+			w.open[prefix] = true
+		}
+	default:
+		// Scalars carry no nested keys.
+	}
+}
+
+func (w *typeWalker) walkStruct(typ reflect.Type, prefix string) {
+	if w.seen[typ] {
+		return // recursive type; the keys are already recorded at the first level.
+	}
+
+	w.seen[typ] = true
+	defer delete(w.seen, typ)
+
+	for field := range typ.Fields() {
+		if field.IsExported() {
+			w.walkField(&field, prefix)
 		}
 	}
 }
 
-func yamlName(f reflect.StructField) (name string, inline bool) {
-	tag := f.Tag.Get("yaml")
+func (w *typeWalker) walkField(field *reflect.StructField, prefix string) {
+	name, inline := yamlName(field)
+	if name == "-" {
+		return
+	}
+
+	if inline || (field.Anonymous && name == "") {
+		w.walkType(field.Type, prefix)
+
+		return
+	}
+
+	if name == "" {
+		name = strings.ToLower(field.Name) // yaml.v3 default.
+	}
+
+	path := join(prefix, name)
+	w.keys[path] = true
+	w.walkType(field.Type, path)
+}
+
+func (w *typeWalker) walkMap(typ reflect.Type, prefix string) {
+	elem := typ.Elem()
+	for elem.Kind() == reflect.Pointer {
+		elem = elem.Elem()
+	}
+
+	if elem.Kind() == reflect.Interface {
+		w.open[prefix] = true
+
+		return
+	}
+
+	w.walkType(typ.Elem(), prefix+".*")
+}
+
+func yamlName(field *reflect.StructField) (name string, inline bool) {
+	tag := field.Tag.Get("yaml")
 
 	parts := strings.Split(tag, ",")
-	for _, p := range parts[1:] {
-		if p == "inline" {
+	for _, opt := range parts[1:] {
+		if opt == "inline" {
 			inline = true
 		}
 	}
@@ -148,9 +196,9 @@ func join(prefix, name string) string {
 	return prefix + "." + name
 }
 
-func walkCommand(c *cobra.Command, out *[]command) {
-	c.InitDefaultHelpFlag()
-	c.InitDefaultVersionFlag()
+func walkCommand(cobraCmd *cobra.Command, out *[]command) {
+	cobraCmd.InitDefaultHelpFlag()
+	cobraCmd.InitDefaultVersionFlag()
 
 	flagSet := map[string]bool{}
 	add := func(fl *pflag.Flag) {
@@ -159,21 +207,21 @@ func walkCommand(c *cobra.Command, out *[]command) {
 			flagSet["-"+fl.Shorthand] = true
 		}
 	}
-	c.Flags().VisitAll(add)
-	c.InheritedFlags().VisitAll(add)
-	c.PersistentFlags().VisitAll(add)
+	cobraCmd.Flags().VisitAll(add)
+	cobraCmd.InheritedFlags().VisitAll(add)
+	cobraCmd.PersistentFlags().VisitAll(add)
 
 	flagSet["--help"], flagSet["-h"] = true, true
 
 	*out = append(*out, command{
-		Path:     c.CommandPath(),
-		Aliases:  c.Aliases,
+		Path:     cobraCmd.CommandPath(),
+		Aliases:  cobraCmd.Aliases,
 		Flags:    sortedKeys(flagSet),
-		Runnable: c.Runnable(),
-		HasSubs:  c.HasSubCommands(),
-		Hidden:   c.Hidden,
+		Runnable: cobraCmd.Runnable(),
+		HasSubs:  cobraCmd.HasSubCommands(),
+		Hidden:   cobraCmd.Hidden,
 	})
-	for _, sub := range c.Commands() {
+	for _, sub := range cobraCmd.Commands() {
 		walkCommand(sub, out)
 	}
 }
@@ -184,7 +232,7 @@ func sortedKeys(m map[string]bool) []string {
 		out = append(out, k)
 	}
 
-	sort.Strings(out)
+	slices.Sort(out)
 
 	return out
 }
