@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -159,6 +160,8 @@ func TestRestartDaemonStartsReplacementThenStops(t *testing.T) {
 	signal.Notify(interrupts, os.Interrupt)
 	t.Cleanup(func() { signal.Stop(interrupts) })
 
+	t.Setenv("INVOCATION_ID", "") // Not under systemd.
+
 	handler := new(CommandHandler)
 	handler.config = new(wire.DaemonConfig)
 
@@ -171,6 +174,59 @@ func TestRestartDaemonStartsReplacementThenStops(t *testing.T) {
 	case <-interrupts:
 	case <-time.After(5 * time.Second):
 		t.Fatal("restartDaemon did not shut the current daemon down")
+	}
+}
+
+var errTestUnitRestart = errors.New("unit restart refused")
+
+// Under systemd the daemon must not spawn its own replacement: the child
+// would share the unit's cgroup and die with it, leaving no daemon. It asks
+// systemd to restart the unit instead, and does not stop itself.
+func TestRestartDaemonUnderSystemdQueuesUnitRestart(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "0123456789abcdef")
+
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	t.Cleanup(func() { signal.Stop(interrupts) })
+
+	for _, testCase := range []struct {
+		name        string
+		restartErr  error
+		wantSuccess bool
+		wantMessage string
+	}{
+		{name: "queued", restartErr: nil, wantSuccess: true, wantMessage: "daemon restart queued with systemd"},
+		{
+			name: "systemctl fails", restartErr: errTestUnitRestart, wantSuccess: false,
+			wantMessage: "failed to queue a restart of nextdeployd.service: unit restart refused",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			calls := 0
+
+			handler := new(CommandHandler)
+			handler.config = new(wire.DaemonConfig)
+			handler.restartUnit = func(context.Context) error {
+				calls++
+
+				return testCase.restartErr
+			}
+
+			resp := handler.restartDaemon(nil)
+			if resp.Success != testCase.wantSuccess || resp.Message != testCase.wantMessage {
+				t.Fatalf("restartDaemon = %+v, want success=%v %q", resp, testCase.wantSuccess, testCase.wantMessage)
+			}
+
+			if calls != 1 {
+				t.Errorf("restartUnit calls = %d, want 1", calls)
+			}
+
+			select {
+			case <-interrupts:
+				t.Fatal("the daemon stopped itself; systemd must do the restart")
+			case <-time.After(100 * time.Millisecond):
+			}
+		})
 	}
 }
 

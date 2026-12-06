@@ -165,6 +165,9 @@ type CommandHandler struct {
 	// selfUpdate downloads a newer daemon release and replaces the running
 	// binary (updater.SelfUpdateDaemon in production). Nil skips the check.
 	selfUpdate func(version string) error
+	// restartUnit queues a systemd restart of the daemon's unit. Nil means
+	// queueDaemonUnitRestart; tests pass a fake.
+	restartUnit func(ctx context.Context) error
 }
 
 // appLocker serializes mutating operations (ship, rollback, destroy) per app so
@@ -220,6 +223,7 @@ func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 		paths:          paths,
 		secretsDir:     defaultSecretsDir,
 		selfUpdate:     updater.SelfUpdateDaemon,
+		restartUnit:    queueDaemonUnitRestart,
 	}
 }
 
@@ -655,9 +659,57 @@ func (ch *CommandHandler) stopDaemon(_ map[string]any) wire.Response {
 	return commandHandlerSuccess("daemon stopped")
 }
 
+// daemonUnitName is the systemd unit prepare installs for the daemon.
+const daemonUnitName = "nextdeployd.service"
+
+// restartDaemon replaces the running daemon. Under systemd it asks systemd to
+// restart the unit; run by hand, it starts a replacement and stops this one.
 func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
 	log.Println("Restarting daemon...")
 
+	// systemd sets INVOCATION_ID in every service it starts.
+	if os.Getenv("INVOCATION_ID") != "" {
+		return ch.restartDaemonViaSystemd()
+	}
+
+	return ch.restartDaemonDetached()
+}
+
+// restartDaemonViaSystemd queues a restart of the daemon's unit. A replacement
+// spawned from here would share this unit's cgroup: when this process then
+// exits cleanly, systemd marks the unit stopped and kills the whole cgroup,
+// replacement included, and Restart=on-failure never brings it back. With
+// --no-block, systemctl returns at once and systemd itself stops and starts
+// the daemon after this reply is sent.
+func (ch *CommandHandler) restartDaemonViaSystemd() wire.Response {
+	restart := ch.restartUnit
+	if restart == nil {
+		restart = queueDaemonUnitRestart
+	}
+
+	err := restart(context.Background())
+	if err != nil {
+		return commandHandlerFailure(fmt.Sprintf("failed to queue a restart of %s: %v", daemonUnitName, err))
+	}
+
+	return commandHandlerSuccess("daemon restart queued with systemd")
+}
+
+// queueDaemonUnitRestart runs `systemctl --no-block restart nextdeployd.service`.
+//
+//coverage:ignore restarts the host's real daemon; restartDaemonViaSystemd is tested with a fake.
+func queueDaemonUnitRestart(ctx context.Context) error {
+	out, err := exec.CommandContext(ctx, "systemctl", "--no-block", "restart", daemonUnitName).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl restart: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// restartDaemonDetached starts a replacement daemon, then stops this one.
+// For a daemon run by hand, outside systemd.
+func (ch *CommandHandler) restartDaemonDetached() wire.Response {
 	execPath, err := os.Executable()
 	if err != nil {
 		return commandHandlerFailure(fmt.Sprintf("failed to resolve executable path: %v", err))
@@ -675,6 +727,15 @@ func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
 	}
 
 	log.Printf("New daemon process started (pid %d), shutting down current...", cmd.Process.Pid)
+
+	// Reap the replacement if it exits while this process is still running,
+	// so it never lingers as a zombie, and say why it stopped.
+	go func() {
+		waitErr := cmd.Wait()
+		if waitErr != nil {
+			log.Printf("Replacement daemon (pid %d) exited: %v", cmd.Process.Pid, waitErr)
+		}
+	}()
 
 	// Minimal delay to let the new process bind the socket if necessary.
 	time.Sleep(daemonRestartGracePeriod)

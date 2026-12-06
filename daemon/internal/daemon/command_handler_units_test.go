@@ -115,6 +115,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		paths:          paths,
 		secretsDir:     filepath.Join(root, "secrets"),
 		selfUpdate:     nil, // No network in tests; stubSelfUpdateForTest installs a fake.
+		restartUnit:    nil,
 	}
 
 	return handler, root

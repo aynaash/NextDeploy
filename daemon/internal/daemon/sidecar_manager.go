@@ -202,14 +202,11 @@ func (sm *SidecarManager) Shutdown() {
 func (sm *SidecarManager) startInstanceLocked(
 	key, appName, release string, handler *SidecarHandler, nodePort int,
 ) (int, error) {
-	err := os.MkdirAll(filepath.Join(sm.appsRoot, appName), sidecarStateDirPerm)
-	if err != nil {
-		return 0, fmt.Errorf("create sidecar app directory: %w", err)
-	}
-
+	// The app directory already exists: Upsert's NewSidecarHandler created
+	// the image cache under it.
 	portPath := filepath.Join(release, ".nextdeploy", sidecarPortFile)
 
-	err = os.MkdirAll(filepath.Dir(portPath), sidecarStateDirPerm)
+	err := os.MkdirAll(filepath.Dir(portPath), sidecarStateDirPerm)
 	if err != nil {
 		return 0, fmt.Errorf("create release sidecar state directory: %w", err)
 	}
