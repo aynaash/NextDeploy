@@ -11,27 +11,44 @@ import (
 )
 
 func fpConfig() *config.NextDeployConfig {
-	return &config.NextDeployConfig{
-		TargetType: "vps",
-		App: config.AppConfig{
-			Name:        "exampleapp",
-			Port:        3000,
-			Environment: "production",
-			Domain:      config.DomainConfig{Name: "example.com"},
-		},
-	}
+	cfg := new(config.NextDeployConfig)
+	cfg.TargetType = "vps"
+	cfg.App.Name = "exampleapp"
+	cfg.App.Port = 3000
+	cfg.App.Environment = "production"
+	cfg.App.Domain.Name = "example.com"
+
+	return cfg
+}
+
+// enabledGoSidecar returns a sidecar config with only Enabled set.
+func enabledGoSidecar() *config.GoSidecarConfig {
+	sidecar := new(config.GoSidecarConfig)
+	sidecar.Enabled = true
+
+	return sidecar
+}
+
+// fpBuildLock returns a BuildLock with only the commit and config hash set.
+func fpBuildLock(gitCommit, configHash string) BuildLock {
+	var lock BuildLock
+
+	lock.GitCommit = gitCommit
+	lock.ConfigHash = configHash
+
+	return lock
 }
 
 func TestConfigFingerprintIsStable(t *testing.T) {
-	a := ConfigFingerprint(fpConfig())
-	b := ConfigFingerprint(fpConfig())
+	first := ConfigFingerprint(fpConfig())
+	second := ConfigFingerprint(fpConfig())
 
-	if a == "" {
+	if first == "" {
 		t.Fatal("fingerprint is empty for a valid config")
 	}
 
-	if a != b {
-		t.Errorf("fingerprint not stable: %q vs %q", a, b)
+	if first != second {
+		t.Errorf("fingerprint not stable: %q vs %q", first, second)
 	}
 }
 
@@ -59,7 +76,7 @@ func TestConfigFingerprintChangesWithBuildAffectingFields(t *testing.T) {
 func TestConfigFingerprintIncludesEffectiveGoSidecarSettings(t *testing.T) {
 	boolPtr := func(v bool) *bool { return &v }
 	base := fpConfig()
-	base.App.GoSidecar = &config.GoSidecarConfig{Enabled: true}
+	base.App.GoSidecar = enabledGoSidecar()
 	baseHash := ConfigFingerprint(base)
 
 	tests := map[string]func(*config.GoSidecarConfig){
@@ -71,7 +88,7 @@ func TestConfigFingerprintIncludesEffectiveGoSidecarSettings(t *testing.T) {
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
 			cfg := fpConfig()
-			cfg.App.GoSidecar = &config.GoSidecarConfig{Enabled: true}
+			cfg.App.GoSidecar = enabledGoSidecar()
 			mutate(cfg.App.GoSidecar)
 
 			if got := ConfigFingerprint(cfg); got == baseHash {
@@ -84,15 +101,14 @@ func TestConfigFingerprintIncludesEffectiveGoSidecarSettings(t *testing.T) {
 func TestConfigFingerprintNormalizesGoSidecarDefaults(t *testing.T) {
 	boolPtr := func(v bool) *bool { return &v }
 	omitted := fpConfig()
-	omitted.App.GoSidecar = &config.GoSidecarConfig{Enabled: true}
+	omitted.App.GoSidecar = enabledGoSidecar()
 	explicit := fpConfig()
 
-	explicit.App.GoSidecar = &config.GoSidecarConfig{
-		Enabled:           true,
-		ISRCache:          boolPtr(true),
-		ImageOptimization: boolPtr(true),
-		MaxImageWorkers:   4,
-	}
+	explicit.App.GoSidecar = enabledGoSidecar()
+	explicit.App.GoSidecar.ISRCache = boolPtr(true)
+	explicit.App.GoSidecar.ImageOptimization = boolPtr(true)
+	explicit.App.GoSidecar.MaxImageWorkers = 4
+
 	if ConfigFingerprint(omitted) != ConfigFingerprint(explicit) {
 		t.Fatal("implicit and explicit Go sidecar defaults should fingerprint identically")
 	}
@@ -112,14 +128,14 @@ func TestConfigFingerprintIgnoresUnrelatedFields(t *testing.T) {
 
 func TestConfigFingerprintFieldsCannotRunTogether(t *testing.T) {
 	// NUL separators mean adjacent fields can't be shuffled into the same hash.
-	a := fpConfig()
-	a.App.Name = "ab"
-	a.App.Environment = "c"
-	b := fpConfig()
-	b.App.Name = "a"
+	left := fpConfig()
+	left.App.Name = "ab"
+	left.App.Environment = "c"
+	right := fpConfig()
+	right.App.Name = "a"
 
-	b.App.Environment = "bc"
-	if ConfigFingerprint(a) == ConfigFingerprint(b) {
+	right.App.Environment = "bc"
+	if ConfigFingerprint(left) == ConfigFingerprint(right) {
 		t.Error("adjacent fields collided — separators are not doing their job")
 	}
 }
@@ -135,7 +151,9 @@ func writeLock(t *testing.T, lock BuildLock) {
 	t.Helper()
 
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".nextdeploy"), 0o750); err != nil {
+
+	err := os.MkdirAll(filepath.Join(dir, ".nextdeploy"), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -144,7 +162,8 @@ func writeLock(t *testing.T, lock BuildLock) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, ".nextdeploy", "build.lock"), data, 0o600); err != nil {
+	err = os.WriteFile(filepath.Join(dir, ".nextdeploy", "build.lock"), data, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -154,7 +173,7 @@ func writeLock(t *testing.T, lock BuildLock) {
 func TestValidateBuildStateRejectsNilConfig(t *testing.T) {
 	// A caller that can't supply the config can't prove the key is unchanged,
 	// so it must not be allowed to skip.
-	writeLock(t, BuildLock{ConfigHash: ConfigFingerprint(fpConfig())})
+	writeLock(t, fpBuildLock("", ConfigFingerprint(fpConfig())))
 
 	err := ValidateBuildState(nil)
 	if err == nil {
@@ -165,7 +184,7 @@ func TestValidateBuildStateRejectsNilConfig(t *testing.T) {
 func TestValidateBuildStateRejectsLegacyLockWithoutHash(t *testing.T) {
 	// A lock written before config_hash existed carries no key at all. Treat
 	// "unknown" as "rebuild" rather than trusting a partial match.
-	writeLock(t, BuildLock{GitCommit: "deadbeef"})
+	writeLock(t, fpBuildLock("deadbeef", ""))
 
 	err := ValidateBuildState(fpConfig())
 	if err == nil {
@@ -180,7 +199,7 @@ func TestValidateBuildStateRejectsLegacyLockWithoutHash(t *testing.T) {
 func TestValidateBuildStateReportsConfigChange(t *testing.T) {
 	// Same (fake) commit, different config → the git-only key would have said
 	// "skip". This is the exact shape of the original incident.
-	writeLock(t, BuildLock{GitCommit: "deadbeef", ConfigHash: ConfigFingerprint(fpConfig())})
+	writeLock(t, fpBuildLock("deadbeef", ConfigFingerprint(fpConfig())))
 
 	changed := fpConfig()
 	changed.App.Name = "renamed"

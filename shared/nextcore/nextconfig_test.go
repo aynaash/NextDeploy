@@ -273,13 +273,13 @@ func TestParseImageRemotePatternsSkipsNonObjects(t *testing.T) {
 			}},
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := parseImageRemotePatterns(tc.raw)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("got %#v, want %#v", got, tc.want)
+			got := parseImageRemotePatterns(testCase.raw)
+			if !reflect.DeepEqual(got, testCase.want) {
+				t.Errorf("got %#v, want %#v", got, testCase.want)
 			}
 		})
 	}
