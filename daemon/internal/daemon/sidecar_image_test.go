@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,10 +36,10 @@ type imageTestFailingCloser struct{}
 func (imageTestFailingCloser) Close() error { return errImageTestClose }
 
 // imageTestNode is a stand-in Node.js upstream that tags what it served.
-func imageTestNode(t *testing.T) (*httptest.Server, int) {
+func imageTestNode(t *testing.T) (node *httptest.Server, port int) {
 	t.Helper()
 
-	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	node = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("X-Test-Upstream", "node")
 		writer.WriteHeader(http.StatusTeapot)
 	}))
@@ -49,7 +50,7 @@ func imageTestNode(t *testing.T) (*httptest.Server, int) {
 		t.Fatal(err)
 	}
 
-	port, err := strconv.Atoi(parsed.Port())
+	port, err = strconv.Atoi(parsed.Port())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,11 +60,13 @@ func imageTestNode(t *testing.T) (*httptest.Server, int) {
 
 // newImageTestHandler builds an image-enabled handler over a temp release
 // whose public/ dir is returned alongside it.
-func newImageTestHandler(t *testing.T, imageConfig *nextcore.ImageConfig) (*SidecarHandler, string) {
+func newImageTestHandler(
+	t *testing.T, imageConfig *nextcore.ImageConfig,
+) (handler *SidecarHandler, publicDir string) {
 	t.Helper()
 
 	release := t.TempDir()
-	publicDir := filepath.Join(release, "public")
+	publicDir = filepath.Join(release, "public")
 
 	for _, dir := range []string{filepath.Join(release, ".next"), publicDir} {
 		err := os.MkdirAll(dir, 0o750)
@@ -91,6 +94,28 @@ func newImageTestHandler(t *testing.T, imageConfig *nextcore.ImageConfig) (*Side
 	t.Cleanup(handler.Close)
 
 	return handler, publicDir
+}
+
+// imageTestConfig returns a zero ImageConfig after applying mutate.
+func imageTestConfig(mutate func(cfg *nextcore.ImageConfig)) *nextcore.ImageConfig {
+	cfg := new(nextcore.ImageConfig)
+	mutate(cfg)
+
+	return cfg
+}
+
+// imageTestPattern spells out every field of a remote pattern.
+func imageTestPattern(
+	hostname, protocol, port, pathname, search string, searchConfigured bool,
+) nextcore.ImageRemotePattern {
+	return nextcore.ImageRemotePattern{
+		Protocol:         protocol,
+		Hostname:         hostname,
+		Port:             port,
+		Pathname:         pathname,
+		Search:           search,
+		SearchConfigured: searchConfigured,
+	}
 }
 
 func imageTestJPEG(t *testing.T, width, height int) []byte {
@@ -143,7 +168,9 @@ func imageTestEncode(t *testing.T, encode func(io.Writer) error) []byte {
 
 func TestParseImageOptimizationQuery(t *testing.T) {
 	sizes := map[int]struct{}{64: {}, 128: {}}
-	qualities := &nextcore.ImageConfig{Qualities: []int{50}}
+	qualities := imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.Qualities = []int{50} })
+
+	emptyImageRequest := imageOptimizationRequest{sourceURL: "", width: 0, quality: 0}
 
 	tests := []struct {
 		name    string
@@ -160,31 +187,31 @@ func TestParseImageOptimizationQuery(t *testing.T) {
 			name: "explicit quality", query: "url=/a.jpg&w=128&q=50", cfg: qualities,
 			want: imageOptimizationRequest{sourceURL: "/a.jpg", width: 128, quality: 50}, wantErr: nil,
 		},
-		{name: "missing url", query: "w=64", cfg: nil, want: imageOptimizationRequest{}, wantErr: errImageQueryInvalid},
+		{name: "missing url", query: "w=64", cfg: nil, want: emptyImageRequest, wantErr: errImageQueryInvalid},
 		{
 			name: "two widths", query: "url=/a&w=64&w=128", cfg: nil,
-			want: imageOptimizationRequest{}, wantErr: errImageQueryInvalid,
+			want: emptyImageRequest, wantErr: errImageQueryInvalid,
 		},
 		{
 			name: "two qualities", query: "url=/a&w=64&q=1&q=2", cfg: nil,
-			want: imageOptimizationRequest{}, wantErr: errImageQueryInvalid,
+			want: emptyImageRequest, wantErr: errImageQueryInvalid,
 		},
 		{
 			name: "width not a number", query: "url=/a&w=x", cfg: nil,
-			want: imageOptimizationRequest{}, wantErr: errImageWidthInvalid,
+			want: emptyImageRequest, wantErr: errImageWidthInvalid,
 		},
-		{name: "zero width", query: "url=/a&w=0", cfg: nil, want: imageOptimizationRequest{}, wantErr: errImageWidthInvalid},
+		{name: "zero width", query: "url=/a&w=0", cfg: nil, want: emptyImageRequest, wantErr: errImageWidthInvalid},
 		{
 			name: "unconfigured width", query: "url=/a&w=65", cfg: nil,
-			want: imageOptimizationRequest{}, wantErr: errImageWidthNotConfigured,
+			want: emptyImageRequest, wantErr: errImageWidthNotConfigured,
 		},
 		{
 			name: "quality out of range", query: "url=/a&w=64&q=101", cfg: nil,
-			want: imageOptimizationRequest{}, wantErr: errImageQualityInvalid,
+			want: emptyImageRequest, wantErr: errImageQualityInvalid,
 		},
 		{
 			name: "quality not configured", query: "url=/a&w=64&q=80", cfg: qualities,
-			want: imageOptimizationRequest{}, wantErr: errImageQualityNotConfigured,
+			want: emptyImageRequest, wantErr: errImageQualityNotConfigured,
 		},
 	}
 
@@ -224,11 +251,11 @@ func TestImageCacheHelpers(t *testing.T) {
 		t.Errorf("nil config TTL = %d", got)
 	}
 
-	if got := imageCacheTTLSeconds(&nextcore.ImageConfig{MinimumCacheTTL: 10}); got != defaultImageCacheTTLSeconds {
+	if got := imageCacheTTLSeconds(imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.MinimumCacheTTL = 10 })); got != defaultImageCacheTTLSeconds {
 		t.Errorf("TTL below the floor = %d, want the default", got)
 	}
 
-	if got := imageCacheTTLSeconds(&nextcore.ImageConfig{MinimumCacheTTL: 3600}); got != 3600 {
+	if got := imageCacheTTLSeconds(imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.MinimumCacheTTL = 3600 })); got != 3600 {
 		t.Errorf("configured TTL = %d, want 3600", got)
 	}
 }
@@ -260,9 +287,9 @@ func TestImageConfigBypassReason(t *testing.T) {
 		want   string
 	}{
 		{name: "default config jpeg client", accept: "image/jpeg", cfg: nil, want: ""},
-		{name: "unoptimized", accept: "image/jpeg", cfg: &nextcore.ImageConfig{Unoptimized: true}, want: "image-config"},
-		{name: "custom loader", accept: "image/jpeg", cfg: &nextcore.ImageConfig{Loader: "imgix"}, want: "image-config"},
-		{name: "default loader", accept: "image/jpeg", cfg: &nextcore.ImageConfig{Loader: "default"}, want: ""},
+		{name: "unoptimized", accept: "image/jpeg", cfg: imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.Unoptimized = true }), want: "image-config"},
+		{name: "custom loader", accept: "image/jpeg", cfg: imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.Loader = "imgix" }), want: "image-config"},
+		{name: "default loader", accept: "image/jpeg", cfg: imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.Loader = "default" }), want: ""},
 		{name: "webp client", accept: "image/webp", cfg: nil, want: "image-format"},
 	}
 
@@ -433,7 +460,7 @@ func TestPNGRequiresNode(t *testing.T) {
 		"bad signature": append([]byte("XXXXXXXX"), plain[8:]...),
 		"16-bit depth":  imageTestEncode(t, func(w io.Writer) error { return png.Encode(w, image.NewGray16(gray.Rect)) }),
 		"rgba color":    imageTestEncode(t, func(w io.Writer) error { return png.Encode(w, image.NewNRGBA(gray.Rect)) }),
-		"gAMA chunk":    append(append([]byte{}, plain...), []byte("gAMA")...),
+		"gAMA chunk":    slices.Concat(plain, []byte("gAMA")),
 	}
 
 	for name, source := range tests {
@@ -566,7 +593,7 @@ func TestLoadRemoteImageSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler, _ := newImageTestHandler(t, &nextcore.ImageConfig{Domains: []string{remoteURL.Hostname()}})
+	handler, _ := newImageTestHandler(t, imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.Domains = []string{remoteURL.Hostname()} }))
 	// The production client refuses loopback; the test server lives there.
 	handler.imageClient = remote.Client()
 
@@ -580,15 +607,15 @@ func TestLoadRemoteImageSource(t *testing.T) {
 		wantErr error
 	}{
 		{source: "ftp://example.com/a.jpg", wantErr: errImageRemoteURLInvalid},
-		{source: "https://user:pw@example.com/a.jpg", wantErr: errImageRemoteURLInvalid},
+		{source: "https://user@example.com/a.jpg", wantErr: errImageRemoteURLInvalid},
 		{source: "https://not-listed.example.com/a.jpg", wantErr: errImageRemoteHostNotPermitted},
 		{source: remote.URL + "/missing.jpg", wantErr: errImageRemoteHTTPStatus},
 	}
 
 	for _, testCase := range tests {
-		_, err := handler.loadImageSource(t.Context(), testCase.source)
-		if !errors.Is(err, testCase.wantErr) {
-			t.Errorf("loadImageSource(%q) err = %v, want %v", testCase.source, err, testCase.wantErr)
+		_, loadErr := handler.loadImageSource(t.Context(), testCase.source)
+		if !errors.Is(loadErr, testCase.wantErr) {
+			t.Errorf("loadImageSource(%q) err = %v, want %v", testCase.source, loadErr, testCase.wantErr)
 		}
 	}
 }
@@ -606,43 +633,39 @@ func TestRemotePatternMatches(t *testing.T) {
 	}{
 		{
 			name:    "hostname only",
-			pattern: nextcore.ImageRemotePattern{Hostname: "img.example.com"},
+			pattern: imageTestPattern("img.example.com", "", "", "", "", false),
 			want:    true,
 		},
-		{name: "empty hostname", pattern: nextcore.ImageRemotePattern{}, want: false},
+		{name: "empty hostname", pattern: imageTestPattern("", "", "", "", "", false), want: false},
 		{
 			name:    "protocol with colon",
-			pattern: nextcore.ImageRemotePattern{Hostname: "img.example.com", Protocol: "https:"},
+			pattern: imageTestPattern("img.example.com", "https:", "", "", "", false),
 			want:    true,
 		},
 		{
 			name:    "wrong protocol",
-			pattern: nextcore.ImageRemotePattern{Hostname: "img.example.com", Protocol: "http"},
+			pattern: imageTestPattern("img.example.com", "http", "", "", "", false),
 			want:    false,
 		},
 		{
 			name:    "wrong port",
-			pattern: nextcore.ImageRemotePattern{Hostname: "img.example.com", Port: "443"},
+			pattern: imageTestPattern("img.example.com", "", "443", "", "", false),
 			want:    false,
 		},
 		{
 			name:    "path mismatch",
-			pattern: nextcore.ImageRemotePattern{Hostname: "img.example.com", Pathname: "/other/**"},
+			pattern: imageTestPattern("img.example.com", "", "", "/other/**", "", false),
 			want:    false,
 		},
 		{
-			name: "search must match exactly",
-			pattern: nextcore.ImageRemotePattern{
-				Hostname: "img.example.com", Search: "?v=1", SearchConfigured: true,
-			},
-			want: true,
+			name:    "search must match exactly",
+			pattern: imageTestPattern("img.example.com", "", "", "", "?v=1", true),
+			want:    true,
 		},
 		{
-			name: "search mismatch",
-			pattern: nextcore.ImageRemotePattern{
-				Hostname: "img.example.com", Search: "v=2", SearchConfigured: true,
-			},
-			want: false,
+			name:    "search mismatch",
+			pattern: imageTestPattern("img.example.com", "", "", "", "v=2", true),
+			want:    false,
 		},
 	}
 
@@ -656,6 +679,7 @@ func TestRemotePatternMatches(t *testing.T) {
 
 	handler := new(SidecarHandler)
 	handler.meta = new(nextcore.NextCorePayload)
+
 	if handler.remoteImageAllowed(target) {
 		t.Error("no image config must allow nothing")
 	}
@@ -750,7 +774,7 @@ func TestCloseImageResourceLogsFailure(t *testing.T) {
 }
 
 func TestHandleImageOptimizationResponses(t *testing.T) {
-	handler, publicDir := newImageTestHandler(t, &nextcore.ImageConfig{DeviceSizes: []int{20}})
+	handler, publicDir := newImageTestHandler(t, imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.DeviceSizes = []int{20} }))
 
 	err := os.WriteFile(filepath.Join(publicDir, "a.jpg"), imageTestJPEG(t, 40, 20), 0o600)
 	if err != nil {
@@ -778,7 +802,7 @@ func TestHandleImageOptimizationResponses(t *testing.T) {
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, testCase.target, http.NoBody))
+			handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, testCase.target, http.NoBody))
 
 			if recorder.Code != testCase.wantStatus {
 				t.Fatalf("status = %d, want %d (body %q)", recorder.Code, testCase.wantStatus, recorder.Body.String())
@@ -792,7 +816,7 @@ func TestHandleImageOptimizationResponses(t *testing.T) {
 
 	// The optimized result was cached; a second request is a cache hit.
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/_next/image?url=%2Fa.jpg&w=20", http.NoBody))
+	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_next/image?url=%2Fa.jpg&w=20", http.NoBody))
 
 	if hits := handler.stats.snapshot().ImageHits; hits != 2 || recorder.Code != http.StatusOK {
 		t.Errorf("image hits = %d status = %d, want 2 hits and 200", hits, recorder.Code)
@@ -800,7 +824,7 @@ func TestHandleImageOptimizationResponses(t *testing.T) {
 }
 
 func TestHandleImageOptimizationFallsBackToNode(t *testing.T) {
-	handler, publicDir := newImageTestHandler(t, &nextcore.ImageConfig{DeviceSizes: []int{20}})
+	handler, publicDir := newImageTestHandler(t, imageTestConfig(func(cfg *nextcore.ImageConfig) { cfg.DeviceSizes = []int{20} }))
 
 	err := os.WriteFile(filepath.Join(publicDir, "bad.jpg"), []byte("not an image"), 0o600)
 	if err != nil {
@@ -808,7 +832,7 @@ func TestHandleImageOptimizationFallsBackToNode(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/_next/image?url=%2Fbad.jpg&w=20", http.NoBody))
+	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_next/image?url=%2Fbad.jpg&w=20", http.NoBody))
 
 	if got := recorder.Header().Get("X-Nextdeploy-Fallback"); got != "image-decode-config" {
 		t.Errorf("fallback = %q, want image-decode-config", got)
@@ -816,7 +840,7 @@ func TestHandleImageOptimizationFallsBackToNode(t *testing.T) {
 
 	handler.meta.ImageConfig.Unoptimized = true
 	recorder = httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/_next/image?url=%2Fbad.jpg&w=20", http.NoBody))
+	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_next/image?url=%2Fbad.jpg&w=20", http.NoBody))
 
 	if got := recorder.Header().Get("X-Nextdeploy-Fallback"); got != "image-config" {
 		t.Errorf("fallback = %q, want image-config", got)
@@ -831,7 +855,7 @@ func TestAcquireImageSlot(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	if handler.acquireImageSlot(recorder, httptest.NewRequest(http.MethodGet, "/", http.NoBody)) {
+	if handler.acquireImageSlot(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)) {
 		t.Fatal("acquired a slot while all were busy")
 	}
 
@@ -841,14 +865,14 @@ func TestAcquireImageSlot(t *testing.T) {
 
 	<-handler.imageSem
 
-	if !handler.acquireImageSlot(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", http.NoBody)) {
+	if !handler.acquireImageSlot(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)) {
 		t.Fatal("free slot was not acquired")
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	canceled := httptest.NewRequest(http.MethodGet, "/", http.NoBody).WithContext(ctx)
+	canceled := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody).WithContext(ctx)
 	// All slots are taken again, so only the canceled context or the busy
 	// default can win; neither acquires.
 	if handler.acquireImageSlot(httptest.NewRecorder(), canceled) {
@@ -859,7 +883,7 @@ func TestAcquireImageSlot(t *testing.T) {
 func TestServeCachedImage(t *testing.T) {
 	handler, _ := newImageTestHandler(t, nil)
 	cachePath := filepath.Join(handler.imageCacheDir, "entry.jpg")
-	req := httptest.NewRequest(http.MethodHead, "/", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/", http.NoBody)
 
 	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, 60) {
 		t.Fatal("served a missing entry")
