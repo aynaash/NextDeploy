@@ -32,15 +32,12 @@ import { loadBuiltinModule } from "./builtin_registry.mjs";
 /** @typedef {(opts: { CacheHandler: typeof CloudflareCacheHandler }) => Promise<NextServerLike>} CreateServer */
 
 /**
- * The manifest.json fields the driver reads (the rest is passed through to
- * serve.mjs / image.mjs).
+ * The generated entry's manifest.json: what serve.mjs / image.mjs read, plus
+ * the basePath and ISR tag map the driver routes on.
  *
- * @typedef {{
- *   assetVersion?: string | undefined,
- *   basePath?: string | undefined,
- *   routes?: { ssg?: Record<string, string> | undefined, isr?: Record<string, unknown> | undefined } | undefined,
- *   isr?: { pathTags?: Record<string, unknown> | undefined } | undefined,
- *   [field: string]: unknown,
+ * @typedef {import("../image.mjs").ImageManifest & {
+ *   basePath?: string,
+ *   isr?: { pathTags?: Record<string, unknown> },
  * }} DriverManifest
  */
 
@@ -50,7 +47,7 @@ import { loadBuiltinModule } from "./builtin_registry.mjs";
 
 /**
  * @typedef {object} DispatchOptions
- * @property {DriverManifest | null | undefined} manifest
+ * @property {DriverManifest} manifest
  * @property {GuardFn | undefined} [guard]
  * @property {unknown} [protection]
  * @property {CreateServer} createServer
@@ -358,13 +355,13 @@ export async function dispatchNextServer(request, env, ctx, opts) {
   g.__nextdeployEnv = env;
   g.__nextdeployWorkerCtx = ctx ?? null;
   g.__nextdeployWorkerCtxALS = workerCtxALS;
-  g.__nextdeployAssetVersion = manifest?.assetVersion ?? "";
+  g.__nextdeployAssetVersion = manifest.assetVersion ?? "";
   pushEnvIntoProcess(env);
 
   /** @returns {Promise<Response>} */
   const run = async () => {
     const url = new URL(request.url);
-    const pathname = stripBasePath(url.pathname, manifest?.basePath);
+    const pathname = stripBasePath(url.pathname, manifest.basePath);
 
     try {
       // 1. Edge protection runs ahead of everything (IP / rate-limit / auth),
@@ -390,11 +387,11 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       //     CloudflareCacheHandler so on-demand revalidatePath / revalidateTag
       //     and stale-while-revalidate regeneration are never bypassed.
       const isRSCFlightReq = request.headers.has("rsc") || url.searchParams.has("_rsc");
-      const isISRRoute = Boolean(manifest?.routes?.isr?.[pathname]);
-      const pathTags = manifest?.isr?.pathTags?.[pathname];
+      const isISRRoute = Boolean(manifest.routes?.isr?.[pathname]);
+      const pathTags = manifest.isr?.pathTags?.[pathname];
       const hasISRTags = Array.isArray(pathTags) && pathTags.length > 0;
       if (request.method === "GET" && env["ASSETS"] && !isRSCFlightReq && !isISRRoute && !hasISRTags) {
-        const ssgTarget = manifest?.routes?.ssg?.[pathname];
+        const ssgTarget = manifest.routes?.ssg?.[pathname];
         if (ssgTarget) {
           const ssgRes = await serveSSGFromR2(env, ssgTarget, manifest);
           if (ssgRes) return ssgRes;
