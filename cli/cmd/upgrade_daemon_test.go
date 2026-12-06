@@ -1,0 +1,193 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var (
+	errUpgradeTestNoServer = errors.New("no deployment server")
+	errUpgradeTestUpload   = errors.New("scp failed")
+	errUpgradeTestInstall  = errors.New("systemctl failed")
+	errUpgradeTestClose    = errors.New("close failed")
+)
+
+// upgradeTestServer is a fake upgradeDaemonServer.
+type upgradeTestServer struct {
+	nameErr   error
+	uploadErr error
+	execErr   error
+	uploads   []string
+	commands  []string
+}
+
+func (s *upgradeTestServer) GetDeploymentServer() (string, error) {
+	return "production", s.nameErr
+}
+
+func (s *upgradeTestServer) UploadFile(_ context.Context, serverName, localPath, remotePath string) error {
+	s.uploads = append(s.uploads, serverName+" "+localPath+" -> "+remotePath)
+
+	return s.uploadErr
+}
+
+func (s *upgradeTestServer) ExecuteCommand(_ context.Context, serverName, command string, _ io.Writer) (string, error) {
+	s.commands = append(s.commands, serverName+": "+command)
+
+	return "", s.execErr
+}
+
+// upgradeTestFakeServer is a fake server whose steps fail with the given errors.
+func upgradeTestFakeServer(nameErr, uploadErr, execErr error) *upgradeTestServer {
+	return &upgradeTestServer{nameErr: nameErr, uploadErr: uploadErr, execErr: execErr, uploads: nil, commands: nil}
+}
+
+func TestUpgradeInstallOn(t *testing.T) {
+	tests := []struct {
+		name         string
+		srv          *upgradeTestServer
+		wantErr      bool
+		wantUploads  int
+		wantCommands int
+		wantLogs     string
+	}{
+		{
+			name: "ok", srv: upgradeTestFakeServer(nil, nil, nil), wantErr: false,
+			wantUploads: 1, wantCommands: 1, wantLogs: "",
+		},
+		{
+			name: "install error is only a warning", srv: upgradeTestFakeServer(nil, nil, errUpgradeTestInstall),
+			wantErr: false, wantUploads: 1, wantCommands: 1, wantLogs: "it might still have worked",
+		},
+		{
+			name: "no server", srv: upgradeTestFakeServer(errUpgradeTestNoServer, nil, nil), wantErr: true,
+			wantUploads: 0, wantCommands: 0, wantLogs: "Failed to get deployment server",
+		},
+		{
+			name: "upload fails", srv: upgradeTestFakeServer(nil, errUpgradeTestUpload, nil), wantErr: true,
+			wantUploads: 1, wantCommands: 0, wantLogs: "Upload failed",
+		},
+	}
+
+	for _, tcase := range tests {
+		t.Run(tcase.name, func(t *testing.T) {
+			var (
+				buf bytes.Buffer
+				err error
+			)
+
+			stdout, _ := rootTestCaptureOutput(t, func() {
+				err = upgradeInstallOn(rootTestLogger(&buf), tcase.srv, "/tmp/x/nextdeployd", "v1.3.0")
+			})
+
+			if (rootTestExitCode(err) == 1) != tcase.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, tcase.wantErr)
+			}
+
+			if len(tcase.srv.uploads) != tcase.wantUploads || len(tcase.srv.commands) != tcase.wantCommands {
+				t.Errorf("uploads = %q, commands = %q", tcase.srv.uploads, tcase.srv.commands)
+			}
+
+			if tcase.wantCommands > 0 && !strings.Contains(tcase.srv.commands[0],
+				"sudo mv /tmp/nextdeployd /usr/local/bin/nextdeployd") {
+				t.Errorf("install command = %q", tcase.srv.commands[0])
+			}
+
+			if !tcase.wantErr && !strings.Contains(stdout, "successfully upgraded to v1.3.0") {
+				t.Errorf("stdout = %q", stdout)
+			}
+
+			if !strings.Contains(buf.String(), tcase.wantLogs) {
+				t.Errorf("log missing %q: %q", tcase.wantLogs, buf.String())
+			}
+		})
+	}
+}
+
+func TestRunUpgradeDaemonStopsBeforeNetwork(t *testing.T) {
+	tests := []struct {
+		name     string
+		yaml     string
+		wantCode int
+		wantLogs string
+	}{
+		{name: "no config", yaml: "", wantCode: 1, wantLogs: "Failed to load config"},
+		{name: "serverless", yaml: ciTestCloudflareYAML, wantCode: -1, wantLogs: "only used for VPS deployments"},
+		{name: "no servers", yaml: "target_type: vps\napp:\n  name: shop\n", wantCode: 1, wantLogs: "No servers"},
+		{
+			name: "invalid server", yaml: "target_type: vps\napp:\n  name: shop\nservers:\n  - name: prod\n",
+			wantCode: 1, wantLogs: "",
+		},
+	}
+
+	for _, tcase := range tests {
+		t.Run(tcase.name, func(t *testing.T) {
+			rootTestProject(t, tcase.yaml)
+
+			cmd := newUpgradeDaemonCmd()
+			cmd.SetArgs(nil)
+
+			var err error
+
+			stdout, logs := rootTestCaptureOutput(t, func() { err = cmd.Execute() })
+			if got := rootTestExitCode(err); got != tcase.wantCode || !strings.Contains(logs, tcase.wantLogs) {
+				t.Errorf("exit %d, want %d with %q:\n%s", got, tcase.wantCode, tcase.wantLogs, logs)
+			}
+
+			if strings.Contains(stdout, "Checking for latest daemon release") {
+				t.Error("the test must stop before the release lookup")
+			}
+		})
+	}
+}
+
+func TestUpgradeInstallDaemonNeedsServerConfig(t *testing.T) {
+	rootTestProject(t, "")
+
+	var buf bytes.Buffer
+
+	err := upgradeInstallDaemon(rootTestLogger(&buf), "nextdeployd", "v1.3.0")
+	if rootTestExitCode(err) != 1 || !strings.Contains(buf.String(), "Failed to initialize server") {
+		t.Errorf("err = %v, log = %q", err, buf.String())
+	}
+}
+
+// upgradeTestCloser is a CloseSSHConnection fake.
+type upgradeTestCloser struct{ err error }
+
+func (c upgradeTestCloser) CloseSSHConnection() error { return c.err }
+
+func TestUpgradeCleanupHelpers(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	log := rootTestLogger(&buf)
+
+	upgradeCloseSSH(log, upgradeTestCloser{err: nil})
+	upgradeCloseSSH(log, upgradeTestCloser{err: errUpgradeTestClose})
+
+	if !strings.Contains(buf.String(), "Failed to close SSH connection: close failed") {
+		t.Errorf("log = %q", buf.String())
+	}
+
+	tmpDir := filepath.Join(t.TempDir(), "download")
+
+	err := os.MkdirAll(tmpDir, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upgradeRemoveTempDir(log, tmpDir)
+
+	_, err = os.Stat(tmpDir)
+	if !os.IsNotExist(err) {
+		t.Errorf("temp dir still exists: %v", err)
+	}
+}

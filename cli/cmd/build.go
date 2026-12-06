@@ -51,6 +51,14 @@ func runBuild(cmd *cobra.Command, force bool) error {
 		return fmt.Errorf("build failed: %w", err)
 	}
 
+	buildLogResult(log, result)
+
+	return nil
+}
+
+// buildLogResult says whether the build ran or was reused, and where its
+// output is: the VPS tarball, or the standalone tree for serverless targets.
+func buildLogResult(log *shared.Logger, result *buildflow.Result) {
 	verb := "Build complete."
 	if result.Skipped {
 		verb = "Build reused (inputs unchanged)."
@@ -61,6 +69,4 @@ func runBuild(cmd *cobra.Command, force bool) error {
 	} else {
 		log.Info("%s Standalone tree at %s", verb, result.StandaloneDir)
 	}
-
-	return nil
 }
