@@ -226,7 +226,7 @@ func (f *fakeCloudflarePlane) Apply(context.Context, *config.NextDeployConfig) (
 	f.applied = true
 
 	if f.applyErr != nil {
-		return f.applyRes, f.applyErr //nolint:nilnil // fake mirrors Apply, which returns the partial plan with its error
+		return nil, f.applyErr
 	}
 
 	return f.applyRes, nil

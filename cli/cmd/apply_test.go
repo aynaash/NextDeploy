@@ -116,7 +116,7 @@ func TestRunApplyOutcomes(t *testing.T) {
 		},
 		{
 			name: "apply hits drift", plan: applyTestPlan(serverless.PlanCreate), planErr: nil,
-			applyErr: errRemoteTestProvider, applyRes: driftResult, environment: "", wantCode: applyExitDrift,
+			applyErr: &serverless.ApplyDriftError{Plan: driftResult}, applyRes: nil, environment: "", wantCode: applyExitDrift,
 			wantApplied: true, wantOut: "",
 		},
 	}

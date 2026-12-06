@@ -12,6 +12,24 @@ import (
 // that cannot be made in place (it would destroy data).
 var errApplyImmutableDrift = errors.New("immutable drift detected — resolve it before applying (see plan)")
 
+// ApplyDriftError is the error Apply returns when the plan contains immutable
+// drift. It carries the drifting plan so the caller can show it and pick a
+// drift-specific exit code; get it with errors.As. It unwraps to
+// errApplyImmutableDrift.
+type ApplyDriftError struct {
+	Plan *PlanResult
+}
+
+// Error returns the immutable-drift message.
+func (*ApplyDriftError) Error() string {
+	return errApplyImmutableDrift.Error()
+}
+
+// Unwrap exposes errApplyImmutableDrift to errors.Is.
+func (*ApplyDriftError) Unwrap() error {
+	return errApplyImmutableDrift
+}
+
 // Apply reconciles the declared IaC layer: it computes a read-only plan (the
 // diff), then provisions everything that is missing (create-if-absent),
 // returning the plan so the caller can report what was created / updated /
@@ -26,10 +44,10 @@ var errApplyImmutableDrift = errors.New("immutable drift detected — resolve it
 //
 // Apply stops on the first immutable drift (e.g. Vectorize dimension change),
 // surfacing it instead of silently destroying data. In that case it returns
-// the plan together with errApplyImmutableDrift so the caller can show the
-// drift and pick a drift-specific exit code. A provisioning failure returns no
-// plan: it is drift-free by then, so there is nothing more for the caller to
-// inspect.
+// an *ApplyDriftError carrying the plan, so the caller can show the drift and
+// pick a drift-specific exit code. A provisioning failure returns a plain
+// error: the plan is drift-free by then, so there is nothing more for the
+// caller to inspect.
 func (p *CloudflareProvider) Apply(ctx context.Context, cfg *config.NextDeployConfig) (*PlanResult, error) {
 	plan, err := p.Plan(ctx, cfg)
 	if err != nil {
@@ -37,8 +55,8 @@ func (p *CloudflareProvider) Apply(ctx context.Context, cfg *config.NextDeployCo
 	}
 
 	if plan.HasDrift() {
-		// The plan is the error report: cli/cmd/apply.go checks HasDrift on it to exit with applyExitDrift.
-		return plan, errApplyImmutableDrift //nolint:nilnil // caller needs the drifting plan alongside the error
+		// The plan is the error report: cli/cmd/apply.go extracts it with errors.As to exit with applyExitDrift.
+		return nil, &ApplyDriftError{Plan: plan}
 	}
 
 	err = p.ProvisionResources(ctx, cfg)

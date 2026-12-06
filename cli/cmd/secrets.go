@@ -251,7 +251,9 @@ func secretsOpenStore(
 
 // secretsLoadLocal reads the local allowlist (Doppler + .env + managed store).
 // On failure it has already logged the error and returns exitWith(1).
-func secretsLoadLocal(ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger) (map[string]string, error) {
+func secretsLoadLocal(
+	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+) (map[string]string, error) {
 	local, err := serverless.LoadLocalSecrets(ctx, cfg)
 	if err != nil {
 		log.Error("Failed to load local secrets: %v", err)

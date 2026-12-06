@@ -185,8 +185,17 @@ func TestApply_ImmutableDriftStopsBeforeProvisioning(t *testing.T) {
 		t.Fatalf("expected errApplyImmutableDrift, got %v", err)
 	}
 
-	if plan == nil || !plan.HasDrift() {
-		t.Fatalf("the drifting plan must be returned with the error, got %+v", plan)
+	if plan != nil {
+		t.Fatalf("the plan travels in the error, not the result; got %+v", plan)
+	}
+
+	driftErr, isDrift := errors.AsType[*ApplyDriftError](err)
+	if !isDrift || driftErr.Plan == nil || !driftErr.Plan.HasDrift() {
+		t.Fatalf("the drifting plan must be carried by *ApplyDriftError, got %#v", err)
+	}
+
+	if err.Error() != errApplyImmutableDrift.Error() {
+		t.Fatalf("message = %q, want %q", err.Error(), errApplyImmutableDrift.Error())
 	}
 
 	mutatingMu.Lock()
