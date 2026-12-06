@@ -106,7 +106,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		writeCommandHandlerDir(t, dir)
 	}
 
-	sidecars := newSidecarManager(appsDir)
+	sidecars := newSidecarManagerAt(appsDir)
 	sidecars.SetLogger(log.New(new(lockedLogBuffer), "", 0))
 	t.Cleanup(sidecars.Shutdown)
 

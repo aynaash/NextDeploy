@@ -34,7 +34,7 @@ func sidecarManagerTestMeta() *nextcore.NextCorePayload {
 func newSidecarManagerForTest(t *testing.T) *SidecarManager {
 	t.Helper()
 
-	manager := newSidecarManager(t.TempDir())
+	manager := newSidecarManagerAt(t.TempDir())
 	manager.SetLogger(log.New(io.Discard, "", 0))
 	t.Cleanup(manager.Shutdown)
 
@@ -130,7 +130,7 @@ func TestSidecarManagerUpsertFailsWhenAppsRootIsAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	manager := newSidecarManager(blocker)
+	manager := newSidecarManagerAt(blocker)
 	manager.SetLogger(log.New(io.Discard, "", 0))
 	t.Cleanup(manager.Shutdown)
 
@@ -141,7 +141,7 @@ func TestSidecarManagerUpsertFailsWhenAppsRootIsAFile(t *testing.T) {
 }
 
 func TestSidecarManagerSetLoggerNilFallsBackToDefault(t *testing.T) {
-	manager := newSidecarManager(t.TempDir())
+	manager := newSidecarManagerAt(t.TempDir())
 	manager.SetLogger(nil)
 
 	if manager.logger != log.Default() {

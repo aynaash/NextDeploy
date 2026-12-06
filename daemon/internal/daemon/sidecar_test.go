@@ -612,7 +612,7 @@ func TestSidecarManagerKeepsReleaseListenerPortsAcrossRestart(t *testing.T) {
 
 	nodePort := freeSidecarFixturePort(t)
 
-	manager := newSidecarManager(appsRoot)
+	manager := newSidecarManagerAt(appsRoot)
 
 	var logs synchronizedBuffer
 	manager.SetLogger(log.New(&logs, "", 0))

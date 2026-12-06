@@ -59,13 +59,11 @@ type managedSidecar struct {
 
 // NewSidecarManager returns a manager over the daemon's apps directory.
 func NewSidecarManager() *SidecarManager {
-	return newSidecarManager(appsDir)
+	return newSidecarManagerAt(appsDir)
 }
 
-// newSidecarManager returns a manager over appsRoot; tests pass a temp dir.
-//
-//nolint:revive // confusing-naming: renaming touches 4 test files outside this slice (activation, command_handler_units, sidecar, daemon).
-func newSidecarManager(appsRoot string) *SidecarManager {
+// newSidecarManagerAt returns a manager over appsRoot; tests pass a temp dir.
+func newSidecarManagerAt(appsRoot string) *SidecarManager {
 	return &SidecarManager{
 		mu:        sync.Mutex{},
 		instances: make(map[string]*managedSidecar),

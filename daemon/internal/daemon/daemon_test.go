@@ -33,7 +33,7 @@ func newDaemonForTest(t *testing.T, socketPath string) (*NextDeployDaemon, *byte
 	cfg.SocketPath = socketPath
 
 	handler := new(CommandHandler)
-	handler.sidecarManager = newSidecarManager(t.TempDir())
+	handler.sidecarManager = newSidecarManagerAt(t.TempDir())
 	handler.sidecarManager.SetLogger(log.New(&logs, "", 0))
 
 	ctx, cancel := context.WithCancel(t.Context())

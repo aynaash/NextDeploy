@@ -74,7 +74,7 @@ func newSandbox(t *testing.T) *sandbox {
 		mustMkdir(t, dir)
 	}
 
-	sidecars := newSidecarManager(appsDir)
+	sidecars := newSidecarManagerAt(appsDir)
 	sidecars.SetLogger(log.New(new(synchronizedBuffer), "", 0))
 	t.Cleanup(sidecars.Shutdown)
 
