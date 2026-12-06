@@ -63,8 +63,9 @@ test("vfs: missing files throw an Error with code ENOENT", () =>
 
 test("vfs: stat, readdir and realpath describe the tree", () =>
   withVFS(() => {
-    assert.equal(fs.statSync(".next").isDirectory(), true);
+    assert.equal(fs.statSync(".next")?.isDirectory(), true);
     const st = fs.statSync(".next/unicode.txt");
+    assert.ok(st);
     assert.equal(st.isFile(), true);
     assert.equal(st.size, Buffer.byteLength("héllo ✓", "utf8"));
     assert.deepEqual(fs.readdirSync(".next"), ["BUILD_ID", "server", "unicode.txt"]);

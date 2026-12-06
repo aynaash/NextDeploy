@@ -1,0 +1,15 @@
+{
+  // The in-Worker half of the workerd harness (test/workerd/worker,
+  // test/workerd/fake_vendor), typed like the runtime it exercises.
+  //
+  // In the workerd bundle the harness is "harness/..." and the runtime is
+  // "runtime_src/...", so tests import "../../runtime_src/x.mjs". rootDirs
+  // overlays test/workerd and shared/nextcompile so tsc resolves those
+  // imports to the real files (and types/ for the build-time vendor stubs).
+  "extends": "./tsconfig.runtime.json",
+  "compilerOptions": {
+    "rootDirs": ["test/workerd", "shared/nextcompile", "types"]
+  },
+  "include": ["test/workerd/worker/**/*.mjs", "test/workerd/worker/**/*.d.mts", "test/workerd/fake_vendor/**/*.mjs"],
+  "exclude": []
+}

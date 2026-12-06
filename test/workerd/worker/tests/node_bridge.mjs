@@ -34,7 +34,7 @@ test("node bridge: a POST body reaches the handler as Buffers and echoes back", 
       out.end(Buffer.concat(chunks));
     },
     request,
-    { waitUntil: (p) => { waited.push(p); } },
+    { waitUntil: (/** @type {Promise<unknown>} */ p) => { waited.push(p); } },
   );
   assert.equal(res.status, 201);
   assert.equal(res.headers.get("x-method"), "POST");

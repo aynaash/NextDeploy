@@ -31,7 +31,7 @@ test("streams: loadSSRDeps resolves the vendored builds by dynamic import", asyn
   assert.equal(typeof deps.dom.renderToReadableStream, "function");
   // vendor/react/index.mjs is absent from the harness bundle: the import must
   // fail inside workerd and loadSSRDeps must fall back to the M1 path.
-  assert.equal(/** @type {{ React: unknown }} */ (deps).React, null);
+  assert.equal(/** @type {{ React?: unknown }} */ (/** @type {unknown} */ (deps)).React, null);
 });
 
 test("streams: renderToHtml tees one Flight stream into HTML and inline scripts", async () => {

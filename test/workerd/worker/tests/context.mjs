@@ -85,7 +85,7 @@ test("context: after() hands its work to ctx.waitUntil and keeps the context", a
   /** @type {Promise<unknown>[]} */
   const waited = [];
   const request = new Request("https://app.test/after");
-  const ctx = createRequestContext(request, {}, new URL(request.url), {}, { waitUntil: (p) => { waited.push(p); } });
+  const ctx = createRequestContext(request, {}, new URL(request.url), {}, { waitUntil: (/** @type {Promise<unknown>} */ p) => { waited.push(p); } });
   let ranWith;
   runWithContext(ctx, () => {
     after(async () => {

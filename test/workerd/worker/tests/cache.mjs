@@ -8,6 +8,15 @@ import { handleImageRequest } from "../../runtime_src/image.mjs";
 import { fakeR2 } from "../fakes.mjs";
 import { test } from "../t.mjs";
 
+/** @typedef {Parameters<typeof handleImageRequest>[2]} ImageManifest */
+
+/**
+ * Only the manifest fields a test needs; the runtime treats the rest as absent.
+ * @param {Record<string, unknown>} images
+ * @returns {ImageManifest}
+ */
+const imageManifest = (images) => /** @type {ImageManifest} */ (/** @type {unknown} */ ({ images }));
+
 test("cache: caches.default stores, matches and deletes a cacheable response", async () => {
   const key = `https://cache.test/probe/${crypto.randomUUID()}`;
   await caches.default.put(key, new Response("v1", { headers: { "cache-control": "public, max-age=60" } }));
@@ -31,7 +40,7 @@ test("cache: the Wasm image path serves a repeat request from caches.default", a
     // directory is per run anyway).
     const url = `https://app.test/_next/image?url=${encodeURIComponent("/photo.png")}&w=64&q=80&r=${crypto.randomUUID()}`;
     const envWithPhoto = { ASSETS: fakeR2({ "photo.png": { body: new Uint8Array([1, 2, 3, 4]), contentType: "image/png" } }) };
-    const manifest = { images: { formats: ["image/webp"] } };
+    const manifest = imageManifest({ formats: ["image/webp"] });
     const first = await handleImageRequest(new Request(url), envWithPhoto, manifest);
     assert.equal(first.status, 200);
     assert.equal(first.headers.get("content-type"), "image/webp");
@@ -50,7 +59,7 @@ test("cache: image requests to blocked hosts are refused before any fetch", asyn
   const res = await handleImageRequest(
     new Request(`https://app.test/_next/image?url=${encodeURIComponent("http://169.254.169.254/latest")}&w=16`),
     {},
-    { images: { remotePatterns: [{ hostname: "**" }] } },
+    imageManifest({ remotePatterns: [{ hostname: "**" }] }),
   );
   assert.equal(res.status, 403);
 });
