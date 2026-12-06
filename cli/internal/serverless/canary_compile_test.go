@@ -12,6 +12,7 @@
 //
 // The fixture directory is passed via CANARY_FIXTURE_DIR because `go test` runs
 // with its working directory set to the package source dir, not the fixture.
+
 package serverless
 
 import (
@@ -30,32 +31,37 @@ func TestCanaryCompile(t *testing.T) {
 	if fixture == "" {
 		t.Fatal("CANARY_FIXTURE_DIR not set; this harness is driven by the canary workflow")
 	}
-	if err := os.Chdir(fixture); err != nil {
-		t.Fatalf("chdir to fixture %q: %v", fixture, err)
-	}
+
+	t.Chdir(fixture)
 
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("load nextdeploy.yml: %v", err)
 	}
+
 	meta, err := nextcore.LoadMetadata()
 	if err != nil {
 		t.Fatalf("load .nextdeploy/metadata.json (did `nextdeploy build` run?): %v", err)
 	}
 
 	standaloneDir := filepath.Join(".next", "standalone")
-	if _, err := os.Stat(standaloneDir); err != nil {
+
+	_, err = os.Stat(standaloneDir)
+	if err != nil {
 		t.Fatalf("standalone build output missing at %s: %v", standaloneDir, err)
 	}
 
 	log := shared.PackageLogger("canary", "🐤 CANARY")
+
 	out, err := BuildWorkerBundle(context.Background(), standaloneDir, &meta, cfg, log)
 	if err != nil {
 		t.Fatalf("BuildWorkerBundle failed (likely compiler drift against the current Next.js release): %v", err)
 	}
 
-	if _, err := os.Stat(out); err != nil {
+	_, err = os.Stat(out)
+	if err != nil {
 		t.Fatalf("worker bundle reported at %s but not found: %v", out, err)
 	}
+
 	t.Logf("canary compile OK: %s", out)
 }
