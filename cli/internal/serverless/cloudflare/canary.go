@@ -21,6 +21,50 @@ import (
 	"github.com/aynaash/nextdeploy/shared/config"
 )
 
+// workerCanaryFullTraffic is the whole of a Worker's traffic, in percent.
+const workerCanaryFullTraffic = 100
+
+// workerVersionUploadTimeout bounds a single multipart version upload. Bundles
+// can be tens of MB over slow links, so this is generous on purpose.
+const workerVersionUploadTimeout = 15 * time.Minute
+
+// workerVersionsAPIBaseURL is the Cloudflare v4 API root used for the raw
+// multipart version upload (the SDK has no Versions upload helper).
+const workerVersionsAPIBaseURL = "https://api.cloudflare.com/client/v4"
+
+var (
+	// errWorkerVersionUploadFailed is returned when Cloudflare rejects a
+	// version upload or answers without a version ID.
+	errWorkerVersionUploadFailed = errors.New("version upload failed")
+	// errPromoteNoDeployments is returned by Promote for a Worker that has
+	// never been deployed.
+	errPromoteNoDeployments = errors.New("has no deployments to promote")
+	// errWorkerVersionNumberMissing is returned when a deployment names a
+	// version whose number could not be read.
+	errWorkerVersionNumberMissing = errors.New("no version number for")
+	// errWorkerDeploymentHasNoVersions is returned for an empty deployment.
+	errWorkerDeploymentHasNoVersions = errors.New("deployment has no versions")
+)
+
+// workerVersionUploadResponse is the v4 envelope returned by the versions
+// upload endpoint.
+type workerVersionUploadResponse struct {
+	Success bool                       `json:"success"`
+	Result  workerVersionUploadResult  `json:"result"`
+	Errors  []workerVersionUploadError `json:"errors"`
+}
+
+// workerVersionUploadResult carries the ID of the uploaded version.
+type workerVersionUploadResult struct {
+	ID string `json:"id"`
+}
+
+// workerVersionUploadError is one entry of the envelope's errors array.
+type workerVersionUploadError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
 // SetCanaryPercent configures a gradual percentage rollout (1..99) for the
 // next DeployCompute call. 0 or 100 performs a standard 100% deploy.
 func (p *CloudflareProvider) SetCanaryPercent(pct int) {
@@ -31,6 +75,11 @@ func (p *CloudflareProvider) SetCanaryPercent(pct int) {
 // splits traffic between the currently live version (100-pct%) and the new
 // version (pct%). If no live deployment exists yet, returns fallbackToFull=true
 // so DeployCompute performs a standard initial 100% upload.
+//
+// scriptMeta by value and the always-"worker.mjs" entryName both mirror the
+// provider.go call site (owned by another change); fix them together there.
+//
+//nolint:gocritic,unparam // hugeParam/constant entryName: signature fixed by the provider.go call site.
 func (p *CloudflareProvider) deployCanaryVersion(
 	ctx context.Context,
 	workerName string,
@@ -40,52 +89,85 @@ func (p *CloudflareProvider) deployCanaryVersion(
 	scriptMeta workers.ScriptUpdateParamsMetadata,
 	pct int,
 ) (fallbackToFull bool, err error) {
-	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
-		AccountID: cloudflare.F(p.accountID),
-	})
-	// Only a Worker that genuinely has no deployment yet may fall back to a
-	// full 100% upload. Any other failure (403 missing scope, 5xx, timeout)
-	// must abort: silently promoting an untested build to all traffic is the
-	// exact outcome a canary exists to prevent.
-	if err != nil && !isCFNotFound(err) {
-		return false, fmt.Errorf("canary: could not read live deployments for %s (refusing to fall back to a 100%% rollout): %w", workerName, err)
+	currentVersionID, hasLive, err := p.liveCanaryBaseVersion(ctx, workerName)
+	if err != nil {
+		return false, err
 	}
 
-	if err != nil || list == nil || len(list.Deployments) == 0 || len(list.Deployments[0].Versions) == 0 {
-		p.log.Info("No active Worker deployment found for %s — deploying initial version at 100%% instead of %d%% canary", workerName, pct)
+	if !hasLive {
+		p.log.Info("No active Worker deployment found for %s — deploying initial version at 100%% instead of %d%% canary",
+			workerName, pct)
 
 		return true, nil
 	}
 
-	currentVersionID := pickActiveVersion(list.Deployments[0].Versions)
-
-	newVersionID, err := p.uploadWorkerVersionMultipart(ctx, workerName, bundlePath, wasmPaths, entryName, scriptMeta)
+	newVersionID, err := p.uploadWorkerVersionMultipart(ctx, workerName, bundlePath, wasmPaths, entryName, &scriptMeta)
 	if err != nil {
 		return false, fmt.Errorf("upload canary version: %w", err)
 	}
 
-	basePct := float64(100 - pct)
-	canaryPct := float64(pct)
-
-	_, err = p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
-		AccountID: cloudflare.F(p.accountID),
-		Deployment: workers.DeploymentParam{
-			Strategy: cloudflare.F(workers.DeploymentStrategyPercentage),
-			Versions: cloudflare.F([]workers.DeploymentVersionParam{
-				{VersionID: cloudflare.F(currentVersionID), Percentage: cloudflare.F(basePct)},
-				{VersionID: cloudflare.F(newVersionID), Percentage: cloudflare.F(canaryPct)},
-			}),
+	err = p.newWorkerPercentageDeployment(ctx, workerName, []workers.DeploymentVersionParam{
+		{
+			VersionID:  cloudflare.F(currentVersionID),
+			Percentage: cloudflare.F(float64(workerCanaryFullTraffic - pct)),
 		},
+		{VersionID: cloudflare.F(newVersionID), Percentage: cloudflare.F(float64(pct))},
 	})
 	if err != nil {
 		return false, fmt.Errorf("create canary deployment (%d%% → %s): %w", pct, newVersionID, err)
 	}
 
 	p.log.Info("Canary rollout active on %s: %d%% → %s, %d%% → %s (run `nextdeploy promote` to shift 100%%)",
-		workerName, pct, newVersionID, 100-pct, currentVersionID)
+		workerName, pct, newVersionID, workerCanaryFullTraffic-pct, currentVersionID)
 	p.invalidateDeployHash(ctx, workerName, "canary")
 
 	return false, nil
+}
+
+// liveCanaryBaseVersion returns the version currently taking most of the
+// Worker's traffic. hasLive is false only when the Worker genuinely has no
+// deployment yet; any other failure (403 missing scope, 5xx, timeout) is an
+// error, because silently promoting an untested build to all traffic is the
+// exact outcome a canary exists to prevent.
+func (p *CloudflareProvider) liveCanaryBaseVersion(
+	ctx context.Context, workerName string,
+) (versionID string, hasLive bool, err error) {
+	list, err := p.cf.Workers.Scripts.Deployments.List(ctx, workerName, workers.ScriptDeploymentListParams{
+		AccountID: cloudflare.F(p.accountID),
+	})
+	if isCFNotFound(err) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("canary: could not read live deployments for %s "+
+			"(refusing to fall back to a 100%% rollout): %w", workerName, err)
+	}
+
+	if list == nil || len(list.Deployments) == 0 || len(list.Deployments[0].Versions) == 0 {
+		return "", false, nil
+	}
+
+	return pickActiveVersion(list.Deployments[0].Versions), true, nil
+}
+
+// newWorkerPercentageDeployment creates a percentage-strategy deployment that
+// routes traffic across versions.
+func (p *CloudflareProvider) newWorkerPercentageDeployment(
+	ctx context.Context, workerName string, versions []workers.DeploymentVersionParam,
+) error {
+	_, err := p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
+		AccountID: cloudflare.F(p.accountID),
+		Deployment: workers.DeploymentParam{
+			Strategy: cloudflare.F(workers.DeploymentStrategyPercentage),
+			Versions: cloudflare.F(versions),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("new deployment for %s: %w", workerName, err)
+	}
+
+	return nil
 }
 
 // uploadWorkerVersionMultipart posts the worker bundle + companion wasm files +
@@ -97,112 +179,143 @@ func (p *CloudflareProvider) uploadWorkerVersionMultipart(
 	bundlePath string,
 	wasmPaths []string,
 	entryName string,
-	scriptMeta workers.ScriptUpdateParamsMetadata,
+	scriptMeta *workers.ScriptUpdateParamsMetadata,
 ) (string, error) {
+	body, contentType, err := buildWorkerVersionMultipart(scriptMeta, bundlePath, wasmPaths, entryName)
+	if err != nil {
+		return "", err
+	}
+
+	endpoint := fmt.Sprintf("%s/accounts/%s/workers/scripts/%s/versions",
+		workerVersionsAPIBaseURL, p.accountID, workerName)
+
+	return p.postWorkerVersion(ctx, endpoint, body, contentType)
+}
+
+// buildWorkerVersionMultipart assembles the multipart body for a version
+// upload: the metadata part, the entry module, then each wasm module. It
+// returns the body and its Content-Type (which carries the boundary).
+func buildWorkerVersionMultipart(
+	scriptMeta *workers.ScriptUpdateParamsMetadata, bundlePath string, wasmPaths []string, entryName string,
+) (body *bytes.Buffer, contentType string, err error) {
 	metaBytes, err := json.Marshal(scriptMeta)
 	if err != nil {
-		return "", fmt.Errorf("marshal version metadata: %w", err)
+		return nil, "", fmt.Errorf("marshal version metadata: %w", err)
 	}
 
 	bundleBytes, err := os.ReadFile(bundlePath) // #nosec G304 — packager output
 	if err != nil {
-		return "", fmt.Errorf("read worker bundle: %w", err)
+		return nil, "", fmt.Errorf("read worker bundle: %w", err)
 	}
 
-	var body bytes.Buffer
+	body = new(bytes.Buffer)
+	writer := multipart.NewWriter(body)
 
-	mw := multipart.NewWriter(&body)
-
-	metaHeader := make(textproto.MIMEHeader)
-	metaHeader.Set("Content-Disposition", `form-data; name="metadata"`)
-	metaHeader.Set("Content-Type", "application/json")
-
-	metaPart, err := mw.CreatePart(metaHeader)
+	err = writeWorkerVersionPart(writer, `form-data; name="metadata"`, "application/json", metaBytes)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 
-	if _, err := metaPart.Write(metaBytes); err != nil {
-		return "", err
-	}
-
-	modHeader := make(textproto.MIMEHeader)
-	modHeader.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, entryName, entryName))
-	modHeader.Set("Content-Type", "application/javascript+module")
-
-	modPart, err := mw.CreatePart(modHeader)
+	err = writeWorkerVersionPart(writer, workerVersionFileDisposition(entryName),
+		"application/javascript+module", bundleBytes)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 
-	if _, err := modPart.Write(bundleBytes); err != nil {
-		return "", err
-	}
+	for _, wasmPath := range wasmPaths {
+		wasmBytes, readErr := os.ReadFile(wasmPath) // #nosec G304 — build output
+		if readErr != nil {
+			return nil, "", fmt.Errorf("read wasm module %s: %w", wasmPath, readErr)
+		}
 
-	for _, wp := range wasmPaths {
-		wb, err := os.ReadFile(wp) // #nosec G304 — build output
+		base := filepath.Base(wasmPath)
+
+		err = writeWorkerVersionPart(writer, workerVersionFileDisposition(base), "application/wasm", wasmBytes)
 		if err != nil {
-			return "", fmt.Errorf("read wasm module %s: %w", wp, err)
-		}
-
-		base := filepath.Base(wp)
-		wh := make(textproto.MIMEHeader)
-		wh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, base, base))
-		wh.Set("Content-Type", "application/wasm")
-
-		wpPart, err := mw.CreatePart(wh)
-		if err != nil {
-			return "", err
-		}
-
-		if _, err := wpPart.Write(wb); err != nil {
-			return "", err
+			return nil, "", err
 		}
 	}
 
-	if err := mw.Close(); err != nil {
-		return "", err
-	}
-
-	url := fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/versions", p.accountID, workerName)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
+	err = writer.Close()
 	if err != nil {
-		return "", err
+		return nil, "", fmt.Errorf("close version multipart body: %w", err)
+	}
+
+	return body, writer.FormDataContentType(), nil
+}
+
+// workerVersionFileDisposition is the Content-Disposition of a module part,
+// whose form field name and filename are both the module name.
+func workerVersionFileDisposition(name string) string {
+	return `form-data; name="` + name + `"; filename="` + name + `"`
+}
+
+// writeWorkerVersionPart adds one part with the given headers and payload.
+func writeWorkerVersionPart(writer *multipart.Writer, disposition, contentType string, data []byte) error {
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", disposition)
+	header.Set("Content-Type", contentType)
+
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return fmt.Errorf("create version part (%s): %w", disposition, err)
+	}
+
+	_, err = part.Write(data)
+	if err != nil {
+		return fmt.Errorf("write version part (%s): %w", disposition, err)
+	}
+
+	return nil
+}
+
+// postWorkerVersion sends a prepared multipart body to endpoint and returns
+// the created version ID.
+func (p *CloudflareProvider) postWorkerVersion(
+	ctx context.Context, endpoint string, body io.Reader, contentType string,
+) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	if err != nil {
+		return "", fmt.Errorf("build version upload request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+p.apiToken)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Content-Type", contentType)
 
-	client := &http.Client{Timeout: 15 * time.Minute}
+	client := &http.Client{Timeout: workerVersionUploadTimeout}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("send version upload: %w", err)
 	}
-	defer resp.Body.Close()
+
+	defer func() {
+		closeErr := resp.Body.Close()
+		if closeErr != nil {
+			p.log.Warn("Closing version upload response failed (non-fatal): %v", closeErr)
+		}
+	}()
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read version upload response: %w", err)
 	}
 
-	var parsed struct {
-		Success bool `json:"success"`
-		Result  struct {
-			ID string `json:"id"`
-		} `json:"result"`
-		Errors []struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"errors"`
-	}
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return "", fmt.Errorf("decode version response (HTTP %d): %w", resp.StatusCode, err)
+	return parseWorkerVersionResponse(resp.StatusCode, respBytes)
+}
+
+// parseWorkerVersionResponse extracts the version ID from an upload response,
+// failing on non-2xx, success=false or a missing ID.
+func parseWorkerVersionResponse(status int, respBytes []byte) (string, error) {
+	var parsed workerVersionUploadResponse
+
+	err := json.Unmarshal(respBytes, &parsed)
+	if err != nil {
+		return "", fmt.Errorf("decode version response (HTTP %d): %w", status, err)
 	}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !parsed.Success || parsed.Result.ID == "" {
-		return "", fmt.Errorf("version upload failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	if status < http.StatusOK || status >= http.StatusMultipleChoices || !parsed.Success || parsed.Result.ID == "" {
+		return "", fmt.Errorf("%w (HTTP %d): %s", errWorkerVersionUploadFailed, status, strings.TrimSpace(string(respBytes)))
 	}
 
 	return parsed.Result.ID, nil
@@ -220,7 +333,7 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 	}
 
 	if len(list.Deployments) == 0 || len(list.Deployments[0].Versions) == 0 {
-		return "", fmt.Errorf("worker %s has no deployments to promote", workerName)
+		return "", fmt.Errorf("worker %s %w", workerName, errPromoteNoDeployments)
 	}
 
 	latest := list.Deployments[0]
@@ -235,14 +348,8 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 		return "", err
 	}
 
-	_, err = p.cf.Workers.Scripts.Deployments.New(ctx, workerName, workers.ScriptDeploymentNewParams{
-		AccountID: cloudflare.F(p.accountID),
-		Deployment: workers.DeploymentParam{
-			Strategy: cloudflare.F(workers.DeploymentStrategyPercentage),
-			Versions: cloudflare.F([]workers.DeploymentVersionParam{
-				{VersionID: cloudflare.F(targetVersionID), Percentage: cloudflare.F(100.0)},
-			}),
-		},
+	err = p.newWorkerPercentageDeployment(ctx, workerName, []workers.DeploymentVersionParam{
+		{VersionID: cloudflare.F(targetVersionID), Percentage: cloudflare.F(float64(workerCanaryFullTraffic))},
 	})
 	if err != nil {
 		return "", fmt.Errorf("promote version %s on %s: %w", targetVersionID, workerName, err)
@@ -250,8 +357,9 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 
 	p.invalidateDeployHash(ctx, workerName, "promote")
 
-	if err := p.InvalidateCache(ctx, cfg); err != nil {
-		p.log.Warn("Promote: cache invalidation failed (non-fatal): %v", err)
+	cacheErr := p.InvalidateCache(ctx, cfg)
+	if cacheErr != nil {
+		p.log.Warn("Promote: cache invalidation failed (non-fatal): %v", cacheErr)
 	}
 
 	p.log.Info("Promoted %s to 100%% traffic on version %s", workerName, targetVersionID)
@@ -264,17 +372,22 @@ func (p *CloudflareProvider) Promote(ctx context.Context, cfg *config.NextDeploy
 // says nothing about which version is new (a `--canary 60` gives the new build
 // the majority), so it compares the per-script version numbers, which
 // Cloudflare increments on every upload.
-func (p *CloudflareProvider) newestVersionInDeployment(ctx context.Context, workerName string, versions []workers.DeploymentVersion) (string, error) {
+func (p *CloudflareProvider) newestVersionInDeployment(
+	ctx context.Context, workerName string, versions []workers.DeploymentVersion,
+) (string, error) {
 	numbers := make(map[string]float64, len(versions))
-	for _, v := range versions {
-		info, err := p.cf.Workers.Scripts.Versions.Get(ctx, workerName, v.VersionID, workers.ScriptVersionGetParams{
+
+	for i := range versions {
+		versionID := versions[i].VersionID
+
+		info, err := p.cf.Workers.Scripts.Versions.Get(ctx, workerName, versionID, workers.ScriptVersionGetParams{
 			AccountID: cloudflare.F(p.accountID),
 		})
 		if err != nil {
-			return "", fmt.Errorf("promote: read version %s of %s: %w", v.VersionID, workerName, err)
+			return "", fmt.Errorf("promote: read version %s of %s: %w", versionID, workerName, err)
 		}
 
-		numbers[v.VersionID] = info.Number
+		numbers[versionID] = info.Number
 	}
 
 	return pickNewestVersion(versions, numbers)
@@ -284,19 +397,21 @@ func (p *CloudflareProvider) newestVersionInDeployment(ctx context.Context, work
 func pickNewestVersion(versions []workers.DeploymentVersion, numbers map[string]float64) (string, error) {
 	best, bestNum := "", -1.0
 
-	for _, v := range versions {
-		n, ok := numbers[v.VersionID]
+	for i := range versions {
+		versionID := versions[i].VersionID
+
+		number, ok := numbers[versionID]
 		if !ok {
-			return "", fmt.Errorf("no version number for %s", v.VersionID)
+			return "", fmt.Errorf("%w %s", errWorkerVersionNumberMissing, versionID)
 		}
 
-		if n > bestNum {
-			best, bestNum = v.VersionID, n
+		if number > bestNum {
+			best, bestNum = versionID, number
 		}
 	}
 
 	if best == "" {
-		return "", errors.New("deployment has no versions")
+		return "", errWorkerDeploymentHasNoVersions
 	}
 
 	return best, nil
