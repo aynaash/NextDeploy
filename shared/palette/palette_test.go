@@ -66,8 +66,8 @@ func TestAttrs(t *testing.T) {
 
 	t.Setenv("COLORTERM", "24bit")
 
-	if got := Warn.Attrs(); len(got) != 5 || got[1] != 2 || got[2] != 232 {
-		t.Errorf("truecolor Attrs() = %v", got)
+	if trueAttrs := Warn.Attrs(); len(trueAttrs) != 5 || trueAttrs[1] != 2 || trueAttrs[2] != 232 {
+		t.Errorf("truecolor Attrs() = %v", trueAttrs)
 	}
 }
 
