@@ -1,6 +1,7 @@
 package agenttrace
 
 import (
+	"context"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -35,15 +36,30 @@ func TestParsePorcelain(t *testing.T) {
 	}
 }
 
+func TestGitHelpersHonourCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := GetGitModifiedFiles(ctx, t.TempDir())
+	if err == nil {
+		t.Error("GetGitModifiedFiles: expected an error with a canceled context")
+	}
+
+	_, err = GetGitBranch(ctx, t.TempDir())
+	if err == nil {
+		t.Error("GetGitBranch: expected an error with a canceled context")
+	}
+}
+
 func TestGitHelpersOutsideRepo(t *testing.T) {
 	dir := t.TempDir()
 
-	_, err := GetGitModifiedFiles(dir)
+	_, err := GetGitModifiedFiles(t.Context(), dir)
 	if err == nil {
 		t.Error("GetGitModifiedFiles: expected an error outside a repo")
 	}
 
-	branch, err := GetGitBranch(dir)
+	branch, err := GetGitBranch(t.Context(), dir)
 	if err == nil || branch != defaultBranch {
 		t.Errorf("GetGitBranch = %q, %v; want %q and an error", branch, err, defaultBranch)
 	}
@@ -75,12 +91,12 @@ func TestGitHelpersInRepo(t *testing.T) {
 	runGit(t, repo, "commit", "-q", "-m", "init")
 	runGit(t, repo, "checkout", "-q", "-b", "feature")
 
-	branch, err := GetGitBranch(repo)
+	branch, err := GetGitBranch(t.Context(), repo)
 	if err != nil || branch != "feature" {
 		t.Errorf("GetGitBranch = %q, %v", branch, err)
 	}
 
-	files, err := GetGitModifiedFiles(repo)
+	files, err := GetGitModifiedFiles(t.Context(), repo)
 	if err != nil || files != nil {
 		t.Errorf("clean tree: files = %v, err = %v", files, err)
 	}
@@ -100,7 +116,7 @@ func TestGitHelpersInRepo(t *testing.T) {
 		t.Errorf("diff = %q, %v", out, err)
 	}
 
-	files, err = GetGitModifiedFiles(repo)
+	files, err = GetGitModifiedFiles(t.Context(), repo)
 	if err != nil || !slices.Equal(files, []string{"tracked.txt", "untracked.txt"}) {
 		t.Errorf("files = %v, err = %v", files, err)
 	}

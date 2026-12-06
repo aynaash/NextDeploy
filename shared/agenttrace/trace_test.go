@@ -264,7 +264,7 @@ func TestSaveCheckpointNative(t *testing.T) {
 		UnfinishedWork: "",
 	}
 
-	err := SaveCheckpoint(root, checkpoint)
+	err := SaveCheckpoint(t.Context(), root, &checkpoint)
 	if err != nil {
 		t.Fatalf("SaveCheckpoint: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestSaveCheckpointNative(t *testing.T) {
 		t.Errorf("checkpoint perm = %o, want %o", perm, traceFilePerm)
 	}
 
-	brief, err := GenerateTakeoverBrief(root)
+	brief, err := GenerateTakeoverBrief(t.Context(), root)
 	if err != nil {
 		t.Fatalf("GenerateTakeoverBrief: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestSaveCheckpointKeepsGivenFields(t *testing.T) {
 	root := t.TempDir()
 	want := sampleCheckpoint()
 
-	err := SaveCheckpoint(root, want)
+	err := SaveCheckpoint(t.Context(), root, &want)
 	if err != nil {
 		t.Fatalf("SaveCheckpoint: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestSaveCheckpointKeepsGivenFields(t *testing.T) {
 }
 
 func TestSaveCheckpointFailsWithoutTraceDir(t *testing.T) {
-	err := SaveCheckpoint(fileProjectDir(t), sampleCheckpoint())
+	err := SaveCheckpoint(t.Context(), fileProjectDir(t), new(sampleCheckpoint()))
 	if err == nil {
 		t.Fatal("expected an error when the trace dir cannot be created")
 	}
@@ -368,13 +368,48 @@ func shipEvent(liveURL string) HandoffEvent {
 	}
 }
 
+// shipEventPtr returns a fresh *HandoffEvent for RecordEvent.
+func shipEventPtr(liveURL string) *HandoffEvent {
+	event := shipEvent(liveURL)
+
+	return &event
+}
+
+func TestRecordEventLeavesCallerEventUnchanged(t *testing.T) {
+	event := shipEvent("")
+
+	err := RecordEvent(t.TempDir(), &event)
+	if err != nil {
+		t.Fatalf("RecordEvent: %v", err)
+	}
+
+	if !event.Timestamp.IsZero() || event.Source != "" {
+		t.Errorf("RecordEvent filled defaults on the caller's event: %+v", event)
+	}
+}
+
+func TestSaveCheckpointLeavesCallerCheckpointUnchanged(t *testing.T) {
+	checkpoint := sampleCheckpoint()
+	checkpoint.Timestamp = time.Time{}
+	checkpoint.ModifiedFiles = nil
+
+	err := SaveCheckpoint(t.Context(), t.TempDir(), &checkpoint)
+	if err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+
+	if !checkpoint.Timestamp.IsZero() || checkpoint.ModifiedFiles != nil {
+		t.Errorf("SaveCheckpoint filled defaults on the caller's checkpoint: %+v", checkpoint)
+	}
+}
+
 func TestRecordEvent(t *testing.T) {
 	root := t.TempDir()
 	handoffDir := filepath.Join(root, LegacyHandoffDir)
 	mkdirAll(t, handoffDir)
 
 	for _, url := range []string{"https://app.workers.dev", "https://two.workers.dev"} {
-		err := RecordEvent(root, shipEvent(url))
+		err := RecordEvent(root, shipEventPtr(url))
 		if err != nil {
 			t.Fatalf("RecordEvent: %v", err)
 		}
@@ -406,7 +441,7 @@ func TestRecordEventKeepsSource(t *testing.T) {
 	event := shipEvent("")
 	event.Source = "custom"
 
-	err := RecordEvent(root, event)
+	err := RecordEvent(root, &event)
 	if err != nil {
 		t.Fatalf("RecordEvent: %v", err)
 	}
@@ -423,7 +458,7 @@ func TestRecordEventStartsFreshOnCorruptHistory(t *testing.T) {
 	mkdirAll(t, dir)
 	writeFile(t, filepath.Join(dir, EventsFile), "[{broken")
 
-	err := RecordEvent(root, shipEvent("https://fresh.dev"))
+	err := RecordEvent(root, shipEventPtr("https://fresh.dev"))
 	if err != nil {
 		t.Fatalf("RecordEvent: %v", err)
 	}
@@ -435,7 +470,7 @@ func TestRecordEventStartsFreshOnCorruptHistory(t *testing.T) {
 }
 
 func TestRecordEventFailsWithoutTraceDir(t *testing.T) {
-	err := RecordEvent(fileProjectDir(t), shipEvent(""))
+	err := RecordEvent(fileProjectDir(t), shipEventPtr(""))
 	if err == nil {
 		t.Fatal("expected an error when the trace dir cannot be created")
 	}
@@ -463,7 +498,7 @@ func TestUpdateTakeoverBrief(t *testing.T) {
 	mkdirAll(t, handoffDir)
 	writeFile(t, filepath.Join(handoffDir, LatestBriefFile), "# Takeover Brief\n\nAgent working on Stripe webhook.\n")
 
-	err := UpdateTakeoverBrief(root, "cloudflare", "preview", "FAILED", "", errTestDeploy)
+	err := UpdateTakeoverBrief(t.Context(), root, "cloudflare", "preview", "FAILED", "", errTestDeploy)
 	if err != nil {
 		t.Fatalf("UpdateTakeoverBrief: %v", err)
 	}
@@ -488,7 +523,7 @@ func TestUpdateTakeoverBriefReportsWriteErrors(t *testing.T) {
 	// A directory where takeover.md should be makes that write fail.
 	mkdirAll(t, filepath.Join(dir, TakeoverFile))
 
-	err := UpdateTakeoverBrief(root, "", "", "IN_PROGRESS", "", nil)
+	err := UpdateTakeoverBrief(t.Context(), root, "", "", "IN_PROGRESS", "", nil)
 	if err == nil {
 		t.Fatal("expected an error when takeover.md cannot be written")
 	}
@@ -500,7 +535,7 @@ func TestUpdateTakeoverBriefReportsWriteErrors(t *testing.T) {
 }
 
 func TestUpdateTakeoverBriefFailsWithoutTraceDir(t *testing.T) {
-	err := UpdateTakeoverBrief(fileProjectDir(t), "", "", "IN_PROGRESS", "", nil)
+	err := UpdateTakeoverBrief(t.Context(), fileProjectDir(t), "", "", "IN_PROGRESS", "", nil)
 	if err == nil {
 		t.Fatal("expected an error when the trace dir cannot be created")
 	}

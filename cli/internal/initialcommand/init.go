@@ -554,7 +554,7 @@ func (r initRunner) selectNewProjectTarget(flagTarget string) (string, error) {
 }
 
 func (r initRunner) scaffoldNewVPS(appName string, enableGoSidecar bool) error {
-	written, skipped, err := scaffold.Scaffold(scaffold.Options{
+	written, skipped, err := scaffold.Scaffold(&scaffold.Options{
 		AppName:         appName,
 		Platform:        scaffold.PlatformVPS,
 		DBVariant:       "",
@@ -582,7 +582,7 @@ func (r initRunner) scaffoldNewVPS(appName string, enableGoSidecar bool) error {
 }
 
 func (r initRunner) scaffoldNewAWS(appName string) error {
-	written, skipped, err := scaffold.Scaffold(scaffold.Options{
+	written, skipped, err := scaffold.Scaffold(&scaffold.Options{
 		AppName:         appName,
 		Platform:        scaffold.PlatformAWS,
 		DBVariant:       "",
@@ -780,7 +780,7 @@ func (r initRunner) runScaffold(plan cloudflareScaffold) error {
 		return err
 	}
 
-	written, skipped, err := scaffold.Scaffold(scaffold.Options{
+	written, skipped, err := scaffold.Scaffold(&scaffold.Options{
 		AppName:         plan.appName,
 		Platform:        scaffold.PlatformCloudflare,
 		DBVariant:       variant,

@@ -114,7 +114,7 @@ func TestPingAndStatusOverSSH(t *testing.T) {
 		t.Fatalf("PingServer: %v", err)
 	}
 
-	status, err := srv.GetServerStatus(testServerName, nil)
+	status, err := srv.GetServerStatus(t.Context(), testServerName, nil)
 	if err != nil {
 		t.Fatalf("GetServerStatus: %v", err)
 	}
@@ -133,9 +133,26 @@ func TestPingAndStatusOverSSH(t *testing.T) {
 		t.Errorf("PingServer(missing) = %v, want errServerNotConnected", err)
 	}
 
-	_, err = srv.GetServerStatus("missing", nil)
+	_, err = srv.GetServerStatus(t.Context(), "missing", nil)
 	if !errors.Is(err, errServerNotConnected) {
 		t.Errorf("GetServerStatus(missing) = %v, want errServerNotConnected", err)
+	}
+}
+
+func TestGetServerStatusReportsProbeCause(t *testing.T) {
+	fake := startFakeSSHServer(t)
+	srv := connectTestServer(t, fake)
+
+	fake.uptimeFails.Store(true)
+
+	status, err := srv.GetServerStatus(t.Context(), testServerName, nil)
+	if err != nil {
+		t.Fatalf("GetServerStatus: %v", err)
+	}
+
+	if !strings.HasPrefix(status, "connected but command failed: ") ||
+		!strings.Contains(status, fakeFailMsg) {
+		t.Errorf("status = %q, want the probe failure and its cause", status)
 	}
 }
 
@@ -150,7 +167,7 @@ func TestGetServerStatusDisconnected(t *testing.T) {
 
 	closeQuietly("ssh client", client.Client)
 
-	status, err := srv.GetServerStatus(testServerName, nil)
+	status, err := srv.GetServerStatus(t.Context(), testServerName, nil)
 	if err != nil {
 		t.Fatalf("GetServerStatus: %v", err)
 	}

@@ -80,42 +80,42 @@ func TestRepoWithTwoCommits(t *testing.T) {
 	commit(t, dir, "a.txt")
 	commit(t, dir, "b.txt")
 
-	full, err := GetGitCommitHash()
+	full, err := GetGitCommitHash(t.Context())
 	if err != nil || len(full) != 40 {
-		t.Fatalf("GetGitCommitHash() = %q, %v", full, err)
+		t.Fatalf("GetGitCommitHash(t.Context()) = %q, %v", full, err)
 	}
 
-	short, err := GetCommitHash()
+	short, err := GetCommitHash(t.Context())
 	if err != nil || short != full[:7] {
-		t.Errorf("GetCommitHash() = %q, %v; want %q", short, err, full[:7])
+		t.Errorf("GetCommitHash(t.Context()) = %q, %v; want %q", short, err, full[:7])
 	}
 
-	branch, err := GetCurrentBranch()
+	branch, err := GetCurrentBranch(t.Context())
 	if err != nil || branch != "main" {
-		t.Errorf("GetCurrentBranch() = %q, %v", branch, err)
+		t.Errorf("GetCurrentBranch(t.Context()) = %q, %v", branch, err)
 	}
 
-	parent, err := GetSecondLatestCommitHash()
+	parent, err := GetSecondLatestCommitHash(t.Context())
 	if err != nil || len(parent) != 40 || parent == full {
-		t.Errorf("GetSecondLatestCommitHash() = %q, %v", parent, err)
+		t.Errorf("GetSecondLatestCommitHash(t.Context()) = %q, %v", parent, err)
 	}
 
-	alt, err := GetSecondLatestCommitHashAlt()
+	alt, err := GetSecondLatestCommitHashAlt(t.Context())
 	if err != nil || alt != parent {
-		t.Errorf("GetSecondLatestCommitHashAlt() = %q, %v; want %q", alt, err, parent)
+		t.Errorf("GetSecondLatestCommitHashAlt(t.Context()) = %q, %v; want %q", alt, err, parent)
 	}
 
-	info, err := GetRepositoryInfo()
+	info, err := GetRepositoryInfo(t.Context())
 	if err != nil {
 		t.Fatalf("GetRepositoryInfo: %v", err)
 	}
 
 	if info.BranchName != "main" || !strings.HasPrefix(full, info.CommitHash) || info.IsDirty {
-		t.Errorf("GetRepositoryInfo() = %+v", info)
+		t.Errorf("GetRepositoryInfo(t.Context()) = %+v", info)
 	}
 
-	if IsDirty() {
-		t.Error("IsDirty() = true on a clean tree")
+	if IsDirty(t.Context()) {
+		t.Error("IsDirty(t.Context()) = true on a clean tree")
 	}
 
 	err = os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("x"), 0o600)
@@ -123,13 +123,13 @@ func TestRepoWithTwoCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !IsDirty() {
-		t.Error("IsDirty() = false with an untracked file")
+	if !IsDirty(t.Context()) {
+		t.Error("IsDirty(t.Context()) = false with an untracked file")
 	}
 
-	info, err = GetRepositoryInfo()
+	info, err = GetRepositoryInfo(t.Context())
 	if err != nil || !info.IsDirty {
-		t.Errorf("GetRepositoryInfo() dirty = %+v, %v", info, err)
+		t.Errorf("GetRepositoryInfo(t.Context()) dirty = %+v, %v", info, err)
 	}
 }
 
@@ -137,47 +137,47 @@ func TestRepoWithOneCommit(t *testing.T) {
 	dir := initRepo(t)
 	commit(t, dir, "a.txt")
 
-	_, err := GetSecondLatestCommitHash()
+	_, err := GetSecondLatestCommitHash(t.Context())
 	if !errors.Is(err, ErrTooFewCommits) {
 		t.Errorf("err = %v, want ErrTooFewCommits", err)
 	}
 
-	_, err = GetSecondLatestCommitHashAlt()
+	_, err = GetSecondLatestCommitHashAlt(t.Context())
 	if err == nil {
-		t.Error("GetSecondLatestCommitHashAlt() should fail with one commit")
+		t.Error("GetSecondLatestCommitHashAlt(t.Context()) should fail with one commit")
 	}
 }
 
 func TestNotARepo(t *testing.T) {
 	hermeticGit(t)
 
-	if IsDirty() {
-		t.Error("IsDirty() outside a repo should be false")
+	if IsDirty(t.Context()) {
+		t.Error("IsDirty(t.Context()) outside a repo should be false")
 	}
 
-	_, err := GetCurrentBranch()
+	_, err := GetCurrentBranch(t.Context())
 	if !errors.Is(err, ErrNoBranch) {
-		t.Errorf("GetCurrentBranch() err = %v, want ErrNoBranch", err)
+		t.Errorf("GetCurrentBranch(t.Context()) err = %v, want ErrNoBranch", err)
 	}
 
-	_, err = GetCommitHash()
+	_, err = GetCommitHash(t.Context())
 	if err == nil {
-		t.Error("GetCommitHash() outside a repo should fail")
+		t.Error("GetCommitHash(t.Context()) outside a repo should fail")
 	}
 
-	_, err = GetGitCommitHash()
+	_, err = GetGitCommitHash(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "failed to get Git commit hash") {
-		t.Errorf("GetGitCommitHash() err = %v", err)
+		t.Errorf("GetGitCommitHash(t.Context()) err = %v", err)
 	}
 
-	_, err = GetSecondLatestCommitHash()
+	_, err = GetSecondLatestCommitHash(t.Context())
 	if err == nil {
-		t.Error("GetSecondLatestCommitHash() outside a repo should fail")
+		t.Error("GetSecondLatestCommitHash(t.Context()) outside a repo should fail")
 	}
 
-	_, err = GetRepositoryInfo()
+	_, err = GetRepositoryInfo(t.Context())
 	if err == nil {
-		t.Error("GetRepositoryInfo() outside a repo should fail")
+		t.Error("GetRepositoryInfo(t.Context()) outside a repo should fail")
 	}
 }
 
@@ -186,22 +186,22 @@ func TestEmptyRepoRepositoryInfo(t *testing.T) {
 
 	// HEAD exists as a symbolic ref but resolves to nothing, so the short
 	// hash lookup fails first.
-	_, err := GetRepositoryInfo()
+	_, err := GetRepositoryInfo(t.Context())
 	if err == nil {
-		t.Error("GetRepositoryInfo() in an empty repo should fail")
+		t.Error("GetRepositoryInfo(t.Context()) in an empty repo should fail")
 	}
 }
 
 func TestGitNotOnPath(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
-	_, err := GetCurrentBranch()
+	_, err := GetCurrentBranch(t.Context())
 	if !errors.Is(err, ErrGitNotFound) {
 		t.Errorf("err = %v, want ErrGitNotFound", err)
 	}
 
-	if IsDirty() {
-		t.Error("IsDirty() without git should be false")
+	if IsDirty(t.Context()) {
+		t.Error("IsDirty(t.Context()) without git should be false")
 	}
 }
 
@@ -224,5 +224,32 @@ func TestSecondLine(t *testing.T) {
 				t.Errorf("secondLine(%q) = %q, %v", testCase.output, got, err)
 			}
 		})
+	}
+}
+
+func TestCancelledContext(t *testing.T) {
+	dir := initRepo(t)
+	commit(t, dir, "a.txt")
+
+	err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("x"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if IsDirty(ctx) {
+		t.Error("IsDirty() with a canceled context should report false (git never ran)")
+	}
+
+	_, err = GetCommitHash(ctx)
+	if err == nil {
+		t.Error("GetCommitHash() with a canceled context should fail")
+	}
+
+	_, err = GetRepositoryInfo(ctx)
+	if err == nil {
+		t.Error("GetRepositoryInfo() with a canceled context should fail")
 	}
 }

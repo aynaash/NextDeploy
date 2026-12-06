@@ -477,11 +477,10 @@ func (c *StreamCollector) Err() error {
 	return errors.Join(c.rawOut.failure(), c.mergedOut.failure())
 }
 
-// Add ingests a single CFExportEntry into the collector.
-//
-//nolint:gocritic // hugeParam: exported signature; cloudflare callers pass by value.
-func (c *StreamCollector) Add(e CFExportEntry) {
-	c.ingest(&e)
+// Add ingests a single CFExportEntry into the collector. The entry is only
+// read; nothing keeps a reference to it after Add returns.
+func (c *StreamCollector) Add(e *CFExportEntry) {
+	c.ingest(e)
 }
 
 // Finalize classifies all merged requests, applies filters, emits MergedNDJSONOut, and returns the report.
@@ -556,7 +555,7 @@ func (c *StreamCollector) classifyPending(pending *pendingRequest) (ErrRecord, D
 	}
 
 	deduped := DedupeMessages(pending.messages)
-	diag := Classify(Signal{
+	diag := Classify(&Signal{
 		Method:     rec.Method,
 		Path:       rec.Path,
 		URL:        rec.URL,
@@ -835,7 +834,7 @@ func AnalyzeReader(reader io.Reader, opts AnalyzeOptions) (*AnalysisReport, erro
 	col := NewStreamCollector(opts)
 
 	truncated, err := StreamCFEntries(reader, func(e CFExportEntry) error {
-		col.Add(e)
+		col.Add(&e)
 
 		return nil
 	})

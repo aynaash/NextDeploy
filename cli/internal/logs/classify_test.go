@@ -2,6 +2,9 @@ package logs
 
 import (
 	"errors"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -597,7 +600,7 @@ func classifyCases() []classifyCase {
 func TestClassify(t *testing.T) {
 	for _, testCase := range classifyCases() {
 		t.Run(testCase.name, func(t *testing.T) {
-			got := Classify(testCase.sig)
+			got := Classify(&testCase.sig)
 			if got.Owner != testCase.wantOwner || got.Code != testCase.wantCode {
 				t.Fatalf("Classify() = (%s, %s), want (%s, %s); summary=%q",
 					got.Owner, got.Code, testCase.wantOwner, testCase.wantCode, got.Summary)
@@ -621,14 +624,14 @@ func TestClassify_StatusInSummary(t *testing.T) {
 		Messages:   []string{"gateway error"},
 		Exceptions: nil,
 	}
-	if got := Classify(sig).Summary; got != "Platform/upstream gateway failure (HTTP 503)" {
+	if got := Classify(&sig).Summary; got != "Platform/upstream gateway failure (HTTP 503)" {
 		t.Errorf("upstream summary = %q", got)
 	}
 
 	sig.Status = 403
 	sig.Messages = nil
 
-	if got := Classify(sig).Summary; got != "Application returned HTTP 403" {
+	if got := Classify(&sig).Summary; got != "Application returned HTTP 403" {
 		t.Errorf("4xx summary = %q", got)
 	}
 }
@@ -657,7 +660,7 @@ func TestClassify_SplitHintsUnchanged(t *testing.T) {
 	byCode := map[string]string{}
 
 	for _, testCase := range classifyCases() {
-		diag := Classify(testCase.sig)
+		diag := Classify(&testCase.sig)
 		byCode[diag.Code] = diag.Hint
 	}
 
@@ -665,5 +668,37 @@ func TestClassify_SplitHintsUnchanged(t *testing.T) {
 		if got := byCode[testCase.code]; got != testCase.hint {
 			t.Errorf("hint for %s =\n%q\nwant\n%q", testCase.code, got, testCase.hint)
 		}
+	}
+}
+
+func TestClassifyLeavesSignalUnchanged(t *testing.T) {
+	t.Parallel()
+
+	sig := Signal{
+		Method:     "GET",
+		Path:       "/api",
+		URL:        "https://x.org/api",
+		Status:     500,
+		Outcome:    "exception",
+		Headers:    map[string]string{"cf-ray": "abc"},
+		Messages:   []string{"Error: boom"},
+		Exceptions: []string{"TypeError: x is undefined"},
+	}
+
+	want := Signal{
+		Method:     sig.Method,
+		Path:       sig.Path,
+		URL:        sig.URL,
+		Status:     sig.Status,
+		Outcome:    sig.Outcome,
+		Headers:    maps.Clone(sig.Headers),
+		Messages:   slices.Clone(sig.Messages),
+		Exceptions: slices.Clone(sig.Exceptions),
+	}
+
+	Classify(&sig)
+
+	if !reflect.DeepEqual(sig, want) {
+		t.Errorf("Classify modified its input:\n got %+v\nwant %+v", sig, want)
 	}
 }

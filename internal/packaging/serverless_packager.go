@@ -555,7 +555,7 @@ func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
 
 	writeErr := p.writeLambdaZipEntries(zipWriter)
 	if writeErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: lambda zip may be incomplete: %v\n", writeErr)
+		fmt.Fprintln(os.Stderr, lambdaZipWarning(writeErr))
 	}
 
 	err = zipWriter.Close()
@@ -571,24 +571,81 @@ func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
 	return info.Size(), nil
 }
 
+// lambdaWalkStopError records the path that stopped the standalone walk for the
+// Lambda zip, and why. Files after it in walk order are not in the zip.
+type lambdaWalkStopError struct {
+	path   string
+	reason string
+	cause  error
+}
+
+func (e *lambdaWalkStopError) Error() string {
+	return fmt.Sprintf("walk stopped at %s: %s: %v", e.path, e.reason, e.cause)
+}
+
+func (e *lambdaWalkStopError) Unwrap() error { return e.cause }
+
+// lambdaZipWarning is the stderr line printed when the Lambda zip could not
+// be written completely. It names the path that stopped the walk and why.
+func lambdaZipWarning(err error) string {
+	stop, ok := errors.AsType[*lambdaWalkStopError](err)
+	if !ok {
+		return fmt.Sprintf("warning: lambda zip may be incomplete: %v", err)
+	}
+
+	return fmt.Sprintf("warning: lambda zip may be incomplete: the walk stopped at %s because %s (%v); "+
+		"files after it were not added, so the size check measures a smaller zip", stop.path, stop.reason, stop.cause)
+}
+
+// lambdaAddFailureReason explains why addToZip failed for path, in the terms
+// a user can act on. A pnpm node_modules tree is full of symlinks to
+// directories, and addToZip only stores regular files.
+func lambdaAddFailureReason(path string) string {
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		return "it could not be added to the zip"
+	}
+
+	targetInfo, err := os.Stat(path)
+
+	switch {
+	case err != nil:
+		return "it is a symlink whose target cannot be read"
+	case targetInfo.IsDir():
+		return "it is a symlink to a directory (as in a pnpm node_modules tree)"
+	default:
+		return "it is a symlink that could not be added to the zip"
+	}
+}
+
 // writeLambdaZipEntries adds the standalone tree (minus CDN-served files)
-// and the bridge shim. The bridge is added even if the walk failed.
+// and the bridge shim. The bridge is added even if the walk failed. A walk
+// failure is a *lambdaWalkStopError naming the path that stopped it.
 func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
 	walkErr := filepath.Walk(p.standaloneDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
+		if err != nil {
+			return &lambdaWalkStopError{path: path, reason: "it could not be read", cause: err}
+		}
+
+		if info.IsDir() {
+			return nil
 		}
 
 		rel, relErr := filepath.Rel(p.standaloneDir, path)
 		if relErr != nil {
-			return fmt.Errorf("relative path of %s: %w", path, relErr)
+			return &lambdaWalkStopError{path: path, reason: "its path is not inside the standalone dir", cause: relErr}
 		}
 
 		if shouldExcludeFromLambda(rel) {
 			return nil
 		}
 
-		return addToZip(zipWriter, path, rel)
+		addErr := addToZip(zipWriter, path, rel)
+		if addErr != nil {
+			return &lambdaWalkStopError{path: path, reason: lambdaAddFailureReason(path), cause: addErr}
+		}
+
+		return nil
 	})
 	if walkErr != nil {
 		walkErr = fmt.Errorf("add standalone files: %w", walkErr)

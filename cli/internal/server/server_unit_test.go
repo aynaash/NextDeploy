@@ -270,6 +270,18 @@ func TestEnsureKnownHostsFileErrors(t *testing.T) {
 	}
 }
 
+func TestProbeStatus(t *testing.T) {
+	t.Parallel()
+
+	if got := probeStatus("up 1 day", nil); got != "connected (uptime: up 1 day)" {
+		t.Errorf("probeStatus ok = %q", got)
+	}
+
+	if got := probeStatus("", errTestRead); got != "connected but command failed: "+errTestRead.Error() {
+		t.Errorf("probeStatus failed = %q", got)
+	}
+}
+
 func TestSSHAddr(t *testing.T) {
 	t.Parallel()
 
@@ -282,6 +294,13 @@ func TestSSHAddr(t *testing.T) {
 		{name: "default port", host: "203.0.113.10", port: 0, want: "203.0.113.10:22"},
 		{name: "custom port", host: "example.com", port: 2222, want: "example.com:2222"},
 		{name: "ipv6 is bracketed", host: "2001:db8::1", port: 0, want: "[2001:db8::1]:22"},
+		{name: "bracketed ipv6 is not double bracketed", host: "[2001:db8::1]", port: 0, want: "[2001:db8::1]:22"},
+		{name: "bracketed ipv6 custom port", host: "[2001:db8::1]", port: 2222, want: "[2001:db8::1]:2222"},
+		{name: "ipv4 custom port", host: "203.0.113.10", port: 2200, want: "203.0.113.10:2200"},
+		{name: "hostname default port", host: "example.com", port: 0, want: "example.com:22"},
+		{name: "unbalanced bracket left alone", host: "[2001:db8::1", port: 0, want: "[[2001:db8::1]:22"},
+		{name: "lone bracket left alone", host: "[", port: 0, want: "[:22"},
+		{name: "empty brackets stripped", host: "[]", port: 0, want: ":22"},
 	}
 
 	for _, test := range tests {
@@ -510,6 +529,75 @@ func TestUploadProgressWriter(t *testing.T) {
 	}
 }
 
+// writerToSource records whether io.Copy used its WriteTo fast path, the
+// way sftp.File's concurrent download does.
+type writerToSource struct {
+	data       string
+	usedWriter bool
+	cancel     context.CancelFunc
+}
+
+func (*writerToSource) Read([]byte) (int, error) { return 0, errTestRead }
+
+func (w *writerToSource) WriteTo(dst io.Writer) (int64, error) {
+	w.usedWriter = true
+
+	if w.cancel != nil {
+		w.cancel()
+	}
+
+	written, err := io.WriteString(dst, w.data)
+
+	return int64(written), err
+}
+
+func TestCopyDownload(t *testing.T) {
+	t.Parallel()
+
+	t.Run("uses the source's WriteTo fast path", func(t *testing.T) {
+		t.Parallel()
+
+		var dst bytes.Buffer
+
+		src := &writerToSource{data: "artifact", usedWriter: false, cancel: nil}
+
+		err := copyDownload(t.Context(), &dst, src)
+		if err != nil {
+			t.Fatalf("copyDownload: %v", err)
+		}
+
+		if !src.usedWriter || dst.String() != "artifact" {
+			t.Errorf("usedWriter = %v, dst = %q; want WriteTo used and the data copied", src.usedWriter, dst.String())
+		}
+	})
+
+	t.Run("a copy that ends after cancellation fails", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var dst bytes.Buffer
+
+		src := &writerToSource{data: "partial", usedWriter: false, cancel: cancel}
+
+		err := copyDownload(ctx, &dst, src)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("a read error is reported", func(t *testing.T) {
+		t.Parallel()
+
+		var dst bytes.Buffer
+
+		err := copyDownload(t.Context(), &dst, failingReader{})
+		if !errors.Is(err, errTestRead) {
+			t.Errorf("error = %v, want errTestRead", err)
+		}
+	})
+}
+
 func TestContextReaderPassesThroughErrors(t *testing.T) {
 	t.Parallel()
 
@@ -661,12 +749,9 @@ func TestCloseOnContextCancellationLogsCloseError(t *testing.T) {
 func TestFinishUpload(t *testing.T) {
 	t.Parallel()
 
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-
 	tests := []struct {
 		name        string
-		ctx         context.Context //nolint:containedctx // table-driven test input, not stored beyond the case.
+		canceled    bool
 		copyErr     error
 		closeErr    error
 		removeErr   error
@@ -674,26 +759,26 @@ func TestFinishUpload(t *testing.T) {
 		wantRemoved bool
 	}{
 		{
-			name: "success", ctx: context.Background(),
+			name: "success", canceled: false,
 			copyErr: nil, closeErr: nil, removeErr: nil, wantErr: nil, wantRemoved: false,
 		},
 		{
-			name: "copy error removes partial file", ctx: context.Background(),
+			name: "copy error removes partial file", canceled: false,
 			copyErr: errTestWrite, closeErr: nil, removeErr: errTestRemove,
 			wantErr: []error{errTestWrite, errTestRemove}, wantRemoved: true,
 		},
 		{
-			name: "copy error after cancel keeps file", ctx: canceled,
+			name: "copy error after cancel keeps file", canceled: true,
 			copyErr: errTestWrite, closeErr: nil, removeErr: nil,
 			wantErr: []error{context.Canceled, errTestWrite}, wantRemoved: false,
 		},
 		{
-			name: "close error", ctx: context.Background(),
+			name: "close error", canceled: false,
 			copyErr: nil, closeErr: errTestClose, removeErr: nil,
 			wantErr: []error{errTestClose}, wantRemoved: false,
 		},
 		{
-			name: "canceled after complete copy removes file", ctx: canceled,
+			name: "canceled after complete copy removes file", canceled: true,
 			copyErr: nil, closeErr: nil, removeErr: nil,
 			wantErr: []error{context.Canceled}, wantRemoved: true,
 		},
@@ -720,7 +805,15 @@ func TestFinishUpload(t *testing.T) {
 				total:      2,
 			}
 
-			err := finishUpload(test.ctx, res, remove)
+			ctx := t.Context()
+			if test.canceled {
+				canceledCtx, cancel := context.WithCancel(ctx)
+				cancel()
+
+				ctx = canceledCtx
+			}
+
+			err := finishUpload(ctx, res, remove)
 			if len(test.wantErr) == 0 && err != nil {
 				t.Fatalf("finishUpload = %v, want nil", err)
 			}

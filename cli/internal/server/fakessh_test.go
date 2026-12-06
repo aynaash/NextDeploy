@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aynaash/nextdeploy/shared/config"
@@ -68,6 +69,8 @@ type fakeSSHServer struct {
 	port     int
 	keyPath  string
 	hostKey  ssh.PublicKey
+	// uptimeFails makes the uptime command exit non-zero with fakeFailMsg.
+	uptimeFails atomic.Bool
 }
 
 // startFakeSSHServer starts a fake server, writes the client's private key to
@@ -123,6 +126,8 @@ func startFakeSSHServer(t *testing.T) *fakeSSHServer {
 		port:     tcpAddr.Port,
 		keyPath:  writeTestPrivateKey(t, clientPriv, ""),
 		hostKey:  hostSigner.PublicKey(),
+
+		uptimeFails: atomic.Bool{},
 	}
 
 	srv.wg.Go(srv.acceptLoop)
@@ -282,6 +287,12 @@ func (f *fakeSSHServer) exec(channel ssh.Channel, command string, killed <-chan 
 
 		return 0
 	case fakeCmdUptime:
+		if f.uptimeFails.Load() {
+			f.write(channel.Stderr(), fakeFailMsg+"\n")
+
+			return exitFailure
+		}
+
 		f.write(channel, fakeUptime)
 
 		return 0

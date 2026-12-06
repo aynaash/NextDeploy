@@ -25,8 +25,11 @@ type deployStatus struct {
 	at          time.Time
 }
 
-// UpdateTakeoverBrief appends or updates deployment status section in takeover.md and latest.md.
-func UpdateTakeoverBrief(projectDir, target, environment, status, liveURL string, deployErr error) error {
+// UpdateTakeoverBrief appends or updates deployment status section in
+// takeover.md and latest.md. ctx cancels the git process that lists modified files.
+func UpdateTakeoverBrief(
+	ctx context.Context, projectDir, target, environment, status, liveURL string, deployErr error,
+) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
 		return err
@@ -43,7 +46,7 @@ func UpdateTakeoverBrief(projectDir, target, environment, status, liveURL string
 	content := []byte(renderTakeoverBrief(
 		checkpointOrNil(projectDir),
 		&deploy,
-		modifiedFilesOrNil(context.Background(), projectDir),
+		modifiedFilesOrNil(ctx, projectDir),
 	))
 
 	// Write both files even if the first fails, and report every failure.
@@ -123,8 +126,9 @@ func writeQuickActions(brief *strings.Builder) {
 	brief.WriteString("- Deploy changes: `nextdeploy ship`\n")
 }
 
-// GenerateTakeoverBrief returns the scannable takeover brief markdown.
-func GenerateTakeoverBrief(projectDir string) (string, error) {
+// GenerateTakeoverBrief returns the scannable takeover brief markdown. ctx
+// cancels the git process used when a fresh brief has to be generated.
+func GenerateTakeoverBrief(ctx context.Context, projectDir string) (string, error) {
 	dir := GetTraceDir(projectDir)
 
 	for _, name := range []string{TakeoverFile, LatestBriefFile} {
@@ -135,7 +139,7 @@ func GenerateTakeoverBrief(projectDir string) (string, error) {
 	}
 
 	// Generate fresh if neither exists.
-	err := UpdateTakeoverBrief(projectDir, "", "", "IN_PROGRESS", "", nil)
+	err := UpdateTakeoverBrief(ctx, projectDir, "", "", "IN_PROGRESS", "", nil)
 	if err != nil {
 		return "", err
 	}
@@ -148,10 +152,9 @@ func GenerateTakeoverBrief(projectDir string) (string, error) {
 	return string(fresh), nil
 }
 
-// OpenTakeoverInEditor launches $EDITOR with all modified files.
-func OpenTakeoverInEditor(projectDir, editorOverride string) error {
-	ctx := context.Background()
-
+// OpenTakeoverInEditor launches $EDITOR with all modified files. ctx cancels
+// the git process and the editor.
+func OpenTakeoverInEditor(ctx context.Context, projectDir, editorOverride string) error {
 	files := filesToOpen(ctx, projectDir)
 	if len(files) == 0 {
 		return errNoModifiedFiles

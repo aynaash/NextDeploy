@@ -96,20 +96,22 @@ func ReadLatestCheckpoint(projectDir string) (*HandoffCheckpoint, error) {
 }
 
 // SaveCheckpoint snapshots current agent intent, model, and git modified files.
-//
-//nolint:gocritic // hugeParam: exported API used by cli/cmd; the copy lets us fill defaults safely.
-func SaveCheckpoint(projectDir string, checkpoint HandoffCheckpoint) error {
+// The caller's checkpoint is not modified: defaults are filled on a copy.
+// ctx cancels the git processes used to list modified files.
+func SaveCheckpoint(ctx context.Context, projectDir string, given *HandoffCheckpoint) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
 		return err
 	}
+
+	checkpoint := *given
 
 	if checkpoint.Timestamp.IsZero() {
 		checkpoint.Timestamp = time.Now().UTC()
 	}
 
 	if len(checkpoint.ModifiedFiles) == 0 {
-		checkpoint.ModifiedFiles = modifiedFilesOrNil(context.Background(), projectDir)
+		checkpoint.ModifiedFiles = modifiedFilesOrNil(ctx, projectDir)
 	}
 
 	data, err := json.MarshalIndent(checkpoint, "", jsonIndent)
@@ -123,7 +125,7 @@ func SaveCheckpoint(projectDir string, checkpoint HandoffCheckpoint) error {
 	}
 
 	// Update takeover brief alongside checkpoint.
-	return UpdateTakeoverBrief(projectDir, "", "", "CHECKPOINT_SAVED", "", nil)
+	return UpdateTakeoverBrief(ctx, projectDir, "", "", "CHECKPOINT_SAVED", "", nil)
 }
 
 // ReadEvents reads all events from events.json in the trace directory.
@@ -145,14 +147,15 @@ func ReadEvents(projectDir string) ([]HandoffEvent, error) {
 	return events, nil
 }
 
-// RecordEvent appends an infrastructure event to events.json.
-//
-//nolint:gocritic // hugeParam: exported API used by cli/cmd; the copy lets us fill defaults safely.
-func RecordEvent(projectDir string, event HandoffEvent) error {
+// RecordEvent appends an infrastructure event to events.json. The caller's
+// event is not modified: the timestamp and source defaults are filled on a copy.
+func RecordEvent(projectDir string, given *HandoffEvent) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
 		return err
 	}
+
+	event := *given
 
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now().UTC()

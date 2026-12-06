@@ -38,11 +38,9 @@ type VPSResourceMap struct {
 
 // GenerateVPSResourceView creates a premium HTML report of the provisioned
 // resources under .nextdeploy/reports and returns the timestamped report path.
-//
-//nolint:gocritic // hugeParam: exported signature is used by cli/cmd/ship.go; a pointer would change the API.
-func GenerateVPSResourceView(_ *config.AppConfig, resMap VPSResourceMap) (string, error) {
+func GenerateVPSResourceView(_ *config.AppConfig, resMap *VPSResourceMap) (string, error) {
 	// Save inside gitignored .nextdeploy/reports so deploys never pollute git status.
-	return writeVPSReport(filepath.Join(".nextdeploy", "reports"), &resMap, renderVPSReport(&resMap))
+	return writeVPSReport(filepath.Join(".nextdeploy", "reports"), resMap, renderVPSReport(resMap))
 }
 
 // renderVPSReport fills the HTML report template from resMap.

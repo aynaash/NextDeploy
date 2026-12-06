@@ -170,7 +170,7 @@ func TestWriteVPSReportErrors(t *testing.T) {
 func TestGenerateVPSResourceViewWritesUnderCwd(t *testing.T) {
 	t.Chdir(t.TempDir())
 
-	reportPath, err := GenerateVPSResourceView(new(config.AppConfig), testResourceMap())
+	reportPath, err := GenerateVPSResourceView(new(config.AppConfig), new(testResourceMap()))
 	if err != nil {
 		t.Fatalf("GenerateVPSResourceView: %v", err)
 	}

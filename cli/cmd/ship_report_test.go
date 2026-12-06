@@ -34,7 +34,7 @@ func newTestShipRun(t *testing.T, opts shipOptions) (*shipRun, *bytes.Buffer) {
 	t.Cleanup(func() { os.Stdout = oldStdout })
 
 	log := shared.New(&bytes.Buffer{}, "", 0, shared.LevelDebug)
-	run := newShipRun(opts, log)
+	run := newShipRun(t.Context(), opts, log)
 
 	if opts.json && os.Stdout != os.Stderr {
 		t.Fatal("--json mode must point os.Stdout at stderr during the run")

@@ -122,19 +122,20 @@ func newShipCmd() *cobra.Command {
 
 func runShip(opts shipOptions) error {
 	log := shared.PackageLogger(cmdShip, "🚀 SHIP")
-	run := newShipRun(opts, log)
-
-	log.Info("Starting NextDeploy ship process...")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	run := newShipRun(ctx, opts, log)
+
+	log.Info("Starting NextDeploy ship process...")
 
 	cfg, err := run.loadConfig()
 	if err != nil {
 		return err
 	}
 
-	if git.IsDirty() {
+	if git.IsDirty(ctx) {
 		log.Warn(" Git directory is dirty (uncommitted changes).")
 		log.Warn("   Commit before shipping for cleaner deployment provenance.")
 	}
@@ -250,7 +251,7 @@ func (r *shipRun) build(ctx context.Context, cfg *config.NextDeployConfig) (*bui
 		event.ErrorCode, event.Route, event.FixHint = first.Kind, first.Route, first.Hint
 	}
 
-	r.traceOutcome(event, shipBriefBuildFailed, err)
+	r.traceOutcome(ctx, event, shipBriefBuildFailed, err)
 
 	return nil, r.failf("build", "Build flow failed: %v", err)
 }
@@ -281,7 +282,7 @@ func (r *shipRun) deployServerless(
 	if err != nil {
 		event := shipHandoffEvent(shipEventDeployError, traceTarget, cfg.App.Environment)
 		event.ErrorMsg = err.Error()
-		r.traceOutcome(event, shipBriefDeployFailed, err)
+		r.traceOutcome(ctx, event, shipBriefDeployFailed, err)
 
 		if ctx.Err() != nil {
 			r.log.Warn("Deploy interrupted — state may be partial. Re-run `nextdeploy ship` " +
@@ -307,7 +308,7 @@ func (r *shipRun) deployServerless(
 	event := shipHandoffEvent(shipEventSuccess, traceTarget, cfg.App.Environment)
 	event.LiveURL = liveURL
 	event.Details = "Serverless deployment succeeded for " + cfg.App.Name
-	r.traceOutcome(event, shipBriefSuccess, nil)
+	r.traceOutcome(ctx, event, shipBriefSuccess, nil)
 
 	return nil
 }
@@ -370,7 +371,7 @@ func (r *shipRun) deployVPSTo(
 
 	shipWriteDNSGuide(r.log, cfg, target.host)
 
-	tarballName, err := r.checkArtifact(cfg, result, target)
+	tarballName, err := r.checkArtifact(ctx, cfg, result, target)
 	if err != nil {
 		return err
 	}
@@ -402,7 +403,7 @@ func (r *shipRun) deployVPSTo(
 	event := shipHandoffEvent(shipEventSuccess, targetVPS, cfg.App.Environment)
 	event.LiveURL = liveVPSURL
 	event.Details = "VPS deployment succeeded to server " + target.name
-	r.traceOutcome(event, shipBriefSuccess, nil)
+	r.traceOutcome(ctx, event, shipBriefSuccess, nil)
 
 	r.log.Info("Ship successful! Deployment instructions relayed to the daemon.")
 
@@ -482,7 +483,7 @@ func shipWriteDNSGuide(log *shared.Logger, cfg *config.NextDeployConfig, serverH
 // refuses an artifact whose own metadata names a different app. It returns
 // the tarball path.
 func (r *shipRun) checkArtifact(
-	cfg *config.NextDeployConfig, result *buildflow.Result, target shipVPSTarget,
+	ctx context.Context, cfg *config.NextDeployConfig, result *buildflow.Result, target shipVPSTarget,
 ) (string, error) {
 	tarballName := result.TarballPath
 	if tarballName == "" {
@@ -495,7 +496,7 @@ func (r *shipRun) checkArtifact(
 			"(or remove --skip-build flags upstream).", tarballName)
 	}
 
-	shipLogInputs(r.log, cfg, result, target, tarballName)
+	shipLogInputs(ctx, r.log, cfg, result, target, tarballName)
 
 	// Cheap invariant, checked before a multi-MB upload: the artifact's own
 	// metadata.json is what the daemon validates, so if it disagrees with the
@@ -522,10 +523,9 @@ func (r *shipRun) checkArtifact(
 // "silent" bugs are the tool never saying what it was about to do — a reused
 // cached build on a dirty tree is exactly the state where config and artifact
 // diverge.
-//
-//nolint:contextcheck // git.IsDirty takes no ctx (shared/git is outside this lint slice); follow-up: add a ctx variant.
 func shipLogInputs(
-	log *shared.Logger, cfg *config.NextDeployConfig, result *buildflow.Result, target shipVPSTarget, tarball string,
+	ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig,
+	result *buildflow.Result, target shipVPSTarget, tarball string,
 ) {
 	log.Info("┌─ SHIP ────────────────────────────────────────────────")
 	log.Info("│  app.name : %s", cfg.App.Name)
@@ -537,7 +537,7 @@ func shipLogInputs(
 	if result.Skipped {
 		log.Warn("│  build    : REUSED CACHED BUILD (no `next build` this run)")
 
-		if git.IsDirty() {
+		if git.IsDirty(ctx) {
 			log.Warn("│             working tree is DIRTY — pass --force to rebuild if")
 			log.Warn("│             the cached compile predates your latest source edit.")
 		}
@@ -559,7 +559,7 @@ func (r *shipRun) uploadAndActivate(
 	if err != nil {
 		event := shipHandoffEvent(shipEventDeployError, targetVPS, cfg.App.Environment)
 		event.ErrorMsg = err.Error()
-		r.traceOutcome(event, shipBriefDeployFailed, err)
+		r.traceOutcome(ctx, event, shipBriefDeployFailed, err)
 
 		return r.failf("upload", "Failed to upload tarball: %v", err)
 	}
@@ -573,7 +573,7 @@ func (r *shipRun) uploadAndActivate(
 	if err != nil {
 		event := shipHandoffEvent(shipEventDeployError, targetVPS, cfg.App.Environment)
 		event.ErrorMsg = fmt.Sprintf("%v: %s", err, output)
-		r.traceOutcome(event, shipBriefDeployFailed, err)
+		r.traceOutcome(ctx, event, shipBriefDeployFailed, err)
 
 		return r.failf("activate", "Failed to trigger daemon (ensure nextdeployd is in PATH): %v\nOutput: %s",
 			err, output)
@@ -593,7 +593,7 @@ func (r *shipRun) verifyVPS(ctx context.Context, cfg *config.NextDeployConfig, l
 		event := shipHandoffEvent(shipEventProbeFailure, targetVPS, cfg.App.Environment)
 		event.LiveURL = liveVPSURL
 		event.ErrorMsg = err.Error()
-		r.traceOutcome(event, shipBriefVerifyFailed, err)
+		r.traceOutcome(ctx, event, shipBriefVerifyFailed, err)
 
 		return r.failf("verify", "Smoke check failed for %s: %v. The new release is live; "+
 			"check `nextdeploy status` and `nextdeploy logs`, and roll back with `nextdeploy rollback` if needed.",
@@ -635,7 +635,7 @@ func shipWriteVPSReport(
 		DNSProvider:    dnsProvider,
 	}
 
-	reportPath, err := server.GenerateVPSResourceView(&cfg.App, resMap)
+	reportPath, err := server.GenerateVPSResourceView(&cfg.App, &resMap)
 	if err != nil {
 		log.Warn("Failed to generate visual report: %v", err)
 
@@ -673,7 +673,7 @@ func shipHandoffEvent(eventType, target, environment string) *agenttrace.Handoff
 // recordEvent appends event to the agent trace. The trace is best effort: a
 // failed write never fails the deploy, it is only logged at debug level.
 func (r *shipRun) recordEvent(event *agenttrace.HandoffEvent) {
-	err := agenttrace.RecordEvent(shipTraceDir, *event)
+	err := agenttrace.RecordEvent(shipTraceDir, event)
 	if err != nil {
 		r.log.Debug("could not record agent trace event %s: %v", event.Type, err)
 	}
@@ -682,15 +682,20 @@ func (r *shipRun) recordEvent(event *agenttrace.HandoffEvent) {
 // traceOutcome records event and rewrites the takeover brief with status,
 // when an agent session is active. Best effort, like recordEvent.
 //
-//nolint:contextcheck // agenttrace.UpdateTakeoverBrief takes no ctx (shared/agenttrace is outside this lint slice); follow-up: add a ctx variant.
-func (r *shipRun) traceOutcome(event *agenttrace.HandoffEvent, status string, deployErr error) {
+// The brief is the post-mortem of this run, so it is written even when ctx
+// was canceled (Ctrl-C, upload timeout): cancellation is dropped with
+// context.WithoutCancel so the git file list in the brief stays accurate.
+func (r *shipRun) traceOutcome(
+	ctx context.Context, event *agenttrace.HandoffEvent, status string, deployErr error,
+) {
 	if !agenttrace.DetectHandoff(shipTraceDir) {
 		return
 	}
 
 	r.recordEvent(event)
 
-	err := agenttrace.UpdateTakeoverBrief(shipTraceDir, event.Target, event.Environment, status, event.LiveURL, deployErr)
+	err := agenttrace.UpdateTakeoverBrief(context.WithoutCancel(ctx), shipTraceDir,
+		event.Target, event.Environment, status, event.LiveURL, deployErr)
 	if err != nil {
 		r.log.Debug("could not update the agent takeover brief: %v", err)
 	}
