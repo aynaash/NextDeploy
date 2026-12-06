@@ -37,20 +37,8 @@ import { getContext } from "./context.mjs";
  * @property {(key: string) => Promise<unknown>} delete
  */
 
-/**
- * @typedef {object} CacheEnv
- * @property {CacheKV} [NEXTCOMPILE_CACHE]
- */
-
-/**
- * The request-context fields this module reads; context.mjs's
- * createRequestContext builds an object with this shape.
- * @typedef {object} CacheContext
- * @property {CacheEnv} [env]
- * @property {string[]} [revalidatedPaths]
- * @property {string[]} [revalidatedTags]
- * @property {{ waitUntil(promise: Promise<unknown>): void } | null} [workerCtx]
- */
+/** @typedef {import("./context.mjs").WorkerEnv} WorkerEnv */
+/** @typedef {import("./context.mjs").RequestContext} RequestContext */
 
 // ── Tier 1: in-memory maps ───────────────────────────────────────────────────
 
@@ -160,7 +148,7 @@ export async function revalidatePath(path) {
   if (!path) return;
   markStale(staleRoutes, path);
   const ctx = safeContext();
-  ctx?.revalidatedPaths?.push(path);
+  ctx?.revalidatedPaths.push(path);
   await persistToKV(ctx, `rev:${path}`);
 }
 
@@ -174,11 +162,11 @@ export async function revalidateTag(tag) {
   if (!tag) return;
   markStale(staleTags, tag);
   const ctx = safeContext();
-  ctx?.revalidatedTags?.push(tag);
+  ctx?.revalidatedTags.push(tag);
   await persistToKV(ctx, `revTag:${tag}`);
   for (const path of pathsForTag(tag)) {
     markStale(staleRoutes, path);
-    ctx?.revalidatedPaths?.push(path);
+    ctx?.revalidatedPaths.push(path);
     await persistToKV(ctx, `rev:${path}`);
   }
 }
@@ -203,7 +191,7 @@ function markerTime(value) {
  * stays (other paths share the tag), the per-path "cleared" time moves on.
  * @param {string} path
  * @param {string[] | undefined} tags
- * @param {CacheEnv | undefined} env
+ * @param {WorkerEnv | undefined} env
  * @returns {Promise<boolean>}
  */
 export async function isStale(path, tags, env) {
@@ -216,7 +204,7 @@ export async function isStale(path, tags, env) {
     if (at !== undefined && at > clearedHere) return true;
   }
 
-  const kv = env?.NEXTCOMPILE_CACHE;
+  const kv = cacheKV(env);
   if (!kv) return false;
   if (await kv.get(`rev:${path}`)) return true;
   /** @type {number | undefined} */
@@ -235,14 +223,14 @@ export async function isStale(path, tags, env) {
  * to R2, so the markers that made it stale stop applying to it.
  * @param {string} path
  * @param {string[] | undefined} tags
- * @param {CacheEnv | undefined} env
+ * @param {WorkerEnv | undefined} env
  * @returns {Promise<void>}
  */
 export async function clearStale(path, tags, env) {
   const now = Date.now();
   staleRoutes.delete(path);
   setBounded(clearedRoutes, path, now, MAX_MARKERS);
-  const kv = env?.NEXTCOMPILE_CACHE;
+  const kv = cacheKV(env);
   if (!kv) return;
   try {
     await kv.delete(`rev:${path}`);
@@ -312,7 +300,7 @@ export function unstable_cache(fn, key, opts) {
     }
 
     const ctx = safeContext();
-    const kv = ctx?.env?.NEXTCOMPILE_CACHE;
+    const kv = cacheKV(ctx?.env);
     // Hashed: KV keys are capped at 512 bytes, and the function source plus
     // arguments easily exceed that.
     const kvKey = `uc:${keyHash}`;
@@ -351,7 +339,7 @@ export function unstable_cache(fn, key, opts) {
       const write = kv.put(kvKey, stored, { expirationTtl: ttl }).catch((/** @type {unknown} */ err) => {
         console.warn("[nextcompile cache] unstable_cache KV write failed", err);
       });
-      ctx.workerCtx?.waitUntil(write);
+      ctx?.workerCtx?.waitUntil(write);
     }
     return value;
   };
@@ -411,12 +399,12 @@ function isCacheHitUsable(at, revalidate, tags) {
 // ── Tier 2: KV binding persistence ───────────────────────────────────────────
 
 /**
- * @param {CacheContext | null} ctx
+ * @param {RequestContext | null} ctx
  * @param {string} key
  * @returns {Promise<void>}
  */
 async function persistToKV(ctx, key) {
-  const kv = ctx?.env?.NEXTCOMPILE_CACHE;
+  const kv = cacheKV(ctx?.env);
   if (!kv) return;
   try {
     await kv.put(key, String(Date.now()), { expirationTtl: KV_MARKER_TTL_S });
@@ -428,26 +416,28 @@ async function persistToKV(ctx, key) {
 
 /**
  * The active request context, or null outside a request.
- * @returns {CacheContext | null}
+ * @returns {RequestContext | null}
  */
 function safeContext() {
-  /** @type {unknown} */
-  let ctx;
   try {
-    ctx = getContext();
+    return getContext();
   } catch {
     return null;
   }
-  if (!isContextObject(ctx)) return null;
-  // context.mjs createRequestContext builds every request context; this
-  // module only reads the fields CacheContext names, each optionally.
-  return ctx;
 }
 
 /**
- * @param {unknown} v
- * @returns {v is CacheContext}
+ * The NEXTCOMPILE_CACHE KV binding, if env has one. env is the app's own
+ * binding map, so the value is checked, not trusted: a binding of another
+ * kind under that name disables tier 2 instead of throwing.
+ * @param {WorkerEnv | undefined} env
+ * @returns {CacheKV | null}
  */
-function isContextObject(v) {
-  return typeof v === "object" && v !== null;
+function cacheKV(env) {
+  const v = env?.["NEXTCOMPILE_CACHE"];
+  if (typeof v !== "object" || v === null) return null;
+  if (!("get" in v && "put" in v && "delete" in v)) return null;
+  if (typeof v.get !== "function" || typeof v.put !== "function" || typeof v.delete !== "function") return null;
+  // Checked above: get/put/delete are functions; their signatures are KV's.
+  return /** @type {CacheKV} */ (v);
 }

@@ -7,7 +7,7 @@
 import { test, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 
-import { runWithContext } from "./context.mjs";
+import { createRequestContext, runWithContext } from "./context.mjs";
 
 /** @typedef {typeof import("./cache.mjs")} CacheModule */
 /** @typedef {import("./cache.mjs").CacheKV} CacheKV */
@@ -63,27 +63,22 @@ function fakeKV(opts = {}) {
   };
 }
 
-/**
- * @typedef {object} TestContext
- * @property {{ NEXTCOMPILE_CACHE?: CacheKV }} env
- * @property {string[]} revalidatedPaths
- * @property {string[]} revalidatedTags
- * @property {{ waitUntil(p: Promise<unknown>): void, pending: Promise<unknown>[] }} workerCtx
- */
+/** @typedef {import("./context.mjs").RequestContext & { pending: Promise<unknown>[] }} TestContext */
 
 /**
+ * A request context as the dispatcher builds it, with the waitUntil promises
+ * collected in `pending`.
  * @param {CacheKV} [kv]
  * @returns {TestContext}
  */
 function requestCtx(kv) {
   /** @type {Promise<unknown>[]} */
   const pending = [];
-  return {
-    env: kv ? { NEXTCOMPILE_CACHE: kv } : {},
-    revalidatedPaths: [],
-    revalidatedTags: [],
-    workerCtx: { pending, waitUntil(p) { pending.push(p); } },
-  };
+  const req = new Request("https://app.example.com/");
+  const ctx = createRequestContext(req, kv ? { NEXTCOMPILE_CACHE: kv } : {}, new URL(req.url), {}, {
+    waitUntil(p) { pending.push(p); },
+  });
+  return Object.assign(ctx, { pending });
 }
 
 /**
@@ -352,8 +347,8 @@ void test("unstable_cache persists to KV under a short hashed key, inside waitUn
   const longArg = "x".repeat(2_000); // would blow KV's 512-byte key limit unhashed
   const get = writer.unstable_cache((/** @type {string} */ s) => ({ len: s.length }), ["long"]);
   await inRequest(ctx, async () => { await get(longArg); });
-  assert.equal(ctx.workerCtx.pending.length, 1);
-  await Promise.all(ctx.workerCtx.pending);
+  assert.equal(ctx.pending.length, 1);
+  await Promise.all(ctx.pending);
   assert.equal(kv.puts.length, 1);
   assert.match(kv.puts[0] ?? "", /^uc:[0-9a-f]{64}$/);
 });
@@ -365,7 +360,7 @@ void test("a KV entry is read back by a fresh isolate without calling the functi
   const ctx = requestCtx(kv);
   const writer = await freshIsolate();
   await inRequest(ctx, async () => { await writer.unstable_cache(fn, ["same"])(7); });
-  await Promise.all(ctx.workerCtx.pending);
+  await Promise.all(ctx.pending);
   assert.equal(calls, 1);
 
   const reader = await freshIsolate();
@@ -384,7 +379,7 @@ void test("a KV entry older than a KV tag marker is not used", async () => {
   const ctx = requestCtx(kv);
   const writer = await freshIsolate();
   await inRequest(ctx, async () => { await writer.unstable_cache(fn, ["t"], { tags: ["posts"] })(); });
-  await Promise.all(ctx.workerCtx.pending);
+  await Promise.all(ctx.pending);
   mock.timers.tick(1_000);
   await inRequest(requestCtx(kv), () => writer.revalidateTag("posts"));
 
@@ -404,7 +399,17 @@ void test("KV read and write failures fall back to computing, and are logged", a
   /** @type {unknown[]} */
   const got = [];
   await inRequest(ctx, async () => { got.push(await c.unstable_cache(() => "fresh", ["f"])()); });
-  await Promise.all(ctx.workerCtx.pending);
+  await Promise.all(ctx.pending);
   assert.deepEqual(got, ["fresh"]);
   assert.equal(warn.mock.callCount(), 2);
+});
+
+void test("a NEXTCOMPILE_CACHE binding that is not KV disables tier 2 instead of throwing", async () => {
+  const c = await freshIsolate();
+  const env = { NEXTCOMPILE_CACHE: { get: "not a function" } };
+  await c.revalidatePath("/blog");
+  assert.equal(await c.isStale("/blog", ["t"], env), true);
+  await c.clearStale("/blog", ["t"], env);
+  assert.equal(await c.isStale("/blog", ["t"], env), false);
+  assert.equal(await c.isStale("/blog", ["t"], { NEXTCOMPILE_CACHE: "string" }), false);
 });
