@@ -13,17 +13,17 @@ type TagPathMap struct {
 }
 
 func BuildTagMap(routes []ISRRoute) TagPathMap {
-	m := TagPathMap{
+	tagMap := TagPathMap{
 		Tags:      make(map[string][]string),
 		Intervals: make(map[string]int),
 	}
 
-	for _, r := range routes {
-		m.Intervals[r.Path] = r.Revalidate
-		for _, tag := range r.Tags {
-			m.Tags[tag] = append(m.Tags[tag], r.Path)
+	for _, route := range routes {
+		tagMap.Intervals[route.Path] = route.Revalidate
+		for _, tag := range route.Tags {
+			tagMap.Tags[tag] = append(tagMap.Tags[tag], route.Path)
 		}
 	}
 
-	return m
+	return tagMap
 }
