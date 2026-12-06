@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,24 +16,95 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	s3Types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/aynaash/nextdeploy/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/internal/packaging"
-	cfgTypes "github.com/aynaash/nextdeploy/shared/config"
+	cfgtypes "github.com/aynaash/nextdeploy/shared/config"
 	"github.com/aynaash/nextdeploy/shared/nextcore"
 )
 
 const (
 	s3UploadMaxAttempts = 4
 	s3UploadBaseDelay   = 500 * time.Millisecond
+
+	// s3NoLocationConstraintRegion is the one region where CreateBucket must
+	// not send a LocationConstraint.
+	s3NoLocationConstraintRegion = "us-east-1"
+
+	// s3OACPolicySid identifies the statement updateS3BucketPolicyForOAC owns.
+	s3OACPolicySid = "AllowCloudFrontServicePrincipal"
+	// s3PolicyEffectAllow is the IAM policy effect that grants access.
+	s3PolicyEffectAllow = "Allow"
+	// s3PolicyLanguageVersion is the current IAM policy language version.
+	s3PolicyLanguageVersion = "2012-10-17"
+	// s3ActionGetObject and s3ActionListBucket are what CloudFront needs.
+	s3ActionGetObject  = "s3:GetObject"
+	s3ActionListBucket = "s3:ListBucket"
+
+	// deploymentZipTimestampLayout is the UTC timestamp in deployment zip keys.
+	deploymentZipTimestampLayout = "20060102T150405Z"
+	// shortCommitLength is how many hex digits of a commit go into S3 keys.
+	shortCommitLength = 7
+	// deploymentManifestSchemaVersion is the manifest version we write.
+	deploymentManifestSchemaVersion = 2
+
+	formatBytesKiB = 1024
+	formatBytesMiB = 1024 * formatBytesKiB
+)
+
+var (
+	errNoLambdaDeploymentHistory  = errors.New("no deployment history available; ship your app first")
+	errRollbackCommitNotInHistory = errors.New("not found in deployment history")
+	errRollbackHistoryTooShort    = errors.New("not enough deployment history")
+	// errS3BucketAlreadyGone marks a listing that found the bucket deleted.
+	errS3BucketAlreadyGone = errors.New("s3 bucket no longer exists")
 )
 
 type s3ObjectUploader interface {
-	UploadObject(context.Context, *transfermanager.UploadObjectInput, ...func(*transfermanager.Options)) (*transfermanager.UploadObjectOutput, error)
+	UploadObject(
+		ctx context.Context,
+		input *transfermanager.UploadObjectInput,
+		optFns ...func(*transfermanager.Options),
+	) (*transfermanager.UploadObjectOutput, error)
 }
 
-func (p *AWSProvider) getS3BucketName(appCfg *cfgTypes.NextDeployConfig) string {
+// s3ObjectBatchDeleter is the S3 call emptyS3Bucket uses to delete objects.
+type s3ObjectBatchDeleter interface {
+	DeleteObjects(
+		ctx context.Context, params *s3.DeleteObjectsInput, optFns ...func(*s3.Options),
+	) (*s3.DeleteObjectsOutput, error)
+}
+
+// s3BucketEmptier is the slice of the S3 client emptyS3Bucket uses.
+type s3BucketEmptier interface {
+	s3.ListObjectVersionsAPIClient
+	s3.ListObjectsV2APIClient
+	s3ObjectBatchDeleter
+}
+
+// s3DeploymentStore is the slice of the S3 client that reads and writes the
+// Lambda deployment zips and their history manifest.
+type s3DeploymentStore interface {
+	PutObject(
+		ctx context.Context, params *s3.PutObjectInput, optFns ...func(*s3.Options),
+	) (*s3.PutObjectOutput, error)
+	GetObject(
+		ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options),
+	) (*s3.GetObjectOutput, error)
+}
+
+// s3BucketPolicyEditor is the slice of the S3 client that edits bucket policy.
+type s3BucketPolicyEditor interface {
+	GetBucketPolicy(
+		ctx context.Context, params *s3.GetBucketPolicyInput, optFns ...func(*s3.Options),
+	) (*s3.GetBucketPolicyOutput, error)
+	PutBucketPolicy(
+		ctx context.Context, params *s3.PutBucketPolicyInput, optFns ...func(*s3.Options),
+	) (*s3.PutBucketPolicyOutput, error)
+}
+
+func (p *AWSProvider) getS3BucketName(appCfg *cfgtypes.NextDeployConfig) string {
 	name := fmt.Sprintf("nextdeploy-%s-%s-assets", appCfg.App.Name, appCfg.App.Environment)
 	if p.accountID != "" {
 		name = fmt.Sprintf("%s-%s", name, p.accountID)
@@ -52,18 +123,7 @@ func (p *AWSProvider) ensureBucketExists(ctx context.Context, client *s3.Client,
 
 	p.log.Info("S3 Bucket %s does not exist, creating in region %s...", bucketName, region)
 
-	createInput := &s3.CreateBucketInput{
-		Bucket: aws.String(bucketName),
-	}
-
-	// S3 US-EAST-1 (us-east-1) does not require a LocationConstraint.
-	if region != "us-east-1" {
-		createInput.CreateBucketConfiguration = &s3Types.CreateBucketConfiguration{
-			LocationConstraint: s3Types.BucketLocationConstraint(region),
-		}
-	}
-
-	_, err = client.CreateBucket(ctx, createInput)
+	_, err = client.CreateBucket(ctx, newCreateBucketInput(bucketName, region))
 	if err != nil {
 		return fmt.Errorf("failed to create S3 bucket: %w", err)
 	}
@@ -73,7 +133,25 @@ func (p *AWSProvider) ensureBucketExists(ctx context.Context, client *s3.Client,
 	return nil
 }
 
-func (p *AWSProvider) uploadAssetWithRetry(ctx context.Context, uploader s3ObjectUploader, bucketName string, asset packaging.S3Asset) error {
+// newCreateBucketInput builds the CreateBucket request. S3 in us-east-1 does
+// not accept a LocationConstraint; every other region requires one.
+func newCreateBucketInput(bucketName, region string) *s3.CreateBucketInput {
+	createInput := &s3.CreateBucketInput{
+		Bucket: aws.String(bucketName),
+	}
+
+	if region != s3NoLocationConstraintRegion {
+		createInput.CreateBucketConfiguration = &s3types.CreateBucketConfiguration{
+			LocationConstraint: s3types.BucketLocationConstraint(region),
+		}
+	}
+
+	return createInput
+}
+
+func (p *AWSProvider) uploadAssetWithRetry(
+	ctx context.Context, uploader s3ObjectUploader, bucketName string, asset packaging.S3Asset,
+) error {
 	var lastErr error
 
 	for attempt := 1; attempt <= s3UploadMaxAttempts; attempt++ {
@@ -110,7 +188,8 @@ func (p *AWSProvider) uploadAssetWithRetry(ctx context.Context, uploader s3Objec
 		}
 
 		delay := s3UploadBaseDelay * time.Duration(1<<(attempt-1))
-		p.log.Warn("Failed to upload %s to S3 (attempt %d/%d): %v. Retrying in %s...", asset.S3Key, attempt, s3UploadMaxAttempts, err, delay)
+		p.log.Warn("Failed to upload %s to S3 (attempt %d/%d): %v. Retrying in %s...",
+			asset.S3Key, attempt, s3UploadMaxAttempts, err, delay)
 
 		select {
 		case <-ctx.Done():
@@ -122,7 +201,15 @@ func (p *AWSProvider) uploadAssetWithRetry(ctx context.Context, uploader s3Objec
 	return fmt.Errorf("failed to upload %s after %d attempts: %w", asset.S3Key, s3UploadMaxAttempts, lastErr)
 }
 
-func (p *AWSProvider) DeployStatic(ctx context.Context, pkg *packaging.PackageResult, appCfg *cfgTypes.NextDeployConfig, meta *nextcore.NextCorePayload) error {
+// DeployStatic syncs the packaged static assets (public/, .next/static/) to
+// the app's S3 bucket, creating the bucket first if needed. A single asset
+// that fails to upload is logged and skipped rather than failing the deploy.
+func (p *AWSProvider) DeployStatic(
+	ctx context.Context,
+	pkg *packaging.PackageResult,
+	appCfg *cfgtypes.NextDeployConfig,
+	_ *nextcore.NextCorePayload,
+) error {
 	bucketName := p.getS3BucketName(appCfg)
 	p.log.Info("Syncing static assets to S3 Bucket (%s)...", bucketName)
 
@@ -140,105 +227,74 @@ func (p *AWSProvider) DeployStatic(ctx context.Context, pkg *packaging.PackageRe
 		return fmt.Errorf("failed to ensure S3 bucket exists: %w", err)
 	}
 
-	uploader := transfermanager.New(client)
-
-	for _, asset := range pkg.S3Assets {
-		if info, statErr := os.Stat(asset.LocalPath); statErr == nil {
-			p.verboseLog("  Uploading s3://%s/%s (%s, %s)", bucketName, filepath.ToSlash(asset.S3Key), asset.ContentType, formatBytes(info.Size()))
-		}
-
-		err := p.uploadAssetWithRetry(ctx, uploader, bucketName, asset)
-		if err != nil {
-			p.log.Warn("%v", err)
-		}
-	}
+	p.uploadStaticAssets(ctx, transfermanager.New(client), bucketName, pkg.S3Assets)
 
 	p.log.Info("Static assets successfully synced to S3.")
 
 	return nil
 }
 
-// emptyS3Bucket deletes all objects AND all versions/delete-markers so the
-// bucket can subsequently be deleted even when versioning is enabled.
-func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, bucketName string) error {
-	// Delete all object versions and delete markers.
-	versionPager := s3.NewListObjectVersionsPaginator(client, &s3.ListObjectVersionsInput{
-		Bucket: aws.String(bucketName),
-	})
+// uploadStaticAssets uploads each asset with retries, logging failures.
+func (p *AWSProvider) uploadStaticAssets(
+	ctx context.Context, uploader s3ObjectUploader, bucketName string, assets []packaging.S3Asset,
+) {
+	for _, asset := range assets {
+		p.logStaticAssetUpload(bucketName, asset)
 
-	for versionPager.HasMorePages() {
-		page, err := versionPager.NextPage(ctx)
-		if err != nil {
-			if _, ok := errors.AsType[*s3Types.NoSuchBucket](err); ok {
-				return nil
-			}
-
-			return err
-		}
-
-		var objects []s3Types.ObjectIdentifier
-
-		for _, v := range page.Versions {
-			objects = append(objects, s3Types.ObjectIdentifier{
-				Key:       v.Key,
-				VersionId: v.VersionId,
-			})
-		}
-
-		for _, dm := range page.DeleteMarkers {
-			objects = append(objects, s3Types.ObjectIdentifier{
-				Key:       dm.Key,
-				VersionId: dm.VersionId,
-			})
-		}
-
-		if len(objects) == 0 {
-			continue
-		}
-
-		_, err = client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(bucketName),
-			Delete: &s3Types.Delete{
-				Objects: objects,
-			},
-		})
-		if err != nil {
-			return err
+		uploadErr := p.uploadAssetWithRetry(ctx, uploader, bucketName, asset)
+		if uploadErr != nil {
+			p.log.Warn("%v", uploadErr)
 		}
 	}
+}
 
-	// Also sweep non-versioned objects (buckets without versioning).
-	listPager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
+// logStaticAssetUpload prints the verbose per-asset upload line. Assets that
+// cannot be stat'ed are skipped here; the upload itself reports the error.
+func (p *AWSProvider) logStaticAssetUpload(bucketName string, asset packaging.S3Asset) {
+	info, err := os.Stat(asset.LocalPath)
+	if err != nil {
+		return
+	}
+
+	p.verboseLog("  Uploading s3://%s/%s (%s, %s)",
+		bucketName, filepath.ToSlash(asset.S3Key), asset.ContentType, formatBytes(info.Size()))
+}
+
+// emptyS3Bucket deletes all objects AND all versions/delete-markers so the
+// bucket can subsequently be deleted even when versioning is enabled.
+func (*AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, bucketName string) error {
+	return emptyS3BucketWith(ctx, client, bucketName)
+}
+
+// emptyS3BucketWith does the work of emptyS3Bucket. A bucket that is already
+// gone counts as empty.
+func emptyS3BucketWith(ctx context.Context, client s3BucketEmptier, bucketName string) error {
+	err := deleteAllS3ObjectVersions(ctx, client, bucketName)
+	if err == nil {
+		// Also sweep non-versioned objects (buckets without versioning).
+		err = deleteAllS3CurrentObjects(ctx, client, bucketName)
+	}
+
+	if errors.Is(err, errS3BucketAlreadyGone) {
+		return nil
+	}
+
+	return err
+}
+
+// deleteAllS3ObjectVersions deletes every object version and delete marker.
+func deleteAllS3ObjectVersions(ctx context.Context, client s3BucketEmptier, bucketName string) error {
+	pager := s3.NewListObjectVersionsPaginator(client, &s3.ListObjectVersionsInput{
 		Bucket: aws.String(bucketName),
 	})
 
-	for listPager.HasMorePages() {
-		page, err := listPager.NextPage(ctx)
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
 		if err != nil {
-			if _, ok := errors.AsType[*s3Types.NoSuchBucket](err); ok {
-				return nil
-			}
-
-			return err
+			return s3ListingError("list object versions", bucketName, err)
 		}
 
-		if len(page.Contents) == 0 {
-			continue
-		}
-
-		var objects []s3Types.ObjectIdentifier
-		for _, obj := range page.Contents {
-			objects = append(objects, s3Types.ObjectIdentifier{
-				Key: obj.Key,
-			})
-		}
-
-		_, err = client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(bucketName),
-			Delete: &s3Types.Delete{
-				Objects: objects,
-			},
-		})
+		err = deleteS3ObjectBatch(ctx, client, bucketName, s3VersionIdentifiers(page))
 		if err != nil {
 			return err
 		}
@@ -247,64 +303,171 @@ func (p *AWSProvider) emptyS3Bucket(ctx context.Context, client *s3.Client, buck
 	return nil
 }
 
-// updateS3BucketPolicyForOAC merges the CloudFront OAC statement into the
-// existing S3 bucket policy rather than replacing it wholesale.
-func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName, distributionId string) error {
-	client := s3.NewFromConfig(p.cfg)
+// deleteAllS3CurrentObjects deletes every current (unversioned) object.
+func deleteAllS3CurrentObjects(ctx context.Context, client s3BucketEmptier, bucketName string) error {
+	pager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(bucketName),
+	})
 
-	const oacSid = "AllowCloudFrontServicePrincipal"
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return s3ListingError("list objects", bucketName, err)
+		}
 
-	newStatement := map[string]any{
-		"Sid":    oacSid,
-		"Effect": "Allow",
-		"Principal": map[string]any{
-			"Service": "cloudfront.amazonaws.com",
+		err = deleteS3ObjectBatch(ctx, client, bucketName, s3CurrentObjectIdentifiers(page))
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// s3ListingError turns NoSuchBucket into errS3BucketAlreadyGone and wraps
+// anything else with the operation and bucket.
+func s3ListingError(operation, bucketName string, err error) error {
+	if _, ok := errors.AsType[*s3types.NoSuchBucket](err); ok {
+		return errS3BucketAlreadyGone
+	}
+
+	return fmt.Errorf("%s in %s: %w", operation, bucketName, err)
+}
+
+// s3VersionIdentifiers lists every version and delete marker on a page.
+func s3VersionIdentifiers(page *s3.ListObjectVersionsOutput) []s3types.ObjectIdentifier {
+	objects := make([]s3types.ObjectIdentifier, 0, len(page.Versions)+len(page.DeleteMarkers))
+
+	for i := range page.Versions {
+		objects = append(objects, s3types.ObjectIdentifier{
+			Key:       page.Versions[i].Key,
+			VersionId: page.Versions[i].VersionId,
+		})
+	}
+
+	for i := range page.DeleteMarkers {
+		objects = append(objects, s3types.ObjectIdentifier{
+			Key:       page.DeleteMarkers[i].Key,
+			VersionId: page.DeleteMarkers[i].VersionId,
+		})
+	}
+
+	return objects
+}
+
+// s3CurrentObjectIdentifiers lists every object key on a ListObjectsV2 page.
+func s3CurrentObjectIdentifiers(page *s3.ListObjectsV2Output) []s3types.ObjectIdentifier {
+	objects := make([]s3types.ObjectIdentifier, 0, len(page.Contents))
+
+	for i := range page.Contents {
+		objects = append(objects, s3types.ObjectIdentifier{
+			Key: page.Contents[i].Key,
+		})
+	}
+
+	return objects
+}
+
+// deleteS3ObjectBatch deletes one page of objects; an empty page is a no-op.
+func deleteS3ObjectBatch(
+	ctx context.Context, client s3ObjectBatchDeleter, bucketName string, objects []s3types.ObjectIdentifier,
+) error {
+	if len(objects) == 0 {
+		return nil
+	}
+
+	_, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+		Bucket: aws.String(bucketName),
+		Delete: &s3types.Delete{
+			Objects: objects,
 		},
-		"Action": []string{"s3:GetObject", "s3:ListBucket"},
-		"Resource": []string{
+	})
+	if err != nil {
+		return fmt.Errorf("delete %d objects from %s: %w", len(objects), bucketName, err)
+	}
+
+	return nil
+}
+
+// s3OACPolicyPrincipal, s3OACSourceArnCondition, s3OACPolicyCondition and
+// s3OACPolicyStatement describe the bucket policy statement that lets one
+// CloudFront distribution read the bucket. Fields are in alphabetical order
+// so the JSON matches what encoding/json produced for the old map literal.
+type s3OACPolicyPrincipal struct {
+	Service string `json:"Service"`
+}
+
+type s3OACSourceArnCondition struct {
+	SourceArn string `json:"AWS:SourceArn"`
+}
+
+type s3OACPolicyCondition struct {
+	StringEquals s3OACSourceArnCondition `json:"StringEquals"`
+}
+
+type s3OACPolicyStatement struct {
+	Action    []string             `json:"Action"`
+	Condition s3OACPolicyCondition `json:"Condition"`
+	Effect    string               `json:"Effect"`
+	Principal s3OACPolicyPrincipal `json:"Principal"`
+	Resource  []string             `json:"Resource"`
+	Sid       string               `json:"Sid"`
+}
+
+// s3BucketPolicyDocument is a bucket policy. Statement holds both statements
+// read back from S3 (as generic JSON) and our own s3OACPolicyStatement.
+type s3BucketPolicyDocument struct {
+	Statement []any  `json:"Statement"`
+	Version   string `json:"Version"`
+}
+
+// newS3OACPolicyStatement builds the statement that grants one CloudFront
+// distribution read access to bucketName.
+func newS3OACPolicyStatement(bucketName, accountID, distributionID string) *s3OACPolicyStatement {
+	return &s3OACPolicyStatement{
+		Action: []string{s3ActionGetObject, s3ActionListBucket},
+		Condition: s3OACPolicyCondition{
+			StringEquals: s3OACSourceArnCondition{
+				SourceArn: fmt.Sprintf("arn:aws:cloudfront::%s:distribution/%s", accountID, distributionID),
+			},
+		},
+		Effect:    s3PolicyEffectAllow,
+		Principal: s3OACPolicyPrincipal{Service: "cloudfront.amazonaws.com"},
+		Resource: []string{
 			fmt.Sprintf("arn:aws:s3:::%s/*", bucketName),
 			"arn:aws:s3:::" + bucketName,
 		},
-		"Condition": map[string]any{
-			"StringEquals": map[string]any{
-				"AWS:SourceArn": fmt.Sprintf("arn:aws:cloudfront::%s:distribution/%s", p.accountID, distributionId),
-			},
-		},
+		Sid: s3OACPolicySid,
 	}
+}
 
-	// Attempt to read existing policy.
-	var existingStatements []any
+// updateS3BucketPolicyForOAC merges the CloudFront OAC statement into the
+// existing S3 bucket policy rather than replacing it wholesale.
+func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName, distributionID string) error {
+	return p.updateS3BucketPolicyForOACWith(ctx, s3.NewFromConfig(p.cfg), bucketName, distributionID)
+}
+
+// updateS3BucketPolicyForOACWith does the work of updateS3BucketPolicyForOAC
+// against any s3BucketPolicyEditor.
+func (p *AWSProvider) updateS3BucketPolicyForOACWith(
+	ctx context.Context, client s3BucketPolicyEditor, bucketName, distributionID string,
+) error {
+	// Attempt to read existing policy. A missing or unreadable policy just
+	// means there is nothing to keep.
+	var existingPolicy string
 
 	getPolicyOut, err := client.GetBucketPolicy(ctx, &s3.GetBucketPolicyInput{
 		Bucket: aws.String(bucketName),
 	})
-	if err == nil && getPolicyOut.Policy != nil {
-		var existing map[string]any
-		jsonErr := json.Unmarshal([]byte(*getPolicyOut.Policy), &existing)
-		if jsonErr == nil {
-			if stmts, ok := existing["Statement"].([]any); ok {
-				// Filter out any previous OAC statement so we don't accumulate duplicates.
-				for _, s := range stmts {
-					if sm, ok := s.(map[string]any); ok {
-						if sm["Sid"] == oacSid {
-							continue
-						}
-					}
-
-					existingStatements = append(existingStatements, s)
-				}
-			}
-		}
+	if err == nil {
+		existingPolicy = aws.ToString(getPolicyOut.Policy)
 	}
 
-	existingStatements = append(existingStatements, newStatement)
-
-	mergedPolicy := map[string]any{
-		"Version":   "2012-10-17",
-		"Statement": existingStatements,
+	policyJSON, err := mergeOACBucketPolicy(
+		existingPolicy, newS3OACPolicyStatement(bucketName, p.accountID, distributionID))
+	if err != nil {
+		return fmt.Errorf("failed to build S3 bucket policy for OAC: %w", err)
 	}
-
-	policyJSON, _ := json.Marshal(mergedPolicy)
 
 	_, err = client.PutBucketPolicy(ctx, &s3.PutBucketPolicyInput{
 		Bucket: aws.String(bucketName),
@@ -319,56 +482,69 @@ func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName
 	return nil
 }
 
-func formatBytes(n int64) string {
-	switch {
-	case n >= 1024*1024:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
-	case n >= 1024:
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	default:
-		return fmt.Sprintf("%d B", n)
+// mergeOACBucketPolicy returns existingPolicy with any previous OAC statement
+// replaced by statement. An empty or unparsable existing policy is treated as
+// having no statements.
+func mergeOACBucketPolicy(existingPolicy string, statement *s3OACPolicyStatement) ([]byte, error) {
+	statements := retainedBucketPolicyStatements(existingPolicy)
+	statements = append(statements, statement)
+
+	policyJSON, err := json.Marshal(s3BucketPolicyDocument{
+		Statement: statements,
+		Version:   s3PolicyLanguageVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode bucket policy: %w", err)
 	}
+
+	return policyJSON, nil
 }
 
-func detectContentType(path string) string {
-	webMimeTypes := map[string]string{
-		".css":   "text/css",
-		".js":    "application/javascript",
-		".mjs":   "application/javascript",
-		".json":  "application/json",
-		".html":  "text/html",
-		".htm":   "text/html",
-		".xml":   "application/xml",
-		".svg":   "image/svg+xml",
-		".png":   "image/png",
-		".jpg":   "image/jpeg",
-		".jpeg":  "image/jpeg",
-		".gif":   "image/gif",
-		".webp":  "image/webp",
-		".avif":  "image/avif",
-		".ico":   "image/x-icon",
-		".woff":  "font/woff",
-		".woff2": "font/woff2",
-		".ttf":   "font/ttf",
-		".otf":   "font/otf",
-		".eot":   "application/vnd.ms-fontobject",
-		".map":   "application/json",
-		".txt":   "text/plain",
-		".webm":  "video/webm",
-		".mp4":   "video/mp4",
-		".pdf":   "application/pdf",
+// retainedBucketPolicyStatements parses a bucket policy and returns every
+// statement except our own OAC one, so re-runs don't accumulate duplicates.
+func retainedBucketPolicyStatements(policy string) []any {
+	var existing map[string]any
+
+	err := json.Unmarshal([]byte(policy), &existing)
+	if err != nil {
+		return nil
 	}
 
-	ext := strings.ToLower(filepath.Ext(path))
-	if ct, ok := webMimeTypes[ext]; ok {
-		return ct
+	stmts, ok := existing["Statement"].([]any)
+	if !ok {
+		return nil
 	}
 
-	if ct := mime.TypeByExtension(ext); ct != "" {
-		return ct
+	var kept []any
+
+	for _, stmt := range stmts {
+		if isOACBucketPolicyStatement(stmt) {
+			continue
+		}
+
+		kept = append(kept, stmt)
 	}
 
-	return "application/octet-stream"
+	return kept
+}
+
+// isOACBucketPolicyStatement reports whether a parsed statement is the one
+// updateS3BucketPolicyForOAC manages.
+func isOACBucketPolicyStatement(stmt any) bool {
+	fields, ok := stmt.(map[string]any)
+
+	return ok && fields["Sid"] == s3OACPolicySid
+}
+
+func formatBytes(size int64) string {
+	switch {
+	case size >= formatBytesMiB:
+		return fmt.Sprintf("%.1f MB", float64(size)/formatBytesMiB)
+	case size >= formatBytesKiB:
+		return fmt.Sprintf("%.1f KB", float64(size)/formatBytesKiB)
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
 }
 
 // DeploymentEntry records a single Lambda deployment with the git commit
@@ -392,17 +568,33 @@ type deploymentManifest struct {
 	Deployments []string `json:"deployments,omitempty"`
 }
 
+// newEmptyDeploymentManifest returns a manifest with no history.
+func newEmptyDeploymentManifest() *deploymentManifest {
+	return &deploymentManifest{SchemaVersion: 0, Entries: nil, Deployments: nil}
+}
+
 // normalize promotes legacy v1 entries into the v2 Entries slice and clears
 // the legacy field. After normalization, only Entries should be consulted.
 func (m *deploymentManifest) normalize() {
 	if len(m.Entries) == 0 && len(m.Deployments) > 0 {
 		for _, key := range m.Deployments {
-			m.Entries = append(m.Entries, DeploymentEntry{S3Key: key})
+			m.Entries = append(m.Entries, DeploymentEntry{S3Key: key, GitCommit: "", GitDirty: false, GeneratedAt: ""})
 		}
 	}
 
 	m.Deployments = nil
-	m.SchemaVersion = 2
+	m.SchemaVersion = deploymentManifestSchemaVersion
+}
+
+// appendEntry normalizes the manifest, appends entry and trims the history
+// to manifestMaxHistory, dropping the oldest entries.
+func (m *deploymentManifest) appendEntry(entry DeploymentEntry) {
+	m.normalize()
+
+	m.Entries = append(m.Entries, entry)
+	if len(m.Entries) > manifestMaxHistory {
+		m.Entries = m.Entries[len(m.Entries)-manifestMaxHistory:]
+	}
 }
 
 // manifestMaxHistory caps deployment retention. Matches the VPS daemon's
@@ -417,23 +609,11 @@ const manifestMaxHistory = 5
 // is a no-op.
 func selectRollbackTarget(history []DeploymentEntry, opts core.RollbackOptions) (DeploymentEntry, error) {
 	if len(history) == 0 {
-		return DeploymentEntry{}, errors.New("no deployment history available; ship your app first")
+		return DeploymentEntry{}, errNoLambdaDeploymentHistory
 	}
 
 	if opts.ToCommit != "" {
-		needle := strings.ToLower(strings.TrimSpace(opts.ToCommit))
-		// Walk newest-first so a prefix collision picks the most recent build of that commit.
-		for i, h := range slices.Backward(history) {
-			if i == len(history)-1 {
-				continue // skip the active deployment.
-			}
-
-			if strings.HasPrefix(strings.ToLower(h.GitCommit), needle) {
-				return h, nil
-			}
-		}
-
-		return DeploymentEntry{}, fmt.Errorf("commit %q not found in deployment history (retention=%d). Older deployments may have been pruned", opts.ToCommit, manifestMaxHistory)
+		return findRollbackTargetByCommit(history, opts.ToCommit)
 	}
 
 	steps := opts.Steps
@@ -442,17 +622,41 @@ func selectRollbackTarget(history []DeploymentEntry, opts core.RollbackOptions) 
 	}
 
 	if len(history) < steps+1 {
-		return DeploymentEntry{}, fmt.Errorf("not enough deployment history to rollback %d step(s) (found %d, need at least %d). Ship your app more times or use a smaller --steps", steps, len(history), steps+1)
+		return DeploymentEntry{}, fmt.Errorf(
+			"%w to rollback %d step(s) (found %d, need at least %d). "+
+				"Ship your app more times or use a smaller --steps",
+			errRollbackHistoryTooShort, steps, len(history), steps+1)
 	}
 
 	return history[len(history)-1-steps], nil
 }
 
+// findRollbackTargetByCommit returns the newest non-active entry whose commit
+// starts with toCommit (case-insensitive), so a prefix collision picks the
+// most recent build of that commit.
+func findRollbackTargetByCommit(history []DeploymentEntry, toCommit string) (DeploymentEntry, error) {
+	needle := strings.ToLower(strings.TrimSpace(toCommit))
+
+	for index, entry := range slices.Backward(history) {
+		if index == len(history)-1 {
+			continue // skip the active deployment.
+		}
+
+		if strings.HasPrefix(strings.ToLower(entry.GitCommit), needle) {
+			return entry, nil
+		}
+	}
+
+	return DeploymentEntry{}, fmt.Errorf(
+		"commit %q %w (retention=%d). Older deployments may have been pruned",
+		toCommit, errRollbackCommitNotInHistory, manifestMaxHistory)
+}
+
 // shortCommit returns a 7-char prefix of a git commit hash, or "nogit" when
 // the commit is unavailable. Used for human-readable S3 zip keys.
 func shortCommit(full string) string {
-	if len(full) >= 7 {
-		return full[:7]
+	if len(full) >= shortCommitLength {
+		return full[:shortCommitLength]
 	}
 
 	if full == "" {
@@ -462,39 +666,85 @@ func shortCommit(full string) string {
 	return full
 }
 
+// deploymentManifestKey is the S3 key of a function's history manifest.
+func deploymentManifestKey(functionName string) string {
+	return fmt.Sprintf("deployments/%s/history.json", functionName)
+}
+
+// deploymentZipKey is the S3 key for one deployment zip.
+func deploymentZipKey(functionName string, deployedAt time.Time, commit string) string {
+	return fmt.Sprintf("deployments/%s/%s-%s.zip",
+		functionName, deployedAt.UTC().Format(deploymentZipTimestampLayout), shortCommit(commit))
+}
+
+// newDeploymentEntry records zipKey with the git metadata from meta, if any.
+func newDeploymentEntry(zipKey string, meta *nextcore.NextCorePayload) DeploymentEntry {
+	entry := DeploymentEntry{S3Key: zipKey, GitCommit: "", GitDirty: false, GeneratedAt: ""}
+	if meta != nil {
+		entry.GitCommit = meta.GitCommit
+		entry.GitDirty = meta.GitDirty
+		entry.GeneratedAt = meta.GeneratedAt
+	}
+
+	return entry
+}
+
 // saveLambdaZipToS3 streams the lambda zip from disk to a versioned S3 key and
 // appends a DeploymentEntry to the history manifest. The zip is read straight
 // from the file (never buffered whole into memory — these run up to Lambda's
 // 250MB limit), and the returned key doubles as the deploy artifact the Lambda
 // is pointed at via FunctionCode.S3Key. The key embeds the short git commit so
 // deployments are recognizable in the bucket listing.
-func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functionName, zipPath string, meta *nextcore.NextCorePayload) (string, error) {
-	client := s3.NewFromConfig(p.cfg)
+func (p *AWSProvider) saveLambdaZipToS3(
+	ctx context.Context, bucketName, functionName, zipPath string, meta *nextcore.NextCorePayload,
+) (string, error) {
+	return p.saveLambdaZipWith(ctx, s3.NewFromConfig(p.cfg), bucketName, functionName, zipPath, meta, time.Now())
+}
 
-	timestamp := time.Now().UTC().Format("20060102T150405Z")
+// saveLambdaZipWith does the work of saveLambdaZipToS3 against any
+// s3DeploymentStore, with the deploy time passed in.
+func (p *AWSProvider) saveLambdaZipWith(
+	ctx context.Context,
+	client s3DeploymentStore,
+	bucketName, functionName, zipPath string,
+	meta *nextcore.NextCorePayload,
+	deployedAt time.Time,
+) (string, error) {
+	entry := newDeploymentEntry("", meta)
+	zipKey := deploymentZipKey(functionName, deployedAt, entry.GitCommit)
+	entry.S3Key = zipKey
 
-	var (
-		commit, generatedAt string
-		dirty               bool
-	)
-
-	if meta != nil {
-		commit = meta.GitCommit
-		dirty = meta.GitDirty
-		generatedAt = meta.GeneratedAt
+	err := p.uploadLambdaZip(ctx, client, bucketName, zipKey, zipPath)
+	if err != nil {
+		return "", err
 	}
 
-	zipKey := fmt.Sprintf("deployments/%s/%s-%s.zip", functionName, timestamp, shortCommit(commit))
+	manifestKey := deploymentManifestKey(functionName)
+	manifest := p.loadDeploymentManifestOrEmpty(ctx, client, bucketName, manifestKey)
+	manifest.appendEntry(entry)
 
+	err = putDeploymentManifest(ctx, client, bucketName, manifestKey, manifest)
+	if err != nil {
+		return zipKey, err
+	}
+
+	return zipKey, nil
+}
+
+// uploadLambdaZip streams the zip at zipPath to bucketName/zipKey.
+func (p *AWSProvider) uploadLambdaZip(
+	ctx context.Context, client s3DeploymentStore, bucketName, zipKey, zipPath string,
+) error {
 	zipFile, err := os.Open(zipPath) // #nosec G304 — zipPath is the packager's own temp output
 	if err != nil {
-		return "", fmt.Errorf("failed to open lambda zip %s: %w", zipPath, err)
+		return fmt.Errorf("failed to open lambda zip %s: %w", zipPath, err)
 	}
-	defer zipFile.Close()
+
+	defer p.closeAfterS3Read(zipFile, zipPath)
 
 	info, err := zipFile.Stat()
 	if err != nil {
-		return "", fmt.Errorf("failed to stat lambda zip %s: %w", zipPath, err)
+		return fmt.Errorf("failed to stat lambda zip %s: %w", zipPath, err)
 	}
 
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{
@@ -505,41 +755,54 @@ func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functio
 		ContentType:   aws.String("application/zip"),
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to upload lambda zip to S3: %w", err)
+		return fmt.Errorf("failed to upload lambda zip to S3: %w", err)
 	}
 
-	// Update manifest.
-	manifestKey := fmt.Sprintf("deployments/%s/history.json", functionName)
-	manifest := &deploymentManifest{}
+	return nil
+}
 
-	// Try to read existing manifest.
+// closeAfterS3Read closes something we only read from. Nothing was written, so a
+// failed close loses no data; it is logged rather than returned.
+func (p *AWSProvider) closeAfterS3Read(closer io.Closer, name string) {
+	err := closer.Close()
+	if err != nil {
+		p.log.Warn("Failed to close %s: %v", name, err)
+	}
+}
+
+// loadDeploymentManifestOrEmpty reads the history manifest. A missing or
+// corrupt manifest yields an empty one, so a deploy never fails on history.
+func (p *AWSProvider) loadDeploymentManifestOrEmpty(
+	ctx context.Context, client s3DeploymentStore, bucketName, manifestKey string,
+) *deploymentManifest {
 	getOut, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(manifestKey),
 	})
-	if err == nil {
-		jsonErr := json.NewDecoder(getOut.Body).Decode(manifest)
-		if jsonErr != nil {
-			manifest = &deploymentManifest{} // reset on parse error.
-		}
-
-		getOut.Body.Close()
+	if err != nil {
+		return newEmptyDeploymentManifest()
 	}
 
-	manifest.normalize()
+	defer p.closeAfterS3Read(getOut.Body, manifestKey)
 
-	manifest.Entries = append(manifest.Entries, DeploymentEntry{
-		S3Key:       zipKey,
-		GitCommit:   commit,
-		GitDirty:    dirty,
-		GeneratedAt: generatedAt,
-	})
-	// Trim to max history.
-	if len(manifest.Entries) > manifestMaxHistory {
-		manifest.Entries = manifest.Entries[len(manifest.Entries)-manifestMaxHistory:]
+	manifest := newEmptyDeploymentManifest()
+
+	err = json.NewDecoder(getOut.Body).Decode(manifest)
+	if err != nil {
+		return newEmptyDeploymentManifest() // reset on parse error.
 	}
 
-	manifestBytes, _ := json.Marshal(manifest)
+	return manifest
+}
+
+// putDeploymentManifest writes the history manifest as JSON.
+func putDeploymentManifest(
+	ctx context.Context, client s3DeploymentStore, bucketName, manifestKey string, manifest *deploymentManifest,
+) error {
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("failed to encode deployment manifest: %w", err)
+	}
 
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(bucketName),
@@ -548,18 +811,27 @@ func (p *AWSProvider) saveLambdaZipToS3(ctx context.Context, bucketName, functio
 		ContentType: aws.String("application/json"),
 	})
 	if err != nil {
-		return zipKey, fmt.Errorf("failed to update deployment manifest: %w", err)
+		return fmt.Errorf("failed to update deployment manifest: %w", err)
 	}
 
-	return zipKey, nil
+	return nil
 }
 
 // getLambdaDeploymentHistory returns the deployment entries from the manifest,
 // oldest-first. Legacy v1 manifests (bare []string) are normalized into entries
 // with empty git metadata so callers always see a uniform shape.
-func (p *AWSProvider) getLambdaDeploymentHistory(ctx context.Context, bucketName, functionName string) ([]DeploymentEntry, error) {
-	client := s3.NewFromConfig(p.cfg)
-	manifestKey := fmt.Sprintf("deployments/%s/history.json", functionName)
+func (p *AWSProvider) getLambdaDeploymentHistory(
+	ctx context.Context, bucketName, functionName string,
+) ([]DeploymentEntry, error) {
+	return p.readDeploymentHistory(ctx, s3.NewFromConfig(p.cfg), bucketName, functionName)
+}
+
+// readDeploymentHistory does the work of getLambdaDeploymentHistory against
+// any s3DeploymentStore.
+func (p *AWSProvider) readDeploymentHistory(
+	ctx context.Context, client s3DeploymentStore, bucketName, functionName string,
+) ([]DeploymentEntry, error) {
+	manifestKey := deploymentManifestKey(functionName)
 
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
@@ -568,10 +840,13 @@ func (p *AWSProvider) getLambdaDeploymentHistory(ctx context.Context, bucketName
 	if err != nil {
 		return nil, fmt.Errorf("no deployment history found (run nextdeploy ship at least twice first): %w", err)
 	}
-	defer out.Body.Close()
+
+	defer p.closeAfterS3Read(out.Body, manifestKey)
 
 	var manifest deploymentManifest
-	if err := json.NewDecoder(out.Body).Decode(&manifest); err != nil {
+
+	err = json.NewDecoder(out.Body).Decode(&manifest)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse deployment manifest: %w", err)
 	}
 
