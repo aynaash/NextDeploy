@@ -1244,7 +1244,7 @@ func mcpRunTrace(_ context.Context, dir string, args toolArgs) (payload any, isE
 		agent = "ai-coding-agent"
 	}
 
-	modified, err := agenttrace.GetGitModifiedFiles(dir)
+	modified, err := agenttrace.GetGitModifiedFiles(dir) //nolint:contextcheck // shared/agenttrace has no ctx variant yet (outside this lint slice).
 	if err != nil {
 		// Not a git repo (or no git): save the checkpoint without a file list.
 		modified = nil
@@ -1262,7 +1262,7 @@ func mcpRunTrace(_ context.Context, dir string, args toolArgs) (payload any, isE
 		UnfinishedWork: args.str(mcpArgUnfinishedWork),
 	}
 
-	err = agenttrace.SaveCheckpoint(dir, checkpoint)
+	err = agenttrace.SaveCheckpoint(dir, checkpoint) //nolint:contextcheck // shared/agenttrace has no ctx variant yet (outside this lint slice).
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -1277,7 +1277,7 @@ func mcpRunTrace(_ context.Context, dir string, args toolArgs) (payload any, isE
 }
 
 func mcpRunTakeover(_ context.Context, dir string, _ toolArgs) (payload any, isErr bool) {
-	brief, err := agenttrace.GenerateTakeoverBrief(dir)
+	brief, err := agenttrace.GenerateTakeoverBrief(dir) //nolint:contextcheck // shared/agenttrace has no ctx variant yet (outside this lint slice).
 	if err != nil {
 		return map[string]any{
 			mcpKeyBrief: "No agent trace found in .nextdeploy/trace/. Save one with nextdeploy_trace.",

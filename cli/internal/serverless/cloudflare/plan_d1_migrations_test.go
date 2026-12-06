@@ -35,6 +35,9 @@ func planD1TestQueryHandler(t *testing.T, applied ...string) http.HandlerFunc {
 			for _, name := range applied {
 				rows = append(rows, map[string]any{"name": name})
 			}
+		default:
+			// Any other statement (CREATE TABLE, INSERT, the migration SQL)
+			// succeeds with no rows.
 		}
 
 		writer.Header().Set("Content-Type", "application/json")

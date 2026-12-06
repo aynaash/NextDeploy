@@ -57,10 +57,14 @@ type managedSidecar struct {
 	handler atomic.Pointer[SidecarHandler]
 }
 
+// NewSidecarManager returns a manager over the daemon's apps directory.
 func NewSidecarManager() *SidecarManager {
 	return newSidecarManager(appsDir)
 }
 
+// newSidecarManager returns a manager over appsRoot; tests pass a temp dir.
+//
+//nolint:revive // confusing-naming: renaming touches 4 test files outside this slice (activation, command_handler_units, sidecar, daemon).
 func newSidecarManager(appsRoot string) *SidecarManager {
 	return &SidecarManager{
 		mu:        sync.Mutex{},
