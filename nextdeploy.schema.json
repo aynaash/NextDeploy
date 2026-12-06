@@ -46,8 +46,8 @@
           "additionalProperties": false,
           "properties": {
             "engine": { "type": "string", "enum": ["auto", "nextserver", "legacy"], "default": "auto" },
-            "compatibility_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "default": "2026-05-01" },
-            "compatibility_flags": { "type": "array", "items": { "type": "string" }, "default": ["nodejs_compat"] },
+            "compatibility_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "default": "2026-12-01" },
+            "compatibility_flags": { "type": "array", "items": { "type": "string" }, "default": [] },
             "extensions": { "type": "array", "items": { "type": "string" } },
             "bundle": {
               "type": "object",

@@ -207,8 +207,8 @@ func buildDevWranglerConfig(cfg *config.NextDeployConfig) *devWranglerConfig {
 
 	doc := &devWranglerConfig{
 		AI:                 nil,
-		CompatibilityDate:  "2026-05-01",
-		CompatibilityFlags: []string{"nodejs_compat"},
+		CompatibilityDate:  config.LatestCFCompatDate,
+		CompatibilityFlags: []string{},
 		D1Databases:        nil,
 		DurableObjects:     nil,
 		Hyperdrive:         nil,

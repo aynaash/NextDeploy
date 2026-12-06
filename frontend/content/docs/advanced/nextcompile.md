@@ -34,9 +34,7 @@ serverless:
   provider: cloudflare
   cloudflare:
     engine: auto # auto | nextserver | legacy
-    compatibility_date: "2026-05-01" # validated YYYY-MM-DD (min 2025-09-01)
-    compatibility_flags:
-      - nodejs_compat # requires nodejs_compat or nodejs_compat_v2
+    compatibility_date: "2026-12-01"  # validated YYYY-MM-DD; older dates warn on deploy
 ```
 
 ## Request lifecycle (`nextserver` engine)

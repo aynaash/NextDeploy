@@ -301,7 +301,7 @@ func TestMainLambdaCreateInput(t *testing.T) {
 	sCfg := newTestServerlessConfig()
 
 	createIn := prov.mainLambdaCreateInput("fn", "shop", "role", sCfg, "bucket", "key")
-	if aws.ToString(createIn.Handler) != "bridge.handler" || createIn.Runtime != lambdatypes.RuntimeNodejs20x ||
+	if aws.ToString(createIn.Handler) != "bridge.handler" || createIn.Runtime != lambdatypes.RuntimeNodejs26x ||
 		aws.ToInt32(createIn.MemorySize) != 1024 || aws.ToInt32(createIn.Timeout) != 30 {
 		t.Errorf("defaults wrong: %+v", createIn)
 	}
@@ -1112,6 +1112,7 @@ func testMainConfig(allowEnv bool) *mainLambdaConfig {
 		functionName:      testFn,
 		appName:           "shop",
 		handler:           "bridge.handler",
+		runtime:           lambdatypes.RuntimeNodejs26x,
 		layerARN:          "arn:layer:11",
 		envVars:           map[string]string{"NODE_ENV": "production"},
 		allowSecretsInEnv: allowEnv,
@@ -1168,6 +1169,13 @@ func TestConfigureMainLambda(t *testing.T) {
 
 			if !strings.Contains(calls[0].Body, `"Layers":["arn:layer:11"]`) {
 				t.Errorf("first call must carry the layer: %s", calls[0].Body)
+			}
+
+			// Every update carries the runtime, so existing functions move to it.
+			for i, call := range calls {
+				if !strings.Contains(call.Body, `"Runtime":"nodejs26.x"`) {
+					t.Errorf("call %d must carry the runtime: %s", i, call.Body)
+				}
 			}
 
 			if testCase.allowEnv {
@@ -1603,5 +1611,62 @@ func TestLogDistributionDomain(t *testing.T) {
 
 	if strings.Contains(logs.String(), "accessible at") {
 		t.Errorf("failed lookup must not print a URL:\n%s", logs.String())
+	}
+}
+
+func TestMainLambdaRuntime(t *testing.T) {
+	t.Parallel()
+
+	if got := mainLambdaRuntime(nil); got != lambdatypes.RuntimeNodejs26x {
+		t.Errorf("nil config = %q, want nodejs26.x", got)
+	}
+
+	sCfg := newTestServerlessConfig()
+	if got := mainLambdaRuntime(sCfg); got != lambdatypes.RuntimeNodejs26x {
+		t.Errorf("unset runtime = %q, want nodejs26.x", got)
+	}
+
+	sCfg.Runtime = "nodejs24.x"
+	if got := mainLambdaRuntime(sCfg); got != lambdatypes.RuntimeNodejs24x {
+		t.Errorf("configured runtime = %q, want nodejs24.x", got)
+	}
+}
+
+func TestWarnOutdatedRuntime(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		runtime string
+		want    string
+	}{
+		{"latest is quiet", "nodejs26.x", ""},
+		{"default is quiet", "", ""},
+		{"old warns", "nodejs24.x", "OUTDATED"},
+		{"deprecated warns louder", "nodejs20.x", "DEPRECATED"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs bytes.Buffer
+
+			prov := NewAWSProvider(false)
+			prov.log.SetOutput(&logs)
+
+			sCfg := newTestServerlessConfig()
+			sCfg.Runtime = testCase.runtime
+			prov.warnOutdatedRuntime(sCfg)
+			prov.warnOutdatedRuntime(nil)
+
+			if testCase.want == "" && logs.Len() != 0 {
+				t.Errorf("expected no warning, got %s", logs.String())
+			}
+
+			if testCase.want != "" && !strings.Contains(logs.String(), testCase.want) {
+				t.Errorf("warning %q missing %q", logs.String(), testCase.want)
+			}
+		})
 	}
 }

@@ -452,6 +452,8 @@ func compatWarnings(
 
 	appendIf(legacyEngineNotice(engine, requested, features))
 
+	appendIf(config.CFCompatDateAdvice(configuredDate))
+
 	if configuredDate != "" && configuredDate < minDate {
 		appendIf(fmt.Sprintf(
 			"cloudflare.compatibility_date is %q, which is older than %q recommended for engine=%s "+
@@ -489,7 +491,7 @@ func buildCompatibilityReport(
 		ReactVersion:            bundle.DetectedReact.Raw,
 		MinCompatibilityDate:    minDate,
 		ConfiguredCompatDate:    configuredDate,
-		RequiredCompatFlags:     []string{"nodejs_compat"},
+		RequiredCompatFlags:     requiredCompatFlags(configuredDate),
 		BundleSHA256:            metrics.output.sha256,
 		BundleBytes:             metrics.output.rawBytes,
 		BundleGzipBytes:         metrics.output.gzipBytes,
@@ -589,4 +591,19 @@ func legacyAffectedFeatures(features nextcompile.ManifestFeatures) []string {
 	}
 
 	return affected
+}
+
+// requiredCompatFlags lists the flags the bundle needs on configuredDate (the
+// latest default when unset): none once workerd enables Node.js compatibility
+// by default.
+func requiredCompatFlags(configuredDate string) []string {
+	if configuredDate == "" {
+		configuredDate = config.LatestCFCompatDate
+	}
+
+	if config.CFNodeCompatIsDefault(configuredDate) {
+		return []string{}
+	}
+
+	return []string{"nodejs_compat"}
 }

@@ -38,9 +38,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
     resources:
       hyperdrive:
         - name: prod-db
@@ -102,9 +100,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
     resources:
       d1:
         - name: my-app-db

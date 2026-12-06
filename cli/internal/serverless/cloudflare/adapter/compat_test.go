@@ -182,3 +182,35 @@ module.exports = class NextNodeServer {
 		t.Errorf("expected child_process in StubbedAppModules, got %+v", report.StubbedAppModules)
 	}
 }
+
+func TestCompatWarnings_OutdatedDateIsLoud(t *testing.T) {
+	var features nextcompile.ManifestFeatures
+
+	got := compatWarnings(nextcompile.EngineNextServer, "nextserver", features,
+		"2025-04-01", minNextServerCompatDate, 0, nil)
+	joined := strings.Join(got, "\n")
+
+	if !strings.Contains(joined, "OUTDATED") || !strings.Contains(joined, config.LatestCFCompatDate) {
+		t.Errorf("old date must warn loudly with the latest date, got %q", joined)
+	}
+
+	quiet := compatWarnings(nextcompile.EngineNextServer, "nextserver", features,
+		config.LatestCFCompatDate, minNextServerCompatDate, 0, nil)
+	if len(quiet) != 0 {
+		t.Errorf("latest date must be quiet, got %q", quiet)
+	}
+}
+
+func TestRequiredCompatFlags(t *testing.T) {
+	if got := requiredCompatFlags(""); len(got) != 0 {
+		t.Errorf("unset date uses the latest default, which needs no flag: %v", got)
+	}
+
+	if got := requiredCompatFlags(config.CFNodeCompatDefaultDate); len(got) != 0 {
+		t.Errorf("node-compat default date needs no flag: %v", got)
+	}
+
+	if got := requiredCompatFlags("2025-09-01"); len(got) != 1 || got[0] != "nodejs_compat" {
+		t.Errorf("old date needs nodejs_compat: %v", got)
+	}
+}

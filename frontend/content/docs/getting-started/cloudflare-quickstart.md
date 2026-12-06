@@ -60,9 +60,7 @@ serverless:
   provider: cloudflare
   cloudflare:
     engine: auto # auto selects nextserver for Turbopack & Next.js 16+
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
 ```
 
 Make sure `output: 'standalone'` is set in `next.config.mjs`.

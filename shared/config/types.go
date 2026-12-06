@@ -45,7 +45,7 @@ type ServerlessConfig struct {
 	CloudFrontID      string `yaml:"cloudfront_id,omitempty"`
 	IAMRole           string `yaml:"iam_role,omitempty"`           // IAM Role ARN for Lambda.
 	Handler           string `yaml:"handler,omitempty"`            // Lambda handler (defaults to server.handler).
-	Runtime           string `yaml:"runtime,omitempty"`            // Lambda runtime (defaults to nodejs20.x).
+	Runtime           string `yaml:"runtime,omitempty"`            // Lambda runtime (defaults to LatestLambdaNodeRuntime).
 	MemorySize        int32  `yaml:"memory_size,omitempty"`        // Lambda memory size in MB (defaults to 1024).
 	Timeout           int32  `yaml:"timeout,omitempty"`            // Lambda timeout in seconds (defaults to 30).
 	Profile           string `yaml:"profile,omitempty"`            // AWS CLI profile name.
@@ -82,8 +82,8 @@ type ServerlessConfig struct {
 // CloudflareConfig.Resources and is consumed by the plan/apply pipeline.
 type CloudflareConfig struct {
 	// Worker runtime.
-	CompatibilityDate  string   `yaml:"compatibility_date,omitempty"`  // default: "2026-05-01"
-	CompatibilityFlags []string `yaml:"compatibility_flags,omitempty"` // default: ["nodejs_compat"]
+	CompatibilityDate  string   `yaml:"compatibility_date,omitempty"`  // default: LatestCFCompatDate
+	CompatibilityFlags []string `yaml:"compatibility_flags,omitempty"` // default: see defaultCFCompatibilityFlags
 
 	// Companion TS/JS modules whose named exports (Durable Objects, Workflows,
 	// WorkerEntrypoints, custom queue/scheduled handlers) are re-exported from worker.mjs.

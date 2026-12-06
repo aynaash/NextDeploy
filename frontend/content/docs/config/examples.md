@@ -27,9 +27,7 @@ serverless:
   provider: cloudflare
   cloudflare:
     engine: auto
-    compatibility_date: "2026-05-01"
-    compatibility_flags:
-      - nodejs_compat
+    compatibility_date: "2026-12-01"
     placement:
       mode: smart
     resources:
