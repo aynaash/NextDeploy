@@ -229,8 +229,9 @@ const (
 	gib             = 1 << 30
 )
 
-// Format renders a human-readable report.
-func Format(writer io.Writer, rep *Report, topN int) {
+// Format renders a human-readable report. The report is built in memory and
+// written in one call, so a failed write is the only error.
+func Format(writer io.Writer, rep *Report, topN int) error {
 	if topN <= 0 {
 		topN = defaultTopN
 	}
@@ -239,8 +240,12 @@ func Format(writer io.Writer, rep *Report, topN int) {
 
 	renderReport(&out, rep, topN)
 
-	//nolint:errcheck // Format has no error result (exported API used by cli and daemon); nobody to report to.
-	_, _ = io.WriteString(writer, out.String())
+	_, err := io.WriteString(writer, out.String())
+	if err != nil {
+		return fmt.Errorf("write traffic report: %w", err)
+	}
+
+	return nil
 }
 
 // renderReport writes the whole text report into out.

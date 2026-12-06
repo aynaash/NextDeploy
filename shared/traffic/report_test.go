@@ -68,7 +68,12 @@ func fullReport() *Report {
 
 func TestFormatFullReport(t *testing.T) {
 	var buf bytes.Buffer
-	Format(&buf, fullReport(), 1)
+
+	err := Format(&buf, fullReport(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	out := buf.String()
 
 	for _, want := range []string{
@@ -109,7 +114,12 @@ func TestFormatEmptyReport(t *testing.T) {
 	rep.Notes = []string{"No GeoIP database"}
 
 	var buf bytes.Buffer
-	Format(&buf, rep, 0)
+
+	err := Format(&buf, rep, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	out := buf.String()
 
 	if !strings.Contains(out, "(no requests)") || !strings.Contains(out, "\n! No GeoIP database\n") {
@@ -121,9 +131,13 @@ func TestFormatEmptyReport(t *testing.T) {
 	}
 }
 
-func TestFormatIgnoresWriteErrors(t *testing.T) {
+func TestFormatReturnsWriteErrors(t *testing.T) {
 	rep := newReport()
-	Format(failingWriter{}, rep, 10) // must not panic.
+
+	err := Format(failingWriter{}, rep, 10)
+	if !errors.Is(err, errTestWrite) || !strings.Contains(err.Error(), "write traffic report") {
+		t.Errorf("Format to a failing writer = %v, want a write error", err)
+	}
 
 	if rep.Requests != 0 {
 		t.Errorf("Format mutated the report: %+v", rep)

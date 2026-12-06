@@ -156,9 +156,7 @@ func (c *cli) runTrafficReport(ctx context.Context, flags *trafficFlags, opts *t
 		return writeJSON(c.stdout, rep)
 	}
 
-	traffic.Format(c.stdout, rep, flags.top)
-
-	return nil
+	return traffic.Format(c.stdout, rep, flags.top)
 }
 
 // liveLine is one NDJSON record of `traffic --follow --json`.

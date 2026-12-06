@@ -204,7 +204,12 @@ func logsTrafficRun(
 		return exitWith(1)
 	}
 
-	traffic.Format(os.Stdout, &rep, flags.top)
+	err = traffic.Format(os.Stdout, &rep, flags.top)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
 
 	return nil
 }

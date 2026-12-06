@@ -307,6 +307,10 @@ func baseFuncs(chg change, baseRev string, read source) ([]*fn, error) {
 	return funcs, nil
 }
 
+// renameFields is the field count of a rename or copy line in
+// `git diff --name-status`: status, old path, new path.
+const renameFields = 3
+
 // parseNameStatus reads `git diff --name-status -M` output. Deleted files are
 // dropped; renames keep their old path so moved functions are not "new".
 func parseNameStatus(out string) []change {
@@ -324,7 +328,7 @@ func parseNameStatus(out string) []change {
 		case 'M':
 			changes = append(changes, change{path: fields[1], oldPath: fields[1]})
 		case 'R', 'C':
-			if len(fields) == 3 { //nolint:mnd // status, old path, new path.
+			if len(fields) == renameFields {
 				changes = append(changes, change{path: fields[2], oldPath: fields[1]})
 			}
 		default:

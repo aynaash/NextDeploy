@@ -653,7 +653,11 @@ func TestFormatSmoke(t *testing.T) {
 	)
 
 	var buf bytes.Buffer
-	Format(&buf, runAnalysis(t, nil, list), 10)
+
+	err := Format(&buf, runAnalysis(t, nil, list), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, want := range []string{"Who is visiting", "Who served it", "Go sidecar: served 1", "fake-bot", "45.9.20.1"} {
 		if !strings.Contains(buf.String(), want) {
