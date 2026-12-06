@@ -27,7 +27,7 @@ func TestShimSourcesArePinned(t *testing.T) {
 		{name: "requireHookShimJS", value: requireHookShimJS, sha256: "e808032a5e63e08d05c1edec7e488701afc3d6dd1bbfb6971dac6d7d1a28bfef"},
 		{name: "nodeEnvironmentShimJS", value: nodeEnvironmentShimJS, sha256: "3109d257f7d27c3617b45413d0d82fbddee9140f23305a889543080d4c0dae1d"},
 		{name: "loadManifestShimJS", value: loadManifestShimJS, sha256: "ab455a479b166440c59421905ccb6f438b3521630e1cb783e86d27f24fcc9e04"},
-		{name: "fastSetImmediateShimJS", value: fastSetImmediateShimJS, sha256: "cecf4aa7709aa3df82ca722a5937a0333c1586bb14ac508ff8403f906abfeb0a"},
+		{name: "fastSetImmediateShimJS", value: fastSetImmediateShimJS, sha256: "85ee953f68e2aaf644b1dc92619ab426e48b7b42ef344ffe8386fa9970fdb6b4"},
 		{name: "nodeStubJS", value: nodeStubJS, sha256: "e8880f9ed2f63fe2ec4f8d50ef08fec8f40bb9b0e27a8233cbf734c4eb951142"},
 		{name: "nodeNativeBridgeJS", value: nodeNativeBridgeJS, sha256: "5917ea46dc533a01cb291067d5ec79c5ac36eb93c015bea07583f98e5cbdff5c"},
 		{name: "trimFilter", value: trimFilter, sha256: "f9af621721c7a47e6e3899b82ed6a0d0b78ea1a96c099ff20560d208ce8c9ea2"},
