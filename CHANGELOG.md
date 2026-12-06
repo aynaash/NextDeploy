@@ -1,5 +1,64 @@
 # Changelog
 
+## [1.4.0](https://github.com/aynaash/NextDeploy/compare/v1.3.0...v1.4.0) (2026-12-06)
+
+
+### Features
+
+* deploys print OUTDATED warnings for an older Lambda runtime or Worker compatibility_date, and DEPRECATED for unsupported runtimes ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+
+
+### Bug Fixes
+
+* **actions:** a form field like $ACTION_ARG_4294967294 no longer exhausts the isolate's memory; out-of-range bound args are a 400 ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **actions:** a revalidated path with control or non-ASCII characters no longer turns a completed action into a 500 ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **actions:** form field names and action ids that match Object.prototype members (constructor, __proto__, toString) are plain fields and unknown actions (404), not prototype lookups ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **aws:** default Lambda runtime is nodejs26.x; nodejs20.x has been deprecated by AWS since 2026-04-30 ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **aws:** pass the app's custom domain to the Lambda bridge, so Next builds absolute URLs on the public host, not the Function URL ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **aws:** redeploys now apply serverless.runtime to existing Lambda functions (only creation set it before) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** /_nextdeploy/revalidate now requires Authorization: Bearer &lt;ND_REVALIDATION_SECRET&gt; and is disabled (403) until that secret exists; it was open to anyone ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** Function URL request cookies reach the app (event.cookies became a Cookie header); Set-Cookie goes to cookies / multiValueHeaders ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** honours PARAMETERS_SECRETS_EXTENSION_HTTP_PORT; x-forwarded-port is 443 and x-forwarded-proto is https; API Gateway REST query strings are forwarded ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** Host comes from the configured domain, not the client's Origin or X-Forwarded-Host, closing a Server Action CSRF bypass and cache Host poisoning ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** if server.js crashes or fails to start, the sandbox exits so Lambda replaces it (every later request used to fail) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** readiness probe has a hard 10s deadline, and a response cut off mid-body fails instead of hanging the invocation until timeout ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** revalidation messages include MessageGroupId, so the FIFO queue accepts them (every send failed before) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **bridge:** secret values never reach logs through spawn errors; non-object secret blobs are rejected; multi-byte UTF-8 secrets decode correctly; extension HTTP errors are reported by status ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **cache:** per-isolate cache state is bounded; unstable_cache keys include the function (getUsers could return getPosts' data), hits are copies, long keys no longer break KV, non-serializable results are returned uncached ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **cache:** tagged ISR routes no longer re-render on every request after any revalidateTag; tag invalidation no longer expires after 60 s ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **cloudflare:** default compatibility_date is 2026-12-01, and the nodejs_compat flag is no longer required from 2026-08-04 ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **cloudflare:** nextdeploy init writes compatibility_date 2026-12-01; it wrote 2025-04-01, which has no node:fs or node:http ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **guard:** a malformed CIDR such as "10.0.0.0/" no longer opens the allowlist to every IPv4 client ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **guard:** a non-string auth secret fails closed instead of signing with "[object Object]"; IPv6 clients are rate-limited per /64 ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **guard:** auth and rate limits apply to every route a request can resolve to: trailing slash, percent-encoded paths, /_next/data/&lt;build&gt;/&lt;page&gt;.json and local /_next/image targets bypassed protected paths ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **guard:** IPv4-mapped IPv6 (::ffff:10.1.2.3) matches IPv4 rules; addresses are canonicalised before matching ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **guard:** path patterns use a linear matcher; a crafted path could burn the whole CPU limit (about 27 s for one 200-segment path, measured on the old code) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **guard:** with trust_forwarded_for, the client IP is the right-most X-Forwarded-For entry (the left-most is client-controlled) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **image:** redirects are followed by hand and re-checked, closing an SSRF to 169.254.169.254 via an allowlisted host; IPv4-mapped, NAT64, link-local, ULA, CGNAT and other private forms are blocked ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **image:** remotePatterns follow Next's matching; the output format is negotiated from Accept (browsers without AVIF got AVIF); the Images binding is called with valid options ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **image:** same-origin images work when the app runs on localhost (nextdeploy dev); upstream 304s are 502 instead of a crash; Wasm-path bodies are capped at 50 MB ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **image:** upstream HTML and SVG are refused, responses are sandboxed with only image headers, so an allowlisted host can no longer serve script on the app's origin ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **nextserver:** revalidateTag and revalidatePath invalidate APP_PAGE, APP_ROUTE and PAGES entries (their tags live in x-next-cache-tags), and an invalidated entry no longer rolls back to the build-time HTML ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **nextserver:** streamed responses honour backpressure and emit drain in workerd, so a slow client no longer stalls them; an invalid header or status returns a 500 instead of hanging; res.destroyed is set ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **nextserver:** the 16 MiB in-memory cache bound counts every entry kind, and the local tag map is capped ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **nextserver:** the build-time fallback matches Next 16.4's /route-cache/ keys; APP_ROUTE and IMAGE bodies survive a cold-isolate read; Next 16's cacheControl is stored ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **nextserver:** the VFS fs shim decodes base64/hex/latin1, resolves dependency package.json files, decodes file: URLs, and createReadStream behaves like Node (async ENOENT, byte stream, start/end/encoding) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **rsc:** redirect() with a status Response.redirect rejects falls back to 307 instead of a 500; script URLs and the nonce are HTML-escaped ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** a proxy block owns its matchers; cache-index init failures return a 500 instead of rejecting the request ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** a request's write to the __cloudflare-context__ global no longer leaks into other requests in the same isolate ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** after() accepts a promise and never throws into the request when waitUntil refuses ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** cookies() survives malformed %-escapes (it returned a 500), reads back this request's own set()/delete(), and accepts Next's object form set({name, value, ...}) with valid Expires and SameSite ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** metadata title templates insert titles containing $ verbatim, URL objects render, values with no text form are skipped ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** middleware matching no longer 500s on a malformed cookie escape, and a header condition without a key never matches ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** middleware returning NextResponse.next() continues to the page (it served an empty 200), and rewrite() is honoured ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** NextRequest.cookies keeps '=' in values (base64/JWT were truncated); NextResponse.redirect has mutable headers and honours init.status; the client IP is the first X-Forwarded-For entry ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** serverError returns the 500 even when the thrown value cannot be stringified ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **runtime:** unpatchedSetImmediate schedules the callback, as Next calls it (it returned a function, so awaiting it never settled) ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **serve:** prerendered page HTML and RSC payloads of protected pages are not served through /public/ or as .rsc files, and _nextdeploy/ objects (incremental cache, deploy state) are never public ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **serve:** traversal and dot segments never reach R2; a range on an object that shrank returns the full 200 instead of a mismatched 206 ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **ssr:** a client disconnect or a failed render cancels both halves of the Flight stream instead of rendering and buffering for nobody ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+* **ssr:** no NUL bytes after &lt;/html&gt; on pages with CSS or metadata, and no U+FFFD before the doctype when a multi-byte character is split ([a29187e](https://github.com/aynaash/NextDeploy/commit/a29187ea338953286e2f8e556bfa59ebdef2f42c))
+
 ## [1.3.0](https://github.com/aynaash/NextDeploy/compare/v1.2.1...v1.3.0) (2026-12-01)
 
 
