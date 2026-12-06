@@ -178,16 +178,7 @@ func (a *appLocker) tryAcquire(app string) (release func(), ok bool) {
 // /var/lib/nextdeployd as root and under ~/.nextdeploy otherwise.
 func NewCommandHandler(cfg *types.DaemonConfig) *CommandHandler {
 	auditPath := filepath.Join(cfg.LogDir, "audit.log")
-
-	rate := cfg.RateLimitRate
-	if rate == 0 {
-		rate = defaultCommandRateLimit
-	}
-
-	burst := cfg.RateLimitBurst
-	if burst == 0 {
-		burst = defaultCommandRateBurst
-	}
+	rate, burst := commandRateLimits(cfg)
 
 	return &CommandHandler{
 		config:         cfg,
@@ -200,6 +191,22 @@ func NewCommandHandler(cfg *types.DaemonConfig) *CommandHandler {
 		replayGuard:    NewReplayGuard(commandReplayWindow),
 		deployLocks:    newAppLocker(),
 	}
+}
+
+// commandRateLimits returns the configured command rate and burst, with
+// defaults for settings left at zero.
+func commandRateLimits(cfg *types.DaemonConfig) (rate, burst float64) {
+	rate = cfg.RateLimitRate
+	if rate == 0 {
+		rate = defaultCommandRateLimit
+	}
+
+	burst = cfg.RateLimitBurst
+	if burst == 0 {
+		burst = defaultCommandRateBurst
+	}
+
+	return rate, burst
 }
 
 // defaultStatePath returns where the daemon keeps state for a process running
@@ -649,7 +656,7 @@ func (*CommandHandler) setUpCaddy(args map[string]any) types.Response {
 		return commandHandlerFailure(fmt.Sprintf("failed to write %s: %v", setupCaddyTargetPath, err))
 	}
 
-	err = reloadOrStartCaddy(context.Background())
+	err = reloadOrStartCaddy(context.Background(), "caddy", resolveTool("systemctl"))
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
@@ -680,9 +687,11 @@ func readOperatorCaddyfile() ([]byte, error) {
 }
 
 // reloadOrStartCaddy reloads the running Caddy with the installed Caddyfile
-// and, if that fails, starts the Caddy service instead.
-func reloadOrStartCaddy(ctx context.Context) error {
-	out, err := exec.CommandContext(ctx, "caddy", "reload", "--config", setupCaddyTargetPath).CombinedOutput()
+// and, if that fails, starts the Caddy service instead. caddyBin and
+// systemctlBin name the binaries to run.
+func reloadOrStartCaddy(ctx context.Context, caddyBin, systemctlBin string) error {
+	// #nosec G204 -- fixed binaries chosen by the daemon, constant arguments
+	out, err := exec.CommandContext(ctx, caddyBin, "reload", "--config", setupCaddyTargetPath).CombinedOutput()
 	if err == nil {
 		return nil
 	}
@@ -690,7 +699,7 @@ func reloadOrStartCaddy(ctx context.Context) error {
 	log.Printf("caddy reload failed (%v: %s), attempting systemctl start...", err, string(out))
 
 	// #nosec G204
-	startOut, startErr := exec.CommandContext(ctx, resolveTool("systemctl"), "start", "caddy").CombinedOutput()
+	startOut, startErr := exec.CommandContext(ctx, systemctlBin, "start", "caddy").CombinedOutput()
 	if startErr != nil {
 		return fmt.Errorf("failed to start Caddy service: %w — %s", startErr, string(startOut))
 	}
@@ -855,7 +864,7 @@ func (ch *CommandHandler) handleShip(args map[string]any) types.Response {
 
 	cleanupTmp = false
 
-	fingerprintShipRelease(appName, releaseID, releaseDir)
+	fingerprintShipRelease(hostsec.DefaultIntegrityDir, appName, releaseID, releaseDir)
 
 	dopplerToken, _ := StringArg(args, "dopplerToken")
 
@@ -906,8 +915,9 @@ func placeShipRelease(appName, releaseID, tmpDir string) (string, error) {
 // root-only directory the app can't write: `nextdeploy security check`
 // compares against it to catch app files modified in place (webshells,
 // backdoored node_modules). Best-effort: a failure here must not block a deploy.
-func fingerprintShipRelease(appName, releaseID, releaseDir string) {
-	err := hostsec.WriteReleaseManifest(hostsec.DefaultIntegrityDir, appsDir, appName, releaseID, releaseDir)
+// integrityDir is hostsec.DefaultIntegrityDir outside tests.
+func fingerprintShipRelease(integrityDir, appName, releaseID, releaseDir string) {
+	err := hostsec.WriteReleaseManifest(integrityDir, appsDir, appName, releaseID, releaseDir)
 	if err != nil {
 		log.Printf("[ship] Warning: could not fingerprint release for tamper detection: %v", err)
 	}
@@ -1127,7 +1137,7 @@ func (a *releaseActivation) startCandidate() error {
 	}
 
 	if a.serviceGenerated {
-		err = a.startCandidateService()
+		err = a.startCandidateService(handler.processManager)
 		if err != nil {
 			return err
 		}
@@ -1147,20 +1157,25 @@ func (a *releaseActivation) startCandidate() error {
 	return nil
 }
 
+// candidateServiceRunner is the part of ProcessManager that starts a
+// candidate's systemd unit, so tests can stand in for systemctl.
+type candidateServiceRunner interface {
+	StartService(serviceName string) error
+	RemoveService(serviceName string) error
+}
+
 // startCandidateService starts the freshly generated unit. A unit that fails
 // to start is removed again.
-func (a *releaseActivation) startCandidateService() error {
+func (a *releaseActivation) startCandidateService(runner candidateServiceRunner) error {
 	// Our listener must close BEFORE the service starts, or it can't bind the port.
 	if a.releasePort != nil {
 		log.Printf("[activate] Releasing reserved port %d before starting service", a.port)
 		a.freePortReservation()
 	}
 
-	processes := a.ch.processManager
-
-	err := processes.StartService(a.serviceName)
+	err := runner.StartService(a.serviceName)
 	if err != nil {
-		removeErr := processes.RemoveService(a.serviceName)
+		removeErr := runner.RemoveService(a.serviceName)
 		if removeErr != nil {
 			log.Printf("[activate] failed to remove service %s after failed start: %v", a.serviceName, removeErr)
 		}
