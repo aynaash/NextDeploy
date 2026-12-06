@@ -1,0 +1,26 @@
+{
+  "name": "nextdeploy-js-runtime-dev",
+  "private": true,
+  "description": "Dev-only tooling for the JS runtimes embedded in the Go binary (Worker runtime_src + Lambda bridge.js). Nothing here ships.",
+  "type": "module",
+  "engines": {
+    "node": "20.x"
+  },
+  "scripts": {
+    "lint": "eslint --max-warnings=0 shared/nextcompile/runtime_src internal/packaging/runtime",
+    "typecheck": "tsc -p tsconfig.runtime.json && tsc -p tsconfig.bridge.json",
+    "ratchet:collect": "eslint -f json -o js-lint.json shared/nextcompile/runtime_src internal/packaging/runtime; tsc -p tsconfig.runtime.json --pretty false > js-tsc.txt; tsc -p tsconfig.bridge.json --pretty false >> js-tsc.txt; true",
+    "ratchet": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs check",
+    "ratchet:bump": "npm run ratchet:collect && node tools/jsratchet/jsratchet.mjs bump",
+    "test:tools": "node --test tools/jsratchet/"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261203.1",
+    "@eslint/js": "10.0.1",
+    "@types/node": "20.19.43",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

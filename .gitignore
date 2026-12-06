@@ -120,3 +120,5 @@ __pycache__/
 
 # Rendered promo/docs videos and frames (large; final clips live in frontend/public/videos)
 brag-output/
+js-lint.json
+js-tsc.txt

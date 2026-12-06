@@ -1,0 +1,13 @@
+{
+  // Cloudflare Worker runtime (workerd, nodejs_compat). Type-checks the raw
+  // .mjs that go:embed ships; never emits.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/workers-types", "node"]
+  },
+  "include": ["shared/nextcompile/runtime_src/**/*.mjs"],
+  "exclude": ["shared/nextcompile/runtime_src/vendor/**"]
+}
