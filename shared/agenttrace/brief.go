@@ -27,7 +27,9 @@ type deployStatus struct {
 
 // UpdateTakeoverBrief appends or updates deployment status section in
 // takeover.md and latest.md. ctx cancels the git process that lists modified files.
-func UpdateTakeoverBrief(ctx context.Context, projectDir, target, environment, status, liveURL string, deployErr error) error {
+func UpdateTakeoverBrief(
+	ctx context.Context, projectDir, target, environment, status, liveURL string, deployErr error,
+) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
 		return err

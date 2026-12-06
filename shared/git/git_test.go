@@ -240,16 +240,16 @@ func TestCancelledContext(t *testing.T) {
 	cancel()
 
 	if IsDirty(ctx) {
-		t.Error("IsDirty() with a cancelled context should report false (git never ran)")
+		t.Error("IsDirty() with a canceled context should report false (git never ran)")
 	}
 
 	_, err = GetCommitHash(ctx)
 	if err == nil {
-		t.Error("GetCommitHash() with a cancelled context should fail")
+		t.Error("GetCommitHash() with a canceled context should fail")
 	}
 
 	_, err = GetRepositoryInfo(ctx)
 	if err == nil {
-		t.Error("GetRepositoryInfo() with a cancelled context should fail")
+		t.Error("GetRepositoryInfo() with a canceled context should fail")
 	}
 }

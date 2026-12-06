@@ -270,6 +270,18 @@ func TestEnsureKnownHostsFileErrors(t *testing.T) {
 	}
 }
 
+func TestProbeStatus(t *testing.T) {
+	t.Parallel()
+
+	if got := probeStatus("up 1 day", nil); got != "connected (uptime: up 1 day)" {
+		t.Errorf("probeStatus ok = %q", got)
+	}
+
+	if got := probeStatus("", errTestRead); got != "connected but command failed: "+errTestRead.Error() {
+		t.Errorf("probeStatus failed = %q", got)
+	}
+}
+
 func TestSSHAddr(t *testing.T) {
 	t.Parallel()
 
@@ -287,6 +299,8 @@ func TestSSHAddr(t *testing.T) {
 		{name: "ipv4 custom port", host: "203.0.113.10", port: 2200, want: "203.0.113.10:2200"},
 		{name: "hostname default port", host: "example.com", port: 0, want: "example.com:22"},
 		{name: "unbalanced bracket left alone", host: "[2001:db8::1", port: 0, want: "[[2001:db8::1]:22"},
+		{name: "lone bracket left alone", host: "[", port: 0, want: "[:22"},
+		{name: "empty brackets stripped", host: "[]", port: 0, want: ":22"},
 	}
 
 	for _, test := range tests {
@@ -523,7 +537,7 @@ type writerToSource struct {
 	cancel     context.CancelFunc
 }
 
-func (w *writerToSource) Read([]byte) (int, error) { return 0, errTestRead }
+func (*writerToSource) Read([]byte) (int, error) { return 0, errTestRead }
 
 func (w *writerToSource) WriteTo(dst io.Writer) (int64, error) {
 	w.usedWriter = true

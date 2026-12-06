@@ -448,17 +448,11 @@ func sshAddr(cfg *config.ServerConfig) string {
 
 // stripHostBrackets removes one pair of surrounding square brackets from host.
 func stripHostBrackets(host string) string {
-	inner, ok := strings.CutPrefix(host, "[")
-	if !ok {
-		return host
+	if len(host) > 1 && strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
 	}
 
-	inner, ok = strings.CutSuffix(inner, "]")
-	if !ok {
-		return host
-	}
-
-	return inner
+	return host
 }
 
 // newClientConfig builds the hardened SSH client configuration.
@@ -1306,12 +1300,19 @@ func (s *ServerStruct) GetServerStatus(ctx context.Context, serverName string, s
 		return "disconnected", nil
 	}
 
-	uptime, err := s.ExecuteCommand(ctx, serverName, "uptime", stream)
-	if err != nil {
-		return "connected but command failed: " + err.Error(), nil
+	uptime, probeErr := s.ExecuteCommand(ctx, serverName, "uptime", stream)
+
+	return probeStatus(uptime, probeErr), nil
+}
+
+// probeStatus describes a connected server from its uptime probe. A failed
+// probe is part of the status, with its cause, rather than an error.
+func probeStatus(uptime string, probeErr error) string {
+	if probeErr != nil {
+		return "connected but command failed: " + probeErr.Error()
 	}
 
-	return fmt.Sprintf("connected (uptime: %s)", uptime), nil
+	return fmt.Sprintf("connected (uptime: %s)", uptime)
 }
 
 func (s *ServerStruct) getSSHClient(serverName string) (*SSHClient, error) {

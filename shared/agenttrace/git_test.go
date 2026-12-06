@@ -42,12 +42,12 @@ func TestGitHelpersHonourCancelledContext(t *testing.T) {
 
 	_, err := GetGitModifiedFiles(ctx, t.TempDir())
 	if err == nil {
-		t.Error("GetGitModifiedFiles: expected an error with a cancelled context")
+		t.Error("GetGitModifiedFiles: expected an error with a canceled context")
 	}
 
 	_, err = GetGitBranch(ctx, t.TempDir())
 	if err == nil {
-		t.Error("GetGitBranch: expected an error with a cancelled context")
+		t.Error("GetGitBranch: expected an error with a canceled context")
 	}
 }
 

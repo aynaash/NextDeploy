@@ -524,7 +524,8 @@ func (r *shipRun) checkArtifact(
 // cached build on a dirty tree is exactly the state where config and artifact
 // diverge.
 func shipLogInputs(
-	ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig, result *buildflow.Result, target shipVPSTarget, tarball string,
+	ctx context.Context, log *shared.Logger, cfg *config.NextDeployConfig,
+	result *buildflow.Result, target shipVPSTarget, tarball string,
 ) {
 	log.Info("┌─ SHIP ────────────────────────────────────────────────")
 	log.Info("│  app.name : %s", cfg.App.Name)
@@ -682,7 +683,7 @@ func (r *shipRun) recordEvent(event *agenttrace.HandoffEvent) {
 // when an agent session is active. Best effort, like recordEvent.
 //
 // The brief is the post-mortem of this run, so it is written even when ctx
-// was cancelled (Ctrl-C, upload timeout): cancellation is dropped with
+// was canceled (Ctrl-C, upload timeout): cancellation is dropped with
 // context.WithoutCancel so the git file list in the brief stays accurate.
 func (r *shipRun) traceOutcome(
 	ctx context.Context, event *agenttrace.HandoffEvent, status string, deployErr error,
@@ -693,7 +694,8 @@ func (r *shipRun) traceOutcome(
 
 	r.recordEvent(event)
 
-	err := agenttrace.UpdateTakeoverBrief(context.WithoutCancel(ctx), shipTraceDir, event.Target, event.Environment, status, event.LiveURL, deployErr)
+	err := agenttrace.UpdateTakeoverBrief(context.WithoutCancel(ctx), shipTraceDir,
+		event.Target, event.Environment, status, event.LiveURL, deployErr)
 	if err != nil {
 		r.log.Debug("could not update the agent takeover brief: %v", err)
 	}

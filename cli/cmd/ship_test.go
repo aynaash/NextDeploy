@@ -252,7 +252,7 @@ func TestShipTraceStartAndOutcome(t *testing.T) {
 	}
 }
 
-// TestShipTraceOutcomeAfterCancel checks that a cancelled run (Ctrl-C, upload
+// TestShipTraceOutcomeAfterCancel checks that a canceled run (Ctrl-C, upload
 // timeout) still writes a brief that lists the modified files.
 func TestShipTraceOutcomeAfterCancel(t *testing.T) {
 	_, err := exec.LookPath("git")
