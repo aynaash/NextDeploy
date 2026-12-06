@@ -55,18 +55,18 @@ func logClose(closer io.Closer, what string) {
 	}
 }
 
-// withinDir reports whether the cleaned path p is dest itself or lies beneath
-// it. Used to reject archive entries (and symlink/hardlink targets) that would
-// escape the extraction directory ("zip slip").
-func withinDir(dest, p string) bool {
+// withinDir reports whether the cleaned path candidate is dest itself or lies
+// beneath it. Used to reject archive entries (and symlink/hardlink targets)
+// that would escape the extraction directory ("zip slip").
+func withinDir(dest, candidate string) bool {
 	dest = filepath.Clean(dest)
 
-	p = filepath.Clean(p)
-	if p == dest {
+	candidate = filepath.Clean(candidate)
+	if candidate == dest {
 		return true
 	}
 
-	return strings.HasPrefix(p, dest+string(os.PathSeparator))
+	return strings.HasPrefix(candidate, dest+string(os.PathSeparator))
 }
 
 // joinWithin joins name onto root and reports whether the cleaned result is
@@ -117,7 +117,7 @@ func ExtractTarGz(src, dest string) error {
 	return extractTarEntries(tar.NewReader(gzReader), destAbs)
 }
 
-// extractTarEntries walks every entry of reader and materialises it under
+// extractTarEntries walks every entry of reader and materializes it under
 // destAbs, stopping at the first error.
 func extractTarEntries(reader *tar.Reader, destAbs string) error {
 	for {
@@ -204,14 +204,23 @@ func writeTarFile(body io.Reader, hdr *tar.Header, target string) error {
 	// #nosec G110 — decompression bomb is a DoS concern, out of scope here.
 	_, err = io.Copy(out, body)
 	if err != nil {
-		_ = out.Close()
-
-		return fmt.Errorf("write %s: %w", target, err)
+		return joinClose(fmt.Errorf("write %s: %w", target, err), out, target)
 	}
 
 	err = out.Close()
 	if err != nil {
 		return fmt.Errorf("close %s: %w", target, err)
+	}
+
+	return nil
+}
+
+// removeIfExists deletes path so a link can be created in its place. A path
+// that is already absent is not an error.
+func removeIfExists(path string) error {
+	err := os.Remove(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove existing %s: %w", path, err)
 	}
 
 	return nil
@@ -240,7 +249,10 @@ func writeTarSymlink(hdr *tar.Header, destAbs, target string) error {
 		return fmt.Errorf("mkdir parent of symlink %s: %w", target, err)
 	}
 
-	_ = os.Remove(target)
+	err = removeIfExists(target)
+	if err != nil {
+		return err
+	}
 
 	err = os.Symlink(hdr.Linkname, target)
 	if err != nil {
@@ -263,7 +275,10 @@ func writeTarHardlink(hdr *tar.Header, destAbs, target string) error {
 		return fmt.Errorf("mkdir parent of hardlink %s: %w", target, err)
 	}
 
-	_ = os.Remove(target)
+	err = removeIfExists(target)
+	if err != nil {
+		return err
+	}
 
 	err = os.Link(linkTarget, target)
 	if err != nil {
@@ -282,7 +297,7 @@ func CreateTarGz(srcDir, targetTar string) error {
 }
 
 // CreateTarGzContext is CreateTarGz with a context that bounds the `tar`
-// subprocess: cancelling ctx kills it.
+// subprocess: canceling ctx kills it.
 func CreateTarGzContext(ctx context.Context, srcDir, targetTar string) error {
 	absTarget, err := filepath.Abs(targetTar)
 	if err != nil {
@@ -356,7 +371,10 @@ func CreateZipContext(ctx context.Context, srcDir, targetZip string) error {
 		}
 		// Best-effort warning on stdout; the pure-Go fallback below runs
 		// whether or not the warning could be printed.
-		_, _ = sensitive.Printf("System zip failed, falling back: %v - %s\n", cmdErr, string(out))
+		_, printErr := sensitive.Printf("System zip failed, falling back: %v - %s\n", cmdErr, string(out))
+		if printErr != nil {
+			SharedLogger.Debug("print zip fallback warning: %v", printErr)
+		}
 	}
 
 	return writeZipFile(srcDir, targetZip, absTarget)
@@ -381,7 +399,7 @@ func runSystemZip(ctx context.Context, zipPath, absSrc, absTarget string) ([]byt
 // writeZipFile creates targetZip and fills it with the contents of srcDir.
 // absTarget is skipped during the walk so the archive never contains itself.
 func writeZipFile(srcDir, targetZip, absTarget string) (err error) {
-	zipFile, err := os.Create(targetZip)
+	zipFile, err := os.Create(filepath.Clean(targetZip))
 	if err != nil {
 		return fmt.Errorf("create zip %s: %w", targetZip, err)
 	}
@@ -471,7 +489,8 @@ func zipHeaderFor(entry fs.DirEntry, relPath string) (*zip.FileHeader, error) {
 
 // copyFileTo streams the file at path into writer.
 func copyFileTo(writer io.Writer, path string) error {
-	file, err := os.Open(path)
+	// WalkDir paths are already clean; Clean documents that for gosec.
+	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
 	}

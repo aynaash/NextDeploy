@@ -13,21 +13,39 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// readTestFile returns the contents of path, failing the test on error.
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+
+	got, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+
+	return string(got)
+}
 
 // writeTarGz builds a .tar.gz at path from the given headers. For regular files
 // the body is taken from bodies[name] and the header Size is set accordingly.
 func writeTarGz(t *testing.T, path string, headers []tar.Header, bodies map[string]string) {
 	t.Helper()
 
-	file, err := os.Create(path)
+	file, err := os.Create(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("create %s: %v", path, err)
 	}
-	defer file.Close()
+
+	defer func() {
+		closeErr := file.Close()
+		if closeErr != nil {
+			t.Errorf("close %s: %v", path, closeErr)
+		}
+	}()
 
 	gzWriter := gzip.NewWriter(file)
 	tarWriter := tar.NewWriter(gzWriter)
@@ -40,22 +58,26 @@ func writeTarGz(t *testing.T, path string, headers []tar.Header, bodies map[stri
 			hdr.Size = int64(len(body))
 		}
 
-		if err := tarWriter.WriteHeader(&hdr); err != nil {
+		err = tarWriter.WriteHeader(&hdr)
+		if err != nil {
 			t.Fatalf("write header %s: %v", hdr.Name, err)
 		}
 
 		if hasBody {
-			if _, err := tarWriter.Write([]byte(body)); err != nil {
+			_, err = tarWriter.Write([]byte(body))
+			if err != nil {
 				t.Fatalf("write body %s: %v", hdr.Name, err)
 			}
 		}
 	}
 
-	if err := tarWriter.Close(); err != nil {
+	err = tarWriter.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := gzWriter.Close(); err != nil {
+	err = gzWriter.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -72,16 +94,14 @@ func TestExtractTarGz_Valid(t *testing.T) {
 	)
 
 	dest := filepath.Join(dir, "out")
-	if err := ExtractTarGz(src, dest); err != nil {
+
+	err := ExtractTarGz(src, dest)
+	if err != nil {
 		t.Fatalf("expected clean extraction, got: %v", err)
 	}
 
-	got, err := os.ReadFile(filepath.Join(dest, "sub", "app.js"))
-	if err != nil {
-		t.Fatalf("expected extracted file: %v", err)
-	}
-
-	if string(got) != "console.log('hi')" {
+	got := readTestFile(t, filepath.Join(dest, "sub", "app.js"))
+	if got != "console.log('hi')" {
 		t.Fatalf("unexpected content: %q", got)
 	}
 }
@@ -101,7 +121,8 @@ func TestExtractTarGz_RejectsTraversal(t *testing.T) {
 		t.Fatalf("expected errEntryEscapes, got %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "escaped.txt")); err == nil {
+	_, err = os.Stat(filepath.Join(dir, "escaped.txt"))
+	if err == nil {
 		t.Fatal("traversal entry escaped the destination directory")
 	}
 }
@@ -152,7 +173,8 @@ func TestExtractTarGz_RejectsAbsoluteSymlink(t *testing.T) {
 		nil,
 	)
 
-	if err := ExtractTarGz(src, filepath.Join(dir, "out")); !errors.Is(err, errLinkEscapes) {
+	err := ExtractTarGz(src, filepath.Join(dir, "out"))
+	if !errors.Is(err, errLinkEscapes) {
 		t.Fatalf("expected absolute symlink to be rejected, got %v", err)
 	}
 }
@@ -188,17 +210,15 @@ func TestExtractTarGz_LinksInsideDestination(t *testing.T) {
 	)
 
 	dest := filepath.Join(dir, "out")
-	if err := ExtractTarGz(src, dest); err != nil {
+
+	err := ExtractTarGz(src, dest)
+	if err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 
 	for _, name := range []string{"nested/soft", "nested/hard"} {
-		got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(name)))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-
-		if string(got) != "payload" {
+		got := readTestFile(t, filepath.Join(dest, filepath.FromSlash(name)))
+		if got != "payload" {
 			t.Fatalf("%s: got %q", name, got)
 		}
 	}
@@ -223,13 +243,16 @@ func TestExtractTarGz_SkipsMetadataAndSpecialFiles(t *testing.T) {
 	)
 
 	dest := filepath.Join(dir, "out")
-	if err := ExtractTarGz(src, dest); err != nil {
+
+	err := ExtractTarGz(src, dest)
+	if err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 
 	for _, skipped := range []string{"._app.js", "sub/.DS_Store", "fifo"} {
-		if _, err := os.Lstat(filepath.Join(dest, skipped)); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("%s should have been skipped, stat err = %v", skipped, err)
+		_, statErr := os.Lstat(filepath.Join(dest, skipped))
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			t.Fatalf("%s should have been skipped, stat err = %v", skipped, statErr)
 		}
 	}
 
@@ -267,7 +290,8 @@ func TestExtractTarGz_AllowsNextCatchAllRoute(t *testing.T) {
 		t.Fatalf("catch-all route path must extract, got: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(dest, "app", "(docs)", "docs", "[...slug]", "page.js")); err != nil {
+	_, err = os.Stat(filepath.Join(dest, "app", "(docs)", "docs", "[...slug]", "page.js"))
+	if err != nil {
 		t.Fatalf("expected extracted catch-all file: %v", err)
 	}
 }
@@ -276,28 +300,37 @@ func TestExtractTarGz_BadInputs(t *testing.T) {
 	dir := t.TempDir()
 
 	notGzip := filepath.Join(dir, "plain.txt")
-	if err := os.WriteFile(notGzip, []byte("not a gzip stream"), 0o600); err != nil {
+
+	err := os.WriteFile(notGzip, []byte("not a gzip stream"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	var corrupt bytes.Buffer
 
 	gzWriter := gzip.NewWriter(&corrupt)
-	if _, err := gzWriter.Write([]byte("this is not a tar header at all, but long enough")); err != nil {
+
+	_, err = gzWriter.Write([]byte("this is not a tar header at all, but long enough"))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := gzWriter.Close(); err != nil {
+	err = gzWriter.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	corruptTar := filepath.Join(dir, "corrupt.tar.gz")
-	if err := os.WriteFile(corruptTar, corrupt.Bytes(), 0o600); err != nil {
+
+	err = os.WriteFile(corruptTar, corrupt.Bytes(), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	blocker := filepath.Join(dir, "blocker")
-	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+
+	err = os.WriteFile(blocker, nil, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,11 +345,11 @@ func TestExtractTarGz_BadInputs(t *testing.T) {
 		{name: "corrupt tar", src: corruptTar, dest: filepath.Join(dir, "o3"), wantSub: "read tar entry"},
 		{name: "dest under a file", src: corruptTar, dest: filepath.Join(blocker, "out"), wantSub: "mkdir"},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			err := ExtractTarGz(tc.src, tc.dest)
-			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
-				t.Fatalf("got %v, want error containing %q", err, tc.wantSub)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			extractErr := ExtractTarGz(test.src, test.dest)
+			if extractErr == nil || !strings.Contains(extractErr.Error(), test.wantSub) {
+				t.Fatalf("got %v, want error containing %q", extractErr, test.wantSub)
 			}
 		})
 	}
@@ -326,8 +359,10 @@ func TestExtractTarEntry_WriteFailures(t *testing.T) {
 	dir := t.TempDir()
 
 	blocker := filepath.Join(dir, "blocker")
-	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
-		t.Fatal(err)
+
+	writeErr := os.WriteFile(blocker, nil, 0o600)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 
 	tests := []struct {
@@ -354,13 +389,13 @@ func TestExtractTarEntry_WriteFailures(t *testing.T) {
 			wantSub: "hardlink",
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			hdr := tc.hdr
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			hdr := test.hdr
 
 			err := extractTarEntry(strings.NewReader(""), &hdr, dir)
-			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
-				t.Fatalf("got %v, want error containing %q", err, tc.wantSub)
+			if err == nil || !strings.Contains(err.Error(), test.wantSub) {
+				t.Fatalf("got %v, want error containing %q", err, test.wantSub)
 			}
 		})
 	}
@@ -397,14 +432,14 @@ func TestWithinDirAndJoinWithin(t *testing.T) {
 		{name: "escape", path: "../etc", want: false},
 		{name: "sibling prefix", path: "../app2/x", want: false},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			joined, ok := joinWithin(root, tc.path)
-			if ok != tc.want {
-				t.Fatalf("joinWithin(%q) ok = %v, want %v", tc.path, ok, tc.want)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			joined, ok := joinWithin(root, test.path)
+			if ok != test.want {
+				t.Fatalf("joinWithin(%q) ok = %v, want %v", test.path, ok, test.want)
 			}
 
-			if withinDir(root, joined) != tc.want {
+			if withinDir(root, joined) != test.want {
 				t.Fatalf("withinDir(%q) disagrees with joinWithin", joined)
 			}
 		})
@@ -481,11 +516,14 @@ func makeSourceTree(t *testing.T) string {
 	}
 	for name, body := range files {
 		path := filepath.Join(src, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+
+		err := os.MkdirAll(filepath.Dir(path), 0o750)
+		if err != nil {
 			t.Fatal(err)
 		}
 
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		err = os.WriteFile(path, []byte(body), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -494,25 +532,29 @@ func makeSourceTree(t *testing.T) string {
 }
 
 func TestCreateTarGz_RoundTrip(t *testing.T) {
-	if _, err := exec.LookPath("tar"); err != nil {
+	_, err := exec.LookPath("tar")
+	if err != nil {
 		t.Skip("tar not installed")
 	}
 
 	src := makeSourceTree(t)
-
 	target := filepath.Join(t.TempDir(), "nested", "out.tar.gz")
-	if err := CreateTarGz(src, target); err != nil {
+
+	err = CreateTarGz(src, target)
+	if err != nil {
 		t.Fatalf("CreateTarGz: %v", err)
 	}
 
 	dest := filepath.Join(t.TempDir(), "extracted")
-	if err := ExtractTarGz(target, dest); err != nil {
+
+	err = ExtractTarGz(target, dest)
+	if err != nil {
 		t.Fatalf("ExtractTarGz: %v", err)
 	}
 
-	got, err := os.ReadFile(filepath.Join(dest, "nested", "deep.txt"))
-	if err != nil || string(got) != "deep" {
-		t.Fatalf("round trip content = %q, %v", got, err)
+	got := readTestFile(t, filepath.Join(dest, "nested", "deep.txt"))
+	if got != "deep" {
+		t.Fatalf("round trip content = %q", got)
 	}
 }
 
@@ -520,8 +562,10 @@ func TestCreateTarGzContext_Errors(t *testing.T) {
 	dir := t.TempDir()
 
 	plainFile := filepath.Join(dir, "file.txt")
-	if err := os.WriteFile(plainFile, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
+
+	writeErr := os.WriteFile(plainFile, []byte("x"), 0o600)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 
 	t.Run("missing source", func(t *testing.T) {
@@ -546,8 +590,9 @@ func TestCreateTarGzContext_Errors(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
-	t.Run("cancelled context", func(t *testing.T) {
-		if _, err := exec.LookPath("tar"); err != nil {
+	t.Run("canceled context", func(t *testing.T) {
+		_, lookErr := exec.LookPath("tar")
+		if lookErr != nil {
 			t.Skip("tar not installed")
 		}
 
@@ -578,14 +623,19 @@ func zipNames(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatalf("open zip: %v", err)
 	}
-	defer reader.Close()
+	defer func() {
+		closeErr := reader.Close()
+		if closeErr != nil {
+			t.Errorf("close zip: %v", closeErr)
+		}
+	}()
 
 	names := make([]string, 0, len(reader.File))
 	for _, f := range reader.File {
 		names = append(names, f.Name)
 	}
 
-	sort.Strings(names)
+	slices.Sort(names)
 
 	return names
 }
@@ -595,9 +645,10 @@ func TestCreateZip_PureGoFallback(t *testing.T) {
 	// The output lives inside src: the walk must skip the archive itself.
 	target := filepath.Join(src, "out.zip")
 
-	t.Setenv("PATH", t.TempDir()) // no zip binary: forces the pure-Go writer
+	t.Setenv("PATH", t.TempDir()) // no zip binary: forces the pure-Go writer.
 
-	if err := CreateZip(src, target); err != nil {
+	err := CreateZip(src, target)
+	if err != nil {
 		t.Fatalf("CreateZip: %v", err)
 	}
 
@@ -608,14 +659,16 @@ func TestCreateZip_PureGoFallback(t *testing.T) {
 }
 
 func TestCreateZip_SystemZip(t *testing.T) {
-	if _, err := exec.LookPath("zip"); err != nil {
+	_, err := exec.LookPath("zip")
+	if err != nil {
 		t.Skip("zip not installed")
 	}
 
 	src := makeSourceTree(t)
-
 	target := filepath.Join(t.TempDir(), "sys.zip")
-	if err := CreateZip(src, target); err != nil {
+
+	err = CreateZip(src, target)
+	if err != nil {
 		t.Fatalf("CreateZip: %v", err)
 	}
 
@@ -645,7 +698,9 @@ func TestCreateZipContext_SystemZipFailsFallsBack(t *testing.T) {
 	src := makeSourceTree(t)
 
 	target := filepath.Join(t.TempDir(), "fallback.zip")
-	if err := CreateZipContext(context.Background(), src, target); err != nil {
+
+	err = CreateZipContext(context.Background(), src, target)
+	if err != nil {
 		t.Fatalf("CreateZipContext: %v", err)
 	}
 
@@ -702,23 +757,29 @@ func TestCopyFileTo_Missing(t *testing.T) {
 
 func TestCopyFileTo_WriteFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+
+	err := os.WriteFile(path, []byte("data"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := copyFileTo(failingWriter{}, path); !errors.Is(err, errFakeWrite) {
+	err = copyFileTo(failingWriter{}, path)
+	if !errors.Is(err, errFakeWrite) {
 		t.Fatalf("got %v, want errFakeWrite", err)
 	}
 }
+
+var (
+	errTestPrior = errors.New("prior")
+	errTestClose = errors.New("close failed")
+	errTestBoom  = errors.New("boom")
+)
 
 type fakeCloser struct{ err error }
 
 func (c fakeCloser) Close() error { return c.err }
 
 func TestJoinClose(t *testing.T) {
-	errPrior := errors.New("prior")
-	errClose := errors.New("close failed")
-
 	tests := []struct {
 		name     string
 		prior    error
@@ -726,15 +787,18 @@ func TestJoinClose(t *testing.T) {
 		wantNil  bool
 		wantIs   []error
 	}{
-		{name: "both nil", wantNil: true},
-		{name: "prior only", prior: errPrior, wantIs: []error{errPrior}},
-		{name: "close only", closeErr: errClose, wantIs: []error{errClose}},
-		{name: "both", prior: errPrior, closeErr: errClose, wantIs: []error{errPrior, errClose}},
+		{name: "both nil", prior: nil, closeErr: nil, wantNil: true, wantIs: nil},
+		{name: "prior only", prior: errTestPrior, closeErr: nil, wantNil: false, wantIs: []error{errTestPrior}},
+		{name: "close only", prior: nil, closeErr: errTestClose, wantNil: false, wantIs: []error{errTestClose}},
+		{
+			name: "both", prior: errTestPrior, closeErr: errTestClose,
+			wantNil: false, wantIs: []error{errTestPrior, errTestClose},
+		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := joinClose(tc.prior, fakeCloser{err: tc.closeErr}, "thing")
-			if tc.wantNil {
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := joinClose(test.prior, fakeCloser{err: test.closeErr}, "thing")
+			if test.wantNil {
 				if got != nil {
 					t.Fatalf("got %v, want nil", got)
 				}
@@ -742,7 +806,7 @@ func TestJoinClose(t *testing.T) {
 				return
 			}
 
-			for _, want := range tc.wantIs {
+			for _, want := range test.wantIs {
 				if !errors.Is(got, want) {
 					t.Fatalf("got %v, want it to wrap %v", got, want)
 				}
@@ -750,7 +814,8 @@ func TestJoinClose(t *testing.T) {
 		})
 	}
 
-	if got := joinClose(errPrior, fakeCloser{err: nil}, "x"); got.Error() != "prior" {
+	got := joinClose(errTestPrior, fakeCloser{err: nil}, "x")
+	if got.Error() != "prior" {
 		t.Fatalf("clean close should leave the prior error untouched, got %q", got)
 	}
 }
@@ -766,9 +831,99 @@ func TestLogClose(t *testing.T) {
 		t.Fatalf("clean close should not log, got %q", buf.String())
 	}
 
-	logClose(fakeCloser{err: errors.New("boom")}, "noisy")
+	logClose(fakeCloser{err: errTestBoom}, "noisy")
 
 	if !strings.Contains(buf.String(), "close noisy: boom") {
 		t.Fatalf("expected warning, got %q", buf.String())
+	}
+}
+
+func TestRemoveIfExists(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("missing path is fine", func(t *testing.T) {
+		err := removeIfExists(filepath.Join(dir, "absent"))
+		if err != nil {
+			t.Fatalf("got %v, want nil", err)
+		}
+	})
+	t.Run("existing file is removed", func(t *testing.T) {
+		path := filepath.Join(dir, "present")
+
+		err := os.WriteFile(path, []byte("x"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = removeIfExists(path)
+		if err != nil {
+			t.Fatalf("got %v, want nil", err)
+		}
+
+		_, err = os.Lstat(path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("file still there: %v", err)
+		}
+	})
+	t.Run("non-empty directory is an error", func(t *testing.T) {
+		nested := filepath.Join(dir, "full", "child")
+
+		err := os.MkdirAll(nested, 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = removeIfExists(filepath.Dir(nested))
+		if err == nil || !strings.Contains(err.Error(), "remove existing") {
+			t.Fatalf("got %v, want a remove existing error", err)
+		}
+	})
+}
+
+// Re-extracting over an earlier release must replace links that already exist.
+func TestExtractTarGz_ReplacesExistingLinks(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "links.tar.gz")
+	writeTarGz(t, src,
+		[]tar.Header{
+			{Name: "data.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+			{Name: "soft", Typeflag: tar.TypeSymlink, Linkname: "data.txt", Mode: 0o777},
+			{Name: "hard", Typeflag: tar.TypeLink, Linkname: "data.txt", Mode: 0o644},
+		},
+		map[string]string{"data.txt": "v2"},
+	)
+
+	dest := filepath.Join(dir, "out")
+	for range 2 {
+		err := ExtractTarGz(src, dest)
+		if err != nil {
+			t.Fatalf("extract: %v", err)
+		}
+	}
+
+	for _, name := range []string{"soft", "hard"} {
+		got := readTestFile(t, filepath.Join(dest, name))
+		if got != "v2" {
+			t.Fatalf("%s = %q, want v2", name, got)
+		}
+	}
+}
+
+func TestExtractTarEntry_LinkOverNonEmptyDir(t *testing.T) {
+	dir := t.TempDir()
+
+	err := os.MkdirAll(filepath.Join(dir, "taken", "child"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, hdr := range []tar.Header{
+		{Name: "taken", Typeflag: tar.TypeSymlink, Linkname: "x"},
+		{Name: "taken", Typeflag: tar.TypeLink, Linkname: "taken/child"},
+	} {
+		entryErr := extractTarEntry(strings.NewReader(""), &hdr, dir)
+		if entryErr == nil || !strings.Contains(entryErr.Error(), "remove existing") {
+			t.Fatalf("%v: got %v, want a remove existing error", hdr.Typeflag, entryErr)
+		}
 	}
 }
