@@ -398,8 +398,11 @@ func TestEnsureQueueConsumer_CreateRecordsConsumerWithDLQ(t *testing.T) {
 	}
 }
 
+// errQueuesTestPlainFailure is a non-API error: it never carries a CF code.
+var errQueuesTestPlainFailure = errors.New("boom")
+
 func TestIsQueueAlreadyHasConsumer_PlainErrorIsFalse(t *testing.T) {
-	if isQueueAlreadyHasConsumer(errors.New("boom")) { //nolint:err113 // a plain non-API error is the point of this test
+	if isQueueAlreadyHasConsumer(errQueuesTestPlainFailure) {
 		t.Fatal("a non-API error is never a consumer conflict")
 	}
 }
