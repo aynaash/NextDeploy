@@ -800,7 +800,7 @@ func buildDispatchNamespaceBindings(inputs workerBindingInputs) ([]workerBinding
 	for _, dispatch := range inputs.bindings.DispatchNamespaces {
 		namespace := dispatch.Namespace
 		if namespace == "" && dispatch.Ref != "" {
-			namespace = resolveLenientBindingRef(inputs.resolveRef, "dispatch_namespace", dispatch.Ref)
+			namespace = resolveLenientBindingRef(inputs.resolveRef, dispatchNSKind, dispatch.Ref)
 		}
 
 		if namespace == "" {
