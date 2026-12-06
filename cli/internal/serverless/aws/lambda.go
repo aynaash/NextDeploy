@@ -50,6 +50,8 @@ const (
 	lambdaEnvNodeEnv        = "NODE_ENV"
 	lambdaEnvSecretsMode    = "ND_SECRETS_MODE" //nolint:gosec // G101 false positive: an env var name, not a credential
 	lambdaEnvDistributionID = "DISTRIBUTION_ID"
+	// lambdaEnvCustomDomain is the public host bridge.js gives Next.
+	lambdaEnvCustomDomain = "ND_CUSTOM_DOMAIN"
 	// lambdaSecretsModeEnv tells bridge.js that secrets live in env vars.
 	lambdaSecretsModeEnv = "env"
 
@@ -848,6 +850,13 @@ func (p *AWSProvider) mainLambdaConfigFor(
 
 	if revalQueueURL != "" {
 		envVars["ND_REVALIDATION_QUEUE"] = revalQueueURL
+	}
+
+	// bridge.js uses the public domain as Host for Next. Behind CloudFront the
+	// Lambda only sees its own Function URL host, so without this Next builds
+	// absolute URLs (redirects, metadata) on the internal hostname.
+	if appCfg.App.Domain.Name != "" {
+		envVars[lambdaEnvCustomDomain] = appCfg.App.Domain.Name
 	}
 
 	return mainLambdaConfig{

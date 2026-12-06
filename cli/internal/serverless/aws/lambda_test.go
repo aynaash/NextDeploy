@@ -341,6 +341,17 @@ func TestMainLambdaConfigFor(t *testing.T) {
 		t.Error("queue env var must be absent without a queue")
 	}
 
+	if _, ok := cfg.envVars["ND_CUSTOM_DOMAIN"]; ok {
+		t.Error("custom domain env var must be absent without a domain")
+	}
+
+	appCfg.App.Domain.Name = "shop.example.com"
+
+	cfg = prov.mainLambdaConfigFor(appCfg, testFn, "")
+	if cfg.envVars["ND_CUSTOM_DOMAIN"] != "shop.example.com" {
+		t.Errorf("ND_CUSTOM_DOMAIN = %q, want the configured domain", cfg.envVars["ND_CUSTOM_DOMAIN"])
+	}
+
 	appCfg.Serverless.Handler = "custom.handler"
 	appCfg.Serverless.AllowSecretsInEnv = true
 
