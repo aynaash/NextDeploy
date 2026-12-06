@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -65,6 +66,15 @@ type shipOptions struct {
 type shipVPSTarget struct {
 	name string
 	host string
+}
+
+// shipVPSServer is the part of *server.ServerStruct a VPS deploy uses after
+// the connection is open. Tests pass a fake.
+type shipVPSServer interface {
+	GetDeploymentServer() (string, error)
+	ServerHost(name string) (string, error)
+	UploadFile(ctx context.Context, serverName, localPath, remotePath string) error
+	ExecuteCommand(ctx context.Context, serverName, command string, stream io.Writer) (string, error)
 }
 
 // newShipCmd returns a fresh `ship` command. Each call has its own flag
@@ -343,6 +353,16 @@ func (r *shipRun) deployVPS(ctx context.Context, cfg *config.NextDeployConfig, r
 	}
 	defer shipCloseQuietly(r.log, "SSH connections", srv.CloseSSHConnection)
 
+	return r.deployVPSTo(ctx, cfg, result, srv)
+}
+
+// deployVPSTo runs the VPS deploy over an open server connection: resolve the
+// target, check the artifact, upload, activate, and optionally verify.
+func (r *shipRun) deployVPSTo(
+	ctx context.Context, cfg *config.NextDeployConfig, result *buildflow.Result, srv shipVPSServer,
+) error {
+	meta := &result.Payload
+
 	target, err := r.resolveVPSTarget(srv)
 	if err != nil {
 		return err
@@ -420,7 +440,7 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 }
 
 // resolveVPSTarget picks the deployment server and resolves its address.
-func (r *shipRun) resolveVPSTarget(srv *server.ServerStruct) (shipVPSTarget, error) {
+func (r *shipRun) resolveVPSTarget(srv shipVPSServer) (shipVPSTarget, error) {
 	deploymentServer, err := srv.GetDeploymentServer()
 	if err != nil {
 		return shipVPSTarget{name: "", host: ""},
@@ -528,7 +548,7 @@ func shipLogInputs(
 
 // uploadAndActivate uploads the tarball and asks the remote daemon to deploy it.
 func (r *shipRun) uploadAndActivate(
-	ctx context.Context, cfg *config.NextDeployConfig, srv *server.ServerStruct, target shipVPSTarget, tarball string,
+	ctx context.Context, cfg *config.NextDeployConfig, srv shipVPSServer, target shipVPSTarget, tarball string,
 ) error {
 	remotePath := fmt.Sprintf("/opt/nextdeploy/uploads/nextdeploy_%s_%d.tar.gz", cfg.App.Name, time.Now().Unix())
 	r.log.Info("Uploading %s to %s on %s...", tarball, remotePath, target.name)
