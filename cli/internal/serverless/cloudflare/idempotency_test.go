@@ -26,30 +26,30 @@ func TestComputeDeployHash_Deterministic(t *testing.T) {
 	}
 
 	secrets1 := map[string]string{
-		"DATABASE_URL": "postgres://u:p@h/db",
+		"DATABASE_URL": "postgres://db.internal/app",
 		"API_KEY":      "sk-live-xxx",
 	}
 
-	a := computeDeployHash(bytes1, meta1, secrets1)
+	firstHash := computeDeployHash(bytes1, meta1, secrets1)
 
 	// Same secrets, different map iteration order. Go map iteration is
 	// randomized so this isn't a synthetic test — re-running with a fresh
 	// map literally does iterate in different orders.
 	secrets2 := map[string]string{
 		"API_KEY":      "sk-live-xxx",
-		"DATABASE_URL": "postgres://u:p@h/db",
+		"DATABASE_URL": "postgres://db.internal/app",
 	}
-	b := computeDeployHash(bytes1, meta1, secrets2)
+	secondHash := computeDeployHash(bytes1, meta1, secrets2)
 
-	if a != b {
-		t.Fatalf("hash not deterministic across map ordering:\n  a=%s\n  b=%s", a, b)
+	if firstHash != secondHash {
+		t.Fatalf("hash not deterministic across map ordering:\n  a=%s\n  b=%s", firstHash, secondHash)
 	}
 }
 
 func TestVersionMutableAssets(t *testing.T) {
 	input := []packaging.S3Asset{
-		{S3Key: "index.html"},
-		{S3Key: "/nested/page.rsc"},
+		fixesTestAsset("index.html"),
+		fixesTestAsset("/nested/page.rsc"),
 	}
 
 	got := versionMutableAssets(input, "version-hash")
@@ -71,17 +71,19 @@ func TestAssetVersionForAssets(t *testing.T) {
 	index := filepath.Join(dir, "index.html")
 	about := filepath.Join(dir, "about.html")
 
-	if err := os.WriteFile(index, []byte("<h1>Home</h1>"), 0o644); err != nil {
+	err := os.WriteFile(index, []byte("<h1>Home</h1>"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(about, []byte("<h1>About</h1>"), 0o644); err != nil {
+	err = os.WriteFile(about, []byte("<h1>About</h1>"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	assets := []packaging.S3Asset{
-		{LocalPath: index, S3Key: "index.html"},
-		{LocalPath: about, S3Key: "about.html"},
+		{LocalPath: index, S3Key: "index.html", CacheControl: "", ContentType: ""},
+		{LocalPath: about, S3Key: "about.html", CacheControl: "", ContentType: ""},
 	}
 
 	version, err := assetVersionForAssets(assets)
@@ -98,7 +100,8 @@ func TestAssetVersionForAssets(t *testing.T) {
 		t.Fatalf("asset version should be stable regardless of input order: %q, %q", version, reversedVersion)
 	}
 
-	if err := os.WriteFile(index, []byte("<h1>Updated</h1>"), 0o644); err != nil {
+	err = os.WriteFile(index, []byte("<h1>Updated</h1>"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,40 +156,47 @@ func TestComputeDeployHash_DetectsEachInputChange(t *testing.T) {
 // file path. R2 ETag matching depends on this.
 func TestMd5OfFile_StableAcrossPaths(t *testing.T) {
 	dir := t.TempDir()
-	a := filepath.Join(dir, "a.bin")
+	pathA := filepath.Join(dir, "a.bin")
 
-	b := filepath.Join(dir, "subdir", "b.bin")
-	if err := os.MkdirAll(filepath.Dir(b), 0o755); err != nil {
+	pathB := filepath.Join(dir, "subdir", "b.bin")
+
+	err := os.MkdirAll(filepath.Dir(pathB), 0o750)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	content := []byte("the same bytes")
-	if err := os.WriteFile(a, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
 
-	if err := os.WriteFile(b, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	ha, err := md5OfFile(a)
+	err = os.WriteFile(pathA, content, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	hb, err := md5OfFile(b)
+	err = os.WriteFile(pathB, content, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if ha != hb {
-		t.Errorf("identical bytes hashed differently: %s vs %s", ha, hb)
+	hashA, err := md5OfFile(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hashB, err := md5OfFile(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if hashA != hashB {
+		t.Errorf("identical bytes hashed differently: %s vs %s", hashA, hashB)
 	}
 
 	// Sanity: a known-content's md5 matches the documented value.
 	// Empty file → md5("") = d41d8cd98f00b204e9800998ecf8427e.
 	empty := filepath.Join(dir, "empty.bin")
-	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+
+	err = os.WriteFile(empty, nil, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 

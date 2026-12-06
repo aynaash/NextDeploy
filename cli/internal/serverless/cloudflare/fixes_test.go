@@ -47,12 +47,14 @@ func TestRefuseSecretWipe(t *testing.T) {
 	}
 
 	// Superset (keeps all live names) → allowed.
-	if err := refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live, false); err != nil {
+	err = refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live, false)
+	if err != nil {
 		t.Errorf("superset must be allowed, got %v", err)
 	}
 
 	// No live secrets → no-op.
-	if err := refuseSecretWipe(map[string]string{}, nil, false); err != nil {
+	err = refuseSecretWipe(map[string]string{}, nil, false)
+	if err != nil {
 		t.Errorf("no live secrets must be a no-op, got %v", err)
 	}
 }
@@ -107,14 +109,19 @@ func TestPickActiveVersion(t *testing.T) {
 	}
 }
 
+// fixesTestAsset returns a packaged asset with only its S3 key set.
+func fixesTestAsset(key string) packaging.S3Asset {
+	return packaging.S3Asset{LocalPath: "", S3Key: key, CacheControl: "", ContentType: ""}
+}
+
 // D1 — partitionAssets separates immutable hashed chunks from mutable assets.
 func TestPartitionAssets(t *testing.T) {
 	assets := []packaging.S3Asset{
-		{S3Key: "index.html"},
-		{S3Key: "_next/static/chunks/main-abc123.js"},
-		{S3Key: "about.rsc"},
-		{S3Key: "_next/static/css/app-def456.css"},
-		{S3Key: "favicon.ico"},
+		fixesTestAsset("index.html"),
+		fixesTestAsset("_next/static/chunks/main-abc123.js"),
+		fixesTestAsset("about.rsc"),
+		fixesTestAsset("_next/static/css/app-def456.css"),
+		fixesTestAsset("favicon.ico"),
 	}
 
 	immutable, mutable := partitionAssets(assets)
