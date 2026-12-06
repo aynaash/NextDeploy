@@ -8,12 +8,12 @@ import (
 	"github.com/aynaash/nextdeploy/shared/caddy"
 )
 
-// cloudflarePrefixes is caddy.CloudflareProxyRanges parsed once. ViaCloudflare
+// cloudflarePrefixes is caddy.CloudflareProxyRanges() parsed once. ViaCloudflare
 // runs several times per log line, so re-parsing the CIDRs on every call
 // would put ~20 ParsePrefix calls on the hot path of a multi-million-line scan.
 //
 //nolint:gochecknoglobals // read-only cache of parsed constant data, built once at init.
-var cloudflarePrefixes = parsePrefixes(caddy.CloudflareProxyRanges)
+var cloudflarePrefixes = parsePrefixes(caddy.CloudflareProxyRanges())
 
 // parsePrefixes parses CIDR strings, skipping any that are malformed.
 func parsePrefixes(cidrs []string) []netip.Prefix {

@@ -22,6 +22,29 @@ func TestGlobalOptionsTrustsOnlyCloudflare(t *testing.T) {
 	}
 }
 
+func TestCloudflareProxyRangesReturnsAFreshCopy(t *testing.T) {
+	t.Parallel()
+
+	first := CloudflareProxyRanges()
+	if len(first) == 0 {
+		t.Fatal("CloudflareProxyRanges returned no ranges")
+	}
+
+	want := first[0]
+	first[0] = "0.0.0.0/0"
+	_ = append(first[:1], "10.0.0.0/8")
+
+	second := CloudflareProxyRanges()
+	if second[0] != want || len(second) != len(first) {
+		t.Fatalf("mutating one result leaked into the next call: got %q (len %d), want %q (len %d)",
+			second[0], len(second), want, len(first))
+	}
+
+	if strings.Contains(GlobalOptions(), "0.0.0.0/0") {
+		t.Fatal("a caller's mutation widened the trusted proxy set in GlobalOptions")
+	}
+}
+
 func TestUpgradeGlobalOptions(t *testing.T) {
 	t.Parallel()
 
