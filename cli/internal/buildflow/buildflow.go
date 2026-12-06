@@ -527,7 +527,8 @@ func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (str
 
 	log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, releaseDir, payload.DistDir)
 
-	err := releasepack.CopyDir(filepath.Join(payload.DistDir, "static"), filepath.Join(releaseDir, payload.DistDir, "static"))
+	err := releasepack.CopyDir(filepath.Join(payload.DistDir, "static"),
+		filepath.Join(releaseDir, payload.DistDir, "static"))
 	if err != nil {
 		return "", fmt.Errorf("copy %s/static/: %w", payload.DistDir, err)
 	}
