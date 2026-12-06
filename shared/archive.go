@@ -29,6 +29,7 @@ var (
 	errEntryEscapes    = errors.New("archive entry escapes destination")
 	errLinkEscapes     = errors.New("escapes destination")
 	errNotDirectory    = errors.New("is not a directory")
+	errThroughSymlink  = errors.New("archive entry path goes through a symlink")
 )
 
 // joinClose closes closer and folds a close failure into err. Use it in a
@@ -75,6 +76,44 @@ func joinWithin(root, name string) (string, bool) {
 	joined := filepath.Join(root, name)
 
 	return joined, withinDir(root, joined)
+}
+
+// ensureNoSymlinkBelow fails if any existing component of path below root is
+// a symlink. The lexical checks (joinWithin, withinDir) assume the path on
+// disk means what it says; a symlink an earlier entry created breaks that.
+// For example "a -> ." then "a/q/evil -> ../.." looks inside root on paper,
+// yet lands one level above it. Archives NextDeploy builds never put entries
+// under a symlink (directory walkers don't descend into links).
+func ensureNoSymlinkBelow(root, path string) error {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return fmt.Errorf("relate %s to %s: %w", path, root, err)
+	}
+
+	if rel == "." {
+		return nil
+	}
+
+	current := root
+
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+
+		info, statErr := os.Lstat(current)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return nil
+		}
+
+		if statErr != nil {
+			return fmt.Errorf("inspect %s: %w", current, statErr)
+		}
+
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", errThroughSymlink, current)
+		}
+	}
+
+	return nil
 }
 
 // isMacMetadata reports whether name is a macOS AppleDouble metadata file or a
@@ -137,30 +176,46 @@ func extractTarEntries(reader *tar.Reader, destAbs string) error {
 	}
 }
 
-// extractTarEntry validates a single header and writes it under destAbs.
-// body is the reader positioned at the entry's content.
-func extractTarEntry(body io.Reader, hdr *tar.Header, destAbs string) error {
+// tarEntryTarget validates hdr's name and returns where it extracts to under
+// destAbs. skip is true for entries extraction ignores (macOS metadata).
+func tarEntryTarget(hdr *tar.Header, destAbs string) (target string, skip bool, err error) {
 	// Reject absolute paths. Do NOT do a naive strings.Contains(name, "..")
 	// here: Next.js catch-all route directories like "[...slug]" legitimately
 	// contain "..", and a substring check false-rejects them. Real traversal
 	// is caught by joinWithin below, which joins+cleans the path (resolving any
 	// genuine ".." segments) and verifies the result stays inside destAbs.
 	if filepath.IsAbs(hdr.Name) {
-		return fmt.Errorf("%w: %q", errUnsafeEntryPath, hdr.Name)
+		return "", false, fmt.Errorf("%w: %q", errUnsafeEntryPath, hdr.Name)
 	}
 
 	if isMacMetadata(hdr.Name) {
-		return nil
+		return "", true, nil
 	}
 
 	target, ok := joinWithin(destAbs, hdr.Name)
 	if !ok {
-		return fmt.Errorf("%w: %q", errEntryEscapes, hdr.Name)
+		return "", false, fmt.Errorf("%w: %q", errEntryEscapes, hdr.Name)
+	}
+
+	err = ensureNoSymlinkBelow(destAbs, filepath.Dir(target))
+	if err != nil {
+		return "", false, fmt.Errorf("entry %q: %w", hdr.Name, err)
+	}
+
+	return target, false, nil
+}
+
+// extractTarEntry writes one validated entry under destAbs.
+// body is the reader positioned at the entry's content.
+func extractTarEntry(body io.Reader, hdr *tar.Header, destAbs string) error {
+	target, skip, err := tarEntryTarget(hdr, destAbs)
+	if err != nil || skip {
+		return err
 	}
 
 	switch hdr.Typeflag {
 	case tar.TypeDir:
-		err := os.MkdirAll(target, archiveDirPerm)
+		err = os.MkdirAll(target, archiveDirPerm)
 		if err != nil {
 			return fmt.Errorf("mkdir %s: %w", target, err)
 		}
@@ -195,6 +250,15 @@ func writeTarFile(body io.Reader, hdr *tar.Header, target string) error {
 	err := os.MkdirAll(filepath.Dir(target), archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir parent of %s: %w", target, err)
+	}
+
+	// A symlink already at target is replaced, never written through.
+	info, err := os.Lstat(target)
+	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		err = removeIfExists(target)
+		if err != nil {
+			return err
+		}
 	}
 	// #nosec G304 — target is validated to be within destAbs by the caller.
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, tarFileMode(hdr))
@@ -270,7 +334,12 @@ func writeTarHardlink(hdr *tar.Header, destAbs, target string) error {
 		return fmt.Errorf("hardlink %q -> %q %w", hdr.Name, hdr.Linkname, errLinkEscapes)
 	}
 
-	err := os.MkdirAll(filepath.Dir(target), archiveDirPerm)
+	err := ensureNoSymlinkBelow(destAbs, linkTarget)
+	if err != nil {
+		return fmt.Errorf("hardlink %q -> %q: %w", hdr.Name, hdr.Linkname, err)
+	}
+
+	err = os.MkdirAll(filepath.Dir(target), archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir parent of hardlink %s: %w", target, err)
 	}
