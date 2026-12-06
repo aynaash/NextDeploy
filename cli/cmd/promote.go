@@ -24,7 +24,7 @@ func newPromoteCmd() *cobra.Command {
 		Long: "Shifts 100% of traffic to the canary version deployed with " +
 			"`nextdeploy ship --canary <pct>` and purges the configured edge cache.",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runPromote(environment)
+			return runPromote(environment, defaultRemoteCommandDeps())
 		},
 	}
 
@@ -33,7 +33,7 @@ func newPromoteCmd() *cobra.Command {
 	return cmd
 }
 
-func runPromote(environment string) error {
+func runPromote(environment string, deps remoteCommandDeps) error {
 	log := shared.PackageLogger("promote", "🚀 PROMOTE")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,7 +59,7 @@ func runPromote(environment string) error {
 		return exitWith(1)
 	}
 
-	provider := serverless.NewCloudflareProvider()
+	provider := deps.newCloudflare()
 
 	err = provider.Initialize(ctx, cfg)
 	if err != nil {

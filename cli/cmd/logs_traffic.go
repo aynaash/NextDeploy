@@ -111,8 +111,8 @@ func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags) error {
 		return exitWith(1)
 	}
 
-	er := applyEnvironmentOverride(cfg, flags.environment)
-	if er != nil {
+	err = applyEnvironmentOverride(cfg, flags.environment)
+	if err != nil {
 		log.Error("%v", err)
 
 		return exitWith(1)
@@ -173,7 +173,7 @@ func logsTrafficRun(ctx context.Context, log *shared.Logger, remote string, flag
 		// The server formats live lines (or NDJSON with --json); stream as-is.
 		_, followErr := srv.ExecuteCommand(ctx, target, remote, os.Stdout)
 		if followErr != nil && ctx.Err() == nil {
-			explainTrafficError(log, err)
+			explainTrafficError(log, followErr)
 
 			return exitWith(1)
 		}

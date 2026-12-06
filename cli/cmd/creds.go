@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -186,7 +185,7 @@ func newCredsSetCmd() *cobra.Command {
 		Short: "Store credentials for a provider or VPS server (interactive)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return runCredsSet(providerFlag, serverFlag, args)
+			return runCredsSet(providerFlag, serverFlag, args, promptCredential)
 		},
 	}
 	credsAddTargetFlags(cmd, &providerFlag, &serverFlag)
@@ -194,7 +193,11 @@ func newCredsSetCmd() *cobra.Command {
 	return cmd
 }
 
-func runCredsSet(providerFlag, serverFlag string, args []string) error {
+// credsPromptFunc asks for one credential field and returns the trimmed
+// answer. promptCredential is the interactive implementation; tests pass fakes.
+type credsPromptFunc func(field credField, label string) (string, error)
+
+func runCredsSet(providerFlag, serverFlag string, args []string, ask credsPromptFunc) error {
 	log := credsLogger()
 
 	provider, storeKey, err := resolveCredsTarget(providerFlag, serverFlag, args)
@@ -206,11 +209,9 @@ func runCredsSet(providerFlag, serverFlag string, args []string) error {
 
 	schema := credsSchema(provider)
 
-	existing, _ := credstore.Load(storeKey)
-	fields := map[string]string{}
-	maps.Copy(fields, existing)
+	fields := credsLoadExisting(log, storeKey)
 
-	err = credsAskFields(log, schema, fields)
+	err = credsAskFields(log, schema, fields, ask)
 	if err != nil {
 		return err
 	}
@@ -227,16 +228,37 @@ func runCredsSet(providerFlag, serverFlag string, args []string) error {
 	return nil
 }
 
+// credsLoadExisting returns a copy of the fields already stored under
+// storeKey, so `creds set` can keep values the user leaves blank. A missing
+// entry starts empty; an unreadable one also starts empty (it is about to be
+// overwritten) but is reported, so a corrupt store doesn't vanish silently.
+func credsLoadExisting(log *shared.Logger, storeKey string) map[string]string {
+	fields := map[string]string{}
+
+	existing, err := credstore.Load(storeKey)
+	if err != nil {
+		if !errors.Is(err, credstore.ErrNotFound) {
+			log.Warn("could not read stored credentials for %q, starting fresh: %v", storeKey, err)
+		}
+
+		return fields
+	}
+
+	maps.Copy(fields, existing)
+
+	return fields
+}
+
 // credsAskFields prompts for every field in schema and writes the answers
 // into fields. A blank answer keeps the stored value.
-func credsAskFields(log *shared.Logger, schema []credField, fields map[string]string) error {
+func credsAskFields(log *shared.Logger, schema []credField, fields map[string]string, ask credsPromptFunc) error {
 	for _, field := range schema {
 		label := field.Label
 		if fields[field.Key] != "" {
 			label += " (leave blank to keep existing)"
 		}
 
-		val, err := promptCredential(field, label)
+		val, err := ask(field, label)
 		if err != nil {
 			log.Error("input error: %v", err)
 
@@ -361,10 +383,6 @@ func promptCredential(field credField, label string) (string, error) {
 
 	err := survey.AskOne(prompt, &ans)
 	if err != nil {
-		if errors.Is(err, os.ErrClosed) || err.Error() == "interrupt" {
-			return "", fmt.Errorf("prompt %q: %w", field.Key, err)
-		}
-
 		return "", fmt.Errorf("prompt %q: %w", field.Key, err)
 	}
 

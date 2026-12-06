@@ -3,7 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
-	_ "embed"
+	_ "embed" // //go:embed below loads the Ansible playbook into preparePlaybookYAML.
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +25,10 @@ import (
 	"github.com/aynaash/nextdeploy/shared/palette"
 )
 
+// preparePlaybookYAML is the Ansible playbook `prepare` runs on the server.
+// It is embedded at build time so the binary needs no files next to it.
+//
+//go:embed ansible/playbooks/prepare.yml
 var preparePlaybookYAML string
 
 const (
