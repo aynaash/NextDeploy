@@ -1,4 +1,4 @@
-// Package server handles vps deployemtn and connections.
+// Package server handles VPS deployment and SSH connections.
 package server
 
 import (
@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,7 +28,44 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
+//nolint:gochecknoglobals // package logger; PackageLogger registers the package, so it must be created exactly once.
 var serverlogger = shared.PackageLogger("Server", "🅱)SERVERLOGGER")
+
+const (
+	defaultSSHPort         = 22
+	sshDialTimeout         = 15 * time.Second
+	sshKeyExchange         = "curve25519-sha256@libssh.org"
+	sshCipher              = "chacha20-poly1305@openssh.com"
+	sshDirPerm             = 0o700
+	knownHostsPerm         = 0o600
+	maxHostnameLen         = 253
+	maxHostnameLabelLen    = 63
+	uploadProgressInterval = 5 * time.Second
+	percentScale           = 100
+	keyscanBinary          = "ssh-keyscan"
+	strictHostKeyEnv       = "NEXTDEPLOY_STRICT_HOST_KEY"
+
+	// stderrTailLimit caps the retained stderr per command. A streaming command
+	// (`logs -f`) can emit stderr for hours, so keep only the tail — the failure
+	// message is at the end, and an unbounded buffer would be a leak.
+	stderrTailLimit = 8 << 10
+)
+
+var (
+	errNoServersLoaded       = errors.New("the server configuration is not loaded or no servers configured")
+	errNoServers             = errors.New("no servers configured")
+	errNoConfigLoaded        = errors.New("no configuration loaded")
+	errConfigNotLoaded       = errors.New("configuration not loaded")
+	errNotInConfig           = errors.New("not found in nextdeploy.yml")
+	errServerNotConnected    = errors.New("not found")
+	errServerConfigMissing   = errors.New("server configuration not found")
+	errInvalidHost           = errors.New("invalid IP address or hostname")
+	errNoHostKey             = errors.New("no host key returned")
+	errNoKeyPath             = errors.New("no SSH key path provided")
+	errUnpinnedHostKey       = errors.New("strict host-key checking rejected an unpinned key")
+	errSomeConnectionsFailed = errors.New("failed to connect to some servers")
+	errCloseConnections      = errors.New("errors while closing connections")
+)
 
 type ServerStruct struct {
 	config     *config.NextDeployConfig
@@ -43,28 +84,30 @@ type SSHClient struct {
 type ServerOption func(*ServerStruct) error
 
 func New(opts ...ServerOption) (*ServerStruct, error) {
-	s := &ServerStruct{
+	serverStruct := &ServerStruct{
+		config:     nil,
 		sshClients: make(map[string]*SSHClient),
+		mu:         sync.RWMutex{},
 	}
 
 	for _, opt := range opts {
-		err := opt(s)
+		err := opt(serverStruct)
 		if err != nil {
 			return nil, fmt.Errorf("failed to apply option: %w", err)
 		}
 	}
 
-	return s, nil
+	return serverStruct, nil
 }
 
 func WithConfig() ServerOption {
-	return func(s *ServerStruct) error {
+	return func(serverStruct *ServerStruct) error {
 		cfg, err := config.Load()
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %w", err)
 		}
 
-		s.config = cfg
+		serverStruct.config = cfg
 
 		serverlogger.Info("Configuration loaded successfully")
 
@@ -73,7 +116,7 @@ func WithConfig() ServerOption {
 }
 
 func WithDaemon() ServerOption {
-	return func(s *ServerStruct) error {
+	return func(_ *ServerStruct) error {
 		serverlogger.Debug("Writing NextDeploy Agent connection here")
 
 		return nil
@@ -81,73 +124,108 @@ func WithDaemon() ServerOption {
 }
 
 func WithSSH() ServerOption {
-	return func(s *ServerStruct) error {
-		if s.config == nil || len(s.config.Servers) == 0 {
-			return errors.New("the server configuration is not loaded or no servers configured")
+	return func(serverStruct *ServerStruct) error {
+		if serverStruct.config == nil || len(serverStruct.config.Servers) == 0 {
+			return errNoServersLoaded
 		}
 
-		err := config.ValidateServers(s.config.Servers)
+		err := config.ValidateServers(serverStruct.config.Servers)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid server configuration: %w", err)
 		}
 
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		serverlogger.Info("The config.Servers value at with withssh function is :%v", serverStruct.config.Servers)
 
-		var wg sync.WaitGroup
+		clients, errs := connectAll(serverStruct.config.Servers)
 
-		errChan := make(chan error, len(s.config.Servers))
-		serverlogger.Info("The config.Servers value at with withssh function is :%v", s.config.Servers)
-
-		for _, serverCfg := range s.config.Servers {
-			wg.Add(1)
-			go func(cfg config.ServerConfig) {
-				defer wg.Done()
-
-				client, err := connectSSH(cfg)
-				if err != nil {
-					errChan <- fmt.Errorf("server %s: %w", cfg.Name, err)
-
-					return
-				}
-
-				s.sshClients[cfg.Name] = client
-				serverlogger.Info("Successfully connected to server %s (%s)", cfg.Name, cfg.Host)
-			}(serverCfg)
-		}
-
-		wg.Wait()
-		close(errChan)
-
-		var errs []error
-		for err := range errChan {
-			errs = append(errs, err)
-		}
+		serverStruct.mu.Lock()
+		maps.Copy(serverStruct.sshClients, clients)
+		serverStruct.mu.Unlock()
 
 		if len(errs) > 0 {
 			serverlogger.Debug("errs look like this %s:", errs)
 
-			return fmt.Errorf("failed to connect to some servers: %v", errs)
+			return fmt.Errorf("%w: %w", errSomeConnectionsFailed, errors.Join(errs...))
 		}
 
 		return nil
 	}
 }
 
+// connectResult is the outcome of dialing one configured server.
+type connectResult struct {
+	client *SSHClient
+	err    error
+	name   string
+}
+
+// connectAll dials every server concurrently. It returns the clients that
+// connected, keyed by server name, plus one error per server that did not.
+// Goroutines only send on a channel; the map is built by the caller's
+// goroutine, so concurrent dials never write to a shared map.
+func connectAll(servers []config.ServerConfig) (map[string]*SSHClient, []error) {
+	results := make(chan connectResult, len(servers))
+
+	var connectWG sync.WaitGroup
+
+	for i := range servers {
+		cfg := &servers[i]
+
+		connectWG.Go(func() {
+			client, err := connectSSH(cfg)
+			if err != nil {
+				results <- connectResult{client: nil, err: fmt.Errorf("server %s: %w", cfg.Name, err), name: cfg.Name}
+
+				return
+			}
+
+			serverlogger.Info("Successfully connected to server %s (%s)", cfg.Name, cfg.Host)
+
+			results <- connectResult{client: client, err: nil, name: cfg.Name}
+		})
+	}
+
+	connectWG.Wait()
+	close(results)
+
+	clients := make(map[string]*SSHClient, len(servers))
+
+	var errs []error
+
+	for res := range results {
+		if res.err != nil {
+			errs = append(errs, res.err)
+
+			continue
+		}
+
+		clients[res.name] = res.client
+	}
+
+	return clients, errs
+}
+
 func (s *ServerStruct) GetDeploymentServer() (string, error) {
 	if s.config == nil || len(s.config.Servers) == 0 {
-		return "", errors.New("no servers configured")
+		return "", errNoServers
 	}
 
-	first := s.config.Servers[0]
-	if err := config.ValidateServerConfig(first); err != nil {
-		return "", err
+	first := &s.config.Servers[0]
+
+	err := config.ValidateServerConfig(*first)
+	if err != nil {
+		return "", fmt.Errorf("invalid deployment server: %w", err)
 	}
 
-	_, err := connectSSH(first)
+	client, err := connectSSH(first)
 	if err != nil {
 		return "", fmt.Errorf("failed to connect to deployment server %s (%s): %w",
 			first.Name, first.Host, err)
+	}
+
+	// The connection is only a reachability probe; close it rather than leak it.
+	for _, closeErr := range client.closeConnections(first.Name) {
+		serverlogger.Debug("closing probe connection: %v", closeErr)
 	}
 
 	return first.Name, nil
@@ -163,49 +241,69 @@ func (s *ServerStruct) GetDeploymentServer() (string, error) {
 // instructing operators to point their domain at the string "production".
 func (s *ServerStruct) ServerHost(name string) (string, error) {
 	if s.config == nil {
-		return "", errors.New("no configuration loaded")
+		return "", errNoConfigLoaded
 	}
 
-	for _, srv := range s.config.Servers {
+	for i := range s.config.Servers {
+		srv := &s.config.Servers[i]
 		if srv.Name != name {
 			continue
 		}
 
-		err := config.ValidateServerConfig(srv)
+		err := config.ValidateServerConfig(*srv)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("invalid server %q: %w", name, err)
 		}
 
 		return srv.Host, nil
 	}
 
-	return "", fmt.Errorf("server %q not found in nextdeploy.yml", name)
+	return "", fmt.Errorf("server %q %w", name, errNotInConfig)
 }
 
-func AddHostToKnownHosts(ip, knownHostsPath string) error {
-	if net.ParseIP(ip) == nil && !isValidHostname(ip) {
-		return fmt.Errorf("invalid IP address or hostname: %s", ip)
+// AddHostToKnownHosts scans the host's public keys with ssh-keyscan and
+// appends them to knownHostsPath (~/.ssh/known_hosts when empty).
+func AddHostToKnownHosts(ctx context.Context, host, knownHostsPath string) error {
+	return pinScannedHostKeys(ctx, host, knownHostsPath, runKeyscan)
+}
+
+// keyscanFunc returns ssh-keyscan style output for host.
+type keyscanFunc func(ctx context.Context, host string) (string, error)
+
+// pinScannedHostKeys validates host, scans it with keyscan and appends the
+// result to knownHostsPath.
+func pinScannedHostKeys(ctx context.Context, host, knownHostsPath string, keyscan keyscanFunc) error {
+	if net.ParseIP(host) == nil && !isValidHostname(host) {
+		return fmt.Errorf("%w: %s", errInvalidHost, host)
 	}
 
-	if knownHostsPath == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
-
-		knownHostsPath = filepath.Join(home, ".ssh", "known_hosts")
+	resolvedPath, err := resolveKnownHostsPath(knownHostsPath)
+	if err != nil {
+		return err
 	}
 
-	sshDir := filepath.Dir(knownHostsPath)
-	if _, err := os.Stat(sshDir); os.IsNotExist(err) {
-		err := os.Mkdir(sshDir, 0o700)
-		if err != nil {
-			return fmt.Errorf("failed to create .ssh directory: %w", err)
-		}
+	err = ensureDir(filepath.Dir(resolvedPath))
+	if err != nil {
+		return err
 	}
 
-	// #nosec G204
-	cmd := exec.Command("ssh-keyscan", ip)
+	out, err := keyscan(ctx, host)
+	if err != nil {
+		return err
+	}
+
+	hostKey := strings.TrimSpace(out)
+	if hostKey == "" {
+		return fmt.Errorf("%w for %s", errNoHostKey, host)
+	}
+
+	return appendLine(resolvedPath, hostKey)
+}
+
+// runKeyscan runs ssh-keyscan against host and returns its stdout.
+func runKeyscan(ctx context.Context, host string) (string, error) {
+	// #nosec G204 -- host passed isValidHostname/ParseIP, which reject a leading '-'.
+	cmd := exec.CommandContext(ctx, keyscanBinary, host)
 
 	var out bytes.Buffer
 
@@ -213,22 +311,65 @@ func AddHostToKnownHosts(ip, knownHostsPath string) error {
 
 	err := cmd.Run()
 	if err != nil {
-		return fmt.Errorf("ssh-keyscan failed: %w", err)
+		return "", fmt.Errorf("ssh-keyscan failed: %w", err)
 	}
 
-	hostKey := strings.TrimSpace(out.String())
-	if hostKey == "" {
-		return fmt.Errorf("no host key returned for %s", ip)
+	return out.String(), nil
+}
+
+// resolveKnownHostsPath returns knownHostsPath, or ~/.ssh/known_hosts if empty.
+func resolveKnownHostsPath(knownHostsPath string) (string, error) {
+	if knownHostsPath != "" {
+		return knownHostsPath, nil
 	}
 
-	// #nosec G304
-	f, err := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	return defaultKnownHostsPath()
+}
+
+// defaultKnownHostsPath returns ~/.ssh/known_hosts for the current user.
+func defaultKnownHostsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to get home directory: %w", err)
+	}
+
+	return filepath.Join(home, ".ssh", "known_hosts"), nil
+}
+
+// ensureDir creates dir (mode 0700, no parents) when it does not exist yet.
+func ensureDir(dir string) error {
+	_, err := os.Stat(dir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	err = os.Mkdir(dir, sshDirPerm)
+	if err != nil {
+		return fmt.Errorf("failed to create .ssh directory: %w", err)
+	}
+
+	return nil
+}
+
+// appendLine appends line plus a newline to a known_hosts file, creating it
+// with mode 0600 when missing. A failed Close is reported, since the write
+// may not have reached the disk.
+func appendLine(filePath, line string) (err error) {
+	// #nosec G304 -- known_hosts path chosen by the operator or derived from $HOME.
+	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, knownHostsPerm)
 	if err != nil {
 		return fmt.Errorf("failed to open known_hosts file: %w", err)
 	}
-	defer f.Close()
 
-	if _, err := f.WriteString(hostKey + "\n"); err != nil {
+	defer func() {
+		closeErr := file.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to close known_hosts file: %w", closeErr))
+		}
+	}()
+
+	_, err = file.WriteString(line + "\n")
+	if err != nil {
 		return fmt.Errorf("failed to write to known_hosts file: %w", err)
 	}
 
@@ -236,12 +377,17 @@ func AddHostToKnownHosts(ip, knownHostsPath string) error {
 }
 
 func isValidHostname(hostname string) bool {
-	if len(hostname) > 253 {
+	if hostname == "" || len(hostname) > maxHostnameLen {
+		return false
+	}
+
+	// A leading '-' would be parsed as an option by ssh-keyscan.
+	if strings.HasPrefix(hostname, "-") {
 		return false
 	}
 
 	for part := range strings.SplitSeq(hostname, ".") {
-		if len(part) > 63 {
+		if len(part) > maxHostnameLabelLen {
 			return false
 		}
 	}
@@ -249,13 +395,10 @@ func isValidHostname(hostname string) bool {
 	return true
 }
 
-func connectSSH(cfg config.ServerConfig) (*SSHClient, error) {
-	if err := config.ValidateServerConfig(cfg); err != nil {
-		return nil, err
-	}
-
-	if cfg.Port == 0 {
-		cfg.Port = 22
+func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
+	err := config.ValidateServerConfig(*cfg)
+	if err != nil {
+		return nil, fmt.Errorf("invalid server config: %w", err)
 	}
 
 	authMethods, err := getAuthMethods(cfg)
@@ -268,33 +411,16 @@ func connectSSH(cfg config.ServerConfig) (*SSHClient, error) {
 		return nil, err
 	}
 
-	sshConfig := &ssh.ClientConfig{
-		User:            cfg.Username,
-		Auth:            authMethods,
-		HostKeyCallback: hostKeyCallback,
-		Timeout:         15 * time.Second,
-		Config: ssh.Config{
-			KeyExchanges: []string{"curve25519-sha256@libssh.org"},
-			Ciphers:      []string{"chacha20-poly1305@openssh.com"},
-		},
-	}
+	sshConfig := newClientConfig(cfg.Username, authMethods, hostKeyCallback)
 
-	if len(authMethods) == 0 {
-		sshConfig.Auth = []ssh.AuthMethod{authMethods[0]}
-	}
-
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-
-	client, err := ssh.Dial("tcp", addr, sshConfig)
+	client, err := ssh.Dial("tcp", sshAddr(cfg), sshConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial: %w", err)
 	}
 
 	sftpClient, err := sftp.NewClient(client)
 	if err != nil {
-		_ = client.Close()
-
-		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to create SFTP client: %w", err), client.Close())
 	}
 
 	return &SSHClient{
@@ -302,61 +428,105 @@ func connectSSH(cfg config.ServerConfig) (*SSHClient, error) {
 		Config:     sshConfig,
 		SFTPClient: sftpClient,
 		LastUsed:   time.Now(),
+		mu:         sync.Mutex{},
 	}, nil
 }
 
-func getAuthMethods(cfg config.ServerConfig) ([]ssh.AuthMethod, error) {
-	var authMethods []ssh.AuthMethod
+// sshAddr returns host:port for cfg, defaulting the port to 22. JoinHostPort
+// brackets IPv6 literals, which a plain "%s:%d" would not.
+func sshAddr(cfg *config.ServerConfig) string {
+	port := cfg.Port
+	if port == 0 {
+		port = defaultSSHPort
+	}
 
+	return net.JoinHostPort(cfg.Host, strconv.Itoa(port))
+}
+
+// newClientConfig builds the hardened SSH client configuration.
+func newClientConfig(user string, auth []ssh.AuthMethod, hostKeyCallback ssh.HostKeyCallback) *ssh.ClientConfig {
+	return &ssh.ClientConfig{
+		User:            user,
+		Auth:            auth,
+		HostKeyCallback: hostKeyCallback,
+		Timeout:         sshDialTimeout,
+		Config: ssh.Config{
+			KeyExchanges: []string{sshKeyExchange},
+			Ciphers:      []string{sshCipher},
+		},
+	}
+}
+
+func getAuthMethods(cfg *config.ServerConfig) ([]ssh.AuthMethod, error) {
 	if cfg.KeyPath == "" {
-		return nil, fmt.Errorf("no SSH key path provided for server %s", cfg.Name)
+		return nil, fmt.Errorf("%w for server %s", errNoKeyPath, cfg.Name)
 	}
 
-	expandedPath := cfg.KeyPath
-	if strings.HasPrefix(expandedPath, "~") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get user home directory: %w", err)
-		}
-
-		expandedPath = filepath.Join(home, expandedPath[1:])
+	expandedPath, err := expandKeyPath(cfg.KeyPath)
+	if err != nil {
+		return nil, err
 	}
-
-	expandedPath = os.ExpandEnv(expandedPath)
 
 	serverlogger.Debug("Key path resolution: %s -> %s", cfg.KeyPath, expandedPath)
 
-	// #nosec G304
+	// #nosec G304 -- key path comes from the operator's own nextdeploy.yml.
 	key, err := os.ReadFile(expandedPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read SSH key file %s (resolved to %s): %w",
 			cfg.KeyPath, expandedPath, err)
 	}
 
-	signer, err := ssh.ParsePrivateKey(key)
+	signer, err := parseSigner(key, cfg.KeyPassphrase)
 	if err != nil {
-		passphraseMissingError := &ssh.PassphraseMissingError{}
-		if errors.As(err, &passphraseMissingError) {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(cfg.KeyPassphrase))
-			if err != nil {
-				return nil, fmt.Errorf("failed to parse SSH private key with passphrase: %w", err)
-			}
-		} else {
-			return nil, fmt.Errorf("failed to parse SSH private key: %w", err)
-		}
+		return nil, err
 	}
 
-	authMethods = append(authMethods, ssh.PublicKeys(signer))
+	authMethods := []ssh.AuthMethod{ssh.PublicKeys(signer)}
 
 	if cfg.Password != "" {
 		authMethods = append(authMethods, ssh.Password(cfg.Password))
 	}
 
-	if len(authMethods) == 0 {
-		return nil, fmt.Errorf("no authentication methods provided for server %s", cfg.Name)
+	return authMethods, nil
+}
+
+// expandKeyPath expands a leading "~" to the home directory and then any
+// $VAR references.
+func expandKeyPath(keyPath string) (string, error) {
+	expanded := keyPath
+	if strings.HasPrefix(expanded, "~") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("failed to get user home directory: %w", err)
+		}
+
+		expanded = filepath.Join(home, expanded[1:])
 	}
 
-	return authMethods, nil
+	return os.ExpandEnv(expanded), nil
+}
+
+// parseSigner parses a private key, retrying with passphrase when the key is
+// encrypted.
+//
+//nolint:ireturn // ssh.ParsePrivateKey itself returns the ssh.Signer interface; there is no concrete type to return.
+func parseSigner(key []byte, passphrase string) (ssh.Signer, error) {
+	signer, err := ssh.ParsePrivateKey(key)
+	if err == nil {
+		return signer, nil
+	}
+
+	_, missing := errors.AsType[*ssh.PassphraseMissingError](err)
+	if !missing {
+		return nil, fmt.Errorf("failed to parse SSH private key: %w", err)
+	}
+
+	signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(passphrase))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse SSH private key with passphrase: %w", err)
+	}
+
+	return signer, nil
 }
 
 // isTruthyEnv reports whether an env-var value means "on". Accepts the usual
@@ -371,28 +541,9 @@ func isTruthyEnv(v string) bool {
 }
 
 func getHostKeyCallback() (ssh.HostKeyCallback, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user home directory: %w", err)
-	}
-
-	knownHostsPath := filepath.Join(home, ".ssh", "known_hosts")
-
-	err = os.MkdirAll(filepath.Dir(knownHostsPath), 0o700)
+	knownHostsPath, err := defaultKnownHostsPath()
 	if err != nil {
 		return nil, err
-	}
-	// #nosec G304
-	f, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-
-	_ = f.Close()
-
-	initialCallback, err := knownhosts.New(knownHostsPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create known hosts callback: %w", err)
 	}
 
 	// Strict mode (NEXTDEPLOY_STRICT_HOST_KEY truthy) disables trust-on-first-use
@@ -400,59 +551,112 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 	// fresh every run, so *every* connection is a first connection and blind TOFU
 	// means host verification effectively never happens. Off by default to keep
 	// interactive first deploys ergonomic.
-	strict := isTruthyEnv(os.Getenv("NEXTDEPLOY_STRICT_HOST_KEY"))
+	onUnknown := trustOnFirstUse(knownHostsPath)
+	if isTruthyEnv(os.Getenv(strictHostKeyEnv)) {
+		onUnknown = refuseUnpinnedHost
+	}
+
+	return hostKeyCallbackFor(knownHostsPath, onUnknown)
+}
+
+// unknownHostFunc decides what to do with a host that has no known_hosts entry.
+type unknownHostFunc func(hostname string, key ssh.PublicKey) error
+
+// hostKeyCallbackFor verifies host keys against knownHostsPath. Hosts with no
+// entry at all are handed to onUnknown; a mismatched key is always refused.
+func hostKeyCallbackFor(knownHostsPath string, onUnknown unknownHostFunc) (ssh.HostKeyCallback, error) {
+	err := ensureKnownHostsFile(knownHostsPath)
+	if err != nil {
+		return nil, err
+	}
+
+	pinned, err := knownhosts.New(knownHostsPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create known hosts callback: %w", err)
+	}
 
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		err := initialCallback(hostname, remote, key)
-		if err != nil {
-			var keyErr *knownhosts.KeyError
-			if errors.As(err, &keyErr) && len(keyErr.Want) == 0 {
-				// Unknown host (no entry in known_hosts).
-				fingerprint := ssh.FingerprintSHA256(key)
-				if strict {
-					serverlogger.Error("Refusing to connect to unknown host %s (%s): strict host-key checking is on and the key is not pinned in known_hosts.", hostname, fingerprint)
-
-					return fmt.Errorf("unknown host %s: strict host-key checking rejected an unpinned key (%s)", hostname, fingerprint)
-				}
-				// TOFU: trust on first use, but log loudly — this connection had
-				// zero MITM protection. Operators can pin %s in known_hosts ahead
-				// of time (or set NEXTDEPLOY_STRICT_HOST_KEY) to close the window.
-				serverlogger.Warn("Trusting host %s on first use (%s) — this first connection is NOT protected against MITM. Set NEXTDEPLOY_STRICT_HOST_KEY=1 to fail closed instead.", hostname, fingerprint)
-				// #nosec G304
-				f, err = os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0o600)
-				if err != nil {
-					return err
-				}
-				defer f.Close()
-
-				knownHostsLine := knownhosts.Line([]string{hostname}, key)
-
-				_, err = f.WriteString(knownHostsLine + "\n")
-				if err != nil {
-					return err
-				}
-
-				return nil
-			}
-
-			serverlogger.Error("Host key verification failed for %s: %v", hostname, err)
-
-			return err
+		verifyErr := pinned(hostname, remote, key)
+		if verifyErr == nil {
+			return nil
 		}
 
-		return nil
+		if !isUnknownHost(verifyErr) {
+			serverlogger.Error("Host key verification failed for %s: %v", hostname, verifyErr)
+
+			return verifyErr
+		}
+
+		return onUnknown(hostname, key)
 	}, nil
 }
 
-func (s *ServerStruct) BasicCaddySetup(ctx context.Context, serverName string, stream io.Writer) error {
+// ensureKnownHostsFile creates the known_hosts file and its directory.
+func ensureKnownHostsFile(knownHostsPath string) error {
+	err := os.MkdirAll(filepath.Dir(knownHostsPath), sshDirPerm)
+	if err != nil {
+		return fmt.Errorf("failed to create known_hosts directory: %w", err)
+	}
+
+	// #nosec G304 -- known_hosts path derived from $HOME.
+	file, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, knownHostsPerm)
+	if err != nil {
+		return fmt.Errorf("failed to create known_hosts file: %w", err)
+	}
+
+	err = file.Close()
+	if err != nil {
+		return fmt.Errorf("failed to close known_hosts file: %w", err)
+	}
+
 	return nil
 }
 
-func (s *ServerStruct) ExecuteCommand(ctx context.Context, serverName, command string, stream io.Writer) (string, error) {
+// isUnknownHost reports whether err means known_hosts has no entry for the
+// host at all (as opposed to a mismatched, possibly hostile, key).
+func isUnknownHost(err error) bool {
+	var keyErr *knownhosts.KeyError
+
+	return errors.As(err, &keyErr) && len(keyErr.Want) == 0
+}
+
+// refuseUnpinnedHost is the strict-mode policy: an unknown host is an error.
+func refuseUnpinnedHost(hostname string, key ssh.PublicKey) error {
+	fingerprint := ssh.FingerprintSHA256(key)
+
+	serverlogger.Error("Refusing to connect to unknown host %s (%s): strict host-key checking is on "+
+		"and the key is not pinned in known_hosts.", hostname, fingerprint)
+
+	return fmt.Errorf("unknown host %s: %w (%s)", hostname, errUnpinnedHostKey, fingerprint)
+}
+
+// trustOnFirstUse returns the default policy: pin an unknown host's key in
+// knownHostsPath and accept it.
+func trustOnFirstUse(knownHostsPath string) unknownHostFunc {
+	return func(hostname string, key ssh.PublicKey) error {
+		// TOFU: trust on first use, but log loudly — this connection had zero
+		// MITM protection. Operators can pin the key in known_hosts ahead of
+		// time (or set NEXTDEPLOY_STRICT_HOST_KEY) to close the window.
+		serverlogger.Warn("Trusting host %s on first use (%s) — this first connection is NOT protected against MITM. "+
+			"Set NEXTDEPLOY_STRICT_HOST_KEY=1 to fail closed instead.", hostname, ssh.FingerprintSHA256(key))
+
+		return appendLine(knownHostsPath, knownhosts.Line([]string{hostname}, key))
+	}
+}
+
+func (*ServerStruct) BasicCaddySetup(_ context.Context, _ string, _ io.Writer) error {
+	return nil
+}
+
+func (s *ServerStruct) ExecuteCommand(
+	ctx context.Context, serverName, command string, stream io.Writer,
+) (string, error) {
 	return s.ExecuteCommandWithStdin(ctx, serverName, command, nil, stream)
 }
 
-func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, command string, stdin io.Reader, stream io.Writer) (string, error) {
+func (s *ServerStruct) ExecuteCommandWithStdin(
+	ctx context.Context, serverName, command string, stdin io.Reader, stream io.Writer,
+) (string, error) {
 	client, err := s.getSSHClient(serverName)
 	if err != nil {
 		return "", err
@@ -465,21 +669,29 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 	if err != nil {
 		return "", fmt.Errorf("failed to create session: %w", err)
 	}
-	defer session.Close()
+	defer closeQuietly("ssh session", session)
 
-	if stdin != nil {
-		var stdinPipe io.WriteCloser
+	output, err := runSession(ctx, session, command, stdin, stream)
 
-		stdinPipe, err = session.StdinPipe()
-		if err != nil {
-			return "", fmt.Errorf("failed to get stdin pipe: %w", err)
-		}
+	client.LastUsed = time.Now()
 
-		go func() {
-			defer stdinPipe.Close()
+	if err != nil {
+		return output, err
+	}
 
-			_, _ = io.Copy(stdinPipe, stdin)
-		}()
+	serverlogger.Debug("Executed command on %s: %s", serverName, command)
+
+	return output, nil
+}
+
+// runSession runs command on session and returns its stdout. stdout and
+// stderr are also mirrored to stream when it is non-nil.
+func runSession(ctx context.Context, session *ssh.Session, command string, stdin io.Reader,
+	stream io.Writer,
+) (string, error) {
+	err := attachStdin(session, stdin)
+	if err != nil {
+		return "", err
 	}
 
 	stdoutPipe, err := session.StdoutPipe()
@@ -492,87 +704,154 @@ func (s *ServerStruct) ExecuteCommandWithStdin(ctx context.Context, serverName, 
 		return "", fmt.Errorf("failed to get stderr pipe: %w", err)
 	}
 
-	output := &bytes.Buffer{}
-
-	var stdoutWriters []io.Writer
-
-	stdoutWriters = append(stdoutWriters, output)
+	// stdout and stderr are copied by two goroutines; serialize writes to the
+	// caller's stream so a non-thread-safe writer is not raced.
 	if stream != nil {
-		stdoutWriters = append(stdoutWriters, stream)
+		stream = &lockedWriter{mu: sync.Mutex{}, writer: stream}
 	}
 
-	stdoutMulti := io.MultiWriter(stdoutWriters...)
+	output := &bytes.Buffer{}
 
 	// stderr is ALWAYS captured, even when the caller passes stream == nil to
 	// collect stdout only. stdout is the result you parse; stderr is the
 	// diagnosis you show a human. Discarding it (the old behavior) reduced
 	// every remote failure to a bare "exited with status 1" with the daemon's
 	// actual explanation thrown away.
-	stderrTail := &tailBuffer{limit: stderrTailLimit}
-
-	stderrWriters := []io.Writer{stderrTail}
-	if stream != nil {
-		stderrWriters = append(stderrWriters, stream)
-	}
-
-	stderrMulti := io.MultiWriter(stderrWriters...)
+	stderrTail := &tailBuffer{buf: nil, limit: stderrTailLimit}
 
 	err = session.Start(command)
 	if err != nil {
 		return "", fmt.Errorf("failed to start command: %w", err)
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	var copyWG sync.WaitGroup
 
-	go func() {
-		defer wg.Done()
+	copyWG.Go(func() { drain("stdout", teeTo(output, stream), stdoutPipe) })
+	copyWG.Go(func() { drain("stderr", teeTo(stderrTail, stream), stderrPipe) })
 
-		_, _ = io.Copy(stdoutMulti, stdoutPipe)
-	}()
-
-	go func() {
-		defer wg.Done()
-
-		_, _ = io.Copy(stderrMulti, stderrPipe)
-	}()
-
-	done := make(chan struct{})
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = session.Signal(ssh.SIGKILL)
-		case <-done:
-		}
-	}()
-
+	stopSignal := signalOnCancel(ctx, session)
 	err = session.Wait()
 
-	close(done)
-	wg.Wait()
-
-	client.LastUsed = time.Now()
+	stopSignal()
+	copyWG.Wait()
 
 	if err != nil {
-		// Fold the remote process's own words into the error. An exit code alone
-		// is a dead end; exit code + stderr is the minimum viable diagnosis.
-		if msg := strings.TrimSpace(stderrTail.String()); msg != "" {
-			return output.String(), fmt.Errorf("command failed: %w: %s", err, msg)
-		}
-
-		return output.String(), fmt.Errorf("command failed: %w", err)
+		return output.String(), commandError(err, stderrTail.String())
 	}
-
-	serverlogger.Debug("Executed command on %s: %s", serverName, command)
 
 	return output.String(), nil
 }
 
-// stderrTailLimit caps the retained stderr per command. A streaming command
-// (`logs -f`) can emit stderr for hours, so keep only the tail — the failure
-// message is at the end, and an unbounded buffer would be a leak.
-const stderrTailLimit = 8 << 10
+// attachStdin streams stdin into the session when it is non-nil.
+func attachStdin(session *ssh.Session, stdin io.Reader) error {
+	if stdin == nil {
+		return nil
+	}
+
+	stdinPipe, err := session.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("failed to get stdin pipe: %w", err)
+	}
+
+	go feedStdin(stdinPipe, stdin)
+
+	return nil
+}
+
+// feedStdin copies src into dst and closes dst so the remote sees EOF.
+func feedStdin(dst io.WriteCloser, src io.Reader) {
+	_, err := io.Copy(dst, src)
+	if err != nil {
+		serverlogger.Debug("copy stdin to remote: %v", err)
+	}
+
+	closeQuietly("remote stdin", dst)
+}
+
+// drain copies src into dst until EOF. Errors are logged, not returned: the
+// command's exit status is the authoritative result.
+func drain(name string, dst io.Writer, src io.Reader) {
+	_, err := io.Copy(dst, src)
+	if err != nil {
+		serverlogger.Debug("copy remote %s: %v", name, err)
+	}
+}
+
+// teeTo returns primary, or primary plus stream when stream is non-nil.
+func teeTo(primary, stream io.Writer) io.Writer {
+	if stream == nil {
+		return primary
+	}
+
+	return io.MultiWriter(primary, stream)
+}
+
+// signaler is the part of *ssh.Session that signalOnCancel needs.
+type signaler interface {
+	Signal(sig ssh.Signal) error
+}
+
+// signalOnCancel sends SIGKILL to the remote process if ctx is canceled before
+// the returned stop function is called. stop waits for the watcher to exit.
+func signalOnCancel(ctx context.Context, target signaler) func() {
+	done := make(chan struct{})
+
+	var watcherWG sync.WaitGroup
+
+	watcherWG.Go(func() {
+		select {
+		case <-ctx.Done():
+			err := target.Signal(ssh.SIGKILL)
+			if err != nil {
+				serverlogger.Debug("send SIGKILL to remote command: %v", err)
+			}
+		case <-done:
+		}
+	})
+
+	return func() {
+		close(done)
+		watcherWG.Wait()
+	}
+}
+
+// commandError folds the remote process's own words into the error. An exit
+// code alone is a dead end; exit code + stderr is the minimum viable diagnosis.
+func commandError(err error, stderr string) error {
+	msg := strings.TrimSpace(stderr)
+	if msg != "" {
+		return fmt.Errorf("command failed: %w: %s", err, msg)
+	}
+
+	return fmt.Errorf("command failed: %w", err)
+}
+
+// closeQuietly closes closer and logs any error other than io.EOF, which SSH
+// sessions routinely return once the remote side has already closed.
+func closeQuietly(what string, closer io.Closer) {
+	err := closer.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		serverlogger.Debug("close %s: %v", what, err)
+	}
+}
+
+// lockedWriter serializes writes to an underlying writer.
+type lockedWriter struct {
+	mu     sync.Mutex
+	writer io.Writer
+}
+
+func (l *lockedWriter) Write(data []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	written, err := l.writer.Write(data)
+	if err != nil {
+		return written, fmt.Errorf("write output stream: %w", err)
+	}
+
+	return written, nil
+}
 
 // tailBuffer is an io.Writer that retains only the last `limit` bytes written.
 type tailBuffer struct {
@@ -580,18 +859,18 @@ type tailBuffer struct {
 	limit int
 }
 
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	if len(p) > t.limit {
-		p = p[len(p)-t.limit:]
+func (t *tailBuffer) Write(data []byte) (int, error) {
+	written := len(data)
+	if len(data) > t.limit {
+		data = data[len(data)-t.limit:]
 	}
 
-	t.buf = append(t.buf, p...)
+	t.buf = append(t.buf, data...)
 	if over := len(t.buf) - t.limit; over > 0 {
 		t.buf = t.buf[over:]
 	}
 
-	return n, nil
+	return written, nil
 }
 
 func (t *tailBuffer) String() string { return string(t.buf) }
@@ -605,90 +884,17 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 	client.mu.Lock()
 	defer client.mu.Unlock()
 
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+	if err != nil {
 		return fmt.Errorf("upload canceled before starting: %w", err)
 	}
 
 	stopContextWatcher := closeOnContextCancellation(ctx, client.Client.Close)
 	defer stopContextWatcher()
 
-	remoteDir := filepath.Dir(remotePath)
-	serverlogger.Info("Preparing remote upload directory %s on %s", remoteDir, serverName)
-
-	if err := client.SFTPClient.MkdirAll(remoteDir); err != nil {
-		return fmt.Errorf("failed to create remote directory %s: %w", remoteDir, err)
-	}
-
-	// #nosec G304
-	localFile, err := os.Open(localPath)
+	err = client.upload(ctx, serverName, localPath, remotePath)
 	if err != nil {
-		return fmt.Errorf("failed to open local file: %w", err)
-	}
-	defer localFile.Close()
-
-	localInfo, err := localFile.Stat()
-	if err != nil {
-		return fmt.Errorf("failed to stat local file: %w", err)
-	}
-
-	serverlogger.Info("Opening remote upload file %s on %s", remotePath, serverName)
-
-	remoteFile, err := client.SFTPClient.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return fmt.Errorf("failed to open remote file %s: %w", remotePath, err)
-	}
-
-	progress := &uploadProgressWriter{writer: remoteFile}
-	progressDone := make(chan struct{})
-
-	var progressWG sync.WaitGroup
-
-	progressWG.Go(func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ticker.C:
-				written := progress.written.Load()
-				serverlogger.Info("Upload progress to %s: %d/%d bytes (%.0f%%)",
-					serverName, written, localInfo.Size(), uploadPercent(written, localInfo.Size()))
-			case <-progressDone:
-				return
-			}
-		}
-	})
-
-	_, copyErr := io.Copy(progress, contextReader{ctx: ctx, reader: localFile})
-
-	close(progressDone)
-	progressWG.Wait()
-
-	closeErr := remoteFile.Close()
-
-	if copyErr != nil {
-		ctxErr := ctx.Err()
-		if ctxErr != nil {
-			return errors.Join(
-				fmt.Errorf("upload canceled after %d/%d bytes: %w", progress.written.Load(), localInfo.Size(), ctxErr),
-				copyErr,
-			)
-		}
-
-		removeErr := client.SFTPClient.Remove(remotePath)
-
-		return errors.Join(fmt.Errorf("failed to upload %s to %s:%s: %w", localPath, serverName, remotePath, copyErr),
-			closeErr, removeErr)
-	}
-
-	if closeErr != nil {
-		return fmt.Errorf("failed to close remote file %s: %w", remotePath, closeErr)
-	}
-
-	if err := ctx.Err(); err != nil {
-		removeErr := client.SFTPClient.Remove(remotePath)
-
-		return errors.Join(fmt.Errorf("upload canceled: %w", err), removeErr)
+		return err
 	}
 
 	client.LastUsed = time.Now()
@@ -698,16 +904,144 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 	return nil
 }
 
+// upload copies localPath to remotePath over SFTP. The caller holds c.mu.
+func (c *SSHClient) upload(ctx context.Context, serverName, localPath, remotePath string) error {
+	remoteDir := path.Dir(remotePath)
+	serverlogger.Info("Preparing remote upload directory %s on %s", remoteDir, serverName)
+
+	err := c.SFTPClient.MkdirAll(remoteDir)
+	if err != nil {
+		return fmt.Errorf("failed to create remote directory %s: %w", remoteDir, err)
+	}
+
+	// #nosec G304 -- local artifact path built by the CLI itself.
+	localFile, err := os.Open(localPath)
+	if err != nil {
+		return fmt.Errorf("failed to open local file: %w", err)
+	}
+	defer closeQuietly("local upload source", localFile)
+
+	localInfo, err := localFile.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat local file: %w", err)
+	}
+
+	serverlogger.Info("Opening remote upload file %s on %s", remotePath, serverName)
+
+	remoteFile, err := c.SFTPClient.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return fmt.Errorf("failed to open remote file %s: %w", remotePath, err)
+	}
+
+	progress := &uploadProgressWriter{writer: remoteFile, written: atomic.Int64{}}
+	stopProgress := startProgressReporter(serverName, progress, localInfo.Size(), uploadProgressInterval)
+
+	_, copyErr := io.Copy(progress, contextReader{ctxErr: ctx.Err, reader: localFile})
+
+	stopProgress()
+
+	result := &uploadResult{
+		localPath:  localPath,
+		serverName: serverName,
+		remotePath: remotePath,
+		written:    progress.written.Load(),
+		total:      localInfo.Size(),
+		copyErr:    copyErr,
+		closeErr:   remoteFile.Close(),
+	}
+
+	return finishUpload(ctx, result, c.SFTPClient.Remove)
+}
+
+// startProgressReporter logs upload progress every interval until the
+// returned stop function is called. stop waits for the reporter to exit.
+func startProgressReporter(serverName string, progress *uploadProgressWriter, total int64,
+	interval time.Duration,
+) func() {
+	done := make(chan struct{})
+
+	var reporterWG sync.WaitGroup
+
+	reporterWG.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ticker.C:
+				written := progress.written.Load()
+				serverlogger.Info("Upload progress to %s: %d/%d bytes (%.0f%%)",
+					serverName, written, total, uploadPercent(written, total))
+			case <-done:
+				return
+			}
+		}
+	})
+
+	return func() {
+		close(done)
+		reporterWG.Wait()
+	}
+}
+
+// uploadResult is everything finishUpload needs to decide an upload's outcome.
+type uploadResult struct {
+	copyErr    error
+	closeErr   error
+	localPath  string
+	serverName string
+	remotePath string
+	written    int64
+	total      int64
+}
+
+// finishUpload turns the copy and close results into the upload's error,
+// removing a partial remote file when the upload did not complete.
+func finishUpload(ctx context.Context, res *uploadResult, remove func(string) error) error {
+	if res.copyErr != nil {
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
+			return errors.Join(
+				fmt.Errorf("upload canceled after %d/%d bytes: %w", res.written, res.total, ctxErr),
+				res.copyErr,
+			)
+		}
+
+		removeErr := remove(res.remotePath)
+
+		return errors.Join(
+			fmt.Errorf("failed to upload %s to %s:%s: %w", res.localPath, res.serverName, res.remotePath, res.copyErr),
+			res.closeErr, removeErr)
+	}
+
+	if res.closeErr != nil {
+		return fmt.Errorf("failed to close remote file %s: %w", res.remotePath, res.closeErr)
+	}
+
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		removeErr := remove(res.remotePath)
+
+		return errors.Join(fmt.Errorf("upload canceled: %w", ctxErr), removeErr)
+	}
+
+	return nil
+}
+
 type uploadProgressWriter struct {
 	writer  io.Writer
 	written atomic.Int64
 }
 
-func (w *uploadProgressWriter) Write(p []byte) (int, error) {
-	n, err := w.writer.Write(p)
-	w.written.Add(int64(n))
+func (w *uploadProgressWriter) Write(data []byte) (int, error) {
+	written, err := w.writer.Write(data)
+	w.written.Add(int64(written))
 
-	return n, err
+	if err != nil {
+		return written, fmt.Errorf("write remote file: %w", err)
+	}
+
+	return written, nil
 }
 
 func uploadPercent(written, total int64) float64 {
@@ -715,7 +1049,7 @@ func uploadPercent(written, total int64) float64 {
 		return 0
 	}
 
-	return float64(written) / float64(total) * 100
+	return float64(written) / float64(total) * percentScale
 }
 
 func closeOnContextCancellation(ctx context.Context, closeConn func() error) func() {
@@ -727,7 +1061,10 @@ func closeOnContextCancellation(ctx context.Context, closeConn func() error) fun
 
 		select {
 		case <-ctx.Done():
-			_ = closeConn()
+			err := closeConn()
+			if err != nil {
+				serverlogger.Debug("close connection after cancellation: %v", err)
+			}
 		case <-done:
 		}
 	}()
@@ -738,21 +1075,33 @@ func closeOnContextCancellation(ctx context.Context, closeConn func() error) fun
 	}
 }
 
+// contextReader stops a copy once its context is done. It holds ctx.Err
+// rather than the context itself, so no Context is stored in a struct.
 type contextReader struct {
-	ctx    context.Context
+	ctxErr func() error
 	reader io.Reader
 }
 
-func (r contextReader) Read(p []byte) (int, error) {
-	err := r.ctx.Err()
+func (r contextReader) Read(data []byte) (int, error) {
+	err := r.ctxErr()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("copy interrupted: %w", err)
 	}
 
-	return r.reader.Read(p)
+	read, err := r.reader.Read(data)
+
+	switch {
+	case err == nil:
+		return read, nil
+	case errors.Is(err, io.EOF):
+		// io.Copy compares against io.EOF with ==, so it must not be wrapped.
+		return read, io.EOF
+	default:
+		return read, fmt.Errorf("read copy source: %w", err)
+	}
 }
 
-func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath, localPath string) error {
+func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath, localPath string) (err error) {
 	client, err := s.getSSHClient(serverName)
 	if err != nil {
 		return err
@@ -765,16 +1114,22 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 	if err != nil {
 		return fmt.Errorf("failed to open remote file: %w", err)
 	}
-	defer remoteFile.Close()
+	defer closeQuietly("remote download source", remoteFile)
 
-	// #nosec G304
+	// #nosec G304 -- destination chosen by the CLI caller.
 	localFile, err := os.Create(localPath)
 	if err != nil {
 		return fmt.Errorf("failed to create local file: %w", err)
 	}
-	defer localFile.Close()
 
-	_, err = io.Copy(localFile, remoteFile)
+	defer func() {
+		closeErr := localFile.Close()
+		if closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to close local file: %w", closeErr))
+		}
+	}()
+
+	_, err = io.Copy(localFile, contextReader{ctxErr: ctx.Err, reader: remoteFile})
 	if err != nil {
 		return fmt.Errorf("failed to copy file: %w", err)
 	}
@@ -799,7 +1154,7 @@ func (s *ServerStruct) PingServer(serverName string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create session: %w", err)
 	}
-	defer session.Close()
+	defer closeQuietly("ping session", session)
 
 	_, err = session.CombinedOutput("echo ping")
 	if err != nil {
@@ -815,42 +1170,20 @@ func (s *ServerStruct) CloseSSHConnection() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var errs []error
+	errs := make([]error, 0, len(s.sshClients))
 
 	for name, client := range s.sshClients {
 		client.mu.Lock()
-		if client.SFTPClient != nil {
-			err := client.SFTPClient.Close()
-			if err != nil {
-				errs = append(errs, fmt.Errorf("error closing SFTP client for %s: %w", name, err))
-			}
-		}
-
-		err := client.Client.Close()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("error closing SSH client for %s: %w", name, err))
-		}
+		errs = append(errs, client.closeConnections(name)...)
 		client.mu.Unlock()
 		delete(s.sshClients, name)
 	}
 
 	if len(errs) > 0 {
-		return fmt.Errorf("errors while closing connections: %v", errs)
+		return fmt.Errorf("%w: %w", errCloseConnections, errors.Join(errs...))
 	}
 
 	return nil
-}
-
-func (s *ServerStruct) getSSHClient(serverName string) (*SSHClient, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	client, ok := s.sshClients[serverName]
-	if !ok {
-		return nil, fmt.Errorf("server %s not found", serverName)
-	}
-
-	return client, nil
 }
 
 func (s *ServerStruct) Reconnect(serverName string) error {
@@ -858,34 +1191,35 @@ func (s *ServerStruct) Reconnect(serverName string) error {
 	defer s.mu.Unlock()
 
 	if s.config == nil {
-		return errors.New("configuration not loaded")
+		return errConfigNotLoaded
 	}
 
 	var serverCfg *config.ServerConfig
 
-	for _, cfg := range s.config.Servers {
-		if cfg.Name == serverName {
-			serverCfg = &cfg
+	for i := range s.config.Servers {
+		if s.config.Servers[i].Name == serverName {
+			serverCfg = &s.config.Servers[i]
 
 			break
 		}
 	}
 
 	if serverCfg == nil {
-		return fmt.Errorf("server configuration not found for %s", serverName)
+		return fmt.Errorf("%w for %s", errServerConfigMissing, serverName)
 	}
 
-	if oldClient, ok := s.sshClients[serverName]; ok {
+	oldClient, ok := s.sshClients[serverName]
+	if ok {
 		oldClient.mu.Lock()
-		if oldClient.SFTPClient != nil {
-			_ = oldClient.SFTPClient.Close()
+
+		for _, closeErr := range oldClient.closeConnections(serverName) {
+			serverlogger.Debug("closing stale connection: %v", closeErr)
 		}
 
-		_ = oldClient.Client.Close()
 		oldClient.mu.Unlock()
 	}
 
-	client, err := connectSSH(*serverCfg)
+	client, err := connectSSH(serverCfg)
 	if err != nil {
 		return fmt.Errorf("failed to reconnect to %s: %w", serverName, err)
 	}
@@ -900,7 +1234,7 @@ func (s *ServerStruct) ListServers() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var servers []string
+	servers := make([]string, 0, len(s.sshClients))
 	for name := range s.sshClients {
 		servers = append(servers, name)
 	}
@@ -914,20 +1248,65 @@ func (s *ServerStruct) GetServerStatus(serverName string, stream io.Writer) (str
 		return "", err
 	}
 
-	client.mu.Lock()
-	defer client.mu.Unlock()
-
-	session, err := client.Client.NewSession()
-	if err != nil {
+	// canOpenSession releases client.mu before ExecuteCommand takes it again;
+	// holding it across both calls deadlocked (sync.Mutex is not reentrant).
+	if !client.canOpenSession() {
 		return "disconnected", nil
 	}
 
-	_ = session.Close()
-
 	uptime, err := s.ExecuteCommand(context.Background(), serverName, "uptime", stream)
 	if err != nil {
-		return "connected but command failed", nil
+		return "connected but command failed", nil //nolint:nilerr // a failed probe is a status, not an error.
 	}
 
 	return fmt.Sprintf("connected (uptime: %s)", uptime), nil
+}
+
+func (s *ServerStruct) getSSHClient(serverName string) (*SSHClient, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	client, ok := s.sshClients[serverName]
+	if !ok {
+		return nil, fmt.Errorf("server %s %w", serverName, errServerNotConnected)
+	}
+
+	return client, nil
+}
+
+// canOpenSession reports whether a new session can be opened on the client.
+func (c *SSHClient) canOpenSession() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	session, err := c.Client.NewSession()
+	if err != nil {
+		return false
+	}
+
+	closeQuietly("status probe session", session)
+
+	return true
+}
+
+// closeConnections closes the SFTP and SSH clients, returning one error per
+// failed close. The caller holds c.mu when the client is shared.
+func (c *SSHClient) closeConnections(name string) []error {
+	var errs []error
+
+	if c.SFTPClient != nil {
+		err := c.SFTPClient.Close()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("error closing SFTP client for %s: %w", name, err))
+		}
+	}
+
+	if c.Client != nil {
+		err := c.Client.Close()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("error closing SSH client for %s: %w", name, err))
+		}
+	}
+
+	return errs
 }

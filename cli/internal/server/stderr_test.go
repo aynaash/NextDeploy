@@ -76,7 +76,7 @@ func TestContextReaderStopsCopyWhenCanceled(t *testing.T) {
 
 	var dst bytes.Buffer
 
-	_, err := io.Copy(&dst, contextReader{ctx: ctx, reader: strings.NewReader("archive")})
+	_, err := io.Copy(&dst, contextReader{ctxErr: ctx.Err, reader: strings.NewReader("archive")})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("copy error = %v, want context.Canceled", err)
 	}
