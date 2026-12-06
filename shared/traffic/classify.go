@@ -1,22 +1,46 @@
 package traffic
 
 import (
+	"net/http"
 	"net/netip"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/shared/caddy"
 )
 
-var cloudflarePrefixes = func() []netip.Prefix {
-	out := make([]netip.Prefix, 0, len(caddy.CloudflareProxyRanges))
-	for _, r := range caddy.CloudflareProxyRanges {
-		if p, err := netip.ParsePrefix(r); err == nil {
-			out = append(out, p)
+// cloudflarePrefixes is caddy.CloudflareProxyRanges parsed once. ViaCloudflare
+// runs several times per log line, so re-parsing the CIDRs on every call
+// would put ~20 ParsePrefix calls on the hot path of a multi-million-line scan.
+//
+//nolint:gochecknoglobals // read-only cache of parsed constant data, built once at init.
+var cloudflarePrefixes = parsePrefixes(caddy.CloudflareProxyRanges)
+
+// parsePrefixes parses CIDR strings, skipping any that are malformed.
+func parsePrefixes(cidrs []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(cidrs))
+
+	for _, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			continue
 		}
+
+		out = append(out, prefix)
 	}
 
 	return out
-}()
+}
+
+// isCloudflareEdge reports whether addr is inside a Cloudflare edge range.
+func isCloudflareEdge(addr netip.Addr) bool {
+	for _, prefix := range cloudflarePrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+
+	return false
+}
 
 // Layer is which part of the NextDeploy VPS stack answered a request.
 type Layer string
@@ -31,6 +55,16 @@ const (
 	LayerOther       Layer = "caddy-other"  // answered by Caddy, origin unclear.
 )
 
+// Attribution headers the Go sidecar stamps on every response it touches.
+const (
+	headerSidecar  = "X-NextDeploy-Sidecar"
+	headerHandler  = "X-NextDeploy-Handler"
+	headerCache    = "X-NextDeploy-Cache"
+	headerFallback = "X-NextDeploy-Fallback"
+	headerPowered  = "X-Powered-By"
+	handlerNode    = "node"
+)
+
 // Served describes who answered a request.
 type Served struct {
 	Layer    Layer
@@ -43,59 +77,82 @@ type Served struct {
 // response it touches (X-NextDeploy-Sidecar/Handler/Cache/Fallback), which
 // Caddy records in resp_headers. Responses without them never reached the
 // sidecar, so they are attributed from path and status.
-func ClassifyServed(e Entry) Served {
-	rh := e.ResHeaders
+//
+//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
+func ClassifyServed(e Entry) Served { return attribute(&e) }
 
-	s := Served{
-		Handler:  Header(rh, "X-NextDeploy-Handler"),
-		Cache:    Header(rh, "X-NextDeploy-Cache"),
-		Fallback: Header(rh, "X-NextDeploy-Fallback"),
-	}
-	switch {
-	case strings.HasPrefix(s.Handler, "go-"):
-		s.Layer = LayerSidecar
-
-		return s
-	case s.Handler == "node":
-		s.Layer = LayerNode
-
-		return s
-	case Header(rh, "X-NextDeploy-Sidecar") != "":
-		// Sidecar touched it but set no handler (shouldn't happen) — the
-		// response still came through Node or the sidecar; call it sidecar.
-		s.Layer = LayerSidecar
-
-		return s
+// attribute is ClassifyServed without copying the entry.
+func attribute(entry *Entry) Served {
+	headers := entry.ResHeaders
+	served := Served{
+		Layer:    "",
+		Handler:  Header(headers, headerHandler),
+		Cache:    Header(headers, headerCache),
+		Fallback: Header(headers, headerFallback),
 	}
 
-	switch {
-	case strings.HasPrefix(e.Path, "/_next/static/"):
-		s.Layer = LayerCaddyStatic
-	case e.Status == 403 && Header(rh, "X-Powered-By") == "":
-		s.Layer = LayerBlocked
-	case e.Status == 502 || e.Status == 503 || e.Status == 504:
-		s.Layer = LayerCaddyError
-	case looksLikeNext(rh):
-		s.Layer = LayerNodeDirect
-	case Header(rh, "Etag") != "" || Header(rh, "Last-Modified") != "":
-		s.Layer = LayerCaddyStatic // public/ file via file_server.
-	default:
-		s.Layer = LayerOther
+	if layer, ok := sidecarLayer(served.Handler, headers); ok {
+		served.Layer = layer
+	} else {
+		served.Layer = edgeLayer(entry)
 	}
 
-	return s
+	return served
 }
 
-func looksLikeNext(rh map[string][]string) bool {
-	if strings.Contains(Header(rh, "X-Powered-By"), "Next.js") {
+// sidecarLayer attributes a response the Go sidecar touched; ok=false when
+// the sidecar never saw it.
+func sidecarLayer(handler string, headers map[string][]string) (Layer, bool) {
+	switch {
+	case strings.HasPrefix(handler, "go-"):
+		return LayerSidecar, true
+	case handler == handlerNode:
+		return LayerNode, true
+	case Header(headers, headerSidecar) != "":
+		// Sidecar touched it but set no handler (shouldn't happen) — the
+		// response still came through Node or the sidecar; call it sidecar.
+		return LayerSidecar, true
+	default:
+		return "", false
+	}
+}
+
+// edgeLayer attributes a response the sidecar never saw from path and status.
+func edgeLayer(entry *Entry) Layer {
+	headers := entry.ResHeaders
+
+	switch {
+	case strings.HasPrefix(entry.Path, "/_next/static/"):
+		return LayerCaddyStatic
+	case entry.Status == http.StatusForbidden && Header(headers, headerPowered) == "":
+		return LayerBlocked
+	case isGatewayError(entry.Status):
+		return LayerCaddyError
+	case looksLikeNext(headers):
+		return LayerNodeDirect
+	case Header(headers, "Etag") != "" || Header(headers, "Last-Modified") != "":
+		return LayerCaddyStatic // public/ file via file_server.
+	default:
+		return LayerOther
+	}
+}
+
+func isGatewayError(status int) bool {
+	return status == http.StatusBadGateway ||
+		status == http.StatusServiceUnavailable ||
+		status == http.StatusGatewayTimeout
+}
+
+func looksLikeNext(headers map[string][]string) bool {
+	if strings.Contains(Header(headers, headerPowered), "Next.js") {
 		return true
 	}
 
-	if strings.Contains(Header(rh, "Vary"), "RSC") {
+	if strings.Contains(Header(headers, "Vary"), "RSC") {
 		return true
 	}
 
-	for k := range rh {
+	for k := range headers {
 		if strings.HasPrefix(strings.ToLower(k), "x-nextjs-") {
 			return true
 		}
@@ -116,8 +173,13 @@ const (
 	VisitorAutomation  Visitor = "automation"   // curl/scripts/headless or a browser UA that never loads assets.
 )
 
-// AllVisitors is the display order.
-var AllVisitors = []Visitor{VisitorHuman, VisitorVerifiedBot, VisitorDeclaredBot, VisitorFakeBot, VisitorScanner, VisitorAutomation}
+// AllVisitors returns every visitor class in display order.
+func AllVisitors() []Visitor {
+	return []Visitor{
+		VisitorHuman, VisitorVerifiedBot, VisitorDeclaredBot,
+		VisitorFakeBot, VisitorScanner, VisitorAutomation,
+	}
+}
 
 // IsBot reports whether v is non-human traffic.
 func (v Visitor) IsBot() bool { return v != VisitorHuman }
@@ -140,61 +202,87 @@ type botRule struct {
 	bot   Bot
 }
 
+func rule(token, name, operator string, rdnsSuffixes ...string) botRule {
+	return botRule{token: token, bot: Bot{Name: name, Operator: operator, RDNSSuffixes: rdnsSuffixes}}
+}
+
+// Operators and names that appear more than once in the rule table.
+const (
+	opGoogle        = "Google"
+	opMicrosoft     = "Microsoft"
+	opOpenAI        = "OpenAI"
+	opAnthropic     = "Anthropic"
+	opPerplexity    = "Perplexity"
+	opMeta          = "Meta"
+	botMSN          = "msnbot"
+	botMetaExternal = "meta-externalagent"
+	botFacebook     = "facebookexternalhit"
+	botUptimeRobot  = "UptimeRobot"
+	rdnsGooglebot   = ".googlebot.com"
+	rdnsGoogle      = ".google.com"
+	rdnsMSN         = ".search.msn.com"
+)
+
 // knownBots is checked in order; put more specific tokens first.
-var knownBots = []botRule{
-	{"google-inspectiontool", Bot{"Google-InspectionTool", "Google", []string{".googlebot.com", ".google.com"}}},
-	{"googleother", Bot{"GoogleOther", "Google", []string{".googlebot.com", ".google.com"}}},
-	{"storebot-google", Bot{"Storebot-Google", "Google", []string{".googlebot.com", ".google.com"}}},
-	{"adsbot-google", Bot{"AdsBot-Google", "Google", []string{".googlebot.com", ".google.com"}}},
-	{"mediapartners-google", Bot{"Mediapartners-Google", "Google", []string{".googlebot.com", ".google.com"}}},
-	{"googlebot", Bot{"Googlebot", "Google", []string{".googlebot.com", ".google.com"}}},
-	{"bingbot", Bot{"Bingbot", "Microsoft", []string{".search.msn.com"}}},
-	{"bingpreview", Bot{"BingPreview", "Microsoft", []string{".search.msn.com"}}},
-	{"msnbot", Bot{"msnbot", "Microsoft", []string{".search.msn.com"}}},
-	{"applebot", Bot{"Applebot", "Apple", []string{".applebot.apple.com"}}},
-	{"yandex", Bot{"YandexBot", "Yandex", []string{".yandex.ru", ".yandex.net", ".yandex.com"}}},
-	{"baiduspider", Bot{"Baiduspider", "Baidu", []string{".baidu.com", ".baidu.jp"}}},
-	{"ahrefsbot", Bot{"AhrefsBot", "Ahrefs", []string{".ahrefs.com", ".ahrefs.net"}}},
-	{"amazonbot", Bot{"Amazonbot", "Amazon", []string{".crawl.amazonbot.amazon"}}},
-	{"petalbot", Bot{"PetalBot", "Huawei", []string{".petalsearch.com", ".aspiegel.com"}}},
-	{"duckduckbot", Bot{"DuckDuckBot", "DuckDuckGo", nil}},
-	{"gptbot", Bot{"GPTBot", "OpenAI", nil}},
-	{"oai-searchbot", Bot{"OAI-SearchBot", "OpenAI", nil}},
-	{"chatgpt-user", Bot{"ChatGPT-User", "OpenAI", nil}},
-	{"claudebot", Bot{"ClaudeBot", "Anthropic", nil}},
-	{"claude-user", Bot{"Claude-User", "Anthropic", nil}},
-	{"claude-searchbot", Bot{"Claude-SearchBot", "Anthropic", nil}},
-	{"perplexitybot", Bot{"PerplexityBot", "Perplexity", nil}},
-	{"perplexity-user", Bot{"Perplexity-User", "Perplexity", nil}},
-	{"bytespider", Bot{"Bytespider", "ByteDance", nil}},
-	{"ccbot", Bot{"CCBot", "Common Crawl", nil}},
-	{"meta-externalagent", Bot{"meta-externalagent", "Meta", nil}},
-	{"facebookexternalhit", Bot{"facebookexternalhit", "Meta", nil}},
-	{"semrushbot", Bot{"SemrushBot", "Semrush", nil}},
-	{"mj12bot", Bot{"MJ12bot", "Majestic", nil}},
-	{"dotbot", Bot{"DotBot", "Moz", nil}},
-	{"twitterbot", Bot{"Twitterbot", "X", nil}},
-	{"linkedinbot", Bot{"LinkedInBot", "LinkedIn", nil}},
-	{"slackbot", Bot{"Slackbot", "Slack", nil}},
-	{"discordbot", Bot{"Discordbot", "Discord", nil}},
-	{"telegrambot", Bot{"TelegramBot", "Telegram", nil}},
-	{"whatsapp", Bot{"WhatsApp", "Meta", nil}},
-	{"uptimerobot", Bot{"UptimeRobot", "UptimeRobot", nil}},
-	{"pingdom", Bot{"Pingdom", "SolarWinds", nil}},
-	{"betteruptime", Bot{"BetterUptime", "Better Stack", nil}},
+func knownBots() []botRule {
+	return []botRule{
+		rule("google-inspectiontool", "Google-InspectionTool", opGoogle, rdnsGooglebot, rdnsGoogle),
+		rule("googleother", "GoogleOther", opGoogle, rdnsGooglebot, rdnsGoogle),
+		rule("storebot-google", "Storebot-Google", opGoogle, rdnsGooglebot, rdnsGoogle),
+		rule("adsbot-google", "AdsBot-Google", opGoogle, rdnsGooglebot, rdnsGoogle),
+		rule("mediapartners-google", "Mediapartners-Google", opGoogle, rdnsGooglebot, rdnsGoogle),
+		rule("googlebot", "Googlebot", opGoogle, rdnsGooglebot, rdnsGoogle),
+		rule("bingbot", "Bingbot", opMicrosoft, rdnsMSN),
+		rule("bingpreview", "BingPreview", opMicrosoft, rdnsMSN),
+		rule(botMSN, botMSN, opMicrosoft, rdnsMSN),
+		rule("applebot", "Applebot", "Apple", ".applebot.apple.com"),
+		rule("yandex", "YandexBot", "Yandex", ".yandex.ru", ".yandex.net", ".yandex.com"),
+		rule("baiduspider", "Baiduspider", "Baidu", ".baidu.com", ".baidu.jp"),
+		rule("ahrefsbot", "AhrefsBot", "Ahrefs", ".ahrefs.com", ".ahrefs.net"),
+		rule("amazonbot", "Amazonbot", "Amazon", ".crawl.amazonbot.amazon"),
+		rule("petalbot", "PetalBot", "Huawei", ".petalsearch.com", ".aspiegel.com"),
+		rule("duckduckbot", "DuckDuckBot", "DuckDuckGo"),
+		rule("gptbot", "GPTBot", opOpenAI),
+		rule("oai-searchbot", "OAI-SearchBot", opOpenAI),
+		rule("chatgpt-user", "ChatGPT-User", opOpenAI),
+		rule("claudebot", "ClaudeBot", opAnthropic),
+		rule("claude-user", "Claude-User", opAnthropic),
+		rule("claude-searchbot", "Claude-SearchBot", opAnthropic),
+		rule("perplexitybot", "PerplexityBot", opPerplexity),
+		rule("perplexity-user", "Perplexity-User", opPerplexity),
+		rule("bytespider", "Bytespider", "ByteDance"),
+		rule("ccbot", "CCBot", "Common Crawl"),
+		rule(botMetaExternal, botMetaExternal, opMeta),
+		rule(botFacebook, botFacebook, opMeta),
+		rule("semrushbot", "SemrushBot", "Semrush"),
+		rule("mj12bot", "MJ12bot", "Majestic"),
+		rule("dotbot", "DotBot", "Moz"),
+		rule("twitterbot", "Twitterbot", "X"),
+		rule("linkedinbot", "LinkedInBot", "LinkedIn"),
+		rule("slackbot", "Slackbot", "Slack"),
+		rule("discordbot", "Discordbot", "Discord"),
+		rule("telegrambot", "TelegramBot", "Telegram"),
+		rule("whatsapp", "WhatsApp", opMeta),
+		rule("uptimerobot", botUptimeRobot, botUptimeRobot),
+		rule("pingdom", "Pingdom", "SolarWinds"),
+		rule("betteruptime", "BetterUptime", "Better Stack"),
+	}
 }
 
 // genericBotTokens mark a self-declared bot we have no specific rule for.
-var genericBotTokens = []string{"bot", "crawler", "spider", "crawl", "slurp", "fetcher", "preview"}
+func genericBotTokens() []string {
+	return []string{"bot", "crawler", "spider", "crawl", "slurp", "fetcher", "preview"}
+}
 
 // IdentifyBot returns the crawler a user agent claims to be, or nil.
 func IdentifyBot(ua string) *Bot {
-	l := strings.ToLower(ua)
-	for i := range knownBots {
-		if strings.Contains(l, knownBots[i].token) {
-			b := knownBots[i].bot
+	lower := strings.ToLower(ua)
 
-			return &b
+	for _, known := range knownBots() {
+		if strings.Contains(lower, known.token) {
+			bot := known.bot
+
+			return &bot
 		}
 	}
 
@@ -202,67 +290,73 @@ func IdentifyBot(ua string) *Bot {
 }
 
 // attackToolTokens are UAs of offensive scanners: always VisitorScanner.
-var attackToolTokens = []string{
-	"sqlmap", "nikto", "nuclei", "masscan", "zgrab", "nmap", "dirbuster", "gobuster",
-	"wpscan", "fuzz faster", "ffuf", "censysinspect", "expanse", "l9explore", "l9tcpid",
-	"internet-measurement", "openvas", "acunetix", "netsparker", "jaeles",
+func attackToolTokens() []string {
+	return []string{
+		"sqlmap", "nikto", "nuclei", "masscan", "zgrab", "nmap", "dirbuster", "gobuster",
+		"wpscan", "fuzz faster", "ffuf", "censysinspect", "expanse", "l9explore", "l9tcpid",
+		"internet-measurement", "openvas", "acunetix", "netsparker", "jaeles",
+	}
 }
 
 // automationTokens are HTTP libraries and headless browsers.
-var automationTokens = []string{
-	"curl/", "wget/", "python-requests", "python-urllib", "python/", "aiohttp", "httpx",
-	"go-http-client", "java/", "okhttp", "axios/", "node-fetch", "undici", "libwww-perl",
-	"scrapy", "headlesschrome", "phantomjs", "puppeteer", "playwright", "selenium",
-	"apache-httpclient", "ruby", "php/", "postmanruntime", "insomnia", "http.rb", "reqwest",
+func automationTokens() []string {
+	return []string{
+		"curl/", "wget/", "python-requests", "python-urllib", "python/", "aiohttp", "httpx",
+		"go-http-client", "java/", "okhttp", "axios/", "node-fetch", "undici", "libwww-perl",
+		"scrapy", "headlesschrome", "phantomjs", "puppeteer", "playwright", "selenium",
+		"apache-httpclient", "ruby", "php/", "postmanruntime", "insomnia", "http.rb", "reqwest",
+	}
 }
 
-// probePaths are requests no Next.js app serves; asking for them is scanning.
-var probePrefixes = []string{
-	"/.env", "/.git", "/.svn", "/.hg", "/.aws", "/.ssh", "/.docker", "/.vscode", "/.idea",
-	"/.ds_store", "/.htaccess", "/.htpasswd", "/wp-", "/wordpress", "/xmlrpc.php",
-	"/phpmyadmin", "/pma", "/myadmin", "/cgi-bin", "/vendor/phpunit", "/actuator",
-	"/server-status", "/boaform", "/hnap1", "/solr", "/console", "/manager/html",
-	"/owa", "/ecp", "/autodiscover", "/remote/", "/.well-known/security.txt.bak",
-	"/config.json", "/config.js", "/config.yml", "/docker-compose", "/backup", "/db.sql",
-	"/dump.sql", "/database.sql", "/.circleci", "/telescope", "/_profiler", "/debug/",
-	"/admin.php", "/setup.php", "/install.php", "/shell", "/cmd", "/eval-stdin.php",
+// probePrefixes are requests no Next.js app serves; asking for them is scanning.
+func probePrefixes() []string {
+	return []string{
+		"/.env", "/.git", "/.svn", "/.hg", "/.aws", "/.ssh", "/.docker", "/.vscode", "/.idea",
+		"/.ds_store", "/.htaccess", "/.htpasswd", "/wp-", "/wordpress", "/xmlrpc.php",
+		"/phpmyadmin", "/pma", "/myadmin", "/cgi-bin", "/vendor/phpunit", "/actuator",
+		"/server-status", "/boaform", "/hnap1", "/solr", "/console", "/manager/html",
+		"/owa", "/ecp", "/autodiscover", "/remote/", "/.well-known/security.txt.bak",
+		"/config.json", "/config.js", "/config.yml", "/docker-compose", "/backup", "/db.sql",
+		"/dump.sql", "/database.sql", "/.circleci", "/telescope", "/_profiler", "/debug/",
+		"/admin.php", "/setup.php", "/install.php", "/shell", "/cmd", "/eval-stdin.php",
+	}
 }
 
-var probeSuffixes = []string{".php", ".asp", ".aspx", ".jsp", ".cgi", ".bak", ".sql", ".old", ".swp"}
+func probeSuffixes() []string {
+	return []string{".php", ".asp", ".aspx", ".jsp", ".cgi", ".bak", ".sql", ".old", ".swp"}
+}
+
+// traversalTokens anywhere in a path mean directory traversal or file theft.
+func traversalTokens() []string {
+	return []string{"../", "%2e%2e", "/etc/passwd"}
+}
+
+// assetSuffixes are file types a browser fetches after the document.
+func assetSuffixes() []string {
+	return []string{
+		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+		".woff", ".woff2", ".ttf", ".mp4", ".webm", ".json", ".webmanifest",
+	}
+}
 
 // IsProbePath reports whether a request path is a vulnerability probe.
 func IsProbePath(path string) bool {
-	l := strings.ToLower(path)
-	for _, p := range probePrefixes {
-		if strings.HasPrefix(l, p) {
-			return true
-		}
-	}
+	lower := strings.ToLower(path)
 
-	for _, s := range probeSuffixes {
-		if strings.HasSuffix(l, s) {
-			return true
-		}
-	}
-
-	return strings.Contains(l, "../") || strings.Contains(l, "%2e%2e") || strings.Contains(l, "/etc/passwd")
+	return hasAnyPrefix(lower, probePrefixes()) ||
+		hasAnySuffix(lower, probeSuffixes()) ||
+		containsAny(lower, traversalTokens())
 }
 
 // IsAsset reports whether a request is a page sub-resource a real browser
 // fetches after the document: hashed chunks, images, RSC payloads, fonts.
-func IsAsset(e Entry) bool {
-	p := strings.ToLower(e.Path)
-	if strings.HasPrefix(p, "/_next/") || strings.HasSuffix(p, ".rsc") || Header(e.ReqHeaders, "RSC") == "1" {
+func IsAsset(entry *Entry) bool {
+	lower := strings.ToLower(entry.Path)
+	if strings.HasPrefix(lower, "/_next/") || strings.HasSuffix(lower, ".rsc") || Header(entry.ReqHeaders, "RSC") == "1" {
 		return true
 	}
 
-	for _, ext := range []string{".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm", ".json", ".webmanifest"} {
-		if strings.HasSuffix(p, ext) {
-			return true
-		}
-	}
-
-	return false
+	return hasAnySuffix(lower, assetSuffixes())
 }
 
 // UAKind is the first-pass, per-request reading of a user agent.
@@ -279,60 +373,92 @@ const (
 )
 
 // ClassifyUA reads a user agent string.
-func ClassifyUA(ua string) (UAKind, *Bot) {
-	if strings.TrimSpace(ua) == "" || ua == "-" {
+func ClassifyUA(userAgent string) (UAKind, *Bot) {
+	if strings.TrimSpace(userAgent) == "" || userAgent == "-" {
 		return UAEmpty, nil
 	}
 
-	l := strings.ToLower(ua)
-	for _, t := range attackToolTokens {
-		if strings.Contains(l, t) {
-			return UAAttackTool, nil
-		}
+	lower := strings.ToLower(userAgent)
+	if containsAny(lower, attackToolTokens()) {
+		return UAAttackTool, nil
 	}
 
-	if b := IdentifyBot(ua); b != nil {
-		return UAKnownBot, b
+	if bot := IdentifyBot(userAgent); bot != nil {
+		return UAKnownBot, bot
 	}
 
-	for _, t := range automationTokens {
-		if strings.Contains(l, t) {
-			return UAAutomation, nil
-		}
-	}
-	// A browser-shaped UA that merely contains "bot" in a device name (e.g.
-	// Android "CUBOT X30") is not a crawler; real crawlers announce
-	// themselves with "compatible;" or a contact URL.
-	browserShaped := strings.HasPrefix(ua, "Mozilla/") && !strings.Contains(l, "compatible;") && !strings.Contains(l, "http")
-	if !browserShaped {
-		for _, t := range genericBotTokens {
-			if strings.Contains(l, t) {
-				return UAGenericBot, &Bot{Name: genericBotName(ua), Operator: "unknown"}
-			}
-		}
+	if containsAny(lower, automationTokens()) {
+		return UAAutomation, nil
 	}
 
-	if strings.HasPrefix(ua, "Mozilla/5.0") && (strings.Contains(ua, "AppleWebKit") || strings.Contains(ua, "Gecko/") || strings.Contains(ua, "Firefox/")) {
+	if !isBrowserShaped(userAgent, lower) && containsAny(lower, genericBotTokens()) {
+		return UAGenericBot, &Bot{Name: genericBotName(userAgent), Operator: "unknown", RDNSSuffixes: nil}
+	}
+
+	if looksLikeBrowser(userAgent) {
 		return UABrowser, nil
 	}
 
 	return UAUnknown, nil
 }
 
+// isBrowserShaped: a browser-shaped UA that merely contains "bot" in a device
+// name (e.g. Android "CUBOT X30") is not a crawler; real crawlers announce
+// themselves with "compatible;" or a contact URL.
+func isBrowserShaped(userAgent, lower string) bool {
+	return strings.HasPrefix(userAgent, "Mozilla/") &&
+		!strings.Contains(lower, "compatible;") &&
+		!strings.Contains(lower, "http")
+}
+
+// looksLikeBrowser reports whether ua is a modern browser engine's UA.
+func looksLikeBrowser(ua string) bool {
+	if !strings.HasPrefix(ua, "Mozilla/5.0") {
+		return false
+	}
+
+	return strings.Contains(ua, "AppleWebKit") || strings.Contains(ua, "Gecko/") || strings.Contains(ua, "Firefox/")
+}
+
+func isUASeparator(r rune) bool {
+	return r == ' ' || r == ';' || r == '(' || r == ')' || r == ','
+}
+
 // genericBotName pulls "FooBot/1.2" out of a UA for display.
 func genericBotName(ua string) string {
-	for _, f := range strings.FieldsFunc(ua, func(r rune) bool { return r == ' ' || r == ';' || r == '(' || r == ')' || r == ',' }) {
-		l := strings.ToLower(f)
-		for _, t := range genericBotTokens {
-			if strings.Contains(l, t) {
-				if i := strings.IndexByte(f, '/'); i > 0 {
-					return f[:i]
-				}
+	tokens := genericBotTokens()
 
-				return f
-			}
+	for _, field := range strings.FieldsFunc(ua, isUASeparator) {
+		if !containsAny(strings.ToLower(field), tokens) {
+			continue
 		}
+
+		if slash := strings.IndexByte(field, '/'); slash > 0 {
+			return field[:slash]
+		}
+
+		return field
 	}
 
 	return "other-bot"
+}
+
+func containsAny(text string, tokens []string) bool {
+	for _, token := range tokens {
+		if strings.Contains(text, token) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasAnyPrefix(text string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(text, prefix) {
+			return true
+		}
+	}
+
+	return false
 }
