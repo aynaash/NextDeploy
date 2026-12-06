@@ -18,16 +18,21 @@ func extractJSFunction(t *testing.T, src, name string) string {
 
 	depth, opened := 0, false
 
-	for i := start; i < len(src); i++ {
-		switch src[i] {
-		case '{':
+	for pos := start; pos < len(src); pos++ {
+		if src[pos] == '{' {
 			depth++
 			opened = true
-		case '}':
-			depth--
-			if opened && depth == 0 {
-				return src[start : i+1]
-			}
+
+			continue
+		}
+
+		if src[pos] != '}' {
+			continue
+		}
+
+		depth--
+		if opened && depth == 0 {
+			return src[start : pos+1]
 		}
 	}
 
@@ -78,9 +83,9 @@ func TestInternalTriggerPathGuard(t *testing.T) {
 
 		script.WriteString("console.log(JSON.stringify(out));\n")
 
-		raw, err := exec.CommandContext(t.Context(), node, "-e", script.String()).CombinedOutput() // #nosec G204 -- node from PATH running a test-generated script
-		if err != nil {
-			t.Fatalf("%s: node failed: %v\n%s", tmplName, err, raw)
+		raw, runErr := exec.CommandContext(t.Context(), node, "-e", script.String()).CombinedOutput() // #nosec G204 -- node from PATH running a test-generated script
+		if runErr != nil {
+			t.Fatalf("%s: node failed: %v\n%s", tmplName, runErr, raw)
 		}
 
 		for path, want := range cases {

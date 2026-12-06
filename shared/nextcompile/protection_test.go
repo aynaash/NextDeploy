@@ -29,12 +29,72 @@ func TestEmitProtectionConfig_NilWritesNull(t *testing.T) {
 	if filepath.Base(path) != "protection.json" {
 		t.Errorf("unexpected path %s", path)
 	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if perm := info.Mode().Perm(); perm != compilerOutputFilePerm {
+		t.Errorf("protection.json perm = %o, want %o", perm, compilerOutputFilePerm)
+	}
+}
+
+func TestEmitProtectionConfig_Errors(t *testing.T) {
+	t.Run("out dir is a file", func(t *testing.T) {
+		outFile := filepath.Join(t.TempDir(), "file")
+
+		err := os.WriteFile(outFile, []byte("x"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = EmitProtectionConfig(nil, outFile)
+		if err == nil || !strings.Contains(err.Error(), "mkdir _nextdeploy") {
+			t.Fatalf("err = %v, want mkdir error", err)
+		}
+	})
+
+	t.Run("protection.json is a directory", func(t *testing.T) {
+		outDir := t.TempDir()
+
+		err := os.MkdirAll(filepath.Join(outDir, "_nextdeploy", "protection.json"), 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = EmitProtectionConfig(nil, outDir)
+		if err == nil || !strings.Contains(err.Error(), "write protection.json") {
+			t.Fatalf("err = %v, want write error", err)
+		}
+	})
+}
+
+func TestProtectionConfigBytes_NilIsNullLine(t *testing.T) {
+	got, err := protectionConfigBytes(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(got) != "null\n" {
+		t.Errorf("protectionConfigBytes(nil) = %q, want %q", got, "null\n")
+	}
 }
 
 func TestEmitProtectionConfig_WritesRuntimeJSON(t *testing.T) {
-	rt, err := protection.BuildRuntime(&protection.Config{
-		Enabled: true,
-		Auth:    &protection.Auth{},
+	policy, err := protection.BuildRuntime(&protection.Config{
+		Enabled:     true,
+		PublicPaths: nil,
+		Auth: &protection.Auth{
+			SecretEnv:      "",
+			CookieName:     "",
+			ProtectedPaths: nil,
+			LoginPath:      "",
+		},
+		RateLimit:         nil,
+		Allow:             nil,
+		Deny:              nil,
+		TrustForwardedFor: false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +102,7 @@ func TestEmitProtectionConfig_WritesRuntimeJSON(t *testing.T) {
 
 	dir := t.TempDir()
 
-	path, err := EmitProtectionConfig(rt, dir)
+	path, err := EmitProtectionConfig(policy, dir)
 	if err != nil {
 		t.Fatalf("EmitProtectionConfig: %v", err)
 	}
@@ -91,7 +151,9 @@ func TestWorkerEntry_WiresGuardAndProtection(t *testing.T) {
 // The dispatcher source (shipped as-is) must invoke the guard before routing.
 func TestDispatcher_InvokesGuardFirst(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := ExtractRuntime(dir); err != nil {
+
+	_, err := ExtractRuntime(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 
