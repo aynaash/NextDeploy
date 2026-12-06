@@ -24,9 +24,9 @@ const (
 // unmanaged scan reads.
 func planFlowEmptyAccount(api *planFakeCFAPI) *planFakeCFAPI {
 	return api.
-		list(http.MethodGet, planFlowD1Suffix, []any{}).
-		list(http.MethodGet, planFlowKVSuffix, []any{}).
-		list(http.MethodGet, planFlowQueueSuffix, []any{})
+		list(planFlowD1Suffix, []any{}).
+		list(planFlowKVSuffix, []any{}).
+		list(planFlowQueueSuffix, []any{})
 }
 
 func planFlowItemSummary(items []PlanItem) []string {
@@ -57,9 +57,9 @@ func TestPlan_NoResourcesStillScansForOrphans(t *testing.T) {
 	t.Setenv(cfStateKeyEnv, "")
 
 	api := newPlanFakeCFAPI(t).
-		list(http.MethodGet, planFlowD1Suffix, []map[string]any{{"uuid": "d1", "name": "shop-db"}}).
-		list(http.MethodGet, planFlowKVSuffix, []any{}).
-		list(http.MethodGet, planFlowQueueSuffix, []any{})
+		list(planFlowD1Suffix, []map[string]any{{"uuid": "d1", "name": "shop-db"}}).
+		list(planFlowKVSuffix, []any{}).
+		list(planFlowQueueSuffix, []any{})
 
 	cfg := newPlanTestConfig("shop", nil)
 	cfg.Serverless.Cloudflare.Triggers = &config.CFTriggers{Crons: []string{"0 0 * * *"}}
@@ -82,19 +82,19 @@ func TestPlan_AllDeclaredKindsInOrder(t *testing.T) {
 	t.Setenv(cfStateKeyEnv, "")
 
 	api := planFlowEmptyAccount(newPlanFakeCFAPI(t)).
-		list(http.MethodGet, planFlowHyperSuffix, []any{}).
+		list(planFlowHyperSuffix, []any{}).
 		fail(http.MethodGet, planTestIndexSuffix, http.StatusNotFound).
 		fail(http.MethodGet, "/ai-gateway/gateways/assist", http.StatusNotFound).
-		list(http.MethodGet, planTestRecordSuffix, []any{}).
-		list(http.MethodGet, planTestZoneSuffix, planTestZoneList())
+		list(planTestRecordSuffix, []any{}).
+		list(planTestZoneSuffix, planTestZoneList())
 
 	res := new(config.CFResources)
-	res.D1 = []config.CFD1Resource{{Name: "shop-db"}}
-	res.KV = []config.CFKVResource{{Name: "shop-cache"}}
-	res.Hyperdrive = []config.CFHyperdriveResource{{Name: "shop-pg"}}
-	res.Queues = []config.CFQueueResource{{Name: "shop-jobs"}}
+	res.D1 = []config.CFD1Resource{planTestD1("shop-db")}
+	res.KV = []config.CFKVResource{planTestKV("shop-cache")}
+	res.Hyperdrive = []config.CFHyperdriveResource{planTestHyperdrive("shop-pg")}
+	res.Queues = []config.CFQueueResource{planTestQueue("shop-jobs")}
 	res.Vectorize = []config.CFVectorizeResource{*newPlanTestVectorize(8, "cosine")}
-	res.AIGateway = []config.CFAIGatewayResource{{Slug: "assist"}}
+	res.AIGateway = []config.CFAIGatewayResource{planTestAIGateway("assist")}
 	res.DNS = []config.CFDNSRecord{*newPlanTestDNSRecord("www", "A", "10.0.0.1", 0, false)}
 	res.ZoneSettings = &config.CFZoneSettings{Zone: "example.com", MinTTL: 0}
 
@@ -126,33 +126,37 @@ func TestPlan_PlannerErrorIsLabelled(t *testing.T) {
 		res  func(res *config.CFResources)
 		want string
 	}{
-		{"kv", func(res *config.CFResources) { res.KV = []config.CFKVResource{{}} }, `plan kv "": name is required`},
-		{"d1", func(res *config.CFResources) { res.D1 = []config.CFD1Resource{{}} }, `plan d1 "": name is required`},
+		{"kv", func(res *config.CFResources) { res.KV = []config.CFKVResource{planTestKV("")} }, `plan kv "": name is required`},
+		{"d1", func(res *config.CFResources) { res.D1 = []config.CFD1Resource{planTestD1("")} }, `plan d1 "": name is required`},
 		{
-			"ai_gateway", func(res *config.CFResources) { res.AIGateway = []config.CFAIGatewayResource{{}} },
+			"ai_gateway", func(res *config.CFResources) { res.AIGateway = []config.CFAIGatewayResource{planTestAIGateway("")} },
 			`plan ai_gateway "": slug is required`,
 		},
 		{
-			"dns", func(res *config.CFResources) { res.DNS = []config.CFDNSRecord{{Type: "A", Name: "www"}} },
+			"dns", func(res *config.CFResources) {
+				res.DNS = []config.CFDNSRecord{*newPlanTestDNSRecord("www", "A", "", 0, false)}
+			},
 			"plan dns A/www: zone, name, type, content are required",
 		},
 		{
-			"vectorize", func(res *config.CFResources) { res.Vectorize = []config.CFVectorizeResource{{Name: "v"}} },
-			`plan vectorize "v": dimensions must be > 0`,
+			"vectorize", func(res *config.CFResources) {
+				res.Vectorize = []config.CFVectorizeResource{*newPlanTestVectorize(0, "cosine")}
+			},
+			`plan vectorize "memory": dimensions must be > 0`,
 		},
 		{
 			"zone_settings", func(res *config.CFResources) { res.ZoneSettings = &config.CFZoneSettings{Zone: "z", MinTTL: 1} },
 			`plan zone_settings "z": min_ttl=1 (auto)`,
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
 			res := new(config.CFResources)
-			tc.res(res)
+			testCase.res(res)
 
 			_, err := new(CloudflareProvider).Plan(t.Context(), newPlanTestConfig("shop", res))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("got %v, want error containing %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("got %v, want error containing %q", err, testCase.want)
 			}
 		})
 	}
@@ -164,7 +168,7 @@ func TestPlan_DriverErrorIsLabelled(t *testing.T) {
 	api := newPlanFakeCFAPI(t).fail(http.MethodGet, planFlowR2Suffix, http.StatusInternalServerError)
 
 	res := new(config.CFResources)
-	res.R2 = []config.CFR2Resource{{Name: "shop-media"}}
+	res.R2 = []config.CFR2Resource{planTestR2("shop-media")}
 
 	_, err := newPlanFakeProvider(t, api).Plan(t.Context(), newPlanTestConfig("shop", res))
 	if err == nil || !strings.HasPrefix(err.Error(), "plan r2: ") {
@@ -186,17 +190,17 @@ func TestPlanQueueAndKVAndHyperdrive_Existing(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	api := newPlanFakeCFAPI(t).
-		list(http.MethodGet, planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop-jobs"}}).
-		list(http.MethodGet, planFlowKVSuffix, []map[string]any{{"id": "ns1", "title": "shop-cache"}}).
-		list(http.MethodGet, planFlowHyperSuffix, []map[string]any{{"id": "h1", "name": "shop-pg"}})
+		list(planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop-jobs"}}).
+		list(planFlowKVSuffix, []map[string]any{{"id": "ns1", "title": "shop-cache"}}).
+		list(planFlowHyperSuffix, []map[string]any{{"id": "h1", "name": "shop-pg"}})
 	provider := newPlanFakeProvider(t, api)
 
-	queueItem, err := provider.planQueue(t.Context(), config.CFQueueResource{Name: "shop-jobs"})
+	queueItem, err := provider.planQueue(t.Context(), planTestQueue("shop-jobs"))
 	if err != nil || queueItem.Action != PlanNoOp {
 		t.Errorf("queue: got %+v, %v; want no-op", queueItem, err)
 	}
 
-	kvItem, err := provider.planKV(t.Context(), config.CFKVResource{Name: "shop-cache"})
+	kvItem, err := provider.planKV(t.Context(), planTestKV("shop-cache"))
 	if err != nil || kvItem.Action != PlanNoOp {
 		t.Errorf("kv: got %+v, %v; want no-op", kvItem, err)
 	}
@@ -225,17 +229,17 @@ func TestPlanLookupErrorsPropagate(t *testing.T) {
 		fail(http.MethodGet, planTestZoneSuffix, http.StatusInternalServerError)
 	provider := newPlanFakeProvider(t, api)
 
-	_, err := provider.planQueue(t.Context(), config.CFQueueResource{Name: "q"})
+	_, err := provider.planQueue(t.Context(), planTestQueue("q"))
 	if err == nil {
 		t.Error("queue: want error")
 	}
 
-	_, err = provider.planHyperdrive(t.Context(), newPlanTestConfig("shop", nil), &config.CFHyperdriveResource{Name: "h"})
+	_, err = provider.planHyperdrive(t.Context(), newPlanTestConfig("shop", nil), new(planTestHyperdrive("h")))
 	if err == nil {
 		t.Error("hyperdrive: want error")
 	}
 
-	_, err = provider.planD1(t.Context(), config.CFD1Resource{Name: "d"})
+	_, err = provider.planD1(t.Context(), planTestD1("d"))
 	if err == nil {
 		t.Error("d1: want error")
 	}

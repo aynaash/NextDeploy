@@ -24,6 +24,12 @@ import (
 	"github.com/aynaash/nextdeploy/shared/secrets"
 )
 
+var (
+	errStateSyncTestPlain        = errors.New("boom")
+	errStateSyncTestPrecondition = errors.New("precondition failed")
+	errStateSyncTestDecrypt      = errors.New("decrypt failed")
+)
+
 const (
 	stateSyncTestBucket    = "shop-production-assets"
 	stateSyncTestObjectKey = "_nextdeploy/state/shop/cf-state.json.enc"
@@ -32,6 +38,7 @@ const (
 // stateSyncFakeR2 is an in-memory S3 endpoint holding a single object, with
 // conditional-write semantics and injectable failures.
 type stateSyncFakeR2 struct {
+	t          *testing.T
 	mu         sync.Mutex
 	object     []byte
 	etag       string
@@ -43,17 +50,13 @@ type stateSyncFakeR2 struct {
 	putHeaders []http.Header
 }
 
-func newStateSyncFakeR2() *stateSyncFakeR2 {
+func newStateSyncFakeR2(t *testing.T) *stateSyncFakeR2 {
+	t.Helper()
+
 	return &stateSyncFakeR2{
-		mu: sync.Mutex{}, object: nil, etag: "", version: 0, omitETag: false,
+		t: t, mu: sync.Mutex{}, object: nil, etag: "", version: 0, omitETag: false,
 		getStatus: 0, putFails: 0, onPut: nil, putHeaders: nil,
 	}
-}
-
-func (f *stateSyncFakeR2) store(data []byte) {
-	f.version++
-	f.object = data
-	f.etag = `"v` + strconv.Itoa(f.version) + `"`
 }
 
 func (f *stateSyncFakeR2) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
@@ -70,15 +73,21 @@ func (f *stateSyncFakeR2) ServeHTTP(writer http.ResponseWriter, req *http.Reques
 	}
 }
 
+func (f *stateSyncFakeR2) store(data []byte) {
+	f.version++
+	f.object = data
+	f.etag = `"v` + strconv.Itoa(f.version) + `"`
+}
+
 func (f *stateSyncFakeR2) serveGet(writer http.ResponseWriter) {
 	if f.getStatus != 0 {
-		writeStateSyncS3Error(writer, f.getStatus, "InternalError")
+		f.writeError(writer, f.getStatus, "InternalError")
 
 		return
 	}
 
 	if f.object == nil {
-		writeStateSyncS3Error(writer, http.StatusNotFound, "NoSuchKey")
+		f.writeError(writer, http.StatusNotFound, "NoSuchKey")
 
 		return
 	}
@@ -87,7 +96,10 @@ func (f *stateSyncFakeR2) serveGet(writer http.ResponseWriter) {
 		writer.Header().Set("ETag", f.etag)
 	}
 
-	_, _ = writer.Write(f.object)
+	_, err := writer.Write(f.object)
+	if err != nil {
+		f.t.Errorf("write object: %v", err)
+	}
 }
 
 func (f *stateSyncFakeR2) servePut(writer http.ResponseWriter, req *http.Request) {
@@ -106,7 +118,8 @@ func (f *stateSyncFakeR2) servePut(writer http.ResponseWriter, req *http.Request
 
 	if f.putFails > 0 {
 		f.putFails--
-		writeStateSyncS3Error(writer, http.StatusPreconditionFailed, "PreconditionFailed")
+
+		f.writeError(writer, http.StatusPreconditionFailed, "PreconditionFailed")
 
 		return
 	}
@@ -115,11 +128,15 @@ func (f *stateSyncFakeR2) servePut(writer http.ResponseWriter, req *http.Request
 	writer.Header().Set("ETag", f.etag)
 }
 
-func writeStateSyncS3Error(writer http.ResponseWriter, status int, code string) {
+func (f *stateSyncFakeR2) writeError(writer http.ResponseWriter, status int, code string) {
 	writer.Header().Set("Content-Type", "application/xml")
 	writer.WriteHeader(status)
-	_, _ = io.WriteString(writer, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+code+
+
+	_, err := io.WriteString(writer, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+code+
 		`</Code><Message>fake</Message></Error>`)
+	if err != nil {
+		f.t.Errorf("write error body: %v", err)
+	}
 }
 
 // newStateSyncTestProvider returns a provider whose R2 client talks to fake,
@@ -198,7 +215,7 @@ func decodeStateSyncObject(t *testing.T, data, key []byte) *cfstate.Manifest {
 }
 
 func TestSyncRemoteState_FirstWriteUsesIfNoneMatch(t *testing.T) {
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	provider := newStateSyncTestProvider(t, fake)
 	key := stateSyncTestKey(t)
 	saveStateSyncLocal(t, provider, key, map[string]string{"shop-db": "uuid-1"})
@@ -218,7 +235,7 @@ func TestSyncRemoteState_FirstWriteUsesIfNoneMatch(t *testing.T) {
 }
 
 func TestSyncRemoteState_MergesRemoteIntoLocalAndWritesWithIfMatch(t *testing.T) {
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	provider := newStateSyncTestProvider(t, fake)
 	key := stateSyncTestKey(t)
 	fake.store(stateSyncTestManifest(t, key, map[string]string{"remote-db": "uuid-r"}))
@@ -250,7 +267,7 @@ func TestSyncRemoteState_MergesRemoteIntoLocalAndWritesWithIfMatch(t *testing.T)
 }
 
 func TestSyncRemoteState_InSyncSkipsWrite(t *testing.T) {
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	provider := newStateSyncTestProvider(t, fake)
 	key := stateSyncTestKey(t)
 	records := map[string]string{"shop-db": "uuid-1"}
@@ -268,7 +285,7 @@ func TestSyncRemoteState_InSyncSkipsWrite(t *testing.T) {
 }
 
 func TestSyncRemoteState_RetriesAfterConflict(t *testing.T) {
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	fake.putFails = 1
 	provider := newStateSyncTestProvider(t, fake)
 	key := stateSyncTestKey(t)
@@ -285,7 +302,7 @@ func TestSyncRemoteState_RetriesAfterConflict(t *testing.T) {
 }
 
 func TestSyncRemoteState_CanceledDuringBackoff(t *testing.T) {
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	fake.putFails = 1
 	provider := newStateSyncTestProvider(t, fake)
 	key := stateSyncTestKey(t)
@@ -315,11 +332,13 @@ func TestSyncRemoteState_ReadFailures(t *testing.T) {
 			name:  "get fails",
 			setup: func(fake *stateSyncFakeR2) { fake.getStatus = http.StatusInternalServerError },
 			want:  "read R2 state object",
+			is:    nil,
 		},
 		{
 			name:  "undecodable object",
 			setup: func(fake *stateSyncFakeR2) { fake.store([]byte("not-a-manifest")) },
 			want:  "decode R2 state object",
+			is:    nil,
 		},
 		{
 			name: "missing etag",
@@ -327,12 +346,13 @@ func TestSyncRemoteState_ReadFailures(t *testing.T) {
 				fake.store(stateSyncTestManifest(t, key, map[string]string{"a": "b"}))
 				fake.omitETag = true
 			},
-			is: errRemoteStateNoETag,
+			want: "",
+			is:   errRemoteStateNoETag,
 		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			fake := newStateSyncFakeR2()
+			fake := newStateSyncFakeR2(t)
 			testCase.setup(fake)
 			provider := newStateSyncTestProvider(t, fake)
 
@@ -355,7 +375,7 @@ func TestSyncRemoteState_ReadFailures(t *testing.T) {
 func TestSyncResourceState_EndToEnd(t *testing.T) {
 	t.Setenv(cfStateKeyEnv, strings.Repeat("k", cfStateKeyMinBytes))
 
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	provider := newStateSyncTestProvider(t, fake)
 	saveStateSyncLocal(t, provider, stateSyncTestKey(t), map[string]string{"shop-db": "uuid-1"})
 
@@ -372,7 +392,7 @@ func TestSyncResourceState_EndToEnd(t *testing.T) {
 func TestSyncResourceState_WrapsSyncFailure(t *testing.T) {
 	t.Setenv(cfStateKeyEnv, strings.Repeat("k", cfStateKeyMinBytes))
 
-	fake := newStateSyncFakeR2()
+	fake := newStateSyncFakeR2(t)
 	fake.getStatus = http.StatusInternalServerError
 	provider := newStateSyncTestProvider(t, fake)
 
@@ -422,7 +442,7 @@ func TestIsMissingRemoteState(t *testing.T) {
 		{"generic no such bucket", &smithy.GenericAPIError{Code: "NoSuchBucket", Message: "", Fault: 0}, true},
 		{"generic no such key", &smithy.GenericAPIError{Code: "NoSuchKey", Message: "", Fault: 0}, true},
 		{"access denied", &smithy.GenericAPIError{Code: "AccessDenied", Message: "", Fault: 0}, false},
-		{"plain error", errors.New("boom"), false},
+		{"plain error", errStateSyncTestPlain, false},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -458,10 +478,9 @@ func TestRemoteStatePutInput(t *testing.T) {
 func TestStateSyncPutError(t *testing.T) {
 	t.Parallel()
 
-	errInner := errors.New("precondition failed")
-	err := error(&stateSyncPutError{err: errInner})
+	err := error(&stateSyncPutError{err: errStateSyncTestPrecondition})
 
-	if !errors.Is(err, errInner) || err.Error() != "write remote state: precondition failed" {
+	if !errors.Is(err, errStateSyncTestPrecondition) || err.Error() != "write remote state: precondition failed" {
 		t.Errorf("got %q", err.Error())
 	}
 }
@@ -548,10 +567,8 @@ func TestRecoverUnreadableState_RenameFailure(t *testing.T) {
 	provider := new(CloudflareProvider)
 	provider.log = shared.PackageLogger("test", "")
 
-	errLoad := errors.New("decrypt failed")
-
-	_, err := provider.recoverUnreadableState(filepath.Join(t.TempDir(), "missing.enc"), errLoad)
-	if !errors.Is(err, errLoad) || !errors.Is(err, os.ErrNotExist) {
+	_, err := provider.recoverUnreadableState(filepath.Join(t.TempDir(), "missing.enc"), errStateSyncTestDecrypt)
+	if !errors.Is(err, errStateSyncTestDecrypt) || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("want joined load + rename errors, got %v", err)
 	}
 }

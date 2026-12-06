@@ -44,11 +44,13 @@ func TestFuncResourceDriver_NilFuncsAreNoOps(t *testing.T) {
 		t.Errorf("Plan = %v, %v", items, err)
 	}
 
-	if err = driver.Apply(t.Context(), nil, nil); err != nil {
+	err = driver.Apply(t.Context(), nil, nil)
+	if err != nil {
 		t.Errorf("Apply = %v", err)
 	}
 
-	if err = driver.Destroy(t.Context(), cfstate.Record{}); err != nil {
+	err = driver.Destroy(t.Context(), planTestRecord(""))
+	if err != nil {
 		t.Errorf("Destroy = %v", err)
 	}
 
@@ -86,14 +88,13 @@ func TestFuncResourceDriver_Delegates(t *testing.T) {
 		t.Errorf("Plan = %v, %v", items, err)
 	}
 
-	if err = driver.Apply(t.Context(), nil, nil); !errors.Is(err, errDriverTestBoom) {
+	err = driver.Apply(t.Context(), nil, nil)
+	if !errors.Is(err, errDriverTestBoom) {
 		t.Errorf("Apply = %v", err)
 	}
 
-	rec := cfstate.Record{}
-	rec.ID = "bucket-1"
-
-	if err = driver.Destroy(t.Context(), rec); err != nil || destroyedID != "bucket-1" {
+	err = driver.Destroy(t.Context(), planTestRecord("bucket-1"))
+	if err != nil || destroyedID != "bucket-1" {
 		t.Errorf("Destroy = %v, destroyed %q", err, destroyedID)
 	}
 
@@ -127,7 +128,7 @@ func TestResourceDrivers_PlanAndApplyExisting(t *testing.T) {
 	provider := newPlanFakeProvider(t, api)
 	cfg := newPlanTestConfig("shop", newDriverTestResources())
 
-	var planned []string
+	planned := make([]string, 0, 3)
 
 	for _, drv := range provider.resourceDrivers() {
 		items, err := drv.Plan(t.Context(), cfg)
@@ -200,11 +201,9 @@ func TestResourceDrivers_DestroyAndFindLive(t *testing.T) {
 	// R2 is left out: deleting a bucket first sweeps it through the
 	// S3-compatible API, which needs real R2 credentials.
 	ids := map[string]string{"secrets_store": "store-1", "dispatch_namespace": "shop-tenants"}
-	for _, drv := range provider.resourceDrivers()[1:] {
-		rec := cfstate.Record{}
-		rec.ID = ids[drv.Kind()]
 
-		err := drv.Destroy(t.Context(), rec)
+	for _, drv := range provider.resourceDrivers()[1:] {
+		err := drv.Destroy(t.Context(), planTestRecord(ids[drv.Kind()]))
 		if err != nil {
 			t.Errorf("%s destroy: %v", drv.Kind(), err)
 		}

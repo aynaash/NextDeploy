@@ -51,17 +51,17 @@ func TestPlanResult_HasChanges(t *testing.T) {
 		{name: "update", actions: []PlanAction{PlanUpdate}, want: true},
 		{name: "drift", actions: []PlanAction{PlanImmutableDrift}, want: true},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
 			result := &PlanResult{Items: nil, Warnings: nil}
-			for _, action := range tc.actions {
+			for _, action := range testCase.actions {
 				result.Items = append(result.Items, PlanItem{Kind: "kv", Name: "x", Action: action, Detail: ""})
 			}
 
-			if got := result.HasChanges(); got != tc.want {
-				t.Errorf("HasChanges() = %v, want %v", got, tc.want)
+			if got := result.HasChanges(); got != testCase.want {
+				t.Errorf("HasChanges() = %v, want %v", got, testCase.want)
 			}
 		})
 	}
@@ -102,13 +102,14 @@ func TestZoneSettingsPlanItem(t *testing.T) {
 		{"lower some", 3, 0, PlanUpdate, "will lower TTL on 3 record(s) to 300s"},
 		{"lower some, some skipped", 1, 1, PlanUpdate, "will lower TTL on 1 record(s) to 300s (1 unsupported record(s) skipped)"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := zoneSettingsPlanItem(settings, tc.toLower, tc.skipped)
+			got := zoneSettingsPlanItem(settings, testCase.toLower, testCase.skipped)
 
-			want := PlanItem{Kind: "zone_settings", Name: "example.com", Action: tc.wantAction, Detail: tc.wantDetail}
+			want := PlanItem{Kind: "zone_settings", Name: "example.com", Action: testCase.wantAction, Detail: testCase.wantDetail}
 			if got != want {
 				t.Errorf("got %+v, want %+v", got, want)
 			}
@@ -162,18 +163,18 @@ func TestDNSRecordPlanItem(t *testing.T) {
 			wantAction: PlanNoOp, wantDetail: "",
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := dnsRecordPlanItem(tc.decl, "rec.example.com", tc.recType, tc.existing)
+			got := dnsRecordPlanItem(testCase.decl, "rec.example.com", testCase.recType, testCase.existing)
 
-			if got.Kind != "dns" || got.Name != tc.recType+"/rec.example.com" {
+			if got.Kind != "dns" || got.Name != testCase.recType+"/rec.example.com" {
 				t.Errorf("kind/name = %q/%q", got.Kind, got.Name)
 			}
 
-			if got.Action != tc.wantAction || got.Detail != tc.wantDetail {
-				t.Errorf("got %s %q, want %s %q", got.Action, got.Detail, tc.wantAction, tc.wantDetail)
+			if got.Action != testCase.wantAction || got.Detail != testCase.wantDetail {
+				t.Errorf("got %s %q, want %s %q", got.Action, got.Detail, testCase.wantAction, testCase.wantDetail)
 			}
 		})
 	}
@@ -209,8 +210,8 @@ func TestWorkerAndEdgePlanItems(t *testing.T) {
 	bindings.Queues = &config.CFQueueBindings{
 		Producers: nil,
 		Consumers: []config.CFQueueConsumer{
-			{Queue: "jobs", DeadLetterQueue: "jobs-dlq"},
-			{Queue: "events"},
+			planTestConsumer("jobs", "jobs-dlq"),
+			planTestConsumer("events", ""),
 		},
 	}
 
@@ -219,6 +220,7 @@ func TestWorkerAndEdgePlanItems(t *testing.T) {
 		{Kind: "workflow", Name: "ingest", Action: PlanUpdate, Detail: "class=Ingest script=shop-worker (reconciled on ship)"},
 		{Kind: "workflow", Name: "report", Action: PlanUpdate, Detail: "class=Report script=other-worker (reconciled on ship)"},
 	}
+
 	if !reflect.DeepEqual(gotWorkflows, wantWorkflows) {
 		t.Errorf("workflows:\n got %+v\nwant %+v", gotWorkflows, wantWorkflows)
 	}
@@ -228,18 +230,21 @@ func TestWorkerAndEdgePlanItems(t *testing.T) {
 		{Kind: "queue_consumer", Name: "jobs", Action: PlanUpdate, Detail: "worker=shop-worker dlq=jobs-dlq (wired on ship)"},
 		{Kind: "queue_consumer", Name: "events", Action: PlanUpdate, Detail: "worker=shop-worker (wired on ship)"},
 	}
+
 	if !reflect.DeepEqual(gotConsumers, wantConsumers) {
 		t.Errorf("consumers:\n got %+v\nwant %+v", gotConsumers, wantConsumers)
 	}
 
 	gotCron := cronTriggerPlanItems(&config.CFTriggers{Crons: []string{"0 * * * *", "*/5 * * * *"}}, "shop-worker")
 	wantCron := []PlanItem{{Kind: "cron", Name: "shop-worker", Action: PlanUpdate, Detail: "2 schedule(s): 0 * * * *, */5 * * * *"}}
+
 	if !reflect.DeepEqual(gotCron, wantCron) {
 		t.Errorf("cron:\n got %+v\nwant %+v", gotCron, wantCron)
 	}
 
 	gotDomains := customDomainPlanItems([]config.CFCustomDomain{{Hostname: "shop.example.com", ZoneID: "", ZoneName: ""}}, "w")
 	wantDomains := []PlanItem{{Kind: "custom_domain", Name: "shop.example.com", Action: PlanUpdate, Detail: "→ w (attached on ship)"}}
+
 	if !reflect.DeepEqual(gotDomains, wantDomains) {
 		t.Errorf("domains:\n got %+v\nwant %+v", gotDomains, wantDomains)
 	}
@@ -270,7 +275,7 @@ func TestPlanAIGateway(t *testing.T) {
 
 	const suffix = "/ai-gateway/gateways/assist"
 
-	decl := config.CFAIGatewayResource{Slug: "assist"}
+	decl := planTestAIGateway("assist")
 
 	t.Run("exists", func(t *testing.T) {
 		t.Parallel()
@@ -308,7 +313,7 @@ func TestPlanAIGateway(t *testing.T) {
 	t.Run("slug required", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := new(CloudflareProvider).planAIGateway(t.Context(), config.CFAIGatewayResource{})
+		_, err := new(CloudflareProvider).planAIGateway(t.Context(), planTestAIGateway(""))
 		if !errors.Is(err, errPlanSlugRequired) {
 			t.Fatalf("want errPlanSlugRequired, got %v", err)
 		}
@@ -355,7 +360,7 @@ func TestPlanVectorize(t *testing.T) {
 			name: "metadata index present is a no-op",
 			api: func(api *planFakeCFAPI) {
 				api.object(http.MethodGet, planTestMetaSuffix, map[string]any{
-					"metadataIndexes": []map[string]any{{"propertyName": "tag", "indexType": "String"}},
+					"metadataIndexes": []map[string]any{{"propertyName": "tag", "indexType": "STRING"}},
 				})
 				api.object(http.MethodGet, planTestIndexSuffix, liveIndex)
 			},
@@ -372,20 +377,20 @@ func TestPlanVectorize(t *testing.T) {
 			wantAction: PlanNoOp, wantDetail: "",
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
 			api := newPlanFakeCFAPI(t)
-			tc.api(api)
+			testCase.api(api)
 
-			item, err := newPlanFakeProvider(t, api).planVectorize(t.Context(), tc.decl)
+			item, err := newPlanFakeProvider(t, api).planVectorize(t.Context(), testCase.decl)
 			if err != nil {
 				t.Fatalf("planVectorize: %v", err)
 			}
 
-			if item.Action != tc.wantAction || item.Detail != tc.wantDetail || item.Kind != "vectorize" {
-				t.Errorf("got %s %q, want %s %q", item.Action, item.Detail, tc.wantAction, tc.wantDetail)
+			if item.Action != testCase.wantAction || item.Detail != testCase.wantDetail || item.Kind != "vectorize" {
+				t.Errorf("got %s %q, want %s %q", item.Action, item.Detail, testCase.wantAction, testCase.wantDetail)
 			}
 		})
 	}
@@ -416,10 +421,10 @@ func TestPlanDNSRecord(t *testing.T) {
 	t.Parallel()
 
 	api := newPlanFakeCFAPI(t).
-		list(http.MethodGet, planTestRecordSuffix, []map[string]any{
+		list(planTestRecordSuffix, []map[string]any{
 			{"id": "r1", "name": "www.example.com", "type": "CNAME", "content": "old.example.net", "ttl": 1, "proxied": true},
 		}).
-		list(http.MethodGet, planTestZoneSuffix, planTestZoneList())
+		list(planTestZoneSuffix, planTestZoneList())
 
 	item, err := newPlanFakeProvider(t, api).planDNSRecord(t.Context(),
 		newPlanTestDNSRecord("www", "cname", "new.example.net", 0, true))
@@ -444,7 +449,7 @@ func TestPlanDNSRecord_Errors(t *testing.T) {
 		t.Errorf("missing content: want errPlanDNSFieldsRequired, got %v", err)
 	}
 
-	noZone := newPlanFakeCFAPI(t).list(http.MethodGet, planTestZoneSuffix, []any{})
+	noZone := newPlanFakeCFAPI(t).list(planTestZoneSuffix, []any{})
 
 	_, err = newPlanFakeProvider(t, noZone).planDNSRecord(t.Context(), newPlanTestDNSRecord("www", "A", "10.0.0.1", 0, false))
 	if err == nil || !strings.Contains(err.Error(), "no Cloudflare zone found") {
@@ -456,13 +461,13 @@ func TestPlanZoneSettings_CountsRecords(t *testing.T) {
 	t.Parallel()
 
 	api := newPlanFakeCFAPI(t).
-		list(http.MethodGet, planTestRecordSuffix, []map[string]any{
+		list(planTestRecordSuffix, []map[string]any{
 			{"id": "a", "name": "a.example.com", "type": "A", "content": "10.0.0.1", "ttl": 3600},
 			{"id": "b", "name": "b.example.com", "type": "A", "content": "10.0.0.2", "ttl": 60},
 			{"id": "c", "name": "c.example.com", "type": "A", "content": "10.0.0.3", "ttl": 1},
 			{"id": "d", "name": "d.example.com", "type": "PTR", "content": "x.example.com", "ttl": 7200},
 		}).
-		list(http.MethodGet, planTestZoneSuffix, planTestZoneList())
+		list(planTestZoneSuffix, planTestZoneList())
 
 	item, err := newPlanFakeProvider(t, api).planZoneSettings(t.Context(),
 		config.CFZoneSettings{Zone: "example.com", MinTTL: 300})
@@ -481,7 +486,7 @@ func TestPlanZoneSettings_ListFailure(t *testing.T) {
 
 	api := newPlanFakeCFAPI(t).
 		fail(http.MethodGet, planTestRecordSuffix, http.StatusInternalServerError).
-		list(http.MethodGet, planTestZoneSuffix, planTestZoneList())
+		list(planTestZoneSuffix, planTestZoneList())
 
 	_, err := newPlanFakeProvider(t, api).planZoneSettings(t.Context(),
 		config.CFZoneSettings{Zone: "example.com", MinTTL: 300})

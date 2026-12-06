@@ -45,50 +45,6 @@ func newPlanFakeCFAPI(t *testing.T) *planFakeCFAPI {
 	return &planFakeCFAPI{t: t, mu: sync.Mutex{}, routes: nil, requests: nil}
 }
 
-// object registers an object response for method + path suffix.
-func (f *planFakeCFAPI) object(method, suffix string, result any) *planFakeCFAPI {
-	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: http.StatusOK, result: result, list: false, handler: nil,
-	})
-
-	return f
-}
-
-// custom registers a handler that writes the whole response for method + path
-// suffix (for envelopes the canned routes cannot express).
-func (f *planFakeCFAPI) custom(method, suffix string, handler http.HandlerFunc) *planFakeCFAPI {
-	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: http.StatusOK, result: nil, list: false, handler: handler,
-	})
-
-	return f
-}
-
-// list registers a paginated list response; pages after the first are empty.
-func (f *planFakeCFAPI) list(method, suffix string, items any) *planFakeCFAPI {
-	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: http.StatusOK, result: items, list: true, handler: nil,
-	})
-
-	return f
-}
-
-// fail registers an API error response with the given HTTP status.
-func (f *planFakeCFAPI) fail(method, suffix string, status int) *planFakeCFAPI {
-	f.routes = append(f.routes, planFakeRoute{
-		method: method, suffix: suffix, status: status, result: nil, list: false, handler: nil,
-	})
-
-	return f
-}
-
-func (f *planFakeCFAPI) requestLog() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]string(nil), f.requests...)
-}
-
 func (f *planFakeCFAPI) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req.Method+" "+req.URL.Path)
@@ -114,6 +70,50 @@ func (f *planFakeCFAPI) ServeHTTP(writer http.ResponseWriter, req *http.Request)
 
 	f.t.Errorf("planFakeCFAPI: unexpected request %s %s", req.Method, req.URL.Path)
 	writer.WriteHeader(http.StatusInternalServerError)
+}
+
+// object registers an object response for method + path suffix.
+func (f *planFakeCFAPI) object(method, suffix string, result any) *planFakeCFAPI {
+	f.routes = append(f.routes, planFakeRoute{
+		method: method, suffix: suffix, status: http.StatusOK, result: result, list: false, handler: nil,
+	})
+
+	return f
+}
+
+// custom registers a handler that writes the whole response for method + path
+// suffix (for envelopes the canned routes cannot express).
+func (f *planFakeCFAPI) custom(method, suffix string, handler http.HandlerFunc) *planFakeCFAPI {
+	f.routes = append(f.routes, planFakeRoute{
+		method: method, suffix: suffix, status: http.StatusOK, result: nil, list: false, handler: handler,
+	})
+
+	return f
+}
+
+// list registers a paginated GET list response; pages after the first are empty.
+func (f *planFakeCFAPI) list(suffix string, items any) *planFakeCFAPI {
+	f.routes = append(f.routes, planFakeRoute{
+		method: http.MethodGet, suffix: suffix, status: http.StatusOK, result: items, list: true, handler: nil,
+	})
+
+	return f
+}
+
+// fail registers an API error response with the given HTTP status.
+func (f *planFakeCFAPI) fail(method, suffix string, status int) *planFakeCFAPI {
+	f.routes = append(f.routes, planFakeRoute{
+		method: method, suffix: suffix, status: status, result: nil, list: false, handler: nil,
+	})
+
+	return f
+}
+
+func (f *planFakeCFAPI) requestLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]string(nil), f.requests...)
 }
 
 func (f *planFakeCFAPI) writeRoute(writer http.ResponseWriter, req *http.Request, route planFakeRoute) {

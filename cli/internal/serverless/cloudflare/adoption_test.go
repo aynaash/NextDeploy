@@ -12,6 +12,8 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6"
 )
 
+var errAdoptionTestOther = errors.New("boom")
+
 func TestIsUnmanaged(t *testing.T) {
 	declared := map[string]struct{}{"shop-db": {}}
 
@@ -74,7 +76,7 @@ func newAdoptionTestConsumer(queue string) config.CFQueueConsumer {
 
 func TestQueueConsumerWarnings(t *testing.T) {
 	res := new(config.CFResources)
-	res.Queues = []config.CFQueueResource{{Name: "jobs", Binding: "", DeliveryDelay: 0, Shared: false}}
+	res.Queues = []config.CFQueueResource{planTestQueue("jobs")}
 
 	bindings := new(config.CFBindings)
 	bindings.Queues = &config.CFQueueBindings{
@@ -114,19 +116,19 @@ func TestScanUnmanaged_ReportsUndeclaredSorted(t *testing.T) {
 	t.Parallel()
 
 	api := newPlanFakeCFAPI(t).
-		list(http.MethodGet, planFlowD1Suffix, []map[string]any{
+		list(planFlowD1Suffix, []map[string]any{
 			{"uuid": "1", "name": "shop-db"},
 			{"uuid": "2", "name": "shop-db-old"},
 			{"uuid": "3", "name": "other-db"},
 		}).
-		list(http.MethodGet, planFlowKVSuffix, []map[string]any{
+		list(planFlowKVSuffix, []map[string]any{
 			{"id": "k2", "title": "shop-sessions"},
 			{"id": "k1", "title": "shop-cache"},
 		}).
-		list(http.MethodGet, planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop"}})
+		list(planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop"}})
 
 	res := new(config.CFResources)
-	res.D1 = []config.CFD1Resource{{Name: "shop-db"}}
+	res.D1 = []config.CFD1Resource{planTestD1("shop-db")}
 
 	got, err := newPlanFakeProvider(t, api).scanUnmanaged(t.Context(), newPlanTestConfig("Shop", res))
 	if err != nil {
@@ -150,7 +152,7 @@ func TestScanUnmanaged_ErrorsAreJoinedAndNotFoundIgnored(t *testing.T) {
 	api := newPlanFakeCFAPI(t).
 		fail(http.MethodGet, planFlowD1Suffix, http.StatusNotFound).
 		fail(http.MethodGet, planFlowKVSuffix, http.StatusForbidden).
-		list(http.MethodGet, planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop-jobs"}})
+		list(planFlowQueueSuffix, []map[string]any{{"queue_id": "q1", "queue_name": "shop-jobs"}})
 
 	got, err := newPlanFakeProvider(t, api).scanUnmanaged(t.Context(), newPlanTestConfig("shop", nil))
 	if err == nil || !strings.Contains(err.Error(), "list kv") {
@@ -181,8 +183,8 @@ func TestAppendAdvisories_ScanFailureBecomesWarning(t *testing.T) {
 
 	api := newPlanFakeCFAPI(t).
 		fail(http.MethodGet, planFlowD1Suffix, http.StatusInternalServerError).
-		list(http.MethodGet, planFlowKVSuffix, []any{}).
-		list(http.MethodGet, planFlowQueueSuffix, []any{})
+		list(planFlowKVSuffix, []any{}).
+		list(planFlowQueueSuffix, []any{})
 
 	out := &PlanResult{Items: nil, Warnings: nil}
 	newPlanFakeProvider(t, api).appendAdvisories(t.Context(), newPlanTestConfig("shop", nil), out)
@@ -203,9 +205,9 @@ func TestCompareUnmanagedResources(t *testing.T) {
 		{UnmanagedResource{Kind: "kv", Name: "b"}, UnmanagedResource{Kind: "kv", Name: "a"}, 1},
 		{UnmanagedResource{Kind: "kv", Name: "a"}, UnmanagedResource{Kind: "kv", Name: "a"}, 0},
 	}
-	for _, tc := range cases {
-		if got := compareUnmanagedResources(tc.left, tc.right); got != tc.want {
-			t.Errorf("compare(%v, %v) = %d, want %d", tc.left, tc.right, got, tc.want)
+	for _, testCase := range cases {
+		if got := compareUnmanagedResources(testCase.left, testCase.right); got != testCase.want {
+			t.Errorf("compare(%v, %v) = %d, want %d", testCase.left, testCase.right, got, testCase.want)
 		}
 	}
 }
@@ -213,17 +215,18 @@ func TestCompareUnmanagedResources(t *testing.T) {
 func TestIgnoreNotFound(t *testing.T) {
 	t.Parallel()
 
-	errOther := errors.New("boom")
-
-	if err := ignoreNotFound(nil); err != nil {
+	err := ignoreNotFound(nil)
+	if err != nil {
 		t.Errorf("nil: got %v", err)
 	}
 
-	if err := ignoreNotFound(errOther); !errors.Is(err, errOther) {
+	err = ignoreNotFound(errAdoptionTestOther)
+	if !errors.Is(err, errAdoptionTestOther) {
 		t.Errorf("other error must pass through, got %v", err)
 	}
 
-	if err := ignoreNotFound(&cloudflare.Error{StatusCode: http.StatusNotFound}); err != nil {
+	err = ignoreNotFound(&cloudflare.Error{StatusCode: http.StatusNotFound})
+	if err != nil {
 		t.Errorf("404 must be ignored, got %v", err)
 	}
 }

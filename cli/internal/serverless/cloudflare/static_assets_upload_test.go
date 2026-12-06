@@ -22,7 +22,10 @@ import (
 
 const staticAssetsTestSessionSuffix = "/workers/scripts/shop-worker/assets-upload-session"
 
-var errStaticAssetsTestRead = errors.New("read failed")
+var (
+	errStaticAssetsTestRead  = errors.New("read failed")
+	errStaticAssetsTestClose = errors.New("close failed")
+)
 
 // staticAssetsTestBundle writes files into a temp dir and returns them as
 // packaged assets keyed by their S3 key.
@@ -64,33 +67,72 @@ func staticAssetsTestHash(t *testing.T, content string) string {
 	return hash
 }
 
+// staticAssetsManifestCapture records the manifest an upload session received.
+type staticAssetsManifestCapture struct {
+	mu       sync.Mutex
+	manifest map[string]workersAssetEntry
+}
+
+func (c *staticAssetsManifestCapture) get() map[string]workersAssetEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.manifest
+}
+
 // staticAssetsTestSession answers the upload-session call with the given
-// buckets and records the manifest it received.
-func staticAssetsTestSession(buckets [][]string, manifest *map[string]workersAssetEntry) http.HandlerFunc {
+// buckets and, when capture is non-nil, records the manifest it received.
+func staticAssetsTestSession(
+	t *testing.T,
+	buckets [][]string,
+	capture *staticAssetsManifestCapture,
+) http.HandlerFunc {
+	t.Helper()
+
 	return func(writer http.ResponseWriter, req *http.Request) {
 		var body struct {
 			Manifest map[string]workersAssetEntry `json:"manifest"`
 		}
 
-		if json.NewDecoder(req.Body).Decode(&body) == nil && manifest != nil {
-			*manifest = body.Manifest
+		err := json.NewDecoder(req.Body).Decode(&body)
+		if err != nil {
+			t.Errorf("decode session request: %v", err)
+		}
+
+		if capture != nil {
+			capture.mu.Lock()
+			capture.manifest = body.Manifest
+			capture.mu.Unlock()
 		}
 
 		writer.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(writer).Encode(map[string]any{ //nolint:errchkjson // test fake; failure surfaces as a client error.
+
+		err = json.NewEncoder(writer).Encode(map[string]any{
 			"success": true, "errors": []any{}, "messages": []any{},
 			"result": map[string]any{"jwt": "session-jwt", "buckets": buckets},
 		})
+		if err != nil {
+			t.Errorf("encode session response: %v", err)
+		}
 	}
 }
 
 // staticAssetsUploadRecorder is a fake bucket upload endpoint.
 type staticAssetsUploadRecorder struct {
+	t         *testing.T
 	mu        sync.Mutex
 	auth      []string
 	fields    map[string]string
 	status    int
 	responses []string
+}
+
+func newStaticAssetsUploadRecorder(t *testing.T, status int, responses ...string) *staticAssetsUploadRecorder {
+	t.Helper()
+
+	return &staticAssetsUploadRecorder{
+		t: t, mu: sync.Mutex{}, auth: nil, fields: map[string]string{}, status: status, responses: responses,
+	}
 }
 
 func (r *staticAssetsUploadRecorder) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
@@ -101,18 +143,31 @@ func (r *staticAssetsUploadRecorder) ServeHTTP(writer http.ResponseWriter, req *
 
 	_, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err == nil {
-		reader := multipart.NewReader(req.Body, params["boundary"])
-		for part, partErr := reader.NextPart(); partErr == nil; part, partErr = reader.NextPart() {
-			data, _ := io.ReadAll(part)
-			r.fields[part.FormName()] = string(data)
-		}
+		r.recordFields(multipart.NewReader(req.Body, params["boundary"]))
 	}
 
 	writer.WriteHeader(r.status)
 
-	if len(r.responses) > 0 {
-		_, _ = io.WriteString(writer, r.responses[0])
-		r.responses = r.responses[1:]
+	if len(r.responses) == 0 {
+		return
+	}
+
+	_, err = io.WriteString(writer, r.responses[0])
+	if err != nil {
+		r.t.Errorf("write upload response: %v", err)
+	}
+
+	r.responses = r.responses[1:]
+}
+
+func (r *staticAssetsUploadRecorder) recordFields(reader *multipart.Reader) {
+	for part, partErr := reader.NextPart(); partErr == nil; part, partErr = reader.NextPart() {
+		data, err := io.ReadAll(part)
+		if err != nil {
+			r.t.Errorf("read form field: %v", err)
+		}
+
+		r.fields[part.FormName()] = string(data)
 	}
 }
 
@@ -204,9 +259,8 @@ func TestHashAssetForWorkers_MissingFile(t *testing.T) {
 func TestUploadWorkersStaticAssets_AllCached(t *testing.T) {
 	t.Parallel()
 
-	var manifest map[string]workersAssetEntry
-
-	api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix, staticAssetsTestSession(nil, &manifest))
+	capture := &staticAssetsManifestCapture{mu: sync.Mutex{}, manifest: nil}
+	api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix, staticAssetsTestSession(t, nil, capture))
 	assets := staticAssetsTestBundle(t, map[string]string{"/a.css": "body{}"})
 
 	// The production wrapper is safe to call here: with no buckets to upload it
@@ -216,8 +270,8 @@ func TestUploadWorkersStaticAssets_AllCached(t *testing.T) {
 		t.Fatalf("got %q, %v", jwt, err)
 	}
 
-	if _, ok := manifest["/a.css"]; !ok {
-		t.Errorf("session manifest = %v", manifest)
+	if _, ok := capture.get()["/a.css"]; !ok {
+		t.Errorf("session manifest = %v", capture.get())
 	}
 }
 
@@ -228,11 +282,9 @@ func TestUploadWorkersStaticAssetsWith_UploadsBuckets(t *testing.T) {
 	hashA, hashB, hashC := staticAssetsTestHash(t, "aaa"), staticAssetsTestHash(t, "bbb"), staticAssetsTestHash(t, "ccc")
 
 	api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix,
-		staticAssetsTestSession([][]string{{hashA, hashB}, {hashC}}, nil))
-	recorder := &staticAssetsUploadRecorder{
-		mu: sync.Mutex{}, auth: nil, fields: map[string]string{}, status: http.StatusCreated,
-		responses: []string{`{"success":true,"result":{}}`, `{"success":true,"result":{"jwt":"completion-jwt"}}`},
-	}
+		staticAssetsTestSession(t, [][]string{{hashA, hashB}, {hashC}}, nil))
+	recorder := newStaticAssetsUploadRecorder(t, http.StatusCreated,
+		`{"success":true,"result":{}}`, `{"success":true,"result":{"jwt":"completion-jwt"}}`)
 
 	jwt, err := newPlanFakeProvider(t, api).uploadWorkersStaticAssetsWith(t.Context(), "shop-worker", assets,
 		newStaticAssetsTestUploader(t, recorder))
@@ -264,7 +316,10 @@ func TestUploadWorkersStaticAssetsWith_Errors(t *testing.T) {
 	hashA := staticAssetsTestHash(t, "aaa")
 
 	failedSession := func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(writer, `{"success":false,"errors":[{"code":10021,"message":"bad manifest"}],"result":{}}`)
+		_, err := io.WriteString(writer, `{"success":false,"errors":[{"code":10021,"message":"bad manifest"}],"result":{}}`)
+		if err != nil {
+			t.Errorf("write session response: %v", err)
+		}
 	}
 
 	cases := []struct {
@@ -276,16 +331,16 @@ func TestUploadWorkersStaticAssetsWith_Errors(t *testing.T) {
 		wantText string
 	}{
 		{
-			name: "session rejected", session: failedSession, status: http.StatusOK,
+			name: "session rejected", session: failedSession, status: http.StatusOK, response: "",
 			wantErr:  errWorkersAssetsSessionFailed,
 			wantText: "create workers assets upload session failed: [{Code:10021 Message:bad manifest}]",
 		},
 		{
-			name: "unknown hash requested", session: staticAssetsTestSession([][]string{{"deadbeef"}}, nil), status: http.StatusOK,
+			name: "unknown hash requested", session: staticAssetsTestSession(t, [][]string{{"deadbeef"}}, nil), status: http.StatusOK, response: "",
 			wantErr: errWorkersAssetsUnknownHash, wantText: "workers assets upload: server requested unknown hash deadbeef",
 		},
 		{
-			name: "upload http error", session: staticAssetsTestSession([][]string{{hashA}}, nil),
+			name: "upload http error", session: staticAssetsTestSession(t, [][]string{{hashA}}, nil),
 			status: http.StatusBadGateway, response: " upstream down \n",
 			wantErr: errWorkersAssetsBucketHTTPStatus, wantText: "upload assets bucket 1/1 returned HTTP 502: upstream down",
 		},
@@ -295,10 +350,7 @@ func TestUploadWorkersStaticAssetsWith_Errors(t *testing.T) {
 			t.Parallel()
 
 			api := newPlanFakeCFAPI(t).custom(http.MethodPost, staticAssetsTestSessionSuffix, testCase.session)
-			recorder := &staticAssetsUploadRecorder{
-				mu: sync.Mutex{}, auth: nil, fields: map[string]string{}, status: testCase.status,
-				responses: []string{testCase.response},
-			}
+			recorder := newStaticAssetsUploadRecorder(t, testCase.status, testCase.response)
 
 			_, err := newPlanFakeProvider(t, api).uploadWorkersStaticAssetsWith(t.Context(), "shop-worker", assets,
 				newStaticAssetsTestUploader(t, recorder))
@@ -319,7 +371,7 @@ func TestUploadWorkersStaticAssetsWith_SessionTransportError(t *testing.T) {
 	api := newPlanFakeCFAPI(t).fail(http.MethodPost, staticAssetsTestSessionSuffix, http.StatusUnauthorized)
 
 	_, err := newPlanFakeProvider(t, api).uploadWorkersStaticAssetsWith(t.Context(), "shop-worker", nil,
-		newStaticAssetsTestUploader(t, &staticAssetsUploadRecorder{}))
+		newStaticAssetsTestUploader(t, newStaticAssetsUploadRecorder(t, http.StatusOK)))
 	if err == nil || !strings.HasPrefix(err.Error(), "create workers assets upload session: ") {
 		t.Fatalf("got %v", err)
 	}
@@ -331,7 +383,7 @@ func TestWorkersAssetsUploader_MissingFileAndBadURL(t *testing.T) {
 	uploader := &workersAssetsUploader{
 		httpClient:  &http.Client{Timeout: time.Second},
 		uploadURL:   "http://127.0.0.1:0/upload",
-		hashToAsset: map[string]packaging.S3Asset{"h1": {LocalPath: filepath.Join(t.TempDir(), "gone"), S3Key: "/gone"}},
+		hashToAsset: map[string]packaging.S3Asset{"h1": {LocalPath: filepath.Join(t.TempDir(), "gone"), S3Key: "/gone", CacheControl: "", ContentType: ""}},
 	}
 
 	_, _, err := uploader.uploadBuckets(t.Context(), "jwt", [][]string{{"h1"}})
@@ -372,22 +424,31 @@ func TestWorkersAssetsResponseJWT(t *testing.T) {
 
 // staticAssetsTestBody is an io.ReadCloser whose read and close can fail.
 type staticAssetsTestBody struct {
-	reader   io.Reader
+	data     string
+	offset   int
+	readErr  error
 	closeErr error
 }
 
-func (b *staticAssetsTestBody) Read(buf []byte) (int, error) { return b.reader.Read(buf) }
+func (b *staticAssetsTestBody) Read(buf []byte) (int, error) {
+	if b.readErr != nil {
+		return 0, b.readErr
+	}
+
+	if b.offset >= len(b.data) {
+		return 0, io.EOF
+	}
+
+	n := copy(buf, b.data[b.offset:])
+	b.offset += n
+
+	return n, nil
+}
 
 func (b *staticAssetsTestBody) Close() error { return b.closeErr }
 
-type staticAssetsFailingReader struct{}
-
-func (staticAssetsFailingReader) Read([]byte) (int, error) { return 0, errStaticAssetsTestRead }
-
 func TestReadAndCloseWorkersAssetsResponse(t *testing.T) {
 	t.Parallel()
-
-	errClose := errors.New("close failed")
 
 	cases := []struct {
 		name    string
@@ -395,9 +456,15 @@ func TestReadAndCloseWorkersAssetsResponse(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		{"ok", &staticAssetsTestBody{reader: strings.NewReader("payload"), closeErr: nil}, "payload", nil},
-		{"read error", &staticAssetsTestBody{reader: staticAssetsFailingReader{}, closeErr: nil}, "", errStaticAssetsTestRead},
-		{"close error", &staticAssetsTestBody{reader: strings.NewReader("x"), closeErr: errClose}, "", errClose},
+		{"ok", &staticAssetsTestBody{data: "payload", offset: 0, readErr: nil, closeErr: nil}, "payload", nil},
+		{
+			"read error", &staticAssetsTestBody{data: "", offset: 0, readErr: errStaticAssetsTestRead, closeErr: nil},
+			"", errStaticAssetsTestRead,
+		},
+		{
+			"close error", &staticAssetsTestBody{data: "x", offset: 0, readErr: nil, closeErr: errStaticAssetsTestClose},
+			"", errStaticAssetsTestClose,
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

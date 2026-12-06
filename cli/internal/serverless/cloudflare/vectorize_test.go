@@ -60,16 +60,16 @@ func TestNormalizeVectorizeMetric_Rejected(t *testing.T) {
 	t.Parallel()
 
 	cases := []string{"", "manhattan", "l2", "cosin"}
-	for _, in := range cases {
-		t.Run(in, func(t *testing.T) {
+	for _, metric := range cases {
+		t.Run(metric, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := normalizeVectorizeMetric(in)
+			_, err := normalizeVectorizeMetric(metric)
 			if !errors.Is(err, errUnknownVectorizeMetric) {
-				t.Fatalf("want errUnknownVectorizeMetric for %q, got %v", in, err)
+				t.Fatalf("want errUnknownVectorizeMetric for %q, got %v", metric, err)
 			}
 
-			want := `unknown metric "` + in + `" (want cosine|euclidean|dot-product)`
+			want := `unknown metric "` + metric + `" (want cosine|euclidean|dot-product)`
 			if err.Error() != want {
 				t.Errorf("error text = %q, want %q", err.Error(), want)
 			}
@@ -107,13 +107,13 @@ func TestCheckVectorizeImmutableSettings_MessageText(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := checkVectorizeImmutableSettings("memory", testCase.dims, testCase.metric, live)
-			if !errors.Is(err, errVectorizeImmutableDrift) {
-				t.Fatalf("want errVectorizeImmutableDrift, got %v", err)
+			driftErr := checkVectorizeImmutableSettings("memory", testCase.dims, testCase.metric, live)
+			if !errors.Is(driftErr, errVectorizeImmutableDrift) {
+				t.Fatalf("want errVectorizeImmutableDrift, got %v", driftErr)
 			}
 
-			if err.Error() != testCase.want {
-				t.Errorf("error text changed:\n got %q\nwant %q", err.Error(), testCase.want)
+			if driftErr.Error() != testCase.want {
+				t.Errorf("error text changed:\n got %q\nwant %q", driftErr.Error(), testCase.want)
 			}
 		})
 	}
@@ -131,7 +131,7 @@ func TestEnsureVectorizeIndex_Validation(t *testing.T) {
 		want error
 		text string
 	}{
-		{"missing name", &config.CFVectorizeResource{Dimensions: 8, Metric: "cosine"}, errVectorizeNameRequired, ""},
+		{"missing name", newPlanTestVectorizeNamed("", 8), errVectorizeNameRequired, ""},
 		{"zero dims", newPlanTestVectorize(0, "cosine"), errVectorizeDimsNotPositive, `vectorize "memory": dimensions must be > 0`},
 		{"bad metric", newPlanTestVectorize(8, "l1"), errUnknownVectorizeMetric, ""},
 	}
@@ -268,7 +268,8 @@ func TestMissingVectorizeMetadataIndexes_EmptyDesiredSkipsAPI(t *testing.T) {
 		t.Fatalf("got %v, %v", missing, err)
 	}
 
-	if err = new(CloudflareProvider).reconcileVectorizeMetadataIndexes(t.Context(), "memory", nil); err != nil {
+	err = new(CloudflareProvider).reconcileVectorizeMetadataIndexes(t.Context(), "memory", nil)
+	if err != nil {
 		t.Fatalf("reconcile(nil) = %v", err)
 	}
 }
