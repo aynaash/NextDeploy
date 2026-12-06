@@ -86,12 +86,16 @@ func TestExtractRuntime_DoesNotShipTestFiles(t *testing.T) {
 	}
 	// guard.mjs (non-test) must ship.
 	guard := filepath.Join(dir, "_nextdeploy", "runtime", "guard.mjs")
-	if _, err := os.Stat(guard); err != nil {
+
+	_, err = os.Stat(guard)
+	if err != nil {
 		t.Errorf("guard.mjs not extracted: %v", err)
 	}
 	// its test sibling must NOT.
 	guardTest := filepath.Join(dir, "_nextdeploy", "runtime", "guard.test.mjs")
-	if _, err := os.Stat(guardTest); err == nil {
+
+	_, err = os.Stat(guardTest)
+	if err == nil {
 		t.Error("guard.test.mjs must not be extracted into the worker runtime")
 	}
 }
@@ -112,7 +116,7 @@ func TestExtractRuntime_WritesFiles(t *testing.T) {
 	// and must parse as ESM (start with comment or import / export).
 	dispatcher := filepath.Join(dir, "_nextdeploy", "runtime", "dispatcher.mjs")
 
-	data, err := os.ReadFile(dispatcher) // #nosec G304
+	data, err := os.ReadFile(filepath.Clean(dispatcher))
 	if err != nil {
 		t.Fatalf("dispatcher.mjs not written: %v", err)
 	}
@@ -123,26 +127,31 @@ func TestExtractRuntime_WritesFiles(t *testing.T) {
 
 	// serve.mjs, route_match.mjs, errors.mjs, context.mjs, rsc.mjs must all be there.
 	for _, name := range []string{"serve.mjs", "route_match.mjs", "errors.mjs", "context.mjs", "rsc.mjs", "actions.mjs", "cache.mjs", "image.mjs", "middleware_match.mjs"} {
-		p := filepath.Join(dir, "_nextdeploy", "runtime", name)
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("missing %s: %v", name, err)
+		_, statErr := os.Stat(filepath.Join(dir, "_nextdeploy", "runtime", name))
+		if statErr != nil {
+			t.Errorf("missing %s: %v", name, statErr)
 		}
 	}
 
 	// vendor/README.md must be there (subdirectory walk works).
 	readme := filepath.Join(dir, "_nextdeploy", "runtime", "vendor", "README.md")
-	if _, err := os.Stat(readme); err != nil {
+
+	_, err = os.Stat(readme)
+	if err != nil {
 		t.Errorf("vendor/README.md missing: %v", err)
 	}
 }
 
 func TestExtractRuntime_Idempotent(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := ExtractRuntime(dir); err != nil {
+
+	_, err := ExtractRuntime(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Second run must not error and must produce the same file contents.
-	if _, err := ExtractRuntime(dir); err != nil {
+	_, err = ExtractRuntime(dir)
+	if err != nil {
 		t.Fatalf("second ExtractRuntime: %v", err)
 	}
 }

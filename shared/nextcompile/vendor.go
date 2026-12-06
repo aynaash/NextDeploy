@@ -83,12 +83,6 @@ const (
 	// vendorAncestorSearchDepth caps the upward node_modules walk so a
 	// pathological filesystem cannot make the search unbounded.
 	vendorAncestorSearchDepth = 5
-
-	// vendoredDirPerm / vendoredFilePerm are the modes of everything written
-	// under _nextdeploy/runtime/vendor. Worker bundles contain code that can
-	// reference secrets via bindings, so only the build user gets access.
-	vendoredDirPerm  = 0o750
-	vendoredFilePerm = 0o600
 )
 
 // errEdgeBuildNotFound is returned by findEdgeBuild when no recognized
@@ -406,7 +400,7 @@ func vendorBuildFile(src, buildKind, targetDir, stem, displayName string) (*Vend
 		return nil, fmt.Errorf("classify %s: %w", src, err)
 	}
 
-	err = os.MkdirAll(targetDir, vendoredDirPerm)
+	err = os.MkdirAll(targetDir, compiledArtifactDirPerm)
 	if err != nil {
 		return nil, fmt.Errorf("mkdir vendor %s: %w", displayName, err)
 	}
@@ -463,7 +457,7 @@ export * from %q;
 export { default } from %q;
 `, payloadFile, "./"+payloadFile, "./"+payloadFile)
 
-	err := os.WriteFile(shimPath, []byte(body), vendoredFilePerm)
+	err := os.WriteFile(shimPath, []byte(body), compiledArtifactFilePerm)
 	if err != nil {
 		return fmt.Errorf("write interop shim %s: %w", shimPath, err)
 	}
@@ -552,7 +546,7 @@ func vendorStandardReact(standaloneDir, bundleDir string) (*VendoredPackage, err
 }
 
 // copyVendorFile byte-copies src to dst and returns the number of bytes
-// written. dst gets vendoredFilePerm. A failed Close of dst is reported, since
+// written. dst gets compiledArtifactFilePerm. A failed Close of dst is reported, since
 // it can mean the copy never reached disk.
 func copyVendorFile(src, dst string) (written int64, err error) {
 	source, err := os.Open(filepath.Clean(src))
@@ -567,7 +561,7 @@ func copyVendorFile(src, dst string) (written int64, err error) {
 		}
 	}()
 
-	target, err := os.OpenFile(filepath.Clean(dst), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, vendoredFilePerm)
+	target, err := os.OpenFile(filepath.Clean(dst), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, compiledArtifactFilePerm)
 	if err != nil {
 		return 0, fmt.Errorf("create target: %w", err)
 	}

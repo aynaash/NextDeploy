@@ -39,6 +39,14 @@ import (
 	"github.com/aynaash/nextdeploy/shared/protection"
 )
 
+// Modes of everything the compiler writes under <outDir>/_nextdeploy. Worker
+// bundles contain code that can reference secrets via bindings, so only the
+// build user may read them.
+const (
+	compiledArtifactDirPerm  = 0o750
+	compiledArtifactFilePerm = 0o600
+)
+
 // Target selects which deploy surface the bundle is compiled for.
 // The same scan phase feeds every target; emit phases diverge.
 type Target string

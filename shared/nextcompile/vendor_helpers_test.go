@@ -279,8 +279,8 @@ func TestCopyVendorFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if perm := info.Mode().Perm(); perm != vendoredFilePerm {
-		t.Errorf("perm = %o, want %o", perm, vendoredFilePerm)
+	if perm := info.Mode().Perm(); perm != compiledArtifactFilePerm {
+		t.Errorf("perm = %o, want %o", perm, compiledArtifactFilePerm)
 	}
 
 	_, err = copyVendorFile(filepath.Join(dir, "absent.js"), dst)

@@ -17,12 +17,6 @@ import (
 // safely in memory.
 const maxVFSFileBytes = 2 * 1024 * 1024
 
-// Modes of the nextserver-engine artifacts written under <outDir>/_nextdeploy.
-const (
-	nextServerOutputDirPerm  = 0o750
-	nextServerOutputFilePerm = 0o600
-)
-
 // IsTurbopackTree reports whether standaloneDir/<distDir>/server/chunks
 // contains Turbopack runtime/chunk markers (`[turbopack]*` or `[root-of-the-server]*`).
 func IsTurbopackTree(standaloneDir, distDir string) bool {
@@ -79,7 +73,7 @@ func EmitVirtualFS(standaloneDir, distDir, outDir string) (string, error) {
 
 	dir := filepath.Join(outDir, "_nextdeploy")
 
-	mkdirErr := os.MkdirAll(dir, nextServerOutputDirPerm)
+	mkdirErr := os.MkdirAll(dir, compiledArtifactDirPerm)
 	if mkdirErr != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", mkdirErr)
 	}
@@ -115,7 +109,7 @@ func EmitVirtualFS(standaloneDir, distDir, outDir string) (string, error) {
 
 	outPath := filepath.Join(dir, "vfs.mjs")
 
-	err = os.WriteFile(outPath, []byte(builder.String()), nextServerOutputFilePerm)
+	err = os.WriteFile(outPath, []byte(builder.String()), compiledArtifactFilePerm)
 	if err != nil {
 		return "", fmt.Errorf("write vfs.mjs: %w", err)
 	}
@@ -398,7 +392,7 @@ func EmitChunkRegistry(standaloneDir, distDir, outDir string) (string, error) {
 
 	dir := filepath.Join(outDir, "_nextdeploy")
 
-	mkdirErr := os.MkdirAll(dir, nextServerOutputDirPerm)
+	mkdirErr := os.MkdirAll(dir, compiledArtifactDirPerm)
 	if mkdirErr != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", mkdirErr)
 	}
@@ -429,7 +423,7 @@ func EmitChunkRegistry(standaloneDir, distDir, outDir string) (string, error) {
 
 	outPath := filepath.Join(dir, "chunks.mjs")
 
-	err = os.WriteFile(outPath, []byte(builder.String()), nextServerOutputFilePerm)
+	err = os.WriteFile(outPath, []byte(builder.String()), compiledArtifactFilePerm)
 	if err != nil {
 		return "", fmt.Errorf("write chunks.mjs: %w", err)
 	}
@@ -602,7 +596,7 @@ export default {
 func EmitNextServerEntry(outDir string, extensions ...string) (string, error) {
 	dir := filepath.Join(outDir, "_nextdeploy")
 
-	err := os.MkdirAll(dir, nextServerOutputDirPerm)
+	err := os.MkdirAll(dir, compiledArtifactDirPerm)
 	if err != nil {
 		return "", fmt.Errorf("mkdir _nextdeploy: %w", err)
 	}
@@ -622,7 +616,7 @@ func EmitNextServerEntry(outDir string, extensions ...string) (string, error) {
 
 	path := filepath.Join(dir, "worker_entry.mjs")
 
-	err = os.WriteFile(path, []byte(content), nextServerOutputFilePerm)
+	err = os.WriteFile(path, []byte(content), compiledArtifactFilePerm)
 	if err != nil {
 		return "", fmt.Errorf("write nextserver worker_entry.mjs: %w", err)
 	}
