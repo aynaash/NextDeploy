@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -37,10 +39,14 @@ const (
 // to attach compiled file paths to each classified route and extract the
 // static-analysis facts (env refs, fetch targets, RSC markers) that later
 // phases consume.
+//
+//nolint:gocritic // hugeParam: exported signature is called from compiler.go and cli/cmd/ship_explain.go.
 func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Payload) ([]ModuleRef, error) {
 	serverDir := filepath.Join(standaloneDir, payloadDistDir(payload), "server")
-	if _, err := os.Stat(serverDir); err != nil {
-		return nil, fmt.Errorf("server dir not found at %s: %w", serverDir, err)
+
+	_, statErr := os.Stat(serverDir)
+	if statErr != nil {
+		return nil, fmt.Errorf("server dir not found at %s: %w", serverDir, statErr)
 	}
 
 	paths, err := collectCompiledFiles(serverDir)
@@ -48,54 +54,94 @@ func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Paylo
 		return nil, err
 	}
 
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(scanConcurrency)
-
 	// classifyRoot is the parent of `server/` — i.e. the .next directory.
 	// Paths relative to classifyRoot start with "server/..." which is what
 	// routePathFromCompiled / kindFromCompiled expect.
 	classifyRoot := filepath.Dir(serverDir)
 
-	refs := make([]ModuleRef, len(paths))
-	for i, p := range paths {
-		g.Go(func() error {
-			if err := gctx.Err(); err != nil {
-				return err
-			}
-
-			ref, err := analyzeModule(standaloneDir, classifyRoot, p)
-			if err != nil {
-				return fmt.Errorf("analyze %s: %w", p, err)
-			}
-
-			refs[i] = ref
-
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
+	refs, err := analyzeModulesConcurrently(ctx, standaloneDir, classifyRoot, paths)
+	if err != nil {
 		return nil, err
 	}
 
 	// Tag each ref against the route classification. This is the bit that
 	// distinguishes an /api/users handler from a /dashboard page — the
 	// compiled path alone is ambiguous (both land under server/app/...).
-	refs = classifyRefs(refs, payload)
+	refs = classifyRefs(refs, &payload)
 
 	// Second pass: attach client reference manifests + layout chains to
 	// page refs. Cheap — each is a stat(). Done after classification so we
 	// only walk up the tree for confirmed page kinds.
-	refs = attachClientManifests(refs, standaloneDir, classifyRoot)
+	refs = attachClientManifests(refs, standaloneDir)
 	refs = attachLayoutChains(refs, standaloneDir, classifyRoot)
 	refs = attachBootstrapChunks(refs, classifyRoot, standaloneDir)
 	refs = attachStylesheets(refs, standaloneDir)
 
-	sort.Slice(refs, func(i, j int) bool {
-		return refs[i].RoutePath < refs[j].RoutePath
-	})
+	sortModuleRefsByRoute(refs)
 
 	return refs, nil
+}
+
+// sortModuleRefsByRoute orders refs by RoutePath so emitted tables are
+// reproducible regardless of the goroutine completion order.
+func sortModuleRefsByRoute(refs []ModuleRef) {
+	slices.SortFunc(refs, func(left, right ModuleRef) int {
+		return strings.Compare(left.RoutePath, right.RoutePath)
+	})
+}
+
+// analyzeModulesConcurrently runs analyzeModule over every path with at most
+// scanConcurrency reads in flight. The result is index-aligned with paths.
+func analyzeModulesConcurrently(
+	ctx context.Context, standaloneDir, classifyRoot string, paths []string,
+) ([]ModuleRef, error) {
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(scanConcurrency)
+
+	refs := make([]ModuleRef, len(paths))
+	for idx, absPath := range paths {
+		group.Go(func() error {
+			ctxErr := groupCtx.Err()
+			if ctxErr != nil {
+				return fmt.Errorf("scan canceled before %s: %w", absPath, ctxErr)
+			}
+
+			ref, analyzeErr := analyzeModule(standaloneDir, classifyRoot, absPath)
+			if analyzeErr != nil {
+				return fmt.Errorf("analyze %s: %w", absPath, analyzeErr)
+			}
+
+			refs[idx] = ref
+
+			return nil
+		})
+	}
+
+	waitErr := group.Wait()
+	if waitErr != nil {
+		return nil, fmt.Errorf("scan compiled modules: %w", waitErr)
+	}
+
+	return refs, nil
+}
+
+// clientManifestSuffix is the file-name tail Next gives the per-page client
+// reference manifest, e.g. page_client-reference-manifest.json.
+const clientManifestSuffix = "_client-reference-manifest"
+
+// clientManifestFilePerm is the mode of the .json manifest we materialize
+// from Next 15's .js form. Only the build user needs to read it.
+const clientManifestFilePerm = 0o600
+
+// clientManifestBase returns the directory and "<stem>_client-reference-manifest"
+// prefix for the page at compiledPath (relative to standaloneDir). Callers
+// append ".json" or ".js".
+func clientManifestBase(standaloneDir, compiledPath string) string {
+	abs := filepath.Join(standaloneDir, compiledPath)
+	base := filepath.Base(abs)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+
+	return filepath.Join(filepath.Dir(abs), stem+clientManifestSuffix)
 }
 
 // attachClientManifests looks for the Next-emitted
@@ -103,45 +149,19 @@ func ScanCompiledServer(ctx context.Context, standaloneDir string, payload Paylo
 // attaches its relative path to the ModuleRef. Next 14+ emits one per RSC
 // page; its contents are the bundlerConfig the Flight encoder needs to
 // serialize "use client" boundaries.
-func attachClientManifests(refs []ModuleRef, standaloneDir, classifyRoot string) []ModuleRef {
-	for i := range refs {
-		r := &refs[i]
-		if r.Kind != RouteKindPage {
+func attachClientManifests(refs []ModuleRef, standaloneDir string) []ModuleRef {
+	for idx := range refs {
+		ref := &refs[idx]
+		if ref.Kind != RouteKindPage {
 			continue
 		}
 		// Sibling convention: for .../<route>/page.js, look for
 		// .../<route>/page_client-reference-manifest.{json,js}.
-		abs := filepath.Join(standaloneDir, r.CompiledPath)
-		dir := filepath.Dir(abs)
-		base := filepath.Base(abs)
-		stem := strings.TrimSuffix(base, filepath.Ext(base))
-		jsonPath := filepath.Join(dir, stem+"_client-reference-manifest.json")
+		manifestBase := clientManifestBase(standaloneDir, ref.CompiledPath)
+		jsonPath := manifestBase + ".json"
 
-		// Older Next emits a .json we can import as data directly. Next 15 instead
-		// emits a side-effecting .js module that assigns the manifest to a global:
-		//   globalThis.__RSC_MANIFEST["<key>"]={...json...}
-		// When only the .js exists, extract its JSON payload into the .json
-		// sibling so the runtime's `import(..., {type:"json"})` keeps working.
-		// Without this the manifest is never wired (loadClientManifest: null) and
-		// "use client" boundaries fail to hydrate — a client-side exception on
-		// every page that ships interactive components.
-		if _, err := os.Stat(jsonPath); err != nil {
-			jsPath := filepath.Join(dir, stem+"_client-reference-manifest.js")
-
-			data, readErr := os.ReadFile(jsPath) // #nosec G304 — reading our own build output
-			if readErr != nil {
-				continue
-			}
-
-			payload, ok := extractRSCManifestJSON(data)
-			if !ok {
-				continue
-			}
-
-			writeErr := os.WriteFile(jsonPath, payload, 0o600)
-			if writeErr != nil {
-				continue
-			}
+		if !ensureClientManifestJSON(jsonPath, manifestBase+compiledJSExtension) {
+			continue
 		}
 
 		rel, err := filepath.Rel(standaloneDir, jsonPath)
@@ -149,10 +169,45 @@ func attachClientManifests(refs []ModuleRef, standaloneDir, classifyRoot string)
 			continue
 		}
 
-		r.ClientManifestPath = filepath.ToSlash(rel)
+		ref.ClientManifestPath = filepath.ToSlash(rel)
 	}
 
 	return refs
+}
+
+// ensureClientManifestJSON reports whether jsonPath exists, creating it from
+// the .js sibling at jsPath when only that one is present.
+//
+// Older Next emits a .json we can import as data directly. Next 15 instead
+// emits a side-effecting .js module that assigns the manifest to a global:
+//
+//	globalThis.__RSC_MANIFEST["<key>"]={...json...}
+//
+// When only the .js exists, extract its JSON payload into the .json
+// sibling so the runtime's `import(..., {type:"json"})` keeps working.
+// Without this the manifest is never wired (loadClientManifest: null) and
+// "use client" boundaries fail to hydrate — a client-side exception on
+// every page that ships interactive components.
+func ensureClientManifestJSON(jsonPath, jsPath string) bool {
+	_, statErr := os.Stat(jsonPath)
+	if statErr == nil {
+		return true
+	}
+
+	data, readErr := os.ReadFile(filepath.Clean(jsPath))
+	if readErr != nil {
+		return false
+	}
+
+	payload, ok := extractRSCManifestJSON(data)
+	if !ok {
+		return false
+	}
+
+	target := filepath.Clean(jsonPath)
+	writeErr := os.WriteFile(target, payload, clientManifestFilePerm) //nolint:gosec // G703: our own build output
+
+	return writeErr == nil
 }
 
 // attachStylesheets fills ModuleRef.StylesheetChunks from the per-route
@@ -165,13 +220,13 @@ func attachClientManifests(refs []ModuleRef, standaloneDir, classifyRoot string)
 // Non-fatal throughout, like its sibling passes: a page with no resolvable
 // stylesheet list renders unstyled, which beats failing the compile.
 func attachStylesheets(refs []ModuleRef, standaloneDir string) []ModuleRef {
-	for i := range refs {
-		r := &refs[i]
-		if r.Kind != RouteKindPage || r.ClientManifestPath == "" {
+	for idx := range refs {
+		ref := &refs[idx]
+		if ref.Kind != RouteKindPage || ref.ClientManifestPath == "" {
 			continue
 		}
 
-		data, err := os.ReadFile(filepath.Join(standaloneDir, r.ClientManifestPath)) // #nosec G304 — our own build output
+		data, err := os.ReadFile(filepath.Clean(filepath.Join(standaloneDir, ref.ClientManifestPath)))
 		if err != nil {
 			continue
 		}
@@ -181,11 +236,15 @@ func attachStylesheets(refs []ModuleRef, standaloneDir string) []ModuleRef {
 			continue
 		}
 
-		r.StylesheetChunks = css
+		ref.StylesheetChunks = css
 	}
 
 	return refs
 }
+
+// errEntryCSSFilesNotObject reports an entryCSSFiles value that is not a JSON
+// object (Next always emits an object keyed by source path).
+var errEntryCSSFilesNotObject = errors.New("entryCSSFiles: want object")
 
 // entryCSSManifest is the sliver of the client-reference-manifest we read for
 // stylesheets. RawMessage because entryCSSFiles' key ORDER is load-bearing
@@ -216,56 +275,72 @@ type entryCSSManifest struct {
 //     others (the latter arrived with inline-CSS support). cssEntry accepts
 //     both rather than betting on one.
 func parseEntryCSSFiles(manifestJSON []byte) ([]string, error) {
-	var m entryCSSManifest
-	if err := json.Unmarshal(manifestJSON, &m); err != nil {
-		return nil, err
+	var manifest entryCSSManifest
+
+	err := json.Unmarshal(manifestJSON, &manifest)
+	if err != nil {
+		return nil, fmt.Errorf("decode client reference manifest: %w", err)
 	}
 
-	if len(m.EntryCSSFiles) == 0 {
+	if len(manifest.EntryCSSFiles) == 0 {
 		return nil, nil
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(m.EntryCSSFiles))
+	dec := json.NewDecoder(bytes.NewReader(manifest.EntryCSSFiles))
 
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read entryCSSFiles: %w", err)
 	}
 
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return nil, fmt.Errorf("entryCSSFiles: want object, got %v", tok)
+		return nil, fmt.Errorf("%w, got %v", errEntryCSSFilesNotObject, tok)
 	}
 
+	return collectEntryCSSPaths(dec)
+}
+
+// collectEntryCSSPaths reads the key/value pairs of an already-opened
+// entryCSSFiles object in document order and returns the unique CSS paths.
+func collectEntryCSSPaths(dec *json.Decoder) ([]string, error) {
 	seen := map[string]struct{}{}
 
 	var out []string
 
 	for dec.More() {
-		if _, err := dec.Token(); err != nil { // the key; position matters, value doesn't.
-			return nil, err
+		// The key; its position matters, its value doesn't.
+		_, keyErr := dec.Token()
+		if keyErr != nil {
+			return nil, fmt.Errorf("read entryCSSFiles key: %w", keyErr)
 		}
 
 		var entries []cssEntry
-		err := dec.Decode(&entries)
-		if err != nil {
-			return nil, err
+
+		decodeErr := dec.Decode(&entries)
+		if decodeErr != nil {
+			return nil, fmt.Errorf("decode entryCSSFiles value: %w", decodeErr)
 		}
 
-		for _, e := range entries {
-			if e.Path == "" {
-				continue
+		for _, entry := range entries {
+			if entry.Path != "" {
+				out = appendUnseenString(out, seen, entry.Path)
 			}
-
-			if _, dup := seen[e.Path]; dup {
-				continue
-			}
-
-			seen[e.Path] = struct{}{}
-			out = append(out, e.Path)
 		}
 	}
 
 	return out, nil
+}
+
+// appendUnseenString appends value to out unless it is already in seen,
+// recording it there. Keeps first-seen order for load-order-sensitive lists.
+func appendUnseenString(out []string, seen map[string]struct{}, value string) []string {
+	if _, dup := seen[value]; dup {
+		return out
+	}
+
+	seen[value] = struct{}{}
+
+	return append(out, value)
 }
 
 // cssEntry decodes either "static/css/a.css" or {"inlined":false,"path":"…"}.
@@ -273,18 +348,24 @@ type cssEntry struct {
 	Path string
 }
 
-func (c *cssEntry) UnmarshalJSON(b []byte) error {
-	trimmed := bytes.TrimSpace(b)
+func (c *cssEntry) UnmarshalJSON(raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '"' {
-		return json.Unmarshal(trimmed, &c.Path)
+		err := json.Unmarshal(trimmed, &c.Path)
+		if err != nil {
+			return fmt.Errorf("decode css entry string: %w", err)
+		}
+
+		return nil
 	}
 
 	var obj struct {
 		Path string `json:"path"`
 	}
+
 	err := json.Unmarshal(trimmed, &obj)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode css entry object: %w", err)
 	}
 
 	c.Path = obj.Path
@@ -324,18 +405,42 @@ func extractRSCManifestJSON(js []byte) ([]byte, bool) {
 // directory. classifyRoot lets us compute directory structure without
 // re-parsing the standalone tree.
 func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []ModuleRef {
-	// Index layouts by their enclosing directory (relative to classifyRoot).
-	// A layout at `server/app/dashboard/layout.js` applies to everything
-	// under `server/app/dashboard/**`.
-	layoutByDir := map[string]string{}
+	layoutByDir := indexLayoutsByDir(refs, standaloneDir, classifyRoot)
 
-	for _, r := range refs {
-		if r.Kind != RouteKindLayout {
+	for idx := range refs {
+		ref := &refs[idx]
+		if ref.Kind != RouteKindPage {
 			continue
 		}
-		// r.CompiledPath is relative to standaloneDir; we want it relative
+
+		pageAbs := filepath.Join(standaloneDir, ref.CompiledPath)
+
+		pageRel, err := filepath.Rel(classifyRoot, pageAbs)
+		if err != nil {
+			continue
+		}
+
+		ref.LayoutChain = layoutChainForDir(filepath.Dir(filepath.ToSlash(pageRel)), layoutByDir)
+	}
+
+	return refs
+}
+
+// indexLayoutsByDir maps each layout's enclosing directory (relative to
+// classifyRoot) to its CompiledPath. A layout at
+// `server/app/dashboard/layout.js` applies to everything under
+// `server/app/dashboard/**`.
+func indexLayoutsByDir(refs []ModuleRef, standaloneDir, classifyRoot string) map[string]string {
+	layoutByDir := map[string]string{}
+
+	for idx := range refs {
+		ref := &refs[idx]
+		if ref.Kind != RouteKindLayout {
+			continue
+		}
+		// ref.CompiledPath is relative to standaloneDir; we want it relative
 		// to classifyRoot for comparison with page dirs.
-		layoutAbs := filepath.Join(standaloneDir, r.CompiledPath)
+		layoutAbs := filepath.Join(standaloneDir, ref.CompiledPath)
 
 		classifyRel, err := filepath.Rel(classifyRoot, layoutAbs)
 		if err != nil {
@@ -343,66 +448,49 @@ func attachLayoutChains(refs []ModuleRef, standaloneDir, classifyRoot string) []
 		}
 
 		dir := filepath.Dir(filepath.ToSlash(classifyRel))
-		layoutByDir[dir] = r.CompiledPath
+		layoutByDir[dir] = ref.CompiledPath
 	}
 
-	for i := range refs {
-		r := &refs[i]
-		if r.Kind != RouteKindPage {
-			continue
-		}
-
-		pageAbs := filepath.Join(standaloneDir, r.CompiledPath)
-
-		pageRel, err := filepath.Rel(classifyRoot, pageAbs)
-		if err != nil {
-			continue
-		}
-
-		pageDir := filepath.Dir(filepath.ToSlash(pageRel))
-
-		// Walk from the page's directory up to the app root, collecting each
-		// ancestor's layout.js. The loop already visits server/app (it runs
-		// while dir != "." && dir != "/"), so there's no separate top-level
-		// append — that double-counted the root layout. A seen-set guarantees
-		// no path shape can reintroduce a duplicate. Ordered page-nearest to
-		// root-nearest; we reverse below so the runtime applies root-first.
-		var chain []string
-
-		seen := map[string]struct{}{}
-
-		for dir := pageDir; dir != "." && dir != "/"; dir = filepath.Dir(dir) {
-			layoutPath, ok := layoutByDir[dir]
-			if !ok {
-				continue
-			}
-
-			if _, dup := seen[layoutPath]; dup {
-				continue
-			}
-
-			seen[layoutPath] = struct{}{}
-			chain = append(chain, layoutPath)
-		}
-
-		// Reverse to root→leaf ordering.
-		for l, rr := 0, len(chain)-1; l < rr; l, rr = l+1, rr-1 {
-			chain[l], chain[rr] = chain[rr], chain[l]
-		}
-
-		r.LayoutChain = chain
-	}
-
-	return refs
+	return layoutByDir
 }
 
+// layoutChainForDir walks from pageDir up to the app root, collecting each
+// ancestor's layout.js, and returns them root-first.
+//
+// The loop already visits server/app (it runs while dir != "." && dir !=
+// "/"), so there's no separate top-level append — that double-counted the
+// root layout. A seen-set guarantees no path shape can reintroduce a
+// duplicate. Collected page-nearest to root-nearest, then reversed so the
+// runtime applies root-first.
+func layoutChainForDir(pageDir string, layoutByDir map[string]string) []string {
+	var chain []string
+
+	seen := map[string]struct{}{}
+
+	for dir := pageDir; dir != "." && dir != "/"; dir = filepath.Dir(dir) {
+		layoutPath, ok := layoutByDir[dir]
+		if ok {
+			chain = appendUnseenString(chain, seen, layoutPath)
+		}
+	}
+
+	slices.Reverse(chain)
+
+	return chain
+}
+
+// nextDefaultDistDirName is Next's dist directory when next.config sets none.
+const nextDefaultDistDirName = ".next"
+
 // payloadDistDir returns the configured dist directory or the Next default.
+//
+//nolint:gocritic // hugeParam: signature is shared with compiler.go and dispatch.go, outside this slice.
 func payloadDistDir(p Payload) string {
 	if p.DistDir != "" {
 		return p.DistDir
 	}
 
-	return ".next"
+	return nextDefaultDistDirName
 }
 
 // collectCompiledFiles walks serverDir and returns every .js / .mjs file
@@ -410,17 +498,18 @@ func payloadDistDir(p Payload) string {
 func collectCompiledFiles(serverDir string) ([]string, error) {
 	var out []string
 
-	err := filepath.WalkDir(serverDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	err := filepath.WalkDir(serverDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
 
-		if d.IsDir() {
+		if entry.IsDir() {
 			// Skip ONLY Next's internal build dir at <serverDir>/chunks — never
 			// a user route directory that happens to be named "chunks" (e.g.
 			// app/chunks/page.tsx compiles to server/app/chunks/page.js and must
 			// be scanned). Matching the name at any depth silently dropped those.
-			if rel, err := filepath.Rel(serverDir, path); err == nil && filepath.ToSlash(rel) == "chunks" {
+			rel, relErr := filepath.Rel(serverDir, path)
+			if relErr == nil && filepath.ToSlash(rel) == "chunks" {
 				return fs.SkipDir
 			}
 
@@ -428,20 +517,26 @@ func collectCompiledFiles(serverDir string) ([]string, error) {
 		}
 
 		ext := filepath.Ext(path)
-		if ext == ".js" || ext == ".mjs" {
+		if ext == compiledJSExtension || ext == compiledMJSExtension {
 			out = append(out, path)
 		}
 
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("walk compiled server dir %s: %w", serverDir, err)
 	}
 
-	sort.Strings(out)
+	slices.Sort(out)
 
 	return out, nil
 }
+
+// Extensions of the compiled server modules Next emits.
+const (
+	compiledJSExtension  = ".js"
+	compiledMJSExtension = ".mjs"
+)
 
 // analyzeModule reads a single compiled file and extracts the facts the
 // compiler needs for dispatch + binding derivation. It does NOT parse JS —
@@ -456,22 +551,22 @@ func collectCompiledFiles(serverDir string) ([]string, error) {
 func analyzeModule(standaloneDir, classifyRoot, absPath string) (ModuleRef, error) {
 	displayRel, err := filepath.Rel(standaloneDir, absPath)
 	if err != nil {
-		return ModuleRef{}, err
+		return ModuleRef{}, fmt.Errorf("relativize %s to standalone dir: %w", absPath, err)
 	}
 
 	classifyRel, err := filepath.Rel(classifyRoot, absPath)
 	if err != nil {
-		return ModuleRef{}, err
+		return ModuleRef{}, fmt.Errorf("relativize %s to dist dir: %w", absPath, err)
 	}
 
 	info, err := os.Stat(absPath)
 	if err != nil {
-		return ModuleRef{}, err
+		return ModuleRef{}, fmt.Errorf("stat compiled module: %w", err)
 	}
 
 	data, err := os.ReadFile(absPath) // #nosec G304 — compiler reads its own output tree
 	if err != nil {
-		return ModuleRef{}, err
+		return ModuleRef{}, fmt.Errorf("read compiled module: %w", err)
 	}
 
 	src := string(data)
@@ -479,19 +574,33 @@ func analyzeModule(standaloneDir, classifyRoot, absPath string) (ModuleRef, erro
 	classifySlash := filepath.ToSlash(classifyRel)
 	kind := kindFromCompiled(classifySlash)
 	ref := ModuleRef{
-		CompiledPath: filepath.ToSlash(displayRel),
-		RoutePath:    routePathFromCompiled(classifySlash),
-		Kind:         kind,
-		ByteSize:     info.Size(),
-		EnvRefs:      uniqueStrings(envRefPattern.FindAllStringSubmatch(src, -1), 1),
-		FetchTargets: uniqueStrings(fetchURLPattern.FindAllStringSubmatch(src, -1), 1),
-		UsesRSC:      ((kind == RouteKindPage || kind == RouteKindLayout) && strings.HasPrefix(strings.TrimPrefix(classifySlash, "server/"), "app/")) || usesRSCPattern.MatchString(src),
-		HasActions:   hasActionsPattern.MatchString(src),
-		PPREnabled:   pprPattern.MatchString(src),
-		UsesAfter:    afterPattern.MatchString(src),
+		CompiledPath:       filepath.ToSlash(displayRel),
+		RoutePath:          routePathFromCompiled(classifySlash),
+		Kind:               kind,
+		ByteSize:           info.Size(),
+		EnvRefs:            uniqueStrings(envRefPattern.FindAllStringSubmatch(src, -1), 1),
+		FetchTargets:       uniqueStrings(fetchURLPattern.FindAllStringSubmatch(src, -1), 1),
+		UsesRSC:            moduleUsesRSC(kind, classifySlash, src),
+		HasActions:         hasActionsPattern.MatchString(src),
+		PPREnabled:         pprPattern.MatchString(src),
+		UsesAfter:          afterPattern.MatchString(src),
+		ClientManifestPath: "",
+		LayoutChain:        nil,
+		BootstrapChunks:    nil,
+		StylesheetChunks:   nil,
 	}
 
 	return ref, nil
+}
+
+// moduleUsesRSC reports whether a module renders through React Server
+// Components: every App Router page/layout does, and any other module does
+// when its source carries a Flight/RSC marker.
+func moduleUsesRSC(kind RouteKind, classifySlash, src string) bool {
+	isAppTreeView := (kind == RouteKindPage || kind == RouteKindLayout) &&
+		strings.HasPrefix(strings.TrimPrefix(classifySlash, serverDirPrefix), appRouterPrefix)
+
+	return isAppTreeView || usesRSCPattern.MatchString(src)
 }
 
 // ── Regex surface ────────────────────────────────────────────────────────────
@@ -559,7 +668,7 @@ func uniqueStrings(matches [][]string, group int) []string {
 		out = append(out, s)
 	}
 
-	sort.Strings(out)
+	slices.Sort(out)
 
 	return out
 }
@@ -577,12 +686,12 @@ func uniqueStrings(matches [][]string, group int) []string {
 //	server/proxy.js                    → /_proxy
 //	server/app/layout.js               → /_root_layout
 func routePathFromCompiled(rel string) string {
-	rel = strings.TrimPrefix(rel, "server/")
+	rel = strings.TrimPrefix(rel, serverDirPrefix)
 
 	switch {
-	case rel == "middleware.js" || rel == "middleware.mjs":
+	case compiledFileIs(rel, middlewareModuleStem):
 		return "/_middleware"
-	case rel == "proxy.js" || rel == "proxy.mjs":
+	case compiledFileIs(rel, proxyModuleStem):
 		return "/_proxy"
 	case strings.HasPrefix(rel, appRouterPrefix):
 		return appRouteFromPath(strings.TrimPrefix(rel, appRouterPrefix))
@@ -662,26 +771,45 @@ func stripRouteGroups(p string) string {
 // The source-based checks (UsesRSC, HasActions) refine Kind later in
 // classifyRefs — this function just gets us to a reasonable default.
 func kindFromCompiled(rel string) RouteKind {
-	rel = strings.TrimPrefix(rel, "server/")
+	rel = strings.TrimPrefix(rel, serverDirPrefix)
 
 	switch {
-	case rel == "middleware.js" || rel == "middleware.mjs":
+	case compiledFileIs(rel, middlewareModuleStem):
 		return RouteKindMiddleware
-	case rel == "proxy.js" || rel == "proxy.mjs":
+	case compiledFileIs(rel, proxyModuleStem):
 		return RouteKindProxy
-	case strings.HasSuffix(rel, "/route.js") || strings.HasSuffix(rel, "/route.mjs"):
+	case compiledFileEndsWith(rel, "/route"), strings.HasPrefix(rel, "pages/api/"):
 		return RouteKindAPI
-	case strings.HasPrefix(rel, "pages/api/"):
-		return RouteKindAPI
-	case strings.HasSuffix(rel, "/page.js") || strings.HasSuffix(rel, "/page.mjs"):
+	case compiledFileEndsWith(rel, "/page"):
 		return RouteKindPage
-	case strings.HasSuffix(rel, "/layout.js") || strings.HasSuffix(rel, "/layout.mjs"):
+	case compiledFileEndsWith(rel, "/layout"):
 		return RouteKindLayout
 	case strings.HasPrefix(rel, pagesRouterPrefix):
 		return RouteKindPage
 	}
 
 	return RouteKindUnknown
+}
+
+// serverDirPrefix is the leading segment of every dist-relative server
+// module path ("server/app/page.js").
+const serverDirPrefix = "server/"
+
+// Stems of the root-level request interceptors Next compiles to
+// server/<stem>.js (or .mjs).
+const (
+	middlewareModuleStem = "middleware"
+	proxyModuleStem      = "proxy"
+)
+
+// compiledFileIs reports whether rel is exactly stem.js or stem.mjs.
+func compiledFileIs(rel, stem string) bool {
+	return rel == stem+compiledJSExtension || rel == stem+compiledMJSExtension
+}
+
+// compiledFileEndsWith reports whether rel ends in suffix.js or suffix.mjs.
+func compiledFileEndsWith(rel, suffix string) bool {
+	return strings.HasSuffix(rel, suffix+compiledJSExtension) || strings.HasSuffix(rel, suffix+compiledMJSExtension)
 }
 
 // classifyRefs refines Kind against the Payload.Routes classification.
@@ -694,19 +822,19 @@ func kindFromCompiled(rel string) RouteKind {
 //     not "modules that ARE middleware". Mixing them reclassifies pages.
 //   - HasActions — action promotion is confirmed by actions.go against
 //     Next's server-reference-manifest, not the path shape alone.
-func classifyRefs(refs []ModuleRef, payload Payload) []ModuleRef {
+func classifyRefs(refs []ModuleRef, payload *Payload) []ModuleRef {
 	apiSet := sliceToSet(payload.Routes.APIRoutes)
 
-	for i := range refs {
-		r := &refs[i]
+	for idx := range refs {
+		ref := &refs[idx]
 		// File-name heuristics already identified these special modules;
 		// don't let a RoutePath coincidence reclassify them.
-		if r.Kind == RouteKindMiddleware || r.Kind == RouteKindProxy {
+		if ref.Kind == RouteKindMiddleware || ref.Kind == RouteKindProxy {
 			continue
 		}
 
-		if _, ok := apiSet[r.RoutePath]; ok {
-			r.Kind = RouteKindAPI
+		if _, ok := apiSet[ref.RoutePath]; ok {
+			ref.Kind = RouteKindAPI
 		}
 	}
 
@@ -747,22 +875,8 @@ type clientRefManifestData struct {
 // omit app-build-manifest.json, in which case we synthesize BootstrapChunks
 // from build-manifest.json (rootMainFiles) and each route's page_client-reference-manifest.
 func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs ...string) []ModuleRef {
-	manifestPath := filepath.Join(classifyRoot, "app-build-manifest.json")
-	if data, err := os.ReadFile(manifestPath); err == nil {
-		var m appBuildManifest
-		err := json.Unmarshal(data, &m)
-		if err == nil && len(m.Pages) > 0 {
-			for i := range refs {
-				r := &refs[i]
-				if r.Kind != RouteKindPage {
-					continue
-				}
-
-				r.BootstrapChunks = bootstrapChunksForRoute(r.CompiledPath, m.Pages)
-			}
-
-			return refs
-		}
+	if applyAppBuildManifest(refs, classifyRoot) {
+		return refs
 	}
 
 	// Fallback for Next.js 16+ standalone builds lacking app-build-manifest.json.
@@ -771,102 +885,162 @@ func attachBootstrapChunks(refs []ModuleRef, classifyRoot string, standaloneDirs
 		standaloneDir = standaloneDirs[0]
 	}
 
-	buildManifestCandidates := []string{
-		filepath.Join(classifyRoot, "build-manifest.json"),
-	}
-	if standaloneDir != "" {
-		buildManifestCandidates = append(buildManifestCandidates,
-			filepath.Join(standaloneDir, ".next", "build-manifest.json"),
-			filepath.Join(standaloneDir, "build-manifest.json"),
-		)
-	}
+	rootMainFiles := readRootMainFiles(buildManifestCandidates(classifyRoot, standaloneDir))
 
-	var rootMainFiles []string
-
-	for _, cand := range buildManifestCandidates {
-		if data, err := os.ReadFile(cand); err == nil {
-			var bm buildManifestData
-			err := json.Unmarshal(data, &bm)
-			if err == nil && len(bm.RootMainFiles) > 0 {
-				rootMainFiles = bm.RootMainFiles
-
-				break
-			}
-		}
-	}
-
-	for i := range refs {
-		r := &refs[i]
-		if r.Kind != RouteKindPage {
+	for idx := range refs {
+		ref := &refs[idx]
+		if ref.Kind != RouteKindPage || len(ref.BootstrapChunks) > 0 {
 			continue
 		}
 
-		if len(r.BootstrapChunks) > 0 {
-			continue
-		}
-
-		var clientManifestCandidates []string
-		if r.ClientManifestPath != "" && standaloneDir != "" {
-			clientManifestCandidates = append(clientManifestCandidates, filepath.Join(standaloneDir, r.ClientManifestPath))
-		}
-
-		if standaloneDir != "" {
-			abs := filepath.Join(standaloneDir, r.CompiledPath)
-			dir := filepath.Dir(abs)
-			base := filepath.Base(abs)
-			stem := strings.TrimSuffix(base, filepath.Ext(base))
-			clientManifestCandidates = append(clientManifestCandidates,
-				filepath.Join(dir, stem+"_client-reference-manifest.json"),
-				filepath.Join(dir, stem+"_client-reference-manifest.js"),
-			)
-		}
-
-		seen := make(map[string]struct{})
-
-		var chunks []string
-
-		for _, f := range rootMainFiles {
-			if _, dup := seen[f]; !dup {
-				seen[f] = struct{}{}
-				chunks = append(chunks, f)
-			}
-		}
-
-		for _, cand := range clientManifestCandidates {
-			data, err := os.ReadFile(cand)
-			if err != nil {
-				continue
-			}
-
-			if strings.HasSuffix(cand, ".js") {
-				if extracted, ok := extractRSCManifestJSON(data); ok {
-					data = extracted
-				}
-			}
-
-			var cm clientRefManifestData
-			if err := json.Unmarshal(data, &cm); err == nil && len(cm.ClientModules) > 0 {
-				for _, mod := range cm.ClientModules {
-					for _, c := range mod.Chunks {
-						if str, ok := c.(string); ok && strings.HasSuffix(str, ".js") {
-							if _, dup := seen[str]; !dup {
-								seen[str] = struct{}{}
-								chunks = append(chunks, str)
-							}
-						}
-					}
-				}
-
-				break
-			}
-		}
-
+		chunks := fallbackBootstrapChunks(rootMainFiles, clientManifestCandidates(ref, standaloneDir))
 		if len(chunks) > 0 {
-			r.BootstrapChunks = chunks
+			ref.BootstrapChunks = chunks
 		}
 	}
 
 	return refs
+}
+
+// applyAppBuildManifest fills BootstrapChunks for every page ref from
+// <classifyRoot>/app-build-manifest.json. It reports false, leaving refs
+// untouched, when the manifest is missing, malformed or has no pages.
+func applyAppBuildManifest(refs []ModuleRef, classifyRoot string) bool {
+	data, err := os.ReadFile(filepath.Clean(filepath.Join(classifyRoot, "app-build-manifest.json")))
+	if err != nil {
+		return false
+	}
+
+	var manifest appBuildManifest
+
+	err = json.Unmarshal(data, &manifest)
+	if err != nil || len(manifest.Pages) == 0 {
+		return false
+	}
+
+	for idx := range refs {
+		ref := &refs[idx]
+		if ref.Kind != RouteKindPage {
+			continue
+		}
+
+		ref.BootstrapChunks = bootstrapChunksForRoute(ref.CompiledPath, manifest.Pages)
+	}
+
+	return true
+}
+
+// buildManifestCandidates lists where build-manifest.json may live, most
+// specific first. standaloneDir may be empty.
+func buildManifestCandidates(classifyRoot, standaloneDir string) []string {
+	candidates := []string{filepath.Join(classifyRoot, "build-manifest.json")}
+	if standaloneDir != "" {
+		candidates = append(candidates,
+			filepath.Join(standaloneDir, nextDefaultDistDirName, "build-manifest.json"),
+			filepath.Join(standaloneDir, "build-manifest.json"),
+		)
+	}
+
+	return candidates
+}
+
+// readRootMainFiles returns rootMainFiles from the first candidate
+// build-manifest.json that parses and lists at least one file.
+func readRootMainFiles(candidates []string) []string {
+	for _, candidate := range candidates {
+		data, err := os.ReadFile(filepath.Clean(candidate))
+		if err != nil {
+			continue
+		}
+
+		var manifest buildManifestData
+
+		err = json.Unmarshal(data, &manifest)
+		if err == nil && len(manifest.RootMainFiles) > 0 {
+			return manifest.RootMainFiles
+		}
+	}
+
+	return nil
+}
+
+// clientManifestCandidates lists the client-reference-manifest files that may
+// describe ref's client chunks: the already-attached .json first, then the
+// .json and .js siblings of the compiled page. Empty without standaloneDir.
+func clientManifestCandidates(ref *ModuleRef, standaloneDir string) []string {
+	if standaloneDir == "" {
+		return nil
+	}
+
+	var candidates []string
+	if ref.ClientManifestPath != "" {
+		candidates = append(candidates, filepath.Join(standaloneDir, ref.ClientManifestPath))
+	}
+
+	manifestBase := clientManifestBase(standaloneDir, ref.CompiledPath)
+
+	return append(candidates, manifestBase+".json", manifestBase+compiledJSExtension)
+}
+
+// fallbackBootstrapChunks merges rootMainFiles with the JS chunks of the
+// first usable client manifest, deduped in first-seen order.
+func fallbackBootstrapChunks(rootMainFiles, manifestCandidates []string) []string {
+	seen := make(map[string]struct{})
+
+	var chunks []string
+	for _, file := range rootMainFiles {
+		chunks = appendUnseenString(chunks, seen, file)
+	}
+
+	for _, chunk := range firstClientManifestChunks(manifestCandidates) {
+		chunks = appendUnseenString(chunks, seen, chunk)
+	}
+
+	return chunks
+}
+
+// firstClientManifestChunks returns the .js chunks referenced by the first
+// candidate that reads and decodes to a manifest with client modules. A .js
+// candidate is Next 15's side-effecting form; its JSON payload is extracted.
+func firstClientManifestChunks(candidates []string) []string {
+	for _, candidate := range candidates {
+		data, err := os.ReadFile(filepath.Clean(candidate))
+		if err != nil {
+			continue
+		}
+
+		if strings.HasSuffix(candidate, compiledJSExtension) {
+			if extracted, ok := extractRSCManifestJSON(data); ok {
+				data = extracted
+			}
+		}
+
+		var manifest clientRefManifestData
+
+		err = json.Unmarshal(data, &manifest)
+		if err == nil && len(manifest.ClientModules) > 0 {
+			return clientModuleJSChunks(&manifest)
+		}
+	}
+
+	return nil
+}
+
+// clientModuleJSChunks lists every string .js chunk across the manifest's
+// client modules. Modules are visited in sorted key order so the result is
+// reproducible (Go map iteration is randomized).
+func clientModuleJSChunks(manifest *clientRefManifestData) []string {
+	var chunks []string
+
+	for _, moduleID := range slices.Sorted(maps.Keys(manifest.ClientModules)) {
+		for _, raw := range manifest.ClientModules[moduleID].Chunks {
+			if chunk, ok := raw.(string); ok && strings.HasSuffix(chunk, compiledJSExtension) {
+				chunks = append(chunks, chunk)
+			}
+		}
+	}
+
+	return chunks
 }
 
 // bootstrapChunksForRoute concatenates, in load order, the chunk lists for the
