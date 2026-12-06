@@ -353,16 +353,16 @@ func TestLiveClassify(t *testing.T) {
 		newReq("2.2.2.2", "curl/8", "/"),
 	)
 
-	if !live.Accept(list[0]) || live.Accept(list[1]) {
+	if !live.Accept(&list[0]) || live.Accept(&list[1]) {
 		t.Fatal("host filter not applied")
 	}
 
-	visitor, reason, country := live.Classify(context.Background(), list[0])
+	visitor, reason, country := live.Classify(context.Background(), &list[0])
 	if visitor != VisitorFakeBot || !strings.Contains(reason, "Googlebot") || country != "" {
 		t.Errorf("googlebot = %s %q %q", visitor, reason, country)
 	}
 
-	visitor, _, _ = live.Classify(context.Background(), list[2])
+	visitor, _, _ = live.Classify(context.Background(), &list[2])
 	if visitor != VisitorAutomation {
 		t.Errorf("curl = %s", visitor)
 	}

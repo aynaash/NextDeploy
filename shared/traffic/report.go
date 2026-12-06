@@ -423,12 +423,10 @@ func renderFooter(out *strings.Builder, rep *Report) {
 }
 
 // FormatLive renders one classified request for --follow.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func FormatLive(entry Entry, visitor Visitor, country string) string {
+func FormatLive(entry *Entry, visitor Visitor, country string) string {
 	return fmt.Sprintf("%s  %-3s %-13s %-22s %3d %-6s %-48s %6s  %s",
 		localClock(entry.Time, time.TimeOnly), orDash(country), visitor,
-		truncate(servedBy(attribute(&entry)), liveServedWidth), entry.Status, entry.Method,
+		truncate(servedBy(ClassifyServed(entry)), liveServedWidth), entry.Status, entry.Method,
 		truncate(entry.URI, liveURIWidth), fmtDur(entry.Duration), truncate(entry.UserAgent(), liveUAWidth))
 }
 

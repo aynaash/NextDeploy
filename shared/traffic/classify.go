@@ -77,12 +77,7 @@ type Served struct {
 // response it touches (X-NextDeploy-Sidecar/Handler/Cache/Fallback), which
 // Caddy records in resp_headers. Responses without them never reached the
 // sidecar, so they are attributed from path and status.
-//
-//nolint:gocritic // hugeParam: exported API taken by value in daemon/cmd/nextdeployd; signature is frozen.
-func ClassifyServed(e Entry) Served { return attribute(&e) }
-
-// attribute is ClassifyServed without copying the entry.
-func attribute(entry *Entry) Served {
+func ClassifyServed(entry *Entry) Served {
 	headers := entry.ResHeaders
 	served := Served{
 		Layer:    "",

@@ -146,7 +146,7 @@ func TestFormatLiveServedBy(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			entry := entries(t, newReq("1.1.1.1", chromeUA, "/x").withResH(testCase.resH).withDur(1.5))[0]
 
-			line := FormatLive(entry, VisitorHuman, "")
+			line := FormatLive(&entry, VisitorHuman, "")
 			if !strings.Contains(line, " "+testCase.want+" ") {
 				t.Errorf("line %q missing served-by %q", line, testCase.want)
 			}

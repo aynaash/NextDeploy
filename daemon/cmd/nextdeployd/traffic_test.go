@@ -321,7 +321,7 @@ func TestNewLiveLine(t *testing.T) {
 	got := newLiveLine(&entry, traffic.Visitor("human"), "because", "GB")
 	if !got.Time.Equal(testLogTime()) || got.Host != "example.com" || got.URI != "/x?y" || got.Status != http.StatusNotFound ||
 		got.DurationMs != 1.5 || got.Country != "GB" || got.Visitor != "human" || got.Reason != "because" ||
-		got.UserAgent != "curl/8" || got.Layer != traffic.ClassifyServed(entry).Layer {
+		got.UserAgent != "curl/8" || got.Layer != traffic.ClassifyServed(&entry).Layer {
 		t.Fatalf("liveLine = %+v", got)
 	}
 }

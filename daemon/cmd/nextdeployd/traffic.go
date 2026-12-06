@@ -144,7 +144,7 @@ func (c *cli) runTrafficReport(ctx context.Context, flags *trafficFlags, opts *t
 
 	src := &traffic.FileSource{Paths: paths, ParseErrors: 0}
 
-	rep, err := traffic.Analyze(ctx, src.Source(), *opts)
+	rep, err := traffic.Analyze(ctx, src.Source(), opts)
 	if err != nil {
 		return fail(err, "Error: %v", err)
 	}
@@ -196,7 +196,7 @@ func (c *cli) liveEmitter(flags *trafficFlags) liveEmitter {
 }
 
 func (c *cli) textLiveEmitter(entry *traffic.Entry, visitor traffic.Visitor, _, country string) error {
-	c.stdout.printf("%s\n", traffic.FormatLive(*entry, visitor, country))
+	c.stdout.printf("%s\n", traffic.FormatLive(entry, visitor, country))
 
 	return nil
 }
@@ -215,7 +215,7 @@ func jsonLiveEmitter(out io.Writer) liveEmitter {
 }
 
 func newLiveLine(entry *traffic.Entry, visitor traffic.Visitor, reason, country string) liveLine {
-	served := traffic.ClassifyServed(*entry)
+	served := traffic.ClassifyServed(entry)
 
 	return liveLine{
 		Time:       entry.Time,
@@ -237,14 +237,14 @@ func newLiveLine(entry *traffic.Entry, visitor traffic.Visitor, reason, country 
 
 // runTrafficFollow streams new log entries until ctx is canceled.
 func (c *cli) runTrafficFollow(ctx context.Context, logPath string, opts *traffic.Options, emit liveEmitter) error {
-	live := traffic.NewLive(*opts)
+	live := traffic.NewLive(opts)
 
 	err := traffic.Follow(ctx, logPath, c.followPoll, func(entry traffic.Entry) error {
-		if !live.Accept(entry) {
+		if !live.Accept(&entry) {
 			return nil
 		}
 
-		visitor, reason, country := live.Classify(ctx, entry)
+		visitor, reason, country := live.Classify(ctx, &entry)
 
 		return emit(&entry, visitor, reason, country)
 	})

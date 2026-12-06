@@ -202,8 +202,8 @@ const (
 	googlebotUA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
 )
 
-func testOptions(verifier Verifier) Options {
-	return Options{
+func testOptions(verifier Verifier) *Options {
+	return &Options{
 		Since: time.Time{}, Until: time.Time{}, Hosts: nil, Geo: nil,
 		Verifier: verifier, MaxVerify: 0, TopN: 0,
 	}
@@ -386,7 +386,7 @@ func TestServedByLayers(t *testing.T) {
 		t.Run(testCase.r.uri, func(t *testing.T) {
 			entry := entries(t, testCase.r)[0]
 
-			got := ClassifyServed(entry)
+			got := ClassifyServed(&entry)
 			if got.Layer != testCase.want || got.Handler != testCase.handler {
 				t.Errorf("%s: got %+v, want %s/%s", testCase.r.uri, got, testCase.want, testCase.handler)
 			}
@@ -661,7 +661,7 @@ func TestFormatSmoke(t *testing.T) {
 		}
 	}
 
-	line := FormatLive(list[0], VisitorHuman, "GB")
+	line := FormatLive(&list[0], VisitorHuman, "GB")
 	if !strings.Contains(line, "go-html/HIT") || !strings.Contains(line, "human") {
 		t.Errorf("live line = %q", line)
 	}
