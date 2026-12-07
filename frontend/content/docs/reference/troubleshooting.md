@@ -149,7 +149,7 @@ Cloudflare limits a compressed script to 10MB on the Paid plan (3MB on Free). Ne
 - Fix 3: check that assets go to R2. `serverless.cloudflare.resources.r2` needs an `assets_bucket`, or static media ends up in the bundle.
 
 ### `could not locate next.js version in standalone tree`, or `engine=legacy` on a Turbopack app
-- Cause: NextDeploy 2.0.0 and earlier expected `server.js` at the top of `.next/standalone`. A lockfile in a parent folder (a monorepo, or tooling at the repo root) makes Next.js nest the app at `.next/standalone/<folder>/server.js`, so the version and the Turbopack build weren't found.
+- Cause: NextDeploy 2.0.1 and earlier expected `server.js` at the top of `.next/standalone`. A lockfile in a parent folder (a monorepo, or tooling at the repo root) makes Next.js nest the app at `.next/standalone/<folder>/server.js`, so the version and the Turbopack build weren't found.
 - Fix: upgrade NextDeploy. It reads the nested location from `.next/required-server-files.json` and logs `Next.js traced from <dir> … so the app is at standalone/<folder>`. To keep the output flat instead, set `outputFileTracingRoot` in `next.config` to the folder that holds `nextdeploy.yml`.
 
 ### `the Next.js build belongs to a different directory than nextdeploy.yml`
