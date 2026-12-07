@@ -452,6 +452,7 @@ func TestBuildLambdaZip_NestedAppGetsBridgeBesideServerJS(t *testing.T) {
 	writePkgFile(t, filepath.Join(standalone, "frontend", ".next", "server", "app", "page.html"), "html")
 	writePkgFile(t, filepath.Join(standalone, "frontend", ".next", "server", "app", "page.js"), "code")
 	writePkgFile(t, filepath.Join(standalone, "node_modules", "semver", "index.js"), "hoisted")
+	writePkgFile(t, filepath.Join(standalone, "frontend", ".env"), "SECRET=1")
 
 	packager, err := NewPackager(projectRoot, testPayload(nil, nil, nil))
 	if err != nil {
@@ -652,6 +653,11 @@ func TestShouldExcludeFromLambda(t *testing.T) {
 		".next/server/app/page.js":   false,
 		"public/page.html":           false,
 		"server.js":                  false,
+		".env":                       true,
+		".env.production":            true,
+		"frontend/.env.local":        true,
+		"lib/env.js":                 false,
+		".envrc.example.js":          false,
 	}
 	for path, want := range tests {
 		t.Run(path, func(t *testing.T) {

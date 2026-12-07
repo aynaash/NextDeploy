@@ -711,6 +711,10 @@ func (p *Packager) appRelative(rel string) string {
 }
 
 func shouldExcludeFromLambda(relPath string) bool {
+	if isDotenvFile(relPath) {
+		return true
+	}
+
 	if strings.HasPrefix(relPath, ".next/static/") {
 		return true
 	}
@@ -732,6 +736,16 @@ func shouldExcludeFromLambda(relPath string) bool {
 	}
 
 	return false
+}
+
+// isDotenvFile reports whether relPath is a dotenv file (.env, .env.local,
+// .env.production...). Next copies them into the standalone output, but they
+// hold secrets: the deploy pushes their values to the provider's secret store
+// and the bridge passes them to server.js, so they never belong in the zip.
+func isDotenvFile(relPath string) bool {
+	base := filepath.Base(relPath)
+
+	return base == ".env" || strings.HasPrefix(base, ".env.")
 }
 
 func addToZip(zipWriter *zip.Writer, path, relPath string) (err error) {
