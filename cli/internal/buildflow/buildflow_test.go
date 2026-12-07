@@ -716,6 +716,70 @@ func TestStageRelease(t *testing.T) {
 		}
 	})
 
+	t.Run("standalone nested app gets public, static and a root server.js", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, metadataSource, "{}")
+		writeFile(t, "public/a.txt", "x")
+		writeFile(t, ".next/static/a.js", "x")
+		// A lockfile above the project made Next nest the app at standalone/frontend.
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"frontend"}`)
+		writeFile(t, ".next/standalone/frontend/server.js", "")
+
+		log, buf := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		dir, err := stageRelease(&payload, log)
+		if err != nil || dir != filepath.Join(".next", "standalone") {
+			t.Fatalf("stageRelease = %q, %v", dir, err)
+		}
+
+		for _, want := range []string{
+			".next/standalone/frontend/public/a.txt",
+			".next/standalone/frontend/.next/static/a.js",
+			".next/standalone/server.js",
+			".next/standalone/metadata.json",
+		} {
+			_, statErr := os.Stat(want)
+			if statErr != nil {
+				t.Errorf("missing %s: %v", want, statErr)
+			}
+		}
+
+		if !strings.Contains(buf.String(), "standalone/frontend") {
+			t.Fatalf("log does not explain the nested layout: %s", buf.String())
+		}
+	})
+
+	t.Run("standalone with an invalid nested layout fails", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"../outside"}`)
+
+		log, _ := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, log)
+		if err == nil || !strings.Contains(err.Error(), "locate app in standalone output") {
+			t.Fatalf("err = %v, want a layout error", err)
+		}
+	})
+
+	t.Run("standalone root server.js cannot be written", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, ".next/static/a.js", "x")
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"frontend"}`)
+		writeFile(t, ".next/standalone/frontend/server.js", "")
+		// A directory where the root shim file must go.
+		mkdir(t, ".next/standalone/server.js")
+
+		log, _ := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, log)
+		if err == nil || !strings.Contains(err.Error(), "server.js") {
+			t.Fatalf("err = %v, want a shim write error", err)
+		}
+	})
+
 	t.Run("standalone public copy fails", func(t *testing.T) {
 		inTempProject(t)
 		writeFile(t, "public/a.txt", "x")
