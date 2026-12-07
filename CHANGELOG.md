@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/aynaash/NextDeploy/compare/v2.0.1...v2.0.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **cloudflare:** router layer, monorepo standalone layout, cache revival; keep .env out of Lambda zip ([#95](https://github.com/aynaash/NextDeploy/issues/95)) ([9636e28](https://github.com/aynaash/NextDeploy/commit/9636e28f5c3b250702dfa3ba293aedeedff6deab))
+
 ## [2.0.1](https://github.com/aynaash/NextDeploy/compare/v2.0.0...v2.0.1) (2026-12-06)
 
 
