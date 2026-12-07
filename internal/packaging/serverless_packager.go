@@ -59,6 +59,9 @@ const (
 	pkgLogDisplay = "📦 PKG"
 )
 
+// lambdaBridgeFile is the Lambda handler module (handler "bridge.handler").
+const lambdaBridgeFile = "bridge.js"
+
 var (
 	errStandaloneNotFound = errors.New("standalone directory not found")
 	errLambdaZipTooLarge  = errors.New("exceeds Lambda's 250MB unzipped limit")
@@ -68,9 +71,12 @@ type Packager struct {
 	projectRoot   string
 	buildDir      string
 	standaloneDir string
-	publicDir     string
-	payload       *nextcore.NextCorePayload
-	tmpDir        string
+	// app is where Next placed the app inside standaloneDir: the root, or
+	// standalone/<subdir> when Next traced from a parent directory.
+	app       nextcore.StandaloneApp
+	publicDir string
+	payload   *nextcore.NextCorePayload
+	tmpDir    string
 }
 
 func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packager, error) {
@@ -82,6 +88,11 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 		return nil, fmt.Errorf("%w at %s", errStandaloneNotFound, standaloneDir)
 	}
 
+	app, err := nextcore.ResolveStandaloneApp(projectRoot, payload.DistDir)
+	if err != nil {
+		return nil, fmt.Errorf("locate app in standalone output: %w", err)
+	}
+
 	tmpDir, err := os.MkdirTemp("", "nextdeploy-pkg-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)
@@ -91,6 +102,7 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 		projectRoot:   projectRoot,
 		buildDir:      buildDir,
 		standaloneDir: standaloneDir,
+		app:           app,
 		publicDir:     filepath.Join(projectRoot, "public"),
 		payload:       payload,
 		tmpDir:        tmpDir,
@@ -400,7 +412,7 @@ func routeKeyAndFSPath(routePath string) (keyBase, fsPath string) {
 // .html, .rsc, and Next.js 16 .segments/**/*.segment.rsc files are always
 // packaged.
 func (p *Packager) serverPrefixes() []string {
-	nextDirs := []string{filepath.Join(p.standaloneDir, ".next")}
+	nextDirs := []string{filepath.Join(p.appDir(), ".next")}
 	if p.buildDir != "" && filepath.Clean(p.buildDir) != filepath.Clean(nextDirs[0]) {
 		nextDirs = append(nextDirs, p.buildDir)
 	}
@@ -636,7 +648,7 @@ func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
 			return &lambdaWalkStopError{path: path, reason: "its path is not inside the standalone dir", cause: relErr}
 		}
 
-		if shouldExcludeFromLambda(rel) {
+		if shouldExcludeFromLambda(p.appRelative(rel)) {
 			return nil
 		}
 
@@ -651,7 +663,51 @@ func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
 		walkErr = fmt.Errorf("add standalone files: %w", walkErr)
 	}
 
-	return errors.Join(walkErr, addBytesToZip(zipWriter, "bridge.js", []byte(bridgeJS)))
+	return errors.Join(walkErr, p.addLambdaBridge(zipWriter))
+}
+
+// addLambdaBridge adds bridge.js beside the app's server.js, which it starts
+// from its own directory. The Lambda handler stays bridge.handler: when the
+// app is nested, a root bridge.js re-exports the nested one.
+func (p *Packager) addLambdaBridge(zipWriter *zip.Writer) error {
+	if !p.app.Nested() {
+		return addBytesToZip(zipWriter, lambdaBridgeFile, []byte(bridgeJS))
+	}
+
+	nested := filepath.ToSlash(filepath.Join(p.app.Subdir, lambdaBridgeFile))
+	shim := fmt.Sprintf("// Next.js placed the app at %s; its bridge starts server.js there.\n"+
+		"module.exports = require(%q);\n", filepath.ToSlash(p.app.Subdir), "./"+nested)
+
+	return errors.Join(
+		addBytesToZip(zipWriter, nested, []byte(bridgeJS)),
+		addBytesToZip(zipWriter, lambdaBridgeFile, []byte(shim)),
+	)
+}
+
+// appDir is the app's directory in the standalone tree; the standalone root
+// when no layout was resolved.
+func (p *Packager) appDir() string {
+	if p.app.Dir == "" {
+		return p.standaloneDir
+	}
+
+	return p.app.Dir
+}
+
+// appRelative turns a path relative to the standalone root into one relative
+// to the app, so app paths like .next/static/ match in a nested layout too.
+// Paths outside the app (hoisted node_modules) are returned unchanged.
+func (p *Packager) appRelative(rel string) string {
+	if !p.app.Nested() {
+		return rel
+	}
+
+	prefix := filepath.ToSlash(p.app.Subdir) + "/"
+	if after, ok := strings.CutPrefix(filepath.ToSlash(rel), prefix); ok {
+		return after
+	}
+
+	return rel
 }
 
 func shouldExcludeFromLambda(relPath string) bool {

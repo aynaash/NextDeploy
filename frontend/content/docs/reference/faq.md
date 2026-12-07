@@ -80,15 +80,25 @@ Yes. NextDeploy runs on plain Linux with no containers, so you can install Postg
 ## Monorepos and CI/CD
 
 ### 8. Does NextDeploy support Turborepo, Nx, and pnpm workspaces?
-Yes. Tell NextDeploy where the app lives:
+Yes, with no extra config. Put `nextdeploy.yml` in the app's folder, next to `next.config`, and run `nextdeploy` from there:
 
-```yaml
-# nextdeploy.yml
-monorepo:
-  app_dir: apps/web
-  package_manager: pnpm
+```text
+repo/
+  pnpm-lock.yaml
+  apps/web/
+    nextdeploy.yml      ← run nextdeploy here
+    next.config.mjs
 ```
-NextDeploy builds from the workspace root or the app directory and packages the standalone output.
+
+The folder that holds `nextdeploy.yml` is the project root. NextDeploy builds there and reads the build from `apps/web/.next`.
+
+Next.js traces files from the workspace root, the nearest folder above the app with a lockfile. When that's above the app, it nests the app inside the standalone output (`.next/standalone/apps/web/server.js`) and records the offset in `.next/required-server-files.json`. NextDeploy reads that record and deploys the nested app on every target:
+
+- Cloudflare: the Worker is compiled from `standalone/apps/web`.
+- AWS: `bridge.js` sits beside the nested `server.js`, and a root `bridge.js` loads it, so the handler stays `bridge.handler`.
+- VPS: `public/` and `.next/static/` are copied next to the nested `server.js`, and a root `server.js` starts it.
+
+The deploy log says when this happens. To keep the output flat instead, set `outputFileTracingRoot` in `next.config` to the app's folder.
 
 ---
 

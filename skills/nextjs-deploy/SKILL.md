@@ -15,6 +15,7 @@ NextDeploy is one Go binary (`nextdeploy`) that reads `nextdeploy.yml` and deplo
 4. **Don't destroy, roll back production, or rotate secrets without a clear yes from the user.** Deploying to a named preview environment is fine without asking. Deploying to production needs the user's go-ahead unless they already gave it.
 5. **Never write secrets into files.** No `.env` commits and no values in `nextdeploy.yml`. Use `nextdeploy secrets set`.
 6. **Don't hand-write `wrangler.toml`, Dockerfiles, or Lambda configs.** NextDeploy generates them from `nextdeploy.yml`.
+7. **Run from the folder that holds `nextdeploy.yml`.** That folder is the project root. In a monorepo it's the app's folder, next to `next.config`. NextDeploy handles Next.js nesting the app inside `.next/standalone`; don't add a `monorepo:` key, it doesn't exist.
 
 ## Workflow
 

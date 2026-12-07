@@ -115,6 +115,11 @@ func newWorkerBuild(
 		return nil, fmt.Errorf("resolve standalone dir: %w", err)
 	}
 
+	absStandaloneDir, err = standaloneAppDir(absStandaloneDir, meta, log)
+	if err != nil {
+		return nil, err
+	}
+
 	payload := toCompilePayload(meta, cfg)
 
 	prot, err := buildProtectionRuntime(cfg)
@@ -147,6 +152,33 @@ func newWorkerBuild(
 		},
 		log: log,
 	}, nil
+}
+
+// standaloneAppDir returns the app directory inside the standalone tree,
+// where every later step works. The project root is the working directory,
+// the one that holds nextdeploy.yml; its build records where Next placed the
+// app (standalone/<subdir> in a monorepo).
+func standaloneAppDir(absStandaloneDir string, meta *nextcore.NextCorePayload, log *shared.Logger) (string, error) {
+	projectDir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("get project dir: %w", err)
+	}
+
+	distDir := ""
+	if meta != nil {
+		distDir = meta.DistDir
+	}
+
+	app, err := nextcore.ResolveStandaloneAppIn(absStandaloneDir, projectDir, distDir)
+	if err != nil {
+		return "", fmt.Errorf("locate app in standalone tree: %w", err)
+	}
+
+	if app.Nested() {
+		log.Info("%s", app.Describe())
+	}
+
+	return app.Dir, nil
 }
 
 // cloudflareConfig returns serverless.cloudflare, or nil when unset.

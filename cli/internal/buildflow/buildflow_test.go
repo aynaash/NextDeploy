@@ -744,3 +744,57 @@ func TestBuildVPSArtifact_TarballError(t *testing.T) {
 		t.Fatalf("err = %v, want a tarball error", err)
 	}
 }
+
+func TestWriteRootServerShimLoadsNestedServer(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	app := nextcore.StandaloneApp{
+		Root:          root,
+		Subdir:        "frontend",
+		Dir:           filepath.Join(root, "frontend"),
+		WorkspaceRoot: "",
+	}
+
+	err := writeRootServerShim(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		closeErr := release.Close()
+		if closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	data, err := release.ReadFile("server.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(data), `require("./frontend/server.js")`) {
+		t.Fatalf("shim = %q, want it to require the nested server.js", data)
+	}
+}
+
+func TestWriteRootServerShimSkipsFlatApp(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	err := writeRootServerShim(nextcore.StandaloneApp{Root: root, Subdir: "", Dir: root, WorkspaceRoot: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = os.Stat(filepath.Join(root, "server.js"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("flat app got a shim: %v", err)
+	}
+}

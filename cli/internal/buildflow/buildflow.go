@@ -514,23 +514,40 @@ func stageWithMetadata(releaseDir string) (string, error) {
 func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (string, error) {
 	releaseDir := filepath.Join(payload.DistDir, standaloneSubdir)
 
+	app, err := nextcore.ResolveStandaloneAppIn(releaseDir, projectRoot, payload.DistDir)
+	if err != nil {
+		return "", fmt.Errorf("locate app in standalone output: %w", err)
+	}
+
+	// public/ and static/ belong beside the app's server.js, which may sit
+	// below the release root (standalone/<subdir>) in a monorepo.
+	appDir := app.Dir
+	if app.Nested() {
+		log.Info("%s", app.Describe())
+	}
+
 	// public/ is optional in Next.js.
 	_, statErr := os.Stat(publicDir)
 	if statErr == nil {
-		log.Info("Copying public/ → %s/public/", releaseDir)
+		log.Info("Copying public/ → %s/public/", appDir)
 
-		err := releasepack.CopyDir(publicDir, filepath.Join(releaseDir, publicDir))
+		err = releasepack.CopyDir(publicDir, filepath.Join(appDir, publicDir))
 		if err != nil {
 			return "", fmt.Errorf("copy public/: %w", err)
 		}
 	}
 
-	log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, releaseDir, payload.DistDir)
+	log.Info("Copying %s/static/ → %s/%s/static/", payload.DistDir, appDir, payload.DistDir)
 
-	err := releasepack.CopyDir(filepath.Join(payload.DistDir, "static"),
-		filepath.Join(releaseDir, payload.DistDir, "static"))
+	err = releasepack.CopyDir(filepath.Join(payload.DistDir, "static"),
+		filepath.Join(appDir, payload.DistDir, "static"))
 	if err != nil {
 		return "", fmt.Errorf("copy %s/static/: %w", payload.DistDir, err)
+	}
+
+	err = writeRootServerShim(app)
+	if err != nil {
+		return "", err
 	}
 
 	err = copyMetadata(filepath.Join(releaseDir, metadataFile))
@@ -539,6 +556,31 @@ func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (str
 	}
 
 	return releaseDir, nil
+}
+
+// rootServerShimPerm is the mode of the release-root server.js shim.
+const rootServerShimPerm os.FileMode = 0o644
+
+// writeRootServerShim gives a nested app a server.js at the release root,
+// where the daemon runs `node server.js`. Next's own server.js chdirs to its
+// directory first, so loading it from the root behaves as if run in place.
+func writeRootServerShim(app nextcore.StandaloneApp) error {
+	if !app.Nested() {
+		return nil
+	}
+
+	nested := "./" + filepath.ToSlash(filepath.Join(app.Subdir, "server.js"))
+	shim := fmt.Sprintf("// Next.js placed the app at %s; this starts it from the release root.\n"+
+		"require(%q);\n", filepath.ToSlash(app.Subdir), nested)
+
+	path := filepath.Join(app.Root, "server.js")
+
+	err := os.WriteFile(path, []byte(shim), rootServerShimPerm)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	return nil
 }
 
 func copyMetadata(dst string) error {
