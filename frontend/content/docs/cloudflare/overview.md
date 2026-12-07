@@ -35,6 +35,7 @@ This documentation site (`https://nextdeploy.org`) runs **Next.js 16.4.6 + Turbo
 | **Progressive RSC Streaming (`Suspense`, `loading.tsx`)** | ✅ **Ready** | Zero-buffering Web `ReadableStream` ↔ Node `ServerResponse` HTTP bridge. |
 | **ISR & On-Demand Revalidation (`"use cache"`)** | ✅ **Ready** | R2 + KV `CloudflareCacheHandler` (entry + 16 MiB byte-budget LRU) registered for `FetchCache`, `Default`, and `Remote` on `Symbol.for("@next/cache-handlers")`. |
 | **API Routes & Server Actions** | ✅ **Ready** | Full App Router Route Handlers, mutations, `revalidatePath`, `revalidateTag`, cookies, and redirects. |
+| **`next.config` headers, redirects & rewrites, intercepting routes** | ✅ **Ready** | Applied by Next.js's own router layer (`router-server`), booted the same way standalone `server.js` boots it. |
 | **Middleware & Proxy (`proxy.ts`)** | ✅ **Ready** | Runs ahead of route rendering for auth, headers, redirects, and rewrites. |
 | **Custom `not-found.tsx` & `error.tsx`** | ✅ **Ready** | Preserves true HTTP `404` / `500` status codes with custom error pages. |
 | **Edge Protection Guard** | ✅ **Ready** | IPv4 & IPv6 CIDR allow/deny rules, KV or native Cloudflare `ratelimit` binding rate limiting, and HMAC session cookie auth ahead of Next.js. |

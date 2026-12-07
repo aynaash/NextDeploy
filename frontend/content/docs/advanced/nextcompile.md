@@ -56,7 +56,11 @@ Incoming Fetch Request (Cloudflare Edge)
   ├─ 3b. Pre-rendered SSG / Fresh ISR HTML Fast Path
   │      Non-RSC GET hits R2 directly (_nextdeploy/releases/<ver>/<route>.html)
   │
-  ├─ 4. Next.js NextNodeServer (Streaming HTTP Bridge)
+  ├─ 4. Next.js router layer (router-server, as in standalone server.js)
+  │     next.config headers, redirects and rewrites, including the Next-Url
+  │     rewrites behind intercepting routes, then hands off to:
+  │
+  ├─ 5. Next.js NextNodeServer (Streaming HTTP Bridge)
   │     • App Router & Pages Router SSR (Turbopack & Webpack)
   │     • Progressive Suspense & loading.tsx streaming
   │     • Client-side RSC Flight navigations (rsc: 1)
@@ -64,7 +68,7 @@ Incoming Fetch Request (Cloudflare Edge)
   │     • ISR & revalidateTag via CloudflareCacheHandler (R2 + KV)
   │     • Custom not-found.tsx (true HTTP 404) & error.tsx boundaries
   │
-  └─ 5. Root Public Fallback (on 404 GET)
+  └─ 6. Root Public Fallback (on 404 GET)
         Checks R2 for /robots.txt, /favicon.ico, /sitemap.xml, etc.
 ```
 

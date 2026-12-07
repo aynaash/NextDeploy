@@ -131,6 +131,7 @@ const cp = require("child_process");
 exports.hash = () => crypto.createHash("sha256").update("x").digest("hex");
 exports.cp = cp;
 `)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 module.exports = class NextNodeServer {
   async prepare() {}

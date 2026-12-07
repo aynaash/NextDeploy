@@ -374,6 +374,7 @@ if (process.env.__NEXT_DEV_SERVER) {
 }
 exports.AppRouter = function() { return "ok"; };
 `)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 const fs = require("fs");
 const { requirePage } = require("./require.js");
@@ -459,6 +460,14 @@ exports.externalRequire = function(id) {
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"), `
 const rt = require("../chunks/ssr/[turbopack]_runtime.js");
 const staticProcess = require("node:process");
+// Node returns a class-exporting builtin as the class itself: Next's compiled
+// send does util.inherits(SendStream, require("stream")).
+const StreamCtor = require("stream");
+const EventEmitter = require("events");
+const utilMod = require("util");
+function Sub() { StreamCtor.call(this); }
+utilMod.inherits(Sub, StreamCtor);
+class Emitter extends EventEmitter {}
 exports.probeBuiltins = async function() {
   const pathMod = rt.externalRequire("node:path");
   const fsPromises = rt.externalRequire("node:fs/promises");
@@ -470,7 +479,9 @@ exports.probeBuiltins = async function() {
   const asyncVal = (await fsPromises.readFile(joined, "utf8")).trim();
   const digest = cryptoMod.createHash("sha256").update(syncVal).digest("hex").slice(0, 8);
   const procCwd = typeof (staticProcess.cwd || staticProcess.default?.cwd) === "function" && typeof processMod.cwd === "function";
-  return { joined, syncVal, asyncVal, digest, procCwd };
+  const builtinShape = typeof StreamCtor === "function" && typeof StreamCtor.Readable === "function" &&
+    new Sub() instanceof StreamCtor && typeof new Emitter().on === "function" && typeof utilMod.inherits === "function";
+  return { joined, syncVal, asyncVal, digest, procCwd, builtinShape };
 };
 `)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "require.js"), `
@@ -478,6 +489,7 @@ exports.requirePage = function(pagePath) {
   return require(pagePath);
 };
 `)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 const { requirePage } = require("./require.js");
 class NextNodeServer {
@@ -515,7 +527,7 @@ const res = await worker.fetch(new Request("https://app.example.com/"), {}, { wa
 const text = await res.text();
 if (res.status !== 200) throw new Error("status=" + res.status + " body=" + text);
 const data = JSON.parse(text);
-if (data.syncVal !== "turbo-builtins-1" || data.asyncVal !== "turbo-builtins-1" || !data.digest || !data.procCwd) {
+if (data.syncVal !== "turbo-builtins-1" || data.asyncVal !== "turbo-builtins-1" || !data.digest || !data.procCwd || !data.builtinShape) {
   throw new Error("unexpected payload: " + text);
 }
 console.log("OK:" + text);
@@ -630,6 +642,7 @@ func TestBuildWorkerBundle_RejectsNativeNodeAddon(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "chunks", "ssr", "[turbopack]_runtime.js"), `module.exports = {};`)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "native.node"), `fake-binary`)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"), `module.exports = require("./native.node");`)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 module.exports = class NextNodeServer {
   async prepare() {}
@@ -722,6 +735,7 @@ func TestBuildWorkerBundle_RelativeStandaloneDir(t *testing.T) {
 
 	writeTestFile(t, filepath.Join(standaloneDir, "package.json"), `{"name":"rel-app","dependencies":{"next":"16.4.6","react":"19.2.0"}}`)
 	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "next", "package.json"), `{"name":"next","version":"16.4.6"}`)
+	writeFakeRouterServer(t, standaloneDir)
 	writeTestFile(t, filepath.Join(standaloneDir, "node_modules", "next", "dist", "server", "next-server.js"), `
 class NextNodeServer {
   constructor(opts) { this.opts = opts; }
@@ -766,6 +780,7 @@ func TestBuildWorkerBundle_IsolatedTarballTurbopackRuntimesAndTrimmedNodeSuffix(
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "next-server", "app-page-turbo.runtime.prod.js"), `
 module.exports = { runtime: "turbo-prod" };
 `)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 const rsdw = require("react-server-dom-webpack/server.node");
 const appPage = process.env.TURBOPACK

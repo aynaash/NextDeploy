@@ -716,6 +716,70 @@ func TestStageRelease(t *testing.T) {
 		}
 	})
 
+	t.Run("standalone nested app gets public, static and a root server.js", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, metadataSource, "{}")
+		writeFile(t, "public/a.txt", "x")
+		writeFile(t, ".next/static/a.js", "x")
+		// A lockfile above the project made Next nest the app at standalone/frontend.
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"frontend"}`)
+		writeFile(t, ".next/standalone/frontend/server.js", "")
+
+		log, buf := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		dir, err := stageRelease(&payload, log)
+		if err != nil || dir != filepath.Join(".next", "standalone") {
+			t.Fatalf("stageRelease = %q, %v", dir, err)
+		}
+
+		for _, want := range []string{
+			".next/standalone/frontend/public/a.txt",
+			".next/standalone/frontend/.next/static/a.js",
+			".next/standalone/server.js",
+			".next/standalone/metadata.json",
+		} {
+			_, statErr := os.Stat(want)
+			if statErr != nil {
+				t.Errorf("missing %s: %v", want, statErr)
+			}
+		}
+
+		if !strings.Contains(buf.String(), "standalone/frontend") {
+			t.Fatalf("log does not explain the nested layout: %s", buf.String())
+		}
+	})
+
+	t.Run("standalone with an invalid nested layout fails", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"../outside"}`)
+
+		log, _ := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, log)
+		if err == nil || !strings.Contains(err.Error(), "locate app in standalone output") {
+			t.Fatalf("err = %v, want a layout error", err)
+		}
+	})
+
+	t.Run("standalone root server.js cannot be written", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, ".next/static/a.js", "x")
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"frontend"}`)
+		writeFile(t, ".next/standalone/frontend/server.js", "")
+		// A directory where the root shim file must go.
+		mkdir(t, ".next/standalone/server.js")
+
+		log, _ := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, log)
+		if err == nil || !strings.Contains(err.Error(), "server.js") {
+			t.Fatalf("err = %v, want a shim write error", err)
+		}
+	})
+
 	t.Run("standalone public copy fails", func(t *testing.T) {
 		inTempProject(t)
 		writeFile(t, "public/a.txt", "x")
@@ -742,5 +806,59 @@ func TestBuildVPSArtifact_TarballError(t *testing.T) {
 	_, _, err := buildVPSArtifact(&payload, log)
 	if err == nil || !strings.Contains(err.Error(), "create tarball") {
 		t.Fatalf("err = %v, want a tarball error", err)
+	}
+}
+
+func TestWriteRootServerShimLoadsNestedServer(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	app := nextcore.StandaloneApp{
+		Root:          root,
+		Subdir:        "frontend",
+		Dir:           filepath.Join(root, "frontend"),
+		WorkspaceRoot: "",
+	}
+
+	err := writeRootServerShim(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		closeErr := release.Close()
+		if closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	data, err := release.ReadFile("server.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(data), `require("./frontend/server.js")`) {
+		t.Fatalf("shim = %q, want it to require the nested server.js", data)
+	}
+}
+
+func TestWriteRootServerShimSkipsFlatApp(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	err := writeRootServerShim(nextcore.StandaloneApp{Root: root, Subdir: "", Dir: root, WorkspaceRoot: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = os.Stat(filepath.Join(root, "server.js"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("flat app got a shim: %v", err)
 	}
 }

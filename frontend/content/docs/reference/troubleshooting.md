@@ -148,6 +148,18 @@ Cloudflare limits a compressed script to 10MB on the Paid plan (3MB on Free). Ne
 - Fix 2: look at the standalone build output. Find the large modules in `.next/standalone/node_modules`, and make sure heavy development tools are in `devDependencies`, not `dependencies`.
 - Fix 3: check that assets go to R2. `serverless.cloudflare.resources.r2` needs an `assets_bucket`, or static media ends up in the bundle.
 
+### `could not locate next.js version in standalone tree`, or `engine=legacy` on a Turbopack app
+- Cause: NextDeploy 2.0.1 and earlier expected `server.js` at the top of `.next/standalone`. A lockfile in a parent folder (a monorepo, or tooling at the repo root) makes Next.js nest the app at `.next/standalone/<folder>/server.js`, so the version and the Turbopack build weren't found.
+- Fix: upgrade NextDeploy. It reads the nested location from `.next/required-server-files.json` and logs `Next.js traced from <dir> … so the app is at standalone/<folder>`. To keep the output flat instead, set `outputFileTracingRoot` in `next.config` to the folder that holds `nextdeploy.yml`.
+
+### `the Next.js build belongs to a different directory than nextdeploy.yml`
+- Cause: `.next` was built from another folder than the one holding `nextdeploy.yml`. NextDeploy treats the `nextdeploy.yml` folder as the project root and only deploys a build made there.
+- Fix: move `nextdeploy.yml` next to `next.config` and run `nextdeploy` from that folder.
+
+### `standalone output has no server.js where Next.js placed the app`
+- Cause: `.next/required-server-files.json` says the app is nested (for example at `standalone/apps/web`), but `server.js` isn't there. The build is stale or incomplete.
+- Fix: delete `.next` and run `nextdeploy ship` again so it rebuilds.
+
 ### Forcing or comparing Worker engines
 To force the `nextserver` or `legacy` engine while debugging:
 

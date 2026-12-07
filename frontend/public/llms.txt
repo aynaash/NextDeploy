@@ -13,7 +13,8 @@ Every command and flag below exists in the current CLI. Logs go to stderr; with 
 5. Never write secrets into files. Use `nextdeploy secrets set KEY=VALUE`.
 6. Don't hand-write `wrangler.toml`, Dockerfiles or Lambda configs. NextDeploy generates them from `nextdeploy.yml`.
 7. Ask before `rollback` on production, and never run `destroy` unless the user asks for exactly that.
-8. When you're stuck after two attempts, run `nextdeploy trace checkpoint -m "<what you did>" --unfinished "<what's blocking>"` and hand over.
+8. Run every `nextdeploy` command from the folder that holds `nextdeploy.yml` (in a monorepo, the app's folder next to `next.config`). That folder is the project root. Never add a `monorepo:` key: it doesn't exist.
+9. When you're stuck after two attempts, run `nextdeploy trace checkpoint -m "<what you did>" --unfinished "<what's blocking>"` and hand over.
 
 ## Minimal config
 

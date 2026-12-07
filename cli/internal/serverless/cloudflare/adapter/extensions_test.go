@@ -14,6 +14,7 @@ func buildMinimalNextServerFixture(t *testing.T, dir string) {
 	t.Helper()
 	writeTestFile(t, filepath.Join(dir, "package.json"), `{"name":"ext-app","dependencies":{"next":"16.4.6","react":"19.2.0"}}`)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "package.json"), `{"name":"next","version":"16.4.6"}`)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 class NextNodeServer {
   constructor(opts) { this.opts = opts; }

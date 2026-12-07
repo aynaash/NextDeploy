@@ -111,8 +111,22 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 		t.Fatalf("read worker_entry.mjs: %v", err)
 	}
 
-	if !strings.Contains(string(entryBytes), "next/dist/server/next-server.js") {
-		t.Error("worker_entry.mjs should target next/dist/server/next-server.js")
+	// The router layer (router-server) applies routes-manifest headers,
+	// redirects and rewrites (intercepting routes) and runs middleware; a bare
+	// NextNodeServer skips all of them outside minimal mode.
+	for _, want := range []string{
+		`import("next/dist/server/lib/router-server.js")`,
+		"__NEXT_PRIVATE_STANDALONE_CONFIG",
+		"minimalMode: false",
+		"compress: false",
+	} {
+		if !strings.Contains(string(entryBytes), want) {
+			t.Errorf("worker_entry.mjs missing %q", want)
+		}
+	}
+
+	if strings.Contains(string(entryBytes), "new NextNodeServer(") {
+		t.Error("worker_entry.mjs must boot through router-server, not a bare NextNodeServer")
 	}
 
 	if !strings.Contains(chunksSrc, `decodeURIComponent`) || !strings.Contains(chunksSrc, `file://`) {

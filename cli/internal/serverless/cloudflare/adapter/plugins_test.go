@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func TestBuiltinResolver_Resolve(t *testing.T) {
 	}
 
 	got = resolver.resolve("path", "/app/page.js", api.ResolveJSRequireCall)
-	if got.Path != "node:path" || got.Namespace != nodeNativeNamespace {
+	if got.Path != "node:path" || got.Namespace != nodeNativeRequireNamespace {
 		t.Errorf("native require: %+v", got)
 	}
 
@@ -427,5 +428,102 @@ func TestResolveExtensionPathAndWorkerExports(t *testing.T) {
 	_, err = workerExports(filepath.Join(root, "absent.json"))
 	if err == nil || !strings.Contains(err.Error(), "read esbuild metafile") {
 		t.Fatalf("missing metafile: %v", err)
+	}
+}
+
+func TestResolveRouterDevOnly(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	nodeModules := filepath.Join(root, "node_modules")
+	libDir := filepath.Join(nodeModules, "next", "dist", "server", "lib")
+	importer := filepath.Join(libDir, "router-server.js")
+	present := filepath.Join(libDir, "router-utils", "setup-dev-bundler.js")
+
+	tracker := newCompatibilityTracker()
+	nodePaths := []string{nodeModules}
+
+	// Missing from the standalone build, imported by Next.js: stubbed.
+	got := resolveRouterDevOnly("../../lib/upgrade/nudge", importer, libDir, nodePaths, tracker)
+	if got.Namespace != trimStubNamespace {
+		t.Errorf("missing dev-only module must be stubbed: %+v", got)
+	}
+
+	got = resolveRouterDevOnly("next/dist/compiled/browserslist", importer, libDir, nodePaths, tracker)
+	if got.Namespace != trimStubNamespace {
+		t.Errorf("missing browserslist must be stubbed: %+v", got)
+	}
+
+	// Present on disk: deferred to esbuild's own resolution.
+	writeTestFile(t, present, "// dev bundler")
+
+	got = resolveRouterDevOnly("./router-utils/setup-dev-bundler", importer, libDir, nodePaths, tracker)
+	if got.Path != "" || got.Namespace != "" {
+		t.Errorf("present module must resolve normally: %+v", got)
+	}
+
+	// Same specifier from application code: never stubbed.
+	appImporter := filepath.Join(root, "src", "lib", "x.js")
+
+	got = resolveRouterDevOnly("./dev/next-dev-server", appImporter, filepath.Dir(appImporter), nodePaths, tracker)
+	if got.Path != "" || got.Namespace != "" {
+		t.Errorf("app importer must not be stubbed: %+v", got)
+	}
+
+	if trimmed := tracker.snapshot().trimmed; len(trimmed) != 2 {
+		t.Errorf("trimmed = %+v", trimmed)
+	}
+}
+
+func TestNextServerModuleShimRouterLayer(t *testing.T) {
+	t.Parallel()
+
+	for path, want := range map[string]string{
+		"/x/node_modules/next/dist/build/next-config-ts/require-hook.js": configTSRequireHookShimJS,
+		"/x/node_modules/next/dist/server/serve-static.js":               serveStaticShimJS,
+	} {
+		if src, ok := nextServerModuleShim(path); !ok || src != want {
+			t.Errorf("shim for %s not selected", path)
+		}
+	}
+}
+
+// TestRouterLayerShimsRunInNode executes the serve-static and next.config.ts
+// require-hook shims: the mime helpers answer from their table, serveStatic
+// rejects with ENOENT so router-server falls through, and the require hook
+// loads without touching require.extensions.
+func TestRouterLayerShimsRunInNode(t *testing.T) {
+	t.Parallel()
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "serve-static.js"), serveStaticShimJS)
+	writeTestFile(t, filepath.Join(dir, "require-hook.js"), configTSRequireHookShimJS)
+
+	script := `
+const s = require("./serve-static.js");
+const h = require("./require-hook.js");
+const fail = (m) => { console.error(m); process.exit(1); };
+if (s.getContentType("avif") !== "image/avif") fail("avif");
+if (s.getContentType("PNG") !== "image/png") fail("png");
+if (s.getContentType("nope") !== null) fail("unknown type");
+if (s.getExtension("image/jpeg") !== "jpeg") fail("jpeg");
+if (s.getExtension("text/html; charset=utf-8") !== "html") fail("html");
+try { h.registerHook(); fail("registerHook must throw"); } catch (e) { if (!/next.config.ts/.test(e.message)) fail(e.message); }
+s.serveStatic().then(() => fail("serveStatic must reject"), (e) => {
+  if (e.code !== "ENOENT") fail("code " + e.code);
+  console.log("OK");
+});
+`
+	cmd := exec.CommandContext(t.Context(), nodeBin, "-e", script) // #nosec G204
+	cmd.Dir = dir
+
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "OK") {
+		t.Fatalf("shim run failed: %v\n%s", err, out)
 	}
 }

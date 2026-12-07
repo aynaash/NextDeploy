@@ -26,6 +26,10 @@ export interface RouteSpec {
   probeMethod: "GET" | "POST" | "HEAD";
   probeBody?: string;
   probeRedirect?: "follow" | "manual";
+  /** Extra request headers, e.g. the ones a soft navigation sends. */
+  probeHeaders?: Record<string, string>;
+  /** Text the response body must contain; a matching status alone is not a pass. */
+  probeExpectBody?: string;
   expectedStatus: number[];
   mode: RouteMode;
   description: string;
@@ -209,11 +213,17 @@ export const ROUTES_CATALOG: RouteSpec[] = [
     href: "/routes/gallery",
     probeUrl: "/routes/gallery/item/worker-01",
     probeMethod: "GET",
+    // Sent like a soft navigation from the gallery: the server must answer
+    // with the intercepted (.)item segment, not the full page. A plain GET
+    // returns 200 either way, so it cannot tell interception is working.
+    probeHeaders: { RSC: "1", "Next-Url": "/routes/gallery" },
+    probeExpectBody: "(.)item",
     expectedStatus: [200],
     mode: "SSR",
     description:
       "Soft navigation opens item/[id] in an @modal overlay; direct visits render the full page.",
-    cfNotes: "Verifies both soft RSC interception and hard full-page fallback on Cloudflare.",
+    cfNotes:
+      "The probe sends the soft-navigation headers and passes only when the intercepted (.)item segment comes back.",
   },
 
   // Control Flow & Boundaries

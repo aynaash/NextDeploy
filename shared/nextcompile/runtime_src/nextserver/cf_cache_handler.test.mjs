@@ -346,6 +346,33 @@ void test("APP_ROUTE bodies stored by older versions as {type:'Buffer',data} rev
   assert.equal(text(hit?.value?.body), "hi");
 });
 
+void test("APP_ROUTE bodies stored as a numeric-key object (Uint8Array through JSON) revive", async () => {
+  // How /robots.txt was stored in production: it came back as "[object Object]".
+  const legacy = JSON.stringify({
+    value: { kind: "APP_ROUTE", body: { 0: 104, 1: 105 }, status: 200, headers: {} },
+    lastModified: 1,
+    tags: [],
+  });
+  const r2 = fakeR2([["_nextdeploy/cache/v1/robots.txt.json", legacy]]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get("/robots.txt", { kind: "APP_ROUTE" });
+  assert.ok(isNodeBuffer(hit?.value?.body));
+  assert.equal(text(hit?.value?.body), "hi");
+});
+
+void test("an APP_ROUTE entry whose body cannot be revived is a miss, not '[object Object]'", async () => {
+  const broken = JSON.stringify({
+    value: { kind: "APP_ROUTE", body: { unexpected: true }, status: 200, headers: {} },
+    lastModified: 1,
+    tags: [],
+  });
+  const r2 = fakeR2([["_nextdeploy/cache/v1/api/broken.json", broken]]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  assert.equal(await handler.get("/api/broken", { kind: "APP_ROUTE" }), null);
+});
+
 void test("APP_PAGE rscData and segmentData round-trip; legacy {} segmentData is dropped", async () => {
   const r2 = fakeR2();
   g.__nextdeployEnv = { ASSETS: r2.bucket };

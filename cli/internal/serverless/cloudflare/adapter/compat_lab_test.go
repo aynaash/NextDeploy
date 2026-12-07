@@ -79,6 +79,7 @@ exports.render = async function(slug) {
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "require.js"), `
 exports.loadMod = function(spec) { return require(spec); };
 `)
+	writeFakeRouterServer(t, dir)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "server", "next-server.js"), `
 const { loadMod } = require("./require.js");
 class NextNodeServer {

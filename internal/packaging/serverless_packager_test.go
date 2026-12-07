@@ -345,6 +345,7 @@ func TestServerPrefixes(t *testing.T) {
 		projectRoot:   "/p",
 		buildDir:      "/p/.next",
 		standaloneDir: "/p/.next/standalone",
+		app:           nextcore.StandaloneApp{Root: "", Subdir: "", Dir: "", WorkspaceRoot: ""},
 		publicDir:     "/p/public",
 		payload:       nil,
 		tmpDir:        "",
@@ -426,6 +427,55 @@ func TestBuildLambdaZip_ExcludesCDNFilesAndAddsBridge(t *testing.T) {
 
 	names := zipEntryNames(t, zipPath)
 	want := []string{".next/server/app/page.js", "bridge.js", "server.js"}
+
+	if !slices.Equal(names, want) {
+		t.Fatalf("zip entries = %v, want %v", names, want)
+	}
+}
+
+func TestBuildLambdaZip_NestedAppGetsBridgeBesideServerJS(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	// A lockfile above the project makes Next nest the app at
+	// standalone/frontend, with hoisted packages at standalone/node_modules.
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	projectRoot := filepath.Join(repo, "frontend")
+	standalone := filepath.Join(projectRoot, ".next", "standalone")
+	writePkgFile(t, filepath.Join(projectRoot, ".next", "required-server-files.json"),
+		`{"appDir":"`+projectRoot+`","relativeAppDir":"frontend","config":{"outputFileTracingRoot":"`+repo+`"}}`)
+	writePkgFile(t, filepath.Join(standalone, "frontend", "server.js"), "console.log(1)")
+	writePkgFile(t, filepath.Join(standalone, "frontend", ".next", "static", "a.js"), "static")
+	writePkgFile(t, filepath.Join(standalone, "frontend", ".next", "server", "app", "page.html"), "html")
+	writePkgFile(t, filepath.Join(standalone, "frontend", ".next", "server", "app", "page.js"), "code")
+	writePkgFile(t, filepath.Join(standalone, "node_modules", "semver", "index.js"), "hoisted")
+	writePkgFile(t, filepath.Join(standalone, "frontend", ".env"), "SECRET=1")
+
+	packager, err := NewPackager(projectRoot, testPayload(nil, nil, nil))
+	if err != nil {
+		t.Fatalf("NewPackager: %v", err)
+	}
+
+	t.Cleanup(packager.Cleanup)
+
+	zipPath := filepath.Join(t.TempDir(), "out.zip")
+
+	_, err = packager.buildLambdaZip(zipPath)
+	if err != nil {
+		t.Fatalf("buildLambdaZip: %v", err)
+	}
+
+	names := zipEntryNames(t, zipPath)
+	want := []string{
+		"bridge.js",
+		"frontend/.next/server/app/page.js",
+		"frontend/bridge.js",
+		"frontend/server.js",
+		"node_modules/semver/index.js",
+	}
 
 	if !slices.Equal(names, want) {
 		t.Fatalf("zip entries = %v, want %v", names, want)
@@ -603,6 +653,11 @@ func TestShouldExcludeFromLambda(t *testing.T) {
 		".next/server/app/page.js":   false,
 		"public/page.html":           false,
 		"server.js":                  false,
+		".env":                       true,
+		".env.production":            true,
+		"frontend/.env.local":        true,
+		"lib/env.js":                 false,
+		".envrc.example.js":          false,
 	}
 	for path, want := range tests {
 		t.Run(path, func(t *testing.T) {

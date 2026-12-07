@@ -413,7 +413,9 @@ function reviveCacheValue(value) {
   }
   const field = binaryFieldOf(out);
   if (field !== undefined && out[field] != null) {
-    out[field] = reviveBinary(out[field], false);
+    // Bodies and image buffers are always bytes, so a numeric-key object
+    // (a Uint8Array body through JSON.stringify) is bytes here too.
+    out[field] = reviveBinary(out[field], true);
   }
   const seg = out.segmentData;
   if (seg instanceof Map) {
@@ -585,9 +587,17 @@ function toResult(entry) {
  */
 function parseStoredEntry(raw) {
   if (!isRecord(raw)) return null;
+  const value = reviveCacheValue(raw["value"]);
+  // A binary field that is still not bytes after revival would reach the
+  // response as "[object Object]": treat the entry as a miss so Next
+  // regenerates it.
+  const field = value ? binaryFieldOf(value) : undefined;
+  if (value && field !== undefined && value[field] != null && !Buffer.isBuffer(value[field])) {
+    return null;
+  }
   /** @type {CacheEntry} */
   const entry = {
-    value: reviveCacheValue(raw["value"]),
+    value,
     lastModified: Number(raw["lastModified"]) || 0,
     tags: stringList(raw["tags"]),
   };
