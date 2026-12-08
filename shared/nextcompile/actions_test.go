@@ -1,10 +1,12 @@
 package nextcompile
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -209,17 +211,19 @@ func TestEmitActionManifest_EmptyStillWritten(t *testing.T) {
 // the compiled action's decryptActionBoundArgs throws, so it must reach the
 // Worker's action manifest.
 func TestDetectServerActions_CarriesEncryptionKey(t *testing.T) {
+	// An obviously fake 32-byte key, built at runtime so it reads as a fixture.
+	fakeKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, ".next", "server", upstreamActionManifestName),
 		`{"node": {"abc123": {"workers": {"app/page": {"moduleId": "7", "async": false}}}}, "edge": {},
-		  "encryptionKey": "c2VjcmV0LWtleS1ieXRlcy0zMi1sb25nLWVub3VnaCE="}`)
+		  "encryptionKey": "`+fakeKey+`"}`)
 
 	manifest, err := DetectServerActions(dir, ".next")
 	if err != nil {
 		t.Fatalf("DetectServerActions: %v", err)
 	}
 
-	if manifest.EncryptionKey != "c2VjcmV0LWtleS1ieXRlcy0zMi1sb25nLWVub3VnaCE=" {
+	if manifest.EncryptionKey != fakeKey {
 		t.Fatalf("encryption key: got %q", manifest.EncryptionKey)
 	}
 
@@ -242,7 +246,7 @@ func TestDetectServerActions_CarriesEncryptionKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if back["encryptionKey"] != "c2VjcmV0LWtleS1ieXRlcy0zMi1sb25nLWVub3VnaCE=" {
+	if back["encryptionKey"] != fakeKey {
 		t.Fatalf("emitted manifest lost the key: %s", data)
 	}
 }
