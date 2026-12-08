@@ -339,7 +339,8 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if closeErr := root.Close(); closeErr != nil {
+		closeErr := root.Close()
+		if closeErr != nil {
 			t.Fatal(closeErr)
 		}
 	}()
