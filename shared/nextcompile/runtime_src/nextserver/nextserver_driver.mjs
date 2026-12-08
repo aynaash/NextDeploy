@@ -580,6 +580,23 @@ function isrPaths(manifest) {
 }
 
 /**
+ * Whether nothing in Next's router layer runs ahead of its filesystem phase:
+ * the build's ssgFastPath verdict (no middleware / proxy, no next.config
+ * headers / redirects / rewrites, no i18n), and the manifest agrees there is
+ * no middleware or proxy. Only then may a public/ file be answered from R2
+ * without going through Next.
+ *
+ * @param {DispatchOptions} opts
+ * @returns {boolean}
+ */
+function routerLayerSkippable(opts) {
+  if (opts.ssgFastPath !== true) return false;
+  const { manifest } = opts;
+  if (manifest.middleware || manifest.proxy) return false;
+  return manifest.features?.middleware !== true && manifest.features?.proxy !== true;
+}
+
+/**
  * Whether a public/ file may be answered before Next boots: GET / HEAD of a
  * listed file, when the build found nothing in Next's router layer that
  * runs ahead of its filesystem phase (opts.ssgFastPath) and the manifest
@@ -592,11 +609,9 @@ function isrPaths(manifest) {
  * @returns {boolean}
  */
 function publicFastPathAllowed(request, url, pathname, opts) {
-  if (opts.ssgFastPath !== true) return false;
+  if (!routerLayerSkippable(opts)) return false;
   if (request.method !== "GET" && request.method !== "HEAD") return false;
   const { manifest } = opts;
-  if (manifest.middleware || manifest.proxy) return false;
-  if (manifest.features?.middleware === true || manifest.features?.proxy === true) return false;
   // Outside the basePath Next serves nothing.
   const basePath = manifest.basePath;
   if (basePath && !url.pathname.startsWith(basePath + "/")) return false;
@@ -737,6 +752,10 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       if (pathname === "/_next/image") {
         return await handleImageRequest(request, env, manifest, {
           loadLocal: (target) => fetchInternal(target, opts, ctx),
+          // Next loads a local image through its own router (middleware,
+          // next.config redirects / rewrites, then public/): a public
+          // source skips R2 unless nothing there runs first.
+          publicViaApp: !routerLayerSkippable(opts),
         });
       }
 

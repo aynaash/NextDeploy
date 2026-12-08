@@ -159,6 +159,7 @@ const PASSTHROUGH_HEADERS = ["cache-control", "content-length", "etag", "last-mo
  * @property {ImageManifest} manifest
  * @property {ImageLimits} limits
  * @property {InternalFetch | undefined} [loadLocal]
+ * @property {boolean} [publicViaApp]
  */
 
 /**
@@ -196,10 +197,17 @@ class ImageError extends Error {
  * @property {(target: URL) => Promise<URL | null>} [authorizeLocal]  for a
  *   same-origin source: the URL to load it from (the same one, or where the
  *   app's middleware rewrote it), or null when the app refuses it (legacy
- *   engine: dispatcher.mjs authorizeLocalImage). * @property {InternalFetch} [loadLocal]  how to load a same-origin image that
+ *   engine: dispatcher.mjs authorizeLocalImage).
+ * @property {InternalFetch} [loadLocal]  how to load a same-origin image that
  *   is not a build asset (/_next/static) or public/ file on R2: through the
  *   app's own router, never a network request to its origin (nextserver
  *   engine). Without it such an image is fetched over the network.
+ * @property {boolean} [publicViaApp]  with loadLocal: public/ files go
+ *   through the app's router too (nextserver engine, when middleware / proxy
+ *   or next.config headers / redirects / rewrites run ahead of Next's
+ *   filesystem phase), so a middleware denial or rewrite of a public image
+ *   applies to /_next/image as it does in Next. /_next/static stays on R2:
+ *   the engine serves it from R2 ahead of the router for every request.
  */
 
 /**
@@ -284,6 +292,7 @@ async function handle(request, env, manifest, hooks) {
     manifest,
     limits: imageLimits(manifest.images),
     loadLocal: hooks.loadLocal,
+    publicViaApp: hooks.publicViaApp === true,
   };
   /** @type {TransformOpts} */
   const opts = { width, quality, format, varyAccept: !fm };
@@ -667,8 +676,13 @@ async function loadUpstreamImage(args, cfOpts) {
   if (pathname !== null && args.env.ASSETS) {
     const fromStatic = await serveStaticFromR2(args.env, pathname);
     if (fromStatic) return fromStatic;
-    const fromPublic = await serveRootPublicFromR2(args.env, pathname, args.manifest);
-    if (fromPublic) return fromPublic;
+    // A public file goes through the app's router when something there runs
+    // ahead of Next's filesystem phase (middleware, a rewrite), as Next's
+    // fetchInternalImage does.
+    if (!(args.publicViaApp && args.loadLocal)) {
+      const fromPublic = await serveRootPublicFromR2(args.env, pathname, args.manifest);
+      if (fromPublic) return fromPublic;
+    }
   }
   if (args.sameOrigin && args.loadLocal) return await args.loadLocal(args.resolvedURL);
   let target = args.resolvedURL;

@@ -255,9 +255,12 @@ func judgeUnreadCompiledCopy(pkg, nextVersion string, advisories []*rscAdvisory)
 // that one is affected (fixed names it) and a stable one at or above it is
 // clean. A release on a line newer than every listed one is clean too, except
 // a prerelease of the line developed when the newest fix shipped (see
-// isPrereleaseOfUnlistedLine). Anything else is undecided: a line the list
-// does not name may never have compiled an affected React, and a prerelease
-// of a listed line at or past its fix may have been cut before it.
+// isPrereleaseOfUnlistedLine). A stable release on an unlisted line below
+// the lowest listed line of its major is affected: NextFixed lists every line
+// that got the fix, so an older line of that major never did (15.0 to 15.4
+// all predate it). Anything else is undecided: a line of another major the
+// list does not name may never have compiled an affected React, and a
+// prerelease of a listed line at or past its fix may have been cut before it.
 func judgeByNextRelease(version string, fingerprint *rscFingerprint) (state int, fixed string) {
 	if fingerprint == nil || len(fingerprint.NextFixed) == 0 || !semverPattern.MatchString(version) {
 		return compiledUndecided, ""
@@ -267,6 +270,10 @@ func judgeByNextRelease(version string, fingerprint *rscFingerprint) (state int,
 		return judgeOnFixedLine(version, first)
 	}
 
+	if first, below := belowLowestLineOfMajor(version, fingerprint.NextFixed); below {
+		return compiledAffected, first
+	}
+
 	newest := slices.MaxFunc(fingerprint.NextFixed, compareSemver)
 	if compareSemver(releaseOf(version), newest) < 0 ||
 		isPrereleaseOfUnlistedLine(version, []rscAdvisoryRange{{Introduced: newest, Fixed: newest}}) {
@@ -274,6 +281,31 @@ func judgeByNextRelease(version string, fingerprint *rscFingerprint) (state int,
 	}
 
 	return compiledClean, ""
+}
+
+// belowLowestLineOfMajor reports whether version, a stable release on a line
+// firsts does not name, is below the lowest of firsts on its own major, and
+// that release (the first fixed one of that major) if so.
+func belowLowestLineOfMajor(version string, firsts []string) (string, bool) {
+	core, pre := splitSemver(version)
+	if pre != "" {
+		return "", false
+	}
+
+	lowest := ""
+
+	for _, first := range firsts {
+		line, _ := splitSemver(first)
+		if line[0] == core[0] && (lowest == "" || compareSemver(first, lowest) < 0) {
+			lowest = first
+		}
+	}
+
+	if lowest == "" || compareSemver(version, lowest) >= 0 {
+		return "", false
+	}
+
+	return lowest, true
 }
 
 // fixedOnLine is the release of firsts on version's major.minor line, and

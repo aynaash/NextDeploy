@@ -81,6 +81,23 @@ void test("cookie values are percent-decoded", () => {
   assert.equal(middlewareMatches(req("https://x.com/", { cookie: "lang=pt%20br" }), m), true);
 });
 
+// Reviewer repro (round 8, M): Next's has / missing matcher (cookie@0.x
+// parse) strips one pair of surrounding double quotes; ok="1" did not match
+// a missing { cookie ok = 1 } rule here, so the middleware ran where Next
+// skips it.
+void test("a quoted cookie value matches like Next's cookie parser (bug: quotes kept)", () => {
+  /** @type {MatcherRule[]} */
+  const missing = [{ pathname: "/*", missing: [{ type: "cookie", key: "ok", value: "1" }] }];
+  assert.equal(middlewareMatches(req("https://x.com/x", { cookie: 'ok="1"' }), missing), false);
+  assert.equal(middlewareMatches(req("https://x.com/x", { cookie: "ok=1" }), missing), false);
+  assert.equal(middlewareMatches(req("https://x.com/x", { cookie: "ok=1;\tok=2" }), missing), false, "the first occurrence wins");
+  assert.equal(middlewareMatches(req("https://x.com/x", { cookie: "ok=2; ok=1" }), missing), true);
+  /** @type {MatcherRule[]} */
+  const has = [{ pathname: "/*", has: [{ type: "cookie", key: "r", value: "admin" }] }];
+  assert.equal(middlewareMatches(req("https://x.com/x", { cookie: 'r="admin"' }), has), true);
+  assert.equal(middlewareMatches(req("https://x.com/x", { cookie: 'r="%61dmin"' }), has), true, "unquoted, then decoded");
+});
+
 void test("a malformed cookie escape does not throw (was a 500 on every matched request)", () => {
   /** @type {MatcherRule[]} */
   const has = [{ pathname: "/*", has: [{ type: "cookie", key: "t", value: "%E0" }] }];

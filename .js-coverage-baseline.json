@@ -1,7 +1,7 @@
 {
   "total": {
-    "lines": 99.14,
-    "branches": 94.75
+    "lines": 99.16,
+    "branches": 94.86
   },
   "files": {
     "internal/packaging/runtime/bridge.js": {
@@ -13,7 +13,7 @@
       "branches": 98.72
     },
     "shared/nextcompile/runtime_src/actions.mjs": {
-      "lines": 99.89,
+      "lines": 100,
       "branches": 95.08
     },
     "shared/nextcompile/runtime_src/cache.mjs": {
@@ -21,11 +21,11 @@
       "branches": 98.87
     },
     "shared/nextcompile/runtime_src/context.mjs": {
-      "lines": 99.43,
-      "branches": 96.73
+      "lines": 99.44,
+      "branches": 97.37
     },
     "shared/nextcompile/runtime_src/dispatcher.mjs": {
-      "lines": 99.86,
+      "lines": 99.88,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/errors.mjs": {
@@ -38,14 +38,14 @@
     },
     "shared/nextcompile/runtime_src/image.mjs": {
       "lines": 98.79,
-      "branches": 94.51
+      "branches": 94.93
     },
     "shared/nextcompile/runtime_src/metadata.mjs": {
       "lines": 100,
       "branches": 96.9
     },
     "shared/nextcompile/runtime_src/middleware_match.mjs": {
-      "lines": 99.56,
+      "lines": 99.57,
       "branches": 98.78
     },
     "shared/nextcompile/runtime_src/next_shims/async_storages.mjs": {
@@ -81,15 +81,15 @@
       "branches": 83.95
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 97.54,
-      "branches": 92.34
+      "lines": 97.6,
+      "branches": 92.37
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_promises_shim.mjs": {
       "lines": 100,
       "branches": 100
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_shim.mjs": {
-      "lines": 99.33,
+      "lines": 99.36,
       "branches": 93.9
     },
     "shared/nextcompile/runtime_src/route_match.mjs": {
@@ -98,15 +98,15 @@
     },
     "shared/nextcompile/runtime_src/route_trie.mjs": {
       "lines": 100,
-      "branches": 98.39
+      "branches": 98.53
     },
     "shared/nextcompile/runtime_src/rsc.mjs": {
       "lines": 99.34,
-      "branches": 88.41
+      "branches": 88.61
     },
     "shared/nextcompile/runtime_src/serve.mjs": {
       "lines": 100,
-      "branches": 98.73
+      "branches": 98.76
     },
     "shared/nextcompile/runtime_src/ssr.mjs": {
       "lines": 97.88,

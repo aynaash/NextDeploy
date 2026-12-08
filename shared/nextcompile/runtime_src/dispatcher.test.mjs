@@ -408,6 +408,9 @@ function fakeR2(store) {
       if (want !== undefined && store.get(key)?.body !== want) return Promise.resolve(null);
       // etagDoesNotMatch "*": create only, null when any object exists.
       if (opts.onlyIf?.etagDoesNotMatch === "*" && store.has(key)) return Promise.resolve(null);
+      // Like R2: customMetadata keys and values over 2048 bytes fail the put.
+      const metaBytes = Object.entries(opts.customMetadata ?? {}).reduce((n, [k, v]) => n + new TextEncoder().encode(k + v).byteLength, 0);
+      if (metaBytes > 2048) return Promise.reject(new Error("customMetadata over 2048 bytes"));
       const body = new TextDecoder().decode(bytes);
       store.set(key, { body, ...(opts.customMetadata ? { customMetadata: opts.customMetadata } : {}) });
       return Promise.resolve({ key, etag: body });
@@ -474,6 +477,68 @@ void test("an expired ISR page is served stale while one background re-render wr
   assert.equal(store.get("news.html")?.body, "<p>fresh</p>");
   assert.equal(await (await dispatch(req("/news"), env, fakeCtx(), t)).text(), "<p>fresh</p>");
   assert.equal(renders, 1);
+});
+
+// Reviewer repros (round 8, J and N): a regenerated redirect was stored with
+// the absolute Location of whichever origin triggered the re-render
+// (http://app.workers.dev/about), then served to every visitor of the real
+// domain; Next sends and stores the relative "/about". And a Location past
+// R2's 2 KB customMetadata cap made every write-back put fail, so the page
+// was re-rendered on every request and never stored.
+void test("a regenerated redirect is stored with Next's relative Location, whatever origin triggered it (bug: workers.dev Location served to everyone)", async () => {
+  const long = "/search?q=" + "x".repeat(3000);
+  /** @type {Map<string, { body: string, customMetadata?: Record<string, string> }>} */
+  const store = new Map([
+    ["r.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+    ["away.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+    ["long.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+    ["odd.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+  ]);
+  let renders = 0;
+  /** @param {string} target */
+  const redirectingTo = (target) =>
+    entry({
+      /** @param {Request} r */
+      default: (r) => {
+        renders++;
+        return new Response(null, { status: 307, headers: { location: new URL(target, r.url).href } });
+      },
+    }, "page");
+  const t = tables({
+    manifest: {
+      routes: { ssg: {}, isr: { "/r": "/r.html", "/away": "/away.html", "/long": "/long.html", "/odd": "/odd.html" } },
+      isr: { intervals: { "/r": 60, "/away": 60, "/long": 60, "/odd": 60 } },
+    },
+    staticTable: {
+      "/r": redirectingTo("/about"),
+      "/away": redirectingTo("https://pay.example/c"),
+      "/long": redirectingTo(long),
+      // A Location no URL parser takes is stored as given.
+      "/odd": entry({ default: () => new Response(null, { status: 308, headers: { location: "https://[odd" } }) }, "page"),
+    },
+  });
+  const env = { ASSETS: fakeR2(store) };
+  for (const path of ["/r", "/away", "/long", "/odd"]) {
+    const c = fakeCtx();
+    await (await dispatch(new Request("http://app.workers.dev" + path), env, c, t)).text();
+    await Promise.all(c.pending);
+  }
+  assert.equal(store.get("r.html")?.customMetadata?.["location"], "/about");
+  assert.equal(store.get("away.html")?.customMetadata?.["location"], "https://pay.example/c");
+  assert.equal(store.get("long.html")?.customMetadata?.["location"], undefined);
+  assert.equal(store.get("long.html")?.customMetadata?.["locationInBody"], "1");
+  assert.equal(store.get("odd.html")?.customMetadata?.["location"], "https://[odd");
+  assert.equal(renders, 3);
+
+  /** @type {[string, string][]} */
+  const served = [["/r", "/about"], ["/away", "https://pay.example/c"], ["/long", long]];
+  for (const [path, want] of served) {
+    const res = await dispatch(new Request("https://app.example.com" + path), env, fakeCtx(), t);
+    assert.equal(res.status, 307, path);
+    assert.equal(res.headers.get("location"), want, path);
+    assert.equal(await res.text(), "", path);
+  }
+  assert.equal(renders, 3, "the stored redirects answer; nothing re-renders");
 });
 
 void test("a failed background re-render is logged and the next request tries again", async () => {
@@ -840,13 +905,20 @@ void test("a no-JS form action that calls notFound() answers with the app's not-
   assert.match(await res.text(), /nothing here/);
 });
 
-void test("a no-JS form action on a path with no page here 303s back to it", async () => {
-  const t = tables({ ...actionTables(() => undefined) });
+// Round 8 (G): Next runs a no-JS form action only inside an App Router
+// page's render; a path no page matches is its 404 and the action never runs.
+void test("a no-JS form action on a path with no page is Next's 404 and never runs", async () => {
+  let ran = 0;
+  const t = tables({
+    ...actionTables(() => {
+      ran++;
+    }),
+  });
   const form = new FormData();
   form.set(`$ACTION_ID_${FORM_ACTION_ID}`, "");
   const res = await dispatch(actionPost("/nowhere?x=1", form), {}, fakeCtx(), t);
-  assert.equal(res.status, 303);
-  assert.equal(res.headers.get("location"), "https://app.test/nowhere?x=1");
+  assert.equal(res.status, 404);
+  assert.equal(ran, 0);
 });
 
 void test("a fetch action on a dynamic route gets that route's client manifest", async () => {

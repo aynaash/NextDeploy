@@ -15,6 +15,7 @@
 // arguments) so the whole policy can be unit-tested without a Worker.
 
 import { resolveImageSource } from "./image.mjs";
+import { parseCookieHeader } from "./context.mjs";
 
 /**
  * The protection.json contract (Go: shared/protection.Runtime). Go resolves
@@ -696,23 +697,27 @@ export function rateLimitSubject(ip) {
 // --- cookies + HMAC ------------------------------------------------------------
 
 /**
- * Read one cookie value from a Cookie header string. The last occurrence of
- * a name wins, as in Next's RequestCookies (context.mjs parseCookieHeader),
- * so the guard checks the same session cookie the app's middleware and
- * cookies() read when a header carries the name twice.
+ * Read the session cookie from a Cookie header string with the parser the
+ * app reads it with (context.mjs parseCookieHeader, Next's RequestCookies):
+ * pieces split on ";" and spaces, the name as written, the value
+ * percent-decoded. A header naming the cookie more than once, in any
+ * spelling ("nd=a; nd =b", "nd=a;\tnd=b", "ND=b"), reads as no cookie: the
+ * guard and the app split such a header differently, so the session one of
+ * them checked could be another than the one the other uses. Fails closed.
  * @param {string} cookieHeader
  * @param {string} name
  * @returns {string}
  */
 export function readCookie(cookieHeader, name) {
-  let value = "";
-  if (!cookieHeader) return value;
-  for (const pair of cookieHeader.split(/;\s*/)) {
-    const eq = pair.indexOf("=");
-    if (eq < 0) continue;
-    if (pair.slice(0, eq).trim() === name) value = pair.slice(eq + 1).trim();
+  if (!cookieHeader) return "";
+  const wanted = name.trim().toLowerCase();
+  let seen = 0;
+  for (const piece of cookieHeader.split(";")) {
+    const eq = piece.indexOf("=");
+    const spelled = (eq < 0 ? piece : piece.slice(0, eq)).trim().toLowerCase();
+    if (spelled === wanted && ++seen > 1) return "";
   }
-  return value;
+  return parseCookieHeader(cookieHeader).get(name) ?? "";
 }
 
 // --- base64url + HMAC (Web Crypto: available in Workers and Node 18+) ---------

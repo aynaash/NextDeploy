@@ -37,7 +37,37 @@ func newEdgeTestBuild(t *testing.T) *edgeTestBuild {
 		"rewrites":  map[string]any{"beforeFiles": []any{}, "afterFiles": []any{}, "fallback": []any{}},
 	}
 
-	return &edgeTestBuild{dir: t.TempDir(), assets: nil, meta: meta}
+	// The `next build` output the policy reads: a rule-free routes manifest
+	// and empty middleware manifests.
+	meta.DistDir = filepath.Join(t.TempDir(), ".next")
+	build := &edgeTestBuild{dir: t.TempDir(), assets: nil, meta: meta}
+	build.distFile(t, "routes-manifest.json", meta.NextBuildMetadata.RoutesManifest)
+	build.distFile(t, "server/middleware-manifest.json", map[string]any{"middleware": map[string]any{}})
+	build.distFile(t, "server/functions-config-manifest.json", map[string]any{"functions": map[string]any{}})
+
+	return build
+}
+
+// distFile writes one JSON file of the build's dist dir.
+func (b *edgeTestBuild) distFile(t *testing.T, name string, doc any) {
+	t.Helper()
+
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	full := filepath.Join(b.meta.DistDir, filepath.FromSlash(name))
+
+	err = os.MkdirAll(filepath.Dir(full), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(full, raw, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (b *edgeTestBuild) add(t *testing.T, sub, key, body string) {
@@ -564,4 +594,117 @@ func TestAttachPendingAssets(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+// Reviewer repro (round 8, B): middleware.tsx (or proxy.jsx, a custom
+// pageExtension) was missed by the source scan, so public files went to
+// the edge ahead of the middleware. The build output names it either way.
+func TestEdgePolicyKeepsPublicFilesBehindMiddlewareTheBuildRecords(t *testing.T) {
+	t.Parallel()
+
+	for name, manifest := range map[string]struct {
+		file string
+		doc  any
+	}{
+		"edge middleware.tsx": {
+			file: "server/middleware-manifest.json",
+			doc:  map[string]any{"middleware": map[string]any{"/": map[string]any{"name": "middleware"}}},
+		},
+		"node proxy.tsx": {
+			file: "server/functions-config-manifest.json",
+			doc:  map[string]any{"functions": map[string]any{"/_middleware": map[string]any{}}},
+		},
+		"unreadable": {file: "server/middleware-manifest.json", doc: "not an object"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			build := newEdgeTestBuild(t)
+			build.public(t, "secret-report.pdf")
+			build.distFile(t, manifest.file, manifest.doc)
+
+			policy := newEdgeAssetPolicy(build.meta, nil, false)
+			if policy.publicAtEdge || len(policy.edgeAssets(build.assets)) != 0 {
+				t.Fatal("public file at the edge although the build lists a middleware / proxy")
+			}
+		})
+	}
+}
+
+func TestEdgePolicyNeedsTheBuildsRoutesManifest(t *testing.T) {
+	t.Parallel()
+
+	build := newEdgeTestBuild(t)
+	build.public(t, "robots.txt")
+
+	err := os.Remove(filepath.Join(build.meta.DistDir, "routes-manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if newEdgeAssetPolicy(build.meta, nil, false).publicAtEdge {
+		t.Fatal("public files at the edge without the build's routes manifest")
+	}
+}
+
+func TestParseMiddlewareFollowsNextsFileNameRule(t *testing.T) {
+	t.Parallel()
+
+	for _, interceptor := range []struct {
+		file  string
+		exts  []string
+		proxy bool
+	}{
+		{file: "middleware.tsx", exts: nil, proxy: false},
+		{file: "middleware.jsx", exts: nil, proxy: false},
+		{file: "src/proxy.tsx", exts: nil, proxy: true},
+		{file: "middleware.page.ts", exts: []string{"page.ts"}, proxy: false},
+	} {
+		dir := t.TempDir()
+		full := filepath.Join(dir, filepath.FromSlash(interceptor.file))
+
+		err := os.MkdirAll(filepath.Dir(full), 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = os.WriteFile(full, []byte("export function middleware() {}"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mw, err := nextcore.ParseMiddleware(dir, interceptor.exts...)
+		if err != nil || mw == nil {
+			t.Fatalf("%s: middleware not detected (err %v)", interceptor.file, err)
+		}
+
+		px, err := nextcore.ParseProxy(dir, interceptor.exts...)
+		if err != nil || (px != nil) != interceptor.proxy {
+			t.Fatalf("%s: proxy detected = %v, want %v (err %v)", interceptor.file, px != nil, interceptor.proxy, err)
+		}
+	}
+}
+
+// Reviewer repro (round 8, C): public/.env and dir/.htaccess were uploaded
+// to the edge. Next's send hides a dotfile; a file under a dot directory
+// (.well-known) is served.
+func TestEdgePolicyNeverUploadsDotfiles(t *testing.T) {
+	t.Parallel()
+
+	build := newEdgeTestBuild(t)
+	build.public(t, ".env")
+	build.public(t, "dir/.htaccess")
+	build.public(t, ".well-known/.hidden")
+	build.public(t, ".well-known/apple-app-site-association")
+
+	edge := newEdgeAssetPolicy(build.meta, nil, false).edgeAssets(build.assets)
+
+	got := make([]string, 0, len(edge))
+	for _, asset := range edge {
+		got = append(got, asset.S3Key)
+	}
+
+	if !slices.Equal(got, []string{".well-known/apple-app-site-association"}) {
+		t.Fatalf("edge assets = %v, want only the .well-known file", got)
+	}
 }

@@ -2,6 +2,7 @@ package nextcompile
 
 import (
 	"encoding/json"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -84,6 +85,19 @@ type routesManifestRules struct {
 // correct. trailingSlash makes Next redirect "/about" to "/about/", which
 // the fast path would answer with a 200.
 func ssgFastPathSafe(files map[string]string, distDir string) bool {
+	_, prerenderOK := prerenderRoutes(files, filepath.ToSlash(distDir))
+
+	return prerenderOK && RouterLayerEmpty(files, distDir)
+}
+
+// RouterLayerEmpty reports, from Next's own build output, whether nothing in
+// Next's router layer runs ahead of its filesystem phase: no middleware /
+// proxy (Edge or Node runtime, whatever its file is called), no next.config
+// headers / redirects / rewrites, no i18n, no trailingSlash. files maps
+// slash-separated keys ("<distDir>/routes-manifest.json") to their content;
+// a missing or unreadable routes manifest counts as rules present. Both the
+// nextserver fast paths and the workers_assets edge upload decide by it.
+func RouterLayerEmpty(files map[string]string, distDir string) bool {
 	// VFS keys are slash-separated (collectVFSFiles).
 	dist := filepath.ToSlash(distDir)
 
@@ -91,12 +105,38 @@ func ssgFastPathSafe(files map[string]string, distDir string) bool {
 		return false
 	}
 
-	_, prerenderOK := prerenderRoutes(files, dist)
-
-	return prerenderOK &&
-		routesManifestHasNoRules(files[path.Join(dist, routesManifestName)]) &&
+	return routesManifestHasNoRules(files[path.Join(dist, routesManifestName)]) &&
 		!edgeMiddlewarePresent(files, dist) &&
 		!nodeMiddlewarePresent(files, dist)
+}
+
+// routerLayerFiles are the build files RouterLayerEmpty reads, relative to
+// the dist dir.
+func routerLayerFiles() []string {
+	return []string{
+		routesManifestName,
+		"required-server-files.json",
+		path.Join("server", edgeMiddlewareManifestName),
+		path.Join("server", functionsConfigManifestName),
+	}
+}
+
+// RouterLayerEmptyOnDisk is RouterLayerEmpty over a dist dir on disk (the
+// `next build` output, e.g. "<project>/.next"). A file it cannot read is
+// left out, so a missing routes manifest counts as rules present.
+func RouterLayerEmptyOnDisk(distDir string) bool {
+	names := routerLayerFiles()
+	files := make(map[string]string, len(names))
+	key := filepath.ToSlash(distDir)
+
+	for _, name := range names {
+		raw, err := os.ReadFile(filepath.Join(distDir, filepath.FromSlash(name))) // #nosec G304 -- the app's own build output
+		if err == nil {
+			files[path.Join(key, name)] = string(raw)
+		}
+	}
+
+	return RouterLayerEmpty(files, key)
 }
 
 // ssgFastPathExclude lists, sorted, the prerendered routes the fast path must

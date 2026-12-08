@@ -28,7 +28,7 @@ const UPLOADED = new Date("2026-01-02T03:04:05Z");
  * An R2 binding over fixed text objects that honours ranged GETs and
  * records every key it was asked for.
  *
- * @param {Record<string, string>} objects
+ * @param {Record<string, string | Uint8Array>} objects
  * @param {{ head?: boolean, streamBodies?: boolean }} [opts]
  */
 function fakeR2(objects, opts = {}) {
@@ -37,12 +37,12 @@ function fakeR2(objects, opts = {}) {
   /** @param {string} k */
   const find = (k) => (Object.hasOwn(objects, k) ? objects[k] : undefined);
   /**
-   * @param {string} text
-   * @returns {string | ReadableStream<Uint8Array>}
+   * @param {string | Uint8Array} text
+   * @returns {string | Uint8Array | ReadableStream<Uint8Array>}
    */
   const bodyOf = (text) => {
     if (!opts.streamBodies) return text;
-    const bytes = new TextEncoder().encode(text);
+    const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
     return new ReadableStream({
       start(controller) {
         // Two chunks, so a reader pulls more than once.
@@ -426,6 +426,45 @@ void test("a same-origin route-handler image is rendered through Next, without t
   }
   assert.deepEqual(seen, [{ url: "/api/avatar", method: "GET", cookie: undefined }]);
   assert.deepEqual(fetched, []);
+});
+
+// Reviewer repro (round 8, A): /_next/image answered a listed public file
+// from R2 before Next's router, so a middleware denial of the file was
+// skipped for the optimized copy. Next's fetchInternalImage runs the source
+// through routerServerHandler: middleware first, then public/.
+void test("/_next/image of a public file runs middleware first (bug: R2 answered it past a middleware denial)", async () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 1, 2, 3, 4]);
+  /** @type {string[]} */
+  const denied = [];
+  const { createServer, hits } = routerLikeServer({
+    middleware(rq, res) {
+      if (!rq.url.startsWith("/private/")) return false;
+      denied.push(rq.url);
+      res.statusCode = 403;
+      res.end("Forbidden by middleware");
+      return true;
+    },
+  });
+  const images = { deviceSizes: [640], imageSizes: [64], qualities: [75] };
+  const m = { ...manifest, images, middleware: true, publicFiles: [...manifest.publicFiles, "private/x.png", "open/y.png"] };
+  const assets = fakeR2({ ...objects, "_nextdeploy/releases/v1/private/x.png": PNG, "_nextdeploy/releases/v1/open/y.png": PNG });
+  const denial = await dispatchNextServer(req("/_next/image?url=%2Fprivate%2Fx.png&w=64&q=75"), { ASSETS: assets }, workerCtx(), { manifest: m, createServer });
+  assert.notEqual(denial.status, 200);
+  assert.deepEqual(denied, ["/private/x.png"]);
+
+  // A file middleware lets through is then served by Next from public/.
+  const open = await dispatchNextServer(req("/_next/image?url=%2Fopen%2Fy.png&w=64&q=75"), { ASSETS: assets }, workerCtx(), { manifest: m, createServer });
+  assert.equal(open.status, 200, await open.clone().text());
+  assert.deepEqual(hits, ["/private/x.png", "/open/y.png"]);
+
+  // Nothing in the router layer (the build's ssgFastPath verdict, no
+  // middleware): R2 answers without booting Next.
+  resetNextServerHandlerForTests();
+  const fast = routerLikeServer();
+  const plain = { ...manifest, images, publicFiles: m.publicFiles };
+  const direct = await dispatchNextServer(req("/_next/image?url=%2Fopen%2Fy.png&w=64&q=75"), { ASSETS: assets }, workerCtx(), { manifest: plain, createServer: fast.createServer, ssgFastPath: true });
+  assert.equal(direct.status, 200);
+  assert.deepEqual(fast.hits, []);
 });
 
 void test("an R2 object without a size or with an unreadable body is not served as the file", async () => {

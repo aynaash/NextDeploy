@@ -192,7 +192,7 @@ func TestCheckCompiledReact_FingerprintDecides(t *testing.T) {
 }
 
 // A copy with the fix markers but no readable version cannot tell its line:
-// fixed copies pass, unfixed ones are undecided (a warning, never silence).
+// fixed copies pass, unfixed ones are judged by the Next release.
 func TestCheckCompiledReact_FingerprintWithoutVersion(t *testing.T) {
 	t.Parallel()
 
@@ -212,9 +212,13 @@ func TestCheckCompiledReact_FingerprintWithoutVersion(t *testing.T) {
 		t.Errorf("unversioned 16.4.6 runtime: %s (%q)", got, fixed)
 	}
 
-	unfixed, unfixedErr := checkCompiledReact("16.0.10", stripVersions(t, "16.0.10"))
-	if got := gateOutcome(t, unfixed, unfixedErr); got != "warn" || !strings.Contains(strings.Join(unfixed, "\n"), "GHSA-xqc2") {
-		t.Errorf("unversioned 16.0.10 runtime: %s (%q, %v), want an undecided warning naming GHSA-xqc2", got, unfixed, unfixedErr)
+	// 16.0 is below 16.4.1, the lowest 16.x line NextFixed lists for
+	// GHSA-xqc2: every line that got the fix is listed, so 16.0 never did
+	// (round 8, I; it used to be an undecided warning).
+	_, unfixedErr := checkCompiledReact("16.0.10", stripVersions(t, "16.0.10"))
+	if !errors.Is(unfixedErr, ErrVulnerableRSCPackage) || !strings.Contains(unfixedErr.Error(), "GHSA-xqc2") ||
+		!strings.Contains(unfixedErr.Error(), "fixed in 16.4.1") {
+		t.Errorf("unversioned 16.0.10 runtime: %v, want GHSA-xqc2 refused, fixed in 16.4.1", unfixedErr)
 	}
 
 	// Without the markers and a date, a Next release below its line's first
@@ -246,7 +250,14 @@ func TestCheckCompiledReact_UnreadCopyJudgedByNextRelease(t *testing.T) {
 		{"16.5.0", "pass"},             // A stable release of a newer line.
 		{"16.4.1-canary.2", "warn"},    // May predate 16.4.1's fix.
 		{"16.5.0-canary.3", "warn"},    // Canaries cut before and after it.
-		{"16.3.2", "warn"},             // No 16.3 release lists the GHSA-xqc2 fix.
+		// Round 8 (I): NextFixed lists every line that got a fix, so a stable
+		// release of an older line of the same major never got it.
+		{"16.3.2", "refuse"},           // Below 16.4.1, 16's lowest GHSA-xqc2 line.
+		{"15.4.8", "refuse"},           // Every 15.0 to 15.4 release predates both fixes.
+		{"15.0.0", "refuse"},           // The same.
+		{"16.0.10", "refuse"},          // Below 16.2.11 and 16.4.1.
+		{"16.4.6 || 16.3.8", "refuse"}, // A range: its lowest alternative, 16.3.8.
+		{"15.4.0-canary.1", "warn"},    // A prerelease stays undecided.
 		{"14.2.35", "warn"},            // No 14.x line data at all.
 		{"latest", "warn"},             // Not a version.
 	}
@@ -264,12 +275,34 @@ func TestCheckCompiledReact_UnreadCopyJudgedByNextRelease(t *testing.T) {
 		}
 	}
 
-	warnings, err := checkCompiledReact("16.3.2", "")
-	if err != nil {
-		t.Fatalf("16.3.2: %v", err)
+	_, older := checkCompiledReact("16.3.2", "")
+	for _, want := range []string{"GHSA-xqc2-xf4c-x3h3", "fixed in 16.4.1"} {
+		if older == nil || !strings.Contains(older.Error(), want) {
+			t.Errorf("16.3.2 refusal should contain %q: %v", want, older)
+		}
 	}
 
-	if msg := strings.Join(warnings, "\n"); !strings.Contains(msg, "GHSA-xqc2") || strings.Contains(msg, "GHSA-wx67") {
-		t.Errorf("16.3.2 should be undecided for GHSA-xqc2 only (16.3 is past GHSA-wx67's 16.2.11): %q", warnings)
+	if older != nil && strings.Contains(older.Error(), "GHSA-wx67") {
+		t.Errorf("16.3.2 is past GHSA-wx67's 16.2.11: %v", older)
+	}
+}
+
+// Round 8 (I): the lowest release a range allows is the minimum across its
+// || alternatives, not the first one.
+func TestLowestConcreteTakesTheMinimumAlternative(t *testing.T) {
+	t.Parallel()
+
+	for spec, want := range map[string]string{
+		"16.4.6 || 16.3.8":      "16.3.8",
+		"16.3.8 || 16.4.6":      "16.3.8",
+		"^16.4.0 || ~15.5.27":   "15.5.27",
+		">=15.2.0 <17":          "15.2.0",
+		"^16.4.6":               "16.4.6",
+		"workspace:* || 16.1.0": "16.1.0",
+		"latest":                "latest",
+	} {
+		if got := lowestConcrete(spec); got != want {
+			t.Errorf("lowestConcrete(%q) = %q, want %q", spec, got, want)
+		}
 	}
 }

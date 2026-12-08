@@ -17,6 +17,7 @@ import {
   renderWithFormState,
 } from "./rsc.mjs";
 import { cookies, headers } from "./context.mjs";
+import { buildRouteTrie, matchTrie } from "./route_trie.mjs";
 
 /**
  * @typedef {import("./rsc.mjs").RSCEntry} RSCEntry
@@ -223,21 +224,22 @@ void test("describeMissingComponent survives a null module and a missing entry",
 // --- nextControlFlowResponse --------------------------------------------------
 
 void test("nextControlFlowResponse maps notFound() to a 404 page", () => {
-  const res = nextControlFlowResponse(Object.assign(new Error("x"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" }), "https://a.example/");
+  const res = nextControlFlowResponse(Object.assign(new Error("x"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" }));
   assert.equal(res?.status, 404);
 });
 
 void test("nextControlFlowResponse maps redirect() to a Location response", () => {
   const res = nextControlFlowResponse(
     Object.assign(new Error("x"), { digest: "NEXT_REDIRECT;replace;/login;308;" }),
-    "https://a.example/account",
   );
   assert.equal(res?.status, 308);
-  assert.equal(res.headers.get("location"), "https://a.example/login");
+  // Round 8 (J): relative, as Next sends it, never resolved against the
+  // request's origin.
+  assert.equal(res.headers.get("location"), "/login");
 });
 
 void test("nextControlFlowResponse reads the message when there is no digest", () => {
-  const res = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;https://b.example/x"), "https://a.example/");
+  const res = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;https://b.example/x"));
   assert.equal(res?.status, 307, "missing status defaults to 307");
   assert.equal(res.headers.get("location"), "https://b.example/x");
 });
@@ -246,22 +248,22 @@ void test("nextControlFlowResponse reads the message when there is no digest", (
 // RangeError for anything but 301/302/303/307/308, so the redirect became a 500.
 void test("nextControlFlowResponse falls back to 307 for a status Response.redirect rejects", () => {
   for (const status of ["200", "404", "999", "abc"]) {
-    const res = nextControlFlowResponse(new Error(`NEXT_REDIRECT;push;/x;${status};`), "https://a.example/");
+    const res = nextControlFlowResponse(new Error(`NEXT_REDIRECT;push;/x;${status};`));
     assert.equal(res?.status, 307, status);
   }
 });
 
 void test("nextControlFlowResponse: an empty target redirects to /", () => {
-  const res = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;;303;"), "https://a.example/deep/page");
+  const res = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;;303;"));
   assert.equal(res?.status, 303);
-  assert.equal(res.headers.get("location"), "https://a.example/");
+  assert.equal(res.headers.get("location"), "/");
 });
 
 void test("nextControlFlowResponse ignores ordinary errors and non-errors", () => {
-  assert.equal(nextControlFlowResponse(new Error("boom"), "https://a.example/"), null);
-  assert.equal(nextControlFlowResponse("boom", "https://a.example/"), null);
-  assert.equal(nextControlFlowResponse({ digest: 42 }, "https://a.example/"), null);
-  assert.equal(nextControlFlowResponse(null, "https://a.example/"), null);
+  assert.equal(nextControlFlowResponse(new Error("boom")), null);
+  assert.equal(nextControlFlowResponse("boom"), null);
+  assert.equal(nextControlFlowResponse({ digest: 42 }), null);
+  assert.equal(nextControlFlowResponse(null), null);
 });
 
 // --- wrapFlightInHtmlShell -----------------------------------------------------
@@ -410,6 +412,43 @@ void test("renderRSC: query keys cannot hijack the searchParams promise; repeats
   assert.deepEqual(await props.params, { slug: "post", then: "x" });
 });
 
+// Reviewer repro (round 8, L): App Router pages got the decoded params; Next
+// hands them percent-encoded (get-dynamic-param.js getParamValue,
+// encodeURIComponent per value and per catch-all element). Live next start:
+// /g/caf%C3%A9 -> "caf%C3%A9", /..%2F..%2Fadmin -> "..%2F..%2Fadmin",
+// /docs/%25 -> ["%25"], /x+y -> "x%2By".
+void test("renderRSC hands a page its params percent-encoded, as Next does (bug: decoded)", async () => {
+  const root = buildRouteTrie([
+    { route: "/[slug]", pattern: "/[slug]", paramNames: ["slug"] },
+    { route: "/docs/[...path]", pattern: "/docs/[...path]", paramNames: ["path"] },
+  ]);
+  /** @type {[string, Record<string, unknown>][]} */
+  const cases = [
+    ["/caf%C3%A9", { slug: "caf%C3%A9" }],
+    ["/..%2F..%2Fadmin", { slug: "..%2F..%2Fadmin" }],
+    ["/x+y", { slug: "x%2By" }],
+    ["/docs/%25", { path: ["%25"] }],
+    ["/docs/a%2Fb/c", { path: ["a%2Fb", "c"] }],
+  ];
+  for (const [path, want] of cases) {
+    /** @type {Record<string, unknown>[]} */
+    const seen = [];
+    const page = (/** @type {Record<string, unknown>} */ props) => {
+      seen.push(props);
+      return { page: "ok" };
+    };
+    const params = matchTrie(path, root)?.params ?? {};
+    const res = await renderRSC(entryFor({}, { default: page }), new Request("https://app.example.com" + path), {}, null, { params }, {}, {
+      loadFlightServer: fakeFlightServer(),
+      loadSSRDeps: fakeSSR(),
+    });
+    assert.equal(res.status, 200, path);
+    await res.text();
+    const props = /** @type {{ params: Promise<unknown> }} */ (seen[0]);
+    assert.deepEqual(await props.params, want, path);
+  }
+});
+
 void test("renderRSC passes the client manifest to Flight and bootstrap scripts to React", async () => {
   /** @type {unknown} */
   let flightConfig;
@@ -466,7 +505,8 @@ void test("renderRSC maps notFound() and redirect() thrown while composing", asy
   assert.equal(notFound.status, 404);
   const redirect = await render(entryFor({}, { default: () => throwDigest("NEXT_REDIRECT;replace;/login;307;") }), deps);
   assert.equal(redirect.status, 307);
-  assert.equal(redirect.headers.get("location"), "https://app.example.com/login");
+  // Round 8 (J): Next's app-render sends the target as given, relative.
+  assert.equal(redirect.headers.get("location"), "/login");
 });
 
 void test("renderRSC answers a generic 500 when composition or Flight encoding throws", async () => {
@@ -520,7 +560,7 @@ void test("renderRSC answers notFound() and redirect() thrown from generateMetad
     deps,
   );
   assert.equal(redirect.status, 308);
-  assert.equal(redirect.headers.get("location"), "https://app.example.com/moved");
+  assert.equal(redirect.headers.get("location"), "/moved");
 });
 
 void test("renderRSC keeps rendering when merging metadata throws", async () => {
@@ -554,23 +594,23 @@ void test("renderRSC keeps rendering when metadata resolution fails", async () =
 
 void test("nextControlFlowResponse prefixes the basePath on app-relative redirect targets only", () => {
   const opts = { basePath: "/docs" };
-  const rel = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;/login?next=%2F;307;"), "https://a.example/docs/x", opts);
-  assert.equal(rel?.headers.get("location"), "https://a.example/docs/login?next=%2F");
-  const abs = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;https://b.example/y;307;"), "https://a.example/docs/x", opts);
+  const rel = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;/login?next=%2F;307;"), opts);
+  assert.equal(rel?.headers.get("location"), "/docs/login?next=%2F");
+  const abs = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;https://b.example/y;307;"), opts);
   assert.equal(abs?.headers.get("location"), "https://b.example/y");
-  const root = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;;307;"), "https://a.example/docs/x", opts);
-  assert.equal(root?.headers.get("location"), "https://a.example/docs/");
+  const root = nextControlFlowResponse(new Error("NEXT_REDIRECT;push;;307;"), opts);
+  assert.equal(root?.headers.get("location"), "/docs/");
 });
 
 void test("nextControlFlowResponse maps forbidden() and unauthorized() to 403 and 401", () => {
-  assert.equal(nextControlFlowResponse(new Error("NEXT_HTTP_ERROR_FALLBACK;403"), "https://a.example/")?.status, 403);
-  assert.equal(nextControlFlowResponse(new Error("NEXT_HTTP_ERROR_FALLBACK;401"), "https://a.example/")?.status, 401);
+  assert.equal(nextControlFlowResponse(new Error("NEXT_HTTP_ERROR_FALLBACK;403"))?.status, 403);
+  assert.equal(nextControlFlowResponse(new Error("NEXT_HTTP_ERROR_FALLBACK;401"))?.status, 401);
 });
 
 void test("nextControlFlowResponse carries the cookies and headers the render set", () => {
   const reqCtx = { responseHeaders: new Headers({ "x-trace": "t1" }), setCookies: ["session=; Max-Age=0"] };
   for (const err of [new Error("NEXT_HTTP_ERROR_FALLBACK;404"), new Error("NEXT_REDIRECT;push;/login;307;")]) {
-    const res = nextControlFlowResponse(err, "https://a.example/", { reqCtx });
+    const res = nextControlFlowResponse(err, { reqCtx });
     assert.ok(res);
     assert.equal(res.headers.get("x-trace"), "t1");
     assert.equal(res.headers.get("set-cookie"), "session=; Max-Age=0");
@@ -587,7 +627,7 @@ void test("renderRSC: a redirect() while composing keeps the cookies set and the
   };
   const res = await render(entryFor({}, pageModule), deps, { manifest: { basePath: "/docs" } });
   assert.equal(res.status, 307);
-  assert.equal(res.headers.get("location"), "https://app.example.com/docs/login");
+  assert.equal(res.headers.get("location"), "/docs/login");
   assert.match(res.headers.get("set-cookie") ?? "", /^flash=bye/);
 });
 
@@ -624,7 +664,7 @@ void test("renderRSC: notFound()/redirect() thrown by a nested component before 
   assert.equal(digests[0], "NEXT_HTTP_ERROR_FALLBACK;404", "the digest goes to the client, as Next sends it");
   const rd = await render(entryFor(), { loadFlightServer: failingNestedFlightServer(Object.assign(new Error("x"), { digest: "NEXT_REDIRECT;push;/in;307;" })), loadSSRDeps: fakeSSR() });
   assert.equal(rd.status, 307);
-  assert.equal(rd.headers.get("location"), "https://app.example.com/in");
+  assert.equal(rd.headers.get("location"), "/in");
   // An ordinary error stays inside the stream (an error boundary handles it).
   const plain = await render(entryFor(), { loadFlightServer: failingNestedFlightServer(new Error("boom")), loadSSRDeps: fakeSSR() });
   assert.equal(plain.status, 200);
@@ -771,7 +811,7 @@ void test("renderRSC without SSR: notFound()/redirect() in an async page still d
   await nf.text();
   const rd = await render(entryFor(), { loadFlightServer: lateFailingFlightServer(Object.assign(new Error("x"), { digest: "NEXT_REDIRECT;push;/in;307;" })), loadSSRDeps: noSSR });
   assert.equal(rd.status, 307);
-  assert.equal(rd.headers.get("location"), "https://app.example.com/in");
+  assert.equal(rd.headers.get("location"), "/in");
   // An ordinary late error stays in the payload; the page is still served.
   const plain = await render(entryFor(), { loadFlightServer: lateFailingFlightServer(new Error("boom")), loadSSRDeps: noSSR });
   assert.equal(plain.status, 200);

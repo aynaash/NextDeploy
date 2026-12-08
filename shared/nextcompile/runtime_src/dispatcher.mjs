@@ -36,7 +36,7 @@ import { buildRouteTrie, matchTrie } from "./route_trie.mjs";
 import { notFound, badRequest, serverError, parseNextRedirect, nextHttpErrorStatus, isNextNotFound, httpErrorResponse } from "./errors.mjs";
 import { runWithContext, createRequestContext, runWithCloudflareContext, setPreviewModeId, isDraftRequest } from "./context.mjs";
 import { renderRSC, isRSCNavigation, renderWithFormState } from "./rsc.mjs";
-import { isServerAction, handleServerAction, formActionId, handleFormAction, actionBodyLimit } from "./actions.mjs";
+import { isServerAction, handleServerAction, handleFormAction } from "./actions.mjs";
 import { initCacheIndex, readStaleness, clearStale } from "./cache.mjs";
 import { handleImageRequest } from "./image.mjs";
 import { middlewareMatches } from "./middleware_match.mjs";
@@ -248,7 +248,7 @@ export async function dispatch(request, env, ctx, tables) {
 
       // Server Actions run after middleware, as in Next: an auth check in
       // middleware.ts / proxy.ts must also guard POSTs to its pages' actions.
-      const action = await tryServerAction(request, env, ctx, tables, originalUrl);
+      const action = await tryServerAction(request, env, ctx, tables, originalUrl, pathname);
       if (action) return withMiddlewareHeaders(action, mw.headers);
 
       const staticRes = await tryStaticAsset(env, pathname, request);
@@ -318,18 +318,26 @@ function ensureCacheIndexInit(manifest) {
 }
 
 /**
- * Run a Server Action POST: a fetch action (Next-Action header) or a no-JS
- * form posting a $ACTION_ID_ field. Null for every other request.
+ * Run a Server Action POST: a fetch action (Next-Action header), or a
+ * multipart POST to an App Router page, which Next's action-handler treats
+ * as a no-JS form action (handleFormAction: 413 over the limit, 400 when no
+ * field names an action of this build). Whether a POST is a form action is
+ * decided by its route, never by its bytes: a route handler's upload, or any
+ * path no page matches, is left to routing with its body unread. Null for
+ * every other request.
  * @param {Request} request
  * @param {WorkerEnv} env
  * @param {WorkerCtx} ctx
  * @param {DispatchTables} tables
  * @param {string} originalUrl  the request URL before middleware rewrote it
+ * @param {string} pathname  the request path without basePath, after middleware
  * @returns {Promise<Response | null>}
  */
-async function tryServerAction(request, env, ctx, tables, originalUrl) {
+async function tryServerAction(request, env, ctx, tables, originalUrl, pathname) {
   const { actionManifest, actionLoaders } = tables;
-  if (!actionManifest || !actionLoaders || request.method !== "POST") return null;
+  if (request.method !== "POST") return null;
+  const isFetchAction = isServerAction(request);
+  if (isFetchAction ? !actionManifest || !actionLoaders : !isFormActionTarget(request, pathname, tables)) return null;
   const actionTables = {
     ...tables,
     // actions.mjs hands these same tables back as its fifth argument; use
@@ -348,10 +356,7 @@ async function tryServerAction(request, env, ctx, tables, originalUrl) {
      * The dynamic route an app path matches, for its client manifest.
      * @param {string} appPath  without basePath or trailing slash
      */
-    routeEntryFor: (appPath) => {
-      tables._routeTrie ??= buildRouteTrie(tables.dynamicTable ?? []);
-      return matchTrie(appPath, tables._routeTrie)?.entry;
-    },
+    routeEntryFor: (appPath) => routeEntryOf(appPath, tables),
     /**
      * The page a no-JS form posted to, rendered fresh (never from cache, as
      * Next renders it after the action) with React's formState.
@@ -360,9 +365,9 @@ async function tryServerAction(request, env, ctx, tables, originalUrl) {
      */
     renderActionPage: async (r, formState) => {
       const u = new URL(r.url);
-      const appPath = stripBasePath(u.pathname, tables.manifest.basePath);
-      if (appPath === null) return null;
-      const routePath = routeKey(appPath);
+      // The page the form posted to: isFormActionTarget found it under the
+      // basePath (pathname).
+      const routePath = routeKey(pathname);
       const rendered = await renderRoute(renderWithFormState(r, formState), env, ctx, u, routeLookupKey(routePath), tables, { stale: false }, routePath);
       return rendered.response;
     },
@@ -372,12 +377,43 @@ async function tryServerAction(request, env, ctx, tables, originalUrl) {
      */
     renderNotFound: (r) => tryRouteDispatch(r, env, ctx, new URL(r.url), "/_not-found", tables),
   };
-  if (isServerAction(request)) {
+  if (isFetchAction) {
     return handleServerAction(request, env, ctx, actionManifest, actionLoaders, actionTables);
   }
-  const formId = await formActionId(request, actionBodyLimit(tables.manifest));
-  if (formId === null) return null;
-  return handleFormAction(request, env, ctx, actionManifest, actionLoaders, formId, actionTables);
+  return handleFormAction(request, env, ctx, actionManifest, actionLoaders, null, actionTables);
+}
+
+/**
+ * Whether a POST is one Next's action-handler reads as a no-JS form action:
+ * multipart (Next ignores URL-encoded posts, React never sends them) to a
+ * path whose route is an App Router page. Not a /_next/ asset, not a listed
+ * public/ file (Next's filesystem phase answers those first), not a route
+ * handler or a Pages Router page, not a path no route matches. Resolves the
+ * route from the URL alone; the body is not touched.
+ * @param {Request} request  the request after middleware
+ * @param {string} pathname  its path without basePath
+ * @param {DispatchTables} tables
+ * @returns {boolean}
+ */
+function isFormActionTarget(request, pathname, tables) {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (contentType.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") return false;
+  if (pathname.startsWith("/_next/") || isListedPublicFile(pathname, tables.manifest)) return false;
+  const routePath = routeKey(pathname);
+  const entry = ownValue(tables.staticTable, routeLookupKey(routePath)) ?? routeEntryOf(routePath, tables);
+  // usesRSC false is a Pages Router page (Go always writes the flag).
+  return entry?.kind === "page" && entry.usesRSC !== false;
+}
+
+/**
+ * The dynamic route entry a path matches, or undefined.
+ * @param {string} routePath  routeKey of the request path
+ * @param {DispatchTables} tables
+ * @returns {RouteEntry | undefined}
+ */
+function routeEntryOf(routePath, tables) {
+  tables._routeTrie ??= buildRouteTrie(tables.dynamicTable ?? []);
+  return matchTrie(routePath, tables._routeTrie)?.entry;
 }
 
 // Next's internal trailing-slash redirects (lib/load-custom-routes.js), as
@@ -805,7 +841,7 @@ async function renderRoute(request, env, ctx, url, pathname, tables, cached, rou
     }
   }
 
-  const outcome = response && canWriteBack && writeBackTarget && assets ? cacheableOutcome(response) : null;
+  const outcome = response && canWriteBack && writeBackTarget && assets ? cacheableOutcome(response, url) : null;
   if (!response || !outcome || !writeBackTarget || !assets) {
     return { response, persist: null };
   }
@@ -813,7 +849,9 @@ async function renderRoute(request, env, ctx, url, pathname, tables, cached, rou
   const r2Key = versionedKey(writeBackTarget.replace(/^\/+/, ""), manifest.cacheVersion ?? manifest.assetVersion);
   const persist = (async () => {
     try {
-      const htmlBytes = await clone.arrayBuffer();
+      // A Location too long for R2's customMetadata is stored as the body
+      // (readPrerendered reads it back); the redirect's own body is not kept.
+      const htmlBytes = outcome.body ?? (await clone.arrayBuffer());
       if (await writeBackIfNewest(assets, r2Key, htmlBytes, renderStartedAt, outcome)) {
         await clearStale(pathname, env, { renderStartedAt, token: cached.token ?? null, swept: cached.swept === true });
       }
@@ -885,20 +923,61 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * Writing back only 200s kept a page whose content was deleted served stale
  * forever, re-rendered on every request. Null for anything else (an error, a
  * cookie-setting response): the previous copy keeps being served.
+ *
+ * A redirect is stored with the Location Next sends: a same-origin absolute
+ * URL (a render's own, or the app's NextResponse.redirect) is kept as its
+ * path, so the origin one visitor reached the Worker by (a workers.dev host)
+ * is never served to everyone else. R2 caps customMetadata at 2 KB, and a
+ * put over it fails every time; a Location that does not fit is stored as
+ * the object's body instead (locationInBody), so the write-back, and the
+ * clearing of the page's stale marker, still happen.
  * @param {Response} response
- * @returns {{ contentType: string, metadata: Record<string, string> } | null}
+ * @param {URL} url  the URL the page was rendered for
+ * @returns {WriteBackOutcome | null}
  */
-function cacheableOutcome(response) {
+function cacheableOutcome(response, url) {
   if (response.headers.has("set-cookie")) return null;
   const contentType = response.headers.get("content-type") ?? "";
   const html = "text/html; charset=utf-8";
   if (response.status === 200) return contentType.includes("text/html") ? { contentType: html, metadata: {} } : null;
   if (response.status === 404) return { contentType: contentType || html, metadata: { status: "404" } };
-  const location = response.headers.get("location");
-  if (REDIRECT_STATUSES.has(response.status) && location) {
-    return { contentType: contentType || html, metadata: { status: String(response.status), location } };
+  const raw = response.headers.get("location");
+  if (!REDIRECT_STATUSES.has(response.status) || !raw) return null;
+  const location = sameOriginPath(raw, url);
+  const status = String(response.status);
+  if (new TextEncoder().encode(location).byteLength <= MAX_METADATA_LOCATION_BYTES) {
+    return { contentType: contentType || html, metadata: { status, location } };
   }
-  return null;
+  return { contentType: contentType || html, metadata: { status, locationInBody: "1" }, body: new TextEncoder().encode(location) };
+}
+
+/**
+ * What a write-back stores: the content type, the status / Location
+ * metadata, and, when the Location went into the body, that body.
+ * @typedef {{ contentType: string, metadata: Record<string, string>, body?: Uint8Array }} WriteBackOutcome
+ */
+
+// R2 customMetadata holds at most 2048 bytes of keys and values. The other
+// keys a write-back stores (status, revalidatedAt, renderStartedAt and their
+// values) take under 80; a Location past this goes in the body.
+const MAX_METADATA_LOCATION_BYTES = 1800;
+
+/**
+ * A redirect Location as stored: an absolute URL on the rendered page's own
+ * origin becomes its path, query and fragment ("/about"), as Next sends it;
+ * anything else (another origin, a path) is kept as is.
+ * @param {string} location
+ * @param {URL} url
+ * @returns {string}
+ */
+function sameOriginPath(location, url) {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(location)) return location;
+  try {
+    const target = new URL(location);
+    return target.origin === url.origin ? target.pathname + target.search + target.hash : location;
+  } catch {
+    return location;
+  }
 }
 
 // Attempts at the conditional put before a write-back gives up to whoever
@@ -915,10 +994,10 @@ const WRITE_BACK_ATTEMPTS = 3;
  * landing between the check and the put is seen on the next attempt.
  * @param {R2Bucket} assets
  * @param {string} key
- * @param {ArrayBuffer} html
+ * @param {ArrayBuffer | Uint8Array} html
  * @param {number} renderStartedAt
- * @param {{ contentType: string, metadata: Record<string, string> }} outcome  cacheableOutcome:
- *   the page's content type, and its status / Location when not a 200
+ * @param {WriteBackOutcome} outcome  cacheableOutcome: the page's content
+ *   type, and its status / Location when not a 200
  * @returns {Promise<boolean>} whether this render's HTML was written
  */
 async function writeBackIfNewest(assets, key, html, renderStartedAt, outcome) {
@@ -1050,6 +1129,11 @@ async function readPrerendered(env, target, manifest, pathname, ttl) {
   // never carries it.
   if (meta["renderStartedAt"] === undefined) return { response: withInitialStatus(page, manifest, pathname), expired };
   const status = Number(meta["status"]) || 200;
+  if (meta["locationInBody"] === "1") {
+    headers.set("location", await page.text());
+    headers.delete("content-length");
+    return { response: new Response(null, { status, headers }), expired };
+  }
   const location = meta["location"];
   if (status === 200 && location === undefined) return { response: page, expired };
   if (location !== undefined) headers.set("location", location);

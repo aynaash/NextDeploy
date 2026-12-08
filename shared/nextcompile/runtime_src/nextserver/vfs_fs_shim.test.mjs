@@ -296,9 +296,15 @@ void test("mountRemoteFiles lists remote files in a fresh VFS and leaves real fi
   assert.deepEqual(readdirSync("/public"), ["robots.txt", "img", "data.txt"]);
   assert.deepEqual(readdirSync("public/img"), ["a.png", "b.png"]);
   assert.ok(/** @type {string[]} */ (readdirSync("")).includes("public"));
-  // The sync API cannot reach R2: a remote file reads as empty.
-  assert.equal(readFileSync("/public/robots.txt", "utf8"), "");
-  assert.equal(statSync("/public/robots.txt")?.size, 0);
+  // Reviewer repro (round 8, D): the sync API cannot reach R2, and a remote
+  // file read as "" with size 0. It throws instead, naming the way to read
+  // it; it still exists.
+  const onR2 = { code: "EIO", message: /public\/robots\.txt is stored on R2; read it with fs\.promises\.readFile \/ fetch/ };
+  assert.throws(() => readFileSync("/public/robots.txt", "utf8"), onR2);
+  assert.throws(() => statSync("/public/robots.txt"), onR2);
+  assert.throws(() => statSync("/public/robots.txt", { throwIfNoEntry: false }), onR2);
+  assert.throws(() => fsShim.lstatSync("/public/robots.txt"), onR2);
+  assert.equal(fsShim.existsSync("/public/robots.txt"), true);
 
   // A real VFS file of the same key wins; mounting again keeps the remote set.
   const real = { files: { "public/x.txt": "real" }, dirs: { "": ["public"], public: ["x.txt"] } };
@@ -409,6 +415,46 @@ void test("a remote read stream opens lazily, honours ranges and never asks past
   stream.destroy();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(cancelled, true);
+});
+
+// Reviewer repro (round 8, E): a stream destroyed before the source's open()
+// resolved left the opened body unread and uncancelled.
+void test("a remote read stream destroyed while opening cancels the body it then gets (bug: leaked)", async () => {
+  let cancelled = 0;
+  let pulled = 0;
+  /** @type {(v?: unknown) => void} */
+  let release = () => undefined;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  /** @type {import("./vfs_fs_shim.mjs").RemoteFileSource} */
+  const source = {
+    stat: () => Promise.resolve({ size: 1000 }),
+    open: async () => {
+      await gate;
+      return new ReadableStream(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new Uint8Array(100));
+          },
+          cancel() {
+            cancelled++;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    },
+  };
+  fsShim.mountRemoteFiles("public", ["big.bin"], source);
+  const stream = createReadStream("/public/big.bin", { start: 0, end: 999 });
+  stream.resume();
+  await new Promise((resolve) => setImmediate(resolve));
+  stream.destroy();
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cancelled, 1);
+  assert.equal(pulled, 0);
 });
 
 // Next's serveStatic runs `send`, whose `etag` module takes an object as

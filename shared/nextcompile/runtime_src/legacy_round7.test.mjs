@@ -208,6 +208,13 @@ void test("#1 /_next/image serves a local image the middleware lets through, and
   const refused = await send("/_next/image?url=%2Fprivate%2Fsecret.png&w=64&q=75", env, imageTables(offsite.ref, {}));
   assert.equal(refused.status, 400, "a rewrite to another origin is never fetched for a local source");
 
+  // A source path with a malformed escape is refused before the middleware
+  // runs (Next's matcher throws DecodeError for it).
+  const strict = middleware(() => undefined);
+  const malformed = await send("/_next/image?url=%2Fprivate%2F%25zz.png&w=64&q=75", env, imageTables(strict.ref, {}));
+  assert.equal(malformed.status, 400);
+  assert.equal(strict.seen.length, 0);
+
   // A source no matcher names never runs the middleware.
   const deny = middleware(() => new Response("no", { status: 401 }));
   const other = await send("/_next/image?url=%2Fpublic%2Fok.png&w=64&q=75", env, imageTables(deny.ref, {}));

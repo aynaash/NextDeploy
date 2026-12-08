@@ -453,6 +453,87 @@ function dispatchTables(action, manifest = {}) {
   });
 }
 
+// Reviewer repros (round 8, G): classifying by the body's bytes was wrong
+// both ways. A <button formAction> puts its $ACTION_ fields after the inputs
+// before it, so a big file first hid them past the cap: the page rendered 200
+// and the upload was dropped (Next: 413). A route handler's upload whose file
+// content contains name="$ACTION_ID_… (a saved HTML page) was refused 413.
+// And a multipart page POST naming no action rendered 200, where Next answers
+// 400 "Invalid Server Actions request." with x-nextjs-action-not-found.
+void test("dispatch: a no-JS form is classified by its route, not its bytes (bug: field after a file → 200, saved HTML upload → 413)", async () => {
+  let ran = 0;
+  const t = dispatchTables(() => {
+    ran++;
+  });
+  for (const fields of [FIELDS.plain, FIELDS.bound]) {
+    const late = new FormData();
+    late.append("avatar", new File([new Uint8Array(1.5 * 1024 * 1024)], "a.png"));
+    for (const [k, v] of fields) late.append(String(k), String(v));
+    const res = await dispatch(formReq(late), {}, fakeCtx(), t);
+    assert.equal(res.status, 413);
+    assert.match(await res.text(), /^Body exceeded 1 MB limit/);
+  }
+  // Over the limit with no action field at all: still Next's 413 for a page.
+  const bare = new FormData();
+  bare.append("avatar", new File([new Uint8Array(1.5 * 1024 * 1024)], "a.png"));
+  assert.equal((await dispatch(formReq(bare), {}, fakeCtx(), t)).status, 413);
+  assert.equal(ran, 0);
+
+  // A route handler gets its upload whatever the file holds.
+  const saved = new FormData();
+  saved.append("file", new File([`<input type="hidden" name="$ACTION_ID_${ID}"/>` + "x".repeat(1.5 * 1024 * 1024)], "page.html"));
+  const routed = await dispatch(formReq(saved, { path: "/api/upload" }), {}, fakeCtx(), t);
+  assert.equal(routed.status, 200);
+  assert.match(await routed.text(), /^got \d{7}$/);
+
+  // A multipart page POST naming no action is Next's 400; a URL-encoded one
+  // renders the page.
+  const plain = new FormData();
+  plain.append("email", "a@b.c");
+  const noAction = await dispatch(formReq(plain), {}, fakeCtx(), t);
+  assert.equal(noAction.status, 400);
+  assert.equal(noAction.headers.get("x-nextjs-action-not-found"), "1");
+  assert.equal(await noAction.text(), "Invalid Server Actions request.");
+  const encoded = await dispatch(formReq("email=a%40b.c", { contentType: "application/x-www-form-urlencoded" }), {}, fakeCtx(), t);
+  assert.equal(encoded.status, 200);
+  assert.equal(ran, 0);
+
+  // CSRF comes first, as in Next.
+  const foreign = await dispatch(formReq(formOf(FIELDS.plain), { origin: "https://evil.test" }), {}, fakeCtx(), t);
+  assert.equal(foreign.status, 403);
+});
+
+void test("dispatch: only an App Router page is a form action target; assets, public files, Pages Router pages and route handlers are not", async () => {
+  let ran = 0;
+  const base = dispatchTables(() => {
+    ran++;
+  });
+  const t = /** @type {import("./dispatcher.mjs").DispatchTables} */ ({
+    ...base,
+    manifest: { ...base.manifest, publicFiles: ["form.txt"] },
+    staticTable: {
+      ...base.staticTable,
+      "/legacy": { kind: "page", usesRSC: false, load: () => Promise.resolve({ default: () => "<p>pages router</p>" }) },
+    },
+    dynamicTable: [
+      { route: "/team/[id]", paramNames: ["id"], kind: "page", load: () => Promise.resolve({ default: () => "<p>team</p>" }) },
+      { route: "/files/[id]", paramNames: ["id"], kind: "api", load: () => Promise.resolve({ POST: () => new Response("file route") }) },
+    ],
+  });
+  const post = (/** @type {string} */ path) => dispatch(formReq(formOf([["email", "a@b.c"]]), { path }), {}, fakeCtx(), t);
+  // A dynamic App Router page: Next's 400 for a form naming no action.
+  const team = await post("/team/7");
+  assert.equal(team.status, 400);
+  assert.equal(team.headers.get("x-nextjs-action-not-found"), "1");
+  // Everything else is routed with its body unread.
+  assert.equal((await post("/_next/static/chunks/a.js")).status, 404);
+  assert.equal((await post("/form.txt")).status, 405);
+  assert.equal(await (await post("/legacy")).text(), "<p>pages router</p>");
+  assert.equal(await (await post("/files/9")).text(), "file route");
+  assert.equal((await post("/nothing/here")).status, 404);
+  assert.equal(ran, 0);
+});
+
 void test("dispatch: a no-JS form over bodySizeLimit is Next's 413 and the action never runs; a route handler's upload is not an action", async () => {
   let ran = 0;
   const t = dispatchTables(() => {

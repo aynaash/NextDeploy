@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { resolveActionFn, encodeFlightReply, handleServerAction, handleFormAction as handleFormActionOrNull, formActionId, UNNAMED_FORM_ACTION } from "./actions.mjs";
+import { resolveActionFn, encodeFlightReply, handleServerAction, handleFormAction as handleFormActionOrNull, formActionId } from "./actions.mjs";
 import { cookies } from "./context.mjs";
 import { revalidatePath } from "./cache.mjs";
 
@@ -629,22 +629,20 @@ void test("formActionId finds $ACTION_ID_ in multipart POSTs, leaves the body re
   assert.equal(await formActionId(withHeader), null, "a fetch action is not a form action");
 });
 
-void test("formActionId: an action form over the cap is an action (handleFormAction 413s it), any other body over it is not", async () => {
-  // Next answers a no-JS action form over bodySizeLimit with a 413; a null
-  // here rendered the page instead, and the action silently never ran.
+// Round 8 (G): the over-limit body is no longer searched for action field
+// names (the byte heuristic was wrong both ways); the dispatcher decides by
+// route and handleFormAction answers 413 for any page POST over the limit.
+void test("formActionId: nothing over the cap is read as an action; handleFormAction 413s an over-limit form", async () => {
   const big = new FormData();
   big.append(`$ACTION_ID_${fid("a")}`, "");
   big.append("x", "y".repeat(2 * 1024 * 1024));
-  assert.equal(await formActionId(formReq(big)), UNNAMED_FORM_ACTION);
+  assert.equal(await formActionId(formReq(big)), null);
   const small = new FormData();
   small.append(`$ACTION_ID_${fid("a")}`, "");
   small.append("x", "y".repeat(512 * 1024));
-  assert.equal(await formActionId(formReq(small), 256 * 1024), UNNAMED_FORM_ACTION, "the configured limit applies");
+  assert.equal(await formActionId(formReq(small), 256 * 1024), null, "the configured limit applies");
   assert.equal(await formActionId(formReq(small)), fid("a"));
-  const upload = new FormData();
-  upload.append("file", new File([new Uint8Array(2 * 1024 * 1024)], "big.bin"));
-  assert.equal(await formActionId(formReq(upload)), null, "an upload with no action field is left to its route");
-  const res = await handleFormAction(formReq(big), {}, fakeCtx(), manifestFor(fid("a")), {}, UNNAMED_FORM_ACTION);
+  const res = await handleFormAction(formReq(big), {}, fakeCtx(), manifestFor(fid("a")), {}, null);
   assert.equal(res.status, 413);
 });
 

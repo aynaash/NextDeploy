@@ -199,7 +199,7 @@ func collectMetadataInputs(project metadataProject, source buildMetadataSource) 
 		return metadataPayloadInputs{}, err
 	}
 
-	middlewareConfig, proxyConfig, err := parseInterceptors(project.cwd)
+	middlewareConfig, proxyConfig, err := parseInterceptors(project.cwd, pageExtensionsOf(project.nextConfig))
 	if err != nil {
 		return metadataPayloadInputs{}, err
 	}
@@ -306,15 +306,24 @@ func applyNextConfigProjection(metadata *NextCorePayload, nextConfig *NextConfig
 	}
 }
 
-func parseInterceptors(cwd string) (middlewareCfg, proxyCfg *MiddlewareConfig, err error) {
-	middlewareCfg, err = ParseMiddleware(cwd)
+// pageExtensionsOf is next.config pageExtensions, or nil for Next's default.
+func pageExtensionsOf(nextConfig *NextConfig) []string {
+	if nextConfig == nil {
+		return nil
+	}
+
+	return nextConfig.PageExtensions
+}
+
+func parseInterceptors(cwd string, pageExtensions []string) (middlewareCfg, proxyCfg *MiddlewareConfig, err error) {
+	middlewareCfg, err = ParseMiddleware(cwd, pageExtensions...)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse middleware configuration: %v", err)
 
 		return nil, nil, err
 	}
 
-	proxyCfg, err = ParseProxy(cwd)
+	proxyCfg, err = ParseProxy(cwd, pageExtensions...)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse proxy configuration: %v", err)
 
@@ -824,27 +833,49 @@ func scanRootAssets(projectDir string) []StaticAsset {
 // ParseMiddleware parses Next.js middleware.{ts,js} configuration (at root or src/).
 // Falls back to proxy.{ts,js} (at root or src/) only when no middleware file exists
 // so callers reading payload.Middleware directly remain backward compatible.
-func ParseMiddleware(projectDir string) (*MiddlewareConfig, error) {
-	return parseInterceptorFiles([]string{
-		filepath.Join(projectDir, "middleware.ts"),
-		filepath.Join(projectDir, "middleware.js"),
-		filepath.Join(projectDir, "src", "middleware.ts"),
-		filepath.Join(projectDir, "src", "middleware.js"),
-		filepath.Join(projectDir, "proxy.ts"),
-		filepath.Join(projectDir, "proxy.js"),
-		filepath.Join(projectDir, "src", "proxy.ts"),
-		filepath.Join(projectDir, "src", "proxy.js"),
-	})
+func ParseMiddleware(projectDir string, pageExtensions ...string) (*MiddlewareConfig, error) {
+	candidates := interceptorCandidates(projectDir, "middleware", pageExtensions)
+
+	return parseInterceptorFiles(append(candidates, interceptorCandidates(projectDir, "proxy", pageExtensions)...))
 }
 
-// ParseProxy parses Next 16+ proxy.{ts,js} configuration independently (at root or src/).
-func ParseProxy(projectDir string) (*MiddlewareConfig, error) {
-	return parseInterceptorFiles([]string{
-		filepath.Join(projectDir, "proxy.ts"),
-		filepath.Join(projectDir, "proxy.js"),
-		filepath.Join(projectDir, "src", "proxy.ts"),
-		filepath.Join(projectDir, "src", "proxy.js"),
-	})
+// ParseProxy parses Next 16+ proxy configuration independently (at root or
+// src/), under the same file-name rule as ParseMiddleware.
+func ParseProxy(projectDir string, pageExtensions ...string) (*MiddlewareConfig, error) {
+	return parseInterceptorFiles(interceptorCandidates(projectDir, "proxy", pageExtensions))
+}
+
+// defaultPageExtensions is next.config pageExtensions when unset.
+func defaultPageExtensions() []string {
+	return []string{"tsx", "ts", "jsx", "js"}
+}
+
+// interceptorDirs is how many directories Next looks in for middleware /
+// proxy: the project root and src/.
+const interceptorDirs = 2
+
+// interceptorCandidates lists the files Next accepts as the app's middleware
+// or proxy: ^<name>\.(<pageExtensions>)$ at the project root, then in src/
+// (Next's isMiddlewareFilename over config.pageExtensions). An empty
+// pageExtensions is Next's default.
+func interceptorCandidates(projectDir, name string, pageExtensions []string) []string {
+	exts := pageExtensions
+	if len(exts) == 0 {
+		exts = defaultPageExtensions()
+	}
+
+	candidates := make([]string, 0, interceptorDirs*len(exts))
+
+	for _, dir := range []string{projectDir, filepath.Join(projectDir, "src")} {
+		for _, ext := range exts {
+			ext = strings.TrimPrefix(ext, ".")
+			if ext != "" {
+				candidates = append(candidates, filepath.Join(dir, name+"."+ext))
+			}
+		}
+	}
+
+	return candidates
 }
 
 // firstExistingInterceptorPath returns the first candidate that exists, or "".

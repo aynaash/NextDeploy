@@ -206,7 +206,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
   const basePath = typeof manifest?.basePath === "string" ? manifest.basePath : undefined;
 
   let url = new URL(request.url);
-  const rawParams = routeCtx.params ?? {};
+  const rawParams = encodedParams(routeCtx.params ?? {});
   const reqCtx = createRequestContext(request, env, url, rawParams, ctx);
 
   return await runWithContext(reqCtx, async () => {
@@ -277,7 +277,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
       }
       tree = await buildLayoutTree(layouts, PageComponent, treeProps);
     } catch (err) {
-      const special = nextControlFlowResponse(err, request.url, { basePath, reqCtx });
+      const special = nextControlFlowResponse(err, { basePath, reqCtx });
       if (special) return special;
       return serverError(err, "nextcompile layout composition");
     }
@@ -296,7 +296,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
     let controlFlow = null;
     /** @param {unknown} error */
     const onError = (error) => {
-      if (controlFlow === null && nextControlFlowResponse(error, request.url) !== null) controlFlow = { error };
+      if (controlFlow === null && nextControlFlowResponse(error) !== null) controlFlow = { error };
       // Next sends a control-flow error's digest to the client as is.
       const digest = isRecord(error) ? error["digest"] : undefined;
       return typeof digest === "string" ? digest : undefined;
@@ -321,7 +321,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
     } catch (err) {
       // notFound() / redirect() in generateMetadata decide the response, as
       // in Next; the Flight render already started is dropped.
-      const special = nextControlFlowResponse(err, request.url, { basePath, reqCtx });
+      const special = nextControlFlowResponse(err, { basePath, reqCtx });
       if (special) {
         flightStream.cancel(err).catch(() => undefined);
         return special;
@@ -348,7 +348,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
     // the shell streamed) cannot change a status already sent.
     const shellControlFlow = /** @type {{ error: unknown } | null} */ (controlFlow);
     if (shellControlFlow) {
-      const special = nextControlFlowResponse(shellControlFlow.error, request.url, { basePath, reqCtx });
+      const special = nextControlFlowResponse(shellControlFlow.error, { basePath, reqCtx });
       if (special) {
         quietCancel(htmlStream);
         return special;
@@ -422,15 +422,18 @@ function rscNavigationFallback() {
  * `digest` ("NEXT_HTTP_ERROR_FALLBACK;404", "NEXT_REDIRECT;<type>;<url>;<status>;").
  *
  * The cookies and headers the render set (reqCtx) still apply, as in Next. A
- * redirect target that is a path ("/login") gets the basePath, as Next's
- * addPathPrefix does; an absolute URL is left alone.
+ * redirect's Location is the target as Next's app-render sends it: a path
+ * ("/login") gets the basePath (addPathPrefix) and stays relative, an
+ * absolute URL is left alone. Never resolved against the request's origin:
+ * a regenerated page's redirect is stored and served to every visitor, and
+ * the origin one visitor reached the Worker by (a workers.dev host) is not
+ * everyone's.
  *
  * @param {unknown} err
- * @param {string} requestURL
  * @param {{ basePath?: string | undefined, reqCtx?: Pick<RSCRequestContext, "responseHeaders" | "setCookies"> }} [opts]
  * @returns {Response | null} null when err is an ordinary error
  */
-export function nextControlFlowResponse(err, requestURL, { basePath, reqCtx } = {}) {
+export function nextControlFlowResponse(err, { basePath, reqCtx } = {}) {
   /** @type {Response} */
   let res;
   const status = nextHttpErrorStatus(err);
@@ -444,16 +447,10 @@ export function nextControlFlowResponse(err, requestURL, { basePath, reqCtx } = 
     const redirect = parseNextRedirect(err);
     if (!redirect) return null;
     const target = redirect.url || "/";
-    /** @type {URL} */
-    let location;
-    try {
-      location = new URL(basePath && target.startsWith("/") ? basePath + target : target, requestURL);
-    } catch {
-      return null;
-    }
+    const location = basePath && target.startsWith("/") ? basePath + target : target;
     // parseNextRedirect maps any status a redirect may not have to 307,
     // which used to turn a redirect() with an odd status into a 500.
-    res = new Response(null, { status: redirect.status, headers: { location: location.toString() } });
+    res = new Response(null, { status: redirect.status, headers: { location: headerValue(location) } });
   }
   if (reqCtx) {
     for (const [k, v] of reqCtx.responseHeaders) {
@@ -462,6 +459,41 @@ export function nextControlFlowResponse(err, requestURL, { basePath, reqCtx } = 
     for (const cookie of reqCtx.setCookies) res.headers.append("set-cookie", cookie);
   }
   return res;
+}
+
+/**
+ * An App Router page's params as Next hands them to the page, its layouts and
+ * generateMetadata: each value, and each catch-all element, percent-encoded
+ * with encodeURIComponent (get-dynamic-param.js getParamValue). The route
+ * matcher decodes segments ("/g/caf%C3%A9" is "café"); Next's page sees
+ * "caf%C3%A9", "/docs/%25" is ["%25"] and "/x+y" is "x%2By". Route handlers
+ * and Pages Router pages get the decoded values, as in Next.
+ * @param {Record<string, string | string[]>} params
+ * @returns {Record<string, string | string[]>}
+ */
+function encodedParams(params) {
+  /** @type {Record<string, string | string[]>} */
+  const out = {};
+  for (const [name, value] of Object.entries(params)) {
+    out[name] = typeof value === "string" ? encodeURIComponent(value) : value.map((v) => encodeURIComponent(v));
+  }
+  return out;
+}
+
+/**
+ * A redirect target as a header value: printable ASCII as is (Next sends
+ * the target unchanged), any other byte percent-encoded so the header can be
+ * set at all.
+ * @param {string} s
+ * @returns {string}
+ */
+function headerValue(s) {
+  if (/^[\x20-\x7e]*$/.test(s)) return s;
+  let out = "";
+  for (const b of new TextEncoder().encode(s)) {
+    out += b >= 0x20 && b <= 0x7e && b !== 0x25 ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return out;
 }
 
 /**

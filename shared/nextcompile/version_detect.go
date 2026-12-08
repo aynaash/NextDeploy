@@ -295,16 +295,37 @@ func parseSemver(raw, label string) (NextVersion, error) {
 	return out, nil
 }
 
-// lowestConcrete is the first concrete version a dependency spec names:
-// "^16.4.6" -> "16.4.6", ">=15.2.0 <17" -> "15.2.0", "15.5.0 || 16.1.0" ->
-// "15.5.0". The lowest bound is what an install of the range at least got.
+// lowestConcrete is the lowest concrete version a dependency spec names:
+// "^16.4.6" -> "16.4.6", ">=15.2.0 <17" -> "15.2.0", "16.4.6 || 16.3.8" ->
+// "16.3.8" (the lowest across the || alternatives, whatever their order).
+// The lowest bound is what an install of the range at least got. When no
+// alternative is a semver release, the first one's bound is returned as is.
 func lowestConcrete(raw string) string {
-	spec := strings.TrimSpace(raw)
-	if alt, _, found := strings.Cut(spec, "||"); found {
-		spec = strings.TrimSpace(alt)
+	alternatives := strings.Split(strings.TrimSpace(raw), "||")
+	lowest := ""
+
+	for _, alt := range alternatives {
+		bound := lowerBound(alt)
+		if !semverPattern.MatchString(bound) {
+			continue
+		}
+
+		if lowest == "" || compareSemver(bound, lowest) < 0 {
+			lowest = bound
+		}
 	}
 
-	spec = strings.TrimLeft(spec, "^~>=v ")
+	if lowest == "" {
+		return lowerBound(alternatives[0])
+	}
+
+	return lowest
+}
+
+// lowerBound is the first version one range alternative names: "^16.4.6"
+// -> "16.4.6", ">=15.2.0 <17" -> "15.2.0".
+func lowerBound(alt string) string {
+	spec := strings.TrimLeft(strings.TrimSpace(alt), "^~>=v ")
 	if first, _, found := strings.Cut(spec, " "); found {
 		spec = first
 	}

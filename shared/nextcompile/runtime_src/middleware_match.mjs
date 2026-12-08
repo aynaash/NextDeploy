@@ -433,8 +433,11 @@ function readCondition(cond, request, url) {
 }
 
 /**
- * Value of cookie `name`, percent-decoded the way Next's cookie parser does
- * (a malformed escape keeps the raw value instead of throwing).
+ * Value of cookie `name` the way Next's has / missing matcher reads it
+ * (next/dist/compiled/cookie, cookie@0.x parse): the first occurrence wins,
+ * name and value trimmed, one pair of surrounding double quotes stripped
+ * (value.slice(1, -1) when it starts with '"'), then percent-decoded (a
+ * malformed escape keeps the raw value instead of throwing).
  * @param {Request} request
  * @param {string} name
  * @returns {string | null}
@@ -446,7 +449,8 @@ function readCookie(request, name) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
     if (part.slice(0, idx).trim() === name) {
-      const value = part.slice(idx + 1).trim();
+      let value = part.slice(idx + 1).trim();
+      if (value.startsWith('"')) value = value.slice(1, -1);
       try {
         return decodeURIComponent(value);
       } catch {

@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 
 import {
   parseRange,
+  isListedPublicFile,
   serveISRFromR2,
   serveRootPublicFromR2,
   serveSSGFromR2,
   serveStaticFromR2,
+  servablePublicFiles,
   versionedKey,
 } from "./serve.mjs";
 
@@ -93,12 +95,46 @@ void test("content-hashed Next assets stay shared across build versions", async 
   assert.equal(calls[0], "_next/static/chunks/app.js");
 });
 
-void test("content-hashed Next assets are cached immutable, public files briefly", async () => {
+// Reviewer repro (round 8, F): public files went out with
+// "public, max-age=300" (or the upload's metadata); Next's send answers
+// every public file with "public, max-age=0".
+void test("content-hashed Next assets are cached immutable, public files as Next sends them (bug: max-age=300)", async () => {
   const { env } = mockEnv({ "_next/static/a.js": "1", "logo.svg": "<svg/>" });
   const chunk = must(await serveStaticFromR2(env, "/_next/static/a.js"));
   assert.equal(chunk.headers.get("cache-control"), "public, max-age=31536000, immutable");
   const logo = must(await serveRootPublicFromR2(env, "/logo.svg", pub(["logo.svg"])));
-  assert.equal(logo.headers.get("cache-control"), "public, max-age=300");
+  assert.equal(logo.headers.get("cache-control"), "public, max-age=0");
+
+  // Upload metadata does not override it, on GET or HEAD.
+  /** @type {AssetEnv} */
+  const stored = {
+    ASSETS: {
+      get: () => Promise.resolve({ body: "x", size: 1, writeHttpMetadata(h) { h.set("cache-control", "public, max-age=3600"); } }),
+      head: () => Promise.resolve({ size: 1, writeHttpMetadata(h) { h.set("cache-control", "public, max-age=3600"); } }),
+    },
+  };
+  for (const method of ["GET", "HEAD"]) {
+    const res = must(await serveRootPublicFromR2(stored, "/logo.svg", pub(["logo.svg"]), new Request("https://a.test/logo.svg", { method })));
+    assert.equal(res.headers.get("cache-control"), "public, max-age=0", method);
+  }
+});
+
+// Reviewer repro (round 8, C): public/.env was served. Next's send hides a
+// dotfile (the last path segment starts with "." and is longer than one
+// character: 404) but serves files under a dot directory (/.well-known/x).
+void test("public dotfiles are never served, files under a dot directory are (bug: /.env answered)", async () => {
+  const keys = [".env", "dir/.htaccess", ".well-known/.hidden", ".well-known/apple-app-site-association", "_next/static/.x"];
+  const { env, calls } = mockEnv(Object.fromEntries(keys.map((k) => [k, "body " + k])));
+  const manifest = pub(keys);
+  for (const path of ["/.env", "/dir/.htaccess", "/.well-known/.hidden", "/%2Eenv"]) {
+    assert.equal(await serveRootPublicFromR2(env, path, manifest), null, path);
+    assert.equal(isListedPublicFile(path, manifest), false, path);
+  }
+  assert.equal(await serveStaticFromR2(env, "/_next/static/.x"), null);
+  assert.deepEqual(calls, []);
+  const ok = must(await serveRootPublicFromR2(env, "/.well-known/apple-app-site-association", manifest));
+  assert.equal(await ok.text(), "body .well-known/apple-app-site-association");
+  assert.deepEqual(servablePublicFiles(manifest), [".well-known/apple-app-site-association"]);
 });
 
 void test("SSG and root public objects use the build-specific R2 prefix", async () => {

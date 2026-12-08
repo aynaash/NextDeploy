@@ -26,6 +26,7 @@ import {
   runGuard,
   withBasePath,
 } from "./guard.mjs";
+import { parseCookieHeader } from "./context.mjs";
 
 // @cloudflare/workers-types declares `process` as any, so read the real
 // Node process.env through a typed view.
@@ -311,7 +312,7 @@ void test("readCookie", () => {
   assert.equal(readCookie("a=1;session=x", "session"), "x");
   assert.equal(readCookie("", "session"), "");
   assert.equal(readCookie("other=1", "session"), "");
-  assert.equal(readCookie("session", "session"), "");
+  assert.equal(readCookie("session", "session"), "true", "a bare name, as the app reads it");
 });
 
 void test("timingSafeEqual", () => {
@@ -822,10 +823,20 @@ void test("runGuard: a malformed escape anywhere in the path fails closed, never
   }
 });
 
-void test("readCookie: the last occurrence of a name wins, as in Next's RequestCookies", () => {
-  assert.equal(readCookie("s=attacker; s=victim", "s"), "victim");
+// Reviewer repro (round 8, K): the guard split on /;\s*/ and trimmed names,
+// the app (Next's RequestCookies) splits on /; */ and keeps them as written,
+// so "nd=FORGED; nd =VALID" and "nd=FORGED;\tnd=VALID" passed the guard on
+// VALID while the app read FORGED. The guard now parses like the app and
+// fails closed on any header naming the session cookie twice.
+void test("readCookie parses like the app and refuses a session cookie named twice in any spelling (bug: guard VALID, app FORGED)", () => {
+  for (const header of ["s=attacker; s=victim", "s=FORGED; s =VALID", "s=FORGED;\ts=VALID", "s=FORGED; S=VALID", "s=VALID; s=%zz", "s; s=VALID"]) {
+    assert.equal(readCookie(header, "s"), "", header);
+  }
   assert.equal(readCookie("a=1; s=only", "s"), "only");
+  assert.equal(readCookie("a=1;  s=v%2Fx", "s"), "v/x", "the value decoded as the app decodes it");
   assert.equal(readCookie("a=1", "s"), "");
+  // What the app reads for a header the guard accepts.
+  assert.equal(readCookie("a=1; s=tok.sig", "s"), parseCookieHeader("a=1; s=tok.sig").get("s"));
 });
 
 void test("runGuard: null cfg is a no-op", async () => {

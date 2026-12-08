@@ -38,8 +38,11 @@
 // No-JS forms (progressive enhancement) are multipart POSTs with no
 // Next-Action header, naming the action in a `$ACTION_ID_<id>` field, or, for
 // bound arguments (.bind(), useActionState, closures), a `$ACTION_REF_<n>`
-// field whose `$ACTION_<n>:0` descriptor holds the id: formActionId spots
-// them. handleFormAction does what Next's action-handler does: every action
+// field whose `$ACTION_<n>:0` descriptor holds the id. The dispatcher hands
+// every multipart POST whose route is an App Router page to handleFormAction
+// (never a route handler's or an unmatched path's: their body is not read),
+// which does what Next's action-handler does: the CSRF check, the body limit
+// (413), every action
 // id in the form must be known (and at most two $ACTION_REF_ fields), React's
 // decodeAction rebuilds the call, the action runs, decodeFormState gives
 // useActionState its result, and the page renders (200) with that formState.
@@ -557,23 +560,18 @@ export const UNNAMED_FORM_ACTION = "";
  * React renders into a form whose action is a Server Action, as React's
  * decodeAction reads it. UNNAMED_FORM_ACTION for an action form that cannot
  * run (see there). Null for any other request: a fetch action (it has a
- * Next-Action header), a multipart POST with no action field or a body the
- * form parser rejects, and, as in Next, a URL-encoded POST (React always
- * posts these forms as multipart). Reads a clone, so the body stays readable
- * for whatever handles the request next.
+ * Next-Action header), a multipart POST with no action field, a body the
+ * form parser rejects or one over the limit (nothing in it can be read), and,
+ * as in Next, a URL-encoded POST (React always posts these forms as
+ * multipart). Reads a clone, so the body stays readable.
  *
- * Every multipart POST to any path comes through here, unauthenticated and
- * before the CSRF check, so the work is one pass over the fields: at most one
- * descriptor lookup, and the scan stops at the third $ACTION_REF_. Looking up
- * each $ACTION_REF_ field's descriptor (an O(n) getAll) made a 1 MB body of
- * them cost a second of CPU.
- *
- * A body over the limit cannot be parsed, so the bytes read up to the limit
- * are searched for an action field name instead: React renders an action's
- * hidden fields at the start of the form, so they precede any upload. Next
- * answers 413 to every multipart page POST over the limit; this engine runs
- * before routing, so it does so only for bodies that show action fields, and
- * leaves a route handler's large upload alone.
+ * The dispatcher does not call this: whether a POST is an action is decided
+ * by its route (an App Router page), never by the body's bytes, and
+ * handleFormAction reads the body once and names the action from the parsed
+ * form (lastFormActionId). The scan is one pass over the fields: at most one
+ * descriptor lookup, and it stops at the third $ACTION_REF_. Looking up each
+ * $ACTION_REF_ field's descriptor (an O(n) getAll) made a 1 MB body of them
+ * cost a second of CPU.
  *
  * @param {Request} request
  * @param {number} [limit]  the action body limit (actionBodyLimit)
@@ -587,9 +585,8 @@ export async function formActionId(request, limit = DEFAULT_BODY_SIZE_LIMIT) {
   let form;
   try {
     const body = await readBodyUpTo(request.clone(), limit);
-    const bytes = joinChunks(body);
-    if (body.over) return namesActionField(bytes) ? UNNAMED_FORM_ACTION : null;
-    form = await new Response(bytes, { headers: { "content-type": rawContentType ?? "" } }).formData();
+    if (body.over) return null;
+    form = await new Response(chunkStream(body.chunks), { headers: { "content-type": rawContentType ?? "" } }).formData();
   } catch {
     // A broken stream or an unparseable body: not an action we can run; the
     // page decides.
@@ -620,23 +617,6 @@ function lastFormActionId(form) {
   }
   if (last === null) return null;
   return formFieldActionId(form, last) ?? UNNAMED_FORM_ACTION;
-}
-
-// The multipart field names of React's no-JS action fields, as they appear in
-// the raw body (browsers quote the name and leave "$" as is).
-const ACTION_FIELD_NAMES = ['name="$ACTION_ID_', 'name="$ACTION_REF_'];
-
-/**
- * Whether raw multipart bytes contain a Server Action field. Decoding as
- * UTF-8 never swallows an ASCII byte, so an invalid sequence before a name
- * cannot hide it.
- *
- * @param {Uint8Array} bytes
- * @returns {boolean}
- */
-function namesActionField(bytes) {
-  const text = new TextDecoder().decode(bytes);
-  return ACTION_FIELD_NAMES.some((name) => text.includes(name));
 }
 
 const $ACTION_ = "$ACTION_";
@@ -704,11 +684,15 @@ function unrecognizedAction(status) {
 }
 
 /**
- * Run a no-JS form's Server Action (see formActionId) the way Next's
- * action-handler does, and answer with the page rendered after it (see the
- * header comment). Null when React's decodeAction finds no action in the form
- * after all: Next then renders the page as for any POST, so the caller falls
- * through to routing.
+ * Answer a multipart POST to an App Router page the way Next's
+ * action-handler does for a no-JS form, and the page rendered after the
+ * action (see the header comment): the CSRF check (403), the body read once
+ * under the limit (413), then every action field must name an action of this
+ * build, so a form with none, or one that names an unknown or malformed one,
+ * is Next's 400 "Invalid Server Actions request." with
+ * x-nextjs-action-not-found. Null when React's decodeAction finds no action
+ * in the form after all: Next then renders the page as for any POST, so the
+ * caller falls through to routing.
  *
  * Without a vendored React decoder (an older bundle), the call is rebuilt
  * here for plain JSON bound arguments, and no formState is produced. Without
@@ -719,7 +703,8 @@ function unrecognizedAction(status) {
  * @param {WaitUntilCtx | null | undefined} ctx
  * @param {ActionManifest | null | undefined} actionManifest
  * @param {ModuleLoaders | null | undefined} moduleLoaders
- * @param {string} actionId  from formActionId
+ * @param {string | null} actionId  the action to run; null: the one the
+ *   form's last action field names (lastFormActionId)
  * @param {ActionTables} [tables]
  * @param {() => Promise<FormDecoder | null>} [loadFormDecoder]  defaults to
  *   the vendored react-server-dom-webpack build; tests inject React's.
@@ -750,7 +735,7 @@ export async function handleFormAction(
   }
   if (!areAllActionIdsValid(form, actionManifest)) return unrecognizedAction(400);
 
-  const found = await findAction(request, actionId, actionManifest, moduleLoaders, tables);
+  const found = await findAction(request, actionId ?? lastFormActionId(form) ?? UNNAMED_FORM_ACTION, actionManifest, moduleLoaders, tables);
   if (found instanceof Response) return found;
 
   const serverModuleMap = serverModuleMapFor(actionManifest);
@@ -1390,20 +1375,69 @@ async function matchDecoderFieldPrefix(form, decodeReply) {
 }
 
 /**
- * Read a form body through the bounded reader. request.formData() buffers
- * the WHOLE body with no cap — a large upload would exhaust the isolate, the
- * exact DoS the body limit exists to stop — so the capped bytes go to the
- * form parser instead.
+ * Read a form body under the limit. request.formData() buffers the WHOLE
+ * body with no cap — a large upload would exhaust the isolate, the exact DoS
+ * the body limit exists to stop — so the body streams to the form parser
+ * through a counter that fails the read once it passes the limit
+ * (BodyTooLargeError). The bytes are read once and never joined into a
+ * second copy: at the 32 MiB ceiling the parser's own buffer and the parsed
+ * form are all that is held.
  *
  * @param {Request} request
  * @param {number} limit  bytes
  * @returns {Promise<FormData>}
  */
 async function readBoundedForm(request, limit) {
-  const rawContentType = request.headers.get("content-type") ?? "";
-  const bytes = await readBoundedBody(request, limit);
-  return new Response(bytes, { headers: { "content-type": rawContentType } }).formData();
+  const headers = { "content-type": request.headers.get("content-type") ?? "" };
+  checkDeclaredLength(request, limit);
+  if (!request.body) return await new Response("", { headers }).formData();
+  let total = 0;
+  const counted = request.body.pipeThrough(
+    new TransformStream({
+      /**
+       * @param {unknown} chunk
+       * @param {TransformStreamDefaultController<Uint8Array>} controller
+       */
+      transform(chunk, controller) {
+        if (!(chunk instanceof Uint8Array)) throw new TypeError("request body yielded a non-byte chunk");
+        total += chunk.byteLength;
+        if (total > limit) throw new BodyTooLargeError(total, limit);
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  try {
+    return await new Response(counted, { headers }).formData();
+  } catch (err) {
+    // The parser reports the stream's failure in its own words.
+    if (total > limit) throw new BodyTooLargeError(total, limit);
+    throw err;
+  }
 }
+
+/**
+ * A stream of already-read chunks, letting go of each as it is handed on,
+ * so a parser reading it never needs them joined into one copy.
+ *
+ * @param {Uint8Array[]} chunks
+ * @returns {ReadableStream<Uint8Array>}
+ */
+function chunkStream(chunks) {
+  let next = 0;
+  return new ReadableStream({
+    pull(controller) {
+      const chunk = chunks[next];
+      if (chunk === undefined) {
+        controller.close();
+        return;
+      }
+      chunks[next++] = EMPTY_CHUNK;
+      controller.enqueue(chunk);
+    },
+  });
+}
+
+const EMPTY_CHUNK = new Uint8Array(0);
 
 // How deep fallbackReply follows outlined-part references ("$1" inside part
 // 1…). A real reply nests a few levels.
@@ -1623,17 +1657,24 @@ function asArgs(parsed) {
  * @returns {Promise<Uint8Array>}
  */
 async function readBoundedBody(request, limit) {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && declared !== "") {
-    const len = Number(declared);
-    if (Number.isFinite(len) && len > limit) {
-      throw new BodyTooLargeError(len, limit);
-    }
-  }
-
+  checkDeclaredLength(request, limit);
   const body = await readBodyUpTo(request, limit);
   if (body.over) throw new BodyTooLargeError(body.total, limit);
   return joinChunks(body);
+}
+
+/**
+ * Refuse a body whose declared Content-Length is over the limit before a
+ * byte is read (see readBoundedBody).
+ *
+ * @param {Request} request
+ * @param {number} limit  bytes
+ */
+function checkDeclaredLength(request, limit) {
+  const declared = request.headers.get("content-length");
+  if (declared === null || declared === "") return;
+  const len = Number(declared);
+  if (Number.isFinite(len) && len > limit) throw new BodyTooLargeError(len, limit);
 }
 
 /**

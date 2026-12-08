@@ -107,7 +107,8 @@ function getVFS() {
  * Remote files per VFS object: a file listed in the VFS (so directory
  * listings, existsSync and Next's public-folder scan see it) whose bytes the
  * async fs API reads from a RemoteFileSource. The sync API cannot wait for
- * them and sees an empty file.
+ * them: readFileSync / statSync of one throws (remoteSyncError) rather than
+ * answer an empty file.
  *
  * @type {WeakMap<VirtualFS, Map<string, RemoteFileSource>>}
  */
@@ -254,6 +255,8 @@ function remoteReadStream(p, file, opts) {
       cb(err);
     },
   });
+  // A call, not a property read: the stream can be destroyed across awaits.
+  const isDestroyed = () => stream.destroyed;
   /** The first read: the byte range wanted (null = all), or "empty". */
   const plan = async () => {
     if (typeof opts.start !== "number" && typeof opts.end !== "number") return null;
@@ -266,11 +269,19 @@ function remoteReadStream(p, file, opts) {
     try {
       if (reader === null) {
         const range = await plan();
+        // Destroyed while the size was looked up: open nothing.
+        if (isDestroyed()) return;
         if (range === "empty") {
           stream.push(null);
           return;
         }
         const body = await file.source.open(file.key, range);
+        if (isDestroyed()) {
+          // Destroyed while the open was in flight: release the body
+          // unread (destroy() had no reader to cancel yet).
+          if (body instanceof ReadableStream) await body.cancel().catch(() => undefined);
+          return;
+        }
         if (body === null) throw makeENOENT("open", p);
         if (!(body instanceof ReadableStream)) {
           stream.push(await remoteBytes(body));
@@ -425,6 +436,28 @@ function makeENOENT(op, p) {
 }
 
 /**
+ * The error a sync read or stat of a remote file throws: its bytes and size
+ * are on R2, which only the async API can wait for. EIO, not ENOENT: the
+ * file exists (existsSync, readdir), so `throwIfNoEntry: false` must not
+ * turn it into "missing".
+ *
+ * @param {string} op
+ * @param {unknown} p
+ * @param {string} key  the VFS key, e.g. "public/data.json"
+ * @returns {NodeJS.ErrnoException}
+ */
+function remoteSyncError(op, p, key) {
+  const shown = p instanceof URL ? p.href : String(p);
+  /** @type {NodeJS.ErrnoException} */
+  const err = new Error(`EIO: ${key} is stored on R2; read it with fs.promises.readFile / fetch, ${op} '${shown}'`);
+  err.code = "EIO";
+  err.errno = -5;
+  err.syscall = op;
+  err.path = shown;
+  return err;
+}
+
+/**
  * @param {boolean} isDir
  * @param {number} size
  * @param {Date} [mtime]  modification time (the epoch for build-time files)
@@ -524,6 +557,8 @@ export function readFileSync(p, options) {
  * @returns {string} the file's text
  */
 function readContent(p) {
+  const remote = remoteFile(p);
+  if (remote) throw remoteSyncError("open", p, remote.key);
   const key = normalizeVFSPath(p);
   const vfs = getVFS();
   const content = hasOwn(vfs.files, key) ? vfs.files[key] : undefined;
@@ -539,6 +574,8 @@ function readContent(p) {
  * @returns {VFSStats | undefined}
  */
 export function statSync(p, opts) {
+  const remote = remoteFile(p);
+  if (remote) throw remoteSyncError("stat", p, remote.key);
   const key = normalizeVFSPath(p);
   const vfs = getVFS();
   const content = hasOwn(vfs.files, key) ? vfs.files[key] : undefined;

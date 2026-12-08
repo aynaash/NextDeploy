@@ -599,9 +599,9 @@ func liveStandaloneDir(meta *nextcore.NextCorePayload, log *shared.Logger) (dir 
 		return "", noop, fmt.Errorf("get project dir: %w", err)
 	}
 
-	distDir := ".next"
-	if meta != nil && meta.DistDir != "" {
-		distDir = meta.DistDir
+	distDir := defaultDistDir
+	if meta != nil {
+		distDir = buildDistDir(meta)
 	}
 
 	standaloneDir := filepath.Join(projectDir, distDir, "standalone")

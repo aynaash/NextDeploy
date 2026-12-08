@@ -302,9 +302,15 @@ func TestEngineAdvisories_NextServer(t *testing.T) {
 	// No installed next: the compiled React cannot be read, so the Next
 	// release decides by the fingerprints' first fixed releases (NextFixed);
 	// what they cannot decide is warned about.
-	missing, missingErr := checkCompiledReact("16.3.8", "")
+	// 16.3 is below 16.4.1, the lowest 16.x line that got the GHSA-xqc2 fix.
+	_, olderLine := checkCompiledReact("16.3.8", "")
+	if !errors.Is(olderLine, ErrVulnerableRSCPackage) || !strings.Contains(olderLine.Error(), "fixed in 16.4.1") {
+		t.Errorf("no installed next 16.3.8: got %v, want GHSA-xqc2 refused (fixed in 16.4.1)", olderLine)
+	}
+
+	missing, missingErr := checkCompiledReact("14.2.35", "")
 	if missingErr != nil || len(missing) != 1 || !strings.Contains(missing[0], "cannot read the React build") {
-		t.Errorf("no installed next 16.3.8: got %q, %v", missing, missingErr)
+		t.Errorf("no installed next 14.2.35 (no line data for 14): got %q, %v", missing, missingErr)
 	}
 
 	newer, newerErr := engineAdvisories(EngineNextServer, NextVersion{Major: 16, Minor: 5, Patch: 0, Raw: "16.5.0"}, "")

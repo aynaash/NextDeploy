@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/internal/packaging"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
@@ -85,8 +86,18 @@ func newEdgeAssetPolicy(meta *nextcore.NextCorePayload, guardPublic []string, gu
 // the filesystem), no i18n or trailingSlash handling, and a routes manifest
 // with no headers, no redirects of the app's own and no rewrites. A missing
 // or unreadable routes manifest counts as rules present.
+//
+// The build output decides first (nextcompile.RouterLayerEmpty, the same
+// verdict as the nextserver fast paths): middleware-manifest.json and
+// functions-config-manifest.json list a middleware / proxy whatever its file
+// is called (middleware.tsx, a custom pageExtension), which the source scan
+// in meta.Middleware / meta.Proxy can miss.
 func publicFilesMayBypassWorker(meta *nextcore.NextCorePayload) bool {
 	if meta.Middleware != nil || meta.Proxy != nil || meta.I18n != nil || meta.TrailingSlash {
+		return false
+	}
+
+	if !nextcompile.RouterLayerEmptyOnDisk(buildDistDir(meta)) {
 		return false
 	}
 
@@ -100,6 +111,19 @@ func publicFilesMayBypassWorker(meta *nextcore.NextCorePayload) bool {
 	}
 
 	return routesManifestRuleFree(raw)
+}
+
+// defaultDistDir is Next's build output dir when next.config sets none.
+const defaultDistDir = ".next"
+
+// buildDistDir is the app's `next build` output dir (next.config distDir,
+// ".next" by default), relative to the project dir the CLI runs in.
+func buildDistDir(meta *nextcore.NextCorePayload) string {
+	if meta.DistDir != "" {
+		return meta.DistDir
+	}
+
+	return defaultDistDir
 }
 
 // routesManifestRedirectEntry is one routes-manifest redirect; Internal marks
@@ -231,9 +255,20 @@ func (policy edgeAssetPolicy) allowsPublicFile(asset packaging.S3Asset, key stri
 
 // edgeSafeKey accepts only keys whose URL path is spelled one way: plain
 // URL-safe characters, no empty, "." or ".." segments, nothing internal to
-// NextDeploy, and no Next route namespace other than _next/static.
+// NextDeploy, no Next route namespace other than _next/static, and no
+// dotfile Next would hide.
 func edgeSafeKey(key string) bool {
-	return edgeSafeNamespace(key) && edgeSafeSpelling(key)
+	return edgeSafeNamespace(key) && edgeSafeSpelling(key) && !isDotfileKey(key)
+}
+
+// isDotfileKey reports whether Next's send hides key: its last segment is
+// longer than one character and starts with "." ("/.env", "/a/.htaccess"
+// answer 404; "/.well-known/x" is served). serve.mjs isServableKey applies
+// the same rule in the Worker.
+func isDotfileKey(key string) bool {
+	name := path.Base(key)
+
+	return len(name) > 1 && strings.HasPrefix(name, ".")
 }
 
 // edgeSafeNamespace rejects NextDeploy's internal keys and Next's route

@@ -98,6 +98,9 @@ export async function serveStaticFromR2(env, pathname, request) {
   return respondFromR2(bucket, decoded, request, "public, max-age=31536000, immutable");
 }
 
+/** Next's Cache-Control for a public/ file (send's default maxAge 0). */
+const PUBLIC_FILE_CACHE_CONTROL = "public, max-age=0";
+
 /**
  * Serve a public/* file requested at the bare root path (e.g.
  * /install.sh, /robots.txt, /favicon.ico). Next serves public/ at the
@@ -133,7 +136,9 @@ export async function serveRootPublicFromR2(env, pathname, manifest, request) {
   // unknown, so it is never served here.
   if (isPrerenderedPageKey(key, manifest)) return null;
 
-  return respondFromR2(bucket, versionedKey(key, manifest?.assetVersion), request, "public, max-age=300");
+  // Next's serveStatic (send) answers every public file with
+  // "public, max-age=0", whatever the upload stored.
+  return respondFromR2(bucket, versionedKey(key, manifest?.assetVersion), request, PUBLIC_FILE_CACHE_CONTROL, true);
 }
 
 /**
@@ -239,10 +244,11 @@ export function parseRange(header, size) {
  * @param {string} key
  * @param {Request | undefined} request
  * @param {string} cacheControl
+ * @param {boolean} [forceCacheControl]  cacheControl wins over the object's stored one
  * @returns {Promise<Response | null>}
  */
-async function respondFromR2(bucket, key, request, cacheControl) {
-  if (request?.method === "HEAD") return await headFromR2(bucket, key, cacheControl);
+async function respondFromR2(bucket, key, request, cacheControl, forceCacheControl = false) {
+  if (request?.method === "HEAD") return await headFromR2(bucket, key, cacheControl, forceCacheControl);
   const rangeHeader = request?.headers.get("range");
   /** @type {AssetObject | null} */
   let obj = null;
@@ -275,7 +281,7 @@ async function respondFromR2(bucket, key, request, cacheControl) {
   obj ??= await bucket.get(key);
   if (!obj) return null;
 
-  const headers = objectHeaders(obj, key, cacheControl);
+  const headers = objectHeaders(obj, key, cacheControl, forceCacheControl);
 
   if (span) {
     headers.set("content-range", `bytes ${String(span.start)}-${String(span.end)}/${String(span.size)}`);
@@ -292,13 +298,14 @@ async function respondFromR2(bucket, key, request, cacheControl) {
  * @param {AssetHead | AssetObject} obj
  * @param {string} key
  * @param {string} cacheControl
+ * @param {boolean} forceCacheControl
  * @returns {Headers}
  */
-function objectHeaders(obj, key, cacheControl) {
+function objectHeaders(obj, key, cacheControl, forceCacheControl) {
   const headers = new Headers();
   obj.writeHttpMetadata?.(headers);
   if (obj.httpEtag) headers.set("etag", obj.httpEtag);
-  if (!headers.has("cache-control")) headers.set("cache-control", cacheControl);
+  if (forceCacheControl || !headers.has("cache-control")) headers.set("cache-control", cacheControl);
   const ct = headers.get("content-type");
   if (!ct || ct === "application/octet-stream") {
     const ext = key.slice(key.lastIndexOf(".") + 1).toLowerCase();
@@ -315,9 +322,10 @@ function objectHeaders(obj, key, cacheControl) {
  * @param {AssetBucket} bucket
  * @param {string} key
  * @param {string} cacheControl
+ * @param {boolean} forceCacheControl
  * @returns {Promise<Response | null>}
  */
-async function headFromR2(bucket, key, cacheControl) {
+async function headFromR2(bucket, key, cacheControl, forceCacheControl) {
   /** @type {AssetHead | AssetObject | null} */
   let obj;
   if (bucket.head) {
@@ -328,7 +336,7 @@ async function headFromR2(bucket, key, cacheControl) {
     if (body instanceof ReadableStream) await body.cancel();
   }
   if (!obj) return null;
-  const headers = objectHeaders(obj, key, cacheControl);
+  const headers = objectHeaders(obj, key, cacheControl, forceCacheControl);
   if (typeof obj.size === "number") headers.set("content-length", String(obj.size));
   return new Response(null, { headers });
 }
@@ -340,7 +348,10 @@ async function headFromR2(bucket, key, cacheControl) {
  * "." / ".." / empty segment or a backslash, so such a key is refused
  * outright rather than trusting the store's key semantics. "_nextdeploy/"
  * holds NextDeploy's own objects (incremental cache entries, release index,
- * deploy state) and is never a public asset.
+ * deploy state) and is never a public asset. A dotfile ("/.env",
+ * "/dir/.htaccess") is refused as Next's send refuses it (dotfiles
+ * "ignore": a last segment that starts with "." answers 404), while a file
+ * under a dot directory ("/.well-known/x") is served.
  * @param {string} key
  * @returns {boolean}
  */
@@ -350,7 +361,18 @@ function isServableKey(key) {
   for (const seg of key.split("/")) {
     if (seg === "" || seg === "." || seg === "..") return false;
   }
-  return true;
+  return !isDotfileName(key.slice(key.lastIndexOf("/") + 1));
+}
+
+/**
+ * Whether a file name is one Next's send hides: longer than one character
+ * and starting with "." (send containsDotFile + dotfiles "ignore" on the
+ * last path segment).
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isDotfileName(name) {
+  return name.length > 1 && name.startsWith(".");
 }
 
 /**
