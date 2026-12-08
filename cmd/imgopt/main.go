@@ -937,10 +937,18 @@ func loadDefaultAWSConfig(ctx context.Context) (aws.Config, error) {
 }
 
 func main() {
-	cfg := loadImageConfig(os.Getenv)
-	opt := newOptimizer(&cfg, os.Getenv(envSourceBucket), nil)
+	lambda.Start(optimizerFromEnv(os.Getenv, loadDefaultAWSConfig).handle)
+}
 
-	if raw := os.Getenv(envAppOrigin); raw != "" {
+// optimizerFromEnv builds the optimizer main runs from the Lambda's
+// environment: the image config, the source bucket, APP_ORIGIN (parsed once;
+// an invalid value turns local images off), the origin secret and the S3
+// client.
+func optimizerFromEnv(getenv func(string) string, loadConfig awsConfigLoader) *optimizer {
+	cfg := loadImageConfig(getenv)
+	opt := newOptimizer(&cfg, getenv(envSourceBucket), nil)
+
+	if raw := getenv(envAppOrigin); raw != "" {
 		origin, err := parseAppOrigin(raw)
 		if err != nil {
 			fmt.Printf("Warning: local images are disabled: %v\n", err)
@@ -949,13 +957,13 @@ func main() {
 		opt.appOrigin = origin
 	}
 
-	opt.originSecret = os.Getenv(envOriginGuard)
+	opt.originSecret = getenv(envOriginGuard)
 
 	// Assign only a non-nil client: a nil *s3.Client stored in the interface
 	// would not compare equal to nil and the S3 path would panic.
-	if client := newS3Client(context.Background(), loadDefaultAWSConfig); client != nil {
+	if client := newS3Client(context.Background(), loadConfig); client != nil {
 		opt.objects = client
 	}
 
-	lambda.Start(opt.handle)
+	return opt
 }

@@ -353,6 +353,7 @@ type fakeRevalidationTriggerClient struct {
 	createErrs      []error
 	createCalls     []*lambda.CreateEventSourceMappingInput
 	deleted         []string
+	deleteErr       error
 	concurrencyCall *lambda.PutFunctionConcurrencyInput
 }
 
@@ -360,6 +361,9 @@ func (f *fakeRevalidationTriggerClient) DeleteEventSourceMapping(
 	_ context.Context, params *lambda.DeleteEventSourceMappingInput, _ ...func(*lambda.Options),
 ) (*lambda.DeleteEventSourceMappingOutput, error) {
 	f.deleted = append(f.deleted, aws.ToString(params.UUID))
+	if f.deleteErr != nil {
+		return nil, f.deleteErr
+	}
 
 	return &lambda.DeleteEventSourceMappingOutput{}, nil
 }
@@ -372,6 +376,7 @@ func newFakeRevalidationTriggerClient() *fakeRevalidationTriggerClient {
 		createErrs:      nil,
 		createCalls:     nil,
 		deleted:         nil,
+		deleteErr:       nil,
 		concurrencyCall: nil,
 	}
 }
@@ -440,6 +445,17 @@ func TestEnsureLambdaSQSTriggerWith(t *testing.T) {
 				f.existing = []lambdatypes.EventSourceMappingConfiguration{
 					{UUID: aws.String("old"), EventSourceArn: aws.String("arn:old-shared-queue")},
 				}
+			},
+			wantErr:         nil,
+			wantCreateCalls: 1,
+		},
+		{
+			name: "an old mapping that cannot be removed is a warning",
+			setup: func(f *fakeRevalidationTriggerClient) {
+				f.existing = []lambdatypes.EventSourceMappingConfiguration{
+					{UUID: aws.String("old"), EventSourceArn: aws.String("arn:old-shared-queue")},
+				}
+				f.deleteErr = errStubLambdaFailure
 			},
 			wantErr:         nil,
 			wantCreateCalls: 1,
