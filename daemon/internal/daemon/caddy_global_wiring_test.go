@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -63,5 +66,52 @@ func TestReleaseCaddyOptionsFromMetadata(t *testing.T) {
 
 	if releaseClientIPSource(meta) != caddy.ClientIPCloudflare {
 		t.Error("behind_cloudflare not mapped")
+	}
+}
+
+// When one app on a VPS is behind Cloudflare and another is direct, shipping
+// the direct app must not strip trusted_proxies from the shared Caddyfile.
+func TestHostClientIPSourcePreservesCloudflareAcrossApps(t *testing.T) {
+	handler := newSecretsTestHandler(t)
+
+	// Missing apps directory falls back to the shipping app's own mode.
+	if got := handler.hostClientIPSource("direct", caddy.ClientIPDirect); got != caddy.ClientIPDirect {
+		t.Fatalf("missing apps dir = %v, want direct", got)
+	}
+
+	if got := handler.hostClientIPSource("cf", caddy.ClientIPCloudflare); got != caddy.ClientIPCloudflare {
+		t.Fatalf("shipping cloudflare = %v, want cloudflare", got)
+	}
+
+	// Seed a co-hosted app with behind_cloudflare: true.
+	cfRelease := filepath.Join(handler.dirs().apps, "cf-app", "releases", "r1")
+	meta := new(nextcore.NextCorePayload)
+	meta.Config.BehindCloudflare = true
+
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeCommandHandlerFile(t, filepath.Join(cfRelease, ".nextdeploy", "metadata.json"), string(encoded))
+
+	err = os.Symlink(cfRelease, filepath.Join(handler.dirs().apps, "cf-app", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A stray app dir without a current symlink must be skipped cleanly.
+	err = os.MkdirAll(filepath.Join(handler.dirs().apps, "orphan"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := handler.hostClientIPSource("direct-app", caddy.ClientIPDirect); got != caddy.ClientIPCloudflare {
+		t.Fatalf("with co-hosted cloudflare app = %v, want cloudflare", got)
+	}
+
+	// Once the Cloudflare app itself switches to direct, host reverts to direct.
+	if got := handler.hostClientIPSource("cf-app", caddy.ClientIPDirect); got != caddy.ClientIPDirect {
+		t.Fatalf("cloudflare app turning off = %v, want direct", got)
 	}
 }

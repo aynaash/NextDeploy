@@ -128,13 +128,16 @@ type lambdaRetryPolicy struct {
 // `images.remotePatterns[]`. The nextcore feature detector merges both into
 // HasExternalImages, so the imgopt lambda only needs the flat list.
 type ImageOptConfig struct {
-	Domains        []string                `json:"domains"`
-	RemotePatterns []imageOptRemotePattern `json:"remotePatterns"`
-	LocalPatterns  []imageOptLocalPattern  `json:"localPatterns,omitempty"`
-	DeviceSizes    []int                   `json:"deviceSizes,omitempty"`
-	ImageSizes     []int                   `json:"imageSizes,omitempty"`
-	Qualities      []int                   `json:"qualities,omitempty"`
-	Formats        []string                `json:"formats"`
+	Domains                []string                `json:"domains"`
+	RemotePatterns         []imageOptRemotePattern `json:"remotePatterns"`
+	LocalPatterns          []imageOptLocalPattern  `json:"localPatterns,omitempty"`
+	DeviceSizes            []int                   `json:"deviceSizes,omitempty"`
+	ImageSizes             []int                   `json:"imageSizes,omitempty"`
+	Qualities              []int                   `json:"qualities,omitempty"`
+	Formats                []string                `json:"formats"`
+	DangerouslyAllowSVG    bool                    `json:"dangerouslyAllowSVG,omitempty"`
+	ContentSecurityPolicy  string                  `json:"contentSecurityPolicy,omitempty"`
+	ContentDispositionType string                  `json:"contentDispositionType,omitempty"`
 }
 
 // imageOptRemotePattern is one images.remotePatterns entry as imgopt reads
@@ -566,13 +569,16 @@ Add lambda:GetLayerVersion to IAM and unset this flag as soon as possible.
 // path), since local sources are fetched through the app and its middleware.
 func lambdaImageOptConfigJSON(meta *nextcore.NextCorePayload) (string, error) {
 	cfg := ImageOptConfig{
-		Domains:        []string{},
-		RemotePatterns: []imageOptRemotePattern{},
-		LocalPatterns:  nil,
-		DeviceSizes:    nil,
-		ImageSizes:     nil,
-		Qualities:      nil,
-		Formats:        []string{imageOptFormatWebP},
+		Domains:                []string{},
+		RemotePatterns:         []imageOptRemotePattern{},
+		LocalPatterns:          nil,
+		DeviceSizes:            nil,
+		ImageSizes:             nil,
+		Qualities:              nil,
+		Formats:                []string{imageOptFormatWebP},
+		DangerouslyAllowSVG:    false,
+		ContentSecurityPolicy:  "",
+		ContentDispositionType: "",
 	}
 
 	if images := meta.ImageConfig; images != nil {
@@ -580,6 +586,9 @@ func lambdaImageOptConfigJSON(meta *nextcore.NextCorePayload) (string, error) {
 		cfg.DeviceSizes = images.DeviceSizes
 		cfg.ImageSizes = images.ImageSizes
 		cfg.Qualities = images.Qualities
+		cfg.DangerouslyAllowSVG = images.DangerouslyAllowSVG
+		cfg.ContentSecurityPolicy = images.ContentSecurityPolicy
+		cfg.ContentDispositionType = images.ContentDispositionType
 
 		for i := range images.RemotePatterns {
 			cfg.RemotePatterns = append(cfg.RemotePatterns, newImageOptRemotePattern(&images.RemotePatterns[i]))

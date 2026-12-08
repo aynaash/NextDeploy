@@ -45,12 +45,14 @@ type ImageOptConfig struct {
 	RemotePatterns []Pattern `json:"remotePatterns"`
 	// LocalPatterns nil means every local image is allowed (Next's
 	// hasLocalMatch); Next 16 defaults it to [{pathname: "**", search: ""}].
-	LocalPatterns       []LocalPattern `json:"localPatterns"`
-	DeviceSizes         []int          `json:"deviceSizes"`
-	ImageSizes          []int          `json:"imageSizes"`
-	Qualities           []int          `json:"qualities"`
-	Formats             []string       `json:"formats"`
-	DangerouslyAllowSVG bool           `json:"dangerouslyAllowSVG"`
+	LocalPatterns          []LocalPattern `json:"localPatterns"`
+	DeviceSizes            []int          `json:"deviceSizes"`
+	ImageSizes             []int          `json:"imageSizes"`
+	Qualities              []int          `json:"qualities"`
+	Formats                []string       `json:"formats"`
+	DangerouslyAllowSVG    bool           `json:"dangerouslyAllowSVG"`
+	ContentSecurityPolicy  string         `json:"contentSecurityPolicy,omitempty"`
+	ContentDispositionType string         `json:"contentDispositionType,omitempty"`
 }
 
 // Pattern is one images.remotePatterns entry. A nil field was absent, which
@@ -103,16 +105,23 @@ const (
 
 	headerContentType  = "Content-Type"
 	headerCacheControl = "Cache-Control"
+	headerCSP          = "Content-Security-Policy"
+	headerDisposition  = "Content-Disposition"
 	cacheImmutable     = "public, max-age=31536000, immutable"
-	mimeJPEG           = "image/jpeg"
-	mimePNG            = "image/png"
-	mimeSVG            = "image/svg+xml"
-	mimeText           = "text/plain"
-	formatPNG          = "png"
-	defaultHTTPPort    = "80"
-	defaultHTTPSPort   = "443"
-	schemeHTTP         = "http"
-	schemeHTTPS        = "https"
+	// Next's default images.contentSecurityPolicy and contentDispositionType:
+	// sandboxes served images (especially SVGs) so scripts cannot run in the
+	// app's origin.
+	defaultImageCSP         = "script-src 'none'; frame-src 'none'; sandbox;"
+	defaultImageDisposition = "attachment"
+	mimeJPEG                = "image/jpeg"
+	mimePNG                 = "image/png"
+	mimeSVG                 = "image/svg+xml"
+	mimeText                = "text/plain"
+	formatPNG               = "png"
+	defaultHTTPPort         = "80"
+	defaultHTTPSPort        = "443"
+	schemeHTTP              = "http"
+	schemeHTTPS             = "https"
 
 	msgURLRequired      = `"url" parameter is required`
 	msgURLTooLong       = `"url" parameter is too long`
@@ -448,18 +457,18 @@ func (o *optimizer) optimize(source *sourceImage, req *imageRequest) (events.API
 			return errResponse(http.StatusBadRequest, msgTypeNotAllowed), nil
 		}
 
-		return imageResponse(source.data, mimeSVG), nil
+		return o.imageResponse(source.data, mimeSVG), nil
 	case kind == "":
 		return errResponse(http.StatusBadRequest, msgUpstreamInvalid), nil
 	case kind == mimeGIF && isAnimatedGIF(source.data):
-		return imageResponse(source.data, mimeGIF), nil
+		return o.imageResponse(source.data, mimeGIF), nil
 	}
 
 	src, format := decodeImage(source.data)
 	if src == nil {
 		// A type we recognize but cannot decode (AVIF, animated WebP):
 		// served unoptimized rather than failing the image.
-		return imageResponse(source.data, kind), nil
+		return o.imageResponse(source.data, kind), nil
 	}
 
 	if req.width < src.Bounds().Dx() {
@@ -473,7 +482,7 @@ func (o *optimizer) optimize(source *sourceImage, req *imageRequest) (events.API
 		return errResponse(http.StatusInternalServerError, "could not encode image"), nil
 	}
 
-	return imageResponse(body, contentType), nil
+	return o.imageResponse(body, contentType), nil
 }
 
 // decodeImage decodes data, or returns a nil image (logged) when Go has no
@@ -489,14 +498,27 @@ func decodeImage(data []byte) (img image.Image, format string) {
 	return img, format
 }
 
-// imageResponse is a 200 with an immutable cache header.
-func imageResponse(body []byte, contentType string) events.APIGatewayV2HTTPResponse {
+// imageResponse is a 200 with Next's immutable cache and image-sandboxing
+// headers (Content-Security-Policy and Content-Disposition).
+func (o *optimizer) imageResponse(body []byte, contentType string) events.APIGatewayV2HTTPResponse {
+	csp := o.cfg.ContentSecurityPolicy
+	if csp == "" {
+		csp = defaultImageCSP
+	}
+
+	disposition := o.cfg.ContentDispositionType
+	if disposition == "" {
+		disposition = defaultImageDisposition
+	}
+
 	return events.APIGatewayV2HTTPResponse{
 		StatusCode:      http.StatusOK,
 		IsBase64Encoded: true,
 		Headers: map[string]string{
 			headerContentType:  contentType,
 			headerCacheControl: cacheImmutable,
+			headerCSP:          csp,
+			headerDisposition:  disposition,
 		},
 		Body: base64.StdEncoding.EncodeToString(body),
 	}

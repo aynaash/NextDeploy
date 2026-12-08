@@ -1394,12 +1394,51 @@ func releaseClientIPSource(meta *nextcore.NextCorePayload) caddyconf.ClientIPSou
 	return caddyconf.ClientIPSourceFromConfig(&meta.Config)
 }
 
+// hostClientIPSource resolves the host-wide Caddy trusted_proxies mode across
+// every active app on the VPS: if either the shipping release or any other
+// active app on this host has app.behind_cloudflare enabled, keep Cloudflare
+// proxy trust enabled so shipping a direct app does not strip it from a
+// co-hosted Cloudflare-proxied app.
+func (ch *CommandHandler) hostClientIPSource(
+	shippingApp string, shippingSource caddyconf.ClientIPSource,
+) caddyconf.ClientIPSource {
+	if shippingSource == caddyconf.ClientIPCloudflare {
+		return caddyconf.ClientIPCloudflare
+	}
+
+	entries, err := os.ReadDir(ch.dirs().apps)
+	if err != nil {
+		return shippingSource
+	}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || name == shippingApp {
+			continue
+		}
+
+		currentLink := filepath.Join(ch.dirs().apps, name, "current")
+
+		releaseDir, evalErr := filepath.EvalSymlinks(currentLink)
+		if evalErr != nil {
+			continue
+		}
+
+		meta, metaErr := readMetadata(releaseDir)
+		if metaErr == nil && releaseClientIPSource(meta) == caddyconf.ClientIPCloudflare {
+			return caddyconf.ClientIPCloudflare
+		}
+	}
+
+	return caddyconf.ClientIPDirect
+}
+
 // routeCaddyToCandidate snapshots the app's Caddy fragment, writes one for
 // the candidate, and validates and reloads Caddy.
 func (a *releaseActivation) routeCaddyToCandidate() error {
 	caddy, ctx := a.ch.caddyManager, a.ctx
 
-	err := caddy.EnsureMainCaddyfileFor(releaseClientIPSource(ctx.Metadata))
+	err := caddy.EnsureMainCaddyfileFor(a.ch.hostClientIPSource(ctx.AppName, releaseClientIPSource(ctx.Metadata)))
 	if err != nil {
 		return fmt.Errorf("failed to update main Caddyfile: %w", err)
 	}

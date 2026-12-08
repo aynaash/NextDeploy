@@ -170,3 +170,64 @@ func TestMigrateLegacyEnvFileLine(t *testing.T) {
 		t.Fatalf("second MigrateEnvFileLine = %v, %v; want no change", changed, err)
 	}
 }
+
+// Upgrading from an older daemon leaves DOPPLER_TOKEN in <release>/.env.nextdeploy.
+// Running secrets set/unset before the next ship must carry that token into the
+// secret store instead of unlinking it and restarting doppler run without one.
+func TestSyncAppSecretsPreservesLegacyDopplerToken(t *testing.T) {
+	handler := newSecretsTestHandler(t)
+	handler.processManager = newProcessFixtureManager(t, newFakeProcessCommandRunner(nil))
+
+	releaseDir := filepath.Join(handler.dirs().apps, "shop", "releases", "r1")
+	writeCommandHandlerFile(t, filepath.Join(releaseDir, renderedEnvFileName), "DOPPLER_TOKEN=\"dp.st.legacy\"\n")
+
+	err := os.Symlink(releaseDir, filepath.Join(handler.dirs().apps, "shop", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unit := renderServiceUnit("shop", releaseDir, "/usr/local/bin/doppler run -- /usr/local/bin/node server.js", 3001, "", "")
+	unit = strings.Replace(unit, "EnvironmentFile=-\n", "EnvironmentFile=-"+filepath.Join(releaseDir, renderedEnvFileName)+"\n", 1)
+	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-shop-r1.service"), unit)
+
+	err = handler.saveSecrets("shop", map[string]string{"API_KEY": "fresh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.syncAppSecrets("shop")
+	if err != nil {
+		t.Fatalf("syncAppSecrets: %v", err)
+	}
+
+	got := readSecretsTestFile(t, handler.renderedEnvPath("shop", "r1"))
+	if !strings.Contains(got, `DOPPLER_TOKEN="dp.st.legacy"`) || !strings.Contains(got, `API_KEY="fresh"`) {
+		t.Fatalf("rendered env lost legacy DOPPLER_TOKEN or secret:\n%s", got)
+	}
+
+	_, err = os.Lstat(filepath.Join(releaseDir, renderedEnvFileName))
+	if !os.IsNotExist(err) {
+		t.Errorf("legacy env file still exists after migration (%v)", err)
+	}
+}
+
+// legacyDopplerToken must never follow a symlink planted by the app user
+// inside the release directory.
+func TestLegacyDopplerTokenIgnoresSymlink(t *testing.T) {
+	releaseDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	writeCommandHandlerFile(t, outside, "DOPPLER_TOKEN=\"stolen\"\n")
+
+	err := os.Symlink(outside, filepath.Join(releaseDir, renderedEnvFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := legacyDopplerToken(releaseDir); got != "" {
+		t.Fatalf("legacyDopplerToken followed symlink and read %q", got)
+	}
+
+	if got := legacyDopplerToken(filepath.Join(releaseDir, "missing")); got != "" {
+		t.Fatalf("missing releaseDir = %q, want empty", got)
+	}
+}

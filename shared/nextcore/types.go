@@ -196,18 +196,20 @@ type ExperimentalConfig struct {
 }
 
 type ImageConfig struct {
-	Domains               []string             `json:"domains,omitempty"`
-	Formats               []string             `json:"formats,omitempty"`
-	DeviceSizes           []int                `json:"deviceSizes,omitempty"`
-	ImageSizes            []int                `json:"imageSizes,omitempty"`
-	Qualities             []int                `json:"qualities,omitempty"`
-	Path                  string               `json:"path,omitempty"`
-	Loader                string               `json:"loader,omitempty"`
-	LoaderFile            string               `json:"loaderFile,omitempty"`
-	MinimumCacheTTL       int                  `json:"minimumCacheTTL,omitempty"`
-	Unoptimized           bool                 `json:"unoptimized,omitempty"`
-	ContentSecurityPolicy string               `json:"contentSecurityPolicy,omitempty"`
-	RemotePatterns        []ImageRemotePattern `json:"remotePatterns,omitempty"`
+	Domains                []string             `json:"domains,omitempty"`
+	Formats                []string             `json:"formats,omitempty"`
+	DeviceSizes            []int                `json:"deviceSizes,omitempty"`
+	ImageSizes             []int                `json:"imageSizes,omitempty"`
+	Qualities              []int                `json:"qualities,omitempty"`
+	Path                   string               `json:"path,omitempty"`
+	Loader                 string               `json:"loader,omitempty"`
+	LoaderFile             string               `json:"loaderFile,omitempty"`
+	MinimumCacheTTL        int                  `json:"minimumCacheTTL,omitempty"`
+	Unoptimized            bool                 `json:"unoptimized,omitempty"`
+	DangerouslyAllowSVG    bool                 `json:"dangerouslyAllowSVG,omitempty"`
+	ContentSecurityPolicy  string               `json:"contentSecurityPolicy,omitempty"`
+	ContentDispositionType string               `json:"contentDispositionType,omitempty"`
+	RemotePatterns         []ImageRemotePattern `json:"remotePatterns,omitempty"`
 	// LocalPatterns is images.localPatterns. LocalPatternsConfigured tells
 	// an absent list (Next's version default applies) from a declared one.
 	LocalPatterns           []ImageLocalPattern `json:"localPatterns,omitempty"`

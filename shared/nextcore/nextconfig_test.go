@@ -306,23 +306,26 @@ func TestParseImageConfigFields(t *testing.T) {
 	obj := decodeNextConfigJSON(t, `{
 		"domains": ["a.com"], "formats": ["image/avif"], "deviceSizes": [640, 750],
 		"imageSizes": [16], "path": "/_next/image", "loader": "custom", "loaderFile": "./l.js",
-		"minimumCacheTTL": 60, "unoptimized": true, "contentSecurityPolicy": "default-src 'self'"
+		"minimumCacheTTL": 60, "unoptimized": true, "dangerouslyAllowSVG": true,
+		"contentSecurityPolicy": "default-src 'self'", "contentDispositionType": "inline"
 	}`)
 
 	got := parseImageConfig(obj)
 	want := &ImageConfig{
-		Domains:               []string{"a.com"},
-		Formats:               []string{"image/avif"},
-		DeviceSizes:           []int{640, 750},
-		ImageSizes:            []int{16},
-		Qualities:             nil,
-		Path:                  "/_next/image",
-		Loader:                "custom",
-		LoaderFile:            "./l.js",
-		MinimumCacheTTL:       60,
-		Unoptimized:           true,
-		ContentSecurityPolicy: "default-src 'self'",
-		RemotePatterns:        nil,
+		Domains:                []string{"a.com"},
+		Formats:                []string{"image/avif"},
+		DeviceSizes:            []int{640, 750},
+		ImageSizes:             []int{16},
+		Qualities:              nil,
+		Path:                   "/_next/image",
+		Loader:                 "custom",
+		LoaderFile:             "./l.js",
+		MinimumCacheTTL:        60,
+		Unoptimized:            true,
+		DangerouslyAllowSVG:    true,
+		ContentSecurityPolicy:  "default-src 'self'",
+		ContentDispositionType: "inline",
+		RemotePatterns:         nil,
 		// No localPatterns key: Next's version default applies at runtime.
 		LocalPatterns:           nil,
 		LocalPatternsConfigured: false,
