@@ -27,7 +27,21 @@
           ]
         },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "deletion_protection": { "type": "boolean" }
+        "deletion_protection": { "type": "boolean" },
+        "behind_cloudflare": {
+          "type": "boolean",
+          "default": false,
+          "description": "VPS: the domain is proxied by Cloudflare (orange cloud). Caddy then takes the visitor IP from CF-Connecting-IP on requests from Cloudflare's ranges. Off: no proxy header is trusted."
+        },
+        "hsts": {
+          "type": "object",
+          "description": "VPS: opt-in Strict-Transport-Security flags. max-age=31536000 is always sent; an HSTS header the app sets itself wins.",
+          "additionalProperties": false,
+          "properties": {
+            "include_subdomains": { "type": "boolean", "default": false },
+            "preload": { "type": "boolean", "default": false, "description": "Adds preload and includeSubDomains." }
+          }
+        }
       }
     },
     "serverless": {

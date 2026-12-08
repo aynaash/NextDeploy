@@ -1,6 +1,7 @@
 package caddy
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,7 @@ func generate(t *testing.T, mode string) string {
 
 	spec := standaloneSpec("example.com")
 	spec.OutputMode = mode
+	spec.AppDir = releaseDir(t, plainBuild())
 
 	return GenerateCaddyfile(spec)
 }
@@ -26,6 +28,8 @@ func standaloneSpec(domain string) *SiteSpec {
 		Features:    nil,
 		Port:        3000,
 		SidecarPort: 0,
+		DistDir:     "",
+		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 	}
 }
 
@@ -52,7 +56,7 @@ func TestPublicAssetsAreServedByCaddyNotProxied(t *testing.T) {
 	// Every file under public/ used to wake the Node process for a static read.
 	got := generate(t, "standalone")
 
-	if !strings.Contains(got, "root * "+testAppDir+"/public") {
+	if !strings.Contains(got, "/releases/7/public\n") {
 		t.Errorf("public/ is not rooted at the release dir:\n%s", got)
 	}
 
@@ -61,28 +65,30 @@ func TestPublicAssetsAreServedByCaddyNotProxied(t *testing.T) {
 	}
 	// The proxy must still be present and unconditional — it is the fallthrough
 	// for everything that is not a real file.
-	if !strings.Contains(got, "reverse_proxy localhost:3000") {
+	if !strings.Contains(got, "reverse_proxy 127.0.0.1:3000") {
 		t.Errorf("reverse_proxy missing:\n%s", got)
 	}
 }
 
 func TestReleaseScopedCaddyRootsStayPinnedToCandidateRelease(t *testing.T) {
-	releaseDir := "/opt/nextdeploy/apps/demo/releases/123-release"
+	release := releaseDir(t, plainBuild())
 
 	got := GenerateCaddyfile(&SiteSpec{
 		Domain:      "example.com",
 		OutputMode:  "standalone",
-		AppDir:      releaseDir,
+		AppDir:      release,
 		ExportDir:   "out",
 		Features:    nil,
 		Port:        3000,
 		SidecarPort: 4000,
+		DistDir:     "",
+		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 	})
-	if !strings.Contains(got, "root * "+releaseDir+"/public") {
+	if !strings.Contains(got, "root * "+release+"/public") {
 		t.Errorf("public assets are not pinned to the release:\n%s", got)
 	}
 
-	if !strings.Contains(got, "root * /opt/nextdeploy/apps/demo/shared_static") {
+	if !strings.Contains(got, "root * "+filepath.Join(filepath.Dir(filepath.Dir(release)), "shared_static")) {
 		t.Errorf("shared static root is not app-scoped:\n%s", got)
 	}
 }
@@ -123,7 +129,7 @@ func TestPublicHandlerIsWrappedInRoute(t *testing.T) {
 
 	fsIdx := strings.Index(got, "file_server @publicAsset")
 
-	rpIdx := strings.Index(got, "reverse_proxy localhost:")
+	rpIdx := strings.Index(got, "reverse_proxy 127.0.0.1:")
 	if routeIdx >= fsIdx || fsIdx >= rpIdx {
 		t.Errorf("expected route{ file_server @publicAsset ... reverse_proxy }, got:\n%s", got)
 	}
@@ -158,7 +164,7 @@ func TestHashedStaticAssetsStayImmutableAndShared(t *testing.T) {
 		t.Errorf("hashed asset handler missing:\n%s", got)
 	}
 
-	if !strings.Contains(got, "root * /opt/nextdeploy/apps/demo/shared_static") {
+	if !strings.Contains(got, "/apps/demo/shared_static\n") {
 		t.Errorf("hashed assets are not served from shared_static:\n%s", got)
 	}
 
@@ -176,9 +182,11 @@ func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
 		Features:    nil,
 		Port:        3000,
 		SidecarPort: 4000,
+		DistDir:     "",
+		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 	})
 
-	if !strings.Contains(got, "reverse_proxy localhost:4000 localhost:3000") {
+	if !strings.Contains(got, "reverse_proxy 127.0.0.1:4000 127.0.0.1:3000") {
 		t.Errorf("sidecar and Node upstreams missing:\n%s", got)
 	}
 
@@ -199,9 +207,11 @@ func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
 		Features:    nil,
 		Port:        3000,
 		SidecarPort: 0,
+		DistDir:     "",
+		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 	})
 
-	if strings.Contains(got, "lb_policy first") || !strings.Contains(got, "reverse_proxy localhost:3000") {
+	if strings.Contains(got, "lb_policy first") || !strings.Contains(got, "reverse_proxy 127.0.0.1:3000") {
 		t.Errorf("zero sidecar port should retain the Node-only upstream:\n%s", got)
 	}
 }
@@ -216,6 +226,8 @@ func TestExportModeIsUnaffected(t *testing.T) {
 		Features:    nil,
 		Port:        3000,
 		SidecarPort: 4000,
+		DistDir:     "",
+		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 	})
 
 	if strings.Contains(got, "reverse_proxy") {

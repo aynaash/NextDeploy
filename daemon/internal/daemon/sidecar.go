@@ -72,6 +72,11 @@ func sidecarDefaultDeviceSizes() []int {
 }
 
 type cachedEntry struct {
+	// status and header are what next start answers the HTML with: the
+	// route's .meta status (0 means 200) and headers, next.config headers()
+	// and Next's Cache-Control for the route.
+	status      int
+	header      http.Header
 	htmlPath    string
 	rscPath     string
 	htmlBody    []byte
@@ -94,7 +99,10 @@ type SidecarHandler struct {
 	imageCacheDir string
 	basePath      string
 
-	meta          *nextcore.NextCorePayload
+	meta *nextcore.NextCorePayload
+	// imageConfig is the images config the optimizer enforces; see
+	// sidecarImageConfig.
+	imageConfig   *nextcore.ImageConfig
 	routes        map[string]*cachedEntry
 	hasMiddleware bool
 
@@ -178,6 +186,7 @@ func NewSidecarHandler(
 	}
 
 	handler := newSidecarHandlerState(releaseDir, resolvedDist, sharedStatic, imageCacheDir, nodeOrigin, meta)
+	handler.applyImageConfig(sidecarImageConfig(meta, resolvedDist))
 	handler.nodeTransport, handler.nodeProxy = newSidecarNodeProxy(nodeOrigin, handler.logf)
 	handler.imageTransport, handler.imageClient = newSidecarImageClient(handler.remoteImageAllowed)
 
@@ -265,6 +274,7 @@ func newSidecarHandlerState(
 		imageCacheDir:  imageCacheDir,
 		basePath:       strings.TrimSuffix(meta.BasePath, "/"),
 		meta:           meta,
+		imageConfig:    meta.ImageConfig,
 		routes:         make(map[string]*cachedEntry),
 		hasMiddleware:  sidecarHasMiddleware(meta),
 		imageSem:       make(chan struct{}, memoryAwareImageWorkers(sidecarImageWorkers(meta))),
@@ -367,27 +377,11 @@ func sidecarImageWorkers(meta *nextcore.NextCorePayload) int {
 	return sidecarDefaultImageWorkers
 }
 
-// sidecarDeviceSizes is the set of widths the image optimizer accepts:
-// deviceSizes plus imageSizes from next.config, or Next.js's defaults.
+// sidecarDeviceSizes is the set of widths the image optimizer accepts for
+// the metadata's next.config: deviceSizes plus imageSizes, each defaulting
+// to Next's list when it is not configured.
 func sidecarDeviceSizes(meta *nextcore.NextCorePayload) map[int]struct{} {
-	deviceSizes := make(map[int]struct{})
-
-	if meta.ImageConfig != nil {
-		sizes := append(append([]int(nil), meta.ImageConfig.DeviceSizes...), meta.ImageConfig.ImageSizes...)
-		for _, size := range sizes {
-			if size > 0 {
-				deviceSizes[size] = struct{}{}
-			}
-		}
-	}
-
-	if len(deviceSizes) == 0 {
-		for _, size := range sidecarDefaultDeviceSizes() {
-			deviceSizes[size] = struct{}{}
-		}
-	}
-
-	return deviceSizes
+	return imageWidthsFor(meta.ImageConfig)
 }
 
 // newSidecarNodeProxy builds the pooled transport and reverse proxy to the
@@ -584,7 +578,7 @@ func (s *SidecarHandler) tryServePrerendered(
 	route, kind := class.prerenderLookup()
 
 	entry, ok := s.routes[route]
-	if !ok || class.hasQuery {
+	if !ok || class.hasQuery || !s.canonicalPrerenderPath(class.path) {
 		return false
 	}
 
@@ -597,9 +591,11 @@ func (s *SidecarHandler) indexPrerenderedRoutes() {
 		isrTTLs[detail.Path] = detail.Revalidate
 	}
 
+	rules := loadPrerenderRules(s.distDir)
+
 	for route := range s.meta.RouteInfo.SSGRoutes {
 		entry := s.loadRouteFiles(route, 0)
-		if entry != nil {
+		if entry != nil && s.applyPrerenderRules(rules, route, entry) {
 			s.routes[route] = entry
 		}
 	}
@@ -611,10 +607,41 @@ func (s *SidecarHandler) indexPrerenderedRoutes() {
 		}
 
 		entry := s.loadRouteFiles(route, time.Duration(ttl)*time.Second)
-		if entry != nil {
+		if entry != nil && s.applyPrerenderRules(rules, route, entry) {
 			s.routes[route] = entry
 		}
 	}
+}
+
+// applyPrerenderRules adds next.config headers and Next's Cache-Control to
+// entry, reporting false when a next.config rule needs Node to evaluate.
+func (s *SidecarHandler) applyPrerenderRules(rules *prerenderRules, route string, entry *cachedEntry) bool {
+	requestPath := s.basePath + route
+	if s.basePath != "" && route == "/" {
+		requestPath = s.basePath
+	}
+
+	configHeaders, ok := rules.headersFor(requestPath)
+	if !ok {
+		s.logf("[gosidecar] %s has next.config rules only Node.js can evaluate; not caching it", route)
+
+		return false
+	}
+
+	merged := make(http.Header, len(configHeaders)+len(entry.header)+1)
+	for key, values := range configHeaders {
+		merged[key] = append([]string(nil), values...)
+	}
+
+	for key, values := range entry.header {
+		merged[key] = append([]string(nil), values...)
+	}
+
+	// Next overwrites a next.config Cache-Control on pages with its own.
+	merged.Set("Cache-Control", prerenderCacheControl(int(entry.revalidate/time.Second), rules.expire[route]))
+	entry.header = merged
+
+	return true
 }
 
 func (s *SidecarHandler) loadRouteFiles(route string, revalidate time.Duration) *cachedEntry {
@@ -633,7 +660,16 @@ func (s *SidecarHandler) loadRouteFiles(route string, revalidate time.Duration) 
 			continue
 		}
 
+		meta, metaErr := readPrerenderMeta(root, relative)
+		if metaErr != nil {
+			s.logf("[gosidecar] ignoring prerender route %q with unreadable .meta: %v", route, metaErr)
+
+			return nil
+		}
+
 		entry := newCachedEntry(html, revalidate)
+		entry.status = meta.Status
+		entry.header = meta.header()
 
 		rsc, rscErr := readWithinRoot(root, relative+".rsc")
 		if rscErr == nil {
@@ -653,6 +689,8 @@ func (s *SidecarHandler) loadRouteFiles(route string, revalidate time.Duration) 
 // newCachedEntry builds a prerender table entry from its HTML file.
 func newCachedEntry(html prerenderFile, revalidate time.Duration) *cachedEntry {
 	return &cachedEntry{
+		status:      0,
+		header:      http.Header{},
 		htmlPath:    html.path,
 		rscPath:     "",
 		htmlBody:    html.body,
@@ -733,7 +771,10 @@ func readWithinRoot(root, relative string) (prerenderFile, error) {
 		return file, fmt.Errorf("stat prerender file %s: %w", relative, err)
 	}
 
-	if !info.Mode().IsRegular() {
+	// The release tree is writable by the app user and this daemon runs as
+	// root: os.Root keeps a symlink from leaving root, and the leaf must not
+	// be a symlink at all (nor be swapped between the open and this check).
+	if !regularLeafWithinRoot(rootHandle, relative, info) {
 		return file, errSidecarPrerenderNotRegular
 	}
 
@@ -747,6 +788,15 @@ func readWithinRoot(root, relative string) (prerenderFile, error) {
 	}
 
 	return prerenderFile{path: filepath.Join(root, relative), body: body, modTime: info.ModTime()}, nil
+}
+
+// regularLeafWithinRoot reports whether opened (the Stat of the handle
+// opened at relative) is a regular file and relative's leaf is that same
+// file rather than a symlink to it.
+func regularLeafWithinRoot(root *os.Root, relative string, opened os.FileInfo) bool {
+	linkInfo, err := root.Lstat(relative)
+
+	return err == nil && opened.Mode().IsRegular() && linkInfo.Mode().IsRegular() && os.SameFile(opened, linkInfo)
 }
 
 // closeSidecarReadOnly closes a handle that was only read. A close error

@@ -37,6 +37,22 @@ type SafeConfig struct {
 	Port        int    `json:"port"`
 	Environment string `json:"environment"`
 	TargetType  string `json:"target_type"`
+	// HSTS and BehindCloudflare carry app.hsts and app.behind_cloudflare to
+	// the daemon, which renders them into Caddy.
+	HSTS             *HSTSConfig `json:"hsts,omitempty"`
+	BehindCloudflare bool        `json:"behind_cloudflare,omitempty"`
+}
+
+// HSTSConfig is app.hsts: the opt-in parts of the Strict-Transport-Security
+// header Caddy adds on a VPS. max-age=31536000 is always sent.
+type HSTSConfig struct {
+	// IncludeSubdomains adds includeSubDomains, so browsers refuse plain HTTP
+	// on every subdomain too.
+	IncludeSubdomains bool `json:"include_subdomains,omitempty" yaml:"include_subdomains,omitempty"`
+	// Preload adds preload (and includeSubDomains, which the preload list
+	// requires). Submit the domain at hstspreload.org yourself; leaving the
+	// list again takes months.
+	Preload bool `json:"preload,omitempty" yaml:"preload,omitempty"`
 }
 
 type ServerlessConfig struct {
@@ -689,6 +705,12 @@ type AppConfig struct {
 	// bucket / app data) unless explicitly overridden with --force. Off by
 	// default; set true for production apps.
 	DeletionProtection bool `yaml:"deletion_protection,omitempty"`
+	// HSTS opts into includeSubDomains / preload on a VPS (Caddy).
+	HSTS *HSTSConfig `yaml:"hsts,omitempty"`
+	// BehindCloudflare says the domain is proxied by Cloudflare (orange
+	// cloud). Caddy then trusts CF-Connecting-IP from Cloudflare's ranges as
+	// the visitor IP; otherwise no proxy header is trusted.
+	BehindCloudflare bool `yaml:"behind_cloudflare,omitempty"`
 }
 
 type GoSidecarConfig struct {

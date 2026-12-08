@@ -40,8 +40,10 @@ const (
 var errUnknownOutputMode = errors.New("unknown output mode")
 
 // systemdServiceUnitTemplate is the systemd unit for one release. Its
-// arguments are, in order: app name, project dir, ExecStart, port, project
-// dir (env file), resource block, project dir (ReadWritePaths).
+// arguments are, in order: app name, project dir, ExecStart, port, env file,
+// resource block, project dir (ReadWritePaths). Node listens on loopback only
+// (HOSTNAME for standalone server.js, --hostname for next start); Caddy and the
+// sidecar reach it on 127.0.0.1.
 const systemdServiceUnitTemplate = `[Unit]
 Description=NextDeploy Next.js Application (%s)
 After=network.target
@@ -65,7 +67,8 @@ FinalKillSignal=SIGKILL
 OOMPolicy=stop
 Environment=NODE_ENV=production
 Environment=PORT=%d
-EnvironmentFile=-%s/.env.nextdeploy
+Environment=HOSTNAME=127.0.0.1
+EnvironmentFile=-%s
 %s
 # Security Sandboxing
 ProtectSystem=strict
@@ -118,7 +121,10 @@ func runExecProcessCommand(ctx context.Context, name string, args ...string) ([]
 // ProcessManager writes, starts, stops and removes the systemd units that run
 // each release's Node.js server.
 type ProcessManager struct {
-	systemdDir  string
+	systemdDir string
+	// envDir is the secret store's rendered/ dir holding each release's
+	// EnvironmentFile=. Empty means defaultSecretsDir/rendered.
+	envDir      string
 	serviceName string
 	// runner executes systemctl and kill; nil means os/exec.
 	runner processCommandFunc
@@ -130,6 +136,7 @@ type ProcessManager struct {
 func NewProcessManager() *ProcessManager {
 	return &ProcessManager{
 		systemdDir:       "/etc/systemd/system/",
+		envDir:           "",
 		serviceName:      "nextdeploy.service",
 		runner:           runExecProcessCommand,
 		skipReloadSettle: false,
@@ -168,7 +175,8 @@ func (pm *ProcessManager) GenerateServiceFile(
 		return "", false, fmt.Errorf("invalid resource limits for %s: %w", appName, err)
 	}
 
-	serviceContent := renderServiceUnit(appName, projectDir, execStart, port, renderResourceLimits(limits))
+	envFile := renderedEnvPathIn(filepath.Dir(pm.renderedEnvDir()), appName, releaseID)
+	serviceContent := renderServiceUnit(appName, projectDir, execStart, port, envFile, renderResourceLimits(limits))
 
 	err = writeServiceUnit(servicePath, serviceContent)
 	if err != nil {
@@ -317,6 +325,46 @@ func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 	return services, nil
 }
 
+// environmentFilePrefix starts the unit line that names the env file.
+const environmentFilePrefix = "EnvironmentFile=-"
+
+// MigrateEnvFileLine points an existing unit's EnvironmentFile= at envFile.
+// Units written before the env file moved to the secret store read
+// <release>/.env.nextdeploy, a path the app user can write. It reports
+// whether the unit changed; the caller reloads systemd when it did.
+func (pm *ProcessManager) MigrateEnvFileLine(serviceName, envFile string) (bool, error) {
+	unitPath := filepath.Join(pm.systemdDir, serviceName)
+
+	data, err := os.ReadFile(filepath.Clean(unitPath))
+	if err != nil {
+		return false, fmt.Errorf("read unit %s: %w", unitPath, err)
+	}
+
+	want := environmentFilePrefix + envFile
+	lines := strings.Split(string(data), "\n")
+	changed := false
+
+	for i, line := range lines {
+		if strings.HasPrefix(line, environmentFilePrefix) && line != want {
+			lines[i] = want
+			changed = true
+		}
+	}
+
+	if !changed {
+		return false, nil
+	}
+
+	err = writeServiceUnit(unitPath, strings.Join(lines, "\n"))
+	if err != nil {
+		return false, err
+	}
+
+	log.Printf("[process] Moved %s's EnvironmentFile= to %s", serviceName, envFile)
+
+	return true, nil
+}
+
 // runCommand runs one external command through the configured runner, or
 // os/exec when none is set (e.g. a zero-value manager in tests).
 func (pm *ProcessManager) runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -353,9 +401,18 @@ func (pm *ProcessManager) forceKill(ctx context.Context, pidStr string) {
 }
 
 // renderServiceUnit fills in the systemd unit template.
-func renderServiceUnit(appName, projectDir, execStart string, port int, resourceBlock string) string {
+func renderServiceUnit(appName, projectDir, execStart string, port int, envFile, resourceBlock string) string {
 	return fmt.Sprintf(systemdServiceUnitTemplate,
-		appName, projectDir, execStart, port, projectDir, resourceBlock, projectDir)
+		appName, projectDir, execStart, port, envFile, resourceBlock, projectDir)
+}
+
+// renderedEnvDir is the secret store's rendered/ directory.
+func (pm *ProcessManager) renderedEnvDir() string {
+	if pm.envDir == "" {
+		return filepath.Join(defaultSecretsDir, renderedEnvDirName)
+	}
+
+	return pm.envDir
 }
 
 // writeServiceUnit writes a unit file, creating the unit directory if needed,
@@ -369,7 +426,8 @@ func writeServiceUnit(servicePath, serviceContent string) error {
 		return fmt.Errorf("failed to create systemd dir: %w", err)
 	}
 
-	// #nosec G306 -- systemd reads unit files as root; 0644 is the convention.
+	// #nosec G306 G703 -- systemd reads unit files as root; 0644 is the
+	// convention. servicePath is systemdDir plus a unit name the daemon built.
 	err = os.WriteFile(servicePath, []byte(serviceContent), systemdUnitFilePerm)
 	if err != nil {
 		return fmt.Errorf("failed to write systemd service file %s: %w", servicePath, err)
@@ -422,7 +480,7 @@ func resolveExecStart(outputMode, packageManager, dopplerToken string) (string, 
 	case processOutputModeStandalone:
 		cmd = resolveBinary("node") + " server.js"
 	case processOutputModeDefault:
-		cmd = fmt.Sprintf("%s %s", packageManagerStartBinary(packageManager), "start")
+		cmd = packageManagerStartCommand(packageManager)
 	case processOutputModeExport:
 		return "", nil
 	default:
@@ -434,6 +492,28 @@ func resolveExecStart(outputMode, packageManager, dopplerToken string) (string, 
 	}
 
 	return cmd, nil
+}
+
+// loopbackHost is the only interface Node listens on. Caddy and the sidecar
+// proxy to it; nothing else on the network may reach the app directly and
+// skip Caddy's headers and limits.
+const loopbackHost = "127.0.0.1"
+
+// packageManagerStartCommand runs the app's `start` script with
+// `--hostname 127.0.0.1` appended, so `next start` binds loopback instead of
+// its 0.0.0.0 default (next start ignores HOSTNAME; only standalone
+// server.js reads it). npm needs "--" to pass the flag to the script; yarn
+// and pnpm pass trailing flags through as-is and would hand a literal "--"
+// to next, which then reads "--hostname" as a directory.
+func packageManagerStartCommand(packageManager string) string {
+	binary := packageManagerStartBinary(packageManager)
+
+	switch packageManager {
+	case processPackageManagerYarn, processPackageManagerPNPM:
+		return binary + " start --hostname " + loopbackHost
+	default:
+		return binary + " start -- --hostname " + loopbackHost
+	}
 }
 
 // packageManagerStartBinary is the binary whose `start` script runs the app.

@@ -96,6 +96,9 @@ func TestMetadataAlwaysEmitsConfig(t *testing.T) {
 		Port:        3000,
 		Environment: "production",
 		TargetType:  "vps",
+		HSTS:        nil,
+		// zero values are omitted from the wire format (omitempty).
+		BehindCloudflare: false,
 	}
 
 	err = createBuildLock(&payload, "hash")

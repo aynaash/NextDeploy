@@ -1,6 +1,9 @@
 package caddy
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // CloudflareProxyRanges returns Cloudflare's published edge ranges
 // (https://www.cloudflare.com/ips/). They change rarely; when they do, update
@@ -21,18 +24,50 @@ func CloudflareProxyRanges() []string {
 }
 
 // GlobalOptionsMarker identifies a main Caddyfile whose global block already
-// carries the real-client-IP settings.
+// carries the real-client-IP settings. Both generated blocks contain it (the
+// untrusted one as a comment), so prepare's seeded check holds either way.
 const GlobalOptionsMarker = "client_ip_headers CF-Connecting-IP"
 
-// GlobalOptions is the canonical global options block for /etc/caddy/Caddyfile.
-//
-// trusted_proxies + client_ip_headers make Caddy resolve the REAL visitor IP
-// when a domain is proxied through Cloudflare (orange cloud). Without them
-// client_ip is a Cloudflare edge address: country stats are wrong and the
-// fail2ban jail bans Cloudflare itself, locking out real users. Only requests
-// that actually arrive from a Cloudflare range may set the header, so a
-// direct-to-origin client cannot spoof its IP.
+// legacyGlobal is the global block written before v1.3.0.
+const legacyGlobal = "{\n\torder coraza_waf first\n}\n"
+
+// v130Global matches the block v1.3.0 wrote, whatever range list it carried.
+// It trusted X-Forwarded-For from any Cloudflare address, and anyone can run
+// a Cloudflare Worker that sets that header to any IP.
+var v130GlobalRe = regexp.MustCompile(`\{\n\torder coraza_waf first\n\tservers \{\n` +
+	`\t\ttrusted_proxies static [0-9a-fA-F:./ ]+\n\t\tclient_ip_headers CF-Connecting-IP X-Forwarded-For\n\t\}\n\}\n`)
+
+// ClientIPSource says where Caddy takes the visitor IP from.
+type ClientIPSource int
+
+const (
+	// ClientIPDirect trusts no proxy: client_ip is the connecting address.
+	ClientIPDirect ClientIPSource = iota
+	// ClientIPCloudflare trusts CF-Connecting-IP on requests from
+	// Cloudflare's ranges (app.behind_cloudflare).
+	ClientIPCloudflare
+)
+
+// GlobalOptions is the global options block for /etc/caddy/Caddyfile on a
+// server with no app behind Cloudflare: no proxy is trusted, so client_ip is
+// the connecting address.
 func GlobalOptions() string {
+	return GlobalOptionsFor(ClientIPDirect)
+}
+
+// GlobalOptionsFor is the canonical global options block. With
+// ClientIPCloudflare (app.behind_cloudflare in nextdeploy.yml), Caddy takes the
+// visitor IP from CF-Connecting-IP on requests that arrive from a Cloudflare
+// range — without it, client_ip behind the orange cloud is a Cloudflare edge,
+// country stats are wrong and fail2ban bans Cloudflare itself. Cloudflare
+// overwrites CF-Connecting-IP on every request, Worker subrequests included,
+// so it cannot be spoofed; X-Forwarded-For is never trusted.
+func GlobalOptionsFor(source ClientIPSource) string {
+	if source != ClientIPCloudflare {
+		return "{\n\torder coraza_waf first\n\t# " + GlobalOptionsMarker +
+			"  (off: set app.behind_cloudflare: true when the domain is proxied by Cloudflare)\n}\n"
+	}
+
 	var builder strings.Builder
 
 	builder.WriteString("{\n\torder coraza_waf first\n\tservers {\n\t\ttrusted_proxies static")
@@ -42,25 +77,49 @@ func GlobalOptions() string {
 		builder.WriteString(cidr)
 	}
 
-	builder.WriteString("\n\t\t" + GlobalOptionsMarker + " X-Forwarded-For\n\t}\n}\n")
+	builder.WriteString("\n\t\t" + GlobalOptionsMarker + "\n\t}\n}\n")
 
 	return builder.String()
 }
 
-// UpgradeGlobalOptions rewrites the legacy NextDeploy global block
-// ("{\n\torder coraza_waf first\n}") to GlobalOptions(). Content that already
-// has the marker, or a hand-edited global block it doesn't recognize, is
+// UpgradeGlobalOptions rewrites an outdated NextDeploy global block without
+// changing whether Cloudflare is trusted: the pre-1.3.0 block becomes the
+// untrusted one, and the v1.3.0 block keeps its Cloudflare trust but loses
+// X-Forwarded-For. Anything else (a current block, or a hand-edited one) is
 // returned unchanged with ok=false so an operator's customisation is never
 // clobbered.
 func UpgradeGlobalOptions(content string) (string, bool) {
-	if strings.Contains(content, GlobalOptionsMarker) {
+	if loc := v130GlobalRe.FindStringIndex(content); loc != nil {
+		return content[:loc[0]] + GlobalOptionsFor(ClientIPCloudflare) + content[loc[1]:], true
+	}
+
+	if strings.Contains(content, GlobalOptionsMarker) || !strings.Contains(content, legacyGlobal) {
 		return content, false
 	}
 
-	const legacy = "{\n\torder coraza_waf first\n}\n"
-	if !strings.Contains(content, legacy) {
-		return content, false
+	return strings.Replace(content, legacyGlobal, GlobalOptionsFor(ClientIPDirect), 1), true
+}
+
+// ConvergeGlobalOptions rewrites any NextDeploy-generated global block
+// (pre-1.3.0, v1.3.0, or either current one) to GlobalOptionsFor(source),
+// so turning app.behind_cloudflare on or off takes effect on the next ship.
+// A hand-edited block is left alone (changed=false).
+func ConvergeGlobalOptions(content string, source ClientIPSource) (string, bool) {
+	want := GlobalOptionsFor(source)
+
+	for _, known := range []string{GlobalOptionsFor(ClientIPDirect), GlobalOptionsFor(ClientIPCloudflare), legacyGlobal} {
+		if known == want {
+			continue
+		}
+
+		if before, after, found := strings.Cut(content, known); found {
+			return before + want + after, true
+		}
 	}
 
-	return strings.Replace(content, legacy, GlobalOptions(), 1), true
+	if loc := v130GlobalRe.FindStringIndex(content); loc != nil {
+		return content[:loc[0]] + want + content[loc[1]:], true
+	}
+
+	return content, false
 }

@@ -67,6 +67,7 @@ func newProcessFixtureManager(t *testing.T, runner *fakeProcessCommandRunner) *P
 
 	return &ProcessManager{
 		systemdDir:       t.TempDir(),
+		envDir:           "",
 		serviceName:      "nextdeploy.service",
 		runner:           runner.CombinedOutput,
 		skipReloadSettle: true,
@@ -133,7 +134,7 @@ func TestResolveExecStartUsesNodeForBunManagedProjects(t *testing.T) {
 		{
 			name:       "default output uses npm start",
 			outputMode: "default",
-			want:       resolveBinary("npm") + " start",
+			want:       resolveBinary("npm") + " start -- --hostname 127.0.0.1",
 		},
 		{
 			name:       "standalone output uses node",
@@ -171,15 +172,15 @@ func TestResolveExecStartModesAndPackageManagers(t *testing.T) {
 	}{
 		{
 			name: "yarn", outputMode: "default", packageManager: "yarn", dopplerToken: "",
-			want: resolveBinary("yarn") + " start", wantErr: nil,
+			want: resolveBinary("yarn") + " start --hostname 127.0.0.1", wantErr: nil,
 		},
 		{
 			name: "pnpm", outputMode: "default", packageManager: "pnpm", dopplerToken: "",
-			want: resolveBinary("pnpm") + " start", wantErr: nil,
+			want: resolveBinary("pnpm") + " start --hostname 127.0.0.1", wantErr: nil,
 		},
 		{
 			name: "npm", outputMode: "default", packageManager: "npm", dopplerToken: "",
-			want: resolveBinary("npm") + " start", wantErr: nil,
+			want: resolveBinary("npm") + " start -- --hostname 127.0.0.1", wantErr: nil,
 		},
 		{
 			name: "export needs no server", outputMode: "export", packageManager: "npm", dopplerToken: "",
@@ -271,7 +272,8 @@ FinalKillSignal=SIGKILL
 OOMPolicy=stop
 Environment=NODE_ENV=production
 Environment=PORT=3001
-EnvironmentFile=-/opt/nextdeploy/apps/shop/releases/r1/.env.nextdeploy
+Environment=HOSTNAME=127.0.0.1
+EnvironmentFile=-/opt/nextdeploy/secrets/rendered/shop/r1.env
 
 # Security Sandboxing
 ProtectSystem=strict
@@ -291,7 +293,8 @@ ReadWritePaths=/opt/nextdeploy/apps/shop/releases/r1
 WantedBy=multi-user.target
 `
 
-	got := renderServiceUnit("shop", "/opt/nextdeploy/apps/shop/releases/r1", "/usr/local/bin/node server.js", 3001, "")
+	got := renderServiceUnit("shop", "/opt/nextdeploy/apps/shop/releases/r1", "/usr/local/bin/node server.js", 3001,
+		"/opt/nextdeploy/secrets/rendered/shop/r1.env", "")
 	if got != want {
 		t.Fatalf("unit file changed:\n%s", got)
 	}
@@ -313,7 +316,7 @@ func TestGenerateServiceFileWritesUnitAndReloads(t *testing.T) {
 	}
 
 	want := renderServiceUnit("shop", "/srv/shop", resolveBinary("node")+" server.js", 3001,
-		renderResourceLimits(newProcessFixtureLimits("", "512M", "")))
+		"/opt/nextdeploy/secrets/rendered/shop/r1.env", renderResourceLimits(newProcessFixtureLimits("", "512M", "")))
 	if string(data) != want {
 		t.Fatalf("unit file = %q, want %q", data, want)
 	}

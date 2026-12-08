@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/v2/shared"
+	caddyconf "github.com/aynaash/nextdeploy/v2/shared/caddy"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
@@ -73,6 +75,8 @@ const (
 	releaseDirMode = 0o750
 	// sharedStaticDirMode lets Caddy traverse the shared static directory.
 	sharedStaticDirMode = 0o755
+	// staticFileMode is a published static asset: public, read-only.
+	staticFileMode = 0o644
 	// portFileMode keeps port files readable by the services that need them.
 	portFileMode = 0o644
 	// candidateHealthTimeout bounds how long a new release may take to serve.
@@ -165,6 +169,9 @@ type CommandHandler struct {
 	// selfUpdate downloads a newer daemon release and replaces the running
 	// binary (updater.SelfUpdateDaemon in production). Nil skips the check.
 	selfUpdate func(version string) error
+	// serviceOwner overrides the nextdeploy account releases are given to.
+	// Nil means look it up (tests set it to the current user).
+	serviceOwner *serviceOwner
 	// restartUnit queues a systemd restart of the daemon's unit. Nil means
 	// queueDaemonUnitRestart; tests pass a fake.
 	restartUnit func(ctx context.Context) error
@@ -218,12 +225,14 @@ func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 		stateManager:   NewStateManager(defaultStatePath(os.Geteuid())),
 		auditLogger:    NewAuditLogger(auditPath),
 		rateLimiter:    NewRateLimiter(rate, burst),
-		replayGuard:    NewReplayGuard(commandReplayWindow),
-		deployLocks:    newAppLocker(),
-		paths:          paths,
-		secretsDir:     defaultSecretsDir,
-		selfUpdate:     updater.SelfUpdateDaemon,
-		restartUnit:    queueDaemonUnitRestart,
+		replayGuard: NewPersistentReplayGuard(commandReplayWindow,
+			filepath.Join(filepath.Dir(defaultStatePath(os.Geteuid())), replayNonceFileName)),
+		deployLocks:  newAppLocker(),
+		paths:        paths,
+		secretsDir:   defaultSecretsDir,
+		selfUpdate:   updater.SelfUpdateDaemon,
+		serviceOwner: nil,
+		restartUnit:  queueDaemonUnitRestart,
 	}
 }
 
@@ -245,6 +254,10 @@ func commandRateLimits(cfg *wire.DaemonConfig) (rate, burst float64) {
 
 // defaultStatePath returns where the daemon keeps state for a process running
 // as euid: a system path for root, the user's home otherwise.
+// replayNonceFileName sits next to the daemon state file and persists the
+// replay guard's seen nonces across restarts.
+const replayNonceFileName = "replay-nonces.json"
+
 func defaultStatePath(euid int) string {
 	if euid == 0 {
 		return "/var/lib/nextdeployd/state.json"
@@ -310,12 +323,7 @@ func (ch *CommandHandler) ValidateCommand(cmd wire.Command) error {
 func (ch *CommandHandler) HandleCommand(
 	cmd wire.Command, clientIdentity string, transport PeerTransport,
 ) wire.Response {
-	// 1. Rate Limiting.
-	if !ch.rateLimiter.Allow(clientIdentity) {
-		return commandHandlerFailure("rate limit exceeded")
-	}
-
-	// 2. IP allow-listing applies only to networked (TCP) peers. The Unix socket
+	// 1. IP allow-listing applies only to networked (TCP) peers. The Unix socket
 	// is already gated by filesystem permissions (root + nextdeploy group, 0660)
 	// and has no IP at all — running its identity through IsIPAllowed parsed to
 	// nil and returned false, so adding ip_whitelist to lock down TCP silently
@@ -326,10 +334,18 @@ func (ch *CommandHandler) HandleCommand(
 		}
 	}
 
-	// 3. Signature Verification.
+	// 2. Signature Verification, before rate limiting. Every unix-socket peer
+	// shares one identity and the app user can reach the socket, so charging
+	// unsigned junk to the bucket let the app lock the operator out of a signed
+	// rollback. The HMAC check is cheap; only signed commands count.
 	payload, err := commandSignaturePayload(cmd)
 	if err != nil || !VerifySignature(payload, cmd.Signature, ch.config.SecuritySecret) {
 		return commandHandlerFailure("invalid command signature")
+	}
+
+	// 3. Rate Limiting.
+	if !ch.rateLimiter.Allow(clientIdentity) {
+		return commandHandlerFailure("rate limit exceeded")
 	}
 
 	// 3b. Replay Protection: reject stale or already-seen commands. Because the
@@ -484,6 +500,7 @@ func (ch *CommandHandler) restoreSidecarRouting(
 			DistDir:     meta.DistDir,
 			ExportDir:   meta.ExportDir,
 			SidecarPort: sidecarPort,
+			HSTS:        meta.Config.HSTS,
 		})
 	}
 
@@ -1003,8 +1020,14 @@ func (ch *CommandHandler) placeShipRelease(appName, releaseID, tmpDir string) (s
 		return "", fmt.Errorf("failed to create releases dir: %w", err)
 	}
 
-	// Ensure the app directory is owned by nextdeploy.
-	ensureDirPermissions(filepath.Join(ch.dirs().apps, appName))
+	// The app dir and releases dir belong to root (group nextdeploy): the app
+	// may read its releases but never rename or replace them.
+	owner := ch.releaseOwner()
+
+	err = secureAppDirs(filepath.Join(ch.dirs().apps, appName), owner)
+	if err != nil {
+		return "", err
+	}
 
 	log.Printf("[ship] Moving %s -> %s", tmpDir, releaseDir)
 
@@ -1013,8 +1036,9 @@ func (ch *CommandHandler) placeShipRelease(appName, releaseID, tmpDir string) (s
 		return "", err
 	}
 
-	// Fix permissions and ownership for the release directory.
-	ensureDirPermissions(releaseDir)
+	// Give the fresh release (and only it) to the service account, without
+	// following any symlink in it.
+	ensureReleasePermissions(releaseDir, owner)
 
 	return releaseDir, nil
 }
@@ -1300,21 +1324,16 @@ func (a *releaseActivation) prepareCandidate() error {
 	ctx := a.ctx
 	// Persist the candidate's port with its release. Startup can then recover
 	// the correct port even if the daemon restarts during the symlink handoff.
-	releaseStateDir := filepath.Join(ctx.ReleaseDir, nextdeployDir)
-
-	err := os.MkdirAll(releaseStateDir, releaseDirMode)
-	if err != nil {
-		return fmt.Errorf("failed to create release state directory: %w", err)
-	}
-
-	err = writeReleasePort(filepath.Join(releaseStateDir, "node.port"), a.port)
+	// The release dir is app-writable once it has run (rollback), so the
+	// write goes through os.Root and cannot be steered outside it.
+	err := writeReleasePortIn(ctx.ReleaseDir, a.port)
 	if err != nil {
 		return fmt.Errorf("failed to persist candidate release port: %w", err)
 	}
 
 	sharedStaticDir := filepath.Join(a.ch.dirs().apps, ctx.AppName, "shared_static")
 
-	err = syncSharedStatic(filepath.Join(ctx.ReleaseDir, ctx.DistDir, "static"), sharedStaticDir)
+	err = syncSharedStatic(ctx.ReleaseDir, filepath.Join(ctx.DistDir, "static"), sharedStaticDir)
 	if err != nil {
 		return err
 	}
@@ -1356,12 +1375,31 @@ func (a *releaseActivation) switchTraffic() error {
 	return a.pointCurrentAtCandidate()
 }
 
+// releaseHSTS is the release's app.hsts; nil without metadata.
+func releaseHSTS(meta *nextcore.NextCorePayload) *config.HSTSConfig {
+	if meta == nil {
+		return nil
+	}
+
+	return meta.Config.HSTS
+}
+
+// releaseClientIPSource is the release's app.behind_cloudflare as a Caddy
+// client IP source; direct without metadata.
+func releaseClientIPSource(meta *nextcore.NextCorePayload) caddyconf.ClientIPSource {
+	if meta == nil {
+		return caddyconf.ClientIPDirect
+	}
+
+	return caddyconf.ClientIPSourceFromConfig(&meta.Config)
+}
+
 // routeCaddyToCandidate snapshots the app's Caddy fragment, writes one for
 // the candidate, and validates and reloads Caddy.
 func (a *releaseActivation) routeCaddyToCandidate() error {
 	caddy, ctx := a.ch.caddyManager, a.ctx
 
-	err := caddy.EnsureMainCaddyfile()
+	err := caddy.EnsureMainCaddyfileFor(releaseClientIPSource(ctx.Metadata))
 	if err != nil {
 		return fmt.Errorf("failed to update main Caddyfile: %w", err)
 	}
@@ -1381,6 +1419,7 @@ func (a *releaseActivation) routeCaddyToCandidate() error {
 		DistDir:     ctx.DistDir,
 		ExportDir:   ctx.ExportDir,
 		SidecarPort: a.sidecarPort,
+		HSTS:        releaseHSTS(ctx.Metadata),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to configure Caddy: %w", err)
@@ -1517,40 +1556,171 @@ func (a *releaseActivation) restoreCurrentSymlink() error {
 // syncSharedStatic copies a release's static assets into the app's shared
 // static directory. Clients still on the old release keep loading their chunks
 // after Caddy switches roots. A release with no static directory is skipped.
-// Any other stat failure fails the step: skipping the sync would make old
-// clients' chunk loads fail after the switch, with nothing reported.
-func syncSharedStatic(sourceStaticDir, sharedStaticDir string) error {
-	_, err := os.Stat(sourceStaticDir)
+// Any other failure to open it fails the step: skipping the sync would make
+// old clients' chunk loads fail after the switch, with nothing reported.
+//
+// A rollback re-activates a release the app could write while it was live,
+// and shared_static is served publicly. So both sides go through os.Root:
+// the static dir must resolve inside the release, symlinks in it are skipped
+// (never published), and each file lands in shared_static as a fresh temp
+// file renamed into place, which replaces a planted link instead of writing
+// through it. shared_static stays root-owned; Caddy reads it as "other".
+func syncSharedStatic(releaseDir, staticRel, sharedStaticDir string) error {
+	release, err := os.OpenRoot(releaseDir)
+	if err != nil {
+		return fmt.Errorf("open release %s: %w", releaseDir, err)
+	}
+	defer closeRootBestEffort(release)
+
+	source, err := release.OpenRoot(staticRel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 
 	if err != nil {
-		return fmt.Errorf("stat release static directory: %w", err)
+		return fmt.Errorf("open release static directory %s: %w", staticRel, err)
 	}
+
+	defer closeRootBestEffort(source)
+
 	// #nosec G301 -- static assets dir is served by Caddy, needs group/other traversal
 	err = os.MkdirAll(sharedStaticDir, sharedStaticDirMode)
 	if err != nil {
 		return fmt.Errorf("failed to create shared static directory: %w", err)
 	}
-	// cp -R overwrites existing files, so the newest versions are served.
-	ctx := context.Background()
-	source := sourceStaticDir + string(filepath.Separator) + "."
-	// #nosec G204 -- resolved system binary, paths built from validated app name
-	out, err := exec.CommandContext(ctx, resolveTool("cp"), "-R", source, sharedStaticDir).CombinedOutput()
+
+	published, err := os.OpenRoot(sharedStaticDir)
 	if err != nil {
-		return fmt.Errorf("failed to sync shared static assets: %w - %s", err, string(out))
+		return fmt.Errorf("failed to open shared static directory: %w", err)
+	}
+	defer closeRootBestEffort(published)
+
+	err = fs.WalkDir(source.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+
+		return copyStaticEntry(source, published, name, entry)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to sync shared static assets: %w", err)
 	}
 
 	log.Printf("[activate] Synced static assets to %s", sharedStaticDir)
-	// #nosec G204 -- resolved system binary, paths built from validated app name
-	chownOut, err := exec.CommandContext(ctx, resolveTool("chown"), "-R", "nextdeploy:nextdeploy", sharedStaticDir).
-		CombinedOutput()
+
+	return nil
+}
+
+// copyStaticEntry mirrors one entry of a release's static dir into published.
+// Directories are created, regular files copied; symlinks and anything else
+// are skipped. fs.WalkDir never descends into a symlinked directory.
+func copyStaticEntry(source, published *os.Root, name string, entry fs.DirEntry) error {
+	switch {
+	case entry.IsDir():
+		if name == "." {
+			return nil
+		}
+
+		err := published.MkdirAll(name, sharedStaticDirMode)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", name, err)
+		}
+
+		return nil
+	case entry.Type().IsRegular():
+		return copyStaticFile(source, published, name)
+	default:
+		log.Printf("[activate] Skipping non-regular static entry %s", name)
+
+		return nil
+	}
+}
+
+// copyStaticFile copies one regular file from source to published.
+func copyStaticFile(source, published *os.Root, name string) error {
+	asset, err := source.Open(name)
 	if err != nil {
-		log.Printf("[activate] Warning: failed to chown %s: %v - %s", sharedStaticDir, err, string(chownOut))
+		return fmt.Errorf("open %s: %w", name, err)
+	}
+	defer closeFileBestEffort(asset)
+
+	// Opening by name follows a link swapped in after the walk; check what
+	// was actually opened.
+	info, err := asset.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", name, err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+
+	return writeFileInRoot(published, name, asset, staticFileMode)
+}
+
+// writeFileInRoot writes content to name inside root through a fresh
+// O_EXCL temp file renamed into place: whatever sits at name (a symlink
+// included) is replaced, never written through, and nothing leaves root.
+func writeFileInRoot(root *os.Root, name string, content io.Reader, perm fs.FileMode) error {
+	tmpName := filepath.Join(filepath.Dir(name), fmt.Sprintf(".nd-tmp-%d-%s", os.Getpid(), filepath.Base(name)))
+
+	out, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if errors.Is(err, fs.ErrExist) {
+		err = root.Remove(tmpName)
+		if err == nil {
+			out, err = root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		}
+	}
+
+	if err != nil {
+		return fmt.Errorf("create %s: %w", tmpName, err)
+	}
+
+	_, err = io.Copy(out, content)
+	if err != nil {
+		removeInRootBestEffort(root, tmpName)
+
+		return closeFileAfterError(out, fmt.Errorf("write %s: %w", name, err))
+	}
+
+	err = out.Chmod(perm)
+	if err != nil {
+		removeInRootBestEffort(root, tmpName)
+
+		return closeFileAfterError(out, fmt.Errorf("chmod %s: %w", name, err))
+	}
+
+	err = out.Close()
+	if err != nil {
+		removeInRootBestEffort(root, tmpName)
+
+		return fmt.Errorf("close %s: %w", name, err)
+	}
+
+	err = root.Rename(tmpName, name)
+	if err != nil {
+		removeInRootBestEffort(root, tmpName)
+
+		return fmt.Errorf("rename into %s: %w", name, err)
 	}
 
 	return nil
+}
+
+// removeInRootBestEffort removes name inside root, logging a failure.
+func removeInRootBestEffort(root *os.Root, name string) {
+	err := root.Remove(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("[activate] Warning: remove %s: %v", name, err)
+	}
+}
+
+// closeFileBestEffort closes a file opened only for reading, logging a failure.
+func closeFileBestEffort(file *os.File) {
+	err := file.Close()
+	if err != nil {
+		log.Printf("[activate] Warning: close %s: %v", file.Name(), err)
+	}
 }
 
 // retirePreviousRelease runs after the new release is live. It stops the old
@@ -1708,6 +1878,25 @@ func removeIfPresent(path string) error {
 
 func writeReleasePort(path string, port int) error {
 	return writeAtomicPort(path, fmt.Appendf(nil, "%d\n", port))
+}
+
+// writeReleasePortIn records port in <releaseDir>/.nextdeploy/node.port
+// through an os.Root on releaseDir: a symlinked .nextdeploy or node.port
+// planted by the app cannot redirect the root daemon's write.
+func writeReleasePortIn(releaseDir string, port int) error {
+	root, err := os.OpenRoot(releaseDir)
+	if err != nil {
+		return fmt.Errorf("open release %s: %w", releaseDir, err)
+	}
+	defer closeRootBestEffort(root)
+
+	err = root.MkdirAll(nextdeployDir, releaseDirMode)
+	if err != nil {
+		return fmt.Errorf("failed to create release state directory: %w", err)
+	}
+
+	return writeFileInRoot(root, filepath.Join(nextdeployDir, "node.port"),
+		bytes.NewReader(fmt.Appendf(nil, "%d\n", port)), portFileMode)
 }
 
 func writeAtomicPort(path string, content []byte) error {
@@ -2467,55 +2656,6 @@ func copyFileInto(root *os.Root, src, rel string) error {
 
 func isCrossDevice(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "invalid cross-device link")
-}
-
-// ensureDirPermissions gives the tree at root to the nextdeploy user, with
-// directories at 0750 and files at 0644, except the secrets env file. Every
-// step is best-effort and only logs its failure.
-func ensureDirPermissions(root string) {
-	findPath := resolveTool("find")
-	chownPath := resolveTool("chown")
-	chmodPath := resolveTool("chmod")
-
-	ctx := context.Background()
-
-	// Optimization: Skip chown if already correct.
-	// #nosec G204
-	chownCmd := exec.CommandContext(ctx, findPath, root,
-		"(", "!", "-user", "nextdeploy", "-o", "!", "-group", "nextdeploy", ")",
-		"-exec", chownPath, "nextdeploy:nextdeploy", "{}", "+")
-
-	out, err := chownCmd.CombinedOutput()
-	if err != nil {
-		log.Printf("[ship] Warning: optimized chown failed: %v - %s", err, string(out))
-		// #nosec G204
-		fallbackOut, fallbackErr := exec.CommandContext(ctx, chownPath, "-R", "nextdeploy:nextdeploy", root).
-			CombinedOutput()
-		if fallbackErr != nil {
-			log.Printf("[ship] Warning: chown -R %s failed: %v - %s", root, fallbackErr, string(fallbackOut))
-		}
-	}
-
-	// #nosec G204
-	chmodDirCmd := exec.CommandContext(ctx, findPath, root,
-		"-type", "d", "!", "-perm", "0750", "-exec", chmodPath, "0750", "{}", "+")
-
-	out, err = chmodDirCmd.CombinedOutput()
-	if err != nil {
-		log.Printf("[ship] Warning: failed to chmod dirs in %s: %v - %s", root, err, string(out))
-	}
-
-	// .env.nextdeploy holds secrets and must stay 0600 — the next ship runs
-	// this pass over the whole app dir, so without the exclusion the live
-	// release's env file would become world-readable one deploy later.
-	// #nosec G204
-	chmodFileCmd := exec.CommandContext(ctx, findPath, root,
-		"-type", "f", "!", "-name", ".env.nextdeploy", "!", "-perm", "0644", "-exec", chmodPath, "0644", "{}", "+")
-
-	out, err = chmodFileCmd.CombinedOutput()
-	if err != nil {
-		log.Printf("[ship] Warning: failed to chmod files in %s: %v - %s", root, err, string(out))
-	}
 }
 
 func (ch *CommandHandler) handleDestroy(args map[string]any) wire.Response {

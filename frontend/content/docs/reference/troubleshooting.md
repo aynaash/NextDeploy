@@ -57,7 +57,10 @@ ssh root@<server-ip> 'sudo pkill -f "nextdeployd traffic --follow"'
 ```
 
 ### Caddy trusts `X-Forwarded-For` from any Cloudflare IP
-The `trusted_proxies` block that v1.3.0 adds to `/etc/caddy/Caddyfile` lets a Cloudflare Worker fake the visitor IP that your logs and fail2ban see. See [Behind Cloudflare, or not](/docs/operations/monitoring) for the two-line edit that fixes it.
+The `trusted_proxies` block that v1.3.0 adds to `/etc/caddy/Caddyfile` lets a Cloudflare Worker fake the visitor IP that your logs and fail2ban see. The next ship removes `X-Forwarded-For` from it. Set `app.behind_cloudflare: true` if your domain is proxied by Cloudflare, or the ship after that turns the Cloudflare trust off. See [Behind Cloudflare, or not](/docs/operations/monitoring).
+
+### A `public/` file skips my proxy.ts or next.config headers
+Fixed: Caddy only serves `public/` from disk when the build has no proxy/middleware and no next.config headers, redirects, rewrites, i18n or basePath. Re-ship to get the new Caddy block. See [What Caddy serves](/docs/vps/caddy).
 
 ### `curl: (56) The requested URL returned error: 404` right after a release
 The installer fetched a release whose binaries were still uploading. Building and uploading takes about 10 minutes after a release appears on GitHub. Wait a few minutes and run the installer again.

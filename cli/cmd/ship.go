@@ -436,6 +436,10 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 		Features:    meta.DetectedFeatures,
 		Port:        meta.Config.Port,
 		SidecarPort: 0,
+		// The preview runs on this machine, where the release dir does not
+		// exist, so it shows the conservative everything-through-Next shape.
+		DistDir: meta.DistDir,
+		HSTS:    caddy.HSTSFromConfig(meta.Config.HSTS),
 	})
 
 	log.Info("  Caddy Configuration Plan Preview:")

@@ -65,6 +65,7 @@ func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 		paths:          sandboxPaths(t.TempDir()),
 		secretsDir:     t.TempDir(),
 		selfUpdate:     nil,
+		serviceOwner:   nil,
 		restartUnit:    nil,
 	}
 }

@@ -563,14 +563,14 @@ func TestLoadLocalImageSource(t *testing.T) {
 	}
 
 	_, err = handler.loadImageSource(t.Context(), "/missing.jpg")
-	if err == nil || !strings.Contains(err.Error(), "open local image") {
+	if !errors.Is(err, errImageLocalNotFound) {
 		t.Errorf("missing err = %v", err)
 	}
 
 	handler.publicDir = filepath.Join(t.TempDir(), "absent")
 
 	_, err = handler.loadImageSource(t.Context(), "/a.jpg")
-	if err == nil || !strings.Contains(err.Error(), "open public image directory") {
+	if err == nil || !strings.Contains(err.Error(), "open image root") {
 		t.Errorf("missing public dir err = %v", err)
 	}
 }
@@ -831,7 +831,7 @@ func TestHandleImageOptimizationResponses(t *testing.T) {
 		},
 		{
 			name: "missing source", target: "/_next/image?url=%2Fmissing.jpg&w=20",
-			wantStatus: http.StatusBadGateway, wantFallback: "",
+			wantStatus: http.StatusNotFound, wantFallback: "",
 		},
 	}
 
@@ -921,7 +921,7 @@ func TestServeCachedImage(t *testing.T) {
 	cachePath := filepath.Join(handler.imageCacheDir, "entry.jpg")
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/", http.NoBody)
 
-	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, 60) {
+	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, "public, max-age=60", 60) {
 		t.Fatal("served a missing entry")
 	}
 
@@ -937,12 +937,12 @@ func TestServeCachedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, 60) {
+	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, "public, max-age=60", 60) {
 		t.Fatal("served a stale entry")
 	}
 
 	recorder := httptest.NewRecorder()
-	if !handler.serveCachedImage(recorder, req, cachePath, 3600) {
+	if !handler.serveCachedImage(recorder, req, cachePath, "public, max-age=3600", 3600) {
 		t.Fatal("fresh entry was not served")
 	}
 
@@ -957,7 +957,7 @@ func TestServeCachedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if handler.serveCachedImage(httptest.NewRecorder(), req, dirEntry, 3600) {
+	if handler.serveCachedImage(httptest.NewRecorder(), req, dirEntry, "public, max-age=3600", 3600) {
 		t.Fatal("served an unreadable entry")
 	}
 }

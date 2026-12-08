@@ -521,3 +521,34 @@ func TestBuildTagMap(t *testing.T) {
 		t.Error("BuildTagMap(nil) should return allocated, empty maps")
 	}
 }
+
+func TestResolvedImageConfigReadsRequiredServerFiles(t *testing.T) {
+	dist := t.TempDir()
+	if ResolvedImageConfig(dist) != nil {
+		t.Fatal("missing required-server-files.json should give nil")
+	}
+
+	doc := `{"config":{"images":{"deviceSizes":[640],"imageSizes":[32],"qualities":[75],` +
+		`"minimumCacheTTL":14400,"localPatterns":[{"pathname":"**","search":""}]}}}`
+
+	err := os.WriteFile(filepath.Join(dist, "required-server-files.json"), []byte(doc), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := ResolvedImageConfig(dist)
+	if cfg == nil || cfg.MinimumCacheTTL != 14400 || len(cfg.Qualities) != 1 || cfg.Qualities[0] != 75 ||
+		!cfg.LocalPatternsConfigured || len(cfg.LocalPatterns) != 1 || !cfg.LocalPatterns[0].SearchConfigured ||
+		cfg.LocalPatterns[0].Pathname != "**" || len(cfg.ImageSizes) != 1 {
+		t.Fatalf("resolved = %+v", cfg)
+	}
+
+	err = os.WriteFile(filepath.Join(dist, "required-server-files.json"), []byte(`{"config":{}}`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ResolvedImageConfig(dist) != nil {
+		t.Fatal("config without images should give nil")
+	}
+}

@@ -732,6 +732,7 @@ func testAppSite(appName, appDir, distDir string) *AppSite {
 		DistDir:     distDir,
 		ExportDir:   "",
 		SidecarPort: 0,
+		HSTS:        nil,
 	}
 }
 
@@ -750,7 +751,7 @@ func TestGenerateConfigSidecarPort(t *testing.T) {
 	}
 
 	fragment := filepath.Join(manager.configDir, "app.caddy")
-	if got := readCaddyTestFile(t, fragment); !strings.Contains(got, "reverse_proxy localhost:4100 localhost:3000") {
+	if got := readCaddyTestFile(t, fragment); !strings.Contains(got, "reverse_proxy 127.0.0.1:4100 127.0.0.1:3000") {
 		t.Errorf("sidecar fragment does not route through the sidecar first: %q", got)
 	}
 

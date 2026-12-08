@@ -256,6 +256,9 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 			Port:        cfg.App.Port,
 			Environment: cfg.App.Environment,
 			TargetType:  cfg.ResolveTargetType(""),
+			// Caddy on the VPS renders these (app.hsts, app.behind_cloudflare).
+			HSTS:             cfg.App.HSTS,
+			BehindCloudflare: cfg.App.BehindCloudflare,
 		},
 		CDNEnabled:       cfg.App.CDNEnabled,
 		Domain:           cfg.App.Domain.Name,

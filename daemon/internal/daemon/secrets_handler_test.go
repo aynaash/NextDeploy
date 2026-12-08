@@ -66,7 +66,7 @@ func TestRenderEnvFileWritesSortedQuotedEnv(t *testing.T) {
 		t.Fatalf("renderEnvFile: %v", err)
 	}
 
-	envPath := filepath.Join(releaseDir, ".env.nextdeploy")
+	envPath := handler.renderedEnvPath("myapp", filepath.Base(releaseDir))
 	data := readSecretsTestFile(t, envPath)
 
 	want := `DATABASE_URL="` + testDatabaseURL + `"
@@ -101,7 +101,7 @@ func TestRenderEnvFileEmptyStoreWritesNothing(t *testing.T) {
 		t.Fatalf("renderEnvFile: %v", err)
 	}
 
-	_, statErr := os.Stat(filepath.Join(releaseDir, ".env.nextdeploy"))
+	_, statErr := os.Stat(handler.renderedEnvPath("myapp", filepath.Base(releaseDir)))
 	if !os.IsNotExist(statErr) {
 		t.Error("env file was created for an empty secret store; EnvironmentFile=- expects absence")
 	}
@@ -118,7 +118,7 @@ func TestRenderEnvFileEmptyExtraOnlyWritesNothing(t *testing.T) {
 		t.Fatalf("renderEnvFile: %v", err)
 	}
 
-	_, statErr := os.Stat(filepath.Join(releaseDir, ".env.nextdeploy"))
+	_, statErr := os.Stat(handler.renderedEnvPath("myapp", filepath.Base(releaseDir)))
 	if !os.IsNotExist(statErr) {
 		t.Error("env file was created from empty-valued extras only")
 	}
@@ -142,7 +142,13 @@ func TestRenderEnvFileCorruptStoreFails(t *testing.T) {
 func TestRenderEnvFileUnwritableDirFails(t *testing.T) {
 	handler := newSecretsTestHandler(t)
 
-	err := handler.renderEnvFile("myapp", filepath.Join(t.TempDir(), "absent"), map[string]string{"A": "1"})
+	// A file where the rendered/ directory belongs blocks the write.
+	err := os.WriteFile(filepath.Join(handler.secretsStoreDir(), renderedEnvDirName), nil, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.renderEnvFile("myapp", filepath.Join(t.TempDir(), "absent"), map[string]string{"A": "1"})
 	if err == nil || !strings.Contains(err.Error(), "write ") {
 		t.Fatalf("err = %v, want write failure", err)
 	}
@@ -412,8 +418,8 @@ func TestSetSecretReportsSyncFailure(t *testing.T) {
 		t.Fatalf("got {%v %q}, want success with sync failure", resp.Success, resp.Message)
 	}
 
-	// The env file was rendered into the live release before the restart failed.
-	if got := readSecretsTestFile(t, filepath.Join(release, ".env.nextdeploy")); got != "A=\"1\"\n" {
+	// The env file was rendered for the live release before the restart failed.
+	if got := readSecretsTestFile(t, handler.renderedEnvPath("app", "r1")); got != "A=\"1\"\n" {
 		t.Errorf("env file = %q", got)
 	}
 
@@ -434,51 +440,6 @@ func TestSecretsStoreDirDefaultsToServerPath(t *testing.T) {
 
 	if got := secretsTestHandlerAt("/tmp/x").secretsStoreDir(); got != "/tmp/x" {
 		t.Errorf("configured store = %q, want /tmp/x", got)
-	}
-}
-
-// Chowning a file to the user running the test needs no privileges, so the
-// success path runs anywhere.
-func TestChownToUserCurrentUser(t *testing.T) {
-	t.Parallel()
-
-	current, err := user.Current()
-	if err != nil {
-		t.Skipf("no current user: %v", err)
-	}
-
-	path := filepath.Join(t.TempDir(), "env")
-
-	err = os.WriteFile(path, nil, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = chownToUser(path, current.Username)
-	if err != nil {
-		t.Fatalf("chown to self: %v", err)
-	}
-}
-
-func TestChownToUserFailsClearly(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "env")
-
-	err := chownToUser(path, "nextdeploy-no-such-user-for-tests")
-	if err == nil || !strings.Contains(err.Error(), "look up user nextdeploy-no-such-user-for-tests") {
-		t.Errorf("unknown user err = %v, want a lookup failure", err)
-	}
-
-	current, lookupErr := user.Current()
-	if lookupErr != nil {
-		t.Skipf("no current user: %v", lookupErr)
-	}
-
-	// The user exists but the file does not: the chown step itself fails.
-	err = chownToUser(path, current.Username)
-	if err == nil || !strings.Contains(err.Error(), "chown "+path+" to "+current.Username) {
-		t.Errorf("missing file err = %v, want a chown failure", err)
 	}
 }
 

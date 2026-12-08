@@ -1,10 +1,12 @@
 package nextcore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -110,6 +112,43 @@ func parseNextConfigEnv(raw any) map[string]string {
 	}
 
 	return env
+}
+
+// maxRequiredServerFilesBytes bounds the resolved-config read.
+const maxRequiredServerFilesBytes = 16 << 20
+
+// ResolvedImageConfig reads the images block of distDir's
+// required-server-files.json, which next build writes with Next's defaults
+// for the installed version applied (Next 16: qualities [75], localPatterns
+// [{pathname:"**",search:""}], imageSizes without 16): the exact config Next's own image optimizer
+// enforces, so it beats the evaluated next.config (which lacks the version
+// defaults). Nil when the file, or its images block, is missing or invalid.
+func ResolvedImageConfig(distDir string) *ImageConfig {
+	path := filepath.Join(distDir, requiredServerFilesName)
+
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRequiredServerFilesBytes {
+		return nil
+	}
+
+	data, err := os.ReadFile(path) // #nosec G304 -- the build's own output under distDir
+	if err != nil {
+		return nil
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+
+	var doc struct {
+		Config map[string]any `json:"config"`
+	}
+
+	err = decoder.Decode(&doc)
+	if err != nil || doc.Config == nil {
+		return nil
+	}
+
+	return parseImageConfig(doc.Config["images"])
 }
 
 // parseImageConfig projects next.config `images`; nil when it is not an object.

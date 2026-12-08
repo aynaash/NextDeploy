@@ -849,7 +849,7 @@ func TestStartCandidateWritesSecretsAndWaitsForHealth(t *testing.T) {
 		t.Error("port reservation not closed after the candidate was healthy")
 	}
 
-	if env := readString(t, filepath.Join(releaseDir, ".env.nextdeploy")); !strings.Contains(env, "DOPPLER_TOKEN=") {
+	if env := readString(t, act.ch.renderedEnvPath(act.ctx.AppName, filepath.Base(releaseDir))); !strings.Contains(env, "DOPPLER_TOKEN=") {
 		t.Errorf("env file missing the Doppler token:\n%s", env)
 	}
 }
@@ -887,7 +887,7 @@ func TestPrepareCandidateFailsWhenReleaseIsNotADirectory(t *testing.T) {
 	mustWrite(t, releaseFile, "")
 
 	err := sbx.activation(releaseFile).prepareCandidate()
-	if err == nil || !strings.Contains(err.Error(), "release state directory") {
+	if err == nil || !strings.Contains(err.Error(), "failed to persist candidate release port: open release") {
 		t.Fatalf("err = %v, want a state directory error", err)
 	}
 }
@@ -1133,11 +1133,17 @@ func TestUndoRemovesPortFileOnFirstDeploy(t *testing.T) {
 
 func TestSyncSharedStatic(t *testing.T) {
 	root := t.TempDir()
-	source := filepath.Join(root, "release", ".next", "static")
+	release := filepath.Join(root, "release")
+	source := filepath.Join(release, ".next", "static")
 	shared := filepath.Join(root, "shared_static")
 
+	err := os.MkdirAll(release, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// No static dir in the release: nothing to do, nothing created.
-	err := syncSharedStatic(source, shared)
+	err = syncSharedStatic(release, ".next/static", shared)
 	if err != nil || exists(shared) {
 		t.Fatalf("missing source: err=%v, shared created=%v", err, exists(shared))
 	}
@@ -1147,7 +1153,7 @@ func TestSyncSharedStatic(t *testing.T) {
 	mustWrite(t, filepath.Join(shared, "chunks", "old.js"), "old")
 	mustWrite(t, filepath.Join(shared, "css", "app.css"), "v1")
 
-	err = syncSharedStatic(source, shared)
+	err = syncSharedStatic(release, ".next/static", shared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1171,7 +1177,7 @@ func TestSyncSharedStaticFailsWhenSharedPathIsAFile(t *testing.T) {
 	blocker := filepath.Join(root, "blocker")
 	mustWrite(t, blocker, "")
 
-	err := syncSharedStatic(source, filepath.Join(blocker, "shared_static"))
+	err := syncSharedStatic(root, "static", filepath.Join(blocker, "shared_static"))
 	if err == nil || !strings.Contains(err.Error(), "shared static directory") {
 		t.Fatalf("err = %v, want a directory error", err)
 	}
@@ -1188,8 +1194,8 @@ func TestSyncSharedStaticFailsOnStatError(t *testing.T) {
 
 	shared := filepath.Join(root, "shared_static")
 
-	err := syncSharedStatic(filepath.Join(notADir, "static"), shared)
-	if err == nil || !strings.Contains(err.Error(), "stat release static directory") {
+	err := syncSharedStatic(notADir, "static", shared)
+	if err == nil || !strings.Contains(err.Error(), "open release ") {
 		t.Fatalf("err = %v, want a stat error", err)
 	}
 

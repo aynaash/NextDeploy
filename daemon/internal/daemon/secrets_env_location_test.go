@@ -1,0 +1,172 @@
+package daemon
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The release dir is writable by the app user. A .env.nextdeploy symlink
+// planted there made the root daemon write the secrets through it (and chown
+// the target to nextdeploy). The env file now lives in the root-only secret
+// store, and a legacy file or link in the release is unlinked, not followed.
+func TestRenderEnvFileIgnoresPlantedSymlink(t *testing.T) {
+	handler := newSecretsTestHandler(t)
+
+	err := handler.saveSecrets("myapp", map[string]string{"API_KEY": "sekrit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	releaseDir := filepath.Join(t.TempDir(), "100-abc")
+
+	err = os.MkdirAll(releaseDir, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	victim := filepath.Join(t.TempDir(), "etc-passwd")
+	writeCommandHandlerFile(t, victim, "root:x:0:0::/root:/bin/bash\n")
+
+	err = os.Symlink(victim, filepath.Join(releaseDir, renderedEnvFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.renderEnvFile("myapp", releaseDir, nil)
+	if err != nil {
+		t.Fatalf("renderEnvFile: %v", err)
+	}
+
+	if got := readSecretsTestFile(t, victim); got != "root:x:0:0::/root:/bin/bash\n" {
+		t.Fatalf("victim was written through the planted link: %q", got)
+	}
+
+	_, err = os.Lstat(filepath.Join(releaseDir, renderedEnvFileName))
+	if !os.IsNotExist(err) {
+		t.Errorf("legacy env path in the release still exists (%v)", err)
+	}
+
+	envPath := handler.renderedEnvPath("myapp", "100-abc")
+	if !strings.HasPrefix(envPath, handler.secretsStoreDir()+string(filepath.Separator)) {
+		t.Fatalf("env path %s is outside the secret store", envPath)
+	}
+
+	if got := readSecretsTestFile(t, envPath); got != "API_KEY=\"sekrit\"\n" {
+		t.Errorf("env file = %q", got)
+	}
+
+	for path, want := range map[string]fs.FileMode{
+		envPath:               0o600,
+		filepath.Dir(envPath): 0o700,
+	} {
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+
+		if info.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, want %v", path, info.Mode().Perm(), want)
+		}
+	}
+}
+
+// A symlink planted at the rendered path itself (only root can write the
+// store, but defense in depth) is replaced by rename, never written through.
+func TestRenderEnvFileReplacesLinkAtRenderedPath(t *testing.T) {
+	handler := newSecretsTestHandler(t)
+
+	err := handler.saveSecrets("myapp", map[string]string{"A": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envPath := handler.renderedEnvPath("myapp", "r1")
+
+	err = os.MkdirAll(filepath.Dir(envPath), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	victim := filepath.Join(t.TempDir(), "victim")
+	writeCommandHandlerFile(t, victim, "keep")
+
+	err = os.Symlink(victim, envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.renderEnvFile("myapp", filepath.Join(t.TempDir(), "r1"), nil)
+	if err != nil {
+		t.Fatalf("renderEnvFile: %v", err)
+	}
+
+	if got := readSecretsTestFile(t, victim); got != "keep" {
+		t.Fatalf("victim = %q", got)
+	}
+
+	info, err := os.Lstat(envPath)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("rendered path = %v, %v; want a regular file", info, err)
+	}
+}
+
+// Unsetting the last secret removes the rendered file; it used to keep
+// serving the old values.
+func TestRenderEnvFileEmptyStoreRemovesStaleFile(t *testing.T) {
+	handler := newSecretsTestHandler(t)
+
+	err := handler.saveSecrets("myapp", map[string]string{"A": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	releaseDir := filepath.Join(t.TempDir(), "r1")
+
+	err = handler.renderEnvFile("myapp", releaseDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.saveSecrets("myapp", map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = handler.renderEnvFile("myapp", releaseDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = os.Lstat(handler.renderedEnvPath("myapp", "r1"))
+	if !os.IsNotExist(err) {
+		t.Errorf("stale env file still present (%v)", err)
+	}
+}
+
+// Units written before the move point EnvironmentFile= into the release dir.
+// A secrets sync rewrites that line before restarting the unit.
+func TestMigrateLegacyEnvFileLine(t *testing.T) {
+	manager := newProcessFixtureManager(t, newFakeProcessCommandRunner(nil))
+	unit := renderServiceUnit("shop", "/srv/r1", "/usr/local/bin/node server.js", 3001, "", "")
+	unit = strings.Replace(unit, "EnvironmentFile=-\n", "EnvironmentFile=-/srv/r1/.env.nextdeploy\n", 1)
+	unitPath := filepath.Join(manager.systemdDir, "nextdeploy-shop-r1.service")
+	writeCommandHandlerFile(t, unitPath, unit)
+
+	changed, err := manager.MigrateEnvFileLine("nextdeploy-shop-r1.service", "/secrets/rendered/shop/r1.env")
+	if err != nil || !changed {
+		t.Fatalf("MigrateEnvFileLine = %v, %v", changed, err)
+	}
+
+	got := readSecretsTestFile(t, unitPath)
+	if !strings.Contains(got, "EnvironmentFile=-/secrets/rendered/shop/r1.env\n") || strings.Contains(got, ".env.nextdeploy") {
+		t.Fatalf("unit not migrated:\n%s", got)
+	}
+
+	changed, err = manager.MigrateEnvFileLine("nextdeploy-shop-r1.service", "/secrets/rendered/shop/r1.env")
+	if err != nil || changed {
+		t.Fatalf("second MigrateEnvFileLine = %v, %v; want no change", changed, err)
+	}
+}

@@ -129,14 +129,17 @@ func (s *SidecarHandler) servePrerendered(
 	}
 
 	stale := cached.stale(time.Now())
-	if kind == prerenderRSC && stale {
+	if kind == prerenderRSC && (stale || !entry.isOK()) {
 		return false
 	}
 
 	header := writer.Header()
+	for key, values := range entry.header {
+		header[key] = append([]string(nil), values...)
+	}
+
 	header.Set("Content-Type", kind.contentType())
-	header.Set("Cache-Control", "private, no-cache")
-	header.Add("Vary", "RSC")
+	header.Set("Vary", nextPrerenderVary)
 
 	etag := prerenderETag(cached.body)
 	header.Set("ETag", etag)
@@ -151,13 +154,13 @@ func (s *SidecarHandler) servePrerendered(
 	header.Set("X-Nextdeploy-Handler", kind.handlerLabel())
 	s.countPrerenderHit(kind)
 
-	if matchesETag(req.Header.Get("If-None-Match"), etag) {
+	if entry.isOK() && matchesETag(req.Header.Get("If-None-Match"), etag) {
 		writer.WriteHeader(http.StatusNotModified)
 
 		return true
 	}
 
-	s.writePrerenderedBody(writer, req, route, cached.body)
+	s.writePrerenderedBody(writer, req, route, entry.responseStatus(), cached.body)
 
 	return true
 }
@@ -172,15 +175,30 @@ func (s *SidecarHandler) countPrerenderHit(kind prerenderKind) {
 	s.stats.htmlHits.Add(1)
 }
 
-// writePrerenderedBody writes status 200 and, except for HEAD, the body.
+// isOK reports whether the prerendered HTML is a 200 answer.
+func (e *cachedEntry) isOK() bool {
+	return e.responseStatus() == http.StatusOK
+}
+
+// responseStatus is the .meta status, 200 when none was recorded.
+func (e *cachedEntry) responseStatus() int {
+	if e.status == 0 {
+		return http.StatusOK
+	}
+
+	return e.status
+}
+
+// writePrerenderedBody writes status and, except for HEAD, the body.
 func (s *SidecarHandler) writePrerenderedBody(
 	writer http.ResponseWriter,
 	req *http.Request,
 	route string,
+	status int,
 	body []byte,
 ) {
 	writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	writer.WriteHeader(http.StatusOK)
+	writer.WriteHeader(status)
 
 	if req.Method == http.MethodHead {
 		return

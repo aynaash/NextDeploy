@@ -71,22 +71,23 @@ flowchart TD
 Each app lives under `/opt/nextdeploy/apps/<app-name>/`:
 
 ```text
-/opt/nextdeploy/apps/<app-name>/
+/opt/nextdeploy/apps/<app-name>/                 # root:nextdeploy 0750
 ├── current -> releases/1763890000-a1b2c3d/   # Atomically swapped POSIX symlink
 ├── port                                       # Persisted active loopback port
 ├── releases/
 │   ├── 1763880000-9f8e7d6/                    # Retained release n-1 (instant rollback)
 │   └── 1763890000-a1b2c3d/                    # Current active release ({unix-ts}-{shortSha})
 │       ├── .next/standalone/server.js
-│       ├── .env.nextdeploy                      # Rendered secrets (0600, nextdeploy:nextdeploy)
 │       └── .nextdeploy/
 │           ├── metadata.json
 │           └── node.port
-└── shared_static/                             # Cumulative pool of content-hashed JS/CSS chunks
+└── shared_static/                             # Cumulative pool of content-hashed JS/CSS chunks (root-owned)
     └── chunks/
         ├── app/layout-1a2b3c.js
         └── pages/index-4d5e6f.js
 ```
+
+Rendered secrets are not in the release: they live in `/opt/nextdeploy/secrets/rendered/<app-name>/<release-id>.env` (root-only), and systemd loads them with `EnvironmentFile=`. See [systemd hardening](./systemd-hardening.md#6-secrets-live-outside-the-apps-tree).
 
 ---
 
