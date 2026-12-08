@@ -51,9 +51,29 @@ const (
 	cfCachingOptimizedPolicyName = "Managed-CachingOptimized"
 	cfCachingDisabledPolicyName  = "Managed-CachingDisabled"
 	cfAllViewerPolicyName        = "Managed-AllViewerExceptHostHeader"
-	cfSSRCachePolicyName         = "NextDeploy-SSR-RespectOriginCC-v1"
-	cfImageCachePolicyName       = "NextDeploy-NextImage-Cache-v1"
-	cfSecurityHeadersPolicyName  = "NextDeploy-Strict-Security-Headers-v2"
+	// Policies are found by name and never updated in place, so a changed
+	// config gets a new name (v2, v3...) and every distribution moves to it
+	// on its next deploy.
+	cfSSRCachePolicyName        = "NextDeploy-SSR-RespectOriginCC-v2"
+	cfImageCachePolicyName      = "NextDeploy-NextImage-Cache-v1"
+	cfSecurityHeadersPolicyName = "NextDeploy-Security-Headers-v3"
+	// cfSecurityHeadersNoCSPPolicyName is the variant for apps that set
+	// their own Content-Security-Policy: it sets neither CSP nor framing.
+	cfSecurityHeadersNoCSPPolicyName = "NextDeploy-Security-Headers-AppCSP-v3"
+	// cfMaxCacheKeyHeaders is CloudFront's limit on headers in a cache key.
+	cfMaxCacheKeyHeaders = 10
+	// cfOriginSecretHeader carries the per-app origin secret CloudFront adds
+	// to every request to the Lambda Function URLs; bridge.js and imgopt
+	// refuse requests without it (their URLs have auth type NONE).
+	cfOriginSecretHeader = "x-nextdeploy-origin-secret"
+	// cfStaticPathPattern is the only path CloudFront serves from S3: the
+	// hashed, immutable build output. Everything else goes to Next (public/,
+	// /_next/data, /_next/image without the optimizer), so middleware runs.
+	cfStaticPathPattern = "/_next/static/*"
+	// cfImagePathPattern routes next/image to the image optimizer.
+	cfImagePathPattern = "/_next/image*"
+	// cfDefaultRootObject serves a static export's home page at /.
+	cfDefaultRootObject = "index.html"
 
 	cfS3OACName     = "nextdeploy-s3-oac"
 	cfLambdaOACName = "nextdeploy-lambda-oac"
@@ -68,6 +88,9 @@ const (
 var (
 	errCloudFrontDeployWaitTimedOut = errors.New("timed out waiting for CloudFront distribution")
 	errCloudFrontPolicyNotFound     = errors.New("not found")
+	// errNoLambdaOrigin refuses to reconcile an SSR distribution without its
+	// Lambda origin: that would turn the site into a view of the bucket.
+	errNoLambdaOrigin = errors.New("no Lambda Function URL for an SSR distribution; refusing to point it at S3 only")
 )
 
 var cfDistributionIDPattern = regexp.MustCompile(`^E[A-Z0-9]{10,14}$`)
@@ -168,6 +191,22 @@ type cloudFrontPolicyIDs struct {
 	securityHeaders  string
 }
 
+// distributionOptions are the per-deploy choices for the managed
+// distribution beyond its origins. A nil *distributionOptions is the zero
+// value.
+type distributionOptions struct {
+	// originSecret is sent to the Lambda origins as cfOriginSecretHeader.
+	originSecret string
+	// keepLambdaOAC keeps SigV4 signing (the Lambda OAC) on the Lambda
+	// origins: only while their Function URLs still have AWS_IAM auth, during
+	// the migration to auth type NONE.
+	keepLambdaOAC bool
+	// staticOnly is a static export: S3 is the only origin.
+	staticOnly bool
+	// userCSP: the app sets its own Content-Security-Policy.
+	userCSP bool
+}
+
 // cloudFrontDistributionSettings is everything applyDistributionConfig needs
 // to know to build or reconcile the managed distribution.
 type cloudFrontDistributionSettings struct {
@@ -183,18 +222,31 @@ type cloudFrontDistributionSettings struct {
 	s3OacID           string
 	lambdaOacID       string
 	policies          cloudFrontPolicyIDs
+	originSecret      string
+	staticOnly        bool
 }
 
 func isPlaceholderDistributionID(id string) bool {
 	return id == cfPlaceholderDistributionID || !cfDistributionIDPattern.MatchString(id)
 }
 
+// ensureCloudFrontDistributionExists creates or reconciles the managed
+// distribution. An SSR deploy (opts not staticOnly) without a Function URL is
+// refused: reconciling it would drop the Lambda origin and serve the bucket.
 func (p *AWSProvider) ensureCloudFrontDistributionExists(
-	ctx context.Context, _ *cfgtypes.ServerlessConfig, bucketName, functionURL, imgOptURL, domain string,
+	ctx context.Context, opts *distributionOptions, bucketName, functionURL, imgOptURL, domain string,
 ) (string, error) {
+	if opts == nil {
+		opts = &distributionOptions{originSecret: "", keepLambdaOAC: false, staticOnly: false, userCSP: false}
+	}
+
+	if !opts.staticOnly && functionURL == "" {
+		return "", errNoLambdaOrigin
+	}
+
 	client := cloudfront.NewFromConfig(p.cfg)
 
-	settings, err := p.prepareDistributionSettings(ctx, client, bucketName, functionURL, imgOptURL, domain)
+	settings, err := p.prepareDistributionSettings(ctx, client, opts, bucketName, functionURL, imgOptURL, domain)
 	if err != nil {
 		return "", err
 	}
@@ -216,7 +268,8 @@ func (p *AWSProvider) ensureCloudFrontDistributionExists(
 // prepareDistributionSettings ensures the OACs, certificate and policies the
 // distribution depends on and gathers their IDs.
 func (p *AWSProvider) prepareDistributionSettings(
-	ctx context.Context, client cloudFrontSetupAPI, bucketName, functionURL, imgOptURL, domain string,
+	ctx context.Context, client cloudFrontSetupAPI, opts *distributionOptions,
+	bucketName, functionURL, imgOptURL, domain string,
 ) (*cloudFrontDistributionSettings, error) {
 	// 1. Ensure Origin Access Control (OAC) for S3.
 	s3OacID, err := ensureOriginAccessControl(ctx, client, cfS3OACName, cftypes.OriginAccessControlOriginTypesS3)
@@ -224,10 +277,13 @@ func (p *AWSProvider) prepareDistributionSettings(
 		return nil, fmt.Errorf("failed to ensure S3 OAC exists: %w", err)
 	}
 
-	// 1.5 Ensure Origin Access Control (OAC) for Lambda.
+	// 1.5 The Lambda OAC is kept only while a Function URL still has AWS_IAM
+	// auth (the deploy that migrates it to NONE). OAC always-sign replaces
+	// the viewer's Authorization header and cannot sign request bodies Lambda
+	// accepts, so POSTs and Bearer auth break behind it.
 	var lambdaOacID string
 
-	if functionURL != "" || imgOptURL != "" {
+	if opts.keepLambdaOAC && (functionURL != "" || imgOptURL != "") {
 		lambdaOacID, err = ensureOriginAccessControl(
 			ctx, client, cfLambdaOACName, cftypes.OriginAccessControlOriginTypesLambda)
 		if err != nil {
@@ -237,7 +293,7 @@ func (p *AWSProvider) prepareDistributionSettings(
 
 	certARN, certIssued := p.resolveDistributionCertificate(ctx, domain)
 
-	policies, err := p.resolveCloudFrontPolicies(ctx, client)
+	policies, err := p.resolveCloudFrontPolicies(ctx, client, securityHeadersPolicyFor(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +311,8 @@ func (p *AWSProvider) prepareDistributionSettings(
 		s3OacID:           s3OacID,
 		lambdaOacID:       lambdaOacID,
 		policies:          policies,
+		originSecret:      opts.originSecret,
+		staticOnly:        opts.staticOnly,
 	}, nil
 }
 
@@ -276,7 +334,7 @@ func (p *AWSProvider) resolveDistributionCertificate(ctx context.Context, domain
 // resolveCloudFrontPolicies discovers the managed policies and ensures our
 // custom ones, falling back to managed policies where a custom one fails.
 func (p *AWSProvider) resolveCloudFrontPolicies(
-	ctx context.Context, client cloudFrontPolicyAPI,
+	ctx context.Context, client cloudFrontPolicyAPI, securityHeaders *cftypes.ResponseHeadersPolicyConfig,
 ) (cloudFrontPolicyIDs, error) {
 	p.log.Info("Discovering CloudFront policy IDs...")
 
@@ -299,7 +357,7 @@ func (p *AWSProvider) resolveCloudFrontPolicies(
 		return cloudFrontPolicyIDs{}, fmt.Errorf("failed to discover Managed-AllViewerExceptHostHeader: %w", err)
 	}
 
-	securityHeadersPolicyID, err := p.ensureSecurityResponseHeadersPolicy(ctx, client)
+	securityHeadersPolicyID, err := p.ensureSecurityResponseHeadersPolicy(ctx, client, securityHeaders)
 	if err != nil {
 		p.log.Warn("Failed to ensure Security Response Headers Policy, continuing without it: %v", err)
 	}
@@ -472,6 +530,10 @@ func applyDistributionConfig(distConfig *cftypes.DistributionConfig, settings *c
 		changed = true
 	}
 
+	if applyDefaultRootObject(distConfig, settings) {
+		changed = true
+	}
+
 	// 5. Handle Cache Behaviors (for static assets when Lambda is active).
 	if lambdaHost == "" {
 		return clearCacheBehaviors(distConfig) || changed
@@ -482,6 +544,23 @@ func applyDistributionConfig(distConfig *cftypes.DistributionConfig, settings *c
 	}
 
 	return changed
+}
+
+// applyDefaultRootObject serves index.html at / for a static export (S3 has
+// no directory index) and clears it for SSR, where Next answers /.
+func applyDefaultRootObject(distConfig *cftypes.DistributionConfig, settings *cloudFrontDistributionSettings) bool {
+	want := ""
+	if settings.staticOnly {
+		want = cfDefaultRootObject
+	}
+
+	if aws.ToString(distConfig.DefaultRootObject) == want {
+		return false
+	}
+
+	distConfig.DefaultRootObject = aws.String(want)
+
+	return true
 }
 
 // applyDistributionIdentity sets the caller reference (once), the comment we
@@ -589,26 +668,25 @@ func expectedDistributionOrigins(
 	}
 
 	if lambdaHost != "" {
-		origins = append(origins,
-			newLambdaURLOrigin(cfLambdaOriginID, lambdaHost, settings.lambdaOacID, settings.originReadTimeout))
+		origins = append(origins, newLambdaURLOrigin(cfLambdaOriginID, lambdaHost, settings))
 	}
 
 	if imgOptHost != "" {
-		origins = append(origins,
-			newLambdaURLOrigin(cfImgOptOriginID, imgOptHost, settings.lambdaOacID, settings.originReadTimeout))
+		origins = append(origins, newLambdaURLOrigin(cfImgOptOriginID, imgOptHost, settings))
 	}
 
 	return origins
 }
 
-// newLambdaURLOrigin builds an HTTPS-only custom origin for a Lambda URL.
-func newLambdaURLOrigin(originID, host, oacID string, readTimeout int32) cftypes.Origin {
+// newLambdaURLOrigin builds an HTTPS-only custom origin for a Lambda URL
+// that sends the origin secret header.
+func newLambdaURLOrigin(originID, host string, settings *cloudFrontDistributionSettings) cftypes.Origin {
 	return cftypes.Origin{
 		Id:                    aws.String(originID),
 		DomainName:            aws.String(host),
 		OriginPath:            aws.String(""),
-		OriginAccessControlId: aws.String(oacID),
-		CustomHeaders:         &cftypes.CustomHeaders{Quantity: aws.Int32(0)},
+		OriginAccessControlId: aws.String(settings.lambdaOacID),
+		CustomHeaders:         originSecretHeaders(settings.originSecret),
 		CustomOriginConfig: &cftypes.CustomOriginConfig{
 			HTTPPort:             aws.Int32(cfOriginHTTPPort),
 			HTTPSPort:            aws.Int32(cfOriginHTTPSPort),
@@ -617,10 +695,56 @@ func newLambdaURLOrigin(originID, host, oacID string, readTimeout int32) cftypes
 				Quantity: aws.Int32(1),
 				Items:    []cftypes.SslProtocol{cftypes.SslProtocolTLSv12},
 			},
-			OriginReadTimeout:      aws.Int32(readTimeout),
+			OriginReadTimeout:      aws.Int32(settings.originReadTimeout),
 			OriginKeepaliveTimeout: aws.Int32(cfOriginKeepaliveSeconds),
 		},
 	}
+}
+
+// originSecretHeaders is the origin custom header list carrying secret
+// (none when secret is "").
+func originSecretHeaders(secret string) *cftypes.CustomHeaders {
+	if secret == "" {
+		return &cftypes.CustomHeaders{Quantity: aws.Int32(0)}
+	}
+
+	return &cftypes.CustomHeaders{
+		Quantity: aws.Int32(1),
+		Items: []cftypes.OriginCustomHeader{
+			{HeaderName: aws.String(cfOriginSecretHeader), HeaderValue: aws.String(secret)},
+		},
+	}
+}
+
+// originSecretOf returns the origin secret a distribution config sends to
+// its Lambda origin, or "" when it sends none.
+func originSecretOf(distConfig *cftypes.DistributionConfig) string {
+	if distConfig == nil || distConfig.Origins == nil {
+		return ""
+	}
+
+	for i := range distConfig.Origins.Items {
+		if aws.ToString(distConfig.Origins.Items[i].Id) == cfLambdaOriginID {
+			return originHeaderSecret(&distConfig.Origins.Items[i])
+		}
+	}
+
+	return ""
+}
+
+// originHeaderSecret is the origin secret header one origin sends, or "".
+func originHeaderSecret(origin *cftypes.Origin) string {
+	if origin.CustomHeaders == nil {
+		return ""
+	}
+
+	for _, header := range origin.CustomHeaders.Items {
+		if strings.EqualFold(aws.ToString(header.HeaderName), cfOriginSecretHeader) {
+			return aws.ToString(header.HeaderValue)
+		}
+	}
+
+	return ""
 }
 
 // reconcileDistributionOrigins replaces the origins when their count is off,
@@ -666,6 +790,11 @@ func reconcileOrigin(origin *cftypes.Origin, expected []cftypes.Origin) bool {
 			changed = true
 		}
 
+		if originHeaderSecret(origin) != originHeaderSecret(want) || customHeaderCount(origin) != customHeaderCount(want) {
+			origin.CustomHeaders = want.CustomHeaders
+			changed = true
+		}
+
 		// Ensure CustomOriginConfig for Lambda if missing.
 		if isLambdaOriginID(aws.ToString(origin.Id)) && origin.CustomOriginConfig == nil {
 			origin.CustomOriginConfig = want.CustomOriginConfig
@@ -674,6 +803,15 @@ func reconcileOrigin(origin *cftypes.Origin, expected []cftypes.Origin) bool {
 	}
 
 	return changed
+}
+
+// customHeaderCount is how many custom headers an origin sends.
+func customHeaderCount(origin *cftypes.Origin) int32 {
+	if origin.CustomHeaders == nil {
+		return 0
+	}
+
+	return aws.ToInt32(origin.CustomHeaders.Quantity)
 }
 
 // isLambdaOriginID reports whether originID is one of the Lambda URL origins.
@@ -788,13 +926,14 @@ func reconcileDefaultCacheBehavior(distConfig *cftypes.DistributionConfig, want 
 }
 
 // expectedCacheBehaviors lists the path behaviors used when a Lambda origin
-// is active: /_next/image* (only with an image optimizer), then /_next/* and
-// /assets/* served from S3.
+// is active: /_next/image* (only with an image optimizer), then
+// /_next/static/* served from S3. Nothing else goes to the bucket: a wider
+// pattern (/_next/*, /assets/*) shadowed app routes, skipped middleware and
+// sent /_next/data and /_next/image to S3.
 func expectedCacheBehaviors(settings *cloudFrontDistributionSettings, imgOptHost string) []cftypes.CacheBehavior {
 	policies := settings.policies
 	staticBehaviors := []cftypes.CacheBehavior{
-		newCacheBehavior("/_next/*", cfS3OriginID, policies.cachingOptimized, nil, policies.securityHeaders),
-		newCacheBehavior("/assets/*", cfS3OriginID, policies.cachingOptimized, nil, policies.securityHeaders),
+		newCacheBehavior(cfStaticPathPattern, cfS3OriginID, policies.cachingOptimized, nil, policies.securityHeaders),
 	}
 
 	// If no imgOpt URL, we don't intercept /_next/image*.
@@ -805,7 +944,7 @@ func expectedCacheBehaviors(settings *cloudFrontDistributionSettings, imgOptHost
 	// Custom policy keys on url/w/q so different sizes don't collide
 	// (see C7 in REVIEW.md).
 	imageBehavior := newCacheBehavior(
-		"/_next/image*", cfImgOptOriginID, policies.imageCache, aws.String(policies.allViewer),
+		cfImagePathPattern, cfImgOptOriginID, policies.imageCache, aws.String(policies.allViewer),
 		policies.securityHeaders)
 
 	return append([]cftypes.CacheBehavior{imageBehavior}, staticBehaviors...)
@@ -1200,15 +1339,28 @@ func (p *AWSProvider) ensureCachePolicy(
 // max-age=60` is actually cached at the edge for 60 seconds, while
 // uncacheable responses (`no-store`, `private`) still bypass the cache.
 //
-// Cache key includes all query strings and a small set of headers needed for
-// SSR variation (Accept-Language, Cookie). See C18 in REVIEW.md.
+// Cache key includes all query strings, all cookies and the request headers
+// Next varies a response on (ssrCacheKeyHeaders). CloudFront ignores Vary,
+// so a header Next varies on but the key lacks lets one variant (an RSC
+// payload for "RSC: 1") be served to everyone. See C18 in REVIEW.md.
 func (p *AWSProvider) ensureSSRCachePolicy(ctx context.Context, client cloudFrontCachePolicyAPI) (string, error) {
 	return p.ensureCachePolicy(ctx, client, newSSRCachePolicyConfig())
 }
 
+// ssrCacheKeyHeaders are the request headers in the SSR cache key: the ones
+// Next's App Router responses vary on (Vary: rsc, next-router-state-tree,
+// next-router-prefetch, next-router-segment-prefetch; next-url for
+// intercepting routes), plus Accept-Language and Authorization.
+func ssrCacheKeyHeaders() []string {
+	return []string{
+		"Accept-Language", "Authorization",
+		"RSC", "Next-Router-State-Tree", "Next-Router-Prefetch", "Next-Router-Segment-Prefetch", "Next-Url",
+	}
+}
+
 // newSSRCachePolicyConfig describes the SSR cache policy.
 func newSSRCachePolicyConfig() *cftypes.CachePolicyConfig {
-	headers := []string{"Accept-Language", "Authorization"}
+	headers := ssrCacheKeyHeaders()
 
 	return &cftypes.CachePolicyConfig{
 		Name:       aws.String(cfSSRCachePolicyName),
@@ -1275,24 +1427,26 @@ func newImageCachePolicyConfig() *cftypes.CachePolicyConfig {
 }
 
 func (p *AWSProvider) ensureSecurityResponseHeadersPolicy(
-	ctx context.Context, client cloudFrontResponseHeadersPolicyAPI,
+	ctx context.Context, client cloudFrontResponseHeadersPolicyAPI, config *cftypes.ResponseHeadersPolicyConfig,
 ) (string, error) {
-	p.log.Info("Ensuring CloudFront Response Headers Policy exists: %s", cfSecurityHeadersPolicyName)
+	name := aws.ToString(config.Name)
+
+	p.log.Info("Ensuring CloudFront Response Headers Policy exists: %s", name)
 
 	// 1. Check if it exists. A failed lookup falls through to creating it.
 	res, err := client.ListResponseHeadersPolicies(ctx, &cloudfront.ListResponseHeadersPoliciesInput{})
 	if err == nil && res.ResponseHeadersPolicyList != nil {
-		policyID := responseHeadersPolicyIDWithName(res.ResponseHeadersPolicyList, cfSecurityHeadersPolicyName)
+		policyID := responseHeadersPolicyIDWithName(res.ResponseHeadersPolicyList, name)
 		if policyID != "" {
 			return policyID, nil
 		}
 	}
 
 	// 2. Create it.
-	p.log.Info("Creating new strict Response Headers Policy...")
+	p.log.Info("Creating new Response Headers Policy %s...", name)
 
 	createRes, err := client.CreateResponseHeadersPolicy(ctx, &cloudfront.CreateResponseHeadersPolicyInput{
-		ResponseHeadersPolicyConfig: newStrictSecurityHeadersPolicyConfig(),
+		ResponseHeadersPolicyConfig: config,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to create response headers policy: %w", err)
@@ -1314,40 +1468,69 @@ func responseHeadersPolicyIDWithName(list *cftypes.ResponseHeadersPolicyList, na
 	return ""
 }
 
-// newStrictSecurityHeadersPolicyConfig describes the security headers
-// (CSP, nosniff, DENY framing, referrer policy, HSTS preload, XSS block).
-func newStrictSecurityHeadersPolicyConfig() *cftypes.ResponseHeadersPolicyConfig {
+// securityHeadersPolicyFor picks the security headers policy for a deploy:
+// without CSP and framing when the app sets its own CSP.
+func securityHeadersPolicyFor(opts *distributionOptions) *cftypes.ResponseHeadersPolicyConfig {
+	if opts != nil && opts.userCSP {
+		return newAppCSPSecurityHeadersPolicyConfig()
+	}
+
+	return newSecurityHeadersPolicyConfig()
+}
+
+// newSecurityHeadersPolicyConfig describes the security headers CloudFront
+// adds when the app's response lacks them. Override is false throughout: a
+// header the app sets (its own CSP, framing, HSTS) always wins.
+func newSecurityHeadersPolicyConfig() *cftypes.ResponseHeadersPolicyConfig {
+	config := newAppCSPSecurityHeadersPolicyConfig()
+	config.Name = aws.String(cfSecurityHeadersPolicyName)
+	config.Comment = aws.String("NextDeploy security headers (app headers win)")
+	config.SecurityHeadersConfig.ContentSecurityPolicy = &cftypes.ResponseHeadersPolicyContentSecurityPolicy{
+		ContentSecurityPolicy: aws.String(cfStrictContentSecurityPolicy),
+		Override:              aws.Bool(false),
+	}
+	config.SecurityHeadersConfig.FrameOptions = &cftypes.ResponseHeadersPolicyFrameOptions{
+		FrameOption: cftypes.FrameOptionsListDeny,
+		Override:    aws.Bool(false),
+	}
+
+	return config
+}
+
+// newAppCSPSecurityHeadersPolicyConfig is the policy for an app that sets
+// its own Content-Security-Policy: neither CSP nor X-Frame-Options, since the
+// app's policy may allow framing (frame-ancestors) that DENY would block.
+func newAppCSPSecurityHeadersPolicyConfig() *cftypes.ResponseHeadersPolicyConfig {
 	return &cftypes.ResponseHeadersPolicyConfig{
-		Name:    aws.String(cfSecurityHeadersPolicyName),
-		Comment: aws.String("NextDeploy strict security headers policy"),
+		Name:    aws.String(cfSecurityHeadersNoCSPPolicyName),
+		Comment: aws.String("NextDeploy security headers (the app sets its own CSP)"),
 		SecurityHeadersConfig: &cftypes.ResponseHeadersPolicySecurityHeadersConfig{
-			ContentSecurityPolicy: &cftypes.ResponseHeadersPolicyContentSecurityPolicy{
-				ContentSecurityPolicy: aws.String(cfStrictContentSecurityPolicy),
-				Override:              aws.Bool(true),
-			},
 			ContentTypeOptions: &cftypes.ResponseHeadersPolicyContentTypeOptions{
-				Override: aws.Bool(true),
-			},
-			FrameOptions: &cftypes.ResponseHeadersPolicyFrameOptions{
-				FrameOption: cftypes.FrameOptionsListDeny,
-				Override:    aws.Bool(true),
+				Override: aws.Bool(false),
 			},
 			ReferrerPolicy: &cftypes.ResponseHeadersPolicyReferrerPolicy{
 				ReferrerPolicy: "strict-origin-when-cross-origin",
-				Override:       aws.Bool(true),
+				Override:       aws.Bool(false),
 			},
 			StrictTransportSecurity: &cftypes.ResponseHeadersPolicyStrictTransportSecurity{
 				AccessControlMaxAgeSec: aws.Int32(cfHSTSMaxAgeSeconds),
 				IncludeSubdomains:      aws.Bool(true),
 				Preload:                aws.Bool(true),
-				Override:               aws.Bool(true),
+				Override:               aws.Bool(false),
 			},
 			XSSProtection: &cftypes.ResponseHeadersPolicyXSSProtection{
 				Protection: aws.Bool(true),
 				ModeBlock:  aws.Bool(true),
-				Override:   aws.Bool(true),
+				Override:   aws.Bool(false),
+				ReportUri:  nil,
 			},
+			ContentSecurityPolicy: nil,
+			FrameOptions:          nil,
 		},
+		CorsConfig:                nil,
+		CustomHeadersConfig:       nil,
+		RemoveHeadersConfig:       nil,
+		ServerTimingHeadersConfig: nil,
 	}
 }
 

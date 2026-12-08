@@ -46,10 +46,14 @@ var (
 )
 
 // DetectVersions reads Next.js and React versions from the standalone
-// build's dependency graph. Lookup order:
-//  1. <standaloneDir>/package.json (standalone builds vendor their own)
-//  2. <standaloneDir>/node_modules/next/package.json
-//  3. <standaloneDir>/../package.json (repo root, last resort)
+// build's dependency graph. The installed package wins over a declared
+// range: a package.json dependency is "^16.4.6", not the version that ran
+// the build, and the runtime picks Next's defaults and wire formats by
+// version. Lookup order:
+//  1. <dir>/node_modules/<pkg>/package.json for the standalone dir and its
+//     ancestors (the exact installed version; monorepos hoist it up)
+//  2. <standaloneDir>/package.json, then each ancestor's package.json (a
+//     declared spec; ranges are read as their lowest concrete version)
 //
 // Returns ErrVersionNotFound when none resolve. Callers should treat
 // that as fatal — the runtime bundle selection depends on knowing which
@@ -83,26 +87,92 @@ func DetectVersions(standaloneDir string) (NextVersion, ReactVersion, error) {
 // ErrVersionNotFound is returned when no package.json yields a Next version.
 var ErrVersionNotFound = errors.New("nextcompile: could not locate next.js version in standalone tree")
 
-// readDepVersions walks the lookup order and returns the first (next,react)
-// pair where at least `next` is present.
+// installedLookupDepth is how many directories above the standalone dir
+// are searched for node_modules/<pkg>: <project>/.next/standalone reaches the
+// project in two, and a monorepo root that hoists Next in two or three more.
+const installedLookupDepth = 6
+
+// readDepVersions returns the Next and React versions: the installed ones
+// when node_modules has them, else the specs the app's package.json declares.
 func readDepVersions(standaloneDir string) (nextRaw, reactRaw string, err error) {
-	// 1. the standalone's own vendored package.json; 2. node_modules/next.
-	direct := []string{
-		filepath.Join(standaloneDir, packageJSONFile),
-		filepath.Join(standaloneDir, "node_modules", "next", packageJSONFile),
-	}
-	for _, path := range direct {
-		nextFound, reactFound, ok := readPackageJSON(path)
-		if ok {
-			return nextFound, reactFound, nil
+	installedNext, nextPkgPath := installedVersion(standaloneDir, "next")
+	installedReact, _ := installedVersion(standaloneDir, "react")
+
+	declaredNext, declaredReact, declaredErr := declaredDepVersions(standaloneDir)
+
+	nextRaw = installedNext
+	if nextRaw == "" {
+		if declaredErr != nil {
+			return "", "", declaredErr
 		}
+
+		nextRaw = declaredNext
 	}
 
-	// 3. Climb ancestors to the filesystem root for the app's own package.json.
-	//    The canonical layout is <project>/.next/standalone, so the repo root is
-	//    two levels up — a single filepath.Dir(standaloneDir) lands on
-	//    <project>/.next, which never has a package.json (the old bug).
-	for dir := filepath.Dir(standaloneDir); ; {
+	reactRaw = installedReact
+	if reactRaw == "" {
+		reactRaw = declaredReact
+	}
+
+	if reactRaw == "" && nextPkgPath != "" {
+		// The last resort: the react range next's own package.json names.
+		_, reactRaw, _ = readPackageJSON(nextPkgPath)
+	}
+
+	return nextRaw, reactRaw, nil
+}
+
+// installedVersion is the "version" of node_modules/<pkg>/package.json in
+// the standalone dir or the nearest of its ancestors that has one, with the
+// file's path; ("", "") when none does.
+func installedVersion(standaloneDir, pkg string) (version, path string) {
+	dir := standaloneDir
+	for range installedLookupDepth + 1 {
+		path = filepath.Join(dir, "node_modules", pkg, packageJSONFile)
+		if version = packageOwnVersion(path, pkg); version != "" {
+			return version, path
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+
+		dir = parent
+	}
+
+	return "", ""
+}
+
+// packageOwnVersion reads the version of the package whose package.json is
+// at path, or "" when the file is missing, malformed or names another package.
+func packageOwnVersion(path, pkg string) string {
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed node_modules locations under the build tree.
+	if err != nil {
+		return ""
+	}
+
+	var manifest struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+
+	err = json.Unmarshal(data, &manifest)
+	if err != nil || manifest.Name != pkg {
+		return ""
+	}
+
+	return manifest.Version
+}
+
+// declaredDepVersions walks the package.json files and returns the first
+// (next, react) pair where at least `next` is present.
+func declaredDepVersions(standaloneDir string) (nextRaw, reactRaw string, err error) {
+	// The standalone dir's package.json, then each ancestor's up to the
+	// filesystem root. The canonical layout is <project>/.next/standalone,
+	// so the app's own package.json is two levels up — <project>/.next never
+	// has one (the old bug read only one level up).
+	for dir := standaloneDir; ; {
 		nextFound, reactFound, ok := readPackageJSON(filepath.Join(dir, packageJSONFile))
 		if ok {
 			return nextFound, reactFound, nil
@@ -191,7 +261,7 @@ func parseReactVersion(raw string) (ReactVersion, error) {
 func parseSemver(raw, label string) (NextVersion, error) {
 	onlyRaw := NextVersion{Major: 0, Minor: 0, Patch: 0, Raw: raw}
 
-	trimmed := strings.TrimLeft(strings.TrimSpace(raw), "^~>= ")
+	trimmed := lowestConcrete(raw)
 	if trimmed == "" {
 		return onlyRaw, fmt.Errorf("%s: %w", label, errVersionDetectEmpty)
 	}
@@ -223,6 +293,44 @@ func parseSemver(raw, label string) (NextVersion, error) {
 	}
 
 	return out, nil
+}
+
+// lowestConcrete is the lowest concrete version a dependency spec names:
+// "^16.4.6" -> "16.4.6", ">=15.2.0 <17" -> "15.2.0", "16.4.6 || 16.3.8" ->
+// "16.3.8" (the lowest across the || alternatives, whatever their order).
+// The lowest bound is what an install of the range at least got. When no
+// alternative is a semver release, the first one's bound is returned as is.
+func lowestConcrete(raw string) string {
+	alternatives := strings.Split(strings.TrimSpace(raw), "||")
+	lowest := ""
+
+	for _, alt := range alternatives {
+		bound := lowerBound(alt)
+		if !semverPattern.MatchString(bound) {
+			continue
+		}
+
+		if lowest == "" || compareSemver(bound, lowest) < 0 {
+			lowest = bound
+		}
+	}
+
+	if lowest == "" {
+		return lowerBound(alternatives[0])
+	}
+
+	return lowest
+}
+
+// lowerBound is the first version one range alternative names: "^16.4.6"
+// -> "16.4.6", ">=15.2.0 <17" -> "15.2.0".
+func lowerBound(alt string) string {
+	spec := strings.TrimLeft(strings.TrimSpace(alt), "^~>=v ")
+	if first, _, found := strings.Cut(spec, " "); found {
+		spec = first
+	}
+
+	return spec
 }
 
 // parseLeadingPatch reads the leading integer of a patch segment

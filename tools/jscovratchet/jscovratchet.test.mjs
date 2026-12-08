@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { SLACK_FILE, STALE_TOL, bump, compare, listRuntimeFiles, main, parseLcov, pct, toBaseline } from "./jscovratchet.mjs";
+import { SLACK_FILE, STALE_TOL, bump, compare, listRuntimeFiles, main, mergeLineBranches, parseLcov, pct, toBaseline } from "./jscovratchet.mjs";
 
 /**
  * @param {string} file
@@ -44,6 +44,48 @@ test("parseLcov merges branches by line, since V8 block ids differ between recor
   const one = "SF:/repo/y.mjs\nDA:9,1\nBRDA:9,0,0,1\nBRDA:9,1,0,0\nend_of_record\n";
   const two = "SF:/repo/y.mjs\nDA:9,1\nBRDA:9,4,0,1\nBRDA:9,5,0,0\nBRDA:12,6,0,1\nend_of_record\n";
   assert.deepEqual(parseLcov(one + two, "/repo"), { "y.mjs": { lf: 1, lh: 1, brf: 3, brh: 2 } });
+});
+
+test("parseLcov unions hits by position when records agree on a line's branches", () => {
+  // Each instance took a different arm of the same two-way branch on line 5:
+  // both arms are covered. Taking the most hit by any one record said 1 of 2.
+  const one = "SF:/repo/z.mjs\nDA:5,1\nBRDA:5,0,0,3\nBRDA:5,1,0,0\nend_of_record\n";
+  const two = "SF:/repo/z.mjs\nDA:5,1\nBRDA:5,7,0,0\nBRDA:5,8,0,2\nend_of_record\n";
+  assert.deepEqual(parseLcov(one + two, "/repo"), { "z.mjs": { lf: 1, lh: 1, brf: 2, brh: 2 } });
+});
+
+test("parseLcov falls back to the most found and most hit when records disagree on a line", () => {
+  // V8 left a block out of the second record (its count equalled its
+  // parent's), so positions on line 5 can't be matched.
+  const one = "SF:/repo/z.mjs\nDA:5,1\nBRDA:5,0,0,3\nBRDA:5,1,0,0\nBRDA:5,2,0,0\nend_of_record\n";
+  const two = "SF:/repo/z.mjs\nDA:5,1\nBRDA:5,0,0,2\nBRDA:5,1,0,2\nend_of_record\n";
+  assert.deepEqual(parseLcov(one + two, "/repo"), { "z.mjs": { lf: 1, lh: 1, brf: 3, brh: 2 } });
+});
+
+test("parseLcov gives the same result for every record order", () => {
+  const recs = [
+    "SF:/repo/w.mjs\nDA:1,1\nDA:2,0\nBRDA:1,0,0,1\nBRDA:1,1,0,0\nBRDA:2,2,0,0\nend_of_record\n",
+    "SF:/repo/w.mjs\nDA:1,0\nDA:2,4\nBRDA:1,0,0,0\nBRDA:1,1,0,1\nend_of_record\n",
+    "SF:/repo/w.mjs\nDA:1,1\nDA:2,0\nBRDA:1,0,0,0\nBRDA:1,1,0,0\nBRDA:1,2,0,1\nBRDA:2,3,0,-\nend_of_record\n",
+    "SF:/repo/other.mjs\nDA:1,1\nBRDA:1,0,0,1\nLF:1\nLH:1\nBRF:1\nBRH:1\nend_of_record\n",
+  ];
+  /** @param {string[]} a @returns {string[][]} */
+  const perms = (a) => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+  const results = new Set(perms(recs).map((order) => JSON.stringify(parseLcov(order.join(""), "/repo"))));
+  assert.equal(results.size, 1);
+  // Line 1: the records disagree (2, 2 and 3 branches), so 3 found and 1 hit
+  // (the most any one record hit). Line 2: 1 found, never hit.
+  assert.deepEqual(JSON.parse([...results][0] ?? "{}"), {
+    "w.mjs": { lf: 2, lh: 2, brf: 4, brh: 1 },
+    "other.mjs": { lf: 1, lh: 1, brf: 1, brh: 1 },
+  });
+});
+
+test("mergeLineBranches: positional OR on agreement, max on disagreement", () => {
+  assert.deepEqual(mergeLineBranches([[true, false, false], [false, false, true]]), { found: 3, hit: 2 });
+  assert.deepEqual(mergeLineBranches([[true, false], [true, true, false]]), { found: 3, hit: 2 });
+  assert.deepEqual(mergeLineBranches([[false]]), { found: 1, hit: 0 });
+  assert.deepEqual(mergeLineBranches([]), { found: 0, hit: 0 });
 });
 
 test("toBaseline computes per-file and total percentages", () => {

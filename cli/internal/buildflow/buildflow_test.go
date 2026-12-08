@@ -34,6 +34,9 @@ type fakeBuild struct {
 	buildErr     error
 	builds       []nextbuild.Target
 	refreshCalls int
+	judged       []string
+	judgeErr     error
+	judgeWarn    []string
 }
 
 func (f *fakeBuild) deps() *deps {
@@ -50,6 +53,11 @@ func (f *fakeBuild) deps() *deps {
 
 			return f.buildErr
 		},
+		judgeNext: func(standaloneDir string) ([]string, error) {
+			f.judged = append(f.judged, standaloneDir)
+
+			return f.judgeWarn, f.judgeErr
+		},
 	}
 }
 
@@ -63,6 +71,9 @@ func newFake() *fakeBuild {
 		buildErr:     nil,
 		builds:       nil,
 		refreshCalls: 0,
+		judged:       nil,
+		judgeErr:     nil,
+		judgeWarn:    nil,
 	}
 }
 

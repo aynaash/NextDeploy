@@ -4,9 +4,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -144,6 +149,9 @@ type ReplayGuard struct {
 	mu     sync.Mutex
 	seen   map[string]time.Time
 	window time.Duration
+	// path persists seen nonces so a restart inside the window does not
+	// forget them. Empty keeps them in memory only (tests).
+	path string
 }
 
 func NewReplayGuard(window time.Duration) *ReplayGuard {
@@ -151,7 +159,47 @@ func NewReplayGuard(window time.Duration) *ReplayGuard {
 		mu:     sync.Mutex{},
 		seen:   make(map[string]time.Time),
 		window: window,
+		path:   "",
 	}
+}
+
+// NewPersistentReplayGuard is a ReplayGuard whose seen nonces survive a
+// daemon restart. In memory only, a captured signed command could be
+// replayed right after a self-update or crash, still inside its window.
+// Entries older than the window are dropped on load; an unreadable or corrupt
+// file is logged and treated as empty (the timestamp window still applies).
+func NewPersistentReplayGuard(window time.Duration, path string) *ReplayGuard {
+	guard := NewReplayGuard(window)
+	guard.path = path
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("[security] Warning: read replay nonces %s: %v", path, err)
+		}
+
+		return guard
+	}
+
+	var stored map[string]int64
+
+	err = json.Unmarshal(data, &stored)
+	if err != nil {
+		log.Printf("[security] Warning: parse replay nonces %s: %v", path, err)
+
+		return guard
+	}
+
+	now := time.Now()
+
+	for nonce, seenAt := range stored {
+		at := time.Unix(seenAt, 0)
+		if now.Sub(at) <= window {
+			guard.seen[nonce] = at
+		}
+	}
+
+	return guard
 }
 
 // Check validates freshness and uniqueness. timestamp is a Unix timestamp
@@ -191,8 +239,35 @@ func (rg *ReplayGuard) Check(timestamp int64, nonce string) error {
 	}
 
 	rg.seen[nonce] = now
+	rg.persist()
 
 	return nil
+}
+
+// persist writes the seen nonces to rg.path (temp file + rename, 0600).
+// Callers hold rg.mu. A failure is logged: refusing every command because
+// the state dir is full would be worse than a narrower replay window.
+func (rg *ReplayGuard) persist() {
+	if rg.path == "" {
+		return
+	}
+
+	stored := make(map[string]int64, len(rg.seen))
+	for nonce, at := range rg.seen {
+		stored[nonce] = at.Unix()
+	}
+
+	data, err := json.Marshal(stored)
+	if err != nil {
+		log.Printf("[security] Warning: encode replay nonces: %v", err)
+
+		return
+	}
+
+	err = writeRootOnlyFile(rg.path, data)
+	if err != nil {
+		log.Printf("[security] Warning: persist replay nonces: %v", err)
+	}
 }
 
 func IsIPAllowed(ipStr string, whitelist []string) bool {

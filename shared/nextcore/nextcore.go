@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -199,7 +200,7 @@ func collectMetadataInputs(project metadataProject, source buildMetadataSource) 
 		return metadataPayloadInputs{}, err
 	}
 
-	middlewareConfig, proxyConfig, err := parseInterceptors(project.cwd)
+	middlewareConfig, proxyConfig, err := parseInterceptors(project.cwd, pageExtensionsOf(project.nextConfig))
 	if err != nil {
 		return metadataPayloadInputs{}, err
 	}
@@ -255,6 +256,9 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 			Port:        cfg.App.Port,
 			Environment: cfg.App.Environment,
 			TargetType:  cfg.ResolveTargetType(""),
+			// Caddy on the VPS renders these (app.hsts, app.behind_cloudflare).
+			HSTS:             cfg.App.HSTS,
+			BehindCloudflare: cfg.App.BehindCloudflare,
 		},
 		CDNEnabled:       cfg.App.CDNEnabled,
 		Domain:           cfg.App.Domain.Name,
@@ -275,10 +279,14 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 		ImageConfig:      nil,
 		BasePath:         "",
 		AssetPrefix:      "",
-		I18n:             nil,
-		Resources:        cfg.App.Resources,
-		GoSidecar:        cfg.ResolveGoSidecar(),
-		HealthPath:       "",
+		// Set from next.config by applyNextConfigProjection below.
+		TrailingSlash:             false,
+		SkipTrailingSlashRedirect: false,
+		ServerActions:             nil,
+		I18n:                      nil,
+		Resources:                 cfg.App.Resources,
+		GoSidecar:                 cfg.ResolveGoSidecar(),
+		HealthPath:                "",
 	}
 	applyNextConfigProjection(&metadata, inputs.project.nextConfig)
 
@@ -292,19 +300,34 @@ func applyNextConfigProjection(metadata *NextCorePayload, nextConfig *NextConfig
 
 	metadata.BasePath = nextConfig.BasePath
 	metadata.AssetPrefix = nextConfig.AssetPrefix
+	metadata.TrailingSlash = nextConfig.TrailingSlash
+	metadata.SkipTrailingSlashRedirect = nextConfig.SkipTrailingSlashRedirect
 	metadata.I18n = nextConfig.I18n
 	metadata.ImageConfig = nextConfig.Images
+
+	if nextConfig.Experimental != nil {
+		metadata.ServerActions = nextConfig.Experimental.ServerActionsOptions
+	}
 }
 
-func parseInterceptors(cwd string) (middlewareCfg, proxyCfg *MiddlewareConfig, err error) {
-	middlewareCfg, err = ParseMiddleware(cwd)
+// pageExtensionsOf is next.config pageExtensions, or nil for Next's default.
+func pageExtensionsOf(nextConfig *NextConfig) []string {
+	if nextConfig == nil {
+		return nil
+	}
+
+	return nextConfig.PageExtensions
+}
+
+func parseInterceptors(cwd string, pageExtensions []string) (middlewareCfg, proxyCfg *MiddlewareConfig, err error) {
+	middlewareCfg, err = ParseMiddleware(cwd, pageExtensions...)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse middleware configuration: %v", err)
 
 		return nil, nil, err
 	}
 
-	proxyCfg, err = ParseProxy(cwd)
+	proxyCfg, err = ParseProxy(cwd, pageExtensions...)
 	if err != nil {
 		NextCoreLogger.Error("Failed to parse proxy configuration: %v", err)
 
@@ -580,18 +603,35 @@ func ConfigFingerprint(cfg *config.NextDeployConfig) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// readBuildLock reads .nextdeploy/build.lock. A missing lock is the normal
+// first-build state (or .nextdeploy was cleaned), so it is logged at debug.
+func readBuildLock() ([]byte, error) {
+	lockPath := filepath.Join(".nextdeploy", "build.lock")
+	// #nosec G304
+	data, err := os.ReadFile(lockPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		NextCoreLogger.Debug("No build lock yet (%s); a fresh build is needed", lockPath)
+
+		return nil, fmt.Errorf("failed to read build lock: %w", err)
+	}
+
+	if err != nil {
+		NextCoreLogger.Error("Failed to read build lock file: %v", err)
+
+		return nil, fmt.Errorf("failed to read build lock: %w", err)
+	}
+
+	return data, nil
+}
+
 // ValidateBuildState reports whether the previous build can be reused. A nil
 // error means "safe to skip". cfg may be nil, which forces a rebuild — the
 // caller couldn't prove the config is unchanged, and skipping on an unproven
 // key is the bug this guards against.
 func ValidateBuildState(cfg *config.NextDeployConfig) error {
-	lockPath := filepath.Join(".nextdeploy", "build.lock")
-	// #nosec G304
-	data, err := os.ReadFile(lockPath)
+	data, err := readBuildLock()
 	if err != nil {
-		NextCoreLogger.Error("Failed to read build lock file: %v", err)
-
-		return fmt.Errorf("failed to read build lock: %w", err)
+		return err
 	}
 
 	var lock BuildLock
@@ -611,7 +651,9 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 	}
 
 	if currentCommit != lock.GitCommit {
-		NextCoreLogger.Error("Git commit mismatch: expected %s, got %s", lock.GitCommit, currentCommit)
+		// A new commit since the last build is the ordinary reason to rebuild.
+		NextCoreLogger.Info("Code changed since the last build (commit %s, last built %s); rebuilding",
+			currentCommit, lock.GitCommit)
 
 		return fmt.Errorf("%w: expected %s, got %s", errBuildLockCommitMismatch, lock.GitCommit, currentCommit)
 	}
@@ -814,27 +856,49 @@ func scanRootAssets(projectDir string) []StaticAsset {
 // ParseMiddleware parses Next.js middleware.{ts,js} configuration (at root or src/).
 // Falls back to proxy.{ts,js} (at root or src/) only when no middleware file exists
 // so callers reading payload.Middleware directly remain backward compatible.
-func ParseMiddleware(projectDir string) (*MiddlewareConfig, error) {
-	return parseInterceptorFiles([]string{
-		filepath.Join(projectDir, "middleware.ts"),
-		filepath.Join(projectDir, "middleware.js"),
-		filepath.Join(projectDir, "src", "middleware.ts"),
-		filepath.Join(projectDir, "src", "middleware.js"),
-		filepath.Join(projectDir, "proxy.ts"),
-		filepath.Join(projectDir, "proxy.js"),
-		filepath.Join(projectDir, "src", "proxy.ts"),
-		filepath.Join(projectDir, "src", "proxy.js"),
-	})
+func ParseMiddleware(projectDir string, pageExtensions ...string) (*MiddlewareConfig, error) {
+	candidates := interceptorCandidates(projectDir, "middleware", pageExtensions)
+
+	return parseInterceptorFiles(append(candidates, interceptorCandidates(projectDir, "proxy", pageExtensions)...))
 }
 
-// ParseProxy parses Next 16+ proxy.{ts,js} configuration independently (at root or src/).
-func ParseProxy(projectDir string) (*MiddlewareConfig, error) {
-	return parseInterceptorFiles([]string{
-		filepath.Join(projectDir, "proxy.ts"),
-		filepath.Join(projectDir, "proxy.js"),
-		filepath.Join(projectDir, "src", "proxy.ts"),
-		filepath.Join(projectDir, "src", "proxy.js"),
-	})
+// ParseProxy parses Next 16+ proxy configuration independently (at root or
+// src/), under the same file-name rule as ParseMiddleware.
+func ParseProxy(projectDir string, pageExtensions ...string) (*MiddlewareConfig, error) {
+	return parseInterceptorFiles(interceptorCandidates(projectDir, "proxy", pageExtensions))
+}
+
+// defaultPageExtensions is next.config pageExtensions when unset.
+func defaultPageExtensions() []string {
+	return []string{"tsx", "ts", "jsx", "js"}
+}
+
+// interceptorDirs is how many directories Next looks in for middleware /
+// proxy: the project root and src/.
+const interceptorDirs = 2
+
+// interceptorCandidates lists the files Next accepts as the app's middleware
+// or proxy: ^<name>\.(<pageExtensions>)$ at the project root, then in src/
+// (Next's isMiddlewareFilename over config.pageExtensions). An empty
+// pageExtensions is Next's default.
+func interceptorCandidates(projectDir, name string, pageExtensions []string) []string {
+	exts := pageExtensions
+	if len(exts) == 0 {
+		exts = defaultPageExtensions()
+	}
+
+	candidates := make([]string, 0, interceptorDirs*len(exts))
+
+	for _, dir := range []string{projectDir, filepath.Join(projectDir, "src")} {
+		for _, ext := range exts {
+			ext = strings.TrimPrefix(ext, ".")
+			if ext != "" {
+				candidates = append(candidates, filepath.Join(dir, name+"."+ext))
+			}
+		}
+	}
+
+	return candidates
 }
 
 // firstExistingInterceptorPath returns the first candidate that exists, or "".

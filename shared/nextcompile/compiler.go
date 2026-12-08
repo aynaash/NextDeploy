@@ -31,6 +31,7 @@ type compileAnalysis struct {
 	hints          []BindingHint
 	kept           []ModuleRef
 	elided         int
+	middleware     MiddlewareBuild
 }
 
 // compileArtifacts collects every path the emit phases (6-13) wrote, plus
@@ -77,6 +78,16 @@ func Compile(ctx context.Context, request *CompileOpts) (*CompiledBundle, error)
 		return nil, err
 	}
 
+	analysis.middleware, err = detectLoadableMiddleware(&opts, resolvedEngine, distDir)
+	if err != nil {
+		return nil, err
+	}
+
+	engineWarnings, err := engineAdvisories(resolvedEngine, analysis.nextVer, installedNextDir(opts.StandaloneDir))
+	if err != nil {
+		return nil, err
+	}
+
 	artifacts, err := emitCompileArtifacts(&opts, resolvedEngine, distDir, analysis)
 	if err != nil {
 		return nil, err
@@ -99,7 +110,112 @@ func Compile(ctx context.Context, request *CompileOpts) (*CompiledBundle, error)
 	}
 	logCompileComplete(opts.Log, &stats)
 
-	return newCompiledBundle(&opts, resolvedEngine, analysis, artifacts, &stats), nil
+	bundle := newCompiledBundle(&opts, resolvedEngine, analysis, artifacts, &stats,
+		securityWarnings(engineWarnings, artifacts.vendored))
+
+	for _, warning := range bundle.SecurityWarnings {
+		opts.Log.Warn("nextcompile: %s", warning)
+	}
+
+	return bundle, nil
+}
+
+// detectLoadableMiddleware reads the middleware / proxy the build compiled
+// from Next's manifests and, for the nextserver engine, fails the build when
+// the Worker could not run it: deploying would leave every path it matches
+// without its auth checks, rewrites and headers. The legacy engine refuses
+// Edge middleware in the adapter (legacyEdgeMiddlewareError) and runs a Node
+// one from the scanned server/middleware.js.
+func detectLoadableMiddleware(opts *CompileOpts, engine Engine, distDir string) (MiddlewareBuild, error) {
+	build, err := DetectMiddlewareBuild(opts.StandaloneDir, distDir)
+	if err != nil {
+		return noMiddlewareBuild(), err
+	}
+
+	if !build.Present() {
+		if source := sourceInterceptorPath(&opts.Payload); source != "" && engine == EngineNextServer {
+			return noMiddlewareBuild(), fmt.Errorf("%w: %s exists, but Next's build manifests "+
+				"(server/%s, server/%s) list no middleware or proxy, so the Worker would never run it. "+
+				"Rebuild with `next build`; if it persists, report it to NextDeploy with your Next.js version",
+				ErrMiddlewareNotLoadable, source, edgeMiddlewareManifestName, functionsConfigManifestName)
+		}
+
+		return build, nil
+	}
+
+	if engine == EngineNextServer {
+		err = build.VerifyLoadable(opts.StandaloneDir, distDir)
+		if err != nil {
+			return noMiddlewareBuild(), err
+		}
+	}
+
+	opts.Log.Info("nextcompile: %s-runtime middleware detected (%d file(s) from Next's manifest)",
+		build.Runtime, len(build.Files))
+
+	return build, nil
+}
+
+// sourceInterceptorPath is the app's middleware.ts / proxy.ts source the
+// project scan found, or "" when it has neither.
+func sourceInterceptorPath(payload *Payload) string {
+	for _, cfg := range []*MiddlewareConfig{payload.Middleware, payload.Proxy} {
+		if cfg == nil {
+			continue
+		}
+
+		if cfg.Path != "" {
+			return cfg.Path
+		}
+
+		return "middleware.ts / proxy.ts"
+	}
+
+	return ""
+}
+
+// engineAdvisories applies the tiered advisory gate to the Next release:
+// the Next advisories whose code runs under engine (rsc_advisories.json
+// "next", by "engines"), and the React build Next compiled in (see
+// checkCompiledReact). Both engines run it: nextserver decodes Server Action
+// bodies with it, and under legacy the app's server chunks still run Next's
+// app-page runtime, whose Flight server encodes `use cache` results. The
+// legacy engine's own decoder is judged when it is vendored (VendorRSC).
+// nextDir is the installed next package, "" when none was found.
+func engineAdvisories(engine Engine, next NextVersion, nextDir string) ([]string, error) {
+	warnings, err := checkNextAdvisories(engine, next.Raw)
+	if err != nil {
+		return nil, err
+	}
+
+	react, err := checkCompiledReact(next.Raw, nextDir)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(warnings, react...), nil
+}
+
+// installedNextDir is the next package installed for the standalone tree,
+// or "" when there is none.
+func installedNextDir(standaloneDir string) string {
+	_, pkgJSON := installedVersion(standaloneDir, "next")
+	if pkgJSON == "" {
+		return ""
+	}
+
+	return filepath.Dir(pkgJSON)
+}
+
+// securityWarnings joins the engine's and the vendored decoder's banners,
+// once each: a vendored copy of Next's own compiled decoder is judged by both.
+func securityWarnings(engine []string, vendored *VendoredPackage) []string {
+	out := append([]string(nil), engine...)
+	if vendored != nil {
+		out = appendUnique(out, vendored.SecurityWarnings...)
+	}
+
+	return out
 }
 
 // analyzeStandalone runs the read-only phases 1-5: version detection, the
@@ -139,6 +255,7 @@ func analyzeStandalone(ctx context.Context, opts *CompileOpts) (*compileAnalysis
 		hints:          hints,
 		kept:           kept,
 		elided:         elided,
+		middleware:     noMiddlewareBuild(),
 	}, nil
 }
 
@@ -216,6 +333,24 @@ func emitManifestAndDispatch(
 ) error {
 	// Phase 7 — build + emit manifest.json.
 	artifacts.manifest = BuildManifest(&opts.Payload, analysis.nextVer, analysis.reactVer, analysis.kept, time.Now())
+	applyMiddlewareFeatures(&artifacts.manifest.Features, &analysis.middleware, &opts.Payload)
+	// Next's resolved images config is exact for the installed version; the
+	// evaluated next.config (payload) is a best effort that can fail or miss
+	// version defaults, so it only stands when the build has none.
+	if resolved := ResolvedImageConfig(opts.StandaloneDir, opts.Payload.DistDir); resolved != nil {
+		artifacts.manifest.Images = convertImageConfig(resolved)
+	}
+
+	if at := PrerenderedAt(opts.StandaloneDir, opts.Payload.DistDir); !at.IsZero() {
+		artifacts.manifest.PrerenderedAt = at.Format(time.RFC3339Nano)
+	}
+	// Draft mode needs the build's previewModeId; no payload carries it.
+	if artifacts.manifest.PreviewModeID == "" {
+		artifacts.manifest.PreviewModeID = DetectPreviewModeID(opts.StandaloneDir, opts.Payload.DistDir)
+	}
+	// Next's compiled matcher regexps (basePath and locale folded in) beat
+	// the matchers parsed from the middleware source.
+	applyCompiledMatchers(&artifacts.manifest, DetectCompiledMatchers(opts.StandaloneDir, opts.Payload.DistDir))
 	// The per-module marker scan misses Turbopack chunks; Next's own
 	// server-reference-manifest is authoritative for whether actions exist.
 	if actionManifestCount(analysis.actionManifest) > 0 {
@@ -407,6 +542,7 @@ func logCompileComplete(log Logger, stats *CompileStats) {
 // newCompiledBundle assembles Compile's result from the phase outputs.
 func newCompiledBundle(
 	opts *CompileOpts, engine Engine, analysis *compileAnalysis, artifacts *compileArtifacts, stats *CompileStats,
+	warnings []string,
 ) *CompiledBundle {
 	return &CompiledBundle{
 		BundleDir:         opts.OutDir,
@@ -422,6 +558,7 @@ func newCompiledBundle(
 		SuggestedBindings: analysis.hints,
 		VendoredRSC:       artifacts.vendored,
 		Stats:             *stats,
+		SecurityWarnings:  warnings,
 	}
 }
 

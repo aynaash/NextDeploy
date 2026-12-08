@@ -29,8 +29,16 @@ const (
 		`next/dist/compiled/browserslist)$`
 
 	nextServerRuntimeFilter = `^next/dist/compiled/next-server/.*\.runtime\.prod\.js$`
-	turboRuntimeSuffix      = "-turbo.runtime.prod.js"
-	prodRuntimeSuffix       = ".runtime.prod.js"
+
+	// nativeRouteFilter matches Next 16.5's route.go / proxy.go runtime
+	// (next/dist/server/lib/native-route.external.js), required by
+	// next-server.js and switchyard.js. Standalone tracing leaves it out.
+	nativeRouteFilter = `^\./(lib/)?native-route\.external(\.js)?$`
+
+	// nativeRouteStubNamespace is the esbuild namespace for nativeRouteStubJS.
+	nativeRouteStubNamespace = "next-native-route-stub"
+	turboRuntimeSuffix       = "-turbo.runtime.prod.js"
+	prodRuntimeSuffix        = ".runtime.prod.js"
 )
 
 // jsLoadResult builds an OnLoad result that feeds contents to esbuild as JS.
@@ -228,6 +236,22 @@ func moduleOnDisk(spec, resolveDir string, nodePaths []string) bool {
 		findInNodePaths(nodePaths, spec+"/index.js") != ""
 }
 
+// resolveNativeRoute replaces Next's native (route.go / proxy.go) route
+// runtime with nativeRouteStubJS when Next.js itself requires it. That runtime
+// starts Go binaries as child processes, which a Worker cannot do, and Next
+// 16.5's standalone output does not even include it. Next reaches it only for
+// an app with experimental.goRoutes routes or a proxy.go; any other app never
+// loads it. The same specifier from application code resolves normally.
+func resolveNativeRoute(spec, importer string, tracker *compatibilityTracker) api.OnResolveResult {
+	if !strings.Contains(filepath.ToSlash(importer), "/next/dist/server/") {
+		return api.OnResolveResult{}
+	}
+
+	tracker.recordTrimmedPackage(spec, importer)
+
+	return api.OnResolveResult{Path: spec, Namespace: nativeRouteStubNamespace}
+}
+
 // nextServerTrimPlugin stubs build-time / native-binary packages conditionally
 // referenced by NextNodeServer (sharp, swc, webpack, terser, telemetry, etc.)
 // and resolves our internal Cloudflare CacheHandler specifier + Next's compiled
@@ -254,6 +278,12 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 	onLoadStub := loadCallback(func(api.OnLoadArgs) api.OnLoadResult {
 		return jsLoadResult(trimStubJS, "")
 	})
+	onNativeRoute := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
+		return resolveNativeRoute(args.Path, args.Importer, tracker)
+	})
+	onLoadNativeRoute := loadCallback(func(api.OnLoadArgs) api.OnLoadResult {
+		return jsLoadResult(nativeRouteStubJS, "")
+	})
 
 	return api.Plugin{
 		Name: "nextserver-trim",
@@ -263,7 +293,9 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 			build.OnResolve(api.OnResolveOptions{Filter: nextServerRuntimeFilter}, onServerRuntime)
 			build.OnResolve(api.OnResolveOptions{Filter: trimFilter}, onTrimmed)
 			build.OnResolve(api.OnResolveOptions{Filter: routerDevOnlyFilter}, onDevOnly)
+			build.OnResolve(api.OnResolveOptions{Filter: nativeRouteFilter}, onNativeRoute)
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: trimStubNamespace}, onLoadStub)
+			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: nativeRouteStubNamespace}, onLoadNativeRoute)
 		},
 	}
 }
@@ -277,6 +309,9 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 //     next.config.ts, which never happens on Workers.
 //   - serve-static.js loads Next's compiled send, whose depd dependency calls
 //     new Function at load time; the Worker never serves files from disk.
+//   - web/sandbox/index.js runs Edge-runtime middleware and edge routes in a
+//     node:vm context built by the edge-runtime package; workerd has neither
+//     eval nor node:vm, so the runtime's edge sandbox runs them instead.
 //   - node-environment.js loads Node-only process/console/crypto monkey-patches
 //     (e.g. unhandled-rejection.js calling process.listeners, which does not
 //     exist in Cloudflare workerd).
@@ -284,13 +319,17 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 //     which is forbidden in Cloudflare Workers.
 //   - fast-set-immediate.external.js mutates require("node:timers").setImmediate
 //     at load time, which throws on esbuild's read-only ESM namespace wrapper.
+//   - compiled/raw-body/index.js bundles depd, which calls new Function at
+//     load time; the Pages API runtime reads every request body with it.
 func nextServerModuleShim(slashPath string) (string, bool) {
 	shims := []struct{ suffix, source string }{
 		{suffix: "/next/dist/server/require-hook.js", source: requireHookShimJS},
 		{suffix: "/next/dist/build/next-config-ts/require-hook.js", source: configTSRequireHookShimJS},
 		{suffix: "/next/dist/server/serve-static.js", source: serveStaticShimJS},
+		{suffix: "/next/dist/server/web/sandbox/index.js", source: edgeSandboxShimJS},
 		{suffix: "/next/dist/server/node-environment.js", source: nodeEnvironmentShimJS},
 		{suffix: "/next/dist/server/load-manifest.external.js", source: loadManifestShimJS},
+		{suffix: "/next/dist/compiled/raw-body/index.js", source: rawBodyShimJS},
 		{
 			suffix: "/next/dist/server/node-environment-extensions/fast-set-immediate.external.js",
 			source: fastSetImmediateShimJS,

@@ -199,8 +199,10 @@ func TestSidecarDeviceSizes(t *testing.T) {
 		return keys
 	}
 
+	nextDefaults := append(nextDefaultImageSizes(), sidecarDefaultDeviceSizes()...)
+
 	defaults := sidecarTestMeta("")
-	if got := sortedKeys(sidecarDeviceSizes(defaults)); !slices.Equal(got, sidecarDefaultDeviceSizes()) {
+	if got := sortedKeys(sidecarDeviceSizes(defaults)); !slices.Equal(got, nextDefaults) {
 		t.Fatalf("default sizes = %v", got)
 	}
 
@@ -217,7 +219,7 @@ func TestSidecarDeviceSizes(t *testing.T) {
 	nonPositive.ImageConfig = newSidecarFixtureImageConfig()
 	nonPositive.ImageConfig.DeviceSizes = []int{0}
 
-	if got := sortedKeys(sidecarDeviceSizes(nonPositive)); !slices.Equal(got, sidecarDefaultDeviceSizes()) {
+	if got := sortedKeys(sidecarDeviceSizes(nonPositive)); !slices.Equal(got, nextDefaults) {
 		t.Fatalf("all-invalid sizes should fall back to defaults, got %v", got)
 	}
 }

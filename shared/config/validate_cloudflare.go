@@ -110,6 +110,7 @@ func validateCFSettings(cloudflare *CloudflareConfig) error {
 				"serverless.cloudflare.static_assets.mode %q is invalid (must be r2 or workers_assets)",
 				"r2", "workers_assets")
 		},
+		func() error { return validateStaticAssets(cloudflare.StaticAssets) },
 		func() error {
 			return checkOptionalEnum(cloudflare.CachePurge.strategy(),
 				"serverless.cloudflare.cache_purge.strategy %q is invalid "+
@@ -141,6 +142,71 @@ func (p *CFPlacement) mode() string {
 	}
 
 	return p.Mode
+}
+
+// staticAssetsR2Binding is the R2 bucket binding the Worker runtime reads
+// every asset from; a static_assets.binding may not take its name.
+const staticAssetsR2Binding = "ASSETS"
+
+// validateStaticAssets checks the Workers Static Assets settings.
+//
+// not_found_handling may only be "none" (Cloudflare's default). Cloudflare
+// applies it BEFORE the Worker: "single-page-application" answers every
+// navigation that matches no uploaded file with /index.html, so a dynamic
+// route, middleware redirect or guarded page would get the wrong document
+// with a 200, and "404-page" would put a static 404.html in place of the one
+// Next renders. The Worker already renders Next's not-found page.
+func validateStaticAssets(assets *CFStaticAssets) error {
+	if assets == nil {
+		return nil
+	}
+
+	notFound := strings.ToLower(strings.TrimSpace(assets.NotFoundHandling))
+	switch notFound {
+	case "", "none":
+	case "single-page-application", "404-page":
+		return cfInvalid("serverless.cloudflare.static_assets.not_found_handling %q is not supported: "+
+			"Cloudflare applies it before the Worker runs, so it would answer Next.js routes "+
+			"(dynamic pages, middleware, protected paths) with a static file. Next.js renders "+
+			"its own not-found page in the Worker; remove the setting or use \"none\"", assets.NotFoundHandling)
+	default:
+		return cfInvalid("serverless.cloudflare.static_assets.not_found_handling %q is invalid (must be none)",
+			assets.NotFoundHandling)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(assets.Binding), staticAssetsR2Binding) {
+		return cfInvalid("serverless.cloudflare.static_assets.binding %q is reserved for the R2 asset bucket "+
+			"the Worker reads; pick another name (default STATIC_ASSETS)", assets.Binding)
+	}
+
+	return validateRunWorkerFirst(assets.RunWorkerFirst)
+}
+
+// validateRunWorkerFirst checks Cloudflare's run_worker_first rule syntax:
+// every rule starts with "/" or "!/", and at least one is not negated.
+func validateRunWorkerFirst(rules []string) error {
+	if len(rules) == 0 {
+		return nil
+	}
+
+	positive := false
+
+	for _, rule := range rules {
+		switch {
+		case strings.HasPrefix(rule, "!/"):
+		case strings.HasPrefix(rule, "/"):
+			positive = true
+		default:
+			return cfInvalid("serverless.cloudflare.static_assets.run_worker_first rule %q must start with / or !/", rule)
+		}
+	}
+
+	if !positive {
+		return cfInvalid("serverless.cloudflare.static_assets.run_worker_first %q "+
+			"needs at least one rule that is not negated", strings.Join(rules, ", "))
+	}
+
+	return nil
 }
 
 func (s *CFStaticAssets) mode() string {

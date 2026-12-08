@@ -13,6 +13,8 @@ import { EventEmitter } from "node:events";
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- @cloudflare/workers-types declares a global `var Buffer: any` that shadows @types/node's typed Buffer value (so this import is `any`); BufferConstructor is @types/node's own type for it.
 const Buffer = /** @type {BufferConstructor} */ (NodeBuffer);
+// Typed for the runtime modules that build Buffers (raw_body.mjs).
+export { Buffer };
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 // Bytes waiting for the consumer before write() reports backpressure
@@ -621,7 +623,7 @@ function isFlatHeaderList(hdrs) {
 /**
  * A Node-style request handler, such as NextNodeServer's `getRequestHandler()`.
  *
- * @typedef {(req: IncomingMessageLike, res: StreamingServerResponse) => unknown} NodeRequestHandler
+ * @typedef {(req: IncomingMessageLike, res: StreamingServerResponse) => void | Promise<void>} NodeRequestHandler
  */
 
 /** @typedef {{ waitUntil?: ((p: Promise<unknown>) => void) | undefined }} WaitUntilContext */

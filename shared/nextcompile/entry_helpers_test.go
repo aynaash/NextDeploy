@@ -77,3 +77,35 @@ func TestEntryTemplate_QueueErrorLineIntact(t *testing.T) {
 		t.Error("queue error line changed in entryTemplate")
 	}
 }
+
+// TestEntryTemplate_PrimesActionManifests guards the cold-isolate case: a page
+// with a closure-bound inline "use server" function encrypts its captured
+// values during its first render, so Next's manifests singleton (with the
+// encryption key) must exist before any request, not only after an action POST.
+func TestEntryTemplate_PrimesActionManifests(t *testing.T) {
+	path, err := EmitWorkerEntry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src := string(body)
+	for _, want := range []string{
+		`import { primeActionManifests, setRouteCount } from "./runtime/action_manifests.mjs";`,
+		"primeActionManifests(actionManifest);",
+		// The per-route manifest maps are sized from the app's own routes.
+		"setRouteCount(Object.keys(staticTable).length + dynamicTable.length);",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("worker entry lacks %q", want)
+		}
+	}
+
+	if strings.Index(src, "primeActionManifests(actionManifest);") > strings.Index(src, "export default {") {
+		t.Error("primeActionManifests must run at module init, before the fetch handler")
+	}
+}

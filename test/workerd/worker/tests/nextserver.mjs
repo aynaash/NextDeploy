@@ -119,3 +119,149 @@ test("nextserver: /_next/static is served from R2 without booting the server", a
   assert.equal(await res.text(), "body{}");
   assert.equal(created, 0);
 });
+
+// Smoke repro (Next 16.5.1 on Cloudflare, middleware present): router-server
+// answered public/ files through the bundle's serve-static.js shim, which
+// always rejected with ENOENT, so /robots.txt was a plain-text 500. The shim
+// now calls globalThis.__nextdeployServeStatic (serve_static.mjs); this runs
+// that path in workerd: middleware first, then the file's bytes from R2
+// through the VFS, as a real workerd ReadableStream.
+test("nextserver: a public file is served through Next's router path when middleware is present", async () => {
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({ vfs: { files: { "package.json": "{}" }, dirs: { "": ["package.json"] } }, loadServerModule: () => undefined, assetVersion: "v1" });
+  const g = /** @type {Record<string, any>} */ (/** @type {unknown} */ (globalThis));
+  const lookup = (/** @type {string} */ ext) => (ext === "txt" ? "text/plain" : null);
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      // Middleware runs ahead of the filesystem phase and its headers stay.
+      res.setHeader("x-middleware", "ran");
+      const pathname = new URL(req.url, "http://n").pathname;
+      // What the serve-static.js shim does for router-server.
+      const serve = g["__nextdeployServeStatic"];
+      if (typeof serve !== "function") {
+        res.statusCode = 500;
+        res.end("Internal Server Error");
+        return;
+      }
+      await serve(req, res, pathname, { root: "/public", etag: true }, lookup);
+    },
+  });
+  const env = { ASSETS: fakeR2({ "_nextdeploy/releases/v1/robots.txt": { body: "User-agent: *" } }) };
+  const manifest = { assetVersion: "v1", publicFiles: ["robots.txt"], features: { middleware: true } };
+  /** @type {Promise<unknown>[]} */
+  const waited = [];
+  const ctx = { waitUntil: (/** @type {Promise<unknown>} */ p) => { waited.push(p); } };
+  const res = await dispatchNextServer(new Request("https://app.test/robots.txt"), env, ctx, { manifest, createServer, ssgFastPath: true });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), "User-agent: *");
+  assert.equal(res.headers.get("x-middleware"), "ran");
+  assert.equal(res.headers.get("content-type"), "text/plain; charset=UTF-8");
+  assert.equal(res.headers.get("content-length"), "13");
+  const ranged = await dispatchNextServer(new Request("https://app.test/robots.txt", { headers: { range: "bytes=0-3" } }), env, ctx, { manifest, createServer, ssgFastPath: true });
+  assert.equal(ranged.status, 206);
+  assert.equal(await ranged.text(), "User");
+  await Promise.all(waited);
+  resetNextServerHandlerForTests();
+});
+
+// Smoke repro (Next 16.0.10 / 16.4.6 / 16.5.1 Turbopack on Cloudflare): Next
+// runs an Edge middleware.ts through web/sandbox, whose edge-runtime VM the
+// bundle trimmed, so the middleware never ran and /private/* answered 404
+// instead of its 401. The sandbox shim now calls
+// globalThis.__nextdeployEdgeSandbox (edge_sandbox.mjs); this runs it in
+// workerd with chunks that register on self._ENTRIES as Turbopack's do.
+test("nextserver: an Edge middleware runs through the edge sandbox in workerd", async () => {
+  resetNextServerHandlerForTests();
+  const files = ["/.next/server/edge/chunks/wrapper.js", "/.next/server/edge/chunks/turbopack-runtime.js"];
+  const s = /** @type {Record<string, any>} */ (/** @type {unknown} */ (self));
+  /** @type {Record<string, () => void>} */
+  const chunks = {
+    [files[0] ?? ""]: () => {},
+    [files[1] ?? ""]: () => {
+      s["_ENTRIES"] ??= {};
+      s["_ENTRIES"]["middleware_middleware"] = Promise.resolve({
+        default: async (/** @type {{ request: { url: string } }} */ input) => ({
+          response: new Response(`MW-DENIED ${new URL(input.request.url).pathname}`, { status: 401 }),
+          waitUntil: Promise.resolve(),
+        }),
+      });
+    },
+  };
+  installNextServerGlobals({
+    vfs: { files: {}, dirs: {} },
+    loadServerModule: (/** @type {string} */ p) => {
+      const chunk = chunks[p];
+      if (!chunk) return undefined;
+      chunk();
+      return {};
+    },
+    assetVersion: "",
+  });
+  const g = /** @type {Record<string, any>} */ (/** @type {unknown} */ (globalThis));
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      // What NextNodeServer.runMiddleware does for an Edge middleware.
+      const run = g["__nextdeployEdgeSandbox"];
+      if (typeof run !== "function") {
+        res.statusCode = 404;
+        res.end("middleware skipped");
+        return;
+      }
+      const result = await run({ name: "middleware", paths: files, request: { url: `http://localhost${req.url}`, method: req.method, headers: req.headers } });
+      res.statusCode = result.response.status;
+      res.end(await result.response.text());
+    },
+  });
+  const res = await dispatchNextServer(new Request("https://app.test/private/secret.png"), {}, { waitUntil: () => {} }, { manifest: { features: { middleware: true } }, createServer });
+  assert.equal(res.status, 401);
+  assert.equal(await res.text(), "MW-DENIED /private/secret.png");
+  delete s["_ENTRIES"];
+  resetNextServerHandlerForTests();
+});
+
+// Smoke repro (Next 16.5.1 Turbopack on Cloudflare): the Pages Router API
+// runtime reads every pages/api body with next/dist/compiled/raw-body, whose
+// depd calls new Function when it loads. workerd refuses, Next caught that as
+// a body error, and every pages/api route answered 400 "Invalid body". The
+// bundle's raw-body shim now calls globalThis.__nextdeployRawBody
+// (raw_body.mjs); this runs that path in workerd the way Next's parseBody
+// does: the request stream, a charset and the 1mb default limit.
+test("nextserver: a pages/api body is read in workerd without code generation", async () => {
+  assert.throws(() => new Function("return 1"), EvalError, "workerd allowed code generation from strings");
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "" });
+  const g = /** @type {Record<string, any>} */ (/** @type {unknown} */ (globalThis));
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      const read = g["__nextdeployRawBody"];
+      if (typeof read !== "function") {
+        res.statusCode = 400;
+        res.end("Invalid body");
+        return;
+      }
+      try {
+        /** @type {string} */
+        const text = await read(req, { encoding: "utf-8", limit: "1mb" });
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ method: req.method, body: text }));
+      } catch (err) {
+        const e = /** @type {{ type?: string }} */ (err);
+        res.statusCode = e.type === "entity.too.large" ? 413 : 400;
+        res.end(e.type === "entity.too.large" ? "Body exceeded 1mb limit" : "Invalid body");
+      }
+    },
+  });
+  const ctx = { waitUntil: () => {} };
+  const call = (/** @type {string} */ method, /** @type {string | null} */ body) =>
+    dispatchNextServer(new Request("https://app.test/api/echo", { method, body }), {}, ctx, { manifest: {}, createServer });
+  const posted = await call("POST", '{"a":1}');
+  assert.equal(posted.status, 200);
+  assert.deepEqual(await posted.json(), { method: "POST", body: '{"a":1}' });
+  const got = await call("GET", null);
+  assert.equal(got.status, 200);
+  assert.deepEqual(await got.json(), { method: "GET", body: "" });
+  const big = await call("POST", "x".repeat(1024 * 1024 + 1));
+  assert.equal(big.status, 413);
+  assert.equal(await big.text(), "Body exceeded 1mb limit");
+  resetNextServerHandlerForTests();
+});

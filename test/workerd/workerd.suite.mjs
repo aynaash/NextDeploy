@@ -143,3 +143,75 @@ describe("workerd harness fails loudly", () => {
     await assert.rejects(startWorkerd({ binary: path.join(dir, "no-such-workerd"), configPath }), WorkerdStartError);
   });
 });
+
+// A real Next.js build (opt-in, it needs one on disk): the Pages Router app in
+// test/workerd/fixtures/pages-router-app, compiled by the nextserver engine,
+// answered as `next start` answers the same build (status, content type,
+// page text). Before the Pages Router fixes, every row but / answered 500:
+// pages-turbo.runtime.prod.js threw "Dynamic require of react-dom/server.edge"
+// on load, static Pages HTML was missing from the VFS, the error page threw
+// on a relative initURL, and pages/api bodies hit depd's new Function.
+//   copy test/workerd/fixtures/pages-router-app out of the repo, npm install
+//   (real node_modules: Turbopack fails on a symlinked one), npx next build;
+//   copy .next/standalone to $SA (outside the project, as ship stages it) with
+//   public/ inside it, then:
+//   NEXTDEPLOY_CF_ENGINE=nextserver NEXTDEPLOY_TEST_STANDALONE=$SA \
+//     go test ./cli/internal/serverless/cloudflare/adapter -run TestBuildWorkerBundle_RealStandaloneSmoke
+//   NEXTDEPLOY_WORKERD_PAGES_BUNDLE=$SA/.nextdeploy-cf/worker.mjs npm run test:workerd
+const pagesBundle = process.env["NEXTDEPLOY_WORKERD_PAGES_BUNDLE"] ?? "";
+
+/** @typedef {{ path: string, method?: string, body?: string, type?: string, status: number, contentType: string, text: string }} PagesCase */
+/** @type {PagesCase[]} */
+export const PAGES_ROUTER_CASES = [
+  { path: "/", status: 200, contentType: "text/html", text: "APP-HOME" },
+  { path: "/ppage", status: 200, contentType: "text/html", text: "PAGES-STATIC" },
+  { path: "/fr/ppage", status: 200, contentType: "text/html", text: "PAGES-STATIC" },
+  { path: "/ssr?q=hi", status: 200, contentType: "text/html", text: "PAGES-SSR q=hi locale=en" },
+  { path: "/fr/ssr", status: 200, contentType: "text/html", text: "PAGES-SSR q= locale=fr" },
+  { path: "/isr/7", status: 200, contentType: "text/html", text: "PAGES-ISR id=7" },
+  { path: "/isr/404", status: 404, contentType: "text/html", text: "404" },
+  { path: "/api/hello", status: 200, contentType: "application/json", text: '"hello":"pages-api"' },
+  { path: "/api/echo", method: "POST", body: '{"a":1}', type: "application/json", status: 200, contentType: "application/json", text: '"body":{"a":1}' },
+  { path: "/api/echo", method: "POST", body: "x".repeat(1024 * 1024 + 1), type: "text/plain", status: 413, contentType: "", text: "Body exceeded 1mb limit" },
+  { path: "/boom", status: 500, contentType: "text/html", text: "500" },
+  { path: "/nope", status: 404, contentType: "text/html", text: "404" },
+  { path: "/404", status: 404, contentType: "text/html", text: "404" },
+  { path: "/500", status: 500, contentType: "text/html", text: "500" },
+  { path: "/.dotfile", status: 400, contentType: "text/html", text: "400" },
+];
+
+describe("Pages Router app in workerd (NEXTDEPLOY_WORKERD_PAGES_BUNDLE)", { skip: pagesBundle ? false : "NEXTDEPLOY_WORKERD_PAGES_BUNDLE not set" }, () => {
+  /** @type {import("./harness.mjs").RunningWorkerd | null} */
+  let wd = null;
+  /** @type {string} */
+  let dir = "";
+  before(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "nextdeploy-workerd-pages-"));
+    const configPath = path.join(dir, "config.capnp");
+    writeFileSync(
+      configPath,
+      buildConfig({ modules: [{ name: "worker.mjs", file: pagesBundle }], compatibilityDate: CONFIGS[0]?.date ?? "2026-12-01", compatibilityFlags: [], cacheDir: dir, configDir: dir }),
+    );
+    wd = await startWorkerd({ binary, configPath, timeoutMs: 60000 });
+  });
+  after(async () => {
+    await wd?.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  for (const c of PAGES_ROUTER_CASES) {
+    test(`${c.method ?? "GET"} ${c.path} answers ${String(c.status)} as next start does`, async () => {
+      assert.ok(wd, "workerd did not start");
+      /** @type {RequestInit} */
+      const init = { method: c.method ?? "GET", redirect: "manual" };
+      if (c.body !== undefined) init.body = c.body;
+      if (c.type) init.headers = { "content-type": c.type };
+      const res = await fetch(`http://127.0.0.1:${String(wd.port)}${c.path}`, init);
+      const text = await res.text();
+      assert.equal(res.status, c.status, `${c.path}: ${text.slice(0, 300)}\n--- workerd stderr ---\n${wd.stderr().slice(-2000)}`);
+      assert.ok((res.headers.get("content-type") ?? "").startsWith(c.contentType), `content-type ${String(res.headers.get("content-type"))}`);
+      assert.ok(text.replace(/<!-- -->/g, "").includes(c.text), `${c.path} body lacks ${c.text}: ${text.slice(0, 300)}`);
+    });
+  }
+});

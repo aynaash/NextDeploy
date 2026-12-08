@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -14,13 +13,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
-	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -95,7 +92,7 @@ func TestAllows_Security(t *testing.T) {
 
 	// 2. Private, loopback, and metadata IPs must always be blocked.
 	wildcard := testConfig("*")
-	wildcard.RemotePatterns = []Pattern{{Protocol: "", Hostname: "", Port: "", Pathname: ""}}
+	wildcard.RemotePatterns = []Pattern{{Protocol: "", Hostname: "**", Port: nil, Pathname: nil, Search: nil}}
 
 	for _, host := range []string{
 		"localhost", "localhost:8080", "127.0.0.1", "127.0.0.1:3000", "169.254.169.254",
@@ -138,8 +135,8 @@ func TestAllows_RemotePatterns(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.RemotePatterns = []Pattern{
-		{Protocol: "https", Hostname: "*.cdn.example.com", Port: "", Pathname: ""},
-		{Protocol: "", Hostname: "img.example.org", Port: "", Pathname: ""},
+		{Protocol: "https", Hostname: "*.cdn.example.com", Port: nil, Pathname: nil, Search: nil},
+		{Protocol: "", Hostname: "img.example.org", Port: nil, Pathname: nil, Search: nil},
 	}
 
 	cases := []struct {
@@ -160,105 +157,11 @@ func TestAllows_RemotePatterns(t *testing.T) {
 	}
 }
 
-func TestMatchHostname(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		host, pattern string
-		want          bool
-	}{
-		{"a.example.com", "*.example.com", true},
-		{"a.b.example.com", "*.example.com", true},
-		{"example.com", "*.example.com", false},
-		{"evilexample.com", "*.example.com", false},
-		{"example.com", "example.com", true},
-		{"www.example.com", "example.com", false},
-	}
-	for _, testCase := range cases {
-		if got := matchHostname(testCase.host, testCase.pattern); got != testCase.want {
-			t.Errorf("matchHostname(%q, %q) = %v, want %v", testCase.host, testCase.pattern, got, testCase.want)
-		}
-	}
-}
-
-func TestLoadImageConfig(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name        string
-		env         map[string]string
-		wantDomains []string
-		wantSizes   []int
-		wantFormats []string
-	}{
-		{
-			name:        "empty env gets default sizes",
-			env:         map[string]string{},
-			wantDomains: nil,
-			wantSizes:   defaultDeviceSizes(),
-			wantFormats: nil,
-		},
-		{
-			name: "json config wins",
-			env: map[string]string{
-				envImageConfig:    `{"allowed_domains":["a.com"],"device_sizes":[100,200],"formats":["image/webp"]}`,
-				envAllowedDomains: "legacy.com",
-			},
-			wantDomains: []string{"a.com"},
-			wantSizes:   []int{100, 200},
-			wantFormats: []string{"image/webp"},
-		},
-		{
-			name:        "legacy domains fill in",
-			env:         map[string]string{envAllowedDomains: "a.com,b.com"},
-			wantDomains: []string{"a.com", "b.com"},
-			wantSizes:   defaultDeviceSizes(),
-			wantFormats: nil,
-		},
-		{
-			name:        "bad json is ignored",
-			env:         map[string]string{envImageConfig: "{not json", envAllowedDomains: "a.com"},
-			wantDomains: []string{"a.com"},
-			wantSizes:   defaultDeviceSizes(),
-			wantFormats: nil,
-		},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg := loadImageConfig(func(key string) string { return testCase.env[key] })
-
-			if !slices.Equal(cfg.AllowedDomains, testCase.wantDomains) {
-				t.Errorf("AllowedDomains = %v, want %v", cfg.AllowedDomains, testCase.wantDomains)
-			}
-
-			if !slices.Equal(cfg.DeviceSizes, testCase.wantSizes) {
-				t.Errorf("DeviceSizes = %v, want %v", cfg.DeviceSizes, testCase.wantSizes)
-			}
-
-			if !slices.Equal(cfg.Formats, testCase.wantFormats) {
-				t.Errorf("Formats = %v, want %v", cfg.Formats, testCase.wantFormats)
-			}
-		})
-	}
-}
-
-func TestQueryInt(t *testing.T) {
-	t.Parallel()
-
-	for raw, want := range map[string]int{"": 0, "640": 640, "abc": 0, "-5": -5, "1.5": 0} {
-		if got := queryInt(raw); got != want {
-			t.Errorf("queryInt(%q) = %d, want %d", raw, got, want)
-		}
-	}
-}
-
 func TestErrResponse(t *testing.T) {
 	t.Parallel()
 
 	resp := errResponse(http.StatusTeapot, "nope")
-	if resp.StatusCode != http.StatusTeapot || resp.Body != "nope" || resp.Headers[headerContentType] != "text/plain" {
+	if resp.StatusCode != http.StatusTeapot || resp.Body != "nope" || resp.Headers[headerContentType] != mimeText {
 		t.Fatalf("errResponse = %+v", resp)
 	}
 }
@@ -328,7 +231,7 @@ func TestFetchFromBucket(t *testing.T) {
 
 		opt := newBucketOptimizer(nil)
 
-		_, _, err := opt.fetchImage(context.Background(), "/a.png")
+		_, _, err := opt.fetchImage(context.Background(), "/_next/static/a.png")
 		if !errors.Is(err, errS3NotInitialized) {
 			t.Fatalf("err = %v, want errS3NotInitialized", err)
 		}
@@ -339,7 +242,7 @@ func TestFetchFromBucket(t *testing.T) {
 
 		opt := newBucketOptimizer(&fakeObjects{body: nil, err: errFakeGet, closeErr: nil, gotInput: nil})
 
-		_, _, err := opt.fetchImage(context.Background(), "/a.png")
+		_, _, err := opt.fetchImage(context.Background(), "/_next/static/a.png")
 		if !errors.Is(err, errFakeGet) {
 			t.Fatalf("err = %v, want errFakeGet", err)
 		}
@@ -350,7 +253,7 @@ func TestFetchFromBucket(t *testing.T) {
 
 		opt := newBucketOptimizer(&fakeObjects{body: []byte("not an image"), err: nil, closeErr: nil, gotInput: nil})
 
-		_, _, err := opt.fetchImage(context.Background(), "/a.png")
+		_, _, err := opt.fetchImage(context.Background(), "/_next/static/a.png")
 		if !errors.Is(err, image.ErrFormat) {
 			t.Fatalf("err = %v, want image.ErrFormat", err)
 		}
@@ -361,7 +264,7 @@ func TestFetchFromBucket(t *testing.T) {
 
 		opt := newBucketOptimizer(&fakeObjects{body: pngBytes(t, 2, 2), err: nil, closeErr: errFakeClose, gotInput: nil})
 
-		_, _, err := opt.fetchImage(context.Background(), "/a.png")
+		_, _, err := opt.fetchImage(context.Background(), "/_next/static/a.png")
 		if !errors.Is(err, errFakeClose) {
 			t.Fatalf("err = %v, want errFakeClose", err)
 		}
@@ -386,15 +289,6 @@ func TestFetchFromBucket(t *testing.T) {
 			t.Fatalf("GetObject input = %s/%s", aws.ToString(objects.gotInput.Bucket), aws.ToString(objects.gotInput.Key))
 		}
 	})
-}
-
-func TestFetchImage_BadURL(t *testing.T) {
-	t.Parallel()
-
-	_, _, err := newBucketOptimizer(nil).fetchImage(context.Background(), "http://[::1")
-	if err == nil {
-		t.Fatal("want a parse error")
-	}
 }
 
 // remoteOptimizer points images.example.com at server and allows it.
@@ -564,74 +458,6 @@ func TestEncodeImage(t *testing.T) {
 	}
 }
 
-func lambdaRequest(params map[string]string) *events.APIGatewayV2HTTPRequest {
-	return &events.APIGatewayV2HTTPRequest{QueryStringParameters: params}
-}
-
-func TestHandle(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name        string
-		objects     objectGetter
-		params      map[string]string
-		wantStatus  int
-		wantType    string
-		wantWidth   int
-		wantMessage string
-	}{
-		{
-			name: "missing url", objects: nil, params: map[string]string{},
-			wantStatus: http.StatusBadRequest, wantType: "text/plain", wantWidth: 0, wantMessage: "Missing 'url' parameter",
-		},
-		{
-			name: "width not in device sizes", objects: nil, params: map[string]string{"url": "/a.png", "w": "123"},
-			wantStatus: http.StatusBadRequest, wantType: "text/plain", wantWidth: 0, wantMessage: "Invalid width 123",
-		},
-		{
-			name: "fetch failure", objects: nil, params: map[string]string{"url": "/a.png"},
-			wantStatus: http.StatusNotFound, wantType: "text/plain", wantWidth: 0, wantMessage: "could not fetch image",
-		},
-		{
-			name:       "png resized",
-			objects:    &fakeObjects{body: pngBytes(t, 1280, 640), err: nil, closeErr: nil, gotInput: nil},
-			params:     map[string]string{"url": "/a.png", "w": "640"},
-			wantStatus: http.StatusOK, wantType: mimePNG, wantWidth: 640, wantMessage: "",
-		},
-		{
-			name:       "jpeg at original size with bad quality",
-			objects:    &fakeObjects{body: jpegBytes(t, 30, 20), err: nil, closeErr: nil, gotInput: nil},
-			params:     map[string]string{"url": "/a.jpg", "q": "x"},
-			wantStatus: http.StatusOK, wantType: mimeJPEG, wantWidth: 30, wantMessage: "",
-		},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			resp, err := newBucketOptimizer(testCase.objects).handle(context.Background(), lambdaRequest(testCase.params))
-			if err != nil {
-				t.Fatalf("handle returned error: %v", err)
-			}
-
-			if resp.StatusCode != testCase.wantStatus || resp.Headers[headerContentType] != testCase.wantType {
-				t.Fatalf("status %d type %q, want %d %q", resp.StatusCode, resp.Headers[headerContentType],
-					testCase.wantStatus, testCase.wantType)
-			}
-
-			if testCase.wantStatus != http.StatusOK {
-				if resp.Body != testCase.wantMessage {
-					t.Fatalf("body %q, want %q", resp.Body, testCase.wantMessage)
-				}
-
-				return
-			}
-
-			assertImageBody(t, &resp, testCase.wantWidth)
-		})
-	}
-}
-
 func assertImageBody(t *testing.T, resp *events.APIGatewayV2HTTPResponse, wantWidth int) {
 	t.Helper()
 
@@ -665,30 +491,6 @@ func TestNewS3Client(t *testing.T) {
 	working := func(context.Context) (aws.Config, error) { return aws.Config{Region: "us-east-1"}, nil }
 	if got := newS3Client(context.Background(), working); got == nil {
 		t.Fatal("got nil, want an S3 client")
-	}
-}
-
-// handle takes the API Gateway event by pointer; the Lambda runtime must still
-// decode a JSON payload into it.
-func TestHandle_ThroughLambdaRuntime(t *testing.T) {
-	t.Parallel()
-
-	handler := lambda.NewHandler(newBucketOptimizer(nil).handle)
-
-	out, err := handler.Invoke(context.Background(), []byte(`{"queryStringParameters":{"w":"123","url":"/a.png"}}`))
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-
-	var resp events.APIGatewayV2HTTPResponse
-
-	err = json.Unmarshal(out, &resp)
-	if err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-
-	if resp.StatusCode != http.StatusBadRequest || resp.Body != "Invalid width 123" {
-		t.Fatalf("got %d %q, want 400 Invalid width 123", resp.StatusCode, resp.Body)
 	}
 }
 

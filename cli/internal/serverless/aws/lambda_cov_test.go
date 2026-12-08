@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
+
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
@@ -101,22 +104,24 @@ func TestRetryLoopsStopWhenSleepIsInterrupted(t *testing.T) {
 	}
 }
 
-func TestAddCloudFrontInvokePermissionStopsWhenSleepIsInterrupted(t *testing.T) {
+func TestAddPublicInvokePermissionStopsWhenSleepIsInterrupted(t *testing.T) {
 	t.Parallel()
 
 	endpoint := newFakeAWSEndpoint(t)
 	endpoint.sequence("POST "+testFnPath+"/policy", lambdaConflict())
 
-	prov, logs := loggedProvider(endpoint)
-	prov.addCloudFrontInvokePermission(deadlineContext(t), lambdaClient(prov), testFn, "123", "Sid",
-		lambdaActionInvokeFunction, hourRetry())
+	prov := endpoint.provider()
+	err := prov.addPublicInvokePermission(deadlineContext(t), lambdaClient(prov), &lambda.AddPermissionInput{
+		FunctionName: aws.String(testFn), StatementId: aws.String("Sid"),
+		Action: aws.String(lambdaActionInvokeFunction), Principal: aws.String("*"),
+	}, hourRetry())
 
 	if got := len(endpoint.calls("POST " + testFnPath + "/policy")); got != 1 {
 		t.Errorf("AddPermission calls = %d, want 1 (the sleep must end the loop)", got)
 	}
 
-	if !strings.Contains(logs.String(), "retry wait interrupted") {
-		t.Errorf("logs missing the interrupted wait:\n%s", logs.String())
+	if err == nil || !strings.Contains(err.Error(), "retry wait interrupted") {
+		t.Errorf("err = %v, want the interrupted wait", err)
 	}
 }
 
@@ -199,29 +204,6 @@ func TestRollbackWarnsButCompletes(t *testing.T) {
 	}
 }
 
-func TestDeployComputeWarnsWhenFunctionURLFails(t *testing.T) {
-	t.Parallel()
-
-	endpoint := newFakeAWSEndpoint(t)
-	routeDeployComputeHappyPath(endpoint)
-	endpoint.sequence("GET "+testFnURLPath, lambdaDenied())
-
-	appCfg := newTestAppConfig()
-	appCfg.Serverless.IAMRole = testUserRoleARN
-	appCfg.Serverless.Region = "us-east-1"
-
-	prov, logs := loggedProvider(endpoint)
-
-	err := prov.DeployCompute(t.Context(), writeTestLambdaZip(t), appCfg, new(nextcore.NextCorePayload))
-	if err != nil {
-		t.Fatalf("DeployCompute: %v", err)
-	}
-
-	if !strings.Contains(logs.String(), "Failed to ensure Lambda Function URL") {
-		t.Errorf("logs missing function URL warning:\n%s", logs.String())
-	}
-}
-
 // routeManagedDistributionUpdate answers every CloudFront call needed to
 // find and update the managed distribution testRealDistID.
 func routeManagedDistributionUpdate(endpoint *fakeAWSEndpoint) {
@@ -253,22 +235,18 @@ func TestDeployCloudFrontForLambda(t *testing.T) {
 		wantLogs []string
 	}{
 		{
-			name: "updated and invalidated",
+			name: "updated, not invalidated (that waits for the new code)",
 			mutate: func(endpoint *fakeAWSEndpoint) {
 				endpoint.sequence("PUT /"+testProviderBucket, fakeAWSResponse{Status: http.StatusNoContent, Headers: nil, Body: ""})
-				endpoint.sequence("POST "+testRealDistPath+"/invalidation", xmlResponse(
-					`<Invalidation><Id>I1</Id><Status>InProgress</Status></Invalidation>`))
 			},
-			wantLogs: []string{"https://d9.cloudfront.net"},
+			wantLogs: []string{"S3 Bucket Policy updated"},
 		},
 		{
-			name: "policy and invalidation failures are warnings",
+			name: "a policy failure is a warning",
 			mutate: func(endpoint *fakeAWSEndpoint) {
 				endpoint.sequence("PUT /"+testProviderBucket, queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
-				endpoint.sequence("POST "+testRealDistPath+"/invalidation",
-					queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
 			},
-			wantLogs: []string{"Failed to update S3 Bucket Policy for OAC", "Cache invalidation failed (non-fatal)"},
+			wantLogs: []string{"Failed to update S3 Bucket Policy for OAC"},
 		},
 	}
 
@@ -282,7 +260,16 @@ func TestDeployCloudFrontForLambda(t *testing.T) {
 
 			appCfg := newTestAppConfig()
 			prov, logs := loggedProvider(endpoint)
-			prov.deployCloudFrontForLambda(t.Context(), appCfg, new(nextcore.NextCorePayload), "https://fn.example", "")
+
+			_, err := prov.deployCloudFrontForLambda(t.Context(), appCfg, new(nextcore.NextCorePayload), nil,
+				"https://fn.example", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(endpoint.calls("POST "+testRealDistPath+"/invalidation")) != 0 {
+				t.Error("invalidated before the new code is live")
+			}
 
 			if appCfg.Serverless.CloudFrontID != testRealDistID {
 				t.Errorf("CloudFrontID backfill = %q, want %q", appCfg.Serverless.CloudFrontID, testRealDistID)

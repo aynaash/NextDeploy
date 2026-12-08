@@ -1,5 +1,7 @@
 package adapter
 
+import "strconv"
+
 // JavaScript sources the esbuild plugins inject into the Worker bundle.
 //
 // These strings are DATA: they are emitted byte-for-byte into worker.mjs.
@@ -30,6 +32,24 @@ const stub = new Proxy(function() {}, {
 	construct: () => stub,
 });
 module.exports = stub;
+`
+
+// nativeRouteStubJS replaces next/dist/server/lib/native-route.external.js,
+// Next 16.5's runtime for route.go routes and proxy.go: it runs Go binaries as
+// child processes. Reached on Workers, it fails with an error that says so.
+const nativeRouteStubJS = `
+const message = "Next.js native routes (experimental.goRoutes route.go and proxy.go) run Go binaries as child " +
+	"processes, which Cloudflare Workers cannot start. NextDeploy's Cloudflare engine does not support them: " +
+	"use a route.ts / proxy.ts instead.";
+class NativeRouteManager {
+	constructor() {
+		throw new Error(message);
+	}
+}
+function observeNativeRouteWorkers() {
+	throw new Error(message);
+}
+module.exports = { NativeRouteManager, observeNativeRouteWorkers };
 `
 
 // dynamicRequireHelper defines the runtime resolvers that rewritten dynamic
@@ -96,11 +116,13 @@ module.exports = { registerHook: unsupported, deregisterHook: unsupported, requi
 
 // serveStaticShimJS replaces next/dist/server/serve-static.js. The original
 // loads Next's compiled send, whose depd dependency calls new Function at load
-// time (eval is forbidden in workerd). router-server only uses serveStatic for
-// public/ and .next/static files on disk; the Worker serves those from
-// ASSETS/R2 before Next runs and the VFS holds none, so serveStatic reports
-// ENOENT and router-server falls through. getContentType/getExtension keep
-// working from a fixed table (image-optimizer's fallback path uses them).
+// time (eval is forbidden in workerd). router-server answers public/ files
+// with serveStatic after middleware and i18n, so it hands the request to the
+// runtime's send-compatible serveStatic (nextserver/serve_static.mjs, installed
+// by installNextServerGlobals as globalThis.__nextdeployServeStatic), which
+// reads the file through the VFS from R2. Without the driver it reports
+// ENOENT. getContentType/getExtension keep working from a fixed table
+// (image-optimizer's fallback path and serveStatic's Content-Type use them).
 const serveStaticShimJS = `
 const types = {
   avif: "image/avif", bmp: "image/bmp", css: "text/css", csv: "text/csv", gif: "image/gif",
@@ -126,12 +148,41 @@ function getContentType(extWithoutDot) {
 function getExtension(contentType) {
   return extensions[String(contentType).split(";")[0].trim().toLowerCase()] || null;
 }
-function serveStatic() {
-  const err = new Error("No static file serving from the Worker VFS");
-  err.code = "ENOENT";
-  return Promise.reject(err);
+function serveStatic(req, res, path, opts) {
+  const serve = globalThis.__nextdeployServeStatic;
+  if (typeof serve !== "function") {
+    const err = new Error("No static file serving from the Worker VFS");
+    err.code = "ENOENT";
+    return Promise.reject(err);
+  }
+  return serve(req, res, path, opts, getContentType);
 }
 module.exports = { getContentType, getExtension, serveStatic };
+`
+
+// edgeSandboxShimJS replaces next/dist/server/web/sandbox/index.js. Upstream,
+// run() evaluates an Edge-runtime function (middleware.ts, edge routes) in a
+// node:vm context built by the edge-runtime package; workerd has neither eval
+// nor node:vm. run() hands the call to the runtime's edge sandbox
+// (nextserver/edge_sandbox.mjs, installed by installNextServerGlobals as
+// globalThis.__nextdeployEdgeSandbox), which evaluates the function's bundled
+// files in the Worker's own Edge-runtime global scope. Without the driver it
+// rejects, so a middleware is never skipped silently.
+const edgeSandboxShimJS = `
+const ErrorSource = Symbol("SandboxError");
+function run(params) {
+  const sandbox = globalThis.__nextdeployEdgeSandbox;
+  if (typeof sandbox !== "function") {
+    return Promise.reject(new Error("Edge-runtime function " + (params && params.name) +
+      " cannot run: NextDeploy's edge sandbox is not installed"));
+  }
+  return sandbox(params);
+}
+function getRuntimeContext() {
+  throw new Error("Next's edge-runtime VM context is not available in Cloudflare Workers");
+}
+function clearModuleContext() {}
+module.exports = { ErrorSource, run, getRuntimeContext, clearModuleContext };
 `
 
 // nodeEnvironmentShimJS replaces next/dist/server/node-environment.js and
@@ -252,7 +303,10 @@ module.exports = {
 
 // nodeStubJS stands in for Node built-ins workerd does not provide. A few
 // well-known properties return plausible values; everything else is an
-// inert, infinitely chainable proxy.
+// inert, infinitely chainable proxy. Converting the proxy to a primitive (a
+// stubbed call's result used as a number or string) throws an error that
+// names the module, not V8's "Cannot convert object to primitive value".
+// nodeStubSource prefixes it with the module's name.
 const nodeStubJS = `
 const noop = () => {};
 const overrides = {
@@ -275,9 +329,14 @@ const overrides = {
 	PerformanceObserver: globalThis.PerformanceObserver,
 	console: globalThis.console,
 };
+const toPrimitive = () => {
+	throw new Error("node:" + stubbedModule + " is not available in Cloudflare Workers: " +
+		"NextDeploy bundles a stub, and a value read from it was used as a number or string");
+};
 const stub = new Proxy(function() {}, {
 	get: (_target, prop) => {
 		if (prop === "default") return stub;
+		if (prop === Symbol.toPrimitive) return toPrimitive;
 		if (Object.prototype.hasOwnProperty.call(overrides, prop)) return overrides[prop];
 		return stub;
 	},
@@ -286,6 +345,65 @@ const stub = new Proxy(function() {}, {
 });
 module.exports = stub;
 `
+
+// nodeOSStubJS stands in for node:os. Every member Node documents is present
+// (Next 16.5 sizes its worker pool from os.availableParallelism() when it
+// loads its config); one Node adds later is a function that throws an error
+// naming it, never a chainable proxy that fails as "Cannot convert object to
+// primitive value". Keep in step with osStub in
+// shared/nextcompile/runtime_src/nextserver/builtin_registry.mjs.
+const nodeOSStubJS = `
+const cpu = { model: "workerd", speed: 1000, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } };
+const os = {
+	EOL: "\n",
+	devNull: "/dev/null",
+	constants: { signals: {}, errno: {}, priority: { PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0,
+		PRIORITY_ABOVE_NORMAL: -7, PRIORITY_HIGH: -14, PRIORITY_HIGHEST: -20 }, dlopen: {} },
+	availableParallelism: () => 1,
+	arch: () => "x64",
+	cpus: () => [cpu],
+	endianness: () => "LE",
+	freemem: () => 67108864,
+	getPriority: () => 0,
+	homedir: () => "/",
+	hostname: () => "cloudflare-worker",
+	loadavg: () => [0, 0, 0],
+	machine: () => "x86_64",
+	networkInterfaces: () => ({}),
+	platform: () => "linux",
+	release: () => "",
+	setPriority: () => {},
+	tmpdir: () => "/tmp",
+	totalmem: () => 134217728,
+	type: () => "Linux",
+	uptime: () => 0,
+	userInfo: () => ({ uid: -1, gid: -1, username: "worker", homedir: "/", shell: null }),
+	version: () => "",
+};
+const missing = (name) => () => {
+	throw new Error("os." + name + "() is not available in Cloudflare Workers (NextDeploy stubs node:os)");
+};
+const proxy = new Proxy(os, {
+	get: (target, prop) => {
+		if (prop === "default") return proxy;
+		if (prop === "__esModule") return true;
+		if (typeof prop === "symbol" || prop === "then" || Object.prototype.hasOwnProperty.call(target, prop)) {
+			return target[prop];
+		}
+		return missing(prop);
+	},
+});
+module.exports = proxy;
+`
+
+// nodeStubSource returns the stub module for one stubbed built-in.
+func nodeStubSource(specifier string) string {
+	if specifier == "os" {
+		return nodeOSStubJS
+	}
+
+	return "const stubbedModule = " + strconv.Quote(specifier) + ";" + nodeStubJS
+}
 
 // nodeNativeBridgeJS re-exports a workerd-native `node:*` module as ESM.
 // %q is the prefixed specifier.
@@ -300,3 +418,25 @@ const nodeNativeBridgeJS = "import * as mod from %q;\nexport default (mod.defaul
 // %q is the ESM bridge specifier (nodeNativeESMPrefix + "node:<mod>").
 const nodeNativeRequireJS = "const ns = require(%q);\n" +
 	"module.exports = typeof ns.default === \"function\" ? ns.default : ns;\n"
+
+// rawBodyShimJS replaces next/dist/compiled/raw-body/index.js, which the
+// Pages Router API runtime loads to read every pages/api request body. The
+// compiled copy bundles http-errors, whose depd calls new Function when it
+// loads: workerd refuses ("Code generation from strings disallowed"), Next
+// catches that as a body error and every pages/api route answered
+// 400 "Invalid body". getRawBody hands the call to the runtime's raw-body
+// (nextserver/raw_body.mjs, installed by installNextServerGlobals as
+// globalThis.__nextdeployRawBody). Without the driver it fails the read, so
+// a body is never silently empty.
+const rawBodyShimJS = `
+function getRawBody(stream, options, callback) {
+  const read = globalThis.__nextdeployRawBody;
+  if (typeof read === "function") return read(stream, options, callback);
+  const err = new Error("No request body reader: NextDeploy's raw-body is not installed");
+  const done = typeof options === "function" ? options : callback;
+  if (typeof done !== "function") return Promise.reject(err);
+  done(err);
+  return undefined;
+}
+module.exports = getRawBody;
+`

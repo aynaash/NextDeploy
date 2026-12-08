@@ -215,3 +215,25 @@ func TestRequiredCompatFlags(t *testing.T) {
 		t.Errorf("old date needs nodejs_compat: %v", got)
 	}
 }
+
+// A VULNERABLE banner from nextcompile is printed on every deploy, first.
+func TestBuildCompatibilityReport_SecurityWarningsComeFirst(t *testing.T) {
+	bundle := new(nextcompile.CompiledBundle)
+	bundle.ResolvedEngine = nextcompile.EngineNextServer
+	bundle.SecurityWarnings = []string{"VULNERABLE: next 16.3.0 is affected by published advisories"}
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.CompatibilityDate = "2025-04-01"
+
+	var (
+		features nextcompile.ManifestFeatures
+		metrics  bundleMetrics
+	)
+
+	report := buildCompatibilityReport(bundle, features, newCloudflareTestConfig("sec", cfCfg),
+		newCompatibilityTracker(), metrics)
+
+	if len(report.Warnings) < 2 || report.Warnings[0] != bundle.SecurityWarnings[0] {
+		t.Fatalf("Warnings = %q, want the VULNERABLE banner first, then the others", report.Warnings)
+	}
+}

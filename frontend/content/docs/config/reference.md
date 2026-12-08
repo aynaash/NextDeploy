@@ -56,7 +56,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.cloudflare.limits` | object | none | Worker CPU time limit (`cpu_ms`, `10..300000`). |
 | `serverless.cloudflare.workers_dev` / `preview_urls` | boolean | none | Toggle `*.workers.dev` and Cloudflare Preview URLs post-upload. |
 | `serverless.cloudflare.tail_consumers` / `logpush` | list / bool | none | Attach Tail Workers or enable Workers Logpush. |
-| `serverless.cloudflare.static_assets` | object | `mode: "r2"` | `"r2"` or native `"workers_assets"` (`binding`, `run_worker_first`, `not_found_handling`). |
+| `serverless.cloudflare.static_assets` | object | `mode: "r2"` | `"r2"` or native `"workers_assets"` (`binding`, `run_worker_first`, `not_found_handling`). `workers_assets` only offloads `_next/static` and public files no guard or middleware rule could touch. `not_found_handling` accepts only `"none"`: `404-page` and `single-page-application` run before the Worker and would skip the guard. |
 | `serverless.cloudflare.cache_purge` | object | `strategy: "everything"` | Scoped cache purge (`everything`, `hosts`, `prefixes`, `tags`, `none`). |
 | `serverless.cloudflare.bindings` | object | none | All 18 Worker binding kinds (`r2`, `d1`, `kv`, `hyperdrive`, `queues`, `vectorize`, `ai`, `durable_objects`, `workflows`, `images`, `services`, `browser`, `analytics_engine`, `dispatch_namespaces`, `mtls_certificates`, `ratelimit`, `secrets_store`, `version_metadata`, `plain_text`). |
 | `serverless.cloudflare.resources` | object | none | Declarative IaC: `r2`, `d1`, `kv`, `hyperdrive`, `queues`, `vectorize`, `ai_gateway`, `secrets_store`, `dispatch_namespaces`, `dns`, `zone_settings` (supporting `binding:`, `shared:`, `protect:`). |
@@ -75,6 +75,17 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.isr_revalidation` | boolean | `false` | Enable ISR revalidation SQS and worker Lambda. |
 | `serverless.image_optimization` | boolean | `false` | Enable image optimization Lambda. |
 | `serverless.warmer` | boolean | `false` | Deploy EventBridge warmer cron. |
+
+## Secrets (`secrets.*`)
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `secrets.files` | list | none | Extra dotenv files merged into the runtime secrets (`- path: .env.production`). |
+| `secrets.doppler.inject_env` | boolean | `false` | Harvest Doppler keys from the process environment outside `doppler run` (on automatically under `doppler run`). |
+| `secrets.doppler.include` | list | none | Globs (case-sensitive, `*` only). When set, only matching Doppler keys are pushed to the runtime. Naming a default-excluded key exactly (no `*`) pushes it. |
+| `secrets.doppler.exclude` | list | none | Globs for Doppler keys never pushed to the runtime. Wins over `include`. |
+
+Deploy credentials (`CLOUDFLARE_API_TOKEN`, AWS keys, `GITHUB_TOKEN`, ...) and `NEXT_PUBLIC_*` are never pushed from Doppler by default. See [Doppler integration](/docs/secrets/doppler#what-gets-pushed) for the full list.
 
 ## Environment variable interpolation
 

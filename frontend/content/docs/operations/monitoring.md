@@ -129,22 +129,30 @@ ssh root@<server-ip> 'sudo pkill -f "nextdeployd traffic --follow"'
 
 #### Behind Cloudflare, or not
 
-If your domain is proxied through Cloudflare (the orange cloud), Caddy sees Cloudflare's IP on every request, not the visitor's. To fix that, v1.3.0 adds a `trusted_proxies` block to `/etc/caddy/Caddyfile` on the next ship or prepare. That block tells Caddy to trust the visitor IP that Cloudflare passes along.
+If your domain is proxied through Cloudflare (the orange cloud), Caddy sees Cloudflare's IP on every request, not the visitor's. Set `app.behind_cloudflare: true` in `nextdeploy.yml` and the next ship writes this global block to `/etc/caddy/Caddyfile`:
 
-There's a problem with the v1.3.0 version of that block. It trusts the `X-Forwarded-For` header from any Cloudflare IP. Cloudflare Workers also connect from Cloudflare IPs, anyone can run one for free, and a Worker can set `X-Forwarded-For` to whatever it likes. So a scanner running in a Worker can pick the IP your logs and fail2ban see. It can dodge a ban, or get someone else's IP banned. I've seen scanners on Workers hitting a real NextDeploy server, so this isn't theoretical. A fix is coming in the next release. Until then, edit the global block at the top of `/etc/caddy/Caddyfile` by hand:
+```caddy
+{
+	order coraza_waf first
+	servers {
+		trusted_proxies static 173.245.48.0/20 ...   # Cloudflare's ranges
+		client_ip_headers CF-Connecting-IP
+	}
+}
+```
 
-- **Your domain is not behind Cloudflare** (`dig +short yourdomain.com` returns your server's IP): you don't need the block at all. Replace it with this, and Caddy will just use the real connecting IP:
-  ```caddyfile
-  {
-  	order coraza_waf first
-  	# client_ip_headers CF-Connecting-IP  (off: this site is not behind Cloudflare)
-  }
-  ```
-- **Your domain is behind Cloudflare:** keep the block, but delete ` X-Forwarded-For` from the end of the `client_ip_headers` line so it reads `client_ip_headers CF-Connecting-IP`.
+Without the setting, no proxy is trusted and Caddy logs the real connecting IP. The block then only carries the marker as a comment (`# client_ip_headers CF-Connecting-IP (off: ...)`).
 
-Then run `sudo systemctl reload caddy`. NextDeploy won't undo either edit: ship and prepare leave the global block alone once it contains the text `client_ip_headers CF-Connecting-IP`, and the commented-out line in the first version counts.
+v1.3.0 trusted `X-Forwarded-For` from any Cloudflare IP. Cloudflare Workers also connect from Cloudflare IPs, anyone can run one for free, and a Worker can set `X-Forwarded-For` to whatever it likes, so a scanner could pick the IP your logs and fail2ban see. `CF-Connecting-IP` can't be faked that way: Cloudflare overwrites it on every request.
 
-The report also warns when a request "logged a Cloudflare edge as the visitor IP" and tells you to re-ship. If your domain isn't behind Cloudflare, ignore that warning. It comes from those Worker-based scanners, and re-shipping would only turn on the block above.
+What happens to existing servers:
+
+- **Untouched v1.3.0 block:** the next ship rewrites it to follow `app.behind_cloudflare`, and `X-Forwarded-For` is gone either way. **If your domain is behind Cloudflare, set `app.behind_cloudflare: true` before that ship**, or Caddy starts logging Cloudflare edge IPs and fail2ban can ban Cloudflare itself. Anything that upgrades the block without your config (the daemon restarting, for example) keeps the Cloudflare trust and only drops `X-Forwarded-For`.
+- **Hand-edited block** (for example the two-line edit this page used to suggest): NextDeploy leaves it alone. To hand it back to NextDeploy, replace the whole global block with the three lines `{`, a tab then `order coraza_waf first`, and `}`, then ship.
+
+Then run `sudo systemctl reload caddy` if you edited by hand.
+
+The report also warns when a request "logged a Cloudflare edge as the visitor IP" and tells you to re-ship. If your domain is behind Cloudflare, set `app.behind_cloudflare: true` and ship. If it isn't, ignore the warning: it comes from Worker-based scanners.
 
 ---
 

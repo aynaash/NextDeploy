@@ -7,7 +7,13 @@
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 
-import { CloudflareCacheHandler, resetLocalCacheForTests, localCacheStatsForTests } from "./cf_cache_handler.mjs";
+import {
+  CloudflareCacheHandler,
+  resetLocalCacheForTests,
+  localCacheStatsForTests,
+  prerenderRevalidated,
+  markPageRevalidated,
+} from "./cf_cache_handler.mjs";
 
 /** @typedef {import("./cf_cache_handler.mjs").R2ObjectLike} R2ObjectLike */
 
@@ -17,6 +23,8 @@ import { CloudflareCacheHandler, resetLocalCacheForTests, localCacheStatsForTest
  *   __nextdeployWorkerCtx?: unknown,
  *   __nextdeployWorkerCtxALS?: unknown,
  *   __nextdeployVFS?: unknown,
+ *   __nextdeployAssetVersion?: string | undefined,
+ *   __nextdeployCacheVersion?: string | undefined,
  * }}
  */
 const g = globalThis;
@@ -83,6 +91,8 @@ function fakeR2(initial = []) {
 function fakeKV() {
   /** @type {Map<string, string>} */
   const store = new Map();
+  /** @type {Map<string, unknown>} */
+  const putOptions = new Map();
   const kv = {
     /** @param {string} k */
     get(k) {
@@ -91,13 +101,15 @@ function fakeKV() {
     /**
      * @param {string} k
      * @param {string} v
+     * @param {unknown} [options]
      */
-    put(k, v) {
+    put(k, v, options) {
       store.set(k, v);
+      putOptions.set(k, options);
       return Promise.resolve();
     },
   };
-  return { store, kv };
+  return { store, kv, putOptions };
 }
 
 /** A worker ctx whose waitUntil promises the test can flush. */
@@ -149,6 +161,8 @@ beforeEach(() => {
   g.__nextdeployWorkerCtx = undefined;
   g.__nextdeployWorkerCtxALS = undefined;
   g.__nextdeployVFS = { files: {}, dirs: {} };
+  g.__nextdeployAssetVersion = undefined;
+  g.__nextdeployCacheVersion = undefined;
   mock.timers.reset();
 });
 
@@ -156,7 +170,7 @@ void test("set persists to R2 in the background and get reads it back after L1 i
   const r2 = fakeR2();
   const { ctx, flush } = fakeCtx();
   g.__nextdeployEnv = { ASSETS: r2.bucket };
-  g.__nextdeployWorkerCtx = ctx;
+  g.__nextdeployWorkerCtxALS = { getStore: () => ctx };
 
   const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
   await handler.set("/blog", { kind: "APP_PAGE", html: "<h1>v1</h1>" }, { tags: ["posts"] });
@@ -502,16 +516,315 @@ void test("a fresh isolate sees revalidations through KV, not through module sta
   assert.equal(fresh.localCacheStatsForTests().localTags, 1);
 });
 
-void test("an unavailable KV reads as 'not revalidated' and revalidateTag still succeeds", async () => {
-  const kv = {
-    get: () => Promise.reject(new Error("kv down")),
-    put: () => Promise.reject(new Error("kv down")),
+void test("a failed KV tag read is logged and misses only entries older than the grace window (bug: KV quota spent re-rendered every request)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  /** @type {unknown[][]} */
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => {
+    logged.push(args);
   };
+  try {
+    let gets = 0;
+    const kv = {
+      get: () => {
+        gets++;
+        return Promise.reject(new Error("kv down"));
+      },
+      put: () => Promise.reject(new Error("kv down")),
+    };
+    g.__nextdeployEnv = { NEXTCOMPILE_CACHE: kv };
+    const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+    await handler.set("/x", { kind: "FETCH", data: {} }, { tags: ["t"] });
+    // A young entry is served while KV is down: failing every tagged read
+    // would turn an outage into a re-render (and an R2 write) per request.
+    assert.ok(await handler.get("/x", { kind: "FETCH" }));
+    assert.ok(logged.some((args) => String(args[0]).includes("KV marker read FAILED")));
+    // The failed read is memoized: no KV call per request under a spent quota.
+    assert.ok(await handler.get("/x", { kind: "FETCH" }));
+    assert.equal(gets, 1);
+    // Older than the window: KV may hold a revalidation we cannot see, so it
+    // misses (Next re-renders once, and the new entry is young again).
+    t.mock.timers.setTime(1_000_000 + 5 * 60_000 + 1);
+    assert.equal(await handler.get("/x", { kind: "FETCH" }), null);
+    assert.equal(gets, 2);
+    // A failed read is not remembered as a revalidation.
+    assert.equal(localCacheStatsForTests().localTags, 0);
+    // An untagged entry never needs KV.
+    await handler.set("/plain", { kind: "FETCH", data: {} });
+    assert.ok(await handler.get("/plain", { kind: "FETCH" }));
+    await handler.revalidateTag("other");
+  } finally {
+    console.error = original;
+  }
+});
+
+void test("KV marker reads are memoized per isolate for a few seconds, bounded", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 50_000 });
+  const { kv, store } = fakeKV();
+  let reads = 0;
+  const countingKV = {
+    /** @param {string} k */
+    get(k) {
+      reads++;
+      return kv.get(k);
+    },
+    /**
+     * @param {string} k
+     * @param {string} v
+     */
+    put(k, v) {
+      return kv.put(k, v);
+    },
+  };
+  g.__nextdeployEnv = { NEXTCOMPILE_CACHE: countingKV };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const softTags = ["_N_T_/layout", "_N_T_/blog/layout", "_N_T_/blog"];
+  await handler.set("a", { kind: "FETCH", data: {} }, { tags: ["posts"] });
+  await handler.set("b", { kind: "FETCH", data: {} }, { tags: ["posts"] });
+
+  assert.ok(await handler.get("a", { kind: "FETCH", softTags }));
+  assert.ok(await handler.get("b", { kind: "FETCH", softTags }));
+  // Another request in the same isolate, a second later: no new reads.
+  t.mock.timers.setTime(51_000);
+  assert.ok(await handler.get("a", { kind: "FETCH", softTags }));
+  // 4 distinct tags, each read once.
+  assert.equal(reads, 4);
+
+  // A revalidation from another isolate is seen once the memo is stale.
+  store.set("tag:posts", String(Date.now() + 1));
+  t.mock.timers.setTime(56_000);
+  assert.equal(await handler.get("a", { kind: "FETCH", softTags }), null);
+  assert.equal(reads, 8);
+
+  // This isolate's own revalidation is seen at once, memo or not.
+  await handler.set("c", { kind: "FETCH", data: {} }, { tags: ["fresh"] });
+  assert.ok(await handler.get("c", { kind: "FETCH" }));
+  t.mock.timers.setTime(57_000);
+  await handler.revalidateTag("fresh");
+  assert.equal(await handler.get("c", { kind: "FETCH" }), null);
+
+  // The memo is bounded.
+  for (let i = 0; i < 1500; i++) await prerenderRevalidated(`/p${String(i)}`, { NEXTCOMPILE_CACHE: countingKV });
+  assert.ok(localCacheStatsForTests().markerReads <= 1024);
+});
+
+void test("APP_PAGE rscData or segment bytes that cannot be revived are a miss (bug: reached Next as objects)", async () => {
+  const r2 = fakeR2([
+    [
+      "_nextdeploy/cache/v1/bad-rsc.json",
+      JSON.stringify({ value: { kind: "APP_PAGE", html: "x", rscData: { unexpected: true } }, lastModified: 1, tags: [] }),
+    ],
+    [
+      "_nextdeploy/cache/v1/bad-seg.json",
+      JSON.stringify({
+        value: { kind: "APP_PAGE", html: "x", segmentData: { __ndType: "Map", entries: [["/_tree", { unexpected: true }]] } },
+        lastModified: 1,
+        tags: [],
+      }),
+    ],
+  ]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  assert.equal(await handler.get("/bad-rsc", { kind: "APP_PAGE" }), null);
+  assert.equal(await handler.get("/bad-seg", { kind: "APP_PAGE" }), null);
+});
+
+void test("an empty byte field stored as {} (empty Uint8Array through JSON) revives as empty bytes", async () => {
+  const r2 = fakeR2([
+    [
+      "_nextdeploy/cache/v1/empty.json",
+      JSON.stringify({ value: { kind: "APP_PAGE", html: "x", rscData: {} }, lastModified: 1, tags: [] }),
+    ],
+    [
+      "_nextdeploy/cache/v1/api/empty.json",
+      JSON.stringify({ value: { kind: "APP_ROUTE", body: {}, status: 204, headers: {} }, lastModified: 1, tags: [] }),
+    ],
+  ]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const page = await handler.get("/empty", { kind: "APP_PAGE" });
+  assert.ok(isNodeBuffer(page?.value?.rscData));
+  assert.equal(text(page?.value?.rscData), "");
+  const route = await handler.get("/api/empty", { kind: "APP_ROUTE" });
+  assert.ok(isNodeBuffer(route?.value?.body));
+  assert.equal(text(route?.value?.body), "");
+});
+
+void test("without a request context a write is awaited, never handed to another request's ctx", async () => {
+  const r2 = fakeR2();
+  const { kv, store } = fakeKV();
+  /** @type {Promise<unknown>[]} */
+  const otherRequest = [];
+  g.__nextdeployEnv = { ASSETS: r2.bucket, NEXTCOMPILE_CACHE: kv };
+  // The last request's ctx, as the driver used to leave it on globalThis.
+  g.__nextdeployWorkerCtx = {
+    /** @param {Promise<unknown>} p */
+    waitUntil(p) {
+      otherRequest.push(p);
+    },
+  };
+  g.__nextdeployWorkerCtxALS = { getStore: () => null };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  await handler.set("/orphan", { kind: "FETCH", data: {} });
+  await handler.revalidateTag("posts");
+  assert.equal(otherRequest.length, 0);
+  assert.ok(r2.store.has("_nextdeploy/cache/v1/orphan.json"));
+  assert.ok(store.has("tag:posts"));
+});
+
+void test("prerenderRevalidated checks the page's .meta cache tags, else its path-derived tags", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  g.__nextdeployVFS = {
+    files: {
+      ".next/server/app/blog/hello.meta": JSON.stringify({
+        headers: { "x-next-cache-tags": "_N_T_/layout,_N_T_/blog/layout,_N_T_/blog/[slug]/layout,_N_T_/blog/[slug]/page,_N_T_/blog/hello" },
+      }),
+    },
+    dirs: {},
+  };
+  const { kv, store } = fakeKV();
   g.__nextdeployEnv = { NEXTCOMPILE_CACHE: kv };
   const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
-  await handler.set("/x", { kind: "FETCH", data: {} }, { tags: ["t"] });
-  assert.ok(await handler.get("/x", { kind: "FETCH" }));
-  await handler.revalidateTag("other");
+  const env = { NEXTCOMPILE_CACHE: kv };
+
+  assert.equal(await prerenderRevalidated("/blog/hello", env), false);
+  await handler.revalidateTag("_N_T_/blog/[slug]/page");
+  assert.equal(await prerenderRevalidated("/blog/hello", env), true);
+
+  // No .meta: the tags Next derives from the path (layouts, page, path).
+  // (Another isolate's writes: past the few-second read memo.)
+  assert.equal(await prerenderRevalidated("/docs/intro", env), false);
+  store.set("tag:_N_T_/docs/layout", String(Date.now()));
+  t.mock.timers.setTime(110_000);
+  assert.equal(await prerenderRevalidated("/docs/intro", env), true);
+  assert.equal(await prerenderRevalidated("/", env), false);
+  store.set("tag:_N_T_/index", String(Date.now()));
+  t.mock.timers.setTime(120_000);
+  assert.equal(await prerenderRevalidated("/", env), true);
+});
+
+void test("tag markers are shared by every deploy and never expire (bug: a rollback forgot newer revalidations)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 5_000 });
+  const { kv, store, putOptions } = fakeKV();
+  const env = { NEXTCOMPILE_CACHE: kv };
+  g.__nextdeployEnv = env;
+  // v1 is live and caches a tagged entry.
+  g.__nextdeployAssetVersion = "v1";
+  await new CloudflareCacheHandler().set("/posts", { kind: "FETCH", data: {} }, { tags: ["posts"] });
+  // v2 goes live and revalidates the tag.
+  t.mock.timers.setTime(10_000);
+  g.__nextdeployAssetVersion = "v2";
+  const v2 = await freshIsolate("deploy-v2");
+  await new v2.CloudflareCacheHandler().revalidateTag("posts");
+  assert.equal(store.get("tag:posts"), "10000");
+  // No expirationTtl: an expired tag marker would bring stale entries back.
+  assert.equal(putOptions.get("tag:posts"), undefined);
+
+  // Rolled back to v1 a week later: its older entry is stale, and its
+  // build-time HTML (built at 1 s) too.
+  t.mock.timers.setTime(10_000 + 7 * 24 * 60 * 60 * 1000);
+  g.__nextdeployAssetVersion = "v1";
+  const rolledBack = await freshIsolate("rollback-v1");
+  assert.equal(await new rolledBack.CloudflareCacheHandler().get("/posts", { kind: "FETCH" }), null);
+  store.set("tag:_N_T_/about", "10000");
+  assert.equal(await rolledBack.prerenderRevalidated("/about", env, 1_000), true);
+
+  // A deploy built after the revalidation has it in its HTML already.
+  g.__nextdeployAssetVersion = "v3";
+  assert.equal(await (await freshIsolate("deploy-v3")).prerenderRevalidated("/about", env, 20_000), false);
+});
+
+void test("a Pages res.revalidate marks the page for its deploy, for good (bug: a 30-day TTL brought the stale HTML back)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const r2 = fakeR2();
+  const { kv, store, putOptions } = fakeKV();
+  const env = { ASSETS: r2.bucket, NEXTCOMPILE_CACHE: kv };
+  g.__nextdeployEnv = env;
+  g.__nextdeployAssetVersion = "v1";
+  const handler = new CloudflareCacheHandler();
+  /** @type {import("./cf_cache_handler.mjs").CacheValue} */
+  const page = { kind: "PAGES", html: "<h1>new</h1>", pageData: {}, headers: {}, status: 200 };
+
+  // Two cold renders of one page (concurrent requests, or a fallback page)
+  // are not a revalidation: the R2 HTML stays good (bug: the second set saw
+  // the first one's entry and turned the fast path off for the deploy).
+  await handler.set("/about", page);
+  await handler.set("/about", page);
+  assert.equal(await prerenderRevalidated("/about", env), false);
+
+  // Next's revalidate hook: marked whether or not an entry existed.
+  await markPageRevalidated("/about/");
+  assert.equal(await prerenderRevalidated("/about", env), true);
+  assert.equal(store.get("rv:v1:/about"), "1000");
+  // No expirationTtl. A marker that expires while its deploy is live hands
+  // the page back to the fast path, which serves the build-time HTML the
+  // revalidation replaced: a page nobody opened for 30 days went stale.
+  assert.equal(putOptions.get("rv:v1:/about"), undefined);
+  // Another isolate reads it from KV.
+  assert.equal(await (await freshIsolate("pages-read")).prerenderRevalidated("/about", env), true);
+  await markPageRevalidated("");
+  assert.equal(store.has("rv:v1:/"), true);
+
+  // Months later, unread all that time: still marked, and reads write nothing.
+  t.mock.timers.setTime(1_000 + 90 * 24 * 60 * 60 * 1000);
+  const writes = putOptions.size;
+  const later = await freshIsolate("pages-later");
+  assert.equal(await later.prerenderRevalidated("/about", env), true);
+  assert.equal(putOptions.size, writes);
+  assert.equal(store.get("rv:v1:/about"), "1000");
+
+  // The next deploy prerendered the page again: its HTML is current.
+  g.__nextdeployAssetVersion = "v2";
+  assert.equal(await (await freshIsolate("pages-v2")).prerenderRevalidated("/about", env), false);
+});
+
+void test("page revalidation markers fail towards Next: failed reads and writes, no KV", async () => {
+  const restore = quietConsoleError();
+  try {
+    let kvFails = false;
+    const kv = {
+      get: () => (kvFails ? Promise.reject(new Error("kv down")) : Promise.resolve(null)),
+      put: () => (kvFails ? Promise.reject(new Error("kv down")) : Promise.resolve()),
+    };
+    const env = { NEXTCOMPILE_CACHE: kv };
+    g.__nextdeployEnv = env;
+    assert.equal(await prerenderRevalidated("/fresh", env), false);
+
+    // A failed write still marks this isolate.
+    kvFails = true;
+    await markPageRevalidated("/unknown");
+    assert.equal(await prerenderRevalidated("/unknown", env), true);
+    // A failed KV read could hide a marker: never the R2 HTML.
+    assert.equal(await prerenderRevalidated("/elsewhere", env), true);
+    // ...tag markers included, even with no page marker to find.
+    resetLocalCacheForTests();
+    let pageReads = 0;
+    const tagsDown = {
+      /** @param {string} k */
+      get: (k) => (k.startsWith("rv:") ? (pageReads++, Promise.resolve(null)) : Promise.reject(new Error("kv down"))),
+      put: () => Promise.resolve(),
+    };
+    assert.equal(await prerenderRevalidated("/tagged", { NEXTCOMPILE_CACHE: tagsDown }, Date.now()), true);
+    assert.equal(pageReads, 1);
+
+    // No KV: only this isolate's own marks count.
+    g.__nextdeployEnv = {};
+    resetLocalCacheForTests();
+    assert.equal(await prerenderRevalidated("/solo", {}), false);
+    await markPageRevalidated("/solo");
+    assert.equal(await prerenderRevalidated("/solo", {}), true);
+  } finally {
+    restore();
+  }
+});
+
+void test("page marks stay bounded in the isolate", async () => {
+  g.__nextdeployEnv = {};
+  for (let i = 0; i < 4100; i++) await markPageRevalidated(`/p${String(i)}`, {});
+  // The oldest marks were dropped from memory (KV holds the durable copy).
+  assert.equal(await prerenderRevalidated("/p0", {}), false);
+  assert.equal(await prerenderRevalidated("/p4099", {}), true);
 });
 
 void test("revalidateTag writes KV through waitUntil when a worker ctx is active", async (t) => {
@@ -561,4 +874,158 @@ void test("without ASSETS a miss is null and nothing is persisted", async () => 
   assert.equal(await handler.get("/nothing"), null);
   await handler.set("/n", null);
   assert.equal((await handler.get("/n"))?.value, null);
+});
+
+// ── Pages Router getStaticProps prerenders ───────────────────────────────────
+// Fixtures are a real `next build` (16.4.6) of pages/blog/[slug].js with
+// getStaticPaths [{ slug: "x" }] and a getStaticProps that reads
+// content/x.md from disk: server/pages/blog/x.{html,json,meta}. Next 16.4
+// asks for "/route-cache/PAGES/<hash>/$/blog/x", 16.0 for "/blog/x"; both
+// FileSystemCache versions answer with the HTML plus the .json as pageData.
+// The handler answered null, so Next re-ran getStaticProps on the Worker,
+// where content/x.md does not exist (500).
+
+const GSP_HASH = "ceb8399bd1100580b7f43c3a39c05fd664d59a4db5ad3a1419f23db6790244b3";
+const GSP_JSON = '{"pageProps":{"body":"hello from build-time markdown\\n"},"__N_SSG":true}';
+const GSP_META = JSON.stringify({
+  routeCache: {
+    key: `/route-cache/PAGES/${GSP_HASH}/$/blog/x`,
+    owner: { kind: "PAGES", sourceRoute: "/blog/[slug]" },
+    isFallback: false,
+  },
+});
+const GSP_HTML = '<!DOCTYPE html><html><head></head><body><div id="__next"><p>hello from build-time markdown\n</p></div></body></html>';
+
+/** @param {Record<string, string>} [extra] */
+function gspBuild(extra = {}) {
+  g.__nextdeployVFS = {
+    files: { ".next/server/pages/blog/x.json": GSP_JSON, ".next/server/pages/blog/x.meta": GSP_META, ...extra },
+    dirs: {},
+  };
+  const r2 = fakeR2([["_nextdeploy/releases/v1/blog/x.html", { body: GSP_HTML, uploaded: new Date(5_000) }]]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  return r2;
+}
+
+void test("Pages getStaticProps prerender: Next 16.4 route-cache key gets the HTML and the build's props (bug: re-ran getStaticProps)", async () => {
+  gspBuild();
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get(`/route-cache/PAGES/${GSP_HASH}/$/blog/x`, { kind: "PAGES", isFallback: false });
+  assert.equal(hit?.value?.kind, "PAGES");
+  assert.equal(hit.value.html, GSP_HTML);
+  assert.deepEqual(hit.value["pageData"], JSON.parse(GSP_JSON));
+  assert.equal(hit.lastModified, 5_000);
+});
+
+void test("Pages getStaticProps prerender: the Next 16.0 path key gets it too, with no .meta", async () => {
+  gspBuild();
+  g.__nextdeployVFS = { files: { ".next/server/pages/blog/x.json": GSP_JSON }, dirs: {} };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get("/blog/x", { kind: "PAGES" });
+  assert.equal(hit?.value?.kind, "PAGES");
+  assert.equal(hit.value.html, GSP_HTML);
+  assert.deepEqual(hit.value["pageData"], JSON.parse(GSP_JSON));
+  assert.equal(hit.value.headers, undefined);
+  // Before Next 15 the kind came as kindHint.
+  resetLocalCacheForTests();
+  assert.equal((await handler.get("/blog/x", { kindHint: "pages" }))?.value?.kind, "PAGES");
+});
+
+void test("Pages prerender: a monorepo app's VFS keys and the index route are found", async () => {
+  g.__nextdeployVFS = { files: { "apps/web/.next/server/pages/index.json": '{"pageProps":{"home":true}}' }, dirs: {} };
+  const r2 = fakeR2([["_nextdeploy/releases/v1/index.html", { body: "<h1>Home</h1>" }]]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get(`/route-cache/PAGES/${GSP_HASH}/$/`, { kind: "PAGES" });
+  assert.deepEqual(hit?.value?.["pageData"], { pageProps: { home: true } });
+});
+
+void test("Pages prerender: no props file, no HTML, or another kind is a miss", async () => {
+  gspBuild();
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  // A getServerSideProps / not-prerendered route has no .json.
+  assert.equal(await handler.get("/blog/y", { kind: "PAGES" }), null);
+  // Props without HTML in R2 (not uploaded): Next renders.
+  g.__nextdeployVFS = { files: { ".next/server/pages/blog/z.json": GSP_JSON }, dirs: {} };
+  assert.equal(await handler.get("/blog/z", { kind: "PAGES" }), null);
+  gspBuild();
+  assert.equal(await handler.get(`/route-cache/PAGES/${GSP_HASH}/$/blog/x`, { kind: "APP_PAGE" }), null);
+  assert.equal(await handler.get(`/route-cache/APP_PAGE/${GSP_HASH}/$/blog/x`, { kind: "PAGES" }), null);
+  assert.equal(await handler.get("/blog/x", { kind: "PAGES", fetchCache: true }), null);
+  // Unparseable props: a miss, never a throw.
+  g.__nextdeployVFS = { files: { ".next/server/pages/blog/x.json": "{" }, dirs: {} };
+  assert.equal(await handler.get("/blog/x", { kind: "PAGES" }), null);
+});
+
+void test("Pages prerender: a fallback shell has no props", async () => {
+  g.__nextdeployVFS = { files: {}, dirs: {} };
+  const r2 = fakeR2([["_nextdeploy/releases/v1/blog/[slug].html", { body: "<p>loading</p>" }]]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get("/blog/[slug]", { kind: "PAGES", isFallback: true });
+  assert.deepEqual(hit?.value?.["pageData"], {});
+});
+
+void test("Pages prerender: .meta headers and status are kept, and a revalidated tag outdates it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  gspBuild({
+    ".next/server/pages/blog/x.meta": JSON.stringify({ headers: { "x-next-cache-tags": "posts" }, status: 200 }),
+  });
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get("/blog/x", { kind: "PAGES" });
+  assert.deepEqual(hit?.value?.headers, { "x-next-cache-tags": "posts" });
+  assert.equal(hit.value["status"], 200);
+  await handler.revalidateTag("posts");
+  assert.equal(await handler.get("/blog/x", { kind: "PAGES" }), null);
+  // A soft tag Next passes (the path) outdates it too.
+  resetLocalCacheForTests();
+  await handler.revalidateTag("_N_T_/blog/x");
+  assert.equal(await handler.get("/blog/x", { kind: "PAGES", softTags: ["_N_T_/blog/x"] }), null);
+});
+
+// ── Cache scope: one build's server code ────────────────────────────────────
+// The cache prefix and the rv: page markers hung off assetVersion, which
+// fingerprints only the mutable R2 assets: a server-only deploy kept it and
+// read the old code's entries. manifest.cacheVersion adds a BUILD_ID hash.
+
+void test("entries are scoped to the build's cacheVersion, so a server-only deploy starts cold (bug: read the old code's renders)", async () => {
+  const r2 = fakeR2([["_nextdeploy/releases/v1/blog.html", { body: "<h1>build-time</h1>" }]]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  g.__nextdeployAssetVersion = "v1";
+  g.__nextdeployCacheVersion = "v1/build-a";
+  const oldCode = new CloudflareCacheHandler();
+  await oldCode.set("/blog", { kind: "APP_PAGE", html: "<h1>old code</h1>" }, {});
+  assert.ok(r2.store.has("_nextdeploy/cache/v1/build-a/blog.json"));
+
+  resetLocalCacheForTests();
+  g.__nextdeployCacheVersion = "v1/build-b";
+  const newCode = new CloudflareCacheHandler();
+  const hit = await newCode.get("/blog", { kind: "APP_PAGE" });
+  // The new build's own prerender, never the old code's entry.
+  assert.equal(hit?.value?.html, "<h1>build-time</h1>");
+
+  resetLocalCacheForTests();
+  g.__nextdeployCacheVersion = "v1/build-a";
+  assert.equal((await new CloudflareCacheHandler().get("/blog", { kind: "APP_PAGE" }))?.value?.html, "<h1>old code</h1>");
+});
+
+void test("without a cacheVersion the assetVersion scopes the cache, as before", async () => {
+  const r2 = fakeR2();
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  g.__nextdeployAssetVersion = "v1";
+  await new CloudflareCacheHandler().set("/a", { kind: "APP_PAGE", html: "a" }, {});
+  await new CloudflareCacheHandler({ cacheVersion: "v1/x" }).set("/b", { kind: "APP_PAGE", html: "b" }, {});
+  assert.deepEqual([...r2.store.keys()].sort(), ["_nextdeploy/cache/v1/a.json", "_nextdeploy/cache/v1/x/b.json"]);
+});
+
+void test("page revalidation markers are scoped to the cacheVersion", async () => {
+  const kv = fakeKV();
+  g.__nextdeployEnv = { NEXTCOMPILE_CACHE: kv.kv };
+  g.__nextdeployAssetVersion = "v1";
+  g.__nextdeployCacheVersion = "v1/build-a";
+  await markPageRevalidated("/about");
+  assert.deepEqual([...kv.store.keys()], ["rv:v1/build-a:/about"]);
+  resetLocalCacheForTests();
+  g.__nextdeployCacheVersion = "v1/build-b";
+  assert.equal(await prerenderRevalidated("/about", { NEXTCOMPILE_CACHE: kv.kv }), false);
 });

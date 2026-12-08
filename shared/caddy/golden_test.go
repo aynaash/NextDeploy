@@ -8,10 +8,12 @@ import (
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
-// The golden files in testdata were captured from the generator BEFORE the
-// lint cleanup that split long Caddyfile lines and rebuilt the sidecar
-// upstream from parts. Caddy reads these bytes, so the Go may change shape but
-// the output must not change by a single byte.
+// The golden files in testdata pin the generator's exact output: Caddy reads
+// these bytes, so the Go may change shape but the output must not drift
+// unnoticed. Their release dirs do not exist, so they show the conservative
+// shape (no build manifests: everything goes to Next, /_next/static Node
+// first). Regenerate with NEXTDEPLOY_UPDATE_GOLDEN=1 after an intended change
+// and review the diff.
 func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 	t.Parallel()
 
@@ -34,6 +36,8 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    nil,
 			Port:        3000,
 			SidecarPort: 0,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
 		"sidecar_release": GenerateCaddyfile(&SiteSpec{
 			Domain:      "https://www.example.com/",
@@ -43,6 +47,8 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    &features,
 			Port:        3100,
 			SidecarPort: 4000,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
 		"export_default_dir": GenerateCaddyfile(&SiteSpec{
 			Domain:      "localhost",
@@ -52,6 +58,8 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    nil,
 			Port:        3000,
 			SidecarPort: 0,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
 		"default_empty": GenerateCaddyfile(&SiteSpec{
 			Domain:      "",
@@ -61,8 +69,11 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    &features,
 			Port:        3000,
 			SidecarPort: 0,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
-		"global_options": GlobalOptions(),
+		"global_options":            GlobalOptions(),
+		"global_options_cloudflare": GlobalOptionsFor(ClientIPCloudflare),
 		"sidecar_nil_features": GenerateCaddyfile(&SiteSpec{
 			Domain:      "app.example.org",
 			OutputMode:  "standalone",
@@ -71,6 +82,8 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    nil,
 			Port:        3000,
 			SidecarPort: 4000,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
 		"export_custom_dir": GenerateCaddyfile(&SiteSpec{
 			Domain:      "http://127.0.0.1/",
@@ -80,6 +93,8 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    &all,
 			Port:        3000,
 			SidecarPort: 4000,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
 		"multi_sidecar": GenerateCaddyfile(&SiteSpec{
 			Domain:      "www.shop.test",
@@ -89,11 +104,20 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			Features:    &all,
 			Port:        3200,
 			SidecarPort: 4100,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 		}),
 	}
 	for name, got := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
+			if os.Getenv("NEXTDEPLOY_UPDATE_GOLDEN") == "1" {
+				err := os.WriteFile("testdata/"+name+".golden", []byte(got), 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			want, err := fs.ReadFile(os.DirFS("testdata"), name+".golden")
 			if err != nil {

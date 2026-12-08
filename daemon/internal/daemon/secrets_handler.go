@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"os"
@@ -20,7 +23,8 @@ const (
 	errLoadSecrets = "failed to load secrets: %v"
 	// secretsMsgMissingAppName is the wire message for a secrets call with no app.
 	secretsMsgMissingAppName = "missing 'appName' argument"
-	// renderedEnvFileName is the systemd EnvironmentFile= the daemon renders per release.
+	// renderedEnvFileName is where older daemons rendered each release's
+	// EnvironmentFile= (inside the release dir). Only removed now.
 	renderedEnvFileName = ".env.nextdeploy"
 	// secretsDirPerm keeps the secret store readable by root only.
 	secretsDirPerm os.FileMode = 0o700
@@ -29,8 +33,11 @@ const (
 	// defaultSecretsDir is the root-only secret store on a server. A handler
 	// whose secretsDir is empty uses it.
 	defaultSecretsDir = "/opt/nextdeploy/secrets" // #nosec G101 -- a directory path, not a credential.
-	// envFileOwner is the service user that must read the rendered env file.
+	// envFileOwner is the service account that runs apps and owns releases.
 	envFileOwner = "nextdeploy"
+	// dopplerTokenEnv carries the ship-time Doppler service token to the
+	// app's `doppler run` wrapper through the rendered env file.
+	dopplerTokenEnv = "DOPPLER_TOKEN"
 )
 
 // Secrets actions accepted by handleSecrets; the names are the wire values.
@@ -80,7 +87,32 @@ func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
 	}
 }
 
-func (ch *CommandHandler) renderEnvFile(appName, dir string, extra map[string]string) error {
+// renderedEnvDirName is the subdirectory of the secret store that holds the
+// rendered per-release env files.
+const renderedEnvDirName = "rendered"
+
+// renderedEnvPath is the systemd EnvironmentFile= for one release:
+// <secret store>/rendered/<app>/<releaseID>.env. It sits in the root-only
+// secret store, outside anything the app user can write. systemd reads it as
+// root before dropping privileges, so the app never needs to read it.
+func (ch *CommandHandler) renderedEnvPath(appName, releaseID string) string {
+	return renderedEnvPathIn(ch.secretsStoreDir(), appName, releaseID)
+}
+
+// renderedEnvPathIn is renderedEnvPath for a given secret store.
+func renderedEnvPathIn(secretsDir, appName, releaseID string) string {
+	return filepath.Join(secretsDir, renderedEnvDirName, appName, releaseID+".env")
+}
+
+// renderEnvFile writes the app's secrets (plus non-empty extra values) to the
+// release's env file in the secret store. It used to write
+// <releaseDir>/.env.nextdeploy with os.WriteFile and os.Chown, both of which
+// follow symlinks: the app user, who can write its release dir, could plant
+// a link there and have the root daemon write secrets into, truncate and
+// chown any file. Now the file is created as a fresh temp file in a
+// root-only directory and renamed into place (rename replaces a link, never
+// writes through it), and any legacy file or link in the release is unlinked.
+func (ch *CommandHandler) renderEnvFile(appName, releaseDir string, extra map[string]string) error {
 	secrets, err := ch.loadSecrets(appName)
 	if err != nil {
 		return fmt.Errorf("load secrets for %s: %w", appName, err)
@@ -92,23 +124,79 @@ func (ch *CommandHandler) renderEnvFile(appName, dir string, extra map[string]st
 		}
 	}
 
+	removeLegacyEnvFile(releaseDir)
+
+	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
+
 	if len(secrets) == 0 {
+		// EnvironmentFile=- tolerates absence; a stale file would keep
+		// serving secrets that were unset.
+		err = os.Remove(envPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove stale %s: %w", envPath, err)
+		}
+
 		return nil
 	}
 
-	envPath := filepath.Join(dir, renderedEnvFileName)
+	return writeRootOnlyFile(envPath, []byte(formatEnvFile(secrets)))
+}
 
-	err = os.WriteFile(envPath, []byte(formatEnvFile(secrets)), secretsFilePerm)
+// removeLegacyEnvFile unlinks <releaseDir>/.env.nextdeploy left by older
+// daemons. Unlink never follows a symlink, so a planted link is removed and
+// its target is left alone.
+func removeLegacyEnvFile(releaseDir string) {
+	legacy := filepath.Join(releaseDir, renderedEnvFileName)
+
+	err := os.Remove(legacy)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("[secrets] Warning: remove legacy %s: %v", legacy, err)
+	}
+}
+
+// writeRootOnlyFile atomically writes content to path with mode 0600,
+// creating missing parent directories 0700. The temp file is created with O_EXCL (os.CreateTemp), so it
+// is always a new regular file, and rename(2) replaces whatever sits at path
+// (a symlink included) without following it.
+func writeRootOnlyFile(path string, content []byte) error {
+	dir := filepath.Dir(path)
+
+	err := os.MkdirAll(dir, secretsDirPerm)
 	if err != nil {
-		return fmt.Errorf("write %s: %w", envPath, err)
+		return fmt.Errorf("write %s: create %s: %w", path, dir, err)
 	}
 
-	// The app runs as nextdeploy and must read its env file. A failed chown is
-	// logged, not fatal: systemd reads EnvironmentFile= as root before dropping
-	// privileges, so the service still starts.
-	chownErr := chownToUser(envPath, envFileOwner)
-	if chownErr != nil {
-		log.Printf("[secrets] Warning: %v", chownErr)
+	tmp, err := os.CreateTemp(dir, ".env-*")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	tmpPath := tmp.Name()
+	defer removeFileBestEffort("[secrets]", tmpPath)
+
+	err = tmp.Chmod(secretsFilePerm)
+	if err != nil {
+		return closeFileAfterError(tmp, fmt.Errorf("write %s: chmod: %w", path, err))
+	}
+
+	_, err = tmp.Write(content)
+	if err != nil {
+		return closeFileAfterError(tmp, fmt.Errorf("write %s: %w", path, err))
+	}
+
+	err = tmp.Sync()
+	if err != nil {
+		return closeFileAfterError(tmp, fmt.Errorf("write %s: sync: %w", path, err))
+	}
+
+	err = tmp.Close()
+	if err != nil {
+		return fmt.Errorf("write %s: close: %w", path, err)
+	}
+
+	err = os.Rename(tmpPath, path)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 
 	return nil
@@ -127,7 +215,14 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 		releaseDir = currentLink
 	}
 
-	err = ch.renderEnvFile(appName, releaseDir, nil)
+	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
+
+	// The ship-time DOPPLER_TOKEN is not in the store: activation adds it as
+	// an extra. Carry it over from the current file, or the restart below
+	// runs `doppler run` without a token and the app loses its secrets.
+	extra := map[string]string{dopplerTokenEnv: renderedEnvValue(envPath, dopplerTokenEnv)}
+
+	err = ch.renderEnvFile(appName, releaseDir, extra)
 	if err != nil {
 		return err
 	}
@@ -138,7 +233,21 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 		return fmt.Errorf("no active service for %s: %w", appName, err)
 	}
 
-	log.Printf("[secrets] Updated %s/.env.nextdeploy, restarting %s...", releaseDir, serviceName)
+	// A unit written by an older daemon still reads the env file from the
+	// release dir; point it at the secret store before restarting.
+	migrated, err := ch.processManager.MigrateEnvFileLine(serviceName, envPath)
+	if err != nil {
+		return err
+	}
+
+	if migrated {
+		err = ch.processManager.reloadDaemon(context.Background())
+		if err != nil {
+			return err
+		}
+	}
+
+	log.Printf("[secrets] Updated %s, restarting %s...", envPath, serviceName)
 
 	return ch.processManager.RestartService(serviceName)
 }
@@ -233,29 +342,6 @@ func (ch *CommandHandler) listSecrets(appName string) wire.Response {
 	return secretsSuccess(strings.Join(slices.Sorted(maps.Keys(secrets)), "\n"))
 }
 
-// chownToUser gives path to username and that user's primary group, the
-// equivalent of `chown user:group path` for a user whose group shares its
-// name. It looks the user up instead of running a chown binary, so it does not
-// depend on PATH, and its error says which step failed.
-func chownToUser(path, username string) error {
-	owner, err := user.Lookup(username)
-	if err != nil {
-		return fmt.Errorf("chown %s: look up user %s: %w", path, username, err)
-	}
-
-	uid, gid, err := numericOwner(owner)
-	if err != nil {
-		return fmt.Errorf("chown %s: %w", path, err)
-	}
-
-	err = os.Chown(path, uid, gid)
-	if err != nil {
-		return fmt.Errorf("chown %s to %s: %w", path, username, err)
-	}
-
-	return nil
-}
-
 // numericOwner parses a looked-up user's uid and primary gid.
 func numericOwner(owner *user.User) (uid, gid int, err error) {
 	uid, err = strconv.Atoi(owner.Uid)
@@ -332,6 +418,64 @@ func formatEnvFile(secrets map[string]string) string {
 
 	for _, key := range slices.Sorted(maps.Keys(secrets)) {
 		fmt.Fprintf(&builder, "%s=%s\n", key, quoteEnvValue(secrets[key]))
+	}
+
+	return builder.String()
+}
+
+// renderedEnvValue reads key from an env file written by formatEnvFile and
+// returns its unquoted value, or "" when the file or key is absent. It
+// reverses quoteEnvValue; an unquoted value is returned as is.
+func renderedEnvValue(path, key string) string {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return ""
+	}
+
+	for line := range strings.SplitSeq(string(data), "\n") {
+		name, value, found := strings.Cut(line, "=")
+		if !found || name != key {
+			continue
+		}
+
+		if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+			return unquoteEnvValue(value[1 : len(value)-1])
+		}
+
+		return value
+	}
+
+	return ""
+}
+
+// unquoteEnvValue undoes quoteEnvValue's escapes on a value without its
+// surrounding quotes.
+func unquoteEnvValue(quoted string) string {
+	var builder strings.Builder
+
+	escaped := false
+
+	for _, char := range quoted {
+		if !escaped {
+			if char == '\\' {
+				escaped = true
+			} else {
+				builder.WriteRune(char)
+			}
+
+			continue
+		}
+
+		escaped = false
+
+		switch char {
+		case 'n':
+			builder.WriteByte('\n')
+		case 'r':
+			builder.WriteByte('\r')
+		default:
+			builder.WriteRune(char)
+		}
 	}
 
 	return builder.String()

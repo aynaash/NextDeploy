@@ -15,6 +15,7 @@ import {
   draftMode,
   after,
   parseCookieHeader,
+  setPreviewModeId,
 } from "./context.mjs";
 import { dispatch } from "./dispatcher.mjs";
 
@@ -352,28 +353,35 @@ void test("interleaved requests each see their own context, cookies and headers"
 // Bug: decodeURIComponent threw URIError on a malformed escape from the
 // client, so one bad Cookie header crashed every render that read cookies.
 void test("cookies() survives a malformed %-escape in the Cookie header", async () => {
-  const ctx = makeCtx("https://a.example/", { cookie: "bad=%zz; good=ok; %E0%A4%A=1" });
+  // Like Next's RequestCookies: a value it cannot decode is dropped, and a
+  // name is taken as written.
+  const ctx = makeCtx("https://a.example/", { cookie: "bad=%zz; good=ok; %E0%A4%A=1; s=kept; s=%E0%A4%A" });
   const jar = await runWithContext(ctx, () => cookies());
-  assert.deepEqual(jar.get("bad"), { name: "bad", value: "%zz" });
+  assert.equal(jar.get("bad"), undefined);
   assert.deepEqual(jar.get("good"), { name: "good", value: "ok" });
   assert.equal(jar.has("%E0%A4%A"), true);
+  assert.deepEqual(jar.get("s"), { name: "s", value: "kept" }, "a malformed later value leaves the earlier one");
 });
 
-void test("cookies() keeps '=' inside values, decodes, and keeps the first duplicate", async () => {
+// Next's RequestCookies (what a compiled middleware.ts reads) keeps the LAST
+// occurrence of a name; first-wins here let `s=attacker; s=victim` pass a
+// middleware that checked s=victim while the page read "attacker".
+void test("cookies() keeps '=' inside values, decodes, and keeps the last duplicate, as Next", async () => {
   const ctx = makeCtx("https://a.example/", { cookie: "jwt=a.b==; name=J%C3%B6rg; dup=1; dup=2; flag" });
   const jar = await runWithContext(ctx, () => cookies());
   assert.equal(jar.get("jwt")?.value, "a.b==");
   assert.equal(jar.get({ name: "name" })?.value, "Jörg");
-  assert.equal(jar.get("dup")?.value, "1");
-  assert.equal(jar.has("flag"), false, "a piece without '=' is not a cookie");
+  assert.equal(jar.get("dup")?.value, "2");
+  assert.equal(jar.get("flag")?.value, "true", "a piece without '=' is that name with the value \"true\"");
   assert.equal(jar.get("missing"), undefined);
-  assert.equal(jar.size, 3);
+  assert.equal(jar.size, 4);
   assert.deepEqual(jar.getAll(), [
     { name: "jwt", value: "a.b==" },
     { name: "name", value: "Jörg" },
-    { name: "dup", value: "1" },
+    { name: "dup", value: "2" },
+    { name: "flag", value: "true" },
   ]);
-  assert.deepEqual(jar.getAll("dup"), [{ name: "dup", value: "1" }]);
+  assert.deepEqual(jar.getAll("dup"), [{ name: "dup", value: "2" }]);
   assert.deepEqual(jar.getAll({ name: "missing" }), []);
 });
 
@@ -401,15 +409,19 @@ void test("cookies() reads back this request's own set() and delete(), across ha
   });
 });
 
-void test("cookies().set() writes a Set-Cookie with safe defaults", async () => {
+// Bug: set() added HttpOnly, Secure and SameSite=Lax nobody asked for and
+// percent-encoded the name. Next's cookies().set() (@edge-runtime/cookies
+// stringifyCookie) writes the name as given, only the attributes passed, and
+// Path=/ by default; the expectations below are its output for the same calls.
+void test("cookies().set() writes exactly Next's Set-Cookie: no implicit attributes", async () => {
   const ctx = makeCtx("https://a.example/");
   await runWithContext(ctx, async () => {
     (await cookies()).set("a b", "x;y");
   });
-  assert.deepEqual(ctx.setCookies, ["a%20b=x%3By; Path=/; HttpOnly; Secure; SameSite=Lax"]);
+  assert.deepEqual(ctx.setCookies, ["a b=x%3By; Path=/"]);
 });
 
-void test("cookies().set() honours every option", async () => {
+void test("cookies().set() honours every option in Next's attribute order", async () => {
   const ctx = makeCtx("https://a.example/");
   const when = Date.UTC(2030, 0, 2, 3, 4, 5);
   await runWithContext(ctx, async () => {
@@ -417,26 +429,56 @@ void test("cookies().set() honours every option", async () => {
     jar.set("a", "1", {
       path: "/app",
       domain: "example.com",
-      maxAge: 60,
       expires: new Date(when),
       httpOnly: false,
       secure: false,
       sameSite: "strict",
     });
     jar.set("b", "2", { expires: when, sameSite: true });
-    jar.set("c", "3", { expires: "Wed, 02 Jan 2030 03:04:05 GMT", sameSite: "none" });
+    jar.set({ name: "obj", value: "v", path: "/p", httpOnly: true, secure: true, sameSite: "lax", partitioned: true, priority: "high" });
+    jar.set("m", "1", { maxAge: 0 });
+    jar.set("p", "1", { path: "" });
   });
   assert.deepEqual(ctx.setCookies, [
-    "a=1; Path=/app; Domain=example.com; Max-Age=60; Expires=Wed, 02 Jan 2030 03:04:05 GMT; SameSite=strict",
-    "b=2; Path=/; Expires=Wed, 02 Jan 2030 03:04:05 GMT; HttpOnly; Secure; SameSite=Strict",
-    "c=3; Path=/; Expires=Wed, 02 Jan 2030 03:04:05 GMT; HttpOnly; Secure; SameSite=none",
+    "a=1; Path=/app; Expires=Wed, 02 Jan 2030 03:04:05 GMT; Domain=example.com; SameSite=strict",
+    "b=2; Path=/; Expires=Wed, 02 Jan 2030 03:04:05 GMT; SameSite=true",
+    "obj=v; Path=/p; Secure; HttpOnly; SameSite=lax; Partitioned; Priority=high",
+    "m=1; Path=/; Max-Age=0",
+    "p=1",
   ]);
 });
 
-// Bug: Next's documented object form `set({ name, value, ...options })` used
-// to write a cookie literally named "%5Bobject%20Object%5D".
-void test("cookies().set() and delete() accept Next's object form", async () => {
+void test("cookies().set() with maxAge also writes the Expires Next derives from it", async () => {
   const ctx = makeCtx("https://a.example/");
+  const before = Date.now();
+  await runWithContext(ctx, async () => {
+    (await cookies()).set("s", "1", { maxAge: 60 });
+  });
+  const [cookie = ""] = ctx.setCookies;
+  const m = /^s=1; Path=\/; Expires=([^;]+); Max-Age=60$/.exec(cookie);
+  assert.ok(m, cookie);
+  const expires = Date.parse(m[1] ?? "");
+  assert.ok(expires >= Math.floor(before / 1000) * 1000 + 59_000 && expires <= Date.now() + 61_000, cookie);
+});
+
+void test("cookies() reads a maxAge set back: Max-Age=0 hides the cookie, a positive one keeps it", async () => {
+  const ctx = makeCtx("https://a.example/");
+  await runWithContext(ctx, async () => {
+    const jar = await cookies();
+    jar.set("gone", "1", { maxAge: 0 });
+    jar.set("kept", "2", { maxAge: 60 });
+    const again = await cookies();
+    assert.equal(again.get("gone"), undefined);
+    assert.equal(again.get("kept")?.value, "2");
+  });
+});
+
+// Bug: Next's object form `set({ name, value, ...options })` used to write a
+// cookie literally named "%5Bobject%20Object%5D". delete() expires the cookie
+// the way Next does (Expires=epoch), and a second set() of a name replaces the
+// first instead of sending two Set-Cookie headers for it.
+void test("cookies().set() and delete() accept Next's object form", async () => {
+  const ctx = makeCtx("https://a.example/", { cookie: "plain=1" });
   await runWithContext(ctx, async () => {
     const jar = await cookies();
     const ret = jar.set({ name: "obj", value: "v", path: "/p", httpOnly: false });
@@ -444,19 +486,29 @@ void test("cookies().set() and delete() accept Next's object form", async () => 
     jar.set({ name: "novalue" });
     jar.delete({ name: "obj", path: "/p" });
     jar.delete("plain");
+    assert.equal(jar.has("plain"), false, "a deleted cookie is gone from the read view");
+    assert.equal(jar.has("obj"), false);
   });
   assert.deepEqual(ctx.setCookies, [
-    "obj=v; Path=/p; Secure; SameSite=Lax",
-    "novalue=; Path=/; HttpOnly; Secure; SameSite=Lax",
-    "obj=; Path=/p; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
-    "plain=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+    "obj=; Path=/p; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "novalue=; Path=/",
+    "plain=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
   ]);
+});
+
+void test("cookies() reads back its own Set-Cookie even when the value is not valid percent-encoding", async () => {
+  const ctx = makeCtx("https://a.example/", { cookie: "x=1" });
+  ctx.setCookies.push("x=%zz; Path=/", "=nameless; Path=/");
+  const jar = await runWithContext(ctx, () => cookies());
+  assert.deepEqual(jar.get("x"), { name: "x", value: "%zz" });
+  assert.equal(jar.size, 1);
 });
 
 void test("parseCookieHeader handles null, empty and nameless pieces", () => {
   assert.equal(parseCookieHeader(null).size, 0);
   assert.equal(parseCookieHeader("").size, 0);
-  assert.deepEqual([...parseCookieHeader("=v; ;a=1")], [["a", "1"]]);
+  assert.deepEqual([...parseCookieHeader("=v; ;a=1")], [["", "v"], ["a", "1"]]);
+  assert.deepEqual([...parseCookieHeader("=v; a=1")], [["", "v"], ["a", "1"]]);
 });
 
 // ── headers() ────────────────────────────────────────────────────────────────
@@ -485,20 +537,51 @@ void test("headers() is a read-only view of the request headers", async () => {
 
 // ── draftMode() ──────────────────────────────────────────────────────────────
 
-void test("draftMode() flips the flag and queues the bypass cookie", async () => {
+void test("draftMode() flips the flag and queues the build's bypass cookie", async () => {
+  setPreviewModeId("build-secret");
+  try {
+    const ctx = makeCtx("https://a.example/");
+    await runWithContext(ctx, async () => {
+      const dm = await draftMode();
+      assert.equal(dm.isEnabled, false);
+      dm.enable();
+      assert.equal(dm.isEnabled, true);
+      assert.equal(ctx.draft.enabled, true);
+      dm.disable();
+      assert.equal(dm.isEnabled, false);
+    });
+    assert.equal(ctx.setCookies.length, 2);
+    assert.match(ctx.setCookies[0] ?? "", /^__prerender_bypass=build-secret; Path=\/; HttpOnly; SameSite=None; Secure$/);
+    assert.match(ctx.setCookies[1] ?? "", /^__prerender_bypass=; .*Max-Age=0/);
+  } finally {
+    setPreviewModeId(undefined);
+  }
+});
+
+void test("draft mode is on only when the cookie equals the build's previewModeId", () => {
+  /** @param {string} cookie */
+  const draftFor = (cookie) =>
+    createRequestContext(new Request("https://a.example/", { headers: { cookie } }), {}, new URL("https://a.example/"), {}, null).draft.enabled;
+  setPreviewModeId("build-secret");
+  try {
+    assert.equal(draftFor("__prerender_bypass=build-secret"), true);
+    assert.equal(draftFor("__prerender_bypass=1"), false, "a forged value must not enable draft mode");
+    assert.equal(draftFor(""), false);
+  } finally {
+    setPreviewModeId(undefined);
+  }
+  assert.equal(draftFor("__prerender_bypass="), false, "no secret: draft mode can never be on");
+});
+
+void test("draftMode().enable() throws when the build has no previewModeId", async () => {
   const ctx = makeCtx("https://a.example/");
   await runWithContext(ctx, async () => {
     const dm = await draftMode();
-    assert.equal(dm.isEnabled, false);
-    dm.enable();
-    assert.equal(dm.isEnabled, true);
-    assert.equal(ctx.draft.enabled, true);
-    dm.disable();
-    assert.equal(dm.isEnabled, false);
+    assert.throws(() => {
+      dm.enable();
+    }, /previewModeId/);
   });
-  assert.equal(ctx.setCookies.length, 2);
-  assert.match(ctx.setCookies[0] ?? "", /^__prerender_bypass=1;/);
-  assert.match(ctx.setCookies[1] ?? "", /^__prerender_bypass=; .*Max-Age=0/);
+  assert.deepEqual(ctx.setCookies, []);
 });
 
 // ── after() ──────────────────────────────────────────────────────────────────

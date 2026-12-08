@@ -49,46 +49,57 @@ export function pct(hit, found) {
  * Parse lcov into per-file counts. Paths are made relative to root.
  *
  * A file can appear in several records (one per module instance: a test that
- * imports a fresh copy, or a separate test process). Records are merged per
- * line: a line (DA) counts as hit if any instance hit it. Branches (BRDA) are
- * merged per source line, not per block id, because V8 numbers blocks
- * sequentially within each record, so ids don't match across records: a line
- * has as many branches as the most any record found there, and as many hit as
- * the most any record hit. A file with a single record keeps that record's
- * LF/LH/BRF/BRH totals.
+ * imports a fresh copy, or a separate test process). `npm run test:coverage`
+ * writes one record per file (tools/jstest/v8lcov.mjs merges the raw V8 data
+ * by source offset, which is exact), but an lcov from elsewhere, such as
+ * `node --test --experimental-test-coverage`, can carry several, and only
+ * lines survive in lcov, so the merge here is by source line:
+ *
+ * - a line (DA) counts as hit if any record hit it;
+ * - branches (BRDA) are grouped by line, because V8 block ids are numbered
+ *   per record and don't match across records. Where every record that has
+ *   branches on a line has the same number there, they are taken to be the
+ *   same branches in the same order (both come from the same source) and a
+ *   branch is hit if any record hit it at that position. Where the numbers
+ *   differ (V8 leaves out a block whose count equals its parent's, so records
+ *   can disagree), positions can't be matched: the line has as many branches
+ *   as the most any record found and as many hit as the most any record hit,
+ *   which can under-count but never over-count.
+ *
+ * Every step is a max or an OR, so the record order doesn't matter. A file
+ * with a single record keeps that record's LF/LH/BRF/BRH totals.
  *
  * @param {string} text
  * @param {string} root
  * @returns {Record<string, Counts>}
  */
 export function parseLcov(text, root) {
-  /** @type {Map<string, { lines: Map<string, boolean>, branches: Map<string, { found: number, hit: number }>, totals: Counts | null, records: number }>} */
+  /** @typedef {{ lines: Map<string, boolean>, branches: Map<string, boolean[][]>, totals: Counts | null, records: number }} FileAcc */
+  /** @type {Map<string, FileAcc>} */
   const merged = new Map();
-  /** @type {string | null} */
-  let file = null;
-  /** @type {{ lines: Map<string, boolean>, branches: Map<string, { found: number, hit: number }>, totals: Counts | null, records: number } | null} */
+  /** @type {FileAcc | null} */
   let cur = null;
   /** @type {Counts} */
   let totals = { lf: 0, lh: 0, brf: 0, brh: 0 };
-  /** @type {Map<string, { found: number, hit: number }>} BRDA of the current record, by line */
+  /** @type {Map<string, boolean[]>} BRDA taken flags of the current record, by line, in order */
   let recBranches = new Map();
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line.startsWith("SF:")) {
       const p = line.slice(3);
-      file = (path.isAbsolute(p) ? path.relative(root, p) : p).split(path.sep).join("/");
+      const file = (path.isAbsolute(p) ? path.relative(root, p) : p).split(path.sep).join("/");
       cur = merged.get(file) ?? { lines: new Map(), branches: new Map(), totals: null, records: 0 };
       cur.records++;
       recBranches = new Map();
       merged.set(file, cur);
       totals = { lf: 0, lh: 0, brf: 0, brh: 0 };
-    } else if (file !== null && cur !== null && line === "end_of_record") {
+    } else if (cur !== null && line === "end_of_record") {
       cur.totals = totals;
-      for (const [ln, here] of recBranches) {
-        const prev = cur.branches.get(ln) ?? { found: 0, hit: 0 };
-        cur.branches.set(ln, { found: Math.max(prev.found, here.found), hit: Math.max(prev.hit, here.hit) });
+      for (const [ln, taken] of recBranches) {
+        const list = cur.branches.get(ln) ?? [];
+        list.push(taken);
+        cur.branches.set(ln, list);
       }
-      file = null;
       cur = null;
     } else if (cur !== null) {
       const da = /^DA:(\d+),(\d+)/.exec(line);
@@ -97,10 +108,8 @@ export function parseLcov(text, root) {
       if (da?.[1] && da[2] !== undefined) {
         cur.lines.set(da[1], (cur.lines.get(da[1]) ?? false) || Number(da[2]) > 0);
       } else if (brda?.[1] && brda[2] && brda[3] && brda[4]) {
-        const taken = brda[4] !== "-" && Number(brda[4]) > 0;
-        const here = recBranches.get(brda[1]) ?? { found: 0, hit: 0 };
-        here.found++;
-        if (taken) here.hit++;
+        const here = recBranches.get(brda[1]) ?? [];
+        here.push(brda[4] !== "-" && Number(brda[4]) > 0);
         recBranches.set(brda[1], here);
       } else if (tot?.[1] && tot[2]) {
         const key = /** @type {keyof Counts} */ (tot[1].toLowerCase());
@@ -110,7 +119,8 @@ export function parseLcov(text, root) {
   }
   /** @type {Record<string, Counts>} */
   const out = {};
-  for (const [f, m] of merged) {
+  for (const f of [...merged.keys()].sort()) {
+    const m = /** @type {FileAcc} */ (merged.get(f));
     if (m.records === 1 || (m.lines.size === 0 && m.branches.size === 0)) {
       out[f] = m.totals ?? { lf: 0, lh: 0, brf: 0, brh: 0 };
       continue;
@@ -119,13 +129,38 @@ export function parseLcov(text, root) {
     for (const hit of m.lines.values()) if (hit) lh++;
     let brf = 0;
     let brh = 0;
-    for (const b of m.branches.values()) {
-      brf += b.found;
-      brh += b.hit;
+    for (const records of m.branches.values()) {
+      const { found, hit } = mergeLineBranches(records);
+      brf += found;
+      brh += hit;
     }
     out[f] = { lf: m.lines.size, lh, brf, brh };
   }
   return out;
+}
+
+/**
+ * Merge the branches several records report on one source line (see
+ * parseLcov): by position when they agree on how many there are, else the
+ * most found and the most hit.
+ * @param {boolean[][]} records taken flags per record, in record order
+ * @returns {{ found: number, hit: number }}
+ */
+export function mergeLineBranches(records) {
+  const sizes = new Set(records.map((r) => r.length));
+  if (sizes.size === 1) {
+    const n = records[0]?.length ?? 0;
+    let hit = 0;
+    for (let i = 0; i < n; i++) if (records.some((r) => r[i] === true)) hit++;
+    return { found: n, hit };
+  }
+  let found = 0;
+  let hit = 0;
+  for (const r of records) {
+    found = Math.max(found, r.length);
+    hit = Math.max(hit, r.filter(Boolean).length);
+  }
+  return { found, hit };
 }
 
 /**

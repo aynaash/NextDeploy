@@ -40,9 +40,12 @@ const (
 	s3PolicyEffectAllow = "Allow"
 	// s3PolicyLanguageVersion is the current IAM policy language version.
 	s3PolicyLanguageVersion = "2012-10-17"
-	// s3ActionGetObject and s3ActionListBucket are what CloudFront needs.
-	s3ActionGetObject  = "s3:GetObject"
-	s3ActionListBucket = "s3:ListBucket"
+	// s3ActionGetObject is all CloudFront needs.
+	s3ActionGetObject = "s3:GetObject"
+	// s3StaticObjects are the objects CloudFront reads for an SSR app;
+	// s3AllObjects for a static export.
+	s3StaticObjects = "_next/static/*"
+	s3AllObjects    = "*"
 
 	// deploymentZipTimestampLayout is the UTC timestamp in deployment zip keys.
 	deploymentZipTimestampLayout = "20060102T150405Z"
@@ -108,6 +111,18 @@ type s3BucketPolicyEditor interface {
 
 func (p *AWSProvider) getS3BucketName(appCfg *cfgtypes.NextDeployConfig) string {
 	name := fmt.Sprintf("nextdeploy-%s-%s-assets", appCfg.App.Name, appCfg.App.Environment)
+	if p.accountID != "" {
+		name = fmt.Sprintf("%s-%s", name, p.accountID)
+	}
+
+	return strings.ToLower(name)
+}
+
+// getDeployBucketName is the private bucket for deploy zips and their
+// history: nextdeploy-<app>-<env>-deploys-<account>. CloudFront has no access
+// to it (the zips are the app's server code).
+func (p *AWSProvider) getDeployBucketName(appCfg *cfgtypes.NextDeployConfig) string {
+	name := fmt.Sprintf("nextdeploy-%s-%s-deploys", appCfg.App.Name, appCfg.App.Environment)
 	if p.accountID != "" {
 		name = fmt.Sprintf("%s-%s", name, p.accountID)
 	}
@@ -439,9 +454,16 @@ type s3BucketPolicyDocument struct {
 
 // newS3OACPolicyStatement builds the statement that grants one CloudFront
 // distribution read access to bucketName.
-func newS3OACPolicyStatement(bucketName, accountID, distributionID string) *s3OACPolicyStatement {
+//
+// CloudFront reads only /_next/static/* from the bucket (the bucket also
+// holds isr-tag-map.json, and once held deploy zips); a static export reads
+// every object. No ListBucket: CloudFront does not need to list, and a
+// missing key then answers 403 instead of revealing the bucket's contents.
+func newS3OACPolicyStatement(bucketName, accountID, distributionID, objects string) *s3OACPolicyStatement {
+	resource := fmt.Sprintf("arn:aws:s3:::%s/%s", bucketName, objects)
+
 	return &s3OACPolicyStatement{
-		Action: []string{s3ActionGetObject, s3ActionListBucket},
+		Action: []string{s3ActionGetObject},
 		Condition: s3OACPolicyCondition{
 			StringEquals: s3OACSourceArnCondition{
 				SourceArn: fmt.Sprintf("arn:aws:cloudfront::%s:distribution/%s", accountID, distributionID),
@@ -449,24 +471,23 @@ func newS3OACPolicyStatement(bucketName, accountID, distributionID string) *s3OA
 		},
 		Effect:    s3PolicyEffectAllow,
 		Principal: s3OACPolicyPrincipal{Service: "cloudfront.amazonaws.com"},
-		Resource: []string{
-			fmt.Sprintf("arn:aws:s3:::%s/*", bucketName),
-			"arn:aws:s3:::" + bucketName,
-		},
-		Sid: s3OACPolicySid,
+		Resource:  []string{resource},
+		Sid:       s3OACPolicySid,
 	}
 }
 
 // updateS3BucketPolicyForOAC merges the CloudFront OAC statement into the
 // existing S3 bucket policy rather than replacing it wholesale.
-func (p *AWSProvider) updateS3BucketPolicyForOAC(ctx context.Context, bucketName, distributionID string) error {
-	return p.updateS3BucketPolicyForOACWith(ctx, s3.NewFromConfig(p.cfg), bucketName, distributionID)
+func (p *AWSProvider) updateS3BucketPolicyForOAC(
+	ctx context.Context, bucketName, distributionID, objects string,
+) error {
+	return p.updateS3BucketPolicyForOACWith(ctx, s3.NewFromConfig(p.cfg), bucketName, distributionID, objects)
 }
 
 // updateS3BucketPolicyForOACWith does the work of updateS3BucketPolicyForOAC
 // against any s3BucketPolicyEditor.
 func (p *AWSProvider) updateS3BucketPolicyForOACWith(
-	ctx context.Context, client s3BucketPolicyEditor, bucketName, distributionID string,
+	ctx context.Context, client s3BucketPolicyEditor, bucketName, distributionID, objects string,
 ) error {
 	// Attempt to read existing policy. A missing or unreadable policy just
 	// means there is nothing to keep.
@@ -480,7 +501,7 @@ func (p *AWSProvider) updateS3BucketPolicyForOACWith(
 	}
 
 	policyJSON, err := mergeOACBucketPolicy(
-		existingPolicy, newS3OACPolicyStatement(bucketName, p.accountID, distributionID))
+		existingPolicy, newS3OACPolicyStatement(bucketName, p.accountID, distributionID, objects))
 	if err != nil {
 		return fmt.Errorf("failed to build S3 bucket policy for OAC: %w", err)
 	}
@@ -567,6 +588,9 @@ func formatBytes(size int64) string {
 // it was built from, so rollbacks can be addressed by commit hash rather than
 // opaque S3 keys.
 type DeploymentEntry struct {
+	// S3Bucket holds the zip. Entries written before deploy zips moved to
+	// their own bucket have none; readers fill in the assets bucket.
+	S3Bucket    string `json:"s3_bucket,omitempty"`
 	S3Key       string `json:"s3_key"`
 	GitCommit   string `json:"git_commit,omitempty"`
 	GitDirty    bool   `json:"git_dirty,omitempty"`
@@ -594,12 +618,24 @@ func newEmptyDeploymentManifest() *deploymentManifest {
 func (m *deploymentManifest) normalize() {
 	if len(m.Entries) == 0 && len(m.Deployments) > 0 {
 		for _, key := range m.Deployments {
-			m.Entries = append(m.Entries, DeploymentEntry{S3Key: key, GitCommit: "", GitDirty: false, GeneratedAt: ""})
+			m.Entries = append(m.Entries, DeploymentEntry{
+				S3Bucket: "", S3Key: key, GitCommit: "", GitDirty: false, GeneratedAt: "",
+			})
 		}
 	}
 
 	m.Deployments = nil
 	m.SchemaVersion = deploymentManifestSchemaVersion
+}
+
+// fillBucket sets bucket on entries that name none (written before deploy
+// zips had their own bucket).
+func (m *deploymentManifest) fillBucket(bucket string) {
+	for i := range m.Entries {
+		if m.Entries[i].S3Bucket == "" {
+			m.Entries[i].S3Bucket = bucket
+		}
+	}
 }
 
 // appendEntry normalizes the manifest, appends entry and trims the history
@@ -695,7 +731,7 @@ func deploymentZipKey(functionName string, deployedAt time.Time, commit string) 
 
 // newDeploymentEntry records zipKey with the git metadata from meta, if any.
 func newDeploymentEntry(zipKey string, meta *nextcore.NextCorePayload) DeploymentEntry {
-	entry := DeploymentEntry{S3Key: zipKey, GitCommit: "", GitDirty: false, GeneratedAt: ""}
+	entry := DeploymentEntry{S3Bucket: "", S3Key: zipKey, GitCommit: "", GitDirty: false, GeneratedAt: ""}
 	if meta != nil {
 		entry.GitCommit = meta.GitCommit
 		entry.GitDirty = meta.GitDirty
@@ -712,9 +748,17 @@ func newDeploymentEntry(zipKey string, meta *nextcore.NextCorePayload) Deploymen
 // is pointed at via FunctionCode.S3Key. The key embeds the short git commit so
 // deployments are recognizable in the bucket listing.
 func (p *AWSProvider) saveLambdaZipToS3(
-	ctx context.Context, bucketName, functionName, zipPath string, meta *nextcore.NextCorePayload,
+	ctx context.Context, bucketName, legacyBucket, functionName, zipPath string, meta *nextcore.NextCorePayload,
 ) (string, error) {
-	return p.saveLambdaZipWith(ctx, s3.NewFromConfig(p.cfg), bucketName, functionName, zipPath, meta, time.Now())
+	return p.saveLambdaZipWith(ctx, s3.NewFromConfig(p.cfg), deployBuckets{current: bucketName, legacy: legacyBucket},
+		functionName, zipPath, meta, time.Now())
+}
+
+// deployBuckets names where deploy zips and history live now (current) and
+// where they lived before (legacy: the assets bucket).
+type deployBuckets struct {
+	current string
+	legacy  string
 }
 
 // saveLambdaZipWith does the work of saveLambdaZipToS3 against any
@@ -722,13 +766,16 @@ func (p *AWSProvider) saveLambdaZipToS3(
 func (p *AWSProvider) saveLambdaZipWith(
 	ctx context.Context,
 	client s3DeploymentStore,
-	bucketName, functionName, zipPath string,
+	buckets deployBuckets,
+	functionName, zipPath string,
 	meta *nextcore.NextCorePayload,
 	deployedAt time.Time,
 ) (string, error) {
+	bucketName := buckets.current
 	entry := newDeploymentEntry("", meta)
 	zipKey := deploymentZipKey(functionName, deployedAt, entry.GitCommit)
 	entry.S3Key = zipKey
+	entry.S3Bucket = bucketName
 
 	err := p.uploadLambdaZip(ctx, client, bucketName, zipKey, zipPath)
 	if err != nil {
@@ -737,6 +784,15 @@ func (p *AWSProvider) saveLambdaZipWith(
 
 	manifestKey := deploymentManifestKey(functionName)
 	manifest := p.loadDeploymentManifestOrEmpty(ctx, client, bucketName, manifestKey)
+
+	// First deploy since the move: carry the history over from the assets
+	// bucket, so rollback still reaches the older zips there.
+	if len(manifest.Entries) == 0 && len(manifest.Deployments) == 0 && buckets.legacy != "" {
+		manifest = p.loadDeploymentManifestOrEmpty(ctx, client, buckets.legacy, manifestKey)
+		manifest.normalize()
+		manifest.fillBucket(buckets.legacy)
+	}
+
 	manifest.appendEntry(entry)
 
 	err = putDeploymentManifest(ctx, client, bucketName, manifestKey, manifest)
@@ -836,10 +892,28 @@ func putDeploymentManifest(
 // getLambdaDeploymentHistory returns the deployment entries from the manifest,
 // oldest-first. Legacy v1 manifests (bare []string) are normalized into entries
 // with empty git metadata so callers always see a uniform shape.
+//
+// The history is read from the deploys bucket, falling back to the assets
+// bucket (legacyBucket) for apps not deployed since zips moved; entries
+// without a bucket get legacyBucket.
 func (p *AWSProvider) getLambdaDeploymentHistory(
-	ctx context.Context, bucketName, functionName string,
+	ctx context.Context, bucketName, legacyBucket, functionName string,
 ) ([]DeploymentEntry, error) {
-	return p.readDeploymentHistory(ctx, s3.NewFromConfig(p.cfg), bucketName, functionName)
+	client := s3.NewFromConfig(p.cfg)
+
+	entries, err := p.readDeploymentHistory(ctx, client, bucketName, functionName)
+	if err != nil {
+		entries, err = p.readDeploymentHistory(ctx, client, legacyBucket, functionName)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	manifest := deploymentManifest{SchemaVersion: deploymentManifestSchemaVersion, Entries: entries, Deployments: nil}
+	manifest.fillBucket(legacyBucket)
+
+	return manifest.Entries, nil
 }
 
 // readDeploymentHistory does the work of getLambdaDeploymentHistory against

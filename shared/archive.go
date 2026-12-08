@@ -94,6 +94,11 @@ func ensureNoSymlinkBelow(root, path string) error {
 		return nil
 	}
 
+	// Never inspect anything above root: what is there is not the archive's.
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%w: %s", errEntryEscapes, path)
+	}
+
 	current := root
 
 	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
@@ -138,6 +143,14 @@ func ExtractTarGz(src, dest string) error {
 	err = os.MkdirAll(destAbs, archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir %s: %w", destAbs, err)
+	}
+
+	// Resolve dest once so every later check compares real paths: a dest
+	// reached through a symlink (macOS /tmp, a "current" link) is judged by
+	// the directory the entries really land in.
+	destAbs, err = filepath.EvalSymlinks(destAbs)
+	if err != nil {
+		return fmt.Errorf("resolve dest %s: %w", dest, err)
 	}
 
 	// #nosec G304 — src is validated by the caller (must be within uploadsDir).
@@ -195,6 +208,13 @@ func tarEntryTarget(hdr *tar.Header, destAbs string) (target string, skip bool, 
 	target, ok := joinWithin(destAbs, hdr.Name)
 	if !ok {
 		return "", false, fmt.Errorf("%w: %q", errEntryEscapes, hdr.Name)
+	}
+
+	// The root entry ("./", which GNU tar writes first) is dest itself. dest
+	// was resolved by ExtractTarGz; its parent is outside the archive's say
+	// and may legitimately be a symlink.
+	if target == destAbs {
+		return target, false, nil
 	}
 
 	err = ensureNoSymlinkBelow(destAbs, filepath.Dir(target))
@@ -301,10 +321,39 @@ func symlinkDestination(target, linkname string) string {
 	return filepath.Join(filepath.Dir(target), linkname)
 }
 
+// linkClimbsAfterName reports whether a symlink's link name has a ".." step
+// after a named component ("a/../b"). The OS resolves "a" first, and when "a"
+// is (or later becomes) a symlink, the ".." climbs from wherever "a" points,
+// not from the directory the name suggests. The lexical check in
+// writeTarSymlink cannot see that, so such names are refused outright.
+// Leading ".." steps are fine: they climb from the link's own directory,
+// which ensureNoSymlinkBelow keeps free of symlinks. Package managers write
+// only leading ".." steps (pnpm: "../../.pnpm/react@19/node_modules/react").
+func linkClimbsAfterName(linkname string) bool {
+	named := false
+
+	for part := range strings.SplitSeq(filepath.ToSlash(linkname), "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if named {
+				return true
+			}
+		default:
+			named = true
+		}
+	}
+
+	return false
+}
+
 // writeTarSymlink creates a symlink at target after refusing any link name
-// that would resolve outside destAbs.
+// that would resolve outside destAbs. With no ".." after a named component,
+// a link resolves to its own directory climbed by the leading ".." steps and
+// then descends through names; each name is a real directory or a symlink
+// that passed this same check, so the lexical result is the real one.
 func writeTarSymlink(hdr *tar.Header, destAbs, target string) error {
-	if !withinDir(destAbs, symlinkDestination(target, hdr.Linkname)) {
+	if linkClimbsAfterName(hdr.Linkname) || !withinDir(destAbs, symlinkDestination(target, hdr.Linkname)) {
 		return fmt.Errorf("symlink %q -> %q %w", hdr.Name, hdr.Linkname, errLinkEscapes)
 	}
 

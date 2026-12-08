@@ -91,5 +91,6 @@ test("streams: a server action with no page encoder replies through the vendored
   const res = await handleServerAction(req, {}, { waitUntil() {} }, manifest, loaders);
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type") ?? "", /^text\/x-component/);
-  assert.equal(await res.text(), '0:{"ok":1}\n');
+  // Next's client resolves the action with the root's `a`.
+  assert.equal(await res.text(), '0:{"a":{"ok":1},"f":""}\n');
 });

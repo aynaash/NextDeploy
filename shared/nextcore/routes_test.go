@@ -1,12 +1,28 @@
 package nextcore
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 )
+
+// writeRoutesTestFile writes body to path, creating its directory.
+func writeRoutesTestFile(t *testing.T, path, body string) {
+	t.Helper()
+
+	err := os.MkdirAll(filepath.Dir(path), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(path, []byte(body), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 // writeRoutesTestHTML creates distDir/server/<router>/<rel>.html.
 func writeRoutesTestHTML(t *testing.T, distDir, router, rel string) {
@@ -100,22 +116,6 @@ func TestIsrRevalidateSeconds(t *testing.T) {
 	}
 }
 
-func TestIsrRouteTags(t *testing.T) {
-	t.Parallel()
-
-	got := isrRouteTags("/blog", map[string]any{"tags": []any{"posts", 7, "authors"}})
-
-	want := []string{"/blog", "posts", "authors"}
-	if !slices.Equal(got, want) {
-		t.Errorf("isrRouteTags = %v, want %v", got, want)
-	}
-
-	got = isrRouteTags("/x", map[string]any{"tags": "not-a-list"})
-	if !slices.Equal(got, []string{"/x"}) {
-		t.Errorf("non-list tags should yield only the route, got %v", got)
-	}
-}
-
 func TestRoutesManifestPages(t *testing.T) {
 	t.Parallel()
 
@@ -155,6 +155,8 @@ func TestAddFallbackRoutes(t *testing.T) {
 		APIRoutes:        nil,
 		FallbackRoutes:   map[string]string{},
 		MiddlewareRoutes: nil,
+		InitialStatus:    nil,
+		InitialHeaders:   nil,
 	}
 	addFallbackRoutes(info, map[string]any{
 		"/blog/[slug]": map[string]any{"fallback": "/blog/[slug].html"},
@@ -197,6 +199,10 @@ func TestGetRoutesFromManifests(t *testing.T) {
 	writeRoutesTestHTML(t, distDir, "app", "index")
 	writeRoutesTestHTML(t, distDir, "app", "blog")
 	writeRoutesTestHTML(t, distDir, "app", "static-false")
+	// The tags live in the .meta file beside the HTML, as `next build`
+	// writes them (see testdata/next-16.4.6-build), not in the manifest.
+	writeRoutesTestFile(t, filepath.Join(distDir, "server", "app", "blog.meta"),
+		`{"headers":{"x-nextjs-prerender":"1","x-next-cache-tags":"_N_T_/layout,_N_T_/blog/layout,_N_T_/blog/page,_N_T_/blog,posts"}}`)
 
 	buildMeta := &NextBuildMetadata{
 		BuildID: "build-1",
@@ -208,7 +214,7 @@ func TestGetRoutesFromManifests(t *testing.T) {
 			"routes": map[string]any{
 				"/":             map[string]any{"initialRevalidateSeconds": false},
 				"/static-false": map[string]any{"initialRevalidateSeconds": 0.0},
-				"/blog":         map[string]any{"initialRevalidateSeconds": 30.0, "tags": []any{"posts"}},
+				"/blog":         map[string]any{"initialRevalidateSeconds": 30.0},
 				"/no-html":      map[string]any{"initialRevalidateSeconds": 10.0},
 				"/malformed":    "x",
 			},
@@ -247,7 +253,7 @@ func TestGetRoutesFromManifests(t *testing.T) {
 		t.Errorf("ISRRoutes = %v, want %v", info.ISRRoutes, wantISR)
 	}
 
-	wantDetail := []ISRRoute{{Path: "/blog", Tags: []string{"/blog", "posts"}, Revalidate: 30}}
+	wantDetail := []ISRRoute{{Path: "/blog", Tags: []string{"posts"}, Revalidate: 30}}
 	if !reflect.DeepEqual(info.ISRDetail, wantDetail) {
 		t.Errorf("ISRDetail = %+v, want %+v", info.ISRDetail, wantDetail)
 	}
@@ -274,5 +280,55 @@ func TestGetRoutesFromManifests_EmptyMetadataUsesDefaultDistDir(t *testing.T) {
 
 	if info.StaticRoutes != nil || info.MiddlewareRoutes != nil || info.ISRDetail != nil {
 		t.Errorf("slices should stay nil without manifests: %+v", info)
+	}
+}
+
+// prerender-manifest.json's /_not-found entry from a real Next 16.0.10 build
+// (nextdeployfrontend): its HTML is prerendered with initialStatus 404.
+const realNotFoundPrerenderRoute = `{
+  "initialStatus": 404,
+  "experimentalBypassFor": [
+    {"type": "header", "key": "next-action"},
+    {"type": "header", "key": "content-type", "value": "multipart/form-data;.*"}
+  ],
+  "initialRevalidateSeconds": 3600,
+  "initialExpireSeconds": 31536000,
+  "srcRoute": "/_not-found",
+  "dataRoute": "/_not-found.rsc",
+  "prefetchDataRoute": null
+}`
+
+func TestGetRoutesFromManifests_RecordsNon200InitialStatus(t *testing.T) {
+	t.Parallel()
+
+	distDir := t.TempDir()
+	writeRoutesTestHTML(t, distDir, "app", "index")
+	writeRoutesTestHTML(t, distDir, "app", "_not-found")
+
+	var notFound map[string]any
+
+	err := json.Unmarshal([]byte(realNotFoundPrerenderRoute), &notFound)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buildMeta NextBuildMetadata
+
+	buildMeta.PrerenderManifest = map[string]any{
+		"routes": map[string]any{
+			"/":           map[string]any{"initialRevalidateSeconds": false, "initialStatus": 200.0},
+			"/_not-found": notFound,
+		},
+	}
+
+	info := getRoutesFromManifests(&buildMeta, distDir)
+
+	want := map[string]int{"/_not-found": 404}
+	if !reflect.DeepEqual(info.InitialStatus, want) {
+		t.Errorf("InitialStatus = %v, want %v", info.InitialStatus, want)
+	}
+
+	if info.ISRRoutes["/_not-found"] != "_not-found.html" {
+		t.Errorf("/_not-found must still be served from its prerendered HTML: %v", info.ISRRoutes)
 	}
 }

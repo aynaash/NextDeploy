@@ -19,7 +19,10 @@ func BuildTagMap(routes []ISRRoute) TagPathMap {
 	}
 
 	for _, route := range routes {
-		tagMap.Intervals[route.Path] = route.Revalidate
+		if route.Revalidate > 0 {
+			tagMap.Intervals[route.Path] = route.Revalidate
+		}
+
 		for _, tag := range route.Tags {
 			tagMap.Tags[tag] = append(tagMap.Tags[tag], route.Path)
 		}

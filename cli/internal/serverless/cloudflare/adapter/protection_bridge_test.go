@@ -138,3 +138,38 @@ func TestToProtectionConfig_CopiesOptionalBlocks(t *testing.T) {
 		t.Fatalf("rate limit binding not copied: %+v", out.RateLimit)
 	}
 }
+
+func TestGuardPublicPaths(t *testing.T) {
+	t.Parallel()
+
+	paths, guarded, err := GuardPublicPaths(new(config.NextDeployConfig))
+	if err != nil || guarded || paths != nil {
+		t.Fatalf("no protection: paths = %v, guarded = %v, err = %v", paths, guarded, err)
+	}
+
+	prot := new(config.CFProtection)
+	prot.Enabled = true
+	prot.PublicPaths = []string{"/docs/*"}
+	prot.Auth = new(config.CFAuth)
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.Protection = prot
+
+	paths, guarded, err = GuardPublicPaths(newCloudflareTestConfig("app", cfCfg))
+	if err != nil || !guarded {
+		t.Fatalf("guarded = %v, err = %v", guarded, err)
+	}
+
+	for _, want := range []string{"/_next/*", "/robots.txt", "/docs/*", "/login"} {
+		if !slices.Contains(paths, want) {
+			t.Errorf("public paths %v missing %s", paths, want)
+		}
+	}
+
+	prot.Auth = nil
+
+	_, guarded, err = GuardPublicPaths(newCloudflareTestConfig("app", cfCfg))
+	if err == nil || !guarded {
+		t.Fatalf("rule-less protection must be an error and count as guarded: guarded = %v, err = %v", guarded, err)
+	}
+}

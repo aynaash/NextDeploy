@@ -115,6 +115,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		paths:          paths,
 		secretsDir:     filepath.Join(root, "secrets"),
 		selfUpdate:     nil, // No network in tests; stubSelfUpdateForTest installs a fake.
+		serviceOwner:   nil,
 		restartUnit:    nil,
 	}
 
@@ -1666,39 +1667,6 @@ func TestCopyDirFailures(t *testing.T) {
 	err = copyDir(t.TempDir(), filepath.Join(blocker, "dst"))
 	if err == nil || !strings.Contains(err.Error(), "create copy destination") {
 		t.Errorf("blocked destination err = %v", err)
-	}
-}
-
-func TestEnsureDirPermissions(t *testing.T) {
-	dir := t.TempDir()
-	nested := filepath.Join(dir, "nested")
-
-	err := os.Mkdir(nested, 0o700)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeCommandHandlerFile(t, filepath.Join(nested, "server.js"), "x")
-	writeCommandHandlerFile(t, filepath.Join(nested, ".env.nextdeploy"), "SECRET=1")
-
-	// chown to the nextdeploy user fails off-server; that is only logged.
-	captureCommandHandlerLog(t)
-	ensureDirPermissions(dir)
-
-	modes := map[string]os.FileMode{
-		nested:                                   0o750,
-		filepath.Join(nested, "server.js"):       0o644,
-		filepath.Join(nested, ".env.nextdeploy"): 0o600,
-	}
-	for path, want := range modes {
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			t.Fatal(statErr)
-		}
-
-		if info.Mode().Perm() != want {
-			t.Errorf("%s mode = %v, want %v", path, info.Mode().Perm(), want)
-		}
 	}
 }
 

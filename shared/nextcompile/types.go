@@ -166,17 +166,35 @@ type Payload struct {
 	BasePath   string
 	// AssetPrefix is next.config's assetPrefix. The runtime prefixes client
 	// asset + hydration bootstrap URLs with it when set.
-	AssetPrefix  string
-	HasAppRouter bool
-	Routes       RouteInfo
-	Middleware   *MiddlewareConfig
-	Proxy        *MiddlewareConfig
-	ImageConfig  *ImageConfig
-	I18n         *I18nConfig
-	BuildID      string
-	AssetVersion string
-	GitCommit    string
-	PublicFiles  []string
+	AssetPrefix string
+	// TrailingSlash is next.config's trailingSlash: "/about/" is the
+	// canonical spelling instead of "/about".
+	TrailingSlash bool
+	// SkipTrailingSlashRedirect is next.config's skipTrailingSlashRedirect:
+	// the other spelling is routed, not redirected.
+	SkipTrailingSlashRedirect bool
+	// PreviewModeID is prerender-manifest.json's preview.previewModeId: the
+	// per-build secret a __prerender_bypass cookie must equal for draft mode.
+	PreviewModeID string
+	HasAppRouter  bool
+	Routes        RouteInfo
+	Middleware    *MiddlewareConfig
+	Proxy         *MiddlewareConfig
+	ImageConfig   *ImageConfig
+	I18n          *I18nConfig
+	// ServerActions is next.config experimental.serverActions: the action
+	// body limit in bytes (0: Next's 1 MB) and the allowed origin hosts.
+	ServerActions *ServerActionsConfig
+	BuildID       string
+	AssetVersion  string
+	GitCommit     string
+	PublicFiles   []string
+}
+
+// ServerActionsConfig mirrors nextcore.ServerActionsConfig (see Payload doc).
+type ServerActionsConfig struct {
+	BodySizeLimit  int64
+	AllowedOrigins []string
 }
 
 // RouteInfo mirrors nextcore.RouteInfo. Duplicated here so the compiler
@@ -191,6 +209,12 @@ type RouteInfo struct {
 	APIRoutes        []string
 	FallbackRoutes   map[string]string
 	MiddlewareRoutes []string
+	// InitialStatus is the status a prerendered route's HTML is served with
+	// when it is not 200 (prerender-manifest initialStatus; /_not-found: 404).
+	InitialStatus map[string]int
+	// InitialHeaders are the headers such a route's HTML is served with
+	// (its .meta file: the Location of a build-time redirect()).
+	InitialHeaders map[string]map[string]string
 }
 
 // ISRRoute mirrors nextcore.ISRRoute for the same duplication reason.
@@ -221,8 +245,8 @@ type MiddlewareMatcher struct {
 
 // MiddlewareCondition mirrors Next's matcher has/missing entry.
 // Type ∈ {"header","cookie","query","host"}. Value is optional — empty means
-// "key present with any value"; when set it is matched exactly. (Next also
-// permits regex values; unsupported here.)
+// "key present with any value"; when set it is a regex anchored as
+// ^value$, as Next's matchHas does.
 type MiddlewareCondition struct {
 	Type  string
 	Key   string
@@ -236,14 +260,77 @@ type ImageConfig struct {
 	RemotePatterns []ImageRemotePattern
 	Domains        []string
 	Formats        []string
-	Unoptimized    bool
+	// DeviceSizes, ImageSizes and Qualities are the ?w= / ?q= allowlists the
+	// /_next/image handler enforces. Empty means Next's defaults.
+	DeviceSizes []int
+	ImageSizes  []int
+	Qualities   []int
+	Unoptimized bool
+	// LocalPatterns is images.localPatterns; LocalPatternsConfigured is false
+	// when next.config declares none, so the runtime applies Next's default
+	// for the app's version.
+	LocalPatterns           []ImageLocalPattern
+	LocalPatternsConfigured bool
+	// The rest only come from the build's resolved config
+	// (ResolvedImageConfig), which carries Next's defaults for the installed
+	// version. Nil means "not known": the runtime applies Next's default.
+	DangerouslyAllowSVG    bool
+	ContentSecurityPolicy  string
+	ContentDispositionType string
+	MinimumCacheTTL        *int
+	MaximumRedirects       *int
+	MaximumResponseBody    *int64
 }
 
 type ImageRemotePattern struct {
 	Protocol string
 	Hostname string
-	Port     string
-	Pathname string
+	// Port is the exact port the pattern requires, when PortConfigured ("":
+	// the scheme's default port only); otherwise any port matches.
+	Port           string
+	PortConfigured bool
+	Pathname       string
+	// Search is the exact query string the pattern requires, when
+	// SearchConfigured; otherwise any query string matches.
+	Search           string
+	SearchConfigured bool
+}
+
+// ImageLocalPattern is one images.localPatterns entry: a pathname glob and,
+// when SearchConfigured, the exact query string it requires.
+type ImageLocalPattern struct {
+	Pathname         string
+	Search           string
+	SearchConfigured bool
+}
+
+// searchJSON is the pattern's search for the manifest: nil (absent, any
+// query string) unless declared; "" stays "" (no query string).
+func (pattern *ImageRemotePattern) searchJSON() *string {
+	if !pattern.SearchConfigured {
+		return nil
+	}
+
+	return &pattern.Search
+}
+
+// portJSON is the pattern's port for the manifest: nil (absent, any port)
+// unless declared; "" stays "" (the default port only).
+func (pattern *ImageRemotePattern) portJSON() *string {
+	if !pattern.PortConfigured {
+		return nil
+	}
+
+	return &pattern.Port
+}
+
+// searchJSON is the pattern's search for the manifest, as for remote ones.
+func (pattern *ImageLocalPattern) searchJSON() *string {
+	if !pattern.SearchConfigured {
+		return nil
+	}
+
+	return &pattern.Search
 }
 
 // I18nConfig mirrors nextcore.I18nConfig for locale-aware dispatch.
@@ -251,6 +338,16 @@ type I18nConfig struct {
 	Locales         []string
 	DefaultLocale   string
 	LocaleDetection bool
+	// Domains is per-domain locale routing. Its locales are path prefixes
+	// too: the edge guard strips them to judge the page a path renders.
+	Domains []I18nDomain
+}
+
+// I18nDomain mirrors nextcore.Domain: one i18n.domains entry.
+type I18nDomain struct {
+	Domain        string
+	Locales       []string
+	DefaultLocale string
 }
 
 // ModuleRef is one compiled server module — a page, layout, route handler,
@@ -367,6 +464,11 @@ type CompiledBundle struct {
 	// for the target. Checked by adapter logs and bundle reports.
 	VendoredRSC *VendoredPackage
 	Stats       CompileStats
+	// SecurityWarnings are VULNERABLE banners for published denial of service
+	// or source exposure advisories against the React Server Components
+	// decoder the Worker runs (see checkRSCAdvisories). The deploy prints them
+	// every time; a remote code execution advisory fails Compile instead.
+	SecurityWarnings []string
 }
 
 // Logger is the minimal sink the compiler writes to. Matches the subset

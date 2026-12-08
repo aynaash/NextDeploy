@@ -166,11 +166,19 @@ func TestDispatcher_InvokesGuardFirst(t *testing.T) {
 	if !strings.Contains(src, "tables.guard") || !strings.Contains(src, "tables.protection") {
 		t.Errorf("dispatcher.mjs does not invoke the protection guard:\n%.600s", src)
 	}
-	// Guard must run before the short-circuit/route stages.
-	guardIdx := strings.Index(src, "tables.guard")
-
-	shortIdx := strings.Index(src, "tryShortCircuits")
-	if guardIdx < 0 || shortIdx < 0 || guardIdx > shortIdx {
-		t.Errorf("guard must run before tryShortCircuits (guard=%d short=%d)", guardIdx, shortIdx)
+	// Guard must run before every later stage: redirects, /_next/image,
+	// middleware, Server Actions and routing.
+	guardIdx := strings.Index(src, "tables.guard(")
+	for _, stage := range []string{
+		"trailingSlashRedirect(url",
+		"handleImageRequest(request",
+		"runMiddlewareStack(request",
+		"tryServerAction(request",
+		"tryRouteDispatch(request",
+	} {
+		stageIdx := strings.Index(src, stage)
+		if guardIdx < 0 || stageIdx < 0 || guardIdx > stageIdx {
+			t.Errorf("guard must run before %s (guard=%d stage=%d)", stage, guardIdx, stageIdx)
+		}
 	}
 }

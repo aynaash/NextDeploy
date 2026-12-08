@@ -94,6 +94,23 @@ void test("process, console and the os stub resolve", () => {
   assert.equal(memberOf(os, "EOL"), "\n");
 });
 
+// Smoke repro (Next 16.5.1): config-shared.js calls os.availableParallelism()
+// when router-server loads; the stub lacked it, so every request was a 500
+// "Cannot convert object to primitive value".
+void test("the os stub answers every member Next 16.0-16.5 calls, and names a missing one", () => {
+  const os = loadBuiltinModule("node:os");
+  assert.equal(call(memberOf(os, "availableParallelism")), 1);
+  assert.equal(/** @type {unknown[]} */ (call(memberOf(os, "cpus"))).length, 1);
+  for (const name of ["homedir", "tmpdir", "platform", "totalmem", "freemem", "networkInterfaces", "setPriority"]) {
+    assert.equal(typeof memberOf(os, name), "function", name);
+  }
+  assert.equal(typeof memberOf(os, "constants"), "object");
+  assert.throws(() => call(memberOf(os, "someFutureApi")), /os\.someFutureApi\(\) is not available in Cloudflare Workers/);
+  // An ESM default import of the stub is the stub; it is not a thenable.
+  assert.equal(memberOf(os, "default"), os);
+  assert.equal(memberOf(os, "then"), undefined);
+});
+
 void test("the remaining registered built-ins resolve to objects", () => {
   for (const spec of [
     "async_hooks",

@@ -255,7 +255,7 @@ func TestParseInterceptors(t *testing.T) {
 		writeInterceptorTestFile(t, filepath.Join(dir, "middleware.ts"), `export const config = { matcher: ['/m'] };`)
 		writeInterceptorTestFile(t, filepath.Join(dir, "proxy.ts"), `export const config = { matcher: ['/p'] };`)
 
-		middleware, proxy, err := parseInterceptors(dir)
+		middleware, proxy, err := parseInterceptors(dir, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +279,7 @@ func TestParseInterceptors(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, _, err = parseInterceptors(dir)
+		_, _, err = parseInterceptors(dir, nil)
 		if err == nil {
 			t.Fatal("expected an error")
 		}
@@ -296,7 +296,7 @@ func TestParseInterceptors(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, _, err = parseInterceptors(dir)
+		_, _, err = parseInterceptors(dir, nil)
 		if err == nil {
 			t.Fatal("expected an error")
 		}

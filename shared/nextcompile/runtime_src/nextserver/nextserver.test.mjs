@@ -6,9 +6,12 @@
 
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { resetLocalCacheForTests, CloudflareCacheHandler } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
+import { runGuard, resetRateLimitState } from "../guard.mjs";
 import {
   ensureProcessCompat,
   installNextServerGlobals,
@@ -35,6 +38,14 @@ const g = globalThis;
 
 const CF_CONTEXT = Symbol.for("__cloudflare-context__");
 const CACHE_HANDLERS = Symbol.for("@next/cache-handlers");
+
+/**
+ * @param {unknown} v
+ * @returns {v is Record<string, unknown>}
+ */
+function isRecord(v) {
+  return typeof v === "object" && v !== null;
+}
 
 /** A Worker ctx whose waitUntil promises are collected. */
 function workerCtx() {
@@ -150,6 +161,20 @@ beforeEach(() => {
   installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "v1" });
 });
 
+/**
+ * manifest.json exactly as Go's BuildManifest emits it: the golden that
+ * shared/nextcompile/manifest_golden_test.go pins. Reading the real shape
+ * keeps a renamed field (isr.pathTags vs Go's isr.tags) from passing here.
+ *
+ * @returns {{ isr: { tags: Record<string, string[]>, intervals: Record<string, number> } }}
+ */
+function goldenManifest() {
+  const path = fileURLToPath(new URL("../../testdata/manifest.golden.json", import.meta.url).href);
+  /** @type {unknown} */
+  const parsed = JSON.parse(readFileSync(path, "utf8"));
+  return /** @type {{ isr: { tags: Record<string, string[]>, intervals: Record<string, number> } }} */ (parsed);
+}
+
 void test("installNextServerGlobals publishes the VFS, loaders and CacheHandler on globalThis", () => {
   const vfs = { files: { "package.json": "{}" }, dirs: { "": ["package.json"] } };
   /** @param {string} spec */
@@ -188,14 +213,14 @@ void test("installNextServerGlobals keeps cache handlers another module already 
   }
 });
 
-void test("static assets come straight from R2; dynamic routes go to NextNodeServer; root files fall back to R2 on 404", async () => {
+void test("static assets come straight from R2; dynamic routes go to NextNodeServer; Next's 404 for a root file is final", async () => {
   const env = {
     ASSETS: fakeAssets({
       "_next/static/chunks/app.js": "console.log('static')",
       "_nextdeploy/releases/v1/robots.txt": "User-agent: *",
     }),
   };
-  const manifest = { assetVersion: "v1" };
+  const manifest = { assetVersion: "v1", publicFiles: ["robots.txt"] };
   const { hits, createServer } = fakeServer((req, res) => {
     if (req.url === "/robots.txt") {
       res.statusCode = 404;
@@ -222,20 +247,24 @@ void test("static assets come straight from R2; dynamic routes go to NextNodeSer
   assert.equal(await pageRes.text(), "rendered:/docs/intro");
   assert.deepEqual(hits, ["/docs/intro"]);
 
+  // public/ files are Next's to answer (public_files.test.mjs): a 404 from
+  // it, a middleware denial say, is never retried as an R2 file.
   const robotsRes = await dispatchNextServer(new Request("https://app.example.com/robots.txt"), env, workerCtx(), {
     manifest,
     createServer,
   });
-  assert.equal(robotsRes.status, 200);
-  assert.equal(await robotsRes.text(), "User-agent: *");
+  assert.equal(robotsRes.status, 404);
+  assert.equal(await robotsRes.text(), "not found");
+  assert.deepEqual(hits, ["/docs/intro", "/robots.txt"]);
 });
 
-void test("pure SSG is served from R2 while RSC Flight, ISR and tagged routes go through NextNodeServer", async () => {
+void test("pure SSG is served from R2 while RSC Flight, ISR, tagged and timed routes go through NextNodeServer", async () => {
   const env = {
     ASSETS: fakeAssets({
       "_nextdeploy/releases/v1/docs/advanced/nextcompile.html": "<h1>Pre-rendered SSG Doc</h1>",
       "_nextdeploy/releases/v1/blog/fresh.html": "<h1>Fresh ISR</h1>",
       "_nextdeploy/releases/v1/tagged.html": "<h1>Tagged</h1>",
+      "_nextdeploy/releases/v1/timed.html": "<h1>Timed</h1>",
     }),
   };
   const manifest = {
@@ -244,14 +273,17 @@ void test("pure SSG is served from R2 while RSC Flight, ISR and tagged routes go
       ssg: {
         "/docs/advanced/nextcompile": "/docs/advanced/nextcompile.html",
         "/tagged": "/tagged.html",
+        "/timed": "/timed.html",
       },
       isr: { "/blog/fresh": "/blog/fresh.html" },
     },
-    isr: { pathTags: { "/tagged": ["posts"] } },
+    // The ISR maps exactly as Go emits them (tags: tag -> paths, intervals:
+    // path -> seconds): "/tagged" carries the posts tag, "/timed" revalidates.
+    isr: goldenManifest().isr,
   };
   const { hits, createServer } = fakeServer();
   /** @param {Request} request */
-  const dispatch = (request) => dispatchNextServer(request, env, workerCtx(), { manifest, createServer });
+  const dispatch = (request) => dispatchNextServer(request, env, workerCtx(), { manifest, createServer, ssgFastPath: true });
 
   const ssgRes = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile"));
   assert.equal(await ssgRes.text(), "<h1>Pre-rendered SSG Doc</h1>");
@@ -260,8 +292,10 @@ void test("pure SSG is served from R2 while RSC Flight, ISR and tagged routes go
   const rscRes = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile", { headers: { rsc: "1" } }));
   assert.equal(await rscRes.text(), "server:/docs/advanced/nextcompile");
 
-  const flightQuery = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile?_rsc=x"));
-  assert.equal(await flightQuery.text(), "server:/docs/advanced/nextcompile?_rsc=x");
+  // ?_rsc= alone is Next's cache-busting key, not an RSC request (Next decides
+  // by the RSC header): a kept link is a document request and gets the HTML.
+  const keptLink = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile?_rsc=x"));
+  assert.equal(await keptLink.text(), "<h1>Pre-rendered SSG Doc</h1>");
 
   const isrRes = await dispatch(new Request("https://app.example.com/blog/fresh"));
   assert.equal(await isrRes.text(), "server:/blog/fresh");
@@ -269,9 +303,341 @@ void test("pure SSG is served from R2 while RSC Flight, ISR and tagged routes go
   const taggedRes = await dispatch(new Request("https://app.example.com/tagged"));
   assert.equal(await taggedRes.text(), "server:/tagged");
 
+  const timedRes = await dispatch(new Request("https://app.example.com/timed"));
+  assert.equal(await timedRes.text(), "server:/timed");
+
   const postRes = await dispatch(new Request("https://app.example.com/docs/advanced/nextcompile", { method: "POST" }));
   assert.equal(await postRes.text(), "server:/docs/advanced/nextcompile");
   assert.equal(hits.length, 5);
+});
+
+void test("the guard is handed the manifest basePath with the protection config", async () => {
+  /** @type {unknown[]} */
+  const seen = [];
+  /** @type {GuardFn} */
+  const guard = (_request, _env, _ctx, protection) => {
+    seen.push(protection);
+    return Promise.resolve(null);
+  };
+  const { createServer } = fakeServer();
+  const protection = { publicPaths: ["/login"] };
+  await dispatchNextServer(new Request("https://app.example.com/docs/x"), {}, workerCtx(), {
+    manifest: { basePath: "/docs" },
+    guard,
+    protection,
+    createServer,
+  });
+  await dispatchNextServer(new Request("https://app.example.com/x"), {}, workerCtx(), { manifest: {}, guard, protection, createServer });
+  assert.deepEqual(seen, [{ publicPaths: ["/login"], basePath: "/docs" }, protection]);
+  assert.equal(seen[1], protection);
+});
+
+void test("the SSG fast path is off unless the build allows it, and always off with middleware or proxy (bug: skipped them)", async () => {
+  const env = { ASSETS: fakeAssets({ "_nextdeploy/releases/v1/dashboard.html": "<h1>Static dashboard</h1>" }) };
+  const base = { assetVersion: "v1", routes: { ssg: { "/dashboard": "/dashboard.html" }, isr: {} }, isr: {} };
+  /** @type {[string, Record<string, unknown>, boolean | undefined][]} */
+  const throughNext = [
+    // No flag from the build: next.config headers/redirects/rewrites may apply.
+    ["no build flag", base, undefined],
+    ["build says no", base, false],
+    ["middleware.ts", { ...base, middleware: { path: "middleware.ts" } }, true],
+    ["proxy.ts", { ...base, proxy: { path: "proxy.ts" } }, true],
+    ["features.middleware", { ...base, features: { middleware: true } }, true],
+    ["features.proxy", { ...base, features: { proxy: true } }, true],
+  ];
+  for (const [name, manifest, ssgFastPath] of throughNext) {
+    resetNextServerHandlerForTests();
+    const { hits, createServer } = fakeServer();
+    const res = await dispatchNextServer(new Request("https://app.example.com/dashboard"), env, workerCtx(), {
+      manifest,
+      createServer,
+      ...(ssgFastPath === undefined ? {} : { ssgFastPath }),
+    });
+    assert.equal(await res.text(), "server:/dashboard", name);
+    assert.deepEqual(hits, ["/dashboard"], name);
+  }
+
+  resetNextServerHandlerForTests();
+  const { hits, createServer } = fakeServer();
+  const fast = await dispatchNextServer(new Request("https://app.example.com/dashboard"), env, workerCtx(), {
+    manifest: base,
+    createServer,
+    ssgFastPath: true,
+  });
+  assert.equal(await fast.text(), "<h1>Static dashboard</h1>");
+  assert.deepEqual(hits, []);
+});
+
+void test("the SSG fast path leaves draft mode, slash variants, paths outside basePath and excluded routes to Next", async () => {
+  const env = {
+    ASSETS: fakeAssets({
+      "_nextdeploy/releases/v1/dashboard.html": "<h1>Static dashboard</h1>",
+      "_nextdeploy/releases/v1/shell.html": "<h1>PPR shell</h1>",
+      "_nextdeploy/releases/v1/_not-found.html": "<h1>Not found</h1>",
+    }),
+  };
+  const routes = {
+    ssg: { "/dashboard": "/dashboard.html", "/shell": "/shell.html", "/_not-found": "/_not-found.html" },
+    isr: {},
+  };
+  /** @type {[string, string, Record<string, unknown>, Record<string, string>?][]} */
+  const throughNext = [
+    // Draft mode renders the draft, never the published HTML.
+    ["draft mode cookie", "https://app.example.com/dashboard", { assetVersion: "v1", routes, isr: {} }, { cookie: "a=1; __prerender_bypass=abc" }],
+    // Next 308s "/dashboard/" to "/dashboard"; a 200 here duplicates the page.
+    ["trailing slash", "https://app.example.com/dashboard/", { assetVersion: "v1", routes, isr: {} }],
+    // Outside the basePath Next answers 404, never the page.
+    ["outside basePath", "https://app.example.com/dashboard", { assetVersion: "v1", basePath: "/docs", routes, isr: {} }],
+    ["basePath with slash", "https://app.example.com/docs/dashboard/", { assetVersion: "v1", basePath: "/docs", routes, isr: {} }],
+    // PPR shell and error page: their HTML is not the whole 200 answer.
+    ["PPR shell", "https://app.example.com/shell", { assetVersion: "v1", routes, isr: {} }],
+    ["error page", "https://app.example.com/_not-found", { assetVersion: "v1", routes, isr: {} }],
+  ];
+  for (const [name, href, manifest, headers] of throughNext) {
+    resetNextServerHandlerForTests();
+    const { hits, createServer } = fakeServer();
+    const res = await dispatchNextServer(new Request(href, { headers: headers ?? {} }), env, workerCtx(), {
+      manifest,
+      createServer,
+      ssgFastPath: true,
+      ssgFastPathExclude: ["/_not-found", "/shell"],
+    });
+    await res.text();
+    assert.equal(hits.length, 1, name);
+  }
+
+  resetNextServerHandlerForTests();
+  const { hits, createServer } = fakeServer();
+  const inside = await dispatchNextServer(new Request("https://app.example.com/docs/dashboard"), env, workerCtx(), {
+    manifest: { assetVersion: "v1", basePath: "/docs", routes, isr: {} },
+    createServer,
+    ssgFastPath: true,
+    ssgFastPathExclude: ["/shell"],
+  });
+  assert.equal(await inside.text(), "<h1>Static dashboard</h1>");
+  assert.deepEqual(hits, []);
+});
+
+void test("a static page revalidated on demand goes through Next afterwards (bug: build-time HTML forever)", async () => {
+  const env = { ASSETS: fakeAssets({ "_nextdeploy/releases/v1/index.html": "<h1>Build-time home</h1>" }) };
+  const manifest = { assetVersion: "v1", routes: { ssg: { "/": "/index.html" }, isr: {} }, isr: {} };
+  const { hits, createServer } = fakeServer();
+  /** @param {Request} request */
+  const dispatch = (request) => dispatchNextServer(request, env, workerCtx(), { manifest, createServer, ssgFastPath: true });
+
+  assert.equal(await (await dispatch(new Request("https://app.example.com/"))).text(), "<h1>Build-time home</h1>");
+  // What a server action's revalidatePath("/") hands the CacheHandler.
+  await new CloudflareCacheHandler().revalidateTag(["_N_T_/", "_N_T_/index"]);
+  assert.equal(await (await dispatch(new Request("https://app.example.com/"))).text(), "server:/");
+  assert.deepEqual(hits, ["/"]);
+});
+
+void test("Pages res.revalidate works without router-server and turns the fast path off (bug: threw, and only an overwrite counted)", async () => {
+  /** @type {Map<string, string>} */
+  const kvStore = new Map();
+  const kv = {
+    /** @param {string} k */
+    get: (k) => Promise.resolve(kvStore.get(k) ?? null),
+    /**
+     * @param {string} k
+     * @param {string} v
+     */
+    put: (k, v) => {
+      kvStore.set(k, v);
+      return Promise.resolve();
+    },
+  };
+  const env = { ASSETS: fakeAssets({ "_nextdeploy/releases/v1/about.html": "<h1>Build-time about</h1>" }), NEXTCOMPILE_CACHE: kv };
+  const manifest = { assetVersion: "v1", basePath: "/app", routes: { ssg: { "/about": "/about.html" }, isr: {} }, isr: {} };
+  /** @type {unknown[]} */
+  const revalidated = [];
+  // What NextNodeServer creates on its first request (next-server.js
+  // handleRequest), then what a Pages API route reads as internalRevalidate.
+  const routerMethods = Symbol.for("@next/router-server-methods");
+  /** @type {NodeRequestHandler} */
+  const handler = async (req, res) => {
+    /** @type {unknown} */
+    const table = Reflect.get(globalThis, routerMethods);
+    assert.ok(isRecord(table));
+    table[""] ??= { render404: () => undefined };
+    const record = table[""];
+    assert.ok(isRecord(record));
+    if (req.url === "/app/api/revalidate") {
+      const internalRevalidate = record["revalidate"];
+      assert.equal(typeof internalRevalidate, "function");
+      await /** @type {(a: unknown) => Promise<unknown>} */ (internalRevalidate)({ urlPath: "/app/about?x=1", headers: {}, opts: {} });
+    }
+    res.statusCode = 200;
+    res.end(`server:${req.url}`);
+  };
+  /** @type {CreateServer} */
+  const createServer = () =>
+    Promise.resolve({
+      getRequestHandler: () => handler,
+      /** @param {unknown} args */
+      revalidate: (args) => {
+        revalidated.push(args);
+        return Promise.resolve();
+      },
+    });
+  /** @param {Request} request */
+  const dispatch = (request) => dispatchNextServer(request, env, workerCtx(), { manifest, createServer, ssgFastPath: true });
+
+  assert.equal(await (await dispatch(new Request("https://app.example.com/app/about"))).text(), "<h1>Build-time about</h1>");
+  assert.equal(await (await dispatch(new Request("https://app.example.com/app/api/revalidate"))).text(), "server:/app/api/revalidate");
+  // Next's own revalidate ran, and the page is marked for this deploy.
+  assert.deepEqual(revalidated, [{ urlPath: "/app/about?x=1", headers: {}, opts: {} }]);
+  assert.ok(kvStore.has("rv:v1:/about"));
+  assert.equal(await (await dispatch(new Request("https://app.example.com/app/about"))).text(), "server:/app/about");
+  // Another isolate (no local memory) reads the marker from KV.
+  resetLocalCacheForTests();
+  assert.equal(await (await dispatch(new Request("https://app.example.com/app/about"))).text(), "server:/app/about");
+});
+
+void test("the revalidate hook wraps Next's own revalidate once, skips non-records, and needs a booted server", async () => {
+  const routerMethods = Symbol.for("@next/router-server-methods");
+  /** @type {unknown[]} */
+  const calls = [];
+  // A table Next (or router-server) filled before the driver installed.
+  const own = {
+    /**
+     * @this {unknown}
+     * @param {unknown} args
+     */
+    revalidate(args) {
+      calls.push([this === own, args]);
+      return Promise.resolve("own");
+    },
+  };
+  Reflect.set(globalThis, routerMethods, { app: own, broken: null });
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "v1" });
+  // Installing again does not wrap twice.
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "v1" });
+  /** @type {unknown} */
+  const table = Reflect.get(globalThis, routerMethods);
+  assert.ok(isRecord(table));
+  /** @returns {(a: unknown) => Promise<unknown>} */
+  const ownRevalidate = () => /** @type {(a: unknown) => Promise<unknown>} */ (Reflect.get(own, "revalidate"));
+  const hooked = ownRevalidate();
+  table["app"] = own;
+  assert.equal(ownRevalidate(), hooked);
+  // Next's own revalidate still runs, on its record; an args without a
+  // urlPath marks nothing.
+  assert.equal(await hooked({ opts: {} }), "own");
+  assert.equal(await hooked("/not-args"), "own");
+  assert.deepEqual(calls, [
+    [true, { opts: {} }],
+    [true, "/not-args"],
+  ]);
+  table["count"] = 3;
+  assert.equal(table["count"], 3);
+
+  // A record without one gets NextNodeServer's, which needs the server.
+  /** @type {Record<string, unknown>} */
+  const bare = {};
+  table["bare"] = bare;
+  const revalidate = bare["revalidate"];
+  assert.equal(typeof revalidate, "function");
+  await assert.rejects(
+    async () => {
+      await /** @type {(a: unknown) => Promise<unknown>} */ (revalidate)({ urlPath: "/x" });
+    },
+    { message: /before the Next server booted/ },
+  );
+  Reflect.deleteProperty(globalThis, routerMethods);
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "v1" });
+});
+
+void test("a revalidation over HTTP (x-prerender-revalidate) marks the page only with Next's own secret", async () => {
+  /** @type {Map<string, string>} */
+  const kvStore = new Map();
+  const kv = {
+    /** @param {string} k */
+    get: (k) => Promise.resolve(kvStore.get(k) ?? null),
+    /**
+     * @param {string} k
+     * @param {string} v
+     */
+    put: (k, v) => {
+      kvStore.set(k, v);
+      return Promise.resolve();
+    },
+  };
+  const env = { ASSETS: fakeAssets({ "_nextdeploy/releases/v1/about.html": "<h1>Build-time about</h1>" }), NEXTCOMPILE_CACHE: kv };
+  const manifest = { assetVersion: "v1", previewModeId: "secret", routes: { ssg: { "/about": "/about.html" }, isr: {} }, isr: {} };
+  const { createServer } = fakeServer();
+  /** @param {Request} request */
+  const dispatch = (request) => dispatchNextServer(request, env, workerCtx(), { manifest, createServer, ssgFastPath: true });
+
+  await dispatch(new Request("https://app.example.com/about", { method: "HEAD", headers: { "x-prerender-revalidate": "guess" } }));
+  assert.equal(kvStore.size, 0);
+  assert.equal(await (await dispatch(new Request("https://app.example.com/about"))).text(), "<h1>Build-time about</h1>");
+  await dispatch(new Request("https://app.example.com/about", { method: "HEAD", headers: { "x-prerender-revalidate": "secret" } }));
+  assert.ok(kvStore.has("rv:v1:/about"));
+  assert.equal(await (await dispatch(new Request("https://app.example.com/about"))).text(), "server:/about");
+});
+
+void test("the fast path ignores tag revalidations older than the prerender (shared tag markers)", async () => {
+  /** @type {Map<string, string>} */
+  const kvStore = new Map([["tag:_N_T_/about", String(Date.parse("2026-01-01T00:05:00Z"))]]);
+  const kv = {
+    /** @param {string} k */
+    get: (k) => Promise.resolve(kvStore.get(k) ?? null),
+    put: () => Promise.resolve(),
+  };
+  const env = { ASSETS: fakeAssets({ "_nextdeploy/releases/v1/about.html": "<h1>Build-time about</h1>" }), NEXTCOMPILE_CACHE: kv };
+  const { createServer } = fakeServer();
+  /**
+   * @param {Record<string, string>} times  manifest generatedAt / prerenderedAt
+   * @returns {Promise<string>}
+   */
+  const body = async (times) => {
+    resetLocalCacheForTests();
+    const manifest = {
+      assetVersion: "v1",
+      ...times,
+      routes: { ssg: { "/about": "/about.html" }, isr: {} },
+      isr: {},
+    };
+    const res = await dispatchNextServer(new Request("https://app.example.com/about"), env, workerCtx(), { manifest, createServer, ssgFastPath: true });
+    return await res.text();
+  };
+  // Rendered after the revalidation: its HTML has it.
+  assert.equal(await body({ prerenderedAt: "2026-01-01T00:10:00Z" }), "<h1>Build-time about</h1>");
+  // Rendered before it, or render time unknown: Next answers.
+  assert.equal(await body({ prerenderedAt: "2026-01-01T00:00:00Z" }), "server:/about");
+  assert.equal(await body({}), "server:/about");
+  // The compile time is not the render time (bug: a tag revalidated on the
+  // old deploy while the new one was building was taken as already in the
+  // new HTML, and the stale prerender was served).
+  assert.equal(await body({ generatedAt: "2026-01-01T00:10:00Z", prerenderedAt: "2026-01-01T00:00:00Z" }), "server:/about");
+  assert.equal(await body({ generatedAt: "2026-01-01T00:10:00Z" }), "server:/about");
+});
+
+void test("Next's request context hands after()/revalidation work to this request's waitUntil (bug: never wired)", async () => {
+  const REQUEST_CONTEXT = Symbol.for("@next/request-context");
+  installNextServerGlobals({});
+  const ctx = workerCtx();
+  const background = Promise.resolve("after() ran");
+  /** @type {unknown} */
+  let seen;
+  const { createServer } = fakeServer((_req, res) => {
+    /** @type {unknown} */
+    const holder = Reflect.get(globalThis, REQUEST_CONTEXT);
+    assert.ok(typeof holder === "object" && holder !== null);
+    /** @type {unknown} */
+    const got = callMember(holder, "get");
+    assert.ok(typeof got === "object" && got !== null);
+    seen = got;
+    callMember(got, "waitUntil", background);
+    res.end("ok");
+  });
+  const res = await dispatchNextServer(new Request("https://app.example.com/"), {}, ctx, { manifest: {}, createServer });
+  assert.equal(await res.text(), "ok");
+  assert.ok(seen);
+  assert.ok(ctx.pending.includes(background));
+  // Outside a request there is no context, so Next falls back to its own awaiter.
+  assert.equal(callMember(Reflect.get(globalThis, REQUEST_CONTEXT), "get"), undefined);
 });
 
 void test("the guard runs first and can block, but internal triggers skip it", async () => {
@@ -283,7 +649,7 @@ void test("the guard runs first and can block, but internal triggers skip it", a
     return Promise.resolve(new Response("blocked", { status: 403 }));
   };
   const { hits, createServer } = fakeServer();
-  const opts = { manifest: {}, guard, protection: { enabled: true }, createServer };
+  const opts = { manifest: {}, guard, protection: { publicPaths: ["/login"] }, createServer };
 
   const blocked = await dispatchNextServer(new Request("https://app.example.com/x"), {}, workerCtx(), opts);
   assert.equal(blocked.status, 403);
@@ -365,7 +731,9 @@ void test("string env vars reach process.env and the request's globals are set",
   assert.equal(processEnvVar("NODE_ENV"), "production");
   assert.equal(processEnvVar("BINDING"), undefined);
   assert.equal(g.__nextdeployEnv, env);
-  assert.equal(g.__nextdeployWorkerCtx, ctx);
+  // The ctx is per request (AsyncLocalStorage), never a global another
+  // request could pick up.
+  assert.equal(g.__nextdeployWorkerCtx, undefined);
   assert.equal(g.__nextdeployAssetVersion, "v9");
   await Promise.all(ctx.pending);
 });
@@ -460,4 +828,143 @@ void test("ensureProcessCompat creates a process object when there is none", () 
   } finally {
     Reflect.set(globalThis, "process", original);
   }
+});
+
+// Next serves public/ at the root only. The driver used to also serve
+// "/public/<x>" from the R2 object of "/<x>", a second path to the same file
+// that the edge guard judged on its own: "/public/admin/report.pdf" got past
+// an "/admin/*" auth rule, and "/public/api/x" past an "/api/*" rate limit.
+void test("a protected public file is not reachable under a /public/ prefix (bug: auth and rate-limit bypass)", async () => {
+  resetRateLimitState();
+  const env = { ASSETS: fakeAssets({ "admin/report.pdf": "SECRET", "api/data.json": "LIMITED" }) };
+  /** @type {import("../guard.mjs").ProtectionConfig} */
+  const protection = {
+    version: 1,
+    publicPaths: [],
+    rateLimit: { binding: "LIMITER", requestsPerMinute: 1, paths: ["/api/*"] },
+    auth: { secretEnv: "AUTH_SECRET_PUBLIC_ALIAS", cookieName: "session", loginPath: "/login", protectedPaths: ["/admin/*"] },
+  };
+  /** @type {GuardFn} */
+  const guard = (request, e, ctx, cfg) =>
+    runGuard(request, e, ctx, /** @type {import("../guard.mjs").ProtectionConfig} */ (cfg));
+  const { createServer } = fakeServer((req, res) => {
+    res.statusCode = 404;
+    res.end(`next 404:${req.url}`);
+  });
+  /** @param {string} path */
+  const get = (path) =>
+    dispatchNextServer(new Request("https://app.example.com" + path), env, workerCtx(), {
+      manifest: {},
+      guard,
+      protection,
+      createServer,
+    });
+
+  // The real route is guarded.
+  assert.equal((await get("/admin/report.pdf")).status, 401);
+  for (const path of ["/public/admin/report.pdf", "/public/%61dmin/report.pdf", "/public/api/data.json"]) {
+    const res = await get(path);
+    const body = await res.text();
+    assert.notEqual(body, "SECRET", path);
+    assert.notEqual(body, "LIMITED", path);
+    assert.equal(res.status, 404, path);
+  }
+});
+
+void test("i18n: the guard judges a locale-prefixed path as the page Next renders (bug: /fr/admin and its data route skipped an /admin rule)", async () => {
+  resetRateLimitState();
+  const { hits, createServer } = fakeServer();
+  const opts = {
+    manifest: { i18n: { locales: ["en", "fr"], defaultLocale: "en" } },
+    guard: runGuard,
+    protection: {
+      publicPaths: ["/_next/*", "/login"],
+      auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/admin", "/admin/*"] },
+    },
+    createServer,
+  };
+  for (const path of ["/admin", "/fr/admin", "/en/admin/settings", "/_next/data/BID/fr/admin.json"]) {
+    const res = await dispatchNextServer(new Request(`https://app.example.com${path}`), { AUTH_SECRET: "s" }, workerCtx(), opts);
+    assert.equal(res.status, 401, path);
+  }
+  assert.deepEqual(hits, []);
+  const open = await dispatchNextServer(new Request("https://app.example.com/fr/blog"), { AUTH_SECRET: "s" }, workerCtx(), opts);
+  assert.equal(open.status, 200);
+});
+
+/** A createServer whose Next answers 404 for everything, like a public/ file it cannot see. */
+function notFoundServer() {
+  return fakeServer((_req, res) => {
+    res.statusCode = 404;
+    res.end("not found");
+  });
+}
+
+void test("an auto-static page's HTML is never served at /<page>.html past the guard (bug: /admin.html leaked the admin page)", async () => {
+  resetRateLimitState();
+  const env = {
+    AUTH_SECRET: "s",
+    ASSETS: fakeAssets({
+      "_nextdeploy/releases/v1/admin.html": "<p>SECRET-ADMIN-STATIC</p>",
+      "_nextdeploy/releases/v1/isr-tag-map.json": '{"tags":{"admin-reports":["/admin/reports"]}}',
+      "_nextdeploy/releases/v1/robots.txt": "User-agent: *",
+    }),
+  };
+  const { createServer } = notFoundServer();
+  const opts = {
+    manifest: { assetVersion: "v1", routes: { static: ["/", "/admin"], ssg: {}, isr: {} }, publicFiles: ["robots.txt"] },
+    guard: runGuard,
+    protection: {
+      publicPaths: ["/_next/*"],
+      auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/admin", "/admin/*"] },
+    },
+    createServer,
+  };
+  for (const path of ["/admin.html", "/isr-tag-map.json"]) {
+    const res = await dispatchNextServer(new Request(`https://app.example.com${path}`), env, workerCtx(), opts);
+    assert.equal(res.status, 404, path);
+    assert.equal(await res.text(), "not found", path);
+  }
+});
+
+void test("the manifest's cacheVersion scopes page markers and the cache, so a server-only deploy is not served the old code's state", async () => {
+  /** @type {Map<string, string>} */
+  const kvStore = new Map();
+  const kv = {
+    /** @param {string} k */
+    get: (k) => Promise.resolve(kvStore.get(k) ?? null),
+    /**
+     * @param {string} k
+     * @param {string} v
+     */
+    put: (k, v) => {
+      kvStore.set(k, v);
+      return Promise.resolve();
+    },
+  };
+  const env = { ASSETS: fakeAssets({ "_nextdeploy/releases/v1/about.html": "<h1>Build-time about</h1>" }), NEXTCOMPILE_CACHE: kv };
+  const routes = { ssg: { "/about": "/about.html" }, isr: {} };
+  const { createServer } = fakeServer();
+  /**
+   * @param {string} cacheVersion
+   * @param {Request} request
+   */
+  const dispatch = (cacheVersion, request) =>
+    dispatchNextServer(request, env, workerCtx(), {
+      manifest: { assetVersion: "v1", cacheVersion, previewModeId: "secret", routes, isr: {} },
+      createServer,
+      ssgFastPath: true,
+    });
+
+  // A GET revalidation with Next's secret is Next's to answer, never the
+  // fast path's build-time HTML (bug: served the stale R2 page, no marker).
+  const reval = await dispatch("v1/build-a", new Request("https://app.example.com/about", { headers: { "x-prerender-revalidate": "secret" } }));
+  assert.equal(await reval.text(), "server:/about");
+  assert.deepEqual([...kvStore.keys()], ["rv:v1/build-a:/about"]);
+  assert.equal(new CloudflareCacheHandler().cacheVersion, "v1/build-a");
+  resetLocalCacheForTests();
+  // The next build (same assets, new server code): its own prerender again.
+  const fresh = await dispatch("v1/build-b", new Request("https://app.example.com/about"));
+  assert.equal(await fresh.text(), "<h1>Build-time about</h1>");
+  assert.equal(new CloudflareCacheHandler().cacheVersion, "v1/build-b");
 });

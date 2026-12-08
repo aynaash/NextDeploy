@@ -117,10 +117,12 @@ func TestPackage_CloudflareReturnsZipError(t *testing.T) {
 		t.Errorf("result = %+v, want nil", result)
 	}
 
-	// Other targets never ship the zip, so the same failure is ignored.
+	// AWS deploys the zip, so the same failure is fatal there too. (It used
+	// to be ignored, leaving LambdaZipPath empty and the deploy unable to
+	// open its own artifact.)
 	result, err = packager.Package("aws")
-	if err != nil || result == nil {
-		t.Fatalf("aws Package = %+v, %v; the zip error must not fail it", result, err)
+	if err == nil || result != nil {
+		t.Fatalf("aws Package = %+v, %v; want the zip error", result, err)
 	}
 }
 

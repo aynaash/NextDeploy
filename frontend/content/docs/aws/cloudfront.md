@@ -1,6 +1,6 @@
 ---
 title: Amazon CloudFront Edge Distribution
-lede: How NextDeploy sets up CloudFront on AWS. Origin Access Control (OAC), ACM SSL certificates, cache behaviors, and custom domains.
+lede: How NextDeploy sets up CloudFront on AWS. Cache behaviors, the origin secret, security headers, ACM SSL certificates, and custom domains.
 status: ready
 sourceRef: cli/internal/serverless/aws/cloudfront.go
 related:
@@ -20,42 +20,45 @@ Every NextDeploy serverless deployment on AWS sits behind Amazon CloudFront. It 
 
 ## Cache behaviors
 
-The distribution has 4 cache behaviors, one per kind of request:
+The distribution has at most 3 cache behaviors:
 
 ```mermaid
 flowchart TD
     Req["Incoming Edge Request"] --> Route{"Path Pattern"}
     Route -->|"/_next/static/*"| S3_Static["Origin: S3 / Immutable Cache 1 Year"]
-    Route -->|"/static/* or public assets"| S3_Public["Origin: S3 / Cache 1 Day"]
     Route -->|"/_next/image*"| Img_Lambda["Origin: Image Optimization Lambda"]
-    Route -->|"Default * (SSR/API/Actions)"| SSR_Lambda["Origin: Lambda Function URL / No-Cache"]
+    Route -->|"Default * (pages, public/, API, Actions)"| SSR_Lambda["Origin: Lambda Function URL"]
 ```
 
 ### 1. Static assets (`/_next/static/*`)
-- **Origin**: Private S3 bucket.
+- **Origin**: Private S3 bucket. This is the only path CloudFront reads from S3.
 - **Cache Policy**: `Managed-CachingOptimized` (Query strings ignored, cookies stripped, Gzip and Brotli compression enabled).
 - **TTL**: 31,536,000 seconds (1 year). All chunks are content-hashed by Next.js.
 
-### 2. Public directory files (`/favicon.ico`, `/robots.txt`, `/images/*`)
-- **Origin**: Private S3 bucket.
-- **TTL**: Default 86,400 seconds (24 hours).
-
-### 3. Image optimization (`/_next/image*`)
-- **Origin**: Image optimization Lambda function URL.
+### 2. Image optimization (`/_next/image*`)
+- **Origin**: Image optimization Lambda function URL (only when `image_optimization: true`).
 - **Cache Policy**: Keys on `url`, `w`, and `q` query parameters; forwards `Accept` header.
 
-### 4. Dynamic SSR and API routes (`*`)
-- **Origin**: Next.js SSR Lambda function URL.
-- **Cache Policy**: `Managed-CachingDisabled` (All query strings, cookies, and HTTP headers forwarded to Lambda).
+### 3. Everything else (`*`)
+- **Origin**: The Next.js Lambda function URL. Pages, `public/` files, `/_next/data`, API routes and Server Actions all go here, so middleware (`proxy.ts`) runs for every one of them, as it does under `next start`.
+- **Cache Policy**: `NextDeploy-SSR-RespectOriginCC-v2`. It honors the `Cache-Control` your app sends, and its cache key holds every query string, every cookie, and the request headers Next varies a response on: `RSC`, `Next-Router-State-Tree`, `Next-Router-Prefetch`, `Next-Router-Segment-Prefetch`, `Next-Url`, plus `Accept-Language` and `Authorization`. CloudFront ignores `Vary`, so without these an RSC payload cached for a client navigation could be served as a page.
+
+`public/` files ship inside the Lambda zip and Next serves them, with middleware in front. Earlier versions uploaded `public/` to the bucket root and served `/_next/*` and `/assets/*` from S3, which skipped middleware and could shadow app routes; the next deploy removes those behaviors.
 
 ---
 
-## Origin Access Control (OAC)
+## Security headers
 
-NextDeploy uses Origin Access Control (OAC), not the older Origin Access Identity (OAI). That means:
-- CloudFront signs its requests to S3 with SigV4.
-- All public access to the S3 bucket is blocked (`BlockPublicAcls`, `BlockPublicPolicy`, `IgnorePublicAcls`, `RestrictPublicBuckets`).
-- Server-side encryption (SSE-KMS and SSE-S3) works.
+CloudFront adds HSTS, `X-Content-Type-Options`, `Referrer-Policy` and `X-XSS-Protection`, plus a default Content-Security-Policy and `X-Frame-Options: DENY`, only when your app's response does not set them: every header your app sends wins. If your `next.config` sets its own `Content-Security-Policy`, CloudFront adds neither CSP nor `X-Frame-Options`, since your policy may allow framing that `DENY` would block.
+
+---
+
+## How CloudFront reaches your functions
+
+- **S3**: Origin Access Control (OAC), not the older OAI. CloudFront signs its requests to S3 with SigV4, the bucket blocks all public access, and the bucket policy lets this distribution `s3:GetObject` on `/_next/static/*` only (every object for a static export). No `ListBucket`.
+- **Lambda**: the Function URLs have auth type `NONE`, and CloudFront sends a per-app, per-environment origin secret in the `x-nextdeploy-origin-secret` header. The bridge and the image Lambda compare it in constant time and answer `403` to anything without it, so requests that skip CloudFront (and its cache, headers and WAF) are refused. The secret is generated on the first deploy, kept in the distribution's origin config and the functions' environment, and reused on later deploys; it is never logged.
+
+Earlier versions signed Lambda requests with an OAC and `AWS_IAM` auth. That replaced the viewer's `Authorization` header and could not sign POST bodies, so Bearer auth and some POSTs failed. The first deploy with this version migrates in an order that never leaves a gap: CloudFront starts sending the secret (and NextDeploy waits until it is deployed), the new code that checks it goes live, the Function URLs switch to `NONE`, and finally the Lambda OAC is removed.
 
 ---
 

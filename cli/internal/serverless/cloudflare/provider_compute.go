@@ -173,7 +173,10 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 		return scriptMeta, "", fmt.Errorf("build script metadata: %w", err)
 	}
 
-	p.attachPendingAssets(&scriptMeta, cfBlock)
+	err = p.attachPendingAssets(&scriptMeta, cfBlock)
+	if err != nil {
+		return scriptMeta, "", err
+	}
 
 	if len(p.pendingSecrets) > 0 {
 		p.log.Info("Folding %d secret_text bindings into Worker upload", len(p.pendingSecrets))
@@ -186,13 +189,15 @@ func (p *CloudflareProvider) prepareScriptMetadata(
 }
 
 // attachPendingAssets folds the Workers Static Assets completion token from
-// DeployStatic into the script metadata, consuming it.
+// DeployStatic into the script metadata, consuming it, and adds the assets
+// binding typegen declares. Without a token (no workers_assets upload) the
+// metadata is left alone.
 func (p *CloudflareProvider) attachPendingAssets(
 	scriptMeta *workers.ScriptUpdateParamsMetadata,
 	cfBlock *config.CloudflareConfig,
-) {
+) error {
 	if p.assetsCompletionJWT == "" {
-		return
+		return nil
 	}
 
 	var assetsCfg *config.CFStaticAssets
@@ -200,8 +205,18 @@ func (p *CloudflareProvider) attachPendingAssets(
 		assetsCfg = cfBlock.StaticAssets
 	}
 
-	scriptMeta.Assets = cloudflare.F(buildWorkersAssetsMetadata(p.assetsCompletionJWT, assetsCfg))
+	bindings := append(slices.Clone(scriptMeta.Bindings.Value), workersAssetsBinding(assetsCfg))
+
+	err := checkDuplicateWorkerBindingNames(bindings)
+	if err != nil {
+		return fmt.Errorf("static_assets.binding: %w", err)
+	}
+
+	scriptMeta.Bindings = cloudflare.F(bindings)
+	scriptMeta.Assets = cloudflare.F(buildWorkersAssetsMetadata(p.assetsCompletionJWT, assetsCfg, p.assetsBasePath))
 	p.assetsCompletionJWT = ""
+
+	return nil
 }
 
 // annotateScriptCommit stamps the git commit on the deployment so rollback
@@ -584,9 +599,9 @@ func liveStandaloneDir(meta *nextcore.NextCorePayload, log *shared.Logger) (dir 
 		return "", noop, fmt.Errorf("get project dir: %w", err)
 	}
 
-	distDir := ".next"
-	if meta != nil && meta.DistDir != "" {
-		distDir = meta.DistDir
+	distDir := defaultDistDir
+	if meta != nil {
+		distDir = buildDistDir(meta)
 	}
 
 	standaloneDir := filepath.Join(projectDir, distDir, "standalone")

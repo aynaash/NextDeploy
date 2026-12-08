@@ -37,6 +37,22 @@ type SafeConfig struct {
 	Port        int    `json:"port"`
 	Environment string `json:"environment"`
 	TargetType  string `json:"target_type"`
+	// HSTS and BehindCloudflare carry app.hsts and app.behind_cloudflare to
+	// the daemon, which renders them into Caddy.
+	HSTS             *HSTSConfig `json:"hsts,omitempty"`
+	BehindCloudflare bool        `json:"behind_cloudflare,omitempty"`
+}
+
+// HSTSConfig is app.hsts: the opt-in parts of the Strict-Transport-Security
+// header Caddy adds on a VPS. max-age=31536000 is always sent.
+type HSTSConfig struct {
+	// IncludeSubdomains adds includeSubDomains, so browsers refuse plain HTTP
+	// on every subdomain too.
+	IncludeSubdomains bool `json:"include_subdomains,omitempty" yaml:"include_subdomains,omitempty"`
+	// Preload adds preload (and includeSubDomains, which the preload list
+	// requires). Submit the domain at hstspreload.org yourself; leaving the
+	// list again takes months.
+	Preload bool `json:"preload,omitempty" yaml:"preload,omitempty"`
 }
 
 type ServerlessConfig struct {
@@ -689,6 +705,12 @@ type AppConfig struct {
 	// bucket / app data) unless explicitly overridden with --force. Off by
 	// default; set true for production apps.
 	DeletionProtection bool `yaml:"deletion_protection,omitempty"`
+	// HSTS opts into includeSubDomains / preload on a VPS (Caddy).
+	HSTS *HSTSConfig `yaml:"hsts,omitempty"`
+	// BehindCloudflare says the domain is proxied by Cloudflare (orange
+	// cloud). Caddy then trusts CF-Connecting-IP from Cloudflare's ranges as
+	// the visitor IP; otherwise no proxy header is trusted.
+	BehindCloudflare bool `yaml:"behind_cloudflare,omitempty"`
 }
 
 type GoSidecarConfig struct {
@@ -929,13 +951,22 @@ type DopplerConfig struct {
 	Project string `yaml:"project"`
 	Config  string `yaml:"config"`
 	Token   string `yaml:"token,omitempty"`
-	// InjectEnv tells nextdeploy to harvest the process environment (after
-	// applying conservative deny-lists) and treat it as the secret set to
-	// push. Auto-enabled when `doppler run -- nextdeploy ship` is detected
-	// (DOPPLER_PROJECT/CONFIG/ENVIRONMENT in env). Set explicitly to true
-	// to harvest from a CI step that populated env via, e.g.,
+	// InjectEnv turns Doppler harvesting on without `doppler run`: the keys
+	// the active Doppler config lists (`doppler secrets --json`) are read
+	// from the process environment and pushed as runtime secrets, minus
+	// DOPPLER_* and the default deploy-credential excludes, then narrowed by
+	// Include/Exclude. Auto-enabled when `doppler run -- nextdeploy ship` is
+	// detected (DOPPLER_PROJECT/CONFIG/ENVIRONMENT/TOKEN in env). Set it
+	// explicitly to harvest from a CI step that populated env via, e.g.,
 	// `doppler secrets download --no-file --format=env`.
 	InjectEnv bool `yaml:"inject_env,omitempty"`
+	// Include, when set, limits the harvested Doppler keys to names matching
+	// one of these globs (case-sensitive, `*` is the only wildcard). Naming a
+	// default-excluded key exactly (no `*`) opts it back in.
+	Include []string `yaml:"include,omitempty"`
+	// Exclude drops harvested Doppler keys matching one of these globs, on
+	// top of the built-in deploy-credential excludes. It beats Include.
+	Exclude []string `yaml:"exclude,omitempty"`
 }
 
 type VaultConfig struct {

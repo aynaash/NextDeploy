@@ -77,103 +77,177 @@ type SiteSpec struct {
 	Port int
 	// SidecarPort is the Go sidecar's local port; 0 means no sidecar.
 	SidecarPort int
+	// DistDir is the build's distDir under AppDir; empty means ".next". Its
+	// manifests decide what Caddy may serve without Next (see inspectBuild).
+	DistDir string
+	// HSTS widens the Strict-Transport-Security default; the zero value is
+	// max-age only.
+	HSTS HSTS
+}
+
+// HSTS holds the opt-in Strict-Transport-Security flags (app.hsts in
+// nextdeploy.yml).
+type HSTS struct {
+	// IncludeSubdomains adds includeSubDomains: every subdomain must then
+	// serve HTTPS too.
+	IncludeSubdomains bool
+	// Preload adds preload (and includeSubDomains, which the browser preload
+	// list requires).
+	Preload bool
 }
 
 // GenerateCaddyfile renders the site block for one app. An export build is
 // served as files from AppDir/ExportDir. Any other build is proxied to Node on
-// Port, or to a Go sidecar first when SidecarPort > 0. /_next/static and
-// public/ are served from disk.
+// Port, or to a Go sidecar first when SidecarPort > 0.
 //
-// The build's distDir is not needed: hashed assets are served from the app's
-// shared_static directory, which the daemon fills from each release's
-// <distDir>/static.
+// Caddy answers a request from disk only when Next would have answered it the
+// same way. public/ is served from disk only when the build's router layer is
+// empty (no proxy.ts/middleware, no next.config headers, redirects, rewrites,
+// i18n or basePath — see inspectBuild); otherwise every request goes to Next,
+// so a proxy.ts auth check or a next.config header still applies to
+// /secret/report.txt. /_next/static comes from the app's shared_static
+// directory, which the daemon fills from each release's <distDir>/static, so
+// clients holding an older release's hashed URLs keep working; when a
+// proxy/middleware matcher covers /_next/static, Next answers first and
+// shared_static only fills in its 404s.
 func GenerateCaddyfile(spec *SiteSpec) string {
-	domain, outputMode, appDir, port := spec.Domain, spec.OutputMode, spec.AppDir, spec.Port
-	features := spec.Features
-
 	exportDir := spec.ExportDir
 	if exportDir == "" {
 		exportDir = "out"
 	}
 
-	commonHeaders := siteHeaders(features)
+	commonHeaders := siteHeaders(spec.Features, spec.HSTS)
+	domainList := siteAddresses(spec.Domain)
 
-	domainList := siteAddresses(domain)
+	if spec.OutputMode == "export" {
+		staticDir := filepath.Join(spec.AppDir, exportDir)
 
-	if outputMode == "export" {
-		staticDir := filepath.Join(appDir, exportDir)
-
+		// No Next behind an export to refuse dotfiles, so Caddy does it:
+		// everything under a dot-segment except /.well-known is a 404.
 		return fmt.Sprintf(`%s {%s
+	@hidden {
+		path */.*
+		not path /.well-known/*
+	}
+	respond @hidden 404
 	root * %s
 	file_server
 }`, domainList, commonHeaders, staticDir)
 	}
 
-	appParent := filepath.Dir(appDir)
+	appParent := filepath.Dir(spec.AppDir)
 	if filepath.Base(appParent) == "releases" {
 		appParent = filepath.Dir(appParent)
 	}
 
 	sharedStaticDir := filepath.Join(appParent, "shared_static")
-	publicDir := filepath.Join(appDir, "public")
-	upstream := upstreamDirective(port, spec.SidecarPort)
+	routing := inspectBuild(spec.AppDir, spec.DistDir)
 
-	// public/ is served by Caddy rather than proxied to Node.
-	//
-	// Next maps public/foo.png onto /foo.png, so these assets live in the ROOT
-	// URL namespace alongside every page route — the handler cannot simply own
-	// a prefix. The @publicAsset matcher only fires when the file actually
-	// exists on disk; everything else falls through to reverse_proxy, so routes
-	// are untouched. Before this, every favicon, OG image and font woke up the
-	// Node process for a byte-for-byte static read.
-	//
-	// try_files {path} pins it to an exact match: without it the file matcher
-	// resolves /  to public/index.html, which Next would never have served
-	// (the app route wins). `not path */` keeps trailing-slash requests — which
-	// are always route-shaped, never asset-shaped — on the proxy.
-	//
-	// Cache-Control mirrors what Next sends for public/: these files are NOT
-	// content-hashed, so a long max-age would pin a stale logo past a deploy.
-	// file_server still emits ETag/Last-Modified, so repeat hits are 304s.
-	//
-	// The route{} wrapper is load-bearing, not decoration. Caddy executes
-	// directives in ITS OWN fixed order, not written order, and in that order
-	// reverse_proxy comes before file_server. Written bare, the terminal
-	// reverse_proxy would answer every request and the file_server would never
-	// run — the whole handler silently reduced to a no-op. route{} preserves
-	// written order, so the matched file_server gets first refusal and the
-	// proxy is the fallthrough.
 	return fmt.Sprintf(`%s {%s
 	log {
 		output file /var/log/caddy/access.log
 		format json
 	}
-	handle_path /_next/static/* {
+%s
+%s
+}`, domainList, commonHeaders,
+		staticHandler(sharedStaticDir, upstreamOpen(spec.Port, spec.SidecarPort), routing),
+		mainHandler(filepath.Join(spec.AppDir, "public"), upstreamOpen(spec.Port, spec.SidecarPort), routing))
+}
+
+// immutableCacheControl is what Next sends for content-hashed /_next/static
+// files.
+const immutableCacheControl = `header Cache-Control "public, max-age=31536000, immutable"`
+
+// staticHandler serves /_next/static. Without a proxy/middleware matcher on
+// that prefix, Caddy serves it from shared_static alone. With one, Next goes
+// first so the proxy runs; an asset Next does not have (an older release's
+// chunk) is then served from shared_static, which keeps version skew
+// protection.
+func staticHandler(sharedStaticDir, upstream string, routing buildRouting) string {
+	if !routing.staticViaNode {
+		return fmt.Sprintf(`	handle_path /_next/static/* {
 		root * %s
-		header Cache-Control "public, max-age=31536000, immutable"
+		%s
 		file_server
+	}`, sharedStaticDir, immutableCacheControl)
 	}
-	handle {
+
+	return fmt.Sprintf(`	handle /_next/static/* {
+		%s
+			@staleAsset status 404
+			handle_response @staleAsset {
+				root * %s
+				uri strip_prefix /_next/static
+				%s
+				file_server
+			}
+		}
+	}`, upstream, sharedStaticDir, immutableCacheControl)
+}
+
+// mainHandler proxies everything else to Next. When routing.publicFromDisk, an
+// existing public/ file is served by Caddy first.
+//
+// Next maps public/foo.png onto /foo.png, so these assets live in the ROOT
+// URL namespace alongside every page route — the handler cannot simply own a
+// prefix. The @publicAsset matcher only fires when the file actually exists
+// on disk; everything else falls through to reverse_proxy.
+//
+// try_files {path} pins it to an exact match: without it the file matcher
+// resolves / to public/index.html, which Next would never have served.
+// `not path */` keeps trailing-slash requests on the proxy. `not path */.*`
+// sends every dot-segment path (/.env, /%2e%65nv, /.git/config,
+// /.well-known/…) to Next, which refuses dotfiles and serves .well-known; the
+// file_server's `hide .*` refuses them again if the matcher ever lets one by.
+//
+// Cache-Control mirrors what Next sends for public/: these files are NOT
+// content-hashed, so a long max-age would pin a stale logo past a deploy.
+//
+// The route{} wrapper is load-bearing. Caddy executes directives in its own
+// fixed order, where reverse_proxy comes before file_server; route{} keeps
+// the written order so the matched file_server gets first refusal.
+func mainHandler(publicDir, upstream string, routing buildRouting) string {
+	if !routing.publicFromDisk {
+		return fmt.Sprintf(`	handle {
+		%s
+		}
+	}`, upstream)
+	}
+
+	return fmt.Sprintf(`	handle {
 		root * %s
 		@publicAsset {
 			not path */
+			not path */.*
 			file {
 				try_files {path}
 			}
 		}
 		header @publicAsset Cache-Control "public, max-age=0, must-revalidate"
 		route {
-			file_server @publicAsset
+			file_server @publicAsset {
+				hide .*
+			}
 			%s
+			}
 		}
-	}
-}`, domainList, commonHeaders, sharedStaticDir, publicDir, upstream)
+	}`, publicDir, upstream)
 }
 
 // siteHeaders returns the directives every site gets: compression, security
-// headers with a CSP built from the detected features, and the Coraza WAF.
-func siteHeaders(features *nextcore.DetectedFeatures) string {
-	csp := nextcore.BuildCSP(features)
+// headers, and the Coraza WAF.
+//
+// Every header is a default (`?`): Caddy sets it only when the response has
+// none, so an app's own X-Frame-Options or CSP is never overwritten or
+// doubled. No CSP is added at all when the app defines one in next.config
+// headers() — two CSP headers are both enforced, so ours would only narrow
+// the app's.
+func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS) string {
+	csp := ""
+	if features == nil || !features.UserDefinedCSP {
+		csp = fmt.Sprintf("\n\t\t?Content-Security-Policy %q", nextcore.BuildCSP(features))
+	}
 	// Coraza's SecDebugLogLevel below is 1 (errors only), not 3. Level 3 logs
 	// every rule evaluation for every request — a dev default that fills the
 	// disk in production, and a full /var takes Caddy, the daemon and the app
@@ -183,15 +257,14 @@ func siteHeaders(features *nextcore.DetectedFeatures) string {
 	return fmt.Sprintf(`
 	encode zstd gzip
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "SAMEORIGIN"
-		X-XSS-Protection "1; mode=block"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), `+
+		?Strict-Transport-Security %q
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		?X-XSS-Protection "1; mode=block"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), `+
 		`magnetometer=(), microphone=(), payment=(), usb=()"
-		X-Permitted-Cross-Domain-Policies "none"
-		Content-Security-Policy "%s"
+		?X-Permitted-Cross-Domain-Policies "none"%s
 	}
 	coraza_waf {
 		load_owasp_crs
@@ -203,7 +276,23 @@ func siteHeaders(features *nextcore.DetectedFeatures) string {
 			SecDebugLog /var/log/caddy/debug.log
 			SecDebugLogLevel 1
 		"
-	}`, csp)
+	}`, hsts.value(), csp)
+}
+
+// value is the Strict-Transport-Security header. max-age alone is safe for
+// any domain; includeSubDomains and preload commit every subdomain (and, for
+// preload, the browsers' built-in list) to HTTPS, so they are opt-in.
+func (h HSTS) value() string {
+	value := "max-age=31536000"
+	if h.IncludeSubdomains || h.Preload {
+		value += "; includeSubDomains"
+	}
+
+	if h.Preload {
+		value += "; preload"
+	}
+
+	return value
 }
 
 // siteAddresses turns the configured domain into the site address list. It
@@ -237,12 +326,13 @@ func isLocalAddress(domain string) bool {
 		strings.Contains(domain, "::1")
 }
 
-// upstreamDirective proxies to Node on port. When sidecarPort is positive,
-// the sidecar is tried first and Node takes over whenever the sidecar's
-// health check fails.
-func upstreamDirective(port, sidecarPort int) string {
+// upstreamOpen opens a reverse_proxy block to Node on port; the caller adds
+// any directives and closes the block. When sidecarPort is positive, the
+// sidecar is tried first and Node takes over whenever the sidecar's health
+// check fails.
+func upstreamOpen(port, sidecarPort int) string {
 	if sidecarPort <= 0 {
-		return "reverse_proxy " + localUpstream(port)
+		return "reverse_proxy " + localUpstream(port) + " {"
 	}
 
 	return "reverse_proxy " + localUpstream(sidecarPort) + " " + localUpstream(port) + ` {
@@ -256,9 +346,11 @@ func upstreamDirective(port, sidecarPort int) string {
 			unhealthy_status 5xx`
 }
 
-// localUpstream is the dial address of a process on this machine.
+// localUpstream is the dial address of a process on this machine. It is the
+// IPv4 loopback literal, not "localhost": Node binds 127.0.0.1 only, and a
+// resolver that returns ::1 first would dial a closed port.
 func localUpstream(port int) string {
-	return fmt.Sprintf("localhost:%d", port)
+	return fmt.Sprintf("127.0.0.1:%d", port)
 }
 
 // GetConfig fetches the running config as JSON.

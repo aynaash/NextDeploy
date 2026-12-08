@@ -43,7 +43,8 @@ FinalKillSignal=SIGKILL
 OOMPolicy=stop
 Environment=NODE_ENV=production
 Environment=PORT=<port>
-EnvironmentFile=-<release-dir>/.env.nextdeploy
+Environment=HOSTNAME=127.0.0.1
+EnvironmentFile=-/opt/nextdeploy/secrets/rendered/<app>/<release-id>.env
 
 # Only present if you set app.resources in nextdeploy.yml
 CPUAccounting=true
@@ -106,6 +107,41 @@ app:
 - `cpu_quota`: `150%` means at most one and a half vCPUs, so Caddy and other apps on the box still get CPU time.
 
 Without `app.resources`, the app has no memory or CPU cap.
+
+### 5. Node listens on loopback only
+
+`Environment=HOSTNAME=127.0.0.1` makes a standalone `server.js` bind `127.0.0.1`. `next start` ignores `HOSTNAME`, so for the `default` output mode the start command passes the flag through the package manager:
+
+| Package manager | `ExecStart` |
+|---|---|
+| npm (and bun, unknown) | `npm start -- --hostname 127.0.0.1` |
+| pnpm | `pnpm start --hostname 127.0.0.1` |
+| yarn | `yarn start --hostname 127.0.0.1` |
+
+Before this, `next start` listened on `0.0.0.0:<port>`, so anyone who could reach the port skipped Caddy (its headers, TLS and logs). If your `start` script is not `next start`, it now receives `--hostname 127.0.0.1` as extra arguments; make sure your custom server binds loopback.
+
+### 6. Secrets live outside the app's tree
+
+The app can write its own release directory (`ReadWritePaths=<release-dir>`). The rendered secrets file is therefore not in it anymore. The daemon writes it to `/opt/nextdeploy/secrets/rendered/<app>/<release-id>.env` (directory `0700`, file `0600`, owner `root`). systemd reads `EnvironmentFile=` as root before it drops to `nextdeploy`, so the app gets the variables in its environment but cannot read or replace the file.
+
+The file is written as a new temp file and renamed into place, so nothing at that path is ever written through. Older daemons wrote `<release-dir>/.env.nextdeploy` with `WriteFile` + `chown`, which follow symlinks: the app could plant a link there and have root write secrets into any file and give it to `nextdeploy`.
+
+**Existing servers:** the next ship or rollback writes units with the new path and deletes any `.env.nextdeploy` it finds in that release (unlink, never followed). `nextdeploy secrets set/unset` also moves the live unit's `EnvironmentFile=` to the new path, reloads systemd and restarts the app. Releases you never re-activate keep their old `.env.nextdeploy` until they are pruned.
+
+### 7. What the daemon does as root in your release
+
+The daemon runs as root and the app runs as `nextdeploy`, so every root step that touches a release avoids following links the app could have planted:
+
+- **Fresh release:** extraction refuses entries and link names that pass through a symlink (`a/../b` after a symlinked `a` is refused). Then only that release is given to `nextdeploy` with `lchown`, walking through an `os.Root`. Directories become `0750`. Files become `0640`, or `0750` if they had any execute bit, so `node_modules/.bin/next`, esbuild and Prisma engines keep working. Older releases, which the app could write while they were live, are never walked again.
+- **App directory:** `/opt/nextdeploy/apps/<app>` and its `releases/` are `root:nextdeploy 0750`. The app can read its releases but cannot rename them or swap `current`.
+- **`shared_static`:** files are copied in Go. Symlinks in the release's `.next/static` are skipped, a static dir that resolves outside the release is refused, and every file lands as a fresh temp file renamed into place. The directory stays root-owned and world-readable, because Caddy serves it.
+- **`.nextdeploy/node.port`:** written through an `os.Root` on the release.
+
+**Existing servers:** the first ship after upgrading makes the app dir and `releases/` root-owned. Files in older releases keep their `0644` modes and owners; they are not walked again.
+
+## The daemon's command socket
+
+Any process in the `nextdeploy` group can connect to the daemon's Unix socket, and that includes your app. Every command must carry a valid HMAC signature. Unsigned or wrongly signed commands are refused before they count against the socket's rate limit, so an app flooding junk cannot lock you out of a signed `rollback`. Seen nonces are saved to `/var/lib/nextdeployd/replay-nonces.json` (`0600`), so a captured command can't be replayed after a daemon restart within its 5-minute window.
 
 ## The daemon itself
 

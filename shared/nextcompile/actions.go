@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 )
 
 // Server Actions are Next.js's primary mutation primitive. The compiled
@@ -52,7 +51,8 @@ import (
 //
 //	{
 //	  "schemaVersion": "1",
-//	  "actions": { "<actionId>": { "module": "<moduleId>", "export": "...", "runtime": "node"|"edge" } }
+//	  "actions": { "<actionId>": { "module": "<moduleId>", "export": "...", "runtime": "node"|"edge" } },
+//	  "encryptionKey": "..."   (Next's, for closure-bound inline actions)
 //	}
 
 const (
@@ -72,9 +72,15 @@ const (
 
 // Action is one entry in our flattened manifest.
 type Action struct {
-	ID      string        `json:"-"`
-	Module  string        `json:"module"`
-	Export  string        `json:"export"`
+	ID     string `json:"-"`
+	Module string `json:"module"`
+	Export string `json:"export"`
+	// NumericExport records that Next wrote the moduleId as a JSON number.
+	// Turbopack keys its module registry with a Map, where 134228 and
+	// "134228" are different keys, so the runtime requires the number.
+	NumericExport bool `json:"numericExport,omitempty"`
+	// Async marks a worker whose require returns a promise (an async module).
+	Async   bool          `json:"async,omitempty"`
 	Runtime ActionRuntime `json:"runtime"`
 }
 
@@ -83,6 +89,12 @@ type Action struct {
 type ActionManifest struct {
 	SchemaVersion string            `json:"schemaVersion"`
 	Actions       map[string]Action `json:"actions"`
+	// EncryptionKey is Next's server-reference-manifest encryptionKey: the
+	// AES key the compiled actions use to decrypt the variables a
+	// closure-bound inline "use server" function captured. actions.mjs hands
+	// it to Next through the next.server.action-manifests singleton. The
+	// manifest is bundled into the Worker's code, never served.
+	EncryptionKey string `json:"encryptionKey,omitempty"`
 }
 
 // ErrNoActionManifest is returned by DetectServerActions when the
@@ -135,8 +147,9 @@ func DetectServerActions(standaloneDir, distDir string) (*ActionManifest, error)
 // upstreamManifest is the shape we parse out of Next's JSON. We only
 // consume the subset we actually need; extra fields pass through ignored.
 type upstreamManifest struct {
-	Node map[string]upstreamEntry `json:"node"`
-	Edge map[string]upstreamEntry `json:"edge"`
+	Node          map[string]upstreamEntry `json:"node"`
+	Edge          map[string]upstreamEntry `json:"edge"`
+	EncryptionKey string                   `json:"encryptionKey"`
 }
 
 type upstreamEntry struct {
@@ -151,24 +164,42 @@ type upstreamEntry struct {
 	Layer map[string]string `json:"layer"`
 }
 
-// moduleIDFromWorker extracts the webpack moduleId from a `workers` map value,
-// handling the Next 14 string form ("9459") and the Next 15 object form
-// ({"moduleId":"1149","async":false}). moduleId itself may be quoted or numeric;
-// the result is normalized to a bare string. Unrecognized shapes yield "".
-func moduleIDFromWorker(raw json.RawMessage) string {
+// workerRef is one `workers` value: the moduleId as a string, whether Next
+// wrote it as a JSON number, and whether the module is async.
+type workerRef struct {
+	ID      string
+	Numeric bool
+	Async   bool
+}
+
+// moduleIDFromWorker reads a `workers` map value, handling the Next 14 string
+// form ("9459") and the Next 15+ object form ({"moduleId":"1149","async":false},
+// or a numeric moduleId under Turbopack). Unrecognized shapes yield a zero
+// workerRef.
+func moduleIDFromWorker(raw json.RawMessage) workerRef {
 	var moduleID string
 	if json.Unmarshal(raw, &moduleID) == nil {
-		return moduleID
+		return workerRef{ID: moduleID, Numeric: false, Async: false}
 	}
 
 	var obj struct {
 		ModuleID json.RawMessage `json:"moduleId"`
+		Async    bool            `json:"async"`
 	}
-	if json.Unmarshal(raw, &obj) == nil && len(obj.ModuleID) > 0 {
-		return strings.Trim(string(obj.ModuleID), `"`)
+	if json.Unmarshal(raw, &obj) != nil || len(obj.ModuleID) == 0 {
+		return workerRef{ID: "", Numeric: false, Async: false}
 	}
 
-	return ""
+	if json.Unmarshal(obj.ModuleID, &moduleID) == nil {
+		return workerRef{ID: moduleID, Numeric: false, Async: obj.Async}
+	}
+
+	var number json.Number
+	if json.Unmarshal(obj.ModuleID, &number) == nil {
+		return workerRef{ID: number.String(), Numeric: true, Async: obj.Async}
+	}
+
+	return workerRef{ID: "", Numeric: false, Async: false}
 }
 
 func parseUpstreamManifest(data []byte) (*ActionManifest, error) {
@@ -186,6 +217,7 @@ func parseUpstreamManifest(data []byte) (*ActionManifest, error) {
 	// for most apps); edge only fills IDs node does not have.
 	addUpstreamActions(out, upstream.Node, ActionRuntimeNode)
 	addUpstreamActions(out, upstream.Edge, ActionRuntimeEdge)
+	out.EncryptionKey = upstream.EncryptionKey
 
 	return out, nil
 }
@@ -193,7 +225,7 @@ func parseUpstreamManifest(data []byte) (*ActionManifest, error) {
 // newEmptyActionManifest returns a manifest at the current schema version
 // with no actions.
 func newEmptyActionManifest() *ActionManifest {
-	return &ActionManifest{SchemaVersion: actionManifestSchemaVersion, Actions: map[string]Action{}}
+	return &ActionManifest{SchemaVersion: actionManifestSchemaVersion, Actions: map[string]Action{}, EncryptionKey: ""}
 }
 
 // addUpstreamActions records every action in entries that out does not hold
@@ -207,11 +239,14 @@ func addUpstreamActions(out *ActionManifest, entries map[string]upstreamEntry, r
 		}
 
 		module := slices.Min(slices.Collect(maps.Keys(entry.Workers)))
+		ref := moduleIDFromWorker(entry.Workers[module])
 		out.Actions[actionID] = Action{
-			ID:      actionID,
-			Module:  module,
-			Export:  moduleIDFromWorker(entry.Workers[module]),
-			Runtime: runtime,
+			ID:            actionID,
+			Module:        module,
+			Export:        ref.ID,
+			NumericExport: ref.Numeric,
+			Async:         ref.Async,
+			Runtime:       runtime,
 		}
 	}
 }
@@ -248,4 +283,41 @@ func EmitActionManifest(manifest *ActionManifest, outDir string) (string, error)
 	}
 
 	return path, nil
+}
+
+// prerenderPreview is prerender-manifest.json's "preview" object.
+type prerenderPreview struct {
+	PreviewModeID string `json:"previewModeId"`
+}
+
+// prerenderManifestPreview is the part of Next's prerender-manifest.json
+// draft mode needs.
+type prerenderManifestPreview struct {
+	Preview prerenderPreview `json:"preview"`
+}
+
+// DetectPreviewModeID returns preview.previewModeId from the build's
+// prerender-manifest.json: the secret Next compares the __prerender_bypass
+// cookie with to turn draft mode on. Empty when the file is absent or
+// unreadable, which leaves draft mode off, as before.
+func DetectPreviewModeID(standaloneDir, distDir string) string {
+	if distDir == "" {
+		distDir = nextDefaultDistDirName
+	}
+
+	path := filepath.Join(standaloneDir, distDir, "prerender-manifest.json")
+
+	data, err := os.ReadFile(path) // #nosec G304 -- the build's own output
+	if err != nil {
+		return ""
+	}
+
+	var manifest prerenderManifestPreview
+
+	err = json.Unmarshal(data, &manifest)
+	if err != nil {
+		return ""
+	}
+
+	return manifest.Preview.PreviewModeID
 }

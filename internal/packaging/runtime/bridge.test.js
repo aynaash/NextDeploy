@@ -223,7 +223,16 @@ describe('waitForServer', () => {
     });
 
     test('rejects with ServerStartError after the deadline', async () => {
-        await assert.rejects(waitForServer({ port: await closedPort(), deadlineMs: 150, intervalMs: 10 }), ServerStartError);
+        // A fake clock that moves 10ms per read: the poll count is fixed, not
+        // a function of machine speed (it used to change the coverage data).
+        let t = 0;
+        let checks = 0;
+        await assert.rejects(waitForServer({
+            port: await closedPort(), deadlineMs: 150, intervalMs: 1,
+            isAlive: () => { checks += 1; return true; },
+            now: () => (t += 10),
+        }), ServerStartError);
+        assert.equal(checks, 16, "8 polls, two liveness checks each");
     });
 });
 
@@ -247,6 +256,7 @@ describe('startServer', () => {
             },
             waitForServer: () => Promise.resolve(),
             exit: (code) => { exits.push(code); },
+            makeCacheDir: () => undefined,
             env: { PATH: '/usr/bin', ND_SECRET_NAME: 'n' },
             ...overrides,
         };
@@ -615,5 +625,110 @@ describe('handler', () => {
         } finally {
             if (saved !== undefined) process.env['ND_REVALIDATION_SECRET'] = saved;
         }
+    });
+});
+
+describe('CloudFront origin secret', () => {
+    const SECRET = 'origin-secret-0123456789abcdef';
+    /** @param {Record<string, string>} headers @returns {LambdaHttpEvent} */
+    const ev = (headers) => ({ version: '2.0', rawPath: '/', requestContext: { http: { method: 'GET' } }, headers });
+    const okProxy = () => Promise.resolve({ statusCode: 200, headers: {}, body: '', isBase64Encoded: true });
+
+    test('rejects a request without the header, 403, without logging the secret', async (t) => {
+        const errors = t.mock.method(console, 'error', () => undefined);
+        const res = await bridge.__test__.handle(ev({}), { env: { ND_ORIGIN_SECRET: SECRET }, proxy: okProxy });
+        assert.equal(res.statusCode, 403);
+        assert.equal(errors.mock.callCount(), 1);
+        for (const call of errors.mock.calls) assert.ok(!JSON.stringify(call.arguments).includes(SECRET));
+    });
+
+    test('rejects a wrong secret and accepts the right one (header name in any case)', async (t) => {
+        t.mock.method(console, 'error', () => undefined);
+        const env = { ND_ORIGIN_SECRET: SECRET };
+        const wrong = await bridge.__test__.handle(ev({ 'x-nextdeploy-origin-secret': SECRET + 'x' }), { env, proxy: okProxy });
+        assert.equal(wrong.statusCode, 403);
+        const right = await bridge.__test__.handle(ev({ 'X-Nextdeploy-Origin-Secret': SECRET }), { env, proxy: okProxy });
+        assert.equal(right.statusCode, 200);
+    });
+
+    test('guards the revalidation endpoint too', async (t) => {
+        t.mock.method(console, 'error', () => undefined);
+        const res = await bridge.__test__.handle({ version: '2.0', rawPath: '/_nextdeploy/revalidate', requestContext: { http: { method: 'POST' } }, headers: {} },
+            { env: { ND_ORIGIN_SECRET: SECRET }, proxy: okProxy });
+        assert.equal(res.statusCode, 403);
+    });
+
+    test('lets everything through when no secret is configured (older deploys)', async () => {
+        const res = await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
+        assert.equal(res.statusCode, 200);
+    });
+
+    test('strips the header before Next sees it', async () => {
+        /** @type {import('node:http').IncomingHttpHeaders[]} */
+        const seen = [];
+        const srv = await listen((req, res) => { seen.push(req.headers); res.end('ok'); });
+        try {
+            await proxyToServer(ev({ 'x-nextdeploy-origin-secret': SECRET, host: 'h' }), { port: srv.port, env: {} });
+            assert.equal(seen[0]?.['x-nextdeploy-origin-secret'], undefined);
+        } finally {
+            await srv.close();
+        }
+    });
+});
+
+describe('startServer extras', () => {
+    test('creates the Next cache dir and keeps ND_ORIGIN_SECRET from server.js', async (t) => {
+        t.mock.method(console, 'error', () => undefined);
+        /** @type {NodeJS.ProcessEnv[]} */
+        const spawned = [];
+        let made = 0;
+        const child = Object.assign(new EventEmitter(), { kill: () => true });
+        await startServer({
+            fetchSecrets: () => Promise.resolve({}),
+            spawnServer: (env) => { spawned.push(env); return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (child)); },
+            waitForServer: () => Promise.resolve(),
+            exit: () => undefined,
+            makeCacheDir: () => { made++; },
+            env: { ND_ORIGIN_SECRET: 'x', PATH: '/bin' },
+        });
+        assert.equal(made, 1);
+        assert.equal(spawned[0]?.['ND_ORIGIN_SECRET'], undefined);
+        assert.equal(spawned[0]?.['PATH'], '/bin');
+        assert.equal(bridge.__test__.NEXT_CACHE_DIR, '/tmp/nextdeploy-next-cache');
+    });
+
+    test('a cache dir failure is logged, not fatal', async (t) => {
+        const errors = t.mock.method(console, 'error', () => undefined);
+        /** @type {number[]} */
+        const exits = [];
+        const child = Object.assign(new EventEmitter(), { kill: () => true });
+        await startServer({
+            fetchSecrets: () => Promise.resolve({}),
+            spawnServer: () => /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (child)),
+            waitForServer: () => Promise.resolve(),
+            exit: (code) => { exits.push(code); },
+            makeCacheDir: () => { throw new Error('EROFS'); },
+            env: {},
+        });
+        assert.deepEqual(exits, []);
+        assert.equal(errors.mock.callCount(), 1);
+    });
+});
+
+describe('6 MB response limit', () => {
+    test('an oversized response becomes a 502 that names the limit, and is logged', async (t) => {
+        const errors = t.mock.method(console, 'error', () => undefined);
+        const big = { statusCode: 200, headers: {}, body: 'a'.repeat(bridge.__test__.MAX_RESPONSE_BYTES), isBase64Encoded: true };
+        const res = await bridge.__test__.handle({ version: '2.0', rawPath: '/big', requestContext: { http: { method: 'GET' } } },
+            { env: {}, proxy: () => Promise.resolve(big) });
+        assert.equal(res.statusCode, 502);
+        assert.match(res.body, /6 MB/);
+        assert.equal(errors.mock.callCount(), 1);
+        assert.match(String(errors.mock.calls[0]?.arguments[0]), /\/big/);
+    });
+
+    test('a response under the limit is returned as is', () => {
+        const small = { statusCode: 200, headers: {}, body: 'abc', isBase64Encoded: true };
+        assert.equal(bridge.__test__.fitResponse(small, '/'), small);
     });
 });

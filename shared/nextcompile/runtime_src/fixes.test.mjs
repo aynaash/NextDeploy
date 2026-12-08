@@ -31,9 +31,10 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-void test("R1: protocol-relative //evil.com is blocked (403)", async () => {
+// Next refuses a protocol-relative url outright (400), before any pattern check.
+void test("R1: protocol-relative //evil.com is refused (400)", async () => {
   const res = await handleImageRequest(imgReq("//evil.com/x"), {}, imgManifest);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 400);
 });
 
 void test("R1: leading-whitespace %20https://evil.com is blocked (403)", async () => {
@@ -43,7 +44,7 @@ void test("R1: leading-whitespace %20https://evil.com is blocked (403)", async (
 
 void test("R1: metadata endpoint via protocol-relative is blocked", async () => {
   const res = await handleImageRequest(imgReq("//169.254.169.254/latest/meta-data"), {}, imgManifest);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 400);
 });
 
 void test("R1: non-http scheme is rejected (400)", async () => {
@@ -86,7 +87,7 @@ function fakeAssets(store) {
   };
 }
 
-const r2Manifest = { routes: { ssg: { "/dashboard": "dashboard.html" }, isr: {} } };
+const r2Manifest = { routes: { ssg: { "/dashboard": "dashboard.html" }, isr: {} }, publicFiles: ["robots.txt"] };
 
 void test("R2: /dashboard.html (an SSG page target) is NOT served by root-public", async () => {
   const env = { ASSETS: fakeAssets({ "dashboard.html": "SECRET PAGE", "robots.txt": "ok" }) };

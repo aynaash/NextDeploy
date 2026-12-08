@@ -51,6 +51,8 @@ const (
 	imageLoaderDefault = "default"
 	// imageFormatJPEG and imageFormatPNG are image package format names.
 	imageFormatJPEG = "jpeg"
+	// imageFormatWebP is Next's default images.formats entry.
+	imageFormatWebP = "image/webp"
 	imageFormatPNG  = "png"
 	// imageURLSchemeHTTP and imageURLSchemeHTTPS are the remote schemes allowed.
 	imageURLSchemeHTTP  = "http"
@@ -145,7 +147,7 @@ func (b *limitedImageBuffer) Bytes() []byte {
 func (s *SidecarHandler) handleImageOptimization(writer http.ResponseWriter, req *http.Request) {
 	writer.Header().Set("X-Nextdeploy-Handler", imageHandlerHeaderValue)
 
-	cfg := s.meta.ImageConfig
+	cfg := s.images()
 	if reason := imageConfigBypassReason(req.Header.Get("Accept"), cfg); reason != "" {
 		s.proxyToNode(writer, req, reason)
 
@@ -159,10 +161,26 @@ func (s *SidecarHandler) handleImageOptimization(writer http.ResponseWriter, req
 		return
 	}
 
+	// The source is checked before the cache: a cached optimization must not
+	// outlive a localPatterns or middleware rule that now refuses it.
+	plan, err := s.planImageSource(params.sourceURL)
+	if err != nil {
+		status, body := imageSourceErrorResponse(err)
+		http.Error(writer, body, status)
+
+		return
+	}
+
+	if plan.nodeReason != "" {
+		s.proxyToNode(writer, req, plan.nodeReason)
+
+		return
+	}
+
 	cachePath := imageCachePath(s.imageCacheDir, params)
 	cacheTTL := imageCacheTTLSeconds(cfg)
 
-	if s.serveCachedImage(writer, req, cachePath, cacheTTL) {
+	if s.serveCachedImage(writer, req, cachePath, imageCacheControl(plan, cacheTTL), cacheTTL) {
 		return
 	}
 
@@ -171,13 +189,23 @@ func (s *SidecarHandler) handleImageOptimization(writer http.ResponseWriter, req
 	}
 	defer func() { <-s.imageSem }()
 
-	s.optimizeAndServeImage(writer, req, params, cachePath, cacheTTL)
+	s.optimizeAndServeImage(writer, req, params, plan, cachePath, cacheTTL)
+}
+
+// imageCacheControl is the Cache-Control Next sends for an optimized image:
+// immutable for static imports, otherwise the TTL with must-revalidate.
+func imageCacheControl(plan imageSourcePlan, ttl int) string {
+	if plan.static {
+		return imageStaticCacheControl
+	}
+
+	return fmt.Sprintf("public, max-age=%d, must-revalidate", ttl)
 }
 
 // serveCachedImage writes a fresh cached optimization, reporting whether it
 // did. A missing, stale or unreadable entry falls through to re-optimizing.
 func (s *SidecarHandler) serveCachedImage(
-	writer http.ResponseWriter, req *http.Request, cachePath string, cacheTTL int,
+	writer http.ResponseWriter, req *http.Request, cachePath, cacheControl string, cacheTTL int,
 ) bool {
 	// #nosec G703 -- cachePath is imageCacheDir plus a sha256 hex name.
 	info, err := os.Stat(cachePath)
@@ -201,7 +229,7 @@ func (s *SidecarHandler) serveCachedImage(
 		return false
 	}
 
-	s.writeOptimizedImage(writer, req, data, cacheTTL)
+	s.writeOptimizedImage(writer, req, data, cacheControl)
 
 	return true
 }
@@ -224,9 +252,10 @@ func (s *SidecarHandler) acquireImageSlot(writer http.ResponseWriter, req *http.
 // optimizeAndServeImage loads, transcodes, caches and writes one image. Any
 // input the Go path cannot reproduce exactly is handed to Node instead.
 func (s *SidecarHandler) optimizeAndServeImage(
-	writer http.ResponseWriter, req *http.Request, params imageOptimizationRequest, cachePath string, cacheTTL int,
+	writer http.ResponseWriter, req *http.Request, params imageOptimizationRequest, plan imageSourcePlan,
+	cachePath string, cacheTTL int,
 ) {
-	source, err := s.loadImageSource(req.Context(), params.sourceURL)
+	source, err := s.loadPlannedImageSource(req.Context(), params.sourceURL, plan)
 	if err != nil {
 		if errors.Is(err, errImageSourceTooLarge) {
 			s.proxyToNode(writer, req, "image-source-too-large")
@@ -234,7 +263,10 @@ func (s *SidecarHandler) optimizeAndServeImage(
 			return
 		}
 
-		http.Error(writer, err.Error(), imageSourceErrorStatus(err))
+		s.logf("[gosidecar] load image source: %v", err)
+
+		status, body := imageSourceErrorResponse(err)
+		http.Error(writer, body, status)
 
 		return
 	}
@@ -257,13 +289,15 @@ func (s *SidecarHandler) optimizeAndServeImage(
 		s.logf("[gosidecar] cache optimized image: %v", err)
 	}
 
-	s.writeOptimizedImage(writer, req, output, cacheTTL)
+	s.writeOptimizedImage(writer, req, output, imageCacheControl(plan, cacheTTL))
 }
 
-func (s *SidecarHandler) writeOptimizedImage(writer http.ResponseWriter, req *http.Request, data []byte, ttl int) {
+func (s *SidecarHandler) writeOptimizedImage(
+	writer http.ResponseWriter, req *http.Request, data []byte, cacheControl string,
+) {
 	writer.Header().Set("X-Nextdeploy-Handler", imageHandlerHeaderValue)
 	writer.Header().Set("Content-Type", "image/jpeg")
-	writer.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", ttl))
+	writer.Header().Set("Cache-Control", cacheControl)
 	writer.Header().Add("Vary", "Accept")
 	writer.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	s.stats.imageHits.Add(1)
@@ -279,48 +313,29 @@ func (s *SidecarHandler) writeOptimizedImage(writer http.ResponseWriter, req *ht
 	}
 }
 
+// loadImageSource validates and loads source on its own; the request path
+// plans once and calls loadPlannedImageSource.
 func (s *SidecarHandler) loadImageSource(ctx context.Context, source string) ([]byte, error) {
-	if strings.HasPrefix(source, "/") && !strings.HasPrefix(source, "//") {
-		return s.loadLocalImageSource(source)
-	}
-
-	return s.loadRemoteImageSource(ctx, source)
-}
-
-// loadLocalImageSource reads a public/ asset, refusing anything that could
-// leave the public directory.
-func (s *SidecarHandler) loadLocalImageSource(source string) ([]byte, error) {
-	relative, err := localImageRelativePath(source)
+	plan, err := s.planImageSource(source)
 	if err != nil {
 		return nil, err
 	}
 
-	root, err := os.OpenRoot(s.publicDir)
-	if err != nil {
-		return nil, fmt.Errorf("open public image directory: %w", err)
-	}
-	defer s.closeImageResource(root, "public image directory")
-
-	file, err := root.Open(relative)
-	if err != nil {
-		return nil, fmt.Errorf("open local image: %w", err)
-	}
-	defer s.closeImageResource(file, "local image")
-
-	info, err := file.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat local image: %w", err)
+	if plan.nodeReason != "" {
+		return nil, fmt.Errorf("%w: %s", errImageNeedsNode, plan.nodeReason)
 	}
 
-	if !info.Mode().IsRegular() {
-		return nil, errImageLocalNotRegular
+	return s.loadPlannedImageSource(ctx, source, plan)
+}
+
+func (s *SidecarHandler) loadPlannedImageSource(
+	ctx context.Context, source string, plan imageSourcePlan,
+) ([]byte, error) {
+	if !plan.remote {
+		return s.readLocalImage(plan.root, plan.relative)
 	}
 
-	if info.Size() > maxImageBytes {
-		return nil, errImageSourceTooLarge
-	}
-
-	return readImageBytes(file, "read local image")
+	return s.loadRemoteImageSource(ctx, source)
 }
 
 // loadRemoteImageSource fetches an allow-listed remote image through the
@@ -364,7 +379,7 @@ func (s *SidecarHandler) closeImageResource(closer io.Closer, what string) {
 }
 
 func (s *SidecarHandler) remoteImageAllowed(target *url.URL) bool {
-	cfg := s.meta.ImageConfig
+	cfg := s.images()
 	if cfg == nil {
 		return false
 	}
@@ -556,7 +571,7 @@ func resizeAndEncodeJPEG(
 }
 
 func sidecarCanServeJPEG(accept string, cfg *nextcore.ImageConfig) bool {
-	formats := []string{"image/webp"}
+	formats := []string{imageFormatWebP}
 	if cfg != nil && len(cfg.Formats) > 0 {
 		formats = cfg.Formats
 	}
@@ -576,7 +591,9 @@ func sidecarCanServeJPEG(accept string, cfg *nextcore.ImageConfig) bool {
 		}
 	}
 
-	return jpegConfigured || cfg == nil || len(cfg.Formats) == 0
+	// No configured format the client accepts: Next answers in the source's
+	// own format, which the JPEG path reproduces for JPEG sources.
+	return jpegConfigured || cfg == nil || len(cfg.Formats) == 0 || slices.Equal(formats, []string{imageFormatWebP})
 }
 
 func acceptsImageFormat(accept, format string) bool {
@@ -837,7 +854,9 @@ func inAnyPrefix(ip netip.Addr, prefixes []string) bool {
 }
 
 // remotePatternMatches reports whether target satisfies one next.config
-// images.remotePatterns entry. Empty fields other than hostname match anything.
+// images.remotePatterns entry. Empty fields other than hostname match
+// anything, except a declared `port: ""`, which allows the default port only
+// (Next compares the port exactly when the pattern has one).
 func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL) bool {
 	if pattern.Hostname == "" || !hostnameMatches(pattern.Hostname, target.Hostname()) {
 		return false
@@ -847,7 +866,7 @@ func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL)
 		return false
 	}
 
-	if pattern.Port != "" && pattern.Port != target.Port() {
+	if !portMatches(pattern, target) {
 		return false
 	}
 
@@ -856,6 +875,28 @@ func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL)
 	}
 
 	return !pattern.SearchConfigured || target.RawQuery == strings.TrimPrefix(pattern.Search, "?")
+}
+
+// portMatches applies a pattern's port. A non-empty Port counts as declared
+// even without PortConfigured, so metadata written before that field still
+// pins its port.
+func portMatches(pattern *nextcore.ImageRemotePattern, target *url.URL) bool {
+	if !pattern.PortConfigured && pattern.Port == "" {
+		return true
+	}
+
+	return pattern.Port == effectivePort(target)
+}
+
+// effectivePort is target's port as a WHATWG URL (what Next matches) has
+// it: "" for the scheme's default port, spelled out or not.
+func effectivePort(target *url.URL) string {
+	port := target.Port()
+	if (target.Scheme == "https" && port == "443") || (target.Scheme == "http" && port == "80") {
+		return ""
+	}
+
+	return port
 }
 
 func hostnameMatches(pattern, host string) bool {

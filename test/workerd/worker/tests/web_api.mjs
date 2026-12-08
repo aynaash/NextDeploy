@@ -78,23 +78,42 @@ test("web api: session cookies sign and verify with crypto.subtle HMAC", async (
 
 test("web api: R2 static serving answers a Range with 206 and Content-Range", async () => {
   const env = { ASSETS: fakeR2({ "_next/static/abc/app.js": { body: "0123456789", contentType: "text/javascript" } }) };
-  const full = await serveStaticFromR2(env, "/_next/static/abc/app.js", {}, new Request("https://app.test/_next/static/abc/app.js"));
+  const full = await serveStaticFromR2(env, "/_next/static/abc/app.js", new Request("https://app.test/_next/static/abc/app.js"));
   assert.ok(full);
   assert.equal(full.status, 200);
   assert.equal(full.headers.get("cache-control"), "public, max-age=31536000, immutable");
   assert.equal(await full.text(), "0123456789");
-  const part = await serveStaticFromR2(env, "/_next/static/abc/app.js", {}, new Request("https://app.test/x", { headers: { range: "bytes=2-4" } }));
+  const part = await serveStaticFromR2(env, "/_next/static/abc/app.js", new Request("https://app.test/x", { headers: { range: "bytes=2-4" } }));
   assert.ok(part);
   assert.equal(part.status, 206);
   assert.equal(part.headers.get("content-range"), "bytes 2-4/10");
   assert.equal(await part.text(), "234");
-  assert.equal(await serveStaticFromR2(env, "/_next/static/abc/missing.js", {}, undefined), null);
+  assert.equal(await serveStaticFromR2(env, "/_next/static/abc/missing.js"), null);
 });
 
-test("web api: root public files skip prerendered page keys", async () => {
-  const env = { ASSETS: fakeR2({ "robots.txt": { body: "User-agent: *" }, "dashboard.html": { body: "<p>secret</p>" } }) };
-  const manifest = { routes: { ssg: { "/dashboard": "dashboard.html" } } };
+test("web api: root public files are only the listed public/ files", async () => {
+  const env = {
+    ASSETS: fakeR2({
+      "robots.txt": { body: "User-agent: *" },
+      "dashboard.html": { body: "<p>secret</p>" },
+      "admin.html": { body: "<p>admin</p>" },
+      "isr-tag-map.json": { body: "{}" },
+    }),
+  };
+  const manifest = { routes: { static: ["/admin"], ssg: { "/dashboard": "dashboard.html" } }, publicFiles: ["robots.txt"] };
   const robots = await serveRootPublicFromR2(env, "/robots.txt", manifest, undefined);
   assert.equal(await robots?.text(), "User-agent: *");
-  assert.equal(await serveRootPublicFromR2(env, "/dashboard.html", manifest, undefined), null);
+  for (const p of ["/dashboard.html", "/admin.html", "/isr-tag-map.json"]) {
+    assert.equal(await serveRootPublicFromR2(env, p, manifest, undefined), null, p);
+  }
+});
+
+test("web api: HEAD on a root public file has the headers and no body", async () => {
+  const env = { ASSETS: fakeR2({ "robots.txt": { body: "User-agent: *" } }) };
+  const head = await serveRootPublicFromR2(env, "/robots.txt", { publicFiles: ["robots.txt"] }, new Request("https://app.test/robots.txt", { method: "HEAD" }));
+  assert.ok(head);
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get("content-length"), "13");
+  assert.deepEqual(env.ASSETS.gets, []);
 });

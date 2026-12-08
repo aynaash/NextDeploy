@@ -173,8 +173,8 @@ func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativ
 	onLoadNativeRequire := loadCallback(func(args api.OnLoadArgs) api.OnLoadResult {
 		return jsLoadResult(fmt.Sprintf(nodeNativeRequireJS, nodeNativeESMPrefix+args.Path), "")
 	})
-	onLoadStub := loadCallback(func(api.OnLoadArgs) api.OnLoadResult {
-		return jsLoadResult(nodeStubJS, "")
+	onLoadStub := loadCallback(func(args api.OnLoadArgs) api.OnLoadResult {
+		return jsLoadResult(nodeStubSource(args.Path), "")
 	})
 
 	return api.Plugin{

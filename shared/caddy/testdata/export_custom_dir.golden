@@ -1,14 +1,14 @@
 127.0.0.1 {
 	encode zstd gzip
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "SAMEORIGIN"
-		X-XSS-Protection "1; mode=block"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
-		X-Permitted-Cross-Domain-Policies "none"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://js.stripe.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://js.stripe.com https://hooks.stripe.com; connect-src 'self' https://www.youtube.com https://api.stripe.com; font-src 'self' https://fonts.gstatic.com; media-src 'self' https://www.youtube.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
+		?Strict-Transport-Security "max-age=31536000"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		?X-XSS-Protection "1; mode=block"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		?X-Permitted-Cross-Domain-Policies "none"
+		?Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://js.stripe.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https://i.ytimg.com https://img.youtube.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://js.stripe.com https://hooks.stripe.com; connect-src 'self' https://www.youtube.com https://api.stripe.com; font-src 'self' https://fonts.gstatic.com; media-src 'self' https://www.youtube.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
 	}
 	coraza_waf {
 		load_owasp_crs
@@ -21,6 +21,11 @@
 			SecDebugLogLevel 1
 		"
 	}
+	@hidden {
+		path */.*
+		not path /.well-known/*
+	}
+	respond @hidden 404
 	root * /opt/nextdeploy/apps/demo/current/dist
 	file_server
 }

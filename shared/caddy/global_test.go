@@ -8,7 +8,7 @@ import (
 func TestGlobalOptionsTrustsOnlyCloudflare(t *testing.T) {
 	t.Parallel()
 
-	global := GlobalOptions()
+	global := GlobalOptionsFor(ClientIPCloudflare)
 	for _, want := range []string{
 		"order coraza_waf first", "trusted_proxies static", "173.245.48.0/20", "2606:4700::/32", GlobalOptionsMarker,
 	} {
@@ -65,5 +65,67 @@ func TestUpgradeGlobalOptions(t *testing.T) {
 	got, changedCustom := UpgradeGlobalOptions(custom)
 	if changedCustom || got != custom {
 		t.Errorf("hand-edited global block must be left alone, got:\n%s", got)
+	}
+}
+
+// v130Global is the block v1.3.0 wrote: it trusted X-Forwarded-For from any
+// Cloudflare address, and a free Cloudflare Worker can set that header.
+func v130Global() string {
+	return "{\n\torder coraza_waf first\n\tservers {\n\t\ttrusted_proxies static " +
+		strings.Join(CloudflareProxyRanges(), " ") +
+		"\n\t\tclient_ip_headers CF-Connecting-IP X-Forwarded-For\n\t}\n}\n"
+}
+
+func TestGlobalOptionsTrustCloudflareOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	direct := GlobalOptionsFor(ClientIPDirect)
+	if strings.Contains(direct, "trusted_proxies") || !strings.Contains(direct, GlobalOptionsMarker) {
+		t.Fatalf("without behind_cloudflare no proxy is trusted (marker kept as a comment):\n%s", direct)
+	}
+
+	cloudflare := GlobalOptionsFor(ClientIPCloudflare)
+	if !strings.Contains(cloudflare, "trusted_proxies static 173.245.48.0/20") ||
+		!strings.Contains(cloudflare, "\t\tclient_ip_headers CF-Connecting-IP\n") {
+		t.Fatalf("behind_cloudflare trusts Cloudflare's CF-Connecting-IP:\n%s", cloudflare)
+	}
+
+	for _, block := range []string{direct, cloudflare} {
+		if strings.Contains(block, "X-Forwarded-For") {
+			t.Fatalf("X-Forwarded-For is client-settable through a Cloudflare Worker:\n%s", block)
+		}
+	}
+}
+
+func TestUpgradeDropsForwardedForFromTheV130Block(t *testing.T) {
+	t.Parallel()
+
+	got, changed := UpgradeGlobalOptions(v130Global() + "import /etc/caddy/nextdeploy.d/*.caddy\n")
+	if !changed || strings.Contains(got, "X-Forwarded-For") || !strings.Contains(got, "trusted_proxies") ||
+		!strings.HasSuffix(got, "import /etc/caddy/nextdeploy.d/*.caddy\n") {
+		t.Fatalf("v1.3.0 block should keep its Cloudflare trust but lose X-Forwarded-For:\n%s", got)
+	}
+}
+
+func TestConvergeGlobalOptionsFollowsTheConfig(t *testing.T) {
+	t.Parallel()
+
+	tail := "import /etc/caddy/nextdeploy.d/*.caddy\n"
+	starts := []string{
+		"{\n\torder coraza_waf first\n}\n", v130Global(), GlobalOptionsFor(ClientIPDirect), GlobalOptionsFor(ClientIPCloudflare),
+	}
+
+	for _, start := range starts {
+		for _, source := range []ClientIPSource{ClientIPDirect, ClientIPCloudflare} {
+			got, _ := ConvergeGlobalOptions(start+tail, source)
+			if got != GlobalOptionsFor(source)+tail {
+				t.Fatalf("source=%v from\n%s\ngot\n%s", source, start, got)
+			}
+		}
+	}
+
+	custom := "{\n\torder coraza_waf first\n\t# client_ip_headers CF-Connecting-IP  (hand-edited)\n}\n" + tail
+	if got, changed := ConvergeGlobalOptions(custom, ClientIPCloudflare); changed || got != custom {
+		t.Fatalf("a hand-edited block is the operator's:\n%s", got)
 	}
 }

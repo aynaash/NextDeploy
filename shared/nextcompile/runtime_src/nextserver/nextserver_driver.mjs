@@ -4,21 +4,40 @@
 // Runs Next.js's own NextNodeServer inside Cloudflare Workers while keeping
 // NextDeploy's fast edge paths ahead of it:
 //   1. Edge protection guard (guard.mjs: IP rules, KV rate limit, HMAC auth)
-//   2. Static assets (/_next/static/* and /public/*) straight from R2
+//   2. Content-hashed assets (/_next/static/*) straight from R2
 //   3. /_next/image optimization (image.mjs: R2 + env.IMAGES / cf.image / Wasm)
 //   4. Full NextNodeServer request handler via streaming HTTP bridge
 //      (App Router, Pages Router, Turbopack, RSC, Suspense, PPR, Server Actions,
 //      Middleware/Proxy, API routes, error.tsx, not-found.tsx, ISR via CacheHandler)
-//   5. Root public/* fallback from R2 on 404 (e.g. /robots.txt, /favicon.ico)
+//
+// public/ files (/robots.txt, /favicon.ico) are served where Next serves
+// them: after middleware / proxy and next.config redirects / rewrites, and
+// before dynamic routes. The manifest's public files are listed in the VFS
+// public/ folder (router-server's filesystem phase finds them there) and
+// their bytes are read from R2 (mountPublicFiles). Only when the build found
+// nothing ahead of that phase are they answered before Next boots.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { serveStaticFromR2, serveSSGFromR2, serveRootPublicFromR2 } from "../serve.mjs";
+import {
+  serveStaticFromR2,
+  serveSSGFromR2,
+  serveRootPublicFromR2,
+  isListedPublicFile,
+  isPublicDotfile,
+  servablePublicFiles,
+  versionedKey,
+} from "../serve.mjs";
 import { handleImageRequest } from "../image.mjs";
+import { withBasePath } from "../guard.mjs";
 import { serverError } from "../errors.mjs";
 import { runWithCloudflareContext } from "../context.mjs";
 import { invokeNodeHandler } from "./http_bridge.mjs";
-import { CloudflareCacheHandler } from "./cf_cache_handler.mjs";
+import { CloudflareCacheHandler, markPageRevalidated, prerenderRevalidated } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
+import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
+import { serveStatic } from "./serve_static.mjs";
+import { getRawBody } from "./raw_body.mjs";
+import { runEdgeFunction } from "./edge_sandbox.mjs";
 
 /** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
 /** @typedef {import("./vfs_fs_shim.mjs").VirtualFS} VirtualFS */
@@ -26,32 +45,53 @@ import { loadBuiltinModule } from "./builtin_registry.mjs";
 /**
  * The NextNodeServer surface the driver uses.
  *
- * @typedef {{ prepare?: (() => unknown) | undefined, getRequestHandler: () => NodeRequestHandler }} NextServerLike
+ * @typedef {{
+ *   prepare?: (() => unknown) | undefined,
+ *   getRequestHandler: () => NodeRequestHandler,
+ *   revalidate?: ((args: unknown) => unknown) | undefined,
+ * }} NextServerLike
  */
 
 /** @typedef {(opts: { CacheHandler: typeof CloudflareCacheHandler }) => Promise<NextServerLike>} CreateServer */
 
 /**
  * The generated entry's manifest.json: what serve.mjs / image.mjs read, plus
- * the basePath and ISR tag map the driver routes on.
+ * the basePath and ISR maps the driver routes on. `isr` is Go's ManifestISR
+ * (shared/nextcompile/manifest.go): `tags` is tag -> paths, `intervals` is
+ * path -> revalidate seconds.
  *
  * @typedef {import("../image.mjs").ImageManifest & {
  *   basePath?: string,
- *   isr?: { pathTags?: Record<string, unknown> },
+ *   cacheVersion?: string,
+ *   i18n?: import("../guard.mjs").GuardI18n | null,
+ *   previewModeId?: string,
+ *   generatedAt?: string,
+ *   prerenderedAt?: string,
+ *   isr?: { tags?: Record<string, unknown>, intervals?: Record<string, unknown> },
+ *   middleware?: unknown,
+ *   proxy?: unknown,
+ *   features?: { middleware?: boolean, proxy?: boolean },
  * }} DriverManifest
  */
 
 /** @typedef {import("../context.mjs").WorkerCtx} WorkerContext */
 
-/** @typedef {(request: Request, env: Record<string, unknown>, ctx: WorkerContext | null | undefined, protection: unknown) => Promise<Response | null | undefined>} GuardFn */
+/** @typedef {(request: Request, env: Record<string, unknown>, ctx: WorkerContext | null | undefined, protection: import("../guard.mjs").ProtectionConfig | null | undefined) => Promise<Response | null | undefined>} GuardFn */
 
 /**
  * @typedef {object} DispatchOptions
  * @property {DriverManifest} manifest
  * @property {GuardFn | undefined} [guard]
- * @property {unknown} [protection]
+ * @property {import("../guard.mjs").ProtectionConfig | null | undefined} [protection]
  * @property {CreateServer} createServer
  * @property {boolean | undefined} [internalTrigger] cron / queue requests skip the guard
+ * @property {boolean | undefined} [ssgFastPath] the build found nothing in Next's
+ *   router layer (middleware, proxy, next.config headers / redirects / rewrites,
+ *   i18n) that a pure SSG page served straight from R2 would skip. Off unless
+ *   the build says so (vfs.mjs `ssgFastPath`).
+ * @property {readonly string[] | undefined} [ssgFastPathExclude] prerendered
+ *   routes whose HTML is not the whole 200 answer (PPR shells, error pages),
+ *   always left to Next (vfs.mjs `ssgFastPathExclude`).
  */
 
 /**
@@ -60,9 +100,12 @@ import { loadBuiltinModule } from "./builtin_registry.mjs";
  *   __nextdeployLoadModule?: ((spec: string) => unknown) | undefined,
  *   __nextdeployLoadBuiltin?: ((spec: unknown) => unknown) | undefined,
  *   __nextdeployAssetVersion?: string | undefined,
+ *   __nextdeployCacheVersion?: string | undefined,
  *   __nextdeployCacheHandler?: typeof CloudflareCacheHandler | undefined,
+ *   __nextdeployServeStatic?: typeof serveStatic | undefined,
+ *   __nextdeployRawBody?: typeof getRawBody | undefined,
+ *   __nextdeployEdgeSandbox?: typeof runEdgeFunction | undefined,
  *   __nextdeployEnv?: Record<string, unknown> | undefined,
- *   __nextdeployWorkerCtx?: WorkerContext | null | undefined,
  *   __nextdeployWorkerCtxALS?: AsyncLocalStorage<WorkerContext | null> | undefined,
  * }}
  */
@@ -77,6 +120,8 @@ const g = globalThis;
 let cachedHandlerPromise = null;
 /** @type {AsyncLocalStorage<WorkerContext | null>} */
 const workerCtxALS = new AsyncLocalStorage();
+/** Where Next looks for the platform's request context (`waitUntil`). */
+const NEXT_REQUEST_CONTEXT = Symbol.for("@next/request-context");
 
 /**
  * @param {unknown} v
@@ -231,6 +276,99 @@ export function ensureProcessCompat(proc = globalThis.process) {
   return p;
 }
 
+// Next's router-server context (Symbol.for("@next/router-server-methods"),
+// one record per project dir). Pages res.revalidate calls its `revalidate`
+// (api-resolver internalRevalidate); router-server fills it in `next start`,
+// but nothing does when NextNodeServer runs alone, as here, so
+// res.revalidate threw "missing internal router-server-methods".
+const ROUTER_SERVER_METHODS = Symbol.for("@next/router-server-methods");
+// Marks the hooked table, so a second install does not wrap it again.
+const ROUTER_SERVER_HOOKED = Symbol("nextdeploy.revalidateHooked");
+/** @type {NextServerLike | null} the booted server, for the revalidate hook */
+let bootedServer = null;
+/** basePath of the deploy, for the revalidate hook's urlPath */
+let hookBasePath = "";
+/** @type {WeakSet<object>} */
+const markingRevalidates = new WeakSet();
+
+/**
+ * NextNodeServer.revalidate, for the router-server context.
+ *
+ * @param {unknown} args
+ * @returns {unknown}
+ */
+function serverRevalidate(args) {
+  const server = bootedServer;
+  if (typeof server?.revalidate !== "function") {
+    throw new Error("Invariant: res.revalidate before the Next server booted");
+  }
+  return server.revalidate(args);
+}
+
+/**
+ * A revalidate that first records the page's on-demand revalidation, so the
+ * SSG fast path stops serving its build-time HTML. Recorded before Next
+ * renders: a failed render then costs a needless render later, never a page
+ * left stale.
+ *
+ * @param {(args: unknown) => unknown} inner
+ * @returns {(args: unknown) => Promise<unknown>}
+ */
+function markingRevalidate(inner) {
+  /** @param {unknown} args */
+  const wrapped = async (args) => {
+    const urlPath = isRecord(args) ? args["urlPath"] : undefined;
+    if (typeof urlPath === "string" && urlPath.startsWith("/")) {
+      const pathname = new URL(urlPath, "http://n").pathname;
+      await markPageRevalidated(stripBasePath(pathname, hookBasePath));
+    }
+    return await inner(args);
+  };
+  markingRevalidates.add(wrapped);
+  return wrapped;
+}
+
+/**
+ * Give a router-server context record a revalidate that marks the page
+ * (wrapping Next's own when it has one).
+ *
+ * @param {unknown} record
+ */
+function hookContextRecord(record) {
+  if (!isRecord(record)) return;
+  const current = record["revalidate"];
+  if (typeof current === "function" && markingRevalidates.has(current)) return;
+  record["revalidate"] = markingRevalidate(
+    typeof current === "function" ? (/** @type {unknown} */ args) => /** @type {unknown} */ (Reflect.apply(current, record, [args])) : serverRevalidate,
+  );
+}
+
+/**
+ * Install the revalidate hook: NextNodeServer creates its context record on
+ * its first request (and Next may replace it), so the table hooks every
+ * record as it is assigned.
+ */
+function installRevalidateHook() {
+  /** @type {unknown} */
+  const existing = Reflect.get(globalThis, ROUTER_SERVER_METHODS);
+  if (isRecord(existing) && Reflect.get(existing, ROUTER_SERVER_HOOKED) === true) return;
+  /** @type {Record<string | symbol, unknown>} */
+  const table = isRecord(existing) ? existing : {};
+  for (const record of Object.values(table)) hookContextRecord(record);
+  Reflect.set(
+    globalThis,
+    ROUTER_SERVER_METHODS,
+    new Proxy(table, {
+      get(target, key, receiver) {
+        return key === ROUTER_SERVER_HOOKED ? true : Reflect.get(target, key, receiver);
+      },
+      set(target, key, value, receiver) {
+        hookContextRecord(value);
+        return Reflect.set(target, key, value, receiver);
+      },
+    }),
+  );
+}
 /**
  * Install the build-time Virtual Filesystem and static server-chunk loader on
  * globalThis before NextNodeServer boots.
@@ -239,15 +377,28 @@ export function ensureProcessCompat(proc = globalThis.process) {
  *   vfs?: VirtualFS | null | undefined,
  *   loadServerModule?: ((spec: string) => unknown) | null | undefined,
  *   assetVersion?: string | null | undefined,
+ *   cacheVersion?: string | null | undefined,
  * }} options
  */
-export function installNextServerGlobals({ vfs, loadServerModule, assetVersion }) {
+export function installNextServerGlobals({ vfs, loadServerModule, assetVersion, cacheVersion }) {
   ensureProcessCompat();
   g.__nextdeployVFS = vfs ?? { files: {}, dirs: {} };
   g.__nextdeployLoadModule = loadServerModule ?? (() => undefined);
   g.__nextdeployLoadBuiltin = loadBuiltinModule;
   g.__nextdeployAssetVersion = assetVersion ?? "";
+  // Empty: the cache handler falls back to assetVersion.
+  g.__nextdeployCacheVersion = cacheVersion ?? "";
   g.__nextdeployCacheHandler = CloudflareCacheHandler;
+  // The bundle's next/dist/server/serve-static.js shim calls this: router-server
+  // answers public/ files with it, reading their bytes through the VFS.
+  g.__nextdeployServeStatic = serveStatic;
+  // The bundle's next/dist/compiled/raw-body shim calls this: the Pages Router
+  // API runtime reads every pages/api request body with it.
+  g.__nextdeployRawBody = getRawBody;
+  // The bundle's next/dist/server/web/sandbox shim calls this: NextNodeServer
+  // runs Edge-runtime middleware (and edge routes) through it.
+  g.__nextdeployEdgeSandbox = runEdgeFunction;
+  installRevalidateHook();
   // IncrementalCache (ISR, fetch cache) reads `FetchCache` from
   // Symbol.for("@next/cache-handlers") when no cacheHandler is configured, so
   // every per-route IncrementalCache uses CloudflareCacheHandler instead of
@@ -268,6 +419,25 @@ export function installNextServerGlobals({ vfs, loadServerModule, assetVersion }
     existing["Default"] ??= CloudflareCacheHandler;
     existing["Remote"] ??= CloudflareCacheHandler;
   }
+  // Next's getWaitUntil() (base-server.js, after/builtin-request-context.js)
+  // asks the platform for a request context through this symbol. Without one
+  // it falls back to an internal awaiter that is only drained when the
+  // server closes, so after() callbacks, a route's pending revalidation
+  // writes and ISR background regeneration were never tied to the Worker's
+  // ctx.waitUntil, and workerd could cut them off when the response ended.
+  // Outside a request get() returns undefined and Next keeps its fallback.
+  Reflect.set(globalThis, NEXT_REQUEST_CONTEXT, {
+    get() {
+      const ctx = workerCtxALS.getStore();
+      if (!ctx) return undefined;
+      return {
+        /** @param {Promise<unknown>} promise */
+        waitUntil(promise) {
+          ctx.waitUntil(promise);
+        },
+      };
+    },
+  });
 }
 
 /**
@@ -275,6 +445,8 @@ export function installNextServerGlobals({ vfs, loadServerModule, assetVersion }
  */
 export function resetNextServerHandlerForTests() {
   cachedHandlerPromise = null;
+  bootedServer = null;
+  publicFilesMountedOn = null;
 }
 
 /**
@@ -284,6 +456,8 @@ export function resetNextServerHandlerForTests() {
 function getOrCreateRequestHandler(createServer) {
   cachedHandlerPromise ??= (async () => {
     const server = await createServer({ CacheHandler: CloudflareCacheHandler });
+    bootedServer = server;
+    installRevalidateHook();
     if (typeof server.prepare === "function") {
       await server.prepare();
     }
@@ -341,6 +515,220 @@ function stripBasePath(pathname, basePath) {
 }
 
 /**
+ * An own string property of a route map (never an Object.prototype member,
+ * so a path like "/constructor" cannot match).
+ *
+ * @param {Record<string, unknown> | undefined} map
+ * @param {string} key
+ * @returns {string | undefined}
+ */
+function ownString(map, key) {
+  if (!map || !Object.hasOwn(map, key)) return undefined;
+  const v = map[key];
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+/**
+ * Whether a request may take the pure-SSG fast path, before the per-page
+ * revalidation check.
+ *
+ * @param {Request} request
+ * @param {URL} url
+ * @param {string} pathname basePath already stripped
+ * @param {DispatchOptions} opts
+ * @returns {boolean}
+ */
+function ssgFastPathAllowed(request, url, pathname, opts) {
+  if (opts.ssgFastPath !== true) return false;
+  const { manifest } = opts;
+  if (opts.ssgFastPathExclude?.includes(pathname)) return false;
+  // Draft mode renders the draft; the R2 HTML is the published page.
+  if (/(?:^|;)\s*__prerender_bypass=/.test(request.headers.get("cookie") ?? "")) return false;
+  // Next redirects "/about/" to "/about" (the build turns the fast path off
+  // under trailingSlash), so only the exact spelling is the page.
+  if (url.pathname !== "/" && url.pathname.endsWith("/")) return false;
+  // Under a basePath only the app's own paths are pages; "/about" outside
+  // it is a 404 from Next, not the page.
+  const basePath = manifest.basePath;
+  if (basePath && url.pathname !== basePath && !url.pathname.startsWith(basePath + "/")) return false;
+  // middleware.ts / proxy.ts run in Next's router layer; the fast path would
+  // skip them (an auth redirect, a rewrite, a header) for every static page.
+  if (manifest.middleware || manifest.proxy) return false;
+  if (manifest.features?.middleware === true || manifest.features?.proxy === true) return false;
+  // RSC Flight requests want the payload, not the HTML. Next decides by the
+  // RSC header; ?_rsc= alone is a cache-busting key on a document request.
+  if (request.headers.has("rsc")) return false;
+  if (manifest.routes?.isr && Object.hasOwn(manifest.routes.isr, pathname)) return false;
+  return !isrPaths(manifest).has(pathname);
+}
+
+/** @type {WeakMap<object, ReadonlySet<string>>} */
+const isrPathsByManifest = new WeakMap();
+
+/**
+ * The paths that carry ISR state: every path a tag points at, plus every path
+ * with a revalidate interval. These must reach NextNodeServer so
+ * revalidatePath / revalidateTag and stale-while-revalidate apply. Built once
+ * per manifest object.
+ *
+ * @param {DriverManifest} manifest
+ * @returns {ReadonlySet<string>}
+ */
+function isrPaths(manifest) {
+  const cached = isrPathsByManifest.get(manifest);
+  if (cached) return cached;
+  /** @type {Set<string>} */
+  const paths = new Set();
+  const isr = manifest.isr;
+  if (isRecord(isr?.tags)) {
+    for (const tagged of Object.values(isr.tags)) {
+      if (!Array.isArray(tagged)) continue;
+      for (const path of /** @type {unknown[]} */ (tagged)) {
+        if (typeof path === "string") paths.add(path);
+      }
+    }
+  }
+  if (isRecord(isr?.intervals)) {
+    for (const path of Object.keys(isr.intervals)) paths.add(path);
+  }
+  isrPathsByManifest.set(manifest, paths);
+  return paths;
+}
+
+/**
+ * Whether nothing in Next's router layer runs ahead of its filesystem phase:
+ * the build's ssgFastPath verdict (no middleware / proxy, no next.config
+ * headers / redirects / rewrites, no i18n), and the manifest agrees there is
+ * no middleware or proxy. Only then may a public/ file be answered from R2
+ * without going through Next.
+ *
+ * @param {DispatchOptions} opts
+ * @returns {boolean}
+ */
+function routerLayerSkippable(opts) {
+  if (opts.ssgFastPath !== true) return false;
+  const { manifest } = opts;
+  if (manifest.middleware || manifest.proxy) return false;
+  return manifest.features?.middleware !== true && manifest.features?.proxy !== true;
+}
+
+/**
+ * Whether a public/ file may be answered before Next boots: GET / HEAD of a
+ * listed file, when the build found nothing in Next's router layer that
+ * runs ahead of its filesystem phase (opts.ssgFastPath) and the manifest
+ * agrees there is no middleware or proxy.
+ *
+ * @param {Request} request
+ * @param {URL} url
+ * @param {string} pathname basePath already stripped
+ * @param {DispatchOptions} opts
+ * @returns {boolean}
+ */
+function publicFastPathAllowed(request, url, pathname, opts) {
+  if (!routerLayerSkippable(opts)) return false;
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  const { manifest } = opts;
+  // Outside the basePath Next serves nothing.
+  const basePath = manifest.basePath;
+  if (basePath && !url.pathname.startsWith(basePath + "/")) return false;
+  // A listed dotfile is Next's 404 page (send refuses it): Next answers it.
+  return isListedPublicFile(pathname, manifest) && !isPublicDotfile(pathname);
+}
+
+/**
+ * Run a same-origin URL through Next's router for the image optimizer, as
+ * Next's fetchInternalImage does: a GET carrying none of the requester's
+ * headers (Next 16.0 builds the mock request without headers, 16.4 with
+ * `headers: {}`). An optimized image is cached and shared by every
+ * requester, so it must never be rendered with one user's cookies.
+ *
+ * @param {URL} target
+ * @param {DispatchOptions} opts
+ * @param {WorkerContext | null | undefined} ctx
+ * @returns {Promise<Response>}
+ */
+async function fetchInternal(target, opts, ctx) {
+  mountPublicFiles(opts.manifest);
+  const requestHandler = await getOrCreateRequestHandler(opts.createServer);
+  return await invokeNodeHandler(requestHandler, new Request(target.href), ctx);
+}
+
+/**
+ * The R2 asset bucket, typed for serve.mjs.
+ *
+ * @param {Record<string, unknown>} env
+ * @returns {import("../serve.mjs").AssetEnv}
+ */
+function asAssetEnv(env) {
+  return /** @type {import("../serve.mjs").AssetEnv} */ (env);
+}
+
+/** The VFS the public folder was last listed in. @type {VirtualFS | null} */
+let publicFilesMountedOn = null;
+
+/**
+ * List the manifest's public files in the VFS public/ folder, once per
+ * installed VFS, before Next boots: router-server reads that folder at boot
+ * (setupFsCheck) and answers a request for one of its files in its
+ * filesystem phase with serveStatic, whose fs.stat / createReadStream the
+ * VFS answers from R2.
+ *
+ * @param {DriverManifest} manifest
+ */
+function mountPublicFiles(manifest) {
+  if (g.__nextdeployVFS && g.__nextdeployVFS === publicFilesMountedOn) return;
+  const names = servablePublicFiles(manifest);
+  if (names.length === 0) return;
+  publicFilesMountedOn = mountRemoteFiles("public", names, publicFileSource(manifest));
+}
+
+/**
+ * Reads a public/ file's VFS key ("public/robots.txt") from this build's R2
+ * release folder through the request's env.ASSETS.
+ *
+ * @param {DriverManifest} manifest
+ * @returns {import("./vfs_fs_shim.mjs").RemoteFileSource}
+ */
+function publicFileSource(manifest) {
+  /** @param {string} vfsKey */
+  const r2Key = (vfsKey) => versionedKey(vfsKey.slice("public/".length), manifest.assetVersion);
+  // A dotfile ("public/.env") is listed so Next routes its path as the file,
+  // and Next's send 404s it before reading; its bytes stay off R2 for any
+  // other reader too (app code doing fs.readFile("public/.env")): ENOENT.
+  /** @param {string} vfsKey */
+  const bucket = (vfsKey) => (isPublicDotfile("/" + vfsKey) ? null : (asAssetEnv(g.__nextdeployEnv ?? {}).ASSETS ?? null));
+  return {
+    async stat(vfsKey) {
+      const assets = bucket(vfsKey);
+      if (!assets) return null;
+      const key = r2Key(vfsKey);
+      /** @type {import("../serve.mjs").AssetHead | import("../serve.mjs").AssetObject | null} */
+      let obj;
+      if (assets.head) {
+        obj = await assets.head(key);
+      } else {
+        obj = await assets.get(key);
+        const body = obj?.body;
+        if (body instanceof ReadableStream) await body.cancel();
+      }
+      if (!obj || typeof obj.size !== "number") return null;
+      return { size: obj.size, mtime: obj.uploaded instanceof Date ? obj.uploaded : undefined };
+    },
+    async open(vfsKey, range) {
+      const assets = bucket(vfsKey);
+      if (!assets) return null;
+      const span = range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined;
+      const obj = await assets.get(r2Key(vfsKey), span);
+      const body = obj?.body;
+      if (typeof body === "string" || body instanceof ReadableStream || body instanceof Uint8Array || body instanceof ArrayBuffer) {
+        return body;
+      }
+      return null;
+    },
+  };
+}
+
+/**
  * Main fetch dispatcher for the `nextserver` Worker engine.
  *
  * @param {Request} request
@@ -353,9 +741,14 @@ export async function dispatchNextServer(request, env, ctx, opts) {
   const { manifest, guard, protection, createServer } = opts;
 
   g.__nextdeployEnv = env;
-  g.__nextdeployWorkerCtx = ctx ?? null;
+  // The request's ctx lives only in workerCtxALS: a global would belong to
+  // whichever concurrent request set it last.
   g.__nextdeployWorkerCtxALS = workerCtxALS;
   g.__nextdeployAssetVersion = manifest.assetVersion ?? "";
+  // The cache is scoped to this build's server code, not only its assets
+  // (manifest.cacheVersion: assetVersion + a BUILD_ID hash).
+  g.__nextdeployCacheVersion = manifest.cacheVersion ?? "";
+  hookBasePath = manifest.basePath ?? "";
   pushEnvIntoProcess(env);
 
   /** @returns {Promise<Response>} */
@@ -367,48 +760,86 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       // 1. Edge protection runs ahead of everything (IP / rate-limit / auth),
       //    except internal Cloudflare triggers (scheduled cron / queue batches).
       if (!opts.internalTrigger && guard && protection) {
-        const blocked = await guard(request, env, ctx, protection);
+        // The guard judges the page path Next serves: under basePath, and
+        // without an i18n locale prefix (guard.mjs requestRoutes).
+        const blocked = await guard(request, env, ctx, withBasePath(protection, manifest.basePath, manifest.i18n));
         if (blocked) return blocked;
       }
 
       // 2. /_next/image handled natively at the edge (R2 + IMAGES / cf.image / Wasm).
+      //    A same-origin source that is not an R2 file (a route handler
+      //    such as /api/avatar) is rendered by the app itself, not fetched
+      //    from our own origin over the network.
       if (pathname === "/_next/image") {
-        return await handleImageRequest(request, env, manifest);
+        return await handleImageRequest(request, env, manifest, {
+          loadLocal: (target) => fetchInternal(target, opts, ctx),
+          // Next loads a local image through its own router (middleware,
+          // next.config redirects / rewrites, then public/): a public
+          // source skips R2 unless nothing there runs first.
+          publicViaApp: !routerLayerSkippable(opts),
+        });
       }
 
-      // 3. Static assets (/_next/static/* and /public/*) served straight from R2.
-      if (pathname.startsWith("/_next/static/") || pathname.startsWith("/public/")) {
-        const staticRes = await serveStaticFromR2(env, pathname, manifest, request);
+      // 3. Content-hashed assets (/_next/static/*) served straight from R2.
+      //    There is no "/public/" alias: Next serves public/ at the root only,
+      //    and a second path to the same R2 object is one the guard judges
+      //    apart from the file's real path.
+      if (pathname.startsWith("/_next/static/")) {
+        const staticRes = await serveStaticFromR2(env, pathname, request);
         if (staticRes) return staticRes;
       }
 
-      // 3b. Pure static SSG HTML (never ISR or tagged routes) served straight
-      //     from R2. ISR / tagged routes MUST pass through NextNodeServer ->
-      //     CloudflareCacheHandler so on-demand revalidatePath / revalidateTag
-      //     and stale-while-revalidate regeneration are never bypassed.
-      const isRSCFlightReq = request.headers.has("rsc") || url.searchParams.has("_rsc");
-      const isISRRoute = Boolean(manifest.routes?.isr?.[pathname]);
-      const pathTags = manifest.isr?.pathTags?.[pathname];
-      const hasISRTags = Array.isArray(pathTags) && pathTags.length > 0;
-      if (request.method === "GET" && env["ASSETS"] && !isRSCFlightReq && !isISRRoute && !hasISRTags) {
-        const ssgTarget = manifest.routes?.ssg?.[pathname];
-        if (ssgTarget) {
+      // 3b. An on-demand revalidation that reached us over HTTP (Next's
+      //     res.revalidate falls back to fetching its own host): the
+      //     prerender's R2 HTML is stale from now on, so the fast path below
+      //     skips it and Next re-renders. Only Next's own secret counts, or
+      //     anyone could make every page skip the fast path and cost a KV
+      //     write per request.
+      const revalidateHeader = request.headers.get("x-prerender-revalidate");
+      if (revalidateHeader && manifest.previewModeId && revalidateHeader === manifest.previewModeId) {
+        await markPageRevalidated(pathname, env);
+      }
+
+      // 3c. Pure static SSG HTML (never ISR or tagged routes) served straight
+      //     from R2. This skips Next's router layer, so it runs only when the
+      //     build found nothing there for it to skip (opts.ssgFastPath: no
+      //     middleware / proxy, no next.config headers / redirects / rewrites,
+      //     no i18n) and the manifest agrees there is no middleware or proxy.
+      //     ISR / tagged routes, and any page revalidated on demand since the
+      //     deploy, MUST pass through NextNodeServer -> CloudflareCacheHandler
+      //     so revalidatePath / revalidateTag and regeneration are never
+      //     bypassed.
+      const ssgTarget = ownString(manifest.routes?.ssg, pathname);
+      if (ssgTarget && request.method === "GET" && env["ASSETS"] && ssgFastPathAllowed(request, url, pathname, opts)) {
+        // prerenderedAt: a time no prerender of the build predates (absent
+        // when the compile could not prove one: then every revalidation
+        // counts). Never generatedAt, the compile time, which is later than
+        // the render: a revalidation in between is not in the HTML.
+        if (!(await prerenderRevalidated(pathname, env, Date.parse(manifest.prerenderedAt ?? "") || 0))) {
           const ssgRes = await serveSSGFromR2(env, ssgTarget, manifest);
           if (ssgRes) return ssgRes;
         }
       }
 
-      // 4. Delegate dynamic / SSR / RSC / API / Action / Middleware / ISR traffic
-      //    to Next.js's real NextNodeServer via our streaming HTTP bridge.
+      // 3d. A public/ file, when nothing in Next's router layer runs before
+      //     its filesystem phase (the build's ssgFastPath verdict: no
+      //     middleware / proxy, no next.config headers / redirects /
+      //     rewrites, no i18n): the same answer Next gives, without booting
+      //     Next for it.
+      if (publicFastPathAllowed(request, url, pathname, opts)) {
+        const publicRes = await serveRootPublicFromR2(asAssetEnv(env), pathname, manifest, request);
+        if (publicRes) return publicRes;
+      }
+
+      // 4. Delegate dynamic / SSR / RSC / API / Action / Middleware / ISR
+      //    traffic, and public/ files, to Next.js's router-server via our
+      //    streaming HTTP bridge. Next answers a public file after middleware
+      //    and before dynamic routes, from the VFS public/ folder whose bytes
+      //    are on R2. A 404 from Next is final: a middleware denial of a
+      //    public file stays a denial.
+      mountPublicFiles(manifest);
       const requestHandler = await getOrCreateRequestHandler(createServer);
       const response = await invokeNodeHandler(requestHandler, request, ctx);
-
-      // 5. If NextNodeServer returned 404 for a dotted root file (/robots.txt,
-      //    /favicon.ico, etc.), check R2 public assets before returning 404.
-      if (response.status === 404 && request.method === "GET") {
-        const publicRoot = await serveRootPublicFromR2(env, pathname, manifest, request);
-        if (publicRoot) return publicRoot;
-      }
 
       return response;
     } catch (err) {

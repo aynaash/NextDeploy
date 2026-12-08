@@ -27,6 +27,8 @@ const (
 	// workersAssetsModeNative is the static_assets.mode value that opts into
 	// Cloudflare's native Workers Static Assets.
 	workersAssetsModeNative = "workers_assets"
+	// workersAssetsImmutableCacheControl is what R2 mode serves _next/static with.
+	workersAssetsImmutableCacheControl = "public, max-age=31536000, immutable"
 	// workersAssetsUploadTimeout bounds one bucket upload request.
 	workersAssetsUploadTimeout = 5 * time.Minute
 	// workersAssetsHashHexLen is the manifest hash length Cloudflare expects:
@@ -357,33 +359,55 @@ func hashAssetForWorkers(path string) (hashHex string, size int64, err error) {
 	return hex.EncodeToString(hasher.Sum(nil))[:workersAssetsHashHexLen], size, nil
 }
 
-func buildWorkersAssetsMetadata(jwt string, cfg *config.CFStaticAssets) workers.ScriptUpdateParamsMetadataAssets {
-	out := workers.ScriptUpdateParamsMetadataAssets{
-		JWT: cloudflare.F(jwt),
-	}
-	if cfg == nil {
-		return out
+// buildWorkersAssetsMetadata is the script's assets block for the Workers
+// Static Assets upload. html_handling is always "none": the default
+// ("auto-trailing-slash") answers /x with x.html or x/index.html and
+// redirects /x.html, which would put a public .html file at a path Next
+// never serves it at. The uploaded set holds no page output, but the edge
+// must not invent paths either. _next/static gets its immutable
+// Cache-Control back (Workers Static Assets defaults to revalidating).
+func buildWorkersAssetsMetadata(
+	jwt string, cfg *config.CFStaticAssets, basePath string,
+) workers.ScriptUpdateParamsMetadataAssets {
+	assetsConfig := workers.ScriptUpdateParamsMetadataAssetsConfig{
+		HTMLHandling: cloudflare.F(workers.ScriptUpdateParamsMetadataAssetsConfigHTMLHandlingNone),
+		Headers: cloudflare.F(strings.TrimRight(basePath, "/") + "/" + immutableKeyPrefix + "*\n" +
+			"  Cache-Control: " + workersAssetsImmutableCacheControl + "\n"),
 	}
 
-	assetsConfig := workers.ScriptUpdateParamsMetadataAssetsConfig{}
-	hasConfig := false
-
-	if cfg.NotFoundHandling != "" {
-		notFound := workers.ScriptUpdateParamsMetadataAssetsConfigNotFoundHandling(cfg.NotFoundHandling)
+	if cfg != nil && cfg.NotFoundHandling != "" {
+		notFound := workers.ScriptUpdateParamsMetadataAssetsConfigNotFoundHandling(
+			strings.ToLower(strings.TrimSpace(cfg.NotFoundHandling)))
 		assetsConfig.NotFoundHandling = cloudflare.F(notFound)
-		hasConfig = true
 	}
 
-	if len(cfg.RunWorkerFirst) > 0 {
+	// A user's run_worker_first is kept: it can only send more requests to
+	// the Worker. Nothing depends on it for safety any more.
+	if cfg != nil && len(cfg.RunWorkerFirst) > 0 {
 		assetsConfig.RunWorkerFirst = cloudflare.F[workers.ScriptUpdateParamsMetadataAssetsConfigRunWorkerFirstUnion](
 			workers.ScriptUpdateParamsMetadataAssetsConfigRunWorkerFirstArray(cfg.RunWorkerFirst),
 		)
-		hasConfig = true
 	}
 
-	if hasConfig {
-		out.Config = cloudflare.F(assetsConfig)
+	return workers.ScriptUpdateParamsMetadataAssets{
+		JWT:    cloudflare.F(jwt),
+		Config: cloudflare.F(assetsConfig),
+	}
+}
+
+// workersAssetsBinding is the assets binding (static_assets.binding, default
+// STATIC_ASSETS) that `nextdeploy types` declares as a Fetcher. It reaches
+// only the edge-safe subset uploaded to Workers Static Assets.
+func workersAssetsBinding(
+	cfg *config.CFStaticAssets,
+) workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindAssets {
+	name := envDTSStaticAssetsDefault
+	if cfg != nil && strings.TrimSpace(cfg.Binding) != "" {
+		name = strings.TrimSpace(cfg.Binding)
 	}
 
-	return out
+	return workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindAssets{
+		Name: cloudflare.F(name),
+		Type: cloudflare.F(workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindAssetsTypeAssets),
+	}
 }

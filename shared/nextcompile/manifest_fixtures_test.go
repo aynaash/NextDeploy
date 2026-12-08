@@ -63,6 +63,7 @@ func manifestTestEmpty() Manifest {
 	return Manifest{
 		SchemaVersion: "",
 		GeneratedAt:   "",
+		PrerenderedAt: "",
 		AppName:       "",
 		BasePath:      "",
 		AssetPrefix:   "",
@@ -70,6 +71,7 @@ func manifestTestEmpty() Manifest {
 		ReactVersion:  "",
 		BuildID:       "",
 		AssetVersion:  "",
+		CacheVersion:  "",
 		GitCommit:     "",
 		Routes:        buildManifestRoutes(&routes),
 		ISR:           buildManifestISR(nil),
@@ -77,9 +79,14 @@ func manifestTestEmpty() Manifest {
 		Proxy:         nil,
 		Images:        nil,
 		I18n:          nil,
+		ServerActions: nil,
 		HasAppRouter:  false,
 		OutputMode:    "",
 		Features:      manifestTestNoFeatures(),
 		PublicFiles:   nil,
+
+		TrailingSlash:             false,
+		SkipTrailingSlashRedirect: false,
+		PreviewModeID:             "",
 	}
 }

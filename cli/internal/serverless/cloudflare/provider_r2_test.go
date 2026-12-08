@@ -671,16 +671,20 @@ func TestProviderDeployStatic_WorkersAssets(t *testing.T) {
 
 	dir := t.TempDir()
 	pkg := new(packaging.PackageResult)
-	pkg.S3Assets = []packaging.S3Asset{providerWriteAsset(t, dir, "logo.svg", "<svg/>")}
+	pkg.S3Assets = []packaging.S3Asset{providerWriteAsset(t, dir, "_next/static/a.js", "js")}
 
 	probe, _ := newProviderTestProvider(t, nil)
 	sessionKey := "POST /accounts/" + providerTestAccountID + "/workers/scripts/" +
 		probe.getWorkerName(cfg) + "/assets-upload-session"
+	bucketRoute := providerStatic(providerCFOK(map[string]any{"name": "b"}))
 
 	fake, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
-		sessionKey: providerStatic(providerCFOK(map[string]any{"jwt": "completion-jwt", "buckets": []any{}})),
+		providerEnvBucketKey(t, cfg): bucketRoute,
+		sessionKey:                   providerStatic(providerCFOK(map[string]any{"jwt": "completion-jwt", "buckets": []any{}})),
 	})
-	provider, logs := newProviderTestProvider(t, srv)
+	_, client := newProviderFakeR2(t)
+	provider, _ := newProviderTestProvider(t, srv)
+	provider.r2s3 = client
 
 	err := provider.DeployStatic(t.Context(), pkg, cfg, nil)
 	if err != nil {
@@ -691,12 +695,9 @@ func TestProviderDeployStatic_WorkersAssets(t *testing.T) {
 		t.Fatalf("jwt = %q", provider.assetsCompletionJWT)
 	}
 
-	if !strings.Contains(logs.String(), "non-fatal for workers_assets mode") {
-		t.Fatalf("companion bucket failure must be a warning; logs:\n%s", logs.String())
-	}
-
-	failing, failSrv := newProviderFakeCF(t, nil)
+	failing, failSrv := newProviderFakeCF(t, map[string]providerFakeRoute{providerEnvBucketKey(t, cfg): bucketRoute})
 	provider, _ = newProviderTestProvider(t, failSrv)
+	provider.r2s3 = client
 
 	err = provider.DeployStatic(t.Context(), pkg, cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "workers static assets upload failed") || !failing.called(sessionKey) {

@@ -365,19 +365,19 @@ func TestSiteAddresses(t *testing.T) {
 	}
 }
 
-func TestUpstreamDirective(t *testing.T) {
+func TestUpstreamOpen(t *testing.T) {
 	t.Parallel()
 
-	if got := upstreamDirective(3000, 0); got != "reverse_proxy localhost:3000" {
+	if got := upstreamOpen(3000, 0); got != "reverse_proxy 127.0.0.1:3000 {" {
 		t.Errorf("zero sidecar = %q", got)
 	}
 
-	if got := upstreamDirective(3000, -1); got != "reverse_proxy localhost:3000" {
+	if got := upstreamOpen(3000, -1); got != "reverse_proxy 127.0.0.1:3000 {" {
 		t.Errorf("negative sidecar = %q", got)
 	}
 
-	got := upstreamDirective(3000, 4000)
-	if !strings.HasPrefix(got, "reverse_proxy localhost:4000 localhost:3000 {\n") ||
+	got := upstreamOpen(3000, 4000)
+	if !strings.HasPrefix(got, "reverse_proxy 127.0.0.1:4000 127.0.0.1:3000 {\n") ||
 		!strings.HasSuffix(got, "unhealthy_status 5xx") {
 		t.Errorf("sidecar = %q", got)
 	}

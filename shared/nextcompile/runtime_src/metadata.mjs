@@ -21,6 +21,8 @@
 // are skipped, and every string is HTML-escaped where it is written into the
 // markup (escapeText / escapeAttr below).
 
+import { nextHttpErrorStatus, parseNextRedirect } from "./errors.mjs";
+
 /**
  * A metadata object as an app exports it. Keys and value shapes are Next's
  * `Metadata` type, but nothing guarantees them at runtime, so values are
@@ -86,6 +88,10 @@ export async function resolveMetadata(modules, props = {}) {
     try {
       own = await readModuleMetadata(mod, props, merged);
     } catch (err) {
+      // notFound() / forbidden() / unauthorized() / redirect() are answers,
+      // not failures: Next acts on them from generateMetadata exactly as from
+      // the page. The caller maps them.
+      if (nextHttpErrorStatus(err) !== null || parseNextRedirect(err)) throw err;
       // A throwing generateMetadata must not take the page down; Next would
       // surface it as an error boundary, and we have no equivalent yet. Log
       // it so the missing tags are traceable in Workers tail logs.

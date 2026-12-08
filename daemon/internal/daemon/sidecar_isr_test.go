@@ -138,7 +138,7 @@ func TestServePrerenderedEdgeCases(t *testing.T) {
 		t.Fatalf("HEAD response body=%q length=%q", recorder.Body.String(), recorder.Header().Get("Content-Length"))
 	}
 
-	if recorder.Header().Get("ETag") != prerenderETag([]byte("hello")) || recorder.Header().Get("Vary") != "RSC" {
+	if recorder.Header().Get("ETag") != prerenderETag([]byte("hello")) || recorder.Header().Get("Vary") != nextPrerenderVary {
 		t.Fatalf("HEAD headers = %v", recorder.Header())
 	}
 
@@ -170,7 +170,7 @@ func TestWritePrerenderedBodyLogsWriteFailure(t *testing.T) {
 	handler.logger = log.New(&logs, "", 0)
 
 	writer := &failingSidecarResponseWriter{header: make(http.Header), status: 0}
-	handler.writePrerenderedBody(writer, newSidecarFixtureRequest(t, http.MethodGet, "/a"), "/a", []byte("body"))
+	handler.writePrerenderedBody(writer, newSidecarFixtureRequest(t, http.MethodGet, "/a"), "/a", http.StatusOK, []byte("body"))
 
 	if writer.status != http.StatusOK || !strings.Contains(logs.String(), `write prerendered route "/a": client went away`) {
 		t.Fatalf("status = %d, logs = %q", writer.status, logs.String())

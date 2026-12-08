@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/shared"
@@ -180,7 +181,9 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 //     doppler:
 //     inject_env: true
 //
-// Filtering strategy — allowlist, not denylist:
+// Filtering, in two steps:
+//
+// 1. Allowlist, not denylist:
 //
 // We shell out to `doppler secrets --json` (which inherits DOPPLER_*
 // from our env) to get the canonical list of Doppler-managed key names
@@ -189,6 +192,13 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 // environment (KITTY_PID, WAYLAND_DISPLAY, GNOME_DESKTOP_SESSION_ID, …)
 // can never leak into a deploy, even if a future shell adds a brand-new
 // SCREAMING_SNAKE_CASE variable that no denylist anticipates.
+//
+// 2. Of those keys, filterDopplerKeys drops DOPPLER_*, the built-in
+// DefaultDopplerExcludes (deploy credentials, NEXT_PUBLIC_*) and
+// secrets.doppler.exclude, and keeps only secrets.doppler.include when
+// set. Pushed names go to one log line and each dropped name gets a WARN
+// with its reason; values are never logged. The process environment is
+// not touched, so the build still sees every variable.
 //
 // When the doppler CLI is unavailable or the call fails (no network,
 // expired token), nothing is harvested and a loud warning says why.
@@ -217,7 +227,11 @@ func harvestDopplerEnv(
 		return nil, source
 	}
 
-	return filterAllowlisted(envSliceToMap(os.Environ()), allowlist), source
+	include, exclude := dopplerFilters(cfg)
+	kept, dropped := filterDopplerKeys(slices.Collect(maps.Keys(allowlist)), include, exclude)
+	logDopplerFilter(log, kept, dropped)
+
+	return pickEnv(envSliceToMap(os.Environ()), kept), source
 }
 
 // dopplerSource says why Doppler is active, or "" when it is not: the
@@ -257,17 +271,12 @@ func dopplerOptIn(cfg *config.NextDeployConfig) bool {
 	return cfg != nil && cfg.Secrets.Doppler != nil && cfg.Secrets.Doppler.InjectEnv
 }
 
-// filterAllowlisted keeps the env vars named in allowlist. Doppler's own
-// bookkeeping vars are skipped even if listed: DOPPLER_PROJECT/CONFIG/TOKEN
-// must not be pushed to the application runtime.
-func filterAllowlisted(env map[string]string, allowlist map[string]struct{}) map[string]string {
-	out := make(map[string]string, len(allowlist))
+// pickEnv returns the named env vars that are set. Names that are not set
+// (listed by Doppler but absent from this process) are skipped.
+func pickEnv(env map[string]string, names []string) map[string]string {
+	out := make(map[string]string, len(names))
 
-	for name := range allowlist {
-		if strings.HasPrefix(name, dopplerVarPrefix) {
-			continue
-		}
-
+	for _, name := range names {
 		if value, found := env[name]; found {
 			out[name] = value
 		}

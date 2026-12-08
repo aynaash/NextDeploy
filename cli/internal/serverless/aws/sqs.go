@@ -67,6 +67,9 @@ type revalidationTriggerAPI interface {
 	CreateEventSourceMapping(
 		ctx context.Context, params *lambda.CreateEventSourceMappingInput, optFns ...func(*lambda.Options),
 	) (*lambda.CreateEventSourceMappingOutput, error)
+	DeleteEventSourceMapping(
+		ctx context.Context, params *lambda.DeleteEventSourceMappingInput, optFns ...func(*lambda.Options),
+	) (*lambda.DeleteEventSourceMappingOutput, error)
 }
 
 // sqsRedrivePolicy is the JSON document SQS expects in the RedrivePolicy
@@ -81,18 +84,30 @@ type sqsRedrivePolicy struct {
 // URL and ARN. The DLQ is wired via RedrivePolicy so poison messages don't
 // loop forever (see C9 in REVIEW.md).
 func (p *AWSProvider) ensureRevalidationQueueExists(
-	ctx context.Context, appName string,
+	ctx context.Context, appName, environment string,
 ) (queueURL, queueArn string, err error) {
-	return p.ensureRevalidationQueuesWith(ctx, sqs.NewFromConfig(p.cfg), appName)
+	return p.ensureRevalidationQueuesWith(ctx, sqs.NewFromConfig(p.cfg), appName, environment)
+}
+
+// revalidationQueueName is the ISR queue of one app and environment. Before
+// the environment was part of it, every environment of an app shared
+// nextdeploy-<app>-revalidation.fifo, so staging revalidated production.
+func revalidationQueueName(appName, environment string) string {
+	return fmt.Sprintf("nextdeploy-%s-%s-revalidation.fifo", appName, environment)
+}
+
+// revalidationDLQName is the dead-letter queue of revalidationQueueName.
+func revalidationDLQName(appName, environment string) string {
+	return fmt.Sprintf("nextdeploy-%s-%s-revalidation-dlq.fifo", appName, environment)
 }
 
 // ensureRevalidationQueuesWith does the work of ensureRevalidationQueueExists
 // against any client that implements revalidationQueueAPI.
 func (p *AWSProvider) ensureRevalidationQueuesWith(
-	ctx context.Context, client revalidationQueueAPI, appName string,
+	ctx context.Context, client revalidationQueueAPI, appName, environment string,
 ) (queueURL, queueArn string, err error) {
 	// 1. DLQ first — we need its ARN to set the RedrivePolicy on the main queue.
-	dlqName := fmt.Sprintf("nextdeploy-%s-revalidation-dlq.fifo", appName)
+	dlqName := revalidationDLQName(appName, environment)
 
 	dlqURL, dlqArn, err := p.ensureFifoQueue(ctx, client, dlqName, nil)
 	if err != nil {
@@ -102,7 +117,7 @@ func (p *AWSProvider) ensureRevalidationQueuesWith(
 	p.verboseLog("  Revalidation DLQ ready: %s", dlqURL)
 
 	// 2. Main queue with RedrivePolicy pointing at the DLQ.
-	queueName := fmt.Sprintf("nextdeploy-%s-revalidation.fifo", appName)
+	queueName := revalidationQueueName(appName, environment)
 
 	redrive, err := json.Marshal(sqsRedrivePolicy{
 		DeadLetterTargetArn: dlqArn,
@@ -239,14 +254,33 @@ func (p *AWSProvider) ensureLambdaSQSTriggerWith(
 	}
 
 	listOutput, err := client.ListEventSourceMappings(ctx, &lambda.ListEventSourceMappingsInput{
-		FunctionName:   aws.String(functionName),
-		EventSourceArn: aws.String(queueArn),
+		FunctionName: aws.String(functionName),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to list event source mappings: %w", err)
 	}
 
-	if len(listOutput.EventSourceMappings) > 0 {
+	found := false
+
+	for i := range listOutput.EventSourceMappings {
+		mapping := &listOutput.EventSourceMappings[i]
+		if aws.ToString(mapping.EventSourceArn) == queueArn {
+			found = true
+
+			continue
+		}
+
+		// The env-less queue every environment shared: this function must not
+		// consume another environment's revalidations any more.
+		p.log.Info("Removing the old SQS trigger %s from %s...", aws.ToString(mapping.EventSourceArn), functionName)
+
+		_, delErr := client.DeleteEventSourceMapping(ctx, &lambda.DeleteEventSourceMappingInput{UUID: mapping.UUID})
+		if delErr != nil {
+			p.log.Warn("Could not remove the old SQS trigger %s: %v", aws.ToString(mapping.UUID), delErr)
+		}
+	}
+
+	if found {
 		p.verboseLog("  SQS trigger already exists.")
 
 		return nil

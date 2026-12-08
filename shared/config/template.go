@@ -53,9 +53,9 @@ backup:
   frequency: daily # Options: hourly | daily | weekly
   retention_days: 7 # Keep backups for 7 days
   storage:
-    provider: s3 # Use S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
+    type: s3 # Use S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
     bucket: nextdeploy-backups # S3 bucket name
-    region: us-east-1 # AWS region
+    # endpoint: https://s3.us-east-1.amazonaws.com # Optional: for MinIO, Wasabi, etc.
 
 # -----
 # WEBHOOKS AFTER DEPLOYMENT
@@ -159,8 +159,8 @@ serverless:
   provider: aws
   region: us-east-1
   profile: "default"           # AWS CLI profile name
-  isrRevalidation: true        # Enable ISR cache listener Lambda via SQS
-  imageOptimization: true      # Enable on-the-fly Image Resization Lambda via CloudFront
+  isr_revalidation: true       # Enable ISR cache listener Lambda via SQS
+  image_optimization: true     # next/image: a Go Lambda that resizes like Next's optimizer (off: Next's own, in the app Lambda)
   warmer: true                 # Keep the Lambda warm
   cloudfront_id: "" # [OPTIONAL] If provided, NextDeploy will trigger an invalidation after deploy
   # iam_role: "arn:aws:iam::ACCOUNT_ID:role/nextdeploy-serverless-role" # [OPTIONAL] Created automatically if not provided

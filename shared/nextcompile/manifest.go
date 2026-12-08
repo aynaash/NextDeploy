@@ -25,29 +25,66 @@ const manifestSchemaVersion = "1"
 // input produces identical bytes, which is the load-bearing property for
 // content-addressable bundle hashing.
 type Manifest struct {
-	SchemaVersion string          `json:"schemaVersion"`
-	GeneratedAt   string          `json:"generatedAt"`
-	AppName       string          `json:"appName"`
-	BasePath      string          `json:"basePath,omitempty"`
-	AssetPrefix   string          `json:"assetPrefix,omitempty"`
-	NextVersion   string          `json:"nextVersion"`
-	ReactVersion  string          `json:"reactVersion,omitempty"`
-	BuildID       string          `json:"buildId,omitempty"`
-	AssetVersion  string          `json:"assetVersion,omitempty"`
-	GitCommit     string          `json:"gitCommit,omitempty"`
-	Routes        ManifestRoutes  `json:"routes"`
-	ISR           ManifestISR     `json:"isr"`
-	Middleware    *ManifestMiddle `json:"middleware,omitempty"`
-	Proxy         *ManifestMiddle `json:"proxy,omitempty"`
-	Images        *ManifestImages `json:"images,omitempty"`
-	I18n          *ManifestI18n   `json:"i18n,omitempty"`
-	HasAppRouter  bool            `json:"hasAppRouter"`
-	OutputMode    string          `json:"outputMode,omitempty"`
+	SchemaVersion string `json:"schemaVersion"`
+	GeneratedAt   string `json:"generatedAt"`
+	// PrerenderedAt is a time no prerendered page of the build predates
+	// (PrerenderedAt()), RFC 3339 UTC; absent when the compile could not
+	// prove one. The SSG fast path compares tag revalidations with it, never
+	// with GeneratedAt: the compile runs after the pages were rendered.
+	PrerenderedAt string `json:"prerenderedAt,omitempty"`
+	AppName       string `json:"appName"`
+	BasePath      string `json:"basePath,omitempty"`
+	AssetPrefix   string `json:"assetPrefix,omitempty"`
+	// TrailingSlash / SkipTrailingSlashRedirect are next.config's: which
+	// spelling of a path is canonical, and whether the other one gets a 308.
+	TrailingSlash             bool `json:"trailingSlash,omitempty"`
+	SkipTrailingSlashRedirect bool `json:"skipTrailingSlashRedirect,omitempty"`
+	// PreviewModeID is the build's draft-mode secret (prerender-manifest
+	// preview.previewModeId). manifest.json is bundled into the Worker and
+	// never uploaded to R2, so it stays server-side like Next keeps it.
+	PreviewModeID string `json:"previewModeId,omitempty"`
+	NextVersion   string `json:"nextVersion"`
+	ReactVersion  string `json:"reactVersion,omitempty"`
+	BuildID       string `json:"buildId,omitempty"`
+	AssetVersion  string `json:"assetVersion,omitempty"`
+	// CacheVersion scopes the runtime incremental cache
+	// (_nextdeploy/cache/<CacheVersion>/) and its per-deploy revalidation
+	// markers to this build's server code: AssetVersion fingerprints only
+	// the mutable R2 assets, so a server-only change kept it and the new
+	// code was served the old code's cached renders and fetches. It is
+	// AssetVersion plus a hash of the BUILD_ID (a new one per `next build`
+	// unless generateBuildId pins it), nested under AssetVersion so release
+	// pruning still removes it.
+	CacheVersion string          `json:"cacheVersion,omitempty"`
+	GitCommit    string          `json:"gitCommit,omitempty"`
+	Routes       ManifestRoutes  `json:"routes"`
+	ISR          ManifestISR     `json:"isr"`
+	Middleware   *ManifestMiddle `json:"middleware,omitempty"`
+	Proxy        *ManifestMiddle `json:"proxy,omitempty"`
+	Images       *ManifestImages `json:"images,omitempty"`
+	I18n         *ManifestI18n   `json:"i18n,omitempty"`
+	// ServerActions is next.config serverActions, which the runtime's action
+	// handler enforces (actions.mjs actionBodyLimit, isCsrfOriginAllowed).
+	ServerActions *ManifestServerActions `json:"serverActions,omitempty"`
+	HasAppRouter  bool                   `json:"hasAppRouter"`
+	OutputMode    string                 `json:"outputMode,omitempty"`
 	// Features is the app's detected capability surface. Runtime consults
 	// this to decide which handlers to wire; operators can eyeball it to
 	// confirm the deployed bundle actually supports what they expect.
-	Features    ManifestFeatures `json:"features"`
-	PublicFiles []string         `json:"publicFiles,omitempty"`
+	Features ManifestFeatures `json:"features"`
+	// PublicFiles are the R2 keys of the files under public/ (their paths
+	// below public/), which the runtime serves at the site root.
+	PublicFiles []string `json:"publicFiles,omitempty"`
+}
+
+// ManifestServerActions is next.config serverActions as the runtime reads it.
+type ManifestServerActions struct {
+	// BodySizeLimit is the action body limit in bytes; absent means Next's
+	// default, 1 MB. The runtime caps it for the isolate.
+	BodySizeLimit int64 `json:"bodySizeLimit,omitempty"`
+	// AllowedOrigins are the extra origin hosts actions accept, with Next's
+	// wildcard rules ("*.example.com", "**.example.com").
+	AllowedOrigins []string `json:"allowedOrigins,omitempty"`
 }
 
 // ManifestFeatures is the detected capability summary. True = the app
@@ -77,6 +114,12 @@ type ManifestRoutes struct {
 	Dynamic    []string          `json:"dynamic"`
 	Fallback   map[string]string `json:"fallback"`
 	Middleware []string          `json:"middleware"`
+	// InitialStatus maps a prerendered route to the status its HTML is served
+	// with, for the routes where that is not 200 (/_not-found: 404).
+	InitialStatus map[string]int `json:"initialStatus,omitempty"`
+	// InitialHeaders maps such a route to the headers its HTML is served
+	// with (the Location of a page that called redirect() at build time).
+	InitialHeaders map[string]map[string]string `json:"initialHeaders,omitempty"`
 }
 
 type ManifestISR struct {
@@ -107,20 +150,55 @@ type ManifestImages struct {
 	RemotePatterns []ManifestImagePat `json:"remotePatterns"`
 	Domains        []string           `json:"domains,omitempty"`
 	Formats        []string           `json:"formats,omitempty"`
+	DeviceSizes    []int              `json:"deviceSizes,omitempty"`
+	ImageSizes     []int              `json:"imageSizes,omitempty"`
+	Qualities      []int              `json:"qualities,omitempty"`
 	Unoptimized    bool               `json:"unoptimized,omitempty"`
+	// LocalPatterns is nil (absent from the JSON) when next.config declares
+	// none, so the runtime applies Next's default for the app's version; a
+	// declared list, even empty, is emitted as is.
+	LocalPatterns *[]ManifestLocalPat `json:"localPatterns,omitempty"`
+	// Absent fields get Next's default in the runtime (image.mjs).
+	DangerouslyAllowSVG    bool   `json:"dangerouslyAllowSVG,omitempty"`
+	ContentSecurityPolicy  string `json:"contentSecurityPolicy,omitempty"`
+	ContentDispositionType string `json:"contentDispositionType,omitempty"`
+	MinimumCacheTTL        *int   `json:"minimumCacheTTL,omitempty"`
+	MaximumRedirects       *int   `json:"maximumRedirects,omitempty"`
+	MaximumResponseBody    *int64 `json:"maximumResponseBody,omitempty"`
 }
 
 type ManifestImagePat struct {
 	Protocol string `json:"protocol,omitempty"`
 	Hostname string `json:"hostname,omitempty"`
-	Port     string `json:"port,omitempty"`
-	Pathname string `json:"pathname,omitempty"`
+	// Port is nil when the pattern allows any port; "" allows only the
+	// scheme's default port.
+	Port     *string `json:"port,omitempty"`
+	Pathname string  `json:"pathname,omitempty"`
+	// Search is nil when the pattern allows any query string.
+	Search *string `json:"search,omitempty"`
+}
+
+// ManifestLocalPat is one images.localPatterns entry. A nil Search allows
+// any query string; "" allows none.
+type ManifestLocalPat struct {
+	Pathname string  `json:"pathname,omitempty"`
+	Search   *string `json:"search,omitempty"`
 }
 
 type ManifestI18n struct {
 	Locales         []string `json:"locales"`
 	DefaultLocale   string   `json:"defaultLocale"`
 	LocaleDetection bool     `json:"localeDetection"`
+	// Domains are next.config i18n.domains. The edge guard strips their
+	// locales from a path too: Next serves "/nl-be/admin" as page "/admin".
+	Domains []ManifestI18nDomain `json:"domains,omitempty"`
+}
+
+// ManifestI18nDomain is one i18n.domains entry.
+type ManifestI18nDomain struct {
+	Domain        string   `json:"domain"`
+	Locales       []string `json:"locales,omitempty"`
+	DefaultLocale string   `json:"defaultLocale,omitempty"`
 }
 
 // BuildManifest constructs the Manifest from Payload + version info + the
@@ -139,26 +217,45 @@ func BuildManifest(
 	}
 
 	return Manifest{
-		SchemaVersion: manifestSchemaVersion,
-		GeneratedAt:   generatedAt.UTC().Format(time.RFC3339),
-		AppName:       payload.AppName,
-		BasePath:      payload.BasePath,
-		AssetPrefix:   payload.AssetPrefix,
-		NextVersion:   next.Raw,
-		ReactVersion:  react.Raw,
-		BuildID:       payload.BuildID,
-		AssetVersion:  assetVersion,
-		GitCommit:     payload.GitCommit,
-		Routes:        buildManifestRoutes(&payload.Routes),
-		ISR:           buildManifestISR(payload.Routes.ISRDetail),
-		Middleware:    convertMiddlewareConfig(payload.Middleware),
-		Proxy:         convertMiddlewareConfig(payload.Proxy),
-		Images:        convertImageConfig(payload.ImageConfig),
-		I18n:          convertI18nConfig(payload.I18n),
-		HasAppRouter:  payload.HasAppRouter,
-		OutputMode:    payload.OutputMode,
-		Features:      buildFeatures(payload, refs),
-		PublicFiles:   sortedCopy(payload.PublicFiles),
+		SchemaVersion:             manifestSchemaVersion,
+		GeneratedAt:               generatedAt.UTC().Format(time.RFC3339),
+		PrerenderedAt:             "", // Set by the compile, which has the build dir.
+		AppName:                   payload.AppName,
+		BasePath:                  payload.BasePath,
+		AssetPrefix:               payload.AssetPrefix,
+		TrailingSlash:             payload.TrailingSlash,
+		SkipTrailingSlashRedirect: payload.SkipTrailingSlashRedirect,
+		PreviewModeID:             payload.PreviewModeID,
+		NextVersion:               next.Raw,
+		ReactVersion:              react.Raw,
+		BuildID:                   payload.BuildID,
+		AssetVersion:              assetVersion,
+		CacheVersion:              CacheVersionForBuild(assetVersion, payload.BuildID),
+		GitCommit:                 payload.GitCommit,
+		Routes:                    buildManifestRoutes(&payload.Routes),
+		ISR:                       buildManifestISR(payload.Routes.ISRDetail),
+		Middleware:                convertMiddlewareConfig(payload.Middleware),
+		Proxy:                     convertMiddlewareConfig(payload.Proxy),
+		Images:                    convertImageConfig(payload.ImageConfig),
+		I18n:                      convertI18nConfig(payload.I18n),
+		ServerActions:             convertServerActionsConfig(payload.ServerActions),
+		HasAppRouter:              payload.HasAppRouter,
+		OutputMode:                payload.OutputMode,
+		Features:                  buildFeatures(payload, refs),
+		PublicFiles:               sortedCopy(payload.PublicFiles),
+	}
+}
+
+// convertServerActionsConfig projects next.config serverActions into its
+// manifest shape; nil, or a config with nothing set, omits the key.
+func convertServerActionsConfig(config *ServerActionsConfig) *ManifestServerActions {
+	if config == nil || (config.BodySizeLimit <= 0 && len(config.AllowedOrigins) == 0) {
+		return nil
+	}
+
+	return &ManifestServerActions{
+		BodySizeLimit:  config.BodySizeLimit,
+		AllowedOrigins: slices.Clone(config.AllowedOrigins),
 	}
 }
 
@@ -187,8 +284,47 @@ func convertImageConfig(config *ImageConfig) *ManifestImages {
 		RemotePatterns: convertRemotePatterns(config.RemotePatterns),
 		Domains:        sortedCopy(config.Domains),
 		Formats:        sortedCopy(config.Formats),
+		DeviceSizes:    slices.Clone(config.DeviceSizes),
+		ImageSizes:     slices.Clone(config.ImageSizes),
+		Qualities:      slices.Clone(config.Qualities),
 		Unoptimized:    config.Unoptimized,
+		LocalPatterns:  convertLocalPatterns(config),
+
+		DangerouslyAllowSVG:    config.DangerouslyAllowSVG,
+		ContentSecurityPolicy:  config.ContentSecurityPolicy,
+		ContentDispositionType: config.ContentDispositionType,
+		MinimumCacheTTL:        clonePtr(config.MinimumCacheTTL),
+		MaximumRedirects:       clonePtr(config.MaximumRedirects),
+		MaximumResponseBody:    clonePtr(config.MaximumResponseBody),
 	}
+}
+
+// clonePtr copies *p into a new pointer, so the manifest never aliases the
+// config it was built from. Nil stays nil.
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+
+	v := *p
+
+	return &v
+}
+
+// convertLocalPatterns projects images.localPatterns: nil when undeclared,
+// otherwise the declared list (possibly empty) in next.config order.
+func convertLocalPatterns(config *ImageConfig) *[]ManifestLocalPat {
+	if !config.LocalPatternsConfigured {
+		return nil
+	}
+
+	out := make([]ManifestLocalPat, len(config.LocalPatterns))
+	for i := range config.LocalPatterns {
+		pattern := &config.LocalPatterns[i]
+		out[i] = ManifestLocalPat{Pathname: pattern.Pathname, Search: pattern.searchJSON()}
+	}
+
+	return &out
 }
 
 // convertI18nConfig projects next.config i18n into the manifest, with the
@@ -202,7 +338,27 @@ func convertI18nConfig(config *I18nConfig) *ManifestI18n {
 		Locales:         sortedCopy(config.Locales),
 		DefaultLocale:   config.DefaultLocale,
 		LocaleDetection: config.LocaleDetection,
+		Domains:         convertI18nDomains(config.Domains),
 	}
+}
+
+// convertI18nDomains projects i18n.domains, keeping their order (Next
+// matches a host against them in order). Nil and empty stay nil.
+func convertI18nDomains(domains []I18nDomain) []ManifestI18nDomain {
+	if len(domains) == 0 {
+		return nil
+	}
+
+	out := make([]ManifestI18nDomain, 0, len(domains))
+	for _, domain := range domains {
+		out = append(out, ManifestI18nDomain{
+			Domain:        domain.Domain,
+			Locales:       sortedCopy(domain.Locales),
+			DefaultLocale: domain.DefaultLocale,
+		})
+	}
+
+	return out
 }
 
 // AssetVersionForBuild returns a path-safe fallback identifier when a
@@ -217,6 +373,28 @@ func AssetVersionForBuild(buildID string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// cacheVersionBuildHashLen is how many hex digits of the BUILD_ID hash
+// CacheVersion carries: 64 bits, plenty to tell one app's builds apart.
+const cacheVersionBuildHashLen = 16
+
+// CacheVersionForBuild is the runtime cache scope of a build: assetVersion
+// "/" a hash of buildID. Either part may be absent: a build with no BUILD_ID
+// is scoped by its assets alone, as before.
+func CacheVersionForBuild(assetVersion, buildID string) string {
+	if buildID == "" {
+		return assetVersion
+	}
+
+	sum := sha256.Sum256([]byte(buildID))
+	build := hex.EncodeToString(sum[:])[:cacheVersionBuildHashLen]
+
+	if assetVersion == "" {
+		return build
+	}
+
+	return assetVersion + "/" + build
+}
+
 func buildManifestRoutes(routes *RouteInfo) ManifestRoutes {
 	return ManifestRoutes{
 		Static:     sortedCopy(routes.StaticRoutes),
@@ -227,6 +405,9 @@ func buildManifestRoutes(routes *RouteInfo) ManifestRoutes {
 		Dynamic:    sortedCopy(routes.DynamicRoutes),
 		Fallback:   copyMap(routes.FallbackRoutes),
 		Middleware: sortedCopy(routes.MiddlewareRoutes),
+		// Go maps marshal with sorted keys, so this stays byte-identical.
+		InitialStatus:  maps.Clone(routes.InitialStatus),
+		InitialHeaders: maps.Clone(routes.InitialHeaders),
 	}
 }
 
@@ -332,8 +513,15 @@ func convertRemotePatterns(patterns []ImageRemotePattern) []ManifestImagePat {
 	}
 
 	out := make([]ManifestImagePat, len(patterns))
-	for i, pattern := range patterns {
-		out[i] = ManifestImagePat(pattern)
+	for i := range patterns {
+		pattern := &patterns[i]
+		out[i] = ManifestImagePat{
+			Protocol: pattern.Protocol,
+			Hostname: pattern.Hostname,
+			Port:     pattern.portJSON(),
+			Pathname: pattern.Pathname,
+			Search:   pattern.searchJSON(),
+		}
 	}
 
 	return out

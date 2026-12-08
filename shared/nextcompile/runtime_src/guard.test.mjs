@@ -3,7 +3,7 @@
 // Uses Node's built-in test runner + Web Crypto (global in Node 18+), matching
 // the Workers runtime the guard actually runs in.
 
-import { beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
@@ -16,6 +16,8 @@ import {
   rateLimitSubject,
   requestRoutes,
   readCookie,
+  cookieOccurrences,
+  expireCookieEverywhere,
   clientIP,
   timingSafeEqual,
   signSessionCookie,
@@ -24,7 +26,9 @@ import {
   resetRateLimitState,
   rateLimitStateSize,
   runGuard,
+  withBasePath,
 } from "./guard.mjs";
+import { parseCookieHeader } from "./context.mjs";
 
 // @cloudflare/workers-types declares `process` as any, so read the real
 // Node process.env through a typed view.
@@ -102,6 +106,8 @@ void test("requestRoutes: raw, decoded, Next data and image targets", () => {
   assert.ok(!flat("https://x/_next/image?url=//cdn/admin/a.png").includes("/admin/a.png"));
   assert.equal(requestRoutes(new URL("https://x/%E0")).malformed, true);
   assert.equal(requestRoutes(new URL("https://x/ok")).malformed, false);
+  // An image target with a bad escape inside the url parameter is malformed too.
+  assert.equal(requestRoutes(new URL("https://x/_next/image?url=%2Fadmin%2F%25E0.png&w=64")).malformed, true);
 });
 
 // --- IP parsing ----------------------------------------------------------------
@@ -308,7 +314,7 @@ void test("readCookie", () => {
   assert.equal(readCookie("a=1;session=x", "session"), "x");
   assert.equal(readCookie("", "session"), "");
   assert.equal(readCookie("other=1", "session"), "");
-  assert.equal(readCookie("session", "session"), "");
+  assert.equal(readCookie("session", "session"), "true", "a bare name, as the app reads it");
 });
 
 void test("timingSafeEqual", () => {
@@ -366,6 +372,25 @@ void test("verify rejects malformed / empty", async () => {
   assert.ok(!(await verifySessionCookie(".sigonly", "s")));
   assert.ok(!(await verifySessionCookie("a.b", "")));
   assert.ok(!(await verifySessionCookie("a.b", undefined)));
+});
+
+/**
+ * Sign an arbitrary payload string the way signSessionCookie signs its JSON.
+ * @param {string} payload
+ * @param {string} secret
+ */
+async function signRaw(payload, secret) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(payload)));
+  const b64 = btoa(String.fromCharCode(...sig)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${payload}.${b64}`;
+}
+
+void test("verify rejects a correctly signed payload that is not base64url JSON", async () => {
+  for (const payload of [btoa("not json").replace(/=+$/, ""), "!!!"]) {
+    assert.ok(!(await verifySessionCookie(await signRaw(payload, "s3cret"), "s3cret")), payload);
+  }
 });
 
 void test("verify fails closed when the secret is not a string", async () => {
@@ -669,6 +694,12 @@ void test("runGuard: KV binding missing or not a KV namespace → 503", async ()
   assert.equal((await runGuard(req("/"), { RATE_LIMIT: { get: () => null } }, null, baseCfg))?.status, 503);
 });
 
+void test("runGuard: a rate limit with neither binding nor kvBinding fails closed", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [], rateLimit: { requestsPerMinute: 1, paths: ["/*"] } };
+  assert.equal((await runGuard(req("/"), { RATE_LIMIT: new Map() }, null, cfg))?.status, 503);
+});
+
 void test("runGuard: a non-positive requestsPerMinute fails closed", async () => {
   for (const rpm of [0, -1, 1.5, Number.NaN]) {
     /** @type {ProtectionConfig} */
@@ -777,9 +808,351 @@ void test("runGuard: malformed percent-encoding is never public", async () => {
   /** @type {ProtectionConfig} */
   const cfg = { publicPaths: ["/*"], deny: ["1.2.3.4"] };
   const out = await runGuard(req("/%E0%A4%A", { "cf-connecting-ip": "1.2.3.4" }), {}, null, cfg);
-  assert.equal(out?.status, 403);
+  assert.equal(out?.status, 400);
+});
+
+// The guard decodes the whole path; when that threw it judged only the raw
+// spelling, so "/%61dmin/x/%zz" matched no "/admin/*" rule while a router
+// decoding segment by segment reached team "admin". Malformed now fails
+// closed (Next answers 400 too), with or without a cookie.
+void test("runGuard: a malformed escape anywhere in the path fails closed, never past an auth rule", async () => {
+  for (const path of ["/%61dmin/x/%zz", "/%61dmin/x%", "/_next/image?url=%2F%2561dmin%2Fx%25zz.png"]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), { AUTH_SECRET: "s" }, null, {
+      publicPaths: ["/_next/*"],
+      auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/admin/*"] },
+    });
+    assert.equal(out?.status, 400, path);
+  }
+});
+
+// Reviewer repro (round 8, K): the guard split on /;\s*/ and trimmed names,
+// the app (Next's RequestCookies) splits on /; */ and keeps them as written,
+// so "nd=FORGED; nd =VALID" and "nd=FORGED;\tnd=VALID" passed the guard on
+// VALID while the app read FORGED. The guard now parses like the app and
+// fails closed on any header naming the session cookie twice.
+void test("readCookie parses like the app and refuses a session cookie named twice in any spelling (bug: guard VALID, app FORGED)", () => {
+  for (const header of ["s=attacker; s=victim", "s=FORGED; s =VALID", "s=FORGED;\ts=VALID", "s=VALID; s=%zz", "s; s=VALID"]) {
+    assert.equal(readCookie(header, "s"), "", header);
+  }
+  assert.equal(readCookie("a=1; s=only", "s"), "only");
+  assert.equal(readCookie("a=1;  s=v%2Fx", "s"), "v/x", "the value decoded as the app decodes it");
+  assert.equal(readCookie("a=1", "s"), "");
+  // What the app reads for a header the guard accepts.
+  assert.equal(readCookie("a=1; s=tok.sig", "s"), parseCookieHeader("a=1; s=tok.sig").get("s"));
+});
+
+// Reviewer repro (round 8 follow-up, 1): the duplicate count lowercased the
+// names, so Spring's "SESSION" on a parent domain next to this app's
+// "session" refused a valid session the app itself reads, and the refusal was
+// a plain login redirect: the user logged in, came back, and was refused again.
+void test("readCookie counts duplicates case-sensitively on trimmed names (bug: SESSION=x; session=VALID refused)", async () => {
+  assert.equal(readCookie("SESSION=x; session=VALID", "session"), "VALID");
+  assert.equal(readCookie("session=VALID; Session=o", "session"), "VALID");
+  assert.equal(readCookie("s=FORGED; S=VALID", "s"), parseCookieHeader("s=FORGED; S=VALID").get("s"));
+  assert.equal(cookieOccurrences("SESSION=x; session=a;\tsession =b; Session", "session"), 2);
+  assert.equal(cookieOccurrences("", "session"), 0);
+
+  const valid = await signSessionCookie({ exp: 9999999999 }, "k");
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [], auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] } };
+  assert.equal(await runGuard(req("/app", { cookie: `SESSION=spring; session=${valid}` }), { AUTH_SECRET: "k" }, null, cfg), null);
+});
+
+void test("runGuard: a refused duplicate session cookie is logged and expired everywhere, so login recovers (bug: silent login loop)", async () => {
+  const valid = await signSessionCookie({ exp: 9999999999 }, "k");
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [], auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] } };
+  const warn = mock.method(console, "warn", () => undefined);
+  const r = new Request("https://app.example.com/a/b", { headers: { cookie: `session=old; session=${valid}`, accept: "text/html" } });
+  const html = await runGuard(r, { AUTH_SECRET: "k" }, null, cfg);
+  const api = await runGuard(req("/x", { cookie: "session=1; session =2" }), { AUTH_SECRET: "k" }, null, cfg);
+  const warned = warn.mock.calls.map((c) => c.arguments);
+  warn.mock.restore();
+  assert.equal(html?.status, 302);
+  assert.equal(html.headers.get("location"), "https://app.example.com/login?next=%2Fa%2Fb");
+  const set = html.headers.getSetCookie();
+  for (const path of ["/", "/a", "/a/", "/a/b", "/a/b/"]) {
+    for (const domain of ["", "; Domain=app.example.com", "; Domain=example.com"]) {
+      const want = `session=; Path=${path}${domain}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure`;
+      assert.ok(set.includes(want), want);
+    }
+  }
+  assert.equal(set.length, 15);
+  assert.equal(api?.status, 401);
+  assert.ok(api.headers.getSetCookie().includes("session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure"));
+  assert.equal(warned.length, 2);
+  const line = String(warned[0]?.[0]);
+  assert.match(line, /"session" sent 2 times/);
+  assert.ok(!line.includes(valid) && !line.includes("old"), "never the values");
+
+  // A plain miss expires nothing and logs nothing.
+  const miss = await runGuard(req("/x", { accept: "text/html" }), { AUTH_SECRET: "k" }, null, cfg);
+  assert.equal(miss?.status, 302);
+  assert.deepEqual(miss.headers.getSetCookie(), []);
+});
+
+void test("expireCookieEverywhere: http, IP and single-label hosts", () => {
+  assert.deepEqual(expireCookieEverywhere(new URL("http://localhost:3000/"), "s"), ["s=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
+  assert.deepEqual(expireCookieEverywhere(new URL("http://10.0.0.1/"), "s"), ["s=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
+  assert.equal(expireCookieEverywhere(new URL("http://[::1]/x"), "s").length, 3);
+  assert.equal(expireCookieEverywhere(new URL("https://h/" + "x/".repeat(20)), "s").length, 17, "path depth capped");
 });
 
 void test("runGuard: null cfg is a no-op", async () => {
   assert.equal(await runGuard(req("/app/x"), {}, null, null), null);
+});
+
+// --- basePath, public-path spelling, login redirect ---------------------------
+
+/** @type {ProtectionConfig} */
+const adminOnly = {
+  publicPaths: ["/_next/*", "/login"],
+  auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/admin/*"] },
+};
+
+void test("runGuard: basePath, a protected app path is guarded behind its basePath", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { ...adminOnly, basePath: "/docs" };
+  for (const path of ["/docs/admin", "/docs/admin/", "/docs/%61dmin/x", "/docs//admin"]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), { AUTH_SECRET: "s" }, null, cfg);
+    assert.equal(out?.status, 401, path);
+  }
+});
+
+void test("runGuard: basePath, rules written with the basePath prefix still apply", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = {
+    ...adminOnly,
+    basePath: "/docs",
+    auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/docs/admin/*"] },
+  };
+  for (const path of ["/docs/admin", "/admin"]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), { AUTH_SECRET: "s" }, null, cfg);
+    assert.equal(out?.status, 401, path);
+  }
+});
+
+void test("runGuard: basePath, a path outside the basePath is judged as the app path it may reach", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { ...adminOnly, basePath: "/docs" };
+  const out = await runGuard(req("/admin", { accept: "application/json" }), { AUTH_SECRET: "s" }, null, cfg);
+  assert.equal(out?.status, 401);
+});
+
+void test("runGuard: basePath, public paths are public under the basePath", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { ...adminOnly, basePath: "/docs", deny: ["0.0.0.0/0"] };
+  for (const path of ["/docs/_next/static/chunks/main.js", "/docs/login", "/docs/_next/image?url=https%3A%2F%2Fcdn.example%2Fa.png&w=64"]) {
+    const out = await runGuard(req(path, { "cf-connecting-ip": "1.2.3.4" }), {}, null, cfg);
+    assert.equal(out, null, path);
+  }
+  for (const path of ["/docs/page", "/docs/_next/image?url=%2Fdocs%2Fpage&w=64"]) {
+    const out = await runGuard(req(path, { "cf-connecting-ip": "1.2.3.4" }), {}, null, cfg);
+    assert.equal(out?.status, 403, path);
+  }
+});
+
+void test("requestRoutes: basePath strips to the app path and adds prefixed forms", () => {
+  const { routes } = requestRoutes(new URL("https://x/docs/_next/data/B/admin.json"), "/docs");
+  const flat = routes.flat();
+  assert.ok(flat.includes("/admin"));
+  assert.ok(flat.includes("/docs/admin"));
+  assert.deepEqual(requestRoutes(new URL("https://x/docs"), "/docs").routes[0], ["/", "/", "/docs"]);
+});
+
+void test("withBasePath adds basePath only when both are set", () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [] };
+  assert.equal(withBasePath(cfg, undefined), cfg);
+  assert.equal(withBasePath(cfg, ""), cfg);
+  assert.equal(withBasePath(null, "/docs"), null);
+  assert.deepEqual(withBasePath(cfg, "/docs"), { publicPaths: [], basePath: "/docs" });
+});
+
+void test("runGuard: basePath, the login redirect stays inside the basePath", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { ...adminOnly, basePath: "/docs" };
+  const out = await runGuard(req("/docs/admin?tab=keys", { accept: "text/html" }), { AUTH_SECRET: "s" }, null, cfg);
+  assert.equal(out?.status, 302);
+  // next is the app path: Next's redirect() and router.push add the basePath
+  // again, so a basePath-prefixed next would land on /docs/docs/admin.
+  assert.equal(out.headers.get("location"), "https://example.com/docs/login?next=%2Fadmin%3Ftab%3Dkeys");
+  /** @type {ProtectionConfig} */
+  const all = {
+    basePath: "/docs",
+    publicPaths: ["/_next/*", "/login"],
+    auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] },
+  };
+  const root = await runGuard(req("/docs", { accept: "text/html" }), { AUTH_SECRET: "s" }, null, all);
+  assert.equal(root?.headers.get("location"), "https://example.com/docs/login?next=%2F");
+});
+
+void test("runGuard: /_next/image can't reach a protected file through any same-origin spelling", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = {
+    publicPaths: ["/_next/*", "/login"],
+    auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/private/*"] },
+  };
+  const env = { AUTH_SECRET: "s3cret" };
+  for (const path of [
+    "/_next/image?url=../private/report.png&w=640&q=75",
+    "/_next/image?url=%5Cprivate%5Creport.png&w=640&q=75",
+    "/_next/image?url=https://example.com/private/report.png&w=640&q=75",
+    "/_next/image?url=https%3A%2F%2Fexample.com%2Fprivate%2F%2572eport.png&w=640&q=75",
+  ]) {
+    const out = await runGuard(req(path), env, null, cfg);
+    assert.equal(out?.status, 401, path);
+  }
+  // No url, or one no URL parser accepts: nothing of the app is read.
+  assert.equal(await runGuard(req("/_next/image?w=64&q=75"), env, null, cfg), null);
+  assert.equal(await runGuard(req("/_next/image?url=http%3A%2F%2F%5B&w=64&q=75"), env, null, cfg), null);
+  // Another host's /private is not this app's file.
+  assert.equal(await runGuard(req("/_next/image?url=https://cdn.example/private/x.png&w=64&q=75"), env, null, cfg), null);
+});
+
+void test("runGuard: an un-normalised spelling never makes a route public", async () => {
+  // "/_next/..%2Fadmin" matches "/_next/*" as raw text but decodes to /admin.
+  for (const path of ["/_next/..%2Fadmin", "/_next/%2E%2E/admin", "/login/..%2Fadmin"]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), { AUTH_SECRET: "s" }, null, adminOnly);
+    assert.equal(out?.status, 401, path);
+  }
+});
+
+void test("runGuard: login redirect keeps the query and never yields a scheme-relative next", async () => {
+  const env = { AUTH_SECRET: "s3cret" };
+  const withQuery = await runGuard(req("/admin/users?page=2", { accept: "text/html" }), env, null, adminOnly);
+  assert.equal(withQuery?.headers.get("location"), "https://example.com/login?next=%2Fadmin%2Fusers%3Fpage%3D2");
+
+  /** @type {ProtectionConfig} */
+  const all = {
+    publicPaths: ["/login"],
+    auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] },
+  };
+  /** @type {[string, string][]} */
+  const cases = [
+    ["//evil.com/admin", "/evil.com/admin"],
+    ["///evil.com/admin", "/evil.com/admin"],
+    ["/\\evil.com/admin", "/evil.com/admin"],
+  ];
+  for (const [path, next] of cases) {
+    const out = await runGuard(req(path, { accept: "text/html" }), env, null, all);
+    const loc = new URL(out?.headers.get("location") ?? "");
+    assert.equal(loc.origin, "https://example.com", path);
+    assert.equal(loc.searchParams.get("next"), next, path);
+  }
+});
+
+// --- i18n locale prefix -------------------------------------------------------
+//
+// Next serves "/fr/admin" as page "/admin" (case-insensitively: "/FR/admin"
+// too) and its props at /_next/data/<id>/fr/admin.json. Checked against a real
+// Next 16.4.6 Pages app with i18n { locales: ["en","fr"], defaultLocale: "en" }:
+// /admin, /fr/admin, /FR/admin, /En/admin and /en/admin/settings all render
+// the admin page with 200.
+
+/** @type {ProtectionConfig} */
+const i18nAdmin = {
+  publicPaths: ["/_next/*", "/login"],
+  auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/admin", "/admin/*"] },
+};
+const i18nManifest = { locales: ["en", "fr"], defaultLocale: "en" };
+
+void test("runGuard: i18n, a locale-prefixed path is judged as the page it renders (bug: /fr/admin got past an /admin rule)", async () => {
+  const cfg = withBasePath(i18nAdmin, "", i18nManifest);
+  const env = { AUTH_SECRET: "s" };
+  for (const path of [
+    "/admin",
+    "/fr/admin",
+    "/en/admin",
+    "/FR/admin",
+    "/en/admin/settings",
+    "/fr/admin/",
+    "/%66r/admin",
+    "/_next/data/BID/fr/admin.json",
+    "/_next/data/BID/en/admin/settings.json",
+    "/_next/data/BID/admin.json",
+    "/_next/image?url=%2Ffr%2Fadmin%2Freport.png&w=64&q=75",
+  ]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), env, null, cfg);
+    assert.equal(out?.status, 401, path);
+  }
+  // A first segment that is not a locale is left alone.
+  for (const path of ["/francais/admin", "/fr", "/fr/blog", "/_next/data/BID/fr.json"]) {
+    assert.equal(await runGuard(req(path, { accept: "application/json" }), env, null, cfg), null, path);
+  }
+});
+
+void test("runGuard: i18n under a basePath strips the basePath, then the locale", async () => {
+  const cfg = withBasePath(i18nAdmin, "/docs", i18nManifest);
+  for (const path of ["/docs/fr/admin", "/docs/_next/data/BID/fr/admin.json", "/docs/en/admin/settings"]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), { AUTH_SECRET: "s" }, null, cfg);
+    assert.equal(out?.status, 401, path);
+  }
+  const html = await runGuard(req("/docs/fr/admin?x=1", { accept: "text/html" }), { AUTH_SECRET: "s" }, null, cfg);
+  assert.equal(html?.headers.get("location"), "https://example.com/docs/login?next=%2Ffr%2Fadmin%3Fx%3D1");
+});
+
+void test("runGuard: i18n, domain locales are stripped too", async () => {
+  const cfg = withBasePath(i18nAdmin, "", {
+    locales: ["en"],
+    defaultLocale: "en",
+    domains: [{ domain: "example.nl", defaultLocale: "nl-NL", locales: ["nl-BE"] }],
+  });
+  for (const path of ["/nl-nl/admin", "/nl-BE/admin/x"]) {
+    const out = await runGuard(req(path, { accept: "application/json" }), { AUTH_SECRET: "s" }, null, cfg);
+    assert.equal(out?.status, 401, path);
+  }
+});
+
+void test("runGuard: i18n, a locale path's rule never makes the page path public", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { ...withBasePath(i18nAdmin, "", i18nManifest), publicPaths: ["/fr/*"] };
+  const out = await runGuard(req("/fr/admin", { accept: "application/json" }), { AUTH_SECRET: "s" }, null, cfg);
+  assert.equal(out?.status, 401);
+});
+
+void test("runGuard: i18n, rate-limit paths apply to the locale-prefixed page (bug: /fr/login was never limited)", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = withBasePath(
+    { publicPaths: [], rateLimit: { kvBinding: "RATE_LIMIT", requestsPerMinute: 1, paths: ["/login"] } },
+    "",
+    i18nManifest,
+  );
+  const env = { RATE_LIMIT: fakeKV() };
+  const h = { "cf-connecting-ip": "9.9.9.9" };
+  assert.equal(await runGuard(req("/fr/login", h), env, null, cfg, 0), null);
+  const second = await runGuard(req("/en/login", h), env, null, cfg, 0);
+  assert.equal(second?.status, 429);
+});
+
+void test("requestRoutes: a locale path adds the page path as its own route", () => {
+  const { routes } = requestRoutes(new URL("https://x/fr/admin"), "", ["fr"]);
+  assert.deepEqual(routes, [
+    ["/fr/admin", "/fr/admin", "/fr/admin/"],
+    ["/admin", "/admin", "/admin/"],
+  ]);
+  assert.deepEqual(requestRoutes(new URL("https://x/fr/admin"), "").routes.length, 1);
+});
+
+void test("withBasePath adds i18n locales, lower-cased, with domain locales", () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [] };
+  assert.equal(withBasePath(cfg, "", null), cfg);
+  assert.equal(withBasePath(cfg, "", { locales: [] }), cfg);
+  assert.deepEqual(withBasePath(cfg, "", { locales: ["en-US", "fr"], defaultLocale: "en-US", domains: [{ locales: ["nl"], defaultLocale: "de" }] }), {
+    publicPaths: [],
+    locales: ["en-us", "fr", "nl", "de"],
+  });
+  assert.deepEqual(withBasePath(cfg, "/docs", { locales: ["fr"] }), { publicPaths: [], basePath: "/docs", locales: ["fr"] });
+});
+
+void test("withBasePath takes locales from the default locale and from domains without a locales list", () => {
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [] };
+  const out = withBasePath(cfg, "", {
+    defaultLocale: "EN",
+    domains: [{ domain: "example.fr", defaultLocale: "fr" }, { domain: "example.de", defaultLocale: "de", locales: ["de-AT", ""] }],
+  });
+  assert.deepEqual(out, { publicPaths: [], locales: ["en", "fr", "de-at", "de"] });
+  assert.equal(withBasePath(cfg, "", { defaultLocale: "" }), cfg);
 });

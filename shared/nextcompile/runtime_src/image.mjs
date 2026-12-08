@@ -31,12 +31,38 @@
 
 import { serveStaticFromR2, serveRootPublicFromR2 } from "./serve.mjs";
 
+// The edge cache TTL when the manifest has no images.minimumCacheTTL (it
+// comes from the build's resolved config, which always has one).
 const DEFAULT_CACHE_TTL = 60 * 60 * 24; // 24h
 // Next's defaults: images.maximumRedirects and images.maximumResponseBody.
 const MAX_REDIRECTS = 3;
 const MAX_UPSTREAM_BYTES = 50_000_000;
-// Next's default images.contentSecurityPolicy.
+// Next's images.deviceSizes / imageSizes / qualities defaults
+// (next/dist/shared/lib/image-config.js). Every allowed (w, q) pair is one
+// billed Cloudflare transform and one cache entry per image and format, so
+// only these, or the app's own lists, are accepted. Next 16 dropped 16 from
+// imageSizes and limited qualities to [75]; before 16, qualities was
+// undefined, which allows any 1-100.
+const DEFAULT_DEVICE_SIZES = [640, 750, 828, 1080, 1200, 1920, 2048, 3840];
+const DEFAULT_IMAGE_SIZES = [32, 48, 64, 96, 128, 256, 384];
+const DEFAULT_IMAGE_SIZES_BEFORE_16 = [16, 32, 48, 64, 96, 128, 256, 384];
+const DEFAULT_QUALITIES = [75];
+// Next's limit on the length of ?url=.
+const MAX_URL_PARAM_LENGTH = 3072;
+// Next adds these to an app's own localPatterns: static imports are always
+// allowed (next/dist/server/config.js).
+/** @type {LocalPattern[]} */
+const STATIC_IMPORT_LOCAL_PATTERNS = [
+  { pathname: "/_next/static/media/**", search: "" },
+  { pathname: "/_next/static/immutable/media/**", search: "" },
+];
+// Next 16's default when an app declares no localPatterns: any local path,
+// but no query string.
+/** @type {LocalPattern[]} */
+const DEFAULT_LOCAL_PATTERNS = [{ pathname: "**", search: "" }];
+// Next's default images.contentSecurityPolicy and contentDispositionType.
 const IMAGE_CSP = "script-src 'none'; frame-src 'none'; sandbox;";
+const IMAGE_DISPOSITION = "attachment";
 
 // Output formats accepted from ?fm= and negotiated from Accept: short name →
 // MIME type. Limited to what both Cloudflare paths can produce.
@@ -63,14 +89,48 @@ const PASSTHROUGH_HEADERS = ["cache-control", "content-length", "etag", "last-mo
  */
 
 /**
+ * next.config images.localPatterns entry, as the manifest carries it. An
+ * absent search allows any query string; "" allows none.
+ * @typedef {object} LocalPattern
+ * @property {string} [pathname]
+ * @property {string} [search]
+ */
+
+/**
  * @typedef {object} ImagesConfig
  * @property {RemotePattern[]} [remotePatterns]
+ * @property {LocalPattern[]} [localPatterns]  absent: Next's version default
  * @property {string[]} [domains]
  * @property {string[]} [formats]
  * @property {boolean} [unoptimized]
+ * @property {number[]} [deviceSizes]  allowed ?w= values, with imageSizes
+ * @property {number[]} [imageSizes]
+ * @property {number[]} [qualities]    allowed ?q= values
+ * @property {boolean} [dangerouslyAllowSVG]  serve SVG sources as is
+ * @property {string} [contentSecurityPolicy]
+ * @property {string} [contentDispositionType]  "attachment" or "inline"
+ * @property {number} [minimumCacheTTL]  seconds
+ * @property {number} [maximumRedirects]
+ * @property {number} [maximumResponseBody]  bytes
  */
 
-/** @typedef {import("./serve.mjs").AssetManifest & { images?: ImagesConfig }} ImageManifest */
+/**
+ * The images limits in force: the app's next.config values, Next's defaults
+ * for the rest.
+ * @typedef {object} ImageLimits
+ * @property {number} maxRedirects
+ * @property {number} maxBytes
+ * @property {number} ttl
+ * @property {string} csp
+ * @property {string} disposition
+ * @property {boolean} allowSVG
+ */
+
+/**
+ * The manifest fields the handler reads. nextVersion picks Next's defaults
+ * (they changed in Next 16); unknown means the latest.
+ * @typedef {import("./serve.mjs").AssetManifest & { images?: ImagesConfig, nextVersion?: string, basePath?: string }} ImageManifest
+ */
 /** @typedef {import("./serve.mjs").AssetEnv & { IMAGES?: unknown }} ImageEnv */
 
 /**
@@ -97,6 +157,16 @@ const PASSTHROUGH_HEADERS = ["cache-control", "content-length", "etag", "last-mo
  * @property {boolean} sameOrigin
  * @property {ImageEnv} env
  * @property {ImageManifest} manifest
+ * @property {ImageLimits} limits
+ * @property {InternalFetch | undefined} [loadLocal]
+ * @property {boolean} [publicViaApp]
+ */
+
+/**
+ * Answers a same-origin image URL by running the app itself (its router,
+ * middleware, route handlers), the way Next's fetchInternalImage hands a
+ * local `url` to its own request handler instead of the network.
+ * @typedef {(url: URL) => Promise<Response>} InternalFetch
  */
 
 /**
@@ -121,14 +191,35 @@ class ImageError extends Error {
 }
 
 /**
+ * What an engine lets the optimizer ask it. Every hook is optional: without
+ * it the optimizer behaves as it always has.
+ * @typedef {object} ImageHooks
+ * @property {(target: URL) => Promise<URL | null>} [authorizeLocal]  for a
+ *   same-origin source: the URL to load it from (the same one, or where the
+ *   app's middleware rewrote it), or null when the app refuses it (legacy
+ *   engine: dispatcher.mjs authorizeLocalImage).
+ * @property {InternalFetch} [loadLocal]  how to load a same-origin image that
+ *   is not a build asset (/_next/static) or public/ file on R2: through the
+ *   app's own router, never a network request to its origin (nextserver
+ *   engine). Without it such an image is fetched over the network.
+ * @property {boolean} [publicViaApp]  with loadLocal: public/ files go
+ *   through the app's router too (nextserver engine, when middleware / proxy
+ *   or next.config headers / redirects / rewrites run ahead of Next's
+ *   filesystem phase), so a middleware denial or rewrite of a public image
+ *   applies to /_next/image as it does in Next. /_next/static stays on R2:
+ *   the engine serves it from R2 ahead of the router for every request.
+ */
+
+/**
  * @param {Request} request
  * @param {ImageEnv} env
  * @param {ImageManifest} manifest
+ * @param {ImageHooks} [hooks]
  * @returns {Promise<Response>}
  */
-export async function handleImageRequest(request, env, manifest) {
+export async function handleImageRequest(request, env, manifest, hooks = {}) {
   try {
-    return await handle(request, env, manifest);
+    return await handle(request, env, manifest, hooks);
   } catch (err) {
     if (err instanceof ImageError) return textError(err.status, err.message);
     throw err;
@@ -139,17 +230,19 @@ export async function handleImageRequest(request, env, manifest) {
  * @param {Request} request
  * @param {ImageEnv} env
  * @param {ImageManifest} manifest
+ * @param {ImageHooks} hooks
  * @returns {Promise<Response>}
  */
-async function handle(request, env, manifest) {
+async function handle(request, env, manifest, hooks) {
   const url = new URL(request.url);
   const src = url.searchParams.get("url");
   if (!src) {
     return textError(400, "missing ?url= parameter");
   }
 
-  const width = parseIntOrDefault(url.searchParams.get("w"), 0);
-  const quality = clamp(parseIntOrDefault(url.searchParams.get("q"), 75), 1, 100);
+  const size = validateSize(url.searchParams, manifest.images, nextMajor(manifest.nextVersion));
+  if (typeof size === "string") return textError(400, size);
+  const { width, quality } = size;
   const fm = url.searchParams.get("fm");
   if (fm && !OUTPUT_FORMATS.has(fm)) {
     return textError(400, "unsupported ?fm= format");
@@ -159,25 +252,48 @@ async function handle(request, env, manifest) {
   // source format, never an image it can't decode).
   const format = fm ?? negotiateFormat(manifest.images?.formats, request.headers.get("accept"));
 
-  // Resolve FIRST, then classify by the RESOLVED URL — never by the raw
-  // string. Protocol-relative ("//evil.com"), leading-whitespace
-  // ("%20https://evil.com"), "http:evil.com", and relative inputs all collapse
-  // to a concrete origin here, so none can slip past the allowlist the way the
-  // old /^https?:\/\// regex gate let them (that was an open-SSRF hole).
-  let resolvedURL;
-  try {
-    resolvedURL = new URL(src, url);
-  } catch {
-    return textError(400, "invalid ?url= parameter");
+  // Classify the way Next's validateParams does, then judge the RESOLVED URL,
+  // never the raw string: a local image is a "/path" (not "//host"), anything
+  // else must be an absolute http(s) URL that a remotePatterns entry allows,
+  // even on the app's own host. "../x", "x" and "\x" are refused, so no
+  // spelling reaches an R2 file the guard did not see (resolveImageSource).
+  const source = resolveImageSource(src, url);
+  if ("error" in source) return textError(400, source.error);
+  let resolvedURL = source.url;
+  if (source.local && !localPatternAllowed(resolvedURL, manifest)) {
+    return textError(400, '"url" parameter is not allowed');
   }
 
   const sameOrigin = checkTarget(resolvedURL, url);
-  if (!sameOrigin && !passesRemotePatternCheck(resolvedURL, manifest)) {
+  if (!source.local && !passesRemotePatternCheck(resolvedURL, manifest)) {
     return textError(403, "url does not match any remotePatterns / domains entry in next.config");
   }
 
+  // The transform's identity: the resolved source and the validated
+  // parameters, never the raw query, so unknown parameters ("&r=1") can't
+  // mint new transforms or cache entries.
+  const identity = { src: resolvedURL.href, width, quality };
+  // Next fetches a same-origin source through the app's router, middleware
+  // included; an engine that does not dispatch it that way says here whether
+  // the app serves it. Before any transform or cached copy is served.
+  if (sameOrigin && hooks.authorizeLocal) {
+    const allowed = await hooks.authorizeLocal(resolvedURL);
+    // Next's answer when what its router returned is not an image.
+    if (allowed?.origin !== url.origin) return textError(400, "The requested resource isn't a valid image.");
+    resolvedURL = /** @type {URL} */ (allowed);
+  }
+
   /** @type {LoadArgs} */
-  const loadArgs = { resolvedURL, appURL: url, sameOrigin, env, manifest };
+  const loadArgs = {
+    resolvedURL,
+    appURL: url,
+    sameOrigin,
+    env,
+    manifest,
+    limits: imageLimits(manifest.images),
+    loadLocal: hooks.loadLocal,
+    publicViaApp: hooks.publicViaApp === true,
+  };
   /** @type {TransformOpts} */
   const opts = { width, quality, format, varyAccept: !fm };
 
@@ -189,8 +305,116 @@ async function handle(request, env, manifest) {
   }
   const wasm = wasmTransform();
   return wasm
-    ? transformWithWasmAndCache(wasm, request, loadArgs, opts)
+    ? transformWithWasmAndCache(wasm, request, loadArgs, opts, identity)
     : passthroughFetch(loadArgs, opts);
+}
+
+/**
+ * The limits next.config sets, with Next's default for each one it leaves
+ * out. A value of the wrong type counts as left out.
+ * @param {ImagesConfig | undefined} images
+ * @returns {ImageLimits}
+ */
+function imageLimits(images) {
+  /**
+   * @param {unknown} v
+   * @param {number} fallback
+   * @returns {number}
+   */
+  const count = (v, fallback) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : fallback);
+  /**
+   * @param {unknown} v
+   * @param {string} fallback
+   * @returns {string}
+   */
+  const text = (v, fallback) => (typeof v === "string" && v !== "" ? v : fallback);
+  return {
+    maxRedirects: count(images?.maximumRedirects, MAX_REDIRECTS),
+    maxBytes: count(images?.maximumResponseBody, MAX_UPSTREAM_BYTES),
+    ttl: count(images?.minimumCacheTTL, DEFAULT_CACHE_TTL),
+    csp: text(images?.contentSecurityPolicy, IMAGE_CSP),
+    disposition: text(images?.contentDispositionType, IMAGE_DISPOSITION),
+    allowSVG: images?.dangerouslyAllowSVG === true,
+  };
+}
+
+/**
+ * Resolve ?url= the way Next's image optimizer classifies it (validateParams):
+ * a local image is a path starting with one "/"; anything else must parse as
+ * an absolute URL on its own. Protocol-relative ("//host"), relative
+ * ("../x", "x") and backslash ("\\x", "/\\host", which the URL parser reads
+ * as "//host") forms are refused, so the only local targets are the ones the
+ * guard routes (guard.mjs requestRoutes uses this same function). A local
+ * target that is the optimizer itself is refused: it would fetch itself.
+ *
+ * @param {string} src the raw ?url= value
+ * @param {URL} appURL the /_next/image request URL
+ * @returns {{ url: URL, local: boolean } | { error: string }}
+ */
+export function resolveImageSource(src, appURL) {
+  if (src.length > MAX_URL_PARAM_LENGTH) return { error: '"url" parameter is too long' };
+  if (src.startsWith("//")) return { error: '"url" parameter cannot be a protocol-relative URL (//)' };
+  if (src.startsWith("/")) {
+    if (src.startsWith("/\\")) return { error: '"url" parameter is invalid' };
+    let local;
+    try {
+      local = new URL(src, appURL.origin);
+    } catch {
+      return { error: '"url" parameter is invalid' };
+    }
+    if (local.origin !== appURL.origin) return { error: '"url" parameter is invalid' };
+    let decoded;
+    try {
+      decoded = decodeURIComponent(local.pathname);
+    } catch {
+      return { error: '"url" parameter is invalid' };
+    }
+    if (/\/_next\/image($|\/)/.test(decoded)) return { error: '"url" parameter cannot be recursive' };
+    return { url: local, local: true };
+  }
+  let remote;
+  try {
+    remote = new URL(src);
+  } catch {
+    return { error: '"url" parameter is invalid' };
+  }
+  if (remote.protocol !== "http:" && remote.protocol !== "https:") return { error: '"url" parameter is invalid' };
+  return { url: remote, local: false };
+}
+
+/**
+ * The major version of manifest.nextVersion: an installed version
+ * ("16.0.10", "v15.4.0-canary.1") or a package.json range ("^15.3.0",
+ * "~16.1.0", ">=15.2.0 <17"), read as its lowest concrete version. 0 when
+ * unknown ("latest", "workspace:*", "<16", absent): that selects the looser
+ * pre-16 defaults, because a 400 for an image the app's own Next would serve
+ * breaks the page, while the wider set is still a fixed, finite one.
+ * @param {string | undefined} version
+ * @returns {number}
+ */
+function nextMajor(version) {
+  const m = /^\s*(?:[=^~]|>=?)?\s*v?(\d+)(?:[.\s]|$)/.exec(version ?? "");
+  return m?.[1] ? Number(m[1]) : 0;
+}
+
+/**
+ * Next's hasLocalMatch over the localPatterns in effect: the app's own list
+ * plus the static-import patterns Next adds, or Next 16's default (any path,
+ * no query string). Before Next 16 an app without localPatterns allows every
+ * local image.
+ * @param {URL} local
+ * @param {ImageManifest} manifest
+ * @returns {boolean}
+ */
+function localPatternAllowed(local, manifest) {
+  const own = manifest.images?.localPatterns;
+  let patterns;
+  if (Array.isArray(own)) patterns = [...own, ...STATIC_IMPORT_LOCAL_PATTERNS];
+  else if (nextMajor(manifest.nextVersion) >= 16) patterns = DEFAULT_LOCAL_PATTERNS;
+  else return true;
+  return patterns.some(
+    (p) => (p.search === undefined || p.search === local.search) && globToRegExp(p.pathname ?? "**", true).test(local.pathname),
+  );
 }
 
 /**
@@ -438,27 +662,36 @@ export function negotiateFormat(formats, accept) {
 }
 
 /**
- * Load the source image: from R2 for same-origin paths, otherwise with
- * fetch(), following redirects by hand so every hop is checked again.
+ * Load the source image: from R2 for a same-origin build asset or public
+ * file; any other same-origin image (a route handler such as /api/avatar)
+ * from the app itself through args.loadLocal, never a network request
+ * to the Worker's own origin; otherwise with fetch(), following redirects by
+ * hand so every hop is checked again.
  * @param {LoadArgs} args
  * @param {RequestInitCfProperties} cfOpts
  * @returns {Promise<Response>}
  */
 async function loadUpstreamImage(args, cfOpts) {
-  if (args.sameOrigin && args.env.ASSETS) {
-    const pathname = args.resolvedURL.pathname;
-    const fromStatic = await serveStaticFromR2(args.env, pathname, args.manifest);
+  const pathname = args.sameOrigin ? appPathUnder(args.resolvedURL.pathname, args.manifest.basePath ?? "") : null;
+  if (pathname !== null && args.env.ASSETS) {
+    const fromStatic = await serveStaticFromR2(args.env, pathname);
     if (fromStatic) return fromStatic;
-    const fromPublic = await serveRootPublicFromR2(args.env, pathname, args.manifest);
-    if (fromPublic) return fromPublic;
+    // A public file goes through the app's router when something there runs
+    // ahead of Next's filesystem phase (middleware, a rewrite), as Next's
+    // fetchInternalImage does.
+    if (!(args.publicViaApp && args.loadLocal)) {
+      const fromPublic = await serveRootPublicFromR2(args.env, pathname, args.manifest);
+      if (fromPublic) return fromPublic;
+    }
   }
+  if (args.sameOrigin && args.loadLocal) return await args.loadLocal(args.resolvedURL);
   let target = args.resolvedURL;
   for (let hop = 0; ; hop++) {
     const res = await fetch(target.toString(), { cf: cfOpts, redirect: "manual" });
     const location = res.headers.get("location");
     if (!isRedirect(res.status) || !location) return res;
     await res.body?.cancel();
-    if (hop >= MAX_REDIRECTS) {
+    if (hop >= args.limits.maxRedirects) {
       throw new ImageError(508, "upstream image redirected too many times");
     }
     let next;
@@ -472,6 +705,22 @@ async function loadUpstreamImage(args, cfOpts) {
     checkTarget(next, args.appURL);
     target = next;
   }
+}
+
+/**
+ * The app path of a same-origin URL path under next.config basePath, which
+ * is how R2 keys the file ("/docs/_next/static/media/x.png" is
+ * "_next/static/media/x.png", "/docs/logo.png" is public "logo.png"). A path
+ * outside the basePath is not one of the app's files (Next answers it 404):
+ * null.
+ * @param {string} pathname
+ * @param {string} basePath  "" when the app has none.
+ * @returns {string | null}
+ */
+function appPathUnder(pathname, basePath) {
+  if (!basePath) return pathname;
+  if (pathname.startsWith(basePath + "/")) return pathname.slice(basePath.length);
+  return null;
 }
 
 /**
@@ -497,16 +746,23 @@ function isRedirect(status) {
  * generic (octet-stream) Content-Type is decided by the file's magic bytes,
  * the way Next decides.
  * @param {Response} upstream
+ * @param {ImageLimits} limits
  * @returns {Promise<Upstream>}
  */
-async function acceptUpstream(upstream) {
+async function acceptUpstream(upstream, limits) {
   if (!upstream.ok) {
     await upstream.body?.cancel();
     const status = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502;
     throw new ImageError(status, `upstream image fetch failed: ${String(upstream.status)}`);
   }
   if (!upstream.body) throw new ImageError(502, "upstream image has no body");
-  let body = upstream.body;
+  // Every path (passthrough, Images binding, Wasm) streams through this cap,
+  // so none reads more than maximumResponseBody from the upstream.
+  if (Number(upstream.headers.get("content-length") ?? 0) > limits.maxBytes) {
+    await upstream.body.cancel();
+    throw new ImageError(502, "upstream image is too large");
+  }
+  let body = capStream(upstream.body, limits.maxBytes);
   let type = (upstream.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   if (type === "" || type === "application/octet-stream" || type === "binary/octet-stream") {
     const peeked = await peek(body, 16);
@@ -517,7 +773,7 @@ async function acceptUpstream(upstream) {
     await body.cancel();
     throw new ImageError(400, "the requested resource isn't a valid image");
   }
-  if (type.startsWith("image/svg")) {
+  if (type.startsWith("image/svg") && !limits.allowSVG) {
     await body.cancel();
     throw new ImageError(400, "SVG images are not optimized (Next's dangerouslyAllowSVG is off)");
   }
@@ -607,15 +863,31 @@ export function sniffImageType(b) {
  * @param {Headers} headers
  * @param {string} defaultCacheControl
  * @param {boolean} varyAccept
+ * @param {ImageLimits} limits
  * @returns {Headers}
  */
-function secureImageHeaders(headers, defaultCacheControl, varyAccept) {
+function secureImageHeaders(headers, defaultCacheControl, varyAccept, limits) {
   if (!headers.has("cache-control")) headers.set("cache-control", defaultCacheControl);
   if (varyAccept) headers.append("vary", "accept");
-  headers.set("content-security-policy", IMAGE_CSP);
+  headers.set("content-security-policy", limits.csp);
+  headers.set("content-disposition", limits.disposition);
   headers.set("x-content-type-options", "nosniff");
   headers.delete("set-cookie");
   return headers;
+}
+
+/**
+ * An SVG source with dangerouslyAllowSVG on, answered as is like Next does:
+ * a vector is never resized or re-encoded (a transform would rasterise it).
+ * @param {Upstream} upstream
+ * @param {LoadArgs} loadArgs
+ * @param {boolean} varyAccept
+ * @returns {Response}
+ */
+function svgAsIs(upstream, loadArgs, varyAccept) {
+  const { limits } = loadArgs;
+  const headers = secureImageHeaders(new Headers({ "content-type": upstream.contentType }), `public, max-age=${String(limits.ttl)}`, varyAccept, limits);
+  return new Response(upstream.body, { status: 200, headers });
 }
 
 /**
@@ -628,7 +900,9 @@ function secureImageHeaders(headers, defaultCacheControl, varyAccept) {
  * @returns {Promise<Response>}
  */
 async function transformWithCloudflareImages(images, loadArgs, { width, quality, format, varyAccept }) {
-  const upstream = await acceptUpstream(await loadUpstreamImage(loadArgs, { cacheTtl: DEFAULT_CACHE_TTL }));
+  const { limits } = loadArgs;
+  const upstream = await acceptUpstream(await loadUpstreamImage(loadArgs, { cacheTtl: limits.ttl }), limits);
+  if (upstream.contentType.startsWith("image/svg")) return svgAsIs(upstream, loadArgs, varyAccept);
   // output() takes a MIME type; with no target format, keep the source's
   // when the binding can write it.
   const outFormat = OUTPUT_FORMATS.get(format) ??
@@ -644,7 +918,7 @@ async function transformWithCloudflareImages(images, loadArgs, { width, quality,
     console.error("[nextcompile image] Cloudflare Images transform failed", err);
     throw new ImageError(502, "image transform failed");
   }
-  const headers = secureImageHeaders(new Headers(resp.headers), `public, max-age=${String(DEFAULT_CACHE_TTL)}, immutable`, varyAccept);
+  const headers = secureImageHeaders(new Headers(resp.headers), `public, max-age=${String(limits.ttl)}, immutable`, varyAccept, limits);
   return new Response(resp.body, { status: resp.status, headers });
 }
 
@@ -693,13 +967,18 @@ async function readCapped(body, max) {
  * @param {Request} request
  * @param {LoadArgs} loadArgs
  * @param {TransformOpts} opts
+ * @param {{ src: string, width: number, quality: number }} identity the transform's cache identity
  * @returns {Promise<Response>}
  */
-async function transformWithWasmAndCache(transform, request, loadArgs, { width, quality, format, varyAccept }) {
+async function transformWithWasmAndCache(transform, request, loadArgs, { width, quality, format, varyAccept }, identity) {
   const edgeCache = typeof caches !== "undefined" && request.method === "GET" ? caches.default : null;
-  // The negotiated format is part of the result, so it is part of the key:
-  // the Cache API does not vary on Accept.
-  const keyURL = new URL(request.url);
+  // The key is the transform's identity, not the request's query: unknown
+  // parameters share one entry. The negotiated format is part of the result,
+  // so it is part of the key: the Cache API does not vary on Accept.
+  const keyURL = new URL(loadArgs.appURL.pathname, loadArgs.appURL.origin);
+  keyURL.searchParams.set("url", identity.src);
+  keyURL.searchParams.set("w", String(identity.width));
+  keyURL.searchParams.set("q", String(identity.quality));
   keyURL.searchParams.set("fm", format || "source");
   const cacheKey = new Request(keyURL.toString());
   if (edgeCache) {
@@ -712,8 +991,10 @@ async function transformWithWasmAndCache(transform, request, loadArgs, { width, 
       console.warn("[nextcompile image] edge cache match failed", err);
     }
   }
-  const upstream = await acceptUpstream(await loadUpstreamImage(loadArgs, { cacheTtl: DEFAULT_CACHE_TTL }));
-  const inputBytes = await readCapped(upstream.body, MAX_UPSTREAM_BYTES);
+  const { limits } = loadArgs;
+  const upstream = await acceptUpstream(await loadUpstreamImage(loadArgs, { cacheTtl: limits.ttl }), limits);
+  if (upstream.contentType.startsWith("image/svg")) return svgAsIs(upstream, loadArgs, varyAccept);
+  const inputBytes = await readCapped(upstream.body, limits.maxBytes);
   const { body, contentType } = await transform(inputBytes, {
     width,
     quality,
@@ -723,7 +1004,7 @@ async function transformWithWasmAndCache(transform, request, loadArgs, { width, 
   const headers = secureImageHeaders(new Headers({
     "content-type": contentType,
     "x-nextcompile-image": "wasm",
-  }), `public, max-age=${String(DEFAULT_CACHE_TTL)}, immutable`, varyAccept);
+  }), `public, max-age=${String(limits.ttl)}, immutable`, varyAccept, limits);
   const resp = new Response(body, { status: 200, headers });
   if (edgeCache) {
     try {
@@ -745,8 +1026,9 @@ async function transformWithWasmAndCache(transform, request, loadArgs, { width, 
  * @returns {Promise<Response>}
  */
 async function passthroughFetch(loadArgs, { width, quality, format, varyAccept }) {
+  const { limits } = loadArgs;
   /** @type {RequestInitCfProperties} */
-  const cfOpts = { cacheTtl: DEFAULT_CACHE_TTL };
+  const cfOpts = { cacheTtl: limits.ttl };
   const cfFormat = toCfImageFormat(format);
   if (width > 0 || cfFormat) {
     /** @type {RequestInitCfPropertiesImage} */
@@ -755,14 +1037,14 @@ async function passthroughFetch(loadArgs, { width, quality, format, varyAccept }
     if (cfFormat) image.format = cfFormat;
     cfOpts.image = image;
   }
-  const upstream = await acceptUpstream(await loadUpstreamImage(loadArgs, cfOpts));
+  const upstream = await acceptUpstream(await loadUpstreamImage(loadArgs, cfOpts), limits);
   const headers = new Headers({ "content-type": upstream.contentType });
   for (const name of PASSTHROUGH_HEADERS) {
     const v = upstream.response.headers.get(name);
     if (v !== null) headers.set(name, v);
   }
   headers.set("x-nextcompile-image", upstream.response.headers.has("cf-resized") ? "cf-image" : "passthrough");
-  secureImageHeaders(headers, `public, max-age=${String(DEFAULT_CACHE_TTL)}`, varyAccept);
+  secureImageHeaders(headers, `public, max-age=${String(limits.ttl)}`, varyAccept, limits);
   return new Response(upstream.body, { status: upstream.response.status, headers });
 }
 
@@ -793,24 +1075,83 @@ function isImagesBinding(v) {
 }
 
 /**
- * @param {string | null} s
- * @param {number} d
- * @returns {number}
+ * The non-empty list, or the default.
+ * @param {number[] | undefined} list
+ * @param {number[]} fallback
+ * @returns {number[]}
  */
-function parseIntOrDefault(s, d) {
-  if (!s) return d;
-  const n = parseInt(s, 10);
-  return Number.isFinite(n) ? n : d;
+function listOr(list, fallback) {
+  return Array.isArray(list) && list.length > 0 ? list : fallback;
 }
 
 /**
- * @param {number} n
- * @param {number} lo
- * @param {number} hi
- * @returns {number}
+ * Read ?w= and ?q= the way Next's image optimizer validates them
+ * (validateParams): digits only, w in deviceSizes + imageSizes, q in 1..100
+ * and in qualities, neither repeated. Anything else is a 400, so a client
+ * can't mint unbounded transforms of one image.
+ *
+ * Unlike Next, an absent ?w= means "no resize" and an absent ?q= means 75
+ * (or the first allowed quality): next/image always sends both, and older
+ * NextDeploy callers sent neither. Neither widens the set of outputs.
+ *
+ * Defaults follow the app's Next major: before 16, imageSizes includes 16
+ * and an app without qualities accepts any 1-100.
+ *
+ * @param {URLSearchParams} params
+ * @param {ImagesConfig | undefined} images
+ * @param {number} major the app's Next major version (0: unknown, the looser pre-16 rules)
+ * @returns {{ width: number, quality: number } | string} the values, or the error message
  */
-function clamp(n, lo, hi) {
-  return Math.max(lo, Math.min(hi, n));
+function validateSize(params, images, major) {
+  const ws = params.getAll("w");
+  const qs = params.getAll("q");
+  if (ws.length > 1) return '"w" parameter (width) cannot be an array';
+  if (qs.length > 1) return '"q" parameter (quality) cannot be an array';
+  const before16 = major < 16;
+  const sizes = [
+    ...listOr(images?.deviceSizes, DEFAULT_DEVICE_SIZES),
+    ...listOr(images?.imageSizes, before16 ? DEFAULT_IMAGE_SIZES_BEFORE_16 : DEFAULT_IMAGE_SIZES),
+  ];
+  // null: any quality 1-100 (Next before 16 without images.qualities).
+  const qualities = Array.isArray(images?.qualities) && images.qualities.length > 0 ? images.qualities : before16 ? null : DEFAULT_QUALITIES;
+
+  let width = 0;
+  const w = ws[0];
+  if (w !== undefined) {
+    if (!/^[0-9]+$/.test(w) || Number(w) <= 0) return '"w" parameter (width) must be an integer greater than 0';
+    width = Number(w);
+    if (!sizes.includes(width)) return `"w" parameter (width) of ${String(width)} is not allowed`;
+  }
+
+  let quality = !qualities || qualities.includes(75) ? 75 : (qualities[0] ?? 75);
+  const q = qs[0];
+  if (q !== undefined) {
+    quality = /^[0-9]+$/.test(q) ? Number(q) : NaN;
+    if (!(quality >= 1 && quality <= 100)) return '"q" parameter (quality) must be an integer between 1 and 100';
+    if (qualities && !qualities.includes(quality)) return `"q" parameter (quality) of ${q} is not allowed`;
+  }
+  return { width, quality };
+}
+
+/**
+ * Pass a byte stream through, erroring it (and cancelling the source) once
+ * more than max bytes have gone by. Next's images.maximumResponseBody.
+ * @param {ReadableStream} body a byte stream
+ * @param {number} max
+ * @returns {ReadableStream<Uint8Array>}
+ */
+function capStream(body, max) {
+  let total = 0;
+  return body.pipeThrough(
+    new TransformStream({
+      transform(chunk, controller) {
+        const bytes = byteChunk(chunk);
+        total += bytes.byteLength;
+        if (total > max) controller.error(new ImageError(502, "upstream image is too large"));
+        else controller.enqueue(bytes);
+      },
+    }),
+  );
 }
 
 /**

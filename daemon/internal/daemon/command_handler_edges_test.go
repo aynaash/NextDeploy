@@ -656,15 +656,3 @@ func TestCopyDirConflicts(t *testing.T) {
 		})
 	}
 }
-
-func TestEnsureDirPermissionsLogsFailures(t *testing.T) {
-	captured := captureCommandHandlerLog(t)
-
-	ensureDirPermissions(filepath.Join(t.TempDir(), "missing"))
-
-	for _, want := range []string{"optimized chown failed", "failed to chmod dirs in", "failed to chmod files in"} {
-		if !strings.Contains(captured.String(), want) {
-			t.Errorf("log missing %q:\n%s", want, captured.String())
-		}
-	}
-}

@@ -8,7 +8,7 @@
 // Dispatch order (first match wins):
 //   1. proxy.ts (Next 15+, Node runtime) — if declared, runs first
 //   2. middleware.ts (Edge runtime) — if declared, runs if proxy didn't
-//   3. Static assets (/_next/static/*, /public/*) — served from R2
+//   3. Static assets (/_next/static/*) — served from R2
 //   4. Static route table — exact path match
 //   5. SSG routes — pre-rendered HTML from R2
 //   6. ISR routes — HTML from R2 (revalidation arrives with cache.mjs)
@@ -25,16 +25,24 @@
 // without RSC fall through to the legacy default-export path (Pages
 // Router + simple App Router pages).
 
-import { serveStaticFromR2, serveSSGFromR2, serveISRFromR2, serveRootPublicFromR2, versionedKey } from "./serve.mjs";
-import { buildRouteContext } from "./route_match.mjs";
+import {
+  serveStaticFromR2,
+  serveRootPublicFromR2,
+  isListedPublicFile,
+  isPublicDotfile,
+  versionedKey,
+} from "./serve.mjs";
+import { buildRouteContext, syncCompatPromise, hasMalformedSegment, routeLookupKey, PathDecodeError } from "./route_match.mjs";
 import { buildRouteTrie, matchTrie } from "./route_trie.mjs";
-import { notFound, serverError } from "./errors.mjs";
-import { runWithContext, createRequestContext, runWithCloudflareContext } from "./context.mjs";
-import { renderRSC } from "./rsc.mjs";
-import { isServerAction, handleServerAction } from "./actions.mjs";
-import { initCacheIndex, isStale, clearStale } from "./cache.mjs";
+import { notFound, badRequest, serverError, parseNextRedirect, nextHttpErrorStatus, isNextNotFound, httpErrorResponse } from "./errors.mjs";
+import { runWithContext, createRequestContext, runWithCloudflareContext, setPreviewModeId, isDraftRequest } from "./context.mjs";
+import { renderRSC, isRSCNavigation, renderWithFormState } from "./rsc.mjs";
+import { isServerAction, handleServerAction, handleFormAction, noServerActionsResponse } from "./actions.mjs";
+import { initCacheIndex, readStaleness, clearStale } from "./cache.mjs";
 import { handleImageRequest } from "./image.mjs";
 import { middlewareMatches } from "./middleware_match.mjs";
+import { withBasePath } from "./guard.mjs";
+import { NextRequest } from "./next_shims/server.mjs";
 
 /**
  * Worker bindings (context.mjs WorkerEnv), plus the one binding the
@@ -91,12 +99,27 @@ import { middlewareMatches } from "./middleware_match.mjs";
  * The manifest.json fields the dispatcher reads (Go: nextcompile.Manifest).
  * @typedef {object} Manifest
  * @property {string} [basePath]
+ * @property {boolean} [trailingSlash]  next.config trailingSlash: "/x/" is canonical.
+ * @property {boolean} [skipTrailingSlashRedirect]  route the other spelling instead of 308ing it.
+ * @property {string} [previewModeId]  the build's draft-mode secret (prerender-manifest).
  * @property {string} [assetVersion]
- * @property {{ ssg?: Record<string, string>, isr?: Record<string, string> }} [routes]
+ * @property {string} [cacheVersion]  assetVersion "/" a BUILD_ID hash (Go: CacheVersionForBuild): where
+ *   this build's regenerated SSG / ISR HTML lives, so a server-only redeploy never serves another
+ *   build's renders.
+ * @property {string} [prerenderedAt]  RFC 3339: no prerendered page of the build is older; a KV sweep marker older than it does not apply.
+ * @property {import("./actions.mjs").ServerActionsConfig} [serverActions]  next.config serverActions: body limit (bytes) and allowed origins.
+ * @property {{ ssg?: Record<string, string>, isr?: Record<string, string>, initialStatus?: Record<string, number>,
+ *   initialHeaders?: Record<string, Record<string, string>> }} [routes]
+ *   initialStatus: the status a prerendered route's HTML is served with when it is not 200.
+ *   initialHeaders: the headers `next build` stored with such a route (its .meta file), e.g. the
+ *   Location of a page that called redirect() while it was prerendered.
  * @property {{ tags?: Record<string, readonly string[] | null>, intervals?: Record<string, number> }} [isr]
  * @property {MiddlewareManifest | null} [middleware]
  * @property {MiddlewareManifest | null} [proxy]
  * @property {import("./image.mjs").ImagesConfig} [images]  Go: nextcompile.ManifestImages
+ * @property {{ defaultLocale?: string, locales?: string[] } | null} [i18n]  Go: nextcompile.ManifestI18n
+ * @property {string[]} [publicFiles]  R2 keys of the files under public/.
+ * @property {string} [nextVersion]  the installed Next version (or package.json range): picks version-dependent answers.
  */
 
 /**
@@ -116,14 +139,15 @@ import { middlewareMatches } from "./middleware_match.mjs";
  * @property {Record<string, () => Promise<CompiledModule>> | undefined} [actionLoaders]
  * @property {GuardFn} [guard]
  * @property {import("./guard.mjs").ProtectionConfig | null} [protection]
- * @property {boolean} [internalTrigger]  cron / queue invocations skip the guard.
+ * @property {boolean} [internalTrigger]  cron / queue invocations skip the guard and the app's middleware.
  * @property {import("./route_trie.mjs").TrieNode<DynamicRouteEntry>} [_routeTrie]  built on first use.
  */
 
-// Manifest-driven cache index init, once per isolate on the first request.
-// The manifest is fixed for the lifetime of an isolate (one isolate runs one
-// deployment), so per-isolate state is correct here.
-let cacheIndexInitialized = false;
+// Manifest-driven cache index init, once per manifest on the first request
+// that carries it. One isolate runs one deployment, so in production this is
+// once per isolate.
+/** @type {Manifest | null} */
+let cacheIndexInitialized = null;
 
 /**
  * @param {Request} request
@@ -135,7 +159,9 @@ let cacheIndexInitialized = false;
 export async function dispatch(request, env, ctx, tables) {
   const { manifest } = tables;
 
-  let url = new URL(request.url);
+  const originalUrl = request.url;
+  let url = new URL(originalUrl);
+  // null: the path is outside basePath, where Next serves nothing.
   let pathname = stripBasePath(url.pathname, manifest.basePath);
 
   // Expose the full binding set (KV, D1, R2, AI, secrets) to user proxy.ts /
@@ -145,27 +171,62 @@ export async function dispatch(request, env, ctx, tables) {
   // the same bindings: overwriting this per request never mixes two apps.
   nextdeployGlobals().__nextdeployEnv = env;
   pushEnvIntoProcess(env);
+  // The build's draft-mode secret; per deployment, like the env above.
+  setPreviewModeId(manifest.previewModeId);
 
   return await runWithCloudflareContext({ env, ctx, cf: request.cf }, async () => {
     try {
       ensureCacheIndexInit(manifest);
+
+      // Next's base-server 308s any URL whose path has "//" (or a backslash) to the
+      // collapsed spelling before anything else runs. Routing below treats
+      // "/admin//" as "/admin", but a middleware matcher ("/admin/:path*")
+      // sees the raw path and does not match it: without this redirect the
+      // auth check is skipped and the page served. First of all, so the guard
+      // and the matchers only ever judge the one spelling routing uses; the
+      // redirect itself carries nothing. Cron / queue triggers are not
+      // browsers: a 308 would fail the run.
+      const repeated = tables.internalTrigger ? null : repeatedSlashRedirect(url);
+      if (repeated) return repeated;
+
+      // A path segment with an invalid percent-escape ("/%61dmin/x/%zz", a
+      // trailing "%") is a 400, as Next's route matcher (DecodeError) makes
+      // it, ahead of the guard, the middleware and routing. The guard and the
+      // matchers decode the whole path and judged only the raw spelling when
+      // that threw, while routing decoded segment by segment: such a path
+      // skipped an auth rule on "/admin/*" yet routed to "/[team]" as "admin".
+      if (hasMalformedSegment(url.pathname)) return badRequest();
 
       // Protection guard runs before everything else (IP / rate-limit / auth),
       // ahead of static assets, short-circuits, and the user middleware stack.
       // Skipped for internal Cloudflare triggers (scheduled cron / queue batches)
       // and no-op when protection.json is null.
       if (!tables.internalTrigger && tables.guard && tables.protection) {
-        const blocked = await tables.guard(request, env, ctx, tables.protection);
+        // The guard judges the app path under basePath (guard.mjs requestRoutes).
+        const blocked = await tables.guard(request, env, ctx, withBasePath(tables.protection, manifest.basePath, manifest.i18n));
         if (blocked) return blocked;
       }
 
-      const short = await tryShortCircuits(request, env, ctx, pathname, tables);
-      if (short) return short;
+      // next.config trailingSlash: one spelling of each path is canonical and
+      // the other 308s to it, before middleware (Next applies its redirects
+      // first). Routing below looks paths up without the trailing slash.
+      // Cron / queue triggers are not browsers: a 308 would fail the run.
+      const slashRedirect = tables.internalTrigger ? null : trailingSlashRedirect(url, manifest);
+      if (slashRedirect) return slashRedirect;
+
+      // With basePath, Next matches nothing outside it (pages, /_next assets,
+      // public files): those are 404s, never the app path they resemble.
+      if (pathname === null) return notFound();
 
       // Middleware / proxy may answer, continue (NextResponse.next()), or
       // rewrite. Thread the (possibly new) request and path into the stages
       // below, and carry the headers it set onto whatever answers.
-      const mw = await runMiddlewareStack(request, env, ctx, tables);
+      // Cron / queue triggers skip the app's middleware: they never came from
+      // a browser, only the Worker's scheduled() / queue() handlers set
+      // internalTrigger (worker_entry rejects a fetch to those paths without
+      // the per-isolate trigger token), and an auth proxy on /api/:path*
+      // would otherwise refuse every scheduled run.
+      const mw = tables.internalTrigger ? noMiddleware(request) : await runMiddlewareStack(request, env, ctx, tables);
       if (mw.response) return mw.response;
       if (mw.request !== request) {
         request = mw.request;
@@ -173,62 +234,309 @@ export async function dispatch(request, env, ctx, tables) {
         pathname = stripBasePath(url.pathname, manifest.basePath);
       }
       if (mw.external) return withMiddlewareHeaders(await fetch(mw.external), mw.headers);
+      // A rewrite to a path outside basePath leaves the app, as in Next.
+      if (pathname === null) return withMiddlewareHeaders(notFound(), mw.headers);
 
-      const staticRes = await tryStaticAsset(env, pathname, manifest, request);
+      // The image optimizer, after the middleware as in Next (its router runs
+      // the middleware for /_next/image when a matcher names it). Its
+      // same-origin source is fetched back through the middleware too:
+      // authorizeLocalImage.
+      if (pathname === "/_next/image") {
+        const image = await handleImageRequest(request, env, manifest, {
+          authorizeLocal: (target) => authorizeLocalImage(target, env, ctx, tables),
+        });
+        return withMiddlewareHeaders(image, mw.headers);
+      }
+
+      // Server Actions run after middleware, as in Next: an auth check in
+      // middleware.ts / proxy.ts must also guard POSTs to its pages' actions.
+      const action = await tryServerAction(request, env, ctx, tables, originalUrl, pathname);
+      if (action) return withMiddlewareHeaders(action, mw.headers);
+
+      const staticRes = await tryStaticAsset(env, pathname, request);
       if (staticRes) return withMiddlewareHeaders(staticRes, mw.headers);
+
+      // Next's filesystem phase: a file under public/ is served before any
+      // dynamic route could claim its path ("/robots.txt" with app/[slug]).
+      // Next refuses a build where a public file and a page share a path, so
+      // static routes never collide with one. Like Next (router-server.ts),
+      // the file matches whatever the method; anything but GET / HEAD is a
+      // 405, never the file's bytes nor a dynamic route. A listed file R2
+      // lacks falls through to the routes, as nothing below serves it.
+      // A listed dotfile ("/.env") is the file too, but Next's send refuses
+      // its bytes (404) and router-server renders the app's 404 page; it
+      // never falls through to a dynamic route either.
+      if (isListedPublicFile(pathname, manifest)) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return withMiddlewareHeaders(new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } }), mw.headers);
+        }
+        if (isPublicDotfile(pathname)) return withMiddlewareHeaders(await notFoundPage(request, env, ctx, tables), mw.headers);
+        const publicFile = await serveRootPublicFromR2(env, pathname, manifest, request);
+        if (publicFile) return withMiddlewareHeaders(publicFile, mw.headers);
+      }
 
       const routed = await tryRouteDispatch(request, env, ctx, url, pathname, tables);
       if (routed) return withMiddlewareHeaders(routed, mw.headers);
 
-      const publicRoot = await serveRootPublicFromR2(env, pathname, manifest, request);
-      if (publicRoot) return withMiddlewareHeaders(publicRoot, mw.headers);
-
       return withMiddlewareHeaders(notFound(), mw.headers);
     } catch (err) {
+      // A rewritten path routing could not decode: Next's DecodeError 400.
+      if (err instanceof PathDecodeError) return badRequest();
       return serverError(err);
     }
   });
 }
 
-/** @param {Manifest} manifest */
-function ensureCacheIndexInit(manifest) {
-  if (cacheIndexInitialized) return;
-  initCacheIndex(manifest.isr);
-  cacheIndexInitialized = true;
-}
-
 /**
- * Pre-middleware short-circuits: the /_next/image endpoint and Server
- * Action POSTs. Matches Next's dispatch priority — these must run before
- * middleware or proxy can intercept them.
+ * The app's 404 page (/_not-found) with status 404, as Next answers a path
+ * its filesystem phase refuses; the plain 404 when the app has none.
  * @param {Request} request
  * @param {WorkerEnv} env
  * @param {WorkerCtx} ctx
- * @param {string} pathname
  * @param {DispatchTables} tables
+ * @returns {Promise<Response>}
+ */
+async function notFoundPage(request, env, ctx, tables) {
+  // Only the app's own compiled /_not-found page (the Go build puts every
+  // App Router page, /_not-found included, in the static table): routed
+  // blindly, "/_not-found" would be claimed by an app/[slug] page. Its
+  // prerendered HTML is served when R2 has it, as for any request for it.
+  if (ownValue(tables.staticTable, "/_not-found") === undefined) return notFound();
+  // A static table entry always renders: never null here.
+  const page = /** @type {Response} */ (await tryRouteDispatch(request, env, ctx, new URL(request.url), "/_not-found", tables));
+  return new Response(request.method === "HEAD" ? null : page.body, { status: 404, headers: page.headers });
+}
+
+/**
+ * Whether the image optimizer may load a same-origin source, and from which
+ * URL. Next fetches it through its own router (fetchInternalImage), as a
+ * request with the visitor's method and none of their headers or cookies, so
+ * the app's middleware judges it like any request for that path: an
+ * auth check on "/private/:path*" keeps "/_next/image?url=/private/x.png"
+ * from serving the file. Reading R2 directly skipped that. Here the
+ * middleware stack runs on a bare GET of the source: it must continue
+ * (next(), or no matcher names the path); a same-origin rewrite loads the
+ * rewritten path. Anything else (a 401, a redirect to a login page, a
+ * rewrite to another origin) refuses the image. The guard already judged
+ * the source with the visitor's credentials (guard.mjs imageTargets).
+ * @param {URL} target  the resolved same-origin source
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {DispatchTables} tables
+ * @returns {Promise<URL | null>}  the URL to load, or null to refuse
+ */
+async function authorizeLocalImage(target, env, ctx, tables) {
+  if (hasMalformedSegment(target.pathname)) return null;
+  const mw = await runMiddlewareStack(new Request(target, { method: "GET" }), env, ctx, tables);
+  if (mw.response) {
+    await mw.response.body?.cancel();
+    return null;
+  }
+  if (mw.external) return null;
+  return new URL(mw.request.url);
+}
+
+/** @param {Manifest} manifest */
+function ensureCacheIndexInit(manifest) {
+  if (cacheIndexInitialized === manifest) return;
+  initCacheIndex(manifest.isr, manifest.routes ?? null);
+  cacheIndexInitialized = manifest;
+}
+
+/**
+ * Run a Server Action POST: a fetch action (Next-Action header), or a
+ * multipart POST to an App Router page, which Next's action-handler treats
+ * as a no-JS form action (handleFormAction: 413 over the limit, 400 when no
+ * field names an action of this build). Whether a POST is a form action is
+ * decided by its route, never by its bytes: a route handler's upload, or any
+ * path no page matches, is left to routing with its body unread. Null for
+ * every other request.
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {DispatchTables} tables
+ * @param {string} originalUrl  the request URL before middleware rewrote it
+ * @param {string} pathname  the request path without basePath, after middleware
  * @returns {Promise<Response | null>}
  */
-async function tryShortCircuits(request, env, ctx, pathname, tables) {
-  if (pathname === "/_next/image") {
-    return handleImageRequest(request, env, tables.manifest);
+async function tryServerAction(request, env, ctx, tables, originalUrl, pathname) {
+  const { actionManifest, actionLoaders } = tables;
+  if (request.method !== "POST") return null;
+  const isFetchAction = isServerAction(request);
+  // An app with no Server Actions: Next's action-handler answers a fetch
+  // action or a multipart POST to an App Router page from its
+  // hasServerActions check, before CSRF and without reading the body.
+  // (A URL-encoded POST is never an action to it: the page renders.)
+  if (Object.keys(actionManifest?.actions ?? {}).length === 0) {
+    const possible = isFetchAction ? !isURLEncoded(request) && isAppPageTarget(pathname, tables) : isFormActionTarget(request, pathname, tables);
+    return possible ? noServerActionsResponse(request, tables.manifest.nextVersion) : null;
   }
-  if (tables.actionManifest && tables.actionLoaders && isServerAction(request)) {
-    const actionTables = {
-      ...tables,
-      // actions.mjs hands these same tables back as its fifth argument; use
-      // the closure's full DispatchTables instead of its narrower view.
-      /**
-       * @param {string} path
-       * @param {string} origin
-       * @param {WorkerEnv} e
-       * @param {WorkerCtx} c
-       */
-      warmISRPath: (path, origin, e, c) =>
-        tryRouteDispatch(new Request(origin + path, { method: "GET" }), e, c, new URL(origin + path), path, tables),
-    };
-    return handleServerAction(request, env, ctx, tables.actionManifest, tables.actionLoaders, actionTables);
+  if (isFetchAction ? !actionManifest || !actionLoaders : !isFormActionTarget(request, pathname, tables)) return null;
+  const actionTables = {
+    ...tables,
+    // actions.mjs hands these same tables back as its fifth argument; use
+    // the closure's full DispatchTables instead of its narrower view.
+    /**
+     * @param {string} path
+     * @param {string} origin
+     * @param {WorkerEnv} e
+     * @param {WorkerCtx} c
+     */
+    warmISRPath: (path, origin, e, c) =>
+      tryRouteDispatch(new Request(origin + path, { method: "GET" }), e, c, new URL(origin + path), new URL(origin + path).pathname, tables),
+    // Where a reload or a no-JS 303 goes: the page the browser is on.
+    originalUrl,
+    /**
+     * The dynamic route an app path matches, for its client manifest.
+     * @param {string} appPath  without basePath or trailing slash
+     */
+    routeEntryFor: (appPath) => routeEntryOf(appPath, tables),
+    /**
+     * The page a no-JS form posted to, rendered fresh (never from cache, as
+     * Next renders it after the action) with React's formState.
+     * @param {Request} r  the GET the action's cookies apply to
+     * @param {unknown} formState
+     */
+    renderActionPage: async (r, formState) => {
+      const u = new URL(r.url);
+      // The page the form posted to: isFormActionTarget found it under the
+      // basePath (pathname).
+      const routePath = routeKey(pathname);
+      const rendered = await renderRoute(renderWithFormState(r, formState), env, ctx, u, routeLookupKey(routePath), tables, { stale: false }, routePath);
+      return rendered.response;
+    },
+    /**
+     * The app's not-found page (/_not-found), for notFound() in a no-JS action.
+     * @param {Request} r
+     */
+    renderNotFound: (r) => tryRouteDispatch(r, env, ctx, new URL(r.url), "/_not-found", tables),
+  };
+  if (isFetchAction) {
+    return handleServerAction(request, env, ctx, actionManifest, actionLoaders, actionTables);
   }
-  return null;
+  return handleFormAction(request, env, ctx, actionManifest, actionLoaders, null, actionTables);
+}
+
+/**
+ * Whether a POST is one Next's action-handler reads as a no-JS form action:
+ * multipart (Next ignores URL-encoded posts, React never sends them) to a
+ * path whose route is an App Router page. Not a /_next/ asset, not a listed
+ * public/ file (Next's filesystem phase answers those first), not a route
+ * handler or a Pages Router page, not a path no route matches. Resolves the
+ * route from the URL alone; the body is not touched.
+ * @param {Request} request  the request after middleware
+ * @param {string} pathname  its path without basePath
+ * @param {DispatchTables} tables
+ * @returns {boolean}
+ */
+function isFormActionTarget(request, pathname, tables) {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (contentType.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") return false;
+  return isAppPageTarget(pathname, tables);
+}
+
+/**
+ * Whether a POST is URL-encoded, as Next's getServerActionRequestMetadata
+ * reads it (the content type exactly "application/x-www-form-urlencoded").
+ * @param {Request} request
+ * @returns {boolean}
+ */
+function isURLEncoded(request) {
+  return request.headers.get("content-type") === "application/x-www-form-urlencoded";
+}
+
+/**
+ * Whether a path's route is an App Router page (where Next's action-handler
+ * runs): not a /_next/ asset, not a listed public/ file, not a route handler
+ * or a Pages Router page, not a path no route matches.
+ * @param {string} pathname  without basePath
+ * @param {DispatchTables} tables
+ * @returns {boolean}
+ */
+function isAppPageTarget(pathname, tables) {
+  if (pathname.startsWith("/_next/") || isListedPublicFile(pathname, tables.manifest)) return false;
+  const routePath = routeKey(pathname);
+  const entry = ownValue(tables.staticTable, routeLookupKey(routePath)) ?? routeEntryOf(routePath, tables);
+  // usesRSC false is a Pages Router page (Go always writes the flag).
+  return entry?.kind === "page" && entry.usesRSC !== false;
+}
+
+/**
+ * The dynamic route entry a path matches, or undefined.
+ * @param {string} routePath  routeKey of the request path
+ * @param {DispatchTables} tables
+ * @returns {RouteEntry | undefined}
+ */
+function routeEntryOf(routePath, tables) {
+  tables._routeTrie ??= buildRouteTrie(tables.dynamicTable ?? []);
+  return matchTrie(routePath, tables._routeTrie)?.entry;
+}
+
+// Next's internal trailing-slash redirects (lib/load-custom-routes.js), as
+// regexes over the path without basePath. trailingSlash: true adds two rules:
+// "/<file>.<ext>/" → "/<file>.<ext>" and "/<dot-free last segment>" → "/…/",
+// both skipping /.well-known. trailingSlash: false has one, "/:path+/" →
+// "/:path+", whose segments are never empty ("/a//" matches nothing).
+const SLASH_FILE = /^\/(?!\.well-known(?:\/.*)?)(?:[^/]+\/)*[^/]+\.\w+\/$/;
+const SLASH_NOT_FILE = /^\/(?!\.well-known(?:\/.*)?)(?:[^/]+\/)*[^/.]+$/;
+const SLASH_PATH = /^\/[^/]+(?:\/[^/]+)*\/$/;
+
+/**
+ * The 308 next.config's trailingSlash asks for, or null: exactly the paths
+ * Next's internal redirect rules match, plus its basePath root rule ("/docs/"
+ * → "/docs", or "/docs" → "/docs/" with trailingSlash on).
+ * skipTrailingSlashRedirect turns this off, /_next/* is never redirected, and
+ * a path outside basePath is never redirected into it.
+ * @param {URL} url
+ * @param {Manifest} manifest
+ * @returns {Response | null}
+ */
+function trailingSlashRedirect(url, manifest) {
+  if (manifest.skipTrailingSlashRedirect) return null;
+  const base = manifest.basePath ?? "";
+  if (base) {
+    if (manifest.trailingSlash && url.pathname === base) return slashRedirect(url, base + "/");
+    if (!manifest.trailingSlash && url.pathname === base + "/") return slashRedirect(url, base);
+  }
+  const pathname = stripBasePath(url.pathname, base);
+  if (pathname === null || pathname === "/" || pathname.startsWith("/_next/")) return null;
+  if (manifest.trailingSlash) {
+    if (SLASH_FILE.test(pathname)) return slashRedirect(url, base + pathname.slice(0, -1));
+    if (SLASH_NOT_FILE.test(pathname)) return slashRedirect(url, base + pathname + "/");
+    return null;
+  }
+  return SLASH_PATH.test(pathname) ? slashRedirect(url, base + pathname.slice(0, -1)) : null;
+}
+
+/**
+ * Next's normalizeRepeatedSlashes redirect: a path with "//" 308s to the path
+ * with each run of slashes collapsed, query kept. (Next also rewrites a
+ * backslash; the URL parser already turned every backslash of an http(s) path into "/".)
+ * Null for every other path.
+ * @param {URL} url
+ * @returns {Response | null}
+ */
+function repeatedSlashRedirect(url) {
+  if (!url.pathname.includes("//")) return null;
+  return slashRedirect(url, url.pathname.replace(/\/{2,}/g, "/"));
+}
+
+/**
+ * @param {URL} url
+ * @param {string} target  the path to send the client to, with basePath
+ * @returns {Response}
+ */
+function slashRedirect(url, target) {
+  return new Response(null, { status: 308, headers: { location: url.origin + target + url.search } });
+}
+
+/**
+ * The key a path has in the route tables: no trailing slash, except "/".
+ * @param {string} pathname
+ * @returns {string}
+ */
+function routeKey(pathname) {
+  return pathname.replace(/\/+$/, "") || "/";
 }
 
 /**
@@ -241,14 +549,12 @@ async function tryShortCircuits(request, env, ctx, pathname, tables) {
  */
 
 /**
- * Run proxy.ts then middleware.ts. Each may answer with a Response,
- * continue (undefined or NextResponse.next()), rewrite
- * (NextResponse.rewrite()), or hand back `{ request }`.
- *
- * Next marks "continue" with `x-middleware-next: 1` and a rewrite with
- * `x-middleware-rewrite: <url>` on a Response; only a Response with neither
- * marker is final. Treating every Response as final served next()'s empty
- * body as a blank 200 instead of the page.
+ * Run proxy.ts then middleware.ts the way Next's server does (see
+ * runMiddlewareLike). The response each hands back either answers the request
+ * or, marked `x-middleware-next: 1` (NextResponse.next()) or
+ * `x-middleware-rewrite: <url>` (NextResponse.rewrite()), lets routing go on.
+ * Treating every Response as final served next()'s empty body as a blank 200
+ * instead of the page.
  * @param {Request} request
  * @param {WorkerEnv} env
  * @param {WorkerCtx} ctx
@@ -273,42 +579,183 @@ async function runMiddlewareStack(request, env, ctx, tables) {
   const headers = new Headers();
   for (const { ref, matchers } of stack) {
     if (!ref) continue;
-    if (!middlewareMatches(request, matchers)) continue;
-    const result = await runMiddlewareLike(ref, request, env, ctx);
-    if (result instanceof Response) {
-      const rewrite = result.headers.get("x-middleware-rewrite");
-      const isNext = result.headers.get("x-middleware-next") === "1";
-      if (rewrite === null && !isNext) return { response: result, request, external: null, headers };
-      collectMiddlewareHeaders(result.headers, headers);
-      request = applyRequestOverrides(request, result.headers);
-      if (rewrite !== null) {
-        const target = new URL(rewrite, request.url);
-        const rewritten = new Request(target, request);
-        if (target.origin !== new URL(request.url).origin) {
-          return { response: null, request, external: rewritten, headers };
-        }
-        request = rewritten;
-      }
-      continue;
+    // Matchers are compiled under basePath and the locale prefix, as in Next.
+    const matchOpts = {
+      basePath: manifest.basePath ?? "",
+      defaultLocale: manifest.i18n?.defaultLocale ?? "",
+      locales: manifest.i18n?.locales ?? [],
+    };
+    if (!middlewareMatches(request, matchers, matchOpts)) continue;
+    const result = await runMiddlewareLike(ref, request, env, ctx, manifest);
+    const rewrite = result.headers.get("x-middleware-rewrite");
+    if (!continuesRouting(result)) return { response: finalMiddlewareResponse(result), request, external: null, headers };
+    request = applyRequestOverrides(request, result.headers);
+    request = collectMiddlewareHeaders(result.headers, headers, request);
+    if (rewrite !== null) {
+      const target = new URL(rewrite, request.url);
+      const sameOrigin = target.origin === new URL(request.url).origin;
+      // Next's adapter writes an internal rewrite with the locale forced in
+      // (NextURL forceLocale: "/other" comes back as "/en/other"). This
+      // router has no locale-prefixed routes, so it routes the path the
+      // locale prefixes, as it does for every request.
+      if (sameOrigin) target.pathname = stripLocalePrefix(target.pathname, manifest);
+      const rewritten = new Request(target, request);
+      if (!sameOrigin) return { response: null, request, external: rewritten, headers };
+      request = rewritten;
     }
-    const next = rewrittenRequest(result);
-    if (next) request = next;
   }
   return { response: null, request, external: null, headers };
 }
 
 /**
- * Copy the headers a continuing middleware response set, minus Next's
- * internal x-middleware-* control headers.
- * @param {Headers} from
- * @param {Headers} into
+ * The outcome of a request no middleware runs for.
+ * @param {Request} request
+ * @returns {MiddlewareOutcome}
  */
-function collectMiddlewareHeaders(from, into) {
-  for (const [k, v] of from) {
+function noMiddleware(request) {
+  return { response: null, request, external: null, headers: new Headers() };
+}
+
+/**
+ * Whether a middleware response lets routing go on: NextResponse.next()
+ * (x-middleware-next: 1) or NextResponse.rewrite() (x-middleware-rewrite).
+ * @param {Response} response
+ * @returns {boolean}
+ */
+function continuesRouting(response) {
+  return response.headers.get("x-middleware-next") === "1" || response.headers.has("x-middleware-rewrite");
+}
+
+/**
+ * A path without its leading i18n locale segment (after basePath), compared
+ * case-insensitively like Next's normalizeLocalePath: "/en/other" →
+ * "/other", "/docs/fr" → "/docs". Unchanged without i18n or locale prefix.
+ * @param {string} pathname
+ * @param {Manifest} manifest
+ * @returns {string}
+ */
+function stripLocalePrefix(pathname, manifest) {
+  const locales = manifest.i18n?.locales?.length ? manifest.i18n.locales : [manifest.i18n?.defaultLocale ?? ""];
+  const base = manifest.basePath ?? "";
+  const rest = stripBasePath(pathname, base);
+  if (rest === null) return pathname;
+  // rest starts with "/" (stripBasePath): its first segment ends at the next one.
+  const end = rest.indexOf("/", 1);
+  const first = end === -1 ? rest.slice(1) : rest.slice(1, end);
+  if (first === "" || !locales.some((l) => l !== "" && l.toLowerCase() === first.toLowerCase())) return pathname;
+  const tail = rest.slice(first.length + 1);
+  return base + (tail === "" ? (base === "" ? "/" : "") : tail);
+}
+
+/**
+ * A middleware response that answers the request, as Next sends it: none
+ * of its internal x-middleware-* headers (x-middleware-set-cookie is a copy
+ * of the cookies, HttpOnly ones included, for the request; Next's
+ * send-response drops it), and Set-Cookie split into one header per cookie
+ * (Next's adapter sets cookies() changes as one comma-joined value).
+ * @param {Response} response
+ * @returns {Response}
+ */
+function finalMiddlewareResponse(response) {
+  const headers = new Headers();
+  for (const [k, v] of response.headers) {
     if (k.startsWith("x-middleware-") || k === "set-cookie") continue;
-    into.set(k, v);
+    headers.set(k, v);
   }
-  for (const cookie of from.getSetCookie()) into.append("set-cookie", cookie);
+  appendSetCookies(headers, response.headers);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+/**
+ * Append every cookie of from's Set-Cookie headers to into, splitting
+ * comma-joined values.
+ * @param {Headers} into
+ * @param {Headers} from
+ */
+function appendSetCookies(into, from) {
+  for (const value of from.getSetCookie()) {
+    for (const cookie of splitCookiesString(value)) into.append("set-cookie", cookie);
+  }
+}
+
+/**
+ * Split a comma-joined Set-Cookie value into its cookies, as Next's
+ * splitCookiesString (server/web/utils.js) does: a comma separates two
+ * cookies only when the text after it reads "name=" before any ";" or ",",
+ * so the comma inside "Expires=Thu, 01 Jan 1970 …" stays.
+ * @param {string} value
+ * @returns {string[]}
+ */
+export function splitCookiesString(value) {
+  /** @type {string[]} */
+  const cookies = [];
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charAt(i) !== ",") continue;
+    const next = /^\s*[^=;,]*=/.exec(value.slice(i + 1));
+    if (next === null) continue;
+    cookies.push(value.slice(start, i).trim());
+    start = i + 1;
+  }
+  cookies.push(value.slice(start).trim());
+  return cookies.filter((c) => c !== "");
+}
+
+// Headers Next never copies from a middleware response (resolve-routes'
+// filterReqHeaders with ipcForbiddenHeaders): they describe a connection or
+// an encoding, not the page.
+const NOT_COPIED = new Set(["accept-encoding", "keepalive", "keep-alive", "content-encoding", "transfer-encoding", "connection", "expect"]);
+
+/**
+ * Apply a continuing middleware response the way Next's resolve-routes does:
+ * its headers (minus the internal x-middleware-* ones, content-length of
+ * next()'s empty body, and connection headers) go onto the response that
+ * answers AND onto the request routing goes on with; its Set-Cookie values,
+ * split, go onto the response; and the cookies it set
+ * (x-middleware-set-cookie) are merged into the request's cookies, so the
+ * page's cookies() reads them (Next's request-store mergeMiddlewareCookies).
+ * @param {Headers} from    the middleware response's headers
+ * @param {Headers} into    the headers collected for the final response
+ * @param {Request} request the request routing goes on with
+ * @returns {Request} that request with the middleware's headers and cookies
+ */
+function collectMiddlewareHeaders(from, into, request) {
+  const reqHeaders = new Headers(request.headers);
+  for (const [k, v] of from) {
+    if (k.startsWith("x-middleware-") || k === "set-cookie" || k === "content-length" || NOT_COPIED.has(k)) continue;
+    into.set(k, v);
+    reqHeaders.set(k, v);
+  }
+  appendSetCookies(into, from);
+  const setByMiddleware = from.get("x-middleware-set-cookie");
+  if (setByMiddleware !== null) {
+    reqHeaders.set("cookie", mergeMiddlewareCookies(reqHeaders.get("cookie"), setByMiddleware));
+  }
+  return new Request(request, { headers: reqHeaders });
+}
+
+/**
+ * The request's Cookie header with the cookies a middleware set added or
+ * replaced, in order, as Next's mergeMiddlewareCookies transfers them from
+ * ResponseCookies into RequestCookies (every cookie, expired or not).
+ * @param {string | null} cookieHeader
+ * @param {string} setCookies  x-middleware-set-cookie: comma-joined Set-Cookie values
+ * @returns {string}
+ */
+function mergeMiddlewareCookies(cookieHeader, setCookies) {
+  /** @type {Map<string, string>} */
+  const jar = new Map();
+  for (const pair of (cookieHeader ?? "").split(";")) {
+    const eq = pair.indexOf("=");
+    if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+  for (const cookie of splitCookiesString(setCookies)) {
+    const semi = cookie.indexOf(";");
+    const pair = semi === -1 ? cookie : cookie.slice(0, semi);
+    const eq = pair.indexOf("=");
+    if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+  return [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
 }
 
 /**
@@ -350,30 +797,19 @@ function withMiddlewareHeaders(response, extra) {
 }
 
 /**
- * The `{ request }` a middleware returns to continue with a new request.
- * @param {unknown} result
- * @returns {Request | null}
- */
-function rewrittenRequest(result) {
-  if (typeof result !== "object" || result === null || !("request" in result)) return null;
-  return result.request instanceof Request ? result.request : null;
-}
-
-/**
- * Serve /_next/static/* and /public/* straight from R2. Returns the
- * Response on hit (including the 404 when a prefixed path isn't in R2),
- * or null when the path isn't in a static prefix.
+ * Serve /_next/static/* straight from R2. Returns the Response on hit
+ * (including the 404 when a prefixed path isn't in R2), or null when the
+ * path isn't under that prefix. There is no "/public/" alias: Next serves
+ * public/ at the root only (serveRootPublicFromR2), and a second path to the
+ * same object would be one the guard judges apart from the file's real path.
  * @param {WorkerEnv} env
  * @param {string} pathname
- * @param {Manifest} manifest
  * @param {Request} request
  * @returns {Promise<Response | null>}
  */
-async function tryStaticAsset(env, pathname, manifest, request) {
-  if (!pathname.startsWith("/_next/static/") && !pathname.startsWith("/public/")) {
-    return null;
-  }
-  const res = await serveStaticFromR2(env, pathname, manifest, request);
+async function tryStaticAsset(env, pathname, request) {
+  if (!pathname.startsWith("/_next/static/")) return null;
+  const res = await serveStaticFromR2(env, pathname, request);
   return res ?? notFound();
 }
 
@@ -384,19 +820,69 @@ async function tryStaticAsset(env, pathname, manifest, request) {
  * @param {WorkerEnv} env
  * @param {WorkerCtx} ctx
  * @param {URL} url
- * @param {string} pathname
+ * @param {string} rawPathname  as requested, possibly with a trailing slash
  * @param {DispatchTables} tables
  * @returns {Promise<Response | null>}
  */
-async function tryRouteDispatch(request, env, ctx, url, pathname, tables) {
+async function tryRouteDispatch(request, env, ctx, url, rawPathname, tables) {
   const { manifest } = tables;
-  const cached = await tryCachedRender(env, manifest, pathname, tables);
-  if (cached.response) return cached.response;
+  // The tables key paths without a trailing slash: "/about/" (reached when
+  // trailingSlash is on or its redirect is skipped) is the "/about" route,
+  // never a dynamic sibling such as "/[slug]".
+  const routePath = routeKey(rawPathname);
+  // The tables key a route by its decoded path ("/café", "/about us"), never
+  // the percent-encoded spelling the URL carries ("/caf%C3%A9"): looked up
+  // raw, such a route fell through to "/[slug]" or a 404.
+  const pathname = routeLookupKey(routePath);
+  const cached = await tryCachedRender(request, env, manifest, pathname, tables);
+  if (cached.response) {
+    if (cached.revalidate) revalidateInBackground(url, env, ctx, pathname, tables, routePath);
+    return cached.response;
+  }
+  const rendered = await renderRoute(request, env, ctx, url, pathname, tables, cached, routePath);
+  if (rendered.persist) ctx.waitUntil(rendered.persist);
+  return rendered.response;
+}
 
-  const isrTarget = ownValue(manifest.routes?.isr, pathname);
+/**
+ * A render, and the write-back of its HTML over the page's R2 file when it
+ * qualifies (null otherwise), for the caller to wait on.
+ * @typedef {{ response: Response | null, persist: Promise<void> | null }} RenderResult
+ */
+
+/**
+ * Render a route from the static or dynamic table. A stale SSG or ISR page
+ * is re-rendered and its HTML written back over its R2 file. SSG pages need
+ * it as much as ISR ones: their revalidation marker is only cleared by a
+ * write-back, and the build-time file is what R2 serves until then.
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {URL} url
+ * @param {string} pathname  the route key (routeLookupKey: decoded)
+ * @param {DispatchTables} tables
+ * @param {Pick<CachedRender, "stale" | "token" | "swept">} cached
+ * @param {string} routePath  the same route as requested (percent-encoded), for the trie
+ * @returns {Promise<RenderResult>}
+ */
+async function renderRoute(request, env, ctx, url, pathname, tables, cached, routePath) {
+  const { manifest } = tables;
+  const writeBackTarget = ownValue(manifest.routes?.isr, pathname) ?? ownValue(manifest.routes?.ssg, pathname);
   const assets = env.ASSETS;
-  const canWriteBack = Boolean(cached.stale && isrTarget && request.method === "GET" && assets);
+  const canWriteBack = Boolean(cached.stale && writeBackTarget && request.method === "GET" && assets);
+  if (canWriteBack) {
+    // The HTML written back is served to everyone, so it is rendered the way
+    // Next renders a static page: from a bare GET of the page's path, never
+    // with this visitor's query, cookies or headers (the visitor gets that
+    // same page, as with revalidateInBackground). Rendered with them, one
+    // visitor's ?q= or session cookie was persisted into R2 for all.
+    url = new URL(url.pathname, url.origin);
+    request = new Request(url, { method: "GET" });
+  }
 
+  // A revalidation landing after this instant is newer than the HTML this
+  // render produces, so the write-back below must not clear it (see clearStale).
+  const renderStartedAt = Date.now();
   /** @type {Response | null} */
   let response = null;
   const staticEntry = ownValue(tables.staticTable, pathname);
@@ -404,43 +890,193 @@ async function tryRouteDispatch(request, env, ctx, url, pathname, tables) {
     response = await invokeCompiled(staticEntry, request, env, ctx, buildRouteContext(url, {}), url, manifest);
   } else {
     tables._routeTrie ??= buildRouteTrie(tables.dynamicTable ?? []);
-    const dyn = matchTrie(pathname, tables._routeTrie);
+    const dyn = matchTrie(routePath, tables._routeTrie);
     if (dyn) {
       const routeCtx = buildRouteContext(url, dyn.params);
       response = await invokeCompiled(dyn.entry, request, env, ctx, routeCtx, url, manifest);
     }
   }
 
-  // Only persist public 200 HTML responses without Set-Cookie headers.
-  if (
-    response &&
-    canWriteBack &&
-    isrTarget &&
-    assets &&
-    response.status === 200 &&
-    !response.headers.has("set-cookie") &&
-    (response.headers.get("content-type") ?? "").includes("text/html")
-  ) {
-    const clone = response.clone();
-    const r2Key = versionedKey(isrTarget.replace(/^\/+/, ""), manifest.assetVersion);
-    const tags = isrTagsFor(pathname, manifest);
-    ctx.waitUntil(
-      (async () => {
-        try {
-          const htmlBytes = await clone.arrayBuffer();
-          await assets.put(r2Key, htmlBytes, {
-            httpMetadata: { contentType: "text/html; charset=utf-8" },
-            customMetadata: { revalidatedAt: String(Date.now()) },
-          });
-          await clearStale(pathname, tags, env);
-        } catch (err) {
-          console.error("[nextcompile isr write-back failed]", err);
-        }
-      })(),
-    );
+  const outcome = response && canWriteBack && writeBackTarget && assets ? cacheableOutcome(response, url) : null;
+  if (!response || !outcome || !writeBackTarget || !assets) {
+    return { response, persist: null };
   }
+  const clone = response.clone();
+  const r2Key = versionedKey(writeBackTarget.replace(/^\/+/, ""), manifest.cacheVersion ?? manifest.assetVersion);
+  const persist = (async () => {
+    try {
+      // A Location too long for R2's customMetadata is stored as the body
+      // (readPrerendered reads it back); the redirect's own body is not kept.
+      const htmlBytes = outcome.body ?? (await clone.arrayBuffer());
+      if (await writeBackIfNewest(assets, r2Key, htmlBytes, renderStartedAt, outcome)) {
+        await clearStale(pathname, env, { renderStartedAt, token: cached.token ?? null, swept: cached.swept === true });
+      }
+    } catch (err) {
+      console.error("[nextcompile isr write-back failed]", err);
+    }
+  })();
+  return { response, persist };
+}
 
-  return response;
+/**
+ * Background re-renders in flight in this isolate, by route key, with when
+ * each started: one per path, however many requests see the page expired
+ * meanwhile.
+ * @type {Map<string, { run: Promise<void>, startedAt: number }>}
+ */
+const backgroundRevalidations = new Map();
+
+// How long a background re-render keeps others for its path waiting. A
+// render that never settles (a fetch that hangs past the Worker's limits)
+// would otherwise hold its slot for the isolate's lifetime and the page
+// would never revalidate again; past this bound a new one may start.
+const BACKGROUND_REVALIDATION_BOUND_MS = 60_000;
+
+/**
+ * Next's stale-while-revalidate for an expired ISR page: the caller serves the
+ * stale HTML and this re-renders the page once, after the response, and
+ * writes it back. The render gets a bare GET for the path, never the
+ * visitor's headers or query: its HTML is served to everyone.
+ * @param {URL} url
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {string} pathname  the route key
+ * @param {DispatchTables} tables
+ * @param {string} routePath  the route as requested, for the trie
+ */
+function revalidateInBackground(url, env, ctx, pathname, tables, routePath) {
+  const inFlight = backgroundRevalidations.get(pathname);
+  if (inFlight && Date.now() - inFlight.startedAt < BACKGROUND_REVALIDATION_BOUND_MS) return;
+  const target = new URL(url.pathname, url.origin);
+  /** @type {{ run: Promise<void>, startedAt: number }} */
+  const slot = { run: Promise.resolve(), startedAt: Date.now() };
+  backgroundRevalidations.set(pathname, slot);
+  slot.run = (async () => {
+    try {
+      const request = new Request(target, { method: "GET" });
+      const { response, persist } = await renderRoute(request, env, ctx, target, pathname, tables, { stale: true, token: null }, routePath);
+      // Nobody reads this response: the write-back reads its clone.
+      await response?.body?.cancel();
+      await persist;
+    } catch (err) {
+      console.error("[nextcompile isr background revalidation failed]", pathname, err);
+    } finally {
+      // A render that outlived its bound may finish after a newer one took
+      // the slot; only the slot's own render frees it.
+      if (backgroundRevalidations.get(pathname) === slot) backgroundRevalidations.delete(pathname);
+    }
+  })();
+  ctx.waitUntil(slot.run);
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * How a regenerated page is stored, when its render may be: what Next's
+ * incremental cache keeps for a revalidated page. A public (no Set-Cookie)
+ * 200 HTML page, and also a page that now 404s (notFound()) or redirects:
+ * Next caches those results and serves them until the next revalidation.
+ * Writing back only 200s kept a page whose content was deleted served stale
+ * forever, re-rendered on every request. Null for anything else (an error, a
+ * cookie-setting response): the previous copy keeps being served.
+ *
+ * A redirect is stored with the Location Next sends: a same-origin absolute
+ * URL (a render's own, or the app's NextResponse.redirect) is kept as its
+ * path, so the origin one visitor reached the Worker by (a workers.dev host)
+ * is never served to everyone else. R2 caps customMetadata at 2 KB, and a
+ * put over it fails every time; a Location that does not fit is stored as
+ * the object's body instead (locationInBody), so the write-back, and the
+ * clearing of the page's stale marker, still happen.
+ * @param {Response} response
+ * @param {URL} url  the URL the page was rendered for
+ * @returns {WriteBackOutcome | null}
+ */
+function cacheableOutcome(response, url) {
+  if (response.headers.has("set-cookie")) return null;
+  const contentType = response.headers.get("content-type") ?? "";
+  const html = "text/html; charset=utf-8";
+  if (response.status === 200) return contentType.includes("text/html") ? { contentType: html, metadata: {} } : null;
+  if (response.status === 404) return { contentType: contentType || html, metadata: { status: "404" } };
+  const raw = response.headers.get("location");
+  if (!REDIRECT_STATUSES.has(response.status) || !raw) return null;
+  const location = sameOriginPath(raw, url);
+  const status = String(response.status);
+  if (new TextEncoder().encode(location).byteLength <= MAX_METADATA_LOCATION_BYTES) {
+    return { contentType: contentType || html, metadata: { status, location } };
+  }
+  return { contentType: contentType || html, metadata: { status, locationInBody: "1" }, body: new TextEncoder().encode(location) };
+}
+
+/**
+ * What a write-back stores: the content type, the status / Location
+ * metadata, and, when the Location went into the body, that body.
+ * @typedef {{ contentType: string, metadata: Record<string, string>, body?: Uint8Array }} WriteBackOutcome
+ */
+
+// R2 customMetadata holds at most 2048 bytes of keys and values. The other
+// keys a write-back stores (status, revalidatedAt, renderStartedAt and their
+// values) take under 80; a Location past this goes in the body.
+const MAX_METADATA_LOCATION_BYTES = 1800;
+
+/**
+ * A redirect Location as stored: an absolute URL on the rendered page's own
+ * origin becomes its path, query and fragment ("/about"), as Next sends it;
+ * anything else (another origin, a path) is kept as is. So is a same-origin
+ * URL whose path starts with "//" or has a backslash in it (which a URL
+ * parser reads as "/"): as a bare path "//evil.com/x" is protocol-relative,
+ * another origin to every browser.
+ * @param {string} location
+ * @param {URL} url
+ * @returns {string}
+ */
+function sameOriginPath(location, url) {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(location)) return location;
+  if (location.replace(/[?#][^]*$/, "").includes("\\")) return location;
+  try {
+    const target = new URL(location);
+    if (target.pathname.startsWith("//")) return location;
+    return target.origin === url.origin ? target.pathname + target.search + target.hash : location;
+  } catch {
+    return location;
+  }
+}
+
+// Attempts at the conditional put before a write-back gives up to whoever
+// keeps writing the same key.
+const WRITE_BACK_ATTEMPTS = 3;
+
+/**
+ * Put a re-rendered page over its R2 file unless a render that started later
+ * already did: two requests can re-render the same stale page, and the slower
+ * one's older HTML used to overwrite the newer write-back. The render start
+ * time rides in customMetadata.renderStartedAt; the put is conditional on the
+ * etag that was checked, or on there being no object at all when the check
+ * found none (R2 returns null when the condition no longer holds), so a write
+ * landing between the check and the put is seen on the next attempt.
+ * @param {R2Bucket} assets
+ * @param {string} key
+ * @param {ArrayBuffer | Uint8Array} html
+ * @param {number} renderStartedAt
+ * @param {WriteBackOutcome} outcome  cacheableOutcome: the page's content
+ *   type, and its status / Location when not a 200
+ * @returns {Promise<boolean>} whether this render's HTML was written
+ */
+async function writeBackIfNewest(assets, key, html, renderStartedAt, outcome) {
+  for (let attempt = 0; attempt < WRITE_BACK_ATTEMPTS; attempt++) {
+    const current = await assets.head(key);
+    const written = Number(current?.customMetadata?.["renderStartedAt"]);
+    if (Number.isFinite(written) && written > renderStartedAt) return false;
+    const options = {
+      httpMetadata: { contentType: outcome.contentType },
+      customMetadata: { ...outcome.metadata, revalidatedAt: String(Date.now()), renderStartedAt: String(renderStartedAt) },
+    };
+    // No object: create it only if it still does not exist ("*" matches any
+    // etag), so a render that wrote it after our head() is never overwritten.
+    const onlyIf = current ? { etagMatches: current.etag } : { etagDoesNotMatch: "*" };
+    if ((await assets.put(key, html, { ...options, onlyIf })) !== null) return true;
+  }
+  console.warn("[nextcompile isr write-back] gave up: the page kept changing under it", key);
+  return false;
 }
 
 /**
@@ -456,15 +1092,39 @@ function ownValue(map, key) {
 }
 
 /**
+ * What tryCachedRender found: a response to send, or whether the page must
+ * be re-rendered (stale), with the KV marker it saw for clearStale.
+ * revalidate: the response is an expired ISR page, served stale while it
+ * re-renders in the background.
+ * @typedef {{ response: Response | null, stale: boolean, token?: string | null, swept?: boolean, revalidate?: boolean }} CachedRender
+ */
+
+/**
  * Serve the pre-rendered HTML for SSG / ISR routes when the path isn't
- * marked stale or expired.
+ * marked stale or expired. Only a GET or HEAD gets it: a POST or PUT to the
+ * same path belongs to the route's handler. A draft-mode request always
+ * renders, so it sees draft content instead of the published page, and so
+ * does an RSC request, which needs Flight rather than HTML.
+ * @param {Request} request
  * @param {WorkerEnv} env
  * @param {Manifest} manifest
  * @param {string} pathname
  * @param {DispatchTables} tables
- * @returns {Promise<{ response: Response | null, stale: boolean }>}
+ * @returns {Promise<CachedRender>}
  */
-async function tryCachedRender(env, manifest, pathname, tables) {
+async function tryCachedRender(request, env, manifest, pathname, tables) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return { response: null, stale: false };
+  }
+  if (isDraftRequest(request)) {
+    return { response: null, stale: false };
+  }
+  // A client navigation or prefetch (RSC: 1) wants a Flight payload; the
+  // pre-rendered file is the HTML document, so render instead. ?_rsc= alone
+  // is only Next's cache-busting key: renderRSC answers it with HTML too.
+  if (isRSCNavigation(request)) {
+    return { response: null, stale: false };
+  }
   // Never serve a partial PPR static shell directly as a finished SSG page;
   // fall through to renderRSC so dynamic Suspense holes stream via M3.
   if (ownValue(tables.staticTable, pathname)?.ppr) {
@@ -473,24 +1133,130 @@ async function tryCachedRender(env, manifest, pathname, tables) {
 
   const ssgTarget = ownValue(manifest.routes?.ssg, pathname);
   if (ssgTarget) {
-    if (await isStale(pathname, isrTagsFor(pathname, manifest), env)) {
-      return { response: null, stale: true };
-    }
-    const res = await serveSSGFromR2(env, ssgTarget, manifest);
-    if (res) return { response: res, stale: false };
+    const seen = await readStaleness(pathname, env, deployedAt(manifest));
+    if (seen.stale) return staleRender(seen);
+    const res = await readPrerendered(env, ssgTarget, manifest, pathname, 0);
+    if (res) return { response: res.response, stale: false };
   }
 
   const isrTarget = ownValue(manifest.routes?.isr, pathname);
   if (isrTarget) {
-    if (await isStale(pathname, isrTagsFor(pathname, manifest), env)) {
-      return { response: null, stale: true };
-    }
+    const seen = await readStaleness(pathname, env, deployedAt(manifest));
+    if (seen.stale) return staleRender(seen);
     const ttl = ownValue(manifest.isr?.intervals, pathname) ?? 0;
-    const { response, expired } = await serveISRFromR2(env, isrTarget, manifest, ttl);
-    if (expired) return { response: null, stale: true };
-    if (response) return { response: response, stale: false };
+    const res = await readPrerendered(env, isrTarget, manifest, pathname, ttl);
+    if (res) return { response: res.response, stale: false, revalidate: res.expired };
   }
   return { response: null, stale: false };
+}
+
+/**
+ * A prerendered page's current HTML: this build's regenerated copy (the
+ * cacheVersion folder) when there is one, else the build's own file. A copy
+ * the write-back put there is served with the status (and Location) its
+ * render had, recorded in its customMetadata; only the build's own file gets
+ * the manifest's initialStatus / initialHeaders. Applied to every copy, a page
+ * prerendered as a 404 or a redirect stayed one after it revalidated to real
+ * content. expired: an ISR page past its interval (ttl seconds), from when it
+ * was written back or uploaded.
+ * @param {WorkerEnv} env
+ * @param {string} target  the routes.ssg / routes.isr value ("/p.html")
+ * @param {Manifest} manifest
+ * @param {string} pathname  the route key
+ * @param {number} ttl
+ * @returns {Promise<{ response: Response, expired: boolean } | null>}
+ */
+async function readPrerendered(env, target, manifest, pathname, ttl) {
+  const assets = env.ASSETS;
+  if (!assets) return null;
+  const key = target.replace(/^\/+/, "");
+  const regenerated = regeneratedScope(manifest);
+  const obj =
+    (regenerated && (await assets.get(versionedKey(key, regenerated.assetVersion)))) ??
+    (await assets.get(versionedKey(key, manifest.assetVersion)));
+  if (!obj) return null;
+  const meta = obj.customMetadata ?? {};
+  let expired = false;
+  if (ttl > 0) {
+    const stamped = Number(meta["revalidatedAt"]) || (obj.uploaded instanceof Date ? obj.uploaded.getTime() : 0);
+    expired = stamped > 0 && Date.now() - stamped > ttl * 1000;
+  }
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  if (!headers.has("content-type")) headers.set("content-type", "text/html; charset=utf-8");
+  if (!headers.has("cache-control")) headers.set("cache-control", "public, max-age=0, must-revalidate");
+  const page = new Response(obj.body, { headers });
+  // renderStartedAt marks a copy writeBackIfNewest wrote; the build's file
+  // never carries it.
+  if (meta["renderStartedAt"] === undefined) return { response: withInitialStatus(page, manifest, pathname), expired };
+  const status = Number(meta["status"]) || 200;
+  if (meta["locationInBody"] === "1") {
+    headers.set("location", await page.text());
+    headers.delete("content-length");
+    return { response: new Response(null, { status, headers }), expired };
+  }
+  const location = meta["location"];
+  if (status === 200 && location === undefined) return { response: page, expired };
+  if (location !== undefined) headers.set("location", location);
+  return { response: new Response(page.body, { status, headers }), expired };
+}
+
+/**
+ * Where this build's regenerated SSG / ISR pages are read from, as the
+ * manifest slice serve.mjs keys R2 by: the cacheVersion release folder.
+ * The write-back puts a page there; until it has, the build's own
+ * prerendered HTML in the assetVersion folder answers. Null when the build
+ * has no cacheVersion apart from its assetVersion (no BUILD_ID): both are
+ * one folder then.
+ * @param {Manifest} manifest
+ * @returns {{ assetVersion: string } | null}
+ */
+function regeneratedScope(manifest) {
+  const scope = manifest.cacheVersion;
+  return scope && scope !== manifest.assetVersion ? { assetVersion: scope } : null;
+}
+
+/**
+ * When the deploy's prerendered pages were rendered (epoch ms): the
+ * manifest's prerenderedAt, 0 when the compile could not prove one (then
+ * every sweep applies, costing one re-render per page). Never generatedAt:
+ * the compile runs after the render, so a sweep in between would be taken as
+ * already in the HTML.
+ * @param {Manifest} manifest
+ * @returns {number}
+ */
+function deployedAt(manifest) {
+  return Date.parse(manifest.prerenderedAt ?? "") || 0;
+}
+
+/**
+ * A stale cached page: re-render it, keeping what clearStale needs.
+ * @param {import("./cache.mjs").Staleness} seen
+ * @returns {CachedRender}
+ */
+function staleRender(seen) {
+  return seen.swept === true
+    ? { response: null, stale: true, token: seen.token, swept: true }
+    : { response: null, stale: true, token: seen.token };
+}
+
+/**
+ * A prerendered page's HTML with the status Next serves it with when that is
+ * not 200 (/_not-found: 404; a page that called redirect() while it was
+ * prerendered: 307), and the headers `next build` stored with it (that
+ * redirect's Location). Go records initialHeaders only beside a non-200
+ * initialStatus (nextcore addInitialResponse): a 200 page has neither.
+ * @param {Response} response
+ * @param {Manifest} manifest
+ * @param {string} pathname
+ * @returns {Response}
+ */
+function withInitialStatus(response, manifest, pathname) {
+  const status = ownValue(manifest.routes?.initialStatus, pathname);
+  if (status === undefined) return response;
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(ownValue(manifest.routes?.initialHeaders, pathname) ?? {})) headers.set(k, v);
+  return new Response(response.body, { status, headers });
 }
 
 /**
@@ -509,7 +1275,7 @@ async function invokeCompiled(entry, request, env, ctx, routeCtx, url, manifest)
   switch (entry.kind) {
     case "api": {
       const mod = await entry.load();
-      return await invokeAPI(mod, request, env, ctx, routeCtx, url);
+      return await invokeAPI(mod, request, env, ctx, routeCtx, url, manifest);
     }
     case "page":
       // RSC-tagged pages go through the Server Components renderer.
@@ -569,33 +1335,106 @@ function firstTruthy(...values) {
  * @param {WorkerCtx} ctx
  * @param {import("./route_match.mjs").RouteContext} routeCtx
  * @param {URL} url
+ * @param {Manifest} manifest
  * @returns {Promise<Response>}
  */
-async function invokeAPI(mod, request, env, ctx, routeCtx, url) {
+async function invokeAPI(mod, request, env, ctx, routeCtx, url, manifest) {
   const method = request.method.toUpperCase();
   const routeModule = asRecord(mod["routeModule"]);
   const handlers = asRecord(routeModule?.["userland"]) ?? asRecord(routeModule?.["methods"]) ?? mod;
-  let handler = firstTruthy(handlers[method], mod[method], mod["default"]);
-
-  // Next.js auto-implements HEAD via GET if GET exists
-  if (!handler && method === "HEAD") {
-    handler = firstTruthy(handlers["GET"], mod["GET"]);
-  }
+  // Next answers HEAD with the GET handler when there is no HEAD export;
+  // the GET export must win over a Pages-style default export.
+  const handler =
+    method === "HEAD"
+      ? firstTruthy(handlers["HEAD"], mod["HEAD"], handlers["GET"], mod["GET"], mod["default"])
+      : firstTruthy(handlers[method], mod[method], mod["default"]);
 
   if (!isCallable(handler)) {
+    if (method === "OPTIONS") return autoOptions(handlers, mod);
     return new Response("Method Not Allowed", { status: 405 });
   }
 
   const reqCtx = createRequestContext(request, env, url, routeCtx.params, ctx);
 
-  // Next 15 params are a Promise that also carries the values synchronously.
-  const rawParams = routeCtx.params;
-  const params = Object.assign(Promise.resolve(rawParams), rawParams);
+  // Next 15 params are a Promise that also carries the values synchronously,
+  // minus the names React's thenable protocol reads (see syncCompatPromise).
+  const params = syncCompatPromise(routeCtx.params);
 
   return await runWithContext(reqCtx, async () => {
-    const result = await handler(request, { params });
-    return coerceToResponse(result, reqCtx);
+    try {
+      // Next's AppRouteRouteModule hands handlers a NextRequest (nextUrl,
+      // cookies) built with the app's basePath / i18n / trailingSlash.
+      const result = await handler(new NextRequest(request, { nextConfig: nextConfigOf(manifest) }), { params });
+      return coerceToResponse(result, reqCtx);
+    } catch (err) {
+      const flow = controlFlowResponse(err, reqCtx);
+      if (flow) return flow;
+      throw err;
+    }
   });
+}
+
+/**
+ * The next.config slice Next gives NextRequest / NextURL.
+ * @param {Manifest} manifest
+ * @returns {import("./next_shims/server.mjs").NextUrlConfig}
+ */
+function nextConfigOf(manifest) {
+  const i18n = manifest.i18n?.defaultLocale
+    ? { locales: manifest.i18n.locales ?? [manifest.i18n.defaultLocale], defaultLocale: manifest.i18n.defaultLocale }
+    : null;
+  return { basePath: manifest.basePath ?? "", i18n, trailingSlash: Boolean(manifest.trailingSlash) };
+}
+
+// The methods an App Router route handler can export (Next's HTTP_METHODS).
+const ROUTE_METHODS = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE", "PATCH"];
+
+/**
+ * Next's auto-implemented OPTIONS for a route handler without one: 204 with
+ * an Allow header listing what the module implements (HEAD comes free with
+ * GET). A Pages Router API route (default export) never gets here: it
+ * handles every method itself.
+ * @param {Record<string, unknown>} handlers
+ * @param {CompiledModule} mod
+ * @returns {Response}
+ */
+function autoOptions(handlers, mod) {
+  const implemented = new Set(ROUTE_METHODS.filter((m) => isCallable(handlers[m]) || isCallable(mod[m])));
+  const allow = ["OPTIONS", ...implemented];
+  if (!implemented.has("HEAD") && implemented.has("GET")) allow.push("HEAD");
+  return new Response(null, { status: 204, headers: { allow: [...new Set(allow)].sort().join(", ") } });
+}
+
+/**
+ * The response Next's route module gives a thrown redirect() / notFound() /
+ * forbidden() / unauthorized(): a redirect keeps the cookies the handler set
+ * (Next's appendMutableCookies); an access error is a bare status. Null for
+ * any other error, which stays a 500.
+ * @param {unknown} err
+ * @param {Pick<import("./context.mjs").RequestContext, "setCookies">} reqCtx
+ * @returns {Response | null}
+ */
+function controlFlowResponse(err, reqCtx) {
+  const redirect = parseNextRedirect(err);
+  if (redirect) {
+    const headers = new Headers({ location: redirect.url });
+    for (const cookie of reqCtx.setCookies) headers.append("set-cookie", cookie);
+    return new Response(null, { status: redirect.status, headers });
+  }
+  const status = nextHttpErrorStatus(err) ?? (isNextNotFound(err) || isLegacyNotFound(err) ? 404 : null);
+  return status === null ? null : httpErrorResponse(status);
+}
+
+/**
+ * Next 13/14's notFound() digest, NEXT_NOT_FOUND (15+ throws
+ * NEXT_HTTP_ERROR_FALLBACK;404). The legacy engine still serves those apps.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isLegacyNotFound(err) {
+  const digest = typeof err === "object" && err !== null && "digest" in err ? err.digest : undefined;
+  const text = typeof digest === "string" && digest ? digest : err instanceof Error ? err.message : "";
+  return text === "NEXT_NOT_FOUND";
 }
 
 /**
@@ -626,38 +1465,147 @@ async function invokeLegacyPage(mod, request, env, ctx, routeCtx, url) {
   const reqCtx = createRequestContext(request, env, url, routeCtx.params, ctx);
 
   return await runWithContext(reqCtx, async () => {
-    const result = await handler(request, { params: routeCtx.params });
-    return coerceToResponse(result, reqCtx);
+    try {
+      const result = await handler(request, { params: routeCtx.params });
+      return coerceToResponse(result, reqCtx);
+    } catch (err) {
+      const flow = controlFlowResponse(err, reqCtx);
+      if (flow) return flow;
+      throw err;
+    }
   });
 }
 
 /**
- * Run a middleware-like module (middleware.ts OR proxy.ts). They share
- * the same return contract:
- *   - Response   → short-circuit
- *   - undefined  → continue
- *   - { request } → continue with a mutated request
+ * Run a compiled middleware.ts / proxy.ts module the way Next's server runs a
+ * Node-runtime one (next-server.js runMiddleware): its default export is
+ * Next's adapter wrapper, called with { handler, request: { headers, method,
+ * nextConfig, url, page, body, signal, waitUntil }, page: "middleware" }. It
+ * builds the NextRequest, runs the user's function and returns { response,
+ * waitUntil }: the response answers the request or carries Next's
+ * x-middleware-next / x-middleware-rewrite / request-override headers.
+ *
+ * A module without that callable (an Edge-runtime webpack middleware.js only
+ * registers itself on self._ENTRIES) or a result without a response fails
+ * closed: skipping it would serve every page without the app's auth checks.
  * @param {MiddlewareRef} ref
  * @param {Request} request
  * @param {WorkerEnv} env
  * @param {WorkerCtx} ctx
+ * @param {Manifest} manifest
+ * @returns {Promise<Response>}
+ * @throws {Error} when the module cannot be run; dispatch() answers 500.
+ */
+async function runMiddlewareLike(ref, request, env, ctx, manifest) {
+  const mod = await ref.load();
+  const adapter = middlewareAdapter(mod);
+  const name = ref.compiled ?? "middleware";
+  if (!adapter) {
+    throw new Error(
+      `${name} exports no callable middleware. An Edge-runtime middleware built with webpack only ` +
+        "registers itself on self._ENTRIES, which the legacy engine cannot run; refusing the request " +
+        "rather than skipping the middleware. Build with Turbopack to deploy on the nextserver engine.",
+    );
+  }
+
+  const method = request.method.toUpperCase();
+  const reqCtx = createRequestContext(request, env, new URL(request.url), {}, ctx);
+  // A copy: the route after a next() still reads the original body. Only a
+  // request that has one is cloned (a GET, or a DELETE without a body, never).
+  const bodyCopy = method === "GET" || method === "HEAD" || request.body === null ? null : request.clone().body;
+  /** @type {unknown} */
+  let result;
+  try {
+    result = await runAdapter(adapter, mod, request, method, manifest, ctx, reqCtx, bodyCopy);
+  } catch (err) {
+    releaseBody(bodyCopy);
+    throw err;
+  }
+
+  const outcome = asRecord(result);
+  const response = outcome?.["response"];
+  if (!(response instanceof Response)) {
+    releaseBody(bodyCopy);
+    throw new Error(`${name} returned no { response } from Next's middleware adapter; refusing the request.`);
+  }
+  // The two branches of a tee buffer whatever one has read and the other
+  // not: left alone, the branch nobody reads holds the whole upload (a
+  // 300 MB POST kept 300 MB). Once the adapter has returned, release the one
+  // that is done with, as Next's requestData.body.finalize() does: the
+  // middleware's copy when routing goes on, the original when the
+  // middleware answered (no route reads it then).
+  if (bodyCopy) releaseBody(continuesRouting(response) ? bodyCopy : request.body);
+  const pending = outcome?.["waitUntil"];
+  if (pending instanceof Promise) {
+    ctx.waitUntil(
+      pending.catch((/** @type {unknown} */ err) => {
+        console.error("[nextcompile middleware] waitUntil errored", err);
+      }),
+    );
+  }
+  return response;
+}
+
+/**
+ * Cancel a request body branch nobody will read. One that is already being
+ * read (locked) is left to its reader.
+ * @param {ReadableStream<Uint8Array> | null} body
+ */
+function releaseBody(body) {
+  if (body && !body.locked) {
+    body.cancel().catch(() => undefined);
+  }
+}
+
+/**
+ * Call Next's middleware adapter in the request's context.
+ * @param {(opts: Record<string, unknown>) => unknown} adapter
+ * @param {CompiledModule} mod
+ * @param {Request} request
+ * @param {string} method
+ * @param {Manifest} manifest
+ * @param {WorkerCtx} ctx
+ * @param {import("./context.mjs").RequestContext} reqCtx
+ * @param {ReadableStream<Uint8Array> | null} body  the middleware's copy of the body
  * @returns {Promise<unknown>}
  */
-async function runMiddlewareLike(ref, request, env, ctx) {
-  const mod = await ref.load();
-  const handler = firstTruthy(mod["default"], mod["middleware"], mod["proxy"]);
-  if (!isCallable(handler)) return null;
+async function runAdapter(adapter, mod, request, method, manifest, ctx, reqCtx, body) {
+  return await runWithContext(reqCtx, () =>
+    adapter({
+      handler: firstTruthy(mod["proxy"], mod["middleware"], mod),
+      request: {
+        // Next passes Node's header object; the adapter reads it with
+        // fromNodeOutgoingHttpHeaders (Object.entries), so not a Headers.
+        headers: Object.fromEntries(request.headers),
+        method,
+        nextConfig: nextConfigOf(manifest),
+        url: request.url,
+        page: {},
+        body: body ?? undefined,
+        signal: request.signal,
+        /** @param {Promise<unknown>} p */
+        waitUntil: (p) => {
+          ctx.waitUntil(p);
+        },
+      },
+      page: "middleware",
+    }),
+  );
+}
 
-  const url = new URL(request.url);
-  const reqCtx = createRequestContext(request, env, url, {}, ctx);
-  const event = {
-    /** @param {Promise<unknown>} p */
-    waitUntil: (p) => {
-      ctx.waitUntil(p);
-    },
-  };
-
-  return await runWithContext(reqCtx, () => handler(request, event));
+/**
+ * The adapter function of a compiled middleware module, as Next picks it
+ * (`middlewareModule.default || middlewareModule`), through the module
+ * namespace an import() of the CommonJS file gives: its default export is
+ * either the adapter itself or module.exports, whose default is.
+ * @param {CompiledModule} mod
+ * @returns {((opts: Record<string, unknown>) => unknown) | null}
+ */
+function middlewareAdapter(mod) {
+  const top = mod["default"];
+  if (isCallable(top)) return top;
+  const inner = asRecord(top)?.["default"];
+  return isCallable(inner) ? inner : null;
 }
 
 /**
@@ -731,32 +1679,15 @@ function pushEnvIntoProcess(env) {
 }
 
 /**
- * isrTagsFor returns the tag list the manifest associated with the given
- * path. Used by isStale to consult tag-based invalidation without the
- * caller having to thread the tag index through.
- * @param {string} pathname
- * @param {Manifest} manifest
- * @returns {string[]}
- */
-function isrTagsFor(pathname, manifest) {
-  /** @type {string[]} */
-  const tags = [];
-  const tagMap = manifest.isr?.tags;
-  if (!tagMap) return tags;
-  for (const [tag, paths] of Object.entries(tagMap)) {
-    if (Array.isArray(paths) && paths.includes(pathname)) tags.push(tag);
-  }
-  return tags;
-}
-
-/**
+ * The path without basePath, or null when it is outside basePath.
  * @param {string} pathname
  * @param {string | undefined} basePath
- * @returns {string}
+ * @returns {string | null}
  */
 function stripBasePath(pathname, basePath) {
   if (!basePath) return pathname;
   if (pathname === basePath) return "/";
   if (pathname.startsWith(basePath + "/")) return pathname.slice(basePath.length);
-  return pathname;
+  return null;
 }
+

@@ -1,10 +1,12 @@
 package nextcore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -112,6 +114,43 @@ func parseNextConfigEnv(raw any) map[string]string {
 	return env
 }
 
+// maxRequiredServerFilesBytes bounds the resolved-config read.
+const maxRequiredServerFilesBytes = 16 << 20
+
+// ResolvedImageConfig reads the images block of distDir's
+// required-server-files.json, which next build writes with Next's defaults
+// for the installed version applied (Next 16: qualities [75], localPatterns
+// [{pathname:"**",search:""}], imageSizes without 16): the exact config Next's own image optimizer
+// enforces, so it beats the evaluated next.config (which lacks the version
+// defaults). Nil when the file, or its images block, is missing or invalid.
+func ResolvedImageConfig(distDir string) *ImageConfig {
+	path := filepath.Join(distDir, requiredServerFilesName)
+
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRequiredServerFilesBytes {
+		return nil
+	}
+
+	data, err := os.ReadFile(path) // #nosec G304 -- the build's own output under distDir
+	if err != nil {
+		return nil
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+
+	var doc struct {
+		Config map[string]any `json:"config"`
+	}
+
+	err = decoder.Decode(&doc)
+	if err != nil || doc.Config == nil {
+		return nil
+	}
+
+	return parseImageConfig(doc.Config["images"])
+}
+
 // parseImageConfig projects next.config `images`; nil when it is not an object.
 func parseImageConfig(raw any) *ImageConfig {
 	images, isMap := raw.(map[string]any)
@@ -119,25 +158,58 @@ func parseImageConfig(raw any) *ImageConfig {
 		return nil
 	}
 
+	localPatterns, localConfigured := parseImageLocalPatterns(images["localPatterns"])
+
 	return &ImageConfig{
-		Domains:               getStringSliceFromMap(images, "domains"),
-		Formats:               getStringSliceFromMap(images, "formats"),
-		DeviceSizes:           getIntSliceFromMap(images, "deviceSizes"),
-		ImageSizes:            getIntSliceFromMap(images, "imageSizes"),
-		Qualities:             getIntSliceFromMap(images, "qualities"),
-		Path:                  getStringFromMap(images, "path"),
-		Loader:                getStringFromMap(images, "loader"),
-		LoaderFile:            getStringFromMap(images, "loaderFile"),
-		MinimumCacheTTL:       getIntFromMap(images, "minimumCacheTTL"),
-		Unoptimized:           getBoolFromMap(images, "unoptimized"),
-		ContentSecurityPolicy: getStringFromMap(images, "contentSecurityPolicy"),
-		RemotePatterns:        parseImageRemotePatterns(images["remotePatterns"]),
+		Domains:                 getStringSliceFromMap(images, "domains"),
+		Formats:                 getStringSliceFromMap(images, "formats"),
+		DeviceSizes:             getIntSliceFromMap(images, "deviceSizes"),
+		ImageSizes:              getIntSliceFromMap(images, "imageSizes"),
+		Qualities:               getIntSliceFromMap(images, "qualities"),
+		Path:                    getStringFromMap(images, "path"),
+		Loader:                  getStringFromMap(images, "loader"),
+		LoaderFile:              getStringFromMap(images, "loaderFile"),
+		MinimumCacheTTL:         getIntFromMap(images, "minimumCacheTTL"),
+		Unoptimized:             getBoolFromMap(images, "unoptimized"),
+		ContentSecurityPolicy:   getStringFromMap(images, "contentSecurityPolicy"),
+		RemotePatterns:          parseImageRemotePatterns(images["remotePatterns"]),
+		LocalPatterns:           localPatterns,
+		LocalPatternsConfigured: localConfigured,
 	}
 }
 
+// parseImageLocalPatterns projects `images.localPatterns`, skipping entries
+// that are not objects. configured is true when the key holds an array, even
+// an empty one: only an absent list gets Next's version default.
+func parseImageLocalPatterns(raw any) (patterns []ImageLocalPattern, configured bool) {
+	rawPatterns, isSlice := raw.([]any)
+	if !isSlice {
+		return nil, false
+	}
+
+	patterns = make([]ImageLocalPattern, 0, len(rawPatterns))
+
+	for _, rawPattern := range rawPatterns {
+		pattern, isMap := rawPattern.(map[string]any)
+		if !isMap {
+			continue
+		}
+
+		_, searchConfigured := pattern["search"]
+		patterns = append(patterns, ImageLocalPattern{
+			Pathname:         getStringFromMap(pattern, "pathname"),
+			Search:           getStringFromMap(pattern, "search"),
+			SearchConfigured: searchConfigured,
+		})
+	}
+
+	return patterns, true
+}
+
 // parseImageRemotePatterns projects `images.remotePatterns`, skipping entries
-// that are not objects. SearchConfigured records whether `search` was present
-// at all, so an explicit empty search can be told apart from an omitted one.
+// that are not objects. SearchConfigured and PortConfigured record whether
+// `search` and `port` were present at all, so an explicit "" (no query
+// string, default port only) can be told apart from an omitted one (any).
 func parseImageRemotePatterns(raw any) []ImageRemotePattern {
 	rawPatterns, isSlice := raw.([]any)
 	if !isSlice {
@@ -153,10 +225,12 @@ func parseImageRemotePatterns(raw any) []ImageRemotePattern {
 		}
 
 		_, searchConfigured := pattern["search"]
+		_, portConfigured := pattern["port"]
 		patterns = append(patterns, ImageRemotePattern{
 			Protocol:         getStringFromMap(pattern, "protocol"),
 			Hostname:         getStringFromMap(pattern, "hostname"),
 			Port:             getStringFromMap(pattern, "port"),
+			PortConfigured:   portConfigured,
 			Pathname:         getStringFromMap(pattern, "pathname"),
 			Search:           getStringFromMap(pattern, "search"),
 			SearchConfigured: searchConfigured,
@@ -183,6 +257,7 @@ func parseExperimentalConfig(raw any) *ExperimentalConfig {
 		ServerComponents:                  getBoolFromMap(exp, "serverComponents"),
 		ServerActions:                     getBoolFromMap(exp, "serverActions"),
 		ServerActionsBodySizeLimit:        getIntFromMap(exp, "serverActionsBodySizeLimit"),
+		ServerActionsOptions:              parseServerActionsConfig(exp["serverActions"]),
 		OptimizeCSS:                       getBoolFromMap(exp, "optimizeCss"),
 		OptimisticClientCache:             getBoolFromMap(exp, "optimisticClientCache"),
 		ClientRouterFilter:                getBoolFromMap(exp, "clientRouterFilter"),

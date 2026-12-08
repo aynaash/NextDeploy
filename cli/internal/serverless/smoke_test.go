@@ -3,9 +3,11 @@ package serverless
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +46,18 @@ func statusServer(t *testing.T, status int) *httptest.Server {
 	t.Cleanup(server.Close)
 
 	return server
+}
+
+// protectedConfig is domainConfig with Cloudflare protection set to prot.
+func protectedConfig(domain string, prot *config.CFProtection) *config.NextDeployConfig {
+	cloudflare := new(config.CloudflareConfig)
+	cloudflare.Protection = prot
+
+	cfg := domainConfig(domain)
+	cfg.Serverless = new(config.ServerlessConfig)
+	cfg.Serverless.Cloudflare = cloudflare
+
+	return cfg
 }
 
 func metaWithStaticRoutes(routes ...string) *nextcore.NextCorePayload {
@@ -144,30 +158,129 @@ func TestSmokeVerify_FailOnErrorGates(t *testing.T) {
 func TestSmokeVerify_WarnOnlyReportsFailures(t *testing.T) {
 	t.Parallel()
 
-	server := statusServer(t, http.StatusInternalServerError)
+	server := statusServer(t, http.StatusNotFound)
 
 	res, err := SmokeVerify(context.Background(), testLogger(), domainConfig(server.URL), nil, fastSmokeOpts(2, false))
 	if err != nil {
-		t.Fatalf("warn-only smoke must not error: %v", err)
+		t.Fatalf("warn-only smoke must not error on a 4xx: %v", err)
 	}
 
-	if res.Failed != 1 || res.Probed[0].StatusCode != http.StatusInternalServerError || res.Probed[0].Attempts != 2 {
+	if res.Failed != 1 || res.Probed[0].StatusCode != http.StatusNotFound || res.Probed[0].Attempts != 2 {
 		t.Errorf("unexpected result %+v", res.Probed)
 	}
 }
 
-func TestSmokeVerify_ConsidersAuthGuarded401Healthy(t *testing.T) {
+// Smoke repro: `ship` printed "Application is live" and exited 0 while 3 of
+// its 4 probes answered 500. A 5xx that outlasts the retries now fails the
+// deploy without --verify, and the error names the rollback command.
+func TestSmokeVerify_PersistentServerErrorFailsWithoutVerify(t *testing.T) {
+	t.Parallel()
+
+	server := statusServer(t, http.StatusInternalServerError)
+
+	res, err := SmokeVerify(context.Background(), testLogger(), domainConfig(server.URL), nil, fastSmokeOpts(2, false))
+	if !errors.Is(err, errSmokeServerErrors) {
+		t.Fatalf("a persistent 500 must fail the smoke check, got %v (result %+v)", err, res)
+	}
+
+	if !strings.Contains(err.Error(), "nextdeploy rollback") || !strings.Contains(err.Error(), "→ 500") {
+		t.Errorf("error must name the failing URL and the rollback command: %v", err)
+	}
+
+	staging := domainConfig(server.URL)
+	staging.App.Environment = "staging"
+
+	_, err = SmokeVerify(context.Background(), testLogger(), staging, nil, SmokeOpts{
+		MaxAttempts: 1, Delay: time.Millisecond, Timeout: 2 * time.Second, FailOnError: false, BaseURL: server.URL,
+	})
+	if err == nil || !strings.Contains(err.Error(), "nextdeploy rollback --environment staging") {
+		t.Errorf("a non-production rollback hint must name the environment: %v", err)
+	}
+}
+
+func TestSmokeFailsDeploy(t *testing.T) {
+	t.Parallel()
+
+	serverErr := fmt.Errorf("%w: %w: x", errSmokeVerifyFailed, errSmokeServerErrors)
+	if !smokeFailsDeploy(serverErr, false) || smokeFailsDeploy(errSmokeVerifyFailed, false) ||
+		!smokeFailsDeploy(errSmokeVerifyFailed, true) || smokeFailsDeploy(nil, true) {
+		t.Error("5xx fails the deploy without --verify; anything else only with it")
+	}
+}
+
+// Smoke repro: /admin → 401 counted as a pass although protection did not
+// guard it. 401 / 403 pass only where NextDeploy's protection guards the path.
+func TestSmokeVerify_Auth401HealthyOnlyOnProtectedPaths(t *testing.T) {
 	t.Parallel()
 
 	server := statusServer(t, http.StatusUnauthorized)
 
 	res, err := SmokeVerify(context.Background(), testLogger(), domainConfig(server.URL), nil, fastSmokeOpts(1, true))
-	if err != nil {
-		t.Fatalf("expected 401 to pass smoke check, got err: %v", err)
+	if !errors.Is(err, errSmokeVerifyFailed) {
+		t.Fatalf("a 401 on an unprotected path must not pass, got %v (%+v)", err, res)
 	}
 
-	if res.Passed != 1 || res.Failed != 0 {
-		t.Errorf("expected 401 to count as passed, got %+v", res.Probed)
+	auth := new(config.CFAuth)
+	auth.ProtectedPaths = []string{"/", "/admin/*"}
+
+	prot := new(config.CFProtection)
+	prot.Enabled = true
+	prot.Auth = auth
+
+	cfg := protectedConfig(server.URL, prot)
+
+	res, err = SmokeVerify(context.Background(), testLogger(), cfg, metaWithStaticRoutes("/admin", "/about"), fastSmokeOpts(1, false))
+	if err != nil {
+		t.Fatalf("warn-only: %v", err)
+	}
+
+	if res.Passed != 2 || res.Failed != 1 || res.Probed[2].StatusCode != http.StatusUnauthorized {
+		t.Errorf("want / and /admin guarded (pass) and /about not (fail), got %+v", res.Probed)
+	}
+}
+
+func TestSmokeGuard(t *testing.T) {
+	t.Parallel()
+
+	guarded := smokeGuard{ipRules: false, protected: []string{"/*"}, public: []string{"/login", "/_next/*", "/api/hook*"}}
+	for path, want := range map[string]bool{
+		"/": true, "/admin/x": true, "/login": false, "/_next/static/a.js": false, "/api/hooks/x": false,
+	} {
+		if got := guarded.guards(path); got != want {
+			t.Errorf("guards(%q) = %v, want %v", path, got, want)
+		}
+	}
+
+	ipOnly := smokeGuard{ipRules: true, protected: nil, public: nil}
+	if !ipOnly.healthy(http.StatusForbidden, "https://a.test/x") || ipOnly.healthy(http.StatusNotFound, "https://a.test/x") {
+		t.Error("an IP rule may answer 403 anywhere, never 404")
+	}
+
+	if (smokeGuard{ipRules: false, protected: nil, public: nil}).healthy(http.StatusUnauthorized, "https://a.test/") {
+		t.Error("no protection: 401 is a failure")
+	}
+
+	if smokeURLPath("::bad") != "/" || smokeURLPath("https://a.test") != "/" {
+		t.Error("smokeURLPath must default to /")
+	}
+
+	disabled := new(config.CFProtection)
+
+	denyOnly := new(config.CFProtection)
+	denyOnly.Enabled = true
+	denyOnly.Deny = []string{"10.0.0.1"}
+
+	for _, cfg := range []*config.NextDeployConfig{
+		new(config.NextDeployConfig), protectedConfig("a.test", disabled), protectedConfig("a.test", denyOnly),
+	} {
+		guard := newSmokeGuard(cfg)
+		if guard.protected != nil {
+			t.Errorf("no auth configured, got %+v", guard)
+		}
+	}
+
+	if !smokeGlob("/a/b/c", "/a/*/c") || smokeGlob("/a", "/b*") || !smokeGlob("/x", "/x**") {
+		t.Error("smokeGlob")
 	}
 }
 
@@ -201,12 +314,12 @@ func TestSmokeProber_TransportErrorRetries(t *testing.T) {
 
 	prober := &smokeProber{client: &http.Client{Timeout: time.Second}, opts: fastSmokeOpts(2, false), log: testLogger()}
 
-	out := prober.probe(context.Background(), deadURL)
+	out := prober.probe(context.Background(), deadURL, isHealthyStatus)
 	if out.Err == "" || out.Attempts != 2 || out.StatusCode != 0 {
 		t.Errorf("expected 2 failed attempts with an error, got %+v", out)
 	}
 
-	logProbeOutcome(testLogger(), &out) // exercises the transport-error log line.
+	logProbeOutcome(testLogger(), &out, false) // exercises the transport-error log line.
 }
 
 func TestSmokeProber_InvalidURL(t *testing.T) {
@@ -214,7 +327,7 @@ func TestSmokeProber_InvalidURL(t *testing.T) {
 
 	prober := &smokeProber{client: &http.Client{Timeout: time.Second}, opts: fastSmokeOpts(3, false), log: testLogger()}
 
-	out := prober.probe(context.Background(), "http://bad host/")
+	out := prober.probe(context.Background(), "http://bad host/", isHealthyStatus)
 	if out.Err == "" || out.Attempts != 1 {
 		t.Errorf("an unbuildable request should stop after one attempt, got %+v", out)
 	}
@@ -233,7 +346,7 @@ func TestSmokeProber_CanceledContextStopsRetrying(t *testing.T) {
 
 	prober := &smokeProber{client: &http.Client{Timeout: time.Second}, opts: opts, log: testLogger()}
 
-	out := prober.probe(ctx, server.URL)
+	out := prober.probe(ctx, server.URL, isHealthyStatus)
 	if out.Attempts != 1 || out.Err == "" {
 		t.Errorf("canceled context should stop after the first attempt, got %+v", out)
 	}
@@ -349,8 +462,8 @@ func TestIsHealthyStatus(t *testing.T) {
 		http.StatusOK:                  true,
 		http.StatusFound:               true,
 		http.StatusBadRequest:          false,
-		http.StatusUnauthorized:        true,
-		http.StatusForbidden:           true,
+		http.StatusUnauthorized:        false, // only where protection guards the path: smokeGuard.
+		http.StatusForbidden:           false,
 		http.StatusNotFound:            false,
 		http.StatusInternalServerError: false,
 	}

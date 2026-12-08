@@ -1,10 +1,21 @@
 package nextcore
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
+
+// nextImplicitTagPrefix marks Next's implicit tags ("_N_T_/blog/layout"):
+// the ones revalidatePath(path, type) targets. They are derived from the
+// route, so they are not listed as the page's tags.
+const nextImplicitTagPrefix = "_N_T_"
+
+// indexRouteRel is the file name (without extension) `next build` gives the
+// "/" route's prerendered files.
+const indexRouteRel = "/index"
 
 func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) *RouteInfo {
 	if distDir == "" {
@@ -21,6 +32,8 @@ func getRoutesFromManifests(buildMeta *NextBuildMetadata, distDir string) *Route
 		APIRoutes:        nil,
 		FallbackRoutes:   make(map[string]string),
 		MiddlewareRoutes: nil,
+		InitialStatus:    make(map[string]int),
+		InitialHeaders:   make(map[string]map[string]string),
 	}
 
 	if prerenderManifest, isMap := buildMeta.PrerenderManifest.(map[string]any); isMap {
@@ -90,10 +103,18 @@ func addPrerenderedRoutes(info *RouteInfo, routes map[string]any, distDir string
 			continue
 		}
 
+		tags := pageCacheTags(distDir, route, detailMap)
+		addInitialResponse(info, distDir, route, detailMap)
+
 		revalSecs, isISR := isrRevalidateSeconds(detailMap)
 		if !isISR {
-			// Pure SSG (initialRevalidateSeconds is false / 0 / nil).
+			// Pure SSG (initialRevalidateSeconds is false / 0 / nil). One
+			// with cache tags is listed in ISRDetail too (no interval), so
+			// revalidateTag reaches it.
 			info.SSGRoutes[route] = r2Key
+			if len(tags) > 0 {
+				info.ISRDetail = append(info.ISRDetail, ISRRoute{Path: route, Tags: tags, Revalidate: 0})
+			}
 
 			continue
 		}
@@ -101,10 +122,84 @@ func addPrerenderedRoutes(info *RouteInfo, routes map[string]any, distDir string
 		info.ISRRoutes[route] = r2Key
 		info.ISRDetail = append(info.ISRDetail, ISRRoute{
 			Path:       route,
-			Tags:       isrRouteTags(route, detailMap),
+			Tags:       tags,
 			Revalidate: int(revalSecs),
 		})
 	}
+}
+
+// statusOK is the status prerendered HTML is served with unless the
+// prerender manifest says otherwise.
+const statusOK = 200
+
+// addInitialResponse records the status a prerendered route's HTML is served
+// with when it is not 200, and the headers to serve it with. A page that
+// called redirect() while it was prerendered has no initialStatus in
+// prerender-manifest.json: `next build` records the 307 and its location
+// only in the route's .meta file, so that is read too. Without it the
+// legacy runtime served the page as a 200 with no Location.
+func addInitialResponse(info *RouteInfo, distDir, route string, detailMap map[string]any) {
+	initial := metaInitialResponse(distDir, route)
+	if manifestStatus, ok := prerenderInitialStatus(detailMap); ok {
+		initial.status = manifestStatus
+	}
+
+	if initial.status == 0 {
+		return
+	}
+
+	info.InitialStatus[route] = initial.status
+
+	if len(initial.headers) > 0 {
+		info.InitialHeaders[route] = initial.headers
+	}
+}
+
+// initialResponse is how a prerendered route's HTML is served when that is
+// not a plain 200: its status, and the headers stored with it.
+type initialResponse struct {
+	status  int
+	headers map[string]string
+}
+
+// metaInitialResponse returns the status a route's .meta file records when
+// it is not 200, with the string headers stored beside it, minus
+// x-next-cache-tags (Next strips it from responses outside minimal mode).
+// Zero for a 200 route, a missing or unreadable file, or no status.
+func metaInitialResponse(distDir, route string) initialResponse {
+	meta, found := readRouteMeta(distDir, route)
+	if !found || meta.Status == 0 || meta.Status == statusOK {
+		return initialResponse{status: 0, headers: nil}
+	}
+
+	var headers map[string]string
+
+	for name, value := range meta.Headers {
+		text, isString := value.(string)
+		if !isString || name == nextCacheTagsHeader {
+			continue
+		}
+
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+
+		headers[name] = text
+	}
+
+	return initialResponse{status: meta.Status, headers: headers}
+}
+
+// prerenderInitialStatus returns a prerender-manifest route's initialStatus
+// when it is not 200: Next serves that route's HTML with it (/_not-found is
+// prerendered with initialStatus 404).
+func prerenderInitialStatus(detailMap map[string]any) (int, bool) {
+	status, isNumber := detailMap["initialStatus"].(float64)
+	if !isNumber || int(status) == statusOK {
+		return 0, false
+	}
+
+	return int(status), true
 }
 
 // isrRevalidateSeconds reports whether a prerender-manifest route is ISR and
@@ -131,20 +226,91 @@ func isrRevalidateSeconds(detailMap map[string]any) (float64, bool) {
 	return revalSecs, true
 }
 
-// isrRouteTags returns the cache tags of an ISR route: the route itself
-// followed by any string tags from the prerender manifest.
-func isrRouteTags(route string, detailMap map[string]any) []string {
-	tags := []string{route}
+// pageCacheTags returns the cache tags the app gave a prerendered route
+// (fetch next.tags, cacheTag, unstable_cache tags). Next writes no "tags"
+// key in prerender-manifest.json: the tags are the x-next-cache-tags header
+// `next build` stores in the route's .meta file beside its HTML
+// (server/app/<route>.meta). A route handler's tags are also in the
+// manifest's initialHeaders, read when there is no .meta header.
+func pageCacheTags(distDir, route string, detailMap map[string]any) []string {
+	header, found := metaCacheTagHeader(distDir, route)
+	if !found {
+		initialHeaders, isMap := detailMap["initialHeaders"].(map[string]any)
+		if !isMap {
+			return nil
+		}
 
-	manifestTags, hasTags := detailMap["tags"].([]any)
-	if !hasTags {
-		return tags
+		header, found = initialHeaders["x-next-cache-tags"].(string)
+		if !found {
+			return nil
+		}
 	}
 
-	for _, tag := range manifestTags {
-		if tagStr, isStr := tag.(string); isStr {
-			tags = append(tags, tagStr)
+	return explicitCacheTags(header)
+}
+
+// nextCacheTagsHeader is the header Next stores a prerendered route's cache
+// tags in.
+const nextCacheTagsHeader = "x-next-cache-tags"
+
+// routeMeta is the part of the .meta file `next build` writes beside a
+// prerendered route's HTML (server/app/<route>.meta) that NextDeploy reads.
+type routeMeta struct {
+	// Status is the status the route's HTML is served with; absent (0) for 200.
+	Status  int            `json:"status"`
+	Headers map[string]any `json:"headers"`
+}
+
+// readRouteMeta reads the .meta file `next build` wrote for route, and
+// whether there was a readable one.
+func readRouteMeta(distDir, route string) (routeMeta, bool) {
+	rel := route
+	if rel == "/" || rel == "" {
+		rel = indexRouteRel
+	}
+
+	path := filepath.Join(distDir, "server", "app", filepath.FromSlash(rel)+".meta")
+
+	var meta routeMeta
+
+	raw, err := os.ReadFile(path) // #nosec G304 -- a route's .meta file under the build output.
+	if err != nil {
+		return meta, false
+	}
+
+	err = json.Unmarshal(raw, &meta)
+	if err != nil {
+		return routeMeta{Status: 0, Headers: nil}, false
+	}
+
+	return meta, true
+}
+
+// metaCacheTagHeader reads the x-next-cache-tags header from the .meta file
+// `next build` wrote for route, and whether there was one.
+func metaCacheTagHeader(distDir, route string) (string, bool) {
+	meta, found := readRouteMeta(distDir, route)
+	if !found {
+		return "", false
+	}
+
+	header, isString := meta.Headers[nextCacheTagsHeader].(string)
+
+	return header, isString
+}
+
+// explicitCacheTags splits an x-next-cache-tags header value and keeps the
+// app's own tags, in order and once each, dropping Next's implicit ones.
+func explicitCacheTags(header string) []string {
+	var tags []string
+
+	for tag := range strings.SplitSeq(header, ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || strings.HasPrefix(tag, nextImplicitTagPrefix) || slices.Contains(tags, tag) {
+			continue
 		}
+
+		tags = append(tags, tag)
 	}
 
 	return tags
@@ -220,7 +386,7 @@ func resolveSSGR2Key(distDir, route string) string {
 func prerenderedHTMLExists(distDir, route string) bool {
 	rel := route
 	if rel == "/" || rel == "" {
-		rel = "/index"
+		rel = indexRouteRel
 	}
 
 	probes := []string{

@@ -8,6 +8,7 @@
 // Source of truth for the copy embedded in the Go binary
 // (internal/packaging/serverless_packager.go). What is tested here ships as-is.
 
+const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
@@ -61,6 +62,22 @@ const REVALIDATE_PATH = '/_nextdeploy/revalidate';
 const REVALIDATION_SECRET_KEY = 'ND_REVALIDATION_SECRET';
 const MIN_REVALIDATION_SECRET_LENGTH = 16;
 const MAX_REVALIDATE_FIELD_LENGTH = 1024;
+// CloudFront adds this header (value ND_ORIGIN_SECRET, per app and
+// environment) to every request it sends to the Function URL, whose auth type
+// is NONE. Requests without it did not come through CloudFront and are
+// refused, so the CDN, its cache policy and its security headers cannot be
+// bypassed. The header is removed before Next sees the request.
+const ORIGIN_SECRET_HEADER = 'x-nextdeploy-origin-secret';
+const ORIGIN_SECRET_ENV = 'ND_ORIGIN_SECRET';
+// Next writes its image and fetch caches under .next/cache. The code
+// directory is read-only on Lambda, so the zip links .next/cache to this
+// directory (internal/packaging/serverless_packager.go), which the bridge
+// creates before server.js starts.
+const NEXT_CACHE_DIR = '/tmp/nextdeploy-next-cache';
+// A BUFFERED Function URL response (headers plus base64 body, as JSON) is
+// capped at 6 MB. Past it Lambda fails the invocation and CloudFront answers
+// an opaque 502; the bridge answers a 502 that names the cause instead.
+const MAX_RESPONSE_BYTES = 6 * 1024 * 1024;
 // The revalidation queue is FIFO (cli/internal/serverless/aws/sqs.go). SQS
 // rejects a FIFO SendMessage without a MessageGroupId. Content-based
 // deduplication is on, so no deduplication id is needed.
@@ -256,22 +273,26 @@ const probeOnce = (host, port, timeoutMs) => new Promise((resolve) => {
  * Rejects with ServerStartError as soon as isAlive() turns false (server.js
  * crashed or exited) or after deadlineMs, so a broken start never hangs an
  * invocation until the Lambda timeout.
- * @param {{ host?: string, port?: number, deadlineMs?: number, intervalMs?: number, probeTimeoutMs?: number, isAlive?: () => boolean }} [opts]
+ *
+ * opts.now replaces the clock (tests pass a fake one, so the number of polls
+ * doesn't depend on how fast the machine is).
+ * @param {{ host?: string, port?: number, deadlineMs?: number, intervalMs?: number, probeTimeoutMs?: number, isAlive?: () => boolean, now?: () => number }} [opts]
  * @returns {Promise<void>}
  */
 const waitForServer = async (opts = {}) => {
     const host = opts.host ?? SERVER_HOST;
     const port = opts.port ?? SERVER_PORT;
-    const deadline = Date.now() + (opts.deadlineMs ?? SERVER_READY_DEADLINE_MS);
+    const now = opts.now ?? Date.now;
+    const deadline = now() + (opts.deadlineMs ?? SERVER_READY_DEADLINE_MS);
     const intervalMs = opts.intervalMs ?? SERVER_PROBE_INTERVAL_MS;
     const probeTimeoutMs = opts.probeTimeoutMs ?? SERVER_PROBE_TIMEOUT_MS;
     const isAlive = opts.isAlive ?? (() => true);
     for (;;) {
         if (!isAlive()) throw new ServerStartError('server.js exited before it started listening');
-        const remaining = deadline - Date.now();
+        const remaining = deadline - now();
         if (await probeOnce(host, port, Math.max(1, Math.min(probeTimeoutMs, remaining)))) return;
         if (!isAlive()) throw new ServerStartError('server.js exited before it started listening');
-        if (Date.now() + intervalMs >= deadline) {
+        if (now() + intervalMs >= deadline) {
             throw new ServerStartError(`server.js did not accept connections on ${host}:${String(port)} in time`);
         }
         await sleep(intervalMs);
@@ -287,6 +308,7 @@ let startupSecrets = {};
  * @property {(env: NodeJS.ProcessEnv) => import('node:child_process').ChildProcess} spawnServer
  * @property {(opts: { isAlive: () => boolean }) => Promise<void>} waitForServer
  * @property {(code: number) => void} exit
+ * @property {() => void} makeCacheDir
  * @property {NodeJS.ProcessEnv} env
  */
 
@@ -298,6 +320,7 @@ const defaultStartDeps = {
     spawnServer: (env) => spawn(process.execPath, [SERVER_PATH], { env, stdio: 'inherit' }),
     waitForServer: (opts) => waitForServer(opts),
     exit: (code) => { process.exit(code); },
+    makeCacheDir: () => { fs.mkdirSync(NEXT_CACHE_DIR, { recursive: true }); },
     env: process.env,
 };
 
@@ -327,7 +350,18 @@ const startServer = async (deps = defaultStartDeps) => {
     }
     startupSecrets = secrets;
 
-    const env = { ...deps.env, ...secrets, PORT: String(SERVER_PORT), HOSTNAME: SERVER_HOST, NODE_ENV: 'production' };
+    // The origin secret authenticates CloudFront to the bridge; the app has
+    // no use for it.
+    const appEnv = Object.fromEntries(Object.entries(deps.env).filter(([key]) => key !== ORIGIN_SECRET_ENV));
+    /** @type {NodeJS.ProcessEnv} */
+    const env = { ...appEnv, ...secrets, PORT: String(SERVER_PORT), HOSTNAME: SERVER_HOST, NODE_ENV: 'production' };
+    try {
+        deps.makeCacheDir();
+    } catch (err) {
+        // Not fatal: Next logs its own cache write failures and keeps
+        // serving from memory.
+        console.error(`[bridge] could not create ${NEXT_CACHE_DIR} (${err instanceof Error ? err.name : 'error'}).`);
+    }
     // An object, not two lets: the child callbacks mutate it, which
     // control-flow narrowing cannot see.
     const state = { alive: true, ready: false };
@@ -550,7 +584,7 @@ const proxyToServer = (event, opts = {}) => new Promise((resolve, reject) => {
     /** @type {Record<string, string>} */
     const headers = {};
     for (const [name, value] of Object.entries(incoming)) {
-        if (HOP_BY_HOP.has(name) || name === 'content-length') continue;
+        if (HOP_BY_HOP.has(name) || name === 'content-length' || name === ORIGIN_SECRET_HEADER) continue;
         headers[name] = value;
     }
     // Function URLs are HTTPS-only on port 443, and so is the CloudFront
@@ -706,18 +740,73 @@ const handleRevalidate = async (event, deps) => {
 };
 
 /**
- * Lambda entry point.
+ * Constant-time check of the CloudFront origin header against ND_ORIGIN_SECRET.
+ * With no secret configured (a function deployed before NextDeploy added it)
+ * every request passes, as it did then.
  * @param {LambdaHttpEvent} event
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {boolean}
+ */
+const fromCloudFront = (event, env) => {
+    const secret = envValue(env, ORIGIN_SECRET_ENV);
+    if (secret === undefined) return true;
+    const given = requestHeaders(event)[ORIGIN_SECRET_HEADER] ?? '';
+    const a = nodeCrypto.createHash('sha256').update(given).digest();
+    const b = nodeCrypto.createHash('sha256').update(secret).digest();
+    return nodeCrypto.timingSafeEqual(a, b);
+};
+
+/**
+ * The size of the JSON Lambda sends for result, in bytes.
+ * @param {LambdaHttpResult} result
+ * @returns {number}
+ */
+const resultSize = (result) => Buffer.byteLength(JSON.stringify(result), 'utf8');
+
+/**
+ * Replaces a response that does not fit Lambda's 6 MB buffered limit with a
+ * 502 that says so, and logs the path and size (never the body).
+ * @param {LambdaHttpResult} result
+ * @param {string} target request path
+ * @returns {LambdaHttpResult}
+ */
+const fitResponse = (result, target) => {
+    const size = resultSize(result);
+    if (size <= MAX_RESPONSE_BYTES) return result;
+    console.error(`[bridge] response for ${target} is ${String(size)} bytes encoded, over Lambda's ${String(MAX_RESPONSE_BYTES)}-byte buffered response limit; answering 502. Serve large files from public/ or object storage, or paginate.`);
+    return jsonResult(502, { error: 'response too large for AWS Lambda (6 MB buffered limit)' });
+};
+
+/**
+ * Serves one invocation: the origin check, the revalidation endpoint, then
+ * Next. opts replaces the environment and the proxy in tests.
+ * @param {LambdaHttpEvent} event
+ * @param {{ env?: NodeJS.ProcessEnv, proxy?: (event: LambdaHttpEvent) => Promise<LambdaHttpResult> }} [opts]
  * @returns {Promise<LambdaHttpResult>}
  */
-const handler = async (event) => {
+const handle = async (event, opts = {}) => {
     await warmup;
+    const env = opts.env ?? process.env;
     const target = event.rawPath ?? event.path ?? '/';
+    if (!fromCloudFront(event, env)) {
+        // The header value is never logged.
+        console.error(`[bridge] refused ${target}: request did not come through CloudFront (origin header missing or wrong)`);
+        return jsonResult(403, { error: 'forbidden' });
+    }
     if (target === REVALIDATE_PATH && requestMethod(event) === 'POST') {
         return handleRevalidate(event);
     }
-    return proxyToServer(event);
+    const proxy = opts.proxy ?? ((ev) => proxyToServer(ev));
+    return fitResponse(await proxy(event), target);
 };
+
+/**
+ * Lambda entry point. The second argument Lambda passes (the context) is not
+ * used.
+ * @param {LambdaHttpEvent} event
+ * @returns {Promise<LambdaHttpResult>}
+ */
+const handler = (event) => handle(event);
 
 exports.handler = handler;
 
@@ -735,5 +824,11 @@ exports.__test__ = {
     requestHeaders,
     requestTarget,
     toLambdaResult,
+    fromCloudFront,
+    fitResponse,
+    handle,
     REVALIDATE_MESSAGE_GROUP,
+    ORIGIN_SECRET_HEADER,
+    NEXT_CACHE_DIR,
+    MAX_RESPONSE_BYTES,
 };

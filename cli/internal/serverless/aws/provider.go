@@ -71,6 +71,12 @@ type AWSProvider struct {
 	secretsLayerVersion string
 	secretsKmsKeyID     string
 	verbose             bool
+	// appRole and appRoleARN are this deploy's per-app execution role
+	// (prepareAppRole). mainRoleOverride: serverless.iam_role runs the main
+	// function instead.
+	appRole          *appRoleScope
+	appRoleARN       string
+	mainRoleOverride bool
 }
 
 // Compile-time check that AWSProvider satisfies the serverless contract. The
@@ -90,6 +96,9 @@ func NewAWSProvider(verbose bool) *AWSProvider {
 		secretsLayerVersion: "",
 		secretsKmsKeyID:     "",
 		verbose:             verbose,
+		appRole:             nil,
+		appRoleARN:          "",
+		mainRoleOverride:    false,
 	}
 }
 
@@ -128,10 +137,12 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployCo
 		"nextdeploy-"+strings.ToLower(bucketName), appCfg.App.Domain.Name)
 	p.destroyLambdaFunction(ctx, p.getLambdaFunctionName(appCfg))
 	p.destroyAssetBucket(ctx, bucketName)
+	p.destroyAssetBucket(ctx, p.getDeployBucketName(appCfg))
 	p.destroyAppSecret(ctx, p.secretName(appCfg.App.Name))
 
 	p.log.Info("AWS Serverless resources destruction initiated.")
-	p.log.Info("Note: IAM role 'nextdeploy-serverless-role' was preserved as it may be used by other apps.")
+	p.log.Info("Note: IAM role %s was preserved (delete it in IAM once no function uses it).",
+		appRoleName(p.getLambdaFunctionName(appCfg)))
 
 	return nil
 }

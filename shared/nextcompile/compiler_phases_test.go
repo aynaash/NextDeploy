@@ -204,7 +204,7 @@ func TestVendoredHashInputs(t *testing.T) {
 	companion := func(target, shim string) VendoredPackage {
 		return VendoredPackage{
 			Name: "c", Version: "1", SourcePath: "", TargetPath: target, Bytes: 0,
-			BuildKind: "", Format: "", ShimPath: shim, Extra: nil,
+			BuildKind: "", Format: "", ShimPath: shim, Extra: nil, SecurityWarnings: nil,
 		}
 	}
 
@@ -259,7 +259,7 @@ func TestCollectHashInputs_SortedAndSkipsEmptyOptionalPaths(t *testing.T) {
 	artifacts.chunksPath = "/o/chunks"
 	artifacts.vendored = &VendoredPackage{
 		Name: "", Version: "", SourcePath: "", TargetPath: "/o/vendor", Bytes: 0,
-		BuildKind: "", Format: "", ShimPath: "", Extra: nil,
+		BuildKind: "", Format: "", ShimPath: "", Extra: nil, SecurityWarnings: nil,
 	}
 
 	got = collectHashInputs(artifacts)
@@ -296,8 +296,9 @@ func TestActionManifestCount(t *testing.T) {
 	manifest := &ActionManifest{
 		SchemaVersion: "1",
 		Actions: map[string]Action{
-			"a": {ID: "a", Module: "m", Export: "x", Runtime: ActionRuntimeNode},
+			"a": {ID: "a", Module: "m", Export: "x", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
 		},
+		EncryptionKey: "",
 	}
 	if got := actionManifestCount(manifest); got != 1 {
 		t.Errorf("one action: got %d", got)
@@ -416,8 +417,9 @@ func TestLogVendoredPackage_ListsCompanions(t *testing.T) {
 		BuildKind: "production", Format: "cjs", ShimPath: "",
 		Extra: []VendoredPackage{{
 			Name: "react-dom", Version: "19.0.0", SourcePath: "", TargetPath: "", Bytes: 5,
-			BuildKind: "production", Format: "esm", ShimPath: "", Extra: nil,
+			BuildKind: "production", Format: "esm", ShimPath: "", Extra: nil, SecurityWarnings: nil,
 		}},
+		SecurityWarnings: nil,
 	}
 	logVendoredPackage(log, vendored)
 

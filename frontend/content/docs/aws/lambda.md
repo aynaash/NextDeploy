@@ -17,8 +17,9 @@ related:
 For AWS Lambda, NextDeploy packages the output of `output: 'standalone'` in your `next.config.mjs`:
 
 1. **Only what the server needs.** The zip holds `.next/standalone`, the server files it needs, and the minimum node_modules to run.
-2. **Static assets go to S3.** `.next/static/` and `public/` are left out of the zip and uploaded to S3. That keeps the package well under the AWS 250MB unzipped limit (usually **18MB to 35MB**).
-3. **arm64 by default.** It builds for `arm64` (AWS Graviton2/3), which gives up to 34% better price-performance than `x86_64`.
+2. **Hashed build assets go to S3.** Only `.next/static/` is left out of the zip and uploaded to S3, where CloudFront serves it. `public/` and the prerendered pages (`.html`, `.rsc`) stay in the zip, so Next serves them with your middleware in front, exactly as under `next start`. Dotenv files (`.env*`), source maps and the build cache are never shipped.
+3. **A writable cache.** Lambda's code directory is read-only, so the zip links `.next/cache` to `/tmp/nextdeploy-next-cache`, which the bridge creates at startup. Next's image and fetch caches work, per execution environment.
+4. **arm64 by default.** It builds for `arm64` (AWS Graviton2/3), which gives up to 34% better price-performance than `x86_64`.
 
 ---
 
@@ -38,6 +39,23 @@ serverless:
   handler: server.handler # Exported bridge handler
   warmer: true            # Enables EventBridge warmer ping every 5 minutes
 ```
+
+---
+
+## IAM: one role per app and environment
+
+Each app and environment gets its own execution role, `nextdeploy-<app>-<env>`. Its inline policy grants exactly:
+
+- `s3:GetObject` on the assets bucket's `/_next/static/*` and `isr-tag-map.json`;
+- the app's own secret, `nextdeploy/apps/<app>/<env>`;
+- its own revalidation queue;
+- `cloudfront:CreateInvalidation` on its own distribution.
+
+Earlier versions shared `nextdeploy-serverless-role` across every app in the account, with access to every NextDeploy secret, bucket and queue. Deploys move their functions to the new role; the shared role is left in place for apps not redeployed yet, so delete it once none use it. If you set `serverless.iam_role`, the main function keeps that role.
+
+## Deploy zips and rollback
+
+Deploy zips and their history live in a private bucket of their own, `nextdeploy-<app>-<env>-deploys-<account>`, which CloudFront cannot read. The first deploy after upgrading carries the old history over from the assets bucket, so `nextdeploy rollback` still reaches older zips there.
 
 ---
 

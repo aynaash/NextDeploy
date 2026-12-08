@@ -6,11 +6,18 @@
 //
 //   jstest unit [--coverage]   every *.test.mjs / *.test.js except *.kumo.test.*
 //                              (--coverage also writes coverage/js-lcov.info)
+//
+// Coverage: the processes write raw V8 coverage (NODE_V8_COVERAGE) to
+// coverage/v8 and v8lcov.mjs merges it into the lcov file. Node's own
+// --experimental-test-coverage merge is not used: it depends on the order it
+// reads the per-process files in, so the same tree measured differently from
+// run to run (see v8lcov.mjs).
 //   jstest kumo                the *.kumo.test.* suites; needs KUMO_ENDPOINT,
 //                              which `npm run test:aws` / `mage testKumo` set
 import { spawnSync } from "node:child_process";
-import { globSync, mkdirSync } from "node:fs";
+import { globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { buildLcov, readCoverageDir } from "./v8lcov.mjs";
 
 export const UNIT_GLOBS = [
   "shared/nextcompile/runtime_src/**/*.test.mjs",
@@ -32,6 +39,8 @@ export const KUMO_GLOBS = [
 export const COVERAGE_INCLUDE = ["shared/nextcompile/runtime_src/**/*.mjs", "internal/packaging/runtime/**/*.js"];
 export const COVERAGE_EXCLUDE = ["**/*.test.mjs", "**/*.test.js", "**/*.dev.mjs", "shared/nextcompile/runtime_src/vendor/**"];
 export const LCOV_PATH = "coverage/js-lcov.info";
+/** Where the test processes leave raw V8 coverage; emptied before each run. */
+export const V8_DIR = "coverage/v8";
 
 /**
  * @param {string} file
@@ -73,21 +82,42 @@ export function suiteFiles(suite, cwd) {
 export const TEST_TIMEOUT_MS = 60_000;
 
 /**
- * Arguments for `node --test`.
+ * Arguments for `node --test`. Coverage needs no flags: NODE_V8_COVERAGE in
+ * the environment makes every process write its own raw coverage.
  * @param {string[]} files
- * @param {{ coverage: boolean }} o
  * @returns {string[]}
  */
-export function nodeTestArgs(files, o) {
-  const args = ["--test", `--test-timeout=${String(TEST_TIMEOUT_MS)}`];
-  if (o.coverage) {
-    args.push("--experimental-test-coverage", "--test-coverage-include-all");
-    for (const g of COVERAGE_INCLUDE) args.push(`--test-coverage-include=${g}`);
-    for (const g of COVERAGE_EXCLUDE) args.push(`--test-coverage-exclude=${g}`);
-    args.push("--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${LCOV_PATH}`);
+export function nodeTestArgs(files) {
+  return ["--test", `--test-timeout=${String(TEST_TIMEOUT_MS)}`, ...files];
+}
+
+/**
+ * Merge the raw coverage in V8_DIR into LCOV_PATH and summarize it.
+ * @param {string} cwd
+ * @returns {string} a per-file summary for the console
+ */
+export function writeLcov(cwd) {
+  const { lcov, files } = buildLcov({
+    processes: readCoverageDir(path.join(cwd, V8_DIR)),
+    cwd,
+    include: COVERAGE_INCLUDE,
+    exclude: COVERAGE_EXCLUDE,
+    alsoFiles: findFiles(COVERAGE_INCLUDE, cwd),
+    read: (rel) => readFileSync(path.join(cwd, rel), "utf8"),
+  });
+  writeFileSync(path.join(cwd, LCOV_PATH), lcov);
+  const pctOf = (/** @type {number} */ hit, /** @type {number} */ found) => (found === 0 ? "100.00" : ((hit / found) * 100).toFixed(2));
+  let out = "coverage (lines % / branches %):\n";
+  const sum = { lf: 0, lh: 0, brf: 0, brh: 0 };
+  for (const [f, c] of Object.entries(files)) {
+    out += `  ${pctOf(c.lh, c.lf).padStart(6)} ${pctOf(c.brh, c.brf).padStart(6)}  ${f}\n`;
+    sum.lf += c.lf;
+    sum.lh += c.lh;
+    sum.brf += c.brf;
+    sum.brh += c.brh;
   }
-  args.push(...files);
-  return args;
+  out += `  ${pctOf(sum.lh, sum.lf).padStart(6)} ${pctOf(sum.brh, sum.brf).padStart(6)}  all files -> ${LCOV_PATH}\n`;
+  return out;
 }
 
 /**
@@ -96,7 +126,7 @@ export function nodeTestArgs(files, o) {
  *   env: Record<string, string | undefined>,
  *   stdout: (s: string) => void,
  *   stderr: (s: string) => void,
- *   run: (args: string[]) => number,
+ *   run: (args: string[], env: Record<string, string | undefined>) => number,
  * }} IO
  */
 
@@ -126,9 +156,14 @@ export function main(argv, io) {
     io.stderr("jstest: no unit test files matched; the globs or the working directory are wrong.\n");
     return 1;
   }
-  if (coverage) mkdirSync(path.join(io.cwd, path.dirname(LCOV_PATH)), { recursive: true });
   io.stdout(`jstest ${suite}: ${String(files.length)} files\n`);
-  return io.run(nodeTestArgs(files, { coverage }));
+  if (!coverage) return io.run(nodeTestArgs(files), io.env);
+  const v8Dir = path.join(io.cwd, V8_DIR);
+  rmSync(v8Dir, { recursive: true, force: true });
+  mkdirSync(v8Dir, { recursive: true });
+  const code = io.run(nodeTestArgs(files), { ...io.env, NODE_V8_COVERAGE: v8Dir });
+  io.stdout(writeLcov(io.cwd));
+  return code;
 }
 
 if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
@@ -137,6 +172,6 @@ if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
     env: process.env,
     stdout: (s) => process.stdout.write(s),
     stderr: (s) => process.stderr.write(s),
-    run: (args) => spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1,
+    run: (args, env) => spawnSync(process.execPath, args, { stdio: "inherit", env }).status ?? 1,
   });
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
@@ -80,6 +81,8 @@ type AppSite struct {
 	// SidecarPort routes through the Go sidecar first when > 0; 0 means no
 	// sidecar.
 	SidecarPort int
+	// HSTS is app.hsts (nil: max-age only, no includeSubDomains/preload).
+	HSTS *config.HSTSConfig
 }
 
 // GenerateConfig renders the site's fragment, supersedes any other app's
@@ -100,6 +103,8 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 		Features:    site.Features,
 		Port:        site.Port,
 		SidecarPort: site.SidecarPort,
+		DistDir:     site.DistDir,
+		HSTS:        caddy.HSTSFromConfig(site.HSTS),
 	})
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
@@ -129,30 +134,22 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 	return nil
 }
 
+// EnsureMainCaddyfile makes sure the main Caddyfile has the global options
+// block and imports the fragments. Daemon startup has no app config, so an
+// existing generated block keeps its Cloudflare trust (UpgradeGlobalOptions).
 func (cm *CaddyManager) EnsureMainCaddyfile() error {
-	importDirective := fmt.Sprintf("import %s/*.caddy\n", cm.configDir)
-	corazaGlobal := caddy.GlobalOptions() + "\n"
+	return cm.syncMainCaddyfile(caddy.GlobalOptions(), func(content string) string { return content })
+}
 
-	content, err := os.ReadFile(cm.mainCaddyfilePath())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return cm.writeMainCaddyfile(corazaGlobal + importDirective)
-		}
+// EnsureMainCaddyfileFor is EnsureMainCaddyfile on ship: the generated
+// global block is converged to the shipped app's app.behind_cloudflare. The
+// main Caddyfile is shared, so on a multi-app server the last ship decides.
+func (cm *CaddyManager) EnsureMainCaddyfileFor(source caddy.ClientIPSource) error {
+	return cm.syncMainCaddyfile(caddy.GlobalOptionsFor(source), func(content string) string {
+		converged, _ := caddy.ConvergeGlobalOptions(content, source)
 
-		return fmt.Errorf("failed to read main Caddyfile: %w", err)
-	}
-
-	newContent := convergeMainCaddyfile(string(content), corazaGlobal, importDirective)
-	if newContent == string(content) {
-		return nil
-	}
-
-	err = cm.writeMainCaddyfile(newContent)
-	if err != nil {
-		return fmt.Errorf("failed to update main Caddyfile: %w", err)
-	}
-
-	return nil
+		return converged
+	})
 }
 
 func (cm *CaddyManager) Reload() error {
@@ -642,6 +639,35 @@ func (cm *CaddyManager) validateMainCaddyfile(ctx context.Context) error {
 		"validate", "--config", cm.mainCaddyfilePath()).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("caddy validation failed: %w - %s", err, string(output))
+	}
+
+	return nil
+}
+
+// syncMainCaddyfile is EnsureMainCaddyfile(For): globalBlock seeds a fresh
+// file, and converge adjusts an existing file's generated global block.
+func (cm *CaddyManager) syncMainCaddyfile(globalBlock string, converge func(string) string) error {
+	importDirective := fmt.Sprintf("import %s/*.caddy\n", cm.configDir)
+	corazaGlobal := globalBlock + "\n"
+
+	content, err := os.ReadFile(cm.mainCaddyfilePath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cm.writeMainCaddyfile(corazaGlobal + importDirective)
+		}
+
+		return fmt.Errorf("failed to read main Caddyfile: %w", err)
+	}
+
+	newContent := converge(convergeMainCaddyfile(string(content), corazaGlobal, importDirective))
+
+	if newContent == string(content) {
+		return nil
+	}
+
+	err = cm.writeMainCaddyfile(newContent)
+	if err != nil {
+		return fmt.Errorf("failed to update main Caddyfile: %w", err)
 	}
 
 	return nil

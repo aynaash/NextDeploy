@@ -13,6 +13,23 @@ import {
 
 // --- resolution -------------------------------------------------------------
 
+void test("resolveMetadata lets notFound() and redirect() from generateMetadata through", async () => {
+  /** @param {string} digest */
+  const throwing = (digest) => ({
+    generateMetadata() {
+      throw Object.assign(new Error(digest), { digest });
+    },
+  });
+  await assert.rejects(() => resolveMetadata([throwing("NEXT_HTTP_ERROR_FALLBACK;404")]), /NEXT_HTTP_ERROR_FALLBACK/);
+  await assert.rejects(() => resolveMetadata([throwing("NEXT_REDIRECT;replace;/login;307;")]), /NEXT_REDIRECT/);
+  // forbidden() / unauthorized() are answers too (403 / 401), as in Next.
+  await assert.rejects(() => resolveMetadata([throwing("NEXT_HTTP_ERROR_FALLBACK;403")]), /NEXT_HTTP_ERROR_FALLBACK;403/);
+  await assert.rejects(() => resolveMetadata([throwing("NEXT_HTTP_ERROR_FALLBACK;401")]), /NEXT_HTTP_ERROR_FALLBACK;401/);
+  // An ordinary failure is still logged and skipped.
+  const got = await resolveMetadata([{ metadata: { title: "kept" } }, { generateMetadata: () => Promise.reject(new Error("cms down")) }]);
+  assert.equal(got["title"], "kept");
+});
+
 void test("resolveMetadata reads a static metadata export", async () => {
   const got = await resolveMetadata([{ metadata: { title: "Home", description: "d" } }]);
   assert.deepStrictEqual(got, { title: "Home", description: "d" });

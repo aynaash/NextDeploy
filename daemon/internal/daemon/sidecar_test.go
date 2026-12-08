@@ -439,7 +439,10 @@ func TestSidecarJPEGFallbackRespectsConfiguredFormats(t *testing.T) {
 	}{
 		{name: "default webp negotiation", accept: "image/avif,image/webp,image/*,*/*", config: newSidecarFixtureImageConfig(), wantJPEG: false},
 		{name: "jpeg only accepted", accept: "image/jpeg", config: newSidecarFixtureImageConfig(), wantJPEG: true},
-		{name: "configured webp only", accept: "image/jpeg", config: newSidecarFixtureImageConfig("image/webp"), wantJPEG: false},
+		// ["image/webp"] is Next's default (the build's resolved config always
+		// spells it out): a JPEG-only client gets the JPEG source format.
+		{name: "configured webp only", accept: "image/jpeg", config: newSidecarFixtureImageConfig("image/webp"), wantJPEG: true},
+		{name: "configured avif only", accept: "image/jpeg", config: newSidecarFixtureImageConfig("image/avif"), wantJPEG: false},
 		{name: "configured jpeg and webp jpeg accepted", accept: "image/jpeg", config: newSidecarFixtureImageConfig("image/jpeg", "image/webp"), wantJPEG: true},
 		{name: "configured jpeg and webp accepted", accept: "image/webp,image/jpeg", config: newSidecarFixtureImageConfig("image/jpeg", "image/webp"), wantJPEG: false},
 		{name: "webp explicitly rejected", accept: "image/webp;q=0,image/jpeg", config: newSidecarFixtureImageConfig(), wantJPEG: true},

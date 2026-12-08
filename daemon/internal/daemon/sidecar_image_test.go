@@ -104,7 +104,8 @@ func imageTestConfig(mutate func(cfg *nextcore.ImageConfig)) *nextcore.ImageConf
 	return cfg
 }
 
-// imageTestPattern spells out every field of a remote pattern.
+// imageTestPattern spells out every field of a remote pattern. A non-empty
+// port is a configured one; imagePinnedToDefaultPort builds `port: ""`.
 func imageTestPattern(
 	hostname, protocol, port, pathname, search string, searchConfigured bool,
 ) nextcore.ImageRemotePattern {
@@ -112,6 +113,7 @@ func imageTestPattern(
 		Protocol:         protocol,
 		Hostname:         hostname,
 		Port:             port,
+		PortConfigured:   port != "",
 		Pathname:         pathname,
 		Search:           search,
 		SearchConfigured: searchConfigured,
@@ -561,14 +563,14 @@ func TestLoadLocalImageSource(t *testing.T) {
 	}
 
 	_, err = handler.loadImageSource(t.Context(), "/missing.jpg")
-	if err == nil || !strings.Contains(err.Error(), "open local image") {
+	if !errors.Is(err, errImageLocalNotFound) {
 		t.Errorf("missing err = %v", err)
 	}
 
 	handler.publicDir = filepath.Join(t.TempDir(), "absent")
 
 	_, err = handler.loadImageSource(t.Context(), "/a.jpg")
-	if err == nil || !strings.Contains(err.Error(), "open public image directory") {
+	if err == nil || !strings.Contains(err.Error(), "open image root") {
 		t.Errorf("missing public dir err = %v", err)
 	}
 }
@@ -620,6 +622,14 @@ func TestLoadRemoteImageSource(t *testing.T) {
 	}
 }
 
+// imagePinnedToDefaultPort is a pattern declared with `port: ""`.
+func imagePinnedToDefaultPort(hostname string) nextcore.ImageRemotePattern {
+	pattern := imageTestPattern(hostname, "", "", "", "", false)
+	pattern.PortConfigured = true
+
+	return pattern
+}
+
 func TestRemotePatternMatches(t *testing.T) {
 	target, err := url.Parse("https://img.example.com:8443/assets/a.png?v=1")
 	if err != nil {
@@ -653,6 +663,13 @@ func TestRemotePatternMatches(t *testing.T) {
 			want:    false,
 		},
 		{
+			// next.config `port: ""` allows the default port only; the
+			// matcher read "" as "any port" (bug: :8443 got through).
+			name:    "port pinned to the default",
+			pattern: imagePinnedToDefaultPort("img.example.com"),
+			want:    false,
+		},
+		{
 			name:    "path mismatch",
 			pattern: imageTestPattern("img.example.com", "", "", "/other/**", "", false),
 			want:    false,
@@ -675,6 +692,25 @@ func TestRemotePatternMatches(t *testing.T) {
 				t.Errorf("got %v, want %v", got, testCase.want)
 			}
 		})
+	}
+
+	// The default port spelled out is still the default port.
+	pinned := imagePinnedToDefaultPort("img.example.com")
+
+	for raw, want := range map[string]bool{
+		"https://img.example.com/a.png":     true,
+		"https://img.example.com:443/a.png": true,
+		"http://img.example.com:80/a.png":   true,
+		"https://img.example.com:80/a.png":  false,
+	} {
+		u, parseErr := url.Parse(raw)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+
+		if got := remotePatternMatches(&pinned, u); got != want {
+			t.Errorf("port \"\" vs %s: got %v, want %v", raw, got, want)
+		}
 	}
 
 	handler := new(SidecarHandler)
@@ -795,7 +831,7 @@ func TestHandleImageOptimizationResponses(t *testing.T) {
 		},
 		{
 			name: "missing source", target: "/_next/image?url=%2Fmissing.jpg&w=20",
-			wantStatus: http.StatusBadGateway, wantFallback: "",
+			wantStatus: http.StatusNotFound, wantFallback: "",
 		},
 	}
 
@@ -885,7 +921,7 @@ func TestServeCachedImage(t *testing.T) {
 	cachePath := filepath.Join(handler.imageCacheDir, "entry.jpg")
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/", http.NoBody)
 
-	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, 60) {
+	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, "public, max-age=60", 60) {
 		t.Fatal("served a missing entry")
 	}
 
@@ -901,12 +937,12 @@ func TestServeCachedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, 60) {
+	if handler.serveCachedImage(httptest.NewRecorder(), req, cachePath, "public, max-age=60", 60) {
 		t.Fatal("served a stale entry")
 	}
 
 	recorder := httptest.NewRecorder()
-	if !handler.serveCachedImage(recorder, req, cachePath, 3600) {
+	if !handler.serveCachedImage(recorder, req, cachePath, "public, max-age=3600", 3600) {
 		t.Fatal("fresh entry was not served")
 	}
 
@@ -921,7 +957,7 @@ func TestServeCachedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if handler.serveCachedImage(httptest.NewRecorder(), req, dirEntry, 3600) {
+	if handler.serveCachedImage(httptest.NewRecorder(), req, dirEntry, "public, max-age=3600", 3600) {
 		t.Fatal("served an unreadable entry")
 	}
 }

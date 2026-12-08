@@ -244,19 +244,39 @@ func (b *workerBuild) run(ctx context.Context) (string, error) {
 	return esbuildOut, nil
 }
 
+// compileBundle runs nextcompile and logs the bundle summary. A legacy-engine
+// build with Edge-runtime middleware stops here (legacyEdgeMiddlewareError).
+func (b *workerBuild) compileBundle(
+	ctx context.Context, opts *nextcompile.CompileOpts,
+) (*nextcompile.CompiledBundle, nextcompile.ManifestFeatures, error) {
+	bundle, err := nextcompile.Compile(ctx, opts)
+	if err != nil {
+		return nil, nextcompile.ManifestFeatures{}, fmt.Errorf("nextcompile: %w", err)
+	}
+
+	features := logBundleSummary(b.log, bundle)
+
+	err = legacyEdgeMiddlewareError(bundle.ResolvedEngine, requestedEngine(b.cfg), features,
+		b.standaloneDir, opts.Payload.DistDir)
+	if err != nil {
+		return nil, features, err
+	}
+
+	return bundle, features, nil
+}
+
 // buildInto compiles, bundles, validates and reports into stagingDir.
 func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildStart time.Time) (bundleOutput, error) {
 	opts := b.compile
 	opts.OutDir = stagingDir
 	compileStart := time.Now()
 
-	bundle, err := nextcompile.Compile(ctx, &opts)
+	bundle, features, err := b.compileBundle(ctx, &opts)
 	if err != nil {
-		return bundleOutput{}, fmt.Errorf("nextcompile: %w", err)
+		return bundleOutput{}, err
 	}
 
 	compileDur := time.Since(compileStart)
-	features := logBundleSummary(b.log, bundle)
 
 	job := &esbuildJob{
 		entry:    bundle.EntryPath,

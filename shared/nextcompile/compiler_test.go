@@ -6,15 +6,26 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestCompile_EndToEnd exercises the full pipeline against a synthetic
 // standalone tree. It's the load-bearing test — if this passes, every
 // phase wires correctly and the output is deployable-shaped.
 func TestCompile_EndToEnd(t *testing.T) {
-	dir := t.TempDir()
+	// The standalone tree sits in its project's dist dir, like `next build`
+	// leaves it, so the compile can date the build's prerenders.
+	project := t.TempDir()
+	dir := filepath.Join(project, ".next", "standalone")
+	compiledAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	writeFile(t, filepath.Join(project, ".next", "BUILD_ID"), "e2e-build")
+	writeFile(t, filepath.Join(dir, ".next", "BUILD_ID"), "e2e-build")
+	writeFile(t, filepath.Join(project, ".next", "server", "app", "page.js"), "x")
+	setMtime(t, filepath.Join(project, ".next", "server", "app", "page.js"), compiledAt)
 
 	// Simulated standalone tree: app package.json, a root page, a dynamic
 	// blog page, an API route, and a middleware.
@@ -59,6 +70,13 @@ export function createFromReadableStream(){}`)
 		`// vendored stub for test
 export function renderToReadableStream(){ return new ReadableStream() }`)
 
+	// Draft mode's secret lives in prerender-manifest.json.
+	writeFile(t, filepath.Join(dir, ".next", "prerender-manifest.json"),
+		`{"version":4,"routes":{},"preview":{"previewModeId":"draft-secret"}}`)
+
+	// Next's resolved config: images here beat the evaluated next.config.
+	writeFile(t, filepath.Join(dir, ".next", "required-server-files.json"), next16ResolvedImages)
+
 	// Next-emitted Server Action manifest. Two actions across two modules.
 	writeFile(t, filepath.Join(dir, ".next", "server", "server-reference-manifest.json"),
 		`{
@@ -84,6 +102,8 @@ export function renderToReadableStream(){ return new ReadableStream() }`)
 		APIRoutes:        []string{"/api/users"},
 		FallbackRoutes:   nil,
 		MiddlewareRoutes: []string{"/"},
+		InitialStatus:    nil,
+		InitialHeaders:   nil,
 	}
 	payload := compilerTestPayload("demo-app", true, &routes)
 
@@ -141,6 +161,19 @@ export function renderToReadableStream(){ return new ReadableStream() }`)
 
 	if manifest.ISR.Intervals["/news"] != 60 {
 		t.Error("ISR interval missing")
+	}
+
+	if manifest.Images == nil || !slices.Equal(manifest.Images.Qualities, []int{75}) ||
+		manifest.Images.LocalPatterns == nil || len(manifest.Images.RemotePatterns) != 1 {
+		t.Errorf("images: got %+v, want the resolved config from required-server-files.json", manifest.Images)
+	}
+
+	if manifest.PrerenderedAt != "2026-12-01T10:00:00Z" {
+		t.Errorf("prerenderedAt: got %q, want the build's earliest server chunk", manifest.PrerenderedAt)
+	}
+
+	if manifest.PreviewModeID != "draft-secret" {
+		t.Errorf("previewModeId: got %q, want it read from prerender-manifest.json", manifest.PreviewModeID)
 	}
 
 	// action_manifest.json must include both planted actions.
@@ -312,7 +345,7 @@ func TestCompile_FailsWhenRSCNeedsVendorButPackageMissing(t *testing.T) {
 
 	writeFile(t, filepath.Join(dir, "package.json"), `{
 		"name": "rsc-app",
-		"dependencies": {"next":"15.0.0","react":"19.0.0"}
+		"dependencies": {"next":"15.5.29","react":"19.0.0"}
 	}`)
 	// A page that triggers UsesRSC — but no node_modules/react-server-dom-webpack.
 	writeFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"),
