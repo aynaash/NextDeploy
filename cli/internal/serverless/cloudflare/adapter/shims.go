@@ -418,3 +418,25 @@ const nodeNativeBridgeJS = "import * as mod from %q;\nexport default (mod.defaul
 // %q is the ESM bridge specifier (nodeNativeESMPrefix + "node:<mod>").
 const nodeNativeRequireJS = "const ns = require(%q);\n" +
 	"module.exports = typeof ns.default === \"function\" ? ns.default : ns;\n"
+
+// rawBodyShimJS replaces next/dist/compiled/raw-body/index.js, which the
+// Pages Router API runtime loads to read every pages/api request body. The
+// compiled copy bundles http-errors, whose depd calls new Function when it
+// loads: workerd refuses ("Code generation from strings disallowed"), Next
+// catches that as a body error and every pages/api route answered
+// 400 "Invalid body". getRawBody hands the call to the runtime's raw-body
+// (nextserver/raw_body.mjs, installed by installNextServerGlobals as
+// globalThis.__nextdeployRawBody). Without the driver it fails the read, so
+// a body is never silently empty.
+const rawBodyShimJS = `
+function getRawBody(stream, options, callback) {
+  const read = globalThis.__nextdeployRawBody;
+  if (typeof read === "function") return read(stream, options, callback);
+  const err = new Error("No request body reader: NextDeploy's raw-body is not installed");
+  const done = typeof options === "function" ? options : callback;
+  if (typeof done !== "function") return Promise.reject(err);
+  done(err);
+  return undefined;
+}
+module.exports = getRawBody;
+`

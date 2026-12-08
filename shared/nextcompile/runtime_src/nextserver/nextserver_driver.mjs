@@ -36,6 +36,7 @@ import { CloudflareCacheHandler, markPageRevalidated, prerenderRevalidated } fro
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
 import { serveStatic } from "./serve_static.mjs";
+import { getRawBody } from "./raw_body.mjs";
 import { runEdgeFunction } from "./edge_sandbox.mjs";
 
 /** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
@@ -102,6 +103,7 @@ import { runEdgeFunction } from "./edge_sandbox.mjs";
  *   __nextdeployCacheVersion?: string | undefined,
  *   __nextdeployCacheHandler?: typeof CloudflareCacheHandler | undefined,
  *   __nextdeployServeStatic?: typeof serveStatic | undefined,
+ *   __nextdeployRawBody?: typeof getRawBody | undefined,
  *   __nextdeployEdgeSandbox?: typeof runEdgeFunction | undefined,
  *   __nextdeployEnv?: Record<string, unknown> | undefined,
  *   __nextdeployWorkerCtxALS?: AsyncLocalStorage<WorkerContext | null> | undefined,
@@ -390,6 +392,9 @@ export function installNextServerGlobals({ vfs, loadServerModule, assetVersion, 
   // The bundle's next/dist/server/serve-static.js shim calls this: router-server
   // answers public/ files with it, reading their bytes through the VFS.
   g.__nextdeployServeStatic = serveStatic;
+  // The bundle's next/dist/compiled/raw-body shim calls this: the Pages Router
+  // API runtime reads every pages/api request body with it.
+  g.__nextdeployRawBody = getRawBody;
   // The bundle's next/dist/server/web/sandbox shim calls this: NextNodeServer
   // runs Edge-runtime middleware (and edge routes) through it.
   g.__nextdeployEdgeSandbox = runEdgeFunction;

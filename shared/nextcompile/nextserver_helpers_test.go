@@ -615,3 +615,67 @@ func TestSSGFastPathExclude_MetaStatus(t *testing.T) {
 		t.Errorf("ssgFastPathExclude = %v, want %v", got, want)
 	}
 }
+
+// Next's requirePage reads a Pages Router page prerendered without
+// getStaticProps (/404, /500, an automatically static page, per locale) from
+// the .html file pages-manifest.json names, and answers 500
+// (MissingStaticPage) when it is absent. The VFS must carry exactly those.
+func TestCollectVFSFiles_InlinesStaticPagesHTML(t *testing.T) {
+	dir := t.TempDir()
+	writeScannerTestFile(t, dir, ".next/server/pages-manifest.json", `{
+		"/_error": "pages/_error.js",
+		"/404": "pages/404.html",
+		"/en/404": "pages/404.html",
+		"/en/500": "pages/en/500.html",
+		"/en/about": "pages/en/about.html",
+		"/escape": "../../../secret.html"
+	}`)
+	writeScannerTestFile(t, dir, ".next/server/pages/404.html", "<h1>404</h1>")
+	writeScannerTestFile(t, dir, ".next/server/pages/en/500.html", "<h1>500</h1>")
+	writeScannerTestFile(t, dir, ".next/server/pages/en/about.html", "<main>about</main>")
+	writeScannerTestFile(t, dir, ".next/server/pages/en/isr/1.html", "<main>gsp</main>")
+	writeScannerTestFile(t, dir, ".next/server/app/index.html", "<main>app</main>")
+
+	got, err := collectVFSFiles(dir, ".next")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for key, want := range map[string]string{
+		".next/server/pages/404.html":      "<h1>404</h1>",
+		".next/server/pages/en/500.html":   "<h1>500</h1>",
+		".next/server/pages/en/about.html": "<main>about</main>",
+	} {
+		if got[key] != want {
+			t.Errorf("VFS[%s] = %q, want %q", key, got[key], want)
+		}
+	}
+
+	for _, key := range []string{".next/server/pages/en/isr/1.html", ".next/server/app/index.html", "secret.html"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("VFS holds %s; only pages-manifest .html files belong there", key)
+		}
+	}
+}
+
+func TestCollectVFSFiles_StaticPagesHTMLErrors(t *testing.T) {
+	t.Run("a bad pages-manifest.json fails the compile", func(t *testing.T) {
+		dir := t.TempDir()
+		writeScannerTestFile(t, dir, ".next/server/pages-manifest.json", `{"/404": 404}`)
+
+		_, err := collectVFSFiles(dir, ".next")
+		if err == nil || !strings.Contains(err.Error(), "pages-manifest.json") {
+			t.Fatalf("err = %v, want a pages-manifest.json parse error", err)
+		}
+	})
+
+	t.Run("a listed .html file that is missing fails the compile", func(t *testing.T) {
+		dir := t.TempDir()
+		writeScannerTestFile(t, dir, ".next/server/pages-manifest.json", `{"/404": "pages/404.html"}`)
+
+		_, err := collectVFSFiles(dir, ".next")
+		if err == nil || !strings.Contains(err.Error(), "pages/404.html") {
+			t.Fatalf("err = %v, want an error naming pages/404.html", err)
+		}
+	})
+}

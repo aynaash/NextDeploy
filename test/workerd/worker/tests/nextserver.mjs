@@ -218,3 +218,50 @@ test("nextserver: an Edge middleware runs through the edge sandbox in workerd", 
   delete s["_ENTRIES"];
   resetNextServerHandlerForTests();
 });
+
+// Smoke repro (Next 16.5.1 Turbopack on Cloudflare): the Pages Router API
+// runtime reads every pages/api body with next/dist/compiled/raw-body, whose
+// depd calls new Function when it loads. workerd refuses, Next caught that as
+// a body error, and every pages/api route answered 400 "Invalid body". The
+// bundle's raw-body shim now calls globalThis.__nextdeployRawBody
+// (raw_body.mjs); this runs that path in workerd the way Next's parseBody
+// does: the request stream, a charset and the 1mb default limit.
+test("nextserver: a pages/api body is read in workerd without code generation", async () => {
+  assert.throws(() => new Function("return 1"), EvalError, "workerd allowed code generation from strings");
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "" });
+  const g = /** @type {Record<string, any>} */ (/** @type {unknown} */ (globalThis));
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      const read = g["__nextdeployRawBody"];
+      if (typeof read !== "function") {
+        res.statusCode = 400;
+        res.end("Invalid body");
+        return;
+      }
+      try {
+        /** @type {string} */
+        const text = await read(req, { encoding: "utf-8", limit: "1mb" });
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ method: req.method, body: text }));
+      } catch (err) {
+        const e = /** @type {{ type?: string }} */ (err);
+        res.statusCode = e.type === "entity.too.large" ? 413 : 400;
+        res.end(e.type === "entity.too.large" ? "Body exceeded 1mb limit" : "Invalid body");
+      }
+    },
+  });
+  const ctx = { waitUntil: () => {} };
+  const call = (/** @type {string} */ method, /** @type {string | null} */ body) =>
+    dispatchNextServer(new Request("https://app.test/api/echo", { method, body }), {}, ctx, { manifest: {}, createServer });
+  const posted = await call("POST", '{"a":1}');
+  assert.equal(posted.status, 200);
+  assert.deepEqual(await posted.json(), { method: "POST", body: '{"a":1}' });
+  const got = await call("GET", null);
+  assert.equal(got.status, 200);
+  assert.deepEqual(await got.json(), { method: "GET", body: "" });
+  const big = await call("POST", "x".repeat(1024 * 1024 + 1));
+  assert.equal(big.status, 413);
+  assert.equal(await big.text(), "Body exceeded 1mb limit");
+  resetNextServerHandlerForTests();
+});

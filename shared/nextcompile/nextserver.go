@@ -165,7 +165,54 @@ func collectVFSFiles(standaloneDir, distDir string) (map[string]string, error) {
 		return nil, fmt.Errorf("collect Next.js manifests for the VFS: %w", walkErr)
 	}
 
+	err := addStaticPagesHTML(files, standaloneDir, distDir)
+	if err != nil {
+		return nil, err
+	}
+
 	return files, nil
+}
+
+// addStaticPagesHTML inlines the HTML of every Pages Router page Next
+// prerendered at build time without getStaticProps: the .html values of
+// server/pages-manifest.json (/404, /500 and automatically static pages such
+// as pages/about.tsx, per locale under i18n). Next's requirePage reads them
+// with fs.promises.readFile on every request and answers 500
+// (MissingStaticPage) when one is missing, so the VFS must hold them: the
+// bundle has no disk and they are not on R2. Pages with getStaticProps are
+// not listed here; they go through the incremental cache.
+func addStaticPagesHTML(files map[string]string, standaloneDir, distDir string) error {
+	serverDir := filepath.ToSlash(filepath.Join(distDir, "server"))
+
+	raw, ok := files[serverDir+"/pages-manifest.json"]
+	if !ok {
+		return nil
+	}
+
+	var manifest map[string]string
+
+	err := json.Unmarshal([]byte(raw), &manifest)
+	if err != nil {
+		return fmt.Errorf("parse %s/pages-manifest.json for the VFS: %w", serverDir, err)
+	}
+
+	for _, rel := range manifest {
+		if !strings.HasSuffix(rel, ".html") || !filepath.IsLocal(rel) {
+			continue
+		}
+
+		key := serverDir + "/" + filepath.ToSlash(filepath.Clean(rel))
+		if _, done := files[key]; done {
+			continue
+		}
+
+		err = addVFSFile(files, key, filepath.Join(standaloneDir, filepath.FromSlash(key)))
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // addVFSFile inlines absPath into files under relPath. A directory is
@@ -509,7 +556,14 @@ async function createNextServer() {
   const routerServer = mod.default?.initialize ? mod.default : mod;
   const { requestHandler } = await routerServer.initialize({
     dir: "/",
-    port: 0,
+    // A port, as next start always has: router-server and NextNodeServer
+    // build each request's initURL as <proto>://<hostname>:<port><url> only
+    // when the port is set, and leave it relative otherwise. The Pages
+    // Router's _error.getInitialProps does new URL(initURL), so with port 0
+    // every error page rendered with a request (a 400 for a listed public
+    // dotfile, a getServerSideProps throw) threw "Invalid URL" and answered
+    // a bare 500. Workers serve HTTPS on 443.
+    port: 443,
     hostname: "localhost",
     dev: false,
     minimalMode: false,

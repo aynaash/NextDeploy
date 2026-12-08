@@ -3,6 +3,9 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -552,6 +555,7 @@ console.log("OK:" + text);
 func TestBuildWorkerBundle_RealStandaloneSmoke(t *testing.T) {
 	standaloneDir := standaloneDirFromEnv(t)
 	meta := newStandaloneMeta("real-smoke", "")
+	meta.StaticAssets = publicDirAssets(t, filepath.Join(standaloneDir, "public"))
 	log := shared.PackageLogger("test", "TEST")
 
 	workerOut, err := BuildWorkerBundle(context.Background(), standaloneDir, meta, nil, log)
@@ -586,6 +590,38 @@ for (const p of ["/api/health", "/", "/docs"]) {
 	if err != nil {
 		t.Fatalf("worker execution failed: %v", err)
 	}
+}
+
+// publicDirAssets lists the files under dir as ship lists public/ (its
+// manifest's publicFiles), so a real-tree build routes them like a deploy:
+// dotfiles included, which Next answers with its 400 error page.
+func publicDirAssets(t *testing.T, dir string) *nextcore.StaticAssets {
+	t.Helper()
+
+	assets := new(nextcore.StaticAssets)
+
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			return fmt.Errorf("relative public path: %w", relErr)
+		}
+
+		assets.PublicDir = append(assets.PublicDir, nextcore.StaticAsset{
+			Path: path, AbsolutePath: path, PublicPath: "/" + filepath.ToSlash(rel),
+			Type: "", Extension: filepath.Ext(rel), Size: 0,
+		})
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("list %s: %v", dir, err)
+	}
+
+	return assets
 }
 
 func TestCollectNodePaths_StrictBoundary(t *testing.T) {

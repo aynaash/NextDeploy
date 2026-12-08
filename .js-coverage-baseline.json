@@ -1,7 +1,7 @@
 {
   "total": {
-    "lines": 99.17,
-    "branches": 94.86
+    "lines": 99.18,
+    "branches": 94.92
   },
   "files": {
     "internal/packaging/runtime/bridge.js": {
@@ -81,12 +81,16 @@
       "branches": 95.83
     },
     "shared/nextcompile/runtime_src/nextserver/http_bridge.mjs": {
-      "lines": 95.95,
-      "branches": 84.12
+      "lines": 95.96,
+      "branches": 84.21
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 97.62,
-      "branches": 92.37
+      "lines": 97.66,
+      "branches": 92.92
+    },
+    "shared/nextcompile/runtime_src/nextserver/raw_body.mjs": {
+      "lines": 100,
+      "branches": 96.97
     },
     "shared/nextcompile/runtime_src/nextserver/serve_static.mjs": {
       "lines": 99.35,
@@ -114,7 +118,7 @@
     },
     "shared/nextcompile/runtime_src/serve.mjs": {
       "lines": 100,
-      "branches": 98.76
+      "branches": 98.79
     },
     "shared/nextcompile/runtime_src/ssr.mjs": {
       "lines": 97.88,

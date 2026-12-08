@@ -319,6 +319,8 @@ func nextServerTrimPlugin(runtimeRoot string, nodePaths []string, tracker *compa
 //     which is forbidden in Cloudflare Workers.
 //   - fast-set-immediate.external.js mutates require("node:timers").setImmediate
 //     at load time, which throws on esbuild's read-only ESM namespace wrapper.
+//   - compiled/raw-body/index.js bundles depd, which calls new Function at
+//     load time; the Pages API runtime reads every request body with it.
 func nextServerModuleShim(slashPath string) (string, bool) {
 	shims := []struct{ suffix, source string }{
 		{suffix: "/next/dist/server/require-hook.js", source: requireHookShimJS},
@@ -327,6 +329,7 @@ func nextServerModuleShim(slashPath string) (string, bool) {
 		{suffix: "/next/dist/server/web/sandbox/index.js", source: edgeSandboxShimJS},
 		{suffix: "/next/dist/server/node-environment.js", source: nodeEnvironmentShimJS},
 		{suffix: "/next/dist/server/load-manifest.external.js", source: loadManifestShimJS},
+		{suffix: "/next/dist/compiled/raw-body/index.js", source: rawBodyShimJS},
 		{
 			suffix: "/next/dist/server/node-environment-extensions/fast-set-immediate.external.js",
 			source: fastSetImmediateShimJS,

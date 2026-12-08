@@ -63,32 +63,34 @@ func (j *esbuildJob) runtimeRoot() string {
 // Keep this list narrow — every entry is a Worker that won't try to use
 // the package's real implementation. If we ever need one of these to
 // actually work, the fix is to install it as a real dependency, not
-// remove it from this list.
+// remove it from this list. auditNextRuntimeRequires (nextserver engine)
+// fails the build for any other require a Next server runtime leaves
+// external.
 func optionalExternalPackages() []string {
 	return []string{
 		"critters", // CSS inlining; only required when experimental.optimizeCss is on.
 		"next/dist/compiled/@ampproject/toolbox-optimizer", // AMP optimizer; only for AMP pages.
-		// Required inside Next's *pages* runtime (pages.runtime.prod.js) and its
-		// externalized app-page runtime, neither of which executes on Workers.
-		//
-		// This governs only the BARE specifier. Our own SSR layer imports the
-		// vendored copy by relative path (vendor/react-dom/server.edge.mjs), which
-		// is a distinct module path, so this external does not shadow it — and
-		// removing the entry would pull Next's never-run runtime into the bundle.
-		// Safe to keep.
-		"react-dom/server.edge",
 	}
+}
+
+// legacyOnlyExternalPackages are external in the legacy engine only.
+//
+// react-dom/server.edge is required by Next's Pages Router runtime
+// (pages[-turbo].runtime.prod.js), which the legacy engine never runs: its
+// own SSR layer imports the vendored copy by relative path
+// (vendor/react-dom/server.edge.mjs), a distinct module path this external
+// does not shadow. The nextserver engine runs Next's Pages runtime for every
+// pages/ route, /404, /500 and the error page, so there it must be bundled.
+func legacyOnlyExternalPackages() []string {
+	return []string{"react-dom/server.edge"}
 }
 
 // workerExternals lists specifiers esbuild leaves unresolved: Node and
 // Cloudflare runtime modules, optional Next.js peers, and user externals.
 func workerExternals(cfCfg *config.CloudflareConfig) []string {
 	externals := append([]string{"node:*", "cloudflare:*"}, optionalExternalPackages()...)
-	if cfCfg != nil && cfCfg.Bundle != nil {
-		externals = append(externals, cfCfg.Bundle.External...)
-	}
 
-	return externals
+	return append(externals, userExternals(cfCfg)...)
 }
 
 // workerLoaders maps file extensions to esbuild loaders. dispatch.mjs imports
@@ -175,6 +177,7 @@ func runEsbuild(ctx context.Context, job *esbuildJob) error {
 	job.log.Info("Bundling Worker via in-process esbuild (entry: %s)...", filepath.Base(job.entry))
 
 	opts := workerBuildOptions(job, nodePaths)
+	opts.External = append(opts.External, legacyOnlyExternalPackages()...)
 	opts.Conditions = []string{"react-server", condWorkerd, condWorker, condNode}
 	opts.Alias = alias
 	opts.Banner = map[string]string{"js": legacyBannerJS}
@@ -184,7 +187,9 @@ func runEsbuild(ctx context.Context, job *esbuildJob) error {
 		nodeBuiltinsPlugin(job.tracker, job.log, supportsNativeNodeHTTP(job.cfCfg)),
 	}
 
-	return runWorkerBuild(ctx, job, &opts)
+	_, err := runWorkerBuild(ctx, job, &opts)
+
+	return err
 }
 
 // legacyShimAliases maps Next's public module specifiers onto the legacy
@@ -296,7 +301,21 @@ func runEsbuildNextServer(ctx context.Context, job *esbuildJob) error {
 		nodeBuiltinsPlugin(job.tracker, job.log, supportsNativeNodeHTTP(job.cfCfg)),
 	}
 
-	return runWorkerBuild(ctx, job, &opts)
+	metafile, err := runWorkerBuild(ctx, job, &opts)
+	if err != nil {
+		return err
+	}
+
+	return auditNextRuntimeRequires(metafile, userExternals(job.cfCfg))
+}
+
+// userExternals returns serverless.cloudflare.bundle.external, or nil.
+func userExternals(cfCfg *config.CloudflareConfig) []string {
+	if cfCfg == nil || cfCfg.Bundle == nil {
+		return nil
+	}
+
+	return cfCfg.Bundle.External
 }
 
 // otelAPIAlias resolves @opentelemetry/api to the first installed copy in
@@ -312,22 +331,22 @@ func otelAPIAlias(nodePaths []string) string {
 }
 
 // runWorkerBuild runs esbuild, reports warnings and errors, and writes the
-// metafile beside the bundle for the size report.
-func runWorkerBuild(ctx context.Context, job *esbuildJob, opts *api.BuildOptions) error {
+// metafile beside the bundle for the size report. It returns the metafile.
+func runWorkerBuild(ctx context.Context, job *esbuildJob, opts *api.BuildOptions) (string, error) {
 	result, err := buildWithContext(ctx, opts)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	logEsbuildWarnings(job.log, result.Warnings)
 
 	if len(result.Errors) > 0 {
-		return fmt.Errorf("%w:\n%s", errEsbuildFailed, formatEsbuildErrors(result.Errors))
+		return "", fmt.Errorf("%w:\n%s", errEsbuildFailed, formatEsbuildErrors(result.Errors))
 	}
 
 	writeMetafile(job.log, job.metaPath, result.Metafile)
 
-	return nil
+	return result.Metafile, nil
 }
 
 // writeMetafile stores esbuild's metafile. Failures only cost the bundle
