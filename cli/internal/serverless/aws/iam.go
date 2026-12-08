@@ -218,7 +218,11 @@ func iamScopedAccessPolicyJSON(scope *appRoleScope) (string, error) {
 			Effect:    iamEffectAllow,
 			Principal: nil,
 			Action:    []string{"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"},
-			Resource:  fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s-*", region, scope.accountID, scope.configStore),
+			// AWS appends a 6-character random suffix to every secret ARN;
+			// "??????" prevents env prefixes like "prod" from matching "prod-preview".
+			Resource: fmt.Sprintf(
+				"arn:aws:secretsmanager:%s:%s:secret:%s-??????", region, scope.accountID, scope.configStore,
+			),
 		},
 	}
 

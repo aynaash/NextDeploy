@@ -367,6 +367,18 @@ func TestHandle_SourceFormats(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Headers[headerContentType] != mimeSVG {
 		t.Errorf("svg with dangerouslyAllowSVG: %d %v", resp.StatusCode, resp.Headers)
 	}
+
+	if resp.Headers[headerCSP] != defaultImageCSP || resp.Headers[headerDisposition] != defaultImageDisposition {
+		t.Errorf("svg missing sandboxing headers: csp=%q disposition=%q", resp.Headers[headerCSP], resp.Headers[headerDisposition])
+	}
+
+	allowSVG.cfg.ContentSecurityPolicy = "default-src 'self'"
+	allowSVG.cfg.ContentDispositionType = "inline"
+
+	customResp := call(t, allowSVG, map[string]string{"url": "/_next/static/media/x.svg", "w": "640", "q": "75"}, nil)
+	if customResp.Headers[headerCSP] != "default-src 'self'" || customResp.Headers[headerDisposition] != "inline" {
+		t.Errorf("custom headers not applied: %v", customResp.Headers)
+	}
 }
 
 func palettedFrame() *image.Paletted {

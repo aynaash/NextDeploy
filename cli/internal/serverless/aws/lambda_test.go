@@ -192,11 +192,13 @@ func TestLambdaImageOptConfigJSON(t *testing.T) {
 	meta.DetectedFeatures.HasExternalImages = []string{"scanned.example"}
 	meta.ImageConfig = &nextcore.ImageConfig{
 		Formats: nil, Path: "", Loader: "", LoaderFile: "", MinimumCacheTTL: 0, Unoptimized: false,
-		ContentSecurityPolicy: "",
-		Domains:               []string{"old.example"},
-		DeviceSizes:           []int{640, 1080},
-		ImageSizes:            []int{32},
-		Qualities:             []int{50, 75},
+		DangerouslyAllowSVG:    true,
+		ContentSecurityPolicy:  "default-src 'self'",
+		ContentDispositionType: "inline",
+		Domains:                []string{"old.example"},
+		DeviceSizes:            []int{640, 1080},
+		ImageSizes:             []int{32},
+		Qualities:              []int{50, 75},
 		RemotePatterns: []nextcore.ImageRemotePattern{
 			{
 				Protocol: "https", Hostname: "**.cdn.example", Port: "", PortConfigured: true, Pathname: "/img/**",
@@ -215,7 +217,8 @@ func TestLambdaImageOptConfigJSON(t *testing.T) {
 	want := `{"domains":["old.example"],` +
 		`"remotePatterns":[{"protocol":"https","hostname":"**.cdn.example","port":"","pathname":"/img/**"}],` +
 		`"localPatterns":[{"pathname":"/assets/**","search":""}],` +
-		`"deviceSizes":[640,1080],"imageSizes":[32],"qualities":[50,75],"formats":["image/webp"]}`
+		`"deviceSizes":[640,1080],"imageSizes":[32],"qualities":[50,75],"formats":["image/webp"],` +
+		`"dangerouslyAllowSVG":true,"contentSecurityPolicy":"default-src 'self'","contentDispositionType":"inline"}`
 	if raw != want {
 		t.Errorf("config\n got %s\nwant %s", raw, want)
 	}

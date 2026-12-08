@@ -98,14 +98,16 @@ func pngBytes(t *testing.T, width, height int) []byte {
 // testConfig returns a config that allows exactly the given domains.
 func testConfig(domains ...string) ImageOptConfig {
 	return ImageOptConfig{
-		AllowedDomains:      domains,
-		RemotePatterns:      nil,
-		LocalPatterns:       nil,
-		DeviceSizes:         defaultDeviceSizes(),
-		ImageSizes:          defaultImageSizes(),
-		Qualities:           []int{defaultQuality},
-		Formats:             nil,
-		DangerouslyAllowSVG: false,
+		AllowedDomains:         domains,
+		RemotePatterns:         nil,
+		LocalPatterns:          nil,
+		DeviceSizes:            defaultDeviceSizes(),
+		ImageSizes:             defaultImageSizes(),
+		Qualities:              []int{defaultQuality},
+		Formats:                nil,
+		DangerouslyAllowSVG:    false,
+		ContentSecurityPolicy:  "",
+		ContentDispositionType: "",
 	}
 }
 

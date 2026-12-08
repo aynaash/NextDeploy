@@ -102,7 +102,7 @@ func TestIAMScopedPolicyIsPerApp(t *testing.T) {
 		`"arn:aws:s3:::nextdeploy-shop-prod-assets-123456789012/_next/static/*",` +
 		`"arn:aws:s3:::nextdeploy-shop-prod-assets-123456789012/isr-tag-map.json"]},` +
 		`{"Action":["secretsmanager:GetSecretValue","secretsmanager:DescribeSecret"],"Effect":"Allow",` +
-		`"Resource":"arn:aws:secretsmanager:eu-west-1:123456789012:secret:nextdeploy/apps/shop/prod-*"},` +
+		`"Resource":"arn:aws:secretsmanager:eu-west-1:123456789012:secret:nextdeploy/apps/shop/prod-??????"},` +
 		`{"Action":["sqs:ReceiveMessage","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:SendMessage"],` +
 		`"Effect":"Allow","Resource":"arn:aws:sqs:eu-west-1:123456789012:nextdeploy-shop-prod-revalidation.fifo"},` +
 		`{"Action":["cloudfront:CreateInvalidation"],"Effect":"Allow",` +

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -38,7 +39,11 @@ const (
 	// dopplerTokenEnv carries the ship-time Doppler service token to the
 	// app's `doppler run` wrapper through the rendered env file.
 	dopplerTokenEnv = "DOPPLER_TOKEN"
+	// legacyEnvMaxBytes bounds reading a legacy <release>/.env.nextdeploy file.
+	legacyEnvMaxBytes = 1 << 20
 )
+
+var errLegacyEnvNotRegular = errors.New("legacy env file is not a regular file")
 
 // Secrets actions accepted by handleSecrets; the names are the wire values.
 const (
@@ -218,9 +223,16 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
 
 	// The ship-time DOPPLER_TOKEN is not in the store: activation adds it as
-	// an extra. Carry it over from the current file, or the restart below
-	// runs `doppler run` without a token and the app loses its secrets.
-	extra := map[string]string{dopplerTokenEnv: renderedEnvValue(envPath, dopplerTokenEnv)}
+	// an extra. Carry it over from the current file (or from a legacy
+	// <release>/.env.nextdeploy left by an older daemon before renderEnvFile
+	// unlinks it), or the restart below runs `doppler run` without a token
+	// and the app loses its secrets.
+	token := renderedEnvValue(envPath, dopplerTokenEnv)
+	if token == "" {
+		token = legacyDopplerToken(releaseDir)
+	}
+
+	extra := map[string]string{dopplerTokenEnv: token}
 
 	err = ch.renderEnvFile(appName, releaseDir, extra)
 	if err != nil {
@@ -432,6 +444,65 @@ func renderedEnvValue(path, key string) string {
 		return ""
 	}
 
+	return parseRenderedEnvValue(data, key)
+}
+
+// legacyDopplerToken reads DOPPLER_TOKEN from a legacy
+// <releaseDir>/.env.nextdeploy written by an older daemon, without ever
+// following a symlink (the release dir is writable by the app user). Returns
+// "" when absent, non-regular, or unreadable.
+func legacyDopplerToken(releaseDir string) string {
+	data, err := readLegacyEnvFile(releaseDir)
+	if err != nil {
+		return ""
+	}
+
+	return parseRenderedEnvValue(data, dopplerTokenEnv)
+}
+
+// readLegacyEnvFile reads <releaseDir>/.env.nextdeploy through os.Root,
+// refusing symlinks and non-regular files.
+func readLegacyEnvFile(releaseDir string) ([]byte, error) {
+	root, err := os.OpenRoot(releaseDir)
+	if err != nil {
+		return nil, fmt.Errorf("open root %s: %w", releaseDir, err)
+	}
+	defer closeRootBestEffort(root)
+
+	linkInfo, err := root.Lstat(renderedEnvFileName)
+	if err != nil {
+		return nil, fmt.Errorf("lstat %s: %w", renderedEnvFileName, err)
+	}
+
+	if !linkInfo.Mode().IsRegular() {
+		return nil, errLegacyEnvNotRegular
+	}
+
+	file, err := root.Open(renderedEnvFileName)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", renderedEnvFileName, err)
+	}
+	defer closeFileBestEffort(file)
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", renderedEnvFileName, err)
+	}
+
+	if !info.Mode().IsRegular() || !os.SameFile(info, linkInfo) {
+		return nil, errLegacyEnvNotRegular
+	}
+
+	data, err := io.ReadAll(io.LimitReader(file, legacyEnvMaxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", renderedEnvFileName, err)
+	}
+
+	return data, nil
+}
+
+// parseRenderedEnvValue extracts key from bytes written by formatEnvFile.
+func parseRenderedEnvValue(data []byte, key string) string {
 	for line := range strings.SplitSeq(string(data), "\n") {
 		name, value, found := strings.Cut(line, "=")
 		if !found || name != key {
