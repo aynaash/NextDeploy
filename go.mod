@@ -7,26 +7,26 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/aws/aws-lambda-go v1.55.1
 	github.com/aws/aws-sdk-go-v2 v1.49.0
-	github.com/aws/aws-sdk-go-v2/config v1.33.26
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
-	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.2
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
+	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.3
 	github.com/aws/aws-sdk-go-v2/service/acm v1.53.1
 	github.com/aws/aws-sdk-go-v2/service/cloudfront v1.78.3
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.92.5
-	github.com/aws/aws-sdk-go-v2/service/iam v1.69.0
+	github.com/aws/aws-sdk-go-v2/service/iam v1.70.0
 	github.com/aws/aws-sdk-go-v2/service/lambda v1.118.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.51.3
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.53.3
-	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0
-	github.com/aws/smithy-go v1.28.11
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0
+	github.com/aws/smithy-go v1.28.13
 	github.com/cloudflare/cloudflare-go/v6 v6.10.0
 	github.com/evanw/esbuild v0.28.2
 	github.com/fatih/color v1.19.0
 	github.com/gofrs/flock v0.13.2
 	github.com/google/uuid v1.6.0
-	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/magefile/mage v1.17.2
 	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/pkg/sftp v1.13.13
