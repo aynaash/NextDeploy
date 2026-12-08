@@ -243,7 +243,7 @@ func TestHandle_LocalImagesGoThroughTheApp(t *testing.T) {
 	var seen []*http.Request
 
 	opt := nextConfigOptimizer(t)
-	opt.appOrigin = appServer(t, &seen).URL
+	setAppOrigin(t, opt, appServer(t, &seen).URL)
 	opt.originSecret = "s3cret-value-0123456789"
 	secret := map[string]string{headerOriginGuard: opt.originSecret, "cookie": "session=abc"}
 

@@ -122,15 +122,19 @@ test("fileCoverage: a file nothing loaded is all uncovered with no branches", ()
 });
 
 test("fileCoverage: node:coverage ignore makes an untaken branch count as covered", () => {
-  const src = SRC.replace("  if (x) {", "  /* node:coverage ignore next 3 */\n  if (x) {").replace("function f(x) {", "function f(x) {");
-  const thenS = src.indexOf("{\n    return 1");
-  const thenE = src.indexOf("}\n  return 2") + 1;
-  const c = fileCoverage(src, [
-    [
-      { functionName: "", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: src.length, count: 1 }] },
-      { functionName: "f", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: src.indexOf("}\nf(1)") + 1, count: 1 }, { startOffset: thenS, endOffset: thenE, count: 0 }] },
-    ],
-  ]);
+  const coverage = (/** @type {string} */ src) => {
+    const thenS = src.indexOf("{\n    return 1");
+    const thenE = src.indexOf("}\n  return 2") + 1;
+    return fileCoverage(src, [
+      [
+        { functionName: "", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: src.length, count: 1 }] },
+        { functionName: "f", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: src.indexOf("}\nf(1)") + 1, count: 1 }, { startOffset: thenS, endOffset: thenE, count: 0 }] },
+      ],
+    ]);
+  };
+  const plain = coverage(SRC);
+  assert.ok(plain.brh < plain.brf, "without the comment the untaken branch is a miss");
+  const c = coverage(SRC.replace("  if (x) {", "  /* node:coverage ignore next 3 */\n  if (x) {"));
   assert.equal(c.brh, c.brf);
   assert.equal(c.lh, c.lf);
 });

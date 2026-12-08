@@ -132,6 +132,8 @@ const (
 var (
 	errS3NotInitialized   = errors.New("s3 client is not initialized")
 	errNoAppOrigin        = errors.New("APP_ORIGIN is not set")
+	errBadAppOrigin       = errors.New("APP_ORIGIN must be an http(s) origin with no path, query or credentials")
+	errLocalPath          = errors.New("local image path could leave the app origin")
 	errDomainNotPermitted = errors.New("domain is not permitted")
 	errTooManyRedirects   = errors.New("stopped after 10 redirects")
 	errRedirectBlocked    = errors.New("redirect to disallowed domain blocked")
@@ -156,8 +158,10 @@ type optimizer struct {
 	objects objectGetter // nil when the AWS config could not be loaded.
 	client  *http.Client
 	// internal fetches local images from the app; it never follows redirects.
-	internal     *http.Client
-	appOrigin    string
+	internal *http.Client
+	// appOrigin is APP_ORIGIN parsed once at startup (see parseAppOrigin);
+	// nil when it is unset or invalid.
+	appOrigin    *url.URL
 	originSecret string
 }
 
@@ -174,7 +178,7 @@ func newOptimizer(cfg *ImageOptConfig, bucket string, objects objectGetter) *opt
 			Jar:     nil,
 			Timeout: remoteFetchTimeout,
 		},
-		appOrigin: "", originSecret: "",
+		appOrigin: nil, originSecret: "",
 	}
 	opt.client = newRemoteClient(&opt.cfg, dialPublic, remoteFetchTimeout)
 
@@ -561,16 +565,12 @@ func (o *optimizer) fetchSource(ctx context.Context, req *imageRequest) (*source
 // and only a 2xx body counts. The origin secret lets the request through
 // the bridge's check.
 func (o *optimizer) fetchInternal(ctx context.Context, local *url.URL) (img *sourceImage, err error) {
-	if o.appOrigin == "" {
-		return nil, errNoAppOrigin
+	target, err := o.internalURL(local)
+	if err != nil {
+		return nil, err
 	}
 
-	target := strings.TrimSuffix(o.appOrigin, "/") + local.EscapedPath()
-	if local.RawQuery != "" {
-		target += "?" + local.RawQuery
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("build internal image request: %w", err)
 	}
@@ -600,6 +600,62 @@ func (o *optimizer) fetchInternal(ctx context.Context, local *url.URL) (img *sou
 	}
 
 	return &sourceImage{data: data, contentType: resp.Header.Get(headerContentType)}, nil
+}
+
+// internalURL builds the app URL for a local image from the fixed origin's
+// scheme and host and the local path and query only, so nothing in the
+// image url can change where the request goes.
+func (o *optimizer) internalURL(local *url.URL) (*url.URL, error) {
+	origin := o.appOrigin
+	if origin == nil {
+		return nil, errNoAppOrigin
+	}
+
+	if !strings.HasPrefix(local.Path, "/") || strings.HasPrefix(local.Path, "//") ||
+		strings.Contains(local.Path, `\`) || strings.Contains(local.RawPath, `\`) ||
+		local.Scheme != "" || local.Host != "" || local.User != nil {
+		return nil, errLocalPath
+	}
+
+	target := &url.URL{
+		Scheme:   origin.Scheme,
+		Host:     origin.Host,
+		Path:     local.Path,
+		RawPath:  local.RawPath,
+		RawQuery: local.RawQuery,
+	}
+
+	if target.Host != origin.Host {
+		return nil, errLocalPath
+	}
+
+	return target, nil
+}
+
+// parseAppOrigin parses APP_ORIGIN once: an http or https URL with a host and
+// nothing else (a trailing slash is allowed).
+func parseAppOrigin(raw string) (*url.URL, error) {
+	origin, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errBadAppOrigin, err)
+	}
+
+	if !isBareOrigin(origin) {
+		return nil, errBadAppOrigin
+	}
+
+	return &url.URL{Scheme: origin.Scheme, Host: origin.Host}, nil
+}
+
+// isBareOrigin reports whether origin is scheme://host[:port] with at most a
+// trailing slash: no credentials, path, query or fragment.
+func isBareOrigin(origin *url.URL) bool {
+	if origin.Scheme != schemeHTTPS && origin.Scheme != schemeHTTP || origin.Host == "" || origin.User != nil {
+		return false
+	}
+
+	return origin.Opaque == "" && (origin.Path == "" || origin.Path == "/") &&
+		origin.RawQuery == "" && !origin.ForceQuery && origin.Fragment == ""
 }
 
 // fetchFromBucket reads build output from the source bucket with the SDK.
@@ -883,7 +939,16 @@ func loadDefaultAWSConfig(ctx context.Context) (aws.Config, error) {
 func main() {
 	cfg := loadImageConfig(os.Getenv)
 	opt := newOptimizer(&cfg, os.Getenv(envSourceBucket), nil)
-	opt.appOrigin = os.Getenv(envAppOrigin)
+
+	if raw := os.Getenv(envAppOrigin); raw != "" {
+		origin, err := parseAppOrigin(raw)
+		if err != nil {
+			fmt.Printf("Warning: local images are disabled: %v\n", err)
+		}
+
+		opt.appOrigin = origin
+	}
+
 	opt.originSecret = os.Getenv(envOriginGuard)
 
 	// Assign only a non-nil client: a nil *s3.Client stored in the interface
