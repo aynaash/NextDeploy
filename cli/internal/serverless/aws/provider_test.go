@@ -929,6 +929,9 @@ func TestDestroy(t *testing.T) {
 			endpoint.sequence("GET /"+testProviderBucket,
 				xmlResponse(`<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>`))
 			endpoint.sequence("DELETE /"+testProviderBucket, fakeAWSResponse{Status: http.StatusNoContent, Headers: nil, Body: ""})
+			endpoint.sequence("GET /"+testDeployBucket,
+				xmlResponse(`<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>`))
+			endpoint.sequence("DELETE /"+testDeployBucket, fakeAWSResponse{Status: http.StatusNoContent, Headers: nil, Body: ""})
 			endpoint.sequence("DeleteSecret", jsonOK())
 			testCase.configure(endpoint)
 
@@ -939,7 +942,8 @@ func TestDestroy(t *testing.T) {
 
 			want := append(append([]string{}, testCase.wantCalls...),
 				"DELETE "+lambdaFunctionsPrefix+testProviderFunction,
-				"GET /"+testProviderBucket, "GET /"+testProviderBucket, "DELETE /"+testProviderBucket, "DeleteSecret")
+				"GET /"+testProviderBucket, "GET /"+testProviderBucket, "DELETE /"+testProviderBucket,
+				"GET /"+testDeployBucket, "GET /"+testDeployBucket, "DELETE /"+testDeployBucket, "DeleteSecret")
 			if got := endpoint.keys(); strings.Join(got, "|") != strings.Join(want, "|") {
 				t.Errorf("calls:\n got %v\nwant %v", got, want)
 			}
@@ -1013,6 +1017,8 @@ func TestDestroyBucketGoneBeforeListing(t *testing.T) {
 		restJSONError(http.StatusNotFound, "ResourceNotFoundException", "missing"))
 	endpoint.sequence("GET /"+testProviderBucket, noSuchBucket)
 	endpoint.sequence("DELETE /"+testProviderBucket, noSuchBucket)
+	endpoint.sequence("GET /"+testDeployBucket, noSuchBucket)
+	endpoint.sequence("DELETE /"+testDeployBucket, noSuchBucket)
 	endpoint.sequence("DeleteSecret", jsonAWSError("ResourceNotFoundException", "missing"))
 
 	var logs bytes.Buffer

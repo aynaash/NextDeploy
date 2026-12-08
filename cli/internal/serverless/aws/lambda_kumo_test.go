@@ -127,7 +127,7 @@ func TestKumoRedeployMovesExistingFunctionToConfiguredRuntime(t *testing.T) {
 	appCfg.App.Environment = "production"
 	appCfg.Serverless = newTestServerlessConfig()
 
-	mainCfg := prov.mainLambdaConfigFor(appCfg, name, "")
+	mainCfg := prov.mainLambdaConfigFor(appCfg, name, testEdge(""))
 
 	err = prov.configureMainLambda(t.Context(), client, &mainCfg, lambdaRetryPolicy{attempts: 1, delay: 0})
 	if err != nil {
@@ -140,7 +140,7 @@ func TestKumoRedeployMovesExistingFunctionToConfiguredRuntime(t *testing.T) {
 
 	// An explicit older runtime is applied as configured (deploy warns about it).
 	appCfg.Serverless.Runtime = string(lambdatypes.RuntimeNodejs24x)
-	mainCfg = prov.mainLambdaConfigFor(appCfg, name, "")
+	mainCfg = prov.mainLambdaConfigFor(appCfg, name, testEdge(""))
 
 	err = prov.configureMainLambda(t.Context(), client, &mainCfg, lambdaRetryPolicy{attempts: 1, delay: 0})
 	if err != nil {

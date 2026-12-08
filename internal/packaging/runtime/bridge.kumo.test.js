@@ -150,6 +150,7 @@ test('secrets: missing secret rejects with SecretsError and startServer refuses 
             spawnServer: () => { spawned = true; throw new Error('must not spawn'); },
             waitForServer: () => Promise.resolve(),
             exit: (code) => { exits.push(code); },
+            makeCacheDir: () => undefined,
             env,
         });
         assert.deepEqual(exits, [1]);

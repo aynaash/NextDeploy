@@ -3,11 +3,11 @@ package aws
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +170,10 @@ func TestMustAtoi64(t *testing.T) {
 	}
 }
 
+// Regression (item 9/10): IMAGE_CONFIG_JSON used snake_case keys imgopt
+// never read, hardcoded sizes, and allowed every hostname the code scan saw
+// instead of the app's remotePatterns. It is now next.config's images block
+// in Next's own shape, which cmd/imgopt decodes.
 func TestLambdaImageOptConfigJSON(t *testing.T) {
 	t.Parallel()
 
@@ -180,27 +184,40 @@ func TestLambdaImageOptConfigJSON(t *testing.T) {
 		t.Fatalf("lambdaImageOptConfigJSON: %v", err)
 	}
 
-	if !strings.Contains(raw, `"allowed_domains":[]`) || !strings.Contains(raw, `"formats":["image/webp"]`) {
+	if raw != `{"domains":[],"remotePatterns":[],"formats":["image/webp"]}` {
 		t.Errorf("default config = %s", raw)
 	}
 
 	meta.DetectedFeatures = new(nextcore.DetectedFeatures)
-	meta.DetectedFeatures.HasExternalImages = []string{"cdn.example"}
+	meta.DetectedFeatures.HasExternalImages = []string{"scanned.example"}
+	meta.ImageConfig = &nextcore.ImageConfig{
+		Formats: nil, Path: "", Loader: "", LoaderFile: "", MinimumCacheTTL: 0, Unoptimized: false,
+		ContentSecurityPolicy: "",
+		Domains:               []string{"old.example"},
+		DeviceSizes:           []int{640, 1080},
+		ImageSizes:            []int{32},
+		Qualities:             []int{50, 75},
+		RemotePatterns: []nextcore.ImageRemotePattern{
+			{
+				Protocol: "https", Hostname: "**.cdn.example", Port: "", PortConfigured: true, Pathname: "/img/**",
+				Search: "", SearchConfigured: false,
+			},
+		},
+		LocalPatterns:           []nextcore.ImageLocalPattern{{Pathname: "/assets/**", Search: "", SearchConfigured: true}},
+		LocalPatternsConfigured: true,
+	}
 
 	raw, err = lambdaImageOptConfigJSON(meta)
 	if err != nil {
 		t.Fatalf("lambdaImageOptConfigJSON: %v", err)
 	}
 
-	var decoded ImageOptConfig
-
-	err = json.Unmarshal([]byte(raw), &decoded)
-	if err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-
-	if len(decoded.AllowedDomains) != 1 || decoded.AllowedDomains[0] != "cdn.example" || len(decoded.DeviceSizes) != 8 {
-		t.Errorf("decoded = %+v", decoded)
+	want := `{"domains":["old.example"],` +
+		`"remotePatterns":[{"protocol":"https","hostname":"**.cdn.example","port":"","pathname":"/img/**"}],` +
+		`"localPatterns":[{"pathname":"/assets/**","search":""}],` +
+		`"deviceSizes":[640,1080],"imageSizes":[32],"qualities":[50,75],"formats":["image/webp"]}`
+	if raw != want {
+		t.Errorf("config\n got %s\nwant %s", raw, want)
 	}
 }
 
@@ -238,7 +255,8 @@ func TestSmallLambdaHelpers(t *testing.T) {
 
 	sids := staleFunctionURLStatementIDs()
 	if len(sids) != staleFunctionURLFixedStatements+lambdaStalePublicURLStatements ||
-		sids[0] != "AllowPublicFunctionUrl" || sids[len(sids)-1] != "AllowPublicFunctionUrl-19" {
+		sids[0] != lambdaStatementCloudFrontOAC || sids[len(sids)-1] != "AllowPublicFunctionUrl-19" ||
+		slices.Contains(sids, lambdaStatementPublicFunctionURL) || slices.Contains(sids, lambdaStatementPublicInvoke) {
 		t.Errorf("sids = %v", sids)
 	}
 }
@@ -332,8 +350,9 @@ func TestMainLambdaConfigFor(t *testing.T) {
 
 	appCfg := newTestAppConfig()
 
-	cfg := prov.mainLambdaConfigFor(appCfg, testFn, "")
-	if cfg.handler != "bridge.handler" || cfg.envVars["ND_CACHE_BUCKET"] != "nextdeploy-shop-prod-assets-123" {
+	cfg := prov.mainLambdaConfigFor(appCfg, testFn, testEdge(""))
+	if _, dead := cfg.envVars["ND_CACHE_BUCKET"]; cfg.handler != "bridge.handler" || dead ||
+		cfg.envVars["ND_ORIGIN_SECRET"] != "s" || cfg.envVars["ND_CF_DOMAIN"] != "d.cloudfront.net" {
 		t.Errorf("cfg = %+v", cfg)
 	}
 
@@ -347,7 +366,7 @@ func TestMainLambdaConfigFor(t *testing.T) {
 
 	appCfg.App.Domain.Name = "shop.example.com"
 
-	cfg = prov.mainLambdaConfigFor(appCfg, testFn, "")
+	cfg = prov.mainLambdaConfigFor(appCfg, testFn, testEdge(""))
 	if cfg.envVars["ND_CUSTOM_DOMAIN"] != "shop.example.com" {
 		t.Errorf("ND_CUSTOM_DOMAIN = %q, want the configured domain", cfg.envVars["ND_CUSTOM_DOMAIN"])
 	}
@@ -355,7 +374,7 @@ func TestMainLambdaConfigFor(t *testing.T) {
 	appCfg.Serverless.Handler = "custom.handler"
 	appCfg.Serverless.AllowSecretsInEnv = true
 
-	cfg = prov.mainLambdaConfigFor(appCfg, testFn, "https://sqs/q")
+	cfg = prov.mainLambdaConfigFor(appCfg, testFn, testEdge("https://sqs/q"))
 	if cfg.handler != "custom.handler" || cfg.envVars["ND_REVALIDATION_QUEUE"] != "https://sqs/q" || !cfg.allowSecretsInEnv {
 		t.Errorf("cfg = %+v", cfg)
 	}
@@ -468,24 +487,23 @@ func TestResolveLambdaRoleARN(t *testing.T) {
 	sCfg := newTestServerlessConfig()
 	sCfg.IAMRole = "arn:aws:iam::ACCOUNT_ID:role/custom"
 
-	got, err := prov.resolveLambdaRoleARN(t.Context(), sCfg)
+	got, err := prov.resolveLambdaRoleARN(sCfg)
 	if err != nil || got != testUserRoleARN {
 		t.Fatalf("user role = %q, %v", got, err)
 	}
 
 	sCfg.IAMRole = ""
 
-	got, err = prov.resolveLambdaRoleARN(t.Context(), sCfg)
-	if err != nil || got != testIAMRoleARN {
-		t.Fatalf("managed role = %q, %v", got, err)
+	_, err = prov.resolveLambdaRoleARN(sCfg)
+	if !errors.Is(err, errNoAppRole) {
+		t.Fatalf("before prepareAppRole err = %v", err)
 	}
 
-	failing := newFakeAWSEndpoint(t)
-	failing.sequence("GetRole", queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
+	prov.appRoleARN = testIAMRoleARN
 
-	_, err = failing.provider().resolveLambdaRoleARN(t.Context(), sCfg)
-	if err == nil || !strings.Contains(err.Error(), "failed to ensure IAM execution role exists") {
-		t.Fatalf("err = %v", err)
+	got, err = prov.resolveLambdaRoleARN(sCfg)
+	if err != nil || got != testIAMRoleARN {
+		t.Fatalf("managed role = %q, %v", got, err)
 	}
 }
 
@@ -628,12 +646,11 @@ func TestEnsureLambdaFunctionExistsRoleFailure(t *testing.T) {
 
 	endpoint := newFakeAWSEndpoint(t)
 	endpoint.sequence("GET "+testFnPath, lambdaNotFound())
-	endpoint.sequence("GetRole", queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
 
 	prov := endpoint.provider()
 
 	_, err := prov.ensureLambdaFunctionExists(t.Context(), lambdaClient(prov), testFn, "shop", newTestServerlessConfig(), "b", "k")
-	if err == nil || !strings.Contains(err.Error(), "IAM execution role") {
+	if !errors.Is(err, errNoAppRole) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -675,36 +692,24 @@ func TestWaitForLambdaStable(t *testing.T) {
 	}
 }
 
-func TestFindOrCreateFunctionURL(t *testing.T) {
+func TestEnsureLambdaFunctionURLExists(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name      string
 		get       fakeAWSResponse
-		update    fakeAWSResponse
 		create    fakeAWSResponse
 		wantURL   string
 		wantErr   string
 		wantCalls string
 	}{
-		{
-			"found with IAM auth", jsonResponse(`{"FunctionUrl":"https://u","AuthType":"AWS_IAM"}`),
-			unusedAWSResponse(), unusedAWSResponse(), "https://u", "", "GET",
-		},
-		{
-			"found public auth is hardened", jsonResponse(`{"FunctionUrl":"https://u","AuthType":"NONE"}`),
-			jsonResponse(`{}`), unusedAWSResponse(), "https://u", "", "GET,PUT",
-		},
-		{
-			"hardening fails", jsonResponse(`{"FunctionUrl":"https://u","AuthType":"NONE"}`),
-			lambdaDenied(), unusedAWSResponse(), "", "AuthType to AWS_IAM", "GET,PUT",
-		},
-		{
-			"created", lambdaNotFound(), unusedAWSResponse(), jsonResponse(`{"FunctionUrl":"https://new"}`),
-			"https://new", "", "GET,POST",
-		},
-		{"create fails", lambdaNotFound(), unusedAWSResponse(), lambdaDenied(), "", "failed to create Function URL", "GET,POST"},
-		{"check fails", lambdaDenied(), unusedAWSResponse(), unusedAWSResponse(), "", "failed to check for Function URL", "GET"},
+		// An existing URL keeps its auth type: openFunctionURL switches it
+		// only once CloudFront sends the origin secret.
+		{"found with IAM auth", jsonResponse(`{"FunctionUrl":"https://u","AuthType":"AWS_IAM"}`), unusedAWSResponse(), "https://u", "", "GET"},
+		{"found with NONE auth", jsonResponse(`{"FunctionUrl":"https://u","AuthType":"NONE"}`), unusedAWSResponse(), "https://u", "", "GET"},
+		{"created", lambdaNotFound(), jsonResponse(`{"FunctionUrl":"https://new"}`), "https://new", "", "GET,POST"},
+		{"create fails", lambdaNotFound(), lambdaDenied(), "", "failed to create Function URL", "GET,POST"},
+		{"check fails", lambdaDenied(), unusedAWSResponse(), "", "failed to check for Function URL", "GET"},
 	}
 
 	for _, testCase := range cases {
@@ -713,12 +718,11 @@ func TestFindOrCreateFunctionURL(t *testing.T) {
 
 			endpoint := newFakeAWSEndpoint(t)
 			endpoint.sequence("GET "+testFnURLPath, testCase.get)
-			endpoint.sequence("PUT "+testFnURLPath, testCase.update)
 			endpoint.sequence("POST "+testFnURLPath, testCase.create)
 
 			prov := endpoint.provider()
 
-			got, err := prov.findOrCreateFunctionURL(t.Context(), lambdaClient(prov), testFn)
+			got, err := prov.ensureLambdaFunctionURLExists(t.Context(), lambdaClient(prov), testFn)
 			if got != testCase.wantURL {
 				t.Errorf("url = %q, want %q", got, testCase.wantURL)
 			}
@@ -738,6 +742,11 @@ func TestFindOrCreateFunctionURL(t *testing.T) {
 
 			if strings.Join(methods, ",") != testCase.wantCalls {
 				t.Errorf("calls = %v, want %s", endpoint.keys(), testCase.wantCalls)
+			}
+
+			creates := endpoint.calls("POST " + testFnURLPath)
+			if len(creates) > 0 && !strings.Contains(creates[0].Body, `"AuthType":"NONE"`) {
+				t.Errorf("new URL must use auth type NONE: %s", creates[0].Body)
 			}
 		})
 	}
@@ -768,9 +777,10 @@ func TestPurgeStaleFunctionURLPermissions(t *testing.T) {
 		}
 	}
 
-	// "AllowPublicFunctionUrl" and "AllowCloudFrontOACAccess" are substrings
-	// of the statements present, so they are removed too (as before).
-	want := "AllowPublicFunctionUrl,AllowCloudFrontOACAccess,AllowCloudFrontOACAccessInvoke,AllowPublicFunctionUrl-3"
+	// "AllowCloudFrontOACAccess" is a substring of a statement present, so it
+	// is removed too (as before). The public statements openFunctionURL owns
+	// are kept.
+	want := "AllowCloudFrontOACAccess,AllowCloudFrontOACAccessInvoke,AllowPublicFunctionUrl-3"
 	if strings.Join(removed, ",") != want {
 		t.Errorf("removed = %v, want %s", removed, want)
 	}
@@ -786,24 +796,27 @@ func TestPurgeStaleFunctionURLPermissions(t *testing.T) {
 	}
 }
 
-func TestAddCloudFrontInvokePermission(t *testing.T) {
+func TestOpenFunctionURL(t *testing.T) {
 	t.Parallel()
 
 	alreadyExists := restJSONError(http.StatusConflict, "ResourceConflictException",
-		"The statement id (AllowCloudFrontOACAccess) provided already exists.")
+		"The statement id (AllowPublicFunctionUrl) provided already exists.")
 
 	cases := []struct {
-		name      string
-		action    string
-		responses []fakeAWSResponse
-		wantCalls int
-		wantLog   string
+		name     string
+		auth     string
+		update   fakeAWSResponse
+		adds     []fakeAWSResponse
+		wantAdds int
+		wantPut  int
+		wantErr  string
 	}{
-		{"applied", lambdaActionInvokeFunctionURL, []fakeAWSResponse{jsonResponse(`{}`)}, 1, "applied successfully"},
-		{"already exists", lambdaActionInvokeFunction, []fakeAWSResponse{alreadyExists}, 1, "already exists"},
-		{"busy then applied", lambdaActionInvokeFunction, []fakeAWSResponse{lambdaConflict(), jsonResponse(`{}`)}, 2, "applied"},
-		{"busy forever", lambdaActionInvokeFunction, []fakeAWSResponse{lambdaConflict()}, 3, "Failed to add CloudFront permission"},
-		{"denied", lambdaActionInvokeFunction, []fakeAWSResponse{lambdaDenied()}, 1, "Failed to add CloudFront permission"},
+		{"IAM URL is switched and opened", "AWS_IAM", jsonResponse(`{}`), []fakeAWSResponse{jsonResponse(`{}`)}, 2, 1, ""},
+		{"NONE URL is not updated", "NONE", unusedAWSResponse(), []fakeAWSResponse{alreadyExists}, 2, 0, ""},
+		{"busy then applied", "NONE", unusedAWSResponse(), []fakeAWSResponse{lambdaConflict(), jsonResponse(`{}`)}, 3, 0, ""},
+		{"busy forever", "NONE", unusedAWSResponse(), []fakeAWSResponse{lambdaConflict()}, 3, 0, "lambda:InvokeFunctionUrl"},
+		{"denied", "NONE", unusedAWSResponse(), []fakeAWSResponse{lambdaDenied()}, 1, 0, "add Function URL permission"},
+		{"switch fails", "AWS_IAM", lambdaDenied(), nil, 0, 1, "auth type NONE"},
 	}
 
 	for _, testCase := range cases {
@@ -811,78 +824,33 @@ func TestAddCloudFrontInvokePermission(t *testing.T) {
 			t.Parallel()
 
 			endpoint := newFakeAWSEndpoint(t)
-			endpoint.sequence("POST "+testFnPath+"/policy", testCase.responses...)
+			endpoint.sequence("GET "+testFnURLPath, jsonResponse(`{"FunctionUrl":"https://u","AuthType":"`+testCase.auth+`"}`))
+			endpoint.sequence("PUT "+testFnURLPath, testCase.update)
+			endpoint.sequence("GET "+testFnPath+"/policy", lambdaNotFound())
 
-			var logs bytes.Buffer
+			if testCase.adds != nil {
+				endpoint.sequence("POST "+testFnPath+"/policy", testCase.adds...)
+			}
 
 			prov := endpoint.provider()
-			prov.log.SetOutput(&logs)
-			prov.addCloudFrontInvokePermission(t.Context(), lambdaClient(prov), testFn, "123", "Sid", testCase.action,
-				fastRetry(3))
 
-			calls := endpoint.calls("POST " + testFnPath + "/policy")
-			if len(calls) != testCase.wantCalls {
-				t.Errorf("calls = %d, want %d", len(calls), testCase.wantCalls)
+			err := prov.openFunctionURLWith(t.Context(), lambdaClient(prov), testFn, fastRetry(3))
+			if testCase.wantErr == "" && err != nil {
+				t.Fatalf("unexpected err %v", err)
 			}
 
-			if !strings.Contains(logs.String(), testCase.wantLog) {
-				t.Errorf("logs missing %q:\n%s", testCase.wantLog, logs.String())
+			if testCase.wantErr != "" && (err == nil || !strings.Contains(err.Error(), testCase.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, testCase.wantErr)
 			}
 
-			hasAuthType := strings.Contains(calls[0].Body, `"FunctionUrlAuthType":"AWS_IAM"`)
-			if hasAuthType != (testCase.action == lambdaActionInvokeFunctionURL) {
-				t.Errorf("FunctionUrlAuthType presence wrong: %s", calls[0].Body)
+			if got := len(endpoint.calls("POST " + testFnPath + "/policy")); got != testCase.wantAdds {
+				t.Errorf("AddPermission calls = %d, want %d", got, testCase.wantAdds)
 			}
 
-			if !strings.Contains(calls[0].Body, `"SourceArn":"arn:aws:cloudfront::123:distribution/*"`) {
-				t.Errorf("SourceArn missing: %s", calls[0].Body)
+			if got := len(endpoint.calls("PUT " + testFnURLPath)); got != testCase.wantPut {
+				t.Errorf("UpdateFunctionUrlConfig calls = %d, want %d", got, testCase.wantPut)
 			}
 		})
-	}
-}
-
-func TestEnsureLambdaFunctionURLExists(t *testing.T) {
-	t.Parallel()
-
-	endpoint := newFakeAWSEndpoint(t)
-	endpoint.sequence("GET "+testFnURLPath, jsonResponse(`{"FunctionUrl":"https://u","AuthType":"AWS_IAM"}`))
-	endpoint.sequence("GET "+testFnPath+"/policy", lambdaNotFound())
-	endpoint.sequence("GetCallerIdentity", xmlResponse(stsIdentityXML()))
-	endpoint.sequence("POST "+testFnPath+"/policy", jsonResponse(`{}`))
-
-	prov := endpoint.provider()
-
-	got, err := prov.ensureLambdaFunctionURLExists(t.Context(), lambdaClient(prov), testFn)
-	if err != nil || got != "https://u" {
-		t.Fatalf("got %q, %v", got, err)
-	}
-
-	perms := endpoint.calls("POST " + testFnPath + "/policy")
-	if len(perms) != 2 || !strings.Contains(perms[0].Body, "lambda:InvokeFunctionUrl") ||
-		!strings.Contains(perms[1].Body, `"Action":"lambda:InvokeFunction"`) {
-		t.Errorf("permissions = %v", perms)
-	}
-
-	stsFail := newFakeAWSEndpoint(t)
-	stsFail.sequence("GET "+testFnURLPath, jsonResponse(`{"FunctionUrl":"https://u","AuthType":"AWS_IAM"}`))
-	stsFail.sequence("GET "+testFnPath+"/policy", lambdaNotFound())
-	stsFail.sequence("GetCallerIdentity", queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
-
-	prov = stsFail.provider()
-
-	_, err = prov.ensureLambdaFunctionURLExists(t.Context(), lambdaClient(prov), testFn)
-	if err == nil || !strings.Contains(err.Error(), "caller identity") {
-		t.Fatalf("err = %v", err)
-	}
-
-	urlFail := newFakeAWSEndpoint(t)
-	urlFail.sequence("GET "+testFnURLPath, lambdaDenied())
-
-	prov = urlFail.provider()
-
-	_, err = prov.ensureLambdaFunctionURLExists(t.Context(), lambdaClient(prov), testFn)
-	if err == nil {
-		t.Fatal("expected error when the URL lookup fails")
 	}
 }
 
@@ -947,10 +915,7 @@ func TestEnsureAuxiliaryLambdaExistsCreates(t *testing.T) {
 	}{
 		{"created", lambdaNotFound(), iamRoleResponse("GetRole"), jsonResponse(`{}`), ""},
 		{"check fails", lambdaDenied(), unusedAWSResponse(), unusedAWSResponse(), "failed to check Auxiliary Lambda status"},
-		{
-			"role fails", lambdaNotFound(), queryAWSError(http.StatusForbidden, "AccessDenied", "denied"),
-			unusedAWSResponse(), "IAM execution role for lambda",
-		},
+		{"no app role yet", lambdaNotFound(), unusedAWSResponse(), unusedAWSResponse(), "prepareAppRole must run first"},
 		{"create fails", lambdaNotFound(), iamRoleResponse("GetRole"), lambdaDenied(), "failed to create Auxiliary Lambda shop-prod: "},
 	}
 
@@ -966,6 +931,9 @@ func TestEnsureAuxiliaryLambdaExistsCreates(t *testing.T) {
 			endpoint.sequence("POST "+strings.TrimSuffix(lambdaFunctionsPrefix, "/"), testCase.create)
 
 			prov := endpoint.provider()
+			if testCase.name != "no app role yet" {
+				prov.appRoleARN = testIAMRoleARN
+			}
 
 			err := prov.ensureAuxiliaryLambdaExists(t.Context(), lambdaClient(prov), testFn, []byte("zip"), nil)
 			if testCase.wantErr == "" && err != nil {
@@ -1127,6 +1095,7 @@ func testMainConfig(allowEnv bool) *mainLambdaConfig {
 		layerARN:          "arn:layer:11",
 		envVars:           map[string]string{"NODE_ENV": "production"},
 		allowSecretsInEnv: allowEnv,
+		roleARN:           "",
 	}
 }
 
@@ -1288,7 +1257,7 @@ func TestAuxiliaryDeploysSkipWhenDisabledOrUnbuilt(t *testing.T) {
 		t.Errorf("queue without ISR = %q %q", url, arn)
 	}
 
-	if got := prov.deployImageOptimizer(t.Context(), client, appCfg, testFn, meta); got != "" {
+	if got := prov.deployImageOptimizer(t.Context(), client, appCfg, meta, testFn, "https://fn", ""); got != "" {
 		t.Errorf("imgopt disabled = %q", got)
 	}
 
@@ -1299,7 +1268,7 @@ func TestAuxiliaryDeploysSkipWhenDisabledOrUnbuilt(t *testing.T) {
 	appCfg.Serverless.ImageOptimization = true
 	appCfg.Serverless.IsrRevalidation = true
 
-	if got := prov.deployImageOptimizer(t.Context(), client, appCfg, testFn, meta); got != "" {
+	if got := prov.deployImageOptimizer(t.Context(), client, appCfg, meta, testFn, "https://fn", ""); got != "" {
 		t.Errorf("imgopt unbuilt = %q", got)
 	}
 
@@ -1318,29 +1287,42 @@ func TestAuxiliaryDeploysSkipWhenDisabledOrUnbuilt(t *testing.T) {
 	}
 }
 
-func TestRefreshManagedRoleIfNeeded(t *testing.T) {
+func TestPrepareAppRole(t *testing.T) {
 	t.Parallel()
 
 	endpoint := newFakeAWSEndpoint(t)
-	endpoint.sequence("GetRole", queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
-
-	var logs bytes.Buffer
+	endpoint.sequence("GetRole", iamRoleResponse("GetRole"))
+	endpoint.sequence("AttachRolePolicy", iamEmptyResponse("AttachRolePolicy"))
+	endpoint.sequence("PutRolePolicy", iamEmptyResponse("PutRolePolicy"))
 
 	prov := endpoint.provider()
-	prov.log.SetOutput(&logs)
+	appCfg := newTestAppConfig()
+	appCfg.Serverless.IAMRole = testUserRoleARN
 
-	sCfg := newTestServerlessConfig()
-	sCfg.IAMRole = testUserRoleARN
-	prov.refreshManagedRoleIfNeeded(t.Context(), sCfg)
-
-	if len(endpoint.keys()) != 0 {
-		t.Fatalf("custom role must not touch IAM: %v", endpoint.keys())
+	err := prov.prepareAppRole(t.Context(), appCfg, testFn)
+	if err != nil || prov.appRoleARN != testIAMRoleARN || prov.mainRoleARN() != "" {
+		t.Fatalf("app role = %q, main override = %q, %v", prov.appRoleARN, prov.mainRoleARN(), err)
 	}
 
-	prov.refreshManagedRoleIfNeeded(t.Context(), nil)
+	if formValue(t, &endpoint.calls("GetRole")[0], "RoleName") != "nextdeploy-shop-prod" {
+		t.Errorf("role name = %s", endpoint.calls("GetRole")[0].Body)
+	}
 
-	if !strings.Contains(logs.String(), "permissions may be stale") {
-		t.Errorf("logs = %s", logs.String())
+	// The distribution ID learned later rescopes the policy once.
+	prov.refreshAppRoleScope(t.Context(), "E9")
+	prov.refreshAppRoleScope(t.Context(), "E9")
+
+	puts := endpoint.calls("PutRolePolicy")
+	if len(puts) != 2 || !strings.Contains(formValue(t, &puts[1], "PolicyDocument"), "distribution/E9") {
+		t.Errorf("PutRolePolicy calls = %d", len(puts))
+	}
+
+	failing := newFakeAWSEndpoint(t)
+	failing.sequence("GetRole", queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
+
+	err = failing.provider().prepareAppRole(t.Context(), newTestAppConfig(), testFn)
+	if err == nil || !strings.Contains(err.Error(), "execution role for shop-prod") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -1365,21 +1347,7 @@ func writeTestLambdaZip(t *testing.T) *packaging.PackageResult {
 // routeDeployComputeHappyPath fakes every call of a redeploy whose CloudFront
 // step fails (the OAC lookup has no route), which is only a warning.
 func routeDeployComputeHappyPath(endpoint *fakeAWSEndpoint) {
-	endpoint.sequence("HEAD /"+testProviderBucket, fakeAWSResponse{Status: http.StatusOK, Headers: nil, Body: ""})
-	endpoint.handlePrefix("PUT /"+testProviderBucket+"/deployments/", func(fakeAWSRequest) fakeAWSResponse {
-		return fakeAWSResponse{Status: http.StatusOK, Headers: map[string]string{"ETag": `"e"`}, Body: ""}
-	})
-	endpoint.sequence("CreateLogGroup", jsonOK())
-	endpoint.sequence("PutRetentionPolicy", jsonOK())
-	endpoint.sequence("PutMetricAlarm", cborOK())
-	endpoint.sequence("GET "+testFnPath, lambdaFunctionJSON("Successful"))
-	endpoint.sequence("GET "+testFnURLPath, jsonResponse(`{"FunctionUrl":"https://u","AuthType":"AWS_IAM"}`))
-	endpoint.sequence("GET "+testFnPath+"/policy", lambdaNotFound())
-	endpoint.sequence("GetCallerIdentity", xmlResponse(stsIdentityXML()))
-	endpoint.sequence("POST "+testFnPath+"/policy", jsonResponse(`{}`))
-	endpoint.sequence("PUT "+testFnPath+"/code", jsonResponse(`{}`))
-	endpoint.sequence("PUT "+testFnPath+"/configuration", jsonResponse(`{}`))
-	endpoint.sequence("POST "+testFnPath+"/versions", jsonResponse(`{"Version":"3"}`))
+	routeFullDeploy(endpoint)
 }
 
 func TestDeployComputeRedeploy(t *testing.T) {
@@ -1416,8 +1384,8 @@ func TestDeployComputeRedeploy(t *testing.T) {
 		t.Error("expected a published version")
 	}
 
-	if !strings.Contains(logs.String(), "Failed to ensure CloudFront Distribution") {
-		t.Errorf("expected CloudFront warning:\n%s", logs.String())
+	if len(endpoint.calls("POST "+testStatefulDist+"/invalidation")) != 1 {
+		t.Errorf("expected one invalidation:\n%s", logs.String())
 	}
 }
 
@@ -1432,15 +1400,15 @@ func TestDeployComputeFailures(t *testing.T) {
 		{
 			"bucket cannot be created",
 			func(endpoint *fakeAWSEndpoint) {
-				endpoint.sequence("HEAD /"+testProviderBucket, queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
-				endpoint.sequence("PUT /"+testProviderBucket, queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
+				endpoint.sequence("HEAD /"+testDeployBucket, queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
+				endpoint.sequence("PUT /"+testDeployBucket, queryAWSError(http.StatusForbidden, "AccessDenied", "denied"))
 			},
 			"failed to ensure deploy bucket exists",
 		},
 		{
 			"zip upload fails",
 			func(endpoint *fakeAWSEndpoint) {
-				endpoint.handlePrefix("PUT /"+testProviderBucket+"/deployments/", func(fakeAWSRequest) fakeAWSResponse {
+				endpoint.handlePrefix("PUT /"+testDeployBucket+"/deployments/", func(fakeAWSRequest) fakeAWSResponse {
 					return queryAWSError(http.StatusForbidden, "AccessDenied", "denied")
 				})
 			},
@@ -1503,13 +1471,10 @@ func TestDeployComputeExportModeOnlyTouchesCloudFront(t *testing.T) {
 	prov.log.SetOutput(&logs)
 
 	err := prov.DeployCompute(t.Context(), writeTestLambdaZip(t), newTestAppConfig(), meta)
-	if err != nil {
-		t.Fatalf("DeployCompute: %v", err)
-	}
 
-	if !strings.Contains(logs.String(), "Export Mode detected") ||
-		!strings.Contains(logs.String(), "Failed to ensure CloudFront Distribution for static site") {
-		t.Errorf("logs = %s", logs.String())
+	if !strings.Contains(logs.String(), "Export Mode detected") || err == nil ||
+		!strings.Contains(err.Error(), "CloudFront distribution for the static site") {
+		t.Errorf("err = %v, logs = %s", err, logs.String())
 	}
 
 	for _, key := range endpoint.keys() {

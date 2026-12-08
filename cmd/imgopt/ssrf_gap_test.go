@@ -98,11 +98,14 @@ func pngBytes(t *testing.T, width, height int) []byte {
 // testConfig returns a config that allows exactly the given domains.
 func testConfig(domains ...string) ImageOptConfig {
 	return ImageOptConfig{
-		AllowedDomains: domains,
-		RemotePatterns: nil,
-		DeviceSizes:    defaultDeviceSizes(),
-		ImageSizes:     nil,
-		Formats:        nil,
+		AllowedDomains:      domains,
+		RemotePatterns:      nil,
+		LocalPatterns:       nil,
+		DeviceSizes:         defaultDeviceSizes(),
+		ImageSizes:          defaultImageSizes(),
+		Qualities:           []int{defaultQuality},
+		Formats:             nil,
+		DangerouslyAllowSVG: false,
 	}
 }
 
@@ -144,7 +147,7 @@ func publicResolverDial(resolver ipResolver, target string) dialFunc {
 }
 
 func newTestOptimizer(cfg *ImageOptConfig, dial dialFunc, timeout time.Duration) *optimizer {
-	opt := &optimizer{cfg: *cfg, bucket: "", objects: nil, client: nil}
+	opt := newOptimizer(cfg, "", nil)
 	opt.client = newRemoteClient(&opt.cfg, dial, timeout)
 
 	return opt

@@ -82,12 +82,15 @@ export default {
 
 ---
 
-## Security and SSRF protection
+## How it decides, like Next
 
-An image endpoint that fetches URLs is an easy target for Server-Side Request Forgery (SSRF), so NextDeploy locks it down:
-1. **Allowlisted remote hosts.** Only hostnames in `remotePatterns` or `domains` can be processed. Any other external URL gets `400 Bad Request`.
-2. **Private S3 fetches.** Relative images (`/hero.png`) are fetched from your private S3 bucket with SigV4 credentials. The bucket needs no public read access.
-3. **Clamped widths.** Width parameters are clamped to your `deviceSizes` and `imageSizes`, so nobody can take the Lambda down by asking for arbitrary sizes.
+The image Lambda takes the `images` block of your `next.config` from the build and enforces it the way Next's own optimizer does, with the same error messages:
+
+1. **Widths and qualities.** `w` must be one of your `deviceSizes` or `imageSizes`, and `q` one of `qualities` (Next 16's default is `[75]`). Anything else is `400`.
+2. **Remote images.** Only URLs matching `remotePatterns` (protocol, hostname, port, pathname and search, with Next's glob rules) or `domains` are fetched. Private and link-local addresses are refused even when a pattern matches.
+3. **Local images.** `localPatterns` apply when you declare them. A local URL is fetched through your app's Function URL, so middleware runs for it exactly as it would for the browser: a redirect or a `401` there means the image is not served. Only `/_next/static/*` is read straight from S3.
+4. **Formats.** JPEG, PNG, WebP and GIF are resized (never upscaled) and served as WebP when the browser accepts it. AVIF, animated GIFs and formats it cannot decode are passed through unchanged. SVG is refused unless `dangerouslyAllowSVG` is set.
+5. **Origin secret.** Like the app function, it answers `403` to requests without CloudFront's origin header.
 
 ---
 

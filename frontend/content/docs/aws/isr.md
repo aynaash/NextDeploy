@@ -45,7 +45,7 @@ sequenceDiagram
 
 When you set `serverless.isr_revalidation: true` in `nextdeploy.yml`, NextDeploy creates:
 
-1. **An SQS queue (`<app>-revalidation-queue`)**:
+1. **An SQS queue (`nextdeploy-<app>-<env>-revalidation.fifo`)**:
    - Holds revalidation requests until a worker picks them up.
    - Has a Dead-Letter Queue (DLQ) that catches failed render jobs. User requests are not affected.
 2. **A revalidation worker Lambda (`<app>-revalidation-worker`)**:
@@ -56,6 +56,12 @@ When you set `serverless.isr_revalidation: true` in `nextdeploy.yml`, NextDeploy
    - After the S3 write succeeds, the worker asks CloudFront to invalidate that path, so the edge caches serve the new page.
 
 ---
+
+## What persists, and where
+
+The prerendered pages from `next build` ship in the Lambda zip, so they are served (and `x-nextjs-cache: HIT`) from the first request. A page Next regenerates at runtime is kept in that execution environment's memory cache; Lambda's code directory is read-only, so Next cannot write it back to disk (it logs that and carries on). Each execution environment therefore regenerates on its own, and a fresh one starts from the build output. The data cache and image cache live in `/tmp/nextdeploy-next-cache`, also per environment.
+
+The queue is per app and environment: `nextdeploy-<app>-<env>-revalidation.fifo`. Earlier versions used one queue per app, shared by every environment, so staging could revalidate production; the next deploy moves the worker to the new queue and removes its old trigger.
 
 ## Configuration
 

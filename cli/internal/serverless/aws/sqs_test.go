@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,16 +99,16 @@ func TestEnsureRevalidationQueuesWithCreatesDLQThenMainQueue(t *testing.T) {
 	client := newFakeRevalidationQueueClient()
 	provider := NewAWSProvider(false)
 
-	queueURL, queueArn, err := provider.ensureRevalidationQueuesWith(context.Background(), client, "shop")
+	queueURL, queueArn, err := provider.ensureRevalidationQueuesWith(context.Background(), client, "shop", "prod")
 	if err != nil {
 		t.Fatalf("ensureRevalidationQueuesWith: %v", err)
 	}
 
-	if queueURL != "https://sqs/nextdeploy-shop-revalidation.fifo" {
+	if queueURL != "https://sqs/nextdeploy-shop-prod-revalidation.fifo" {
 		t.Errorf("queueURL = %q", queueURL)
 	}
 
-	if queueArn != "arn:https://sqs/nextdeploy-shop-revalidation.fifo" {
+	if queueArn != "arn:https://sqs/nextdeploy-shop-prod-revalidation.fifo" {
 		t.Errorf("queueArn = %q", queueArn)
 	}
 
@@ -116,7 +117,7 @@ func TestEnsureRevalidationQueuesWithCreatesDLQThenMainQueue(t *testing.T) {
 	}
 
 	dlq, main := client.created[0], client.created[1]
-	if aws.ToString(dlq.QueueName) != "nextdeploy-shop-revalidation-dlq.fifo" {
+	if aws.ToString(dlq.QueueName) != "nextdeploy-shop-prod-revalidation-dlq.fifo" {
 		t.Errorf("first queue = %q, want the DLQ", aws.ToString(dlq.QueueName))
 	}
 
@@ -130,7 +131,7 @@ func TestEnsureRevalidationQueuesWithCreatesDLQThenMainQueue(t *testing.T) {
 		}
 	}
 
-	wantRedrive := `{"deadLetterTargetArn":"arn:https://sqs/nextdeploy-shop-revalidation-dlq.fifo","maxReceiveCount":3}`
+	wantRedrive := `{"deadLetterTargetArn":"arn:https://sqs/nextdeploy-shop-prod-revalidation-dlq.fifo","maxReceiveCount":3}`
 	if got := main.Attributes["RedrivePolicy"]; got != wantRedrive {
 		t.Errorf("RedrivePolicy = %s, want %s", got, wantRedrive)
 	}
@@ -174,16 +175,16 @@ func TestEnsureRevalidationQueuesWithErrors(t *testing.T) {
 		{
 			name: "dlq create fails",
 			setup: func(f *fakeRevalidationQueueClient) {
-				f.createErrByName["nextdeploy-shop-revalidation-dlq.fifo"] = errStubSQSFailure
+				f.createErrByName["nextdeploy-shop-prod-revalidation-dlq.fifo"] = errStubSQSFailure
 			},
-			wantMsg: "ensure DLQ nextdeploy-shop-revalidation-dlq.fifo",
+			wantMsg: "ensure DLQ nextdeploy-shop-prod-revalidation-dlq.fifo",
 		},
 		{
 			name: "main create fails",
 			setup: func(f *fakeRevalidationQueueClient) {
-				f.createErrByName["nextdeploy-shop-revalidation.fifo"] = errStubSQSFailure
+				f.createErrByName["nextdeploy-shop-prod-revalidation.fifo"] = errStubSQSFailure
 			},
-			wantMsg: "ensure main queue nextdeploy-shop-revalidation.fifo",
+			wantMsg: "ensure main queue nextdeploy-shop-prod-revalidation.fifo",
 		},
 	}
 
@@ -194,7 +195,7 @@ func TestEnsureRevalidationQueuesWithErrors(t *testing.T) {
 			client := newFakeRevalidationQueueClient()
 			testCase.setup(client)
 
-			_, _, err := NewAWSProvider(false).ensureRevalidationQueuesWith(context.Background(), client, "shop")
+			_, _, err := NewAWSProvider(false).ensureRevalidationQueuesWith(context.Background(), client, "shop", "prod")
 			if !errors.Is(err, errStubSQSFailure) {
 				t.Fatalf("expected wrapped stub error, got %v", err)
 			}
@@ -351,7 +352,16 @@ type fakeRevalidationTriggerClient struct {
 	existing        []lambdatypes.EventSourceMappingConfiguration
 	createErrs      []error
 	createCalls     []*lambda.CreateEventSourceMappingInput
+	deleted         []string
 	concurrencyCall *lambda.PutFunctionConcurrencyInput
+}
+
+func (f *fakeRevalidationTriggerClient) DeleteEventSourceMapping(
+	_ context.Context, params *lambda.DeleteEventSourceMappingInput, _ ...func(*lambda.Options),
+) (*lambda.DeleteEventSourceMappingOutput, error) {
+	f.deleted = append(f.deleted, aws.ToString(params.UUID))
+
+	return &lambda.DeleteEventSourceMappingOutput{}, nil
 }
 
 func newFakeRevalidationTriggerClient() *fakeRevalidationTriggerClient {
@@ -361,6 +371,7 @@ func newFakeRevalidationTriggerClient() *fakeRevalidationTriggerClient {
 		existing:        nil,
 		createErrs:      nil,
 		createCalls:     nil,
+		deleted:         nil,
 		concurrencyCall: nil,
 	}
 }
@@ -415,10 +426,23 @@ func TestEnsureLambdaSQSTriggerWith(t *testing.T) {
 		{
 			name: "existing mapping is left alone",
 			setup: func(f *fakeRevalidationTriggerClient) {
-				f.existing = []lambdatypes.EventSourceMappingConfiguration{{UUID: aws.String("m-1")}}
+				f.existing = []lambdatypes.EventSourceMappingConfiguration{
+					{UUID: aws.String("m-1"), EventSourceArn: aws.String("arn:queue")},
+				}
 			},
 			wantErr:         nil,
 			wantCreateCalls: 0,
+		},
+		{
+			// Item 11: every environment shared nextdeploy-<app>-revalidation.fifo.
+			name: "the old env-less queue mapping is removed",
+			setup: func(f *fakeRevalidationTriggerClient) {
+				f.existing = []lambdatypes.EventSourceMappingConfiguration{
+					{UUID: aws.String("old"), EventSourceArn: aws.String("arn:old-shared-queue")},
+				}
+			},
+			wantErr:         nil,
+			wantCreateCalls: 1,
 		},
 		{
 			name:            "creates mapping on first try",
@@ -494,6 +518,13 @@ func TestEnsureLambdaSQSTriggerWith(t *testing.T) {
 				}
 			}
 
+			for _, mapping := range client.existing {
+				stale := aws.ToString(mapping.EventSourceArn) != "arn:queue"
+				if slices.Contains(client.deleted, aws.ToString(mapping.UUID)) != stale {
+					t.Errorf("mapping %s deleted = %v", aws.ToString(mapping.UUID), !stale)
+				}
+			}
+
 			if got := aws.ToInt32(client.concurrencyCall.ReservedConcurrentExecutions); got != revalReservedConcurrency {
 				t.Fatalf("reserved concurrency = %d, want %d", got, revalReservedConcurrency)
 			}
@@ -534,7 +565,7 @@ func TestSQSWrappersUseProviderConfig(t *testing.T) {
 
 	provider := newProviderWithStubbedAWSHTTP(t, failEveryAWSRequest)
 
-	_, _, err := provider.ensureRevalidationQueueExists(context.Background(), "shop")
+	_, _, err := provider.ensureRevalidationQueueExists(context.Background(), "shop", "prod")
 	if err == nil || !strings.Contains(err.Error(), "ensure DLQ") {
 		t.Fatalf("ensureRevalidationQueueExists err = %v, want DLQ failure", err)
 	}

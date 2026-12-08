@@ -36,11 +36,11 @@ flowchart LR
 
 ## What the bridge handles
 
-### 1. Response streaming, React 19, and RSC
-For Next.js 15 and 16 apps that use React Server Components and `Suspense`, the bridge supports AWS Lambda Response Streaming (`awslambda.streamifyResponse`):
-- The HTML shell goes to CloudFront right away.
-- Each Suspense boundary streams down as its data resolves.
-- Streamed SSR responses are not bound by the 6MB Lambda payload limit.
+### 1. Buffered responses and the 6 MB limit
+The bridge buffers each response and returns it to the Function URL in one piece (it does not use Lambda response streaming). AWS caps a buffered Function URL response at 6 MB after base64 encoding. When a response would be larger, the bridge answers `502` with `{"error":"response too large for AWS Lambda (6 MB buffered limit)"}` and logs the path and size, instead of the opaque failure Lambda gives. Serve large files from `public/` or object storage, or paginate.
+
+### 1b. The origin secret
+Every request must carry the `x-nextdeploy-origin-secret` header CloudFront adds. The bridge compares it in constant time against `ND_ORIGIN_SECRET`, answers `403` without it (logging the path, never the value), removes the header before Next sees it, and does not pass `ND_ORIGIN_SECRET` to `server.js`.
 
 ### 2. Multi-value headers and Set-Cookie
 Serverless adapters are known for dropping all but one `Set-Cookie` header. The NextDeploy bridge puts every `Set-Cookie` header into the API Gateway `cookies` array:

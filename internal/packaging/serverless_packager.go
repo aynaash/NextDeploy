@@ -54,10 +54,18 @@ const (
 	lambdaZipHardLimitBytes     = 250 * bytesPerMB
 
 	targetCloudflare = "cloudflare"
+	targetAWS        = "aws"
+	// lambdaPublicDir is where Next's standalone server.js serves public/
+	// from: beside it, in the app's directory.
+	lambdaPublicDir = "public"
 
 	pkgLogName    = "packaging"
 	pkgLogDisplay = "📦 PKG"
 )
+
+// walkReasonUnreadable is the lambdaWalkStopError reason for a path the walk
+// could not read.
+const walkReasonUnreadable = "it could not be read"
 
 // lambdaBridgeFile is the Lambda handler module (handler "bridge.handler").
 const lambdaBridgeFile = "bridge.js"
@@ -77,6 +85,8 @@ type Packager struct {
 	publicDir string
 	payload   *nextcore.NextCorePayload
 	tmpDir    string
+	// target is the provider Package was called for ("aws", "cloudflare").
+	target string
 }
 
 func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packager, error) {
@@ -106,6 +116,7 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 		publicDir:     filepath.Join(projectRoot, "public"),
 		payload:       payload,
 		tmpDir:        tmpDir,
+		target:        "",
 	}, nil
 }
 
@@ -118,7 +129,16 @@ func (p *Packager) Cleanup() {
 	}
 }
 
+// Package splits the build for target. On AWS the Lambda zip is the deploy
+// artifact (it is uploaded and Lambda runs it), so it must be complete: any
+// failure building it is fatal. It carries public/ and the prerendered
+// pages, which Next serves itself; S3 only gets what CloudFront serves from
+// the bucket (.next/static) and the revalidator's tag map. Cloudflare
+// uploads public/ and the prerendered pages to R2 and only size-checks the
+// zip.
 func (p *Packager) Package(target string) (*PackageResult, error) {
+	p.target = target
+
 	s3Assets, err := p.collectS3Assets()
 	if err != nil {
 		return nil, err
@@ -136,7 +156,7 @@ func (p *Packager) Package(target string) (*PackageResult, error) {
 	zipPath := filepath.Join(p.tmpDir, "lambda.zip")
 
 	size, zipErr := p.buildLambdaZip(zipPath)
-	if target == targetCloudflare {
+	if target == targetCloudflare || target == targetAWS {
 		if zipErr != nil {
 			return nil, zipErr
 		}
@@ -196,10 +216,18 @@ func (p *Packager) attachStandaloneTar(result *PackageResult) {
 }
 
 func (p *Packager) collectS3Assets() ([]S3Asset, error) {
-	// 1. public/.
-	assets, err := walkAssetDir(p.publicDir, p.publicAsset)
-	if err != nil {
-		return nil, fmt.Errorf("collect public assets: %w", err)
+	var assets []S3Asset
+
+	// 1. public/. On AWS it ships in the Lambda zip instead: CloudFront only
+	// serves /_next/static/* from the bucket, so a root-level copy is never
+	// read, and Next must serve public/ after middleware.
+	if p.target != targetAWS {
+		publicAssets, err := walkAssetDir(p.publicDir, p.publicAsset)
+		if err != nil {
+			return nil, fmt.Errorf("collect public assets: %w", err)
+		}
+
+		assets = publicAssets
 	}
 
 	// 2. .next/static/.
@@ -210,8 +238,11 @@ func (p *Packager) collectS3Assets() ([]S3Asset, error) {
 
 	assets = append(assets, staticAssets...)
 
-	// 3. Prerendered routes.
-	assets = append(assets, p.collectPrerenderedAssets()...)
+	// 3. Prerendered routes. On AWS nothing reads them from S3: Next serves
+	// them from the zip.
+	if p.target != targetAWS {
+		assets = append(assets, p.collectPrerenderedAssets()...)
+	}
 
 	// 4. ISR Tag Map (if enabled/built).
 	tagMapPath := filepath.Join(p.projectRoot, ".nextdeploy", "assets", "isr-tag-map.json")
@@ -546,10 +577,11 @@ func queueSegments(queue *assetQueue, segmentsDir, keyBase string) {
 }
 
 // buildLambdaZip writes the Lambda deployment zip and returns its size.
-// Adding the standalone files is best-effort (as it always was): a failure
-// part-way is reported on stderr and the zip is still finalized, because
-// nothing deploys this zip's contents today, only its size is checked.
-// Failing to create, finalize or stat the zip is returned as an error.
+// On AWS the zip is what Lambda runs, so a file that could not be added is
+// an error. Elsewhere (Cloudflare only size-checks it) adding the standalone
+// files is best-effort: a failure part-way is reported on stderr and the zip
+// is still finalized. Failing to create, finalize or stat the zip is always
+// returned as an error.
 func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
 	file, err := os.Create(filepath.Clean(zipPath))
 	if err != nil {
@@ -567,6 +599,10 @@ func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
 
 	writeErr := p.writeLambdaZipEntries(zipWriter)
 	if writeErr != nil {
+		if p.target == targetAWS {
+			return 0, fmt.Errorf("build lambda zip: %w", writeErr)
+		}
+
 		fmt.Fprintln(os.Stderr, lambdaZipWarning(writeErr))
 	}
 
@@ -636,7 +672,7 @@ func lambdaAddFailureReason(path string) string {
 func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
 	walkErr := filepath.Walk(p.standaloneDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			return &lambdaWalkStopError{path: path, reason: "it could not be read", cause: err}
+			return &lambdaWalkStopError{path: path, reason: walkReasonUnreadable, cause: err}
 		}
 
 		if info.IsDir() {
@@ -648,7 +684,7 @@ func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
 			return &lambdaWalkStopError{path: path, reason: "its path is not inside the standalone dir", cause: relErr}
 		}
 
-		if shouldExcludeFromLambda(p.appRelative(rel)) {
+		if p.excludeFromZip(p.appRelative(rel)) {
 			return nil
 		}
 
@@ -663,7 +699,95 @@ func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
 		walkErr = fmt.Errorf("add standalone files: %w", walkErr)
 	}
 
-	return errors.Join(walkErr, p.addLambdaBridge(zipWriter))
+	return errors.Join(walkErr, p.addLambdaPublic(zipWriter), p.addLambdaCacheLink(zipWriter),
+		p.addLambdaBridge(zipWriter))
+}
+
+// lambdaNextCacheTarget is where .next/cache points on AWS. Lambda's code
+// directory is read-only and /tmp is the only writable path, so Next's image
+// and fetch caches (and ISR's data cache) live there, per sandbox. bridge.js
+// creates the directory before server.js starts (NEXT_CACHE_DIR).
+const lambdaNextCacheTarget = "/tmp/nextdeploy-next-cache"
+
+// symlinkMode is a zip entry's mode for a symbolic link.
+const symlinkMode = os.ModeSymlink | 0o777
+
+// addLambdaCacheLink adds <app>/.next/cache as a symlink to
+// lambdaNextCacheTarget on AWS. Lambda keeps symlinks from the zip.
+func (p *Packager) addLambdaCacheLink(zipWriter *zip.Writer) error {
+	if p.target != targetAWS {
+		return nil
+	}
+
+	header := &zip.FileHeader{Name: filepath.ToSlash(filepath.Join(p.app.Subdir, ".next", "cache")), Method: zip.Store}
+	header.SetMode(symlinkMode)
+
+	writer, err := zipWriter.CreateHeader(header)
+	if err != nil {
+		return fmt.Errorf("zip entry .next/cache: %w", err)
+	}
+
+	_, err = writer.Write([]byte(lambdaNextCacheTarget))
+	if err != nil {
+		return fmt.Errorf("write zip entry .next/cache: %w", err)
+	}
+
+	return nil
+}
+
+// excludeFromZip reports whether an app-relative standalone path stays out
+// of the zip. AWS keeps the prerendered .html/.rsc (Next serves them; nothing
+// reads an S3 copy) and replaces any public/ in the standalone tree with the
+// project's own (addLambdaPublic), so a stale copy never wins.
+func (p *Packager) excludeFromZip(appRel string) bool {
+	if p.target != targetAWS {
+		return shouldExcludeFromLambda(appRel)
+	}
+
+	if strings.HasPrefix(filepath.ToSlash(appRel), lambdaPublicDir+"/") {
+		return true
+	}
+
+	return shouldExcludeFromAWSLambda(appRel)
+}
+
+// addLambdaPublic adds the project's public/ beside server.js on AWS, where
+// Next serves it after middleware runs, exactly as `next start` does.
+// Dotfiles are kept: Next itself answers 404 for them. Dotenv files never
+// ship (isDotenvFile).
+func (p *Packager) addLambdaPublic(zipWriter *zip.Writer) error {
+	if p.target != targetAWS || !pathExists(p.publicDir) {
+		return nil
+	}
+
+	zipDir := filepath.Join(p.app.Subdir, lambdaPublicDir)
+
+	err := filepath.Walk(p.publicDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return &lambdaWalkStopError{path: path, reason: walkReasonUnreadable, cause: walkErr}
+		}
+
+		if info.IsDir() || isDotenvFile(path) {
+			return nil
+		}
+
+		rel, relErr := filepath.Rel(p.publicDir, path)
+		if relErr != nil {
+			return &lambdaWalkStopError{path: path, reason: "its path is not inside public/", cause: relErr}
+		}
+
+		addErr := addToZip(zipWriter, path, filepath.ToSlash(filepath.Join(zipDir, rel)))
+		if addErr != nil {
+			return &lambdaWalkStopError{path: path, reason: lambdaAddFailureReason(path), cause: addErr}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("add public files: %w", err)
+	}
+
+	return nil
 }
 
 // addLambdaBridge adds bridge.js beside the app's server.js, which it starts
@@ -708,6 +832,17 @@ func (p *Packager) appRelative(rel string) string {
 	}
 
 	return rel
+}
+
+// shouldExcludeFromAWSLambda is the AWS zip filter: secrets, the CDN-served
+// .next/static, source maps and the build cache stay out; prerendered pages
+// stay in.
+func shouldExcludeFromAWSLambda(relPath string) bool {
+	return isDotenvFile(relPath) ||
+		strings.HasPrefix(relPath, ".next/static/") ||
+		strings.HasSuffix(relPath, ".js.map") ||
+		strings.HasPrefix(relPath, ".next/cache/") ||
+		strings.Contains(relPath, "/.next/cache/")
 }
 
 func shouldExcludeFromLambda(relPath string) bool {

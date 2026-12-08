@@ -15,6 +15,12 @@ import (
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudfront/types"
 )
 
+// testMigratingOptions is a deploy whose Function URLs still use AWS_IAM, so
+// the Lambda OAC is kept.
+func testMigratingOptions() *distributionOptions {
+	return &distributionOptions{originSecret: "s3cr3t", keepLambdaOAC: true, staticOnly: false, userCSP: false}
+}
+
 func newTestDistributionSettings(functionURL, imgOptURL string) *cloudFrontDistributionSettings {
 	return &cloudFrontDistributionSettings{
 		callerRef:         "nextdeploy-assets",
@@ -35,6 +41,8 @@ func newTestDistributionSettings(functionURL, imgOptURL string) *cloudFrontDistr
 			allViewer:        "all-viewer",
 			securityHeaders:  "security",
 		},
+		originSecret: "",
+		staticOnly:   false,
 	}
 }
 
@@ -89,7 +97,7 @@ func TestPrepareDistributionSettings(t *testing.T) {
 	provider.lambdaTimeout = 15
 
 	settings, err := provider.prepareDistributionSettings(
-		context.Background(), client, "Assets", "https://fn.lambda-url.aws/", "", "")
+		context.Background(), client, testMigratingOptions(), "Assets", "https://fn.lambda-url.aws/", "", "")
 	if err != nil {
 		t.Fatalf("prepareDistributionSettings: %v", err)
 	}
@@ -113,6 +121,8 @@ func TestPrepareDistributionSettings(t *testing.T) {
 			allViewer:        "all-viewer-id",
 			securityHeaders:  "security-id",
 		},
+		originSecret: "s3cr3t",
+		staticOnly:   false,
 	}
 	if *settings != want {
 		t.Fatalf("settings = %+v\nwant      %+v", *settings, want)
@@ -156,7 +166,7 @@ func TestPrepareDistributionSettingsErrors(t *testing.T) {
 			testCase.setup(client)
 
 			_, err := NewAWSProvider(false).prepareDistributionSettings(
-				context.Background(), client, "b", testCase.functionURL, "", "")
+				context.Background(), client, testMigratingOptions(), "b", testCase.functionURL, "", "")
 			if !errors.Is(err, errStubCloudFrontFailure) || !strings.Contains(err.Error(), testCase.wantMsg) {
 				t.Fatalf("err = %v, want %q", err, testCase.wantMsg)
 			}
@@ -172,7 +182,7 @@ func TestResolveCloudFrontPoliciesFallbacks(t *testing.T) {
 	client.listResponseHeadersErr = errStubCloudFrontFailure
 	client.createResponseHeaderErr = errStubCloudFrontFailure
 
-	policies, err := NewAWSProvider(false).resolveCloudFrontPolicies(context.Background(), client)
+	policies, err := NewAWSProvider(false).resolveCloudFrontPolicies(context.Background(), client, newSecurityHeadersPolicyConfig())
 	if err != nil {
 		t.Fatalf("resolveCloudFrontPolicies: %v", err)
 	}
@@ -465,7 +475,7 @@ func TestApplyDistributionConfigLambdaWithImageOptimizer(t *testing.T) {
 		gotPaths = append(gotPaths, aws.ToString(config.CacheBehaviors.Items[i].PathPattern))
 	}
 
-	if !slices.Equal(gotPaths, []string{"/_next/image*", "/_next/*", "/assets/*"}) {
+	if !slices.Equal(gotPaths, []string{"/_next/image*", "/_next/static/*"}) {
 		t.Fatalf("path behaviors = %v", gotPaths)
 	}
 
@@ -553,8 +563,17 @@ func TestOriginHostFromURL(t *testing.T) {
 func TestNewLambdaURLOrigin(t *testing.T) {
 	t.Parallel()
 
-	origin := newLambdaURLOrigin(cfLambdaOriginID, "fn.aws", "oac", 25)
+	settings := newTestDistributionSettings("", "")
+	settings.lambdaOacID = "oac"
+	settings.originReadTimeout = 25
+	settings.originSecret = "s3cr3t"
+	origin := newLambdaURLOrigin(cfLambdaOriginID, "fn.aws", settings)
 	custom := origin.CustomOriginConfig
+
+	if originHeaderSecret(&origin) != "s3cr3t" || aws.ToInt32(origin.CustomHeaders.Quantity) != 1 ||
+		aws.ToString(origin.CustomHeaders.Items[0].HeaderName) != cfOriginSecretHeader {
+		t.Fatalf("origin secret header = %+v", origin.CustomHeaders)
+	}
 
 	if aws.ToString(origin.Id) != cfLambdaOriginID || aws.ToString(origin.OriginAccessControlId) != "oac" ||
 		aws.ToInt32(custom.HTTPPort) != 80 || aws.ToInt32(custom.HTTPSPort) != 443 ||
@@ -662,14 +681,14 @@ func TestExpectedCacheBehaviors(t *testing.T) {
 	settings := newTestDistributionSettings("https://fn/", "https://img/")
 
 	withImage := expectedCacheBehaviors(settings, "img")
-	if len(withImage) != 3 || aws.ToString(withImage[0].TargetOriginId) != cfImgOptOriginID ||
+	if len(withImage) != 2 || aws.ToString(withImage[0].TargetOriginId) != cfImgOptOriginID ||
 		aws.ToString(withImage[0].CachePolicyId) != "image" ||
 		aws.ToString(withImage[0].OriginRequestPolicyId) != "all-viewer" {
 		t.Fatalf("with image = %+v", withImage)
 	}
 
 	withoutImage := expectedCacheBehaviors(settings, "")
-	if len(withoutImage) != 2 || aws.ToString(withoutImage[0].PathPattern) != "/_next/*" ||
+	if len(withoutImage) != 1 || aws.ToString(withoutImage[0].PathPattern) != "/_next/static/*" ||
 		withoutImage[0].OriginRequestPolicyId != nil {
 		t.Fatalf("without image = %+v", withoutImage)
 	}
@@ -678,7 +697,7 @@ func TestExpectedCacheBehaviors(t *testing.T) {
 func TestCacheBehaviorsDiffer(t *testing.T) {
 	t.Parallel()
 
-	expected := expectedCacheBehaviors(newTestDistributionSettings("https://fn/", ""), "")
+	expected := expectedCacheBehaviors(newTestDistributionSettings("https://fn/", "https://img/"), "img")
 	same := &cftypes.CacheBehaviors{Quantity: aws.Int32(2), Items: slices.Clone(expected)}
 
 	changedPolicy := slices.Clone(expected)
@@ -710,7 +729,7 @@ func TestCacheBehaviorsDiffer(t *testing.T) {
 func TestReconcileAndClearCacheBehaviors(t *testing.T) {
 	t.Parallel()
 
-	expected := expectedCacheBehaviors(newTestDistributionSettings("https://fn/", ""), "")
+	expected := expectedCacheBehaviors(newTestDistributionSettings("https://fn/", "https://img/"), "img")
 	config := &cftypes.DistributionConfig{}
 
 	if !reconcileCacheBehaviors(config, expected) || aws.ToInt32(config.CacheBehaviors.Quantity) != 2 {
@@ -924,7 +943,8 @@ func TestCloudFrontWrappersUseProviderConfig(t *testing.T) {
 		t.Fatalf("waitForCloudFrontDeployed err = %v", err)
 	}
 
-	_, err = provider.ensureCloudFrontDistributionExists(context.Background(), nil, "assets", "", "", "")
+	_, err = provider.ensureCloudFrontDistributionExists(context.Background(),
+		&distributionOptions{originSecret: "", keepLambdaOAC: false, staticOnly: true, userCSP: false}, "assets", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "failed to ensure S3 OAC exists") {
 		t.Fatalf("ensureCloudFrontDistributionExists err = %v", err)
 	}
@@ -1045,6 +1065,75 @@ func TestEnsureCustomCachePolicies(t *testing.T) {
 	}
 }
 
+// Regression (item 4): Next varies App Router responses on the RSC headers,
+// but CloudFront ignores Vary, so with only Accept-Language and Authorization
+// in the key an RSC payload cached for a client navigation was served to the
+// next full page load (and the reverse). Every header Next varies on is now in
+// the key, within CloudFront's limit of 10.
+func TestSSRCacheKeyHasRSCHeaders(t *testing.T) {
+	t.Parallel()
+
+	headers := ssrCacheKeyHeaders()
+	for _, want := range []string{
+		"RSC", "Next-Router-State-Tree", "Next-Router-Prefetch", "Next-Router-Segment-Prefetch", "Next-Url",
+	} {
+		if !slices.Contains(headers, want) {
+			t.Errorf("cache key lacks %s: %v", want, headers)
+		}
+	}
+
+	if len(headers) > cfMaxCacheKeyHeaders {
+		t.Errorf("%d headers, CloudFront allows %d", len(headers), cfMaxCacheKeyHeaders)
+	}
+
+	if cfSSRCachePolicyName == "NextDeploy-SSR-RespectOriginCC-v1" {
+		t.Error("the policy is found by name and never updated: a changed key needs a new name")
+	}
+}
+
+// Regression (items 8, 13): the security policy overrode the app's own
+// headers (CSP, framing), and S3 served /_next/* and /assets/* (shadowing
+// app routes and skipping middleware).
+func TestSecurityHeadersRespectApp(t *testing.T) {
+	t.Parallel()
+
+	for _, userCSP := range []bool{false, true} {
+		config := securityHeadersPolicyFor(
+			&distributionOptions{originSecret: "", keepLambdaOAC: false, staticOnly: false, userCSP: userCSP})
+		headers := config.SecurityHeadersConfig
+
+		overrides := []*bool{
+			headers.ContentTypeOptions.Override, headers.ReferrerPolicy.Override,
+			headers.StrictTransportSecurity.Override, headers.XSSProtection.Override,
+		}
+		if !userCSP {
+			overrides = append(overrides, headers.ContentSecurityPolicy.Override, headers.FrameOptions.Override)
+		}
+
+		for _, override := range overrides {
+			if aws.ToBool(override) {
+				t.Errorf("userCSP=%v: a header overrides the app's", userCSP)
+			}
+		}
+
+		if userCSP && (headers.ContentSecurityPolicy != nil || headers.FrameOptions != nil ||
+			aws.ToString(config.Name) != cfSecurityHeadersNoCSPPolicyName) {
+			t.Errorf("app CSP: CloudFront must set neither CSP nor X-Frame-Options: %+v", headers)
+		}
+	}
+
+	behaviors := expectedCacheBehaviors(newTestDistributionSettings("https://fn/", ""), "")
+
+	paths := make([]string, 0, len(behaviors))
+	for i := range behaviors {
+		paths = append(paths, aws.ToString(behaviors[i].PathPattern))
+	}
+
+	if !slices.Equal(paths, []string{"/_next/static/*"}) {
+		t.Errorf("S3 behaviors = %v", paths)
+	}
+}
+
 func TestCachePolicyConfigs(t *testing.T) {
 	t.Parallel()
 
@@ -1053,8 +1142,8 @@ func TestCachePolicyConfigs(t *testing.T) {
 
 	if aws.ToString(ssr.Name) != cfSSRCachePolicyName || aws.ToInt64(ssr.DefaultTTL) != 0 ||
 		aws.ToInt64(ssr.MaxTTL) != 31536000 ||
-		!slices.Equal(ssrParams.HeadersConfig.Headers.Items, []string{"Accept-Language", "Authorization"}) ||
-		aws.ToInt32(ssrParams.HeadersConfig.Headers.Quantity) != 2 ||
+		!slices.Equal(ssrParams.HeadersConfig.Headers.Items, ssrCacheKeyHeaders()) ||
+		aws.ToInt32(ssrParams.HeadersConfig.Headers.Quantity) != int32Len(len(ssrCacheKeyHeaders())) ||
 		ssrParams.CookiesConfig.CookieBehavior != cftypes.CachePolicyCookieBehaviorAll {
 		t.Errorf("ssr = %+v", ssr)
 	}
@@ -1076,7 +1165,7 @@ func TestEnsureSecurityResponseHeadersPolicy(t *testing.T) {
 
 	existing := fakeCloudFrontWithAllPolicies()
 
-	got, err := provider.ensureSecurityResponseHeadersPolicy(context.Background(), existing)
+	got, err := provider.ensureSecurityResponseHeadersPolicy(context.Background(), existing, newSecurityHeadersPolicyConfig())
 	if err != nil || got != "security-id" || existing.createdResponseHeaders != 0 {
 		t.Fatalf("existing = %q, %v", got, err)
 	}
@@ -1084,7 +1173,7 @@ func TestEnsureSecurityResponseHeadersPolicy(t *testing.T) {
 	listFails := newFakeCloudFrontClient()
 	listFails.listResponseHeadersErr = errStubCloudFrontFailure
 
-	got, err = provider.ensureSecurityResponseHeadersPolicy(context.Background(), listFails)
+	got, err = provider.ensureSecurityResponseHeadersPolicy(context.Background(), listFails, newSecurityHeadersPolicyConfig())
 	if err != nil || got != "created-"+cfSecurityHeadersPolicyName {
 		t.Fatalf("created after list failure = %q, %v", got, err)
 	}
@@ -1092,7 +1181,7 @@ func TestEnsureSecurityResponseHeadersPolicy(t *testing.T) {
 	createFails := newFakeCloudFrontClient()
 	createFails.createResponseHeaderErr = errStubCloudFrontFailure
 
-	_, err = provider.ensureSecurityResponseHeadersPolicy(context.Background(), createFails)
+	_, err = provider.ensureSecurityResponseHeadersPolicy(context.Background(), createFails, newSecurityHeadersPolicyConfig())
 	if !errors.Is(err, errStubCloudFrontFailure) {
 		t.Fatalf("create err = %v", err)
 	}
@@ -1109,7 +1198,7 @@ func TestCloudFrontStrictContentSecurityPolicyBytes(t *testing.T) {
 		t.Fatalf("CSP changed:\n got %q\nwant %q", cfStrictContentSecurityPolicy, original)
 	}
 
-	config := newStrictSecurityHeadersPolicyConfig()
+	config := newSecurityHeadersPolicyConfig()
 	headers := config.SecurityHeadersConfig
 
 	if aws.ToString(headers.ContentSecurityPolicy.ContentSecurityPolicy) != original ||

@@ -12,6 +12,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 	"github.com/aynaash/nextdeploy/v2/shared/releasepack"
 )
@@ -82,6 +83,7 @@ type deps struct {
 	generateMetadata   func() (nextcore.NextCorePayload, error)
 	refreshMetadata    func() (nextcore.NextCorePayload, error)
 	runNextBuild       func(ctx context.Context, opts nextbuild.Opts) error
+	judgeNext          func(standaloneDir string) ([]string, error)
 }
 
 func defaultDeps() deps {
@@ -90,6 +92,7 @@ func defaultDeps() deps {
 		generateMetadata:   nextcore.GenerateMetadata,
 		refreshMetadata:    nextcore.RefreshMetadata,
 		runNextBuild:       nextbuild.Run,
+		judgeNext:          nextcompile.JudgeInstalledNext,
 	}
 }
 
@@ -132,11 +135,41 @@ func (d *deps) run(ctx context.Context, opts Opts) (*Result, error) {
 		return nil, err
 	}
 
-	if skipped {
-		return res, nil
+	if !skipped {
+		res, err = d.fullBuild(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	return d.fullBuild(ctx, opts)
+	err = d.gateNextAdvisories(res, opts.Cfg, opts.Log)
+	if err != nil {
+		return nil, err
+	}
+
+	return res, nil
+}
+
+// gateNextAdvisories applies the tiered CVE gate to the Next release a
+// target that runs Next's own server will deploy (AWS Lambda, VPS), before
+// anything leaves the machine: a remote code execution advisory refuses the
+// build, any other hit or a version that cannot be judged prints a
+// VULNERABLE banner. Cloudflare is judged inside nextcompile.Compile.
+func (d *deps) gateNextAdvisories(res *Result, cfg *config.NextDeployConfig, log *shared.Logger) error {
+	if res.EffectiveTarget == targetServerless && isCloudflare(cfg) {
+		return nil
+	}
+
+	warnings, err := d.judgeNext(res.StandaloneDir)
+	if err != nil {
+		return fmt.Errorf("refusing to deploy to %s: %w", res.EffectiveTarget, err)
+	}
+
+	for _, warning := range warnings {
+		log.Warn("%s", warning)
+	}
+
+	return nil
 }
 
 // announceProjectDir reports the working directory when ProjectDir is unset.

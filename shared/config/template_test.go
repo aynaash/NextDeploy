@@ -51,3 +51,33 @@ func TestServerlessInitTemplatesDoNotIncludeGoSidecar(t *testing.T) {
 		}
 	}
 }
+
+// Regression (item 15): `nextdeploy init` for AWS wrote isrRevalidation and
+// imageOptimization (camelCase) and a top-level CloudProvider block, which the
+// strict loader refuses, so the very next command failed on the file init
+// had just written. Every template must load as written.
+func TestInitTemplatesLoadStrict(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []string{"vps", "serverless", "cloudflare"} {
+		_, err := decodeStrict([]byte(GetSampleConfigTemplate(target)), target+".yml")
+		if err != nil {
+			t.Errorf("%s template does not load: %v", target, err)
+		}
+	}
+}
+
+// The AWS template turns both auxiliary Lambdas on and names the keys the
+// loader reads.
+func TestServerlessTemplateEnablesAuxiliaryLambdas(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := decodeStrict([]byte(GetSampleConfigTemplate("serverless")), "serverless.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Serverless == nil || !cfg.Serverless.IsrRevalidation || !cfg.Serverless.ImageOptimization {
+		t.Fatalf("serverless = %+v", cfg.Serverless)
+	}
+}

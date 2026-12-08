@@ -103,7 +103,7 @@ type rscExclusion struct {
 
 // runsOn reports whether adv's vulnerable code runs under engine.
 func (adv *rscAdvisory) runsOn(engine Engine) bool {
-	return len(adv.Engines) == 0 || slices.Contains(adv.Engines, string(engine))
+	return engine == engineRealNext || len(adv.Engines) == 0 || slices.Contains(adv.Engines, string(engine))
 }
 
 // loadRSCAdvisories returns one list from rsc_advisories.json:
@@ -415,7 +415,8 @@ func hitsClass(hits []rscHit, class string) bool {
 func refuseError(pkg, version string, hits []rscHit, advice string) error {
 	return fmt.Errorf(
 		"%w: %s %s has a published REMOTE CODE EXECUTION advisory, so the build is refused:\n  - %s\n"+
-			"The vulnerable code runs in the deployed Worker, reachable by unauthenticated requests.\n"+
+			"The vulnerable code runs in the deployed app (Worker, Lambda function or server), reachable by "+
+			"unauthenticated requests.\n"+
 			"Fix: %s",
 		ErrVulnerableRSCPackage, pkg, version, hitLines(hits), advice)
 }

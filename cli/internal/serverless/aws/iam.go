@@ -2,6 +2,8 @@ package aws
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +14,16 @@ import (
 )
 
 const (
-	// iamExecutionRoleName is the shared Lambda execution role NextDeploy
-	// manages for every app in the account.
-	iamExecutionRoleName = "nextdeploy-serverless-role"
+	// Before NextDeploy gave each app and environment its own role, every
+	// app shared nextdeploy-serverless-role. Deploys move their functions off
+	// it; it is left in place (other apps may still use it).
+	// iamRoleNamePrefix starts every per-app role name.
+	iamRoleNamePrefix = "nextdeploy-"
+	// iamMaxRoleNameLength is IAM's limit on role names.
+	iamMaxRoleNameLength = 64
+	// iamRoleNameHashLength is how many hex digits of a hash replace the end
+	// of a role name that would be too long.
+	iamRoleNameHashLength = 8
 	// iamScopedPolicyName is the inline policy attached to that role.
 	iamScopedPolicyName = "nextdeploy-scoped-access"
 	// iamPolicyLanguageVersion is the IAM policy grammar version.
@@ -23,10 +32,10 @@ const (
 	iamEffectAllow = "Allow"
 	// iamLambdaBasicExecutionPolicyARN grants CloudWatch Logs access.
 	iamLambdaBasicExecutionPolicyARN = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
-	// iamActionS3GetObject and iamActionS3ListBucket are the read-only S3
-	// actions the Lambda functions need on the asset bucket.
-	iamActionS3GetObject  = "s3:GetObject"
-	iamActionS3ListBucket = "s3:ListBucket"
+	// iamActionS3GetObject is the only S3 action the functions need.
+	iamActionS3GetObject = "s3:GetObject"
+	// isrTagMapKey is the revalidator's tag map in the assets bucket.
+	isrTagMapKey = "isr-tag-map.json"
 )
 
 // iamPolicyDocument is an IAM policy. Fields are declared in alphabetical
@@ -51,9 +60,41 @@ type iamPolicyPrincipal struct {
 	Service string `json:"Service"`
 }
 
-func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, error) {
+// appRoleScope is everything the per-app execution role may touch: one
+// app and environment's secret, assets bucket, revalidation queue and
+// distribution. Empty queueName / distributionID leave those statements out.
+type appRoleScope struct {
+	functionName string
+	region       string
+	accountID    string
+	// configStore is the app's Secrets Manager secret name.
+	configStore    string
+	assetsBucket   string
+	queueName      string
+	distributionID string
+}
+
+// appRoleName is the execution role for one app and environment:
+// nextdeploy-<app>-<env>, shortened with a hash past IAM's 64 characters.
+func appRoleName(functionName string) string {
+	name := iamRoleNamePrefix + functionName
+	if len(name) <= iamMaxRoleNameLength {
+		return name
+	}
+
+	sum := sha256.Sum256([]byte(name))
+	keep := iamMaxRoleNameLength - iamRoleNameHashLength - 1
+
+	return name[:keep] + "-" + hex.EncodeToString(sum[:])[:iamRoleNameHashLength]
+}
+
+// ensureExecutionRoleExists creates or updates the execution role for one
+// app and environment and returns its ARN. Every call rewrites the inline
+// policy, so a scope that grew (the distribution ID after the first deploy)
+// is applied.
+func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context, scope *appRoleScope) (string, error) {
 	client := iam.NewFromConfig(p.cfg)
-	roleName := iamExecutionRoleName
+	roleName := appRoleName(scope.functionName)
 
 	p.log.Info("Checking for IAM execution role: %s...", roleName)
 
@@ -74,7 +115,7 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 		}
 	}
 
-	inlinePolicyJSON, err := iamScopedAccessPolicyJSON(p.accountID)
+	inlinePolicyJSON, err := iamScopedAccessPolicyJSON(scope)
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +126,7 @@ func (p *AWSProvider) ensureExecutionRoleExists(ctx context.Context) (string, er
 		PolicyDocument: aws.String(inlinePolicyJSON),
 	})
 	if err != nil {
-		p.log.Warn("Failed to attach scoped inline policy: %v", err)
+		return "", fmt.Errorf("attach the scoped inline policy to %s: %w", roleName, err)
 	}
 
 	p.log.Info("IAM role ready: %s", roleArn)
@@ -124,7 +165,7 @@ func (p *AWSProvider) findOrCreateExecutionRole(
 	createOutput, err := client.CreateRole(ctx, &iam.CreateRoleInput{
 		RoleName:                 aws.String(roleName),
 		AssumeRolePolicyDocument: aws.String(policyJSON),
-		Description:              aws.String("Managed by NextDeploy for Serverless Lambda execution"),
+		Description:              aws.String("Managed by NextDeploy: Lambda execution role for " + roleName),
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to create IAM role: %w", err)
@@ -148,57 +189,60 @@ func iamLambdaTrustPolicyJSON() (string, error) {
 	})
 }
 
-// iamScopedAccessPolicyJSON builds the inline policy for the execution role.
-//
-// Bucket names follow the pattern produced by getS3BucketName:
-//
-//	nextdeploy-{app}-{env}-assets-{accountID}
-//
-// so the resource ARN must wildcard the {app}-{env}-assets segment in the
-// middle and pin the account ID as the suffix. The previous pattern
-// (`nextdeploy-{accountID}-*`) never matched any real bucket and silently
-// 403'd every S3 read from imgopt and the revalidator.
-func iamScopedAccessPolicyJSON(accountID string) (string, error) {
-	return marshalIAMPolicy(iamPolicyDocument{
-		Version: iamPolicyLanguageVersion,
-		Statement: []iamPolicyStatement{
-			{
-				Effect:    iamEffectAllow,
-				Principal: nil,
-				Action:    []string{iamActionS3GetObject, iamActionS3ListBucket},
-				Resource: []string{
-					"arn:aws:s3:::nextdeploy-*-" + accountID,
-					fmt.Sprintf("arn:aws:s3:::nextdeploy-*-%s/*", accountID),
-				},
-			},
-			{
-				Effect:    iamEffectAllow,
-				Principal: nil,
-				Action: []string{
-					"secretsmanager:GetSecretValue",
-					"secretsmanager:DescribeSecret",
-				},
-				Resource: fmt.Sprintf("arn:aws:secretsmanager:*:%s:secret:nextdeploy/*", accountID),
-			},
-			{
-				Effect:    iamEffectAllow,
-				Principal: nil,
-				Action: []string{
-					"sqs:ReceiveMessage",
-					"sqs:DeleteMessage",
-					"sqs:GetQueueAttributes",
-					"sqs:SendMessage",
-				},
-				Resource: fmt.Sprintf("arn:aws:sqs:*:%s:nextdeploy-*", accountID),
-			},
-			{
-				Effect:    iamEffectAllow,
-				Principal: nil,
-				Action:    []string{"cloudfront:CreateInvalidation"},
-				Resource:  "*",
+// iamScopedAccessPolicyJSON builds the inline policy for one app and
+// environment's role. It replaces the old account-wide grant (every
+// nextdeploy/* secret, every nextdeploy-* bucket including the deploy zips,
+// every queue, invalidation on every distribution) with exactly:
+//   - s3:GetObject on the assets bucket's /_next/static/* (imgopt) and
+//     isr-tag-map.json (revalidator); no ListBucket, no deploy zips;
+//   - the app's own secret (Secrets Manager appends a 6-character suffix);
+//   - its own revalidation queue;
+//   - CreateInvalidation on its own distribution.
+func iamScopedAccessPolicyJSON(scope *appRoleScope) (string, error) {
+	region := scope.region
+	if region == "" {
+		region = "*"
+	}
+
+	statements := []iamPolicyStatement{
+		{
+			Effect:    iamEffectAllow,
+			Principal: nil,
+			Action:    []string{iamActionS3GetObject},
+			Resource: []string{
+				fmt.Sprintf("arn:aws:s3:::%s/_next/static/*", scope.assetsBucket),
+				fmt.Sprintf("arn:aws:s3:::%s/%s", scope.assetsBucket, isrTagMapKey),
 			},
 		},
-	})
+		{
+			Effect:    iamEffectAllow,
+			Principal: nil,
+			Action:    []string{"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"},
+			Resource:  fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s-*", region, scope.accountID, scope.configStore),
+		},
+	}
+
+	if scope.queueName != "" {
+		statements = append(statements, iamPolicyStatement{
+			Effect:    iamEffectAllow,
+			Principal: nil,
+			Action: []string{
+				"sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:SendMessage",
+			},
+			Resource: fmt.Sprintf("arn:aws:sqs:%s:%s:%s", region, scope.accountID, scope.queueName),
+		})
+	}
+
+	if scope.distributionID != "" {
+		statements = append(statements, iamPolicyStatement{
+			Effect:    iamEffectAllow,
+			Principal: nil,
+			Action:    []string{"cloudfront:CreateInvalidation"},
+			Resource:  fmt.Sprintf("arn:aws:cloudfront::%s:distribution/%s", scope.accountID, scope.distributionID),
+		})
+	}
+
+	return marshalIAMPolicy(iamPolicyDocument{Version: iamPolicyLanguageVersion, Statement: statements})
 }
 
 func marshalIAMPolicy(doc iamPolicyDocument) (string, error) {

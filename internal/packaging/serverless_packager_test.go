@@ -182,7 +182,9 @@ func TestPackage_CloudflareCollectsAssetsAndArtifacts(t *testing.T) {
 	}
 }
 
-func TestPackage_NonCloudflareSkipsZipFields(t *testing.T) {
+// Regression: Package("aws") left LambdaZipPath empty, so the AWS deploy
+// failed opening "" before anything reached Lambda.
+func TestPackage_AWSRecordsTheZip(t *testing.T) {
 	packager, _ := newTestPackager(t, testPayload(nil, nil, nil))
 
 	result, err := packager.Package("aws")
@@ -190,8 +192,8 @@ func TestPackage_NonCloudflareSkipsZipFields(t *testing.T) {
 		t.Fatalf("Package: %v", err)
 	}
 
-	if result.LambdaZipPath != "" || result.LambdaZipSize != 0 {
-		t.Errorf("zip fields set for aws: %+v", result)
+	if result.LambdaZipPath == "" || result.LambdaZipSize <= 0 {
+		t.Errorf("zip fields not set for aws: %+v", result)
 	}
 
 	if result.StandaloneTarPath == "" {
@@ -346,6 +348,7 @@ func TestServerPrefixes(t *testing.T) {
 		buildDir:      "/p/.next",
 		standaloneDir: "/p/.next/standalone",
 		app:           nextcore.StandaloneApp{Root: "", Subdir: "", Dir: "", WorkspaceRoot: ""},
+		target:        "",
 		publicDir:     "/p/public",
 		payload:       nil,
 		tmpDir:        "",
