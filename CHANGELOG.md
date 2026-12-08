@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/aynaash/NextDeploy/compare/v2.0.2...v2.1.0) (2026-12-08)
+
+
+### Bug Fixes
+
+* harden VPS Doppler upgrade, multi-app Caddy proxy scope, AWS imgopt SVG headers, and IAM secret ARN ([#104](https://github.com/aynaash/NextDeploy/issues/104)) ([37b5445](https://github.com/aynaash/NextDeploy/commit/37b5445d2d8f59350e1a37c01c1387e04f47112e))
+
 ## [2.0.2](https://github.com/aynaash/NextDeploy/compare/v2.0.1...v2.0.2) (2026-12-07)
 
 
