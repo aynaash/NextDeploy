@@ -29,6 +29,7 @@ import {
   serveStaticFromR2,
   serveRootPublicFromR2,
   isListedPublicFile,
+  isPublicDotfile,
   versionedKey,
 } from "./serve.mjs";
 import { buildRouteContext, syncCompatPromise, hasMalformedSegment, routeLookupKey, PathDecodeError } from "./route_match.mjs";
@@ -36,7 +37,7 @@ import { buildRouteTrie, matchTrie } from "./route_trie.mjs";
 import { notFound, badRequest, serverError, parseNextRedirect, nextHttpErrorStatus, isNextNotFound, httpErrorResponse } from "./errors.mjs";
 import { runWithContext, createRequestContext, runWithCloudflareContext, setPreviewModeId, isDraftRequest } from "./context.mjs";
 import { renderRSC, isRSCNavigation, renderWithFormState } from "./rsc.mjs";
-import { isServerAction, handleServerAction, handleFormAction } from "./actions.mjs";
+import { isServerAction, handleServerAction, handleFormAction, noServerActionsResponse } from "./actions.mjs";
 import { initCacheIndex, readStaleness, clearStale } from "./cache.mjs";
 import { handleImageRequest } from "./image.mjs";
 import { middlewareMatches } from "./middleware_match.mjs";
@@ -118,6 +119,7 @@ import { NextRequest } from "./next_shims/server.mjs";
  * @property {import("./image.mjs").ImagesConfig} [images]  Go: nextcompile.ManifestImages
  * @property {{ defaultLocale?: string, locales?: string[] } | null} [i18n]  Go: nextcompile.ManifestI18n
  * @property {string[]} [publicFiles]  R2 keys of the files under public/.
+ * @property {string} [nextVersion]  the installed Next version (or package.json range): picks version-dependent answers.
  */
 
 /**
@@ -261,10 +263,14 @@ export async function dispatch(request, env, ctx, tables) {
       // the file matches whatever the method; anything but GET / HEAD is a
       // 405, never the file's bytes nor a dynamic route. A listed file R2
       // lacks falls through to the routes, as nothing below serves it.
+      // A listed dotfile ("/.env") is the file too, but Next's send refuses
+      // its bytes (404) and router-server renders the app's 404 page; it
+      // never falls through to a dynamic route either.
       if (isListedPublicFile(pathname, manifest)) {
         if (request.method !== "GET" && request.method !== "HEAD") {
           return withMiddlewareHeaders(new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } }), mw.headers);
         }
+        if (isPublicDotfile(pathname)) return withMiddlewareHeaders(await notFoundPage(request, env, ctx, tables), mw.headers);
         const publicFile = await serveRootPublicFromR2(env, pathname, manifest, request);
         if (publicFile) return withMiddlewareHeaders(publicFile, mw.headers);
       }
@@ -279,6 +285,26 @@ export async function dispatch(request, env, ctx, tables) {
       return serverError(err);
     }
   });
+}
+
+/**
+ * The app's 404 page (/_not-found) with status 404, as Next answers a path
+ * its filesystem phase refuses; the plain 404 when the app has none.
+ * @param {Request} request
+ * @param {WorkerEnv} env
+ * @param {WorkerCtx} ctx
+ * @param {DispatchTables} tables
+ * @returns {Promise<Response>}
+ */
+async function notFoundPage(request, env, ctx, tables) {
+  // Only the app's own compiled /_not-found page (the Go build puts every
+  // App Router page, /_not-found included, in the static table): routed
+  // blindly, "/_not-found" would be claimed by an app/[slug] page. Its
+  // prerendered HTML is served when R2 has it, as for any request for it.
+  if (ownValue(tables.staticTable, "/_not-found") === undefined) return notFound();
+  // A static table entry always renders: never null here.
+  const page = /** @type {Response} */ (await tryRouteDispatch(request, env, ctx, new URL(request.url), "/_not-found", tables));
+  return new Response(request.method === "HEAD" ? null : page.body, { status: 404, headers: page.headers });
 }
 
 /**
@@ -337,6 +363,14 @@ async function tryServerAction(request, env, ctx, tables, originalUrl, pathname)
   const { actionManifest, actionLoaders } = tables;
   if (request.method !== "POST") return null;
   const isFetchAction = isServerAction(request);
+  // An app with no Server Actions: Next's action-handler answers a fetch
+  // action or a multipart POST to an App Router page from its
+  // hasServerActions check, before CSRF and without reading the body.
+  // (A URL-encoded POST is never an action to it: the page renders.)
+  if (Object.keys(actionManifest?.actions ?? {}).length === 0) {
+    const possible = isFetchAction ? !isURLEncoded(request) && isAppPageTarget(pathname, tables) : isFormActionTarget(request, pathname, tables);
+    return possible ? noServerActionsResponse(request, tables.manifest.nextVersion) : null;
+  }
   if (isFetchAction ? !actionManifest || !actionLoaders : !isFormActionTarget(request, pathname, tables)) return null;
   const actionTables = {
     ...tables,
@@ -398,6 +432,28 @@ async function tryServerAction(request, env, ctx, tables, originalUrl, pathname)
 function isFormActionTarget(request, pathname, tables) {
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") return false;
+  return isAppPageTarget(pathname, tables);
+}
+
+/**
+ * Whether a POST is URL-encoded, as Next's getServerActionRequestMetadata
+ * reads it (the content type exactly "application/x-www-form-urlencoded").
+ * @param {Request} request
+ * @returns {boolean}
+ */
+function isURLEncoded(request) {
+  return request.headers.get("content-type") === "application/x-www-form-urlencoded";
+}
+
+/**
+ * Whether a path's route is an App Router page (where Next's action-handler
+ * runs): not a /_next/ asset, not a listed public/ file, not a route handler
+ * or a Pages Router page, not a path no route matches.
+ * @param {string} pathname  without basePath
+ * @param {DispatchTables} tables
+ * @returns {boolean}
+ */
+function isAppPageTarget(pathname, tables) {
   if (pathname.startsWith("/_next/") || isListedPublicFile(pathname, tables.manifest)) return false;
   const routePath = routeKey(pathname);
   const entry = ownValue(tables.staticTable, routeLookupKey(routePath)) ?? routeEntryOf(routePath, tables);
@@ -965,15 +1021,20 @@ const MAX_METADATA_LOCATION_BYTES = 1800;
 /**
  * A redirect Location as stored: an absolute URL on the rendered page's own
  * origin becomes its path, query and fragment ("/about"), as Next sends it;
- * anything else (another origin, a path) is kept as is.
+ * anything else (another origin, a path) is kept as is. So is a same-origin
+ * URL whose path starts with "//" or has a backslash in it (which a URL
+ * parser reads as "/"): as a bare path "//evil.com/x" is protocol-relative,
+ * another origin to every browser.
  * @param {string} location
  * @param {URL} url
  * @returns {string}
  */
 function sameOriginPath(location, url) {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(location)) return location;
+  if (location.replace(/[?#][^]*$/, "").includes("\\")) return location;
   try {
     const target = new URL(location);
+    if (target.pathname.startsWith("//")) return location;
     return target.origin === url.origin ? target.pathname + target.search + target.hash : location;
   } catch {
     return location;

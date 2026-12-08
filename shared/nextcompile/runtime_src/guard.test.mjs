@@ -3,7 +3,7 @@
 // Uses Node's built-in test runner + Web Crypto (global in Node 18+), matching
 // the Workers runtime the guard actually runs in.
 
-import { beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
@@ -16,6 +16,8 @@ import {
   rateLimitSubject,
   requestRoutes,
   readCookie,
+  cookieOccurrences,
+  expireCookieEverywhere,
   clientIP,
   timingSafeEqual,
   signSessionCookie,
@@ -829,7 +831,7 @@ void test("runGuard: a malformed escape anywhere in the path fails closed, never
 // VALID while the app read FORGED. The guard now parses like the app and
 // fails closed on any header naming the session cookie twice.
 void test("readCookie parses like the app and refuses a session cookie named twice in any spelling (bug: guard VALID, app FORGED)", () => {
-  for (const header of ["s=attacker; s=victim", "s=FORGED; s =VALID", "s=FORGED;\ts=VALID", "s=FORGED; S=VALID", "s=VALID; s=%zz", "s; s=VALID"]) {
+  for (const header of ["s=attacker; s=victim", "s=FORGED; s =VALID", "s=FORGED;\ts=VALID", "s=VALID; s=%zz", "s; s=VALID"]) {
     assert.equal(readCookie(header, "s"), "", header);
   }
   assert.equal(readCookie("a=1; s=only", "s"), "only");
@@ -837,6 +839,63 @@ void test("readCookie parses like the app and refuses a session cookie named twi
   assert.equal(readCookie("a=1", "s"), "");
   // What the app reads for a header the guard accepts.
   assert.equal(readCookie("a=1; s=tok.sig", "s"), parseCookieHeader("a=1; s=tok.sig").get("s"));
+});
+
+// Reviewer repro (round 8 follow-up, 1): the duplicate count lowercased the
+// names, so Spring's "SESSION" on a parent domain next to this app's
+// "session" refused a valid session the app itself reads, and the refusal was
+// a plain login redirect: the user logged in, came back, and was refused again.
+void test("readCookie counts duplicates case-sensitively on trimmed names (bug: SESSION=x; session=VALID refused)", async () => {
+  assert.equal(readCookie("SESSION=x; session=VALID", "session"), "VALID");
+  assert.equal(readCookie("session=VALID; Session=o", "session"), "VALID");
+  assert.equal(readCookie("s=FORGED; S=VALID", "s"), parseCookieHeader("s=FORGED; S=VALID").get("s"));
+  assert.equal(cookieOccurrences("SESSION=x; session=a;\tsession =b; Session", "session"), 2);
+  assert.equal(cookieOccurrences("", "session"), 0);
+
+  const valid = await signSessionCookie({ exp: 9999999999 }, "k");
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [], auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] } };
+  assert.equal(await runGuard(req("/app", { cookie: `SESSION=spring; session=${valid}` }), { AUTH_SECRET: "k" }, null, cfg), null);
+});
+
+void test("runGuard: a refused duplicate session cookie is logged and expired everywhere, so login recovers (bug: silent login loop)", async () => {
+  const valid = await signSessionCookie({ exp: 9999999999 }, "k");
+  /** @type {ProtectionConfig} */
+  const cfg = { publicPaths: [], auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] } };
+  const warn = mock.method(console, "warn", () => undefined);
+  const r = new Request("https://app.example.com/a/b", { headers: { cookie: `session=old; session=${valid}`, accept: "text/html" } });
+  const html = await runGuard(r, { AUTH_SECRET: "k" }, null, cfg);
+  const api = await runGuard(req("/x", { cookie: "session=1; session =2" }), { AUTH_SECRET: "k" }, null, cfg);
+  const warned = warn.mock.calls.map((c) => c.arguments);
+  warn.mock.restore();
+  assert.equal(html?.status, 302);
+  assert.equal(html.headers.get("location"), "https://app.example.com/login?next=%2Fa%2Fb");
+  const set = html.headers.getSetCookie();
+  for (const path of ["/", "/a", "/a/", "/a/b", "/a/b/"]) {
+    for (const domain of ["", "; Domain=app.example.com", "; Domain=example.com"]) {
+      const want = `session=; Path=${path}${domain}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure`;
+      assert.ok(set.includes(want), want);
+    }
+  }
+  assert.equal(set.length, 15);
+  assert.equal(api?.status, 401);
+  assert.ok(api.headers.getSetCookie().includes("session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure"));
+  assert.equal(warned.length, 2);
+  const line = String(warned[0]?.[0]);
+  assert.match(line, /"session" sent 2 times/);
+  assert.ok(!line.includes(valid) && !line.includes("old"), "never the values");
+
+  // A plain miss expires nothing and logs nothing.
+  const miss = await runGuard(req("/x", { accept: "text/html" }), { AUTH_SECRET: "k" }, null, cfg);
+  assert.equal(miss?.status, 302);
+  assert.deepEqual(miss.headers.getSetCookie(), []);
+});
+
+void test("expireCookieEverywhere: http, IP and single-label hosts", () => {
+  assert.deepEqual(expireCookieEverywhere(new URL("http://localhost:3000/"), "s"), ["s=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
+  assert.deepEqual(expireCookieEverywhere(new URL("http://10.0.0.1/"), "s"), ["s=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
+  assert.equal(expireCookieEverywhere(new URL("http://[::1]/x"), "s").length, 3);
+  assert.equal(expireCookieEverywhere(new URL("https://h/" + "x/".repeat(20)), "s").length, 17, "path depth capped");
 });
 
 void test("runGuard: null cfg is a no-op", async () => {

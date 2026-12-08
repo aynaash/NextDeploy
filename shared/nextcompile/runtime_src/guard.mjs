@@ -697,27 +697,89 @@ export function rateLimitSubject(ip) {
 // --- cookies + HMAC ------------------------------------------------------------
 
 /**
+ * How many times a Cookie header names a cookie. Names compare as the app
+ * compares them: case-sensitively ("SESSION" is not "session": Next's
+ * RequestCookies, cookie@0.x and context.mjs parseCookieHeader all keep the
+ * case), but trimmed, because the parsers disagree on whitespace: cookie@0.x
+ * trims the name and keeps the first occurrence, RequestCookies keeps the
+ * name as written and the last occurrence. "nd=a; nd =b" or "nd=a;\tnd=b"
+ * is therefore one name twice.
+ * @param {string} cookieHeader
+ * @param {string} name
+ * @returns {number}
+ */
+export function cookieOccurrences(cookieHeader, name) {
+  if (!cookieHeader) return 0;
+  const wanted = name.trim();
+  let seen = 0;
+  for (const piece of cookieHeader.split(";")) {
+    const eq = piece.indexOf("=");
+    if ((eq < 0 ? piece : piece.slice(0, eq)).trim() === wanted) seen++;
+  }
+  return seen;
+}
+
+/**
  * Read the session cookie from a Cookie header string with the parser the
  * app reads it with (context.mjs parseCookieHeader, Next's RequestCookies):
  * pieces split on ";" and spaces, the name as written, the value
- * percent-decoded. A header naming the cookie more than once, in any
- * spelling ("nd=a; nd =b", "nd=a;\tnd=b", "ND=b"), reads as no cookie: the
+ * percent-decoded. A header naming the cookie more than once
+ * (cookieOccurrences: "nd=a; nd =b", "nd=a;\tnd=b") reads as no cookie: the
  * guard and the app split such a header differently, so the session one of
  * them checked could be another than the one the other uses. Fails closed.
+ * Another spelling of the name ("ND=b", Spring's "SESSION" on a parent
+ * domain) is another cookie, as it is to the app.
  * @param {string} cookieHeader
  * @param {string} name
  * @returns {string}
  */
 export function readCookie(cookieHeader, name) {
-  if (!cookieHeader) return "";
-  const wanted = name.trim().toLowerCase();
-  let seen = 0;
-  for (const piece of cookieHeader.split(";")) {
-    const eq = piece.indexOf("=");
-    const spelled = (eq < 0 ? piece : piece.slice(0, eq)).trim().toLowerCase();
-    if (spelled === wanted && ++seen > 1) return "";
-  }
+  if (cookieOccurrences(cookieHeader, name) > 1) return "";
   return parseCookieHeader(cookieHeader).get(name) ?? "";
+}
+
+/**
+ * Set-Cookie headers that expire every copy of a cookie the browser could be
+ * sending for this request, so a refused duplicate does not loop the user
+ * through the login page forever (the login sets one more copy; the stale
+ * one keeps arriving). The guard has no cookie Domain/Path config
+ * (protection.json names only the cookie), so it expires the cookie at every
+ * path prefix of the request path ("/", "/a", "/a/", "/a/b", ...: the paths a
+ * cookie sent for this request can have) and, for each, host-only, on the
+ * request host and on each parent domain ("app.example.com" ->
+ * "example.com"; a browser ignores a public suffix). A parent-domain copy
+ * with the same exact name may belong to a sibling app; expiring it logs
+ * that app out once, which is recoverable, where leaving it locks this app
+ * out for good. Secure over https so a Secure copy can be replaced.
+ * @param {URL} url
+ * @param {string} name
+ * @returns {string[]}
+ */
+export function expireCookieEverywhere(url, name) {
+  const segs = url.pathname.split("/").filter(Boolean).slice(0, 8);
+  const paths = ["/"];
+  let acc = "";
+  for (const seg of segs) {
+    acc += "/" + seg;
+    paths.push(acc, acc + "/");
+  }
+  const host = url.hostname;
+  /** @type {(string | null)[]} */
+  const domains = [null];
+  const labels = host.split(".");
+  const isIP = host.includes(":") || /^[\d.]+$/.test(host);
+  if (!isIP && labels.length >= 2) {
+    for (let i = 0; i <= labels.length - 2; i++) domains.push(labels.slice(i).join("."));
+  }
+  const secure = url.protocol === "https:" ? "; Secure" : "";
+  /** @type {string[]} */
+  const out = [];
+  for (const domain of domains) {
+    for (const path of [...new Set(paths)]) {
+      out.push(`${name}=; Path=${path}${domain ? `; Domain=${domain}` : ""}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure}`);
+    }
+  }
+  return out;
 }
 
 // --- base64url + HMAC (Web Crypto: available in Workers and Node 18+) ---------
@@ -1036,16 +1098,28 @@ export async function runGuard(request, env, ctx, cfg, nowMs = Date.now()) {
   const auth = cfg.auth;
   if (auth && anyRouteMatches(routes, auth.protectedPaths)) {
     const secret = env?.[auth.secretEnv] ?? processEnv(auth.secretEnv);
-    const cookie = readCookie(request.headers.get("cookie") ?? "", auth.cookieName);
+    const header = request.headers.get("cookie") ?? "";
+    const cookie = readCookie(header, auth.cookieName);
     const ok = await verifySessionCookie(cookie, secret, nowMs);
     if (!ok) {
       const accept = request.headers.get("accept") ?? "";
+      const headers = new Headers();
       if (accept.includes("text/html")) {
         const to = new URL(loginPathUnder(auth.loginPath, basePath), url.origin);
         to.searchParams.set("next", loginNext(url, basePath));
-        return Response.redirect(to.toString(), 302);
+        headers.set("location", to.toString());
       }
-      return new Response("Unauthorized", { status: 401 });
+      // A session cookie sent twice is refused (readCookie), and the user
+      // cannot see why: say so in the log (name and count, never values) and
+      // expire every copy with the login redirect / 401, so the next login
+      // sets the only one instead of looping on the refusal.
+      const occurrences = cookieOccurrences(header, auth.cookieName);
+      if (occurrences > 1) {
+        console.warn(`guard: session cookie "${auth.cookieName}" sent ${String(occurrences)} times; refused and expired`);
+        for (const c of expireCookieEverywhere(url, auth.cookieName)) headers.append("set-cookie", c);
+      }
+      if (headers.has("location")) return new Response(null, { status: 302, headers });
+      return new Response("Unauthorized", { status: 401, headers });
     }
   }
 

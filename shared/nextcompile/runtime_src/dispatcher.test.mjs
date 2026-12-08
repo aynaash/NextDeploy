@@ -541,6 +541,40 @@ void test("a regenerated redirect is stored with Next's relative Location, whate
   assert.equal(renders, 3, "the stored redirects answer; nothing re-renders");
 });
 
+// Reviewer repro (round 8 follow-up, 2): a same-origin Location whose path
+// starts with "//" (or a backslash a URL parser turns into one) was stored as
+// "//evil.com/x", which every browser reads as another origin.
+void test("a regenerated same-origin redirect to a //-path keeps its absolute URL (bug: stored protocol-relative //evil.com/x)", async () => {
+  /** @type {Map<string, { body: string, customMetadata?: Record<string, string> }>} */
+  const store = new Map([
+    ["dbl.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+    ["bs.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+    ["mid.html", { body: "old", customMetadata: { revalidatedAt: "1" } }],
+  ]);
+  /** @param {string} location */
+  const to = (location) => entry({ default: () => new Response(null, { status: 307, headers: { location } }) }, "page");
+  const t = tables({
+    manifest: {
+      routes: { ssg: {}, isr: { "/dbl": "/dbl.html", "/bs": "/bs.html", "/mid": "/mid.html" } },
+      isr: { intervals: { "/dbl": 60, "/bs": 60, "/mid": 60 } },
+    },
+    staticTable: {
+      "/dbl": to("http://app.workers.dev//evil.com/x"),
+      "/bs": to("http://app.workers.dev/\\evil.com/x"),
+      "/mid": to("http://app.workers.dev/a\\b?q=\\"),
+    },
+  });
+  const env = { ASSETS: fakeR2(store) };
+  for (const path of ["/dbl", "/bs", "/mid"]) {
+    const c = fakeCtx();
+    await (await dispatch(new Request("http://app.workers.dev" + path), env, c, t)).text();
+    await Promise.all(c.pending);
+  }
+  assert.equal(store.get("dbl.html")?.customMetadata?.["location"], "http://app.workers.dev//evil.com/x");
+  assert.equal(store.get("bs.html")?.customMetadata?.["location"], "http://app.workers.dev/\\evil.com/x");
+  assert.equal(store.get("mid.html")?.customMetadata?.["location"], "http://app.workers.dev/a\\b?q=\\");
+});
+
 void test("a failed background re-render is logged and the next request tries again", async () => {
   const error = mock.method(console, "error", () => undefined);
   try {
@@ -804,6 +838,66 @@ const FORM_ACTION_ID = "7f" + "0".repeat(38) + "aa";
 function actionPost(path, body, headers = {}) {
   return req(path, { method: "POST", body, headers: { origin: "https://app.test", ...headers } });
 }
+
+// Reviewer repro (round 8 follow-up, 4): an app with no Server Actions ran
+// the CSRF check and read a multipart POST's body, then answered 400 / 403.
+// Next's action-handler answers first from hasServerActions, with
+// x-nextjs-action-not-found: 16.0-16.3 404 "Server action not found.",
+// 16.4+ 409 "Server Action unavailable." (400 for an id that cannot be one).
+void test("a possible Server Action to an app with none is Next's per-version answer, before CSRF and the body (bug: 400/403 after reading it)", async () => {
+  /** @type {string[]} */
+  const rendered = [];
+  /** @param {string | undefined} nextVersion */
+  const appTables = (nextVersion) =>
+    tables({
+      manifest: { routes: { ssg: {}, isr: {} }, isr: {}, ...(nextVersion ? { nextVersion } : {}) },
+      staticTable: {
+        "/signup": entry({ default: () => { rendered.push("page"); return "<p>form</p>"; } }, "page"),
+        "/api/hook": entry({ POST: () => new Response("handler") }),
+      },
+      actionManifest: null,
+    });
+  /** @type {Request[]} */
+  const sent = [];
+  /**
+   * @param {string} path
+   * @param {Record<string, string>} headers
+   */
+  const post = (path, headers) => {
+    const body = "--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n1\r\n--b--\r\n";
+    const r = req(path, { method: "POST", body, headers: { "content-type": "multipart/form-data; boundary=b", ...headers } });
+    sent.push(r);
+    return r;
+  };
+
+  /** @type {[string | undefined, Record<string, string>, number, string][]} */
+  const cases = [
+    ["16.0.10", { origin: "https://evil.example" }, 404, "Server action not found."],
+    ["16.3.8", { origin: "https://app.test" }, 404, "Server action not found."],
+    ["16.4.6", { origin: "https://evil.example" }, 409, "Server Action unavailable."],
+    ["16.4.6", { "next-action": FORM_ACTION_ID }, 409, "Server Action unavailable."],
+    ["16.4.6", { "next-action": "short" }, 400, "Invalid Server Action request."],
+    ["16.0.10", { "next-action": "short" }, 404, "Server action not found."],
+    [undefined, {}, 409, "Server Action unavailable."],
+    ["^16.0.10", {}, 409, "Server Action unavailable."],
+  ];
+  for (const [version, headers, status, text] of cases) {
+    const res = await dispatch(post("/signup", headers), {}, fakeCtx(), appTables(version));
+    const label = `${String(version)} ${JSON.stringify(headers)}`;
+    assert.equal(res.status, status, label);
+    assert.equal(res.headers.get("x-nextjs-action-not-found"), "1", label);
+    assert.equal(res.headers.get("content-type"), "text/plain", label);
+    assert.equal(await res.text(), text, label);
+  }
+  assert.ok(sent.every((r) => !r.bodyUsed), "the body is never read");
+  assert.deepEqual(rendered, []);
+
+  // A route handler still gets its POST; a URL-encoded POST is no action.
+  const hook = await dispatch(post("/api/hook", {}), {}, fakeCtx(), appTables("16.4.6"));
+  assert.equal(await hook.text(), "handler");
+  const encoded = await dispatch(req("/signup", { method: "POST", body: "a=1", headers: { "content-type": "application/x-www-form-urlencoded", "next-action": FORM_ACTION_ID } }), {}, fakeCtx(), appTables("16.4.6"));
+  assert.notEqual(encoded.headers.get("x-nextjs-action-not-found"), "1");
+});
 
 void test("Server Actions run after middleware, so middleware auth guards them", async () => {
   let ran = 0;
@@ -1881,6 +1975,58 @@ void test("a POST to a listed public file is a 405 with Allow, as in Next (bug: 
   assert.equal(get.status, 200);
   assert.equal(await get.text(), "User-agent: *");
   assert.equal(get.headers.get("x-mw"), "1");
+});
+
+// Reviewer repro (round 8 follow-up, 3): dotfiles dropped out of the public
+// listing, so "/.env" fell through to app/[slug] (200, slug ".env"). Next
+// lists them, its send refuses them (404) and router-server renders the
+// app's 404 page; the bytes are never read.
+void test("a listed public dotfile is the app's 404 page, never a dynamic route or its bytes (bug: /.env answered by app/[slug])", async () => {
+  /** @type {string[]} */
+  const reads = [];
+  const bucket = fakeR2(new Map([[".env", { body: "SECRET=1" }], ["dir/.htaccess", { body: "SECRET" }]]));
+  const env = {
+    ASSETS: /** @type {R2Bucket} */ (/** @type {unknown} */ ({
+      /** @param {string} key */
+      head: (key) => {
+        reads.push(key);
+        return bucket.head(key);
+      },
+      /** @param {string} key */
+      get: (key) => {
+        reads.push(key);
+        return bucket.get(key);
+      },
+    })),
+  };
+  /** @type {string[]} */
+  const slugs = [];
+  const manifest = { routes: { ssg: {}, isr: {} }, isr: {}, publicFiles: [".env", "dir/.htaccess"] };
+  const dynamicTable = [
+    { route: "/[slug]", paramNames: ["slug"], ...entry({ GET: (/** @type {Request} */ r) => { slugs.push(r.method + " " + r.url); return new Response("slug"); }, POST: () => { slugs.push("slug"); return new Response("slug"); } }) },
+    { route: "/dir/[slug]", paramNames: ["slug"], ...entry({ GET: () => { slugs.push("dir"); return new Response("slug"); } }) },
+  ];
+  const withPage = tables({ manifest, dynamicTable, staticTable: { "/_not-found": entry({ default: () => "<p>nothing here</p>" }, "page") } });
+  for (const path of ["/.env", "/dir/.htaccess", "/%2Eenv"]) {
+    const res = await dispatch(req(path), env, fakeCtx(), withPage);
+    assert.equal(res.status, 404, path);
+    assert.match(await res.text(), /nothing here/, path);
+  }
+  const head = await dispatch(req("/.env", { method: "HEAD" }), env, fakeCtx(), withPage);
+  assert.equal(head.status, 404);
+  assert.equal(await head.text(), "");
+  // Without a not-found page: the plain 404. A POST is the file's 405.
+  const bare = tables({ manifest, dynamicTable });
+  assert.equal((await dispatch(req("/.env"), env, fakeCtx(), bare)).status, 404);
+  assert.equal((await dispatch(req("/.env", { method: "POST", body: "x" }), env, fakeCtx(), bare)).status, 405);
+  // Only a compiled not-found page is rendered: a prerender listing alone
+  // would route "/_not-found" to app/[slug] when R2 lacks the HTML.
+  const ssgOnly = tables({ manifest: { ...manifest, routes: { ssg: { "/_not-found": "_not-found.html" }, isr: {} } }, dynamicTable });
+  const gone = await dispatch(req("/.env"), env, fakeCtx(), ssgOnly);
+  assert.equal(gone.status, 404);
+  assert.equal(await gone.text(), "Not Found");
+  assert.deepEqual(slugs, []);
+  assert.deepEqual(reads.filter((k) => k.includes(".env") || k.includes(".htaccess")), [], "never an R2 read of a dotfile");
 });
 
 void test("a listed public file missing from R2 falls through to the routes, then 404s", async () => {

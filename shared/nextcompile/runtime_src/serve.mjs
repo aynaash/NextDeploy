@@ -154,19 +154,36 @@ export async function serveRootPublicFromR2(env, pathname, manifest, request) {
 export function isListedPublicFile(pathname, manifest) {
   if (pathname.length < 2 || pathname.endsWith("/")) return false;
   const key = safeDecode(pathname.slice(1));
-  return publicFileSet(manifest).has(key) && isServableKey(key) && !isPrerenderedPageKey(key, manifest);
+  return publicFileSet(manifest).has(key) && isSafeKey(key) && !isPrerenderedPageKey(key, manifest);
 }
 
 /**
- * The public/ files a request may be answered with: the manifest's list less
- * any key that is not servable or that a page's prerendered output shares
- * (isListedPublicFile, per key). The nextserver driver lists exactly these in
- * Next's public folder.
+ * Whether a request path names a public/ dotfile ("/.env",
+ * "/dir/.htaccess"). Next lists those in its public folder, so the path is
+ * the file, not a dynamic route; its send then refuses the bytes (dotfiles
+ * "ignore": 404) and router-server answers the app's 404 page. Callers that
+ * found isListedPublicFile answer that 404, never the bytes.
+ * @param {string} pathname  the request path without basePath
+ * @returns {boolean}
+ */
+export function isPublicDotfile(pathname) {
+  const key = safeDecode(pathname.slice(1));
+  return isDotfileName(key.slice(key.lastIndexOf("/") + 1));
+}
+
+/**
+ * The public/ files Next's public folder lists: the manifest's list less any
+ * key that is not a safe key or that a page's prerendered output shares
+ * (isListedPublicFile, per key). Dotfiles stay listed, as Next lists them,
+ * so routing treats their path as the file; their bytes are never served
+ * (serveRootPublicFromR2, and the nextserver driver's remote source never
+ * reads one from R2). The nextserver driver lists exactly these in Next's
+ * public folder.
  * @param {AssetManifest | undefined} manifest
  * @returns {string[]}
  */
 export function servablePublicFiles(manifest) {
-  return [...publicFileSet(manifest)].filter((key) => isServableKey(key) && !isPrerenderedPageKey(key, manifest));
+  return [...publicFileSet(manifest)].filter((key) => isSafeKey(key) && !isPrerenderedPageKey(key, manifest));
 }
 
 /** @type {WeakMap<readonly string[], Set<string>>} */
@@ -356,12 +373,23 @@ async function headFromR2(bucket, key, cacheControl, forceCacheControl) {
  * @returns {boolean}
  */
 function isServableKey(key) {
+  return isSafeKey(key) && !isDotfileName(key.slice(key.lastIndexOf("/") + 1));
+}
+
+/**
+ * isServableKey without the dotfile rule: a key that names a file at all
+ * (no "." / ".." / empty segment, no backslash or NUL, not NextDeploy's own
+ * "_nextdeploy/" objects). A dotfile key is safe but never served.
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isSafeKey(key) {
   if (key === "" || key.includes("\\") || key.includes("\0")) return false;
   if (key.startsWith("_nextdeploy/")) return false;
   for (const seg of key.split("/")) {
     if (seg === "" || seg === "." || seg === "..") return false;
   }
-  return !isDotfileName(key.slice(key.lastIndexOf("/") + 1));
+  return true;
 }
 
 /**

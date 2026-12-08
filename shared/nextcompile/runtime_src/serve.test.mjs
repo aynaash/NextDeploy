@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   parseRange,
   isListedPublicFile,
+  isPublicDotfile,
   serveISRFromR2,
   serveRootPublicFromR2,
   serveSSGFromR2,
@@ -128,13 +129,18 @@ void test("public dotfiles are never served, files under a dot directory are (bu
   const manifest = pub(keys);
   for (const path of ["/.env", "/dir/.htaccess", "/.well-known/.hidden", "/%2Eenv"]) {
     assert.equal(await serveRootPublicFromR2(env, path, manifest), null, path);
-    assert.equal(isListedPublicFile(path, manifest), false, path);
+    // Listed, as Next lists it (round 8 follow-up, 3: an unlisted /.env
+    // reached app/[slug]); the caller answers the 404 page.
+    assert.equal(isListedPublicFile(path, manifest), true, path);
+    assert.equal(isPublicDotfile(path), true, path);
   }
   assert.equal(await serveStaticFromR2(env, "/_next/static/.x"), null);
   assert.deepEqual(calls, []);
   const ok = must(await serveRootPublicFromR2(env, "/.well-known/apple-app-site-association", manifest));
   assert.equal(await ok.text(), "body .well-known/apple-app-site-association");
-  assert.deepEqual(servablePublicFiles(manifest), [".well-known/apple-app-site-association"]);
+  assert.equal(isPublicDotfile("/.well-known/apple-app-site-association"), false);
+  assert.equal(isPublicDotfile("/."), false, "a one-character name is not a dotfile to send");
+  assert.deepEqual(servablePublicFiles(manifest), keys);
 });
 
 void test("SSG and root public objects use the build-specific R2 prefix", async () => {

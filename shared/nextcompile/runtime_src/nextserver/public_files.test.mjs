@@ -188,6 +188,14 @@ function routerLikeServer(routes = {}) {
             res.end("Method Not Allowed");
             return;
           }
+          // send's dotfiles "ignore": a last segment starting with "."
+          // errors 404 before any stat; router-server renders the 404 page.
+          const last = pathname.slice(pathname.lastIndexOf("/") + 1);
+          if (last.length > 1 && last.startsWith(".")) {
+            res.statusCode = 404;
+            res.end("the app's 404 page");
+            return;
+          }
           await sendLike(req, res, `/public${pathname}`);
           return;
         }
@@ -328,6 +336,47 @@ void test("without head() the stat comes from a GET whose body is released", asy
   const res = await dispatchNextServer(req("/robots.txt"), { ASSETS: assets }, workerCtx(), { manifest, createServer });
   assert.equal(await res.text(), "User-agent: *");
   assert.equal(assets.gets[0], "_nextdeploy/releases/v1/robots.txt");
+});
+
+// Reviewer repro (round 8 follow-up, 3): dotfiles were left out of Next's
+// public folder, so "/.env" fell through to app/[slug] (200, slug ".env").
+// Next lists them and its send 404s them: the app's 404 page.
+void test("a public dotfile is listed so Next answers its 404 page, and its bytes are never read from R2 (bug: /.env reached app/[slug])", async () => {
+  /** @type {string[]} */
+  const slugs = [];
+  const { createServer, hits } = routerLikeServer({
+    dynamic: (rq, res) => {
+      slugs.push(rq.url);
+      res.end("slug page");
+      return Promise.resolve();
+    },
+  });
+  const dotted = { assetVersion: "v1", publicFiles: [".env", "dir/.htaccess", "robots.txt"] };
+  const r2 = fakeR2({ ...objects, "_nextdeploy/releases/v1/.env": "SECRET=1", "_nextdeploy/releases/v1/dir/.htaccess": "SECRET" });
+  /** @type {string[]} */
+  const heads = [];
+  const head = r2.head;
+  r2.head = (k) => {
+    heads.push(k);
+    return head ? head(k) : Promise.resolve(null);
+  };
+  const env = { ASSETS: r2 };
+  for (const path of ["/.env", "/dir/.htaccess", "/%2Eenv"]) {
+    const res = await dispatchNextServer(req(path), env, workerCtx(), { manifest: dotted, createServer });
+    assert.equal(res.status, 404, path);
+    assert.equal(await res.text(), "the app's 404 page", path);
+  }
+  assert.deepEqual(slugs, []);
+  assert.ok((await fs.promises.readdir("/public")).map(String).includes(".env"));
+  await assert.rejects(fs.promises.readFile("/public/.env"), { code: "ENOENT" });
+  await assert.rejects(fs.promises.stat("/public/dir/.htaccess"), { code: "ENOENT" });
+
+  // The no-router fast path leaves a dotfile to Next as well.
+  const fast = await dispatchNextServer(req("/.env"), env, workerCtx(), { manifest: dotted, createServer, ssgFastPath: true });
+  assert.equal(fast.status, 404);
+  assert.deepEqual(hits, ["/.env", "/dir/.htaccess", "/%2Eenv", "/.env"]);
+  const secret = [...r2.gets, ...heads].filter((k) => k.includes(".env") || k.includes(".htaccess"));
+  assert.deepEqual(secret, [], "no R2 read of a dotfile");
 });
 
 void test("only listed, servable public files that no page output shares are put in Next's public folder", async () => {

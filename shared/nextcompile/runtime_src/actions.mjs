@@ -366,12 +366,31 @@ function checkArgsLimit(args) {
  * @returns {"kind" | "legacy" | "unknown"}
  */
 export function actionReplyProtocol(version) {
+  const verdict = nextVersionAtLeast(version, 16, 1);
+  return verdict === "yes" ? "kind" : verdict === "no" ? "legacy" : "unknown";
+}
+
+/**
+ * Whether every Next version manifest.nextVersion allows is at least
+ * major.minor.0: "yes", "no", or "unknown" when it is missing,
+ * unparseable, a range spanning that release, or a prerelease of it (the
+ * change lands in a canary first). See actionReplyProtocol for the range
+ * rules.
+ *
+ * @param {string | undefined} version  manifest.nextVersion
+ * @param {number} atMajor
+ * @param {number} atMinor
+ * @returns {"yes" | "no" | "unknown"}
+ */
+export function nextVersionAtLeast(version, atMajor, atMinor) {
   const m = /^(\^|~|>=?|=)?\s*v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\s+\S.*)?$/.exec((version ?? "").trim());
   if (!m) return "unknown";
   const op = m[1] ?? "";
   const major = Number(m[2]);
   const minor = Number(m[3]);
-  const lowest = exactReplyProtocol(major, minor, Number(m[4]), m[5]);
+  /** @type {"yes" | "no" | "unknown"} */
+  let lowest = major > atMajor || (major === atMajor && minor >= atMinor) ? "yes" : "no";
+  if (major === atMajor && minor === atMinor && Number(m[4]) === 0 && m[5]) lowest = "unknown";
   switch (op) {
     case "":
     case "=":
@@ -381,26 +400,40 @@ export function actionReplyProtocol(version) {
       return m[6] ? "unknown" : lowest;
     case "^":
       // Minor and patch bumps within the major.
-      if (major < 16) return major === 0 || m[6] ? "unknown" : "legacy";
-      return lowest === "kind" && !m[6] ? "kind" : "unknown";
+      if (major < atMajor) return major === 0 || m[6] ? "unknown" : "no";
+      return lowest === "yes" && !m[6] ? "yes" : "unknown";
     default:
-      // ">=" / ">": every later version too, which reads "kind" from 16.1.
-      return lowest === "kind" ? "kind" : "unknown";
+      // ">=" / ">": every later version too.
+      return lowest === "yes" ? "yes" : "unknown";
   }
 }
 
 /**
- * The reply shape of one concrete Next version.
+ * Next's answer to a possible Server Action (a POST with Next-Action, or a
+ * multipart POST) to an App Router page of an app with no Server Actions at
+ * all: action-handler's hasServerActions check, before the CSRF check and
+ * without reading the body, with x-nextjs-action-not-found: 1 so the client
+ * throws a clear error.
+ *   - Next < 16.4: 404 "Server action not found."
+ *   - Next >= 16.4 (#98123): 409 "Server Action unavailable.", or 400
+ *     "Invalid Server Action request." for a Next-Action id that cannot be a
+ *     server reference (not 42 characters). Also when the version is
+ *     unknown: the current Next.
  *
- * @param {number} major
- * @param {number} minor
- * @param {number} patch
- * @param {string | undefined} prerelease
- * @returns {"kind" | "legacy" | "unknown"}
+ * @param {Request} request
+ * @param {string | undefined} nextVersion  manifest.nextVersion
+ * @returns {Response}
  */
-function exactReplyProtocol(major, minor, patch, prerelease) {
-  if (major === 16 && minor === 1 && patch === 0 && prerelease) return "unknown";
-  return major > 16 || (major === 16 && minor >= 1) ? "kind" : "legacy";
+export function noServerActionsResponse(request, nextVersion) {
+  /** @type {[number, string]} */
+  let answer = [404, "Server action not found."];
+  if (nextVersionAtLeast(nextVersion, 16, 4) !== "no") {
+    const actionId = request.headers.get("next-action");
+    answer = actionId !== null && actionId.length !== SERVER_REFERENCE_ID_LENGTH ? [400, "Invalid Server Action request."] : [409, "Server Action unavailable."];
+  }
+  const res = plainError(answer[0], answer[1]);
+  res.headers.set("x-nextjs-action-not-found", "1");
+  return res;
 }
 
 /**

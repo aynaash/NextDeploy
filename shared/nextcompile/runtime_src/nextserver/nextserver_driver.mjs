@@ -23,6 +23,7 @@ import {
   serveSSGFromR2,
   serveRootPublicFromR2,
   isListedPublicFile,
+  isPublicDotfile,
   servablePublicFiles,
   versionedKey,
 } from "../serve.mjs";
@@ -615,7 +616,8 @@ function publicFastPathAllowed(request, url, pathname, opts) {
   // Outside the basePath Next serves nothing.
   const basePath = manifest.basePath;
   if (basePath && !url.pathname.startsWith(basePath + "/")) return false;
-  return isListedPublicFile(pathname, manifest);
+  // A listed dotfile is Next's 404 page (send refuses it): Next answers it.
+  return isListedPublicFile(pathname, manifest) && !isPublicDotfile(pathname);
 }
 
 /**
@@ -675,10 +677,14 @@ function mountPublicFiles(manifest) {
 function publicFileSource(manifest) {
   /** @param {string} vfsKey */
   const r2Key = (vfsKey) => versionedKey(vfsKey.slice("public/".length), manifest.assetVersion);
-  const bucket = () => asAssetEnv(g.__nextdeployEnv ?? {}).ASSETS ?? null;
+  // A dotfile ("public/.env") is listed so Next routes its path as the file,
+  // and Next's send 404s it before reading; its bytes stay off R2 for any
+  // other reader too (app code doing fs.readFile("public/.env")): ENOENT.
+  /** @param {string} vfsKey */
+  const bucket = (vfsKey) => (isPublicDotfile("/" + vfsKey) ? null : (asAssetEnv(g.__nextdeployEnv ?? {}).ASSETS ?? null));
   return {
     async stat(vfsKey) {
-      const assets = bucket();
+      const assets = bucket(vfsKey);
       if (!assets) return null;
       const key = r2Key(vfsKey);
       /** @type {import("../serve.mjs").AssetHead | import("../serve.mjs").AssetObject | null} */
@@ -694,7 +700,7 @@ function publicFileSource(manifest) {
       return { size: obj.size, mtime: obj.uploaded instanceof Date ? obj.uploaded : undefined };
     },
     async open(vfsKey, range) {
-      const assets = bucket();
+      const assets = bucket(vfsKey);
       if (!assets) return null;
       const span = range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined;
       const obj = await assets.get(r2Key(vfsKey), span);
