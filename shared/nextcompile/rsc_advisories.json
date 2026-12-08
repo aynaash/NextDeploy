@@ -1,0 +1,1620 @@
+{
+  "_source": "GitHub advisory database, read 2026-12-07 with gh api --paginate '/advisories?ecosystem=npm&affects=<pkg>&per_page=100' for next, react-server-dom-webpack, react-server-dom-turbopack and react-server-dom-parcel (the three React lists are the same nine advisories). Each range is introduced <= version < fixed (fixed = first_patched_version; a '<= X' canary line with no patched version gets the next canary number). class, from each advisory's summary and description: rce | dos | exposure | bypass | ssrf | xss | poisoning | smuggling; only rce refuses a build, every other class prints a VULNERABLE banner. engines: where the vulnerable code runs (nextserver runs Next's own server; legacy runs only the Next code compiled into the app's server chunks). React advisories list their Next counterparts (nextAdvisories: the Next advisory whose fix commit or fixed releases carry the compiled React patch): Next patches its compiled React without changing that copy's version string. A React advisory with a fingerprint (strings only the fixed decoder contains, read from the React fix's own diff) is judged on Next's compiled server files by content: a copy built before the advisory was published is affected unless every compiled Flight server Next ships carries every marker. One with no fingerprint but a Next counterpart is judged by the Next release; one with neither by build date. next-excluded lists every Next advisory left out, with the reason.",
+  "react-server-dom-webpack": [
+    {
+      "id": "GHSA-fv66-9v8q-g76r / CVE-2025-55182",
+      "summary": "Server Components are Vulnerable to RCE",
+      "class": "rce",
+      "published": "2025-12-03",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.1"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.2"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.1"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-9qr9-h5gf-34mp"
+      ]
+    },
+    {
+      "id": "GHSA-925w-6v3x-g4j4 / CVE-2025-55183",
+      "summary": "Source Code Exposure Vulnerability in React Server Components",
+      "class": "exposure",
+      "published": "2025-12-11",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.2"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.3"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.2"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-w37m-7fhw-fmv9"
+      ]
+    },
+    {
+      "id": "GHSA-2m3v-v2m8-q956 / CVE-2025-55184",
+      "summary": "Denial of Service Vulnerability in React Server Components",
+      "class": "dos",
+      "published": "2025-12-11",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.2"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.3"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.2"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-5j59-xgg2-r9c4",
+        "GHSA-mwv6-3258-q52c"
+      ]
+    },
+    {
+      "id": "GHSA-7gmr-mq3h-m5h9 / CVE-2025-67779",
+      "summary": "Denial of Service Vulnerability in React Server Components",
+      "class": "dos",
+      "published": "2025-12-12",
+      "ranges": [
+        {
+          "introduced": "19.0.2",
+          "fixed": "19.0.3"
+        },
+        {
+          "introduced": "19.1.3",
+          "fixed": "19.1.4"
+        },
+        {
+          "introduced": "19.2.2",
+          "fixed": "19.2.3"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-5j59-xgg2-r9c4"
+      ]
+    },
+    {
+      "id": "GHSA-83fc-fqcc-2hmg / CVE-2026-23864",
+      "summary": "Server Components have multiple Denial of Service Vulnerabilities",
+      "class": "dos",
+      "published": "2026-01-29",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.4"
+        },
+        {
+          "introduced": "19.1.0-canary-7130d0c6-20241212",
+          "fixed": "19.1.5"
+        },
+        {
+          "introduced": "19.2.0-canary-63779030-20250328",
+          "fixed": "19.2.4"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-h25m-26qc-wcjf"
+      ]
+    },
+    {
+      "id": "GHSA-479c-33wc-g2pg / CVE-2026-23869",
+      "summary": "Server Components have a Denial of Service Vulnerability",
+      "class": "dos",
+      "published": "2026-04-10",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.5"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.6"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.5"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-q4gf-8mx6-v5v3"
+      ]
+    },
+    {
+      "id": "GHSA-rv78-f8rc-xrxh / CVE-2026-23870",
+      "summary": "has a Denial of Service Vulnerability in React Server Components",
+      "class": "dos",
+      "published": "2026-05-11",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.6"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.7"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.6"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-8h8q-6873-q5fj"
+      ]
+    },
+    {
+      "id": "GHSA-wx67-qw84-cm4g / CVE-2026-44907",
+      "summary": "Denial of Service in Server Functions",
+      "class": "dos",
+      "published": "2026-07-24",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.8"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.9"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.8"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-m99w-x7hq-7vfj"
+      ],
+      "fingerprint": {
+        "markers": [
+          "Cannot handle action key"
+        ],
+        "source": "React 19.2.7 -> 19.2.8 (and 19.0.8, 19.1.9): decodeAction keeps only the last $ACTION_REF_ / $ACTION_ID_ field and decodes that one action (the new branch's invariant error is \"Cannot handle action key\"); earlier builds decoded the bound arguments of every $ACTION_REF_ field in the form.",
+        "nextFixed": [
+          "15.5.21",
+          "16.2.11"
+        ],
+        "nextEvidence": "GHSA-m99w-x7hq-7vfj (Next DoS in Server Actions MPA submissions, fixed in 15.5.21 and 16.2.11, commit 0196285 caps $ACTION_REF_ fields in action-handler.ts) shipped with the compiled decoder fix: next 15.5.20 and 16.2.10 tarballs lack the marker in every compiled react-server-dom server and app-page runtime, 15.5.21 and 16.2.11 carry it."
+      }
+    },
+    {
+      "id": "GHSA-xqc2-xf4c-x3h3 / CVE-2026-126187",
+      "summary": "Unauthenticated Remote Code Execution in React Server Components",
+      "class": "rce",
+      "published": "2026-11-10",
+      "ranges": [
+        {
+          "introduced": "19.0.0",
+          "fixed": "19.0.9"
+        },
+        {
+          "introduced": "19.1.0",
+          "fixed": "19.1.10"
+        },
+        {
+          "introduced": "19.2.0",
+          "fixed": "19.2.9"
+        },
+        {
+          "introduced": "19.3.0",
+          "fixed": "19.3.1"
+        }
+      ],
+      "nextAdvisories": [
+        "GHSA-673q-mjm6-r5xr"
+      ],
+      "fingerprint": {
+        "markers": [
+          "referencedEntries",
+          "Cannot transport a detached buffer"
+        ],
+        "source": "React 19.3.0 -> 19.3.1 (and 19.0.9, 19.1.10, 19.2.9): the reply decoder files FormData entries into referencedEntries and the encoder refuses detached typed-array buffers (\"Cannot transport a detached buffer\"); no earlier build has either.",
+        "nextFixed": [
+          "15.5.28",
+          "16.4.1"
+        ],
+        "nextEvidence": "GHSA-673q-mjm6-r5xr (Next `use cache` RCE with typed arrays, fixed in 16.4.1) references commit a4cea6a, which rebuilds every compiled react-server-dom copy; next 15.5.27 and 16.4.0 tarballs lack both markers, 15.5.28, 16.4.1 to 16.4.6 and 16.5.0 carry them, all with unchanged compiled React version strings."
+      }
+    }
+  ],
+  "next": [
+    {
+      "id": "GHSA-c59h-r6p8-q9wc / CVE-2023-46298",
+      "summary": "missing cache-control header may lead to CDN caching empty reply",
+      "class": "poisoning",
+      "published": "2023-10-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "0.9.9",
+          "fixed": "13.4.20-canary.13"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-77r5-gw3j-2mpf / CVE-2024-34350",
+      "summary": "Vulnerable to HTTP Request Smuggling",
+      "class": "smuggling",
+      "published": "2024-05-09",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.4.0",
+          "fixed": "13.5.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-fr5h-rqp8-mj6g / CVE-2024-34351",
+      "summary": "Server-Side Request Forgery in Server Actions",
+      "class": "ssrf",
+      "published": "2024-05-09",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.4.0",
+          "fixed": "14.1.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-fq54-2j52-jc42 / CVE-2024-39693",
+      "summary": "Denial of Service (DoS) condition",
+      "class": "dos",
+      "published": "2024-07-10",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.3.1",
+          "fixed": "13.5.0"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-gp8f-8m3g-qvj9 / CVE-2024-46982",
+      "summary": "Cache Poisoning",
+      "class": "poisoning",
+      "published": "2024-09-17",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.5.1",
+          "fixed": "13.5.7"
+        },
+        {
+          "introduced": "14.0.0",
+          "fixed": "14.2.10"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-7gfc-8cq8-jh5f / CVE-2024-51479",
+      "summary": "authorization bypass vulnerability",
+      "class": "bypass",
+      "published": "2024-12-17",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "9.5.5",
+          "fixed": "14.2.15"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-7m27-7ghc-44w9 / CVE-2024-56332",
+      "summary": "Allows a Denial of Service (DoS) with Server Actions",
+      "class": "dos",
+      "published": "2025-01-03",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "13.5.8"
+        },
+        {
+          "introduced": "14.0.0",
+          "fixed": "14.2.21"
+        },
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.1.2"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-f82v-jwr5-mffw / CVE-2025-29927",
+      "summary": "Authorization Bypass in Next.js Middleware",
+      "class": "bypass",
+      "published": "2025-03-21",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "12.0.0",
+          "fixed": "12.3.5"
+        },
+        {
+          "introduced": "13.0.0",
+          "fixed": "13.5.9"
+        },
+        {
+          "introduced": "14.0.0",
+          "fixed": "14.2.25"
+        },
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.2.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-223j-4rm8-mrmf / CVE-2025-30218",
+      "summary": "may leak x-middleware-subrequest-id to external hosts",
+      "class": "exposure",
+      "published": "2025-04-02",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "12.3.5",
+          "fixed": "12.3.6"
+        },
+        {
+          "introduced": "13.5.9",
+          "fixed": "13.5.10"
+        },
+        {
+          "introduced": "14.2.25",
+          "fixed": "14.2.26"
+        },
+        {
+          "introduced": "15.2.3",
+          "fixed": "15.2.4"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-qpjv-v59x-3qc4 / CVE-2025-32421",
+      "summary": "Race Condition to Cache Poisoning",
+      "class": "poisoning",
+      "published": "2025-05-15",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "0.9.9",
+          "fixed": "14.2.24"
+        },
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.1.6"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-r2fc-ccr8-96c4 / CVE-2025-49005",
+      "summary": "has a Cache poisoning vulnerability due to omission of the Vary header",
+      "class": "poisoning",
+      "published": "2025-07-03",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.3.0",
+          "fixed": "15.3.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-67rr-84xm-4c7r / CVE-2025-49826",
+      "summary": "vulnerability can lead to DoS via cache poisoning",
+      "class": "dos",
+      "published": "2025-07-03",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.4-canary.51",
+          "fixed": "15.1.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-4342-x723-ch2f / CVE-2025-57822",
+      "summary": "Improper Middleware Redirect Handling Leads to SSRF",
+      "class": "ssrf",
+      "published": "2025-08-29",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "0.9.9",
+          "fixed": "14.2.32"
+        },
+        {
+          "introduced": "15.0.0-canary.0",
+          "fixed": "15.4.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-9qr9-h5gf-34mp",
+      "summary": "is vulnerable to RCE in React flight protocol",
+      "class": "rce",
+      "published": "2025-12-03",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "14.3.0-canary.77",
+          "fixed": "15.0.5"
+        },
+        {
+          "introduced": "15.1.0-canary.0",
+          "fixed": "15.1.9"
+        },
+        {
+          "introduced": "15.2.0-canary.0",
+          "fixed": "15.2.6"
+        },
+        {
+          "introduced": "15.3.0-canary.0",
+          "fixed": "15.3.6"
+        },
+        {
+          "introduced": "15.4.0-canary.0",
+          "fixed": "15.4.8"
+        },
+        {
+          "introduced": "15.5.0-canary.0",
+          "fixed": "15.5.7"
+        },
+        {
+          "introduced": "16.0.0-canary.0",
+          "fixed": "16.0.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-mwv6-3258-q52c",
+      "summary": "Vulnerable to Denial of Service with Server Components",
+      "class": "dos",
+      "published": "2025-12-11",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.3.0",
+          "fixed": "14.2.34"
+        },
+        {
+          "introduced": "15.0.0-canary.0",
+          "fixed": "15.0.6"
+        },
+        {
+          "introduced": "15.1.1-canary.0",
+          "fixed": "15.1.10"
+        },
+        {
+          "introduced": "15.2.0-canary.0",
+          "fixed": "15.2.7"
+        },
+        {
+          "introduced": "15.3.0-canary.0",
+          "fixed": "15.3.7"
+        },
+        {
+          "introduced": "15.4.0-canary.0",
+          "fixed": "15.4.9"
+        },
+        {
+          "introduced": "15.5.1-canary.0",
+          "fixed": "15.5.8"
+        },
+        {
+          "introduced": "15.6.0-canary.0",
+          "fixed": "15.6.0-canary.59"
+        },
+        {
+          "introduced": "16.0.0-beta.0",
+          "fixed": "16.0.9"
+        },
+        {
+          "introduced": "16.1.0-canary.0",
+          "fixed": "16.1.0-canary.17"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-w37m-7fhw-fmv9",
+      "summary": "Server Actions Source Code Exposure",
+      "class": "exposure",
+      "published": "2025-12-11",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.0-canary.0",
+          "fixed": "15.0.6"
+        },
+        {
+          "introduced": "15.1.1-canary.0",
+          "fixed": "15.1.10"
+        },
+        {
+          "introduced": "15.2.0-canary.0",
+          "fixed": "15.2.7"
+        },
+        {
+          "introduced": "15.3.0-canary.0",
+          "fixed": "15.3.7"
+        },
+        {
+          "introduced": "15.4.0-canary.0",
+          "fixed": "15.4.9"
+        },
+        {
+          "introduced": "15.5.1-canary.0",
+          "fixed": "15.5.8"
+        },
+        {
+          "introduced": "15.6.0-canary.0",
+          "fixed": "15.6.0-canary.59"
+        },
+        {
+          "introduced": "16.0.0-beta.0",
+          "fixed": "16.0.9"
+        },
+        {
+          "introduced": "16.1.0-canary.0",
+          "fixed": "16.1.0-canary.17"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-5j59-xgg2-r9c4",
+      "summary": "has a Denial of Service with Server Components - Incomplete Fix Follow-Up",
+      "class": "dos",
+      "published": "2025-12-12",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.3.1-canary.0",
+          "fixed": "14.2.35"
+        },
+        {
+          "introduced": "15.0.6",
+          "fixed": "15.0.7"
+        },
+        {
+          "introduced": "15.1.10",
+          "fixed": "15.1.11"
+        },
+        {
+          "introduced": "15.2.7",
+          "fixed": "15.2.8"
+        },
+        {
+          "introduced": "15.3.7",
+          "fixed": "15.3.8"
+        },
+        {
+          "introduced": "15.4.9",
+          "fixed": "15.4.10"
+        },
+        {
+          "introduced": "15.5.8",
+          "fixed": "15.5.9"
+        },
+        {
+          "introduced": "15.6.0-canary.59",
+          "fixed": "15.6.0-canary.60"
+        },
+        {
+          "introduced": "16.0.9",
+          "fixed": "16.0.10"
+        },
+        {
+          "introduced": "16.1.0-canary.17",
+          "fixed": "16.1.0-canary.19"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-5f7q-jpqc-wp7h / CVE-2025-59472",
+      "summary": "has Unbounded Memory Consumption via PPR Resume Endpoint",
+      "class": "dos",
+      "published": "2026-01-28",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.0-canary.0",
+          "fixed": "15.0.0-canary.206"
+        },
+        {
+          "introduced": "15.0.1-canary.0",
+          "fixed": "15.0.1-canary.4"
+        },
+        {
+          "introduced": "15.0.2-canary.0",
+          "fixed": "15.0.2-canary.12"
+        },
+        {
+          "introduced": "15.0.3-canary.0",
+          "fixed": "15.0.3-canary.10"
+        },
+        {
+          "introduced": "15.0.4-canary.0",
+          "fixed": "15.0.4-canary.53"
+        },
+        {
+          "introduced": "15.1.1-canary.0",
+          "fixed": "15.1.1-canary.28"
+        },
+        {
+          "introduced": "15.2.0-canary.0",
+          "fixed": "15.2.0-canary.78"
+        },
+        {
+          "introduced": "15.2.1-canary.0",
+          "fixed": "15.2.1-canary.7"
+        },
+        {
+          "introduced": "15.2.2-canary.0",
+          "fixed": "15.2.2-canary.8"
+        },
+        {
+          "introduced": "15.3.0-canary.0",
+          "fixed": "15.3.0-canary.47"
+        },
+        {
+          "introduced": "15.3.1-canary.0",
+          "fixed": "15.3.1-canary.16"
+        },
+        {
+          "introduced": "15.4.0-canary.0",
+          "fixed": "15.4.0-canary.131"
+        },
+        {
+          "introduced": "15.4.2-canary.0",
+          "fixed": "15.4.2-canary.57"
+        },
+        {
+          "introduced": "15.5.1-canary.0",
+          "fixed": "15.5.1-canary.40"
+        },
+        {
+          "introduced": "15.6.0-canary.0",
+          "fixed": "15.6.0-canary.61"
+        },
+        {
+          "introduced": "16.0.0-beta.0",
+          "fixed": "16.1.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-h25m-26qc-wcjf",
+      "summary": "HTTP request deserialization can lead to DoS when using insecure React Server Components",
+      "class": "dos",
+      "published": "2026-01-28",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.0.8"
+        },
+        {
+          "introduced": "15.1.1-canary.0",
+          "fixed": "15.1.12"
+        },
+        {
+          "introduced": "15.2.0-canary.0",
+          "fixed": "15.2.9"
+        },
+        {
+          "introduced": "15.3.0-canary.0",
+          "fixed": "15.3.9"
+        },
+        {
+          "introduced": "15.4.0-canary.0",
+          "fixed": "15.4.11"
+        },
+        {
+          "introduced": "15.5.1-canary.0",
+          "fixed": "15.5.10"
+        },
+        {
+          "introduced": "15.6.0-canary.0",
+          "fixed": "15.6.0-canary.61"
+        },
+        {
+          "introduced": "16.0.0-beta.0",
+          "fixed": "16.0.11"
+        },
+        {
+          "introduced": "16.1.0-canary.0",
+          "fixed": "16.1.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-mq59-m269-xvcx / CVE-2026-27978",
+      "summary": "null origin can bypass Server Actions CSRF checks",
+      "class": "bypass",
+      "published": "2026-03-17",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.0.1",
+          "fixed": "16.1.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-h27x-g6w4-24gq / CVE-2026-27979",
+      "summary": "Unbounded postponed resume buffering can lead to DoS",
+      "class": "dos",
+      "published": "2026-03-17",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.0.1",
+          "fixed": "16.1.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-ggv3-7p47-pfv8 / CVE-2026-29057",
+      "summary": "HTTP request smuggling in rewrites",
+      "class": "smuggling",
+      "published": "2026-03-17",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "9.5.0",
+          "fixed": "15.5.13"
+        },
+        {
+          "introduced": "16.0.0-beta.0",
+          "fixed": "16.1.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-q4gf-8mx6-v5v3",
+      "summary": "has a Denial of Service with Server Components",
+      "class": "dos",
+      "published": "2026-04-10",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.15"
+        },
+        {
+          "introduced": "16.0.0-beta.0",
+          "fixed": "16.2.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-8h8q-6873-q5fj",
+      "summary": "Vulnerable to Denial of Service with Server Components",
+      "class": "dos",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-36qx-fr4f-26g5 / CVE-2026-44573",
+      "summary": "has a Middleware / Proxy bypass in Pages Router applications using i18n",
+      "class": "bypass",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "12.2.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-492v-c6pp-mqqv / CVE-2026-44574",
+      "summary": "has a Middleware / Proxy bypass through dynamic route parameter injection",
+      "class": "bypass",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.4.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-267c-6grr-h53f / CVE-2026-44575",
+      "summary": "has a Middleware / Proxy bypass in App Router applications via segment-prefetch routes",
+      "class": "bypass",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.2.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-wfc6-r584-vfw7 / CVE-2026-44576",
+      "summary": "vulnerable to cache poisoning in React Server Component responses",
+      "class": "poisoning",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "14.2.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-c4j6-fc7j-m34r / CVE-2026-44578",
+      "summary": "vulnerable to server-side request forgery in applications using WebSocket upgrades",
+      "class": "ssrf",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.4.13",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-mg66-mrh9-m8jx / CVE-2026-44579",
+      "summary": "vulnerable to Denial of Service via connection exhaustion in applications using Cache Components",
+      "class": "dos",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-gx5p-jg67-6x7h / CVE-2026-44580",
+      "summary": "has cross-site scripting in beforeInteractive scripts with untrusted input",
+      "class": "xss",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-vfv6-92ff-j949 / CVE-2026-44582",
+      "summary": "vulnerable to cache poisoning via collisions in React Server Component cache-busting",
+      "class": "poisoning",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.4.6",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-ffhc-5mcf-pf4q / CVE-2026-44581",
+      "summary": "vulnerable to cross-site scripting in App Router applications using CSP nonces",
+      "class": "xss",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.4.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-3g8h-86w9-wvmq / CVE-2026-44572",
+      "summary": "Next.js's Middleware / Proxy redirects can be cache-poisoned",
+      "class": "poisoning",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "12.2.0",
+          "fixed": "15.5.16"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-26hh-7cqf-hhc6 / CVE-2026-45109",
+      "summary": "has a Middleware / Proxy bypass in App Router applications via segment-prefetch routes - Incomplete Fix Follow-Up",
+      "class": "bypass",
+      "published": "2026-05-11",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.2.0",
+          "fixed": "15.5.18"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.6"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-m99w-x7hq-7vfj / CVE-2026-64641",
+      "summary": "Denial of Service in App Router using Server Actions",
+      "class": "dos",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-6gpp-xcg3-4w24 / CVE-2026-64642",
+      "summary": "Middleware / Proxy bypass in App Router applications using Turbopack and single locale",
+      "class": "bypass",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-955p-x3mx-jcvp / CVE-2026-64643",
+      "summary": "Unauthenticated disclosure of internal Server Function endpoints",
+      "class": "exposure",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-p9j2-gv94-2wf4 / CVE-2026-64645",
+      "summary": "Server-Side Request Forgery in rewrites via attacker-controlled destination hostname",
+      "class": "ssrf",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "12.0.0",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-4c39-4ccg-62r3 / CVE-2026-64646",
+      "summary": "Unbounded Server Action payload in Edge runtime",
+      "class": "dos",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-4633-3j49-mh5q / CVE-2026-64647",
+      "summary": "Cache confusion of response bodies for requests with bodies containing invalid UTF-8 byte sequences",
+      "class": "poisoning",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-68g3-v927-f742 / CVE-2026-64648",
+      "summary": "Cache confusion of response bodies for requests with bodies",
+      "class": "poisoning",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-89xv-2m56-2m9x / CVE-2026-64649",
+      "summary": "Server-Side Request Forgery in Server Actions on custom servers",
+      "class": "ssrf",
+      "published": "2026-07-22",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "14.1.1",
+          "fixed": "15.5.21"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.2.11"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-vcvr-r3jv-pc5j",
+      "summary": "Remote Code Execution in next/og ImageResponse",
+      "class": "rce",
+      "published": "2026-09-30",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.2.0",
+          "fixed": "16.3.6"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-mcj8-r9mp-w47p / CVE-2026-94484",
+      "summary": "has cache poisoning in SSG/ISR rendering that leads to cross-user content substitution and persistent denial of service",
+      "class": "poisoning",
+      "published": "2026-10-07",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.5.27"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.3.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-f87g-xv8r-7p7x / CVE-2026-94485",
+      "summary": "has information disclosure in App Router metadata image routes via dynamicParams bypass",
+      "class": "exposure",
+      "published": "2026-10-07",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.3.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-4jqv-mc3x-m676 / CVE-2026-94543",
+      "summary": "has cache poisoning of SSG and ISR pages in self-hosted applications",
+      "class": "poisoning",
+      "published": "2026-10-07",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.5.27"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.3.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-3w37-wq28-93x7 / CVE-2026-94544",
+      "summary": "Pending `use cache` fill can leak Draft Mode content into regular responses and persisted pages",
+      "class": "exposure",
+      "published": "2026-10-07",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.3.0",
+          "fixed": "16.3.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-p3m5-59mp-jv5r / CVE-2026-94482",
+      "summary": "Denial of Service in App Router using Server Actions",
+      "class": "dos",
+      "published": "2026-10-22",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "13.0.0",
+          "fixed": "15.5.28"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.4.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-h694-7cp9-m8p3 / CVE-2026-103004",
+      "summary": "cache leak across root param values in nested 'use cache' functions",
+      "class": "exposure",
+      "published": "2026-10-22",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.3.0",
+          "fixed": "16.3.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-673q-mjm6-r5xr",
+      "summary": "Unauthenticated Remote Code Execution in `use cache` functions returning typed arrays",
+      "class": "rce",
+      "published": "2026-10-22",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.4.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-mfr8-8qww-v76h / CVE-2026-119790",
+      "summary": "Information disclosure across root params when a 'use cache' function is called through unstable_cache()",
+      "class": "exposure",
+      "published": "2026-11-16",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.3.0",
+          "fixed": "16.4.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-vc7v-qv4w-wrv8 / CVE-2026-119351",
+      "summary": "Cache leak across root param values in nested 'use cache' functions via delayed inner stream metadata",
+      "class": "exposure",
+      "published": "2026-11-17",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.2.0",
+          "fixed": "16.4.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-vvgp-ww4w-46vf / CVE-2026-119350",
+      "summary": "Cache poisoning of shared fallback shells in Cache Components via request-supplied placeholder route params",
+      "class": "poisoning",
+      "published": "2026-11-19",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.4.0",
+          "fixed": "16.4.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-rhh4-g77r-r9qj / CVE-2026-119349",
+      "summary": "Cross-user cache disclosure and poisoning in Next.js use cache with binary arguments",
+      "class": "exposure",
+      "published": "2026-11-19",
+      "engines": [
+        "nextserver",
+        "legacy"
+      ],
+      "ranges": [
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.4.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-pc58-hwjq-p385 / CVE-2026-119348",
+      "summary": "Cross-client response injection and disclosure in self-hosted Next.js applications forwarding fetched responses",
+      "class": "poisoning",
+      "published": "2026-11-19",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "0.0.0",
+          "fixed": "15.5.29"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.4.5"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-f3mh-rxg3-f5g2 / CVE-2026-119346",
+      "summary": "HttpOnly cookie exposure through internal response header on Next.js Edge runtime routes",
+      "class": "exposure",
+      "published": "2026-11-19",
+      "engines": [
+        "nextserver"
+      ],
+      "ranges": [
+        {
+          "introduced": "15.0.0",
+          "fixed": "15.5.29"
+        },
+        {
+          "introduced": "16.0.0",
+          "fixed": "16.4.5"
+        }
+      ]
+    }
+  ],
+  "next-excluded": [
+    {
+      "id": "GHSA-3f5c-4qxj-vmpf / CVE-2017-16877",
+      "summary": "Directory Traversal Vulnerability",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-m34x-wgrh-g897 / CVE-2018-6184",
+      "summary": "Directory traversal vulnerability in Next.js",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-qw96-mm2g-c8m7 / CVE-2018-18282",
+      "summary": "has cross site scripting (XSS) vulnerability via the 404 or 500 /_error page",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-fq77-7p7r-83rj / CVE-2020-5284",
+      "summary": "Directory Traversal in Next.js",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-5vj8-3v2h-h38v",
+      "summary": "Remote Code Execution in next",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-x56p-c8cg-q435 / CVE-2020-15242",
+      "summary": "Open Redirect in Next.js versions",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-vxf5-wxwp-m7g9 / CVE-2021-37699",
+      "summary": "Open Redirect in Next.js",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-9gr3-7897-pp7m / CVE-2021-39178",
+      "summary": "XSS in Image Optimization API for Next.js",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-25mp-g6fv-mqxx / CVE-2021-43803",
+      "summary": "Unexpected server crash in Next.js.",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-wr66-vrwm-5g5x / CVE-2022-21721",
+      "summary": "Denial of Service Vulnerability in next.js",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-fmvm-x8mv-47mj / CVE-2022-23646",
+      "summary": "Improper CSP in Image Optimization API for Next.js versions between 10.0.0 and 12.1.0",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-wff4-fpwg-qqv3 / CVE-2022-36046",
+      "summary": "Unexpected server crash in Next.js",
+      "reason": "Every affected release is older than Next 13.0.0, the oldest release this gate judges: no Cloudflare engine builds it (nextserver needs Next 15+ Turbopack output)."
+    },
+    {
+      "id": "GHSA-g77x-44xx-532m / CVE-2024-47831",
+      "summary": "Denial of Service condition in Next.js image optimization",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-3h52-269p-cp9r / CVE-2025-48068",
+      "summary": "Information exposure in Next.js dev server due to lack of origin verification",
+      "reason": "Next's development server only (next dev); never deployed."
+    },
+    {
+      "id": "GHSA-xv57-4mr9-wg8v / CVE-2025-55173",
+      "summary": "Content Injection Vulnerability for Image Optimization",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-g5qg-72qw-gw5v / CVE-2025-57752",
+      "summary": "Affected by Cache Key Confusion for Image Optimization API Routes",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-9g9p-9gw9-jx7f / CVE-2025-59471",
+      "summary": "self-hosted applications vulnerable to DoS via Image Optimizer remotePatterns configuration",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-jcc7-9wpm-mj36 / CVE-2026-27977",
+      "summary": "null origin can bypass dev HMR websocket CSRF checks",
+      "reason": "Next's development server only (next dev); never deployed."
+    },
+    {
+      "id": "GHSA-3x4c-7xq6-9pq8 / CVE-2026-27980",
+      "summary": "Unbounded next/image disk cache growth can exhaust storage",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-h64f-5h5j-jqjh / CVE-2026-44577",
+      "summary": "has a Denial of Service in the Image Optimization API",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-q8wf-6r8g-63ch / CVE-2026-64644",
+      "summary": "Denial of Service in the Image Optimization API using SVGs",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-p293-qw3h-jr36 / CVE-2026-75604",
+      "summary": "Unauthenticated Remote Code Execution on windows-hosted servers",
+      "reason": "Windows-hosted servers only; Cloudflare Workers are not Windows hosts."
+    },
+    {
+      "id": "GHSA-2xp9-vwfh-vxw4",
+      "summary": "Unauthenticated Remote Code Execution in Image Optimization API when AVIF files are used",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-cjq9-62q9-8jv4 / CVE-2026-94483",
+      "summary": "has Server-Side Request Forgery in Image Optimization",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-39w2-rjm5-chcv / CVE-2026-94486",
+      "summary": "has information disclosure in development server's Model Context Protocol endpoint",
+      "reason": "Next's development server only (next dev); never deployed."
+    },
+    {
+      "id": "GHSA-2464-fhr4-w9xw",
+      "summary": "Unauthenticated Remote Code Execution in Image Optimization API when SVG files are used",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    },
+    {
+      "id": "GHSA-7qx7-33qx-rqx2 / CVE-2026-119347",
+      "summary": "SVG rejection bypass in the image optimization",
+      "reason": "Next's built-in image optimizer (/_next/image in next-server). On Cloudflare, NextDeploy serves /_next/image with its own image.mjs; Next's optimizer never runs."
+    }
+  ]
+}

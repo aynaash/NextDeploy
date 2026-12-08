@@ -15,8 +15,9 @@ func TestRenderDispatchTable_ActionLoaderHasDistDirPrefix(t *testing.T) {
 	actions := &ActionManifest{
 		SchemaVersion: actionManifestSchemaVersion,
 		Actions: map[string]Action{
-			"abc123": {ID: "abc123", Module: "app/actions/page", Export: "createPost", Runtime: ActionRuntimeNode},
+			"abc123": {ID: "abc123", Module: "app/actions/page", Export: "createPost", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
 		},
+		EncryptionKey: "",
 	}
 
 	src := renderDispatchTable(nil, actions, "../", ".next")

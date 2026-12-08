@@ -111,7 +111,7 @@ func TestBuildWorkersAssetsMetadataAndHash(t *testing.T) {
 		Binding:          "",
 		NotFoundHandling: "none",
 		RunWorkerFirst:   []string{"/api/*"},
-	})
+	}, "")
 
 	raw, err := json.Marshal(meta)
 	if err != nil {
@@ -119,7 +119,7 @@ func TestBuildWorkersAssetsMetadataAndHash(t *testing.T) {
 	}
 
 	got := string(raw)
-	for _, frag := range []string{`"jwt":"jwt-tok"`, `"not_found_handling":"none"`, `"run_worker_first":["/api/*"]`} {
+	for _, frag := range []string{`"jwt":"jwt-tok"`, `"not_found_handling":"none"`, `"run_worker_first":["/api/*"]`, `"html_handling":"none"`} {
 		if !strings.Contains(got, frag) {
 			t.Errorf("assets metadata missing %q\ngot: %s", frag, got)
 		}

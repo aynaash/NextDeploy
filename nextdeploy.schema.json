@@ -95,7 +95,7 @@
                 "mode": { "type": "string", "enum": ["r2", "workers_assets"], "default": "r2" },
                 "binding": { "type": "string", "default": "STATIC_ASSETS" },
                 "run_worker_first": { "type": "array", "items": { "type": "string" } },
-                "not_found_handling": { "type": "string", "enum": ["none", "404-page", "single-page-application"] }
+                "not_found_handling": { "type": "string", "enum": ["none"] }
               }
             },
             "cache_purge": {

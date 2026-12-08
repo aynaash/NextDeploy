@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -218,12 +219,26 @@ func TestBuildManifest_NextConfigProjection(t *testing.T) {
 	payload := manifestTestPayload("app")
 	payload.BasePath = "/docs"
 	payload.AssetPrefix = "https://cdn.x"
-	payload.I18n = &I18nConfig{Locales: []string{"fr", "en"}, DefaultLocale: "en", LocaleDetection: true}
+	payload.TrailingSlash = true
+	payload.SkipTrailingSlashRedirect = true
+	payload.PreviewModeID = "a1b2c3"
+	payload.I18n = &I18nConfig{Locales: []string{"fr", "en"}, DefaultLocale: "en", LocaleDetection: true, Domains: nil}
 	payload.ImageConfig = &ImageConfig{
-		RemotePatterns: []ImageRemotePattern{{Protocol: "https", Hostname: "img.x", Port: "", Pathname: "/**"}},
-		Domains:        []string{"img.x"},
-		Formats:        []string{"image/webp", "image/avif"},
-		Unoptimized:    false,
+		RemotePatterns:          []ImageRemotePattern{{Protocol: "https", Hostname: "img.x", Port: "", PortConfigured: false, Pathname: "/**", Search: "", SearchConfigured: false}},
+		Domains:                 []string{"img.x"},
+		Formats:                 []string{"image/webp", "image/avif"},
+		DeviceSizes:             nil,
+		ImageSizes:              nil,
+		Qualities:               nil,
+		Unoptimized:             false,
+		LocalPatterns:           nil,
+		LocalPatternsConfigured: false,
+		DangerouslyAllowSVG:     false,
+		ContentSecurityPolicy:   "",
+		ContentDispositionType:  "",
+		MinimumCacheTTL:         nil,
+		MaximumRedirects:        nil,
+		MaximumResponseBody:     nil,
 	}
 
 	manifest := BuildManifest(&payload, manifestTestNext("15.0.0"), manifestTestReact("19.0.0"), nil, time.Unix(0, 0))
@@ -234,6 +249,14 @@ func TestBuildManifest_NextConfigProjection(t *testing.T) {
 
 	if manifest.AssetPrefix != "https://cdn.x" {
 		t.Errorf("assetPrefix = %q, want https://cdn.x", manifest.AssetPrefix)
+	}
+
+	if manifest.PreviewModeID != "a1b2c3" {
+		t.Errorf("previewModeId = %q, want a1b2c3", manifest.PreviewModeID)
+	}
+
+	if !manifest.TrailingSlash || !manifest.SkipTrailingSlashRedirect {
+		t.Errorf("trailingSlash settings not carried: %v %v", manifest.TrailingSlash, manifest.SkipTrailingSlashRedirect)
 	}
 
 	if manifest.I18n == nil || manifest.I18n.DefaultLocale != "en" || !manifest.I18n.LocaleDetection {
@@ -252,7 +275,7 @@ func TestBuildManifest_NextConfigProjection(t *testing.T) {
 		t.Errorf("formats not sorted: %v", got)
 	}
 
-	wantPattern := []ManifestImagePat{{Protocol: "https", Hostname: "img.x", Port: "", Pathname: "/**"}}
+	wantPattern := []ManifestImagePat{{Protocol: "https", Hostname: "img.x", Port: nil, Pathname: "/**", Search: nil}}
 	if !reflect.DeepEqual(manifest.Images.RemotePatterns, wantPattern) {
 		t.Errorf("remote patterns = %+v, want %+v", manifest.Images.RemotePatterns, wantPattern)
 	}
@@ -344,15 +367,162 @@ func TestConvertImageConfig(t *testing.T) {
 	}
 
 	got := convertImageConfig(&ImageConfig{
-		RemotePatterns: nil,
-		Domains:        []string{"b.x", "a.x"},
-		Formats:        nil,
-		Unoptimized:    true,
+		RemotePatterns:          nil,
+		Domains:                 []string{"b.x", "a.x"},
+		Formats:                 nil,
+		DeviceSizes:             nil,
+		ImageSizes:              nil,
+		Qualities:               nil,
+		Unoptimized:             true,
+		LocalPatterns:           nil,
+		LocalPatternsConfigured: false,
+		DangerouslyAllowSVG:     false,
+		ContentSecurityPolicy:   "",
+		ContentDispositionType:  "",
+		MinimumCacheTTL:         nil,
+		MaximumRedirects:        nil,
+		MaximumResponseBody:     nil,
 	})
-	want := &ManifestImages{RemotePatterns: nil, Domains: []string{"a.x", "b.x"}, Formats: nil, Unoptimized: true}
+	want := &ManifestImages{
+		RemotePatterns: nil,
+		Domains:        []string{"a.x", "b.x"},
+		Formats:        nil,
+		DeviceSizes:    nil,
+		ImageSizes:     nil,
+		Qualities:      nil,
+		Unoptimized:    true,
+		LocalPatterns:  nil,
+
+		DangerouslyAllowSVG:    false,
+		ContentSecurityPolicy:  "",
+		ContentDispositionType: "",
+		MinimumCacheTTL:        nil,
+		MaximumRedirects:       nil,
+		MaximumResponseBody:    nil,
+	}
 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("convertImageConfig = %+v, want %+v", got, want)
+	}
+}
+
+// TestConvertImageConfigPatternSearch: localPatterns reach the manifest only
+// when declared (an absent list must stay absent so the runtime applies
+// Next's version default), and a search is emitted only when configured,
+// with "" kept: it means "no query string", not "any".
+func TestConvertImageConfigPatternSearch(t *testing.T) {
+	config := &ImageConfig{
+		RemotePatterns: []ImageRemotePattern{
+			{Protocol: "https", Hostname: "cdn.x", Port: "", PortConfigured: false, Pathname: "", Search: "?v=1", SearchConfigured: true},
+			{Protocol: "https", Hostname: "any.x", Port: "", PortConfigured: false, Pathname: "", Search: "", SearchConfigured: false},
+		},
+		Domains:     nil,
+		Formats:     nil,
+		DeviceSizes: nil,
+		ImageSizes:  nil,
+		Qualities:   nil,
+		Unoptimized: false,
+		LocalPatterns: []ImageLocalPattern{
+			{Pathname: "/assets/**", Search: "", SearchConfigured: true},
+			{Pathname: "/cms/**", Search: "", SearchConfigured: false},
+		},
+		LocalPatternsConfigured: true,
+		DangerouslyAllowSVG:     false,
+		ContentSecurityPolicy:   "",
+		ContentDispositionType:  "",
+		MinimumCacheTTL:         nil,
+		MaximumRedirects:        nil,
+		MaximumResponseBody:     nil,
+	}
+
+	raw, err := json.Marshal(convertImageConfig(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`"remotePatterns":[{"protocol":"https","hostname":"cdn.x","search":"?v=1"},{"protocol":"https","hostname":"any.x"}]`,
+		`"localPatterns":[{"pathname":"/assets/**","search":""},{"pathname":"/cms/**"}]`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("manifest images JSON %s missing %s", raw, want)
+		}
+	}
+
+	config.LocalPatterns = nil
+	config.LocalPatternsConfigured = true
+
+	raw, err = json.Marshal(convertImageConfig(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(raw), `"localPatterns":[]`) {
+		t.Errorf("a declared empty localPatterns must stay declared: %s", raw)
+	}
+
+	config.LocalPatternsConfigured = false
+
+	raw, err = json.Marshal(convertImageConfig(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(raw), "localPatterns") {
+		t.Errorf("undeclared localPatterns must be absent: %s", raw)
+	}
+}
+
+// TestConvertImageConfigSizeAllowlists: the ?w= / ?q= allowlists reach the
+// manifest in next.config order, as copies, and stay out of the JSON when unset.
+func TestConvertImageConfigSizeAllowlists(t *testing.T) {
+	config := &ImageConfig{
+		RemotePatterns:          nil,
+		Domains:                 nil,
+		Formats:                 nil,
+		DeviceSizes:             []int{1080, 640},
+		ImageSizes:              []int{64, 32},
+		Qualities:               []int{90, 50},
+		Unoptimized:             false,
+		LocalPatterns:           nil,
+		LocalPatternsConfigured: false,
+		DangerouslyAllowSVG:     false,
+		ContentSecurityPolicy:   "",
+		ContentDispositionType:  "",
+		MinimumCacheTTL:         nil,
+		MaximumRedirects:        nil,
+		MaximumResponseBody:     nil,
+	}
+
+	got := convertImageConfig(config)
+	if !reflect.DeepEqual(got.DeviceSizes, []int{1080, 640}) || !reflect.DeepEqual(got.ImageSizes, []int{64, 32}) ||
+		!reflect.DeepEqual(got.Qualities, []int{90, 50}) {
+		t.Fatalf("convertImageConfig sizes = %v %v %v", got.DeviceSizes, got.ImageSizes, got.Qualities)
+	}
+
+	config.Qualities[0] = 1
+	if got.Qualities[0] != 90 {
+		t.Error("manifest qualities alias the config slice")
+	}
+
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	if !strings.Contains(string(raw), `"deviceSizes":[1080,640]`) || !strings.Contains(string(raw), `"qualities":[90,50]`) {
+		t.Errorf("manifest JSON = %s", raw)
+	}
+
+	bare, err := json.Marshal(convertImageConfig(new(ImageConfig)))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	for _, key := range []string{"deviceSizes", "imageSizes", "qualities"} {
+		if strings.Contains(string(bare), key) {
+			t.Errorf("unset %s must be omitted: %s", key, bare)
+		}
 	}
 }
 
@@ -361,11 +531,37 @@ func TestConvertI18nConfig(t *testing.T) {
 		t.Fatal("nil config must stay nil")
 	}
 
-	got := convertI18nConfig(&I18nConfig{Locales: []string{"sv", "de"}, DefaultLocale: "de", LocaleDetection: false})
-	want := &ManifestI18n{Locales: []string{"de", "sv"}, DefaultLocale: "de", LocaleDetection: false}
+	got := convertI18nConfig(&I18nConfig{Locales: []string{"sv", "de"}, DefaultLocale: "de", LocaleDetection: false, Domains: nil})
+	want := &ManifestI18n{Locales: []string{"de", "sv"}, DefaultLocale: "de", LocaleDetection: false, Domains: nil}
 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("convertI18nConfig = %+v, want %+v", got, want)
+	}
+}
+
+// The edge guard strips domain locales from a path ("/nl-be/admin" is page
+// "/admin"), so the manifest must carry them (bug: they were dropped).
+func TestConvertI18nConfig_Domains(t *testing.T) {
+	got := convertI18nConfig(&I18nConfig{
+		Locales:         []string{"en"},
+		DefaultLocale:   "en",
+		LocaleDetection: false,
+		Domains: []I18nDomain{
+			{Domain: "example.nl", Locales: []string{"nl-NL", "nl-BE"}, DefaultLocale: "nl-NL"},
+			{Domain: "example.fr", Locales: nil, DefaultLocale: "fr"},
+		},
+	})
+
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = `{"locales":["en"],"defaultLocale":"en","localeDetection":false,` +
+		`"domains":[{"domain":"example.nl","locales":["nl-BE","nl-NL"],"defaultLocale":"nl-NL"},` +
+		`{"domain":"example.fr","defaultLocale":"fr"}]}`
+	if string(raw) != want {
+		t.Errorf("manifest i18n = %s\nwant %s", raw, want)
 	}
 }
 
@@ -436,8 +632,24 @@ func TestBuildFeatures(t *testing.T) {
 
 	t.Run("no evidence means all false", func(t *testing.T) {
 		payload := manifestTestPayload("app")
-		payload.ImageConfig = &ImageConfig{RemotePatterns: nil, Domains: nil, Formats: nil, Unoptimized: true}
-		payload.I18n = &I18nConfig{Locales: nil, DefaultLocale: "", LocaleDetection: false}
+		payload.ImageConfig = &ImageConfig{
+			RemotePatterns:          nil,
+			Domains:                 nil,
+			Formats:                 nil,
+			DeviceSizes:             nil,
+			ImageSizes:              nil,
+			Qualities:               nil,
+			Unoptimized:             true,
+			LocalPatterns:           nil,
+			LocalPatternsConfigured: false,
+			DangerouslyAllowSVG:     false,
+			ContentSecurityPolicy:   "",
+			ContentDispositionType:  "",
+			MinimumCacheTTL:         nil,
+			MaximumRedirects:        nil,
+			MaximumResponseBody:     nil,
+		}
+		payload.I18n = &I18nConfig{Locales: nil, DefaultLocale: "", LocaleDetection: false, Domains: nil}
 
 		got := buildFeatures(&payload, []ModuleRef{manifestTestRef(RouteKindPage), manifestTestRef(RouteKindAPI)})
 		if got != manifestTestNoFeatures() {
@@ -506,5 +718,133 @@ func TestSortedCopyAndCopyMap(t *testing.T) {
 func TestConvertSlices_EmptyInputIsNil(t *testing.T) {
 	if convertMatchers(nil) != nil || convertConds(nil) != nil || convertRemotePatterns(nil) != nil {
 		t.Error("empty inputs must convert to nil so omitempty drops the JSON key")
+	}
+}
+
+// The runtime serves a prerendered route with its prerender-manifest
+// initialStatus; before, /_not-found's HTML went out as a 200.
+func TestBuildManifest_CarriesInitialStatus(t *testing.T) {
+	t.Parallel()
+
+	payload := manifestTestPayload("demo")
+	payload.Routes.SSGRoutes = map[string]string{"/_not-found": "_not-found.html"}
+	payload.Routes.InitialStatus = map[string]int{"/_not-found": 404}
+
+	manifest := BuildManifest(&payload, manifestTestNext("16.0.10"), manifestTestReact("19"), nil, time.Unix(0, 0))
+	if got := manifest.Routes.InitialStatus["/_not-found"]; got != 404 {
+		t.Fatalf("routes.initialStatus[/_not-found] = %d, want 404", got)
+	}
+
+	raw, err := json.Marshal(manifest.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Contains(raw, []byte(`"initialStatus":{"/_not-found":404}`)) {
+		t.Fatalf("manifest JSON lacks routes.initialStatus: %s", raw)
+	}
+}
+
+// Round 6 #8: a page that called redirect() while it was prerendered is
+// served with its .meta status and Location; manifest.json carries both.
+func TestBuildManifest_CarriesInitialHeaders(t *testing.T) {
+	t.Parallel()
+
+	payload := manifestTestPayload("demo")
+	payload.Routes.SSGRoutes = map[string]string{"/go": "go.html"}
+	payload.Routes.InitialStatus = map[string]int{"/go": 307}
+	payload.Routes.InitialHeaders = map[string]map[string]string{"/go": {"location": "/"}}
+
+	manifest := BuildManifest(&payload, manifestTestNext("16.0.10"), manifestTestReact("19"), nil, time.Unix(0, 0))
+
+	raw, err := json.Marshal(manifest.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Contains(raw, []byte(`"initialHeaders":{"/go":{"location":"/"}}`)) {
+		t.Fatalf("manifest JSON lacks routes.initialHeaders: %s", raw)
+	}
+}
+
+// The runtime cache (_nextdeploy/cache/<cacheVersion>/ and the rv: page
+// markers) was keyed by AssetVersion alone, which fingerprints only the
+// mutable R2 assets: a deploy that changed server code but no public file or
+// prerendered page kept it, and the new code was served the old code's
+// cached renders and fetch results.
+func TestBuildManifest_ServerOnlyChangeGetsANewCacheVersion(t *testing.T) {
+	render := func(buildID string) Manifest {
+		payload := manifestTestPayload("demo")
+		payload.AssetVersion = "assets-unchanged"
+		payload.BuildID = buildID
+
+		return BuildManifest(&payload, manifestTestNext("16"), manifestTestReact("19"), nil, time.Unix(0, 0))
+	}
+
+	before, after := render("build-before"), render("build-after")
+	if before.AssetVersion != after.AssetVersion {
+		t.Fatalf("fixture: asset versions differ (%q, %q)", before.AssetVersion, after.AssetVersion)
+	}
+
+	if before.CacheVersion == after.CacheVersion {
+		t.Errorf("CacheVersion %q is shared by two builds of different server code", before.CacheVersion)
+	}
+
+	// Nested under the asset version, so pruning a release's
+	// _nextdeploy/cache/<assetVersion>/ prefix still removes its cache.
+	for _, m := range []Manifest{before, after} {
+		if !strings.HasPrefix(m.CacheVersion, m.AssetVersion+"/") {
+			t.Errorf("CacheVersion %q is not under AssetVersion %q", m.CacheVersion, m.AssetVersion)
+		}
+	}
+
+	if again := render("build-before"); again.CacheVersion != before.CacheVersion {
+		t.Errorf("CacheVersion not deterministic: %q vs %q", again.CacheVersion, before.CacheVersion)
+	}
+}
+
+func TestCacheVersionForBuild(t *testing.T) {
+	if got := CacheVersionForBuild("v1", ""); got != "v1" {
+		t.Errorf("no BUILD_ID: got %q, want the asset version", got)
+	}
+
+	if got := CacheVersionForBuild("", ""); got != "" {
+		t.Errorf("nothing known: got %q, want empty", got)
+	}
+
+	if got := CacheVersionForBuild("", "b"); len(got) != cacheVersionBuildHashLen || strings.Contains(got, "/") {
+		t.Errorf("BUILD_ID only: got %q", got)
+	}
+}
+
+// serverActions is carried only when set: the runtime then applies Next's
+// defaults (1 MB, same-host origins only).
+func TestConvertServerActionsConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, config := range []*ServerActionsConfig{nil, {BodySizeLimit: 0, AllowedOrigins: nil}, {BodySizeLimit: -1, AllowedOrigins: []string{}}} {
+		if got := convertServerActionsConfig(config); got != nil {
+			t.Errorf("%+v: want nil, got %+v", config, got)
+		}
+	}
+
+	origins := []string{"*.example.com"}
+
+	got := convertServerActionsConfig(&ServerActionsConfig{BodySizeLimit: 0, AllowedOrigins: origins})
+	want := &ManifestServerActions{BodySizeLimit: 0, AllowedOrigins: []string{"*.example.com"}}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+
+	origins[0] = "changed"
+
+	if got.AllowedOrigins[0] != "*.example.com" {
+		t.Error("the manifest must not alias the payload's slice")
+	}
+
+	limited := convertServerActionsConfig(&ServerActionsConfig{BodySizeLimit: 3 << 20, AllowedOrigins: nil})
+	if limited == nil || limited.BodySizeLimit != 3<<20 || limited.AllowedOrigins != nil {
+		t.Errorf("body limit alone: %+v", limited)
 	}
 }

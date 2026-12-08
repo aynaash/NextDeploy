@@ -24,6 +24,9 @@ func TestParseNextVersion(t *testing.T) {
 		{"caret", "^15.0.1", 15, 0, 1, nil},
 		{"tilde", "~13.4.19", 13, 4, 19, nil},
 		{"range", ">= 14.1.0", 14, 1, 0, nil},
+		{"bounded range", ">=15.2.0 <17", 15, 2, 0, nil},
+		{"alternatives", "15.5.0 || 16.1.0", 15, 5, 0, nil},
+		{"v prefix", "v16.4.6", 16, 4, 6, nil},
 		{"canary", "15.0.0-canary.42", 15, 0, 0, nil},
 		{"rc", "14.0.0-rc.1", 14, 0, 0, nil},
 		{"build metadata", "14.2.5+sha.1", 14, 2, 5, nil},
@@ -183,6 +186,48 @@ func TestDetectVersions_NodeModulesNextPackage(t *testing.T) {
 
 	if nextVersion.RuntimeVariant() != "v15" {
 		t.Errorf("runtime variant: got %q, want v15", nextVersion.RuntimeVariant())
+	}
+}
+
+// The app's package.json declares a range; the build ran the installed
+// version, and the runtime picks Next's defaults and wire formats by it.
+func TestDetectVersions_InstalledVersionBeatsDeclaredRange(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "package.json"), `{"dependencies": {"next": "^16.0.10", "react": "^19.2.0"}}`)
+	writeFile(t, filepath.Join(dir, "node_modules", "next", "package.json"), `{"name": "next", "version": "16.4.6"}`)
+	writeFile(t, filepath.Join(dir, "node_modules", "react", "package.json"), `{"name": "react", "version": "19.2.9"}`)
+
+	nextVersion, reactVersion, err := DetectVersions(dir)
+	if err != nil {
+		t.Fatalf("DetectVersions: %v", err)
+	}
+
+	if nextVersion.Raw != "16.4.6" || nextVersion.Minor != 4 {
+		t.Errorf("next = %+v, want the installed 16.4.6", nextVersion)
+	}
+
+	if reactVersion.Raw != "19.2.9" {
+		t.Errorf("react = %+v, want the installed 19.2.9", reactVersion)
+	}
+}
+
+// <project>/.next/standalone has only the app's package.json; the installed
+// next is hoisted to the project's (or a monorepo root's) node_modules.
+func TestDetectVersions_HoistedInstalledVersion(t *testing.T) {
+	root := t.TempDir()
+	standalone := filepath.Join(root, "apps", "web", ".next", "standalone")
+	writeFile(t, filepath.Join(standalone, "package.json"), `{"dependencies": {"next": "^15.3.0"}}`)
+	writeFile(t, filepath.Join(root, "node_modules", "next", "package.json"), `{"name": "next", "version": "15.5.9"}`)
+	// A package.json named something else under node_modules/next is not it.
+	writeFile(t, filepath.Join(root, "apps", "node_modules", "next", "package.json"), `{"name": "not-next", "version": "1.0.0"}`)
+
+	nextVersion, _, err := DetectVersions(standalone)
+	if err != nil {
+		t.Fatalf("DetectVersions: %v", err)
+	}
+
+	if nextVersion.Raw != "15.5.9" {
+		t.Errorf("next = %+v, want the hoisted 15.5.9", nextVersion)
 	}
 }
 

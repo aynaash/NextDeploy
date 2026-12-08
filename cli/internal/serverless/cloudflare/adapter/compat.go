@@ -23,6 +23,10 @@ import (
 // errEmptyBundle reports a worker.mjs with no bytes.
 var errEmptyBundle = errors.New("is empty (0 bytes)")
 
+// errLegacyEdgeMiddleware stops a legacy-engine build whose middleware.ts was
+// compiled for the Edge runtime.
+var errLegacyEdgeMiddleware = errors.New("middleware cannot run on NextDeploy's legacy Cloudflare engine")
+
 // Cloudflare Worker compressed script size thresholds (gzipped).
 const (
 	cfWorkerFreeGzipLimitBytes = 3 * 1024 * 1024  // 3 MiB free-tier limit.
@@ -311,28 +315,32 @@ func evaluateFeatureCapabilities(
 		isrNote = "Backed by R2 CacheHandler + KV tag index"
 	}
 
-	// The legacy engine (webpack builds) doesn't load middleware/proxy and
-	// ignores i18n routing; it is maintenance-only, so report that honestly
-	// instead of claiming support.
-	routingStatus := CapabilitySupported
+	// The legacy engine (webpack builds) runs a Node.js-runtime middleware.ts
+	// and proxy.ts through Next's own compiled adapter; an Edge-runtime
+	// middleware.ts fails the build there (legacyEdgeMiddlewareError). It
+	// ignores i18n locale routing. It is maintenance-only, so report exactly
+	// that instead of claiming full support.
+	middlewareStatus, proxyStatus, i18nStatus := CapabilitySupported, CapabilitySupported, CapabilitySupported
 	middlewareNote, proxyNote, i18nNote := "Edge Middleware", "Next.js Proxy", "Locale routing"
 
 	if !isNextServer {
-		routingStatus = CapabilityUnsupported
-		middlewareNote = "Not run by the legacy (webpack) engine. " + upgradeHint
-		proxyNote = "Not run by the legacy (webpack) engine. " + upgradeHint
-		i18nNote = "Locale routing is ignored by the legacy (webpack) engine. " + upgradeHint
+		middlewareStatus, i18nStatus = CapabilityConditional, CapabilityUnsupported
+		middlewareNote = "Node.js-runtime middleware runs on the legacy (webpack) engine; " +
+			"Edge-runtime middleware is refused at build. " + upgradeHint
+		proxyNote = "Next.js Proxy (Node.js runtime) runs on the legacy (webpack) engine."
+		i18nNote = "Locale routing is ignored by the legacy (webpack) engine; middleware rewrites are " +
+			"routed without their locale prefix. " + upgradeHint
 	}
 
 	return []FeatureCapability{
 		capabilityEntry("rsc", features.RSC, CapabilitySupported, "React Server Components"),
 		capabilityEntry("serverActions", features.ServerActions, CapabilitySupported, "Server Actions"),
-		capabilityEntry("middleware", features.Middleware, routingStatus, middlewareNote),
-		capabilityEntry("proxy", features.Proxy, routingStatus, proxyNote),
+		capabilityEntry("middleware", features.Middleware, middlewareStatus, middlewareNote),
+		capabilityEntry("proxy", features.Proxy, proxyStatus, proxyNote),
 		capabilityEntry("isr", features.ISR, CapabilityConditional, isrNote),
 		capabilityEntry("imageOptimization", features.ImageOptimize, CapabilityConditional,
 			"Served via /_next/image edge handler (R2 / CF Images)"),
-		capabilityEntry("i18n", features.I18n, routingStatus, i18nNote),
+		capabilityEntry("i18n", features.I18n, i18nStatus, i18nNote),
 		capabilityEntry("ppr", features.PPR, pprStatus, pprNote),
 		capabilityEntry("after", features.After, CapabilitySupported, "Runs via ctx.waitUntil"),
 	}
@@ -504,8 +512,10 @@ func buildCompatibilityReport(
 		StubbedAppModules:       snap.stubApp,
 		StubbedFrameworkModules: snap.stubFw,
 		TrimmedPackages:         snap.trimmed,
-		Warnings: compatWarnings(bundle.ResolvedEngine, requestedEngine(cfg), features,
-			configuredDate, minDate, metrics.output.gzipBytes, snap.stubApp),
+		// VULNERABLE banners first: they are the ones an operator must act on.
+		Warnings: append(append([]string(nil), bundle.SecurityWarnings...),
+			compatWarnings(bundle.ResolvedEngine, requestedEngine(cfg), features,
+				configuredDate, minDate, metrics.output.gzipBytes, snap.stubApp)...),
 	}
 }
 
@@ -549,14 +559,15 @@ func requestedEngine(cfg *config.NextDeployConfig) string {
 // Cloudflare support targets the latest Next.js: Turbopack builds run on the
 // nextserver engine (Next.js's own server). Webpack builds fall back to the
 // legacy engine, a hand-written runtime that is maintenance-only and lacks
-// middleware, Pages Router, next.config redirects/rewrites/headers and i18n.
+// Edge-runtime middleware, Pages Router, next.config redirects/rewrites/headers
+// and i18n.
 // Returns "" when the build is on nextserver.
 func legacyEngineNotice(resolved nextcompile.Engine, requested string, features nextcompile.ManifestFeatures) string {
 	if resolved != nextcompile.EngineLegacy {
 		return ""
 	}
 
-	impact := "Pages Router, middleware and next.config redirects/rewrites/headers are not supported there."
+	impact := "Pages Router, Edge-runtime middleware and next.config redirects/rewrites/headers are not supported there."
 	if affected := legacyAffectedFeatures(features); len(affected) > 0 {
 		impact = "In this app: " + strings.Join(affected, "; ") +
 			". Pages Router and next.config redirects/rewrites/headers are not supported either."
@@ -571,15 +582,35 @@ func legacyEngineNotice(resolved nextcompile.Engine, requested string, features 
 		"which is maintenance-only. " + impact + " " + upgradeHint
 }
 
-// legacyAffectedFeatures lists the app features the legacy engine drops.
+// legacyEdgeMiddlewareError fails a legacy-engine build that has Edge-runtime
+// middleware. webpack compiles it to a middleware.js that only registers
+// itself on self._ENTRIES for Next's edge sandbox and exports nothing the
+// legacy runtime can call: deployed, every request it matches would be a 500
+// (the runtime refuses rather than skip the app's auth checks). Nil for
+// nextserver builds and for builds without Edge middleware.
+func legacyEdgeMiddlewareError(
+	resolved nextcompile.Engine, requested string, features nextcompile.ManifestFeatures, standaloneDir, distDir string,
+) error {
+	if resolved != nextcompile.EngineLegacy || !nextcompile.HasEdgeMiddleware(standaloneDir, distDir) {
+		return nil
+	}
+
+	features.Middleware = true
+
+	return fmt.Errorf(
+		"%w: its Edge-runtime middleware.js registers itself on self._ENTRIES and exports nothing the legacy "+
+			"runtime can call, so every request it matches would fail. %s",
+		errLegacyEdgeMiddleware, legacyEngineNotice(resolved, requested, features))
+}
+
+// legacyAffectedFeatures lists the app features the legacy engine limits or
+// drops. Node.js-runtime middleware and proxy.ts run there (an Edge-runtime
+// middleware.ts fails the build: legacyEdgeMiddlewareError), so neither is
+// listed as not running.
 func legacyAffectedFeatures(features nextcompile.ManifestFeatures) []string {
 	var affected []string
 	if features.Middleware {
-		affected = append(affected, "middleware will not run")
-	}
-
-	if features.Proxy {
-		affected = append(affected, "proxy.ts will not run")
+		affected = append(affected, "middleware runs only on the Node.js runtime (Edge-runtime middleware is refused)")
 	}
 
 	if features.I18n {

@@ -229,11 +229,12 @@ func TestRenderDispatchTable_ActionLoadersDefaultDistDirAndDedupe(t *testing.T) 
 	actions := &ActionManifest{
 		SchemaVersion: "1",
 		Actions: map[string]Action{
-			"a1": {ID: "a1", Module: "app/z/page", Export: "x", Runtime: ActionRuntimeNode},
-			"a2": {ID: "a2", Module: "app/b/page", Export: "y", Runtime: ActionRuntimeNode},
-			"a3": {ID: "a3", Module: "app/z/page", Export: "w", Runtime: ActionRuntimeEdge},
-			"a4": {ID: "a4", Module: "", Export: "v", Runtime: ActionRuntimeNode},
+			"a1": {ID: "a1", Module: "app/z/page", Export: "x", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+			"a2": {ID: "a2", Module: "app/b/page", Export: "y", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+			"a3": {ID: "a3", Module: "app/z/page", Export: "w", NumericExport: false, Async: false, Runtime: ActionRuntimeEdge},
+			"a4": {ID: "a4", Module: "", Export: "v", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
 		},
+		EncryptionKey: "",
 	}
 	src := renderDispatchTable(nil, actions, "../", "")
 
@@ -254,11 +255,12 @@ func TestUniqueActionModules(t *testing.T) {
 	actions := &ActionManifest{
 		SchemaVersion: "1",
 		Actions: map[string]Action{
-			"1": {ID: "1", Module: "m", Export: "a", Runtime: ActionRuntimeNode},
-			"2": {ID: "2", Module: "m", Export: "b", Runtime: ActionRuntimeNode},
-			"3": {ID: "3", Module: "", Export: "c", Runtime: ActionRuntimeNode},
-			"4": {ID: "4", Module: "n", Export: "d", Runtime: ActionRuntimeNode},
+			"1": {ID: "1", Module: "m", Export: "a", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+			"2": {ID: "2", Module: "m", Export: "b", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+			"3": {ID: "3", Module: "", Export: "c", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+			"4": {ID: "4", Module: "n", Export: "d", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
 		},
+		EncryptionKey: "",
 	}
 
 	got := uniqueActionModules(actions)

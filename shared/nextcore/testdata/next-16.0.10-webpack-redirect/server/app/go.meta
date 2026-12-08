@@ -1,0 +1,17 @@
+{
+  "status": 307,
+  "headers": {
+    "location": "/",
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/go/layout,_N_T_/go/page,_N_T_/go"
+  },
+  "segmentPaths": [
+    "/_tree",
+    "/_full",
+    "/go/__PAGE__",
+    "/go",
+    "/_index",
+    "/_head"
+  ]
+}

@@ -104,7 +104,8 @@ func imageTestConfig(mutate func(cfg *nextcore.ImageConfig)) *nextcore.ImageConf
 	return cfg
 }
 
-// imageTestPattern spells out every field of a remote pattern.
+// imageTestPattern spells out every field of a remote pattern. A non-empty
+// port is a configured one; imagePinnedToDefaultPort builds `port: ""`.
 func imageTestPattern(
 	hostname, protocol, port, pathname, search string, searchConfigured bool,
 ) nextcore.ImageRemotePattern {
@@ -112,6 +113,7 @@ func imageTestPattern(
 		Protocol:         protocol,
 		Hostname:         hostname,
 		Port:             port,
+		PortConfigured:   port != "",
 		Pathname:         pathname,
 		Search:           search,
 		SearchConfigured: searchConfigured,
@@ -620,6 +622,14 @@ func TestLoadRemoteImageSource(t *testing.T) {
 	}
 }
 
+// imagePinnedToDefaultPort is a pattern declared with `port: ""`.
+func imagePinnedToDefaultPort(hostname string) nextcore.ImageRemotePattern {
+	pattern := imageTestPattern(hostname, "", "", "", "", false)
+	pattern.PortConfigured = true
+
+	return pattern
+}
+
 func TestRemotePatternMatches(t *testing.T) {
 	target, err := url.Parse("https://img.example.com:8443/assets/a.png?v=1")
 	if err != nil {
@@ -653,6 +663,13 @@ func TestRemotePatternMatches(t *testing.T) {
 			want:    false,
 		},
 		{
+			// next.config `port: ""` allows the default port only; the
+			// matcher read "" as "any port" (bug: :8443 got through).
+			name:    "port pinned to the default",
+			pattern: imagePinnedToDefaultPort("img.example.com"),
+			want:    false,
+		},
+		{
 			name:    "path mismatch",
 			pattern: imageTestPattern("img.example.com", "", "", "/other/**", "", false),
 			want:    false,
@@ -675,6 +692,25 @@ func TestRemotePatternMatches(t *testing.T) {
 				t.Errorf("got %v, want %v", got, testCase.want)
 			}
 		})
+	}
+
+	// The default port spelled out is still the default port.
+	pinned := imagePinnedToDefaultPort("img.example.com")
+
+	for raw, want := range map[string]bool{
+		"https://img.example.com/a.png":     true,
+		"https://img.example.com:443/a.png": true,
+		"http://img.example.com:80/a.png":   true,
+		"https://img.example.com:80/a.png":  false,
+	} {
+		u, parseErr := url.Parse(raw)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+
+		if got := remotePatternMatches(&pinned, u); got != want {
+			t.Errorf("port \"\" vs %s: got %v, want %v", raw, got, want)
+		}
 	}
 
 	handler := new(SidecarHandler)

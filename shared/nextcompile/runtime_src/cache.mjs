@@ -18,9 +18,36 @@
 //   source of truth, and every one of them has a size bound.
 //
 //   Tier 2 (when env.NEXTCOMPILE_CACHE KV binding is present): writes a
-//   stale timestamp under kv:"rev:<path>" / "revTag:<tag>" so other Worker
-//   instances on the same deployment see the invalidation. The dispatcher
-//   consults isStale() before serving a cached SSG/ISR asset.
+//   marker under kv:"rev:<path>" / "revTag:<tag>" so other Worker instances
+//   on the same deployment see the invalidation. A revalidation covering
+//   more than MAX_PATH_MARKER_WRITES pages (revalidatePath("/", "layout"),
+//   a tag on thousands of pages) writes one sweep marker, kv:"rev:*",
+//   instead: a Worker invocation has 50 subrequests on the free plan. The
+//   dispatcher consults readStaleness() before serving a cached SSG/ISR
+//   asset.
+//
+// Marker lifecycle:
+//
+//   - Only paths with pre-rendered HTML (the manifest's routes.ssg and
+//     routes.isr) get a path marker: nothing else is ever served from R2,
+//     so a marker for any other path is a wasted KV write. A tag reaches
+//     pages only through its fan-out to the manifest's paths for it, so
+//     staleness is always a per-path question. "revTag:" markers remain for
+//     unstable_cache, whose tags are not in the manifest.
+//   - A marker's value is a token, "<epoch ms>:<uuid>". The write-back
+//     deletes the exact token it saw before rendering, never a newer one
+//     (see clearStale).
+//   - KV markers live MARKER_TTL_SECONDS (30 days), so KV doesn't keep a
+//     key for every path ever revalidated. A marker is removed earlier by
+//     the write-back of a fresh render. A page that gets no cacheable GET
+//     for 30 days after a revalidation is served its last-written HTML
+//     again; an ISR page with an interval is still re-rendered on that
+//     schedule. unstable_cache entries are capped at the same age, so no
+//     entry outlives the tag marker that invalidated it.
+//   - When the fresh render cannot be written back (a HEAD, a response
+//     that sets cookies, not 200, not HTML, no ASSETS), the marker stays:
+//     clearing it would serve the old R2 HTML again. Such a page renders on
+//     every request until a cacheable GET writes it back.
 //
 // Both tiers are best-effort. True global cache invalidation requires the
 // ISR revalidator (Queue + consumer worker + R2 rewrite) which is a
@@ -42,26 +69,71 @@ import { getContext } from "./context.mjs";
 
 // ── Tier 1: in-memory maps ───────────────────────────────────────────────────
 
-// Time-boxed stale markers: path/tag → epoch-ms when it was revalidated. A
-// route marker counts for STALE_WINDOW_MS and then self-clears. Without the
-// window a single revalidatePath() poisoned the route for the entire lifetime
-// of the warm isolate, turning stale-while-revalidate into a permanent miss.
-const STALE_WINDOW_MS = 60 * 1000;
-// Each map holds at most this many keys; the oldest is dropped first. Paths
-// and tags can come from user input (revalidatePath(`/post/${id}`)), so an
-// unbounded map is an isolate-wide memory leak shared by every user.
+// Each map holds at most this many keys; the oldest is dropped first. Tags
+// can come from user input (revalidateTag(`post-${id}`)), so an unbounded
+// map is an isolate-wide memory leak shared by every user. Path markers are
+// limited to the manifest's pre-rendered paths, so their bound grows to fit
+// the manifest and no path marker is ever evicted.
 const MAX_MARKERS = 10_000;
+// How long a KV revalidation marker lives (see the header).
+export const MARKER_TTL_SECONDS = 30 * 24 * 60 * 60;
+const MARKER_TTL_MS = MARKER_TTL_SECONDS * 1000;
+// The most per-path KV markers one revalidatePath / revalidateTag writes. A
+// Worker invocation may make 50 subrequests on the free plan (1000 paid),
+// counting the request's own KV and R2 reads, so revalidatePath("/",
+// "layout") over thousands of pages cannot write a marker per page. Past this
+// many, one sweep marker (SWEEP_KEY) is written instead.
+export const MAX_PATH_MARKER_WRITES = 20;
+// The sweep marker: every page whose HTML was written before its time is
+// stale. A re-render then records "cleared:<renderStartedAt>" under the
+// page's rev:<path>, so only pages not yet re-rendered stay stale.
+const SWEEP_KEY = "rev:*";
+const CLEARED_PREFIX = "cleared:";
 // unstable_cache entries kept per isolate (least recently used dropped first).
 const MAX_MEMO_ENTRIES = 1_000;
-// How long KV keeps a revalidation marker.
-const KV_MARKER_TTL_S = 24 * 60 * 60;
 
-/** @type {Map<string, number>} path → revalidatedAt */
+/**
+ * path → when revalidatePath (or a tag fan-out) marked it. A marker stays
+ * until clearStale records a re-render that started after it.
+ * @type {Map<string, number>}
+ */
 const staleRoutes = new Map();
-/** @type {Map<string, number>} tag → revalidatedAt */
-const staleTags = new Map();
 /** @type {Map<string, number>} path → when this isolate last re-rendered it */
 const clearedRoutes = new Map();
+/**
+ * tag → when revalidateTag last ran for it on this isolate. It applies to
+ * an unstable_cache entry stored before it for as long as the entry lives;
+ * pages see a tag only through the fan-out to their path markers.
+ * @type {Map<string, number>}
+ */
+const tagRevalidatedAt = new Map();
+// The newest revalidation time among tags dropped from tagRevalidatedAt by
+// its bound. An unstable_cache entry with tags stored at or before it can no
+// longer prove its tags are fresh, so it is a miss (recomputed, never stale
+// data). Pages never consult it.
+let evictedTagFloor = 0;
+// The same floor for path markers dropped from staleRoutes: a path last
+// re-rendered at or before it might be one of them. It only rises without a
+// manifest index (no known pre-rendered paths); with one, the bound fits
+// every path, so a page that was never revalidated never counts as stale.
+let evictedRouteFloor = 0;
+
+/**
+ * Record a revalidateTag in tagRevalidatedAt, raising evictedTagFloor for
+ * any tag the bound pushes out.
+ * @param {string} tag
+ * @param {number} at
+ */
+function recordTagRevalidation(tag, at) {
+  tagRevalidatedAt.delete(tag);
+  tagRevalidatedAt.set(tag, at);
+  while (tagRevalidatedAt.size > MAX_MARKERS) {
+    const oldest = tagRevalidatedAt.entries().next();
+    if (oldest.done) break;
+    evictedTagFloor = Math.max(evictedTagFloor, oldest.value[1]);
+    tagRevalidatedAt.delete(oldest.value[0]);
+  }
+}
 
 /**
  * setBounded inserts key as the newest entry and drops the oldest entry once
@@ -83,44 +155,42 @@ function setBounded(map, key, value, max) {
 }
 
 /**
- * markStale records a revalidation marker.
- * @param {Map<string, number>} map
- * @param {string} key
+ * markRouteStale records a path revalidation, raising evictedRouteFloor for
+ * any marker the bound pushes out.
+ * @param {string} path
  */
-function markStale(map, key) {
-  setBounded(map, key, Date.now(), MAX_MARKERS);
-}
-
-/**
- * activeMarker returns when key was marked stale if that is still inside the
- * window, clearing it once the window has passed so the marker self-heals.
- * @param {Map<string, number>} map
- * @param {string} key
- * @param {number} nowMs
- * @returns {number | undefined}
- */
-function activeMarker(map, key, nowMs) {
-  const at = map.get(key);
-  if (at === undefined) return undefined;
-  if (nowMs - at > STALE_WINDOW_MS) {
-    map.delete(key);
-    return undefined;
+function markRouteStale(path) {
+  staleRoutes.delete(path);
+  staleRoutes.set(path, Date.now());
+  const bound = Math.max(MAX_MARKERS, prerendered?.size ?? 0);
+  while (staleRoutes.size > bound) {
+    const oldest = staleRoutes.entries().next();
+    if (oldest.done) break;
+    evictedRouteFloor = Math.max(evictedRouteFloor, oldest.value[1]);
+    staleRoutes.delete(oldest.value[0]);
   }
-  return at;
 }
 
 // tagIndex is populated from the manifest (called from dispatcher.mjs) so
 // revalidateTag can expand to its affected routes. Bounded by the manifest.
 /** @type {Record<string, unknown>} */
 let tagIndex = {};
+/**
+ * The paths with pre-rendered HTML (manifest routes.ssg + routes.isr), or
+ * null before the manifest is known, when every path is accepted.
+ * @type {Set<string> | null}
+ */
+let prerendered = null;
 
 /**
- * Called once at worker init with the manifest.isr map so tag-based
- * invalidation can fan out to the right paths.
+ * Called at worker init with the manifest's isr map (tag fan-out) and its
+ * routes (which paths have pre-rendered HTML).
  * @param {{ tags?: Record<string, unknown> } | null | undefined} manifestISR
+ * @param {{ ssg?: Record<string, unknown>, isr?: Record<string, unknown> } | null} [routes]
  */
-export function initCacheIndex(manifestISR) {
+export function initCacheIndex(manifestISR, routes) {
   tagIndex = manifestISR?.tags ?? {};
+  prerendered = routes ? new Set([...Object.keys(routes.ssg ?? {}), ...Object.keys(routes.isr ?? {})]) : null;
 }
 
 /**
@@ -131,25 +201,102 @@ export function initCacheIndex(manifestISR) {
 function pathsForTag(tag) {
   const paths = Object.hasOwn(tagIndex, tag) ? tagIndex[tag] : undefined;
   if (!Array.isArray(paths)) return [];
-  return paths.filter((p) => typeof p === "string");
+  /** @type {unknown[]} */
+  const listed = paths;
+  return listed.filter((p) => typeof p === "string").filter((p) => prerendered === null || prerendered.has(p));
+}
+
+/**
+ * The pre-rendered paths a revalidatePath(path, type) covers, as Next
+ * defines it: no type is that exact path; "page" is every path the route
+ * pattern renders ("/blog/[slug]" covers /blog/a and /blog/b); "layout" is
+ * every path under it ("/blog" covers /blog and /blog/a/b; "/" covers all).
+ * Route groups "(name)" and slots "@name" are not URL segments. Without a
+ * manifest index the exact path is returned as given.
+ * @param {string} path
+ * @param {"layout" | "page" | undefined} type
+ * @returns {string[]}
+ */
+function pathsForRevalidation(path, type) {
+  const exact = normalizePath(path);
+  if (prerendered === null) return [exact];
+  if (type !== "page" && type !== "layout") return prerendered.has(exact) ? [exact] : [];
+  const pattern = urlSegments(path);
+  return [...prerendered].filter((p) => segmentsMatch(pattern, urlSegments(p), type === "layout"));
+}
+
+/**
+ * @param {string} path
+ * @returns {string}
+ */
+function normalizePath(path) {
+  const withSlash = path.startsWith("/") ? path : `/${path}`;
+  return withSlash.length > 1 ? withSlash.replace(/\/+$/, "") || "/" : withSlash;
+}
+
+/**
+ * A path's URL segments, without route groups and parallel-route slots.
+ * @param {string} path
+ * @returns {string[]}
+ */
+function urlSegments(path) {
+  return path.split("/").filter((s) => s !== "" && !/^\(.*\)$/.test(s) && !s.startsWith("@"));
+}
+
+/**
+ * Whether a concrete path's segments fit a route pattern: [x] is one
+ * segment, [...x] one or more, [[...x]] zero or more. With prefix, the
+ * pattern may also end before the path does (a layout covers its subtree).
+ * @param {string[]} pattern
+ * @param {string[]} segs
+ * @param {boolean} prefix
+ * @returns {boolean}
+ */
+function segmentsMatch(pattern, segs, prefix) {
+  const [head, ...rest] = pattern;
+  if (head === undefined) return prefix || segs.length === 0;
+  if (/^\[\[\.\.\..+\]\]$/.test(head)) return true;
+  if (/^\[\.\.\..+\]$/.test(head)) return segs.length > 0;
+  if (segs.length === 0) return false;
+  const [seg, ...more] = segs;
+  if (/^\[.+\]$/.test(head) || head === seg) return segmentsMatch(rest, more, prefix);
+  return false;
 }
 
 // ── Public API matching next/cache ───────────────────────────────────────────
 
 /**
- * revalidatePath marks the given path as stale in the local cache and (if
- * KV binding is available) writes a global stale marker. Next's second
- * argument ("page" | "layout") may be passed and is not acted on: only the
- * exact path is marked.
+ * revalidatePath marks the pre-rendered paths it covers as stale in the
+ * local cache and (if KV binding is available) writes a global marker for
+ * each. With type "page" or "layout", path is a route pattern or a layout
+ * prefix (see pathsForRevalidation).
  * @param {string} path
+ * @param {"layout" | "page"} [type]
  * @returns {Promise<void>}
  */
-export async function revalidatePath(path) {
+export async function revalidatePath(path, type) {
   if (!path) return;
-  markStale(staleRoutes, path);
   const ctx = safeContext();
   ctx?.revalidatedPaths.push(path);
-  await persistToKV(ctx, `rev:${path}`);
+  const paths = pathsForRevalidation(path, type);
+  for (const p of paths) markRouteStale(p);
+  await persistPathMarkers(ctx, paths);
+}
+
+/**
+ * Write a KV marker per path, or one sweep marker when there are more paths
+ * than one invocation can afford subrequests for. The sweep is coarser (it
+ * also re-renders pages outside the scope once) but never misses a page.
+ * @param {RequestContext | null} ctx
+ * @param {string[]} paths
+ * @returns {Promise<void>}
+ */
+async function persistPathMarkers(ctx, paths) {
+  if (paths.length > MAX_PATH_MARKER_WRITES) {
+    await persistToKV(ctx, SWEEP_KEY);
+    return;
+  }
+  await Promise.all(paths.map((p) => persistToKV(ctx, `rev:${p}`)));
 }
 
 /**
@@ -160,86 +307,122 @@ export async function revalidatePath(path) {
  */
 export async function revalidateTag(tag) {
   if (!tag) return;
-  markStale(staleTags, tag);
+  recordTagRevalidation(tag, Date.now());
   const ctx = safeContext();
   ctx?.revalidatedTags.push(tag);
   await persistToKV(ctx, `revTag:${tag}`);
-  for (const path of pathsForTag(tag)) {
-    markStale(staleRoutes, path);
+  const paths = pathsForTag(tag);
+  for (const path of paths) {
+    markRouteStale(path);
     ctx?.revalidatedPaths.push(path);
-    await persistToKV(ctx, `rev:${path}`);
   }
+  await persistPathMarkers(ctx, paths);
 }
 
 /**
- * Parse a KV marker value (an epoch-ms string). A marker that exists but is
- * not a number is treated as "just now", so it still counts as stale.
+ * Parse a KV marker value: "<epoch ms>:<uuid>", or a bare epoch-ms string
+ * from older deployments. A marker that exists but carries no time is
+ * treated as "just now", so it still counts as stale.
  * @param {unknown} value
  * @returns {number} 0 when there is no marker
  */
 function markerTime(value) {
   if (value === null || value === undefined) return 0;
-  const n = Number(value);
+  const n = typeof value === "string" || typeof value === "number" ? Number.parseInt(String(value), 10) : Number.NaN;
   return Number.isFinite(n) && n > 0 ? n : Number.MAX_SAFE_INTEGER;
 }
 
 /**
- * isStale is consulted by the dispatcher before returning a cached SSG/ISR
- * asset. Checks both tiers so a revalidation from any worker instance is
- * visible to any other instance (within KV consistency). A tag marker only
- * counts until the path has been re-rendered after it: the tag marker itself
- * stays (other paths share the tag), the per-path "cleared" time moves on.
- * @param {string} path
- * @param {string[] | undefined} tags
- * @param {WorkerEnv | undefined} env
- * @returns {Promise<boolean>}
+ * What the cached page's markers said when it was checked.
+ * @typedef {object} Staleness
+ * @property {boolean} stale
+ * @property {string | null} token  the KV marker seen, for clearStale
+ * @property {boolean} [swept]  a KV sweep marker newer than the page made it
+ *   stale: clearStale records the re-render instead of deleting
  */
-export async function isStale(path, tags, env) {
-  const now = Date.now();
-  const tagList = Array.isArray(tags) ? tags : [];
-  if (activeMarker(staleRoutes, path, now) !== undefined) return true;
-  const clearedHere = clearedRoutes.get(path) ?? 0;
-  for (const t of tagList) {
-    const at = activeMarker(staleTags, t, now);
-    if (at !== undefined && at > clearedHere) return true;
-  }
 
+/**
+ * readStaleness is consulted by the dispatcher before returning a cached
+ * SSG/ISR page. It checks this isolate's marker, then the KV markers another
+ * isolate may have written: the page's own rev:<path>, and the sweep marker
+ * a large revalidation writes instead of one per page. The sweep applies
+ * when it is newer than both the deploy (deployedAt, epoch ms; 0 when
+ * unknown) and the page's last recorded re-render. A KV read error is
+ * logged and the page counts as fresh: the cached HTML is served rather
+ * than failing the request.
+ * @param {string} path
+ * @param {WorkerEnv | undefined} env
+ * @param {number} [deployedAt]
+ * @returns {Promise<Staleness>}
+ */
+export async function readStaleness(path, env, deployedAt = 0) {
+  let stale = staleRoutes.has(path);
+  if (!stale && evictedRouteFloor > 0) stale = evictedRouteFloor >= (clearedRoutes.get(path) ?? 0);
   const kv = cacheKV(env);
-  if (!kv) return false;
-  if (await kv.get(`rev:${path}`)) return true;
-  /** @type {number | undefined} */
-  let cleared;
-  for (const t of tagList) {
-    const tagAt = markerTime(await kv.get(`revTag:${t}`));
-    if (tagAt === 0) continue;
-    cleared ??= Math.max(clearedHere, markerTime(await kv.get(`clr:${path}`)));
-    if (tagAt > cleared) return true;
+  if (!kv) return { stale, token: null };
+  try {
+    const [value, sweep] = await Promise.all([kv.get(`rev:${path}`), kv.get(SWEEP_KEY)]);
+    const token = typeof value === "string" && value !== "" ? value : null;
+    if (token !== null && !token.startsWith(CLEARED_PREFIX)) return { stale: true, token };
+    const clearedAt = token === null ? 0 : markerTime(token.slice(CLEARED_PREFIX.length));
+    const sweptAt = typeof sweep === "string" && sweep !== "" ? markerTime(sweep) : 0;
+    if (sweptAt > Math.max(clearedAt, deployedAt)) return { stale: true, token, swept: true };
+    return { stale, token: null };
+  } catch (err) {
+    console.error("[nextcompile cache] reading the KV revalidation marker failed; serving the cached page", path, err);
+    return { stale, token: null };
   }
-  return false;
 }
 
 /**
- * clearStale records that an ISR route has been re-rendered and written back
- * to R2, so the markers that made it stale stop applying to it.
+ * Whether the cached page for path is stale (see readStaleness).
  * @param {string} path
- * @param {string[] | undefined} tags
  * @param {WorkerEnv | undefined} env
+ * @param {number} [deployedAt]
+ * @returns {Promise<boolean>}
+ */
+export async function isStale(path, env, deployedAt = 0) {
+  return (await readStaleness(path, env, deployedAt)).stale;
+}
+
+/**
+ * clearStale records that a page was re-rendered and written back to R2, so
+ * the markers that made it stale stop applying. Only markers older than
+ * the render are cleared: here, one set at or before renderStartedAt; in
+ * KV, the exact token readStaleness saw before the render. A revalidation
+ * that lands mid-render writes a new token, which stays. When a sweep
+ * marker made the page stale, the sweep is shared by every page and stays;
+ * the page's rev:<path> records "cleared:<renderStartedAt>" instead, so a
+ * sweep written mid-render (newer than that) still applies.
+ *
+ * KV has no compare-and-swap, so a window remains: a revalidation written
+ * between this get and delete, or one not yet visible at this location
+ * (KV propagates within about 60 seconds), can be deleted with the old
+ * token. The page is then served the HTML this render wrote until the next
+ * revalidation.
+ * @param {string} path
+ * @param {WorkerEnv | undefined} env
+ * @param {{ renderStartedAt?: number, token?: string | null, swept?: boolean }} [seen]
  * @returns {Promise<void>}
  */
-export async function clearStale(path, tags, env) {
-  const now = Date.now();
-  staleRoutes.delete(path);
-  setBounded(clearedRoutes, path, now, MAX_MARKERS);
+export async function clearStale(path, env, seen = {}) {
+  const renderStartedAt = seen.renderStartedAt ?? Date.now();
+  const marker = staleRoutes.get(path);
+  if (marker !== undefined && marker <= renderStartedAt) staleRoutes.delete(path);
+  setBounded(clearedRoutes, path, Math.max(clearedRoutes.get(path) ?? 0, renderStartedAt), MAX_MARKERS);
   const kv = cacheKV(env);
-  if (!kv) return;
+  if (!kv || (!seen.token && !seen.swept)) return;
   try {
-    await kv.delete(`rev:${path}`);
-    if (Array.isArray(tags) && tags.length > 0) {
-      await kv.put(`clr:${path}`, String(now), { expirationTtl: KV_MARKER_TTL_S });
+    const current = await kv.get(`rev:${path}`);
+    if (current !== (seen.token ?? null)) return;
+    if (seen.swept) {
+      await kv.put(`rev:${path}`, `${CLEARED_PREFIX}${String(renderStartedAt)}`, { expirationTtl: MARKER_TTL_SECONDS });
+    } else {
+      await kv.delete(`rev:${path}`);
     }
   } catch (err) {
     // Non-fatal: tier 1 has already cleared this isolate.
-    console.warn("[nextcompile cache] clearing KV stale markers failed", path, err);
+    console.warn("[nextcompile cache] clearing the KV revalidation marker failed", path, err);
   }
 }
 
@@ -292,15 +475,21 @@ export function unstable_cache(fn, key, opts) {
   const revalidate = opts?.revalidate;
 
   return async function cached(...args) {
+    const ctx = safeContext();
+    // Like Next, draft mode bypasses the cache both ways: a draft viewer gets
+    // freshly computed (draft) data, and that data is never stored where a
+    // public visitor could be served it.
+    if (ctx?.draft.enabled) return await fn(...args);
     const keyHash = await sha256Hex(`${fixedKey}-${JSON.stringify(args)}`);
+    const kv = cacheKV(ctx?.env);
     const hit = memoCache.get(keyHash);
-    if (hit && isCacheHitUsable(hit.at, revalidate, tags)) {
+    // With KV bound, a revalidateTag on another isolate must also invalidate
+    // this isolate's memory copy; it used to be served until the TTL ran out.
+    if (hit && isCacheHitUsable(hit.at, revalidate, tags) && (await freshAgainstKVTags(hit.at, tags, kv))) {
       setBounded(memoCache, keyHash, hit, MAX_MEMO_ENTRIES);
       return /** @type {R} */ (readEntry(hit));
     }
 
-    const ctx = safeContext();
-    const kv = cacheKV(ctx?.env);
     // Hashed: KV keys are capped at 512 bytes, and the function source plus
     // arguments easily exceed that.
     const kvKey = `uc:${keyHash}`;
@@ -319,8 +508,11 @@ export function unstable_cache(fn, key, opts) {
       }
     }
 
-    const value = await fn(...args);
+    // The entry is as old as the data fn read, so it is stamped with the time
+    // fn started: a revalidateTag that lands while fn runs is then newer than
+    // the entry and invalidates it, instead of hiding behind a later stamp.
     const at = Date.now();
+    const value = await fn(...args);
     let json;
     try {
       json = toJSON(value);
@@ -333,8 +525,9 @@ export function unstable_cache(fn, key, opts) {
     setBounded(memoCache, keyHash, { json, at }, MAX_MEMO_ENTRIES);
 
     if (kv) {
-      // Cloudflare KV enforces a minimum TTL of 60 seconds.
-      const ttl = typeof revalidate === "number" && revalidate >= 60 ? revalidate : 3600;
+      // Cloudflare KV enforces a minimum TTL of 60 seconds. No entry may
+      // outlive the tag markers that would invalidate it (see the header).
+      const ttl = typeof revalidate === "number" && revalidate >= 60 ? Math.min(revalidate, MARKER_TTL_SECONDS) : 3600;
       const stored = json === undefined ? `{"at":${String(at)}}` : `{"value":${json},"at":${String(at)}}`;
       const write = kv.put(kvKey, stored, { expirationTtl: ttl }).catch((/** @type {unknown} */ err) => {
         console.warn("[nextcompile cache] unstable_cache KV write failed", err);
@@ -364,6 +557,24 @@ function isStoredEntry(raw) {
 }
 
 /**
+ * Whether no KV tag marker is newer than an entry stored at `at`. True when
+ * there is no KV or no tags. A KV read error counts as stale (recompute).
+ * @param {number} at
+ * @param {string[]} tags
+ * @param {CacheKV | null} kv
+ * @returns {Promise<boolean>}
+ */
+async function freshAgainstKVTags(at, tags, kv) {
+  if (!kv || tags.length === 0) return true;
+  try {
+    return (await newestTagMarkerInKV(tags, kv)) < at;
+  } catch (err) {
+    console.warn("[nextcompile cache] unstable_cache KV tag check failed", err);
+    return false;
+  }
+}
+
+/**
  * The newest KV revalidation time among tags, or 0.
  * @param {string[]} tags
  * @param {CacheKV} kv
@@ -388,8 +599,11 @@ async function newestTagMarkerInKV(tags, kv) {
  * @returns {boolean}
  */
 function isCacheHitUsable(at, revalidate, tags) {
+  // Older than a KV tag marker lives: a revalidateTag it missed may be gone.
+  if (tags.length > 0 && Date.now() - at >= MARKER_TTL_MS) return false;
+  if (tags.length > 0 && evictedTagFloor >= at) return false;
   for (const t of tags) {
-    const tagAt = staleTags.get(t);
+    const tagAt = tagRevalidatedAt.get(t);
     if (tagAt !== undefined && tagAt >= at) return false;
   }
   if (typeof revalidate !== "number") return true;
@@ -407,7 +621,8 @@ async function persistToKV(ctx, key) {
   const kv = cacheKV(ctx?.env);
   if (!kv) return;
   try {
-    await kv.put(key, String(Date.now()), { expirationTtl: KV_MARKER_TTL_S });
+    // A unique token, so the write-back can delete exactly the marker it saw.
+    await kv.put(key, `${String(Date.now())}:${crypto.randomUUID()}`, { expirationTtl: MARKER_TTL_SECONDS });
   } catch (err) {
     // KV put failures are non-fatal; tier 1 is still in effect on this isolate.
     console.warn("[nextcompile cache] writing KV stale marker failed", key, err);

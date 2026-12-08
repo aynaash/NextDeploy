@@ -14,6 +14,8 @@
 // proceed to the app. Every exported helper is pure (or takes its effects as
 // arguments) so the whole policy can be unit-tested without a Worker.
 
+import { resolveImageSource } from "./image.mjs";
+
 /**
  * The protection.json contract (Go: shared/protection.Runtime). Go resolves
  * every default, so the fields marked required are always present there.
@@ -25,6 +27,21 @@
  * @property {AuthConfig} [auth]
  * @property {RateLimitConfig} [rateLimit]
  * @property {boolean} [trustForwardedFor]
+ * @property {string} [basePath]  next.config basePath. Not in protection.json:
+ *   the Worker entry adds it from manifest.basePath (withBasePath), so rules
+ *   are judged on the app path the router acts on.
+ * @property {readonly string[]} [locales]  next.config i18n locales (domain
+ *   locales included), lower-cased. Not in protection.json: the Worker entry
+ *   adds them from manifest.i18n (withBasePath), because Next serves
+ *   "/fr/admin" as page "/admin" and the rules name the page.
+ */
+
+/**
+ * The manifest.i18n fields the guard reads (Go: nextcompile.ManifestI18n).
+ * @typedef {object} GuardI18n
+ * @property {readonly string[] | null} [locales]
+ * @property {string} [defaultLocale]
+ * @property {readonly { domain?: string, locales?: readonly string[] | null, defaultLocale?: string }[] | null} [domains]
  */
 
 /**
@@ -186,15 +203,50 @@ function normalizePath(path) {
 }
 
 /**
+ * The app path under a basePath: "/docs/x" → "/x", "/docs" → "/". A path
+ * outside the basePath is returned unchanged: the legacy dispatcher routes it
+ * as is, so the guard must judge it as the app path it may reach.
  * @param {string} path
- * @returns {string[]} the spellings of one route a router may treat as equal.
+ * @param {string} basePath  "" when the app has none.
+ * @returns {string}
  */
-function spellings(path) {
-  const n = normalizePath(path);
-  return n === "/" ? [path, n] : [path, n, n + "/"];
+function stripBase(path, basePath) {
+  if (!basePath) return path;
+  if (path === basePath) return "/";
+  if (path.startsWith(basePath + "/")) return path.slice(basePath.length);
+  return path;
+}
+
+/**
+ * The spellings of one route a router may treat as equal. Index 0 is the raw
+ * spelling; every later entry is normalised. Only normalised spellings may
+ * make a route public (see allRoutesMatch).
+ * @param {string} path
+ * @param {string} [basePath]
+ * @returns {string[]}
+ */
+function spellings(path, basePath = "") {
+  const n = stripBase(normalizePath(path), basePath);
+  return n === "/" ? [stripBase(path, basePath), n] : [stripBase(path, basePath), n, n + "/"];
 }
 
 const NEXT_DATA_ROUTE = /^\/_next\/data\/[^/]+(\/.+)\.json$/;
+
+/**
+ * The page path Next serves for a locale-prefixed path, or null when the
+ * first segment is not a locale. Next compares the segment case-insensitively
+ * (normalizeLocalePath), so "/FR/admin" is page "/admin" too.
+ * @param {string} path  normalised app path
+ * @param {readonly string[]} locales  lower-cased
+ * @returns {string | null}
+ */
+function stripLocale(path, locales) {
+  if (locales.length === 0) return null;
+  const end = path.indexOf("/", 1);
+  const first = (end === -1 ? path.slice(1) : path.slice(1, end)).toLowerCase();
+  if (first === "" || !locales.includes(first)) return null;
+  return end === -1 ? "/" : path.slice(end);
+}
 
 /**
  * Every route a layer behind the guard could resolve this URL to. Each entry
@@ -208,40 +260,59 @@ const NEXT_DATA_ROUTE = /^\/_next\/data\/[^/]+(\/.+)\.json$/;
  * "/admin/" or "/%61dmin" past an "/admin" rule and put every page's data
  * behind the always-public "/_next/*".
  *
+ * With a basePath, every route is the app path under it ("/docs/admin" is
+ * route "/admin"), because that is what the router serves and what
+ * publicPaths / protectedPaths name. Each normalised spelling is also given
+ * with the basePath in front, so a rule written as "/docs/admin/*" still
+ * applies, to "/docs/admin" and to an unprefixed "/admin" alike.
+ *
+ * With i18n, Next serves "/fr/admin" (and "/_next/data/<id>/fr/admin.json")
+ * as page "/admin": a path whose first segment is a locale also resolves to
+ * the page without it. That is one more route identity, never a spelling of
+ * the first, so a rule on the locale path ("/fr/*" public) cannot make the
+ * page path public.
+ *
  * `malformed` is true when the path holds an invalid percent-escape.
  *
  * @param {URL} url
+ * @param {string} [basePath]
+ * @param {readonly string[]} [locales]  lower-cased i18n locales
  * @returns {{ routes: string[][], malformed: boolean }}
  */
-export function requestRoutes(url) {
+export function requestRoutes(url, basePath = "", locales = []) {
   const raw = url.pathname;
   /** @type {string[][]} */
-  const routes = [spellings(raw)];
+  const routes = [];
+  /** @param {string} p */
+  const route = (p) => {
+    const forms = spellings(p, basePath);
+    routes.push(withPrefixed(forms, basePath));
+    const page = stripLocale(forms[1] ?? "/", locales);
+    if (page !== null) routes.push(withPrefixed(spellings(page), basePath));
+  };
+  route(raw);
   let malformed = false;
   /** @type {string[]} */
   const decodedForms = [];
   try {
     const decoded = decodeURIComponent(raw);
     if (decoded !== raw) {
-      routes.push(spellings(decoded));
+      route(decoded);
       decodedForms.push(decoded);
     }
   } catch {
     malformed = true;
   }
   for (const form of [raw, ...decodedForms]) {
-    const data = NEXT_DATA_ROUTE.exec(normalizePath(form));
+    const data = NEXT_DATA_ROUTE.exec(stripBase(normalizePath(form), basePath));
     const page = data?.[1];
-    if (page !== undefined) routes.push(spellings(page === "/index" ? "/" : page));
+    if (page !== undefined) route(page === "/index" ? "/" : page);
   }
-  if (normalizePath(raw) === "/_next/image") {
-    const target = url.searchParams.get("url") ?? "";
-    // Only same-origin targets ("/x", not "//host/x") are fetched internally.
-    if (target.startsWith("/") && !target.startsWith("//") && !target.startsWith("/\\")) {
-      const local = new URL(target, url.origin).pathname;
-      routes.push(spellings(local));
+  if (stripBase(normalizePath(raw), basePath) === "/_next/image") {
+    for (const local of imageTargets(url)) {
+      route(local);
       try {
-        routes.push(spellings(decodeURIComponent(local)));
+        route(decodeURIComponent(local));
       } catch {
         malformed = true;
       }
@@ -251,25 +322,135 @@ export function requestRoutes(url) {
 }
 
 /**
- * A request is public only if EVERY route it may resolve to is public (some
- * spelling of each matches publicPaths) and its encoding is valid.
+ * The app paths a /_next/image request may read: every same-origin target of
+ * its ?url=. image.mjs serves a same-origin target from R2 without another
+ * pass through this guard, so each one must be judged here. The target is
+ * resolved with image.mjs's own resolveImageSource (what the optimizer
+ * serves), and also as a plain relative URL, which can only add routes:
+ * more routes make the guard stricter, never looser.
+ * @param {URL} url
+ * @returns {string[]} pathnames, undecoded
+ */
+function imageTargets(url) {
+  const target = url.searchParams.get("url");
+  if (target === null) return [];
+  /** @type {string[]} */
+  const out = [];
+  const source = resolveImageSource(target, url);
+  if (!("error" in source) && source.url.origin === url.origin) out.push(source.url.pathname);
+  try {
+    const relative = new URL(target, url);
+    if (relative.origin === url.origin && !out.includes(relative.pathname)) out.push(relative.pathname);
+  } catch {
+    // Not a URL at all: the optimizer refuses it too.
+  }
+  return out;
+}
+
+/**
+ * Append the basePath-prefixed form of each normalised spelling.
+ * @param {string[]} forms  spellings(): raw first, then normalised.
+ * @param {string} basePath
+ * @returns {string[]}
+ */
+function withPrefixed(forms, basePath) {
+  if (!basePath) return forms;
+  const prefixed = forms.slice(1).map((f) => (f === "/" ? basePath : basePath + f));
+  return [...forms, ...prefixed];
+}
+
+/**
+ * A request is public only if EVERY route it may resolve to is public and
+ * its encoding is valid. Only normalised spellings count: a raw spelling
+ * such as "/_next/..%2Fadmin" matches "/_next/*" as text but reaches /admin,
+ * so it must never make a route public.
  * @param {{ routes: string[][], malformed: boolean }} req
  * @param {readonly string[] | null | undefined} patterns
  * @returns {boolean}
  */
 function allRoutesMatch(req, patterns) {
   if (req.malformed) return false;
-  return req.routes.every((forms) => forms.some((f) => matchesAny(f, patterns)));
+  return req.routes.every((forms) => forms.slice(1).some((f) => matchesAny(f, patterns)));
 }
 
 /**
- * A rule applies if ANY route the request may resolve to matches it.
+ * A rule applies if ANY route the request may resolve to matches it, in any
+ * spelling, raw included.
  * @param {{ routes: string[][] }} req
  * @param {readonly string[] | null | undefined} patterns
  * @returns {boolean}
  */
 function anyRouteMatches(req, patterns) {
   return req.routes.some((forms) => forms.some((f) => matchesAny(f, patterns)));
+}
+
+/**
+ * The cfg the Worker entry hands runGuard: protection.json plus the app's
+ * basePath and i18n locales from manifest.json. Returns cfg itself when
+ * there is neither.
+ * @template {ProtectionConfig | null | undefined} T
+ * @param {T} cfg
+ * @param {string | undefined} basePath
+ * @param {GuardI18n | null} [i18n]
+ * @returns {T}
+ */
+export function withBasePath(cfg, basePath, i18n) {
+  const locales = i18nLocales(i18n);
+  if (!cfg || (!basePath && locales.length === 0)) return cfg;
+  /** @type {ProtectionConfig} */
+  const out = { ...cfg };
+  if (basePath) out.basePath = basePath;
+  if (locales.length > 0) out.locales = locales;
+  return /** @type {T} */ (out);
+}
+
+/**
+ * Every locale a path may start with: i18n.locales, the default locale and
+ * each domain's locales, lower-cased (Next matches them case-insensitively).
+ * @param {GuardI18n | null | undefined} i18n
+ * @returns {string[]}
+ */
+function i18nLocales(i18n) {
+  if (!i18n) return [];
+  /** @type {Set<string>} */
+  const out = new Set();
+  /** @param {unknown} l */
+  const add = (l) => {
+    if (typeof l === "string" && l !== "") out.add(l.toLowerCase());
+  };
+  for (const l of i18n.locales ?? []) add(l);
+  add(i18n.defaultLocale);
+  for (const d of i18n.domains ?? []) {
+    for (const l of d.locales ?? []) add(l);
+    add(d.defaultLocale);
+  }
+  return [...out];
+}
+
+/**
+ * The login redirect's `next`: the path and query the user asked for, always
+ * a same-origin path. A pathname that starts with "//" (or "/\") would make
+ * a login handler's redirect(next) leave the site, so leading slashes are
+ * collapsed to one. Under a basePath it is the app path: Next's redirect()
+ * and router.push add the basePath again, so "/docs/admin" would land on
+ * "/docs/docs/admin".
+ * @param {URL} url
+ * @param {string} [basePath]
+ * @returns {string}
+ */
+export function loginNext(url, basePath = "") {
+  return "/" + (stripBase(url.pathname, basePath) + url.search).replace(/^[/\\]+/, "");
+}
+
+/**
+ * The login page URL: loginPath, under the basePath unless it already is.
+ * @param {string} loginPath
+ * @param {string} basePath
+ * @returns {string}
+ */
+function loginPathUnder(loginPath, basePath) {
+  if (!basePath || loginPath === basePath || loginPath.startsWith(basePath + "/")) return loginPath;
+  return basePath + loginPath;
 }
 
 // --- IP parsing --------------------------------------------------------------
@@ -515,19 +696,23 @@ export function rateLimitSubject(ip) {
 // --- cookies + HMAC ------------------------------------------------------------
 
 /**
- * Read one cookie value from a Cookie header string.
+ * Read one cookie value from a Cookie header string. The last occurrence of
+ * a name wins, as in Next's RequestCookies (context.mjs parseCookieHeader),
+ * so the guard checks the same session cookie the app's middleware and
+ * cookies() read when a header carries the name twice.
  * @param {string} cookieHeader
  * @param {string} name
  * @returns {string}
  */
 export function readCookie(cookieHeader, name) {
-  if (!cookieHeader) return "";
+  let value = "";
+  if (!cookieHeader) return value;
   for (const pair of cookieHeader.split(/;\s*/)) {
     const eq = pair.indexOf("=");
     if (eq < 0) continue;
-    if (pair.slice(0, eq).trim() === name) return pair.slice(eq + 1).trim();
+    if (pair.slice(0, eq).trim() === name) value = pair.slice(eq + 1).trim();
   }
-  return "";
+  return value;
 }
 
 // --- base64url + HMAC (Web Crypto: available in Workers and Node 18+) ---------
@@ -788,8 +973,14 @@ function tooManyRequests() {
 export async function runGuard(request, env, ctx, cfg, nowMs = Date.now()) {
   if (!cfg) return null;
   const url = new URL(request.url);
-  const path = url.pathname;
-  const routes = requestRoutes(url);
+  const basePath = cfg.basePath ?? "";
+  const routes = requestRoutes(url, basePath, (cfg.locales ?? []).map((l) => l.toLowerCase()));
+
+  // A path (or a /_next/image source) with an invalid percent-escape is
+  // refused: Next answers it 400 (DecodeError) and the guard cannot know
+  // which route it means. Judging only its raw spelling let
+  // "/%61dmin/x/%zz" skip an auth rule on "/admin/*".
+  if (routes.malformed) return new Response("Bad Request", { status: 400 });
 
   // Public paths bypass everything (also covers /_next/*, login, etc.), but
   // only when every route the request could reach is public.
@@ -845,8 +1036,8 @@ export async function runGuard(request, env, ctx, cfg, nowMs = Date.now()) {
     if (!ok) {
       const accept = request.headers.get("accept") ?? "";
       if (accept.includes("text/html")) {
-        const to = new URL(auth.loginPath, url.origin);
-        to.searchParams.set("next", path);
+        const to = new URL(loginPathUnder(auth.loginPath, basePath), url.origin);
+        to.searchParams.set("next", loginNext(url, basePath));
         return Response.redirect(to.toString(), 302);
       }
       return new Response("Unauthorized", { status: 401 });

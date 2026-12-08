@@ -55,7 +55,7 @@ func TestVendorRSC_PrefersProductionOverDev(t *testing.T) {
 	dir := t.TempDir()
 	bundleDir := filepath.Join(dir, "out")
 
-	pkgDir := writeRSCFixture(t, dir, "19.0.0")
+	pkgDir := writeRSCFixture(t, dir, "19.2.9")
 	// Both flavors present.
 	writeFile(t, filepath.Join(pkgDir, "esm", "react-server-dom-webpack-server.edge.production.js"),
 		`// prod`)
@@ -179,7 +179,7 @@ export function renderToReadableStream(){}`)
 
 func TestVendorRSC_VendorsSSRCompanions(t *testing.T) {
 	dir := t.TempDir()
-	pkgDir := writeRSCFixture(t, dir, "19.0.0")
+	pkgDir := writeRSCFixture(t, dir, "19.2.9")
 	writeFile(t, filepath.Join(pkgDir, "esm", "react-server-dom-webpack-server.edge.production.js"),
 		`// server`)
 
@@ -226,7 +226,7 @@ func TestVendorRSC_React19CJSLayout(t *testing.T) {
 	dir := t.TempDir()
 
 	rsc := filepath.Join(dir, "node_modules", "react-server-dom-webpack")
-	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.2.9"}`)
 	writeFile(t, filepath.Join(rsc, "server.edge.js"),
 		`'use strict';
 module.exports = require('./cjs/react-server-dom-webpack-server.edge.production.js');`)
@@ -239,7 +239,7 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 		`'use strict'; exports.createFromReadableStream = function(){};`)
 
 	dom := filepath.Join(dir, "node_modules", "react-dom")
-	writeFile(t, filepath.Join(dom, "package.json"), `{"name":"react-dom","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(dom, "package.json"), `{"name":"react-dom","version":"19.2.9"}`)
 	writeFile(t, filepath.Join(dom, "server.edge.js"),
 		`'use strict'; module.exports = require('./cjs/react-dom-server.edge.production.js');`)
 	writeFile(t, filepath.Join(dom, "cjs", "react-dom-server.edge.production.js"),
@@ -305,7 +305,7 @@ module.exports = require('./cjs/react-server-dom-webpack-client.edge.production.
 func TestVendorRSC_MissingClientEdgeIsSentinel(t *testing.T) {
 	dir := t.TempDir()
 	rsc := filepath.Join(dir, "node_modules", "react-server-dom-webpack")
-	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.2.9"}`)
 	writeFile(t, filepath.Join(rsc, "esm", "react-server-dom-webpack-server.edge.production.js"), `// server`)
 	// No client.edge, no react-dom.
 	_, err := VendorRSC(dir, filepath.Join(dir, "out"))
@@ -317,7 +317,7 @@ func TestVendorRSC_MissingClientEdgeIsSentinel(t *testing.T) {
 func TestVendorRSC_MissingReactDOMIsSentinel(t *testing.T) {
 	dir := t.TempDir()
 	rsc := filepath.Join(dir, "node_modules", "react-server-dom-webpack")
-	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.2.9"}`)
 	writeFile(t, filepath.Join(rsc, "esm", "react-server-dom-webpack-server.edge.production.js"), `// server`)
 	writeFile(t, filepath.Join(rsc, "esm", "react-server-dom-webpack-client.edge.production.js"), `// client`)
 	// react-dom absent entirely.
@@ -330,11 +330,11 @@ func TestVendorRSC_MissingReactDOMIsSentinel(t *testing.T) {
 func TestVendorRSC_ReactDOMWithoutServerEdgeIsSentinel(t *testing.T) {
 	dir := t.TempDir()
 	rsc := filepath.Join(dir, "node_modules", "react-server-dom-webpack")
-	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(rsc, "package.json"), `{"name":"react-server-dom-webpack","version":"19.2.9"}`)
 	writeFile(t, filepath.Join(rsc, "esm", "react-server-dom-webpack-server.edge.production.js"), `// server`)
 	writeFile(t, filepath.Join(rsc, "esm", "react-server-dom-webpack-client.edge.production.js"), `// client`)
 	dom := filepath.Join(dir, "node_modules", "react-dom")
-	writeFile(t, filepath.Join(dom, "package.json"), `{"name":"react-dom","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(dom, "package.json"), `{"name":"react-dom","version":"19.2.9"}`)
 	// Installed, but publishes no server.edge build we recognize.
 	_, err := VendorRSC(dir, filepath.Join(dir, "out"))
 	if !errors.Is(err, ErrReactDOMServerNotFound) {
@@ -344,7 +344,7 @@ func TestVendorRSC_ReactDOMWithoutServerEdgeIsSentinel(t *testing.T) {
 
 func TestVendorRSC_MissingServerEdgeIsItsOwnSentinel(t *testing.T) {
 	dir := t.TempDir()
-	writeRSCFixture(t, dir, "19.0.0") // client.edge + react-dom present, server.edge absent.
+	writeRSCFixture(t, dir, "19.2.9") // client.edge + react-dom present, server.edge absent.
 
 	_, err := VendorRSC(dir, filepath.Join(dir, "out"))
 	if !errors.Is(err, ErrRSCServerEdgeNotFound) {
@@ -382,10 +382,10 @@ func TestDetectModuleFormat(t *testing.T) {
 
 func TestVendorRSC_VendorsStandardReactWhenPresent(t *testing.T) {
 	dir := t.TempDir()
-	pkgDir := writeRSCFixture(t, dir, "19.0.0")
+	pkgDir := writeRSCFixture(t, dir, "19.2.9")
 	writeFile(t, filepath.Join(pkgDir, "esm", "react-server-dom-webpack-server.edge.production.js"), `// server`)
 	reactDir := filepath.Join(dir, "node_modules", "react")
-	writeFile(t, filepath.Join(reactDir, "package.json"), `{"name":"react","version":"19.0.0"}`)
+	writeFile(t, filepath.Join(reactDir, "package.json"), `{"name":"react","version":"19.2.9"}`)
 	writeFile(t, filepath.Join(reactDir, "cjs", "react.production.js"),
 		`'use strict'; exports.use = function(){}; exports.createElement = function(){};`)
 

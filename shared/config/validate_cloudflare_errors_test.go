@@ -66,6 +66,43 @@ func TestValidateCloudflareConfig_ErrorText(t *testing.T) {
 			want: `serverless.cloudflare.static_assets.mode "cdn" is invalid (must be r2 or workers_assets)`,
 		},
 		{
+			name: "static assets SPA fallback",
+			body: "    static_assets: { mode: workers_assets, not_found_handling: single-page-application }\n",
+			want: `serverless.cloudflare.static_assets.not_found_handling "single-page-application" is not supported: ` +
+				`Cloudflare applies it before the Worker runs, so it would answer Next.js routes ` +
+				`(dynamic pages, middleware, protected paths) with a static file. Next.js renders ` +
+				`its own not-found page in the Worker; remove the setting or use "none"`,
+		},
+		{
+			name: "static assets 404 page",
+			body: "    static_assets: { mode: workers_assets, not_found_handling: 404-page }\n",
+			want: `serverless.cloudflare.static_assets.not_found_handling "404-page" is not supported: ` +
+				`Cloudflare applies it before the Worker runs, so it would answer Next.js routes ` +
+				`(dynamic pages, middleware, protected paths) with a static file. Next.js renders ` +
+				`its own not-found page in the Worker; remove the setting or use "none"`,
+		},
+		{
+			name: "static assets not found unknown",
+			body: "    static_assets: { not_found_handling: spa }\n",
+			want: `serverless.cloudflare.static_assets.not_found_handling "spa" is invalid (must be none)`,
+		},
+		{
+			name: "static assets binding takes the R2 name",
+			body: "    static_assets: { mode: workers_assets, binding: assets }\n",
+			want: `serverless.cloudflare.static_assets.binding "assets" is reserved for the R2 asset bucket ` +
+				`the Worker reads; pick another name (default STATIC_ASSETS)`,
+		},
+		{
+			name: "run_worker_first rule syntax",
+			body: "    static_assets: { mode: workers_assets, run_worker_first: [\"admin/*\"] }\n",
+			want: `serverless.cloudflare.static_assets.run_worker_first rule "admin/*" must start with / or !/`,
+		},
+		{
+			name: "run_worker_first only negated",
+			body: "    static_assets: { mode: workers_assets, run_worker_first: [\"!/a\", \"!/b\"] }\n",
+			want: `serverless.cloudflare.static_assets.run_worker_first "!/a, !/b" needs at least one rule that is not negated`,
+		},
+		{
 			name: "cache purge strategy",
 			body: "    cache_purge: { strategy: all }\n",
 			want: `serverless.cloudflare.cache_purge.strategy "all" is invalid ` +
@@ -180,7 +217,7 @@ func TestValidateCloudflareConfig_AcceptsEveryKind(t *testing.T) {
     compatibility_date: "2026-05-01"
     placement: { mode: smart }
     limits: { cpu_ms: 300000 }
-    static_assets: { mode: workers_assets }
+    static_assets: { mode: workers_assets, binding: EDGE, not_found_handling: " None ", run_worker_first: ["/admin/*", "!/admin/public/*"] }
     cache_purge: { strategy: tags }
     resources:
       vectorize: [{ name: vec, dimensions: 3, metric: cosine, metadata_indexes: [{ property_name: p, type: number }] }]

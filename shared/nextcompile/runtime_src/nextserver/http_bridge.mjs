@@ -621,7 +621,7 @@ function isFlatHeaderList(hdrs) {
 /**
  * A Node-style request handler, such as NextNodeServer's `getRequestHandler()`.
  *
- * @typedef {(req: IncomingMessageLike, res: StreamingServerResponse) => unknown} NodeRequestHandler
+ * @typedef {(req: IncomingMessageLike, res: StreamingServerResponse) => void | Promise<void>} NodeRequestHandler
  */
 
 /** @typedef {{ waitUntil?: ((p: Promise<unknown>) => void) | undefined }} WaitUntilContext */

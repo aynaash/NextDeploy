@@ -275,10 +275,14 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 		ImageConfig:      nil,
 		BasePath:         "",
 		AssetPrefix:      "",
-		I18n:             nil,
-		Resources:        cfg.App.Resources,
-		GoSidecar:        cfg.ResolveGoSidecar(),
-		HealthPath:       "",
+		// Set from next.config by applyNextConfigProjection below.
+		TrailingSlash:             false,
+		SkipTrailingSlashRedirect: false,
+		ServerActions:             nil,
+		I18n:                      nil,
+		Resources:                 cfg.App.Resources,
+		GoSidecar:                 cfg.ResolveGoSidecar(),
+		HealthPath:                "",
 	}
 	applyNextConfigProjection(&metadata, inputs.project.nextConfig)
 
@@ -292,8 +296,14 @@ func applyNextConfigProjection(metadata *NextCorePayload, nextConfig *NextConfig
 
 	metadata.BasePath = nextConfig.BasePath
 	metadata.AssetPrefix = nextConfig.AssetPrefix
+	metadata.TrailingSlash = nextConfig.TrailingSlash
+	metadata.SkipTrailingSlashRedirect = nextConfig.SkipTrailingSlashRedirect
 	metadata.I18n = nextConfig.I18n
 	metadata.ImageConfig = nextConfig.Images
+
+	if nextConfig.Experimental != nil {
+		metadata.ServerActions = nextConfig.Experimental.ServerActionsOptions
+	}
 }
 
 func parseInterceptors(cwd string) (middlewareCfg, proxyCfg *MiddlewareConfig, err error) {

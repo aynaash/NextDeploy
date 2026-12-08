@@ -51,6 +51,16 @@ const Buffer = /** @type {BufferConstructor} */ (NodeBuffer);
  * @property {number} ctimeMs
  * @property {number} birthtimeMs
  * @property {number} mode
+ * @property {number} ino  0: the VFS has no inodes. Present because the
+ *   `etag` module behind Next's serveStatic (send) only takes an object as
+ *   fs.Stats when it has a numeric ino.
+ * @property {number} dev
+ * @property {number} nlink
+ * @property {number} uid
+ * @property {number} gid
+ * @property {number} rdev
+ * @property {number} blksize
+ * @property {number} blocks
  */
 
 /**
@@ -78,6 +88,223 @@ const g = globalThis;
 /** @returns {VirtualFS} */
 function getVFS() {
   return g.__nextdeployVFS ?? { files: {}, dirs: {} };
+}
+
+/**
+ * Where the bytes of a remote VFS file live (the nextserver driver backs
+ * public/ files with R2). Keys are VFS keys ("public/robots.txt").
+ *
+ * @typedef {object} RemoteFileSource
+ * @property {(key: string) => Promise<{ size: number, mtime?: Date | undefined } | null>} stat
+ *   the file's size and modification time, or null when it is gone
+ * @property {(key: string, range: { start: number, end: number } | null) => Promise<RemoteBody | null>} open
+ *   the file's bytes, or the inclusive byte range of them; null when gone
+ */
+
+/** @typedef {ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer | string} RemoteBody */
+
+/**
+ * Remote files per VFS object: a file listed in the VFS (so directory
+ * listings, existsSync and Next's public-folder scan see it) whose bytes the
+ * async fs API reads from a RemoteFileSource. The sync API cannot wait for
+ * them and sees an empty file.
+ *
+ * @type {WeakMap<VirtualFS, Map<string, RemoteFileSource>>}
+ */
+const remoteFilesByVFS = new WeakMap();
+
+/** Sizes learned from remote stats, so a read stream never asks past the end. @type {WeakMap<VirtualFS, Map<string, number>>} */
+const remoteSizesByVFS = new WeakMap();
+
+/**
+ * List `names` under directory `dir` of the installed VFS as remote files
+ * read through `source`. A name the VFS already holds as a real file is left
+ * alone. The VFS object is replaced (never mutated), so a build's emitted
+ * VFS stays as it was.
+ *
+ * @param {string} dir  VFS directory, e.g. "public"
+ * @param {Iterable<string>} names  paths below dir, "/"-separated
+ * @param {RemoteFileSource} source
+ * @returns {VirtualFS} the VFS now installed
+ */
+export function mountRemoteFiles(dir, names, source) {
+  const base = getVFS();
+  /** @type {VirtualFS} */
+  const vfs = { files: { ...base.files }, dirs: {} };
+  for (const [key, entries] of Object.entries(base.dirs)) vfs.dirs[key] = [...entries];
+  const remote = new Map(remoteFilesByVFS.get(base) ?? []);
+  for (const name of names) {
+    const key = [dir, ...name.split("/")].filter((seg) => seg !== "").join("/");
+    if (hasOwn(vfs.files, key) && !remote.has(key)) continue;
+    vfs.files[key] = "";
+    remote.set(key, source);
+    addToParents(vfs, key);
+  }
+  remoteFilesByVFS.set(vfs, remote);
+  remoteSizesByVFS.set(vfs, new Map());
+  g.__nextdeployVFS = vfs;
+  return vfs;
+}
+
+/**
+ * Add each directory on the way to `key` to its parent's listing.
+ *
+ * @param {VirtualFS} vfs
+ * @param {string} key
+ */
+function addToParents(vfs, key) {
+  let child = key;
+  while (child !== "") {
+    const cut = child.lastIndexOf("/");
+    const parent = cut === -1 ? "" : child.slice(0, cut);
+    const name = cut === -1 ? child : child.slice(cut + 1);
+    const entries = hasOwn(vfs.dirs, parent) ? vfs.dirs[parent] : undefined;
+    const list = entries ?? [];
+    if (!list.includes(name)) list.push(name);
+    vfs.dirs[parent] = list;
+    // An existing directory is already listed by its own parent.
+    if (entries !== undefined) break;
+    child = parent;
+  }
+}
+
+/**
+ * The source of a remote VFS file, or undefined for any other path.
+ *
+ * @param {unknown} p
+ * @returns {{ key: string, source: RemoteFileSource, vfs: VirtualFS } | undefined}
+ */
+function remoteFile(p) {
+  const vfs = getVFS();
+  const remote = remoteFilesByVFS.get(vfs);
+  if (!remote) return undefined;
+  const key = normalizeVFSPath(p);
+  const source = remote.get(key);
+  return source ? { key, source, vfs } : undefined;
+}
+
+/**
+ * Stat a remote file through its source.
+ *
+ * @param {unknown} p
+ * @param {{ key: string, source: RemoteFileSource, vfs: VirtualFS }} file
+ * @returns {Promise<VFSStats>}
+ */
+async function statRemote(p, file) {
+  const info = await file.source.stat(file.key);
+  if (!info) throw makeENOENT("stat", p);
+  remoteSizesByVFS.get(file.vfs)?.set(file.key, info.size);
+  return makeStat(false, info.size, info.mtime);
+}
+
+/**
+ * Every byte of a remote body.
+ *
+ * @param {RemoteBody} body
+ * @returns {Promise<Buffer>}
+ */
+async function remoteBytes(body) {
+  if (typeof body === "string") return Buffer.from(body, "utf8");
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  /** @type {Buffer[]} */
+  const parts = [];
+  const reader = body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+  }
+  return Buffer.concat(parts);
+}
+
+/**
+ * Read a whole remote file.
+ *
+ * @param {unknown} p
+ * @param {{ key: string, source: RemoteFileSource }} file
+ * @returns {Promise<Buffer>}
+ */
+async function readRemote(p, file) {
+  const body = await file.source.open(file.key, null);
+  if (body === null) throw makeENOENT("open", p);
+  return await remoteBytes(body);
+}
+
+/**
+ * A byte stream of a remote file, opened on the first read and pulled one
+ * chunk per read(), so a large file is never held in memory whole.
+ *
+ * @param {unknown} p
+ * @param {{ key: string, source: RemoteFileSource, vfs: VirtualFS }} file
+ * @param {ReadStreamOptions} opts
+ * @returns {Readable}
+ */
+function remoteReadStream(p, file, opts) {
+  const encoding = opts.encoding ?? undefined;
+  /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
+  let reader = null;
+  const stream = new Readable({
+    ...(encoding ? { encoding } : {}),
+    read() {
+      void pull();
+    },
+    destroy(err, cb) {
+      void reader?.cancel().catch(() => undefined);
+      cb(err);
+    },
+  });
+  /** The first read: the byte range wanted (null = all), or "empty". */
+  const plan = async () => {
+    if (typeof opts.start !== "number" && typeof opts.end !== "number") return null;
+    const start = opts.start ?? 0;
+    const size = remoteSizesByVFS.get(file.vfs)?.get(file.key) ?? (await statRemote(p, file)).size;
+    const end = Math.min(opts.end ?? size - 1, size - 1);
+    return end < start ? "empty" : { start, end };
+  };
+  const pull = async () => {
+    try {
+      if (reader === null) {
+        const range = await plan();
+        if (range === "empty") {
+          stream.push(null);
+          return;
+        }
+        const body = await file.source.open(file.key, range);
+        if (body === null) throw makeENOENT("open", p);
+        if (!(body instanceof ReadableStream)) {
+          stream.push(await remoteBytes(body));
+          stream.push(null);
+          return;
+        }
+        reader = body.getReader();
+      }
+      const { done, value } = await reader.read();
+      if (done) stream.push(null);
+      else stream.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    } catch (err) {
+      stream.destroy(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+  return stream;
+}
+
+/**
+ * Report a promise's outcome to a Node-style callback.
+ *
+ * @template T
+ * @param {NodeCallback<T>} cb
+ * @param {Promise<T>} promise
+ */
+function settleAsync(cb, promise) {
+  promise.then(
+    (out) => {
+      cb(null, out);
+    },
+    (/** @type {unknown} */ err) => {
+      cb(err);
+    },
+  );
 }
 
 /**
@@ -200,10 +427,12 @@ function makeENOENT(op, p) {
 /**
  * @param {boolean} isDir
  * @param {number} size
+ * @param {Date} [mtime]  modification time (the epoch for build-time files)
  * @returns {VFSStats}
  */
-function makeStat(isDir, size) {
+function makeStat(isDir, size, mtime) {
   const epoch = new Date(0);
+  const modified = mtime ?? epoch;
   return {
     isFile: () => !isDir,
     isDirectory: () => isDir,
@@ -213,15 +442,23 @@ function makeStat(isDir, size) {
     isCharacterDevice: () => false,
     isBlockDevice: () => false,
     size,
-    mtime: epoch,
+    mtime: modified,
     atime: epoch,
-    ctime: epoch,
+    ctime: modified,
     birthtime: epoch,
-    mtimeMs: 0,
+    mtimeMs: modified.getTime(),
     atimeMs: 0,
-    ctimeMs: 0,
+    ctimeMs: modified.getTime(),
     birthtimeMs: 0,
     mode: isDir ? 0o040755 : 0o100644,
+    ino: 0,
+    dev: 0,
+    nlink: 1,
+    uid: 0,
+    gid: 0,
+    rdev: 0,
+    blksize: 4096,
+    blocks: Math.ceil(size / 512),
   };
 }
 
@@ -248,6 +485,19 @@ function encodeContent(str, options) {
   const lower = enc.toLowerCase();
   if (lower === "utf8" || lower === "utf-8") return str;
   return Buffer.from(str, "utf8").toString(enc);
+}
+
+/**
+ * Bytes read from a remote file, encoded like readFile: no encoding returns
+ * the bytes, an encoding returns them decoded with it.
+ *
+ * @param {Buffer} bytes
+ * @param {ReadFileOptions} options
+ * @returns {string | Buffer}
+ */
+function encodeBytes(bytes, options) {
+  const enc = encodingOf(options);
+  return enc ? bytes.toString(enc) : bytes;
 }
 
 /**
@@ -396,6 +646,8 @@ export function rmSync() {
  */
 export function createReadStream(p, options) {
   const opts = typeof options === "string" ? { encoding: options } : (options ?? {});
+  const remote = remoteFile(p);
+  if (remote) return remoteReadStream(p, remote, opts);
   const encoding = opts.encoding ?? undefined;
   /** @type {Buffer} */
   let data;
@@ -459,6 +711,11 @@ export function readFile(p, optsOrCb, maybeCb) {
   const cb = typeof optsOrCb === "function" ? optsOrCb : maybeCb;
   const opts = typeof optsOrCb === "function" ? undefined : optsOrCb;
   assertCallback(cb);
+  const remote = remoteFile(p);
+  if (remote) {
+    settleAsync(cb, readRemote(p, remote).then((bytes) => encodeBytes(bytes, opts)));
+    return;
+  }
   settle(cb, () => readFileSync(p, opts));
 }
 
@@ -470,6 +727,11 @@ export function readFile(p, optsOrCb, maybeCb) {
 export function stat(p, optsOrCb, maybeCb) {
   const cb = typeof optsOrCb === "function" ? optsOrCb : maybeCb;
   assertCallback(cb);
+  const remote = remoteFile(p);
+  if (remote) {
+    settleAsync(cb, statRemote(p, remote));
+    return;
+  }
   settle(cb, () => statSync(p));
 }
 
@@ -518,6 +780,13 @@ export function realpath(p, optsOrCb, maybeCb) {
   settle(cb, () => realpathSync(p));
 }
 
+/**
+ * fs.ReadStream. The `destroy` module behind Next's serveStatic (send) tests
+ * `stream instanceof fs.ReadStream` and throws when it is not a class. VFS
+ * read streams are plain Readables, and destroying one needs nothing more.
+ */
+export const ReadStream = Readable;
+
 export const constants = {
   F_OK: 0,
   R_OK: 4,
@@ -543,6 +812,8 @@ function promised(fn) {
  * @param {ReadFileOptions} [options]
  */
 function readFilePromise(p, options) {
+  const remote = remoteFile(p);
+  if (remote) return readRemote(p, remote).then((bytes) => encodeBytes(bytes, options));
   return promised(() => readFileSync(p, options));
 }
 
@@ -551,6 +822,8 @@ function readFilePromise(p, options) {
  * @param {StatOptions} [opts]
  */
 function statPromise(p, opts) {
+  const remote = remoteFile(p);
+  if (remote) return statRemote(p, remote);
   return promised(() => statSync(p, opts));
 }
 
@@ -559,7 +832,7 @@ function statPromise(p, opts) {
  * @param {StatOptions} [opts]
  */
 function lstatPromise(p, opts) {
-  return promised(() => lstatSync(p, opts));
+  return statPromise(p, opts);
 }
 
 /** @param {VFSPath} p */
@@ -604,6 +877,7 @@ export const promises = {
 
 export default {
   normalizeVFSPath,
+  mountRemoteFiles,
   existsSync,
   readFileSync,
   statSync,
@@ -616,6 +890,7 @@ export default {
   unlinkSync,
   rmSync,
   createReadStream,
+  ReadStream,
   readFile,
   stat,
   lstat,

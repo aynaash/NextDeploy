@@ -13,7 +13,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { matchDynamic } from "./route_match.mjs";
+import { matchDynamic, PathDecodeError } from "./route_match.mjs";
 import { buildRouteTrie, matchTrie } from "./route_trie.mjs";
 
 /** @typedef {{ route: string, pattern: RegExp, paramNames: string[], load: () => string }} Entry */
@@ -108,7 +108,6 @@ const PATHS = [
   "/files/x/y",
   "/blog/hello/", // optional trailing slash
   "/blog/hello%20world", // percent-encoded segment
-  "/blog/%E0%A4%A", // malformed escape: raw value passes through
   "/nonexistent", // no match
   "/blog", // dynamic needs a slug -> no match
   "/blog/a/b/c", // too deep -> no match
@@ -145,10 +144,26 @@ void test("optional catch-all matching zero segments yields no param", () => {
   assert.deepEqual(r?.params, {});
 });
 
-void test("catch-all joins remaining segments into one decoded param", () => {
+void test("catch-all yields one decoded param per segment, like Next", () => {
   const trie = buildRouteTrie(buildTable(["/shop/[...path]"]));
   const r = matchTrie("/shop/a/b%2Fc", trie);
-  assert.equal(r?.params["path"], "a/b/c"); // %2F decodes inside the joined value
+  // An encoded %2F stays inside its segment; it is not a separator.
+  assert.deepEqual(r?.params["path"], ["a", "b/c"]);
+  assert.deepEqual(matchTrie("/shop/one", trie)?.params, { path: ["one"] });
+  // A malformed escape is Next's DecodeError (400), never a raw param.
+  assert.throws(() => matchTrie("/shop/%E0%A4%A/x", trie), PathDecodeError);
+});
+
+// The route's literal segments are decoded text ("/café/[id]"); the request
+// spells them percent-encoded. Compared raw, "/caf%C3%A9/1" fell to "/[slug]/[id]".
+void test("a literal segment matches its percent-encoded spelling", () => {
+  const trie = buildRouteTrie(buildTable(["/café/[id]", "/[slug]/[id]", "/about us/[...rest]"]));
+  const cafe = matchTrie("/caf%C3%A9/1", trie);
+  assert.equal(cafe?.entry.route, "/café/[id]");
+  assert.deepEqual(cafe.params, { id: "1" });
+  assert.equal(matchTrie("/about%20us/a/b%2Fc", trie)?.entry.route, "/about us/[...rest]");
+  assert.deepEqual(matchTrie("/about%20us/a/b%2Fc", trie)?.params, { rest: ["a", "b/c"] });
+  assert.equal(matchTrie("/other/1", trie)?.entry.route, "/[slug]/[id]");
 });
 
 void test("required catch-all needs at least one segment", () => {
@@ -183,7 +198,7 @@ void test("exact end beats an optional catch-all at the same node", () => {
 void test("a dynamic root route matches /", () => {
   const trie = buildRouteTrie(buildTable(["/[[...all]]"]));
   assert.deepEqual(matchTrie("/", trie)?.params, {});
-  assert.deepEqual(matchTrie("/a/b", trie)?.params, { all: "a/b" });
+  assert.deepEqual(matchTrie("/a/b", trie)?.params, { all: ["a", "b"] });
 });
 
 void test("multi-param route extracts params in route order", () => {

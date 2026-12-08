@@ -38,6 +38,7 @@ func newApplySliceProvider(client *cloudflare.Client, apiToken string) *Cloudfla
 		bundleSizeKB:        0,
 		bundleGzipKB:        0,
 		assetsCompletionJWT: "",
+		assetsBasePath:      "",
 		canaryPercent:       0,
 		pendingRelease:      nil,
 		pendingSecrets:      nil,

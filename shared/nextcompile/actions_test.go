@@ -139,8 +139,9 @@ func TestEmitActionManifest_RoundTrip(t *testing.T) {
 	manifest := &ActionManifest{
 		SchemaVersion: actionManifestSchemaVersion,
 		Actions: map[string]Action{
-			"a1": {ID: "a1", Module: "mod-1", Export: "doThing", Runtime: ActionRuntimeNode},
+			"a1": {ID: "a1", Module: "mod-1", Export: "doThing", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
 		},
+		EncryptionKey: "",
 	}
 
 	path, err := EmitActionManifest(manifest, dir)
@@ -200,5 +201,78 @@ func TestEmitActionManifest_EmptyStillWritten(t *testing.T) {
 
 	if back.SchemaVersion != actionManifestSchemaVersion {
 		t.Errorf("schema version missing: %s", back.SchemaVersion)
+	}
+}
+
+// Next encrypts the variables a closure-bound inline "use server" function
+// captures, with the key from server-reference-manifest.json. Without the key
+// the compiled action's decryptActionBoundArgs throws, so it must reach the
+// Worker's action manifest.
+func TestDetectServerActions_CarriesEncryptionKey(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, ".next", "server", upstreamActionManifestName),
+		`{"node": {"abc123": {"workers": {"app/page": {"moduleId": "7", "async": false}}}}, "edge": {},
+		  "encryptionKey": "c2VjcmV0LWtleS1ieXRlcy0zMi1sb25nLWVub3VnaCE="}`)
+
+	manifest, err := DetectServerActions(dir, ".next")
+	if err != nil {
+		t.Fatalf("DetectServerActions: %v", err)
+	}
+
+	if manifest.EncryptionKey != "c2VjcmV0LWtleS1ieXRlcy0zMi1sb25nLWVub3VnaCE=" {
+		t.Fatalf("encryption key: got %q", manifest.EncryptionKey)
+	}
+
+	out := t.TempDir()
+
+	path, err := EmitActionManifest(manifest, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path) // #nosec G304 -- test temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var back map[string]any
+
+	err = json.Unmarshal(data, &back)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if back["encryptionKey"] != "c2VjcmV0LWtleS1ieXRlcy0zMi1sb25nLWVub3VnaCE=" {
+		t.Fatalf("emitted manifest lost the key: %s", data)
+	}
+}
+
+// Draft mode compares the __prerender_bypass cookie with the build's
+// previewModeId. Nothing set Payload.PreviewModeID outside tests, so every
+// deployed Worker had an empty one and draft mode could never turn on.
+func TestDetectPreviewModeID(t *testing.T) {
+	dir := t.TempDir()
+
+	if got := DetectPreviewModeID(dir, ""); got != "" {
+		t.Fatalf("no prerender-manifest: got %q, want empty", got)
+	}
+
+	writeFile(t, filepath.Join(dir, ".next", "prerender-manifest.json"),
+		`{"version":4,"routes":{},"preview":{"previewModeId":"9f2c","previewModeSigningKey":"k","previewModeEncryptionKey":"e"}}`)
+
+	if got := DetectPreviewModeID(dir, ""); got != "9f2c" {
+		t.Fatalf("previewModeId: got %q, want 9f2c", got)
+	}
+
+	writeFile(t, filepath.Join(dir, "build", "prerender-manifest.json"), `{"preview":{"previewModeId":"custom"}}`)
+
+	if got := DetectPreviewModeID(dir, "build"); got != "custom" {
+		t.Fatalf("custom distDir: got %q, want custom", got)
+	}
+
+	writeFile(t, filepath.Join(dir, "bad", "prerender-manifest.json"), `{not json`)
+
+	if got := DetectPreviewModeID(dir, "bad"); got != "" {
+		t.Fatalf("malformed manifest: got %q, want empty", got)
 	}
 }

@@ -1,6 +1,9 @@
 package adapter
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +33,7 @@ func TestLegacyEngineNotice(t *testing.T) {
 
 	auto := legacyEngineNotice(nextcompile.EngineLegacy, "auto", features)
 	for _, want := range []string{
-		"built with webpack", "middleware will not run", "i18n locale routing is ignored", "Next.js 16",
+		"built with webpack", "middleware runs only on the Node.js runtime", "i18n locale routing is ignored", "Next.js 16",
 		"next build --turbopack",
 	} {
 		if !strings.Contains(auto, want) {
@@ -52,9 +55,13 @@ func TestLegacyEngineNotice_ExactText(t *testing.T) {
 	features := routingFeatures(true, true, true)
 	features.PPR = true
 
+	// Round 6 #9: Node-runtime middleware and proxy.ts do run on the legacy
+	// engine (an Edge-runtime middleware fails the build instead), so the
+	// notice no longer claims they "will not run".
 	want := "This app was built with webpack, so it runs on NextDeploy's legacy Cloudflare engine, " +
-		"which is maintenance-only. In this app: middleware will not run; proxy.ts will not run; " +
-		"i18n locale routing is ignored; Partial Prerendering is unsupported. Pages Router and " +
+		"which is maintenance-only. In this app: middleware runs only on the Node.js runtime " +
+		"(Edge-runtime middleware is refused); i18n locale routing is ignored; Partial Prerendering is " +
+		"unsupported. Pages Router and " +
 		"next.config redirects/rewrites/headers are not supported either. Upgrade to Next.js 16 " +
 		"(Turbopack by default) or build with `next build --turbopack` (Next.js 15.5+)."
 
@@ -64,28 +71,44 @@ func TestLegacyEngineNotice_ExactText(t *testing.T) {
 	}
 }
 
-func TestEvaluateFeatureCapabilities_LegacyRoutingIsUnsupported(t *testing.T) {
+// Round 6 #9: the legacy engine runs Node-runtime middleware and proxy.ts
+// (an Edge-runtime middleware.ts fails the build), and still ignores i18n
+// locale routing. The report says exactly that.
+func TestEvaluateFeatureCapabilities_LegacyRouting(t *testing.T) {
 	features := routingFeatures(true, true, true)
 
-	status := func(engine nextcompile.Engine, name string) CapabilityStatus {
+	capabilityOf := func(engine nextcompile.Engine, name string) FeatureCapability {
 		for _, capability := range evaluateFeatureCapabilities(engine, features, nil) {
 			if capability.Feature == name {
-				return capability.Status
+				return capability
 			}
 		}
 
-		return ""
+		return FeatureCapability{Feature: name, Detected: false, Status: "", Note: ""}
 	}
-	for _, name := range []string{"middleware", "proxy", "i18n"} {
-		got := status(nextcompile.EngineLegacy, name)
-		if got != CapabilityUnsupported {
-			t.Errorf("legacy %s = %q, want unsupported", name, got)
+
+	want := map[string]CapabilityStatus{
+		"middleware": CapabilityConditional,
+		"proxy":      CapabilitySupported,
+		"i18n":       CapabilityUnsupported,
+	}
+	for name, status := range want {
+		got := capabilityOf(nextcompile.EngineLegacy, name)
+		if got.Status != status {
+			t.Errorf("legacy %s = %q, want %q", name, got.Status, status)
 		}
 
-		got = status(nextcompile.EngineNextServer, name)
-		if got != CapabilitySupported {
-			t.Errorf("nextserver %s = %q, want supported", name, got)
+		if strings.Contains(got.Note, "Not run") || strings.Contains(got.Note, "will not run") {
+			t.Errorf("legacy %s note claims it does not run: %q", name, got.Note)
 		}
+
+		if nextServer := capabilityOf(nextcompile.EngineNextServer, name); nextServer.Status != CapabilitySupported {
+			t.Errorf("nextserver %s = %q, want supported", name, nextServer.Status)
+		}
+	}
+
+	if note := capabilityOf(nextcompile.EngineLegacy, "middleware").Note; !strings.Contains(note, "Edge-runtime middleware") {
+		t.Errorf("legacy middleware note must name the Edge refusal: %q", note)
 	}
 }
 
@@ -114,5 +137,53 @@ func TestBuildCompatibilityReport_LegacyBuildCarriesUpgradeNotice(t *testing.T) 
 		if strings.Contains(warning, "Turbopack by default") {
 			t.Fatalf("nextserver build must not get the upgrade notice: %q", warning)
 		}
+	}
+}
+
+// A webpack build with Edge-runtime middleware must not deploy on the legacy
+// engine: its middleware.js only registers on self._ENTRIES, so the Worker
+// would 500 every matched request. The build fails with the upgrade notice.
+func TestLegacyEdgeMiddlewareFailsTheBuild(t *testing.T) {
+	t.Parallel()
+
+	standalone := t.TempDir()
+	server := filepath.Join(standalone, ".next", "server")
+
+	err := os.MkdirAll(server, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The middleware-manifest.json shape Next writes for an Edge middleware.ts.
+	edge := `{"version": 3, "middleware": {"/": {"files": ["server/edge-runtime-webpack.js", "server/middleware.js"],` +
+		` "name": "middleware", "page": "/", "matchers": [{"regexp": "^\\/admin(?:\\/.*)?$", "originalSource": "/admin/:path*"}],` +
+		` "wasm": [], "assets": [], "env": {}}}, "functions": {}, "sortedMiddleware": ["/"]}`
+
+	err = os.WriteFile(filepath.Join(server, "middleware-manifest.json"), []byte(edge), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var features nextcompile.ManifestFeatures
+
+	got := legacyEdgeMiddlewareError(nextcompile.EngineLegacy, "auto", features, standalone, "")
+	if !errors.Is(got, errLegacyEdgeMiddleware) {
+		t.Fatalf("legacy + edge middleware: err = %v, want errLegacyEdgeMiddleware", got)
+	}
+
+	for _, want := range []string{"_ENTRIES", "Edge-runtime middleware is refused", "next build --turbopack"} {
+		if !strings.Contains(got.Error(), want) {
+			t.Errorf("error missing %q:\n%s", want, got)
+		}
+	}
+
+	err = legacyEdgeMiddlewareError(nextcompile.EngineNextServer, "auto", features, standalone, "")
+	if err != nil {
+		t.Errorf("nextserver runs edge middleware; got %v", err)
+	}
+
+	err = legacyEdgeMiddlewareError(nextcompile.EngineLegacy, "auto", features, t.TempDir(), "")
+	if err != nil {
+		t.Errorf("no edge middleware: got %v", err)
 	}
 }

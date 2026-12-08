@@ -1,7 +1,7 @@
 // @ts-check
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { serverError, notFound } from "./errors.mjs";
+import { serverError, notFound, isNextNotFound, parseNextRedirect, nextHttpErrorStatus, httpErrorResponse } from "./errors.mjs";
 
 /**
  * Capture console.error output (each call joined to one line) during fn.
@@ -67,4 +67,44 @@ void test("notFound is a plain-text 404", async () => {
   assert.equal(res.status, 404);
   assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(await res.text(), "Not Found");
+});
+
+void test("isNextNotFound reads the digest, the message, or a thrown string", () => {
+  assert.equal(isNextNotFound(Object.assign(new Error("x"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" })), true);
+  assert.equal(isNextNotFound(new Error("NEXT_HTTP_ERROR_FALLBACK;404")), true);
+  assert.equal(isNextNotFound("NEXT_HTTP_ERROR_FALLBACK;404"), true);
+  assert.equal(isNextNotFound(new Error("NEXT_HTTP_ERROR_FALLBACK;403")), false);
+  assert.equal(isNextNotFound(null), false);
+});
+
+void test("parseNextRedirect reads url, type and status, defaulting what is missing or odd", () => {
+  assert.deepEqual(parseNextRedirect({ digest: "NEXT_REDIRECT;replace;/login;308;" }), { url: "/login", type: "replace", status: 308 });
+  assert.deepEqual(parseNextRedirect({ digest: "NEXT_REDIRECT;push;/x;299;" }), { url: "/x", type: "push", status: 307 });
+  assert.deepEqual(parseNextRedirect(new Error("NEXT_REDIRECT")), { url: "/", type: "push", status: 307 });
+  assert.deepEqual(parseNextRedirect({ digest: "NEXT_REDIRECT;push;;303;" }), { url: "/", type: "push", status: 303 });
+  assert.equal(parseNextRedirect(new Error("boom")), null);
+});
+
+void test("parseNextRedirect keeps a ';' inside the URL and reads the status from the end, like Next", () => {
+  // Next: url = split(';').slice(2, -2).join(';'), status = at(-2).
+  assert.deepEqual(parseNextRedirect({ digest: "NEXT_REDIRECT;replace;/a;b=1?x=1;308;" }), { url: "/a;b=1?x=1", type: "replace", status: 308 });
+  assert.deepEqual(parseNextRedirect({ digest: "NEXT_REDIRECT;push;/search?q=a;b;c;307;" }), { url: "/search?q=a;b;c", type: "push", status: 307 });
+});
+
+void test("nextHttpErrorStatus maps notFound / forbidden / unauthorized digests to 404 / 403 / 401", () => {
+  assert.equal(nextHttpErrorStatus({ digest: "NEXT_HTTP_ERROR_FALLBACK;404" }), 404);
+  assert.equal(nextHttpErrorStatus(Object.assign(new Error("x"), { digest: "NEXT_HTTP_ERROR_FALLBACK;403" })), 403);
+  assert.equal(nextHttpErrorStatus(new Error("NEXT_HTTP_ERROR_FALLBACK;401")), 401);
+  assert.equal(nextHttpErrorStatus({ digest: "NEXT_HTTP_ERROR_FALLBACK;500" }), null);
+  assert.equal(nextHttpErrorStatus(new Error("boom")), null);
+  assert.equal(nextHttpErrorStatus(null), null);
+});
+
+void test("httpErrorResponse: the text and status of each access fallback", async () => {
+  for (const [status, text] of /** @type {const} */ ([[404, "Not Found"], [403, "Forbidden"], [401, "Unauthorized"]])) {
+    const res = httpErrorResponse(status);
+    assert.equal(res.status, status);
+    assert.equal(await res.text(), text);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+  }
 });

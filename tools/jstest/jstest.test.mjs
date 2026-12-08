@@ -1,10 +1,10 @@
 // @ts-check
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { LCOV_PATH, findFiles, isKumoTest, main, nodeTestArgs, suiteFiles } from "./jstest.mjs";
+import { LCOV_PATH, V8_DIR, findFiles, isKumoTest, main, nodeTestArgs, suiteFiles } from "./jstest.mjs";
 
 /**
  * @param {string[]} files
@@ -66,14 +66,8 @@ test("findFiles dedupes overlapping globs", () => {
   }
 });
 
-test("nodeTestArgs adds coverage flags and an lcov reporter only with coverage", () => {
-  assert.deepEqual(nodeTestArgs(["a.test.mjs"], { coverage: false }), ["--test", "--test-timeout=60000", "a.test.mjs"]);
-  const cov = nodeTestArgs(["a.test.mjs"], { coverage: true });
-  assert.ok(cov.includes("--experimental-test-coverage"));
-  assert.ok(cov.includes("--test-coverage-include-all"));
-  assert.ok(cov.includes(`--test-reporter-destination=${LCOV_PATH}`));
-  assert.ok(cov.includes("--test-coverage-exclude=**/*.test.mjs"));
-  assert.equal(cov.at(-1), "a.test.mjs");
+test("nodeTestArgs: node --test with a timeout and the files, no coverage flags", () => {
+  assert.deepEqual(nodeTestArgs(["a.test.mjs"]), ["--test", "--test-timeout=60000", "a.test.mjs"]);
 });
 
 /**
@@ -83,10 +77,13 @@ test("nodeTestArgs adds coverage flags and an lcov reporter only with coverage",
 function fakeIO(cwd, env = {}) {
   /** @type {string[][]} */
   const runs = [];
+  /** @type {Record<string, string | undefined>[]} */
+  const envs = [];
   const out = /** @type {string[]} */ ([]);
   const err = /** @type {string[]} */ ([]);
   return {
     runs,
+    envs,
     out,
     err,
     io: {
@@ -94,7 +91,11 @@ function fakeIO(cwd, env = {}) {
       env,
       stdout: (/** @type {string} */ s) => { out.push(s); },
       stderr: (/** @type {string} */ s) => { err.push(s); },
-      run: (/** @type {string[]} */ args) => { runs.push(args); return 0; },
+      run: (/** @type {string[]} */ args, /** @type {Record<string, string | undefined>} */ e) => {
+        runs.push(args);
+        envs.push(e);
+        return 0;
+      },
     },
   };
 }
@@ -107,9 +108,27 @@ test("main: unit runs node --test with the files and returns its exit code", () 
     assert.equal(f.runs.length, 1);
     assert.equal(f.runs[0]?.[0], "--test");
     assert.ok(f.runs[0]?.includes("internal/packaging/runtime/bridge.test.js"));
+    assert.equal(f.envs[0]?.["NODE_V8_COVERAGE"], undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("main: unit --coverage collects raw V8 coverage in a fresh dir and writes the lcov", () => {
+  const dir = tree(FILES);
+  try {
+    const stale = path.join(dir, V8_DIR, "coverage-1-1234567890123-0.json");
+    mkdirSync(path.dirname(stale), { recursive: true });
+    writeFileSync(stale, "{ not json, and must be gone before the run }");
     const fc = fakeIO(dir);
     assert.equal(main(["unit", "--coverage"], fc.io), 0);
-    assert.ok(fc.runs[0]?.includes("--experimental-test-coverage"));
+    assert.equal(fc.runs[0]?.[0], "--test");
+    assert.equal(fc.envs[0]?.["NODE_V8_COVERAGE"], path.join(dir, V8_DIR));
+    assert.equal(existsSync(stale), false);
+    // Nothing ran, so the one runtime file in scope is at 0%.
+    const lcov = readFileSync(path.join(dir, LCOV_PATH), "utf8");
+    assert.deepEqual([...lcov.matchAll(/^SF:(.*)$/gm)].map((m) => m[1]), ["internal/packaging/runtime/bridge.js", "shared/nextcompile/runtime_src/a.mjs"]);
+    assert.ok(fc.out.join("").includes("all files -> coverage/js-lcov.info"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

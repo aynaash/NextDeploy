@@ -9,6 +9,7 @@ import {
   isBlockedHost,
   negotiateFormat,
   remotePatternMatches,
+  resolveImageSource,
   sniffImageType,
 } from "./image.mjs";
 
@@ -21,6 +22,9 @@ const manifest = {
     remotePatterns: [{ protocol: "https", hostname: "cdn.example.com" }],
     domains: [],
     formats: ["image/avif", "image/webp"],
+    deviceSizes: [640, 750],
+    imageSizes: [64, 100, 320],
+    qualities: [60, 75, 80],
   },
 };
 
@@ -88,10 +92,10 @@ void test("missing, unparsable and non-http urls are rejected with 400", async (
   assert.equal(fetchCalls.length, 0);
 });
 
-void test("protocol-relative //evil.com is blocked (403)", async () => {
+void test("protocol-relative //evil.com is refused (400, Next's rule)", async () => {
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("//evil.com/x"), {}, manifest);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 400);
   assert.equal(fetchCalls.length, 0);
 });
 
@@ -116,6 +120,92 @@ void test("same-origin images work when the app itself runs on localhost (nextde
   // …but another local port is still a different, blocked origin.
   const other = await handleImageRequest(imgReq("http://localhost:9000/x.png", { origin: "http://localhost:8787" }), {}, manifest);
   assert.equal(other.status, 403);
+});
+
+void test("a url that is neither absolute nor a single-slash path is refused, never served locally", async () => {
+  stubFetch(() => img());
+  /** @type {string[]} */
+  const r2Reads = [];
+  /** @type {ImageEnv} */
+  const env = {
+    ASSETS: {
+      get: (key) => {
+        r2Reads.push(key);
+        return Promise.resolve({ body: PNG, writeHttpMetadata: (/** @type {Headers} */ h) => { h.set("content-type", "image/png"); } });
+      },
+    },
+  };
+  // Next's validateParams: only "/path" (local) or an absolute http(s) URL.
+  for (const src of ["../private/report.png", "private/report.png", "%5Cprivate%5Creport.png", "/%5Cevil.com/x.png"]) {
+    const res = await handleImageRequest(imgReq(src, { query: "&w=640&q=75" }), env, manifest);
+    assert.equal(res.status, 400, src);
+  }
+  // A same-host absolute URL is a remote image in Next: it needs a
+  // remotePatterns entry, it is not a local file.
+  const abs = await handleImageRequest(imgReq("https://app.example.com/private/report.png", { query: "&w=640&q=75" }), env, manifest);
+  assert.equal(abs.status, 403);
+  assert.deepEqual(r2Reads, []);
+  assert.equal(fetchCalls.length, 0);
+});
+
+void test("a protocol-relative url is a 400, as in Next", async () => {
+  stubFetch(() => img());
+  const res = await handleImageRequest(imgReq("//app.example.com/x.png"), {}, manifest);
+  assert.equal(res.status, 400);
+  assert.equal(fetchCalls.length, 0);
+});
+
+void test("a recursive url (the optimizer itself) is refused", async () => {
+  stubFetch(() => img());
+  for (const src of ["/_next/image?url=/a.png&w=640&q=75", "/%5Fnext/image?url=/a.png", "/_next/image/x", "/_next/image"]) {
+    const res = await handleImageRequest(imgReq(encodeURIComponent(src), { query: "&w=640&q=75" }), {}, manifest);
+    assert.equal(res.status, 400, src);
+  }
+  assert.equal(fetchCalls.length, 0);
+});
+
+void test("images.localPatterns limits local images; static imports stay allowed", async () => {
+  stubFetch(() => img());
+  /** @type {ImageManifest} */
+  const restricted = { images: { ...manifest.images, localPatterns: [{ pathname: "/assets/**", search: "" }] } };
+  /**
+   * @param {string} src
+   * @returns {Promise<number>}
+   */
+  const status = async (src) => (await handleImageRequest(imgReq(encodeURIComponent(src), { query: "&w=640&q=75" }), {}, restricted)).status;
+  assert.equal(await status("/assets/a.png"), 200);
+  assert.equal(await status("/assets/deep/b.png"), 200);
+  assert.equal(await status("/other/a.png"), 400);
+  assert.equal(await status("/assets/a.png?v=1"), 400);
+  assert.equal(await status("/_next/static/media/logo.abc123.png"), 200);
+  /** @type {ImageManifest} */
+  const anySearch = { images: { ...manifest.images, localPatterns: [{ pathname: "/assets/**" }] } };
+  const withQuery = await handleImageRequest(imgReq(encodeURIComponent("/assets/a.png?v=2"), { query: "&w=640&q=75" }), {}, anySearch);
+  assert.equal(withQuery.status, 200);
+});
+
+void test("a local url with a query string needs localPatterns on Next 16, not before", async () => {
+  stubFetch(() => img());
+  /**
+   * @param {string | undefined} nextVersion
+   * @param {string} src
+   * @returns {Promise<number>}
+   */
+  const status = async (nextVersion, src) => {
+    /** @type {ImageManifest} */
+    const m = { images: { ...manifest.images } };
+    if (nextVersion !== undefined) m.nextVersion = nextVersion;
+    return (await handleImageRequest(imgReq(encodeURIComponent(src), { query: "&w=640&q=75" }), {}, m)).status;
+  };
+  assert.equal(await status("16.0.10", "/a.png"), 200);
+  assert.equal(await status("16.0.10", "/a.png?v=1"), 400);
+  // Unknown version: Next 15's looser rule, not a 400 for a valid image.
+  assert.equal(await status(undefined, "/a.png?v=1"), 200);
+  assert.equal(await status("15.4.0", "/a.png?v=1"), 200);
+  // A package.json range reads as its lowest concrete version.
+  assert.equal(await status("^15.3.0", "/a.png?v=1"), 200);
+  assert.equal(await status("^16.0.10", "/a.png?v=1"), 400);
+  assert.equal(await status("14.2.35", "/a.png?v=1"), 200);
 });
 
 void test("allowlisted remote host passes", async () => {
@@ -322,7 +412,7 @@ void test("same-origin images come from R2 without a fetch", async () => {
         : null),
     },
   };
-  const res = await handleImageRequest(imgReq("/logo.png"), env, manifest);
+  const res = await handleImageRequest(imgReq("/logo.png"), env, { ...manifest, publicFiles: ["logo.png"] });
   assert.equal(res.status, 200);
   assert.equal(fetchCalls.length, 0);
 });
@@ -543,6 +633,390 @@ void test("sniffImageType recognises the common image signatures", () => {
   assert.equal(sniffImageType(bytes("GIF89a....")), "image/gif");
   assert.equal(sniffImageType(bytes("RIFF....WEBPVP8 ")), "image/webp");
   assert.equal(sniffImageType(bytes("....ftypavif")), "image/avif");
+  assert.equal(sniffImageType(bytes("....ftypheic")), "image/heic");
+  assert.equal(sniffImageType(new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01])), "image/x-icon");
+  assert.equal(sniffImageType(bytes("BM......")), "image/bmp");
   assert.equal(sniffImageType(bytes("<html>")), "");
   assert.equal(sniffImageType(new Uint8Array(0)), "");
+});
+
+void test("resolveImageSource refuses an over-long url and a local path with a bad escape", () => {
+  const app = new URL("https://app.test/_next/image");
+  assert.deepEqual(resolveImageSource("/" + "a".repeat(4000), app), { error: '"url" parameter is too long' });
+  assert.deepEqual(resolveImageSource("/%E0.png", app), { error: '"url" parameter is invalid' });
+});
+
+// --- width / quality allowlist and upstream size cap ---------------------------
+
+void test("w and q must be in next.config's allowlists, like Next (400 otherwise)", async () => {
+  stubFetch(() => img());
+  /**
+   * @param {string} query
+   * @returns {Promise<number>}
+   */
+  const status = async (query) => (await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query }), {}, manifest)).status;
+
+  assert.equal(await status("&w=640&q=80"), 200);
+  assert.equal(await status("&w=100&q=60"), 200);
+  assert.equal(await status("&w=641&q=75"), 400);
+  assert.equal(await status("&w=640&q=81"), 400);
+  for (const q of ["&w=640&q=abc", "&w=640&q=0", "&w=640&q=101", "&w=640&q=7.5", "&w=0&q=75", "&w=-640&q=75", "&w=6e2&q=75", "&w=&q=75"]) {
+    assert.equal(await status(q), 400, q);
+  }
+  // A repeated parameter is refused, as Next refuses an array.
+  assert.equal(await status("&w=640&w=750&q=75"), 400);
+  assert.equal(await status("&w=640&q=75&q=80"), 400);
+  // Only the two allowed requests reached the network.
+  assert.equal(fetchCalls.length, 2);
+});
+
+void test("without sizes or qualities in the manifest, Next 16's defaults apply on Next 16", async () => {
+  stubFetch(() => img());
+  /** @type {ImageManifest} */
+  const bare = { nextVersion: "16.4.6", images: { remotePatterns: [{ protocol: "https", hostname: "cdn.example.com" }] } };
+  /**
+   * @param {string} query
+   * @returns {Promise<number>}
+   */
+  const status = async (query) => (await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query }), {}, bare)).status;
+  for (const w of [640, 750, 828, 1080, 1200, 1920, 2048, 3840, 32, 48, 64, 96, 128, 256, 384]) {
+    assert.equal(await status(`&w=${String(w)}&q=75`), 200, String(w));
+  }
+  assert.equal(await status("&w=16&q=75"), 400);
+  assert.equal(await status("&w=100&q=75"), 400);
+  assert.equal(await status("&w=640&q=80"), 400);
+  // No images block at all: still the default sizes (4000 is in neither list).
+  const none = await handleImageRequest(imgReq("/a.png", { query: "&w=4000&q=75" }), {}, {});
+  assert.equal(none.status, 400);
+});
+
+void test("before Next 16 the default sizes include 16 and any quality 1-100 is allowed", async () => {
+  stubFetch(() => img());
+  /**
+   * @param {string | undefined} nextVersion
+   * @param {string} query
+   * @returns {Promise<number>}
+   */
+  const status = async (nextVersion, query) => {
+    /** @type {ImageManifest} */
+    const m = { images: { remotePatterns: [{ protocol: "https", hostname: "cdn.example.com" }] } };
+    if (nextVersion !== undefined) m.nextVersion = nextVersion;
+    return (await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query }), {}, m)).status;
+  };
+  assert.equal(await status("15.4.0", "&w=16&q=90"), 200);
+  assert.equal(await status("15.4.0", "&w=640&q=1"), 200);
+  assert.equal(await status("15.4.0", "&w=640&q=101"), 400);
+  assert.equal(await status("15.4.0", "&w=100&q=75"), 400);
+  assert.equal(await status("16.0.10", "&w=16&q=75"), 400);
+  assert.equal(await status("16.0.10", "&w=640&q=90"), 400);
+  assert.equal(await status("v16.4.6", "&w=640&q=90"), 400);
+  // Unknown version: the looser Next 15 defaults. A 400 for an image the
+  // app's real Next would serve is worse than allowing Next 15's wider set.
+  assert.equal(await status(undefined, "&w=640&q=90"), 200);
+  assert.equal(await status("latest", "&w=16&q=90"), 200);
+  // package.json ranges, as manifest.nextVersion carries them when no
+  // installed copy was found: the lowest concrete version decides.
+  assert.equal(await status("^15.3.0", "&w=640&q=90"), 200);
+  assert.equal(await status("^15.3.0", "&w=16&q=75"), 200);
+  assert.equal(await status("~15.5.0", "&w=640&q=90"), 200);
+  assert.equal(await status(">=15.2.0 <17", "&w=640&q=90"), 200);
+  assert.equal(await status("^16.0.10", "&w=640&q=90"), 400);
+  assert.equal(await status("~16.1.0", "&w=16&q=75"), 400);
+  assert.equal(await status("<16", "&w=640&q=90"), 200);
+  // An explicit qualities list still wins on old Next.
+  /** @type {ImageManifest} */
+  const explicit = { nextVersion: "15.4.0", images: { remotePatterns: [{ protocol: "https", hostname: "cdn.example.com" }], qualities: [50] } };
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=640&q=90" }), {}, explicit)).status, 400);
+});
+
+void test("unknown query parameters do not mint new transforms or cache entries", async () => {
+  stubFetch(() => img());
+  const store = fakeCaches();
+  const { calls } = installWasm();
+  for (const extra of ["&r=1", "&r=2", "&x=a&y=b", ""]) {
+    const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: `&w=640&q=75${extra}`, headers: { accept: "image/webp" } }), {}, manifest);
+    assert.equal(res.status, 200, extra);
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(store.size, 1);
+});
+
+/**
+ * A response whose body streams `chunks` copies of a 1 MB buffer.
+ * @param {number} chunks
+ * @param {Record<string, string>} [headers]
+ * @returns {Response}
+ */
+function bigImage(chunks, headers = { "content-type": "image/png" }) {
+  const mb = new Uint8Array(1_000_000);
+  let sent = 0;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (sent++ < chunks) controller.enqueue(mb);
+        else controller.close();
+      },
+    }),
+    { headers },
+  );
+}
+
+void test("passthrough refuses an upstream image over 50 MB by Content-Length", async () => {
+  stubFetch(() => img(PNG, { "content-type": "image/png", "content-length": "50000001" }));
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal(res.status, 502);
+});
+
+void test("passthrough stops streaming an upstream image once it passes 50 MB", async () => {
+  stubFetch(() => bigImage(51));
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal(res.status, 200);
+  await assert.rejects(res.arrayBuffer());
+});
+
+void test("passthrough streams an upstream image at the 50 MB limit whole", async () => {
+  stubFetch(() => bigImage(50));
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal((await res.arrayBuffer()).byteLength, 50_000_000);
+});
+
+void test("the Images binding never reads past 50 MB of upstream image", async () => {
+  stubFetch(() => bigImage(51));
+  /** @type {number[]} */
+  const read = [];
+  const binding = {
+    input: (/** @type {ReadableStream<Uint8Array>} */ stream) => {
+      const consumed = (async () => {
+        let total = 0;
+        try {
+          for await (const c of stream) total += c.byteLength;
+        } finally {
+          read.push(total);
+        }
+      })();
+      /** @type {import("./image.mjs").ImageTransformer} */
+      const t = {
+        transform: () => t,
+        output: async () => {
+          await consumed;
+          return { response: () => new Response("x") };
+        },
+      };
+      return t;
+    },
+  };
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=640&q=75" }), { IMAGES: binding }, manifest);
+  assert.equal(res.status, 502);
+  assert.ok((read[0] ?? Infinity) <= 50_000_000);
+});
+
+void test("the Images binding refuses an upstream image over 50 MB by Content-Length", async () => {
+  stubFetch(() => img(PNG, { "content-type": "image/png", "content-length": "60000000" }));
+  const { binding } = fakeImages();
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=640&q=75" }), { IMAGES: binding }, manifest);
+  assert.equal(res.status, 502);
+});
+
+// "/public/<x>" is not a public-file path in Next, so the optimizer must not
+// read the R2 object of "/<x>" for it: the guard judged "/public/admin/x.png",
+// not the protected "/admin/x.png".
+void test("a same-origin /public/ url is not mapped onto the public bundle (bug: guard bypass)", async () => {
+  stubFetch(() => new Response("not found", { status: 404 }));
+  /** @type {string[]} */
+  const keys = [];
+  /** @type {ImageEnv} */
+  const env = {
+    ASSETS: {
+      get: (key) => {
+        keys.push(key);
+        return Promise.resolve(key === "admin/report.png"
+          ? { body: PNG, writeHttpMetadata: (/** @type {Headers} */ h) => { h.set("content-type", "image/png"); } }
+          : null);
+      },
+    },
+  };
+  const res = await handleImageRequest(imgReq("/public/admin/report.png", { query: "&w=640&q=75" }), env, manifest);
+  assert.notEqual(res.status, 200);
+  assert.ok(!keys.includes("admin/report.png"), keys.join(","));
+});
+
+// ── next.config images limits the manifest now carries ───────────────────────
+
+/**
+ * The shared manifest with extra images fields.
+ * @param {Partial<import("./image.mjs").ImagesConfig>} extra
+ * @returns {ImageManifest}
+ */
+function withImages(extra) {
+  return { ...manifest, images: { ...manifest.images, ...extra } };
+}
+
+void test("a remote pattern with port \"\" allows only the default port", async () => {
+  stubFetch(() => img());
+  const pinned = withImages({ remotePatterns: [{ protocol: "https", hostname: "cdn.example.com", port: "" }] });
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com:8443/a.png"), {}, pinned)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, pinned)).status, 200);
+});
+
+void test("images.maximumRedirects is the redirect limit (0 follows none)", async () => {
+  stubFetch(() => new Response(null, { status: 302, headers: { location: "/b.png" } }));
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, withImages({ maximumRedirects: 0 }));
+  assert.equal(res.status, 508);
+  assert.equal(fetchCalls.length, 1);
+});
+
+void test("images.maximumResponseBody caps the upstream image", async () => {
+  stubFetch(() => img(new Uint8Array(64), { "content-type": "image/png", "content-length": "64" }));
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, withImages({ maximumResponseBody: 32 }));
+  assert.equal(res.status, 502);
+});
+
+void test("images.contentSecurityPolicy and contentDispositionType are the response's headers", async () => {
+  stubFetch(() => img());
+  const custom = await handleImageRequest(
+    imgReq("https://cdn.example.com/a.png"),
+    {},
+    withImages({ contentSecurityPolicy: "default-src 'none'", contentDispositionType: "inline" }),
+  );
+  assert.equal(custom.headers.get("content-security-policy"), "default-src 'none'");
+  assert.equal(custom.headers.get("content-disposition"), "inline");
+  // Next's default disposition is attachment: an image opened on its own
+  // downloads instead of rendering in the app's origin.
+  const plain = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
+  assert.equal(plain.headers.get("content-disposition"), "attachment");
+});
+
+void test("images.minimumCacheTTL is the edge cache TTL", async () => {
+  stubFetch(() => img());
+  await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, withImages({ minimumCacheTTL: 600 }));
+  assert.deepEqual(fetchCalls[0]?.init?.cf, { cacheTtl: 600 });
+});
+
+void test("with dangerouslyAllowSVG an SVG is served as is, sandboxed", async () => {
+  const svg = "<svg xmlns='http://www.w3.org/2000/svg'/>";
+  stubFetch(() => img(svg, { "content-type": "image/svg+xml" }));
+  const res = await handleImageRequest(imgReq("https://cdn.example.com/a.svg", { query: "&w=640&q=75" }), {}, withImages({ dangerouslyAllowSVG: true }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "image/svg+xml");
+  assert.equal(res.headers.get("content-security-policy"), "script-src 'none'; frame-src 'none'; sandbox;");
+  assert.equal(await res.text(), svg);
+  // Never handed to a transform: the Images binding would rasterise it.
+  const { seen, binding } = fakeImages();
+  stubFetch(() => img(svg, { "content-type": "image/svg+xml" }));
+  const viaBinding = await handleImageRequest(imgReq("https://cdn.example.com/a.svg", { query: "&w=640&q=75" }), { IMAGES: binding }, withImages({ dangerouslyAllowSVG: true }));
+  assert.equal(viaBinding.status, 200);
+  assert.equal(await viaBinding.text(), svg);
+  assert.equal(seen.transforms.length, 0);
+});
+
+// ── basePath ─────────────────────────────────────────────────────────────────
+// Under basePath "/docs" a static import is "/docs/_next/static/media/x.png"
+// and a public file "/docs/logo.png", but R2 keys them without the basePath.
+// The optimizer looked them up as given, missed, and fetched the app's own
+// URL instead (a subrequest through the whole Worker per image).
+
+void test("basePath: same-origin images are read from R2 under their app path (bug: missed and self-fetched)", async () => {
+  stubFetch(() => new Response("nope", { status: 404 }));
+  /** @type {string[]} */
+  const gets = [];
+  /** @type {ImageEnv} */
+  const env = {
+    ASSETS: {
+      get: (key) => {
+        gets.push(key);
+        return Promise.resolve(key === "_next/static/media/x.png" || key === "_nextdeploy/releases/v1/logo.png"
+          ? { body: PNG, writeHttpMetadata: (/** @type {Headers} */ h) => { h.set("content-type", "image/png"); } }
+          : null);
+      },
+    },
+  };
+  /** @type {ImageManifest} */
+  const docs = { ...manifest, basePath: "/docs", assetVersion: "v1", publicFiles: ["logo.png"] };
+  for (const src of ["/docs/_next/static/media/x.png", "/docs/logo.png"]) {
+    const res = await handleImageRequest(imgReq(encodeURIComponent(src), { origin: "https://app.example.com/docs" }), env, docs);
+    assert.equal(res.status, 200, src);
+    assert.equal(fetchCalls.length, 0, src);
+  }
+  assert.deepEqual(gets, ["_next/static/media/x.png", "_nextdeploy/releases/v1/logo.png"]);
+});
+
+void test("basePath: a same-origin path outside the basePath is not an R2 file", async () => {
+  stubFetch(() => new Response("nope", { status: 404 }));
+  /** @type {string[]} */
+  const gets = [];
+  /** @type {ImageEnv} */
+  const env = { ASSETS: { get: (key) => { gets.push(key); return Promise.resolve({ body: PNG }); } } };
+  /** @type {ImageManifest} */
+  const docs = { ...manifest, basePath: "/docs", publicFiles: ["logo.png"] };
+  for (const src of ["/_next/static/media/x.png", "/docsx/logo.png"]) {
+    const res = await handleImageRequest(imgReq(encodeURIComponent(src)), env, docs);
+    assert.equal(res.status, 404, src);
+  }
+  assert.deepEqual(gets, []);
+  assert.equal(fetchCalls.length, 2);
+});
+
+// ── same-origin images rendered by the app (route handlers) ──────────────────
+
+// A same-origin image that is not an R2 file (a route handler such as
+// /api/avatar) was fetched from the Worker's own origin over the network.
+// With hooks.loadLocal the app renders it, as Next's fetchInternalImage does.
+void test("a same-origin non-asset image is rendered by the app, never fetched from our own origin (bug: network self-fetch)", async () => {
+  stubFetch(() => img());
+  /** @type {string[]} */
+  const internal = [];
+  /** @param {URL} target */
+  const internalFetch = (target) => {
+    internal.push(target.href);
+    return Promise.resolve(img());
+  };
+  /** @type {ImageEnv} */
+  const env = { ASSETS: { get: () => Promise.resolve(null) } };
+  const sameHost = { ...manifest, images: { ...manifest.images, remotePatterns: [{ protocol: "https", hostname: "app.example.com" }] } };
+
+  const local = await handleImageRequest(imgReq("/api/avatar", { headers: { cookie: "session=s" } }), env, manifest, { loadLocal: internalFetch });
+  assert.equal(local.status, 200);
+  const absolute = await handleImageRequest(imgReq(encodeURIComponent("https://app.example.com/api/avatar?u=1")), env, sameHost, { loadLocal: internalFetch });
+  assert.equal(absolute.status, 200);
+  // No R2 binding at all: still the app, not the network.
+  const unbound = await handleImageRequest(imgReq("/api/avatar"), {}, manifest, { loadLocal: internalFetch });
+  assert.equal(unbound.status, 200);
+
+  assert.deepEqual(internal, [
+    "https://app.example.com/api/avatar",
+    "https://app.example.com/api/avatar?u=1",
+    "https://app.example.com/api/avatar",
+  ]);
+  assert.equal(fetchCalls.length, 0);
+});
+
+void test("with hooks.loadLocal, R2 files still come from R2 and remote images from the network", async () => {
+  stubFetch(() => img());
+  /** @type {string[]} */
+  const internal = [];
+  /** @param {URL} target */
+  const internalFetch = (target) => {
+    internal.push(target.href);
+    return Promise.resolve(img());
+  };
+  /** @type {ImageEnv} */
+  const env = {
+    ASSETS: {
+      get: (key) => Promise.resolve(key === "_next/static/media/x.png"
+        ? { body: PNG, writeHttpMetadata: (/** @type {Headers} */ h) => { h.set("content-type", "image/png"); } }
+        : null),
+    },
+  };
+  assert.equal((await handleImageRequest(imgReq("/_next/static/media/x.png"), env, manifest, { loadLocal: internalFetch })).status, 200);
+  assert.equal((await handleImageRequest(imgReq(encodeURIComponent("https://cdn.example.com/a.png")), env, manifest, { loadLocal: internalFetch })).status, 200);
+  assert.deepEqual(internal, []);
+  assert.deepEqual(fetchCalls.map((c) => c.url), ["https://cdn.example.com/a.png"]);
+});
+
+void test("an app answer that is not an image keeps its error status", async () => {
+  stubFetch(() => img());
+  const internalFetch = () => Promise.resolve(new Response("Unauthorized", { status: 401 }));
+  const res = await handleImageRequest(imgReq("/api/avatar"), {}, manifest, { loadLocal: internalFetch });
+  assert.equal(res.status, 401);
+  assert.equal(fetchCalls.length, 0);
 });

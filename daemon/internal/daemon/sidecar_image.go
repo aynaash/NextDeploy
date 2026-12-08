@@ -837,7 +837,9 @@ func inAnyPrefix(ip netip.Addr, prefixes []string) bool {
 }
 
 // remotePatternMatches reports whether target satisfies one next.config
-// images.remotePatterns entry. Empty fields other than hostname match anything.
+// images.remotePatterns entry. Empty fields other than hostname match
+// anything, except a declared `port: ""`, which allows the default port only
+// (Next compares the port exactly when the pattern has one).
 func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL) bool {
 	if pattern.Hostname == "" || !hostnameMatches(pattern.Hostname, target.Hostname()) {
 		return false
@@ -847,7 +849,7 @@ func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL)
 		return false
 	}
 
-	if pattern.Port != "" && pattern.Port != target.Port() {
+	if !portMatches(pattern, target) {
 		return false
 	}
 
@@ -856,6 +858,28 @@ func remotePatternMatches(pattern *nextcore.ImageRemotePattern, target *url.URL)
 	}
 
 	return !pattern.SearchConfigured || target.RawQuery == strings.TrimPrefix(pattern.Search, "?")
+}
+
+// portMatches applies a pattern's port. A non-empty Port counts as declared
+// even without PortConfigured, so metadata written before that field still
+// pins its port.
+func portMatches(pattern *nextcore.ImageRemotePattern, target *url.URL) bool {
+	if !pattern.PortConfigured && pattern.Port == "" {
+		return true
+	}
+
+	return pattern.Port == effectivePort(target)
+}
+
+// effectivePort is target's port as a WHATWG URL (what Next matches) has
+// it: "" for the scheme's default port, spelled out or not.
+func effectivePort(target *url.URL) string {
+	port := target.Port()
+	if (target.Scheme == "https" && port == "443") || (target.Scheme == "http" && port == "80") {
+		return ""
+	}
+
+	return port
 }
 
 func hostnameMatches(pattern, host string) bool {

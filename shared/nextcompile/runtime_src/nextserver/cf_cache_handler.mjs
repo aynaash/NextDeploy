@@ -8,7 +8,10 @@
 //
 // Storage tiers:
 //   L1: In-isolate Map (instant hits during warm isolate lifetime)
-//   L2: R2 (env.ASSETS under `_nextdeploy/cache/<assetVersion>/<key>.json`)
+//   L2: R2 (env.ASSETS under `_nextdeploy/cache/<cacheVersion>/<key>.json`;
+//       cacheVersion is manifest.cacheVersion, the build's assetVersion plus a
+//       BUILD_ID hash, so a server-code change never reads the old code's
+//       entries)
 //       with background ctx.waitUntil writes so responses never wait on R2 PUT.
 //   Tag index: In-memory Map + optional KV (env.NEXTCOMPILE_CACHE) timestamps
 //       under `tag:<name>` so revalidateTag works across Worker isolates.
@@ -29,7 +32,19 @@ const MAX_L1_BYTES = 16 * 1024 * 1024;
 // big to keep in memory (it still goes to R2).
 const MAX_ESTIMATE_NODES = 100_000;
 const MAX_LOCAL_TAGS = 4096;
-const TAG_KV_TTL_SECONDS = 7 * 24 * 60 * 60;
+// KV marker reads are remembered per isolate this long. Every request to a
+// tagged entry or a fast-path page reads markers; KV bills each read and
+// rate-limits a hot key, and a revalidation is not seen sooner than KV's own
+// propagation (up to 60 s) anyway. Revalidations made in this isolate skip
+// the memo (local maps, and the write forgets the memoized read).
+const MARKER_MEMO_TTL_MS = 5_000;
+const MAX_MARKER_MEMO = 1024;
+// When KV cannot be read (an outage, or the daily read quota spent), an entry
+// written within this window is still served; an older one misses and is
+// re-rendered once, then is young again. A failed read must not invalidate
+// every entry on every request: that turns a KV outage into a full re-render
+// (and an R2 write) per request.
+const KV_FAILURE_GRACE_MS = 5 * 60_000;
 // Next.js writes an entry's tags (explicit and implicit `_N_T_/…`) into this
 // header of APP_PAGE / APP_ROUTE / PAGES values (NEXT_CACHE_TAGS_HEADER).
 const NEXT_CACHE_TAGS_HEADER = "x-next-cache-tags";
@@ -63,13 +78,13 @@ const NEXT_CACHE_TAGS_HEADER = "x-next-cache-tags";
 /**
  * The parts of Next's get() context this handler reads.
  *
- * @typedef {{ kind?: unknown, kindHint?: unknown, fetchCache?: unknown, tags?: unknown, softTags?: unknown }} GetContext
+ * @typedef {{ kind?: unknown, kindHint?: unknown, fetchCache?: unknown, tags?: unknown, softTags?: unknown, isFallback?: unknown }} GetContext
  */
 
 /**
  * The parts of Next's set() context this handler reads.
  *
- * @typedef {{ tags?: unknown, fetchCache?: unknown, cacheControl?: unknown }} SetContext
+ * @typedef {{ tags?: unknown, fetchCache?: unknown, cacheControl?: unknown, revalidate?: unknown }} SetContext
  */
 
 /** @typedef {{ value: CacheValue | null, lastModified: number, cacheControl?: unknown }} CacheResult */
@@ -89,6 +104,7 @@ const NEXT_CACHE_TAGS_HEADER = "x-next-cache-tags";
 /**
  * @typedef {object} R2Like
  * @property {(key: string) => Promise<R2ObjectLike | null>} get
+ * @property {((key: string) => Promise<unknown>) | undefined} [head] metadata only (R2 bindings have it)
  * @property {((key: string, value: string, options?: object) => Promise<unknown>) | undefined} [put]
  */
 
@@ -105,9 +121,9 @@ const NEXT_CACHE_TAGS_HEADER = "x-next-cache-tags";
 /**
  * @type {typeof globalThis & {
  *   __nextdeployEnv?: CacheEnv | null | undefined,
- *   __nextdeployWorkerCtx?: unknown,
  *   __nextdeployWorkerCtxALS?: { getStore: () => unknown } | undefined,
  *   __nextdeployAssetVersion?: string | undefined,
+ *   __nextdeployCacheVersion?: string | undefined,
  *   __nextdeployVFS?: { files: Record<string, string> } | undefined,
  * }}
  */
@@ -115,6 +131,12 @@ const g = globalThis;
 
 /** @type {Map<string, L1Slot>} */
 const l1Cache = new Map();
+/**
+ * Page paths this isolate saw re-rendered over an existing entry (a Pages
+ * res.revalidate). Bounded like the tag map; KV holds the durable copy.
+ * @type {Set<string>}
+ */
+const localRevalidatedPages = new Set();
 /** @type {Map<string, number>} tag -> revalidatedAt (ms), insertion-ordered */
 const localTagRevalidatedAt = new Map();
 let l1Bytes = 0;
@@ -250,6 +272,163 @@ function recordLocalTag(tag, at) {
   }
 }
 
+/**
+ * The KV key of a tag revalidation: one key per tag, shared by every deploy,
+ * never expiring. A rollback must see the revalidations made while the newer
+ * deploy was live (its own cached entries predate them), and entries and
+ * prerenders are compared by time, so a revalidation from before a deploy
+ * does not touch that deploy's newer entries. Growth: one small key per
+ * distinct tag the app ever revalidates (its path tags plus any per-record
+ * tags such as "post-123").
+ *
+ * @param {string} tag
+ * @returns {string}
+ */
+function tagMarkerKey(tag) {
+  return `tag:${tag}`;
+}
+
+/**
+ * The KV key of "this page was revalidated on demand since the deploy":
+ * scoped to the deploy, whose prerendered R2 HTML it outdates. It never
+ * expires, like a tag marker: once it is gone the fast path serves the
+ * build-time HTML the revalidation replaced, and KV cannot tell a deploy
+ * that is still live from one that is not. Growth: one small key per page
+ * revalidated on demand per deploy (res.revalidate or Next's
+ * x-prerender-revalidate; revalidatePath / revalidateTag use tag markers).
+ *
+ * @param {string} pagePath
+ * @returns {string}
+ */
+function pageMarkerKey(pagePath) {
+  const version = currentCacheVersion();
+  return version ? `rv:${version}:${pagePath}` : `rv:${pagePath}`;
+}
+
+/**
+ * The running build's cache scope: manifest.cacheVersion (assetVersion plus a
+ * BUILD_ID hash), or the assetVersion when the manifest predates it.
+ *
+ * @returns {string}
+ */
+function currentCacheVersion() {
+  const cacheVersion = g.__nextdeployCacheVersion ?? "";
+  return cacheVersion !== "" ? cacheVersion : (g.__nextdeployAssetVersion ?? "");
+}
+
+/** @typedef {{ ok: true, value: string | null } | { ok: false }} MarkerRead */
+
+/** @type {Map<string, { at: number, read: Promise<MarkerRead> }>} insertion-ordered */
+const markerReads = new Map();
+
+/**
+ * A KV marker, read at most once per key per MARKER_MEMO_TTL_MS in this
+ * isolate. A failed read is remembered too: under a spent quota, retrying on
+ * every request only spends more.
+ *
+ * @param {KVLike} kv
+ * @param {string} key
+ * @returns {Promise<MarkerRead>}
+ */
+function readMarker(kv, key) {
+  const now = Date.now();
+  const memo = markerReads.get(key);
+  if (memo && now - memo.at < MARKER_MEMO_TTL_MS) return memo.read;
+  /** @type {Promise<MarkerRead>} */
+  const read = Promise.resolve()
+    .then(() => kv.get(key))
+    .then(
+      /** @returns {MarkerRead} */
+      (value) => ({ ok: true, value }),
+      /** @returns {MarkerRead} */
+      (/** @type {unknown} */ err) => {
+        console.error(
+          "[nextcompile cacheHandler] KV marker read FAILED (outage or quota spent?): revalidations stay unseen until KV recovers",
+          key,
+          err,
+        );
+        return { ok: false };
+      },
+    );
+  markerReads.delete(key);
+  markerReads.set(key, { at: now, read });
+  while (markerReads.size > MAX_MARKER_MEMO) {
+    const oldest = markerReads.keys().next().value;
+    if (oldest === undefined) break;
+    markerReads.delete(oldest);
+  }
+  return read;
+}
+
+/**
+ * Remember that a page was revalidated on demand: the deploy's prerendered
+ * R2 HTML is stale from now on, so the driver's fast path must leave the page
+ * to Next.
+ *
+ * @param {string} pagePath
+ * @param {CacheEnv} env
+ */
+async function recordPageRevalidated(pagePath, env) {
+  localRevalidatedPages.delete(pagePath);
+  localRevalidatedPages.add(pagePath);
+  while (localRevalidatedPages.size > MAX_LOCAL_TAGS) {
+    const oldest = localRevalidatedPages.values().next().value;
+    if (oldest === undefined) break;
+    localRevalidatedPages.delete(oldest);
+  }
+  const kv = env.NEXTCOMPILE_CACHE;
+  if (!kv) return;
+  await writePageMarker(kv, pagePath);
+}
+
+/**
+ * Write a page marker. Its value is when it was written.
+ *
+ * @param {KVLike} kv
+ * @param {string} pagePath
+ */
+async function writePageMarker(kv, pagePath) {
+  const key = pageMarkerKey(pagePath);
+  markerReads.delete(key);
+  const put = Promise.resolve()
+    .then(() => kv.put(key, String(Date.now())))
+    .catch((/** @type {unknown} */ err) => {
+      console.error("[nextcompile cacheHandler] KV page revalidation write failed", pagePath, err);
+    });
+  await runInBackground(put);
+}
+
+/**
+ * Whether a page was revalidated on demand since the deploy. A failed KV
+ * read counts as revalidated: a needless render, never stale HTML.
+ *
+ * @param {string} pagePath
+ * @param {CacheEnv} env
+ * @returns {Promise<boolean>}
+ */
+async function pageRevalidated(pagePath, env) {
+  if (localRevalidatedPages.has(pagePath)) return true;
+  const kv = env.NEXTCOMPILE_CACHE;
+  if (!kv) return false;
+  const read = await readMarker(kv, pageMarkerKey(pagePath));
+  if (!read.ok) return true;
+  return read.value !== null;
+}
+
+/**
+ * Record an on-demand revalidation of a page (Pages res.revalidate, which
+ * revalidates no tag). The driver calls it from Next's revalidate hook and
+ * for requests carrying Next's x-prerender-revalidate header.
+ *
+ * @param {string} pagePath the page path, basePath and query removed
+ * @param {CacheEnv} [env]
+ * @returns {Promise<void>}
+ */
+export async function markPageRevalidated(pagePath, env = getEnv()) {
+  const path = pagePath.replace(/\/+$/, "") || "/";
+  await recordPageRevalidated(path, env);
+}
+
 /** @returns {CacheEnv} */
 function getEnv() {
   return g.__nextdeployEnv ?? {};
@@ -263,15 +442,22 @@ function hasWaitUntil(v) {
   return isRecord(v) && typeof v["waitUntil"] === "function";
 }
 
-/** @returns {WaitUntilContext | null} */
+/**
+ * The current request's Worker ctx, from the driver's AsyncLocalStorage.
+ * There is deliberately no global fallback: a ctx left on globalThis belongs
+ * to whichever request set it last, and a write handed to that request's
+ * waitUntil can be dropped when it finishes. No store means the caller
+ * awaits the write itself.
+ *
+ * @returns {WaitUntilContext | null}
+ */
 function getWorkerCtx() {
   const als = g.__nextdeployWorkerCtxALS;
   if (als && typeof als.getStore === "function") {
     const store = als.getStore();
     if (hasWaitUntil(store)) return store;
   }
-  const fallback = g.__nextdeployWorkerCtx;
-  return hasWaitUntil(fallback) ? fallback : null;
+  return null;
 }
 
 /**
@@ -291,11 +477,11 @@ async function runInBackground(p) {
 
 /**
  * @param {string} key
- * @param {string} assetVersion
+ * @param {string} cacheVersion
  */
-function cacheObjectKey(key, assetVersion) {
+function cacheObjectKey(key, cacheVersion) {
   const clean = key.replace(/^\/+/, "");
-  const prefix = assetVersion ? `_nextdeploy/cache/${assetVersion}` : "_nextdeploy/cache";
+  const prefix = cacheVersion ? `_nextdeploy/cache/${cacheVersion}` : "_nextdeploy/cache";
   return `${prefix}/${clean}.json`;
 }
 
@@ -353,8 +539,10 @@ function reviveBinary(value, numericKeys) {
     return Buffer.from(data.map(Number));
   }
   if (!numericKeys) return value;
+  // An empty Uint8Array goes through JSON.stringify as `{}`, so in a field
+  // that only ever holds bytes, no keys at all is empty bytes.
   const keys = Object.keys(value);
-  if (keys.length > 0 && keys.every((k, idx) => k === String(idx))) {
+  if (keys.every((k, idx) => k === String(idx))) {
     return Buffer.from(keys.map((k) => Number(value[k])));
   }
   return value;
@@ -463,16 +651,24 @@ function unionTags(...lists) {
 }
 
 /**
+ * A build output file from the VFS: `<distDir>/server/<router>/<clean><ext>`
+ * (".next/server/app/blog.meta", ".next/server/pages/blog/x.json"). The VFS
+ * is keyed relative to the standalone root, so a monorepo app's files sit
+ * under its own folder ("apps/web/.next/..."): any key ending in the path
+ * matches.
+ *
+ * @param {"app" | "pages"} router
  * @param {string} clean
- * @returns {Record<string, unknown> | null}
+ * @param {string} ext
+ * @returns {string | undefined}
  */
-function readRouteMetaFromVFS(clean) {
+function readBuildFileFromVFS(router, clean, ext) {
   const files = g.__nextdeployVFS?.files;
-  if (!files) return null;
-  const exactKey = `.next/server/app/${clean}.meta`;
+  if (!files) return undefined;
+  const exactKey = `.next/server/${router}/${clean}${ext}`;
   let raw = Object.prototype.hasOwnProperty.call(files, exactKey) ? files[exactKey] : undefined;
   if (raw === undefined) {
-    const suffix = `/server/app/${clean}.meta`;
+    const suffix = `/server/${router}/${clean}${ext}`;
     for (const k of Object.keys(files)) {
       if (k.endsWith(suffix)) {
         raw = files[k];
@@ -480,7 +676,21 @@ function readRouteMetaFromVFS(clean) {
       }
     }
   }
-  if (typeof raw !== "string" || !raw) return null;
+  return typeof raw === "string" ? raw : undefined;
+}
+
+/**
+ * A JSON object file from the VFS (see readBuildFileFromVFS); null when it
+ * is absent or not a JSON object.
+ *
+ * @param {"app" | "pages"} router
+ * @param {string} clean
+ * @param {string} ext
+ * @returns {Record<string, unknown> | null}
+ */
+function readBuildJSONFromVFS(router, clean, ext) {
+  const raw = readBuildFileFromVFS(router, clean, ext);
+  if (!raw) return null;
   try {
     /** @type {unknown} */
     const parsed = JSON.parse(raw);
@@ -488,6 +698,14 @@ function readRouteMetaFromVFS(clean) {
   } catch {
     return null;
   }
+}
+
+/**
+ * @param {string} clean
+ * @returns {Record<string, unknown> | null}
+ */
+function readRouteMetaFromVFS(clean) {
+  return readBuildJSONFromVFS("app", clean, ".meta");
 }
 
 /**
@@ -528,27 +746,36 @@ async function readR2JSON(obj) {
 }
 
 /**
+ * A tag's revalidatedAt in KV: 0 when it was never revalidated, null when KV
+ * could not be read.
+ *
  * @param {KVLike} kv
  * @param {string} tag
- * @returns {Promise<number>} the tag's revalidatedAt in KV, 0 when unknown
+ * @returns {Promise<number | null>}
  */
 async function kvTagRevalidatedAt(kv, tag) {
-  try {
-    const raw = await kv.get(`tag:${tag}`);
-    return raw ? Number(raw) || 0 : 0;
-  } catch {
-    // Non-fatal: KV unavailable reads as "not revalidated".
-    return 0;
-  }
+  const read = await readMarker(kv, tagMarkerKey(tag));
+  if (!read.ok) return null;
+  return read.value ? Number(read.value) || 0 : 0;
 }
+
+/**
+ * What a failed KV read means: "invalidate" (the fast path: Next answers
+ * instead), or "grace" (CacheHandler.get: only an entry older than
+ * KV_FAILURE_GRACE_MS misses, so an outage costs one re-render per entry per
+ * window, not one per request).
+ *
+ * @typedef {"invalidate" | "grace"} KVFailurePolicy
+ */
 
 /**
  * @param {string[]} tags
  * @param {number} lastModified
  * @param {CacheEnv} env
+ * @param {KVFailurePolicy} [onKVFailure]
  * @returns {Promise<boolean>}
  */
-async function isEntryInvalidatedByTags(tags, lastModified, env) {
+async function isEntryInvalidatedByTags(tags, lastModified, env, onKVFailure = "grace") {
   if (tags.length === 0) return false;
   const lm = lastModified || 0;
   if (lm < evictedTagFloor) return true;
@@ -558,16 +785,71 @@ async function isEntryInvalidatedByTags(tags, lastModified, env) {
   }
   const kv = env.NEXTCOMPILE_CACHE;
   if (!kv) return false;
-  const remote = await Promise.all(tags.map((tag) => kvTagRevalidatedAt(kv, tag)));
+  const remote = await Promise.all(tags.map(async (tag) => /** @type {const} */ ([tag, await kvTagRevalidatedAt(kv, tag)])));
   let invalidated = false;
-  remote.forEach((at, i) => {
-    const tag = tags[i];
-    if (tag !== undefined && at > lm) {
-      recordLocalTag(tag, at);
+  let failed = false;
+  for (const [tag, at] of remote) {
+    if (at === null) failed = true;
+    else if (at > lm) {
       invalidated = true;
+      recordLocalTag(tag, at);
     }
-  });
-  return invalidated;
+  }
+  if (invalidated || !failed) return invalidated;
+  // KV may hold a revalidation we cannot see.
+  return onKVFailure === "invalidate" || !(Date.now() - lm < KV_FAILURE_GRACE_MS);
+}
+
+/**
+ * The implicit tags Next gives a static App Router page at `pathname`
+ * (getImplicitTags in next/dist/server/lib/implicit-tags.js): every layout
+ * up the path, the page, and the path itself, with "/" and "/index" paired.
+ *
+ * @param {string} pathname
+ * @returns {string[]}
+ */
+function derivedPageTags(pathname) {
+  const page = pathname === "/" ? "/page" : `${pathname.replace(/\/+$/, "")}/page`;
+  const tags = ["/layout"];
+  let end = page.indexOf("/", 1);
+  for (;;) {
+    if (end === -1) end = page.length;
+    const cur = page.slice(0, end);
+    tags.push(cur.endsWith("/page") ? cur : `${cur}/layout`);
+    if (end === page.length) break;
+    end = page.indexOf("/", end + 1);
+  }
+  tags.push(pathname);
+  if (pathname === "/") tags.push("/index");
+  return tags.map((t) => `_N_T_${t}`);
+}
+
+/**
+ * Whether a build-time prerendered page was revalidated on demand
+ * (revalidatePath / revalidateTag) since the deploy. The driver's pure-SSG
+ * fast path serves R2 HTML without asking Next, so it must check first: once
+ * any of the page's tags was revalidated, Next (through this CacheHandler)
+ * owns the page. The tags come from the page's `.meta` (what Next stamped on
+ * the prerender, dynamic-route templates included), else from its path.
+ * A Pages res.revalidate revalidates no tag: the driver records it
+ * (markPageRevalidated).
+ *
+ * @param {string} pathname
+ * @param {CacheEnv} env
+ * @param {number} [deployedAt] when this deploy was built (ms); tag
+ *   revalidations before it are already in its HTML
+ * @returns {Promise<boolean>}
+ */
+export async function prerenderRevalidated(pathname, env, deployedAt = 0) {
+  if (await pageRevalidated(pathname, env)) return true;
+  const clean = pathname === "/" ? "index" : pathname.replace(/^\/+/, "");
+  const meta = readRouteMetaFromVFS(clean);
+  const metaTags = headerTagsOf(meta);
+  const tags = metaTags.length > 0 ? metaTags : derivedPageTags(pathname);
+  // Tag markers are shared by every deploy: one revalidated after this
+  // deploy was built outdates its HTML (deployedAt 0: any one does). A KV
+  // read that fails leaves the page to Next.
+  return await isEntryInvalidatedByTags(tags, deployedAt, env, "invalidate");
 }
 
 /**
@@ -582,6 +864,27 @@ function toResult(entry) {
 }
 
 /**
+ * Whether every byte field of a revived value is bytes: the kind's body or
+ * buffer, rscData, and each segmentData value. One that is still an object
+ * would reach the response or Next's RSC/prefetch path as "[object Object]".
+ *
+ * @param {CacheValue} value
+ * @returns {boolean}
+ */
+function binaryFieldsRevived(value) {
+  const field = binaryFieldOf(value);
+  if (field !== undefined && value[field] != null && !Buffer.isBuffer(value[field])) return false;
+  if (value.rscData != null && !Buffer.isBuffer(value.rscData)) return false;
+  const seg = value.segmentData;
+  if (seg instanceof Map) {
+    for (const v of /** @type {Map<unknown, unknown>} */ (seg).values()) {
+      if (!Buffer.isBuffer(v)) return false;
+    }
+  }
+  return true;
+}
+
+/**
  * @param {unknown} raw
  * @returns {CacheEntry | null}
  */
@@ -591,10 +894,7 @@ function parseStoredEntry(raw) {
   // A binary field that is still not bytes after revival would reach the
   // response as "[object Object]": treat the entry as a miss so Next
   // regenerates it.
-  const field = value ? binaryFieldOf(value) : undefined;
-  if (value && field !== undefined && value[field] != null && !Buffer.isBuffer(value[field])) {
-    return null;
-  }
+  if (value && !binaryFieldsRevived(value)) return null;
   /** @type {CacheEntry} */
   const entry = {
     value,
@@ -621,23 +921,33 @@ function routePathOfKey(key) {
 }
 
 /**
- * Build-time prerendered HTML only answers App Router page lookups.
+ * Which build-time prerender, if any, answers a page lookup: an App Router
+ * page (APP_PAGE) or a Pages Router getStaticProps page (PAGES). Route
+ * handlers, fetches and images have none. The kind comes from Next's get()
+ * context (`kind`; `kindHint` before Next 15) and, from Next 16.4, the key.
  *
  * @param {GetContext} ctx
  * @param {string | undefined} keyKind
+ * @returns {"APP_PAGE" | "PAGES" | null}
  */
-function wantsPrerenderedPage(ctx, keyKind) {
-  if (ctx.fetchCache) return false;
-  if (ctx.kindHint === "fetch" || ctx.kindHint === "pages") return false;
-  if (ctx.kind !== undefined && ctx.kind !== "APP_PAGE") return false;
-  return keyKind === undefined || keyKind === "APP_PAGE";
+function prerenderedKind(ctx, keyKind) {
+  if (ctx.fetchCache) return null;
+  if (ctx.kindHint === "fetch") return null;
+  const hinted = ctx.kindHint === "pages" ? "PAGES" : ctx.kindHint === "app" ? "APP_PAGE" : undefined;
+  const kind = ctx.kind ?? hinted ?? keyKind ?? "APP_PAGE";
+  if (keyKind !== undefined && kind !== keyKind) return null;
+  return kind === "APP_PAGE" || kind === "PAGES" ? kind : null;
 }
 
 export class CloudflareCacheHandler {
-  /** @param {{ assetVersion?: string | undefined } & Record<string, unknown>} [options] */
+  /** @param {{ assetVersion?: string | undefined, cacheVersion?: string | undefined } & Record<string, unknown>} [options] */
   constructor(options = {}) {
     this.options = options;
+    // assetVersion finds the build's R2 release files (prerendered pages);
+    // cacheVersion scopes the entries this handler writes to the build's
+    // server code.
     this.assetVersion = options.assetVersion ?? g.__nextdeployAssetVersion ?? "";
+    this.cacheVersion = options.cacheVersion ?? options.assetVersion ?? currentCacheVersion();
   }
 
   /**
@@ -664,7 +974,7 @@ export class CloudflareCacheHandler {
     const assets = env.ASSETS;
     if (!assets || typeof assets.get !== "function") return null;
     try {
-      const obj = await assets.get(cacheObjectKey(key, this.assetVersion));
+      const obj = await assets.get(cacheObjectKey(key, this.cacheVersion));
       if (obj) {
         const parsed = parseStoredEntry(await readR2JSON(obj));
         if (parsed) {
@@ -686,10 +996,18 @@ export class CloudflareCacheHandler {
     // Next.js 16 .segments/**/*.segment.rsc).
     // Serves HTML, client-side RSC Flight navigations, and segment prefetches
     // without hitting NoFallbackError or Missing SegmentData errors.
+    // Pages Router getStaticProps pages are served the way Next's
+    // FileSystemCache serves them: the R2 HTML plus the build's
+    // server/pages/<route>.json props (in the VFS). Without this, every such
+    // page re-ran getStaticProps on the Worker, where its build-time inputs
+    // (files read from disk) do not exist.
     const route = routePathOfKey(key);
-    if (route && wantsPrerenderedPage(ctx, route.kind)) {
+    const kind = route ? prerenderedKind(ctx, route.kind) : null;
+    if (route && kind) {
       try {
-        return await this.#getPrerendered(key, route.path, ctxTags, env, assets);
+        return kind === "PAGES"
+          ? await this.#getPrerenderedPages(key, route.path, ctxTags, env, assets, ctx.isFallback === true)
+          : await this.#getPrerendered(key, route.path, ctxTags, env, assets);
       } catch {
         // Non-fatal
       }
@@ -763,6 +1081,50 @@ export class CloudflareCacheHandler {
   }
 
   /**
+   * A Pages Router prerender, as Next's FileSystemCache reads it: the HTML
+   * (R2), the getStaticProps result from `<route>.json` (VFS; a fallback
+   * shell has none) and, when the build wrote one (Next 16.4+), the
+   * `<route>.meta` headers and status. No props file means no prerender of
+   * this route (the route renders): a miss.
+   *
+   * @param {string} key
+   * @param {string} path
+   * @param {string[]} ctxTags
+   * @param {CacheEnv} env
+   * @param {R2Like} assets
+   * @param {boolean} isFallback
+   * @returns {Promise<CacheResult | null>}
+   */
+  async #getPrerenderedPages(key, path, ctxTags, env, assets, isFallback) {
+    const clean = path === "/" ? "index" : path.replace(/^\/+/, "");
+    /** @type {unknown} */
+    let pageData = {};
+    if (!isFallback) {
+      const raw = readBuildFileFromVFS("pages", clean, ".json");
+      if (raw === undefined) return null;
+      pageData = JSON.parse(raw);
+    }
+    const htmlObj = await assets.get(releaseAssetKey(`${clean}.html`, this.assetVersion));
+    if (!htmlObj) return null;
+    const meta = readBuildJSONFromVFS("pages", clean, ".meta");
+    const headers = isRecord(meta?.["headers"]) ? meta["headers"] : undefined;
+    const lastModified =
+      Number(htmlObj.customMetadata?.["revalidatedAt"]) ||
+      (htmlObj.uploaded instanceof Date ? htmlObj.uploaded.getTime() : Date.now());
+    const tags = headerTagsOf({ headers });
+    // A tag revalidated since the deploy outdates the snapshot.
+    if (await isEntryInvalidatedByTags(unionTags(tags, ctxTags), lastModified, env)) return null;
+    /** @type {CacheEntry} */
+    const entry = {
+      value: { kind: "PAGES", html: await readR2Text(htmlObj), pageData, headers, status: meta?.["status"] },
+      lastModified,
+      tags,
+    };
+    l1Set(key, entry);
+    return toResult(entry);
+  }
+
+  /**
    * @param {string} key
    * @param {CacheValue | null} data
    * @param {SetContext} [ctx]
@@ -790,7 +1152,7 @@ export class CloudflareCacheHandler {
       return;
     }
     const writePromise = assets
-      .put(cacheObjectKey(key, this.assetVersion), payloadJSON, {
+      .put(cacheObjectKey(key, this.cacheVersion), payloadJSON, {
         httpMetadata: { contentType: "application/json" },
         customMetadata: { revalidatedAt: String(entry.lastModified) },
       })
@@ -823,7 +1185,10 @@ export class CloudflareCacheHandler {
       }
       const kv = env.NEXTCOMPILE_CACHE;
       if (kv) {
-        const put = kv.put(`tag:${tag}`, String(now), { expirationTtl: TAG_KV_TTL_SECONDS }).catch(() => {
+        markerReads.delete(tagMarkerKey(tag));
+        const put = Promise.resolve()
+          .then(() => kv.put(tagMarkerKey(tag), String(now)))
+          .catch(() => {
           // Non-fatal: the local map still invalidates in this isolate.
         });
         await runInBackground(put);
@@ -836,16 +1201,18 @@ export function resetLocalCacheForTests() {
   l1Cache.clear();
   l1Bytes = 0;
   localTagRevalidatedAt.clear();
+  localRevalidatedPages.clear();
+  markerReads.clear();
   evictedTagFloor = 0;
 }
 
 /**
  * Sizes of the per-isolate state, for tests that check it stays bounded.
  *
- * @returns {{ l1Entries: number, l1Bytes: number, localTags: number }}
+ * @returns {{ l1Entries: number, l1Bytes: number, localTags: number, markerReads: number }}
  */
 export function localCacheStatsForTests() {
-  return { l1Entries: l1Cache.size, l1Bytes, localTags: localTagRevalidatedAt.size };
+  return { l1Entries: l1Cache.size, l1Bytes, localTags: localTagRevalidatedAt.size, markerReads: markerReads.size };
 }
 
 export default CloudflareCacheHandler;

@@ -27,7 +27,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	// Synthetic standalone tree.
 	writeTestFile(t, filepath.Join(dir, "package.json"), `{
 		"name": "fullstack-demo",
-		"dependencies": {"next":"15.0.0","react":"19.0.0"}
+		"dependencies": {"next":"15.5.29","react":"19.0.0"}
 	}`)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"),
 		`export default function Home(){ return "<h1>home</h1>" }`)
@@ -47,7 +47,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	// server.edge (Flight encode), client.edge (Flight decode) and
 	// react-dom/server.edge (element tree → HTML).
 	writeTestFile(t, filepath.Join(dir, "node_modules", "react-server-dom-webpack", "package.json"),
-		`{"name":"react-server-dom-webpack","version":"19.0.0"}`)
+		`{"name":"react-server-dom-webpack","version":"19.0.9"}`)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "react-server-dom-webpack",
 		"esm", "react-server-dom-webpack-server.edge.production.js"),
 		`export function renderToReadableStream(){}`)
@@ -156,7 +156,7 @@ func TestAdapterPreEsbuildStateIsValid(t *testing.T) {
 	vendor := filepath.Join(runtimeDir, "vendor", "react-server-dom-webpack", "server.edge.mjs")
 	assertExists(t, vendor, "vendored RSC bundle")
 
-	if bundle.VendoredRSC == nil || bundle.VendoredRSC.Version != "19.0.0" {
+	if bundle.VendoredRSC == nil || bundle.VendoredRSC.Version != "19.0.9" {
 		t.Errorf("VendoredRSC metadata wrong: %+v", bundle.VendoredRSC)
 	}
 	// The SSR companions must land too — without them the worker can decode a
@@ -213,7 +213,7 @@ func TestBuildWorkerBundle_ProductionDefinesAndReactDirFallback(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "package.json"), `{
 		"name": "react19-demo",
-		"dependencies": {"next":"16.0.0","react":"19.2.0"}
+		"dependencies": {"next":"16.4.6","react":"19.2.0"}
 	}`)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"),
 		`if (process.env.__NEXT_DEV_SERVER) { require("./missing-dev-only-module"); }
@@ -239,7 +239,7 @@ const React = require("react"); const ReactDOM = require("react-dom"); export de
 
 	// Minimal react-server-dom-webpack requiring bare "react".
 	writeTestFile(t, filepath.Join(dir, "node_modules", "react-server-dom-webpack", "package.json"),
-		`{"name":"react-server-dom-webpack","version":"19.2.0"}`)
+		`{"name":"react-server-dom-webpack","version":"19.2.9"}`)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "react-server-dom-webpack", "cjs", "react-server-dom-webpack-server.edge.production.js"),
 		`'use strict'; const React = require('react'); exports.renderToReadableStream = function(){ return React; };`)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "react-server-dom-webpack", "cjs", "react-server-dom-webpack-client.edge.production.js"),
@@ -270,7 +270,7 @@ func TestBuildWorkerBundle_UnifiesNextCompiledReactAndReactDOM(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "package.json"), `{
 		"name": "next16-compiled-react",
-		"dependencies": {"next":"16.0.10","react":"19.2.0"}
+		"dependencies": {"next":"16.4.6","react":"19.2.0"}
 	}`)
 	writeTestFile(t, filepath.Join(dir, ".next", "server", "app", "page.js"),
 		`const React = require("react"); export default function Page(){ return React; }`)
@@ -301,7 +301,7 @@ func TestBuildWorkerBundle_UnifiesNextCompiledReactAndReactDOM(t *testing.T) {
 		`'use strict'; const React = require("next/dist/compiled/react"); const ReactDOM = require("next/dist/compiled/react-dom"); exports.renderToReadableStream = function(){ return [React, ReactDOM]; };`)
 
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack", "package.json"),
-		`{"name":"react-server-dom-webpack","version":"19.2.0"}`)
+		`{"name":"react-server-dom-webpack","version":"19.2.9"}`)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack", "cjs", "react-server-dom-webpack-server.edge.production.js"),
 		`'use strict'; const React = require("react"); exports.renderToReadableStream = function(){ return React; };`)
 	writeTestFile(t, filepath.Join(dir, "node_modules", "next", "dist", "compiled", "react-server-dom-webpack", "cjs", "react-server-dom-webpack-client.edge.production.js"),
@@ -337,7 +337,7 @@ func TestBuildWorkerBundle_NextServerTurbopackEndToEnd(t *testing.T) {
 
 	writeTestFile(t, filepath.Join(dir, "package.json"), `{
 		"name": "turbo-e2e",
-		"dependencies": {"next":"16.0.10","react":"19.2.0"}
+		"dependencies": {"next":"16.4.6","react":"19.2.0"}
 	}`)
 	writeTestFile(t, filepath.Join(dir, ".next", "BUILD_ID"), `turbo-build-42`)
 	writeTestFile(t, filepath.Join(dir, ".next", "routes-manifest.json"), `{"version":3,"basePath":""}`)

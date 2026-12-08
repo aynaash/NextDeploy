@@ -72,6 +72,7 @@ type CloudflareProvider struct {
 	bundleSizeKB        int64             // populated after BuildWorkerBundle for reports.
 	bundleGzipKB        int64             // populated after BuildWorkerBundle for reports.
 	assetsCompletionJWT string            // populated when static_assets.mode == "workers_assets".
+	assetsBasePath      string            // next.config basePath of the Workers Static Assets upload.
 	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy.
 	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune.
 
@@ -118,6 +119,7 @@ func NewCloudflareProvider() *CloudflareProvider {
 		bundleSizeKB:        0,
 		bundleGzipKB:        0,
 		assetsCompletionJWT: "",
+		assetsBasePath:      "",
 		canaryPercent:       0,
 		pendingRelease:      nil,
 		pendingSecrets:      nil,
@@ -257,47 +259,15 @@ func (p *CloudflareProvider) DeployStatic(
 	cfg *config.NextDeployConfig,
 	meta *nextcore.NextCorePayload,
 ) error {
+	// R2 always gets the full set: the Worker reads page output, public
+	// files and its own internal files from env.ASSETS in every mode.
+	err := p.deployStaticToR2(ctx, pkg, cfg, meta)
+	if err != nil {
+		return err
+	}
+
 	if staticAssetsUseWorkers(providerCloudflareBlock(cfg)) {
-		return p.deployStaticViaWorkersAssets(ctx, pkg, cfg)
-	}
-
-	bucketName := p.getBucketName(cfg)
-
-	err := p.ensureR2BucketExists(ctx, bucketName)
-	if err != nil {
-		return fmt.Errorf("failed to ensure R2 bucket: %w", err)
-	}
-
-	err = p.ensureR2Client(ctx, bucketName)
-	if err != nil {
-		return err
-	}
-
-	p.log.Info("Uploading %d static assets to R2 bucket %s...", len(pkg.S3Assets), bucketName)
-
-	// Two-phase upload (D1): immutable content-hashed chunks first, so that by
-	// the time any mutable HTML referencing them becomes visible in R2, every
-	// chunk it points at already exists. uploadBatch waits internally, so
-	// its return is a hard barrier between the phases. A failure in the
-	// immutable phase aborts before any mutable key is touched.
-	immutable, mutable := partitionAssets(pkg.S3Assets)
-
-	mutable, err = p.versionMutableForRelease(mutable, meta)
-	if err != nil {
-		return err
-	}
-
-	err = p.uploadAssetPhases(ctx, bucketName, immutable, mutable)
-	if err != nil {
-		return err
-	}
-
-	// Don't record or prune releases yet: the Worker that references this
-	// asset version isn't live until DeployCompute succeeds. Pruning here let
-	// failed compute deploys use up retention slots until the live Worker's
-	// own assets were deleted.
-	if meta != nil && meta.AssetVersion != "" {
-		p.pendingRelease = &pendingR2Release{bucket: bucketName, version: meta.AssetVersion}
+		return p.deployStaticViaWorkersAssets(ctx, pkg, cfg, meta)
 	}
 
 	return nil

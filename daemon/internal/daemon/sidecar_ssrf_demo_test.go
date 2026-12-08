@@ -85,6 +85,7 @@ func ssrfDemoPattern(protocol, hostname string) nextcore.ImageRemotePattern {
 		Protocol:         protocol,
 		Hostname:         hostname,
 		Port:             "",
+		PortConfigured:   false,
 		Pathname:         "",
 		Search:           "",
 		SearchConfigured: false,

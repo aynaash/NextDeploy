@@ -223,7 +223,16 @@ describe('waitForServer', () => {
     });
 
     test('rejects with ServerStartError after the deadline', async () => {
-        await assert.rejects(waitForServer({ port: await closedPort(), deadlineMs: 150, intervalMs: 10 }), ServerStartError);
+        // A fake clock that moves 10ms per read: the poll count is fixed, not
+        // a function of machine speed (it used to change the coverage data).
+        let t = 0;
+        let checks = 0;
+        await assert.rejects(waitForServer({
+            port: await closedPort(), deadlineMs: 150, intervalMs: 1,
+            isAlive: () => { checks += 1; return true; },
+            now: () => (t += 10),
+        }), ServerStartError);
+        assert.equal(checks, 16, "8 polls, two liveness checks each");
     });
 });
 

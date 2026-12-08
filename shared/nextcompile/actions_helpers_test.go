@@ -9,17 +9,59 @@ import (
 )
 
 func TestModuleIDFromWorker(t *testing.T) {
-	cases := map[string]string{
-		`"9459"`:                            "9459",
-		`{"moduleId":"1149","async":false}`: "1149",
-		`{"moduleId":42}`:                   "42",
-		`{"async":true}`:                    "",
-		`[1,2]`:                             "",
+	cases := map[string]workerRef{
+		`"9459"`:                            {ID: "9459", Numeric: false, Async: false},
+		`{"moduleId":"1149","async":false}`: {ID: "1149", Numeric: false, Async: false},
+		`{"moduleId":42}`:                   {ID: "42", Numeric: true, Async: false},
+		`{"moduleId":134228,"async":true}`:  {ID: "134228", Numeric: true, Async: true},
+		`{"async":true}`:                    {ID: "", Numeric: false, Async: false},
+		`[1,2]`:                             {ID: "", Numeric: false, Async: false},
 	}
 	for raw, want := range cases {
 		if got := moduleIDFromWorker(json.RawMessage(raw)); got != want {
-			t.Errorf("moduleIDFromWorker(%s) = %q, want %q", raw, got, want)
+			t.Errorf("moduleIDFromWorker(%s) = %+v, want %+v", raw, got, want)
 		}
+	}
+}
+
+// Turbopack keys its module registry with a Map, so the numeric id 134228
+// and the string "134228" are different modules there: the manifest must say
+// which one the build used. An async worker returns a promise from require,
+// which React's decoder unwraps only when told.
+func TestParseUpstreamManifestKeepsModuleIDKindAndAsync(t *testing.T) {
+	manifest, err := parseUpstreamManifest([]byte(`{"node":{
+		"t":{"workers":{"app/page":{"moduleId":134228,"async":true}}},
+		"w":{"workers":{"app/page":"9459"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]Action{
+		"t": {ID: "t", Module: "app/page", Export: "134228", NumericExport: true, Async: true, Runtime: ActionRuntimeNode},
+		"w": {ID: "w", Module: "app/page", Export: "9459", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+	}
+	for id, a := range want {
+		if got := manifest.Actions[id]; got != a {
+			t.Errorf("action %s = %+v, want %+v", id, got, a)
+		}
+	}
+
+	buf, err := json.Marshal(manifest.Actions["t"])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(buf), `"numericExport":true`) || !strings.Contains(string(buf), `"async":true`) {
+		t.Errorf("marshaled action %s lacks numericExport/async", buf)
+	}
+
+	buf, err = json.Marshal(manifest.Actions["w"])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(buf), "numericExport") || strings.Contains(string(buf), "async") {
+		t.Errorf("a plain string worker should marshal without the flags: %s", buf)
 	}
 }
 
@@ -39,9 +81,9 @@ func TestAddUpstreamActions(t *testing.T) {
 	addUpstreamActions(out, edge, ActionRuntimeEdge)
 
 	want := map[string]Action{
-		"shared":    {ID: "shared", Module: "a-mod", Export: "1", Runtime: ActionRuntimeNode},
-		"empty":     {ID: "empty", Module: "edge-only", Export: "7", Runtime: ActionRuntimeEdge},
-		"edge-only": {ID: "edge-only", Module: "z", Export: "3", Runtime: ActionRuntimeEdge},
+		"shared":    {ID: "shared", Module: "a-mod", Export: "1", NumericExport: false, Async: false, Runtime: ActionRuntimeNode},
+		"empty":     {ID: "empty", Module: "edge-only", Export: "7", NumericExport: false, Async: false, Runtime: ActionRuntimeEdge},
+		"edge-only": {ID: "edge-only", Module: "z", Export: "3", NumericExport: false, Async: false, Runtime: ActionRuntimeEdge},
 	}
 	if len(out.Actions) != len(want) {
 		t.Fatalf("actions = %+v, want %+v", out.Actions, want)

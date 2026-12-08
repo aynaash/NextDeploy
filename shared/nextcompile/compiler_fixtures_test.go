@@ -10,21 +10,26 @@ import (
 // only spell out what they vary.
 func compilerTestPayload(appName string, hasAppRouter bool, routes *RouteInfo) Payload {
 	return Payload{
-		AppName:      appName,
-		DistDir:      ".next",
-		OutputMode:   "",
-		BasePath:     "",
-		AssetPrefix:  "",
-		HasAppRouter: hasAppRouter,
-		Routes:       *routes,
-		Middleware:   nil,
-		Proxy:        nil,
-		ImageConfig:  nil,
-		I18n:         nil,
-		BuildID:      "",
-		AssetVersion: "",
-		GitCommit:    "",
-		PublicFiles:  nil,
+		AppName:       appName,
+		DistDir:       ".next",
+		OutputMode:    "",
+		BasePath:      "",
+		AssetPrefix:   "",
+		HasAppRouter:  hasAppRouter,
+		Routes:        *routes,
+		Middleware:    nil,
+		Proxy:         nil,
+		ImageConfig:   nil,
+		I18n:          nil,
+		ServerActions: nil,
+		BuildID:       "",
+		AssetVersion:  "",
+		GitCommit:     "",
+		PublicFiles:   nil,
+
+		TrailingSlash:             false,
+		SkipTrailingSlashRedirect: false,
+		PreviewModeID:             "",
 	}
 }
 
@@ -40,6 +45,8 @@ func compilerTestRoutes(static, api []string) RouteInfo {
 		APIRoutes:        api,
 		FallbackRoutes:   nil,
 		MiddlewareRoutes: nil,
+		InitialStatus:    nil,
+		InitialHeaders:   nil,
 	}
 }
 

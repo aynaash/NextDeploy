@@ -262,14 +262,25 @@ func TestParseImageRemotePatternsSkipsNonObjects(t *testing.T) {
 			name: "explicit empty search is configured",
 			raw:  []any{"junk", map[string]any{"hostname": "h", "port": "8080", "search": ""}},
 			want: []ImageRemotePattern{{
-				Protocol: "", Hostname: "h", Port: "8080", Pathname: "", Search: "", SearchConfigured: true,
+				Protocol: "", Hostname: "h", Port: "8080", PortConfigured: true,
+				Pathname: "", Search: "", SearchConfigured: true,
 			}},
 		},
 		{
 			name: "non-string search is configured but empty",
 			raw:  []any{map[string]any{"search": 5}},
 			want: []ImageRemotePattern{{
-				Protocol: "", Hostname: "", Port: "", Pathname: "", Search: "", SearchConfigured: true,
+				Protocol: "", Hostname: "", Port: "", PortConfigured: false,
+				Pathname: "", Search: "", SearchConfigured: true,
+			}},
+		},
+		{
+			// port "" means the default port only; an absent port means any.
+			name: "explicit empty port is configured",
+			raw:  []any{map[string]any{"hostname": "h", "port": ""}},
+			want: []ImageRemotePattern{{
+				Protocol: "", Hostname: "h", Port: "", PortConfigured: true,
+				Pathname: "", Search: "", SearchConfigured: false,
 			}},
 		},
 	}
@@ -312,10 +323,43 @@ func TestParseImageConfigFields(t *testing.T) {
 		Unoptimized:           true,
 		ContentSecurityPolicy: "default-src 'self'",
 		RemotePatterns:        nil,
+		// No localPatterns key: Next's version default applies at runtime.
+		LocalPatterns:           nil,
+		LocalPatternsConfigured: false,
 	}
 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %#v, want %#v", got, want)
+	}
+}
+
+// TestParseImageLocalPatterns: a declared list (even empty) is told apart
+// from an absent one, and an entry's absent search from search "".
+func TestParseImageLocalPatterns(t *testing.T) {
+	t.Parallel()
+
+	obj := decodeNextConfigJSON(t, `{
+		"localPatterns": [{"pathname": "/assets/**", "search": ""}, {"pathname": "/cms/**"}, "junk"]
+	}`)
+
+	got := parseImageConfig(obj)
+	want := []ImageLocalPattern{
+		{Pathname: "/assets/**", Search: "", SearchConfigured: true},
+		{Pathname: "/cms/**", Search: "", SearchConfigured: false},
+	}
+
+	if !got.LocalPatternsConfigured || !reflect.DeepEqual(got.LocalPatterns, want) {
+		t.Errorf("localPatterns = %#v (configured %v), want %#v", got.LocalPatterns, got.LocalPatternsConfigured, want)
+	}
+
+	empty := parseImageConfig(decodeNextConfigJSON(t, `{"localPatterns": []}`))
+	if !empty.LocalPatternsConfigured || len(empty.LocalPatterns) != 0 {
+		t.Errorf("empty localPatterns: %#v configured %v, want declared and empty", empty.LocalPatterns, empty.LocalPatternsConfigured)
+	}
+
+	absent := parseImageConfig(decodeNextConfigJSON(t, `{"localPatterns": "nope"}`))
+	if absent.LocalPatternsConfigured || absent.LocalPatterns != nil {
+		t.Errorf("non-array localPatterns must count as absent: %#v", absent)
 	}
 }
 
@@ -463,9 +507,10 @@ func TestBuildTagMap(t *testing.T) {
 		{Path: "/b", Tags: []string{"posts"}, Revalidate: 0},
 	})
 
+	// A pure SSG page with tags (Revalidate 0) has no interval.
 	want := TagPathMap{
 		Tags:      map[string][]string{"posts": {"/a", "/b"}, "home": {"/a"}},
-		Intervals: map[string]int{"/a": 60, "/b": 0},
+		Intervals: map[string]int{"/a": 60},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %#v, want %#v", got, want)

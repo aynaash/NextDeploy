@@ -317,6 +317,8 @@ func TestApplyNextConfigProjection(t *testing.T) {
 
 	nextConfig.BasePath = "/docs"
 	nextConfig.AssetPrefix = "https://cdn.example.com"
+	nextConfig.TrailingSlash = true
+	nextConfig.SkipTrailingSlashRedirect = true
 	nextConfig.I18n = &I18nConfig{Locales: []string{"en"}, DefaultLocale: "en", Domains: nil, LocaleDetection: false}
 
 	var images ImageConfig
@@ -327,7 +329,8 @@ func TestApplyNextConfigProjection(t *testing.T) {
 	applyNextConfigProjection(&metadata, &nextConfig)
 
 	if metadata.BasePath != "/docs" || metadata.AssetPrefix != "https://cdn.example.com" ||
-		metadata.I18n != nextConfig.I18n || metadata.ImageConfig != nextConfig.Images {
+		metadata.I18n != nextConfig.I18n || metadata.ImageConfig != nextConfig.Images ||
+		!metadata.TrailingSlash || !metadata.SkipTrailingSlashRedirect {
 		t.Errorf("projection incomplete: %+v", metadata)
 	}
 }
@@ -599,8 +602,15 @@ func writePipelineProject(t *testing.T, dir string) {
 	writeAssetTestFile(t, filepath.Join(dir, "public", "logo.png"), "png")
 	writeAssetTestFile(t, filepath.Join(dir, ".next", "BUILD_ID"), "build-77")
 	writeAssetTestFile(t, filepath.Join(dir, ".next", "server", "app", "blog.html"), "<html></html>")
+	// Real `next build` shape: no "tags" key in the manifest; the page's tags
+	// are the x-next-cache-tags header in its .meta file.
+	writeAssetTestFile(t, filepath.Join(dir, ".next", "server", "app", "blog.meta"),
+		`{"headers":{"x-nextjs-stale-time":"300","x-nextjs-prerender":"1",`+
+			`"x-next-cache-tags":"_N_T_/layout,_N_T_/blog/layout,_N_T_/blog/page,_N_T_/blog,posts"}}`)
 	writeAssetTestFile(t, filepath.Join(dir, ".next", "prerender-manifest.json"),
-		`{"routes":{"/blog":{"initialRevalidateSeconds":60,"tags":["posts"]}}}`)
+		`{"version":4,"routes":{"/blog":{"routeType":"page","response":"complete","compute":"static",`+
+			`"initialRevalidateSeconds":60,"initialExpireSeconds":31536000,"srcRoute":"/blog","dataRoute":"/blog.rsc"}},`+
+			`"dynamicRoutes":{},"notFoundRoutes":[]}`)
 }
 
 func TestRefreshMetadata_EndToEnd(t *testing.T) {

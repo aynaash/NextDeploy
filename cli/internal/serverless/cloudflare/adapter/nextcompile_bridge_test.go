@@ -1,8 +1,11 @@
 package adapter
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
@@ -54,6 +57,13 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	meta.ImageConfig.RemotePatterns = []nextcore.ImageRemotePattern{newRemotePattern("https", "cdn.example.com")}
 	meta.ImageConfig.Domains = []string{"images.example.com"}
 	meta.ImageConfig.Formats = []string{"image/avif"}
+	meta.ImageConfig.DeviceSizes = []int{640, 1080}
+	meta.ImageConfig.ImageSizes = []int{64}
+	meta.ImageConfig.Qualities = []int{50, 75}
+	meta.ImageConfig.RemotePatterns[0].Search = "?v=1"
+	meta.ImageConfig.RemotePatterns[0].SearchConfigured = true
+	meta.ImageConfig.LocalPatterns = []nextcore.ImageLocalPattern{{Pathname: "/assets/**", Search: "", SearchConfigured: true}}
+	meta.ImageConfig.LocalPatternsConfigured = true
 
 	got := toCompilePayload(meta, nil)
 
@@ -127,6 +137,24 @@ func TestToCompilePayload_MapsAllFields(t *testing.T) {
 	if got.ImageConfig.RemotePatterns[0].Hostname != "cdn.example.com" {
 		t.Errorf("remote pattern hostname: got %q", got.ImageConfig.RemotePatterns[0].Hostname)
 	}
+
+	// The ?w= / ?q= allowlists reach the runtime's /_next/image handler.
+	if !slices.Equal(got.ImageConfig.DeviceSizes, []int{640, 1080}) || !slices.Equal(got.ImageConfig.ImageSizes, []int{64}) ||
+		!slices.Equal(got.ImageConfig.Qualities, []int{50, 75}) {
+		t.Errorf("image size allowlists: %v %v %v", got.ImageConfig.DeviceSizes, got.ImageConfig.ImageSizes, got.ImageConfig.Qualities)
+	}
+
+	// localPatterns and a remote pattern's search reach the handler, with
+	// "declared" and "search set" kept apart from their absence.
+	remote := got.ImageConfig.RemotePatterns[0]
+	if remote.Search != "?v=1" || !remote.SearchConfigured {
+		t.Errorf("remote pattern search: %+v", remote)
+	}
+
+	wantLocal := []nextcompile.ImageLocalPattern{{Pathname: "/assets/**", Search: "", SearchConfigured: true}}
+	if !got.ImageConfig.LocalPatternsConfigured || !slices.Equal(got.ImageConfig.LocalPatterns, wantLocal) {
+		t.Errorf("local patterns: %+v configured %v", got.ImageConfig.LocalPatterns, got.ImageConfig.LocalPatternsConfigured)
+	}
 }
 
 func TestToCompilePayload_NilSafe(t *testing.T) {
@@ -161,8 +189,10 @@ func TestToCompilePayload_ForwardsProxyAndPublicFiles(t *testing.T) {
 	meta.Proxy = newMiddleware("proxy.ts", "nodejs", newMatcher("/:path*", "^/.*"))
 	meta.StaticAssets = new(nextcore.StaticAssets)
 	meta.StaticAssets.PublicDir = make([]nextcore.StaticAsset, 2)
-	meta.StaticAssets.PublicDir[0].Path = "favicon.ico"
-	meta.StaticAssets.PublicDir[1].Path = "robots.txt"
+	meta.StaticAssets.PublicDir[0].Path = "public/favicon.ico"
+	meta.StaticAssets.PublicDir[0].PublicPath = "/favicon.ico"
+	meta.StaticAssets.PublicDir[1].Path = "public/robots.txt"
+	meta.StaticAssets.PublicDir[1].PublicPath = "/robots.txt"
 
 	got := toCompilePayload(meta, nil)
 	if got.Proxy == nil || got.Proxy.Path != "proxy.ts" || got.Proxy.Runtime != "nodejs" || len(got.Proxy.Matchers) != 1 {
@@ -171,6 +201,27 @@ func TestToCompilePayload_ForwardsProxyAndPublicFiles(t *testing.T) {
 
 	if len(got.PublicFiles) != 2 || got.PublicFiles[0] != "favicon.ico" || got.PublicFiles[1] != "robots.txt" {
 		t.Fatalf("public files not forwarded: %v", got.PublicFiles)
+	}
+}
+
+// The runtime looks a request key up in publicFiles to serve extensionless
+// public files, so each entry must be the R2 key the packager uploads the file
+// under (its path below public/), not the project-relative path.
+func TestPublicFileKeys_AreR2Keys(t *testing.T) {
+	t.Parallel()
+
+	assets := new(nextcore.StaticAssets)
+	assets.PublicDir = make([]nextcore.StaticAsset, 2)
+	assets.PublicDir[0].Path = "public/.well-known/apple-app-site-association"
+	assets.PublicDir[0].PublicPath = "/.well-known/apple-app-site-association"
+	assets.PublicDir[1].Path = "public/CNAME"
+	assets.PublicDir[1].PublicPath = "/CNAME"
+
+	got := publicFileKeys(assets)
+	want := []string{".well-known/apple-app-site-association", "CNAME"}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("publicFileKeys = %q, want %q", got, want)
 	}
 }
 
@@ -190,10 +241,13 @@ func TestToCompilePayload_ForwardsNextConfig(t *testing.T) {
 	meta := newTestMeta("app")
 	meta.BasePath = "/docs"
 	meta.AssetPrefix = "https://cdn.example.com"
+	meta.TrailingSlash = true
+	meta.SkipTrailingSlashRedirect = true
 	meta.I18n = new(nextcore.I18nConfig)
 	meta.I18n.Locales = []string{"en", "fr"}
 	meta.I18n.DefaultLocale = "en"
 	meta.I18n.LocaleDetection = true
+	meta.I18n.Domains = []nextcore.Domain{{Domain: "example.nl", Locales: []string{"nl-BE"}, DefaultLocale: "nl-NL"}}
 	meta.ImageConfig = new(nextcore.ImageConfig)
 	meta.ImageConfig.Domains = []string{"img.example.com"}
 	meta.ImageConfig.RemotePatterns = []nextcore.ImageRemotePattern{newRemotePattern("https", "cdn.example.com")}
@@ -208,12 +262,25 @@ func TestToCompilePayload_ForwardsNextConfig(t *testing.T) {
 		t.Errorf("AssetPrefix = %q, want https://cdn.example.com", payload.AssetPrefix)
 	}
 
+	// trailingSlash decides which spelling of a path the Worker 308s to; it
+	// was dropped here, so a deployed Worker always used the default.
+	if !payload.TrailingSlash || !payload.SkipTrailingSlashRedirect {
+		t.Errorf("trailingSlash not forwarded: %v / %v", payload.TrailingSlash, payload.SkipTrailingSlashRedirect)
+	}
+
 	if payload.I18n == nil || payload.I18n.DefaultLocale != "en" || len(payload.I18n.Locales) != 2 {
 		t.Fatalf("I18n not forwarded: %+v", payload.I18n)
 	}
 
 	if !payload.I18n.LocaleDetection {
 		t.Error("LocaleDetection not forwarded")
+	}
+
+	// Domain locales are path prefixes too: the edge guard strips them, so
+	// dropping them here let "/nl-nl/admin" past an "/admin" rule.
+	wantDomains := []nextcompile.I18nDomain{{Domain: "example.nl", Locales: []string{"nl-BE"}, DefaultLocale: "nl-NL"}}
+	if !reflect.DeepEqual(payload.I18n.Domains, wantDomains) {
+		t.Errorf("I18n.Domains = %+v, want %+v", payload.I18n.Domains, wantDomains)
 	}
 
 	if payload.ImageConfig == nil || len(payload.ImageConfig.RemotePatterns) != 1 {
@@ -258,5 +325,78 @@ func TestConvertMiddlewareMatchers_NoConditionsStayNil(t *testing.T) {
 	out := convertMiddlewareMatchers([]nextcore.MiddlewareRoute{newMatcher("/a", "")})
 	if out[0].Has != nil || out[0].Missing != nil {
 		t.Errorf("expected nil condition slices, got %+v", out[0])
+	}
+}
+
+// TestToCompilePayload_TrailingSlashAndPreview: the bridge carries
+// trailingSlash and the draft-mode secret to the compiler. Without them the
+// Worker answered both spellings of a path, and draft mode never turned on
+// (no previewModeId to match the __prerender_bypass cookie against).
+func TestToCompilePayload_TrailingSlashAndPreview(t *testing.T) {
+	meta := newStandaloneMeta("demo", "b1")
+	meta.TrailingSlash = true
+	meta.SkipTrailingSlashRedirect = true
+	meta.NextBuildMetadata.PrerenderManifest = map[string]any{
+		"preview": map[string]any{"previewModeId": "abc123", "previewModeSigningKey": "k"},
+	}
+
+	got := toCompilePayload(meta, nil)
+	if !got.TrailingSlash || !got.SkipTrailingSlashRedirect || got.PreviewModeID != "abc123" {
+		t.Errorf("payload: trailingSlash %v skip %v previewModeId %q", got.TrailingSlash, got.SkipTrailingSlashRedirect, got.PreviewModeID)
+	}
+
+	for _, manifest := range []any{nil, "x", map[string]any{"preview": "x"}, map[string]any{"preview": map[string]any{"previewModeId": 7}}} {
+		meta.NextBuildMetadata.PrerenderManifest = manifest
+		if id := toCompilePayload(meta, nil).PreviewModeID; id != "" {
+			t.Errorf("prerender manifest %#v: previewModeId %q, want empty", manifest, id)
+		}
+	}
+}
+
+func TestConvertRoutes_ForwardsInitialStatus(t *testing.T) {
+	t.Parallel()
+
+	var routes nextcore.RouteInfo
+
+	routes.InitialStatus = map[string]int{"/_not-found": 404}
+
+	got := convertRoutes(&routes)
+	if got.InitialStatus["/_not-found"] != 404 {
+		t.Fatalf("initialStatus not forwarded: %v", got.InitialStatus)
+	}
+}
+
+func TestConvertRoutes_ForwardsInitialHeaders(t *testing.T) {
+	t.Parallel()
+
+	var routes nextcore.RouteInfo
+
+	routes.InitialHeaders = map[string]map[string]string{"/go": {"location": "/"}}
+
+	got := convertRoutes(&routes)
+	if got.InitialHeaders["/go"]["location"] != "/" {
+		t.Fatalf("initialHeaders not forwarded: %v", got.InitialHeaders)
+	}
+}
+
+// next.config serverActions reaches the compiler, which writes it into
+// manifest.json for the runtime's action handler.
+func TestToCompilePayload_ForwardsServerActions(t *testing.T) {
+	meta := newStandaloneMeta("demo", "b1")
+	meta.ServerActions = &nextcore.ServerActionsConfig{BodySizeLimit: 5 << 20, AllowedOrigins: []string{"*.example.com"}}
+
+	got := toCompilePayload(meta, nil)
+	if got.ServerActions == nil || got.ServerActions.BodySizeLimit != 5<<20 ||
+		len(got.ServerActions.AllowedOrigins) != 1 || got.ServerActions.AllowedOrigins[0] != "*.example.com" {
+		t.Fatalf("serverActions not forwarded: %+v", got.ServerActions)
+	}
+
+	meta.ServerActions.AllowedOrigins[0] = "changed"
+	if got.ServerActions.AllowedOrigins[0] != "*.example.com" {
+		t.Error("the payload must not alias the metadata's slice")
+	}
+
+	if toCompilePayload(newStandaloneMeta("demo", "b1"), nil).ServerActions != nil {
+		t.Error("absent serverActions must stay nil")
 	}
 }

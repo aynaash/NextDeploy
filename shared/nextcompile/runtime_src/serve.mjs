@@ -3,13 +3,21 @@
 //
 // Conventions upheld by the nextdeploy packager when uploading to R2:
 //   - /_next/static/<hash>/...   →  keyed under "_next/static/<hash>/..."
-//   - /public/foo.png            →  keyed under "foo.png"  (Next serves
-//                                   /public content at the root)
+//   - public/foo.png             →  keyed under "foo.png" and served at
+//                                   /foo.png only: Next serves public/ at
+//                                   the root and never under "/public/"
 //   - SSG/ISR HTML               →  keyed under the file path from the
 //                                   manifest (e.g. "index.html",
 //                                   "blog.html", "news.html"), with the
 //                                   route's ".rsc" payload and
 //                                   ".segments/" prefetch files next to it
+//   - auto-static Pages HTML     →  "<route>.html" for every
+//                                   routes-manifest static route
+//
+// Page output and public files share one release folder, so a root path is
+// served from it only when the build lists the key as a public file
+// (manifest.publicFiles). Anything else there (page HTML / RSC, the ISR tag
+// map) is reachable only through the guarded routes that own it.
 //
 // env.ASSETS is the R2 binding for the public bundle; it's declared
 // automatically by cloudflare_bindings.go when compute routes exist. The
@@ -32,7 +40,17 @@
  * The subset of the R2 binding this module calls. R2Bucket satisfies it.
  * @typedef {object} AssetBucket
  * @property {(key: string, options?: { range: { offset: number, length: number } }) => Promise<AssetObject | null>} get
- * @property {(key: string) => Promise<{ size: number } | null>} [head]
+ * @property {(key: string) => Promise<AssetHead | null>} [head]
+ */
+
+/**
+ * The subset of an R2 head() result (an R2Object: metadata, no body) this
+ * module reads.
+ * @typedef {object} AssetHead
+ * @property {number} size
+ * @property {Date} [uploaded]
+ * @property {string} [httpEtag]
+ * @property {(headers: Headers) => void} [writeHttpMetadata]
  */
 
 /**
@@ -44,59 +62,58 @@
  * The manifest fields this module reads.
  * @typedef {object} AssetManifest
  * @property {string} [assetVersion]
- * @property {{ ssg?: Record<string, string>, isr?: Record<string, string> }} [routes]
+ * @property {{ static?: readonly string[], ssg?: Record<string, string>, isr?: Record<string, string> }} [routes]
+ * @property {readonly string[]} [publicFiles]  R2 keys of the files under public/.
  */
 
 /**
- * Serve a /_next/static or /public path from R2. Returns null on miss so
- * the dispatcher can fall through to a 404 or compute route. Pass the
- * request so Range headers are honored (Safari needs 206 for video).
+ * Serve a /_next/static path from R2. Returns null on miss so the dispatcher
+ * can fall through to a 404 or compute route. Pass the request so Range
+ * headers are honored (Safari needs 206 for video).
+ *
+ * There is no "/public/" alias: Next serves public/ at the root only
+ * (serveRootPublicFromR2). An alias would be a second path to every public
+ * file, one the edge guard judges separately from the file's real path, so
+ * "/public/admin/report.pdf" would get past an "/admin/*" rule.
+ *
+ * /_next/static files are content-hashed and shared by every build, so no
+ * manifest (asset version, prerendered pages) is needed to find one.
  * @param {AssetEnv} env
  * @param {string} pathname
- * @param {AssetManifest} [manifest]
  * @param {Request} [request]
  * @returns {Promise<Response | null>}
  */
-export async function serveStaticFromR2(env, pathname, manifest, request) {
+export async function serveStaticFromR2(env, pathname, request) {
   const bucket = env.ASSETS;
   if (!bucket) return null;
 
-  const isNextStatic = pathname.startsWith("/_next/static/");
-  let rel;
-  if (isNextStatic) {
-    rel = pathname.slice(1); // drop leading slash
-  } else if (pathname.startsWith("/public/")) {
-    rel = pathname.slice("/public/".length);
-  } else {
-    // Next also serves public/* at root — these only reach here via a
-    // caller that hinted "this is a public asset". Keep the contract tight:
-    // return null so we don't accidentally 200 on non-static paths.
-    return null;
-  }
+  if (!pathname.startsWith("/_next/static/")) return null;
   // R2 keys are stored decoded (literal "[", "]", spaces, …), but browsers
   // request route-group / dynamic-segment chunk paths URL-encoded
   // (".../[...slug]/page.js" → ".../%5B...slug%5D/page.js"). Decode so the GET
   // matches the stored key — otherwise the chunk 404s and the page throws a
   // ChunkLoadError ("Application error: a client-side exception").
-  const decoded = safeDecode(rel);
+  const decoded = safeDecode(pathname.slice(1));
   if (!isServableKey(decoded)) return null;
-
-  if (isNextStatic) {
-    return respondFromR2(bucket, decoded, request, "public, max-age=31536000, immutable");
-  }
-  // /public/<page>.html is the same R2 object as the guarded route: keep it
-  // out of this unguarded path exactly like serveRootPublicFromR2 does.
-  if (isPrerenderedPageKey(decoded, manifest)) return null;
-  return respondFromR2(bucket, versionedKey(decoded, manifest?.assetVersion), request, "public, max-age=300");
+  return respondFromR2(bucket, decoded, request, "public, max-age=31536000, immutable");
 }
 
 /**
  * Serve a public/* file requested at the bare root path (e.g.
  * /install.sh, /robots.txt, /favicon.ico). Next serves public/ at the
- * root, and the packager uploads those files to R2 keyed by their
- * basename — so the request path minus the leading slash is the R2
- * key. Restricted to paths whose final segment contains a "." to keep
- * real 404s from spending an R2 GET each.
+ * root, and the packager uploads those files to R2 keyed by their path
+ * under public/ — so the request path minus the leading slash is the R2
+ * key.
+ *
+ * Only a key the build lists as a public file (manifest.publicFiles, Go:
+ * the files under public/) is looked up. The same release folder holds
+ * every page's prerendered output — SSG / ISR HTML, the ".html" of each
+ * auto-static Pages Router page, ".rsc" payloads, ".segments/" files — and
+ * the ISR tag map. Served at their bare key ("/admin.html") they would get
+ * past the edge guard, which judged the path "/admin.html", not the page
+ * "/admin". A miss costs no R2 GET either.
+ *
+ * A HEAD request gets the headers without the body.
  * @param {AssetEnv} env
  * @param {string} pathname
  * @param {AssetManifest} [manifest]
@@ -107,19 +124,63 @@ export async function serveRootPublicFromR2(env, pathname, manifest, request) {
   const bucket = env.ASSETS;
   if (!bucket) return null;
   if (pathname.length < 2 || pathname.endsWith("/")) return null;
-  const last = pathname.slice(pathname.lastIndexOf("/") + 1);
-  if (!last.includes(".")) return null;
 
   const key = safeDecode(pathname.slice(1));
   if (!isServableKey(key)) return null;
-  // Never serve prerendered PAGE output here — those keys are the SSG/ISR
-  // route targets, reachable only through the guarded dispatch path. Serving
-  // them at their bare key (e.g. /dashboard.html or /dashboard.rsc) would
-  // bypass the edge guard, which matched the request path "/dashboard.html",
-  // not the protected route "/dashboard".
+  if (!publicFileSet(manifest).has(key)) return null;
+  // A public file whose key a page's output also writes (public/admin.html
+  // next to page /admin) shares one R2 object with it: which upload won is
+  // unknown, so it is never served here.
   if (isPrerenderedPageKey(key, manifest)) return null;
 
   return respondFromR2(bucket, versionedKey(key, manifest?.assetVersion), request, "public, max-age=300");
+}
+
+/**
+ * Whether a request path names a file the manifest lists under public/ (and
+ * that serveRootPublicFromR2 would serve). Next's filesystem phase serves
+ * public files before dynamic routes: "/robots.txt" is the file even when an
+ * app/[slug] page exists. The dispatcher asks this first so only listed
+ * files, never every dynamic path, cost an R2 lookup ahead of routing.
+ * @param {string} pathname  the request path without basePath
+ * @param {AssetManifest | undefined} manifest
+ * @returns {boolean}
+ */
+export function isListedPublicFile(pathname, manifest) {
+  if (pathname.length < 2 || pathname.endsWith("/")) return false;
+  const key = safeDecode(pathname.slice(1));
+  return publicFileSet(manifest).has(key) && isServableKey(key) && !isPrerenderedPageKey(key, manifest);
+}
+
+/**
+ * The public/ files a request may be answered with: the manifest's list less
+ * any key that is not servable or that a page's prerendered output shares
+ * (isListedPublicFile, per key). The nextserver driver lists exactly these in
+ * Next's public folder.
+ * @param {AssetManifest | undefined} manifest
+ * @returns {string[]}
+ */
+export function servablePublicFiles(manifest) {
+  return [...publicFileSet(manifest)].filter((key) => isServableKey(key) && !isPrerenderedPageKey(key, manifest));
+}
+
+/** @type {WeakMap<readonly string[], Set<string>>} */
+const publicFileSets = new WeakMap();
+
+/**
+ * The manifest's public file keys as a Set, built once per manifest list.
+ * @param {AssetManifest | undefined} manifest
+ * @returns {Set<string>}
+ */
+function publicFileSet(manifest) {
+  const list = manifest?.publicFiles;
+  if (!list) return new Set();
+  let set = publicFileSets.get(list);
+  if (!set) {
+    set = new Set(list);
+    publicFileSets.set(list, set);
+  }
+  return set;
 }
 
 // Media types for files uploaded before the packager knew them (they were
@@ -181,6 +242,7 @@ export function parseRange(header, size) {
  * @returns {Promise<Response | null>}
  */
 async function respondFromR2(bucket, key, request, cacheControl) {
+  if (request?.method === "HEAD") return await headFromR2(bucket, key, cacheControl);
   const rangeHeader = request?.headers.get("range");
   /** @type {AssetObject | null} */
   let obj = null;
@@ -213,6 +275,26 @@ async function respondFromR2(bucket, key, request, cacheControl) {
   obj ??= await bucket.get(key);
   if (!obj) return null;
 
+  const headers = objectHeaders(obj, key, cacheControl);
+
+  if (span) {
+    headers.set("content-range", `bytes ${String(span.start)}-${String(span.end)}/${String(span.size)}`);
+    headers.set("content-length", String(span.end - span.start + 1));
+    return new Response(obj.body, { status: 206, headers });
+  }
+  return new Response(obj.body, { headers });
+}
+
+/**
+ * The response headers of an R2 object: its stored HTTP metadata and ETag,
+ * the default Cache-Control, and a media type for files stored as
+ * application/octet-stream.
+ * @param {AssetHead | AssetObject} obj
+ * @param {string} key
+ * @param {string} cacheControl
+ * @returns {Headers}
+ */
+function objectHeaders(obj, key, cacheControl) {
   const headers = new Headers();
   obj.writeHttpMetadata?.(headers);
   if (obj.httpEtag) headers.set("etag", obj.httpEtag);
@@ -224,13 +306,31 @@ async function respondFromR2(bucket, key, request, cacheControl) {
     if (media) headers.set("content-type", media);
   }
   headers.set("accept-ranges", "bytes");
+  return headers;
+}
 
-  if (span) {
-    headers.set("content-range", `bytes ${String(span.start)}-${String(span.end)}/${String(span.size)}`);
-    headers.set("content-length", String(span.end - span.start + 1));
-    return new Response(obj.body, { status: 206, headers });
+/**
+ * Answer a HEAD from R2 metadata alone: head() when the binding has it, so
+ * no body is read; else a GET whose body is released unread.
+ * @param {AssetBucket} bucket
+ * @param {string} key
+ * @param {string} cacheControl
+ * @returns {Promise<Response | null>}
+ */
+async function headFromR2(bucket, key, cacheControl) {
+  /** @type {AssetHead | AssetObject | null} */
+  let obj;
+  if (bucket.head) {
+    obj = await bucket.head(key);
+  } else {
+    obj = await bucket.get(key);
+    const body = obj?.body;
+    if (body instanceof ReadableStream) await body.cancel();
   }
-  return new Response(obj.body, { headers });
+  if (!obj) return null;
+  const headers = objectHeaders(obj, key, cacheControl);
+  if (typeof obj.size === "number") headers.set("content-length", String(obj.size));
+  return new Response(null, { headers });
 }
 
 /**
@@ -254,11 +354,11 @@ function isServableKey(key) {
 }
 
 /**
- * isPrerenderedPageKey reports whether an R2 key is part of a prerendered
- * SSG/ISR page (as opposed to a genuine public/ file): the page HTML target
- * itself, or the route's ".rsc" payload and ".segments/" prefetch files the
- * packager uploads next to it. Used to keep page output out of the unguarded
- * public serving paths.
+ * isPrerenderedPageKey reports whether an R2 key is one the packager writes
+ * for a page (Go: internal/packaging collectPrerenderedAssets): the SSG/ISR
+ * route target itself, and for every SSG, ISR and static route the
+ * "<route>.html", ".rsc" and ".segments/" files next to it. A public file
+ * with such a key collides with the page's output in R2.
  * @param {string} key
  * @param {AssetManifest | undefined} manifest
  * @returns {boolean}
@@ -266,17 +366,20 @@ function isServableKey(key) {
 function isPrerenderedPageKey(key, manifest) {
   const routes = manifest?.routes;
   if (!routes) return false;
+  /** @type {string[]} */
+  const bases = [];
   for (const table of [routes.ssg, routes.isr]) {
     if (!table) continue;
     for (const target of Object.values(table)) {
       const page = target.replace(/^\/+/, "");
       if (page === key) return true;
-      if (!page.endsWith(".html")) continue;
-      const base = page.slice(0, -".html".length);
-      if (key === `${base}.rsc` || key.startsWith(`${base}.segments/`)) return true;
+      if (page.endsWith(".html")) bases.push(page.slice(0, -".html".length));
     }
   }
-  return false;
+  for (const route of routes.static ?? []) {
+    bases.push(route === "/" || route === "" ? "index" : route.replace(/^\/+/, ""));
+  }
+  return bases.some((base) => key === `${base}.html` || key === `${base}.rsc` || key.startsWith(`${base}.segments/`));
 }
 
 /**
@@ -314,8 +417,10 @@ export async function serveSSGFromR2(env, htmlKey, manifest) {
 }
 
 /**
- * Serve an ISR pre-rendered HTML file from R2 while enforcing time-based
- * `revalidate` intervals from manifest.isr.intervals.
+ * Serve an ISR pre-rendered HTML file from R2 and report whether it is past
+ * its `revalidate` interval (manifest.isr.intervals). An expired page still
+ * comes back with its body: the dispatcher serves it stale while it
+ * re-renders in the background, as Next does.
  * @param {AssetEnv} env
  * @param {string} htmlKey
  * @param {AssetManifest} [manifest]
@@ -328,15 +433,14 @@ export async function serveISRFromR2(env, htmlKey, manifest, revalidateSeconds =
   const obj = await env.ASSETS.get(key);
   if (!obj) return { response: null, expired: false };
 
+  let expired = false;
   if (revalidateSeconds > 0) {
     const stamped = Number(obj.customMetadata?.["revalidatedAt"]) ||
       (obj.uploaded instanceof Date ? obj.uploaded.getTime() : 0);
-    if (stamped > 0 && Date.now() - stamped > revalidateSeconds * 1000) {
-      return { response: null, expired: true };
-    }
+    expired = stamped > 0 && Date.now() - stamped > revalidateSeconds * 1000;
   }
 
-  return { response: new Response(obj.body, { headers: htmlHeaders(obj) }), expired: false };
+  return { response: new Response(obj.body, { headers: htmlHeaders(obj) }), expired };
 }
 
 /**

@@ -27,7 +27,8 @@
 //     a blank but non-erroring page, same as the previous behaviour.
 
 import { runWithContext, createRequestContext } from "./context.mjs";
-import { serverError } from "./errors.mjs";
+import { serverError, nextHttpErrorStatus, parseNextRedirect } from "./errors.mjs";
+import { syncCompatPromise, searchParamsRecord } from "./route_match.mjs";
 import {
   renderToHtml,
   buildSSRManifest,
@@ -37,11 +38,12 @@ import {
   loadSSRDeps,
   escapeAttr,
   nonceAttribute,
-  flightChunkScript,
+  createFlightInliner,
   quietCancel,
   FLIGHT_INIT,
 } from "./ssr.mjs";
 import { resolveMetadata, renderMetadataTags } from "./metadata.mjs";
+import { registerRouteClientManifest, clientManifestRecord, appRouteKey } from "./action_manifests.mjs";
 
 /**
  * @typedef {import("./vendor/react-server-dom-webpack/server.edge.mjs").ClientManifest} ClientManifest
@@ -59,8 +61,10 @@ import { resolveMetadata, renderMetadataTags } from "./metadata.mjs";
  *   loadLayouts?: ModuleLoader[],
  *   bootstrap?: string[],
  *   css?: string[],
+ *   route?: string,
  * }} RSCEntry  A dispatch-table entry, as dispatch.go renderEntryFields emits it.
- * @typedef {{ params?: Record<string, string> | null | undefined }} RouteCtx
+ *   route is a dynamic entry's pattern ("/blog/[slug]"); static entries have none.
+ * @typedef {{ params?: import("./route_match.mjs").RouteParams | null | undefined }} RouteCtx
  * @typedef {{ assetPrefix?: unknown, basePath?: unknown, rootMainFiles?: unknown }} RuntimeManifest
  *   The runtime manifest fields used here. JSON, so each is checked before use.
  * @typedef {(props: Record<string, unknown>) => unknown} Component
@@ -73,8 +77,32 @@ import { resolveMetadata, renderMetadataTags } from "./metadata.mjs";
  * @typedef {{
  *   loadFlightServer?: () => Promise<FlightServerLoad>,
  *   loadSSRDeps?: () => Promise<SSRDeps | null>,
+ *   formState?: unknown,
  * }} RenderDeps  Where the vendored React builds come from; tests inject fakes.
+ *   formState: React's formState after a no-JS form action (see
+ *   renderWithFormState); null or absent for any other render.
  */
+
+/**
+ * The formState each page render after a no-JS form action carries, by its
+ * request: the dispatcher's action entry renders the page through the usual
+ * routing, which hands renderRSC that same Request.
+ * @type {WeakMap<Request, unknown>}
+ */
+const actionFormState = new WeakMap();
+
+/**
+ * Mark request as the page render after a no-JS form action, so renderRSC
+ * renders with React's formState (useActionState's result), as Next does.
+ *
+ * @param {Request} request
+ * @param {unknown} formState
+ * @returns {Request} request
+ */
+export function renderWithFormState(request, formState) {
+  if (formState !== null && formState !== undefined) actionFormState.set(request, formState);
+  return request;
+}
 
 /**
  * @param {unknown} v
@@ -166,10 +194,18 @@ async function loadVendored() {
  * @returns {Promise<Response>}
  */
 export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, deps = {}) {
+  // Next's client navigates by fetching the page as Flight in its router
+  // format (RSC: 1). This engine's Flight payload is the plain React tree,
+  // not that format, so it answers with an empty 204: Next's client treats
+  // any non-Flight answer as "do an MPA navigation", and an empty one costs
+  // no render. See isRSCNavigation.
+  if (isRSCNavigation(request)) return rscNavigationFallback();
+
   const isPPRFallback = Boolean(entry.ppr);
   const loadFlightServer = deps.loadFlightServer ?? loadVendored;
+  const basePath = typeof manifest?.basePath === "string" ? manifest.basePath : undefined;
 
-  const url = new URL(request.url);
+  let url = new URL(request.url);
   const rawParams = routeCtx.params ?? {};
   const reqCtx = createRequestContext(request, env, url, rawParams, ctx);
 
@@ -188,6 +224,13 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
       ...loadLayouts.map((fn) => fn()),
     ]);
 
+    // A closure-bound inline action on this page encrypts its captured values
+    // during this render; Next's encryption reads the client manifest from its
+    // manifests singleton. Keyed by route pattern: a dynamic entry carries it,
+    // a static route's pattern is its own path.
+    const routePattern = typeof entry.route === "string" ? entry.route : appRouteKey(url.pathname, basePath);
+    registerRouteClientManifest(routePattern, clientManifestRecord(clientManifest));
+
     const PageComponent = await resolveComponent(pageModule);
     if (!PageComponent || !isRecord(pageModule)) {
       return new Response(describeMissingComponent(pageModule, entry), {
@@ -196,11 +239,21 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
       });
     }
 
+    // `export const dynamic = "force-static"`: Next renders the page as
+    // static, with searchParams {} and empty headers() / cookies(), so
+    // nothing of one visitor's request can end up in HTML others are served.
+    // The render's context gets a bare GET of the path instead.
+    if ((await segmentDynamic(pageModule, layoutModules)) === "force-static") {
+      url = new URL(url.pathname, url.origin);
+      reqCtx.request = new Request(url, { method: "GET" });
+      reqCtx.url = url;
+    }
+
     // Next 15 passes params/searchParams as Promises; older pages read them
-    // synchronously. A Promise that also carries the values serves both.
-    const params = Object.assign(Promise.resolve(rawParams), rawParams);
-    const rawSearchParams = Object.fromEntries(url.searchParams);
-    const searchParams = Object.assign(Promise.resolve(rawSearchParams), rawSearchParams);
+    // synchronously. A Promise that also carries the values serves both, minus
+    // the names React's thenable protocol reads (see syncCompatPromise).
+    const params = syncCompatPromise(rawParams);
+    const searchParams = syncCompatPromise(searchParamsRecord(url.searchParams));
 
     // Build the rendering tree — layouts wrap the page, root-first.
     const treeProps = { params, searchParams };
@@ -224,7 +277,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
       }
       tree = await buildLayoutTree(layouts, PageComponent, treeProps);
     } catch (err) {
-      const special = nextControlFlowResponse(err, request.url);
+      const special = nextControlFlowResponse(err, request.url, { basePath, reqCtx });
       if (special) return special;
       return serverError(err, "nextcompile layout composition");
     }
@@ -236,10 +289,23 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
     // the container shape is checked here.
     const bundlerConfig = /** @type {ClientManifest} */ (clientModulesOf(clientManifest));
 
+    // notFound()/redirect()/forbidden() thrown by a nested component reach
+    // Flight's onError, not this function. The first one is kept: if it
+    // arrived before the HTML shell is ready, the status can still change.
+    /** @type {{ error: unknown } | null} */
+    let controlFlow = null;
+    /** @param {unknown} error */
+    const onError = (error) => {
+      if (controlFlow === null && nextControlFlowResponse(error, request.url) !== null) controlFlow = { error };
+      // Next sends a control-flow error's digest to the client as is.
+      const digest = isRecord(error) ? error["digest"] : undefined;
+      return typeof digest === "string" ? digest : undefined;
+    };
+
     /** @type {ReadableStream<Uint8Array>} */
     let flightStream;
     try {
-      flightStream = flight.server.renderToReadableStream(tree, bundlerConfig);
+      flightStream = flight.server.renderToReadableStream(tree, bundlerConfig, { onError });
     } catch (err) {
       return serverError(err, "nextcompile RSC render");
     }
@@ -253,6 +319,13 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
       const chain = [...layoutModules, pageUserland];
       metaMarkup = renderMetadataTags(await resolveMetadata(chain, treeProps));
     } catch (err) {
+      // notFound() / redirect() in generateMetadata decide the response, as
+      // in Next; the Flight render already started is dropped.
+      const special = nextControlFlowResponse(err, request.url, { basePath, reqCtx });
+      if (special) {
+        flightStream.cancel(err).catch(() => undefined);
+        return special;
+      }
       console.error("[nextcompile metadata]", errorText(err));
     }
 
@@ -266,10 +339,25 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
       reqCtx,
       metaMarkup,
       deps.loadSSRDeps ?? loadSSRDeps,
+      () => controlFlow !== null,
+      deps.formState ?? actionFormState.get(request) ?? null,
     );
+
+    // The shell is ready: a control-flow throw seen by now decides the status,
+    // as in Next. One that arrives later (inside a Suspense boundary, after
+    // the shell streamed) cannot change a status already sent.
+    const shellControlFlow = /** @type {{ error: unknown } | null} */ (controlFlow);
+    if (shellControlFlow) {
+      const special = nextControlFlowResponse(shellControlFlow.error, request.url, { basePath, reqCtx });
+      if (special) {
+        quietCancel(htmlStream);
+        return special;
+      }
+    }
 
     const respHeaders = new Headers(reqCtx.responseHeaders);
     respHeaders.set("content-type", "text/html; charset=utf-8");
+    appendVary(respHeaders, RSC_VARY);
     if (!respHeaders.has("cache-control")) {
       respHeaders.set("cache-control", "private, no-cache, no-store, must-revalidate");
     }
@@ -284,45 +372,97 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
   });
 }
 
+// The request headers a page response depends on, as Next sets them: a
+// cache must not hand the HTML to a router fetch or the reverse.
+const RSC_VARY = "RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Router-Segment-Prefetch";
+
 /**
- * Map Next's control-flow throws (notFound(), redirect()) during layout
- * composition to the response they mean. Next identifies them by the error's
+ * Add values to a Vary header without dropping what is there.
+ *
+ * @param {Headers} headers
+ * @param {string} values
+ */
+function appendVary(headers, values) {
+  const existing = headers.get("vary");
+  headers.set("vary", existing ? `${existing}, ${values}` : values);
+}
+
+/**
+ * True for Next's client-router fetches of a page: a navigation or prefetch,
+ * which always carries the header RSC: 1. The _rsc parameter alone does not
+ * count, as in Next (base-server decides by the header): it is only a
+ * cache-busting key, and a shared or bookmarked URL that kept it is a document
+ * request. Only GET and HEAD: Server Action POSTs are routed before pages.
+ *
+ * @param {Request} request
+ * @returns {boolean}
+ */
+export function isRSCNavigation(request) {
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  return request.headers.get("rsc") === "1";
+}
+
+/**
+ * The answer to an RSC navigation: empty, uncacheable, varying on the router
+ * headers. Next 16.0 to 16.4 (fetchServerResponse) turn a response that is
+ * not text/x-component, or has no body, into an MPA navigation to the same
+ * URL with _rsc stripped, so the user gets the page by one full load.
+ *
+ * @returns {Response}
+ */
+function rscNavigationFallback() {
+  const headers = new Headers({ "cache-control": "private, no-cache, no-store, must-revalidate" });
+  appendVary(headers, RSC_VARY);
+  return new Response(null, { status: 204, headers });
+}
+
+/**
+ * Map Next's control-flow throws (notFound(), forbidden(), unauthorized(),
+ * redirect()) to the response they mean. Next identifies them by the error's
  * `digest` ("NEXT_HTTP_ERROR_FALLBACK;404", "NEXT_REDIRECT;<type>;<url>;<status>;").
+ *
+ * The cookies and headers the render set (reqCtx) still apply, as in Next. A
+ * redirect target that is a path ("/login") gets the basePath, as Next's
+ * addPathPrefix does; an absolute URL is left alone.
  *
  * @param {unknown} err
  * @param {string} requestURL
+ * @param {{ basePath?: string | undefined, reqCtx?: Pick<RSCRequestContext, "responseHeaders" | "setCookies"> }} [opts]
  * @returns {Response | null} null when err is an ordinary error
  */
-export function nextControlFlowResponse(err, requestURL) {
-  const digest = isRecord(err) && typeof err["digest"] === "string" && err["digest"] ? err["digest"] : "";
-  const msg = digest || (err instanceof Error ? err.message : String(err));
-  if (msg.includes("NEXT_HTTP_ERROR_FALLBACK;404")) {
-    return new Response("<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>", {
-      status: 404,
-      headers: { "content-type": "text/html; charset=utf-8" },
+export function nextControlFlowResponse(err, requestURL, { basePath, reqCtx } = {}) {
+  /** @type {Response} */
+  let res;
+  const status = nextHttpErrorStatus(err);
+  if (status !== null) {
+    const title = status === 404 ? "404 Not Found" : status === 403 ? "403 Forbidden" : "401 Unauthorized";
+    res = new Response(`<!DOCTYPE html><html><head><title>${title}</title></head><body><h1>${title}</h1></body></html>`, {
+      status,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-cache, no-store, must-revalidate" },
     });
-  }
-  if (msg.startsWith("NEXT_REDIRECT")) {
-    const parts = msg.split(";");
-    const target = parts[2];
-    const redirectUrl = target === undefined || target === "" ? "/" : target;
-    const status = Number.parseInt(parts[3] ?? "", 10);
-    // Response.redirect throws a RangeError for any other status, which used
-    // to turn a redirect() with an odd status into a 500.
-    const redirectStatus = REDIRECT_STATUSES.has(status) ? status : 307;
+  } else {
+    const redirect = parseNextRedirect(err);
+    if (!redirect) return null;
+    const target = redirect.url || "/";
     /** @type {URL} */
     let location;
     try {
-      location = new URL(redirectUrl, requestURL);
+      location = new URL(basePath && target.startsWith("/") ? basePath + target : target, requestURL);
     } catch {
       return null;
     }
-    return Response.redirect(location.toString(), redirectStatus);
+    // parseNextRedirect maps any status a redirect may not have to 307,
+    // which used to turn a redirect() with an odd status into a 500.
+    res = new Response(null, { status: redirect.status, headers: { location: location.toString() } });
   }
-  return null;
+  if (reqCtx) {
+    for (const [k, v] of reqCtx.responseHeaders) {
+      if (k !== "content-type" && k !== "location") res.headers.set(k, v);
+    }
+    for (const cookie of reqCtx.setCookies) res.headers.append("set-cookie", cookie);
+  }
+  return res;
 }
-
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
  * @param {Record<string, unknown>} mod
@@ -334,6 +474,73 @@ function userlandOf(mod) {
   if (isRecord(fromRouteModule)) return fromRouteModule;
   const own = mod["userland"];
   return isRecord(own) ? own : undefined;
+}
+
+/**
+ * The route segment config `dynamic` that applies to a page: each segment
+ * that exports one overrides the segments above it (Next's
+ * create-component-tree), so the last one, root layout → page, wins. The
+ * segments are the dispatch entry's layout modules or, for a compiled
+ * page.js, the loader tree's layouts and page; then the page module itself.
+ *
+ * @param {Record<string, unknown>} pageModule
+ * @param {readonly unknown[]} layoutModules
+ * @returns {Promise<string | undefined>}
+ */
+async function segmentDynamic(pageModule, layoutModules) {
+  const routeModule = pageModule["routeModule"];
+  const routeUserland = isRecord(routeModule) ? routeModule["userland"] : undefined;
+  const tree = firstTruthy(pageModule["tree"], isRecord(routeUserland) ? routeUserland["loaderTree"] : undefined);
+  const segments = [...layoutModules, ...(tree ? await treeSegmentModules(tree) : []), pageModule, userlandOf(pageModule)];
+  /** @type {string | undefined} */
+  let dynamic;
+  for (const mod of segments) {
+    const value = isRecord(mod) ? mod["dynamic"] : undefined;
+    if (typeof value === "string") dynamic = value;
+  }
+  return dynamic;
+}
+
+/**
+ * The modules along a loader tree's path to its page, root → leaf: each
+ * node's layout, then the page (the same page extractComponentFromTree
+ * renders). Empty when the tree has no page.
+ *
+ * @param {unknown} tree
+ * @returns {Promise<unknown[]>}
+ */
+async function treeSegmentModules(tree) {
+  const node = treeNode(tree);
+  if (!node) return [];
+  const layout = await loadTreeModule(node.components?.["layout"]);
+  const own = layout === undefined ? [] : [layout];
+  const page = node.components?.["page"];
+  if (page) {
+    const mod = await loadTreeModule(page);
+    if (mod !== undefined) return [...own, mod];
+  }
+  for (const sub of node.parallel) {
+    const below = await treeSegmentModules(sub);
+    if (below.length > 0) return [...own, ...below];
+  }
+  return [];
+}
+
+/**
+ * The module a loader-tree slot's loader yields; undefined for an empty
+ * slot or a loader that throws.
+ *
+ * @param {unknown} entry a tree component slot: a loader or [loader, path]
+ * @returns {Promise<unknown>}
+ */
+async function loadTreeModule(entry) {
+  const loader = Array.isArray(entry) ? /** @type {unknown[]} */ (entry)[0] : entry;
+  if (!isLoader(loader)) return undefined;
+  try {
+    return await loader();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -605,9 +812,21 @@ function fallbackBootstrapChunks(manifest, clientManifest) {
  * @param {RSCRequestContext} reqCtx
  * @param {string} headExtra
  * @param {() => Promise<SSRDeps | null>} loadDeps
+ * @param {() => boolean} [controlFlowSeen]  true once notFound()/redirect() reached Flight's onError
+ * @param {unknown} [formState]  React's formState after a no-JS form action
  * @returns {Promise<ReadableStream<Uint8Array>>}
  */
-async function renderHtmlOrShell(flightStream, entry, clientManifest, manifest, reqCtx, headExtra, loadDeps) {
+async function renderHtmlOrShell(
+  flightStream,
+  entry,
+  clientManifest,
+  manifest,
+  reqCtx,
+  headExtra,
+  loadDeps,
+  controlFlowSeen = () => false,
+  formState = null,
+) {
   const [primary, fallback] = flightStream.tee();
 
   const assetOpts = {
@@ -632,6 +851,7 @@ async function renderHtmlOrShell(flightStream, entry, clientManifest, manifest, 
         headMarkup,
         ssrManifest: buildSSRManifest(clientManifest),
         nonce: reqCtx.nonce,
+        formState,
       },
       reqCtx,
       loadDeps,
@@ -654,7 +874,109 @@ async function renderHtmlOrShell(flightStream, entry, clientManifest, manifest, 
   // renderToHtml either never touched primary (SSR unavailable) or cancelled
   // its own copies of it on failure; this releases the branch in both cases.
   quietCancel(primary);
-  return wrapFlightInHtmlShell(fallback, reqCtx, headMarkup, scripts);
+  // With SSR, the status is decided when React's shell is ready, which waits
+  // for every component outside a Suspense boundary. The Flight-only shell has
+  // no such point: an async page renders in its own Flight task after the
+  // root row went out, so its notFound()/redirect() would land after a 200.
+  // Read the payload first (it is held in the page anyway), stopping early if
+  // a control-flow throw arrives, so the caller can still answer 404/307.
+  return wrapFlightInHtmlShell(await bufferUntil(fallback, controlFlowSeen), reqCtx, headMarkup, scripts);
+}
+
+/** bufferUntil holds at most this many bytes before the response starts. */
+export const BUFFER_MAX_BYTES = 1024 * 1024;
+/** ...and waits at most this long for a control-flow row. */
+export const BUFFER_MAX_MS = 3_000;
+
+/**
+ * @typedef {{ done: true } | { done: false, value: Uint8Array } | { error: unknown }} BufferedRead
+ */
+
+/**
+ * Read `stream` until it ends, `stop()` turns true, `maxBytes` are held or
+ * `maxMs` pass, and return a stream of what was read followed by the rest.
+ * The caps keep a long or slow page (a Suspense boundary that resolves late)
+ * from being held whole, in memory and away from the browser: past them the
+ * response starts and a late notFound()/redirect() can no longer change its
+ * status, as with any streamed page. A read still pending at the deadline is
+ * delivered next, in order. A read error ends the buffering; the error then
+ * surfaces from the returned stream, where it surfaced before.
+ *
+ * @param {ReadableStream<Uint8Array>} stream
+ * @param {() => boolean} stop
+ * @param {{ maxBytes?: number, maxMs?: number }} [limits]
+ * @returns {Promise<ReadableStream<Uint8Array>>}
+ */
+export async function bufferUntil(stream, stop, { maxBytes = BUFFER_MAX_BYTES, maxMs = BUFFER_MAX_MS } = {}) {
+  const reader = stream.getReader();
+  /** @param {Promise<ReadableStreamReadResult<Uint8Array>>} read @returns {Promise<BufferedRead>} */
+  const settle = (read) =>
+    read.then(
+      (r) => (r.done ? { done: true } : { done: false, value: r.value }),
+      (/** @type {unknown} */ error) => ({ error }),
+    );
+  /** @type {Uint8Array[]} */
+  const held = [];
+  let size = 0;
+  let done = false;
+  /** @type {{ error: unknown } | null} */
+  let failure = null;
+  /** @type {Promise<BufferedRead> | null} a read the deadline cut off */
+  let pending = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {Promise<"expired">} */
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve("expired");
+    }, maxMs);
+  });
+  try {
+    while (!done && !stop() && size < maxBytes) {
+      const read = settle(reader.read());
+      const r = await Promise.race([read, expired]);
+      if (r === "expired") {
+        pending = read;
+        break;
+      }
+      if ("error" in r) {
+        failure = r;
+        break;
+      }
+      if (r.done) done = true;
+      else {
+        held.push(r.value);
+        size += r.value.byteLength;
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      const next = held.shift();
+      if (next) {
+        controller.enqueue(next);
+        return;
+      }
+      if (failure) {
+        controller.error(failure.error);
+        return;
+      }
+      if (done) {
+        controller.close();
+        return;
+      }
+      const r = await (pending ?? settle(reader.read()));
+      pending = null;
+      if ("error" in r) controller.error(r.error);
+      else if (r.done) controller.close();
+      else controller.enqueue(r.value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }
 
 /**
@@ -679,7 +1001,9 @@ async function renderHtmlOrShell(flightStream, entry, clientManifest, manifest, 
  */
 export function wrapFlightInHtmlShell(flightStream, reqCtx, headMarkup, scripts) {
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder("utf-8");
+  // As in composeHtmlWithFlight: a chunk that is not UTF-8 is a binary row
+  // and goes out as base64 ([3, …]) instead of being mangled.
+  const inliner = createFlightInliner(reqCtx.nonce);
   const nonceAttr = nonceAttribute(reqCtx.nonce);
   const reader = flightStream.getReader();
 
@@ -698,11 +1022,9 @@ export function wrapFlightInHtmlShell(flightStream, reqCtx, headMarkup, scripts)
       for (;;) {
         const step = await reader.read();
         if (step.done) break;
-        const text = decoder.decode(step.value, { stream: true });
-        if (text) controller.enqueue(encoder.encode(flightChunkScript(text, reqCtx.nonce)));
+        for (const script of inliner.push(step.value)) controller.enqueue(encoder.encode(script));
       }
-      const tail = decoder.decode();
-      if (tail) controller.enqueue(encoder.encode(flightChunkScript(tail, reqCtx.nonce)));
+      for (const script of inliner.flush()) controller.enqueue(encoder.encode(script));
       controller.enqueue(shellSuffix);
       controller.close();
     },

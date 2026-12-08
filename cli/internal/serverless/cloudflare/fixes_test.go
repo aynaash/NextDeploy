@@ -1,6 +1,7 @@
 package cloudflare
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,5 +152,30 @@ func TestBuildScriptMetadata_RejectsDuplicateBindingName(t *testing.T) {
 	_, err := buildScriptMetadata(nil, "my-bucket", noResolver, secrets)
 	if err == nil || !strings.Contains(err.Error(), defaultR2AssetsBindingName) {
 		t.Fatalf("expected duplicate-name error naming %q, got %v", defaultR2AssetsBindingName, err)
+	}
+}
+
+// The packager's isr-tag-map.json (for AWS's revalidator) was uploaded on
+// Cloudflare too, under the release prefix the Worker serves public files
+// from: /isr-tag-map.json listed every tag and the routes behind it.
+func TestWorkerAssets_DropsTheISRTagMap(t *testing.T) {
+	assets := []packaging.S3Asset{
+		fixesTestAsset("index.html"),
+		fixesTestAsset("isr-tag-map.json"),
+		fixesTestAsset("/isr-tag-map.json"),
+		fixesTestAsset("docs/isr-tag-map.json"),
+		fixesTestAsset("_next/static/chunks/main-abc123.js"),
+	}
+
+	got := workerAssets(assets)
+
+	keys := make([]string, 0, len(got))
+	for _, a := range got {
+		keys = append(keys, a.S3Key)
+	}
+
+	want := []string{"index.html", "docs/isr-tag-map.json", "_next/static/chunks/main-abc123.js"}
+	if !slices.Equal(keys, want) {
+		t.Errorf("workerAssets keys = %v, want %v", keys, want)
 	}
 }

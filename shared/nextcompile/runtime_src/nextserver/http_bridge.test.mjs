@@ -92,17 +92,18 @@ void test("http_bridge streams progressive chunks before the handler finishes", 
     releaseSecondChunk = resolve;
   });
 
-  /** @type {NodeRequestHandler} */
-  const handler = async (req, res) => {
-    const reqBody = await readBody(req);
-    res.statusCode = 200;
-    res.setHeader("content-type", "text/html; charset=utf-8");
-    res.appendHeader("set-cookie", "a=1; Path=/");
-    res.appendHeader("set-cookie", "b=2; Path=/");
-    res.write(`<shell>${reqBody}</shell>`);
-    await secondChunkGate;
-    res.end("<resolved>done</resolved>");
-  };
+  const handler = /** @satisfies {NodeRequestHandler} */ (
+    async (req, res) => {
+      const reqBody = await readBody(req);
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.appendHeader("set-cookie", "a=1; Path=/");
+      res.appendHeader("set-cookie", "b=2; Path=/");
+      res.write(`<shell>${reqBody}</shell>`);
+      await secondChunkGate;
+      res.end("<resolved>done</resolved>");
+    }
+  );
 
   /** @type {Promise<unknown>[]} */
   const waitUntilPromises = [];

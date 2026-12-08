@@ -13,7 +13,9 @@ import {
   bootstrapScriptURLs,
   htmlEscapeJsonString,
   flightChunkScript,
+  flightBinaryChunkScript,
   composeHtmlWithFlight,
+  createFlightInliner,
   stylesheetLinkTags,
   createHeadInjector,
   escapeAttr,
@@ -23,6 +25,7 @@ import {
   loadSSRDeps,
   ssrLoadFailure,
   FLIGHT_INIT,
+  flightInitScript,
 } from "./ssr.mjs";
 
 /**
@@ -325,6 +328,134 @@ void test("composeHtmlWithFlight emits HTML first, then the flight payload", asy
   assert.ok(out.indexOf("self.__next_f") > out.indexOf("<!DOCTYPE html>"), out);
 });
 
+void test("composeHtmlWithFlight never injects a flight script inside a tag Fizz split across chunks", async () => {
+  // Fizz flushes in 2 KB views, so one task's output can end mid-tag; it
+  // reaches a tag boundary only when its task ends. Here the flight row is
+  // ready before the HTML, the tag is split across two chunks of one task,
+  // and a real macrotask gap follows: the script must land in that gap,
+  // after the closed tag, not between its halves and not only at the end.
+  /** @type {ReadableStream<Uint8Array>} */
+  const html = new ReadableStream({
+    async start(c) {
+      c.enqueue(enc.encode('<!DOCTYPE html><html><body><div class="a'));
+      for (let i = 0; i < 20; i++) await Promise.resolve(); // same task
+      c.enqueue(enc.encode('">hi</div>'));
+      await new Promise((r) => setTimeout(r, 10)); // the task ends: a real gap
+      c.enqueue(enc.encode("<p>after</p></body></html>"));
+      c.close();
+    },
+  });
+  const out = await readAll(composeHtmlWithFlight(html, streamOf("1:x\n")));
+  assert.ok(out.includes('<div class="a">hi</div>'), `script landed inside a tag:\n${out}`);
+  const script = out.indexOf("self.__next_f");
+  assert.ok(script > out.indexOf("</div>"), out);
+  assert.ok(script < out.indexOf("<p>after</p>"), `script waited for the end instead of the gap:\n${out}`);
+});
+
+void test("composeHtmlWithFlight inlines a non-UTF-8 flight row as base64, the way Next does", async () => {
+  // A Flight binary row (a typed array the action or page returned) is not
+  // valid UTF-8. Decoding it as text would replace bytes with U+FFFD; Next
+  // pushes such a chunk as [3, base64] and its client decodes it with atob.
+  const bytes = new Uint8Array([0x31, 0x3a, 0xff, 0x00, 0xc3, 0x28, 0x0a]);
+  const out = await readAll(
+    composeHtmlWithFlight(streamOf("<!DOCTYPE html><html><body></body></html>"), streamOf("0:\"a\"\n", bytes, "2:\"é\"\n")),
+  );
+  const b64 = btoa(String.fromCodePoint(...bytes));
+  assert.ok(out.includes(`push([3,"${b64}"])`), out);
+  assert.ok(!out.includes("\uFFFD") && !out.includes("\\ufffd"), out);
+  // Text rows around it still go out as [1, text], in order.
+  assert.ok(out.indexOf('push([1,"0:\\"a\\"\\n"])') < out.indexOf("push([3,"), out);
+  assert.ok(out.indexOf("push([3,") < out.indexOf('push([1,"2:\\"é\\"\\n"])'), out);
+});
+
+/**
+ * The bytes Next's client rebuilds from the __next_f pushes in `scripts`:
+ * [1, text] re-encoded as UTF-8, [3, base64] decoded with atob.
+ *
+ * @param {string[]} scripts
+ * @returns {number[]}
+ */
+function rebuiltFlightBytes(scripts) {
+  /** @type {number[]} */
+  const out = [];
+  for (const s of scripts) {
+    const m = /push\((\[.*\])\)<\/script>$/s.exec(s);
+    assert.ok(m?.[1], s);
+    /** @type {unknown} */
+    const push = JSON.parse(m[1]);
+    assert.ok(Array.isArray(push));
+    /** @type {unknown[]} */
+    const entry = push;
+    const kind = entry[0];
+    const payload = entry[1];
+    assert.ok(typeof payload === "string");
+    if (kind === 1) out.push(...enc.encode(payload));
+    else out.push(...Array.from(atob(payload), (c) => c.charCodeAt(0)));
+  }
+  return out;
+}
+
+void test("createFlightInliner keeps a byte-order mark that starts a later chunk (bug: stripped at every chunk)", () => {
+  // A 6-byte text row whose content begins with U+FEFF, split so the BOM
+  // opens the second chunk. The client rebuilds the row byte for byte, so
+  // dropping those 3 bytes corrupts every row after it.
+  const head = enc.encode("1:T6,");
+  const body = new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x62, 0x63, 0x0a]);
+  const inliner = createFlightInliner();
+  const scripts = [...inliner.push(head), ...inliner.push(body), ...inliner.flush()];
+  assert.deepEqual(rebuiltFlightBytes(scripts), [...head, ...body]);
+
+  // The same holds for the very first chunk and for a binary row whose bytes
+  // happen to start with EF BB BF.
+  const first = createFlightInliner();
+  const bom = new Uint8Array([0xef, 0xbb, 0xbf, 0x30, 0x3a, 0x0a]);
+  assert.deepEqual(rebuiltFlightBytes([...first.push(bom), ...first.flush()]), [...bom]);
+  const bin = createFlightInliner();
+  const binary = new Uint8Array([0xef, 0xbb, 0xbf, 0xff, 0x00]);
+  assert.deepEqual(rebuiltFlightBytes([...bin.push(binary), ...bin.flush()]), [...binary]);
+});
+
+void test("flightBinaryChunkScript frames bytes as Next's [3, base64] push", () => {
+  assert.equal(flightBinaryChunkScript(new Uint8Array([0xff, 0x00])), '<script>(self.__next_f=self.__next_f||[]).push([3,"/wA="])</script>');
+  assert.ok(flightBinaryChunkScript(new Uint8Array([1]), "n1").startsWith('<script nonce="n1">'));
+});
+
+void test("composeHtmlWithFlight streams flight rows while the HTML stream is idle", async () => {
+  /** @type {(v?: unknown) => void} */
+  let release = () => undefined;
+  const gate = new Promise((r) => {
+    release = r;
+  });
+  let pulls = 0;
+  /** @type {ReadableStream<Uint8Array>} */
+  const html = new ReadableStream({
+    async pull(c) {
+      pulls += 1;
+      if (pulls === 1) {
+        c.enqueue(enc.encode("<!DOCTYPE html><html><body>"));
+        return;
+      }
+      await gate; // a Suspense boundary still pending
+      c.enqueue(enc.encode("</body></html>"));
+      c.close();
+    },
+  });
+  const reader = composeHtmlWithFlight(html, streamOf("1:x\n")).getReader();
+  let seen = "";
+  while (!seen.includes("self.__next_f")) {
+    const step = await reader.read();
+    assert.equal(step.done, false);
+    seen += dec.decode(step.value);
+  }
+  release();
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    seen += dec.decode(step.value);
+  }
+  assert.ok(seen.endsWith("</body></html>"), seen);
+});
+
 void test("composeHtmlWithFlight emits one script per flight chunk", async () => {
   const out = await readAll(composeHtmlWithFlight(streamOf("<!DOCTYPE html><html></html>"), streamOf("1:a\n", "2:b\n", "3:c\n")));
   assert.equal(out.match(/self\.__next_f=self\.__next_f\|\|\[\]/g)?.length, 3, out);
@@ -577,6 +708,38 @@ void test("renderToHtml (M3) streams through React.use() and forwards the abort 
   assert.equal(typeof opts.onError, "function", "a default onError is always installed");
 });
 
+// After a no-JS form action, Next passes useActionState's formState to Fizz
+// and pushes [2, formState] right after [0] for the client to hydrate with.
+void test("renderToHtml hands React the formState and bootstraps it for hydration (M1 and M3)", async () => {
+  const formState = [{ msg: "</script>" }, "k931820483", "7f" + "0".repeat(38) + "aa", 2];
+  for (const withReact of [false, true]) {
+    /** @type {DomOptions[]} */
+    const domOptions = [];
+    const html = await renderToHtml(streamOf('0:"x"\n'), { formState }, undefined, () => Promise.resolve(fakeDeps({ withReact, domOptions })));
+    assert.ok(html);
+    await readAll(html);
+    const opts = domOptions[0];
+    assert.ok(opts);
+    assert.deepEqual(opts.formState, formState);
+    assert.equal(opts.bootstrapScriptContent, flightInitScript(formState));
+  }
+  const init = flightInitScript(formState);
+  assert.ok(init.startsWith(FLIGHT_INIT + ";self.__next_f.push([2,"), init);
+  assert.ok(!init.includes("</script>"), "the formState is escaped for a <script>");
+  assert.deepEqual(JSON.parse(init.slice(init.indexOf("[2,"), -1).replace(/\\u003c/g, "<").replace(/\\u003e/g, ">")), [2, formState]);
+  assert.equal(flightInitScript(null), FLIGHT_INIT);
+  assert.equal(flightInitScript(undefined), FLIGHT_INIT);
+});
+
+void test("renderToHtml leaves formState out when there is none", async () => {
+  /** @type {DomOptions[]} */
+  const domOptions = [];
+  const html = await renderToHtml(streamOf('0:"x"\n'), {}, undefined, () => Promise.resolve(fakeDeps({ withReact: true, domOptions })));
+  assert.ok(html);
+  await readAll(html);
+  assert.equal(Object.hasOwn(domOptions[0] ?? {}, "formState"), false);
+});
+
 // A failed shell render used to leave the inline tee branch unread and
 // uncancelled, so it buffered the whole Flight payload for nobody.
 void test("renderToHtml cancels its copies of the Flight stream when rendering fails", async () => {
@@ -625,4 +788,60 @@ void test("renderToHtml returns null so callers can degrade to the Flight shell"
   assert.equal(await renderToHtml(flight, { scripts: [] }), null);
   // The stream must be left untouched — rsc.mjs still needs it for the shell.
   assert.equal(flight.locked, false, "renderToHtml must not lock the stream it bailed on");
+});
+
+/**
+ * The bytes Next's client rebuilds from the inlined pushes: [1, text] is
+ * UTF-8-encoded, [3, base64] is decoded with atob.
+ *
+ * @param {string} html
+ * @returns {number[]}
+ */
+function inlinedFlightBytes(html) {
+  /** @type {number[]} */
+  const out = [];
+  for (const m of html.matchAll(/push\(\[([13]),("(?:[^"\\]|\\.)*")\]\)/g)) {
+    /** @type {unknown} */
+    const parsed = JSON.parse(m[2] ?? '""');
+    const value = typeof parsed === "string" ? parsed : "";
+    if (m[1] === "1") out.push(...new TextEncoder().encode(value));
+    else {
+      const bin = atob(value);
+      for (let i = 0; i < bin.length; i++) out.push(bin.charCodeAt(i));
+    }
+  }
+  return out;
+}
+
+void test("composeHtmlWithFlight: a UTF-8 lead byte held across chunks is not dropped when the next chunk is binary", async () => {
+  // "0:\"é" split inside é (C3 | A9), then a chunk that is not UTF-8: the
+  // held C3 must reach the client in order, not vanish with the decoder.
+  const a = new Uint8Array([0x30, 0x3a, 0x22, 0xc3]);
+  const b = new Uint8Array([0xff, 0xfe, 0x0a]);
+  const c = new TextEncoder().encode('1:"ok"\n');
+  const out = await readAll(composeHtmlWithFlight(streamOf("<!DOCTYPE html><html><body></body></html>"), streamOf(a, b, c)));
+  assert.deepEqual(inlinedFlightBytes(out), [...a, ...b, ...c]);
+});
+
+void test("composeHtmlWithFlight: bytes left dangling at the end still reach the client", async () => {
+  const a = new Uint8Array([0x30, 0x3a, 0xe2, 0x82]);
+  const out = await readAll(composeHtmlWithFlight(streamOf("<!DOCTYPE html><html><body></body></html>"), streamOf(a)));
+  assert.deepEqual(inlinedFlightBytes(out), [...a]);
+});
+
+void test("composeHtmlWithFlight: a character split across chunks still goes out as text", async () => {
+  const all = new TextEncoder().encode('0:"€é"\n');
+  const out = await readAll(composeHtmlWithFlight(streamOf("<!DOCTYPE html><html><body></body></html>"), streamOf(all.subarray(0, 4), all.subarray(4, 6), all.subarray(6))));
+  assert.ok(!out.includes("push([3,"), out);
+  assert.deepEqual(inlinedFlightBytes(out), [...all]);
+});
+
+void test("composeHtmlWithFlight: four-byte characters split or whole stay text", async () => {
+  const all = new TextEncoder().encode('0:"😀a😀"\n');
+  // Split inside the first emoji (lead + 2 continuation bytes held), and a
+  // chunk that ends with a whole emoji (three continuation bytes last).
+  const parts = [all.subarray(0, 6), all.subarray(6, 12), all.subarray(12)];
+  const out = await readAll(composeHtmlWithFlight(streamOf("<!DOCTYPE html><html><body></body></html>"), streamOf(...parts)));
+  assert.ok(!out.includes("push([3,"), out);
+  assert.deepEqual(inlinedFlightBytes(out), [...all]);
 });

@@ -23,6 +23,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/r2"
 
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/adapter"
 	"github.com/aynaash/nextdeploy/v2/internal/packaging"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
@@ -74,30 +75,99 @@ type pendingR2Release struct {
 	version string
 }
 
-// deployStaticViaWorkersAssets uploads assets through Workers Static Assets
-// and still ensures the companion R2 bucket exists (non-fatal).
+// deployStaticToR2 uploads every packaged asset to the app's R2 bucket:
+// immutable chunks first, then the release-versioned mutable assets.
+func (p *CloudflareProvider) deployStaticToR2(
+	ctx context.Context,
+	pkg *packaging.PackageResult,
+	cfg *config.NextDeployConfig,
+	meta *nextcore.NextCorePayload,
+) error {
+	bucketName := p.getBucketName(cfg)
+
+	err := p.ensureR2BucketExists(ctx, bucketName)
+	if err != nil {
+		return fmt.Errorf("failed to ensure R2 bucket: %w", err)
+	}
+
+	err = p.ensureR2Client(ctx, bucketName)
+	if err != nil {
+		return err
+	}
+
+	p.log.Info("Uploading %d static assets to R2 bucket %s...", len(pkg.S3Assets), bucketName)
+
+	// Two-phase upload (D1): immutable content-hashed chunks first, so that by
+	// the time any mutable HTML referencing them becomes visible in R2, every
+	// chunk it points at already exists. uploadBatch waits internally, so
+	// its return is a hard barrier between the phases. A failure in the
+	// immutable phase aborts before any mutable key is touched.
+	immutable, mutable := partitionAssets(workerAssets(pkg.S3Assets))
+
+	mutable, err = p.versionMutableForRelease(mutable, meta)
+	if err != nil {
+		return err
+	}
+
+	err = p.uploadAssetPhases(ctx, bucketName, immutable, mutable)
+	if err != nil {
+		return err
+	}
+
+	// Don't record or prune releases yet: the Worker that references this
+	// asset version isn't live until DeployCompute succeeds. Pruning here let
+	// failed compute deploys use up retention slots until the live Worker's
+	// own assets were deleted.
+	if meta != nil && meta.AssetVersion != "" {
+		p.pendingRelease = &pendingR2Release{bucket: bucketName, version: meta.AssetVersion}
+	}
+
+	return nil
+}
+
+// deployStaticViaWorkersAssets uploads, after DeployStatic has put the full
+// asset set on R2, the subset Cloudflare may serve ahead of the Worker to
+// Workers Static Assets (see edgeAssetPolicy). Workers Static Assets answers
+// a matching path before the Worker, its guard, middleware or Next run, so
+// nothing a request could need any of those for is ever uploaded there.
 func (p *CloudflareProvider) deployStaticViaWorkersAssets(
 	ctx context.Context,
 	pkg *packaging.PackageResult,
 	cfg *config.NextDeployConfig,
+	meta *nextcore.NextCorePayload,
 ) error {
-	workerName := p.getWorkerName(cfg)
-	p.log.Info("Uploading %d static assets via Workers Static Assets for %s...", len(pkg.S3Assets), workerName)
+	if meta != nil && meta.OutputMode == nextcore.OutputModeExport {
+		p.log.Info("Static export: no Worker to attach Workers Static Assets to; serving from R2 only.")
 
-	jwt, err := p.uploadWorkersStaticAssets(ctx, workerName, pkg.S3Assets)
+		return nil
+	}
+
+	guardPublic, guarded, err := adapter.GuardPublicPaths(cfg)
+	if err != nil {
+		return fmt.Errorf("workers static assets: %w", err)
+	}
+
+	policy := newEdgeAssetPolicy(meta, guardPublic, guarded)
+	assets := policy.edgeAssets(workerAssets(pkg.S3Assets))
+
+	if len(assets) == 0 {
+		p.log.Info("Workers Static Assets: nothing is safe to serve ahead of the Worker; serving from R2 only.")
+
+		return nil
+	}
+
+	workerName := p.getWorkerName(cfg)
+	p.log.Info("Uploading %d of %d static assets via Workers Static Assets for %s "+
+		"(_next/static and unguarded public files; pages stay behind the Worker)...",
+		len(assets), len(pkg.S3Assets), workerName)
+
+	jwt, err := p.uploadWorkersStaticAssets(ctx, workerName, assets)
 	if err != nil {
 		return fmt.Errorf("workers static assets upload failed: %w", err)
 	}
 
 	p.assetsCompletionJWT = jwt
-	// Still ensure the R2 bucket exists so ISR cache and ASSETS fallback remain available.
-	bucketName := p.getBucketName(cfg)
-
-	bucketErr := p.ensureR2BucketExists(ctx, bucketName)
-	if bucketErr != nil {
-		p.log.Warn("Could not ensure companion R2 bucket %s (non-fatal for workers_assets mode): %v",
-			bucketName, bucketErr)
-	}
+	p.assetsBasePath = policy.basePath
 
 	return nil
 }
@@ -216,6 +286,27 @@ func writeAssetFingerprint(hash io.Writer, asset packaging.S3Asset) error {
 	}
 
 	return nil
+}
+
+// isrTagMapKey is the packager's ISR tag map (tag -> paths). The AWS
+// revalidator reads it from S3; a Worker reads tags from its bundled
+// manifest.json and never from R2.
+const isrTagMapKey = "isr-tag-map.json"
+
+// workerAssets drops the packaged assets a Cloudflare deploy must not upload:
+// the ISR tag map, which nothing on Cloudflare reads and which, uploaded,
+// sat at a public path (/isr-tag-map.json) listing every tagged route.
+func workerAssets(assets []packaging.S3Asset) []packaging.S3Asset {
+	out := make([]packaging.S3Asset, 0, len(assets))
+	for _, asset := range assets {
+		if strings.TrimLeft(asset.S3Key, "/") == isrTagMapKey {
+			continue
+		}
+
+		out = append(out, asset)
+	}
+
+	return out
 }
 
 // partitionAssets splits the packaged asset set into immutable content-hashed

@@ -42,6 +42,14 @@ type NextCorePayload struct {
 	BasePath    string      `json:"base_path,omitempty"`
 	AssetPrefix string      `json:"asset_prefix,omitempty"`
 	I18n        *I18nConfig `json:"i18n,omitempty"`
+	// TrailingSlash and SkipTrailingSlashRedirect decide which spelling of a
+	// path ("/about" or "/about/") is canonical and whether the other one
+	// is redirected to it.
+	TrailingSlash             bool `json:"trailing_slash,omitempty"`
+	SkipTrailingSlashRedirect bool `json:"skip_trailing_slash_redirect,omitempty"`
+	// ServerActions is experimental.serverActions' bodySizeLimit (bytes) and
+	// allowedOrigins, which a runtime serving actions itself must enforce.
+	ServerActions *ServerActionsConfig `json:"server_actions,omitempty"`
 	// Resources carries the opt-in cgroup limits from nextdeploy.yml through to
 	// the daemon's systemd unit generator. Nil means "no limits" (the default).
 	Resources *config.ResourceLimits  `json:"resources,omitempty"`
@@ -181,6 +189,10 @@ type ExperimentalConfig struct {
 	SharedPool                        bool           `json:"sharedPool,omitempty"`
 	WebVitalsAttribution              []string       `json:"webVitalsAttribution,omitempty"`
 	InstrumentationHook               string         `json:"instrumentationHook,omitempty"`
+
+	// ServerActionsOptions is the object form of experimental.serverActions
+	// (Next 14+): bodySizeLimit and allowedOrigins.
+	ServerActionsOptions *ServerActionsConfig `json:"serverActionsOptions,omitempty"`
 }
 
 type ImageConfig struct {
@@ -196,12 +208,28 @@ type ImageConfig struct {
 	Unoptimized           bool                 `json:"unoptimized,omitempty"`
 	ContentSecurityPolicy string               `json:"contentSecurityPolicy,omitempty"`
 	RemotePatterns        []ImageRemotePattern `json:"remotePatterns,omitempty"`
+	// LocalPatterns is images.localPatterns. LocalPatternsConfigured tells
+	// an absent list (Next's version default applies) from a declared one.
+	LocalPatterns           []ImageLocalPattern `json:"localPatterns,omitempty"`
+	LocalPatternsConfigured bool                `json:"local_patterns_configured,omitempty"`
+}
+
+// ImageLocalPattern is one images.localPatterns entry. SearchConfigured
+// records whether `search` was present: an absent search allows any query
+// string, "" allows none.
+type ImageLocalPattern struct {
+	Pathname         string `json:"pathname,omitempty"`
+	Search           string `json:"search,omitempty"`
+	SearchConfigured bool   `json:"search_configured,omitempty"`
 }
 
 type ImageRemotePattern struct {
-	Protocol         string `json:"protocol,omitempty"`
-	Hostname         string `json:"hostname,omitempty"`
-	Port             string `json:"port,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
+	Port     string `json:"port,omitempty"`
+	// PortConfigured records whether `port` was present: "" allows the
+	// default port only, an absent port allows any.
+	PortConfigured   bool   `json:"port_configured,omitempty"`
 	Pathname         string `json:"pathname,omitempty"`
 	Search           string `json:"search,omitempty"`
 	SearchConfigured bool   `json:"search_configured,omitempty"`
@@ -247,6 +275,13 @@ type RouteInfo struct {
 	APIRoutes        []string          `json:"api_routes"`
 	FallbackRoutes   map[string]string `json:"fallback_routes"`
 	MiddlewareRoutes []string          `json:"middleware_routes"`
+	// InitialStatus is prerender-manifest's initialStatus for prerendered
+	// routes whose HTML is not a 200 answer (/_not-found: 404).
+	InitialStatus map[string]int `json:"initial_status,omitempty"`
+	// InitialHeaders holds, for the routes in InitialStatus, the headers
+	// `next build` stored with the HTML in the route's .meta file (the
+	// Location of a page that called redirect() while it was prerendered).
+	InitialHeaders map[string]map[string]string `json:"initial_headers,omitempty"`
 }
 
 type NextBuildMetadata struct {

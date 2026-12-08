@@ -44,9 +44,12 @@
  *   ssrManifest?: ServerConsumerManifest | undefined,
  *   nonce?: string | undefined,
  *   onError?: SSRErrorHandler | undefined,
+ *   formState?: unknown,
  * }} SSRBootstrap
  *   scripts: ordered bootstrap script URLs; headMarkup: spliced in right after
- *   <head> (metadata, stylesheet links); ssrManifest: from buildSSRManifest.
+ *   <head> (metadata, stylesheet links); ssrManifest: from buildSSRManifest;
+ *   formState: React's decodeFormState result after a no-JS form action
+ *   (useActionState), null or absent otherwise.
  * @typedef {SSRBootstrap & { flightInit?: string | undefined }} StreamingBootstrap
  * @typedef {{ nonce?: string | undefined, abortSignal?: AbortSignal | undefined }} SSRRequestContext
  *   The parts of the request context SSR reads. Both are optional: context.mjs
@@ -412,6 +415,30 @@ export function htmlEscapeJsonString(str) {
 export const FLIGHT_INIT = "(self.__next_f=self.__next_f||[]).push([0])";
 
 /**
+ * The bootstrap script content: FLIGHT_INIT, then, after a no-JS form action
+ * whose useActionState produced a formState, the `[2, formState]` entry Next's
+ * client reads to hydrate with it (Next's use-flight-response
+ * writeInitialInstructions).
+ *
+ * @param {unknown} formState
+ * @returns {string}
+ */
+export function flightInitScript(formState) {
+  if (formState === null || formState === undefined) return FLIGHT_INIT;
+  return `${FLIGHT_INIT};self.__next_f.push(${htmlEscapeJsonString(JSON.stringify([2, formState]))})`;
+}
+
+/**
+ * React's formState render option, present only when there is one.
+ *
+ * @param {unknown} formState
+ * @returns {{ formState?: unknown }}
+ */
+function formStateOption(formState) {
+  return formState === null || formState === undefined ? {} : { formState };
+}
+
+/**
  * Frame one Flight chunk as the <script> tag Next's client runtime consumes.
  *
  * Note the self-initializing `(self.__next_f=self.__next_f||[])` on EVERY
@@ -428,6 +455,108 @@ export const FLIGHT_INIT = "(self.__next_f=self.__next_f||[]).push([0])";
 export function flightChunkScript(text, nonce) {
   return `<script${nonceAttribute(nonce)}>(self.__next_f=self.__next_f||[]).push([1,${htmlEscapeJsonString(
     JSON.stringify(text),
+  )}])</script>`;
+}
+
+/**
+ * A decoder that throws on bytes that are not UTF-8, so a binary Flight row
+ * is told apart from text (see flightBinaryChunkScript).
+ *
+ * ignoreBOM keeps EF BB BF as U+FEFF. Each chunk is decoded in a fresh,
+ * non-streaming call, so a decoder that strips a leading BOM would drop one
+ * at every chunk boundary, and the client rebuilds rows byte for byte.
+ *
+ * @returns {TextDecoder}
+ */
+function flightTextDecoder() {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+}
+
+/**
+ * How many bytes at the end of `bytes` start a UTF-8 character that the next
+ * chunk completes (0 to 3). Only the shape is checked; validity is the
+ * decoder's job.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number}
+ */
+function incompleteUtf8Tail(bytes) {
+  // The last three bytes, newest first.
+  const tail = [...bytes.subarray(Math.max(0, bytes.length - 3))].reverse();
+  for (const [i, b] of tail.entries()) {
+    if ((b & 0xc0) === 0x80) continue; // a continuation byte: look further back
+    const back = i + 1;
+    const need = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+    return need > back ? back : 0;
+  }
+  return 0;
+}
+
+/**
+ * Frames Flight chunks as __next_f pushes: [1, text] for UTF-8, [3, base64]
+ * for anything else (a binary row). A character split across chunks is held
+ * until the next chunk completes it, as a streaming decoder would, but the
+ * held bytes are kept here, not inside a TextDecoder: when the next chunk is
+ * binary they go out with it, in order. A failed decode used to discard the
+ * decoder and the lead byte it held, corrupting the payload the client
+ * rebuilds byte for byte. Bytes still held at the end go out as binary.
+ *
+ * @param {string} [nonce]
+ * @returns {{ push(chunk: Uint8Array): string[], flush(): string[] }}
+ */
+export function createFlightInliner(nonce) {
+  const decoder = flightTextDecoder();
+  /** @type {Uint8Array} */
+  let held = new Uint8Array(0);
+  return {
+    push(chunk) {
+      /** @type {Uint8Array} */
+      let bytes = chunk;
+      if (held.length > 0) {
+        bytes = new Uint8Array(held.length + chunk.length);
+        bytes.set(held);
+        bytes.set(chunk, held.length);
+      }
+      const keep = incompleteUtf8Tail(bytes);
+      const complete = bytes.subarray(0, bytes.length - keep);
+      /** @type {string} */
+      let text;
+      try {
+        text = decoder.decode(complete);
+      } catch {
+        held = new Uint8Array(0);
+        return [flightBinaryChunkScript(bytes, nonce)];
+      }
+      held = bytes.slice(bytes.length - keep);
+      return text ? [flightChunkScript(text, nonce)] : [];
+    },
+    flush() {
+      if (held.length === 0) return [];
+      const rest = held;
+      held = new Uint8Array(0);
+      return [flightBinaryChunkScript(rest, nonce)];
+    },
+  };
+}
+
+/**
+ * Frame a Flight chunk that is not valid UTF-8 (a binary row: a typed array
+ * or ArrayBuffer in the model) as Next's INLINE_FLIGHT_PAYLOAD_BINARY push,
+ * [3, base64]. Next's client (app-index.js) decodes it with atob back into
+ * the exact bytes; pushing it as text would turn them into U+FFFD.
+ *
+ * @param {Uint8Array} bytes
+ * @param {string} [nonce]
+ * @returns {string}
+ */
+export function flightBinaryChunkScript(bytes, nonce) {
+  let binary = "";
+  // Chunked, so a large row never exceeds the argument limit of fromCharCode.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return `<script${nonceAttribute(nonce)}>(self.__next_f=self.__next_f||[]).push([3,${htmlEscapeJsonString(
+    JSON.stringify(btoa(binary)),
   )}])</script>`;
 }
 
@@ -471,9 +600,10 @@ export function composeHtmlWithFlight(htmlStream, flightStream, opts = {}) {
   const { nonce, headMarkup } = opts;
   const headInjector = createHeadInjector(headMarkup ?? "");
   const encoder = new TextEncoder();
-  // Non-fatal decoding: a Flight chunk can split a multi-byte character, so
-  // decode with stream:true and flush the remainder at the end.
-  const decoder = new TextDecoder("utf-8");
+  // As Next does: a chunk that is valid UTF-8 is pushed as text, one that is
+  // not is a binary row and is pushed as base64 instead of being mangled (see
+  // createFlightInliner, which also carries characters split across chunks).
+  const inliner = createFlightInliner(nonce);
   const htmlReader = htmlStream.getReader();
   const flightReader = flightStream.getReader();
   let finished = false;
@@ -485,47 +615,73 @@ export function composeHtmlWithFlight(htmlStream, flightStream, opts = {}) {
         if (!finished) controller.enqueue(bytes);
       };
 
-      /** @type {() => void} */
-      let markHtmlStarted = () => undefined;
-      /** @type {Promise<void>} */
-      const htmlStarted = new Promise((resolve) => {
-        markHtmlStarted = resolve;
-      });
+      // Fizz writes in fixed-size views, so a chunk can end mid-tag; it only
+      // reaches a tag boundary when its task ends. Like Next's
+      // createBufferedTransformStream, HTML is held until a macrotask passes
+      // and Flight scripts go out only between those flushes, never between
+      // two halves of a tag.
+      /** @type {Uint8Array[]} */
+      let pendingHtml = [];
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let flushTimer = null;
+      /** @type {string[]} */
+      let queuedScripts = [];
+      // No <script> may precede the doctype: scripts wait until the head
+      // injector has let HTML bytes through (or the HTML stream ended empty).
+      let htmlStarted = false;
+
+      const emitScripts = () => {
+        if (!htmlStarted || flushTimer !== null) return;
+        for (const script of queuedScripts) emit(encoder.encode(script));
+        queuedScripts = [];
+      };
+
+      /** @param {Uint8Array[]} outs */
+      const emitHtml = (outs) => {
+        for (const out of outs) {
+          emit(out);
+          htmlStarted = true;
+        }
+      };
+
+      const flushHtml = () => {
+        if (flushTimer !== null) clearTimeout(flushTimer);
+        flushTimer = null;
+        const chunks = pendingHtml;
+        pendingHtml = [];
+        for (const chunk of chunks) emitHtml(headInjector.push(chunk));
+        emitScripts();
+      };
 
       const pumpHtml = async () => {
         try {
           for (;;) {
             const step = await htmlReader.read();
             if (step.done) break;
-            // The injector may withhold early chunks while it hunts for
-            // <head>; only unblock the flight pump once bytes actually land,
-            // so no <script> can precede the doctype.
-            for (const out of headInjector.push(step.value)) {
-              emit(out);
-              markHtmlStarted();
-            }
+            pendingHtml.push(step.value);
+            flushTimer ??= setTimeout(flushHtml, 0);
           }
-          for (const out of headInjector.flush()) {
-            emit(out);
-            markHtmlStarted();
-          }
+          flushHtml();
+          emitHtml(headInjector.flush());
         } finally {
-          // Unblock the flight pump even if the HTML stream produced nothing,
-          // otherwise an empty render would hang the response forever.
-          markHtmlStarted();
+          // Release the queued scripts even if the HTML stream produced
+          // nothing, otherwise an empty render would drop the payload.
+          if (flushTimer !== null) clearTimeout(flushTimer);
+          flushTimer = null;
+          htmlStarted = true;
+          emitScripts();
         }
       };
 
       const pumpFlight = async () => {
-        await htmlStarted;
         for (;;) {
           const step = await flightReader.read();
           if (step.done) break;
-          const text = decoder.decode(step.value, { stream: true });
-          if (text) emit(encoder.encode(flightChunkScript(text, nonce)));
+          queuedScripts.push(...inliner.push(step.value));
+          emitScripts();
         }
-        const tail = decoder.decode();
-        if (tail) emit(encoder.encode(flightChunkScript(tail, nonce)));
+        queuedScripts.push(...inliner.flush());
+        emitScripts();
       };
 
       try {
@@ -609,6 +765,7 @@ export async function renderToHtmlStreaming(deps, React, flightForSSR, bootstrap
     nonce: bootstrap.nonce,
     signal: reqCtx?.abortSignal,
     onError: bootstrap.onError,
+    ...formStateOption(bootstrap.formState),
   });
 }
 
@@ -654,7 +811,7 @@ export async function renderToHtml(flightStream, bootstrap = {}, reqCtx, loadDep
         deps,
         deps.React,
         forSSR,
-        { ...bootstrap, ssrManifest, flightInit: FLIGHT_INIT, onError },
+        { ...bootstrap, ssrManifest, flightInit: flightInitScript(bootstrap.formState), onError },
         reqCtx,
       );
     } else {
@@ -670,10 +827,11 @@ export async function renderToHtml(flightStream, bootstrap = {}, reqCtx, loadDep
         // page chunks, exactly as app-build-manifest.json lists them. A wrong
         // order surfaces as ChunkLoadError, not a silent degradation.
         bootstrapScripts: bootstrap.scripts?.length ? bootstrap.scripts : undefined,
-        bootstrapScriptContent: FLIGHT_INIT,
+        bootstrapScriptContent: flightInitScript(bootstrap.formState),
         nonce: bootstrap.nonce,
         signal: reqCtx?.abortSignal,
         onError,
+        ...formStateOption(bootstrap.formState),
       });
     }
   } catch (err) {

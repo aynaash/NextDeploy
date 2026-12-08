@@ -38,9 +38,10 @@ test("cache: the Wasm image path serves a repeat request from caches.default", a
   try {
     // A unique query string keeps the cache key fresh across runs (the cache
     // directory is per run anyway).
-    const url = `https://app.test/_next/image?url=${encodeURIComponent("/photo.png")}&w=64&q=80&r=${crypto.randomUUID()}`;
+    const url = `https://app.test/_next/image?url=${encodeURIComponent("/photo.png")}&w=64&q=75&r=${crypto.randomUUID()}`;
     const envWithPhoto = { ASSETS: fakeR2({ "photo.png": { body: new Uint8Array([1, 2, 3, 4]), contentType: "image/png" } }) };
-    const manifest = imageManifest({ formats: ["image/webp"] });
+    // photo.png is a public/ file: the build lists it in publicFiles.
+    const manifest = { ...imageManifest({ formats: ["image/webp"] }), publicFiles: ["photo.png"] };
     const first = await handleImageRequest(new Request(url), envWithPhoto, manifest);
     assert.equal(first.status, 200);
     assert.equal(first.headers.get("content-type"), "image/webp");
@@ -57,7 +58,7 @@ test("cache: the Wasm image path serves a repeat request from caches.default", a
 
 test("cache: image requests to blocked hosts are refused before any fetch", async () => {
   const res = await handleImageRequest(
-    new Request(`https://app.test/_next/image?url=${encodeURIComponent("http://169.254.169.254/latest")}&w=16`),
+    new Request(`https://app.test/_next/image?url=${encodeURIComponent("http://169.254.169.254/latest")}&w=32`),
     {},
     imageManifest({ remotePatterns: [{ hostname: "**" }] }),
   );

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { NextResponse, NextRequest, userAgent, ipAddress, after } from "./server.mjs";
+import { NextResponse, NextRequest, NextURL, userAgent, ipAddress, after } from "./server.mjs";
 import { after as contextAfter } from "../context.mjs";
 
 void test("after is re-exported from context.mjs", () => {
@@ -72,13 +72,13 @@ void test("NextRequest.cookies keeps '=' in values and survives bad escapes", ()
     headers: { cookie: "token=abc==; bad=%zz; name=J%C3%B6rg" },
   });
   assert.deepEqual(req.cookies.get("token"), { name: "token", value: "abc==" });
-  assert.deepEqual(req.cookies.get("bad"), { name: "bad", value: "%zz" });
+  assert.equal(req.cookies.get("bad"), undefined, "Next drops a value it cannot decode");
   assert.deepEqual(req.cookies.get("name"), { name: "name", value: "Jörg" });
   assert.equal(req.cookies.get("missing"), undefined);
   assert.equal(req.cookies.has("token"), true);
   assert.deepEqual(req.cookies.getAll("token"), [{ name: "token", value: "abc==" }]);
   assert.deepEqual(req.cookies.getAll("missing"), []);
-  assert.equal(req.cookies.getAll().length, 3);
+  assert.equal(req.cookies.getAll().length, 2);
 });
 
 void test("NextRequest.ip and geo read Cloudflare headers", () => {
@@ -114,4 +114,91 @@ void test("userAgent returns the UA and a coarse bot flag", () => {
   const human = userAgent(new Request("https://a.example/", { headers: { "user-agent": "Mozilla/5.0" } }));
   assert.equal(human.isBot, false);
   assert.equal(userAgent(new Request("https://a.example/")).ua, "");
+});
+
+// ── NextRequest.nextUrl ──────────────────────────────────────────────────────
+
+// Bug (3): NextRequest had no nextUrl, so `request.nextUrl.searchParams` in a
+// route handler threw. Next's NextURL strips basePath and a configured locale
+// from pathname and puts them back in href.
+void test("NextRequest.nextUrl strips basePath and the locale like Next's NextURL", () => {
+  const nextConfig = { basePath: "/docs", i18n: { locales: ["en", "fr"], defaultLocale: "en" }, trailingSlash: false };
+  const fr = new NextRequest("https://a.example/docs/FR/guide?x=1", { nextConfig });
+  assert.equal(fr.nextUrl.pathname, "/guide");
+  assert.equal(fr.nextUrl.basePath, "/docs");
+  assert.equal(fr.nextUrl.locale, "fr");
+  assert.equal(fr.nextUrl.defaultLocale, "en");
+  assert.equal(fr.nextUrl.searchParams.get("x"), "1");
+  assert.equal(fr.nextUrl.href, "https://a.example/docs/fr/guide?x=1");
+  assert.equal(String(fr.nextUrl), fr.nextUrl.href);
+
+  const en = new NextRequest("https://a.example/docs/guide/", { nextConfig });
+  assert.equal(en.nextUrl.locale, "en");
+  assert.equal(en.nextUrl.pathname, "/guide/");
+  assert.equal(en.nextUrl.href, "https://a.example/docs/guide/", "the request's own trailing slash is kept");
+
+  const moved = en.nextUrl.clone();
+  moved.pathname = "/other";
+  moved.locale = "fr";
+  assert.equal(moved.href, "https://a.example/docs/fr/other/");
+  assert.equal(en.nextUrl.pathname, "/guide/", "clone() is independent");
+  assert.throws(() => {
+    moved.locale = "de";
+  }, TypeError);
+
+  const bareLocale = new NextRequest("https://a.example/docs/fr", { nextConfig });
+  assert.equal(bareLocale.nextUrl.locale, "fr");
+  assert.equal(bareLocale.nextUrl.pathname, "/", "a bare locale prefix leaves the root path");
+  const docsRoot = new NextRequest("https://a.example/docs", { nextConfig });
+  assert.equal(docsRoot.nextUrl.pathname, "/");
+  assert.equal(docsRoot.nextUrl.locale, "en");
+
+  const outside = new NextRequest("https://a.example/blog/x", { nextConfig: { basePath: "/docs" } });
+  assert.equal(outside.nextUrl.basePath, "");
+  assert.equal(outside.nextUrl.pathname, "/blog/x");
+  const plain = new NextRequest("https://a.example/a/b?q=2#h");
+  assert.equal(plain.nextUrl.pathname, "/a/b");
+  assert.equal(plain.nextUrl.locale, "");
+  assert.equal(plain.nextUrl.href, "https://a.example/a/b?q=2#h");
+  assert.equal(plain.nextUrl.origin, "https://a.example");
+  assert.equal(JSON.stringify({ u: plain.nextUrl }), '{"u":"https://a.example/a/b?q=2#h"}');
+});
+
+void test("NextURL: every URL part reads and writes through, and the locale prefix rules hold", () => {
+  const nextConfig = { basePath: "/docs", i18n: { locales: ["en", "fr"], defaultLocale: "en" } };
+  const u = new NextURL("https://user:pw@a.example:8443/docs/fr/api/x?a=1#top", { nextConfig });
+  assert.equal(u.username, "user");
+  assert.equal(u.password, "pw");
+  assert.equal(u.buildId, undefined);
+  assert.equal(u.search, "?a=1");
+  assert.equal(u.href, "https://a.example:8443/docs/api/x?a=1#top", "an /api path never gets a locale prefix");
+  u.pathname = "/fr/already";
+  assert.equal(u.href, "https://a.example:8443/docs/fr/already?a=1#top", "an existing locale prefix is not doubled");
+  u.search = "?b=2";
+  u.hash = "#end";
+  u.protocol = "http:";
+  u.hostname = "b.example";
+  u.port = "8080";
+  u.basePath = "/other";
+  assert.equal(u.basePath, "/other");
+  u.basePath = "base";
+  assert.equal(u.basePath, "/base");
+  assert.equal(u.href, "http://b.example:8080/base/fr/already?b=2#end");
+  u.host = "c.example:9000";
+  assert.equal(`${u.protocol}//${u.host}`, "http://c.example:9000");
+  assert.equal(u.hash, "#end");
+  assert.equal(u.hostname, "c.example");
+  assert.equal(u.port, "9000");
+  u.href = "https://d.example/docs/";
+  assert.equal(u.pathname, "/");
+  assert.equal(u.locale, "en");
+  assert.equal(u.href, "https://d.example/docs/");
+  const root = new NextURL("https://d.example/docs", { nextConfig: { basePath: "/docs", trailingSlash: true } });
+  assert.equal(root.href, "https://d.example/docs", "only a bare \"/\" takes next.config trailingSlash, as in Next");
+  assert.equal(new NextURL("https://d.example/", { nextConfig: { trailingSlash: true } }).href, "https://d.example/");
+  const bare = new NextURL("https://d.example/");
+  assert.equal(bare.href, "https://d.example/");
+  assert.throws(() => {
+    bare.locale = "en";
+  }, TypeError);
 });

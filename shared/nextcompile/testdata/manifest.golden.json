@@ -1,0 +1,168 @@
+{
+  "schemaVersion": "1",
+  "generatedAt": "2026-12-01T00:00:00Z",
+  "prerenderedAt": "2026-11-30T23:00:00Z",
+  "appName": "golden",
+  "basePath": "/docs",
+  "assetPrefix": "https://cdn.example.com",
+  "trailingSlash": true,
+  "skipTrailingSlashRedirect": true,
+  "previewModeId": "preview-secret",
+  "nextVersion": "16.4.6",
+  "reactVersion": "19.2.9",
+  "buildId": "build-golden",
+  "assetVersion": "v1",
+  "cacheVersion": "v1/67424054bab43aa7",
+  "gitCommit": "abc123",
+  "routes": {
+    "static": [
+      "/",
+      "/about"
+    ],
+    "ssg": {
+      "/docs/intro": "/docs/intro.html",
+      "/tagged": "/tagged.html",
+      "/timed": "/timed.html"
+    },
+    "ssr": [
+      "/dashboard"
+    ],
+    "isr": {
+      "/blog/fresh": "/blog/fresh.html"
+    },
+    "api": [
+      "/api/users"
+    ],
+    "dynamic": [
+      "/blog/[slug]"
+    ],
+    "fallback": {
+      "/blog/[slug]": "/blog/[slug].html"
+    },
+    "middleware": [
+      "/dashboard"
+    ],
+    "initialStatus": {
+      "/timed": 404
+    },
+    "initialHeaders": {
+      "/timed": {
+        "x-nextjs-prerender": "1"
+      }
+    }
+  },
+  "isr": {
+    "tags": {
+      "blog": [
+        "/blog/fresh"
+      ],
+      "posts": [
+        "/blog/fresh",
+        "/tagged"
+      ]
+    },
+    "intervals": {
+      "/blog/fresh": 30,
+      "/timed": 60
+    }
+  },
+  "middleware": {
+    "path": "middleware.js",
+    "matchers": [
+      {
+        "pathname": "/dashboard/:path*",
+        "pattern": "^/docs/dashboard(?:/(.*))?/?$",
+        "has": [
+          {
+            "type": "cookie",
+            "key": "session"
+          }
+        ],
+        "missing": [
+          {
+            "type": "header",
+            "key": "x-skip",
+            "value": "1"
+          }
+        ]
+      }
+    ],
+    "runtime": "edge"
+  },
+  "images": {
+    "remotePatterns": [
+      {
+        "protocol": "https",
+        "hostname": "images.example.com",
+        "port": "",
+        "pathname": "/**"
+      }
+    ],
+    "formats": [
+      "image/webp"
+    ],
+    "deviceSizes": [
+      640,
+      1080
+    ],
+    "imageSizes": [
+      32,
+      64
+    ],
+    "qualities": [
+      75
+    ],
+    "localPatterns": [
+      {
+        "pathname": "/assets/**"
+      }
+    ],
+    "dangerouslyAllowSVG": true,
+    "contentSecurityPolicy": "default-src 'none'",
+    "contentDispositionType": "inline",
+    "minimumCacheTTL": 14400,
+    "maximumRedirects": 3,
+    "maximumResponseBody": 50000000
+  },
+  "i18n": {
+    "locales": [
+      "en",
+      "fr"
+    ],
+    "defaultLocale": "en",
+    "localeDetection": false,
+    "domains": [
+      {
+        "domain": "example.fr",
+        "locales": [
+          "fr"
+        ],
+        "defaultLocale": "fr"
+      }
+    ]
+  },
+  "serverActions": {
+    "bodySizeLimit": 5242880,
+    "allowedOrigins": [
+      "proxy.example.com",
+      "*.example.com"
+    ]
+  },
+  "hasAppRouter": true,
+  "outputMode": "standalone",
+  "features": {
+    "rsc": false,
+    "serverActions": false,
+    "middleware": false,
+    "proxy": false,
+    "isr": true,
+    "imageOptimization": true,
+    "i18n": true,
+    "ppr": false,
+    "after": false
+  },
+  "publicFiles": [
+    "favicon.ico",
+    "robots.txt"
+  ]
+}

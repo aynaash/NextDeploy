@@ -52,8 +52,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * @property {Request} request  The incoming request.
  * @property {WorkerEnv} env  The Worker env bindings.
  * @property {URL} url  Parsed `request.url`.
- * @property {Record<string, string>} params  Dynamic route params.
- * @property {{ enabled: boolean }} draft  Draft mode flag, mutated by draftMode().enable()/disable().
+ * @property {import("./route_match.mjs").RouteParams} params  Dynamic route params.
+ * @property {{ enabled: boolean }} draft  Draft mode flag: on when the request's __prerender_bypass
+ *   cookie equals the build's previewModeId; mutated by draftMode().enable()/disable().
  * @property {Headers} responseHeaders  Response headers the dispatcher merges into the final Response.
  * @property {string[]} setCookies  Set-Cookie values added via cookies().set(), applied on response build.
  * @property {string[]} revalidatedPaths  Paths passed to revalidatePath() during this request.
@@ -210,7 +211,7 @@ export function getContext() {
  * @param {Request} request
  * @param {WorkerEnv} env
  * @param {URL} url
- * @param {Record<string, string> | null | undefined} params
+ * @param {import("./route_match.mjs").RouteParams | null | undefined} params
  * @param {WorkerCtx | null | undefined} ctx  The Worker ExecutionContext.
  * @returns {RequestContext}
  */
@@ -220,7 +221,7 @@ export function createRequestContext(request, env, url, params, ctx) {
     env,
     url,
     params: params ?? {},
-    draft: { enabled: false },
+    draft: { enabled: isDraftRequest(request) },
     responseHeaders: new Headers(),
     setCookies: [],
     revalidatedPaths: [],
@@ -229,6 +230,42 @@ export function createRequestContext(request, env, url, params, ctx) {
     // (instead of fishing it out globally) keeps the primitive testable.
     workerCtx: ctx ?? null,
   };
+}
+
+// ── Draft mode ───────────────────────────────────────────────────────────────
+//
+// Next turns draft mode on for a request whose __prerender_bypass cookie
+// equals the build's previewModeId (prerender-manifest.json), a per-build
+// secret that only the server knows. A fixed value such as "1" would let any
+// visitor set the cookie and read unpublished drafts.
+
+const DRAFT_COOKIE = "__prerender_bypass";
+
+// The deployment's previewModeId (manifest.json). One isolate runs one
+// deployment, so this is set once per request from the same manifest and
+// never carries request data.
+let previewModeId = "";
+
+/**
+ * Set the build's draft-mode secret. The dispatcher calls this with
+ * manifest.previewModeId before it builds any request context.
+ *
+ * @param {string | null | undefined} id
+ */
+export function setPreviewModeId(id) {
+  previewModeId = typeof id === "string" ? id : "";
+}
+
+/**
+ * Whether this request carries the build's draft-mode cookie. Always false
+ * when the build has no previewModeId.
+ *
+ * @param {Request} request
+ * @returns {boolean}
+ */
+export function isDraftRequest(request) {
+  if (!previewModeId) return false;
+  return parseCookieHeader(request.headers.get("cookie")).get(DRAFT_COOKIE) === previewModeId;
 }
 
 /**
@@ -345,8 +382,9 @@ export function headers() {
 
 /**
  * Next 15: async. Returns a DraftMode handle with enable()/disable()/isEnabled.
- * Draft mode in Next flips a cookie; we store the flag on context and the
- * dispatcher applies it on response build.
+ * enable() sets the __prerender_bypass cookie to the build's previewModeId,
+ * with the attributes Next uses in production (SameSite=None so a CMS can
+ * preview the site in an iframe); the dispatcher applies it on response build.
  *
  * @returns {Promise<DraftMode>}
  */
@@ -356,16 +394,18 @@ export function draftMode() {
       return ctx.draft.enabled;
     },
     enable() {
+      if (!previewModeId) {
+        throw new Error(
+          "draftMode().enable(): this build has no previewModeId (prerender-manifest.json), " +
+            "so a draft-mode cookie could not be verified. Rebuild and redeploy.",
+        );
+      }
       ctx.draft.enabled = true;
-      ctx.setCookies.push(
-        "__prerender_bypass=1; Path=/; HttpOnly; SameSite=Lax; Secure",
-      );
+      ctx.setCookies.push(`${DRAFT_COOKIE}=${previewModeId}; Path=/; HttpOnly; SameSite=None; Secure`);
     },
     disable() {
       ctx.draft.enabled = false;
-      ctx.setCookies.push(
-        "__prerender_bypass=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-      );
+      ctx.setCookies.push(`${DRAFT_COOKIE}=; Path=/; HttpOnly; SameSite=None; Secure; Max-Age=0`);
     },
   }));
 }
@@ -389,9 +429,15 @@ function safeDecode(s) {
 }
 
 /**
- * Parse a Cookie request header into name → value. The first occurrence of
- * a name wins. Values may contain `=` (base64, JWTs); only the first `=`
- * separates name from value.
+ * Parse a Cookie request header into name → value exactly as Next's
+ * RequestCookies does (@edge-runtime/cookies parseCookie), which is what a
+ * compiled middleware.ts reads: pieces split on "; ", the LAST occurrence of
+ * a name wins, a piece without "=" is that name with the value "true", the
+ * name is taken as written and the value percent-decoded, and a value with a
+ * malformed escape is skipped (an earlier one of that name stays). Values may
+ * contain "=" (base64, JWTs). First-wins let `s=attacker; s=victim` pass a
+ * middleware that checked s=victim while cookies() handed the page
+ * "attacker".
  *
  * @param {string | null | undefined} header
  * @returns {Map<string, string>}
@@ -400,21 +446,37 @@ export function parseCookieHeader(header) {
   /** @type {Map<string, string>} */
   const map = new Map();
   if (!header) return map;
-  for (const piece of header.split(/;\s*/)) {
+  for (const piece of header.split(/; */)) {
     if (!piece) continue;
     const idx = piece.indexOf("=");
-    if (idx < 0) continue;
-    const name = safeDecode(piece.slice(0, idx).trim());
-    const value = safeDecode(piece.slice(idx + 1).trim());
-    if (!name) continue;
-    if (!map.has(name)) map.set(name, value);
+    if (idx < 0) {
+      map.set(piece, "true");
+      continue;
+    }
+    try {
+      map.set(piece.slice(0, idx), decodeURIComponent(piece.slice(idx + 1)));
+    } catch {
+      // Next drops a value it cannot decode.
+    }
   }
   return map;
 }
 
 /**
+ * The cookie name a Set-Cookie value sets: the text before its first "=".
+ *
+ * @param {string} setCookie
+ * @returns {string}
+ */
+function setCookieName(setCookie) {
+  return setCookie.slice(0, setCookie.indexOf("="));
+}
+
+/**
  * Apply one Set-Cookie value we generated (see RequestCookiesImpl.set) to a
- * name → value view: `Max-Age=0` deletes, anything else sets.
+ * name → value view: one that expires the cookie (`Max-Age` <= 0, or an
+ * `Expires` in the past, which is how Next's delete() writes it) deletes,
+ * anything else sets.
  *
  * @param {Map<string, string>} map
  * @param {string} setCookie
@@ -423,23 +485,40 @@ function applySetCookie(map, setCookie) {
   const [pair = "", ...attrs] = setCookie.split(/;\s*/);
   const idx = pair.indexOf("=");
   if (idx <= 0) return;
-  const name = safeDecode(pair.slice(0, idx));
+  const name = pair.slice(0, idx);
   const value = safeDecode(pair.slice(idx + 1));
-  if (attrs.some((a) => a.toLowerCase() === "max-age=0")) map.delete(name);
+  if (attrs.some(expiresCookie)) map.delete(name);
   else map.set(name, value);
+}
+
+/**
+ * Whether one Set-Cookie attribute makes the browser drop the cookie.
+ *
+ * @param {string} attr
+ * @returns {boolean}
+ */
+function expiresCookie(attr) {
+  const maxAge = /^max-age=(.*)$/i.exec(attr);
+  if (maxAge) return Number(maxAge[1]) <= 0;
+  const expires = /^expires=(.*)$/i.exec(attr);
+  return expires !== null && Date.parse(String(expires[1])) <= Date.now();
 }
 
 // ── Implementations ──────────────────────────────────────────────────────────
 
 /**
+ * The options cookies().set() takes (Next's ResponseCookie minus name/value).
+ *
  * @typedef {object} CookieOptions
  * @property {string} [path]  Defaults to "/".
  * @property {string} [domain]
- * @property {number} [maxAge]  Seconds.
- * @property {Date | number | string} [expires]  Date, epoch milliseconds, or an HTTP date string.
- * @property {boolean} [httpOnly]  Defaults to true.
- * @property {boolean} [secure]  Defaults to true.
- * @property {"lax" | "strict" | "none" | "Lax" | "Strict" | "None" | boolean} [sameSite]  Defaults to Lax; true means Strict.
+ * @property {number} [maxAge]  Seconds; a non-zero value also sets Expires, as in Next.
+ * @property {Date | number} [expires]  Date or epoch milliseconds.
+ * @property {boolean} [httpOnly]
+ * @property {boolean} [secure]
+ * @property {"lax" | "strict" | "none" | boolean} [sameSite]  Written as given.
+ * @property {boolean} [partitioned]
+ * @property {"low" | "medium" | "high"} [priority]
  */
 
 /**
@@ -451,23 +530,33 @@ function applySetCookie(map, setCookie) {
  */
 
 /**
- * @param {Date | number | string} expires
+ * Serialize a cookie exactly as Next's cookies().set() does: Next's
+ * normalizeCookie (a non-zero maxAge sets Expires, Path defaults to "/") then
+ * @edge-runtime/cookies stringifyCookie (the name as given, the value
+ * percent-encoded, only the attributes the caller passed, in its order).
+ *
+ * @param {string} name
+ * @param {string | undefined} value
+ * @param {CookieOptions} opts
  * @returns {string}
  */
-function formatExpires(expires) {
-  if (expires instanceof Date) return expires.toUTCString();
-  if (typeof expires === "number") return new Date(expires).toUTCString();
-  return expires;
-}
-
-/**
- * @param {CookieOptions["sameSite"]} sameSite
- * @returns {string}
- */
-function formatSameSite(sameSite) {
-  if (sameSite === true) return "Strict";
-  if (typeof sameSite === "string" && sameSite.length > 0) return sameSite;
-  return "Lax";
+function stringifyCookie(name, value, opts) {
+  let expires = typeof opts.expires === "number" ? new Date(opts.expires) : opts.expires;
+  if (opts.maxAge) expires = new Date(Date.now() + opts.maxAge * 1000);
+  const path = opts.path ?? "/";
+  const attrs = [
+    path && `Path=${path}`,
+    expires && `Expires=${expires.toUTCString()}`,
+    typeof opts.maxAge === "number" && `Max-Age=${String(opts.maxAge)}`,
+    opts.domain && `Domain=${opts.domain}`,
+    opts.secure && "Secure",
+    opts.httpOnly && "HttpOnly",
+    opts.sameSite && `SameSite=${String(opts.sameSite)}`,
+    opts.partitioned && "Partitioned",
+    opts.priority && `Priority=${opts.priority}`,
+  ].filter((a) => typeof a === "string" && a !== "");
+  const pair = `${name}=${encodeURIComponent(value ?? "")}`;
+  return attrs.length === 0 ? pair : `${pair}; ${attrs.join("; ")}`;
 }
 
 class RequestCookiesImpl {
@@ -550,16 +639,13 @@ class RequestCookiesImpl {
       name = nameOrInit;
       opts = options;
     }
-    const attrs = [`Path=${opts.path ?? "/"}`];
-    if (opts.domain) attrs.push(`Domain=${opts.domain}`);
-    if (opts.maxAge !== undefined) attrs.push(`Max-Age=${String(opts.maxAge)}`);
-    if (opts.expires !== undefined) attrs.push(`Expires=${formatExpires(opts.expires)}`);
-    if (opts.httpOnly !== false) attrs.push("HttpOnly");
-    if (opts.secure !== false) attrs.push("Secure");
-    attrs.push(`SameSite=${formatSameSite(opts.sameSite)}`);
-    this._ctx.setCookies.push(
-      `${encodeURIComponent(name)}=${encodeURIComponent(value ?? "")}; ${attrs.join("; ")}`,
-    );
+    // One Set-Cookie per name, like Next's ResponseCookies map: setting a
+    // name again replaces the earlier value in place.
+    const cookie = stringifyCookie(name, value, opts);
+    const jar = this._ctx.setCookies;
+    const at = jar.findIndex((sc) => setCookieName(sc) === name);
+    if (at < 0) jar.push(cookie);
+    else jar[at] = cookie;
     return this;
   }
 
@@ -569,11 +655,13 @@ class RequestCookiesImpl {
    * @returns {this}
    */
   delete(nameOrInit, options = {}) {
+    // Next's ResponseCookies.delete: an empty value that expired at the epoch.
+    const expired = new Date(0);
     if (typeof nameOrInit === "object") {
       const { name, ...rest } = nameOrInit;
-      return this.set(name, "", { ...rest, maxAge: 0 });
+      return this.set(name, "", { ...rest, expires: expired });
     }
-    return this.set(nameOrInit, "", { ...options, maxAge: 0 });
+    return this.set(nameOrInit, "", { ...options, expires: expired });
   }
 }
 

@@ -37,6 +37,20 @@ serverless:
 
 When `NEXTCOMPILE_CACHE` is bound, NextDeploy's `CloudflareCacheHandler` shares `revalidateTag()` timestamps with every Cloudflare edge isolate, so a revalidation in one place applies everywhere.
 
+### What the cache handler keeps in `NEXTCOMPILE_CACHE`
+
+| Key | Written by | Expires | Growth |
+| --- | --- | --- | --- |
+| `tag:<tag>` | `revalidateTag()` / `revalidatePath()` | never | one key per tag your app ever revalidates. Every deploy shares these keys, so a rollback still sees revalidations made while the newer deploy was live. |
+| `rv:<assetVersion>:<path>` | Pages Router `res.revalidate()` | 30 days after the last write, and reads refresh it at 15 days | one key per page revalidated per deploy. Keys for old deploys expire on their own. |
+
+Each isolate remembers a marker read for 5 seconds, so a busy page doesn't cost a KV read on every request. If KV reads fail (an outage, or the daily read quota is used up), the handler logs `KV marker read FAILED` and does the following:
+
+- Static pages skip the R2 fast path and go through Next.
+- A cached entry younger than 5 minutes is still served. An older one is re-rendered once and is then young again.
+
+A KV outage costs at most one re-render per entry every 5 minutes, not one per request.
+
 > [!NOTE]
 > **KV write limits and rate limiting:** Cloudflare KV allows **1 `PUT` per second per key** (and 1,000 writes/day on Free plans). To stay under that, NextDeploy's edge guard (`guard.mjs`) batches rate-limit `kv.put` calls to at most once per `1,100ms` per key per isolate via `ctx.waitUntil(...)`, and it catches KV `429` contention errors. For high-traffic endpoints, use a native Cloudflare `ratelimit` binding (`protection.rate_limit.binding`) instead.
 

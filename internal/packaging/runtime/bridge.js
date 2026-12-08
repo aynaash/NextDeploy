@@ -256,22 +256,26 @@ const probeOnce = (host, port, timeoutMs) => new Promise((resolve) => {
  * Rejects with ServerStartError as soon as isAlive() turns false (server.js
  * crashed or exited) or after deadlineMs, so a broken start never hangs an
  * invocation until the Lambda timeout.
- * @param {{ host?: string, port?: number, deadlineMs?: number, intervalMs?: number, probeTimeoutMs?: number, isAlive?: () => boolean }} [opts]
+ *
+ * opts.now replaces the clock (tests pass a fake one, so the number of polls
+ * doesn't depend on how fast the machine is).
+ * @param {{ host?: string, port?: number, deadlineMs?: number, intervalMs?: number, probeTimeoutMs?: number, isAlive?: () => boolean, now?: () => number }} [opts]
  * @returns {Promise<void>}
  */
 const waitForServer = async (opts = {}) => {
     const host = opts.host ?? SERVER_HOST;
     const port = opts.port ?? SERVER_PORT;
-    const deadline = Date.now() + (opts.deadlineMs ?? SERVER_READY_DEADLINE_MS);
+    const now = opts.now ?? Date.now;
+    const deadline = now() + (opts.deadlineMs ?? SERVER_READY_DEADLINE_MS);
     const intervalMs = opts.intervalMs ?? SERVER_PROBE_INTERVAL_MS;
     const probeTimeoutMs = opts.probeTimeoutMs ?? SERVER_PROBE_TIMEOUT_MS;
     const isAlive = opts.isAlive ?? (() => true);
     for (;;) {
         if (!isAlive()) throw new ServerStartError('server.js exited before it started listening');
-        const remaining = deadline - Date.now();
+        const remaining = deadline - now();
         if (await probeOnce(host, port, Math.max(1, Math.min(probeTimeoutMs, remaining)))) return;
         if (!isAlive()) throw new ServerStartError('server.js exited before it started listening');
-        if (Date.now() + intervalMs >= deadline) {
+        if (now() + intervalMs >= deadline) {
             throw new ServerStartError(`server.js did not accept connections on ${host}:${String(port)} in time`);
         }
         await sleep(intervalMs);

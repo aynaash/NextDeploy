@@ -20,6 +20,11 @@ export interface RenderToReadableStreamOptions {
   nonce?: string | { script?: string; style?: string } | undefined;
   signal?: AbortSignal | undefined;
   progressiveChunkSize?: number | undefined;
+  /**
+   * The ReactFormState decodeFormState returned after a progressive-enhancement
+   * form action: useActionState hydrates with it (react-dom >= 19).
+   */
+  formState?: unknown;
   /** May return a digest string sent to the client instead of the message. */
   onError?: ((error: unknown, errorInfo: unknown) => string | void) | undefined;
 }

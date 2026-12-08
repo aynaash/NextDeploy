@@ -59,6 +59,11 @@ type VendoredPackage struct {
 	// a Flight stream on the worker) and react-dom/server.edge (renders the
 	// resulting element tree to an HTML stream).
 	Extra []VendoredPackage
+
+	// SecurityWarnings are the VULNERABLE banners for published denial of
+	// service or source exposure advisories against the vendored decoder
+	// (see checkRSCAdvisories); remote code execution refuses the build.
+	SecurityWarnings []string
 }
 
 // Values of VendoredPackage.BuildKind.
@@ -144,6 +149,11 @@ func vendorRSCServerAndClient(standaloneDir, bundleDir string) (*VendoredPackage
 		return nil, fmt.Errorf("read react-server-dom-webpack metadata: %w", err)
 	}
 
+	warnings, err := checkVendoredRSCVersion(pkgDir, meta)
+	if err != nil {
+		return nil, err
+	}
+
 	rscTargetDir := filepath.Join(bundleDir, "_nextdeploy", "runtime", "vendor", "react-server-dom-webpack")
 
 	// Primary: server.edge — encodes the React tree into a Flight stream.
@@ -166,8 +176,48 @@ func vendorRSCServerAndClient(standaloneDir, bundleDir string) (*VendoredPackage
 
 	clientPkg.Version = meta.Version
 	primary.Extra = append(primary.Extra, *clientPkg)
+	primary.SecurityWarnings = warnings
 
 	return primary, nil
+}
+
+// checkVendoredRSCVersion applies the tiered advisory gate (see
+// checkRSCAdvisories) to a react-server-dom-webpack build: an error for a
+// remote code execution advisory, VULNERABLE warnings otherwise. The npm
+// package is judged by its own version. Next's compiled copy
+// (next/dist/compiled/react-server-dom-webpack, named
+// "react-server-dom-webpack-builtin") carries no package version: the React
+// build Next compiled in is judged (checkCompiledReact); the Next release
+// itself is judged for the engine (engineAdvisories). When the Next release
+// cannot be read, the build proceeds with a loud warning.
+func checkVendoredRSCVersion(pkgDir string, meta rscPackageMeta) ([]string, error) {
+	if meta.Version != "" {
+		return checkRSCAdvisories("react-server-dom-webpack", meta.Version, rscAdvisoriesReact)
+	}
+
+	nextVersion, known := builtinNextVersion(pkgDir)
+	if !known {
+		return []string{fmt.Sprintf(
+			"VULNERABLE: cannot tell which Next.js release %s comes from, so its Server Action "+
+				"decoder was not checked against published advisories.\n"+
+				"Fix: install react-server-dom-webpack (matching your React version) in the app, "+
+				"or keep next's package.json next to its compiled copy", pkgDir)}, nil
+	}
+
+	// The Next release itself is judged for the engine (engineAdvisories);
+	// here, the React build it compiled in.
+	return checkCompiledReact(nextVersion, filepath.Join(pkgDir, "..", "..", ".."))
+}
+
+// builtinNextVersion is the version of the next package whose compiled
+// copy pkgDir is (next/dist/compiled/<pkg>), and whether it could be read.
+func builtinNextVersion(pkgDir string) (string, bool) {
+	nextMeta, err := readRSCPackageMeta(filepath.Join(pkgDir, "..", "..", ".."))
+	if err != nil || nextMeta.Name != rscAdvisoriesNext || nextMeta.Version == "" {
+		return "", false
+	}
+
+	return nextMeta.Version, true
 }
 
 // vendorReactDOMServer vendors react-dom/server.edge into
@@ -427,6 +477,8 @@ func vendorBuildFile(src, buildKind, targetDir, stem, displayName string) (*Vend
 		Format:     format,
 		ShimPath:   "",
 		Extra:      nil,
+
+		SecurityWarnings: nil,
 	}
 
 	if format == vendorModuleFormatCJS {
