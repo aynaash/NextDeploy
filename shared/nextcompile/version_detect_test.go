@@ -327,12 +327,25 @@ func TestLookupDep(t *testing.T) {
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 
-	err := os.MkdirAll(filepath.Dir(path), 0o750)
+	dir := filepath.Dir(path)
+
+	err := os.MkdirAll(dir, 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = os.WriteFile(path, []byte(content), 0o600)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		closeErr := root.Close()
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+	}()
+
+	err = root.WriteFile(filepath.Base(path), []byte(content), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}

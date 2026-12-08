@@ -72,7 +72,7 @@
     "tailwindcss-animate": "^1.0.7",
     "turndown": "^7.2.2",
     "vaul": "^1.1.2",
-    "zod": "3.25.76"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261121.1",
@@ -90,6 +90,6 @@
     "typescript": "^5"
   },
   "resolutions": {
-    "js-yaml": "^4.3.2"
+    "js-yaml": "^5.5.0"
   }
 }
