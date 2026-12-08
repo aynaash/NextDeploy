@@ -76,6 +76,17 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.image_optimization` | boolean | `false` | Enable image optimization Lambda. |
 | `serverless.warmer` | boolean | `false` | Deploy EventBridge warmer cron. |
 
+## Secrets (`secrets.*`)
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `secrets.files` | list | none | Extra dotenv files merged into the runtime secrets (`- path: .env.production`). |
+| `secrets.doppler.inject_env` | boolean | `false` | Harvest Doppler keys from the process environment outside `doppler run` (on automatically under `doppler run`). |
+| `secrets.doppler.include` | list | none | Globs (case-sensitive, `*` only). When set, only matching Doppler keys are pushed to the runtime. Naming a default-excluded key exactly (no `*`) pushes it. |
+| `secrets.doppler.exclude` | list | none | Globs for Doppler keys never pushed to the runtime. Wins over `include`. |
+
+Deploy credentials (`CLOUDFLARE_API_TOKEN`, AWS keys, `GITHUB_TOKEN`, ...) and `NEXT_PUBLIC_*` are never pushed from Doppler by default. See [Doppler integration](/docs/secrets/doppler#what-gets-pushed) for the full list.
+
 ## Environment variable interpolation
 
 Any string value in `nextdeploy.yml` can use `${VARIABLE_NAME}`. The value comes from your shell, `.env`, or `doppler run --`.

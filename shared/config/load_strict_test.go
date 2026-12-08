@@ -99,3 +99,29 @@ func TestSlugifyAppNameTruncates(t *testing.T) {
 		t.Fatalf("SlugifyAppName = %q (len %d)", got, len(got))
 	}
 }
+
+// secrets.doppler.include/exclude are real fields: strict loading accepts
+// them, and a misspelling is still rejected.
+func TestLoadFromPath_DopplerIncludeExclude(t *testing.T) {
+	dir := t.TempDir()
+	writeConfigFile(t, dir, "app:\n  name: demo-app\nsecrets:\n  doppler:\n"+
+		"    include: [\"STRIPE_*\", GITHUB_TOKEN]\n    exclude: [\"DEBUG_*\"]\n")
+
+	cfg, err := LoadFromPath(filepath.Join(dir, ConfigFile))
+	if err != nil {
+		t.Fatalf("LoadFromPath: %v", err)
+	}
+
+	doppler := cfg.Secrets.Doppler
+	if doppler == nil || strings.Join(doppler.Include, ",") != "STRIPE_*,GITHUB_TOKEN" ||
+		strings.Join(doppler.Exclude, ",") != "DEBUG_*" {
+		t.Fatalf("secrets.doppler = %+v", doppler)
+	}
+
+	writeConfigFile(t, dir, "app:\n  name: demo-app\nsecrets:\n  doppler:\n    includes: [X]\n")
+
+	_, err = LoadFromPath(filepath.Join(dir, ConfigFile))
+	if err == nil || !strings.Contains(err.Error(), "field includes not found") {
+		t.Fatalf("misspelled secrets.doppler.includes: err = %v, want a strict unknown-field error", err)
+	}
+}

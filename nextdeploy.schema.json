@@ -8,6 +8,50 @@
   "properties": {
     "version": { "type": "string", "default": "1.0" },
     "target_type": { "type": "string", "enum": ["serverless", "vps"] },
+    "secrets": {
+      "type": "object",
+      "description": "Runtime secret sources merged on ship: .env, secrets.files, Doppler, the managed store.",
+      "properties": {
+        "provider": { "type": "string" },
+        "project": { "type": "string" },
+        "config": { "type": "string" },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "secret": { "type": "string" } }
+          }
+        },
+        "doppler": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "project": { "type": "string" },
+            "config": { "type": "string" },
+            "token": { "type": "string" },
+            "inject_env": {
+              "type": "boolean",
+              "default": false,
+              "description": "Harvest Doppler keys from the process environment outside `doppler run`."
+            },
+            "include": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Globs (case-sensitive, * only). When set, only matching Doppler keys are pushed to the runtime. A default-excluded deploy credential named exactly (no *) is pushed."
+            },
+            "exclude": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Globs for Doppler keys never pushed to the runtime, on top of the built-in deploy-credential and NEXT_PUBLIC_* excludes. Wins over include."
+            }
+          }
+        },
+        "vault": {
+          "type": "object",
+          "properties": { "address": { "type": "string" }, "token": { "type": "string" }, "path": { "type": "string" } }
+        }
+      }
+    },
     "app": {
       "type": "object",
       "required": ["name"],

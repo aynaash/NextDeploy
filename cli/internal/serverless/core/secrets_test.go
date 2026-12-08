@@ -208,7 +208,7 @@ func TestSecretsDeclared(t *testing.T) {
 	}
 
 	withDoppler := configWithFiles()
-	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false}
+	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false, Include: nil, Exclude: nil}
 
 	if !SecretsDeclared(withDoppler) {
 		t.Error("Secrets.Doppler should count as declared")
@@ -230,7 +230,7 @@ func TestSecretsDeclared(t *testing.T) {
 
 func TestDopplerSource(t *testing.T) {
 	optIn := configWithFiles()
-	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true}
+	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true, Include: nil, Exclude: nil}
 
 	cases := []struct {
 		name string
@@ -260,13 +260,12 @@ func TestDopplerSource(t *testing.T) {
 	}
 }
 
-func TestFilterAllowlisted(t *testing.T) {
-	env := map[string]string{"API_KEY": "k", "DOPPLER_TOKEN": "t", "WAYLAND_DISPLAY": "w"}
-	allowlist := map[string]struct{}{"API_KEY": {}, "DOPPLER_TOKEN": {}, "NOT_SET": {}}
+func TestPickEnv(t *testing.T) {
+	env := map[string]string{"API_KEY": "k", "WAYLAND_DISPLAY": "w"}
 
-	got := filterAllowlisted(env, allowlist)
+	got := pickEnv(env, []string{"API_KEY", "NOT_SET"})
 	if len(got) != 1 || got["API_KEY"] != "k" {
-		t.Fatalf("filterAllowlisted = %v, want only API_KEY", got)
+		t.Fatalf("pickEnv = %v, want only API_KEY", got)
 	}
 }
 

@@ -461,3 +461,66 @@ func TestNumericOwner(t *testing.T) {
 		t.Errorf("bad gid err = %v", err)
 	}
 }
+
+// Regression: `secrets set/unset` re-rendered the env file from the store
+// alone and dropped the ship-time DOPPLER_TOKEN, so the next restart ran
+// `doppler run` without a token and the app lost every Doppler secret.
+func TestSecretsSetUnsetKeepShipTimeDopplerToken(t *testing.T) {
+	sbx := newSandbox(t)
+	releaseDir := sbx.newRelease(t, "r1", nil)
+	linkCurrent(t, releaseDir)
+
+	shipValue := `dp.st.ship"time`
+
+	err := sbx.ch.renderEnvFile(testApp, releaseDir, map[string]string{dopplerTokenEnv: shipValue})
+	if err != nil {
+		t.Fatalf("renderEnvFile: %v", err)
+	}
+
+	envPath := sbx.ch.renderedEnvPath(testApp, filepath.Base(releaseDir))
+	wantLine := dopplerTokenEnv + `="dp.st.ship\"time"`
+
+	sbx.ch.handleSecrets(map[string]any{"action": "set", "appName": testApp, "key": "API_KEY", "value": "v1"})
+
+	env := readSecretsTestFile(t, envPath)
+	if !strings.Contains(env, wantLine) || !strings.Contains(env, `API_KEY="v1"`) {
+		t.Fatalf("after set, env file = %q; want the DOPPLER_TOKEN kept and API_KEY added", env)
+	}
+
+	sbx.ch.handleSecrets(map[string]any{"action": "unset", "appName": testApp, "key": "API_KEY"})
+
+	env = readSecretsTestFile(t, envPath)
+	if env != wantLine+"\n" {
+		t.Fatalf("after unset, env file = %q; want only the DOPPLER_TOKEN", env)
+	}
+}
+
+func TestRenderedEnvValue(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "r.env")
+
+	if got := renderedEnvValue(path, "DOPPLER_TOKEN"); got != "" {
+		t.Fatalf("missing file: got %q", got)
+	}
+
+	tricky := "a\\b\"c\nd\re"
+	content := formatEnvFile(map[string]string{"A": "1", "DOPPLER_TOKEN": tricky}) + "garbage\nUNQUOTED=x\n"
+
+	err := os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := renderedEnvValue(path, "DOPPLER_TOKEN"); got != tricky {
+		t.Fatalf("got %q, want %q", got, tricky)
+	}
+
+	if got := renderedEnvValue(path, "UNQUOTED"); got != "x" {
+		t.Fatalf("unquoted: got %q", got)
+	}
+
+	if got := renderedEnvValue(path, "NOPE"); got != "" {
+		t.Fatalf("absent key: got %q", got)
+	}
+}

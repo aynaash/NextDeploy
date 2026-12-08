@@ -69,7 +69,81 @@ serverless:
           binding: UPLOADS
 ```
 
-Any runtime secrets injected by `doppler run --` (such as `STRIPE_SECRET_KEY` and `AUTH_SECRET`) are added to the Worker upload as `secret_text` bindings and copied onto `process.env`. You don't need to repeat them in `nextdeploy.yml`.
+Any runtime secrets injected by `doppler run --` (such as `STRIPE_SECRET_KEY` and `AUTH_SECRET`) are added to the Worker upload as `secret_text` bindings and copied onto `process.env`. You don't need to repeat them in `nextdeploy.yml`. Deploy credentials are the exception, see below.
+
+---
+
+## What gets pushed
+
+Under `doppler run --`, NextDeploy asks the Doppler CLI which keys the active config holds (`doppler secrets --json`) and reads only those names from the environment. Your shell's own variables never leave your machine.
+
+Most people keep their deploy credentials in the same Doppler config as their app secrets. The app never needs `CLOUDFLARE_API_TOKEN` at runtime, and shipping it as a Worker secret means anyone who gets code execution in your app gets your Cloudflare account too. So NextDeploy drops these keys by default, on every target (Cloudflare `secret_text`, AWS Secrets Manager, and `nextdeploy secrets sync` to a VPS):
+
+| Group | Keys |
+| :--- | :--- |
+| Cloudflare | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_EMAIL`, `CLOUDFLARE_ACCOUNT_ID`, `CF_API_TOKEN` |
+| R2 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PARENT_ACCESS_KEY_ID` |
+| AWS | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE` |
+| Git, registries, platforms | `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `VERCEL_TOKEN` |
+| VPS and SSH | `VPS_HOST`, `VPS_HOST_*`, `VPS_USER`, `VPS_USERNAME`, `VPS_KEY_PATH`, `VPS_SSH_KEY_PATH`, `SSH_PRIVATE_KEY`, `SSH_KEY`, `SSH_KEY_PASSPHRASE` |
+| NextDeploy | `NEXTDEPLOY_*` |
+| Doppler | `DOPPLER_*` (always dropped, even if you include it) |
+| Build-time public | `NEXT_PUBLIC_*` |
+
+`NEXT_PUBLIC_*` values are inlined into the bundle by `next build`. The filter only decides what becomes a runtime secret; it never touches the environment, so `next build` still sees every `NEXT_PUBLIC_*` key.
+
+Every ship prints one line with the key names it pushed, and a warning for each key it dropped and why (default deploy-credential exclude, your `exclude`, or not in your `include`). Values are never printed.
+
+```
+Doppler keys pushed to the runtime (3): AUTH_SECRET, DATABASE_URL, STRIPE_SECRET_KEY
+Doppler key CLOUDFLARE_API_TOKEN not pushed: default deploy-credential exclude (name it exactly in secrets.doppler.include to push it)
+```
+
+### Include and exclude
+
+You can narrow the set yourself with `secrets.doppler.include` and `secrets.doppler.exclude`. Both take globs. Matching is case-sensitive and `*` is the only wildcard.
+
+```yaml
+version: "1.0"
+target_type: serverless
+
+app:
+  name: saas-web
+  domain: app.example.com
+
+serverless:
+  provider: cloudflare
+
+secrets:
+  doppler:
+    # Only these keys are candidates. Leave include out to push everything
+    # Doppler lists (minus the defaults above).
+    include:
+      - "STRIPE_*"
+      - DATABASE_URL
+      - AUTH_SECRET
+      - GITHUB_TOKEN   # exact name: opts this deploy credential back in
+    # Never pushed, even if include matches.
+    exclude:
+      - "STRIPE_TEST_*"
+```
+
+The rules, in order:
+
+1. `DOPPLER_*` is always dropped.
+2. If `include` is set, a key that matches none of its globs is dropped.
+3. A key that matches `exclude` is dropped. `exclude` beats `include`.
+4. A key in the default list above is dropped, unless you wrote its exact name in `include`. A glob like `"*"` or `"GITHUB_*"` does not opt a default-excluded key back in; you have to name it, so pushing a credential is always a deliberate choice.
+
+### Migrating
+
+Deploy credentials are no longer pushed. If your app reads one of the keys above at runtime (for example it calls the GitHub API with `GITHUB_TOKEN`), add that exact name to `secrets.doppler.include`. If you don't use `include` yet, remember that setting it makes it an allowlist, so list your other keys too (`"*"` plus the exact credential name works).
+
+On Cloudflare and AWS, the next ship replaces the whole secret set, so a credential that is no longer pushed disappears from the Worker and from the Secrets Manager secret (AWS keeps the previous version for a while). On a VPS, `nextdeploy secrets sync` only sets keys, so remove an old one with `nextdeploy secrets unset KEY`. Either way, rotate any deploy credential that was shipped to a runtime before this change.
+
+### VPS
+
+On a VPS, Doppler keys reach the server through `nextdeploy secrets sync`, which applies the same filter. If the daemon was given a Doppler service token at ship time, the app runs under `doppler run` on the server and reads Doppler directly; that token is kept in the release's env file when you `nextdeploy secrets set` or `unset` another key.
 
 ---
 

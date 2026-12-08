@@ -1253,7 +1253,7 @@ func (a *releaseActivation) startCandidate() error {
 	// Persisted secrets: render the store into this release's EnvironmentFile
 	// before the unit exists. Fail hard — starting a release without its known
 	// secrets is exactly the failure mode this prevents.
-	overrides := map[string]string{"DOPPLER_TOKEN": ctx.DopplerToken}
+	overrides := map[string]string{dopplerTokenEnv: ctx.DopplerToken}
 
 	err := handler.renderEnvFile(ctx.AppName, ctx.ReleaseDir, overrides)
 	if err != nil {

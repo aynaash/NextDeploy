@@ -35,6 +35,9 @@ const (
 	defaultSecretsDir = "/opt/nextdeploy/secrets" // #nosec G101 -- a directory path, not a credential.
 	// envFileOwner is the service account that runs apps and owns releases.
 	envFileOwner = "nextdeploy"
+	// dopplerTokenEnv carries the ship-time Doppler service token to the
+	// app's `doppler run` wrapper through the rendered env file.
+	dopplerTokenEnv = "DOPPLER_TOKEN"
 )
 
 // Secrets actions accepted by handleSecrets; the names are the wire values.
@@ -212,7 +215,14 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 		releaseDir = currentLink
 	}
 
-	err = ch.renderEnvFile(appName, releaseDir, nil)
+	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
+
+	// The ship-time DOPPLER_TOKEN is not in the store: activation adds it as
+	// an extra. Carry it over from the current file, or the restart below
+	// runs `doppler run` without a token and the app loses its secrets.
+	extra := map[string]string{dopplerTokenEnv: renderedEnvValue(envPath, dopplerTokenEnv)}
+
+	err = ch.renderEnvFile(appName, releaseDir, extra)
 	if err != nil {
 		return err
 	}
@@ -222,8 +232,6 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 	if err != nil {
 		return fmt.Errorf("no active service for %s: %w", appName, err)
 	}
-
-	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
 
 	// A unit written by an older daemon still reads the env file from the
 	// release dir; point it at the secret store before restarting.
@@ -410,6 +418,64 @@ func formatEnvFile(secrets map[string]string) string {
 
 	for _, key := range slices.Sorted(maps.Keys(secrets)) {
 		fmt.Fprintf(&builder, "%s=%s\n", key, quoteEnvValue(secrets[key]))
+	}
+
+	return builder.String()
+}
+
+// renderedEnvValue reads key from an env file written by formatEnvFile and
+// returns its unquoted value, or "" when the file or key is absent. It
+// reverses quoteEnvValue; an unquoted value is returned as is.
+func renderedEnvValue(path, key string) string {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return ""
+	}
+
+	for line := range strings.SplitSeq(string(data), "\n") {
+		name, value, found := strings.Cut(line, "=")
+		if !found || name != key {
+			continue
+		}
+
+		if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+			return unquoteEnvValue(value[1 : len(value)-1])
+		}
+
+		return value
+	}
+
+	return ""
+}
+
+// unquoteEnvValue undoes quoteEnvValue's escapes on a value without its
+// surrounding quotes.
+func unquoteEnvValue(quoted string) string {
+	var builder strings.Builder
+
+	escaped := false
+
+	for _, char := range quoted {
+		if !escaped {
+			if char == '\\' {
+				escaped = true
+			} else {
+				builder.WriteRune(char)
+			}
+
+			continue
+		}
+
+		escaped = false
+
+		switch char {
+		case 'n':
+			builder.WriteByte('\n')
+		case 'r':
+			builder.WriteByte('\r')
+		default:
+			builder.WriteRune(char)
+		}
 	}
 
 	return builder.String()
