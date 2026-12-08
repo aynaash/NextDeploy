@@ -65,19 +65,68 @@ function unwrapCjs(mod) {
  */
 const g = globalThis;
 
-const osStub = {
+const stubCpu = { model: "workerd", speed: 1000, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } };
+
+/**
+ * node:os for code that requires it at run time. Every member Node documents
+ * is present (Next 16.5 sizes its worker pool from os.availableParallelism()
+ * when it loads its config); a member Node adds later is a function that
+ * throws an error naming it, never a value that fails as "Cannot convert
+ * object to primitive value". Keep in step with nodeOSStubJS in
+ * cli/internal/serverless/cloudflare/adapter/shims.go.
+ *
+ * @type {Record<string, unknown>}
+ */
+const osMembers = {
   EOL: "\n",
-  platform: () => "linux",
+  devNull: "/dev/null",
+  constants: {
+    signals: {},
+    errno: {},
+    priority: {
+      PRIORITY_LOW: 19,
+      PRIORITY_BELOW_NORMAL: 10,
+      PRIORITY_NORMAL: 0,
+      PRIORITY_ABOVE_NORMAL: -7,
+      PRIORITY_HIGH: -14,
+      PRIORITY_HIGHEST: -20,
+    },
+    dlopen: {},
+  },
+  availableParallelism: () => 1,
   arch: () => "x64",
-  tmpdir: () => "/tmp",
+  cpus: () => [stubCpu],
+  endianness: () => "LE",
+  freemem: () => 67108864,
+  getPriority: () => 0,
   homedir: () => "/",
   hostname: () => "cloudflare-worker",
-  cpus: () => [{ model: "workerd", speed: 1000 }],
-  totalmem: () => 134217728,
-  freemem: () => 67108864,
+  loadavg: () => [0, 0, 0],
+  machine: () => "x86_64",
   networkInterfaces: () => ({}),
-  constants: {},
+  platform: () => "linux",
+  release: () => "",
+  setPriority: () => undefined,
+  tmpdir: () => "/tmp",
+  totalmem: () => 134217728,
+  type: () => "Linux",
+  uptime: () => 0,
+  userInfo: () => ({ uid: -1, gid: -1, username: "worker", homedir: "/", shell: null }),
+  version: () => "",
 };
+
+/** @type {Record<string, unknown>} */
+const osStub = new Proxy(osMembers, {
+  get(target, prop) {
+    if (typeof prop === "symbol" || prop === "then" || Object.hasOwn(target, prop)) {
+      return /** @type {unknown} */ (Reflect.get(target, prop));
+    }
+    if (prop === "default") return osStub;
+    return () => {
+      throw new Error(`os.${prop}() is not available in Cloudflare Workers (NextDeploy stubs node:os)`);
+    };
+  },
+});
 
 /**
  * Resolve a Node built-in module specifier (with or without `node:` prefix).

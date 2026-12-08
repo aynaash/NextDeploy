@@ -161,6 +161,7 @@ func TestEnsureNoSymlinkBelow(t *testing.T) {
 		{name: "missing tail", path: filepath.Join(root, "a", "new", "deeper"), want: nil},
 		{name: "through a symlink", path: filepath.Join(root, "link", "b"), want: errThroughSymlink},
 		{name: "the symlink itself", path: filepath.Join(root, "link"), want: errThroughSymlink},
+		{name: "above root is never inspected", path: filepath.Dir(root), want: errEntryEscapes},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -170,5 +171,55 @@ func TestEnsureNoSymlinkBelow(t *testing.T) {
 				t.Errorf("ensureNoSymlinkBelow(%s) = %v, want %v", testCase.path, got, testCase.want)
 			}
 		})
+	}
+}
+
+// Smoke repro (macOS, where /tmp is a symlink to /private/tmp): `ship`
+// extracts the standalone tarball, made by `tar -C dir .`, into
+// $TMPDIR/nextdeploy-cf-standalone-*. Its first entry is "./", which targets
+// the destination itself; checking that entry's parent Lstat'ed the
+// directory above the destination and failed with "archive entry path goes
+// through a symlink: /tmp", after the R2 bucket was created and the assets
+// uploaded.
+func TestExtractTarGz_DestinationUnderASymlinkedParent(t *testing.T) {
+	t.Parallel()
+
+	realParent := t.TempDir()
+	linkParent := filepath.Join(t.TempDir(), "tmp")
+
+	err := os.Symlink(realParent, linkParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archive := filepath.Join(t.TempDir(), "app.tar.gz")
+	writeTarGz(t, archive, []tar.Header{
+		{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "./server.js", Typeflag: tar.TypeReg, Mode: 0o644, Size: 2},
+		{Name: "./.next/", Typeflag: tar.TypeDir, Mode: 0o755},
+	}, map[string]string{"./server.js": "ok"})
+
+	dest := filepath.Join(linkParent, "nextdeploy-cf-standalone-1")
+
+	err = ExtractTarGz(archive, dest)
+	if err != nil {
+		t.Fatalf("extract under a symlinked parent: %v", err)
+	}
+
+	if got := readTestFile(t, filepath.Join(realParent, "nextdeploy-cf-standalone-1", "server.js")); got != "ok" {
+		t.Errorf("server.js = %q", got)
+	}
+
+	// A symlink below the destination is still refused.
+	evil := filepath.Join(t.TempDir(), "evil.tar.gz")
+	writeTarGz(t, evil, []tar.Header{
+		{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "./a", Typeflag: tar.TypeSymlink, Linkname: "."},
+		{Name: "./a/x.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1},
+	}, map[string]string{"./a/x.txt": "x"})
+
+	err = ExtractTarGz(evil, filepath.Join(linkParent, "evil"))
+	if !errors.Is(err, errThroughSymlink) {
+		t.Errorf("an entry through an in-archive symlink must still be refused, got %v", err)
 	}
 }

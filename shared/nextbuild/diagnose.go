@@ -45,6 +45,7 @@ const (
 	prerenderLookahead = 4  // lines after "Error occurred prerendering" for "Error: ...".
 	swcFrameLookahead  = 12 // lines after a webpack file line for an SWC frame.
 	fallbackLookahead  = 3  // lines after "Failed to compile." for a message.
+	fallbackDetailMax  = 12 // lines kept after a fallback header ending in ":".
 	locLineDocsSpan    = 25 // lines after a Turbopack location for a docs link.
 	fileLineDocsSpan   = 15 // lines after a webpack file line for a docs link.
 )
@@ -470,13 +471,40 @@ func fallbackMessage(lines []string) string {
 		if t == "> Build error occurred" || t == "Failed to compile." {
 			for j := i + 1; j < len(lines) && j <= i+fallbackLookahead; j++ {
 				if msg := strings.TrimSpace(lines[j]); msg != "" {
-					return strings.TrimPrefix(msg, "Error: ")
+					msg = strings.TrimPrefix(msg, "Error: ")
+
+					return msg + fallbackDetail(msg, lines[j+1:])
 				}
 			}
 		}
 	}
 
 	return ""
+}
+
+// fallbackDetail returns the lines Next prints under a header that ends in
+// ":" ("Turbopack build failed with 1 error:"), newline-prefixed, up to the
+// stack trace or fallbackDetailMax lines. Without them the report is just the
+// header. Other messages get "".
+func fallbackDetail(header string, rest []string) string {
+	if !strings.HasSuffix(header, ":") {
+		return ""
+	}
+
+	var detail strings.Builder
+
+	for idx, line := range rest {
+		trimmed := strings.TrimSpace(line)
+		if idx >= fallbackDetailMax || strings.HasPrefix(trimmed, "at ") {
+			break
+		}
+
+		if trimmed != "" && detail.Len()+len(header) < maxMessageLen {
+			detail.WriteString("\n" + trimmed)
+		}
+	}
+
+	return detail.String()
 }
 
 // classify refines the kind and adds a fix hint based on the message. The

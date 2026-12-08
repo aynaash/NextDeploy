@@ -94,6 +94,11 @@ func ensureNoSymlinkBelow(root, path string) error {
 		return nil
 	}
 
+	// Never inspect anything above root: what is there is not the archive's.
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%w: %s", errEntryEscapes, path)
+	}
+
 	current := root
 
 	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
@@ -138,6 +143,14 @@ func ExtractTarGz(src, dest string) error {
 	err = os.MkdirAll(destAbs, archiveDirPerm)
 	if err != nil {
 		return fmt.Errorf("mkdir %s: %w", destAbs, err)
+	}
+
+	// The symlink checks below judge paths under the destination; links in
+	// the destination's own path (macOS's /tmp -> /private/tmp, a symlinked
+	// TMPDIR) are the caller's choice, so resolve them once here.
+	destAbs, err = filepath.EvalSymlinks(destAbs)
+	if err != nil {
+		return fmt.Errorf("resolve dest %s: %w", dest, err)
 	}
 
 	// #nosec G304 — src is validated by the caller (must be within uploadsDir).
@@ -197,7 +210,14 @@ func tarEntryTarget(hdr *tar.Header, destAbs string) (target string, skip bool, 
 		return "", false, fmt.Errorf("%w: %q", errEntryEscapes, hdr.Name)
 	}
 
-	err = ensureNoSymlinkBelow(destAbs, filepath.Dir(target))
+	// The directory the entry is written in. The root entry ("./" from
+	// `tar -C dir .`) is the destination itself: nothing above it is checked.
+	parent := filepath.Dir(target)
+	if target == destAbs {
+		parent = destAbs
+	}
+
+	err = ensureNoSymlinkBelow(destAbs, parent)
 	if err != nil {
 		return "", false, fmt.Errorf("entry %q: %w", hdr.Name, err)
 	}

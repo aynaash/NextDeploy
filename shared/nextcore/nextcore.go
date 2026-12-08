@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -599,18 +600,35 @@ func ConfigFingerprint(cfg *config.NextDeployConfig) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// readBuildLock reads .nextdeploy/build.lock. A missing lock is the normal
+// first-build state (or .nextdeploy was cleaned), so it is logged at debug.
+func readBuildLock() ([]byte, error) {
+	lockPath := filepath.Join(".nextdeploy", "build.lock")
+	// #nosec G304
+	data, err := os.ReadFile(lockPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		NextCoreLogger.Debug("No build lock yet (%s); a fresh build is needed", lockPath)
+
+		return nil, fmt.Errorf("failed to read build lock: %w", err)
+	}
+
+	if err != nil {
+		NextCoreLogger.Error("Failed to read build lock file: %v", err)
+
+		return nil, fmt.Errorf("failed to read build lock: %w", err)
+	}
+
+	return data, nil
+}
+
 // ValidateBuildState reports whether the previous build can be reused. A nil
 // error means "safe to skip". cfg may be nil, which forces a rebuild — the
 // caller couldn't prove the config is unchanged, and skipping on an unproven
 // key is the bug this guards against.
 func ValidateBuildState(cfg *config.NextDeployConfig) error {
-	lockPath := filepath.Join(".nextdeploy", "build.lock")
-	// #nosec G304
-	data, err := os.ReadFile(lockPath)
+	data, err := readBuildLock()
 	if err != nil {
-		NextCoreLogger.Error("Failed to read build lock file: %v", err)
-
-		return fmt.Errorf("failed to read build lock: %w", err)
+		return err
 	}
 
 	var lock BuildLock
@@ -630,7 +648,9 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 	}
 
 	if currentCommit != lock.GitCommit {
-		NextCoreLogger.Error("Git commit mismatch: expected %s, got %s", lock.GitCommit, currentCommit)
+		// A new commit since the last build is the ordinary reason to rebuild.
+		NextCoreLogger.Info("Code changed since the last build (commit %s, last built %s); rebuilding",
+			currentCommit, lock.GitCommit)
 
 		return fmt.Errorf("%w: expected %s, got %s", errBuildLockCommitMismatch, lock.GitCommit, currentCommit)
 	}

@@ -426,7 +426,9 @@ func runSmokeVerify(
 
 	_, err := SmokeVerify(ctx, log, cfg, meta, smokeOpts)
 	if err != nil {
-		if smokeOpts.FailOnError {
+		// 5xx fails the deploy even without --verify: the new version is
+		// live and broken, so "Application is live" and exit 0 would lie.
+		if smokeFailsDeploy(err, smokeOpts.FailOnError) {
 			return "", fmt.Errorf("post-deploy smoke verify failed: %w", err)
 		}
 

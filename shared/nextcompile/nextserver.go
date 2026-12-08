@@ -513,7 +513,9 @@ async function createNextServer() {
     hostname: "localhost",
     dev: false,
     minimalMode: false,
-    quiet: true,
+    // Not quiet: quiet makes NextNodeServer.logError a no-op, so an error
+    // Next turns into its plain-text 500 left nothing in the Worker's logs.
+    quiet: false,
   });
   return { getRequestHandler: () => requestHandler };
 }

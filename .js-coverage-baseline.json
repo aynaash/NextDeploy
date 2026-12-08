@@ -1,6 +1,6 @@
 {
   "total": {
-    "lines": 99.16,
+    "lines": 99.17,
     "branches": 94.86
   },
   "files": {
@@ -69,20 +69,28 @@
       "branches": 100
     },
     "shared/nextcompile/runtime_src/nextserver/builtin_registry.mjs": {
-      "lines": 99.43,
-      "branches": 95.92
+      "lines": 99.56,
+      "branches": 96.49
     },
     "shared/nextcompile/runtime_src/nextserver/cf_cache_handler.mjs": {
       "lines": 98.11,
       "branches": 90.22
     },
+    "shared/nextcompile/runtime_src/nextserver/edge_sandbox.mjs": {
+      "lines": 98.94,
+      "branches": 95.83
+    },
     "shared/nextcompile/runtime_src/nextserver/http_bridge.mjs": {
       "lines": 95.95,
-      "branches": 83.95
+      "branches": 84.12
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 97.6,
+      "lines": 97.62,
       "branches": 92.37
+    },
+    "shared/nextcompile/runtime_src/nextserver/serve_static.mjs": {
+      "lines": 99.35,
+      "branches": 91.92
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_promises_shim.mjs": {
       "lines": 100,
@@ -90,7 +98,7 @@
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_shim.mjs": {
       "lines": 99.36,
-      "branches": 93.9
+      "branches": 93.92
     },
     "shared/nextcompile/runtime_src/route_match.mjs": {
       "lines": 100,

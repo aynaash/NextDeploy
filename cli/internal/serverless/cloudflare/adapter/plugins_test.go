@@ -490,7 +490,8 @@ func TestNextServerModuleShimRouterLayer(t *testing.T) {
 
 // TestRouterLayerShimsRunInNode executes the serve-static and next.config.ts
 // require-hook shims: the mime helpers answer from their table, serveStatic
-// rejects with ENOENT so router-server falls through, and the require hook
+// rejects with ENOENT without the driver and otherwise delegates to
+// the runtime's serveStatic, and the require hook
 // loads without touching require.extensions.
 func TestRouterLayerShimsRunInNode(t *testing.T) {
 	t.Parallel()
@@ -514,8 +515,13 @@ if (s.getContentType("nope") !== null) fail("unknown type");
 if (s.getExtension("image/jpeg") !== "jpeg") fail("jpeg");
 if (s.getExtension("text/html; charset=utf-8") !== "html") fail("html");
 try { h.registerHook(); fail("registerHook must throw"); } catch (e) { if (!/next.config.ts/.test(e.message)) fail(e.message); }
-s.serveStatic().then(() => fail("serveStatic must reject"), (e) => {
+s.serveStatic().then(() => fail("serveStatic must reject"), async (e) => {
   if (e.code !== "ENOENT") fail("code " + e.code);
+  // With the driver installed, serveStatic hands the request to the runtime's
+  // send-compatible implementation, with the shim's Content-Type table.
+  globalThis.__nextdeployServeStatic = (req, res, p, o, ct) => Promise.resolve([req, res, p, o.root, ct("txt")]);
+  const got = await s.serveStatic("req", "res", "/robots.txt", { root: "/public" });
+  if (got.join("|") !== "req|res|/robots.txt|/public|text/plain") fail("delegation " + got.join("|"));
   console.log("OK");
 });
 `

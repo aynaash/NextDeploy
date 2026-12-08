@@ -31,6 +31,7 @@ type compileAnalysis struct {
 	hints          []BindingHint
 	kept           []ModuleRef
 	elided         int
+	middleware     MiddlewareBuild
 }
 
 // compileArtifacts collects every path the emit phases (6-13) wrote, plus
@@ -77,6 +78,11 @@ func Compile(ctx context.Context, request *CompileOpts) (*CompiledBundle, error)
 		return nil, err
 	}
 
+	analysis.middleware, err = detectLoadableMiddleware(&opts, resolvedEngine, distDir)
+	if err != nil {
+		return nil, err
+	}
+
 	engineWarnings, err := engineAdvisories(resolvedEngine, analysis.nextVer, installedNextDir(opts.StandaloneDir))
 	if err != nil {
 		return nil, err
@@ -112,6 +118,60 @@ func Compile(ctx context.Context, request *CompileOpts) (*CompiledBundle, error)
 	}
 
 	return bundle, nil
+}
+
+// detectLoadableMiddleware reads the middleware / proxy the build compiled
+// from Next's manifests and, for the nextserver engine, fails the build when
+// the Worker could not run it: deploying would leave every path it matches
+// without its auth checks, rewrites and headers. The legacy engine refuses
+// Edge middleware in the adapter (legacyEdgeMiddlewareError) and runs a Node
+// one from the scanned server/middleware.js.
+func detectLoadableMiddleware(opts *CompileOpts, engine Engine, distDir string) (MiddlewareBuild, error) {
+	build, err := DetectMiddlewareBuild(opts.StandaloneDir, distDir)
+	if err != nil {
+		return noMiddlewareBuild(), err
+	}
+
+	if !build.Present() {
+		if source := sourceInterceptorPath(&opts.Payload); source != "" && engine == EngineNextServer {
+			return noMiddlewareBuild(), fmt.Errorf("%w: %s exists, but Next's build manifests "+
+				"(server/%s, server/%s) list no middleware or proxy, so the Worker would never run it. "+
+				"Rebuild with `next build`; if it persists, report it to NextDeploy with your Next.js version",
+				ErrMiddlewareNotLoadable, source, edgeMiddlewareManifestName, functionsConfigManifestName)
+		}
+
+		return build, nil
+	}
+
+	if engine == EngineNextServer {
+		err = build.VerifyLoadable(opts.StandaloneDir, distDir)
+		if err != nil {
+			return noMiddlewareBuild(), err
+		}
+	}
+
+	opts.Log.Info("nextcompile: %s-runtime middleware detected (%d file(s) from Next's manifest)",
+		build.Runtime, len(build.Files))
+
+	return build, nil
+}
+
+// sourceInterceptorPath is the app's middleware.ts / proxy.ts source the
+// project scan found, or "" when it has neither.
+func sourceInterceptorPath(payload *Payload) string {
+	for _, cfg := range []*MiddlewareConfig{payload.Middleware, payload.Proxy} {
+		if cfg == nil {
+			continue
+		}
+
+		if cfg.Path != "" {
+			return cfg.Path
+		}
+
+		return "middleware.ts / proxy.ts"
+	}
+
+	return ""
 }
 
 // engineAdvisories applies the tiered advisory gate to the Next release:
@@ -195,6 +255,7 @@ func analyzeStandalone(ctx context.Context, opts *CompileOpts) (*compileAnalysis
 		hints:          hints,
 		kept:           kept,
 		elided:         elided,
+		middleware:     noMiddlewareBuild(),
 	}, nil
 }
 
@@ -272,6 +333,7 @@ func emitManifestAndDispatch(
 ) error {
 	// Phase 7 — build + emit manifest.json.
 	artifacts.manifest = BuildManifest(&opts.Payload, analysis.nextVer, analysis.reactVer, analysis.kept, time.Now())
+	applyMiddlewareFeatures(&artifacts.manifest.Features, &analysis.middleware, &opts.Payload)
 	// Next's resolved images config is exact for the installed version; the
 	// evaluated next.config (payload) is a best effort that can fail or miss
 	// version defaults, so it only stands when the build has none.

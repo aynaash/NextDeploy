@@ -35,6 +35,8 @@ import { invokeNodeHandler } from "./http_bridge.mjs";
 import { CloudflareCacheHandler, markPageRevalidated, prerenderRevalidated } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
+import { serveStatic } from "./serve_static.mjs";
+import { runEdgeFunction } from "./edge_sandbox.mjs";
 
 /** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
 /** @typedef {import("./vfs_fs_shim.mjs").VirtualFS} VirtualFS */
@@ -99,6 +101,8 @@ import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
  *   __nextdeployAssetVersion?: string | undefined,
  *   __nextdeployCacheVersion?: string | undefined,
  *   __nextdeployCacheHandler?: typeof CloudflareCacheHandler | undefined,
+ *   __nextdeployServeStatic?: typeof serveStatic | undefined,
+ *   __nextdeployEdgeSandbox?: typeof runEdgeFunction | undefined,
  *   __nextdeployEnv?: Record<string, unknown> | undefined,
  *   __nextdeployWorkerCtxALS?: AsyncLocalStorage<WorkerContext | null> | undefined,
  * }}
@@ -383,6 +387,12 @@ export function installNextServerGlobals({ vfs, loadServerModule, assetVersion, 
   // Empty: the cache handler falls back to assetVersion.
   g.__nextdeployCacheVersion = cacheVersion ?? "";
   g.__nextdeployCacheHandler = CloudflareCacheHandler;
+  // The bundle's next/dist/server/serve-static.js shim calls this: router-server
+  // answers public/ files with it, reading their bytes through the VFS.
+  g.__nextdeployServeStatic = serveStatic;
+  // The bundle's next/dist/server/web/sandbox shim calls this: NextNodeServer
+  // runs Edge-runtime middleware (and edge routes) through it.
+  g.__nextdeployEdgeSandbox = runEdgeFunction;
   installRevalidateHook();
   // IncrementalCache (ISR, fetch cache) reads `FetchCache` from
   // Symbol.for("@next/cache-handlers") when no cacheHandler is configured, so

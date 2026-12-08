@@ -218,3 +218,40 @@ func writeAll(t *testing.T, buf *TailBuffer, s string) {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
 }
+
+// Smoke repro: a Turbopack failure whose detail no parser knows was reported
+// as just "Turbopack build failed with 1 error:", hiding what Next said.
+// The fallback now carries the lines that follow a header ending in ":".
+func TestDiagnoseFallbackKeepsTheTurbopackDetail(t *testing.T) {
+	t.Parallel()
+
+	output := "   Creating an optimized production build ...\n\n" +
+		"> Build error occurred\n" +
+		"Error: Turbopack build failed with 1 error:\n" +
+		"[next]/internal/font/google/inter_5972bc34.module.css\n" +
+		"next/font: error:\n" +
+		"Failed to fetch `Inter` from Google Fonts.\n" +
+		"\n" +
+		"    at <unknown> (./.next/server/chunks/ssr/a.js:1:1)\n"
+
+	diags := Diagnose(output, fixtureProject)
+	if len(diags) != 1 {
+		t.Fatalf("want one fallback diagnostic, got %+v", diags)
+	}
+
+	msg := diags[0].Message
+	for _, want := range []string{"Turbopack build failed with 1 error:", "inter_5972bc34.module.css", "Failed to fetch `Inter`"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("fallback message %q is missing %q", msg, want)
+		}
+	}
+
+	if strings.Contains(msg, "    at ") {
+		t.Errorf("the stack is not part of the message: %q", msg)
+	}
+
+	long := "> Build error occurred\nError: Turbopack build failed with 1 error:\n" + strings.Repeat("x", 2*maxMessageLen) + "\n"
+	if got := Diagnose(long, fixtureProject)[0].Message; len(got) > maxMessageLen+len("…") {
+		t.Errorf("fallback message is not bounded: %d bytes", len(got))
+	}
+}
