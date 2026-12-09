@@ -547,7 +547,10 @@ export default function RoutesMatrixClient() {
                   className="flex-1 px-3 py-2 rounded-lg bg-surface-950 border border-surface-800 text-white focus:outline-none focus:border-brand-500"
                 />
                 <Link
-                  href={`/routes/ssr?${ssrQuery}`}
+                  href={{
+                    pathname: "/routes/ssr",
+                    query: Object.fromEntries(new URLSearchParams(ssrQuery)),
+                  }}
                   className="px-3 py-2 rounded-lg bg-brand-500 hover:bg-brand-400 text-surface-950 font-semibold shrink-0"
                 >
                   Visit

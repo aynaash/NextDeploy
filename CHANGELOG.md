@@ -3,9 +3,21 @@
 ## [2.1.0](https://github.com/aynaash/NextDeploy/compare/v2.0.2...v2.1.0) (2026-12-08)
 
 
+### Features
+
+* **secrets:** keep deploy credentials out of the runtime by default; `secrets.doppler.include` / `exclude` choose which Doppler keys are pushed ([#98](https://github.com/aynaash/NextDeploy/issues/98)) ([fd52b89](https://github.com/aynaash/NextDeploy/commit/fd52b89))
+
 ### Bug Fixes
 
+* harden the Cloudflare runtime and the VPS and AWS deploy targets: auth bypasses in the Worker guard, Turbopack middleware that never ran, public files and the Pages Router runtime on Workers, root escalation through symlinks on VPS, a CVE gate for VPS and AWS, scoped AWS IAM and a protected Lambda origin ([#98](https://github.com/aynaash/NextDeploy/issues/98)) ([fd52b89](https://github.com/aynaash/NextDeploy/commit/fd52b89))
 * harden VPS Doppler upgrade, multi-app Caddy proxy scope, AWS imgopt SVG headers, and IAM secret ARN ([#104](https://github.com/aynaash/NextDeploy/issues/104)) ([37b5445](https://github.com/aynaash/NextDeploy/commit/37b5445d2d8f59350e1a37c01c1387e04f47112e))
+
+### Behaviour changes in #98
+
+* Next.js releases with a published remote code execution advisory (16.0.x among them) are refused on every target; upgrade to 16.4.1 or later.
+* VPS: sites behind Cloudflare need `app.behind_cloudflare: true`; HSTS `includeSubDomains` and `preload` are opt-in through `app.hsts`.
+* AWS: each app and environment gets its own IAM role, a private `-deploys-` bucket and its own revalidation queue; the old shared role and queue are left in place.
+* Doppler: deploy credentials and `NEXT_PUBLIC_*` are no longer pushed as runtime secrets; list a key by its exact name in `secrets.doppler.include` if the app reads it at runtime.
 
 ## [2.0.2](https://github.com/aynaash/NextDeploy/compare/v2.0.1...v2.0.2) (2026-12-07)
 
