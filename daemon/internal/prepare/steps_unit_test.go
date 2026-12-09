@@ -301,9 +301,21 @@ func TestFail2banJails(t *testing.T) {
 		t.Error("every jail file in place should be satisfied")
 	}
 
-	host.files["/etc/fail2ban/filter.d/caddy-auth.conf"] = []byte("old remote_ip filter")
-	if fail2banJailsInstalled(host) {
-		t.Error("a stale caddy-auth filter must be rewritten on re-run")
+	for _, file := range fail2banFiles() {
+		original := host.files[file.path]
+
+		host.files[file.path] = []byte("stale " + file.path)
+		if fail2banJailsInstalled(host) {
+			t.Errorf("a stale %s must be rewritten on re-run", file.path)
+		}
+
+		delete(host.files, file.path)
+
+		if fail2banJailsInstalled(host) {
+			t.Errorf("a missing %s must be written on re-run", file.path)
+		}
+
+		host.files[file.path] = original
 	}
 }
 

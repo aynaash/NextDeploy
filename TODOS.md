@@ -39,7 +39,6 @@ maintenance-only: webpack builds get an upgrade notice, not parity work.
 2. **On-demand revalidation doesn't clear pages.** `cf_cache_handler.mjs` `get()`
    ignores `x-next-cache-tags` (page entries) and `ctx.tags`/`softTags` (fetch
    entries), so `revalidatePath`/`revalidateTag` keep serving stale content.
-   The driver's `manifest.isr.pathTags` check reads a field that is never emitted.
 3. **`"use cache"` falls back to in-memory.** The handler is registered under
    `Default`/`Remote`; Next reads `DefaultCache`/`RemoteCache` and expects the V2
    handler interface.

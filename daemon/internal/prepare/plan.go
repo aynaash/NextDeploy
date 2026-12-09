@@ -603,12 +603,17 @@ func fail2banFiles() []fail2banFile {
 	}
 }
 
-// fail2banJailsInstalled compares content, not existence: hosts prepared
-// before the client_ip fix must get the corrected filter on re-run.
+// fail2banJailsInstalled compares content, not existence, for every file
+// prepare owns: a host prepared before any filter or jail changed must get the
+// new version on re-run (the client_ip fix was the first such change).
 func fail2banJailsInstalled(host Host) bool {
-	return fileHasContent(host, "/etc/fail2ban/filter.d/caddy-auth.conf", filterCaddyAuth) &&
-		host.Exists("/etc/fail2ban/jail.d/caddy.conf") &&
-		host.Exists("/etc/fail2ban/jail.d/caddy-waf.conf")
+	for _, file := range fail2banFiles() {
+		if !fileHasContent(host, file.path, file.content) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // installFail2banJails writes every filter and jail, then restarts fail2ban
