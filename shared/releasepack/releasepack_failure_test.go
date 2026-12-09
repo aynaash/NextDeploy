@@ -367,7 +367,7 @@ func TestDispatchJobsStopsWhenDone(t *testing.T) {
 		t.Parallel()
 
 		out := make(chan fileJob)
-		pending := make(chan struct{}) // nobody frees a slot
+		pending := make(chan struct{}) // Nobody frees a slot.
 		done := make(chan struct{})
 		close(done)
 
@@ -381,7 +381,7 @@ func TestDispatchJobsStopsWhenDone(t *testing.T) {
 	t.Run("waiting for a worker", func(t *testing.T) {
 		t.Parallel()
 
-		out := make(chan fileJob) // no worker reads it
+		out := make(chan fileJob) // No worker reads it.
 		pending := make(chan struct{}, 1)
 		done := make(chan struct{})
 		returned := make(chan struct{})
