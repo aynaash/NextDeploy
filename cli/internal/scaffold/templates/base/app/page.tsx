@@ -2,8 +2,19 @@
 
 import { useEffect, useState } from "react";
 
+type Health = { status: string; uptime: number; platform: string };
+
+const UNREACHABLE: Health = { status: "error", uptime: 0, platform: "unknown" };
+
+// res.json() is untyped: check the shape before trusting it.
+function isHealth(value: unknown): value is Health {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.status === "string" && typeof v.uptime === "number" && typeof v.platform === "string";
+}
+
 export default function Home() {
-  const [health, setHealth] = useState<{ status: string; uptime: number; platform: string } | null>(null);
+  const [health, setHealth] = useState<Health | null>(null);
   const [latency, setLatency] = useState<number | null>(null);
   const [testing, setTesting] = useState(false);
 
@@ -12,11 +23,11 @@ export default function Home() {
     const start = performance.now();
     try {
       const res = await fetch("/api/health");
-      const data = await res.json();
-      setHealth(data);
+      const data: unknown = await res.json();
+      setHealth(isHealth(data) ? data : UNREACHABLE);
       setLatency(Math.round(performance.now() - start));
     } catch {
-      setHealth({ status: "error", uptime: 0, platform: "unknown" });
+      setHealth(UNREACHABLE);
     } finally {
       setTesting(false);
     }
@@ -40,7 +51,7 @@ export default function Home() {
       </header>
 
       <section className="hero">
-        <div className="badge">Next.js 15 + React 19 Fullstack Starter</div>
+        <div className="badge">Next.js 16 + React 19 Fullstack Starter</div>
         <h1 className="title">__APP_NAME__</h1>
         <p className="subtitle">
           Production-ready fullstack application configured for{" "}

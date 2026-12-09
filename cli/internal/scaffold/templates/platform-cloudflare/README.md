@@ -8,11 +8,11 @@ A **production-ready** fullstack Next.js application for **Cloudflare Workers**,
 
 ## What's Included
 
-- **Next.js 15 + React 19** with App Router and Standalone output.
+- **Next.js 16 + React 19** with App Router and Standalone output.
 - **Modern Responsive UI**: Built-in CSS variables, glassmorphic dark theme, interactive health check.
 - **API Health Check**: [`app/api/health/route.ts`](app/api/health/route.ts) for runtime observability.
 - **Typed Cloudflare Bindings**: [`lib/env.ts`](lib/env.ts) typed `getEnv()` accessor for D1, R2, AI, KV, and secrets.
-- **Edge Middleware**: [`middleware.ts`](middleware.ts) (or `proxy.ts` on Next.js 16+) for custom routing and request shaping.
+- **Proxy**: [`proxy.ts`](proxy.ts) (`middleware.ts` before Next.js 16) for custom routing and request shaping.
 - **Edge Protection**: Pre-configured in `nextdeploy.yml` with session cookie HMAC validation and rate limiting.
 - **Automated CI/CD**: [`.github/workflows/nextdeploy.yml`](.github/workflows/nextdeploy.yml) deploys on push to `main`.
 

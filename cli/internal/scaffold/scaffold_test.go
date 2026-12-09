@@ -92,7 +92,7 @@ func TestScaffold_WritesDeploymentInfra(t *testing.T) {
 
 	// Deployment infra files (not app business logic).
 	for _, rel := range []string{
-		"nextdeploy.yml", "middleware.ts", "lib/env.ts",
+		"nextdeploy.yml", "proxy.ts", "lib/env.ts",
 		".github/workflows/nextdeploy.yml", "package.json", "README.md",
 		"next.config.mjs", "tsconfig.json",
 		"migrations/0001_example.sql",
@@ -737,5 +737,43 @@ func TestWriteProjectFile_ParentIsFile(t *testing.T) {
 	err := writeProjectFile(filepath.Join(dir, "blocker", "child.txt"), []byte("y"))
 	if err == nil || !strings.Contains(err.Error(), "create dir for") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFreshScaffoldFollowsTemplateNextVersion(t *testing.T) {
+	t.Parallel()
+
+	version := templateNextVersion()
+	if !usesProxyConvention(version) {
+		t.Fatalf("base template pins next %q; new projects should start on Next.js 16+", version)
+	}
+
+	dir := t.TempDir()
+	opts := Options{AppName: "shop", Platform: PlatformCloudflare, DBVariant: DBNone, Dir: dir}
+	mustScaffold(t, &opts)
+
+	body := read(t, filepath.Join(dir, "proxy.ts"))
+	if !strings.Contains(body, "export default function proxy(") {
+		t.Errorf("fresh scaffold should write a Next 16 proxy.ts:\n%s", body)
+	}
+
+	if exists(filepath.Join(dir, "middleware.ts")) {
+		t.Error("fresh scaffold should not also write middleware.ts")
+	}
+}
+
+func TestTargetNextVersion(t *testing.T) {
+	t.Parallel()
+
+	if got := targetNextVersion(&Options{NextVersion: "15.1.0"}); got != "15.1.0" {
+		t.Errorf("detected version must win, got %q", got)
+	}
+
+	if got := targetNextVersion(&Options{InfraOnly: true}); got != "" {
+		t.Errorf("an existing app of unknown version must stay unknown, got %q", got)
+	}
+
+	if got := targetNextVersion(&Options{}); got != templateNextVersion() {
+		t.Errorf("a new project must follow the template, got %q", got)
 	}
 }

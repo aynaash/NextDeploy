@@ -10,6 +10,7 @@ package scaffold
 
 import (
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -256,7 +257,7 @@ func newTreeCopier(opts *Options, layout platformLayout) *treeCopier {
 		platformName: layout.name,
 		platformSlug: layout.slug,
 		infraOnly:    opts.InfraOnly,
-		useProxy:     usesProxyConvention(opts.NextVersion),
+		useProxy:     usesProxyConvention(targetNextVersion(opts)),
 		useSrcDir:    opts.InfraOnly && hasSrcAppLayout(opts.Dir),
 	}
 }
@@ -398,12 +399,42 @@ func writeProjectFile(path string, data []byte) error {
 	return nil
 }
 
+// targetNextVersion is the Next.js version the scaffold writes for: the one
+// detected in the project, or, for a new project, the range the base
+// template's package.json installs.
+func targetNextVersion(opts *Options) string {
+	if opts.NextVersion != "" || opts.InfraOnly {
+		return opts.NextVersion
+	}
+
+	return templateNextVersion()
+}
+
+// templateNextVersion reads the next range from the base template's
+// package.json, or returns "" if it can't.
+func templateNextVersion() string {
+	data, err := tmplFS.ReadFile(tmplBase + "/package.json")
+	if err != nil {
+		return ""
+	}
+
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+
+	if json.Unmarshal(data, &pkg) != nil {
+		return ""
+	}
+
+	return pkg.Dependencies["next"]
+}
+
 // usesProxyConvention reports whether the target Next.js version uses proxy.ts
 // (Next.js 16+) instead of middleware.ts (Next.js 15 and earlier).
 func usesProxyConvention(nextVersion string) bool {
 	version := strings.TrimSpace(strings.ToLower(nextVersion))
 	if version == "" {
-		return false // default scaffold ships Next.js 15.
+		return false // unknown: middleware.ts, which Next.js 16 still accepts.
 	}
 
 	if version == "latest" || strings.HasPrefix(version, "canary") {
