@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
 )
@@ -749,7 +750,15 @@ func TestFreshScaffoldFollowsTemplateNextVersion(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	opts := Options{AppName: "shop", Platform: PlatformCloudflare, DBVariant: DBNone, Dir: dir}
+	opts := Options{
+		AppName:         "shop",
+		Platform:        PlatformCloudflare,
+		DBVariant:       DBNone,
+		EnableGoSidecar: false,
+		Dir:             dir,
+		InfraOnly:       false,
+		NextVersion:     "",
+	}
 	mustScaffold(t, &opts)
 
 	body := read(t, filepath.Join(dir, "proxy.ts"))
@@ -765,15 +774,49 @@ func TestFreshScaffoldFollowsTemplateNextVersion(t *testing.T) {
 func TestTargetNextVersion(t *testing.T) {
 	t.Parallel()
 
-	if got := targetNextVersion(&Options{NextVersion: "15.1.0"}); got != "15.1.0" {
+	opts := func(nextVersion string, infraOnly bool) *Options {
+		return &Options{
+			AppName:         "shop",
+			Platform:        PlatformCloudflare,
+			DBVariant:       DBNone,
+			EnableGoSidecar: false,
+			Dir:             ".",
+			InfraOnly:       infraOnly,
+			NextVersion:     nextVersion,
+		}
+	}
+
+	if got := targetNextVersion(opts("15.1.0", true)); got != "15.1.0" {
 		t.Errorf("detected version must win, got %q", got)
 	}
 
-	if got := targetNextVersion(&Options{InfraOnly: true}); got != "" {
+	if got := targetNextVersion(opts("", true)); got != "" {
 		t.Errorf("an existing app of unknown version must stay unknown, got %q", got)
 	}
 
-	if got := targetNextVersion(&Options{}); got != templateNextVersion() {
+	if got := targetNextVersion(opts("", false)); got != templateNextVersion() {
 		t.Errorf("a new project must follow the template, got %q", got)
+	}
+}
+
+func TestNextRangeIn(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{
+		"ok/package.json":     {Data: []byte(`{"dependencies":{"next":"^16.5.1"}}`)},
+		"bad/package.json":    {Data: []byte(`{not json`)},
+		"nonext/package.json": {Data: []byte(`{"dependencies":{"react":"^19"}}`)},
+	}
+
+	tests := map[string]string{
+		"ok/package.json":      "^16.5.1",
+		"bad/package.json":     "",
+		"nonext/package.json":  "",
+		"missing/package.json": "",
+	}
+	for path, want := range tests {
+		if got := nextRangeIn(fsys, path); got != want {
+			t.Errorf("nextRangeIn(%s) = %q, want %q", path, got, want)
+		}
 	}
 }

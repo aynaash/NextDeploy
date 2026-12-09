@@ -410,10 +410,16 @@ func targetNextVersion(opts *Options) string {
 	return templateNextVersion()
 }
 
-// templateNextVersion reads the next range from the base template's
-// package.json, or returns "" if it can't.
+// templateNextVersion is the next range the base template's package.json
+// installs.
 func templateNextVersion() string {
-	data, err := tmplFS.ReadFile(tmplBase + "/package.json")
+	return nextRangeIn(tmplFS, tmplBase+"/package.json")
+}
+
+// nextRangeIn reads dependencies.next from the package.json at path in fsys,
+// or returns "" if it can't.
+func nextRangeIn(fsys fs.FS, path string) string {
+	data, err := fs.ReadFile(fsys, path)
 	if err != nil {
 		return ""
 	}

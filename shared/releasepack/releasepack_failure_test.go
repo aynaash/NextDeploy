@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -352,4 +353,55 @@ func TestFileCopyAndRemoveKeepsCopyWhenSourceUndeletable(t *testing.T) {
 	if !log.has("WARN [tarball] remove " + src + " after copy:") {
 		t.Errorf("expected remove warning, got %v", log.lines)
 	}
+}
+
+// dispatchJobs stops when done closes, whether it is waiting for a pending
+// slot or for a worker to take the job. Both waits are forced here so the
+// test does not depend on how goroutines interleave.
+func TestDispatchJobsStopsWhenDone(t *testing.T) {
+	t.Parallel()
+
+	jobs := []fileJob{{index: 0, path: "a", relPath: "a", size: 1}}
+
+	t.Run("waiting for a pending slot", func(t *testing.T) {
+		t.Parallel()
+
+		out := make(chan fileJob)
+		pending := make(chan struct{}) // nobody frees a slot
+		done := make(chan struct{})
+		close(done)
+
+		dispatchJobs(jobs, out, pending, done)
+
+		if _, open := <-out; open {
+			t.Error("out must be closed after dispatchJobs returns")
+		}
+	})
+
+	t.Run("waiting for a worker", func(t *testing.T) {
+		t.Parallel()
+
+		out := make(chan fileJob) // no worker reads it
+		pending := make(chan struct{}, 1)
+		done := make(chan struct{})
+		returned := make(chan struct{})
+
+		go func() {
+			dispatchJobs(jobs, out, pending, done)
+			close(returned)
+		}()
+
+		// The slot is taken only once dispatchJobs is past the first wait
+		// and blocked on out, so closing done now can only hit the second.
+		for len(pending) == 0 {
+			runtime.Gosched()
+		}
+
+		close(done)
+		<-returned
+
+		if _, open := <-out; open {
+			t.Error("out must be closed after dispatchJobs returns")
+		}
+	})
 }
