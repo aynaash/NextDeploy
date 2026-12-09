@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.1](https://github.com/aynaash/NextDeploy/compare/v2.1.0...v2.1.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* clear open security alerts and record [#98](https://github.com/aynaash/NextDeploy/issues/98) in the changelog ([#114](https://github.com/aynaash/NextDeploy/issues/114)) ([124cc3c](https://github.com/aynaash/NextDeploy/commit/124cc3c4150802c89465a90eace149f21fded433))
+* **daemon:** refresh every fail2ban file prepare owns on re-run ([#115](https://github.com/aynaash/NextDeploy/issues/115)) ([bdeb0ad](https://github.com/aynaash/NextDeploy/commit/bdeb0ad51b772c71bb3146e921ece4eda8e2a376))
+* **deps:** apply open Renovate updates and enable gomodTidy ([#108](https://github.com/aynaash/NextDeploy/issues/108)) ([c9dd240](https://github.com/aynaash/NextDeploy/commit/c9dd2402e2eb5f1447af7b598193cbd3523bf371))
+
 ## [2.1.0](https://github.com/aynaash/NextDeploy/compare/v2.0.2...v2.1.0) (2026-12-08)
 
 
