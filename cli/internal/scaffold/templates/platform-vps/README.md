@@ -8,7 +8,7 @@ A **production-ready** fullstack Next.js application configured for **VPS (Virtu
 
 ## What's Included
 
-- **Next.js 15 + React 19** with App Router and Standalone output.
+- **Next.js 16 + React 19** with App Router and Standalone output.
 - **Go Sidecar Ready**: Pre-configured in `nextdeploy.yml` for sub-millisecond static page serving and image optimization.
 - **Modern Responsive UI**: Built-in CSS variables, glassmorphic dark theme, interactive health check.
 - **API Health Check**: [`app/api/health/route.ts`](app/api/health/route.ts) for runtime observability.

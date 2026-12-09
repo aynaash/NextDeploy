@@ -82,7 +82,7 @@ stages:
   - deploy
 
 default:
-  image: node:22-bookworm
+  image: node:26-bookworm
   cache:
     key:
       files:

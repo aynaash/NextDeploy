@@ -8,7 +8,7 @@ A **production-ready** fullstack Next.js application configured for **AWS Server
 
 ## What's Included
 
-- **Next.js 15 + React 19** with App Router and Standalone output.
+- **Next.js 16 + React 19** with App Router and Standalone output.
 - **Serverless Architecture**: AWS Lambda (ARM64) compute, CloudFront CDN, and S3 static asset distribution.
 - **Modern Responsive UI**: Built-in CSS variables, glassmorphic dark theme, interactive health check.
 - **API Health Check**: [`app/api/health/route.ts`](app/api/health/route.ts) for runtime observability.

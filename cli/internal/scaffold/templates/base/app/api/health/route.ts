@@ -8,7 +8,7 @@ export async function GET() {
     timestamp: new Date().toISOString(),
     app: "__APP_NAME__",
     platform: "__PLATFORM_NAME__",
-    framework: "Next.js 15 (React 19)",
+    framework: "Next.js 16 (React 19)",
     uptime: process.uptime ? Math.floor(process.uptime()) : 0,
   });
 }
