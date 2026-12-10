@@ -62,7 +62,7 @@ type subsystemMsg struct {
 // commands and serves SFTP from the real filesystem. It lets the client code
 // in this package run end to end with no network access.
 type fakeSSHServer struct {
-	t        *testing.T
+	t        testing.TB
 	listener net.Listener
 	config   *ssh.ServerConfig
 	conns    []net.Conn
@@ -86,22 +86,22 @@ type fakeSSHServer struct {
 
 // startFakeSSHServer starts a fake server, writes the client's private key to
 // a temp file and points $HOME at a temp dir so known_hosts stays hermetic.
-func startFakeSSHServer(t *testing.T) *fakeSSHServer {
-	t.Helper()
+func startFakeSSHServer(tb testing.TB) *fakeSSHServer {
+	tb.Helper()
 
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv(strictHostKeyEnv, "")
+	tb.Setenv("HOME", tb.TempDir())
+	tb.Setenv(strictHostKeyEnv, "")
 
-	hostSigner := newTestKeyPair(t).signer
+	hostSigner := newTestKeyPair(tb).signer
 
 	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("generate client key: %v", err)
+		tb.Fatalf("generate client key: %v", err)
 	}
 
 	authorized, err := ssh.NewPublicKey(clientPub)
 	if err != nil {
-		t.Fatalf("client public key: %v", err)
+		tb.Fatalf("client public key: %v", err)
 	}
 
 	serverConfig := &ssh.ServerConfig{
@@ -119,23 +119,23 @@ func startFakeSSHServer(t *testing.T) *fakeSSHServer {
 
 	listener, err := listenConfig.Listen(context.Background(), "tcp", net.JoinHostPort(fakeLoopback, "0"))
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		tb.Fatalf("listen: %v", err)
 	}
 
 	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		t.Fatalf("listener address %v is not TCP", listener.Addr())
+		tb.Fatalf("listener address %v is not TCP", listener.Addr())
 	}
 
 	srv := &fakeSSHServer{
-		t:        t,
+		t:        tb,
 		listener: listener,
 		config:   serverConfig,
 		conns:    nil,
 		wg:       sync.WaitGroup{},
 		mu:       sync.Mutex{},
 		port:     tcpAddr.Port,
-		keyPath:  writeTestPrivateKey(t, clientPriv, ""),
+		keyPath:  writeTestPrivateKey(tb, clientPriv, ""),
 		hostKey:  hostSigner.PublicKey(),
 
 		uptimeFails: atomic.Bool{},
@@ -145,7 +145,7 @@ func startFakeSSHServer(t *testing.T) *fakeSSHServer {
 	}
 
 	srv.wg.Go(srv.acceptLoop)
-	t.Cleanup(srv.shutdown)
+	tb.Cleanup(srv.shutdown)
 
 	return srv
 }
@@ -456,17 +456,17 @@ type testKeyPair struct {
 }
 
 // newTestKeyPair returns a fresh ed25519 SSH key.
-func newTestKeyPair(t *testing.T) testKeyPair {
-	t.Helper()
+func newTestKeyPair(tb testing.TB) testKeyPair {
+	tb.Helper()
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("generate key: %v", err)
+		tb.Fatalf("generate key: %v", err)
 	}
 
 	signer, err := ssh.NewSignerFromKey(priv)
 	if err != nil {
-		t.Fatalf("signer: %v", err)
+		tb.Fatalf("signer: %v", err)
 	}
 
 	return testKeyPair{signer: signer}
@@ -474,8 +474,8 @@ func newTestKeyPair(t *testing.T) testKeyPair {
 
 // writeTestPrivateKey writes priv as an OpenSSH PEM file (encrypted when
 // passphrase is non-empty) and returns its path.
-func writeTestPrivateKey(t *testing.T, priv ed25519.PrivateKey, passphrase string) string {
-	t.Helper()
+func writeTestPrivateKey(tb testing.TB, priv ed25519.PrivateKey, passphrase string) string {
+	tb.Helper()
 
 	var (
 		block *pem.Block
@@ -489,18 +489,18 @@ func writeTestPrivateKey(t *testing.T, priv ed25519.PrivateKey, passphrase strin
 	}
 
 	if err != nil {
-		t.Fatalf("marshal private key: %v", err)
+		tb.Fatalf("marshal private key: %v", err)
 	}
 
 	if block.Type != privateKeyPEM {
-		t.Fatalf("unexpected PEM type %q", block.Type)
+		tb.Fatalf("unexpected PEM type %q", block.Type)
 	}
 
-	keyPath := filepath.Join(t.TempDir(), "id_ed25519")
+	keyPath := filepath.Join(tb.TempDir(), "id_ed25519")
 
 	err = os.WriteFile(keyPath, pem.EncodeToMemory(block), knownHostsPerm)
 	if err != nil {
-		t.Fatalf("write key: %v", err)
+		tb.Fatalf("write key: %v", err)
 	}
 
 	return keyPath
@@ -542,20 +542,20 @@ func newTestServer(cfg *config.NextDeployConfig) *ServerStruct {
 
 // connectTestServer connects a ServerStruct to the fake server as
 // testServerName.
-func connectTestServer(t *testing.T, fake *fakeSSHServer) *ServerStruct {
-	t.Helper()
+func connectTestServer(tb testing.TB, fake *fakeSSHServer) *ServerStruct {
+	tb.Helper()
 
 	srv := newTestServer(testConfig(fake.serverConfig(testServerName)))
 
 	err := WithSSH()(srv)
 	if err != nil {
-		t.Fatalf("WithSSH: %v", err)
+		tb.Fatalf("WithSSH: %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		closeErr := srv.CloseSSHConnection()
 		if closeErr != nil {
-			t.Logf("CloseSSHConnection: %v", closeErr)
+			tb.Logf("CloseSSHConnection: %v", closeErr)
 		}
 	})
 
