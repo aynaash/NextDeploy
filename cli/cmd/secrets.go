@@ -373,7 +373,9 @@ func runSecretsPrune(opts secretsPruneOptions, deps remoteCommandDeps) error {
 		return nil
 	}
 
-	store.deletePruneCandidates(ctx, candidates, log)
+	if failed := store.deletePruneCandidates(ctx, candidates, log); failed > 0 {
+		return exitWith(1)
+	}
 
 	return nil
 }
@@ -413,9 +415,12 @@ func secretsPrintPruneCandidates(localCount, remoteCount int, candidates []strin
 	}
 }
 
-// deletePruneCandidates deletes each candidate from the remote and reports
-// how many went through.
-func (s secretsServerlessStore) deletePruneCandidates(ctx context.Context, candidates []string, log *shared.Logger) {
+// deletePruneCandidates deletes each candidate from the remote, reports how
+// many went through, and returns how many failed. Any failure is a warning,
+// never "Success": the caller exits 1 so scripts see the partial prune.
+func (s secretsServerlessStore) deletePruneCandidates(
+	ctx context.Context, candidates []string, log *shared.Logger,
+) int {
 	log.Info("Applying — deleting %d secrets...", len(candidates))
 
 	deleted, failed := 0, 0
@@ -433,7 +438,15 @@ func (s secretsServerlessStore) deletePruneCandidates(ctx context.Context, candi
 		deleted++
 	}
 
-	log.Success("Pruned %d secrets (%d failures)", deleted, failed)
+	if failed > 0 {
+		log.Warn("Pruned %d of %d secrets; %d failed to delete (see above)", deleted, len(candidates), failed)
+
+		return failed
+	}
+
+	log.Success("Pruned %d secrets", deleted)
+
+	return 0
 }
 
 // diffPruneCandidates returns the remote secret names that are absent
