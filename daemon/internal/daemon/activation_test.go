@@ -508,8 +508,8 @@ func TestSelfUpdateInBackground(t *testing.T) {
 // TestUpdateRestartWaitsForRunningDeploy: the update used to restart the
 // daemon the moment it was installed, killing the ship that triggered it
 // (or any deploy the hourly check overlapped) halfway through activation.
-// The restart now waits until no deploy holds a lock, and nothing new
-// starts once it is queued.
+// The restart now refuses new operations, waits until no deploy holds a
+// lock, and only then restarts.
 func TestUpdateRestartWaitsForRunningDeploy(t *testing.T) {
 	t.Setenv("INVOCATION_ID", "0123456789abcdef")
 	log.SetOutput(new(synchronizedBuffer))
@@ -538,14 +538,14 @@ func TestUpdateRestartWaitsForRunningDeploy(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	// Waiting for deploys never blocks new ones.
-	releaseOther, otherAcquired := handler.deployLocks.tryAcquire("other")
-	if !otherAcquired {
-		t.Fatal("a deploy was refused while the restart was only waiting")
+	// New operations are refused while it waits, so a busy host cannot
+	// hold the restart off forever.
+	if releaseOther, otherAcquired := handler.deployLocks.tryAcquire("other"); otherAcquired {
+		releaseOther()
+		t.Fatal("a deploy started while the update was waiting to restart")
 	}
 
 	release()
-	releaseOther()
 
 	select {
 	case <-restarted:

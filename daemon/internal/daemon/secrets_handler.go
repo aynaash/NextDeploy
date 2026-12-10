@@ -20,6 +20,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 const (
@@ -86,12 +87,10 @@ func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
 	}
 
 	switch action {
-	case secretsActionSet:
-		return ch.setSecret(appName, args)
+	case secretsActionSet, secretsActionUnset:
+		return ch.changeSecret(appName, action, args)
 	case secretsActionGet:
 		return ch.getSecret(appName, args)
-	case secretsActionUnset:
-		return ch.unsetSecret(appName, args)
 	case secretsActionList:
 		return ch.listSecrets(appName)
 	case secretsActionChecksum:
@@ -99,6 +98,25 @@ func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
 	default:
 		return secretsFailure("unknown secrets action: " + action)
 	}
+}
+
+// changeSecret runs a set or unset under the app's deploy lock. Both rewrite
+// the store, re-render the current release's env file and restart its unit:
+// run during a ship they could restart the release being replaced, or lose
+// the write to the env file activation renders. get, list and checksum only
+// read, so they stay lock-free.
+func (ch *CommandHandler) changeSecret(appName, action string, args map[string]any) wire.Response {
+	release, acquired := ch.deployLocks.tryAcquire(appName)
+	if !acquired {
+		return secretsFailure(ch.deployLocks.refusal(appName))
+	}
+	defer release()
+
+	if action == secretsActionSet {
+		return ch.setSecret(appName, args)
+	}
+
+	return ch.unsetSecret(appName, args)
 }
 
 // renderedEnvDirName is the subdirectory of the secret store that holds the
@@ -173,9 +191,9 @@ func removeLegacyEnvFile(releaseDir string) {
 }
 
 // writeRootOnlyFile atomically writes content to path with mode 0600,
-// creating missing parent directories 0700. The temp file is created with O_EXCL (os.CreateTemp), so it
-// is always a new regular file, and rename(2) replaces whatever sits at path
-// (a symlink included) without following it.
+// creating missing parent directories 0700. The temp file is created with
+// O_EXCL (os.CreateTemp), so it is always a new regular file, and rename(2)
+// replaces whatever sits at path (a symlink included) without following it.
 func writeRootOnlyFile(path string, content []byte) error {
 	dir := filepath.Dir(path)
 
@@ -184,37 +202,15 @@ func writeRootOnlyFile(path string, content []byte) error {
 		return fmt.Errorf("write %s: create %s: %w", path, dir, err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".env-*")
+	// WriteFileAtomic also fsyncs dir after the rename. Without that a power
+	// loss could undo the rename and leave the old file (or none) in place.
+	err = sharedfs.WriteFileAtomic(path, content, secretsFilePerm, sharedfs.AtomicOptions{
+		TempPattern: ".env-*",
+		Prepare:     nil,
+		Check:       nil,
+	})
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-
-	tmpPath := tmp.Name()
-	defer removeFileBestEffort("[secrets]", tmpPath)
-
-	err = tmp.Chmod(secretsFilePerm)
-	if err != nil {
-		return closeFileAfterError(tmp, fmt.Errorf("write %s: chmod: %w", path, err))
-	}
-
-	_, err = tmp.Write(content)
-	if err != nil {
-		return closeFileAfterError(tmp, fmt.Errorf("write %s: %w", path, err))
-	}
-
-	err = tmp.Sync()
-	if err != nil {
-		return closeFileAfterError(tmp, fmt.Errorf("write %s: sync: %w", path, err))
-	}
-
-	err = tmp.Close()
-	if err != nil {
-		return fmt.Errorf("write %s: close: %w", path, err)
-	}
-
-	err = os.Rename(tmpPath, path)
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return fmt.Errorf("write root-only file: %w", err)
 	}
 
 	return nil
@@ -450,21 +446,16 @@ func (ch *CommandHandler) loadSecrets(appName string) (map[string]string, error)
 }
 
 func (ch *CommandHandler) saveSecrets(appName string, secrets map[string]string) error {
-	dir := ch.secretsStoreDir()
-
-	err := os.MkdirAll(dir, secretsDirPerm)
-	if err != nil {
-		return fmt.Errorf("create secrets dir: %w", err)
-	}
-
-	path := filepath.Join(dir, appName+".json")
+	path := filepath.Join(ch.secretsStoreDir(), appName+".json")
 
 	data, err := json.MarshalIndent(secrets, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode secrets for %s: %w", appName, err)
 	}
 
-	err = os.WriteFile(path, data, secretsFilePerm)
+	// Atomic, so a crash mid-write cannot leave a truncated store that
+	// every later load fails to parse.
+	err = writeRootOnlyFile(path, data)
 	if err != nil {
 		return fmt.Errorf("write secrets for %s: %w", appName, err)
 	}

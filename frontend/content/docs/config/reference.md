@@ -39,7 +39,7 @@ related:
 | `deployment.batch_size` | integer | `1` | `ship --all`: how many servers switch to the new release at a time. Must be 1 or more. |
 | `deployment.on_failure` | string | `rollback_fleet` | `ship --all`: what happens when a server fails its health check. `rollback_fleet` puts every server that already switched back on its previous release. `halt` stops and leaves them on the new one. |
 | `deployment.shared_cache` | string | none set | `redis`: the VPS build registers a Redis cache handler in `server.js`, so every server shares ISR pages, `fetch`/`unstable_cache` data, `"use cache"` entries and revalidations (Next 15 and 16). The URL is the `NEXTDEPLOY_REDIS_URL` secret. Needs `output: 'standalone'`. `none`: each server keeps its own cache, on purpose; `ship --all` then warns instead of refusing an app that revalidates. Set it with `nextdeploy cache init`. |
-| `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
+| `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes; a redirect to another address (your public URL, say) fails. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
 | `app.resources.memory_max` | string | none | Linux `cgroup v2` memory cap (e.g. `1024M`). |
 | `app.resources.memory_high` | string | none | systemd `MemoryHigh` soft throttle (e.g. `800M`). |
 | `app.resources.cpu_quota` | string | none | systemd `CPUQuota` limit (e.g. `150%`). |

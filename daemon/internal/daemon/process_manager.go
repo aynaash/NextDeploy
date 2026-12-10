@@ -259,7 +259,7 @@ func (pm *ProcessManager) StopService(serviceName string) error {
 	// against a wedged systemctl that returned an error without reaping the unit.
 	if stopFailed && pidStr != "" && pidStr != "0" && processAlive(pidStr) {
 		log.Printf("[process] Graceful stop failed; force-killing process %s for service %s", pidStr, serviceName)
-		pm.forceKill(ctx, pidStr)
+		pm.forceKill(ctx, systemctl, serviceName)
 	}
 
 	out, err = pm.runCommand(ctx, systemctl, "disable", serviceName)
@@ -519,14 +519,19 @@ func (pm *ProcessManager) reloadDaemon(ctx context.Context) error {
 	return nil
 }
 
-// forceKill SIGKILLs a wedged service's main process and its process group.
-// Failures are logged: the process may already be gone.
-func (pm *ProcessManager) forceKill(ctx context.Context, pidStr string) {
-	for _, target := range []string{pidStr, "-" + pidStr} {
-		out, err := pm.runCommand(ctx, "sudo", "kill", "-9", target)
-		if err != nil {
-			log.Printf("[process] Warning: kill -9 %s failed: %v - %s", target, err, string(out))
-		}
+// forceKill asks systemd to SIGKILL every process in a wedged service's
+// control group. It used to run `sudo kill -9` on the main PID and its
+// group, which could never work: the daemon's unit keeps CAP_KILL out of its
+// bounding set (and sets NoNewPrivileges, so sudo gains nothing), and
+// without CAP_KILL root may not signal the nextdeploy user's processes. PID
+// 1 does the kill here, so the daemon needs no extra capability, and it
+// reaches every process in the cgroup, not only the main one's group.
+// Failures are logged: the processes may already be gone.
+func (pm *ProcessManager) forceKill(ctx context.Context, systemctl, serviceName string) {
+	out, err := pm.runCommand(ctx, systemctl, "kill", "--signal=SIGKILL", serviceName)
+	if err != nil {
+		log.Printf("[process] Warning: systemctl kill --signal=SIGKILL %s failed: %v - %s",
+			serviceName, err, string(out))
 	}
 }
 

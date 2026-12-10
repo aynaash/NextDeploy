@@ -425,7 +425,7 @@ func TestStopServiceToleratesUnknownUnits(t *testing.T) {
 	}
 
 	for _, call := range runner.recorded() {
-		if strings.HasPrefix(call, "sudo") {
+		if strings.HasPrefix(call, "sudo") || strings.Contains(call, " kill ") {
 			t.Fatalf("force kill ran after a clean not-loaded stop: %v", runner.recorded())
 		}
 	}
@@ -448,10 +448,12 @@ func TestStopServiceForceKillsWedgedProcess(t *testing.T) {
 	}
 
 	calls := strings.Join(runner.recorded(), "\n")
-	for _, want := range []string{"sudo kill -9 " + pid, "sudo kill -9 -" + pid} {
-		if !strings.Contains(calls, want) {
-			t.Errorf("missing %q in calls:\n%s", want, calls)
-		}
+	if !strings.Contains(calls, "systemctl kill --signal=SIGKILL x.service") {
+		t.Errorf("missing the systemd kill in calls:\n%s", calls)
+	}
+
+	if strings.Contains(calls, "sudo") {
+		t.Errorf("force kill still runs sudo, which the unit's capabilities defeat:\n%s", calls)
 	}
 }
 

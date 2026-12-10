@@ -274,7 +274,10 @@ With more than one server in `nextdeploy.yml`, VPS commands no longer use the fi
 When an upload fails or you cancel it, ship removes the partial file from the server. If the connection is already gone it can't, and the error says `partial upload left on the server` with the path. It's harmless, since the daemon never unpacks it, and you can delete it by hand.
 
 ### `nextdeployd is restarting into an update it just installed; retry in a few seconds`
-The daemon installed a newer version of itself and is about to restart into it. It waited for running deploys to finish first, and refuses new ones until it's back. Run the command again in a few seconds. See [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates).
+The daemon installed a newer version of itself and is about to restart into it. It refuses new commands while the deploys already running finish (for up to 5 minutes), then restarts. Run the command again once that deploy is done; it's usually a few seconds. See [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates).
+
+### `another deploy or rollback for "<app>" is already in progress`
+Something else is changing that app on the server: a ship, rollback, destroy, `stop`, or `secrets set`/`unset`. The daemon runs one of them per app at a time, because each one restarts or replaces the app and two at once could leave it on the wrong release or lose a secret. Wait for the other one to finish and run the command again. `secrets get` and `secrets list` are never refused.
 
 ### `upgrade-daemon`: `a deploy is still running after 5m0s, so the daemon was not restarted`
 `upgrade-daemon` installed the new `nextdeployd` binary, but a deploy, rollback or destroy on that server was still running after 5 minutes, so it didn't restart the daemon. The old daemon keeps running and the deploy isn't touched. Run `nextdeploy upgrade-daemon` again once the deploy has finished. The message is the same whether the daemon waited (this release onward) or, for an older daemon, the CLI watched the server for running deploy commands.

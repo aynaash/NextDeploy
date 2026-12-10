@@ -27,6 +27,8 @@ func secretsTestHandlerAt(dir string) *CommandHandler {
 	handler := new(CommandHandler)
 	handler.secretsDir = dir
 	handler.paths = sandboxPaths(dir)
+	// set and unset take the app's deploy lock.
+	handler.deployLocks = newAppLocker()
 
 	return handler
 }
@@ -202,7 +204,7 @@ func TestSecretsStoreIOErrors(t *testing.T) {
 	}
 
 	err = handler.saveSecrets("app", map[string]string{"A": "1"})
-	if err == nil || !strings.Contains(err.Error(), "create secrets dir") {
+	if err == nil || !strings.Contains(err.Error(), "write secrets for app") {
 		t.Errorf("save err = %v, want create failure", err)
 	}
 
@@ -375,16 +377,25 @@ func TestHandleSecretsCorruptStore(t *testing.T) {
 }
 
 func TestHandleSecretsSaveFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+
 	dir := t.TempDir()
 
-	// A dangling symlink reads as "no store yet", but writing through it
-	// fails because the target's directory does not exist.
-	target := filepath.Join(t.TempDir(), "absent", "app.json")
-
-	err := os.Symlink(target, filepath.Join(dir, "app.json"))
+	// A store directory that can be read but not written: the load finds no
+	// store, and the atomic save cannot create its temp file.
+	err := os.Chmod(dir, secretsDirPerm&^0o200)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(func() {
+		chmodErr := os.Chmod(dir, secretsDirPerm)
+		if chmodErr != nil {
+			t.Error(chmodErr)
+		}
+	})
 
 	handler := secretsTestHandlerAt(dir)
 
