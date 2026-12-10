@@ -62,6 +62,11 @@ const (
 	// maxSymlinkHops bounds symlink resolution of a download destination,
 	// like Linux's MAXSYMLINKS.
 	maxSymlinkHops = 40
+
+	// sshHandshakeTimeout bounds the SSH handshake (version exchange, key
+	// exchange, host-key check and authentication) after the TCP connect,
+	// which sshDialTimeout bounds.
+	sshHandshakeTimeout = 30 * time.Second
 )
 
 // ErrPartialUploadLeft is wrapped by an upload error when the upload failed
@@ -163,6 +168,9 @@ func WithConfig() ServerOption {
 			return fmt.Errorf("failed to load configuration: %w", err)
 		}
 
+		// Register the SSH credentials before anything can log a server entry.
+		config.RegisterServerSecrets(cfg.Servers)
+
 		serverStruct.config = cfg
 
 		serverlogger.Info("Configuration loaded successfully")
@@ -188,12 +196,12 @@ func WithSSH() ServerOption {
 			return errNoServersLoaded
 		}
 
+		config.RegisterServerSecrets(serverStruct.config.Servers)
+
 		err := config.ValidateServers(serverStruct.config.Servers)
 		if err != nil {
 			return fmt.Errorf("invalid server configuration: %w", err)
 		}
-
-		serverlogger.Info("The config.Servers value at with withssh function is :%v", serverStruct.config.Servers)
 
 		clients, errs := connectAll(serverStruct.config.Servers)
 
@@ -476,7 +484,18 @@ func isValidHostname(hostname string) bool {
 	return true
 }
 
+// connectSSH dials cfg, giving the SSH handshake sshHandshakeTimeout.
 func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
+	return connectSSHWithin(context.Background(), cfg, sshHandshakeTimeout)
+}
+
+// connectSSHWithin is connectSSH with the handshake bounded by
+// handshakeTimeout and the whole connect by ctx.
+func connectSSHWithin(
+	ctx context.Context, cfg *config.ServerConfig, handshakeTimeout time.Duration,
+) (*SSHClient, error) {
+	config.RegisterServerSecrets([]config.ServerConfig{*cfg})
+
 	err := config.ValidateServerConfig(cfg)
 	if err != nil {
 		return nil, localConfigError{fmt.Errorf("invalid server config: %w", err)}
@@ -494,7 +513,7 @@ func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
 
 	sshConfig := newClientConfig(cfg.Username, authMethods, hostKeyCallback)
 
-	client, err := ssh.Dial("tcp", sshAddr(cfg), sshConfig)
+	client, err := dialSSH(ctx, sshAddr(cfg), sshConfig, handshakeTimeout)
 	if errors.Is(err, ErrHostKeyRejected) {
 		return nil, localConfigError{err}
 	}
@@ -515,6 +534,66 @@ func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
 		LastUsed:   time.Now(),
 		mu:         sync.Mutex{},
 	}, nil
+}
+
+// dialSSH opens the TCP connection and runs the SSH handshake, like
+// ssh.Dial, but with a deadline on the handshake too. ssh.Dial's
+// ClientConfig.Timeout only bounds the TCP connect, so a server that accepts
+// the connection and then never speaks (overloaded, a tarpit, half dead)
+// would hang the caller, and with it every other server in connectAll.
+// The deadline is cleared once the handshake is done, so it never limits
+// the session itself. A canceled ctx also ends a handshake in progress.
+func dialSSH(
+	ctx context.Context, addr string, clientConfig *ssh.ClientConfig, handshakeTimeout time.Duration,
+) (*ssh.Client, error) {
+	dialer := net.Dialer{Timeout: clientConfig.Timeout}
+
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("connect to %s: %w", addr, err)
+	}
+
+	err = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("set SSH handshake deadline: %w", err), conn.Close())
+	}
+
+	// Cancellation sets a deadline in the past, which wakes the blocked read.
+	stopCancelWatch := context.AfterFunc(ctx, func() {
+		deadlineErr := conn.SetDeadline(time.Unix(1, 0))
+		if deadlineErr != nil {
+			serverlogger.Debug("interrupting the SSH handshake with %s: %v", addr, deadlineErr)
+		}
+	})
+
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, clientConfig)
+
+	canceled := !stopCancelWatch()
+
+	if err != nil {
+		closeErr := conn.Close()
+
+		switch {
+		case canceled:
+			return nil, errors.Join(fmt.Errorf("SSH handshake with %s: %w", addr, context.Cause(ctx)), closeErr)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			return nil, errors.Join(fmt.Errorf("%w: SSH handshake with %s did not finish within %s: %w",
+				context.DeadlineExceeded, addr, handshakeTimeout, err), closeErr)
+		default:
+			return nil, errors.Join(err, closeErr)
+		}
+	}
+
+	if canceled {
+		return nil, errors.Join(fmt.Errorf("SSH handshake with %s: %w", addr, context.Cause(ctx)), sshConn.Close())
+	}
+
+	err = conn.SetDeadline(time.Time{})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("clear SSH handshake deadline: %w", err), sshConn.Close())
+	}
+
+	return ssh.NewClient(sshConn, chans, reqs), nil
 }
 
 // sshAddr returns host:port for cfg, defaulting the port to 22. JoinHostPort
