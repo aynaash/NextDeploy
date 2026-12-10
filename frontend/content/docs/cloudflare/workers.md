@@ -45,6 +45,7 @@ For Node APIs that `workerd` does not implement (or leaves as throwing `[unenv]`
 - `vm.runInNewContext` (`evalManifest`) → replaced with static chunk-registry execution (100% CSP-compliant).
 - `tty`, `os`, `child_process`, `worker_threads`, `http`, `https` → safe CJS stubs (`isatty: () => false`, real `globalThis.performance`). If code outside the framework imports a stubbed built-in, the build logs a warning and records it in `compat-report.json`.
 - Native `.node` binary addons → rejected at bundle time with an error that tells you what to do, instead of copying binaries that can't run.
+- Optional packages Next loads only behind an opt-in → left out of the bundle, so Next's own fallback runs: `critters` (`experimental.optimizeCss`), the AMP optimizer, and `@next/safe-image-optimization` (Next 16.5+, `experimental.imgOptSafeMode`). The last one is native or WASM image code that can't run in a Worker. If your `next.config` turns `imgOptSafeMode` on, the build warns: on Cloudflare, `/_next/image` goes through Cloudflare Images instead.
 
 ## Bundle size, compatibility report, and build guarantees
 

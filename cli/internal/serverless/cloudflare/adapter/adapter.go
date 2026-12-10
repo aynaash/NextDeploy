@@ -78,6 +78,8 @@ func BuildWorkerBundle(
 		return "", err
 	}
 
+	warnImgOptSafeMode(log, build.standaloneDir, build.compile.Payload.DistDir)
+
 	return build.run(ctx)
 }
 
