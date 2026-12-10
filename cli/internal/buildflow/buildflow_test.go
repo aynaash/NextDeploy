@@ -38,12 +38,23 @@ type fakeBuild struct {
 	judged       []string
 	judgeErr     error
 	judgeWarn    []string
+	// generateCalls counts metadata steps: each runs the build script.
+	generateCalls int
+	// onGenerate stands in for what that build leaves in .next.
+	onGenerate func()
 }
 
 func (f *fakeBuild) deps() *deps {
 	return &deps{
 		validateBuildState: func(*config.NextDeployConfig) error { return f.stateErr },
-		generateMetadata:   func() (nextcore.NextCorePayload, error) { return f.generated, f.generateErr },
+		generateMetadata: func() (nextcore.NextCorePayload, error) {
+			f.generateCalls++
+			if f.onGenerate != nil && f.generateErr == nil {
+				f.onGenerate()
+			}
+
+			return f.generated, f.generateErr
+		},
 		refreshMetadata: func() (nextcore.NextCorePayload, error) {
 			f.refreshCalls++
 
@@ -75,6 +86,9 @@ func newFake() *fakeBuild {
 		judged:       nil,
 		judgeErr:     nil,
 		judgeWarn:    nil,
+
+		generateCalls: 0,
+		onGenerate:    nil,
 	}
 }
 
@@ -480,7 +494,8 @@ func TestEnsureNextBuild(t *testing.T) {
 			log, _ := testLogger()
 			dep := fake.deps()
 
-			rebuilt, err := dep.ensureNextBuild(context.Background(), testCase.target, testCase.cfg, log)
+			rebuilt, err := dep.ensureNextBuild(context.Background(), testCase.target, nextcore.OutputModeStandalone,
+				testCase.cfg, log)
 			if err != nil {
 				t.Fatalf("ensureNextBuild: %v", err)
 			}

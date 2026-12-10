@@ -173,9 +173,10 @@ type CommandHandler struct {
 	// secretsDir is the per-app secret store. Empty means defaultSecretsDir;
 	// tests point it at a temp dir.
 	secretsDir string
-	// selfUpdate downloads a newer daemon release and replaces the running
-	// binary (updater.SelfUpdateDaemon in production). Nil skips the check.
-	selfUpdate func(version string) error
+	// selfUpdate installs a newer daemon release over the running binary,
+	// without restarting it, and reports whether it installed one
+	// (updater.InstallDaemonUpdate in production). Nil skips the check.
+	selfUpdate func(version string) (installed bool, err error)
 	// serviceOwner overrides the nextdeploy account releases are given to.
 	// Nil means look it up (tests set it to the current user).
 	serviceOwner *serviceOwner
@@ -192,32 +193,96 @@ type CommandHandler struct {
 // symlink flips or persisted port writes. The rate limiter throttles request
 // rate but does not serialize mutations — this does. Operations fail fast with a
 // clear message rather than queueing, so the operator never waits on a silent stall.
+//
+// It also tells a daemon update when it may restart: closeWhenIdle waits for
+// every held lock to be released and then refuses new operations, so the
+// restart never lands in the middle of a deploy.
 type appLocker struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
+	// held counts the locks taken and not yet released; idle is broadcast
+	// when it drops to zero.
+	held int
+	idle *sync.Cond
+	// closed is set once a daemon restart is about to be queued.
+	closed bool
 }
 
 func newAppLocker() *appLocker {
-	return &appLocker{mu: sync.Mutex{}, locks: make(map[string]*sync.Mutex)}
+	locker := &appLocker{mu: sync.Mutex{}, locks: make(map[string]*sync.Mutex), held: 0, idle: nil, closed: false}
+	locker.idle = sync.NewCond(&locker.mu)
+
+	return locker
 }
 
 // tryAcquire grabs the per-app lock without blocking. The returned release func
-// is nil and ok is false if another operation already holds the lock.
+// is nil and ok is false if another operation already holds the lock, or the
+// daemon is restarting (see refusal).
 func (a *appLocker) tryAcquire(app string) (release func(), ok bool) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.closed {
+		return nil, false
+	}
 
 	appLock, exists := a.locks[app]
 	if !exists {
 		appLock = &sync.Mutex{}
 		a.locks[app] = appLock
 	}
-	a.mu.Unlock()
 
 	if !appLock.TryLock() {
 		return nil, false
 	}
 
-	return appLock.Unlock, true
+	a.held++
+
+	return func() {
+		appLock.Unlock()
+
+		a.mu.Lock()
+		defer a.mu.Unlock()
+
+		a.held--
+		if a.held == 0 {
+			a.idle.Broadcast()
+		}
+	}, true
+}
+
+// refusal is the message for a tryAcquire that failed on appName.
+func (a *appLocker) refusal(appName string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.closed {
+		return daemonRestartingMessage
+	}
+
+	return appOperationBusyMessage(appName)
+}
+
+// closeWhenIdle waits until no operation holds a lock, then refuses new ones
+// until reopen. New operations may still start while it waits: a restart
+// waits for deploys, never the other way round.
+func (a *appLocker) closeWhenIdle() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for a.held > 0 {
+		a.idle.Wait()
+	}
+
+	a.closed = true
+}
+
+// reopen accepts operations again, after a restart that could not be queued.
+func (a *appLocker) reopen() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.closed = false
 }
 
 // NewCommandHandler builds a handler from the daemon config. State lives under
@@ -240,7 +305,7 @@ func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 		deployLocks:  newAppLocker(),
 		paths:        paths,
 		secretsDir:   defaultSecretsDir,
-		selfUpdate:   updater.SelfUpdateDaemon,
+		selfUpdate:   updater.InstallDaemonUpdate,
 		serviceOwner: nil,
 		restartUnit:  queueDaemonUnitRestart,
 		lockdownWarnings: func() []string {
@@ -806,6 +871,11 @@ func appOperationBusyMessage(appName string) string {
 	return fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)
 }
 
+// daemonRestartingMessage refuses an operation that arrives after a daemon
+// update queued its restart.
+const daemonRestartingMessage = "nextdeployd is restarting into an update it just installed; " +
+	"retry in a few seconds"
+
 // requireAppNameArg returns the validated "appName" argument.
 func requireAppNameArg(args map[string]any) (string, error) {
 	appName, present := StringArg(args, "appName")
@@ -1026,9 +1096,9 @@ func reloadOrStartCaddy(ctx context.Context, caddyBin, systemctlBin string) erro
 
 // selfUpdateInBackground checks for a newer daemon on every ship so servers
 // pick up releases without a separate upgrade step. The returned channel is
-// closed when the check has finished; ship does not wait for it. A handler
-// without a selfUpdate func (one not built by NewCommandHandler) skips the
-// check.
+// closed when the check, and any restart it queued, has finished; ship does
+// not wait for it. A handler without a selfUpdate func (one not built by
+// NewCommandHandler) skips the check.
 func (ch *CommandHandler) selfUpdateInBackground() <-chan struct{} {
 	done := make(chan struct{})
 	if ch.selfUpdate == nil {
@@ -1039,16 +1109,67 @@ func (ch *CommandHandler) selfUpdateInBackground() <-chan struct{} {
 
 	go func() {
 		defer close(done)
-		// INFO: this might be a bad idea but we will see.
-		err := ch.selfUpdate(shared.Version)
-		if err != nil {
-			if !strings.Contains(err.Error(), "up to date") {
-				log.Printf("[ship] Warning: auto-update check failed: %v", err)
-			}
-		}
+
+		ch.updateDaemon("[ship]")
 	}()
 
 	return done
+}
+
+// updateDaemon installs a newer daemon if there is one, then restarts into
+// it once no deploy holds a lock. The update used to restart the service
+// itself, at once: a ship that triggered it, or any deploy running when the
+// hourly check found a release, was killed halfway through activation.
+func (ch *CommandHandler) updateDaemon(logPrefix string) {
+	installed, err := ch.selfUpdate(shared.Version)
+
+	switch {
+	case err != nil:
+		if !strings.Contains(err.Error(), "up to date") {
+			log.Printf("%s Warning: auto-update check failed: %v", logPrefix, err)
+		}
+
+		return
+	case !installed:
+		return
+	default:
+		ch.restartIntoUpdate(logPrefix)
+	}
+}
+
+// restartIntoUpdate waits for running deploys to finish, then queues a
+// restart of the daemon's unit. Outside systemd there is no unit to restart:
+// it says so and leaves the new binary for the next start.
+func (ch *CommandHandler) restartIntoUpdate(logPrefix string) {
+	// systemd sets INVOCATION_ID in every service it starts.
+	if os.Getenv("INVOCATION_ID") == "" {
+		log.Printf("%s Daemon update installed; not running under systemd, so it takes effect "+
+			"when nextdeployd is next started.", logPrefix)
+
+		return
+	}
+
+	log.Printf("%s Daemon update installed; restarting once no deploy is running.", logPrefix)
+
+	locks := ch.deployLocks
+	if locks != nil {
+		locks.closeWhenIdle()
+	}
+
+	restart := ch.restartUnit
+	if restart == nil {
+		restart = queueDaemonUnitRestart
+	}
+
+	err := restart(context.Background())
+	if err != nil {
+		log.Printf("%s Warning: could not queue the restart into the update (%v); "+
+			"run: sudo systemctl restart %s", logPrefix, err, daemonUnitName)
+
+		if locks != nil {
+			locks.reopen()
+		}
+	}
 }
 
 // removeFileBestEffort removes one file or symlink (never a tree) and logs any
@@ -1132,15 +1253,19 @@ func (ch *CommandHandler) unpackUpload(args map[string]any) (tarballPath, tmpDir
 }
 
 func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
-	ch.selfUpdateInBackground()
-
 	// ship = stage + activate under one lock, so a single-server deploy (and
 	// an older CLI that only knows ship) behaves exactly as before. A fleet
 	// deploy runs the two halves separately: see release_stage.go.
 	staged, unlock, err := ch.stageRelease(args)
+
+	// Checked once this ship holds its lock (or has already failed), so an
+	// update the check installs restarts the daemon only after the ship.
+	ch.selfUpdateInBackground()
+
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
+
 	defer unlock()
 
 	log.Printf("[ship] %s extracted to %s, activating...", staged.AppName, staged.ReleaseDir)
@@ -2365,7 +2490,7 @@ func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
 
 	release, acquired := ch.deployLocks.tryAcquire(appName)
 	if !acquired {
-		return commandHandlerFailure(appOperationBusyMessage(appName))
+		return commandHandlerFailure(ch.deployLocks.refusal(appName))
 	}
 	defer release()
 
@@ -3116,7 +3241,7 @@ func (ch *CommandHandler) handleDestroy(args map[string]any) wire.Response {
 
 	release, acquired := ch.deployLocks.tryAcquire(appName)
 	if !acquired {
-		return commandHandlerFailure(appOperationBusyMessage(appName))
+		return commandHandlerFailure(ch.deployLocks.refusal(appName))
 	}
 	defer release()
 

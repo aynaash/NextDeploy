@@ -195,6 +195,17 @@ func SelfUpdateDaemon(current string) error {
 	return newUpdater().selfUpdate(context.Background(), current, daemonBinary, opts)
 }
 
+// InstallDaemonUpdate installs a newer nextdeployd over the running binary
+// without restarting the service, and reports whether it installed one. The
+// running daemon calls it on itself: a restart now would kill any deploy in
+// flight, so the daemon queues its own restart once no deploy holds a lock.
+func InstallDaemonUpdate(current string) (installed bool, err error) {
+	opts := DefaultUpdateOptions()
+	opts.SkipService = true
+
+	return newUpdater().update(context.Background(), current, daemonBinary, opts)
+}
+
 // SelfUpdateWithOptions performs an update with custom options.
 func SelfUpdateWithOptions(current string, opts *UpdateOptions) error {
 	return newUpdater().selfUpdate(context.Background(), current, cliBinary, opts)
@@ -218,21 +229,31 @@ func ExtractBinaryForCLI(archivePath, binaryName, destPath string) error {
 	return extractBinary(archivePath, binaryName, destPath)
 }
 
-// selfUpdate is the core update flow: lock, resolve, fetch, verify, install.
+// selfUpdate is update for callers that only need the error.
 func (u *updater) selfUpdate(ctx context.Context, current, binaryBase string, opts *UpdateOptions) error {
+	_, err := u.update(ctx, current, binaryBase, opts)
+
+	return err
+}
+
+// update is the core update flow: lock, resolve, fetch, verify, install. It
+// reports whether it installed a release; up to date is (false, nil).
+func (u *updater) update(
+	ctx context.Context, current, binaryBase string, opts *UpdateOptions,
+) (installed bool, err error) {
 	if opts == nil {
 		opts = DefaultUpdateOptions()
 	}
 
 	unlock, err := u.acquireLock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 
 	currentBin, err := u.resolveCurrentBinary(binaryBase)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if u.isProcessRunning(ctx, binaryBase) {
@@ -244,19 +265,24 @@ func (u *updater) selfUpdate(ctx context.Context, current, binaryBase string, op
 
 	latest, err := u.fetchLatest(ctx, updateTimeout(opts))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	proceed, err := u.shouldUpdate(latest.TagName, current, opts)
 	if err != nil || !proceed {
-		return err
+		return false, err
 	}
 
 	u.printf("📈 Updating %s -> %s\n", current, latest.TagName)
 
 	job := updateJob{current: current, binaryBase: binaryBase, currentBin: currentBin, tag: latest.TagName, opts: opts}
 
-	return u.installRelease(ctx, job)
+	err = u.installRelease(ctx, job)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // updateTimeout is opts.Timeout, or the default when the caller left it zero.

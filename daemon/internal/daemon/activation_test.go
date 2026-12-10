@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -447,24 +448,39 @@ func TestSelfUpdateInBackgroundWithoutUpdater(t *testing.T) {
 
 func TestSelfUpdateInBackground(t *testing.T) {
 	tests := []struct {
-		name    string
-		err     error
-		wantLog bool
+		name        string
+		installed   bool
+		err         error
+		wantLog     bool
+		wantRestart bool
 	}{
-		{name: "update applied", err: nil, wantLog: false},
-		{name: "already up to date is not a warning", err: errUpToDate, wantLog: false},
-		{name: "real failure is logged", err: errDownload, wantLog: true},
+		{name: "update installed restarts", installed: true, err: nil, wantLog: false, wantRestart: true},
+		{name: "nothing to install", installed: false, err: nil, wantLog: false, wantRestart: false},
+		{
+			name: "already up to date is not a warning", installed: false, err: errUpToDate, wantLog: false,
+			wantRestart: false,
+		},
+		{name: "real failure is logged", installed: false, err: errDownload, wantLog: true, wantRestart: false},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("INVOCATION_ID", "0123456789abcdef")
+
 			var gotVersion string
 
+			restarts := 0
 			handler := new(CommandHandler)
-			handler.selfUpdate = func(version string) error {
+			handler.deployLocks = newAppLocker()
+			handler.restartUnit = func(context.Context) error {
+				restarts++
+
+				return nil
+			}
+			handler.selfUpdate = func(version string) (bool, error) {
 				gotVersion = version
 
-				return test.err
+				return test.installed, test.err
 			}
 
 			logs := new(synchronizedBuffer)
@@ -481,7 +497,127 @@ func TestSelfUpdateInBackground(t *testing.T) {
 			if logged := strings.Contains(logs.String(), "auto-update check failed"); logged != test.wantLog {
 				t.Errorf("warning logged = %v, want %v (log: %q)", logged, test.wantLog, logs.String())
 			}
+
+			if (restarts == 1) != test.wantRestart || restarts > 1 {
+				t.Errorf("restarts = %d, want restart %v", restarts, test.wantRestart)
+			}
 		})
+	}
+}
+
+// TestUpdateRestartWaitsForRunningDeploy: the update used to restart the
+// daemon the moment it was installed, killing the ship that triggered it
+// (or any deploy the hourly check overlapped) halfway through activation.
+// The restart now waits until no deploy holds a lock, and nothing new
+// starts once it is queued.
+func TestUpdateRestartWaitsForRunningDeploy(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "0123456789abcdef")
+	log.SetOutput(new(synchronizedBuffer))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	restarted := make(chan struct{}, 1)
+	handler := new(CommandHandler)
+	handler.deployLocks = newAppLocker()
+	handler.selfUpdate = func(string) (bool, error) { return true, nil }
+	handler.restartUnit = func(context.Context) error {
+		restarted <- struct{}{}
+
+		return nil
+	}
+
+	release, acquired := handler.deployLocks.tryAcquire(testApp)
+	if !acquired {
+		t.Fatal("could not take the deploy lock")
+	}
+
+	done := handler.selfUpdateInBackground()
+
+	select {
+	case <-restarted:
+		t.Fatal("the daemon restarted while a deploy held its lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Waiting for deploys never blocks new ones.
+	releaseOther, otherAcquired := handler.deployLocks.tryAcquire("other")
+	if !otherAcquired {
+		t.Fatal("a deploy was refused while the restart was only waiting")
+	}
+
+	release()
+	releaseOther()
+
+	select {
+	case <-restarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the restart never ran once the deploys finished")
+	}
+
+	<-done
+
+	_, acquired = handler.deployLocks.tryAcquire(testApp)
+	if acquired {
+		t.Fatal("a deploy started after the restart was queued; systemd would kill it")
+	}
+
+	if got := handler.deployLocks.refusal(testApp); got != daemonRestartingMessage {
+		t.Errorf("refusal = %q, want the restarting message", got)
+	}
+}
+
+func TestUpdateRestartFailureReopensDeploys(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "0123456789abcdef")
+
+	logs := new(synchronizedBuffer)
+
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	handler := new(CommandHandler)
+	handler.deployLocks = newAppLocker()
+	handler.selfUpdate = func(string) (bool, error) { return true, nil }
+	handler.restartUnit = func(context.Context) error { return errRenameFailed }
+
+	<-handler.selfUpdateInBackground()
+
+	release, acquired := handler.deployLocks.tryAcquire(testApp)
+	if !acquired {
+		t.Fatal("deploys stay refused after a restart that was never queued")
+	}
+
+	release()
+
+	if !strings.Contains(logs.String(), "sudo systemctl restart "+daemonUnitName) {
+		t.Errorf("no manual restart hint: %q", logs.String())
+	}
+
+	if got := handler.deployLocks.refusal(testApp); got != appOperationBusyMessage(testApp) {
+		t.Errorf("refusal = %q, want the busy message", got)
+	}
+}
+
+// Outside systemd there is no unit to restart; the update waits for the
+// next start, and deploys are never refused.
+func TestUpdateOutsideSystemdDoesNotRestart(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "")
+
+	logs := new(synchronizedBuffer)
+
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	handler := new(CommandHandler)
+	handler.selfUpdate = func(string) (bool, error) { return true, nil }
+	handler.restartUnit = func(context.Context) error {
+		t.Error("restarted a daemon systemd does not run")
+
+		return nil
+	}
+
+	handler.updateDaemon("[auto-update]")
+
+	if !strings.Contains(logs.String(), "not running under systemd") {
+		t.Errorf("log = %q", logs.String())
 	}
 }
 

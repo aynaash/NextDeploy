@@ -2,12 +2,15 @@ package buildflow
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
 // Two valid AES-256 keys (base64 of 32 bytes).
@@ -54,7 +57,7 @@ func TestEnsureNextBuildRebuildsABuildMadeWithoutTheKey(t *testing.T) {
 	log, buf := testLogger()
 	dep := fake.deps()
 
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
 	if err != nil {
 		t.Fatalf("ensureNextBuild: %v", err)
 	}
@@ -74,7 +77,7 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	log, _ := testLogger()
 	dep := fake.deps()
 
-	_, err := dep.ensureNextBuild(context.Background(), targetVPS, vpsConfig(), log)
+	_, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +96,7 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	}
 
 	// Same key: reused.
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
 	if err != nil || rebuilt {
 		t.Fatalf("a build made with the same key was not reused: rebuilt=%v err=%v", rebuilt, err)
 	}
@@ -108,7 +111,7 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	for _, engine := range []string{engineLegacy, "nextserver"} {
 		writeFile(t, actionsKeyStampFile, actionsKeyStamp(pinnedKey))
 
-		rebuilt, err = dep.ensureNextBuild(context.Background(), targetServerless,
+		rebuilt, err = dep.ensureNextBuild(context.Background(), targetServerless, nextcore.OutputModeStandalone,
 			serverlessConfig(providerCloudflare, engine), log)
 		if err != nil || !rebuilt {
 			t.Errorf("cloudflare %s reused a build made with another key: rebuilt=%v err=%v", engine, rebuilt, err)
@@ -152,9 +155,149 @@ func TestRunReportsWhetherTheBuildIsPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !res.ActionsKeyPinned || len(fake.builds) != 1 {
-		t.Fatalf("pinned=%v builds=%v", res.ActionsKeyPinned, fake.builds)
+	// The metadata step's build is the build: it ran with the key and is
+	// stamped, so the standalone it left is reused.
+	if !res.ActionsKeyPinned || fake.generateCalls != 1 || len(fake.builds) != 0 {
+		t.Fatalf("pinned=%v metadata builds=%d builds=%v", res.ActionsKeyPinned, fake.generateCalls, fake.builds)
 	}
+}
+
+// TestColdShipBuildsOnceWithAPinnedKey is the sim's fresh ship: the metadata
+// step ran `next build` with the pinned key in the environment but left no
+// stamp, so ensureNextBuild called it "a different Server Actions key" and
+// built a second time. A cold build, in every output mode, runs once.
+func TestColdShipBuildsOnceWithAPinnedKey(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   func() *config.NextDeployConfig
+		mode  nextcore.OutputMode
+		build func(t *testing.T)
+	}{
+		{"vps standalone", vpsConfig, nextcore.OutputModeStandalone, makeStandalone},
+		{"vps default", vpsConfig, nextcore.OutputModeDefault, makeBuildID},
+		{"vps export", vpsConfig, nextcore.OutputModeExport, makeBuildID},
+		{
+			"aws", func() *config.NextDeployConfig { return serverlessConfig("aws", "") },
+			nextcore.OutputModeStandalone, makeStandalone,
+		},
+		{"cloudflare nextserver", func() *config.NextDeployConfig {
+			return serverlessConfig(providerCloudflare, "nextserver")
+		}, nextcore.OutputModeStandalone, makeStandalone},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			inTempProject(t)
+			mkdir(t, "out")
+			t.Setenv(fleet.ActionsKeyEnv, pinnedKey)
+
+			fake := newFake()
+			fake.generated = payloadFor(testCase.mode)
+			fake.refreshed = fake.generated
+			fake.onGenerate = func() {
+				// `next build` empties .next, then writes its output.
+				err := os.RemoveAll(".next")
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				testCase.build(t)
+			}
+
+			log, buf := testLogger()
+
+			res, err := fake.deps().run(context.Background(), opts(testCase.cfg(), log))
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if builds := fake.generateCalls + len(fake.builds); builds != 1 {
+				t.Fatalf("a cold ship ran next build %d times (metadata %d, then %v):\n%s",
+					builds, fake.generateCalls, fake.builds, buf.String())
+			}
+
+			if strings.Contains(buf.String(), "different Server Actions key") {
+				t.Errorf("the build just made with the pinned key was called another key's:\n%s", buf.String())
+			}
+
+			if !res.ActionsKeyPinned {
+				t.Error("the build made with the pinned key is not reported pinned")
+			}
+		})
+	}
+}
+
+// TestReuseStillNeedsTheStampOutsideStandalone: a default-mode build is now
+// reused like a standalone one, so it must check the key the same way.
+func TestReuseStillNeedsTheStampOutsideStandalone(t *testing.T) {
+	inTempProject(t)
+	makeBuildID(t)
+	t.Setenv(fleet.ActionsKeyEnv, pinnedKey)
+
+	fake := newFake()
+	log, buf := testLogger()
+	dep := fake.deps()
+
+	for _, stamp := range []string{"", "sha256:0000\n"} {
+		if stamp != "" {
+			writeFile(t, actionsKeyStampFile, stamp)
+		}
+
+		rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, vpsConfig(), log)
+		if err != nil || !rebuilt {
+			t.Fatalf("stamp %q: a build without the pinned key was reused: rebuilt=%v err=%v\n%s",
+				stamp, rebuilt, err, buf.String())
+		}
+	}
+
+	// runBuild stamped it: now it is reused.
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, vpsConfig(), log)
+	if err != nil || rebuilt {
+		t.Fatalf("a default-mode build made with the key was not reused: rebuilt=%v err=%v", rebuilt, err)
+	}
+}
+
+// TestMetadataBuildFailureLeavesNoStamp: a failed metadata build must not
+// leave the old build's stamp behind.
+func TestMetadataBuildFailureLeavesNoStamp(t *testing.T) {
+	inTempProject(t)
+	makeStandalone(t)
+	t.Setenv(fleet.ActionsKeyEnv, pinnedKey)
+	writeFile(t, actionsKeyStampFile, actionsKeyStamp(pinnedKey))
+
+	fake := newFake()
+	fake.generateErr = errFakeMetadata
+	log, _ := testLogger()
+
+	_, err := fake.deps().run(context.Background(), opts(vpsConfig(), log))
+	if !errors.Is(err, errFakeMetadata) {
+		t.Fatalf("err = %v, want the metadata error", err)
+	}
+
+	if builtWithCurrentKey() {
+		t.Error("a failed build kept the stamp of the build it replaced")
+	}
+
+	// A stamp that cannot be cleared stops the build before it runs.
+	err = os.RemoveAll(".next")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mkdir(t, actionsKeyStampFile+"/x")
+
+	fake = newFake()
+
+	_, err = fake.deps().run(context.Background(), opts(vpsConfig(), log))
+	if err == nil || fake.generateCalls != 0 {
+		t.Fatalf("ran the metadata build over a stamp it could not clear: err=%v calls=%d", err, fake.generateCalls)
+	}
+}
+
+// makeBuildID creates .next/BUILD_ID, which every finished build leaves.
+func makeBuildID(t *testing.T) {
+	t.Helper()
+
+	writeFile(t, buildIDFile, "build-1")
 }
 
 func TestStampFailuresAreHandled(t *testing.T) {

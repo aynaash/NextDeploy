@@ -29,10 +29,13 @@ const (
 	projectRoot        = "."
 	standaloneSubdir   = "standalone"
 	standaloneBuildDir = ".next/standalone"
-	publicDir          = "public"
-	metadataSource     = ".nextdeploy/metadata.json"
-	metadataFile       = "metadata.json"
-	tarballName        = "app.tar.gz"
+	// buildIDFile is written by every successful `next build`, whatever the
+	// output mode; the metadata step reads it too.
+	buildIDFile    = ".next/BUILD_ID"
+	publicDir      = "public"
+	metadataSource = ".nextdeploy/metadata.json"
+	metadataFile   = "metadata.json"
+	tarballName    = "app.tar.gz"
 
 	// AWS Lambda's 250MB limit is the strictest of the three targets; the
 	// audit warns at 200MB and flags 250MB regardless of target, so a
@@ -253,9 +256,9 @@ func (d *deps) inputsUnchanged(cfg *config.NextDeployConfig) bool {
 }
 
 func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
-	payload, err := d.generateMetadata()
+	payload, err := d.buildForMetadata(opts.Log)
 	if err != nil {
-		return nil, fmt.Errorf("generate metadata: %w", err)
+		return nil, err
 	}
 
 	target := opts.Cfg.ResolveTargetType(payload.Config.TargetType)
@@ -266,7 +269,7 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 		return nil, err
 	}
 
-	rebuilt, err := d.ensureNextBuild(ctx, target, opts.Cfg, opts.Log)
+	rebuilt, err := d.ensureNextBuild(ctx, target, payload.OutputMode, opts.Cfg, opts.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -291,6 +294,27 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 	auditBundle(&payload, result.StandaloneDir, opts.Log)
 
 	return result, nil
+}
+
+// buildForMetadata runs the metadata step, which always runs the project's
+// build script with this process's environment, the pinned Server Actions
+// key included, and stamps that build like runBuild stamps its own. Without
+// the stamp, ensureNextBuild saw an unstamped build under a pinned key and
+// built again: every cold ship with a pinned key ran `next build` twice.
+func (d *deps) buildForMetadata(log *shared.Logger) (nextcore.NextCorePayload, error) {
+	err := clearActionsKeyStamp()
+	if err != nil {
+		return nextcore.NextCorePayload{}, err
+	}
+
+	payload, err := d.generateMetadata()
+	if err != nil {
+		return nextcore.NextCorePayload{}, fmt.Errorf("generate metadata: %w", err)
+	}
+
+	stampActionsKey(log)
+
+	return payload, nil
 }
 
 func newResult(payload *nextcore.NextCorePayload, target string) *Result {
@@ -402,9 +426,15 @@ func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextD
 //	    no standalone           → run with --webpack
 //	    standalone is Turbopack → re-run with --webpack (overwrite)
 //	    standalone is Webpack   → no-op
-//	target=serverless (AWS) / target=vps:
+//	target=serverless (AWS) / target=vps, output standalone:
 //	    no standalone → run vanilla `next build`
 //	    standalone exists → no-op (trust the user)
+//	target=vps, output default or export:
+//	    no .next/BUILD_ID → run vanilla `next build`
+//	    BUILD_ID exists → no-op (that build is what ships)
+//
+// Every reuse also needs the build's Server Actions key stamp to match the
+// key set now.
 //
 // The Cloudflare branch runs the explicit Webpack path because the
 // adapter scans .next/server/app/*.js and dynamic-imports each compiled
@@ -412,13 +442,19 @@ func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextD
 // once esbuild bundles them. AWS and VPS ship the full standalone
 // server.js so either bundler works there.
 func (d *deps) ensureNextBuild(
-	ctx context.Context, target string, cfg *config.NextDeployConfig, log *shared.Logger,
+	ctx context.Context, target string, mode nextcore.OutputMode, cfg *config.NextDeployConfig, log *shared.Logger,
 ) (bool, error) {
 	if target == targetServerless && isCloudflare(cfg) {
 		return d.ensureCloudflareBuild(ctx, cfg, log)
 	}
 
-	if standaloneReusable(log) {
+	if target == targetVPS && mode != nextcore.OutputModeStandalone {
+		if buildReusable(log) {
+			log.Info("Existing %s build detected — skipping rebuild.", mode)
+
+			return false, nil
+		}
+	} else if standaloneReusable(log) {
 		log.Info("Existing standalone build detected — skipping rebuild.")
 
 		return false, nil
@@ -433,6 +469,24 @@ func standaloneReusable(log *shared.Logger) bool {
 	switch {
 	case !hasStandaloneBuild():
 		log.Info("No standalone build found — running `next build`.")
+
+		return false
+	case !builtWithCurrentKey():
+		logActionsKeyRebuild(log)
+
+		return false
+	default:
+		return true
+	}
+}
+
+// buildReusable is standaloneReusable for a VPS app that does not use
+// output: standalone: there the release is .next (or the export dir) itself,
+// so any finished build made with the current key is the one to ship.
+func buildReusable(log *shared.Logger) bool {
+	switch {
+	case !hasFinishedBuild():
+		log.Info("No build found — running `next build`.")
 
 		return false
 	case !builtWithCurrentKey():
@@ -509,6 +563,12 @@ func hasStandaloneBuild() bool {
 	info, err := os.Stat(standaloneBuildDir)
 
 	return err == nil && info.IsDir()
+}
+
+func hasFinishedBuild() bool {
+	info, err := os.Stat(buildIDFile)
+
+	return err == nil && info.Mode().IsRegular()
 }
 
 func isCloudflare(cfg *config.NextDeployConfig) bool {

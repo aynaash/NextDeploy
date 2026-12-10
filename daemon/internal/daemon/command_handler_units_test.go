@@ -246,10 +246,10 @@ func stubSelfUpdateForTest(t *testing.T, handler *CommandHandler) <-chan struct{
 	t.Helper()
 
 	called := make(chan struct{}, 1)
-	handler.selfUpdate = func(string) error {
+	handler.selfUpdate = func(string) (bool, error) {
 		called <- struct{}{}
 
-		return errCommandHandlerTestUpToDate
+		return false, errCommandHandlerTestUpToDate
 	}
 
 	return called

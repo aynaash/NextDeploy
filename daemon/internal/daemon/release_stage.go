@@ -114,7 +114,7 @@ func (ch *CommandHandler) stageRelease(args map[string]any) (staged *ReleaseCont
 	// same app must not interleave symlink flips or port writes.
 	release, acquired := ch.deployLocks.tryAcquire(appName)
 	if !acquired {
-		return nil, nil, &appBusyError{appName: appName}
+		return nil, nil, &appBusyError{message: ch.deployLocks.refusal(appName)}
 	}
 
 	upload := unpackedUpload{appName: appName, tarballPath: tarballPath, tmpDir: tmpDir, meta: meta}
@@ -130,12 +130,13 @@ func (ch *CommandHandler) stageRelease(args map[string]any) (staged *ReleaseCont
 }
 
 // appBusyError is the refusal when another mutating operation holds the
-// app's deploy lock. Its text is the message the operator has always seen.
+// app's deploy lock (the message the operator has always seen), or the
+// daemon is restarting into an update.
 type appBusyError struct {
-	appName string
+	message string
 }
 
-func (e *appBusyError) Error() string { return appOperationBusyMessage(e.appName) }
+func (e *appBusyError) Error() string { return e.message }
 
 // unpackedUpload is an upload extracted into tmpDir, with its metadata.
 type unpackedUpload struct {
@@ -250,7 +251,7 @@ func (ch *CommandHandler) handleActivate(args map[string]any) wire.Response {
 
 	release, acquired := ch.deployLocks.tryAcquire(appName)
 	if !acquired {
-		return commandHandlerFailure(appOperationBusyMessage(appName))
+		return commandHandlerFailure(ch.deployLocks.refusal(appName))
 	}
 	defer release()
 
