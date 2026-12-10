@@ -5,13 +5,17 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func newTestCaddyManager(t *testing.T) *CaddyManager {
 	t.Helper()
 
-	return &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	return &CaddyManager{
+		configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+	}
 }
 
 func writeFragment(t *testing.T, manager *CaddyManager, appName, body string) string {
@@ -25,6 +29,29 @@ func writeFragment(t *testing.T, manager *CaddyManager, appName, body string) st
 	}
 
 	return path
+}
+
+// supersedeClaiming supersedes every other app's fragment claiming one of
+// addrs, as GenerateConfig does once its sandbox validation passed, and
+// returns the apps superseded.
+func supersedeClaiming(manager *CaddyManager, appName string, addrs []string) ([]string, error) {
+	claiming, err := manager.fragmentsClaiming(addrs, appName)
+	if err != nil {
+		return nil, err
+	}
+
+	fragments, err := manager.supersedeFragments(claiming)
+
+	apps := make([]string, 0, len(fragments))
+	for _, frag := range fragments {
+		apps = append(apps, frag.app)
+	}
+
+	if len(apps) == 0 {
+		apps = nil
+	}
+
+	return apps, err
 }
 
 func TestSiteAddrs(t *testing.T) {
@@ -54,9 +81,9 @@ func TestSupersedeConflictsRemovesStaleFragment(t *testing.T) {
 	stale := writeFragment(t, manager, "old", "a.com, www.a.com {\n\troot * /old\n}\n")
 	unrelated := writeFragment(t, manager, "other", "b.com {\n\troot * /other\n}\n")
 
-	superseded, err := manager.supersedeConflicts("new", []string{"a.com", "www.a.com"})
+	superseded, err := supersedeClaiming(manager, "new", []string{"a.com", "www.a.com"})
 	if err != nil {
-		t.Fatalf("supersedeConflicts: %v", err)
+		t.Fatalf("supersedeClaiming: %v", err)
 	}
 
 	if !reflect.DeepEqual(superseded, []string{"old"}) {
@@ -80,9 +107,9 @@ func TestSupersedeConflictsPartialOverlapStillCollides(t *testing.T) {
 	manager := newTestCaddyManager(t)
 	writeFragment(t, manager, "old", "a.com, legacy.a.com {\n}\n")
 
-	superseded, err := manager.supersedeConflicts("new", []string{"a.com", "www.a.com"})
+	superseded, err := supersedeClaiming(manager, "new", []string{"a.com", "www.a.com"})
 	if err != nil {
-		t.Fatalf("supersedeConflicts: %v", err)
+		t.Fatalf("supersedeClaiming: %v", err)
 	}
 
 	if !reflect.DeepEqual(superseded, []string{"old"}) {
@@ -97,9 +124,9 @@ func TestSupersedeConflictsSpareOwnFragment(t *testing.T) {
 	manager := newTestCaddyManager(t)
 	own := writeFragment(t, manager, "myapp", "a.com {\n}\n")
 
-	superseded, err := manager.supersedeConflicts("myapp", []string{"a.com"})
+	superseded, err := supersedeClaiming(manager, "myapp", []string{"a.com"})
 	if err != nil {
-		t.Fatalf("supersedeConflicts: %v", err)
+		t.Fatalf("supersedeClaiming: %v", err)
 	}
 
 	if len(superseded) != 0 {
@@ -116,9 +143,9 @@ func TestSupersedeConflictsNoOpWhenNoOverlap(t *testing.T) {
 	manager := newTestCaddyManager(t)
 	keep := writeFragment(t, manager, "other", "b.com {\n}\n")
 
-	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
+	superseded, err := supersedeClaiming(manager, "new", []string{"a.com"})
 	if err != nil {
-		t.Fatalf("supersedeConflicts: %v", err)
+		t.Fatalf("supersedeClaiming: %v", err)
 	}
 
 	if len(superseded) != 0 {
@@ -146,9 +173,9 @@ func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
+	superseded, err := supersedeClaiming(manager, "new", []string{"a.com"})
 	if err != nil {
-		t.Fatalf("supersedeConflicts: %v", err)
+		t.Fatalf("supersedeClaiming: %v", err)
 	}
 
 	if len(superseded) != 0 {
@@ -162,11 +189,14 @@ func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 }
 
 func TestSupersedeConflictsMissingDirIsNotAnError(t *testing.T) {
-	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	manager := &CaddyManager{
+		configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+	}
 
-	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
+	superseded, err := supersedeClaiming(manager, "new", []string{"a.com"})
 	if err != nil {
-		t.Fatalf("supersedeConflicts on a missing dir: %v", err)
+		t.Fatalf("supersedeClaiming on a missing dir: %v", err)
 	}
 
 	if len(superseded) != 0 {

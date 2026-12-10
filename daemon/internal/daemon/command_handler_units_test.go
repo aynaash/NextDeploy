@@ -101,6 +101,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 	caddy := new(CaddyManager)
 	caddy.configDir = filepath.Join(root, "caddy")
 	caddy.mainCaddyfile = filepath.Join(root, "no-caddy", "Caddyfile")
+	caddy.lockPath = filepath.Join(root, "run", "caddy.lock")
 
 	handler = &CommandHandler{
 		config:           new(wire.DaemonConfig),
