@@ -47,6 +47,7 @@ The loader rejects unknown keys. See https://nextdeploy.org/docs/config/referenc
 | `nextdeploy init` | `--target vps\|cloudflare\|aws`, `--mode scaffold\|sniff`, `--db d1\|byo\|none` | Creates `nextdeploy.yml`. With these flags it doesn't prompt |
 | `nextdeploy target` | `--json` | Prints the resolved target |
 | `nextdeploy inspect` | | Routes, Server Actions and integrations of the built app |
+| `nextdeploy doctor` | `--fix`, `--json` | Finds an outdated `compatibility_date` or Lambda `runtime` in `nextdeploy.yml`. `--fix` rewrites them in place |
 | `nextdeploy plan` | `--json`, `--detailed-exitcode`, `--only dataplane,edge`, `-e <env>` | Dry run of Cloudflare resource changes. Exit 2 on drift |
 | `nextdeploy apply` | `--yes`, `-e <env>` | Creates or updates the declared Cloudflare resources |
 | `nextdeploy ship` (alias `deploy`) | `--verify`, `--json`, `-e <env>`, `-f/--force`, `--canary <1-99>`, `--no-provision`, `-v` | Builds and deploys. `--json` prints one result object: `status`, `stage` on failure, `live_url`, and `diagnostics` (file, line, kind, hint) for build failures |

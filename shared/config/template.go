@@ -227,7 +227,7 @@ func GetSampleConfigTemplate(targetType string) string {
 	switch targetType {
 	case targetServerless:
 		return commonHeader + serverlessTemplate + commonFooter
-	case "cloudflare":
+	case providerCloudflare:
 		return commonHeader + cloudflareTemplate + commonFooter
 	default:
 		return commonHeader + vpsTemplate + commonFooter

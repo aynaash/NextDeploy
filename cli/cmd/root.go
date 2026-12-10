@@ -71,6 +71,7 @@ func rootSubcommands() []*cobra.Command {
 		newCredsCmd(),
 		newDestroyCmd(),
 		newDevCmd(),
+		newDoctorCmd(),
 		newGenerateCICmd(),
 		newInitCmd(),
 		newInspectCmd(),
