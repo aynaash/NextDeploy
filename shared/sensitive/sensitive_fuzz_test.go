@@ -32,7 +32,7 @@ func FuzzScrub(f *testing.F) {
 	f.Add("bearer\tabcdefghijklmnopqrstuvwxyz", "")
 	f.Add("BEARER\nabcdefghijklmnopqrstuvwxyz", "")
 	f.Add("Authorization:\tabcdefghijklmnopqrstuvwxyz", "")
-	f.Add("key "+"AKIA"+"ABCDEFGHIJKLMNOP leaked", "") // split so the pre-commit secret scan passes
+	f.Add("key "+"AKIA"+"ABCDEFGHIJKLMNOP leaked", "") // Split so the pre-commit secret scan passes.
 	f.Add("token=sk_live_000000000042 in url", "sk_live_000000000042")
 	f.Add("short secret abc stays", "abc")
 

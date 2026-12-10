@@ -17,7 +17,7 @@ func ExampleScrub() {
 
 	fmt.Println(sensitive.Scrub("stripe key sk_live_51HqLyjWDarjtT1zdp7dc rejected for account abc123"))
 	fmt.Println(sensitive.Scrub("curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30' https://api.example.com"))
-	fmt.Println(sensitive.Scrub("found " + "AKIA" + "IOSFODNN7EXAMPLE in .env")) // AWS's documented example key, split for the secret scan
+	fmt.Println(sensitive.Scrub("found " + "AKIA" + "IOSFODNN7EXAMPLE in .env")) // AWS's documented example key, split for the secret scan.
 	// Output:
 	// stripe key *** rejected for account abc123
 	// curl -H 'Authorization: Bearer ***' https://api.example.com
