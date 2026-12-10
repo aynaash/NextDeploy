@@ -26,6 +26,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 const (
@@ -196,9 +198,12 @@ func (*LocalHost) ReadFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// WriteFile writes data to path with perm.
+// WriteFile replaces path with data at perm atomically, so a crash mid-write
+// never leaves a truncated sshd drop-in, unit or daemon config behind.
 func (*LocalHost) WriteFile(path string, data []byte, perm os.FileMode) error {
-	err := os.WriteFile(path, data, perm)
+	err := sharedfs.WriteFileAtomic(path, data, perm, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("write file: %w", err)
 	}

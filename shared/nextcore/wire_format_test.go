@@ -70,7 +70,7 @@ func TestMetadataAlwaysEmitsConfig(t *testing.T) {
 
 	payload.AppName = "demo"
 
-	err = createBuildLock(&payload, "hash")
+	err = createBuildLock(&payload, "hash", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestMetadataAlwaysEmitsConfig(t *testing.T) {
 		DNSProvider:      "",
 	}
 
-	err = createBuildLock(&payload, "hash")
+	err = createBuildLock(&payload, "hash", "")
 	if err != nil {
 		t.Fatal(err)
 	}

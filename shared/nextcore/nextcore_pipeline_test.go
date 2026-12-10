@@ -151,7 +151,7 @@ func TestCreateBuildLockAndLoadMetadata(t *testing.T) {
 
 	payload := pipelineTestPayload()
 
-	err = createBuildLock(&payload, "hash-1")
+	err = createBuildLock(&payload, "hash-1", "")
 	if err != nil {
 		t.Fatalf("createBuildLock: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestCreateBuildLock_MissingOutputDir(t *testing.T) {
 
 	payload := pipelineTestPayload()
 
-	err := createBuildLock(&payload, "")
+	err := createBuildLock(&payload, "", "")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want os.ErrNotExist", err)
 	}
@@ -212,7 +212,7 @@ func TestCreateBuildLock_LockPathBlocked(t *testing.T) {
 
 	payload := pipelineTestPayload()
 
-	err = createBuildLock(&payload, "")
+	err = createBuildLock(&payload, "", "")
 	if err == nil || !strings.Contains(err.Error(), "write "+BuildLockFileName) {
 		t.Fatalf("err = %v, want build.lock write error", err)
 	}

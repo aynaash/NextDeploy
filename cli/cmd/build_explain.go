@@ -38,9 +38,10 @@ func buildExplainBuildPhases() []phase {
 		{
 			Num:   buildStepGate,
 			Title: "Incremental build gate",
-			Narrative: "Checks .nextdeploy/build.lock against the current git commit AND a fingerprint " +
+			Narrative: "Checks .nextdeploy/build.lock against the current git commit, a hash of the " +
+				"uncommitted changes (diff against HEAD plus untracked files), AND a fingerprint " +
 				"of the build-affecting config (app.name, domain, environment, port, target, cdn). " +
-				"If both match, `next build` is skipped — but metadata and the VPS tarball are still " +
+				"If all match, `next build` is skipped — but metadata and the VPS tarball are still " +
 				"regenerated so what ships matches the current config. --force bypasses this gate.",
 			Ref:      "cli/cmd/build.go:24",
 			Function: "nextcore.ValidateBuildState",

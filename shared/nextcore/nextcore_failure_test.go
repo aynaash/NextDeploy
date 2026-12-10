@@ -137,7 +137,7 @@ func TestCreateBuildLock_UnmarshalableMetadata(t *testing.T) {
 	payload := pipelineTestPayload()
 	payload.NextBuildMetadata.ImagesManifest = make(chan int)
 
-	err := createBuildLock(&payload, "hash")
+	err := createBuildLock(&payload, "hash", "")
 	if err == nil || !strings.HasPrefix(err.Error(), "marshal metadata:") {
 		t.Fatalf("err = %v, want marshal metadata error", err)
 	}
