@@ -127,7 +127,7 @@ func TestDownloadChecksums(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		got, err := downloadChecksums(context.Background(), srv.URL)
+		got, err := downloadChecksums(context.Background(), srv.URL, maxChecksumsSize)
 		if err != nil {
 			t.Fatalf("downloadChecksums: %v", err)
 		}
@@ -141,7 +141,7 @@ func TestDownloadChecksums(t *testing.T) {
 		srv := httptest.NewServer(status(http.StatusInternalServerError))
 		defer srv.Close()
 
-		_, err := downloadChecksums(context.Background(), srv.URL)
+		_, err := downloadChecksums(context.Background(), srv.URL, maxChecksumsSize)
 
 		statusErr, ok := errors.AsType[*statusError](err)
 		if !ok || statusErr.code != http.StatusInternalServerError {
@@ -150,7 +150,7 @@ func TestDownloadChecksums(t *testing.T) {
 	})
 
 	t.Run("bad url", func(t *testing.T) {
-		_, err := downloadChecksums(context.Background(), "http://bad host/")
+		_, err := downloadChecksums(context.Background(), "http://bad host/", maxChecksumsSize)
 		if err == nil {
 			t.Fatal("want error for an invalid url")
 		}
@@ -161,7 +161,7 @@ func TestDownloadChecksums(t *testing.T) {
 		url := srv.URL
 		srv.Close()
 
-		_, err := downloadChecksums(context.Background(), url)
+		_, err := downloadChecksums(context.Background(), url, maxChecksumsSize)
 		if err == nil {
 			t.Fatal("want error for a closed server")
 		}
@@ -176,7 +176,7 @@ func TestDownloadChecksums(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, err := downloadChecksums(context.Background(), srv.URL)
+		_, err := downloadChecksums(context.Background(), srv.URL, maxChecksumsSize)
 		if err == nil || !strings.HasPrefix(err.Error(), "read checksums: ") {
 			t.Fatalf("want a read error for a truncated body, got %v", err)
 		}
@@ -432,12 +432,12 @@ func TestDownloadBinary(t *testing.T) {
 func TestWriteDownload(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "f")
 
-	written, err := writeDownload(dest, strings.NewReader("hello"))
+	written, err := writeDownload(dest, strings.NewReader("hello"), maxArchiveSize)
 	if err != nil || written != 5 {
 		t.Fatalf("writeDownload = %d, %v", written, err)
 	}
 
-	_, err = writeDownload(dest, errReader{})
+	_, err = writeDownload(dest, errReader{}, maxArchiveSize)
 	if err == nil {
 		t.Fatal("a read error must fail the download")
 	}

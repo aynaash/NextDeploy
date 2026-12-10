@@ -201,23 +201,73 @@ func parseUnixTime(s string) (time.Time, error) {
 	return time.Unix(sec, 0), nil
 }
 
-// checkAndPrint prints an "update available" notice when GitHub has a newer
-// release than current. Errors are silent: this runs on every CLI start.
-func (u *updater) checkAndPrint(ctx context.Context, current string) {
-	if current == "dev" || current == "" {
+// checkTimeout bounds the background update check started by StartCheck.
+const checkTimeout = 5 * time.Second
+
+// Notice is an update check running in the background. The check never
+// writes anything itself: its text is held until Print, so it cannot land in
+// the middle of a command's output.
+type Notice struct {
+	result chan string
+	cancel context.CancelFunc
+}
+
+// StartCheck starts checking GitHub for a release newer than current. Call
+// Print on the result once the command's own output is done.
+func StartCheck(current string) *Notice {
+	return newUpdater().startCheck(context.Background(), current)
+}
+
+// startCheck runs updateNotice in a goroutine, bounded by checkTimeout. The
+// copy it runs on discards the rate-limit message latestRelease would
+// otherwise print to stderr mid-command.
+func (u *updater) startCheck(ctx context.Context, current string) *Notice {
+	checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+	notice := &Notice{result: make(chan string, 1), cancel: cancel}
+
+	quiet := *u
+	quiet.out = io.Discard
+	quiet.errOut = io.Discard
+
+	go func() { notice.result <- quiet.updateNotice(checkCtx, current) }()
+
+	return notice
+}
+
+// Print waits up to wait for the check to finish, writes its notice to out if
+// there is one, and stops the check. A check still running after wait is
+// dropped. A nil Notice prints nothing.
+func (n *Notice) Print(out io.Writer, wait time.Duration) {
+	if n == nil {
 		return
+	}
+	defer n.cancel()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case text := <-n.result:
+		writef(out, "%s", text)
+	case <-timer.C:
+	}
+}
+
+// updateNotice returns the "update available" text when GitHub has a newer
+// release than current, and "" otherwise. Errors are silent: this runs on
+// every CLI start.
+func (u *updater) updateNotice(ctx context.Context, current string) string {
+	if current == "dev" || current == "" {
+		return ""
 	}
 
 	latest, err := u.latestRelease(ctx)
-	if err != nil {
-		return
+	if err != nil || latest.TagName == "" || !isNewer(latest.TagName, current) {
+		return ""
 	}
 
-	if latest.TagName != "" && isNewer(latest.TagName, current) {
-		writef(u.errOut, "\n  Update available: %s -> %s\n", current, latest.TagName)
-		writef(u.errOut, "   Run: nextdeploy update\n")
-		writef(u.errOut, "   %s\n\n", latest.HTMLURL)
-	}
+	return fmt.Sprintf("\n  Update available: %s -> %s\n   Run: nextdeploy update\n   %s\n\n",
+		current, latest.TagName, latest.HTMLURL)
 }
 
 // writef writes formatted output to w, ignoring terminal write errors.
