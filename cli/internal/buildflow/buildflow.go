@@ -26,12 +26,13 @@ const (
 
 	// projectRoot is where every build step runs: buildflow works on the
 	// current working directory (see announceProjectDir).
-	projectRoot        = "."
-	standaloneSubdir   = "standalone"
-	standaloneBuildDir = ".next/standalone"
-	// buildIDFile is written by every successful `next build`, whatever the
-	// output mode; the metadata step reads it too.
-	buildIDFile    = ".next/BUILD_ID"
+	projectRoot      = "."
+	standaloneSubdir = "standalone"
+	// defaultDistDir is Next's distDir when next.config sets none.
+	defaultDistDir = ".next"
+	// buildIDFile is written at the root of the distDir by every successful
+	// `next build`, whatever the output mode; the metadata step reads it too.
+	buildIDFile    = "BUILD_ID"
 	publicDir      = "public"
 	metadataSource = ".nextdeploy/metadata.json"
 	metadataFile   = "metadata.json"
@@ -157,7 +158,7 @@ func (d *deps) run(ctx context.Context, opts Opts) (*Result, error) {
 		return nil, err
 	}
 
-	res.ActionsKeyPinned = builtWithPinnedKey()
+	res.ActionsKeyPinned = builtWithPinnedKey(res.Payload.DistDir)
 
 	return res, nil
 }
@@ -238,7 +239,7 @@ func (d *deps) incrementalSkip(opts Opts) (res *Result, skipped bool, err error)
 	}
 
 	// The commit and config say nothing about the Server Actions key.
-	if !builtWithCurrentKey() {
+	if !builtWithCurrentKey(lastBuildDistDir()) {
 		logActionsKeyRebuild(opts.Log)
 
 		return nil, false, nil
@@ -316,8 +317,12 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 // key included, and stamps that build like runBuild stamps its own. Without
 // the stamp, ensureNextBuild saw an unstamped build under a pinned key and
 // built again: every cold ship with a pinned key ran `next build` twice.
+//
+// The distDir is only known once metadata exists, so the old stamp is cleared
+// where the previous build recorded it, and the new one goes where this
+// build put its output.
 func (d *deps) buildForMetadata(log *shared.Logger) (nextcore.NextCorePayload, error) {
-	err := clearActionsKeyStamp()
+	err := clearActionsKeyStamp(lastBuildDistDir())
 	if err != nil {
 		return nextcore.NextCorePayload{}, err
 	}
@@ -327,7 +332,7 @@ func (d *deps) buildForMetadata(log *shared.Logger) (nextcore.NextCorePayload, e
 		return nextcore.NextCorePayload{}, fmt.Errorf("generate metadata: %w", err)
 	}
 
-	stampActionsKey(log)
+	stampActionsKey(payload.DistDir, log)
 
 	return payload, nil
 }
@@ -472,29 +477,29 @@ func (d *deps) ensureNextBuild(
 	}
 
 	if target == targetVPS && mode != nextcore.OutputModeStandalone {
-		if buildReusable(log) {
+		if buildReusable(distDir, log) {
 			log.Info("Existing %s build detected — skipping rebuild.", mode)
 
 			return false, nil
 		}
-	} else if standaloneReusable(log) {
+	} else if standaloneReusable(distDir, log) {
 		log.Info("Existing standalone build detected — skipping rebuild.")
 
 		return false, nil
 	}
 
-	return d.runBuild(ctx, nextbuildTargetFor(target), log)
+	return d.runBuild(ctx, nextbuildTargetFor(target), distDir, log)
 }
 
 // standaloneReusable reports whether a standalone build exists and was made
 // with the Server Actions key a build would use now, and says why not.
-func standaloneReusable(log *shared.Logger) bool {
+func standaloneReusable(distDir string, log *shared.Logger) bool {
 	switch {
-	case !hasStandaloneBuild():
+	case !hasStandaloneBuild(distDir):
 		log.Info("No standalone build found — running `next build`.")
 
 		return false
-	case !builtWithCurrentKey():
+	case !builtWithCurrentKey(distDir):
 		logActionsKeyRebuild(log)
 
 		return false
@@ -506,13 +511,13 @@ func standaloneReusable(log *shared.Logger) bool {
 // buildReusable is standaloneReusable for a VPS app that does not use
 // output: standalone: there the release is .next (or the export dir) itself,
 // so any finished build made with the current key is the one to ship.
-func buildReusable(log *shared.Logger) bool {
+func buildReusable(distDir string, log *shared.Logger) bool {
 	switch {
-	case !hasFinishedBuild():
+	case !hasFinishedBuild(distDir):
 		log.Info("No build found — running `next build`.")
 
 		return false
-	case !builtWithCurrentKey():
+	case !builtWithCurrentKey(distDir):
 		logActionsKeyRebuild(log)
 
 		return false
@@ -528,7 +533,7 @@ func (d *deps) ensureCloudflareBuild(
 		return d.ensureLegacyWebpackBuild(ctx, distDir, log)
 	}
 
-	if standaloneReusable(log) {
+	if standaloneReusable(distDir, log) {
 		if nextcompile.IsTurbopackTree(projectRoot, distDir) {
 			log.Info("Existing Turbopack standalone detected — using NextServer Worker engine.")
 		} else {
@@ -538,14 +543,14 @@ func (d *deps) ensureCloudflareBuild(
 		return false, nil
 	}
 
-	return d.runBuild(ctx, nextbuild.TargetGeneric, log)
+	return d.runBuild(ctx, nextbuild.TargetGeneric, distDir, log)
 }
 
 func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, distDir string, log *shared.Logger) (bool, error) {
 	switch {
-	case !hasStandaloneBuild():
+	case !hasStandaloneBuild(distDir):
 		log.Info("No standalone build found — running `next build --webpack` (legacy engine).")
-	case !builtWithCurrentKey():
+	case !builtWithCurrentKey(distDir):
 		logActionsKeyRebuild(log)
 	case !nextcompile.IsTurbopackTree(projectRoot, distDir):
 		log.Info("Existing Webpack standalone detected — skipping rebuild.")
@@ -556,13 +561,15 @@ func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, distDir string, log
 		log.Info("Re-running `next build --webpack` (this overwrites .next/).")
 	}
 
-	return d.runBuild(ctx, nextbuild.TargetCloudflareWorker, log)
+	return d.runBuild(ctx, nextbuild.TargetCloudflareWorker, distDir, log)
 }
 
 // runBuild runs `next build` for target in the project root. The error is
 // returned as nextbuild produced it; it already says what failed.
-func (d *deps) runBuild(ctx context.Context, target nextbuild.Target, log *shared.Logger) (bool, error) {
-	err := clearActionsKeyStamp()
+func (d *deps) runBuild(
+	ctx context.Context, target nextbuild.Target, distDir string, log *shared.Logger,
+) (bool, error) {
+	err := clearActionsKeyStamp(distDir)
 	if err != nil {
 		return false, err
 	}
@@ -577,19 +584,31 @@ func (d *deps) runBuild(ctx context.Context, target nextbuild.Target, log *share
 		return false, err
 	}
 
-	stampActionsKey(log)
+	stampActionsKey(distDir, log)
 
 	return true, nil
 }
 
-func hasStandaloneBuild() bool {
-	info, err := os.Stat(standaloneBuildDir)
+// distDirOrDefault is next.config `distDir`, with "" meaning Next's .next.
+func distDirOrDefault(distDir string) string {
+	if distDir == "" {
+		return defaultDistDir
+	}
+
+	return distDir
+}
+
+// hasStandaloneBuild reports whether <distDir>/standalone exists. distDir ""
+// is .next; a custom distDir (`distDir: 'build'`) puts it under build/.
+func hasStandaloneBuild(distDir string) bool {
+	info, err := os.Stat(filepath.Join(distDirOrDefault(distDir), standaloneSubdir))
 
 	return err == nil && info.IsDir()
 }
 
-func hasFinishedBuild() bool {
-	info, err := os.Stat(buildIDFile)
+// hasFinishedBuild reports whether <distDir>/BUILD_ID exists.
+func hasFinishedBuild(distDir string) bool {
+	info, err := os.Stat(filepath.Join(distDirOrDefault(distDir), buildIDFile))
 
 	return err == nil && info.Mode().IsRegular()
 }
