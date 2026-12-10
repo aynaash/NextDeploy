@@ -51,7 +51,14 @@ mage testUnit       # Run unit tests with race detector
    - `docs(scope): ...` — documentation only
    - `test(scope): ...` — tests only
    - `ci(scope): ...` / `chore(scope): ...` — CI, dependencies, maintenance
-   - Add `!` after the type/scope (e.g., `feat(config)!: ...`) for breaking changes.
+   - **Never mark a commit as breaking.** Don't add `!` after the type/scope
+     (`feat(config)!: ...`) and don't write a `BREAKING CHANGE:` footer.
+     release-please turns either one into a major release, so `2.x` would
+     jump to `3.0.0`. The Go module path is `github.com/aynaash/nextdeploy/v2`,
+     and Go only accepts a v3 tag from a module whose path ends in `/v3`, so
+     that release would be unusable until go.mod and every import moved. If
+     your change breaks something, say so in the PR description and I'll plan
+     the major version on purpose.
 3. **Write tests:** New business logic should ship with unit tests; bug fixes
    should include a regression test.
 4. **Follow [CODE_QUALITY.md](./CODE_QUALITY.md):** Especially the boy-scout
