@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/shared"
@@ -51,6 +52,9 @@ type shipReport struct {
 	GitDirty      bool                   `json:"git_dirty"`
 	DurationMS    int64                  `json:"duration_ms"`
 	Version       string                 `json:"nextdeploy_version"`
+	// Warnings is every WARN and ERROR line the run logged, first line only,
+	// each once: the problems a long log would otherwise bury.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // shipRun is the state of one `ship` invocation: its flags, its logger, the
@@ -74,6 +78,9 @@ func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *ship
 		start:   time.Now(),
 		jsonOut: os.Stdout,
 	}
+
+	// Collect every WARN and ERROR from here on, for the recap emit prints.
+	shared.StartRecap()
 
 	commit, err := git.GetCommitHash(ctx)
 	if err == nil {
@@ -112,10 +119,16 @@ func newShipReport() shipReport {
 		GitDirty:      false,
 		DurationMS:    0,
 		Version:       shared.Version,
+		Warnings:      nil,
 	}
 }
 
+// emit ends the run: it repeats the run's warnings in one recap and, in
+// --json mode, prints the report.
 func (r *shipRun) emit() {
+	r.rep.Warnings = shared.StopRecap()
+	r.logRecap()
+
 	if !r.opts.json {
 		return
 	}
@@ -213,4 +226,23 @@ func verifyLiveURL(ctx context.Context, log *shared.Logger, url string) error {
 	}
 
 	return last
+}
+
+// logRecap repeats the run's warnings at the end, so the ones that need
+// action (a failed cache purge, an outdated compatibility_date) aren't lost
+// in the log above.
+func (r *shipRun) logRecap() {
+	if len(r.rep.Warnings) == 0 {
+		return
+	}
+
+	var recap strings.Builder
+
+	fmt.Fprintf(&recap, "%d warning(s) in this run, repeated here so they don't get lost:", len(r.rep.Warnings))
+
+	for _, warning := range r.rep.Warnings {
+		recap.WriteString("\n  • " + warning)
+	}
+
+	r.log.Warn("%s", recap.String())
 }
