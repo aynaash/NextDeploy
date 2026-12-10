@@ -146,12 +146,17 @@ func VerifySignature(payload []byte, signature, secret string) bool {
 // window. Combined with the HMAC signature (which covers the timestamp and
 // nonce), this prevents a captured command from being replayed.
 type ReplayGuard struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// seen maps a nonce to its anchor: the later of the time it was seen
+	// and its signed timestamp. A nonce is kept until anchor + window; by
+	// then its timestamp no longer passes the skew check.
 	seen   map[string]time.Time
 	window time.Duration
 	// path persists seen nonces so a restart inside the window does not
 	// forget them. Empty keeps them in memory only (tests).
 	path string
+	// now is swappable so tests can drive a fake clock.
+	now func() time.Time
 }
 
 func NewReplayGuard(window time.Duration) *ReplayGuard {
@@ -160,6 +165,7 @@ func NewReplayGuard(window time.Duration) *ReplayGuard {
 		seen:   make(map[string]time.Time),
 		window: window,
 		path:   "",
+		now:    time.Now,
 	}
 }
 
@@ -190,11 +196,11 @@ func NewPersistentReplayGuard(window time.Duration, path string) *ReplayGuard {
 		return guard
 	}
 
-	now := time.Now()
+	now := guard.now()
 
-	for nonce, seenAt := range stored {
-		at := time.Unix(seenAt, 0)
-		if now.Sub(at) <= window {
+	for nonce, anchor := range stored {
+		at := time.Unix(anchor, 0)
+		if !guard.expired(at, now) {
 			guard.seen[nonce] = at
 		}
 	}
@@ -214,9 +220,10 @@ func (rg *ReplayGuard) Check(timestamp int64, nonce string) error {
 		return errReplayMissingNonce
 	}
 
-	now := time.Now()
+	now := rg.now()
+	signedAt := time.Unix(timestamp, 0)
 
-	skew := now.Sub(time.Unix(timestamp, 0))
+	skew := now.Sub(signedAt)
 	if skew < 0 {
 		skew = -skew
 	}
@@ -228,8 +235,8 @@ func (rg *ReplayGuard) Check(timestamp int64, nonce string) error {
 	rg.mu.Lock()
 	defer rg.mu.Unlock()
 
-	for n, t := range rg.seen {
-		if now.Sub(t) > rg.window {
+	for n, anchor := range rg.seen {
+		if rg.expired(anchor, now) {
 			delete(rg.seen, n)
 		}
 	}
@@ -238,10 +245,29 @@ func (rg *ReplayGuard) Check(timestamp int64, nonce string) error {
 		return errReplayNonceReused
 	}
 
-	rg.seen[nonce] = now
+	// A timestamp ahead of the clock stays acceptable until signedAt +
+	// window, so the nonce must be remembered that long too. Anchoring on
+	// the receive time alone dropped it at now + window and let a command
+	// stamped in the future be replayed in between.
+	rg.seen[nonce] = laterOf(now, signedAt)
 	rg.persist()
 
 	return nil
+}
+
+// expired reports whether a nonce anchored at anchor can be forgotten: its
+// timestamp no longer passes the skew check at now.
+func (rg *ReplayGuard) expired(anchor, now time.Time) bool {
+	return now.Sub(anchor) > rg.window
+}
+
+// laterOf returns the later of a and b.
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+
+	return a
 }
 
 // persist writes the seen nonces to rg.path (temp file + rename, 0600).

@@ -106,6 +106,7 @@ func newTestCLI(t *testing.T) *testCLI {
 	wired.now = func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) }
 	wired.geoDBPath = filepath.Join(tmp, "missing.mmdb")
 	wired.followPoll = 5 * time.Millisecond
+	wired.lockWait = 0
 	wired.loadConfig = func(string) (*daemonwire.DaemonConfig, error) {
 		cfg := new(daemonwire.DaemonConfig)
 		cfg.SecuritySecret, cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile = "s3cret", "cert", "key", "ca"

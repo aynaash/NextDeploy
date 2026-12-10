@@ -115,7 +115,7 @@ func TestDaemonArgs(t *testing.T) {
 func TestAcquireLock(t *testing.T) {
 	lockPath := filepath.Join(t.TempDir(), "nested", "nextdeployd.lock")
 
-	lock, err := acquireLock(lockPath, 1234)
+	lock, err := acquireLock(t.Context(), lockPath, 1234, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestAcquireLock(t *testing.T) {
 		t.Fatalf("pid file = %q, %v", pid, err)
 	}
 
-	_, err = acquireLock(lockPath, 5678)
+	_, err = acquireLock(t.Context(), lockPath, 5678, 0)
 	if !errors.Is(err, errAlreadyRunning) {
 		t.Fatalf("second acquire err = %v, want errAlreadyRunning", err)
 	}
@@ -135,7 +135,7 @@ func TestAcquireLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again, err := acquireLock(lockPath, 5678)
+	again, err := acquireLock(t.Context(), lockPath, 5678, 0)
 	if err != nil {
 		t.Fatalf("acquire after unlock: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestAcquireLock(t *testing.T) {
 func TestAcquireLockSurvivesGC(t *testing.T) {
 	lockPath := filepath.Join(t.TempDir(), "nextdeployd.lock")
 
-	lock, err := acquireLock(lockPath, 1)
+	lock, err := acquireLock(t.Context(), lockPath, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestAcquireLockErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err = acquireLock(filepath.Join(file, "sub", "x.lock"), 1)
+		_, err = acquireLock(t.Context(), filepath.Join(file, "sub", "x.lock"), 1, 0)
 		if err == nil || !strings.Contains(err.Error(), "create lock directory") {
 			t.Fatalf("err = %v", err)
 		}
@@ -201,7 +201,7 @@ func TestAcquireLockErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err = acquireLock(lockPath, 1)
+		_, err = acquireLock(t.Context(), lockPath, 1, 0)
 		if err == nil || !strings.Contains(err.Error(), "error writing PID file") {
 			t.Fatalf("err = %v", err)
 		}
@@ -232,7 +232,7 @@ func TestRunDaemon(t *testing.T) {
 			return nil
 		}
 
-		err := app.runDaemon("/c.json", "/s.sock")
+		err := app.runDaemon(t.Context(), "/c.json", "/s.sock")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +252,7 @@ func TestRunDaemon(t *testing.T) {
 		app.getenv = func(string) string { return app.home }
 		app.startDaemon = func(string, string) error { return fmt.Errorf("initializing daemon: %w", errTestFake) }
 
-		err := app.runDaemon("/c.json", "")
+		err := app.runDaemon(t.Context(), "/c.json", "")
 		if err == nil || app.errs.String() != "Error initializing daemon: fake failure\n" {
 			t.Fatalf("err=%v log=%q", err, app.errs.String())
 		}
@@ -262,7 +262,7 @@ func TestRunDaemon(t *testing.T) {
 		app := newTestCLI(t)
 		app.getenv = func(string) string { return app.home }
 
-		held, err := acquireLock(filepath.Join(app.home, "nextdeployd.lock"), 1)
+		held, err := acquireLock(t.Context(), filepath.Join(app.home, "nextdeployd.lock"), 1, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -274,7 +274,7 @@ func TestRunDaemon(t *testing.T) {
 			}
 		}()
 
-		err = app.runDaemon("/c.json", "")
+		err = app.runDaemon(t.Context(), "/c.json", "")
 		if !errors.Is(err, errAlreadyRunning) {
 			t.Fatalf("err = %v", err)
 		}

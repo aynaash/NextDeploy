@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/gofrs/flock"
 
@@ -28,6 +29,13 @@ const (
 	privateDirPerm  os.FileMode = 0o750
 	privateFilePerm os.FileMode = 0o600
 	foregroundFlag              = "--foreground"
+	// daemonLockWait is how long a starting daemon retries the
+	// single-instance lock. A hand-run daemon's restart starts its
+	// replacement before it shuts down and releases the lock; without the
+	// wait the replacement failed at once and no daemon was left running.
+	daemonLockWait = 5 * time.Second
+	// lockRetryDelay is the pause between lock attempts.
+	lockRetryDelay = 50 * time.Millisecond
 )
 
 // runDaemonCommand is `nextdeployd [--config ...] [--socket-path ...]
@@ -57,7 +65,7 @@ func (c *cli) runDaemonCommand(ctx context.Context, args []string) error {
 		return c.daemonize(ctx, flagArgs)
 	}
 
-	return c.runDaemon(*configPath, *socketPath)
+	return c.runDaemon(ctx, *configPath, *socketPath)
 }
 
 // defaultConfigPath is the daemon's --config default.
@@ -163,8 +171,8 @@ func startDetached(ctx context.Context, name string, args []string, logFile *os.
 }
 
 // runDaemon holds the single-instance lock for as long as the daemon runs.
-func (c *cli) runDaemon(configPath, socketPath string) (err error) {
-	lock, err := acquireLock(c.lockPath(), c.pid)
+func (c *cli) runDaemon(ctx context.Context, configPath, socketPath string) (err error) {
+	lock, err := acquireLock(ctx, c.lockPath(), c.pid, c.lockWait)
 	if err != nil {
 		return c.fatal(err, "Lock error: %v", err)
 	}
@@ -224,11 +232,12 @@ func (c *cli) lockPath() string {
 	return filepath.Join(c.tempDir(), fmt.Sprintf("nextdeployd-%d", c.uid), lockFileName)
 }
 
-// acquireLock takes the single-instance lock at lockPath and writes pid next
-// to it. The caller must keep the returned lock and Unlock it on exit: once
-// it is unreachable the garbage collector may close its file, which silently
+// acquireLock takes the single-instance lock at lockPath, retrying for up
+// to wait while another process holds it, and writes pid next to it. The
+// caller must keep the returned lock and Unlock it on exit: once it is
+// unreachable the garbage collector may close its file, which silently
 // releases the lock and lets a second daemon start.
-func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
+func acquireLock(ctx context.Context, lockPath string, pid int, wait time.Duration) (*flock.Flock, error) {
 	// #nosec G301 G703 -- lockPath is built from fixed names.
 	err := os.MkdirAll(filepath.Dir(lockPath), privateDirPerm)
 	if err != nil {
@@ -237,7 +246,7 @@ func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
 
 	fileLock := flock.New(lockPath)
 
-	locked, err := fileLock.TryLock()
+	locked, err := tryLockWithin(ctx, fileLock, wait)
 	if err != nil {
 		return nil, fmt.Errorf("error acquiring lock: %w", err)
 	}
@@ -255,4 +264,32 @@ func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
 	}
 
 	return fileLock, nil
+}
+
+// tryLockWithin tries fileLock until it is taken, wait has passed or ctx
+// ends. It reports false with a nil error when the lock is still held when
+// the wait runs out.
+func tryLockWithin(ctx context.Context, fileLock *flock.Flock, wait time.Duration) (bool, error) {
+	if wait <= 0 {
+		locked, err := fileLock.TryLock()
+		if err != nil {
+			return false, fmt.Errorf("try lock: %w", err)
+		}
+
+		return locked, nil
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+
+	locked, err := fileLock.TryLockContext(waitCtx, lockRetryDelay)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("try lock: %w", err)
+	}
+
+	return locked, nil
 }
