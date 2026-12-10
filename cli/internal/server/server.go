@@ -278,6 +278,13 @@ func connectAll(servers []config.ServerConfig) (map[string]*SSHClient, []error) 
 // several are configured. The other servers are never dialed, so a node that
 // is down cannot block a command aimed at a healthy one.
 func WithTarget(name string) ServerOption {
+	return WithTargetContext(context.Background(), name)
+}
+
+// WithTargetContext is WithTarget with the SSH connect bounded by ctx as well
+// as the handshake timeout, so a command's cancellation (Ctrl-C) also stops
+// a dial that is still waiting on the server.
+func WithTargetContext(ctx context.Context, name string) ServerOption {
 	return func(serverStruct *ServerStruct) error {
 		if serverStruct.config == nil {
 			return errConfigNotLoaded
@@ -291,7 +298,7 @@ func WithTarget(name string) ServerOption {
 
 		chosen := &selected[0]
 
-		client, err := connectSSH(chosen)
+		client, err := connectSSHWithin(ctx, chosen, sshHandshakeTimeout)
 		if err != nil {
 			return fmt.Errorf("failed to connect to deployment server %s (%s): %w", chosen.Name, chosen.Host, err)
 		}

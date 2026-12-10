@@ -432,7 +432,7 @@ func (r *shipRun) deployVPS(ctx context.Context, cfg *config.NextDeployConfig, r
 	shipLogCaddyPlan(r.log, cfg, meta)
 	r.noteWAFMode(cfg)
 
-	srv, err := server.New(server.WithConfig(), server.WithTarget(r.opts.server))
+	srv, err := server.New(server.WithConfig(), server.WithTargetContext(ctx, r.opts.server))
 	if err != nil {
 		return r.failf("connect", "Failed to initialize server connection: %v", err)
 	}
