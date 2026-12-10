@@ -10,7 +10,7 @@ before you invest time in a big PR.
 ## Prerequisites
 
 - **Go 1.26+** (matches `go.mod`)
-- **Mage:** `go install github.com/magefile/mage@latest`
+- **Mage:** `go install github.com/magefile/mage@v1.17.2`
 - **Node.js 20+** (only needed if you edit `docs/` or JS runtime code under
   `shared/nextcompile/runtime_src/` or `tests/canary/`)
 
