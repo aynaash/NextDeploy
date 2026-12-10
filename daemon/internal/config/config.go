@@ -38,8 +38,6 @@ const (
 	defaultDockerSocket    = "/var/run/docker.sock"
 	defaultContainerPrefix = "nextdeploy_"
 	defaultLogLevel        = "info"
-	defaultLogMaxSizeMB    = 10
-	defaultLogMaxBackups   = 5
 	defaultRateLimitRate   = 10
 	defaultRateLimitBurst  = 20
 )
@@ -98,8 +96,6 @@ func defaultDaemonConfig(socketPath, logDir string) *wire.DaemonConfig {
 		ContainerPrefix: defaultContainerPrefix,
 		LogLevel:        defaultLogLevel,
 		LogDir:          logDir,
-		LogMaxSize:      defaultLogMaxSizeMB,
-		LogMaxBackups:   defaultLogMaxBackups,
 		ConfigPath:      "",
 		SecuritySecret:  "",
 		IPWhitelist:     nil,

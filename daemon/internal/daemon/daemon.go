@@ -17,10 +17,6 @@ import (
 )
 
 const (
-	// daemonLogMaxFileSizeBytes rotates nextdeployd.log at 10 MiB.
-	daemonLogMaxFileSizeBytes = 10 * 1024 * 1024
-	// daemonLogMaxBackups is how many rotated logs are kept.
-	daemonLogMaxBackups = 5
 	// daemonUpdateInitialDelay is the wait before the first update check.
 	daemonUpdateInitialDelay = 5 * time.Minute
 	// daemonUpdateInterval is the period between later update checks.
@@ -66,8 +62,6 @@ func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaem
 	logConfig := wire.LoggerConfig{
 		LogDir:      cfg.LogDir,
 		LogFileName: "nextdeployd.log",
-		MaxFileSize: daemonLogMaxFileSizeBytes,
-		MaxBackups:  daemonLogMaxBackups,
 	}
 
 	logger := logging.SetupLogger(logConfig)

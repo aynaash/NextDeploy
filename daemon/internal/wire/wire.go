@@ -32,8 +32,6 @@ type DaemonConfig struct {
 	ContainerPrefix string   `json:"container_prefix"`
 	LogLevel        string   `json:"log_level"`
 	LogDir          string   `json:"log_dir"`
-	LogMaxSize      int      `json:"log_max_size"`
-	LogMaxBackups   int      `json:"log_max_backups"`
 	ConfigPath      string   `json:"config_path"`
 	SecuritySecret  string   `json:"security_secret"`
 	IPWhitelist     []string `json:"ip_whitelist"`
@@ -45,11 +43,12 @@ type DaemonConfig struct {
 	TCPListenAddr   string   `json:"tcp_listen_addr"`
 }
 
+// LoggerConfig says where the daemon's log file goes. It has no rotation
+// settings: the daemon only appends, and logrotate rotates
+// /var/log/nextdeployd/*.log (prepare's logrotate policy, copytruncate).
 type LoggerConfig struct {
 	LogDir      string `json:"log_dir"`
 	LogFileName string `json:"log_file_name"`
-	MaxFileSize int    `json:"max_file_size"`
-	MaxBackups  int    `json:"max_backups"`
 }
 
 type ContainerInfo struct {
