@@ -52,10 +52,14 @@ The sidecar only answers a request itself when it can give the response `next st
 - The status and headers `next build` saved in each route's `.meta` file are sent with the page. A prerendered `notFound()` page is a 404, and a `redirect()` page is a 307 with its `Location`. `x-next-cache-tags` is dropped, the same as `next start` does. The RSC payload of a non-200 page is always served by Node.js.
 - `Cache-Control` matches `next start`: `s-maxage=31536000` for a page that never revalidates, and `s-maxage=N, stale-while-revalidate=<expire − N>` for ISR. `Vary` lists Next's router headers.
 - `next.config` `headers()` rules are applied to the page when they have no `has`/`missing` conditions and no `:param` values. A page that a conditional or parameterised header rule, a redirect, or a `beforeFiles` rewrite could match is left to Node.js. A non-canonical spelling, like `/about/` without `trailingSlash: true`, is also left to Node.js, so Next's redirect still happens.
+- Partial Prerendering (`cacheComponents`) pages are left to Node.js. `next build` marks them `PARTIALLY_STATIC` in `prerender-manifest.json`, and their prerendered HTML is only the static shell: Node.js fills in the dynamic parts on each request. If `prerender-manifest.json` can't be read, every page goes to Node.js.
+- Client-side navigations get the prerendered RSC payload from the sidecar. The router adds `?_rsc=<hash>` to every RSC request, and the sidecar answers only when that hash matches the request's router headers, as `next start` checks. A missing or wrong `_rsc`, any other query parameter, and router prefetches (`Next-Router-Prefetch`, `Next-Router-Segment-Prefetch`) go to Node.js. With a `deploymentId`, the payload is sent with `x-nextjs-deployment-id`, as `next start` does. A `/page.rsc` URL is not a payload: `next start` doesn't serve one, so it goes to Node.js too.
 
 **Files the app can write**
 
 The sidecar runs inside the root daemon, and your app can write to its release directory. Every file read goes through `os.Root` on the release directory, so a symlink can't reach outside it. A symlink at the file itself (`public/a.jpg -> anything`, or an ISR `.html` replaced by a link) is refused, and so is anything that isn't a regular file.
+
+The sidecar's port is saved in `.nextdeploy/sidecar.port` inside the release, through `os.Root` too. A `.nextdeploy` symlink that points outside the release makes the sidecar fail to start rather than write there.
 
 ## Turning it on in `nextdeploy.yml`
 

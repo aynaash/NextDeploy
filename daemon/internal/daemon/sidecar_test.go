@@ -81,7 +81,7 @@ func TestSidecarRSCRequiresIndexedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	request := newSidecarFixtureRequest(t, http.MethodGet, "/")
+	request := newSidecarFixtureRequest(t, http.MethodGet, "/?_rsc")
 	request.Header.Set("Rsc", "1")
 
 	recorder := httptest.NewRecorder()
