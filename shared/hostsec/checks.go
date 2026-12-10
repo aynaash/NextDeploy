@@ -786,7 +786,7 @@ func checkServices(sys System, opts *Options) []Finding {
 
 	var added []string
 
-	for _, unit := range enabledServices(sys) {
+	for _, unit := range enabledServices(sys, opts.AppsDir) {
 		if !slices.Contains(opts.Baseline.Services, unit) {
 			added = append(added, unit)
 		}

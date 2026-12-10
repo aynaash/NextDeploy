@@ -136,7 +136,7 @@ func CollectBaseline(sys System) Baseline {
 		Users:     nil,
 		SSHKeys:   map[string][]string{},
 		Files:     hashFiles(sys, watchedFiles(sys)),
-		Services:  enabledServices(sys),
+		Services:  enabledServices(sys, DefaultAppsDir),
 		Listeners: nil,
 	}
 
@@ -360,17 +360,45 @@ func shortHash(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func enabledServices(sys System) []string {
+// daemonUnit is the NextDeploy daemon's own systemd unit.
+const daemonUnit = "nextdeployd.service"
+
+// nextDeployUnits returns the exact unit names NextDeploy itself enables:
+// the daemon, and for each app under appsDir its legacy single unit plus
+// one unit per release directory on disk. The daemon removes a release's
+// unit before it prunes the release, so a live unit always has its dir.
+// Anything else named nextdeploy-* is not ours and is reported like any
+// other new service.
+func nextDeployUnits(sys System, appsDir string) map[string]bool {
+	units := map[string]bool{daemonUnit: true}
+
+	for _, appDir := range sys.glob(filepath.Join(appsDir, "*")) {
+		app := filepath.Base(appDir)
+		units["nextdeploy-"+app+".service"] = true
+
+		for _, releaseDir := range sys.glob(filepath.Join(appDir, "releases", "*")) {
+			units["nextdeploy-"+app+"-"+filepath.Base(releaseDir)+".service"] = true
+		}
+	}
+
+	return units
+}
+
+// enabledServices lists the units enabled at boot, minus NextDeploy's own
+// (which come and go with every deploy).
+func enabledServices(sys System, appsDir string) []string {
 	out, err := sys.run("systemctl", "list-unit-files",
 		"--state=enabled", "--type=service,timer", "--no-legend", "--no-pager")
 	if err != nil {
 		return nil
 	}
 
+	ours := nextDeployUnits(sys, appsDir)
+
 	var units []string
 
 	for line := range strings.SplitSeq(out, "\n") {
-		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "nextdeploy") {
+		if f := strings.Fields(line); len(f) > 0 && !ours[f[0]] {
 			units = append(units, f[0])
 		}
 	}
