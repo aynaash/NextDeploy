@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/cache"
 
 	"github.com/aynaash/nextdeploy/v2/shared/config"
@@ -436,6 +437,24 @@ func TestProviderInvalidateCache(t *testing.T) {
 		}
 	})
 
+	// A token without Cache Purge gets the fix, not just "401 Unauthorized".
+	t.Run("denied purge names the missing permission", func(t *testing.T) {
+		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+			providerZonesKey: providerStatic(providerZoneReply("zone-1")),
+			providerPurgeKey: providerStatic(providerCFError(http.StatusUnauthorized, 10000, "Authentication error")),
+		})
+		provider, _ := newProviderTestProvider(t, srv)
+
+		cfg := newProviderTestConfig("")
+		cfg.App.Domain.Name = "www.example.com"
+
+		err := provider.InvalidateCache(t.Context(), cfg)
+		if !errors.Is(err, errCFPurgeDenied) ||
+			!strings.Contains(err.Error(), "Cache Purge → Purge for example.com") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
 	t.Run("zone lookup failure", func(t *testing.T) {
 		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{providerZonesKey: providerStatic(providerZoneReply())})
 		provider, _ := newProviderTestProvider(t, srv)
@@ -463,4 +482,29 @@ func TestProviderInvalidateCache(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+var errTestPurgeNetwork = errors.New("network down")
+
+func TestExplainPurgeDenied(t *testing.T) {
+	got := explainPurgeDenied(errTestPurgeNetwork, "example.com")
+	if !errors.Is(got, errTestPurgeNetwork) || errors.Is(got, errCFPurgeDenied) {
+		t.Errorf("non-API error must pass through, got %v", got)
+	}
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		apiErr := &cloudflare.Error{StatusCode: status}
+
+		got = explainPurgeDenied(apiErr, "example.com")
+		if !errors.Is(got, errCFPurgeDenied) || !errors.Is(got, apiErr) {
+			t.Errorf("status %d: got %v", status, got)
+		}
+	}
+
+	server := &cloudflare.Error{StatusCode: http.StatusInternalServerError}
+
+	got = explainPurgeDenied(server, "example.com")
+	if errors.Is(got, errCFPurgeDenied) {
+		t.Errorf("a 500 is not a permission problem: %v", got)
+	}
 }
