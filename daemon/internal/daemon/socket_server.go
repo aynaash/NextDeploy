@@ -24,6 +24,10 @@ import (
 // by comparing this string.
 const localSocketIdentity = "local-unix-socket"
 
+// unknownTCPPeerIdentity labels a TCP peer whose address is unknown. It is
+// not an IP, so an ip_whitelist rejects it.
+const unknownTCPPeerIdentity = "unknown-tcp-peer"
+
 // PeerTransport says which listener accepted a peer. The two transports have
 // different identity models: the Unix socket is gated by filesystem
 // permissions, a TCP peer by the IP allow-list. The zero value is TransportTCP,
@@ -231,10 +235,7 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 	decoder := json.NewDecoder(conn)
 	encoder := json.NewEncoder(conn)
 
-	clientIdentity := conn.RemoteAddr().String()
-	if clientIdentity == "" || clientIdentity == "@" {
-		clientIdentity = localSocketIdentity
-	}
+	clientIdentity := peerIdentity(conn.RemoteAddr(), transport)
 
 	var cmd wire.Command
 
@@ -259,6 +260,29 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 	CommandsHandled.Add(1)
 
 	writeSocketResponse(encoder, response)
+}
+
+// peerIdentity is the key a peer is rate-limited and audited under. A TCP
+// peer is its IP alone: keyed on ip:port, every new connection drew a fresh
+// bucket, so the limiter never limited anything over TCP. Every Unix-socket
+// peer shares localSocketIdentity, whatever address (if any) it bound.
+func peerIdentity(addr net.Addr, transport PeerTransport) string {
+	if transport == TransportUnix {
+		return localSocketIdentity
+	}
+
+	if addr == nil {
+		return unknownTCPPeerIdentity
+	}
+
+	raw := addr.String()
+
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		return raw
+	}
+
+	return host
 }
 
 // writeSocketResponse sends one reply. The peer may already be gone, so a
