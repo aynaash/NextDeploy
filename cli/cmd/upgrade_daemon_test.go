@@ -572,3 +572,16 @@ func TestUpgradeCleanupHelpers(t *testing.T) {
 		t.Errorf("temp dir still exists: %v", err)
 	}
 }
+
+func TestUpgradeDefaultIdleWaitMatchesTheDaemon(t *testing.T) {
+	t.Parallel()
+
+	wait := upgradeDefaultIdleWait()
+	if wait.interval != upgradeIdlePollInterval || wait.limit != upgradeIdleWaitLimit {
+		t.Fatalf("wait = %+v, want interval %v and limit %v", wait, upgradeIdlePollInterval, upgradeIdleWaitLimit)
+	}
+
+	if wait.interval <= 0 || wait.limit < wait.interval {
+		t.Fatalf("wait = %+v: the poll must be positive and shorter than the limit", wait)
+	}
+}
