@@ -29,6 +29,9 @@ func TestValidateAppNameRejects(t *testing.T) {
 		"",                                   // missing.
 		strings.Repeat("a", AppNameMaxLen+1), // too long.
 		"../../etc",                          // path traversal.
+		"-app",                               // leading hyphen: not a DNS label.
+		"app-",                               // trailing hyphen.
+		"---",                                // hyphens only.
 	} {
 		err := ValidateAppName(name)
 		if err == nil {
@@ -48,7 +51,7 @@ func TestValidateAppNameErrorIsActionable(t *testing.T) {
 	// slug-vs-domain distinction, and a concrete replacement.
 	for _, want := range []string{
 		`"example.com"`,
-		"^[a-z0-9-]+$",
+		AppNamePattern,
 		"app.domain.name",
 		"nextdeploy.yml",
 		`"example-com"`,

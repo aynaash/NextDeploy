@@ -58,6 +58,13 @@ func TestDetectPackageManagerFiles(t *testing.T) {
 		{name: "no signal, pnpm binary", packageJSON: "", files: map[string]string{"node_modules/.bin/pnpm": ""}, want: PNPM},
 		{name: "no signal, yarn binary", packageJSON: "", files: map[string]string{"node_modules/.bin/yarn": ""}, want: Yarn},
 		{name: "no signal at all defaults to npm", packageJSON: "", files: map[string]string{}, want: NPM},
+		{
+			// Regression: "bundle" contains "bun", which used to vote bun.
+			name:        "bundle-analyzer without lockfile is npm",
+			packageJSON: `{"name":"app","devDependencies":{"@next/bundle-analyzer":"15.0.0"},"scripts":{"x":"bunx y"}}`,
+			files:       map[string]string{},
+			want:        NPM,
+		},
 	}
 
 	for _, testCase := range cases {
@@ -89,7 +96,7 @@ func TestDetectPackageManagerFiles(t *testing.T) {
 	}
 }
 
-func TestDetectPackageManagerEnvVar(t *testing.T) {
+func TestDetectPackageManagerEnvVarAloneIsNotASignal(t *testing.T) {
 	clearPackageManagerEnv(t)
 	t.Setenv("PNPM_HOME", "/opt/pnpm")
 
@@ -97,8 +104,23 @@ func TestDetectPackageManagerEnvVar(t *testing.T) {
 	writeMetadataTestFile(t, projectDir, "package.json", `{"name":"app"}`)
 
 	got, err := DetectPackageManager(projectDir)
+	if err != nil || got != NPM {
+		t.Fatalf("got (%q, %v), want npm: PNPM_HOME describes the machine, not the project", got, err)
+	}
+}
+
+func TestDetectPackageManagerEnvVarBreaksTie(t *testing.T) {
+	clearPackageManagerEnv(t)
+	t.Setenv("PNPM_HOME", "/opt/pnpm")
+
+	projectDir := t.TempDir()
+	writeMetadataTestFile(t, projectDir, "package.json", `{"name":"app"}`)
+	writeMetadataTestFile(t, projectDir, "yarn.lock", "")
+	writeMetadataTestFile(t, projectDir, "pnpm-lock.yaml", "")
+
+	got, err := DetectPackageManager(projectDir)
 	if err != nil || got != PNPM {
-		t.Fatalf("got (%q, %v), want pnpm from PNPM_HOME", got, err)
+		t.Fatalf("got (%q, %v), want pnpm: PNPM_HOME breaks the lockfile tie", got, err)
 	}
 }
 
@@ -106,18 +128,30 @@ func TestAddPackageJSONScores(t *testing.T) {
 	t.Parallel()
 
 	scores := make(map[PackageManager]int)
-	addPackageJSONScores(scores, `{"scripts":{"build":"bunx next build"},"packageManager":"yarn@4","x":"yarn"}`)
+	addPackageJSONScores(scores, `{"scripts":{"build":"bunx next build"},"packageManager":"yarn@4","x":"yarn",`+
+		`"engines":{"pnpm":">=9"},"devDependencies":{"@next/bundle-analyzer":"15.0.0","@types/bun":"1"}}`)
 
-	if scores[BUN] != pmScorePackageJSONWord {
-		t.Errorf("bun = %d, want substring score only", scores[BUN])
+	if scores[BUN] != 0 {
+		t.Errorf("bun = %d, want 0: substrings and scoped names are not votes", scores[BUN])
 	}
 
-	if scores[Yarn] != pmScorePackageJSONWord+pmScorePackageJSONName {
-		t.Errorf("yarn = %d, want substring + quoted score", scores[Yarn])
+	if scores[Yarn] != pmScorePackageJSONName {
+		t.Errorf("yarn = %d, want the packageManager score only", scores[Yarn])
 	}
 
-	if scores[PNPM] != 0 || scores[NPM] != 0 {
+	if scores[PNPM] != pmScorePackageJSONWord {
+		t.Errorf("pnpm = %d, want the engines score", scores[PNPM])
+	}
+
+	if scores[NPM] != 0 {
 		t.Errorf("unexpected scores %v", scores)
+	}
+
+	bad := make(map[PackageManager]int)
+	addPackageJSONScores(bad, `{"packageManager": "pnpm@9"`)
+
+	if len(bad) != 0 {
+		t.Errorf("invalid JSON scored %v, want nothing", bad)
 	}
 }
 
@@ -126,11 +160,11 @@ func TestAddEnvVarScores(t *testing.T) {
 	t.Setenv("BUN_INSTALL", "/root/.bun")
 	t.Setenv("YARN_VERSION", "4.0.0")
 
-	scores := make(map[PackageManager]int)
+	scores := map[PackageManager]int{Yarn: pmScoreLockfile, NPM: 0, PNPM: 0, BUN: 0, Unknown: 0}
 	addEnvVarScores(scores)
 
-	if scores[BUN] != pmScoreEnvVar || scores[Yarn] != pmScoreEnvVar || scores[PNPM] != 0 {
-		t.Fatalf("scores = %v", scores)
+	if scores[BUN] != 0 || scores[Yarn] != pmScoreLockfile+pmScoreEnvVar || scores[PNPM] != 0 {
+		t.Fatalf("scores = %v, want only the already-voted yarn bumped", scores)
 	}
 }
 

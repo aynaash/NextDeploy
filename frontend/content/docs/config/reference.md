@@ -18,7 +18,7 @@ related:
 | :--- | :--- | :--- |
 | `version` | string | Schema version (`"1.0"`). |
 | `target_type` | string | `"vps"` or `"serverless"`. |
-| `app.name` | string | Lowercase slug (`^[a-z0-9-]+$`, 3 to 63 chars). |
+| `app.name` | string | Lowercase slug (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, 3 to 63 chars, no leading or trailing hyphen). |
 | `app.environment` | string | `"production"`, `"staging"`, or `"development"`. |
 | `app.domain` | string | Primary custom domain (e.g. `nextdeploy.org`). |
 | `app.port` | integer | Internal Node.js port for VPS targets (default: `3000`). |

@@ -20,7 +20,7 @@ NextDeploy is a unified deployment engine for Next.js 14, 15, and 16 application
 
 ## Configuration Reference (`nextdeploy.yml`)
 
-The loader is strict: an unknown key is an error, not a warning. `target_type` is `vps` or `serverless`. For serverless, `serverless.provider` is `cloudflare` or `aws`. `app.name` is a slug (lowercase letters, digits, hyphens, 3-63 characters) and `app.domain` is a plain hostname.
+The loader is strict: an unknown key is an error, not a warning. `target_type` is `vps` or `serverless`. For serverless, `serverless.provider` is `cloudflare` or `aws`. `app.name` is a slug (lowercase letters, digits, hyphens, 3-63 characters, starting and ending with a letter or digit) and `app.domain` is a plain hostname.
 
 ### Cloudflare Workers
 

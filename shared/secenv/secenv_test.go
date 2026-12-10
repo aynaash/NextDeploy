@@ -129,7 +129,7 @@ func TestPreflight_StoreInUseSkipsNudge(t *testing.T) {
 }
 
 func TestGitignoreCovered(t *testing.T) {
-	covered := []string{"node_modules\n.env\n", "*.log\n.env*\n", ".env.*\n"}
+	covered := []string{"node_modules\n.env\n", "*.log\n.env*\n", "*.env\n"}
 	for _, g := range covered {
 		if !GitignoreCovered(g) {
 			t.Errorf(".gitignore should be considered covered:\n%s", g)

@@ -78,8 +78,8 @@ target_type: vps
 # -----
 app:
   # name: the app IDENTIFIER — a slug, NOT a domain.
-  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9-]+$), 3-63 chars
-  #   forbidden: dots, uppercase, spaces, underscores
+  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3-63 chars
+  #   forbidden: dots, uppercase, spaces, underscores, leading or trailing hyphens
   #   Your DOMAIN goes in app.domain below — do not put it here.
   #   e.g. name: example-app  (domain: example.com)
   name: example-app # [REQUIRED] Unique app name used for identification
@@ -126,8 +126,8 @@ target_type: serverless
 # -----
 app:
   # name: the app IDENTIFIER — a slug, NOT a domain.
-  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9-]+$), 3-63 chars
-  #   forbidden: dots, uppercase, spaces, underscores
+  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3-63 chars
+  #   forbidden: dots, uppercase, spaces, underscores, leading or trailing hyphens
   #   Your DOMAIN goes in app.domain below — do not put it here.
   #   e.g. name: example-app  (domain: example.com)
   name: example-app # [REQUIRED] Unique app name used for identification
@@ -181,8 +181,8 @@ target_type: serverless
 # -----
 app:
   # name: the app IDENTIFIER — a slug, NOT a domain.
-  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9-]+$), 3-63 chars
-  #   forbidden: dots, uppercase, spaces, underscores
+  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3-63 chars
+  #   forbidden: dots, uppercase, spaces, underscores, leading or trailing hyphens
   #   Your DOMAIN goes in app.domain below — do not put it here.
   #   e.g. name: example-app  (domain: example.com)
   name: example-app # [REQUIRED] Unique app name used for identification
