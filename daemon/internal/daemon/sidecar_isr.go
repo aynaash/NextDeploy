@@ -134,10 +134,7 @@ func (s *SidecarHandler) servePrerendered(
 	}
 
 	header := writer.Header()
-	for key, values := range entry.header {
-		header[key] = append([]string(nil), values...)
-	}
-
+	entry.copyHeaders(header, kind)
 	header.Set("Content-Type", kind.contentType())
 	header.Set("Vary", nextPrerenderVary)
 
@@ -163,6 +160,25 @@ func (s *SidecarHandler) servePrerendered(
 	s.writePrerenderedBody(writer, req, route, entry.responseStatus(), cached.body)
 
 	return true
+}
+
+// copyHeaders writes the stored response headers for kind into header. For
+// RSC, next start drops the HTML-only prelude marker and adds the
+// onMatchHeaders of rsc requests.
+func (e *cachedEntry) copyHeaders(header http.Header, kind prerenderKind) {
+	for key, values := range e.header {
+		header[key] = append([]string(nil), values...)
+	}
+
+	if kind != prerenderRSC {
+		return
+	}
+
+	header.Del(nextPreludeMetadataHeader)
+
+	for key, values := range e.rscHeader {
+		header[key] = append([]string(nil), values...)
+	}
 }
 
 func (s *SidecarHandler) countPrerenderHit(kind prerenderKind) {

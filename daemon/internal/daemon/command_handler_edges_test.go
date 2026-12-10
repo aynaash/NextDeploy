@@ -125,7 +125,7 @@ func TestRestoreSidecarsMovesOffTakenPersistedPort(t *testing.T) {
 		t.Fatal("sidecar not running after restore")
 	}
 
-	moved, err := readSidecarPort(portPath)
+	moved, err := readSidecarPortAt(t, portPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,6 +30,39 @@ func sidecarManagerTestMeta() *nextcore.NextCorePayload {
 	return meta
 }
 
+// openSidecarTestRoot opens dir as an os.Root closed when the test ends.
+func openSidecarTestRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		closeErr := root.Close()
+		if closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	return root
+}
+
+// readSidecarPortAt is readSidecarPort on path's directory and base name.
+func readSidecarPortAt(t *testing.T, path string) (int, error) {
+	t.Helper()
+
+	return readSidecarPort(openSidecarTestRoot(t, filepath.Dir(path)), filepath.Base(path))
+}
+
+// writeSidecarPortAt is writeSidecarPort on path's directory and base name.
+func writeSidecarPortAt(t *testing.T, path string, port int) error {
+	t.Helper()
+
+	return writeSidecarPort(openSidecarTestRoot(t, filepath.Dir(path)), filepath.Base(path), port)
+}
+
 // newSidecarManagerForTest returns a quiet manager over a temp apps root and
 // shuts every sidecar down when the test ends.
 func newSidecarManagerForTest(t *testing.T) *SidecarManager {
@@ -175,7 +208,7 @@ func TestManagedSidecarServeHTTP(t *testing.T) {
 func TestReadSidecarPort(t *testing.T) {
 	dir := t.TempDir()
 
-	_, err := readSidecarPort(filepath.Join(dir, "absent"))
+	_, err := readSidecarPortAt(t, filepath.Join(dir, "absent"))
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing file err = %v, want fs.ErrNotExist", err)
 	}
@@ -200,7 +233,7 @@ func TestReadSidecarPort(t *testing.T) {
 				t.Fatal(writeErr)
 			}
 
-			got, readErr := readSidecarPort(path)
+			got, readErr := readSidecarPortAt(t, path)
 			if testCase.wantErr != errors.Is(readErr, errSidecarPortInvalid) || got != testCase.want {
 				t.Errorf("got %d, %v", got, readErr)
 			}
@@ -212,12 +245,12 @@ func TestWriteSidecarPort(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, sidecarPortFile)
 
-	err := writeSidecarPort(path, 4321)
+	err := writeSidecarPortAt(t, path, 4321)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	port, err := readSidecarPort(path)
+	port, err := readSidecarPortAt(t, path)
 	if err != nil || port != 4321 {
 		t.Fatalf("round trip = %d, %v", port, err)
 	}
@@ -240,7 +273,7 @@ func TestWriteSidecarPort(t *testing.T) {
 		t.Errorf("temp files left behind: %v", entries)
 	}
 
-	err = writeSidecarPort(filepath.Join(dir, "absent", "port"), 1)
+	err = writeSidecarPort(openSidecarTestRoot(t, dir), filepath.Join("absent", "port"), 1)
 	if err == nil || !strings.Contains(err.Error(), "create sidecar port file") {
 		t.Errorf("missing dir err = %v", err)
 	}
@@ -252,7 +285,7 @@ func TestWriteSidecarPort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = writeSidecarPort(blocked, 1)
+	err = writeSidecarPortAt(t, blocked, 1)
 	if err == nil || !strings.Contains(err.Error(), "persist sidecar port") {
 		t.Errorf("rename failure err = %v", err)
 	}
@@ -301,7 +334,7 @@ func TestSidecarManagerMovesOffTakenPersistedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = writeSidecarPort(portPath, taken)
+	err = writeSidecarPortAt(t, portPath, taken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +354,7 @@ func TestSidecarManagerMovesOffTakenPersistedPort(t *testing.T) {
 		t.Fatalf("Upsert() returned the taken port %d", taken)
 	}
 
-	persisted, err := readSidecarPort(portPath)
+	persisted, err := readSidecarPortAt(t, portPath)
 	if err != nil || persisted != port {
 		t.Fatalf("persisted port = %d, %v; want %d", persisted, err, port)
 	}
@@ -357,7 +390,7 @@ func TestListenSidecarReusesPersistedPort(t *testing.T) {
 
 	portPath := filepath.Join(t.TempDir(), sidecarPortFile)
 
-	first, port, err := manager.listenSidecar("demo-app", portPath)
+	first, port, err := manager.listenSidecar("demo-app", openSidecarTestRoot(t, filepath.Dir(portPath)), sidecarPortFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,12 +400,12 @@ func TestListenSidecarReusesPersistedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = writeSidecarPort(portPath, port)
+	err = writeSidecarPortAt(t, portPath, port)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	second, reused, err := manager.listenSidecar("demo-app", portPath)
+	second, reused, err := manager.listenSidecar("demo-app", openSidecarTestRoot(t, filepath.Dir(portPath)), sidecarPortFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +442,7 @@ func TestListenSidecarRejectsCorruptPortFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = newSidecarManagerForTest(t).listenSidecar("demo-app", portPath)
+	_, _, err = newSidecarManagerForTest(t).listenSidecar("demo-app", openSidecarTestRoot(t, filepath.Dir(portPath)), sidecarPortFile)
 	if !errors.Is(err, errSidecarPortInvalid) {
 		t.Errorf("err = %v, want errSidecarPortInvalid", err)
 	}

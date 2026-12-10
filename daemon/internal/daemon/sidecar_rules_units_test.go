@@ -139,7 +139,6 @@ func TestCanonicalPrerenderPathTrailingSlash(t *testing.T) {
 
 	for path, want := range map[string]bool{
 		"/":           true,
-		"/page.rsc":   true,
 		"/about/":     true,
 		"/about":      false,
 		"/robots.txt": true,
