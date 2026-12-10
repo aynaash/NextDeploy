@@ -37,12 +37,17 @@
             "include": {
               "type": "array",
               "items": { "type": "string", "minLength": 1 },
-              "description": "Globs (case-sensitive, * only). When set, only matching Doppler keys are pushed to the runtime. A default-excluded deploy credential named exactly (no *) is pushed."
+              "description": "Exact key names (no *) to push even though the default deploy-credential excludes drop them. Adds to the default set: every other Doppler key is pushed already."
             },
             "exclude": {
               "type": "array",
               "items": { "type": "string", "minLength": 1 },
               "description": "Globs for Doppler keys never pushed to the runtime, on top of the built-in deploy-credential and NEXT_PUBLIC_* excludes. Wins over include."
+            },
+            "only": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Globs (case-sensitive, * only). When set, only matching Doppler keys are pushed: an allowlist. include and exclude still apply to the keys it lets through."
             }
           }
         },

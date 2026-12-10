@@ -92,16 +92,22 @@ Most people keep their deploy credentials in the same Doppler config as their ap
 
 `NEXT_PUBLIC_*` values are inlined into the bundle by `next build`. The filter only decides what becomes a runtime secret; it never touches the environment, so `next build` still sees every `NEXT_PUBLIC_*` key.
 
-Every ship prints one line with the key names it pushed, and a warning for each key it dropped and why (default deploy-credential exclude, your `exclude`, or not in your `include`). Values are never printed.
+Every ship prints one line with the key names it pushed, and a warning for each key it dropped and why (default deploy-credential exclude, your `exclude`, or not in your `only`). Values are never printed.
 
 ```
 Doppler keys pushed to the runtime (3): AUTH_SECRET, DATABASE_URL, STRIPE_SECRET_KEY
 Doppler key CLOUDFLARE_API_TOKEN not pushed: default deploy-credential exclude (name it exactly in secrets.doppler.include to push it)
 ```
 
-### Include and exclude
+### Include, exclude and only
 
-You can narrow the set yourself with `secrets.doppler.include` and `secrets.doppler.exclude`. Both take globs. Matching is case-sensitive and `*` is the only wildcard.
+The pushed set is the default set, plus `include`, minus `exclude`:
+
+- `include` adds deploy credentials back, by exact name. Every other Doppler key is pushed already, so `include` never narrows the set.
+- `exclude` takes globs and drops matching keys. It beats `include`.
+- `only` takes globs and makes an allowlist: keys matching none of them are not pushed.
+
+Matching is case-sensitive and `*` is the only wildcard.
 
 ```yaml
 version: "1.0"
@@ -116,14 +122,10 @@ serverless:
 
 secrets:
   doppler:
-    # Only these keys are candidates. Leave include out to push everything
-    # Doppler lists (minus the defaults above).
+    # Push this deploy credential too: the app calls the GitHub API.
     include:
-      - "STRIPE_*"
-      - DATABASE_URL
-      - AUTH_SECRET
-      - GITHUB_TOKEN   # exact name: opts this deploy credential back in
-    # Never pushed, even if include matches.
+      - GITHUB_TOKEN
+    # Never pushed, even if include names it.
     exclude:
       - "STRIPE_TEST_*"
 ```
@@ -131,13 +133,18 @@ secrets:
 The rules, in order:
 
 1. `DOPPLER_*` is always dropped.
-2. If `include` is set, a key that matches none of its globs is dropped.
+2. If `only` is set, a key that matches none of its globs is dropped.
 3. A key that matches `exclude` is dropped. `exclude` beats `include`.
 4. A key in the default list above is dropped, unless you wrote its exact name in `include`. A glob like `"*"` or `"GITHUB_*"` does not opt a default-excluded key back in; you have to name it, so pushing a credential is always a deliberate choice.
+5. Every other key is pushed.
+
+If `include` lists something that changes nothing (a glob, or a key that is pushed anyway), the ship warns once and names the entries. That usually means the config was written when `include` was an allowlist: rename it to `only`.
 
 ### Migrating
 
-Deploy credentials are no longer pushed. If your app reads one of the keys above at runtime (for example it calls the GitHub API with `GITHUB_TOKEN`), add that exact name to `secrets.doppler.include`. If you don't use `include` yet, remember that setting it makes it an allowlist, so list your other keys too (`"*"` plus the exact credential name works).
+Deploy credentials are no longer pushed. If your app reads one of the keys above at runtime (for example it calls the GitHub API with `GITHUB_TOKEN`), add that exact name to `secrets.doppler.include`.
+
+In 2.1.0 and 2.1.1, `include` was an allowlist: naming one key dropped every key you didn't list. It now adds to the default set. If you used it to push only a few keys, rename it to `only`, and keep any exact deploy-credential names in `include`.
 
 On Cloudflare and AWS, the next ship replaces the whole secret set, so a credential that is no longer pushed disappears from the Worker and from the Secrets Manager secret (AWS keeps the previous version for a while). On a VPS, `nextdeploy secrets sync` only sets keys, so remove an old one with `nextdeploy secrets unset KEY`. Either way, rotate any deploy credential that was shipped to a runtime before this change.
 

@@ -208,7 +208,7 @@ func TestSecretsDeclared(t *testing.T) {
 	}
 
 	withDoppler := configWithFiles()
-	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false, Include: nil, Exclude: nil}
+	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false, Include: nil, Exclude: nil, Only: nil}
 
 	if !SecretsDeclared(withDoppler) {
 		t.Error("Secrets.Doppler should count as declared")
@@ -230,7 +230,7 @@ func TestSecretsDeclared(t *testing.T) {
 
 func TestDopplerSource(t *testing.T) {
 	optIn := configWithFiles()
-	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true, Include: nil, Exclude: nil}
+	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true, Include: nil, Exclude: nil, Only: nil}
 
 	cases := []struct {
 		name string

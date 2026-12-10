@@ -15,7 +15,7 @@ const (
 	reasonBuildTimePublic = "default exclude: NEXT_PUBLIC_* is inlined at build time, " +
 		"the build still sees it (name it exactly in secrets.doppler.include to push it)"
 	reasonUserExclude = "matches secrets.doppler.exclude"
-	reasonNotIncluded = "not in secrets.doppler.include"
+	reasonNotInOnly   = "not in secrets.doppler.only"
 )
 
 // DopplerExclude is one built-in exclude rule: a key glob and the reason
@@ -92,6 +92,14 @@ type droppedKey struct {
 	reason string
 }
 
+// DefaultExcluded reports whether the built-in table keeps name out of the
+// runtime unless secrets.doppler.include names it.
+func DefaultExcluded(name string) bool {
+	_, dropped := defaultExcludeReason(name)
+
+	return dropped && !strings.HasPrefix(name, dopplerVarPrefix)
+}
+
 // defaultExcludeReason returns the reason the built-in table drops name, and
 // whether it does.
 func defaultExcludeReason(name string) (string, bool) {
@@ -104,12 +112,19 @@ func defaultExcludeReason(name string) (string, bool) {
 	return "", false
 }
 
-// filterDopplerKeys decides which Doppler key names are pushed to the runtime.
-// With include set, only matching keys are candidates. Then the user's
-// exclude list and the built-in table drop keys; a key named exactly in
-// include (no wildcard) escapes the built-in table, not the user's exclude.
-// DOPPLER_* is always dropped and not reported. Both results are sorted.
-func filterDopplerKeys(keys, include, exclude []string) (kept []string, dropped []droppedKey) {
+// dopplerFilter is secrets.doppler's include, exclude and only lists.
+type dopplerFilter struct {
+	include []string
+	exclude []string
+	only    []string
+}
+
+// filterDopplerKeys decides which Doppler key names are pushed to the runtime:
+// the default set (every key the built-in table doesn't drop), plus keys
+// named exactly in include, minus keys matching exclude. With only set, keys
+// matching none of its globs are dropped first. DOPPLER_* is always dropped
+// and not reported. Both results are sorted.
+func filterDopplerKeys(keys []string, filter dopplerFilter) (kept []string, dropped []droppedKey) {
 	sorted := slices.Sorted(slices.Values(keys))
 
 	for _, name := range sorted {
@@ -117,7 +132,7 @@ func filterDopplerKeys(keys, include, exclude []string) (kept []string, dropped 
 			continue
 		}
 
-		reason, drop := dopplerDropReason(name, include, exclude)
+		reason, drop := dopplerDropReason(name, filter)
 		if drop {
 			dropped = append(dropped, droppedKey{name: name, reason: reason})
 
@@ -131,20 +146,37 @@ func filterDopplerKeys(keys, include, exclude []string) (kept []string, dropped 
 }
 
 // dopplerDropReason says whether name is dropped, and why.
-func dopplerDropReason(name string, include, exclude []string) (string, bool) {
-	if len(include) > 0 && !matchesAny(include, name) {
-		return reasonNotIncluded, true
+func dopplerDropReason(name string, filter dopplerFilter) (string, bool) {
+	if len(filter.only) > 0 && !matchesAny(filter.only, name) {
+		return reasonNotInOnly, true
 	}
 
-	if matchesAny(exclude, name) {
+	if matchesAny(filter.exclude, name) {
 		return reasonUserExclude, true
 	}
 
-	if slices.Contains(include, name) {
+	if slices.Contains(filter.include, name) {
 		return "", false
 	}
 
 	return defaultExcludeReason(name)
+}
+
+// ineffectiveIncludes returns the include entries that change nothing: globs
+// and names the built-in table doesn't drop (they are pushed anyway), plus
+// DOPPLER_* names (never pushed). include used to be an allowlist, so such
+// entries usually mean the config still expects it to narrow the set.
+func ineffectiveIncludes(include []string) []string {
+	var none []string
+
+	for _, entry := range include {
+		_, defaultDropped := defaultExcludeReason(entry)
+		if strings.Contains(entry, "*") || !defaultDropped || strings.HasPrefix(entry, dopplerVarPrefix) {
+			none = append(none, entry)
+		}
+	}
+
+	return none
 }
 
 // matchesAny reports whether name matches one of patterns.
@@ -179,21 +211,31 @@ func matchKeyGlob(pattern, name string) bool {
 	return strings.HasSuffix(rest, last)
 }
 
-// dopplerFilters returns secrets.doppler.include and exclude, if configured.
-func dopplerFilters(cfg *config.NextDeployConfig) (include, exclude []string) {
+// dopplerFilters returns secrets.doppler's include, exclude and only lists.
+func dopplerFilters(cfg *config.NextDeployConfig) dopplerFilter {
 	if cfg == nil || cfg.Secrets.Doppler == nil {
-		return nil, nil
+		return dopplerFilter{include: nil, exclude: nil, only: nil}
 	}
 
-	return cfg.Secrets.Doppler.Include, cfg.Secrets.Doppler.Exclude
+	doppler := cfg.Secrets.Doppler
+
+	return dopplerFilter{include: doppler.Include, exclude: doppler.Exclude, only: doppler.Only}
 }
 
-// logDopplerFilter prints the pushed key names on one sorted line and a WARN
-// for each dropped key. It never sees, so never prints, a value.
-func logDopplerFilter(log *shared.Logger, kept []string, dropped []droppedKey) {
+// logDopplerFilter prints the pushed key names on one sorted line, a WARN
+// for each dropped key, and one WARN for include entries that change nothing.
+// It never sees, so never prints, a value.
+func logDopplerFilter(log *shared.Logger, kept []string, dropped []droppedKey, filter dopplerFilter) {
 	log.Info("Doppler keys pushed to the runtime (%d): %s", len(kept), strings.Join(kept, ", "))
 
 	for _, drop := range dropped {
 		log.Warn("Doppler key %s not pushed: %s", drop.name, drop.reason)
+	}
+
+	none := ineffectiveIncludes(filter.include)
+	if len(none) > 0 {
+		log.Warn("secrets.doppler.include entries that change nothing: %s. include only adds deploy "+
+			"credentials back, by exact name; every other Doppler key is pushed already. To push only "+
+			"the keys you list, rename include to secrets.doppler.only", strings.Join(none, ", "))
 	}
 }

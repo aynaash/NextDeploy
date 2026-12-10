@@ -78,15 +78,13 @@ func TestFilterDopplerKeys(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		include  []string
-		exclude  []string
+		filter   dopplerFilter
 		wantKept []string
 		wantDrop map[string]string // Key → reason substring.
 	}{
 		{
 			name:     "defaults only",
-			include:  nil,
-			exclude:  nil,
+			filter:   dopplerFilter{include: nil, exclude: nil, only: nil},
 			wantKept: []string{"DATABASE_URL", "DEBUG_TOKEN", "STRIPE_SECRET_KEY"},
 			wantDrop: map[string]string{
 				"AWS_SECRET_ACCESS_KEY": "default deploy-credential exclude",
@@ -97,8 +95,7 @@ func TestFilterDopplerKeys(t *testing.T) {
 		},
 		{
 			name:     "user exclude",
-			include:  nil,
-			exclude:  []string{"DEBUG_*"},
+			filter:   dopplerFilter{include: nil, exclude: []string{"DEBUG_*"}, only: nil},
 			wantKept: []string{"DATABASE_URL", "STRIPE_SECRET_KEY"},
 			wantDrop: map[string]string{
 				"DEBUG_TOKEN":          "secrets.doppler.exclude",
@@ -106,42 +103,51 @@ func TestFilterDopplerKeys(t *testing.T) {
 			},
 		},
 		{
-			name:     "include narrows candidates",
-			exclude:  nil,
-			include:  []string{"STRIPE_*"},
-			wantKept: []string{"STRIPE_SECRET_KEY"},
-			wantDrop: map[string]string{
-				"DATABASE_URL":         "not in secrets.doppler.include",
-				"CLOUDFLARE_API_TOKEN": "not in secrets.doppler.include",
-			},
+			// The bug this fixes: include used to be an allowlist, so naming
+			// one credential silently dropped every other key.
+			name:     "include adds to the default set",
+			filter:   dopplerFilter{include: []string{"GITHUB_TOKEN"}, exclude: nil, only: nil},
+			wantKept: []string{"DATABASE_URL", "DEBUG_TOKEN", "GITHUB_TOKEN", "STRIPE_SECRET_KEY"},
+			wantDrop: map[string]string{"CLOUDFLARE_API_TOKEN": "default deploy-credential exclude"},
 		},
 		{
-			name:     "exact include overrides a default exclude",
-			exclude:  nil,
-			include:  []string{"STRIPE_*", "GITHUB_TOKEN", "NEXT_PUBLIC_SITE_URL"},
-			wantKept: []string{"GITHUB_TOKEN", "NEXT_PUBLIC_SITE_URL", "STRIPE_SECRET_KEY"},
-			wantDrop: map[string]string{"DATABASE_URL": "not in secrets.doppler.include"},
-		},
-		{
-			name:     "pattern include does not override a default exclude",
-			exclude:  nil,
-			include:  []string{"*"},
+			name:     "include globs neither narrow nor override a default exclude",
+			filter:   dopplerFilter{include: []string{"STRIPE_*", "*"}, exclude: nil, only: nil},
 			wantKept: []string{"DATABASE_URL", "DEBUG_TOKEN", "STRIPE_SECRET_KEY"},
 			wantDrop: map[string]string{"GITHUB_TOKEN": "default deploy-credential exclude"},
 		},
 		{
-			name:     "user exclude beats exact include",
-			include:  []string{"GITHUB_TOKEN", "STRIPE_SECRET_KEY"},
-			exclude:  []string{"GITHUB_TOKEN"},
+			name:     "only narrows candidates",
+			filter:   dopplerFilter{include: nil, exclude: nil, only: []string{"STRIPE_*"}},
 			wantKept: []string{"STRIPE_SECRET_KEY"},
+			wantDrop: map[string]string{
+				"DATABASE_URL":         "not in secrets.doppler.only",
+				"CLOUDFLARE_API_TOKEN": "not in secrets.doppler.only",
+			},
+		},
+		{
+			name: "only plus an exact include of a deploy credential",
+			filter: dopplerFilter{
+				include: []string{"GITHUB_TOKEN"}, exclude: nil,
+				only: []string{"STRIPE_*", "GITHUB_TOKEN", "NEXT_PUBLIC_SITE_URL"},
+			},
+			wantKept: []string{"GITHUB_TOKEN", "STRIPE_SECRET_KEY"},
+			wantDrop: map[string]string{
+				"DATABASE_URL":         "not in secrets.doppler.only",
+				"NEXT_PUBLIC_SITE_URL": "inlined at build time",
+			},
+		},
+		{
+			name:     "user exclude beats exact include",
+			filter:   dopplerFilter{include: []string{"GITHUB_TOKEN"}, exclude: []string{"GITHUB_TOKEN"}, only: nil},
+			wantKept: []string{"DATABASE_URL", "DEBUG_TOKEN", "STRIPE_SECRET_KEY"},
 			wantDrop: map[string]string{"GITHUB_TOKEN": "secrets.doppler.exclude"},
 		},
 		{
 			name:     "DOPPLER_* is never pushed, even by exact include",
-			exclude:  nil,
+			filter:   dopplerFilter{include: []string{"DOPPLER_PROJECT"}, exclude: nil, only: nil},
 			wantDrop: nil,
-			include:  []string{"DOPPLER_PROJECT", "DATABASE_URL"},
-			wantKept: []string{"DATABASE_URL"},
+			wantKept: []string{"DATABASE_URL", "DEBUG_TOKEN", "STRIPE_SECRET_KEY"},
 		},
 	}
 
@@ -149,7 +155,7 @@ func TestFilterDopplerKeys(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			kept, dropped := filterDopplerKeys(keys, test.include, test.exclude)
+			kept, dropped := filterDopplerKeys(keys, test.filter)
 			if !slices.Equal(kept, test.wantKept) {
 				t.Errorf("kept = %v, want %v", kept, test.wantKept)
 			}
@@ -236,29 +242,76 @@ func TestHarvestDopplerEnv_DropsDeployCredentialsByDefault(t *testing.T) {
 
 func TestHarvestDopplerEnv_IncludeExcludeFromConfig(t *testing.T) {
 	cfg := configWithFiles()
-	cfg.Secrets.Doppler = dopplerFilterConfig(
-		[]string{"STRIPE_*", "DATABASE_URL", "CLOUDFLARE_API_TOKEN"}, []string{"DATABASE_*"})
+	cfg.Secrets.Doppler = dopplerFilterConfig([]string{"CLOUDFLARE_API_TOKEN"}, []string{"DATABASE_*"}, nil)
 
 	got, logged := harvestFixture(t, cfg)
 
-	if len(got) != 2 || got["STRIPE_SECRET_KEY"] != "value-stripe" || got["CLOUDFLARE_API_TOKEN"] != "value-cloudflare-token" {
-		t.Fatalf("harvested %v, want STRIPE_SECRET_KEY and the explicitly included CLOUDFLARE_API_TOKEN", keysOf(got))
+	if got["STRIPE_SECRET_KEY"] != "value-stripe" || got["LEGACY_FLAG"] == "" ||
+		got["CLOUDFLARE_API_TOKEN"] != "value-cloudflare-token" {
+		t.Fatalf("harvested %v, want the default set plus the included CLOUDFLARE_API_TOKEN", keysOf(got))
 	}
 
-	for _, line := range []string{
-		"Doppler key DATABASE_URL not pushed: matches secrets.doppler.exclude",
-		"Doppler key LEGACY_FLAG not pushed: not in secrets.doppler.include",
-	} {
-		if !strings.Contains(logged, line) {
-			t.Errorf("log missing %q:\n%s", line, logged)
-		}
+	if _, pushed := got["DATABASE_URL"]; pushed {
+		t.Error("DATABASE_URL matches exclude and must not be pushed")
+	}
+
+	if !strings.Contains(logged, "Doppler key DATABASE_URL not pushed: matches secrets.doppler.exclude") {
+		t.Errorf("log missing the exclude line:\n%s", logged)
+	}
+
+	if strings.Contains(logged, "change nothing") {
+		t.Errorf("an exact deploy-credential include is not a no-op:\n%s", logged)
+	}
+}
+
+// only keeps the old allowlist behavior.
+func TestHarvestDopplerEnv_OnlyIsAnAllowlist(t *testing.T) {
+	cfg := configWithFiles()
+	cfg.Secrets.Doppler = dopplerFilterConfig(nil, nil, []string{"STRIPE_*"})
+
+	got, logged := harvestFixture(t, cfg)
+
+	if len(got) != 1 || got["STRIPE_SECRET_KEY"] != "value-stripe" {
+		t.Fatalf("harvested %v, want only STRIPE_SECRET_KEY", keysOf(got))
+	}
+
+	if !strings.Contains(logged, "Doppler key LEGACY_FLAG not pushed: not in secrets.doppler.only") {
+		t.Errorf("log missing the only line:\n%s", logged)
+	}
+}
+
+// A config written for the old allowlist include gets told it no longer
+// narrows anything, and what to use instead.
+func TestHarvestDopplerEnv_WarnsAboutIncludeEntriesThatChangeNothing(t *testing.T) {
+	cfg := configWithFiles()
+	cfg.Secrets.Doppler = dopplerFilterConfig([]string{"STRIPE_*", "DATABASE_URL", "GITHUB_TOKEN"}, nil, nil)
+
+	_, logged := harvestFixture(t, cfg)
+
+	if !strings.Contains(logged, "include entries that change nothing: STRIPE_*, DATABASE_URL.") ||
+		!strings.Contains(logged, "secrets.doppler.only") {
+		t.Errorf("want one warning naming STRIPE_* and DATABASE_URL and pointing to only:\n%s", logged)
+	}
+}
+
+func TestIneffectiveIncludes(t *testing.T) {
+	t.Parallel()
+
+	got := ineffectiveIncludes([]string{"GITHUB_TOKEN", "GITHUB_*", "DATABASE_URL", "DOPPLER_TOKEN", "NEXT_PUBLIC_X"})
+	if !slices.Equal(got, []string{"GITHUB_*", "DATABASE_URL", "DOPPLER_TOKEN"}) {
+		t.Errorf("ineffectiveIncludes = %v", got)
+	}
+
+	got = ineffectiveIncludes(nil)
+	if got != nil {
+		t.Errorf("no include must give nil, got %v", got)
 	}
 }
 
 // Key names may be logged; values never.
 func TestHarvestDopplerEnv_NeverLogsValues(t *testing.T) {
 	filtered := configWithFiles()
-	filtered.Secrets.Doppler = dopplerFilterConfig([]string{"STRIPE_*"}, []string{"LEGACY_*"})
+	filtered.Secrets.Doppler = dopplerFilterConfig([]string{"STRIPE_*"}, []string{"LEGACY_*"}, []string{"S*"})
 
 	for _, cfg := range []*config.NextDeployConfig{configWithFiles(), filtered} {
 		_, logged := harvestFixture(t, cfg)
@@ -269,9 +322,12 @@ func TestHarvestDopplerEnv_NeverLogsValues(t *testing.T) {
 	}
 }
 
-// dopplerFilterConfig is a secrets.doppler block with only include/exclude set.
-func dopplerFilterConfig(include, exclude []string) *config.DopplerConfig {
-	return &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false, Include: include, Exclude: exclude}
+// dopplerFilterConfig is a secrets.doppler block with only the filter lists set.
+func dopplerFilterConfig(include, exclude, only []string) *config.DopplerConfig {
+	return &config.DopplerConfig{
+		Project: "", Config: "", Token: "", InjectEnv: false,
+		Include: include, Exclude: exclude, Only: only,
+	}
 }
 
 func keysOf(m map[string]string) []string {
@@ -283,4 +339,19 @@ func keysOf(m map[string]string) []string {
 	slices.Sort(out)
 
 	return out
+}
+
+func TestDefaultExcluded(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]bool{
+		"CLOUDFLARE_API_TOKEN": true,
+		"NEXT_PUBLIC_SITE_URL": true,
+		"DATABASE_URL":         false,
+		"DOPPLER_TOKEN":        false, // Never pushed, and include can't change that.
+	} {
+		if got := DefaultExcluded(name); got != want {
+			t.Errorf("DefaultExcluded(%s) = %v, want %v", name, got, want)
+		}
+	}
 }
