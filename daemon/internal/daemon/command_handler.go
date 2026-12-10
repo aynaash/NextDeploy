@@ -214,12 +214,21 @@ type appLocker struct {
 	// when it drops to zero.
 	held int
 	idle *sync.Cond
-	// closed is set once a daemon restart is about to be queued.
-	closed bool
+	// closed is set once a daemon restart is about to be queued, and
+	// closedMessage is what a refused operation is told: why it is restarting.
+	closed        bool
+	closedMessage string
 }
 
 func newAppLocker() *appLocker {
-	locker := &appLocker{mu: sync.Mutex{}, locks: make(map[string]*sync.Mutex), held: 0, idle: nil, closed: false}
+	locker := &appLocker{
+		mu:            sync.Mutex{},
+		locks:         make(map[string]*sync.Mutex),
+		held:          0,
+		idle:          nil,
+		closed:        false,
+		closedMessage: "",
+	}
 	locker.idle = sync.NewCond(&locker.mu)
 
 	return locker
@@ -267,18 +276,19 @@ func (a *appLocker) refusal(appName string) string {
 	defer a.mu.Unlock()
 
 	if a.closed {
-		return daemonRestartingMessage
+		return a.closedMessage
 	}
 
 	return appOperationBusyMessage(appName)
 }
 
-// closeAndDrainWithin refuses new operations at once, then waits up to wait
+// closeAndDrainWithin refuses new operations at once, telling them message,
+// then waits up to wait
 // for the running ones to release their locks. It reports true, still
 // closed, once none is held. If one is still held after wait it reopens and
 // reports false. Closing first is what bounds the wait: while new operations
 // could still start, a busy host could keep a lock held forever.
-func (a *appLocker) closeAndDrainWithin(wait time.Duration) bool {
+func (a *appLocker) closeAndDrainWithin(wait time.Duration, message string) bool {
 	deadline := time.Now().Add(wait)
 
 	// Wake the loop below at the deadline even if no lock is released.
@@ -294,10 +304,12 @@ func (a *appLocker) closeAndDrainWithin(wait time.Duration) bool {
 	defer a.mu.Unlock()
 
 	a.closed = true
+	a.closedMessage = message
 
 	for a.held > 0 {
 		if !time.Now().Before(deadline) {
 			a.closed = false
+			a.closedMessage = ""
 
 			return false
 		}
@@ -314,6 +326,7 @@ func (a *appLocker) reopen() {
 	defer a.mu.Unlock()
 
 	a.closed = false
+	a.closedMessage = ""
 }
 
 // NewCommandHandler builds a handler from the daemon config. State lives under
@@ -925,10 +938,15 @@ func appOperationBusyMessage(appName string) string {
 	return fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)
 }
 
-// daemonRestartingMessage refuses an operation that arrives after a daemon
-// update queued its restart.
+// daemonRestartingMessage refuses an operation that arrives while the daemon
+// waits to restart into an update it installed itself.
 const daemonRestartingMessage = "nextdeployd is restarting into an update it just installed; " +
 	"retry in a few seconds"
+
+// daemonManualRestartMessage refuses an operation that arrives while a
+// requested restart (`nextdeployd restart`, which upgrade-daemon runs) waits
+// for running deploys.
+const daemonManualRestartMessage = "nextdeployd is restarting; retry in a few seconds"
 
 // requireAppNameArg returns the validated "appName" argument.
 func requireAppNameArg(args map[string]any) (string, error) {
@@ -1010,7 +1028,7 @@ func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
 	log.Println("Restarting daemon once no deploy is running...")
 
 	locks := ch.deployLocks
-	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault()) {
+	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault(), daemonManualRestartMessage) {
 		return commandHandlerFailure(daemonRestartBusyMessage(ch.restartIdleWaitOrDefault()))
 	}
 
@@ -1245,7 +1263,7 @@ func (ch *CommandHandler) restartIntoUpdate(logPrefix string) {
 		"no deploy is running.", logPrefix)
 
 	locks := ch.deployLocks
-	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault()) {
+	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault(), daemonRestartingMessage) {
 		log.Printf("%s Warning: a deploy was still running after %s, so the daemon did not restart "+
 			"into the update; run: sudo systemctl restart %s", logPrefix, ch.restartIdleWaitOrDefault(), daemonUnitName)
 

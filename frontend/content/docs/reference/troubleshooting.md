@@ -273,6 +273,9 @@ With more than one server in `nextdeploy.yml`, VPS commands no longer use the fi
 
 When an upload fails or you cancel it, ship removes the partial file from the server. If the connection is already gone it can't, and the error says `partial upload left on the server` with the path. It's harmless, since the daemon never unpacks it, and you can delete it by hand.
 
+### `nextdeployd is restarting; retry in a few seconds`
+Someone ran `nextdeploy upgrade-daemon` (or `nextdeployd restart` on the server), and the daemon is waiting for running deploys to finish before it restarts. It refuses new commands while it waits, for up to 5 minutes. Run the command again once the restart is done; it's usually a few seconds. If the deploy is still running after 5 minutes, the restart is called off and commands are accepted again.
+
 ### `nextdeployd is restarting into an update it just installed; retry in a few seconds`
 The daemon installed a newer version of itself and is about to restart into it. It refuses new commands while the deploys already running finish (for up to 5 minutes), then restarts. Run the command again once that deploy is done; it's usually a few seconds. See [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates).
 

@@ -50,7 +50,7 @@ func TestRestartIntoUpdateClosesAdmissionWhileDraining(t *testing.T) {
 		handler.restartIntoUpdate("[test]")
 	}()
 
-	waitForRefusal(t, handler.deployLocks)
+	waitForRefusal(t, handler.deployLocks, daemonRestartingMessage)
 
 	if restarts.Load() != 0 {
 		t.Fatal("restarted while a deploy held its lock")
@@ -106,11 +106,21 @@ func TestCloseAndDrainWithinIdle(t *testing.T) {
 	t.Parallel()
 
 	locks := newAppLocker()
-	if !locks.closeAndDrainWithin(time.Second) {
+	if !locks.closeAndDrainWithin(time.Second, daemonRestartingMessage) {
 		t.Fatal("an idle locker must drain at once")
 	}
 
 	if _, ok := locks.tryAcquire(testApp); ok {
 		t.Fatal("a drained locker accepted an operation")
+	}
+
+	if got := locks.refusal(testApp); got != daemonRestartingMessage {
+		t.Errorf("refusal = %q, want the message it was closed with", got)
+	}
+
+	locks.reopen()
+
+	if got := locks.refusal(testApp); got != appOperationBusyMessage(testApp) {
+		t.Errorf("refusal after reopen = %q, want the busy message", got)
 	}
 }

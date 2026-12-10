@@ -22,7 +22,7 @@ func TestCloseAndDrainWithin(t *testing.T) {
 		t.Fatal("could not take the deploy lock")
 	}
 
-	if busy.closeAndDrainWithin(50 * time.Millisecond) {
+	if busy.closeAndDrainWithin(50*time.Millisecond, daemonManualRestartMessage) {
 		t.Fatal("closed while a deploy still held its lock")
 	}
 
@@ -36,27 +36,27 @@ func TestCloseAndDrainWithin(t *testing.T) {
 
 	drained := make(chan bool, 1)
 
-	go func() { drained <- busy.closeAndDrainWithin(5 * time.Second) }()
+	go func() { drained <- busy.closeAndDrainWithin(5*time.Second, daemonManualRestartMessage) }()
 
-	waitForRefusal(t, busy)
+	waitForRefusal(t, busy, daemonManualRestartMessage)
 	release()
 
 	if !<-drained {
 		t.Fatal("did not close once the deploy finished")
 	}
 
-	if got := busy.refusal(testApp); got != daemonRestartingMessage {
+	if got := busy.refusal(testApp); got != daemonManualRestartMessage {
 		t.Errorf("refusal = %q, want the restarting message", got)
 	}
 }
 
-// waitForRefusal waits until locks refuses a new operation, as a draining
-// restart must.
-func waitForRefusal(t *testing.T, locks *appLocker) {
+// waitForRefusal waits until locks refuses a new operation with want, as a
+// draining restart must.
+func waitForRefusal(t *testing.T, locks *appLocker, want string) {
 	t.Helper()
 
 	deadline := time.Now().Add(2 * time.Second)
-	for locks.refusal("other") != daemonRestartingMessage {
+	for locks.refusal("other") != want {
 		if time.Now().After(deadline) {
 			t.Fatal("new operations were still accepted while the restart waited")
 		}
@@ -103,7 +103,7 @@ func TestRestartDaemonWaitsForRunningDeploy(t *testing.T) {
 	}
 
 	// New operations are refused while it waits.
-	waitForRefusal(t, handler.deployLocks)
+	waitForRefusal(t, handler.deployLocks, daemonManualRestartMessage)
 
 	release()
 
@@ -114,8 +114,9 @@ func TestRestartDaemonWaitsForRunningDeploy(t *testing.T) {
 
 	<-restarted
 
-	if got := handler.deployLocks.refusal(testApp); got != daemonRestartingMessage {
-		t.Errorf("refusal = %q, want the restarting message", got)
+	// A requested restart did not install an update, so it must not say so.
+	if got := handler.deployLocks.refusal(testApp); got != daemonManualRestartMessage {
+		t.Errorf("refusal = %q, want the manual restart message", got)
 	}
 }
 
