@@ -41,7 +41,7 @@ GET / HTTP/1.1
 Host: 127.0.0.1:3002
 ```
 
-Any answer below 500 passes. Each request times out after 3 seconds, and the daemon keeps retrying with backoff for up to 5 minutes. A release that binds its port but answers 500 never passes, so the old release stays live.
+Any answer below 500 passes. A redirect is followed only while it stays on the new release's own address (`/` to `/en`, say). A redirect anywhere else fails the check, because the address it points at, such as your public URL, is answered by the release that's live now. If `/` redirects to your domain, set `health_path` to a path that answers directly. Each request times out after 3 seconds, and the daemon keeps retrying with backoff for up to 5 minutes. A release that binds its port but answers 500 never passes, so the old release stays live.
 
 To check another path, for example one that is cheap or doesn't need a login, set it in `nextdeploy.yml`:
 

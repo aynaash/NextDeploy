@@ -9,19 +9,11 @@ import (
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
 
-// TestCloseWhenIdleWithin: idle at once closes; a lock released in time
-// closes; a lock still held at the deadline leaves deploys accepted.
-func TestCloseWhenIdleWithin(t *testing.T) {
+// TestCloseAndDrainWithin: idle at once closes; a lock released in time
+// closes; new operations are refused while it waits; a lock still held at
+// the deadline leaves deploys accepted.
+func TestCloseAndDrainWithin(t *testing.T) {
 	t.Parallel()
-
-	idle := newAppLocker()
-	if !idle.closeWhenIdleWithin(time.Second) {
-		t.Fatal("an idle locker must close at once")
-	}
-
-	if got := idle.refusal(testApp); got != daemonRestartingMessage {
-		t.Errorf("refusal = %q, want the restarting message", got)
-	}
 
 	busy := newAppLocker()
 
@@ -30,11 +22,11 @@ func TestCloseWhenIdleWithin(t *testing.T) {
 		t.Fatal("could not take the deploy lock")
 	}
 
-	if busy.closeWhenIdleWithin(50 * time.Millisecond) {
+	if busy.closeAndDrainWithin(50*time.Millisecond, daemonManualRestartMessage) {
 		t.Fatal("closed while a deploy still held its lock")
 	}
 
-	// Still open: a second app may deploy.
+	// Reopened: a second app may deploy.
 	releaseOther, otherAcquired := busy.tryAcquire("other")
 	if !otherAcquired {
 		t.Fatal("a timed-out wait must leave deploys accepted")
@@ -42,19 +34,46 @@ func TestCloseWhenIdleWithin(t *testing.T) {
 
 	releaseOther()
 
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		release()
-	}()
+	drained := make(chan bool, 1)
 
-	if !busy.closeWhenIdleWithin(5 * time.Second) {
+	go func() { drained <- busy.closeAndDrainWithin(5*time.Second, daemonManualRestartMessage) }()
+
+	waitForRefusal(t, busy, daemonManualRestartMessage)
+	release()
+
+	if !<-drained {
 		t.Fatal("did not close once the deploy finished")
+	}
+
+	if got := busy.refusal(testApp); got != daemonManualRestartMessage {
+		t.Errorf("refusal = %q, want the restarting message", got)
+	}
+}
+
+// waitForRefusal waits until locks refuses a new operation with want, as a
+// draining restart must.
+func waitForRefusal(t *testing.T, locks *appLocker, want string) {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for locks.refusal("other") != want {
+		if time.Now().After(deadline) {
+			t.Fatal("new operations were still accepted while the restart waited")
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if releaseOther, ok := locks.tryAcquire("other"); ok {
+		releaseOther()
+		t.Fatal("a new operation started while the restart was draining")
 	}
 }
 
 // TestRestartDaemonWaitsForRunningDeploy: `nextdeployd restart` (what
 // upgrade-daemon runs) used to be a plain systemctl restart that killed a
-// deploy in flight. It now waits like a daemon update does.
+// deploy in flight. It now waits like a daemon update does, refusing new
+// operations while it waits.
 func TestRestartDaemonWaitsForRunningDeploy(t *testing.T) {
 	t.Setenv("INVOCATION_ID", "0123456789abcdef")
 
@@ -83,6 +102,9 @@ func TestRestartDaemonWaitsForRunningDeploy(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 
+	// New operations are refused while it waits.
+	waitForRefusal(t, handler.deployLocks, daemonManualRestartMessage)
+
 	release()
 
 	resp := <-replies
@@ -92,8 +114,9 @@ func TestRestartDaemonWaitsForRunningDeploy(t *testing.T) {
 
 	<-restarted
 
-	if got := handler.deployLocks.refusal(testApp); got != daemonRestartingMessage {
-		t.Errorf("refusal = %q, want the restarting message", got)
+	// A requested restart did not install an update, so it must not say so.
+	if got := handler.deployLocks.refusal(testApp); got != daemonManualRestartMessage {
+		t.Errorf("refusal = %q, want the manual restart message", got)
 	}
 }
 
