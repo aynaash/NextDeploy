@@ -115,7 +115,8 @@ func defaultDeps() deps {
 //     and the routes/prerender manifests.
 //  3. Validate output mode + features against the resolved target.
 //  4. Decide whether `next build` needs to run, and with which flags
-//     (Cloudflare requires --webpack; AWS / VPS take the user's default).
+//     (the legacy Cloudflare engine requires --webpack; the nextserver
+//     engine, AWS and VPS take the user's default bundler).
 //  5. For VPS: copy public/ + static/ + metadata.json into the release
 //     directory and create app.tar.gz.
 //  6. Audit the standalone tree — informational warnings for size.
@@ -207,7 +208,21 @@ func skipAllowed(opts Opts) bool {
 		return false
 	}
 
-	return !requiresLegacyWebpackRebuild(opts.Cfg) || !nextbuild.IsTurbopackOutput(projectRoot)
+	return !requiresLegacyWebpackRebuild(opts.Cfg) || !nextcompile.IsTurbopackTree(projectRoot, lastBuildDistDir())
+}
+
+// lastBuildDistDir is the distDir the previous build recorded in
+// .nextdeploy/metadata.json, or "" (Next's default .next) when there is none.
+// skipAllowed runs before metadata is regenerated, so this is the only
+// distDir it can know; a custom one (next.config `distDir: 'build'`) made a
+// Turbopack build look like Webpack when .next was assumed.
+func lastBuildDistDir() string {
+	payload, err := nextcore.LoadMetadata()
+	if err != nil {
+		return ""
+	}
+
+	return payload.DistDir
 }
 
 // incrementalSkip reuses the existing build when compile inputs are
@@ -269,7 +284,7 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 		return nil, err
 	}
 
-	rebuilt, err := d.ensureNextBuild(ctx, target, payload.OutputMode, opts.Cfg, opts.Log)
+	rebuilt, err := d.ensureNextBuild(ctx, target, payload.OutputMode, payload.DistDir, opts.Cfg, opts.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -422,10 +437,13 @@ func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextD
 //
 // Decision matrix:
 //
-//	target=serverless, provider=cloudflare:
+//	target=serverless, provider=cloudflare, engine=legacy:
 //	    no standalone           → run with --webpack
 //	    standalone is Turbopack → re-run with --webpack (overwrite)
 //	    standalone is Webpack   → no-op
+//	target=serverless, provider=cloudflare, engine=nextserver/auto:
+//	    no standalone     → run vanilla `next build` (Turbopack or Webpack)
+//	    standalone exists → no-op
 //	target=serverless (AWS) / target=vps, output standalone:
 //	    no standalone → run vanilla `next build`
 //	    standalone exists → no-op (trust the user)
@@ -436,16 +454,21 @@ func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextD
 // Every reuse also needs the build's Server Actions key stamp to match the
 // key set now.
 //
-// The Cloudflare branch runs the explicit Webpack path because the
-// adapter scans .next/server/app/*.js and dynamic-imports each compiled
-// page from a dispatch table — Turbopack's runtime-resolved chunks crash
-// once esbuild bundles them. AWS and VPS ship the full standalone
-// server.js so either bundler works there.
+// Only the legacy Cloudflare engine forces the Webpack path: it scans
+// <distDir>/server/app/*.js and dynamic-imports each compiled page from a
+// dispatch table, and Turbopack's runtime-resolved chunks crash once esbuild
+// bundles them. The nextserver engine runs Next's own server on either
+// bundler's output, and AWS and VPS ship the full standalone server.js, so
+// either bundler works there.
+//
+// distDir is next.config `distDir` ("" means .next); Turbopack detection
+// looks under it.
 func (d *deps) ensureNextBuild(
-	ctx context.Context, target string, mode nextcore.OutputMode, cfg *config.NextDeployConfig, log *shared.Logger,
+	ctx context.Context, target string, mode nextcore.OutputMode, distDir string,
+	cfg *config.NextDeployConfig, log *shared.Logger,
 ) (bool, error) {
 	if target == targetServerless && isCloudflare(cfg) {
-		return d.ensureCloudflareBuild(ctx, cfg, log)
+		return d.ensureCloudflareBuild(ctx, cfg, distDir, log)
 	}
 
 	if target == targetVPS && mode != nextcore.OutputModeStandalone {
@@ -499,14 +522,14 @@ func buildReusable(log *shared.Logger) bool {
 }
 
 func (d *deps) ensureCloudflareBuild(
-	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+	ctx context.Context, cfg *config.NextDeployConfig, distDir string, log *shared.Logger,
 ) (bool, error) {
 	if requiresLegacyWebpackRebuild(cfg) {
-		return d.ensureLegacyWebpackBuild(ctx, log)
+		return d.ensureLegacyWebpackBuild(ctx, distDir, log)
 	}
 
 	if standaloneReusable(log) {
-		if nextbuild.IsTurbopackOutput(projectRoot) {
+		if nextcompile.IsTurbopackTree(projectRoot, distDir) {
 			log.Info("Existing Turbopack standalone detected — using NextServer Worker engine.")
 		} else {
 			log.Info("Existing Webpack standalone detected — skipping rebuild.")
@@ -518,13 +541,13 @@ func (d *deps) ensureCloudflareBuild(
 	return d.runBuild(ctx, nextbuild.TargetGeneric, log)
 }
 
-func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, log *shared.Logger) (bool, error) {
+func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, distDir string, log *shared.Logger) (bool, error) {
 	switch {
 	case !hasStandaloneBuild():
 		log.Info("No standalone build found — running `next build --webpack` (legacy engine).")
 	case !builtWithCurrentKey():
 		logActionsKeyRebuild(log)
-	case !nextbuild.IsTurbopackOutput(projectRoot):
+	case !nextcompile.IsTurbopackTree(projectRoot, distDir):
 		log.Info("Existing Webpack standalone detected — skipping rebuild.")
 
 		return false, nil

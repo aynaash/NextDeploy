@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 )
 
 // defaultDistDir is Next's build directory when next.config sets no distDir.
@@ -25,20 +27,11 @@ type buildRouting struct {
 	staticViaNode bool
 }
 
-// routesManifest is the part of <distDir>/routes-manifest.json that decides
-// whether a request for a public/ file would be changed by Next.
-type routesManifest struct {
-	BasePath  string             `json:"basePath"`
-	Headers   []json.RawMessage  `json:"headers"`
-	I18n      json.RawMessage    `json:"i18n"`
-	Rewrites  json.RawMessage    `json:"rewrites"`
-	Redirects []manifestRedirect `json:"redirects"`
-}
-
-// manifestRedirect is one routes-manifest.json redirect; Next marks its own
-// (the trailing-slash one) internal.
-type manifestRedirect struct {
-	Internal bool `json:"internal"`
+// routesManifestBasePath is the part of <distDir>/routes-manifest.json the
+// shared rule check (nextcompile.RoutesManifestRuleFree) leaves to Caddy: a
+// basePath moves every public/ URL.
+type routesManifestBasePath struct {
+	BasePath string `json:"basePath"`
 }
 
 // middlewareMatcher is one compiled matcher of a proxy/middleware function.
@@ -67,68 +60,23 @@ func inspectBuild(appDir, distDir string) buildRouting {
 }
 
 // routesManifestEmpty reports whether routes-manifest.json has no rule that
-// could apply to a public/ file. Next's own internal redirects (the
-// trailing-slash one) never do.
+// could apply to a public/ file: no basePath, and nothing
+// nextcompile.RoutesManifestRuleFree counts (headers, redirects other than
+// Next's internal trailing-slash one, rewrites, i18n).
 func routesManifestEmpty(dist string) bool {
 	raw, err := os.ReadFile(filepath.Join(dist, "routes-manifest.json")) // #nosec G304 -- the app's own build output
 	if err != nil {
 		return false
 	}
 
-	var manifest routesManifest
+	var manifest routesManifestBasePath
 
 	err = json.Unmarshal(raw, &manifest)
-	if err != nil {
+	if err != nil || manifest.BasePath != "" {
 		return false
 	}
 
-	if manifest.BasePath != "" || len(manifest.Headers) > 0 || !jsonEmpty(manifest.I18n) ||
-		!rewritesEmpty(manifest.Rewrites) {
-		return false
-	}
-
-	for _, redirect := range manifest.Redirects {
-		if !redirect.Internal {
-			return false
-		}
-	}
-
-	return true
-}
-
-// rewritesEmpty accepts both shapes Next writes: a flat array, or the
-// beforeFiles / afterFiles / fallback phases.
-func rewritesEmpty(raw json.RawMessage) bool {
-	if jsonEmpty(raw) {
-		return true
-	}
-
-	var flat []json.RawMessage
-
-	err := json.Unmarshal(raw, &flat)
-	if err == nil {
-		return len(flat) == 0
-	}
-
-	var phased map[string][]json.RawMessage
-
-	err = json.Unmarshal(raw, &phased)
-	if err != nil {
-		return false
-	}
-
-	for _, phase := range phased {
-		if len(phase) > 0 {
-			return false
-		}
-	}
-
-	return true
-}
-
-// jsonEmpty reports whether raw is absent or null.
-func jsonEmpty(raw json.RawMessage) bool {
-	return len(raw) == 0 || string(raw) == "null"
+	return nextcompile.RoutesManifestRuleFree(raw)
 }
 
 // middlewareMatchers collects the matchers of the build's proxy/middleware:
