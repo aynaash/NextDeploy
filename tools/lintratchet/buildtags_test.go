@@ -152,9 +152,40 @@ func skipDir(root, path, name string) error {
 	return nil
 }
 
+// hookVetTagsPrefix starts the line of .githooks/pre-commit that sets the
+// build tags its `go vet` uses.
+const hookVetTagsPrefix = "vet_tags="
+
+// hookVetTags returns the comma-separated vet_tags of the pre-commit hook at
+// path, or nil when the hook sets none.
+func hookVetTags(t *testing.T, path string) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	must(t, err)
+
+	for line := range strings.SplitSeq(string(data), "\n") {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), hookVetTagsPrefix)
+		if !ok {
+			continue
+		}
+
+		value = strings.Trim(value, `"'`)
+		if value == "" {
+			return nil
+		}
+
+		return strings.Split(value, ",")
+	}
+
+	return nil
+}
+
 // TestGolangciBuildTagsCoverRepo fails when a //go:build tag in the module is
 // missing from run.build-tags in .golangci.yml: golangci-lint would silently
-// skip every file behind it.
+// skip every file behind it. The pre-commit hook's `go vet` must use the same
+// tags (vet_tags), or a commit touching only a tagged file is vetted against
+// nothing, or rejected, as the magefile-only repo root was.
 func TestGolangciBuildTagsCoverRepo(t *testing.T) {
 	t.Parallel()
 
@@ -166,6 +197,36 @@ func TestGolangciBuildTagsCoverRepo(t *testing.T) {
 			t.Errorf("build tag %q (first used in %s) is not in run.build-tags in .golangci.yml, "+
 				"so golangci-lint never lints the files behind it", tag, file)
 		}
+	}
+
+	hook := hookVetTags(t, filepath.Join(root, ".githooks", "pre-commit"))
+	if !slices.Equal(slices.Sorted(slices.Values(hook)), slices.Sorted(slices.Values(configured))) {
+		t.Errorf("pre-commit vet_tags %v differ from run.build-tags %v in .golangci.yml", hook, configured)
+	}
+}
+
+func TestHookVetTags(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pre-commit")
+
+	must(t, os.WriteFile(path, []byte("#!/bin/sh\n  vet_tags=\"mage,kumo\"\ngo vet -tags=\"$vet_tags\"\n"), 0o600))
+
+	if got := hookVetTags(t, path); !slices.Equal(got, []string{"mage", "kumo"}) {
+		t.Errorf("vet_tags = %v, want [mage kumo]", got)
+	}
+
+	must(t, os.WriteFile(path, []byte("#!/bin/sh\ngo vet .\n"), 0o600))
+
+	if got := hookVetTags(t, path); got != nil {
+		t.Errorf("hook without vet_tags: %v, want nil", got)
+	}
+
+	must(t, os.WriteFile(path, []byte("vet_tags=\"\"\n"), 0o600))
+
+	if got := hookVetTags(t, path); got != nil {
+		t.Errorf("empty vet_tags: %v, want nil", got)
 	}
 }
 
