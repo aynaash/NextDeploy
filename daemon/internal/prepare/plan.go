@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -323,10 +324,25 @@ func refreshIndexStep(manager PackageManager) Step {
 	}
 }
 
+// caBundlePaths are where ca-certificates puts the system trust bundle: the
+// Debian/Ubuntu path, then the RHEL family's.
+func caBundlePaths() []string {
+	return []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"}
+}
+
+// basePackagesInstalled reports whether everything basePackagesStep installs
+// is present. It checks all four packages, not just the first two: a host
+// prepared before unzip joined the list had curl and tar, so a Done that only
+// looked at those skipped the step forever and unzip never arrived.
+func basePackagesInstalled(host Host) bool {
+	return allOnPath(host, "curl", "tar", "unzip") &&
+		slices.ContainsFunc(caBundlePaths(), host.Exists)
+}
+
 func basePackagesStep(manager PackageManager) Step {
 	return Step{
-		Name: "Install base packages (curl, tar, ca-certificates)",
-		Done: func(host Host) bool { return allOnPath(host, "curl", "tar") },
+		Name: "Install base packages (curl, tar, ca-certificates, unzip)",
+		Done: basePackagesInstalled,
 		Apply: func(host Host) error {
 			return installPackages(host, manager, "curl", "tar", "ca-certificates", "unzip")
 		},
@@ -429,32 +445,17 @@ func runtimeSteps(manager PackageManager) []Step {
 	return []Step{nodeStep(manager), corepackStep()}
 }
 
-// nodeInstallScript renders the NodeSource install for manager.
-//
-// On apt, a signed repo with the major pinned is reproducible and auditable in
-// a way `curl https://webi.sh/node | sh` never is: apt verifies the GPG
-// signature of what it installs, and the version is not "whatever is latest".
-func nodeInstallScript(manager PackageManager) string {
-	if manager == PkgApt {
-		return fmt.Sprintf(
-			"set -e\n"+
-				"curl -fsSL --retry 3 --retry-delay 2 https://deb.nodesource.com/setup_%s.x | bash -\n"+
-				aptGet+" install -y -qq nodejs\n", NodeMajor)
-	}
-
-	return fmt.Sprintf(
-		"set -e\n"+
-			"curl -fsSL --retry 3 --retry-delay 2 https://rpm.nodesource.com/setup_%s.x | bash -\n"+
-			"%s install -y -q %s nodejs\n",
-		NodeMajor, string(manager), rpmNetworkOptions)
-}
-
 func nodeStep(manager PackageManager) Step {
 	return Step{
-		Name: "Install Node.js " + NodeMajor + " (NodeSource, signed apt repo)",
+		Name: "Install Node.js " + NodeMajor + " (NodeSource, signed repo, pinned key)",
 		Done: func(host Host) bool { return host.Exists(BinDir+"/node") || hasWorkingNode(host) },
 		Apply: func(host Host) error {
-			err := runScript(host, "install Node.js "+NodeMajor, nodeInstallScript(manager))
+			err := installNodeSourceKey(host, manager)
+			if err != nil {
+				return err
+			}
+
+			err = runScript(host, "install Node.js "+NodeMajor, nodeInstallScript(manager))
 			if err != nil {
 				return err
 			}
@@ -655,7 +656,9 @@ func ensureCaddyLogFile(host Host, path string) error {
 func logrotateStep(logDir, path, policy string) Step {
 	return Step{
 		Name: "Install logrotate policy for " + logDir,
-		Done: func(host Host) bool { return host.Exists(path) },
+		// Content, not existence, like fail2banJailsInstalled: a host
+		// prepared before a policy changed must get the new one on re-run.
+		Done: func(host Host) bool { return fileHasContent(host, path, policy) },
 		Apply: func(host Host) error {
 			return writeFile(host, path, policy, configFilePerm)
 		},

@@ -89,15 +89,25 @@ else
 fi
 `
 
-// dopplerScript installs the Doppler CLI with whichever downloader exists.
+// dopplerScript installs the Doppler CLI with Doppler's installer.
+//
+// The installer is saved to a private temp directory and run from there, not
+// piped into sh: a pipe runs whatever arrived, so a download cut off halfway
+// runs half a script as root. Doppler publishes no checksum or signature for
+// the installer itself, so this cannot verify it; the installer does verify
+// the CLI it downloads with gpgv. Which install method replaces this is an
+// open decision (D-DOPPLER).
 const dopplerScript = `set -e
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --tlsv1.2 --proto "=https" --retry 3 https://cli.doppler.com/install.sh | sh
+  curl -fsSL --tlsv1.2 --proto "=https" --retry 3 -o "$TMP/install.sh" https://cli.doppler.com/install.sh
 elif command -v wget >/dev/null 2>&1; then
-  wget -t 3 -qO- https://cli.doppler.com/install.sh | sh
+  wget -t 3 -qO "$TMP/install.sh" https://cli.doppler.com/install.sh
 else
   echo "neither curl nor wget is available — cannot install Doppler" >&2; exit 1
 fi
+sh "$TMP/install.sh"
 `
 
 // dopplerStep installs the Doppler CLI.
@@ -134,7 +144,14 @@ curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
 `
 
 // caddyRPMScript installs Caddy with mgr (dnf or yum): COPR first, then the
-// static release. The two long download lines are split across Go string
+// static release.
+//
+// The static release is checked against the sha512 in the release's
+// checksums file before it is installed, and downloaded into a private mktemp
+// directory, not a fixed /tmp path another user could plant first. The
+// checksums file comes from the same release, so this catches a corrupt or
+// swapped tarball but not a compromised release; that needs the cosign
+// signature Caddy also publishes, and cosign on the host. The two long download lines are split across Go string
 // literals only to fit the line limit; the script bytes are unchanged.
 func caddyRPMScript(mgr string) string {
 	return `set -e
@@ -152,18 +169,24 @@ if command -v caddy >/dev/null 2>&1; then
   exit 0
 fi
 
-# Fallback: the official static release tarball.
+# Fallback: the official static release tarball, checked against the sha512
+# the release publishes before it is installed.
 echo "COPR unavailable — falling back to the static Caddy release"
 VER="$(curl -fsSL --retry 3 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null \
   | grep '"tag_name"' | head -1 | sed 's/.*"v\([^"]*\)".*/\1/')"
 [ -z "$VER" ] && { echo "could not resolve the latest Caddy release" >&2; exit 1; }
-$FETCH_OUT /tmp/caddy.tar.gz ` +
-		`"https://github.com/caddyserver/caddy/releases/download/v${VER}/caddy_${VER}_linux_${ARCH}.tar.gz"
-tar -tzf /tmp/caddy.tar.gz >/dev/null 2>&1 || ` +
-		`{ echo "downloaded Caddy tarball is corrupt" >&2; rm -f /tmp/caddy.tar.gz; exit 1; }
-tar -xzf /tmp/caddy.tar.gz --no-same-owner -C /tmp caddy
-install -m 0755 /tmp/caddy /usr/local/bin/caddy
-rm -f /tmp/caddy.tar.gz /tmp/caddy
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+REL="https://github.com/caddyserver/caddy/releases/download/v${VER}"
+TARBALL="caddy_${VER}_linux_${ARCH}.tar.gz"
+$FETCH_OUT "$TMP/$TARBALL" "$REL/$TARBALL"
+$FETCH_OUT "$TMP/checksums.txt" "$REL/caddy_${VER}_checksums.txt"
+awk -v f="$TARBALL" '$2 == f' "$TMP/checksums.txt" > "$TMP/expected.txt"
+[ -s "$TMP/expected.txt" ] || { echo "Caddy $VER publishes no sha512 for $TARBALL" >&2; exit 1; }
+(cd "$TMP" && sha512sum -c --status expected.txt) || ` +
+		`{ echo "Caddy $VER tarball does not match its published sha512" >&2; exit 1; }
+tar -xzf "$TMP/$TARBALL" --no-same-owner -C "$TMP" caddy
+install -m 0755 "$TMP/caddy" /usr/local/bin/caddy
 `
 }
 
@@ -281,22 +304,26 @@ func caddyGroupStep() Step {
 // The playbook used xcaddy, which drags a full Go toolchain onto the host to
 // compile a binary upstream will hand us ready-made — a build dependency for
 // no benefit.
+//
+// The build API compiles on request and publishes no checksum or signature,
+// so the download is only checked for being an ELF binary. It is saved in a
+// private mktemp directory, not a fixed /tmp path another user could plant.
 const corazaScript = `set -e
 ` + archScript + fetchScript + `
 CADDY_BIN="$(command -v caddy)"
 [ -n "$CADDY_BIN" ] || { echo "caddy not found on PATH" >&2; exit 1; }
 PLUGINS="p=` + corazaPlugin + `&p=` + cloudflareDNSPlugin + `"
-$FETCH_OUT /tmp/caddy.coraza "https://caddyserver.com/api/download?os=linux&arch=${ARCH}&${PLUGINS}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+$FETCH_OUT "$TMP/caddy" "https://caddyserver.com/api/download?os=linux&arch=${ARCH}&${PLUGINS}"
 # A failed build request comes back as text, not a binary — catch it here
 # rather than letting systemd report a cryptic exec format error.
-head -c 4 /tmp/caddy.coraza | od -An -tx1 | grep -q '7f 45 4c 46' || {
+head -c 4 "$TMP/caddy" | od -An -tx1 | grep -q '7f 45 4c 46' || {
   echo "download did not return an ELF binary:" >&2
-  head -c 200 /tmp/caddy.coraza >&2
-  rm -f /tmp/caddy.coraza
+  head -c 200 "$TMP/caddy" >&2
   exit 1
 }
-install -m 0755 /tmp/caddy.coraza "$CADDY_BIN"
-rm -f /tmp/caddy.coraza
+install -m 0755 "$TMP/caddy" "$CADDY_BIN"
 `
 
 // hasCorazaModule matches either the module ID (http.handlers.waf) or the

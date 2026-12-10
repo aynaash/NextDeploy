@@ -42,10 +42,10 @@ func TestShellScriptBytesAreUnchanged(t *testing.T) {
 		name, script, want string
 	}{
 		{"caddy apt", script(PkgApt), "5566a06ea5bb02d3ee1f425d245b40162726039b4e307a0b9090ffaff1495382"},
-		{"caddy dnf", script(PkgDnf), "f229bfa67a46441541e1a3e44b70823174c6a842b05204740d75bc5c7e0fa055"},
-		{"caddy yum", script(PkgYum), "28349285f3102162fe9377837bb0bef7ad0d1290f78e96ffcf4e983c693f9d84"},
-		{"coraza", corazaScript, "daabbd17749cf16a238ed6a35ae33054639594f150065768b4f1fd3c7b302855"},
-		{"doppler", dopplerScript, "abb8281c4239fd736d6c35f97d73d70dc2a191b418030c3917eda3244e3d6c61"},
+		{"caddy dnf", script(PkgDnf), "d62dc79eb063539f8bf3db1fd18704cb6b006b4b182c97773c359b88eb867ade"},
+		{"caddy yum", script(PkgYum), "e370263913b31e57edfff91f08ea24414fcf664901f6c9266e2086ddb700ba71"},
+		{"coraza", corazaScript, "57708c98c2a1c47aa57cb3a563edda6bdf6a31a1ff460ffad3d0abb68725fd7a"},
+		{"doppler", dopplerScript, "be11f5a5bb43f5e3dbbcb6496eabae121ff7b17c4dea1645d6b93deed193dad1"},
 		{"dnf-automatic sed", dnfAutomaticSed, "51c8af298f4bc244248a4a9e71e9dc96c6edcf31867384687a73b0f33e9b4bc5"},
 	} {
 		if got := sha256Hex(testCase.script); got != testCase.want {
