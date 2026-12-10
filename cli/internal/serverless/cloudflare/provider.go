@@ -419,10 +419,12 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 		return nil
 	}
 
-	zoneID, err := p.getZoneID(ctx, zoneNameFromHostname(domain))
+	zone, err := p.zoneForHost(ctx, domain)
 	if err != nil {
 		return fmt.Errorf("failed to find zone for %s: %w", domain, err)
 	}
+
+	zoneID := zone.ID
 
 	modeLabel, err := p.purgeZoneCache(ctx, zoneID, purgeCfg, domain)
 	if err != nil {

@@ -264,17 +264,18 @@ func TestZoneNameFromHostname(t *testing.T) {
 	}
 }
 
-func TestZoneNameFromPattern(t *testing.T) {
+func TestRoutePatternHost(t *testing.T) {
 	cases := map[string]string{
-		"example.com/*":         "example.com",
-		"*.example.com/*":       "example.com",
-		"app.example.com/api/*": "example.com",
-		"pesastream.com/":       "pesastream.com",
-		"*.pesastream.com/*":    "pesastream.com",
+		"example.com/*":           "example.com",
+		"*.example.com/*":         "example.com",
+		"app.example.com/api/*":   "app.example.com",
+		"pesastream.com/":         "pesastream.com",
+		"*.shop.pesastream.com/*": "shop.pesastream.com",
+		"no-path.example.com":     "no-path.example.com",
 	}
 	for pattern, want := range cases {
-		if got := zoneNameFromPattern(pattern); got != want {
-			t.Errorf("zoneNameFromPattern(%q) = %q, want %q", pattern, got, want)
+		if got := routePatternHost(pattern); got != want {
+			t.Errorf("routePatternHost(%q) = %q, want %q", pattern, got, want)
 		}
 	}
 }

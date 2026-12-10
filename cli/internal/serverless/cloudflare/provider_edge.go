@@ -188,10 +188,10 @@ func hasNoExplicitEdge(cfBlock *config.CloudflareConfig) bool {
 
 // ensureCustomDomain attaches a hostname to the worker via Workers.Domains.Update.
 // The endpoint is upsert-style — calling repeatedly with the same hostname is
-// safe and idempotent. Zone is resolved from domain.ZoneID if set, else derived
-// from the hostname's apex. takeOver replaces an existing DNS record or
-// another Worker's binding for the hostname; only pass true for hostnames the
-// user explicitly declared.
+// safe and idempotent. Zone is domain.ZoneID or domain.ZoneName if set, else
+// the account zone that serves the hostname (setCustomDomainZone). takeOver
+// replaces an existing DNS record or another Worker's binding for the
+// hostname; only pass true for hostnames the user explicitly declared.
 func (p *CloudflareProvider) ensureCustomDomain(
 	ctx context.Context,
 	workerName string,
@@ -203,10 +203,13 @@ func (p *CloudflareProvider) ensureCustomDomain(
 		Hostname:  cloudflare.F(domain.Hostname),
 		Service:   cloudflare.F(workerName),
 	}
-	if domain.ZoneID != "" {
+	switch {
+	case domain.ZoneID != "":
 		params.ZoneID = cloudflare.F(domain.ZoneID)
-	} else {
-		params.ZoneName = cloudflare.F(zoneNameFromHostname(domain.Hostname))
+	case domain.ZoneName != "":
+		params.ZoneName = cloudflare.F(domain.ZoneName)
+	default:
+		p.setCustomDomainZone(ctx, &params, domain.Hostname)
 	}
 	// Re-point the hostname to THIS worker even if it's already bound to another
 	// one (e.g. a prior deploy under a different worker name). Without these, the
@@ -253,14 +256,10 @@ func zoneNameFromHostname(host string) string {
 
 // ensureWorkerRouteForZone creates the given route pattern for the worker in
 // the named zone. Skips creation if an identical route already exists.
-// Resolves zoneName via Zones.List; if zoneName is empty, derives it from the
-// pattern using zoneNameFromPattern.
+// The zone is zoneName when set, else the account zone that serves the
+// pattern's host (routeZoneID).
 func (p *CloudflareProvider) ensureWorkerRouteForZone(ctx context.Context, workerName, pattern, zoneName string) error {
-	if zoneName == "" {
-		zoneName = zoneNameFromPattern(pattern)
-	}
-
-	zoneID, err := p.getZoneID(ctx, zoneName)
+	zoneID, err := p.routeZoneID(ctx, pattern, zoneName)
 	if err != nil {
 		return err
 	}
@@ -294,18 +293,42 @@ func (p *CloudflareProvider) ensureWorkerRouteForZone(ctx context.Context, worke
 	return nil
 }
 
-// zoneNameFromPattern strips the trailing /* and any wildcard subdomain to
-// extract the apex zone (e.g. "*.example.com/*" → "example.com"). Used as a
-// fallback when zone is not explicitly set on a route.
-func zoneNameFromPattern(pattern string) string {
-	host := pattern
-	if i := strings.Index(host, "/"); i >= 0 {
-		host = host[:i]
+// routeZoneID is the zone id a route goes in: the explicit zoneName when
+// set, else the account zone that serves the pattern's host (see
+// zoneForHost).
+func (p *CloudflareProvider) routeZoneID(ctx context.Context, pattern, zoneName string) (string, error) {
+	if zoneName != "" {
+		return p.getZoneID(ctx, zoneName)
 	}
 
-	host = strings.TrimPrefix(host, "*.")
+	zone, err := p.zoneForHost(ctx, routePatternHost(pattern))
+	if err != nil {
+		return "", err
+	}
 
-	return zoneNameFromHostname(host)
+	return zone.ID, nil
+}
+
+// setCustomDomainZone points a custom-domain attach at the account zone that
+// serves hostname. When the lookup fails (a token without Zone:Read, say),
+// it falls back to the public-suffix guess and lets Cloudflare resolve the
+// name, which is right for every host that is not in a delegated subzone.
+func (p *CloudflareProvider) setCustomDomainZone(
+	ctx context.Context,
+	params *workers.DomainUpdateParams,
+	hostname string,
+) {
+	zone, err := p.zoneForHost(ctx, hostname)
+	if err != nil {
+		guess := zoneNameFromHostname(hostname)
+		p.log.Warn("Could not look up the zone for %s (%v); guessing %s. Set zone_id to be explicit.",
+			hostname, err, guess)
+		params.ZoneName = cloudflare.F(guess)
+
+		return
+	}
+
+	params.ZoneID = cloudflare.F(zone.ID)
 }
 
 func (p *CloudflareProvider) getZoneID(ctx context.Context, domain string) (string, error) {
