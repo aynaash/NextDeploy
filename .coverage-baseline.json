@@ -1,9 +1,8 @@
 {
-  "total": 96.51,
+  "total": 96.53,
   "packages": {
-    ".": 100,
     "cli": 0,
-    "cli/cmd": 96.46,
+    "cli/cmd": 96.56,
     "cli/internal/buildflow": 99.02,
     "cli/internal/cachehandler": 97.3,
     "cli/internal/cicd": 100,
@@ -24,8 +23,8 @@
     "cmd/imgopt": 98.25,
     "cmd/revalidator": 94.2,
     "daemon/cmd/decrypt": 100,
-    "daemon/cmd/nextdeployd": 97.25,
-    "daemon/internal/caddyban": 90.36,
+    "daemon/cmd/nextdeployd": 97.26,
+    "daemon/internal/caddyban": 90.91,
     "daemon/internal/client": 95.95,
     "daemon/internal/config": 95.59,
     "daemon/internal/daemon": 94.22,
@@ -55,9 +54,9 @@
     "shared/sensitive": 97.06,
     "shared/telemetry": 95.76,
     "shared/traffic": 97.59,
-    "shared/updater": 97.03,
+    "shared/updater": 97.18,
     "tools/covratchet": 97.01,
-    "tools/docfacts": 95.06,
+    "tools/docfacts": 97.67,
     "tools/lintratchet": 98.26
   }
 }

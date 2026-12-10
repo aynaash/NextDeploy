@@ -1,3 +1,6 @@
+# Renovate (renovate.json) also updates gomod and GitHub Actions. Whether to
+# keep this file at all is an open decision (D-RENOVATE); the npm entries for
+# /docs and /tests/canary were removed because neither directory exists.
 version: 2
 updates:
   - package-ecosystem: "gomod"
@@ -19,32 +22,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-
-  - package-ecosystem: "npm"
-    directory: "/docs"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: "chore(deps-docs)"
-    groups:
-      docs-deps:
-        patterns:
-          - "*"
-
-  - package-ecosystem: "npm"
-    directory: "/tests/canary"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: "test(deps)"
-    groups:
-      canary-deps:
-        patterns:
-          - "*"
 
   - package-ecosystem: "github-actions"
     directory: "/"

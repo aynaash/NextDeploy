@@ -59,6 +59,12 @@ func TestRealFirewallConverges(t *testing.T) {
 		sequence = []string{"cloudflare", "cloudflare", "open", "open", "cloudflare", "proxies", "open"}
 	case "proxies":
 		sequence = []string{"proxies", "proxies", "open", "proxies", "cloudflare", "proxies2"}
+	case "", "open":
+		// The default sequence above already starts from open.
+	default:
+		// A typo would otherwise run the default sequence and pass silently.
+		t.Fatalf("NEXTDEPLOY_FIREWALL_FIRST=%q: want cloudflare, proxies or open",
+			os.Getenv("NEXTDEPLOY_FIREWALL_FIRST"))
 	}
 
 	for pass, name := range sequence {

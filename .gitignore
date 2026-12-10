@@ -131,3 +131,6 @@ js-tsc.txt
 # (tools/kumo/kumo.mjs installs it here when kumo is not on PATH)
 /coverage/
 /.cache/kumo/
+
+# Leftover from the old mage testCover (it now uses a temp dir).
+cover.tmp
