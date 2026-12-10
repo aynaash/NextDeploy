@@ -34,7 +34,7 @@ These come up as `critical`:
 - **An extra account has UID 0**, which gives it full root power under a different name.
 - **`/etc/ld.so.preload` is set.** Rootkits use it to hide processes and files.
 - **An SSH login succeeded from an IP that was guessing passwords.** Failed attempts are normal background noise; a success right after them isn't.
-- **Your deployed app files changed after deploy.** Each ship fingerprints the release before it starts, and stores the fingerprint where the app can't write. A modified `server.js`, a new file in `node_modules` or a `shell.php` in `public/` shows up here. Files Next.js writes on purpose (ISR pages, caches) are ignored.
+- **Your deployed app files changed after deploy.** Each ship fingerprints the release before it starts, and stores the fingerprint where the app can't write. A modified `server.js`, a new file in `node_modules` or a `shell.php` in `public/` shows up here. Files Next.js writes on purpose (ISR pages, and its build cache in `.next/cache/` or your `distDir`'s `cache/`) are ignored. Any other directory named `cache`, such as one inside `node_modules`, is still checked.
 
 ## Changes since the baseline
 
@@ -44,7 +44,7 @@ These come up as `critical`:
 - new accounts that can log in
 - new or changed sudo rules
 - new or changed cron jobs
-- new services enabled at boot
+- new services enabled at boot. NextDeploy's own units (`nextdeployd.service` and one `nextdeploy-<app>-<release>.service` per deployed release) are left out; any other `nextdeploy-*` unit is reported.
 - new programs listening on a public address
 
 When a change is yours (you added a key, installed a package that brought a cron job), accept it:
