@@ -247,16 +247,44 @@ If your domain uses Cloudflare DNS in front of AWS CloudFront, set the ACM valid
 
 ## VPS and SSH
 
-### `Host key verification failed` or `Permission denied (publickey)`
-- Host key verification failed: the server's host key changed (for example, it was rebuilt). Remove the old entry from your known hosts file:
-  ```bash
-  ssh-keygen -R <server-ip>
-  ```
-- Permission denied: check that your SSH key works for the configured user:
-  ```bash
-  ssh -i ~/.ssh/id_ed25519 root@<server-ip>
-  ```
-  Your private key's permissions must be strict (`chmod 600 ~/.ssh/id_ed25519`).
+### `host key rejected: ... which is not the key pinned in ~/.ssh/known_hosts`
+The server presented a different SSH host key from the one NextDeploy recorded the first time it connected. That happens when the server was reinstalled or rekeyed, and it's also what a man-in-the-middle looks like, so NextDeploy refuses the connection, and `ship --all --allow-partial` won't skip the server. Don't just delete the entry. First check the fingerprint on the server itself (your provider's web console, not SSH):
+```bash
+sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+If it matches the `SHA256:...` fingerprint in the error, remove the old entry and connect again; the error prints the exact command:
+```bash
+ssh-keygen -R <server-ip> -f ~/.ssh/known_hosts
+```
+With `NEXTDEPLOY_STRICT_HOST_KEY=1`, an unknown host is refused too (`unknown host ...: host key rejected`). Pin it after comparing fingerprints: `ssh-keyscan -t ed25519 <server-ip> >> ~/.ssh/known_hosts`.
+
+### `Permission denied (publickey)`
+Check that your SSH key works for the configured user:
+```bash
+ssh -i ~/.ssh/id_ed25519 deploy@<server-ip>
+```
+Your private key's permissions must be strict (`chmod 600 ~/.ssh/id_ed25519`).
+
+### `nextdeploy.yml lists 2 servers (web-01, web-02); choose one with --server`
+With more than one server in `nextdeploy.yml`, VPS commands no longer use the first one. Pass `--server <name>` (a server's `name` or `host`), or `--all` on `ship`, `rollback`, `status`, `secrets`, `upgrade-daemon` and `prepare`. See [Choosing a server](/docs/cli/reference#choosing-a-server-vps).
+
+### Upload fails: `upload size mismatch` or `partial upload left on the server`
+`ship` checks every upload: the bytes it read must match the local file's size when the upload started, and the file on the server must be the same size. `upload size mismatch` means one of them didn't, usually because something rewrote the release tarball during the upload. Ship again.
+
+When an upload fails or you cancel it, ship removes the partial file from the server. If the connection is already gone it can't, and the error says `partial upload left on the server` with the path. It's harmless, since the daemon never unpacks it, and you can delete it by hand.
+
+### `nextdeployd is restarting into an update it just installed; retry in a few seconds`
+The daemon installed a newer version of itself and is about to restart into it. It waited for running deploys to finish first, and refuses new ones until it's back. Run the command again in a few seconds. See [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates).
+
+### Forms fail after a deploy: `Failed to find Server Action`
+The server log shows `Failed to find Server Action "…". This request might be from an older or newer deployment.` A page opened before the deploy posted an action ID the new build doesn't have.
+
+- **Right after you upgraded NextDeploy:** the first ship that pins the Server Actions key changes every action ID once. Ship says so. Reloading the page fixes it, and later deploys keep the IDs.
+- **On every deploy:** the build isn't using a pinned key. Look for `Building without a pinned Server Actions key` or `the build being shipped was not made with the pinned key` in the ship output, and `"actions_key": "none"` in `ship --json`. Run `nextdeploy ship --force` to rebuild with the key. If a server couldn't be read, fix that first.
+- **Only on some servers:** the servers hold different keys. `ship --all` refuses that (`ACTIONS_KEY_DIFFERS`); set one value everywhere with `nextdeploy secrets set --all NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=<value>`.
+- **For one action only:** you renamed or removed it. A stable key can't make it exist in the new code.
+
+See [The Server Actions key](/docs/vps/several-servers#the-server-actions-key).
 
 ### TLS certificate not issuing on VPS (Caddy error)
 1. Check that your domain's `A` record points to the VPS IP (`dig example.com A +short`).
@@ -271,6 +299,32 @@ If your domain uses Cloudflare DNS in front of AWS CloudFront, set the ACM valid
    ```bash
    journalctl -u caddy -n 100 --no-pager
    ```
+4. With the domain pointing at several servers, the HTTP challenge can land on a server that didn't ask for the certificate. Use a DNS-01 challenge (`ssl_config.dns_provider: cloudflare`) or a Cloudflare load balancer with Origin CA. See [TLS certificates](/docs/vps/several-servers#tls-certificates).
+
+### `caddy has no DNS provider module for ssl_config.dns_provider; run nextdeploy prepare on this server to install it`
+The deploy asked Caddy for a DNS-01 certificate, but the Caddy on that server was installed by an older `prepare` without the Cloudflare DNS module. Caddy's config check fails before anything reloads, so the deploy stops and the live release keeps serving. Run `nextdeploy prepare --server <name>` (or `--all`); it replaces Caddy once with a build that has the module. Then ship again.
+
+If the daemon log says `ssl_config.dns_provider is cloudflare but the NEXTDEPLOY_DNS_API_TOKEN secret is not set; using the HTTP challenge`, set the token: `nextdeploy secrets set NEXTDEPLOY_DNS_API_TOKEN=<token>` (`--all` with several servers). It takes effect on the next ship.
+
+### `not enabling the firewall: sshd listens on a web port, so restricting 80/443 would restrict SSH too`
+`app.behind_cloudflare: true` (or `ingress.type: external`) makes prepare limit ports 80 and 443 to Cloudflare or your load balancer. Your `sshd` listens on one of those ports, so the same rule would lock SSH to them too. Prepare stops before it changes the firewall. Move SSH to another port (`Port` in `/etc/ssh/sshd_config`, then `systemctl restart ssh`, and update `servers[].port`), then run prepare again.
+
+### `WARNING: the lockdown covers IPv4 only`
+Prepare locked 80/443 to Cloudflare, but ufw on this server doesn't manage IPv6 (`IPV6=no` in `/etc/default/ufw`), and the server has a public IPv6 address. Anyone can still reach 80 and 443 over IPv6. Set `IPV6=yes` in `/etc/default/ufw`, run `sudo ufw reload`, then run `nextdeploy prepare` again. `nextdeploy security check` warns about the same thing.
+
+### fail2ban never bans anyone (Ubuntu 24.04)
+Ubuntu 24.04's fail2ban package sets `backend = systemd` for every jail. A jail on that backend reads only the journal, and Caddy's `access.log` and `audit.log` never go there, so the `caddy` and `caddy-waf` jails started and never banned. The jails NextDeploy writes now set `backend = auto`, and prepare installs `nftables`, which fail2ban's firewall bans need on Debian and Ubuntu. Run `nextdeploy prepare` again to get both. Check with:
+```bash
+sudo fail2ban-client status caddy
+```
+
+### The daemon log says a port was taken and the app moved
+```text
+[restore] Node.js port 3002 for my-app is taken; moved release 1765000000-a1b2c3d to 3005
+[gosidecar] persisted port 4001 for my-app is taken; moved to 4007
+[activate] port 3002 for my-app was taken before Node bound it; moved release 1765000000-a1b2c3d to 3005
+```
+Another process took the app's port, usually during a reboot. The daemon moved the app to a free port and pointed Caddy at it, so nothing is down and nothing needs doing. If it happens on every reboot, find what takes the port (`sudo ss -ltnp 'sport = :3002'`). See [After a reboot](/docs/vps/daemon#after-a-reboot).
 
 ### `systemctl reload caddy` fails: `open /etc/caddy/Caddyfile: permission denied`
 Caddy's systemd unit runs both `caddy run` and `caddy reload` as the `caddy` user. Older daemons could create `/etc/caddy/Caddyfile` readable by root only. Deploys still worked, because the daemon falls back to reloading as root, but Caddy could not start again after a reboot. The daemon now writes the file `0644` and repairs a root-only one whenever it starts, ships or applies a ban. To fix it by hand:

@@ -176,6 +176,18 @@ nextdeploy ship [flags]
 - `--allow-partial`: With `--all`. Skip servers that are unreachable when the deploy starts instead of refusing. They're listed in the output and keep their old release.
 - `--verbose` / `-v`: Print streaming progress for asset uploads and deployment steps.
 
+#### Uploading the release (VPS)
+
+The release tarball goes to each server over SFTP with many writes in flight at once, so a long round trip doesn't cap the speed. Every 5 seconds ship prints how far it got:
+
+```text
+Upload progress to web-01: 41943040/83886080 bytes (50%), 12.4 MB/s, ETA 3s
+```
+
+When the upload finishes, ship checks that the bytes it read and the file on the server both match the local size (`upload size mismatch` otherwise). An upload that fails or that you cancel has its partial file removed from the server, over the same connection, before ship exits; only when that can't be done does the error say `partial upload left on the server`, with the path. The CLI offers AES-GCM ciphers first and ChaCha20-Poly1305 as a fallback.
+
+A server whose SSH host key doesn't match `~/.ssh/known_hosts` is refused with `host key rejected`, and the error says how to check the server's fingerprint. `ship --all` treats that as a configuration error (`stage: "config"`), not a server that's down, so `--allow-partial` never skips it. See [Troubleshooting](/docs/reference/troubleshooting).
+
 #### `--json` output
 
 ```json
@@ -560,7 +572,7 @@ nextdeploy upgrade-daemon
 nextdeploy upgrade-daemon --server web-02
 ```
 
-After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release.
+After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. The restart is immediate, so don't run it during a deploy to that server. The daemon also updates itself, and that restart waits until no deploy is running (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)).
 
 #### Flags
 - `--server <name>`: The server to upgrade. Required when `nextdeploy.yml` lists more than one.

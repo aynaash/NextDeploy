@@ -185,16 +185,17 @@ Runs the build for the configured target. Reuses the previous build when the git
 ### `nextdeploy ship` (alias `deploy`) ⚠
 Builds and deploys to the target in `nextdeploy.yml`. Never prompts.
 - `--verify`: fail the deploy if the post-deploy smoke check fails (on a VPS: `https://<app.domain>`, retried for 30s). It does not roll back.
-- `--json`: print one JSON result on stdout when the deploy ends: `status` (`success`/`failed`), `stage` on failure (`config`, `build`, `deploy`, `connect`, `upload`, `activate`, `verify`), `error`, `live_url`, `preview_url`, `worker_name`, `server`, `build` (`fresh`/`cached`), `verified`, `git_commit`, `duration_ms`, and on a VPS `waf_mode` (`detect`/`block`/`off`). When `stage` is `build` it also has `diagnostics`: a list of `{kind, file, line, column, route, code, message, hint, docs_url}` parsed from `next build` output. Kinds: `type_error`, `module_not_found`, `syntax_error`, `client_api_in_server_component`, `server_api_in_client_component`, `dynamic_server_usage`, `missing_suspense_boundary`, `prerender_error`, `out_of_memory`, `build_error`. Logs and build output go to stderr.
+- `--json`: print one JSON result on stdout when the deploy ends: `status` (`success`/`failed`), `stage` on failure (`config`, `build`, `deploy`, `connect`, `upload`, `activate`, `verify`), `error`, `live_url`, `preview_url`, `worker_name`, `server`, `build` (`fresh`/`cached`), `verified`, `git_commit`, `duration_ms`, and on a VPS `waf_mode` (`detect`/`block`/`off`) and `actions_key` (`env`/`server`/`generated`/`none`). When `stage` is `build` it also has `diagnostics`: a list of `{kind, file, line, column, route, code, message, hint, docs_url}` parsed from `next build` output. Kinds: `type_error`, `module_not_found`, `syntax_error`, `client_api_in_server_component`, `server_api_in_client_component`, `dynamic_server_usage`, `missing_suspense_boundary`, `prerender_error`, `out_of_memory`, `build_error`. Logs and build output go to stderr.
 - `-e, --environment <name>`: deploy a separate stack named `<app>-<name>` (Cloudflare).
 - `-f, --force`: full rebuild even if the incremental state matches.
 - `--canary <1-99>`: Cloudflare only. Send this percentage of traffic to the new version.
 - `--no-provision`: skip creating Cloudflare resources (assumes `apply` already ran).
 - `--server <name>`: VPS only. The server to deploy to. Required when `servers` lists more than one; checked before the build (`stage: "config"`).
-- `--all`: VPS only. One release to every server (stage all, switch in health-gated batches, roll the fleet back on failure). `--json` then has `server: "all"` and `fleet`: `{release_id, batch_size, on_failure, allow_partial, partial, failed_phase, nodes: [{server, state, previous_release, staged, activated, rolled_back, skipped, error}]}`. `state` is `live`, `rolled_back`, `failed`, `staged`, `skipped` or `unchanged`. An unreachable server gives `stage: "connect"` before the build. A server whose SSH settings can't be used (missing key file) gives `stage: "config"` and isn't skipped by `--allow-partial`. `readiness` lists the multi-server checks. After a failed `--verify`, the hint names `rollback --all`.
-- `--all`: VPS only. One release to every server (stage all, switch in health-gated batches, roll the fleet back on failure). `--json` then has `server: "all"` and `fleet`: `{release_id, batch_size, on_failure, allow_partial, partial, failed_phase, nodes: [{server, state, previous_release, staged, activated, rolled_back, skipped, drained, manually_drained, error}]}`. `drained` (omitted without `ingress.type: cloudflare_lb`) is true when the server left the load balancer for its switch; it is back in rotation unless `error` names a failed undrain. `manually_drained` (omitted unless true) means the server was already drained by hand: it switched but stays out of rotation until `nextdeploy undrain <server>`. `state` is `live`, `rolled_back`, `failed`, `staged`, `skipped` or `unchanged`. An unreachable server gives `stage: "connect"` before the build.
+- `--all`: VPS only. One release to every server (stage all, switch in health-gated batches, roll the fleet back on failure). `--json` then has `server: "all"` and `fleet`: `{release_id, batch_size, on_failure, allow_partial, partial, failed_phase, nodes: [{server, state, previous_release, staged, activated, rolled_back, skipped, drained, manually_drained, error}]}`. `drained` (omitted without `ingress.type: cloudflare_lb`) is true when the server left the load balancer for its switch; it is back in rotation unless `error` names a failed undrain. `manually_drained` (omitted unless true) means the server was already drained by hand: it switched but stays out of rotation until `nextdeploy undrain <server>`. `state` is `live`, `rolled_back`, `failed`, `staged`, `skipped` or `unchanged`. An unreachable server gives `stage: "connect"` before the build. A server whose SSH settings can't be used (missing key file) or whose host key doesn't match `known_hosts` gives `stage: "config"` and isn't skipped by `--allow-partial`. `readiness` lists the multi-server checks. After a failed `--verify`, the hint names `rollback --all`.
 - `--allow-partial`: with `--all`, skip unreachable servers (reported, `partial: true`) instead of refusing. Only with the user's approval.
 - `-v, --verbose`: detailed logs.
+
+On a VPS the upload prints `Upload progress to <server>: <sent>/<total> bytes (<pct>%), <rate> MB/s, ETA <time>` every 5 seconds. A finished upload is size-checked (`upload size mismatch`), and a failed or canceled one is removed from the server (`partial upload left on the server` only when that removal failed).
 
 ### `nextdeploy promote` ⚠
 Moves a canary to 100% of traffic.
@@ -219,7 +220,7 @@ Streams or queries logs and labels each error as app, NextDeploy or platform.
 - `-f, --file <path>` or `nextdeploy logs analyze <file>`: analyze an exported Cloudflare log file offline.
 
 ### `nextdeploy rollback` ⚠
-Points traffic at an earlier release without rebuilding. NextDeploy keeps the last 5 releases.
+Points traffic at an earlier release without rebuilding. NextDeploy keeps the last 5 releases that were live, and never prunes the live release or the one before it.
 - `--steps <n>`: how many releases back (default 1).
 - `--to <sha>`: the release built from this git commit.
 - `-e, --environment <name>`
@@ -262,7 +263,14 @@ Writes a CI workflow.
 One-time setup of a Linux VPS over SSH: installs the daemon and Caddy and sets up the systemd service.
 - `--server <name>`: the server to prepare. Required when `servers` lists more than one, unless `--all`.
 - `--all`: prepare every server, one after another.
-- Reads `app.behind_cloudflare` from `nextdeploy.yml`. When true, the firewall allows 80/443 from Cloudflare's IP ranges only, and fail2ban bans by visitor IP in Caddy (`/etc/caddy/nextdeploy-bans.caddy`) instead of in the firewall. Re-run it after changing the setting; it then prints the hostnames that must be proxied (orange cloud). The CLI always sends `--behind-cloudflare=true|false`; without the flag (an older CLI) the server keeps its current mode. With `ingress.type: external` it also sends `--trusted-proxies=<cidrs>`: the firewall admits 80/443 from those only and fail2ban never bans them. `nextdeploy status` and `security check` warn about an app that isn't behind Cloudflare on a server locked to Cloudflare, and about an app without `ingress.type: external` on a server locked to load balancer proxies.
+- Reads `app.behind_cloudflare` from `nextdeploy.yml`. When true, the firewall allows 80/443 from Cloudflare's IP ranges only, and fail2ban bans by visitor IP in Caddy (`/etc/caddy/nextdeploy-bans.caddy`) instead of in the firewall. Re-run it after changing the setting; it then prints the hostnames that must be proxied (orange cloud). The CLI always sends `--behind-cloudflare=true|false`; without the flag (an older CLI) the server keeps its current mode. With `ingress.type: external` it also sends `--trusted-proxies=<cidrs>`: the firewall admits 80/443 from those only and fail2ban never bans them. `nextdeploy status` and `security check` warn about an app that isn't behind Cloudflare on a server locked to Cloudflare, and about an app without `ingress.type: external` on a server locked to load balancer proxies. Prepare refuses the lockdown while `sshd` listens on 80 or 443 (`not enabling the firewall: sshd listens on a web port ...`); move SSH first. On ufw with `IPV6=no` and a public IPv6 address it prints `WARNING: the lockdown covers IPv4 only`. It installs Caddy with the Coraza WAF and the Cloudflare DNS module, and fail2ban (plus `nftables` on Debian/Ubuntu) with jails on `backend = auto`.
+
+### `nextdeploy upgrade-daemon` (alias `update-daemon`) ⚠
+Downloads the latest `nextdeployd`, checks it against the release's `checksums.txt`, uploads it, restarts the daemon at once and checks `nextdeployd version`.
+- `--server <name>`: required when `servers` lists more than one.
+- `--all`: every server, one at a time; stops at the first failure.
+
+The daemon also updates itself (5 minutes after start, every 6 hours, and on each ship). It installs first and restarts only once no deploy or rollback holds a lock; a command arriving in that moment is refused with `nextdeployd is restarting into an update it just installed; retry in a few seconds`. Retry it.
 
 ### `nextdeploy ingress`
 VPS, `ingress.type: cloudflare_lb`. `ingress apply [--dry-run] [--rotate-cert] [--json]` reconciles the load balancer, pool and monitor (idempotent; drained servers stay drained; only NextDeploy's fields are patched). `ingress status [--json]` prints `{monitor, pool: {name, origins: [{name, address, enabled}]}, load_balancer}`; a resource not created yet is `null`.
@@ -292,6 +300,16 @@ MCP server over stdio. Deploy tools run the CLI commands above as a child proces
 - `nextdeploy mcp init [--client <claude-code|cursor|claude|antigravity|all>]`: writes `.mcp.json`, `.cursor/mcp.json` or `.antigravity/mcp_servers.json` (merging with existing servers), or prints the Claude Desktop snippet.
 
 Tools: `nextdeploy_inspect`, `nextdeploy_plan`, `nextdeploy_status`, `nextdeploy_logs`, `nextdeploy_traffic`, `nextdeploy_security_check`, `nextdeploy_ship`, `nextdeploy_rollback`, `nextdeploy_trace`, `nextdeploy_takeover`, and for `ingress.type: cloudflare_lb` `nextdeploy_ingress_status`, `nextdeploy_ingress_apply` (`dry_run` required; applying needs `confirm: true`), `nextdeploy_drain` and `nextdeploy_undrain` (`server` and `confirm_production: true` required). `ship` and `rollback` refuse production unless `confirm_production: true`. The VPS tools (`ship`, `status`, `logs`, `traffic`, `security_check`, `rollback`) take `server`, required when `servers` lists more than one. `ship`, `status` and `rollback` also take `all_servers: true` (not with `server`); `ship` takes `allow_partial` and `rollback` takes `release`. Full schemas: https://nextdeploy.org/docs/mcp/tools.
+
+---
+
+## Upgrading to the several-servers release
+
+- With more than one server in `servers:`, VPS commands refuse to guess: pass `--server <name>` or `--all`.
+- The WAF loads the OWASP CRS on the next ship, in `detect` mode (older releases loaded no rules). Set `app.waf.mode: block` once `/var/log/caddy/audit.log` shows only attacks.
+- The first VPS ship pins `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` (generated, stored in the servers' secrets) and changes action IDs once; pages opened before it need a reload.
+- Re-run `nextdeploy prepare` (`--all`): Cloudflare lockdown, fail2ban that bans on Ubuntu 24.04, `nftables`, Caddy's Cloudflare DNS module.
+- `nextdeploy upgrade-daemon --all` if the daemons haven't updated themselves; `ship --all` needs `stage`/`activate`.
 
 ---
 

@@ -31,18 +31,20 @@ related:
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `servers[].name` | string | none | Identifier for the VPS server. |
+| `servers[].name` | string | none | Identifier for the VPS server. With more than one server, VPS commands take it (or `host`) as `--server <name>`. |
 | `servers[].host` | string | none | VPS IPv4 address or hostname. |
 | `servers[].username` | string | none | SSH username (e.g. `ubuntu`, `deploy`). |
 | `servers[].key_path` | string | none | Local path to SSH private key (`~/.ssh/id_ed25519`). |
 | `servers[].port` | integer | `22` | SSH port. |
 | `deployment.batch_size` | integer | `1` | `ship --all`: how many servers switch to the new release at a time. Must be 1 or more. |
 | `deployment.on_failure` | string | `rollback_fleet` | `ship --all`: what happens when a server fails its health check. `rollback_fleet` puts every server that already switched back on its previous release. `halt` stops and leaves them on the new one. |
-| `deployment.shared_cache` | string | none set | `redis`: the VPS build registers a Redis cache handler in `server.js`, so every server shares ISR pages, `fetch`/`unstable_cache` data and revalidations. The URL is the `NEXTDEPLOY_REDIS_URL` secret. Needs `output: 'standalone'`. `none`: each server keeps its own cache, on purpose; `ship --all` then warns instead of refusing an app that revalidates. Set it with `nextdeploy cache init`. |
+| `deployment.shared_cache` | string | none set | `redis`: the VPS build registers a Redis cache handler in `server.js`, so every server shares ISR pages, `fetch`/`unstable_cache` data, `"use cache"` entries and revalidations (Next 15 and 16). The URL is the `NEXTDEPLOY_REDIS_URL` secret. Needs `output: 'standalone'`. `none`: each server keeps its own cache, on purpose; `ship --all` then warns instead of refusing an app that revalidates. Set it with `nextdeploy cache init`. |
 | `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
 | `app.resources.memory_max` | string | none | Linux `cgroup v2` memory cap (e.g. `1024M`). |
 | `app.resources.memory_high` | string | none | systemd `MemoryHigh` soft throttle (e.g. `800M`). |
 | `app.resources.cpu_quota` | string | none | systemd `CPUQuota` limit (e.g. `150%`). |
+| `app.behind_cloudflare` | boolean | `false` | The domain is proxied by Cloudflare (orange cloud). Caddy takes the visitor IP from `CF-Connecting-IP` on requests from Cloudflare's ranges, and `nextdeploy prepare` lets 80/443 accept Cloudflare's ranges only and makes fail2ban ban in Caddy. Re-run `prepare` after changing it. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare). |
+| `ssl_config.dns_provider` | string | none | Get certificates with a DNS-01 challenge instead of HTTP. `cloudflare` is configured in Caddy for you (`nextdeploy prepare` installs the module) and reads the token from the app's `NEXTDEPLOY_DNS_API_TOKEN` secret; without the secret Caddy keeps the HTTP challenge. Any other value has to be set up in Caddy by hand. `ship --all` needs it when `app.domain` is set. See [TLS certificates](/docs/vps/several-servers#tls-certificates). |
 | `app.waf.mode` | string | `"detect"` | Coraza WAF with the OWASP Core Rule Set. `"detect"` logs matching requests to `/var/log/caddy/audit.log` and lets them through, `"block"` answers them with `403` (and fail2ban bans repeat offenders), `"off"` runs no WAF. Any other value fails config loading. `block` becomes the default in a later release. See [The WAF](/docs/vps/caddy#the-waf). |
 
 ## Load balancer (`ingress.*`)

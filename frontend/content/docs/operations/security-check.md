@@ -55,7 +55,7 @@ nextdeploy security check --accept
 
 ## Open doors
 
-The check also flags the ways servers usually get in: SSH that accepts passwords, root login with a password, no firewall, ports 80/443 open to everyone on a server behind Cloudflare (`app.behind_cloudflare`), an app that isn't behind Cloudflare on a server whose firewall only lets Cloudflare in (a warning, since its DNS may be proxied anyway), your app's Node port reachable from the internet, automatic security updates turned off, a pending reboot for a kernel update, and fail2ban not running. Running `nextdeploy prepare` fixes all of them.
+The check also flags the ways servers usually get in: SSH that accepts passwords, root login with a password, no firewall, ports 80/443 open to everyone on a server behind Cloudflare (`app.behind_cloudflare`), or locked over IPv4 only while ufw leaves IPv6 open on a server with a public IPv6 address, an app that isn't behind Cloudflare on a server whose firewall only lets Cloudflare in (a warning, since its DNS may be proxied anyway), your app's Node port reachable from the internet, automatic security updates turned off, a pending reboot for a kernel update, and fail2ban not running. Running `nextdeploy prepare` fixes all of them.
 
 ## The WAF
 

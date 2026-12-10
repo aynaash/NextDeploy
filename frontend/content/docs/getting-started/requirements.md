@@ -53,6 +53,8 @@ A full-stack Next.js app (SSR, Server Actions, API routes, databases, background
   - `80`: HTTP and Let's Encrypt ACME HTTP-01 challenges
   - `443`: HTTPS, served by Caddy
 
+  `nextdeploy prepare` sets up the firewall for you. With `app.behind_cloudflare: true` it allows 80 and 443 from Cloudflare's IP ranges only, and it refuses to do that while `sshd` listens on 80 or 443, so keep SSH on its own port. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare).
+
 ### 2. A non-root user with `sudo` (required by default)
 `nextdeploy prepare` refuses to provision over a `root` SSH login unless you pass `--allow-root`. I don't recommend doing that.
 

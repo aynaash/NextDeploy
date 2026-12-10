@@ -48,8 +48,8 @@ Every successful `nextdeploy ship` goes into its own timestamped release directo
 └── shared_static/       (Cumulative pooled Next.js JS chunks)
 ```
 
-- **Retention:** `nextdeployd` keeps the last 5 successful release directories.
-- **Pruning:** older releases are deleted from disk. Their static JS chunks stay in `shared_static`, so browsers still on an old version keep working.
+- **Retention:** `nextdeployd` keeps the last 5 releases that were live. The live release and the one live just before it are never deleted, so `rollback` (and a fleet rollback after a failed `ship --all`) can always reach the previous release. Releases newer than the live one stay too: after a rollback, they're what you roll forward to.
+- **Pruning:** older releases are deleted from disk after each cutover, and so are releases that were staged but never went live. `shared_static` keeps every chunk a kept release uses, so browsers still on a recent version keep working.
 
 ---
 
@@ -94,6 +94,6 @@ A second `rollback` in a row now goes one release further back. The daemon used 
 
 When you run `nextdeploy rollback`:
 1. **Find the target:** the CLI asks `nextdeployd` for the release history.
-2. **Health check:** before any traffic moves, the target release is started on its own port and probed (`GET /api/health`).
+2. **Health check:** before any traffic moves, the target release is started on its own port and probed (`GET /`, or the `deployment.health_path` that release was built with).
 3. **Swap the symlink:** `nextdeployd` creates a temporary symlink (`current.tmp`) pointing at the target release and renames it over `current` with the atomic POSIX `rename()` syscall.
 4. **No dropped requests:** Caddy lets in-flight requests on the old process finish before it sends new connections to the rolled-back version.

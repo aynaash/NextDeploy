@@ -94,6 +94,17 @@ Submit the domain at hstspreload.org yourself if you want it on the list. Gettin
 
 ---
 
+## Certificates
+
+By default each site gets its certificate from Let's Encrypt with an HTTP challenge, which needs the domain pointing at this server and port 80 reachable. Two other ways, for when that doesn't hold:
+
+- **DNS-01 with Cloudflare DNS.** Set `ssl_config.dns_provider: cloudflare` and the app secret `NEXTDEPLOY_DNS_API_TOKEN`. `nextdeploy prepare` installs Caddy with the Cloudflare DNS module, and on each ship the daemon writes the token to `/etc/caddy/nextdeploy-dns/<app>.token` (root:caddy, 0640) and adds `tls { dns cloudflare {file.…} }` to the site, so the Caddyfile never holds the token. Without the secret, Caddy keeps the HTTP challenge. Use it when several servers share a domain. See [TLS certificates](/docs/vps/several-servers#tls-certificates).
+- **Cloudflare Origin CA.** Behind a Cloudflare load balancer with `ingress.tls_challenge: origin_ca`, `nextdeploy ingress apply` installs one certificate on every server and Caddy serves it. See [Load balancer](/docs/vps/load-balancer#certificates-tlschallenge).
+
+If a deploy fails, the daemon puts the main Caddyfile and the app's token file back the way they were, so the release that keeps serving keeps its settings.
+
+---
+
 ## The WAF
 
 Every site runs the Coraza WAF with the OWASP Core Rule Set that ships inside the Coraza plugin. The rules catch requests that look like XSS, SQL injection, path traversal or shell commands. What happens to such a request depends on `app.waf.mode`:

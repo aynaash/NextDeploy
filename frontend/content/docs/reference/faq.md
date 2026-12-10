@@ -34,7 +34,7 @@ Yes. NextDeploy supports Next.js 13, 14, 15 and 16, including:
 Two health checks, then an atomic POSIX symlink swap:
 1. The new release is extracted into `/opt/nextdeploy/apps/<app>/releases/<timestamp>/`.
 2. A new Node.js process starts on a separate loopback port (e.g. `3002`).
-3. The `nextdeployd` daemon waits for the TCP port to accept connections, then sends HTTP GET probes to `/api/health`.
+3. The `nextdeployd` daemon waits for the TCP port to accept connections, then sends HTTP GET probes to `/` (or `deployment.health_path`) until one answers below 500.
 4. Once both pass, the daemon atomically swaps the `/opt/nextdeploy/apps/<app>/current` symlink pointer using `rename()`.
 5. Caddy hot-reloads its upstream target via its internal admin API (`http://127.0.0.1:2019/load`) in under 2ms.
 6. Requests already in flight on the old version finish before the old process is stopped.
@@ -44,7 +44,7 @@ Two health checks, then an atomic POSIX symlink swap:
 ### 4. What is cumulative static chunk pooling?
 Most deploy tools replace the old `.next/static` directory when a new version goes out. Someone who loaded the page before the deploy then clicks a link, their browser asks for an old chunk, gets an HTTP 404, and the app crashes with `ChunkLoadError`.
 
-NextDeploy copies every hashed JavaScript chunk into `/opt/nextdeploy/apps/<app>/shared_static/` on each release and never deletes old ones during a deploy. People already on the site keep navigating without 404s.
+NextDeploy copies every hashed JavaScript chunk into `/opt/nextdeploy/apps/<app>/shared_static/` on each release and keeps every chunk that a kept release (the last 5 that were live) still uses. People already on the site keep navigating without 404s.
 
 ---
 
@@ -114,3 +114,8 @@ nextdeploy ship
 
 ### 10. Do I need Docker installed on my server?
 No. NextDeploy deliberately skips the Docker daemon, container network bridges and layered filesystems. It runs directly on the host, with Linux `cgroup v2` memory limits and systemd process isolation.
+
+---
+
+### 11. Can one app run on several servers?
+Yes, on a VPS. List the servers under `servers:` and deploy with `nextdeploy ship --all`: it stages the release on every server, then switches them in health-gated batches and rolls them all back if one fails. Every other VPS command then needs `--server <name>` or `--all`. An app that revalidates needs a shared Redis cache (`nextdeploy cache init`), and certificates need a DNS-01 challenge or a Cloudflare load balancer with Origin CA. See [Several servers](/docs/vps/several-servers) and [Load balancer](/docs/vps/load-balancer).

@@ -559,13 +559,15 @@ func mcpShipTool() mcpTool {
 			"and, on failure, log_tail with the build or deploy output. " +
 			"With all_servers=true it deploys one release to every VPS server (stage all, switch in batches, " +
 			"roll the fleet back on a failed health gate) and result.fleet has one entry per server " +
-			"{server, state, previous_release, drained, error}. Unreachable servers refuse the deploy unless " +
+			"{server, state, previous_release, drained, manually_drained, error}. " +
+			"Unreachable servers refuse the deploy unless " +
 			"allow_partial=true, which skips and reports them; only pass it when the user approved a partial deploy. " +
 			"all_servers first checks the app can run on several servers: result.readiness lists " +
 			"{level, code, message, fix}; an error (e.g. CACHE_NOT_SHARED) refuses with stage config. " +
 			"Report it to the user; don't set deployment.shared_cache: none on your own. " +
 			"On a VPS, result.actions_key says where the pinned Server Actions key came from " +
-			"(env, server, generated, none). " +
+			"(env, server, generated, none), and result.waf_mode is the WAF mode (detect logs attacks " +
+			"without blocking; don't change app.waf.mode without the user). " +
 			"Deploy to a named environment first; production requires confirm_production=true.",
 		InputSchema: objSchema(map[string]any{
 			mcpArgEnvironment: strProp(envDesc),
@@ -669,7 +671,8 @@ func mcpSecurityCheckTool() mcpTool {
 			"crypto-miners, programs running from /tmp, extra UID-0 accounts, " +
 			"an SSH login that succeeded after password guessing, app files changed after deploy, " +
 			"and new SSH keys/users/sudo rules/cron jobs/services since the baseline; " +
-			"plus open doors (password SSH, no firewall, updates off). " +
+			"plus open doors (password SSH, no firewall, updates off, 80/443 open to everyone behind Cloudflare) " +
+			"and each app's WAF mode (waf: detect is medium, off or no rules is high). " +
 			"Returns findings sorted by severity and a verdict. Read-only: it never accepts changes into the baseline.",
 		InputSchema: objSchema(map[string]any{
 			mcpArgEnvironment: strProp(envDesc),
