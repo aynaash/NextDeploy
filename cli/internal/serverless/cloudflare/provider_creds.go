@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -479,4 +480,21 @@ func (p *CloudflareProvider) resolveWorkersSubdomain(ctx context.Context) string
 	}
 
 	return ""
+}
+
+// deployCredentialSecrets returns, sorted, the names of the secrets whose
+// value is the API token or R2 secret key this deploy authenticates with,
+// whatever the secret is called.
+func (p *CloudflareProvider) deployCredentialSecrets(secrets map[string]string) []string {
+	var names []string
+
+	for name, value := range secrets {
+		if value != "" && (value == p.apiToken || value == p.r2SecretKey) {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names
 }
