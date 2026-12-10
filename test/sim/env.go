@@ -37,6 +37,13 @@ const (
 	// installs the nextdeployd built from this tree.
 	mirrorTag = "v2.99.0-sim"
 
+	// daemonLDFlags stamps mirrorTag into nextdeployd the way the release
+	// build stamps its tag (.goreleaser.yml, magefile.go ldflags). Unstamped,
+	// the daemon reports "dev", sees the mirror's release as newer, and
+	// reinstalls and restarts itself on every ship. The CLI stays "dev": a
+	// stamped CLI would ask the real GitHub for updates on every run.
+	daemonLDFlags = "-X github.com/aynaash/nextdeploy/v2/shared.Version=" + mirrorTag
+
 	privateFilePerm = 0o600
 	publicFilePerm  = 0o644
 	execFilePerm    = 0o755
@@ -153,9 +160,14 @@ func (e *Env) detectArch(ctx context.Context) error {
 	return nil
 }
 
-// goBuild runs go build in the repository with extra environment.
-func (e *Env) goBuild(ctx context.Context, out, pkg string, env []string, tags ...string) error {
+// goBuild runs go build in the repository with extra environment and, when
+// set, linker flags.
+func (e *Env) goBuild(ctx context.Context, out, pkg string, env []string, ldflags string, tags ...string) error {
 	args := []string{cmdBuild, "-o", out}
+	if ldflags != "" {
+		args = append(args, "-ldflags", ldflags)
+	}
+
 	if len(tags) > 0 {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
@@ -184,17 +196,17 @@ func (e *Env) buildBinaries(ctx context.Context) error {
 	e.Daemon = filepath.Join(bin, "nextdeployd")
 	e.Simnet = filepath.Join(bin, "simnet")
 
-	err := e.goBuild(ctx, e.CLI, "./cli", nil)
+	err := e.goBuild(ctx, e.CLI, "./cli", nil, "")
 	if err != nil {
 		return err
 	}
 
-	err = e.goBuild(ctx, e.Daemon, "./daemon/cmd/nextdeployd", linux)
+	err = e.goBuild(ctx, e.Daemon, "./daemon/cmd/nextdeployd", linux, daemonLDFlags)
 	if err != nil {
 		return err
 	}
 
-	return e.goBuild(ctx, e.Simnet, "./test/sim/cmd/simnet", linux, "sim")
+	return e.goBuild(ctx, e.Simnet, "./test/sim/cmd/simnet", linux, "", "sim")
 }
 
 // makeSSHKey writes a throwaway ed25519 key pair; it lives only in Dir.
