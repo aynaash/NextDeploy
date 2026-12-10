@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
+
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 // Trace directory layout. These names are on-disk paths shared with other
@@ -31,6 +35,14 @@ const (
 	defaultEventSource = "nextdeploy"
 	// jsonIndent is the indentation used for the JSON files in the trace directory.
 	jsonIndent = "  "
+	// maxRecordedEvents bounds events.json: RecordEvent keeps only the newest
+	// events, so a long-lived project's history cannot grow without limit.
+	maxRecordedEvents = 500
+	// corruptSuffix is appended, with a timestamp, to an events.json that does
+	// not parse, so RecordEvent moves it aside instead of overwriting it.
+	corruptSuffix = ".corrupt-"
+	// corruptStampLayout is the timestamp format in a quarantined file's name.
+	corruptStampLayout = "20060102T150405.000000000Z"
 )
 
 var (
@@ -149,6 +161,10 @@ func ReadEvents(projectDir string) ([]HandoffEvent, error) {
 
 // RecordEvent appends an infrastructure event to events.json. The caller's
 // event is not modified: the timestamp and source defaults are filled on a copy.
+// Only the newest maxRecordedEvents are kept, and the file is replaced
+// atomically, so a crash or a concurrent writer never leaves it torn. Two
+// writers racing can still drop one of their two new events (the last rename
+// wins), but never the history before them.
 func RecordEvent(projectDir string, given *HandoffEvent) error {
 	dir, err := EnsureTraceDir(projectDir)
 	if err != nil {
@@ -165,7 +181,12 @@ func RecordEvent(projectDir string, given *HandoffEvent) error {
 		event.Source = defaultEventSource
 	}
 
-	events := append(existingEvents(dir), event)
+	events, err := existingEvents(dir)
+	if err != nil {
+		return err
+	}
+
+	events = boundEvents(append(events, event))
 
 	data, err := json.MarshalIndent(events, "", jsonIndent)
 	if err != nil {
@@ -175,23 +196,63 @@ func RecordEvent(projectDir string, given *HandoffEvent) error {
 	return writeTraceFile(dir, EventsFile, data)
 }
 
-// existingEvents returns the events already recorded in dir. A missing, empty
-// or unreadable events.json starts a fresh history rather than blocking the
-// deploy that is trying to record an event.
-func existingEvents(dir string) []HandoffEvent {
+// boundEvents drops the oldest events beyond maxRecordedEvents.
+func boundEvents(events []HandoffEvent) []HandoffEvent {
+	if len(events) <= maxRecordedEvents {
+		return events
+	}
+
+	return events[len(events)-maxRecordedEvents:]
+}
+
+// existingEvents returns the events already recorded in dir. A missing or
+// empty events.json starts a fresh history. One that does not parse is moved
+// aside to events.json.corrupt-<time> with a warning, so the history it holds
+// survives for a human to recover instead of being overwritten.
+func existingEvents(dir string) ([]HandoffEvent, error) {
 	data, err := readTraceFile(dir, EventsFile)
-	if err != nil || len(data) == 0 {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) == 0 {
+		return nil, nil
 	}
 
 	var events []HandoffEvent
 
 	err = json.Unmarshal(data, &events)
-	if err != nil {
-		return nil
+	if err == nil {
+		return events, nil
 	}
 
-	return events
+	moved, moveErr := quarantineEvents(dir)
+	if moveErr != nil {
+		return nil, errors.Join(fmt.Errorf("malformed events: %w", err), moveErr)
+	}
+
+	log.Printf("agenttrace: %s did not parse (%v); moved it to %s and started a new history",
+		filepath.Join(dir, EventsFile), err, moved)
+
+	return nil, nil
+}
+
+// quarantineEvents renames dir's events.json to a timestamped .corrupt-
+// name beside it and returns the new path.
+func quarantineEvents(dir string) (string, error) {
+	path := filepath.Join(dir, EventsFile)
+	moved := path + corruptSuffix + time.Now().UTC().Format(corruptStampLayout)
+
+	err := os.Rename(path, moved)
+	if err != nil {
+		return "", fmt.Errorf("move corrupt events aside: %w", err)
+	}
+
+	return moved, nil
 }
 
 // isDir reports whether path exists and is a directory.
@@ -213,11 +274,14 @@ func readTraceFile(dir, name string) ([]byte, error) {
 	return data, nil
 }
 
-// writeTraceFile writes data to name in the trace directory dir.
+// writeTraceFile atomically replaces name in the trace directory dir with
+// data, so a crash mid-write never leaves a truncated file.
 func writeTraceFile(dir, name string, data []byte) error {
 	path := filepath.Clean(filepath.Join(dir, name))
 
-	err := os.WriteFile(path, data, traceFilePerm)
+	err := sharedfs.WriteFileAtomic(path, data, traceFilePerm, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("write trace file: %w", err)
 	}

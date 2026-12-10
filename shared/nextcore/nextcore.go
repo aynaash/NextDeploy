@@ -19,6 +19,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 	"github.com/aynaash/nextdeploy/v2/shared/git"
 )
 
@@ -98,7 +99,17 @@ type metadataPayloadInputs struct {
 }
 
 func runMetadataPipeline(source buildMetadataSource) (NextCorePayload, error) {
+	// Fingerprint the uncommitted changes before the build reads them, so an
+	// edit made while it runs is seen as a change by the next ship.
+	dirtyHash := treeFingerprintOrUnknown(context.Background())
+
 	project, err := loadMetadataProject()
+	if err != nil {
+		return NextCorePayload{}, err
+	}
+
+	// The build below rewrites the output the old lock vouches for.
+	err = invalidateBuildLock()
 	if err != nil {
 		return NextCorePayload{}, err
 	}
@@ -128,7 +139,7 @@ func runMetadataPipeline(source buildMetadataSource) (NextCorePayload, error) {
 		NextCoreLogger.Warn("Failed to write ISR tag map: %v", err)
 	}
 
-	err = createBuildLock(&metadata, ConfigFingerprint(project.cfg))
+	err = createBuildLock(&metadata, ConfigFingerprint(project.cfg), dirtyHash)
 	if err != nil {
 		NextCoreLogger.Error("Failed to create build lock: %v", err)
 
@@ -536,8 +547,12 @@ func copyFile(src, dst string) (err error) {
 // createBuildLock writes the metadata payload and a build.lock using the git
 // state already captured on the payload, plus a fingerprint of the config
 // inputs (configHash) so ValidateBuildState can detect an uncommitted config
-// edit that the git commit alone would miss.
-func createBuildLock(metadata *NextCorePayload, configHash string) error {
+// edit that the git commit alone would miss, and of the uncommitted changes
+// (dirtyHash) so it can detect a second edit on an already dirty tree.
+//
+// Both files are replaced atomically, metadata first: the lock is the commit
+// point, so a crash never leaves a lock vouching for a truncated metadata.json.
+func createBuildLock(metadata *NextCorePayload, configHash, dirtyHash string) error {
 	payloadData, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		NextCoreLogger.Error("Failed to marshal metadata: %v", err)
@@ -545,19 +560,24 @@ func createBuildLock(metadata *NextCorePayload, configHash string) error {
 		return fmt.Errorf("marshal metadata: %w", err)
 	}
 
-	err = os.WriteFile(MetadataFileName, payloadData, nextdeployOutputFilePerm)
+	err = sharedfs.WriteFileAtomic(MetadataFileName, payloadData, nextdeployOutputFilePerm, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		NextCoreLogger.Error("Failed to write metadata json: %v", err)
 
 		return fmt.Errorf("write %s: %w", MetadataFileName, err)
 	}
 
-	lockData, err := json.MarshalIndent(BuildLock{
-		GitCommit:   metadata.GitCommit,
-		GitDirty:    metadata.GitDirty,
-		GeneratedAt: metadata.GeneratedAt,
-		Metadata:    MetadataFileName,
-		ConfigHash:  configHash,
+	lockData, err := json.MarshalIndent(buildLockRecord{
+		BuildLock: BuildLock{
+			GitCommit:   metadata.GitCommit,
+			GitDirty:    metadata.GitDirty,
+			GeneratedAt: metadata.GeneratedAt,
+			Metadata:    MetadataFileName,
+			ConfigHash:  configHash,
+		},
+		DirtyHash: dirtyHash,
 	}, "", "  ")
 	if err != nil {
 		NextCoreLogger.Error("Failed to marshal build lock: %v", err)
@@ -565,7 +585,9 @@ func createBuildLock(metadata *NextCorePayload, configHash string) error {
 		return fmt.Errorf("marshal build lock: %w", err)
 	}
 
-	err = os.WriteFile(BuildLockFileName, lockData, nextdeployOutputFilePerm)
+	err = sharedfs.WriteFileAtomic(BuildLockFileName, lockData, nextdeployOutputFilePerm, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("write %s: %w", BuildLockFileName, err)
 	}
@@ -649,7 +671,7 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 		return err
 	}
 
-	var lock BuildLock
+	var lock buildLockRecord
 
 	err = json.Unmarshal(data, &lock)
 	if err != nil {
@@ -673,8 +695,9 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 		return fmt.Errorf("%w: expected %s, got %s", errBuildLockCommitMismatch, lock.GitCommit, currentCommit)
 	}
 
-	if git.IsDirty(context.Background()) && !lock.GitDirty {
-		return errBuildLockDirtyMismatch
+	err = checkDirtyTree(&lock)
+	if err != nil {
+		return err
 	}
 
 	// The git checks above cover the CODE inputs. The config inputs need their
