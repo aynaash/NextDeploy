@@ -92,11 +92,11 @@ Most people keep their deploy credentials in the same Doppler config as their ap
 
 `NEXT_PUBLIC_*` values are inlined into the bundle by `next build`. The filter only decides what becomes a runtime secret; it never touches the environment, so `next build` still sees every `NEXT_PUBLIC_*` key.
 
-Every ship prints one line with the key names it pushed, and a warning for each key it dropped and why (default deploy-credential exclude, your `exclude`, or not in your `only`). Values are never printed.
+Every ship prints one line with the key names it pushed, and one line per reason for the keys it held back. Holding back deploy credentials is the default doing its job, so that line is informational; keys dropped by your own `exclude` or `only` get a warning. Values are never printed.
 
 ```
 Doppler keys pushed to the runtime (3): AUTH_SECRET, DATABASE_URL, STRIPE_SECRET_KEY
-Doppler key CLOUDFLARE_API_TOKEN not pushed: default deploy-credential exclude (name it exactly in secrets.doppler.include to push it)
+Doppler keys not pushed (2), default deploy-credential exclude (name it exactly in secrets.doppler.include to push it): CLOUDFLARE_API_TOKEN, GITHUB_TOKEN
 ```
 
 ### Include, exclude and only

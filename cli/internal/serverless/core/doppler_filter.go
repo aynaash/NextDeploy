@@ -222,14 +222,24 @@ func dopplerFilters(cfg *config.NextDeployConfig) dopplerFilter {
 	return dopplerFilter{include: doppler.Include, exclude: doppler.Exclude, only: doppler.Only}
 }
 
-// logDopplerFilter prints the pushed key names on one sorted line, a WARN
-// for each dropped key, and one WARN for include entries that change nothing.
-// It never sees, so never prints, a value.
+// logDopplerFilter prints the pushed key names on one sorted line, one line
+// per reason for the keys it held back, and one WARN for include entries
+// that change nothing. Holding back deploy credentials is the default doing
+// its job, so those lines are INFO; keys the user's own lists dropped are a
+// WARN. It never sees, so never prints, a value.
 func logDopplerFilter(log *shared.Logger, kept []string, dropped []droppedKey, filter dopplerFilter) {
 	log.Info("Doppler keys pushed to the runtime (%d): %s", len(kept), strings.Join(kept, ", "))
 
-	for _, drop := range dropped {
-		log.Warn("Doppler key %s not pushed: %s", drop.name, drop.reason)
+	for _, group := range groupDropped(dropped) {
+		if group.reason == reasonDeployCredential || group.reason == reasonBuildTimePublic {
+			log.Info("Doppler keys not pushed (%d), %s: %s", len(group.names), group.reason,
+				strings.Join(group.names, ", "))
+
+			continue
+		}
+
+		log.Warn("Doppler keys not pushed (%d), %s: %s", len(group.names), group.reason,
+			strings.Join(group.names, ", "))
 	}
 
 	none := ineffectiveIncludes(filter.include)
@@ -238,4 +248,31 @@ func logDopplerFilter(log *shared.Logger, kept []string, dropped []droppedKey, f
 			"credentials back, by exact name; every other Doppler key is pushed already. To push only "+
 			"the keys you list, rename include to secrets.doppler.only", strings.Join(none, ", "))
 	}
+}
+
+// droppedGroup is the dropped keys that share one reason.
+type droppedGroup struct {
+	reason string
+	names  []string
+}
+
+// groupDropped groups dropped keys by reason, in the order each reason first
+// appears. dropped is sorted by name, so each group's names are too.
+func groupDropped(dropped []droppedKey) []droppedGroup {
+	var groups []droppedGroup
+
+	index := map[string]int{}
+
+	for _, drop := range dropped {
+		position, seen := index[drop.reason]
+		if !seen {
+			position = len(groups)
+			index[drop.reason] = position
+			groups = append(groups, droppedGroup{reason: drop.reason, names: nil})
+		}
+
+		groups[position].names = append(groups[position].names, drop.name)
+	}
+
+	return groups
 }

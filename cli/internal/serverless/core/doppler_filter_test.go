@@ -224,13 +224,12 @@ func TestHarvestDopplerEnv_DropsDeployCredentialsByDefault(t *testing.T) {
 		t.Errorf("log does not list the pushed names on one sorted line:\n%s", logged)
 	}
 
-	for _, line := range []string{
-		"Doppler key CLOUDFLARE_API_TOKEN not pushed: default deploy-credential exclude",
-		"Doppler key NEXT_PUBLIC_SITE_URL not pushed: default exclude",
-	} {
-		if !strings.Contains(logged, line) {
-			t.Errorf("log missing %q:\n%s", line, logged)
-		}
+	// One line per reason, not one per key.
+	assertDroppedLine(t, logged, "default deploy-credential exclude", "CLOUDFLARE_API_TOKEN")
+	assertDroppedLine(t, logged, "inlined at build time", "NEXT_PUBLIC_SITE_URL")
+
+	if strings.Count(logged, "default deploy-credential exclude") != 1 {
+		t.Errorf("want the deploy credentials on one line:\n%s", logged)
 	}
 
 	// The build still sees NEXT_PUBLIC_* (and everything else): harvesting
@@ -255,9 +254,7 @@ func TestHarvestDopplerEnv_IncludeExcludeFromConfig(t *testing.T) {
 		t.Error("DATABASE_URL matches exclude and must not be pushed")
 	}
 
-	if !strings.Contains(logged, "Doppler key DATABASE_URL not pushed: matches secrets.doppler.exclude") {
-		t.Errorf("log missing the exclude line:\n%s", logged)
-	}
+	assertDroppedLine(t, logged, "matches secrets.doppler.exclude", "DATABASE_URL")
 
 	if strings.Contains(logged, "change nothing") {
 		t.Errorf("an exact deploy-credential include is not a no-op:\n%s", logged)
@@ -275,9 +272,7 @@ func TestHarvestDopplerEnv_OnlyIsAnAllowlist(t *testing.T) {
 		t.Fatalf("harvested %v, want only STRIPE_SECRET_KEY", keysOf(got))
 	}
 
-	if !strings.Contains(logged, "Doppler key LEGACY_FLAG not pushed: not in secrets.doppler.only") {
-		t.Errorf("log missing the only line:\n%s", logged)
-	}
+	assertDroppedLine(t, logged, "not in secrets.doppler.only", "LEGACY_FLAG")
 }
 
 // A config written for the old allowlist include gets told it no longer
@@ -353,5 +348,34 @@ func TestDefaultExcluded(t *testing.T) {
 		if got := DefaultExcluded(name); got != want {
 			t.Errorf("DefaultExcluded(%s) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// assertDroppedLine checks that one "not pushed" log line gives reason and
+// names key.
+func assertDroppedLine(t *testing.T, logged, reason, key string) {
+	t.Helper()
+
+	for line := range strings.SplitSeq(logged, "\n") {
+		if strings.Contains(line, "not pushed") && strings.Contains(line, reason) && strings.Contains(line, key) {
+			return
+		}
+	}
+
+	t.Errorf("no \"not pushed\" line gives %q for %s:\n%s", reason, key, logged)
+}
+
+func TestGroupDropped(t *testing.T) {
+	t.Parallel()
+
+	got := groupDropped([]droppedKey{
+		{name: "A", reason: "x"}, {name: "B", reason: "y"}, {name: "C", reason: "x"},
+	})
+	if len(got) != 2 || !slices.Equal(got[0].names, []string{"A", "C"}) || got[1].reason != "y" {
+		t.Errorf("groupDropped = %+v", got)
+	}
+
+	if groupDropped(nil) != nil {
+		t.Error("nothing dropped must give no groups")
 	}
 }
