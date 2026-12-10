@@ -89,7 +89,7 @@ func manifestGoldenPayload() Payload {
 // same file, so a Go rename (the old isr.pathTags drift: Go emitted
 // isr.tags, the driver read isr.pathTags and never found a tagged route)
 // fails one side or the other. Regenerate after an intended change with
-// NEXTDEPLOY_UPDATE_GOLDEN=1 go test ./shared/nextcompile/ -run TestManifestGolden
+// UPDATE_GOLDEN=1 go test ./shared/nextcompile/ -run TestManifestGolden
 // and update the JS that reads the changed field.
 func TestManifestGolden(t *testing.T) {
 	payload := manifestGoldenPayload()
@@ -105,7 +105,7 @@ func TestManifestGolden(t *testing.T) {
 
 	got = append(got, '\n')
 
-	if os.Getenv("NEXTDEPLOY_UPDATE_GOLDEN") == "1" {
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		writeFile(t, manifestGoldenPath, string(got))
 
 		return
@@ -113,10 +113,10 @@ func TestManifestGolden(t *testing.T) {
 
 	want, err := os.ReadFile(manifestGoldenPath)
 	if err != nil {
-		t.Fatalf("read golden (regenerate with NEXTDEPLOY_UPDATE_GOLDEN=1): %v", err)
+		t.Fatalf("read golden (regenerate with UPDATE_GOLDEN=1): %v", err)
 	}
 
 	if !bytes.Equal(got, want) {
-		t.Errorf("manifest.json shape changed; regenerate %s with NEXTDEPLOY_UPDATE_GOLDEN=1 and update the runtime JS that reads it.\n--- got ---\n%s", manifestGoldenPath, got)
+		t.Errorf("manifest.json shape changed; regenerate %s with UPDATE_GOLDEN=1 and update the runtime JS that reads it.\n--- got ---\n%s", manifestGoldenPath, got)
 	}
 }

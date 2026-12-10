@@ -44,12 +44,28 @@ type facts struct {
 }
 
 func main() {
+	os.Exit(run(os.Stdout, os.Stderr))
+}
+
+// run writes the facts to stdout and returns the exit code. A failure is
+// printed to stderr: verify-docs.mjs only sees the exit code, so a silent
+// exit 1 left nothing to debug.
+func run(stdout, stderr io.Writer) int {
 	all := buildFacts()
 
-	err := writeFacts(os.Stdout, &all)
+	err := writeFacts(stdout, &all)
 	if err != nil {
-		os.Exit(1)
+		// If stderr is broken too there is nowhere left to report; the
+		// exit code still says it failed.
+		_, printErr := fmt.Fprintln(stderr, "docfacts:", err)
+		if printErr != nil {
+			return 1
+		}
+
+		return 1
 	}
+
+	return 0
 }
 
 // buildFacts collects config keys, the command tree and MCP tool names.

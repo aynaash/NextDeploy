@@ -21,9 +21,13 @@ NC='\033[0m'
 
 fail=0
 
-# Collect staged files (added/copied/modified, not deleted)
-staged=$(git diff --cached --name-only --diff-filter=ACM)
-if [ -z "$staged" ]; then
+# Collect staged files (added/copied/modified, not deleted). NUL-separated
+# (-z) into an array, so a name with spaces or newlines stays one file.
+staged=()
+while IFS= read -r -d '' f; do
+  staged+=("$f")
+done < <(git diff --cached --name-only -z --diff-filter=ACM)
+if [ "${#staged[@]}" -eq 0 ]; then
   exit 0
 fi
 
@@ -31,10 +35,19 @@ err() { echo -e "${RED}✘ $*${NC}" >&2; fail=1; }
 warn() { echo -e "${YELLOW}⚠ $*${NC}" >&2; }
 ok() { echo -e "${GREEN}✓ $*${NC}"; }
 
+# file_mime prints the MIME type of $1. `file` prints one line per
+# architecture for a macOS universal binary, so keep only the first; `--` keeps
+# a name starting with "-" from being read as an option.
+file_mime() {
+  local mime
+  mime=$(file --mime-type -b -- "$1" 2>/dev/null | head -n 1 || true)
+  echo "${mime:-unknown}"
+}
+
 # 1. Block compiled binaries by content sniffing
-for f in $staged; do
+for f in "${staged[@]}"; do
   [ -f "$f" ] || continue
-  mime=$(file --mime-type -b "$f" 2>/dev/null || echo "unknown")
+  mime=$(file_mime "$f")
   case "$mime" in
     application/x-mach-binary|application/x-executable|application/x-sharedlib|application/x-pie-executable|application/x-dosexec)
       err "Binary file blocked: $f ($mime)"
@@ -43,7 +56,7 @@ for f in $staged; do
 done
 
 # 2. Block oversized files
-for f in $staged; do
+for f in "${staged[@]}"; do
   [ -f "$f" ] || continue
   size_kb=$(du -k "$f" | cut -f1)
   if [ "$size_kb" -gt "$MAX_FILE_KB" ]; then
@@ -52,7 +65,7 @@ for f in $staged; do
 done
 
 # 3. Block secrets by filename
-for f in $staged; do
+for f in "${staged[@]}"; do
   case "$f" in
     .env|.env.*|*.pem|*.key|.nextdeploy/.env|.secrets|credentials.json|service-account*.json)
       # allow examples and testdata
@@ -66,9 +79,9 @@ done
 
 # 4. Block secret PATTERNS in staged content (text files only)
 secret_pattern='(AKIA[0-9A-Z]{16}|aws_secret_access_key\s*=\s*[A-Za-z0-9/+=]{40}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]+)'
-for f in $staged; do
+for f in "${staged[@]}"; do
   [ -f "$f" ] || continue
-  mime=$(file --mime-type -b "$f" 2>/dev/null || echo "unknown")
+  mime=$(file_mime "$f")
   case "$mime" in text/*|application/json|application/xml|application/yaml) ;; *) continue ;; esac
   if grep -EH "$secret_pattern" "$f" >/dev/null 2>&1; then
     err "Possible secret detected in $f"
@@ -77,12 +90,15 @@ for f in $staged; do
 done
 
 # 5. gofmt check on staged Go files
-go_files=$(echo "$staged" | grep '\.go$' || true)
-if [ -n "$go_files" ]; then
+go_files=()
+for f in "${staged[@]}"; do
+  case "$f" in *.go) go_files+=("$f") ;; esac
+done
+if [ "${#go_files[@]}" -gt 0 ]; then
   if ! command -v gofmt >/dev/null 2>&1; then
     warn "gofmt not found — skipping format check"
   else
-    bad=$(gofmt -s -l $go_files || true)
+    bad=$(gofmt -s -l "${go_files[@]}" || true)
     if [ -n "$bad" ]; then
       err "Go files need gofmt:"
       echo "$bad" | sed 's/^/    /' >&2
@@ -95,23 +111,27 @@ fi
 # Each package is vetted from inside the module that owns it (the nearest
 # go.mod above it), because nested modules such as demo/ssrf are not part of
 # the root module and `go vet ./demo/ssrf/...` from the root fails.
+# It vets with the same build tags as run.build-tags in .golangci.yml: the
+# root package is only magefile.go (tag mage), which plain `go vet .` rejects
+# with "build constraints exclude all Go files".
+vet_tags="mage,kumo,integration,canary,realfirewall"
 module_root() {
   local d="$1"
   while [ "$d" != "." ] && [ ! -f "$d/go.mod" ]; do d=$(dirname "$d"); done
   echo "$d"
 }
-# Vet with the same build tags golangci-lint uses, so a directory whose only
-# Go file is tagged (the repo root holds just magefile.go, `//go:build mage`)
-# is vetted instead of failing with "build constraints exclude all Go files".
-vet_tags="mage,kumo,integration,canary,realfirewall"
-if [ -n "$go_files" ] && command -v go >/dev/null 2>&1; then
-  for dir in $(echo "$go_files" | xargs -n1 dirname | sort -u); do
+if [ "${#go_files[@]}" -gt 0 ] && command -v go >/dev/null 2>&1; then
+  go_dirs=()
+  while IFS= read -r -d '' dir; do
+    go_dirs+=("$dir")
+  done < <(for f in "${go_files[@]}"; do printf '%s\0' "$(dirname "$f")"; done | sort -zu)
+  for dir in "${go_dirs[@]}"; do
     mod=$(module_root "$dir")
     rel="./${dir#"$mod"}"; rel="${rel%/}"; rel="${rel/#.\/\//./}"
     [ "$dir" = "$mod" ] && rel="."
-    if ! (cd "$mod" && go vet -tags "$vet_tags" "$rel" >/dev/null 2>&1); then
+    if ! (cd "$mod" && go vet -tags="$vet_tags" "$rel" >/dev/null 2>&1); then
       err "go vet failed on $dir (module $mod):"
-      (cd "$mod" && go vet -tags "$vet_tags" "$rel" 2>&1 | sed 's/^/    /' >&2) || true
+      (cd "$mod" && go vet -tags="$vet_tags" "$rel" 2>&1 | sed 's/^/    /' >&2) || true
     fi
   done
 fi

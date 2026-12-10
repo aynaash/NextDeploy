@@ -15,7 +15,13 @@ permissions:
 
 env:
   GOTOOLCHAIN: auto
+  # Every tool CI installs is pinned, never @latest, so a new release cannot
+  # change or break a run until someone bumps it. The magefile pins the same
+  # versions (golangciLintVersion, govulncheckVersion, sccVersion).
   GOLANGCI_LINT_VERSION: "v2.15.0"
+  MAGE_VERSION: "v1.17.2"
+  GOVULNCHECK_VERSION: "v1.11.0"
+  SCC_VERSION: "v3.7.0"
 
 jobs:
   modules:
@@ -69,7 +75,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Install mage
-        run: go install github.com/magefile/mage@latest
+        run: go install "github.com/magefile/mage@${MAGE_VERSION}"
       - name: gofmt
         run: mage fmtCheck
 
@@ -88,7 +94,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Install mage
-        run: go install github.com/magefile/mage@latest
+        run: go install "github.com/magefile/mage@${MAGE_VERSION}"
       - name: Build auxiliary Lambdas
         run: mage buildLambdas
       - name: Build CLI
@@ -112,7 +118,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Install mage
-        run: go install github.com/magefile/mage@latest
+        run: go install "github.com/magefile/mage@${MAGE_VERSION}"
       - name: Run unit tests
         run: mage testUnit
       - name: Coverage ratchet (no package may drop; new functions need tests)
@@ -161,7 +167,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Install mage
-        run: go install github.com/magefile/mage@latest
+        run: go install "github.com/magefile/mage@${MAGE_VERSION}"
       - name: Install JS tooling
         id: install
         run: npm ci
@@ -214,15 +220,16 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: golangci-lint
-        # v7 is required for golangci-lint v2.x (v6 only supports v1.x and
-        # errors with `invalid version string 'v2.5.0'`).
+        # golangci-lint v2.x needs golangci-lint-action v7 or later (v6 only
+        # runs v1.x). Build-tagged files (mage, kumo, integration, canary,
+        # realfirewall) are linted too: see run.build-tags in .golangci.yml.
         uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: --timeout 10m
       - name: Install mage
         if: success() || failure()
-        run: go install github.com/magefile/mage@latest
+        run: go install "github.com/magefile/mage@${MAGE_VERSION}"
       - name: Lint ratchet (backlog must stay at zero)
         # The step above already fails on any finding; this keeps
         # .lint-baseline.json honest (it must read zero). It runs even when the
@@ -236,11 +243,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: govulncheck
-        uses: golang/govulncheck-action@v1
+      # Plain setup-go + a pinned govulncheck instead of
+      # golang/govulncheck-action, which installs an unpinned govulncheck. The
+      # Go version is go.mod's, the one the binaries are built with, so the
+      # standard-library advisories checked are the ones that ship.
+      - uses: actions/setup-go@v7
         with:
-          go-version-input: "stable"
-          check-latest: true
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: govulncheck
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          govulncheck ./...
 
   hook-smoke:
     name: Pre-commit Hook Smoke Test
@@ -258,6 +273,23 @@ jobs:
           git -c user.email=ci@example.com -c user.name=ci \
             reset --soft HEAD~1
           ./.githooks/pre-commit || (echo "Hook failed on HEAD"; exit 1)
+      - name: Hook checks file names with spaces
+        run: |
+          # The hook reads staged names NUL-separated. A binary named
+          # "my tool" must be blocked, and a clean "plain file.txt" must pass.
+          hook="$PWD/.githooks/pre-commit"
+          repo=$(mktemp -d)
+          cd "$repo"
+          git init -q
+          echo hi > "plain file.txt"
+          git add "plain file.txt"
+          "$hook"
+          cp /bin/ls "my tool"
+          git add "my tool"
+          if "$hook"; then
+            echo "hook let a binary with a space in its name through"
+            exit 1
+          fi
 
   quality:
     name: Code Quality (informational)
@@ -272,7 +304,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Install scc
-        run: go install github.com/boyter/scc/v3@latest
+        run: go install "github.com/boyter/scc/v3@${SCC_VERSION}"
       - name: Lines of code
         run: scc --format wide --exclude-dir vendor,test-serverless-app,.next
       # A smoke run: every benchmark executes a few times, so one that
