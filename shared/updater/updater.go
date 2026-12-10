@@ -200,9 +200,17 @@ func SelfUpdateWithOptions(current string, opts *UpdateOptions) error {
 	return newUpdater().selfUpdate(context.Background(), current, cliBinary, opts)
 }
 
-// DownloadBinaryForCLI is an exported wrapper for CLI tools.
-func DownloadBinaryForCLI(version, binaryName, destPath string, opts *UpdateOptions) error {
-	return newUpdater().downloadBinary(context.Background(), version, binaryName, destPath, opts)
+// ReleaseArchiveName is the GoReleaser archive name of binaryBase for tag on
+// goos/goarch, e.g. nextdeployd_1.3.0_linux_amd64.tar.gz. It matches the
+// entry in checksums.txt, so DownloadVerifiedForCLI can find the archive's sum.
+func ReleaseArchiveName(tag, binaryBase, goos, goarch string) string {
+	return detectArchiveName(tag, binaryBase, goos, goarch)
+}
+
+// DownloadVerifiedForCLI downloads a release asset to destPath and checks it
+// against the release's checksums.txt: the same steps self-update takes.
+func DownloadVerifiedForCLI(version, assetName, destPath string, opts *UpdateOptions) error {
+	return newUpdater().downloadVerified(context.Background(), version, assetName, destPath, opts)
 }
 
 // ExtractBinaryForCLI is an exported wrapper for CLI tools.
@@ -363,19 +371,11 @@ func (u *updater) prepareBinary(ctx context.Context, job updateJob, tmpDir strin
 	archivePath := filepath.Join(tmpDir, archiveName)
 	newBin := filepath.Join(tmpDir, job.binaryBase+".new")
 
-	checksums := u.fetchChecksums(ctx, job.tag)
-
-	err := u.downloadBinary(ctx, job.tag, archiveName, archivePath, job.opts)
+	err := u.downloadVerified(ctx, job.tag, archiveName, archivePath, job.opts)
 	if err != nil {
 		return "", err
 	}
 
-	err = u.verifyBinaryIntegrity(archivePath, archiveName, checksums)
-	if err != nil {
-		return "", newUpdateError(stageVerification, "archive integrity check failed", true, err)
-	}
-
-	u.printf(" Archive integrity verified\n")
 	u.printf(" Extracting binary...\n")
 
 	extBinName := job.binaryBase
@@ -388,7 +388,7 @@ func (u *updater) prepareBinary(ctx context.Context, job updateJob, tmpDir strin
 		return "", newUpdateError(stageExtraction, "failed to extract binary from archive", true, err)
 	}
 
-	u.printf(" Binary integrity verified\n")
+	u.printf(" Binary extracted\n")
 	u.printf("🔍 Testing new binary...\n")
 
 	err = u.verifyBinary(ctx, newBin)

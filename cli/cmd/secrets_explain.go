@@ -38,23 +38,25 @@ func secretsExplainKeyPhases() []phase {
 		{
 			Num:   secretsPhaseSet,
 			Title: "secrets set KEY=VALUE…",
-			Narrative: "Parses KEY=VALUE args (multiple allowed) and writes them into the managed store " +
-				"via SecretManager.Set. File is created with 0600 perms on first write. " +
-				"Values appear in the next `ship` without extra steps.",
-			Ref:      goFile + ":78",
-			Function: "secrets.NewSecretManager → .Set",
+			Narrative: "Parses KEY=VALUE args (multiple allowed) and writes each one straight to the " +
+				"target: the VPS daemon over SSH (`nextdeployd secrets --action=set`), Cloudflare Worker " +
+				"secrets, or AWS Secrets Manager. Before anything is written it checks " +
+				"NEXT_SERVER_ACTIONS_ENCRYPTION_KEY (base64 of 16, 24 or 32 bytes) and " +
+				"NEXTDEPLOY_REDIS_URL (redis:// or rediss://), and refuses quoted values. " +
+				"Exits 1 if any argument is not KEY=VALUE or any key fails to write; the valid ones are still set.",
+			Ref:      "cli/cmd/secrets_validate.go",
+			Function: "checkSecretValues → secretsVPSStore.set / secretsServerlessStore.set",
 			Input:    "",
-			Output:   ".nextdeploy/.env updated",
+			Output:   "",
 			Notes:    nil,
 		},
 		{
 			Num:   secretsPhaseGet,
 			Title: "secrets get KEY",
-			Narrative: "Reads one value from the managed store. Redacted by default " +
-				"(prints '[set]' or last-4 chars) — pass --reveal for the full value. " +
-				"Does not touch cloud-side secrets.",
-			Ref:      goFile + ":87",
-			Function: "secrets.NewSecretManager → .Get",
+			Narrative: "Reads one value from the target and prints KEY=VALUE in plain text. " +
+				"Exits 1 when the key does not exist or the target can't be read.",
+			Ref:      goFile,
+			Function: "secretsVPSStore.get / secretsServerlessStore.get",
 			Input:    "",
 			Output:   "",
 			Notes:    nil,
@@ -62,11 +64,10 @@ func secretsExplainKeyPhases() []phase {
 		{
 			Num:   secretsPhaseUnset,
 			Title: "secrets unset KEY",
-			Narrative: "Removes a key from the managed store. No cloud-side action — " +
-				"the next ship will stop pushing this secret, but existing values in " +
-				"Secrets Manager / CF Worker secrets persist until a sync/ship runs.",
+			Narrative: "Deletes the keys on the target (VPS daemon, Cloudflare Worker secrets or " +
+				"AWS Secrets Manager). Exits 1 if any key fails.",
 			Ref:      goFile,
-			Function: "secrets.NewSecretManager → .Unset",
+			Function: "secretsVPSStore.unset / secretsServerlessStore.unset",
 			Input:    "",
 			Output:   "",
 			Notes:    nil,
@@ -82,9 +83,9 @@ func secretsExplainStorePhases() []phase {
 		{
 			Num:       secretsPhaseList,
 			Title:     "secrets list",
-			Narrative: "Prints all keys (values redacted). Useful for auditing what will ship.",
+			Narrative: "Prints the key names stored on the target. Exits 1 if the target can't be read.",
 			Ref:       goFile,
-			Function:  "secrets.NewSecretManager → .FlattenSecrets",
+			Function:  "secretsVPSStore.list / secretsServerlessStore.list",
 			Input:     "",
 			Output:    "",
 			Notes:     nil,
@@ -92,10 +93,10 @@ func secretsExplainStorePhases() []phase {
 		{
 			Num:   secretsPhaseLoad,
 			Title: "secrets load FILE",
-			Narrative: "Imports a dotenv file into the managed store. Existing keys are overwritten. " +
-				"Same parser as ship's .env ingestion.",
+			Narrative: "Reads the KEY=VALUE lines of a dotenv file and sets them on the target, " +
+				"like `secrets set` (same value checks, existing keys overwritten).",
 			Ref:      goFile,
-			Function: "secrets.NewSecretManager → .ImportSecrets",
+			Function: "runSecretsLoad → runSecretAction(set)",
 			Input:    "",
 			Output:   "",
 			Notes:    nil,
@@ -105,12 +106,18 @@ func secretsExplainStorePhases() []phase {
 			Title: "secrets sync",
 			Narrative: "Pushes the current managed store state to the cloud provider without a full ship. " +
 				"Useful when rotating a key mid-cycle. " +
-				"Calls Provider.UpdateSecrets identically to ship's secret-push step.",
+				"Calls Provider.UpdateSecrets identically to ship's secret-push step. " +
+				"Exits 1 if any key failed to sync.",
 			Ref:      goFile,
 			Function: "Provider.UpdateSecrets",
 			Input:    "",
 			Output:   "",
-			Notes:    nil,
+			Notes: []string{
+				"VPS --all (set, unset, load, sync, get, list; not prune): runs on every server in turn, " +
+					"then for writes asks each daemon for a sha256 of the app's secrets " +
+					"(`nextdeployd secrets --action=checksum`) and exits 1 naming the servers that differ. " +
+					"A daemon too old to answer is reported as unknown, which is not a pass.",
+			},
 		},
 	}
 }

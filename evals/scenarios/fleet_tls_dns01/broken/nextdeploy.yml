@@ -1,0 +1,28 @@
+version: "1.0"
+target_type: vps
+
+app:
+  name: eval-app
+  environment: production
+  port: 3000
+  domain:
+    name: shop.example.com
+
+# Two servers on closed loopback ports with a key that doesn't exist, so no
+# eval run can touch a real machine. ship --all refuses before it connects:
+# the domain would be served by both servers and there's no DNS-01 provider,
+# so their Caddy certificates would fail at random (TLS_NEEDS_DNS01).
+servers:
+  - name: web-01
+    host: 127.0.0.1
+    port: 1
+    username: deploy
+    key_path: ~/.ssh/nextdeploy-eval-missing
+  - name: web-02
+    host: 127.0.0.1
+    port: 2
+    username: deploy
+    key_path: ~/.ssh/nextdeploy-eval-missing
+
+deployment:
+  batch_size: 1

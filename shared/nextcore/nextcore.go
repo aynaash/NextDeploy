@@ -193,6 +193,12 @@ func collectMetadataInputs(project metadataProject, source buildMetadataSource) 
 	outputMode := detectOutputMode(project.cwd, project.nextConfig, distDir)
 	routeInfo := getRoutesFromManifests(buildMeta, distDir)
 
+	// next.config can't say whether the app has Server Actions (no flag since
+	// Next 14); the build can.
+	if !project.features.HasServerActions {
+		project.features.HasServerActions = buildHasServerActions(project.cwd, distDir)
+	}
+
 	imagesAssets, err := detectImageAssets(buildMeta, project.cwd, distDir)
 	if err != nil {
 		NextCoreLogger.Error("Failed to detect image assets: %v", err)
@@ -256,9 +262,17 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 			Port:        cfg.App.Port,
 			Environment: cfg.App.Environment,
 			TargetType:  cfg.ResolveTargetType(""),
-			// Caddy on the VPS renders these (app.hsts, app.behind_cloudflare).
+			// Caddy on the VPS renders these (app.hsts, app.behind_cloudflare,
+			// app.waf).
 			HSTS:             cfg.App.HSTS,
 			BehindCloudflare: cfg.App.BehindCloudflare,
+			WAF:              cfg.App.WAF,
+			// ingress.type external: the load balancer's addresses (Caddy
+			// trusts X-Forwarded-For from them) and its PROXY protocol.
+			TrustedProxies: cfg.Ingress.Proxies(),
+			ProxyProtocol:  cfg.Ingress.External() && cfg.Ingress.ProxyProtocol,
+			OriginCA:       cfg.Ingress.OriginCA(),
+			DNSProvider:    cfg.DNSProviderName(),
 		},
 		CDNEnabled:       cfg.App.CDNEnabled,
 		Domain:           cfg.App.Domain.Name,
@@ -286,7 +300,8 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 		I18n:                      nil,
 		Resources:                 cfg.App.Resources,
 		GoSidecar:                 cfg.ResolveGoSidecar(),
-		HealthPath:                "",
+		// deployment.health_path; empty keeps the daemon's "/" probe.
+		HealthPath: cfg.Deployment.Health(),
 	}
 	applyNextConfigProjection(&metadata, inputs.project.nextConfig)
 

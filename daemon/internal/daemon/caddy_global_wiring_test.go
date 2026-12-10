@@ -22,7 +22,7 @@ func TestEnsureMainCaddyfileForFollowsBehindCloudflare(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = manager.EnsureMainCaddyfileFor(caddy.ClientIPCloudflare)
+	err = manager.EnsureMainCaddyfileFor(clientIPOf(caddy.ClientIPCloudflare))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestEnsureMainCaddyfileForFollowsBehindCloudflare(t *testing.T) {
 		t.Errorf("startup changed the Cloudflare trust:\n%s", again)
 	}
 
-	err = manager.EnsureMainCaddyfileFor(caddy.ClientIPDirect)
+	err = manager.EnsureMainCaddyfileFor(clientIPOf(caddy.ClientIPDirect))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +67,15 @@ func TestReleaseCaddyOptionsFromMetadata(t *testing.T) {
 	if releaseClientIPSource(meta) != caddy.ClientIPCloudflare {
 		t.Error("behind_cloudflare not mapped")
 	}
+
+	if releaseWAF(nil) != nil || releaseWAF(meta) != nil {
+		t.Error("no app.waf must stay nil (detect)")
+	}
+
+	meta.Config.WAF = &config.WAFConfig{Mode: config.WAFModeOff}
+	if got := releaseWAF(meta); got == nil || got.Mode != config.WAFModeOff {
+		t.Errorf("releaseWAF = %+v", got)
+	}
 }
 
 // When one app on a VPS is behind Cloudflare and another is direct, shipping
@@ -75,11 +84,11 @@ func TestHostClientIPSourcePreservesCloudflareAcrossApps(t *testing.T) {
 	handler := newSecretsTestHandler(t)
 
 	// Missing apps directory falls back to the shipping app's own mode.
-	if got := handler.hostClientIPSource("direct", caddy.ClientIPDirect); got != caddy.ClientIPDirect {
+	if got := hostClientIPSourceOf(t, handler, "direct", caddy.ClientIPDirect); got != caddy.ClientIPDirect {
 		t.Fatalf("missing apps dir = %v, want direct", got)
 	}
 
-	if got := handler.hostClientIPSource("cf", caddy.ClientIPCloudflare); got != caddy.ClientIPCloudflare {
+	if got := hostClientIPSourceOf(t, handler, "cf", caddy.ClientIPCloudflare); got != caddy.ClientIPCloudflare {
 		t.Fatalf("shipping cloudflare = %v, want cloudflare", got)
 	}
 
@@ -106,12 +115,30 @@ func TestHostClientIPSourcePreservesCloudflareAcrossApps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := handler.hostClientIPSource("direct-app", caddy.ClientIPDirect); got != caddy.ClientIPCloudflare {
+	if got := hostClientIPSourceOf(t, handler, "direct-app", caddy.ClientIPDirect); got != caddy.ClientIPCloudflare {
 		t.Fatalf("with co-hosted cloudflare app = %v, want cloudflare", got)
 	}
 
 	// Once the Cloudflare app itself switches to direct, host reverts to direct.
-	if got := handler.hostClientIPSource("cf-app", caddy.ClientIPDirect); got != caddy.ClientIPDirect {
+	if got := hostClientIPSourceOf(t, handler, "cf-app", caddy.ClientIPDirect); got != caddy.ClientIPDirect {
 		t.Fatalf("cloudflare app turning off = %v, want direct", got)
 	}
+}
+
+// clientIPOf is a ClientIP with no proxies.
+func clientIPOf(source caddy.ClientIPSource) caddy.ClientIP {
+	return caddy.ClientIP{Source: source, Proxies: nil, ProxyProtocol: false}
+}
+
+// hostClientIPSourceOf is hostClientIP for a shipping app without proxies,
+// reduced to its source.
+func hostClientIPSourceOf(t *testing.T, handler *CommandHandler, app string, source caddy.ClientIPSource) caddy.ClientIPSource {
+	t.Helper()
+
+	got, err := handler.hostClientIP(app, clientIPOf(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return got.Source
 }

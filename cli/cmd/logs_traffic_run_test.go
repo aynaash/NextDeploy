@@ -23,6 +23,7 @@ func trafficTestFlags() *logsTrafficFlags {
 		follow:      false,
 		noVerify:    false,
 		environment: "",
+		server:      "",
 	}
 }
 
@@ -200,7 +201,7 @@ func TestRunLogsTrafficConnectionFailures(t *testing.T) {
 			session.closeErr = errRemoteTestClose
 
 			deps := failingRemoteDeps(t)
-			deps.openSSH = func() (sshDeploySession, error) {
+			deps.openSSH = func(string) (sshDeploySession, error) {
 				if testCase.openErr != nil {
 					return nil, testCase.openErr
 				}

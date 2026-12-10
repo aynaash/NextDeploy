@@ -40,11 +40,12 @@ func TestRunSecretActionVPS(t *testing.T) {
 
 	var err error
 
+	var setErr error
+
 	stdout, stderr := captureCmdStreams(t, func() {
-		err = runSecretAction(secretsActionSet, []string{"API_KEY=abc=def", "broken"}, "", deps)
-		if err != nil {
-			return
-		}
+		// A malformed argument fails the command, but the valid ones are
+		// still set.
+		setErr = runSecretAction(secretsActionSet, []string{"API_KEY=abc=def", "broken"}, "", deps)
 
 		err = runSecretAction(secretsActionGet, []string{"API_KEY"}, "", deps)
 		if err != nil {
@@ -59,6 +60,7 @@ func TestRunSecretActionVPS(t *testing.T) {
 		err = runSecretAction(secretsActionUnset, []string{"API_KEY"}, "", deps)
 	})
 
+	wantExitCode(t, setErr, 1)
 	wantExitCode(t, err, 0)
 
 	wantCommands := []string{
@@ -107,8 +109,8 @@ func TestRunSecretActionVPSFailuresAreLogged(t *testing.T) {
 
 		_, stderr := captureCmdStreams(t, func() { err = runSecretAction(run.action, run.args, "", deps) })
 
-		// Per-key failures are logged; the command itself still exits 0.
-		wantExitCode(t, err, 0)
+		// Per-key failures are logged, and the command exits 1 so CI sees them.
+		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, run.want) || !strings.Contains(stderr, "attempting VPS fallback") {
 			t.Errorf("%s: stderr = %q", run.action, stderr)
@@ -132,7 +134,7 @@ func TestRunSecretActionVPSConnectFailures(t *testing.T) {
 	}
 
 	deps := failingRemoteDeps(t)
-	deps.openSSH = func() (sshDeploySession, error) { return nil, errRemoteTestSSH }
+	deps.openSSH = func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH }
 
 	captureCmdStreams(t, func() { err = runSecretAction(secretsActionList, nil, "", deps) })
 	wantExitCode(t, err, 1)
@@ -152,21 +154,19 @@ func TestRunSecretActionServerless(t *testing.T) {
 		for _, run := range []struct {
 			action string
 			args   []string
+			exit   int
 		}{
-			{action: secretsActionSet, args: []string{"NEW=v", "bad"}},
-			{action: secretsActionGet, args: []string{"A"}},
-			{action: secretsActionGet, args: []string{"MISSING"}},
-			{action: secretsActionList, args: nil},
-			{action: secretsActionUnset, args: []string{"B"}},
+			// A malformed argument fails the command; NEW is still set.
+			{action: secretsActionSet, args: []string{"NEW=v", "bad"}, exit: 1},
+			{action: secretsActionGet, args: []string{"A"}, exit: 0},
+			{action: secretsActionGet, args: []string{"MISSING"}, exit: 1},
+			{action: secretsActionList, args: nil, exit: 0},
+			{action: secretsActionUnset, args: []string{"B"}, exit: 0},
 		} {
 			err = runSecretAction(run.action, run.args, "", deps)
-			if err != nil {
-				return
-			}
+			wantExitCode(t, err, run.exit)
 		}
 	})
-
-	wantExitCode(t, err, 0)
 
 	if !slices.Equal(provider.setCalls, []string{"NEW=v"}) || !slices.Equal(provider.unsetCalls, []string{"B"}) {
 		t.Errorf("set = %q, unset = %q", provider.setCalls, provider.unsetCalls)
@@ -198,13 +198,10 @@ func TestRunSecretActionServerlessFailures(t *testing.T) {
 	_, stderr := captureCmdStreams(t, func() {
 		for _, action := range []string{secretsActionSet, secretsActionGet, secretsActionList, secretsActionUnset} {
 			err = runSecretAction(action, []string{"K=V"}, "", deps)
-			if err != nil {
-				return
-			}
+			// It used to log the failure and exit 0, which CI read as success.
+			wantExitCode(t, err, 1)
 		}
 	})
-
-	wantExitCode(t, err, 0)
 
 	for _, want := range []string{
 		"Failed to set secret K", "Failed to get secrets", "Failed to list secrets", "Failed to unset secret K=V",
@@ -328,7 +325,7 @@ func TestRunSecretsSync(t *testing.T) {
 		var err error
 
 		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", sshDeps(t, session)) })
-		wantExitCode(t, err, 0)
+		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, "Failed to set secret A") {
 			t.Errorf("stderr = %q", stderr)
@@ -339,7 +336,7 @@ func TestRunSecretsSync(t *testing.T) {
 		secretsTestDir(t, remoteTestVPSYAML, "A=1\n")
 
 		deps := failingRemoteDeps(t)
-		deps.openSSH = func() (sshDeploySession, error) { return nil, errRemoteTestSSH }
+		deps.openSSH = func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH }
 
 		var err error
 
@@ -374,7 +371,7 @@ func TestRunSecretsSync(t *testing.T) {
 		var err error
 
 		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", providerDeps(t, provider)) })
-		wantExitCode(t, err, 0)
+		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, "Failed to set secret A") {
 			t.Errorf("stderr = %q", stderr)

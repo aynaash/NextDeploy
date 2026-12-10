@@ -85,6 +85,19 @@
             "include_subdomains": { "type": "boolean", "default": false },
             "preload": { "type": "boolean", "default": false, "description": "Adds preload and includeSubDomains." }
           }
+        },
+        "waf": {
+          "type": "object",
+          "description": "VPS: the Coraza WAF (OWASP Core Rule Set) in front of the app.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["detect", "block", "off"],
+              "default": "detect",
+              "description": "detect: log matching requests to /var/log/caddy/audit.log and let them through (default for now). block: refuse them with 403; fail2ban bans repeat offenders. off: no WAF."
+            }
+          }
         }
       }
     },

@@ -4,9 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 )
 
 func sha256Hex(text string) string {
@@ -19,7 +22,10 @@ func sha256Hex(text string) string {
 // that was restructured in Go (split across literals for the line limit, or
 // moved out of a closure into a constant). The hashes were taken from the
 // scripts as they were before the restructuring: if one of these fails, the
-// script a root shell runs has changed, which must be deliberate.
+// script a root shell runs has changed, which must be deliberate. The Caddy
+// scripts were re-pinned when every package-manager call gained its network
+// retry and timeout options (aptGet, rpmNetworkOptions); the Coraza script
+// when the download gained the DNS provider modules (caddy-dns/cloudflare).
 func TestShellScriptBytesAreUnchanged(t *testing.T) {
 	t.Parallel()
 
@@ -35,10 +41,10 @@ func TestShellScriptBytesAreUnchanged(t *testing.T) {
 	for _, testCase := range []struct {
 		name, script, want string
 	}{
-		{"caddy apt", script(PkgApt), "a7528ad7c5636f88b2250594d26067638ead44567d73aa03287b781b9c58580c"},
-		{"caddy dnf", script(PkgDnf), "d300e70fd7a31413e33eb3328225c8b73cfea2f49d256182399e11a0368a2ed1"},
-		{"caddy yum", script(PkgYum), "52524e17a7bf70454597ec2df9cb486302d17ffbf97cbd0e077685e45fa7da26"},
-		{"coraza", corazaScript, "9d4a81de6be98c4dff41c70d76092b615b8a32a43f6def0dd7068bb094210138"},
+		{"caddy apt", script(PkgApt), "5566a06ea5bb02d3ee1f425d245b40162726039b4e307a0b9090ffaff1495382"},
+		{"caddy dnf", script(PkgDnf), "f229bfa67a46441541e1a3e44b70823174c6a842b05204740d75bc5c7e0fa055"},
+		{"caddy yum", script(PkgYum), "28349285f3102162fe9377837bb0bef7ad0d1290f78e96ffcf4e983c693f9d84"},
+		{"coraza", corazaScript, "daabbd17749cf16a238ed6a35ae33054639594f150065768b4f1fd3c7b302855"},
 		{"doppler", dopplerScript, "abb8281c4239fd736d6c35f97d73d70dc2a191b418030c3917eda3244e3d6c61"},
 		{"dnf-automatic sed", dnfAutomaticSed, "51c8af298f4bc244248a4a9e71e9dc96c6edcf31867384687a73b0f33e9b4bc5"},
 	} {
@@ -98,6 +104,56 @@ func TestCaddyGroupStep(t *testing.T) {
 	wantInjected(t, applyErr(t, host, caddyGroupStep()), "add caddy to the "+ServiceGroup+" group")
 }
 
+// A running Caddy keeps the groups it started with, so adding the group must
+// restart it (not reload: a reload keeps the process), or every
+// /_next/static file 403s until the next restart.
+func TestCaddyGroupStepRestartsARunningCaddy(t *testing.T) {
+	t.Parallel()
+
+	const restart = "systemctl restart caddy"
+
+	host := newFakeHost()
+	host.users[caddyAccount] = true
+
+	err := applyErr(t, host, caddyGroupStep())
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	if got := host.commandsMatching(restart); len(got) != 1 {
+		t.Errorf("running Caddy restarted %d times after usermod, want 1: %v", len(got), host.ran)
+	}
+
+	if got := host.commandsMatching("reload"); len(got) != 0 {
+		t.Errorf("reloaded Caddy, which keeps its old groups: %v", got)
+	}
+
+	// Caddy not running: the later start step starts it with the new groups.
+	host = newFakeHost()
+	host.users[caddyAccount] = true
+	host.failCmd["systemctl is-active --quiet caddy"] = errInjected
+
+	err = applyErr(t, host, caddyGroupStep())
+	if err != nil || len(host.commandsMatching(restart)) != 0 {
+		t.Errorf("stopped Caddy: err %v, commands %v; want no restart", err, host.ran)
+	}
+
+	// A failed restart is the step's failure: Caddy would keep 403ing assets.
+	host = newFakeHost()
+	host.users[caddyAccount] = true
+	host.failCmd[restart] = errInjected
+	wantInjected(t, applyErr(t, host, caddyGroupStep()), "restart Caddy")
+
+	// Already a member: Done, so nothing runs and Caddy is not restarted.
+	host = newFakeHost()
+	host.users[caddyAccount] = true
+	host.memberships[caddyAccount] = []string{ServiceGroup}
+
+	if !caddyGroupStep().Done(host) {
+		t.Error("caddy already in the group should be Done")
+	}
+}
+
 func TestCorazaStep(t *testing.T) {
 	t.Parallel()
 
@@ -121,6 +177,43 @@ func TestCorazaStep(t *testing.T) {
 
 	if len(host.commandsMatching("systemctl try-restart caddy")) != 1 {
 		t.Errorf("Caddy was not restarted after the module install: %v", host.ran)
+	}
+}
+
+func TestCorazaScriptHasEveryDNSPlugin(t *testing.T) {
+	t.Parallel()
+
+	for _, plugin := range caddy.DNSPlugins() {
+		if !strings.Contains(corazaScript, "&p="+plugin+`"`) && !strings.Contains(corazaScript, "&p="+plugin+"&") {
+			t.Errorf("prepare's Caddy download lacks %s:\n%s", plugin, corazaScript)
+		}
+	}
+}
+
+func TestCorazaStepDoneNeedsTheDNSModules(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name, modules string
+		want          bool
+	}{
+		{"coraza only (an older prepare)", "http.handlers.waf\n", false},
+		{"coraza and cloudflare", "http.handlers.waf\ndns.providers.cloudflare\n", true},
+		{"cloudflare only", "dns.providers.cloudflare\n", false},
+	} {
+		host := newFakeHost()
+		host.outputs["caddy list-modules"] = testCase.modules
+
+		if got := corazaStep().Done(host); got != testCase.want {
+			t.Errorf("%s: Done = %v, want %v", testCase.name, got, testCase.want)
+		}
+	}
+
+	host := newFakeHost()
+	host.failCmd["caddy list-modules"] = errInjected
+
+	if hasDNSModules(host) {
+		t.Error("a failed list-modules counted as having the DNS modules")
 	}
 }
 
@@ -170,9 +263,73 @@ func TestDesiredCaddyfile(t *testing.T) {
 	}
 
 	host.files[CaddyfilePath] = []byte(mainCaddyfile())
+	if caddyfileSeeded(host) {
+		t.Error("the seed without its ban file is not seeded: Caddy rejects a missing import")
+	}
+
+	host.files[caddy.BanFilePath] = []byte(caddy.BanSnippet(nil))
 	if !caddyfileSeeded(host) {
 		t.Error("the seed itself should count as seeded")
 	}
+}
+
+// TestDesiredCaddyfileAddsTheBanImport covers a host seeded before fail2ban
+// banned in Caddy: it gains the ban import ahead of the fragments and keeps
+// its Cloudflare trust and its own additions.
+func TestDesiredCaddyfileAddsTheBanImport(t *testing.T) {
+	t.Parallel()
+
+	host := newFakeHost()
+	old := caddy.GlobalOptionsFor(caddy.ClientIPCloudflare) + "\nexample.org {\n}\n" + caddyFragmentImport()
+	host.files[CaddyfilePath] = []byte(old)
+	host.files[caddy.BanFilePath] = []byte(caddy.BanSnippet(nil))
+
+	if caddyfileSeeded(host) {
+		t.Fatal("a Caddyfile without the ban import is not seeded")
+	}
+
+	want := caddy.GlobalOptionsFor(caddy.ClientIPCloudflare) + "\nexample.org {\n}\n" +
+		caddyBanImport() + caddyFragmentImport()
+	if got := desiredCaddyfile(host); got != want {
+		t.Fatalf("desiredCaddyfile =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestCaddyfileStepWritesTheBanFile checks the seed step creates an empty
+// ban file and never overwrites bans fail2ban wrote.
+func TestCaddyfileStepWritesTheBanFile(t *testing.T) {
+	t.Parallel()
+
+	host := newFakeHost()
+
+	err := caddyfileStep().Apply(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := string(host.files[caddy.BanFilePath]); got != caddy.BanSnippet(nil) {
+		t.Fatalf("ban file = %q, want the empty snippet", got)
+	}
+
+	if !caddyfileSeeded(host) {
+		t.Error("after Apply the Caddyfile should be seeded")
+	}
+
+	bans := caddy.BanSnippet([]netip.Addr{netip.MustParseAddr("203.0.113.9")})
+	host.files[caddy.BanFilePath] = []byte(bans)
+
+	err = caddyfileStep().Apply(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := string(host.files[caddy.BanFilePath]); got != bans {
+		t.Fatalf("ban file = %q, want the existing bans kept", got)
+	}
+
+	host.failPath[caddy.BanFilePath] = errInjected
+	delete(host.files, caddy.BanFilePath)
+	wantInjected(t, caddyfileStep().Apply(host), "write "+caddy.BanFilePath)
 }
 
 func TestCaddyfileStepFailures(t *testing.T) {

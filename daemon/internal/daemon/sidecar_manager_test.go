@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -257,6 +258,80 @@ func TestWriteSidecarPort(t *testing.T) {
 	}
 }
 
+// occupyLoopbackPort holds a loopback port for the rest of the test and
+// returns it.
+func occupyLoopbackPort(t *testing.T) int {
+	t.Helper()
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		closeErr := listener.Close()
+		if closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener address %v is not TCP", listener.Addr())
+	}
+
+	return addr.Port
+}
+
+func TestSidecarManagerMovesOffTakenPersistedPort(t *testing.T) {
+	release := t.TempDir()
+
+	err := os.MkdirAll(filepath.Join(release, ".next"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	taken := occupyLoopbackPort(t)
+	portPath := filepath.Join(release, ".nextdeploy", sidecarPortFile)
+
+	err = os.MkdirAll(filepath.Dir(portPath), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = writeSidecarPort(portPath, taken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager := newSidecarManagerAt(t.TempDir())
+
+	var logs synchronizedBuffer
+	manager.SetLogger(log.New(&logs, "", 0))
+	t.Cleanup(manager.Shutdown)
+
+	port, err := manager.Upsert("demo-app", release, "", freeSidecarFixturePort(t), sidecarTestMeta(".next"))
+	if err != nil {
+		t.Fatalf("Upsert() with a taken persisted port = %v", err)
+	}
+
+	if port == taken {
+		t.Fatalf("Upsert() returned the taken port %d", taken)
+	}
+
+	persisted, err := readSidecarPort(portPath)
+	if err != nil || persisted != port {
+		t.Fatalf("persisted port = %d, %v; want %d", persisted, err, port)
+	}
+
+	want := fmt.Sprintf("[gosidecar] persisted port %d for demo-app is taken; moved to %d", taken, port)
+	if !strings.Contains(logs.String(), want) {
+		t.Errorf("log %q does not contain %q", logs.String(), want)
+	}
+}
+
 func TestWriteSidecarPortTempOnClosedFile(t *testing.T) {
 	tmp, err := os.CreateTemp(t.TempDir(), "port")
 	if err != nil {
@@ -275,9 +350,14 @@ func TestWriteSidecarPortTempOnClosedFile(t *testing.T) {
 }
 
 func TestListenSidecarReusesPersistedPort(t *testing.T) {
+	manager := newSidecarManagerForTest(t)
+
+	var logs synchronizedBuffer
+	manager.SetLogger(log.New(&logs, "", 0))
+
 	portPath := filepath.Join(t.TempDir(), sidecarPortFile)
 
-	first, port, err := listenSidecar(portPath)
+	first, port, err := manager.listenSidecar("demo-app", portPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +372,7 @@ func TestListenSidecarReusesPersistedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, reused, err := listenSidecar(portPath)
+	second, reused, err := manager.listenSidecar("demo-app", portPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,8 +384,15 @@ func TestListenSidecarReusesPersistedPort(t *testing.T) {
 		}
 	})
 
-	if reused != port {
+	// Another process may take the port once it is closed; listenSidecar
+	// then moves and says so. Otherwise it must reuse the port.
+	moved := fmt.Sprintf("persisted port %d for demo-app is taken; moved to %d", port, reused)
+	if reused != port && !strings.Contains(logs.String(), moved) {
 		t.Errorf("port = %d, want persisted %d", reused, port)
+	}
+
+	if reused == port && logs.String() != "" {
+		t.Errorf("reused a free persisted port but logged %q", logs.String())
 	}
 
 	err = closeSidecarListener(first)
@@ -322,7 +409,7 @@ func TestListenSidecarRejectsCorruptPortFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = listenSidecar(portPath)
+	_, _, err = newSidecarManagerForTest(t).listenSidecar("demo-app", portPath)
 	if !errors.Is(err, errSidecarPortInvalid) {
 		t.Errorf("err = %v, want errSidecarPortInvalid", err)
 	}

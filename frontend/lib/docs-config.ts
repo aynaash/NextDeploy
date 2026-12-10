@@ -40,6 +40,8 @@ export const docCategories: DocCategory[] = [
             { title: 'systemd Hardening', href: '/docs/vps/systemd-hardening' },
             { title: 'Caddy & TLS', href: '/docs/vps/caddy' },
             { title: 'Rollback', href: '/docs/vps/rollback' },
+            { title: 'Several servers', href: '/docs/vps/several-servers' },
+            { title: 'Load Balancer', href: '/docs/vps/load-balancer' },
         ],
     },
     {

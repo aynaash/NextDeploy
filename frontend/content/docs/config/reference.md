@@ -36,9 +36,30 @@ related:
 | `servers[].username` | string | none | SSH username (e.g. `ubuntu`, `deploy`). |
 | `servers[].key_path` | string | none | Local path to SSH private key (`~/.ssh/id_ed25519`). |
 | `servers[].port` | integer | `22` | SSH port. |
+| `deployment.batch_size` | integer | `1` | `ship --all`: how many servers switch to the new release at a time. Must be 1 or more. |
+| `deployment.on_failure` | string | `rollback_fleet` | `ship --all`: what happens when a server fails its health check. `rollback_fleet` puts every server that already switched back on its previous release. `halt` stops and leaves them on the new one. |
+| `deployment.shared_cache` | string | none set | `redis`: the VPS build registers a Redis cache handler in `server.js`, so every server shares ISR pages, `fetch`/`unstable_cache` data and revalidations. The URL is the `NEXTDEPLOY_REDIS_URL` secret. Needs `output: 'standalone'`. `none`: each server keeps its own cache, on purpose; `ship --all` then warns instead of refusing an app that revalidates. Set it with `nextdeploy cache init`. |
+| `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
 | `app.resources.memory_max` | string | none | Linux `cgroup v2` memory cap (e.g. `1024M`). |
 | `app.resources.memory_high` | string | none | systemd `MemoryHigh` soft throttle (e.g. `800M`). |
 | `app.resources.cpu_quota` | string | none | systemd `CPUQuota` limit (e.g. `150%`). |
+| `app.waf.mode` | string | `"detect"` | Coraza WAF with the OWASP Core Rule Set. `"detect"` logs matching requests to `/var/log/caddy/audit.log` and lets them through, `"block"` answers them with `403` (and fail2ban bans repeat offenders), `"off"` runs no WAF. Any other value fails config loading. `block` becomes the default in a later release. See [The WAF](/docs/vps/caddy#the-waf). |
+
+## Load balancer (`ingress.*`)
+
+What sits in front of the servers. Without the block (or with `type: caddy`) DNS points at the servers, as with one server. See [Load balancer](/docs/vps/load-balancer).
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `ingress.type` | string | `caddy` | `caddy`, `cloudflare_lb` (a Cloudflare load balancer that `nextdeploy ingress apply` manages; needs `app.domain` and `app.behind_cloudflare: true`) or `external` (your provider's load balancer). |
+| `ingress.health_path` | string | `/` | `cloudflare_lb`, `external`: the path the load balancer probes on each server. Must start with `/`. |
+| `ingress.session_affinity` | string | `none` | `cloudflare_lb`: `none` or `cookie`. |
+| `ingress.drain_seconds` | integer | `10` | `cloudflare_lb`: how long `ship --all` waits after taking a server out of rotation, 0 to 600. |
+| `ingress.tls_challenge` | string | `http` | `cloudflare_lb`: `http` (each server's own Let's Encrypt certificate) or `origin_ca` (one Cloudflare Origin CA certificate on every server, installed by `ingress apply`). |
+| `ingress.zone_id` | string | none | `cloudflare_lb`: the Cloudflare zone. `CLOUDFLARE_ZONE_ID` takes precedence. Without either, the zone is found from `app.domain` (walking up to the registrable domain). |
+| `ingress.account_id` | string | none | `cloudflare_lb`: the Cloudflare account, used when neither `CLOUDFLARE_ACCOUNT_ID` nor the credential store has one. |
+| `ingress.trusted_proxies` | list | none | `external`, required: the load balancer's IPs or CIDRs. Caddy takes the visitor IP from them only, the firewall admits 80/443 from them only, and fail2ban never bans them. |
+| `ingress.proxy_protocol` | boolean | `false` | `external`: the load balancer sends the PROXY protocol, so Caddy reads the visitor IP from it. |
 
 ## Cloudflare target (`serverless.cloudflare.*`)
 

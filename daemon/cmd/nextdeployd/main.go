@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aynaash/nextdeploy/v2/daemon/internal/caddyban"
 	daemoniclient "github.com/aynaash/nextdeploy/v2/daemon/internal/client"
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/config"
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/daemon"
@@ -41,6 +42,8 @@ const (
 	cmdUpdate        = "update"
 	cmdPrepare       = "prepare"
 	cmdShip          = "ship"
+	cmdStage         = "stage"
+	cmdActivate      = "activate"
 	cmdSecrets       = "secrets"
 	cmdStatus        = "status"
 	cmdLogs          = "logs"
@@ -58,13 +61,17 @@ const (
 var (
 	errAppNameRequired = errors.New("--appName is required")
 	errTarballRequired = errors.New("--tarball is required")
-	errAlreadyRunning  = errors.New("another instance of nextdeployd is already running")
-	errUnknownCommand  = errors.New("unknown command")
-	errInvalidSteps    = errors.New("--steps must be a non-negative integer")
-	errDaemonRejected  = errors.New("daemon rejected the command")
-	errPrepareFailed   = errors.New("prepare failed")
-	errNeedsRoot       = errors.New("needs root")
-	errGeoIPUsage      = errors.New("geoip: missing 'update'")
+	// errStageArgsRequired and errActivateArgsRequired are the fleet halves'
+	// missing-argument errors.
+	errStageArgsRequired    = errors.New("--tarball and --releaseId are required")
+	errActivateArgsRequired = errors.New("--appName and --releaseId are required")
+	errAlreadyRunning       = errors.New("another instance of nextdeployd is already running")
+	errUnknownCommand       = errors.New("unknown command")
+	errInvalidSteps         = errors.New("--steps must be a non-negative integer")
+	errDaemonRejected       = errors.New("daemon rejected the command")
+	errPrepareFailed        = errors.New("prepare failed")
+	errNeedsRoot            = errors.New("needs root")
+	errGeoIPUsage           = errors.New("geoip: missing 'update'")
 )
 
 // subcommand runs one `nextdeployd <name>` invocation with the arguments
@@ -111,6 +118,8 @@ type cli struct {
 	startDetached func(ctx context.Context, name string, args []string, logFile *os.File) (int, error)
 	startMetrics  func(addr string)
 	startDaemon   func(configPath, socketPath string) error
+	// caddyBans is the fail2ban ban store caddy-ban edits.
+	caddyBans func() *caddyban.Store
 }
 
 func main() {
@@ -148,6 +157,7 @@ func newCLI() *cli {
 		startDetached:      startDetached,
 		startMetrics:       daemon.StartMetricsServer,
 		startDaemon:        startNextDeployDaemon,
+		caddyBans:          realCaddyBans,
 	}
 }
 
@@ -187,6 +197,8 @@ func (c *cli) subcommands() map[string]subcommand {
 		cmdUpdate:        c.runUpdate,
 		cmdPrepare:       c.runPrepare,
 		cmdShip:          c.runShip,
+		cmdStage:         c.runStage,
+		cmdActivate:      c.runActivate,
 		cmdSecrets:       c.runSecrets,
 		cmdStatus:        c.runStatus,
 		cmdLogs:          c.runLogs,
@@ -194,6 +206,7 @@ func (c *cli) subcommands() map[string]subcommand {
 		cmdTraffic:       c.runTraffic,
 		cmdGeoIP:         c.runGeoIP,
 		cmdSecurityCheck: c.runSecurityCheck,
+		cmdCaddyBan:      c.runCaddyBan,
 		cmdDestroy:       c.runDestroy,
 		cmdStop:          c.runStop,
 		cmdRemove:        c.runDestroy, // remove is an alias for destroy.

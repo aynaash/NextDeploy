@@ -40,7 +40,7 @@ Dotfiles are never served from disk. Any path with a segment starting with a dot
 
 ## The generated Caddyfile
 
-For an app called `my-app` on `app.example.com` with a `proxy.ts`, NextDeploy writes a block like this (the Coraza WAF and log blocks are left out):
+For an app called `my-app` on `app.example.com` with a `proxy.ts`, NextDeploy writes a block like this (the Coraza WAF and log blocks are left out; see [The WAF](#the-waf) below):
 
 ```caddy
 app.example.com, www.app.example.com {
@@ -94,6 +94,36 @@ Submit the domain at hstspreload.org yourself if you want it on the list. Gettin
 
 ---
 
+## The WAF
+
+Every site runs the Coraza WAF with the OWASP Core Rule Set that ships inside the Coraza plugin. The rules catch requests that look like XSS, SQL injection, path traversal or shell commands. What happens to such a request depends on `app.waf.mode`:
+
+```yaml
+app:
+  waf:
+    mode: detect   # detect (default) | block | off
+```
+
+| Mode | Coraza runs | A request that trips the rules | fail2ban `caddy-waf` jail |
+|---|---|---|---|
+| `detect` (default) | `SecRuleEngine DetectionOnly` | Answered as usual, and written to `/var/log/caddy/audit.log` | Never bans |
+| `block` | `SecRuleEngine On` | `403`, and written to `audit.log` | Bans an IP after 3 blocked requests |
+| `off` | nothing: no `coraza_waf` block | Answered as usual, nothing logged | Never bans |
+
+Sites shipped before this version ran Coraza with no rules at all, so the WAF never looked at anything. Turning real blocking on for all of them at once would break any app whose normal traffic trips a rule, so for now the rules ship in `detect`. `ship` says so every time:
+
+```
+WAF is in detection-only mode: attacks are logged to /var/log/caddy/audit.log, not blocked. Set waf.mode: block to enforce.
+```
+
+To move to `block`, ship in `detect` and use the app for a while, then read `audit.log`. Each flagged request is one entry, with one `Coraza: Warning.` line per rule that matched and its rule `id`. If the only entries are attacks, set `mode: block` and ship again. If your own traffic shows up there (a rich-text editor posting HTML is the usual one), fix that first. `block` becomes the default in a later release.
+
+In `detect` the `caddy-waf` jail sees the warnings but bans no one. It matches only the `Coraza: Access denied` line, which Coraza writes only when it blocks. The `caddy` jail (repeated 401/403 in `access.log`) works the same in every mode.
+
+`nextdeploy security check` reports each app's mode: medium for `detect`, high for `off` and for a site still running Coraza with no rules, and `--json` lists them under `waf`. `nextdeploy ship --json` carries the mode as `waf_mode`. An unknown mode (`mode: enforce`) stops `nextdeploy.yml` from loading.
+
+---
+
 ## Behind Cloudflare
 
 If your domain is proxied by Cloudflare (the orange cloud), tell NextDeploy:
@@ -104,6 +134,21 @@ app:
 ```
 
 Caddy then takes the visitor IP from `CF-Connecting-IP` on requests that come from Cloudflare's ranges. Without it, no proxy header is trusted and the visitor IP is the connecting address. `X-Forwarded-For` is never trusted. See [Behind Cloudflare, or not](/docs/operations/monitoring) for how existing servers are migrated.
+
+`nextdeploy prepare` reads the same setting and locks the server down to Cloudflare:
+
+- **Firewall.** Ports 80 and 443 (and 443/udp for HTTP/3) accept connections from Cloudflare's IP ranges only. Without this, anyone who finds the server's IP can skip Cloudflare's WAF and DDoS protection by connecting to it directly. SSH is not affected. Every hostname of the app, the `www` twin included, must be proxied (orange cloud): a grey-cloud hostname pointing at the server can no longer reach it. If `sshd` listens on 80 or 443, prepare refuses the lockdown, because it would restrict SSH too: move SSH to another port first. On a ufw that doesn't manage IPv6 (`IPV6=no` in `/etc/default/ufw`) the lockdown covers IPv4 only, so prepare and `security check` warn when the server has a public IPv6 address.
+- **fail2ban.** A firewall ban matches the address a packet comes from, and behind Cloudflare that is always a Cloudflare edge, so it never stops the visitor fail2ban meant to ban. Behind Cloudflare the `caddy` and `caddy-waf` jails ban in Caddy instead: fail2ban runs `nextdeployd caddy-ban`, which writes the IP to `/etc/caddy/nextdeploy-bans.caddy`, and Caddy answers that visitor with `403`. Every site NextDeploy generates imports that file, so a ban covers every app on the server. Sites shipped before this version get the import on their next ship. Caddy reloads once the bans stop coming for 2 seconds (30 seconds at most), not once per ban, so a fail2ban restart that puts back hundreds of bans costs one reload. The reload runs as its own systemd unit, and its errors are in `journalctl`.
+
+Behind a load balancer (several servers on one hostname), see [Load balancer](/docs/vps/load-balancer): a Cloudflare load balancer keeps this setting, and a provider load balancer uses `ingress.trusted_proxies` instead.
+
+Run `nextdeploy prepare` again after you turn `behind_cloudflare` on or off: it adds the new firewall rules before it removes the old ones, so 80 and 443 are never closed in between. When it locks a server to Cloudflare, prepare prints every hostname on the server that must be proxied. A `nextdeploy` older than this version doesn't send the setting at all, and then the server keeps the mode it is in, so an old CLI can't reopen a locked server.
+
+Bans carry over when you switch. Prepare restarts fail2ban with the new jails, and fail2ban puts every ban that hasn't expired back: in the firewall when you leave Cloudflare, in Caddy's ban file when you go behind it. On Debian and Ubuntu fail2ban's firewall bans run `nft`, which isn't always installed, so prepare installs `nftables` along with fail2ban.
+
+The allowlist decides who can connect, not who is allowed in. Anyone can put a domain on their own Cloudflare account and point it at your server's IP, and their requests then come from Cloudflare's ranges too. To make sure requests come through your own zone, turn on [Authenticated Origin Pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/), so Cloudflare presents a client certificate that your origin checks.
+
+The rules cover the whole server, so don't put an app that isn't behind Cloudflare on the same server. If you do, `nextdeploy status` and `nextdeploy security check` name it: it answers only if its DNS records are proxied anyway. `nextdeploy security check` also flags a server behind Cloudflare whose firewall still lets anyone reach 80 or 443.
 
 ---
 

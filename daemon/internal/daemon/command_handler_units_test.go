@@ -103,20 +103,21 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 	caddy.mainCaddyfile = filepath.Join(root, "no-caddy", "Caddyfile")
 
 	handler = &CommandHandler{
-		config:         new(wire.DaemonConfig),
-		caddyManager:   caddy,
-		processManager: processes,
-		sidecarManager: sidecars,
-		stateManager:   NewStateManager(filepath.Join(root, "state", "state.json")),
-		auditLogger:    NewAuditLogger(filepath.Join(root, "audit.log")),
-		rateLimiter:    NewRateLimiter(100, 100),
-		replayGuard:    NewReplayGuard(commandReplayWindow),
-		deployLocks:    newAppLocker(),
-		paths:          paths,
-		secretsDir:     filepath.Join(root, "secrets"),
-		selfUpdate:     nil, // No network in tests; stubSelfUpdateForTest installs a fake.
-		serviceOwner:   nil,
-		restartUnit:    nil,
+		config:           new(wire.DaemonConfig),
+		caddyManager:     caddy,
+		processManager:   processes,
+		sidecarManager:   sidecars,
+		stateManager:     NewStateManager(filepath.Join(root, "state", "state.json")),
+		auditLogger:      NewAuditLogger(filepath.Join(root, "audit.log")),
+		rateLimiter:      NewRateLimiter(100, 100),
+		replayGuard:      NewReplayGuard(commandReplayWindow),
+		deployLocks:      newAppLocker(),
+		paths:            paths,
+		secretsDir:       filepath.Join(root, "secrets"),
+		selfUpdate:       nil, // No network in tests; stubSelfUpdateForTest installs a fake.
+		serviceOwner:     nil,
+		restartUnit:      nil,
+		lockdownWarnings: nil,
 	}
 
 	return handler, root
@@ -1180,25 +1181,41 @@ func TestReadOptionalFile(t *testing.T) {
 func TestRollbackSelectors(t *testing.T) {
 	t.Parallel()
 
+	one := func(steps int, toCommit, toRelease string) rollbackSelector {
+		return rollbackSelector{steps: steps, toCommit: toCommit, toRelease: toRelease}
+	}
+
 	tests := []struct {
-		name         string
-		args         map[string]any
-		wantSteps    int
-		wantToCommit string
-		wantErr      error
+		name    string
+		args    map[string]any
+		want    rollbackSelector
+		wantErr error
 	}{
-		{name: "defaults", args: map[string]any{}, wantSteps: 1, wantToCommit: "", wantErr: nil},
-		{name: "steps", args: map[string]any{"steps": float64(3)}, wantSteps: 3, wantToCommit: "", wantErr: nil},
-		{name: "zero steps", args: map[string]any{"steps": float64(0)}, wantSteps: 1, wantToCommit: "", wantErr: nil},
-		{name: "negative steps", args: map[string]any{"steps": float64(-2)}, wantSteps: 1, wantToCommit: "", wantErr: nil},
-		{name: "non-number steps", args: map[string]any{"steps": "3"}, wantSteps: 1, wantToCommit: "", wantErr: nil},
-		{
-			name: "commit", args: map[string]any{"toCommit": "abc1234"},
-			wantSteps: 1, wantToCommit: "abc1234", wantErr: nil,
-		},
+		{name: "defaults", args: map[string]any{}, want: one(1, "", ""), wantErr: nil},
+		{name: "steps", args: map[string]any{"steps": float64(3)}, want: one(3, "", ""), wantErr: nil},
+		{name: "zero steps", args: map[string]any{"steps": float64(0)}, want: one(1, "", ""), wantErr: nil},
+		{name: "negative steps", args: map[string]any{"steps": float64(-2)}, want: one(1, "", ""), wantErr: nil},
+		{name: "non-number steps", args: map[string]any{"steps": "3"}, want: one(1, "", ""), wantErr: nil},
+		{name: "commit", args: map[string]any{"toCommit": "abc1234"}, want: one(1, "abc1234", ""), wantErr: nil},
 		{
 			name: "commit with steps", args: map[string]any{"toCommit": "abc1234", "steps": float64(2)},
-			wantSteps: 0, wantToCommit: "", wantErr: errRollbackSelectorsExclusive,
+			want: one(0, "", ""), wantErr: errRollbackSelectorsExclusive,
+		},
+		{
+			name: "exact release", args: map[string]any{"toRelease": "1764700000-abc1234"},
+			want: one(1, "", "1764700000-abc1234"), wantErr: nil,
+		},
+		{
+			name: "exact release with commit", args: map[string]any{"toRelease": "1764700000-abc1234", "toCommit": "abc"},
+			want: one(0, "", ""), wantErr: errRollbackReleaseCombos,
+		},
+		{
+			name: "exact release with steps", args: map[string]any{"toRelease": "1764700000-abc1234", "steps": float64(2)},
+			want: one(0, "", ""), wantErr: errRollbackReleaseCombos,
+		},
+		{
+			name: "exact release that is a path", args: map[string]any{"toRelease": "../../etc"},
+			want: one(0, "", ""), wantErr: errInvalidReleaseID,
 		},
 	}
 
@@ -1206,10 +1223,9 @@ func TestRollbackSelectors(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			steps, toCommit, err := rollbackSelectors(test.args)
-			if !errors.Is(err, test.wantErr) || steps != test.wantSteps || toCommit != test.wantToCommit {
-				t.Errorf("rollbackSelectors() = (%d, %q, %v), want (%d, %q, %v)",
-					steps, toCommit, err, test.wantSteps, test.wantToCommit, test.wantErr)
+			got, err := rollbackSelectors(test.args)
+			if !errors.Is(err, test.wantErr) || got != test.want {
+				t.Errorf("rollbackSelectors() = (%+v, %v), want (%+v, %v)", got, err, test.want, test.wantErr)
 			}
 		})
 	}
@@ -1218,7 +1234,9 @@ func TestRollbackSelectors(t *testing.T) {
 func TestPickRollbackRelease(t *testing.T) {
 	t.Parallel()
 
-	_, err := pickRollbackRelease(filepath.Join(t.TempDir(), "missing"), 1, "")
+	steps := func(n int) rollbackSelector { return rollbackSelector{steps: n, toCommit: "", toRelease: ""} }
+
+	_, err := pickRollbackRelease(filepath.Join(t.TempDir(), "missing"), "", steps(1))
 	if err == nil || !strings.HasPrefix(err.Error(), "failed to read releases: ") {
 		t.Errorf("missing dir err = %v", err)
 	}
@@ -1226,8 +1244,8 @@ func TestPickRollbackRelease(t *testing.T) {
 	single := t.TempDir()
 	writeCommandHandlerDir(t, filepath.Join(single, "100-aaaaaaa"))
 
-	_, err = pickRollbackRelease(single, 1, "")
-	if !errors.Is(err, errNotEnoughReleases) || err.Error() != "not enough releases to rollback" {
+	_, err = pickRollbackRelease(single, "", steps(1))
+	if !errors.Is(err, errNotEnoughReleases) {
 		t.Errorf("single release err = %v", err)
 	}
 
@@ -1238,14 +1256,88 @@ func TestPickRollbackRelease(t *testing.T) {
 
 	writeCommandHandlerFile(t, filepath.Join(releases, "999-notadir"), "x")
 
-	got, err := pickRollbackRelease(releases, 1, "")
+	got, err := pickRollbackRelease(releases, "", steps(1))
 	if err != nil || got != "200-bbbbbbb" {
-		t.Errorf("one step = (%q, %v)", got, err)
+		t.Errorf("one step, no live link = (%q, %v)", got, err)
 	}
 
-	got, err = pickRollbackRelease(releases, 0, "AAAA")
+	got, err = pickRollbackRelease(releases, "", rollbackSelector{steps: 0, toCommit: "AAAA", toRelease: ""})
 	if err != nil || got != "100-aaaaaaa" {
 		t.Errorf("by commit = (%q, %v)", got, err)
+	}
+}
+
+// TestPickRollbackReleaseFollowsTheLiveRelease is the "second rollback is a
+// no-op" bug: after 300 -> 200, the newest directory (300) is not live, so
+// "one more step back" must go to 100, not re-activate 200. Releases staged by
+// a fleet deploy that never switched are newer than the live one and never
+// picked.
+func TestPickRollbackReleaseFollowsTheLiveRelease(t *testing.T) {
+	t.Parallel()
+
+	releases := t.TempDir()
+	for _, id := range []string{"100-aaaaaaa", "200-bbbbbbb", "300-ccccccc", "400-ddddddd"} {
+		writeCommandHandlerDir(t, filepath.Join(releases, id))
+	}
+
+	tests := []struct {
+		name     string
+		active   string
+		selector rollbackSelector
+		want     string
+		wantErr  error
+	}{
+		{
+			name: "one step from the newest live", active: "400-ddddddd",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: ""}, want: "300-ccccccc", wantErr: nil,
+		},
+		{
+			name: "second rollback goes further back", active: "300-ccccccc",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: ""}, want: "200-bbbbbbb", wantErr: nil,
+		},
+		{
+			name: "staged newer releases are skipped", active: "200-bbbbbbb",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: ""}, want: "100-aaaaaaa", wantErr: nil,
+		},
+		{
+			name: "no older release", active: "100-aaaaaaa",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: ""}, want: "", wantErr: errNotEnoughReleases,
+		},
+		{
+			name: "commit of a newer staged release is not history", active: "200-bbbbbbb",
+			selector: rollbackSelector{steps: 1, toCommit: "ddd", toRelease: ""}, want: "", wantErr: errRollbackCommitNotFound,
+		},
+		{
+			name: "exact release, older", active: "400-ddddddd",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: "200-bbbbbbb"}, want: "200-bbbbbbb", wantErr: nil,
+		},
+		{
+			name: "exact release may be newer (undo an overshoot)", active: "200-bbbbbbb",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: "400-ddddddd"}, want: "400-ddddddd", wantErr: nil,
+		},
+		{
+			name: "exact release already live", active: "400-ddddddd",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: "400-ddddddd"}, want: "", wantErr: errReleaseAlreadyActive,
+		},
+		{
+			name: "exact release pruned", active: "400-ddddddd",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: "050-zzzzzzz"}, want: "", wantErr: errReleaseNotFound,
+		},
+		{
+			name: "live release missing from disk", active: "999-xxxxxxx",
+			selector: rollbackSelector{steps: 1, toCommit: "", toRelease: ""}, want: "", wantErr: errLiveReleaseNotListed,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := pickRollbackRelease(releases, test.active, test.selector)
+			if !errors.Is(err, test.wantErr) || got != test.want {
+				t.Errorf("pickRollbackRelease() = (%q, %v), want (%q, %v)", got, err, test.want, test.wantErr)
+			}
+		})
 	}
 }
 
@@ -1775,8 +1867,8 @@ func TestHandleDestroyCleansUpWithoutServices(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 
 	writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "{}")
-	writeCommandHandlerFile(t, filepath.Join(handler.paths.uploads, commandHandlerTestApp+"-1.tar.gz"), "x")
-	writeCommandHandlerFile(t, filepath.Join(handler.paths.uploads, "other-1.tar.gz"), "x")
+	writeCommandHandlerFile(t, filepath.Join(handler.paths.uploads, "nextdeploy_"+commandHandlerTestApp+"_1700000000.tar.gz"), "x")
+	writeCommandHandlerFile(t, filepath.Join(handler.paths.uploads, "nextdeploy_other_1700000000.tar.gz"), "x")
 	writeCommandHandlerFile(t, filepath.Join(handler.paths.containerLogs, commandHandlerTestApp+".log"), "x")
 	handler.stateManager.SetPort(commandHandlerTestApp, 4000)
 
@@ -1792,11 +1884,11 @@ func TestHandleDestroyCleansUpWithoutServices(t *testing.T) {
 		t.Error("app directory survived destroy")
 	}
 
-	if commandHandlerPathExists(filepath.Join(handler.paths.uploads, commandHandlerTestApp+"-1.tar.gz")) {
+	if commandHandlerPathExists(filepath.Join(handler.paths.uploads, "nextdeploy_"+commandHandlerTestApp+"_1700000000.tar.gz")) {
 		t.Error("app upload survived destroy")
 	}
 
-	if !commandHandlerPathExists(filepath.Join(handler.paths.uploads, "other-1.tar.gz")) {
+	if !commandHandlerPathExists(filepath.Join(handler.paths.uploads, "nextdeploy_other_1700000000.tar.gz")) {
 		t.Error("another app's upload was removed")
 	}
 
@@ -1876,7 +1968,7 @@ func TestPruneAppHistory(t *testing.T) {
 		writeCommandHandlerFile(t, filepath.Join(handler.paths.apps, commandHandlerTestApp, "shared_static", releaseID+".js"), "x")
 	}
 
-	handler.pruneAppHistory(commandHandlerTestApp)
+	handler.pruneAppHistory(commandHandlerTestApp, "")
 
 	entries, err := os.ReadDir(filepath.Join(handler.paths.apps, commandHandlerTestApp, "releases"))
 	if err != nil {
@@ -1899,7 +1991,7 @@ func TestPruneAppHistoryLogsStaticFailure(t *testing.T) {
 
 	// A retained release without metadata makes static cleanup refuse to run.
 	writeCommandHandlerRelease(t, handler, "100-sha", "")
-	handler.pruneAppHistory(commandHandlerTestApp)
+	handler.pruneAppHistory(commandHandlerTestApp, "")
 
 	if !strings.Contains(captured.String(), "failed to prune shared static assets") {
 		t.Errorf("static prune failure was not logged: %q", captured.String())

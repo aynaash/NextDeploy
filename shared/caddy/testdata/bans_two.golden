@@ -1,0 +1,9 @@
+# Managed by nextdeployd caddy-ban (fail2ban). Do not edit: it is rewritten on every ban.
+(nextdeploy_bans) {
+	@nextdeploy_banned client_ip 203.0.113.9 2001:db8::7
+	invoke @nextdeploy_banned nextdeploy_banned
+}
+
+&(nextdeploy_banned) {
+	respond "Forbidden" 403
+}

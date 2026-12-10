@@ -90,6 +90,7 @@ Deploying to your own servers without containers.
 - [ ] **Multi-Server VPS Clustering**:
   - [ ] Deploy across multiple heterogeneous VPS nodes (e.g. 3 Hetzner nodes) with rolling cutovers.
   - [ ] Centralized health arbitration and traffic draining.
+  - [x] One shared Next.js cache (Redis) and readiness checks before `ship --all` (cache, Server Actions key, TLS).
 - [ ] **Mesh Networking via WireGuard**:
   - [ ] Optional WireGuard tunnel between local developer machine / CI/CD and VPS daemon, eliminating the need for public SSH ports.
 - [ ] **Daemon Observability & Metrics**:

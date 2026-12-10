@@ -266,10 +266,29 @@ If your domain uses Cloudflare DNS in front of AWS CloudFront, set the ACM valid
    sudo ufw allow 80/tcp
    sudo ufw allow 443/tcp
    ```
+   With `app.behind_cloudflare: true`, don't open them to everyone: prepare allows them from Cloudflare's ranges only, and that is enough as long as every hostname of the app is proxied (orange cloud). A grey-cloud hostname pointing at the server is blocked, and so is its certificate request.
 3. Read the Caddy logs:
    ```bash
    journalctl -u caddy -n 100 --no-pager
    ```
+
+### `systemctl reload caddy` fails: `open /etc/caddy/Caddyfile: permission denied`
+Caddy's systemd unit runs both `caddy run` and `caddy reload` as the `caddy` user. Older daemons could create `/etc/caddy/Caddyfile` readable by root only. Deploys still worked, because the daemon falls back to reloading as root, but Caddy could not start again after a reboot. The daemon now writes the file `0644` and repairs a root-only one whenever it starts, ships or applies a ban. To fix it by hand:
+```bash
+sudo chmod 0644 /etc/caddy/Caddyfile && sudo systemctl restart caddy
+```
+
+### `nextdeploy prepare` says `... timed out after 5m0s and was stopped`
+Prepare stops any command that runs past its limit, and names it in the error: 5 minutes for `apt-get update`, 30 for a package install, 10 for anything else. Every `apt-get` it runs retries a download 3 times and gives up on a connection that sends nothing for 30 seconds (`dnf` and `yum` the same), so a timeout almost always means the package mirror or the server's network was slow or down for minutes. A mirror that trickles data stays under that 30-second rule, which is why the limits exist. When `apt-get update` times out, prepare warns and carries on with the index the server already has. Any other timeout fails the run. Run `nextdeploy prepare` again: steps that already finished are skipped. If it keeps happening, run the named command on the server to see where it stalls:
+```bash
+sudo apt-get update
+```
+
+### Static files return `403` on a freshly prepared server
+Caddy serves `/_next/static` from `/opt/nextdeploy`, which only the `nextdeploy` group can read, and prepare adds the `caddy` user to that group. A running process keeps the groups it started with, so older versions left a Caddy started before that step unable to read the files until it restarted. Prepare now restarts Caddy when it adds the group. On a server prepared before that, restart it once:
+```bash
+sudo systemctl restart caddy
+```
 
 ### Node.js memory exhaustion (`SIGKILL` / Exit code 137)
 On a small VPS (1GB RAM), a Next.js build or a traffic spike can set off the Linux out-of-memory (OOM) killer.

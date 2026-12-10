@@ -46,7 +46,7 @@ When `nextdeploy ship` sends a new release archive, the daemon:
 ### 3. Runs the two health checks
 Before any traffic moves:
 - **Stage 1, TCP:** polls the assigned port until the Node.js server has bound it and accepts connections.
-- **Stage 2, HTTP:** sends `GET` requests to `http://127.0.0.1:3002/api/health` and waits for HTTP 200 OK within the configured timeout.
+- **Stage 2, HTTP:** sends `GET` requests to `http://127.0.0.1:3002/` (or `deployment.health_path`) until one answers below 500, for up to 5 minutes.
 
 ### 4. Cuts over
 - Swaps `/opt/nextdeploy/apps/<app>/current` to the new release with an atomic POSIX `rename()`.

@@ -49,18 +49,23 @@ The loader rejects unknown keys. See https://nextdeploy.org/docs/config/referenc
 | `nextdeploy inspect` | | Routes, Server Actions and integrations of the built app |
 | `nextdeploy plan` | `--json`, `--detailed-exitcode`, `--only dataplane,edge`, `-e <env>` | Dry run of Cloudflare resource changes. Exit 2 on drift |
 | `nextdeploy apply` | `--yes`, `-e <env>` | Creates or updates the declared Cloudflare resources |
-| `nextdeploy ship` (alias `deploy`) | `--verify`, `--json`, `-e <env>`, `-f/--force`, `--canary <1-99>`, `--no-provision`, `-v` | Builds and deploys. `--json` prints one result object: `status`, `stage` on failure, `live_url`, and `diagnostics` (file, line, kind, hint) for build failures |
+| `nextdeploy ship` (alias `deploy`) | `--verify`, `--json`, `-e <env>`, `--server <name>`, `--all`, `--allow-partial`, `-f/--force`, `--canary <1-99>`, `--no-provision`, `-v` | Builds and deploys. `--json` prints one result object: `status`, `stage` on failure, `live_url`, and `diagnostics` (file, line, kind, hint) for build failures |
 | `nextdeploy promote` | `-e <env>` | Moves a canary to 100% |
-| `nextdeploy status` | `--json`, `-e <env>` | Asks the provider what's running and probes the live URL. `--json` has `healthy` and exits 1 if unhealthy |
-| `nextdeploy logs` | `--errors`, `--since 15m`, `--json`, `--route /path`, `--environment <env>` | Error triage. `-e` here means `--errors` |
-| `nextdeploy security check` | `--json`, `--accept`, `--verbose` | VPS: signs of compromise and open doors. Exit 2 high, 3 critical |
-| `nextdeploy logs traffic` | `--since 24h`, `--json`, `--follow`, `--top <n>`, `--host <a,b>` | VPS: humans vs verified/fake bots vs scanners, by country and serving layer (Caddy, Go sidecar, Node) |
-| `nextdeploy rollback` | `--steps <1-5>`, `--to <sha>`, `-e <env>` | Points traffic at an earlier release. No rebuild |
-| `nextdeploy secrets` | `set KEY=VAL`, `get`, `list`, `unset`, `load <file>`, `sync`, `prune [--apply]`, `-e <env>` | App secrets |
+| `nextdeploy status` | `--json`, `-e <env>`, `--server <name>`, `--all` | Asks the provider what's running and probes the live URL. `--json` has `healthy` and exits 1 if unhealthy |
+| `nextdeploy logs` | `--errors`, `--since 15m`, `--json`, `--route /path`, `--environment <env>`, `--server <name>` | Error triage. `-e` here means `--errors` |
+| `nextdeploy security check` | `--json`, `--accept`, `--verbose`, `--server <name>` | VPS: signs of compromise and open doors, and each app's WAF mode (`waf`). Exit 2 high, 3 critical |
+| `nextdeploy logs traffic` | `--since 24h`, `--json`, `--follow`, `--top <n>`, `--host <a,b>`, `--server <name>` | VPS: humans vs verified/fake bots vs scanners, by country and serving layer (Caddy, Go sidecar, Node) |
+| `nextdeploy rollback` | `--steps <1-5>`, `--to <sha>`, `--release <id>`, `-e <env>`, `--server <name>`, `--all` | Points traffic at an earlier release. No rebuild |
+| `nextdeploy secrets` | `set KEY=VAL`, `get`, `list`, `unset`, `load <file>`, `sync`, `prune [--apply]`, `-e <env>`, `--server <name>`, `--all` | App secrets. Exits 1 if any key fails, on every target. Refuses a malformed `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` or `NEXTDEPLOY_REDIS_URL` before writing |
+| `nextdeploy cache init` | `--json` | VPS: sets `deployment.shared_cache: redis` (one Redis cache for every server) and prints the next steps |
+| `nextdeploy ingress apply` | `--dry-run`, `--rotate-cert`, `--json` | VPS, `ingress.type: cloudflare_lb`: creates or updates the Cloudflare load balancer, pool and health monitor for every server |
+| `nextdeploy ingress status` | `--json` | VPS: the load balancer and which servers are in rotation |
+| `nextdeploy drain <server>` / `undrain <server>` | | VPS: takes one server out of the Cloudflare load balancer, or puts it back |
+| `nextdeploy secrets` | `set KEY=VAL`, `get`, `list`, `unset`, `load <file>`, `sync`, `prune [--apply]`, `-e <env>`, `--server <name>` | App secrets |
 | `nextdeploy creds` | `list`, `set <provider>`, `clear <provider>` | Cloud credentials. `set` is interactive |
 | `nextdeploy dev` | `-p <port>`, `-e <env>` | `next dev` with Cloudflare bindings available locally |
 | `nextdeploy generate-ci` | `--provider github-actions\|gitlab-ci`, `--preview` | Writes a CI workflow |
-| `nextdeploy destroy` | `--yes`, `-e <env>` | Deletes infrastructure. Only when the user asks |
+| `nextdeploy destroy` | `--yes`, `-e <env>`, `--server <name>` | Deletes infrastructure. Only when the user asks |
 | `nextdeploy trace checkpoint` | `-m "<objective>"`, `--unfinished`, `--agent`, `--model` | Saves an agent checkpoint |
 | `nextdeploy trace status` | | Current trace state |
 | `nextdeploy takeover` | `-o` | Takeover brief. `-o` opens the touched files |
@@ -71,9 +76,13 @@ The loader rejects unknown keys. See https://nextdeploy.org/docs/config/referenc
 
 Preview environments (`-e pr-42`) create a separate Worker, R2 bucket and resources named `<app>-pr-42`. They're Cloudflare only.
 
+VPS commands act on one server. If `nextdeploy.yml` lists more than one under `servers`, pass `--server <name>` (its `name` or `host`), or the command refuses before it builds or connects and lists the servers. Ask the user which server; don't pick one. Only that server is changed; `ship --server` on a multi-server config also reads the other servers' secret names and checksums and reports the readiness checks below as warnings. `--all` acts on every server instead (`ship`, `status`, `rollback`, `secrets`, `upgrade-daemon`, `prepare`). `ship --all` stages one release on every server, then switches them in health-gated batches (`deployment.batch_size`, default 1), and rolls switched servers back if one fails (`deployment.on_failure: rollback_fleet`, or `halt`). If a server is unreachable it refuses before the build (`stage: "connect"`). `--allow-partial` skips it and reports it in `fleet.nodes`. Only use that flag when the user approves. `ship --all --json` adds `fleet` with one `{server, state, previous_release, error}` per server. Before it changes anything, `ship --all` checks the app can run on several servers and lists findings in `readiness` (`{level, code, message, fix}`). Any `error` stops it with `stage: "config"`: `CACHE_NOT_SHARED` (the app revalidates and nothing shares the cache: tell the user, suggest `nextdeploy cache init` plus a Redis they run; don't set `shared_cache: none` yourself), `REDIS_URL_MISSING`/`REDIS_URL_DIFFERS`, `ACTIONS_KEY_PARTIAL`/`ACTIONS_KEY_DIFFERS`, `CACHE_NEEDS_STANDALONE`, `TLS_NEEDS_DNS01` (fix: `ssl_config.dns_provider: cloudflare`, `nextdeploy prepare --all`, and ask the user for a Cloudflare token for `nextdeploy secrets set --all NEXTDEPLOY_DNS_API_TOKEN=...`), `DNS_TOKEN_MISSING`. A host key that doesn't match `known_hosts` is `stage: "config"` too, never skipped by `--allow-partial`: don't remove the known_hosts entry yourself; tell the user and let them verify the server's fingerprint. A server whose SSH key file is missing or unreadable is also `stage: "config"`, and `--allow-partial` doesn't skip it. `deployment.health_path` (default `/`) is the path the daemon checks before switching traffic. Every VPS `ship` pins `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` before the build (from the environment, else the servers' secret, else it generates and stores one), so action IDs stay stable across deploys. `--json` reports `actions_key` (`env`, `server`, `generated`, `none`; `none` when the shipped build wasn't made with the key). Two different keys on the servers refuse with `stage: "config"`; ask the user which to keep.
+
+Several servers behind one hostname use the `ingress:` block. `type: cloudflare_lb` (needs `app.behind_cloudflare: true`): run `nextdeploy ingress apply` once and after adding or removing a server; `ship --all` then drains each server around its switch (a server drained by hand stays drained, `manually_drained: true`), and `deployment.batch_size` must be smaller than the number of reachable servers in rotation. Credentials: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`; the zone is found from `app.domain` unless `CLOUDFLARE_ZONE_ID` or `ingress.zone_id` names it. `type: external` with `trusted_proxies` (IPs/CIDRs) for a provider load balancer: re-run `prepare` after changing them. Ask before `drain` on production. See https://nextdeploy.org/docs/vps/load-balancer.
+
 ## MCP tools
 
-`nextdeploy mcp` exposes 8 tools. The deploy tools run the CLI commands above as a child process and return JSON.
+`nextdeploy mcp` exposes 14 tools. The deploy tools run the CLI commands above as a child process and return JSON.
 
 - `nextdeploy_inspect`: build metadata (routes, Server Actions, integrations).
 - `nextdeploy_plan`: `plan --json`. Returns `{drift, plan}`.
@@ -85,6 +94,11 @@ Preview environments (`-e pr-42`) create a separate Worker, R2 bucket and resour
 - `nextdeploy_rollback`: `rollback`. Production needs `confirm_production: true`.
 - `nextdeploy_trace`: saves a checkpoint (`objective`, `unfinished_work`).
 - `nextdeploy_takeover`: returns the takeover brief.
+- `nextdeploy_ingress_status`: `ingress status --json` (`ingress.type: cloudflare_lb`). Monitor, pool (drained servers have `enabled: false`), load balancer.
+- `nextdeploy_ingress_apply`: `ingress apply --json`. `dry_run` is required; `dry_run: false` needs `confirm: true`.
+- `nextdeploy_drain` / `nextdeploy_undrain`: take one `server` out of the load balancer or put it back. Need `confirm_production: true`.
+
+The VPS tools (ship, status, logs, traffic, security_check, rollback) take an optional `server`, required when `nextdeploy.yml` lists more than one server.
 
 Secrets, apply, destroy and promote are CLI only.
 
@@ -99,6 +113,9 @@ https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy has a skill
 - `The server's nextdeployd predates traffic`: run `nextdeploy upgrade-daemon`, then `sudo nextdeployd geoip update` on the server.
 - `logs traffic --follow` can leave `nextdeployd traffic --follow` running on the server after Ctrl-C.
 - The v1.3.0 Caddy `trusted_proxies` block trusts `X-Forwarded-For` from Cloudflare IPs, which a Cloudflare Worker can fake. Don't re-ship just to apply it. Fix: https://nextdeploy.org/docs/operations/monitoring
+- With `app.behind_cloudflare: true`, `nextdeploy prepare` from before 80/443 were limited to Cloudflare left them open to everyone, and fail2ban banned in the firewall, which never matches behind Cloudflare. Fix: upgrade, then re-run `nextdeploy prepare`. `nextdeploy security check` flags it. https://nextdeploy.org/docs/vps/caddy
+- VPS sites shipped by older versions ran the Coraza WAF with no rules (the OWASP CRS was never included), so it inspected nothing. Upgrading and re-shipping loads the rules in detection-only mode (`app.waf.mode: detect`, the default for now): attacks are logged to `/var/log/caddy/audit.log` but still served, and `ship` prints a note saying so. Set `app.waf.mode: block` and re-ship to answer them with 403; `off` removes the WAF. `nextdeploy security check` reports detect as medium and off (or no rules) as high, and `--json` lists each app's mode under `waf`. https://nextdeploy.org/docs/vps/caddy#the-waf
+- `systemctl reload caddy` fails with `open /etc/caddy/Caddyfile: permission denied`, and Caddy does not start after a reboot: an older daemon created the file root-only. Fix: upgrade (the daemon repairs it on start) or `sudo chmod 0644 /etc/caddy/Caddyfile`. https://nextdeploy.org/docs/reference/troubleshooting
 - Details: https://nextdeploy.org/docs/reference/troubleshooting
 
 ## Docs

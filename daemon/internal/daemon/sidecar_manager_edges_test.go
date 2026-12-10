@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,23 +29,15 @@ func TestSidecarManagerUpsertCannotStart(t *testing.T) {
 			wantErr: "create release sidecar state directory",
 		},
 		{
-			name: "persisted port is taken",
+			// A taken persisted port is not a failure: the sidecar moves to a
+			// fresh port (TestSidecarManagerMovesOffTakenPersistedPort).
+			name: "persisted port file is corrupt",
 			setup: func(t *testing.T, release string) {
 				t.Helper()
-
-				listener, port := listen(t)
-				t.Cleanup(func() {
-					closeErr := listener.Close()
-					if closeErr != nil {
-						t.Error(closeErr)
-					}
-				})
-
 				mustMkdirSidecarFixture(t, filepath.Join(release, nextdeployDir))
-				mustWriteSidecarFixture(t, filepath.Join(release, nextdeployDir, sidecarPortFile),
-					[]byte(strconv.Itoa(port)+"\n"))
+				mustWriteSidecarFixture(t, filepath.Join(release, nextdeployDir, sidecarPortFile), []byte("garbage\n"))
 			},
-			wantErr: "bind sidecar listener",
+			wantErr: "invalid sidecar port",
 		},
 	}
 

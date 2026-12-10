@@ -35,11 +35,25 @@ const (
 	secretsVPSSyncTimeout = 60 * time.Second
 )
 
-// newSecretsCmd returns a fresh `secrets` command tree. --environment is a
-// persistent flag on the parent; every subcommand reads it through the same
-// pointer once flags are parsed.
+// secretsScope holds the persistent flags of the `secrets` tree: which
+// environment and, on a VPS, which server the subcommands act on.
+type secretsScope struct {
+	environment string
+	server      string
+	// all is --all: apply to every server, then compare their checksums.
+	all bool
+}
+
+// deps returns the remote backends, connecting SSH to the --server choice.
+func (s *secretsScope) deps() remoteCommandDeps {
+	return defaultRemoteCommandDeps().withServer(s.server).withAllServers(s.all)
+}
+
+// newSecretsCmd returns a fresh `secrets` command tree. --environment and
+// --server are persistent flags on the parent; every subcommand reads them
+// through the same pointer once flags are parsed.
 func newSecretsCmd() *cobra.Command {
-	var environment string
+	scope := &secretsScope{environment: "", server: "", all: false}
 
 	cmd := &cobra.Command{
 		Use:   secretsCmdName,
@@ -48,17 +62,20 @@ func newSecretsCmd() *cobra.Command {
 			"Secrets are securely synced to the daemon.",
 	}
 
-	cmd.PersistentFlags().StringVarP(&environment, "environment", "e", "",
+	cmd.PersistentFlags().StringVarP(&scope.environment, "environment", "e", "",
 		"Target a named environment (e.g. staging, pr-42)")
+	addPersistentServerFlag(cmd, &scope.server)
+	cmd.PersistentFlags().BoolVar(&scope.all, "all", false,
+		"VPS: act on every server in nextdeploy.yml, then check they all hold the same secrets")
 
 	cmd.AddCommand(
-		newSecretsSetCmd(&environment),
-		newSecretsGetCmd(&environment),
-		newSecretsListCmd(&environment),
-		newSecretsUnsetCmd(&environment),
-		newSecretsLoadCmd(&environment),
-		newSecretsSyncCmd(&environment),
-		newSecretsPruneCmd(&environment),
+		newSecretsSetCmd(scope),
+		newSecretsGetCmd(scope),
+		newSecretsListCmd(scope),
+		newSecretsUnsetCmd(scope),
+		newSecretsLoadCmd(scope),
+		newSecretsSyncCmd(scope),
+		newSecretsPruneCmd(scope),
 	)
 
 	registerExplain(cmd, secretsExplanation())
@@ -67,49 +84,49 @@ func newSecretsCmd() *cobra.Command {
 }
 
 // secretsActionRunE runs one of the set/get/list/unset actions with the
-// --environment value parsed for this invocation.
-func secretsActionRunE(action string, environment *string) func(*cobra.Command, []string) error {
+// --environment and --server values parsed for this invocation.
+func secretsActionRunE(action string, scope *secretsScope) func(*cobra.Command, []string) error {
 	return func(_ *cobra.Command, args []string) error {
-		return runSecretAction(action, args, *environment, defaultRemoteCommandDeps())
+		return runSecretAction(action, args, scope.environment, scope.deps())
 	}
 }
 
-func newSecretsSetCmd(environment *string) *cobra.Command {
+func newSecretsSetCmd(scope *secretsScope) *cobra.Command {
 	return &cobra.Command{
 		Use:   "set KEY=VALUE...",
 		Short: "Set one or more secrets",
 		Args:  cobra.MinimumNArgs(1),
-		RunE:  secretsActionRunE(secretsActionSet, environment),
+		RunE:  secretsActionRunE(secretsActionSet, scope),
 	}
 }
 
-func newSecretsGetCmd(environment *string) *cobra.Command {
+func newSecretsGetCmd(scope *secretsScope) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get KEY",
 		Short: "Get a secret value",
 		Args:  cobra.ExactArgs(1),
-		RunE:  secretsActionRunE(secretsActionGet, environment),
+		RunE:  secretsActionRunE(secretsActionGet, scope),
 	}
 }
 
-func newSecretsListCmd(environment *string) *cobra.Command {
+func newSecretsListCmd(scope *secretsScope) *cobra.Command {
 	return &cobra.Command{
 		Use:   secretsActionList,
 		Short: "List all secret names",
-		RunE:  secretsActionRunE(secretsActionList, environment),
+		RunE:  secretsActionRunE(secretsActionList, scope),
 	}
 }
 
-func newSecretsUnsetCmd(environment *string) *cobra.Command {
+func newSecretsUnsetCmd(scope *secretsScope) *cobra.Command {
 	return &cobra.Command{
 		Use:   "unset KEY...",
 		Short: "Remove one or more secrets",
 		Args:  cobra.MinimumNArgs(1),
-		RunE:  secretsActionRunE(secretsActionUnset, environment),
+		RunE:  secretsActionRunE(secretsActionUnset, scope),
 	}
 }
 
-func newSecretsLoadCmd(environment *string) *cobra.Command {
+func newSecretsLoadCmd(scope *secretsScope) *cobra.Command {
 	return &cobra.Command{
 		Use:   "load [FILENAME]",
 		Short: "Load secrets from a .env file",
@@ -122,19 +139,19 @@ func newSecretsLoadCmd(environment *string) *cobra.Command {
 				filename = args[0]
 			}
 
-			return runSecretsLoad(filename, *environment, defaultRemoteCommandDeps())
+			return runSecretsLoad(filename, scope.environment, scope.deps())
 		},
 	}
 }
 
-func newSecretsSyncCmd(environment *string) *cobra.Command {
+func newSecretsSyncCmd(scope *secretsScope) *cobra.Command {
 	return &cobra.Command{
 		Use:   "sync",
 		Short: "Sync secrets from local sources (including Doppler) to remote",
 		Long: `Reads secrets from local allowlisted sources (Doppler if active via doppler run,
 .env, and secrets.files[]) and updates the remote target (Cloudflare Worker secrets or AWS Secrets Manager).`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runSecretsSync(*environment, defaultRemoteCommandDeps())
+			return runSecretsSync(scope.environment, scope.deps())
 		},
 	}
 }
@@ -145,7 +162,7 @@ type secretsPruneOptions struct {
 	environment string
 }
 
-func newSecretsPruneCmd(environment *string) *cobra.Command {
+func newSecretsPruneCmd(scope *secretsScope) *cobra.Command {
 	var apply bool
 
 	cmd := &cobra.Command{
@@ -160,7 +177,7 @@ KITTY_PID, WAYLAND_DISPLAY, GNOME_DESKTOP_SESSION_ID) to a Cloudflare
 Worker. Prints the diff and exits without changes by default — pass
 --apply to actually delete.`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runSecretsPrune(secretsPruneOptions{apply: apply, environment: *environment}, defaultRemoteCommandDeps())
+			return runSecretsPrune(secretsPruneOptions{apply: apply, environment: scope.environment}, scope.deps())
 		},
 	}
 
@@ -288,8 +305,8 @@ func runSecretsPrune(opts secretsPruneOptions, deps remoteCommandDeps) error {
 	}
 
 	target := strings.ToLower(cfg.ResolveTargetType(""))
-	if target != targetServerless {
-		log.Error("`secrets prune` is only supported for serverless targets (got: %s)", target)
+	if target != targetServerless || deps.allServers {
+		log.Error("`secrets prune` is only supported for serverless targets, without --all (got: %s)", target)
 
 		return exitWith(1)
 	}
@@ -411,6 +428,17 @@ func diffPruneCandidates(remote, local map[string]string) []string {
 func runSecretAction(action string, args []string, environment string, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
+	// Checked here, before the target switch, so one server, --all and
+	// serverless all refuse a value that would break every server.
+	if action == secretsActionSet {
+		err := checkSecretValues(secretArgValues(args))
+		if err != nil {
+			log.Error("%v; nothing was set", err)
+
+			return exitWith(1)
+		}
+	}
+
 	cfg, err := secretsLoadConfig(environment, log)
 	if err != nil {
 		return err
@@ -427,8 +455,18 @@ func runSecretAction(action string, args []string, environment string, deps remo
 
 	switch target {
 	case targetServerless:
+		if deps.allServers {
+			log.Error("%v", errFleetNeedsVPS)
+
+			return exitWith(1)
+		}
+
 		return runServerlessSecretAction(action, args, cfg, log, deps)
 	case targetVPS:
+		if deps.allServers {
+			return runFleetSecretAction(action, args, cfg, log, deps)
+		}
+
 		log.Info("Using Server Secrets (VPS NextDeploy Daemon)")
 
 		return runVPSSecretAction(action, args, appName, log, deps)
@@ -451,27 +489,41 @@ func runServerlessSecretAction(
 		return err
 	}
 
-	switch action {
-	case secretsActionSet:
-		store.set(ctx, args, log)
-	case secretsActionGet:
-		store.get(ctx, args[0], log)
-	case secretsActionList:
-		store.list(ctx, log)
-	case secretsActionUnset:
-		store.unset(ctx, args, log)
-	default:
-		// Only the four actions above are wired to subcommands.
+	if !store.run(ctx, action, args, log) {
+		return exitWith(1)
 	}
 
 	return nil
 }
 
-func (s secretsServerlessStore) set(ctx context.Context, args []string, log *shared.Logger) {
+// run performs action against the cloud store. It reports whether every
+// call succeeded (failures are already logged), so a failed set, get, list
+// or unset exits non-zero like it does on a VPS.
+func (s secretsServerlessStore) run(ctx context.Context, action string, args []string, log *shared.Logger) bool {
+	switch action {
+	case secretsActionSet:
+		return s.set(ctx, args, log)
+	case secretsActionGet:
+		return s.get(ctx, args[0], log)
+	case secretsActionList:
+		return s.list(ctx, log)
+	case secretsActionUnset:
+		return s.unset(ctx, args, log)
+	default:
+		// Only the four actions above are wired to subcommands.
+		return true
+	}
+}
+
+func (s secretsServerlessStore) set(ctx context.Context, args []string, log *shared.Logger) bool {
+	allSet := true
+
 	for _, arg := range args {
 		key, value, ok := strings.Cut(arg, "=")
 		if !ok {
-			log.Warn("Invalid format for '%s', expected KEY=VALUE", arg)
+			log.Error("Invalid format for '%s', expected KEY=VALUE", arg)
+
+			allSet = false
 
 			continue
 		}
@@ -479,39 +531,45 @@ func (s secretsServerlessStore) set(ctx context.Context, args []string, log *sha
 		err := s.provider.SetSecret(ctx, s.appName, key, value)
 		if err != nil {
 			log.Error("Failed to set secret %s: %v", key, err)
+
+			allSet = false
 		} else {
 			log.Success("Secret %s set in %s", key, s.storeName)
 		}
 	}
+
+	return allSet
 }
 
-func (s secretsServerlessStore) get(ctx context.Context, key string, log *shared.Logger) {
+func (s secretsServerlessStore) get(ctx context.Context, key string, log *shared.Logger) bool {
 	secrets, err := s.provider.GetSecrets(ctx, s.appName)
 	if err != nil {
 		log.Error("Failed to get secrets: %v", err)
 
-		return
+		return false
 	}
 
 	val, ok := secrets[key]
 	if !ok {
-		log.Warn("Secret %s not found", key)
+		log.Error("Secret %s not found", key)
 
-		return
+		return false
 	}
 
 	// Intentional plaintext sink: 'secrets get' is the canonical
 	// way to retrieve a value. Do NOT route through sensitive.Printf
 	// — that would scrub registered values and break the command.
 	fmt.Printf("%s=%s\n", key, val)
+
+	return true
 }
 
-func (s secretsServerlessStore) list(ctx context.Context, log *shared.Logger) {
+func (s secretsServerlessStore) list(ctx context.Context, log *shared.Logger) bool {
 	secrets, err := s.provider.GetSecrets(ctx, s.appName)
 	if err != nil {
 		log.Error("Failed to list secrets: %v", err)
 
-		return
+		return false
 	}
 
 	fmt.Printf("Secrets for %s (%s):\n", s.appName, s.storeName)
@@ -526,17 +584,25 @@ func (s secretsServerlessStore) list(ctx context.Context, log *shared.Logger) {
 	for _, k := range keys {
 		fmt.Println(k)
 	}
+
+	return true
 }
 
-func (s secretsServerlessStore) unset(ctx context.Context, keys []string, log *shared.Logger) {
+func (s secretsServerlessStore) unset(ctx context.Context, keys []string, log *shared.Logger) bool {
+	allUnset := true
+
 	for _, key := range keys {
 		err := s.provider.UnsetSecret(ctx, s.appName, key)
 		if err != nil {
 			log.Error("Failed to unset secret %s: %v", key, err)
+
+			allUnset = false
 		} else {
 			log.Success("Secret %s removed from %s", key, s.storeName)
 		}
 	}
+
+	return allUnset
 }
 
 // secretsDaemonCmd is the VPS daemon command for an action on one app.
@@ -568,14 +634,14 @@ func secretsCloseSSH(srv sshDeploySession, log *shared.Logger) {
 // the error and returns exitWith(1); on success the caller must close the
 // connection with secretsCloseSSH(store.srv, log).
 func secretsConnectVPS(log *shared.Logger, deps remoteCommandDeps, appName string) (secretsVPSStore, error) {
-	srv, err := deps.openSSH()
+	srv, err := deps.openSSH(deps.server)
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
 		return secretsVPSStore{srv: nil, host: "", appName: appName}, exitWith(1)
 	}
 
-	deploymentServer, err := srv.GetDeploymentServer()
+	deploymentServer, err := srv.Target()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
 		secretsCloseSSH(srv, log)
@@ -605,27 +671,40 @@ func runVPSSecretAction(
 	ctx, cancel := context.WithTimeout(context.Background(), secretsVPSActionTimeout)
 	defer cancel()
 
-	switch action {
-	case secretsActionSet:
-		store.set(ctx, args, log)
-	case secretsActionGet:
-		store.get(ctx, args[0], log)
-	case secretsActionList:
-		store.list(ctx, log)
-	case secretsActionUnset:
-		store.unset(ctx, args, log)
-	default:
-		// Only the four actions above are wired to subcommands.
+	if !store.run(ctx, action, args, log) {
+		return exitWith(1)
 	}
 
 	return nil
 }
 
-func (s secretsVPSStore) set(ctx context.Context, args []string, log *shared.Logger) {
+// run performs action against the store. It reports whether every daemon
+// call succeeded (failures are already logged).
+func (s secretsVPSStore) run(ctx context.Context, action string, args []string, log *shared.Logger) bool {
+	switch action {
+	case secretsActionSet:
+		return s.set(ctx, args, log)
+	case secretsActionGet:
+		return s.get(ctx, args[0], log)
+	case secretsActionList:
+		return s.list(ctx, log)
+	case secretsActionUnset:
+		return s.unset(ctx, args, log)
+	default:
+		// Only the four actions above are wired to subcommands.
+		return true
+	}
+}
+
+func (s secretsVPSStore) set(ctx context.Context, args []string, log *shared.Logger) bool {
+	allSet := true
+
 	for _, arg := range args {
 		key, value, ok := strings.Cut(arg, "=")
 		if !ok {
-			log.Warn("Invalid format for '%s', expected KEY=VALUE", arg)
+			log.Error("Invalid format for '%s', expected KEY=VALUE", arg)
+
+			allSet = false
 
 			continue
 		}
@@ -635,49 +714,63 @@ func (s secretsVPSStore) set(ctx context.Context, args []string, log *shared.Log
 		output, err := s.srv.ExecuteCommandWithStdin(ctx, s.host, daemonCmd, strings.NewReader(value), nil)
 		if err != nil {
 			log.Error("Failed to set secret %s: %v\nOutput: %s", key, err, output)
+
+			allSet = false
 		} else {
 			log.Success(" Secret %s set", key)
 		}
 	}
+
+	return allSet
 }
 
-func (s secretsVPSStore) get(ctx context.Context, key string, log *shared.Logger) {
+func (s secretsVPSStore) get(ctx context.Context, key string, log *shared.Logger) bool {
 	daemonCmd := secretsDaemonKeyCmd(secretsActionGet, s.appName, key)
 
 	output, err := s.srv.ExecuteCommand(ctx, s.host, daemonCmd, nil)
 	if err != nil {
 		log.Error("Failed to get secret %s: %v\nOutput: %s", key, err, output)
 
-		return
+		return false
 	}
 
 	fmt.Printf("%s=%s\n", key, strings.TrimSpace(output))
+
+	return true
 }
 
-func (s secretsVPSStore) list(ctx context.Context, log *shared.Logger) {
+func (s secretsVPSStore) list(ctx context.Context, log *shared.Logger) bool {
 	daemonCmd := secretsDaemonCmd(secretsActionList, s.appName)
 
 	output, err := s.srv.ExecuteCommand(ctx, s.host, daemonCmd, nil)
 	if err != nil {
 		log.Error("Failed to list secrets: %v\nOutput: %s", err, output)
 
-		return
+		return false
 	}
 
 	fmt.Printf("Secrets for %s:\n%s\n", s.appName, output)
+
+	return true
 }
 
-func (s secretsVPSStore) unset(ctx context.Context, keys []string, log *shared.Logger) {
+func (s secretsVPSStore) unset(ctx context.Context, keys []string, log *shared.Logger) bool {
+	allUnset := true
+
 	for _, key := range keys {
 		daemonCmd := secretsDaemonKeyCmd(secretsActionUnset, s.appName, key)
 
 		output, err := s.srv.ExecuteCommand(ctx, s.host, daemonCmd, nil)
 		if err != nil {
 			log.Error("Failed to unset secret %s: %v\nOutput: %s", key, err, output)
+
+			allUnset = false
 		} else {
 			log.Success("✅ Secret %s removed", key)
 		}
 	}
+
+	return allUnset
 }
 
 func runSecretsLoad(filename, environment string, deps remoteCommandDeps) error {
@@ -753,8 +846,25 @@ func runSecretsSync(environment string, deps remoteCommandDeps) error {
 		return nil
 	}
 
+	err = checkSecretValues(local)
+	if err != nil {
+		log.Error("%v; nothing was synced", err)
+
+		return exitWith(1)
+	}
+
+	if target == targetVPS && deps.allServers {
+		return secretsSyncFleet(cfg, local, log, deps)
+	}
+
 	if target == targetVPS {
 		return secretsSyncVPS(cfg.App.Name, local, log, deps)
+	}
+
+	if deps.allServers {
+		log.Error("%v", errFleetNeedsVPS)
+
+		return exitWith(1)
 	}
 
 	if target != targetServerless {
@@ -778,20 +888,38 @@ func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger,
 	ctx, cancel := context.WithTimeout(context.Background(), secretsVPSSyncTimeout)
 	defer cancel()
 
-	for key, value := range local {
-		daemonCmd := secretsDaemonSetCmd(appName, key)
+	failed := store.sync(ctx, local, log)
+	if failed > 0 {
+		// It used to print "All secrets synced" and exit 0 here even when
+		// keys failed, which a CI job would read as success.
+		log.Error("%d of %d secret(s) failed to sync to %s", failed, len(local), store.host)
 
-		_, err = store.srv.ExecuteCommandWithStdin(ctx, store.host, daemonCmd, strings.NewReader(value), nil)
-		if err != nil {
-			log.Error("Failed to set secret %s: %v", key, err)
-		} else {
-			log.Success("Secret %s synced to VPS", key)
-		}
+		return exitWith(1)
 	}
 
 	log.Success("All secrets synced to VPS successfully")
 
 	return nil
+}
+
+// sync writes every local secret to the store and returns how many failed.
+func (s secretsVPSStore) sync(ctx context.Context, local map[string]string, log *shared.Logger) int {
+	failed := 0
+
+	for key, value := range local {
+		daemonCmd := secretsDaemonSetCmd(s.appName, key)
+
+		_, err := s.srv.ExecuteCommandWithStdin(ctx, s.host, daemonCmd, strings.NewReader(value), nil)
+		if err != nil {
+			log.Error("Failed to set secret %s: %v", key, err)
+
+			failed++
+		} else {
+			log.Success("Secret %s synced to VPS", key)
+		}
+	}
+
+	return failed
 }
 
 func secretsSyncServerless(
@@ -806,13 +934,23 @@ func secretsSyncServerless(
 
 	log.Info("Syncing %d secret(s) to %s...", len(local), secretsProviderName(cfg))
 
+	failed := 0
+
 	for key, value := range local {
 		err = store.provider.SetSecret(ctx, store.appName, key, value)
 		if err != nil {
 			log.Error("Failed to set secret %s: %v", key, err)
+
+			failed++
 		} else {
 			log.Success("Secret %s synced", key)
 		}
+	}
+
+	if failed > 0 {
+		log.Error("%d of %d secret(s) failed to sync", failed, len(local))
+
+		return exitWith(1)
 	}
 
 	log.Success("All secrets synced successfully")

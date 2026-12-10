@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"io/fs"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // caddyTestBrokenMarker makes the fake caddy fail validation when it appears
@@ -78,6 +80,7 @@ func newCaddyManagerForTest(t *testing.T) *CaddyManager {
 	root := t.TempDir()
 	manager := newCaddyManagerAt(filepath.Join(root, "nextdeploy.d"))
 	manager.mainCaddyfile = filepath.Join(root, "Caddyfile")
+	manager.tlsDir = filepath.Join(root, "tls")
 
 	return manager
 }
@@ -149,7 +152,7 @@ func TestCaddyPreCommitValidation(t *testing.T) {
 	}
 
 	prodDir := t.TempDir()
-	manager := &CaddyManager{configDir: prodDir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	manager := &CaddyManager{configDir: prodDir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 
 	badFragment := []byte(`example.com {
 	reverse_proxy localhost:3000 {
@@ -307,7 +310,7 @@ func TestCommitFragmentSafelyNamesConflictingApp(t *testing.T) {
 func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 	installCaddyFakeTools(t, "0", "0")
 
-	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 
 	err := manager.commitFragmentSafely(t.Context(), "app", []byte("a.com {\n}\n"))
 	if err == nil || !strings.Contains(err.Error(), "failed to create temp caddy fragment") {
@@ -316,7 +319,7 @@ func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 }
 
 func TestPreflightErrorWithoutConflict(t *testing.T) {
-	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 	validateErr := errCaddyTestValidate
 
 	err := manager.preflightError("app", []byte("a.com {\n}\n"), []byte("bad"), validateErr)
@@ -559,7 +562,8 @@ func TestEnsureMainCaddyfileCreatesMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := caddy.GlobalOptions() + "\n" + "import " + manager.configDir + "/*.caddy\n"
+	want := caddy.GlobalOptions() + "\n" + "import " + manager.banFilePath() + "\n" +
+		"import " + manager.configDir + "/*.caddy\n"
 	if got := readCaddyTestFile(t, manager.mainCaddyfile); got != want {
 		t.Errorf("created %q, want %q", got, want)
 	}
@@ -596,6 +600,81 @@ func TestEnsureMainCaddyfileUpdatesExistingFile(t *testing.T) {
 
 	if again := readCaddyTestFile(t, manager.mainCaddyfile); again != got {
 		t.Errorf("second run changed the file:\n%q\n%q", got, again)
+	}
+}
+
+// TestEnsureMainCaddyfileAddsTheBanImport covers a host whose main Caddyfile
+// predates fail2ban's Caddy bans: the ban file is created empty and imported
+// before the fragments, because Caddy needs a snippet defined before use.
+func TestEnsureMainCaddyfileAddsTheBanImport(t *testing.T) {
+	manager := newCaddyManagerForTest(t)
+	fragments := "import " + manager.configDir + "/*.caddy\n"
+	writeCaddyTestFile(t, manager.mainCaddyfile, caddy.GlobalOptions()+"\n"+fragments)
+
+	err := manager.EnsureMainCaddyfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := caddy.GlobalOptions() + "\n" + "import " + manager.banFilePath() + "\n" + fragments
+	if got := readCaddyTestFile(t, manager.mainCaddyfile); got != want {
+		t.Errorf("main Caddyfile = %q, want %q", got, want)
+	}
+
+	if got := readCaddyTestFile(t, manager.banFilePath()); got != caddy.BanSnippet(nil) {
+		t.Errorf("ban file = %q, want the empty snippet", got)
+	}
+}
+
+// TestEnsureMainCaddyfileKeepsExistingBans checks the daemon never clobbers
+// bans fail2ban wrote.
+func TestEnsureMainCaddyfileKeepsExistingBans(t *testing.T) {
+	manager := newCaddyManagerForTest(t)
+	bans := caddy.BanSnippet([]netip.Addr{netip.MustParseAddr("203.0.113.9")})
+	writeCaddyTestFile(t, manager.banFilePath(), bans)
+
+	err := manager.EnsureMainCaddyfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readCaddyTestFile(t, manager.banFilePath()); got != bans {
+		t.Errorf("ban file = %q, want it unchanged %q", got, bans)
+	}
+}
+
+// TestEnsureMainCaddyfileMakesItReadableByCaddy: caddy.service reloads and
+// starts as User=caddy, so a main Caddyfile an older daemon left at 0600
+// root is repaired, while a mode caddy can already read is kept.
+func TestEnsureMainCaddyfileMakesItReadableByCaddy(t *testing.T) {
+	for _, test := range []struct {
+		have, want os.FileMode
+	}{
+		{have: 0o600, want: mainCaddyfilePerm},
+		{have: 0o640, want: 0o640},
+		{have: 0o644, want: 0o644},
+	} {
+		manager := newCaddyManagerForTest(t)
+		writeCaddyTestFile(t, manager.mainCaddyfile, caddy.GlobalOptions()+"\n")
+
+		err := os.Chmod(manager.mainCaddyfile, test.have)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = manager.EnsureMainCaddyfile()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		info, err := os.Stat(manager.mainCaddyfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := info.Mode().Perm(); got != test.want {
+			t.Errorf("%o: mode = %o, want %o", test.have, got, test.want)
+		}
 	}
 }
 
@@ -733,6 +812,10 @@ func testAppSite(appName, appDir, distDir string) *AppSite {
 		ExportDir:   "",
 		SidecarPort: 0,
 		HSTS:        nil,
+		WAF:         nil,
+		OriginCA:    false,
+		DNSProvider: "",
+		DNSToken:    "",
 	}
 }
 
@@ -764,6 +847,45 @@ func TestGenerateConfigSidecarPort(t *testing.T) {
 
 	if got := readCaddyTestFile(t, fragment); strings.Contains(got, "4100") {
 		t.Errorf("fragment still routes to the sidecar: %q", got)
+	}
+}
+
+// app.waf reaches the fragment: unset is detect, block turns the engine On,
+// off drops the coraza_waf block.
+func TestGenerateConfigRendersWAFMode(t *testing.T) {
+	installCaddyFakeTools(t, "0", "0")
+	manager := newCaddyManagerForTest(t)
+
+	site := testAppSite("app", filepath.Join(t.TempDir(), "releases", "r1"), ".next")
+	fragment := filepath.Join(manager.configDir, "app.caddy")
+
+	for _, tcase := range []struct {
+		waf  *config.WAFConfig
+		want string
+	}{
+		{waf: nil, want: "SecRuleEngine DetectionOnly"},
+		{waf: &config.WAFConfig{Mode: config.WAFModeBlock}, want: "SecRuleEngine On"},
+		{waf: &config.WAFConfig{Mode: config.WAFModeOff}, want: ""},
+	} {
+		site.WAF = tcase.waf
+
+		err := manager.GenerateConfig(site)
+		if err != nil {
+			t.Fatalf("GenerateConfig: %v", err)
+		}
+
+		got := readCaddyTestFile(t, fragment)
+		if tcase.want == "" {
+			if strings.Contains(got, "coraza_waf") {
+				t.Errorf("waf off still renders coraza_waf: %q", got)
+			}
+
+			continue
+		}
+
+		if !strings.Contains(got, tcase.want) {
+			t.Errorf("waf %+v: fragment lacks %q: %q", tcase.waf, tcase.want, got)
+		}
 	}
 }
 
@@ -808,7 +930,7 @@ func TestGenerateConfigReportsUnreadableFragmentDir(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "file")
 	writeCaddyTestFile(t, notADir, "x")
 
-	manager := &CaddyManager{configDir: notADir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	manager := &CaddyManager{configDir: notADir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 
 	err := manager.GenerateConfig(testAppSite("app", "/x", ""))
 	if err == nil || !strings.Contains(err.Error(), "failed to read caddy fragment dir") {
@@ -891,7 +1013,7 @@ func TestRestorePreviousFragment(t *testing.T) {
 }
 
 func TestFragmentOperationsRejectBadNames(t *testing.T) {
-	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 
 	_, _, readErr := manager.ReadConfigFragment("../x")
 	removeErr := manager.RemoveConfig("../x")

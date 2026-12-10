@@ -197,18 +197,23 @@ func TestVerifyBinaryIntegrity(t *testing.T) {
 		checksums map[string]string
 		binName   string
 		wantErr   bool
+		verified  bool
 	}{
-		{"nil checksums skips", nil, "nextdeploy", false},
-		{"name absent skips", map[string]string{"other": realHex}, "nextdeploy", false},
-		{"match", map[string]string{"nextdeploy": realHex}, "nextdeploy", false},
-		{"mismatch", map[string]string{"nextdeploy": "deadbeef"}, "nextdeploy", true},
-		{"exe fallback", map[string]string{"nextdeploy.exe": realHex}, "nextdeploy", false},
+		{"nil checksums skips", nil, "nextdeploy", false, false},
+		{"name absent skips", map[string]string{"other": realHex}, "nextdeploy", false, false},
+		{"match", map[string]string{"nextdeploy": realHex}, "nextdeploy", false, true},
+		{"mismatch", map[string]string{"nextdeploy": "deadbeef"}, "nextdeploy", true, false},
+		{"exe fallback", map[string]string{"nextdeploy.exe": realHex}, "nextdeploy", false, true},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			upd, _ := testUpdater(t, newFakeRunner(nil))
 
-			err := upd.verifyBinaryIntegrity(binPath, testCase.binName, testCase.checksums)
+			verified, err := upd.verifyBinaryIntegrity(binPath, testCase.binName, testCase.checksums)
+			if verified != testCase.verified {
+				t.Errorf("verified = %v, want %v", verified, testCase.verified)
+			}
+
 			if testCase.wantErr && !errors.Is(err, errChecksumMismatch) {
 				t.Fatalf("want errChecksumMismatch, got %v", err)
 			}
@@ -222,7 +227,7 @@ func TestVerifyBinaryIntegrity(t *testing.T) {
 	t.Run("file missing", func(t *testing.T) {
 		upd, _ := testUpdater(t, newFakeRunner(nil))
 
-		err := upd.verifyBinaryIntegrity(filepath.Join(dir, "nope"), "nextdeploy",
+		_, err := upd.verifyBinaryIntegrity(filepath.Join(dir, "nope"), "nextdeploy",
 			map[string]string{"nextdeploy": realHex})
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("want os.ErrNotExist, got %v", err)

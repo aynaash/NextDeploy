@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -42,6 +43,8 @@ const (
 	commandTypeStopDaemon    = "stopdaemon"
 	commandTypeRestartDaemon = "restartDaemon"
 	commandTypeShip          = "ship"
+	commandTypeStage         = "stage"
+	commandTypeActivate      = "activate"
 	commandTypeRollback      = "rollback"
 	commandTypeSecrets       = "secrets"
 	commandTypeStatus        = "status"
@@ -81,6 +84,9 @@ const (
 	portFileMode = 0o644
 	// candidateHealthTimeout bounds how long a new release may take to serve.
 	candidateHealthTimeout = 5 * time.Minute
+	// restoreNodeBindTimeout bounds how long startup restore waits for an
+	// app's Node.js to either serve or report its port taken.
+	restoreNodeBindTimeout = 20 * time.Second
 	// retainedReleaseCount is how many releases (and their static assets)
 	// survive pruning after a deploy.
 	retainedReleaseCount = 5
@@ -117,6 +123,7 @@ var (
 	errReleaseMetadataNotFound       = errors.New("metadata.json not found in tarball")
 	errUnexpectedListenerAddr        = errors.New("unexpected listener address type")
 	errAppNotHealthy                 = errors.New("app did not become healthy")
+	errNodePortTaken                 = errors.New("node port is held by another process")
 	errSharedStaticNotDirectory      = errors.New("is not a real directory")
 	errSharedStaticMissing           = errors.New("shared static directory does not exist")
 )
@@ -175,6 +182,9 @@ type CommandHandler struct {
 	// restartUnit queues a systemd restart of the daemon's unit. Nil means
 	// queueDaemonUnitRestart; tests pass a fake.
 	restartUnit func(ctx context.Context) error
+	// lockdownWarnings names apps a Cloudflare- or proxies-only firewall may cut off,
+	// for status. Nil reports none.
+	lockdownWarnings func() []string
 }
 
 // appLocker serializes mutating operations (ship, rollback, destroy) per app so
@@ -233,6 +243,9 @@ func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 		selfUpdate:   updater.SelfUpdateDaemon,
 		serviceOwner: nil,
 		restartUnit:  queueDaemonUnitRestart,
+		lockdownWarnings: func() []string {
+			return hostsec.LockdownWarnings(hostsec.LocalSystem())
+		},
 	}
 }
 
@@ -393,20 +406,178 @@ func (*CommandHandler) Shutdown() {
 // changed reports whether any Caddy fragment was written; failures holds one
 // "app: error" entry per app that could not be restored.
 func (ch *CommandHandler) restoreAllSidecars(apps []os.DirEntry) (changed bool, failures []string) {
-	for _, app := range apps {
-		if !app.IsDir() || validateAppName(app.Name()) != nil {
-			continue
+	names := restorableAppNames(apps)
+	moved, recoverErrs := ch.recoverNodePorts(names)
+
+	for index, name := range names {
+		appChanged, restoreErr := ch.restoreAppSidecar(name)
+		if restoreErr == nil && !appChanged && moved[index] {
+			// No sidecar: Caddy proxies straight to Node.js, so it must
+			// follow Node.js to its new port.
+			appChanged, restoreErr = ch.restoreNodeRouting(name)
 		}
 
-		appChanged, restoreErr := ch.restoreAppSidecar(app.Name())
-		if restoreErr != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", app.Name(), restoreErr))
+		for _, err := range []error{recoverErrs[index], restoreErr} {
+			if err != nil {
+				failures = append(failures, fmt.Sprintf("%s: %v", name, err))
+			}
 		}
 
 		changed = changed || appChanged
 	}
 
 	return changed, failures
+}
+
+// restorableAppNames is the validly named app directories in apps.
+func restorableAppNames(apps []os.DirEntry) []string {
+	var names []string
+
+	for _, app := range apps {
+		if app.IsDir() && validateAppName(app.Name()) == nil {
+			names = append(names, app.Name())
+		}
+	}
+
+	return names
+}
+
+// recoverNodePorts runs recoverNodePort for every app at once, so apps whose
+// Node.js is slow to come up delay startup by one bind timeout in total.
+func (ch *CommandHandler) recoverNodePorts(names []string) (moved []bool, errs []error) {
+	moved = make([]bool, len(names))
+	errs = make([]error, len(names))
+
+	var group sync.WaitGroup
+
+	for index, name := range names {
+		group.Go(func() {
+			moved[index], errs[index] = ch.recoverNodePort(name)
+		})
+	}
+
+	group.Wait()
+
+	if slices.Contains(moved, true) {
+		err := ch.stateManager.Save()
+		if err != nil {
+			log.Printf("[restore] Warning: failed to save state: %v", err)
+		}
+	}
+
+	return moved, errs
+}
+
+// nodeRecovery is an active release whose Node.js unit restore checks.
+type nodeRecovery struct {
+	appDir     string
+	releaseDir string
+	releaseID  string
+	unit       string
+	nodePort   int
+	healthPath string
+}
+
+// nodeRecoveryFor describes appName's active release for recoverNodePort, or
+// returns nil when there is nothing to check: no active release, a static
+// export, no unit file for the release, or a release that cannot be read
+// (restoreAppSidecar reports those).
+func (ch *CommandHandler) nodeRecoveryFor(appName string) *nodeRecovery {
+	appDir := filepath.Join(ch.dirs().apps, appName)
+
+	releaseDir, meta, err := activeRelease(appDir)
+	if err != nil || meta == nil || meta.OutputMode == nextcore.OutputModeExport {
+		return nil
+	}
+
+	nodePort, err := readRestoredNodePort(appDir, releaseDir)
+	if err != nil {
+		return nil
+	}
+
+	releaseID := filepath.Base(releaseDir)
+	unit := releaseServiceName(appName, releaseID)
+
+	_, err = os.Stat(filepath.Join(ch.processManager.systemdDir, unit))
+	if err != nil {
+		return nil
+	}
+
+	return &nodeRecovery{
+		appDir:     appDir,
+		releaseDir: releaseDir,
+		releaseID:  releaseID,
+		unit:       unit,
+		nodePort:   nodePort,
+		healthPath: meta.HealthPath,
+	}
+}
+
+// recoverNodePort checks that the active release's Node.js unit holds its
+// persisted port. After a reboot another process can take that port first;
+// Node.js then fails with EADDRINUSE and the app is down. In that case the
+// unit moves to a fresh port, which is persisted for the release, the app
+// and the state file. moved reports a move; Caddy must then be re-rendered.
+func (ch *CommandHandler) recoverNodePort(appName string) (moved bool, err error) {
+	target := ch.nodeRecoveryFor(appName)
+	if target == nil {
+		return false, nil
+	}
+
+	processes := ch.processManager
+
+	// Only the unit's current run counts: an EADDRINUSE from an earlier
+	// restart this boot that later bound fine must not move an app that is
+	// still warming up. Without the activation time, the whole boot is read.
+	since, known := processes.UnitActiveSince(target.unit)
+	if !known {
+		since = time.Time{}
+	}
+
+	err = waitForHealthyUnless(target.nodePort, target.healthPath, restoreNodeBindTimeout, func() bool {
+		return processes.UnitPortInUse(target.unit, target.nodePort, since)
+	})
+	if !errors.Is(err, errNodePortTaken) {
+		return false, nil
+	}
+
+	port, err := moveUnitToFreshPort(processes, target.unit)
+	if err != nil {
+		return false, fmt.Errorf("move Node.js off taken port %d: %w", target.nodePort, err)
+	}
+
+	log.Printf("[restore] Node.js port %d for %s is taken; moved release %s to %d",
+		target.nodePort, appName, target.releaseID, port)
+
+	ch.stateManager.SetPort(appName, port)
+
+	return true, errors.Join(
+		writeReleasePortIn(target.releaseDir, port),
+		writeReleasePort(filepath.Join(target.appDir, "port"), port),
+	)
+}
+
+// restoreNodeRouting re-renders the Caddy fragment of an app without the
+// sidecar, from the Node.js port saved with its active release.
+func (ch *CommandHandler) restoreNodeRouting(appName string) (changed bool, err error) {
+	appDir := filepath.Join(ch.dirs().apps, appName)
+
+	releaseDir, meta, err := activeRelease(appDir)
+	if err != nil || meta == nil {
+		return false, err
+	}
+
+	nodePort, err := readRestoredNodePort(appDir, releaseDir)
+	if err != nil {
+		return false, err
+	}
+
+	err = ch.caddyManager.GenerateConfig(ch.restoredAppSite(appName, releaseDir, nodePort, 0, meta))
+	if err != nil {
+		return false, fmt.Errorf("configure Caddy: %w", err)
+	}
+
+	return true, nil
 }
 
 // reloadRestoredSidecarCaddy validates and reloads Caddy after sidecar restore
@@ -451,6 +622,17 @@ func (ch *CommandHandler) restoreAppSidecar(appName string) (changed bool, err e
 // resolve it, such as a permission error or a symlink loop, is returned so the
 // restore loop reports it with its cause instead of silently skipping the app.
 func activeSidecarRelease(appDir string) (releaseDir string, meta *nextcore.NextCorePayload, err error) {
+	releaseDir, meta, err = activeRelease(appDir)
+	if err != nil || meta == nil || !restorableSidecar(meta) {
+		return "", nil, err
+	}
+
+	return releaseDir, meta, nil
+}
+
+// activeRelease returns the app's active release directory and metadata, or
+// a nil meta and nil error when the app has no active release.
+func activeRelease(appDir string) (releaseDir string, meta *nextcore.NextCorePayload, err error) {
 	releaseDir, err = filepath.EvalSymlinks(filepath.Join(appDir, "current"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil, nil
@@ -470,10 +652,6 @@ func activeSidecarRelease(appDir string) (releaseDir string, meta *nextcore.Next
 		return "", nil, fmt.Errorf("read active release metadata: %w", err)
 	}
 
-	if !restorableSidecar(meta) {
-		return "", nil, nil
-	}
-
 	return releaseDir, meta, nil
 }
 
@@ -490,18 +668,7 @@ func (ch *CommandHandler) restoreSidecarRouting(
 	appName, releaseDir string, nodePort int, meta *nextcore.NextCorePayload,
 ) (changed bool, err error) {
 	configure := func(sidecarPort int) error {
-		return ch.caddyManager.GenerateConfig(&AppSite{
-			AppName:     appName,
-			Domain:      Coalesce(meta.Domain, "localhost"),
-			OutputMode:  string(meta.OutputMode),
-			Port:        nodePort,
-			AppDir:      releaseDir,
-			Features:    meta.DetectedFeatures,
-			DistDir:     meta.DistDir,
-			ExportDir:   meta.ExportDir,
-			SidecarPort: sidecarPort,
-			HSTS:        meta.Config.HSTS,
-		})
+		return ch.caddyManager.GenerateConfig(ch.restoredAppSite(appName, releaseDir, nodePort, sidecarPort, meta))
 	}
 
 	sharedStaticDir := filepath.Join(ch.dirs().apps, appName, "shared_static")
@@ -532,6 +699,32 @@ func (ch *CommandHandler) restoreSidecarRouting(
 	return false, fmt.Errorf("configure Caddy: %w", configErr)
 }
 
+// restoredAppSite is the Caddy site of an app's active release at restore.
+// It carries every AppSite field the deploy path sets, so a restore renders
+// the same fragment, DNS-01 token included.
+func (ch *CommandHandler) restoredAppSite(
+	appName, releaseDir string, nodePort, sidecarPort int, meta *nextcore.NextCorePayload,
+) *AppSite {
+	dnsProvider, dnsToken := ch.dnsSite(appName, &meta.Config)
+
+	return &AppSite{
+		AppName:     appName,
+		Domain:      Coalesce(meta.Domain, "localhost"),
+		OutputMode:  string(meta.OutputMode),
+		Port:        nodePort,
+		AppDir:      releaseDir,
+		Features:    meta.DetectedFeatures,
+		DistDir:     meta.DistDir,
+		ExportDir:   meta.ExportDir,
+		SidecarPort: sidecarPort,
+		HSTS:        meta.Config.HSTS,
+		WAF:         meta.Config.WAF,
+		OriginCA:    meta.Config.OriginCA,
+		DNSProvider: dnsProvider,
+		DNSToken:    dnsToken,
+	}
+}
+
 // readRestoredNodePort reads the Node.js port saved with the release, falling
 // back to the app-level port file that releases from older daemons used.
 func readRestoredNodePort(appDir, releaseDir string) (int, error) {
@@ -560,6 +753,8 @@ func (ch *CommandHandler) commandHandlers() map[string]func(map[string]any) wire
 		commandTypeStopDaemon:    ch.stopDaemon,
 		commandTypeRestartDaemon: ch.restartDaemon,
 		commandTypeShip:          ch.handleShip,
+		commandTypeStage:         ch.handleStage,
+		commandTypeActivate:      ch.handleActivate,
 		commandTypeRollback:      ch.handleRollback,
 		commandTypeSecrets:       ch.handleSecrets,
 		commandTypeStatus:        ch.handleStatus,
@@ -939,63 +1134,18 @@ func (ch *CommandHandler) unpackUpload(args map[string]any) (tarballPath, tmpDir
 func (ch *CommandHandler) handleShip(args map[string]any) wire.Response {
 	ch.selfUpdateInBackground()
 
-	tarballPath, tmpDir, err := ch.unpackUpload(args)
+	// ship = stage + activate under one lock, so a single-server deploy (and
+	// an older CLI that only knows ship) behaves exactly as before. A fleet
+	// deploy runs the two halves separately: see release_stage.go.
+	staged, unlock, err := ch.stageRelease(args)
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
+	defer unlock()
 
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			removeTreeBestEffort("[ship]", tmpDir)
-		}
-	}()
+	log.Printf("[ship] %s extracted to %s, activating...", staged.AppName, staged.ReleaseDir)
 
-	meta, err := readMetadata(tmpDir)
-	if err != nil {
-		return commandHandlerFailure(fmt.Sprintf("metadata error: %v", err))
-	}
-
-	appName := Coalesce(meta.AppName, "default-app")
-
-	err = validateAppName(appName)
-	if err != nil {
-		return commandHandlerFailure(err.Error())
-	}
-
-	// Serialize mutating ops per app: a concurrent ship/rollback/destroy for the
-	// same app must not interleave symlink flips or port writes.
-	release, acquired := ch.deployLocks.tryAcquire(appName)
-	if !acquired {
-		return commandHandlerFailure(appOperationBusyMessage(appName))
-	}
-	defer release()
-
-	domain := Coalesce(meta.Domain, "localhost")
-
-	err = validateDomain(domain)
-	if err != nil {
-		return commandHandlerFailure(err.Error())
-	}
-
-	log.Printf("[ship] App=%s domain=%s mode=%s pkg=%s", appName, domain, meta.OutputMode, meta.PackageManager)
-
-	releaseID := newShipReleaseID(time.Now(), meta.GitCommit)
-
-	releaseDir, err := ch.placeShipRelease(appName, releaseID, tmpDir)
-	if err != nil {
-		return commandHandlerFailure(err.Error())
-	}
-
-	cleanupTmp = false
-
-	ch.fingerprintShipRelease(hostsec.DefaultIntegrityDir, appName, releaseID, releaseDir)
-
-	dopplerToken, _ := StringArg(args, "dopplerToken")
-
-	log.Printf("[ship] %s extracted to %s, activating...", appName, releaseDir)
-
-	return ch.activateRelease(newReleaseContext(appName, domain, releaseDir, releaseID, dopplerToken, tarballPath, meta))
+	return ch.activateRelease(staged)
 }
 
 // newShipReleaseID builds a release ID: {unix-timestamp}-{shortSha}. The
@@ -1137,6 +1287,9 @@ func (ch *CommandHandler) activateRelease(ctx *ReleaseContext) wire.Response {
 
 	activation.committed = true
 
+	// The release has been live: it is history now, never a stale stage.
+	clearStagedMarker(filepath.Join(ch.dirs().apps, ctx.AppName), ctx.ReleaseID)
+
 	activation.retirePreviousRelease()
 
 	return commandHandlerSuccess(fmt.Sprintf("Successfully activated release %s for %s", ctx.ReleaseID, ctx.AppName))
@@ -1169,7 +1322,10 @@ type releaseActivation struct {
 	oldFragment      []byte
 	hadOldFragment   bool
 	fragmentChanged  bool
-	committed        bool
+	// caddyBefore is the main Caddyfile and DNS token before this
+	// activation changed them; rollback puts them back with the fragment.
+	caddyBefore caddySnapshot
+	committed   bool
 }
 
 // newActivation records what is live now and reserves a port for the
@@ -1196,6 +1352,9 @@ func (ch *CommandHandler) newActivation(ctx *ReleaseContext) (*releaseActivation
 		hadOldFragment:   false,
 		fragmentChanged:  false,
 		committed:        false,
+		caddyBefore: caddySnapshot{
+			mainBefore: nil, hadMain: false, mainWritten: nil, tokenBefore: nil, hadToken: false, tokenTaken: false,
+		},
 	}
 
 	var err error
@@ -1268,6 +1427,8 @@ func (a *releaseActivation) startCandidate() error {
 		return fmt.Errorf("failed to generate service file: %w", err)
 	}
 
+	started := time.Now()
+
 	if a.serviceGenerated {
 		err = a.startCandidateService(handler.processManager)
 		if err != nil {
@@ -1277,7 +1438,7 @@ func (a *releaseActivation) startCandidate() error {
 
 	log.Printf("[activate] Waiting for app to become healthy on port %d...", a.port)
 
-	err = waitForHealthy(a.port, ctx.HealthPath, candidateHealthTimeout)
+	err = a.waitForCandidate(started)
 	if err != nil {
 		log.Printf("[activate] Health check failed on port %d, cleaning up...", a.port)
 
@@ -1287,6 +1448,68 @@ func (a *releaseActivation) startCandidate() error {
 	a.freePortReservation()
 
 	return nil
+}
+
+// waitForCandidate waits for the candidate to serve. The port reservation
+// must close before Node can bind, so another process can take the port in
+// between; Node then fails with EADDRINUSE. When the unit's journal shows
+// that, the candidate moves to a fresh port once and is waited on again.
+func (a *releaseActivation) waitForCandidate(started time.Time) error {
+	healthPath := a.ctx.HealthPath
+	if !a.serviceGenerated {
+		return waitForHealthy(a.port, healthPath, candidateHealthTimeout)
+	}
+
+	processes := a.ch.processManager
+	taken := a.port
+
+	err := waitForHealthyUnless(taken, healthPath, candidateHealthTimeout, func() bool {
+		return processes.UnitPortInUse(a.serviceName, taken, started)
+	})
+	if !errors.Is(err, errNodePortTaken) {
+		return err
+	}
+
+	port, err := moveUnitToFreshPort(processes, a.serviceName)
+	if err != nil {
+		return fmt.Errorf("move %s off taken port %d: %w", a.ctx.AppName, taken, err)
+	}
+
+	log.Printf("[activate] port %d for %s was taken before Node bound it; moved release %s to %d",
+		taken, a.ctx.AppName, a.ctx.ReleaseID, port)
+
+	a.port = port
+	a.ch.stateManager.SetPort(a.ctx.AppName, port)
+
+	err = a.ch.stateManager.Save()
+	if err != nil {
+		log.Printf("[activate] Warning: failed to save state: %v", err)
+	}
+
+	return waitForHealthy(port, healthPath, candidateHealthTimeout)
+}
+
+// moveUnitToFreshPort points serviceName at a fresh loopback port and
+// restarts it. The port stays reserved until just before the restart.
+func moveUnitToFreshPort(processes *ProcessManager, serviceName string) (int, error) {
+	port, release, err := findFreePort()
+	if err != nil {
+		return 0, err
+	}
+
+	err = processes.SetUnitPort(serviceName, port)
+
+	releaseErr := release()
+	if err != nil || releaseErr != nil {
+		return 0, errors.Join(err, releaseErr)
+	}
+
+	err = processes.RestartService(serviceName)
+	if err != nil {
+		return 0, err
+	}
+
+	return port, nil
 }
 
 // candidateServiceRunner is the part of ProcessManager that starts a
@@ -1384,61 +1607,155 @@ func releaseHSTS(meta *nextcore.NextCorePayload) *config.HSTSConfig {
 	return meta.Config.HSTS
 }
 
+// releaseWAF is the release's app.waf; nil (detect) without metadata.
+func releaseWAF(meta *nextcore.NextCorePayload) *config.WAFConfig {
+	if meta == nil {
+		return nil
+	}
+
+	return meta.Config.WAF
+}
+
+// releaseSafeConfig is the release's config, nil without metadata.
+func releaseSafeConfig(meta *nextcore.NextCorePayload) *config.SafeConfig {
+	if meta == nil {
+		return nil
+	}
+
+	return &meta.Config
+}
+
 // releaseClientIPSource is the release's app.behind_cloudflare as a Caddy
 // client IP source; direct without metadata.
 func releaseClientIPSource(meta *nextcore.NextCorePayload) caddyconf.ClientIPSource {
-	if meta == nil {
-		return caddyconf.ClientIPDirect
-	}
-
-	return caddyconf.ClientIPSourceFromConfig(&meta.Config)
+	return releaseClientIP(meta).Source
 }
 
-// hostClientIPSource resolves the host-wide Caddy trusted_proxies mode across
-// every active app on the VPS: if either the shipping release or any other
-// active app on this host has app.behind_cloudflare enabled, keep Cloudflare
-// proxy trust enabled so shipping a direct app does not strip it from a
-// co-hosted Cloudflare-proxied app.
-func (ch *CommandHandler) hostClientIPSource(
-	shippingApp string, shippingSource caddyconf.ClientIPSource,
-) caddyconf.ClientIPSource {
-	if shippingSource == caddyconf.ClientIPCloudflare {
-		return caddyconf.ClientIPCloudflare
+// releaseClientIP is where the release wants Caddy to take the visitor IP
+// from: app.behind_cloudflare, or ingress.trusted_proxies (ingress.type:
+// external). Direct without metadata.
+func releaseClientIP(meta *nextcore.NextCorePayload) caddyconf.ClientIP {
+	if meta == nil {
+		return caddyconf.ClientIP{Source: caddyconf.ClientIPDirect, Proxies: nil, ProxyProtocol: false}
 	}
+
+	return caddyconf.ClientIPFromConfig(&meta.Config)
+}
+
+// errClientIPConflict means two apps on one server need global Caddy options
+// that cannot both hold.
+var errClientIPConflict = errors.New("apps on this server disagree on where the visitor IP comes from")
+
+// hostClientIP resolves the host-wide Caddy client IP settings across every
+// active app on the VPS. The global block is shared, so shipping one app must
+// not strip another's trust: if the shipping release or any other active app
+// is behind Cloudflare, Cloudflare stays trusted, and the proxies of every
+// app behind a provider load balancer are trusted together. Cloudflare and a
+// provider load balancer on one server cannot be combined (the load balancer
+// would pass on a CF-Connecting-IP header a visitor sent), and neither can
+// load balancers that disagree on the PROXY protocol.
+func (ch *CommandHandler) hostClientIP(shippingApp string, shipping caddyconf.ClientIP) (caddyconf.ClientIP, error) {
+	settings := map[string]caddyconf.ClientIP{shippingApp: shipping}
+
+	for name, meta := range ch.otherActiveApps(shippingApp) {
+		settings[name] = releaseClientIP(meta)
+	}
+
+	return mergeClientIP(settings)
+}
+
+// otherActiveApps reads the metadata of every app's live release on this
+// host, except skip. An app without a readable live release is left out.
+func (ch *CommandHandler) otherActiveApps(skip string) map[string]*nextcore.NextCorePayload {
+	apps := map[string]*nextcore.NextCorePayload{}
 
 	entries, err := os.ReadDir(ch.dirs().apps)
 	if err != nil {
-		return shippingSource
+		return apps
 	}
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() || name == shippingApp {
+		if !entry.IsDir() || name == skip {
 			continue
 		}
 
-		currentLink := filepath.Join(ch.dirs().apps, name, "current")
-
-		releaseDir, evalErr := filepath.EvalSymlinks(currentLink)
+		releaseDir, evalErr := filepath.EvalSymlinks(filepath.Join(ch.dirs().apps, name, "current"))
 		if evalErr != nil {
 			continue
 		}
 
 		meta, metaErr := readMetadata(releaseDir)
-		if metaErr == nil && releaseClientIPSource(meta) == caddyconf.ClientIPCloudflare {
-			return caddyconf.ClientIPCloudflare
+		if metaErr == nil {
+			apps[name] = meta
 		}
 	}
 
-	return caddyconf.ClientIPDirect
+	return apps
 }
 
-// routeCaddyToCandidate snapshots the app's Caddy fragment, writes one for
-// the candidate, and validates and reloads Caddy.
+// mergeClientIP combines every app's client IP settings into the one global
+// block (see hostClientIP).
+func mergeClientIP(settings map[string]caddyconf.ClientIP) (caddyconf.ClientIP, error) {
+	cloudflare := appsWithSource(settings, caddyconf.ClientIPCloudflare)
+	proxied := appsWithSource(settings, caddyconf.ClientIPProxies)
+
+	switch {
+	case len(cloudflare) > 0 && len(proxied) > 0:
+		return caddyconf.ClientIP{}, fmt.Errorf("%w: %s behind Cloudflare, %s behind a provider load balancer "+
+			"(ingress.type: external); serve them from different servers", errClientIPConflict,
+			strings.Join(cloudflare, ", "), strings.Join(proxied, ", "))
+	case len(cloudflare) > 0:
+		return caddyconf.ClientIP{Source: caddyconf.ClientIPCloudflare, Proxies: nil, ProxyProtocol: false}, nil
+	case len(proxied) > 0:
+		return mergeProxies(settings, proxied)
+	default:
+		return caddyconf.ClientIP{Source: caddyconf.ClientIPDirect, Proxies: nil, ProxyProtocol: false}, nil
+	}
+}
+
+// appsWithSource are the apps whose client IP comes from source, sorted.
+func appsWithSource(settings map[string]caddyconf.ClientIP, source caddyconf.ClientIPSource) []string {
+	var names []string
+
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		if settings[name].Source == source {
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+// mergeProxies trusts the proxies of every app behind a load balancer.
+func mergeProxies(settings map[string]caddyconf.ClientIP, names []string) (caddyconf.ClientIP, error) {
+	merged := caddyconf.ClientIP{
+		Source: caddyconf.ClientIPProxies, Proxies: nil, ProxyProtocol: settings[names[0]].ProxyProtocol,
+	}
+
+	for _, name := range names {
+		if settings[name].ProxyProtocol != merged.ProxyProtocol {
+			return caddyconf.ClientIP{}, fmt.Errorf("%w: %s and %s disagree on ingress.proxy_protocol",
+				errClientIPConflict, names[0], name)
+		}
+
+		merged.Proxies = append(merged.Proxies, settings[name].Proxies...)
+	}
+
+	slices.Sort(merged.Proxies)
+	merged.Proxies = slices.Compact(merged.Proxies)
+
+	return merged, nil
+}
+
+// routeCaddyToCandidate snapshots the app's Caddy fragment, the main
+// Caddyfile and the app's DNS token, writes the candidate's, and validates
+// and reloads Caddy. Until the fragment is committed a failure puts the main
+// Caddyfile and token back itself; after, rollbackCaddy restores all three.
 func (a *releaseActivation) routeCaddyToCandidate() error {
 	caddy, ctx := a.ch.caddyManager, a.ctx
 
-	err := caddy.EnsureMainCaddyfileFor(a.ch.hostClientIPSource(ctx.AppName, releaseClientIPSource(ctx.Metadata)))
+	clientIP, err := a.ch.hostClientIP(ctx.AppName, releaseClientIP(ctx.Metadata))
 	if err != nil {
 		return fmt.Errorf("failed to update main Caddyfile: %w", err)
 	}
@@ -1447,6 +1764,22 @@ func (a *releaseActivation) routeCaddyToCandidate() error {
 	if err != nil {
 		return fmt.Errorf("failed to snapshot existing Caddy config: %w", err)
 	}
+
+	err = a.snapshotCaddyInputs()
+	if err != nil {
+		return err
+	}
+
+	err = caddy.EnsureMainCaddyfileFor(clientIP)
+
+	// Recorded even on failure: a half-written file is restored too.
+	a.recordMainCaddyfileWritten()
+
+	if err != nil {
+		return activationFailure("failed to update main Caddyfile", err, a.restoreCaddyInputs())
+	}
+
+	dnsProvider, dnsToken := a.ch.dnsSite(ctx.AppName, releaseSafeConfig(ctx.Metadata))
 
 	err = caddy.GenerateConfig(&AppSite{
 		AppName:     ctx.AppName,
@@ -1459,9 +1792,13 @@ func (a *releaseActivation) routeCaddyToCandidate() error {
 		ExportDir:   ctx.ExportDir,
 		SidecarPort: a.sidecarPort,
 		HSTS:        releaseHSTS(ctx.Metadata),
+		WAF:         releaseWAF(ctx.Metadata),
+		OriginCA:    ctx.Metadata != nil && ctx.Metadata.Config.OriginCA,
+		DNSProvider: dnsProvider,
+		DNSToken:    dnsToken,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to configure Caddy: %w", err)
+		return activationFailure("failed to configure Caddy", err, a.restoreCaddyInputs())
 	}
 
 	a.fragmentChanged = true
@@ -1785,7 +2122,7 @@ func (a *releaseActivation) retirePreviousRelease() {
 	}
 
 	handler.removeStaleServices(ctx.AppName, a.serviceName)
-	handler.pruneAppHistory(ctx.AppName)
+	handler.pruneAppHistory(ctx.AppName, a.previousReleaseID())
 
 	if ctx.TarballPath != "" {
 		removeFileBestEffort("[activate]", ctx.TarballPath)
@@ -1813,41 +2150,58 @@ func (ch *CommandHandler) removeStaleServices(appName, keepService string) {
 	}
 }
 
+// previousReleaseID is the release that was live before this activation,
+// "" on an app's first deploy.
+func (a *releaseActivation) previousReleaseID() string {
+	if a.previousTarget == "" {
+		return ""
+	}
+
+	return filepath.Base(a.previousTarget)
+}
+
 // pruneAppHistory deletes releases beyond the retention window, then the
-// shared static files only those releases used.
-func (ch *CommandHandler) pruneAppHistory(appName string) {
-	err := ch.pruneReleases(appName, retainedReleaseCount)
+// shared static files only those releases used. previous, the release live
+// a moment ago, is never pruned.
+func (ch *CommandHandler) pruneAppHistory(appName, previous string) {
+	err := ch.pruneReleases(appName, retainedReleaseCount, previous)
 	if err != nil {
 		log.Printf("[activate] Warning: failed to prune releases: %v", err)
 
 		return
 	}
 
-	err = ch.pruneSharedStatic(appName, retainedReleaseCount)
+	err = ch.pruneSharedStatic(appName, retainedReleaseCount, previous)
 	if err != nil {
 		log.Printf("[activate] Warning: failed to prune shared static assets: %v", err)
 	}
 }
 
-// rollbackCaddy puts back the app's Caddy fragment as it was before this
-// activation, then validates and reloads Caddy.
+// rollbackCaddy puts back the main Caddyfile, the app's DNS token and its
+// Caddy fragment as they were before this activation, then validates and
+// reloads Caddy. The fragment is restored last: its sandbox validation reads
+// the main Caddyfile, and its DNS challenge the token.
 func (a *releaseActivation) rollbackCaddy() error {
+	inputsErr := a.restoreCaddyInputs()
+
 	err := a.restorePreviousFragment()
 	if err != nil {
-		return fmt.Errorf("restore previous fragment: %w", err)
+		return errors.Join(fmt.Errorf("restore previous fragment: %w", err), inputsErr)
 	}
 
+	// The fragment is back: reload even if the main Caddyfile or token could
+	// not be restored, so Caddy stops routing to the candidate.
 	err = a.ch.caddyManager.Validate()
 	if err != nil {
-		return fmt.Errorf("validate restored fragment: %w", err)
+		return errors.Join(fmt.Errorf("validate restored fragment: %w", err), inputsErr)
 	}
 
 	err = a.ch.caddyManager.Reload()
 	if err != nil {
-		return fmt.Errorf("reload restored fragment: %w", err)
+		return errors.Join(fmt.Errorf("reload restored fragment: %w", err), inputsErr)
 	}
 
-	return nil
+	return inputsErr
 }
 
 // restorePreviousFragment re-commits the fragment captured before this
@@ -2015,14 +2369,20 @@ func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
 	}
 	defer release()
 
-	steps, toCommit, err := rollbackSelectors(args)
+	selector, err := rollbackSelectors(args)
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
 
 	releasesDir := filepath.Join(ch.dirs().apps, appName, "releases")
 
-	previousReleaseID, err := pickRollbackRelease(releasesDir, steps, toCommit)
+	// The live release comes from the `current` symlink, not from "newest
+	// directory": after one rollback, or with a staged release waiting, the
+	// newest directory is not live, and a second rollback used to land on the
+	// release that was already running.
+	active := ch.activeReleaseID(appName)
+
+	previousReleaseID, err := pickRollbackRelease(releasesDir, active, selector)
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
@@ -2036,7 +2396,7 @@ func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
 
 	dopplerToken, _ := StringArg(args, "dopplerToken")
 
-	log.Printf("[rollback] Reverting %s to release %s", appName, previousReleaseID)
+	log.Printf("[rollback] Reverting %s to release %s (live: %s)", appName, previousReleaseID, Coalesce(active, "unknown"))
 
 	ctx := newReleaseContext(
 		appName, Coalesce(meta.Domain, "localhost"), previousReleaseDir, previousReleaseID, dopplerToken, "", meta,
@@ -2045,43 +2405,105 @@ func (ch *CommandHandler) handleRollback(args map[string]any) wire.Response {
 	return ch.activateRelease(ctx)
 }
 
-// rollbackSelectors reads the optional "steps" and "toCommit" arguments.
-// JSON-over-socket decodes numbers as float64; a missing or non-positive
-// steps means one step back.
-func rollbackSelectors(args map[string]any) (steps int, toCommit string, err error) {
-	steps = 1
+// rollbackSelector is what a rollback asks for: N steps back from the live
+// release (the default, 1), the newest release built from a commit, or one
+// exact release id (a fleet rollback, so every server lands on one build).
+type rollbackSelector struct {
+	steps     int
+	toCommit  string
+	toRelease string
+}
+
+// rollbackSelectors reads the optional "steps", "toCommit" and "toRelease"
+// arguments. JSON-over-socket decodes numbers as float64; a missing or
+// non-positive steps means one step back.
+func rollbackSelectors(args map[string]any) (rollbackSelector, error) {
+	selector := rollbackSelector{steps: 1, toCommit: "", toRelease: ""}
 	if requested, isNumber := args["steps"].(float64); isNumber && requested > 0 {
-		steps = int(requested)
+		selector.steps = int(requested)
 	}
 
-	toCommit, _ = StringArg(args, "toCommit")
-	if toCommit != "" && steps != 1 {
-		return 0, "", errRollbackSelectorsExclusive
+	selector.toCommit, _ = StringArg(args, "toCommit")
+	selector.toRelease, _ = StringArg(args, argToRelease)
+
+	if selector.toRelease != "" {
+		if selector.toCommit != "" || selector.steps != 1 {
+			return rollbackSelector{steps: 0, toCommit: "", toRelease: ""}, errRollbackReleaseCombos
+		}
+
+		err := validateReleaseID(selector.toRelease)
+		if err != nil {
+			return rollbackSelector{steps: 0, toCommit: "", toRelease: ""}, err
+		}
 	}
 
-	return steps, toCommit, nil
+	if selector.toCommit != "" && selector.steps != 1 {
+		return rollbackSelector{steps: 0, toCommit: "", toRelease: ""}, errRollbackSelectorsExclusive
+	}
+
+	return selector, nil
 }
 
 // pickRollbackRelease lists the release directories under releasesDir and
-// returns the ID to roll back to.
-func pickRollbackRelease(releasesDir string, steps int, toCommit string) (string, error) {
+// returns the ID to roll back to. active is the live release ("" when the
+// app has no `current` link, as on very old installs: the newest release is
+// then taken to be live, the rule before staging existed).
+func pickRollbackRelease(releasesDir, active string, selector rollbackSelector) (string, error) {
 	entries, err := os.ReadDir(releasesDir)
 	if err != nil {
 		return "", fmt.Errorf("failed to read releases: %w", err)
-	}
-
-	releases := releaseDirNames(entries)
-	if len(releases) < minReleasesForRollback {
-		return "", errNotEnoughReleases
 	}
 
 	// Lex sort works because releaseID is {unix-ts}-{shortSha}; the timestamp
 	// prefix preserves chronological order. Legacy bare-timestamp release dirs
 	// from older daemon versions still sort correctly because they share the
 	// same numeric leading segment.
+	releases := releaseDirNames(entries)
 	slices.Sort(releases)
 
-	return resolveRollbackTarget(releasesDir, releases, steps, toCommit)
+	if selector.toRelease != "" {
+		return exactRollbackRelease(releases, active, selector.toRelease)
+	}
+
+	history, err := rollbackHistory(releases, active)
+	if err != nil {
+		return "", err
+	}
+
+	return resolveRollbackTarget(releasesDir, history, selector.steps, selector.toCommit)
+}
+
+// rollbackHistory returns the sorted releases up to and including the live
+// one, so the live release is the last entry, as resolveRollbackTarget
+// expects. Releases newer than the live one (staged by a fleet deploy that
+// never switched, or left behind by an earlier rollback) are not history and
+// are never picked by --steps or --toCommit.
+func rollbackHistory(releases []string, active string) ([]string, error) {
+	if active == "" {
+		return releases, nil
+	}
+
+	idx := slices.Index(releases, active)
+	if idx < 0 {
+		return nil, fmt.Errorf("live release %s %w", active, errLiveReleaseNotListed)
+	}
+
+	return releases[:idx+1], nil
+}
+
+// exactRollbackRelease checks that releaseID is on disk and not already live.
+// It may be newer than the live release: that is how a fleet rollback that
+// overshot is undone.
+func exactRollbackRelease(releases []string, active, releaseID string) (string, error) {
+	if !slices.Contains(releases, releaseID) {
+		return "", fmt.Errorf("release %s %w", releaseID, errReleaseNotFound)
+	}
+
+	if releaseID == active {
+		return "", fmt.Errorf("release %s %w", releaseID, errReleaseAlreadyActive)
+	}
+
+	return releaseID, nil
 }
 
 // releaseDirNames returns the names of the directories among entries.
@@ -2301,6 +2723,13 @@ func normalizeHealthPath(healthPath string) string {
 // broken ISR) — the HTTP probe stops the daemon from flipping `current` onto a
 // release that is "up" but serving errors. healthPath defaults to "/".
 func waitForHealthy(port int, healthPath string, timeout time.Duration) error {
+	return waitForHealthyUnless(port, healthPath, timeout, nil)
+}
+
+// waitForHealthyUnless is waitForHealthy that also gives up early, with
+// errNodePortTaken, once portTaken (when non-nil) reports that Node could not
+// bind port because something else holds it.
+func waitForHealthyUnless(port int, healthPath string, timeout time.Duration, portTaken func() bool) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	probeURL := (&url.URL{Scheme: healthProbeScheme, Host: addr}).String() + normalizeHealthPath(healthPath)
 
@@ -2326,6 +2755,10 @@ func waitForHealthy(port int, healthPath string, timeout time.Duration) error {
 			return nil
 		}
 
+		if portTaken != nil && portTaken() {
+			return fmt.Errorf("%w: 127.0.0.1:%d", errNodePortTaken, port)
+		}
+
 		select {
 		case <-ctx.Done():
 		case <-time.After(backoff):
@@ -2337,49 +2770,30 @@ func waitForHealthy(port int, healthPath string, timeout time.Duration) error {
 	return fmt.Errorf("%w on %s within %s", errAppNotHealthy, probeURL, timeout)
 }
 
-func (ch *CommandHandler) pruneReleases(appName string, keep int) error {
-	releasesDir := filepath.Join(ch.dirs().apps, appName, "releases")
-
-	entries, err := os.ReadDir(releasesDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-
-		return fmt.Errorf("read releases dir: %w", err)
-	}
-
-	// Collect directory names and sort explicitly before trimming. ReadDir
-	// returns lexically-sorted names, but relying on that ordering is brittle:
-	// a single non-conforming dir name (legacy bare-timestamp, manual dir) could
-	// otherwise prune the wrong release. The release-ID scheme {unix-ts}-{sha}
-	// makes lexical order == chronological order, so sorting is canonical —
-	// mirroring the explicit sort in handleRollback.
-	for _, name := range releasesToPrune(releaseDirNames(entries), keep) {
-		path := filepath.Join(releasesDir, name)
-		log.Printf("[prune] Removing old release: %s", path)
-
-		removeErr := os.RemoveAll(path)
-		if removeErr != nil {
-			log.Printf("[prune] Warning: failed to remove %s: %v", path, removeErr)
-		}
-	}
-
-	return nil
-}
-
-func (ch *CommandHandler) pruneSharedStatic(appName string, keep int) error {
+// pruneReleases deletes the releases retention does not keep. previous is
+// the release live before this activation ("" when none); it is never pruned.
+func (ch *CommandHandler) pruneReleases(appName string, keep int, previous string) error {
 	err := validateAppName(appName)
 	if err != nil {
 		return err
 	}
 
-	return pruneSharedStaticAt(filepath.Join(ch.dirs().apps, appName), keep)
+	return pruneReleasesAt(filepath.Join(ch.dirs().apps, appName), keep, previous)
 }
 
-// pruneSharedStaticAt deletes files in appDir/shared_static that none of the
-// newest `keep` releases reference.
-func pruneSharedStaticAt(appDir string, keep int) error {
+func (ch *CommandHandler) pruneSharedStatic(appName string, keep int, previous string) error {
+	err := validateAppName(appName)
+	if err != nil {
+		return err
+	}
+
+	return pruneSharedStaticAt(filepath.Join(ch.dirs().apps, appName), keep, previous)
+}
+
+// pruneSharedStaticAt deletes files in appDir/shared_static that no release
+// retention keeps references: the live and previous releases' assets always
+// survive, whatever else is on disk.
+func pruneSharedStaticAt(appDir string, keep int, previous string) error {
 	releasesDir := filepath.Join(appDir, "releases")
 
 	entries, err := os.ReadDir(releasesDir)
@@ -2391,7 +2805,9 @@ func pruneSharedStaticAt(appDir string, keep int) error {
 		return fmt.Errorf("read releases for static cleanup: %w", err)
 	}
 
-	needed, err := collectRetainedStatic(releasesDir, entries, keep)
+	retained := releasesToKeep(releaseDirNames(entries), appRetention(appDir, keep, previous))
+
+	needed, err := collectRetainedStatic(releasesDir, retained)
 	if err != nil {
 		return err
 	}
@@ -2400,22 +2816,11 @@ func pruneSharedStaticAt(appDir string, keep int) error {
 }
 
 // collectRetainedStatic returns the static file paths (relative to each
-// release's static dir) used by the newest `keep` releases.
-func collectRetainedStatic(releasesDir string, entries []os.DirEntry, keep int) (map[string]struct{}, error) {
-	releaseIDs := releaseDirNames(entries)
-	slices.Sort(releaseIDs)
-
-	if keep < 1 {
-		keep = 1
-	}
-
-	if len(releaseIDs) > keep {
-		releaseIDs = releaseIDs[len(releaseIDs)-keep:]
-	}
-
+// release's static dir) used by the retained releases.
+func collectRetainedStatic(releasesDir string, retained []string) (map[string]struct{}, error) {
 	needed := make(map[string]struct{})
 
-	for _, releaseID := range releaseIDs {
+	for _, releaseID := range retained {
 		releaseDir := filepath.Join(releasesDir, releaseID)
 
 		meta, metaErr := readMetadata(releaseDir)
@@ -2810,7 +3215,7 @@ func (ch *CommandHandler) removeAppCaddyConfig(appName string) []string {
 	return warnings
 }
 
-// removeUploadArtifacts deletes uploaded tarballs whose names start with appName.
+// removeUploadArtifacts deletes every tarball uploaded for appName.
 func (ch *CommandHandler) removeUploadArtifacts(appName string) {
 	entries, err := os.ReadDir(ch.dirs().uploads)
 	if err != nil {
@@ -2818,11 +3223,80 @@ func (ch *CommandHandler) removeUploadArtifacts(appName string) {
 	}
 
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), appName) {
+		if isAppUpload(entry.Name(), appName) {
 			path := filepath.Join(ch.dirs().uploads, entry.Name())
 			log.Printf("[destroy] Removing upload artifact: %s", path)
 			removeFileBestEffort("[destroy]", path)
 		}
+	}
+}
+
+// The CLI uploads each ship's tarball as nextdeploy_<app>_<stamp>.tar.gz
+// (uploadRemotePath in cli/cmd/ship.go). The stamp is digits only: Unix
+// nanoseconds plus random digits now, Unix seconds from older CLIs, and both
+// match. App names are [a-z0-9-], so the underscores delimit the app name
+// exactly and one app's uploads never match another's.
+const (
+	uploadTarballPrefix = "nextdeploy_"
+	uploadTarballSuffix = ".tar.gz"
+
+	// staleUploadAge is how long an upload must sit unmodified before a later
+	// ship of the same app removes it. An upload still being written keeps
+	// a fresh mtime, so it is never mistaken for an abandoned one.
+	staleUploadAge = time.Hour
+)
+
+// isAppUpload reports whether name is a tarball the CLI uploaded for appName.
+func isAppUpload(name, appName string) bool {
+	rest, found := strings.CutPrefix(name, uploadTarballPrefix+appName+"_")
+	if !found {
+		return false
+	}
+
+	stamp, found := strings.CutSuffix(rest, uploadTarballSuffix)
+	if !found || stamp == "" {
+		return false
+	}
+
+	for _, digit := range stamp {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// removeStaleUploads deletes appName's uploads that have not been modified
+// for staleUploadAge, except keep (the tarball being shipped). They are left
+// by uploads the CLI could not clean up itself, e.g. after the connection
+// died mid-transfer, and would otherwise accumulate. The caller holds the
+// app's deploy lock, so no other ship of this app is reading one of them.
+func (ch *CommandHandler) removeStaleUploads(appName, keep string, now time.Time) {
+	entries, err := os.ReadDir(ch.dirs().uploads)
+	if err != nil {
+		return
+	}
+
+	keep = filepath.Clean(keep)
+
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !isAppUpload(entry.Name(), appName) {
+			continue
+		}
+
+		path := filepath.Join(ch.dirs().uploads, entry.Name())
+		if path == keep {
+			continue
+		}
+
+		info, infoErr := entry.Info()
+		if infoErr != nil || now.Sub(info.ModTime()) < staleUploadAge {
+			continue
+		}
+
+		log.Printf("[ship] Removing stale upload: %s", path)
+		removeFileBestEffort("[ship]", path)
 	}
 }
 

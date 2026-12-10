@@ -26,7 +26,15 @@ const (
 	// caddyFragmentFilePerm lets the caddy user read a fragment.
 	caddyFragmentFilePerm os.FileMode = 0o644
 	// mainCaddyfilePerm is the mode the daemon writes the main Caddyfile with.
-	mainCaddyfilePerm os.FileMode = 0o600
+	// The packaged caddy.service runs both ExecStart and ExecReload
+	// (`caddy reload --config /etc/caddy/Caddyfile`) as User=caddy, so a file
+	// only root can read makes every `systemctl reload caddy` fail and stops
+	// Caddy from starting at all after a reboot. It holds global options and
+	// import lines, nothing secret; the package itself ships it 0644.
+	mainCaddyfilePerm os.FileMode = 0o644
+	// readableByCaddy is the group and other read bits: without either, the
+	// caddy user cannot read a root-owned file.
+	readableByCaddy os.FileMode = 0o044
 )
 
 // errCaddySiteAddressClaimed marks a pre-flight failure caused by another
@@ -36,11 +44,21 @@ var errCaddySiteAddressClaimed = errors.New("site address already served by anot
 // defaultMainCaddyfilePath is the server's main Caddyfile.
 const defaultMainCaddyfilePath = "/etc/caddy/Caddyfile"
 
+// defaultTLSDir holds the certificates `nextdeploy ingress apply` installs
+// (ingress.tls_challenge: origin_ca), as <app>.crt and <app>.key.
+const defaultTLSDir = "/etc/nextdeploy/tls"
+
 type CaddyManager struct {
 	configDir string
 	// mainCaddyfile is the main Caddyfile that imports the fragments. Empty
 	// means defaultMainCaddyfilePath; tests point it into a temp tree.
 	mainCaddyfile string
+	// tlsDir is defaultTLSDir; tests point it into a temp tree.
+	tlsDir string
+	// dnsTokenDir holds DNS-01 token files; empty means caddy.DNSTokenDir.
+	dnsTokenDir string
+	// lookupCaddyGID resolves the caddy group; nil looks it up on the host.
+	lookupCaddyGID func() (int, error)
 }
 
 func NewCaddyManager() *CaddyManager {
@@ -63,7 +81,10 @@ func newCaddyManagerAt(dir string) *CaddyManager {
 		log.Printf("[caddy] Warning: chmod fragment dir %s: %v", dir, err)
 	}
 
-	return &CaddyManager{configDir: dir, mainCaddyfile: defaultMainCaddyfilePath}
+	return &CaddyManager{
+		configDir: dir, mainCaddyfile: defaultMainCaddyfilePath, tlsDir: defaultTLSDir,
+		dnsTokenDir: "", lookupCaddyGID: nil,
+	}
 }
 
 // AppSite is everything GenerateConfig needs to render one app's fragment.
@@ -83,6 +104,17 @@ type AppSite struct {
 	SidecarPort int
 	// HSTS is app.hsts (nil: max-age only, no includeSubDomains/preload).
 	HSTS *config.HSTSConfig
+	// WAF is app.waf (nil: detect).
+	WAF *config.WAFConfig
+	// OriginCA is ingress.tls_challenge: origin_ca. The site then serves the
+	// certificate `nextdeploy ingress apply` installed instead of asking
+	// Let's Encrypt.
+	OriginCA bool
+	// DNSProvider and DNSToken switch the certificate to a DNS-01 challenge
+	// (ssl_config.dns_provider and the app's NEXTDEPLOY_DNS_API_TOKEN). The
+	// token goes to a file Caddy reads, never into the fragment.
+	DNSProvider string
+	DNSToken    string
 }
 
 // GenerateConfig renders the site's fragment, supersedes any other app's
@@ -95,17 +127,28 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 		return err
 	}
 
+	dnsProvider, dnsToken := cm.dnsChallenge(site)
+
+	tokenFile, err := cm.syncDNSToken(appName, dnsProvider, dnsToken)
+	if err != nil {
+		return err
+	}
+
 	caddyConfig := caddy.GenerateCaddyfile(&caddy.SiteSpec{
-		Domain:      site.Domain,
-		OutputMode:  site.OutputMode,
-		AppDir:      site.AppDir,
-		ExportDir:   site.ExportDir,
-		Features:    site.Features,
-		Port:        site.Port,
-		SidecarPort: site.SidecarPort,
-		DistDir:     site.DistDir,
-		HSTS:        caddy.HSTSFromConfig(site.HSTS),
+		Domain:       site.Domain,
+		OutputMode:   site.OutputMode,
+		AppDir:       site.AppDir,
+		ExportDir:    site.ExportDir,
+		Features:     site.Features,
+		Port:         site.Port,
+		SidecarPort:  site.SidecarPort,
+		DistDir:      site.DistDir,
+		HSTS:         caddy.HSTSFromConfig(site.HSTS),
+		WAF:          caddy.WAFModeFromConfig(site.WAF),
+		DNSProvider:  dnsProvider,
+		DNSTokenFile: tokenFile,
 	})
+	caddyConfig = cm.withOriginCert(site, caddyConfig)
 
 	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
 	// and a site address may only appear in one block. Shipping the same domain
@@ -142,11 +185,11 @@ func (cm *CaddyManager) EnsureMainCaddyfile() error {
 }
 
 // EnsureMainCaddyfileFor is EnsureMainCaddyfile on ship: the generated
-// global block is converged to the shipped app's app.behind_cloudflare. The
-// main Caddyfile is shared, so on a multi-app server the last ship decides.
-func (cm *CaddyManager) EnsureMainCaddyfileFor(source caddy.ClientIPSource) error {
-	return cm.syncMainCaddyfile(caddy.GlobalOptionsFor(source), func(content string) string {
-		converged, _ := caddy.ConvergeGlobalOptions(content, source)
+// global block is converged to the client IP settings of the apps on the
+// host (app.behind_cloudflare, ingress.trusted_proxies; see hostClientIP).
+func (cm *CaddyManager) EnsureMainCaddyfileFor(clientIP caddy.ClientIP) error {
+	return cm.syncMainCaddyfile(caddy.GlobalOptionsForClientIP(clientIP), func(content string) string {
+		converged, _ := caddy.ConvergeClientIP(content, clientIP)
 
 		return converged
 	})
@@ -173,7 +216,7 @@ func (cm *CaddyManager) RemoveConfig(appName string) error {
 		return fmt.Errorf("failed to remove caddy config for %s: %w", appName, err)
 	}
 
-	return nil
+	return cm.removeDNSToken(appName)
 }
 
 func (cm *CaddyManager) ReadConfigFragment(appName string) (content []byte, existed bool, err error) {
@@ -218,6 +261,34 @@ func (cm *CaddyManager) mainCaddyfilePath() string {
 	}
 
 	return cm.mainCaddyfile
+}
+
+// banFilePath is the fail2ban ban file, next to the main Caddyfile.
+func (cm *CaddyManager) banFilePath() string {
+	return filepath.Join(filepath.Dir(cm.mainCaddyfilePath()), caddy.BanFileName)
+}
+
+// ensureBanFile writes an empty ban file when there is none. An existing one
+// is left alone: `nextdeployd caddy-ban` owns its content.
+func (cm *CaddyManager) ensureBanFile() error {
+	path := cm.banFilePath()
+
+	_, err := os.Stat(path)
+	if err == nil {
+		return nil
+	}
+
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("check %s: %w", path, err)
+	}
+
+	// #nosec G703 -- the path is fixed next to the main Caddyfile; only tests change it.
+	err = os.WriteFile(path, []byte(caddy.BanSnippet(nil)), caddyFragmentFilePerm)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	return nil
 }
 
 // fragmentPath is where appName's fragment lives in the live import dir.
@@ -619,11 +690,36 @@ func stripDefaultCaddySiteBlock(content string) string {
 	return strings.Join(kept, "\n")
 }
 
+// ensureMainCaddyfileReadable repairs a main Caddyfile only root can read,
+// which an older daemon created at 0600. A mode the caddy user can already
+// read (0644, or 0640 for group caddy) is left alone.
+func (cm *CaddyManager) ensureMainCaddyfileReadable() error {
+	mainPath := cm.mainCaddyfilePath()
+
+	info, err := os.Stat(mainPath)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", mainPath, err)
+	}
+
+	if info.Mode().Perm()&readableByCaddy != 0 {
+		return nil
+	}
+
+	// #nosec G302 G703 -- caddy.service reads it as User=caddy; see mainCaddyfilePerm.
+	err = os.Chmod(mainPath, mainCaddyfilePerm)
+	if err != nil {
+		return fmt.Errorf("make %s readable by caddy: %w", mainPath, err)
+	}
+
+	return nil
+}
+
 // writeMainCaddyfile replaces the main Caddyfile's content.
 func (cm *CaddyManager) writeMainCaddyfile(content string) error {
 	mainPath := cm.mainCaddyfilePath()
 
-	// #nosec G703 -- the main Caddyfile path is fixed in production; only tests change it.
+	// #nosec G306 G703 -- read by caddy.service as User=caddy (see
+	// mainCaddyfilePerm); the path is fixed in production, only tests change it.
 	err := os.WriteFile(mainPath, []byte(content), mainCaddyfilePerm)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", mainPath, err)
@@ -638,7 +734,7 @@ func (cm *CaddyManager) validateMainCaddyfile(ctx context.Context) error {
 	output, err := exec.CommandContext(ctx, resolveTool("caddy"),
 		"validate", "--config", cm.mainCaddyfilePath()).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("caddy validation failed: %w - %s", err, string(output))
+		return explainDNSModuleError(fmt.Errorf("caddy validation failed: %w - %s", err, string(output)))
 	}
 
 	return nil
@@ -646,20 +742,36 @@ func (cm *CaddyManager) validateMainCaddyfile(ctx context.Context) error {
 
 // syncMainCaddyfile is EnsureMainCaddyfile(For): globalBlock seeds a fresh
 // file, and converge adjusts an existing file's generated global block.
+//
+// Every generated site imports the nextdeploy_bans snippet, so the ban file
+// is created when missing and imported ahead of the fragments.
 func (cm *CaddyManager) syncMainCaddyfile(globalBlock string, converge func(string) string) error {
 	importDirective := fmt.Sprintf("import %s/*.caddy\n", cm.configDir)
+	banImport := caddy.BanImportDirective(cm.banFilePath())
 	corazaGlobal := globalBlock + "\n"
+
+	err := cm.ensureBanFile()
+	if err != nil {
+		return err
+	}
 
 	content, err := os.ReadFile(cm.mainCaddyfilePath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return cm.writeMainCaddyfile(corazaGlobal + importDirective)
+			return cm.writeMainCaddyfile(corazaGlobal + banImport + importDirective)
 		}
 
 		return fmt.Errorf("failed to read main Caddyfile: %w", err)
 	}
 
-	newContent := converge(convergeMainCaddyfile(string(content), corazaGlobal, importDirective))
+	err = cm.ensureMainCaddyfileReadable()
+	if err != nil {
+		return err
+	}
+
+	newContent := caddy.EnsureBanImport(
+		converge(convergeMainCaddyfile(string(content), corazaGlobal, importDirective)),
+		banImport, importDirective)
 
 	if newContent == string(content) {
 		return nil
@@ -671,4 +783,57 @@ func (cm *CaddyManager) syncMainCaddyfile(globalBlock string, converge func(stri
 	}
 
 	return nil
+}
+
+// withOriginCert adds the installed Origin CA certificate to the site block
+// when the release asks for it (ingress.tls_challenge: origin_ca). Behind a
+// load balancer every server must present the same certificate, and an ACME
+// HTTP challenge can reach a server other than the one that asked. Without
+// the files the site keeps Caddy's own certificate and the log says why.
+func (cm *CaddyManager) withOriginCert(site *AppSite, caddyConfig string) string {
+	if !site.OriginCA {
+		return caddyConfig
+	}
+
+	crt, key, ok := cm.originCert(site.AppName)
+	if !ok {
+		log.Printf("[caddy] WARNING: %s has ingress.tls_challenge: origin_ca but %s has no %s.crt and %s.key; "+
+			"Caddy keeps asking Let's Encrypt. Run `nextdeploy ingress apply` to install the certificate.",
+			site.AppName, cm.tlsDir, site.AppName, site.AppName)
+
+		return caddyConfig
+	}
+
+	return caddy.WithTLSFiles(caddyConfig, crt, key)
+}
+
+// dnsChallenge is the DNS provider and token the site's certificate uses.
+// An installed Origin CA certificate (ingress.tls_challenge: origin_ca) needs
+// no ACME challenge at all, so it wins over ssl_config.dns_provider: the
+// fragment then holds one tls directive, and the token file is removed.
+func (cm *CaddyManager) dnsChallenge(site *AppSite) (provider, token string) {
+	if site.OriginCA {
+		_, _, installed := cm.originCert(site.AppName)
+		if installed {
+			return "", ""
+		}
+	}
+
+	return site.DNSProvider, site.DNSToken
+}
+
+// originCert is the app's installed certificate and key, when both exist and
+// are not empty.
+func (cm *CaddyManager) originCert(appName string) (crt, key string, ok bool) {
+	crt = filepath.Join(cm.tlsDir, appName+".crt")
+	key = filepath.Join(cm.tlsDir, appName+".key")
+
+	for _, path := range []string{crt, key} {
+		info, err := os.Stat(path)
+		if err != nil || info.Size() == 0 {
+			return "", "", false
+		}
+	}
+
+	return crt, key, true
 }

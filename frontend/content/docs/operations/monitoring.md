@@ -95,7 +95,7 @@ ssh root@<server-ip> sudo nextdeployd geoip update   # installs the country data
 | `verified-bot` | A crawler whose IP is proven to belong to its operator (Google, Bing, Apple, Yandex, Baidu, Ahrefs, Amazon, Huawei). |
 | `declared-bot` | Says it's a bot and doesn't hide it (GPTBot, ClaudeBot, Bytespider…), but its operator publishes no way to check. |
 | `fake-bot` | Claims to be a crawler like Googlebot, but the IP isn't the operator's. Usually a scraper hiding behind a trusted name. |
-| `scanner` | Asks for paths no Next.js app has (`/.env`, `/wp-login.php`, `*.php`), gets blocked by the WAF 3+ times, or mostly gets 404s. |
+| `scanner` | Asks for paths no Next.js app has (`/.env`, `/wp-login.php`, `*.php`), gets blocked by the WAF 3+ times (only with `app.waf.mode: block`; in the default `detect` the WAF blocks nothing), or mostly gets 404s. |
 | `automation` | curl, Python and other HTTP libraries, headless browsers, no user agent, or a browser user agent that opened 5+ pages without loading a single asset. |
 
 Crawlers are checked the way Google and Bing document: reverse DNS on the IP must end in the operator's domain, and that name must resolve back to the same IP. A DNS timeout counts as `declared-bot`, never `fake-bot`, so a slow resolver can't brand a real crawler as fake.
@@ -151,6 +151,8 @@ What happens to existing servers:
 - **Hand-edited block** (for example the two-line edit this page used to suggest): NextDeploy leaves it alone. To hand it back to NextDeploy, replace the whole global block with the three lines `{`, a tab then `order coraza_waf first`, and `}`, then ship.
 
 Then run `sudo systemctl reload caddy` if you edited by hand.
+
+With `app.behind_cloudflare: true`, `nextdeploy prepare` also allows 80/443 from Cloudflare's ranges only and makes fail2ban ban in Caddy, by visitor IP, instead of in the firewall, where a ban would only ever see Cloudflare. See [Behind Cloudflare](/docs/vps/caddy).
 
 The report also warns when a request "logged a Cloudflare edge as the visitor IP" and tells you to re-ship. If your domain is behind Cloudflare, set `app.behind_cloudflare: true` and ship. If it isn't, ignore the warning: it comes from Worker-based scanners.
 

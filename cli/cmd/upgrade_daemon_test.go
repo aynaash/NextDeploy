@@ -55,7 +55,7 @@ func TestUpgradeFetchDaemonWith(t *testing.T) {
 		{name: "ok", downloadErr: nil, extractErr: nil, wantCalls: 2, wantLogs: ""},
 		{
 			name: "download fails", downloadErr: errUpgradeTestDownload, extractErr: nil, wantCalls: 1,
-			wantLogs: "Download failed: 404 not found",
+			wantLogs: "Download failed or did not verify: 404 not found",
 		},
 		{
 			name: "extract fails", downloadErr: nil, extractErr: errUpgradeTestExtract, wantCalls: 2,
@@ -80,7 +80,7 @@ func TestUpgradeFetchDaemonWith(t *testing.T) {
 			})
 
 			if len(calls) != tcase.wantCalls ||
-				calls[0] != "download|v1.3.0|nextdeployd_1.3.0_Linux_amd64.tar.gz|nextdeployd_1.3.0_Linux_amd64.tar.gz" {
+				calls[0] != "download|v1.3.0|nextdeployd_1.3.0_linux_amd64.tar.gz|nextdeployd_1.3.0_linux_amd64.tar.gz" {
 				t.Errorf("calls = %q", calls)
 			}
 
@@ -96,7 +96,7 @@ func TestUpgradeFetchDaemonWith(t *testing.T) {
 				t.Errorf("bin = %q, err = %v", newBin, err)
 			}
 
-			if calls[1] != "extract|nextdeployd_1.3.0_Linux_amd64.tar.gz|nextdeployd|nextdeployd" {
+			if calls[1] != "extract|nextdeployd_1.3.0_linux_amd64.tar.gz|nextdeployd|nextdeployd" {
 				t.Errorf("extract call = %q", calls[1])
 			}
 		})
@@ -110,9 +110,11 @@ type upgradeTestServer struct {
 	execErr   error
 	uploads   []string
 	commands  []string
+	// version is what `nextdeployd version` prints after the install.
+	version string
 }
 
-func (s *upgradeTestServer) GetDeploymentServer() (string, error) {
+func (s *upgradeTestServer) Target() (string, error) {
 	return "production", s.nameErr
 }
 
@@ -123,14 +125,30 @@ func (s *upgradeTestServer) UploadFile(_ context.Context, serverName, localPath,
 }
 
 func (s *upgradeTestServer) ExecuteCommand(_ context.Context, serverName, command string, _ io.Writer) (string, error) {
+	if strings.HasSuffix(command, "nextdeployd version") {
+		return s.version, nil
+	}
+
 	s.commands = append(s.commands, serverName+": "+command)
 
 	return "", s.execErr
 }
 
-// upgradeTestFakeServer is a fake server whose steps fail with the given errors.
+// upgradeTestFakeServer is a fake server whose steps fail with the given
+// errors; after the install it reports v1.3.0.
 func upgradeTestFakeServer(nameErr, uploadErr, execErr error) *upgradeTestServer {
-	return &upgradeTestServer{nameErr: nameErr, uploadErr: uploadErr, execErr: execErr, uploads: nil, commands: nil}
+	return &upgradeTestServer{
+		nameErr: nameErr, uploadErr: uploadErr, execErr: execErr, uploads: nil, commands: nil,
+		version: "nextdeployd 1.3.0\n",
+	}
+}
+
+// upgradeTestStaleServer is a fake whose install fails and leaves the old daemon.
+func upgradeTestStaleServer() *upgradeTestServer {
+	srv := upgradeTestFakeServer(nil, nil, errUpgradeTestInstall)
+	srv.version = "nextdeployd 1.2.0\n"
+
+	return srv
 }
 
 func TestUpgradeInstallOn(t *testing.T) {
@@ -147,8 +165,13 @@ func TestUpgradeInstallOn(t *testing.T) {
 			wantUploads: 1, wantCommands: 1, wantLogs: "",
 		},
 		{
-			name: "install error is only a warning", srv: upgradeTestFakeServer(nil, nil, errUpgradeTestInstall),
+			name:    "install error is a warning when the new version runs",
+			srv:     upgradeTestFakeServer(nil, nil, errUpgradeTestInstall),
 			wantErr: false, wantUploads: 1, wantCommands: 1, wantLogs: "it might still have worked",
+		},
+		{
+			name: "old version still running fails", srv: upgradeTestStaleServer(),
+			wantErr: true, wantUploads: 1, wantCommands: 1, wantLogs: "want v1.3.0",
 		},
 		{
 			name: "no server", srv: upgradeTestFakeServer(errUpgradeTestNoServer, nil, nil), wantErr: true,
@@ -237,7 +260,7 @@ func TestUpgradeInstallDaemonNeedsServerConfig(t *testing.T) {
 
 	var buf bytes.Buffer
 
-	err := upgradeInstallDaemon(rootTestLogger(&buf), "nextdeployd", "v1.3.0")
+	err := upgradeInstallDaemon(rootTestLogger(&buf), "nextdeployd", "v1.3.0", "")
 	if rootTestExitCode(err) != 1 || !strings.Contains(buf.String(), "Failed to initialize server") {
 		t.Errorf("err = %v, log = %q", err, buf.String())
 	}

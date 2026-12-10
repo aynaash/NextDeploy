@@ -72,6 +72,22 @@ Pass a full or short git SHA. It has to be one of the releases still kept on the
 nextdeploy rollback --to a1b2c3d
 ```
 
+### 4. To an exact release
+Each release has an id, `<unix seconds>-<commit>`. `nextdeploy status --all --json` lists the live one per server. Pass it with `--release`. NextDeploy then reads the live release back to check the rollback landed:
+```bash
+nextdeploy rollback --release 1765000000-a1b2c3d --server web-01
+```
+
+### 5. Every server at once
+With several servers, `--all` sends every server to the same release, one server at a time, and stops at the first failure:
+```bash
+nextdeploy rollback --all
+nextdeploy rollback --all --release 1765000000-a1b2c3d
+```
+The servers must all be on the same release first, because "one step back" means different builds on different servers. If they aren't, it refuses and changes nothing. Name the target with `--release` (allowed on a mixed fleet) or roll back one server with `--server`. The first server works out the target from `--steps` or `--to`. Every other server is sent to that exact release id.
+
+A second `rollback` in a row now goes one release further back. The daemon used to assume the newest release directory was live, so the second rollback landed on the release you had just left.
+
 ---
 
 ## What happens during a rollback

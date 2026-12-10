@@ -87,7 +87,7 @@ flowchart TD
   - `takeover.md`: a 20-line brief for the human picking up the work.
 - **Local dashboard:** `nextdeploy trace ui` starts an HTTP server on `:4044` that shows agent status, a diff viewer, and rollback buttons.
 - **Human takeover:** `nextdeploy takeover -o` prints the brief and opens every modified file in `$EDITOR`.
-- **MCP server:** `nextdeploy mcp` exposes 8 tools (`nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_trace`, `nextdeploy_takeover` and more) to Cursor, Claude Code, and Antigravity IDE.
+- **MCP server:** `nextdeploy mcp` exposes 14 tools (`nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_trace`, `nextdeploy_takeover` and more) to Cursor, Claude Code, and Antigravity IDE.
 
 ---
 

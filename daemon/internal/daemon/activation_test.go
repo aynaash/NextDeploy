@@ -78,7 +78,9 @@ func newSandbox(t *testing.T) *sandbox {
 
 	handler := new(CommandHandler)
 	handler.paths = paths
-	handler.caddyManager = &CaddyManager{configDir: filepath.Join(root, "caddy"), mainCaddyfile: filepath.Join(root, "Caddyfile")}
+	handler.caddyManager = &CaddyManager{
+		configDir: filepath.Join(root, "caddy"), mainCaddyfile: filepath.Join(root, "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+	}
 	handler.processManager = new(ProcessManager)
 	handler.processManager.systemdDir = filepath.Join(root, "systemd")
 	handler.sidecarManager = sidecars
@@ -1375,13 +1377,24 @@ func TestRetirePreviousReleaseStopsDisabledSidecar(t *testing.T) {
 func TestRemoveUploadArtifacts(t *testing.T) {
 	sbx := newSandbox(t)
 
-	for _, name := range []string{"demo-1.tar.gz", "demo-2.tar.gz", "other-1.tar.gz"} {
+	// The CLI names uploads nextdeploy_<app>_<unix>.tar.gz; a bare name prefix
+	// match never saw them, and would also have caught another app's files.
+	want := map[string]bool{
+		"nextdeploy_demo_1700000000.tar.gz":      false,
+		"nextdeploy_demo_1700000001.tar.gz":      false,
+		"nextdeploy_demo-two_1700000000.tar.gz":  true,
+		"nextdeploy_other_1700000000.tar.gz":     true,
+		"demo-notes.txt":                         true,
+		"nextdeploy_demo_1700000000.tar.gz.part": true,
+	}
+
+	for name := range want {
 		mustWrite(t, filepath.Join(sbx.ch.paths.uploads, name), "")
 	}
 
 	sbx.ch.removeUploadArtifacts(testApp)
 
-	for name, want := range map[string]bool{"demo-1.tar.gz": false, "demo-2.tar.gz": false, "other-1.tar.gz": true} {
+	for name, want := range want {
 		if got := exists(filepath.Join(sbx.ch.paths.uploads, name)); got != want {
 			t.Errorf("%s present = %v, want %v", name, got, want)
 		}
@@ -1389,6 +1402,70 @@ func TestRemoveUploadArtifacts(t *testing.T) {
 
 	sbx.ch.paths.uploads = filepath.Join(t.TempDir(), "missing")
 	sbx.ch.removeUploadArtifacts(testApp) // No uploads dir: nothing to do, no panic.
+}
+
+func TestIsAppUpload(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]bool{
+		"nextdeploy_demo_1700000000.tar.gz":                true, // Unix seconds: older CLIs.
+		"nextdeploy_demo_1700000000123456789000042.tar.gz": true, // Unix nanoseconds + 6 random digits.
+		"nextdeploy_demo-two_1700000000.tar.gz":            false,
+		"nextdeploy_demo_.tar.gz":                          false,
+		"nextdeploy_demo_17x.tar.gz":                       false,
+		"nextdeploy_demo_1700000000.tar":                   false,
+		"demo_1700000000.tar.gz":                           false,
+	}
+
+	for name, want := range tests {
+		if got := isAppUpload(name, testApp); got != want {
+			t.Errorf("isAppUpload(%q, %q) = %v, want %v", name, testApp, got, want)
+		}
+	}
+}
+
+// Uploads abandoned by a dead connection are swept on the app's next ship;
+// the tarball being shipped, fresh (possibly in-progress) uploads and other
+// apps' uploads are left alone.
+func TestRemoveStaleUploads(t *testing.T) {
+	sbx := newSandbox(t)
+	now := time.Now()
+	uploads := sbx.ch.paths.uploads
+
+	files := []struct {
+		name     string
+		age      time.Duration
+		wantKept bool
+	}{
+		{name: "nextdeploy_demo_1700000000.tar.gz", age: 2 * staleUploadAge, wantKept: false},
+		{name: "nextdeploy_demo_1700000001.tar.gz", age: staleUploadAge / 2, wantKept: true},
+		{name: "nextdeploy_demo_1700000002.tar.gz", age: 2 * staleUploadAge, wantKept: true}, // Being shipped.
+		{name: "nextdeploy_other_1700000000.tar.gz", age: 2 * staleUploadAge, wantKept: true},
+		{name: "unrelated.tar.gz", age: 2 * staleUploadAge, wantKept: true},
+	}
+
+	for _, file := range files {
+		path := filepath.Join(uploads, file.name)
+		mustWrite(t, path, "")
+
+		modTime := now.Add(-file.age)
+
+		err := os.Chtimes(path, modTime, modTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sbx.ch.removeStaleUploads(testApp, filepath.Join(uploads, "nextdeploy_demo_1700000002.tar.gz"), now)
+
+	for _, file := range files {
+		if got := exists(filepath.Join(uploads, file.name)); got != file.wantKept {
+			t.Errorf("%s present = %v, want %v", file.name, got, file.wantKept)
+		}
+	}
+
+	sbx.ch.paths.uploads = filepath.Join(t.TempDir(), "missing")
+	sbx.ch.removeStaleUploads(testApp, "", now) // No uploads dir: nothing to do, no panic.
 }
 
 func TestRemoveLogArtifacts(t *testing.T) {
