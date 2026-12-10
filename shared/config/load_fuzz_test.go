@@ -62,6 +62,16 @@ func FuzzExpandConfigEnvKeepsKeys(f *testing.F) {
 	})
 }
 
+// injectionTestApp is the app block TestExpandConfigEnvDoesNotInjectYAMLKeys decodes.
+type injectionTestApp struct {
+	Domain string `yaml:"domain"`
+}
+
+// injectionTestDoc is the document TestExpandConfigEnvDoesNotInjectYAMLKeys decodes.
+type injectionTestDoc struct {
+	App injectionTestApp `yaml:"app"`
+}
+
 // TestExpandConfigEnvDoesNotInjectYAMLKeys: expandConfigEnv used to splice
 // the raw env value into the YAML text, so a value with a newline or a flow
 // mapping added keys, and anyone who could set the env var of a `nextdeploy`
@@ -92,11 +102,7 @@ func TestExpandConfigEnvDoesNotInjectYAMLKeys(t *testing.T) {
 			t.Errorf("value %q changed the keys: got %v, want %v", value, paths, want)
 		}
 
-		var cfg struct {
-			App struct {
-				Domain string `yaml:"domain"`
-			} `yaml:"app"`
-		}
+		var cfg injectionTestDoc
 
 		err = root.Decode(&cfg)
 		if err != nil {
