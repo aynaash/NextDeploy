@@ -268,13 +268,19 @@ func TestScheduleFailureReloadsInline(t *testing.T) {
 func TestConcurrentBansAndReloaderLoseNothing(t *testing.T) {
 	t.Parallel()
 
+	const concurrentBans = 40
+
 	store := newTestStore(t)
 
 	var (
 		reloadMu  sync.Mutex
 		reloaded  string
 		scheduled sync.WaitGroup
-		errs      = make(chan error, 64)
+		// One result per ban plus at most one per scheduled reload (each
+		// Add schedules at most once). Nothing drains errs until every
+		// goroutine is done, so a smaller buffer deadlocked whenever more
+		// than 24 reloads got scheduled, which a loaded machine produced.
+		errs = make(chan error, 2*concurrentBans)
 	)
 
 	store.Reload = func() error {
@@ -303,7 +309,7 @@ func TestConcurrentBansAndReloaderLoseNothing(t *testing.T) {
 
 	var bans sync.WaitGroup
 
-	for n := range 40 {
+	for n := range concurrentBans {
 		bans.Go(func() {
 			errs <- store.Add([]string{"caddy", "caddy-waf", "sshd-web"}[n%3], testAddr(n))
 		})
@@ -319,8 +325,8 @@ func TestConcurrentBansAndReloaderLoseNothing(t *testing.T) {
 		}
 	}
 
-	want := make([]netip.Addr, 0, 40)
-	for n := range 40 {
+	want := make([]netip.Addr, 0, concurrentBans)
+	for n := range concurrentBans {
 		want = append(want, testAddr(n))
 	}
 
