@@ -254,8 +254,6 @@ func parseExperimentalConfig(raw any) *ExperimentalConfig {
 	return &ExperimentalConfig{
 		AppDir:                            getBoolFromMap(exp, "appDir"),
 		CaseSensitiveRoutes:               getBoolFromMap(exp, "caseSensitiveRoutes"),
-		UseDeploymentID:                   getBoolFromMap(exp, "useDeploymentId"),
-		UseDeploymentIDServerActions:      getBoolFromMap(exp, "useDeploymentIdServerActions"),
 		DeploymentID:                      getStringFromMap(exp, "deploymentId"),
 		ServerComponents:                  getBoolFromMap(exp, "serverComponents"),
 		ServerActions:                     getBoolFromMap(exp, "serverActions"),

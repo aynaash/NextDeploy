@@ -176,8 +176,6 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 	obj := decodeNextConfigJSON(t, `{"experimental": {
 		"appDir": true,
 		"caseSensitiveRoutes": true,
-		"useDeploymentId": true,
-		"useDeploymentIdServerActions": true,
 		"deploymentId": "dpl_1",
 		"serverComponents": true,
 		"serverActions": true,
@@ -200,7 +198,7 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 		t.Fatal("experimental not parsed")
 	}
 
-	if !exp.AppDir || !exp.CaseSensitiveRoutes || !exp.UseDeploymentID || !exp.UseDeploymentIDServerActions ||
+	if !exp.AppDir || !exp.CaseSensitiveRoutes ||
 		!exp.ServerComponents || !exp.ServerActions || !exp.OptimizeCSS {
 		t.Errorf("bool flags not projected: %+v", exp)
 	}
@@ -591,5 +589,19 @@ func TestParseConfigObjectReadsInstrumentationHookAsBool(t *testing.T) {
 
 	if cfg.Experimental == nil || !cfg.Experimental.InstrumentationHook {
 		t.Errorf("instrumentationHook: true not read: %+v", cfg.Experimental)
+	}
+}
+
+// experimental.useDeploymentId and useDeploymentIdServerActions were removed
+// from Next in 14.2 (next.js 02a06175e3, which made deploymentId a
+// top-level option): nothing reads them, so they are not projected.
+func TestExperimentalConfigHasNoRemovedDeploymentIDFlags(t *testing.T) {
+	t.Parallel()
+
+	for field := range reflect.TypeFor[ExperimentalConfig]().Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "useDeploymentId" || name == "useDeploymentIdServerActions" {
+			t.Errorf("ExperimentalConfig.%s still projects experimental.%s", field.Name, name)
+		}
 	}
 }

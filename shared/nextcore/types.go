@@ -164,10 +164,8 @@ type CompilerConfig struct {
 }
 
 type ExperimentalConfig struct {
-	AppDir                       bool `json:"appDir,omitempty"`
-	CaseSensitiveRoutes          bool `json:"caseSensitiveRoutes,omitempty"`
-	UseDeploymentID              bool `json:"useDeploymentId,omitempty"`
-	UseDeploymentIDServerActions bool `json:"useDeploymentIdServerActions,omitempty"`
+	AppDir              bool `json:"appDir,omitempty"`
+	CaseSensitiveRoutes bool `json:"caseSensitiveRoutes,omitempty"`
 	// DeploymentID is experimental.deploymentId, which only Next 13.4 to
 	// 14.1 read; Next 14.2 moved it to the top level (NextConfig.DeploymentID).
 	DeploymentID                      string         `json:"deploymentId,omitempty"`
