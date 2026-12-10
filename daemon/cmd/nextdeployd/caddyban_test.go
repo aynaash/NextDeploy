@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -136,23 +137,26 @@ func TestRealCaddyBansUsesTheServerPaths(t *testing.T) {
 	}
 }
 
-// fakeCaddyReloader records the calls a ban reload makes on the Caddy manager.
+// fakeCaddyReloader records the calls a ban reload makes on the Caddy
+// manager, wrapping its errors as daemon.CaddyManager does.
 type fakeCaddyReloader struct {
 	calls     []string
 	ensureErr error
 	reloadErr error
 }
 
-func (f *fakeCaddyReloader) EnsureMainCaddyfile() error {
+func (f *fakeCaddyReloader) EnsureMainCaddyfileAndReload() error {
 	f.calls = append(f.calls, "ensure")
+	if f.ensureErr != nil {
+		return fmt.Errorf("main Caddyfile: %w", f.ensureErr)
+	}
 
-	return f.ensureErr
-}
-
-func (f *fakeCaddyReloader) Reload() error {
 	f.calls = append(f.calls, "reload")
+	if f.reloadErr != nil {
+		return fmt.Errorf("reload Caddy: %w", f.reloadErr)
+	}
 
-	return f.reloadErr
+	return nil
 }
 
 var (
@@ -177,12 +181,12 @@ func TestCaddyBanStoreReloadImportsThenReloads(t *testing.T) {
 		{
 			"import fails", &fakeCaddyReloader{calls: nil, ensureErr: errTestEnsure, reloadErr: nil},
 			[]string{"ensure"},
-			"main Caddyfile: caddyfile read-only",
+			"caddy: main Caddyfile: caddyfile read-only",
 		},
 		{
 			"reload fails", &fakeCaddyReloader{calls: nil, ensureErr: nil, reloadErr: errTestReload},
 			[]string{"ensure", "reload"},
-			"reload Caddy: reload failed",
+			"caddy: reload Caddy: reload failed",
 		},
 	}
 
