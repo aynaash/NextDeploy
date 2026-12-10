@@ -204,10 +204,9 @@ type CommandHandler struct {
 // rate but does not serialize mutations — this does. Operations fail fast with a
 // clear message rather than queueing, so the operator never waits on a silent stall.
 //
-// It also tells a daemon restart when it may go ahead: closeWhenIdleWithin
-// and closeAndDrainWithin wait for every held lock to be released and leave
-// new operations refused, so the restart never lands in the middle of a
-// deploy.
+// It also tells a daemon restart when it may go ahead: closeAndDrainWithin
+// refuses new operations and waits for every held lock to be released, so
+// the restart never lands in the middle of a deploy.
 type appLocker struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -305,38 +304,6 @@ func (a *appLocker) closeAndDrainWithin(wait time.Duration) bool {
 
 		a.idle.Wait()
 	}
-
-	return true
-}
-
-// closeWhenIdleWithin waits up to wait until no operation holds a lock, then
-// refuses new ones until reopen. New operations may still start while it
-// waits. It reports false, and leaves new operations accepted, if a lock is
-// still held after wait.
-func (a *appLocker) closeWhenIdleWithin(wait time.Duration) bool {
-	deadline := time.Now().Add(wait)
-
-	// Wake the loop below at the deadline even if no lock is released.
-	timer := time.AfterFunc(wait, func() {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-
-		a.idle.Broadcast()
-	})
-	defer timer.Stop()
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	for a.held > 0 {
-		if !time.Now().Before(deadline) {
-			return false
-		}
-
-		a.idle.Wait()
-	}
-
-	a.closed = true
 
 	return true
 }
@@ -1033,15 +1000,17 @@ const daemonUnitName = "nextdeployd.service"
 
 // restartDaemon replaces the running daemon, once no deploy holds a lock: the
 // same wait a daemon update makes before its restart, so `nextdeploy
-// upgrade-daemon` never kills a deploy halfway through. A deploy still running
-// after restartIdleWait fails the command and nothing is restarted. Under
+// upgrade-daemon` never kills a deploy halfway through. New operations are
+// refused while it waits, so a busy host cannot hold the restart off. A
+// deploy still running after restartIdleWait fails the command, operations
+// are accepted again and nothing is restarted. Under
 // systemd it asks systemd to restart the unit; run by hand, it starts a
 // replacement and stops this one.
 func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
 	log.Println("Restarting daemon once no deploy is running...")
 
 	locks := ch.deployLocks
-	if locks != nil && !locks.closeWhenIdleWithin(ch.restartIdleWaitOrDefault()) {
+	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault()) {
 		return commandHandlerFailure(daemonRestartBusyMessage(ch.restartIdleWaitOrDefault()))
 	}
 

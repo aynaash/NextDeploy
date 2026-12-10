@@ -100,11 +100,11 @@ nextdeploy upgrade-daemon          # --server <name> or --all with several serve
 ### What happens
 1. The CLI reads the server's architecture (`uname -m`: `x86_64` or `aarch64`), downloads the latest `nextdeployd` release built for it and checks it against the release's `checksums.txt`.
 2. It uploads the binary and moves it to `/usr/local/bin/nextdeployd`.
-3. It runs `nextdeployd restart`: the daemon waits until no deploy, rollback or destroy is running, then restarts into the new binary. A deploy still running after 5 minutes fails the upgrade and nothing is restarted.
+3. It runs `nextdeployd restart`: the daemon refuses new commands, waits until no deploy, rollback or destroy is running, then restarts into the new binary. A deploy still running after 5 minutes fails the upgrade, nothing is restarted and commands are accepted again.
 4. It runs `nextdeployd version` on the server and fails unless that reports the new release.
 5. Your Next.js processes and Caddy keep serving the whole time.
 
-The daemon also checks for updates on its own (5 minutes after it starts, every 6 hours, and on each ship). It installs a newer release, then waits until no deploy or rollback is running before it restarts into it. See [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates).
+The daemon also checks for updates on its own (5 minutes after it starts, every 6 hours, and on each ship). It installs a newer release, then refuses new commands and waits until no deploy or rollback is running before it restarts into it. See [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates).
 
 ---
 

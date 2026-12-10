@@ -377,25 +377,14 @@ func TestHandleSecretsCorruptStore(t *testing.T) {
 }
 
 func TestHandleSecretsSaveFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes into a read-only directory")
-	}
+	// The store directory is a dangling symlink: reading through it finds
+	// no store yet, but the save cannot create the directory it names.
+	dir := filepath.Join(t.TempDir(), "store")
 
-	dir := t.TempDir()
-
-	// A store directory that can be read but not written: the load finds no
-	// store, and the atomic save cannot create its temp file.
-	err := os.Chmod(dir, secretsDirPerm&^0o200)
+	err := os.Symlink(filepath.Join(t.TempDir(), "absent", "store"), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	t.Cleanup(func() {
-		chmodErr := os.Chmod(dir, secretsDirPerm)
-		if chmodErr != nil {
-			t.Error(chmodErr)
-		}
-	})
 
 	handler := secretsTestHandlerAt(dir)
 

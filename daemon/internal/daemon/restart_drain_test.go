@@ -50,20 +50,7 @@ func TestRestartIntoUpdateClosesAdmissionWhileDraining(t *testing.T) {
 		handler.restartIntoUpdate("[test]")
 	}()
 
-	// Wait for the restart to close admission.
-	deadline := time.Now().Add(2 * time.Second)
-	for handler.deployLocks.refusal("other") != daemonRestartingMessage {
-		if time.Now().After(deadline) {
-			t.Fatal("new operations were still accepted while the update waited")
-		}
-
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	if otherRelease, ok := handler.deployLocks.tryAcquire("other"); ok {
-		otherRelease()
-		t.Fatal("a new operation started while the update was draining")
-	}
+	waitForRefusal(t, handler.deployLocks)
 
 	if restarts.Load() != 0 {
 		t.Fatal("restarted while a deploy held its lock")
