@@ -376,7 +376,7 @@ func TestShipDeployServerlessConfigErrors(t *testing.T) {
 			opts.canary = tcase.canary
 			run, _, jsonBuf := shipTestRunWith(opts)
 
-			err := run.deployServerless(context.Background(), tcase.cfg, new(nextcore.NextCorePayload))
+			err := run.deployServerless(context.Background(), tcase.cfg, new(nextcore.NextCorePayload), nil)
 			if rootTestExitCode(err) != 1 {
 				t.Fatalf("err = %v, want exit 1", err)
 			}
@@ -405,7 +405,7 @@ func TestShipDeployServerlessDeployFailure(t *testing.T) {
 	var err error
 
 	_, _ = rootTestCaptureOutput(t, func() {
-		err = run.deployServerless(context.Background(), cfg, new(nextcore.NextCorePayload))
+		err = run.deployServerless(context.Background(), cfg, new(nextcore.NextCorePayload), nil)
 	})
 
 	if rootTestExitCode(err) != 1 || run.rep.Stage != "deploy" || run.rep.Provider != "gcp" {
@@ -926,5 +926,35 @@ func TestVerifyLiveURLRetriesOnHTTPError(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "Smoke check 1/6") || !strings.Contains(buf.String(), "HTTP 502") {
 		t.Errorf("log should report the failed attempt: %q", buf.String())
+	}
+}
+
+// VPS targets have no serverless preflight.
+func TestShipPreflightSkipsVPS(t *testing.T) {
+	t.Parallel()
+
+	run, _, _ := shipTestRunWith(shipTestNoFlags())
+
+	pre, err := run.preflight(context.Background(), shipTestVPSConfig(""))
+	if err != nil || pre != nil {
+		t.Fatalf("preflight = %v, %v; want nothing for VPS", pre, err)
+	}
+}
+
+// A serverless deploy that can't start fails at the preflight stage, before
+// the build.
+func TestShipPreflightFailureStopsBeforeBuild(t *testing.T) {
+	rootTestProject(t, "")
+
+	run, _, _ := shipTestRunWith(shipTestNoFlags())
+
+	var err error
+
+	_, _ = rootTestCaptureOutput(t, func() {
+		_, err = run.preflight(context.Background(), logsTestServerlessConfig("gcp"))
+	})
+
+	if rootTestExitCode(err) != 1 || run.rep.Stage != "preflight" {
+		t.Errorf("err = %v, report = %+v", err, run.rep)
 	}
 }

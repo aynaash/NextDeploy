@@ -117,7 +117,7 @@ nextdeploy ship [flags]
 }
 ```
 
-`status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
+`status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `preflight` (credentials and secrets, checked before the build), `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
 
 When `stage` is `build`, the report also has `diagnostics`, parsed from the `next build` output:
 

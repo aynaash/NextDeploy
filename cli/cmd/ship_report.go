@@ -30,9 +30,10 @@ var errShipHTTPStatus = errors.New("HTTP")
 // shipReport is the single JSON object `nextdeploy ship --json` prints on
 // stdout, on success and on every failure path.
 type shipReport struct {
-	Status string `json:"status"`          // "success" or "failed".
-	Stage  string `json:"stage,omitempty"` // where it failed: config, build, deploy, connect, upload, activate, verify.
-	Error  string `json:"error,omitempty"`
+	Status string `json:"status"` // "success" or "failed".
+	// Stage is where it failed: config, preflight, build, deploy, connect, upload, activate, verify.
+	Stage string `json:"stage,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Diagnostics are the build failures parsed from `next build` output
 	// (file, line, kind, message, hint). Present when stage is "build".
 	Diagnostics   []nextbuild.Diagnostic `json:"diagnostics,omitempty"`

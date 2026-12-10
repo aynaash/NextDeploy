@@ -142,6 +142,11 @@ func runShip(opts shipOptions) error {
 
 	run.traceStart(cfg)
 
+	preflighted, err := run.preflight(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
 	result, err := run.build(ctx, cfg)
 	if err != nil {
 		return err
@@ -155,7 +160,7 @@ func runShip(opts shipOptions) error {
 	}
 
 	if result.EffectiveTarget == targetServerless {
-		err = run.deployServerless(ctx, cfg, &result.Payload)
+		err = run.deployServerless(ctx, cfg, &result.Payload, preflighted)
 		if err != nil {
 			return err
 		}
@@ -256,8 +261,37 @@ func (r *shipRun) build(ctx context.Context, cfg *config.NextDeployConfig) (*bui
 	return nil, r.failf("build", "Build flow failed: %v", err)
 }
 
+// preflight checks credentials and the secret set before `next build`, for
+// serverless targets, so a deploy that cannot succeed fails in seconds rather
+// than after the build. It returns nil for VPS targets, which have their own
+// connection check.
+func (r *shipRun) preflight(ctx context.Context, cfg *config.NextDeployConfig) (*serverless.Preflighted, error) {
+	if cfg.ResolveTargetType("") != targetServerless || cfg.Serverless == nil {
+		return nil, nil //nolint:nilnil // no preflight for this target is not an error.
+	}
+
+	preflighted, err := serverless.Preflight(ctx, cfg, r.deployOptions(nil))
+	if err != nil {
+		return nil, r.failf("preflight", "Checks before the build failed: %v", err)
+	}
+
+	return preflighted, nil
+}
+
+// deployOptions maps the ship flags onto serverless.DeployOptions.
+func (r *shipRun) deployOptions(preflighted *serverless.Preflighted) serverless.DeployOptions {
+	return serverless.DeployOptions{
+		Verbose:       r.opts.verbose,
+		Provision:     !r.opts.noProvision,
+		Verify:        r.opts.verify,
+		CanaryPercent: r.opts.canary,
+		Preflighted:   preflighted,
+	}
+}
+
 func (r *shipRun) deployServerless(
 	ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload,
+	preflighted *serverless.Preflighted,
 ) error {
 	if cfg.Serverless == nil {
 		return r.failf("config", "Inferred 'serverless' target but 'serverless' config block is missing.")
@@ -273,12 +307,7 @@ func (r *shipRun) deployServerless(
 
 	traceTarget := targetServerless + "/" + cfg.Serverless.Provider
 
-	deployRes, err := serverless.DeployWithOptions(ctx, cfg, meta, serverless.DeployOptions{
-		Verbose:       r.opts.verbose,
-		Provision:     !r.opts.noProvision,
-		Verify:        r.opts.verify,
-		CanaryPercent: r.opts.canary,
-	})
+	deployRes, err := serverless.DeployWithOptions(ctx, cfg, meta, r.deployOptions(preflighted))
 	if err != nil {
 		event := shipHandoffEvent(shipEventDeployError, traceTarget, cfg.App.Environment)
 		event.ErrorMsg = err.Error()
