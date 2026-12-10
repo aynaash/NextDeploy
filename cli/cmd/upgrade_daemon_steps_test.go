@@ -28,7 +28,7 @@ func upgradeTestNoNetwork(t *testing.T) upgradeDaemonSteps {
 			return updater.Release{}, errUpgradeTestLatest
 		},
 		fetch: upgradeTestFetchers(&calls, errUpgradeTestDownload, nil),
-		install: func(*shared.Logger, string, string, string) error {
+		install: func(*shared.Logger, upgradeBinaries, string, string) error {
 			t.Error("unexpected install")
 
 			return errUpgradeTestInstall
@@ -38,14 +38,26 @@ func upgradeTestNoNetwork(t *testing.T) upgradeDaemonSteps {
 
 // upgradeTestSteps reports release v1.3.0, records the fetch steps in
 // fetched and the installs in installed, and fails the install on failOn.
+// Every server is amd64 except web-03, which is arm64.
 func upgradeTestSteps(fetched, installed *[]string, failOn string) upgradeDaemonSteps {
 	return upgradeDaemonSteps{
 		latest: func() (updater.Release, error) {
 			return updater.Release{TagName: "v1.3.0", HTMLURL: ""}, nil
 		},
 		fetch: upgradeTestFetchers(fetched, nil, nil),
-		install: func(_ *shared.Logger, newBin, tag, target string) error {
-			*installed = append(*installed, target+" "+filepath.Base(newBin)+" "+tag)
+		install: func(_ *shared.Logger, binaries upgradeBinaries, tag, target string) error {
+			goarch := "amd64"
+			if target == "web-03" {
+				goarch = "arm64"
+			}
+
+			newBin, err := binaries(goarch)
+			if err != nil {
+				return err
+			}
+
+			*installed = append(*installed,
+				target+" "+filepath.Base(filepath.Dir(newBin))+"/"+filepath.Base(newBin)+" "+tag)
 			if target == failOn {
 				return exitWith(1)
 			}
@@ -73,8 +85,9 @@ func TestDefaultUpgradeDaemonStepsUseTheVerifiedDownload(t *testing.T) {
 	}
 }
 
-// TestRunUpgradeDaemonAllUpgradesEveryServerOnce downloads once and installs
-// on each server by its label, in config order.
+// TestRunUpgradeDaemonAllUpgradesEveryServerOnce downloads each arch once and
+// installs on each server by its label, in config order, with the binary
+// built for that server's architecture.
 func TestRunUpgradeDaemonAllUpgradesEveryServerOnce(t *testing.T) {
 	rootTestProject(t, fleetTestYAML)
 
@@ -90,13 +103,17 @@ func TestRunUpgradeDaemonAllUpgradesEveryServerOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []string{"web-01 nextdeployd v1.3.0", "web-02 nextdeployd v1.3.0", "web-03 nextdeployd v1.3.0"}
+	want := []string{
+		"web-01 amd64/nextdeployd v1.3.0", "web-02 amd64/nextdeployd v1.3.0", "web-03 arm64/nextdeployd v1.3.0",
+	}
 	if !reflect.DeepEqual(installed, want) {
 		t.Errorf("installed = %q, want %q", installed, want)
 	}
 
-	if len(fetched) != 2 || !strings.HasPrefix(fetched[0], "download|v1.3.0|nextdeployd_1.3.0_linux_amd64") {
-		t.Errorf("one download and one extract, got %q", fetched)
+	// amd64 is fetched once for two servers, then arm64 once.
+	if len(fetched) != 4 || !strings.HasPrefix(fetched[0], "download|v1.3.0|nextdeployd_1.3.0_linux_amd64") ||
+		!strings.HasPrefix(fetched[2], "download|v1.3.0|nextdeployd_1.3.0_linux_arm64") {
+		t.Errorf("one download and one extract per arch, got %q", fetched)
 	}
 
 	if !strings.Contains(stdout, "Latest version: v1.3.0") {
@@ -118,7 +135,7 @@ func TestRunUpgradeDaemonOneServerKeepsTheUsersChoice(t *testing.T) {
 			upgradeTestSteps(&fetched, &installed, ""))
 	})
 
-	if err != nil || len(installed) != 1 || installed[0] != "203.0.113.12 nextdeployd v1.3.0" {
+	if err != nil || len(installed) != 1 || installed[0] != "203.0.113.12 amd64/nextdeployd v1.3.0" {
 		t.Errorf("err %v, installed %q", err, installed)
 	}
 }

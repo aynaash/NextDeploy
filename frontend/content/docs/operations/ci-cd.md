@@ -69,4 +69,4 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
 
-For a VPS, add your `SSH_PRIVATE_KEY` to GitHub Secrets (the workflow loads it with `ssh-agent`) and run `nextdeploy ship` when you merge to `main`. With more than one server in `nextdeploy.yml`, run `nextdeploy ship --all` (or `--server <name>`); without either, ship refuses to pick a server.
+For a VPS, add your `SSH_PRIVATE_KEY` to GitHub Secrets (the workflow loads it with `ssh-agent`) and run `nextdeploy ship` when you merge to `main`. With more than one server in `nextdeploy.yml`, `generate-ci` writes `nextdeploy ship --verify --all` so every server gets the release; with one server it writes plain `nextdeploy ship --verify`. Run `generate-ci --force` again if you add or remove servers.

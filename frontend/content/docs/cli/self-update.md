@@ -27,7 +27,13 @@ nextdeploy version
 ### What it does
 1. Checks for a release: queries `https://api.github.com/repos/aynaash/NextDeploy/releases/latest`.
 2. Picks the platform: detects the host operating system (`darwin`, `linux`, `windows`) and architecture (`arm64`, `amd64`).
-3. Verifies the checksum: downloads `checksums.txt` and computes the SHA-256 hash of the archive. If the hashes don't match, the update stops and nothing on disk changes.
+3. Verifies the checksum: downloads the release's `checksums.txt` first, then the archive, and compares the archive's SHA-256 hash with its line in that file. If `checksums.txt` can't be downloaded, has no line for the archive, or the hashes don't match, the update stops and nothing on disk changes:
+
+   ```text
+   [verification] refusing to install a release that did not verify against checksums.txt: checksums.txt could not be downloaded for v1.3.0: HTTP 404
+   ```
+
+   Earlier versions installed the archive unchecked when `checksums.txt` was missing. Every NextDeploy release publishes `checksums.txt`, so this only fails when GitHub can't be reached or a download was tampered with. Try again later. The daemon's own updates fail the same way; it logs the error and tries again at its next check.
 4. Swaps the binary: writes the new executable to a temporary file (`nextdeploy.tmp`) next to the current binary and calls `os.Rename()`. On POSIX systems the rename is atomic, so it's safe even while the CLI is running.
 
 ---
@@ -57,16 +63,17 @@ nextdeploy upgrade-daemon --all
 ```
 
 ### How the daemon upgrade works
-1. The CLI looks up the latest release on GitHub and downloads its `nextdeployd` `linux_amd64` archive.
-2. It checks the archive against the release's `checksums.txt`, the same check `nextdeploy update` makes. A mismatch stops the upgrade.
-3. It uploads the binary over SFTP, moves it to `/usr/local/bin/nextdeployd` and runs `systemctl restart nextdeployd`.
-4. It runs `nextdeployd version` on the server and fails unless that reports the new release.
+1. The CLI looks up the latest release on GitHub and asks the server for its architecture (`uname -m`). `x86_64` gets the `linux_amd64` archive and `aarch64` (Graviton, Ampere, Raspberry Pi 64-bit) gets `linux_arm64`. Any other architecture stops the upgrade with an error that names it.
+2. It checks the archive against the release's `checksums.txt`, the same check `nextdeploy update` makes. A mismatch, or a release with no `checksums.txt` entry for the archive, stops the upgrade.
+3. It uploads the binary over SFTP and moves it to `/usr/local/bin/nextdeployd`. The running daemon keeps going.
+4. It runs `nextdeployd restart` on the server. The daemon waits until no deploy, rollback or destroy is running, then restarts into the new binary: the same wait its own updates make. If a deploy is still running after 5 minutes, nothing is restarted and the run fails; run `upgrade-daemon` again once the deploy has finished.
+5. It runs `nextdeployd version` on the server and fails unless that reports the new release.
 
-Your running Next.js processes and Caddy are not restarted, so users see no downtime. The restart is immediate, so don't run `upgrade-daemon` while a deploy to that server is in progress. With `--all` the download happens once, and the first server that fails stops the run; the servers after it aren't touched.
+Your running Next.js processes and Caddy are not restarted, so users see no downtime, and a deploy that's running finishes first. A daemon older than this release has no `restart` command; the CLI then checks the server every 5 seconds until no `nextdeployd ship`, `rollback` or other deploy command is running (for up to 5 minutes) and only then runs `systemctl restart nextdeployd`. With `--all` each archive is downloaded once, even if your servers mix x86_64 and arm64, and the first server that fails stops the run; the servers after it aren't touched.
 
 ### Automatic daemon updates
 
-The daemon also updates itself: 5 minutes after it starts and every 6 hours after that, and in the background whenever you ship. When it finds a newer release, it installs the binary but doesn't restart right away. It waits until no deploy or rollback holds a lock, then restarts into the new version, so a ship that triggered the check, or any deploy that's running, finishes first. A command that arrives in the few seconds between that point and the restart is refused with:
+The daemon also updates itself: 5 minutes after it starts and every 6 hours after that, and in the background whenever you ship. Like `nextdeploy update`, it installs nothing that doesn't verify against the release's `checksums.txt`; a failed check is logged and retried at the next one. When it finds a newer release, it installs the binary but doesn't restart right away. It waits until no deploy or rollback holds a lock, then restarts into the new version, so a ship that triggered the check, or any deploy that's running, finishes first. A command that arrives in the few seconds between that point and the restart is refused with:
 
 ```text
 nextdeployd is restarting into an update it just installed; retry in a few seconds

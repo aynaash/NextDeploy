@@ -69,19 +69,19 @@ func TestDetectTargetScript_UsesVariableAndPrefix(t *testing.T) {
 func TestUnknownTargetRendersNothing(t *testing.T) {
 	t.Parallel()
 
-	if got := deployStep("gcp"); got != "" {
+	if got := deployStep("gcp", 1); got != "" {
 		t.Errorf("deployStep(gcp) = %q, want empty", got)
 	}
 
-	if got := gatedDeployStep("gcp"); got != "" {
+	if got := gatedDeployStep("gcp", 1); got != "" {
 		t.Errorf("gatedDeployStep(gcp) = %q, want empty", got)
 	}
 
-	if got := gitlabDeployCommands("gcp"); got != "" {
+	if got := gitlabDeployCommands("gcp", 1); got != "" {
 		t.Errorf("gitlabDeployCommands(gcp) = %q, want empty", got)
 	}
 
-	if _, known := deployStepFor("gcp"); known {
+	if _, known := deployStepFor("gcp", 1); known {
 		t.Error("deployStepFor(gcp) reported a known target")
 	}
 }
@@ -90,12 +90,12 @@ func TestGatedDeployStep_GatesOnDetectOutput(t *testing.T) {
 	t.Parallel()
 
 	for _, target := range []string{TargetCloudflare, TargetAWS, TargetVPS} {
-		gated := gatedDeployStep(target)
+		gated := gatedDeployStep(target, 1)
 		if !strings.Contains(gated, "if: steps.detect.outputs.type == '"+target+"'") {
 			t.Errorf("%s gated step is not gated on the detect output:\n%s", target, gated)
 		}
 
-		if strings.Contains(deployStep(target), "if:") {
+		if strings.Contains(deployStep(target, 1), "if:") {
 			t.Errorf("%s ungated step carries an if:", target)
 		}
 	}

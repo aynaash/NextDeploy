@@ -53,6 +53,7 @@ const (
 	cmdSecurityCheck = "security-check"
 	cmdDestroy       = "destroy"
 	cmdStop          = "stop"
+	cmdRestart       = "restart"
 	cmdRemove        = "remove"
 	cmdHelp          = "help"
 	cmdVersion       = "version"
@@ -209,6 +210,7 @@ func (c *cli) subcommands() map[string]subcommand {
 		cmdCaddyBan:      c.runCaddyBan,
 		cmdDestroy:       c.runDestroy,
 		cmdStop:          c.runStop,
+		cmdRestart:       c.runRestart,
 		cmdRemove:        c.runDestroy, // remove is an alias for destroy.
 		cmdHelp:          c.runHelp,
 		"--help":         c.runHelp,

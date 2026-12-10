@@ -98,9 +98,9 @@ nextdeploy upgrade-daemon          # --server <name> or --all with several serve
 ```
 
 ### What happens
-1. The CLI downloads the latest `nextdeployd` release and checks it against the release's `checksums.txt`.
+1. The CLI reads the server's architecture (`uname -m`: `x86_64` or `aarch64`), downloads the latest `nextdeployd` release built for it and checks it against the release's `checksums.txt`.
 2. It uploads the binary and moves it to `/usr/local/bin/nextdeployd`.
-3. It runs `systemctl restart nextdeployd`.
+3. It runs `nextdeployd restart`: the daemon waits until no deploy, rollback or destroy is running, then restarts into the new binary. A deploy still running after 5 minutes fails the upgrade and nothing is restarted.
 4. It runs `nextdeployd version` on the server and fails unless that reports the new release.
 5. Your Next.js processes and Caddy keep serving the whole time.
 

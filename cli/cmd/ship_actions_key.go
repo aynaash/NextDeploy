@@ -302,39 +302,9 @@ func (r *shipRun) confirmActionsKey(result *buildflow.Result) {
 // false when the app has none. A stored value Next would reject is an
 // error, and the value itself is never part of one.
 func (n *sshNode) readActionsKey(ctx context.Context) actionsKeyRead {
-	read := actionsKeyRead{server: n.name, value: "", present: false, err: nil}
+	value, present, err := readStoredActionsKey(ctx, n.run, n.app)
 
-	out, err := n.run(ctx, secretsDaemonCmd(secretsActionList, n.app))
-	if err != nil {
-		read.err = err
-
-		return read
-	}
-
-	if !slices.Contains(parseSecretNames(out), fleet.ActionsKeyEnv) {
-		return read
-	}
-
-	value, err := n.run(ctx, secretsDaemonKeyCmd(secretsActionGet, n.app, fleet.ActionsKeyEnv))
-	if err != nil {
-		read.err = err
-
-		return read
-	}
-
-	value = strings.TrimSpace(value)
-
-	err = fleet.ValidateActionsKey(value)
-	if err != nil {
-		// The message never contains the value.
-		read.err = fmt.Errorf("the stored key is not usable: %w", err)
-
-		return read
-	}
-
-	read.value, read.present = value, true
-
-	return read
+	return actionsKeyRead{server: n.name, value: value, present: present, err: err}
 }
 
 // setActionsKey stores value as the app's secret. It goes over stdin, so it

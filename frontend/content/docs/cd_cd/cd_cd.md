@@ -167,7 +167,7 @@ jobs:
 - `SSH_KNOWN_HOSTS`: Output of `ssh-keyscan -H <your-server-ip>` for host-key pinning.
 - `NEXTDEPLOY_STRICT_HOST_KEY`: (Optional) `1` makes the CLI refuse a server that isn't in `known_hosts` instead of trusting it on first use. A server whose key doesn't match is always refused.
 
-The Server Actions key needs no CI secret: `ship` reads the one pinned on the servers, so a build in CI gets the same action IDs as one from your machine. With more than one server in `nextdeploy.yml`, the generated `nextdeploy ship --verify` step refuses to pick one: change it to `nextdeploy ship --all --verify` (or `--server <name>`).
+The Server Actions key needs no CI secret: `ship` reads the one pinned on the servers, so a build in CI gets the same action IDs as one from your machine. With more than one server in `nextdeploy.yml`, the generated step runs `nextdeploy ship --verify --all`, which deploys to every server; with one it runs `nextdeploy ship --verify`. Run `generate-ci --force` again if you add or remove servers.
 
 ### For AWS serverless
 - `AWS_ACCESS_KEY_ID`: IAM user access key with Lambda, CloudFront, S3, and Secrets Manager permissions.

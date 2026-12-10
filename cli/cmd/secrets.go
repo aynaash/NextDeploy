@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
@@ -127,11 +129,13 @@ func newSecretsUnsetCmd(scope *secretsScope) *cobra.Command {
 }
 
 func newSecretsLoadCmd(scope *secretsScope) *cobra.Command {
-	return &cobra.Command{
+	var opts secretsWriteOptions
+
+	cmd := &cobra.Command{
 		Use:   "load [FILENAME]",
 		Short: "Load secrets from a .env file",
 		Long: "Reads a local .env file and uploads all key-value pairs to the daemon or cloud provider. " +
-			"Defaults to '.env' if no filename is provided.",
+			"Defaults to '.env' if no filename is provided.\n\n" + secretsActionsKeyHelp,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			filename := secretsDefaultEnvFile
@@ -139,21 +143,45 @@ func newSecretsLoadCmd(scope *secretsScope) *cobra.Command {
 				filename = args[0]
 			}
 
-			return runSecretsLoad(filename, scope.environment, scope.deps())
+			return runSecretsLoad(filename, scope.environment, opts, scope.deps())
 		},
 	}
+
+	addReplaceActionsKeyFlag(cmd, &opts)
+
+	return cmd
 }
 
 func newSecretsSyncCmd(scope *secretsScope) *cobra.Command {
-	return &cobra.Command{
+	var opts secretsWriteOptions
+
+	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync secrets from local sources (including Doppler) to remote",
 		Long: `Reads secrets from local allowlisted sources (Doppler if active via doppler run,
-.env, and secrets.files[]) and updates the remote target (Cloudflare Worker secrets or AWS Secrets Manager).`,
+.env, and secrets.files[]) and updates the remote target (the VPS daemon, Cloudflare Worker secrets
+or AWS Secrets Manager).
+
+` + secretsActionsKeyHelp,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runSecretsSync(scope.environment, scope.deps())
+			return runSecretsSync(scope.environment, opts, scope.deps())
 		},
 	}
+
+	addReplaceActionsKeyFlag(cmd, &opts)
+
+	return cmd
+}
+
+// secretsActionsKeyHelp is the load/sync help on the pinned Server Actions key.
+const secretsActionsKeyHelp = "VPS: a NEXT_SERVER_ACTIONS_ENCRYPTION_KEY that differs from the one the " +
+	"server holds (the first ship pins it) is skipped with a warning, because changing it changes every " +
+	"Server Action ID once. Pass --replace-actions-key to write it anyway."
+
+// addReplaceActionsKeyFlag adds --replace-actions-key to load or sync.
+func addReplaceActionsKeyFlag(cmd *cobra.Command, opts *secretsWriteOptions) {
+	cmd.Flags().BoolVar(&opts.replaceActionsKey, replaceActionsKeyFlag, false,
+		"VPS: replace the Server Actions key the server holds (every Server Action ID changes once)")
 }
 
 // secretsPruneOptions carries the flag values of one `secrets prune` run.
@@ -773,7 +801,7 @@ func (s secretsVPSStore) unset(ctx context.Context, keys []string, log *shared.L
 	return allUnset
 }
 
-func runSecretsLoad(filename, environment string, deps remoteCommandDeps) error {
+func runSecretsLoad(filename, environment string, opts secretsWriteOptions, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
 	// The path is the user's own CLI argument, read with the user's own
@@ -795,7 +823,40 @@ func runSecretsLoad(filename, environment string, deps remoteCommandDeps) error 
 
 	log.Info("Loading %d secrets from %s...", len(secrets), filename)
 
-	return runSecretAction(secretsActionSet, secrets, environment, deps)
+	cfg, err := secretsLoadConfig(environment, log)
+	if err != nil {
+		return err
+	}
+
+	// Serverless targets have no pinned Server Actions key: set the lines as
+	// `secrets set` does.
+	if strings.EqualFold(cfg.ResolveTargetType(""), targetServerless) {
+		return runSecretAction(secretsActionSet, secrets, environment, deps)
+	}
+
+	values := secretArgValues(secrets)
+
+	err = checkSecretValues(values)
+	if err != nil {
+		log.Error("%v; nothing was set", err)
+
+		return exitWith(1)
+	}
+
+	return secretsWriteVPS(cfg, values, opts, log, deps)
+}
+
+// secretsWriteVPS writes values to the chosen server, or to every server
+// with --all, keeping a pinned Server Actions key unless opts says otherwise.
+func secretsWriteVPS(
+	cfg *config.NextDeployConfig, values map[string]string, opts secretsWriteOptions, log *shared.Logger,
+	deps remoteCommandDeps,
+) error {
+	if deps.allServers {
+		return secretsSyncFleet(cfg, values, opts, log, deps)
+	}
+
+	return secretsSyncVPS(cfg.App.Name, values, opts, log, deps)
 }
 
 // secretsParseEnvLines keeps the KEY=VALUE lines of a .env file, skipping
@@ -825,7 +886,7 @@ func secretsParseEnvLines(data string) []string {
 	return secrets
 }
 
-func runSecretsSync(environment string, deps remoteCommandDeps) error {
+func runSecretsSync(environment string, opts secretsWriteOptions, deps remoteCommandDeps) error {
 	log := secretsLogger()
 
 	cfg, err := secretsLoadConfig(environment, log)
@@ -853,12 +914,8 @@ func runSecretsSync(environment string, deps remoteCommandDeps) error {
 		return exitWith(1)
 	}
 
-	if target == targetVPS && deps.allServers {
-		return secretsSyncFleet(cfg, local, log, deps)
-	}
-
 	if target == targetVPS {
-		return secretsSyncVPS(cfg.App.Name, local, log, deps)
+		return secretsWriteVPS(cfg, local, opts, log, deps)
 	}
 
 	if deps.allServers {
@@ -876,7 +933,9 @@ func runSecretsSync(environment string, deps remoteCommandDeps) error {
 	return secretsSyncServerless(cfg, local, log, deps)
 }
 
-func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger, deps remoteCommandDeps) error {
+func secretsSyncVPS(
+	appName string, local map[string]string, opts secretsWriteOptions, log *shared.Logger, deps remoteCommandDeps,
+) error {
 	log.Info("Syncing %d secret(s) to VPS NextDeploy Daemon...", len(local))
 
 	store, err := secretsConnectVPS(log, deps, appName)
@@ -888,7 +947,7 @@ func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger,
 	ctx, cancel := context.WithTimeout(context.Background(), secretsVPSSyncTimeout)
 	defer cancel()
 
-	failed := store.sync(ctx, local, log)
+	failed := store.sync(ctx, local, opts, log)
 	if failed > 0 {
 		// It used to print "All secrets synced" and exit 0 here even when
 		// keys failed, which a CI job would read as success.
@@ -902,11 +961,28 @@ func secretsSyncVPS(appName string, local map[string]string, log *shared.Logger,
 	return nil
 }
 
-// sync writes every local secret to the store and returns how many failed.
-func (s secretsVPSStore) sync(ctx context.Context, local map[string]string, log *shared.Logger) int {
+// sync writes every local secret to the store, in key order, and returns
+// how many failed. A Server Actions key is only written when
+// allowActionsKeyWrite says so.
+func (s secretsVPSStore) sync(
+	ctx context.Context, local map[string]string, opts secretsWriteOptions, log *shared.Logger,
+) int {
 	failed := 0
 
-	for key, value := range local {
+	for _, key := range slices.Sorted(maps.Keys(local)) {
+		value := local[key]
+
+		if key == fleet.ActionsKeyEnv {
+			write, ok := s.allowActionsKeyWrite(ctx, value, opts, log)
+			if !ok {
+				failed++
+			}
+
+			if !write {
+				continue
+			}
+		}
+
 		daemonCmd := secretsDaemonSetCmd(s.appName, key)
 
 		_, err := s.srv.ExecuteCommandWithStdin(ctx, s.host, daemonCmd, strings.NewReader(value), nil)

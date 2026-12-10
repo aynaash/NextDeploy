@@ -236,6 +236,7 @@ App secrets. All subcommands take `-e, --environment <name>` and, on a VPS with 
 - `unset KEY...`
 - `load [FILE]`: load from a `.env` file.
 - `sync`: push from local sources (including Doppler) to the target.
+- `--replace-actions-key` (`load`/`sync`, VPS): without it, a `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` that differs from the server's pinned key is skipped (server keeps its key, warning `NOT replacing NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, exit 0); an identical one is not rewritten; a server with none gets it. Replacing changes every Server Action ID once (open tabs fail until reload), so only pass it when the user asks to change the key. An unreadable stored key is not written and exits 1.
 - `prune`: dry run listing remote secrets that aren't in the local allowlist. `--apply` deletes them ⚠.
 
 Any key that fails (or `get` on a missing key, or a `set` argument that isn't `KEY=VALUE`) exits 1, on every target. `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` must be base64 of 16, 24 or 32 bytes and `NEXTDEPLOY_REDIS_URL` a `redis://`/`rediss://` URL; bad values are refused before anything is written.
@@ -258,6 +259,7 @@ Writes a CI workflow.
 - `--provider <github-actions|gitlab-ci>` (default `github-actions`)
 - `--preview`: also per-PR preview workflows (Cloudflare only).
 - `--output <path>`, `--target <cloudflare|vps|aws|auto>`, `--force`
+- VPS with more than one server in `nextdeploy.yml`: the deploy step runs `nextdeploy ship --verify --all`; with one, `nextdeploy ship --verify`. Re-run with `--force` after changing the server list.
 
 ### `nextdeploy prepare` ⚠
 One-time setup of a Linux VPS over SSH: installs the daemon and Caddy and sets up the systemd service.
@@ -266,11 +268,11 @@ One-time setup of a Linux VPS over SSH: installs the daemon and Caddy and sets u
 - Reads `app.behind_cloudflare` from `nextdeploy.yml`. When true, the firewall allows 80/443 from Cloudflare's IP ranges only, and fail2ban bans by visitor IP in Caddy (`/etc/caddy/nextdeploy-bans.caddy`) instead of in the firewall. Re-run it after changing the setting; it then prints the hostnames that must be proxied (orange cloud). The CLI always sends `--behind-cloudflare=true|false`; without the flag (an older CLI) the server keeps its current mode. With `ingress.type: external` it also sends `--trusted-proxies=<cidrs>`: the firewall admits 80/443 from those only and fail2ban never bans them. `nextdeploy status` and `security check` warn about an app that isn't behind Cloudflare on a server locked to Cloudflare, and about an app without `ingress.type: external` on a server locked to load balancer proxies. Prepare refuses the lockdown while `sshd` listens on 80 or 443 (`not enabling the firewall: sshd listens on a web port ...`); move SSH first. On ufw with `IPV6=no` and a public IPv6 address it prints `WARNING: the lockdown covers IPv4 only`. It installs Caddy with the Coraza WAF and the Cloudflare DNS module, and fail2ban (plus `nftables` on Debian/Ubuntu) with jails on `backend = auto`.
 
 ### `nextdeploy upgrade-daemon` (alias `update-daemon`) ⚠
-Downloads the latest `nextdeployd`, checks it against the release's `checksums.txt`, uploads it, restarts the daemon at once and checks `nextdeployd version`.
+Reads the server's architecture (`uname -m`: `x86_64` → `linux_amd64`, `aarch64` → `linux_arm64`; anything else is refused with an error naming it), downloads that `nextdeployd`, checks it against the release's `checksums.txt` (missing checksums also stop it), uploads it, then runs `nextdeployd restart`: the daemon restarts once no deploy, rollback or destroy holds a lock. A deploy still running after 5 minutes fails the command and nothing restarts; run it again later. A daemon too old for `restart` is polled until no `nextdeployd ship/rollback/...` process runs (5-minute limit), then restarted with systemctl. Finally it checks `nextdeployd version`.
 - `--server <name>`: required when `servers` lists more than one.
-- `--all`: every server, one at a time; stops at the first failure.
+- `--all`: every server, one at a time; each architecture downloaded once; stops at the first failure.
 
-The daemon also updates itself (5 minutes after start, every 6 hours, and on each ship). It installs first and restarts only once no deploy or rollback holds a lock; a command arriving in that moment is refused with `nextdeployd is restarting into an update it just installed; retry in a few seconds`. Retry it.
+The daemon also updates itself (5 minutes after start, every 6 hours, and on each ship). `nextdeploy update`, `upgrade-daemon` and the daemon's own updates all refuse a release that doesn't verify against `checksums.txt` (missing file, no line for the archive, or a mismatch): `[verification] refusing to install a release that did not verify against checksums.txt: ...`; the daemon logs it and retries at its next check. It installs first and restarts only once no deploy or rollback holds a lock; a command arriving in that moment is refused with `nextdeployd is restarting into an update it just installed; retry in a few seconds`. Retry it.
 
 ### `nextdeploy ingress`
 VPS, `ingress.type: cloudflare_lb`. `ingress apply [--dry-run] [--rotate-cert] [--json]` reconciles the load balancer, pool and monitor (idempotent; drained servers stay drained; only NextDeploy's fields are patched). `ingress status [--json]` prints `{monitor, pool: {name, origins: [{name, address, enabled}]}, load_balancer}`; a resource not created yet is `null`.

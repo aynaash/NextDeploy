@@ -57,6 +57,7 @@ Available commands:
                             Start a staged release and switch traffic to it (step 2)
   status --appName=<name>   Check app status
   stop --appName=<name>     Stop an application
+  restart                   Restart the daemon once no deploy is running
   destroy --appName=<name>  Remove an application
   remove --appName=<name>   Remove an application (alias for destroy)
   logs --appName=<name>     Stream app logs
@@ -262,6 +263,18 @@ func (c *cli) runStop(_ context.Context, args []string) error {
 	}
 
 	return c.sendAppCommand(cmdStop, appName)
+}
+
+// wireRestartDaemon is the daemon command type `restart` sends. It predates
+// the subcommand, so its name differs.
+const wireRestartDaemon = "restartDaemon"
+
+// runRestart asks the running daemon to restart itself once no deploy,
+// rollback or destroy holds a lock (nextdeploy upgrade-daemon runs it after
+// installing a new binary). The daemon refuses if one is still running after
+// its wait.
+func (c *cli) runRestart(_ context.Context, _ []string) error {
+	return c.send(newCommand(wireRestartDaemon, map[string]any{}))
 }
 
 func (c *cli) runDestroy(_ context.Context, args []string) error {

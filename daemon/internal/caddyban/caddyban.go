@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 // DefaultDir holds one list of banned IPs per jail.
@@ -423,33 +424,13 @@ func formatList(list []netip.Addr) string {
 }
 
 // writeAtomic replaces path with content in one rename, so Caddy never
-// reads a half-written file.
+// reads a half-written file, and fsyncs the file and its directory so a
+// crash right after a ban cannot leave an empty or missing ban file.
 func writeAtomic(path, content string, perm os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	err := sharedfs.WriteFileAtomic(path, []byte(content), perm,
+		sharedfs.AtomicOptions{TempPattern: "", Prepare: nil, Check: nil})
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-
-	tmpName := tmp.Name()
-
-	_, err = tmp.WriteString(content)
-	if err == nil {
-		err = tmp.Chmod(perm)
-	}
-
-	closeErr := tmp.Close()
-	if err == nil {
-		err = closeErr
-	}
-
-	if err == nil {
-		err = os.Rename(tmpName, path)
-	}
-
-	if err != nil {
-		removeErr := os.Remove(tmpName)
-
-		return errors.Join(fmt.Errorf("write %s: %w", path, err), removeErr)
+		return fmt.Errorf("caddy ban file: %w", err)
 	}
 
 	return nil

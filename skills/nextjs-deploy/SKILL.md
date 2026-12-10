@@ -53,6 +53,8 @@ nextdeploy secrets load .env.production       # bulk import from a file the user
 nextdeploy secrets sync
 ```
 
+On a VPS, `load` and `sync` keep the server's pinned `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` if the source has a different one, and warn (`NOT replacing ...`). Don't add `--replace-actions-key` unless the user asks to change that key: it changes every Server Action ID once and open tabs fail until they reload.
+
 ### 3. Plan
 
 ```bash

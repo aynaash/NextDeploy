@@ -56,16 +56,16 @@ The loader rejects unknown keys. See https://nextdeploy.org/docs/config/referenc
 | `nextdeploy security check` | `--json`, `--accept`, `--verbose`, `--server <name>` | VPS: signs of compromise and open doors, and each app's WAF mode (`waf`). Exit 2 high, 3 critical |
 | `nextdeploy logs traffic` | `--since 24h`, `--json`, `--follow`, `--top <n>`, `--host <a,b>`, `--server <name>` | VPS: humans vs verified/fake bots vs scanners, by country and serving layer (Caddy, Go sidecar, Node) |
 | `nextdeploy rollback` | `--steps <1-5>`, `--to <sha>`, `--release <id>`, `-e <env>`, `--server <name>`, `--all` | Points traffic at an earlier release. No rebuild |
-| `nextdeploy secrets` | `set KEY=VAL`, `get`, `list`, `unset`, `load <file>`, `sync`, `prune [--apply]`, `-e <env>`, `--server <name>`, `--all` | App secrets. Exits 1 if any key fails, on every target. Refuses a malformed `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` or `NEXTDEPLOY_REDIS_URL` before writing |
+| `nextdeploy secrets` | `set KEY=VAL`, `get`, `list`, `unset`, `load <file>`, `sync`, `prune [--apply]`, `-e <env>`, `--server <name>`, `--all`, `--replace-actions-key` (load/sync) | App secrets. Exits 1 if any key fails, on every target. Refuses a malformed `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` or `NEXTDEPLOY_REDIS_URL` before writing |
 | `nextdeploy cache init` | `--json` | VPS: sets `deployment.shared_cache: redis` (one Redis cache for every server) and prints the next steps |
 | `nextdeploy ingress apply` | `--dry-run`, `--rotate-cert`, `--json` | VPS, `ingress.type: cloudflare_lb`: creates or updates the Cloudflare load balancer, pool and health monitor for every server |
 | `nextdeploy ingress status` | `--json` | VPS: the load balancer and which servers are in rotation |
 | `nextdeploy drain <server>` / `undrain <server>` | | VPS: takes one server out of the Cloudflare load balancer, or puts it back |
 | `nextdeploy prepare` | `--server <name>`, `--all` | VPS: one-time server setup (Caddy with the WAF and Cloudflare DNS module, daemon, firewall, fail2ban). Re-run after changing `app.behind_cloudflare` or `ingress.trusted_proxies`. Ask first |
-| `nextdeploy upgrade-daemon` | `--server <name>`, `--all` | VPS: installs the latest `nextdeployd` (checksum-verified) and restarts it at once. Ask first |
+| `nextdeploy upgrade-daemon` | `--server <name>`, `--all` | VPS: installs the latest `nextdeployd` for the server's arch (x86_64 or aarch64, checksum-verified) and restarts it once no deploy is running. Ask first |
 | `nextdeploy creds` | `list`, `set <provider>`, `clear <provider>` | Cloud credentials. `set` is interactive |
 | `nextdeploy dev` | `-p <port>`, `-e <env>` | `next dev` with Cloudflare bindings available locally |
-| `nextdeploy generate-ci` | `--provider github-actions\|gitlab-ci`, `--preview` | Writes a CI workflow |
+| `nextdeploy generate-ci` | `--provider github-actions\|gitlab-ci`, `--preview` | Writes a CI workflow. VPS with several servers: its step runs `ship --verify --all` |
 | `nextdeploy destroy` | `--yes`, `-e <env>`, `--server <name>` | Deletes infrastructure. Only when the user asks |
 | `nextdeploy trace checkpoint` | `-m "<objective>"`, `--unfinished`, `--agent`, `--model` | Saves an agent checkpoint |
 | `nextdeploy trace status` | | Current trace state |

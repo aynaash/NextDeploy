@@ -90,7 +90,7 @@ func TestSecretsSyncRefusesABadRedisURL(t *testing.T) {
 
 	var err error
 
-	_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", sshDeps(t, session)) })
+	_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, sshDeps(t, session)) })
 	wantExitCode(t, err, 1)
 
 	if len(session.commands) != 0 || !strings.Contains(stderr, "nothing was synced") {

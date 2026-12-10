@@ -26,6 +26,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/shared"
 	caddyconf "github.com/aynaash/nextdeploy/v2/shared/caddy"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 	"github.com/aynaash/nextdeploy/v2/shared/updater"
@@ -70,6 +71,9 @@ const (
 	// daemonRestartGracePeriod lets the replacement daemon bind the socket
 	// before this one shuts down.
 	daemonRestartGracePeriod = 100 * time.Millisecond
+	// daemonRestartIdleWait is how long a requested restart waits for running
+	// deploys. It stays under the client's 10-minute command deadline.
+	daemonRestartIdleWait = 5 * time.Minute
 	// setupCaddyTargetPath is where setupCaddy installs the operator's Caddyfile.
 	setupCaddyTargetPath = "/etc/caddy/Caddyfile"
 	// setupCaddyfileMode keeps the installed Caddyfile root-only.
@@ -183,6 +187,9 @@ type CommandHandler struct {
 	// restartUnit queues a systemd restart of the daemon's unit. Nil means
 	// queueDaemonUnitRestart; tests pass a fake.
 	restartUnit func(ctx context.Context) error
+	// restartIdleWait bounds how long a requested restart (restartDaemon)
+	// waits for running deploys. Zero means daemonRestartIdleWait.
+	restartIdleWait time.Duration
 	// lockdownWarnings names apps a Cloudflare- or proxies-only firewall may cut off,
 	// for status. Nil reports none.
 	lockdownWarnings func() []string
@@ -277,6 +284,36 @@ func (a *appLocker) closeWhenIdle() {
 	a.closed = true
 }
 
+// closeWhenIdleWithin is closeWhenIdle with a limit. It reports false, and
+// leaves new operations accepted, if a lock is still held after wait.
+func (a *appLocker) closeWhenIdleWithin(wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+
+	// Wake the loop below at the deadline even if no lock is released.
+	timer := time.AfterFunc(wait, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+
+		a.idle.Broadcast()
+	})
+	defer timer.Stop()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for a.held > 0 {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+
+		a.idle.Wait()
+	}
+
+	a.closed = true
+
+	return true
+}
+
 // reopen accepts operations again, after a restart that could not be queued.
 func (a *appLocker) reopen() {
 	a.mu.Lock()
@@ -308,6 +345,8 @@ func NewCommandHandler(cfg *wire.DaemonConfig) *CommandHandler {
 		selfUpdate:   updater.InstallDaemonUpdate,
 		serviceOwner: nil,
 		restartUnit:  queueDaemonUnitRestart,
+		// The default, daemonRestartIdleWait.
+		restartIdleWait: 0,
 		lockdownWarnings: func() []string {
 			return hostsec.LockdownWarnings(hostsec.LocalSystem())
 		},
@@ -944,17 +983,50 @@ func (ch *CommandHandler) stopDaemon(_ map[string]any) wire.Response {
 // daemonUnitName is the systemd unit prepare installs for the daemon.
 const daemonUnitName = "nextdeployd.service"
 
-// restartDaemon replaces the running daemon. Under systemd it asks systemd to
-// restart the unit; run by hand, it starts a replacement and stops this one.
+// restartDaemon replaces the running daemon, once no deploy holds a lock: the
+// same wait a daemon update makes before its restart, so `nextdeploy
+// upgrade-daemon` never kills a deploy halfway through. A deploy still running
+// after restartIdleWait fails the command and nothing is restarted. Under
+// systemd it asks systemd to restart the unit; run by hand, it starts a
+// replacement and stops this one.
 func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
-	log.Println("Restarting daemon...")
+	log.Println("Restarting daemon once no deploy is running...")
+
+	locks := ch.deployLocks
+	if locks != nil && !locks.closeWhenIdleWithin(ch.restartIdleWaitOrDefault()) {
+		return commandHandlerFailure(daemonRestartBusyMessage(ch.restartIdleWaitOrDefault()))
+	}
+
+	var resp wire.Response
 
 	// systemd sets INVOCATION_ID in every service it starts.
 	if os.Getenv("INVOCATION_ID") != "" {
-		return ch.restartDaemonViaSystemd()
+		resp = ch.restartDaemonViaSystemd()
+	} else {
+		resp = ch.restartDaemonDetached()
 	}
 
-	return ch.restartDaemonDetached()
+	if !resp.Success && locks != nil {
+		locks.reopen()
+	}
+
+	return resp
+}
+
+// restartIdleWaitOrDefault is restartIdleWait, or daemonRestartIdleWait when unset.
+func (ch *CommandHandler) restartIdleWaitOrDefault() time.Duration {
+	if ch.restartIdleWait > 0 {
+		return ch.restartIdleWait
+	}
+
+	return daemonRestartIdleWait
+}
+
+// daemonRestartBusyMessage refuses a restart because a deploy, rollback or
+// destroy still held its lock after wait.
+func daemonRestartBusyMessage(wait time.Duration) string {
+	return fmt.Sprintf("a deploy is still running after %s, so the daemon was not restarted; "+
+		"run the restart again once it has finished", wait)
 }
 
 // restartDaemonViaSystemd queues a restart of the daemon's unit. A replacement
@@ -2417,32 +2489,13 @@ func writeReleasePortIn(releaseDir string, port int) error {
 		bytes.NewReader(fmt.Appendf(nil, "%d\n", port)), portFileMode)
 }
 
+// writeAtomicPort replaces a release's port file. The temp file is synced
+// before the rename and the directory after it, so a crash or power loss
+// never leaves an empty port file for the restart to read.
 func writeAtomicPort(path string, content []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".restore-port-*")
-	if err != nil {
-		return fmt.Errorf("create temporary port file: %w", err)
-	}
-
-	tmpPath := tmp.Name()
-	// After a successful rename tmpPath is gone, so this only cleans up failures.
-	defer removeFileBestEffort("[activate]", tmpPath)
-
-	err = tmp.Chmod(portFileMode)
-	if err != nil {
-		return closeFileAfterError(tmp, fmt.Errorf("set restored port file permissions: %w", err))
-	}
-
-	_, err = tmp.Write(content)
-	if err != nil {
-		return closeFileAfterError(tmp, fmt.Errorf("write restored port file: %w", err))
-	}
-
-	err = tmp.Close()
-	if err != nil {
-		return fmt.Errorf("close restored port file: %w", err)
-	}
-
-	err = os.Rename(tmpPath, path)
+	err := sharedfs.WriteFileAtomic(path, content, portFileMode, sharedfs.AtomicOptions{
+		TempPattern: ".restore-port-*", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("restore port file: %w", err)
 	}

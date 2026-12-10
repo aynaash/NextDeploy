@@ -94,9 +94,10 @@ func secretsExplainStorePhases() []phase {
 			Num:   secretsPhaseLoad,
 			Title: "secrets load FILE",
 			Narrative: "Reads the KEY=VALUE lines of a dotenv file and sets them on the target, " +
-				"like `secrets set` (same value checks, existing keys overwritten).",
+				"like `secrets set` (same value checks, existing keys overwritten), except the pinned " +
+				"Server Actions key on a VPS (see the note on sync).",
 			Ref:      goFile,
-			Function: "runSecretsLoad → runSecretAction(set)",
+			Function: "runSecretsLoad → secretsWriteVPS (VPS) / runSecretAction(set) (serverless)",
 			Input:    "",
 			Output:   "",
 			Notes:    nil,
@@ -113,6 +114,11 @@ func secretsExplainStorePhases() []phase {
 			Input:    "",
 			Output:   "",
 			Notes: []string{
+				"VPS load and sync keep the pinned NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: a value that differs " +
+					"from the server's is skipped with a warning (changing it changes every Server Action ID " +
+					"once, and open pages fail their next form submit); the same value is left alone; with " +
+					"no key stored it is set. --replace-actions-key writes a different value anyway. " +
+					"A stored key that can't be read fails the run unless that flag is given.",
 				"VPS --all (set, unset, load, sync, get, list; not prune): runs on every server in turn, " +
 					"then for writes asks each daemon for a sha256 of the app's secrets " +
 					"(`nextdeployd secrets --action=checksum`) and exits 1 naming the servers that differ. " +

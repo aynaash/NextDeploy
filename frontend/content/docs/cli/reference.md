@@ -384,6 +384,7 @@ These work on every `secrets` subcommand.
 - `--environment` / `-e <name>`: A named environment.
 - `--server <name>`: VPS only. The server whose daemon holds the secrets. Required when `nextdeploy.yml` lists more than one. Secrets are stored per server.
 - `--all`: VPS only. Run on every server in turn (`set`, `unset`, `load`, `sync`, `get`, `list`; not `prune`). After a write, NextDeploy asks each daemon for a checksum of the app's secrets and exits 1, naming the servers, if they differ.
+- `--replace-actions-key`: VPS only, on `load` and `sync`. Without it, a `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` that differs from the one the server holds is skipped with a warning and the server keeps its key, because a new key changes every Server Action ID once. The same value is left alone, and a server with no key gets it. See [Secrets NextDeploy uses on a VPS](/docs/secrets/overview#secrets-nextdeploy-uses-on-a-vps).
 
 If a key fails to write, or `get` can't find it, the command exits 1 on every target (VPS, Cloudflare, AWS). So does a `set` argument that isn't `KEY=VALUE`; the valid ones are still set. They used to exit 0.
 
@@ -463,6 +464,8 @@ nextdeploy generate-ci --provider gitlab
 # Include ephemeral pull request preview worker deployments
 nextdeploy generate-ci --provider github --preview
 ```
+
+On a VPS target with more than one server in `nextdeploy.yml`, the deploy step runs `nextdeploy ship --verify --all`; with one server it runs `nextdeploy ship --verify`. If you add or remove servers, run `generate-ci --force` again.
 
 ---
 
@@ -565,18 +568,18 @@ The server is named by its `name` or `host`. `drain` refuses to take out the las
 ---
 
 ### `nextdeploy upgrade-daemon` (alias: `update-daemon`)
-Downloads the latest `nextdeployd` release, checks it against the release's `checksums.txt` (as `nextdeploy update` does), uploads it to your VPS and restarts the daemon. Use it when the daemon on the server is too old for a command.
+Downloads the latest `nextdeployd` release for your server's architecture (`x86_64` or `aarch64`, read with `uname -m`), checks it against the release's `checksums.txt` (as `nextdeploy update` does), uploads it to your VPS and restarts the daemon once no deploy is running. Use it when the daemon on the server is too old for a command.
 
 ```bash
 nextdeploy upgrade-daemon
 nextdeploy upgrade-daemon --server web-02
 ```
 
-After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. The restart is immediate, so don't run it during a deploy to that server. The daemon also updates itself, and that restart waits until no deploy is running (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)).
+The restart waits until no deploy, rollback or destroy is running on that server, the same wait the daemon's own updates make (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)). If one is still running after 5 minutes, nothing is restarted and the command fails; run it again once the deploy has finished. After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. Any architecture other than x86_64 or aarch64 is refused with an error that names it.
 
 #### Flags
 - `--server <name>`: The server to upgrade. Required when `nextdeploy.yml` lists more than one.
-- `--all`: Upgrade every server, one at a time. The download happens once. It stops at the first server that fails, and the servers after it aren't touched.
+- `--all`: Upgrade every server, one at a time. Each architecture's release is downloaded once. It stops at the first server that fails, and the servers after it aren't touched.
 
 ---
 

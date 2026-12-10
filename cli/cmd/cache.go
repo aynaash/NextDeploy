@@ -17,6 +17,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 const (
@@ -242,21 +243,15 @@ func writeSharedCacheRedis(path string) error {
 		return err
 	}
 
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".cache-init")
-
-	// #nosec G703 -- path is the project's nextdeploy.yml (config.ConfigFile); tmp sits beside it.
-	err = os.WriteFile(tmp, edited, info.Mode().Perm())
+	// The edit is checked on the synced temp file before it replaces
+	// nextdeploy.yml, and the directory is fsynced after the rename.
+	err = sharedfs.WriteFileAtomic(path, edited, info.Mode().Perm(), sharedfs.AtomicOptions{
+		TempPattern: "." + filepath.Base(path) + ".cache-init-*",
+		Prepare:     nil,
+		Check:       checkEditedConfig,
+	})
 	if err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
-	}
-
-	err = checkEditedConfig(tmp)
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-
-	if err != nil {
-		return errors.Join(err, removeIfPresent(tmp))
+		return fmt.Errorf("cache init: %w", err)
 	}
 
 	return nil
@@ -270,15 +265,6 @@ func checkEditedConfig(path string) error {
 
 	if cfg.Deployment.Cache() != config.SharedCacheRedis {
 		return errCacheEditCheck
-	}
-
-	return nil
-}
-
-func removeIfPresent(path string) error {
-	err := os.Remove(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", path, err)
 	}
 
 	return nil
