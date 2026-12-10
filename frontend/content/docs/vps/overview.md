@@ -27,7 +27,7 @@ Running Next.js directly on a $4 to $20/month VPS (Hetzner, DigitalOcean, Linode
 1. **Caddy:** Let's Encrypt TLS, HTTP/2 and HTTP/3, and `/_next/static/*` and `public/*` served straight from disk with `sendfile`.
 2. **`nextdeployd`:** a small Go daemon that manages release directories and systemd units, runs the TCP and HTTP health checks, swaps the symlink, and rolls back.
 3. **Shared chunk pool (`shared_static`):** keeps old chunks around so open browser tabs don't hit `ChunkLoadError` 404s after a release.
-4. **Optional Go sidecar (`gosidecar`):** serves prerendered HTML and RSC in under a millisecond and transcodes images to WebP/AVIF on several threads, in front of Node.js.
+4. **Optional Go sidecar (`gosidecar`):** sits in front of Node.js, serves prerendered HTML and RSC from memory, and resizes `/_next/image` requests in Go when the answer is a JPEG. WebP and AVIF still go to Node.js. See [Go sidecar](/docs/vps/go-sidecar).
 5. **`cgroup v2` limits:** hard memory and CPU limits per app, so one app can't starve the others.
 
 ---
