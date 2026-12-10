@@ -104,19 +104,22 @@ var (
 )
 
 // Scrub returns message with every registered value replaced by "***" and
-// every well-known credential pattern collapsed. Cheap when registry is empty.
+// every well-known credential pattern collapsed. Lines that hold no credential
+// shape skip the regexes, whatever is registered.
 func Scrub(message string) string {
 	secrets.mu.RLock()
 	defer secrets.mu.RUnlock()
-
-	if len(secrets.values) == 0 && !mightContainPattern(message) {
-		return message
-	}
 
 	out := message
 
 	for _, secret := range secrets.ordered {
 		out = strings.ReplaceAll(out, secret, redaction)
+	}
+
+	// Replacing a secret with "***" cannot create a pattern match, so the
+	// cheap pre-check on out decides whether the regexes can find anything.
+	if !mightContainPattern(out) {
+		return out
 	}
 
 	out = bearerPattern.ReplaceAllString(out, "${1}"+redaction)
@@ -127,11 +130,13 @@ func Scrub(message string) string {
 }
 
 // mightContainPattern is a fast pre-check so we skip regex work on most
-// log lines. Keep these substrings in lower-case.
+// log lines. It must be true whenever a pattern could match: the bearer
+// pattern allows any whitespace after "Bearer" (a tab or newline too), so
+// the check is for the word alone. Keep these substrings in lower-case.
 func mightContainPattern(message string) bool {
 	lower := strings.ToLower(message)
 
-	return strings.Contains(lower, "bearer ") ||
+	return strings.Contains(lower, "bearer") ||
 		strings.Contains(lower, "authorization:") ||
 		strings.Contains(message, "AKIA") ||
 		strings.Contains(message, "ASIA")

@@ -100,14 +100,18 @@ module_root() {
   while [ "$d" != "." ] && [ ! -f "$d/go.mod" ]; do d=$(dirname "$d"); done
   echo "$d"
 }
+# Vet with the same build tags golangci-lint uses, so a directory whose only
+# Go file is tagged (the repo root holds just magefile.go, `//go:build mage`)
+# is vetted instead of failing with "build constraints exclude all Go files".
+vet_tags="mage,kumo,integration,canary,realfirewall"
 if [ -n "$go_files" ] && command -v go >/dev/null 2>&1; then
   for dir in $(echo "$go_files" | xargs -n1 dirname | sort -u); do
     mod=$(module_root "$dir")
     rel="./${dir#"$mod"}"; rel="${rel%/}"; rel="${rel/#.\/\//./}"
     [ "$dir" = "$mod" ] && rel="."
-    if ! (cd "$mod" && go vet "$rel" >/dev/null 2>&1); then
+    if ! (cd "$mod" && go vet -tags "$vet_tags" "$rel" >/dev/null 2>&1); then
       err "go vet failed on $dir (module $mod):"
-      (cd "$mod" && go vet "$rel" 2>&1 | sed 's/^/    /' >&2) || true
+      (cd "$mod" && go vet -tags "$vet_tags" "$rel" 2>&1 | sed 's/^/    /' >&2) || true
     fi
   done
 fi

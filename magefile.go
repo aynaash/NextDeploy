@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -818,9 +820,257 @@ func Coverage() error {
 
 // ── bench / stats ────────────────────────────────────────────────────────────
 
-// Bench runs `go test -bench` across every package.
+// Benchmarks, profiles and fuzzing. Results go to .bench/ (gitignored).
+// Tunables come from the environment so the targets keep simple signatures:
+//
+//	BENCH        -bench regexp           (default ".")
+//	BENCH_COUNT  -count, runs per bench  (default 6, what benchstat needs)
+//	BENCH_TIME   -benchtime              (default 1s)
+//	BENCH_PKGS   packages, space-separated (default ./...)
+
+const (
+	benchDir = ".bench"
+	// benchstatVersion pins golang.org/x/perf's benchstat. Bump it on purpose.
+	benchstatVersion = "v0.0.0-20261209194708-331cfee220ce"
+	// pprofReadyTimeout bounds the wait for `go tool pprof -http` to listen.
+	pprofReadyTimeout = 60 * time.Second
+)
+
+var errBenchNotFound = errors.New("no such benchmark or fuzz target")
+
+// benchEnv returns the environment value of key, or def when unset.
+func benchEnv(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+// benchArgs are the `go test` arguments every benchmark run shares.
+func benchArgs() []string {
+	args := []string{
+		"test", "-run", "^$",
+		"-bench", benchEnv("BENCH", "."),
+		"-benchmem",
+		"-count", benchEnv("BENCH_COUNT", "6"),
+		"-benchtime", benchEnv("BENCH_TIME", "1s"),
+	}
+	return append(args, strings.Fields(benchEnv("BENCH_PKGS", "./..."))...)
+}
+
+// runBenchTo runs the benchmarks in dir, streaming the output to the
+// terminal and to outFile. A failing benchmark fails the run.
+func runBenchTo(dir, outFile string) error {
+	if err := os.MkdirAll(filepath.Dir(outFile), 0o750); err != nil {
+		return err
+	}
+	out, err := os.Create(outFile)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	cmd := exec.Command("go", benchArgs()...)
+	cmd.Dir = dir
+	cmd.Stdout = io.MultiWriter(os.Stdout, out)
+	cmd.Stderr = io.MultiWriter(os.Stderr, out)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("benchmarks failed in %s (full output in %s): %w", dir, outFile, err)
+	}
+	return nil
+}
+
+// Bench runs every benchmark BENCH_COUNT times and saves the results to
+// .bench/<time>.txt and .bench/latest.txt, ready for benchstat. Any failure
+// fails the target.
 func Bench() error {
-	return sh.RunV("go", "test", "-bench=.", "-benchmem", "-run=^$", "./...")
+	stamp := filepath.Join(benchDir, time.Now().Format("20060102-150405")+".txt")
+	if err := runBenchTo(".", stamp); err != nil {
+		return err
+	}
+	if err := copyFile(stamp, filepath.Join(benchDir, "latest.txt")); err != nil {
+		return err
+	}
+	fmt.Printf("\nResults: %s (and %s/latest.txt)\nSummary: go run golang.org/x/perf/cmd/benchstat@%s %s\n",
+		stamp, benchDir, benchstatVersion, stamp)
+	return nil
+}
+
+// BenchCompare runs the benchmarks at baseRef (in a temporary git worktree)
+// and at the working tree, then prints a benchstat comparison. Usage:
+// mage benchCompare origin/main. Benchmarks that only exist on one side are
+// listed without a delta.
+func BenchCompare(baseRef string) error {
+	abs, err := filepath.Abs(benchDir)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "nextdeploy-bench-base-")
+	if err != nil {
+		return err
+	}
+	worktree := filepath.Join(tmp, "base")
+	if err := sh.RunV("git", "worktree", "add", "--detach", worktree, baseRef); err != nil {
+		return fmt.Errorf("create worktree at %s: %w", baseRef, err)
+	}
+	defer func() {
+		if rmErr := sh.Run("git", "worktree", "remove", "--force", worktree); rmErr != nil {
+			fmt.Fprintf(os.Stderr, "remove worktree %s: %v\n", worktree, rmErr)
+		}
+		os.RemoveAll(tmp)
+	}()
+
+	base := filepath.Join(abs, "base.txt")
+	head := filepath.Join(abs, "head.txt")
+	fmt.Printf("── benchmarks at %s ──\n", baseRef)
+	if err := runBenchTo(worktree, base); err != nil {
+		return err
+	}
+	fmt.Println("── benchmarks at the working tree ──")
+	if err := runBenchTo(".", head); err != nil {
+		return err
+	}
+	return benchstat(base, head)
+}
+
+// benchstat prints the benchstat comparison of the given result files.
+func benchstat(files ...string) error {
+	args := append([]string{"run", "golang.org/x/perf/cmd/benchstat@" + benchstatVersion}, files...)
+	return sh.RunV("go", args...)
+}
+
+// Profile runs one benchmark with the CPU and memory profilers and writes
+// .bench/cpu.pprof, .bench/mem.pprof and a self-contained flame graph,
+// .bench/cpu-flamegraph.html. Usage: mage profile BenchmarkCreateTarball
+// (a sub-benchmark works too: BenchmarkUploadFile/latency=20ms/inflight=64).
+func Profile(name string) error {
+	top, sub, _ := strings.Cut(name, "/")
+	pkg, err := findTestFunc(top)
+	if err != nil {
+		return err
+	}
+	pattern := "^" + top + "$"
+	if sub != "" {
+		pattern += "/" + sub
+	}
+	if err := os.MkdirAll(benchDir, 0o750); err != nil {
+		return err
+	}
+	cpu := filepath.Join(benchDir, "cpu.pprof")
+	mem := filepath.Join(benchDir, "mem.pprof")
+	err = sh.RunV("go", "test", "-run", "^$", "-bench", pattern, "-benchmem",
+		"-benchtime", benchEnv("BENCH_TIME", "3s"),
+		"-cpuprofile", cpu, "-memprofile", mem,
+		"-o", filepath.Join(benchDir, "profiled.test"), pkg)
+	if err != nil {
+		return err
+	}
+
+	html := filepath.Join(benchDir, "cpu-flamegraph.html")
+	if err := exportFlameGraph(cpu, html); err != nil {
+		fmt.Fprintf(os.Stderr, "flame graph export skipped: %v\n", err)
+	} else {
+		fmt.Printf("Flame graph (self-contained): %s\n", html)
+	}
+
+	fmt.Printf("\nProfiles: %s, %s\n", cpu, mem)
+	fmt.Printf("Flame graph: go tool pprof -http=:8080 %s   then View > Flame Graph\n", cpu)
+	fmt.Printf("Allocations: go tool pprof -http=:8080 -sample_index=alloc_space %s\n", mem)
+	fmt.Printf("Top functions: go tool pprof -top -cum %s\n", cpu)
+	return nil
+}
+
+// exportFlameGraph saves pprof's flame graph page as one HTML file. The page
+// inlines its scripts and data, so it opens with no server and no graphviz.
+func exportFlameGraph(profile, out string) error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+
+	// Run the pprof binary itself: `go tool pprof` would start it as a
+	// child that killing `go` leaves running. Stdout and stderr stay nil
+	// (/dev/null), so Wait never blocks on a pipe.
+	pprofBin, err := sh.Output("go", "tool", "-n", "pprof")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(strings.TrimSpace(pprofBin), "-http="+addr, "-no_browser", profile)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(pprofReadyTimeout)
+	for {
+		resp, getErr := client.Get("http://" + addr + "/ui/flamegraph")
+		if getErr == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("pprof answered %s", resp.Status)
+			}
+			body, readErr := io.ReadAll(resp.Body)
+			if readErr != nil {
+				return readErr
+			}
+			return os.WriteFile(out, body, 0o600)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("pprof did not start: %w", getErr)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// Fuzz runs one fuzz target for a while. Usage: mage fuzz FuzzParseSince 2m.
+// New failing inputs land in the package's testdata/fuzz/<target>/; commit
+// them with the fix so they run as regression seeds in every `go test`.
+func Fuzz(target, duration string) error {
+	pkg, err := findTestFunc(target)
+	if err != nil {
+		return err
+	}
+	return sh.RunV("go", "test", "-run", "^$", "-fuzz", "^"+target+"$", "-fuzztime", duration, pkg)
+}
+
+// findTestFunc returns the package directory (./path) of the test file that
+// declares func name, searching the *_test.go files git tracks or would
+// track (untracked but not ignored).
+func findTestFunc(name string) (string, error) {
+	files, err := sh.Output("git", "ls-files", "--cached", "--others", "--exclude-standard", "*_test.go")
+	if err != nil {
+		return "", err
+	}
+	needle := "func " + name + "("
+	for _, file := range strings.Split(files, "\n") {
+		file = strings.TrimSpace(file)
+		if file == "" {
+			continue
+		}
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			continue
+		}
+		if strings.Contains(string(data), needle) {
+			return "./" + filepath.ToSlash(filepath.Dir(file)), nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s", errBenchNotFound, name)
+}
+
+// copyFile copies src to dst.
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o600)
 }
 
 // BenchStartup measures CLI startup time and compares against vercel/sst/wrangler.

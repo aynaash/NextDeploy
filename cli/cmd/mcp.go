@@ -300,9 +300,17 @@ func (s *mcpServer) readFramedMessage(reader *bufio.Reader, header []byte) ([]by
 		return nil, false
 	}
 
-	buf := make([]byte, length)
+	// Read through a LimitReader instead of allocating length bytes up
+	// front: even under the cap, the header is client input, and memory
+	// should only grow with bytes that actually arrive.
+	buf, err := io.ReadAll(io.LimitReader(reader, int64(length)))
+	if err == nil && len(buf) < length {
+		err = io.ErrUnexpectedEOF
+		if len(buf) == 0 {
+			err = io.EOF
+		}
+	}
 
-	_, err := io.ReadFull(reader, buf)
 	if err != nil {
 		s.sendError(nil, mcpCodeParseError, "Parse error: "+err.Error())
 
