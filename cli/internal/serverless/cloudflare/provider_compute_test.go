@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -166,17 +167,32 @@ func TestProviderGuardAgainstSecretWipe(t *testing.T) {
 		}
 	})
 
-	t.Run("list failure proceeds with a warning", func(t *testing.T) {
+	t.Run("a Worker that does not exist yet proceeds", func(t *testing.T) {
 		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
-			secretsKey: providerStatic(providerCFError(http.StatusForbidden, 10000, "denied")),
+			secretsKey: providerStatic(providerCFError(http.StatusNotFound, 10007, "workers.api.error.script_not_found")),
 		})
-		provider, logs := newProviderTestProvider(t, srv)
+		provider, _ := newProviderTestProvider(t, srv)
 
 		err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
-		if err != nil || !strings.Contains(logs.String(), "proceeding without the guard") {
-			t.Fatalf("err=%v logs:\n%s", err, logs.String())
+		if err != nil {
+			t.Fatalf("err = %v", err)
 		}
 	})
+
+	for _, status := range []int{http.StatusInternalServerError, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("list failure %d is refused", status), func(t *testing.T) {
+			_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+				secretsKey: providerStatic(providerCFError(status, 10000, "boom")),
+			})
+			provider, _ := newProviderTestProvider(t, srv)
+			provider.pendingSecrets = map[string]string{"DB_URL": "postgres://"}
+
+			err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
+			if !errors.Is(err, errCFSecretGuardUnavailable) {
+				t.Fatalf("err = %v, want errCFSecretGuardUnavailable", err)
+			}
+		})
+	}
 
 	t.Run("dropping a live secret is refused", func(t *testing.T) {
 		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{secretsKey: liveSecrets})

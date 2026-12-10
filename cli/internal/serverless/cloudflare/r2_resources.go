@@ -384,17 +384,32 @@ func (p *CloudflareProvider) reconcileR2Lifecycle(
 	return nil
 }
 
+// r2CustomDomainZoneID is the zone of an R2 public domain: decl.Zone when
+// set, else the account zone that serves the hostname (see zoneForHost).
+func (p *CloudflareProvider) r2CustomDomainZoneID(ctx context.Context, decl *config.CFR2Resource) (string, error) {
+	if decl.Zone != "" {
+		zoneID, err := p.getZoneID(ctx, decl.Zone)
+		if err != nil {
+			return "", fmt.Errorf("resolve zone %q: %w", decl.Zone, err)
+		}
+
+		return zoneID, nil
+	}
+
+	zone, err := p.zoneForHost(ctx, decl.PublicDomain)
+	if err != nil {
+		return "", err
+	}
+
+	return zone.ID, nil
+}
+
 // reconcileR2CustomDomain attaches decl.PublicDomain to the bucket. A 409
 // means it is already attached, which is the desired state.
 func (p *CloudflareProvider) reconcileR2CustomDomain(ctx context.Context, decl *config.CFR2Resource) error {
-	zoneName := decl.Zone
-	if zoneName == "" {
-		zoneName = zoneNameFromHostname(decl.PublicDomain)
-	}
-
-	zoneID, err := p.getZoneID(ctx, zoneName)
+	zoneID, err := p.r2CustomDomainZoneID(ctx, decl)
 	if err != nil {
-		return fmt.Errorf("resolve zone %q: %w", zoneName, err)
+		return err
 	}
 
 	path := fmt.Sprintf("/accounts/%s/r2/buckets/%s/domains/custom", p.accountID, decl.Name)

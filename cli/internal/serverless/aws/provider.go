@@ -44,7 +44,7 @@ const (
 	// accepts without a quota increase.
 	awsMaxOriginReadTimeout int32 = 60
 	// awsCloudFrontDistributionQuota is the default per-account CloudFront
-	// distribution limit.
+	// distribution limit, used when Service Quotas can't be read.
 	awsCloudFrontDistributionQuota int32 = 200
 	// awsLambdaBootstrapFileMode is the mode of the bootstrap executable inside
 	// an embedded Lambda zip.
@@ -194,22 +194,27 @@ func (p *AWSProvider) GetResourceMap(
 }
 
 // CheckServiceQuotas warns and returns an error when the account has no
-// CloudFront distributions left.
+// CloudFront distributions left. It counts every page of distributions and
+// compares against the account's own quota from Service Quotas (so a raised
+// limit is honored), falling back to the AWS default.
 func (p *AWSProvider) CheckServiceQuotas(ctx context.Context) error {
-	p.log.Info("Checking AWS service quotas (CloudFront distribution limit)...")
-	client := cloudfront.NewFromConfig(p.cfg)
+	return p.checkCloudFrontQuota(ctx, cloudfront.NewFromConfig(p.cfg), p.serviceQuotasClient())
+}
 
-	listRes, err := client.ListDistributions(ctx, &cloudfront.ListDistributionsInput{})
+// checkCloudFrontQuota is CheckServiceQuotas with the clients injected.
+func (p *AWSProvider) checkCloudFrontQuota(
+	ctx context.Context,
+	distributions cloudfront.ListDistributionsAPIClient,
+	quotas serviceQuotaReader,
+) error {
+	p.log.Info("Checking AWS service quotas (CloudFront distribution limit)...")
+
+	currentCount, err := countCloudFrontDistributions(ctx, distributions)
 	if err != nil {
 		return fmt.Errorf("failed to list distributions for quota check: %w", err)
 	}
 
-	currentCount := int32(0)
-	if listRes.DistributionList != nil {
-		currentCount = aws.ToInt32(listRes.DistributionList.Quantity)
-	}
-
-	limit := awsCloudFrontDistributionQuota
+	limit := p.cloudFrontDistributionLimit(ctx, quotas)
 
 	if currentCount >= limit {
 		p.log.Warn("CloudFront distribution limit reached (%d/%d used). Deploys may fail.", currentCount, limit)

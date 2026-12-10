@@ -56,6 +56,8 @@ var (
 	errCFNoDeploymentForCommit = errors.New("no Cloudflare Worker deployment found for commit")
 	errCFSecretWipeRefused     = errors.New("the incoming secret set omits them and CF uploads are " +
 		"replace-not-merge; set cloudflare.allow_secret_wipe: true to override")
+	errCFSecretGuardUnavailable = errors.New("could not list the live Worker secrets, so an upload " +
+		"might strip them; fix the API access or set cloudflare.allow_secret_wipe: true to override")
 )
 
 // workerBundleArtifact is a built Worker bundle plus what the upload needs.
@@ -131,7 +133,11 @@ func companionWasmPaths(cfBlock *config.CloudflareConfig, bundlePath string) []s
 // guardAgainstSecretWipe refuses an upload that would strip live secrets.
 // A Worker upload is replace-not-merge: if the incoming set omits a secret
 // currently live on the Worker, abort unless the operator opted into a wipe.
-// GetSecrets lists live names (CF never returns values).
+// GetSecrets lists live names (CF never returns values). The guard fails
+// closed: only a 404 (the Worker does not exist yet, so nothing can be
+// wiped) lets the upload go ahead without the list. Any other failure (a
+// 5xx, a token without Workers Scripts read, a network error) refuses,
+// because proceeding blind is exactly the wipe the guard exists to stop.
 func (p *CloudflareProvider) guardAgainstSecretWipe(
 	ctx context.Context,
 	appName string,
@@ -142,11 +148,14 @@ func (p *CloudflareProvider) guardAgainstSecretWipe(
 	}
 
 	live, listErr := p.GetSecrets(ctx, appName)
-	if listErr != nil {
-		p.log.Warn("Could not list live Worker secrets to check for an accidental wipe (%v) — "+
-			"proceeding without the guard", listErr)
+	if isCFNotFound(listErr) {
+		p.log.Info("No live Worker for %s yet: no secrets to protect", appName)
 
 		return nil
+	}
+
+	if listErr != nil {
+		return fmt.Errorf("%w: %w", errCFSecretGuardUnavailable, listErr)
 	}
 
 	return refuseSecretWipe(p.pendingSecrets, live)
