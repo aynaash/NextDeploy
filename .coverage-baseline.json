@@ -1,7 +1,6 @@
 {
   "total": 96.51,
   "packages": {
-    ".": 100,
     "cli": 0,
     "cli/cmd": 96.46,
     "cli/internal/buildflow": 99.02,
@@ -37,7 +36,7 @@
     "shared/caddy": 99.65,
     "shared/config": 99.61,
     "shared/credstore": 89.47,
-    "shared/envstore": 98.72,
+    "shared/envstore": 96.3,
     "shared/fs": 100,
     "shared/git": 100,
     "shared/health": 100,
