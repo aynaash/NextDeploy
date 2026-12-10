@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestReleaseArchiveNameMatchesChecksums pins the daemon archive name to
@@ -104,5 +106,67 @@ func TestDownloadVerifiedWithoutChecksum(t *testing.T) {
 				t.Fatalf("output must say the archive was not verified:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestDownloadVerifiedForCLIStopsAtAnUnbuildableURL runs the exported
+// download with a tag no URL can be built from (a control character, as a
+// corrupted release tag would carry). It must fail at once, with no request
+// sent, no retry and no file left at destPath. Before, each of the three
+// attempts failed the same way and the retries slept 6s in between.
+func TestDownloadVerifiedForCLIStopsAtAnUnbuildableURL(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "nextdeployd.tar.gz")
+
+	err := DownloadVerifiedForCLI("v1.0.0\n", "nextdeployd_1.0.0_linux_amd64.tar.gz", dest, nil)
+
+	updErr, isUpdErr := errors.AsType[*UpdateError](err)
+	if !isUpdErr || updErr.Stage != stageDownload || updErr.Recoverable || !errors.Is(err, errBadDownloadURL) {
+		t.Fatalf("want a non-recoverable download UpdateError wrapping errBadDownloadURL, got %v", err)
+	}
+
+	_, statErr := os.Stat(dest)
+	if !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("destPath exists after a failed download: %v", statErr)
+	}
+}
+
+func TestDownloadBinaryDoesNotRetryAnUnbuildableURL(t *testing.T) {
+	upd, out := testUpdater(t, newFakeRunner(nil))
+	upd.downloadBase = "http://bad host"
+	upd.sleep = func(context.Context, time.Duration) error {
+		t.Error("downloadBinary waited to retry a URL that can never work")
+
+		return nil
+	}
+
+	err := upd.downloadBinary(context.Background(), "v1.0.0", "a", filepath.Join(t.TempDir(), "a"), nil)
+	if !errors.Is(err, errBadDownloadURL) {
+		t.Fatalf("err = %v, want errBadDownloadURL", err)
+	}
+
+	if strings.Contains(out.String(), "Download failed (attempt") {
+		t.Fatalf("an unbuildable URL was reported as a failed attempt:\n%s", out)
+	}
+}
+
+// TestInstallDaemonUpdateRefusesADevBinary runs the exported entry point the
+// daemon calls on itself. The test binary lives in a go-build temp dir, so
+// the update must stop at validation, before any network call, and report
+// that nothing was installed.
+func TestInstallDaemonUpdateRefusesADevBinary(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil || !isDevBinaryPath(self) {
+		// Never let this test reach GitHub or replace a binary.
+		t.Skipf("test binary %q is not in a go-build or temp dir", self)
+	}
+
+	installed, err := InstallDaemonUpdate("v1.0.0")
+	if installed {
+		t.Fatal("InstallDaemonUpdate reported an install from a development binary")
+	}
+
+	updErr, isUpdErr := errors.AsType[*UpdateError](err)
+	if !isUpdErr || updErr.Stage != stageValidation || !errors.Is(err, errUnsafeBinaryPath) {
+		t.Fatalf("want a validation UpdateError wrapping errUnsafeBinaryPath, got %v", err)
 	}
 }

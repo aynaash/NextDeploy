@@ -121,33 +121,31 @@ func caddyBanUsage() error {
 	return &exitError{cause: errCaddyBanUsage, text: caddyBanUsageMsg, code: exitUsage}
 }
 
-// realCaddyBans is the host's ban store. Its reload first makes sure the
-// main Caddyfile imports the ban file (a host prepared before Caddy bans
-// existed gains the import here), then validates and reloads Caddy. Reloads
-// are coalesced and run by `caddy-ban reload` in the background.
-//
-//coverage:ignore writes /etc/caddy and reloads the real Caddy; caddyban.Store is tested against temp dirs.
+// caddyReloader is the part of daemon.CaddyManager a ban reload needs.
+type caddyReloader interface {
+	EnsureMainCaddyfile() error
+	Reload() error
+}
+
+// realCaddyBans is the host's ban store: /etc/caddy paths, the real Caddy
+// manager and reloads scheduled as a background `caddy-ban reload`.
 func realCaddyBans() *caddyban.Store {
+	return newCaddyBanStore(
+		func() caddyReloader { return daemon.NewCaddyManager() },
+		hostBanReloadScheduler().schedule,
+	)
+}
+
+// newCaddyBanStore builds the server's ban store around a Caddy manager and a
+// reload scheduler. Reloads are coalesced and run by `caddy-ban reload` in
+// the background.
+func newCaddyBanStore(newManager func() caddyReloader, schedule func() error) *caddyban.Store {
 	return &caddyban.Store{
 		Dir:     caddyban.DefaultDir,
 		BanFile: caddy.BanFilePath,
-		Reload: func() error {
-			manager := daemon.NewCaddyManager()
-
-			err := manager.EnsureMainCaddyfile()
-			if err != nil {
-				return fmt.Errorf("main Caddyfile: %w", err)
-			}
-
-			err = manager.Reload()
-			if err != nil {
-				return fmt.Errorf("reload Caddy: %w", err)
-			}
-
-			return nil
-		},
+		Reload:  func() error { return reloadCaddyWithBans(newManager()) },
 		Coalesce: &caddyban.Coalesce{
-			Schedule: scheduleBanReload,
+			Schedule: schedule,
 			Quiet:    banReloadQuiet,
 			MaxWait:  banReloadMaxWait,
 			Now:      time.Now,
@@ -156,17 +154,54 @@ func realCaddyBans() *caddyban.Store {
 	}
 }
 
-// scheduleBanReload starts `nextdeployd caddy-ban reload` in the background
-// and returns at once, so fail2ban's action finishes in milliseconds.
-//
-//coverage:ignore starts a real process; banReloadCommand is tested.
-func scheduleBanReload() error {
-	self, err := os.Executable()
+// reloadCaddyWithBans first makes sure the main Caddyfile imports the ban
+// file (a host prepared before Caddy bans existed gains the import here),
+// then validates and reloads Caddy.
+func reloadCaddyWithBans(manager caddyReloader) error {
+	err := manager.EnsureMainCaddyfile()
+	if err != nil {
+		return fmt.Errorf("main Caddyfile: %w", err)
+	}
+
+	err = manager.Reload()
+	if err != nil {
+		return fmt.Errorf("reload Caddy: %w", err)
+	}
+
+	return nil
+}
+
+// banReloadScheduler starts the background reloader. Its fields are the
+// process calls it makes, so tests can run it without spawning anything.
+type banReloadScheduler struct {
+	executable func() (string, error)
+	lookPath   func(file string) (string, error)
+	// runCommand runs a command to completion (systemd-run only queues the
+	// unit, so this returns quickly).
+	runCommand func(cmd *exec.Cmd) ([]byte, error)
+	// startCommand starts a command and lets it outlive this process.
+	startCommand func(cmd *exec.Cmd) error
+}
+
+// hostBanReloadScheduler is the scheduler wired to the real process.
+func hostBanReloadScheduler() banReloadScheduler {
+	return banReloadScheduler{
+		executable:   os.Executable,
+		lookPath:     exec.LookPath,
+		runCommand:   (*exec.Cmd).CombinedOutput,
+		startCommand: startAndRelease,
+	}
+}
+
+// schedule starts `nextdeployd caddy-ban reload` in the background and
+// returns at once, so fail2ban's action finishes in milliseconds.
+func (s banReloadScheduler) schedule() error {
+	self, err := s.executable()
 	if err != nil {
 		return fmt.Errorf("find nextdeployd: %w", err)
 	}
 
-	systemdRun, err := exec.LookPath("systemd-run")
+	systemdRun, err := s.lookPath("systemd-run")
 	if err != nil {
 		systemdRun = ""
 	}
@@ -175,7 +210,7 @@ func scheduleBanReload() error {
 		ctx, cancel := context.WithTimeout(context.Background(), banReloadScheduleTimeout)
 		defer cancel()
 
-		out, runErr := banReloadCommand(ctx, self, systemdRun).CombinedOutput()
+		out, runErr := s.runCommand(banReloadCommand(ctx, self, systemdRun))
 		if runErr != nil {
 			return fmt.Errorf("systemd-run: %w: %s", runErr, out)
 		}
@@ -184,9 +219,17 @@ func scheduleBanReload() error {
 	}
 
 	// The detached reloader outlives this process: no deadline on it.
-	cmd := banReloadCommand(context.Background(), self, "")
+	err = s.startCommand(banReloadCommand(context.Background(), self, ""))
+	if err != nil {
+		return err
+	}
 
-	err = cmd.Start()
+	return nil
+}
+
+// startAndRelease starts cmd and releases it, so it is not waited for.
+func startAndRelease(cmd *exec.Cmd) error {
+	err := cmd.Start()
 	if err != nil {
 		return fmt.Errorf("start reloader: %w", err)
 	}

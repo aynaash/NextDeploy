@@ -212,7 +212,7 @@ func TestUpgradeDaemonChoosesServerBeforeDownload(t *testing.T) {
 
 	var err error
 
-	stdout, stderr := rootTestCaptureOutput(t, func() { err = runUpgradeDaemon(upgradeDaemonOptions{server: "", all: false}) })
+	stdout, stderr := rootTestCaptureOutput(t, func() { err = runUpgradeDaemon(upgradeDaemonOptions{server: "", all: false}, upgradeTestNoNetwork(t)) })
 
 	if rootTestExitCode(err) != 1 || !strings.Contains(stderr, serverFlagTestRefusal) {
 		t.Errorf("err = %v, stderr = %q", err, stderr)

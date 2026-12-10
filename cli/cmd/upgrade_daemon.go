@@ -48,7 +48,7 @@ func newUpgradeDaemonCmd() *cobra.Command {
 This is useful when the remote daemon is an old version that cannot self-update.
 With --all, every server is upgraded one at a time, stopping at the first failure.`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runUpgradeDaemon(opts)
+			return runUpgradeDaemon(opts, defaultUpgradeDaemonSteps())
 		},
 	}
 
@@ -61,9 +61,31 @@ With --all, every server is upgraded one at a time, stopping at the first failur
 	return cmd
 }
 
+// upgradeDaemonSteps are the parts of an upgrade that reach the network: the
+// release lookup, the download and extract, and the install on one server.
+// Real runs use defaultUpgradeDaemonSteps; tests pass fakes.
+type upgradeDaemonSteps struct {
+	latest  func() (updater.Release, error)
+	fetch   upgradeDaemonFetchers
+	install func(log *shared.Logger, newBin, tag, target string) error
+}
+
+// defaultUpgradeDaemonSteps downloads from GitHub (checked against
+// checksums.txt) and installs over SSH.
+func defaultUpgradeDaemonSteps() upgradeDaemonSteps {
+	return upgradeDaemonSteps{
+		latest: updater.LatestRelease,
+		fetch: upgradeDaemonFetchers{
+			download: updater.DownloadVerifiedForCLI,
+			extract:  updater.ExtractBinaryForCLI,
+		},
+		install: upgradeInstallDaemon,
+	}
+}
+
 // runUpgradeDaemon upgrades the daemon on the server named by --server
 // (empty means the only configured server), or on every server with --all.
-func runUpgradeDaemon(opts upgradeDaemonOptions) error {
+func runUpgradeDaemon(opts upgradeDaemonOptions, steps upgradeDaemonSteps) error {
 	log := shared.PackageLogger("upgrade", "🚀 UPGRADE")
 
 	cfg, err := config.Load()
@@ -94,7 +116,7 @@ func runUpgradeDaemon(opts upgradeDaemonOptions) error {
 		return exitWith(1)
 	}
 
-	return upgradeDownloadAndInstall(log, upgradeTargets(selected, opts))
+	return upgradeDownloadAndInstall(log, upgradeTargets(selected, opts), steps)
 }
 
 // upgradeTargets is the --server value to connect with for each selected
@@ -115,10 +137,10 @@ func upgradeTargets(selected []config.ServerConfig, opts upgradeDaemonOptions) [
 
 // upgradeDownloadAndInstall downloads the latest daemon once and installs it
 // on each target in turn, stopping at the first failure.
-func upgradeDownloadAndInstall(log *shared.Logger, targets []string) error {
+func upgradeDownloadAndInstall(log *shared.Logger, targets []string, steps upgradeDaemonSteps) error {
 	fmt.Println("\n🔍 Checking for latest daemon release...")
 
-	latest, err := updater.LatestRelease()
+	latest, err := steps.latest()
 	if err != nil {
 		log.Error("Failed to fetch latest release: %v", err)
 
@@ -136,13 +158,13 @@ func upgradeDownloadAndInstall(log *shared.Logger, targets []string) error {
 	}
 	defer upgradeRemoveTempDir(log, tmpDir)
 
-	newBin, err := upgradeFetchDaemon(log, tmpDir, latest.TagName)
+	newBin, err := upgradeFetchDaemonWith(log, tmpDir, latest.TagName, steps.fetch)
 	if err != nil {
 		return err
 	}
 
 	for done, target := range targets {
-		err = upgradeInstallDaemon(log, newBin, latest.TagName, target)
+		err = steps.install(log, newBin, latest.TagName, target)
 		if err != nil {
 			if len(targets) > 1 {
 				log.Error("Stopped: %d of %d server(s) upgraded before %s failed; the rest were not touched",
@@ -163,19 +185,9 @@ type upgradeDaemonFetchers struct {
 	extract  func(archivePath, binaryName, destPath string) error
 }
 
-// upgradeFetchDaemon downloads the release archive for tag into tmpDir and
-// extracts the daemon binary from it. It returns the binary's local path.
-//
-//coverage:ignore real GitHub download; upgradeFetchDaemonWith is tested with fakes.
-func upgradeFetchDaemon(log *shared.Logger, tmpDir, tag string) (string, error) {
-	return upgradeFetchDaemonWith(log, tmpDir, tag, upgradeDaemonFetchers{
-		download: updater.DownloadVerifiedForCLI,
-		extract:  updater.ExtractBinaryForCLI,
-	})
-}
-
-// upgradeFetchDaemonWith is upgradeFetchDaemon with its download and extract
-// steps passed in.
+// upgradeFetchDaemonWith downloads the release archive for tag into tmpDir
+// with fetch and extracts the daemon binary from it. It returns the binary's
+// local path.
 func upgradeFetchDaemonWith(log *shared.Logger, tmpDir, tag string, fetch upgradeDaemonFetchers) (string, error) {
 	// VPS targets are linux/amd64. The name must match checksums.txt exactly
 	// (lowercase "linux"), or the integrity check finds no entry and skips.

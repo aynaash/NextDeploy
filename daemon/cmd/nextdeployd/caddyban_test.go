@@ -3,9 +3,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -131,6 +133,215 @@ func TestRealCaddyBansUsesTheServerPaths(t *testing.T) {
 
 	if store.Coalesce == nil || store.Coalesce.Quiet != banReloadQuiet || store.Coalesce.MaxWait != banReloadMaxWait {
 		t.Fatalf("coalesce = %+v, want reloads coalesced", store.Coalesce)
+	}
+}
+
+// fakeCaddyReloader records the calls a ban reload makes on the Caddy manager.
+type fakeCaddyReloader struct {
+	calls     []string
+	ensureErr error
+	reloadErr error
+}
+
+func (f *fakeCaddyReloader) EnsureMainCaddyfile() error {
+	f.calls = append(f.calls, "ensure")
+
+	return f.ensureErr
+}
+
+func (f *fakeCaddyReloader) Reload() error {
+	f.calls = append(f.calls, "reload")
+
+	return f.reloadErr
+}
+
+var (
+	errTestEnsure   = errors.New("caddyfile read-only")
+	errTestNoSelf   = errors.New("no /proc")
+	errTestNoBinary = errors.New("not found")
+	errTestUnit     = errors.New("exit status 1")
+	errTestFork     = errors.New("start reloader: fork failed")
+)
+
+// TestCaddyBanStoreReloadImportsThenReloads checks the store's reload makes
+// sure the main Caddyfile imports the bans before it reloads Caddy, and
+// stops at the first failure.
+func TestCaddyBanStoreReloadImportsThenReloads(t *testing.T) {
+	tests := []struct {
+		name      string
+		manager   *fakeCaddyReloader
+		wantCalls []string
+		wantErr   string
+	}{
+		{"ok", &fakeCaddyReloader{calls: nil, ensureErr: nil, reloadErr: nil}, []string{"ensure", "reload"}, ""},
+		{
+			"import fails", &fakeCaddyReloader{calls: nil, ensureErr: errTestEnsure, reloadErr: nil},
+			[]string{"ensure"},
+			"main Caddyfile: caddyfile read-only",
+		},
+		{
+			"reload fails", &fakeCaddyReloader{calls: nil, ensureErr: nil, reloadErr: errTestReload},
+			[]string{"ensure", "reload"},
+			"reload Caddy: reload failed",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheduled := 0
+			store := newCaddyBanStore(
+				func() caddyReloader { return testCase.manager },
+				func() error {
+					scheduled++
+
+					return nil
+				},
+			)
+
+			if store.Dir != caddyban.DefaultDir || store.BanFile != caddy.BanFilePath {
+				t.Fatalf("store paths = %q, %q", store.Dir, store.BanFile)
+			}
+
+			err := store.Reload()
+			if got := errString(err); got != testCase.wantErr {
+				t.Fatalf("Reload() = %q, want %q", got, testCase.wantErr)
+			}
+
+			if !slices.Equal(testCase.manager.calls, testCase.wantCalls) {
+				t.Fatalf("calls = %q, want %q", testCase.manager.calls, testCase.wantCalls)
+			}
+
+			err = store.Coalesce.Schedule()
+			if err != nil || scheduled != 1 {
+				t.Fatalf("Schedule() = %v, scheduled = %d: want the scheduler passed in", err, scheduled)
+			}
+		})
+	}
+}
+
+// errString is err's text, or "" for nil.
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	return err.Error()
+}
+
+func TestHostBanReloadSchedulerIsWired(t *testing.T) {
+	sched := hostBanReloadScheduler()
+	if sched.executable == nil || sched.lookPath == nil || sched.runCommand == nil || sched.startCommand == nil {
+		t.Fatal("hostBanReloadScheduler left a process call unset")
+	}
+}
+
+// recordingScheduler is a banReloadScheduler whose process calls record the
+// command lines instead of running them.
+func recordingScheduler(systemdRun string, ran, started *[][]string) banReloadScheduler {
+	return banReloadScheduler{
+		executable: func() (string, error) { return "/usr/local/bin/nextdeployd", nil },
+		lookPath: func(string) (string, error) {
+			if systemdRun == "" {
+				return "", errTestNoBinary
+			}
+
+			return systemdRun, nil
+		},
+		runCommand: func(cmd *exec.Cmd) ([]byte, error) {
+			*ran = append(*ran, cmd.Args)
+
+			return nil, nil
+		},
+		startCommand: func(cmd *exec.Cmd) error {
+			*started = append(*started, cmd.Args)
+
+			return nil
+		},
+	}
+}
+
+func TestBanReloadSchedulerPrefersSystemdRun(t *testing.T) {
+	var ran, started [][]string
+
+	err := recordingScheduler("/usr/bin/systemd-run", &ran, &started).schedule()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(ran) != 1 || len(started) != 0 || ran[0][0] != "/usr/bin/systemd-run" ||
+		!slices.Equal(ran[0][len(ran[0])-3:], []string{"/usr/local/bin/nextdeployd", "caddy-ban", "reload"}) {
+		t.Fatalf("ran = %q, started = %q, want one systemd-run of caddy-ban reload", ran, started)
+	}
+}
+
+func TestBanReloadSchedulerDetachesWithoutSystemd(t *testing.T) {
+	var ran, started [][]string
+
+	err := recordingScheduler("", &ran, &started).schedule()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"/usr/local/bin/nextdeployd", "caddy-ban", "reload"}
+	if len(ran) != 0 || len(started) != 1 || !slices.Equal(started[0], want) {
+		t.Fatalf("ran = %q, started = %q, want one detached %q", ran, started, want)
+	}
+}
+
+func TestBanReloadSchedulerReportsFailures(t *testing.T) {
+	var ran, started [][]string
+
+	noSelf := recordingScheduler("", &ran, &started)
+	noSelf.executable = func() (string, error) { return "", errTestNoSelf }
+
+	if got := errString(noSelf.schedule()); got != "find nextdeployd: no /proc" {
+		t.Errorf("executable failure = %q", got)
+	}
+
+	unitFails := recordingScheduler("/usr/bin/systemd-run", &ran, &started)
+	unitFails.runCommand = func(*exec.Cmd) ([]byte, error) {
+		return []byte("Failed to start transient service"), errTestUnit
+	}
+
+	if got := errString(unitFails.schedule()); got != "systemd-run: exit status 1: Failed to start transient service" {
+		t.Errorf("systemd-run failure = %q", got)
+	}
+
+	startFails := recordingScheduler("", &ran, &started)
+	startFails.startCommand = func(*exec.Cmd) error { return errTestFork }
+
+	if got := errString(startFails.schedule()); got != "start reloader: fork failed" {
+		t.Errorf("start failure = %q", got)
+	}
+
+	if len(ran) != 0 || len(started) != 0 {
+		t.Errorf("failed schedules recorded ran=%q started=%q", ran, started)
+	}
+}
+
+func TestStartAndRelease(t *testing.T) {
+	missing := exec.CommandContext(t.Context(), filepath.Join(t.TempDir(), "no-such-binary")) // #nosec G204 -- a path in a test temp dir
+
+	err := startAndRelease(missing)
+	if err == nil || !strings.HasPrefix(err.Error(), "start reloader: ") {
+		t.Fatalf("missing binary: err = %v, want a start error", err)
+	}
+
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary on PATH")
+	}
+
+	// No deadline: a released process is never waited for, like the reloader.
+	started := exec.CommandContext(context.Background(), truePath) // #nosec G204 -- true from PATH, no arguments
+
+	err = startAndRelease(started)
+	if err != nil {
+		t.Fatalf("startAndRelease(true) = %v", err)
+	}
+
+	if started.Process == nil {
+		t.Fatal("process was not started")
 	}
 }
 

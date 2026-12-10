@@ -68,6 +68,9 @@ var (
 	errVersionOutput      = errors.New("unexpected version output")
 	errBinaryNotInArchive = errors.New("binary not found in archive")
 	errBinaryTooLarge     = errors.New("extracted binary exceeds size limit")
+	// errBadDownloadURL is a download URL no request can be built from: a
+	// retry would fail the same way, so it is not retried.
+	errBadDownloadURL = errors.New("invalid download URL")
 )
 
 type Release struct {

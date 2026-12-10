@@ -73,6 +73,10 @@ type fakeSSHServer struct {
 	hostKey  ssh.PublicKey
 	// uptimeFails makes the uptime command exit non-zero with fakeFailMsg.
 	uptimeFails atomic.Bool
+	// pingFails makes the ping command exit non-zero.
+	pingFails atomic.Bool
+	// rejectExec refuses every exec request, as a server with exec disabled.
+	rejectExec atomic.Bool
 	// sftpLatency, in nanoseconds, delays every SFTP response by that long,
 	// like a network round trip, without serializing them: responses stay
 	// in flight together, so a client that pipelines requests is not slowed
@@ -135,6 +139,8 @@ func startFakeSSHServer(t *testing.T) *fakeSSHServer {
 		hostKey:  hostSigner.PublicKey(),
 
 		uptimeFails: atomic.Bool{},
+		pingFails:   atomic.Bool{},
+		rejectExec:  atomic.Bool{},
 		sftpLatency: atomic.Int64{},
 	}
 
@@ -230,7 +236,13 @@ func (f *fakeSSHServer) serveSession(channel ssh.Channel, reqs <-chan *ssh.Reque
 		case "exec":
 			var msg execMsg
 
-			f.reply(req, ssh.Unmarshal(req.Payload, &msg) == nil)
+			if f.rejectExec.Load() || ssh.Unmarshal(req.Payload, &msg) != nil {
+				f.reply(req, false)
+
+				continue
+			}
+
+			f.reply(req, true)
 			f.wg.Go(func() { f.runCommand(channel, msg.Command, killed) })
 		case "subsystem":
 			var msg subsystemMsg
@@ -391,6 +403,10 @@ func (f *fakeSSHServer) runCommand(channel ssh.Channel, command string, killed <
 func (f *fakeSSHServer) exec(channel ssh.Channel, command string, killed <-chan struct{}) uint32 {
 	switch command {
 	case fakeCmdPing:
+		if f.pingFails.Load() {
+			return exitFailure
+		}
+
 		f.write(channel, "ping\n")
 
 		return 0

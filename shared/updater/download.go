@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -202,6 +203,10 @@ func (u *updater) downloadBinary(ctx context.Context, version, binaryName, destP
 			return nil
 		}
 
+		if errors.Is(err, errBadDownloadURL) {
+			return newUpdateError(stageDownload, "cannot download "+binaryName, false, err)
+		}
+
 		lastErr = err
 		u.printf("⚠️  Download failed (attempt %d/%d): %v\n", attempt, maxRetries, err)
 
@@ -247,7 +252,7 @@ func (u *updater) attemptDownload(ctx context.Context, url, destPath string, opt
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return fmt.Errorf("build download request: %w", err)
+		return fmt.Errorf("build download request: %w: %w", errBadDownloadURL, err)
 	}
 
 	req.Header.Set("Accept", "application/octet-stream")

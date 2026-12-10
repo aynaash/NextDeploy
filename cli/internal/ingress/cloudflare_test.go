@@ -292,3 +292,131 @@ func TestCloudflareAdapterSurfacesAPIErrors(t *testing.T) {
 		t.Fatalf("want a 401 from find monitor, got %v", err)
 	}
 }
+
+// TestCloudflareAdapterUpdatesWhatDrifted starts with no zone id (as
+// `ingress apply` does before ResolveZone), points the adapter at the
+// resolved zone, and then fixes a monitor, a pool and a load balancer that
+// drifted, skipping another app's resources in the same account.
+func TestCloudflareAdapterUpdatesWhatDrifted(t *testing.T) {
+	fakeAPI := newCFServer(t)
+	srv := httptest.NewServer(fakeAPI)
+
+	defer srv.Close()
+
+	api := NewCloudflare("test-token", "acc1", "", option.WithBaseURL(srv.URL+"/"))
+	ctx := context.Background()
+
+	zone, err := ResolveZone(ctx, api, "shop.example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	api.UseZone(zone.ID)
+
+	// Another app's resources come first in every listing's store.
+	other := &Desired{
+		App: "blog", Hostname: "blog.example.com", HealthPath: "/", Affinity: "", Zone: "example.com",
+		Servers: []Origin{{Name: "web-09", Address: "203.0.113.9", Enabled: false}},
+	}
+
+	_, err = Reconcile(ctx, api, other, false)
+	if err != nil {
+		t.Fatalf("reconcile blog: %v\n%s", err, strings.Join(fakeAPI.log, "\n"))
+	}
+
+	want := &Desired{
+		App: "shop", Hostname: "shop.example.com", HealthPath: "/api/health", Affinity: "cookie", Zone: "example.com",
+		Servers: []Origin{{Name: "web-01", Address: "203.0.113.1", Enabled: false}},
+	}
+
+	_, err = Reconcile(ctx, api, want, false)
+	if err != nil {
+		t.Fatalf("reconcile shop: %v\n%s", err, strings.Join(fakeAPI.log, "\n"))
+	}
+
+	// Someone turned certificate checks off by hand; the app's health path
+	// and affinity changed in nextdeploy.yml.
+	fakeAPI.mu.Lock()
+	for _, monitor := range fakeAPI.store["monitors"] {
+		if monitor["description"] == "nextdeploy:shop" {
+			monitor["allow_insecure"] = true
+		}
+	}
+
+	fakeAPI.log = nil
+	fakeAPI.mu.Unlock()
+
+	want.HealthPath = "/healthz"
+	want.Affinity = ""
+
+	changes, err := Reconcile(ctx, api, want, false)
+	if err != nil {
+		t.Fatalf("drift: %v\n%s", err, strings.Join(fakeAPI.log, "\n"))
+	}
+
+	if len(changes) != 2 {
+		t.Errorf("changes = %+v, want the monitor and the load balancer updated", changes)
+	}
+
+	var monitorPatch, lbPatch string
+
+	for _, request := range fakeAPI.log {
+		switch {
+		case strings.HasPrefix(request, "PATCH /accounts/acc1/load_balancers/monitors/"):
+			monitorPatch = request
+		case strings.HasPrefix(request, "PATCH /zones/zone1/load_balancers/"):
+			lbPatch = request
+		case strings.HasPrefix(request, "PATCH ") || strings.HasPrefix(request, "POST "):
+			t.Errorf("unexpected write: %s", request)
+		default:
+			// Reads are expected: every resource is looked up first.
+		}
+	}
+
+	checkBody(t, "monitor patch", monitorPatch, `"path":"/healthz"`, `"header":{"Host":["shop.example.com"]}`,
+		`"allow_insecure":false`, `"probe_zone":"example.com"`)
+	checkBody(t, "load balancer patch", lbPatch, `"proxied":true`, `"session_affinity":"none"`, `"fallback_pool":"pools-`)
+
+	// Fixed: a further run is a no-op.
+	changes, err = Reconcile(ctx, api, want, false)
+	if err != nil || len(changes) != 0 {
+		t.Fatalf("after the fix: %v %+v", err, changes)
+	}
+}
+
+// errOnly drops a call's result and keeps its error.
+func errOnly[T any](_ T, err error) error { return err }
+
+// TestCloudflareAdapterWrapsEveryCallError checks each adapter call returns
+// the API's error marked as Cloudflare's, never a zero value as success.
+func TestCloudflareAdapterWrapsEveryCallError(t *testing.T) {
+	srv := httptest.NewServer(newCFServer(t))
+	defer srv.Close()
+
+	api := NewCloudflare("wrong-token", "acc1", "zone1", option.WithBaseURL(srv.URL+"/"), option.WithMaxRetries(0))
+	ctx := context.Background()
+	monitor := &Monitor{ID: "m1", Description: "nextdeploy:a", Path: "/", Host: "a.example.com", ProbeZone: "example.com"}
+	pool := &Pool{ID: "p1", Name: "nextdeploy-a", MonitorID: "m1", Origins: nil}
+	balancer := &LB{ID: "l1", Name: "a.example.com", PoolID: "p1", Proxied: true, Affinity: "none"}
+
+	calls := map[string]func() error{
+		"UpdateMonitor": func() error { return api.UpdateMonitor(ctx, monitor) },
+		"CreateMonitor": func() error { return errOnly(api.CreateMonitor(ctx, monitor)) },
+		"GetZone":       func() error { return errOnly(api.GetZone(ctx, "zone1")) },
+		"FindZone":      func() error { return errOnly(api.FindZone(ctx, "example.com")) },
+		"FindPool":      func() error { return errOnly(api.FindPool(ctx, pool.Name)) },
+		"CreatePool":    func() error { return errOnly(api.CreatePool(ctx, pool)) },
+		"UpdatePool":    func() error { return api.UpdatePool(ctx, pool) },
+		"FindLB":        func() error { return errOnly(api.FindLB(ctx, balancer.Name)) },
+		"CreateLB":      func() error { return errOnly(api.CreateLB(ctx, balancer)) },
+		"UpdateLB":      func() error { return api.UpdateLB(ctx, balancer) },
+	}
+
+	for name, call := range calls {
+		err := call()
+		if err == nil || !strings.HasPrefix(err.Error(), "cloudflare: ") || !strings.Contains(err.Error(), "401") ||
+			errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: err = %v, want the wrapped 401", name, err)
+		}
+	}
+}
