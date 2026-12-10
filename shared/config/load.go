@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -28,25 +29,88 @@ const yamlPairLen = 2
 
 var envPlaceholderRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}`)
 
-// expandConfigEnv expands `${VAR}` and `${VAR:-default}` placeholders in raw
-// YAML bytes before decoding. When `VAR` is unset and no `:-default` was
+// expandConfigEnv expands `${VAR}` and `${VAR:-default}` placeholders in the
+// scalar values of a YAML document. When `VAR` is unset and no `:-default` was
 // supplied, the original `${VAR}` placeholder is preserved so downstream
 // validators (such as ValidateServers) can report unresolved variables clearly.
+//
+// Expansion happens after parsing, inside each scalar node, so a value can
+// never change the document's structure: a newline, `key: value`, `#` or a
+// leading `- ` in an environment variable stays part of one string. The
+// document is re-encoded only when a placeholder changed, so error line
+// numbers match the file whenever nothing was expanded. A document that does
+// not parse is returned unchanged for the strict decoder to report.
 func expandConfigEnv(raw []byte) []byte {
-	return envPlaceholderRe.ReplaceAllFunc(raw, func(match []byte) []byte {
-		sub := envPlaceholderRe.FindSubmatch(match)
+	var root yaml.Node
 
-		name := string(sub[1])
-		if val, ok := os.LookupEnv(name); ok && val != "" {
-			return []byte(val)
+	err := yaml.Unmarshal(raw, &root)
+	if err != nil || !expandNodeEnv(&root) {
+		return raw
+	}
+
+	out, err := yaml.Marshal(&root)
+	if err != nil {
+		return raw
+	}
+
+	return out
+}
+
+// expandNodeEnv expands placeholders in every scalar under node and reports
+// whether any scalar changed. Aliases are skipped: their anchor is expanded
+// where it is defined.
+func expandNodeEnv(node *yaml.Node) bool {
+	if node.Kind == yaml.AliasNode {
+		return false
+	}
+
+	if node.Kind == yaml.ScalarNode {
+		return expandScalarEnv(node)
+	}
+
+	changed := false
+
+	for _, child := range node.Content {
+		if expandNodeEnv(child) {
+			changed = true
 		}
+	}
 
-		if bytes.Contains(match, []byte(":-")) {
-			return sub[2]
-		}
+	return changed
+}
 
-		return match
-	})
+// expandScalarEnv expands placeholders in one scalar node. A changed plain
+// scalar drops its resolved tag, so `port: ${PORT}` with PORT=8080 still
+// decodes as an int, exactly as if the number had been written in the file;
+// quoted scalars keep their string tag.
+func expandScalarEnv(node *yaml.Node) bool {
+	expanded := envPlaceholderRe.ReplaceAllStringFunc(node.Value, expandPlaceholder)
+	if expanded == node.Value {
+		return false
+	}
+
+	node.Value = expanded
+	if node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) == 0 {
+		node.Tag = ""
+	}
+
+	return true
+}
+
+// expandPlaceholder resolves one `${VAR}` or `${VAR:-default}` match.
+func expandPlaceholder(match string) string {
+	sub := envPlaceholderRe.FindStringSubmatch(match)
+
+	val, ok := os.LookupEnv(sub[1])
+	if ok && val != "" {
+		return val
+	}
+
+	if strings.Contains(match, ":-") {
+		return sub[2]
+	}
+
+	return match
 }
 
 // Save writes cfg to path as YAML with owner-only permissions. It is

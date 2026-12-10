@@ -14,10 +14,12 @@
 package sensitive
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -35,12 +37,16 @@ const (
 type registry struct {
 	mu     sync.RWMutex
 	values map[string]struct{}
+	// ordered holds the same values longest first, so Scrub replaces a
+	// secret before any shorter secret it contains: with "abc…" and
+	// "abc…def" registered, the longer one is never left half-redacted.
+	ordered []string
 }
 
 // secrets is the process-wide redaction set.
 //
 //nolint:gochecknoglobals // the package is a process-wide registry by design: every logger must see every Register.
-var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}}
+var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}, ordered: nil}
 
 // Register adds value to the global redaction set. Safe for concurrent use.
 // Values shorter than minRedactLen are silently ignored (avoids redacting
@@ -49,13 +55,32 @@ func Register(values ...string) {
 	secrets.mu.Lock()
 	defer secrets.mu.Unlock()
 
-	for _, v := range values {
-		if len(v) < minRedactLen {
+	for _, value := range values {
+		if len(value) < minRedactLen {
 			continue
 		}
 
-		secrets.values[v] = struct{}{}
+		if _, seen := secrets.values[value]; seen {
+			continue
+		}
+
+		secrets.values[value] = struct{}{}
+		secrets.ordered = append(secrets.ordered, value)
 	}
+
+	sortLongestFirst(secrets.ordered)
+}
+
+// sortLongestFirst orders values by length, longest first; equal lengths sort
+// lexically so redaction output is deterministic.
+func sortLongestFirst(values []string) {
+	slices.SortFunc(values, func(a, b string) int {
+		if c := cmp.Compare(len(b), len(a)); c != 0 {
+			return c
+		}
+
+		return strings.Compare(a, b)
+	})
 }
 
 // Clear empties the registry. Intended for tests.
@@ -64,6 +89,7 @@ func Clear() {
 	defer secrets.mu.Unlock()
 
 	secrets.values = map[string]struct{}{}
+	secrets.ordered = nil
 }
 
 // Well-known credential shapes, caught even when the producing code forgot
@@ -89,12 +115,8 @@ func Scrub(message string) string {
 
 	out := message
 
-	for v := range secrets.values {
-		if v == "" {
-			continue
-		}
-
-		out = strings.ReplaceAll(out, v, redaction)
+	for _, secret := range secrets.ordered {
+		out = strings.ReplaceAll(out, secret, redaction)
 	}
 
 	out = bearerPattern.ReplaceAllString(out, "${1}"+redaction)
