@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
@@ -144,6 +145,10 @@ func rootWelcome(_ *cobra.Command, args []string) {
 	}
 }
 
+// updateNoticeWait is how long a finished command waits for the background
+// update check before exiting without its notice.
+const updateNoticeWait = 300 * time.Millisecond
+
 // Execute runs the CLI and returns the process exit code; main passes it to os.Exit.
 func Execute() int {
 	isMCP := len(os.Args) > 1 && os.Args[1] == cmdMCP && (len(os.Args) == 2 || os.Args[2] != cmdInit)
@@ -151,10 +156,26 @@ func Execute() int {
 	// when the MCP server is driving the CLI or the caller asked for JSON.
 	quiet := isMCP || os.Getenv(mcpChildEnv) != "" || hasArg(os.Args[1:], flagJSON)
 
+	var notice *updater.Notice
 	if !quiet {
-		go updater.CheckAndPrint(shared.Version)
+		notice = updater.StartCheck(shared.Version)
 	}
 
+	code := executeRoot()
+	if code == 0 && !quiet {
+		printHelpFooter()
+	}
+
+	// The notice is printed only after the command's own output, and the
+	// wait for it is bounded, so a slow GitHub never delays the exit by much.
+	notice.Print(os.Stderr, updateNoticeWait)
+
+	return code
+}
+
+// executeRoot runs the command tree, prints its error, and returns the exit
+// code.
+func executeRoot() int {
 	err := newRootCmd().Execute()
 
 	if exitErr, ok := errors.AsType[exitCodeError](err); ok {
@@ -169,17 +190,18 @@ func Execute() int {
 		return 1
 	}
 
-	if !quiet {
-		fmt.Println(strings.Repeat("─", rootRuleWidth))
-		fmt.Printf("%s %s\n",
-			command("Need help?"),
-			warning("Docs: https://nextdeploy.org/docs  ·  Repo: https://github.com/aynaash/NextDeploy"),
-		)
-		fmt.Println(strings.Repeat("─", rootRuleWidth))
-		fmt.Println()
-	}
-
 	return 0
+}
+
+// printHelpFooter prints the docs and repo links after a successful command.
+func printHelpFooter() {
+	fmt.Println(strings.Repeat("─", rootRuleWidth))
+	fmt.Printf("%s %s\n",
+		command("Need help?"),
+		warning("Docs: https://nextdeploy.org/docs  ·  Repo: https://github.com/aynaash/NextDeploy"),
+	)
+	fmt.Println(strings.Repeat("─", rootRuleWidth))
+	fmt.Println()
 }
 
 func hasArg(args []string, flag string) bool {
