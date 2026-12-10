@@ -183,6 +183,7 @@ func TestCreateBuildLockAndLoadMetadata(t *testing.T) {
 		GeneratedAt: "2026-01-02T03:04:05Z",
 		Metadata:    MetadataFileName,
 		ConfigHash:  "hash-1",
+		DirtyHash:   "",
 	}
 	if lock != want {
 		t.Errorf("lock = %+v, want %+v", lock, want)
@@ -452,14 +453,14 @@ func TestValidateBuildState_GitChecks(t *testing.T) {
 	hash := ConfigFingerprint(cfg)
 
 	// The lock file itself is untracked, so the tree is always dirty here.
-	writeLockFile(BuildLock{GitCommit: commit, GitDirty: true, GeneratedAt: "", Metadata: "", ConfigHash: hash})
+	writeLockFile(BuildLock{GitCommit: commit, GitDirty: true, GeneratedAt: "", Metadata: "", ConfigHash: hash, DirtyHash: ""})
 
 	err := ValidateBuildState(cfg)
 	if err != nil {
 		t.Fatalf("matching lock should be reusable, got %v", err)
 	}
 
-	writeLockFile(BuildLock{GitCommit: "0000000", GitDirty: true, GeneratedAt: "", Metadata: "", ConfigHash: hash})
+	writeLockFile(BuildLock{GitCommit: "0000000", GitDirty: true, GeneratedAt: "", Metadata: "", ConfigHash: hash, DirtyHash: ""})
 
 	err = ValidateBuildState(cfg)
 	if !errors.Is(err, errBuildLockCommitMismatch) {
@@ -470,14 +471,14 @@ func TestValidateBuildState_GitChecks(t *testing.T) {
 		t.Errorf("error text = %q, want %q", err, want)
 	}
 
-	writeLockFile(BuildLock{GitCommit: commit, GitDirty: false, GeneratedAt: "", Metadata: "", ConfigHash: hash})
+	writeLockFile(BuildLock{GitCommit: commit, GitDirty: false, GeneratedAt: "", Metadata: "", ConfigHash: hash, DirtyHash: ""})
 
 	err = ValidateBuildState(cfg)
 	if !errors.Is(err, errBuildLockDirtyMismatch) {
 		t.Fatalf("err = %v, want errBuildLockDirtyMismatch", err)
 	}
 
-	writeLockFile(BuildLock{GitCommit: commit, GitDirty: true, GeneratedAt: "", Metadata: "", ConfigHash: "stale"})
+	writeLockFile(BuildLock{GitCommit: commit, GitDirty: true, GeneratedAt: "", Metadata: "", ConfigHash: "stale", DirtyHash: ""})
 
 	err = ValidateBuildState(cfg)
 	if !errors.Is(err, errBuildConfigChanged) {

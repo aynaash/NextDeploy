@@ -222,7 +222,7 @@ func TestFailedBuildDropsOldLock(t *testing.T) {
 
 	data, err := json.Marshal(BuildLock{
 		GitCommit: commit, GitDirty: true, GeneratedAt: "", Metadata: MetadataFileName,
-		ConfigHash: ConfigFingerprint(fpConfig()),
+		ConfigHash: ConfigFingerprint(fpConfig()), DirtyHash: "",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -276,10 +276,35 @@ func TestCreateBuildLockReplacesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var lock buildLockRecord
+	var lock BuildLock
 
 	err = json.Unmarshal(data, &lock)
 	if err != nil || lock.DirtyHash != "dirty" || lock.ConfigHash != "hash" {
 		t.Errorf("lock = %+v, %v", lock, err)
+	}
+}
+
+// BuildLock itself carries dirty_hash, so any reader of build.lock (not only
+// a private wrapper) sees the fingerprint the build was made from.
+func TestBuildLockRoundTripsDirtyHash(t *testing.T) {
+	t.Parallel()
+
+	data, err := json.Marshal(BuildLock{
+		GitCommit: "abc1234", GitDirty: true, GeneratedAt: "", Metadata: MetadataFileName,
+		ConfigHash: "hash", DirtyHash: "fingerprint",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(data), `"dirty_hash":"fingerprint"`) {
+		t.Fatalf("build.lock JSON has no dirty_hash: %s", data)
+	}
+
+	var lock BuildLock
+
+	err = json.Unmarshal(data, &lock)
+	if err != nil || lock.DirtyHash != "fingerprint" {
+		t.Fatalf("lock = %+v, %v", lock, err)
 	}
 }

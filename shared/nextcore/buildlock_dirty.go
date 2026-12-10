@@ -33,18 +33,6 @@ func treeFingerprintArgs(command ...string) []string {
 // changes differ from the ones the last build was made from.
 var errDirtyTreeChanged = errors.New("uncommitted changes differ from the last build")
 
-// buildLockRecord is the on-disk build.lock: BuildLock plus the fingerprint
-// of the uncommitted changes the build was made from.
-type buildLockRecord struct {
-	BuildLock
-
-	// DirtyHash fingerprints the uncommitted changes (tracked diff and
-	// untracked files) the build was made from; "" for a clean tree. The
-	// commit and the dirty flag alone let a second edit on an already dirty
-	// tree reuse the first edit's build.
-	DirtyHash string `json:"dirty_hash,omitempty"`
-}
-
 // dirtyTreeFingerprint hashes the uncommitted changes in the repository that
 // holds the current directory: the binary diff against HEAD and the path and
 // content of every untracked, non-ignored file. A clean tree returns "".
@@ -141,7 +129,7 @@ func gitOutput(ctx context.Context, args ...string) ([]byte, error) {
 // uncommitted edit from the next, so the changes themselves are compared. A
 // lock from before dirty_hash existed reads as "" (clean), so it is reused
 // only on a tree whose changes are all build output.
-func checkDirtyTree(lock *buildLockRecord) error {
+func checkDirtyTree(lock *BuildLock) error {
 	if git.IsDirty(context.Background()) && !lock.GitDirty {
 		return errBuildLockDirtyMismatch
 	}

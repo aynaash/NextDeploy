@@ -569,15 +569,13 @@ func createBuildLock(metadata *NextCorePayload, configHash, dirtyHash string) er
 		return fmt.Errorf("write %s: %w", MetadataFileName, err)
 	}
 
-	lockData, err := json.MarshalIndent(buildLockRecord{
-		BuildLock: BuildLock{
-			GitCommit:   metadata.GitCommit,
-			GitDirty:    metadata.GitDirty,
-			GeneratedAt: metadata.GeneratedAt,
-			Metadata:    MetadataFileName,
-			ConfigHash:  configHash,
-		},
-		DirtyHash: dirtyHash,
+	lockData, err := json.MarshalIndent(BuildLock{
+		GitCommit:   metadata.GitCommit,
+		GitDirty:    metadata.GitDirty,
+		GeneratedAt: metadata.GeneratedAt,
+		Metadata:    MetadataFileName,
+		ConfigHash:  configHash,
+		DirtyHash:   dirtyHash,
 	}, "", "  ")
 	if err != nil {
 		NextCoreLogger.Error("Failed to marshal build lock: %v", err)
@@ -671,7 +669,7 @@ func ValidateBuildState(cfg *config.NextDeployConfig) error {
 		return err
 	}
 
-	var lock buildLockRecord
+	var lock BuildLock
 
 	err = json.Unmarshal(data, &lock)
 	if err != nil {

@@ -147,7 +147,7 @@ func TestConfigFingerprintNilConfig(t *testing.T) {
 }
 
 // writeLock places a build.lock in a temp cwd so ValidateBuildState can read it.
-func writeLock(t *testing.T, lock BuildLock) {
+func writeLock(t *testing.T, lock *BuildLock) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -173,7 +173,8 @@ func writeLock(t *testing.T, lock BuildLock) {
 func TestValidateBuildStateRejectsNilConfig(t *testing.T) {
 	// A caller that can't supply the config can't prove the key is unchanged,
 	// so it must not be allowed to skip.
-	writeLock(t, fpBuildLock("", ConfigFingerprint(fpConfig())))
+	lock := fpBuildLock("", ConfigFingerprint(fpConfig()))
+	writeLock(t, &lock)
 
 	err := ValidateBuildState(nil)
 	if err == nil {
@@ -184,7 +185,8 @@ func TestValidateBuildStateRejectsNilConfig(t *testing.T) {
 func TestValidateBuildStateRejectsLegacyLockWithoutHash(t *testing.T) {
 	// A lock written before config_hash existed carries no key at all. Treat
 	// "unknown" as "rebuild" rather than trusting a partial match.
-	writeLock(t, fpBuildLock("deadbeef", ""))
+	lock := fpBuildLock("deadbeef", "")
+	writeLock(t, &lock)
 
 	err := ValidateBuildState(fpConfig())
 	if err == nil {
@@ -199,7 +201,8 @@ func TestValidateBuildStateRejectsLegacyLockWithoutHash(t *testing.T) {
 func TestValidateBuildStateReportsConfigChange(t *testing.T) {
 	// Same (fake) commit, different config → the git-only key would have said
 	// "skip". This is the exact shape of the original incident.
-	writeLock(t, fpBuildLock("deadbeef", ConfigFingerprint(fpConfig())))
+	lock := fpBuildLock("deadbeef", ConfigFingerprint(fpConfig()))
+	writeLock(t, &lock)
 
 	changed := fpConfig()
 	changed.App.Name = "renamed"

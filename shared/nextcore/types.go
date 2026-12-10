@@ -72,6 +72,11 @@ type BuildLock struct {
 	// shipped. Empty on locks written before this field existed, which is
 	// treated as "unknown" → rebuild.
 	ConfigHash string `json:"config_hash,omitempty"`
+	// DirtyHash fingerprints the uncommitted changes (tracked diff and
+	// untracked files) the build was made from; "" for a clean tree. The
+	// commit and the dirty flag alone let a second edit on an already dirty
+	// tree reuse the first edit's build.
+	DirtyHash string `json:"dirty_hash,omitempty"`
 }
 
 type StaticAsset struct {
