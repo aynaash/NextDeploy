@@ -275,5 +275,9 @@ jobs:
         run: go install github.com/boyter/scc/v3@latest
       - name: Lines of code
         run: scc --format wide --exclude-dir vendor,test-serverless-app,.next
-      - name: Benchmarks (best-effort)
-        run: go test -bench=. -benchmem -run='^$' ./... 2>/dev/null || echo "No benchmarks found"
+      # A smoke run: every benchmark executes a few times, so one that
+      # breaks or fails its own checks fails the job. Shared runners are too
+      # noisy for the numbers to mean much; compare locally with
+      # `mage benchCompare origin/main`. Fuzz seeds run in Unit Tests.
+      - name: Benchmarks (smoke run)
+        run: go test -run='^$' -bench=. -benchmem -benchtime=3x -count=1 ./...

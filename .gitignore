@@ -11,6 +11,7 @@
 *.out
 *.prof
 coverage.out
+/.bench/
 coverage.html
 lint.json
 assets/lambda/*/bootstrap
