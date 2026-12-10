@@ -57,7 +57,7 @@ func TestEnsureNextBuildRebuildsABuildMadeWithoutTheKey(t *testing.T) {
 	log, buf := testLogger()
 	dep := fake.deps()
 
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, "", vpsConfig(), log)
 	if err != nil {
 		t.Fatalf("ensureNextBuild: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	log, _ := testLogger()
 	dep := fake.deps()
 
-	_, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
+	_, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, "", vpsConfig(), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	}
 
 	// Same key: reused.
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, "", vpsConfig(), log)
 	if err != nil || rebuilt {
 		t.Fatalf("a build made with the same key was not reused: rebuilt=%v err=%v", rebuilt, err)
 	}
@@ -111,7 +111,7 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	for _, engine := range []string{engineLegacy, "nextserver"} {
 		writeFile(t, actionsKeyStampFile, actionsKeyStamp(pinnedKey))
 
-		rebuilt, err = dep.ensureNextBuild(context.Background(), targetServerless, nextcore.OutputModeStandalone,
+		rebuilt, err = dep.ensureNextBuild(context.Background(), targetServerless, nextcore.OutputModeStandalone, "",
 			serverlessConfig(providerCloudflare, engine), log)
 		if err != nil || !rebuilt {
 			t.Errorf("cloudflare %s reused a build made with another key: rebuilt=%v err=%v", engine, rebuilt, err)
@@ -242,7 +242,7 @@ func TestReuseStillNeedsTheStampOutsideStandalone(t *testing.T) {
 			writeFile(t, actionsKeyStampFile, stamp)
 		}
 
-		rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, vpsConfig(), log)
+		rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, "", vpsConfig(), log)
 		if err != nil || !rebuilt {
 			t.Fatalf("stamp %q: a build without the pinned key was reused: rebuilt=%v err=%v\n%s",
 				stamp, rebuilt, err, buf.String())
@@ -250,7 +250,7 @@ func TestReuseStillNeedsTheStampOutsideStandalone(t *testing.T) {
 	}
 
 	// runBuild stamped it: now it is reused.
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, "", vpsConfig(), log)
 	if err != nil || rebuilt {
 		t.Fatalf("a default-mode build made with the key was not reused: rebuilt=%v err=%v", rebuilt, err)
 	}

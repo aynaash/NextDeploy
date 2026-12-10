@@ -187,7 +187,7 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 		"swcPlugins": [["plugin", {}]],
 		"turbo": {"loaders": {}},
 		"webVitalsAttribution": ["CLS"],
-		"instrumentationHook": "on"
+		"instrumentationHook": true
 	}}`)
 
 	cfg, err := parseConfigObject(obj)
@@ -206,7 +206,7 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 	}
 
 	if exp.DeploymentID != "dpl_1" || exp.ServerActionsBodySizeLimit != 2048 ||
-		exp.ClientRouterFilterAllowedRate != 0.5 || exp.InstrumentationHook != "on" {
+		exp.ClientRouterFilterAllowedRate != 0.5 || !exp.InstrumentationHook {
 		t.Errorf("scalar fields not projected: %+v", exp)
 	}
 
@@ -553,5 +553,43 @@ func TestResolvedImageConfigReadsRequiredServerFiles(t *testing.T) {
 
 	if ResolvedImageConfig(dist) != nil {
 		t.Fatal("config without images should give nil")
+	}
+}
+
+// Next 14.2 moved deploymentId out of experimental (config-shared.ts
+// NextConfig.deploymentId). Reading only experimental.deploymentId missed it.
+func TestParseConfigObjectReadsTopLevelDeploymentID(t *testing.T) {
+	t.Parallel()
+
+	obj := decodeNextConfigJSON(t, `{"deploymentId": "dpl_top", "experimental": {"deploymentId": "dpl_old"}}`)
+
+	cfg, err := parseConfigObject(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.DeploymentID != "dpl_top" {
+		t.Errorf("DeploymentID = %q, want dpl_top", cfg.DeploymentID)
+	}
+
+	if cfg.Experimental == nil || cfg.Experimental.DeploymentID != "dpl_old" {
+		t.Errorf("experimental.deploymentId not kept: %+v", cfg.Experimental)
+	}
+}
+
+// experimental.instrumentationHook was a boolean flag (Next 13.2 to 14).
+// Parsing it as a string always gave "" for `instrumentationHook: true`.
+func TestParseConfigObjectReadsInstrumentationHookAsBool(t *testing.T) {
+	t.Parallel()
+
+	obj := decodeNextConfigJSON(t, `{"experimental": {"instrumentationHook": true}}`)
+
+	cfg, err := parseConfigObject(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Experimental == nil || !cfg.Experimental.InstrumentationHook {
+		t.Errorf("instrumentationHook: true not read: %+v", cfg.Experimental)
 	}
 }

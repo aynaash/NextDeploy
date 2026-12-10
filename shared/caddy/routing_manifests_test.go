@@ -3,7 +3,10 @@ package caddy
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
 )
 
 // distWith writes files under a fresh .next directory and returns its path.
@@ -103,5 +106,25 @@ func TestEdgeMiddlewareWithoutMatchersCatchesAll(t *testing.T) {
 
 	if !anyMatches(matchers, staticProbePath) {
 		t.Error("catch-all should match /_next/static")
+	}
+}
+
+// The Caddy check is the shared nextcompile verdict plus basePath: a
+// routes-manifest rule means the same thing to Caddy, the nextserver fast
+// path and the workers_assets edge upload.
+func TestRoutesManifestEmptyAgreesWithNextcompile(t *testing.T) {
+	manifests := []string{
+		`{}`, `{"rewrites":[{"source":"/a"}]}`, `{"rewrites":{"beforeFiles":[],"afterFiles":[],"fallback":[]}}`,
+		`{"headers":[{"source":"/(.*)"}]}`, `{"i18n":{"locales":["en"]}}`, `{"redirects":[{"internal":true}]}`,
+		`{"redirects":[{"internal":false}]}`, `{"basePath":"/docs"}`, `{not json`,
+	}
+
+	for _, manifest := range manifests {
+		got := routesManifestEmpty(distWith(t, map[string]string{"routes-manifest.json": manifest}))
+		want := nextcompile.RoutesManifestRuleFree([]byte(manifest)) && !strings.Contains(manifest, "basePath")
+
+		if got != want {
+			t.Errorf("routesManifestEmpty(%s) = %v, want %v", manifest, got, want)
+		}
 	}
 }

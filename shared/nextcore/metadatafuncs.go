@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"regexp"
 
 	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
 )
@@ -227,8 +227,13 @@ func detectOutputMode(projectDir string, nextConfig *NextConfig, distDir string)
 	return OutputModeDefault
 }
 
+// rawOutputExport matches an `output: 'export'` property in next.config
+// source whatever the spacing around the colon, the quote style (', ", `)
+// and whether the key itself is quoted.
+var rawOutputExport = regexp.MustCompile(`(?:^|[^\w$])["'\x60]?output["'\x60]?\s*:\s*["'\x60]export["'\x60]`)
+
 // rawNextConfigDeclaresExport scans next.config.{js,mjs,ts} text for an
-// `output: 'export'` (or double-quoted) declaration.
+// `output: 'export'` declaration (see rawOutputExport).
 func rawNextConfigDeclaresExport(projectDir string) bool {
 	for _, name := range []string{nextConfigJSFileName, nextConfigMJSFileName, nextConfigTSFileName} {
 		// #nosec G304 -- name is one of the fixed next.config file names.
@@ -237,8 +242,7 @@ func rawNextConfigDeclaresExport(projectDir string) bool {
 			continue
 		}
 
-		text := string(raw)
-		if strings.Contains(text, "output: 'export'") || strings.Contains(text, `output: "export"`) {
+		if rawOutputExport.Match(raw) {
 			return true
 		}
 	}

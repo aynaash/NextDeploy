@@ -110,7 +110,7 @@ func publicFilesMayBypassWorker(meta *nextcore.NextCorePayload) bool {
 		return false
 	}
 
-	return routesManifestRuleFree(raw)
+	return nextcompile.RoutesManifestRuleFree(raw)
 }
 
 // defaultDistDir is Next's build output dir when next.config sets none.
@@ -124,68 +124,6 @@ func buildDistDir(meta *nextcore.NextCorePayload) string {
 	}
 
 	return defaultDistDir
-}
-
-// routesManifestRedirectEntry is one routes-manifest redirect; Internal marks
-// Next's own trailing-slash redirect.
-type routesManifestRedirectEntry struct {
-	Internal bool `json:"internal"`
-}
-
-// routesManifestRuleFree reports whether a routes-manifest.json declares no
-// headers, no redirects other than Next's internal trailing-slash one, no
-// rewrites in any phase and no i18n.
-func routesManifestRuleFree(raw []byte) bool {
-	var rules struct {
-		Headers   []json.RawMessage             `json:"headers"`
-		Redirects []routesManifestRedirectEntry `json:"redirects"`
-		Rewrites  json.RawMessage               `json:"rewrites"`
-		I18n      json.RawMessage               `json:"i18n"`
-	}
-
-	err := json.Unmarshal(raw, &rules)
-	if err != nil || len(rules.Headers) > 0 || !rawJSONAbsent(rules.I18n) {
-		return false
-	}
-
-	for _, redirect := range rules.Redirects {
-		if !redirect.Internal {
-			return false
-		}
-	}
-
-	return rewritesRuleFree(rules.Rewrites)
-}
-
-// rewritesRuleFree reports whether routes-manifest rewrites hold no rule, in
-// either shape Next writes: a flat array or beforeFiles/afterFiles/fallback.
-func rewritesRuleFree(raw json.RawMessage) bool {
-	if rawJSONAbsent(raw) {
-		return true
-	}
-
-	var flat []json.RawMessage
-	if json.Unmarshal(raw, &flat) == nil {
-		return len(flat) == 0
-	}
-
-	var phased map[string][]json.RawMessage
-	if json.Unmarshal(raw, &phased) != nil {
-		return false
-	}
-
-	for _, phase := range phased {
-		if len(phase) > 0 {
-			return false
-		}
-	}
-
-	return true
-}
-
-// rawJSONAbsent reports whether a raw JSON field is missing or null.
-func rawJSONAbsent(raw json.RawMessage) bool {
-	return len(raw) == 0 || string(raw) == "null"
 }
 
 // edgeAssets returns the assets to upload to Workers Static Assets, re-keyed

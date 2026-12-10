@@ -69,6 +69,7 @@ func parseConfigObject(config map[string]any) (*NextConfig, error) {
 		TrailingSlash:              getBoolFromMap(config, "trailingSlash"),
 		PageExtensions:             getStringSliceFromMap(config, "pageExtensions"),
 		AssetPrefix:                getStringFromMap(config, "assetPrefix"),
+		DeploymentID:               getStringFromMap(config, "deploymentId"),
 		DistDir:                    getStringFromMap(config, "distDir"),
 		CleanDistDir:               getBoolFromMap(config, "cleanDistDir"),
 		GenerateBuildID:            config["generateBuildId"],
@@ -284,7 +285,7 @@ func parseExperimentalConfig(raw any) *ExperimentalConfig {
 		GzipSize:                          getBoolFromMap(exp, "gzipSize"),
 		SharedPool:                        getBoolFromMap(exp, "sharedPool"),
 		WebVitalsAttribution:              getStringSliceFromMap(exp, "webVitalsAttribution"),
-		InstrumentationHook:               getStringFromMap(exp, "instrumentationHook"),
+		InstrumentationHook:               getBoolFromMap(exp, "instrumentationHook"),
 	}
 }
 
