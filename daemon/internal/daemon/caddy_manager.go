@@ -67,12 +67,31 @@ type CaddyManager struct {
 	// defaultCaddyLockPath. Tests point it into a temp tree.
 	lockPath string
 
-	// supersededMu guards superseded.
-	supersededMu sync.Mutex
 	// superseded holds, per app, the other apps' fragments its
 	// GenerateConfig removed because they claimed its site address. A failed
-	// activation puts them back (RestoreSupersededFragments).
-	superseded map[string][]supersededFragment
+	// activation puts them back (RestoreSupersededFragments). It is a
+	// pointer so a held-lock view (WithCaddyLockHeld) shares it.
+	superseded *supersededRegistry
+
+	// lockHeld marks a view made by WithCaddyLockHeld: the caller already
+	// holds the host-wide Caddy lock, so withCaddyLock runs its function
+	// directly instead of waiting for a lock it can never get.
+	lockHeld bool
+	// onLockTaken, when set, is called each time the host-wide lock is
+	// taken. Tests use it to count holds; production leaves it nil.
+	onLockTaken func()
+}
+
+// supersededRegistry is CaddyManager.superseded: what each app's
+// GenerateConfig superseded since its last forgetSuperseded.
+type supersededRegistry struct {
+	mu    sync.Mutex
+	byApp map[string][]supersededFragment
+}
+
+// newSupersededRegistry returns an empty registry.
+func newSupersededRegistry() *supersededRegistry {
+	return &supersededRegistry{mu: sync.Mutex{}, byApp: make(map[string][]supersededFragment)}
 }
 
 // supersededFragment is another app's fragment as it was before GenerateConfig
@@ -105,7 +124,7 @@ func newCaddyManagerAt(dir string) *CaddyManager {
 	return &CaddyManager{
 		configDir: dir, mainCaddyfile: defaultMainCaddyfilePath, tlsDir: defaultTLSDir,
 		dnsTokenDir: "", lookupCaddyGID: nil, lockPath: defaultCaddyLockPath,
-		supersededMu: sync.Mutex{}, superseded: nil,
+		superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 }
 

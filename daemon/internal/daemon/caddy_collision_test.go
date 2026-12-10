@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -14,7 +13,7 @@ func newTestCaddyManager(t *testing.T) *CaddyManager {
 
 	return &CaddyManager{
 		configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 }
 
@@ -191,7 +190,7 @@ func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 func TestSupersedeConflictsMissingDirIsNotAnError(t *testing.T) {
 	manager := &CaddyManager{
 		configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 
 	superseded, err := supersedeClaiming(manager, "new", []string{"a.com"})

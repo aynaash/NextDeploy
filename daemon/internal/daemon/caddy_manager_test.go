@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
@@ -156,7 +155,7 @@ func TestCaddyPreCommitValidation(t *testing.T) {
 	prodDir := t.TempDir()
 	manager := &CaddyManager{
 		configDir: prodDir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 
 	badFragment := []byte(`example.com {
@@ -317,7 +316,7 @@ func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 
 	manager := &CaddyManager{
 		configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 
 	err := manager.commitFragmentSafely(t.Context(), "app", []byte("a.com {\n}\n"))
@@ -329,7 +328,7 @@ func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 func TestPreflightErrorWithoutConflict(t *testing.T) {
 	manager := &CaddyManager{
 		configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 	validateErr := errCaddyTestValidate
 
@@ -943,7 +942,7 @@ func TestGenerateConfigReportsUnreadableFragmentDir(t *testing.T) {
 
 	manager := &CaddyManager{
 		configDir: notADir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 
 	err := manager.GenerateConfig(testAppSite("app", "/x", ""))
@@ -1029,7 +1028,7 @@ func TestRestorePreviousFragment(t *testing.T) {
 func TestFragmentOperationsRejectBadNames(t *testing.T) {
 	manager := &CaddyManager{
 		configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 
 	_, _, readErr := manager.ReadConfigFragment("../x")

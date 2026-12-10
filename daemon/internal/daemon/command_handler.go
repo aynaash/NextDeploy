@@ -1565,6 +1565,10 @@ type releaseActivation struct {
 	// activation changed them; rollback puts them back with the fragment.
 	caddyBefore caddySnapshot
 	committed   bool
+	// caddy is the held-lock view of the Caddy manager while
+	// routeCaddyToCandidate or rollbackCaddy holds the host-wide Caddy lock
+	// (see withCaddyHeld); nil otherwise.
+	caddy *CaddyManager
 }
 
 // newActivation records what is live now and reserves a port for the
@@ -1591,6 +1595,7 @@ func (ch *CommandHandler) newActivation(ctx *ReleaseContext) (*releaseActivation
 		hadOldFragment:   false,
 		fragmentChanged:  false,
 		committed:        false,
+		caddy:            nil,
 		caddyBefore: caddySnapshot{
 			mainBefore: nil, hadMain: false, mainWritten: nil, tokenBefore: nil, hadToken: false, tokenTaken: false,
 		},
@@ -1991,8 +1996,44 @@ func mergeProxies(settings map[string]caddyconf.ClientIP, names []string) (caddy
 // Caddyfile and the app's DNS token, writes the candidate's, and validates
 // and reloads Caddy. Until the fragment is committed a failure puts the main
 // Caddyfile and token back itself; after, rollbackCaddy restores all three.
+//
+// The whole step runs under one hold of the host-wide Caddy lock, so a
+// `caddy-ban reload` or another app's deploy can't validate or reload a
+// config this activation has only half written.
 func (a *releaseActivation) routeCaddyToCandidate() error {
-	caddy, ctx := a.ch.caddyManager, a.ctx
+	return a.withCaddyHeld(a.routeCaddyToCandidateHeld)
+}
+
+// withCaddyHeld runs step with a.caddy set to a held-lock view of the Caddy
+// manager. Nested calls (a failed route rolling back) reuse the hold already
+// taken instead of waiting for it.
+func (a *releaseActivation) withCaddyHeld(step func() error) error {
+	if a.caddy != nil {
+		return step()
+	}
+
+	return a.ch.caddyManager.WithCaddyLockHeld(func(held *CaddyManager) error {
+		a.caddy = held
+
+		defer func() { a.caddy = nil }()
+
+		return step()
+	})
+}
+
+// caddyManager is the held-lock view during withCaddyHeld, otherwise the
+// handler's manager (whose methods take the lock per call).
+func (a *releaseActivation) caddyManager() *CaddyManager {
+	if a.caddy != nil {
+		return a.caddy
+	}
+
+	return a.ch.caddyManager
+}
+
+// routeCaddyToCandidateHeld is routeCaddyToCandidate under the Caddy lock.
+func (a *releaseActivation) routeCaddyToCandidateHeld() error {
+	caddy, ctx := a.caddyManager(), a.ctx
 
 	clientIP, err := a.ch.hostClientIP(ctx.AppName, releaseClientIP(ctx.Metadata))
 	if err != nil {
@@ -2420,7 +2461,15 @@ func (ch *CommandHandler) pruneAppHistory(appName, previous string) {
 // Caddy fragment as they were before this activation, then validates and
 // reloads Caddy. The fragment is restored last: its sandbox validation reads
 // the main Caddyfile, and its DNS challenge the token.
+//
+// Like routeCaddyToCandidate it runs under one hold of the Caddy lock, the
+// same hold when it is called from inside routeCaddyToCandidate.
 func (a *releaseActivation) rollbackCaddy() error {
+	return a.withCaddyHeld(a.rollbackCaddyHeld)
+}
+
+// rollbackCaddyHeld is rollbackCaddy under the Caddy lock.
+func (a *releaseActivation) rollbackCaddyHeld() error {
 	inputsErr := a.restoreCaddyInputs()
 
 	err := a.restorePreviousFragment()
@@ -2430,12 +2479,12 @@ func (a *releaseActivation) rollbackCaddy() error {
 
 	// The fragment is back: reload even if the main Caddyfile or token could
 	// not be restored, so Caddy stops routing to the candidate.
-	err = a.ch.caddyManager.Validate()
+	err = a.caddyManager().Validate()
 	if err != nil {
 		return errors.Join(fmt.Errorf("validate restored fragment: %w", err), inputsErr)
 	}
 
-	err = a.ch.caddyManager.Reload()
+	err = a.caddyManager().Reload()
 	if err != nil {
 		return errors.Join(fmt.Errorf("reload restored fragment: %w", err), inputsErr)
 	}
@@ -2447,10 +2496,10 @@ func (a *releaseActivation) rollbackCaddy() error {
 // activation, or removes the app's fragment when it had none.
 func (a *releaseActivation) restorePreviousFragment() error {
 	if !a.hadOldFragment {
-		return a.ch.caddyManager.RemoveConfig(a.ctx.AppName)
+		return a.caddyManager().RemoveConfig(a.ctx.AppName)
 	}
 
-	return a.ch.caddyManager.RestoreConfigFragment(a.ctx.AppName, a.oldFragment)
+	return a.caddyManager().RestoreConfigFragment(a.ctx.AppName, a.oldFragment)
 }
 
 // activationFailure reports a failed activation step and, when restoring the

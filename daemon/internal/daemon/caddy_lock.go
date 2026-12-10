@@ -47,9 +47,15 @@ func (cm *CaddyManager) caddyLockFile() string {
 	return cm.lockPath
 }
 
-// withCaddyLock runs locked while holding the host-wide Caddy lock. Never nest
-// it: a second hold in the same process waits for the first like any other.
+// withCaddyLock runs locked while holding the host-wide Caddy lock. On a
+// held-lock view (WithCaddyLockHeld) the lock is already held, so locked just
+// runs. Never nest it otherwise: a second hold in the same process opens the
+// file anew and waits for the first like any other.
 func (cm *CaddyManager) withCaddyLock(locked func() error) error {
+	if cm.lockHeld {
+		return locked()
+	}
+
 	path := cm.caddyLockFile()
 
 	// #nosec G301 G703 -- the path is fixed in production; only tests change it.
@@ -72,6 +78,10 @@ func (cm *CaddyManager) withCaddyLock(locked func() error) error {
 		return fmt.Errorf("%w: %s", errCaddyLockNotTaken, path)
 	}
 
+	if cm.onLockTaken != nil {
+		cm.onLockTaken()
+	}
+
 	fnErr := locked()
 
 	unlockErr := lock.Unlock()
@@ -80,4 +90,24 @@ func (cm *CaddyManager) withCaddyLock(locked func() error) error {
 	}
 
 	return errors.Join(fnErr, unlockErr)
+}
+
+// WithCaddyLockHeld takes the host-wide Caddy lock once and runs step with a
+// view of this manager whose methods know the lock is held: every call step
+// makes through held runs under this one hold, so nothing (a caddy-ban
+// reload, another app's deploy) can change the config between two steps.
+// The view is the "lock held" token: pass it down, never keep it past step,
+// and never hand it to another goroutine. Methods called on cm itself
+// inside step still take the lock and so would wait for step to finish.
+func (cm *CaddyManager) WithCaddyLockHeld(step func(held *CaddyManager) error) error {
+	if cm.lockHeld {
+		return step(cm)
+	}
+
+	return cm.withCaddyLock(func() error {
+		view := *cm
+		view.lockHeld = true
+
+		return step(&view)
+	})
 }

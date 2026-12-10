@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -82,7 +81,7 @@ func newSandbox(t *testing.T) *sandbox {
 	handler.paths = paths
 	handler.caddyManager = &CaddyManager{
 		configDir: filepath.Join(root, "caddy"), mainCaddyfile: filepath.Join(root, "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
-		lockPath: testCaddyLockPath(t), supersededMu: sync.Mutex{}, superseded: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 	handler.processManager = new(ProcessManager)
 	handler.processManager.systemdDir = filepath.Join(root, "systemd")

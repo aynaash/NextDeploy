@@ -162,23 +162,19 @@ func (cm *CaddyManager) recordSuperseded(appName string, fragments []supersededF
 		return
 	}
 
-	cm.supersededMu.Lock()
-	defer cm.supersededMu.Unlock()
+	cm.superseded.mu.Lock()
+	defer cm.superseded.mu.Unlock()
 
-	if cm.superseded == nil {
-		cm.superseded = make(map[string][]supersededFragment)
-	}
-
-	cm.superseded[appName] = append(cm.superseded[appName], fragments...)
+	cm.superseded.byApp[appName] = append(cm.superseded.byApp[appName], fragments...)
 }
 
 // forgetSuperseded drops appName's record and returns it.
 func (cm *CaddyManager) forgetSuperseded(appName string) []supersededFragment {
-	cm.supersededMu.Lock()
-	defer cm.supersededMu.Unlock()
+	cm.superseded.mu.Lock()
+	defer cm.superseded.mu.Unlock()
 
-	fragments := cm.superseded[appName]
-	delete(cm.superseded, appName)
+	fragments := cm.superseded.byApp[appName]
+	delete(cm.superseded.byApp, appName)
 
 	return fragments
 }
@@ -186,16 +182,16 @@ func (cm *CaddyManager) forgetSuperseded(appName string) []supersededFragment {
 // hasSuperseded reports whether appName's GenerateConfig superseded any
 // fragment since the last forgetSuperseded.
 func (cm *CaddyManager) hasSuperseded(appName string) bool {
-	cm.supersededMu.Lock()
-	defer cm.supersededMu.Unlock()
+	cm.superseded.mu.Lock()
+	defer cm.superseded.mu.Unlock()
 
-	return len(cm.superseded[appName]) > 0
+	return len(cm.superseded.byApp[appName]) > 0
 }
 
 // snapshotCaddyInputs records the main Caddyfile and the app's DNS token
 // before the activation changes them.
 func (a *releaseActivation) snapshotCaddyInputs() error {
-	caddy := a.ch.caddyManager
+	caddy := a.caddyManager()
 
 	var err error
 
@@ -221,7 +217,7 @@ func (a *releaseActivation) snapshotCaddyInputs() error {
 // recordMainCaddyfileWritten notes what the main Caddyfile holds after this
 // activation updated it.
 func (a *releaseActivation) recordMainCaddyfileWritten() {
-	written, existed, err := a.ch.caddyManager.ReadMainCaddyfile()
+	written, existed, err := a.caddyManager().ReadMainCaddyfile()
 	if err != nil || !existed {
 		return
 	}
@@ -240,16 +236,16 @@ func (a *releaseActivation) restoreCaddyInputs() error {
 	// holds global options and imports, and removing it would leave Caddy
 	// nothing to start from.
 	if snap.hadMain && snap.mainWritten != nil {
-		err := a.ch.caddyManager.RestoreMainCaddyfile(snap.mainBefore, snap.mainWritten)
+		err := a.caddyManager().RestoreMainCaddyfile(snap.mainBefore, snap.mainWritten)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("restore main Caddyfile: %w", err))
 		}
 	}
 
 	if snap.tokenTaken {
-		restore := a.ch.caddyManager.DeleteDNSToken
+		restore := a.caddyManager().DeleteDNSToken
 		if snap.hadToken {
-			restore = func(app string) error { return a.ch.caddyManager.RestoreDNSToken(app, snap.tokenBefore) }
+			restore = func(app string) error { return a.caddyManager().RestoreDNSToken(app, snap.tokenBefore) }
 		}
 
 		err := restore(a.ctx.AppName)
@@ -269,7 +265,7 @@ func (a *releaseActivation) restoreCaddyInputs() error {
 // restoring it again afterwards is a no-op); if that fails, the superseded
 // fragments stay out rather than leave Caddy two blocks for one domain.
 func (a *releaseActivation) restoreSupersededFragments() error {
-	caddy := a.ch.caddyManager
+	caddy := a.caddyManager()
 	if !caddy.hasSuperseded(a.ctx.AppName) {
 		return nil
 	}
