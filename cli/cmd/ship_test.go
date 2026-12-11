@@ -3,20 +3,26 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/buildflow"
 	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/server"
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared/agenttrace"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
@@ -35,7 +41,7 @@ var (
 // the returned buffers. It does not touch os.Stdout or run git.
 func shipTestRunWith(opts shipOptions) (run *shipRun, logBuf, jsonBuf *bytes.Buffer) {
 	logBuf, jsonBuf = new(bytes.Buffer), new(bytes.Buffer)
-	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf}
+	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil, preflighted: nil}
 
 	return run, logBuf, jsonBuf
 }
@@ -71,7 +77,7 @@ type shipTestServer struct {
 	commands  []string
 }
 
-func (s *shipTestServer) GetDeploymentServer() (string, error) {
+func (s *shipTestServer) Target() (string, error) {
 	if s.nameErr != nil {
 		return "", s.nameErr
 	}
@@ -700,6 +706,78 @@ func TestShipUploadAndActivate(t *testing.T) {
 	}
 }
 
+// Regression: uploads were named by Unix seconds, so two ships of one app in
+// the same second shared a path and the second truncated the first. The
+// stamp must differ for the same instant and stay digits only, which the
+// daemon's isAppUpload requires to sweep and destroy the upload.
+func TestUploadRemotePath(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(1_700_000_000, 123_456_789)
+	pattern := regexp.MustCompile(`^/opt/nextdeploy/uploads/nextdeploy_shop_(\d+)\.tar\.gz$`)
+
+	first, err := uploadRemotePath("shop", now, bytes.NewReader([]byte{0, 0, 1}))
+	if err != nil {
+		t.Fatalf("uploadRemotePath: %v", err)
+	}
+
+	second, err := uploadRemotePath("shop", now, bytes.NewReader([]byte{0, 0, 2}))
+	if err != nil {
+		t.Fatalf("uploadRemotePath: %v", err)
+	}
+
+	if first == second {
+		t.Errorf("two uploads at the same instant share the path %s", first)
+	}
+
+	random, err := uploadRemotePath("shop", now, rand.Reader)
+	if err != nil {
+		t.Fatalf("uploadRemotePath: %v", err)
+	}
+
+	for _, remotePath := range []string{first, second, random} {
+		match := pattern.FindStringSubmatch(remotePath)
+		if match == nil {
+			t.Fatalf("%s does not match %s", remotePath, pattern)
+		}
+
+		wantPrefix := strconv.FormatInt(now.UnixNano(), 10)
+		if !strings.HasPrefix(match[1], wantPrefix) || len(match[1]) != len(wantPrefix)+uploadStampRandomDigits {
+			t.Errorf("stamp %s, want %s followed by %d random digits", match[1], wantPrefix, uploadStampRandomDigits)
+		}
+	}
+
+	_, err = uploadRemotePath("shop", now, iotest.ErrReader(errShipTestUpload))
+	if !errors.Is(err, errShipTestUpload) {
+		t.Errorf("uploadRemotePath with a failing random source = %v, want errShipTestUpload", err)
+	}
+}
+
+// After a dead network forced the connection closed, the partial upload
+// could not be removed. The error must say where it is and when it goes.
+func TestShipUploadPartialFileLeft(t *testing.T) {
+	t.Parallel()
+
+	uploadErr := fmt.Errorf("upload canceled: %w", server.ErrPartialUploadLeft)
+	srv := shipTestFailingServer(nil, nil, uploadErr, nil)
+	run, _, _ := shipTestRunWith(shipTestNoFlags())
+
+	err := run.uploadAndActivate(context.Background(), shipTestVPSConfig(""), srv,
+		shipVPSTarget{name: "production", host: "h"}, "app.tar.gz")
+	if err == nil || run.rep.Stage != "upload" {
+		t.Fatalf("err = %v, stage = %q, want an upload failure", err, run.rep.Stage)
+	}
+
+	for _, want := range []string{
+		"The partial file is still on the server at production:/opt/nextdeploy/uploads/nextdeploy_shop_",
+		"The next ship of shop removes it once it is an hour old.",
+	} {
+		if !strings.Contains(run.rep.Error, want) {
+			t.Errorf("report error missing %q:\n%s", want, run.rep.Error)
+		}
+	}
+}
+
 func TestShipDeployVPSTo(t *testing.T) {
 	rootTestProject(t, "")
 
@@ -811,10 +889,39 @@ func TestShipVerifyVPS(t *testing.T) {
 		run, _, _ := shipTestRunWith(shipTestNoFlags())
 
 		err := run.verifyVPS(ctx, shipTestVPSConfig(""), okServer.URL)
-		if rootTestExitCode(err) != 1 || run.rep.Stage != "verify" || run.rep.Verified {
+		if rootTestExitCode(err) != 1 || run.rep.Stage != "verify" || run.rep.Verified ||
+			!strings.Contains(run.rep.Error, "`nextdeploy rollback` if needed") {
 			t.Errorf("err = %v, report = %+v", err, run.rep)
 		}
 	})
+
+	// After a fleet deploy a bare `rollback` is refused (several servers),
+	// so the hint must name the flag that reaches all of them.
+	for _, test := range []struct {
+		name   string
+		all    bool
+		server string
+		want   string
+	}{
+		{name: "fleet", all: true, server: "", want: "`nextdeploy rollback --all`"},
+		{name: "one server", all: false, server: "web-02", want: "`nextdeploy rollback --server web-02`"},
+	} {
+		t.Run("hint for "+test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			opts := shipTestNoFlags()
+			opts.all, opts.server = test.all, test.server
+			run, _, _ := shipTestRunWith(opts)
+
+			err := run.verifyVPS(ctx, shipTestVPSConfig(""), okServer.URL)
+			if rootTestExitCode(err) != 1 || !strings.Contains(run.rep.Error, test.want) {
+				t.Errorf("error = %q, want %s", run.rep.Error, test.want)
+			}
+		})
+	}
 }
 
 func TestShipWriteVPSReportPortAndDNS(t *testing.T) {

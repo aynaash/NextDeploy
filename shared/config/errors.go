@@ -24,6 +24,8 @@ var (
 	ErrInvalidResourceLimits = errors.New("invalid resource limits")
 	// ErrUnknownField marks a key that is not part of the nextdeploy.yml schema.
 	ErrUnknownField = errors.New("unknown field")
+	// ErrInvalidWAFMode marks an app.waf.mode that is not detect, block or off.
+	ErrInvalidWAFMode = errors.New("invalid app.waf.mode")
 )
 
 // configError carries a fully formatted, user-facing message while still

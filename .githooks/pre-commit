@@ -105,9 +105,20 @@ if [ -n "$go_files" ] && command -v go >/dev/null 2>&1; then
     mod=$(module_root "$dir")
     rel="./${dir#"$mod"}"; rel="${rel%/}"; rel="${rel/#.\/\//./}"
     [ "$dir" = "$mod" ] && rel="."
-    if ! (cd "$mod" && go vet "$rel" >/dev/null 2>&1); then
+    # A package whose files all sit behind one single-word build tag
+    # (test/sim uses "sim") is empty without it, so vet it with that tag.
+    # Anything else (untagged files, mixed tags such as the root's
+    # magefile) is vetted as before, without tags.
+    tags=""
+    total=$(ls "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ')
+    tagged=$(grep -l '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ')
+    distinct=$(grep -h '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | sort -u)
+    if [ "$total" -gt 0 ] && [ "$tagged" = "$total" ] && [ "$(echo "$distinct" | wc -l | tr -d ' ')" = 1 ]; then
+      tags="${distinct#//go:build }"
+    fi
+    if ! (cd "$mod" && go vet -tags="$tags" "$rel" >/dev/null 2>&1); then
       err "go vet failed on $dir (module $mod):"
-      (cd "$mod" && go vet "$rel" 2>&1 | sed 's/^/    /' >&2) || true
+      (cd "$mod" && go vet -tags="$tags" "$rel" 2>&1 | sed 's/^/    /' >&2) || true
     fi
   done
 fi

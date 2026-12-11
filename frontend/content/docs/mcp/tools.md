@@ -1,6 +1,6 @@
 ---
 title: MCP tool schemas
-lede: What each of the 8 NextDeploy MCP tools does, what it takes, and what it returns.
+lede: What each of the 14 NextDeploy MCP tools does, what it takes, and what it returns.
 status: ready
 sourceRef: cli/cmd/mcp.go
 related:
@@ -26,10 +26,18 @@ related:
 | `nextdeploy_rollback` | `nextdeploy rollback` | Yes. Production needs `confirm_production` |
 | `nextdeploy_trace` | writes `.nextdeploy/trace/checkpoint.json` | Local files only |
 | `nextdeploy_takeover` | reads `.nextdeploy/trace/` | No |
+| `nextdeploy_ingress_status` | `nextdeploy ingress status --json` (load balancer) | No |
+| `nextdeploy_ingress_apply` | `nextdeploy ingress apply --json` (load balancer) | Yes, unless `dry_run`. Applying needs `confirm` |
+| `nextdeploy_drain` | `nextdeploy drain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
+| `nextdeploy_undrain` | `nextdeploy undrain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
 
 Every tool takes an optional `project_dir`: the folder with `nextdeploy.yml`. Leave it out and the server uses the folder it was started in, which for Claude Code, Cursor and Antigravity is your project.
 
 Every tool that takes an `environment` treats an empty value, or `production`, as production. Anything else (`pr-42`, `staging`) is a separate preview stack. Environment names are lowercase letters, digits and hyphens.
+
+The VPS tools (`ship`, `status`, `logs`, `traffic`, `security_check`, `rollback`) also take an optional `server`: a server's `name` or `host` from `nextdeploy.yml`. Leave it out when `nextdeploy.yml` lists one server. When it lists more than one, the tool fails without it, and the error lists the servers (for `nextdeploy_ship`, `result.stage` is `config`). Ask the user which server, then call again with `server`. Only that server is contacted.
+
+`nextdeploy_ship`, `nextdeploy_status` and `nextdeploy_rollback` also take `all_servers: true`, which acts on every server (the CLI's `--all`). You can't pass it together with `server`.
 
 ### When a tool fails
 
@@ -97,6 +105,9 @@ Builds the app and deploys it to the target in `nextdeploy.yml`. This can take s
   "type": "object",
   "properties": {
     "environment": { "type": "string", "description": "e.g. 'pr-42'. Empty means production." },
+    "server": { "type": "string", "description": "VPS only: server name or host. Required when nextdeploy.yml lists more than one." },
+    "all_servers": { "type": "boolean", "description": "VPS only: deploy one release to every server (--all)." },
+    "allow_partial": { "type": "boolean", "description": "With all_servers: skip unreachable servers instead of refusing. Only with the user's approval." },
     "confirm_production": { "type": "boolean", "description": "Required for production. Only set after the user approves." },
     "verify": { "type": "boolean", "description": "Fail if the post-deploy smoke check fails. Default true." },
     "force": { "type": "boolean", "description": "Full rebuild even if the build cache matches." },
@@ -128,6 +139,10 @@ On failure, `isError` is true, `result.status` is `failed`, `result.stage` says 
 
 With `canary`, finish the rollout from the CLI with `nextdeploy promote`.
 
+With `all_servers`, `result.server` is `"all"` and `result.fleet` has one entry per server: `server`, `state` (`live`, `rolled_back`, `failed`, `staged`, `skipped` or `unchanged`), `previous_release`, `drained` (behind a Cloudflare load balancer: taken out of rotation for its switch), `manually_drained` (already out of rotation before the deploy: it stays out) and `error`, plus `release_id`, `partial` and `failed_phase`. See [Deploying to every server](/docs/cli/reference#deploying-to-every-server-vps). If a server can't be reached, the deploy is refused before the build (`result.stage` is `connect`) and the error mentions `allow_partial`. Don't set `allow_partial` yourself. Tell the user which servers are down and let them decide.
+
+With `all_servers`, `result.readiness` lists the multi-server checks as `{level, code, message, fix}` (see [Shared state](/docs/cli/reference#shared-state-readiness)). An `error` such as `CACHE_NOT_SHARED` refuses the deploy with `result.stage` `config` and nothing changed. Report it to the user. Don't set `deployment.shared_cache: none` yourself. A host key that doesn't match `known_hosts` is a `config` error for that server, never skipped: tell the user to check the fingerprint; don't edit `known_hosts`. With `server` on a config with several servers, `result.readiness` has the same checks as warnings. On a VPS, `result.waf_mode` is the site's WAF mode, and `result.actions_key` says where the build's Server Actions key came from (`env`, `server`, `generated` or `none`, which it also is when the shipped build wasn't made with the key; see [Server Actions key](/docs/cli/reference#server-actions-key-vps)).
+
 ---
 
 ## `nextdeploy_status`
@@ -139,6 +154,8 @@ Asks the provider (or the daemon on your VPS) what's running and probes the live
   "type": "object",
   "properties": {
     "environment": { "type": "string" },
+    "server": { "type": "string" },
+    "all_servers": { "type": "boolean" },
     "project_dir": { "type": "string" }
   }
 }
@@ -149,6 +166,8 @@ Result:
 ```json
 { "healthy": true, "status": { "…": "the same JSON as nextdeploy status --json" } }
 ```
+
+With `all_servers`, `status.servers` has one row per server (`server`, `reachable`, `release`, `service`, `error`), and `status.mixed_releases` is true when they aren't all on one release. `healthy` needs every server online on the same release.
 
 `healthy: false` means the app is degraded, unreachable or not deployed. That's a real answer, not a tool error, so `isError` stays false. `status.status` reads like `Online (HTTP 200 - 84ms)` on every target, and `status.live_url` is the URL that was checked.
 
@@ -166,6 +185,7 @@ Returns recent errors as a grouped summary: which routes are failing, how often,
     "route": { "type": "string", "description": "e.g. '/api/checkout'." },
     "all": { "type": "boolean", "description": "Include non-error events." },
     "environment": { "type": "string" },
+    "server": { "type": "string" },
     "project_dir": { "type": "string" }
   }
 }
@@ -186,6 +206,7 @@ VPS only. Who is hitting the app: requests per visitor class (`human`, `verified
     "since": { "type": "string", "description": "'1h', '24h', '7d'. Default '24h'." },
     "top": { "type": "integer", "description": "Rows per section, 1-200. Default 10." },
     "environment": { "type": "string" },
+    "server": { "type": "string" },
     "project_dir": { "type": "string" }
   }
 }
@@ -197,11 +218,14 @@ VPS only. Who is hitting the app: requests per visitor class (`human`, `verified
 
 VPS only. Looks for signs the server was hacked and for open doors. Returns `verdict` (`possible-compromise`, `at-risk`, `needs-attention` or `no-signs-found`) and `findings`, worst first. Findings are an answer, not an error: `isError` stays false even when the CLI exits 2 or 3. The tool never accepts changes into the baseline. Only a person should do that, with `nextdeploy security check --accept`.
 
+The open doors include ports 80/443 open to everyone on a server behind Cloudflare, and each app's WAF mode: `detect` (the default) is a medium finding and `off`, or a site still running Coraza with no rules, is high. `waf` lists every app's mode. Don't change `app.waf.mode` yourself; tell the user (see [The WAF](/docs/vps/caddy#the-waf)).
+
 ```json
 {
   "type": "object",
   "properties": {
     "environment": { "type": "string" },
+    "server": { "type": "string" },
     "project_dir": { "type": "string" }
   }
 }
@@ -219,14 +243,17 @@ Points traffic at an earlier release. Nothing is rebuilt. NextDeploy keeps the l
   "properties": {
     "steps": { "type": "integer", "description": "How many releases back, 1-5. Default 1." },
     "to": { "type": "string", "description": "Git commit SHA of the release to restore." },
+    "release": { "type": "string", "description": "VPS only: exact release id, e.g. 1765000000-abc1234." },
     "environment": { "type": "string" },
+    "server": { "type": "string" },
+    "all_servers": { "type": "boolean" },
     "confirm_production": { "type": "boolean", "description": "Required for production." },
     "project_dir": { "type": "string" }
   }
 }
 ```
 
-Use `steps` or `to`, not both. Run `nextdeploy_status` afterwards to check it worked.
+Use one of `steps`, `to` or `release`. With `all_servers`, every server goes back to the same release, one at a time. It refuses when the servers are on different releases, unless `release` names the target (get the ids from `nextdeploy_status` with `all_servers`). Run `nextdeploy_status` afterwards to check it worked.
 
 ---
 
@@ -260,6 +287,53 @@ Returns the takeover brief: the latest checkpoint, the last deploy result and th
 {
   "type": "object",
   "properties": {
+    "project_dir": { "type": "string" }
+  }
+}
+```
+
+---
+
+## Load balancer tools
+
+These four work with `ingress.type: cloudflare_lb` only (see [Load balancer](/docs/vps/load-balancer)). The load balancer serves production, so every change needs an explicit yes. `server` goes through the same check as in the other VPS tools: a name or host, never anything that starts with `-`.
+
+### `nextdeploy_ingress_status`
+
+Returns `{zone, monitor, pool, load_balancer}`. In `pool.origins`, a drained server has `enabled: false`. A `null` resource hasn't been created yet.
+
+```json
+{ "type": "object", "properties": { "project_dir": { "type": "string" } } }
+```
+
+### `nextdeploy_ingress_apply`
+
+Creates or updates the monitor, pool and load balancer (and, with `tls_challenge: origin_ca`, installs the certificate). Returns `{dry_run, zone, changes, certificates, error}`. `dry_run` is required: call it with `true` first and show the user `changes`. `dry_run: false` is refused unless `confirm: true`.
+
+```json
+{
+  "type": "object",
+  "required": ["dry_run"],
+  "properties": {
+    "dry_run": { "type": "boolean" },
+    "confirm": { "type": "boolean", "description": "Required when dry_run is false." },
+    "rotate_cert": { "type": "boolean" },
+    "project_dir": { "type": "string" }
+  }
+}
+```
+
+### `nextdeploy_drain` and `nextdeploy_undrain`
+
+Take one server out of the load balancer, or put it back. Return `{server, in_rotation}`. `drain` refuses to take out the last server in rotation.
+
+```json
+{
+  "type": "object",
+  "required": ["server", "confirm_production"],
+  "properties": {
+    "server": { "type": "string" },
+    "confirm_production": { "type": "boolean", "description": "Must be true." },
     "project_dir": { "type": "string" }
   }
 }

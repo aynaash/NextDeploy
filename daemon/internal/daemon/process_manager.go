@@ -143,6 +143,11 @@ func NewProcessManager() *ProcessManager {
 	}
 }
 
+// releaseServiceName is the systemd unit that runs one release's Node.js.
+func releaseServiceName(appName, releaseID string) string {
+	return fmt.Sprintf("nextdeploy-%s-%s.service", appName, releaseID)
+}
+
 // GenerateServiceFile writes and loads the unit for one release. It returns
 // the unit name and whether a unit was generated; export builds need none.
 func (pm *ProcessManager) GenerateServiceFile(
@@ -151,7 +156,7 @@ func (pm *ProcessManager) GenerateServiceFile(
 	packageManager, releaseID string,
 	limits *config.ResourceLimits,
 ) (serviceName string, generated bool, err error) {
-	serviceName = fmt.Sprintf("nextdeploy-%s-%s.service", appName, releaseID)
+	serviceName = releaseServiceName(appName, releaseID)
 	servicePath := filepath.Join(pm.systemdDir, serviceName)
 
 	log.Printf("[process] Generating service file: %s (mode=%s, dir=%s, port=%d, pkg=%s)",
@@ -363,6 +368,131 @@ func (pm *ProcessManager) MigrateEnvFileLine(serviceName, envFile string) (bool,
 	log.Printf("[process] Moved %s's EnvironmentFile= to %s", serviceName, envFile)
 
 	return true, nil
+}
+
+// unitPortPrefix starts the unit line that sets Node's PORT.
+const unitPortPrefix = "Environment=PORT="
+
+// errUnitHasNoPort means a unit file has no Environment=PORT= line to move.
+var errUnitHasNoPort = errors.New("unit has no " + unitPortPrefix + " line")
+
+// SetUnitPort rewrites serviceName's Environment=PORT= line to port and
+// reloads systemd. The caller restarts the unit for the move to take effect.
+func (pm *ProcessManager) SetUnitPort(serviceName string, port int) error {
+	unitPath := filepath.Join(pm.systemdDir, serviceName)
+
+	data, err := os.ReadFile(filepath.Clean(unitPath))
+	if err != nil {
+		return fmt.Errorf("read unit %s: %w", unitPath, err)
+	}
+
+	lines := strings.Split(string(data), "\n")
+	found := false
+
+	for i, line := range lines {
+		if strings.HasPrefix(line, unitPortPrefix) {
+			lines[i] = unitPortPrefix + strconv.Itoa(port)
+			found = true
+		}
+	}
+
+	if !found {
+		return fmt.Errorf("%w: %s", errUnitHasNoPort, unitPath)
+	}
+
+	err = writeServiceUnit(unitPath, strings.Join(lines, "\n"))
+	if err != nil {
+		return err
+	}
+
+	return pm.reloadDaemon(context.Background())
+}
+
+// UnitPortInUse reports whether serviceName's journal shows Node failing to
+// listen on port because something else holds it (EADDRINUSE). It reads the
+// journal since since, or the whole current boot when since is zero. A
+// journal that cannot be read counts as no evidence.
+func (pm *ProcessManager) UnitPortInUse(serviceName string, port int, since time.Time) bool {
+	args := []string{"-u", serviceName, "--no-pager", "-o", "cat", "-b"}
+	if !since.IsZero() {
+		args = append(args, "--since", "@"+strconv.FormatInt(since.Unix(), 10))
+	}
+
+	out, err := pm.runCommand(context.Background(), resolveTool("journalctl"), args...)
+	if err != nil {
+		log.Printf("[process] Warning: read journal of %s: %v", serviceName, err)
+
+		return false
+	}
+
+	return journalShowsPortInUse(string(out), port)
+}
+
+// UnitActiveSince returns when serviceName last entered the active state,
+// from `systemctl show --timestamp=unix -p ActiveEnterTimestamp`, which
+// prints "@<unix seconds>" (systemd 248 and later). ok is false when systemd
+// can't say: an older systemd, a unit that never went active, or a failed
+// call. The wall-clock form is used, not ActiveEnterTimestampMonotonic,
+// because journalctl --since takes wall-clock time.
+func (pm *ProcessManager) UnitActiveSince(serviceName string) (time.Time, bool) {
+	out, err := pm.runCommand(context.Background(), resolveTool("systemctl"),
+		"show", "--timestamp=unix", "-p", "ActiveEnterTimestamp", "--value", serviceName)
+	if err != nil {
+		return time.Time{}, false
+	}
+
+	return parseUnixTimestamp(string(out))
+}
+
+// parseUnixTimestamp parses systemd's "@<unix seconds>" timestamp; empty,
+// "n/a", zero or anything else is not a time.
+func parseUnixTimestamp(value string) (time.Time, bool) {
+	seconds, found := strings.CutPrefix(strings.TrimSpace(value), "@")
+	if !found {
+		return time.Time{}, false
+	}
+
+	// Whole seconds are what journalctl --since takes; drop any fraction.
+	seconds, _, _ = strings.Cut(seconds, ".")
+
+	unix, err := strconv.ParseInt(seconds, 10, 64)
+	if err != nil || unix <= 0 {
+		return time.Time{}, false
+	}
+
+	return time.Unix(unix, 0), true
+}
+
+// journalShowsPortInUse reports whether a journal line records EADDRINUSE
+// for port, as Node prints it: "listen EADDRINUSE: address already in use
+// 127.0.0.1:3000".
+func journalShowsPortInUse(journal string, port int) bool {
+	needle := ":" + strconv.Itoa(port)
+
+	for line := range strings.SplitSeq(journal, "\n") {
+		if strings.Contains(line, "EADDRINUSE") && containsPort(line, needle) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// containsPort reports whether line holds needle (":<port>") not followed by
+// another digit, so ":3000" does not match ":30000".
+func containsPort(line, needle string) bool {
+	for rest := line; ; {
+		_, after, found := strings.Cut(rest, needle)
+		if !found {
+			return false
+		}
+
+		if after == "" || after[0] < '0' || after[0] > '9' {
+			return true
+		}
+
+		rest = after
+	}
 }
 
 // runCommand runs one external command through the configured runner, or

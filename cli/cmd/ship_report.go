@@ -9,7 +9,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/git"
 	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
 	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
@@ -52,6 +55,20 @@ type shipReport struct {
 	GitDirty      bool                   `json:"git_dirty"`
 	DurationMS    int64                  `json:"duration_ms"`
 	Version       string                 `json:"nextdeploy_version"`
+	// Fleet is the per-server outcome of `ship --all` (absent otherwise).
+	// Its shape is fleet.Report, a stable contract.
+	Fleet *fleet.Report `json:"fleet,omitempty"`
+	// WAFMode is app.waf.mode as Caddy runs it on a VPS: detect, block or
+	// off. Empty for serverless targets.
+	WAFMode string `json:"waf_mode,omitempty"`
+	// Readiness is what `ship --all` found that would make the app behave
+	// differently per server: [{level, code, message, fix}], errors first.
+	// Any error means nothing was changed. Absent when there is nothing.
+	Readiness []fleet.Finding `json:"readiness,omitempty"`
+	// ActionsKey says where the VPS build's Server Actions key came from:
+	// env, server, generated, or none (each build makes its own, so action
+	// IDs change on every deploy). Absent on serverless targets.
+	ActionsKey string `json:"actions_key,omitempty"`
 }
 
 // shipRun is the state of one `ship` invocation: its flags, its logger, the
@@ -62,6 +79,15 @@ type shipRun struct {
 	rep     shipReport
 	start   time.Time
 	jsonOut io.Writer
+	// openSSH connects to one server by name (ship --all opens one per
+	// server). nil means the real SSH client.
+	openSSH func(target string) (sshDeploySession, error)
+	// newTraffic is the load balancer ship --all drains servers through
+	// (ingress.type: cloudflare_lb). nil means the real Cloudflare API.
+	newTraffic func(cfg *config.NextDeployConfig) (fleet.Traffic, error)
+	// preflighted is what the pre-build serverless preflight checked, or
+	// nil on a VPS target. deployBuilt passes it to the serverless deploy.
+	preflighted *serverless.Preflighted
 }
 
 // newShipRun starts a fresh report and, in --json mode, points os.Stdout at
@@ -74,6 +100,10 @@ func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *ship
 		rep:     newShipReport(),
 		start:   time.Now(),
 		jsonOut: os.Stdout,
+		openSSH: nil,
+
+		newTraffic:  nil,
+		preflighted: nil,
 	}
 
 	commit, err := git.GetCommitHash(ctx)
@@ -113,6 +143,10 @@ func newShipReport() shipReport {
 		GitDirty:      false,
 		DurationMS:    0,
 		Version:       shared.Version,
+		Fleet:         nil,
+		WAFMode:       "",
+		Readiness:     nil,
+		ActionsKey:    "",
 	}
 }
 

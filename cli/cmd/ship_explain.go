@@ -131,16 +131,47 @@ func shipExplainSetupPhases() []phase {
 			Output:   "nextcore.NextCorePayload",
 			Notes:    nil,
 		},
-		{
-			Num:   shipPhaseResolveTarget,
-			Title: "Resolve effective target",
-			Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
-				"Routing is driven by cfg + metadata's detected target type.",
-			Ref:      "cli/cmd/ship.go:52",
-			Function: "cfg.ResolveTargetType",
-			Input:    "",
-			Output:   `"serverless" | "vps"`,
-			Notes:    nil,
+		shipExplainResolveTargetPhase(),
+	}
+}
+
+// shipExplainResolveTargetPhase is the target phase, with the multi-server notes.
+func shipExplainResolveTargetPhase() phase {
+	return phase{
+		Num:   shipPhaseResolveTarget,
+		Title: "Resolve effective target",
+		Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
+			"Routing is driven by cfg + metadata's detected target type.",
+		Ref:      "cli/cmd/ship.go:52",
+		Function: "cfg.ResolveTargetType",
+		Input:    "",
+		Output:   `"serverless" | "vps"`,
+		Notes: []string{
+			"VPS, every ship, before the build (cli/cmd/ship_actions_key.go): pins " +
+				"NEXT_SERVER_ACTIONS_ENCRYPTION_KEY so Server Action IDs stay the same across deploys. " +
+				"Order: the environment, else the app's secret on the servers, else a generated key stored " +
+				"there. --all copies one key to servers missing it and refuses two different keys. " +
+				"--json reports actions_key (env, server, generated, none). `nextdeploy build` reads the " +
+				"servers' key the same way, read-only (cli/cmd/build_actions_key.go), never generating one.",
+			"VPS with several servers: --server picks one; --all deploys one release to all of them. " +
+				"Before the build, --all reads every server's live release and refuses if one is " +
+				"unreachable (--allow-partial skips and reports it). --server on a multi-server config " +
+				"runs the readiness checks as warnings, reading the other servers without changing them.",
+			"VPS --all after the build (cli/cmd/ship_fleet.go, cli/internal/fleet): one release id " +
+				"{unix}-{sha} for every server; upload + `nextdeployd stage` on all servers in parallel " +
+				"(no traffic moves); then `nextdeployd activate` in batches of deployment.batch_size " +
+				"(default 1), each health-gated by the daemon. A failed batch stops the deploy and, with " +
+				"deployment.on_failure rollback_fleet (default), every switched server goes back to its " +
+				"previous release; `halt` leaves them. --json adds a `fleet` object, one entry per server.",
+			"VPS --all readiness (cli/cmd/ship_readiness.go, cli/internal/fleet/readiness.go): before the " +
+				"build it checks nextdeploy.yml, next.config and the source (shared cache, TLS); after the " +
+				"build, the ISR routes, Server Actions and each server's secret names and key checksums. " +
+				"Findings go to `readiness` in --json; any error (CACHE_NOT_SHARED, REDIS_URL_MISSING, " +
+				"ACTIONS_KEY_DIFFERS, TLS_NEEDS_DNS01, ...) refuses with stage config before anything changes. " +
+				"A server with a missing SSH key file, or whose host key does not match known_hosts " +
+				"(server.ErrHostKeyRejected), is a config error that --allow-partial does not skip. " +
+				"With ssl_config.dns_provider cloudflare, the daemon gets certificates by DNS-01 using " +
+				"the NEXTDEPLOY_DNS_API_TOKEN secret (DNS_TOKEN_MISSING when a server lacks it).",
 		},
 	}
 }

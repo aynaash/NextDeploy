@@ -15,8 +15,33 @@ var errNotRoot = errors.New("nextdeployd prepare must run as root — " +
 // Run provisions this machine and returns the report. It never panics on a
 // failed step — the report carries the outcome so the caller can decide the
 // exit code and print a summary.
+//
+// After locking a host to Cloudflare it lists the hostnames that must be
+// proxied, since the firewall cuts off every other site on the host. After
+// locking it to a load balancer it says which addresses still get in.
 func Run(host Host, opts Options, out io.Writer) *Report {
-	return runPlan(host, Plan(host, opts), out)
+	opts = resolveOptions(host, DetectPackageManager(host), opts)
+
+	report := runPlan(host, Plan(host, opts), out)
+	if opts.SkipHardening || opts.SkipFirewall || report.Failed() {
+		return report
+	}
+
+	if opts.WebAccess == WebAccessCloudflare {
+		printCloudflareNotice(host, out)
+	}
+
+	if opts.WebAccess == WebAccessProxies {
+		live := newProgress(out)
+		live.print(proxiesNotice(opts.TrustedProxies))
+	}
+
+	if (opts.WebAccess == WebAccessCloudflare || opts.WebAccess == WebAccessProxies) && ufwLeavesIPv6Open(host) {
+		live := newProgress(out)
+		live.print(ipv6OpenNotice)
+	}
+
+	return report
 }
 
 // runPlan prints the header, runs steps and prints the summary.

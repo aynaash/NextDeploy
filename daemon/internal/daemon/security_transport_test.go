@@ -53,20 +53,22 @@ func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 	// Only the authz path is wired. The managers stay nil: these tests send
 	// commands whose handlers never touch them.
 	return &CommandHandler{
-		config:         cfg,
-		caddyManager:   nil,
-		processManager: nil,
-		sidecarManager: nil,
-		stateManager:   nil,
-		auditLogger:    NewAuditLogger(filepath.Join(t.TempDir(), "audit.log")),
-		rateLimiter:    NewRateLimiter(100, 100),
-		replayGuard:    NewReplayGuard(5 * time.Minute),
-		deployLocks:    newAppLocker(),
-		paths:          sandboxPaths(t.TempDir()),
-		secretsDir:     t.TempDir(),
-		selfUpdate:     nil,
-		serviceOwner:   nil,
-		restartUnit:    nil,
+		config:           cfg,
+		caddyManager:     nil,
+		processManager:   nil,
+		sidecarManager:   nil,
+		stateManager:     nil,
+		auditLogger:      NewAuditLogger(filepath.Join(t.TempDir(), "audit.log")),
+		rateLimiter:      NewRateLimiter(100, 100),
+		replayGuard:      NewReplayGuard(5 * time.Minute),
+		deployLocks:      newAppLocker(),
+		paths:            sandboxPaths(t.TempDir()),
+		secretsDir:       t.TempDir(),
+		selfUpdate:       nil,
+		serviceOwner:     nil,
+		restartUnit:      nil,
+		restartIdleWait:  0,
+		lockdownWarnings: nil,
 	}
 }
 

@@ -1,0 +1,7 @@
+{
+	order coraza_waf first
+	# client_ip_headers CF-Connecting-IP  (off: set app.behind_cloudflare: true when the domain is proxied by Cloudflare)
+}
+
+import /etc/caddy/nextdeploy-bans.caddy
+import /etc/caddy/nextdeploy.d/*.caddy

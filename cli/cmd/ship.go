@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"os/signal"
 	"strings"
@@ -33,6 +35,12 @@ const (
 	// shipDefaultPort is the app port the VPS report assumes when neither the
 	// build metadata nor the config sets one.
 	shipDefaultPort = 3000
+	// shipUploadDir is where the daemon expects uploaded tarballs.
+	shipUploadDir = "/opt/nextdeploy/uploads"
+	// uploadStampRandomDigits random digits follow the nanosecond time in an
+	// upload's stamp; uploadStampRandomRange is 10^uploadStampRandomDigits.
+	uploadStampRandomDigits = 6
+	uploadStampRandomRange  = 1_000_000
 	// shipTraceDir is the project dir the agent trace is read from and written to.
 	shipTraceDir = "."
 
@@ -59,6 +67,12 @@ type shipOptions struct {
 	json        bool
 	environment string
 	canary      int
+	server      string
+	// all is --all: deploy one release to every server in nextdeploy.yml.
+	all bool
+	// allowPartial is --allow-partial: with --all, skip (and report) servers
+	// that are unreachable when the deploy starts instead of refusing.
+	allowPartial bool
 }
 
 // shipVPSTarget is the server a VPS deploy goes to: its config name (the SSH
@@ -71,7 +85,7 @@ type shipVPSTarget struct {
 // shipVPSServer is the part of *server.ServerStruct a VPS deploy uses after
 // the connection is open. Tests pass a fake.
 type shipVPSServer interface {
-	GetDeploymentServer() (string, error)
+	Target() (string, error)
 	ServerHost(name string) (string, error)
 	UploadFile(ctx context.Context, serverName, localPath, remotePath string) error
 	ExecuteCommand(ctx context.Context, serverName, command string, stream io.Writer) (string, error)
@@ -115,6 +129,13 @@ func newShipCmd() *cobra.Command {
 	flags.IntVar(&opts.canary, "canary", 0,
 		"Shift this percentage (1-99) of Cloudflare Worker traffic to the new version; "+
 			"run `nextdeploy promote` to advance to 100%")
+	addServerFlag(cmd, &opts.server)
+	flags.BoolVar(&opts.all, "all", false,
+		"Deploy one release to every server in nextdeploy.yml: stage on all, then switch in "+
+			"health-gated batches (deployment.batch_size); a failed batch rolls the fleet back")
+	flags.BoolVar(&opts.allowPartial, "allow-partial", false,
+		"With --all: skip servers that are unreachable at the start (reported, never hidden) "+
+			"instead of refusing the deploy")
 	registerExplain(cmd, shipExplanation())
 
 	return cmd
@@ -142,7 +163,7 @@ func runShip(opts shipOptions) error {
 
 	run.traceStart(cfg)
 
-	preflighted, err := run.preflight(ctx, cfg)
+	err = run.beforeBuild(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -152,34 +173,85 @@ func runShip(opts shipOptions) error {
 		return err
 	}
 
-	run.rep.Target = result.EffectiveTarget
+	run.recordBuild(result)
 
-	run.rep.Build = "fresh"
-	if result.Skipped {
-		run.rep.Build = "cached"
-	}
-
-	if result.EffectiveTarget == targetServerless {
-		err = run.deployServerless(ctx, cfg, &result.Payload, preflighted)
-		if err != nil {
-			return err
-		}
-
-		telemetry.RecordShipSuccess(cfg.Serverless.Provider, shared.Version)
-		run.finish()
-
-		return nil
-	}
-
-	err = run.deployVPS(ctx, cfg, result)
+	telemetryTarget, err := run.deployBuilt(ctx, cfg, result)
 	if err != nil {
 		return err
 	}
 
-	telemetry.RecordShipSuccess(targetVPS, shared.Version)
+	telemetry.RecordShipSuccess(telemetryTarget, shared.Version)
 	run.finish()
 
 	return nil
+}
+
+// beforeBuild runs every check that can refuse the ship in seconds, before
+// a build that takes minutes: credentials and secrets (serverless), fleet
+// readiness and reachability (ship --all), then the Server Actions key.
+func (r *shipRun) beforeBuild(ctx context.Context, cfg *config.NextDeployConfig) error {
+	preflighted, err := r.preflight(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
+	// deployBuilt hands it to the serverless deploy, which then skips the
+	// checks this already made.
+	r.preflighted = preflighted
+
+	if r.opts.all {
+		// Refuse an app that can't run on several servers, then a dead
+		// fleet, in seconds, not after a five-minute build.
+		err = r.fleetReadinessBeforeBuild(cfg)
+		if err != nil {
+			return err
+		}
+
+		err = r.fleetPreflight(ctx, cfg)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Before the build: Server Action IDs come from this key, so a build
+	// without it renames every action and breaks open tabs.
+	return r.pinActionsKey(ctx, cfg)
+}
+
+// recordBuild puts what the build produced in the report.
+func (r *shipRun) recordBuild(result *buildflow.Result) {
+	r.rep.Target = result.EffectiveTarget
+
+	r.rep.Build = "fresh"
+	if result.Skipped {
+		r.rep.Build = "cached"
+	}
+
+	r.confirmActionsKey(result)
+}
+
+// deployBuilt deploys a finished build to its target. It returns the target
+// name telemetry records (the serverless provider, or "vps").
+func (r *shipRun) deployBuilt(
+	ctx context.Context, cfg *config.NextDeployConfig, result *buildflow.Result,
+) (string, error) {
+	switch {
+	case result.EffectiveTarget == targetServerless:
+		// deployServerless refuses a nil Serverless block, so read the
+		// provider only after it succeeded.
+		err := r.deployServerless(ctx, cfg, &result.Payload, r.preflighted)
+		if err != nil {
+			return "", err
+		}
+
+		return cfg.Serverless.Provider, nil
+	case r.opts.all:
+		return targetVPS, r.deployFleet(ctx, cfg, result)
+	default:
+		r.oneServerReadiness(ctx, cfg, result)
+
+		return targetVPS, r.deployVPS(ctx, cfg, result)
+	}
 }
 
 // loadConfig loads nextdeploy.yml, applies --environment, and checks the
@@ -204,14 +276,36 @@ func (r *shipRun) loadConfig() (*config.NextDeployConfig, error) {
 	r.rep.App = cfg.App.Name
 
 	r.rep.Environment = cfg.App.Environment
-	if strings.EqualFold(cfg.ResolveTargetType(""), targetVPS) {
-		err = config.ValidateServers(cfg.Servers)
-		if err != nil {
-			return nil, r.failf("config", "%v", err)
-		}
+
+	err = r.checkServerFlags(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
+}
+
+// checkServerFlags checks --server / --all / --allow-partial against the
+// target, before the build: refusing after a five-minute `next build` would
+// waste the operator's time.
+func (r *shipRun) checkServerFlags(cfg *config.NextDeployConfig) error {
+	isVPS := strings.EqualFold(cfg.ResolveTargetType(""), targetVPS)
+
+	switch {
+	case r.opts.allowPartial && !r.opts.all:
+		return r.failf("config", "--allow-partial only applies to --all")
+	case r.opts.all && !isVPS:
+		return r.failf("config", "%v", errFleetNeedsVPS)
+	case !isVPS:
+		return nil
+	}
+
+	_, err := config.SelectServers(cfg.Servers, config.ServerSelection{Name: r.opts.server, All: r.opts.all})
+	if err != nil {
+		return r.failf("config", "%v", err)
+	}
+
+	return nil
 }
 
 // traceStart logs the active agent session (if any) and records the start event.
@@ -376,8 +470,9 @@ func (r *shipRun) deployVPS(ctx context.Context, cfg *config.NextDeployConfig, r
 
 	meta := &result.Payload
 	shipLogCaddyPlan(r.log, cfg, meta)
+	r.noteWAFMode(cfg)
 
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := server.New(server.WithConfig(), server.WithTarget(r.opts.server))
 	if err != nil {
 		return r.failf("connect", "Failed to initialize server connection: %v", err)
 	}
@@ -441,6 +536,19 @@ func (r *shipRun) deployVPSTo(
 	return nil
 }
 
+// wafDetectNote is what ship prints, once, when app.waf.mode is detect.
+const wafDetectNote = "WAF is in detection-only mode: attacks are logged to /var/log/caddy/audit.log, " +
+	"not blocked. Set waf.mode: block to enforce."
+
+// noteWAFMode records app.waf.mode in the report and, in detect mode, prints
+// wafDetectNote once for this ship.
+func (r *shipRun) noteWAFMode(cfg *config.NextDeployConfig) {
+	r.rep.WAFMode = cfg.App.WAF.ResolvedMode()
+	if r.rep.WAFMode == config.WAFModeDetect {
+		r.log.Warn("%s", wafDetectNote)
+	}
+}
+
 // shipLogCaddyPlan prints the Caddyfile the daemon will generate, when the
 // build metadata names an app and there is a domain to serve it on.
 func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) {
@@ -469,6 +577,11 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 		// exist, so it shows the conservative everything-through-Next shape.
 		DistDir: meta.DistDir,
 		HSTS:    caddy.HSTSFromConfig(meta.Config.HSTS),
+		WAF:     caddy.WAFModeFromConfig(meta.Config.WAF),
+		// DNS-01 depends on the token secret on the server, which the
+		// preview does not read; the daemon adds the tls block.
+		DNSProvider:  "",
+		DNSTokenFile: "",
 	})
 
 	log.Info("  Caddy Configuration Plan Preview:")
@@ -482,7 +595,7 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 
 // resolveVPSTarget picks the deployment server and resolves its address.
 func (r *shipRun) resolveVPSTarget(srv shipVPSServer) (shipVPSTarget, error) {
-	deploymentServer, err := srv.GetDeploymentServer()
+	deploymentServer, err := srv.Target()
 	if err != nil {
 		return shipVPSTarget{name: "", host: ""},
 			r.failf("connect", "Failed to get deployment server: %v", err)
@@ -588,18 +701,50 @@ func shipLogInputs(
 	log.Info("└───────────────────────────────────────────────────────")
 }
 
+// uploadRemotePath names this ship's tarball on the server as
+// nextdeploy_<app>_<stamp>.tar.gz. The stamp is now in Unix nanoseconds
+// followed by uploadStampRandomDigits random digits, so two ships of one app
+// started in the same instant still get different paths; with a shared path
+// the second upload would truncate the first. The stamp is digits only: the
+// daemon's isAppUpload (daemon/internal/daemon/command_handler.go) matches
+// uploads by a digits-only stamp, and daemons released before this change
+// apply the same check, so they still sweep and destroy these uploads.
+func uploadRemotePath(appName string, now time.Time, random io.Reader) (string, error) {
+	suffix, err := rand.Int(random, big.NewInt(uploadStampRandomRange))
+	if err != nil {
+		return "", fmt.Errorf("random upload stamp: %w", err)
+	}
+
+	return fmt.Sprintf("%s/nextdeploy_%s_%d%0*d.tar.gz",
+		shipUploadDir, appName, now.UnixNano(), uploadStampRandomDigits, suffix.Int64()), nil
+}
+
 // uploadAndActivate uploads the tarball and asks the remote daemon to deploy it.
 func (r *shipRun) uploadAndActivate(
 	ctx context.Context, cfg *config.NextDeployConfig, srv shipVPSServer, target shipVPSTarget, tarball string,
 ) error {
-	remotePath := fmt.Sprintf("/opt/nextdeploy/uploads/nextdeploy_%s_%d.tar.gz", cfg.App.Name, time.Now().Unix())
+	remotePath, err := uploadRemotePath(cfg.App.Name, time.Now(), rand.Reader)
+	if err != nil {
+		return r.failf("upload", "Failed to name the remote tarball: %v", err)
+	}
+
 	r.log.Info("Uploading %s to %s on %s...", tarball, remotePath, target.name)
 
-	err := srv.UploadFile(ctx, target.name, tarball, remotePath)
+	err = srv.UploadFile(ctx, target.name, tarball, remotePath)
 	if err != nil {
 		event := shipHandoffEvent(shipEventDeployError, targetVPS, cfg.App.Environment)
 		event.ErrorMsg = err.Error()
 		r.traceOutcome(ctx, event, shipBriefDeployFailed, err)
+
+		// The connection died before the partial file could be removed. The
+		// daemon's removeStaleUploads deletes it on the app's next ship once
+		// it is an hour old (staleUploadAge).
+		if errors.Is(err, server.ErrPartialUploadLeft) {
+			return r.failf("upload", "Failed to upload tarball: %v\n"+
+				"The partial file is still on the server at %s:%s. "+
+				"The next ship of %s removes it once it is an hour old.",
+				err, target.name, remotePath, cfg.App.Name)
+		}
 
 		return r.failf("upload", "Failed to upload tarball: %v", err)
 	}
@@ -635,14 +780,31 @@ func (r *shipRun) verifyVPS(ctx context.Context, cfg *config.NextDeployConfig, l
 		event.ErrorMsg = err.Error()
 		r.traceOutcome(ctx, event, shipBriefVerifyFailed, err)
 
+		scope := r.serverScope()
+
 		return r.failf("verify", "Smoke check failed for %s: %v. The new release is live; "+
-			"check `nextdeploy status` and `nextdeploy logs`, and roll back with `nextdeploy rollback` if needed.",
-			liveVPSURL, err)
+			"check `nextdeploy status%s` and `nextdeploy logs`, and roll back with `nextdeploy rollback%s` if needed.",
+			liveVPSURL, err, scope, scope)
 	}
 
 	r.rep.Verified = true
 
 	return nil
+}
+
+// serverScope is the flag that points a follow-up command at the servers
+// this ship deployed to: " --all" for a fleet (a bare `rollback` would be
+// refused, or would roll back one server only), " --server <name>" when one
+// was picked, and nothing otherwise.
+func (r *shipRun) serverScope() string {
+	switch {
+	case r.opts.all:
+		return " --all"
+	case r.opts.server != "":
+		return " --server " + r.opts.server
+	default:
+		return ""
+	}
 }
 
 // shipWriteVPSReport writes the HTML deployment report and points at it.

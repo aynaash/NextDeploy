@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 )
 
 const (
@@ -51,6 +54,10 @@ const (
 	secretsActionGet   = "get"
 	secretsActionUnset = "unset"
 	secretsActionList  = "list"
+	// secretsActionChecksum returns a SHA-256 of the app's secrets (names
+	// and values) and never the values themselves. `nextdeploy secrets
+	// --all` compares it across servers to catch one that missed a change.
+	secretsActionChecksum = "checksum"
 )
 
 // secretsStoreDir is where this handler keeps per-app secret files.
@@ -87,6 +94,8 @@ func (ch *CommandHandler) handleSecrets(args map[string]any) wire.Response {
 		return ch.unsetSecret(appName, args)
 	case secretsActionList:
 		return ch.listSecrets(appName)
+	case secretsActionChecksum:
+		return ch.checksumSecrets(appName, args)
 	default:
 		return secretsFailure("unknown secrets action: " + action)
 	}
@@ -122,6 +131,10 @@ func (ch *CommandHandler) renderEnvFile(appName, releaseDir string, extra map[st
 	if err != nil {
 		return fmt.Errorf("load secrets for %s: %w", appName, err)
 	}
+
+	// The DNS API token is for Caddy only (caddy_dns.go): the app never
+	// needs it, so it stays out of the app's environment.
+	delete(secrets, caddy.DNSTokenSecret)
 
 	for key, value := range extra {
 		if value != "" {
@@ -352,6 +365,51 @@ func (ch *CommandHandler) listSecrets(appName string) wire.Response {
 	}
 
 	return secretsSuccess(strings.Join(slices.Sorted(maps.Keys(secrets)), "\n"))
+}
+
+// checksumSecrets returns the hex SHA-256 of the app's secrets rendered as
+// sorted KEY="value" lines (formatEnvFile). Two servers with the same
+// secrets give the same checksum; no value leaves the server. With --key it
+// answers for that one secret instead (keyChecksum).
+func (ch *CommandHandler) checksumSecrets(appName string, args map[string]any) wire.Response {
+	secrets, err := ch.loadSecrets(appName)
+	if err != nil {
+		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
+	}
+
+	key, _ := StringArg(args, "key")
+	if key != "" {
+		return secretsSuccess(keyChecksum(secrets, key))
+	}
+
+	sum := sha256.Sum256([]byte(formatEnvFile(secrets)))
+
+	return secretsSuccess(hex.EncodeToString(sum[:]))
+}
+
+const (
+	// keyChecksumPrefix starts a one-key checksum. A daemon from before
+	// --key answers with the bare whole-file checksum, which the CLI can
+	// tell apart and treat as "cannot compare".
+	keyChecksumPrefix = "key-sha256:"
+	// keyChecksumAbsent is the answer for a key the app does not have.
+	keyChecksumAbsent = "key-absent"
+)
+
+// keyChecksum is "key-sha256:<hex SHA-256 of the value>", or "key-absent".
+// `ship --all` compares it across servers to catch two servers holding
+// different values for a secret that must match everywhere (the Server
+// Actions key, the shared cache's Redis URL) without the value leaving
+// either server.
+func keyChecksum(secrets map[string]string, key string) string {
+	value, ok := secrets[key]
+	if !ok {
+		return keyChecksumAbsent
+	}
+
+	sum := sha256.Sum256([]byte(value))
+
+	return keyChecksumPrefix + hex.EncodeToString(sum[:])
 }
 
 // numericOwner parses a looked-up user's uid and primary gid.

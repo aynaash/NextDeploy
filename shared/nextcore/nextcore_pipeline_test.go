@@ -396,6 +396,40 @@ func TestBuildMetadataPayload(t *testing.T) {
 	if metadata.GeneratedAt == "" {
 		t.Error("GeneratedAt must be set")
 	}
+
+	if metadata.HealthPath != "" {
+		t.Errorf("HealthPath = %q without deployment.health_path, want empty (the daemon probes /)", metadata.HealthPath)
+	}
+}
+
+func TestBuildMetadataPayloadCarriesHealthPath(t *testing.T) {
+	isolatePipelineGit(t)
+	t.Chdir(t.TempDir())
+
+	inputs := pipelineTestInputs(t)
+	inputs.project.cfg.Deployment = &config.DeploymentConfig{
+		BatchSize: 0, OnFailure: "", SharedCache: "", HealthPath: "/api/health",
+	}
+
+	if got := buildMetadataPayload(inputs).HealthPath; got != "/api/health" {
+		t.Errorf("HealthPath = %q, want /api/health from deployment.health_path", got)
+	}
+}
+
+// app.waf reaches the metadata the daemon renders Caddy from.
+func TestBuildMetadataPayloadCarriesWAF(t *testing.T) {
+	isolatePipelineGit(t)
+	t.Chdir(t.TempDir())
+
+	inputs := pipelineTestInputs(t)
+	if got := buildMetadataPayload(inputs).Config.WAF; got != nil {
+		t.Errorf("no app.waf: Config.WAF = %+v, want nil (detect)", got)
+	}
+
+	inputs.project.cfg.App.WAF = &config.WAFConfig{Mode: config.WAFModeBlock}
+	if got := buildMetadataPayload(inputs).Config.WAF; got == nil || got.Mode != config.WAFModeBlock {
+		t.Errorf("Config.WAF = %+v, want block", got)
+	}
 }
 
 func TestValidateBuildState_GitChecks(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/aynaash/nextdeploy/v2/cli/internal/cachehandler"
 	"github.com/aynaash/nextdeploy/v2/internal/packaging"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
@@ -28,10 +29,13 @@ const (
 	projectRoot        = "."
 	standaloneSubdir   = "standalone"
 	standaloneBuildDir = ".next/standalone"
-	publicDir          = "public"
-	metadataSource     = ".nextdeploy/metadata.json"
-	metadataFile       = "metadata.json"
-	tarballName        = "app.tar.gz"
+	// buildIDFile is written by every successful `next build`, whatever the
+	// output mode; the metadata step reads it too.
+	buildIDFile    = ".next/BUILD_ID"
+	publicDir      = "public"
+	metadataSource = ".nextdeploy/metadata.json"
+	metadataFile   = "metadata.json"
+	tarballName    = "app.tar.gz"
 
 	// AWS Lambda's 250MB limit is the strictest of the three targets; the
 	// audit warns at 200MB and flags 250MB regardless of target, so a
@@ -73,6 +77,11 @@ type Result struct {
 	// was attempted. `nextdeploy build` treats this as "exit success";
 	// ship treats it as "use the existing artifacts".
 	Skipped bool
+
+	// ActionsKeyPinned is true only when the build in .next was made with
+	// the NEXT_SERVER_ACTIONS_ENCRYPTION_KEY set now. Ship calls the key
+	// pinned only then.
+	ActionsKeyPinned bool
 }
 
 // deps is the expensive or project-reading work Run delegates to other
@@ -147,6 +156,8 @@ func (d *deps) run(ctx context.Context, opts Opts) (*Result, error) {
 		return nil, err
 	}
 
+	res.ActionsKeyPinned = builtWithPinnedKey()
+
 	return res, nil
 }
 
@@ -211,6 +222,13 @@ func (d *deps) incrementalSkip(opts Opts) (res *Result, skipped bool, err error)
 		return nil, false, nil
 	}
 
+	// The commit and config say nothing about the Server Actions key.
+	if !builtWithCurrentKey() {
+		logActionsKeyRebuild(opts.Log)
+
+		return nil, false, nil
+	}
+
 	opts.Log.Info("Compile inputs unchanged — reusing build, refreshing artifact metadata.")
 
 	payload, err := d.refreshMetadata()
@@ -222,7 +240,7 @@ func (d *deps) incrementalSkip(opts Opts) (res *Result, skipped bool, err error)
 	res.Skipped = true
 
 	if res.EffectiveTarget == targetVPS {
-		err = attachVPSArtifact(res, opts.Log)
+		err = attachVPSArtifact(res, releaseOptsFor(opts.Cfg), opts.Log)
 		if err != nil {
 			return nil, false, fmt.Errorf("repackage on incremental skip: %w", err)
 		}
@@ -238,9 +256,9 @@ func (d *deps) inputsUnchanged(cfg *config.NextDeployConfig) bool {
 }
 
 func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
-	payload, err := d.generateMetadata()
+	payload, err := d.buildForMetadata(opts.Log)
 	if err != nil {
-		return nil, fmt.Errorf("generate metadata: %w", err)
+		return nil, err
 	}
 
 	target := opts.Cfg.ResolveTargetType(payload.Config.TargetType)
@@ -251,7 +269,7 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 		return nil, err
 	}
 
-	rebuilt, err := d.ensureNextBuild(ctx, target, opts.Cfg, opts.Log)
+	rebuilt, err := d.ensureNextBuild(ctx, target, payload.OutputMode, opts.Cfg, opts.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +285,7 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 	result := newResult(&payload, target)
 
 	if target == targetVPS {
-		err = attachVPSArtifact(result, opts.Log)
+		err = attachVPSArtifact(result, releaseOptsFor(opts.Cfg), opts.Log)
 		if err != nil {
 			return nil, err
 		}
@@ -278,20 +296,42 @@ func (d *deps) fullBuild(ctx context.Context, opts Opts) (*Result, error) {
 	return result, nil
 }
 
+// buildForMetadata runs the metadata step, which always runs the project's
+// build script with this process's environment, the pinned Server Actions
+// key included, and stamps that build like runBuild stamps its own. Without
+// the stamp, ensureNextBuild saw an unstamped build under a pinned key and
+// built again: every cold ship with a pinned key ran `next build` twice.
+func (d *deps) buildForMetadata(log *shared.Logger) (nextcore.NextCorePayload, error) {
+	err := clearActionsKeyStamp()
+	if err != nil {
+		return nextcore.NextCorePayload{}, err
+	}
+
+	payload, err := d.generateMetadata()
+	if err != nil {
+		return nextcore.NextCorePayload{}, fmt.Errorf("generate metadata: %w", err)
+	}
+
+	stampActionsKey(log)
+
+	return payload, nil
+}
+
 func newResult(payload *nextcore.NextCorePayload, target string) *Result {
 	return &Result{
-		Payload:         *payload,
-		EffectiveTarget: target,
-		StandaloneDir:   filepath.Join(payload.DistDir, standaloneSubdir),
-		ReleaseDir:      "",
-		TarballPath:     "",
-		Skipped:         false,
+		Payload:          *payload,
+		EffectiveTarget:  target,
+		StandaloneDir:    filepath.Join(payload.DistDir, standaloneSubdir),
+		ReleaseDir:       "",
+		TarballPath:      "",
+		Skipped:          false,
+		ActionsKeyPinned: false,
 	}
 }
 
 // attachVPSArtifact builds the VPS release tarball and records it on res.
-func attachVPSArtifact(res *Result, log *shared.Logger) error {
-	releaseDir, tarballPath, err := buildVPSArtifact(&res.Payload, log)
+func attachVPSArtifact(res *Result, rel releaseOpts, log *shared.Logger) error {
+	releaseDir, tarballPath, err := buildVPSArtifact(&res.Payload, rel, log)
 	if err != nil {
 		return err
 	}
@@ -386,9 +426,15 @@ func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextD
 //	    no standalone           → run with --webpack
 //	    standalone is Turbopack → re-run with --webpack (overwrite)
 //	    standalone is Webpack   → no-op
-//	target=serverless (AWS) / target=vps:
+//	target=serverless (AWS) / target=vps, output standalone:
 //	    no standalone → run vanilla `next build`
 //	    standalone exists → no-op (trust the user)
+//	target=vps, output default or export:
+//	    no .next/BUILD_ID → run vanilla `next build`
+//	    BUILD_ID exists → no-op (that build is what ships)
+//
+// Every reuse also needs the build's Server Actions key stamp to match the
+// key set now.
 //
 // The Cloudflare branch runs the explicit Webpack path because the
 // adapter scans .next/server/app/*.js and dynamic-imports each compiled
@@ -396,21 +442,60 @@ func warnServerlessFeatures(payload *nextcore.NextCorePayload, cfg *config.NextD
 // once esbuild bundles them. AWS and VPS ship the full standalone
 // server.js so either bundler works there.
 func (d *deps) ensureNextBuild(
-	ctx context.Context, target string, cfg *config.NextDeployConfig, log *shared.Logger,
+	ctx context.Context, target string, mode nextcore.OutputMode, cfg *config.NextDeployConfig, log *shared.Logger,
 ) (bool, error) {
 	if target == targetServerless && isCloudflare(cfg) {
 		return d.ensureCloudflareBuild(ctx, cfg, log)
 	}
 
-	if hasStandaloneBuild() {
+	if target == targetVPS && mode != nextcore.OutputModeStandalone {
+		if buildReusable(log) {
+			log.Info("Existing %s build detected — skipping rebuild.", mode)
+
+			return false, nil
+		}
+	} else if standaloneReusable(log) {
 		log.Info("Existing standalone build detected — skipping rebuild.")
 
 		return false, nil
 	}
 
-	log.Info("No standalone build found — running `next build`.")
-
 	return d.runBuild(ctx, nextbuildTargetFor(target), log)
+}
+
+// standaloneReusable reports whether a standalone build exists and was made
+// with the Server Actions key a build would use now, and says why not.
+func standaloneReusable(log *shared.Logger) bool {
+	switch {
+	case !hasStandaloneBuild():
+		log.Info("No standalone build found — running `next build`.")
+
+		return false
+	case !builtWithCurrentKey():
+		logActionsKeyRebuild(log)
+
+		return false
+	default:
+		return true
+	}
+}
+
+// buildReusable is standaloneReusable for a VPS app that does not use
+// output: standalone: there the release is .next (or the export dir) itself,
+// so any finished build made with the current key is the one to ship.
+func buildReusable(log *shared.Logger) bool {
+	switch {
+	case !hasFinishedBuild():
+		log.Info("No build found — running `next build`.")
+
+		return false
+	case !builtWithCurrentKey():
+		logActionsKeyRebuild(log)
+
+		return false
+	default:
+		return true
+	}
 }
 
 func (d *deps) ensureCloudflareBuild(
@@ -420,7 +505,7 @@ func (d *deps) ensureCloudflareBuild(
 		return d.ensureLegacyWebpackBuild(ctx, log)
 	}
 
-	if hasStandaloneBuild() {
+	if standaloneReusable(log) {
 		if nextbuild.IsTurbopackOutput(projectRoot) {
 			log.Info("Existing Turbopack standalone detected — using NextServer Worker engine.")
 		} else {
@@ -430,8 +515,6 @@ func (d *deps) ensureCloudflareBuild(
 		return false, nil
 	}
 
-	log.Info("No standalone build found — running `next build`.")
-
 	return d.runBuild(ctx, nextbuild.TargetGeneric, log)
 }
 
@@ -439,6 +522,8 @@ func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, log *shared.Logger)
 	switch {
 	case !hasStandaloneBuild():
 		log.Info("No standalone build found — running `next build --webpack` (legacy engine).")
+	case !builtWithCurrentKey():
+		logActionsKeyRebuild(log)
 	case !nextbuild.IsTurbopackOutput(projectRoot):
 		log.Info("Existing Webpack standalone detected — skipping rebuild.")
 
@@ -454,7 +539,12 @@ func (d *deps) ensureLegacyWebpackBuild(ctx context.Context, log *shared.Logger)
 // runBuild runs `next build` for target in the project root. The error is
 // returned as nextbuild produced it; it already says what failed.
 func (d *deps) runBuild(ctx context.Context, target nextbuild.Target, log *shared.Logger) (bool, error) {
-	err := d.runNextBuild(ctx, nextbuild.Opts{
+	err := clearActionsKeyStamp()
+	if err != nil {
+		return false, err
+	}
+
+	err = d.runNextBuild(ctx, nextbuild.Opts{
 		ProjectDir: projectRoot,
 		Target:     target,
 		Log:        log,
@@ -464,6 +554,8 @@ func (d *deps) runBuild(ctx context.Context, target nextbuild.Target, log *share
 		return false, err
 	}
 
+	stampActionsKey(log)
+
 	return true, nil
 }
 
@@ -471,6 +563,12 @@ func hasStandaloneBuild() bool {
 	info, err := os.Stat(standaloneBuildDir)
 
 	return err == nil && info.IsDir()
+}
+
+func hasFinishedBuild() bool {
+	info, err := os.Stat(buildIDFile)
+
+	return err == nil && info.Mode().IsRegular()
 }
 
 func isCloudflare(cfg *config.NextDeployConfig) bool {
@@ -500,9 +598,9 @@ func nextbuildTargetFor(target string) nextbuild.Target {
 // release directory and tars it into app.tar.gz. Mirrors what the old
 // `nextdeploy build` did for the VPS path.
 func buildVPSArtifact(
-	payload *nextcore.NextCorePayload, log *shared.Logger,
+	payload *nextcore.NextCorePayload, rel releaseOpts, log *shared.Logger,
 ) (releaseDir, tarballPath string, err error) {
-	releaseDir, err = stageRelease(payload, log)
+	releaseDir, err = stageRelease(payload, rel, log)
 	if err != nil {
 		return "", "", err
 	}
@@ -521,9 +619,14 @@ func buildVPSArtifact(
 // stageRelease copies what the release needs next to the server and returns
 // the directory to tar: the standalone tree, the export dir, or the project
 // root for the default output mode (and any unrecognized one).
-func stageRelease(payload *nextcore.NextCorePayload, log *shared.Logger) (string, error) {
+func stageRelease(payload *nextcore.NextCorePayload, rel releaseOpts, log *shared.Logger) (string, error) {
 	if payload.OutputMode == nextcore.OutputModeStandalone {
-		return stageStandalone(payload, log)
+		return stageStandalone(payload, rel, log)
+	}
+
+	if rel.sharedCache {
+		log.Warn("deployment.shared_cache: redis needs output: 'standalone' in next.config; this %s build "+
+			"keeps one cache per server. `ship --all` refuses it (CACHE_NEEDS_STANDALONE).", payload.OutputMode)
 	}
 
 	releaseDir := projectRoot
@@ -544,7 +647,7 @@ func stageWithMetadata(releaseDir string) (string, error) {
 	return releaseDir, nil
 }
 
-func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (string, error) {
+func stageStandalone(payload *nextcore.NextCorePayload, rel releaseOpts, log *shared.Logger) (string, error) {
 	releaseDir := filepath.Join(payload.DistDir, standaloneSubdir)
 
 	app, err := nextcore.ResolveStandaloneAppIn(releaseDir, projectRoot, payload.DistDir)
@@ -583,12 +686,60 @@ func stageStandalone(payload *nextcore.NextCorePayload, log *shared.Logger) (str
 		return "", err
 	}
 
+	err = wireSharedCache(appDir, rel, log)
+	if err != nil {
+		return "", err
+	}
+
 	err = copyMetadata(filepath.Join(releaseDir, metadataFile))
 	if err != nil {
 		return "", err
 	}
 
 	return releaseDir, nil
+}
+
+// releaseOpts is what the VPS release needs from nextdeploy.yml beyond the
+// build itself.
+type releaseOpts struct {
+	// sharedCache wires NextDeploy's Redis cache handler into server.js
+	// (deployment.shared_cache: redis).
+	sharedCache bool
+	// namespace keeps this app's cache keys apart from other apps on the
+	// same Redis: the app name.
+	namespace string
+}
+
+// releaseOptsFor reads releaseOpts from cfg.
+func releaseOptsFor(cfg *config.NextDeployConfig) releaseOpts {
+	return releaseOpts{
+		sharedCache: cfg.Deployment.Cache() == config.SharedCacheRedis,
+		namespace:   cfg.App.Name,
+	}
+}
+
+// wireSharedCache adds the shared cache handler to the standalone server.js
+// in appDir, or takes it out again when shared_cache is no longer redis: the
+// standalone tree is reused between ships, so an old wiring must not linger.
+func wireSharedCache(appDir string, rel releaseOpts, log *shared.Logger) error {
+	if !rel.sharedCache {
+		err := cachehandler.Unwire(appDir)
+		if err != nil {
+			return fmt.Errorf("remove the shared cache handler: %w", err)
+		}
+
+		return nil
+	}
+
+	err := cachehandler.Wire(appDir, rel.namespace)
+	if err != nil {
+		return fmt.Errorf("wire the shared cache (deployment.shared_cache: redis): %w", err)
+	}
+
+	log.Info("Shared cache: server.js registers %s (Redis from %s on each server)",
+		cachehandler.FileName, cachehandler.RedisURLEnv)
+
+	return nil
 }
 
 // rootServerShimPerm is the mode of the release-root server.js shim.

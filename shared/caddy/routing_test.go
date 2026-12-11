@@ -61,6 +61,9 @@ func siteFor(appDir string) *SiteSpec {
 	return &SiteSpec{
 		Domain: "example.com", OutputMode: "standalone", AppDir: appDir, ExportDir: "", DistDir: "",
 		Features: nil, Port: 3000, SidecarPort: 0, HSTS: HSTS{IncludeSubdomains: false, Preload: false},
+		DNSProvider:  "",
+		DNSTokenFile: "",
+		WAF:          WAFDetect,
 	}
 }
 
@@ -276,6 +279,9 @@ func TestConfigMapping(t *testing.T) {
 
 	safe := config.SafeConfig{
 		AppName: "", Domain: "", Port: 0, Environment: "", TargetType: "", HSTS: nil, BehindCloudflare: true,
+		DNSProvider:    "",
+		WAF:            nil,
+		TrustedProxies: nil, ProxyProtocol: false, OriginCA: false,
 	}
 	if ClientIPSourceFromConfig(&safe) != ClientIPCloudflare {
 		t.Fatal("behind_cloudflare trusts Cloudflare")

@@ -33,9 +33,6 @@ const (
 	rootUser = "root"
 	// sshdDropInDir is where the hardening drop-in goes.
 	sshdDropInDir = "/etc/ssh/sshd_config.d"
-	// httpPort / httpsPort are the web ports the firewall must keep open.
-	httpPort  = 80
-	httpsPort = 443
 	// maxPort is the largest valid TCP port.
 	maxPort = 65535
 	// passwdHomeField is the home-directory column in a getent passwd line.
@@ -52,6 +49,8 @@ var (
 	errPasswordLoginStaysOn = errors.New("applied, but password login stays ON")
 	errAutoUpdates          = errors.New("automatic updates not supported")
 	errNoFirewall           = errors.New("no supported firewall")
+	errUnexpectedUFW        = errors.New("unexpected `ufw show added` output")
+	errSSHOnWebPort         = errors.New("sshd listens on a web port, so restricting 80/443 would restrict SSH too")
 )
 
 // sshFacts is what the SSH step needs to know to avoid a lockout.
@@ -204,28 +203,24 @@ func sshPorts(host Host) ([]int, error) {
 }
 
 // ufwSatisfied reports whether `ufw status` shows an active firewall that
-// already admits SSH and web traffic.
-func ufwSatisfied(status string, ports []int) bool {
+// admits SSH, and `ufw show added` lists exactly the web rules wanted.
+func ufwSatisfied(status string, ports []int, added string, wanted []ufwRule) bool {
 	if !strings.Contains(status, "Status: active") {
 		return false
 	}
 
-	for _, port := range append(slices.Clone(ports), httpPort, httpsPort) {
+	for _, port := range ports {
 		if !strings.Contains(status, fmt.Sprintf("%d/tcp", port)) {
 			return false
 		}
 	}
 
-	return true
+	return ufwWebConverged(added, wanted)
 }
 
-func firewalldSatisfied(ports, services string, sshPorts []int) bool {
+// firewalldSSHSatisfied reports whether firewalld admits every SSH port.
+func firewalldSSHSatisfied(ports, services string, sshPorts []int) bool {
 	serviceList := strings.Fields(services)
-	for _, svc := range []string{"http", "https"} {
-		if !slices.Contains(serviceList, svc) {
-			return false
-		}
-	}
 
 	for _, port := range sshPorts {
 		if port == 22 && slices.Contains(serviceList, "ssh") {
@@ -359,7 +354,7 @@ func enableAutoUpdates(host Host, manager PackageManager) error {
 	case PkgApt:
 		if _, ok := host.LookPath("unattended-upgrade"); !ok {
 			err := runScript(host, "install unattended-upgrades",
-				"DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades")
+				aptGet+" install -y unattended-upgrades")
 			if err != nil {
 				return err
 			}
@@ -368,7 +363,7 @@ func enableAutoUpdates(host Host, manager PackageManager) error {
 		return writeFile(host, AutoUpgradesPath, autoUpgrades, configFilePerm)
 	case PkgDnf:
 		err := runScript(host, "install dnf-automatic",
-			"rpm -q dnf-automatic >/dev/null 2>&1 || dnf install -y dnf-automatic")
+			"rpm -q dnf-automatic >/dev/null 2>&1 || dnf install -y "+rpmNetworkOptions+" dnf-automatic")
 		if err != nil {
 			return err
 		}
@@ -422,43 +417,76 @@ func dnfAutomaticEnabled(host Host) bool {
 }
 
 // firewallStep allows SSH (on the port(s) sshd really uses), 80/tcp, 443/tcp
-// and 443/udp (HTTP/3), and denies everything else inbound. Rules are added
-// BEFORE the firewall is switched on, so there is no window in which SSH is
-// blocked. This also closes the app's Node port, which otherwise listens on
-// every interface and lets anyone bypass Caddy and the WAF.
-func firewallStep(manager PackageManager) Step {
+// and 443/udp (HTTP/3), and denies everything else inbound. Behind
+// Cloudflare, 80 and 443 are allowed from Cloudflare's ranges only, and
+// behind a provider load balancer from its addresses only (see
+// firewall_web.go). Rules are added BEFORE the firewall is switched on, so
+// there is no window in which SSH is blocked. This also closes the app's Node
+// port, which otherwise listens on every interface and lets anyone bypass
+// Caddy and the WAF.
+func firewallStep(manager PackageManager, web webPolicy) Step {
 	return Step{
-		Name:     "Enable firewall (allow SSH, 80, 443; deny other inbound)",
-		Done:     func(host Host) bool { return firewallEnabled(host, manager) },
-		Apply:    func(host Host) error { return enableFirewall(host, manager) },
+		Name:     firewallStepName(web.access),
+		Done:     func(host Host) bool { return firewallEnabled(host, manager, web) },
+		Apply:    func(host Host) error { return enableFirewall(host, manager, web) },
 		Optional: true,
 	}
 }
 
-// firewallEnabled reports whether the firewall is on and already admits SSH
-// and web traffic.
-func firewallEnabled(host Host, manager PackageManager) bool {
+// firewallStepOpen is the firewall step when anyone may reach 80/443.
+const firewallStepOpen = "Enable firewall (allow SSH, 80, 443; deny other inbound)"
+
+// firewallStepName says who may reach 80/443 under access.
+func firewallStepName(access WebAccess) string {
+	switch access {
+	case WebAccessCloudflare:
+		return "Enable firewall (allow SSH; 80, 443 from Cloudflare only; deny other inbound)"
+	case WebAccessProxies:
+		return "Enable firewall (allow SSH; 80, 443 from the load balancer only; deny other inbound)"
+	case WebAccessKeep, WebAccessAnywhere:
+		return firewallStepOpen
+	}
+
+	return firewallStepOpen
+}
+
+// firewallEnabled reports whether the firewall is on, admits SSH, and admits
+// web traffic the way web wants.
+func firewallEnabled(host Host, manager PackageManager, web webPolicy) bool {
 	ports, err := sshPorts(host)
 	if err != nil {
 		return false
 	}
 
 	if manager == PkgApt {
-		out, statusErr := host.Run("ufw", "status")
-
-		return statusErr == nil && ufwSatisfied(out, ports)
+		return ufwEnabled(host, ports, web)
 	}
 
 	if manager == PkgDnf || manager == PkgYum {
-		return firewalldEnabled(host, ports)
+		return firewalldEnabled(host, ports, web)
 	}
 
 	return false
 }
 
+// ufwEnabled is firewallEnabled for ufw.
+func ufwEnabled(host Host, ports []int, web webPolicy) bool {
+	status, err := host.Run("ufw", "status")
+	if err != nil {
+		return false
+	}
+
+	added, err := ufwAddedRules(host)
+	if err != nil {
+		return false
+	}
+
+	return ufwSatisfied(status, ports, added, ufwWebRules(web.access, ufwAllowRanges(host, web)))
+}
+
 // firewalldEnabled is firewallEnabled for firewalld. Any query that fails
 // counts as "not satisfied", so Apply runs; its rules are idempotent.
-func firewalldEnabled(host Host, sshPorts []int) bool {
+func firewalldEnabled(host Host, sshPorts []int, web webPolicy) bool {
 	_, err := host.Run("firewall-cmd", "--state")
 	if err != nil {
 		return false
@@ -474,22 +502,28 @@ func firewalldEnabled(host Host, sshPorts []int) bool {
 		return false
 	}
 
-	return firewalldSatisfied(ports, services, sshPorts)
+	return firewalldSSHSatisfied(ports, services, sshPorts) &&
+		firewalldWebConverged(host, services, ports, web)
 }
 
 // enableFirewall installs and enables the package manager's firewall with
 // SSH and web traffic allowed.
-func enableFirewall(host Host, manager PackageManager) error {
+func enableFirewall(host Host, manager PackageManager, web webPolicy) error {
 	ports, err := sshPorts(host)
 	if err != nil {
 		return fmt.Errorf("not enabling the firewall (it could lock you out): %w", err)
 	}
 
+	err = checkSSHOffWebPorts(ports, web)
+	if err != nil {
+		return err
+	}
+
 	switch manager {
 	case PkgApt:
-		return enableUFW(host, ports)
+		return enableUFW(host, ports, web)
 	case PkgDnf, PkgYum:
-		return enableFirewalld(host, manager, ports)
+		return enableFirewalld(host, manager, ports, web)
 	case PkgUnknown:
 		return fmt.Errorf("%w for package manager %q", errNoFirewall, manager)
 	default:
@@ -497,19 +531,74 @@ func enableFirewall(host Host, manager PackageManager) error {
 	}
 }
 
-func enableUFW(host Host, ports []int) error {
+func enableUFW(host Host, ports []int, web webPolicy) error {
 	if _, ok := host.LookPath("ufw"); !ok {
-		err := runScript(host, "install ufw", "DEBIAN_FRONTEND=noninteractive apt-get install -y ufw")
+		err := runScript(host, "install ufw", aptGet+" install -y ufw")
 		if err != nil {
 			return err
 		}
 	}
 
-	return runScript(host, "enable ufw", ufwScript(ports))
+	added, err := ufwAddedRules(host)
+	if err != nil {
+		return err
+	}
+
+	wanted := ufwWebRules(web.access, ufwAllowRanges(host, web))
+
+	return runScript(host, "enable ufw", ufwScript(ports, wanted, staleUFWWebRules(added, wanted)))
 }
 
-// ufwScript allows SSH and web traffic, then switches ufw on.
-func ufwScript(ports []int) string {
+// The ports a lockdown restricts to Cloudflare or the load balancer.
+const (
+	webPortHTTP  = 80
+	webPortHTTPS = 443
+)
+
+// checkSSHOffWebPorts refuses a lockdown (80/443 from Cloudflare or the load
+// balancer only) while sshd listens on 80 or 443: the same port can't be
+// open to everyone for SSH and allowlisted for the web, and converging ufw
+// would delete the rule SSH comes in through. Open mode is fine: it allows
+// 80 and 443 to everyone anyway.
+func checkSSHOffWebPorts(ports []int, web webPolicy) error {
+	if web.access != WebAccessCloudflare && web.access != WebAccessProxies {
+		return nil
+	}
+
+	for _, port := range ports {
+		if port == webPortHTTP || port == webPortHTTPS {
+			return fmt.Errorf("not enabling the firewall: %w (sshd Port %d). Move SSH to another port "+
+				"(Port in /etc/ssh/sshd_config, then `systemctl restart ssh`) and re-run prepare, "+
+				"or deploy without app.behind_cloudflare / ingress.type: external", errSSHOnWebPort, port)
+		}
+	}
+
+	return nil
+}
+
+// sparesSSH reports whether deleting rule leaves every SSH port alone. ufw
+// matches a delete on port and protocol only, so deleting a stale web rule
+// for 443/tcp would also delete SSH's rule if sshd listened on 443.
+func (r ufwRule) sparesSSH(sshPorts []int) bool {
+	if r.proto != protoTCP {
+		return true
+	}
+
+	for port := range strings.SplitSeq(r.port, ",") {
+		number, err := strconv.Atoi(port)
+		if err != nil || slices.Contains(sshPorts, number) {
+			return false // a port it can't read might be SSH's: keep the rule.
+		}
+	}
+
+	return true
+}
+
+// ufwScript allows SSH, adds the wanted web rules, deletes the stale ones,
+// then switches ufw on. Adding before deleting means a switch between modes
+// never leaves 80 and 443 closed: for a moment both sets are in place. A
+// stale rule on an SSH port is never deleted.
+func ufwScript(ports []int, wanted, stale []ufwRule) string {
 	var script strings.Builder
 	script.WriteString("set -e\n")
 
@@ -517,46 +606,49 @@ func ufwScript(ports []int) string {
 		fmt.Fprintf(&script, "ufw allow %d/tcp comment 'ssh (nextdeploy)'\n", port)
 	}
 
-	script.WriteString("ufw allow 80/tcp comment 'http (nextdeploy)'\n")
-	script.WriteString("ufw allow 443/tcp comment 'https (nextdeploy)'\n")
-	script.WriteString("ufw allow 443/udp comment 'http3 (nextdeploy)'\n")
+	for _, rule := range wanted {
+		fmt.Fprintf(&script, "ufw allow %s comment '%s'\n", rule.spec(), rule.comment)
+	}
+
+	for _, rule := range stale {
+		if rule.sparesSSH(ports) {
+			fmt.Fprintf(&script, "ufw delete allow %s\n", rule.spec())
+		}
+	}
+
 	script.WriteString("ufw default deny incoming\nufw default allow outgoing\nufw --force enable\n")
 
 	return script.String()
 }
 
-func enableFirewalld(host Host, manager PackageManager, ports []int) error {
-	_, installErr := host.RunShell(string(manager) + " install -y firewalld")
+func enableFirewalld(host Host, manager PackageManager, ports []int, web webPolicy) error {
+	_, installErr := host.RunShell(string(manager) + " install -y " + rpmNetworkOptions + " firewalld")
 	if installErr != nil {
 		if _, ok := host.LookPath("firewall-cmd"); !ok {
 			return fmt.Errorf("install firewalld: %w", installErr)
 		}
 	}
 
-	return runScript(host, "enable firewalld", firewalldScript(ports))
+	return runScript(host, "enable firewalld", firewalldScript(ports, web))
 }
 
-// firewalldScript allows SSH and web traffic. firewall-offline-cmd writes the
-// permanent config while the daemon is stopped, so it starts with SSH already
-// allowed.
-func firewalldScript(ports []int) string {
+// firewalldScript allows SSH and web traffic. While firewalld is stopped,
+// firewall-offline-cmd writes the permanent config, so it starts with SSH
+// already allowed. While it runs, firewall-cmd --permanent writes the same
+// config and the reload applies it in one step.
+func firewalldScript(ports []int, web webPolicy) string {
 	var script strings.Builder
 	script.WriteString("set -e\n")
-	script.WriteString("if ! firewall-cmd --state >/dev/null 2>&1; then\n")
+	script.WriteString("if firewall-cmd --state >/dev/null 2>&1; then\n  FW=\"firewall-cmd --permanent\"\n" +
+		"else\n  FW=\"firewall-offline-cmd\"\nfi\n")
 
 	for _, port := range ports {
-		fmt.Fprintf(&script, "  firewall-offline-cmd --add-port=%d/tcp\n", port)
+		fmt.Fprintf(&script, "$FW --add-port=%d/tcp\n", port)
 	}
 
-	script.WriteString("  firewall-offline-cmd --add-service=http --add-service=https --add-port=443/udp\n")
-	script.WriteString("  systemctl enable --now firewalld\nelse\n")
-
-	for _, port := range ports {
-		fmt.Fprintf(&script, "  firewall-cmd --permanent --add-port=%d/tcp\n", port)
-	}
-
-	script.WriteString("  firewall-cmd --permanent --add-service=http --add-service=https --add-port=443/udp\n")
-	script.WriteString("  firewall-cmd --reload\nfi\n")
+	script.WriteString(firewalldWebScript(web))
+	script.WriteString("if firewall-cmd --state >/dev/null 2>&1; then\n  firewall-cmd --reload\n" +
+		"else\n  systemctl enable --now firewalld\nfi\n")
 
 	return script.String()
 }

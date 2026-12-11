@@ -1,0 +1,11 @@
+# Managed by nextdeployd prepare. Bans by client_ip in Caddy.
+[Definition]
+actionstart =
+actionstop =
+actioncheck =
+actionflush = /usr/local/bin/nextdeployd caddy-ban flush --jail=<name>
+actionban = /usr/local/bin/nextdeployd caddy-ban add --jail=<name> <ip>
+actionunban = /usr/local/bin/nextdeployd caddy-ban remove --jail=<name> <ip>
+
+[Init]
+name = default

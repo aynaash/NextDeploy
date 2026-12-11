@@ -184,7 +184,7 @@ func runEsbuild(ctx context.Context, job *esbuildJob) error {
 	opts.Plugins = []api.Plugin{
 		nativeAddonRejectPlugin(),
 		reactConditionPlugin(runtimeRoot, reactServerPath),
-		nodeBuiltinsPlugin(job.tracker, job.log, supportsNativeNodeHTTP(job.cfCfg)),
+		nodeBuiltinsPlugin(job.tracker, supportsNativeNodeHTTP(job.cfCfg)),
 	}
 
 	_, err := runWorkerBuild(ctx, job, &opts)
@@ -298,7 +298,7 @@ func runEsbuildNextServer(ctx context.Context, job *esbuildJob) error {
 		vfsFsPlugin(runtimeRoot),
 		nextServerTrimPlugin(runtimeRoot, nodePaths, job.tracker),
 		dynamicRequirePatchPlugin(),
-		nodeBuiltinsPlugin(job.tracker, job.log, supportsNativeNodeHTTP(job.cfCfg)),
+		nodeBuiltinsPlugin(job.tracker, supportsNativeNodeHTTP(job.cfCfg)),
 	}
 
 	metafile, err := runWorkerBuild(ctx, job, &opts)
@@ -473,12 +473,28 @@ func buildWithContext(ctx context.Context, opts *api.BuildOptions) (api.BuildRes
 	return result, nil
 }
 
+// logEsbuildWarnings logs esbuild's warnings about the app's own code in
+// full and sums up the ones inside node_modules in one line: minified
+// dependencies trip "-0" and "duplicate case" checks nobody can act on.
 func logEsbuildWarnings(log *shared.Logger, warnings []api.Message) {
 	if log == nil || len(warnings) == 0 {
 		return
 	}
 
-	formatted := api.FormatMessages(warnings, api.FormatMessagesOptions{
+	own := make([]api.Message, 0, len(warnings))
+	dependency := 0
+
+	for index := range warnings {
+		if isDependencyWarning(&warnings[index]) {
+			dependency++
+
+			continue
+		}
+
+		own = append(own, warnings[index])
+	}
+
+	formatted := api.FormatMessages(own, api.FormatMessagesOptions{
 		Kind:          api.WarningMessage,
 		Color:         false,
 		TerminalWidth: esbuildWarningWidth,
@@ -489,4 +505,19 @@ func logEsbuildWarnings(log *shared.Logger, warnings []api.Message) {
 			log.Debug("esbuild warning: %s", trimmed)
 		}
 	}
+
+	if dependency > 0 {
+		log.Debug("esbuild: %d warnings inside node_modules not shown (dependency code, nothing to fix in the app)",
+			dependency)
+	}
+}
+
+// isDependencyWarning reports whether an esbuild warning points into
+// node_modules.
+func isDependencyWarning(warning *api.Message) bool {
+	if warning.Location == nil {
+		return false
+	}
+
+	return strings.Contains("/"+filepath.ToSlash(warning.Location.File), "/node_modules/")
 }

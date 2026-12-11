@@ -31,14 +31,37 @@ related:
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `servers[].name` | string | none | Identifier for the VPS server. |
+| `servers[].name` | string | none | Identifier for the VPS server. With more than one server, VPS commands take it (or `host`) as `--server <name>`. |
 | `servers[].host` | string | none | VPS IPv4 address or hostname. |
 | `servers[].username` | string | none | SSH username (e.g. `ubuntu`, `deploy`). |
 | `servers[].key_path` | string | none | Local path to SSH private key (`~/.ssh/id_ed25519`). |
 | `servers[].port` | integer | `22` | SSH port. |
+| `deployment.batch_size` | integer | `1` | `ship --all`: how many servers switch to the new release at a time. Must be 1 or more. |
+| `deployment.on_failure` | string | `rollback_fleet` | `ship --all`: what happens when a server fails its health check. `rollback_fleet` puts every server that already switched back on its previous release. `halt` stops and leaves them on the new one. |
+| `deployment.shared_cache` | string | none set | `redis`: the VPS build registers a Redis cache handler in `server.js`, so every server shares ISR pages, `fetch`/`unstable_cache` data, `"use cache"` entries and revalidations (Next 15 and 16). The URL is the `NEXTDEPLOY_REDIS_URL` secret. Needs `output: 'standalone'`. `none`: each server keeps its own cache, on purpose; `ship --all` then warns instead of refusing an app that revalidates. Set it with `nextdeploy cache init`. |
+| `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
 | `app.resources.memory_max` | string | none | Linux `cgroup v2` memory cap (e.g. `1024M`). |
 | `app.resources.memory_high` | string | none | systemd `MemoryHigh` soft throttle (e.g. `800M`). |
 | `app.resources.cpu_quota` | string | none | systemd `CPUQuota` limit (e.g. `150%`). |
+| `app.behind_cloudflare` | boolean | `false` | The domain is proxied by Cloudflare (orange cloud). Caddy takes the visitor IP from `CF-Connecting-IP` on requests from Cloudflare's ranges, and `nextdeploy prepare` lets 80/443 accept Cloudflare's ranges only and makes fail2ban ban in Caddy. Re-run `prepare` after changing it. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare). |
+| `ssl_config.dns_provider` | string | none | Get certificates with a DNS-01 challenge instead of HTTP. `cloudflare` is configured in Caddy for you (`nextdeploy prepare` installs the module) and reads the token from the app's `NEXTDEPLOY_DNS_API_TOKEN` secret; without the secret Caddy keeps the HTTP challenge. Any other value has to be set up in Caddy by hand. `ship --all` needs it when `app.domain` is set. See [TLS certificates](/docs/vps/several-servers#tls-certificates). |
+| `app.waf.mode` | string | `"detect"` | Coraza WAF with the OWASP Core Rule Set. `"detect"` logs matching requests to `/var/log/caddy/audit.log` and lets them through, `"block"` answers them with `403` (and fail2ban bans repeat offenders), `"off"` runs no WAF. Any other value fails config loading. `block` becomes the default in a later release. See [The WAF](/docs/vps/caddy#the-waf). |
+
+## Load balancer (`ingress.*`)
+
+What sits in front of the servers. Without the block (or with `type: caddy`) DNS points at the servers, as with one server. See [Load balancer](/docs/vps/load-balancer).
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `ingress.type` | string | `caddy` | `caddy`, `cloudflare_lb` (a Cloudflare load balancer that `nextdeploy ingress apply` manages; needs `app.domain` and `app.behind_cloudflare: true`) or `external` (your provider's load balancer). |
+| `ingress.health_path` | string | `/` | `cloudflare_lb`, `external`: the path the load balancer probes on each server. Must start with `/`. |
+| `ingress.session_affinity` | string | `none` | `cloudflare_lb`: `none` or `cookie`. |
+| `ingress.drain_seconds` | integer | `10` | `cloudflare_lb`: how long `ship --all` waits after taking a server out of rotation, 0 to 600. |
+| `ingress.tls_challenge` | string | `http` | `cloudflare_lb`: `http` (each server's own Let's Encrypt certificate) or `origin_ca` (one Cloudflare Origin CA certificate on every server, installed by `ingress apply`). |
+| `ingress.zone_id` | string | none | `cloudflare_lb`: the Cloudflare zone. `CLOUDFLARE_ZONE_ID` takes precedence. Without either, the zone is found from `app.domain` (walking up to the registrable domain). |
+| `ingress.account_id` | string | none | `cloudflare_lb`: the Cloudflare account, used when neither `CLOUDFLARE_ACCOUNT_ID` nor the credential store has one. |
+| `ingress.trusted_proxies` | list | none | `external`, required: the load balancer's IPs or CIDRs. Caddy takes the visitor IP from them only, the firewall admits 80/443 from them only, and fail2ban never bans them. |
+| `ingress.proxy_protocol` | boolean | `false` | `external`: the load balancer sends the PROXY protocol, so Caddy reads the visitor IP from it. |
 
 ## Cloudflare target (`serverless.cloudflare.*`)
 
@@ -82,8 +105,9 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | :--- | :--- | :--- | :--- |
 | `secrets.files` | list | none | Extra dotenv files merged into the runtime secrets (`- path: .env.production`). |
 | `secrets.doppler.inject_env` | boolean | `false` | Harvest Doppler keys from the process environment outside `doppler run` (on automatically under `doppler run`). |
-| `secrets.doppler.include` | list | none | Globs (case-sensitive, `*` only). When set, only matching Doppler keys are pushed to the runtime. Naming a default-excluded key exactly (no `*`) pushes it. |
+| `secrets.doppler.include` | list | none | Exact key names (no `*`) to push even though the default deploy-credential excludes drop them. Adds to the default set; every other Doppler key is pushed already. |
 | `secrets.doppler.exclude` | list | none | Globs for Doppler keys never pushed to the runtime. Wins over `include`. |
+| `secrets.doppler.only` | list | none | Globs (case-sensitive, `*` only). When set, only matching Doppler keys are pushed: an allowlist. `include` and `exclude` still apply to the keys it lets through. |
 
 Deploy credentials (`CLOUDFLARE_API_TOKEN`, AWS keys, `GITHUB_TOKEN`, ...) and `NEXT_PUBLIC_*` are never pushed from Doppler by default. See [Doppler integration](/docs/secrets/doppler#what-gets-pushed) for the full list.
 

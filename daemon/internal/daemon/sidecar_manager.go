@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
@@ -211,7 +212,7 @@ func (sm *SidecarManager) startInstanceLocked(
 		return 0, fmt.Errorf("create release sidecar state directory: %w", err)
 	}
 
-	listener, port, err := listenSidecar(portPath)
+	listener, port, err := sm.listenSidecar(appName, portPath)
 	if err != nil {
 		return 0, err
 	}
@@ -323,18 +324,37 @@ func sidecarInstanceKey(appName, releaseDir string) string {
 }
 
 // listenSidecar binds loopback on the port recorded at portPath, or on a
-// fresh port when none is recorded yet, and returns the bound port.
-func listenSidecar(portPath string) (listener net.Listener, port int, err error) {
-	port, err = readSidecarPort(portPath)
+// fresh port when none is recorded yet, and returns the bound port. When the
+// recorded port is in use by something else it binds a fresh port instead and
+// logs the move; every Upsert caller renders Caddy from the returned port, so
+// the route follows the sidecar to its new listener.
+func (sm *SidecarManager) listenSidecar(appName, portPath string) (listener net.Listener, port int, err error) {
+	persisted, err := readSidecarPort(portPath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, err
 	}
 
-	address := "127.0.0.1:0"
 	if err == nil {
-		address = fmt.Sprintf("127.0.0.1:%d", port)
+		listener, port, err = bindSidecar(fmt.Sprintf("127.0.0.1:%d", persisted))
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return listener, port, err
+		}
 	}
 
+	listener, port, err = bindSidecar("127.0.0.1:0")
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if persisted != 0 {
+		sm.logger.Printf("[gosidecar] persisted port %d for %s is taken; moved to %d", persisted, appName, port)
+	}
+
+	return listener, port, nil
+}
+
+// bindSidecar listens on address over TCP and returns the bound port.
+func bindSidecar(address string) (listener net.Listener, port int, err error) {
 	var config net.ListenConfig
 
 	listener, err = config.Listen(context.Background(), "tcp", address)

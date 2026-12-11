@@ -63,42 +63,109 @@ failregex = ^(?=.*"status":\s*(401|403))(?=.*"client_ip":\s*"<HOST>").*$
 ignoreregex =
 `
 
-// filterCaddyWAF bans IPs the Coraza WAF intervened on.
+// filterCaddyWAF bans IPs the Coraza WAF blocked.
 //
 // Coraza writes to audit.log, NOT access.log, so before this jail existed the
 // WAF caught attacks that fail2ban never saw — two defensive layers that didn't
-// talk to each other. Verify the field name against a real line on YOUR
-// Coraza/CRS version: trigger a block (curl 'https://host/?x=/etc/passwd'), read
-// /var/log/caddy/audit.log, then check with
+// talk to each other. A blocked request's serial audit entry (coraza-caddy v2,
+// OWASP CRS 4) has one "[client ...] Coraza: Warning." line per rule that
+// scored and a single "Access denied" line for the block itself:
+//
+//	[client "198.51.100.9"] Coraza: Access denied (phase 2). Inbound Anomaly Score Exceeded ...
+//
+// Only that line counts, so maxretry is blocked requests, not rule hits. In
+// app.waf.mode: detect (the default) Coraza runs DetectionOnly: it writes the
+// same entry with its Warning lines, including "Inbound Anomaly Score
+// Exceeded", but never an "Access denied" line, so this jail bans no one —
+// detect logs attacks without acting on them. block brings the bans back. The
+// client is Caddy's client_ip, so behind Cloudflare it is the visitor, not
+// the edge. The line carries no date: fail2ban takes the entry's section A
+// header date. Verified with
 //
 //	fail2ban-regex /var/log/caddy/audit.log /etc/fail2ban/filter.d/caddy-waf.conf
-//
-// which reports how many lines matched. Several spellings are accepted because
-// the serial audit format differs between versions.
 const filterCaddyWAF = `[Definition]
-failregex = "client_ip":\s*"<HOST>"
-            "clientIp":\s*"<HOST>"
-            \[client "<HOST>"\]
+failregex = ^\[client "<HOST>"\] Coraza: Access denied
 ignoreregex =
 `
 
-const jailCaddy = `[caddy]
+// caddyBanAction is the fail2ban action that bans at the Caddy layer.
+const caddyBanAction = "nextdeploy-caddy-ban"
+
+// jailCaddyPath is the access-log jail. Its action line tells a later
+// prepare which mode this host is in.
+const jailCaddyPath = "/etc/fail2ban/jail.d/caddy.conf"
+
+// actionCaddyBan bans by client_ip in Caddy (see caddy.BanSnippet).
+//
+// fail2ban's own actions ban in the firewall, by packet source. Behind
+// Cloudflare every packet comes from a Cloudflare edge, so such a ban never
+// matches the visitor fail2ban meant to ban. Caddy knows the visitor's IP, so
+// nextdeployd caddy-ban writes it to Caddy's ban file and reloads Caddy.
+// Each jail keeps its own list (<name>), so flushing one jail on stop leaves
+// the other jail's bans alone.
+const actionCaddyBan = `# Managed by nextdeployd prepare. Bans by client_ip in Caddy.
+[Definition]
+actionstart =
+actionstop =
+actioncheck =
+actionflush = /usr/local/bin/nextdeployd caddy-ban flush --jail=<name>
+actionban = /usr/local/bin/nextdeployd caddy-ban add --jail=<name> <ip>
+actionunban = /usr/local/bin/nextdeployd caddy-ban remove --jail=<name> <ip>
+
+[Init]
+name = default
+`
+
+// jailFileBackend makes a jail read its logpath. Ubuntu 24.04's fail2ban
+// package sets "[DEFAULT] backend = systemd" in jail.d/defaults-debian.conf,
+// and a jail on the systemd backend ignores logpath and reads only the
+// journal, where Caddy's access and audit logs never go: the jail would
+// start, report "uses systemd", and never ban anyone.
+const jailFileBackend = "backend  = auto\n"
+
+// jailCaddy bans on repeated 401/403. Behind Cloudflare or a load balancer
+// it bans through actionCaddyBan; otherwise through the distro's firewall
+// banaction.
+func jailCaddy(web webPolicy) string {
+	return `[caddy]
 enabled  = true
 port     = http,https
 filter   = caddy-auth
 logpath  = /var/log/caddy/access.log
-maxretry = 5
+` + jailFileBackend + `maxretry = 5
 bantime  = 3600
-`
+` + jailAction("caddy", web)
+}
 
-const jailCaddyWAF = `[caddy-waf]
+// jailCaddyWAF bans on Coraza intervention, the same way as jailCaddy.
+func jailCaddyWAF(web webPolicy) string {
+	return `[caddy-waf]
 enabled  = true
 port     = http,https
 filter   = caddy-waf
 logpath  = /var/log/caddy/audit.log
-maxretry = 3
+` + jailFileBackend + `maxretry = 3
 bantime  = 7200
-`
+` + jailAction("caddy-waf", web)
+}
+
+// jailAction is the jail's action line: none (the distro default) for direct
+// traffic, actionCaddyBan behind Cloudflare or a load balancer. Behind a load
+// balancer the jail also ignores its addresses: a request without
+// X-Forwarded-For (a health check, say) has the load balancer as client_ip,
+// and banning it would lock every visitor out.
+func jailAction(jail string, web webPolicy) string {
+	if !web.bansInCaddy() {
+		return ""
+	}
+
+	action := "action   = " + caddyBanAction + "[name=" + jail + "]\n"
+	if web.access == WebAccessProxies && len(web.proxies) > 0 {
+		action += jailIgnoreLine(web.proxies)
+	}
+
+	return action
+}
 
 // mainCaddyfile is the seed for /etc/caddy/Caddyfile.
 //
@@ -111,10 +178,21 @@ bantime  = 7200
 // `order coraza_waf first` is what makes every generated fragment parseable;
 // without the Coraza module present, Caddy rejects this file outright, which is
 // why the module step runs before the service is started.
+//
+// The ban file is imported first: every fragment imports the snippet it
+// defines, and Caddy only resolves a snippet defined earlier in the file.
 func mainCaddyfile() string {
-	return caddy.GlobalOptions() + `
-import /etc/caddy/nextdeploy.d/*.caddy
-`
+	return caddy.GlobalOptions() + "\n" + caddyBanImport() + caddyFragmentImport()
+}
+
+// caddyBanImport is the main Caddyfile line that loads fail2ban's bans.
+func caddyBanImport() string {
+	return caddy.BanImportDirective(caddy.BanFilePath)
+}
+
+// caddyFragmentImport is the main Caddyfile line that loads every app.
+func caddyFragmentImport() string {
+	return "import " + CaddyFragmentDir + "/*.caddy\n"
 }
 
 // caddyUnit is written ONLY when the package manager didn't supply one (the

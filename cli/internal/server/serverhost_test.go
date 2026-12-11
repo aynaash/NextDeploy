@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// The bug this guards: GetDeploymentServer returns the server NAME, and callers
+// The bug this guards: Target returns the server NAME, and callers
 // that need an address (dns.md's A record, the HTML report's "Server IP") used
 // to pass that name straight through — telling operators to point their domain
 // at the string "production". ServerHost is the resolution step; these cases

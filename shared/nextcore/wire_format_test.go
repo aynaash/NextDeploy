@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -99,6 +100,11 @@ func TestMetadataAlwaysEmitsConfig(t *testing.T) {
 		HSTS:        nil,
 		// zero values are omitted from the wire format (omitempty).
 		BehindCloudflare: false,
+		WAF:              nil,
+		TrustedProxies:   nil,
+		ProxyProtocol:    false,
+		OriginCA:         false,
+		DNSProvider:      "",
 	}
 
 	err = createBuildLock(&payload, "hash")
@@ -111,7 +117,7 @@ func TestMetadataAlwaysEmitsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if loaded.Config != payload.Config || loaded.AppName != "demo" {
+	if !reflect.DeepEqual(loaded.Config, payload.Config) || loaded.AppName != "demo" {
 		t.Fatalf("metadata round trip = %+v, want config %+v", loaded.Config, payload.Config)
 	}
 }

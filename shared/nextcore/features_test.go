@@ -1,6 +1,8 @@
 package nextcore
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -293,5 +295,51 @@ func TestContains(t *testing.T) {
 
 	if !contains([]string{"a", "b"}, "b") || contains(nil, "a") {
 		t.Fatal("contains wrong")
+	}
+}
+
+func TestBuildHasServerActions(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name     string
+		distDir  string
+		manifest string
+		want     bool
+	}{
+		{name: "node action", distDir: "", manifest: `{"node":{"7f00aa":{"workers":{}}},"edge":{}}`, want: true},
+		{name: "edge action", distDir: "build", manifest: `{"node":{},"edge":{"7f00bb":{}}}`, want: true},
+		{name: "app router without actions", distDir: "", manifest: `{"node":{},"edge":{},"encryptionKey":"x"}`, want: false},
+		{name: "no manifest (pages router)", distDir: "", manifest: "", want: false},
+		{name: "unreadable JSON", distDir: "", manifest: `{"node":`, want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			cwd := t.TempDir()
+
+			if test.manifest != "" {
+				dist := test.distDir
+				if dist == "" {
+					dist = nextBuildDistDirDefault
+				}
+
+				dir := filepath.Join(cwd, dist, "server")
+
+				err := os.MkdirAll(dir, 0o750)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				err = os.WriteFile(filepath.Join(dir, serverReferenceManifestName), []byte(test.manifest), 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := buildHasServerActions(cwd, test.distDir); got != test.want {
+				t.Errorf("buildHasServerActions = %v, want %v", got, test.want)
+			}
+		})
 	}
 }

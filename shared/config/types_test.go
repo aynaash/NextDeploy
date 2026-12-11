@@ -258,3 +258,48 @@ func TestServerlessConfigYAMLKeysUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// TestDNSProviderName reads ssl_config.dns_provider first and falls back to
+// the older ssl.dns_provider block.
+func TestDNSProviderName(t *testing.T) {
+	tests := []struct {
+		name string
+		yml  string
+		want string
+	}{
+		{name: "none", yml: `app: {name: shop}`, want: ""},
+		{name: "ssl_config", yml: `ssl_config: {dns_provider: cloudflare}`, want: "cloudflare"},
+		{name: "legacy ssl", yml: `ssl: {dns_provider: route53}`, want: "route53"},
+		{name: "ssl_config wins", yml: "ssl_config: {dns_provider: cloudflare}\nssl: {dns_provider: route53}", want: "cloudflare"},
+		{name: "ssl_config without a provider", yml: "ssl_config: {email: ops@example.com}\nssl: {dns_provider: route53}", want: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var cfg NextDeployConfig
+
+			err := yaml.Unmarshal([]byte(test.yml), &cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := cfg.DNSProviderName(); got != test.want {
+				t.Errorf("DNSProviderName() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateRunWorkerFirstAllowsNoRules(t *testing.T) {
+	for _, rules := range [][]string{nil, {}} {
+		err := validateRunWorkerFirst(rules)
+		if err != nil {
+			t.Errorf("validateRunWorkerFirst(%q) = %v, want nil: no rules means the default routing", rules, err)
+		}
+	}
+
+	err := validateRunWorkerFirst([]string{"!/static/*", "/api/*"})
+	if err != nil {
+		t.Errorf("a negated rule with a positive one = %v, want nil", err)
+	}
+}
