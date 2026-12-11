@@ -132,6 +132,7 @@ Each follow-up has a test that fails before its fix and passes after.
 - `4c9d7f0`: the pre-commit `vet_tags` must match `.golangci.yml` build-tags.
 - `6026448`: the documented mage install is pinned to CI's v1.17.2.
 - `3fe5964`: Cloudflare keeps Next 16.5's `@next/safe-image-optimization` external, warns on `experimental.imgOptSafeMode`, and has a docs note. This was reproduced on a fresh create-next-app@16.5.1 app: the canary compile failed before the fix and passes after.
+- `3d1f0f5`: perf's sidecar RSC benchmark sends a real app-router navigation (`?_rsc=` matching the router headers), which B-8 now requires before it serves RSC from the cache. Before this, `mage bench` failed.
 - `f61cba2`, `40d26c6`: findings from the whole-repo lint. contextcheck fired on B-1's connect from `ship` and `logs`, and revive on the flipped YAML test.
 - `eda93ca`: `frontend/lib/docs-content.generated.json` is regenerated once from the merged docs.
 - `a4bf281`: the coverage floor is raised (covratchet bump, 96.53% to 96.58%).
