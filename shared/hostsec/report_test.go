@@ -21,6 +21,7 @@ func newReport(findings ...Finding) *Report {
 		Verdict:          "",
 		Counts:           nil,
 		Findings:         findings,
+		WAF:              nil,
 	}
 }
 

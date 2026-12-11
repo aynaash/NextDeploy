@@ -27,6 +27,8 @@ type NextDeployConfig struct {
 	Webhook       *WebhookConfig       `yaml:"webhook,omitempty"`
 	Environment   []EnvVariable        `yaml:"environment,omitempty"`
 	Servers       []ServerConfig       `yaml:"servers,omitempty"`
+	Deployment    *DeploymentConfig    `yaml:"deployment,omitempty"`
+	Ingress       *IngressConfig       `yaml:"ingress,omitempty"`
 	SSLConfig     *SSLConfig           `yaml:"ssl_config,omitempty"`
 	CloudProvider *CloudProviderStruct `yaml:"CloudProvider,omitempty"`
 }
@@ -41,6 +43,21 @@ type SafeConfig struct {
 	// the daemon, which renders them into Caddy.
 	HSTS             *HSTSConfig `json:"hsts,omitempty"`
 	BehindCloudflare bool        `json:"behind_cloudflare,omitempty"`
+	// WAF carries app.waf to the daemon, which renders it into Caddy. Nil
+	// (an older CLI, or no app.waf) means detect.
+	WAF *WAFConfig `json:"waf,omitempty"`
+	// TrustedProxies and ProxyProtocol carry ingress.trusted_proxies and
+	// ingress.proxy_protocol (ingress.type: external) to the daemon, which
+	// renders them into Caddy's global options.
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	ProxyProtocol  bool     `json:"proxy_protocol,omitempty"`
+	// OriginCA is ingress.tls_challenge: origin_ca: Caddy serves the
+	// certificate `nextdeploy ingress apply` installed on the server.
+	OriginCA bool `json:"origin_ca,omitempty"`
+	// DNSProvider is ssl_config.dns_provider. With a provider Caddy has a
+	// module for, the daemon gets the certificate with a DNS-01 challenge,
+	// using the app's NEXTDEPLOY_DNS_API_TOKEN secret.
+	DNSProvider string `json:"dns_provider,omitempty"`
 }
 
 // HSTSConfig is app.hsts: the opt-in parts of the Strict-Transport-Security
@@ -711,6 +728,9 @@ type AppConfig struct {
 	// cloud). Caddy then trusts CF-Connecting-IP from Cloudflare's ranges as
 	// the visitor IP; otherwise no proxy header is trusted.
 	BehindCloudflare bool `yaml:"behind_cloudflare,omitempty"`
+	// WAF sets how the Coraza WAF in front of a VPS app treats the OWASP CRS
+	// rules: detect (the default), block or off.
+	WAF *WAFConfig `yaml:"waf,omitempty"`
 }
 
 type GoSidecarConfig struct {
@@ -954,19 +974,23 @@ type DopplerConfig struct {
 	// InjectEnv turns Doppler harvesting on without `doppler run`: the keys
 	// the active Doppler config lists (`doppler secrets --json`) are read
 	// from the process environment and pushed as runtime secrets, minus
-	// DOPPLER_* and the default deploy-credential excludes, then narrowed by
-	// Include/Exclude. Auto-enabled when `doppler run -- nextdeploy ship` is
+	// DOPPLER_* and the default deploy-credential excludes, adjusted by
+	// Include/Exclude/Only. Auto-enabled when `doppler run -- nextdeploy ship` is
 	// detected (DOPPLER_PROJECT/CONFIG/ENVIRONMENT/TOKEN in env). Set it
 	// explicitly to harvest from a CI step that populated env via, e.g.,
 	// `doppler secrets download --no-file --format=env`.
 	InjectEnv bool `yaml:"inject_env,omitempty"`
-	// Include, when set, limits the harvested Doppler keys to names matching
-	// one of these globs (case-sensitive, `*` is the only wildcard). Naming a
-	// default-excluded key exactly (no `*`) opts it back in.
+	// Include adds keys to the default set: each exact name (no `*`) pushes
+	// that key even though the built-in deploy-credential excludes would drop
+	// it. Every other Doppler key is pushed already, so include never narrows.
 	Include []string `yaml:"include,omitempty"`
 	// Exclude drops harvested Doppler keys matching one of these globs, on
 	// top of the built-in deploy-credential excludes. It beats Include.
 	Exclude []string `yaml:"exclude,omitempty"`
+	// Only, when set, makes an allowlist: Doppler keys matching none of these
+	// globs (case-sensitive, `*` is the only wildcard) are not pushed.
+	// Include and Exclude still apply to the keys it lets through.
+	Only []string `yaml:"only,omitempty"`
 }
 
 type VaultConfig struct {
@@ -1040,6 +1064,18 @@ func SaveConfig(path string, cfg *NextDeployConfig) error {
 	}
 
 	return nil
+}
+
+// DNSProviderName is ssl_config.dns_provider, or the older ssl.dns_provider.
+func (cfg *NextDeployConfig) DNSProviderName() string {
+	switch {
+	case cfg.SSLConfig != nil:
+		return cfg.SSLConfig.DNSProvider
+	case cfg.SSL != nil:
+		return cfg.SSL.DNSProvider
+	default:
+		return ""
+	}
 }
 
 // ResolveTargetType returns the effective target type (vps or serverless)

@@ -17,6 +17,7 @@ package prepare
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,6 +37,14 @@ const (
 	// legitimately take longer than defaultCommandTimeout, and stopping one
 	// mid-transaction leaves "dpkg was interrupted" for the operator to fix.
 	packageManagerTimeout = 30 * time.Minute
+	// indexRefreshTimeout bounds `apt-get update` on its own. It only
+	// downloads indexes: a healthy mirror finishes in well under a minute,
+	// and with aptNetworkOptions a dead one fails in about two. Anything
+	// still running after this is stuck on the network, and giving it the
+	// whole package budget is what let one sit for most of an hour.
+	indexRefreshTimeout = 5 * time.Minute
+	// commandSummaryMax caps how much of a timed-out command the error quotes.
+	commandSummaryMax = 200
 	// commandWaitDelay is how long a timed-out command has, after SIGTERM, to
 	// exit before it is killed and its output pipes are closed. SIGTERM first
 	// lets a package manager finish or roll back its transaction cleanly. The
@@ -44,6 +53,10 @@ const (
 	// them and the timeout would bound nothing.
 	commandWaitDelay = 30 * time.Second
 )
+
+// ErrCommandTimedOut is returned, wrapped with the command and its limit, when
+// a command runs past its timeout and is stopped.
+var ErrCommandTimedOut = errors.New("timed out")
 
 // Commander runs programs on the host.
 type Commander interface {
@@ -95,6 +108,9 @@ type LocalHost struct {
 	// packageTimeout replaces timeout for package-manager commands and
 	// scripts (see isPackageManagerCommand).
 	packageTimeout time.Duration
+	// indexTimeout replaces packageTimeout for a package index refresh (see
+	// isIndexRefresh).
+	indexTimeout time.Duration
 	// waitDelay is how long a timed-out command has after SIGTERM before it
 	// is killed.
 	waitDelay time.Duration
@@ -105,18 +121,26 @@ func NewHost() *LocalHost {
 	return &LocalHost{
 		timeout:        defaultCommandTimeout,
 		packageTimeout: packageManagerTimeout,
+		indexTimeout:   indexRefreshTimeout,
 		waitDelay:      commandWaitDelay,
 	}
 }
 
 // Run executes name with args and returns the combined output.
 func (h *LocalHost) Run(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), h.timeoutFor(append([]string{name}, args...)...))
+	words := append([]string{name}, args...)
+	limit := h.timeoutFor(words...)
+
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
 	cmd := h.command(ctx, name, args...)
 
 	out, err := cmd.CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return string(out), timedOut(strings.Join(words, " "), limit, out)
+	}
+
 	if err != nil {
 		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
@@ -126,12 +150,18 @@ func (h *LocalHost) Run(name string, args ...string) (string, error) {
 
 // RunShell executes script with /bin/sh -c.
 func (h *LocalHost) RunShell(script string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), h.timeoutFor(script))
+	limit := h.timeoutFor(script)
+
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
 	cmd := h.command(ctx, "/bin/sh", "-c", script)
 
 	out, err := cmd.CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return string(out), timedOut(commandSummary(script), limit, out)
+	}
+
 	if err != nil {
 		return string(out), fmt.Errorf("shell: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -238,14 +268,76 @@ func (*LocalHost) UserInGroup(username, group string) bool {
 	return slices.Contains(gids, grp.Gid)
 }
 
+// timedOut is the error for a command stopped at its limit. It names the
+// command, because "signal: terminated" alone does not say which of
+// prepare's commands hung, and says what to do: a package mirror or network
+// that stalls once usually answers on the next try.
+func timedOut(command string, limit time.Duration, out []byte) error {
+	hint := "re-run `nextdeploy prepare` to retry"
+	if isPackageManagerCommand(command) {
+		hint = "the package mirror or the network may be slow or unreachable; " + hint
+	}
+
+	err := fmt.Errorf("%q %w after %s and was stopped — %s", command, ErrCommandTimedOut, limit, hint)
+
+	if output := strings.TrimSpace(string(out)); output != "" {
+		return fmt.Errorf("%w: %s", err, output)
+	}
+
+	return err
+}
+
+// commandSummary picks the line of script worth naming in an error: the
+// first one that runs a package manager, else the first that is not
+// "set -e" or a comment, cut to commandSummaryMax.
+func commandSummary(script string) string {
+	var first string
+
+	for line := range strings.Lines(script) {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "set -e" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		if isPackageManagerCommand(line) {
+			first = line
+
+			break
+		}
+
+		if first == "" {
+			first = line
+		}
+	}
+
+	if len(first) > commandSummaryMax {
+		first = first[:commandSummaryMax] + "..."
+	}
+
+	return first
+}
+
 // timeoutFor returns the limit for a command whose name and arguments (or
 // shell script) are words.
 func (h *LocalHost) timeoutFor(words ...string) time.Duration {
-	if isPackageManagerCommand(words...) {
+	switch {
+	case isIndexRefresh(words...):
+		return h.indexTimeout
+	case isPackageManagerCommand(words...):
 		return h.packageTimeout
+	default:
+		return h.timeout
 	}
+}
 
-	return h.timeout
+// isIndexRefresh reports whether a command line or script only refreshes
+// apt's package index: it runs apt-get update and installs nothing. A script
+// that also installs (the Caddy repo setup) keeps the package budget.
+func isIndexRefresh(words ...string) bool {
+	tokens := strings.FieldsFunc(strings.Join(words, " "), isNotCommandWordRune)
+
+	return slices.Contains(tokens, aptGetBinary) && slices.Contains(tokens, "update") &&
+		!slices.Contains(tokens, "install")
 }
 
 // isPackageManagerCommand reports whether any word of a command line or shell

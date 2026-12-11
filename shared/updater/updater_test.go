@@ -281,6 +281,36 @@ func TestSelfUpdate_DaemonRestartsService(t *testing.T) {
 	}
 }
 
+// TestUpdate_DaemonInstallWithoutRestart is what the running daemon uses: it
+// installs, says so, and leaves the restart to the daemon, which waits for
+// running deploys first.
+func TestUpdate_DaemonInstallWithoutRestart(t *testing.T) {
+	rel := fakeRelease{tag: "v1.4.0", binaryBase: daemonBinary, binary: []byte("new-daemon"), checksum: ""}
+	fix := newSelfUpdateFixture(t, rel, "v1.4.0")
+
+	opts := DefaultUpdateOptions()
+	opts.SkipService = true
+
+	installed, err := fix.upd.update(context.Background(), "v1.3.0", daemonBinary, opts)
+	if err != nil || !installed {
+		t.Fatalf("update: installed=%v err=%v\n%s", installed, err, fix.out)
+	}
+
+	if fix.runner.called("sudo systemctl") {
+		t.Errorf("the daemon's own update must not restart it, calls: %v", fix.runner.calls)
+	}
+
+	installed, err = fix.upd.update(context.Background(), "v1.4.0", daemonBinary, opts)
+	if err != nil || installed {
+		t.Fatalf("up to date: installed=%v err=%v", installed, err)
+	}
+
+	installed, err = fix.upd.update(context.Background(), "v1.5.0", daemonBinary, opts)
+	if err == nil || installed {
+		t.Fatalf("a downgrade: installed=%v err=%v", installed, err)
+	}
+}
+
 func TestSelfUpdate_SkipServiceAndBackup(t *testing.T) {
 	rel := fakeRelease{tag: "v1.4.0", binaryBase: daemonBinary, binary: []byte("new-daemon"), checksum: ""}
 	fix := newSelfUpdateFixture(t, rel, "v1.4.0")

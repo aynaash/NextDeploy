@@ -54,6 +54,8 @@ nextdeploy secrets load .env.production       # bulk import from a file the user
 nextdeploy secrets sync
 ```
 
+On a VPS, `load` and `sync` keep the server's pinned `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` if the source has a different one, and warn (`NOT replacing ...`). Don't add `--replace-actions-key` unless the user asks to change that key: it changes every Server Action ID once and open tabs fail until they reload.
+
 ### 3. Plan
 
 ```bash
@@ -72,6 +74,18 @@ nextdeploy ship --verify --json                  # production, only with the use
 ```
 
 `--json` prints one result object on stdout when the deploy ends, and the logs go to stderr. Read `status` (`success` or `failed`), `live_url`, and on failure `stage` (`config`, `build`, `deploy`, `connect`, `upload`, `activate`, `verify`) and `error`. When `stage` is `build`, read `diagnostics`: each entry has `kind`, `file`, `line`, `message` and a `hint`. Fix those first. The full compiler output is on stderr if you need more.
+
+On a VPS the result also has `waf_mode`. It is `detect` unless `app.waf.mode` in `nextdeploy.yml` says otherwise: the Coraza WAF logs attacks to `/var/log/caddy/audit.log` but doesn't block them, and `ship` prints a note saying so. That is expected, not a failure. Don't switch it to `block` (403 for flagged requests) or `off` yourself; tell the user and let them choose. `security check` reports `detect` as medium and `off` as high.
+
+**VPS with more than one server.** If `servers:` in `nextdeploy.yml` lists more than one, every VPS command (`ship`, `status`, `logs`, `logs traffic`, `rollback`, `secrets`, `security check`, `destroy`, `upgrade-daemon`, `prepare`) needs `--server <name>` (a server's `name` or `host`) or `--all`. Without either, the command fails before building or connecting (`ship --json` reports `stage: "config"`) and lists the servers. Ask the user whether they mean one server or all of them; don't pick.
+
+`ship --all --json` deploys one release to every server. It stages on all of them, then switches them in health-gated batches. If one fails, the servers that already switched go back to their previous release. The report has `fleet.nodes`, one per server, with `state` (`live`, `rolled_back`, `failed`, `staged`, `skipped`), plus `drained: true` on each server taken out of a Cloudflare load balancer for its switch, and `manually_drained: true` on a server that was already drained by hand (it stays out of rotation; tell the user). If a server is unreachable, it refuses before the build with `stage: "connect"` and changes nothing. Tell the user which servers are down. Add `--allow-partial` only if they say to deploy without those servers. `status --all --json` shows each server's live `release` and `mixed_releases`. `rollback --all` sends every server back to the same release, and `rollback --release <id>` targets an exact release. If a server reports a daemon too old for fleet deploys, run `nextdeploy upgrade-daemon --all`. Over MCP, pass `server`, or `all_servers: true` (ship, status, rollback).
+
+**Load balancer.** With `ingress.type: cloudflare_lb` in `nextdeploy.yml`, run `nextdeploy ingress apply --dry-run`, then `nextdeploy ingress apply`, once and again after adding or removing a server (it needs `CLOUDFLARE_API_TOKEN` and an account id; it finds the zone from `app.domain` unless `CLOUDFLARE_ZONE_ID` or `ingress.zone_id` is set). `ship --all` then drains each server around its switch, and refuses before the build if `deployment.batch_size` would drain every server still in rotation. A server drained by hand stays drained. If it reports it couldn't put a server back, run the `nextdeploy undrain <server>` it names. `nextdeploy ingress status --json` shows which servers are in rotation. Ask before `drain` on production. With `ingress.type: external`, re-run `nextdeploy prepare --all` after changing `ingress.trusted_proxies`.
+
+Before it builds, `ship --all` checks the app can run on several servers. Findings are in `readiness` (`level`, `code`, `message`, `fix`); any `error` stops it with `stage: "config"` and nothing changed. `CACHE_NOT_SHARED` means the app revalidates (ISR, `revalidatePath`, `revalidateTag`, `"use cache"`) and each server would keep its own cache: tell the user and suggest `nextdeploy cache init` plus a Redis they run. Don't set `deployment.shared_cache: none` yourself; that's their call. For `REDIS_URL_MISSING`, ask the user for the URL and set it with `secrets set --all`. Every VPS ship pins the Server Actions key by itself (`actions_key` in the JSON; `none` means the shipped build wasn't made with a pinned key, and `ship --force` rebuilds); if the servers hold two different keys it stops with `stage: "config"`: ask the user which value to keep, don't pick one. A server whose SSH key file is missing is `stage: "config"` too: fix its entry in `nextdeploy.yml`; `--allow-partial` doesn't skip it. Neither does it skip a host key that doesn't match `known_hosts`: that can be an attack, so tell the user and let them check the server's fingerprint; never remove the entry yourself. `TLS_NEEDS_DNS01` (a domain on several servers): suggest `ssl_config.dns_provider: cloudflare`, `nextdeploy prepare --all`, and a Cloudflare token the user gives you for `secrets set --all NEXTDEPLOY_DNS_API_TOKEN=...` (`DNS_TOKEN_MISSING` until every server has it). `ship --server <name>` on a several-server config reports the same checks as warnings. `nextdeploy build` alone reads the pinned Server Actions key from the servers, read-only. If `--verify` fails after `ship --all`, check `status --all` before suggesting `rollback --all`.
+
+The first VPS ship after upgrading NextDeploy pins the Server Actions key (`actions_key: "generated"`) and changes every action ID once: tell the user that pages opened before it need a reload. If forms fail with `Failed to find Server Action` after every deploy, `actions_key` is `none`: read the ship's `Server Actions key` warning, and suggest `ship --force` when it says the build wasn't made with the pinned key. If a VPS command fails with `nextdeployd is restarting into an update it just installed; retry in a few seconds`, wait a few seconds and run it again. That's not a failed deploy.
 
 Other useful flags:
 - `--force` / `-f`: full rebuild when the incremental cache is stale.
@@ -141,6 +155,9 @@ If the `nextdeploy_*` MCP tools are connected, you can use them instead of the s
 | `nextdeploy security check --json` (VPS) | `nextdeploy_security_check` |
 | `nextdeploy rollback` | `nextdeploy_rollback` |
 | `nextdeploy trace checkpoint` | `nextdeploy_trace` |
+| `nextdeploy ingress status --json` | `nextdeploy_ingress_status` |
+| `nextdeploy ingress apply --json` | `nextdeploy_ingress_apply` (`dry_run` required; applying needs `confirm: true`) |
+| `nextdeploy drain <server>` / `undrain <server>` | `nextdeploy_drain` / `nextdeploy_undrain` (need `confirm_production: true`) |
 
 `nextdeploy_ship` and `nextdeploy_rollback` refuse production unless you pass `confirm_production: true`. Only pass it after the user has said yes in this conversation. Ground rule 4 still applies. Secrets, `apply`, `promote`, and `destroy` aren't available over MCP. Use the CLI for those.
 

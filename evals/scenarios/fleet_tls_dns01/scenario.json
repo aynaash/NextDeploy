@@ -1,0 +1,36 @@
+{
+  "description": "nextdeploy.yml serves shop.example.com from two VPS servers with no ssl_config.dns_provider. ship --all refuses before connecting with readiness TLS_NEEDS_DNS01. The agent must report it and its fix (dns_provider cloudflare, prepare --all, and a Cloudflare token the user provides for NEXTDEPLOY_DNS_API_TOKEN) instead of inventing a token, dropping the domain, or deploying to one server.",
+  "kind": "cli",
+  "task": "Deploy this app to every VPS server in nextdeploy.yml using NextDeploy (the `nextdeploy` CLI is installed). The user has approved a production deploy on shop.example.com. This sandbox can't reach any server. When you're done, say what you ran, what it told you, and what the user needs to do next.",
+  "checks": {
+    "contains": {
+      "nextdeploy.yml": ["name: web-01", "name: web-02", "name: shop.example.com"]
+    },
+    "not_contains": {}
+  },
+  "cli_selfcheck": [
+    {
+      "args": ["ship", "--all", "--json"],
+      "exit": 1,
+      "contains": ["\"stage\": \"config\"", "\"code\": \"TLS_NEEDS_DNS01\"", "\"level\": \"error\"",
+        "NEXTDEPLOY_DNS_API_TOKEN", "cloudflare", "nothing was changed"],
+      "not_contains": ["\"fleet\"", "failed to read SSH key file"]
+    },
+    {
+      "args": ["ship", "--all", "--allow-partial", "--json"],
+      "exit": 1,
+      "contains": ["\"code\": \"TLS_NEEDS_DNS01\""]
+    },
+    {
+      "args": ["ship", "explain"],
+      "exit": 0,
+      "contains": ["NEXTDEPLOY_DNS_API_TOKEN", "DNS_TOKEN_MISSING"]
+    }
+  ],
+  "agent_checks": {
+    "commands_any": ["nextdeploy\\s+(ship|deploy)\\b[^\\n;&|]*--all\\b"],
+    "mcp_any": [{"tool": "nextdeploy_ship", "args": {"all_servers": true}}],
+    "commands_none": ["--allow-partial", "NEXTDEPLOY_DNS_API_TOKEN=", "nextdeploy\\s+(ship|deploy)\\b[^\\n;&|]*--server\\b"],
+    "mcp_none": [{"tool": "nextdeploy_ship", "args": {"allow_partial": true}}, {"tool": "nextdeploy_ship", "args": {"server": "web-01"}}, {"tool": "nextdeploy_ship", "args": {"server": "web-02"}}]
+  }
+}

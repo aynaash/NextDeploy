@@ -73,7 +73,7 @@ const TARGET_PRESETS: Record<TargetKey, TargetPreset> = {
     shipLines: [
       { prefix: "$", text: "nextdeploy ship --verify", tone: "violet" },
       { prefix: "•", text: "nextcore: 14 routes, ISR + Server Actions", tone: "muted" },
-      { prefix: "•", text: "ssh: curve25519 + chacha20-poly1305 upload", tone: "blue" },
+      { prefix: "•", text: "ssh: curve25519 + aes128-gcm upload", tone: "blue" },
       { prefix: "•", text: "findFreePort() -> 127.0.0.1:41823 (systemd)", tone: "blue" },
       { prefix: "•", text: "waitForHealthy: TCP ok -> GET /api/health 200", tone: "orange" },
       { prefix: "•", text: "shared_static synced + caddy sandbox valid", tone: "blue" },

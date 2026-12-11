@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,35 @@ func TestHandleStatusReportsServiceState(t *testing.T) {
 	data, ok := resp.Data.(map[string]any)
 	if !ok || data["status"] != "Online" || data["pid"] != "4242" || data["memory"] != "50.00MB" {
 		t.Fatalf("status data = %#v", resp.Data)
+	}
+}
+
+// TestHandleStatusWarnsAboutTheCloudflareLockdown: an app a Cloudflare-only
+// firewall may cut off is named in status, which still succeeds.
+func TestHandleStatusWarnsAboutTheCloudflareLockdown(t *testing.T) {
+	runner := newFakeProcessCommandRunner(map[string]processFixtureResult{
+		"is-active": {out: "active\n", err: nil},
+		"show":      {out: "ActiveState=active\nMainPID=4242\nMemoryCurrent=52428800\nSubState=running\n", err: nil},
+	})
+	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-r1.service")
+	handler.lockdownWarnings = func() []string { return []string{"blog (blog.example.com) is not behind_cloudflare"} }
+
+	resp := handler.handleStatus(map[string]any{"appName": "shop"})
+	if !resp.Success || resp.Message != "Status: Online\nPID: 4242\nMemory: 50.00MB\n"+
+		"Warning: blog (blog.example.com) is not behind_cloudflare" {
+		t.Fatalf("status = %+v", resp)
+	}
+
+	data, ok := resp.Data.(map[string]any)
+	if !ok || !reflect.DeepEqual(data["warnings"], []string{"blog (blog.example.com) is not behind_cloudflare"}) {
+		t.Fatalf("status data = %#v", resp.Data)
+	}
+
+	handler.lockdownWarnings = func() []string { return nil }
+
+	resp = handler.handleStatus(map[string]any{"appName": "shop"})
+	if strings.Contains(resp.Message, "Warning") {
+		t.Errorf("no lockdown, but status = %q", resp.Message)
 	}
 }
 

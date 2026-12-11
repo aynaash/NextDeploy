@@ -139,12 +139,19 @@ func TestFirewallSatisfiedPredicates(t *testing.T) {
 	t.Parallel()
 
 	active := "Status: active\n22/tcp ALLOW\n80/tcp ALLOW\n443/tcp ALLOW\n"
-	if !ufwSatisfied(active, []int{22}) {
+	open := ufwWebRules(WebAccessAnywhere, cloudflareRanges())
+
+	if !ufwSatisfied(active, []int{22}, ufwAddedOpen, open) {
 		t.Error("ufw with ssh, http and https open should be satisfied")
 	}
 
-	if ufwSatisfied("Status: inactive\n", []int{22}) || ufwSatisfied(active, []int{2222}) {
+	if ufwSatisfied("Status: inactive\n", []int{22}, ufwAddedOpen, open) ||
+		ufwSatisfied(active, []int{2222}, ufwAddedOpen, open) {
 		t.Error("inactive ufw, or a missing ssh port, is not satisfied")
+	}
+
+	if ufwSatisfied(active, []int{22}, ufwAddedOpen, ufwWebRules(WebAccessCloudflare, cloudflareRanges())) {
+		t.Error("open web rules do not satisfy behind_cloudflare")
 	}
 
 	for _, testCase := range []struct {
@@ -155,10 +162,9 @@ func TestFirewallSatisfiedPredicates(t *testing.T) {
 		{"ssh service on 22", "", "ssh http https", []int{22}, true},
 		{"custom port listed", "2222/tcp", "http https", []int{2222}, true},
 		{"custom port missing", "", "ssh http https", []int{2222}, false},
-		{"no https", "", "ssh http", []int{22}, false},
 	} {
-		if got := firewalldSatisfied(testCase.ports, testCase.services, testCase.ssh); got != testCase.want {
-			t.Errorf("%s: firewalldSatisfied = %v, want %v", testCase.name, got, testCase.want)
+		if got := firewalldSSHSatisfied(testCase.ports, testCase.services, testCase.ssh); got != testCase.want {
+			t.Errorf("%s: firewalldSSHSatisfied = %v, want %v", testCase.name, got, testCase.want)
 		}
 	}
 }
@@ -266,7 +272,7 @@ func TestEnableAutoUpdates(t *testing.T) {
 	for _, testCase := range []struct {
 		frag, context string
 	}{
-		{"dnf install -y dnf-automatic", "install dnf-automatic"},
+		{"dnf install -y " + rpmNetworkOptions + " dnf-automatic", "install dnf-automatic"},
 		{"sed -i", "configure dnf-automatic"},
 		{"dnf-automatic.timer", "enable dnf-automatic"},
 	} {
@@ -307,11 +313,11 @@ func TestDNFAutomaticEnabled(t *testing.T) {
 func TestFirewallEnabled(t *testing.T) {
 	t.Parallel()
 
-	if firewallEnabled(newFakeHost(), PkgApt) {
+	if firewallEnabled(newFakeHost(), PkgApt, webOf(WebAccessAnywhere)) {
 		t.Error("without sshd the SSH port is unknown, so the firewall can't be satisfied")
 	}
 
-	if firewallEnabled(aptHost(), PkgUnknown) {
+	if firewallEnabled(aptHost(), PkgUnknown, webOf(WebAccessAnywhere)) {
 		t.Error("no package manager means no managed firewall")
 	}
 
@@ -319,7 +325,7 @@ func TestFirewallEnabled(t *testing.T) {
 	host.outputs["firewall-cmd --list-ports"] = "443/udp"
 	host.outputs["firewall-cmd --list-services"] = "ssh http https"
 
-	if !firewallEnabled(host, PkgDnf) {
+	if !firewallEnabled(host, PkgDnf, webOf(WebAccessAnywhere)) {
 		t.Error("firewalld admitting ssh, http and https should be satisfied")
 	}
 
@@ -328,7 +334,7 @@ func TestFirewallEnabled(t *testing.T) {
 		failing.outputs["firewall-cmd --list-services"] = "ssh http https"
 		failing.failCmd[frag] = errInjected
 
-		if firewallEnabled(failing, PkgYum) {
+		if firewallEnabled(failing, PkgYum, webOf(WebAccessAnywhere)) {
 			t.Errorf("firewall-cmd %s failing should not count as satisfied", frag)
 		}
 	}
@@ -337,13 +343,13 @@ func TestFirewallEnabled(t *testing.T) {
 func TestEnableFirewall(t *testing.T) {
 	t.Parallel()
 
-	err := enableFirewall(newFakeHost(), PkgApt)
+	err := enableFirewall(newFakeHost(), PkgApt, webOf(WebAccessAnywhere))
 	if !errors.Is(err, errSSHDNotFound) || !strings.Contains(err.Error(), "could lock you out") {
 		t.Errorf("unknown SSH port = %v", err)
 	}
 
 	for _, manager := range []PackageManager{PkgUnknown, "pacman"} {
-		err = enableFirewall(aptHost(), manager)
+		err = enableFirewall(aptHost(), manager, webOf(WebAccessAnywhere))
 		if !errors.Is(err, errNoFirewall) {
 			t.Errorf("%q: %v, want errNoFirewall", manager, err)
 		}
@@ -351,10 +357,11 @@ func TestEnableFirewall(t *testing.T) {
 
 	host := aptHost()
 	host.bins["ufw"] = "/usr/sbin/ufw"
+	host.outputs["ufw show added"] = ufwAddedOpen
 	host.failCmd["ufw --force enable"] = errInjected
-	wantInjected(t, enableFirewall(host, PkgApt), "enable ufw")
+	wantInjected(t, enableFirewall(host, PkgApt, webOf(WebAccessAnywhere)), "enable ufw")
 
-	if len(host.commandsMatching("apt-get install -y ufw")) != 0 {
+	if len(host.commandsMatching(aptGet+" install -y ufw")) != 0 {
 		t.Error("reinstalled ufw on a host that has it")
 	}
 }
@@ -364,36 +371,36 @@ func TestEnableFirewalld(t *testing.T) {
 
 	// Install fails and firewall-cmd isn't there: nothing to enable.
 	host := dnfHost()
-	host.failCmd["install -y firewalld"] = errInjected
-	wantInjected(t, enableFirewalld(host, PkgDnf, []int{22}), "install firewalld")
+	host.failCmd["install -y "+rpmNetworkOptions+" firewalld"] = errInjected
+	wantInjected(t, enableFirewalld(host, PkgDnf, []int{22}, webOf(WebAccessAnywhere)), "install firewalld")
 
 	// Install fails but firewalld is already present: carry on.
 	host = dnfHost()
 	host.bins["firewall-cmd"] = "/usr/bin/firewall-cmd"
-	host.failCmd["install -y firewalld"] = errInjected
+	host.failCmd["install -y "+rpmNetworkOptions+" firewalld"] = errInjected
 
-	err := enableFirewalld(host, PkgDnf, []int{22})
+	err := enableFirewalld(host, PkgDnf, []int{22}, webOf(WebAccessAnywhere))
 	if err != nil {
 		t.Errorf("an existing firewalld should be used when the install fails: %v", err)
 	}
 
 	host = dnfHost()
 	host.failCmd["firewall-cmd --reload"] = errInjected
-	wantInjected(t, enableFirewalld(host, PkgYum, []int{22}), "enable firewalld")
+	wantInjected(t, enableFirewalld(host, PkgYum, []int{22}, webOf(WebAccessAnywhere)), "enable firewalld")
 }
 
 func TestFirewallScripts(t *testing.T) {
 	t.Parallel()
 
-	ufw := ufwScript([]int{22, 2222})
+	ufw := ufwScript([]int{22, 2222}, ufwWebRules(WebAccessAnywhere, cloudflareRanges()), nil)
 	for _, want := range []string{"ufw allow 22/tcp", "ufw allow 2222/tcp", "ufw allow 443/udp"} {
 		if !strings.Contains(ufw, want) {
 			t.Errorf("ufw script missing %q:\n%s", want, ufw)
 		}
 	}
 
-	firewalld := firewalldScript([]int{2222})
-	for _, want := range []string{"firewall-offline-cmd --add-port=2222/tcp", "firewall-cmd --permanent --add-port=2222/tcp"} {
+	firewalld := firewalldScript([]int{2222}, webOf(WebAccessAnywhere))
+	for _, want := range []string{`FW="firewall-offline-cmd"`, `FW="firewall-cmd --permanent"`, "$FW --add-port=2222/tcp"} {
 		if !strings.Contains(firewalld, want) {
 			t.Errorf("firewalld script missing %q:\n%s", want, firewalld)
 		}

@@ -94,3 +94,28 @@ The image optimizer and the asset dispatcher check URLs strictly:
 - Protocol-relative URLs (`//evil.com`) and non-HTTP schemes (`file://`, `gopher://`) are rejected with `400 Bad Request`.
 - Remote images are only fetched from hostnames listed in `images.remotePatterns` in `next.config.mjs`.
 - Bare `.html` keys are blocked from root asset lookups, so nobody can bypass the app by requesting a prerendered page file directly.
+
+---
+
+## 5. The VPS front door
+
+On a VPS, NextDeploy sets up what sits between the internet and your app.
+
+### SSH from the CLI
+- **Host keys are pinned.** The first connection to a server records its host key in `~/.ssh/known_hosts`. After that, a server that presents a different key is refused with `host key rejected`, and the error says how to check the new fingerprint on the server. `ship --all --allow-partial` never skips such a server, because a changed key can mean someone is in the middle. Set `NEXTDEPLOY_STRICT_HOST_KEY=1` (in CI, say) to refuse unknown hosts too instead of trusting them on first use.
+- **AEAD ciphers only.** The CLI offers AES-128-GCM first (hardware-accelerated on most CPUs, so uploads cost less CPU), then AES-256-GCM, then ChaCha20-Poly1305.
+
+### Firewall
+`nextdeploy prepare` allows SSH on the port `sshd` uses, plus 80 and 443, and blocks everything else coming in. With `app.behind_cloudflare: true`, 80 and 443 accept Cloudflare's IP ranges only; with `ingress.type: external`, only `ingress.trusted_proxies`. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare) and [What prepare hardens](/docs/operations/security-check#what-prepare-hardens).
+
+### WAF
+Every site runs the Coraza WAF with the OWASP Core Rule Set. `app.waf.mode` is `detect` by default (log, don't block), `block` (answer `403`) or `off`. See [The WAF](/docs/vps/caddy#the-waf).
+
+### fail2ban
+The `caddy` jail bans an IP after repeated 401/403 answers and the `caddy-waf` jail after 3 blocked requests (in `block` mode). Without a proxy in front they ban in the firewall. Behind Cloudflare or a load balancer the firewall only ever sees the proxy, so they ban in Caddy instead, by visitor IP.
+
+### Keys NextDeploy keeps for you
+- `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`: generated on the first ship and stored in the app's secrets on the server, so Server Action IDs stay stable. It's never written to your repository or printed.
+- `NEXTDEPLOY_DNS_API_TOKEN`: your Cloudflare DNS token for DNS-01 certificates. The daemon keeps it out of the app's environment and gives it to Caddy in a file only root and the `caddy` group can read.
+
+See [Secrets NextDeploy uses on a VPS](/docs/secrets/overview#secrets-nextdeploy-uses-on-a-vps).

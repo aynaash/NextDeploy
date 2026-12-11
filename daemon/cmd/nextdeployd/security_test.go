@@ -148,19 +148,20 @@ func TestSecurityCheckBaselineErrors(t *testing.T) {
 	})
 
 	// blocked is a baseline path that loads as "absent" but cannot be saved:
-	// SaveBaseline writes path+".tmp" first, and a directory there makes
-	// that write fail (as root too, unlike a read-only directory).
+	// its directory is a dangling symlink, so reading the file finds nothing,
+	// while creating the directory fails (as root too).
 	blocked := func(t *testing.T) string {
 		t.Helper()
 
-		path := filepath.Join(t.TempDir(), "baseline.json")
+		root := t.TempDir()
+		dir := filepath.Join(root, "state")
 
-		err := os.Mkdir(path+".tmp", 0o750)
+		err := os.Symlink(filepath.Join(root, "missing"), dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		return path
+		return filepath.Join(dir, "baseline.json")
 	}
 
 	t.Run("init cannot save", func(t *testing.T) {

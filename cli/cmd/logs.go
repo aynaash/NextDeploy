@@ -68,6 +68,7 @@ type logsFlags struct {
 	daemon      bool
 	all         bool
 	environment string
+	server      string
 }
 
 // logsAnalyzeFlags holds the flags of the `logs analyze` command.
@@ -108,6 +109,7 @@ type logsVPSOpts struct {
 	showAudit   bool
 	showDaemon  bool
 	showAll     bool
+	server      string
 }
 
 type serverlessLogOpts struct {
@@ -157,6 +159,7 @@ func newLogsCmd() *cobra.Command {
 		"Stream everything (App + Audit + Daemon, or include non-errors with --since)")
 	flagSet.StringVar(&flags.environment, "environment", "",
 		"Stream or query logs for a named environment (e.g. staging, pr-42)")
+	addServerFlag(cmd, &flags.server)
 
 	cmd.AddCommand(newLogsAnalyzeCmd(), newLogsTrafficCmd())
 	registerExplain(cmd, logsExplanation())
@@ -246,6 +249,7 @@ func runLogs(cmd *cobra.Command, flags *logsFlags) error {
 		showAudit:   flags.audit,
 		showDaemon:  flags.daemon,
 		showAll:     flags.all,
+		server:      flags.server,
 	})
 }
 
@@ -673,7 +677,7 @@ func logsAWS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 }
 
 func logsVPS(ctx context.Context, log *shared.Logger, opts *logsVPSOpts) error {
-	srv, err := server.New(server.WithConfig(), server.WithSSH())
+	srv, err := server.New(server.WithConfig(), server.WithTarget(opts.server))
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -681,7 +685,7 @@ func logsVPS(ctx context.Context, log *shared.Logger, opts *logsVPSOpts) error {
 	}
 	defer logsCloseSSH(log, srv)
 
-	deploymentServer, err := srv.GetDeploymentServer()
+	deploymentServer, err := srv.Target()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
 

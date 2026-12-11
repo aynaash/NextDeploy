@@ -122,9 +122,9 @@ Framework assets (`.next/static/*`) and static media (`public/*`) are split off 
 NextDeploy never sends production traffic to a deployment it hasn't checked:
 1. **Two-stage health check:**
    - **Stage 1, TCP:** the app process has bound its assigned port and accepts TCP connections.
-   - **Stage 2, HTTP:** `GET` requests to `/api/health` and important prerendered routes return HTTP 200.
+   - **Stage 2, HTTP:** on a VPS, `GET` requests to `/` (or `deployment.health_path`) get an answer below 500 within 5 minutes.
 2. **Cutover:**
-   - **VPS:** the `current` symlink is replaced atomically with the POSIX `rename()` syscall. Caddy reloads its config without dropping connections.
+   - **VPS:** the `current` symlink is replaced atomically with the POSIX `rename()` syscall. Caddy reloads its config without dropping connections. With `ship --all`, the release is staged on every server first, then servers switch in health-gated batches (see [Several servers](/docs/vps/several-servers)).
    - **Cloudflare:** the custom domain or route is pointed at the new Worker, which takes 3 to 5 seconds worldwide.
    - **AWS:** a new Lambda alias is published and CloudFront traffic shifts to it.
 3. **Rollback on failure:** if the health checks fail or the app throws on boot, NextDeploy stops the cutover, leaves the previous version running, captures the stack trace, and rolls back right away.

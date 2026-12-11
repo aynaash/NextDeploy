@@ -19,7 +19,7 @@ var (
 
 // defaultOptions is a full run: nothing skipped.
 func defaultOptions() Options {
-	return Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false}
+	return Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, WebAccess: WebAccessKeep, TrustedProxies: nil}
 }
 
 // fakeHost is an in-memory Host. It exists so the whole provisioning plan can

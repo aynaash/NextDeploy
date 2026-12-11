@@ -50,6 +50,10 @@ func TestClientSubcommandsSendCommand(t *testing.T) {
 			stdin: "", wantType: "stop", wantArgs: map[string]any{"appName": "web"},
 		},
 		{
+			name: "restart waits for idle in the daemon", argv: []string{"restart"},
+			stdin: "", wantType: "restartDaemon", wantArgs: map[string]any{},
+		},
+		{
 			name: "destroy", argv: []string{"destroy", "--appName=web"},
 			stdin: "", wantType: "destroy", wantArgs: map[string]any{"appName": "web"},
 		},
@@ -67,6 +71,25 @@ func TestClientSubcommandsSendCommand(t *testing.T) {
 		{
 			name: "rollback zero steps omitted", argv: []string{"rollback", "--appName=web", "--steps=0"},
 			stdin: "", wantType: "rollback", wantArgs: map[string]any{"appName": "web"},
+		},
+		{
+			name: "rollback to an exact release", argv: []string{"rollback", "--appName=web", "--toRelease=1764700000-abc1234"},
+			stdin: "", wantType: "rollback", wantArgs: map[string]any{"appName": "web", "toRelease": "1764700000-abc1234"},
+		},
+		{
+			name: "stage", argv: []string{
+				"stage", "--tarball='/opt/nextdeploy/uploads/a.tar.gz'", "--releaseId=1764700000-abc1234",
+				"--socket-path=/tmp/s.sock",
+			},
+			stdin: "", wantType: "stage",
+			wantArgs: map[string]any{"tarball": "/opt/nextdeploy/uploads/a.tar.gz", "releaseId": "1764700000-abc1234"},
+		},
+		{
+			name: "activate", argv: []string{
+				"activate", "--appName=web", "--releaseId=1764700000-abc1234", "--dopplerToken=dp",
+			},
+			stdin: "", wantType: "activate",
+			wantArgs: map[string]any{"appName": "web", "releaseId": "1764700000-abc1234", "dopplerToken": "dp"},
 		},
 		{
 			name: "secrets value", argv: []string{"secrets", "--action=set", "--appName=web", "--key=K", "--value='v'"},
@@ -120,6 +143,14 @@ func TestClientSubcommandValidation(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "ship needs tarball", argv: []string{"ship"}, wantStderr: "Error: --tarball is required\n"},
+		{
+			name: "stage needs a release id", argv: []string{"stage", "--tarball=/x"},
+			wantStderr: "Error: --tarball and --releaseId are required\n",
+		},
+		{
+			name: "activate needs an app", argv: []string{"activate", "--releaseId=1764700000-abc1234"},
+			wantStderr: "Error: --appName and --releaseId are required\n",
+		},
 		{name: "stop needs app", argv: []string{"stop"}, wantStderr: "Error: --appName is required\n"},
 		{name: "destroy needs app", argv: []string{"destroy"}, wantStderr: "Error: --appName is required\n"},
 		{name: "rollback needs app", argv: []string{"rollback"}, wantStderr: "Error: --appName is required\n"},
@@ -476,15 +507,106 @@ func TestRunPrepare(t *testing.T) {
 				return report
 			}
 
-			code := app.exec("prepare", "--skip-runtimes", "--skip-firewall")
+			code := app.exec("prepare", "--skip-runtimes", "--skip-firewall", "--behind-cloudflare")
 			if code != test.wantCode || app.out.String() != test.wantStdout || app.errs.String() != test.wantStderr {
 				t.Fatalf("code=%d stdout=%q stderr=%q", code, app.out.String(), app.errs.String())
 			}
 
-			want := prepare.Options{SkipRuntimes: true, SkipHardening: false, SkipFirewall: true}
-			if gotOpts != want {
+			want := prepare.Options{
+				SkipRuntimes: true, SkipHardening: false, SkipFirewall: true, WebAccess: prepare.WebAccessCloudflare,
+				TrustedProxies: nil,
+			}
+			if !reflect.DeepEqual(gotOpts, want) {
 				t.Fatalf("options = %#v, want %#v", gotOpts, want)
 			}
 		})
+	}
+}
+
+// TestPrepareBehindCloudflareIsTriState: no flag (an older CLI) keeps the
+// host's mode; =false is an explicit switch back to open.
+func TestPrepareBehindCloudflareIsTriState(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want prepare.WebAccess
+	}{
+		{args: nil, want: prepare.WebAccessKeep},
+		{args: []string{"--behind-cloudflare"}, want: prepare.WebAccessCloudflare},
+		{args: []string{"--behind-cloudflare=true"}, want: prepare.WebAccessCloudflare},
+		{args: []string{"--behind-cloudflare=false"}, want: prepare.WebAccessAnywhere},
+	} {
+		app := newTestCLI(t)
+		app.requireRoot = func() error { return nil }
+
+		var got prepare.WebAccess
+
+		app.prepareHost = func(opts prepare.Options, _ io.Writer) *prepare.Report {
+			got = opts.WebAccess
+
+			return new(prepare.Report)
+		}
+
+		if code := app.exec(append([]string{"prepare"}, test.args...)...); code != exitOK {
+			t.Fatalf("%v: code = %d", test.args, code)
+		}
+
+		if got != test.want {
+			t.Errorf("%v: web access = %v, want %v", test.args, got, test.want)
+		}
+	}
+}
+
+// TestPrepareTrustedProxies: --trusted-proxies (ingress.type: external) locks
+// the host to the load balancer; a bad entry or a mix with
+// --behind-cloudflare is refused before anything runs.
+func TestPrepareTrustedProxies(t *testing.T) {
+	for _, test := range []struct {
+		args        []string
+		wantCode    int
+		wantAccess  prepare.WebAccess
+		wantProxies []string
+	}{
+		{
+			args:     []string{"--trusted-proxies=10.0.0.0/16, 192.0.2.7,2001:db8::/48", "--behind-cloudflare=false"},
+			wantCode: exitOK, wantAccess: prepare.WebAccessProxies,
+			wantProxies: []string{"10.0.0.0/16", "192.0.2.7", "2001:db8::/48"},
+		},
+		{args: []string{"--trusted-proxies="}, wantCode: exitOK, wantAccess: prepare.WebAccessKeep, wantProxies: nil},
+		{
+			args:     []string{"--trusted-proxies=", "--behind-cloudflare=false"},
+			wantCode: exitOK, wantAccess: prepare.WebAccessAnywhere, wantProxies: nil,
+		},
+		{args: []string{"--trusted-proxies=10.0.0.0/16", "--behind-cloudflare"}, wantCode: exitFailure, wantAccess: 0, wantProxies: nil},
+		{args: []string{"--trusted-proxies=lb.example.com"}, wantCode: exitFailure, wantAccess: 0, wantProxies: nil},
+		{args: []string{"--trusted-proxies=0.0.0.0/0"}, wantCode: exitFailure, wantAccess: 0, wantProxies: nil},
+	} {
+		app := newTestCLI(t)
+		app.requireRoot = func() error { return nil }
+
+		var got prepare.Options
+
+		called := false
+		app.prepareHost = func(opts prepare.Options, _ io.Writer) *prepare.Report {
+			got, called = opts, true
+
+			return new(prepare.Report)
+		}
+
+		code := app.exec(append([]string{"prepare"}, test.args...)...)
+		if code != test.wantCode {
+			t.Fatalf("%v: code = %d, want %d (stderr %q)", test.args, code, test.wantCode, app.errs.String())
+		}
+
+		if test.wantCode != exitOK {
+			if called || !strings.Contains(app.errs.String(), "invalid --trusted-proxies") {
+				t.Errorf("%v: refused flags must not prepare (called=%v, stderr %q)", test.args, called, app.errs.String())
+			}
+
+			continue
+		}
+
+		if got.WebAccess != test.wantAccess || !reflect.DeepEqual(got.TrustedProxies, test.wantProxies) {
+			t.Errorf("%v: options = %+v", test.args, got)
+		}
 	}
 }

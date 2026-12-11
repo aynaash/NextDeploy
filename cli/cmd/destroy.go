@@ -31,6 +31,7 @@ type destroyOptions struct {
 	force       bool
 	yes         bool
 	environment string
+	server      string
 }
 
 // destroyGuard decides whether deletion_protection stops a destroy.
@@ -65,7 +66,7 @@ func newDestroyCmd() *cobra.Command {
 			"for serverless it deletes the Worker and its R2 bucket. This is destructive and " +
 			"can erase data — guarded by deletion_protection and an interactive confirmation.",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runDestroy(&opts, defaultRemoteCommandDeps())
+			return runDestroy(&opts, defaultRemoteCommandDeps().withServer(opts.server))
 		},
 	}
 
@@ -73,6 +74,7 @@ func newDestroyCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.yes, "yes", false, "Skip the interactive confirmation (non-interactive)")
 	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
 		"Destroy a named environment's stack (e.g. pr-42) instead of the configured one")
+	addServerFlag(cmd, &opts.server)
 	registerExplain(cmd, destroyExplanation())
 
 	return cmd
@@ -110,6 +112,15 @@ func runDestroy(opts *destroyOptions, deps remoteCommandDeps) error {
 		return exitWith(1)
 	}
 
+	// Several servers and no --server: refuse before asking the user to
+	// confirm, not after they have typed the app name.
+	err = destroyCheckServer(cfg, opts.server)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
 	if !opts.yes && !destroyConfirm(log, cfg.App.Name) {
 		log.Info("Aborted — name did not match; nothing was destroyed.")
 
@@ -141,6 +152,16 @@ func destroyTarget(log *shared.Logger, cfg *config.NextDeployConfig, appName str
 
 		return false
 	}
+}
+
+// destroyCheckServer checks --server on VPS targets; serverless targets have
+// no servers to choose from.
+func destroyCheckServer(cfg *config.NextDeployConfig, name string) error {
+	if !strings.EqualFold(cfg.ResolveTargetType(""), targetVPS) {
+		return nil
+	}
+
+	return checkServerChoice(cfg, name)
 }
 
 // destroyConfirm warns, then asks the user to type the app name. It reports
@@ -234,7 +255,7 @@ func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string
 
 	log.Info("Targeting VPS for destruction of app: %s", appName)
 
-	srv, err := deps.openSSH()
+	srv, err := deps.openSSH(deps.server)
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -242,7 +263,7 @@ func destroyVPS(log *shared.Logger, cfg *config.NextDeployConfig, appName string
 	}
 	defer destroyCloseSSH(log, srv)
 
-	deploymentServer, err := srv.GetDeploymentServer()
+	deploymentServer, err := srv.Target()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
 

@@ -83,9 +83,24 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 		return nil, err
 	}
 
+	err = ValidateWAFConfig(cfg.App.WAF)
+	if err != nil {
+		return nil, err
+	}
+
 	normalizeCloudflareShortcuts(cfg)
 
 	err = ValidateCloudflareConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	err = ValidateDeployment(cfg.Deployment)
+	if err != nil {
+		return nil, err
+	}
+
+	err = ValidateIngress(cfg)
 	if err != nil {
 		return nil, err
 	}

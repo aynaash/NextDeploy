@@ -5,6 +5,7 @@
 /nextdeployd
 /test/stress/bin/
 /test/stress/test_ed25519*
+/test/sim/out/
 *.exe
 *.test
 *.out

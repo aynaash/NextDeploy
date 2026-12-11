@@ -21,13 +21,15 @@ func installEverything(host *fakeHost, cmd string) {
 		}
 	case strings.Contains(cmd, "nextdeployd security-check --init-baseline"):
 		host.files[SecurityBaseline] = []byte("{}")
-	case strings.Contains(cmd, "apt-get install -y unattended-upgrades"):
+	case strings.Contains(cmd, " install -y unattended-upgrades"):
 		host.bins["unattended-upgrade"] = "/usr/bin/unattended-upgrade"
-	case strings.Contains(cmd, "apt-get install -y ufw"):
+	case strings.Contains(cmd, " install -y ufw"):
 		host.bins["ufw"] = "/usr/sbin/ufw"
+		host.outputs["ufw show added"] = "Added user rules (see 'ufw status' for running firewall):\n"
 	case strings.Contains(cmd, "ufw --force enable"):
 		host.outputs["ufw status"] = "Status: active\n\nTo Action From\n22/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere\n443/udp ALLOW Anywhere\n"
-	case strings.Contains(cmd, "dnf install -y dnf-automatic"):
+		host.outputs["ufw show added"] = ufwAddedOpen
+	case strings.Contains(cmd, "dnf install -y "+rpmNetworkOptions+" dnf-automatic"):
 		host.files[DnfAutomaticConf] = []byte("[commands]\nupgrade_type = security\napply_updates = yes\n")
 	case strings.Contains(cmd, "systemctl enable --now firewalld"):
 		host.outputs["firewall-cmd --list-services"] = "dhcpv6-client ssh http https"
@@ -49,14 +51,18 @@ func installEverything(host *fakeHost, cmd string) {
 		host.files["/lib/systemd/system/caddy.service"] = []byte("packaged unit")
 	case strings.Contains(cmd, "caddyserver.com/api/download"):
 		// The replacement binary is the one that reports the module.
-		host.outputs["caddy list-modules"] = "http.handlers.waf\n"
-	case strings.Contains(cmd, "apt-get install"):
+		host.outputs["caddy list-modules"] = "http.handlers.waf\ndns.providers.cloudflare\n"
+	case strings.Contains(cmd, aptGet+" install"):
 		for _, b := range []string{"curl", "tar", "unzip"} {
 			host.bins[b] = "/usr/bin/" + b
 		}
 
 		if strings.Contains(cmd, "fail2ban") {
 			host.bins["fail2ban-client"] = "/usr/bin/fail2ban-client"
+		}
+
+		if strings.Contains(cmd, "nftables") {
+			host.bins["nft"] = "/usr/sbin/nft"
 		}
 	default:
 		// No installer side effect modeled for this command.
@@ -317,6 +323,40 @@ func TestPrepareInstallsFail2banRatherThanWarningAboutIt(t *testing.T) {
 	}
 }
 
+// Debian 12 and Ubuntu 24.04 default fail2ban's banaction to nftables but
+// don't always install nft. A host that already has fail2ban without nft
+// must get nft, or every firewall ban fails ("nft: not found") and a host
+// leaving Cloudflare mode loses its bans (test/sim S6).
+func TestPrepareInstallsNftForFail2banFirewallBans(t *testing.T) {
+	host := aptHost()
+	host.onRun = installEverything
+	host.bins["fail2ban-client"] = "/usr/bin/fail2ban-client"
+
+	step := fail2banInstallStep(PkgApt)
+	if step.Done(host) {
+		t.Fatal("fail2ban without nft counted as installed: firewall bans would fail")
+	}
+
+	report := Run(host, defaultOptions(), io.Discard)
+	if report.Failed() {
+		t.Fatalf("prepare failed:\n%s", report.Summary())
+	}
+
+	if len(host.commandsMatching(aptGet+" install -y -qq fail2ban nftables")) != 1 {
+		t.Errorf("nftables not installed with fail2ban: %v", host.commandsMatching("fail2ban"))
+	}
+
+	if !step.Done(host) {
+		t.Error("fail2ban and nft present should be Done")
+	}
+
+	// dnf's fail2ban bans through firewalld: no nft needed.
+	packages, tools := fail2banPackages(PkgDnf)
+	if strings.Join(packages, " ") != "fail2ban" || strings.Join(tools, " ") != fail2banClient {
+		t.Errorf("dnf fail2ban packages = %v, tools = %v; want fail2ban alone", packages, tools)
+	}
+}
+
 func TestPrepareWarnsWhenFail2banCannotBeInstalled(t *testing.T) {
 	// An unreachable package mirror must not fail the run: the host still
 	// serves traffic without fail2ban.
@@ -339,7 +379,7 @@ func TestPrepareSkipOptions(t *testing.T) {
 	t.Run("skip runtimes", func(t *testing.T) {
 		host := aptHost()
 		host.onRun = installEverything
-		Run(host, Options{SkipRuntimes: true, SkipHardening: false, SkipFirewall: false}, io.Discard)
+		Run(host, Options{SkipRuntimes: true, SkipHardening: false, SkipFirewall: false, WebAccess: WebAccessKeep, TrustedProxies: nil}, io.Discard)
 
 		if len(host.commandsMatching("nodesource")) != 0 {
 			t.Error("SkipRuntimes still installed Node")
@@ -353,7 +393,7 @@ func TestPrepareSkipOptions(t *testing.T) {
 	t.Run("skip hardening", func(t *testing.T) {
 		host := aptHost()
 		host.onRun = installEverything
-		Run(host, Options{SkipRuntimes: false, SkipHardening: true, SkipFirewall: false}, io.Discard)
+		Run(host, Options{SkipRuntimes: false, SkipHardening: true, SkipFirewall: false, WebAccess: WebAccessKeep, TrustedProxies: nil}, io.Discard)
 
 		if _, ok := host.files["/etc/logrotate.d/caddy"]; ok {
 			t.Error("SkipHardening still wrote the logrotate policy")

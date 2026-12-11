@@ -204,7 +204,9 @@ func TestRunVersionAndHelp(t *testing.T) {
 }
 
 // TestHelpTextUnchanged pins the help output byte for byte: it used to be
-// a run of fmt.Println calls and must read exactly as before.
+// a run of fmt.Println calls and must read exactly as before, plus the fleet
+// commands (stage, activate, rollback --toRelease). The CLI probes for the
+// "activate --appName=" line before it relies on --toRelease.
 func TestHelpTextUnchanged(t *testing.T) {
 	lines := []string{
 		"NextDeploy Daemon (nextdeployd)",
@@ -213,15 +215,23 @@ func TestHelpTextUnchanged(t *testing.T) {
 		"Available commands:",
 		"  prepare                   Provision this host for NextDeploy (idempotent)",
 		"  ship --tarball=<path>     Deploy a new release",
+		"  stage --tarball=<path> --releaseId=<id>",
+		"                            Unpack a release without starting it (fleet deploy, step 1)",
+		"  activate --appName=<name> --releaseId=<id>",
+		"                            Start a staged release and switch traffic to it (step 2)",
 		"  status --appName=<name>   Check app status",
 		"  stop --appName=<name>     Stop an application",
+		"  restart                   Restart the daemon once no deploy is running",
 		"  destroy --appName=<name>  Remove an application",
 		"  remove --appName=<name>   Remove an application (alias for destroy)",
 		"  logs --appName=<name>     Stream app logs",
 		"  traffic [--since=24h]     Who is visiting: humans vs bots vs fakes, countries, Go sidecar vs Node",
 		"  geoip update              Refresh the DB-IP Lite country database",
 		"  security-check [--accept] Look for signs of compromise (new keys/users/cron, miners, tampered app files)",
+		"  caddy-ban add|remove|flush --jail=<name> [<ip>]",
+		"                            Ban an IP in Caddy by client_ip (run by fail2ban)",
 		"  rollback --appName=<name> Rollback to previous release",
+		"                            [--steps=N | --toCommit=<sha> | --toRelease=<id>]",
 		"  secrets --action=...      Manage application secrets",
 		"  version                   Show version information",
 		"  update                    Update nextdeployd to latest version",

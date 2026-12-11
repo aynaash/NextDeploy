@@ -104,25 +104,29 @@ func TestCleanup_ReportsRemoveFailure(t *testing.T) {
 	packager.tmpDir = realTmp
 }
 
-func TestPackage_CloudflareReturnsZipError(t *testing.T) {
+// Only AWS builds the zip, so only AWS fails when it can't be created.
+// Cloudflare never runs it: a zip failure there (or Lambda's size limit)
+// must not stop a Workers deploy.
+func TestPackage_ZipErrorIsAWSOnly(t *testing.T) {
 	packager, _ := newTestPackager(t, testPayload(nil, nil, nil))
 	packager.tmpDir = filepath.Join(t.TempDir(), "gone")
 
 	result, err := packager.Package(targetCloudflare)
-	if err == nil || !strings.Contains(err.Error(), "create lambda zip") {
-		t.Fatalf("err = %v, want the zip creation error", err)
+	if err != nil {
+		t.Fatalf("cloudflare Package: %v", err)
 	}
 
-	if result != nil {
-		t.Errorf("result = %+v, want nil", result)
+	if result.LambdaZipPath != "" {
+		t.Errorf("cloudflare recorded a lambda zip: %+v", result)
 	}
 
-	// AWS deploys the zip, so the same failure is fatal there too. (It used
-	// to be ignored, leaving LambdaZipPath empty and the deploy unable to
-	// open its own artifact.)
-	result, err = packager.Package("aws")
-	if err == nil || result != nil {
-		t.Fatalf("aws Package = %+v, %v; want the zip error", result, err)
+	// The standalone tarball step creates its directory, so point AWS at a
+	// fresh missing one.
+	packager.tmpDir = filepath.Join(t.TempDir(), "gone")
+
+	result, err = packager.Package(targetAWS)
+	if err == nil || !strings.Contains(err.Error(), "create lambda zip") || result != nil {
+		t.Fatalf("aws Package = %+v, %v; want the zip creation error", result, err)
 	}
 }
 

@@ -83,6 +83,15 @@ type SiteSpec struct {
 	// HSTS widens the Strict-Transport-Security default; the zero value is
 	// max-age only.
 	HSTS HSTS
+	// WAF is how Coraza treats the OWASP CRS rules; the zero value is
+	// WAFDetect.
+	WAF WAFMode
+	// DNSProvider is ssl_config.dns_provider. With a supported provider and
+	// DNSTokenFile set, the certificate uses a DNS-01 challenge (see dns.go).
+	DNSProvider string
+	// DNSTokenFile is the file holding the provider's API token, read by
+	// Caddy; empty means the HTTP challenge.
+	DNSTokenFile string
 }
 
 // HSTS holds the opt-in Strict-Transport-Security flags (app.hsts in
@@ -116,7 +125,11 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 		exportDir = "out"
 	}
 
-	commonHeaders := siteHeaders(spec.Features, spec.HSTS)
+	commonHeaders := siteHeaders(spec.Features, spec.HSTS, spec.WAF)
+	if spec.Domain != "" && !isLocalAddress(spec.Domain) {
+		commonHeaders = tlsDNSBlock(spec.DNSProvider, spec.DNSTokenFile) + commonHeaders
+	}
+
 	domainList := siteAddresses(spec.Domain)
 
 	if spec.OutputMode == "export" {
@@ -158,6 +171,15 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 // immutableCacheControl is what Next sends for content-hashed /_next/static
 // files.
 const immutableCacheControl = `header Cache-Control "public, max-age=31536000, immutable"`
+
+// crsAllowedContentTypes sets CRS's tx.allowed_request_content_type (the
+// 900220 setting crs-setup leaves commented out) to CRS 4's default list plus
+// text/plain, which Next.js Server Actions are posted with. It sits inside
+// the Caddyfile's quoted directives, hence the escaped quotes.
+const crsAllowedContentTypes = `SecAction \"id:900220,phase:1,pass,nolog,t:none,` +
+	`setvar:'tx.allowed_request_content_type=|application/x-www-form-urlencoded| ` +
+	`|multipart/form-data| |multipart/related| |text/xml| |application/xml| |application/soap+xml| ` +
+	`|application/json| |application/cloudevents+json| |application/cloudevents-batch+json| |text/plain|'\"`
 
 // staticHandler serves /_next/static. Without a proxy/middleware matcher on
 // that prefix, Caddy serves it from shared_static alone. With one, Next goes
@@ -236,25 +258,25 @@ func mainHandler(publicDir, upstream string, routing buildRouting) string {
 }
 
 // siteHeaders returns the directives every site gets: compression, security
-// headers, and the Coraza WAF.
+// headers, and the Coraza WAF (none when waf is WAFOff).
 //
 // Every header is a default (`?`): Caddy sets it only when the response has
 // none, so an app's own X-Frame-Options or CSP is never overwritten or
 // doubled. No CSP is added at all when the app defines one in next.config
 // headers() — two CSP headers are both enforced, so ours would only narrow
 // the app's.
-func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS) string {
+//
+// import nextdeploy_bans pulls in fail2ban's bans (see BanSnippet). Caddy
+// orders directives by kind, not position: its invoke runs before every
+// handle in the block.
+func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS, waf WAFMode) string {
 	csp := ""
 	if features == nil || !features.UserDefinedCSP {
 		csp = fmt.Sprintf("\n\t\t?Content-Security-Policy %q", nextcore.BuildCSP(features))
 	}
-	// Coraza's SecDebugLogLevel below is 1 (errors only), not 3. Level 3 logs
-	// every rule evaluation for every request — a dev default that fills the
-	// disk in production, and a full /var takes Caddy, the daemon and the app
-	// down together. Raise it temporarily when debugging a rule, then put it
-	// back. Prepare provisions /var/log/caddy/debug.log and rotates all *.log
-	// files in that directory.
+
 	return fmt.Sprintf(`
+	import `+BanSnippetName+`
 	encode zstd gzip
 	header {
 		?Strict-Transport-Security %q
@@ -265,18 +287,58 @@ func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS) string {
 		?Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), `+
 		`magnetometer=(), microphone=(), payment=(), usb=()"
 		?X-Permitted-Cross-Domain-Policies "none"%s
+	}%s`, hsts.value(), csp, corazaWAF(waf))
+}
+
+// corazaWAF is the site's coraza_waf block for the mode; empty for WAFOff.
+// The global `order coraza_waf first` stays either way: ordering a directive
+// no site uses is harmless.
+//
+// load_owasp_crs only makes the embedded rule files available; the three
+// Includes are what load them. Without them Coraza runs with no rules and
+// lets every attack through (checked against a real Caddy with coraza-caddy
+// v2: /?q=<script> was 200 before, 403 after).
+//
+// The SecAction between crs-setup and the rules adds text/plain to the
+// content types CRS allows (rule 920420). Next.js posts every Server Action
+// called from client code with Content-Type text/plain;charset=UTF-8;
+// without it CRS answers each one 403 in block mode (found by the
+// simulator, test/sim S3). The rest of the list is CRS 4's default.
+//
+// SecRuleEngine is DetectionOnly unless the mode is block. In DetectionOnly
+// Coraza still evaluates every rule and writes each matching request to
+// audit.log — one "Coraza: Warning." line per rule that scored, including
+// "Inbound Anomaly Score Exceeded" — but answers it normally, and never
+// writes the "Coraza: Access denied" line fail2ban's caddy-waf jail bans on.
+// So detect logs attacks and bans no one.
+//
+// SecDebugLogLevel is 1 (errors only), not 3. Level 3 logs every rule
+// evaluation for every request — a dev default that fills the disk in
+// production, and a full /var takes Caddy, the daemon and the app down
+// together. Raise it temporarily when debugging a rule, then put it back.
+// Prepare provisions /var/log/caddy/debug.log and rotates all *.log files in
+// that directory.
+func corazaWAF(waf WAFMode) string {
+	if waf == WAFOff {
+		return ""
 	}
+
+	return fmt.Sprintf(`
 	coraza_waf {
 		load_owasp_crs
 		directives "
-			SecRuleEngine On
+			Include @coraza.conf-recommended
+			Include @crs-setup.conf.example
+			`+crsAllowedContentTypes+`
+			Include @owasp_crs/*.conf
+			SecRuleEngine %s
 			SecRequestBodyAccess On
 			SecAuditLog /var/log/caddy/audit.log
 			SecAuditLogType Serial
 			SecDebugLog /var/log/caddy/debug.log
 			SecDebugLogLevel 1
 		"
-	}`, hsts.value(), csp)
+	}`, waf.ruleEngine())
 }
 
 // value is the Strict-Transport-Security header. max-age alone is safe for

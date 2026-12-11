@@ -1,0 +1,10 @@
+[caddy]
+enabled  = true
+port     = http,https
+filter   = caddy-auth
+logpath  = /var/log/caddy/access.log
+backend  = auto
+maxretry = 5
+bantime  = 3600
+action   = nextdeploy-caddy-ban[name=caddy]
+ignoreip = 127.0.0.1/8 ::1 10.0.0.0/16 2001:db8::/48

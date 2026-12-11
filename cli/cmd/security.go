@@ -20,6 +20,7 @@ type securityCheckOptions struct {
 	accept      bool
 	showPassed  bool
 	environment string
+	server      string
 }
 
 // newSecurityCmd returns a fresh `security` command with its `check` subcommand.
@@ -40,6 +41,7 @@ func newSecurityCheckCmd() *cobra.Command {
 		accept:      false,
 		showPassed:  false,
 		environment: "",
+		server:      "",
 	}
 
 	cmd := &cobra.Command{
@@ -53,7 +55,8 @@ func newSecurityCheckCmd() *cobra.Command {
   Changes since the    new SSH keys, login accounts, sudo rules, cron jobs, boot
   baseline             services and public listeners
   Open doors           password SSH, root password login, no firewall, the app port
-                       exposed, automatic security updates off, fail2ban down
+                       exposed, 80/443 open to everyone on a host behind Cloudflare,
+                       automatic security updates off, fail2ban down
 
 The baseline is recorded by prepare (or on the first check). When a change is
 yours, accept it with --accept.
@@ -61,7 +64,7 @@ yours, accept it with --accept.
 Exit codes: 0 no high/critical findings · 2 high · 3 critical (possible compromise).
 Run it from cron or CI to get alerted.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSecurityCheck(cmd, &opts, defaultRemoteCommandDeps())
+			return runSecurityCheck(cmd, &opts, defaultRemoteCommandDeps().withServer(opts.server))
 		},
 	}
 
@@ -70,6 +73,7 @@ Run it from cron or CI to get alerted.`,
 		"Accept the current state (new keys, cron jobs, services…) as expected")
 	cmd.Flags().BoolVarP(&opts.showPassed, "verbose", "v", false, "Also list passed checks")
 	cmd.Flags().StringVar(&opts.environment, "environment", "", "Check the server of a named environment")
+	addServerFlag(cmd, &opts.server)
 
 	return cmd
 }
@@ -133,7 +137,7 @@ func runSecurityCheck(cmd *cobra.Command, opts *securityCheckOptions, deps remot
 // securityRunRemote runs the remote security-check command on the deployment
 // server and returns its JSON report.
 func securityRunRemote(ctx context.Context, log *shared.Logger, remote string, deps remoteCommandDeps) (string, error) {
-	srv, err := deps.openSSH()
+	srv, err := deps.openSSH(deps.server)
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -141,7 +145,7 @@ func securityRunRemote(ctx context.Context, log *shared.Logger, remote string, d
 	}
 	defer securityCloseSSH(log, srv)
 
-	target, err := srv.GetDeploymentServer()
+	target, err := srv.Target()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
 

@@ -33,6 +33,7 @@ export const STALE_TOL = 1.0;
 export const RUNTIME_DIRS = [
   { dir: "shared/nextcompile/runtime_src", ext: ".mjs" },
   { dir: "internal/packaging/runtime", ext: ".js" },
+  { dir: "cli/internal/cachehandler", ext: ".cjs" },
 ];
 
 /**

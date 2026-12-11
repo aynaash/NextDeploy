@@ -21,15 +21,18 @@ func generate(t *testing.T, mode string) string {
 // standaloneSpec is a Node-only standalone site for domain.
 func standaloneSpec(domain string) *SiteSpec {
 	return &SiteSpec{
-		Domain:      domain,
-		OutputMode:  "standalone",
-		AppDir:      testAppDir,
-		ExportDir:   "out",
-		Features:    nil,
-		Port:        3000,
-		SidecarPort: 0,
-		DistDir:     "",
-		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
+		Domain:       domain,
+		OutputMode:   "standalone",
+		AppDir:       testAppDir,
+		ExportDir:    "out",
+		Features:     nil,
+		Port:         3000,
+		SidecarPort:  0,
+		DistDir:      "",
+		HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
+		DNSProvider:  "",
+		DNSTokenFile: "",
+		WAF:          WAFDetect,
 	}
 }
 
@@ -74,15 +77,18 @@ func TestReleaseScopedCaddyRootsStayPinnedToCandidateRelease(t *testing.T) {
 	release := releaseDir(t, plainBuild())
 
 	got := GenerateCaddyfile(&SiteSpec{
-		Domain:      "example.com",
-		OutputMode:  "standalone",
-		AppDir:      release,
-		ExportDir:   "out",
-		Features:    nil,
-		Port:        3000,
-		SidecarPort: 4000,
-		DistDir:     "",
-		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
+		Domain:       "example.com",
+		OutputMode:   "standalone",
+		AppDir:       release,
+		ExportDir:    "out",
+		Features:     nil,
+		Port:         3000,
+		SidecarPort:  4000,
+		DistDir:      "",
+		HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
+		DNSProvider:  "",
+		DNSTokenFile: "",
+		WAF:          WAFDetect,
 	})
 	if !strings.Contains(got, "root * "+release+"/public") {
 		t.Errorf("public assets are not pinned to the release:\n%s", got)
@@ -175,15 +181,18 @@ func TestHashedStaticAssetsStayImmutableAndShared(t *testing.T) {
 
 func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
 	got := GenerateCaddyfile(&SiteSpec{
-		Domain:      "example.com",
-		OutputMode:  "standalone",
-		AppDir:      testAppDir,
-		ExportDir:   "out",
-		Features:    nil,
-		Port:        3000,
-		SidecarPort: 4000,
-		DistDir:     "",
-		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
+		Domain:       "example.com",
+		OutputMode:   "standalone",
+		AppDir:       testAppDir,
+		ExportDir:    "out",
+		Features:     nil,
+		Port:         3000,
+		SidecarPort:  4000,
+		DistDir:      "",
+		HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
+		DNSProvider:  "",
+		DNSTokenFile: "",
+		WAF:          WAFDetect,
 	})
 
 	if !strings.Contains(got, "reverse_proxy 127.0.0.1:4000 127.0.0.1:3000") {
@@ -200,15 +209,18 @@ func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
 
 func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
 	got := GenerateCaddyfile(&SiteSpec{
-		Domain:      "example.com",
-		OutputMode:  "standalone",
-		AppDir:      testAppDir,
-		ExportDir:   "out",
-		Features:    nil,
-		Port:        3000,
-		SidecarPort: 0,
-		DistDir:     "",
-		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
+		Domain:       "example.com",
+		OutputMode:   "standalone",
+		AppDir:       testAppDir,
+		ExportDir:    "out",
+		Features:     nil,
+		Port:         3000,
+		SidecarPort:  0,
+		DistDir:      "",
+		HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
+		DNSProvider:  "",
+		DNSTokenFile: "",
+		WAF:          WAFDetect,
 	})
 
 	if strings.Contains(got, "lb_policy first") || !strings.Contains(got, "reverse_proxy 127.0.0.1:3000") {
@@ -219,15 +231,18 @@ func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
 func TestExportModeIsUnaffected(t *testing.T) {
 	// A static export has no Node process to offload anything from.
 	got := GenerateCaddyfile(&SiteSpec{
-		Domain:      "example.com",
-		OutputMode:  "export",
-		AppDir:      testAppDir,
-		ExportDir:   "out",
-		Features:    nil,
-		Port:        3000,
-		SidecarPort: 4000,
-		DistDir:     "",
-		HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
+		Domain:       "example.com",
+		OutputMode:   "export",
+		AppDir:       testAppDir,
+		ExportDir:    "out",
+		Features:     nil,
+		Port:         3000,
+		SidecarPort:  4000,
+		DistDir:      "",
+		HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
+		DNSProvider:  "",
+		DNSTokenFile: "",
+		WAF:          WAFDetect,
 	})
 
 	if strings.Contains(got, "reverse_proxy") {

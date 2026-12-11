@@ -75,7 +75,7 @@ Each app lives under `/opt/nextdeploy/apps/<app-name>/`:
 ├── current -> releases/1763890000-a1b2c3d/   # Atomically swapped POSIX symlink
 ├── port                                       # Persisted active loopback port
 ├── releases/
-│   ├── 1763880000-9f8e7d6/                    # Retained release n-1 (instant rollback)
+│   ├── 1763880000-9f8e7d6/                    # Previous live release, never pruned (instant rollback)
 │   └── 1763890000-a1b2c3d/                    # Current active release ({unix-ts}-{shortSha})
 │       ├── .next/standalone/server.js
 │       └── .nextdeploy/
@@ -112,9 +112,11 @@ nextdeploy logs
 # 6. Instant zero-downtime rollback to previous release (<10ms)
 nextdeploy rollback
 
-# 7. Hot-upgrade remote nextdeployd daemon to match CLI version
+# 7. Upgrade the remote nextdeployd daemon to the latest release
 nextdeploy upgrade-daemon
 ```
+
+With more than one server in `nextdeploy.yml`, each of these except `plan` takes `--server <name>`, and `ship`, `status`, `rollback`, `secrets`, `prepare` and `upgrade-daemon` also take `--all`. See [Several servers](/docs/vps/several-servers) and [Load balancer](/docs/vps/load-balancer).
 
 ---
 
