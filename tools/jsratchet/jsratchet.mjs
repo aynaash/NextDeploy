@@ -15,6 +15,7 @@
 // Rules are keyed as the ESLint rule id, or "tsc/TSxxxx".
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isMain } from "../jsenv/is-main.mjs";
 
 /** @typedef {Record<string, Record<string, number>>} Counts file -> rule -> count */
 /** @typedef {{ total: number, files: Counts }} Baseline */
@@ -197,7 +198,7 @@ export function main(argv, io) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+if (isMain(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2), {
     cwd: process.cwd(),
     stdout: (s) => process.stdout.write(s),

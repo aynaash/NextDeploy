@@ -18,6 +18,7 @@ import { spawnSync } from "node:child_process";
 import { globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildLcov, readCoverageDir } from "./v8lcov.mjs";
+import { isMain } from "../jsenv/is-main.mjs";
 
 export const UNIT_GLOBS = [
   "shared/nextcompile/runtime_src/**/*.test.mjs",
@@ -171,7 +172,7 @@ export function main(argv, io) {
   return code;
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+if (isMain(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2), {
     cwd: process.cwd(),
     env: process.env,
