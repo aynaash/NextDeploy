@@ -387,3 +387,31 @@ func TestBaselineRoundTrip(t *testing.T) {
 		t.Errorf("baseline must be root-only, got %v", info.Mode().Perm())
 	}
 }
+
+// A process name is chosen by whoever starts the process. A miner renamed
+// "node" and run from the app's home directory used to pass as the app in the
+// listener check and as a known-busy program in the CPU check.
+func TestRenamedProcessIsNotTheApp(t *testing.T) {
+	box := newBox(t)
+	base := CollectBaseline(box.sys())
+
+	box.cmds["ss -H -tulpn"] += "\n" + `tcp LISTEN 0 128 0.0.0.0:31337 0.0.0.0:* users:(("node",pid=6667,fd=3))`
+	box.process(6667, "node", "/home/web/.local/node", 0)
+	box.process(6668, "node", "/home/web/.cache/node", 95)
+
+	rep := box.check(&base)
+
+	listen := findings(rep, Medium, chkListeners) // Medium: the firewall may block it.
+	if len(listen) == 0 || !strings.Contains(strings.Join(listen[0].Detail, ","), ":31337") {
+		var buf strings.Builder
+		Format(&buf, rep, FormatOptions{Verbose: false})
+		t.Errorf("renamed listener not reported as unexpected:\n%s", buf.String())
+	}
+
+	hogs := findings(rep, Medium, chkProcesses)
+	if len(hogs) == 0 || !strings.Contains(strings.Join(hogs[0].Detail, ","), "pid 6668") {
+		var buf strings.Builder
+		Format(&buf, rep, FormatOptions{Verbose: false})
+		t.Errorf("renamed CPU hog not reported:\n%s", buf.String())
+	}
+}

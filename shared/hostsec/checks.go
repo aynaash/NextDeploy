@@ -242,13 +242,29 @@ func checkFirewall(active string) Finding {
 
 type listener struct {
 	proto, addr, proc string
-	port              int
-	public            bool
+	// exe is the listening process's binary, from /proc/<pid>/exe; "" when
+	// ss showed no pid or the link could not be read.
+	exe    string
+	port   int
+	public bool
 }
 
-func (l listener) baselineKey() string { return l.proc + "/" + l.proto }
+// baselineKey is "proc/proto" for a system binary (or an unknown one), and
+// "proc/proto@exe" for anything else, so a binary dropped in a home directory
+// under a baselined name such as node does not match that baseline entry.
+func (l *listener) baselineKey() string {
+	key := l.proc + "/" + l.proto
+	if l.exe == "" || isTrustedExe(l.exe) {
+		return key
+	}
 
-var procNameRE = regexp.MustCompile(`\(\("([^"]+)"`)
+	return key + "@" + l.exe
+}
+
+var (
+	procNameRE = regexp.MustCompile(`\(\("([^"]+)"`)
+	procPIDRE  = regexp.MustCompile(`\bpid=(\d+)`)
+)
 
 // parseListener parses one line of `ss -H -tulpn`.
 func parseListener(line string) (listener, bool) {
@@ -281,7 +297,46 @@ func parseListener(line string) (listener, bool) {
 		proc = m[1]
 	}
 
-	return listener{proto: fields[0], addr: local, proc: proc, port: port, public: isPublicBind(host)}, true
+	return listener{proto: fields[0], addr: local, proc: proc, exe: "", port: port, public: isPublicBind(host)}, true
+}
+
+// listenerPID is the first pid ss printed for the socket, or "".
+func listenerPID(line string) string {
+	if m := procPIDRE.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
+
+	return ""
+}
+
+// listenerExe resolves the binary behind an ss line's pid. It is "" when ss
+// printed no pid or the process has gone; "" is treated as unknown, not as
+// trusted, by isAppProc.
+func listenerExe(sys System, line string) string {
+	pid := listenerPID(line)
+	if pid == "" {
+		return ""
+	}
+
+	exe, err := os.Readlink(sys.path("/proc/" + pid + "/exe"))
+	if err != nil {
+		return ""
+	}
+
+	return exe
+}
+
+// trustedExeDirs are root-owned install locations. An app user (the account a
+// compromised Next.js app runs as) cannot write there, so it cannot plant a
+// binary that only borrows a trusted program's name.
+func trustedExeDirs() []string {
+	return []string{"/usr/", "/bin/", "/sbin/", "/opt/nextdeploy/bin/"}
+}
+
+// isTrustedExe reports whether exe is an installed system binary: under a
+// root-owned directory and not deleted from disk since it started.
+func isTrustedExe(exe string) bool {
+	return hasAnyPrefix(exe, trustedExeDirs()) && !strings.HasSuffix(exe, " (deleted)")
 }
 
 // listeners parses `ss -H -tulpn`.
@@ -295,6 +350,8 @@ func listeners(sys System) []listener {
 
 	for line := range strings.SplitSeq(out, "\n") {
 		if l, ok := parseListener(line); ok {
+			l.exe = listenerExe(sys, line)
+
 			found = append(found, l)
 		}
 	}
@@ -326,8 +383,14 @@ func isExpectedPublic(proc string) bool {
 	}
 }
 
-// isAppProc reports the processes that serve a NextDeploy app.
-func isAppProc(proc string) bool {
+// isAppProc reports the processes that serve a NextDeploy app: an app
+// runtime's name, running from an installed system binary. The name alone is
+// not enough: any process can call itself node.
+func isAppProc(proc, exe string) bool {
+	if !isTrustedExe(exe) {
+		return false
+	}
+
 	switch proc {
 	case procNode, procBun, "next-server", "MainThread":
 		return true
@@ -339,13 +402,14 @@ func isAppProc(proc string) bool {
 // classifyListeners splits public listeners into the app's own ports and
 // programs nobody expects (system daemons and baselined ones are dropped).
 func classifyListeners(found []listener, opts *Options) (app, unexpected []string) {
-	for _, lis := range found {
+	for i := range found {
+		lis := &found[i]
 		if !lis.public || isExpectedPublic(lis.proc) {
 			continue
 		}
 
 		desc := fmt.Sprintf("%s %s (%s)", lis.proto, lis.addr, lis.proc)
-		if isAppProc(lis.proc) {
+		if isAppProc(lis.proc, lis.exe) {
 			app = append(app, desc)
 
 			continue
@@ -429,8 +493,14 @@ func tempDirs() []string {
 	return []string{"/tmp/", "/dev/shm/", "/var/tmp/", "/run/shm/"}
 }
 
-// isKnownBusy reports programs expected to use a lot of CPU on a deploy box.
-func isKnownBusy(comm string) bool {
+// isKnownBusy reports programs expected to use a lot of CPU on a deploy box:
+// a known name running from an installed system binary, so a miner that
+// renames itself node is still reported.
+func isKnownBusy(comm, exe string) bool {
+	if !isTrustedExe(exe) {
+		return false
+	}
+
 	switch comm {
 	case procNode, procBun, procCaddy, "nextdeployd", "esbuild", "npm", "pnpm", "yarn",
 		"apt", "dpkg", "dnf", "unattended-upgr", "packagekitd":
@@ -469,7 +539,7 @@ func (ps *procScan) inspect(sys System, dir string, uptime float64) {
 		ps.deleted = append(ps.deleted, desc)
 	}
 
-	if cpu := lifetimeCPU(sys, dir, uptime); cpu > hogCPUPercent && !isKnownBusy(comm) {
+	if cpu := lifetimeCPU(sys, dir, uptime); cpu > hogCPUPercent && !isKnownBusy(comm, exe) {
 		ps.hogs = append(ps.hogs, fmt.Sprintf("%s — %.0f%% CPU on average", desc, cpu))
 	}
 }
