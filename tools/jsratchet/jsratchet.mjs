@@ -39,7 +39,10 @@ export function countEslint(json, root) {
 }
 
 /**
- * Count tsc errors per (file, code) from `--pretty false` output.
+ * Count tsc errors per (file, code) from `--pretty false` output. tsc writes
+ * nothing on a clean run, and indents the follow-on lines of a finding. Any
+ * other line means tsc did not run (a Node error when typescript-7 is
+ * missing), and is refused rather than counted as zero findings.
  * @param {string} text
  * @returns {Counts}
  */
@@ -50,6 +53,9 @@ export function countTsc(text) {
     const m = /^(\S.*?)\(\d+,\d+\): error (TS\d+):/.exec(line);
     if (m?.[1] && m[2]) add(out, m[1], `tsc/${m[2]}`);
     else if (/^error (TS\d+):/.test(line)) add(out, "<global>", `tsc/${line.slice(6, line.indexOf(":"))}`);
+    else if (line.trim() !== "" && !/^\s/.test(line)) {
+      throw new Error(`not tsc output, so tsc did not run: ${line}`);
+    }
   }
   return out;
 }
@@ -162,10 +168,17 @@ export function main(argv, io) {
   }
   const at = (/** @type {string} */ p) => path.resolve(io.cwd, p);
   const baselinePath = at(opt["baseline"] ?? "");
-  const cur = merge(
-    countEslint(readFileSync(at(opt["eslint"] ?? ""), "utf8"), io.cwd),
-    countTsc(readFileSync(at(opt["tsc"] ?? ""), "utf8")),
-  );
+  /** @type {Baseline} */
+  let cur;
+  try {
+    cur = merge(
+      countEslint(readFileSync(at(opt["eslint"] ?? ""), "utf8"), io.cwd),
+      countTsc(readFileSync(at(opt["tsc"] ?? ""), "utf8")),
+    );
+  } catch (err) {
+    io.stderr(`jsratchet: cannot read the lint results: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
   const write = (/** @type {Baseline} */ b) => {
     writeFileSync(baselinePath, `${JSON.stringify(b, null, 2)}\n`);
   };
