@@ -364,9 +364,15 @@ func TestShipDeployServerlessConfigErrors(t *testing.T) {
 		wantText string
 	}{
 		{name: "no serverless block", cfg: shipTestVPSConfig(""), canary: 0, wantText: "config block is missing"},
+		// --canary is checked with the other flags, before the build: a
+		// bad value must not cost a full `next build` first.
 		{
 			name: "canary too high", cfg: logsTestServerlessConfig(providerCloudflare), canary: 100,
 			wantText: "--canary must be between 1 and 99 (got 100)",
+		},
+		{
+			name: "canary far too high", cfg: logsTestServerlessConfig(providerCloudflare), canary: 150,
+			wantText: "--canary must be between 1 and 99 (got 150)",
 		},
 		{
 			name: "canary negative", cfg: logsTestServerlessConfig(providerCloudflare), canary: -1,
@@ -382,7 +388,13 @@ func TestShipDeployServerlessConfigErrors(t *testing.T) {
 			opts.canary = tcase.canary
 			run, _, jsonBuf := shipTestRunWith(opts)
 
-			err := run.deployServerless(context.Background(), tcase.cfg, new(nextcore.NextCorePayload))
+			var err error
+			if tcase.canary == 0 {
+				err = run.deployServerless(context.Background(), tcase.cfg, new(nextcore.NextCorePayload))
+			} else {
+				err = run.checkServerFlags(tcase.cfg)
+			}
+
 			if rootTestExitCode(err) != 1 {
 				t.Fatalf("err = %v, want exit 1", err)
 			}

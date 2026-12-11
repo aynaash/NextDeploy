@@ -269,13 +269,15 @@ func (r *shipRun) loadConfig() (*config.NextDeployConfig, error) {
 	return cfg, nil
 }
 
-// checkServerFlags checks --server / --all / --allow-partial against the
-// target, before the build: refusing after a five-minute `next build` would
+// checkServerFlags checks --canary's range and --server / --all /
+// --allow-partial against the target, before the build: refusing after a five-minute `next build` would
 // waste the operator's time.
 func (r *shipRun) checkServerFlags(cfg *config.NextDeployConfig) error {
 	isVPS := strings.EqualFold(cfg.ResolveTargetType(""), targetVPS)
 
 	switch {
+	case r.opts.canary < 0 || r.opts.canary >= 100:
+		return r.failf("config", "--canary must be between 1 and 99 (got %d)", r.opts.canary)
 	case r.opts.allowPartial && !r.opts.all:
 		return r.failf("config", "--allow-partial only applies to --all")
 	case r.opts.all && !isVPS:
@@ -350,9 +352,6 @@ func (r *shipRun) deployServerless(
 	r.rep.Provider = strings.ToLower(cfg.Serverless.Provider)
 
 	r.rep.CanaryPercent = r.opts.canary
-	if r.opts.canary < 0 || r.opts.canary >= 100 {
-		return r.failf("config", "--canary must be between 1 and 99 (got %d)", r.opts.canary)
-	}
 
 	traceTarget := targetServerless + "/" + cfg.Serverless.Provider
 
