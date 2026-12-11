@@ -160,6 +160,8 @@ func (ch *CommandHandler) renderEnvFile(appName, releaseDir string, extra map[st
 		}
 	}
 
+	dropUnitReservedKeys(appName, secrets)
+
 	removeLegacyEnvFile(releaseDir)
 
 	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
@@ -176,6 +178,30 @@ func (ch *CommandHandler) renderEnvFile(appName, releaseDir string, extra map[st
 	}
 
 	return writeRootOnlyFile(envPath, []byte(formatEnvFile(secrets)))
+}
+
+// unitReservedEnvKeys returns the variables the unit sets with Environment=
+// (systemdServiceUnitTemplate). systemd lets EnvironmentFile= override
+// Environment=, so a secret HOSTNAME=0.0.0.0 would bind Node to every
+// interface and bypass Caddy, and a secret PORT would move it off the port
+// Caddy and the sidecar route to.
+func unitReservedEnvKeys() []string {
+	return []string{"PORT", "HOSTNAME"}
+}
+
+// dropUnitReservedKeys removes unitReservedEnvKeys from secrets, logging
+// each one it drops.
+func dropUnitReservedKeys(appName string, secrets map[string]string) {
+	for _, key := range unitReservedEnvKeys() {
+		_, found := secrets[key]
+		if !found {
+			continue
+		}
+
+		delete(secrets, key)
+		log.Printf("[secrets] Ignoring %s's secret %s: the daemon sets it, and it keeps Node on loopback "+
+			"behind Caddy", appName, key)
+	}
 }
 
 // removeLegacyEnvFile unlinks <releaseDir>/.env.nextdeploy left by older
