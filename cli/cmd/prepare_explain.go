@@ -59,7 +59,8 @@ func prepareExplainLocalPhases() []phase {
 			Num:   preparePhaseBootstrap,
 			Title: "Bootstrap the agent (default path)",
 			Narrative: "Runs a POSIX-sh script over SSH that detects the target's architecture, " +
-				"resolves the latest release tag, downloads the matching nextdeployd GoReleaser archive, " +
+				"picks this CLI's own release tag (the latest release for a dev build), downloads the matching " +
+				"nextdeployd GoReleaser archive, checks it against the release's checksums.txt, " +
 				"extracts and verifies the ELF binary, then installs it to /usr/local/bin.",
 			Ref:      "cli/cmd/prepare_agent.go:38",
 			Function: "bootstrapScript + runPrepareAgent",
