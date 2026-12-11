@@ -860,7 +860,7 @@ nextdeploy secrets unset OLD_KEY`}
           {
             icon: <Shield className="w-5 h-5 text-brand-400" />,
             title: "Coraza WAF",
-            desc: "Caddy runs a web application firewall with the OWASP Core Rule Set. It blocks SQL injection, XSS and common exploit attempts before they reach your app.",
+            desc: "Caddy runs a web application firewall with the OWASP Core Rule Set. By default it detects SQL injection, XSS and common exploit attempts and logs them. Set waf.mode: block and it stops them before they reach your app.",
           },
           {
             icon: <Server className="w-5 h-5 text-info-400" />,
