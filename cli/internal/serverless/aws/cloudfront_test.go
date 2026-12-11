@@ -1275,3 +1275,28 @@ func TestInt32Len(t *testing.T) {
 		}
 	}
 }
+
+// A security headers policy that could not be created is skipped ("continuing
+// without it"): the behaviors must then omit the field, not send an empty ID.
+func TestBehaviorsOmitMissingResponseHeadersPolicy(t *testing.T) {
+	t.Parallel()
+
+	settings := newTestDistributionSettings("https://fn.lambda-url.aws/", "https://img.lambda-url.aws/")
+	settings.policies.securityHeaders = ""
+
+	if got := newDefaultCacheBehavior(settings, "fn.lambda-url.aws").ResponseHeadersPolicyId; got != nil {
+		t.Fatalf("default behavior ResponseHeadersPolicyId = %q, want nil", *got)
+	}
+
+	for _, behavior := range expectedCacheBehaviors(settings, "img.lambda-url.aws") {
+		if behavior.ResponseHeadersPolicyId != nil {
+			t.Fatalf("%s ResponseHeadersPolicyId = %q, want nil",
+				aws.ToString(behavior.PathPattern), *behavior.ResponseHeadersPolicyId)
+		}
+	}
+
+	settings.policies.securityHeaders = "security"
+	if got := newDefaultCacheBehavior(settings, "").ResponseHeadersPolicyId; aws.ToString(got) != "security" {
+		t.Fatalf("ResponseHeadersPolicyId = %v, want security", got)
+	}
+}

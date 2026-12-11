@@ -900,7 +900,7 @@ func newDefaultCacheBehavior(
 		FieldLevelEncryptionId:     aws.String(""),
 		LambdaFunctionAssociations: &cftypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
 		FunctionAssociations:       &cftypes.FunctionAssociations{Quantity: aws.Int32(0)},
-		ResponseHeadersPolicyId:    aws.String(settings.policies.securityHeaders),
+		ResponseHeadersPolicyId:    optionalString(settings.policies.securityHeaders),
 	}
 
 	if lambdaHost != "" {
@@ -996,7 +996,7 @@ func newCacheBehavior(
 		FieldLevelEncryptionId:     aws.String(""),
 		LambdaFunctionAssociations: &cftypes.LambdaFunctionAssociations{Quantity: aws.Int32(0)},
 		FunctionAssociations:       &cftypes.FunctionAssociations{Quantity: aws.Int32(0)},
-		ResponseHeadersPolicyId:    aws.String(responseHeadersPolicyID),
+		ResponseHeadersPolicyId:    optionalString(responseHeadersPolicyID),
 	}
 }
 
