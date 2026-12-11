@@ -47,7 +47,7 @@ export interface R2Bucket {
 }
 
 export interface KVNamespace {
-  get(key: string, options?: unknown): Promise<any>;
+  get(key: string, options?: unknown): Promise<unknown>;
   put(
     key: string,
     value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
@@ -70,17 +70,18 @@ export interface KVNamespace {
 }
 
 export interface CloudflareEnv {
-  // Database binding name depends on the chosen variant (D1: env.DB).
-  DB: any;
+  // Database binding name and shape depend on the chosen variant (D1: env.DB),
+  // so callers narrow it to the client they configured.
+  DB: unknown;
   ASSETS: R2Bucket;
-  AI: any;
+  AI: unknown;
   RATE_LIMIT: KVNamespace;
   AUTH_SECRET: string;
   [key: string]: unknown;
 }
 
 export function getEnv(): CloudflareEnv {
-  const env = (globalThis as any).__nextdeployEnv;
+  const env: object | undefined = globalThis.__nextdeployEnv;
   if (!env) {
     throw new Error(
       "Cloudflare env not available: getEnv() must be called inside a request " +

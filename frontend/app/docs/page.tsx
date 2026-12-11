@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { CodeBlock } from "@/components/copy-button";
 import DocPrevNext from "@/components/doc-prev-next";
 import GitHubStarButton from "@/components/github-star-button";
@@ -146,12 +147,12 @@ export default function DocsIndex() {
           </div>
         </div>
         <p className="text-xs sm:text-sm text-surface-300 m-0">
-          <a
+          <Link
             href="/docs/advanced/nextjs-16-turbopack-on-cloudflare"
             className="text-brand-400 hover:text-brand-300 font-medium underline decoration-dotted underline-offset-2"
           >
             How the Turbopack build and the Go adapter work
-          </a>
+          </Link>
         </p>
       </div>
 
@@ -407,9 +408,9 @@ export default function DocsIndex() {
         </ul>
         <p className="text-xs text-surface-400 mt-4 mb-0">
           Deploying to AWS or Cloudflare Workers? The{" "}
-          <a href="/docs/getting-started/requirements" className="text-brand-400 hover:text-brand-300">
+          <Link href="/docs/getting-started/requirements" className="text-brand-400 hover:text-brand-300">
             requirements guide
-          </a>{" "}
+          </Link>{" "}
           covers those too.
         </p>
       </div>
@@ -624,7 +625,7 @@ serverless:
       />
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
-        2. Add <code className="text-brand-400">output: 'standalone'</code>
+        2. Add <code className="text-brand-400">output: &apos;standalone&apos;</code>
       </h3>
       <CodeBlock
         code={`// next.config.mjs

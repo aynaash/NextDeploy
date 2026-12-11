@@ -77,7 +77,8 @@ export const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
 export class LabConfigError extends Error {}
 
 function rawEnv(): Record<string, unknown> {
-  return ((globalThis as any).__nextdeployEnv ?? {}) as Record<string, unknown>;
+  const env: object = globalThis.__nextdeployEnv ?? {};
+  return env as Record<string, unknown>;
 }
 
 /** Returns the binding or throws a readable error when it isn't wired up. */
