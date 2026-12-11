@@ -178,7 +178,10 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 }
 
 // applyD1MigrationFile runs one migration file and records it in the same
-// query, so a crash can never leave it applied but unrecorded.
+// request (as wrangler d1 migrations apply does), so a migration that
+// succeeds is always recorded. D1 rejects BEGIN/COMMIT, and its docs do not
+// say whether a multi-statement request that fails partway is rolled back,
+// so the error says the file may be partly applied.
 func (p *CloudflareProvider) applyD1MigrationFile(ctx context.Context, dbID, dbName, path string) error {
 	name := filepath.Base(path)
 
@@ -189,7 +192,8 @@ func (p *CloudflareProvider) applyD1MigrationFile(ctx context.Context, dbID, dbN
 
 	err = p.d1Exec(ctx, dbID, d1MigrationBatchSQL(name, string(sqlBytes)))
 	if err != nil {
-		return fmt.Errorf("apply migration %s: %w", name, err)
+		return fmt.Errorf("apply migration %s (it is not recorded, and statements before "+
+			"the failing one may already have run; check the schema before retrying): %w", name, err)
 	}
 
 	p.log.Info("D1 %s: applied migration %s", dbName, name)
