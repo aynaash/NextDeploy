@@ -739,17 +739,27 @@ const handleRevalidate = async (event, deps) => {
     }
 };
 
+// Set once the missing-secret warning has been logged in this container.
+let warnedNoOriginSecret = false;
+
 /**
  * Constant-time check of the CloudFront origin header against ND_ORIGIN_SECRET.
  * With no secret configured (a function deployed before NextDeploy added it)
- * every request passes, as it did then.
+ * every request passes, as it did then, and the first one logs a warning:
+ * the Function URL is then open to anyone who finds it.
  * @param {LambdaHttpEvent} event
  * @param {NodeJS.ProcessEnv} env
  * @returns {boolean}
  */
 const fromCloudFront = (event, env) => {
     const secret = envValue(env, ORIGIN_SECRET_ENV);
-    if (secret === undefined) return true;
+    if (secret === undefined) {
+        if (!warnedNoOriginSecret) {
+            warnedNoOriginSecret = true;
+            console.error(`[bridge] WARNING: ${ORIGIN_SECRET_ENV} is not set, so requests that bypass CloudFront are served: the Function URL (auth NONE) is open. Redeploy with nextdeploy to set it.`);
+        }
+        return true;
+    }
     const given = requestHeaders(event)[ORIGIN_SECRET_HEADER] ?? '';
     const a = nodeCrypto.createHash('sha256').update(given).digest();
     const b = nodeCrypto.createHash('sha256').update(secret).digest();
@@ -825,6 +835,7 @@ exports.__test__ = {
     requestTarget,
     toLambdaResult,
     fromCloudFront,
+    resetOriginSecretWarning: () => { warnedNoOriginSecret = false; },
     fitResponse,
     handle,
     REVALIDATE_MESSAGE_GROUP,

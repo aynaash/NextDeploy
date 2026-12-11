@@ -658,9 +658,14 @@ describe('CloudFront origin secret', () => {
         assert.equal(res.statusCode, 403);
     });
 
-    test('lets everything through when no secret is configured (older deploys)', async () => {
+    test('lets everything through when no secret is configured (older deploys), warning once', async (t) => {
+        bridge.__test__.resetOriginSecretWarning();
+        const errors = t.mock.method(console, 'error', () => undefined);
         const res = await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
         assert.equal(res.statusCode, 200);
+        await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
+        assert.equal(errors.mock.callCount(), 1);
+        assert.match(String(errors.mock.calls[0]?.arguments[0]), /ND_ORIGIN_SECRET is not set/);
     });
 
     test('strips the header before Next sees it', async () => {
