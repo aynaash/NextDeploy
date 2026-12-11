@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofrs/flock"
 )
@@ -308,14 +310,14 @@ func TestDaemonize(t *testing.T) {
 		gotLog  string
 	)
 
-	app.startDetached = func(ctx context.Context, name string, args []string, logFile *os.File) (int, error) {
+	app.startDetached = func(ctx context.Context, name string, args []string, logFile *os.File) (int, <-chan error, error) {
 		if ctx.Err() != nil {
 			t.Error("context already canceled")
 		}
 
 		gotName, gotArgs, gotLog = name, args, logFile.Name()
 
-		return 999, nil
+		return 999, nil, nil
 	}
 
 	code := app.exec("--config=/c.json")
@@ -383,8 +385,8 @@ func TestDaemonizeErrors(t *testing.T) {
 		{
 			name: "start",
 			setup: func(app *testCLI) {
-				app.startDetached = func(context.Context, string, []string, *os.File) (int, error) {
-					return 0, errTestFake
+				app.startDetached = func(context.Context, string, []string, *os.File) (int, <-chan error, error) {
+					return 0, nil, errTestFake
 				}
 			},
 			wantLog: "Error starting daemon: fake failure\n",
@@ -443,7 +445,9 @@ func TestRunDaemonCommandFlags(t *testing.T) {
 
 	// No argv at all still parses (defaults: daemonize).
 	app = newTestCLI(t)
-	app.startDetached = func(context.Context, string, []string, *os.File) (int, error) { return 1, nil }
+	app.startDetached = func(context.Context, string, []string, *os.File) (int, <-chan error, error) {
+		return 1, nil, nil
+	}
 
 	err := app.runDaemonCommand(context.Background(), nil)
 	if err != nil {
@@ -471,30 +475,131 @@ func TestStartDetached(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	pid, err := startDetached(ctx, truePath, nil, logFile)
-	if err != nil {
-		t.Fatal(err)
+	pid, exited, err := startDetached(ctx, truePath, nil, logFile)
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid = %d, err = %v", pid, err)
 	}
 
 	// Canceling the caller's context must not matter to the detached child.
 	cancel()
 
-	proc, err := os.FindProcess(pid)
+	err = <-exited
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("child exited with %v", err)
 	}
 
-	state, err := proc.Wait()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !state.Success() {
-		t.Fatalf("child exited with %v", state)
-	}
-
-	_, err = startDetached(context.Background(), filepath.Join(t.TempDir(), "missing"), nil, logFile)
+	_, _, err = startDetached(context.Background(), filepath.Join(t.TempDir(), "missing"), nil, logFile)
 	if err == nil {
 		t.Fatal("starting a missing binary succeeded")
+	}
+}
+
+// A detached child that fails at once (lock held, bad config) used to leave
+// the parent printing "Daemon started with PID ..." and exiting 0.
+func TestDaemonizeReportsAChildThatExitsAtStartup(t *testing.T) {
+	falsePath, err := exec.LookPath("false")
+	if err != nil {
+		t.Skip("no `false` binary on PATH")
+	}
+
+	app := newTestCLI(t)
+	app.executable = func() (string, error) { return falsePath, nil }
+	app.startDetached = startDetached
+	app.daemonReady = daemonAnswering
+
+	code := app.exec()
+	if code != exitFailure || strings.Contains(app.out.String(), "Daemon started") {
+		t.Fatalf("code=%d stdout=%q, want a failure", code, app.out.String())
+	}
+
+	if !strings.Contains(app.errs.String(), "exited during startup") {
+		t.Fatalf("stderr = %q", app.errs.String())
+	}
+}
+
+// A child that keeps running but has not answered by startupWait is
+// reported as started, with a note that it is not answering yet.
+func TestDaemonizeChildNotReadyYet(t *testing.T) {
+	app := newTestCLI(t)
+	app.startupWait = 10 * time.Millisecond
+	app.daemonReady = func(string, string, int) bool { return false }
+	app.startDetached = func(context.Context, string, []string, *os.File) (int, <-chan error, error) {
+		return 7, nil, nil
+	}
+
+	code := app.exec()
+	if code != exitOK {
+		t.Fatalf("code = %d stderr = %q", code, app.errs.String())
+	}
+
+	if !strings.Contains(app.out.String(), "Daemon started with PID 7\nIt is not answering on ") {
+		t.Fatalf("stdout = %q", app.out.String())
+	}
+}
+
+// A child that exits cleanly during startup is still a failure: no daemon
+// is left running.
+func TestDaemonizeChildExitsCleanly(t *testing.T) {
+	app := newTestCLI(t)
+	app.daemonReady = func(string, string, int) bool { return false }
+	app.startDetached = func(context.Context, string, []string, *os.File) (int, <-chan error, error) {
+		exited := make(chan error, 1)
+		exited <- nil
+
+		return 7, exited, nil
+	}
+
+	code := app.exec()
+	if code != exitFailure || !strings.Contains(app.errs.String(), "(PID 7) exited during startup: daemon exited\n") {
+		t.Fatalf("code=%d stderr=%q", code, app.errs.String())
+	}
+}
+
+// daemonAnswering needs both the child's PID in the PID file (so a socket
+// left by another daemon does not count) and a socket that accepts.
+func TestDaemonAnswering(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// sun_path is 104 bytes on macOS including the NUL; leave room for "/d.sock".
+	if len(dir) > 96 {
+		t.Skipf("temp dir %q is too long for a Unix socket path", dir)
+	}
+
+	pidPath, socketPath := filepath.Join(dir, "d.pid"), filepath.Join(dir, "d.sock")
+
+	if daemonAnswering(pidPath, socketPath, 42) {
+		t.Fatal("ready with no PID file")
+	}
+
+	err = os.WriteFile(pidPath, []byte("42\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if daemonAnswering(pidPath, socketPath, 42) {
+		t.Fatal("ready with no socket")
+	}
+
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() {
+		closeErr := listener.Close()
+		if closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+
+	if !daemonAnswering(pidPath, socketPath, 42) {
+		t.Fatal("not ready with the PID file and a listening socket")
+	}
+
+	if daemonAnswering(pidPath, socketPath, 43) {
+		t.Fatal("another daemon's socket counted as this child's")
 	}
 }

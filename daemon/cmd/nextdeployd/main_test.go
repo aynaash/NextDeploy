@@ -134,10 +134,12 @@ func newTestCLI(t *testing.T) *testCLI {
 	wired.openGeo = func(string) (*traffic.MMDBLookup, error) { return nil, errTestFake }
 	wired.updateGeoDB = nil
 	wired.executable = func() (string, error) { return "/usr/bin/nextdeployd", nil }
-	wired.startDetached = func(context.Context, string, []string, *os.File) (int, error) {
+	wired.daemonReady = func(string, string, int) bool { return true }
+	wired.startupWait = time.Second
+	wired.startDetached = func(context.Context, string, []string, *os.File) (int, <-chan error, error) {
 		t.Fatal("startDetached called unexpectedly")
 
-		return 0, nil
+		return 0, nil, nil
 	}
 	wired.startMetrics = func(string) {}
 	wired.startDaemon = func(string, string) error {
@@ -170,7 +172,7 @@ func TestNewCLIWiresRealProcess(t *testing.T) {
 		"loadConfig": wired.loadConfig == nil, "sendCommand": wired.sendCommand == nil, "selfUpdate": wired.selfUpdate == nil,
 		"requireRoot": wired.requireRoot == nil, "prepareHost": wired.prepareHost == nil, "localSystem": wired.localSystem == nil,
 		"openGeo": wired.openGeo == nil, "updateGeoDB": wired.updateGeoDB == nil, "executable": wired.executable == nil,
-		"startDetached": wired.startDetached == nil, "startMetrics": wired.startMetrics == nil, "startDaemon": wired.startDaemon == nil,
+		"startDetached": wired.startDetached == nil, "daemonReady": wired.daemonReady == nil, "startMetrics": wired.startMetrics == nil, "startDaemon": wired.startDaemon == nil,
 	}
 	for name, isNil := range funcs {
 		if isNil {

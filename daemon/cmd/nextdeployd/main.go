@@ -67,6 +67,7 @@ var (
 	errStageArgsRequired    = errors.New("--tarball and --releaseId are required")
 	errActivateArgsRequired = errors.New("--appName and --releaseId are required")
 	errAlreadyRunning       = errors.New("another instance of nextdeployd is already running")
+	errDaemonExited         = errors.New("daemon exited")
 	errUnknownCommand       = errors.New("unknown command")
 	errInvalidSteps         = errors.New("--steps must be a non-negative integer")
 	errDaemonRejected       = errors.New("daemon rejected the command")
@@ -118,9 +119,14 @@ type cli struct {
 	// updateGeoDB is traffic.UpdateGeoDB (nil client = the library's default).
 	updateGeoDB   func(ctx context.Context, client *http.Client, path string, now time.Time) (string, error)
 	executable    func() (string, error)
-	startDetached func(ctx context.Context, name string, args []string, logFile *os.File) (int, error)
-	startMetrics  func(addr string)
-	startDaemon   func(configPath, socketPath string) error
+	startDetached func(ctx context.Context, name string, args []string, logFile *os.File) (int, <-chan error, error)
+	// daemonReady reports whether the daemon with pid holds the lock (its
+	// PID is in pidPath) and answers on socketPath.
+	daemonReady func(pidPath, socketPath string, pid int) bool
+	// startupWait is how long daemonize waits for the child to be ready.
+	startupWait  time.Duration
+	startMetrics func(addr string)
+	startDaemon  func(configPath, socketPath string) error
 	// caddyBans is the fail2ban ban store caddy-ban edits.
 	caddyBans func() *caddyban.Store
 }
@@ -159,6 +165,8 @@ func newCLI() *cli {
 		updateGeoDB:        traffic.UpdateGeoDB,
 		executable:         os.Executable,
 		startDetached:      startDetached,
+		daemonReady:        daemonAnswering,
+		startupWait:        daemonStartupWait,
 		startMetrics:       daemon.StartMetricsServer,
 		startDaemon:        startNextDeployDaemon,
 		caddyBans:          realCaddyBans,

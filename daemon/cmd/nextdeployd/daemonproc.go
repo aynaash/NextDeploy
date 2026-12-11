@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +38,11 @@ const (
 	daemonLockWait = 5 * time.Second
 	// lockRetryDelay is the pause between lock attempts.
 	lockRetryDelay = 50 * time.Millisecond
+	// daemonStartupWait is how long daemonize waits for the detached child
+	// to answer on its socket. It covers the child's own lock wait.
+	daemonStartupWait = daemonLockWait + 5*time.Second
+	// startupPollDelay is the pause between readiness checks.
+	startupPollDelay = 50 * time.Millisecond
 )
 
 // runDaemonCommand is `nextdeployd [--config ...] [--socket-path ...]
@@ -127,15 +134,79 @@ func (c *cli) daemonize(ctx context.Context, args []string) (err error) {
 		}
 	}()
 
-	pid, err := c.startDetached(ctx, execPath, daemonArgs(args), logFile)
+	pid, exited, err := c.startDetached(ctx, execPath, daemonArgs(args), logFile)
 	if err != nil {
 		return c.fatal(err, "Error starting daemon: %v", err)
 	}
 
+	// A child that cannot take the lock or load its config exits at once;
+	// wait for it to answer before saying it started.
+	ready, err := c.awaitStartup(pid, exited)
+	if err != nil {
+		return c.fatal(err, "Error: the daemon (PID %d) exited during startup: %v\nSee %s", pid, err, logFilePath)
+	}
+
 	c.stdout.printf("Daemon started with PID %d\n", pid)
+
+	if !ready {
+		c.stdout.printf("It is not answering on %s yet; check the log if commands fail.\n", c.socketPath())
+	}
+
 	c.stdout.printf("Logs are being written to %s\n", logFilePath)
 
 	return nil
+}
+
+// awaitStartup waits for the child with pid to be ready (true), to exit
+// (an error), or for startupWait to pass while it still runs (false).
+func (c *cli) awaitStartup(pid int, exited <-chan error) (bool, error) {
+	pidPath := strings.TrimSuffix(c.lockPath(), ".lock") + ".pid"
+	socketPath := c.socketPath()
+
+	deadline := time.NewTimer(c.startupWait)
+	defer deadline.Stop()
+
+	poll := time.NewTicker(startupPollDelay)
+	defer poll.Stop()
+
+	for {
+		if c.daemonReady(pidPath, socketPath, pid) {
+			return true, nil
+		}
+
+		select {
+		case waitErr := <-exited:
+			if waitErr == nil {
+				return false, errDaemonExited
+			}
+
+			return false, fmt.Errorf("%w: %w", errDaemonExited, waitErr)
+		case <-deadline.C:
+			return false, nil
+		case <-poll.C:
+		}
+	}
+}
+
+// daemonAnswering reports whether pidPath names pid (the child took the
+// single-instance lock, so another daemon's socket is not mistaken for it)
+// and socketPath accepts a connection.
+func daemonAnswering(pidPath, socketPath string, pid int) bool {
+	data, err := os.ReadFile(filepath.Clean(pidPath))
+	if err != nil || strings.TrimSpace(string(data)) != strconv.Itoa(pid) {
+		return false
+	}
+
+	dialer := net.Dialer{Timeout: startupPollDelay}
+
+	conn, err := dialer.DialContext(context.Background(), "unix", socketPath)
+	if err != nil {
+		return false
+	}
+
+	// The connection only probes the socket. A close that fails is treated
+	// as not ready yet; the next poll tries again.
+	return conn.Close() == nil
 }
 
 // daemonArgs is the child's argv: --foreground=true first, then every
@@ -153,8 +224,11 @@ func daemonArgs(args []string) []string {
 }
 
 // startDetached starts name in its own session with output to logFile and
-// returns its PID without waiting for it.
-func startDetached(ctx context.Context, name string, args []string, logFile *os.File) (int, error) {
+// returns its PID without waiting for it. The channel receives the child's
+// exit (and reaps it) if it stops while this process runs.
+func startDetached(
+	ctx context.Context, name string, args []string, logFile *os.File,
+) (pid int, exited <-chan error, err error) {
 	// The daemon must outlive this process: never let ctx cancellation kill it.
 	// #nosec G204 G702 -- name is this binary's own path and args its own argv.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...)
@@ -162,12 +236,18 @@ func startDetached(ctx context.Context, name string, args []string, logFile *os.
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 
-	err := cmd.Start()
+	err = cmd.Start()
 	if err != nil {
-		return 0, fmt.Errorf("start %s: %w", name, err)
+		return 0, nil, fmt.Errorf("start %s: %w", name, err)
 	}
 
-	return cmd.Process.Pid, nil
+	done := make(chan error, 1)
+
+	go func() {
+		done <- cmd.Wait()
+	}()
+
+	return cmd.Process.Pid, done, nil
 }
 
 // runDaemon holds the single-instance lock for as long as the daemon runs.
