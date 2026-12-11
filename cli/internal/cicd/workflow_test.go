@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -459,6 +460,43 @@ func TestVPSShipCommandPicksEveryServerInAFleet(t *testing.T) {
 		wantAll := !strings.Contains(name, "aws") && !strings.Contains(name, "alone")
 		if strings.Contains(yml, "ship --verify --all") != wantAll {
 			t.Errorf("%s: ship --all present = %v, want %v", name, !wantAll, wantAll)
+		}
+	}
+}
+
+// TestGeneratedWorkflowsPinActionsToCommits: the jobs hold deploy
+// credentials, and a tag can be moved to other code. Every action is pinned
+// to a full commit SHA (the comment keeps the tag readable for Dependabot).
+func TestGeneratedWorkflowsPinActionsToCommits(t *testing.T) {
+	usesLine := regexp.MustCompile(`uses:\s*(\S+)`)
+	pinned := regexp.MustCompile(`^[\w.-]+/[\w.-]+@[0-9a-f]{40}$`)
+
+	workflows := map[string]string{
+		"preview": RenderPreviewWorkflow(),
+		"cleanup": RenderPreviewCleanupWorkflow(),
+	}
+
+	entries, err := os.ReadDir("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "github-") {
+			data, readErr := os.ReadFile(filepath.Join("testdata", entry.Name()))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+
+			workflows[entry.Name()] = string(data)
+		}
+	}
+
+	for name, yml := range workflows {
+		for _, match := range usesLine.FindAllStringSubmatch(yml, -1) {
+			if !pinned.MatchString(match[1]) {
+				t.Errorf("%s: %q is not pinned to a commit SHA", name, match[1])
+			}
 		}
 	}
 }
