@@ -238,6 +238,12 @@ linters:
 
   exclusions:
     generated: strict
+    # node_modules is third-party code, not ours: npm packages such as
+    # flatted (pulled in by ESLint) ship .go files, and after `npm install`
+    # `golangci-lint run ./...` would report hundreds of findings in them.
+    # This narrows what counts as our code; it relaxes no rule.
+    paths:
+      - (^|/)node_modules/
     # No presets: they hide real findings (e.g. unchecked Close errors).
     rules:
       # Table-driven tests are long and repetitive by design. Correctness
@@ -263,6 +269,9 @@ formatters:
   enable:
     - gofumpt
     - goimports
+  exclusions:
+    paths:
+      - (^|/)node_modules/
   settings:
     gofumpt:
       extra:
