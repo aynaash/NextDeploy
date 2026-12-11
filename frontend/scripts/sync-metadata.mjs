@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as yaml from "js-yaml";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(__dirname, "..");
@@ -62,7 +63,7 @@ function parseNextDeployYml(ymlText) {
     domain: "nextdeploy.org",
     provider: "cloudflare",
     compatibility_date: "2025-04-01",
-    bindings: ["ASSETS (R2)", "AI", "RATE_LIMIT (KV)"],
+    bindings: [],
     protection: {
       enabled: true,
       public_paths: [],
@@ -92,6 +93,8 @@ function parseNextDeployYml(ymlText) {
   const compatMatch = ymlText.match(/compatibility_date:\s*["']?([^"'\s#]+)["']?/);
   if (compatMatch) result.compatibility_date = compatMatch[1];
 
+  result.bindings = parseBindings(ymlText);
+
   const rpmMatch = ymlText.match(/requests_per_minute:\s*(\d+)/);
   if (rpmMatch) result.protection.requests_per_minute = Number(rpmMatch[1]);
 
@@ -111,6 +114,32 @@ function parseNextDeployYml(ymlText) {
   }
 
   return result;
+}
+
+// parseBindings lists serverless.cloudflare.bindings as "NAME (KIND)", e.g.
+// "DB (D1)". A binding named after its kind (AI) is listed bare. Queue
+// consumers are not bindings, so only producers are listed.
+function parseBindings(ymlText) {
+  let doc;
+  try {
+    doc = yaml.load(ymlText);
+  } catch {
+    return [];
+  }
+  const bindings = doc?.serverless?.cloudflare?.bindings;
+  if (!bindings || typeof bindings !== "object") return [];
+
+  const names = [];
+  for (const [kind, value] of Object.entries(bindings)) {
+    const items = kind === "queues" ? value?.producers : value;
+    if (!Array.isArray(items)) continue;
+    const label = kind === "queues" ? "QUEUE" : kind.toUpperCase();
+    for (const item of items) {
+      if (typeof item?.name !== "string") continue;
+      names.push(item.name === label ? item.name : `${item.name} (${label})`);
+    }
+  }
+  return names;
 }
 
 function uniqueSorted(arr) {
