@@ -150,8 +150,7 @@ get_latest_release() {
 # Get checksums
 get_checksums() {
     local version="$1"
-    local clean_version="${version#v}"
-    local checksums_url="https://github.com/$REPO/releases/download/$version/nextdeploy_${clean_version}_checksums.txt"
+    local checksums_url="https://github.com/$REPO/releases/download/$version/checksums.txt"
     local checksums_file="$DOWNLOAD_DIR/checksums.txt"
 
     if download_file "$checksums_url" "$checksums_file" 2>/dev/null; then
@@ -206,8 +205,9 @@ main() {
     # Create download directory
     mkdir -p "$DOWNLOAD_DIR"
 
-    # Download archive (GoReleaser format: nextdeployd_VERSION_Linux_ARCH.tar.gz)
-    ARCHIVE_NAME="nextdeployd_${CLEAN_VERSION}_Linux_${ARCH}.tar.gz"
+    # Download archive (GoReleaser format: nextdeployd_VERSION_linux_ARCH.tar.gz;
+    # lowercase, from name_template "{{ .Os }}" in .goreleaser.yml)
+    ARCHIVE_NAME="nextdeployd_${CLEAN_VERSION}_linux_${ARCH}.tar.gz"
     DOWNLOAD_URL="https://github.com/$REPO/releases/download/$VERSION/$ARCHIVE_NAME"
     ARCHIVE_PATH="$DOWNLOAD_DIR/$ARCHIVE_NAME"
 
@@ -228,23 +228,24 @@ main() {
 
     # Verify checksums
     echo -e "${BLUE}🔒 Verifying checksum...${NC}"
-    if CHECKSUMS=$(get_checksums "$VERSION"); then
-        EXPECTED=$(echo "$CHECKSUMS" | grep "$ARCHIVE_NAME" | awk '{print $1}')
-        if [[ -n "$EXPECTED" ]]; then
-            ACTUAL=$(sha256sum "$ARCHIVE_PATH" | awk '{print $1}')
-            if [[ "$ACTUAL" != "$EXPECTED" ]]; then
-                echo -e "${RED}Error: Checksum verification failed${NC}" >&2
-                echo "Expected: $EXPECTED" >&2
-                echo "Actual:   $ACTUAL" >&2
-                exit 1
-            fi
-            echo -e "${GREEN}✓ Checksum verified${NC}"
-        else
-            echo -e "${YELLOW}⚠️  No checksum found for $ARCHIVE_NAME${NC}"
-        fi
-    else
-        echo -e "${YELLOW}⚠️  Could not download checksums, skipping verification${NC}"
+    # Fail closed: an archive we cannot verify is never installed as root.
+    if ! CHECKSUMS=$(get_checksums "$VERSION"); then
+        echo -e "${RED}Error: could not download checksums.txt for $VERSION${NC}" >&2
+        exit 1
     fi
+    EXPECTED=$(echo "$CHECKSUMS" | awk -v f="$ARCHIVE_NAME" '$2 == f { print $1; exit }')
+    if [[ -z "$EXPECTED" ]]; then
+        echo -e "${RED}Error: no checksum for $ARCHIVE_NAME in checksums.txt${NC}" >&2
+        exit 1
+    fi
+    ACTUAL=$(sha256sum "$ARCHIVE_PATH" | awk '{print $1}')
+    if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+        echo -e "${RED}Error: Checksum verification failed${NC}" >&2
+        echo "Expected: $EXPECTED" >&2
+        echo "Actual:   $ACTUAL" >&2
+        exit 1
+    fi
+    echo -e "${GREEN}✓ Checksum verified${NC}"
 
     # Extract binary from archive
     echo -e "${BLUE}📦 Extracting binary...${NC}"

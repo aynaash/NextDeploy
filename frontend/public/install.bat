@@ -23,8 +23,9 @@ echo Latest Version: %LATEST_TAG%
 :: Strip leading 'v' from tag for archive naming (e.g. v0.6.2 -> 0.6.2)
 set "CLEAN_VERSION=%LATEST_TAG:~1%"
 
-:: GoReleaser archive name: nextdeploy_VERSION_Windows_amd64.zip
-set "ARCHIVE_NAME=nextdeploy_%CLEAN_VERSION%_Windows_amd64.zip"
+:: GoReleaser archive name: nextdeploy_VERSION_windows_amd64.zip (lowercase,
+:: from name_template "{{ .Os }}" in .goreleaser.yml)
+set "ARCHIVE_NAME=nextdeploy_%CLEAN_VERSION%_windows_amd64.zip"
 set "ARCHIVE_URL=https://github.com/%REPO%/releases/download/%LATEST_TAG%/%ARCHIVE_NAME%"
 set "TMP_ZIP=%TEMP%\%ARCHIVE_NAME%"
 
@@ -33,6 +34,15 @@ powershell -Command "Invoke-WebRequest -Uri '%ARCHIVE_URL%' -OutFile '%TMP_ZIP%'
 
 if not exist "%TMP_ZIP%" (
     echo Error: Download failed. Could not download %ARCHIVE_NAME%.
+    exit /b 1
+)
+
+:: Verify the archive against the release's checksums.txt before extracting.
+set "CHECKSUMS_URL=https://github.com/%REPO%/releases/download/%LATEST_TAG%/checksums.txt"
+echo Verifying checksum...
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $f = Join-Path $env:TEMP 'nextdeploy_checksums.txt'; Invoke-WebRequest -UseBasicParsing -Uri '%CHECKSUMS_URL%' -OutFile $f; $line = Get-Content $f | Where-Object { ($_ -split '\s+')[1] -eq '%ARCHIVE_NAME%' } | Select-Object -First 1; Remove-Item $f; if (-not $line) { Write-Host 'Error: %ARCHIVE_NAME% not found in checksums.txt'; exit 1 }; $want = ($line -split '\s+')[0].ToLower(); $got = (Get-FileHash -Algorithm SHA256 -Path '%TMP_ZIP%').Hash.ToLower(); if ($want -ne $got) { Write-Host ('Error: checksum mismatch. Expected ' + $want + ', got ' + $got); exit 1 }"
+if errorlevel 1 (
+    del "%TMP_ZIP%"
     exit /b 1
 )
 
