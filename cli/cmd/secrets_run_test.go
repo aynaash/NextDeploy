@@ -279,7 +279,9 @@ func TestRunSecretsLoad(t *testing.T) {
 
 	session := newFakeSSHSession()
 
-	captureCmdStreams(t, func() { err = runSecretsLoad("prod.env", "", sshDeps(t, session)) })
+	captureCmdStreams(t, func() {
+		err = runSecretsLoad("prod.env", "", secretsWriteOptions{replaceActionsKey: false}, sshDeps(t, session))
+	})
 	wantExitCode(t, err, 0)
 
 	if !slices.Equal(session.stdins, []string{"1", "2"}) {
@@ -288,14 +290,18 @@ func TestRunSecretsLoad(t *testing.T) {
 
 	var stderr string
 
-	_, stderr = captureCmdStreams(t, func() { err = runSecretsLoad("empty.env", "", failingRemoteDeps(t)) })
+	_, stderr = captureCmdStreams(t, func() {
+		err = runSecretsLoad("empty.env", "", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t))
+	})
 	wantExitCode(t, err, 0)
 
 	if !strings.Contains(stderr, "No valid secrets found in empty.env") {
 		t.Errorf("stderr = %q", stderr)
 	}
 
-	captureCmdStreams(t, func() { err = runSecretsLoad("missing.env", "", failingRemoteDeps(t)) })
+	captureCmdStreams(t, func() {
+		err = runSecretsLoad("missing.env", "", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t))
+	})
 	wantExitCode(t, err, 1)
 }
 
@@ -308,7 +314,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", sshDeps(t, session)) })
+		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, sshDeps(t, session)) })
 		wantExitCode(t, err, 0)
 
 		if !slices.Equal(session.stdins, []string{"1"}) || !strings.Contains(stderr, "Secret A synced to VPS") {
@@ -324,7 +330,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", sshDeps(t, session)) })
+		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, sshDeps(t, session)) })
 		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, "Failed to set secret A") {
@@ -340,7 +346,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		captureCmdStreams(t, func() { err = runSecretsSync("", deps) })
+		captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, deps) })
 		wantExitCode(t, err, 1)
 	})
 
@@ -352,7 +358,9 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		captureCmdStreams(t, func() { err = runSecretsSync("", providerDeps(t, provider)) })
+		captureCmdStreams(t, func() {
+			err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, providerDeps(t, provider))
+		})
 		wantExitCode(t, err, 0)
 
 		slices.Sort(provider.setCalls)
@@ -370,7 +378,9 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", providerDeps(t, provider)) })
+		_, stderr := captureCmdStreams(t, func() {
+			err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, providerDeps(t, provider))
+		})
 		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, "Failed to set secret A") {
@@ -386,7 +396,9 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		captureCmdStreams(t, func() { err = runSecretsSync("", providerDeps(t, provider)) })
+		captureCmdStreams(t, func() {
+			err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, providerDeps(t, provider))
+		})
 		wantExitCode(t, err, 1)
 	})
 
@@ -395,7 +407,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", failingRemoteDeps(t)) })
+		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t)) })
 		wantExitCode(t, err, 0)
 
 		if !strings.Contains(stderr, "No secrets found to sync") {
@@ -408,7 +420,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", failingRemoteDeps(t)) })
+		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t)) })
 		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, "(got: k8s)") {
@@ -421,7 +433,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		captureCmdStreams(t, func() { err = runSecretsSync("", failingRemoteDeps(t)) })
+		captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t)) })
 		wantExitCode(t, err, 1)
 	})
 
@@ -430,7 +442,7 @@ func TestRunSecretsSync(t *testing.T) {
 
 		var err error
 
-		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", failingRemoteDeps(t)) })
+		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t)) })
 		wantExitCode(t, err, 1)
 
 		if !strings.Contains(stderr, "Failed to load local secrets") {

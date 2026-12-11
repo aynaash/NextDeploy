@@ -92,9 +92,10 @@ func runFleetSecretAction(
 	return nil
 }
 
-// secretsSyncFleet is `secrets sync --all`.
+// secretsSyncFleet is `secrets sync --all` and `secrets load --all`.
 func secretsSyncFleet(
-	cfg *config.NextDeployConfig, local map[string]string, log *shared.Logger, deps remoteCommandDeps,
+	cfg *config.NextDeployConfig, local map[string]string, opts secretsWriteOptions, log *shared.Logger,
+	deps remoteCommandDeps,
 ) error {
 	stores, allOK := secretsFleetStores(cfg, log, deps)
 	defer closeSecretsStores(stores, log)
@@ -106,7 +107,7 @@ func secretsSyncFleet(
 	for _, store := range stores {
 		log.Info("Syncing %d secret(s) to %s...", len(local), store.host)
 
-		failed := store.sync(ctx, local, log)
+		failed := store.sync(ctx, local, opts, log)
 		if failed > 0 {
 			log.Error("%s: %d of %d secret(s) failed", store.host, failed, len(local))
 

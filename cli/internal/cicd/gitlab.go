@@ -24,8 +24,16 @@ const GitLabWorkflowPath = ".gitlab-ci.yml"
 func RenderGitLabCIWorkflow(knownTarget ...string) string {
 	targetType := ""
 	if len(knownTarget) > 0 {
-		targetType = strings.TrimSpace(knownTarget[0])
+		targetType = knownTarget[0]
 	}
+
+	return RenderGitLabCIWorkflowForServers(targetType, 1)
+}
+
+// RenderGitLabCIWorkflowForServers is RenderGitLabCIWorkflow for a project
+// whose nextdeploy.yml lists servers VPS servers; see VPSShipCommand.
+func RenderGitLabCIWorkflowForServers(knownTarget string, servers int) string {
+	targetType := strings.TrimSpace(knownTarget)
 
 	var out strings.Builder
 
@@ -40,9 +48,9 @@ func RenderGitLabCIWorkflow(knownTarget ...string) string {
 	fmt.Fprintf(&out, gitlabPipeline, CLIVersion, targetType)
 
 	if single {
-		out.WriteString(gitlabSingleTargetScript(targetType))
+		out.WriteString(gitlabSingleTargetScript(targetType, servers))
 	} else {
-		out.WriteString(gitlabMultiTargetScript())
+		out.WriteString(gitlabMultiTargetScript(servers))
 	}
 
 	return out.String()
@@ -176,18 +184,18 @@ const gitlabDopplerScript = `
 
 // gitlabSingleTargetScript deploys straight to target, with no runtime
 // detection and only that target's commands.
-func gitlabSingleTargetScript(target string) string {
+func gitlabSingleTargetScript(target string, servers int) string {
 	return gitlabScriptOpen +
 		gitlabScriptIndent + "export NEXTDEPLOY_DEPLOYMENT_TYPE=" + target + "\n" +
 		gitlabScriptIndent + `echo "Deploying target type: ` + target + `"` + "\n" +
 		gitlabDopplerScript +
 		"\n" +
-		indentLines(gitlabDeployCommands(target), gitlabScriptIndent)
+		indentLines(gitlabDeployCommands(target, servers), gitlabScriptIndent)
 }
 
 // gitlabMultiTargetScript resolves the deployment type at runtime and runs
 // the matching target's commands.
-func gitlabMultiTargetScript() string {
+func gitlabMultiTargetScript(servers int) string {
 	var out strings.Builder
 
 	out.WriteString(gitlabScriptOpen)
@@ -201,7 +209,7 @@ func gitlabMultiTargetScript() string {
 
 	for _, target := range []string{TargetCloudflare, TargetAWS, TargetVPS} {
 		out.WriteString(gitlabScriptIndent + shellIndentStep + target + ")\n")
-		out.WriteString(indentLines(gitlabDeployCommands(target), gitlabCaseIndent))
+		out.WriteString(indentLines(gitlabDeployCommands(target, servers), gitlabCaseIndent))
 		out.WriteString(gitlabCaseIndent + ";;\n")
 	}
 
@@ -211,15 +219,15 @@ func gitlabMultiTargetScript() string {
 }
 
 // gitlabDeployCommands returns target's deploy commands, unindented. An
-// unknown target has none.
-func gitlabDeployCommands(target string) string {
+// unknown target has none. servers is how many VPS servers the project lists.
+func gitlabDeployCommands(target string, servers int) string {
 	switch target {
 	case TargetCloudflare:
 		return gitlabCloudflareCommands
 	case TargetAWS:
 		return gitlabAWSCommands
 	case TargetVPS:
-		return gitlabVPSCommands
+		return gitlabVPSSetup + VPSShipCommand(servers) + "\n"
 	}
 
 	return ""
@@ -234,8 +242,8 @@ $RUN_PREFIX nextdeploy ship --no-provision --verify
 const gitlabAWSCommands = `$RUN_PREFIX nextdeploy ship --verify
 `
 
-// gitlabVPSCommands installs the SSH key and known hosts, then ships over SSH.
-const gitlabVPSCommands = `mkdir -p ~/.ssh
+// gitlabVPSSetup installs the SSH key and known hosts; VPSShipCommand follows.
+const gitlabVPSSetup = `mkdir -p ~/.ssh
 chmod 700 ~/.ssh
 if [ -n "${DOPPLER_TOKEN:-}" ]; then
   VPS_HOST=$(doppler secrets get VPS_HOST --plain 2>/dev/null || echo "${VPS_HOST:-}")
@@ -258,5 +266,4 @@ if [ -n "$HOSTS" ]; then
   echo "$HOSTS" >> ~/.ssh/known_hosts
   chmod 600 ~/.ssh/known_hosts
 fi
-$RUN_PREFIX nextdeploy ship --verify
 `

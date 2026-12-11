@@ -90,4 +90,10 @@ flowchart TD
 
 ## How many releases are kept
 
-To keep disk usage bounded, `nextdeployd` keeps the 5 most recent releases in `/opt/nextdeploy/apps/<app>/releases/` as a ring buffer. Older release directories are removed during cutover. Chunks in `shared_static` stay, so nobody gets a missing-chunk 404.
+To keep disk usage bounded, `nextdeployd` keeps the last 5 releases that were live in `/opt/nextdeploy/apps/<app>/releases/`, and never deletes the live release or the one before it. Older release directories are removed during cutover. Files in `shared_static` stay as long as any kept release uses them, so a tab opened on any of those releases never gets a missing-chunk 404. A file only a deleted release used is removed with it.
+
+## Server Actions after a deploy
+
+Old chunks are one half of version skew. The other is Server Actions: a form rendered by the old release posts the old action ID. `next build` derives those IDs from `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` and makes up a new key on every clean build, so without a fixed key every deploy renames every action and the old form gets `Failed to find Server Action "…". This request might be from an older or newer deployment.`
+
+Every VPS `ship` pins that key for you: it's generated once, stored in the app's secrets on the server, and used for every build. The IDs then stay the same as long as the code does. See [The Server Actions key](/docs/vps/several-servers#the-server-actions-key).

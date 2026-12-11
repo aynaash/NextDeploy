@@ -79,7 +79,7 @@ Compiling Next.js for Workers and managing the Cloudflare resources it uses.
 Deploying to your own servers without containers.
 
 - [x] **Zero-Downtime Atomic Cutover**:
-  - [x] Dual-stage TCP listener probing and HTTP GET `/api/health` verification.
+  - [x] Dual-stage TCP listener probing and HTTP GET verification of `/` or `deployment.health_path`.
   - [x] Atomic POSIX symlink replacement (`current.tmp` ➔ `current`).
   - [x] 5-release ring buffer with sub-second rollbacks (`nextdeploy rollback`).
 - [x] **Cumulative Static Chunk Pooling (`shared_static`)**:
@@ -87,10 +87,17 @@ Deploying to your own servers without containers.
 - [x] **Caddy & systemd Hardening**:
   - [x] Automated Let's Encrypt TLS issuance and direct NVMe byte delivery.
   - [x] Apps run as the unprivileged `nextdeploy` user with `ProtectSystem=strict`, plus opt-in `cgroup v2` memory and CPU limits (`app.resources`).
-- [ ] **Multi-Server VPS Clustering**:
-  - [ ] Deploy across multiple heterogeneous VPS nodes (e.g. 3 Hetzner nodes) with rolling cutovers.
-  - [ ] Centralized health arbitration and traffic draining.
+  - [x] Coraza WAF with the OWASP Core Rule Set (`app.waf.mode`: `detect`, `block`, `off`).
+  - [x] Firewall locked to Cloudflare's ranges with `app.behind_cloudflare`, and fail2ban bans in Caddy by visitor IP.
+- [x] **Stable Server Actions across deploys**:
+  - [x] `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` generated once, stored on the servers and pinned into every VPS build.
+- [x] **Multi-Server VPS Clustering**:
+  - [x] Deploy one release to several VPS nodes with `ship --all`: stage everywhere, switch in health-gated batches, roll the fleet back on failure.
+  - [x] Traffic draining with a Cloudflare load balancer (`ingress apply`, `drain`, `undrain`), Origin CA certificates, and provider load balancers with PROXY protocol.
   - [x] One shared Next.js cache (Redis) and readiness checks before `ship --all` (cache, Server Actions key, TLS).
+  - [x] DNS-01 certificates with Cloudflare DNS.
+  - [ ] Draining servers behind a provider load balancer (`ingress.type: external`) during `ship --all`.
+  - [ ] DNS-01 for DNS providers other than Cloudflare.
 - [ ] **Mesh Networking via WireGuard**:
   - [ ] Optional WireGuard tunnel between local developer machine / CI/CD and VPS daemon, eliminating the need for public SSH ports.
 - [ ] **Daemon Observability & Metrics**:

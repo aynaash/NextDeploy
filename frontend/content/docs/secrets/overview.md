@@ -68,6 +68,34 @@ nextdeploy secrets sync
 nextdeploy secrets prune --apply
 ```
 
+On a VPS, secrets are stored per server by that server's daemon. With more than one server in `nextdeploy.yml`, pass `--server <name>` to choose one, or `--all` to run `set`, `unset`, `load`, `sync`, `get` or `list` on every server. After a write with `--all`, NextDeploy compares a checksum of each server's secrets (never the values) and exits 1, naming the servers, if they differ.
+
+---
+
+## Secrets NextDeploy uses on a VPS
+
+Three secret names mean something to NextDeploy itself. They live with your app's other secrets and you manage them with the same commands.
+
+| Secret | Who sets it | What it does |
+| :--- | :--- | :--- |
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | `ship`, on the first deploy (or you) | The key `next build` derives Server Action IDs from. Ship generates a 32-byte key when no server has one, stores it here and builds with it, so action IDs stay the same across deploys. A key in your environment when you run `ship` wins. `secrets set` refuses a value that isn't base64 of 16, 24 or 32 bytes. See [The Server Actions key](/docs/vps/several-servers#the-server-actions-key). |
+| `NEXTDEPLOY_REDIS_URL` | You | The Redis behind `deployment.shared_cache: redis`. Must be `redis://` or `rediss://`. Same value on every server. See [Several servers](/docs/vps/several-servers). |
+| `NEXTDEPLOY_DNS_API_TOKEN` | You | A Cloudflare API token (Zone / DNS / Edit) for DNS-01 certificates with `ssl_config.dns_provider: cloudflare`. The daemon keeps it out of the app's environment and writes it to `/etc/caddy/nextdeploy-dns/<app>.token` (root:caddy, 0640) for Caddy on each ship. |
+
+`secrets sync` and `secrets load` never replace a pinned `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` by accident. Before writing it, they read the key the server holds:
+
+- **No key stored yet:** they set it.
+- **The same key:** they leave it alone.
+- **A different key:** they skip that one key, keep the server's, and print a warning that starts `NOT replacing NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`. The other keys are still written and the command exits 0. A new key changes every Server Action ID once, so pages already open in a browser fail on their next form submit until they reload.
+
+To replace the key on purpose, pass `--replace-actions-key` (with `--all` on several servers, so they all get the same key):
+
+```bash
+nextdeploy secrets sync --all --replace-actions-key
+```
+
+If the stored key can't be read (the connection fails), the key isn't written and the command exits 1; run it again, or pass `--replace-actions-key` to write it anyway.
+
 ---
 
 ## Checks before deploy

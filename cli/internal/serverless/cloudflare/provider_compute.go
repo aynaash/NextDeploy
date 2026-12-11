@@ -20,6 +20,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/adapter"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/v2/internal/packaging"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
@@ -54,8 +55,7 @@ const (
 var (
 	errCFCommitPrefixRequired  = errors.New("commit prefix is required")
 	errCFNoDeploymentForCommit = errors.New("no Cloudflare Worker deployment found for commit")
-	errCFSecretWipeRefused     = errors.New("the incoming secret set omits them and CF uploads are " +
-		"replace-not-merge; set cloudflare.allow_secret_wipe: true to override")
+	errCFSecretWipeRefused     = errors.New("refusing to upload a Worker that would delete live secrets")
 )
 
 // workerBundleArtifact is a built Worker bundle plus what the upload needs.
@@ -759,20 +759,55 @@ func refuseSecretWipe(pending, live map[string]string) error {
 		return nil
 	}
 
-	dropped := map[string]string{}
+	var heldBack, gone []string
 
 	for name := range live {
-		if _, keep := pending[name]; !keep {
-			dropped[name] = ""
+		if _, keep := pending[name]; keep {
+			continue
+		}
+
+		if core.DefaultExcluded(name) {
+			heldBack = append(heldBack, name)
+		} else {
+			gone = append(gone, name)
 		}
 	}
 
-	if len(dropped) == 0 {
+	if len(heldBack)+len(gone) == 0 {
 		return nil
 	}
 
-	return fmt.Errorf("refusing to upload a Worker that would strip %d live secret(s) (%s): %w",
-		len(dropped), strings.Join(sortedKeys(dropped), ", "), errCFSecretWipeRefused)
+	slices.Sort(heldBack)
+	slices.Sort(gone)
+
+	return fmt.Errorf("%w: %s", errCFSecretWipeRefused, secretWipeAdvice(heldBack, gone))
+}
+
+// secretWipeAdvice explains why each live secret is missing and gives the
+// safe fix first: the exact nextdeploy.yml lines that keep it. Deleting them
+// on purpose comes last.
+func secretWipeAdvice(heldBack, gone []string) string {
+	var advice strings.Builder
+
+	fmt.Fprintf(&advice, "%d live secret(s) are missing from this deploy, and an upload replaces the "+
+		"whole set.", len(heldBack)+len(gone))
+
+	if len(heldBack) > 0 {
+		fmt.Fprintf(&advice, "\n\n%s: held back by the default deploy-credential exclude. To keep "+
+			"pushing them, add to nextdeploy.yml:\n\n  secrets:\n    doppler:\n      include: [%s]\n\n"+
+			"(Better still: give the app its own narrow token, and keep the deploy token in "+
+			"`nextdeploy creds set`.)", strings.Join(heldBack, ", "), strings.Join(heldBack, ", "))
+	}
+
+	if len(gone) > 0 {
+		fmt.Fprintf(&advice, "\n\n%s: not in this deploy's secrets. Add them back to Doppler or "+
+			"secrets.files, or check secrets.doppler.exclude and secrets.doppler.only.", strings.Join(gone, ", "))
+	}
+
+	advice.WriteString("\n\nTo delete them on purpose, set serverless.cloudflare.allow_secret_wipe: true " +
+		"for one deploy.")
+
+	return advice.String()
 }
 
 func (p *CloudflareProvider) putWorkerSecret(ctx context.Context, workerName, key, value string) error {

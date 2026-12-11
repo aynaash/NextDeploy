@@ -50,6 +50,10 @@ func TestClientSubcommandsSendCommand(t *testing.T) {
 			stdin: "", wantType: "stop", wantArgs: map[string]any{"appName": "web"},
 		},
 		{
+			name: "restart waits for idle in the daemon", argv: []string{"restart"},
+			stdin: "", wantType: "restartDaemon", wantArgs: map[string]any{},
+		},
+		{
 			name: "destroy", argv: []string{"destroy", "--appName=web"},
 			stdin: "", wantType: "destroy", wantArgs: map[string]any{"appName": "web"},
 		},

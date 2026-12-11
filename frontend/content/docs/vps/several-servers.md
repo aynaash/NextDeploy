@@ -111,3 +111,5 @@ Behind a Cloudflare load balancer with `ingress.tls_challenge: origin_ca`, no AC
 ## Every check
 
 `ship --all` runs the checks twice: before the build, from `nextdeploy.yml`, `next.config` and your source, without connecting; and after the build, with the build's ISR routes and Server Actions and each server's secret names. The full list of codes is in the [CLI reference](/docs/cli/reference#shared-state-readiness). `ship --server <name>` on a config with several servers deploys one server and runs the same checks as warnings: it reads the other servers' secret names and checksums to compare, never changes them, and a server it can't read is reported, not fatal.
+
+Upgrading servers that ran an earlier NextDeploy? See [Upgrading to this release](/docs/cli/self-update#upgrading-to-this-release).

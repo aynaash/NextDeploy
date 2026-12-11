@@ -117,6 +117,7 @@ func newCommandHandlerTestSandbox(t *testing.T) (handler *CommandHandler, root s
 		selfUpdate:       nil, // No network in tests; stubSelfUpdateForTest installs a fake.
 		serviceOwner:     nil,
 		restartUnit:      nil,
+		restartIdleWait:  0,
 		lockdownWarnings: nil,
 	}
 
@@ -1089,7 +1090,7 @@ func TestWriteAtomicPort(t *testing.T) {
 	}
 
 	err = writeAtomicPort(filepath.Join(dir, "missing", "port"), []byte("1\n"))
-	if err == nil || !strings.Contains(err.Error(), "create temporary port file") {
+	if err == nil || !strings.Contains(err.Error(), "restore port file") {
 		t.Errorf("missing dir err = %v", err)
 	}
 

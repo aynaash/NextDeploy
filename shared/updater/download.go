@@ -47,17 +47,16 @@ func detectArchiveName(version, binaryBase, goos, goarch string) string {
 	return fmt.Sprintf("%s_%s_%s_%s%s", binaryBase, cleanVersion, goos, goarch, ext)
 }
 
-// fetchChecksums downloads checksums.txt for tag. Checksums are optional: on
-// failure it says why and returns nil, which skips the integrity check.
-func (u *updater) fetchChecksums(ctx context.Context, tag string) map[string]string {
+// fetchChecksums downloads checksums.txt for tag. Every release publishes
+// it (GoReleaser's checksum step), so a failure is an error: installing
+// without it would install an archive nobody checked.
+func (u *updater) fetchChecksums(ctx context.Context, tag string) (map[string]string, error) {
 	checksums, err := downloadChecksums(ctx, u.downloadBase+"/"+tag+"/checksums.txt")
 	if err != nil {
-		u.printf("  Could not download checksums: %v\n", err)
-
-		return nil
+		return nil, fmt.Errorf("%w for %s: %w", errChecksumsUnavailable, tag, err)
 	}
 
-	return checksums
+	return checksums, nil
 }
 
 // downloadChecksums downloads and parses a checksums file.
@@ -108,63 +107,54 @@ func parseChecksums(body string) map[string]string {
 }
 
 // downloadVerified downloads a release asset and checks it against the
-// release's checksums.txt. Self-update and `upgrade-daemon` both use it.
-// When checksums.txt or the asset's entry is missing it says so, skips the
-// check and says the archive was not verified; a mismatch is an error.
+// release's checksums.txt. Self-update and `upgrade-daemon` both use it. It
+// fails closed: when checksums.txt cannot be fetched, has no entry for the
+// asset, or the sum does not match, it returns a verification error and the
+// caller installs nothing. The daemon's auto-update logs it and tries again
+// at its next check.
 func (u *updater) downloadVerified(ctx context.Context, tag, assetName, destPath string, opts *UpdateOptions) error {
-	checksums := u.fetchChecksums(ctx, tag)
+	checksums, err := u.fetchChecksums(ctx, tag)
+	if err != nil {
+		return newUpdateError(stageVerification, unverifiedReleaseMessage, true, err)
+	}
 
-	err := u.downloadBinary(ctx, tag, assetName, destPath, opts)
+	err = u.downloadBinary(ctx, tag, assetName, destPath, opts)
 	if err != nil {
 		return err
 	}
 
-	verified, err := u.verifyBinaryIntegrity(destPath, assetName, checksums)
+	err = verifyBinaryIntegrity(destPath, assetName, checksums)
 	if err != nil {
-		return newUpdateError(stageVerification, "archive integrity check failed", true, err)
+		return newUpdateError(stageVerification, unverifiedReleaseMessage, true, err)
 	}
 
-	if verified {
-		u.printf(" Archive integrity verified\n")
-	} else {
-		u.printf("⚠️  Archive integrity NOT verified: no checksum to check it against\n")
-	}
+	u.printf(" Archive integrity verified\n")
 
 	return nil
 }
 
-// verifyBinaryIntegrity checks the binary against its checksum. verified is
-// false when there is no checksum for it, in which case the check is skipped.
-func (u *updater) verifyBinaryIntegrity(
-	binPath, binaryName string, checksums map[string]string,
-) (verified bool, err error) {
-	if checksums == nil {
-		u.printf("  No checksums available, skipping integrity check\n")
-
-		return false, nil
-	}
-
+// verifyBinaryIntegrity checks the file at binPath against binaryName's
+// entry in checksums (or binaryName.exe's, for Windows). A missing entry is
+// an error, like a mismatch: there is nothing to check the file against.
+func verifyBinaryIntegrity(binPath, binaryName string, checksums map[string]string) error {
 	expectedChecksum, ok := checksums[binaryName]
 	if !ok {
-		// Try with .exe suffix for Windows.
 		expectedChecksum, ok = checksums[binaryName+".exe"]
 		if !ok {
-			u.printf("  No checksum found for binary, skipping integrity check\n")
-
-			return false, nil
+			return fmt.Errorf("%w %s", errNoChecksumEntry, binaryName)
 		}
 	}
 
 	actualChecksum, err := sha256File(binPath)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	if actualChecksum != expectedChecksum {
-		return false, fmt.Errorf("%w: expected %s, got %s", errChecksumMismatch, expectedChecksum, actualChecksum)
+		return fmt.Errorf("%w: expected %s, got %s", errChecksumMismatch, expectedChecksum, actualChecksum)
 	}
 
-	return true, nil
+	return nil
 }
 
 // sha256File returns the hex SHA-256 of the file at path.

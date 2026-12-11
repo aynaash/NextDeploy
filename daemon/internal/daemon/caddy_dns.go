@@ -13,6 +13,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 // DNS-01 token files (see shared/caddy/dns.go). The site block reads the
@@ -112,36 +113,25 @@ func (cm *CaddyManager) removeDNSToken(appName string) error {
 }
 
 // writeFileAtomic writes data to a temp file in path's directory, sets its
-// mode and group, and renames it over path, so Caddy never reads a partial
-// token and a planted link at path is replaced rather than written through.
+// mode and group, fsyncs it and renames it over path, then fsyncs the
+// directory: Caddy never reads a partial token, a crash never leaves an
+// empty one, and a planted link at path is replaced rather than written
+// through.
 func writeFileAtomic(path string, data []byte, perm os.FileMode, gid int) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	err := sharedfs.WriteFileAtomic(path, data, perm, sharedfs.AtomicOptions{
+		TempPattern: "",
+		Prepare: func(file *os.File) error {
+			chownErr := file.Chown(-1, gid)
+			if chownErr != nil {
+				return fmt.Errorf("chown temp file: %w", chownErr)
+			}
+
+			return nil
+		},
+		Check: nil,
+	})
 	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-
-	tmpName := tmp.Name()
-
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Chmod(perm)
-	}
-
-	if err == nil {
-		err = tmp.Chown(-1, gid)
-	}
-
-	closeErr := tmp.Close()
-	if err == nil {
-		err = closeErr
-	}
-
-	if err == nil {
-		err = os.Rename(tmpName, path)
-	}
-
-	if err != nil {
-		return errors.Join(fmt.Errorf("write %s: %w", path, err), removeIfExists(tmpName))
+		return fmt.Errorf("caddy-readable file: %w", err)
 	}
 
 	return nil

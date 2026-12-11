@@ -67,6 +67,7 @@ func newTestHandler(t *testing.T, whitelist []string) *CommandHandler {
 		selfUpdate:       nil,
 		serviceOwner:     nil,
 		restartUnit:      nil,
+		restartIdleWait:  0,
 		lockdownWarnings: nil,
 	}
 }

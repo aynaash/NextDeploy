@@ -316,10 +316,12 @@ CloudProvider:
 #     project: my-app               # informational; doppler run sets these in env
 #     config:  prd
 #     inject_env: true              # force env harvesting even outside `doppler run`
-#     include: ["STRIPE_*", "DATABASE_URL"]  # optional: only these keys are pushed
-#     exclude: ["DEBUG_*"]                   # optional: never push these keys
+#     include: ["GITHUB_TOKEN"]  # optional: push this deploy credential too (exact names)
+#     exclude: ["DEBUG_*"]       # optional: never push these keys
+#     only: ["STRIPE_*", "DATABASE_URL"]  # optional allowlist: push nothing else
 #   # Deploy credentials (CLOUDFLARE_API_TOKEN, AWS keys, GITHUB_TOKEN, …) and
 #   # NEXT_PUBLIC_* are never pushed unless named exactly in include.
+#   # Every other key is pushed: include adds, exclude removes.
 #
 # Precedence (lowest → highest), values from later sources override earlier:
 #   1. .env at project root

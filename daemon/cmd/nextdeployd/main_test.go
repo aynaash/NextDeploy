@@ -221,6 +221,7 @@ func TestHelpTextUnchanged(t *testing.T) {
 		"                            Start a staged release and switch traffic to it (step 2)",
 		"  status --appName=<name>   Check app status",
 		"  stop --appName=<name>     Stop an application",
+		"  restart                   Restart the daemon once no deploy is running",
 		"  destroy --appName=<name>  Remove an application",
 		"  remove --appName=<name>   Remove an application (alias for destroy)",
 		"  logs --appName=<name>     Stream app logs",

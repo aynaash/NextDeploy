@@ -102,9 +102,9 @@ func TestWriteSharedCacheRedisFailures(t *testing.T) {
 		t.Errorf("file changed: %q %v", data, readErr)
 	}
 
-	_, statErr := os.Stat(filepath.Join(dir, ".unknown.yml.cache-init"))
-	if !errors.Is(statErr, os.ErrNotExist) {
-		t.Errorf("temp file left behind: %v", statErr)
+	left, globErr := filepath.Glob(filepath.Join(dir, ".unknown.yml.cache-init*"))
+	if globErr != nil || len(left) != 0 {
+		t.Errorf("temp file left behind: %q %v", left, globErr)
 	}
 }
 
@@ -157,47 +157,6 @@ func TestCheckEditedConfig(t *testing.T) {
 	err = checkEditedConfig(plain)
 	if !errors.Is(err, errCacheEditCheck) {
 		t.Errorf("no shared_cache: %v", err)
-	}
-}
-
-func TestRemoveIfPresent(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	file := filepath.Join(dir, "tmp")
-
-	err := os.WriteFile(file, nil, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = removeIfPresent(file)
-	if err != nil {
-		t.Errorf("present: %v", err)
-	}
-
-	_, err = os.Stat(file)
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("file still there: %v", err)
-	}
-
-	// Already gone is fine.
-	err = removeIfPresent(file)
-	if err != nil {
-		t.Errorf("absent: %v", err)
-	}
-
-	// Anything else is reported.
-	full := filepath.Join(dir, "full")
-
-	err = os.MkdirAll(filepath.Join(full, "child"), 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = removeIfPresent(full)
-	if err == nil || !strings.HasPrefix(err.Error(), "remove ") {
-		t.Errorf("non-empty dir: %v", err)
 	}
 }
 

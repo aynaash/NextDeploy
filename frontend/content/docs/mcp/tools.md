@@ -141,7 +141,7 @@ With `canary`, finish the rollout from the CLI with `nextdeploy promote`.
 
 With `all_servers`, `result.server` is `"all"` and `result.fleet` has one entry per server: `server`, `state` (`live`, `rolled_back`, `failed`, `staged`, `skipped` or `unchanged`), `previous_release`, `drained` (behind a Cloudflare load balancer: taken out of rotation for its switch), `manually_drained` (already out of rotation before the deploy: it stays out) and `error`, plus `release_id`, `partial` and `failed_phase`. See [Deploying to every server](/docs/cli/reference#deploying-to-every-server-vps). If a server can't be reached, the deploy is refused before the build (`result.stage` is `connect`) and the error mentions `allow_partial`. Don't set `allow_partial` yourself. Tell the user which servers are down and let them decide.
 
-With `all_servers`, `result.readiness` lists the multi-server checks as `{level, code, message, fix}` (see [Shared state](/docs/cli/reference#shared-state-readiness)). An `error` such as `CACHE_NOT_SHARED` refuses the deploy with `result.stage` `config` and nothing changed. Report it to the user. Don't set `deployment.shared_cache: none` yourself. A host key that doesn't match `known_hosts` is a `config` error for that server, never skipped: tell the user to check the fingerprint; don't edit `known_hosts`. With `server` on a config with several servers, `result.readiness` has the same checks as warnings. On a VPS, `result.actions_key` says where the build's Server Actions key came from (`env`, `server`, `generated` or `none`, which it also is when the shipped build wasn't made with the key; see [Server Actions key](/docs/cli/reference#server-actions-key-vps)).
+With `all_servers`, `result.readiness` lists the multi-server checks as `{level, code, message, fix}` (see [Shared state](/docs/cli/reference#shared-state-readiness)). An `error` such as `CACHE_NOT_SHARED` refuses the deploy with `result.stage` `config` and nothing changed. Report it to the user. Don't set `deployment.shared_cache: none` yourself. A host key that doesn't match `known_hosts` is a `config` error for that server, never skipped: tell the user to check the fingerprint; don't edit `known_hosts`. With `server` on a config with several servers, `result.readiness` has the same checks as warnings. On a VPS, `result.waf_mode` is the site's WAF mode, and `result.actions_key` says where the build's Server Actions key came from (`env`, `server`, `generated` or `none`, which it also is when the shipped build wasn't made with the key; see [Server Actions key](/docs/cli/reference#server-actions-key-vps)).
 
 ---
 
@@ -217,6 +217,8 @@ VPS only. Who is hitting the app: requests per visitor class (`human`, `verified
 ## `nextdeploy_security_check`
 
 VPS only. Looks for signs the server was hacked and for open doors. Returns `verdict` (`possible-compromise`, `at-risk`, `needs-attention` or `no-signs-found`) and `findings`, worst first. Findings are an answer, not an error: `isError` stays false even when the CLI exits 2 or 3. The tool never accepts changes into the baseline. Only a person should do that, with `nextdeploy security check --accept`.
+
+The open doors include ports 80/443 open to everyone on a server behind Cloudflare, and each app's WAF mode: `detect` (the default) is a medium finding and `off`, or a site still running Coraza with no rules, is high. `waf` lists every app's mode. Don't change `app.waf.mode` yourself; tell the user (see [The WAF](/docs/vps/caddy#the-waf)).
 
 ```json
 {

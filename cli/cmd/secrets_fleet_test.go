@@ -27,7 +27,7 @@ func TestSecretsSyncAllPushesEveryServer(t *testing.T) {
 	var err error
 
 	_, stderr := captureCmdStreams(t, func() {
-		err = runSecretsSync("", fleetTestDeps(t, sessions).withAllServers(true))
+		err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, fleetTestDeps(t, sessions).withAllServers(true))
 	})
 	wantExitCode(t, err, 0)
 
@@ -62,7 +62,7 @@ func TestSecretsSyncAllReportsEveryFailure(t *testing.T) {
 	var err error
 
 	_, stderr := captureCmdStreams(t, func() {
-		err = runSecretsSync("", fleetTestDeps(t, sessions).withAllServers(true))
+		err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, fleetTestDeps(t, sessions).withAllServers(true))
 	})
 	wantExitCode(t, err, 1)
 
@@ -89,7 +89,7 @@ func TestSecretsSyncAllRefusesBadSelections(t *testing.T) {
 	var err error
 
 	_, stderr := captureCmdStreams(t, func() {
-		err = runSecretsSync("", fleetTestDeps(t, nil).withServer("web-01").withAllServers(true))
+		err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, fleetTestDeps(t, nil).withServer("web-01").withAllServers(true))
 	})
 	wantExitCode(t, err, 1)
 
@@ -100,7 +100,7 @@ func TestSecretsSyncAllRefusesBadSelections(t *testing.T) {
 	secretsTestDir(t, ciTestCloudflareYAML, "A=1\n")
 
 	_, stderr = captureCmdStreams(t, func() {
-		err = runSecretsSync("", failingRemoteDeps(t).withAllServers(true))
+		err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t).withAllServers(true))
 	})
 	wantExitCode(t, err, 1)
 

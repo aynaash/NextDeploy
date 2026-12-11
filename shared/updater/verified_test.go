@@ -14,7 +14,7 @@ import (
 
 // TestReleaseArchiveNameMatchesChecksums pins the daemon archive name to
 // GoReleaser's lowercase {{ .Os }}. A title-cased "Linux" still downloads but
-// misses its checksums.txt entry, which silently skips verification.
+// misses its checksums.txt entry, which refuses the update.
 func TestReleaseArchiveNameMatchesChecksums(t *testing.T) {
 	got := ReleaseArchiveName("v1.3.0", daemonBinary, "linux", "amd64")
 	if got != "nextdeployd_1.3.0_linux_amd64.tar.gz" {
@@ -61,26 +61,38 @@ func TestDownloadVerified(t *testing.T) {
 	}
 }
 
-// Regression: "Archive integrity verified" was printed even when there was no
-// checksum and the check was skipped. Without one the output must say the
-// archive was not verified, and the download still succeeds.
-func TestDownloadVerifiedWithoutChecksum(t *testing.T) {
+// Regression: without checksums.txt, or without the archive's line in it,
+// the update used to install the archive unchecked. It must refuse, before
+// downloading the archive when checksums.txt itself is missing.
+func TestDownloadVerifiedRefusesWithoutChecksum(t *testing.T) {
 	const tag = "v1.3.0"
 
 	asset := ReleaseArchiveName(tag, daemonBinary, "linux", "amd64")
 
 	tests := []struct {
-		name      string
-		checksums string // "" = checksums.txt is missing (404).
+		name         string
+		checksums    string // "" = checksums.txt is missing (404).
+		wantErr      error
+		wantText     string
+		wantDownload bool
 	}{
-		{name: "checksums.txt missing", checksums: ""},
-		{name: "asset not in checksums.txt", checksums: strings.Repeat("0", 64) + "  other.tar.gz\n"},
+		{
+			name: "checksums.txt missing", checksums: "", wantErr: errChecksumsUnavailable,
+			wantText: "checksums.txt could not be downloaded for v1.3.0: HTTP 404", wantDownload: false,
+		},
+		{
+			name: "asset not in checksums.txt", checksums: strings.Repeat("0", 64) + "  other.tar.gz\n",
+			wantErr: errNoChecksumEntry, wantText: "checksums.txt has no entry for " + asset, wantDownload: true,
+		},
 	}
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
+			downloaded := false
 			mux := http.NewServeMux()
 			mux.HandleFunc("/download/"+tag+"/"+asset, func(writer http.ResponseWriter, _ *http.Request) {
+				downloaded = true
+
 				writeBody(t, writer, string(tarGzBytes(t, daemonBinary, []byte("daemon"))))
 			})
 
@@ -97,13 +109,19 @@ func TestDownloadVerifiedWithoutChecksum(t *testing.T) {
 			upd.downloadBase = srv.URL + "/download"
 
 			err := upd.downloadVerified(context.Background(), tag, asset, filepath.Join(t.TempDir(), asset), nil)
-			if err != nil {
-				t.Fatalf("downloadVerified: %v", err)
+
+			updErr, isUpdErr := errors.AsType[*UpdateError](err)
+			if !isUpdErr || updErr.Stage != stageVerification || !errors.Is(err, testCase.wantErr) ||
+				!strings.Contains(err.Error(), unverifiedReleaseMessage+": "+testCase.wantText) {
+				t.Fatalf("want a verification UpdateError wrapping %v, got %v", testCase.wantErr, err)
 			}
 
-			if strings.Contains(out.String(), "Archive integrity verified") ||
-				!strings.Contains(out.String(), "Archive integrity NOT verified") {
-				t.Fatalf("output must say the archive was not verified:\n%s", out)
+			if downloaded != testCase.wantDownload {
+				t.Errorf("archive downloaded = %v, want %v", downloaded, testCase.wantDownload)
+			}
+
+			if strings.Contains(out.String(), "Archive integrity verified") {
+				t.Fatalf("output claims a verification that did not happen:\n%s", out)
 			}
 		})
 	}
@@ -113,15 +131,17 @@ func TestDownloadVerifiedWithoutChecksum(t *testing.T) {
 // download with a tag no URL can be built from (a control character, as a
 // corrupted release tag would carry). It must fail at once, with no request
 // sent, no retry and no file left at destPath. Before, each of the three
-// attempts failed the same way and the retries slept 6s in between.
+// attempts failed the same way and the retries slept 6s in between. The
+// checksums.txt fetch comes first now, so that is where it stops.
 func TestDownloadVerifiedForCLIStopsAtAnUnbuildableURL(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "nextdeployd.tar.gz")
 
 	err := DownloadVerifiedForCLI("v1.0.0\n", "nextdeployd_1.0.0_linux_amd64.tar.gz", dest, nil)
 
 	updErr, isUpdErr := errors.AsType[*UpdateError](err)
-	if !isUpdErr || updErr.Stage != stageDownload || updErr.Recoverable || !errors.Is(err, errBadDownloadURL) {
-		t.Fatalf("want a non-recoverable download UpdateError wrapping errBadDownloadURL, got %v", err)
+	if !isUpdErr || updErr.Stage != stageVerification || !errors.Is(err, errChecksumsUnavailable) ||
+		!strings.Contains(err.Error(), "build checksums request") {
+		t.Fatalf("want a verification UpdateError wrapping errChecksumsUnavailable, got %v", err)
 	}
 
 	_, statErr := os.Stat(dest)

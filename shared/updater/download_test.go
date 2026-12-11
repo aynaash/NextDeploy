@@ -166,21 +166,34 @@ func TestDownloadChecksums(t *testing.T) {
 			t.Fatal("want error for a closed server")
 		}
 	})
+
+	// A checksums.txt cut off mid-body is an error, not a short (and so
+	// incomplete) list that would then refuse an archive it lost the line for.
+	t.Run("truncated body", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Content-Length", "100")
+			writeBody(t, writer, "short")
+		}))
+		defer srv.Close()
+
+		_, err := downloadChecksums(context.Background(), srv.URL)
+		if err == nil || !strings.HasPrefix(err.Error(), "read checksums: ") {
+			t.Fatalf("want a read error for a truncated body, got %v", err)
+		}
+	})
 }
 
-func TestFetchChecksums_FailureSkipsVerification(t *testing.T) {
+func TestFetchChecksums_FailureIsAnError(t *testing.T) {
 	srv := httptest.NewServer(status(http.StatusNotFound))
 	defer srv.Close()
 
-	upd, out := testUpdater(t, newFakeRunner(nil))
+	upd, _ := testUpdater(t, newFakeRunner(nil))
 	upd.downloadBase = srv.URL
 
-	if got := upd.fetchChecksums(context.Background(), "v1.0.0"); got != nil {
-		t.Fatalf("want nil checksums, got %v", got)
-	}
-
-	if !strings.Contains(out.String(), "Could not download checksums: HTTP 404") {
-		t.Fatalf("output:\n%s", out)
+	got, err := upd.fetchChecksums(context.Background(), "v1.0.0")
+	if got != nil || !errors.Is(err, errChecksumsUnavailable) ||
+		err.Error() != "checksums.txt could not be downloaded for v1.0.0: HTTP 404" {
+		t.Fatalf("got %v, err %v", got, err)
 	}
 }
 
@@ -196,38 +209,25 @@ func TestVerifyBinaryIntegrity(t *testing.T) {
 		name      string
 		checksums map[string]string
 		binName   string
-		wantErr   bool
-		verified  bool
+		wantErr   error
 	}{
-		{"nil checksums skips", nil, "nextdeploy", false, false},
-		{"name absent skips", map[string]string{"other": realHex}, "nextdeploy", false, false},
-		{"match", map[string]string{"nextdeploy": realHex}, "nextdeploy", false, true},
-		{"mismatch", map[string]string{"nextdeploy": "deadbeef"}, "nextdeploy", true, false},
-		{"exe fallback", map[string]string{"nextdeploy.exe": realHex}, "nextdeploy", false, true},
+		{"nil checksums refuses", nil, "nextdeploy", errNoChecksumEntry},
+		{"name absent refuses", map[string]string{"other": realHex}, "nextdeploy", errNoChecksumEntry},
+		{"match", map[string]string{"nextdeploy": realHex}, "nextdeploy", nil},
+		{"mismatch", map[string]string{"nextdeploy": "deadbeef"}, "nextdeploy", errChecksumMismatch},
+		{"exe fallback", map[string]string{"nextdeploy.exe": realHex}, "nextdeploy", nil},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			upd, _ := testUpdater(t, newFakeRunner(nil))
-
-			verified, err := upd.verifyBinaryIntegrity(binPath, testCase.binName, testCase.checksums)
-			if verified != testCase.verified {
-				t.Errorf("verified = %v, want %v", verified, testCase.verified)
-			}
-
-			if testCase.wantErr && !errors.Is(err, errChecksumMismatch) {
-				t.Fatalf("want errChecksumMismatch, got %v", err)
-			}
-
-			if !testCase.wantErr && err != nil {
-				t.Fatalf("unexpected error: %v", err)
+			err := verifyBinaryIntegrity(binPath, testCase.binName, testCase.checksums)
+			if !errors.Is(err, testCase.wantErr) || (testCase.wantErr == nil && err != nil) {
+				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
 			}
 		})
 	}
 
 	t.Run("file missing", func(t *testing.T) {
-		upd, _ := testUpdater(t, newFakeRunner(nil))
-
-		_, err := upd.verifyBinaryIntegrity(filepath.Join(dir, "nope"), "nextdeploy",
+		err := verifyBinaryIntegrity(filepath.Join(dir, "nope"), "nextdeploy",
 			map[string]string{"nextdeploy": realHex})
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("want os.ErrNotExist, got %v", err)

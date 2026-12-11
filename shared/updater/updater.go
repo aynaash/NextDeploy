@@ -56,6 +56,17 @@ const (
 	stageExtraction   = "extraction"
 	stageInstall      = "install"
 	stageCritical     = "critical"
+
+	// unverifiedReleaseMessage is the UpdateError message when a release
+	// archive cannot be checked against checksums.txt, or fails the check.
+	unverifiedReleaseMessage = "refusing to install a release that did not verify against checksums.txt"
+)
+
+// errChecksumsUnavailable and errNoChecksumEntry refuse an update that cannot
+// be verified: checksums.txt is required, not optional.
+var (
+	errChecksumsUnavailable = errors.New("checksums.txt could not be downloaded")
+	errNoChecksumEntry      = errors.New("checksums.txt has no entry for")
 )
 
 var (

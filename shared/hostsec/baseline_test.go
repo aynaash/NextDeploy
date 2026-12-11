@@ -164,14 +164,37 @@ func TestSaveBaselineErrors(t *testing.T) {
 
 	target := filepath.Join(dir, "target")
 
-	err = os.Mkdir(target+".tmp", 0o750) // the temp file path is taken by a directory.
+	// The old fixed temp name, target.tmp, is taken: the write no longer uses
+	// it (a planted link there was followed as root), so it still succeeds.
+	err = os.Mkdir(target+".tmp", 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	err = SaveBaseline(target, &base)
+	if err != nil {
+		t.Errorf("a taken target.tmp must not matter: %v", err)
+	}
+
+	info, err := os.Stat(target + ".tmp")
+	if err != nil || !info.IsDir() {
+		t.Errorf("target.tmp was touched: %v", err)
+	}
+
+	if os.Geteuid() == 0 {
+		return // root writes into a read-only directory anyway.
+	}
+
+	readOnly := filepath.Join(dir, "ro")
+
+	err = os.Mkdir(readOnly, 0o500)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = SaveBaseline(filepath.Join(readOnly, "baseline.json"), &base)
 	if err == nil || !strings.Contains(err.Error(), "write ") {
-		t.Errorf("tmp is a dir: %v", err)
+		t.Errorf("read-only dir: %v", err)
 	}
 }
 
