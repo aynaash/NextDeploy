@@ -79,18 +79,18 @@ func (p *CloudflareProvider) ensureDNSRecord(ctx context.Context, decl *config.C
 
 	// Already-current if ANY existing record carries the declared value — never
 	// rewrite a sibling to reach this state.
-	want := dnsRecordValue{content: decl.Content, ttl: ttl, proxied: decl.Proxied}
-	if anyDNSRecordMatches(existing, want) {
+	want := newDNSRecordValue(decl, recType, ttl)
+	if anyDNSRecordMatches(existing, &want) {
 		p.log.Info("DNS record already current: %s %s → %s", recType, fqdn, decl.Content)
 
 		return nil
 	}
 
-	// A single-valued type (CNAME) with exactly one record is safe to edit in
-	// place. For multi-valued types (A/TXT) with no content match, CREATE —
-	// editing would clobber a round-robin leg or an SPF/verification sibling.
-	if isSingleValued(recType) && len(existing) == 1 {
-		_, err = p.cf.DNS.Records.Edit(ctx, existing[0].ID, dns.RecordEditParams{
+	// Edit in place the record that is this declaration with other settings
+	// (or a lone CNAME); otherwise CREATE — editing would clobber a
+	// round-robin leg or an SPF/verification sibling.
+	if idx := dnsRecordToEdit(existing, &want); idx >= 0 {
+		_, err = p.cf.DNS.Records.Edit(ctx, existing[idx].ID, dns.RecordEditParams{
 			ZoneID: cloudflare.F(zoneID),
 			Body:   editBody,
 		})
@@ -144,21 +144,77 @@ func dnsEffectiveTTL(ttl int) int {
 // dnsRecordValue is the declared value of a DNS record that decides whether an
 // existing record is already current.
 type dnsRecordValue struct {
+	recType string
 	content string
 	ttl     int
 	proxied bool
+	// priority is an MX record's preference.
+	priority float64
+	// srv holds an SRV record's fields, compared instead of its content
+	// string, which Cloudflare formats without the priority.
+	srv dnsSRVValue
+}
+
+// dnsSRVValue is the data of an SRV record.
+type dnsSRVValue struct {
+	priority float64
+	weight   float64
+	port     float64
+	target   string
+}
+
+// newDNSRecordValue is the value decl declares. Malformed SRV content (which
+// building the request body rejects first) leaves srv empty, matching nothing.
+func newDNSRecordValue(decl *config.CFDNSRecord, recType string, ttl int) dnsRecordValue {
+	want := dnsRecordValue{
+		recType: recType, content: decl.Content, ttl: ttl, proxied: decl.Proxied,
+		priority: 0, srv: dnsSRVValue{priority: 0, weight: 0, port: 0, target: ""},
+	}
+
+	switch recType {
+	case dnsRecTypeMX:
+		want.priority = dnsDefaultMXPriority
+		if decl.Priority != nil {
+			want.priority = float64(*decl.Priority)
+		}
+	case dnsRecTypeSRV:
+		srv, err := parseSRVContent(decl.Content, decl.Priority)
+		if err == nil {
+			want.srv = srv
+		}
+	default:
+	}
+
+	return want
 }
 
 // anyDNSRecordMatches reports whether any record already carries the declared
 // value. Indexes to avoid copying the large dns.RecordResponse per iteration.
-func anyDNSRecordMatches(records []dns.RecordResponse, want dnsRecordValue) bool {
+func anyDNSRecordMatches(records []dns.RecordResponse, want *dnsRecordValue) bool {
 	for i := range records {
-		if dnsRecordMatches(&records[i], want.content, want.ttl, want.proxied) {
+		if dnsRecordMatches(&records[i], want) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// dnsRecordToEdit returns the index of the record to edit in place, or -1 to
+// create one: the record that is this declaration with a different TTL,
+// proxy setting or priority, else the only record of a single-valued type.
+func dnsRecordToEdit(records []dns.RecordResponse, want *dnsRecordValue) int {
+	for i := range records {
+		if dnsSameRecord(&records[i], want) {
+			return i
+		}
+	}
+
+	if isSingleValued(want.recType) && len(records) == 1 {
+		return 0
+	}
+
+	return -1
 }
 
 // isSingleValued reports whether a record type holds at most one value per name,
@@ -221,9 +277,35 @@ func dnsRecordFQDN(name, zone string) string {
 }
 
 // dnsRecordMatches reports whether the existing CF record already has the
-// declared content/ttl/proxied values — used to skip no-op updates.
-func dnsRecordMatches(r *dns.RecordResponse, content string, ttl int, proxied bool) bool {
-	return r.Content == content && int(r.TTL) == ttl && r.Proxied == proxied
+// declared value, priority included — used to skip no-op updates.
+func dnsRecordMatches(record *dns.RecordResponse, want *dnsRecordValue) bool {
+	if !dnsSameRecord(record, want) || int(record.TTL) != want.ttl || record.Proxied != want.proxied {
+		return false
+	}
+
+	switch want.recType {
+	case dnsRecTypeMX:
+		return record.Priority == want.priority
+	case dnsRecTypeSRV:
+		data, ok := record.Data.(dns.SRVRecordData)
+
+		return ok && data.Priority == want.srv.priority && data.Weight == want.srv.weight
+	default:
+		return true
+	}
+}
+
+// dnsSameRecord reports whether r is the record want declares, whatever its
+// TTL, proxy setting and priority: same content, or for SRV the same target
+// and port.
+func dnsSameRecord(record *dns.RecordResponse, want *dnsRecordValue) bool {
+	if want.recType != dnsRecTypeSRV {
+		return record.Content == want.content
+	}
+
+	data, ok := record.Data.(dns.SRVRecordData)
+
+	return ok && want.srv.target != "" && data.Target == want.srv.target && data.Port == want.srv.port
 }
 
 //nolint:ireturn // returns the SDK's sealed record-body unions; the concrete type depends on recType.
@@ -398,7 +480,7 @@ func buildCAARecordParam(spec *dnsRecordSpec) (dns.CAARecordParam, error) {
 // buildSRVRecordParam parses `<priority> <weight> <port> <target>`, or
 // `<weight> <port> <target>` with the priority taken from the declaration.
 func buildSRVRecordParam(spec *dnsRecordSpec) (dns.SRVRecordParam, error) {
-	data, err := parseSRVContent(spec.content, spec.priority)
+	srv, err := parseSRVContent(spec.content, spec.priority)
 	if err != nil {
 		return dns.SRVRecordParam{}, err
 	}
@@ -407,13 +489,18 @@ func buildSRVRecordParam(spec *dnsRecordSpec) (dns.SRVRecordParam, error) {
 		Name: cloudflare.F(spec.name),
 		Type: cloudflare.F(dns.SRVRecordTypeSRV),
 		TTL:  cloudflare.F(dns.TTL(spec.ttl)),
-		Data: cloudflare.F(data),
+		Data: cloudflare.F(dns.SRVRecordDataParam{
+			Priority: cloudflare.F(srv.priority),
+			Weight:   cloudflare.F(srv.weight),
+			Port:     cloudflare.F(srv.port),
+			Target:   cloudflare.F(srv.target),
+		}),
 	}, nil
 }
 
 // parseSRVContent splits SRV content into its data fields. With three fields
 // the priority comes from the declaration (0 when unset).
-func parseSRVContent(content string, priority *int) (dns.SRVRecordDataParam, error) {
+func parseSRVContent(content string, priority *int) (dnsSRVValue, error) {
 	fields := strings.Fields(content)
 
 	var (
@@ -425,7 +512,7 @@ func parseSRVContent(content string, priority *int) (dns.SRVRecordDataParam, err
 	case dnsSRVFieldsWithPriority:
 		parsed, err := parseSRVNumber("priority", fields[0])
 		if err != nil {
-			return dns.SRVRecordDataParam{}, err
+			return dnsSRVValue{}, err
 		}
 
 		prio, rest = parsed, fields[1:]
@@ -436,25 +523,20 @@ func parseSRVContent(content string, priority *int) (dns.SRVRecordDataParam, err
 
 		rest = fields
 	default:
-		return dns.SRVRecordDataParam{}, fmt.Errorf("%w (got %q)", errDNSMalformedSRVContent, content)
+		return dnsSRVValue{}, fmt.Errorf("%w (got %q)", errDNSMalformedSRVContent, content)
 	}
 
 	weight, err := parseSRVNumber("weight", rest[0])
 	if err != nil {
-		return dns.SRVRecordDataParam{}, err
+		return dnsSRVValue{}, err
 	}
 
 	port, err := parseSRVNumber("port", rest[1])
 	if err != nil {
-		return dns.SRVRecordDataParam{}, err
+		return dnsSRVValue{}, err
 	}
 
-	return dns.SRVRecordDataParam{
-		Priority: cloudflare.F(prio),
-		Weight:   cloudflare.F(weight),
-		Port:     cloudflare.F(port),
-		Target:   cloudflare.F(rest[2]),
-	}, nil
+	return dnsSRVValue{priority: prio, weight: weight, port: port, target: rest[2]}, nil
 }
 
 // parseSRVNumber parses one numeric SRV field, naming it in the error.

@@ -439,9 +439,11 @@ func (p *CloudflareProvider) teardownDNSRecord(ctx context.Context, decl *config
 
 	var failed []string
 
+	want := newDNSRecordValue(decl, recType, ttl)
+
 	for idx := range records {
 		// Only delete the record whose value nextdeploy set — never a sibling.
-		if !dnsRecordMatches(&records[idx], decl.Content, ttl, decl.Proxied) {
+		if !dnsRecordMatches(&records[idx], &want) {
 			continue
 		}
 
