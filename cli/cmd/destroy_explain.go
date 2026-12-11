@@ -31,7 +31,8 @@ func destroyExplainPhases() []phase {
 			Num:   destroyStepLoad,
 			Title: "Load config + metadata",
 			Narrative: "Reads nextdeploy.yml for target type + provider, and .nextdeploy/metadata.json " +
-				"for the app name. Missing metadata is a warning — destroy proceeds with whatever cfg declares.",
+				"for the app name. Missing metadata is a warning — destroy proceeds with whatever cfg declares. " +
+				"On VPS, metadata naming a different app than nextdeploy.yml is refused before the prompt.",
 			Ref:      "cli/cmd/destroy.go:22",
 			Function: "config.Load + json.Unmarshal(metadata.json)",
 			Input:    "",

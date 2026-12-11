@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -121,13 +122,19 @@ func runDestroy(opts *destroyOptions, deps remoteCommandDeps) error {
 		return exitWith(1)
 	}
 
+	appName, err := destroyConfirmableAppName(log, cfg)
+	if err != nil {
+		log.Error("%v", err)
+
+		return exitWith(1)
+	}
+
 	if !opts.yes && !destroyConfirm(log, cfg.App.Name) {
 		log.Info("Aborted — name did not match; nothing was destroyed.")
 
 		return nil
 	}
 
-	appName := destroyAppName(log, cfg.App.Name)
 	if !destroyTarget(log, cfg, appName, deps) {
 		return exitWith(1)
 	}
@@ -172,6 +179,26 @@ func destroyConfirm(log *shared.Logger, appName string) bool {
 	fmt.Printf("Type the app name %q to confirm destruction: ", appName)
 
 	return confirmExact(appName)
+}
+
+// errDestroyNameMismatch means the deployment metadata names a different app
+// than nextdeploy.yml.
+var errDestroyNameMismatch = errors.New("refusing to destroy either app")
+
+// destroyConfirmableAppName returns the app the teardown will remove. The VPS
+// teardown targets the app named in the deployment metadata, but the user
+// confirms the name in nextdeploy.yml, so the two must agree: a stale or
+// copied metadata.json must never make destroy remove an app the user did
+// not type (and --yes skips the question). It runs before the prompt.
+func destroyConfirmableAppName(log *shared.Logger, cfg *config.NextDeployConfig) (string, error) {
+	appName := destroyAppName(log, cfg.App.Name)
+	if appName == cfg.App.Name || !strings.EqualFold(cfg.ResolveTargetType(""), targetVPS) {
+		return appName, nil
+	}
+
+	return "", fmt.Errorf("%s names app %q but nextdeploy.yml names %q; %w. "+
+		"Point app.name at the app you mean, or delete %s if it is stale",
+		destroyMetadataPath, appName, cfg.App.Name, errDestroyNameMismatch, destroyMetadataPath)
 }
 
 // destroyAppName returns the app name from the deployment metadata, falling
