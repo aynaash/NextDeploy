@@ -206,6 +206,8 @@ type s3SweepStub struct {
 	deleteCalls int
 	deleteBody  string
 	deleteFails bool
+	// deleteResult, when set, replaces the empty DeleteResult of a 200 reply.
+	deleteResult string
 }
 
 func (s *s3SweepStub) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
@@ -226,6 +228,10 @@ func (s *s3SweepStub) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
 		s.deleteCalls++
 		s.deleteBody = string(raw)
 		payload = `<?xml version="1.0" encoding="UTF-8"?><DeleteResult></DeleteResult>`
+
+		if s.deleteResult != "" {
+			payload = s.deleteResult
+		}
 
 		if s.deleteFails {
 			status = http.StatusInternalServerError
@@ -248,12 +254,13 @@ func (s *s3SweepStub) ServeHTTP(writer http.ResponseWriter, req *http.Request) {
 
 func newS3SweepStub(listXML string, listStatus int, deleteFails bool) *s3SweepStub {
 	return &s3SweepStub{
-		mu:          sync.Mutex{},
-		listXML:     listXML,
-		listStatus:  listStatus,
-		deleteCalls: 0,
-		deleteBody:  "",
-		deleteFails: deleteFails,
+		mu:           sync.Mutex{},
+		listXML:      listXML,
+		listStatus:   listStatus,
+		deleteCalls:  0,
+		deleteBody:   "",
+		deleteFails:  deleteFails,
+		deleteResult: "",
 	}
 }
 
@@ -359,6 +366,21 @@ func TestSweepR2Bucket_DeleteBodyListsEveryKey(t *testing.T) {
 		if !strings.Contains(stub.deleteBody, key) {
 			t.Errorf("delete body %s missing %s", stub.deleteBody, key)
 		}
+	}
+}
+
+// S3-style DeleteObjects answers 200 and lists the keys it could not delete;
+// those must fail the sweep rather than be counted as swept.
+func TestSweepR2Bucket_PerKeyDeleteErrorsFail(t *testing.T) {
+	stub := newS3SweepStub(s3SweepTwoObjects, 0, false)
+	stub.deleteResult = `<?xml version="1.0" encoding="UTF-8"?><DeleteResult>` +
+		`<Deleted><Key>a.txt</Key></Deleted>` +
+		`<Error><Key>b/c.txt</Key><Code>AccessDenied</Code><Message>denied</Message></Error></DeleteResult>`
+	provider := newS3SweepProvider(t, stub)
+
+	err := provider.sweepR2Bucket(t.Context(), "bkt")
+	if err == nil || !strings.Contains(err.Error(), "b/c.txt") || !strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("err = %v, want the undeleted key and its code", err)
 	}
 }
 

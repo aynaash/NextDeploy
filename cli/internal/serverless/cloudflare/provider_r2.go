@@ -65,7 +65,8 @@ var (
 		"or just R2_PARENT_ACCESS_KEY_ID — see\n" +
 		"https://dash.cloudflare.com/?to=/:account/r2/api-tokens",
 	)
-	errCFR2NotEnabled = errors.New("R2 is not enabled on your Cloudflare account yet")
+	errCFR2NotEnabled    = errors.New("R2 is not enabled on your Cloudflare account yet")
+	errCFR2DeleteObjects = errors.New("R2 did not delete")
 )
 
 // pendingR2Release is an asset version uploaded by DeployStatic whose release
@@ -720,10 +721,14 @@ func (p *CloudflareProvider) deleteR2Prefix(ctx context.Context, bucket, prefix 
 			continue
 		}
 
-		_, err = p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+		out, err := p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: awsv2.String(bucket),
 			Delete: &s3types.Delete{Objects: objs, Quiet: awsv2.Bool(true)},
 		})
+		if err == nil {
+			err = r2DeleteErrors(out.Errors)
+		}
+
 		if err != nil {
 			p.log.Warn("R2 GC: deleting objects under %s in %s failed (non-fatal): %v", prefix, bucket, err)
 		}
