@@ -16,9 +16,6 @@ import (
 // configFileMode keeps nextdeploy.yml private: it can hold server credentials.
 const configFileMode os.FileMode = 0o600
 
-// targetServerless is the target_type for AWS Lambda and Cloudflare Workers.
-const targetServerless = "serverless"
-
 // invalidFormatMsg wraps every decode-time schema error with the file path and
 // a hint; args are the warning emoji, the path, and the cause.
 const invalidFormatMsg = "%s Invalid config format in %s: %w\n" +
@@ -148,6 +145,11 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 	}
 
 	err = ValidateWAFConfig(cfg.App.WAF)
+	if err != nil {
+		return nil, err
+	}
+
+	err = ValidateTarget(cfg)
 	if err != nil {
 		return nil, err
 	}

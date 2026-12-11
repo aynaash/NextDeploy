@@ -297,7 +297,7 @@ func TestRunLogsEarlyFailures(t *testing.T) {
 		},
 		{
 			name: "unsupported provider", yaml: "target_type: serverless\napp:\n  name: shop\nserverless:\n  provider: gcp\n",
-			mutate: func(f *logsFlags) { f.audit = true }, wantLogs: "Unsupported serverless provider for logs: gcp",
+			mutate: func(f *logsFlags) { f.audit = true }, wantLogs: `serverless.provider "gcp" is not valid: use aws or cloudflare`,
 		},
 	}
 

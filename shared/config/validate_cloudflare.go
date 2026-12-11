@@ -225,7 +225,8 @@ func (c *CFCachePurge) strategy() string {
 	return c.Strategy
 }
 
-// validateCFResources checks resource declarations: Vectorize, then D1, then DNS.
+// validateCFResources checks resource declarations: Vectorize, D1, the names
+// the plan/apply pipeline needs, DNS records and zone settings.
 func validateCFResources(res *CFResources) error {
 	for i := range res.Vectorize {
 		err := validateVectorizeResource(&res.Vectorize[i])
@@ -242,11 +243,93 @@ func validateCFResources(res *CFResources) error {
 		}
 	}
 
+	err := validateResourceNames(res)
+	if err != nil {
+		return err
+	}
+
 	for i := range res.DNS {
-		rec := &res.DNS[i]
-		if !isDNSRecordType(rec.Type) {
-			return cfInvalid("serverless.cloudflare.resources.dns[%s]: unsupported record type %q", rec.Name, rec.Type)
+		err = validateDNSRecord(&res.DNS[i])
+		if err != nil {
+			return err
 		}
+	}
+
+	return validateZoneSettings(res.ZoneSettings)
+}
+
+// validateResourceNames requires the key each resource kind is created and
+// looked up by; the plan/apply pipeline (cli/internal/serverless/cloudflare)
+// refuses an empty one.
+func validateResourceNames(res *CFResources) error {
+	checks := []struct {
+		kind  string
+		names []string
+	}{
+		{"r2", resourceNames(res.R2, func(r *CFR2Resource) string { return r.Name })},
+		{"d1", resourceNames(res.D1, func(r *CFD1Resource) string { return r.Name })},
+		{"kv", resourceNames(res.KV, func(r *CFKVResource) string { return r.Name })},
+		{"secrets_store", resourceNames(res.SecretsStore, func(r *CFSecretsStoreResource) string { return r.Name })},
+		{"dispatch_namespaces", resourceNames(res.DispatchNamespaces,
+			func(r *CFDispatchNamespaceResource) string { return r.Name })},
+	}
+
+	for _, check := range checks {
+		if slices.Contains(check.names, "") {
+			return cfInvalid("serverless.cloudflare.resources.%s entry requires name", check.kind)
+		}
+	}
+
+	for i := range res.AIGateway {
+		if res.AIGateway[i].Slug == "" {
+			return cfInvalid("serverless.cloudflare.resources.ai_gateway entry requires slug")
+		}
+	}
+
+	return nil
+}
+
+// resourceNames returns the names of list.
+func resourceNames[T any](list []T, nameOf func(*T) string) []string {
+	out := make([]string, len(list))
+	for i := range list {
+		out[i] = nameOf(&list[i])
+	}
+
+	return out
+}
+
+// validateDNSRecord requires a supported type and the zone, name and content
+// the record is created from.
+func validateDNSRecord(rec *CFDNSRecord) error {
+	if !isDNSRecordType(rec.Type) {
+		return cfInvalid("serverless.cloudflare.resources.dns[%s]: unsupported record type %q", rec.Name, rec.Type)
+	}
+
+	if rec.Zone == "" || rec.Name == "" || rec.Content == "" {
+		return cfInvalid("serverless.cloudflare.resources.dns[%s]: zone, name and content are required", rec.Name)
+	}
+
+	return nil
+}
+
+// dnsAutoTTL is Cloudflare's "automatic" TTL, which is no floor at all.
+const dnsAutoTTL = 1
+
+// validateZoneSettings requires the zone, and refuses min_ttl 1 (automatic),
+// which cannot serve as a floor.
+func validateZoneSettings(settings *CFZoneSettings) error {
+	if settings == nil {
+		return nil
+	}
+
+	if settings.Zone == "" {
+		return cfInvalid("serverless.cloudflare.resources.zone_settings: zone is required")
+	}
+
+	if settings.MinTTL == dnsAutoTTL {
+		return cfInvalid("serverless.cloudflare.resources.zone_settings.min_ttl=1 (auto) is not a valid floor; " +
+			"pick an explicit number of seconds")
 	}
 
 	return nil

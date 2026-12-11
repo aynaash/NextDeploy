@@ -212,6 +212,19 @@ func TestFixturesPassSchema(t *testing.T) {
 	}
 }
 
+// TestFixturesLoad checks every shipped nextdeploy.yml through the Go loader:
+// a sample or scaffold the CLI refuses is a broken first run.
+func TestFixturesLoad(t *testing.T) {
+	for _, path := range fixtures(t) {
+		raw, _ := readFixture(t, path)
+
+		err := loadYAML(t, raw)
+		if err != nil {
+			t.Errorf("%s: the loader refuses it: %v", path, err)
+		}
+	}
+}
+
 // TestUnknownKeysFail adds an unknown key to every object in every fixture
 // the Go loader accepts: the schema must refuse it exactly when the loader
 // does (KnownFields(true)), and allow it only in free-form maps.
@@ -220,10 +233,7 @@ func TestUnknownKeysFail(t *testing.T) {
 	rejected := 0
 
 	for _, path := range fixtures(t) {
-		raw, value := readFixture(t, path)
-		if loadYAML(t, raw) != nil {
-			continue // a deliberately broken eval fixture.
-		}
+		_, value := readFixture(t, path)
 
 		for _, objPath := range objectPaths(value, "") {
 			mutated := deepCopy(value)

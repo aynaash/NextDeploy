@@ -59,20 +59,20 @@ func withItem(itemPath string, item doc) func(any) doc {
 func bindingItems() map[string]doc {
 	return map[string]doc{
 		"r2[]":                  {"name": "R2"},
-		"d1[]":                  {"name": "DB"},
-		"kv[]":                  {"name": "KV"},
-		"hyperdrive[]":          {"name": "HD"},
+		"d1[]":                  {"name": "DB", "id": "db-id"},
+		"kv[]":                  {"name": "KV", "namespace_id": "kv-id"},
+		"hyperdrive[]":          {"name": "HD", "id": "hd-id"},
 		"queues.producers[]":    {"name": "Q", "queue": "jobs"},
 		"vectorize[]":           {"name": "VEC"},
 		"ai[]":                  {"name": "AI"},
 		"durable_objects[]":     {"name": "DO", "class": "Room"},
 		"workflows[]":           {"name": "wf", "binding": "WF", "class_name": "Flow"},
-		"secrets_store[]":       {"name": "SS", "secret_name": "key"},
+		"secrets_store[]":       {"name": "SS", "store_id": "store", "secret_name": "key"},
 		"images[]":              {"name": "IMAGES"},
 		"services[]":            {"name": "SVC", "service": "auth"},
 		"browser[]":             {"name": "BROWSER"},
 		"analytics_engine[]":    {"name": "AE", "dataset": "events"},
-		"dispatch_namespaces[]": {"name": "DN"},
+		"dispatch_namespaces[]": {"name": "DN", "namespace": "tenants"},
 		"mtls_certificates[]":   {"name": "MTLS", "certificate_id": "cert"},
 		"ratelimit[]":           {"name": "RL", "namespace_id": "1", "limit": 10, "period": 10},
 		"plain_text[]":          {"name": "PT", "value": "v"},
@@ -136,6 +136,13 @@ func probes(t *testing.T) map[string]probe {
 			doc{"name": "DO", "class": " ", "class_name": "Room"},
 			doc{"name": "DO", "class_name": "  "},
 		}, resolve: nil},
+		"target_type":                  {base: minimalDoc, extra: nil, resolve: nil},
+		"target":                       {base: minimalDoc, extra: nil, resolve: nil},
+		"serverless.provider":          {base: minimalDoc, extra: nil, resolve: nil},
+		resPath + "zone_settings.zone": {base: withItem(resPath+"zone_settings", doc{"min_ttl": 60}), extra: nil, resolve: nil},
+		resPath + "zone_settings.min_ttl": {
+			base: withItem(resPath+"zone_settings", doc{"zone": "example.com"}), extra: []any{1, 0, 60}, resolve: nil,
+		},
 		"deployment.batch_size": {base: minimalDoc, extra: []any{3}, resolve: func() any {
 			return (*config.DeploymentConfig)(nil).Batch()
 		}},
@@ -177,10 +184,58 @@ func probes(t *testing.T) map[string]probe {
 		}
 	}
 
+	resourceItems := map[string]doc{
+		"r2[]": {"name": "bucket"}, "d1[]": {"name": "db"}, "kv[]": {"name": "kv"},
+		"secrets_store[]": {"name": "store"}, "dispatch_namespaces[]": {"name": "tenants"},
+		"ai_gateway[]": {"slug": "gw"},
+		"dns[]":        {"zone": "example.com", "name": "@", "type": "A", "content": "1.2.3.4"},
+	}
+
+	for itemPath, item := range resourceItems {
+		for field := range item {
+			if path := resPath + itemPath + "." + field; overridden[path] {
+				out[path] = probe{base: withItem(resPath+itemPath, item), extra: nil, resolve: nil}
+			}
+		}
+	}
+
+	for _, kind := range []string{"d1[]", "kv[]", "hyperdrive[]", "secrets_store[]", "dispatch_namespaces[]"} {
+		out[bndPath+kind] = probe{base: minimalDoc, extra: oneOfItems(bindingItems()[kind]), resolve: nil}
+	}
+
 	for itemPath, item := range bindingItems() {
 		for field := range item {
 			if path := bndPath + itemPath + "." + field; overridden[path] {
 				out[path] = probe{base: withItem(bndPath+itemPath, item), extra: nil, resolve: nil}
+			}
+		}
+	}
+
+	return out
+}
+
+// oneOfItems are probe items for an "id or ref" rule: the valid item, the
+// item with each id key and ref alone, empty, or missing altogether.
+func oneOfItems(valid doc) []any {
+	out := []any{deepCopy(valid)}
+	keys := []string{"id", "namespace_id", "store_id", "namespace", "ref"}
+
+	bare := doc{}
+
+	for key, value := range valid {
+		if !slices.Contains(keys, key) {
+			bare[key] = value
+		}
+	}
+
+	out = append(out, deepCopy(bare))
+
+	for _, key := range keys {
+		for _, value := range []any{"x", ""} {
+			item, isDoc := deepCopy(bare).(doc)
+			if isDoc {
+				item[key] = value
+				out = append(out, item)
 			}
 		}
 	}
@@ -466,13 +521,40 @@ type literals struct {
 	ints []any
 }
 
-// forEnum returns the literals of the enum's JSON type.
+// forEnum returns the literals of the enum's JSON type. A literal that is an
+// enum value in another case ("VPS") is left out: several validators ignore
+// case, while the schema lists the canonical spelling only.
 func (l *literals) forEnum(values []any) []any {
-	if _, isString := values[0].(string); isString {
-		return l.strs
+	if _, isString := values[0].(string); !isString {
+		return l.ints
 	}
 
-	return l.ints
+	var out []any
+
+	for _, literal := range l.strs {
+		if !otherCaseOf(literal, values) {
+			out = append(out, literal)
+		}
+	}
+
+	return out
+}
+
+// otherCaseOf reports whether literal matches one of values only when case is
+// ignored.
+func otherCaseOf(literal any, values []any) bool {
+	text, isString := literal.(string)
+	if !isString {
+		return false
+	}
+
+	for _, value := range values {
+		if want, ok := value.(string); ok && want != text && strings.EqualFold(want, text) {
+			return true
+		}
+	}
+
+	return false
 }
 
 var shortLiteral = regexp.MustCompile(`^[A-Za-z0-9_-]{1,24}$`)

@@ -95,9 +95,39 @@ func enum(mirror string, values []any, paths ...string) override {
 	return override{paths: paths, mirror: mirror, required: false, set: node{kwEnum: values}}
 }
 
-// appOverrides covers app: and gosidecar:.
+// requiredNonEmpty is a required string key that must not be "" (the Go
+// check compares with "" without trimming).
+func requiredNonEmpty(mirror string, paths ...string) override {
+	return override{paths: paths, mirror: mirror, required: true, set: node{kwMinLength: 1}}
+}
+
+// oneNonEmpty requires at least one of keys to hold a non-empty string, on
+// the object at path.
+func oneNonEmpty(mirror, path string, keys ...string) override {
+	alternatives := make([]any, len(keys))
+	for idx, key := range keys {
+		alternatives[idx] = node{kwRequired: []any{key}, kwProperties: node{key: node{kwMinLength: 1}}}
+	}
+
+	return override{paths: []string{path}, mirror: mirror, required: false, set: node{kwAnyOf: alternatives}}
+}
+
+// anyValues converts Go's allowed-value lists for an enum.
+func anyValues(values []string) []any {
+	out := make([]any, len(values))
+	for idx, value := range values {
+		out[idx] = value
+	}
+
+	return out
+}
+
+// appOverrides covers the targets, app: and gosidecar:.
 func appOverrides() []override {
 	return []override{
+		enum("target.go ValidateTarget, TargetTypes", anyValues(config.TargetTypes()), "target_type", "target"),
+		enum("target.go ValidateTarget, ServerlessProviders", anyValues(config.ServerlessProviders()),
+			"serverless.provider"),
 		{
 			paths: []string{"app"}, mirror: "appname.go ValidateAppName: app.name is required",
 			required: true, set: nil,
@@ -190,6 +220,15 @@ func cloudflareResources() []override {
 			mirror: "validateVectorizeResource index type", required: true,
 			set: node{kwEnum: []any{typeString, typeNumber, typeBoolean}},
 		},
+		requiredNonEmpty("validateResourceNames",
+			resPath+"r2[].name", resPath+"d1[].name", resPath+"kv[].name",
+			resPath+"secrets_store[].name", resPath+"dispatch_namespaces[].name", resPath+"ai_gateway[].slug"),
+		requiredNonEmpty("validateDNSRecord", resPath+"dns[].zone", resPath+"dns[].name", resPath+"dns[].content"),
+		requiredNonEmpty("validateZoneSettings zone", resPath+"zone_settings.zone"),
+		{
+			paths: []string{resPath + "zone_settings.min_ttl"}, mirror: "validateZoneSettings: 1 (auto) is no floor",
+			required: false, set: node{"not": node{"const": 1}},
+		},
 	}
 }
 
@@ -200,6 +239,18 @@ func cloudflareBindings() []override {
 		requiredNonBlank("checkWorkflow", bndPath+"workflows[].name", bndPath+"workflows[].class_name"),
 		requiredNonBlank("checkService", bndPath+"services[].service"),
 		requiredNonBlank("checkAnalyticsEngine", bndPath+"analytics_engine[].dataset"),
+		oneNonEmpty("checkD1Binding", bndPath+"d1[]", "id", "ref"),
+		oneNonEmpty("checkKVBinding (id is folded into namespace_id)", bndPath+"kv[]", "namespace_id", "id", "ref"),
+		oneNonEmpty("checkHyperdriveBinding", bndPath+"hyperdrive[]", "id", "ref"),
+		oneNonEmpty("checkSecretStoreBinding", bndPath+"secrets_store[]", "store_id", "ref"),
+		oneNonEmpty("checkDispatchNamespace", bndPath+"dispatch_namespaces[]", "namespace", "ref"),
+		requiredNonEmpty("checkSecretStoreBinding secret_name; checkMTLS; checkRateLimiter namespace_id",
+			bndPath+"secrets_store[].secret_name", bndPath+"mtls_certificates[].certificate_id",
+			bndPath+"ratelimit[].namespace_id"),
+		{
+			paths: []string{bndPath + "ratelimit[].limit"}, mirror: "checkRateLimiter limit >= 1", required: true,
+			set: node{kwMinimum: 1},
+		},
 		{
 			paths: []string{bndPath + "ratelimit[].period"}, mirror: "checkRateLimiter", required: true,
 			set: node{kwEnum: []any{rlShort, rlLong}},

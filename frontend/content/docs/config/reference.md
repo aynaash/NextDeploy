@@ -29,7 +29,7 @@ Contributors: after changing a config field, its comment, or `tools/schemagen/ov
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `version` | string | Schema version (`"1.0"`). |
-| `target_type` | string | `"vps"` or `"serverless"`. |
+| `target_type` | string | `"vps"` or `"serverless"` (case is ignored). Any other value is refused when the config loads. Empty: `serverless` when a `serverless:` block exists, else `vps`. |
 | `app.name` | string | Lowercase slug (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, 3 to 63 chars, no leading or trailing hyphen). |
 | `app.environment` | string | `"production"`, `"staging"`, or `"development"`. |
 | `app.domain` | string | Primary custom domain (e.g. `nextdeploy.org`). |
@@ -81,7 +81,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `serverless.provider` | string | none | `"cloudflare"` or `"aws"`. |
+| `serverless.provider` | string | none | `"cloudflare"` or `"aws"` (case is ignored). Any other value is refused when the config loads. |
 | `serverless.cloudflare.engine` | string | `"auto"` | `"auto"` (`nextserver` for Turbopack, `legacy` for Webpack), `"nextserver"`, or `"legacy"`. |
 | `serverless.cloudflare.compatibility_date` | string | `"2026-12-01"` | Cloudflare `workerd` compatibility date (`YYYY-MM-DD`). |
 | `serverless.cloudflare.compatibility_flags` | list | `[]` | Cloudflare Worker runtime flags. From `2026-08-04` workerd turns Node.js compatibility on by default; for older dates the list must include `nodejs_compat` or `nodejs_compat_v2` (NextDeploy adds `nodejs_compat` when unset). |

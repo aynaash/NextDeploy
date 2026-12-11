@@ -766,6 +766,28 @@
                 "d1": {
                   "items": {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "id": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "ref": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "ref"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "id": {
                         "description": "CF D1 database UUID.",
@@ -791,6 +813,28 @@
                 "dispatch_namespaces": {
                   "items": {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "namespace": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "namespace"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "ref": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "ref"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "name": {
                         "description": "JS env var (e.g. \"TENANTS\").",
@@ -874,6 +918,28 @@
                 "hyperdrive": {
                   "items": {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "id": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "ref": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "ref"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "id": {
                         "description": "CF Hyperdrive config UUID.",
@@ -916,6 +982,38 @@
                 "kv": {
                   "items": {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "namespace_id": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "namespace_id"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "id": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "ref": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "ref"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "id": {
                         "description": "Backward-compat alias normalized into NamespaceID.",
@@ -946,6 +1044,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "certificate_id": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "name": {
@@ -954,6 +1053,7 @@
                       }
                     },
                     "required": [
+                      "certificate_id",
                       "name"
                     ],
                     "type": "object"
@@ -1074,6 +1174,7 @@
                     "properties": {
                       "limit": {
                         "description": "Requests per period.",
+                        "minimum": 1,
                         "type": "integer"
                       },
                       "name": {
@@ -1083,6 +1184,7 @@
                       },
                       "namespace_id": {
                         "description": "Numeric rate limiter namespace ID.",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "period": {
@@ -1095,7 +1197,9 @@
                       }
                     },
                     "required": [
+                      "limit",
                       "name",
+                      "namespace_id",
                       "period"
                     ],
                     "type": "object"
@@ -1105,6 +1209,28 @@
                 "secrets_store": {
                   "items": {
                     "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "store_id": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "store_id"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "ref": {
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "ref"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "name": {
                         "description": "JS variable name.",
@@ -1117,6 +1243,7 @@
                       },
                       "secret_name": {
                         "description": "name of the secret within the store.",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "store_id": {
@@ -1125,7 +1252,8 @@
                       }
                     },
                     "required": [
-                      "name"
+                      "name",
+                      "secret_name"
                     ],
                     "type": "object"
                   },
@@ -1664,9 +1792,13 @@
                       },
                       "slug": {
                         "description": "pesastream.",
+                        "minLength": 1,
                         "type": "string"
                       }
                     },
+                    "required": [
+                      "slug"
+                    ],
                     "type": "object"
                   },
                   "type": "array"
@@ -1689,6 +1821,7 @@
                       },
                       "name": {
                         "description": "D1 database name.",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "protect": {
@@ -1706,6 +1839,9 @@
                         "type": "boolean"
                       }
                     },
+                    "required": [
+                      "name"
+                    ],
                     "type": "object"
                   },
                   "type": "array"
@@ -1719,12 +1855,16 @@
                         "type": "string"
                       },
                       "name": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "shared": {
                         "type": "boolean"
                       }
                     },
+                    "required": [
+                      "name"
+                    ],
                     "type": "object"
                   },
                   "type": "array"
@@ -1735,10 +1875,12 @@
                     "properties": {
                       "content": {
                         "description": "value.",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "name": {
                         "description": "\"@\" for apex, \"*\" for wildcard, or full FQDN.",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "priority": {
@@ -1769,11 +1911,15 @@
                       },
                       "zone": {
                         "description": "zone name (e.g. \"example.com\").",
+                        "minLength": 1,
                         "type": "string"
                       }
                     },
                     "required": [
-                      "type"
+                      "content",
+                      "name",
+                      "type",
+                      "zone"
                     ],
                     "type": "object"
                   },
@@ -1842,6 +1988,7 @@
                       },
                       "name": {
                         "description": "KV namespace title (e.g. \"app-rate-limit\").",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "protect": {
@@ -1851,6 +1998,9 @@
                         "type": "boolean"
                       }
                     },
+                    "required": [
+                      "name"
+                    ],
                     "type": "object"
                   },
                   "type": "array"
@@ -1960,6 +2110,7 @@
                       },
                       "name": {
                         "description": "Bucket name.",
+                        "minLength": 1,
                         "type": "string"
                       },
                       "protect": {
@@ -1983,6 +2134,9 @@
                         "type": "string"
                       }
                     },
+                    "required": [
+                      "name"
+                    ],
                     "type": "object"
                   },
                   "type": "array"
@@ -1992,6 +2146,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "name": {
+                        "minLength": 1,
                         "type": "string"
                       },
                       "secrets": {
@@ -2005,6 +2160,9 @@
                         "type": "boolean"
                       }
                     },
+                    "required": [
+                      "name"
+                    ],
                     "type": "object"
                   },
                   "type": "array"
@@ -2081,13 +2239,20 @@
                   "properties": {
                     "min_ttl": {
                       "description": "MinTTL lowers the TTL of every existing DNS record in the zone whose current TTL is higher than this value. Used during cutovers to reduce DNS propagation time. Records with TTL=1 (CF \"automatic\") are skipped. CF has no zone-level TTL setting, so this is implemented by iterating records — affects records NOT managed by NextDeploy too.",
+                      "not": {
+                        "const": 1
+                      },
                       "type": "integer"
                     },
                     "zone": {
                       "description": "zone name (e.g. \"example.com\").",
+                      "minLength": 1,
                       "type": "string"
                     }
                   },
+                  "required": [
+                    "zone"
+                  ],
                   "type": "object"
                 }
               },
@@ -2226,6 +2391,10 @@
         },
         "provider": {
           "description": "\"aws\" or \"cloudflare\".",
+          "enum": [
+            "aws",
+            "cloudflare"
+          ],
           "type": "string"
         },
         "region": {
@@ -2384,10 +2553,18 @@
     },
     "target": {
       "description": "alias for target_type.",
+      "enum": [
+        "vps",
+        "serverless"
+      ],
       "type": "string"
     },
     "target_type": {
       "description": "e.g., \"vps\", \"serverless\".",
+      "enum": [
+        "vps",
+        "serverless"
+      ],
       "type": "string"
     },
     "version": {
