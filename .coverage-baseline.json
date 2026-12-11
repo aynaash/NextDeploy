@@ -55,9 +55,11 @@
     "shared/sensitive": 100,
     "shared/telemetry": 95.76,
     "shared/traffic": 97.67,
-    "shared/updater": 97.18,
+    "shared/updater": 97.2,
+    "tools/caddybuild": 85.71,
     "tools/covratchet": 97.01,
     "tools/docfacts": 97.67,
-    "tools/lintratchet": 98.26
+    "tools/lintratchet": 98.26,
+    "tools/releasesign": 95.35
   }
 }

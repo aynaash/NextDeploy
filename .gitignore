@@ -1,6 +1,7 @@
 # ── Build artifacts ──────────────────────────────────────────────
 /bin/
 /dist/
+/build/caddy/
 /nextdeploy
 /nextdeployd
 /test/stress/bin/

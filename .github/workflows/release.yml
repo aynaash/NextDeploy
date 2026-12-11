@@ -90,8 +90,9 @@ jobs:
       - name: Verify release assets
         run: |
           echo "🔍 Release assets:"
-          ls -lh dist/*.tar.gz dist/*.zip 2>/dev/null || true
+          ls -lh dist/*.tar.gz dist/*.zip build/caddy/*.tar.gz 2>/dev/null || true
           test -s dist/checksums.txt.minisig || { echo "::error::checksums.txt.minisig missing"; exit 1; }
+          grep -q 'caddy-coraza_.*_linux_amd64.tar.gz' dist/checksums.txt || { echo "::error::Caddy build missing from checksums.txt"; exit 1; }
           echo ""
           echo "📋 Checksums:"
           cat dist/checksums.txt 2>/dev/null || echo "No checksums found"

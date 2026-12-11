@@ -49,7 +49,7 @@ func installEverything(host *fakeHost, cmd string) {
 	case strings.Contains(cmd, "dl.cloudsmith.io"), strings.Contains(cmd, "copr enable"):
 		host.bins["caddy"] = "/usr/bin/caddy"
 		host.files["/lib/systemd/system/caddy.service"] = []byte("packaged unit")
-	case strings.Contains(cmd, "caddyserver.com/api/download"):
+	case strings.HasPrefix(cmd, "fetch-release "):
 		// The replacement binary is the one that reports the module.
 		host.outputs["caddy list-modules"] = "http.handlers.waf\ndns.providers.cloudflare\n"
 	case strings.Contains(cmd, aptGet+" install"):
