@@ -604,7 +604,8 @@ describe('handler', () => {
         try {
             const res = await bridge.handler({
                 version: '2.0',
-                requestContext: { http: { method: 'POST' } },
+                // No origin secret here, so the request must be IAM-authenticated.
+                requestContext: { http: { method: 'POST' }, authorizer: { iam: { accountId: '123' } } },
                 rawPath: '/_nextdeploy/revalidate',
                 headers: { authorization: 'Bearer forged-forged-forged-forged' },
                 body: '{"path":"/*"}',
@@ -658,8 +659,15 @@ describe('CloudFront origin secret', () => {
         assert.equal(res.statusCode, 403);
     });
 
-    test('lets everything through when no secret is configured (older deploys)', async () => {
+    test('without a secret, refuses a request the Function URL did not authenticate (public URL)', async (t) => {
+        t.mock.method(console, 'error', () => undefined);
         const res = await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
+        assert.equal(res.statusCode, 403);
+    });
+
+    test('without a secret, lets an IAM-authenticated request through (AWS_IAM URL mid-migration)', async () => {
+        const iamEvent = { ...ev({}), requestContext: { http: { method: 'GET' }, authorizer: { iam: { accountId: '123' } } } };
+        const res = await bridge.__test__.handle(iamEvent, { env: {}, proxy: okProxy });
         assert.equal(res.statusCode, 200);
     });
 
@@ -719,7 +727,8 @@ describe('6 MB response limit', () => {
     test('an oversized response becomes a 502 that names the limit, and is logged', async (t) => {
         const errors = t.mock.method(console, 'error', () => undefined);
         const big = { statusCode: 200, headers: {}, body: 'a'.repeat(bridge.__test__.MAX_RESPONSE_BYTES), isBase64Encoded: true };
-        const res = await bridge.__test__.handle({ version: '2.0', rawPath: '/big', requestContext: { http: { method: 'GET' } } },
+        const res = await bridge.__test__.handle({ version: '2.0', rawPath: '/big',
+            requestContext: { http: { method: 'GET' }, authorizer: { iam: { accountId: '123' } } } },
             { env: {}, proxy: () => Promise.resolve(big) });
         assert.equal(res.statusCode, 502);
         assert.match(res.body, /6 MB/);

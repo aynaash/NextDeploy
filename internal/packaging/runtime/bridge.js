@@ -31,7 +31,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
  * @property {string} [path] 1.0 only.
  * @property {Record<string, string | undefined> | null} [queryStringParameters] 1.0 (decoded values).
  * @property {Record<string, string[] | undefined> | null} [multiValueQueryStringParameters] 1.0 (decoded values).
- * @property {{ http?: { method?: string } }} [requestContext]
+ * @property {{ http?: { method?: string }, authorizer?: { iam?: object | null } | null }} [requestContext]
  * @property {string | null} [body]
  * @property {boolean} [isBase64Encoded]
  */
@@ -741,20 +741,30 @@ const handleRevalidate = async (event, deps) => {
 
 /**
  * Constant-time check of the CloudFront origin header against ND_ORIGIN_SECRET.
- * With no secret configured (a function deployed before NextDeploy added it)
- * every request passes, as it did then.
+ * With no secret configured (a deploy migrating from an AWS_IAM Function URL,
+ * before the secret is set) only a request Lambda already authenticated with
+ * IAM passes. Once the URL is public (auth type NONE) a missing secret must
+ * not open it to everyone.
  * @param {LambdaHttpEvent} event
  * @param {NodeJS.ProcessEnv} env
  * @returns {boolean}
  */
 const fromCloudFront = (event, env) => {
     const secret = envValue(env, ORIGIN_SECRET_ENV);
-    if (secret === undefined) return true;
+    if (secret === undefined) return iamAuthorized(event);
     const given = requestHeaders(event)[ORIGIN_SECRET_HEADER] ?? '';
     const a = nodeCrypto.createHash('sha256').update(given).digest();
     const b = nodeCrypto.createHash('sha256').update(secret).digest();
     return nodeCrypto.timingSafeEqual(a, b);
 };
+
+/**
+ * Whether the Function URL authenticated the caller with IAM: auth type
+ * AWS_IAM fills requestContext.authorizer.iam.
+ * @param {LambdaHttpEvent} event
+ * @returns {boolean}
+ */
+const iamAuthorized = (event) => event.requestContext?.authorizer?.iam != null;
 
 /**
  * The size of the JSON Lambda sends for result, in bytes.
