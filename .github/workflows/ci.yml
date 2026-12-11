@@ -63,6 +63,10 @@ jobs:
       - name: Verify docs against code
         working-directory: frontend
         run: npm run docs:verify
+      - name: Lint the site (eslint, zero warnings)
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npm run lint
 
   fmt:
     name: Format Check
