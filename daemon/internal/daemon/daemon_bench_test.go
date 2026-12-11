@@ -125,7 +125,7 @@ func BenchmarkSidecarPrerenderedHit(b *testing.B) {
 		b.Run(testCase.name, func(b *testing.B) {
 			req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/blog/post-250", http.NoBody)
 			if testCase.rsc != "" {
-				req.Header.Set("Rsc", testCase.rsc)
+				req = benchRSCNavigation(b, "/blog/post-250")
 			}
 
 			b.SetBytes(testCase.size)
@@ -141,6 +141,29 @@ func BenchmarkSidecarPrerenderedHit(b *testing.B) {
 			}
 		})
 	}
+}
+
+// benchRSCNavigation is the request the app router sends for a client-side
+// navigation to target: the router headers, and ?_rsc= set to their hash,
+// which the sidecar checks before it answers from its RSC cache (B-8). A
+// bare `Rsc: 1` request, without _rsc, goes to Node as next start's would.
+func benchRSCNavigation(b *testing.B, target string) *http.Request {
+	b.Helper()
+
+	header := http.Header{}
+	header.Set(nextRSCHeader, "1")
+	header.Set(nextRouterStateTreeHeader, rscTestStateTree)
+	header.Set(nextURLHeader, "/")
+
+	current, _, ok := expectedRSCUnionQuery(header)
+	if !ok {
+		b.Fatal("no expected _rsc for the bench headers")
+	}
+
+	req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, target+"?_rsc="+current, http.NoBody)
+	req.Header = header
+
+	return req
 }
 
 // BenchmarkSidecarIndexPrerenderedRoutes measures building the prerender
