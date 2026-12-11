@@ -423,7 +423,7 @@ func runNextBuildForMetadata(project metadataProject) (*NextBuildMetadata, error
 
 	buildCmd = MaybeInjectWebpackFlag(buildCmd, project.cwd, project.nextConfig, nextVersion, NextCoreLogger)
 
-	return CollectBuildMetadata(buildCmd)
+	return CollectBuildMetadata(buildCmd, project.features.DistDir)
 }
 
 // LoadMetadata reads and unmarshals the generated .nextdeploy/metadata.json file.
