@@ -177,7 +177,7 @@ func (s *SidecarHandler) handleImageOptimization(writer http.ResponseWriter, req
 		return
 	}
 
-	cachePath := imageCachePath(s.imageCacheDir, params)
+	cachePath := imageCachePath(s.imageCacheDir, params, plan)
 	cacheTTL := imageCacheTTLSeconds(cfg)
 
 	if s.serveCachedImage(writer, req, cachePath, imageCacheControl(plan, cacheTTL), cacheTTL) {
@@ -290,6 +290,47 @@ func (s *SidecarHandler) optimizeAndServeImage(
 	}
 
 	s.writeOptimizedImage(writer, req, output, imageCacheControl(plan, cacheTTL))
+
+	s.maybeSweepImageCache(time.Duration(cacheTTL) * time.Second)
+}
+
+// maybeSweepImageCache removes expired cache entries at most once per ttl.
+// serveCachedImage never serves an entry older than ttl, so they only take
+// disk; without the sweep the cache grew for the life of the release.
+func (s *SidecarHandler) maybeSweepImageCache(ttl time.Duration) {
+	nowSec := time.Now().Unix()
+	lastSec := s.imageSweptAt.Load()
+
+	if nowSec-lastSec < int64(ttl/time.Second) || !s.imageSweptAt.CompareAndSwap(lastSec, nowSec) {
+		return
+	}
+
+	sweepImageCache(s.imageCacheDir, ttl, s.logf)
+}
+
+// sweepImageCache deletes the files in dir last written more than ttl ago.
+func sweepImageCache(dir string, ttl time.Duration, logf func(format string, args ...any)) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		logf("[gosidecar] sweep image cache %s: %v", dir, err)
+
+		return
+	}
+
+	cutoff := time.Now().Add(-ttl)
+
+	for _, entry := range entries {
+		info, infoErr := entry.Info()
+		if infoErr != nil || !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
+			continue
+		}
+
+		// #nosec G703 -- dir is imageCacheDir and the name comes from ReadDir.
+		removeErr := os.Remove(filepath.Join(dir, entry.Name()))
+		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			logf("[gosidecar] remove expired image cache entry %s: %v", entry.Name(), removeErr)
+		}
+	}
 }
 
 func (s *SidecarHandler) writeOptimizedImage(
@@ -462,10 +503,22 @@ func parseImageQuality(raw string, cfg *nextcore.ImageConfig) (int, error) {
 	return quality, nil
 }
 
+// imageCacheSubdir holds an app's optimized images, one directory per
+// release, under the app's directory.
+const imageCacheSubdir = "cache/images"
+
 // imageCachePath is where the optimized result for params is cached: the
-// sha256 of url, width and quality, so the name never carries user input.
-func imageCachePath(cacheDir string, params imageOptimizationRequest) string {
-	cacheKey := sha256.Sum256([]byte(params.sourceURL + "\x00" + strconv.Itoa(params.width) +
+// sha256 of the source, width and quality, so the name never carries user
+// input. A local source is keyed on the file plan reads, not the url: its
+// query string is not part of the file name, and keyed on the url every
+// /a.jpg?x=N cached another copy of the same image.
+func imageCachePath(cacheDir string, params imageOptimizationRequest, plan imageSourcePlan) string {
+	source := params.sourceURL
+	if !plan.remote {
+		source = "local\x00" + plan.root + "\x00" + plan.relative
+	}
+
+	cacheKey := sha256.Sum256([]byte(source + "\x00" + strconv.Itoa(params.width) +
 		"\x00" + strconv.Itoa(params.quality)))
 
 	return filepath.Join(cacheDir, hex.EncodeToString(cacheKey[:])+".jpg")

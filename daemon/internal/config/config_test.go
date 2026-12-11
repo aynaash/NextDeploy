@@ -296,3 +296,34 @@ func TestReadBuildLock(t *testing.T) {
 		t.Error("ReadBuildLock accepted a missing file")
 	}
 }
+
+// A daemon run by hand restarts itself with --config=<ConfigPath>. Nothing
+// set ConfigPath, so the replacement loaded defaults with --config= and
+// generated a new, unsaved security secret the CLI could not sign with.
+func TestLoadConfigRecordsItsPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	path := filepath.Join(dir, "config.json")
+	writeTestFile(t, path, `{"security_secret":"abc","config_path":"/elsewhere.json"}`)
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig error: %v", err)
+	}
+
+	if cfg.ConfigPath != path {
+		t.Errorf("ConfigPath = %q, want %q", cfg.ConfigPath, path)
+	}
+
+	missing := filepath.Join(dir, "absent.json")
+
+	cfg, err = LoadConfig(missing)
+	if err != nil {
+		t.Fatalf("LoadConfig(missing) error: %v", err)
+	}
+
+	if cfg.ConfigPath != missing {
+		t.Errorf("ConfigPath for a missing file = %q, want %q", cfg.ConfigPath, missing)
+	}
+}

@@ -77,9 +77,30 @@ func requireWaitsForCaddyLock(t *testing.T, manager *CaddyManager, call func() e
 		if err != nil {
 			t.Fatalf("after the lock was released: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(afterReleaseBudget(t)):
 		t.Fatal("still blocked after the lock was released")
 	}
+}
+
+// afterReleaseBudget is how long a call may take once the lock is free. The
+// call runs the fake caddy and systemctl scripts, which took over 10 seconds
+// on a machine busy with parallel test runs, so a fixed bound was flaky. It
+// uses the test binary's own deadline instead, keeping a margin so a real
+// hang still fails here with a clear message rather than as a panic.
+func afterReleaseBudget(t *testing.T) time.Duration {
+	t.Helper()
+
+	const (
+		fallback = 2 * time.Minute
+		margin   = 10 * time.Second
+	)
+
+	deadline, hasDeadline := t.Deadline()
+	if !hasDeadline {
+		return fallback
+	}
+
+	return max(time.Until(deadline)-margin, time.Second)
 }
 
 // D11: a deploy's EnsureMainCaddyfileFor and the caddy-ban reload both

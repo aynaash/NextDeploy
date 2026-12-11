@@ -3342,7 +3342,8 @@ func copyTreeEntry(root *os.Root, src, path string, entry fs.DirEntry) error {
 	return nil
 }
 
-// copyFileInto copies the file at src to rel inside root.
+// copyFileInto copies the file at src, with its permission bits, to rel
+// inside root.
 func copyFileInto(root *os.Root, src, rel string) error {
 	source, err := os.Open(filepath.Clean(src))
 	if err != nil {
@@ -3356,9 +3357,25 @@ func copyFileInto(root *os.Root, src, rel string) error {
 		}
 	}()
 
-	target, err := root.Create(rel)
+	info, err := source.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", src, err)
+	}
+
+	// Keep the source's permission bits: root.Create made every file 0666
+	// minus umask, so binaries lost their execute bits.
+	perm := info.Mode().Perm()
+
+	target, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", rel, err)
+	}
+
+	// Chmod as well: OpenFile's mode is masked by umask and ignored for a
+	// file that already exists.
+	err = target.Chmod(perm)
+	if err != nil {
+		return closeFileAfterError(target, fmt.Errorf("chmod %s: %w", rel, err))
 	}
 
 	_, err = io.Copy(target, source)

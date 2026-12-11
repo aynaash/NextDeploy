@@ -511,10 +511,15 @@ func TestSidecarImageCacheHitDoesNotUseOptimizationSemaphore(t *testing.T) {
 	defer handler.Close()
 
 	sourceURL := "/sample.jpg"
-	key := sha256.Sum256([]byte(sourceURL + "\x00" + "20" + "\x00" + "75"))
+
+	plan, err := handler.planImageSource(sourceURL)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	cached := []byte("cached-jpeg")
-	mustWriteSidecarFixture(t, filepath.Join(cacheDir, fmt.Sprintf("%x.jpg", key)), cached)
+	params := imageOptimizationRequest{sourceURL: sourceURL, width: 20, quality: 75}
+	mustWriteSidecarFixture(t, imageCachePath(cacheDir, params, plan), cached)
 
 	for range cap(handler.imageSem) {
 		handler.imageSem <- struct{}{}
