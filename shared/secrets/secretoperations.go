@@ -306,8 +306,13 @@ func (sm *SecretManager) lookupProviders(name string) (string, bool) {
 	return "", false
 }
 
+// errNullSecret is an import entry whose value is JSON null.
+var errNullSecret = errors.New("secret entry is null")
+
 // ImportSecrets merges the secrets in a JSON file written by ExportSecrets,
-// overwriting entries with the same name.
+// overwriting entries with the same name. The file is checked as a whole
+// first: a null entry or a name SetSecret would refuse (PATH, NODE_OPTIONS,
+// …) rejects the import and nothing is merged.
 func (sm *SecretManager) ImportSecrets(filePath string) error {
 	// #nosec G304
 	data, err := os.ReadFile(filePath)
@@ -320,6 +325,17 @@ func (sm *SecretManager) ImportSecrets(filePath string) error {
 	err = json.Unmarshal(data, &secrets)
 	if err != nil {
 		return fmt.Errorf("failed to parse secrets: %w", err)
+	}
+
+	for name, secret := range secrets {
+		if secret == nil {
+			return fmt.Errorf("import %s: %q: %w", filePath, name, errNullSecret)
+		}
+
+		err = ValidateSecretName(name)
+		if err != nil {
+			return fmt.Errorf("import %s: %w", filePath, err)
+		}
 	}
 
 	sm.mu.Lock()
