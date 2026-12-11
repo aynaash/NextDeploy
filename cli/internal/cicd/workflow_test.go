@@ -193,6 +193,21 @@ func TestRenderPreviewWorkflows(t *testing.T) {
 	if !strings.Contains(preview, "NEXTDEPLOY_CF_STATE_KEY") || !strings.Contains(cleanup, "NEXTDEPLOY_CF_STATE_KEY") {
 		t.Error("preview workflows must pass the optional shared resource-state secret")
 	}
+
+	// The jobs run the PR's own code with Cloudflare credentials. A fork PR
+	// gets no secrets (and would fail confusingly), so it is skipped; the
+	// preview environment lets the owner scope a preview-only token to it or
+	// require a reviewer before a PR's code sees any secret.
+	for name, yml := range map[string]string{"preview": preview, "cleanup": cleanup} {
+		for _, want := range []string{
+			"if: github.event.pull_request.head.repo.full_name == github.repository",
+			"environment: preview",
+		} {
+			if !strings.Contains(yml, want) {
+				t.Errorf("%s workflow missing %q", name, want)
+			}
+		}
+	}
 }
 
 func TestRenderPreviewWorkflows_AreValidYAML(t *testing.T) {

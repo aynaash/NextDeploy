@@ -54,6 +54,11 @@ permissions:
 
 jobs:
   preview:
+    # The job runs the PR's code with Cloudflare credentials. Fork PRs get no
+    # secrets, so they are skipped. Give the "preview" environment a
+    # preview-only token, or required reviewers, to limit what a PR can reach.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    environment: preview
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -161,6 +166,9 @@ permissions:
 
 jobs:
   destroy:
+    # Same scope as the preview job: same-repo PRs, "preview" environment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    environment: preview
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
