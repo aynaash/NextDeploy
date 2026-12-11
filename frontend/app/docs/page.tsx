@@ -451,15 +451,19 @@ export default function DocsIndex() {
       <p className="text-muted-300 mb-4">
         Runs as a systemd service on your server. It handles health checks,
         atomic swaps, releases and secret injection, and the CLI talks to it
-        over a Unix socket. <em>You don&apos;t need it for serverless.</em>
+        over a Unix socket. You don&apos;t install it by hand.{" "}
+        <em>You don&apos;t need it for serverless.</em>
       </p>
-      <Tabs defaultValue="script" className="w-full mb-8">
+      <Tabs defaultValue="prepare" className="w-full mb-8">
         <TabsList className="bg-surface-900 border border-surface-700">
-          <TabsTrigger value="script">Install script</TabsTrigger>
+          <TabsTrigger value="prepare">nextdeploy prepare</TabsTrigger>
           <TabsTrigger value="go">Go (source)</TabsTrigger>
         </TabsList>
-        <TabsContent value="script" className="mt-2">
-          <CodeBlock code="curl -sSf https://nextdeploy.org/daemon.sh | sudo bash" />
+        <TabsContent value="prepare" className="mt-2">
+          <CodeBlock code="nextdeploy prepare" />
+          <p className="text-xs text-surface-400 mt-2 mb-0">
+            Run it from your machine. It sets up the server and installs nextdeployd.
+          </p>
         </TabsContent>
         <TabsContent value="go" className="mt-2">
           <CodeBlock code="go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@main" />
