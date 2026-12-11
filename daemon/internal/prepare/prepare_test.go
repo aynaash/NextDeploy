@@ -38,6 +38,7 @@ func installEverything(host *fakeHost, cmd string) {
 		host.files[GeoDBPath] = []byte("mmdb")
 	case strings.Contains(cmd, "nodesource"):
 		host.bins["node"] = "/usr/bin/node"
+		host.outputs["node --version"] = "v" + NodeMajor + ".12.0\n"
 		host.bins["npm"] = "/usr/bin/npm"
 		host.bins["npx"] = "/usr/bin/npx"
 		host.bins["corepack"] = "/usr/bin/corepack"

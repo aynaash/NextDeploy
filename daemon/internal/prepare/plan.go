@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -63,6 +64,9 @@ var errNoPackageManager = errors.New("no supported package manager (apt/dnf/yum)
 // errNotOnPath means an installer reported success but its binary can't be
 // found, so it can't be linked where systemd units look.
 var errNotOnPath = errors.New("installed but not on PATH")
+
+// errNodeTooOld means the node the units run is older than NodeMajor.
+var errNodeTooOld = errors.New("node is older than the pinned Node.js major")
 
 // errFail2banMissing means the jails can't be installed because fail2ban
 // itself isn't there.
@@ -448,7 +452,9 @@ func runtimeSteps(manager PackageManager) []Step {
 func nodeStep(manager PackageManager) Step {
 	return Step{
 		Name: "Install Node.js " + NodeMajor + " (NodeSource, signed repo, pinned key)",
-		Done: func(host Host) bool { return host.Exists(BinDir+"/node") || hasWorkingNode(host) },
+		// Any node used to count, so a host with Node 16 or 18 skipped the
+		// step. A newer major than NodeMajor is kept, not downgraded.
+		Done: func(host Host) bool { return nodeMeetsPin(installedNodeVersion(host)) },
 		Apply: func(host Host) error {
 			err := installNodeSourceKey(host, manager)
 			if err != nil {
@@ -460,7 +466,20 @@ func nodeStep(manager PackageManager) Step {
 				return err
 			}
 
-			return linkIntoBinDir(host, "node", "npm", "npx")
+			err = linkIntoBinDir(host, "node", "npm", "npx")
+			if err != nil {
+				return err
+			}
+
+			// apt-get update only warns when the NodeSource repo cannot be
+			// fetched, and the install then takes the distro's older nodejs;
+			// an older node already in BinDir is not replaced either.
+			version := installedNodeVersion(host)
+			if !nodeMeetsPin(version) {
+				return fmt.Errorf("%w: the units would run %q, need %s or newer", errNodeTooOld, version, NodeMajor)
+			}
+
+			return nil
 		},
 		Optional: false,
 	}
@@ -493,15 +512,39 @@ func corepackStep() Step {
 	}
 }
 
-// hasWorkingNode reports whether node resolves and runs, wherever it lives.
-func hasWorkingNode(host Host) bool {
-	if _, ok := host.LookPath("node"); !ok {
+// installedNodeVersion is `node --version` for the node the units run:
+// BinDir/node when it exists, else node on PATH (linkIntoBinDir links it
+// there). It is "" when there is none or it does not run.
+func installedNodeVersion(host Host) string {
+	node := BinDir + "/node"
+	if !host.Exists(node) {
+		if _, ok := host.LookPath("node"); !ok {
+			return ""
+		}
+
+		node = "node"
+	}
+
+	out, err := host.Run(node, "--version")
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(out)
+}
+
+// nodeMeetsPin reports whether version ("v22.12.0") is NodeMajor or newer.
+func nodeMeetsPin(version string) bool {
+	major, _, _ := strings.Cut(strings.TrimPrefix(version, "v"), ".")
+
+	got, err := strconv.Atoi(major)
+	if err != nil {
 		return false
 	}
 
-	_, err := host.Run("node", "--version")
+	want, err := strconv.Atoi(NodeMajor)
 
-	return err == nil
+	return err == nil && got >= want
 }
 
 // linkIntoBinDir symlinks each named binary into BinDir. systemd ExecStart
