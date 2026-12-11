@@ -199,7 +199,7 @@ func TestProviderGuardAgainstSecretWipe(t *testing.T) {
 		provider, _ := newProviderTestProvider(t, srv)
 
 		err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
-		if !errors.Is(err, errCFSecretWipeRefused) || !strings.Contains(err.Error(), "(DB_URL)") {
+		if !errors.Is(err, errCFSecretWipeRefused) || !strings.Contains(err.Error(), "DB_URL: not in this deploy") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -218,12 +218,47 @@ func TestProviderGuardAgainstSecretWipe(t *testing.T) {
 
 func TestProviderRefuseSecretWipeMessage(t *testing.T) {
 	err := refuseSecretWipe(map[string]string{}, map[string]string{"B": "", "A": ""})
-
-	want := "refusing to upload a Worker that would strip 2 live secret(s) (A, B): " +
-		"the incoming secret set omits them and CF uploads are replace-not-merge; " +
-		"set cloudflare.allow_secret_wipe: true to override"
-	if err == nil || err.Error() != want || !errors.Is(err, errCFSecretWipeRefused) {
+	if !errors.Is(err, errCFSecretWipeRefused) {
 		t.Fatalf("err = %v", err)
+	}
+
+	msg := err.Error()
+	for _, want := range []string{
+		"2 live secret(s) are missing",
+		"A, B: not in this deploy's secrets",
+		"serverless.cloudflare.allow_secret_wipe: true",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q:\n%s", want, msg)
+		}
+	}
+
+	if strings.Contains(msg, "include:") {
+		t.Errorf("no key was held back by a default exclude, so no include line:\n%s", msg)
+	}
+}
+
+// A live secret held back only by the default deploy-credential exclude gets
+// the exact include line, before the wipe override.
+func TestProviderRefuseSecretWipe_SuggestsIncludeFirst(t *testing.T) {
+	err := refuseSecretWipe(map[string]string{"AUTH_SECRET": "x"}, map[string]string{
+		"AUTH_SECRET": "", "CLOUDFLARE_API_TOKEN": "", "GITHUB_TOKEN": "", "OLD_FLAG": "",
+	})
+	if !errors.Is(err, errCFSecretWipeRefused) {
+		t.Fatalf("err = %v", err)
+	}
+
+	msg := err.Error()
+
+	include := strings.Index(msg, "include: [CLOUDFLARE_API_TOKEN, GITHUB_TOKEN]")
+	wipe := strings.Index(msg, "allow_secret_wipe")
+
+	if include < 0 || wipe < include {
+		t.Errorf("want the include line, then the wipe override:\n%s", msg)
+	}
+
+	if !strings.Contains(msg, "OLD_FLAG: not in this deploy's secrets") || strings.Contains(msg, "AUTH_SECRET") {
+		t.Errorf("want OLD_FLAG reported as gone and AUTH_SECRET not mentioned:\n%s", msg)
 	}
 }
 

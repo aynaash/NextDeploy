@@ -40,6 +40,7 @@ const (
 	workerBundleName   = "worker.mjs"
 	internalDirName    = "_nextdeploy"
 	esbuildMetaName    = "esbuild-meta.json"
+	compatReportName   = "compat-report.json"
 )
 
 // BuildWorkerBundle adapts a Next.js standalone build into a single
@@ -320,13 +321,25 @@ func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildSta
 		esbuildDur: esbuildDur,
 		totalDur:   time.Since(buildStart),
 	})
-	emitCompatibilityReport(&report, filepath.Join(stagingDir, internalDirName, "compat-report.json"), b.log)
+	b.reportCompatibility(&report, stagingDir)
+
+	return output, nil
+}
+
+// reportCompatibility writes compat-report.json into stagingDir and logs its
+// warnings.
+func (b *workerBuild) reportCompatibility(report *CompatibilityReport, stagingDir string) {
+	emitCompatibilityReport(report, filepath.Join(stagingDir, internalDirName, compatReportName), b.log)
 
 	for _, warning := range report.Warnings {
 		b.log.Warn("Compatibility: %s", warning)
 	}
 
-	return output, nil
+	if len(report.StubbedAppModules) > 0 {
+		// The staging dir becomes .nextdeploy-cf once the build succeeds.
+		b.log.Info("Files that import each stubbed module: %s",
+			filepath.Join(b.standaloneDir, buildOutputDirName, internalDirName, compatReportName))
+	}
 }
 
 // runEngineEsbuild bundles with the esbuild configuration of the engine

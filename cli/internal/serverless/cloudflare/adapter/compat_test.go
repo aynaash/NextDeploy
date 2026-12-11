@@ -237,3 +237,32 @@ func TestBuildCompatibilityReport_SecurityWarningsComeFirst(t *testing.T) {
 		t.Fatalf("Warnings = %q, want the VULNERABLE banner first, then the others", report.Warnings)
 	}
 }
+
+// Every stubbed module goes in one line with its file count, not one line
+// per importing file.
+func TestStubbedModulesWarning(t *testing.T) {
+	if got := stubbedModulesWarning(nil); got != "" {
+		t.Errorf("no stubs must be quiet, got %q", got)
+	}
+
+	got := stubbedModulesWarning([]ModuleClassification{
+		{
+			Specifier: "child_process", Category: categoryStubbedBuiltin, FrameworkInternal: false,
+			Importers: []string{"a.js"},
+		},
+		{
+			Specifier: "os", Category: categoryStubbedBuiltin, FrameworkInternal: false,
+			Importers: []string{"a.js", "b.js", "c.js"},
+		},
+	})
+
+	for _, want := range []string{"child_process (1 file)", "os (3 files)", "compat-report.json"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("warning %q lacks %q", got, want)
+		}
+	}
+
+	if strings.Count(got, "\n") != 0 {
+		t.Errorf("want one line, got %q", got)
+	}
+}

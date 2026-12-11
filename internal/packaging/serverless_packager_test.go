@@ -151,8 +151,9 @@ func TestPackage_CloudflareCollectsAssetsAndArtifacts(t *testing.T) {
 		t.Fatalf("Package: %v", err)
 	}
 
-	if result.LambdaZipPath == "" || result.LambdaZipSize <= 0 {
-		t.Errorf("lambda zip not recorded: %+v", result)
+	// Workers never run the Lambda zip, so Cloudflare doesn't build it.
+	if result.LambdaZipPath != "" || result.LambdaZipSize != 0 {
+		t.Errorf("cloudflare built a lambda zip: %+v", result)
 	}
 
 	if result.StandaloneTarPath == "" || result.StandaloneTarSize <= 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/cloudflare/cloudflare-go/v6"
@@ -31,6 +32,9 @@ const (
 )
 
 var errCFZoneNotFound = errors.New("no Cloudflare zone found for domain")
+
+// errCFPurgeDenied marks a cache purge Cloudflare refused for the token.
+var errCFPurgeDenied = errors.New("the Cloudflare API token may not purge this zone's cache")
 
 // providerCloudflareBlock returns the serverless.cloudflare block, or nil.
 func providerCloudflareBlock(cfg *config.NextDeployConfig) *config.CloudflareConfig {
@@ -456,6 +460,22 @@ func cachePurgeHosts(purgeCfg *config.CFCachePurge, domain string) []string {
 	}
 
 	return purgeCfg.Hosts
+}
+
+// explainPurgeDenied turns a 401/403 from the purge API into the fix: the
+// token needs Zone → Cache Purge → Purge on the zone. Other errors pass
+// through unchanged.
+func explainPurgeDenied(err error, zone string) error {
+	var apiErr *cloudflare.Error
+	if !errors.As(err, &apiErr) ||
+		apiErr.StatusCode != http.StatusUnauthorized && apiErr.StatusCode != http.StatusForbidden {
+		return err
+	}
+
+	return fmt.Errorf("%w (HTTP %d). The deploy went out, but visitors may get cached old pages until the "+
+		"cache expires. Fix: give the token Zone → Cache Purge → Purge for %s (a User API Token; an Account "+
+		"token can't purge), or purge once in the Cloudflare dashboard under Caching → Configuration: %w",
+		errCFPurgeDenied, apiErr.StatusCode, zone, err)
 }
 
 func isScopedPurgeUnsupported(err error) bool {
