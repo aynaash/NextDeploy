@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"errors"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
@@ -275,4 +279,56 @@ func envTestBindings() *config.CFBindings {
 	}
 
 	return bindings
+}
+
+// envTestLengthConfig is a Cloudflare config with the given app name and one
+// R2 resource.
+func envTestLengthConfig(appName, bucket string) *config.NextDeployConfig {
+	cfg := new(config.NextDeployConfig)
+
+	err := yaml.Unmarshal([]byte("app:\n  name: "+appName+"\nserverless:\n  provider: cloudflare\n"+
+		"  cloudflare:\n    resources:\n      r2:\n        - name: "+bucket+"\n"), cfg)
+	if err != nil {
+		panic(err)
+	}
+
+	return cfg
+}
+
+// TestApplyEnvironmentOverride_RefusesNamesTooLongForCloudflare: a long
+// environment on top of a long name used to be truncated (Worker, asset
+// bucket) — so pr-42 and pr-43 could share one Worker — or rejected late by
+// the API (R2 buckets). Both now fail up front.
+func TestApplyEnvironmentOverride_RefusesNamesTooLongForCloudflare(t *testing.T) {
+	long := strings.Repeat("a", 58)
+
+	tests := []struct {
+		name, app, bucket, env, want string
+	}{
+		{name: "worker name", app: long, bucket: "files", env: "pr-42", want: "Worker"},
+		{name: "asset bucket", app: strings.Repeat("b", 40), bucket: "files", env: "staging", want: "asset bucket"},
+		{name: "r2 resource", app: "shop", bucket: long, env: "staging", want: long + "-staging"},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := applyEnvironmentOverride(envTestLengthConfig(testCase.app, testCase.bucket), testCase.env)
+			if !errors.Is(err, errEnvNameTooLong) || !strings.Contains(err.Error(), testCase.want) {
+				t.Errorf("err = %v, want errEnvNameTooLong naming %q", err, testCase.want)
+			}
+		})
+	}
+
+	// Short names fit; production keeps its existing (unsuffixed) names.
+	for _, env := range []string{"pr-42", envProduction} {
+		app := "shop"
+		if env == envProduction {
+			app = long
+		}
+
+		err := applyEnvironmentOverride(envTestLengthConfig(app, "files"), env)
+		if err != nil {
+			t.Errorf("env %s: %v", env, err)
+		}
+	}
 }
