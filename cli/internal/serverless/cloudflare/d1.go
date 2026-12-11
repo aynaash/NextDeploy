@@ -2,6 +2,8 @@ package cloudflare
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,10 +24,19 @@ import (
 // its basename recorded here, and skipped on every subsequent deploy.
 const migrationsTable = "_nextdeploy_migrations"
 
+// migrationProgressTable records each statement of a migration file as it
+// runs. D1 rejects BEGIN/COMMIT, so a file cannot run in one transaction: a
+// file that fails partway resumes at the failed statement on the next deploy,
+// and its rows are deleted once the whole file is recorded in migrationsTable.
+const migrationProgressTable = "_nextdeploy_migration_progress"
+
 // wranglerMigrationsTable is the table Wrangler uses to track D1 migrations.
 // When adopting an existing D1 database, NextDeploy reads applied migrations from
 // this table into _nextdeploy_migrations so existing migrations are not replayed.
 const wranglerMigrationsTable = "d1_migrations"
+
+// errD1MigrationChanged refuses a migration file edited after part of it ran.
+var errD1MigrationChanged = errors.New("migration was partly applied")
 
 // ensureD1Database creates a D1 database with decl.Name if one doesn't already
 // exist (name is unique per account), then applies any pending migrations from
@@ -150,6 +161,11 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 		return fmt.Errorf("ensure migrations table: %w", err)
 	}
 
+	err = p.d1Exec(ctx, dbID, d1MigrationProgressDDL())
+	if err != nil {
+		return fmt.Errorf("ensure migrations table: %w", err)
+	}
+
 	err = p.adoptWranglerMigrations(ctx, dbID, decl.Name)
 	if err != nil {
 		return fmt.Errorf("adopt wrangler migrations: %w", err)
@@ -177,11 +193,12 @@ func (p *CloudflareProvider) applyD1Migrations(ctx context.Context, dbID string,
 	return nil
 }
 
-// applyD1MigrationFile runs one migration file and records it in the same
-// request (as wrangler d1 migrations apply does), so a migration that
-// succeeds is always recorded. D1 rejects BEGIN/COMMIT, and its docs do not
-// say whether a multi-statement request that fails partway is rolled back,
-// so the error says the file may be partly applied.
+// applyD1MigrationFile runs one migration file a statement at a time. Each
+// statement goes in the same request as the progress row that records it,
+// and the file is recorded as applied once its last statement has run, so a
+// file that fails partway resumes at the failed statement on the next deploy
+// instead of running its earlier statements again. A file edited after part
+// of it ran is refused: running the rest would apply a mix of two files.
 func (p *CloudflareProvider) applyD1MigrationFile(ctx context.Context, dbID, dbName, path string) error {
 	name := filepath.Base(path)
 
@@ -190,15 +207,81 @@ func (p *CloudflareProvider) applyD1MigrationFile(ctx context.Context, dbID, dbN
 		return fmt.Errorf("read migration %s: %w", name, err)
 	}
 
-	err = p.d1Exec(ctx, dbID, d1MigrationBatchSQL(name, string(sqlBytes)))
+	statements := splitSQLStatements(string(sqlBytes))
+	fileSum := sha256.Sum256(sqlBytes)
+	fileHash := hex.EncodeToString(fileSum[:])
+
+	done, err := p.queryMigrationProgress(ctx, dbID, name, fileHash)
 	if err != nil {
-		return fmt.Errorf("apply migration %s (it is not recorded, and statements before "+
-			"the failing one may already have run; check the schema before retrying): %w", name, err)
+		return err
 	}
 
-	p.log.Info("D1 %s: applied migration %s", dbName, name)
+	for idx, statement := range statements {
+		if done[idx] {
+			continue
+		}
+
+		err = p.d1Exec(ctx, dbID, statement+";\n"+d1MigrationProgressInsert(name, idx, fileHash))
+		if err != nil {
+			return fmt.Errorf("apply migration %s statement %d of %d (the next deploy resumes here; "+
+				"statements before it are recorded and will not run again): %w", name, idx+1, len(statements), err)
+		}
+	}
+
+	err = p.d1Exec(ctx, dbID, d1MigrationRecordSQL(name))
+	if err != nil {
+		return fmt.Errorf("record migration %s: %w", name, err)
+	}
+
+	p.log.Info("D1 %s: applied migration %s (%d statement(s))", dbName, name, len(statements))
 
 	return nil
+}
+
+// queryMigrationProgress returns the statement indexes of name that already
+// ran, or errD1MigrationChanged when they ran from a different file.
+func (p *CloudflareProvider) queryMigrationProgress(
+	ctx context.Context, dbID, name, fileHash string,
+) (map[int]bool, error) {
+	page, err := p.d1Query(ctx, dbID, fmt.Sprintf(
+		"SELECT stmt, file_sha256 FROM %s WHERE name = %s;", migrationProgressTable, sqlQuote(name)))
+	if err != nil {
+		return nil, fmt.Errorf("read progress of migration %s: %w", name, err)
+	}
+
+	done := map[int]bool{}
+
+	for i := range page.Result {
+		for _, row := range page.Result[i].Results {
+			columns, isObject := row.(map[string]any)
+			if !isObject {
+				continue
+			}
+
+			hash, isString := columns["file_sha256"].(string)
+			if !isString || hash != fileHash {
+				return nil, fmt.Errorf("%w: %s ran %d of its statements, then the file changed since. "+
+					"Restore the file as it was, or finish the migration by hand and delete its rows from %s",
+					errD1MigrationChanged, name, countProgressRows(page), migrationProgressTable)
+			}
+
+			if stmt, isNumber := columns["stmt"].(float64); isNumber {
+				done[int(stmt)] = true
+			}
+		}
+	}
+
+	return done, nil
+}
+
+// countProgressRows counts the rows of every result set in page.
+func countProgressRows(page *pagination.SinglePage[d1.QueryResult]) int {
+	count := 0
+	for i := range page.Result {
+		count += len(page.Result[i].Results)
+	}
+
+	return count
 }
 
 // d1MigrationsTableDDL creates the tracking table if it is missing.
@@ -207,19 +290,24 @@ func d1MigrationsTableDDL() string {
 		"CREATE TABLE IF NOT EXISTS %s (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);", migrationsTable)
 }
 
-// d1MigrationBatchSQL returns the migration body followed by the INSERT that
-// records it. Whitespace is trimmed and a trailing semicolon added so SQL
-// files without a trailing `;` don't cause syntax errors when batched with the
-// _nextdeploy_migrations INSERT statement.
-func d1MigrationBatchSQL(name, sqlBody string) string {
-	body := strings.TrimSpace(sqlBody)
-	if body != "" && !strings.HasSuffix(body, ";") {
-		body += ";"
-	}
+// d1MigrationProgressDDL creates the per-statement progress table.
+func d1MigrationProgressDDL() string {
+	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (name TEXT NOT NULL, stmt INTEGER NOT NULL, "+
+		"file_sha256 TEXT NOT NULL, applied_at TEXT NOT NULL, PRIMARY KEY (name, stmt));", migrationProgressTable)
+}
 
-	return body + fmt.Sprintf(
-		"\nINSERT OR IGNORE INTO %s (name, applied_at) VALUES (%s, datetime('now'));",
-		migrationsTable, sqlQuote(name))
+// d1MigrationProgressInsert records that statement stmt of name has run.
+func d1MigrationProgressInsert(name string, stmt int, fileHash string) string {
+	return fmt.Sprintf(
+		"INSERT OR IGNORE INTO %s (name, stmt, file_sha256, applied_at) VALUES (%s, %d, %s, datetime('now'));",
+		migrationProgressTable, sqlQuote(name), stmt, sqlQuote(fileHash))
+}
+
+// d1MigrationRecordSQL records name as applied and drops its progress rows.
+func d1MigrationRecordSQL(name string) string {
+	return fmt.Sprintf(
+		"INSERT OR IGNORE INTO %s (name, applied_at) VALUES (%s, datetime('now'));\nDELETE FROM %s WHERE name = %s;",
+		migrationsTable, sqlQuote(name), migrationProgressTable, sqlQuote(name))
 }
 
 // sqlQuote renders s as a single-quoted SQL string literal, doubling embedded
