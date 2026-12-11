@@ -488,6 +488,10 @@ nextdeploy prepare [flags]
 
 Caddy is installed with the Coraza WAF and the Cloudflare DNS module (for `ssl_config.dns_provider: cloudflare`, see [Several servers](/docs/vps/several-servers#tls-certificates)). A Caddy from an older prepare is replaced once to add the DNS module.
 
+Prepare keeps the server's clock synced: it enables `systemd-timesyncd` (chrony on RHEL-family) unless chrony or ntpd already runs, and warns when `timedatectl` reports the clock isn't synchronized. This runs even with `--skip-hardening`.
+
+With `--ansible`, the playbook installs the packages, then prepare runs `nextdeployd prepare --skip-runtimes` on the server, so the hardening comes from the same place as the default path.
+
 With `ingress.type: external`, prepare admits 80/443 from `ingress.trusted_proxies` only and fail2ban never bans them. `status` and `security check` then warn about any app on the server without `ingress.type: external`. See [Load balancer](/docs/vps/load-balancer).
 
 There is no flag for Cloudflare: prepare reads `app.behind_cloudflare` from `nextdeploy.yml`. When it is `true`, the firewall allows 80/443 from Cloudflare's IP ranges only, fail2ban bans in Caddy, and prepare prints the hostnames that must be proxied (orange cloud). When it is `false`, prepare opens 80/443 to everyone again. See [Behind Cloudflare](/docs/vps/caddy).

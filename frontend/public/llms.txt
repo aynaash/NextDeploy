@@ -61,7 +61,7 @@ The loader rejects unknown keys. See https://nextdeploy.org/docs/config/referenc
 | `nextdeploy ingress apply` | `--dry-run`, `--rotate-cert`, `--json` | VPS, `ingress.type: cloudflare_lb`: creates or updates the Cloudflare load balancer, pool and health monitor for every server |
 | `nextdeploy ingress status` | `--json` | VPS: the load balancer and which servers are in rotation |
 | `nextdeploy drain <server>` / `undrain <server>` | | VPS: takes one server out of the Cloudflare load balancer, or puts it back |
-| `nextdeploy prepare` | `--server <name>`, `--all` | VPS: one-time server setup (Caddy with the WAF and Cloudflare DNS module, daemon, firewall, fail2ban). Re-run after changing `app.behind_cloudflare` or `ingress.trusted_proxies`. Ask first |
+| `nextdeploy prepare` | `--server <name>`, `--all` | VPS: one-time server setup (Caddy with the WAF and Cloudflare DNS module, daemon, firewall, fail2ban, NTP clock sync). Re-run after changing `app.behind_cloudflare` or `ingress.trusted_proxies`. Ask first |
 | `nextdeploy upgrade-daemon` | `--server <name>`, `--all` | VPS: installs the latest `nextdeployd` for the server's arch (x86_64 or aarch64, checksum-verified) and restarts it once no deploy is running. Ask first |
 | `nextdeploy creds` | `list`, `set <provider>`, `clear <provider>` | Cloud credentials. `set` is interactive |
 | `nextdeploy dev` | `-p <port>`, `-e <env>` | `next dev` with Cloudflare bindings available locally |
