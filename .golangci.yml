@@ -29,6 +29,7 @@ run:
     - integration
     - canary
     - realfirewall
+    - sim
 
 linters:
   default: all

@@ -6,7 +6,7 @@ ENV container=docker
 # 1. Install systemd, OpenSSH, curl, sudo, tar, procps, and networking tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
     systemd systemd-sysv openssh-server sudo curl wget ca-certificates \
-    iproute2 net-tools procps tar gzip && \
+    iproute2 net-tools procps tar gzip unzip && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 2. Optimize systemd inside Docker (disable unnecessary units to boot in <1s)

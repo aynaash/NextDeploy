@@ -925,6 +925,49 @@ func TestKumo() error {
 	})...)
 }
 
+// Sim runs the multi-server simulator (test/sim, build tag `sim`): the real
+// CLI and daemon against Docker VPS nodes, a Cloudflare stand-in and an
+// attacker, with simulated browser tabs counting what visitors see. It needs
+// Docker (colima works) and network access for npm.
+// Usage: mage sim S3 | mage sim proof | mage sim all.
+// Metrics JSON lands in test/sim/out; SIM_KEEP=1 keeps a failed run's containers.
+func Sim(scenario string) error {
+	pattern, err := simRunPattern(scenario)
+	if err != nil {
+		return err
+	}
+
+	start := time.Now()
+	err = sh.RunV("go", "test", "-tags=sim", "-count=1", "-v", "-timeout=120m", "-run", pattern, "./test/sim/")
+
+	fmt.Printf("==> mage sim %s took %s\n", scenario, time.Since(start).Round(time.Second))
+
+	if err != nil {
+		return fmt.Errorf("sim %s: %w", scenario, err)
+	}
+
+	return nil
+}
+
+var errUnknownScenario = errors.New("unknown scenario: want S<n>, proof, harness or all")
+
+// simRunPattern maps a scenario name to a go test -run pattern. Scenario
+// tests are named TestS<n>_..., the broken-deploy check TestProof_...
+func simRunPattern(scenario string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(scenario))
+
+	switch {
+	case name == "all":
+		return `^Test(S[0-9]+|Proof|Harness|Unit)_`, nil
+	case name == "proof", name == "harness":
+		return "^Test" + strings.ToUpper(name[:1]) + name[1:] + "_", nil
+	case len(name) > 1 && name[0] == 's' && strings.Trim(name[1:], "0123456789") == "":
+		return "^TestS" + name[1:] + "_", nil
+	default:
+		return "", fmt.Errorf("%w: %q", errUnknownScenario, scenario)
+	}
+}
+
 // EvalSelfcheck checks every agent-eval scenario fails as written and passes
 // with its reference fix, and runs the grader's unit tests. No API cost.
 func EvalSelfcheck() error {
