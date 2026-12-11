@@ -2,9 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,31 +16,16 @@ import (
 // fuzzSecret signs the commands the wire fuzzers build.
 const fuzzSecret = "fuzz-secret-0123456789abcdef"
 
-// signLikeClient signs cmd as daemon/internal/client does: over its
-// canonical (JSON round-tripped) form, which it then sends.
+// signLikeClient signs cmd exactly as daemon/internal/client does.
 func signLikeClient(tb testing.TB, cmd *wire.Command) {
 	tb.Helper()
 
-	canonical, err := wire.Canonical(*cmd)
+	signed, err := wire.Sign(*cmd, fuzzSecret)
 	if err != nil {
 		tb.Fatal(err)
 	}
 
-	*cmd = canonical
-
-	payload, err := json.Marshal(map[string]any{
-		"type":      cmd.Type,
-		"args":      cmd.Args,
-		"timestamp": cmd.Timestamp,
-		"nonce":     cmd.Nonce,
-	})
-	if err != nil {
-		tb.Fatal(err)
-	}
-
-	mac := hmac.New(sha256.New, []byte(fuzzSecret))
-	mac.Write(payload)
-	cmd.Signature = hex.EncodeToString(mac.Sum(nil))
+	*cmd = signed
 }
 
 // decodeLikeSocket decodes one command the way handleConnection does.

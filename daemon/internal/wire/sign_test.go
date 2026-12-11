@@ -9,11 +9,11 @@ import (
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
 
-// TestCanonicalIsWhatTheDaemonDecodes checks that the canonical form encodes
-// to the same bytes after a second round trip, the property signing relies
-// on. Invalid UTF-8 is the case that broke it on Go 1.26: the first encode
+// TestSignIsStableThroughTheWire checks that a signed command encodes to
+// the same bytes after a second round trip, so it signs the same, the
+// property the daemon's verification relies on. Invalid UTF-8 is the case that broke it on Go 1.26: the first encode
 // writes "�", the re-encode of the decoded string writes the raw rune.
-func TestCanonicalIsWhatTheDaemonDecodes(t *testing.T) {
+func TestSignIsStableThroughTheWire(t *testing.T) {
 	t.Parallel()
 
 	cmd := wire.Command{
@@ -24,12 +24,12 @@ func TestCanonicalIsWhatTheDaemonDecodes(t *testing.T) {
 		Nonce:     "n",
 	}
 
-	first, err := wire.Canonical(cmd)
+	first, err := wire.Sign(cmd, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	second, err := wire.Canonical(first)
+	second, err := wire.Sign(first, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestCanonicalIsWhatTheDaemonDecodes(t *testing.T) {
 	}
 
 	if !bytes.Equal(firstJSON, secondJSON) {
-		t.Fatalf("canonical form changed in a second round trip:\n%s\n%s", firstJSON, secondJSON)
+		t.Fatalf("signed command changed in a second round trip:\n%s\n%s", firstJSON, secondJSON)
 	}
 
 	if got := first.Args["appName"]; got != "�� bad utf8" {
@@ -57,19 +57,19 @@ func TestCanonicalIsWhatTheDaemonDecodes(t *testing.T) {
 	}
 }
 
-// TestCanonicalRejectsWhatJSONCannotCarry checks a value JSON cannot encode
+// TestSignRejectsWhatJSONCannotCarry checks a value JSON cannot encode
 // is an error, not a silently different command.
-func TestCanonicalRejectsWhatJSONCannotCarry(t *testing.T) {
+func TestSignRejectsWhatJSONCannotCarry(t *testing.T) {
 	t.Parallel()
 
-	_, err := wire.Canonical(wire.Command{
+	_, err := wire.Sign(wire.Command{
 		Type:      "status",
 		Args:      map[string]any{"steps": math.NaN()},
 		Signature: "",
 		Timestamp: 0,
 		Nonce:     "",
-	})
+	}, "k")
 	if err == nil {
-		t.Fatal("Canonical accepted NaN, which JSON cannot carry")
+		t.Fatal("Sign accepted NaN, which JSON cannot carry")
 	}
 }

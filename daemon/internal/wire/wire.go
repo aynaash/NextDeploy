@@ -4,6 +4,9 @@
 package wire
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 )
@@ -64,24 +67,40 @@ type ContainerInfo struct {
 	Created string   `json:"created"`
 }
 
-// Canonical returns cmd as the daemon decodes it off the socket: encoded to
-// JSON and decoded again. The client signs this form and sends it, so the
-// payload it signs is the one the daemon rebuilds, byte for byte, whatever
-// the Go version's encoder does with values that change in a round trip:
-// invalid UTF-8 becomes U+FFFD (which Go 1.26 escapes on the first encode
-// but not the second) and integers become float64.
-func Canonical(cmd Command) (Command, error) {
+// Sign returns cmd as the daemon will decode it off the socket, signed with
+// secret. The command is first encoded to JSON and decoded again, and the
+// HMAC-SHA256 covers that form's type, args, timestamp and nonce, the
+// payload the daemon rebuilds from what it decodes. Signing the original Go
+// values instead breaks on values a round trip changes: invalid UTF-8
+// becomes U+FFFD, which Go 1.26 escapes on the first encode but not the
+// second, and integers become float64. Send the returned command as is.
+func Sign(cmd Command, secret string) (Command, error) {
 	raw, err := json.Marshal(cmd)
 	if err != nil {
 		return Command{}, fmt.Errorf("encode command: %w", err)
 	}
 
-	var out Command
+	var signed Command
 
-	err = json.Unmarshal(raw, &out)
+	err = json.Unmarshal(raw, &signed)
 	if err != nil {
 		return Command{}, fmt.Errorf("decode command: %w", err)
 	}
 
-	return out, nil
+	// json.Marshal sorts map keys, so this matches the daemon's rebuild.
+	payload, err := json.Marshal(map[string]any{
+		"type":      signed.Type,
+		"args":      signed.Args,
+		"timestamp": signed.Timestamp,
+		"nonce":     signed.Nonce,
+	})
+	if err != nil {
+		return Command{}, fmt.Errorf("encode signed payload: %w", err)
+	}
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	signed.Signature = hex.EncodeToString(mac.Sum(nil))
+
+	return signed, nil
 }
