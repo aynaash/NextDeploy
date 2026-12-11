@@ -69,6 +69,13 @@ const MAX_REVALIDATE_FIELD_LENGTH = 1024;
 // bypassed. The header is removed before Next sees the request.
 const ORIGIN_SECRET_HEADER = 'x-nextdeploy-origin-secret';
 const ORIGIN_SECRET_ENV = 'ND_ORIGIN_SECRET';
+// CloudFront sets this to the visitor's "ip:port" (the Managed-
+// AllViewerExceptHostHeader origin request policy forwards it with the other
+// viewer location headers). X-Forwarded-For is rebuilt from it alone: a
+// client can pre-fill X-Forwarded-For and X-Real-IP, and CloudFront only
+// appends to them.
+const VIEWER_ADDRESS_HEADER = 'cloudfront-viewer-address';
+const CLIENT_IP_HEADERS = new Set(['x-forwarded-for', 'x-real-ip']);
 // Next writes its image and fetch caches under .next/cache. The code
 // directory is read-only on Lambda, so the zip links .next/cache to this
 // directory (internal/packaging/serverless_packager.go), which the bridge
@@ -569,6 +576,29 @@ const toLambdaResult = (statusCode, rawHeaders, body, v2) => {
 };
 
 /**
+ * The visitor IP in a CloudFront-Viewer-Address value: "198.51.100.10:46532",
+ * "2001:db8::1:46532" (the port follows the last colon) or "[2001:db8::1]:46532".
+ * Returns undefined for anything that is not an IP address.
+ * @param {string | undefined} value
+ * @returns {string | undefined}
+ */
+const viewerIP = (value) => {
+    const raw = (value ?? '').trim();
+    if (raw.startsWith('[')) {
+        const end = raw.indexOf(']');
+        const host = end > 0 ? raw.slice(1, end) : '';
+        return net.isIP(host) !== 0 ? host : undefined;
+    }
+    // CloudFront always appends the port, so strip it before reading the
+    // address: "2001:db8::1:443" is itself a valid IPv6 address.
+    const colon = raw.lastIndexOf(':');
+    if (colon > 0 && /^\d+$/.test(raw.slice(colon + 1)) && net.isIP(raw.slice(0, colon)) !== 0) {
+        return raw.slice(0, colon);
+    }
+    return net.isIP(raw) !== 0 ? raw : undefined;
+};
+
+/**
  * Proxies one invocation to server.js.
  * @param {LambdaHttpEvent} event
  * @param {{ port?: number, env?: NodeJS.ProcessEnv }} [opts]
@@ -585,7 +615,13 @@ const proxyToServer = (event, opts = {}) => new Promise((resolve, reject) => {
     const headers = {};
     for (const [name, value] of Object.entries(incoming)) {
         if (HOP_BY_HOP.has(name) || name === 'content-length' || name === ORIGIN_SECRET_HEADER) continue;
+        if (CLIENT_IP_HEADERS.has(name)) continue;
         headers[name] = value;
+    }
+    const visitor = viewerIP(incoming[VIEWER_ADDRESS_HEADER]);
+    if (visitor !== undefined) {
+        headers['x-forwarded-for'] = visitor;
+        headers['x-real-ip'] = visitor;
     }
     // Function URLs are HTTPS-only on port 443, and so is the CloudFront
     // viewer side; client-sent values would only let a client lie about it.
@@ -835,6 +871,7 @@ exports.__test__ = {
     requestTarget,
     toLambdaResult,
     fromCloudFront,
+    viewerIP,
     resetOriginSecretWarning: () => { warnedNoOriginSecret = false; },
     fitResponse,
     handle,
