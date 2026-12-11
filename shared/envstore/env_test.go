@@ -64,39 +64,66 @@ func TestReadEnvFile_MissingIsNotExist(t *testing.T) {
 	}
 }
 
-func TestReadEnvFile_ScanError(t *testing.T) {
-	// A single line longer than bufio.MaxScanTokenSize makes the scanner fail.
-	envPath := writeEnv(t, "KEY="+strings.Repeat("x", 70*1024)+"\n")
+// A line longer than bufio's 64 KiB token limit (a bundled certificate, a
+// large JSON value) is read like any other.
+func TestReadEnvFile_LongValue(t *testing.T) {
+	long := strings.Repeat("x", 70*1024)
+	envPath := writeEnv(t, "KEY="+long+"\n")
 
-	_, err := ReadEnvFile(envPath)
-	if err == nil || !strings.Contains(err.Error(), "read env file") {
-		t.Errorf("err = %v, want scan error", err)
+	got, err := ReadEnvFile(envPath)
+	if err != nil {
+		t.Fatalf("ReadEnvFile: %v", err)
+	}
+
+	if got["KEY"] != long {
+		t.Errorf("KEY has %d bytes, want %d", len(got["KEY"]), len(long))
 	}
 }
 
-func TestParseEnvLine(t *testing.T) {
+// parseDotenv must read a file the way Next.js does (@next/env uses the
+// dotenv package): quotes are removed, `export` is dropped, inline comments
+// are cut from unquoted values, and double-quoted values expand \n. The
+// values deployed as secrets otherwise differ from what `next dev` reads.
+func TestParseDotenv(t *testing.T) {
 	tests := []struct {
-		raw       string
-		wantKey   string
-		wantValue string
-		wantOK    bool
+		name string
+		src  string
+		want map[string]string
 	}{
-		{raw: "A=1", wantKey: "A", wantValue: "1", wantOK: true},
-		{raw: "  B = two words  ", wantKey: "B", wantValue: "two words", wantOK: true},
-		{raw: "C=x=y", wantKey: "C", wantValue: "x=y", wantOK: true},
-		{raw: "EMPTY=", wantKey: "EMPTY", wantValue: "", wantOK: true},
-		{raw: "", wantKey: "", wantValue: "", wantOK: false},
-		{raw: "   ", wantKey: "", wantValue: "", wantOK: false},
-		{raw: "# A=1", wantKey: "", wantValue: "", wantOK: false},
-		{raw: "NOEQUALS", wantKey: "", wantValue: "", wantOK: false},
+		{name: "plain", src: "A=1", want: map[string]string{"A": "1"}},
+		{name: "spaces", src: "  B = two words  ", want: map[string]string{"B": "two words"}},
+		{name: "equals in value", src: "C=x=y", want: map[string]string{"C": "x=y"}},
+		{name: "empty", src: "EMPTY=", want: map[string]string{"EMPTY": ""}},
+		{name: "blank and comment", src: "\n   \n# A=1\n", want: map[string]string{}},
+		{name: "no equals", src: "NOEQUALS", want: map[string]string{}},
+		{name: "double quoted", src: `A="quoted value"`, want: map[string]string{"A": "quoted value"}},
+		{name: "single quoted", src: `A='it is'`, want: map[string]string{"A": "it is"}},
+		{name: "backtick quoted", src: "A=`tick`", want: map[string]string{"A": "tick"}},
+		{name: "export prefix", src: "export B=1", want: map[string]string{"B": "1"}},
+		{name: "inline comment", src: "A=value # note", want: map[string]string{"A": "value"}},
+		{name: "hash inside quotes", src: `A="pa#ss" # note`, want: map[string]string{"A": "pa#ss"}},
+		{name: "escaped newline in double quotes", src: `A="l1\nl2"`, want: map[string]string{"A": "l1\nl2"}},
+		{name: "escaped newline in single quotes stays", src: `A='l1\nl2'`, want: map[string]string{"A": `l1\nl2`}},
+		{
+			name: "multi-line quoted value",
+			src:  "KEY=\"-----BEGIN KEY-----\nabc\n-----END KEY-----\"\nNEXT=2\n",
+			want: map[string]string{"KEY": "-----BEGIN KEY-----\nabc\n-----END KEY-----", "NEXT": "2"},
+		},
+		{name: "crlf", src: "A=1\r\nB=\"2\"\r\n", want: map[string]string{"A": "1", "B": "2"}},
+		{name: "url with query", src: "URL=https://example.com?a=1&b=2", want: map[string]string{"URL": "https://example.com?a=1&b=2"}},
 	}
 
 	for _, testCase := range tests {
-		t.Run(testCase.raw, func(t *testing.T) {
-			key, value, ok := parseEnvLine(testCase.raw)
-			if key != testCase.wantKey || value != testCase.wantValue || ok != testCase.wantOK {
-				t.Errorf("parseEnvLine(%q) = (%q, %q, %v), want (%q, %q, %v)",
-					testCase.raw, key, value, ok, testCase.wantKey, testCase.wantValue, testCase.wantOK)
+		t.Run(testCase.name, func(t *testing.T) {
+			got := parseDotenv(testCase.src)
+			if len(got) != len(testCase.want) {
+				t.Fatalf("parseDotenv(%q) = %q, want %q", testCase.src, got, testCase.want)
+			}
+
+			for key, value := range testCase.want {
+				if got[key] != value {
+					t.Errorf("parseDotenv(%q)[%q] = %q, want %q", testCase.src, key, got[key], value)
+				}
 			}
 		})
 	}
