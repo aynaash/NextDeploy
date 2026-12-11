@@ -158,6 +158,6 @@ If the `nextdeploy_*` MCP tools are connected, you can use them instead of the s
 | `nextdeploy ingress apply --json` | `nextdeploy_ingress_apply` (`dry_run` required; applying needs `confirm: true`) |
 | `nextdeploy drain <server>` / `undrain <server>` | `nextdeploy_drain` / `nextdeploy_undrain` (need `confirm_production: true`) |
 
-`nextdeploy_ship` and `nextdeploy_rollback` refuse production unless you pass `confirm_production: true`. Only pass it after the user has said yes in this conversation. Ground rule 4 still applies. Secrets, `apply`, `promote`, and `destroy` aren't available over MCP. Use the CLI for those.
+`nextdeploy_ship` and `nextdeploy_rollback` refuse production unless you pass `confirm_production: true`. Only pass it after the user has said yes in this conversation. These tools, and `nextdeploy_ingress_apply`, `nextdeploy_drain` and `nextdeploy_undrain`, are marked destructive, so the client may ask the user too; a client with elicitation gets a confirmation prompt from the server, and if the user declines the tool returns an error and nothing runs. Don't retry a declined call. Ground rule 4 still applies. Secrets, `apply`, `promote`, and `destroy` aren't available over MCP. Use the CLI for those.
 
 In nextdeploy v1.2.1 and earlier, `plan`, `status`, `ship`, and `rollback` over MCP returned placeholder results. If `nextdeploy version` shows one of those versions, use the CLI instead.

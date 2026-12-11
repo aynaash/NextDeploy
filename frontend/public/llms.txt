@@ -99,6 +99,8 @@ Several servers behind one hostname use the `ingress:` block. `type: cloudflare_
 - `nextdeploy_ingress_apply`: `ingress apply --json`. `dry_run` is required; `dry_run: false` needs `confirm: true`.
 - `nextdeploy_drain` / `nextdeploy_undrain`: take one `server` out of the load balancer or put it back. Need `confirm_production: true`.
 
+Every tool that changes production (`nextdeploy_ship`, `nextdeploy_rollback`, `nextdeploy_ingress_apply`, `nextdeploy_drain`, `nextdeploy_undrain`) is annotated `destructiveHint: true`, so clients ask the user before running it. If the client supports MCP elicitation, the server also asks the user itself before a production change and runs nothing unless they accept; without elicitation the client's own approval is the human step.
+
 The VPS tools (ship, status, logs, traffic, security_check, rollback) take an optional `server`, required when `nextdeploy.yml` lists more than one server.
 
 Secrets, apply, destroy and promote are CLI only.
