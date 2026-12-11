@@ -500,3 +500,30 @@ func TestGeneratedWorkflowsPinActionsToCommits(t *testing.T) {
 		}
 	}
 }
+
+// TestGeneratedWorkflowsDoNotPipeBunInstaller: bun.sh/install downloads the
+// bun binary with no checksum, while the job holds deploy credentials. Bun
+// comes from the npm registry instead, which checks each tarball's integrity
+// hash. (Doppler's installer verifies a GPG signature itself.)
+func TestGeneratedWorkflowsDoNotPipeBunInstaller(t *testing.T) {
+	entries, err := os.ReadDir("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		data, readErr := os.ReadFile(filepath.Join("testdata", entry.Name()))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+
+		yml := string(data)
+		if strings.Contains(yml, "bun.sh/install") {
+			t.Errorf("%s pipes the unverified bun installer", entry.Name())
+		}
+
+		if strings.Contains(yml, "bun.lock") && !strings.Contains(yml, "npm install --global bun") {
+			t.Errorf("%s handles bun.lock but does not install bun from npm", entry.Name())
+		}
+	}
+}

@@ -48,9 +48,9 @@ func normalizeTarget(target string) string {
 // installDepsScript installs the app's dependencies with whichever package
 // manager its lockfile belongs to. Indented for a GitHub Actions `run: |` block.
 const installDepsScript = `          if [ -f bun.lockb ] || [ -f bun.lock ]; then
-            curl -fsSL https://bun.sh/install | bash
-            echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-            "$HOME/.bun/bin/bun" install --frozen-lockfile
+            # From npm, which checks the package's integrity hash, not
+            # the curl-pipe installer, which checks nothing.
+            npm install --global bun && bun install --frozen-lockfile
           elif [ -f pnpm-lock.yaml ]; then
             corepack enable
             pnpm install --frozen-lockfile
