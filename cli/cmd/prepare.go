@@ -656,6 +656,11 @@ func runAnsible(
 		"--ssh-extra-args=" + sshArgs,
 	}
 
+	// A released CLI installs its own daemon version, as the agent path does.
+	if releaseVersionPattern.MatchString(shared.Version) {
+		args = append(args, "--extra-vars", "nextdeploy_daemon_tag=v"+strings.TrimPrefix(shared.Version, "v"))
+	}
+
 	if opts.verbose {
 		args = append(args, "-v")
 	}

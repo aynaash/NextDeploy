@@ -736,9 +736,15 @@
       changed_when: false
       failed_when: false
 
-    - name: "Phase 3 | Daemon | Fetch latest GitHub release tag"
+    # A released CLI passes its own tag (nextdeploy_daemon_tag) so the daemon
+    # matches the flags it sends; a dev build gets the latest release.
+    - name: "Phase 3 | Daemon | Resolve the release tag"
       ansible.builtin.shell: |
         set -euo pipefail
+        if [ -n "{{ nextdeploy_daemon_tag | default('') }}" ]; then
+          echo "{{ nextdeploy_daemon_tag | default('') }}"
+          exit 0
+        fi
         curl -fsSL --retry 3 --retry-delay 2 \
           https://api.github.com/repos/aynaash/nextdeploy/releases/latest \
           | grep '"tag_name"' | head -1 \
@@ -749,15 +755,29 @@
       changed_when: false
       failed_when: false
 
+    # Release assets are GoReleaser archives listed in checksums.txt. The
+    # archive is installed as root, so it must match its published SHA-256.
     - name: "Phase 3 | Daemon | Download pre-built binary"
       ansible.builtin.shell: |
         set -euo pipefail
         TAG="{{ latest_tag.stdout | trim }}"
         ARCH="{{ ansible_architecture | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
-        URL="https://github.com/aynaash/nextdeploy/releases/download/${TAG}/nextdeployd-linux-${ARCH}"
+        ARCHIVE="nextdeployd_${TAG#v}_linux_${ARCH}.tar.gz"
+        RELEASE_URL="https://github.com/aynaash/nextdeploy/releases/download/${TAG}"
+        URL="${RELEASE_URL}/${ARCHIVE}"
+        WORK="$(mktemp -d)"
+        trap 'rm -rf "${WORK}"' EXIT
 
         echo "Downloading nextdeployd ${TAG} for linux/${ARCH}..."
-        curl -fsSL --retry 3 --retry-delay 2 "${URL}" -o /tmp/nextdeployd
+        curl -fsSL --retry 3 --retry-delay 2 "${URL}" -o "${WORK}/${ARCHIVE}"
+        curl -fsSL --retry 3 --retry-delay 2 "${RELEASE_URL}/checksums.txt" -o "${WORK}/checksums.txt"
+        if ! (cd "${WORK}" && awk -v a="${ARCHIVE}" '$2 == a { print; found=1 } END { if (!found) exit 1 }' \
+          checksums.txt | sha256sum --check --status); then
+          echo "ERROR: checksum mismatch for ${ARCHIVE}; refusing to install it" >&2
+          exit 1
+        fi
+        tar -xzf "${WORK}/${ARCHIVE}" -C "${WORK}" nextdeployd
+        mv "${WORK}/nextdeployd" /tmp/nextdeployd
 
         # Confirm ELF binary — not an HTML 404 page
         if ! file /tmp/nextdeployd 2>/dev/null | grep -qi 'ELF'; then
@@ -783,7 +803,8 @@
         export GOPATH="${HOME}/go"
         export PATH="${GOPATH}/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         echo "Building nextdeployd from source (go install)..."
-        go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@latest
+        # Go verifies the module against sum.golang.org; pin it to the same tag.
+        go install "github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@{{ (latest_tag.stdout | trim) or 'latest' }}"
         sudo install -m 0755 "${GOPATH}/bin/nextdeployd" /usr/local/bin/nextdeployd
       args:
         executable: /bin/bash

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
@@ -737,5 +739,77 @@ func TestNewPrepareCmdFlags(t *testing.T) {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Errorf("flag --%s missing", name)
 		}
+	}
+}
+
+// preparePlaybookTask is the part of a playbook task the tests read.
+type preparePlaybookTask struct {
+	Name  string `yaml:"name"`
+	Shell string `yaml:"ansible.builtin.shell"`
+}
+
+// TestPreparePlaybookVerifiesTheDaemonDownload: the --ansible path installs
+// the daemon as root, so the archive must be checked against the release's
+// checksums.txt, and neither path may float to an unpinned latest when the
+// CLI passes its tag.
+func TestPreparePlaybookVerifiesTheDaemonDownload(t *testing.T) {
+	var playbook struct {
+		Tasks []preparePlaybookTask `yaml:"tasks"`
+	}
+
+	var plays []yaml.Node
+
+	err := yaml.Unmarshal([]byte(preparePlaybookYAML), &plays)
+	if err != nil || len(plays) == 0 {
+		t.Fatalf("parse playbook: %v", err)
+	}
+
+	err = plays[0].Decode(&playbook)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shells := map[string]string{}
+	for _, task := range playbook.Tasks {
+		shells[task.Name] = task.Shell
+	}
+
+	download := shells["Phase 3 | Daemon | Download pre-built binary"]
+	for _, want := range []string{"checksums.txt", "sha256sum --check", `ARCHIVE="nextdeployd_${TAG#v}_linux_${ARCH}.tar.gz"`} {
+		if !strings.Contains(download, want) {
+			t.Errorf("download task missing %q:\n%s", want, download)
+		}
+	}
+
+	if !strings.Contains(shells["Phase 3 | Daemon | Resolve the release tag"], "nextdeploy_daemon_tag") {
+		t.Error("the tag task ignores the CLI's nextdeploy_daemon_tag")
+	}
+
+	if strings.Contains(shells["Phase 3 | Daemon | Fallback: build from source via go install"], "nextdeployd@latest\n") {
+		t.Error("the go install fallback must use the resolved tag")
+	}
+}
+
+// TestRunAnsiblePassesTheCLIReleaseTag: a released CLI pins the daemon the
+// playbook installs to its own version.
+func TestRunAnsiblePassesTheCLIReleaseTag(t *testing.T) {
+	bin := prepareFakeBinDir(t)
+	record := filepath.Join(t.TempDir(), "args")
+	prepareFakeTool(t, bin, "ansible-playbook", `echo "$@" > "`+record+`"`)
+
+	saved := shared.Version
+	shared.Version = "1.4.2"
+
+	t.Cleanup(func() { shared.Version = saved })
+
+	var out bytes.Buffer
+
+	err := runAnsible(context.Background(), newCmdTestLogger(), "i", "p", &out, newPrepareOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := prepareReadFile(t, record); !strings.Contains(got, "--extra-vars nextdeploy_daemon_tag=v1.4.2") {
+		t.Errorf("ansible-playbook args = %q", got)
 	}
 }
