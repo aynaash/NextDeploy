@@ -153,10 +153,13 @@ func (p *Packager) Package(target string) (*PackageResult, error) {
 		SizeWarning:       "",
 	}
 
-	zipPath := filepath.Join(p.tmpDir, "lambda.zip")
+	// Only AWS deploys the Lambda zip. Building it for Cloudflare cost a full
+	// walk of the standalone tree, printed "lambda zip may be incomplete"
+	// warnings, and held Workers apps to Lambda's 250MB limit.
+	if target == targetAWS {
+		zipPath := filepath.Join(p.tmpDir, "lambda.zip")
 
-	size, zipErr := p.buildLambdaZip(zipPath)
-	if target == targetCloudflare || target == targetAWS {
+		size, zipErr := p.buildLambdaZip(zipPath)
 		if zipErr != nil {
 			return nil, zipErr
 		}

@@ -18,8 +18,7 @@ func TestBuiltinResolver_Resolve(t *testing.T) {
 	t.Parallel()
 
 	tracker := newCompatibilityTracker()
-	log, buf := newCapturingLogger(t)
-	resolver := newBuiltinResolver(tracker, log, false)
+	resolver := newBuiltinResolver(tracker, false)
 
 	got := resolver.resolve("node:path", "/app/page.js", api.ResolveJSImportStatement)
 	if got.Path != "node:path" || !got.External {
@@ -36,12 +35,8 @@ func TestBuiltinResolver_Resolve(t *testing.T) {
 		t.Errorf("stubbed import: %+v", got)
 	}
 
-	// The same app importer warns only once.
+	// The same app importer is recorded once.
 	resolver.resolve("child_process", "/src/app/lib.js", api.ResolveJSImportStatement)
-
-	if count := strings.Count(buf.String(), `Unsupported Node built-in "child_process"`); count != 1 {
-		t.Errorf("warning count = %d, want 1:\n%s", count, buf.String())
-	}
 
 	got = resolver.resolve("node:some-future-module", "", api.ResolveJSRequireCall)
 	if got.Namespace != nodeStubNamespace {
@@ -65,7 +60,7 @@ func TestBuiltinResolver_Resolve(t *testing.T) {
 func TestBuiltinResolver_NilLoggerAndNativeHTTP(t *testing.T) {
 	t.Parallel()
 
-	resolver := newBuiltinResolver(newCompatibilityTracker(), nil, true)
+	resolver := newBuiltinResolver(newCompatibilityTracker(), true)
 
 	got := resolver.resolve("http", "/app/page.js", api.ResolveJSImportStatement)
 	if !got.External {
@@ -316,6 +311,28 @@ func TestLogEsbuildWarnings(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "esbuild warning:") || !strings.Contains(buf.String(), "suspicious import") {
 		t.Errorf("warning not logged: %s", buf.String())
+	}
+}
+
+// Warnings inside node_modules are summed up; the app's own are shown.
+func TestLogEsbuildWarnings_DependencyWarningsAreCounted(t *testing.T) {
+	t.Parallel()
+
+	log, buf := newCapturingLogger(t)
+
+	logEsbuildWarnings(log, []api.Message{
+		{Text: "comparison with -0", Location: &api.Location{File: "node_modules/html2canvas/dist/x.js"}},
+		{Text: "duplicate case", Location: &api.Location{File: "/abs/app/node_modules/pkg/y.js"}},
+		{Text: "suspicious import", Location: &api.Location{File: "src/app/page.tsx"}},
+	})
+
+	out := buf.String()
+	if strings.Contains(out, "-0") || strings.Contains(out, "duplicate case") {
+		t.Errorf("dependency warnings must not be printed one by one:\n%s", out)
+	}
+
+	if !strings.Contains(out, "suspicious import") || !strings.Contains(out, "2 warnings inside node_modules") {
+		t.Errorf("want the app warning and a count of 2:\n%s", out)
 	}
 }
 

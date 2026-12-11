@@ -426,7 +426,7 @@ func (p *CloudflareProvider) InvalidateCache(ctx context.Context, cfg *config.Ne
 
 	modeLabel, err := p.purgeZoneCache(ctx, zoneID, purgeCfg, domain)
 	if err != nil {
-		return fmt.Errorf("cache purge failed: %w", err)
+		return fmt.Errorf("cache purge failed: %w", explainPurgeDenied(err, zoneNameFromHostname(domain)))
 	}
 
 	p.log.Info("Cloudflare cache purged for zone %s (mode=%s)", zoneID, modeLabel)
