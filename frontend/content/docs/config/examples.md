@@ -1,6 +1,6 @@
 ---
 title: Configuration examples
-lede: nextdeploy.yml files you can copy for Cloudflare Workers (Next.js 16 Turbopack with the edge guard, D1, KV and R2), a Linux VPS with the Go sidecar, and AWS.
+lede: nextdeploy.yml files you can copy for Cloudflare Workers (Next.js 16 Turbopack with the edge guard, D1, KV and R2), a Linux VPS with the Go sidecar, two VPS servers behind a load balancer, and AWS.
 status: ready
 sourceRef: sample.nextdeploy.yml, shared/config/types.go
 related:
@@ -87,7 +87,55 @@ servers:
     port: 22
 ```
 
-## 3. AWS (Lambda, S3, CloudFront)
+## 3. Two VPS servers behind a Cloudflare load balancer
+
+One app on two servers, a shared Redis cache, and a Cloudflare load balancer that `nextdeploy ingress apply` manages. Deploy with `nextdeploy ship --all`; every other VPS command takes `--server <name>` or `--all`.
+
+```yaml
+version: "1.0"
+target_type: vps
+
+app:
+  name: shop
+  environment: production
+  domain: shop.example.com
+  behind_cloudflare: true     # required by cloudflare_lb; prepare locks 80/443 to Cloudflare
+  waf:
+    mode: block               # detect (default) | block | off
+
+servers:
+  - name: web-01
+    host: 203.0.113.11
+    username: deploy
+    key_path: ~/.ssh/id_ed25519
+  - name: web-02
+    host: 203.0.113.12
+    username: deploy
+    key_path: ~/.ssh/id_ed25519
+
+deployment:
+  batch_size: 1               # servers switched at a time
+  on_failure: rollback_fleet  # or halt
+  shared_cache: redis         # NEXTDEPLOY_REDIS_URL secret on every server
+  health_path: /api/health    # what the daemon checks before switching traffic
+
+ingress:
+  type: cloudflare_lb
+  health_path: /api/health    # what Cloudflare probes on each server
+  drain_seconds: 10
+  tls_challenge: origin_ca    # one Origin CA certificate on every server, no ACME challenge
+```
+
+Without a load balancer (DNS pointing at both servers), drop `ingress:` and get certificates with a DNS-01 challenge instead:
+
+```yaml
+ssl_config:
+  dns_provider: cloudflare    # token in the NEXTDEPLOY_DNS_API_TOKEN secret
+```
+
+See [Several servers](/docs/vps/several-servers) and [Load balancer](/docs/vps/load-balancer).
+
+## 4. AWS (Lambda, S3, CloudFront)
 
 ```yaml
 version: "1.0"

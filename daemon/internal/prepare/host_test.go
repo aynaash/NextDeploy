@@ -17,27 +17,33 @@ import (
 // testLocalHost uses timeout for every command, package managers included,
 // and a short grace period so a test never waits the production 30s.
 func testLocalHost(timeout time.Duration) *LocalHost {
-	return &LocalHost{timeout: timeout, packageTimeout: timeout, waitDelay: time.Second}
+	return &LocalHost{timeout: timeout, packageTimeout: timeout, indexTimeout: timeout, waitDelay: time.Second}
 }
 
 func TestNewHostUsesTheDefaultCommandTimeouts(t *testing.T) {
 	t.Parallel()
 
 	host := NewHost()
-	if host.timeout != 10*time.Minute || host.packageTimeout != 30*time.Minute || host.waitDelay != 30*time.Second {
-		t.Errorf("NewHost = %+v, want 10m commands, 30m package managers, 30s grace", host)
+	if host.timeout != 10*time.Minute || host.packageTimeout != 30*time.Minute ||
+		host.indexTimeout != 5*time.Minute || host.waitDelay != 30*time.Second {
+		t.Errorf("NewHost = %+v, want 10m commands, 30m package managers, 5m index refresh, 30s grace", host)
 	}
 }
 
 func TestTimeoutForPackageManagers(t *testing.T) {
 	t.Parallel()
 
-	host := &LocalHost{timeout: time.Minute, packageTimeout: time.Hour, waitDelay: 0}
+	host := &LocalHost{timeout: time.Minute, packageTimeout: time.Hour, indexTimeout: 2 * time.Minute, waitDelay: 0}
 
 	nodeScript := nodeInstallScript(PkgApt)
 	rpmNodeScript := nodeInstallScript(PkgDnf)
 
 	aptInstall, err := installCmd(PkgApt, "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	caddyApt, err := caddyInstallScript(PkgApt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +57,11 @@ func TestTimeoutForPackageManagers(t *testing.T) {
 		{"dnf run", []string{"dnf", "install", "-y", "git"}, time.Hour},
 		{"yum run", []string{"yum", "makecache"}, time.Hour},
 		{"apt install script", []string{aptInstall}, time.Hour},
-		{"apt update script", []string{"DEBIAN_FRONTEND=noninteractive apt-get update -qq"}, time.Hour},
+		{"apt update script", []string{"DEBIAN_FRONTEND=noninteractive apt-get update -qq"}, 2 * time.Minute},
+		{"apt update run", []string{"apt-get", "-o", "Acquire::Retries=3", "update"}, 2 * time.Minute},
+		{"refresh step script", []string{aptGet + " update -qq"}, 2 * time.Minute},
+		{"update and install script", []string{caddyApt}, time.Hour},
+		{"dnf update is not an index refresh", []string{"dnf", "update", "-y"}, time.Hour},
 		{"nodesource apt script", []string{nodeScript}, time.Hour},
 		{"nodesource rpm script", []string{rpmNodeScript}, time.Hour},
 		{"nodesource url alone", []string{"curl -fsSL https://deb.nodesource.com/setup_22.x | bash -"}, time.Hour},
@@ -71,7 +81,9 @@ func TestTimeoutForPackageManagers(t *testing.T) {
 func TestLocalHostSendsSIGTERMBeforeKill(t *testing.T) {
 	t.Parallel()
 
-	host := &LocalHost{timeout: 100 * time.Millisecond, packageTimeout: time.Minute, waitDelay: 5 * time.Second}
+	host := &LocalHost{
+		timeout: 100 * time.Millisecond, packageTimeout: time.Minute, indexTimeout: time.Minute, waitDelay: 5 * time.Second,
+	}
 
 	// The trap only fires on SIGTERM; SIGKILL could not print anything.
 	out, err := host.RunShell(`trap 'echo got-term; exit 0' TERM; while :; do sleep 0.05; done`)
@@ -84,7 +96,10 @@ func TestLocalHostSendsSIGTERMBeforeKill(t *testing.T) {
 func TestLocalHostKillsAfterWaitDelay(t *testing.T) {
 	t.Parallel()
 
-	host := &LocalHost{timeout: 50 * time.Millisecond, packageTimeout: time.Minute, waitDelay: 200 * time.Millisecond}
+	host := &LocalHost{
+		timeout: 50 * time.Millisecond, packageTimeout: time.Minute, indexTimeout: time.Minute,
+		waitDelay: 200 * time.Millisecond,
+	}
 
 	start := time.Now()
 
@@ -174,7 +189,94 @@ func TestLocalHostEnforcesTheCommandTimeout(t *testing.T) {
 			if elapsed := time.Since(start); elapsed > 3*time.Second {
 				t.Errorf("command ran %s despite a 50ms timeout", elapsed)
 			}
+
+			if !errors.Is(err, ErrCommandTimedOut) || !strings.Contains(err.Error(), "sleep 5") ||
+				!strings.Contains(err.Error(), "retry") {
+				t.Errorf("timeout error %q should wrap ErrCommandTimedOut, name the command and suggest a retry", err)
+			}
 		})
+	}
+}
+
+// A hung package index refresh is the common case (a stalled mirror): the
+// error names the apt-get line out of the whole script, points at the
+// mirror, and says to retry.
+func TestLocalHostTimeoutErrorNamesThePackageCommand(t *testing.T) {
+	t.Parallel()
+
+	host := testLocalHost(50 * time.Millisecond)
+
+	_, err := host.RunShell("set -e\n# refresh\nsleep 5 || apt-get update -qq\necho done\n")
+	if !errors.Is(err, ErrCommandTimedOut) {
+		t.Fatalf("err = %v, want ErrCommandTimedOut", err)
+	}
+
+	for _, want := range []string{"apt-get update -qq", "50ms", "package mirror", "nextdeploy prepare` to retry"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("timeout error %q lacks %q", err, want)
+		}
+	}
+}
+
+func TestCommandSummary(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", commandSummaryMax+10)
+
+	for _, testCase := range []struct{ script, want string }{
+		{"set -e\n\n# comment\nmkdir -p /a\n" + aptGet + " update -qq\n", aptGet + " update -qq"},
+		{"set -e\nmkdir -p /a\nchown a /a\n", "mkdir -p /a"},
+		{long, long[:commandSummaryMax] + "..."},
+		{"", ""},
+	} {
+		if got := commandSummary(testCase.script); got != testCase.want {
+			t.Errorf("commandSummary(%q) = %q, want %q", testCase.script, got, testCase.want)
+		}
+	}
+}
+
+// Every apt-get prepare runs retries and times out its connections, so a
+// stalled mirror fails fast instead of holding the run.
+func TestPackageCommandsCarryNetworkLimits(t *testing.T) {
+	t.Parallel()
+
+	aptInstall, err := installCmd(PkgApt, "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dnfInstall, err := installCmd(PkgDnf, "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	caddyApt, err := caddyInstallScript(PkgApt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := newFakeHost()
+
+	err = refreshIndexStep(PkgApt).Apply(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, script := range map[string]string{
+		"refresh": strings.Join(host.ran, "\n"), "install": aptInstall, "caddy": caddyApt,
+		"node": nodeInstallScript(PkgApt),
+	} {
+		for line := range strings.Lines(script) {
+			if strings.Contains(line, "apt-get ") && !strings.Contains(line, "-o Acquire::Retries=3 -o Acquire::http::Timeout=30") {
+				t.Errorf("%s: apt-get without network limits: %q", name, line)
+			}
+		}
+	}
+
+	for name, script := range map[string]string{"dnf install": dnfInstall, "dnf node": nodeInstallScript(PkgDnf)} {
+		if !strings.Contains(script, "--setopt=retries=3 --setopt=timeout=30") {
+			t.Errorf("%s: dnf without network limits: %q", name, script)
+		}
 	}
 }
 

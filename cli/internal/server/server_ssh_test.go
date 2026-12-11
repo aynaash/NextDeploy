@@ -331,48 +331,6 @@ func TestReconnectDialFailure(t *testing.T) {
 	}
 }
 
-func TestGetDeploymentServer(t *testing.T) {
-	fake := startFakeSSHServer(t)
-
-	t.Run("returns the first server's name after probing it", func(t *testing.T) {
-		srv := newTestServer(testConfig(fake.serverConfig(testServerName), fake.serverConfig("second")))
-
-		name, err := srv.GetDeploymentServer()
-		if err != nil {
-			t.Fatalf("GetDeploymentServer: %v", err)
-		}
-
-		if name != testServerName {
-			t.Errorf("name = %q, want %q", name, testServerName)
-		}
-	})
-
-	t.Run("no servers", func(t *testing.T) {
-		_, err := newTestServer(testConfig()).GetDeploymentServer()
-		if !errors.Is(err, errNoServers) {
-			t.Errorf("error = %v, want errNoServers", err)
-		}
-	})
-
-	t.Run("invalid first server", func(t *testing.T) {
-		srv := newTestServer(testConfig(testServerConfig(testServerName, "", 0, fake.keyPath)))
-
-		_, err := srv.GetDeploymentServer()
-		if err == nil {
-			t.Fatal("GetDeploymentServer succeeded with an empty host")
-		}
-	})
-
-	t.Run("unreachable first server", func(t *testing.T) {
-		srv := newTestServer(testConfig(testServerConfig(testServerName, fakeLoopback, 0, "")))
-
-		_, err := srv.GetDeploymentServer()
-		if !errors.Is(err, errNoKeyPath) {
-			t.Errorf("error = %v, want errNoKeyPath", err)
-		}
-	})
-}
-
 func TestWithSSHPartialFailure(t *testing.T) {
 	fake := startFakeSSHServer(t)
 
@@ -513,6 +471,34 @@ func TestHostKeyMismatchIsRefused(t *testing.T) {
 	if errors.Is(err, errUnpinnedHostKey) {
 		t.Errorf("mismatch reported as unpinned host: %v", err)
 	}
+
+	// A security failure, not a dead server: nothing may skip it as
+	// unreachable, and the message says how to check the new key.
+	if !errors.Is(err, ErrHostKeyRejected) || !errors.Is(err, ErrLocalSSHConfig) {
+		t.Errorf("mismatch = %v, want ErrHostKeyRejected and ErrLocalSSHConfig", err)
+	}
+
+	for _, want := range []string{"ssh-keygen -R " + knownhosts.Normalize(sshAddr(&cfg)), knownHostsPath, "SHA256:"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("mismatch error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestStrictUnknownHostIsRejectedNotUnreachable(t *testing.T) {
+	fake := startFakeSSHServer(t)
+	cfg := fake.serverConfig(testServerName)
+
+	t.Setenv(strictHostKeyEnv, "1")
+
+	_, err := connectSSH(&cfg)
+	if !errors.Is(err, ErrHostKeyRejected) || !errors.Is(err, ErrLocalSSHConfig) || !errors.Is(err, errUnpinnedHostKey) {
+		t.Fatalf("connectSSH = %v, want a host-key rejection", err)
+	}
+
+	if !strings.Contains(err.Error(), "ssh-keyscan") {
+		t.Errorf("error %q does not say how to pin the key", err)
+	}
 }
 
 func TestConnectSSHDialFailure(t *testing.T) {
@@ -535,6 +521,40 @@ func TestConnectSSHInvalidConfig(t *testing.T) {
 	_, err := connectSSH(&cfg)
 	if err == nil || !strings.Contains(err.Error(), "UNSET_TEST_HOST") {
 		t.Errorf("connectSSH = %v, want unresolved-variable error", err)
+	}
+}
+
+func TestConnectSSHMarksLocalConfigErrors(t *testing.T) {
+	fake := startFakeSSHServer(t)
+
+	missingKey := fake.serverConfig(testServerName)
+	missingKey.KeyPath = filepath.Join(t.TempDir(), "no-such-key")
+
+	_, err := connectSSH(&missingKey)
+	if !errors.Is(err, ErrLocalSSHConfig) || !strings.Contains(err.Error(), "failed to read SSH key file") {
+		t.Errorf("missing key: %v", err)
+	}
+
+	// The message is the cause's own, with nothing added.
+	if strings.Contains(err.Error(), ErrLocalSSHConfig.Error()) {
+		t.Errorf("message = %q", err)
+	}
+
+	invalid := testServerConfig(testServerName, "${UNSET_TEST_HOST}", 0, "/key")
+
+	_, err = connectSSH(&invalid)
+	if !errors.Is(err, ErrLocalSSHConfig) {
+		t.Errorf("invalid config: %v", err)
+	}
+
+	// A server that does not answer is not a local problem.
+	fake.shutdown()
+
+	dead := fake.serverConfig(testServerName)
+
+	_, err = connectSSH(&dead)
+	if err == nil || errors.Is(err, ErrLocalSSHConfig) {
+		t.Errorf("dial failure: %v", err)
 	}
 }
 

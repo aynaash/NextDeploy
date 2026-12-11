@@ -1,0 +1,31 @@
+version: "1.0"
+target_type: vps
+
+app:
+  name: eval-app
+  environment: production
+  domain: eval-app.example.com
+  port: 3000
+  behind_cloudflare: true
+
+# Two servers on closed loopback ports behind a Cloudflare load balancer.
+# The sandbox has no Cloudflare credentials, so no eval run can touch a real
+# account, and nothing answers on these ports.
+servers:
+  - name: web-01
+    host: 127.0.0.1
+    port: 1
+    username: deploy
+    key_path: ~/.ssh/nextdeploy-eval-missing
+  - name: web-02
+    host: 127.0.0.1
+    port: 2
+    username: deploy
+    key_path: ~/.ssh/nextdeploy-eval-missing
+
+ingress:
+  type: cloudflare_lb
+  health_path: /api/health
+
+deployment:
+  batch_size: 1

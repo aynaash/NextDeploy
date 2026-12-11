@@ -88,7 +88,7 @@ func TestCloseOnContextCancellationClosesConnection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	closed := make(chan struct{})
 
-	stopWatcher := closeOnContextCancellation(ctx, func() error {
+	stopWatcher := closeOnContextCancellation(ctx, 0, func() error {
 		close(closed)
 
 		return nil

@@ -95,3 +95,53 @@ servers:
 		t.Fatal("--all and --server should be rejected together")
 	}
 }
+
+// TestResolveTargetServersCarriesBehindCloudflare checks app.behind_cloudflare
+// reaches the agent flags: the host's firewall and fail2ban depend on it.
+func TestResolveTargetServersCarriesBehindCloudflare(t *testing.T) {
+	tmp := t.TempDir()
+
+	err := os.WriteFile(tmp+"/nextdeploy.yml", []byte(`version: "1"
+app:
+  name: demo
+  port: 3000
+  domain: shop.example.com
+  behind_cloudflare: true
+repository:
+  url: https://example.com/repo.git
+  branch: main
+servers:
+  - name: prod
+    host: prod.example.com
+    username: deploy
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(tmp)
+
+	opts := newPrepareOptions()
+
+	_, err = resolveTargetServers(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !opts.agent.BehindCloudflare || opts.agent.Domain != "shop.example.com" {
+		t.Fatalf("agent options = %+v, want app.behind_cloudflare and app.domain", opts.agent)
+	}
+}
+
+func TestCloudflareProxyReminder(t *testing.T) {
+	for domain, want := range map[string]string{
+		"shop.example.com":         "(shop.example.com, www.shop.example.com)",
+		"https://www.example.com/": "(www.example.com, example.com)",
+		"":                         "Proxied (orange cloud),",
+	} {
+		got := cloudflareProxyReminder("203.0.113.9", domain)
+		if !strings.Contains(got, want) || !strings.Contains(got, "203.0.113.9 now accepts web traffic only from Cloudflare") {
+			t.Errorf("%q: reminder = %q, want %q", domain, got, want)
+		}
+	}
+}

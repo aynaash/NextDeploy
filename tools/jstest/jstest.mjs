@@ -23,6 +23,7 @@ export const UNIT_GLOBS = [
   "shared/nextcompile/runtime_src/**/*.test.mjs",
   "internal/packaging/runtime/**/*.test.js",
   "internal/packaging/runtime/**/*.test.mjs",
+  "cli/internal/cachehandler/**/*.test.mjs",
   "tools/**/*.test.mjs",
   "test/workerd/**/*.test.mjs",
 ];
@@ -36,7 +37,11 @@ export const KUMO_GLOBS = [
 
 // Coverage is measured on the shipped runtime only: every runtime_src module
 // and the Lambda bridge. Tests, the build-time vendor dir and tooling are out.
-export const COVERAGE_INCLUDE = ["shared/nextcompile/runtime_src/**/*.mjs", "internal/packaging/runtime/**/*.js"];
+export const COVERAGE_INCLUDE = [
+  "shared/nextcompile/runtime_src/**/*.mjs",
+  "internal/packaging/runtime/**/*.js",
+  "cli/internal/cachehandler/**/*.cjs",
+];
 export const COVERAGE_EXCLUDE = ["**/*.test.mjs", "**/*.test.js", "**/*.dev.mjs", "shared/nextcompile/runtime_src/vendor/**"];
 export const LCOV_PATH = "coverage/js-lcov.info";
 /** Where the test processes leave raw V8 coverage; emptied before each run. */

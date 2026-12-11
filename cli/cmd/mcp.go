@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/agenttrace"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
@@ -470,15 +471,22 @@ const (
 const (
 	mcpArgProjectDir        = "project_dir"
 	mcpArgEnvironment       = "environment"
+	mcpArgServer            = "server"
 	mcpArgConfirmProduction = "confirm_production"
 	mcpArgSince             = "since"
 	mcpArgAll               = "all"
 	mcpArgObjective         = "objective"
 	mcpArgUnfinishedWork    = "unfinished_work"
+	mcpArgAllServers        = "all_servers"
+	mcpArgAllowPartial      = "allow_partial"
+	mcpArgRelease           = "release"
 )
 
 const (
-	envDesc        = "Named environment, e.g. 'staging' or 'pr-42'. Leave empty for production."
+	envDesc    = "Named environment, e.g. 'staging' or 'pr-42'. Leave empty for production."
+	serverDesc = "VPS only: the server to act on, by its name or host in nextdeploy.yml. " +
+		"Required when nextdeploy.yml lists more than one server; leave empty when it lists one."
+	allServersDesc = "VPS only: act on every server in nextdeploy.yml (--all). Can't be combined with server."
 	confirmProdDsc = "Must be true to act on production (no environment, or 'production'). " +
 		"Only set it after the user has explicitly approved a production change."
 	projectDirDesc = "Path to the Next.js project (the folder with nextdeploy.yml). " +
@@ -497,6 +505,10 @@ func getMCPTools() []mcpTool {
 		mcpRollbackTool(),
 		mcpTraceTool(),
 		mcpTakeoverTool(),
+		mcpIngressStatusTool(),
+		mcpIngressApplyTool(),
+		mcpDrainTool(),
+		mcpUndrainTool(),
 	}
 }
 
@@ -545,9 +557,24 @@ func mcpShipTool() mcpTool {
 			"by running `nextdeploy ship --json`. Can take several minutes. " +
 			"Returns {result: {status, stage, error, live_url, preview_url, verified, build, git_commit, ...}} " +
 			"and, on failure, log_tail with the build or deploy output. " +
+			"With all_servers=true it deploys one release to every VPS server (stage all, switch in batches, " +
+			"roll the fleet back on a failed health gate) and result.fleet has one entry per server " +
+			"{server, state, previous_release, drained, manually_drained, error}. " +
+			"Unreachable servers refuse the deploy unless " +
+			"allow_partial=true, which skips and reports them; only pass it when the user approved a partial deploy. " +
+			"all_servers first checks the app can run on several servers: result.readiness lists " +
+			"{level, code, message, fix}; an error (e.g. CACHE_NOT_SHARED) refuses with stage config. " +
+			"Report it to the user; don't set deployment.shared_cache: none on your own. " +
+			"On a VPS, result.actions_key says where the pinned Server Actions key came from " +
+			"(env, server, generated, none), and result.waf_mode is the WAF mode (detect logs attacks " +
+			"without blocking; don't change app.waf.mode without the user). " +
 			"Deploy to a named environment first; production requires confirm_production=true.",
 		InputSchema: objSchema(map[string]any{
-			mcpArgEnvironment:       strProp(envDesc),
+			mcpArgEnvironment: strProp(envDesc),
+			mcpArgServer:      strProp(serverDesc),
+			mcpArgAllServers:  boolProp(allServersDesc),
+			mcpArgAllowPartial: boolProp("With all_servers: skip servers that are unreachable at the start " +
+				"(reported in result.fleet) instead of refusing. Only with the user's approval."),
 			mcpArgConfirmProduction: boolProp(confirmProdDsc),
 			"verify":                boolProp("Fail the deploy if the post-deploy smoke check fails. Defaults to true."),
 			"force":                 boolProp("Full rebuild even if the incremental build cache matches."),
@@ -568,9 +595,13 @@ func mcpStatusTool() mcpTool {
 	return mcpTool{
 		Name: mcpToolStatus,
 		Description: "Runs `nextdeploy status --json`: queries the provider (or the VPS daemon) and probes the live URL. " +
-			"healthy=false means the app is degraded, unreachable, or not deployed.",
+			"healthy=false means the app is degraded, unreachable, or not deployed. " +
+			"With all_servers=true the status has one row per server (servers[]: server, reachable, release, " +
+			"service) plus releases and mixed_releases; healthy needs every server online on one release.",
 		InputSchema: objSchema(map[string]any{
 			mcpArgEnvironment: strProp(envDesc),
+			mcpArgServer:      strProp(serverDesc),
+			mcpArgAllServers:  boolProp(allServersDesc),
 			mcpArgProjectDir:  strProp(projectDirDesc),
 		}),
 		Annotations: &mcpToolAnnotations{
@@ -595,6 +626,7 @@ func mcpLogsTool() mcpTool {
 			"route":           strProp("Only show logs for this route, e.g. '/api/checkout'."),
 			mcpArgAll:         boolProp("Include non-error events too."),
 			mcpArgEnvironment: strProp(envDesc),
+			mcpArgServer:      strProp(serverDesc),
 			mcpArgProjectDir:  strProp(projectDirDesc),
 		}),
 		Annotations: &mcpToolAnnotations{
@@ -619,6 +651,7 @@ func mcpTrafficTool() mcpTool {
 			mcpArgSince:       strProp("How far back to analyze: '1h', '24h', '7d'. Defaults to '24h'."),
 			"top":             intProp("Rows per section (default 10)."),
 			mcpArgEnvironment: strProp(envDesc),
+			mcpArgServer:      strProp(serverDesc),
 			mcpArgProjectDir:  strProp(projectDirDesc),
 		}),
 		Annotations: &mcpToolAnnotations{
@@ -638,10 +671,12 @@ func mcpSecurityCheckTool() mcpTool {
 			"crypto-miners, programs running from /tmp, extra UID-0 accounts, " +
 			"an SSH login that succeeded after password guessing, app files changed after deploy, " +
 			"and new SSH keys/users/sudo rules/cron jobs/services since the baseline; " +
-			"plus open doors (password SSH, no firewall, updates off). " +
+			"plus open doors (password SSH, no firewall, updates off, 80/443 open to everyone behind Cloudflare) " +
+			"and each app's WAF mode (waf: detect is medium, off or no rules is high). " +
 			"Returns findings sorted by severity and a verdict. Read-only: it never accepts changes into the baseline.",
 		InputSchema: objSchema(map[string]any{
 			mcpArgEnvironment: strProp(envDesc),
+			mcpArgServer:      strProp(serverDesc),
 			mcpArgProjectDir:  strProp(projectDirDesc),
 		}),
 		Annotations: &mcpToolAnnotations{
@@ -658,12 +693,18 @@ func mcpRollbackTool() mcpTool {
 	return mcpTool{
 		Name: mcpToolRollback,
 		Description: "Switches traffic back to an earlier release by running `nextdeploy rollback`. No rebuild. " +
+			"With all_servers=true every VPS server goes back to the same release, one at a time; " +
+			"it refuses servers on different releases unless release names the target. " +
 			"Production requires confirm_production=true.",
 		InputSchema: objSchema(map[string]any{
 			"steps": intProp("How many releases to go back (default 1, at most the retention limit of 5)."),
 			"to": strProp("Git commit SHA (full or short) of the release to restore. " +
 				"Can't be combined with steps."),
+			mcpArgRelease: strProp("VPS only: exact release id to restore, e.g. 1765000000-abc1234 " +
+				"(from nextdeploy_status with all_servers). Can't be combined with steps or to."),
 			mcpArgEnvironment:       strProp(envDesc),
+			mcpArgServer:            strProp(serverDesc),
+			mcpArgAllServers:        boolProp(allServersDesc),
 			mcpArgConfirmProduction: boolProp(confirmProdDsc),
 			mcpArgProjectDir:        strProp(projectDirDesc),
 		}),
@@ -720,6 +761,10 @@ func mcpTakeoverTool() mcpTool {
 var (
 	mcpCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,40}$`)
 	mcpOnlyPattern   = regexp.MustCompile(`^(dataplane|edge)(,(dataplane|edge))?$`)
+	// mcpServerPattern matches the names and hosts servers[] can hold: names
+	// like web-01, hostnames, IPv4 and IPv6 (bare or bracketed). It never
+	// starts with '-', so a value cannot become a CLI flag.
+	mcpServerPattern = regexp.MustCompile(`^[A-Za-z0-9:\[][A-Za-z0-9._:\[\]-]{0,252}$`)
 )
 
 const (
@@ -752,6 +797,8 @@ const (
 // Flags the MCP server passes to child commands.
 const (
 	mcpFlagEnvironment = "--environment"
+	mcpFlagServer      = "--server"
+	mcpFlagAll         = "--all"
 	mcpFlagSince       = "--since"
 )
 
@@ -759,6 +806,7 @@ var (
 	errMCPNotWholeNumber     = errors.New("must be a whole number")
 	errMCPNotInteger         = errors.New("must be an integer")
 	errMCPInvalidEnv         = errors.New("invalid environment")
+	errMCPInvalidServer      = errors.New("invalid server")
 	errMCPNotDirectory       = errors.New("is not a directory")
 	errMCPPlanOnly           = errors.New("only must be 'dataplane', 'edge', or 'dataplane,edge'")
 	errMCPLogsSince          = errors.New("since must be a positive duration like '15m' or '1h'")
@@ -769,6 +817,9 @@ var (
 	errMCPRollbackStepsAndTo = errors.New("use either steps or to, not both")
 	errMCPRollbackCommit     = errors.New("to must be a git commit SHA (4-40 hex characters)")
 	errMCPRollbackSteps      = errors.New("steps must be between 1 and 5")
+	errMCPAllWithServer      = errors.New("use either server or all_servers, not both")
+	errMCPAllowPartial       = errors.New("allow_partial only applies with all_servers=true")
+	errMCPRollbackRelease    = errors.New("use release on its own, not with steps or to")
 )
 
 type toolArgs map[string]any
@@ -840,6 +891,76 @@ func mcpAppendEnv(argv []string, env string) []string {
 	}
 
 	return append(argv, mcpFlagEnvironment, env)
+}
+
+// mcpScope is where a tool acts: a named environment and, on a VPS whose
+// nextdeploy.yml lists several servers, which server.
+type mcpScope struct {
+	env    string
+	server string
+	// all is all_servers (ship, status and rollback only): --all.
+	all bool
+}
+
+// mcpFleetScopeArgs is mcpScopeArgs plus all_servers, for the tools whose
+// command has --all. all_servers and server can't be combined.
+func mcpFleetScopeArgs(args toolArgs) (mcpScope, error) {
+	scope, err := mcpScopeArgs(args)
+	if err != nil {
+		return scope, err
+	}
+
+	scope.all = args.boolean(mcpArgAllServers, false)
+	if scope.all && scope.server != "" {
+		return scope, errMCPAllWithServer
+	}
+
+	return scope, nil
+}
+
+// mcpScopeArgs validates the environment and server arguments.
+func mcpScopeArgs(args toolArgs) (mcpScope, error) {
+	env, err := environmentArg(args)
+	if err != nil {
+		return mcpScope{env: "", server: "", all: false}, err
+	}
+
+	srv, err := serverArg(args)
+	if err != nil {
+		return mcpScope{env: "", server: "", all: false}, err
+	}
+
+	return mcpScope{env: env, server: srv, all: false}, nil
+}
+
+// appendTo adds --environment and --server to argv for the values that are set.
+func (s mcpScope) appendTo(argv []string) []string {
+	argv = mcpAppendEnv(argv, s.env)
+	if s.all {
+		argv = append(argv, mcpFlagAll)
+	}
+
+	if s.server == "" {
+		return argv
+	}
+
+	return append(argv, mcpFlagServer, s.server)
+}
+
+// serverArg validates the server name before it reaches argv. Names, IPv4/IPv6
+// addresses and hostnames pass; anything starting with '-' (a smuggled flag
+// such as "--all") or holding spaces or shell characters does not.
+func serverArg(a toolArgs) (string, error) {
+	srv := a.str(mcpArgServer)
+	if srv == "" {
+		return "", nil
+	}
+
+	if !mcpServerPattern.MatchString(srv) {
+		return "", fmt.Errorf("%w %q: use the server's name or host from nextdeploy.yml", errMCPInvalidServer, srv)
+	}
+
+	return srv, nil
 }
 
 // projectDir resolves project_dir, defaulting to the working directory.
@@ -916,6 +1037,10 @@ func (s *mcpServer) toolHandlers() map[string]mcpToolHandler {
 		mcpToolRollback:      s.runRollbackTool,
 		mcpToolTrace:         mcpRunTrace,
 		mcpToolTakeover:      mcpRunTakeover,
+		mcpToolIngressStatus: s.runIngressStatusTool,
+		mcpToolIngressApply:  s.runIngressApplyTool,
+		mcpToolDrain:         s.runDrainTool,
+		mcpToolUndrain:       s.runUndrainTool,
 	}
 }
 
@@ -982,12 +1107,12 @@ func (s *mcpServer) runPlanTool(ctx context.Context, dir string, args toolArgs) 
 }
 
 func (s *mcpServer) runStatusTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
-	env, err := environmentArg(args)
+	scope, err := mcpFleetScopeArgs(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	res := s.runCLI(ctx, dir, mcpQueryTimeout, mcpAppendEnv([]string{cmdStatus, flagJSON}, env)...)
+	res := s.runCLI(ctx, dir, mcpQueryTimeout, scope.appendTo([]string{cmdStatus, flagJSON})...)
 	if status, ok := extractJSON(res.Stdout); ok {
 		// status exits 1 when the probe fails or nothing is deployed but
 		// still prints JSON. That's an answer, not a tool failure.
@@ -998,12 +1123,12 @@ func (s *mcpServer) runStatusTool(ctx context.Context, dir string, args toolArgs
 }
 
 func (s *mcpServer) runLogsTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
-	env, err := environmentArg(args)
+	scope, err := mcpScopeArgs(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	argv, err := mcpLogsArgv(args, env)
+	argv, err := mcpLogsArgv(args, scope)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -1019,7 +1144,7 @@ func (s *mcpServer) runLogsTool(ctx context.Context, dir string, args toolArgs) 
 }
 
 // mcpLogsArgv validates the logs tool's arguments and builds its argv.
-func mcpLogsArgv(args toolArgs, env string) ([]string, error) {
+func mcpLogsArgv(args toolArgs, scope mcpScope) ([]string, error) {
 	since := args.str(mcpArgSince)
 	if since == "" {
 		since = "15m"
@@ -1044,16 +1169,16 @@ func mcpLogsArgv(args toolArgs, env string) ([]string, error) {
 		argv = append(argv, "--all")
 	}
 
-	return mcpAppendEnv(argv, env), nil
+	return scope.appendTo(argv), nil
 }
 
 func (s *mcpServer) runTrafficTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
-	env, err := environmentArg(args)
+	scope, err := mcpScopeArgs(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	argv, err := mcpTrafficArgv(args, env)
+	argv, err := mcpTrafficArgv(args, scope)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -1069,7 +1194,7 @@ func (s *mcpServer) runTrafficTool(ctx context.Context, dir string, args toolArg
 }
 
 // mcpTrafficArgv validates the traffic tool's arguments and builds its argv.
-func mcpTrafficArgv(args toolArgs, env string) ([]string, error) {
+func mcpTrafficArgv(args toolArgs, scope mcpScope) ([]string, error) {
 	since := args.str(mcpArgSince)
 	if since == "" {
 		since = "24h"
@@ -1095,16 +1220,16 @@ func mcpTrafficArgv(args toolArgs, env string) ([]string, error) {
 		argv = append(argv, "--top", strconv.Itoa(top))
 	}
 
-	return mcpAppendEnv(argv, env), nil
+	return scope.appendTo(argv), nil
 }
 
 func (s *mcpServer) runSecurityCheckTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
-	env, err := environmentArg(args)
+	scope, err := mcpScopeArgs(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	res := s.runCLI(ctx, dir, mcpQueryTimeout, mcpAppendEnv([]string{cmdSecurity, cmdCheck, flagJSON}, env)...)
+	res := s.runCLI(ctx, dir, mcpQueryTimeout, scope.appendTo([]string{cmdSecurity, cmdCheck, flagJSON})...)
 	// Exit 2/3 mean high/critical findings: that's the answer, not a
 	// tool failure.
 	if res.ExitCode == 0 || res.ExitCode == mcpExitSecurityHigh || res.ExitCode == mcpExitSecurityCritical {
@@ -1117,17 +1242,17 @@ func (s *mcpServer) runSecurityCheckTool(ctx context.Context, dir string, args t
 }
 
 func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
-	env, err := environmentArg(args)
+	scope, err := mcpFleetScopeArgs(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	if isProduction(env) && !args.boolean(mcpArgConfirmProduction, false) {
+	if isProduction(scope.env) && !args.boolean(mcpArgConfirmProduction, false) {
 		return toolError("Refusing to deploy to production without confirm_production=true. " +
 			"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production.")
 	}
 
-	argv, err := mcpShipArgv(args, env)
+	argv, err := mcpShipArgv(args, scope)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -1150,7 +1275,7 @@ func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) 
 }
 
 // mcpShipArgv validates the ship tool's flags and builds its argv.
-func mcpShipArgv(args toolArgs, env string) ([]string, error) {
+func mcpShipArgv(args toolArgs, scope mcpScope) ([]string, error) {
 	argv := []string{cmdShip, flagJSON}
 	if args.boolean("verify", true) {
 		argv = append(argv, "--verify")
@@ -1158,6 +1283,14 @@ func mcpShipArgv(args toolArgs, env string) ([]string, error) {
 
 	if args.boolean("force", false) {
 		argv = append(argv, "--force")
+	}
+
+	if args.boolean(mcpArgAllowPartial, false) {
+		if !scope.all {
+			return nil, errMCPAllowPartial
+		}
+
+		argv = append(argv, "--allow-partial")
 	}
 
 	canary, set, err := args.integer("canary")
@@ -1173,21 +1306,21 @@ func mcpShipArgv(args toolArgs, env string) ([]string, error) {
 		argv = append(argv, "--canary", strconv.Itoa(canary))
 	}
 
-	return mcpAppendEnv(argv, env), nil
+	return scope.appendTo(argv), nil
 }
 
 func (s *mcpServer) runRollbackTool(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {
-	env, err := environmentArg(args)
+	scope, err := mcpFleetScopeArgs(args)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	if isProduction(env) && !args.boolean(mcpArgConfirmProduction, false) {
+	if isProduction(scope.env) && !args.boolean(mcpArgConfirmProduction, false) {
 		return toolError("Refusing to roll back production without confirm_production=true. " +
 			"Ask the user to approve it first.")
 	}
 
-	argv, err := mcpRollbackArgv(args, env)
+	argv, err := mcpRollbackArgv(args, scope)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -1197,8 +1330,22 @@ func (s *mcpServer) runRollbackTool(ctx context.Context, dir string, args toolAr
 	return res.toPayload(), res.ExitCode != 0
 }
 
-// mcpRollbackArgv validates steps/to and builds the rollback argv.
-func mcpRollbackArgv(args toolArgs, env string) ([]string, error) {
+// mcpRollbackArgv validates steps/to/release and builds the rollback argv.
+func mcpRollbackArgv(args toolArgs, scope mcpScope) ([]string, error) {
+	if args.str(mcpArgRelease) != "" {
+		return mcpRollbackReleaseArgv(args, scope)
+	}
+
+	argv, err := mcpRollbackSelector(args)
+	if err != nil {
+		return nil, err
+	}
+
+	return scope.appendTo(argv), nil
+}
+
+// mcpRollbackSelector is `rollback` plus --to or --steps from the arguments.
+func mcpRollbackSelector(args toolArgs) ([]string, error) {
 	argv := []string{cmdRollback}
 
 	steps, stepsSet, err := args.integer("steps")
@@ -1226,7 +1373,24 @@ func mcpRollbackArgv(args toolArgs, env string) ([]string, error) {
 		// Neither: the CLI rolls back one release.
 	}
 
-	return mcpAppendEnv(argv, env), nil
+	return argv, nil
+}
+
+// mcpRollbackReleaseArgv is the rollback argv for an exact release id. The
+// id is validated here too, so nothing that isn't a release id reaches argv.
+func mcpRollbackReleaseArgv(args toolArgs, scope mcpScope) ([]string, error) {
+	if args.str("to") != "" || args["steps"] != nil {
+		return nil, errMCPRollbackRelease
+	}
+
+	release := args.str(mcpArgRelease)
+
+	err := fleet.ValidateReleaseID(release)
+	if err != nil {
+		return nil, fmt.Errorf("release: %w", err)
+	}
+
+	return scope.appendTo([]string{cmdRollback, "--release", release}), nil
 }
 
 func mcpRunTrace(ctx context.Context, dir string, args toolArgs) (payload any, isErr bool) {

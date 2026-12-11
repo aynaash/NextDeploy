@@ -58,7 +58,7 @@ func (s Severity) rank() int {
 type Finding struct {
 	Severity Severity `json:"severity"`
 	// Check is one of: ssh, firewall, listeners, processes, accounts, ssh-keys,
-	// sudoers, cron, services, logins, updates, fail2ban, integrity.
+	// sudoers, cron, services, logins, updates, fail2ban, waf, integrity.
 	Check  string   `json:"check"`
 	Title  string   `json:"title"`
 	Detail []string `json:"detail,omitempty"`
@@ -76,6 +76,9 @@ type Report struct {
 	Verdict          string           `json:"verdict"`
 	Counts           map[Severity]int `json:"counts"`
 	Findings         []Finding        `json:"findings"`
+	// WAF is the Coraza WAF mode of each app on the host (app.waf.mode as
+	// Caddy runs it). Absent from daemons older than app.waf.
+	WAF []AppWAF `json:"waf,omitempty"`
 }
 
 // Finalize sorts findings and computes the verdict.

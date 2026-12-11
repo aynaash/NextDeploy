@@ -151,8 +151,17 @@ const multiTargetDeployComment = `
 func RenderDeployWorkflow(knownTarget ...string) string {
 	target := ""
 	if len(knownTarget) > 0 {
-		target = normalizeTarget(knownTarget[0])
+		target = knownTarget[0]
 	}
+
+	return RenderDeployWorkflowForServers(target, 1)
+}
+
+// RenderDeployWorkflowForServers is RenderDeployWorkflow for a project whose
+// nextdeploy.yml lists servers VPS servers. With more than one, the VPS step
+// runs `ship --all`: ship refuses to guess a server when there are several.
+func RenderDeployWorkflowForServers(knownTarget string, servers int) string {
+	target := normalizeTarget(knownTarget)
 
 	var out strings.Builder
 
@@ -167,18 +176,18 @@ func RenderDeployWorkflow(knownTarget ...string) string {
 	out.WriteString("\n\n")
 
 	if SingleTarget(target) {
-		out.WriteString(deployStep(target))
+		out.WriteString(deployStep(target, servers))
 
 		return out.String()
 	}
 
 	out.WriteString(detectStep(target))
 	out.WriteString(multiTargetDeployComment)
-	out.WriteString(gatedDeployStep(TargetCloudflare))
+	out.WriteString(gatedDeployStep(TargetCloudflare, servers))
 	out.WriteString("\n")
-	out.WriteString(gatedDeployStep(TargetAWS))
+	out.WriteString(gatedDeployStep(TargetAWS, servers))
 	out.WriteString("\n")
-	out.WriteString(gatedDeployStep(TargetVPS))
+	out.WriteString(gatedDeployStep(TargetVPS, servers))
 
 	return out.String()
 }
@@ -210,20 +219,21 @@ func detectStep(target string) string {
 
 // deployStep renders one target's ungated deploy step (single-target
 // workflows).
-func deployStep(target string) string {
-	return renderDeployStep(target, "")
+func deployStep(target string, servers int) string {
+	return renderDeployStep(target, "", servers)
 }
 
 // gatedDeployStep renders one target's deploy step, run only when the detect
 // step resolved that target (multi-target workflows).
-func gatedDeployStep(target string) string {
-	return renderDeployStep(target, "        if: steps.detect.outputs.type == '"+target+"'\n")
+func gatedDeployStep(target string, servers int) string {
+	return renderDeployStep(target, "        if: steps.detect.outputs.type == '"+target+"'\n", servers)
 }
 
 // renderDeployStep assembles a deploy step from its target's parts. ifLine
-// goes between the step name and its env. An unknown target renders nothing.
-func renderDeployStep(target, ifLine string) string {
-	parts, known := deployStepFor(target)
+// goes between the step name and its env. servers is how many VPS servers
+// the project lists. An unknown target renders nothing.
+func renderDeployStep(target, ifLine string, servers int) string {
+	parts, known := deployStepFor(target, servers)
 	if !known {
 		return ""
 	}
@@ -241,14 +251,16 @@ type deployStepParts struct {
 
 // deployStepFor returns the step parts for target, or false if target is not
 // one of the known deploy targets.
-func deployStepFor(target string) (deployStepParts, bool) {
+func deployStepFor(target string, servers int) (deployStepParts, bool) {
 	switch target {
 	case TargetCloudflare:
 		return deployStepParts{name: "Deploy to Cloudflare", env: cloudflareStepEnv, run: cloudflareStepRun}, true
 	case TargetAWS:
 		return deployStepParts{name: "Deploy to AWS", env: awsStepEnv, run: awsStepRun}, true
 	case TargetVPS:
-		return deployStepParts{name: "Deploy to VPS", env: vpsStepEnv, run: vpsStepRun}, true
+		return deployStepParts{
+			name: "Deploy to VPS", env: vpsStepEnv, run: vpsStepSetup + githubRunIndent + VPSShipCommand(servers) + "\n",
+		}, true
 	}
 
 	return deployStepParts{name: "", env: "", run: ""}, false
@@ -291,8 +303,19 @@ const vpsStepEnv = `        env:
           NEXTDEPLOY_STRICT_HOST_KEY: ${{ secrets.NEXTDEPLOY_STRICT_HOST_KEY }}
 `
 
-// vpsStepRun installs the SSH key and known hosts, then ships over SSH.
-const vpsStepRun = `          mkdir -p ~/.ssh
+// VPSShipCommand is the CI ship line for a project with servers VPS servers:
+// `--all` when there are several, since ship refuses to pick one itself, and
+// nothing extra for one.
+func VPSShipCommand(servers int) string {
+	if servers > 1 {
+		return "$RUN_PREFIX nextdeploy ship --verify --all"
+	}
+
+	return "$RUN_PREFIX nextdeploy ship --verify"
+}
+
+// vpsStepSetup installs the SSH key and known hosts; VPSShipCommand follows.
+const vpsStepSetup = `          mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           RUN_PREFIX=""
           if [ -n "${DOPPLER_TOKEN:-}" ]; then
@@ -321,5 +344,4 @@ const vpsStepRun = `          mkdir -p ~/.ssh
             echo "$HOSTS" >> ~/.ssh/known_hosts
             chmod 600 ~/.ssh/known_hosts
           fi
-          $RUN_PREFIX nextdeploy ship --verify
 `

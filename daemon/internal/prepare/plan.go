@@ -78,6 +78,16 @@ type Options struct {
 	// SkipFirewall keeps the rest of hardening but leaves the firewall alone
 	// (hosts that serve other things, or are firewalled by the provider).
 	SkipFirewall bool
+	// WebAccess is app.behind_cloudflare. With WebAccessCloudflare the
+	// firewall admits 80 and 443 from Cloudflare's ranges only, and fail2ban
+	// bans at the Caddy layer by client_ip, since a firewall ban would only
+	// ever see Cloudflare. WebAccessProxies does the same for a provider load
+	// balancer (ingress.type: external) with TrustedProxies. WebAccessKeep
+	// keeps the host's current mode.
+	WebAccess WebAccess
+	// TrustedProxies are the load balancer's CIDRs for WebAccessProxies
+	// (ingress.trusted_proxies).
+	TrustedProxies []string
 }
 
 // PackageManager identifies the host's package manager.
@@ -93,6 +103,18 @@ const (
 // aptGetBinary is the executable that marks an apt host. PkgApt names the
 // family; the binary prepare runs is apt-get.
 const aptGetBinary = "apt-get"
+
+// aptGet is how prepare runs apt-get: non-interactive, and with network
+// limits. apt's defaults retry nothing and let a stalled mirror hold a
+// connection for minutes; three retries with a 30 s per-connection timeout
+// turn a flaky mirror into a short delay and a dead one into an error the
+// command timeout never has to wait for.
+const aptGet = "DEBIAN_FRONTEND=noninteractive apt-get " +
+	"-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+
+// rpmNetworkOptions are dnf's and yum's equivalent of aptGet's network
+// limits: three retries, a 30 s timeout per connection.
+const rpmNetworkOptions = "--setopt=retries=3 --setopt=timeout=30"
 
 // DetectPackageManager picks the host's package manager, preferring dnf over
 // yum (dnf is yum's successor and present alongside it on modern RHEL).
@@ -119,11 +141,11 @@ func installCmd(manager PackageManager, pkgs ...string) (string, error) {
 
 	switch manager {
 	case PkgApt:
-		return "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + list, nil
+		return aptGet + " install -y -qq " + list, nil
 	case PkgDnf:
-		return "dnf install -y -q " + list, nil
+		return "dnf install -y -q " + rpmNetworkOptions + " " + list, nil
 	case PkgYum:
-		return "yum install -y -q " + list, nil
+		return "yum install -y -q " + rpmNetworkOptions + " " + list, nil
 	case PkgUnknown:
 		return "", fmt.Errorf("%w — install %s manually", errNoPackageManager, list)
 	default:
@@ -217,7 +239,24 @@ func allOnPath(host Host, names ...string) bool {
 // user that joins it, the user before the directories it owns, Node before the
 // Corepack shims that Node provides.
 func Plan(host Host, opts Options) []Step {
-	return buildPlan(DetectPackageManager(host), opts, defaultSocketWait())
+	manager := DetectPackageManager(host)
+
+	return buildPlan(manager, resolveOptions(host, manager, opts), defaultSocketWait())
+}
+
+// resolveOptions replaces WebAccessKeep with the host's current mode.
+func resolveOptions(host Host, manager PackageManager, opts Options) Options {
+	// --skip-firewall means the firewall is not ours to read either: the
+	// fail2ban jail alone then says which mode the host is in.
+	probe := manager
+	if opts.SkipFirewall {
+		probe = PkgUnknown
+	}
+
+	web := resolveWebPolicy(host, probe, webPolicyOf(opts))
+	opts.WebAccess, opts.TrustedProxies = web.access, web.proxies
+
+	return opts
 }
 
 // buildPlan is Plan with the package manager and the socket wait injected, so
@@ -243,11 +282,11 @@ func buildPlan(manager PackageManager, opts Options, wait socketWait) []Step {
 	steps = append(steps, daemonSteps(wait)...)
 
 	if !opts.SkipHardening {
-		steps = append(steps, hardeningSteps(manager)...)
+		steps = append(steps, hardeningSteps(manager, webPolicyOf(opts))...)
 		steps = append(steps, securitySteps(manager)...)
 
 		if !opts.SkipFirewall {
-			steps = append(steps, firewallStep(manager))
+			steps = append(steps, firewallStep(manager, webPolicyOf(opts)))
 		}
 	}
 
@@ -258,6 +297,11 @@ func buildPlan(manager PackageManager, opts Options, wait socketWait) []Step {
 	return steps
 }
 
+// refreshIndexStep refreshes the package index. It is optional: apt keeps
+// the index it had when an update fails, so a mirror that is slow or down
+// (the simulator met one trickling an index at 20 KB/s) costs a warning and
+// the index timeout, not the whole run. A package missing from the old index
+// still fails its own install step, with its own error.
 func refreshIndexStep(manager PackageManager) Step {
 	return Step{
 		Name: "Refresh package index",
@@ -265,7 +309,7 @@ func refreshIndexStep(manager PackageManager) Step {
 		Apply: func(host Host) error {
 			switch manager {
 			case PkgApt:
-				return runScript(host, "refresh package index", "DEBIAN_FRONTEND=noninteractive apt-get update -qq")
+				return runScript(host, "refresh package index", aptGet+" update -qq")
 			case PkgDnf, PkgYum:
 				// dnf/yum refresh on demand; an explicit clean is enough.
 				return runScript(host, "clean package cache", string(manager)+" clean all -q")
@@ -275,7 +319,7 @@ func refreshIndexStep(manager PackageManager) Step {
 				return fmt.Errorf("%w (unrecognized %q)", errNoPackageManager, string(manager))
 			}
 		},
-		Optional: false,
+		Optional: true,
 	}
 }
 
@@ -395,14 +439,14 @@ func nodeInstallScript(manager PackageManager) string {
 		return fmt.Sprintf(
 			"set -e\n"+
 				"curl -fsSL --retry 3 --retry-delay 2 https://deb.nodesource.com/setup_%s.x | bash -\n"+
-				"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs\n", NodeMajor)
+				aptGet+" install -y -qq nodejs\n", NodeMajor)
 	}
 
 	return fmt.Sprintf(
 		"set -e\n"+
 			"curl -fsSL --retry 3 --retry-delay 2 https://rpm.nodesource.com/setup_%s.x | bash -\n"+
-			"%s install -y -q nodejs\n",
-		NodeMajor, string(manager))
+			"%s install -y -q %s nodejs\n",
+		NodeMajor, string(manager), rpmNetworkOptions)
 }
 
 func nodeStep(manager PackageManager) Step {
@@ -490,29 +534,60 @@ func linkIntoBinDir(host Host, names ...string) error {
 
 // hardeningSteps provisions the ops safety net: log rotation and the fail2ban
 // jails, including one that actually reads the WAF's audit log.
-func hardeningSteps(manager PackageManager) []Step {
+func hardeningSteps(manager PackageManager, web webPolicy) []Step {
 	return []Step{
 		fail2banInstallStep(manager),
 		caddyLogDirStep(),
 		logrotateStep(CaddyLogDir, "/etc/logrotate.d/caddy", logrotateCaddy),
 		logrotateStep(DaemonLogDir, "/etc/logrotate.d/nextdeployd", logrotateNextdeployd),
-		fail2banJailsStep(),
+		fail2banJailsStep(web),
 	}
 }
 
 // fail2banInstallStep installs fail2ban. The jail step needs it to already be
 // here. It used to only check for it and warn, which meant the ban-on-abuse
 // layer was silently off on every host that didn't happen to ship it.
+//
+// On apt it installs nftables with it. Debian 12 and Ubuntu 24.04 set
+// "banaction = nftables" in jail.d/defaults-debian.conf, but their fail2ban
+// package only recommends nftables, and iptables (which ufw pulls in)
+// satisfies that recommendation, so nft is often missing. Without it every
+// firewall ban fails with "nft: not found" in fail2ban.log: off Cloudflare the
+// jails ban no one, and a host leaving Cloudflare mode loses every ban it had,
+// since fail2ban moves them from Caddy's ban list to the firewall on restart
+// (found by the simulator, test/sim S6). Caddy-layer bans need no firewall
+// tool, but a host can switch modes at any time, so nft is installed either
+// way.
 func fail2banInstallStep(manager PackageManager) Step {
+	packages, tools := fail2banPackages(manager)
+
 	return Step{
-		Name: "Install fail2ban",
-		Done: func(host Host) bool { return allOnPath(host, fail2banClient) },
+		Name: "Install " + strings.Join(packages, " and "),
+		Done: func(host Host) bool { return allOnPath(host, tools...) },
 		Apply: func(host Host) error {
-			return installPackages(host, manager, "fail2ban")
+			return installPackages(host, manager, packages...)
 		},
 		// A host that can't reach its package mirror still serves traffic.
 		Optional: true,
 	}
+}
+
+// fail2banPackage is fail2ban's package and systemd unit.
+const fail2banPackage = "fail2ban"
+
+// nftBinary is the tool Debian's and Ubuntu's default fail2ban banaction runs.
+const nftBinary = "nft"
+
+// fail2banPackages are the packages fail2banInstallStep installs on manager,
+// and the binaries whose presence means they are installed. On dnf and yum
+// the fail2ban package brings fail2ban-firewalld, whose banaction drives
+// firewalld, which the firewall step installs.
+func fail2banPackages(manager PackageManager) (packages, tools []string) {
+	if manager == PkgApt {
+		return []string{fail2banPackage, "nftables"}, []string{fail2banClient, nftBinary}
+	}
+
+	return []string{fail2banPackage}, []string{fail2banClient}
 }
 
 // caddyLogFiles are the logs Caddy and Coraza append to.
@@ -594,20 +669,25 @@ type fail2banFile struct {
 	content string
 }
 
-func fail2banFiles() []fail2banFile {
+// fail2banFiles are the filters, jails and the Caddy ban action. Behind
+// Cloudflare or a load balancer the jails ban through the action instead of
+// the firewall.
+func fail2banFiles(web webPolicy) []fail2banFile {
 	return []fail2banFile{
 		{path: "/etc/fail2ban/filter.d/caddy-auth.conf", content: filterCaddyAuth},
 		{path: "/etc/fail2ban/filter.d/caddy-waf.conf", content: filterCaddyWAF},
-		{path: "/etc/fail2ban/jail.d/caddy.conf", content: jailCaddy},
-		{path: "/etc/fail2ban/jail.d/caddy-waf.conf", content: jailCaddyWAF},
+		{path: "/etc/fail2ban/action.d/" + caddyBanAction + ".conf", content: actionCaddyBan},
+		{path: jailCaddyPath, content: jailCaddy(web)},
+		{path: "/etc/fail2ban/jail.d/caddy-waf.conf", content: jailCaddyWAF(web)},
 	}
 }
 
 // fail2banJailsInstalled compares content, not existence, for every file
 // prepare owns: a host prepared before any filter or jail changed must get the
-// new version on re-run (the client_ip fix was the first such change).
-func fail2banJailsInstalled(host Host) bool {
-	for _, file := range fail2banFiles() {
+// new version on re-run (the client_ip fix was the first such change), and so
+// must a host whose app.behind_cloudflare changed.
+func fail2banJailsInstalled(host Host, web webPolicy) bool {
+	for _, file := range fail2banFiles(web) {
 		if !fileHasContent(host, file.path, file.content) {
 			return false
 		}
@@ -617,13 +697,16 @@ func fail2banJailsInstalled(host Host) bool {
 }
 
 // installFail2banJails writes every filter and jail, then restarts fail2ban
-// so they take effect.
-func installFail2banJails(host Host) error {
+// so they take effect. On restart fail2ban flushes the bans of the old action
+// and restores unexpired bans from its database through the new one, so a
+// mode switch carries the bans over — in the firewall only if the
+// banaction's tool exists, which is why fail2banInstallStep installs nft.
+func installFail2banJails(host Host, web webPolicy) error {
 	if _, ok := host.LookPath(fail2banClient); !ok {
 		return errFail2banMissing
 	}
 
-	for _, file := range fail2banFiles() {
+	for _, file := range fail2banFiles(web) {
 		err := mkdirAll(host, dirOf(file.path), publicDirPerm)
 		if err != nil {
 			return err
@@ -635,14 +718,14 @@ func installFail2banJails(host Host) error {
 		}
 	}
 
-	return runCmd(host, "restart fail2ban", "systemctl", "restart", "fail2ban")
+	return runCmd(host, "restart fail2ban", "systemctl", "restart", fail2banPackage)
 }
 
-func fail2banJailsStep() Step {
+func fail2banJailsStep(web webPolicy) Step {
 	return Step{
 		Name:  "Install fail2ban filters and jails (access log + Coraza WAF)",
-		Done:  fail2banJailsInstalled,
-		Apply: installFail2banJails,
+		Done:  func(host Host) bool { return fail2banJailsInstalled(host, web) },
+		Apply: func(host Host) error { return installFail2banJails(host, web) },
 		// A host without fail2ban still runs apps; warn, don't abort.
 		Optional: true,
 	}

@@ -10,7 +10,7 @@ import (
 )
 
 func rollbackTestOptions(steps int, toCommit, environment string) *rollbackOptions {
-	return &rollbackOptions{steps: steps, toCommit: toCommit, environment: environment}
+	return &rollbackOptions{steps: steps, toCommit: toCommit, environment: environment, server: "", all: false, release: ""}
 }
 
 func TestRunRollbackEarlyExits(t *testing.T) {
@@ -143,7 +143,7 @@ func TestRunRollbackVPSFailures(t *testing.T) {
 			session.execErr = testCase.execErr
 
 			deps := failingRemoteDeps(t)
-			deps.openSSH = func() (sshDeploySession, error) {
+			deps.openSSH = func(string) (sshDeploySession, error) {
 				if testCase.openErr != nil {
 					return nil, testCase.openErr
 				}

@@ -102,6 +102,7 @@ func Run(sys System, o *Options) *Report {
 		Verdict:          "",
 		Counts:           nil,
 		Findings:         nil,
+		WAF:              appWAFModes(sys),
 	}
 
 	hostname, err := sys.read("/etc/hostname")
@@ -118,6 +119,9 @@ func Run(sys System, o *Options) *Report {
 	add(checkSSH(sys)...)
 	fw := firewallActive(sys)
 	add(checkFirewall(fw))
+	add(checkCloudflareOrigin(sys, fw)...)
+	add(checkCloudflareLockdown(sys, fw)...)
+	add(checkProxiesLockdown(sys, fw)...)
 	add(checkListeners(sys, fw, &opts)...)
 	add(checkProcesses(sys)...)
 	add(checkAccounts(sys, &opts)...)
@@ -127,6 +131,7 @@ func Run(sys System, o *Options) *Report {
 	add(checkLogins(sys, opts.LoginWindow)...)
 	add(checkUpdates(sys)...)
 	add(checkFail2ban(sys)...)
+	add(checkWAF(rep.WAF)...)
 	add(checkIntegrity(sys, &opts)...)
 	rep.Finalize()
 
@@ -204,12 +209,12 @@ func checkSSH(sys System) []Finding {
 func firewallActive(sys System) string {
 	out, err := sys.run("ufw", "status")
 	if err == nil && strings.Contains(out, "Status: active") {
-		return "ufw"
+		return firewallUFW
 	}
 
 	out, err = sys.run("firewall-cmd", "--state")
 	if err == nil && strings.TrimSpace(out) == "running" {
-		return "firewalld"
+		return firewallFirewalld
 	}
 
 	out, err = sys.run("nft", "list", "ruleset")

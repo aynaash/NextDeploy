@@ -38,6 +38,10 @@ type fakeSSHSession struct {
 	commands   []string
 	stdins     []string
 	closed     int
+	uploadErr  error
+	uploads    []string
+	// failOn fails any command containing one of its keys with that error.
+	failOn map[string]error
 }
 
 func newFakeSSHSession() *fakeSSHSession {
@@ -52,10 +56,13 @@ func newFakeSSHSession() *fakeSSHSession {
 		commands:   nil,
 		stdins:     nil,
 		closed:     0,
+		uploadErr:  nil,
+		uploads:    nil,
+		failOn:     map[string]error{},
 	}
 }
 
-func (f *fakeSSHSession) GetDeploymentServer() (string, error) {
+func (f *fakeSSHSession) Target() (string, error) {
 	return f.serverName, f.serverErr
 }
 
@@ -82,6 +89,12 @@ func (f *fakeSSHSession) ExecuteCommand(
 		}
 	}
 
+	for match, failure := range f.failOn {
+		if strings.Contains(command, match) {
+			return out, failure
+		}
+	}
+
 	return out, f.execErr
 }
 
@@ -98,6 +111,15 @@ func (f *fakeSSHSession) ExecuteCommandWithStdin(
 	f.mu.Unlock()
 
 	return f.ExecuteCommand(ctx, serverName, command, stream)
+}
+
+func (f *fakeSSHSession) UploadFile(_ context.Context, _, localPath, remotePath string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.uploads = append(f.uploads, localPath+" -> "+remotePath)
+
+	return f.uploadErr
 }
 
 func (f *fakeSSHSession) CloseSSHConnection() error {
@@ -242,7 +264,7 @@ func failingRemoteDeps(t *testing.T) remoteCommandDeps {
 	t.Helper()
 
 	return remoteCommandDeps{
-		openSSH: func() (sshDeploySession, error) {
+		openSSH: func(string) (sshDeploySession, error) {
 			t.Error("unexpected SSH connection")
 
 			return nil, errRemoteTestSSH
@@ -262,6 +284,8 @@ func failingRemoteDeps(t *testing.T) remoteCommandDeps {
 
 			return errRemoteTestProvider
 		},
+		server:     "",
+		allServers: false,
 	}
 }
 
@@ -270,7 +294,7 @@ func sshDeps(t *testing.T, session *fakeSSHSession) remoteCommandDeps {
 	t.Helper()
 
 	deps := failingRemoteDeps(t)
-	deps.openSSH = func() (sshDeploySession, error) { return session, nil }
+	deps.openSSH = func(string) (sshDeploySession, error) { return session, nil }
 
 	return deps
 }
@@ -470,7 +494,7 @@ func TestDefaultOpenSSHWithoutConfigFails(t *testing.T) {
 		err     error
 	)
 
-	captureCmdStreams(t, func() { session, err = defaultRemoteCommandDeps().openSSH() })
+	captureCmdStreams(t, func() { session, err = defaultRemoteCommandDeps().openSSH("") })
 
 	if err == nil || session != nil {
 		t.Fatalf("openSSH() without nextdeploy.yml = %v, %v; want error", session, err)

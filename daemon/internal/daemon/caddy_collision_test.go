@@ -11,7 +11,7 @@ import (
 func newTestCaddyManager(t *testing.T) *CaddyManager {
 	t.Helper()
 
-	return &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	return &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 }
 
 func writeFragment(t *testing.T, manager *CaddyManager, appName, body string) string {
@@ -162,7 +162,7 @@ func TestSupersedeConflictsIgnoresNonFragments(t *testing.T) {
 }
 
 func TestSupersedeConflictsMissingDirIsNotAnError(t *testing.T) {
-	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile")}
+	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
 
 	superseded, err := manager.supersedeConflicts("new", []string{"a.com"})
 	if err != nil {

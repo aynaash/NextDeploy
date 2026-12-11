@@ -10,7 +10,7 @@ import (
 )
 
 func destroyTestOptions(force, yes bool, environment string) *destroyOptions {
-	return &destroyOptions{force: force, yes: yes, environment: environment}
+	return &destroyOptions{force: force, yes: yes, environment: environment, server: ""}
 }
 
 const destroyTestProtectedYAML = `version: "1"
@@ -144,7 +144,7 @@ func TestRunDestroyVPSFailures(t *testing.T) {
 			session.execErr = testCase.execErr
 
 			deps := failingRemoteDeps(t)
-			deps.openSSH = func() (sshDeploySession, error) {
+			deps.openSSH = func(string) (sshDeploySession, error) {
 				if testCase.openErr != nil {
 					return nil, testCase.openErr
 				}

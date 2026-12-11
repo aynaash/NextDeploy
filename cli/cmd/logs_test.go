@@ -699,7 +699,7 @@ func (r *logsTestRunner) sorted() []string {
 
 // logsTestVPS is the VPS stream selection for app "shop".
 func logsTestVPS(route string, audit, daemon, all bool) *logsVPSOpts {
-	return &logsVPSOpts{appName: "shop", routeFilter: route, showAudit: audit, showDaemon: daemon, showAll: all}
+	return &logsVPSOpts{appName: "shop", routeFilter: route, showAudit: audit, showDaemon: daemon, showAll: all, server: ""}
 }
 
 func TestLogsVPSStream(t *testing.T) {

@@ -27,6 +27,8 @@ type NextDeployConfig struct {
 	Webhook       *WebhookConfig       `yaml:"webhook,omitempty"`
 	Environment   []EnvVariable        `yaml:"environment,omitempty"`
 	Servers       []ServerConfig       `yaml:"servers,omitempty"`
+	Deployment    *DeploymentConfig    `yaml:"deployment,omitempty"`
+	Ingress       *IngressConfig       `yaml:"ingress,omitempty"`
 	SSLConfig     *SSLConfig           `yaml:"ssl_config,omitempty"`
 	CloudProvider *CloudProviderStruct `yaml:"CloudProvider,omitempty"`
 }
@@ -41,6 +43,21 @@ type SafeConfig struct {
 	// the daemon, which renders them into Caddy.
 	HSTS             *HSTSConfig `json:"hsts,omitempty"`
 	BehindCloudflare bool        `json:"behind_cloudflare,omitempty"`
+	// WAF carries app.waf to the daemon, which renders it into Caddy. Nil
+	// (an older CLI, or no app.waf) means detect.
+	WAF *WAFConfig `json:"waf,omitempty"`
+	// TrustedProxies and ProxyProtocol carry ingress.trusted_proxies and
+	// ingress.proxy_protocol (ingress.type: external) to the daemon, which
+	// renders them into Caddy's global options.
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	ProxyProtocol  bool     `json:"proxy_protocol,omitempty"`
+	// OriginCA is ingress.tls_challenge: origin_ca: Caddy serves the
+	// certificate `nextdeploy ingress apply` installed on the server.
+	OriginCA bool `json:"origin_ca,omitempty"`
+	// DNSProvider is ssl_config.dns_provider. With a provider Caddy has a
+	// module for, the daemon gets the certificate with a DNS-01 challenge,
+	// using the app's NEXTDEPLOY_DNS_API_TOKEN secret.
+	DNSProvider string `json:"dns_provider,omitempty"`
 }
 
 // HSTSConfig is app.hsts: the opt-in parts of the Strict-Transport-Security
@@ -711,6 +728,9 @@ type AppConfig struct {
 	// cloud). Caddy then trusts CF-Connecting-IP from Cloudflare's ranges as
 	// the visitor IP; otherwise no proxy header is trusted.
 	BehindCloudflare bool `yaml:"behind_cloudflare,omitempty"`
+	// WAF sets how the Coraza WAF in front of a VPS app treats the OWASP CRS
+	// rules: detect (the default), block or off.
+	WAF *WAFConfig `yaml:"waf,omitempty"`
 }
 
 type GoSidecarConfig struct {
@@ -1044,6 +1064,18 @@ func SaveConfig(path string, cfg *NextDeployConfig) error {
 	}
 
 	return nil
+}
+
+// DNSProviderName is ssl_config.dns_provider, or the older ssl.dns_provider.
+func (cfg *NextDeployConfig) DNSProviderName() string {
+	switch {
+	case cfg.SSLConfig != nil:
+		return cfg.SSLConfig.DNSProvider
+	case cfg.SSL != nil:
+		return cfg.SSL.DNSProvider
+	default:
+		return ""
+	}
 }
 
 // ResolveTargetType returns the effective target type (vps or serverless)

@@ -40,6 +40,7 @@ type logsTrafficFlags struct {
 	follow      bool
 	noVerify    bool
 	environment string
+	server      string
 }
 
 // logsTrafficRequest is what buildTrafficCommand asks the daemon for.
@@ -77,7 +78,7 @@ Examples:
   nextdeploy logs traffic --follow        # live, one labeled line per request
   nextdeploy logs traffic --json          # machine-readable (agents, MCP)`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runLogsTraffic(cmd, &flags, defaultRemoteCommandDeps())
+			return runLogsTraffic(cmd, &flags, defaultRemoteCommandDeps().withServer(flags.server))
 		},
 	}
 
@@ -90,6 +91,7 @@ Examples:
 	flagSet.BoolVarP(&flags.follow, "follow", "F", false, "Stream live requests with visitor, country and serving layer")
 	flagSet.BoolVar(&flags.noVerify, "no-verify", false, "Skip DNS verification of crawler identities")
 	flagSet.StringVar(&flags.environment, "environment", "", "Analyze a named environment (e.g. staging)")
+	addServerFlag(cmd, &flags.server)
 
 	return cmd
 }
@@ -150,7 +152,7 @@ func runLogsTraffic(cmd *cobra.Command, flags *logsTrafficFlags, deps remoteComm
 func logsTrafficRun(
 	ctx context.Context, log *shared.Logger, remote string, flags *logsTrafficFlags, deps remoteCommandDeps,
 ) error {
-	srv, err := deps.openSSH()
+	srv, err := deps.openSSH(deps.server)
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -164,7 +166,7 @@ func logsTrafficRun(
 		}
 	}()
 
-	target, err := srv.GetDeploymentServer()
+	target, err := srv.Target()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
 

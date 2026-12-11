@@ -55,12 +55,14 @@ func TestRenderedWorkflowsMatchGolden(t *testing.T) {
 		{file: "github-cloudflare.golden.yml", got: RenderDeployWorkflow(TargetCloudflare)},
 		{file: "github-aws.golden.yml", got: RenderDeployWorkflow(TargetAWS)},
 		{file: "github-vps.golden.yml", got: RenderDeployWorkflow(TargetVPS)},
+		{file: "github-vps-fleet.golden.yml", got: RenderDeployWorkflowForServers(TargetVPS, 3)},
 		{file: "preview.golden.yml", got: RenderPreviewWorkflow()},
 		{file: "preview-cleanup.golden.yml", got: RenderPreviewCleanupWorkflow()},
 		{file: "gitlab-auto.golden.yml", got: RenderGitLabCIWorkflow()},
 		{file: "gitlab-cloudflare.golden.yml", got: RenderGitLabCIWorkflow(TargetCloudflare)},
 		{file: "gitlab-aws.golden.yml", got: RenderGitLabCIWorkflow(TargetAWS)},
 		{file: "gitlab-vps.golden.yml", got: RenderGitLabCIWorkflow(TargetVPS)},
+		{file: "gitlab-vps-fleet.golden.yml", got: RenderGitLabCIWorkflowForServers(TargetVPS, 3)},
 	} {
 		t.Run(testCase.file, func(t *testing.T) {
 			compareGolden(t, testCase.file, testCase.got)

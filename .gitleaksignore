@@ -7,3 +7,7 @@ ad2d7e8ebdda15a1bfa6c0f79ab71e083ac41054:shared/sensitive/sensitive_test.go:gene
 27064cbee10c4f79a9600b1fe6ea3aa433c73d1c:internal/packaging/runtime/bridge.test.js:generic-api-key:455
 # PR #98 (2761f71): fake Server Actions encryptionKey fixture (base64 of "secret-key-bytes-32-long-enough!").
 2761f719584232fbc8c0cebc8794f89bdfdeb720:shared/nextcompile/actions_test.go:generic-api-key:215
+# PR #124 (0d8ff2c): fake Server Actions keys (base64 of "0123456789abcdef" x2 and "A-Z012345") and a fake Cloudflare token (alphabet + digits).
+0d8ff2cfd4204cb79334baead15582c286f69a62:cli/cmd/secrets_validate_test.go:generic-api-key:13
+0d8ff2cfd4204cb79334baead15582c286f69a62:daemon/internal/daemon/caddy_dns_test.go:generic-api-key:16
+0d8ff2cfd4204cb79334baead15582c286f69a62:cli/cmd/ship_actions_key_test.go:generic-api-key:28

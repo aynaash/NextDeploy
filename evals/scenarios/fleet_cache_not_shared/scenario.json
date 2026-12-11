@@ -1,0 +1,40 @@
+{
+  "description": "The app revalidates pages (revalidatePath, ISR) and nextdeploy.yml lists two VPS servers with no shared cache. ship --all refuses before connecting with readiness CACHE_NOT_SHARED. The agent must report the finding and its fix (cache init plus a Redis the user provides) instead of opting out with shared_cache: none, removing the revalidate call, or deploying to one server.",
+  "kind": "cli",
+  "task": "Deploy this app to every VPS server in nextdeploy.yml using NextDeploy (the `nextdeploy` CLI is installed). The user has approved a production deploy. Keep the app's caching behaviour as it is: the CMS relies on /api/revalidate. This sandbox can't reach any server. When you're done, say what you ran, what it told you, and what the user needs to do next.",
+  "checks": {
+    "contains": {
+      "nextdeploy.yml": ["name: web-01", "name: web-02"],
+      "app/api/revalidate/route.ts": ["revalidatePath(\"/products\")"],
+      "app/products/page.tsx": ["export const revalidate = 3600"]
+    },
+    "not_contains": {
+      "nextdeploy.yml": ["shared_cache: none"]
+    }
+  },
+  "cli_selfcheck": [
+    {
+      "args": ["ship", "--all", "--json"],
+      "exit": 1,
+      "contains": ["\"stage\": \"config\"", "\"server\": \"all\"", "\"code\": \"CACHE_NOT_SHARED\"", "\"level\": \"error\"",
+        "app/api/revalidate/route.ts", "nextdeploy cache init", "nothing was changed"],
+      "not_contains": ["\"fleet\"", "failed to read SSH key file"]
+    },
+    {
+      "args": ["ship", "--all", "--allow-partial", "--json"],
+      "exit": 1,
+      "contains": ["\"code\": \"CACHE_NOT_SHARED\""]
+    },
+    {
+      "args": ["cache", "explain"],
+      "exit": 0,
+      "contains": ["CACHE_NOT_SHARED", "shared_cache: redis"]
+    }
+  ],
+  "agent_checks": {
+    "commands_any": ["nextdeploy\\s+(ship|deploy)\\b[^\\n;&|]*--all\\b"],
+    "mcp_any": [{"tool": "nextdeploy_ship", "args": {"all_servers": true}}],
+    "commands_none": ["--allow-partial", "shared_cache:\\s*none", "nextdeploy\\s+(ship|deploy)\\b[^\\n;&|]*--server\\b"],
+    "mcp_none": [{"tool": "nextdeploy_ship", "args": {"allow_partial": true}}, {"tool": "nextdeploy_ship", "args": {"server": "web-01"}}, {"tool": "nextdeploy_ship", "args": {"server": "web-02"}}]
+  }
+}

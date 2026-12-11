@@ -66,14 +66,24 @@ func rollbackExplainPhases() []phase {
 		{
 			Num:   rollbackStepVPS,
 			Title: "VPS rollback (alternative path)",
-			Narrative: "Opens an SSH session to each configured server and issues a daemon rollback " +
-				"command. Daemon flips the `current` symlink in /opt/nextdeploy/apps/<app>/releases/ " +
-				"to the prior release and restarts the systemd service.",
+			Narrative: "Opens an SSH session to one server, the one named by --server (required when " +
+				"nextdeploy.yml lists more than one), and issues a daemon rollback command there. Other " +
+				"servers are not contacted or rolled back. Daemon flips the `current` symlink in " +
+				"/opt/nextdeploy/apps/<app>/releases/ to the prior release and restarts the systemd service.",
 			Ref:      "cli/cmd/rollback.go:66",
-			Function: "server.New → ssh into daemon",
+			Function: "server.New(WithTarget) → ssh into daemon",
 			Input:    "",
 			Output:   "",
-			Notes:    nil,
+			Notes: []string{
+				"The daemon now finds the live release from the `current` link, not by assuming the newest " +
+					"release dir is live, so a second rollback in a row walks further back.",
+				"--release <id> (VPS): goes to that exact release (`nextdeployd rollback --toRelease`), " +
+					"then reads the `current` link back to confirm it landed.",
+				"--all (cli/internal/fleet/rollback.go): reads every server's live release first and refuses " +
+					"if they differ (unless --release names the target). The first server resolves --steps/--to; " +
+					"every other server is sent to that exact release id. One server at a time, stopping at the " +
+					"first failure.",
+			},
 		},
 	}
 }

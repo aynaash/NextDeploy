@@ -70,9 +70,6 @@ var (
 	errPrepareAnsibleNotInPath = errors.New("ansible-playbook not in PATH after install")
 	errPrepareServerlessTarget = errors.New("target is serverless (no VPS servers to prepare). " +
 		"For serverless infrastructure, use 'nextdeploy plan' and 'nextdeploy apply'")
-	errPrepareNoServers      = errors.New("no servers configured in nextdeploy.yml")
-	errPrepareAllWithServer  = errors.New("cannot combine --all with --server; choose one target or all targets")
-	errPrepareServerNotFound = errors.New("not found in nextdeploy.yml")
 )
 
 // prepareOptions holds the prepare command's flag values.
@@ -98,9 +95,12 @@ func newPrepareOptions() *prepareOptions {
 		allServers: false,
 		serverName: "",
 		agent: agentOptions{
-			SkipRuntimes:  false,
-			SkipHardening: false,
-			SkipFirewall:  false,
+			SkipRuntimes:     false,
+			SkipHardening:    false,
+			SkipFirewall:     false,
+			BehindCloudflare: false,
+			TrustedProxies:   nil,
+			Domain:           "",
 		},
 	}
 }
@@ -164,7 +164,7 @@ modules in Python on the managed host.`,
 	flags.BoolVar(&opts.agent.SkipFirewall, "skip-firewall", false,
 		"harden the host but leave the firewall alone (e.g. it serves other ports, or the provider firewalls it)")
 	flags.StringVar(&opts.serverName, "server", "",
-		"prepare a specific server by name; defaults to the first configured server")
+		"prepare one server by name or host (required when more than one is configured, unless --all)")
 	flags.BoolVar(&opts.allServers, "all", false, "prepare every configured server")
 
 	registerExplain(cmd, prepareExplanation())
@@ -205,6 +205,12 @@ func runPrepare(cmd *cobra.Command, opts *prepareOptions, deps remoteCommandDeps
 
 	if opts.useAnsible {
 		legacyAnsibleNotice(out)
+
+		if opts.agent.BehindCloudflare {
+			log.Warn("app.behind_cloudflare is set, but the legacy Ansible path leaves 80/443 open to " +
+				"everyone and fail2ban banning in the firewall, where it never matches behind Cloudflare. " +
+				"Run `nextdeploy prepare` without --ansible to lock the origin to Cloudflare.")
+		}
 
 		// The installer is not bound by the provisioning timeout or Ctrl-C
 		// cancellation: it never was, and killing a package manager half way
@@ -288,10 +294,35 @@ func prepareServer(
 
 		prepareReportSuccess(log, out, serverName)
 
+		if opts.agent.BehindCloudflare {
+			prepareNoteWrite(palette.Warn.New().Fprint(out, cloudflareProxyReminder(serverCfg.Host, opts.agent.Domain)))
+		}
+
 		return nil
 	}
 
 	return prepareServerWithAnsible(ctx, log, out, serverName, serverCfg, opts)
+}
+
+// cloudflareProxyReminder is printed after prepare locks a server to
+// Cloudflare: a hostname whose DNS record is not proxied stops answering.
+func cloudflareProxyReminder(serverHost, domain string) string {
+	var names string
+
+	domain = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://"), "/")
+	if domain != "" {
+		twin := "www." + domain
+		if apex, isWWW := strings.CutPrefix(domain, "www."); isWWW {
+			twin = apex
+		}
+
+		names = " (" + domain + ", " + twin + ")"
+	}
+
+	return fmt.Sprintf("\n⚠  %s now accepts web traffic only from Cloudflare (app.behind_cloudflare).\n"+
+		"   In Cloudflare DNS, set every record that points at it to Proxied (orange cloud)%s,\n"+
+		"   or that hostname stops answering. The server listed any other sites it hosts above.\n",
+		serverHost, names)
 }
 
 func prepareReportSuccess(log *shared.Logger, out io.Writer, serverName string) {
@@ -523,55 +554,37 @@ func prepareAddLocalBinToPath() {
 	}
 }
 
+// resolveTargetServers loads nextdeploy.yml and returns the servers to
+// prepare. It also copies app.behind_cloudflare into opts.agent, because the
+// host's firewall and fail2ban depend on it.
 func resolveTargetServers(opts *prepareOptions) ([]config.ServerConfig, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
 
+	opts.agent.BehindCloudflare = cfg.App.BehindCloudflare
+	opts.agent.TrustedProxies = cfg.Ingress.Proxies()
+	opts.agent.Domain = cfg.App.Domain.Name
+
 	if strings.ToLower(cfg.ResolveTargetType("")) == targetServerless {
 		return nil, errPrepareServerlessTarget
 	}
 
-	if len(cfg.Servers) == 0 {
-		return nil, errPrepareNoServers
-	}
+	// The same rules as every other VPS command, plus --all. Several servers
+	// and neither flag is refused rather than quietly preparing servers[0].
+	selected, err := config.SelectServers(cfg.Servers,
+		config.ServerSelection{Name: opts.serverName, All: opts.allServers})
 
-	if opts.allServers && opts.serverName != "" {
-		return nil, errPrepareAllWithServer
-	}
-
-	selected, err := prepareSelectServers(cfg.Servers, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	err = config.ValidateServers(selected)
-	if err != nil {
-		return nil, fmt.Errorf("invalid server config: %w", err)
-	}
-
-	return selected, nil
-}
-
-// prepareSelectServers picks the servers named by --all / --server, or the
-// first configured server.
-func prepareSelectServers(servers []config.ServerConfig, opts *prepareOptions) ([]config.ServerConfig, error) {
 	switch {
-	case opts.allServers:
-		return servers, nil
-	case opts.serverName != "":
-		want := strings.TrimSpace(opts.serverName)
-		for i := range servers {
-			if strings.EqualFold(strings.TrimSpace(servers[i].Name), want) ||
-				strings.EqualFold(strings.TrimSpace(servers[i].Host), want) {
-				return []config.ServerConfig{servers[i]}, nil
-			}
-		}
-
-		return nil, fmt.Errorf("server %q %w", opts.serverName, errPrepareServerNotFound)
+	case err == nil:
+		return selected, nil
+	case errors.Is(err, config.ErrInvalidServerConfig):
+		return nil, fmt.Errorf("invalid server config: %w", err)
+	case errors.Is(err, config.ErrServerChoiceRequired):
+		return nil, fmt.Errorf("%w, or prepare every server with --all", err)
 	default:
-		return []config.ServerConfig{servers[0]}, nil
+		return nil, fmt.Errorf("select servers: %w", err)
 	}
 }
 
