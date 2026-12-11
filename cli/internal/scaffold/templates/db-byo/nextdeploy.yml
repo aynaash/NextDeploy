@@ -8,8 +8,9 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    # The newest date this NextDeploy release is tested against. Node.js
+    # compatibility is on by default from 2026-08-04, so no flag is needed.
+    compatibility_date: "__CF_COMPAT_DATE__"
 
     bindings:
       hyperdrive:
