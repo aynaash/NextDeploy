@@ -227,9 +227,9 @@ func harvestDopplerEnv(
 		return nil, source
 	}
 
-	include, exclude := dopplerFilters(cfg)
-	kept, dropped := filterDopplerKeys(slices.Collect(maps.Keys(allowlist)), include, exclude)
-	logDopplerFilter(log, kept, dropped)
+	filter := dopplerFilters(cfg)
+	kept, dropped := filterDopplerKeys(slices.Collect(maps.Keys(allowlist)), filter)
+	logDopplerFilter(log, kept, dropped, filter)
 
 	return pickEnv(envSliceToMap(os.Environ()), kept), source
 }
