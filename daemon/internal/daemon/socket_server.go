@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -53,6 +54,14 @@ const (
 	socketDirPerm = 0o770
 	// socketGroupName owns the socket so non-root operators can use the CLI.
 	socketGroupName = "nextdeploy"
+	// socketMaxCommandBytes caps one command. Commands carry paths, names
+	// and at most one secret value, never file contents.
+	socketMaxCommandBytes = 1 << 20
+	// socketMaxConns caps connections handled at once.
+	socketMaxConns = 32
+	// socketCommandReadDeadline bounds reading the command; the rest of
+	// socketConnDeadline is for handling it.
+	socketCommandReadDeadline = 30 * time.Second
 )
 
 // SocketServer listens for  daemon commands on a unix socket  and when configured
@@ -64,6 +73,9 @@ type SocketServer struct {
 	commandHandler *CommandHandler
 	// lookupGroup resolves socketGroupName; user.LookupGroup in production.
 	lookupGroup func(name string) (*user.Group, error)
+	// connSlots holds one token per connection being handled, up to
+	// socketMaxConns.
+	connSlots chan struct{}
 }
 
 var (
@@ -84,6 +96,7 @@ func NewSocketServer(config *wire.DaemonConfig, commandHandler *CommandHandler) 
 		unixListener:   nil,
 		tcpListener:    nil,
 		lookupGroup:    user.LookupGroup,
+		connSlots:      make(chan struct{}, socketMaxConns),
 	}
 }
 
@@ -227,12 +240,21 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport) {
 	defer closeSocketConn(conn)
 
-	err := conn.SetDeadline(time.Now().Add(socketConnDeadline))
+	start := time.Now()
+
+	err := conn.SetDeadline(start.Add(socketConnDeadline))
 	if err != nil {
 		log.Printf("[socket] Warning: set connection deadline: %v", err)
 	}
 
-	decoder := json.NewDecoder(conn)
+	// The command is read before its signature is checked, so any peer that
+	// reaches the socket controls it: cap its size and how long it may take.
+	err = conn.SetReadDeadline(start.Add(socketCommandReadDeadline))
+	if err != nil {
+		log.Printf("[socket] Warning: set read deadline: %v", err)
+	}
+
+	decoder := json.NewDecoder(io.LimitReader(conn, socketMaxCommandBytes))
 	encoder := json.NewEncoder(conn)
 
 	clientIdentity := peerIdentity(conn.RemoteAddr(), transport)
@@ -241,7 +263,17 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 
 	err = decoder.Decode(&cmd)
 	if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			log.Printf("[socket] Dropped a command from %s: unreadable or over %d bytes",
+				clientIdentity, socketMaxCommandBytes)
+		}
+
 		return
+	}
+
+	err = conn.SetReadDeadline(start.Add(socketConnDeadline))
+	if err != nil {
+		log.Printf("[socket] Warning: set read deadline: %v", err)
 	}
 
 	err = ss.commandHandler.ValidateCommand(cmd)
@@ -394,6 +426,18 @@ func (ss *SocketServer) acceptOnListener(listener net.Listener, transport PeerTr
 			return
 		}
 
-		go ss.handleConnection(conn, transport)
+		select {
+		case ss.connSlots <- struct{}{}:
+			go func() {
+				defer func() { <-ss.connSlots }()
+
+				ss.handleConnection(conn, transport)
+			}()
+		default:
+			// Every slot is held: refuse rather than queue, so a flood of
+			// idle connections cannot grow the daemon's memory.
+			log.Printf("[socket] Refused a connection: %d already open", socketMaxConns)
+			closeSocketConn(conn)
+		}
 	}
 }
