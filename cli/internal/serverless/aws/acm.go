@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 
@@ -43,24 +42,19 @@ type acmCertificateAPI interface {
 	) (*acm.RequestCertificateOutput, error)
 }
 
-// loadACMRegionConfig loads the default AWS config pinned to the region
-// CloudFront reads certificates from.
-func loadACMRegionConfig(ctx context.Context) (aws.Config, error) {
-	acmCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(acmCertificateRegion))
-	if err != nil {
-		return aws.Config{}, fmt.Errorf("failed to load ACM config for %s: %w", acmCertificateRegion, err)
-	}
+// acmConfig is the provider's AWS config (its profile, static credentials
+// and endpoint) pinned to the region CloudFront reads certificates from.
+// Loading a fresh default config here instead dropped the configured
+// profile and credentials, so ACM calls ran as some other identity.
+func (p *AWSProvider) acmConfig() aws.Config {
+	acmCfg := p.cfg.Copy()
+	acmCfg.Region = acmCertificateRegion
 
-	return acmCfg, nil
+	return acmCfg
 }
 
 func (p *AWSProvider) ensureACMCertificateExists(ctx context.Context, domain string) (string, error) {
-	acmCfg, err := loadACMRegionConfig(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	return p.ensureACMCertificateWith(ctx, acm.NewFromConfig(acmCfg), domain, acmValidationPollInterval)
+	return p.ensureACMCertificateWith(ctx, acm.NewFromConfig(p.acmConfig()), domain, acmValidationPollInterval)
 }
 
 // ensureACMCertificateWith finds an issued or pending certificate for domain,
@@ -343,13 +337,8 @@ func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
 	p.log.Info("════════════════════════════════════════════")
 }
 
-func (*AWSProvider) isCertificateIssued(ctx context.Context, certARN string) bool {
-	acmCfg, err := loadACMRegionConfig(ctx)
-	if err != nil {
-		return false
-	}
-
-	return acmCertificateIssued(ctx, acm.NewFromConfig(acmCfg), certARN)
+func (p *AWSProvider) isCertificateIssued(ctx context.Context, certARN string) bool {
+	return acmCertificateIssued(ctx, acm.NewFromConfig(p.acmConfig()), certARN)
 }
 
 // acmCertificateIssued reports whether ACM says the certificate is ISSUED.

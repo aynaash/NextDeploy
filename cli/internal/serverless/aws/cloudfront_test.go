@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -209,12 +208,10 @@ func TestResolveDistributionCertificateWithoutDomain(t *testing.T) {
 }
 
 func TestResolveDistributionCertificateAndDNSGuide(t *testing.T) {
-	useStubACMEndpoint(t)
-
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	provider := NewAWSProvider(false)
+	provider := newStubACMProvider(t)
 
 	certARN, issued := provider.resolveDistributionCertificate(context.Background(), "example.com")
 	if certARN != "arn:stub" || !issued {
@@ -240,26 +237,15 @@ func TestResolveDistributionCertificateAndDNSGuide(t *testing.T) {
 	}
 }
 
-func TestEmitDNSGuideSkipsWithoutDomainOrConfig(t *testing.T) {
+func TestEmitDNSGuideSkipsWithoutDomain(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
-	t.Setenv("AWS_PROFILE", "profile-that-does-not-exist")
 
-	provider := NewAWSProvider(false)
-
-	provider.emitDNSGuide(context.Background(), newTestDistributionSettings("", ""), "d.cloudfront.net")
-
-	settings := newTestDistributionSettings("", "")
-	settings.domain = "example.com"
-	settings.certARN = "arn:x"
-	settings.certIssued = true
-	provider.emitDNSGuide(context.Background(), settings, "d.cloudfront.net")
+	NewAWSProvider(false).emitDNSGuide(context.Background(), newTestDistributionSettings("", ""), "d.cloudfront.net")
 
 	_, err := readDNSGuideIfPresent(dir)
 	if err == nil {
-		t.Fatal("no guide may be written when there is no domain or the ACM config cannot load")
+		t.Fatal("no guide may be written when there is no domain")
 	}
 }
 

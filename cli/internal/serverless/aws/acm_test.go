@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
 )
 
 var errStubACMFailure = errors.New("stub acm failure")
@@ -650,31 +652,46 @@ func stubACMJSONHandler(writer http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// useStubACMEndpoint points the default AWS config chain at an in-process
-// ACM stub, with static credentials and no shared config files.
-func useStubACMEndpoint(t *testing.T) {
+// breakDefaultAWSConfigChain makes the default AWS config chain unusable: a
+// profile that does not exist and no shared files. Code that loads a fresh
+// default config instead of using the provider's fails under it.
+func breakDefaultAWSConfigChain(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_PROFILE", "profile-that-does-not-exist")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+// newStubACMProvider is a provider whose AWS config points at an in-process
+// ACM stub.
+func newStubACMProvider(t *testing.T) *AWSProvider {
 	t.Helper()
 
 	server := httptest.NewServer(http.HandlerFunc(stubACMJSONHandler))
 	t.Cleanup(server.Close)
 
-	dir := t.TempDir()
-	t.Setenv("AWS_ENDPOINT_URL", server.URL)
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDSTUBBED")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "stubbed-secret")
-	t.Setenv("AWS_SESSION_TOKEN", "")
-	t.Setenv("AWS_PROFILE", "")
-	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	provider := NewAWSProvider(false)
+	provider.cfg = aws.Config{
+		Region:       "eu-west-1",
+		Credentials:  credentials.NewStaticCredentialsProvider("AKIDSTUBBED", "stubbed-secret", ""),
+		BaseEndpoint: aws.String(server.URL),
+	}
+
+	return provider
 }
 
-func TestACMWrappersUseDefaultConfigChain(t *testing.T) {
-	useStubACMEndpoint(t)
+// The ACM calls must use the provider's config (its profile, credentials
+// and endpoint), pinned to us-east-1, not a fresh default config.
+func TestACMWrappersUseProviderConfig(t *testing.T) {
+	breakDefaultAWSConfigChain(t)
 	t.Chdir(t.TempDir())
 
-	provider := NewAWSProvider(false)
+	provider := newStubACMProvider(t)
 
 	arn, err := provider.ensureACMCertificateExists(context.Background(), "https://Example.com/")
 	if err != nil || arn != "arn:stub" {
@@ -685,35 +702,21 @@ func TestACMWrappersUseDefaultConfigChain(t *testing.T) {
 		t.Fatal("isCertificateIssued = false, want true")
 	}
 
-	acmCfg, err := loadACMRegionConfig(context.Background())
-	if err != nil {
-		t.Fatalf("loadACMRegionConfig: %v", err)
+	acmCfg := provider.acmConfig()
+	if acmCfg.Region != acmCertificateRegion || aws.ToString(acmCfg.BaseEndpoint) != aws.ToString(provider.cfg.BaseEndpoint) {
+		t.Fatalf("acmConfig region = %q endpoint = %q", acmCfg.Region, aws.ToString(acmCfg.BaseEndpoint))
 	}
 
-	if acmCfg.Region != acmCertificateRegion {
-		t.Fatalf("region = %q, want %q", acmCfg.Region, acmCertificateRegion)
+	if provider.cfg.Region != "eu-west-1" {
+		t.Fatalf("acmConfig changed the provider's region to %q", provider.cfg.Region)
 	}
 
-	arn, err = provider.findExistingCertificate(context.Background(), acm.NewFromConfig(acmCfg), "example.com")
-	if err != nil || arn != "arn:stub" {
-		t.Fatalf("findExistingCertificate = %q, %v", arn, err)
-	}
-}
+	var res core.ServerlessResourceMap
 
-func TestACMWrappersFailWhenConfigCannotLoad(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
-	t.Setenv("AWS_PROFILE", "profile-that-does-not-exist")
+	res.CustomDomain = "example.com"
+	provider.fillCertificateResourceInfo(context.Background(), &res)
 
-	provider := NewAWSProvider(false)
-
-	_, err := provider.ensureACMCertificateExists(context.Background(), "example.com")
-	if err == nil || !strings.Contains(err.Error(), "failed to load ACM config for us-east-1") {
-		t.Fatalf("ensureACMCertificateExists err = %v", err)
-	}
-
-	if provider.isCertificateIssued(context.Background(), "arn:x") {
-		t.Fatal("isCertificateIssued must be false when config cannot load")
+	if res.CertificateARN != "arn:stub" {
+		t.Fatalf("fillCertificateResourceInfo ARN = %q, want arn:stub", res.CertificateARN)
 	}
 }

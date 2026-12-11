@@ -49,8 +49,6 @@ const (
 	// awsLambdaBootstrapFileMode is the mode of the bootstrap executable inside
 	// an embedded Lambda zip.
 	awsLambdaBootstrapFileMode = 0o755
-	// awsACMRegion is the only region CloudFront accepts certificates from.
-	awsACMRegion = "us-east-1"
 	// awsLambdaLastModifiedLayout is the timestamp layout Lambda uses for
 	// FunctionConfiguration.LastModified.
 	awsLambdaLastModifiedLayout = "2006-01-02T15:04:05.000-0700"
@@ -603,14 +601,7 @@ func (p *AWSProvider) fillCloudFrontResourceInfo(
 // fillCertificateResourceInfo looks up the ACM certificate for the custom
 // domain. ACM certificates for CloudFront always live in us-east-1.
 func (p *AWSProvider) fillCertificateResourceInfo(ctx context.Context, res *core.ServerlessResourceMap) {
-	acmCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(awsACMRegion))
-	if err != nil {
-		p.verboseLog("  Could not load AWS config for ACM: %v", err)
-
-		return
-	}
-
-	p.describeCertificateInto(ctx, acm.NewFromConfig(acmCfg), res)
+	p.describeCertificateInto(ctx, acm.NewFromConfig(p.acmConfig()), res)
 }
 
 // describeCertificateInto records the certificate ARN, status and DNS

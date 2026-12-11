@@ -491,20 +491,13 @@ func (p *AWSProvider) emitDNSGuide(ctx context.Context, settings *cloudFrontDist
 		return
 	}
 
-	acmCfg, err := loadACMRegionConfig(ctx)
-	if err != nil {
-		p.log.Warn("Could not load us-east-1 config for DNS guide: %v", err)
-
-		return
-	}
-
 	if settings.certIssued {
 		p.writeDNSFileCloudFrontOnly(settings.domain, cfDomain)
 
 		return
 	}
 
-	p.printDNSValidationRecordsWithCF(ctx, acm.NewFromConfig(acmCfg), settings.certARN, settings.domain, cfDomain)
+	p.printDNSValidationRecordsWithCF(ctx, acm.NewFromConfig(p.acmConfig()), settings.certARN, settings.domain, cfDomain)
 }
 
 // applyDistributionConfig makes distConfig match settings and reports whether
