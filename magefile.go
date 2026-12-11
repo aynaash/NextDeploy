@@ -69,7 +69,6 @@ const (
 // new tool release cannot change or break a run until someone bumps it here.
 const (
 	goimportsVersion   = "v0.54.0"
-	gosecVersion       = "v2.30.0"
 	govulncheckVersion = "v1.11.0"
 	sccVersion         = "v3.7.0"
 	airVersion         = "v1.67.5"
@@ -755,14 +754,16 @@ func LintRecord() error {
 	return runV("go", "run", "./tools/lintratchet", "record")
 }
 
-// SecurityScan runs gosec and govulncheck.
+// SecurityScan runs the Go checks of the Security workflow: gosec, through
+// golangci-lint so each reviewed //nolint:gosec exception is honored the same
+// way CI's lint job honors it, then govulncheck.
 func SecurityScan() error {
-	err := ensureTool("gosec", "github.com/securego/gosec/v2/cmd/gosec@"+gosecVersion)
+	err := ensureTool("golangci-lint", golangciLintSpec)
 	if err != nil {
 		return err
 	}
 
-	err = runV("gosec", "./...")
+	err = runV("golangci-lint", "run", "--enable-only", "gosec", "./...")
 	if err != nil {
 		return err
 	}
