@@ -99,6 +99,15 @@ type s3DeploymentStore interface {
 	) (*s3.GetObjectOutput, error)
 }
 
+// s3DeploymentHistoryStore is s3DeploymentStore plus deleting the zips the
+// history no longer keeps.
+type s3DeploymentHistoryStore interface {
+	s3DeploymentStore
+	DeleteObject(
+		ctx context.Context, params *s3.DeleteObjectInput, optFns ...func(*s3.Options),
+	) (*s3.DeleteObjectOutput, error)
+}
+
 // s3BucketPolicyEditor is the slice of the S3 client that edits bucket policy.
 type s3BucketPolicyEditor interface {
 	GetBucketPolicy(
@@ -606,11 +615,15 @@ type deploymentManifest struct {
 	// Deployments is the legacy v1 field. It is read for backwards compatibility
 	// and dropped on the next write.
 	Deployments []string `json:"deployments,omitempty"`
+	// Active is the S3 key of the entry Lambda runs: the newest one after a
+	// deploy, an older one after a rollback. Empty (manifests written before
+	// it existed) means the newest entry.
+	Active string `json:"active,omitempty"`
 }
 
 // newEmptyDeploymentManifest returns a manifest with no history.
 func newEmptyDeploymentManifest() *deploymentManifest {
-	return &deploymentManifest{SchemaVersion: 0, Entries: nil, Deployments: nil}
+	return &deploymentManifest{SchemaVersion: 0, Entries: nil, Deployments: nil, Active: ""}
 }
 
 // normalize promotes legacy v1 entries into the v2 Entries slice and clears
@@ -638,15 +651,38 @@ func (m *deploymentManifest) fillBucket(bucket string) {
 	}
 }
 
-// appendEntry normalizes the manifest, appends entry and trims the history
-// to manifestMaxHistory, dropping the oldest entries.
-func (m *deploymentManifest) appendEntry(entry DeploymentEntry) {
+// appendEntry normalizes the manifest, appends entry, makes it the active
+// one and trims the history to manifestMaxHistory, dropping the oldest
+// entries. It returns the dropped entries, whose zips are no longer needed.
+func (m *deploymentManifest) appendEntry(entry DeploymentEntry) []DeploymentEntry {
 	m.normalize()
 
 	m.Entries = append(m.Entries, entry)
-	if len(m.Entries) > manifestMaxHistory {
-		m.Entries = m.Entries[len(m.Entries)-manifestMaxHistory:]
+	m.Active = entry.S3Key
+
+	if len(m.Entries) <= manifestMaxHistory {
+		return nil
 	}
+
+	cut := len(m.Entries) - manifestMaxHistory
+	dropped := slices.Clone(m.Entries[:cut])
+	m.Entries = m.Entries[cut:]
+
+	return dropped
+}
+
+// activeIndex is the index of the entry Lambda runs: the one named by
+// active, or the newest when active is empty or no longer in history.
+func activeIndex(history []DeploymentEntry, active string) int {
+	if active != "" {
+		for i := range history {
+			if history[i].S3Key == active {
+				return i
+			}
+		}
+	}
+
+	return len(history) - 1
 }
 
 // manifestMaxHistory caps deployment retention. Matches the VPS daemon's
@@ -656,16 +692,20 @@ const manifestMaxHistory = 5
 // selectRollbackTarget picks a deployment from `history` (oldest-first) based on
 // the rollback options. ToCommit takes precedence over Steps; ToCommit matches
 // any entry whose GitCommit has the given hex prefix. With Steps=N (default 1),
-// the target is the entry N positions before the most recent one. The current
-// (last) entry is never returned, since rolling back to the active deployment
-// is a no-op.
-func selectRollbackTarget(history []DeploymentEntry, opts core.RollbackOptions) (DeploymentEntry, error) {
+// the target is the entry N positions before the active one (see
+// activeIndex), so a second rollback walks further back. The active entry is
+// never returned, since rolling back to it is a no-op.
+func selectRollbackTarget(
+	history []DeploymentEntry, active string, opts core.RollbackOptions,
+) (DeploymentEntry, error) {
 	if len(history) == 0 {
 		return DeploymentEntry{}, errNoLambdaDeploymentHistory
 	}
 
+	current := activeIndex(history, active)
+
 	if opts.ToCommit != "" {
-		return findRollbackTargetByCommit(history, opts.ToCommit)
+		return findRollbackTargetByCommit(history, current, opts.ToCommit)
 	}
 
 	steps := opts.Steps
@@ -673,24 +713,25 @@ func selectRollbackTarget(history []DeploymentEntry, opts core.RollbackOptions) 
 		steps = 1
 	}
 
-	if len(history) < steps+1 {
+	if current < steps {
 		return DeploymentEntry{}, fmt.Errorf(
-			"%w to rollback %d step(s) (found %d, need at least %d). "+
+			"%w to rollback %d step(s) (found %d at or before the active one, need at least %d). "+
 				"Ship your app more times or use a smaller --steps",
-			errRollbackHistoryTooShort, steps, len(history), steps+1)
+			errRollbackHistoryTooShort, steps, current+1, steps+1)
 	}
 
-	return history[len(history)-1-steps], nil
+	return history[current-steps], nil
 }
 
-// findRollbackTargetByCommit returns the newest non-active entry whose commit
-// starts with toCommit (case-insensitive), so a prefix collision picks the
-// most recent build of that commit.
-func findRollbackTargetByCommit(history []DeploymentEntry, toCommit string) (DeploymentEntry, error) {
+// findRollbackTargetByCommit returns the newest entry other than the active
+// one (at index current) whose commit starts with toCommit
+// (case-insensitive), so a prefix collision picks the most recent build of
+// that commit.
+func findRollbackTargetByCommit(history []DeploymentEntry, current int, toCommit string) (DeploymentEntry, error) {
 	needle := strings.ToLower(strings.TrimSpace(toCommit))
 
 	for index, entry := range slices.Backward(history) {
-		if index == len(history)-1 {
+		if index == current {
 			continue // skip the active deployment.
 		}
 
@@ -741,17 +782,17 @@ func newDeploymentEntry(zipKey string, meta *nextcore.NextCorePayload) Deploymen
 	return entry
 }
 
-// saveLambdaZipToS3 streams the lambda zip from disk to a versioned S3 key and
-// appends a DeploymentEntry to the history manifest. The zip is read straight
-// from the file (never buffered whole into memory — these run up to Lambda's
-// 250MB limit), and the returned key doubles as the deploy artifact the Lambda
-// is pointed at via FunctionCode.S3Key. The key embeds the short git commit so
-// deployments are recognizable in the bucket listing.
-func (p *AWSProvider) saveLambdaZipToS3(
-	ctx context.Context, bucketName, legacyBucket, functionName, zipPath string, meta *nextcore.NextCorePayload,
-) (string, error) {
-	return p.saveLambdaZipWith(ctx, s3.NewFromConfig(p.cfg), deployBuckets{current: bucketName, legacy: legacyBucket},
-		functionName, zipPath, meta, time.Now())
+// stageLambdaZipToS3 streams the lambda zip from disk to a versioned S3 key
+// and returns its history entry. The zip is read straight from the file
+// (never buffered whole into memory — these run up to Lambda's 250MB limit),
+// and the key doubles as the deploy artifact the Lambda is pointed at via
+// FunctionCode.S3Key. The key embeds the short git commit so deployments are
+// recognizable in the bucket listing. The history is not touched here: see
+// recordLiveDeployment.
+func (p *AWSProvider) stageLambdaZipToS3(
+	ctx context.Context, bucketName, functionName, zipPath string, meta *nextcore.NextCorePayload,
+) (DeploymentEntry, error) {
+	return p.stageLambdaZipWith(ctx, s3.NewFromConfig(p.cfg), bucketName, functionName, zipPath, meta, time.Now())
 }
 
 // deployBuckets names where deploy zips and history live now (current) and
@@ -761,46 +802,121 @@ type deployBuckets struct {
 	legacy  string
 }
 
-// saveLambdaZipWith does the work of saveLambdaZipToS3 against any
+// stageLambdaZipWith does the work of stageLambdaZipToS3 against any
 // s3DeploymentStore, with the deploy time passed in.
-func (p *AWSProvider) saveLambdaZipWith(
+func (p *AWSProvider) stageLambdaZipWith(
 	ctx context.Context,
 	client s3DeploymentStore,
-	buckets deployBuckets,
-	functionName, zipPath string,
+	bucketName, functionName, zipPath string,
 	meta *nextcore.NextCorePayload,
 	deployedAt time.Time,
-) (string, error) {
-	bucketName := buckets.current
+) (DeploymentEntry, error) {
 	entry := newDeploymentEntry("", meta)
-	zipKey := deploymentZipKey(functionName, deployedAt, entry.GitCommit)
-	entry.S3Key = zipKey
+	entry.S3Key = deploymentZipKey(functionName, deployedAt, entry.GitCommit)
 	entry.S3Bucket = bucketName
 
-	err := p.uploadLambdaZip(ctx, client, bucketName, zipKey, zipPath)
+	err := p.uploadLambdaZip(ctx, client, bucketName, entry.S3Key, zipPath)
 	if err != nil {
-		return "", err
+		return DeploymentEntry{}, err
 	}
 
+	return entry, nil
+}
+
+// recordLiveDeployment adds entry, whose code Lambda now runs, to the
+// history as the active deployment. It runs only once the code is live, so
+// a deploy that fails before that leaves no entry rollback would count.
+func (p *AWSProvider) recordLiveDeployment(
+	ctx context.Context, buckets deployBuckets, functionName string, entry DeploymentEntry,
+) error {
+	return p.recordLiveDeploymentWith(ctx, s3.NewFromConfig(p.cfg), buckets, functionName, entry)
+}
+
+// recordLiveDeploymentWith does the work of recordLiveDeployment against any
+// s3DeploymentHistoryStore. A history that cannot be read (anything but "not
+// there") is left alone rather than overwritten with this one entry. Zips
+// that fall out of the history are deleted.
+func (p *AWSProvider) recordLiveDeploymentWith(
+	ctx context.Context,
+	client s3DeploymentHistoryStore,
+	buckets deployBuckets,
+	functionName string,
+	entry DeploymentEntry,
+) error {
 	manifestKey := deploymentManifestKey(functionName)
-	manifest := p.loadDeploymentManifestOrEmpty(ctx, client, bucketName, manifestKey)
+
+	manifest, err := p.loadDeploymentManifest(ctx, client, buckets.current, manifestKey)
+	if err != nil {
+		return err
+	}
 
 	// First deploy since the move: carry the history over from the assets
 	// bucket, so rollback still reaches the older zips there.
 	if len(manifest.Entries) == 0 && len(manifest.Deployments) == 0 && buckets.legacy != "" {
-		manifest = p.loadDeploymentManifestOrEmpty(ctx, client, buckets.legacy, manifestKey)
+		manifest, err = p.loadDeploymentManifest(ctx, client, buckets.legacy, manifestKey)
+		if err != nil {
+			return err
+		}
+
 		manifest.normalize()
 		manifest.fillBucket(buckets.legacy)
 	}
 
-	manifest.appendEntry(entry)
+	dropped := manifest.appendEntry(entry)
 
-	err = putDeploymentManifest(ctx, client, bucketName, manifestKey, manifest)
+	err = putDeploymentManifest(ctx, client, buckets.current, manifestKey, manifest)
 	if err != nil {
-		return zipKey, err
+		return err
 	}
 
-	return zipKey, nil
+	p.deletePrunedDeploymentZips(ctx, client, dropped, manifest.Entries)
+
+	return nil
+}
+
+// deletePrunedDeploymentZips deletes the zips of entries the history no
+// longer keeps (unless a kept entry still names the same object), so each
+// deploy does not leave up to 250MB behind for good. Best-effort: a failure
+// is logged and the deploy goes on.
+func (p *AWSProvider) deletePrunedDeploymentZips(
+	ctx context.Context, client s3DeploymentHistoryStore, dropped, kept []DeploymentEntry,
+) {
+	for _, old := range dropped {
+		if old.S3Bucket == "" || old.S3Key == "" || slices.ContainsFunc(kept, func(entry DeploymentEntry) bool {
+			return entry.S3Bucket == old.S3Bucket && entry.S3Key == old.S3Key
+		}) {
+			continue
+		}
+
+		_, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(old.S3Bucket),
+			Key:    aws.String(old.S3Key),
+		})
+		if err != nil {
+			p.log.Warn("Could not delete the old deploy zip s3://%s/%s: %v", old.S3Bucket, old.S3Key, err)
+
+			continue
+		}
+
+		p.verboseLog("  Deleted old deploy zip s3://%s/%s", old.S3Bucket, old.S3Key)
+	}
+}
+
+// markRollbackActive records that Lambda now runs target, so the next
+// rollback counts back from it. history is what the rollback read; it is
+// written to the deploys bucket.
+func markRollbackActive(
+	ctx context.Context, client s3DeploymentStore, bucketName, functionName string,
+	history []DeploymentEntry, target DeploymentEntry,
+) error {
+	manifest := &deploymentManifest{
+		SchemaVersion: deploymentManifestSchemaVersion,
+		Entries:       history,
+		Deployments:   nil,
+		Active:        target.S3Key,
+	}
+
+	return putDeploymentManifest(ctx, client, bucketName, deploymentManifestKey(functionName), manifest)
 }
 
 // uploadLambdaZip streams the zip at zipPath to bucketName/zipKey.
@@ -842,17 +958,24 @@ func (p *AWSProvider) closeAfterS3Read(closer io.Closer, name string) {
 	}
 }
 
-// loadDeploymentManifestOrEmpty reads the history manifest. A missing or
-// corrupt manifest yields an empty one, so a deploy never fails on history.
-func (p *AWSProvider) loadDeploymentManifestOrEmpty(
+// loadDeploymentManifest reads the history manifest. A manifest (or bucket)
+// that does not exist yet is an empty history, and so is a corrupt one,
+// which is reported and replaced. Any other read error is returned: treating
+// a throttled or denied read as "no history" would overwrite the history
+// with one entry.
+func (p *AWSProvider) loadDeploymentManifest(
 	ctx context.Context, client s3DeploymentStore, bucketName, manifestKey string,
-) *deploymentManifest {
+) (*deploymentManifest, error) {
 	getOut, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(manifestKey),
 	})
 	if err != nil {
-		return newEmptyDeploymentManifest()
+		if isS3NotFound(err) {
+			return newEmptyDeploymentManifest(), nil
+		}
+
+		return nil, fmt.Errorf("read deployment history s3://%s/%s (left unchanged): %w", bucketName, manifestKey, err)
 	}
 
 	defer p.closeAfterS3Read(getOut.Body, manifestKey)
@@ -861,10 +984,34 @@ func (p *AWSProvider) loadDeploymentManifestOrEmpty(
 
 	err = json.NewDecoder(getOut.Body).Decode(manifest)
 	if err != nil {
-		return newEmptyDeploymentManifest() // reset on parse error.
+		p.log.Warn("Deployment history s3://%s/%s is corrupt and will be replaced: %v", bucketName, manifestKey, err)
+
+		return newEmptyDeploymentManifest(), nil
 	}
 
-	return manifest
+	return manifest, nil
+}
+
+// isS3NotFound reports whether err says the object or its bucket does not
+// exist. Like isS3NoSuchBucket it checks the error code too, since a 404
+// without a body reaches us as a generic API error.
+func isS3NotFound(err error) bool {
+	if _, ok := errors.AsType[*s3types.NoSuchKey](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[*s3types.NotFound](err); ok {
+		return true
+	}
+
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
+		switch apiErr.ErrorCode() {
+		case "NoSuchKey", "NotFound":
+			return true
+		}
+	}
+
+	return isS3NoSuchBucket(err)
 }
 
 // putDeploymentManifest writes the history manifest as JSON.
@@ -890,37 +1037,37 @@ func putDeploymentManifest(
 }
 
 // getLambdaDeploymentHistory returns the deployment entries from the manifest,
-// oldest-first. Legacy v1 manifests (bare []string) are normalized into entries
-// with empty git metadata so callers always see a uniform shape.
+// oldest-first, and the S3 key of the active one ("" means the newest).
+// Legacy v1 manifests (bare []string) are normalized into entries with empty
+// git metadata so callers always see a uniform shape.
 //
 // The history is read from the deploys bucket, falling back to the assets
-// bucket (legacyBucket) for apps not deployed since zips moved; entries
-// without a bucket get legacyBucket.
+// bucket (legacyBucket) only when the deploys bucket has none, for apps not
+// deployed since zips moved; entries without a bucket get legacyBucket.
 func (p *AWSProvider) getLambdaDeploymentHistory(
 	ctx context.Context, bucketName, legacyBucket, functionName string,
-) ([]DeploymentEntry, error) {
+) (*deploymentManifest, error) {
 	client := s3.NewFromConfig(p.cfg)
 
-	entries, err := p.readDeploymentHistory(ctx, client, bucketName, functionName)
-	if err != nil {
-		entries, err = p.readDeploymentHistory(ctx, client, legacyBucket, functionName)
+	manifest, err := p.readDeploymentHistory(ctx, client, bucketName, functionName)
+	if err != nil && isS3NotFound(err) {
+		manifest, err = p.readDeploymentHistory(ctx, client, legacyBucket, functionName)
 	}
 
 	if err != nil {
 		return nil, err
 	}
 
-	manifest := deploymentManifest{SchemaVersion: deploymentManifestSchemaVersion, Entries: entries, Deployments: nil}
 	manifest.fillBucket(legacyBucket)
 
-	return manifest.Entries, nil
+	return manifest, nil
 }
 
 // readDeploymentHistory does the work of getLambdaDeploymentHistory against
-// any s3DeploymentStore.
+// any s3DeploymentStore. The returned manifest is normalized.
 func (p *AWSProvider) readDeploymentHistory(
 	ctx context.Context, client s3DeploymentStore, bucketName, functionName string,
-) ([]DeploymentEntry, error) {
+) (*deploymentManifest, error) {
 	manifestKey := deploymentManifestKey(functionName)
 
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{
@@ -933,14 +1080,14 @@ func (p *AWSProvider) readDeploymentHistory(
 
 	defer p.closeAfterS3Read(out.Body, manifestKey)
 
-	var manifest deploymentManifest
+	manifest := newEmptyDeploymentManifest()
 
-	err = json.NewDecoder(out.Body).Decode(&manifest)
+	err = json.NewDecoder(out.Body).Decode(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse deployment manifest: %w", err)
 	}
 
 	manifest.normalize()
 
-	return manifest.Entries, nil
+	return manifest, nil
 }

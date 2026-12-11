@@ -199,11 +199,9 @@ func (p *AWSProvider) DeployCompute(
 		return err
 	}
 
-	if !staged.justCreated {
-		err = p.updateMainLambdaCode(ctx, client, functionName, staged.bucket, staged.key)
-		if err != nil {
-			return err
-		}
+	err = p.makeStagedCodeLive(ctx, client, appCfg, functionName, staged)
+	if err != nil {
+		return err
 	}
 
 	mainCfg := p.mainLambdaConfigFor(appCfg, functionName, edge)
@@ -237,8 +235,7 @@ func (p *AWSProvider) DeployCompute(
 // its new code is staged, whether it was just created (with that code) and
 // its Function URL.
 type stagedMainFunction struct {
-	bucket      string
-	key         string
+	entry       DeploymentEntry
 	justCreated bool
 	functionURL string
 }
@@ -261,7 +258,7 @@ func (p *AWSProvider) prepareMainFunction(
 		return nil, err
 	}
 
-	bucket, key, err := p.stageLambdaZip(ctx, appCfg, pkg, functionName, meta)
+	entry, err := p.stageLambdaZip(ctx, appCfg, pkg, functionName, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +266,7 @@ func (p *AWSProvider) prepareMainFunction(
 	p.ensureLambdaObservability(ctx, functionName)
 
 	justCreated, err := p.ensureLambdaFunctionExists(
-		ctx, client, functionName, appCfg.App.Name, appCfg.Serverless, bucket, key)
+		ctx, client, functionName, appCfg.App.Name, appCfg.Serverless, entry.S3Bucket, entry.S3Key)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +276,33 @@ func (p *AWSProvider) prepareMainFunction(
 		return nil, fmt.Errorf("lambda function URL for %s: %w", functionName, err)
 	}
 
-	return &stagedMainFunction{bucket: bucket, key: key, justCreated: justCreated, functionURL: functionURL}, nil
+	return &stagedMainFunction{entry: entry, justCreated: justCreated, functionURL: functionURL}, nil
+}
+
+// makeStagedCodeLive points an existing function at the staged zip (a just
+// created function already runs it) and only then adds the zip to the
+// rollback history, so a deploy that fails earlier leaves no entry.
+func (p *AWSProvider) makeStagedCodeLive(
+	ctx context.Context,
+	client *lambda.Client,
+	appCfg *cfgtypes.NextDeployConfig,
+	functionName string,
+	staged *stagedMainFunction,
+) error {
+	if !staged.justCreated {
+		err := p.updateMainLambdaCode(ctx, client, functionName, staged.entry.S3Bucket, staged.entry.S3Key)
+		if err != nil {
+			return err
+		}
+	}
+
+	err := p.recordLiveDeployment(ctx,
+		deployBuckets{current: staged.entry.S3Bucket, legacy: p.getS3BucketName(appCfg)}, functionName, staged.entry)
+	if err != nil {
+		return fmt.Errorf("the new code is live, but recording it in the rollback history failed: %w", err)
+	}
+
+	return nil
 }
 
 // Rollback reverts the Lambda function to a previous deployed zip using the S3
@@ -307,7 +330,7 @@ func (p *AWSProvider) Rollback(
 		return fmt.Errorf("rollback failed: %w", err)
 	}
 
-	target, err := selectRollbackTarget(history, opts)
+	target, err := selectRollbackTarget(history.Entries, history.Active, opts)
 	if err != nil {
 		return err
 	}
@@ -341,6 +364,7 @@ func (p *AWSProvider) Rollback(
 	}
 
 	p.publishRollbackVersion(ctx, client, functionName, target.GitCommit)
+	p.recordRollback(ctx, appCfg, functionName, history.Entries, target)
 
 	// Invalidate CloudFront cache.
 	invalidateErr := p.InvalidateCache(ctx, appCfg)
@@ -351,6 +375,22 @@ func (p *AWSProvider) Rollback(
 	p.log.Info("Rollback complete! Lambda is running the previous deployment.")
 
 	return nil
+}
+
+// recordRollback marks target as the active deployment in the history, so
+// the next rollback counts back from it. Lambda already runs target, so a
+// failure is only logged.
+func (p *AWSProvider) recordRollback(
+	ctx context.Context,
+	appCfg *cfgtypes.NextDeployConfig,
+	functionName string,
+	history []DeploymentEntry,
+	target DeploymentEntry,
+) {
+	err := markRollbackActive(ctx, s3.NewFromConfig(p.cfg), p.getDeployBucketName(appCfg), functionName, history, target)
+	if err != nil {
+		p.log.Warn("Rolled back, but the deploy history still names the previous deployment as active: %v", err)
+	}
 }
 
 // isMissingGetLayerVersion reports whether err is an IAM AccessDenied on
@@ -707,35 +747,35 @@ func usesManagedExecutionRole(sCfg *cfgtypes.ServerlessConfig) bool {
 // stageLambdaZip streams the packaged zip to the deploy bucket. We never read
 // it into memory: Lambda is pointed at the S3 object via FunctionCode.S3Key,
 // which keeps a 250MB-class zip off the heap and sidesteps the 50MB ceiling on
-// direct ZipFile uploads. The object is the deploy artifact AND the rollback
-// history entry, so a failure here is fatal.
+// direct ZipFile uploads. The object is the deploy artifact, so a failure
+// here is fatal. It joins the rollback history once its code is live.
 func (p *AWSProvider) stageLambdaZip(
 	ctx context.Context,
 	appCfg *cfgtypes.NextDeployConfig,
 	pkg *packaging.PackageResult,
 	functionName string,
 	meta *nextcore.NextCorePayload,
-) (bucket, key string, err error) {
+) (DeploymentEntry, error) {
 	zipPath := pkg.LambdaZipPath
 	p.verboseLog("  Lambda zip size: %s (%s)", formatBytes(pkg.LambdaZipSize), zipPath)
 
 	// Deploy zips (the app's server code) live in their own private bucket,
 	// never in the one CloudFront reads from.
-	bucket = p.getDeployBucketName(appCfg)
+	bucket := p.getDeployBucketName(appCfg)
 
-	err = p.ensureBucketExists(ctx, s3.NewFromConfig(p.cfg), bucket, appCfg.Serverless.Region)
+	err := p.ensureBucketExists(ctx, s3.NewFromConfig(p.cfg), bucket, appCfg.Serverless.Region)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to ensure deploy bucket exists: %w", err)
+		return DeploymentEntry{}, fmt.Errorf("failed to ensure deploy bucket exists: %w", err)
 	}
 
-	key, err = p.saveLambdaZipToS3(ctx, bucket, p.getS3BucketName(appCfg), functionName, zipPath, meta)
+	entry, err := p.stageLambdaZipToS3(ctx, bucket, functionName, zipPath, meta)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to stage lambda zip in S3: %w", err)
+		return DeploymentEntry{}, fmt.Errorf("failed to stage lambda zip in S3: %w", err)
 	}
 
-	p.log.Info("Deployment zip staged: s3://%s/%s", bucket, key)
+	p.log.Info("Deployment zip staged: s3://%s/%s", entry.S3Bucket, entry.S3Key)
 
-	return bucket, key, nil
+	return entry, nil
 }
 
 // ensureLambdaObservability creates the log group and error alarm. Both are
