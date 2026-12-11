@@ -168,6 +168,7 @@ serverless:
   # runtime: "` + LatestLambdaNodeRuntime + `"    # [OPTIONAL] Lambda runtime (defaults to ` + LatestLambdaNodeRuntime + `; older values warn on deploy)
   # memory_size: 1024        # [OPTIONAL] Memory in MB (defaults to 1024)
   # timeout: 30              # [OPTIONAL] Timeout in seconds (defaults to 30)
+  # alarm_sns_topic_arn: "arn:aws:sns:us-east-1:ACCOUNT_ID:alerts" # [OPTIONAL] SNS topic the error-rate alarm notifies (unset: it notifies no one)
 `
 
 const cloudflareTemplate = `

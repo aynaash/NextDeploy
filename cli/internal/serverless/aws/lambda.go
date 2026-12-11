@@ -265,7 +265,7 @@ func (p *AWSProvider) prepareMainFunction(
 		return nil, err
 	}
 
-	p.ensureLambdaObservability(ctx, functionName)
+	p.ensureLambdaObservability(ctx, functionName, alarmTopicARN(appCfg.Serverless))
 
 	justCreated, err := p.ensureLambdaFunctionExists(
 		ctx, client, functionName, appCfg.App.Name, appCfg.Serverless, entry.S3Bucket, entry.S3Key)
@@ -781,14 +781,14 @@ func (p *AWSProvider) stageLambdaZip(
 }
 
 // ensureLambdaObservability creates the log group and error alarm. Both are
-// best-effort.
-func (p *AWSProvider) ensureLambdaObservability(ctx context.Context, functionName string) {
+// best-effort. topicARN is the alarm's SNS topic; empty means no one is told.
+func (p *AWSProvider) ensureLambdaObservability(ctx context.Context, functionName, topicARN string) {
 	logErr := p.ensureLogGroupExists(ctx, functionName)
 	if logErr != nil {
 		p.log.Warn("Failed to ensure Log Group: %v", logErr)
 	}
 
-	alarmErr := p.ensureLambdaErrorAlarm(ctx, functionName)
+	alarmErr := p.ensureLambdaErrorAlarm(ctx, functionName, topicARN)
 	if alarmErr != nil {
 		p.log.Warn("Failed to ensure CloudWatch Alarm: %v", alarmErr)
 	}
@@ -817,6 +817,15 @@ func (p *AWSProvider) ensureRevalidationQueueFor(
 // revalidatorName is the ISR revalidation function of a main function.
 func revalidatorName(functionName string) string {
 	return functionName + "-reval"
+}
+
+// alarmTopicARN is serverless.alarm_sns_topic_arn, or empty.
+func alarmTopicARN(sCfg *cfgtypes.ServerlessConfig) string {
+	if sCfg == nil {
+		return ""
+	}
+
+	return sCfg.AlarmSNSTopicARN
 }
 
 // errorAlarmName is the CloudWatch error alarm of a main function.
@@ -1784,17 +1793,25 @@ func (p *AWSProvider) ensureLogGroupExists(ctx context.Context, functionName str
 	return nil
 }
 
-// ensureLambdaErrorAlarm creates the function's error-rate alarm: errors as
-// a percentage of invocations over 5 minutes, above 1%. A window with no
-// invocations has no rate and does not breach. The alarm has no action yet:
-// it shows in the CloudWatch console and API, nobody is notified.
-func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName string) error {
+// ensureLambdaErrorAlarm creates or updates the function's error-rate alarm:
+// errors as a percentage of invocations over 5 minutes, above 1%. A window
+// with no invocations has no rate and does not breach. With topicARN set the
+// alarm notifies that SNS topic when it fires and when it clears. Without
+// it the alarm only shows in the CloudWatch console and API, and ship says
+// so.
+func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName, topicARN string) error {
 	p.log.Info("Ensuring CloudWatch Alarm (Error Rate > 1%%) exists for %s...", functionName)
 	client := cloudwatch.NewFromConfig(p.cfg)
 
-	_, err := client.PutMetricAlarm(ctx, lambdaErrorRateAlarmInput(functionName))
+	_, err := client.PutMetricAlarm(ctx, lambdaErrorRateAlarmInput(functionName, topicARN))
 	if err != nil {
 		return fmt.Errorf("failed to create cloudwatch alarm: %w", err)
+	}
+
+	if topicARN == "" {
+		p.log.Info("The error alarm %s will fire but notify no one. "+
+			"To be told, set serverless.alarm_sns_topic_arn to an SNS topic ARN in nextdeploy.yml.",
+			errorAlarmName(functionName))
 	}
 
 	return nil
@@ -1804,7 +1821,11 @@ func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName s
 // Invocations (both Sum over 5 minutes) greater than 1. It used to be
 // Sum(Errors) >= 1, which one error tripped, under a description that said
 // "error rate exceeds 1%".
-func lambdaErrorRateAlarmInput(functionName string) *cloudwatch.PutMetricAlarmInput {
+//
+// topicARN becomes both AlarmActions and OKActions. PutMetricAlarm replaces
+// the whole alarm, so an empty topicARN sends no actions and clears any a
+// previous deploy set, and a new topic replaces the old one.
+func lambdaErrorRateAlarmInput(functionName, topicARN string) *cloudwatch.PutMetricAlarmInput {
 	dimensions := []cwtypes.Dimension{{Name: aws.String("FunctionName"), Value: aws.String(functionName)}}
 
 	lambdaSum := func(id, metric string) cwtypes.MetricDataQuery {
@@ -1823,8 +1844,15 @@ func lambdaErrorRateAlarmInput(functionName string) *cloudwatch.PutMetricAlarmIn
 		}
 	}
 
+	var actions []string
+	if topicARN != "" {
+		actions = []string{topicARN}
+	}
+
 	return &cloudwatch.PutMetricAlarmInput{
 		AlarmName:        aws.String(errorAlarmName(functionName)),
+		AlarmActions:     actions,
+		OKActions:        actions,
 		AlarmDescription: aws.String("Lambda error rate (Errors / Invocations) above 1% over 5 minutes"),
 		Metrics: []cwtypes.MetricDataQuery{
 			lambdaSum("errors", "Errors"),

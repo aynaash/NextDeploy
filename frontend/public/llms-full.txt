@@ -142,6 +142,7 @@ serverless:
   isr_revalidation: true
   image_optimization: true
   warmer: true
+  # alarm_sns_topic_arn: arn:aws:sns:us-east-1:123456789012:alerts  # error-rate alarm notifies this topic; unset = notifies no one
 ```
 
 More: https://nextdeploy.org/docs/config/reference and https://nextdeploy.org/docs/config/examples.
