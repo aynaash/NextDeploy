@@ -27,12 +27,18 @@ const (
 
 	// cfScriptNotFoundCode is the Workers API error code for a missing script.
 	cfScriptNotFoundCode = "10007"
+
+	// The deploy message is "commit:<sha> assets:<asset version prefix>".
+	deployMessageCommit    = "commit:"
+	deployMessageAssets    = "assets:"
+	deployMessageAssetsLen = 16
 )
 
 var (
 	errCFRollbackTargetEmpty  = errors.New("rollback target deployment has no versions")
 	errCFNoActiveDeployment   = errors.New("worker has no active deployment to roll back from")
 	errCFNotEnoughHistory     = errors.New("not enough deployment history to roll back")
+	errCFRollbackAssetsPruned = errors.New("the build assets of the rollback target were pruned from R2")
 	errCFDestroyIncompleteRun = errors.New("destroy incomplete — these still exist and need manual cleanup " +
 		"(check the Cloudflare dashboard — they may still bill)")
 )
@@ -327,4 +333,80 @@ func (p *CloudflareProvider) applyDeploymentStatus(
 	if len(latest.Versions) > 0 {
 		res.ActiveVersion = pickActiveVersion(latest.Versions)
 	}
+}
+
+// parseDeployMessage returns the commit and asset version prefix a deploy
+// message records, lower-cased, or "" for each that is missing.
+func parseDeployMessage(msg string) (commit, assets string) {
+	for field := range strings.FieldsSeq(strings.ToLower(msg)) {
+		switch {
+		case strings.HasPrefix(field, deployMessageCommit):
+			commit = strings.TrimPrefix(field, deployMessageCommit)
+		case strings.HasPrefix(field, deployMessageAssets):
+			assets = strings.TrimPrefix(field, deployMessageAssets)
+		default:
+		}
+	}
+
+	return commit, assets
+}
+
+// rollbackTargetAssets returns the asset version prefix recorded on the
+// deploy that made versionID live, or "" when no deploy recorded one.
+func rollbackTargetAssets(deployments []workers.Deployment, versionID string) string {
+	for i := range deployments {
+		if len(deployments[i].Versions) == 0 || pickActiveVersion(deployments[i].Versions) != versionID {
+			continue
+		}
+
+		if _, assets := parseDeployMessage(deployments[i].Annotations.WorkersMessage); assets != "" {
+			return assets
+		}
+	}
+
+	return ""
+}
+
+// checkRollbackAssets refuses a rollback to a version whose R2 release was
+// pruned (only the latest r2ReleasesRetained builds are kept): the Worker
+// would run, but its prerendered pages would be gone. When the release can't
+// be checked (an older deploy that didn't record it, no R2 access) it warns
+// and lets the rollback go ahead.
+func (p *CloudflareProvider) checkRollbackAssets(
+	ctx context.Context, cfg *config.NextDeployConfig, deployments []workers.Deployment, versionID string,
+) error {
+	const unverified = "Rollback: cannot confirm the build assets of version %s are still in R2 (%s); " +
+		"only the latest %d builds are kept, so an older version may serve missing pages"
+
+	assets := rollbackTargetAssets(deployments, versionID)
+	if assets == "" {
+		p.log.Warn(unverified, versionID, "its deploy did not record them", r2ReleasesRetained)
+
+		return nil
+	}
+
+	bucket := p.getBucketName(cfg)
+
+	err := p.ensureR2Client(ctx, bucket)
+	if err != nil {
+		p.log.Warn(unverified, versionID, err.Error(), r2ReleasesRetained)
+
+		return nil
+	}
+
+	retained := p.readR2ReleaseIndex(ctx, bucket)
+	if len(retained) == 0 {
+		p.log.Warn(unverified, versionID, "no release index", r2ReleasesRetained)
+
+		return nil
+	}
+
+	for _, release := range retained {
+		if strings.HasPrefix(release, assets) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: version %s serves release %s, and R2 keeps only the latest %d builds. "+
+		"Redeploy that commit instead", errCFRollbackAssetsPruned, versionID, assets, r2ReleasesRetained)
 }
