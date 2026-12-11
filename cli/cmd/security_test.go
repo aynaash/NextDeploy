@@ -16,7 +16,7 @@ var errSecurityTestOldDaemon = fmt.Errorf("remote: %s", "Unknown command: securi
 const securityTestCleanReport = `{"verdict":"clean","counts":{},"findings":[]}`
 
 func securityTestOptions(asJSON, accept bool, environment string) *securityCheckOptions {
-	return &securityCheckOptions{asJSON: asJSON, accept: accept, showPassed: false, environment: environment}
+	return &securityCheckOptions{asJSON: asJSON, accept: accept, showPassed: false, environment: environment, server: ""}
 }
 
 func runSecurityForTest(
@@ -167,7 +167,7 @@ func TestRunSecurityCheckFailures(t *testing.T) {
 			session.closeErr = errRemoteTestClose
 
 			deps := failingRemoteDeps(t)
-			deps.openSSH = func() (sshDeploySession, error) {
+			deps.openSSH = func(string) (sshDeploySession, error) {
 				if testCase.openErr != nil {
 					return nil, testCase.openErr
 				}

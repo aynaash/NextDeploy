@@ -50,7 +50,30 @@ func (ch *CommandHandler) handleStatus(args map[string]any) wire.Response {
 		return statusFailureResponse(fmt.Sprintf("failed to get service status: %v", err))
 	}
 
-	return serviceStatusResponse(parseProps(string(out)))
+	return ch.withLockdownWarnings(serviceStatusResponse(parseProps(string(out))))
+}
+
+// withLockdownWarnings adds a "Warning:" line for each app a Cloudflare-only
+// firewall may cut off. Status still succeeds: the DNS may be proxied.
+func (ch *CommandHandler) withLockdownWarnings(resp wire.Response) wire.Response {
+	if ch.lockdownWarnings == nil {
+		return resp
+	}
+
+	warnings := ch.lockdownWarnings()
+	if len(warnings) == 0 {
+		return resp
+	}
+
+	for _, warning := range warnings {
+		resp.Message += "\nWarning: " + warning
+	}
+
+	if data, ok := resp.Data.(map[string]any); ok {
+		data["warnings"] = warnings
+	}
+
+	return resp
 }
 
 func (ch *CommandHandler) findActiveService(appName string) (string, error) {

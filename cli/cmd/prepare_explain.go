@@ -45,14 +45,15 @@ func prepareExplainLocalPhases() []phase {
 			Notes:    nil,
 		},
 		{
-			Num:       preparePhaseResolve,
-			Title:     "Resolve target server",
-			Narrative: "Reads nextdeploy.yml's servers[] list and refuses a root SSH login unless --allow-root is passed.",
-			Ref:       "cli/cmd/prepare.go:83",
-			Function:  "resolveTargetServer",
-			Input:     "",
-			Output:    "serverName, ServerConfig",
-			Notes:     nil,
+			Num:   preparePhaseResolve,
+			Title: "Resolve target server",
+			Narrative: "Reads nextdeploy.yml's servers[] list and app.behind_cloudflare, " +
+				"and refuses a root SSH login unless --allow-root is passed.",
+			Ref:      "cli/cmd/prepare.go:83",
+			Function: "resolveTargetServer",
+			Input:    "",
+			Output:   "serverName, ServerConfig",
+			Notes:    nil,
 		},
 		{
 			Num:   preparePhaseBootstrap,
@@ -89,6 +90,9 @@ func prepareExplainRemotePhases() []phase {
 			Notes: []string{
 				"A required failure stops the run — later steps assume earlier ones landed.",
 				"Optional steps (Doppler, fail2ban) warn and continue.",
+				"With app.behind_cloudflare (always passed as --behind-cloudflare=true|false), the firewall admits " +
+					"80/443 from Cloudflare's ranges only and fail2ban bans by client_ip in Caddy (nextdeployd caddy-ban). " +
+					"A prepare without the flag keeps the host's current mode.",
 				"Every package manager the daemon can emit an ExecStart for is installed, " +
 					"so a pnpm/yarn app can't ship successfully and then fail to start.",
 			},

@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 // errNoRunner is returned when a System has no command runner.
@@ -195,16 +197,14 @@ func writeFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 
-	tmp := path + ".tmp"
-
-	err = os.WriteFile(tmp, data, stateFilePerm)
+	// A fresh temp name (never a fixed path.tmp another user could plant a
+	// link at), synced before the rename and the directory synced after, so a
+	// crash never leaves a truncated baseline.
+	err = sharedfs.WriteFileAtomic(path, data, stateFilePerm, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
-	}
-
-	err = os.Rename(tmp, path)
-	if err != nil {
-		return fmt.Errorf("rename %s: %w", tmp, err)
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 
 	return nil

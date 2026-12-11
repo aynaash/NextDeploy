@@ -61,7 +61,7 @@ flowchart TD
 ### 1. Linux VPS
 - **Reverse proxy:** Caddy handles Let's Encrypt TLS, HTTP/2, HTTP/3, and serves static chunks from disk with kernel `sendfile`.
 - **`nextdeployd`:** a static Go binary that runs under systemd as `root`, with `NoNewPrivileges=yes` and a cut-down capability set. Your app runs separately as the unprivileged `nextdeploy` user, sandboxed with `ProtectSystem=strict` and optional `cgroup v2` memory and CPU limits.
-- **Two-stage health check:** the new release gets a loopback port (`3001`, `3002`), and NextDeploy checks that the port is listening over TCP and that `GET /api/health` answers before cutting over.
+- **Two-stage health check:** the new release gets a loopback port (`3001`, `3002`), and NextDeploy checks that the port is listening over TCP and that `GET /` (or `deployment.health_path`) answers below 500 before cutting over.
 - **Zero-downtime cutover:** a POSIX `renameat()` swaps the symlink (`current.tmp` → `current`), Caddy reloads through its live API (`localhost:2019/load`), and old connections get 30 seconds to drain.
 - **Static chunk pool (`shared_static`):** every content-hashed `/_next/static/*` chunk from past releases is kept, so browsers still running an old build never get a `ChunkLoadError` 404 mid-deploy.
 - **Optional Go sidecar (`gosidecar`):** sits between Caddy and Node.js. It serves prerendered HTML and RSC payloads in under a millisecond and transcodes images to WebP/AVIF on several threads.
@@ -87,7 +87,7 @@ flowchart TD
   - `takeover.md`: a 20-line brief for the human picking up the work.
 - **Local dashboard:** `nextdeploy trace ui` starts an HTTP server on `:4044` that shows agent status, a diff viewer, and rollback buttons.
 - **Human takeover:** `nextdeploy takeover -o` prints the brief and opens every modified file in `$EDITOR`.
-- **MCP server:** `nextdeploy mcp` exposes 8 tools (`nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_trace`, `nextdeploy_takeover` and more) to Cursor, Claude Code, and Antigravity IDE.
+- **MCP server:** `nextdeploy mcp` exposes 14 tools (`nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_trace`, `nextdeploy_takeover` and more) to Cursor, Claude Code, and Antigravity IDE.
 
 ---
 

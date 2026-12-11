@@ -56,6 +56,17 @@ const (
 	stageExtraction   = "extraction"
 	stageInstall      = "install"
 	stageCritical     = "critical"
+
+	// unverifiedReleaseMessage is the UpdateError message when a release
+	// archive cannot be checked against checksums.txt, or fails the check.
+	unverifiedReleaseMessage = "refusing to install a release that did not verify against checksums.txt"
+)
+
+// errChecksumsUnavailable and errNoChecksumEntry refuse an update that cannot
+// be verified: checksums.txt is required, not optional.
+var (
+	errChecksumsUnavailable = errors.New("checksums.txt could not be downloaded")
+	errNoChecksumEntry      = errors.New("checksums.txt has no entry for")
 )
 
 var (
@@ -68,6 +79,9 @@ var (
 	errVersionOutput      = errors.New("unexpected version output")
 	errBinaryNotInArchive = errors.New("binary not found in archive")
 	errBinaryTooLarge     = errors.New("extracted binary exceeds size limit")
+	// errBadDownloadURL is a download URL no request can be built from: a
+	// retry would fail the same way, so it is not retried.
+	errBadDownloadURL = errors.New("invalid download URL")
 )
 
 type Release struct {
@@ -195,14 +209,33 @@ func SelfUpdateDaemon(current string) error {
 	return newUpdater().selfUpdate(context.Background(), current, daemonBinary, opts)
 }
 
+// InstallDaemonUpdate installs a newer nextdeployd over the running binary
+// without restarting the service, and reports whether it installed one. The
+// running daemon calls it on itself: a restart now would kill any deploy in
+// flight, so the daemon queues its own restart once no deploy holds a lock.
+func InstallDaemonUpdate(current string) (installed bool, err error) {
+	opts := DefaultUpdateOptions()
+	opts.SkipService = true
+
+	return newUpdater().update(context.Background(), current, daemonBinary, opts)
+}
+
 // SelfUpdateWithOptions performs an update with custom options.
 func SelfUpdateWithOptions(current string, opts *UpdateOptions) error {
 	return newUpdater().selfUpdate(context.Background(), current, cliBinary, opts)
 }
 
-// DownloadBinaryForCLI is an exported wrapper for CLI tools.
-func DownloadBinaryForCLI(version, binaryName, destPath string, opts *UpdateOptions) error {
-	return newUpdater().downloadBinary(context.Background(), version, binaryName, destPath, opts)
+// ReleaseArchiveName is the GoReleaser archive name of binaryBase for tag on
+// goos/goarch, e.g. nextdeployd_1.3.0_linux_amd64.tar.gz. It matches the
+// entry in checksums.txt, so DownloadVerifiedForCLI can find the archive's sum.
+func ReleaseArchiveName(tag, binaryBase, goos, goarch string) string {
+	return detectArchiveName(tag, binaryBase, goos, goarch)
+}
+
+// DownloadVerifiedForCLI downloads a release asset to destPath and checks it
+// against the release's checksums.txt: the same steps self-update takes.
+func DownloadVerifiedForCLI(version, assetName, destPath string, opts *UpdateOptions) error {
+	return newUpdater().downloadVerified(context.Background(), version, assetName, destPath, opts)
 }
 
 // ExtractBinaryForCLI is an exported wrapper for CLI tools.
@@ -210,21 +243,31 @@ func ExtractBinaryForCLI(archivePath, binaryName, destPath string) error {
 	return extractBinary(archivePath, binaryName, destPath)
 }
 
-// selfUpdate is the core update flow: lock, resolve, fetch, verify, install.
+// selfUpdate is update for callers that only need the error.
 func (u *updater) selfUpdate(ctx context.Context, current, binaryBase string, opts *UpdateOptions) error {
+	_, err := u.update(ctx, current, binaryBase, opts)
+
+	return err
+}
+
+// update is the core update flow: lock, resolve, fetch, verify, install. It
+// reports whether it installed a release; up to date is (false, nil).
+func (u *updater) update(
+	ctx context.Context, current, binaryBase string, opts *UpdateOptions,
+) (installed bool, err error) {
 	if opts == nil {
 		opts = DefaultUpdateOptions()
 	}
 
 	unlock, err := u.acquireLock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 
 	currentBin, err := u.resolveCurrentBinary(binaryBase)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if u.isProcessRunning(ctx, binaryBase) {
@@ -236,19 +279,24 @@ func (u *updater) selfUpdate(ctx context.Context, current, binaryBase string, op
 
 	latest, err := u.fetchLatest(ctx, updateTimeout(opts))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	proceed, err := u.shouldUpdate(latest.TagName, current, opts)
 	if err != nil || !proceed {
-		return err
+		return false, err
 	}
 
 	u.printf("📈 Updating %s -> %s\n", current, latest.TagName)
 
 	job := updateJob{current: current, binaryBase: binaryBase, currentBin: currentBin, tag: latest.TagName, opts: opts}
 
-	return u.installRelease(ctx, job)
+	err = u.installRelease(ctx, job)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // updateTimeout is opts.Timeout, or the default when the caller left it zero.
@@ -363,19 +411,11 @@ func (u *updater) prepareBinary(ctx context.Context, job updateJob, tmpDir strin
 	archivePath := filepath.Join(tmpDir, archiveName)
 	newBin := filepath.Join(tmpDir, job.binaryBase+".new")
 
-	checksums := u.fetchChecksums(ctx, job.tag)
-
-	err := u.downloadBinary(ctx, job.tag, archiveName, archivePath, job.opts)
+	err := u.downloadVerified(ctx, job.tag, archiveName, archivePath, job.opts)
 	if err != nil {
 		return "", err
 	}
 
-	err = u.verifyBinaryIntegrity(archivePath, archiveName, checksums)
-	if err != nil {
-		return "", newUpdateError(stageVerification, "archive integrity check failed", true, err)
-	}
-
-	u.printf(" Archive integrity verified\n")
 	u.printf(" Extracting binary...\n")
 
 	extBinName := job.binaryBase
@@ -388,7 +428,7 @@ func (u *updater) prepareBinary(ctx context.Context, job updateJob, tmpDir strin
 		return "", newUpdateError(stageExtraction, "failed to extract binary from archive", true, err)
 	}
 
-	u.printf(" Binary integrity verified\n")
+	u.printf(" Binary extracted\n")
 	u.printf("🔍 Testing new binary...\n")
 
 	err = u.verifyBinary(ctx, newBin)

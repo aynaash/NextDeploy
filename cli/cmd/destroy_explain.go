@@ -42,7 +42,9 @@ func destroyExplainPhases() []phase {
 			Num:   destroyStepBranch,
 			Title: "Branch by target type",
 			Narrative: "Serverless route initializes the provider (AWS/Cloudflare) and calls Destroy. " +
-				"VPS route opens an SSH session to each configured server and issues a daemon-side cleanup command.",
+				"VPS route acts on one server: the one named by --server, which is required when nextdeploy.yml " +
+				"lists more than one (checked before the confirmation prompt). It opens an SSH session to that " +
+				"server only and issues a daemon-side cleanup command. Other servers are not touched.",
 			Ref:      "cli/cmd/destroy.go:41",
 			Function: "",
 			Input:    "",

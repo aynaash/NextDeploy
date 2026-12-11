@@ -222,7 +222,7 @@ func TestCorazaModuleIsInstalledWhenMissingAndSkippedWhenPresent(t *testing.T) {
 	t.Run("present: does not rebuild", func(t *testing.T) {
 		host := aptHost()
 		host.onRun = installEverything
-		host.outputs["caddy list-modules"] = "http.handlers.waf\n"
+		host.outputs["caddy list-modules"] = "http.handlers.waf\ndns.providers.cloudflare\n"
 
 		if report := Run(host, defaultOptions(), io.Discard); report.Failed() {
 			t.Fatalf("prepare failed:\n%s", report.Summary())
@@ -383,7 +383,7 @@ func TestSkipRuntimesStillProvisionsTheEdgeAndControlPlane(t *testing.T) {
 	host := aptHost()
 	host.onRun = installEverything
 
-	report := Run(host, Options{SkipRuntimes: true, SkipHardening: false, SkipFirewall: false}, io.Discard)
+	report := Run(host, Options{SkipRuntimes: true, SkipHardening: false, SkipFirewall: false, WebAccess: WebAccessKeep, TrustedProxies: nil}, io.Discard)
 	if report.Failed() {
 		t.Fatalf("prepare failed:\n%s", report.Summary())
 	}

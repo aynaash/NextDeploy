@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 
@@ -71,6 +73,15 @@ type fakeSSHServer struct {
 	hostKey  ssh.PublicKey
 	// uptimeFails makes the uptime command exit non-zero with fakeFailMsg.
 	uptimeFails atomic.Bool
+	// pingFails makes the ping command exit non-zero.
+	pingFails atomic.Bool
+	// rejectExec refuses every exec request, as a server with exec disabled.
+	rejectExec atomic.Bool
+	// sftpLatency, in nanoseconds, delays every SFTP response by that long,
+	// like a network round trip, without serializing them: responses stay
+	// in flight together, so a client that pipelines requests is not slowed
+	// down by more than one round trip per window.
+	sftpLatency atomic.Int64
 }
 
 // startFakeSSHServer starts a fake server, writes the client's private key to
@@ -128,6 +139,9 @@ func startFakeSSHServer(t *testing.T) *fakeSSHServer {
 		hostKey:  hostSigner.PublicKey(),
 
 		uptimeFails: atomic.Bool{},
+		pingFails:   atomic.Bool{},
+		rejectExec:  atomic.Bool{},
+		sftpLatency: atomic.Int64{},
 	}
 
 	srv.wg.Go(srv.acceptLoop)
@@ -222,7 +236,13 @@ func (f *fakeSSHServer) serveSession(channel ssh.Channel, reqs <-chan *ssh.Reque
 		case "exec":
 			var msg execMsg
 
-			f.reply(req, ssh.Unmarshal(req.Payload, &msg) == nil)
+			if f.rejectExec.Load() || ssh.Unmarshal(req.Payload, &msg) != nil {
+				f.reply(req, false)
+
+				continue
+			}
+
+			f.reply(req, true)
 			f.wg.Go(func() { f.runCommand(channel, msg.Command, killed) })
 		case "subsystem":
 			var msg subsystemMsg
@@ -252,8 +272,18 @@ func (f *fakeSSHServer) reply(req *ssh.Request, accepted bool) {
 	}
 }
 
+// setSFTPLatency delays every SFTP response of sessions opened afterwards.
+func (f *fakeSSHServer) setSFTPLatency(latency time.Duration) {
+	f.sftpLatency.Store(int64(latency))
+}
+
 func (f *fakeSSHServer) serveSFTP(channel ssh.Channel) {
-	sftpServer, err := sftp.NewServer(channel)
+	var transport io.ReadWriteCloser = channel
+	if latency := time.Duration(f.sftpLatency.Load()); latency > 0 {
+		transport = newDelayedChannel(channel, latency)
+	}
+
+	sftpServer, err := sftp.NewServer(transport)
 	if err != nil {
 		f.t.Logf("sftp server: %v", err)
 		closeQuietly("sftp channel", channel)
@@ -267,6 +297,96 @@ func (f *fakeSSHServer) serveSFTP(channel ssh.Channel) {
 	}
 
 	closeQuietly("sftp server", sftpServer)
+}
+
+// delayedPacket is one server write waiting for its delivery time.
+type delayedPacket struct {
+	deliverAt time.Time
+	data      []byte
+}
+
+// delayedChannel is a delay line on the server's writes: each write is
+// delivered latency after it was made, in order, while later writes keep
+// queueing. That models a network's round trip rather than a slow server.
+type delayedChannel struct {
+	ssh.Channel
+
+	queue     chan delayedPacket
+	delivered chan struct{}
+	mu        sync.Mutex
+	latency   time.Duration
+	closed    bool
+}
+
+// delayedQueueDepth bounds the writes in flight; it is well above the SFTP
+// client's 64 outstanding requests, so the queue never throttles a test.
+const delayedQueueDepth = 1024
+
+func newDelayedChannel(channel ssh.Channel, latency time.Duration) *delayedChannel {
+	delayed := &delayedChannel{
+		Channel:   channel,
+		queue:     make(chan delayedPacket, delayedQueueDepth),
+		delivered: make(chan struct{}),
+		mu:        sync.Mutex{},
+		latency:   latency,
+		closed:    false,
+	}
+
+	go delayed.deliver()
+
+	return delayed
+}
+
+func (d *delayedChannel) Write(data []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.closed {
+		return 0, io.ErrClosedPipe
+	}
+
+	d.queue <- delayedPacket{deliverAt: time.Now().Add(d.latency), data: bytes.Clone(data)}
+
+	return len(data), nil
+}
+
+// Close flushes the queued writes, then closes the channel.
+func (d *delayedChannel) Close() error {
+	d.mu.Lock()
+	if !d.closed {
+		d.closed = true
+		close(d.queue)
+	}
+	d.mu.Unlock()
+
+	<-d.delivered
+
+	err := d.Channel.Close()
+	if err != nil {
+		return fmt.Errorf("close delayed channel: %w", err)
+	}
+
+	return nil
+}
+
+// deliver writes each queued packet once its delivery time has come. After
+// a failed write (the client went away) it keeps draining the queue, so a
+// writer never blocks on a full queue.
+func (d *delayedChannel) deliver() {
+	defer close(d.delivered)
+
+	failed := false
+
+	for packet := range d.queue {
+		if failed {
+			continue
+		}
+
+		time.Sleep(time.Until(packet.deliverAt))
+
+		_, err := d.Channel.Write(packet.data)
+		failed = err != nil
+	}
 }
 
 func (f *fakeSSHServer) runCommand(channel ssh.Channel, command string, killed <-chan struct{}) {
@@ -283,6 +403,10 @@ func (f *fakeSSHServer) runCommand(channel ssh.Channel, command string, killed <
 func (f *fakeSSHServer) exec(channel ssh.Channel, command string, killed <-chan struct{}) uint32 {
 	switch command {
 	case fakeCmdPing:
+		if f.pingFails.Load() {
+			return exitFailure
+		}
+
 		f.write(channel, "ping\n")
 
 		return 0
@@ -410,6 +534,8 @@ func newTestServer(cfg *config.NextDeployConfig) *ServerStruct {
 	return &ServerStruct{
 		config:     cfg,
 		sshClients: make(map[string]*SSHClient),
+		target:     "",
+		hasTarget:  false,
 		mu:         sync.RWMutex{},
 	}
 }

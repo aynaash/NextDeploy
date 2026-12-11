@@ -29,6 +29,11 @@ const (
 	// `order coraza_waf first`, so a Caddy without it fails `caddy validate`
 	// and blocks every deploy — the module is not optional here.
 	corazaPlugin = "github.com/corazawaf/coraza-caddy/v2"
+	// cloudflareDNSPlugin lets Caddy answer ACME DNS-01 challenges through
+	// Cloudflare's API (ssl_config.dns_provider: cloudflare), which an app on
+	// several servers needs. caddy.DNSPlugins() lists every supported
+	// provider's plugin; TestCorazaScriptHasEveryDNSPlugin keeps them in step.
+	cloudflareDNSPlugin = "github.com/caddy-dns/cloudflare"
 )
 
 const (
@@ -119,13 +124,13 @@ func dopplerStep() Step {
 
 // caddyAptScript installs Caddy from its signed apt repository.
 const caddyAptScript = `set -e
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https gnupg
+` + aptGet + ` install -y -qq debian-keyring debian-archive-keyring apt-transport-https gnupg
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
   | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
   > /etc/apt/sources.list.d/caddy-stable.list
-DEBIAN_FRONTEND=noninteractive apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy
+` + aptGet + ` update -qq
+` + aptGet + ` install -y -qq caddy
 `
 
 // caddyRPMScript installs Caddy with mgr (dnf or yum): COPR first, then the
@@ -136,12 +141,12 @@ func caddyRPMScript(mgr string) string {
 ` + archScript + fetchScript + `
 # Try COPR first — it gives us the caddy user and a unit file for free.
 if [ "` + mgr + `" = "dnf" ]; then
-  dnf install -y -q 'dnf-command(copr)' >/dev/null 2>&1 || true
+  dnf install -y -q ` + rpmNetworkOptions + ` 'dnf-command(copr)' >/dev/null 2>&1 || true
 else
-  yum install -y -q yum-plugin-copr >/dev/null 2>&1 || true
+  yum install -y -q ` + rpmNetworkOptions + ` yum-plugin-copr >/dev/null 2>&1 || true
 fi
 ` + mgr + ` copr enable -y @caddy/caddy >/dev/null 2>&1 || true
-` + mgr + ` install -y -q caddy >/dev/null 2>&1 || true
+` + mgr + ` install -y -q ` + rpmNetworkOptions + ` caddy >/dev/null 2>&1 || true
 
 if command -v caddy >/dev/null 2>&1; then
   exit 0
@@ -234,6 +239,15 @@ func caddyInstallStep(manager PackageManager) Step {
 // The playbook does this in its first phase with ignore_errors, because Caddy
 // might not be installed yet. Running it here instead — right after the
 // install step — means the account exists and a failure is real.
+//
+// A process keeps the groups it started with. The Caddy package starts Caddy
+// on install, so on a fresh host Caddy is already running when usermod adds
+// the group, and that Caddy still cannot read shared_static: every
+// /_next/static file 403s until something restarts it (found by the
+// simulator, test/sim). So when this step changed the membership and Caddy is
+// running, it restarts Caddy. A restart, not a reload: a reload keeps the same
+// process and with it the old groups. Done skips the whole step once caddy is
+// a member, so a re-run never restarts it.
 func caddyGroupStep() Step {
 	return Step{
 		Name: "Add caddy to the " + ServiceGroup + " group",
@@ -243,15 +257,25 @@ func caddyGroupStep() Step {
 				return fmt.Errorf("%w — cannot grant it %s group access", errNoCaddyUser, ServiceGroup)
 			}
 
-			return runCmd(host, "add caddy to the "+ServiceGroup+" group",
+			err := runCmd(host, "add caddy to the "+ServiceGroup+" group",
 				"usermod", "-aG", ServiceGroup, caddyAccount)
+			if err != nil {
+				return err
+			}
+
+			if !unitActive(host, caddyAccount) {
+				return nil
+			}
+
+			return runCmd(host, "restart Caddy so it picks up the "+ServiceGroup+" group",
+				"systemctl", "restart", caddyAccount)
 		},
 		Optional: false,
 	}
 }
 
 // corazaScript swaps the installed caddy for Caddy's prebuilt download with
-// the Coraza plugin compiled in.
+// the Coraza plugin and the supported DNS provider plugins compiled in.
 //
 // Caddy's download API serves a prebuilt binary with the plugin compiled in.
 // The playbook used xcaddy, which drags a full Go toolchain onto the host to
@@ -261,7 +285,8 @@ const corazaScript = `set -e
 ` + archScript + fetchScript + `
 CADDY_BIN="$(command -v caddy)"
 [ -n "$CADDY_BIN" ] || { echo "caddy not found on PATH" >&2; exit 1; }
-$FETCH_OUT /tmp/caddy.coraza "https://caddyserver.com/api/download?os=linux&arch=${ARCH}&p=` + corazaPlugin + `"
+PLUGINS="p=` + corazaPlugin + `&p=` + cloudflareDNSPlugin + `"
+$FETCH_OUT /tmp/caddy.coraza "https://caddyserver.com/api/download?os=linux&arch=${ARCH}&${PLUGINS}"
 # A failed build request comes back as text, not a binary — catch it here
 # rather than letting systemd report a cryptic exec format error.
 head -c 4 /tmp/caddy.coraza | od -An -tx1 | grep -q '7f 45 4c 46' || {
@@ -288,12 +313,30 @@ func hasCorazaModule(host Host) bool {
 	return strings.Contains(lower, "coraza") || strings.Contains(lower, "http.handlers.waf")
 }
 
+// hasDNSModules reports whether Caddy has every supported DNS provider's
+// module. A Caddy built by an older prepare has Coraza only, so prepare
+// downloads it again once.
+func hasDNSModules(host Host) bool {
+	out, err := host.RunShell("caddy list-modules 2>/dev/null")
+	if err != nil {
+		return false
+	}
+
+	for _, id := range caddy.DNSModuleIDs() {
+		if !strings.Contains(out, id) {
+			return false
+		}
+	}
+
+	return true
+}
+
 func corazaStep() Step {
 	return Step{
-		Name: "Ensure Caddy has the Coraza WAF module",
-		Done: hasCorazaModule,
+		Name: "Ensure Caddy has the Coraza WAF and DNS provider modules",
+		Done: func(host Host) bool { return hasCorazaModule(host) && hasDNSModules(host) },
 		Apply: func(host Host) error {
-			err := runScript(host, "install Caddy with the Coraza WAF module", corazaScript)
+			err := runScript(host, "install Caddy with the Coraza WAF and DNS provider modules", corazaScript)
 			if err != nil {
 				return err
 			}
@@ -327,24 +370,39 @@ func caddyfileSeeded(host Host) bool {
 
 	return strings.Contains(body, "order coraza_waf") &&
 		strings.Contains(body, caddy.GlobalOptionsMarker) &&
-		strings.Contains(body, "import "+CaddyFragmentDir)
+		strings.Contains(body, caddyBanImport()) &&
+		strings.Contains(body, "import "+CaddyFragmentDir) &&
+		host.Exists(caddy.BanFilePath)
 }
 
 // desiredCaddyfile returns what the main Caddyfile should become. An existing
-// NextDeploy Caddyfile has its global block upgraded in place so per-host
-// additions survive; anything else is replaced with the seed.
+// NextDeploy Caddyfile has its global block upgraded in place, keeping its
+// Cloudflare trust and per-host additions, and gains the ban import; anything
+// else is replaced with the seed.
 func desiredCaddyfile(host Host) string {
 	data, err := host.ReadFile(CaddyfilePath)
 	if err != nil {
 		return mainCaddyfile()
 	}
 
-	upgraded, ok := caddy.UpgradeGlobalOptions(string(data))
-	if ok && strings.Contains(upgraded, "import "+CaddyFragmentDir) {
-		return upgraded
+	upgraded, _ := caddy.UpgradeGlobalOptions(string(data))
+	if strings.Contains(upgraded, "order coraza_waf") &&
+		strings.Contains(upgraded, caddy.GlobalOptionsMarker) &&
+		strings.Contains(upgraded, caddyFragmentImport()) {
+		return caddy.EnsureBanImport(upgraded, caddyBanImport(), caddyFragmentImport())
 	}
 
 	return mainCaddyfile()
+}
+
+// ensureBanFile writes an empty ban file when there is none, so the main
+// Caddyfile's import of it is valid. Existing bans are left alone.
+func ensureBanFile(host Host) error {
+	if host.Exists(caddy.BanFilePath) {
+		return nil
+	}
+
+	return writeFile(host, caddy.BanFilePath, caddy.BanSnippet(nil), configFilePerm)
 }
 
 func caddyfileStep() Step {
@@ -356,6 +414,11 @@ func caddyfileStep() Step {
 			// to at deploy time; seeding it tighter just means the first
 			// deploy widens it again.
 			err := mkdirAll(host, CaddyFragmentDir, publicDirPerm)
+			if err != nil {
+				return err
+			}
+
+			err = ensureBanFile(host)
 			if err != nil {
 				return err
 			}

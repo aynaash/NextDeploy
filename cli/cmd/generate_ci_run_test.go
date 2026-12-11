@@ -238,3 +238,36 @@ func TestCIFileExists(t *testing.T) {
 		t.Error("a missing path must report false")
 	}
 }
+
+// TestGenerateCIShipsEveryServerOfAFleet: with several servers the VPS step
+// runs `ship --all` (ship refuses to guess one); with one it stays plain.
+func TestGenerateCIShipsEveryServerOfAFleet(t *testing.T) {
+	rootTestProject(t, fleetTestYAML)
+
+	code, logs := ciTestRun(t)
+	if code != -1 {
+		t.Fatalf("exit %d\n%s", code, logs)
+	}
+
+	workflow, err := os.ReadFile(filepath.FromSlash(cicd.WorkflowPath))
+	if err != nil || !strings.Contains(string(workflow), "nextdeploy ship --verify --all\n") {
+		t.Errorf("workflow has no ship --all (%v):\n%s", err, workflow)
+	}
+
+	if !strings.Contains(logs, "nextdeploy.yml lists 3 servers") {
+		t.Errorf("logs = %s", logs)
+	}
+
+	rootTestProject(t, "target_type: vps\napp:\n  name: shop\nservers:\n  - name: web-01\n    host: 203.0.113.11\n")
+
+	code, logs = ciTestRun(t, "--provider", "gitlab")
+	if code != -1 {
+		t.Fatalf("exit %d\n%s", code, logs)
+	}
+
+	workflow, err = os.ReadFile(filepath.FromSlash(cicd.GitLabWorkflowPath))
+	if err != nil || !strings.Contains(string(workflow), "nextdeploy ship --verify\n") ||
+		strings.Contains(string(workflow), "--all") || strings.Contains(logs, "lists 1 servers") {
+		t.Errorf("one server must ship plainly (%v):\n%s\n%s", err, workflow, logs)
+	}
+}

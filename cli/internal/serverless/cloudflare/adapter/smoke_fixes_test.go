@@ -64,7 +64,7 @@ try { _os.default.someFutureApi(); } catch (e) { named = e.message; }
 console.log(JSON.stringify({ workers, cpus, named, home: require("node:os").homedir() }));
 `
 
-	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), nil, true))
+	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), true))
 	if !ok {
 		t.Fatalf("bundle failed in node:\n%s", out)
 	}
@@ -89,7 +89,7 @@ const vm = require("vm");
 try { console.log(1 + vm.someValue()); } catch (e) { console.log(e.message); }
 `
 
-	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), nil, true))
+	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), true))
 	if !ok {
 		t.Fatalf("bundle failed in node:\n%s", out)
 	}

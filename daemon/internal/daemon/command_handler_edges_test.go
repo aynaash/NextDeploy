@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -100,6 +101,55 @@ func TestRestoreSidecarRoutingFallsBackToNode(t *testing.T) {
 	}
 }
 
+// A persisted sidecar port that another process took while the daemon was
+// down must not keep the sidecar off: restore moves it to a fresh port,
+// persists that, and points the Caddy fragment at it.
+func TestRestoreSidecarsMovesOffTakenPersistedPort(t *testing.T) {
+	installFlowCaddyTools(t, "", 0)
+
+	sbx, releaseDir := restoreSandbox(t)
+
+	var logs synchronizedBuffer
+	sbx.ch.sidecarManager.SetLogger(log.New(&logs, "", 0))
+
+	taken := occupyLoopbackPort(t)
+	portPath := filepath.Join(releaseDir, nextdeployDir, sidecarPortFile)
+	mustWrite(t, portPath, strconv.Itoa(taken))
+
+	err := sbx.ch.RestoreSidecars()
+	if err != nil {
+		t.Fatalf("RestoreSidecars() = %v", err)
+	}
+
+	if !sbx.sidecarRunning(releaseDir) {
+		t.Fatal("sidecar not running after restore")
+	}
+
+	moved, err := readSidecarPort(portPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if moved == taken {
+		t.Fatalf("persisted port is still the taken port %d", taken)
+	}
+
+	want := "[gosidecar] persisted port " + strconv.Itoa(taken) + " for " + testApp +
+		" is taken; moved to " + strconv.Itoa(moved)
+	if !strings.Contains(logs.String(), want) {
+		t.Errorf("log %q does not contain %q", logs.String(), want)
+	}
+
+	fragment := readString(t, filepath.Join(sbx.ch.caddyManager.configDir, testApp+".caddy"))
+	if !strings.Contains(fragment, "reverse_proxy 127.0.0.1:"+strconv.Itoa(moved)+" ") {
+		t.Errorf("fragment does not route through the moved sidecar port %d:\n%s", moved, fragment)
+	}
+
+	if strings.Contains(fragment, "127.0.0.1:"+strconv.Itoa(taken)+" ") {
+		t.Errorf("fragment still routes to the taken port %d:\n%s", taken, fragment)
+	}
+}
+
 func TestRestoreSidecarRoutingWithoutSidecar(t *testing.T) {
 	installFlowCaddyTools(t, "", 0)
 
@@ -142,6 +192,11 @@ func TestNewCommandHandler(t *testing.T) {
 
 	if *handler.dirs() != *defaultDaemonPaths() {
 		t.Errorf("dirs = %+v, want the server defaults", *handler.dirs())
+	}
+
+	// The test machine's firewall is not locked to Cloudflare by prepare.
+	if handler.lockdownWarnings == nil || handler.lockdownWarnings() != nil {
+		t.Error("status must check the host for a Cloudflare lockdown")
 	}
 
 	if handler.auditLogger.path != filepath.Join(cfg.LogDir, "audit.log") {
@@ -461,7 +516,7 @@ func TestHealthProbeRejectsConnectionThatCloses(t *testing.T) {
 func TestPruneReleasesWithoutReleasesDir(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 
-	err := handler.pruneReleases(commandHandlerTestApp, retainedReleaseCount)
+	err := handler.pruneReleases(commandHandlerTestApp, retainedReleaseCount, "")
 	if err != nil {
 		t.Fatalf("pruneReleases() = %v, want nil for an app with no releases", err)
 	}
@@ -470,7 +525,7 @@ func TestPruneReleasesWithoutReleasesDir(t *testing.T) {
 func TestPruneSharedStaticRejectsBadName(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 
-	err := handler.pruneSharedStatic("../etc", retainedReleaseCount)
+	err := handler.pruneSharedStatic("../etc", retainedReleaseCount, "")
 	if err == nil {
 		t.Fatal("pruneSharedStatic accepted an unsafe app name")
 	}
@@ -531,7 +586,7 @@ func TestPruneSharedStaticAtFailures(t *testing.T) {
 			appDir := t.TempDir()
 			test.setup(t, appDir)
 
-			err := pruneSharedStaticAt(appDir, retainedReleaseCount)
+			err := pruneSharedStaticAt(appDir, retainedReleaseCount, "")
 			if test.wantErr == "" && err != nil {
 				t.Fatalf("pruneSharedStaticAt() = %v", err)
 			}
@@ -573,7 +628,7 @@ func TestPruneSharedStaticAtKeepsNewestReleaseAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = pruneSharedStaticAt(appDir, 0)
+	err = pruneSharedStaticAt(appDir, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

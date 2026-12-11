@@ -345,7 +345,8 @@ func resolveSidecarDistDir(releaseDir, distDir string) (string, error) {
 
 	_, legacyErr := os.Stat(legacyDist)
 	if legacyErr != nil {
-		return "", fmt.Errorf("next.js dist directory %s is unavailable: %w", resolvedDist, err)
+		return "", fmt.Errorf("next.js dist directory %s is unavailable: %w (legacy %s: %w)",
+			resolvedDist, err, legacyDist, legacyErr)
 	}
 
 	return legacyDist, nil

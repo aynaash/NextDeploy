@@ -41,6 +41,13 @@ func runBuild(cmd *cobra.Command, force bool) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	// Server Action IDs come from this key: build with the one the servers
+	// hold, or say loudly that the IDs won't match the deployed release.
+	_, err = loadBuildActionsKey(cmd.Context(), cfg, log, defaultRemoteCommandDeps().openSSH)
+	if err != nil {
+		return err
+	}
+
 	result, err := buildflow.Run(cmd.Context(), buildflow.Opts{
 		ProjectDir: ".",
 		Cfg:        cfg,

@@ -11,6 +11,12 @@ func HSTSFromConfig(cfg *config.HSTSConfig) HSTS {
 	return HSTS{IncludeSubdomains: cfg.IncludeSubdomains, Preload: cfg.Preload}
 }
 
+// WAFModeFromConfig maps app.waf from nextdeploy.yml (nil means not set, which
+// is detect).
+func WAFModeFromConfig(cfg *config.WAFConfig) WAFMode {
+	return WAFMode(cfg.ResolvedMode())
+}
+
 // ClientIPSourceFromConfig maps app.behind_cloudflare from nextdeploy.yml.
 func ClientIPSourceFromConfig(safe *config.SafeConfig) ClientIPSource {
 	if safe != nil && safe.BehindCloudflare {
@@ -18,4 +24,41 @@ func ClientIPSourceFromConfig(safe *config.SafeConfig) ClientIPSource {
 	}
 
 	return ClientIPDirect
+}
+
+// WAFMode is app.waf.mode: what the Coraza WAF does with a request that trips
+// the OWASP Core Rule Set.
+type WAFMode string
+
+// WAF modes, the values app.waf.mode accepts.
+const (
+	// WAFDetect logs a matching request to the audit log and lets it through
+	// (SecRuleEngine DetectionOnly). The default.
+	WAFDetect WAFMode = config.WAFModeDetect
+	// WAFBlock refuses a matching request with 403 (SecRuleEngine On).
+	WAFBlock WAFMode = config.WAFModeBlock
+	// WAFOff renders no coraza_waf block at all.
+	WAFOff WAFMode = config.WAFModeOff
+)
+
+// ruleEngine is Coraza's SecRuleEngine value for the mode. Anything but
+// block, the zero value included, is DetectionOnly.
+func (m WAFMode) ruleEngine() string {
+	if m == WAFBlock {
+		return "On"
+	}
+
+	return "DetectionOnly"
+}
+
+// ClientIPFromConfig maps app.behind_cloudflare and ingress.trusted_proxies
+// (ingress.type: external) from the release's config. The CLI refuses a
+// config that sets both; Cloudflare wins here, as it is the narrower trust.
+func ClientIPFromConfig(safe *config.SafeConfig) ClientIP {
+	source := ClientIPSourceFromConfig(safe)
+	if source == ClientIPDirect && safe != nil && len(safe.TrustedProxies) > 0 {
+		return ClientIP{Source: ClientIPProxies, Proxies: safe.TrustedProxies, ProxyProtocol: safe.ProxyProtocol}
+	}
+
+	return ClientIP{Source: source, Proxies: nil, ProxyProtocol: false}
 }

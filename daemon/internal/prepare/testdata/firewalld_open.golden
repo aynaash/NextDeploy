@@ -1,0 +1,39 @@
+set -e
+if firewall-cmd --state >/dev/null 2>&1; then
+  FW="firewall-cmd --permanent"
+else
+  FW="firewall-offline-cmd"
+fi
+$FW --add-port=22/tcp
+$FW --add-service=http
+$FW --add-service=https
+$FW --add-port=443/udp
+if $FW --get-ipsets | grep -qw nextdeploy-cf4; then
+  if $FW --query-rich-rule='rule family="ipv4" source ipset="nextdeploy-cf4" service name="http" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv4" source ipset="nextdeploy-cf4" service name="http" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv4" source ipset="nextdeploy-cf4" service name="https" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv4" source ipset="nextdeploy-cf4" service name="https" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv4" source ipset="nextdeploy-cf4" port port="443" protocol="udp" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv4" source ipset="nextdeploy-cf4" port port="443" protocol="udp" accept'; fi
+  $FW --delete-ipset=nextdeploy-cf4
+fi
+if $FW --get-ipsets | grep -qw nextdeploy-cf6; then
+  if $FW --query-rich-rule='rule family="ipv6" source ipset="nextdeploy-cf6" service name="http" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv6" source ipset="nextdeploy-cf6" service name="http" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv6" source ipset="nextdeploy-cf6" service name="https" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv6" source ipset="nextdeploy-cf6" service name="https" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv6" source ipset="nextdeploy-cf6" port port="443" protocol="udp" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv6" source ipset="nextdeploy-cf6" port port="443" protocol="udp" accept'; fi
+  $FW --delete-ipset=nextdeploy-cf6
+fi
+if $FW --get-ipsets | grep -qw nextdeploy-lb4; then
+  if $FW --query-rich-rule='rule family="ipv4" source ipset="nextdeploy-lb4" service name="http" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv4" source ipset="nextdeploy-lb4" service name="http" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv4" source ipset="nextdeploy-lb4" service name="https" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv4" source ipset="nextdeploy-lb4" service name="https" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv4" source ipset="nextdeploy-lb4" port port="443" protocol="udp" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv4" source ipset="nextdeploy-lb4" port port="443" protocol="udp" accept'; fi
+  $FW --delete-ipset=nextdeploy-lb4
+fi
+if $FW --get-ipsets | grep -qw nextdeploy-lb6; then
+  if $FW --query-rich-rule='rule family="ipv6" source ipset="nextdeploy-lb6" service name="http" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv6" source ipset="nextdeploy-lb6" service name="http" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv6" source ipset="nextdeploy-lb6" service name="https" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv6" source ipset="nextdeploy-lb6" service name="https" accept'; fi
+  if $FW --query-rich-rule='rule family="ipv6" source ipset="nextdeploy-lb6" port port="443" protocol="udp" accept' >/dev/null; then $FW --remove-rich-rule='rule family="ipv6" source ipset="nextdeploy-lb6" port port="443" protocol="udp" accept'; fi
+  $FW --delete-ipset=nextdeploy-lb6
+fi
+if firewall-cmd --state >/dev/null 2>&1; then
+  firewall-cmd --reload
+else
+  systemctl enable --now firewalld
+fi

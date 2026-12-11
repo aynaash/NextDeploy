@@ -369,16 +369,28 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 
 	var out bytes.Buffer
 
-	opts := agentOptions{SkipRuntimes: true, SkipHardening: true, SkipFirewall: true}
+	opts := agentOptions{SkipRuntimes: true, SkipHardening: true, SkipFirewall: true, BehindCloudflare: true, TrustedProxies: nil, Domain: ""}
+
+	var dialed []string
 
 	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
-		func() (sshDeploySession, error) { return session, nil })
+		func(target string) (sshDeploySession, error) {
+			dialed = append(dialed, target)
+
+			return session, nil
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// Only the server being prepared is dialed, not every configured one.
+	if strings.Join(dialed, ",") != "prod" {
+		t.Errorf("dialed %q, want only prod", dialed)
+	}
+
 	if len(session.commands) != 1 ||
-		!strings.Contains(session.commands[0], "nextdeployd prepare --skip-runtimes --skip-hardening --skip-firewall\n") {
+		!strings.Contains(session.commands[0],
+			"nextdeployd prepare --skip-runtimes --skip-hardening --skip-firewall --behind-cloudflare=true\n") {
 		t.Errorf("bootstrap script = %q", session.commands)
 	}
 
@@ -391,14 +403,60 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 	}
 }
 
+// TestRunPrepareAgentSendsBehindCloudflareFalse: false is sent explicitly,
+// because nextdeployd reads a missing flag as "keep the host's mode" and
+// only =false switches a locked host back to open.
+func TestRunPrepareAgentSendsBehindCloudflareFalse(t *testing.T) {
+	session := newFakeSSHSession()
+
+	var out bytes.Buffer
+
+	opts := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false, TrustedProxies: nil, Domain: ""}
+
+	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
+		func(string) (sshDeploySession, error) { return session, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(session.commands) != 1 ||
+		!strings.Contains(session.commands[0], "nextdeployd prepare --behind-cloudflare=false\n") {
+		t.Errorf("bootstrap script = %q", session.commands)
+	}
+}
+
+// TestRunPrepareAgentSendsTrustedProxies: ingress.type external locks the
+// host to the load balancer; every other prepare sends exactly what it did.
+func TestRunPrepareAgentSendsTrustedProxies(t *testing.T) {
+	session := newFakeSSHSession()
+
+	var out bytes.Buffer
+
+	opts := agentOptions{
+		SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false,
+		TrustedProxies: []string{"10.0.0.0/16", "2001:db8::/48"}, Domain: "",
+	}
+
+	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
+		func(string) (sshDeploySession, error) { return session, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "nextdeployd prepare --behind-cloudflare=false --trusted-proxies=10.0.0.0/16,2001:db8::/48\n"
+	if len(session.commands) != 1 || !strings.Contains(session.commands[0], want) {
+		t.Errorf("bootstrap script = %q, want %q", session.commands, want)
+	}
+}
+
 func TestRunPrepareAgentFailures(t *testing.T) {
 	var out bytes.Buffer
 
 	server := prepareTestServer()
-	noFlags := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false}
+	noFlags := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false, TrustedProxies: nil, Domain: ""}
 
 	err := runPrepareAgent(context.Background(), "prod", server, &out, noFlags,
-		func() (sshDeploySession, error) { return nil, errRemoteTestSSH })
+		func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH })
 	if !errors.Is(err, errRemoteTestSSH) || !strings.Contains(err.Error(), "connect to prod") {
 		t.Errorf("connect err = %v", err)
 	}
@@ -407,7 +465,7 @@ func TestRunPrepareAgentFailures(t *testing.T) {
 	session.execErr = errRemoteTestExec
 
 	err = runPrepareAgent(context.Background(), "prod", server, &out, noFlags,
-		func() (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil })
 	if !errors.Is(err, errRemoteTestExec) || !strings.Contains(err.Error(), "prepare on prod") {
 		t.Errorf("exec err = %v", err)
 	}
@@ -457,6 +515,33 @@ func TestRunPrepareAgentPath(t *testing.T) {
 
 	if !strings.Contains(logs, "Preparation failed") {
 		t.Errorf("logs = %q", logs)
+	}
+}
+
+// TestRunPrepareRemindsToProxyBehindCloudflare: a prepare that locks the
+// server to Cloudflare names the hostnames to orange-cloud; an open one
+// does not.
+func TestRunPrepareRemindsToProxyBehindCloudflare(t *testing.T) {
+	for yaml, want := range map[string]bool{
+		remoteTestVPSYAML: false,
+		strings.Replace(remoteTestVPSYAML, "  port: 3000\n",
+			"  port: 3000\n  domain: shop.example.com\n  behind_cloudflare: true\n", 1): true,
+	} {
+		chdirWithNextDeployYAML(t, yaml)
+
+		session := newFakeSSHSession()
+
+		out, _, err := runPrepareForTest(t, prepareTestOptions(false), sshDeps(t, session))
+		wantExitCode(t, err, 0)
+
+		got := strings.Contains(out, "(shop.example.com, www.shop.example.com)")
+		if got != want || strings.Contains(out, "orange cloud") != want {
+			t.Errorf("behind_cloudflare=%v: out = %q", want, out)
+		}
+
+		if want && !strings.Contains(session.commands[0], "--behind-cloudflare=true") {
+			t.Errorf("bootstrap = %q", session.commands[0])
+		}
 	}
 }
 
@@ -568,8 +653,8 @@ func TestResolveTargetServersErrors(t *testing.T) {
 		server  string
 		wantErr error
 	}{
-		{name: "no servers", yaml: "version: \"1\"\napp:\n  name: demo\n", server: "", wantErr: errPrepareNoServers},
-		{name: "unknown server", yaml: remoteTestVPSYAML, server: "staging", wantErr: errPrepareServerNotFound},
+		{name: "no servers", yaml: "version: \"1\"\napp:\n  name: demo\n", server: "", wantErr: config.ErrNoServers},
+		{name: "unknown server", yaml: remoteTestVPSYAML, server: "staging", wantErr: config.ErrServerNotFound},
 	}
 
 	for _, testCase := range tests {
@@ -600,15 +685,41 @@ func TestResolveTargetServersErrors(t *testing.T) {
 	}
 }
 
-func TestPrepareSelectServersMatchesHost(t *testing.T) {
-	servers := []config.ServerConfig{*prepareTestServer()}
+const prepareTestTwoServersYAML = `version: "1"
+app:
+  name: demo
+servers:
+  - name: prod
+    host: 203.0.113.7
+    username: deploy
+  - name: staging
+    host: 203.0.113.8
+    username: deploy
+`
+
+func TestResolveTargetServersMatchesHost(t *testing.T) {
+	chdirWithNextDeployYAML(t, prepareTestTwoServersYAML)
 
 	opts := newPrepareOptions()
-	opts.serverName = " 203.0.113.7 "
+	opts.serverName = " 203.0.113.8 "
 
-	got, err := prepareSelectServers(servers, opts)
-	if err != nil || len(got) != 1 {
+	got, err := resolveTargetServers(opts)
+	if err != nil || len(got) != 1 || got[0].Name != "staging" {
 		t.Errorf("select by host = %v, %v", got, err)
+	}
+}
+
+// Several servers and no flag used to prepare servers[0] quietly.
+func TestResolveTargetServersRefusesToGuess(t *testing.T) {
+	chdirWithNextDeployYAML(t, prepareTestTwoServersYAML)
+
+	_, err := resolveTargetServers(newPrepareOptions())
+	if !errors.Is(err, config.ErrServerChoiceRequired) {
+		t.Fatalf("err = %v, want ErrServerChoiceRequired", err)
+	}
+
+	if !strings.Contains(err.Error(), "--server prod") || !strings.Contains(err.Error(), "--all") {
+		t.Errorf("refusal %q should offer --server and --all", err)
 	}
 }
 

@@ -34,14 +34,23 @@ No live traffic moves until both checks pass.
 Checks that the Node.js HTTP server has bound its port and accepts connections. This catches startup crashes, missing env vars, and syntax errors right away.
 
 ### Stage 2: HTTP check
-Sends `GET` requests to `deployment.healthcheck.path` (default `/api/health`):
+Sends `GET` requests to the new release's `/`, or to `deployment.health_path` when you set one:
 
 ```http
-GET /api/health HTTP/1.1
+GET / HTTP/1.1
 Host: 127.0.0.1:3002
 ```
 
-The deploy continues only if the endpoint returns `200 OK` within `timeout` (default `5s`), over `retries` attempts.
+Any answer below 500 passes. Each request times out after 3 seconds, and the daemon keeps retrying with backoff for up to 5 minutes. A release that binds its port but answers 500 never passes, so the old release stays live.
+
+To check another path, for example one that is cheap or doesn't need a login, set it in `nextdeploy.yml`:
+
+```yaml
+deployment:
+  health_path: /api/health
+```
+
+It must start with `/` (no spaces, `#` or host). The path is stored with each release, so a rollback checks the path that release was built with.
 
 ---
 

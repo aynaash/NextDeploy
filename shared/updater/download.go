@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,17 +47,16 @@ func detectArchiveName(version, binaryBase, goos, goarch string) string {
 	return fmt.Sprintf("%s_%s_%s_%s%s", binaryBase, cleanVersion, goos, goarch, ext)
 }
 
-// fetchChecksums downloads checksums.txt for tag. Checksums are optional: on
-// failure it says why and returns nil, which skips the integrity check.
-func (u *updater) fetchChecksums(ctx context.Context, tag string) map[string]string {
+// fetchChecksums downloads checksums.txt for tag. Every release publishes
+// it (GoReleaser's checksum step), so a failure is an error: installing
+// without it would install an archive nobody checked.
+func (u *updater) fetchChecksums(ctx context.Context, tag string) (map[string]string, error) {
 	checksums, err := downloadChecksums(ctx, u.downloadBase+"/"+tag+"/checksums.txt")
 	if err != nil {
-		u.printf("  Could not download checksums: %v\n", err)
-
-		return nil
+		return nil, fmt.Errorf("%w for %s: %w", errChecksumsUnavailable, tag, err)
 	}
 
-	return checksums
+	return checksums, nil
 }
 
 // downloadChecksums downloads and parses a checksums file.
@@ -106,22 +106,42 @@ func parseChecksums(body string) map[string]string {
 	return checksums
 }
 
-// verifyBinaryIntegrity checks the binary against its checksum.
-func (u *updater) verifyBinaryIntegrity(binPath, binaryName string, checksums map[string]string) error {
-	if checksums == nil {
-		u.printf("  No checksums available, skipping integrity check\n")
-
-		return nil
+// downloadVerified downloads a release asset and checks it against the
+// release's checksums.txt. Self-update and `upgrade-daemon` both use it. It
+// fails closed: when checksums.txt cannot be fetched, has no entry for the
+// asset, or the sum does not match, it returns a verification error and the
+// caller installs nothing. The daemon's auto-update logs it and tries again
+// at its next check.
+func (u *updater) downloadVerified(ctx context.Context, tag, assetName, destPath string, opts *UpdateOptions) error {
+	checksums, err := u.fetchChecksums(ctx, tag)
+	if err != nil {
+		return newUpdateError(stageVerification, unverifiedReleaseMessage, true, err)
 	}
 
+	err = u.downloadBinary(ctx, tag, assetName, destPath, opts)
+	if err != nil {
+		return err
+	}
+
+	err = verifyBinaryIntegrity(destPath, assetName, checksums)
+	if err != nil {
+		return newUpdateError(stageVerification, unverifiedReleaseMessage, true, err)
+	}
+
+	u.printf(" Archive integrity verified\n")
+
+	return nil
+}
+
+// verifyBinaryIntegrity checks the file at binPath against binaryName's
+// entry in checksums (or binaryName.exe's, for Windows). A missing entry is
+// an error, like a mismatch: there is nothing to check the file against.
+func verifyBinaryIntegrity(binPath, binaryName string, checksums map[string]string) error {
 	expectedChecksum, ok := checksums[binaryName]
 	if !ok {
-		// Try with .exe suffix for Windows.
 		expectedChecksum, ok = checksums[binaryName+".exe"]
 		if !ok {
-			u.printf("  No checksum found for binary, skipping integrity check\n")
-
-			return nil
+			return fmt.Errorf("%w %s", errNoChecksumEntry, binaryName)
 		}
 	}
 
@@ -173,6 +193,10 @@ func (u *updater) downloadBinary(ctx context.Context, version, binaryName, destP
 			return nil
 		}
 
+		if errors.Is(err, errBadDownloadURL) {
+			return newUpdateError(stageDownload, "cannot download "+binaryName, false, err)
+		}
+
 		lastErr = err
 		u.printf("⚠️  Download failed (attempt %d/%d): %v\n", attempt, maxRetries, err)
 
@@ -218,7 +242,7 @@ func (u *updater) attemptDownload(ctx context.Context, url, destPath string, opt
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return fmt.Errorf("build download request: %w", err)
+		return fmt.Errorf("build download request: %w: %w", errBadDownloadURL, err)
 	}
 
 	req.Header.Set("Accept", "application/octet-stream")

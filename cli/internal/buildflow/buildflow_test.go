@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aynaash/nextdeploy/v2/cli/internal/cachehandler"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
@@ -37,12 +38,23 @@ type fakeBuild struct {
 	judged       []string
 	judgeErr     error
 	judgeWarn    []string
+	// generateCalls counts metadata steps: each runs the build script.
+	generateCalls int
+	// onGenerate stands in for what that build leaves in .next.
+	onGenerate func()
 }
 
 func (f *fakeBuild) deps() *deps {
 	return &deps{
 		validateBuildState: func(*config.NextDeployConfig) error { return f.stateErr },
-		generateMetadata:   func() (nextcore.NextCorePayload, error) { return f.generated, f.generateErr },
+		generateMetadata: func() (nextcore.NextCorePayload, error) {
+			f.generateCalls++
+			if f.onGenerate != nil && f.generateErr == nil {
+				f.onGenerate()
+			}
+
+			return f.generated, f.generateErr
+		},
 		refreshMetadata: func() (nextcore.NextCorePayload, error) {
 			f.refreshCalls++
 
@@ -74,6 +86,9 @@ func newFake() *fakeBuild {
 		judged:       nil,
 		judgeErr:     nil,
 		judgeWarn:    nil,
+
+		generateCalls: 0,
+		onGenerate:    nil,
 	}
 }
 
@@ -117,12 +132,14 @@ func serverlessConfig(provider, engine string) *config.NextDeployConfig {
 }
 
 // inTempProject moves the test into an empty project directory and clears
-// the Cloudflare engine override so config decides.
+// the Cloudflare engine override so config decides, and the Server Actions
+// key, so a key in the developer's environment never forces a rebuild.
 func inTempProject(t *testing.T) {
 	t.Helper()
 
 	t.Chdir(t.TempDir())
 	t.Setenv("NEXTDEPLOY_CF_ENGINE", "")
+	t.Setenv("NEXT_SERVER_ACTIONS_ENCRYPTION_KEY", "")
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -477,7 +494,8 @@ func TestEnsureNextBuild(t *testing.T) {
 			log, _ := testLogger()
 			dep := fake.deps()
 
-			rebuilt, err := dep.ensureNextBuild(context.Background(), testCase.target, testCase.cfg, log)
+			rebuilt, err := dep.ensureNextBuild(context.Background(), testCase.target, nextcore.OutputModeStandalone,
+				testCase.cfg, log)
 			if err != nil {
 				t.Fatalf("ensureNextBuild: %v", err)
 			}
@@ -671,7 +689,7 @@ func TestStageRelease(t *testing.T) {
 		log, _ := testLogger()
 		payload := payloadFor(nextcore.OutputModeDefault)
 
-		dir, err := stageRelease(&payload, log)
+		dir, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err != nil || dir != projectRoot {
 			t.Fatalf("stageRelease = %q, %v", dir, err)
 		}
@@ -689,7 +707,7 @@ func TestStageRelease(t *testing.T) {
 		log, buf := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		dir, err := stageRelease(&payload, log)
+		dir, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err != nil || dir != filepath.Join(".next", "standalone") {
 			t.Fatalf("stageRelease = %q, %v", dir, err)
 		}
@@ -706,7 +724,7 @@ func TestStageRelease(t *testing.T) {
 		log, _ := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		_, err := stageRelease(&payload, log)
+		_, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err == nil || !strings.Contains(err.Error(), "copy metadata.json") {
 			t.Fatalf("err = %v, want a metadata copy error", err)
 		}
@@ -721,7 +739,7 @@ func TestStageRelease(t *testing.T) {
 		log, _ := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		_, err := stageRelease(&payload, log)
+		_, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err == nil || !strings.Contains(err.Error(), "copy .next/static/") {
 			t.Fatalf("err = %v, want a static copy error", err)
 		}
@@ -739,7 +757,7 @@ func TestStageRelease(t *testing.T) {
 		log, buf := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		dir, err := stageRelease(&payload, log)
+		dir, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err != nil || dir != filepath.Join(".next", "standalone") {
 			t.Fatalf("stageRelease = %q, %v", dir, err)
 		}
@@ -768,7 +786,7 @@ func TestStageRelease(t *testing.T) {
 		log, _ := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		_, err := stageRelease(&payload, log)
+		_, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err == nil || !strings.Contains(err.Error(), "locate app in standalone output") {
 			t.Fatalf("err = %v, want a layout error", err)
 		}
@@ -785,7 +803,7 @@ func TestStageRelease(t *testing.T) {
 		log, _ := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		_, err := stageRelease(&payload, log)
+		_, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err == nil || !strings.Contains(err.Error(), "server.js") {
 			t.Fatalf("err = %v, want a shim write error", err)
 		}
@@ -799,11 +817,120 @@ func TestStageRelease(t *testing.T) {
 		log, _ := testLogger()
 		payload := payloadFor(nextcore.OutputModeStandalone)
 
-		_, err := stageRelease(&payload, log)
+		_, err := stageRelease(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 		if err == nil || !strings.Contains(err.Error(), "copy public/") {
 			t.Fatalf("err = %v, want a public copy error", err)
 		}
 	})
+}
+
+func TestStageReleaseSharedCache(t *testing.T) {
+	const serverJS = "const path = require('path')\nrequire('next')\nstartServer()\n"
+
+	redis := releaseOpts{sharedCache: true, namespace: "shop"}
+	off := releaseOpts{sharedCache: false, namespace: "shop"}
+
+	t.Run("redis wires the handler into server.js, and turning it off takes it out", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, metadataSource, "{}")
+		writeFile(t, ".next/standalone/server.js", serverJS)
+
+		log, buf := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, redis, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !cachehandler.IsWired(".next/standalone") || !strings.Contains(buf.String(), "Shared cache:") {
+			t.Fatalf("server.js not wired; log: %s", buf.String())
+		}
+
+		_, err = stageRelease(&payload, off, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		raw, err := os.ReadFile(".next/standalone/server.js")
+		if err != nil || string(raw) != serverJS {
+			t.Fatalf("server.js after shared_cache was turned off = %q, %v", raw, err)
+		}
+
+		_, statErr := os.Stat(filepath.Join(".next", "standalone", cachehandler.FileName))
+		if !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("handler file left in the release: %v", statErr)
+		}
+	})
+
+	t.Run("a nested app is wired where its own server.js is", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, metadataSource, "{}")
+		writeFile(t, ".next/required-server-files.json", `{"relativeAppDir":"frontend"}`)
+		writeFile(t, ".next/standalone/frontend/server.js", serverJS)
+
+		log, _ := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, redis, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !cachehandler.IsWired(".next/standalone/frontend") {
+			t.Fatal("nested server.js not wired")
+		}
+	})
+
+	t.Run("a server.js without Next's require line fails the build", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, metadataSource, "{}")
+		writeFile(t, ".next/standalone/server.js", "require('./custom')\n")
+
+		log, _ := testLogger()
+		payload := payloadFor(nextcore.OutputModeStandalone)
+
+		_, err := stageRelease(&payload, redis, log)
+		if !errors.Is(err, cachehandler.ErrNoNextAnchor) || !strings.Contains(err.Error(), "shared_cache: redis") {
+			t.Fatalf("err = %v, want ErrNoNextAnchor naming the setting", err)
+		}
+	})
+
+	t.Run("default output mode warns that it cannot share the cache", func(t *testing.T) {
+		inTempProject(t)
+		writeFile(t, metadataSource, "{}")
+
+		log, buf := testLogger()
+		payload := payloadFor(nextcore.OutputModeDefault)
+
+		_, err := stageRelease(&payload, redis, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(buf.String(), "CACHE_NEEDS_STANDALONE") {
+			t.Fatalf("no warning about the output mode: %s", buf.String())
+		}
+	})
+}
+
+func TestReleaseOptsFor(t *testing.T) {
+	t.Parallel()
+
+	cfg := new(config.NextDeployConfig)
+	cfg.App.Name = "shop"
+
+	if got := releaseOptsFor(cfg); got.sharedCache || got.namespace != "shop" {
+		t.Errorf("no deployment block: %+v", got)
+	}
+
+	cfg.Deployment = &config.DeploymentConfig{
+		BatchSize: 0, OnFailure: "", SharedCache: config.SharedCacheRedis, HealthPath: "",
+	}
+
+	if got := releaseOptsFor(cfg); !got.sharedCache {
+		t.Errorf("shared_cache redis: %+v", got)
+	}
 }
 
 func TestBuildVPSArtifact_TarballError(t *testing.T) {
@@ -814,7 +941,7 @@ func TestBuildVPSArtifact_TarballError(t *testing.T) {
 	log, _ := testLogger()
 	payload := payloadFor(nextcore.OutputModeExport)
 
-	_, _, err := buildVPSArtifact(&payload, log)
+	_, _, err := buildVPSArtifact(&payload, releaseOpts{sharedCache: false, namespace: ""}, log)
 	if err == nil || !strings.Contains(err.Error(), "create tarball") {
 		t.Fatalf("err = %v, want a tarball error", err)
 	}

@@ -6,9 +6,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -327,9 +330,123 @@ func TestNewClientConfigIsHardened(t *testing.T) {
 		t.Errorf("KeyExchanges = %v, want [%s]", cfg.KeyExchanges, sshKeyExchange)
 	}
 
-	if len(cfg.Ciphers) != 1 || cfg.Ciphers[0] != sshCipher {
-		t.Errorf("Ciphers = %v, want [%s]", cfg.Ciphers, sshCipher)
+	wantCiphers := []string{ssh.CipherAES128GCM, ssh.CipherAES256GCM, ssh.CipherChaCha20Poly1305}
+	if !slices.Equal(cfg.Ciphers, wantCiphers) {
+		t.Errorf("Ciphers = %v, want %v", cfg.Ciphers, wantCiphers)
 	}
+}
+
+// The client must reach a server that offers only one of its AEAD ciphers,
+// and must refuse a server that offers none of them.
+func TestClientCipherNegotiation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		serverCiphers []string
+		wantOK        bool
+	}{
+		{name: "aes128-gcm only", serverCiphers: []string{ssh.CipherAES128GCM}, wantOK: true},
+		{name: "aes256-gcm only", serverCiphers: []string{ssh.CipherAES256GCM}, wantOK: true},
+		{name: "chacha20-poly1305 only", serverCiphers: []string{ssh.CipherChaCha20Poly1305}, wantOK: true},
+		{name: "aes256-ctr only", serverCiphers: []string{ssh.CipherAES256CTR}, wantOK: false},
+		{name: "aes128-cbc only", serverCiphers: []string{ssh.InsecureCipherAES128CBC}, wantOK: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := handshakeOverPipe(t, test.serverCiphers)
+			if (err == nil) != test.wantOK {
+				t.Errorf("handshake error = %v, want success %v", err, test.wantOK)
+			}
+		})
+	}
+}
+
+// loopbackConnPair returns both ends of one loopback TCP connection. It is
+// used instead of net.Pipe, whose unbuffered writes deadlock an SSH
+// handshake: both peers send their version line before reading.
+func loopbackConnPair(t *testing.T) (clientConn, serverConn net.Conn) {
+	t.Helper()
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(t.Context(), "tcp", net.JoinHostPort(fakeLoopback, "0"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer closeQuietly("listener", listener)
+
+	var dialer net.Dialer
+
+	clientConn, err = dialer.DialContext(t.Context(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	serverConn, err = listener.Accept()
+	if err != nil {
+		closeQuietly("client conn", clientConn)
+		t.Fatalf("accept: %v", err)
+	}
+
+	return clientConn, serverConn
+}
+
+// handshakeOverPipe runs an SSH handshake between newClientConfig and a
+// server limited to serverCiphers, over a loopback connection.
+func handshakeOverPipe(t *testing.T, serverCiphers []string) error {
+	t.Helper()
+
+	hostKey := newTestKeyPair(t).signer
+
+	serverConfig := &ssh.ServerConfig{NoClientAuth: true}
+	serverConfig.Ciphers = serverCiphers
+	serverConfig.KeyExchanges = []string{sshKeyExchange}
+	serverConfig.AddHostKey(hostKey)
+
+	clientConn, serverConn := loopbackConnPair(t)
+
+	var serverWG sync.WaitGroup
+
+	serverWG.Go(func() {
+		conn, chans, reqs, err := ssh.NewServerConn(serverConn, serverConfig)
+		if err != nil {
+			closeQuietly("server pipe", serverConn)
+
+			return
+		}
+
+		go ssh.DiscardRequests(reqs)
+
+		for newChannel := range chans {
+			rejectErr := newChannel.Reject(ssh.Prohibited, "test server opens no channels")
+			if rejectErr != nil {
+				break
+			}
+		}
+
+		closeQuietly("server conn", conn)
+	})
+
+	cfg := newClientConfig(fakeUser, nil, ssh.FixedHostKey(hostKey.PublicKey()))
+
+	conn, chans, reqs, err := ssh.NewClientConn(clientConn, "pipe", cfg)
+	if err != nil {
+		closeQuietly("client pipe", clientConn)
+	} else {
+		closeQuietly("client", ssh.NewClient(conn, chans, reqs))
+	}
+
+	serverWG.Wait()
+
+	if err != nil {
+		return fmt.Errorf("client handshake: %w", err)
+	}
+
+	return nil
 }
 
 func TestGetAuthMethods(t *testing.T) {
@@ -511,21 +628,71 @@ func TestLockedWriter(t *testing.T) {
 	}
 }
 
-func TestUploadProgressWriter(t *testing.T) {
+func TestUploadProgressReader(t *testing.T) {
 	t.Parallel()
 
-	var buf bytes.Buffer
-
-	progress := &uploadProgressWriter{writer: &buf, written: atomic.Int64{}}
-
-	_, err := progress.Write([]byte("hello"))
-	if err != nil || progress.written.Load() != 5 {
-		t.Errorf("written = %d, err = %v; want 5, nil", progress.written.Load(), err)
+	progress := &uploadProgressReader{
+		source: contextReader{ctxErr: context.Background().Err, reader: strings.NewReader("hello")},
+		read:   atomic.Int64{},
 	}
 
-	_, err = (&uploadProgressWriter{writer: failingWriter{}, written: atomic.Int64{}}).Write([]byte("x"))
-	if !errors.Is(err, errTestWrite) {
-		t.Errorf("error = %v, want errTestWrite", err)
+	got, err := io.ReadAll(progress)
+	if err != nil || string(got) != "hello" || progress.read.Load() != 5 {
+		t.Errorf("read %q (counted %d), err = %v; want \"hello\" (5), nil", got, progress.read.Load(), err)
+	}
+
+	_, err = progress.Read(make([]byte, 1))
+	if err != io.EOF { //nolint:errorlint // sftp's ReadFrom and io.Copy rely on a bare io.EOF.
+		t.Errorf("error at end = %v, want bare io.EOF", err)
+	}
+
+	failing := &uploadProgressReader{
+		source: contextReader{ctxErr: context.Background().Err, reader: failingReader{}},
+		read:   atomic.Int64{},
+	}
+
+	_, err = failing.Read(make([]byte, 1))
+	if !errors.Is(err, errTestRead) {
+		t.Errorf("error = %v, want errTestRead", err)
+	}
+}
+
+func TestFormatUploadProgress(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		want    string
+		sent    int64
+		total   int64
+		elapsed time.Duration
+	}{
+		{
+			name: "halfway", sent: 5_000_000, total: 10_000_000, elapsed: 2 * time.Second,
+			want: "5000000/10000000 bytes (50%), 2.5 MB/s, ETA 2s",
+		},
+		{
+			name: "nothing sent yet", sent: 0, total: 10, elapsed: time.Second,
+			want: "0/10 bytes (0%), 0.0 MB/s, ETA unknown",
+		},
+		{
+			name: "no time elapsed", sent: 1, total: 10, elapsed: 0,
+			want: "1/10 bytes (10%), 0.0 MB/s, ETA unknown",
+		},
+		{
+			name: "done", sent: 10, total: 10, elapsed: time.Second,
+			want: "10/10 bytes (100%), 0.0 MB/s, ETA 0s",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := formatUploadProgress(test.sent, test.total, test.elapsed); got != test.want {
+				t.Errorf("formatUploadProgress = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
@@ -720,13 +887,67 @@ func TestSignalOnCancel(t *testing.T) {
 func TestStartProgressReporter(t *testing.T) {
 	t.Parallel()
 
-	progress := &uploadProgressWriter{writer: io.Discard, written: atomic.Int64{}}
-	progress.written.Store(50)
+	var sent atomic.Int64
 
-	stop := startProgressReporter(testServerName, progress, 100, time.Millisecond)
+	sent.Store(50)
+
+	stop := startProgressReporter(testServerName, &sent, 100, time.Millisecond)
 
 	time.Sleep(5 * time.Millisecond)
 	stop()
+}
+
+func TestCloseOnContextCancellationGrace(t *testing.T) {
+	t.Parallel()
+
+	const grace = 50 * time.Millisecond
+
+	t.Run("stop within the grace keeps the connection", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		var closed atomic.Bool
+
+		stop := closeOnContextCancellation(ctx, time.Hour, func() error {
+			closed.Store(true)
+
+			return nil
+		})
+		stop()
+
+		if closed.Load() {
+			t.Error("connection closed although the upload wound down within the grace")
+		}
+	})
+
+	t.Run("closes once the grace runs out", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		closed := make(chan time.Time, 1)
+
+		stop := closeOnContextCancellation(ctx, grace, func() error {
+			closed <- time.Now()
+
+			return nil
+		})
+		defer stop()
+
+		canceledAt := time.Now()
+
+		cancel()
+
+		select {
+		case at := <-closed:
+			if waited := at.Sub(canceledAt); waited < grace {
+				t.Errorf("closed after %v, want at least the %v grace", waited, grace)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("connection was not closed after the grace")
+		}
+	})
 }
 
 func TestCloseOnContextCancellationLogsCloseError(t *testing.T) {
@@ -735,7 +956,7 @@ func TestCloseOnContextCancellationLogsCloseError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	closed := make(chan struct{})
 
-	stop := closeOnContextCancellation(ctx, func() error {
+	stop := closeOnContextCancellation(ctx, 0, func() error {
 		close(closed)
 
 		return errTestClose
@@ -768,14 +989,19 @@ func TestFinishUpload(t *testing.T) {
 			wantErr: []error{errTestWrite, errTestRemove}, wantRemoved: true,
 		},
 		{
-			name: "copy error after cancel keeps file", canceled: true,
-			copyErr: errTestWrite, closeErr: nil, removeErr: nil,
-			wantErr: []error{context.Canceled, errTestWrite}, wantRemoved: false,
+			name: "copy error after cancel removes partial file", canceled: true,
+			copyErr: errTestWrite, closeErr: errTestClose, removeErr: errTestRemove,
+			wantErr: []error{context.Canceled, errTestWrite, errTestClose, errTestRemove}, wantRemoved: true,
 		},
 		{
-			name: "close error", canceled: false,
-			copyErr: nil, closeErr: errTestClose, removeErr: nil,
-			wantErr: []error{errTestClose}, wantRemoved: false,
+			name: "close error removes file", canceled: false,
+			copyErr: nil, closeErr: errTestClose, removeErr: errTestRemove,
+			wantErr: []error{errTestClose, errTestRemove}, wantRemoved: true,
+		},
+		{
+			name: "copy and close errors are both kept", canceled: false,
+			copyErr: errTestWrite, closeErr: errTestClose, removeErr: nil,
+			wantErr: []error{errTestWrite, errTestClose}, wantRemoved: true,
 		},
 		{
 			name: "canceled after complete copy removes file", canceled: true,
@@ -801,7 +1027,7 @@ func TestFinishUpload(t *testing.T) {
 				localPath:  "local",
 				serverName: testServerName,
 				remotePath: "/remote",
-				written:    1,
+				sent:       1,
 				total:      2,
 			}
 
@@ -826,6 +1052,71 @@ func TestFinishUpload(t *testing.T) {
 
 			if removed != test.wantRemoved {
 				t.Errorf("removed = %v, want %v", removed, test.wantRemoved)
+			}
+		})
+	}
+}
+
+// A failed upload's error says where its partial file is when removing it
+// failed too (the dead-network case), and a canceled upload counts the bytes
+// it sent, not ones the server acknowledged.
+func TestFinishUploadMessages(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		canceled     bool
+		removeErr    error
+		wantLeft     bool
+		wantContains string
+	}{
+		{
+			name: "removal fails: partial file named", canceled: true, removeErr: errTestRemove, wantLeft: true,
+			wantContains: "the partial file remains at " + testServerName + ":/remote because removing it failed",
+		},
+		{
+			name: "removal succeeds: nothing left", canceled: false, removeErr: nil, wantLeft: false,
+			wantContains: "failed to upload local to " + testServerName + ":/remote",
+		},
+		{
+			name: "cancel counts bytes sent", canceled: true, removeErr: nil, wantLeft: false,
+			wantContains: "upload canceled after 1/2 bytes sent",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			res := &uploadResult{
+				copyErr:    errTestWrite,
+				closeErr:   nil,
+				localPath:  "local",
+				serverName: testServerName,
+				remotePath: "/remote",
+				sent:       1,
+				total:      2,
+			}
+
+			ctx := t.Context()
+			if test.canceled {
+				canceledCtx, cancel := context.WithCancel(ctx)
+				cancel()
+
+				ctx = canceledCtx
+			}
+
+			err := finishUpload(ctx, res, func(string) error { return test.removeErr })
+			if err == nil {
+				t.Fatal("finishUpload = nil, want an error")
+			}
+
+			if got := errors.Is(err, ErrPartialUploadLeft); got != test.wantLeft {
+				t.Errorf("errors.Is(err, ErrPartialUploadLeft) = %v, want %v (err: %v)", got, test.wantLeft, err)
+			}
+
+			if !strings.Contains(err.Error(), test.wantContains) {
+				t.Errorf("finishUpload = %q, want it to contain %q", err, test.wantContains)
 			}
 		})
 	}

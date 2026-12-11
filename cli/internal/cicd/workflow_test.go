@@ -414,3 +414,36 @@ func TestInstallStep_CoversEveryPackageManager(t *testing.T) {
 		}
 	}
 }
+
+// TestVPSShipCommandPicksEveryServerInAFleet: ship refuses to guess a server
+// when nextdeploy.yml lists several, so the generated CI step used to fail
+// on every push. With several servers it runs `ship --all`; with one (or a
+// count nobody knows) it keeps the plain command.
+func TestVPSShipCommandPicksEveryServerInAFleet(t *testing.T) {
+	t.Parallel()
+
+	for servers, want := range map[int]string{
+		0: "$RUN_PREFIX nextdeploy ship --verify",
+		1: "$RUN_PREFIX nextdeploy ship --verify",
+		2: "$RUN_PREFIX nextdeploy ship --verify --all",
+		5: "$RUN_PREFIX nextdeploy ship --verify --all",
+	} {
+		if got := VPSShipCommand(servers); got != want {
+			t.Errorf("VPSShipCommand(%d) = %q, want %q", servers, got, want)
+		}
+	}
+
+	for name, yml := range map[string]string{
+		"github vps":   RenderDeployWorkflowForServers(TargetVPS, 2),
+		"github auto":  RenderDeployWorkflowForServers("", 2),
+		"gitlab vps":   RenderGitLabCIWorkflowForServers(TargetVPS, 2),
+		"gitlab auto":  RenderGitLabCIWorkflowForServers("auto", 2),
+		"github aws":   RenderDeployWorkflowForServers(TargetAWS, 2),
+		"github alone": RenderDeployWorkflowForServers(TargetVPS, 1),
+	} {
+		wantAll := !strings.Contains(name, "aws") && !strings.Contains(name, "alone")
+		if strings.Contains(yml, "ship --verify --all") != wantAll {
+			t.Errorf("%s: ship --all present = %v, want %v", name, !wantAll, wantAll)
+		}
+	}
+}

@@ -1,0 +1,9 @@
+{
+	order coraza_waf first
+	# client_ip_headers CF-Connecting-IP  (off: ingress.type external, the visitor IP comes from ingress.trusted_proxies)
+	servers {
+		trusted_proxies static 10.0.0.0/16 2001:db8::/48
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+}

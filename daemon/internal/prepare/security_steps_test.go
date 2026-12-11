@@ -140,7 +140,7 @@ func TestFirewallRefusesWhenSSHPortIsUnknown(t *testing.T) {
 
 func TestSkipFirewall(t *testing.T) {
 	host := aptHost()
-	runPrepare(t, host, Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: true})
+	runPrepare(t, host, Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: true, WebAccess: WebAccessKeep, TrustedProxies: nil})
 
 	if ranContaining(host, "ufw") {
 		t.Error("--skip-firewall still touched ufw")
@@ -163,8 +163,10 @@ func TestFirewalldWritesRulesOfflineBeforeStarting(t *testing.T) {
 		}
 	}
 
-	add, start := strings.Index(script, "firewall-offline-cmd --add-port=22/tcp"), strings.Index(script, "systemctl enable --now firewalld")
-	if add < 0 || start < 0 || add > start {
+	offline := strings.Index(script, `FW="firewall-offline-cmd"`)
+	add, start := strings.Index(script, "$FW --add-port=22/tcp"), strings.Index(script, "systemctl enable --now firewalld")
+
+	if offline < 0 || add < offline || start < 0 || add > start {
 		t.Fatalf("SSH must be allowed offline before firewalld starts:\n%s", script)
 	}
 }

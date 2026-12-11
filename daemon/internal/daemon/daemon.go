@@ -8,15 +8,12 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/config"
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/logging"
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 const (
@@ -123,9 +120,16 @@ func (d *NextDeployDaemon) Shutdown() {
 	d.logger.Println("NextDeploy Daemon shut down gracefully")
 }
 
+// checkAndUpdate is the hourly update check. It installs and restarts the
+// way a ship's check does: the restart waits for running deploys.
 func (d *NextDeployDaemon) checkAndUpdate() {
 	d.logger.Println("[auto-update] Checking for daemon updates...")
-	logDaemonUpdateResult(d.logger, updater.SelfUpdateDaemon(shared.Version))
+
+	if d.commandHandler.selfUpdate == nil {
+		return
+	}
+
+	d.commandHandler.updateDaemon("[auto-update]")
 }
 
 func (d *NextDeployDaemon) handleSignals() error {
@@ -182,17 +186,5 @@ func runDaemonUpdateLoop(done <-chan struct{}, initialDelay, interval time.Durat
 		case <-done:
 			return
 		}
-	}
-}
-
-// logDaemonUpdateResult reports the outcome of a self-update attempt.
-func logDaemonUpdateResult(logger *log.Logger, err error) {
-	switch {
-	case err == nil:
-		logger.Println("[auto-update] Update successfully applied. Daemon will restart via systemd.")
-	case strings.Contains(err.Error(), "Already up to date") || strings.Contains(err.Error(), "up to date"):
-		logger.Println("[auto-update] Daemon is already up to date")
-	default:
-		logger.Printf("[auto-update] Warning: auto-update failed: %v", err)
 	}
 }
