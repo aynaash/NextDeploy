@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"aead.dev/minisign"
 	"github.com/gofrs/flock"
 
 	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
@@ -171,6 +172,11 @@ type updater struct {
 	// release archive downloads.
 	maxChecksumsBytes int64
 	maxArchiveBytes   int64
+	// publicKey verifies checksums.txt.minisig; the embedded release key in
+	// production. firstSigned is FirstSignedVersion: from it on, a release
+	// without a signature is refused.
+	publicKey   minisign.PublicKey
+	firstSigned string
 }
 
 // newUpdater returns an updater wired to GitHub, the real filesystem and
@@ -193,6 +199,8 @@ func newUpdater() *updater {
 
 		maxChecksumsBytes: maxChecksumsSize,
 		maxArchiveBytes:   maxArchiveSize,
+		publicKey:         mustReleaseKey(),
+		firstSigned:       FirstSignedVersion,
 	}
 }
 

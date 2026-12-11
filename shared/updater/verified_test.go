@@ -140,7 +140,7 @@ func TestDownloadVerifiedForCLIStopsAtAnUnbuildableURL(t *testing.T) {
 
 	updErr, isUpdErr := errors.AsType[*UpdateError](err)
 	if !isUpdErr || updErr.Stage != stageVerification || !errors.Is(err, errChecksumsUnavailable) ||
-		!strings.Contains(err.Error(), "build checksums request") {
+		!strings.Contains(err.Error(), "build request") {
 		t.Fatalf("want a verification UpdateError wrapping errChecksumsUnavailable, got %v", err)
 	}
 

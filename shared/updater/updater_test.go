@@ -90,6 +90,8 @@ func testUpdater(t *testing.T, runner commandRunner) (*updater, *bytes.Buffer) {
 	upd.sleep = func(context.Context, time.Duration) error { return nil }
 	// Test binaries live in t.TempDir(); only go-build paths count as dev.
 	upd.tempRoots = nil
+	// Releases in tests are signed with a throwaway key, never the real one.
+	upd.publicKey = testReleaseKey(t).public
 
 	return upd, &out
 }
@@ -176,12 +178,17 @@ func newFakeGitHub(t *testing.T, rel fakeRelease) *httptest.Server {
 		sum = hex.EncodeToString(raw[:])
 	}
 
+	checksums := sum + "  " + archiveName + "\n"
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/latest", func(writer http.ResponseWriter, _ *http.Request) {
 		writeBody(t, writer, fmt.Sprintf(`{"tag_name":%q,"html_url":"https://example.test/%s"}`, rel.tag, rel.tag))
 	})
 	mux.HandleFunc("/download/"+rel.tag+"/checksums.txt", func(writer http.ResponseWriter, _ *http.Request) {
-		writeBody(t, writer, sum+"  "+archiveName+"\n")
+		writeBody(t, writer, checksums)
+	})
+	mux.HandleFunc("/download/"+rel.tag+"/checksums.txt.minisig", func(writer http.ResponseWriter, _ *http.Request) {
+		writeBody(t, writer, string(testReleaseKey(t).sign(checksums)))
 	})
 	mux.HandleFunc("/download/"+rel.tag+"/"+archiveName, func(writer http.ResponseWriter, _ *http.Request) {
 		writeBody(t, writer, string(archive))

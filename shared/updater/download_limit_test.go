@@ -32,15 +32,15 @@ func streamServer(t *testing.T, size int) *httptest.Server {
 }
 
 // Regression (B16): checksums.txt was read with an unbounded io.ReadAll.
-func TestDownloadChecksums_RefusesOversizedBody(t *testing.T) {
+func TestDownloadSmall_RefusesOversizedBody(t *testing.T) {
 	srv := streamServer(t, 2048)
 
-	_, err := downloadChecksums(context.Background(), srv.URL, 1024)
+	_, err := downloadSmall(context.Background(), srv.URL, 1024)
 	if !errors.Is(err, errDownloadTooLarge) {
 		t.Fatalf("want errDownloadTooLarge, got %v", err)
 	}
 
-	_, err = downloadChecksums(context.Background(), srv.URL, 2048)
+	_, err = downloadSmall(context.Background(), srv.URL, 2048)
 	if err != nil {
 		t.Fatalf("a body exactly at the limit must pass: %v", err)
 	}

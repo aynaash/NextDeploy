@@ -59,6 +59,19 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
 
+      # Fail before any build when the release cannot be signed. Every
+      # binary from updater.FirstSignedVersion on refuses an unsigned
+      # release, so publishing one would strand every user's update.
+      - name: Require the release signing secrets
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "$MINISIGN_KEY" ] || [ -z "$MINISIGN_PASSWORD" ]; then
+            echo "::error::MINISIGN_KEY and MINISIGN_PASSWORD secrets are required to sign checksums.txt"
+            exit 1
+          fi
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -70,11 +83,15 @@ jobs:
           # Empty if the secret is unset, so {{ .Env.TELEMETRY_SIGNING_KEY }}
           # never errors; unset → unsigned builds the server ignores.
           TELEMETRY_SIGNING_KEY: ${{ secrets.TELEMETRY_SIGNING_KEY }}
+          # Read by tools/releasesign (the signs: step); never echoed.
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
 
       - name: Verify release assets
         run: |
           echo "🔍 Release assets:"
           ls -lh dist/*.tar.gz dist/*.zip 2>/dev/null || true
+          test -s dist/checksums.txt.minisig || { echo "::error::checksums.txt.minisig missing"; exit 1; }
           echo ""
           echo "📋 Checksums:"
           cat dist/checksums.txt 2>/dev/null || echo "No checksums found"

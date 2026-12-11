@@ -86,6 +86,27 @@ checksum:
   name_template: "checksums.txt"
   algorithm: sha256
 
+# Sign checksums.txt with the NextDeploy minisign release key. The signer
+# reads MINISIGN_KEY and MINISIGN_PASSWORD (release workflow secrets) and
+# fails the release when either is missing, or when the key is not the one
+# every binary embeds (shared/updater/signature.go). A --snapshot build may
+# use a throwaway key. Binaries refuse a release from
+# updater.FirstSignedVersion on whose checksums.txt.minisig is missing or
+# does not verify.
+signs:
+  - id: checksums
+    artifacts: checksum
+    signature: "${artifact}.minisig"
+    cmd: go
+    args:
+      - run
+      - ./tools/releasesign
+      - -in
+      - "${artifact}"
+      - -out
+      - "${signature}"
+      - "-snapshot={{ .IsSnapshot }}"
+
 snapshot:
   version_template: "{{ .Tag }}-snapshot-{{ .ShortCommit }}"
 
