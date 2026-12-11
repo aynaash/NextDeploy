@@ -274,10 +274,11 @@ func buildMetadataPayload(inputs *metadataPayloadInputs) NextCorePayload {
 			Environment: cfg.App.Environment,
 			TargetType:  cfg.ResolveTargetType(""),
 			// Caddy on the VPS renders these (app.hsts, app.behind_cloudflare,
-			// app.waf).
+			// app.waf, app.csp).
 			HSTS:             cfg.App.HSTS,
 			BehindCloudflare: cfg.App.BehindCloudflare,
 			WAF:              cfg.App.WAF,
+			CSP:              cfg.App.CSP,
 			// ingress.type external: the load balancer's addresses (Caddy
 			// trusts X-Forwarded-For from them) and its PROXY protocol.
 			TrustedProxies: cfg.Ingress.Proxies(),

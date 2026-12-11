@@ -88,6 +88,19 @@ app:
 - `off`: no `coraza_waf` block at all.
 - Any other value fails config loading. Sites shipped before the rules were included ran Coraza with no rules; they get the rules (in the configured mode) on their next ship. `block` becomes the default in a later release.
 
+Caddy also adds a Content-Security-Policy built from the `next/image` hosts and well-known services (YouTube, Stripe, Google Fonts/Analytics, Cloudinary) it detects. It is sent as `Content-Security-Policy-Report-Only` by default, so nothing is blocked, and `ship` prints `CSP is report-only by default: ...` while `app.csp.mode` is not set. Add the sources the browser console reports under `app.csp.allow`, then set `mode: enforce`:
+
+```yaml
+app:
+  csp:
+    mode: enforce   # report-only (default) | enforce
+    allow:
+      script-src: [https://plausible.io]
+      frame-src: [https://player.vimeo.com]
+```
+
+`allow` keys: default-src, script-src, style-src, img-src, frame-src, connect-src, font-src, media-src; one source per item. Other keys, or sources with a space, `;`, `,` or `"`, fail config loading. A CSP set in next.config `headers()` wins (Caddy adds none). `ship --json` carries `csp_mode`.
+
 You can list more than one server. Every VPS command then acts on one of them, so pass `--server <name>` (its `name` or `host`); without it the command refuses and lists the servers. Only the chosen server is contacted. To deploy one release to every server, use `ship --all`. It stages on all servers, then switches them in batches of `deployment.batch_size` (default 1), each gated on the app's health check. If a server fails, `deployment.on_failure: rollback_fleet` (the default) puts every switched server back, and `halt` leaves them. An unreachable server refuses the whole deploy before the build, unless `--allow-partial` (it's skipped and reported).
 
 ```yaml

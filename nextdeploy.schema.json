@@ -103,6 +103,34 @@
               "description": "detect: log matching requests to /var/log/caddy/audit.log and let them through (default for now). block: refuse them with 403; fail2ban bans repeat offenders. off: no WAF."
             }
           }
+        },
+        "csp": {
+          "type": "object",
+          "description": "VPS: the Content-Security-Policy Caddy adds, built from next/image hosts and well-known services it detects. A CSP the app sets in next.config headers() wins: Caddy then adds none.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["report-only", "enforce"],
+              "default": "report-only",
+              "description": "report-only: send Content-Security-Policy-Report-Only, so browsers report what the policy would block and block nothing (the default). enforce: send Content-Security-Policy."
+            },
+            "allow": {
+              "type": "object",
+              "description": "Extra sources per directive, for scripts, embeds and APIs the detection cannot see.",
+              "additionalProperties": false,
+              "properties": {
+                "default-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "script-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "style-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "img-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "frame-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "connect-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "font-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "media-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } }
+              }
+            }
+          }
         }
       }
     },
