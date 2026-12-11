@@ -110,15 +110,14 @@ func TestCFStateObjectKeyIsAppAndEnvironmentScoped(t *testing.T) {
 }
 
 func TestCFStateEncryptionKeyUsesSharedSecret(t *testing.T) {
-	sharedKey := strings.Repeat("x", 32)
-	t.Setenv(cfStateKeyEnv, sharedKey)
+	t.Setenv(cfStateKeyEnv, testCFStateKey)
 
 	got, err := newStateSyncKeyTestProvider("account-token").cfStateEncryptionKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	want, err := secrets.DeriveKey(sharedKey)
+	want, err := secrets.DeriveRandomKey(testCFStateKey, cfStateKeyInfo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +153,7 @@ func TestCFStateEncryptionKeyRequiresStrongSharedSecret(t *testing.T) {
 		t.Fatalf("expected errCFStateKeyTooShort, got %v", err)
 	}
 
-	if want := "NEXTDEPLOY_CF_STATE_KEY must contain at least 32 bytes"; err.Error() != want {
+	if want := "NEXTDEPLOY_CF_STATE_KEY must contain at least 32 bytes (" + secrets.KeyGenerateHint + ")"; err.Error() != want {
 		t.Errorf("error text = %q, want %q", err.Error(), want)
 	}
 }
@@ -199,7 +198,7 @@ func TestLoadResourceManifest_InvalidatesCacheOnTokenRotationWithoutRemoteKey(t 
 	provider := newStateSyncKeyTestProvider(newToken)
 
 	// Loading state with rotated token should not return an error, but invalidate cache.
-	got, err := provider.loadResourceManifest(statePath, newKey)
+	got, err := provider.loadResourceManifest(statePath, writeOnlyKeys(newKey))
 	if err != nil {
 		t.Fatalf("expected nil error on token rotation fallback, got: %v", err)
 	}
@@ -230,8 +229,7 @@ func TestLoadResourceManifest_InvalidatesCacheOnTokenRotationWithoutRemoteKey(t 
 }
 
 func TestLoadResourceManifest_ErrorsWhenSharedSecretKeyMismatch(t *testing.T) {
-	sharedKey := strings.Repeat("x", 32)
-	t.Setenv(cfStateKeyEnv, sharedKey)
+	t.Setenv(cfStateKeyEnv, testCFStateKey)
 
 	otherKeyBytes, err := secrets.DeriveKey(strings.Repeat("y", 32))
 	if err != nil {
@@ -249,12 +247,9 @@ func TestLoadResourceManifest_ErrorsWhenSharedSecretKeyMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	key, err := secrets.DeriveKey(sharedKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	provider := newStateSyncKeyTestProvider("some-token")
 
-	_, err = newStateSyncKeyTestProvider("some-token").loadResourceManifest(statePath, key)
+	_, err = provider.loadResourceManifest(statePath, mustStateKeys(t, provider))
 	if err == nil {
 		t.Fatal("expected error when shared secret cannot decrypt state manifest")
 	}

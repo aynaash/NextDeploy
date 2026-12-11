@@ -260,12 +260,12 @@ func (p *CloudflareProvider) summarizeProvisionedResources() []core.ResourceSumm
 		return nil
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return nil
 	}
 
-	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), keys)
 	if err != nil {
 		return nil
 	}
