@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -188,7 +189,34 @@ func (p *AWSProvider) UpdateSecrets(ctx context.Context, appName string, secrets
 		return nil
 	}
 
+	if getErr == nil {
+		p.warnRemoteOnlySecrets(existing, secrets)
+	}
+
 	return p.writeSecretBlob(ctx, client, secretName, secrets)
+}
+
+// warnRemoteOnlySecrets names the keys the write is about to delete: they
+// are in Secrets Manager (set with `nextdeploy secrets set`, or in the
+// console) but in no local source, and the local set replaces the remote
+// one. Only names are logged, never values.
+func (p *AWSProvider) warnRemoteOnlySecrets(remote, local map[string]string) {
+	var removed []string
+
+	for key := range remote {
+		if _, ok := local[key]; !ok {
+			removed = append(removed, key)
+		}
+	}
+
+	if len(removed) == 0 {
+		return
+	}
+
+	slices.Sort(removed)
+	p.log.Warn("Removing %d secret(s) that exist only in Secrets Manager: %s. The local secret sources "+
+		"(.env, secrets.files, Doppler, .nextdeploy/.env) replace the remote set on every ship; add these "+
+		"keys to one of them to keep them.", len(removed), strings.Join(removed, ", "))
 }
 
 // writeSecretBlob marshals and writes the given map to Secrets Manager at
