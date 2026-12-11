@@ -127,6 +127,9 @@ type compatibilityTracker struct {
 	stubbedApp       map[string]map[string]struct{}
 	stubbedFramework map[string]map[string]struct{}
 	trimmed          map[string]map[string]struct{}
+	// trimmedApp is the part of trimmed imported from outside Next.js
+	// internals: code that can really run and get the stub.
+	trimmedApp map[string]map[string]struct{}
 }
 
 func newCompatibilityTracker() *compatibilityTracker {
@@ -136,6 +139,7 @@ func newCompatibilityTracker() *compatibilityTracker {
 		stubbedApp:       make(map[string]map[string]struct{}),
 		stubbedFramework: make(map[string]map[string]struct{}),
 		trimmed:          make(map[string]map[string]struct{}),
+		trimmedApp:       make(map[string]map[string]struct{}),
 	}
 }
 
@@ -180,6 +184,10 @@ func (t *compatibilityTracker) recordTrimmedPackage(specifier, importer string) 
 
 	t.mu.Lock()
 	addImporter(t.trimmed, specifier, importer)
+
+	if !isFrameworkInternalImporter(importer) {
+		addImporter(t.trimmedApp, specifier, importer)
+	}
 	t.mu.Unlock()
 }
 
@@ -212,6 +220,7 @@ type trackerSnapshot struct {
 	stubApp  []ModuleClassification
 	stubFw   []ModuleClassification
 	trimmed  []ModuleClassification
+	trimApp  []ModuleClassification
 	needsNew bool // A native built-in requires minNextServerCompatDate.
 }
 
@@ -225,6 +234,7 @@ func (t *compatibilityTracker) snapshot() trackerSnapshot {
 		stubApp:  mapToClassifications(t.stubbedApp, categoryStubbedBuiltin, false),
 		stubFw:   mapToClassifications(t.stubbedFramework, categoryStubbedBuiltin, true),
 		trimmed:  mapToClassifications(t.trimmed, categoryTrimmedPackage, false),
+		trimApp:  mapToClassifications(t.trimmedApp, categoryTrimmedPackage, false),
 		needsNew: false,
 	}
 
@@ -448,7 +458,7 @@ func gzipSizeWarning(gzipBytes int64) string {
 // engine upgrade notice first.
 func compatWarnings(
 	engine nextcompile.Engine, requested string, features nextcompile.ManifestFeatures,
-	configuredDate, minDate string, gzipBytes int64, stubApp []ModuleClassification,
+	configuredDate, minDate string, gzipBytes int64, stubApp, trimApp []ModuleClassification,
 ) []string {
 	var warnings []string
 
@@ -474,7 +484,28 @@ func compatWarnings(
 
 	appendIf(stubbedModulesWarning(stubApp))
 
+	appendIf(trimmedPackagesWarning(trimApp))
+
 	return warnings
+}
+
+// trimmedPackagesWarning names every package the nextserver engine replaces
+// with an inert stub (sharp, typescript, webpack, @babel/*, ...) that code
+// outside Next.js internals imports: there the stub can really be called.
+func trimmedPackagesWarning(trimApp []ModuleClassification) string {
+	if len(trimApp) == 0 {
+		return ""
+	}
+
+	parts := make([]string, 0, len(trimApp))
+	for _, trimmed := range trimApp {
+		parts = append(parts, fmt.Sprintf("%s (%s)", trimmed.Specifier, fileCount(len(trimmed.Importers))))
+	}
+
+	return "Packages NextDeploy leaves out of the Worker (build tools and native binaries) are imported " +
+		"by your code and replaced with an inert stub, so what they return is not real: " +
+		strings.Join(parts, ", ") +
+		". compat-report.json (trimmed_packages) lists the files, so you know which pages to test"
 }
 
 // stubbedModulesWarning sums up every Node built-in that code outside
@@ -538,7 +569,7 @@ func buildCompatibilityReport(
 		// VULNERABLE banners first: they are the ones an operator must act on.
 		Warnings: append(append([]string(nil), bundle.SecurityWarnings...),
 			compatWarnings(bundle.ResolvedEngine, requestedEngine(cfg), features,
-				configuredDate, minDate, metrics.output.gzipBytes, snap.stubApp)...),
+				configuredDate, minDate, metrics.output.gzipBytes, snap.stubApp, snap.trimApp)...),
 	}
 }
 
