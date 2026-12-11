@@ -33,6 +33,8 @@ nextdeploy version
    [verification] refusing to install a release that did not verify against checksums.txt: checksums.txt could not be downloaded for v1.3.0: HTTP 404
    ```
 
+   Before it trusts any hash in `checksums.txt`, it checks the file's minisign signature (`checksums.txt.minisig`) against the NextDeploy release key built into the binary. Anyone who can edit a release can replace both the archive and `checksums.txt`, but not re-sign it. A signature that doesn't verify stops the update, and so does a missing one on any release from v2.2.0 on. Releases before v2.2.0 were never signed: installing one prints a warning and checks the hash only. The key and how to check a download by hand are in [SECURITY.md](https://github.com/aynaash/NextDeploy/blob/main/SECURITY.md#verifying-releases).
+
    Earlier versions installed the archive unchecked when `checksums.txt` was missing. Every NextDeploy release publishes `checksums.txt`, so this only fails when GitHub can't be reached or a download was tampered with. Try again later. The daemon's own updates fail the same way; it logs the error and tries again at its next check.
 4. Swaps the binary: writes the new executable to a temporary file (`nextdeploy.tmp`) next to the current binary and calls `os.Rename()`. On POSIX systems the rename is atomic, so it's safe even while the CLI is running.
 
@@ -64,7 +66,7 @@ nextdeploy upgrade-daemon --all
 
 ### How the daemon upgrade works
 1. The CLI looks up the latest release on GitHub and asks the server for its architecture (`uname -m`). `x86_64` gets the `linux_amd64` archive and `aarch64` (Graviton, Ampere, Raspberry Pi 64-bit) gets `linux_arm64`. Any other architecture stops the upgrade with an error that names it.
-2. It checks the archive against the release's `checksums.txt`, the same check `nextdeploy update` makes. A mismatch, or a release with no `checksums.txt` entry for the archive, stops the upgrade.
+2. It checks the archive against the release's signed `checksums.txt`, the same check `nextdeploy update` makes. A mismatch, or a release with no `checksums.txt` entry for the archive, stops the upgrade.
 3. It uploads the binary over SFTP and moves it to `/usr/local/bin/nextdeployd`. The running daemon keeps going.
 4. It runs `nextdeployd restart` on the server. The daemon refuses new commands (with `nextdeployd is restarting; retry in a few seconds`), waits until no deploy, rollback or destroy is running, then restarts into the new binary. If a deploy is still running after 5 minutes, nothing is restarted, commands are accepted again and the run fails; run `upgrade-daemon` again once the deploy has finished.
 5. It runs `nextdeployd version` on the server and fails unless that reports the new release.

@@ -19,6 +19,8 @@ Every VPS target uses Caddy as its reverse proxy:
 2. **Static files skip Node.js when that's safe:** Caddy serves `/_next/static/*`, and `public/*` when nothing in your app could change those responses, from disk with the kernel's `sendfile(2)`.
 3. **HTTP/3 and QUIC:** on by default.
 
+`nextdeploy prepare` installs Caddy from the distribution's package, then replaces its binary with a build that adds the Coraza WAF and the Cloudflare DNS module. That build comes from the NextDeploy release matching the server's `nextdeployd` (`caddy-coraza_<version>_linux_<arch>.tar.gz`): the release workflow compiles it with xcaddy at pinned Caddy and module versions, and it is listed in the release's signed `checksums.txt`. Prepare checks the signature and the archive's hash before installing it. A `nextdeployd` from before v2.2.0 has no such build, and prepare stops with `no verified Caddy build with the Coraza WAF for this nextdeployd`; run `nextdeploy upgrade-daemon` and prepare again.
+
 ---
 
 ## What Caddy serves and what goes to Next
