@@ -812,6 +812,21 @@ func (p *AWSProvider) ensureRevalidationQueueFor(
 	return queueURL, queueARN
 }
 
+// revalidatorName is the ISR revalidation function of a main function.
+func revalidatorName(functionName string) string {
+	return functionName + "-reval"
+}
+
+// errorAlarmName is the CloudWatch error alarm of a main function.
+func errorAlarmName(functionName string) string {
+	return functionName + "-error-rate"
+}
+
+// lambdaLogGroupName is the log group Lambda writes a function's logs to.
+func lambdaLogGroupName(functionName string) string {
+	return "/aws/lambda/" + functionName
+}
+
 // imageOptimizerName is the imgopt function of a main function.
 func imageOptimizerName(functionName string) string {
 	return functionName + "-imgopt"
@@ -959,7 +974,7 @@ func (p *AWSProvider) deployRevalidator(
 		return
 	}
 
-	revalName := functionName + "-reval"
+	revalName := revalidatorName(functionName)
 	p.verboseLog("  ISR Revalidation Lambda name: %s", revalName)
 
 	zipBytes, err := getEmbeddedLambdaZip("revalidator")
@@ -1746,7 +1761,7 @@ func (p *AWSProvider) createAuxiliaryLambda(
 
 func (p *AWSProvider) ensureLogGroupExists(ctx context.Context, functionName string) error {
 	p.log.Info("Ensuring CloudWatch Log Group exists with 30-day retention for %s...", functionName)
-	logGroupName := "/aws/lambda/" + functionName
+	logGroupName := lambdaLogGroupName(functionName)
 	client := cloudwatchlogs.NewFromConfig(p.cfg)
 
 	_, err := client.CreateLogGroup(ctx, &cloudwatchlogs.CreateLogGroupInput{
@@ -1771,7 +1786,7 @@ func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName s
 	p.log.Info("Ensuring CloudWatch Alarm (Error Rate > 1%%) exists for %s...", functionName)
 	client := cloudwatch.NewFromConfig(p.cfg)
 
-	alarmName := functionName + "-error-rate"
+	alarmName := errorAlarmName(functionName)
 
 	_, err := client.PutMetricAlarm(ctx, &cloudwatch.PutMetricAlarmInput{
 		AlarmName:          aws.String(alarmName),

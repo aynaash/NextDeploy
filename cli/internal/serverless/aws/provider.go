@@ -123,9 +123,10 @@ func (p *AWSProvider) Initialize(ctx context.Context, appCfg *cfgtypes.NextDeplo
 	return p.probeSecretsExtensionLayer(ctx, appCfg)
 }
 
-// Destroy removes the app's CloudFront distributions, Lambda function, S3
-// bucket and secret. Every step is best-effort: failures are logged and the
-// next resource is still attempted, so the method always returns nil.
+// Destroy removes the app's CloudFront distributions, Lambda functions (main,
+// image optimizer, revalidator), S3 buckets, secret, revalidation queues, log
+// groups and error alarm. Every step is best-effort: failures are logged and
+// the next resource is still attempted, so the method always returns nil.
 func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployConfig) error {
 	p.log.Info("Destroying AWS Serverless resources for app: %s...", appCfg.App.Name)
 
@@ -134,6 +135,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployCo
 	p.destroyCloudFrontDistributions(ctx, cloudfront.NewFromConfig(p.cfg),
 		"nextdeploy-"+strings.ToLower(bucketName), appCfg.App.Domain.Name)
 	p.destroyLambdaFunction(ctx, p.getLambdaFunctionName(appCfg))
+	p.destroyAuxiliaryResources(ctx, p.getLambdaFunctionName(appCfg), appCfg.App.Name, appCfg.App.Environment)
 	p.destroyAssetBucket(ctx, bucketName)
 	p.destroyAssetBucket(ctx, p.getDeployBucketName(appCfg))
 	p.destroyAppSecret(ctx, p.secretName(appCfg.App.Name))
