@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import {
   Clapperboard,
@@ -170,11 +171,11 @@ export default function VideosSection() {
                   }`}
                 >
                   <div className="relative w-28 sm:w-32 aspect-video rounded-lg overflow-hidden bg-surface-950 border border-surface-800 shrink-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
+                    <Image
                       src={video.thumbnailUrl}
                       alt={video.title}
-                      loading="lazy"
+                      fill
+                      sizes="128px"
                       className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity"
                     />
                     <div className="absolute inset-0 bg-surface-950/35 flex items-center justify-center">
