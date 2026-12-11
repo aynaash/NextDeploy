@@ -1188,9 +1188,12 @@ export class CloudflareCacheHandler {
         markerReads.delete(tagMarkerKey(tag));
         const put = Promise.resolve()
           .then(() => kv.put(tagMarkerKey(tag), String(now)))
-          .catch(() => {
-          // Non-fatal: the local map still invalidates in this isolate.
-        });
+          .catch((/** @type {unknown} */ err) => {
+            // Not fatal here (the local map still invalidates this isolate),
+            // but other isolates and locations keep serving the tag's stale
+            // entries until their TTL, so say so.
+            console.error("[nextcompile cacheHandler] KV tag revalidation write failed", tag, err);
+          });
         await runInBackground(put);
       }
     }
