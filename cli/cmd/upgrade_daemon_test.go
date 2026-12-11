@@ -124,6 +124,9 @@ type upgradeTestServer struct {
 	probes     int
 	// restartErr fails the restart commands; execErr fails the others.
 	restartErr error
+	// running is what the running-daemon probe prints: the executable of
+	// each nextdeployd process.
+	running string
 }
 
 func (s *upgradeTestServer) Target() (string, error) {
@@ -140,6 +143,8 @@ func (s *upgradeTestServer) ExecuteCommand(_ context.Context, serverName, comman
 	switch {
 	case strings.HasSuffix(command, "nextdeployd version"):
 		return s.version, nil
+	case command == upgradeRunningExeCmd:
+		return s.running, nil
 	case command == "uname -m":
 		return s.machine, s.unameErr
 	case strings.HasSuffix(command, "nextdeployd help"):
@@ -171,7 +176,26 @@ func upgradeTestFakeServer(nameErr, uploadErr, execErr error) *upgradeTestServer
 		version: "nextdeployd 1.3.0\n", machine: "x86_64\n", unameErr: nil,
 		help:       "Available commands:\n  stop --appName=<name>     Stop an application\n",
 		busyChecks: 0, probeErr: nil, probes: 0, restartErr: nil,
+		running: upgradeDaemonPath + "\n",
 	}
+}
+
+// upgradeTestNoDaemonServer is a fake where no daemon runs after the restart.
+func upgradeTestNoDaemonServer() *upgradeTestServer {
+	srv := upgradeTestFakeServer(nil, nil, nil)
+	srv.running = ""
+
+	return srv
+}
+
+// upgradeTestUnrestartedServer is a fake whose restart failed: the binary on
+// disk is new but the running daemon still runs the replaced (deleted) one.
+func upgradeTestUnrestartedServer() *upgradeTestServer {
+	srv := upgradeTestFakeServer(nil, nil, nil)
+	srv.restartErr = errUpgradeTestInstall
+	srv.running = upgradeDaemonPath + " (deleted)\n"
+
+	return srv
 }
 
 // upgradeTestStaleServer is a fake whose install works but leaves the old daemon.
@@ -245,6 +269,16 @@ func TestUpgradeInstallOn(t *testing.T) {
 			name: "old version still running fails", srv: upgradeTestStaleServer(),
 			wantErr: true, wantUploads: 1, wantCommands: []string{"sudo mv", "sudo systemctl restart"},
 			wantLogs: "want v1.3.0",
+		},
+		{
+			name: "restart failed, old daemon still running", srv: upgradeTestUnrestartedServer(),
+			wantErr: true, wantUploads: 1, wantCommands: []string{"sudo mv", "sudo systemctl restart"},
+			wantLogs: "still running the replaced binary",
+		},
+		{
+			name: "no daemon running after the restart", srv: upgradeTestNoDaemonServer(),
+			wantErr: true, wantUploads: 1, wantCommands: []string{"sudo mv", "sudo systemctl restart"},
+			wantLogs: "no nextdeployd process is running",
 		},
 		{
 			name: "no server", srv: upgradeTestFakeServer(errUpgradeTestNoServer, nil, nil), wantErr: true,
