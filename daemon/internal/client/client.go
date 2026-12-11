@@ -75,6 +75,13 @@ func SendCommandContext(ctx context.Context, cfg *ClientConfig, cmd wire.Command
 	}
 
 	if cfg.Secret != "" {
+		// Sign and send the form the daemon will decode, so the payload it
+		// rebuilds matches the signed one byte for byte.
+		cmd, err = wire.Canonical(cmd)
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare command for signing: %w", err)
+		}
+
 		cmd.Signature, err = signCommand(&cmd, cfg.Secret)
 		if err != nil {
 			return nil, err

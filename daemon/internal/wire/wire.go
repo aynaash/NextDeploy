@@ -3,6 +3,11 @@
 // Their JSON field names are the CLI-daemon protocol; do not rename them.
 package wire
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
 type Command struct {
 	Type      string         `json:"type"`
 	Args      map[string]any `json:"args"`
@@ -57,4 +62,26 @@ type ContainerInfo struct {
 	Image   string   `json:"image"`
 	Ports   []string `json:"ports"`
 	Created string   `json:"created"`
+}
+
+// Canonical returns cmd as the daemon decodes it off the socket: encoded to
+// JSON and decoded again. The client signs this form and sends it, so the
+// payload it signs is the one the daemon rebuilds, byte for byte, whatever
+// the Go version's encoder does with values that change in a round trip:
+// invalid UTF-8 becomes U+FFFD (which Go 1.26 escapes on the first encode
+// but not the second) and integers become float64.
+func Canonical(cmd Command) (Command, error) {
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		return Command{}, fmt.Errorf("encode command: %w", err)
+	}
+
+	var out Command
+
+	err = json.Unmarshal(raw, &out)
+	if err != nil {
+		return Command{}, fmt.Errorf("decode command: %w", err)
+	}
+
+	return out, nil
 }

@@ -19,10 +19,17 @@ import (
 // fuzzSecret signs the commands the wire fuzzers build.
 const fuzzSecret = "fuzz-secret-0123456789abcdef"
 
-// signLikeClient signs cmd over its Go values, as daemon/internal/client
-// does before the command is encoded.
+// signLikeClient signs cmd as daemon/internal/client does: over its
+// canonical (JSON round-tripped) form, which it then sends.
 func signLikeClient(tb testing.TB, cmd *wire.Command) {
 	tb.Helper()
+
+	canonical, err := wire.Canonical(*cmd)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	*cmd = canonical
 
 	payload, err := json.Marshal(map[string]any{
 		"type":      cmd.Type,
