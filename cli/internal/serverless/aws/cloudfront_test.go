@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ func newTestDistributionSettings(functionURL, imgOptURL string) *cloudFrontDistr
 		domain:            "",
 		certARN:           "",
 		certIssued:        false,
+		aliases:           nil,
 		bucketName:        "assets",
 		region:            "eu-west-1",
 		functionURL:       functionURL,
@@ -106,6 +108,7 @@ func TestPrepareDistributionSettings(t *testing.T) {
 		domain:            "",
 		certARN:           "",
 		certIssued:        false,
+		aliases:           nil,
 		bucketName:        "Assets",
 		region:            "eu-west-1",
 		functionURL:       "https://fn.lambda-url.aws/",
@@ -123,7 +126,7 @@ func TestPrepareDistributionSettings(t *testing.T) {
 		originSecret: "s3cr3t",
 		staticOnly:   false,
 	}
-	if *settings != want {
+	if !reflect.DeepEqual(*settings, want) {
 		t.Fatalf("settings = %+v\nwant      %+v", *settings, want)
 	}
 }
@@ -201,9 +204,9 @@ func TestResolveCloudFrontPoliciesFallbacks(t *testing.T) {
 func TestResolveDistributionCertificateWithoutDomain(t *testing.T) {
 	t.Parallel()
 
-	certARN, issued := NewAWSProvider(false).resolveDistributionCertificate(context.Background(), "")
-	if certARN != "" || issued {
-		t.Fatalf("got %q, %v", certARN, issued)
+	certARN, names := NewAWSProvider(false).resolveDistributionCertificate(context.Background(), "")
+	if certARN != "" || names != nil {
+		t.Fatalf("got %q, %v", certARN, names)
 	}
 }
 
@@ -213,9 +216,9 @@ func TestResolveDistributionCertificateAndDNSGuide(t *testing.T) {
 
 	provider := newStubACMProvider(t)
 
-	certARN, issued := provider.resolveDistributionCertificate(context.Background(), "example.com")
-	if certARN != "arn:stub" || !issued {
-		t.Fatalf("got %q, %v", certARN, issued)
+	certARN, names := provider.resolveDistributionCertificate(context.Background(), "example.com")
+	if certARN != "arn:stub" || names == nil {
+		t.Fatalf("got %q, %v", certARN, names)
 	}
 
 	settings := newTestDistributionSettings("", "")
@@ -501,6 +504,66 @@ func TestApplyViewerCertificate(t *testing.T) {
 
 	if applyViewerCertificate(config, &issued) {
 		t.Fatal("issued cert already attached must be a no-op")
+	}
+}
+
+// An apex whose certificate covers www gets the www alias too: the DNS
+// guide points www at CloudFront, which answers 403 for a host it has no
+// alias for. A subdomain, or a certificate without www, gets only the domain.
+func TestDistributionAliases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		domain string
+		names  []string
+		want   []string
+	}{
+		{name: "no domain", domain: "", names: nil, want: nil},
+		{
+			name: "apex with www on cert", domain: "example.com",
+			names: []string{"example.com", "www.example.com"}, want: []string{"example.com", "www.example.com"},
+		},
+		{name: "apex cert without www", domain: "example.com", names: []string{"example.com"}, want: []string{"example.com"}},
+		{name: "apex cert pending", domain: "example.com", names: nil, want: []string{"example.com"}},
+		{
+			name: "subdomain", domain: "app.example.com",
+			names: []string{"app.example.com", "www.app.example.com"}, want: []string{"app.example.com"},
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := distributionAliases(testCase.domain, testCase.names); !slices.Equal(got, testCase.want) {
+				t.Fatalf("aliases = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestApplyViewerCertificateAddsWWWAlias(t *testing.T) {
+	t.Parallel()
+
+	settings := newTestDistributionSettings("", "")
+	settings.domain = "example.com"
+	settings.certARN = "arn:cert"
+	settings.certIssued = true
+	settings.aliases = distributionAliases("example.com", []string{"example.com", "www.example.com"})
+
+	config := &cftypes.DistributionConfig{}
+	if !applyViewerCertificate(config, settings) {
+		t.Fatal("issued cert must change the distribution")
+	}
+
+	if config.Aliases == nil || !slices.Equal(config.Aliases.Items, []string{"example.com", "www.example.com"}) ||
+		aws.ToInt32(config.Aliases.Quantity) != 2 {
+		t.Fatalf("aliases = %+v, want example.com and www.example.com", config.Aliases)
+	}
+
+	if applyViewerCertificate(config, settings) {
+		t.Fatal("aliases already present must be a no-op")
 	}
 }
 

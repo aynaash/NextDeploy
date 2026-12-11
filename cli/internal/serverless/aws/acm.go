@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
 )
@@ -99,10 +100,13 @@ func normalizeACMDomain(domain string) string {
 }
 
 // acmSubjectAlternativeNames returns the extra names to put on a new
-// certificate: www.<domain>, unless the domain is already a wildcard.
+// certificate: www.<domain> for a zone apex (the DNS guide points www at
+// CloudFront too). A subdomain or wildcard gets none: www.app.example.com
+// is a name nobody serves, and ACM would hold the certificate PENDING until
+// it was validated too.
 func acmSubjectAlternativeNames(domain string) []string {
 	sans := []string{}
-	if !strings.HasPrefix(domain, "*.") {
+	if !strings.HasPrefix(domain, "*.") && isZoneApexDomain(domain) {
 		sans = append(sans, "www."+domain)
 	}
 
@@ -303,10 +307,18 @@ func (p *AWSProvider) printDNSActionRequiredBanner() {
 	p.log.Info("═════════════════════════════════════════════════════")
 }
 
-// isZoneApexDomain reports whether domain looks like a zone root
-// ("example.com", or a bare label) rather than a subdomain.
+// isZoneApexDomain reports whether domain is a zone root (example.com,
+// example.co.uk, or a bare label) rather than a subdomain. The public suffix
+// list decides; when it cannot, two labels or fewer count as an apex.
 func isZoneApexDomain(domain string) bool {
-	return !strings.Contains(domain, ".") || strings.Count(domain, ".") == 1
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+
+	apex, err := publicsuffix.EffectiveTLDPlusOne(domain)
+	if err == nil {
+		return apex == domain
+	}
+
+	return strings.Count(domain, ".") <= 1
 }
 
 func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
@@ -337,19 +349,36 @@ func (p *AWSProvider) writeDNSFileCloudFrontOnly(domain, cfDomain string) {
 	p.log.Info("════════════════════════════════════════════")
 }
 
-func (p *AWSProvider) isCertificateIssued(ctx context.Context, certARN string) bool {
-	return acmCertificateIssued(ctx, acm.NewFromConfig(p.acmConfig()), certARN)
+// issuedCertificateNames returns the names an issued certificate covers, or
+// nil while it is not issued.
+func (p *AWSProvider) issuedCertificateNames(ctx context.Context, certARN string) []string {
+	return acmIssuedCertificateNames(ctx, acm.NewFromConfig(p.acmConfig()), certARN)
 }
 
 // acmCertificateIssued reports whether ACM says the certificate is ISSUED.
 // Any lookup failure counts as not issued.
 func acmCertificateIssued(ctx context.Context, client acmCertificateDescriber, certARN string) bool {
+	return acmIssuedCertificateNames(ctx, client, certARN) != nil
+}
+
+// acmIssuedCertificateNames returns the primary name and the subject
+// alternative names of an ISSUED certificate. A certificate that is not
+// issued, or any lookup failure, gives nil.
+func acmIssuedCertificateNames(ctx context.Context, client acmCertificateDescriber, certARN string) []string {
 	descOutput, err := client.DescribeCertificate(ctx, &acm.DescribeCertificateInput{
 		CertificateArn: aws.String(certARN),
 	})
 	if err != nil || descOutput.Certificate == nil {
-		return false
+		return nil
 	}
 
-	return descOutput.Certificate.Status == acmtypes.CertificateStatusIssued
+	cert := descOutput.Certificate
+	if cert.Status != acmtypes.CertificateStatusIssued {
+		return nil
+	}
+
+	names := make([]string, 0, 1+len(cert.SubjectAlternativeNames))
+	names = append(names, aws.ToString(cert.DomainName))
+
+	return append(names, cert.SubjectAlternativeNames...)
 }

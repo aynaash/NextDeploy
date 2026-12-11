@@ -194,6 +194,18 @@ func TestACMSubjectAlternativeNames(t *testing.T) {
 		t.Errorf("apex SANs = %v", got)
 	}
 
+	if got := acmSubjectAlternativeNames("example.co.uk"); !slices.Equal(got, []string{"www.example.co.uk"}) {
+		t.Errorf("apex under a multi-label suffix SANs = %v", got)
+	}
+
+	// A subdomain must not get www.<subdomain>: nobody serves it, and ACM
+	// keeps the certificate PENDING until that name is validated too.
+	for _, domain := range []string{"app.example.com", "www.example.com", "shop.example.co.uk"} {
+		if got := acmSubjectAlternativeNames(domain); got == nil || len(got) != 0 {
+			t.Errorf("subdomain %s SANs = %#v, want empty non-nil slice", domain, got)
+		}
+	}
+
 	got := acmSubjectAlternativeNames("*.example.com")
 	if got == nil || len(got) != 0 {
 		t.Errorf("wildcard SANs = %#v, want empty non-nil slice", got)
@@ -556,8 +568,10 @@ func TestIsZoneApexDomain(t *testing.T) {
 		"example.com":      true,
 		"www.example.com":  false,
 		"a.b.example.com":  false,
-		"example.co.uk":    false,
+		"example.co.uk":    true,
+		"Example.COM.":     true,
 		"shop.example.dev": false,
+		"a.example.co.uk":  false,
 	}
 
 	for domain, want := range tests {
@@ -568,6 +582,31 @@ func TestIsZoneApexDomain(t *testing.T) {
 				t.Fatalf("isZoneApexDomain(%q) = %v, want %v", domain, got, want)
 			}
 		})
+	}
+}
+
+func TestACMIssuedCertificateNames(t *testing.T) {
+	t.Parallel()
+
+	client := newFakeACMClient()
+	client.describeOutputs = []*acm.DescribeCertificateOutput{{Certificate: &acmtypes.CertificateDetail{
+		DomainName:              aws.String("example.com"),
+		SubjectAlternativeNames: []string{"example.com", "www.example.com"},
+		Status:                  acmtypes.CertificateStatusIssued,
+	}}}
+
+	got := acmIssuedCertificateNames(context.Background(), client, "arn:x")
+	if !slices.Contains(got, "example.com") || !slices.Contains(got, "www.example.com") {
+		t.Fatalf("names = %v", got)
+	}
+
+	pending := newFakeACMClient()
+	pending.describeOutputs = []*acm.DescribeCertificateOutput{
+		acmDescribeWithStatus(acmtypes.CertificateStatusPendingValidation),
+	}
+
+	if pendingNames := acmIssuedCertificateNames(context.Background(), pending, "arn:x"); pendingNames != nil {
+		t.Fatalf("pending certificate names = %v, want nil", pendingNames)
 	}
 }
 
@@ -698,8 +737,8 @@ func TestACMWrappersUseProviderConfig(t *testing.T) {
 		t.Fatalf("ensureACMCertificateExists = %q, %v", arn, err)
 	}
 
-	if !provider.isCertificateIssued(context.Background(), "arn:stub") {
-		t.Fatal("isCertificateIssued = false, want true")
+	if names := provider.issuedCertificateNames(context.Background(), "arn:stub"); names == nil {
+		t.Fatal("issuedCertificateNames = nil, want the names of the issued certificate")
 	}
 
 	acmCfg := provider.acmConfig()

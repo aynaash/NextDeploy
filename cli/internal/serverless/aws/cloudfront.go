@@ -210,10 +210,13 @@ type distributionOptions struct {
 // cloudFrontDistributionSettings is everything applyDistributionConfig needs
 // to know to build or reconcile the managed distribution.
 type cloudFrontDistributionSettings struct {
-	callerRef         string
-	domain            string
-	certARN           string
-	certIssued        bool
+	callerRef  string
+	domain     string
+	certARN    string
+	certIssued bool
+	// aliases are the hostnames the distribution answers for once the
+	// certificate is issued.
+	aliases           []string
 	bucketName        string
 	region            string
 	functionURL       string
@@ -291,7 +294,7 @@ func (p *AWSProvider) prepareDistributionSettings(
 		}
 	}
 
-	certARN, certIssued := p.resolveDistributionCertificate(ctx, domain)
+	certARN, certNames := p.resolveDistributionCertificate(ctx, domain)
 
 	policies, err := p.resolveCloudFrontPolicies(ctx, client, securityHeadersPolicyFor(opts))
 	if err != nil {
@@ -302,7 +305,8 @@ func (p *AWSProvider) prepareDistributionSettings(
 		callerRef:         "nextdeploy-" + strings.ToLower(bucketName),
 		domain:            domain,
 		certARN:           certARN,
-		certIssued:        certIssued,
+		certIssued:        certNames != nil,
+		aliases:           distributionAliases(domain, certNames),
 		bucketName:        bucketName,
 		region:            p.cfg.Region,
 		functionURL:       functionURL,
@@ -317,10 +321,13 @@ func (p *AWSProvider) prepareDistributionSettings(
 }
 
 // resolveDistributionCertificate ensures an ACM certificate for a custom
-// domain and reports whether it is issued. No domain means no certificate.
-func (p *AWSProvider) resolveDistributionCertificate(ctx context.Context, domain string) (string, bool) {
+// domain and returns its ARN and, once it is issued, the names it covers
+// (nil while it is pending). No domain means no certificate.
+func (p *AWSProvider) resolveDistributionCertificate(
+	ctx context.Context, domain string,
+) (certARN string, certNames []string) {
 	if domain == "" {
-		return "", false
+		return "", nil
 	}
 
 	certARN, err := p.ensureACMCertificateExists(ctx, domain)
@@ -328,7 +335,29 @@ func (p *AWSProvider) resolveDistributionCertificate(ctx context.Context, domain
 		p.log.Warn("Failed to ensure ACM certificate for domain %s: %v", domain, err)
 	}
 
-	return certARN, certARN != "" && p.isCertificateIssued(ctx, certARN)
+	if certARN == "" {
+		return "", nil
+	}
+
+	return certARN, p.issuedCertificateNames(ctx, certARN)
+}
+
+// distributionAliases is the custom domain plus, for a zone apex whose
+// certificate covers it, www.<domain>: the DNS guide tells the user to point
+// www at CloudFront, which answers 403 for a host it has no alias for.
+func distributionAliases(domain string, certNames []string) []string {
+	if domain == "" {
+		return nil
+	}
+
+	aliases := []string{domain}
+
+	www := "www." + normalizeACMDomain(domain)
+	if isZoneApexDomain(normalizeACMDomain(domain)) && slices.Contains(certNames, www) {
+		aliases = append(aliases, www)
+	}
+
+	return aliases
 }
 
 // resolveCloudFrontPolicies discovers the managed policies and ensures our
@@ -584,7 +613,14 @@ func applyDistributionIdentity(distConfig *cftypes.DistributionConfig, callerRef
 // distribution keeps the default *.cloudfront.net certificate and NO aliases.
 func applyViewerCertificate(distConfig *cftypes.DistributionConfig, settings *cloudFrontDistributionSettings) bool {
 	if settings.domain != "" && settings.certARN != "" && settings.certIssued {
-		aliasChanged := ensureDistributionAlias(distConfig, settings.domain)
+		aliasChanged := false
+
+		for _, alias := range append([]string{settings.domain}, settings.aliases...) {
+			if ensureDistributionAlias(distConfig, alias) {
+				aliasChanged = true
+			}
+		}
+
 		certChanged := ensureACMViewerCertificate(distConfig, settings.certARN)
 
 		return aliasChanged || certChanged
