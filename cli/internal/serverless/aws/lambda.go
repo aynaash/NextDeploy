@@ -80,6 +80,8 @@ const (
 	lambdaLogRetentionDays int32 = 30
 	// lambdaErrorAlarmPeriodSeconds is the alarm evaluation window (5 minutes).
 	lambdaErrorAlarmPeriodSeconds int32 = 300
+	// lambdaErrorRateThresholdPercent is the error rate the alarm fires above.
+	lambdaErrorRateThresholdPercent = 1.0
 
 	imageOptFormatWebP = "image/webp"
 )
@@ -1782,34 +1784,63 @@ func (p *AWSProvider) ensureLogGroupExists(ctx context.Context, functionName str
 	return nil
 }
 
+// ensureLambdaErrorAlarm creates the function's error-rate alarm: errors as
+// a percentage of invocations over 5 minutes, above 1%. A window with no
+// invocations has no rate and does not breach. The alarm has no action yet:
+// it shows in the CloudWatch console and API, nobody is notified.
 func (p *AWSProvider) ensureLambdaErrorAlarm(ctx context.Context, functionName string) error {
 	p.log.Info("Ensuring CloudWatch Alarm (Error Rate > 1%%) exists for %s...", functionName)
 	client := cloudwatch.NewFromConfig(p.cfg)
 
-	alarmName := errorAlarmName(functionName)
-
-	_, err := client.PutMetricAlarm(ctx, &cloudwatch.PutMetricAlarmInput{
-		AlarmName:          aws.String(alarmName),
-		AlarmDescription:   aws.String("Alarm if Lambda error rate exceeds 1% over 5 minutes"),
-		MetricName:         aws.String("Errors"),
-		Namespace:          aws.String("AWS/Lambda"),
-		Statistic:          "Sum",
-		Period:             aws.Int32(lambdaErrorAlarmPeriodSeconds),
-		EvaluationPeriods:  aws.Int32(1),
-		Threshold:          aws.Float64(1.0),
-		ComparisonOperator: "GreaterThanOrEqualToThreshold",
-		Dimensions: []cwtypes.Dimension{
-			{
-				Name:  aws.String("FunctionName"),
-				Value: aws.String(functionName),
-			},
-		},
-	})
+	_, err := client.PutMetricAlarm(ctx, lambdaErrorRateAlarmInput(functionName))
 	if err != nil {
 		return fmt.Errorf("failed to create cloudwatch alarm: %w", err)
 	}
 
 	return nil
+}
+
+// lambdaErrorRateAlarmInput is the error-rate alarm: 100 * Errors /
+// Invocations (both Sum over 5 minutes) greater than 1. It used to be
+// Sum(Errors) >= 1, which one error tripped, under a description that said
+// "error rate exceeds 1%".
+func lambdaErrorRateAlarmInput(functionName string) *cloudwatch.PutMetricAlarmInput {
+	dimensions := []cwtypes.Dimension{{Name: aws.String("FunctionName"), Value: aws.String(functionName)}}
+
+	lambdaSum := func(id, metric string) cwtypes.MetricDataQuery {
+		return cwtypes.MetricDataQuery{
+			Id: aws.String(id),
+			MetricStat: &cwtypes.MetricStat{
+				Metric: &cwtypes.Metric{
+					Namespace:  aws.String("AWS/Lambda"),
+					MetricName: aws.String(metric),
+					Dimensions: dimensions,
+				},
+				Period: aws.Int32(lambdaErrorAlarmPeriodSeconds),
+				Stat:   aws.String("Sum"),
+			},
+			ReturnData: aws.Bool(false),
+		}
+	}
+
+	return &cloudwatch.PutMetricAlarmInput{
+		AlarmName:        aws.String(errorAlarmName(functionName)),
+		AlarmDescription: aws.String("Lambda error rate (Errors / Invocations) above 1% over 5 minutes"),
+		Metrics: []cwtypes.MetricDataQuery{
+			lambdaSum("errors", "Errors"),
+			lambdaSum("invocations", "Invocations"),
+			{
+				Id:         aws.String("error_rate"),
+				Expression: aws.String("100 * errors / invocations"),
+				Label:      aws.String("Error rate (%)"),
+				ReturnData: aws.Bool(true),
+			},
+		},
+		EvaluationPeriods:  aws.Int32(1),
+		Threshold:          aws.Float64(lambdaErrorRateThresholdPercent),
+		ComparisonOperator: cwtypes.ComparisonOperatorGreaterThanThreshold,
+		TreatMissingData:   aws.String("notBreaching"),
+	}
 }
 
 // mainLambdaRuntime returns serverless.runtime, or the latest Node runtime

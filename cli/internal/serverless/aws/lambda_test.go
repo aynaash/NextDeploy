@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/smithy-go"
@@ -1647,5 +1648,44 @@ func TestWarnOutdatedRuntime(t *testing.T) {
 				t.Errorf("warning %q missing %q", logs.String(), testCase.want)
 			}
 		})
+	}
+}
+
+// The alarm is described as "error rate above 1%", so it must alarm on
+// 100 * Errors / Invocations > 1, not on Sum(Errors) >= 1, which a single
+// error trips. (kumo rejects metric-math alarms, so this checks the input.)
+func TestLambdaErrorRateAlarmInput(t *testing.T) {
+	t.Parallel()
+
+	input := lambdaErrorRateAlarmInput("shop-prod")
+
+	if aws.ToString(input.MetricName) != "" || aws.ToString(input.AlarmName) != "shop-prod-error-rate" {
+		t.Fatalf("alarm %s watches raw metric %q, want the error-rate expression",
+			aws.ToString(input.AlarmName), aws.ToString(input.MetricName))
+	}
+
+	returned := 0
+
+	for _, query := range input.Metrics {
+		if !aws.ToBool(query.ReturnData) {
+			if query.MetricStat == nil || aws.ToString(query.MetricStat.Stat) != "Sum" ||
+				query.MetricStat.Metric.Dimensions[0].Value == nil {
+				t.Fatalf("input query %s = %+v", aws.ToString(query.Id), query.MetricStat)
+			}
+
+			continue
+		}
+
+		returned++
+
+		if aws.ToString(query.Expression) != "100 * errors / invocations" {
+			t.Fatalf("expression = %q", aws.ToString(query.Expression))
+		}
+	}
+
+	if returned != 1 || len(input.Metrics) != 3 || aws.ToFloat64(input.Threshold) != 1 ||
+		input.ComparisonOperator != cwtypes.ComparisonOperatorGreaterThanThreshold ||
+		aws.ToString(input.TreatMissingData) != "notBreaching" {
+		t.Fatalf("alarm input = %+v", input)
 	}
 }

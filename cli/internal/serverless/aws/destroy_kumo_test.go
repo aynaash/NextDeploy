@@ -16,6 +16,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
@@ -94,7 +95,18 @@ func TestKumoDestroyRemovesAuxiliaryResources(t *testing.T) {
 		t.Fatalf("log group: %v", err)
 	}
 
-	err = prov.ensureLambdaErrorAlarm(t.Context(), functionName)
+	// kumo rejects metric-math alarms (it requires MetricName), so the alarm
+	// is created here with a plain metric under the same name.
+	_, err = cloudwatch.NewFromConfig(prov.cfg).PutMetricAlarm(t.Context(), &cloudwatch.PutMetricAlarmInput{
+		AlarmName:          aws.String(errorAlarmName(functionName)),
+		MetricName:         aws.String("Errors"),
+		Namespace:          aws.String("AWS/Lambda"),
+		Statistic:          cwtypes.StatisticSum,
+		Period:             aws.Int32(lambdaErrorAlarmPeriodSeconds),
+		EvaluationPeriods:  aws.Int32(1),
+		Threshold:          aws.Float64(1),
+		ComparisonOperator: cwtypes.ComparisonOperatorGreaterThanThreshold,
+	})
 	if err != nil {
 		t.Fatalf("alarm: %v", err)
 	}
