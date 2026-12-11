@@ -38,9 +38,10 @@ func TestInstallCmd(t *testing.T) {
 		manager PackageManager
 		want    string
 	}{
-		{PkgApt, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl tar"},
-		{PkgDnf, "dnf install -y -q curl tar"},
-		{PkgYum, "yum install -y -q curl tar"},
+		{PkgApt, "DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 " +
+			"-o Acquire::https::Timeout=30 install -y -qq curl tar"},
+		{PkgDnf, "dnf install -y -q --setopt=retries=3 --setopt=timeout=30 curl tar"},
+		{PkgYum, "yum install -y -q --setopt=retries=3 --setopt=timeout=30 curl tar"},
 	} {
 		got, err := installCmd(testCase.manager, "curl", "tar")
 		if err != nil || got != testCase.want {
@@ -61,7 +62,7 @@ func TestRefreshIndexStep(t *testing.T) {
 		manager PackageManager
 		want    string
 	}{
-		{PkgApt, "apt-get update -qq"},
+		{PkgApt, aptGet + " update -qq"},
 		{PkgDnf, "dnf clean all -q"},
 		{PkgYum, "yum clean all -q"},
 	} {
@@ -81,8 +82,13 @@ func TestRefreshIndexStep(t *testing.T) {
 	}
 
 	host := newFakeHost()
-	host.failCmd["apt-get update"] = errInjected
+	host.failCmd[" update -qq"] = errInjected
 	wantInjected(t, applyErr(t, host, refreshIndexStep(PkgApt)), "refresh package index")
+
+	// A stalled mirror must not end the run: apt keeps its old index.
+	if !refreshIndexStep(PkgApt).Optional {
+		t.Error("a failed index refresh should warn, not fail prepare")
+	}
 }
 
 func TestHelpersWrapWithContext(t *testing.T) {
@@ -170,13 +176,13 @@ func TestNodeInstallScriptBytes(t *testing.T) {
 	// The scripts are split across Go literals for the line limit; the bytes
 	// sent to the shell must be exactly what they were.
 	wantApt := "set -e\ncurl -fsSL --retry 3 --retry-delay 2 https://deb.nodesource.com/setup_22.x | bash -\n" +
-		"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs\n"
+		aptGet + " install -y -qq nodejs\n"
 	if got := nodeInstallScript(PkgApt); got != wantApt {
 		t.Errorf("apt script:\n%q\nwant:\n%q", got, wantApt)
 	}
 
 	wantDnf := "set -e\ncurl -fsSL --retry 3 --retry-delay 2 https://rpm.nodesource.com/setup_22.x | bash -\n" +
-		"dnf install -y -q nodejs\n"
+		"dnf install -y -q " + rpmNetworkOptions + " nodejs\n"
 	if got := nodeInstallScript(PkgDnf); got != wantDnf {
 		t.Errorf("dnf script:\n%q\nwant:\n%q", got, wantDnf)
 	}
@@ -271,7 +277,7 @@ func TestCaddyLogDirStepFailures(t *testing.T) {
 func TestFail2banJails(t *testing.T) {
 	t.Parallel()
 
-	err := installFail2banJails(newFakeHost())
+	err := installFail2banJails(newFakeHost(), webOf(WebAccessAnywhere))
 	if !errors.Is(err, errFail2banMissing) {
 		t.Errorf("jails without fail2ban = %v, want errFail2banMissing", err)
 	}
@@ -279,39 +285,39 @@ func TestFail2banJails(t *testing.T) {
 	host := newFakeHost()
 	host.bins[fail2banClient] = "/usr/bin/" + fail2banClient
 	host.failPath["/etc/fail2ban/filter.d"] = errInjected
-	wantInjected(t, installFail2banJails(host), "mkdir /etc/fail2ban/filter.d")
+	wantInjected(t, installFail2banJails(host, webOf(WebAccessAnywhere)), "mkdir /etc/fail2ban/filter.d")
 
 	host = newFakeHost()
 	host.bins[fail2banClient] = "/usr/bin/" + fail2banClient
 	host.failPath["/etc/fail2ban/jail.d/caddy.conf"] = errInjected
-	wantInjected(t, installFail2banJails(host), "write /etc/fail2ban/jail.d/caddy.conf")
+	wantInjected(t, installFail2banJails(host, webOf(WebAccessAnywhere)), "write /etc/fail2ban/jail.d/caddy.conf")
 
 	host = newFakeHost()
 	host.bins[fail2banClient] = "/usr/bin/" + fail2banClient
 	host.failCmd["restart fail2ban"] = errInjected
-	wantInjected(t, installFail2banJails(host), "restart fail2ban")
+	wantInjected(t, installFail2banJails(host, webOf(WebAccessAnywhere)), "restart fail2ban")
 
 	// Installed, but the filter predates the client_ip fix: not satisfied.
 	host = newFakeHost()
-	for _, file := range fail2banFiles() {
+	for _, file := range fail2banFiles(webOf(WebAccessAnywhere)) {
 		host.files[file.path] = []byte(file.content)
 	}
 
-	if !fail2banJailsInstalled(host) {
+	if !fail2banJailsInstalled(host, webOf(WebAccessAnywhere)) {
 		t.Error("every jail file in place should be satisfied")
 	}
 
-	for _, file := range fail2banFiles() {
+	for _, file := range fail2banFiles(webOf(WebAccessAnywhere)) {
 		original := host.files[file.path]
 
 		host.files[file.path] = []byte("stale " + file.path)
-		if fail2banJailsInstalled(host) {
+		if fail2banJailsInstalled(host, webOf(WebAccessAnywhere)) {
 			t.Errorf("a stale %s must be rewritten on re-run", file.path)
 		}
 
 		delete(host.files, file.path)
 
-		if fail2banJailsInstalled(host) {
+		if fail2banJailsInstalled(host, webOf(WebAccessAnywhere)) {
 			t.Errorf("a missing %s must be written on re-run", file.path)
 		}
 
@@ -333,9 +339,9 @@ func TestBuildPlanSkipFlags(t *testing.T) {
 
 	full := names(buildPlan(PkgApt, defaultOptions(), defaultSocketWait()))
 	noFirewall := names(buildPlan(PkgApt,
-		Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: true}, defaultSocketWait()))
+		Options{SkipRuntimes: false, SkipHardening: false, SkipFirewall: true, WebAccess: WebAccessKeep, TrustedProxies: nil}, defaultSocketWait()))
 	noHardening := names(buildPlan(PkgApt,
-		Options{SkipRuntimes: false, SkipHardening: true, SkipFirewall: false}, defaultSocketWait()))
+		Options{SkipRuntimes: false, SkipHardening: true, SkipFirewall: false, WebAccess: WebAccessKeep, TrustedProxies: nil}, defaultSocketWait()))
 
 	const firewall = "Enable firewall"
 	if !strings.Contains(full, firewall) || strings.Contains(noFirewall, firewall) || strings.Contains(noHardening, firewall) {

@@ -181,4 +181,74 @@ func TestUploadAndDownloadRemoteFailures(t *testing.T) {
 	if err == nil {
 		t.Error("downloading a directory must fail")
 	}
+
+	// A local path under a regular file cannot be resolved: the download
+	// fails before it opens the remote file or writes anything.
+	err = srv.DownloadFile(t.Context(), testServerName, filepath.ToSlash(localPath), filepath.Join(regularFile, "out"))
+	if err == nil || !strings.Contains(err.Error(), "failed to resolve download destination") {
+		t.Errorf("download under a regular file err = %v", err)
+	}
+}
+
+func TestDownloadModeReportsStatFailures(t *testing.T) {
+	regularFile := filepath.Join(t.TempDir(), "regular")
+	writeFile(t, regularFile, "x")
+
+	_, err := downloadMode(filepath.Join(regularFile, "child"))
+	if err == nil || !strings.Contains(err.Error(), "failed to stat download destination") {
+		t.Errorf("downloadMode under a regular file err = %v, want a stat error", err)
+	}
+}
+
+// TestNewClosesEarlierConnectionsWhenAnOptionFails checks a failed option
+// drops what an earlier option connected, even when closing it fails, and
+// returns the option's own error.
+func TestNewClosesEarlierConnectionsWhenAnOptionFails(t *testing.T) {
+	fake := startFakeSSHServer(t)
+	connected := connectTestServer(t, fake)
+	client := connected.sshClients[testServerName]
+
+	// Close it underneath, so closing it again in New reports an error.
+	closeErr := client.Client.Close()
+	if closeErr != nil {
+		t.Fatalf("close underlying client: %v", closeErr)
+	}
+
+	var built *ServerStruct
+
+	adopt := func(s *ServerStruct) error {
+		built = s
+		s.sshClients[testServerName] = client
+
+		return nil
+	}
+	failing := func(*ServerStruct) error { return errTestLaterOption }
+
+	srv, err := New(adopt, failing)
+	if srv != nil || !errors.Is(err, errTestLaterOption) {
+		t.Fatalf("New = %v, %v; want nil and the option's error", srv, err)
+	}
+
+	if len(built.sshClients) != 0 {
+		t.Errorf("clients left after a failed option: %v", built.sshClients)
+	}
+}
+
+func TestRemoteCommandFailures(t *testing.T) {
+	fake := startFakeSSHServer(t)
+	srv := connectTestServer(t, fake)
+
+	fake.pingFails.Store(true)
+
+	err := srv.PingServer(testServerName)
+	if err == nil || !strings.Contains(err.Error(), "ping failed") {
+		t.Errorf("PingServer with a failing ping = %v, want ping failed", err)
+	}
+
+	fake.rejectExec.Store(true)
+
+	_, err = srv.ExecuteCommand(t.Context(), testServerName, fakeCmdUptime, nil)
+	if err == nil || !strings.Contains(err.Error(), "failed to start command") {
+		t.Errorf("ExecuteCommand on a server refusing exec = %v, want a start failure", err)
+	}
 }

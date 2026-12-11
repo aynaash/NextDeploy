@@ -658,7 +658,10 @@ func TestSidecarManagerKeepsReleaseListenerPortsAcrossRestart(t *testing.T) {
 	}
 	defer manager.Shutdown()
 
-	if restored != first {
+	// Another process may take the port between StopRelease and Upsert. The
+	// manager then moves and says so; otherwise it must reuse the port.
+	moved := fmt.Sprintf("persisted port %d for demo-app is taken; moved to %d", first, restored)
+	if restored != first && !strings.Contains(logs.String(), moved) {
 		t.Fatalf("restored port = %d, want persisted port %d", restored, first)
 	}
 
@@ -807,7 +810,7 @@ func TestPruneSharedStaticRetainsReferencedFilesAndLeavesSymlinks(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	err = pruneSharedStaticAt(appDir, 1)
+	err = pruneSharedStaticAt(appDir, 1, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,13 +35,13 @@ const (
 	defaultSSHPort         = 22
 	sshDialTimeout         = 15 * time.Second
 	sshKeyExchange         = "curve25519-sha256@libssh.org"
-	sshCipher              = "chacha20-poly1305@openssh.com"
 	sshDirPerm             = 0o700
 	knownHostsPerm         = 0o600
 	maxHostnameLen         = 253
 	maxHostnameLabelLen    = 63
 	uploadProgressInterval = 5 * time.Second
 	percentScale           = 100
+	bytesPerMB             = 1_000_000
 	keyscanBinary          = "ssh-keyscan"
 	strictHostKeyEnv       = "NEXTDEPLOY_STRICT_HOST_KEY"
 
@@ -49,11 +49,50 @@ const (
 	// (`logs -f`) can emit stderr for hours, so keep only the tail — the failure
 	// message is at the end, and an unbounded buffer would be a leak.
 	stderrTailLimit = 8 << 10
+
+	// uploadCancelGrace is how long a canceled upload may take to wind down
+	// over the live connection (drain its in-flight writes and remove the
+	// partial remote file) before the connection is closed to force it.
+	uploadCancelGrace = 5 * time.Second
+
+	// downloadFilePerm is the mode of a download that creates its file:
+	// 0644, what os.Create gave under the usual 022 umask before downloads
+	// went through a temp file (os.CreateTemp makes it 0600).
+	downloadFilePerm fs.FileMode = 0o644
+	// maxSymlinkHops bounds symlink resolution of a download destination,
+	// like Linux's MAXSYMLINKS.
+	maxSymlinkHops = 40
 )
+
+// ErrPartialUploadLeft is wrapped by an upload error when the upload failed
+// and its partial remote file could not be removed, so it is still on the
+// server. It usually means the connection is gone.
+var ErrPartialUploadLeft = errors.New("partial upload left on the server")
+
+// ErrLocalSSHConfig is wrapped by a connect error whose cause is on this
+// machine, not the server: an invalid server entry, a missing or unreadable
+// key file, a key that does not parse or a known_hosts file that cannot be
+// read. Retrying, or skipping the server as unreachable, cannot fix it.
+var ErrLocalSSHConfig = errors.New("local SSH configuration")
+
+// ErrHostKeyRejected is wrapped by a connect error when the server's host
+// key did not verify: it does not match known_hosts, or the host is unknown
+// and strict host-key checking is on. That is a security failure, not a dead
+// server, so it is also an ErrLocalSSHConfig: nothing retries it and
+// --allow-partial never skips it.
+var ErrHostKeyRejected = errors.New("host key rejected")
+
+// localConfigError keeps the wrapped error's message and adds
+// ErrLocalSSHConfig to its chain.
+type localConfigError struct{ err error }
+
+func (e localConfigError) Error() string { return e.err.Error() }
+
+func (e localConfigError) Unwrap() []error { return []error{ErrLocalSSHConfig, e.err} }
 
 var (
 	errNoServersLoaded       = errors.New("the server configuration is not loaded or no servers configured")
-	errNoServers             = errors.New("no servers configured")
+	errNoTarget              = errors.New("no target server selected (use server.WithTarget)")
 	errNoConfigLoaded        = errors.New("no configuration loaded")
 	errConfigNotLoaded       = errors.New("configuration not loaded")
 	errNotInConfig           = errors.New("not found in nextdeploy.yml")
@@ -65,12 +104,18 @@ var (
 	errUnpinnedHostKey       = errors.New("strict host-key checking rejected an unpinned key")
 	errSomeConnectionsFailed = errors.New("failed to connect to some servers")
 	errCloseConnections      = errors.New("errors while closing connections")
+	errUploadSizeMismatch    = errors.New("upload size mismatch")
+	errTooManySymlinks       = errors.New("too many levels of symbolic links")
 )
 
 type ServerStruct struct {
 	config     *config.NextDeployConfig
 	sshClients map[string]*SSHClient
-	mu         sync.RWMutex
+	// target is the config name of the server WithTarget chose, and
+	// hasTarget says whether it ran (a servers[] entry may have no name).
+	target    string
+	hasTarget bool
+	mu        sync.RWMutex
 }
 
 type SSHClient struct {
@@ -87,13 +132,24 @@ func New(opts ...ServerOption) (*ServerStruct, error) {
 	serverStruct := &ServerStruct{
 		config:     nil,
 		sshClients: make(map[string]*SSHClient),
+		target:     "",
+		hasTarget:  false,
 		mu:         sync.RWMutex{},
 	}
 
 	for _, opt := range opts {
 		err := opt(serverStruct)
 		if err != nil {
-			return nil, fmt.Errorf("failed to apply option: %w", err)
+			// The caller gets nil and can never close what an earlier option
+			// (or a partly failed WithSSH) connected, so close it here.
+			closeErr := serverStruct.CloseSSHConnection()
+			if closeErr != nil {
+				serverlogger.Debug("closing connections after a failed option: %v", closeErr)
+			}
+
+			// Every option already says what failed ("failed to load
+			// configuration: ...", "target server: ..."), so pass it on as is.
+			return nil, err
 		}
 	}
 
@@ -123,6 +179,9 @@ func WithDaemon() ServerOption {
 	}
 }
 
+// WithSSH connects to every server in nextdeploy.yml, so one unreachable node
+// fails the whole call. Commands that act on one server use WithTarget, which
+// dials only that server.
 func WithSSH() ServerOption {
 	return func(serverStruct *ServerStruct) error {
 		if serverStruct.config == nil || len(serverStruct.config.Servers) == 0 {
@@ -205,35 +264,57 @@ func connectAll(servers []config.ServerConfig) (map[string]*SSHClient, []error) 
 	return clients, errs
 }
 
-func (s *ServerStruct) GetDeploymentServer() (string, error) {
-	if s.config == nil || len(s.config.Servers) == 0 {
-		return "", errNoServers
+// WithTarget connects only to the server a command acts on. name is the
+// --server value: a server's name or host from nextdeploy.yml. Empty means
+// "the only server", and is refused with config.ErrServerChoiceRequired when
+// several are configured. The other servers are never dialed, so a node that
+// is down cannot block a command aimed at a healthy one.
+func WithTarget(name string) ServerOption {
+	return func(serverStruct *ServerStruct) error {
+		if serverStruct.config == nil {
+			return errConfigNotLoaded
+		}
+
+		selected, err := config.SelectServers(serverStruct.config.Servers,
+			config.ServerSelection{Name: name, All: false})
+		if err != nil {
+			return fmt.Errorf("target server: %w", err)
+		}
+
+		chosen := &selected[0]
+
+		client, err := connectSSH(chosen)
+		if err != nil {
+			return fmt.Errorf("failed to connect to deployment server %s (%s): %w", chosen.Name, chosen.Host, err)
+		}
+
+		serverlogger.Info("Successfully connected to server %s (%s)", chosen.Name, chosen.Host)
+
+		serverStruct.mu.Lock()
+		serverStruct.sshClients[chosen.Name] = client
+		serverStruct.target, serverStruct.hasTarget = chosen.Name, true
+		serverStruct.mu.Unlock()
+
+		return nil
+	}
+}
+
+// Target returns the config name of the server WithTarget connected to. It
+// does no network work: the connection was opened (once) by WithTarget.
+func (s *ServerStruct) Target() (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if !s.hasTarget {
+		return "", errNoTarget
 	}
 
-	first := &s.config.Servers[0]
-
-	err := config.ValidateServerConfig(first)
-	if err != nil {
-		return "", fmt.Errorf("invalid deployment server: %w", err)
-	}
-
-	client, err := connectSSH(first)
-	if err != nil {
-		return "", fmt.Errorf("failed to connect to deployment server %s (%s): %w",
-			first.Name, first.Host, err)
-	}
-
-	// The connection is only a reachability probe; close it rather than leak it.
-	for _, closeErr := range client.closeConnections(first.Name) {
-		serverlogger.Debug("closing probe connection: %v", closeErr)
-	}
-
-	return first.Name, nil
+	return s.target, nil
 }
 
 // ServerHost returns the network address configured for the named server.
 //
-// GetDeploymentServer deliberately returns the server's NAME — that is the key
+// Target deliberately returns the server's NAME — that is the key
 // sshClients is indexed by, so every Execute/Upload call needs it. But a name
 // is a nickname ("production"), not something a DNS A record can point at.
 // Anything user-facing that means "the address of the box" has to resolve it
@@ -398,22 +479,26 @@ func isValidHostname(hostname string) bool {
 func connectSSH(cfg *config.ServerConfig) (*SSHClient, error) {
 	err := config.ValidateServerConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("invalid server config: %w", err)
+		return nil, localConfigError{fmt.Errorf("invalid server config: %w", err)}
 	}
 
 	authMethods, err := getAuthMethods(cfg)
 	if err != nil {
-		return nil, err
+		return nil, localConfigError{err}
 	}
 
 	hostKeyCallback, err := getHostKeyCallback()
 	if err != nil {
-		return nil, err
+		return nil, localConfigError{err}
 	}
 
 	sshConfig := newClientConfig(cfg.Username, authMethods, hostKeyCallback)
 
 	client, err := ssh.Dial("tcp", sshAddr(cfg), sshConfig)
+	if errors.Is(err, ErrHostKeyRejected) {
+		return nil, localConfigError{err}
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial: %w", err)
 	}
@@ -455,6 +540,15 @@ func stripHostBrackets(host string) string {
 	return host
 }
 
+// sshCiphers lists the offered ciphers in preference order, all AEAD.
+// AES-128-GCM comes first: it is hardware accelerated (AES-NI, ARMv8 crypto
+// extensions) on most CPUs, so bulk uploads cost less CPU than with
+// ChaCha20-Poly1305. AES-256-GCM follows for servers hardened to allow only
+// it, and ChaCha20-Poly1305 stays as the fallback for servers without AES.
+func sshCiphers() []string {
+	return []string{ssh.CipherAES128GCM, ssh.CipherAES256GCM, ssh.CipherChaCha20Poly1305}
+}
+
 // newClientConfig builds the hardened SSH client configuration.
 func newClientConfig(user string, auth []ssh.AuthMethod, hostKeyCallback ssh.HostKeyCallback) *ssh.ClientConfig {
 	return &ssh.ClientConfig{
@@ -464,7 +558,7 @@ func newClientConfig(user string, auth []ssh.AuthMethod, hostKeyCallback ssh.Hos
 		Timeout:         sshDialTimeout,
 		Config: ssh.Config{
 			KeyExchanges: []string{sshKeyExchange},
-			Ciphers:      []string{sshCipher},
+			Ciphers:      sshCiphers(),
 		},
 	}
 }
@@ -565,7 +659,7 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 	// interactive first deploys ergonomic.
 	onUnknown := trustOnFirstUse(knownHostsPath)
 	if isTruthyEnv(os.Getenv(strictHostKeyEnv)) {
-		onUnknown = refuseUnpinnedHost
+		onUnknown = refuseUnpinnedHostIn(knownHostsPath)
 	}
 
 	return hostKeyCallbackFor(knownHostsPath, onUnknown)
@@ -596,7 +690,7 @@ func hostKeyCallbackFor(knownHostsPath string, onUnknown unknownHostFunc) (ssh.H
 		if !isUnknownHost(verifyErr) {
 			serverlogger.Error("Host key verification failed for %s: %v", hostname, verifyErr)
 
-			return verifyErr
+			return hostKeyMismatch(hostname, key, knownHostsPath, verifyErr)
 		}
 
 		return onUnknown(hostname, key)
@@ -632,14 +726,44 @@ func isUnknownHost(err error) bool {
 	return errors.As(err, &keyErr) && len(keyErr.Want) == 0
 }
 
-// refuseUnpinnedHost is the strict-mode policy: an unknown host is an error.
+// hostKeyMismatch is the error for a host whose key is not the pinned one.
+// It says how to check the new key, since the only safe fix is a person
+// confirming it on the server.
+func hostKeyMismatch(hostname string, key ssh.PublicKey, knownHostsPath string, cause error) error {
+	return fmt.Errorf("%w: %s presented %s, which is not the key pinned in %s. Unless the server was "+
+		"reinstalled or rekeyed, treat this as an attack and stop. Otherwise check the fingerprint on the "+
+		"server (`sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), then remove the old entry with "+
+		"`ssh-keygen -R %s -f %s` and connect again: %w",
+		ErrHostKeyRejected, hostname, ssh.FingerprintSHA256(key), knownHostsPath,
+		knownHostsHost(hostname), knownHostsPath, cause)
+}
+
+// knownHostsHost is how ssh-keygen -R names hostname: "[host]:port" for a
+// port other than 22, the bare host otherwise.
+func knownHostsHost(hostname string) string {
+	return knownhosts.Normalize(hostname)
+}
+
+// refuseUnpinnedHost is the strict-mode policy with the default known_hosts
+// file: an unknown host is an error.
 func refuseUnpinnedHost(hostname string, key ssh.PublicKey) error {
-	fingerprint := ssh.FingerprintSHA256(key)
+	return refuseUnpinnedHostIn("~/.ssh/known_hosts")(hostname, key)
+}
 
-	serverlogger.Error("Refusing to connect to unknown host %s (%s): strict host-key checking is on "+
-		"and the key is not pinned in known_hosts.", hostname, fingerprint)
+// refuseUnpinnedHostIn is the strict-mode policy: an unknown host is an
+// error that says how to pin it in knownHostsPath.
+func refuseUnpinnedHostIn(knownHostsPath string) unknownHostFunc {
+	return func(hostname string, key ssh.PublicKey) error {
+		fingerprint := ssh.FingerprintSHA256(key)
 
-	return fmt.Errorf("unknown host %s: %w (%s)", hostname, errUnpinnedHostKey, fingerprint)
+		serverlogger.Error("Refusing to connect to unknown host %s (%s): strict host-key checking is on "+
+			"and the key is not pinned in known_hosts.", hostname, fingerprint)
+
+		return fmt.Errorf("unknown host %s: %w: %w (%s). Check the fingerprint on the server "+
+			"(`sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), then pin it in %s, e.g. "+
+			"`ssh-keyscan -t ed25519 <host> >> %s` after comparing",
+			hostname, ErrHostKeyRejected, errUnpinnedHostKey, fingerprint, knownHostsPath, knownHostsPath)
+	}
 }
 
 // trustOnFirstUse returns the default policy: pin an unknown host's key in
@@ -901,7 +1025,11 @@ func (s *ServerStruct) UploadFile(ctx context.Context, serverName, localPath, re
 		return fmt.Errorf("upload canceled before starting: %w", err)
 	}
 
-	stopContextWatcher := closeOnContextCancellation(ctx, client.Client.Close)
+	// A canceled upload stops reading the local file, drains its in-flight
+	// writes and removes the partial remote file over the live connection.
+	// The connection is closed only if that takes longer than the grace,
+	// e.g. when the network is gone.
+	stopContextWatcher := closeOnContextCancellation(ctx, uploadCancelGrace, client.Client.Close)
 	defer stopContextWatcher()
 
 	err = client.upload(ctx, serverName, localPath, remotePath)
@@ -945,10 +1073,20 @@ func (c *SSHClient) upload(ctx context.Context, serverName, localPath, remotePat
 		return fmt.Errorf("failed to open remote file %s: %w", remotePath, err)
 	}
 
-	progress := &uploadProgressWriter{writer: remoteFile, written: atomic.Int64{}}
-	stopProgress := startProgressReporter(serverName, progress, localInfo.Size(), uploadProgressInterval)
+	progress := &uploadProgressReader{
+		source: contextReader{ctxErr: ctx.Err, reader: localFile},
+		read:   atomic.Int64{},
+	}
+	stopProgress := startProgressReporter(serverName, &progress.read, localInfo.Size(), uploadProgressInterval)
 
-	_, copyErr := io.Copy(progress, contextReader{ctxErr: ctx.Err, reader: localFile})
+	// ReadFromWithConcurrency keeps up to the client's max concurrent
+	// requests (64) write packets in flight. io.Copy into the file sends one
+	// 32 KiB write and waits for its reply before the next, which caps an
+	// upload at 32 KiB per round trip.
+	sent, copyErr := remoteFile.ReadFromWithConcurrency(progress, 0)
+	if copyErr == nil {
+		copyErr = verifyUploadSize(remoteFile.Stat, sent, localInfo.Size())
+	}
 
 	stopProgress()
 
@@ -956,7 +1094,7 @@ func (c *SSHClient) upload(ctx context.Context, serverName, localPath, remotePat
 		localPath:  localPath,
 		serverName: serverName,
 		remotePath: remotePath,
-		written:    progress.written.Load(),
+		sent:       progress.read.Load(),
 		total:      localInfo.Size(),
 		copyErr:    copyErr,
 		closeErr:   remoteFile.Close(),
@@ -965,12 +1103,36 @@ func (c *SSHClient) upload(ctx context.Context, serverName, localPath, remotePat
 	return finishUpload(ctx, result, c.SFTPClient.Remove)
 }
 
+// verifyUploadSize fails an upload unless both the bytes read from the local
+// file and the remote file's size equal the local size taken before the
+// upload started. A local file that shrank or grew mid-upload, or a remote
+// file the server stored short, is never reported as a finished tarball.
+func verifyUploadSize(remoteStat func() (os.FileInfo, error), sent, localSize int64) error {
+	if sent != localSize {
+		return fmt.Errorf("%w: read %d bytes but the local file was %d bytes when the upload started; "+
+			"did it change during the upload?", errUploadSizeMismatch, sent, localSize)
+	}
+
+	info, err := remoteStat()
+	if err != nil {
+		return fmt.Errorf("failed to stat uploaded file: %w", err)
+	}
+
+	if info.Size() != localSize {
+		return fmt.Errorf("%w: remote file is %d bytes, local file is %d bytes",
+			errUploadSizeMismatch, info.Size(), localSize)
+	}
+
+	return nil
+}
+
 // startProgressReporter logs upload progress every interval until the
 // returned stop function is called. stop waits for the reporter to exit.
-func startProgressReporter(serverName string, progress *uploadProgressWriter, total int64,
+func startProgressReporter(serverName string, sent *atomic.Int64, total int64,
 	interval time.Duration,
 ) func() {
 	done := make(chan struct{})
+	start := time.Now()
 
 	var reporterWG sync.WaitGroup
 
@@ -981,9 +1143,8 @@ func startProgressReporter(serverName string, progress *uploadProgressWriter, to
 		for {
 			select {
 			case <-ticker.C:
-				written := progress.written.Load()
-				serverlogger.Info("Upload progress to %s: %d/%d bytes (%.0f%%)",
-					serverName, written, total, uploadPercent(written, total))
+				serverlogger.Info("Upload progress to %s: %s",
+					serverName, formatUploadProgress(sent.Load(), total, time.Since(start)))
 			case <-done:
 				return
 			}
@@ -1003,57 +1164,78 @@ type uploadResult struct {
 	localPath  string
 	serverName string
 	remotePath string
-	written    int64
-	total      int64
+	// sent counts bytes handed to the SFTP client for sending; the server
+	// may not have acknowledged all of them.
+	sent  int64
+	total int64
 }
 
-// finishUpload turns the copy and close results into the upload's error,
-// removing a partial remote file when the upload did not complete.
+// finishUpload turns the copy and close results into the upload's error.
+// An upload that did not complete has its remote file removed: writes are
+// sent concurrently and can land out of order, so a partial file may have
+// holes anywhere and must never be mistaken for a finished tarball. When the
+// removal fails too, e.g. because a dead network forced the connection
+// closed, the error wraps ErrPartialUploadLeft and names the file left behind.
 func finishUpload(ctx context.Context, res *uploadResult, remove func(string) error) error {
-	if res.copyErr != nil {
-		ctxErr := ctx.Err()
-		if ctxErr != nil {
-			return errors.Join(
-				fmt.Errorf("upload canceled after %d/%d bytes: %w", res.written, res.total, ctxErr),
-				res.copyErr,
-			)
-		}
-
-		removeErr := remove(res.remotePath)
-
-		return errors.Join(
-			fmt.Errorf("failed to upload %s to %s:%s: %w", res.localPath, res.serverName, res.remotePath, res.copyErr),
-			res.closeErr, removeErr)
-	}
-
-	if res.closeErr != nil {
-		return fmt.Errorf("failed to close remote file %s: %w", res.remotePath, res.closeErr)
-	}
+	var failure error
 
 	ctxErr := ctx.Err()
-	if ctxErr != nil {
-		removeErr := remove(res.remotePath)
 
-		return errors.Join(fmt.Errorf("upload canceled: %w", ctxErr), removeErr)
+	switch {
+	case ctxErr != nil:
+		failure = errors.Join(
+			fmt.Errorf("upload canceled after %d/%d bytes sent: %w", res.sent, res.total, ctxErr),
+			res.copyErr, res.closeErr)
+	case res.copyErr != nil:
+		failure = errors.Join(
+			fmt.Errorf("failed to upload %s to %s:%s: %w", res.localPath, res.serverName, res.remotePath, res.copyErr),
+			res.closeErr)
+	case res.closeErr != nil:
+		failure = fmt.Errorf("failed to close remote file %s: %w", res.remotePath, res.closeErr)
+	default:
+		return nil
 	}
 
-	return nil
-}
-
-type uploadProgressWriter struct {
-	writer  io.Writer
-	written atomic.Int64
-}
-
-func (w *uploadProgressWriter) Write(data []byte) (int, error) {
-	written, err := w.writer.Write(data)
-	w.written.Add(int64(written))
-
-	if err != nil {
-		return written, fmt.Errorf("write remote file: %w", err)
+	removeErr := remove(res.remotePath)
+	if removeErr != nil {
+		removeErr = fmt.Errorf("%w: the partial file remains at %s:%s because removing it failed: %w",
+			ErrPartialUploadLeft, res.serverName, res.remotePath, removeErr)
 	}
 
-	return written, nil
+	return errors.Join(failure, removeErr)
+}
+
+// uploadProgressReader counts the bytes read from the local file. The SFTP
+// file pulls from it to fill write packets, so the count runs ahead of the
+// server's acknowledgements by at most the in-flight window.
+type uploadProgressReader struct {
+	source contextReader
+	read   atomic.Int64
+}
+
+func (r *uploadProgressReader) Read(data []byte) (int, error) {
+	read, err := r.source.Read(data)
+	r.read.Add(int64(read))
+
+	// contextReader already wraps real errors and returns io.EOF bare,
+	// which the caller compares against.
+	return read, err
+}
+
+// formatUploadProgress renders bytes sent, percent, average rate and ETA.
+func formatUploadProgress(sent, total int64, elapsed time.Duration) string {
+	rate := 0.0
+	if elapsed > 0 {
+		rate = float64(sent) / elapsed.Seconds()
+	}
+
+	eta := "unknown"
+	if rate > 0 && total >= sent {
+		eta = time.Duration(float64(total-sent) / rate * float64(time.Second)).Round(time.Second).String()
+	}
+
+	return fmt.Sprintf("%d/%d bytes (%.0f%%), %.1f MB/s, ETA %s",
+		sent, total, uploadPercent(sent, total), rate/bytesPerMB, eta)
 }
 
 func uploadPercent(written, total int64) float64 {
@@ -1064,7 +1246,10 @@ func uploadPercent(written, total int64) float64 {
 	return float64(written) / float64(total) * percentScale
 }
 
-func closeOnContextCancellation(ctx context.Context, closeConn func() error) func() {
+// closeOnContextCancellation closes the connection once ctx is done and
+// grace has then passed without the returned stop function being called;
+// a zero grace closes it as soon as ctx is done. stop waits for the watcher.
+func closeOnContextCancellation(ctx context.Context, grace time.Duration, closeConn func() error) func() {
 	done := make(chan struct{})
 
 	watcherDone := make(chan struct{})
@@ -1073,11 +1258,24 @@ func closeOnContextCancellation(ctx context.Context, closeConn func() error) fun
 
 		select {
 		case <-ctx.Done():
-			err := closeConn()
-			if err != nil {
-				serverlogger.Debug("close connection after cancellation: %v", err)
-			}
 		case <-done:
+			return
+		}
+
+		if grace > 0 {
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+
+			select {
+			case <-timer.C:
+			case <-done:
+				return
+			}
+		}
+
+		err := closeConn()
+		if err != nil {
+			serverlogger.Debug("close connection after cancellation: %v", err)
 		}
 	}()
 
@@ -1127,11 +1325,11 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 		return fmt.Errorf("download canceled before starting: %w", err)
 	}
 
-	// Like UploadFile: cancellation closes the connection, which unblocks the
+	// Cancellation closes the connection at once, which unblocks the
 	// SFTP transfer, instead of wrapping the source in a reader that checks
 	// ctx. Wrapping would hide sftp.File.WriteTo, the concurrent pipelined
 	// download path, and fall back to one round trip per 32 KiB read.
-	stopContextWatcher := closeOnContextCancellation(ctx, client.Client.Close)
+	stopContextWatcher := closeOnContextCancellation(ctx, 0, client.Client.Close)
 	defer stopContextWatcher()
 
 	remoteFile, err := client.SFTPClient.Open(remotePath)
@@ -1140,20 +1338,7 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 	}
 	defer closeQuietly("remote download source", remoteFile)
 
-	// #nosec G304 -- destination chosen by the CLI caller.
-	localFile, err := os.Create(localPath)
-	if err != nil {
-		return fmt.Errorf("failed to create local file: %w", err)
-	}
-
-	defer func() {
-		closeErr := localFile.Close()
-		if closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("failed to close local file: %w", closeErr))
-		}
-	}()
-
-	err = copyDownload(ctx, localFile, remoteFile)
+	err = downloadToFile(ctx, remoteFile, localPath)
 	if err != nil {
 		return err
 	}
@@ -1163,6 +1348,146 @@ func (s *ServerStruct) DownloadFile(ctx context.Context, serverName, remotePath,
 	serverlogger.Info("Downloaded %s:%s to %s", serverName, remotePath, localPath)
 
 	return nil
+}
+
+// downloadToFile copies src into a temp file beside localPath and renames it
+// into place only after a complete copy, so a failed or canceled download
+// never leaves a partial file at localPath nor clobbers one already there.
+// Otherwise it behaves like writing to localPath with os.Create did:
+//   - a localPath that is a symlink is written through, so the link stays
+//     and its target gets the download;
+//   - an existing file keeps its mode, and a new file gets downloadFilePerm.
+//
+// The temp file is synced before the rename, so a crash cannot leave
+// localPath renamed onto data that never reached the disk.
+func downloadToFile(ctx context.Context, src io.Reader, localPath string) (err error) {
+	destPath, mode, err := downloadDestination(localPath)
+	if err != nil {
+		return err
+	}
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(destPath), "."+filepath.Base(destPath)+".partial-*")
+	if err != nil {
+		return fmt.Errorf("failed to create local file: %w", err)
+	}
+
+	tmpPath := tmpFile.Name()
+
+	defer func() {
+		if err == nil {
+			return
+		}
+
+		removeErr := os.Remove(tmpPath)
+		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("failed to remove partial download %s: %w", tmpPath, removeErr))
+		}
+	}()
+
+	writeErr := copyDownload(ctx, tmpFile, src)
+	if writeErr == nil {
+		writeErr = finalizeDownload(tmpFile, mode)
+	}
+
+	closeErr := tmpFile.Close()
+	if closeErr != nil {
+		closeErr = fmt.Errorf("failed to close local file: %w", closeErr)
+	}
+
+	err = errors.Join(writeErr, closeErr)
+	if err != nil {
+		return err
+	}
+
+	err = os.Rename(tmpPath, destPath)
+	if err != nil {
+		return fmt.Errorf("failed to move download into place: %w", err)
+	}
+
+	return nil
+}
+
+// downloadDestination resolves localPath through any symlinks to the file a
+// download writes, and returns the mode that file gets.
+func downloadDestination(localPath string) (destPath string, mode fs.FileMode, err error) {
+	destPath, err = resolveSymlinks(localPath)
+	if err != nil {
+		return "", 0, fmt.Errorf("failed to resolve download destination: %w", err)
+	}
+
+	mode, err = downloadMode(destPath)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return destPath, mode, nil
+}
+
+// finalizeDownload gives a complete download its final mode and flushes it
+// to disk.
+func finalizeDownload(file *os.File, mode fs.FileMode) error {
+	err := file.Chmod(mode)
+	if err != nil {
+		return fmt.Errorf("failed to set download mode: %w", err)
+	}
+
+	err = file.Sync()
+	if err != nil {
+		return fmt.Errorf("failed to sync local file: %w", err)
+	}
+
+	return nil
+}
+
+// downloadMode is the mode a download to destPath gets: the mode of the
+// regular file already there, else downloadFilePerm.
+func downloadMode(destPath string) (fs.FileMode, error) {
+	info, err := os.Stat(destPath)
+
+	switch {
+	case err == nil && info.Mode().IsRegular():
+		return info.Mode().Perm(), nil
+	case err == nil, errors.Is(err, fs.ErrNotExist):
+		// Not a regular file (e.g. a directory): the rename reports it.
+		return downloadFilePerm, nil
+	default:
+		return 0, fmt.Errorf("failed to stat download destination: %w", err)
+	}
+}
+
+// resolveSymlinks follows name while it is a symlink and returns the path it
+// ends at, which need not exist: os.Create through a dangling symlink creates
+// its target, and so does a download.
+func resolveSymlinks(name string) (string, error) {
+	current := name
+
+	for range maxSymlinkHops {
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return current, nil
+		}
+
+		if err != nil {
+			return "", fmt.Errorf("stat %s: %w", current, err)
+		}
+
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return current, nil
+		}
+
+		target, err := os.Readlink(current)
+		if err != nil {
+			return "", fmt.Errorf("read symlink %s: %w", current, err)
+		}
+
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(current), target)
+		}
+
+		current = target
+	}
+
+	return "", fmt.Errorf("%w: %s", errTooManySymlinks, name)
 }
 
 // copyDownload copies src to dst with io.Copy, so a src that implements

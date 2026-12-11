@@ -37,12 +37,17 @@
             "include": {
               "type": "array",
               "items": { "type": "string", "minLength": 1 },
-              "description": "Globs (case-sensitive, * only). When set, only matching Doppler keys are pushed to the runtime. A default-excluded deploy credential named exactly (no *) is pushed."
+              "description": "Exact key names (no *) to push even though the default deploy-credential excludes drop them. Adds to the default set: every other Doppler key is pushed already."
             },
             "exclude": {
               "type": "array",
               "items": { "type": "string", "minLength": 1 },
               "description": "Globs for Doppler keys never pushed to the runtime, on top of the built-in deploy-credential and NEXT_PUBLIC_* excludes. Wins over include."
+            },
+            "only": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Globs (case-sensitive, * only). When set, only matching Doppler keys are pushed: an allowlist. include and exclude still apply to the keys it lets through."
             }
           }
         },
@@ -84,6 +89,19 @@
           "properties": {
             "include_subdomains": { "type": "boolean", "default": false },
             "preload": { "type": "boolean", "default": false, "description": "Adds preload and includeSubDomains." }
+          }
+        },
+        "waf": {
+          "type": "object",
+          "description": "VPS: the Coraza WAF (OWASP Core Rule Set) in front of the app.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["detect", "block", "off"],
+              "default": "detect",
+              "description": "detect: log matching requests to /var/log/caddy/audit.log and let them through (default for now). block: refuse them with 403; fail2ban bans repeat offenders. off: no WAF."
+            }
           }
         }
       }

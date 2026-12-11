@@ -26,6 +26,80 @@ nextdeploy ship explain
 nextdeploy plan explain
 ```
 
+### Choosing a server (VPS)
+
+`ship`, `rollback`, `status`, `logs`, `logs traffic`, `secrets`, `security check`, `destroy` and `upgrade-daemon` each act on one server.
+
+- One server in `nextdeploy.yml`: nothing to choose. Leave `--server` out.
+- More than one server: pass `--server <name>`, using the server's `name` or `host` from `nextdeploy.yml`. Without it the command stops before it builds, downloads or connects, and lists your servers:
+
+```text
+nextdeploy.yml lists 2 servers (web-01, web-02); choose one with --server, e.g. --server web-01
+```
+
+Only the chosen server is contacted, so a server that's down doesn't block a command aimed at another one.
+
+To act on every server at once, pass `--all` instead of `--server` (you can't combine them). `ship --all` deploys one release to every server (see [Deploying to every server](#deploying-to-every-server-vps)). `rollback --all`, `status --all`, `secrets ... --all`, `upgrade-daemon --all` and `prepare --all` also take it. `logs`, `logs traffic`, `security check` and `destroy` still act on one server.
+
+### Deploying to every server (VPS)
+
+```bash
+nextdeploy ship --all
+nextdeploy ship --all --allow-partial   # skip servers that are down, and say so
+```
+
+`ship --all` builds once and gives the build one release id, `<unix seconds>-<commit>`, on every server. Then:
+
+1. Before the build, it checks the app can run on several servers at all (see [Shared state](#shared-state-readiness) below). Then it connects to every server and reads the live release. If one can't be reached, it stops right there and changes nothing, unless you pass `--allow-partial`. That flag skips unreachable servers and reports them. They keep their old release. A server whose SSH settings are wrong on your machine (a `key_path` that doesn't exist, a key that won't parse) is a config error, not an unreachable server: `--allow-partial` doesn't skip it. Neither does it skip a server whose host key doesn't match the one in `known_hosts` (or, with `NEXTDEPLOY_STRICT_HOST_KEY=1`, isn't there at all). That's a security failure: the message names the server and says how to check the key on the server and replace the old entry (`ssh-keygen -R`), and the deploy stops with `stage: "config"`.
+2. It uploads the build to every server in parallel and unpacks it next to the live release. Traffic doesn't move yet. If any server fails here, none has switched.
+3. It switches servers in batches of `deployment.batch_size` (default 1), in `nextdeploy.yml` order. On each server the daemon starts the new release and waits for its health check before moving traffic.
+4. If a server fails its health check, the deploy stops. The daemon has already put that server back. With `deployment.on_failure: rollback_fleet` (the default), every server that already switched goes back to its previous release too. With `halt`, they stay on the new release and nothing more is switched.
+
+Configure it in `nextdeploy.yml`:
+
+```yaml
+deployment:
+  batch_size: 1              # servers switched at a time
+  on_failure: rollback_fleet # or: halt
+```
+
+All servers need a daemon that knows `stage` and `activate`. An older one is reported with the command that fixes it: `nextdeploy upgrade-daemon --all`.
+
+#### Server Actions key (VPS)
+
+Every VPS `ship` builds with a fixed `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, so Server Action IDs don't change between deploys and open tabs keep working. Before the build it reads the app's secret of that name on the servers it deploys to. If none has one, it generates a key, stores it there and uses it. A key in your environment wins. `ship --all` copies an existing key to servers without one and refuses servers with different keys (`stage: "config"`). `--server <name>` on a config with several servers uses that server's key but doesn't generate one. If a server can't be read, the build goes ahead unpinned, with a warning. `nextdeploy build` reads the servers' key the same way, read-only, and warns loudly when it can't. A build on disk is reused only if it was made with the same key (it records a hash of the key in `.next`), so changing or pinning the key rebuilds. The first pinned ship changes the IDs once. `--json` has `actions_key`: `env`, `server`, `generated` or `none`; it's `none` whenever the build being shipped wasn't made with the key. See [Several servers](/docs/vps/several-servers#the-server-actions-key).
+
+#### Shared state (readiness)
+
+On one server, Next.js keeps ISR pages and `fetch`/`unstable_cache` data in its own memory and disk. On several servers each one keeps its own copy, so `revalidatePath` on one server leaves the others serving the old page. `ship --all` checks for this, and for other per-server state, before it changes anything. It checks twice: before the build (nextdeploy.yml, next.config and your source, without connecting), and again after the build (the build's ISR routes and Server Actions, and each server's secret *names*, never values). Every finding is printed with a `fix:` line and is in `--json` as `readiness`. Any error stops the deploy with `stage: "config"` and nothing changed.
+
+| Code | Level | When |
+| :--- | :--- | :--- |
+| `CACHE_NOT_SHARED` | error | The app has ISR routes, calls `revalidatePath`, `revalidateTag`, `unstable_cache` (or sets `revalidate`), or uses `"use cache"`, and nothing shares the cache. Fix: `nextdeploy cache init`. |
+| `CACHE_NEEDS_STANDALONE` | error | `deployment.shared_cache: redis`, but the build isn't `output: 'standalone'`. |
+| `REDIS_URL_MISSING` | error | `shared_cache: redis`, and some servers have no `NEXTDEPLOY_REDIS_URL` secret. |
+| `REDIS_URL_DIFFERS` | error | The servers have different `NEXTDEPLOY_REDIS_URL` values, so different caches. |
+| `ACTIONS_KEY_PARTIAL` | error | `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` is set on some servers only. A form rendered by one server fails when it's posted to another. |
+| `ACTIONS_KEY_DIFFERS` | error | The key has different values on different servers. |
+| `TLS_NEEDS_DNS01` | error | `app.domain` is set and there's no `ssl_config.dns_provider`. Each server's Caddy gets its certificate with an HTTP challenge, which can land on another server. Fix: `dns_provider: cloudflare` and the token below. |
+| `DNS_TOKEN_MISSING` | error | `ssl_config.dns_provider: cloudflare`, and some servers have no `NEXTDEPLOY_DNS_API_TOKEN` secret, so their Caddy would use the HTTP challenge. |
+| `ACTIONS_KEY_NOT_PINNED` | warn | The app uses Server Actions and no server has the key, because ship couldn't pin one (see [Server Actions key](#server-actions-key-vps)). This deploy is fine (every server gets one build); a form opened before the next deploy fails after it. |
+| `TLS_DNS01_MANUAL` | warn | `ssl_config.dns_provider` names a provider NextDeploy doesn't configure in Caddy (it does `cloudflare`). Each server needs that DNS plugin and token set up by hand. |
+| `CUSTOM_CACHE_HANDLER` | warn | next.config sets its own `cacheHandler`. NextDeploy can't check it's shared. |
+| `LOCAL_CACHE` | warn | `deployment.shared_cache: none`: you chose a separate cache per server. |
+| `SECRETS_UNREADABLE` | warn | A server's secret names couldn't be read, so its keys weren't checked. |
+
+```json
+"readiness": [
+  {"level": "error", "code": "CACHE_NOT_SHARED",
+   "message": "this app caches pages or data (revalidate or cache calls in app/api/revalidate/route.ts), and each of the 2 servers would keep its own copy: ...",
+   "fix": "run `nextdeploy cache init` and follow its steps (one Redis for every server), or set deployment.shared_cache: none to accept a separate cache per server"}
+]
+```
+
+`ship --server <name>` on a multi-server config runs the same checks, as warnings, and deploys to that server: it reads the other servers' secret names and checksums to compare, and changes nothing on them. See [Several servers](/docs/vps/several-servers) for the shared cache and the Server Actions key.
+With `ingress.type: cloudflare_lb`, each server is also taken out of the Cloudflare load balancer before it switches and put back after, with `ingress.drain_seconds` in between. `deployment.batch_size` must then be smaller than the number of reachable servers. See [Load balancer](/docs/vps/load-balancer).
+
 ---
 
 ## Exit codes
@@ -79,6 +153,8 @@ nextdeploy build [flags]
 #### Flags
 - `--force` / `-f`: Rebuild everything even if the inputs match `.nextdeploy/build.lock`.
 
+On a VPS target without `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` in the environment, `build` reads the key `ship` pinned on the servers (read-only; it never generates or stores one), so its Server Action IDs match a deploy's. If no server can be read, or they hold different keys, it builds without one and warns that the IDs will differ from the deployed release.
+
 ---
 
 ### `nextdeploy ship` (alias: `deploy`)
@@ -95,7 +171,22 @@ nextdeploy ship [flags]
 - `--force` / `-f`: Full rebuild even if the incremental build cache matches.
 - `--canary <1-99>`: Cloudflare only. Send this percentage of traffic to the new version, then run `nextdeploy promote`.
 - `--no-provision`: Skip creating Cloudflare resources (assumes `nextdeploy apply` already ran).
+- `--server <name>`: VPS only. The server to deploy to, by `name` or `host`. Required when `nextdeploy.yml` lists more than one; checked before the build. See [Choosing a server](#choosing-a-server-vps).
+- `--all`: VPS only. Deploy one release to every server: stage on all, then switch in health-gated batches. See [Deploying to every server](#deploying-to-every-server-vps).
+- `--allow-partial`: With `--all`. Skip servers that are unreachable when the deploy starts instead of refusing. They're listed in the output and keep their old release.
 - `--verbose` / `-v`: Print streaming progress for asset uploads and deployment steps.
+
+#### Uploading the release (VPS)
+
+The release tarball goes to each server over SFTP with many writes in flight at once, so a long round trip doesn't cap the speed. Every 5 seconds ship prints how far it got:
+
+```text
+Upload progress to web-01: 41943040/83886080 bytes (50%), 12.4 MB/s, ETA 3s
+```
+
+When the upload finishes, ship checks that the bytes it read and the file on the server both match the local size (`upload size mismatch` otherwise). An upload that fails or that you cancel has its partial file removed from the server, over the same connection, before ship exits; only when that can't be done does the error say `partial upload left on the server`, with the path. The CLI offers AES-GCM ciphers first and ChaCha20-Poly1305 as a fallback.
+
+A server whose SSH host key doesn't match `~/.ssh/known_hosts` is refused with `host key rejected`, and the error says how to check the server's fingerprint. `ship --all` treats that as a configuration error (`stage: "config"`), not a server that's down, so `--allow-partial` never skips it. See [Troubleshooting](/docs/reference/troubleshooting).
 
 #### `--json` output
 
@@ -137,7 +228,35 @@ When `stage` is `build`, the report also has `diagnostics`, parsed from the `nex
 ]
 ```
 
-`kind` is one of `type_error`, `module_not_found`, `syntax_error`, `client_api_in_server_component`, `server_api_in_client_component`, `dynamic_server_usage`, `missing_suspense_boundary`, `prerender_error`, `out_of_memory`, `build_error`. Prerender problems carry `route` instead of (or as well as) `file`. Without `--json`, the same list is printed at the end of the build log with a `fix:` line under each one. On success you also get `live_url`, plus `preview_url` and `worker_name` on Cloudflare, or `server` on a VPS.
+`kind` is one of `type_error`, `module_not_found`, `syntax_error`, `client_api_in_server_component`, `server_api_in_client_component`, `dynamic_server_usage`, `missing_suspense_boundary`, `prerender_error`, `out_of_memory`, `build_error`. Prerender problems carry `route` instead of (or as well as) `file`. Without `--json`, the same list is printed at the end of the build log with a `fix:` line under each one. On success you also get `live_url`, plus `preview_url` and `worker_name` on Cloudflare, or `server` on a VPS. A VPS ship always carries `waf_mode` (`detect`, `block` or `off`; see [The WAF](/docs/vps/caddy#the-waf)), and in `detect` ship prints a one-line note that attacks are logged, not blocked.
+
+With `--all`, `server` is `"all"` and the report has a `fleet` object with one entry per server, in `nextdeploy.yml` order. Its keys are stable:
+
+```json
+"fleet": {
+  "release_id": "1765000100-a1b2c3d",
+  "batch_size": 1,
+  "on_failure": "rollback_fleet",
+  "allow_partial": false,
+  "partial": false,
+  "failed_phase": "activate",
+  "nodes": [
+    {"server": "web-01", "state": "rolled_back", "previous_release": "1765000000-9f8e7d6",
+     "staged": true, "activated": false, "rolled_back": true, "skipped": false},
+    {"server": "web-02", "state": "failed", "previous_release": "1765000000-9f8e7d6",
+     "staged": true, "activated": false, "rolled_back": false, "skipped": false,
+     "error": "health check failed"},
+    {"server": "web-03", "state": "staged", "previous_release": "1765000000-9f8e7d6",
+     "staged": true, "activated": false, "rolled_back": false, "skipped": false}
+  ]
+}
+```
+
+`state` is one of `live` (serving the new release), `rolled_back` (switched, then put back), `failed` (this server's own step failed; after a failed health check it's back on its previous release), `staged` (unpacked, never switched), `skipped` (unreachable, `--allow-partial`) or `unchanged`. `failed_phase` is `inspect`, `stage` or `activate`, and the top-level `stage` is `connect`, `upload` or `activate` to match (`config` when a server's SSH settings in `nextdeploy.yml` can't be used). `partial` is true when any server was skipped. The deploy then succeeds, but the servers aren't all on one release.
+
+With `--all`, the report can also have `readiness` (see [Shared state](#shared-state-readiness)). If `--verify` fails after a fleet deploy, the error points at `nextdeploy status --all` and `nextdeploy rollback --all`.
+
+With a [load balancer](/docs/vps/load-balancer) (`ingress.type: cloudflare_lb`), each node that was taken out of rotation for its switch also has `"drained": true`. It's back in rotation unless its `error` says the undrain failed (then run `nextdeploy undrain <server>`). A node that was already out of rotation (drained by hand) has `"manually_drained": true` instead: it switched but stays out until you run `nextdeploy undrain <server>`. Without a load balancer both keys are absent.
 
 ---
 
@@ -153,12 +272,21 @@ nextdeploy rollback --steps 2
 
 # Roll back to a specific commit or release hash
 nextdeploy rollback --to a1b2c3d
+
+# VPS: go to an exact release id (see status --all)
+nextdeploy rollback --release 1765000000-a1b2c3d
+
+# VPS: every server back to the same release
+nextdeploy rollback --all
 ```
 
 #### Flags
 - `--steps <int>`: Number of releases to roll back (default: 1).
 - `--to <sha>`: The git commit of the release to roll back to.
+- `--release <id>`: VPS only. The exact release id to go back to. Can't be combined with `--to` or `--steps`. NextDeploy reads the live release back afterwards to check it landed.
 - `--environment` / `-e <name>`: Roll back a named environment.
+- `--server <name>`: VPS only. The server to roll back. Required when `nextdeploy.yml` lists more than one. Other servers keep their current release.
+- `--all`: VPS only. Roll every server back to the same release, one at a time, stopping at the first failure. It refuses when the servers are on different releases, unless `--release` names the target. It also refuses if any server can't be reached.
 
 ---
 
@@ -171,6 +299,8 @@ nextdeploy status --json -e pr-42
 ```
 
 With `--json` you get the same core fields on every target: `healthy`, `status` (for example `Online (HTTP 200 - 84ms)`, `Degraded (HTTP 500 - 120ms)` or `Unreachable (...)`), `live_url`, `app`, `target` and `environment`. A VPS also gets `service` (the systemd state, PID and memory). Serverless targets also get `resources`. In `--json` mode, `status` exits 1 when `healthy` is false, so you can use it as a CI gate.
+
+On a VPS with more than one server, add `--server <name>` to choose which one to ask, or `--all` to ask every server. With `--all` you get one row per server (`servers[]`: `server`, `reachable`, `release`, `service`, `error`) plus `releases` and `mixed_releases`. `healthy` is true only when every server is reachable, online and on the same release. `status --all` exits 1 otherwise, with or without `--json`.
 
 ---
 
@@ -199,6 +329,7 @@ nextdeploy logs --all
 - `--audit`: Stream security and deployment audit events.
 - `--daemon`: Stream `nextdeployd` system service logs.
 - `--all`: Stream all log channels simultaneously.
+- `--server <name>`: VPS only. The server to stream from. Required when `nextdeploy.yml` lists more than one.
 
 ### `nextdeploy logs traffic`
 VPS only. Reads Caddy's access log on the server and reports who visited (human, verified-bot, declared-bot, fake-bot, scanner, automation), from which countries, and which layer served them (Caddy static, Go sidecar, Node). See [Monitoring](/docs/operations/monitoring) for what each label means.
@@ -220,6 +351,7 @@ nextdeploy logs traffic --json
 - `--top <n>`: Rows per section. Default 10.
 - `--no-verify`: Skip the DNS check of crawler identities.
 - `--environment <env>`: A named environment.
+- `--server <name>`: The server whose access log to read. Required when `nextdeploy.yml` lists more than one.
 
 ---
 
@@ -248,6 +380,41 @@ nextdeploy secrets sync
 # Prune undeclared remote secrets
 nextdeploy secrets prune
 ```
+
+#### Flags
+These work on every `secrets` subcommand.
+- `--environment` / `-e <name>`: A named environment.
+- `--server <name>`: VPS only. The server whose daemon holds the secrets. Required when `nextdeploy.yml` lists more than one. Secrets are stored per server.
+- `--all`: VPS only. Run on every server in turn (`set`, `unset`, `load`, `sync`, `get`, `list`; not `prune`). After a write, NextDeploy asks each daemon for a checksum of the app's secrets and exits 1, naming the servers, if they differ.
+- `--replace-actions-key`: VPS only, on `load` and `sync`. Without it, a `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` that differs from the one the server holds is skipped with a warning and the server keeps its key, because a new key changes every Server Action ID once. The same value is left alone, and a server with no key gets it. See [Secrets NextDeploy uses on a VPS](/docs/secrets/overview#secrets-nextdeploy-uses-on-a-vps).
+
+If a key fails to write, or `get` can't find it, the command exits 1 on every target (VPS, Cloudflare, AWS). So does a `set` argument that isn't `KEY=VALUE`; the valid ones are still set. They used to exit 0.
+
+Two values are checked before anything is written, on every target, because a bad one breaks every server that gets it:
+- `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` must be base64 of 16, 24 or 32 bytes. Generate it with `openssl rand -base64 32`.
+- `NEXTDEPLOY_REDIS_URL` must be `redis://` or `rediss://` with a host, an optional port and an optional numeric database.
+
+Neither may keep the quotes of a `.env` line. The error never repeats the value.
+
+---
+
+### `nextdeploy cache`
+Shares the Next.js cache between VPS servers through a Redis you run.
+
+```bash
+nextdeploy cache init          # set deployment.shared_cache: redis and print the next steps
+nextdeploy cache init --json   # {changed, config, standalone, next_steps}
+nextdeploy cache explain
+```
+
+`cache init` adds one line, `shared_cache: redis` under `deployment`, to `nextdeploy.yml` and keeps everything else as it was. It checks the edited file loads before it replaces the original. Running it again changes nothing. It refuses on a serverless target, and when `shared_cache` is already `none` (change that by hand if you mean it). Then:
+
+```bash
+nextdeploy secrets set --all NEXTDEPLOY_REDIS_URL=redis://:<password>@<private-ip>:6379
+nextdeploy ship --all
+```
+
+The build needs `output: 'standalone'`. See [Several servers](/docs/vps/several-servers).
 
 ---
 
@@ -300,6 +467,8 @@ nextdeploy generate-ci --provider gitlab
 nextdeploy generate-ci --provider github --preview
 ```
 
+On a VPS target with more than one server in `nextdeploy.yml`, the deploy step runs `nextdeploy ship --verify --all`; with one server it runs `nextdeploy ship --verify`. If you add or remove servers, run `generate-ci --force` again.
+
 ---
 
 ### `nextdeploy prepare`
@@ -310,14 +479,20 @@ nextdeploy prepare [flags]
 ```
 
 #### Flags
-- `--server` / `-s <name>`: Prepare one server defined in `nextdeploy.yml`.
-- `--all`: Prepare every configured server, one after another.
+- `--server <name>`: Prepare one server defined in `nextdeploy.yml`, by `name` or `host`. Required when it lists more than one, unless you pass `--all`.
+- `--all`: Prepare every configured server, one after another. Each one gets its own SSH connection.
 - `--allow-root`: Allow setup to run as root.
 - `--skip-runtimes`: Skip Node.js/Bun runtime installation.
 - `--skip-hardening`: Skip all hardening: logrotate, fail2ban, SSH hardening, the firewall and automatic security updates.
 - `--skip-firewall`: Harden the host but leave the firewall alone (for a host that serves other ports, or one your provider firewalls).
 - `--stream`: Stream raw remote SSH output to your terminal.
 - `--verbose` / `-v`: Enable detailed diagnostic output.
+
+Caddy is installed with the Coraza WAF and the Cloudflare DNS module (for `ssl_config.dns_provider: cloudflare`, see [Several servers](/docs/vps/several-servers#tls-certificates)). A Caddy from an older prepare is replaced once to add the DNS module.
+
+With `ingress.type: external`, prepare admits 80/443 from `ingress.trusted_proxies` only and fail2ban never bans them. `status` and `security check` then warn about any app on the server without `ingress.type: external`. See [Load balancer](/docs/vps/load-balancer).
+
+There is no flag for Cloudflare: prepare reads `app.behind_cloudflare` from `nextdeploy.yml`. When it is `true`, the firewall allows 80/443 from Cloudflare's IP ranges only, fail2ban bans in Caddy, and prepare prints the hostnames that must be proxied (orange cloud). When it is `false`, prepare opens 80/443 to everyone again. See [Behind Cloudflare](/docs/vps/caddy).
 
 ---
 
@@ -330,10 +505,11 @@ nextdeploy security check --accept   # the changes it found are yours
 ```
 
 #### Flags
-- `--json`: The report as JSON.
+- `--json`: The report as JSON. `waf` lists each app's WAF mode (`{"app", "mode"}`).
 - `--accept`: Record the current state (keys, accounts, cron jobs, services, listeners) as expected.
 - `--verbose` / `-v`: Also list passed checks.
 - `--environment <env>`: A named environment.
+- `--server <name>`: The server to check. Required when `nextdeploy.yml` lists more than one.
 
 Exit codes: `0` no high or critical findings, `2` high, `3` critical.
 
@@ -358,6 +534,54 @@ nextdeploy destroy
 # Destroy named preview stack with confirmation bypass
 nextdeploy destroy --environment pr-42 --force
 ```
+
+On a VPS with more than one server, `destroy` removes the app from one server: pass `--server <name>`. It refuses before asking for confirmation if you leave it out.
+
+---
+
+### `nextdeploy ingress`
+VPS with `ingress.type: cloudflare_lb` only. Manages the Cloudflare load balancer in front of your servers. See [Load balancer](/docs/vps/load-balancer).
+
+```bash
+nextdeploy ingress apply --dry-run
+nextdeploy ingress apply
+nextdeploy ingress status --json
+```
+
+`ingress apply` creates or updates a health monitor, a pool `nextdeploy-<app>` with every server, and a proxied load balancer for `app.domain`. With `ingress.tls_challenge: origin_ca` it also installs a Cloudflare Origin CA certificate on every server that has none.
+
+#### Flags
+- `apply --dry-run`: Show what would change, change nothing. The zone is still looked up.
+- `apply --rotate-cert`: Issue a new Origin CA certificate and install it on every server.
+- `apply --json`, `status --json`: The result as JSON.
+
+---
+
+### `nextdeploy drain` / `nextdeploy undrain`
+VPS with `ingress.type: cloudflare_lb` only. Takes one server out of the load balancer, or puts it back.
+
+```bash
+nextdeploy drain web-02
+nextdeploy undrain web-02
+```
+
+The server is named by its `name` or `host`. `drain` refuses to take out the last server in rotation. `--json` prints `{server, in_rotation}`.
+
+---
+
+### `nextdeploy upgrade-daemon` (alias: `update-daemon`)
+Downloads the latest `nextdeployd` release for your server's architecture (`x86_64` or `aarch64`, read with `uname -m`), checks it against the release's `checksums.txt` (as `nextdeploy update` does), uploads it to your VPS and restarts the daemon once no deploy is running. Use it when the daemon on the server is too old for a command.
+
+```bash
+nextdeploy upgrade-daemon
+nextdeploy upgrade-daemon --server web-02
+```
+
+The restart waits until no deploy, rollback or destroy is running on that server, the same wait the daemon's own updates make (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)). If one is still running after 5 minutes, nothing is restarted and the command fails; run it again once the deploy has finished. After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. Any architecture other than x86_64 or aarch64 is refused with an error that names it.
+
+#### Flags
+- `--server <name>`: The server to upgrade. Required when `nextdeploy.yml` lists more than one.
+- `--all`: Upgrade every server, one at a time. Each architecture's release is downloaded once. It stops at the first server that fails, and the servers after it aren't touched.
 
 ---
 

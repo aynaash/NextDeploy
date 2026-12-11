@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/shared/config"
@@ -117,17 +118,26 @@ func runPrepareAgent(
 	serverCfg *config.ServerConfig,
 	out io.Writer,
 	opts agentOptions,
-	openSSH func() (sshDeploySession, error),
+	openSSH func(target string) (sshDeploySession, error),
 ) error {
 	prepareNoteWrite(palette.Amber.New().Fprintf(out,
 		"\n Preparing server: %s (%s) — agent mode, no Python/Ansible required\n\n",
 		serverName, serverCfg.Host))
 
-	srv, err := openSSH()
+	// Dial only this server: with --all, runPrepareAgent runs once per server,
+	// and dialing every server each time let one dead node block the rest.
+	srv, err := openSSH(serverName)
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", serverName, err)
 	}
 	defer func() { prepareLogIgnored("close SSH connection", srv.CloseSSHConnection()) }()
+
+	// The SSH client is keyed by the config name, which is empty for an
+	// unnamed server (serverName is then its host).
+	clientKey, err := srv.Target()
+	if err != nil {
+		return fmt.Errorf("connect to %s: %w", serverName, err)
+	}
 
 	var args []string
 	if opts.SkipRuntimes {
@@ -142,11 +152,24 @@ func runPrepareAgent(
 		args = append(args, "--skip-firewall")
 	}
 
+	// Always explicit: nextdeployd treats a missing flag as "keep the host's
+	// current mode" (what a CLI from before the flag sends), so only an
+	// explicit =false can switch a locked host back to open. The bootstrap
+	// above installs this CLI's nextdeployd first, so the flag is known.
+	args = append(args, "--behind-cloudflare="+strconv.FormatBool(opts.BehindCloudflare))
+
+	// Only for ingress.type: external, so every other prepare sends exactly
+	// what it sent before. Without it the daemon follows --behind-cloudflare,
+	// which converges a host away from a load balancer it was locked to.
+	if len(opts.TrustedProxies) > 0 {
+		args = append(args, "--trusted-proxies="+strings.Join(opts.TrustedProxies, ","))
+	}
+
 	script := bootstrapScript(strings.Join(args, " "))
 
 	// Stream so the operator watches each step land, and so a hang is visible
 	// rather than looking like a silent stall.
-	_, err = srv.ExecuteCommand(ctx, serverName, script, out)
+	_, err = srv.ExecuteCommand(ctx, clientKey, script, out)
 	if err != nil {
 		return fmt.Errorf("prepare on %s: %w", serverName, err)
 	}
@@ -159,6 +182,15 @@ type agentOptions struct {
 	SkipRuntimes  bool
 	SkipHardening bool
 	SkipFirewall  bool
+	// BehindCloudflare is app.behind_cloudflare from nextdeploy.yml.
+	BehindCloudflare bool
+	// TrustedProxies is ingress.trusted_proxies (ingress.type: external):
+	// the firewall admits 80/443 from these only, and fail2ban never bans
+	// them.
+	TrustedProxies []string
+	// Domain is app.domain, named in the reminder to proxy its DNS when
+	// prepare locks the server to Cloudflare.
+	Domain string
 }
 
 // legacyAnsibleNotice is printed when the operator opts back into the playbook,

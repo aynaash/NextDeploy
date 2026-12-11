@@ -1,12 +1,16 @@
 {
   "total": {
-    "lines": 99.18,
-    "branches": 94.92
+    "lines": 99.23,
+    "branches": 94.96
   },
   "files": {
+    "cli/internal/cachehandler/nextdeploy-cache-handler.cjs": {
+      "lines": 99.63,
+      "branches": 95.83
+    },
     "internal/packaging/runtime/bridge.js": {
-      "lines": 98.79,
-      "branches": 88.55
+      "lines": 99.04,
+      "branches": 88.76
     },
     "shared/nextcompile/runtime_src/action_manifests.mjs": {
       "lines": 100,

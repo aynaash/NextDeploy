@@ -1,9 +1,52 @@
 package nextcore
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
+
+// serverReferenceManifestName is the file Next writes under <distDir>/server
+// listing every Server Action of an App Router build (empty maps when there
+// are none).
+const serverReferenceManifestName = "server-reference-manifest.json"
+
+// serverReferenceManifest is the part of the manifest that says whether the
+// build has Server Actions: one entry per action id, per runtime.
+type serverReferenceManifest struct {
+	Node map[string]json.RawMessage `json:"node"`
+	Edge map[string]json.RawMessage `json:"edge"`
+}
+
+// buildHasServerActions reports whether the build in cwd/distDir has any
+// Server Action. experimental.serverActions only mattered in Next 13; from
+// Next 14 actions need no flag, so the build's manifest is what tells.
+func buildHasServerActions(cwd, distDir string) bool {
+	if distDir == "" {
+		distDir = nextBuildDistDirDefault
+	}
+
+	path := filepath.Join(cwd, distDir, "server", serverReferenceManifestName)
+
+	// #nosec G304 -- a fixed Next.js manifest name under the project's build output.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+
+	var manifest serverReferenceManifest
+
+	err = json.Unmarshal(data, &manifest)
+	if err != nil {
+		NextCoreLogger.Warn("Could not read %s (%v); assuming the app has no Server Actions.", path, err)
+
+		return false
+	}
+
+	return len(manifest.Node) > 0 || len(manifest.Edge) > 0
+}
 
 const (
 	// nextBuildDistDirDefault is the Next.js build output directory used when

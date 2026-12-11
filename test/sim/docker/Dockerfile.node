@@ -1,0 +1,45 @@
+# Simulator VPS node: the stress node image (test/stress/Dockerfile.vps-node,
+# built by the harness as ndsim-vps-node) plus what `nextdeploy prepare`
+# would download on every run. Prepare still runs in full against it; these
+# only turn its slow download steps into "already done" checks, the way a
+# provider image with the packages preinstalled would.
+ARG BASE=ndsim-vps-node
+
+# Caddy with the Coraza WAF module and the Cloudflare DNS module: prepare's
+# module check (corazaStep) wants both, and without the DNS module it fetches
+# Caddy again in every scenario. Prepare fetches the same build from Caddy's
+# download API, which builds on demand and often stalls for minutes; building
+# it here once with xcaddy keeps image builds reliable.
+FROM golang:1-alpine AS caddy
+RUN go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest && \
+    xcaddy build --output /caddy --with github.com/corazawaf/coraza-caddy/v2 \
+      --with github.com/caddy-dns/cloudflare
+
+FROM ${BASE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Firewall, fail2ban and the packages prepare installs, plus tc for netem.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ufw iptables fail2ban python3-systemd unattended-upgrades logrotate \
+    debian-keyring debian-archive-keyring apt-transport-https gnupg \
+    iproute2 sqlite3 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Caddy from its apt repo (the same one prepare adds: it brings the caddy
+# user and unit), then the Coraza build over its binary, as prepare does.
+RUN curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+      | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg && \
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+      > /etc/apt/sources.list.d/caddy-stable.list && \
+    apt-get update && apt-get install -y --no-install-recommends caddy && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY --from=caddy /caddy /usr/bin/caddy
+RUN caddy list-modules | grep -qiE 'coraza|http.handlers.waf'
+
+# Caddy stays enabled, so it is already running when prepare starts, as on a
+# host where the Caddy package was installed (its postinst starts it).
+# Prepare then adds caddy to the nextdeploy group while it runs; a running
+# process keeps its old groups, so prepare must restart it or every
+# /_next/static file 403s.
+RUN systemctl is-enabled caddy

@@ -1,0 +1,8 @@
+node_modules/
+.next/
+.nextdeploy/
+next-env.d.ts
+public/blob.bin
+*.tar.gz
+nextdeploy.yml
+.ndsim-pkg-hash

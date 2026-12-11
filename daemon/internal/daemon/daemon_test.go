@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -15,12 +14,6 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 )
-
-// errDaemonTestUpdate stands in for a failed self-update.
-var errDaemonTestUpdate = errors.New("download failed")
-
-// errDaemonTestUpToDate mimics the updater's "nothing to do" error.
-var errDaemonTestUpToDate = errors.New("daemon is up to date")
 
 // newDaemonForTest wires a daemon with a quiet sidecar manager, a socket
 // server whose socket path is socketPath, and a log captured in the buffer.
@@ -93,27 +86,24 @@ func TestRunDaemonUpdateLoopStopsBeforeFirstCheck(t *testing.T) {
 	})
 }
 
-func TestLogDaemonUpdateResult(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{name: "applied", err: nil, want: "Update successfully applied"},
-		{name: "up to date", err: errDaemonTestUpToDate, want: "already up to date"},
-		{name: "failed", err: errDaemonTestUpdate, want: "auto-update failed: download failed"},
+// The hourly check installs through the handler, so its restart waits for
+// running deploys like a ship's check does.
+func TestCheckAndUpdateGoesThroughTheHandler(t *testing.T) {
+	daemon, logs := newDaemonForTest(t, filepath.Join(t.TempDir(), "sock"))
+
+	daemon.checkAndUpdate() // No updater: nothing to do.
+
+	calls := 0
+	daemon.commandHandler.selfUpdate = func(string) (bool, error) {
+		calls++
+
+		return false, nil
 	}
 
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			var logs bytes.Buffer
+	daemon.checkAndUpdate()
 
-			logDaemonUpdateResult(log.New(&logs, "", 0), testCase.err)
-
-			if !strings.Contains(logs.String(), testCase.want) {
-				t.Errorf("log = %q, want %q", logs.String(), testCase.want)
-			}
-		})
+	if calls != 1 || !strings.Contains(logs.String(), "Checking for daemon updates") {
+		t.Errorf("calls = %d, log = %q", calls, logs.String())
 	}
 }
 

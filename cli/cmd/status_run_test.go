@@ -18,7 +18,7 @@ import (
 const statusTestDaemonOutput = "Warning: noise\nStatus: Online\nPID: 1234\nMemory: 52.10MB\n"
 
 func statusTestOptions(jsonOutput bool, environment string) statusOptions {
-	return statusOptions{jsonOutput: jsonOutput, environment: environment}
+	return statusOptions{jsonOutput: jsonOutput, environment: environment, server: "", all: false}
 }
 
 func TestRunStatusConfigErrors(t *testing.T) {
@@ -150,7 +150,7 @@ func TestRunStatusVPSFailures(t *testing.T) {
 			session.closeErr = errRemoteTestClose
 
 			deps := failingRemoteDeps(t)
-			deps.openSSH = func() (sshDeploySession, error) {
+			deps.openSSH = func(string) (sshDeploySession, error) {
 				if testCase.openErr != nil {
 					return nil, testCase.openErr
 				}

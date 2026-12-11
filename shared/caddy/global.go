@@ -46,7 +46,35 @@ const (
 	// ClientIPCloudflare trusts CF-Connecting-IP on requests from
 	// Cloudflare's ranges (app.behind_cloudflare).
 	ClientIPCloudflare
+	// ClientIPProxies trusts the right-most untrusted X-Forwarded-For entry
+	// on requests from ingress.trusted_proxies (ingress.type: external), or
+	// the PROXY protocol header from them with ingress.proxy_protocol.
+	ClientIPProxies
 )
+
+// ClientIP is where Caddy takes the visitor IP from: the source, plus the
+// load balancer's CIDRs and its PROXY protocol for ClientIPProxies.
+type ClientIP struct {
+	Source ClientIPSource
+	// Proxies are the trusted load balancer CIDRs (ClientIPProxies only).
+	Proxies []string
+	// ProxyProtocol reads the visitor IP from the PROXY protocol header the
+	// load balancer sends, instead of X-Forwarded-For (ClientIPProxies only).
+	ProxyProtocol bool
+}
+
+// proxiesComment is the second line of the ClientIPProxies block. It keeps
+// GlobalOptionsMarker in the file (prepare's seeded check looks for it) and
+// lets proxiesGlobalRe find the block again whatever proxies it lists.
+const proxiesComment = "# " + GlobalOptionsMarker + "  (off: ingress.type external, the visitor IP comes from " +
+	"ingress.trusted_proxies)"
+
+// proxyProtocolTimeout bounds how long Caddy waits for a PROXY header.
+const proxyProtocolTimeout = "5s"
+
+// proxiesGlobalRe matches a ClientIPProxies block with any proxy list.
+var proxiesGlobalRe = regexp.MustCompile(`\{\n\torder coraza_waf first\n\t` + regexp.QuoteMeta(proxiesComment) +
+	`\n\tservers \{\n(?:\t\t[^\n]*\n)+?\t\}\n\}\n`)
 
 // GlobalOptions is the global options block for /etc/caddy/Caddyfile on a
 // server with no app behind Cloudflare: no proxy is trusted, so client_ip is
@@ -63,7 +91,18 @@ func GlobalOptions() string {
 // overwrites CF-Connecting-IP on every request, Worker subrequests included,
 // so it cannot be spoofed; X-Forwarded-For is never trusted.
 func GlobalOptionsFor(source ClientIPSource) string {
-	if source != ClientIPCloudflare {
+	return GlobalOptionsForClientIP(ClientIP{Source: source, Proxies: nil, ProxyProtocol: false})
+}
+
+// GlobalOptionsForClientIP is GlobalOptionsFor with the proxies of
+// ClientIPProxies. ClientIPProxies without proxies trusts nothing: the
+// direct block.
+func GlobalOptionsForClientIP(clientIP ClientIP) string {
+	if clientIP.Source == ClientIPProxies && len(clientIP.Proxies) > 0 {
+		return proxiesGlobalOptions(clientIP)
+	}
+
+	if clientIP.Source != ClientIPCloudflare {
 		return "{\n\torder coraza_waf first\n\t# " + GlobalOptionsMarker +
 			"  (off: set app.behind_cloudflare: true when the domain is proxied by Cloudflare)\n}\n"
 	}
@@ -78,6 +117,33 @@ func GlobalOptionsFor(source ClientIPSource) string {
 	}
 
 	builder.WriteString("\n\t\t" + GlobalOptionsMarker + "\n\t}\n}\n")
+
+	return builder.String()
+}
+
+// proxiesGlobalOptions is the block for a provider load balancer. Caddy
+// takes the right-most X-Forwarded-For entry that is not a trusted proxy
+// (trusted_proxies_strict): the load balancer appends the address it saw, so
+// whatever a visitor put in the header themselves is to the left of it and
+// ignored. With the PROXY protocol the load balancer's header replaces the
+// connection's address instead, and only connections from the proxies may
+// send one; from anywhere else it is ignored.
+func proxiesGlobalOptions(clientIP ClientIP) string {
+	proxies := strings.Join(clientIP.Proxies, " ")
+
+	var builder strings.Builder
+
+	builder.WriteString("{\n\torder coraza_waf first\n\t" + proxiesComment + "\n\tservers {\n")
+
+	if clientIP.ProxyProtocol {
+		builder.WriteString("\t\tlistener_wrappers {\n\t\t\tproxy_protocol {\n\t\t\t\ttimeout " + proxyProtocolTimeout +
+			"\n\t\t\t\tallow " + proxies + "\n\t\t\t}\n\t\t\ttls\n\t\t}\n")
+	} else {
+		builder.WriteString("\t\ttrusted_proxies static " + proxies +
+			"\n\t\ttrusted_proxies_strict\n\t\tclient_ip_headers X-Forwarded-For\n")
+	}
+
+	builder.WriteString("\t}\n}\n")
 
 	return builder.String()
 }
@@ -105,7 +171,14 @@ func UpgradeGlobalOptions(content string) (string, bool) {
 // so turning app.behind_cloudflare on or off takes effect on the next ship.
 // A hand-edited block is left alone (changed=false).
 func ConvergeGlobalOptions(content string, source ClientIPSource) (string, bool) {
-	want := GlobalOptionsFor(source)
+	return ConvergeClientIP(content, ClientIP{Source: source, Proxies: nil, ProxyProtocol: false})
+}
+
+// ConvergeClientIP is ConvergeGlobalOptions for any ClientIP, so switching
+// ingress.type to or from external, or changing its proxies, takes effect
+// on the next ship too.
+func ConvergeClientIP(content string, clientIP ClientIP) (string, bool) {
+	want := GlobalOptionsForClientIP(clientIP)
 
 	for _, known := range []string{GlobalOptionsFor(ClientIPDirect), GlobalOptionsFor(ClientIPCloudflare), legacyGlobal} {
 		if known == want {
@@ -117,8 +190,12 @@ func ConvergeGlobalOptions(content string, source ClientIPSource) (string, bool)
 		}
 	}
 
-	if loc := v130GlobalRe.FindStringIndex(content); loc != nil {
-		return content[:loc[0]] + want + content[loc[1]:], true
+	for _, pattern := range []*regexp.Regexp{v130GlobalRe, proxiesGlobalRe} {
+		if loc := pattern.FindStringIndex(content); loc != nil {
+			out := content[:loc[0]] + want + content[loc[1]:]
+
+			return out, out != content
+		}
 	}
 
 	return content, false

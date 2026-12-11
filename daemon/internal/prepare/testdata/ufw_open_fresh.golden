@@ -1,0 +1,8 @@
+set -e
+ufw allow 22/tcp comment 'ssh (nextdeploy)'
+ufw allow 80/tcp comment 'http (nextdeploy)'
+ufw allow 443/tcp comment 'https (nextdeploy)'
+ufw allow 443/udp comment 'http3 (nextdeploy)'
+ufw default deny incoming
+ufw default allow outgoing
+ufw --force enable

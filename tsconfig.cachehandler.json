@@ -1,0 +1,13 @@
+{
+  // The shared-cache handler the VPS build copies next to server.js
+  // (cli/internal/cachehandler, CommonJS, run by the server's Node) and its
+  // node:test suite. Separate program: no Worker globals here.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["cli/internal/cachehandler/*.cjs", "cli/internal/cachehandler/*.mjs"]
+}

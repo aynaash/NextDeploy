@@ -55,14 +55,31 @@ nextdeploy security check --accept
 
 ## Open doors
 
-The check also flags the ways servers usually get in: SSH that accepts passwords, root login with a password, no firewall, your app's Node port reachable from the internet, automatic security updates turned off, a pending reboot for a kernel update, and fail2ban not running. Running `nextdeploy prepare` fixes all of them.
+The check also flags the ways servers usually get in: SSH that accepts passwords, root login with a password, no firewall, ports 80/443 open to everyone on a server behind Cloudflare (`app.behind_cloudflare`), or locked over IPv4 only while ufw leaves IPv6 open on a server with a public IPv6 address, an app that isn't behind Cloudflare on a server whose firewall only lets Cloudflare in (a warning, since its DNS may be proxied anyway), your app's Node port reachable from the internet, automatic security updates turned off, a pending reboot for a kernel update, and fail2ban not running. Running `nextdeploy prepare` fixes all of them.
+
+## The WAF
+
+The check reads the Caddy site file of every app (`/etc/caddy/nextdeploy.d/<app>.caddy`) and reports what the Coraza WAF really does for it, which is `app.waf.mode` as of the app's last ship (see [The WAF](/docs/vps/caddy#the-waf)):
+
+| What it finds | Severity |
+| :--- | :--- |
+| `block`: attacks get `403` | ok |
+| `detect`: attacks are logged to `/var/log/caddy/audit.log`, not blocked | `medium` |
+| `off`: no WAF | `high` |
+| Coraza with no rules (the site was shipped before the rules were loaded) | `high` |
+
+`detect` is the default for now, so most servers show the medium finding until you set `app.waf.mode: block` and ship. A site with no rules gets them on its next ship. `--json` lists every app's mode under `waf`:
+
+```json
+"waf": [{ "app": "shop", "mode": "detect" }, { "app": "old", "mode": "off", "no_rules": true }]
+```
 
 ## What prepare hardens
 
 `nextdeploy prepare` now does three more things, each built so it can't lock you out:
 
 - **SSH: keys only.** Password login and root password login go off, through a drop-in file (`/etc/ssh/sshd_config.d/10-nextdeploy-hardening.conf`; delete it to undo). If the account running prepare has no SSH key yet, password login stays on and prepare tells you so. The config is checked with `sshd -t` before SSH reloads, and removed if it doesn't pass. Your open session stays connected.
-- **Firewall.** It allows SSH on the port `sshd` actually uses, plus 80, 443 and 443/udp, and blocks everything else coming in (ufw on Debian/Ubuntu, firewalld on RHEL-family). The SSH rule goes in before the firewall turns on. If prepare can't tell which port SSH uses, it leaves the firewall off rather than guess. This also closes your app's Node port, which otherwise listens on every interface and lets anyone skip Caddy and the WAF. Use `--skip-firewall` if the server serves other ports or your provider firewalls it.
+- **Firewall.** It allows SSH on the port `sshd` actually uses, plus 80, 443 and 443/udp, and blocks everything else coming in (ufw on Debian/Ubuntu, firewalld on RHEL-family). With `app.behind_cloudflare: true`, 80 and 443 are allowed from Cloudflare's IP ranges only, and fail2ban bans in Caddy instead of the firewall (see [Behind Cloudflare](/docs/vps/caddy)). The SSH rule goes in before the firewall turns on. If prepare can't tell which port SSH uses, it leaves the firewall off rather than guess. This also closes your app's Node port, which otherwise listens on every interface and lets anyone skip Caddy and the WAF. Use `--skip-firewall` if the server serves other ports or your provider firewalls it.
 - **Automatic security updates.** `unattended-upgrades` on Debian/Ubuntu, `dnf-automatic` set to security updates on RHEL-family. No automatic reboots: the security check tells you when one is due.
 
 ## Run it on a schedule

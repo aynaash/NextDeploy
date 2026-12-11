@@ -13,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // End-to-end activation tests. Every external tool is a stand-in: systemctl
@@ -32,9 +34,11 @@ var (
 	errFlowUnitUnknown = errors.New("unit file not found")
 )
 
-// flowSystemd stands in for systemctl. It records every call, fails the verbs
-// listed in failures, and on `start` serves HTTP 200 on the unit's PORT as the
-// release's Node.js server would.
+// flowSystemd stands in for systemctl and journalctl. It records every call,
+// fails the verbs listed in failures, and on `start` or `restart` serves HTTP
+// 200 on the unit's PORT as the release's Node.js server would. Like a
+// Type=simple unit, a start whose port is taken still succeeds: "Node.js"
+// logs EADDRINUSE to the unit's journal instead.
 type flowSystemd struct {
 	t        *testing.T
 	unitDir  string
@@ -42,6 +46,16 @@ type flowSystemd struct {
 
 	mu    sync.Mutex
 	calls []string
+	// journal holds each unit's journal lines; journalctl --since filters
+	// them by the time each was logged.
+	journal map[string][]flowJournalLine
+	// activeSince is when each unit last entered the active state, as
+	// `systemctl show -p ActiveEnterTimestamp` reports it. start and
+	// restart set it; a unit with none reports nothing.
+	activeSince map[string]time.Time
+	// squatNextStart makes the next start lose the race for its port:
+	// another process takes the port just before "Node.js" binds it.
+	squatNextStart bool
 }
 
 // useFlowSystemd installs a flowSystemd as handler's systemctl.
@@ -54,6 +68,11 @@ func useFlowSystemd(t *testing.T, handler *CommandHandler, failures map[string]e
 		failures: failures,
 		mu:       sync.Mutex{},
 		calls:    nil,
+		journal:  make(map[string][]flowJournalLine),
+
+		activeSince: make(map[string]time.Time),
+
+		squatNextStart: false,
 	}
 	handler.processManager.runner = fake.run
 	handler.processManager.skipReloadSettle = true
@@ -61,7 +80,7 @@ func useFlowSystemd(t *testing.T, handler *CommandHandler, failures map[string]e
 	return fake
 }
 
-func (f *flowSystemd) run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+func (f *flowSystemd) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, strings.Join(args, " "))
 	f.mu.Unlock()
@@ -70,12 +89,24 @@ func (f *flowSystemd) run(ctx context.Context, _ string, args ...string) ([]byte
 		return nil, nil
 	}
 
+	if filepath.Base(name) == "journalctl" {
+		return f.readJournal(args), nil
+	}
+
 	failure := f.failures[args[0]]
 	if failure != nil {
 		return []byte("systemctl " + args[0] + " failed"), failure
 	}
 
-	if args[0] == "start" {
+	if args[0] == "show" {
+		return f.showActiveSince(args[len(args)-1]), nil
+	}
+
+	if args[0] == "start" || args[0] == "restart" {
+		f.mu.Lock()
+		f.activeSince[args[len(args)-1]] = time.Now()
+		f.mu.Unlock()
+
 		err := f.serveUnit(ctx, args[len(args)-1])
 		if err != nil {
 			return []byte(err.Error()), err
@@ -83,6 +114,53 @@ func (f *flowSystemd) run(ctx context.Context, _ string, args ...string) ([]byte
 	}
 
 	return nil, nil
+}
+
+// flowJournalLine is one journal line and when it was logged.
+type flowJournalLine struct {
+	at   time.Time
+	text string
+}
+
+// readJournal answers `journalctl -u UNIT ... [--since @SECONDS]`.
+func (f *flowSystemd) readJournal(args []string) []byte {
+	since := int64(0)
+
+	index := slices.Index(args, "--since")
+	if index >= 0 && index+1 < len(args) {
+		parsed, err := strconv.ParseInt(strings.TrimPrefix(args[index+1], "@"), 10, 64)
+		if err == nil {
+			since = parsed
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var lines []string
+
+	for _, line := range f.journal[args[1]] {
+		if line.at.Unix() >= since {
+			lines = append(lines, line.text)
+		}
+	}
+
+	return []byte(strings.Join(lines, "\n"))
+}
+
+// showActiveSince answers `systemctl show --timestamp=unix -p
+// ActiveEnterTimestamp --value UNIT`: "@<seconds>", or "" for a unit that
+// never went active.
+func (f *flowSystemd) showActiveSince(unit string) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	at, ok := f.activeSince[unit]
+	if !ok {
+		return []byte("\n")
+	}
+
+	return []byte("@" + strconv.FormatInt(at.Unix(), 10) + "\n")
 }
 
 // serveUnit starts an HTTP server on the PORT the unit file names.
@@ -108,9 +186,24 @@ func (f *flowSystemd) serveUnit(ctx context.Context, unit string) error {
 		return errFlowUnitNoPort
 	}
 
+	f.mu.Lock()
+	squat := f.squatNextStart
+	f.squatNextStart = false
+	f.mu.Unlock()
+
+	if squat {
+		squatFlowPort(ctx, f.t, port)
+	}
+
 	var listenConfig net.ListenConfig
 
 	listener, err := listenConfig.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if errors.Is(err, syscall.EADDRINUSE) {
+		f.logPortInUse(unit, port)
+
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("listen on unit port: %w", err)
 	}
@@ -129,6 +222,58 @@ func (f *flowSystemd) serveUnit(ctx context.Context, unit string) error {
 	f.t.Cleanup(server.Close)
 
 	return nil
+}
+
+// logPortInUse records the line Node.js prints when its port is taken.
+func (f *flowSystemd) logPortInUse(unit string, port int) {
+	f.logPortInUseAt(unit, port, time.Now())
+}
+
+// logPortInUseAt is logPortInUse for a line logged at a given time.
+func (f *flowSystemd) logPortInUseAt(unit string, port int, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.journal[unit] = append(f.journal[unit], flowJournalLine{
+		at: at, text: "Error: listen EADDRINUSE: address already in use 127.0.0.1:" + strconv.Itoa(port),
+	})
+}
+
+// squatFlowPort holds port for the rest of the test as a process that is not
+// the app would: it accepts connections and drops them without a response.
+func squatFlowPort(ctx context.Context, t *testing.T, port int) {
+	t.Helper()
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatalf("squat port %d: %v", port, err)
+	}
+
+	t.Cleanup(func() {
+		closeErr := listener.Close()
+		if closeErr != nil {
+			t.Errorf("close squatter on port %d: %v", port, closeErr)
+		}
+	})
+
+	go dropFlowConnections(listener)
+}
+
+// dropFlowConnections accepts and closes connections until listener closes.
+func dropFlowConnections(listener net.Listener) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+
+		err = conn.Close()
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (f *flowSystemd) recorded() []string {
@@ -281,9 +426,15 @@ func TestHandleRollbackActivatesPreviousRelease(t *testing.T) {
 		t.Error("the activated release has no unit file")
 	}
 
-	for _, pruned := range dirs[:2] {
-		if commandHandlerPathExists(pruned) {
-			t.Errorf("release %s outside the retention window was kept", filepath.Base(pruned))
+	// The window counts releases at or older than the live one (600): 200-600
+	// stay, 100 goes. 700, live a moment ago, is kept to roll forward to.
+	if commandHandlerPathExists(dirs[0]) {
+		t.Errorf("release %s outside the retention window was kept", filepath.Base(dirs[0]))
+	}
+
+	for _, kept := range dirs[1:] {
+		if !commandHandlerPathExists(kept) {
+			t.Errorf("release %s inside the retention window was pruned", filepath.Base(kept))
 		}
 	}
 
@@ -388,6 +539,21 @@ func TestHandleShipActivatesUpload(t *testing.T) {
 		".next/static/chunks/a.js": "a",
 	})
 
+	// A partial upload abandoned long ago by a dead connection, and one
+	// another CLI is writing right now.
+	stale := filepath.Join(handler.paths.uploads, "nextdeploy_"+commandHandlerTestApp+"_1700000000.tar.gz")
+	fresh := filepath.Join(handler.paths.uploads, "nextdeploy_"+commandHandlerTestApp+"_1700000001.tar.gz")
+
+	writeCommandHandlerFile(t, stale, "partial")
+	writeCommandHandlerFile(t, fresh, "partial")
+
+	staleTime := time.Now().Add(-2 * staleUploadAge)
+
+	err := os.Chtimes(stale, staleTime, staleTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	resp := handler.handleShip(map[string]any{"tarball": tarball})
 
 	waitForSelfUpdateStub(t, updateRan)
@@ -398,6 +564,14 @@ func TestHandleShipActivatesUpload(t *testing.T) {
 
 	if commandHandlerPathExists(tarball) {
 		t.Error("the upload was not removed after a successful ship")
+	}
+
+	if commandHandlerPathExists(stale) {
+		t.Error("the stale partial upload survived the ship")
+	}
+
+	if !commandHandlerPathExists(fresh) {
+		t.Error("ship removed a fresh upload that may still be in progress")
 	}
 
 	target := flowCurrentTarget(t, handler)
@@ -596,7 +770,7 @@ func TestPruneAppHistoryLogsUnreadableReleases(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
 	writeCommandHandlerFile(t, filepath.Join(handler.paths.apps, commandHandlerTestApp, "releases"), "not a directory")
 
-	handler.pruneAppHistory(commandHandlerTestApp)
+	handler.pruneAppHistory(commandHandlerTestApp, "")
 
 	if !strings.Contains(captured.String(), "failed to prune releases") {
 		t.Errorf("log = %q, want the prune failure reported", captured.String())

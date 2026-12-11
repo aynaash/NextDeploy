@@ -40,6 +40,9 @@ var errStatusTooManyRedirects = errors.New("stopped after 10 redirects")
 type statusOptions struct {
 	jsonOutput  bool
 	environment string
+	server      string
+	// all is --all: one row per server, plus whether they share a release.
+	all bool
 }
 
 // statusVPSReport is the `status --json` shape for a VPS target. Fields are in
@@ -81,7 +84,7 @@ func newStatusCmd() *cobra.Command {
 		Long: "Queries the target provider (serverless or VPS daemon) for active PID, uptime, memory, " +
 			"routes, and health status.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runStatus(cmd.Context(), opts, defaultRemoteCommandDeps())
+			return runStatus(cmd.Context(), opts, defaultRemoteCommandDeps().withServer(opts.server).withAllServers(opts.all))
 		},
 	}
 
@@ -89,6 +92,10 @@ func newStatusCmd() *cobra.Command {
 		"Output machine-readable JSON status for AI agents and scripts")
 	cmd.Flags().StringVarP(&opts.environment, "environment", "e", "",
 		"Check status for a named environment (e.g. staging, pr-42)")
+	addServerFlag(cmd, &opts.server)
+	cmd.Flags().BoolVar(&opts.all, "all", false,
+		"Query every server in nextdeploy.yml: live release and service per server, and whether "+
+			"they are on the same release (exits 1 unless all are reachable, online and matching)")
 	registerExplain(cmd, statusExplanation())
 
 	return cmd
@@ -115,11 +122,18 @@ func runStatus(ctx context.Context, opts statusOptions, deps remoteCommandDeps) 
 
 	// Cobra's Execute always sets the command context, so ctx is never nil here.
 	target := strings.ToLower(cfg.ResolveTargetType(""))
-	if target == targetServerless {
-		return statusServerless(ctx, log, cfg, opts, deps)
-	}
+	switch {
+	case target == targetServerless && opts.all:
+		log.Error("%v", errFleetNeedsVPS)
 
-	return statusVPS(ctx, log, cfg, opts, deps)
+		return exitWith(1)
+	case target == targetServerless:
+		return statusServerless(ctx, log, cfg, opts, deps)
+	case opts.all:
+		return statusFleet(ctx, log, cfg, opts, deps)
+	default:
+		return statusVPS(ctx, log, cfg, opts, deps)
+	}
 }
 
 func statusVPS(
@@ -131,7 +145,7 @@ func statusVPS(
 ) error {
 	appName := cfg.App.Name
 
-	srv, err := deps.openSSH()
+	srv, err := deps.openSSH(deps.server)
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 
@@ -139,7 +153,7 @@ func statusVPS(
 	}
 	defer statusCloseSSH(log, srv)
 
-	deploymentServer, err := srv.GetDeploymentServer()
+	deploymentServer, err := srv.Target()
 	if err != nil {
 		log.Error("Failed to get deployment server: %v", err)
 

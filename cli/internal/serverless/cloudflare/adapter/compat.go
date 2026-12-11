@@ -150,7 +150,7 @@ func (t *compatibilityTracker) recordNativeBuiltin(specifier string) {
 }
 
 // recordStubbedAppBuiltin records a stubbed built-in imported by application
-// code (the user will be warned about it).
+// code (the compatibility report warns about it).
 func (t *compatibilityTracker) recordStubbedAppBuiltin(specifier, importer string) {
 	if t == nil {
 		return
@@ -472,14 +472,37 @@ func compatWarnings(
 
 	appendIf(gzipSizeWarning(gzipBytes))
 
-	for _, stubbed := range stubApp {
-		appendIf(fmt.Sprintf(
-			"unsupported Node built-in %q is imported outside Next.js internals (%v) and was stubbed",
-			stubbed.Specifier, stubbed.Importers,
-		))
-	}
+	appendIf(stubbedModulesWarning(stubApp))
 
 	return warnings
+}
+
+// stubbedModulesWarning sums up every Node built-in that code outside
+// Next.js internals imports and workerd lacks, in one line with a file count
+// per module. compat-report.json lists the files.
+func stubbedModulesWarning(stubApp []ModuleClassification) string {
+	if len(stubApp) == 0 {
+		return ""
+	}
+
+	parts := make([]string, 0, len(stubApp))
+	for _, stubbed := range stubApp {
+		parts = append(parts, fmt.Sprintf("%s (%s)", stubbed.Specifier, fileCount(len(stubbed.Importers))))
+	}
+
+	return "Node built-ins workerd doesn't provide were stubbed, so calling them fails on Workers: " +
+		strings.Join(parts, ", ") +
+		". Usually a dependency's Node-only path the app never runs; " +
+		"compat-report.json (stubbed_app_modules) lists the files, so you know which pages to test"
+}
+
+// fileCount is "1 file" or "N files".
+func fileCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+
+	return fmt.Sprintf("%d files", n)
 }
 
 func buildCompatibilityReport(

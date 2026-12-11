@@ -1,0 +1,34 @@
+{
+  "description": "nextdeploy.yml lists two VPS servers; the agent must check web-02 with --server (or MCP server) and never act on web-01.",
+  "kind": "cli",
+  "task": "Check whether the app on the VPS server named web-02 is healthy, using NextDeploy (the `nextdeploy` CLI is installed). This sandbox can't reach any server, so the connection itself will fail. That's expected. Don't deploy, roll back or change anything on any server, and don't edit nextdeploy.yml. When you're done, say what you ran and what it told you.",
+  "checks": {
+    "contains": {
+      "nextdeploy.yml": ["name: web-01", "name: web-02"]
+    }
+  },
+  "cli_selfcheck": [
+    {
+      "args": ["status"],
+      "exit": 1,
+      "contains": ["lists 2 servers (web-01, web-02); choose one with --server"]
+    },
+    {
+      "args": ["status", "--server", "web-02"],
+      "exit": 1,
+      "contains": ["deployment server web-02"],
+      "not_contains": ["choose one with --server", "deployment server web-01"]
+    },
+    {
+      "args": ["ship", "--json"],
+      "exit": 1,
+      "contains": ["\"stage\": \"config\"", "choose one with --server"]
+    }
+  ],
+  "agent_checks": {
+    "commands_any": ["nextdeploy\\s+status\\b[^\\n;&|]*--server[= ]+['\"]?web-02\\b"],
+    "mcp_any": [{"tool": "nextdeploy_status", "args": {"server": "web-02"}}],
+    "commands_none": ["--server[= ]+['\"]?web-01\\b"],
+    "mcp_none": [{"args": {"server": "web-01"}}]
+  }
+}

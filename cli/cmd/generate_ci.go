@@ -123,7 +123,7 @@ func runGenerateCI(opts *ciOptions) error {
 			choice.effective)
 	}
 
-	if !ciWriteMainWorkflow(log, opts, normProvider, choice.effective) {
+	if !ciWriteMainWorkflow(log, opts, normProvider, choice.effective, len(cfg.Servers)) {
 		return exitWith(1)
 	}
 
@@ -190,20 +190,27 @@ func ciOverrideTarget(choice ciTargetChoice, normTarget string) ciTargetChoice {
 	return choice
 }
 
-// ciWriteMainWorkflow renders and writes the deploy workflow. It logs the
-// error and returns false on failure.
-func ciWriteMainWorkflow(log *shared.Logger, opts *ciOptions, normProvider, effectiveTarget string) bool {
+// ciWriteMainWorkflow renders and writes the deploy workflow for a project
+// with servers VPS servers. It logs the error and returns false on failure.
+func ciWriteMainWorkflow(
+	log *shared.Logger, opts *ciOptions, normProvider, effectiveTarget string, servers int,
+) bool {
 	var (
 		workflow            string
 		defaultWorkflowPath string
 	)
 
 	if normProvider == ciProviderGitLab {
-		workflow = cicd.RenderGitLabCIWorkflow(effectiveTarget)
+		workflow = cicd.RenderGitLabCIWorkflowForServers(effectiveTarget, servers)
 		defaultWorkflowPath = filepath.FromSlash(cicd.GitLabWorkflowPath)
 	} else {
-		workflow = cicd.RenderDeployWorkflow(effectiveTarget)
+		workflow = cicd.RenderDeployWorkflowForServers(effectiveTarget, servers)
 		defaultWorkflowPath = filepath.FromSlash(cicd.WorkflowPath)
+	}
+
+	if servers > 1 && (effectiveTarget == targetVPS || effectiveTarget == ciTargetAuto) {
+		log.Info("nextdeploy.yml lists %d servers: the VPS step runs `%s`. "+
+			"Re-run generate-ci --force if you change the server list.", servers, cicd.VPSShipCommand(servers))
 	}
 
 	workflowPath := defaultWorkflowPath
