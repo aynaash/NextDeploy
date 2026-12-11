@@ -65,7 +65,7 @@ What sits in front of the servers. Without the block (or with `type: caddy`) DNS
 
 ## Cloudflare target (`serverless.cloudflare.*`)
 
-Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`. The full JSON Schema lives at `/schemas/nextdeploy.schema.json`.
+Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`. `nextdeploy.schema.json` in the repository root is a partial JSON Schema for editor hints. The loader doesn't read it, and it doesn't cover every key yet; this page is the full reference.
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
