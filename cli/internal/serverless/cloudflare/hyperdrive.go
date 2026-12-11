@@ -55,7 +55,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(
 		return "", "", err
 	}
 
-	sensitive.Register(parsed.password)
+	sensitive.RegisterCredential(parsed.password)
 
 	body := hyperdrive.HyperdriveParam{Name: cloudflare.F(decl.Name)}
 

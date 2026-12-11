@@ -199,7 +199,7 @@ func (p *CloudflareProvider) secretsStoreBatch(
 				decl.Name, secretName, envVar, errSecretsStoreSecretEmpty)
 		}
 
-		sensitive.Register(val)
+		sensitive.RegisterCredential(val)
 
 		batch = append(batch, secretsStoreSecret{Name: secretName, Value: val, Scopes: []string{"workers"}})
 	}
