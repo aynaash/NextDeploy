@@ -644,6 +644,10 @@ func writeInventory(tmpDir, serverName string, cfg *config.ServerConfig) (string
 func runAnsible(
 	ctx context.Context, log *shared.Logger, inventoryPath, playbookPath string, out io.Writer, opts *prepareOptions,
 ) error {
+	// Host keys are checked: accept-new trusts a server's key on first
+	// contact and refuses a changed one. ANSIBLE_HOST_KEY_CHECKING=False must
+	// not be set, because Ansible then passes StrictHostKeyChecking=no ahead of
+	// these args and ssh keeps the first value.
 	sshArgs := "-o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o ControlPersist=30m -o Compression=yes"
 
 	args := []string{
@@ -659,7 +663,6 @@ func runAnsible(
 	env := append(os.Environ(),
 		"ANSIBLE_FORCE_COLOR=1",
 		"ANSIBLE_PIPELINING=True",
-		"ANSIBLE_HOST_KEY_CHECKING=False",
 	)
 
 	// #nosec G204

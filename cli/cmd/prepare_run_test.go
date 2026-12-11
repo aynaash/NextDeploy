@@ -174,7 +174,12 @@ func TestWriteInventoryFailures(t *testing.T) {
 func TestRunAnsible(t *testing.T) {
 	bin := prepareFakeBinDir(t)
 	record := filepath.Join(t.TempDir(), "args")
-	prepareFakeTool(t, bin, "ansible-playbook", `echo "$@ pipelining=$ANSIBLE_PIPELINING" > "`+record+`"`)
+	prepareFakeTool(t, bin, "ansible-playbook",
+		`echo "$@ pipelining=$ANSIBLE_PIPELINING hostkey=${ANSIBLE_HOST_KEY_CHECKING:-unset}" > "`+record+`"`)
+	// Ansible's ssh plugin puts StrictHostKeyChecking=no ahead of
+	// --ssh-extra-args when host key checking is off, and ssh keeps the
+	// first value, so accept-new would never apply.
+	t.Setenv("ANSIBLE_HOST_KEY_CHECKING", "") // ${...:-unset} treats empty as unset.
 
 	opts := newPrepareOptions()
 	opts.verbose = true
@@ -188,7 +193,7 @@ func TestRunAnsible(t *testing.T) {
 
 	got := prepareReadFile(t, record)
 	if !strings.HasPrefix(got, "-i inv.ini play.yml --ssh-extra-args=-o StrictHostKeyChecking=accept-new") ||
-		!strings.Contains(got, " -v pipelining=True") {
+		!strings.Contains(got, " -v pipelining=True hostkey=unset") {
 		t.Errorf("ansible-playbook args = %q", got)
 	}
 }
