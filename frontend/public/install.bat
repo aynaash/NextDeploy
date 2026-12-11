@@ -10,11 +10,13 @@ set "INSTALL_DIR=%USERPROFILE%\.nextdeploy\bin"
 :: Create install directory if it doesn't exist
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 
-:: Use PowerShell to fetch the latest release tag
-for /f "delims=" %%I in ('powershell -Command "$response = Invoke-RestMethod -Uri 'https://api.github.com/repos/aynaash/NextDeploy/releases/latest'; $response.tag_name"') do set "LATEST_TAG=%%I"
+:: Find the latest release tag from the /releases/latest redirect
+:: (Location: .../releases/tag/vX.Y.Z). Unlike api.github.com, this is not
+:: limited to 60 requests an hour per IP, so shared networks and CI work.
+for /f "delims=" %%I in ('powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $r = [Net.WebRequest]::Create('https://github.com/%REPO%/releases/latest'); $r.AllowAutoRedirect = $false; $resp = $r.GetResponse(); $loc = $resp.Headers['Location']; $resp.Close(); if ($loc -match '/releases/tag/(v[^/]+)$') { $Matches[1] }"') do set "LATEST_TAG=%%I"
 
 if "%LATEST_TAG%"=="" (
-    echo Could not fetch latest release. Please verify your internet connection or GitHub API limits.
+    echo Could not find the latest release. Check your internet connection.
     exit /b 1
 )
 
