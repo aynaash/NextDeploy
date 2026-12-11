@@ -24,6 +24,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
 	"github.com/aynaash/nextdeploy/v2/cli/internal/server"
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/agenttrace"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
@@ -1032,18 +1033,36 @@ func TestVerifyLiveURLRetriesOnHTTPError(t *testing.T) {
 	}))
 	t.Cleanup(failing.Close)
 
-	// The deadline ends the wait before the second attempt.
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	// Cancel once the first failed attempt is logged, so the wait before the
+	// second attempt is what ends. A fixed deadline raced the first request
+	// itself and failed on a busy machine.
+	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	var buf bytes.Buffer
+	out := &cancelOnWrite{buf: bytes.Buffer{}, needle: "Smoke check 1/6", cancel: cancel}
 
-	err := verifyLiveURL(ctx, rootTestLogger(&buf), failing.URL)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v, want the deadline", err)
+	err := verifyLiveURL(ctx, shared.New(out, "", 0, shared.LevelDebug), failing.URL)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the canceled wait", err)
 	}
 
-	if !strings.Contains(buf.String(), "Smoke check 1/6") || !strings.Contains(buf.String(), "HTTP 502") {
-		t.Errorf("log should report the failed attempt: %q", buf.String())
+	if !strings.Contains(out.buf.String(), "Smoke check 1/6") || !strings.Contains(out.buf.String(), "HTTP 502") {
+		t.Errorf("log should report the failed attempt: %q", out.buf.String())
 	}
+}
+
+// cancelOnWrite records log output and calls cancel once needle appears.
+type cancelOnWrite struct {
+	buf    bytes.Buffer
+	needle string
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnWrite) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if strings.Contains(w.buf.String(), w.needle) {
+		w.cancel()
+	}
+
+	return n, err //nolint:wrapcheck // bytes.Buffer.Write never fails; the error is passed through unchanged for io.Writer.
 }
