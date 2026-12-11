@@ -458,7 +458,7 @@ export default function DocsIndex() {
           <TabsTrigger value="go">Go (source)</TabsTrigger>
         </TabsList>
         <TabsContent value="script" className="mt-2">
-          <CodeBlock code="curl -sSf https://nextdeploy.org/daemon.sh | sh" />
+          <CodeBlock code="curl -sSf https://nextdeploy.org/daemon.sh | sudo bash" />
         </TabsContent>
         <TabsContent value="go" className="mt-2">
           <CodeBlock code="go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@main" />
