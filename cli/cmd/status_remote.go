@@ -8,6 +8,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/cli/internal/server"
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 // sshDeploySession is the part of *server.ServerStruct that the SSH-backed
@@ -54,6 +55,9 @@ type remoteCommandDeps struct {
 	// allServers is --all: act on every server in nextdeploy.yml, opening one
 	// session per server through openSSH.
 	allServers bool
+	// verifyChecksums checks a release's checksums.txt against its signature
+	// with the key built into this CLI (updater.VerifyReleaseChecksums).
+	verifyChecksums checksumVerifier
 }
 
 // withServer returns deps that connect to the server named by --server.
@@ -95,5 +99,6 @@ func defaultRemoteCommandDeps() remoteCommandDeps {
 		rollbackServerless: serverless.Rollback,
 		server:             "",
 		allServers:         false,
+		verifyChecksums:    updater.VerifyReleaseChecksums,
 	}
 }

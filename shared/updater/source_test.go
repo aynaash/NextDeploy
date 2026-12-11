@@ -22,7 +22,7 @@ func TestDefaultSourceTrustsTheReleaseKey(t *testing.T) {
 	t.Parallel()
 
 	src := DefaultSource()
-	if src.upd.downloadBase != downloadBaseURL || !src.upd.publicKey.Equal(mustReleaseKey()) ||
+	if src.upd.downloadBase != downloadBaseURL || !src.upd.publicKey.Equal(trustedKey()) ||
 		src.upd.firstSigned != FirstSignedVersion {
 		t.Fatalf("DefaultSource = %+v", src.upd)
 	}

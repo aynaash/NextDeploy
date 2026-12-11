@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"aead.dev/minisign"
@@ -66,10 +67,10 @@ var (
 	errSignatureUnavailable = errors.New("checksums.txt.minisig could not be downloaded")
 )
 
-// mustReleaseKey parses releasePublicKey. A key that does not parse is a
-// build defect, so it fails every verification rather than none.
-func mustReleaseKey() minisign.PublicKey {
-	key, err := parsePublicKey(releasePublicKey)
+// mustParseKey parses an embedded public key. A key that does not parse is
+// a build defect, so it fails every verification rather than none.
+func mustParseKey(text string) minisign.PublicKey {
+	key, err := parsePublicKey(text)
 	if err != nil {
 		panic(fmt.Sprintf("updater: embedded release key: %v", err))
 	}
@@ -108,6 +109,19 @@ func (u *updater) fetchVerifiedChecksums(ctx context.Context, tag string) (map[s
 			return nil, fmt.Errorf("%w for %s: %w", errSignatureUnavailable, tag, err)
 		}
 
+		sig = nil
+	}
+
+	return u.verifyChecksums(tag, body, sig)
+}
+
+// verifyChecksums applies the signing rules to release tag's checksums.txt
+// (body) and its checksums.txt.minisig (sig, nil when the release has none)
+// and returns the parsed checksums. A signature must verify against
+// u.publicKey. A missing one is refused from u.firstSigned on, and accepted
+// before it with a loud warning on errOut.
+func (u *updater) verifyChecksums(tag string, body, sig []byte) (map[string]string, error) {
+	if sig == nil {
 		if compareVersions(tag, u.firstSigned) >= 0 {
 			return nil, fmt.Errorf("%w: %s has no checksums.txt.minisig, and every release from %s on is signed",
 				errUnsigned, tag, u.firstSigned)
@@ -130,6 +144,19 @@ func (u *updater) fetchVerifiedChecksums(ctx context.Context, tag string) (map[s
 	return parseChecksums(string(body)), nil
 }
 
+// VerifyReleaseChecksums checks release tag's checksums.txt (checksums)
+// against its checksums.txt.minisig (sig, nil when the release has none)
+// with the key this binary trusts, under the same rules self-update follows,
+// and returns the parsed checksums. The prepare bootstrap uses it for the
+// files the server downloaded. Warnings go to warn.
+func VerifyReleaseChecksums(tag string, checksums, sig []byte, warn io.Writer) (map[string]string, error) {
+	upd := newUpdater()
+	upd.out = io.Discard
+	upd.errOut = warn
+
+	return upd.verifyChecksums(tag, checksums, sig)
+}
+
 // isNotFound reports whether err is a 404 from downloadSmall.
 func isNotFound(err error) bool {
 	statusErr, ok := errors.AsType[*statusError](err)
@@ -142,5 +169,5 @@ func isNotFound(err error) bool {
 // (tools/releasesign) uses it to refuse a signing key that is not the one
 // every binary trusts.
 func VerifyReleaseSignature(message, sig []byte) bool {
-	return minisign.Verify(mustReleaseKey(), message, sig)
+	return minisign.Verify(trustedKey(), message, sig)
 }

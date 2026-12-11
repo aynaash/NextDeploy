@@ -199,7 +199,7 @@ func newUpdater() *updater {
 
 		maxChecksumsBytes: maxChecksumsSize,
 		maxArchiveBytes:   maxArchiveSize,
-		publicKey:         mustReleaseKey(),
+		publicKey:         trustedKey(),
 		firstSigned:       FirstSignedVersion,
 	}
 }

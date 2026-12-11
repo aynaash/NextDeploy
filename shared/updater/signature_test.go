@@ -79,13 +79,37 @@ func testReleaseKey(t *testing.T) *testKeyPair {
 func TestReleasePublicKeyParses(t *testing.T) {
 	t.Parallel()
 
-	key := mustReleaseKey()
+	key := mustParseKey(releasePublicKey)
 	if key.ID() != releaseKeyID || key.Algorithm() != minisign.SLHDSA {
 		t.Fatalf("release key ID %X algorithm %#x, want %X SLH-DSA", key.ID(), key.Algorithm(), uint64(releaseKeyID))
 	}
 
-	if !newUpdater().publicKey.Equal(key) {
-		t.Fatal("newUpdater does not trust the embedded release key")
+	if !newUpdater().publicKey.Equal(trustedKey()) || !DefaultSource().upd.publicKey.Equal(trustedKey()) {
+		t.Fatal("newUpdater or DefaultSource does not trust this build's key")
+	}
+}
+
+func TestVerifyReleaseChecksums(t *testing.T) {
+	t.Parallel()
+
+	const sums = "aaaa  nextdeployd_2.2.0_linux_amd64.tar.gz\n"
+
+	var warn bytes.Buffer
+
+	got, err := VerifyReleaseChecksums("v2.1.1", []byte(sums), nil, &warn)
+	if err != nil || got["nextdeployd_2.2.0_linux_amd64.tar.gz"] != "aaaa" ||
+		!strings.Contains(warn.String(), "predates release signing") {
+		t.Fatalf("unsigned old release: %v, %v, %q", got, err, warn.String())
+	}
+
+	_, err = VerifyReleaseChecksums(FirstSignedVersion, []byte(sums), nil, &warn)
+	if !errors.Is(err, errUnsigned) {
+		t.Fatalf("unsigned new release err = %v", err)
+	}
+
+	_, err = VerifyReleaseChecksums(FirstSignedVersion, []byte(sums), newTestKeyPair(t).sign(sums), &warn)
+	if !errors.Is(err, errBadSignature) {
+		t.Fatalf("throwaway-key signature err = %v, want errBadSignature", err)
 	}
 }
 
