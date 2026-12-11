@@ -57,7 +57,7 @@ func destroyExplainPhases() []phase {
 			Narrative: "Cloudflare: deletes the Worker script + R2 bucket. AWS: removes Lambda functions, " +
 				"CloudFront distribution, S3 bucket, Secrets Manager entries (best-effort). " +
 				"10-minute context deadline.",
-			Ref:      "cli/internal/serverless/cloudflare.go:618",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:492",
 			Function: "Provider.Destroy",
 			Input:    "",
 			Output:   "",

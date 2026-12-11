@@ -49,8 +49,8 @@ func prepareExplainLocalPhases() []phase {
 			Title: "Resolve target server",
 			Narrative: "Reads nextdeploy.yml's servers[] list and app.behind_cloudflare, " +
 				"and refuses a root SSH login unless --allow-root is passed.",
-			Ref:      "cli/cmd/prepare.go:83",
-			Function: "resolveTargetServer",
+			Ref:      "cli/cmd/prepare.go:560",
+			Function: "resolveTargetServers",
 			Input:    "",
 			Output:   "serverName, ServerConfig",
 			Notes:    nil,

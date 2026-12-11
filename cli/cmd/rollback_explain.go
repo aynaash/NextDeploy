@@ -57,7 +57,7 @@ func rollbackExplainPhases() []phase {
 			Narrative: "AWS: selects the prior Lambda alias target. Cloudflare: activates a previous " +
 				"Worker deployment version via Workers.Scripts.Deployments. CF doesn't track git " +
 				"commits so --to degrades to --steps with a warning.",
-			Ref:      "cli/internal/serverless/cloudflare.go:566",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:442",
 			Function: "serverless.Rollback → Provider.Rollback",
 			Input:    "RollbackOptions{Steps, ToCommit}",
 			Output:   "prior version active",
