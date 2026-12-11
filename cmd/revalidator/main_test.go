@@ -126,6 +126,15 @@ func TestCollectPaths(t *testing.T) {
 			want:   []string{},
 		},
 		{
+			// CloudFront rejects the whole invalidation for one path without a
+			// leading slash, and SQS would redeliver the batch until the
+			// dead-letter limit, so the good paths would never be cleared.
+			name:   "path without leading slash dropped",
+			bodies: []string{`{"path":"blog/a"}`, `{"path":"/b","tag":"t"}`},
+			tagMap: tagMapOf(map[string][]string{"t": {"x", "/y"}}),
+			want:   []string{"/b", "/y"},
+		},
+		{
 			name:   "empty path string ignored",
 			bodies: []string{`{"path":""}`},
 			tagMap: emptyTagMap(),
