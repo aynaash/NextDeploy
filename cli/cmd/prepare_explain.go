@@ -49,7 +49,7 @@ func prepareExplainLocalPhases() []phase {
 			Title: "Resolve target server",
 			Narrative: "Reads nextdeploy.yml's servers[] list and app.behind_cloudflare, " +
 				"and refuses a root SSH login unless --allow-root is passed.",
-			Ref:      "cli/cmd/prepare.go:560",
+			Ref:      "cli/cmd/prepare.go:600",
 			Function: "resolveTargetServers",
 			Input:    "",
 			Output:   "serverName, ServerConfig",
@@ -102,7 +102,9 @@ func prepareExplainRemotePhases() []phase {
 			Num:   preparePhaseLegacy,
 			Title: "Legacy: ansible-playbook (--ansible only)",
 			Narrative: "Ensures ansible-playbook locally, writes a temp inventory + the embedded playbook, " +
-				"and runs it. Requires python3 on the target because Ansible executes its modules there.",
+				"and runs it. Requires python3 on the target because Ansible executes its modules there. " +
+				"Then runs `nextdeployd prepare --skip-runtimes` over SSH, so the host gets the same " +
+				"hardening (firewall, SSH, fail2ban, automatic updates, ingress lockdown) as the default path.",
 			Ref:      "cli/cmd/prepare.go:118",
 			Function: "ensureAnsible + writeInventory + runAnsible",
 			Input:    "",

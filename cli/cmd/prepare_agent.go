@@ -188,7 +188,22 @@ func runPrepareAgent(
 		return fmt.Errorf("connect to %s: %w", serverName, err)
 	}
 
+	script := bootstrapScript(strings.Join(daemonPrepareArgs(opts), " "))
+
+	// Stream so the operator watches each step land, and so a hang is visible
+	// rather than looking like a silent stall.
+	_, err = srv.ExecuteCommand(ctx, clientKey, script, out)
+	if err != nil {
+		return fmt.Errorf("prepare on %s: %w", serverName, err)
+	}
+
+	return nil
+}
+
+// daemonPrepareArgs turns opts into `nextdeployd prepare` flags.
+func daemonPrepareArgs(opts agentOptions) []string {
 	var args []string
+
 	if opts.SkipRuntimes {
 		args = append(args, "--skip-runtimes")
 	}
@@ -203,8 +218,8 @@ func runPrepareAgent(
 
 	// Always explicit: nextdeployd treats a missing flag as "keep the host's
 	// current mode" (what a CLI from before the flag sends), so only an
-	// explicit =false can switch a locked host back to open. The bootstrap
-	// above installs this CLI's nextdeployd first, so the flag is known.
+	// explicit =false can switch a locked host back to open. Both paths
+	// install this CLI's own nextdeployd release first, so the flag is known.
 	args = append(args, "--behind-cloudflare="+strconv.FormatBool(opts.BehindCloudflare))
 
 	// Only for ingress.type: external, so every other prepare sends exactly
@@ -214,16 +229,16 @@ func runPrepareAgent(
 		args = append(args, "--trusted-proxies="+strings.Join(opts.TrustedProxies, ","))
 	}
 
-	script := bootstrapScript(strings.Join(args, " "))
+	return args
+}
 
-	// Stream so the operator watches each step land, and so a hang is visible
-	// rather than looking like a silent stall.
-	_, err = srv.ExecuteCommand(ctx, clientKey, script, out)
-	if err != nil {
-		return fmt.Errorf("prepare on %s: %w", serverName, err)
-	}
+// hardenAfterPlaybookScript runs the installed daemon's own prepare after the
+// Ansible playbook, as root, without re-installing runtimes.
+func hardenAfterPlaybookScript(opts agentOptions) string {
+	opts.SkipRuntimes = true
 
-	return nil
+	return `if [ "$(id -u)" = "0" ]; then SUDO=""; else SUDO="sudo"; fi
+$SUDO /usr/local/bin/nextdeployd prepare ` + strings.Join(daemonPrepareArgs(opts), " ") + "\n"
 }
 
 // agentOptions mirrors the daemon's prepare flags so the CLI can pass them on.

@@ -578,11 +578,17 @@ func TestRunPrepareAnsiblePath(t *testing.T) {
 	tests := []struct {
 		name     string
 		playbook string
+		execErr  error
 		wantCode int
 		wantOut  string
+		wantSSH  bool
 	}{
-		{name: "playbook succeeds", playbook: "exit 0", wantCode: 0, wantOut: "prepared successfully"},
-		{name: "playbook fails", playbook: "exit 4", wantCode: 1, wantOut: "Using the legacy Ansible path"},
+		{name: "playbook succeeds", playbook: "exit 0", execErr: nil, wantCode: 0, wantOut: "prepared successfully", wantSSH: true},
+		{name: "playbook fails", playbook: "exit 4", execErr: nil, wantCode: 1, wantOut: "Using the legacy Ansible path", wantSSH: false},
+		{
+			name: "hardening fails", playbook: "exit 0", execErr: errRemoteTestExec, wantCode: 1,
+			wantOut: "Using the legacy Ansible path", wantSSH: true,
+		},
 	}
 
 	for _, testCase := range tests {
@@ -595,7 +601,10 @@ func TestRunPrepareAnsiblePath(t *testing.T) {
 			prepareFakeTool(t, bin, "ansible-playbook", `while read -r line; do echo "$line"; done < "$3" > "`+record+`"
 `+testCase.playbook)
 
-			out, _, err := runPrepareForTest(t, prepareTestOptions(true), failingRemoteDeps(t))
+			session := newFakeSSHSession()
+			session.execErr = testCase.execErr
+
+			out, _, err := runPrepareForTest(t, prepareTestOptions(true), sshDeps(t, session))
 			wantExitCode(t, err, testCase.wantCode)
 
 			if !strings.Contains(out, testCase.wantOut) {
@@ -604,6 +613,16 @@ func TestRunPrepareAnsiblePath(t *testing.T) {
 
 			if !strings.Contains(prepareReadFile(t, record), "hosts:") {
 				t.Error("the embedded playbook must be what ansible-playbook runs")
+			}
+
+			// The playbook installs packages; the hardening (firewall, SSH,
+			// fail2ban, automatic updates, ingress lockdown) comes from the
+			// daemon's own prepare, so both paths leave the same host.
+			ranHardening := len(session.commands) == 1 &&
+				strings.Contains(session.commands[0], "/usr/local/bin/nextdeployd prepare --skip-runtimes") &&
+				strings.Contains(session.commands[0], "--behind-cloudflare=false")
+			if ranHardening != testCase.wantSSH {
+				t.Errorf("daemon prepare ran = %v, want %v: %q", ranHardening, testCase.wantSSH, session.commands)
 			}
 		})
 	}
@@ -631,7 +650,7 @@ func TestPrepareServerWithAnsibleTempDirFailure(t *testing.T) {
 
 	_, logs := captureCmdStreams(t, func() {
 		err = prepareServerWithAnsible(context.Background(), newCmdTestLogger(), &out, "prod",
-			prepareTestServer(), prepareTestOptions(true))
+			prepareTestServer(), prepareTestOptions(true), failingRemoteDeps(t).openSSH)
 	})
 
 	wantExitCode(t, err, 1)
