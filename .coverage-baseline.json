@@ -58,6 +58,7 @@
     "shared/updater": 97.18,
     "tools/covratchet": 97.01,
     "tools/docfacts": 97.67,
-    "tools/lintratchet": 98.26
+    "tools/lintratchet": 98.26,
+    "tools/schemagen": 98.9
   }
 }

@@ -37,26 +37,19 @@ app:
 # -----
 # DEPLOYMENT TARGET
 # -----
-deployment:
-  server:
+servers:
+  - name: web-01
     host: 192.0.2.123 # IP of the VPS where your app will be deployed
-    user: deploy # Linux user that NextDeploy connects as (ensure permissions are correct)
-    ssh_key: ~/.ssh/nextdeploy_rsa # Private key used for SSH access to the server
-    use_sudo: false # Set true if deployment user needs sudo for Docker/system commands
+    port: 22
+    username: deploy # Linux user that NextDeploy connects as (ensure permissions are correct)
+    key_path: ~/.ssh/nextdeploy_rsa # Private key used for SSH access to the server
 
-  container:
-    name: example-app # Docker container name (must be unique per server)
-    restart: always # Automatically restart container on failure or reboot
-    env_file: .env # Relative path to your app's environment variables file
-    volumes:
-      - ./data:/app/data # Mount local folder (`./data`) into container at `/app/data`
-    ports:
-      - "80:3000" # Map public port 80 to container's port 3000 (so it's accessible on your domain)
-    healthcheck:
-      path: /api/health # API endpoint that returns 200 OK if the app is healthy
-      interval: 30s # Check every 30 seconds
-      timeout: 5s # Fail check if response isn't received within 5s
-      retries: 3 # After 3 failed checks, container will be restarted
+deployment:
+  health_path: /api/health # The daemon's health gate requests this on the new release before switching traffic
+  # With several servers, `nextdeploy ship --all` rolls the release across them:
+  # batch_size: 1              # servers switched at a time
+  # on_failure: rollback_fleet # or: halt
+  # shared_cache: redis        # or: none
 
 # -----
 # DATABASE CONFIG
@@ -64,7 +57,7 @@ deployment:
 database:
   type: postgres # Supported: postgres | mysql
   host: 192.0.2.124 # IP of your database server (managed or self-hosted)
-  port: 5432
+  port: "5432"
   username: dbuser
   password: secret
   name: exampledb
@@ -112,11 +105,11 @@ backup:
   frequency: daily # Options: hourly | daily | weekly
   retention_days: 7 # Keep backups for 7 days
   storage:
-    provider: s3 # Use S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
+    type: s3 # Use S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
+    endpoint: https://s3.us-east-1.amazonaws.com # S3-compatible endpoint
     bucket: nextdeploy-backups # S3 bucket name
-    region: us-east-1 # AWS region
-    access_key: YOUR_ACCESS_KEY
-    secret_key: YOUR_SECRET_KEY
+    accessKey: YOUR_ACCESS_KEY
+    secretKey: YOUR_SECRET_KEY
 
 # Example:
 #   - Database and volume data backed up to S3 every day.
@@ -155,8 +148,6 @@ CloudProvider:
   region: us-north-1 # AWS region (e.g., us-east-1, eu-west-1)
   access_key: YOUR_AWS_ACCESS_KEY # IAM user access key
   secret_key: YOUR_AWS_SECRET_KEY # IAM user secret key
-  vpc_id: vpc-12345678 # VPC ID for networking (if applicable)
-  subnet_id: subnet-12345678 # Subnet ID for deploying resources
 
 # -----
 # SERVERLESS DEPLOYMENT (set target_type: serverless above to enable)

@@ -12,6 +12,18 @@ related:
     href: /docs/cloudflare/bindings
 ---
 
+## JSON Schema
+
+`nextdeploy.schema.json` in the repository root describes every key on this page. It is generated from the Go types that decode `nextdeploy.yml` (`shared/config`), so it always matches what the loader accepts: an unknown key is an error in both. Field descriptions come from the Go doc comments, and enums, patterns and defaults from the Go validators.
+
+Point your editor at it with a comment on the first line of `nextdeploy.yml` (the YAML extension for VS Code and other editors built on yaml-language-server read it):
+
+```text
+# yaml-language-server: $schema=https://raw.githubusercontent.com/aynaash/nextdeploy/main/nextdeploy.schema.json
+```
+
+Contributors: after changing a config field, its comment, or `tools/schemagen/overrides.go`, run `go generate ./shared/config` (or `mage schema`) and commit the schema. A test fails until you do.
+
 ## Root and app fields
 
 | Field | Type | Description |
@@ -65,7 +77,7 @@ What sits in front of the servers. Without the block (or with `type: caddy`) DNS
 
 ## Cloudflare target (`serverless.cloudflare.*`)
 
-Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`. The full JSON Schema lives at `/schemas/nextdeploy.schema.json`.
+Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`.
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |

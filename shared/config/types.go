@@ -1,5 +1,7 @@
 package config
 
+//go:generate go run ../../tools/schemagen
+
 import (
 	"fmt"
 	"os"

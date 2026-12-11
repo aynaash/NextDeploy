@@ -604,6 +604,16 @@ func BuildAll() error {
 	return nil
 }
 
+// ── generated files ──────────────────────────────────────────────────────────.
+
+// Schema regenerates nextdeploy.schema.json from the config types in
+// shared/config (tools/schemagen). Run it after changing a config key, its
+// comment, or tools/schemagen/overrides.go, and commit the result; the
+// TestSchemaUpToDate test fails until you do. Usage: mage schema.
+func Schema() error {
+	return runV("go", "generate", "./shared/config")
+}
+
 // ── format / lint / security ─────────────────────────────────────────────────.
 
 // Fmt formats all Go files with gofmt -s and goimports.
