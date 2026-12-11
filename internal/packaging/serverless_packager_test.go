@@ -267,12 +267,12 @@ func TestLambdaZipSizeCheck_MessageText(t *testing.T) {
 	t.Parallel()
 
 	warning, err := lambdaZipSizeCheck(210 * bytesPerMB)
-	if err != nil || warning != "lambda zip is 210.0MB — approaching Lambda's 250MB limit" {
+	if err != nil || warning != "lambda package unzips to 210.0MB — approaching Lambda's 250MB unzipped limit" {
 		t.Fatalf("warning = %q, err = %v", warning, err)
 	}
 
 	_, err = lambdaZipSizeCheck(260 * bytesPerMB)
-	if err == nil || err.Error() != "lambda zip is 260.0MB — exceeds Lambda's 250MB unzipped limit" {
+	if err == nil || err.Error() != "lambda package unzips to 260.0MB — exceeds Lambda's 250MB unzipped limit" {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -758,4 +758,25 @@ func keysOf(m map[string]S3Asset) []string {
 	}
 
 	return out
+}
+
+// Lambda's 250MB limit is on the unzipped package. The check compared the
+// zip's own (compressed) size against it, so a package that unzips past the
+// limit but compresses well passed here and failed at deploy. The sparse
+// file reads as 260MB of zeros and compresses to well under 1MB.
+func TestPackage_AWSChecksTheUnzippedSize(t *testing.T) {
+	packager, projectRoot := newTestPackager(t, testPayload(nil, nil, nil))
+
+	big := filepath.Join(projectRoot, ".next", "standalone", "node_modules", "big.bin")
+	writePkgFile(t, big, "")
+
+	err := os.Truncate(big, 260*bytesPerMB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = packager.Package("aws")
+	if !errors.Is(err, errLambdaZipTooLarge) {
+		t.Fatalf("Package err = %v, want %v", err, errLambdaZipTooLarge)
+	}
 }
