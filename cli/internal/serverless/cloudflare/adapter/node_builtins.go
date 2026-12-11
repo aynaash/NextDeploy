@@ -4,11 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
-
-	"github.com/aynaash/nextdeploy/v2/shared"
 )
 
 // Node built-in specifiers referenced in more than one place.
@@ -66,28 +63,21 @@ func isStubbedNodeModule(specifier string) bool {
 }
 
 // builtinResolver maps Node built-in imports onto workerd-native modules or
-// stubs, recording each decision on the compatibility tracker.
+// stubs, recording each decision on the compatibility tracker. It logs
+// nothing itself: the compatibility report sums the stubs up in one warning.
 type builtinResolver struct {
 	tracker    *compatibilityTracker
-	log        *shared.Logger
 	nativeHTTP bool
-
-	warnMu sync.Mutex
-	warned map[string]struct{}
 }
 
-func newBuiltinResolver(tracker *compatibilityTracker, log *shared.Logger, nativeHTTP bool) *builtinResolver {
+func newBuiltinResolver(tracker *compatibilityTracker, nativeHTTP bool) *builtinResolver {
 	return &builtinResolver{
 		tracker:    tracker,
-		log:        log,
 		nativeHTTP: nativeHTTP,
-		warnMu:     sync.Mutex{},
-		warned:     make(map[string]struct{}),
 	}
 }
 
-// recordStub records a stubbed built-in and warns once per
-// (specifier, importer) pair when the importer is application code.
+// recordStub records a stubbed built-in against the code that imports it.
 func (r *builtinResolver) recordStub(specifier, importer string) {
 	if isFrameworkInternalImporter(importer) {
 		r.tracker.recordStubbedFrameworkBuiltin(specifier, importer)
@@ -96,30 +86,6 @@ func (r *builtinResolver) recordStub(specifier, importer string) {
 	}
 
 	r.tracker.recordStubbedAppBuiltin(specifier, importer)
-
-	if r.log == nil {
-		return
-	}
-
-	if r.firstWarning(specifier + "|" + importer) {
-		r.log.Warn("Unsupported Node built-in %q imported by %s — stubbed with no-op proxy; "+
-			"runtime calls will not work on Cloudflare Workers", specifier, importer)
-	}
-}
-
-// firstWarning reports whether key has not been warned about yet, and marks
-// it as warned.
-func (r *builtinResolver) firstWarning(key string) bool {
-	r.warnMu.Lock()
-	defer r.warnMu.Unlock()
-
-	if _, seen := r.warned[key]; seen {
-		return false
-	}
-
-	r.warned[key] = struct{}{}
-
-	return true
 }
 
 // resolve decides how one import of path (from importer) is bundled.
@@ -156,10 +122,10 @@ func (r *builtinResolver) resolve(path, importer string, kind api.ResolveKind) a
 //     importing "node:<mod>".
 //  2. Modules not available in workerd (like child_process, worker_threads, vm)
 //     are stubbed so dead-code / try-catch requires inside Next.js internals do
-//     not break Cloudflare's upload validation; when imported outside Next.js
-//     internals, a warning is logged so operators know the module is stubbed.
-func nodeBuiltinsPlugin(tracker *compatibilityTracker, log *shared.Logger, nativeHTTP bool) api.Plugin {
-	resolver := newBuiltinResolver(tracker, log, nativeHTTP)
+//     not break Cloudflare's upload validation; imports outside Next.js
+//     internals are summed up in one compatibility warning.
+func nodeBuiltinsPlugin(tracker *compatibilityTracker, nativeHTTP bool) api.Plugin {
+	resolver := newBuiltinResolver(tracker, nativeHTTP)
 
 	onResolve := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
 		return resolver.resolve(args.Path, args.Importer, args.Kind)

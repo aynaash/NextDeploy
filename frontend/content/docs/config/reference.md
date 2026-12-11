@@ -105,8 +105,9 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | :--- | :--- | :--- | :--- |
 | `secrets.files` | list | none | Extra dotenv files merged into the runtime secrets (`- path: .env.production`). |
 | `secrets.doppler.inject_env` | boolean | `false` | Harvest Doppler keys from the process environment outside `doppler run` (on automatically under `doppler run`). |
-| `secrets.doppler.include` | list | none | Globs (case-sensitive, `*` only). When set, only matching Doppler keys are pushed to the runtime. Naming a default-excluded key exactly (no `*`) pushes it. |
+| `secrets.doppler.include` | list | none | Exact key names (no `*`) to push even though the default deploy-credential excludes drop them. Adds to the default set; every other Doppler key is pushed already. |
 | `secrets.doppler.exclude` | list | none | Globs for Doppler keys never pushed to the runtime. Wins over `include`. |
+| `secrets.doppler.only` | list | none | Globs (case-sensitive, `*` only). When set, only matching Doppler keys are pushed: an allowlist. `include` and `exclude` still apply to the keys it lets through. |
 
 Deploy credentials (`CLOUDFLARE_API_TOKEN`, AWS keys, `GITHUB_TOKEN`, ...) and `NEXT_PUBLIC_*` are never pushed from Doppler by default. See [Doppler integration](/docs/secrets/doppler#what-gets-pushed) for the full list.
 
