@@ -7,6 +7,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/cloudflare/cloudflare-go/v6"
+	"github.com/cloudflare/cloudflare-go/v6/secrets_store"
+
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
@@ -22,18 +25,6 @@ var (
 	// env var has no value in the environment or the local secret files.
 	errSecretsStoreSecretEmpty = errors.New("is empty")
 )
-
-// secretsStoreListResponse is the body of GET .../secrets_store/stores.
-type secretsStoreListResponse struct {
-	Success bool                `json:"success"`
-	Result  []secretsStoreEntry `json:"result"`
-}
-
-// secretsStoreEntry is one store in a list response.
-type secretsStoreEntry struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
 
 // secretsStoreCreateRequest is the body of POST .../secrets_store/stores.
 type secretsStoreCreateRequest struct {
@@ -59,27 +50,21 @@ type secretsStoreSecret struct {
 
 // findSecretsStoreID returns the ID of the store named name, or "" if there
 // is none (or the account has no Secrets Store access, which reports 404).
+// The list is paged, so every page is read: a store past the first page
+// used to be missed and created again.
 func (p *CloudflareProvider) findSecretsStoreID(ctx context.Context, name string) (string, error) {
-	var resp secretsStoreListResponse
+	iter := p.cf.SecretsStore.Stores.ListAutoPaging(ctx, secrets_store.StoreListParams{
+		AccountID: cloudflare.F(p.accountID),
+	})
 
-	path := fmt.Sprintf("/accounts/%s/secrets_store/stores", p.accountID)
-
-	err := p.cf.Get(ctx, path, nil, &resp)
+	storeID, err := findIDInCFListPager(iter, func(store secrets_store.StoreListResponse) (string, bool) {
+		return store.ID, store.Name == name
+	})
 	if err != nil {
-		if isCFNotFound(err) {
-			return "", nil
-		}
-
-		return "", fmt.Errorf("GET %s: %w", path, err)
+		return "", fmt.Errorf("list secrets_store/stores: %w", err)
 	}
 
-	for _, store := range resp.Result {
-		if store.Name == name {
-			return store.ID, nil
-		}
-	}
-
-	return "", nil
+	return storeID, nil
 }
 
 func (p *CloudflareProvider) planSecretsStore(
