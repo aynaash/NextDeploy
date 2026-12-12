@@ -11,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
@@ -82,6 +85,8 @@ var (
 	// errBadDownloadURL is a download URL no request can be built from: a
 	// retry would fail the same way, so it is not retried.
 	errBadDownloadURL = errors.New("invalid download URL")
+	// errUpdateInProgress means another process holds the update lock.
+	errUpdateInProgress = errors.New("another update is in progress")
 )
 
 type Release struct {
@@ -157,6 +162,15 @@ type updater struct {
 	cmd          commandRunner
 	executable   func() (string, error)
 	sleep        func(ctx context.Context, d time.Duration) error
+	// rename moves a staged binary over the installed one; os.Rename in
+	// production, so tests can see where the staged file lives.
+	rename func(oldPath, newPath string) error
+	// tempRoots are the temp dirs a binary to replace must not live in.
+	tempRoots []string
+	// maxChecksumsBytes and maxArchiveBytes cap the checksums.txt and
+	// release archive downloads.
+	maxChecksumsBytes int64
+	maxArchiveBytes   int64
 }
 
 // newUpdater returns an updater wired to GitHub, the real filesystem and
@@ -174,6 +188,11 @@ func newUpdater() *updater {
 		cmd:          execRunner{stdout: os.Stdout, stderr: os.Stderr},
 		executable:   os.Executable,
 		sleep:        sleepContext,
+		rename:       os.Rename,
+		tempRoots:    tempRoots(),
+
+		maxChecksumsBytes: maxChecksumsSize,
+		maxArchiveBytes:   maxArchiveSize,
 	}
 }
 
@@ -189,11 +208,6 @@ type updateJob struct {
 // LatestRelease fetches the latest published release from GitHub.
 func LatestRelease() (Release, error) {
 	return newUpdater().latestRelease(context.Background())
-}
-
-// CheckAndPrint checks for updates and prints a message if available.
-func CheckAndPrint(current string) {
-	newUpdater().checkAndPrint(context.Background(), current)
 }
 
 // SelfUpdate performs an atomic update of the nextdeploy binary.
@@ -308,18 +322,27 @@ func updateTimeout(opts *UpdateOptions) time.Duration {
 	return opts.Timeout
 }
 
-// acquireLock creates the update lock file and returns the function that
-// releases it.
+// acquireLock takes an exclusive flock on the update lock file and returns
+// the function that releases it. A second update fails while the first holds
+// it. The kernel drops the lock when its holder exits, so a lock file left by
+// a crashed update never blocks the next one.
+//
+// The file itself is left in place on unlock: deleting it would let a
+// waiting process lock the unlinked file while a third locks a new one.
 func (u *updater) acquireLock() (func(), error) {
-	lock, err := os.Create(filepath.Clean(u.lockPath))
+	fileLock := flock.New(filepath.Clean(u.lockPath))
+
+	locked, err := fileLock.TryLock()
 	if err != nil {
-		return nil, newUpdateError(stageLock, "another update may be in progress", true, err)
+		return nil, newUpdateError(stageLock, "cannot take the update lock", true, err)
 	}
 
-	return func() {
-		closeBestEffort(lock)
-		removeBestEffort(u.lockPath)
-	}, nil
+	if !locked {
+		return nil, newUpdateError(stageLock, "another update is in progress", true,
+			fmt.Errorf("%w: %s is locked", errUpdateInProgress, u.lockPath))
+	}
+
+	return func() { ignoreErr(fileLock.Unlock()) }, nil
 }
 
 // resolveCurrentBinary returns the path of the binary to replace and refuses
@@ -330,7 +353,7 @@ func (u *updater) resolveCurrentBinary(binaryBase string) (string, error) {
 		currentBin = "/usr/local/bin/" + binaryBase
 	}
 
-	if isDevBinaryPath(currentBin) {
+	if isDevBinaryPathIn(currentBin, u.tempRoots) {
 		return "", newUpdateError(stageValidation, "cannot update from development/temp binary", false,
 			fmt.Errorf("%w: %s", errUnsafeBinaryPath, currentBin))
 	}
@@ -338,9 +361,104 @@ func (u *updater) resolveCurrentBinary(binaryBase string) (string, error) {
 	return currentBin, nil
 }
 
-// isDevBinaryPath reports whether path looks like a go-build or temp binary.
-func isDevBinaryPath(path string) bool {
-	return strings.Contains(path, "go-build") || strings.Contains(path, "temp")
+// tempRoots lists the system temp dirs: os.TempDir() ($TMPDIR, which is
+// /var/folders/.../T on macOS) and, off Windows, /tmp and /var/tmp.
+func tempRoots() []string {
+	roots := []string{os.TempDir()}
+	if runtime.GOOS != goosWindows {
+		roots = append(roots, "/tmp", "/var/tmp")
+	}
+
+	return roots
+}
+
+// isDevBinaryPathIn reports whether path is a `go run`/`go test` build or a
+// binary living in a temp dir: neither is an install to replace. It is when
+// path has a Go build-cache or go-build
+// work dir element (see isGoBuildElem), or lies under one of
+// tempRoots. Paths and roots are compared both as given and with symlinks
+// resolved, since macOS links /tmp and /var into /private.
+func isDevBinaryPathIn(path string, tempRoots []string) bool {
+	paths := pathForms(path)
+
+	return hasGoBuildElem(paths) || underTempRoot(paths, tempRoots)
+}
+
+// hasGoBuildElem reports whether any of paths has a go-build element.
+func hasGoBuildElem(paths []string) bool {
+	for _, candidate := range paths {
+		for elem := range strings.SplitSeq(filepath.ToSlash(candidate), "/") {
+			if isGoBuildElem(elem) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// underTempRoot reports whether any of paths lies under one of roots, each
+// root taken as given and with symlinks resolved.
+func underTempRoot(paths, roots []string) bool {
+	for _, root := range roots {
+		for _, rootForm := range pathForms(root) {
+			// A temp dir of "/" would make every path a temp path.
+			if filepath.Dir(rootForm) == rootForm {
+				continue
+			}
+
+			for _, candidate := range paths {
+				if isWithin(candidate, rootForm) {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+// isGoBuildElem reports whether a path element is the Go build cache
+// ("go-build") or a `go run`/`go test` work dir ("go-build" plus digits).
+func isGoBuildElem(elem string) bool {
+	digits, ok := strings.CutPrefix(elem, "go-build")
+	if !ok {
+		return false
+	}
+
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// pathForms returns path made absolute and clean, plus its symlink-resolved
+// form when that exists and differs.
+func pathForms(path string) []string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil || resolved == abs {
+		return []string{abs}
+	}
+
+	return []string{abs, resolved}
+}
+
+// isWithin reports whether path is root or lies below it.
+func isWithin(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // fetchLatest fetches the latest release, giving up after timeout.
@@ -380,6 +498,9 @@ func (u *updater) shouldUpdate(tag, current string, opts *UpdateOptions) (bool, 
 }
 
 // installRelease downloads, verifies and installs job.tag over job.currentBin.
+// The archive is unpacked in a temp dir, but the binary that replaces
+// job.currentBin is first copied next to it, so the final rename stays on one
+// filesystem and is atomic.
 func (u *updater) installRelease(ctx context.Context, job updateJob) error {
 	tmpDir, err := os.MkdirTemp("", job.binaryBase+"-update-*")
 	if err != nil {
@@ -392,9 +513,16 @@ func (u *updater) installRelease(ctx context.Context, job updateJob) error {
 		return err
 	}
 
+	staged, err := u.stageBinary(ctx, newBin, job.currentBin)
+	if err != nil {
+		return newUpdateError(stageInstall, "failed to stage the new binary next to "+job.currentBin, true, err)
+	}
+	// After a successful rename the staged file is gone and this is a no-op.
+	defer u.removeWithSudo(ctx, staged, "staged binary")
+
 	backupBin := u.backup(ctx, job)
 
-	err = u.replaceBinary(ctx, newBin, job.currentBin, backupBin)
+	err = u.replaceBinary(ctx, staged, job.currentBin, backupBin)
 	if err != nil {
 		return err
 	}
@@ -402,6 +530,74 @@ func (u *updater) installRelease(ctx context.Context, job updateJob) error {
 	u.finishInstall(ctx, job, backupBin)
 
 	return nil
+}
+
+// stageBinary copies src into dst's directory under a hidden temp name
+// (".nextdeploy.new-*"), mode 0755 and synced to disk, and returns its path.
+// When that directory is not writable it copies with sudo instead.
+func (u *updater) stageBinary(ctx context.Context, src, dst string) (string, error) {
+	dir := filepath.Dir(dst)
+	prefix := "." + filepath.Base(dst) + ".new-"
+
+	staged, err := writeStaged(src, dir, prefix+"*")
+	if err == nil {
+		return staged, nil
+	}
+
+	if !errors.Is(err, fs.ErrPermission) {
+		return "", err
+	}
+
+	staged = filepath.Join(dir, prefix+strconv.Itoa(os.Getpid()))
+
+	sudoErr := u.cmd.Run(ctx, sudoCmd, "install", "-m", "755", src, staged)
+	if sudoErr != nil {
+		return "", fmt.Errorf("stage %s with sudo: %w", staged, sudoErr)
+	}
+
+	// install(1) does not fsync; flush before the rename makes it live.
+	ignoreErr(u.cmd.Run(ctx, sudoCmd, "sync"))
+
+	return staged, nil
+}
+
+// writeStaged copies src to a new temp file in dir named by pattern, makes it
+// executable and syncs it. On failure nothing is left behind.
+func writeStaged(src, dir, pattern string) (staged string, err error) {
+	source, err := os.Open(filepath.Clean(src))
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", src, err)
+	}
+	defer closeBestEffort(source)
+
+	file, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", fmt.Errorf("create staged binary in %s: %w", dir, err)
+	}
+
+	defer func() {
+		err = joinClose(err, file)
+		if err != nil {
+			removeBestEffort(file.Name())
+		}
+	}()
+
+	_, err = io.Copy(file, source)
+	if err != nil {
+		return "", fmt.Errorf("copy %s to %s: %w", src, file.Name(), err)
+	}
+
+	err = file.Chmod(execPerm)
+	if err != nil {
+		return "", fmt.Errorf("chmod %s: %w", file.Name(), err)
+	}
+
+	err = file.Sync()
+	if err != nil {
+		return "", fmt.Errorf("sync %s: %w", file.Name(), err)
+	}
+
+	return file.Name(), nil
 }
 
 // prepareBinary downloads the release archive into tmpDir, verifies it,
@@ -622,27 +818,41 @@ func copyFile(src, dst string) (err error) {
 	return nil
 }
 
-// atomicReplace performs an atomic file replacement.
+// atomicReplace renames src over dst. src must be in dst's directory (see
+// stageBinary), so the rename is atomic: dst is always the old binary or the
+// new one, never a partial copy. Only a permission error falls back to
+// `sudo mv`, which is the same same-filesystem rename run as root; any other
+// failure is returned rather than retried as a cross-filesystem copy.
 func (u *updater) atomicReplace(ctx context.Context, src, dst string) error {
-	// Try direct rename first.
-	err := os.Rename(src, dst)
+	err := u.rename(src, dst)
 	if err == nil {
+		syncDir(filepath.Dir(dst))
+
 		return nil
 	}
 
-	// Fall back to mv command.
-	err = u.cmd.Run(ctx, "mv", src, dst)
-	if err == nil {
-		return nil
+	if !errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("rename %s to %s: %w", src, dst, err)
 	}
 
-	// Finally try with sudo.
 	sudoErr := u.cmd.Run(ctx, sudoCmd, "mv", src, dst)
 	if sudoErr != nil {
 		return fmt.Errorf("move %s to %s with sudo: %w", src, dst, sudoErr)
 	}
 
 	return nil
+}
+
+// syncDir fsyncs dir so a rename inside it survives a crash. Best effort:
+// some platforms (Windows) cannot sync a directory.
+func syncDir(dir string) {
+	handle, err := os.Open(filepath.Clean(dir))
+	if err != nil {
+		return
+	}
+	defer closeBestEffort(handle)
+
+	ignoreErr(handle.Sync())
 }
 
 // setPermissions sets proper executable permissions.
@@ -663,6 +873,13 @@ func (u *updater) setPermissions(ctx context.Context, path string) error {
 // removeBackup deletes a backup binary, falling back to sudo only when a
 // plain remove was refused.
 func (u *updater) removeBackup(ctx context.Context, path string) {
+	u.removeWithSudo(ctx, path, "backup")
+}
+
+// removeWithSudo deletes path, falling back to `sudo rm -f` only when a plain
+// remove was refused. A missing file is not an error. what names the file in
+// the warning.
+func (u *updater) removeWithSudo(ctx context.Context, path, what string) {
 	err := os.Remove(path)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		return
@@ -670,7 +887,7 @@ func (u *updater) removeBackup(ctx context.Context, path string) {
 
 	runErr := u.cmd.Run(ctx, sudoCmd, "rm", "-f", path)
 	if runErr != nil {
-		u.printf("  Warning: could not remove backup %s: %v\n", path, runErr)
+		u.printf("  Warning: could not remove %s %s: %v\n", what, path, runErr)
 	}
 }
 

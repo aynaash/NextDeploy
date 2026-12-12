@@ -557,3 +557,29 @@ func TestLoadTLSConfig(t *testing.T) {
 		}
 	})
 }
+
+// TestSendSignsDecoded sends an argument with invalid
+// UTF-8. The daemon rebuilds the signed payload from the decoded command, so
+// the client must sign that same form; on Go 1.26 signing the original value
+// produced different bytes and the daemon refused the command.
+func TestSendSignsDecoded(t *testing.T) {
+	sock := socketPath(t)
+	listener := listen(t, "unix", sock)
+	got := serveOnce(t, listener, &wire.Response{Success: true, Message: "ok", Data: nil})
+
+	cfg := newConfig(sock)
+	cfg.Secret = testSecret
+
+	cmd := newCommand()
+	cmd.Args = map[string]any{"appName": "\xff\xfe bad utf8", "steps": 3}
+
+	_, err := SendCommand(cfg, cmd)
+	if err != nil {
+		t.Fatalf("SendCommand: %v", err)
+	}
+
+	received := <-got
+	if received.Signature != wantSignature(t, &received) {
+		t.Errorf("signature %q does not match the daemon's HMAC of %+v", received.Signature, received)
+	}
+}

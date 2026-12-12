@@ -577,7 +577,7 @@ nextdeploy upgrade-daemon
 nextdeploy upgrade-daemon --server web-02
 ```
 
-The restart waits until no deploy, rollback or destroy is running on that server, the same wait the daemon's own updates make (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)). If one is still running after 5 minutes, nothing is restarted and the command fails; run it again once the deploy has finished. After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. Any architecture other than x86_64 or aarch64 is refused with an error that names it.
+The restart refuses new commands and waits until no deploy, rollback or destroy is running on that server, the same wait the daemon's own updates make (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)). If one is still running after 5 minutes, nothing is restarted, commands are accepted again and the command fails; run it again once the deploy has finished. After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. Any architecture other than x86_64 or aarch64 is refused with an error that names it.
 
 #### Flags
 - `--server <name>`: The server to upgrade. Required when `nextdeploy.yml` lists more than one.

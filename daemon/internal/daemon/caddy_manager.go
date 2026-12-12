@@ -9,10 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 )
 
@@ -59,6 +63,42 @@ type CaddyManager struct {
 	dnsTokenDir string
 	// lookupCaddyGID resolves the caddy group; nil looks it up on the host.
 	lookupCaddyGID func() (int, error)
+	// lockPath is the host-wide Caddy lock file; empty means
+	// defaultCaddyLockPath. Tests point it into a temp tree.
+	lockPath string
+
+	// superseded holds, per app, the other apps' fragments its
+	// GenerateConfig removed because they claimed its site address. A failed
+	// activation puts them back (RestoreSupersededFragments). It is a
+	// pointer so a held-lock view (WithCaddyLockHeld) shares it.
+	superseded *supersededRegistry
+
+	// lockHeld marks a view made by WithCaddyLockHeld: the caller already
+	// holds the host-wide Caddy lock, so withCaddyLock runs its function
+	// directly instead of waiting for a lock it can never get.
+	lockHeld bool
+	// onLockTaken, when set, is called each time the host-wide lock is
+	// taken. Tests use it to count holds; production leaves it nil.
+	onLockTaken func()
+}
+
+// supersededRegistry is CaddyManager.superseded: what each app's
+// GenerateConfig superseded since its last forgetSuperseded.
+type supersededRegistry struct {
+	mu    sync.Mutex
+	byApp map[string][]supersededFragment
+}
+
+// newSupersededRegistry returns an empty registry.
+func newSupersededRegistry() *supersededRegistry {
+	return &supersededRegistry{mu: sync.Mutex{}, byApp: make(map[string][]supersededFragment)}
+}
+
+// supersededFragment is another app's fragment as it was before GenerateConfig
+// removed it.
+type supersededFragment struct {
+	app     string
+	content []byte
 }
 
 func NewCaddyManager() *CaddyManager {
@@ -83,7 +123,8 @@ func newCaddyManagerAt(dir string) *CaddyManager {
 
 	return &CaddyManager{
 		configDir: dir, mainCaddyfile: defaultMainCaddyfilePath, tlsDir: defaultTLSDir,
-		dnsTokenDir: "", lookupCaddyGID: nil,
+		dnsTokenDir: "", lookupCaddyGID: nil, lockPath: defaultCaddyLockPath,
+		superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
 	}
 }
 
@@ -117,8 +158,9 @@ type AppSite struct {
 	DNSToken    string
 }
 
-// GenerateConfig renders the site's fragment, supersedes any other app's
-// fragment claiming the same site address, and commits it after validation.
+// GenerateConfig renders the site's fragment and commits it after
+// validation, superseding any other app's fragment that claims the same site
+// address. On an error the live fragments are left as they were.
 func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 	appName := site.AppName
 
@@ -150,24 +192,9 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 	})
 	caddyConfig = cm.withOriginCert(site, caddyConfig)
 
-	// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS —
-	// and a site address may only appear in one block. Shipping the same domain
-	// under a new app name therefore leaves the old fragment claiming it, and
-	// the combined config fails to adapt with "ambiguous site definition". App
-	// name is our primary key; the domain is Caddy's. Reconcile before commit.
-	superseded, err := cm.supersedeConflicts(appName, siteAddrs([]byte(caddyConfig)))
-	if err != nil {
-		return err
-	}
-
-	for _, old := range superseded {
-		log.Printf("[caddy] WARNING: app %q now owns a domain previously served by app %q — "+
-			"removed stale fragment %s.caddy. If %q is still running, run "+
-			"`nextdeploy destroy --appName=%s` to free its service and port.",
-			appName, old, old, old, old)
-	}
-
-	err = cm.commitFragmentSafely(context.Background(), appName, []byte(caddyConfig))
+	err = cm.withCaddyLock(func() error {
+		return cm.commitSuperseding(context.Background(), appName, []byte(caddyConfig))
+	})
 	if err != nil {
 		return err
 	}
@@ -181,26 +208,47 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 // block and imports the fragments. Daemon startup has no app config, so an
 // existing generated block keeps its Cloudflare trust (UpgradeGlobalOptions).
 func (cm *CaddyManager) EnsureMainCaddyfile() error {
-	return cm.syncMainCaddyfile(caddy.GlobalOptions(), func(content string) string { return content })
+	return cm.withCaddyLock(cm.ensureMainCaddyfileLocked)
+}
+
+// EnsureMainCaddyfileAndReload is EnsureMainCaddyfile then Reload under one
+// hold of the host-wide Caddy lock, so no deploy changes the config between
+// the two (`nextdeployd caddy-ban reload`).
+func (cm *CaddyManager) EnsureMainCaddyfileAndReload() error {
+	return cm.withCaddyLock(func() error {
+		err := cm.ensureMainCaddyfileLocked()
+		if err != nil {
+			return fmt.Errorf("main Caddyfile: %w", err)
+		}
+
+		err = cm.reloadCaddy(context.Background())
+		if err != nil {
+			return fmt.Errorf("reload Caddy: %w", err)
+		}
+
+		return nil
+	})
 }
 
 // EnsureMainCaddyfileFor is EnsureMainCaddyfile on ship: the generated
 // global block is converged to the client IP settings of the apps on the
 // host (app.behind_cloudflare, ingress.trusted_proxies; see hostClientIP).
 func (cm *CaddyManager) EnsureMainCaddyfileFor(clientIP caddy.ClientIP) error {
-	return cm.syncMainCaddyfile(caddy.GlobalOptionsForClientIP(clientIP), func(content string) string {
-		converged, _ := caddy.ConvergeClientIP(content, clientIP)
+	return cm.withCaddyLock(func() error {
+		return cm.syncMainCaddyfile(caddy.GlobalOptionsForClientIP(clientIP), func(content string) string {
+			converged, _ := caddy.ConvergeClientIP(content, clientIP)
 
-		return converged
+			return converged
+		})
 	})
 }
 
 func (cm *CaddyManager) Reload() error {
-	return cm.reloadCaddy(context.Background())
+	return cm.withCaddyLock(func() error { return cm.reloadCaddy(context.Background()) })
 }
 
 func (cm *CaddyManager) Validate() error {
-	return cm.validateMainCaddyfile(context.Background())
+	return cm.withCaddyLock(func() error { return cm.validateMainCaddyfile(context.Background()) })
 }
 
 func (cm *CaddyManager) RemoveConfig(appName string) error {
@@ -211,8 +259,8 @@ func (cm *CaddyManager) RemoveConfig(appName string) error {
 
 	configPath := cm.fragmentPath(appName)
 
-	err = os.Remove(configPath)
-	if err != nil && !os.IsNotExist(err) {
+	err = cm.withCaddyLock(func() error { return removeIfExists(configPath) })
+	if err != nil {
 		return fmt.Errorf("failed to remove caddy config for %s: %w", appName, err)
 	}
 
@@ -245,12 +293,61 @@ func (cm *CaddyManager) RestoreConfigFragment(appName string, content []byte) er
 		return err
 	}
 
-	err = cm.commitFragmentSafely(context.Background(), appName, content)
+	err = cm.withCaddyLock(func() error { return cm.commitFragmentSafely(context.Background(), appName, content) })
 	if err != nil {
 		return fmt.Errorf("restore caddy config for %s: %w", appName, err)
 	}
 
 	return nil
+}
+
+// commitSuperseding commits appName's fragment in place of every other app's
+// fragment claiming one of its site addresses.
+//
+// Fragments are keyed by app name, but Caddy routes on the SITE ADDRESS, and
+// a site address may only appear in one block. Shipping the same domain under
+// a new app name therefore leaves the old fragment claiming it, and the
+// combined config fails to adapt with "ambiguous site definition". App name is
+// our primary key; the domain is Caddy's.
+//
+// The order keeps a failure harmless: the sandbox validates the config with
+// the claiming fragments left out, and only then are they removed (recorded
+// for RestoreSupersededFragments) and the new fragment installed. A failed
+// validation or install leaves every other app's fragment in place.
+func (cm *CaddyManager) commitSuperseding(ctx context.Context, appName string, content []byte) error {
+	claiming, err := cm.fragmentsClaiming(siteAddrs(content), appName)
+	if err != nil {
+		return err
+	}
+
+	err = cm.validateInSandbox(ctx, appName, content, claiming)
+	if err != nil {
+		return err
+	}
+
+	superseded, err := cm.supersedeFragments(claiming)
+	if err != nil {
+		return err
+	}
+
+	err = installCaddyFragment(cm.configDir, appName, content)
+	if err != nil {
+		return errors.Join(err, cm.reinstallFragments(superseded))
+	}
+
+	cm.recordSuperseded(appName, superseded)
+
+	for _, old := range superseded {
+		log.Print(supersededWarning(appName, old.app))
+	}
+
+	return nil
+}
+
+// ensureMainCaddyfileLocked is EnsureMainCaddyfile; the caller holds the
+// Caddy lock.
+func (cm *CaddyManager) ensureMainCaddyfileLocked() error {
+	return cm.syncMainCaddyfile(caddy.GlobalOptions(), func(content string) string { return content })
 }
 
 // mainCaddyfilePath returns the main Caddyfile this manager reads, writes and
@@ -282,10 +379,12 @@ func (cm *CaddyManager) ensureBanFile() error {
 		return fmt.Errorf("check %s: %w", path, err)
 	}
 
-	// #nosec G703 -- the path is fixed next to the main Caddyfile; only tests change it.
-	err = os.WriteFile(path, []byte(caddy.BanSnippet(nil)), caddyFragmentFilePerm)
+	// Atomic, as an empty ban file left by a crash would never be rewritten
+	// here and would break every site that imports the snippet.
+	err = sharedfs.WriteFileAtomic(path, []byte(caddy.BanSnippet(nil)), caddyFragmentFilePerm,
+		sharedfs.AtomicOptions{TempPattern: "", Prepare: nil, Check: nil})
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return fmt.Errorf("ban file: %w", err)
 	}
 
 	return nil
@@ -337,33 +436,59 @@ func (cm *CaddyManager) fragmentsClaiming(addrs []string, self string) ([]string
 	return claiming, nil
 }
 
-// supersedeConflicts removes any OTHER app's fragment claiming one of addrs and
-// returns the app names it removed, so the caller can shout about it.
-//
-// Policy note: re-deploying an existing site under a new app name is the common
-// case, so superseding beats refusing on ergonomics. But it DELETES another
-// app's routing — which is why it is never silent, and why the log points at
-// `destroy` to clean up the superseded app's service and port.
-func (cm *CaddyManager) supersedeConflicts(appName string, addrs []string) ([]string, error) {
-	claiming, err := cm.fragmentsClaiming(addrs, appName)
-	if err != nil {
-		return nil, err
-	}
+// supersededWarning is the log line for an app whose domain appName took
+// over. It names commands that exist: the CLI's destroy reads the app from
+// its project's nextdeploy.yml (it has no --appName), and the daemon's
+// destroy, run on the server, takes --appName.
+func supersededWarning(appName, oldApp string) string {
+	return fmt.Sprintf("[caddy] WARNING: app %q now owns a domain previously served by app %q — "+
+		"removed stale fragment %s.caddy. If %q is still running, run "+
+		"`nextdeploy destroy` from its project, or `sudo nextdeployd destroy --appName=%s` "+
+		"on this server, to free its service and port.",
+		appName, oldApp, oldApp, oldApp, oldApp)
+}
 
-	var superseded []string
+// supersedeFragments removes the named apps' fragments and returns them as
+// they were. Policy note: re-deploying an existing site under a new app name
+// is the common case, so superseding beats refusing on ergonomics. But it
+// DELETES another app's routing, which is why it is never silent, why the log
+// points at `destroy` to clean up the superseded app's service and port, and
+// why a failed activation puts the fragments back. When a removal fails, the
+// fragments already removed are put back and the error returned.
+func (cm *CaddyManager) supersedeFragments(apps []string) ([]supersededFragment, error) {
+	var superseded []supersededFragment
 
-	for _, other := range claiming {
+	for _, other := range apps {
 		path := cm.fragmentPath(other)
 
-		rmErr := os.Remove(path)
-		if rmErr != nil && !os.IsNotExist(rmErr) {
-			return superseded, fmt.Errorf("failed to remove stale caddy fragment %s claiming %v: %w", path, addrs, rmErr)
+		data, err := os.ReadFile(filepath.Clean(path))
+		if err == nil {
+			err = removeIfExists(path)
 		}
 
-		superseded = append(superseded, other)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("failed to remove stale caddy fragment %s: %w", path, err),
+				cm.reinstallFragments(superseded))
+		}
+
+		superseded = append(superseded, supersededFragment{app: other, content: data})
 	}
 
 	return superseded, nil
+}
+
+// reinstallFragments puts superseded fragments back into the live dir.
+func (cm *CaddyManager) reinstallFragments(fragments []supersededFragment) error {
+	var errs []error
+
+	for _, frag := range fragments {
+		err := installCaddyFragment(cm.configDir, frag.app, frag.content)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // commitFragmentSafely validates the *resulting* Caddy configuration in a
@@ -376,7 +501,20 @@ func (cm *CaddyManager) supersedeConflicts(appName string, addrs []string) ([]st
 //  2. drop in the candidate fragment (replacing this app's, if any),
 //  3. validate a candidate main Caddyfile whose import points at the temp dir,
 //  4. only on success, atomically rename the fragment into the live dir.
+//
+// The caller holds the Caddy lock.
 func (cm *CaddyManager) commitFragmentSafely(ctx context.Context, appName string, content []byte) error {
+	err := cm.validateInSandbox(ctx, appName, content, nil)
+	if err != nil {
+		return err
+	}
+
+	return installCaddyFragment(cm.configDir, appName, content)
+}
+
+// validateInSandbox validates the config the live dir would hold with content
+// as appName's fragment and the fragments of the apps in without left out.
+func (cm *CaddyManager) validateInSandbox(ctx context.Context, appName string, content []byte, without []string) error {
 	sandbox, err := os.MkdirTemp("", "nextdeploy-caddy-*")
 	if err != nil {
 		return fmt.Errorf("failed to provision caddy validation sandbox: %w", err)
@@ -386,7 +524,7 @@ func (cm *CaddyManager) commitFragmentSafely(ctx context.Context, appName string
 
 	// Mirror existing live fragments so cross-fragment references and the full
 	// import set are validated as a whole, not the candidate in isolation.
-	mirrorCaddyFragments(cm.configDir, sandbox)
+	mirrorCaddyFragments(cm.configDir, sandbox, without)
 
 	// Drop in (or overwrite) the candidate fragment.
 	// #nosec G306
@@ -404,25 +542,29 @@ func (cm *CaddyManager) commitFragmentSafely(ctx context.Context, appName string
 	out, err := exec.CommandContext(ctx, resolveTool("caddy"),
 		"validate", "--config", candidateMain, "--adapter", "caddyfile").CombinedOutput()
 	if err != nil {
-		return cm.preflightError(appName, content, out, err)
+		return cm.preflightError(appName, content, out, err, without)
 	}
 
-	return installCaddyFragment(cm.configDir, appName, content)
+	return nil
 }
 
 // preflightError explains a failed sandbox validation. It names the
 // conflicting app rather than handing back raw Caddy JSON for the operator to
-// decode. supersedeConflicts should have cleared these already, so a hit here
-// means a genuine multi-app-one-domain misconfig (or a fragment siteAddrs
-// couldn't parse) — exactly the case a human should resolve.
-func (cm *CaddyManager) preflightError(appName string, content, out []byte, validateErr error) error {
+// decode. The fragments being superseded (without) were left out of the
+// sandbox, so they are not blamed; a hit here means a genuine
+// multi-app-one-domain misconfig (or a fragment siteAddrs couldn't parse) —
+// exactly the case a human should resolve.
+func (cm *CaddyManager) preflightError(appName string, content, out []byte, validateErr error, without []string) error {
 	addrs := siteAddrs(content)
 
 	conflicts, claimErr := cm.fragmentsClaiming(addrs, appName)
+
+	conflicts = slices.DeleteFunc(conflicts, func(app string) bool { return slices.Contains(without, app) })
 	if claimErr == nil && len(conflicts) > 0 {
 		return fmt.Errorf(
 			"caddy fragment for %q not committed: %w: site address(es) %v are already served by app(s) %v — "+
-				"run `nextdeploy destroy --appName=<that-app>` to release the domain, "+
+				"run `nextdeploy destroy` from that app's project (or `sudo nextdeployd destroy --appName=<that-app>` "+
+				"on this server) to release the domain, "+
 				"or give this app a different domain (caddy said: %s)",
 			appName, errCaddySiteAddressClaimed, addrs, conflicts, strings.TrimSpace(string(out)))
 	}
@@ -521,17 +663,18 @@ func fragmentDeclaresAny(fragment []byte, want map[string]bool) bool {
 	return false
 }
 
-// mirrorCaddyFragments copies every fragment in srcDir into dstDir. It is
-// best effort: an unreadable source dir or file is skipped, as a fragment the
-// daemon cannot read is one Caddy would fail on anyway.
-func mirrorCaddyFragments(srcDir, dstDir string) {
+// mirrorCaddyFragments copies every fragment in srcDir into dstDir, except
+// the fragments of the apps in without. It is best effort: an unreadable
+// source dir or file is skipped, as a fragment the daemon cannot read is one
+// Caddy would fail on anyway.
+func mirrorCaddyFragments(srcDir, dstDir string, without []string) {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return
 	}
 
 	for _, entry := range entries {
-		if !isCaddyFragmentEntry(entry) {
+		if !isCaddyFragmentEntry(entry) || slices.Contains(without, strings.TrimSuffix(entry.Name(), caddyFragmentExt)) {
 			continue
 		}
 
@@ -714,18 +857,50 @@ func (cm *CaddyManager) ensureMainCaddyfileReadable() error {
 	return nil
 }
 
-// writeMainCaddyfile replaces the main Caddyfile's content.
+// writeMainCaddyfile replaces the main Caddyfile's content. The write is
+// atomic (temp file, fsync, rename, dir fsync): a crash or power loss never
+// leaves an empty or half-written Caddyfile, which would take every site down
+// at Caddy's next start. The new file keeps the old one's mode and owner
+// (caddy.service reads it as User=caddy); a new file gets mainCaddyfilePerm.
 func (cm *CaddyManager) writeMainCaddyfile(content string) error {
-	mainPath := cm.mainCaddyfilePath()
+	path := cm.mainCaddyfilePath()
+	perm := mainCaddyfilePerm
 
-	// #nosec G306 G703 -- read by caddy.service as User=caddy (see
-	// mainCaddyfilePerm); the path is fixed in production, only tests change it.
-	err := os.WriteFile(mainPath, []byte(content), mainCaddyfilePerm)
+	var keepOwner func(*os.File) error
+
+	info, err := os.Stat(path)
+	if err == nil {
+		perm = info.Mode().Perm()
+		keepOwner = chownLike(info)
+	}
+
+	err = sharedfs.WriteFileAtomic(path, []byte(content), perm,
+		sharedfs.AtomicOptions{TempPattern: "", Prepare: keepOwner, Check: nil})
 	if err != nil {
-		return fmt.Errorf("write %s: %w", mainPath, err)
+		return fmt.Errorf("main Caddyfile: %w", err)
 	}
 
 	return nil
+}
+
+// chownLike returns a Prepare step that gives a file info's owner and group,
+// or nil when info carries no owner.
+func chownLike(info os.FileInfo) func(*os.File) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+
+	uid, gid := int(stat.Uid), int(stat.Gid)
+
+	return func(file *os.File) error {
+		err := file.Chown(uid, gid)
+		if err != nil {
+			return fmt.Errorf("keep the owner: %w", err)
+		}
+
+		return nil
+	}
 }
 
 // validateMainCaddyfile runs `caddy validate` on the live main Caddyfile.
@@ -741,7 +916,9 @@ func (cm *CaddyManager) validateMainCaddyfile(ctx context.Context) error {
 }
 
 // syncMainCaddyfile is EnsureMainCaddyfile(For): globalBlock seeds a fresh
-// file, and converge adjusts an existing file's generated global block.
+// file, and converge adjusts an existing file's generated global block. The
+// caller holds the Caddy lock: the read-modify-write would otherwise lose a
+// concurrent edit (a deploy's and a caddy-ban reload's).
 //
 // Every generated site imports the nextdeploy_bans snippet, so the ban file
 // is created when missing and imported ahead of the fragments.

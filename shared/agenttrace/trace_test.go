@@ -480,8 +480,9 @@ func TestExistingEventsEmptyFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, EventsFile), "")
 
-	if got := existingEvents(dir); got != nil {
-		t.Errorf("existingEvents = %v, want nil", got)
+	got, err := existingEvents(dir)
+	if got != nil || err != nil {
+		t.Errorf("existingEvents = %v, %v, want nil, nil", got, err)
 	}
 }
 

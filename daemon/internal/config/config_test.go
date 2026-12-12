@@ -67,7 +67,7 @@ func TestDefaultDaemonConfig(t *testing.T) {
 		t.Errorf("string defaults changed: %+v", cfg)
 	}
 
-	if cfg.LogMaxSize != 10 || cfg.LogMaxBackups != 5 || cfg.RateLimitRate != 10 || cfg.RateLimitBurst != 20 {
+	if cfg.RateLimitRate != 10 || cfg.RateLimitBurst != 20 {
 		t.Errorf("numeric defaults changed: %+v", cfg)
 	}
 
@@ -111,7 +111,7 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("file values not applied: %+v", cfg)
 		}
 
-		if cfg.DockerSocket != defaultDockerSocket || cfg.LogMaxBackups != defaultLogMaxBackups {
+		if cfg.DockerSocket != defaultDockerSocket || cfg.RateLimitBurst != defaultRateLimitBurst {
 			t.Errorf("omitted fields lost their defaults: %+v", cfg)
 		}
 	})

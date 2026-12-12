@@ -708,7 +708,8 @@ type ServerConfig struct {
 type AppConfig struct {
 	// Name is the app IDENTIFIER used for the systemd unit, the app directory,
 	// and the Caddy fragment filename. MUST satisfy ValidateAppName: lowercase
-	// letters, digits and hyphens only (^[a-z0-9-]+$), 3–63 chars. This is a
+	// letters, digits and hyphens only, no leading or trailing hyphen
+	// (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3–63 chars. This is a
 	// SLUG, not a domain — the domain belongs in Domain.Name.
 	Name        string           `yaml:"name"`
 	Port        int              `yaml:"port"`

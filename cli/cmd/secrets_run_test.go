@@ -494,12 +494,12 @@ func TestRunSecretsPrune(t *testing.T) {
 			name: "apply", yaml: remoteTestCloudflareYAML, envFile: "A=1\n",
 			remote: map[string]string{"A": "", "KITTY_PID": "", "WAYLAND_DISPLAY": ""}, secretsErr: nil,
 			unsetErr: nil, apply: true, wantCode: 0, wantUnset: []string{"KITTY_PID", "WAYLAND_DISPLAY"},
-			wantLog: "Pruned 2 secrets (0 failures)",
+			wantLog: "Pruned 2 secrets",
 		},
 		{
 			name: "apply with failures", yaml: remoteTestCloudflareYAML, envFile: "A=1\n",
 			remote: map[string]string{"KITTY_PID": ""}, secretsErr: nil, unsetErr: errRemoteTestProvider,
-			apply: true, wantCode: 0, wantUnset: []string{"KITTY_PID"}, wantLog: "Pruned 0 secrets (1 failures)",
+			apply: true, wantCode: 1, wantUnset: []string{"KITTY_PID"}, wantLog: "Pruned 0 of 1 secrets; 1 failed",
 		},
 	}
 

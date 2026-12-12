@@ -2,7 +2,7 @@
 title: VPS Quickstart
 lede: Deploy a Next.js app to your own Linux VPS, with TLS from Caddy, hardened systemd units, zero-downtime cutover, and an optional Go sidecar.
 status: ready
-sourceRef: cli/cmd/prepare.go, cli/cmd/ship.go, daemon/internal/prepare/, daemon/internal/daemon/process_manager.go
+sourceRef: cli/cmd/prepare.go, cli/cmd/ship.go, daemon/internal/prepare/, daemon/internal/daemon/process_manager.go, daemon/internal/daemon/caddy_manager.go, daemon/internal/daemon/command_handler.go
 related:
   - title: Requirements
     href: /docs/getting-started/requirements
@@ -14,6 +14,8 @@ related:
     href: /docs/vps/atomic-cutover
   - title: Rollback
     href: /docs/vps/rollback
+  - title: From one server to several
+    href: /docs/vps/multi-server
 ---
 
 ## Before you start
@@ -71,7 +73,7 @@ servers:
 
 ## 3. Set up the server (`prepare`)
 
-Run this once per VPS. It installs Caddy, `nextdeployd`, the systemd units, the security hardening, and creates `/opt/nextdeploy/apps/<app-name>`:
+Run this once per VPS. It installs Caddy, `nextdeployd`, the systemd units and the security hardening, and creates `/opt/nextdeploy/apps`. Each app gets its own folder in there on its first `ship`:
 
 ```bash
 nextdeploy prepare
@@ -118,8 +120,6 @@ On the first ship you'll also see:
 - **A Server Actions key.** Ship generates `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, stores it as an app secret on the server, and builds with it, so Server Action IDs stay the same from one deploy to the next. See [The Server Actions key](/docs/vps/several-servers#the-server-actions-key).
 - **A WAF note.** The Coraza WAF with the OWASP Core Rule Set runs in `detect` mode by default: attacks are logged, not blocked. See [The WAF](/docs/vps/caddy#the-waf) for moving to `block`.
 
-Running one app on more than one server? See [Several servers](/docs/vps/several-servers).
-
 ## 7. Check status and tail logs
 
 ```bash
@@ -132,3 +132,58 @@ If something looks wrong, go back to the previous release in milliseconds, witho
 ```bash
 nextdeploy rollback
 ```
+
+## More than one app on one server
+
+A second Next.js app can share the server. Each app is its own project with its own `nextdeploy.yml`, and NextDeploy keeps them apart:
+
+- **Folders:** each app lives in `/opt/nextdeploy/apps/<app.name>`, with its own releases, `shared_static` pool and secrets.
+- **Ports:** you don't pick them. Every release gets a free port on `127.0.0.1` from the daemon, so both apps can keep `port: 3000`.
+- **Caddy:** each app has its own site block, for its own `app.domain`, with its own certificate.
+- **Commands:** `status`, `logs`, `secrets`, `rollback` and `destroy` act on the app whose `nextdeploy.yml` you run them from.
+
+In the second project, use a different `app.name` and `app.domain`, and the same `servers` entry:
+
+```yaml
+version: "1.0"
+target_type: vps
+
+app:
+  name: blog              # unique on this server
+  environment: production
+  domain: blog.example.com
+  port: 3000
+
+servers:
+  - name: prod-01         # the same server as the first app
+    host: 203.0.113.10
+    username: deploy
+    key_path: ~/.ssh/id_ed25519
+    port: 22
+```
+
+The server is already prepared, so skip `prepare`. Point the new domain's DNS at the server, sync this app's secrets, and ship from the second project:
+
+```bash
+nextdeploy secrets sync
+nextdeploy ship
+```
+
+Things to know:
+
+- **Each domain belongs to one app.** If you ship an app with a domain another app already serves, the new app takes the domain over and the daemon logs a warning: `app "blog" now owns a domain previously served by app "my-app"`. The old app keeps running with no traffic until you remove it: run `nextdeploy destroy` from its project, or `sudo nextdeployd destroy --appName=my-app` on the server. That's useful when you rename an app, but check `app.domain` before you ship a copy of a project.
+- **Some settings cover the whole server.** `app.behind_cloudflare` locks ports 80 and 443 to Cloudflare's IP ranges for every app on the server, so either every app on it is behind Cloudflare or none is. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare).
+- **The apps aren't isolated from each other.** Every app runs as the same `nextdeploy` Linux user, and each can read the other apps' release files. Each app's secrets file is readable by root only. Put apps on the same server only if you'd trust each one with the others' code and data, and give an app you don't trust its own server.
+- **They share the server's CPU and memory.** A busy app slows the other one down. `nextdeploy status` shows each app's memory use.
+
+## More than one server
+
+To run one app on several servers behind a load balancer, list them all under `servers` and use `--all`:
+
+```bash
+nextdeploy prepare --all
+nextdeploy ship --all
+```
+
+More than one server changes how the cache, the Server Actions key and TLS certificates work, and `ship --all` checks all of them before it changes anything. Follow [From one server to several](/docs/vps/multi-server) step by step. [Several servers](/docs/vps/several-servers) and [Load balancer](/docs/vps/load-balancer) explain each part in depth.
+

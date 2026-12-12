@@ -27,7 +27,7 @@ When you deploy a custom domain to a VPS or to AWS, NextDeploy works out the exa
 
 ### 1. Cloudflare Workers (automatic)
 
-If your app targets Cloudflare Workers and the domain is in your Cloudflare account, you don't have to touch DNS. NextDeploy works out the zone from the hostname, or you can set it with `zone_id` or `zone_name` on each entry in `serverless.cloudflare.custom_domains`:
+If your app targets Cloudflare Workers and the domain is in your Cloudflare account, you don't have to touch DNS. NextDeploy asks your account which zone serves the hostname, so a delegated subzone (`shop.example.com` as its own zone) is picked over `example.com`. You can also set it with `zone_id` or `zone_name` on each entry in `serverless.cloudflare.custom_domains`:
 
 ```yaml
 serverless:

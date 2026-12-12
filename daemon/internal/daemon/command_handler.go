@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
@@ -27,6 +28,7 @@ import (
 	caddyconf "github.com/aynaash/nextdeploy/v2/shared/caddy"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	"github.com/aynaash/nextdeploy/v2/shared/health"
 	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
 	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
 	"github.com/aynaash/nextdeploy/v2/shared/updater"
@@ -187,8 +189,9 @@ type CommandHandler struct {
 	// restartUnit queues a systemd restart of the daemon's unit. Nil means
 	// queueDaemonUnitRestart; tests pass a fake.
 	restartUnit func(ctx context.Context) error
-	// restartIdleWait bounds how long a requested restart (restartDaemon)
-	// waits for running deploys. Zero means daemonRestartIdleWait.
+	// restartIdleWait bounds how long a restart (restartDaemon, or
+	// restartIntoUpdate after a self-update) waits for running deploys. Zero
+	// means daemonRestartIdleWait.
 	restartIdleWait time.Duration
 	// lockdownWarnings names apps a Cloudflare- or proxies-only firewall may cut off,
 	// for status. Nil reports none.
@@ -201,9 +204,9 @@ type CommandHandler struct {
 // rate but does not serialize mutations — this does. Operations fail fast with a
 // clear message rather than queueing, so the operator never waits on a silent stall.
 //
-// It also tells a daemon update when it may restart: closeWhenIdle waits for
-// every held lock to be released and then refuses new operations, so the
-// restart never lands in the middle of a deploy.
+// It also tells a daemon restart when it may go ahead: closeAndDrainWithin
+// refuses new operations and waits for every held lock to be released, so
+// the restart never lands in the middle of a deploy.
 type appLocker struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -211,12 +214,21 @@ type appLocker struct {
 	// when it drops to zero.
 	held int
 	idle *sync.Cond
-	// closed is set once a daemon restart is about to be queued.
-	closed bool
+	// closed is set once a daemon restart is about to be queued, and
+	// closedMessage is what a refused operation is told: why it is restarting.
+	closed        bool
+	closedMessage string
 }
 
 func newAppLocker() *appLocker {
-	locker := &appLocker{mu: sync.Mutex{}, locks: make(map[string]*sync.Mutex), held: 0, idle: nil, closed: false}
+	locker := &appLocker{
+		mu:            sync.Mutex{},
+		locks:         make(map[string]*sync.Mutex),
+		held:          0,
+		idle:          nil,
+		closed:        false,
+		closedMessage: "",
+	}
 	locker.idle = sync.NewCond(&locker.mu)
 
 	return locker
@@ -264,29 +276,19 @@ func (a *appLocker) refusal(appName string) string {
 	defer a.mu.Unlock()
 
 	if a.closed {
-		return daemonRestartingMessage
+		return a.closedMessage
 	}
 
 	return appOperationBusyMessage(appName)
 }
 
-// closeWhenIdle waits until no operation holds a lock, then refuses new ones
-// until reopen. New operations may still start while it waits: a restart
-// waits for deploys, never the other way round.
-func (a *appLocker) closeWhenIdle() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	for a.held > 0 {
-		a.idle.Wait()
-	}
-
-	a.closed = true
-}
-
-// closeWhenIdleWithin is closeWhenIdle with a limit. It reports false, and
-// leaves new operations accepted, if a lock is still held after wait.
-func (a *appLocker) closeWhenIdleWithin(wait time.Duration) bool {
+// closeAndDrainWithin refuses new operations at once, telling them message,
+// then waits up to wait
+// for the running ones to release their locks. It reports true, still
+// closed, once none is held. If one is still held after wait it reopens and
+// reports false. Closing first is what bounds the wait: while new operations
+// could still start, a busy host could keep a lock held forever.
+func (a *appLocker) closeAndDrainWithin(wait time.Duration, message string) bool {
 	deadline := time.Now().Add(wait)
 
 	// Wake the loop below at the deadline even if no lock is released.
@@ -301,15 +303,19 @@ func (a *appLocker) closeWhenIdleWithin(wait time.Duration) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	a.closed = true
+	a.closedMessage = message
+
 	for a.held > 0 {
 		if !time.Now().Before(deadline) {
+			a.closed = false
+			a.closedMessage = ""
+
 			return false
 		}
 
 		a.idle.Wait()
 	}
-
-	a.closed = true
 
 	return true
 }
@@ -320,6 +326,7 @@ func (a *appLocker) reopen() {
 	defer a.mu.Unlock()
 
 	a.closed = false
+	a.closedMessage = ""
 }
 
 // NewCommandHandler builds a handler from the daemon config. State lives under
@@ -436,41 +443,20 @@ func (ch *CommandHandler) ValidateCommand(cmd wire.Command) error {
 // HandleCommand authorizes and dispatches one command. transport says which
 // listener accepted the peer, which the caller knows for certain — the two
 // transports have different identity models and must not share one authz
-// check.
+// check. Every command is audited, the rejected ones included: forged,
+// replayed and over-limit attempts are what an operator most needs to see.
 func (ch *CommandHandler) HandleCommand(
 	cmd wire.Command, clientIdentity string, transport PeerTransport,
 ) wire.Response {
-	// 1. IP allow-listing applies only to networked (TCP) peers. The Unix socket
-	// is already gated by filesystem permissions (root + nextdeploy group, 0660)
-	// and has no IP at all — running its identity through IsIPAllowed parsed to
-	// nil and returned false, so adding ip_whitelist to lock down TCP silently
-	// killed every local ship/rollback/status through the primary channel.
-	if transport != TransportUnix {
-		if !IsIPAllowed(clientIdentity, ch.config.IPWhitelist) {
-			return commandHandlerFailure("IP not whitelisted")
+	rejection, verified := ch.authorize(cmd, clientIdentity, transport)
+	if rejection != "" {
+		if verified {
+			ch.auditLogger.LogSignedRejection(cmd.Type, clientIdentity, rejection, cmd.Args)
+		} else {
+			ch.auditLogger.LogRejection(cmd.Type, clientIdentity, rejection)
 		}
-	}
 
-	// 2. Signature Verification, before rate limiting. Every unix-socket peer
-	// shares one identity and the app user can reach the socket, so charging
-	// unsigned junk to the bucket let the app lock the operator out of a signed
-	// rollback. The HMAC check is cheap; only signed commands count.
-	payload, err := commandSignaturePayload(cmd)
-	if err != nil || !VerifySignature(payload, cmd.Signature, ch.config.SecuritySecret) {
-		return commandHandlerFailure("invalid command signature")
-	}
-
-	// 3. Rate Limiting.
-	if !ch.rateLimiter.Allow(clientIdentity) {
-		return commandHandlerFailure("rate limit exceeded")
-	}
-
-	// 3b. Replay Protection: reject stale or already-seen commands. Because the
-	// timestamp and nonce are part of the signed payload above, an attacker
-	// cannot alter them without invalidating the signature.
-	err = ch.replayGuard.Check(cmd.Timestamp, cmd.Nonce)
-	if err != nil {
-		return commandHandlerFailure(fmt.Sprintf("replay protection: %v", err))
+		return commandHandlerFailure(rejection)
 	}
 
 	resp := ch.dispatch(cmd)
@@ -504,6 +490,48 @@ func (*CommandHandler) Shutdown() {
 	if err != nil {
 		log.Printf("Failed to send interrupt: %v", err)
 	}
+}
+
+// authorize runs the checks a command must pass before it is dispatched. It
+// returns the reason for a rejection ("" when the command may run) and
+// whether the command's signature was verified.
+func (ch *CommandHandler) authorize(
+	cmd wire.Command, clientIdentity string, transport PeerTransport,
+) (rejection string, verified bool) {
+	// 1. IP allow-listing applies only to networked (TCP) peers. The Unix socket
+	// is already gated by filesystem permissions (root + nextdeploy group, 0660)
+	// and has no IP at all — running its identity through IsIPAllowed parsed to
+	// nil and returned false, so adding ip_whitelist to lock down TCP silently
+	// killed every local ship/rollback/status through the primary channel.
+	if transport != TransportUnix {
+		if !IsIPAllowed(clientIdentity, ch.config.IPWhitelist) {
+			return "IP not whitelisted", false
+		}
+	}
+
+	// 2. Signature Verification, before rate limiting. Every unix-socket peer
+	// shares one identity and the app user can reach the socket, so charging
+	// unsigned junk to the bucket let the app lock the operator out of a signed
+	// rollback. The HMAC check is cheap; only signed commands count.
+	payload, err := commandSignaturePayload(cmd)
+	if err != nil || !VerifySignature(payload, cmd.Signature, ch.config.SecuritySecret) {
+		return "invalid command signature", false
+	}
+
+	// 3. Rate Limiting.
+	if !ch.rateLimiter.Allow(clientIdentity) {
+		return "rate limit exceeded", true
+	}
+
+	// 3b. Replay Protection: reject stale or already-seen commands. Because the
+	// timestamp and nonce are part of the signed payload above, an attacker
+	// cannot alter them without invalidating the signature.
+	err = ch.replayGuard.Check(cmd.Timestamp, cmd.Nonce)
+	if err != nil {
+		return fmt.Sprintf("replay protection: %v", err), true
+	}
+
+	return "", true
 }
 
 // restoreAllSidecars restores every validly named app directory in apps.
@@ -910,10 +938,15 @@ func appOperationBusyMessage(appName string) string {
 	return fmt.Sprintf("another deploy or rollback for %q is already in progress", appName)
 }
 
-// daemonRestartingMessage refuses an operation that arrives after a daemon
-// update queued its restart.
+// daemonRestartingMessage refuses an operation that arrives while the daemon
+// waits to restart into an update it installed itself.
 const daemonRestartingMessage = "nextdeployd is restarting into an update it just installed; " +
 	"retry in a few seconds"
+
+// daemonManualRestartMessage refuses an operation that arrives while a
+// requested restart (`nextdeployd restart`, which upgrade-daemon runs) waits
+// for running deploys.
+const daemonManualRestartMessage = "nextdeployd is restarting; retry in a few seconds"
 
 // requireAppNameArg returns the validated "appName" argument.
 func requireAppNameArg(args map[string]any) (string, error) {
@@ -985,15 +1018,17 @@ const daemonUnitName = "nextdeployd.service"
 
 // restartDaemon replaces the running daemon, once no deploy holds a lock: the
 // same wait a daemon update makes before its restart, so `nextdeploy
-// upgrade-daemon` never kills a deploy halfway through. A deploy still running
-// after restartIdleWait fails the command and nothing is restarted. Under
+// upgrade-daemon` never kills a deploy halfway through. New operations are
+// refused while it waits, so a busy host cannot hold the restart off. A
+// deploy still running after restartIdleWait fails the command, operations
+// are accepted again and nothing is restarted. Under
 // systemd it asks systemd to restart the unit; run by hand, it starts a
 // replacement and stops this one.
 func (ch *CommandHandler) restartDaemon(_ map[string]any) wire.Response {
 	log.Println("Restarting daemon once no deploy is running...")
 
 	locks := ch.deployLocks
-	if locks != nil && !locks.closeWhenIdleWithin(ch.restartIdleWaitOrDefault()) {
+	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault(), daemonManualRestartMessage) {
 		return commandHandlerFailure(daemonRestartBusyMessage(ch.restartIdleWaitOrDefault()))
 	}
 
@@ -1209,9 +1244,12 @@ func (ch *CommandHandler) updateDaemon(logPrefix string) {
 	}
 }
 
-// restartIntoUpdate waits for running deploys to finish, then queues a
-// restart of the daemon's unit. Outside systemd there is no unit to restart:
-// it says so and leaves the new binary for the next start.
+// restartIntoUpdate stops accepting new operations, waits (up to
+// restartIdleWait) for running ones to finish, then queues a restart of the
+// daemon's unit. If one is still running after the wait it accepts
+// operations again and leaves the restart to the operator. Outside systemd
+// there is no unit to restart: it says so and leaves the new binary for the
+// next start.
 func (ch *CommandHandler) restartIntoUpdate(logPrefix string) {
 	// systemd sets INVOCATION_ID in every service it starts.
 	if os.Getenv("INVOCATION_ID") == "" {
@@ -1221,11 +1259,15 @@ func (ch *CommandHandler) restartIntoUpdate(logPrefix string) {
 		return
 	}
 
-	log.Printf("%s Daemon update installed; restarting once no deploy is running.", logPrefix)
+	log.Printf("%s Daemon update installed; refusing new operations and restarting once "+
+		"no deploy is running.", logPrefix)
 
 	locks := ch.deployLocks
-	if locks != nil {
-		locks.closeWhenIdle()
+	if locks != nil && !locks.closeAndDrainWithin(ch.restartIdleWaitOrDefault(), daemonRestartingMessage) {
+		log.Printf("%s Warning: a deploy was still running after %s, so the daemon did not restart "+
+			"into the update; run: sudo systemctl restart %s", logPrefix, ch.restartIdleWaitOrDefault(), daemonUnitName)
+
+		return
 	}
 
 	restart := ch.restartUnit
@@ -1523,6 +1565,10 @@ type releaseActivation struct {
 	// activation changed them; rollback puts them back with the fragment.
 	caddyBefore caddySnapshot
 	committed   bool
+	// caddy is the held-lock view of the Caddy manager while
+	// routeCaddyToCandidate or rollbackCaddy holds the host-wide Caddy lock
+	// (see withCaddyHeld); nil otherwise.
+	caddy *CaddyManager
 }
 
 // newActivation records what is live now and reserves a port for the
@@ -1549,6 +1595,7 @@ func (ch *CommandHandler) newActivation(ctx *ReleaseContext) (*releaseActivation
 		hadOldFragment:   false,
 		fragmentChanged:  false,
 		committed:        false,
+		caddy:            nil,
 		caddyBefore: caddySnapshot{
 			mainBefore: nil, hadMain: false, mainWritten: nil, tokenBefore: nil, hadToken: false, tokenTaken: false,
 		},
@@ -1949,8 +1996,44 @@ func mergeProxies(settings map[string]caddyconf.ClientIP, names []string) (caddy
 // Caddyfile and the app's DNS token, writes the candidate's, and validates
 // and reloads Caddy. Until the fragment is committed a failure puts the main
 // Caddyfile and token back itself; after, rollbackCaddy restores all three.
+//
+// The whole step runs under one hold of the host-wide Caddy lock, so a
+// `caddy-ban reload` or another app's deploy can't validate or reload a
+// config this activation has only half written.
 func (a *releaseActivation) routeCaddyToCandidate() error {
-	caddy, ctx := a.ch.caddyManager, a.ctx
+	return a.withCaddyHeld(a.routeCaddyToCandidateHeld)
+}
+
+// withCaddyHeld runs step with a.caddy set to a held-lock view of the Caddy
+// manager. Nested calls (a failed route rolling back) reuse the hold already
+// taken instead of waiting for it.
+func (a *releaseActivation) withCaddyHeld(step func() error) error {
+	if a.caddy != nil {
+		return step()
+	}
+
+	return a.ch.caddyManager.WithCaddyLockHeld(func(held *CaddyManager) error {
+		a.caddy = held
+
+		defer func() { a.caddy = nil }()
+
+		return step()
+	})
+}
+
+// caddyManager is the held-lock view during withCaddyHeld, otherwise the
+// handler's manager (whose methods take the lock per call).
+func (a *releaseActivation) caddyManager() *CaddyManager {
+	if a.caddy != nil {
+		return a.caddy
+	}
+
+	return a.ch.caddyManager
+}
+
+// routeCaddyToCandidateHeld is routeCaddyToCandidate under the Caddy lock.
+func (a *releaseActivation) routeCaddyToCandidateHeld() error {
+	caddy, ctx := a.caddyManager(), a.ctx
 
 	clientIP, err := a.ch.hostClientIP(ctx.AppName, releaseClientIP(ctx.Metadata))
 	if err != nil {
@@ -2378,7 +2461,15 @@ func (ch *CommandHandler) pruneAppHistory(appName, previous string) {
 // Caddy fragment as they were before this activation, then validates and
 // reloads Caddy. The fragment is restored last: its sandbox validation reads
 // the main Caddyfile, and its DNS challenge the token.
+//
+// Like routeCaddyToCandidate it runs under one hold of the Caddy lock, the
+// same hold when it is called from inside routeCaddyToCandidate.
 func (a *releaseActivation) rollbackCaddy() error {
+	return a.withCaddyHeld(a.rollbackCaddyHeld)
+}
+
+// rollbackCaddyHeld is rollbackCaddy under the Caddy lock.
+func (a *releaseActivation) rollbackCaddyHeld() error {
 	inputsErr := a.restoreCaddyInputs()
 
 	err := a.restorePreviousFragment()
@@ -2388,12 +2479,12 @@ func (a *releaseActivation) rollbackCaddy() error {
 
 	// The fragment is back: reload even if the main Caddyfile or token could
 	// not be restored, so Caddy stops routing to the candidate.
-	err = a.ch.caddyManager.Validate()
+	err = a.caddyManager().Validate()
 	if err != nil {
 		return errors.Join(fmt.Errorf("validate restored fragment: %w", err), inputsErr)
 	}
 
-	err = a.ch.caddyManager.Reload()
+	err = a.caddyManager().Reload()
 	if err != nil {
 		return errors.Join(fmt.Errorf("reload restored fragment: %w", err), inputsErr)
 	}
@@ -2405,10 +2496,10 @@ func (a *releaseActivation) rollbackCaddy() error {
 // activation, or removes the app's fragment when it had none.
 func (a *releaseActivation) restorePreviousFragment() error {
 	if !a.hadOldFragment {
-		return a.ch.caddyManager.RemoveConfig(a.ctx.AppName)
+		return a.caddyManager().RemoveConfig(a.ctx.AppName)
 	}
 
-	return a.ch.caddyManager.RestoreConfigFragment(a.ctx.AppName, a.oldFragment)
+	return a.caddyManager().RestoreConfigFragment(a.ctx.AppName, a.oldFragment)
 }
 
 // activationFailure reports a failed activation step and, when restoring the
@@ -2838,7 +2929,9 @@ func findFreePort() (port int, release func() error, err error) {
 }
 
 // healthProbe checks one candidate release over loopback: a TCP dial, then an
-// HTTP GET that must answer with a status below 500.
+// HTTP GET that must answer with a status below 500. Its client follows a
+// redirect only while it stays on the candidate's own address: a hop to the
+// public URL would be answered by the live release through Caddy.
 type healthProbe struct {
 	addr   string
 	url    string
@@ -2864,6 +2957,11 @@ func (probe *healthProbe) healthy(ctx context.Context) bool {
 	// response before we consider it healthy.
 	resp, err := probe.client.Do(probe.req)
 	if err != nil {
+		if errors.Is(err, health.ErrRedirectLeavesTarget) {
+			log.Printf("[activate] %v; the health check only follows redirects that stay on the new release, "+
+				"so set a health path that answers without one", err)
+		}
+
 		return false
 	}
 
@@ -2923,7 +3021,7 @@ func waitForHealthyUnless(port int, healthPath string, timeout time.Duration, po
 		addr:   addr,
 		url:    probeURL,
 		dialer: &net.Dialer{Timeout: healthProbeDialTimeout},
-		client: &http.Client{Timeout: healthProbeRequestTimeout},
+		client: &http.Client{Timeout: healthProbeRequestTimeout, CheckRedirect: health.StayOnTarget},
 		req:    req,
 	}
 	backoff := healthProbeInitialBackoff
@@ -3276,8 +3374,11 @@ func copyFileInto(root *os.Root, src, rel string) error {
 	return nil
 }
 
+// isCrossDevice reports whether err is EXDEV: a rename across filesystems.
+// It used to match Linux's message text, which other platforms word
+// differently ("cross-device link" on macOS).
 func isCrossDevice(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "invalid cross-device link")
+	return errors.Is(err, syscall.EXDEV)
 }
 
 func (ch *CommandHandler) handleDestroy(args map[string]any) wire.Response {
@@ -3506,6 +3607,14 @@ func (ch *CommandHandler) handleStopApp(args map[string]any) wire.Response {
 	if err != nil {
 		return commandHandlerFailure(err.Error())
 	}
+
+	// Stop takes the deploy lock too: run during a ship it could stop the
+	// release being activated, or be undone by the activation's restart.
+	release, acquired := ch.deployLocks.tryAcquire(appName)
+	if !acquired {
+		return commandHandlerFailure(ch.deployLocks.refusal(appName))
+	}
+	defer release()
 
 	log.Printf("[stop] Stopping app: %s", appName)
 

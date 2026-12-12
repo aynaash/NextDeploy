@@ -10,7 +10,7 @@ before you invest time in a big PR.
 ## Prerequisites
 
 - **Go 1.26+** (matches `go.mod`)
-- **Mage:** `go install github.com/magefile/mage@latest`
+- **Mage:** `go install github.com/magefile/mage@v1.17.2`
 - **Node.js 20+** (only needed if you edit `docs/` or JS runtime code under
   `shared/nextcompile/runtime_src/` or `tests/canary/`)
 
@@ -36,6 +36,7 @@ mage buildLambdas   # Compile embedded AWS Lambdas (imgopt, revalidator)
 mage dev            # Live-reload CLI via Air
 mage fmt            # Run gofmt + goimports
 mage testUnit       # Run unit tests with race detector
+mage bench          # Run the benchmarks (see "Benchmarks, Profiling and Fuzzing")
 ```
 
 ## Pull Request Workflow
@@ -51,7 +52,14 @@ mage testUnit       # Run unit tests with race detector
    - `docs(scope): ...` — documentation only
    - `test(scope): ...` — tests only
    - `ci(scope): ...` / `chore(scope): ...` — CI, dependencies, maintenance
-   - Add `!` after the type/scope (e.g., `feat(config)!: ...`) for breaking changes.
+   - **Never mark a commit as breaking.** Don't add `!` after the type/scope
+     (`feat(config)!: ...`) and don't write a `BREAKING CHANGE:` footer.
+     release-please turns either one into a major release, so `2.x` would
+     jump to `3.0.0`. The Go module path is `github.com/aynaash/nextdeploy/v2`,
+     and Go only accepts a v3 tag from a module whose path ends in `/v3`, so
+     that release would be unusable until go.mod and every import moved. If
+     your change breaks something, say so in the PR description and I'll plan
+     the major version on purpose.
 3. **Write tests:** New business logic should ship with unit tests; bug fixes
    should include a regression test.
 4. **Follow [CODE_QUALITY.md](./CODE_QUALITY.md):** Especially the boy-scout
@@ -112,6 +120,70 @@ only when upgrading golangci-lint (keep `GOLANGCI_LINT_VERSION` in `ci.yml`
 and `golangciLintVersion` in `magefile.go` the same) or changing
 `.golangci.yml`, and say which in the PR. Never use it to make a failing check
 pass.
+
+## Benchmarks, Profiling and Fuzzing
+
+Benchmarks sit next to the code they measure, in `*_bench_test.go` files,
+and cover what a user waits on: the SFTP upload, tarball packing, the bundle
+content hash, config loading, secret scrubbing, Caddyfile generation, the Go
+sidecar's prerendered hits and index, and the daemon's command decode and
+signature check. Output and profiles go to `.bench/`, which git ignores.
+
+```bash
+mage bench                         # every benchmark, 6 runs each, saved to .bench/latest.txt
+BENCH=Scrub BENCH_PKGS=./shared/sensitive mage bench   # one benchmark
+mage benchCompare origin/main      # base ref vs your working tree, via benchstat
+mage profile BenchmarkCreateTarball               # CPU + memory profile and a flame graph
+mage profile 'BenchmarkUploadFile/latency=20ms/inflight=64'
+mage fuzz FuzzParseSince 2m        # fuzz one target for longer than CI does
+```
+
+`BENCH_COUNT` (default 6) and `BENCH_TIME` (default `1s`; `3s` for
+`profile`) tune the runs. `benchCompare` checks the base ref out in a
+temporary `git worktree`, runs both sides with the same settings, and prints
+`benchstat` (pinned in `magefile.go` as `benchstatVersion`). A benchmark that
+exists on only one side is listed without a delta.
+
+`mage profile` writes `.bench/cpu.pprof`, `.bench/mem.pprof` and
+`.bench/cpu-flamegraph.html`, a self-contained flame graph you can open in a
+browser or attach to a PR. For the interactive view:
+
+```bash
+go tool pprof -http=:8080 .bench/cpu.pprof           # then View > Flame Graph
+go tool pprof -http=:8080 -sample_index=alloc_space .bench/mem.pprof
+go tool pprof -top -cum .bench/cpu.pprof             # quick text summary
+```
+
+None of this needs graphviz: the flame graph, top and source views work
+without it. Only the Graph view and `-svg`/`-png` output need `dot`.
+
+### Profiling a live server
+
+`nextdeployd` serves `net/http/pprof` on `127.0.0.1:6060`, which includes the
+Go sidecar because it runs in the daemon process. The port is loopback only,
+so reach it through an SSH tunnel and profile while the server takes traffic:
+
+```bash
+ssh -N -L 6060:127.0.0.1:6060 deploy@203.0.113.10 &   # your server
+go tool pprof -http=:8080 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'
+go tool pprof -http=:8080 http://127.0.0.1:6060/debug/pprof/heap
+curl -o goroutines.txt 'http://127.0.0.1:6060/debug/pprof/goroutine?debug=2'
+kill %1                                                # close the tunnel
+```
+
+`go tool pprof` saves every profile it fetches under `~/pprof/`, so you can
+open it again later, or diff two of them with `-diff_base old.pb.gz`.
+
+### Fuzz tests
+
+Parsers that take user or network input have `Fuzz*` targets: `--since`
+(`FuzzParseSince`), `${VAR}` config expansion, app names, release ids, the
+MCP Content-Length framing, secret scrubbing, and the daemon's wire decode and
+signature round trip. Plain `go test` runs each one over its seeds and over
+the inputs saved in `testdata/fuzz/<Target>/`, so CI checks them on every PR
+without fuzzing. To fuzz, run `mage fuzz <Target> <duration>`. When it finds
+a failure, it writes the input to `testdata/fuzz/<Target>/`. Fix the bug and
+commit that file with the fix: it becomes a regression test.
 
 ## Reporting Security Issues
 

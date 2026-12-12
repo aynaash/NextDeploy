@@ -17,6 +17,20 @@ version: "2"
 
 run:
   tests: true
+  # Lint the build-tagged files too. Without these, golangci-lint skips every
+  # file behind a //go:build tag, so magefile.go and the kumo, integration,
+  # canary and realfirewall tests were never linted and hid real bugs (an
+  # ignored `go test` failure in mage testCover). A new tag must be added
+  # here; tools/lintratchet's TestGolangciBuildTagsCoverRepo fails until it
+  # is. GOOS-specific files follow GOOS (CI lints as linux), not these tags.
+  build-tags:
+    - mage
+    - kumo
+    - integration
+    - canary
+    - realfirewall
+    - sim
+    - differential
 
 linters:
   default: all

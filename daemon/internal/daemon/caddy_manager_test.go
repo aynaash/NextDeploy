@@ -81,6 +81,7 @@ func newCaddyManagerForTest(t *testing.T) *CaddyManager {
 	manager := newCaddyManagerAt(filepath.Join(root, "nextdeploy.d"))
 	manager.mainCaddyfile = filepath.Join(root, "Caddyfile")
 	manager.tlsDir = filepath.Join(root, "tls")
+	manager.lockPath = testCaddyLockPath(t)
 
 	return manager
 }
@@ -152,7 +153,10 @@ func TestCaddyPreCommitValidation(t *testing.T) {
 	}
 
 	prodDir := t.TempDir()
-	manager := &CaddyManager{configDir: prodDir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	manager := &CaddyManager{
+		configDir: prodDir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
+	}
 
 	badFragment := []byte(`example.com {
 	reverse_proxy localhost:3000 {
@@ -310,7 +314,10 @@ func TestCommitFragmentSafelyNamesConflictingApp(t *testing.T) {
 func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 	installCaddyFakeTools(t, "0", "0")
 
-	manager := &CaddyManager{configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	manager := &CaddyManager{
+		configDir: filepath.Join(t.TempDir(), "absent"), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
+	}
 
 	err := manager.commitFragmentSafely(t.Context(), "app", []byte("a.com {\n}\n"))
 	if err == nil || !strings.Contains(err.Error(), "failed to create temp caddy fragment") {
@@ -319,10 +326,13 @@ func TestCommitFragmentSafelyFailsWhenLiveDirMissing(t *testing.T) {
 }
 
 func TestPreflightErrorWithoutConflict(t *testing.T) {
-	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	manager := &CaddyManager{
+		configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
+	}
 	validateErr := errCaddyTestValidate
 
-	err := manager.preflightError("app", []byte("a.com {\n}\n"), []byte("bad"), validateErr)
+	err := manager.preflightError("app", []byte("a.com {\n}\n"), []byte("bad"), validateErr, nil)
 	if !errors.Is(err, validateErr) {
 		t.Fatalf("err = %v, want it to wrap the validate error", err)
 	}
@@ -344,7 +354,7 @@ func TestMirrorCaddyFragmentsCopiesOnlyFragments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mirrorCaddyFragments(src, dst)
+	mirrorCaddyFragments(src, dst, nil)
 
 	entries, err := os.ReadDir(dst)
 	if err != nil {
@@ -356,7 +366,7 @@ func TestMirrorCaddyFragmentsCopiesOnlyFragments(t *testing.T) {
 	}
 
 	// A missing source is skipped, not fatal.
-	mirrorCaddyFragments(filepath.Join(src, "absent"), dst)
+	mirrorCaddyFragments(filepath.Join(src, "absent"), dst, nil)
 }
 
 func TestWriteCandidateMainCaddyfile(t *testing.T) {
@@ -930,7 +940,10 @@ func TestGenerateConfigReportsUnreadableFragmentDir(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "file")
 	writeCaddyTestFile(t, notADir, "x")
 
-	manager := &CaddyManager{configDir: notADir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	manager := &CaddyManager{
+		configDir: notADir, mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
+	}
 
 	err := manager.GenerateConfig(testAppSite("app", "/x", ""))
 	if err == nil || !strings.Contains(err.Error(), "failed to read caddy fragment dir") {
@@ -1013,7 +1026,10 @@ func TestRestorePreviousFragment(t *testing.T) {
 }
 
 func TestFragmentOperationsRejectBadNames(t *testing.T) {
-	manager := &CaddyManager{configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil}
+	manager := &CaddyManager{
+		configDir: t.TempDir(), mainCaddyfile: filepath.Join(t.TempDir(), "Caddyfile"), tlsDir: "", dnsTokenDir: "", lookupCaddyGID: nil,
+		lockPath: testCaddyLockPath(t), superseded: newSupersededRegistry(), lockHeld: false, onLockTaken: nil,
+	}
 
 	_, _, readErr := manager.ReadConfigFragment("../x")
 	removeErr := manager.RemoveConfig("../x")

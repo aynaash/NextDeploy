@@ -175,7 +175,7 @@ func TestDownloadBinaryDoesNotRetryAnUnbuildableURL(t *testing.T) {
 // that nothing was installed.
 func TestInstallDaemonUpdateRefusesADevBinary(t *testing.T) {
 	self, err := os.Executable()
-	if err != nil || !isDevBinaryPath(self) {
+	if err != nil || !isDevBinaryPathIn(self, tempRoots()) {
 		// Never let this test reach GitHub or replace a binary.
 		t.Skipf("test binary %q is not in a go-build or temp dir", self)
 	}

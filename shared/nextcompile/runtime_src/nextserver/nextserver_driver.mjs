@@ -38,6 +38,11 @@ import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
 import { serveStatic } from "./serve_static.mjs";
 import { getRawBody } from "./raw_body.mjs";
 import { runEdgeFunction } from "./edge_sandbox.mjs";
+import { withConfigHeaders } from "./config_headers.mjs";
+
+// The Worker entry answers the internal-trigger 403 itself, with the same
+// next.config headers() Next would add.
+export { withConfigHeaders };
 
 /** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
 /** @typedef {import("./vfs_fs_shim.mjs").VirtualFS} VirtualFS */
@@ -763,7 +768,9 @@ export async function dispatchNextServer(request, env, ctx, opts) {
         // The guard judges the page path Next serves: under basePath, and
         // without an i18n locale prefix (guard.mjs requestRoutes).
         const blocked = await guard(request, env, ctx, withBasePath(protection, manifest.basePath, manifest.i18n));
-        if (blocked) return blocked;
+        // Next would have added next.config headers() to the page's own
+        // answer; the guard's answer carries them too.
+        if (blocked) return withConfigHeaders(request, blocked);
       }
 
       // 2. /_next/image handled natively at the edge (R2 + IMAGES / cf.image / Wasm).
@@ -771,13 +778,13 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       //    such as /api/avatar) is rendered by the app itself, not fetched
       //    from our own origin over the network.
       if (pathname === "/_next/image") {
-        return await handleImageRequest(request, env, manifest, {
+        return withConfigHeaders(request, await handleImageRequest(request, env, manifest, {
           loadLocal: (target) => fetchInternal(target, opts, ctx),
           // Next loads a local image through its own router (middleware,
           // next.config redirects / rewrites, then public/): a public
           // source skips R2 unless nothing there runs first.
           publicViaApp: !routerLayerSkippable(opts),
-        });
+        }));
       }
 
       // 3. Content-hashed assets (/_next/static/*) served straight from R2.
@@ -786,7 +793,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       //    apart from the file's real path.
       if (pathname.startsWith("/_next/static/")) {
         const staticRes = await serveStaticFromR2(env, pathname, request);
-        if (staticRes) return staticRes;
+        if (staticRes) return withConfigHeaders(request, staticRes);
       }
 
       // 3b. An on-demand revalidation that reached us over HTTP (Next's
@@ -843,7 +850,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
 
       return response;
     } catch (err) {
-      return serverError(err);
+      return withConfigHeaders(request, serverError(err));
     }
   };
 

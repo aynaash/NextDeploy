@@ -75,8 +75,11 @@ type cachedEntry struct {
 	// status and header are what next start answers the HTML with: the
 	// route's .meta status (0 means 200) and headers, next.config headers()
 	// and Next's Cache-Control for the route.
-	status      int
-	header      http.Header
+	status int
+	header http.Header
+	// rscHeader is what next start adds to an RSC answer on top of header:
+	// routes-manifest onMatchHeaders such as x-nextjs-deployment-id.
+	rscHeader   http.Header
 	htmlPath    string
 	rscPath     string
 	htmlBody    []byte
@@ -503,19 +506,35 @@ type sidecarRequestClass struct {
 	rscHeader       string
 	cacheable       bool
 	middlewareMatch bool
-	hasQuery        bool
+	// hasQuery is set for a query string other than an RSC request's _rsc.
+	hasQuery bool
+	// rscPrefetch is set for an RSC router prefetch.
+	rscPrefetch bool
+	// rscKeyMismatch is set for an RSC request whose _rsc is missing or
+	// does not match its headers.
+	rscKeyMismatch bool
 }
 
 func (s *SidecarHandler) classifyRequest(req *http.Request) sidecarRequestClass {
 	reqPath := s.stripBasePath(req.URL.Path)
-
-	return sidecarRequestClass{
+	class := sidecarRequestClass{
 		path:            reqPath,
-		rscHeader:       req.Header.Get("Rsc"),
+		rscHeader:       req.Header.Get(nextRSCHeader),
 		cacheable:       isSidecarCacheableRequest(req),
 		middlewareMatch: s.middlewareMayMatch(req, reqPath),
 		hasQuery:        req.URL.RawQuery != "",
+		rscPrefetch:     false,
+		rscKeyMismatch:  false,
 	}
+
+	if class.rscHeader == "1" {
+		key := classifyRSCRequest(req)
+		class.hasQuery = key.otherQuery
+		class.rscPrefetch = key.prefetch
+		class.rscKeyMismatch = !key.prefetch && !key.otherQuery && !key.keyMatches
+	}
+
+	return class
 }
 
 // isSidecarCacheableRequest reports whether a request may be answered from a
@@ -541,28 +560,26 @@ func (c sidecarRequestClass) fallbackReason() string {
 		return "image-disabled"
 	case c.hasQuery:
 		return "query-string"
+	case c.rscPrefetch:
+		return "rsc-prefetch"
+	case c.rscKeyMismatch:
+		return "rsc-cache-key"
 	default:
 		return "not-prerendered"
 	}
 }
 
 // prerenderLookup maps a request path to its prerender table key and the
-// representation (HTML or RSC payload) the client asked for.
+// representation (HTML or RSC payload) the client asked for. next start
+// tells them apart by the rsc header only: a ".rsc" path is not exposed
+// outside minimal mode (server/base-server.ts), so it is Node's to answer.
 func (c sidecarRequestClass) prerenderLookup() (route string, kind prerenderKind) {
 	cleanRoute := c.path
 	if cleanRoute != "/" {
 		cleanRoute = strings.TrimSuffix(cleanRoute, "/")
 	}
 
-	routeWithoutRSC, isRSCSuffix := strings.CutSuffix(cleanRoute, ".rsc")
-	if isRSCSuffix {
-		cleanRoute = routeWithoutRSC
-		if cleanRoute == "" {
-			cleanRoute = "/"
-		}
-	}
-
-	if c.rscHeader == "1" || isRSCSuffix {
+	if c.rscHeader == "1" {
 		return cleanRoute, prerenderRSC
 	}
 
@@ -570,7 +587,8 @@ func (c sidecarRequestClass) prerenderLookup() (route string, kind prerenderKind
 }
 
 // tryServePrerendered answers from the prerender table and reports whether it
-// wrote a response. Requests with a query string always go to Node.js.
+// wrote a response. Requests with a query string go to Node.js, except an RSC
+// navigation whose only parameter is the _rsc hash of its headers.
 func (s *SidecarHandler) tryServePrerendered(
 	writer http.ResponseWriter,
 	req *http.Request,
@@ -579,7 +597,7 @@ func (s *SidecarHandler) tryServePrerendered(
 	route, kind := class.prerenderLookup()
 
 	entry, ok := s.routes[route]
-	if !ok || class.hasQuery || !s.canonicalPrerenderPath(class.path) {
+	if !ok || class.hasQuery || class.rscPrefetch || class.rscKeyMismatch || !s.canonicalPrerenderPath(class.path) {
 		return false
 	}
 
@@ -595,23 +613,41 @@ func (s *SidecarHandler) indexPrerenderedRoutes() {
 	rules := loadPrerenderRules(s.distDir)
 
 	for route := range s.meta.RouteInfo.SSGRoutes {
-		entry := s.loadRouteFiles(route, 0)
-		if entry != nil && s.applyPrerenderRules(rules, route, entry) {
-			s.routes[route] = entry
-		}
+		s.indexPrerenderedRoute(rules, route, 0)
 	}
 
 	for route := range s.meta.RouteInfo.ISRRoutes {
 		ttl := isrTTLs[route]
-		if ttl <= 0 {
-			continue
-		}
-
-		entry := s.loadRouteFiles(route, time.Duration(ttl)*time.Second)
-		if entry != nil && s.applyPrerenderRules(rules, route, entry) {
-			s.routes[route] = entry
+		if ttl > 0 {
+			s.indexPrerenderedRoute(rules, route, time.Duration(ttl)*time.Second)
 		}
 	}
+}
+
+// indexPrerenderedRoute adds route to the prerender table when its prerender
+// is the whole page and every next.config rule for it can be evaluated here.
+func (s *SidecarHandler) indexPrerenderedRoute(rules *prerenderRules, route string, revalidate time.Duration) {
+	if !s.prerenderServedWhole(rules, route) {
+		return
+	}
+
+	entry := s.loadRouteFiles(route, revalidate)
+	if entry != nil && s.applyPrerenderRules(rules, route, entry) {
+		s.routes[route] = entry
+	}
+}
+
+// prerenderServedWhole reports whether route's prerender is the whole page.
+// A PPR / cacheComponents route's prerender is only its static shell: next
+// start resumes the dynamic holes into it per request, so Node answers.
+func (s *SidecarHandler) prerenderServedWhole(rules *prerenderRules, route string) bool {
+	if rules.servedWhole(route) {
+		return true
+	}
+
+	s.logf("[gosidecar] %s is prerendered as a partial (PPR) shell; leaving it to Node.js", route)
+
+	return false
 }
 
 // applyPrerenderRules adds next.config headers and Next's Cache-Control to
@@ -641,6 +677,14 @@ func (s *SidecarHandler) applyPrerenderRules(rules *prerenderRules, route string
 	// Next overwrites a next.config Cache-Control on pages with its own.
 	merged.Set("Cache-Control", prerenderCacheControl(int(entry.revalidate/time.Second), rules.expire[route]))
 	entry.header = merged
+
+	rscHeader, rscOK := rules.rscHeadersFor(requestPath)
+	if !rscOK {
+		// The HTML is still exact; only the RSC answer needs Node.
+		entry.clearRSC()
+	}
+
+	entry.rscHeader = rscHeader
 
 	return true
 }
@@ -692,6 +736,7 @@ func newCachedEntry(html prerenderFile, revalidate time.Duration) *cachedEntry {
 	return &cachedEntry{
 		status:      0,
 		header:      http.Header{},
+		rscHeader:   http.Header{},
 		htmlPath:    html.path,
 		rscPath:     "",
 		htmlBody:    html.body,
@@ -703,6 +748,13 @@ func newCachedEntry(html prerenderFile, revalidate time.Duration) *cachedEntry {
 		rscReval:    atomic.Bool{},
 		mu:          sync.RWMutex{},
 	}
+}
+
+// clearRSC drops the RSC payload so RSC requests for the route go to Node.
+func (e *cachedEntry) clearRSC() {
+	e.rscPath = ""
+	e.rscBody = nil
+	e.rscUpdated = time.Time{}
 }
 
 // clampUpdatedTo treats the build time as the newest possible freshness for

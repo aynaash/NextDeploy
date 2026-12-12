@@ -105,6 +105,8 @@ type cli struct {
 	geoDBPath string
 	// followPoll is how often `traffic --follow` polls the log (0 = library default).
 	followPoll time.Duration
+	// lockWait is how long runDaemon retries the single-instance lock.
+	lockWait time.Duration
 
 	loadConfig  func(path string) (*daemonwire.DaemonConfig, error)
 	sendCommand func(cfg *daemoniclient.ClientConfig, cmd daemonwire.Command) (*daemonwire.Response, error)
@@ -146,6 +148,7 @@ func newCLI() *cli {
 		socketPathOverride: "",
 		geoDBPath:          traffic.DefaultGeoDBPath,
 		followPoll:         0,
+		lockWait:           daemonLockWait,
 		loadConfig:         config.LoadConfig,
 		sendCommand:        daemoniclient.SendCommand,
 		selfUpdate:         updater.SelfUpdateDaemon,

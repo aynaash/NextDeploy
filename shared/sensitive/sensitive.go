@@ -14,10 +14,12 @@
 package sensitive
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -35,12 +37,16 @@ const (
 type registry struct {
 	mu     sync.RWMutex
 	values map[string]struct{}
+	// ordered holds the same values longest first, so Scrub replaces a
+	// secret before any shorter secret it contains: with "abc…" and
+	// "abc…def" registered, the longer one is never left half-redacted.
+	ordered []string
 }
 
 // secrets is the process-wide redaction set.
 //
 //nolint:gochecknoglobals // the package is a process-wide registry by design: every logger must see every Register.
-var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}}
+var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}, ordered: nil}
 
 // Register adds value to the global redaction set. Safe for concurrent use.
 // Values shorter than minRedactLen are silently ignored (avoids redacting
@@ -49,13 +55,32 @@ func Register(values ...string) {
 	secrets.mu.Lock()
 	defer secrets.mu.Unlock()
 
-	for _, v := range values {
-		if len(v) < minRedactLen {
+	for _, value := range values {
+		if len(value) < minRedactLen {
 			continue
 		}
 
-		secrets.values[v] = struct{}{}
+		if _, seen := secrets.values[value]; seen {
+			continue
+		}
+
+		secrets.values[value] = struct{}{}
+		secrets.ordered = append(secrets.ordered, value)
 	}
+
+	sortLongestFirst(secrets.ordered)
+}
+
+// sortLongestFirst orders values by length, longest first; equal lengths sort
+// lexically so redaction output is deterministic.
+func sortLongestFirst(values []string) {
+	slices.SortFunc(values, func(a, b string) int {
+		if c := cmp.Compare(len(b), len(a)); c != 0 {
+			return c
+		}
+
+		return strings.Compare(a, b)
+	})
 }
 
 // Clear empties the registry. Intended for tests.
@@ -64,6 +89,7 @@ func Clear() {
 	defer secrets.mu.Unlock()
 
 	secrets.values = map[string]struct{}{}
+	secrets.ordered = nil
 }
 
 // Well-known credential shapes, caught even when the producing code forgot
@@ -78,23 +104,22 @@ var (
 )
 
 // Scrub returns message with every registered value replaced by "***" and
-// every well-known credential pattern collapsed. Cheap when registry is empty.
+// every well-known credential pattern collapsed. Lines that hold no credential
+// shape skip the regexes, whatever is registered.
 func Scrub(message string) string {
 	secrets.mu.RLock()
 	defer secrets.mu.RUnlock()
 
-	if len(secrets.values) == 0 && !mightContainPattern(message) {
-		return message
-	}
-
 	out := message
 
-	for v := range secrets.values {
-		if v == "" {
-			continue
-		}
+	for _, secret := range secrets.ordered {
+		out = strings.ReplaceAll(out, secret, redaction)
+	}
 
-		out = strings.ReplaceAll(out, v, redaction)
+	// Replacing a secret with "***" cannot create a pattern match, so the
+	// cheap pre-check on out decides whether the regexes can find anything.
+	if !mightContainPattern(out) {
+		return out
 	}
 
 	out = bearerPattern.ReplaceAllString(out, "${1}"+redaction)
@@ -105,11 +130,13 @@ func Scrub(message string) string {
 }
 
 // mightContainPattern is a fast pre-check so we skip regex work on most
-// log lines. Keep these substrings in lower-case.
+// log lines. It must be true whenever a pattern could match: the bearer
+// pattern allows any whitespace after "Bearer" (a tab or newline too), so
+// the check is for the word alone. Keep these substrings in lower-case.
 func mightContainPattern(message string) bool {
 	lower := strings.ToLower(message)
 
-	return strings.Contains(lower, "bearer ") ||
+	return strings.Contains(lower, "bearer") ||
 		strings.Contains(lower, "authorization:") ||
 		strings.Contains(message, "AKIA") ||
 		strings.Contains(message, "ASIA")

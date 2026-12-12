@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 )
 
 const (
@@ -61,7 +63,11 @@ func (sm *StateManager) Save() error {
 		return fmt.Errorf("encode state: %w", err)
 	}
 
-	err = os.WriteFile(sm.path, data, stateManagerFilePerm)
+	// Atomic: a crash mid-write must not leave a truncated state.json that
+	// loses every app's port on the next start.
+	err = sharedfs.WriteFileAtomic(sm.path, data, stateManagerFilePerm, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("write state %s: %w", sm.path, err)
 	}
@@ -116,6 +122,12 @@ func (sm *StateManager) load() error {
 	err = json.Unmarshal(data, &sm.state)
 	if err != nil {
 		return fmt.Errorf("parse state %s: %w", sm.path, err)
+	}
+
+	// A file with "ports": null decodes to a nil map, and SetPort would
+	// panic writing to it.
+	if sm.state.Ports == nil {
+		sm.state.Ports = make(map[string]int)
 	}
 
 	return nil

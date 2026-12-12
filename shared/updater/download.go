@@ -25,7 +25,19 @@ const (
 	progressInterval   = 100 * time.Millisecond
 	percent            = 100
 	bytesPerMiB        = 1 << 20
+
+	// maxChecksumsSize caps checksums.txt. A real one is a few hundred bytes
+	// per asset; 1 MiB is far above that and still bounds memory.
+	maxChecksumsSize = 1 << 20
+	// maxArchiveSize caps a release archive download. An archive holds one
+	// compressed binary, so it can never legitimately exceed the extracted
+	// binary limit.
+	maxArchiveSize = maxBinarySize
 )
+
+// errDownloadTooLarge is a response body over its size cap. A retry would
+// get the same body, so it is not retried.
+var errDownloadTooLarge = errors.New("download exceeds size limit")
 
 // detectArchiveName returns the correct archive name based on GoReleaser naming.
 //
@@ -51,7 +63,7 @@ func detectArchiveName(version, binaryBase, goos, goarch string) string {
 // it (GoReleaser's checksum step), so a failure is an error: installing
 // without it would install an archive nobody checked.
 func (u *updater) fetchChecksums(ctx context.Context, tag string) (map[string]string, error) {
-	checksums, err := downloadChecksums(ctx, u.downloadBase+"/"+tag+"/checksums.txt")
+	checksums, err := downloadChecksums(ctx, u.downloadBase+"/"+tag+"/checksums.txt", u.maxChecksumsBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%w for %s: %w", errChecksumsUnavailable, tag, err)
 	}
@@ -59,8 +71,9 @@ func (u *updater) fetchChecksums(ctx context.Context, tag string) (map[string]st
 	return checksums, nil
 }
 
-// downloadChecksums downloads and parses a checksums file.
-func downloadChecksums(ctx context.Context, url string) (map[string]string, error) {
+// downloadChecksums downloads and parses a checksums file, refusing a body
+// over limit bytes.
+func downloadChecksums(ctx context.Context, url string, limit int64) (map[string]string, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, checksumsTimeout)
 	defer cancel()
 
@@ -81,12 +94,27 @@ func downloadChecksums(ctx context.Context, url string) (map[string]string, erro
 		return nil, &statusError{code: resp.StatusCode}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read checksums: %w", err)
 	}
 
 	return parseChecksums(string(body)), nil
+}
+
+// readLimited reads all of r, or fails with errDownloadTooLarge once it has
+// seen more than limit bytes.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("%w: more than %d bytes", errDownloadTooLarge, limit)
+	}
+
+	return body, nil
 }
 
 // parseChecksums parses "<sha256>  <filename>" lines into filename -> sum.
@@ -193,7 +221,7 @@ func (u *updater) downloadBinary(ctx context.Context, version, binaryName, destP
 			return nil
 		}
 
-		if errors.Is(err, errBadDownloadURL) {
+		if errors.Is(err, errBadDownloadURL) || errors.Is(err, errDownloadTooLarge) {
 			return newUpdateError(stageDownload, "cannot download "+binaryName, false, err)
 		}
 
@@ -259,11 +287,16 @@ func (u *updater) attemptDownload(ctx context.Context, url, destPath string, opt
 		return err
 	}
 
+	if resp.ContentLength > u.maxArchiveBytes {
+		return fmt.Errorf("%w: server reports %d bytes, limit is %d", errDownloadTooLarge,
+			resp.ContentLength, u.maxArchiveBytes)
+	}
+
 	if resp.ContentLength > 0 {
 		u.printf("   Size: %s\n", formatBytes(resp.ContentLength))
 	}
 
-	written, err := writeDownload(destPath, newProgressReader(resp.Body, resp.ContentLength, u.out))
+	written, err := writeDownload(destPath, newProgressReader(resp.Body, resp.ContentLength, u.out), u.maxArchiveBytes)
 	if err != nil {
 		return err
 	}
@@ -290,22 +323,28 @@ func checkDownloadStatus(code int) error {
 	}
 }
 
-// writeDownload streams src into destPath and syncs it to disk.
+// writeDownload streams src into destPath and syncs it to disk. More than
+// limit bytes fails with errDownloadTooLarge, so a bad mirror cannot fill
+// the disk before the checksum check runs.
 //
 // O_TRUNC, not O_EXCL: a previous attempt that failed mid-download (e.g. a
 // network timeout) leaves a partial file in the temp dir. O_EXCL would make
 // every subsequent retry fail with "file exists", defeating the retry loop —
 // truncate and re-download instead.
-func writeDownload(destPath string, src io.Reader) (written int64, err error) {
+func writeDownload(destPath string, src io.Reader, limit int64) (written int64, err error) {
 	file, err := openExecutable(destPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { err = joinClose(err, file) }()
 
-	written, err = io.Copy(file, src)
+	written, err = io.Copy(file, io.LimitReader(src, limit+1))
 	if err != nil {
 		return written, fmt.Errorf("write %s: %w", destPath, err)
+	}
+
+	if written > limit {
+		return written, fmt.Errorf("%w: %s is over %d bytes", errDownloadTooLarge, destPath, limit)
 	}
 
 	err = file.Sync()

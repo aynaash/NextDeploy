@@ -114,21 +114,28 @@ func (sm *SidecarManager) Upsert(
 	key := sidecarInstanceKey(appName, release)
 
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 
-	if existing, found := sm.instances[key]; found {
-		old := existing.handler.Swap(handler)
-		if old != nil {
-			old.Close()
-		}
+	existing, found := sm.instances[key]
+	if !found {
+		defer sm.mu.Unlock()
 
-		sm.logger.Printf("[gosidecar] hot-swapped route table for %s on 127.0.0.1:%d -> node 127.0.0.1:%d",
-			appName, existing.port, nodePort)
-
-		return existing.port, nil
+		return sm.startInstanceLocked(key, appName, release, handler, nodePort)
 	}
 
-	return sm.startInstanceLocked(key, appName, release, handler, nodePort)
+	old := existing.handler.Swap(handler)
+	sm.mu.Unlock()
+
+	// Close waits for the old table's background revalidations. It runs
+	// after the unlock so a slow one holds up only this Upsert, never
+	// another app's Upsert or Stop.
+	if old != nil {
+		old.Close()
+	}
+
+	sm.logger.Printf("[gosidecar] hot-swapped route table for %s on 127.0.0.1:%d -> node 127.0.0.1:%d",
+		appName, existing.port, nodePort)
+
+	return existing.port, nil
 }
 
 func (sm *SidecarManager) Stop(appName string) error {
@@ -203,21 +210,28 @@ func (sm *SidecarManager) Shutdown() {
 func (sm *SidecarManager) startInstanceLocked(
 	key, appName, release string, handler *SidecarHandler, nodePort int,
 ) (int, error) {
-	// The app directory already exists: Upsert's NewSidecarHandler created
-	// the image cache under it.
-	portPath := filepath.Join(release, ".nextdeploy", sidecarPortFile)
+	// The release tree is writable by the app user and this daemon runs as
+	// root: every port file access goes through an os.Root on the release,
+	// so a symlinked .nextdeploy or sidecar.port cannot point it elsewhere.
+	root, err := os.OpenRoot(release)
+	if err != nil {
+		return 0, fmt.Errorf("open release %s: %w", release, err)
+	}
+	defer closeRootBestEffort(root)
 
-	err := os.MkdirAll(filepath.Dir(portPath), sidecarStateDirPerm)
+	err = root.MkdirAll(nextdeployDir, sidecarStateDirPerm)
 	if err != nil {
 		return 0, fmt.Errorf("create release sidecar state directory: %w", err)
 	}
 
-	listener, port, err := sm.listenSidecar(appName, portPath)
+	portName := filepath.Join(nextdeployDir, sidecarPortFile)
+
+	listener, port, err := sm.listenSidecar(appName, root, portName)
 	if err != nil {
 		return 0, err
 	}
 
-	err = writeSidecarPort(portPath, port)
+	err = writeSidecarPort(root, portName, port)
 	if err != nil {
 		return 0, errors.Join(err, closeSidecarListener(listener))
 	}
@@ -323,13 +337,15 @@ func sidecarInstanceKey(appName, releaseDir string) string {
 	return appName + "\x00" + filepath.Clean(releaseDir)
 }
 
-// listenSidecar binds loopback on the port recorded at portPath, or on a
+// listenSidecar binds loopback on the port recorded at name in root, or on a
 // fresh port when none is recorded yet, and returns the bound port. When the
 // recorded port is in use by something else it binds a fresh port instead and
 // logs the move; every Upsert caller renders Caddy from the returned port, so
 // the route follows the sidecar to its new listener.
-func (sm *SidecarManager) listenSidecar(appName, portPath string) (listener net.Listener, port int, err error) {
-	persisted, err := readSidecarPort(portPath)
+func (sm *SidecarManager) listenSidecar(
+	appName string, root *os.Root, name string,
+) (listener net.Listener, port int, err error) {
+	persisted, err := readSidecarPort(root, name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, err
 	}
@@ -380,31 +396,43 @@ func closeSidecarListener(listener net.Listener) error {
 	return nil
 }
 
-func readSidecarPort(path string) (int, error) {
-	data, err := os.ReadFile(filepath.Clean(path))
+// readSidecarPort reads the port recorded at name inside root.
+func readSidecarPort(root *os.Root, name string) (int, error) {
+	data, err := root.ReadFile(name)
 	if err != nil {
 		return 0, fmt.Errorf("read sidecar port: %w", err)
 	}
 
 	port, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil || port < 1 || port > sidecarMaxPort {
-		return 0, fmt.Errorf("%w in %s", errSidecarPortInvalid, path)
+		return 0, fmt.Errorf("%w in %s", errSidecarPortInvalid, filepath.Join(root.Name(), name))
 	}
 
 	return port, nil
 }
 
-func writeSidecarPort(path string, port int) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".sidecar-port-*")
+// writeSidecarPort records port at name inside root through a fresh O_EXCL
+// temp file renamed into place: whatever sits at name (a symlink included)
+// is replaced, never written through, and nothing leaves root.
+func writeSidecarPort(root *os.Root, name string, port int) (err error) {
+	tmpName := filepath.Join(filepath.Dir(name), fmt.Sprintf(".sidecar-port-%d", os.Getpid()))
+
+	tmp, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, sidecarPortFilePerm)
+	if errors.Is(err, fs.ErrExist) {
+		// A temp file left by a crashed daemon with the same pid.
+		err = root.Remove(tmpName)
+		if err == nil {
+			tmp, err = root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, sidecarPortFilePerm)
+		}
+	}
+
 	if err != nil {
 		return fmt.Errorf("create sidecar port file: %w", err)
 	}
 
-	tmpPath := tmp.Name()
-
 	defer func() {
 		// After a successful rename the temp name is gone; that is expected.
-		removeErr := os.Remove(tmpPath)
+		removeErr := root.Remove(tmpName)
 		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("remove sidecar port temp file: %w", removeErr))
 		}
@@ -415,7 +443,7 @@ func writeSidecarPort(path string, port int) (err error) {
 		return err
 	}
 
-	err = os.Rename(tmpPath, path)
+	err = root.Rename(tmpName, name)
 	if err != nil {
 		return fmt.Errorf("persist sidecar port: %w", err)
 	}

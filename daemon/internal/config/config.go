@@ -13,6 +13,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,8 +38,6 @@ const (
 	defaultDockerSocket    = "/var/run/docker.sock"
 	defaultContainerPrefix = "nextdeploy_"
 	defaultLogLevel        = "info"
-	defaultLogMaxSizeMB    = 10
-	defaultLogMaxBackups   = 5
 	defaultRateLimitRate   = 10
 	defaultRateLimitBurst  = 20
 )
@@ -97,8 +96,6 @@ func defaultDaemonConfig(socketPath, logDir string) *wire.DaemonConfig {
 		ContainerPrefix: defaultContainerPrefix,
 		LogLevel:        defaultLogLevel,
 		LogDir:          logDir,
-		LogMaxSize:      defaultLogMaxSizeMB,
-		LogMaxBackups:   defaultLogMaxBackups,
 		ConfigPath:      "",
 		SecuritySecret:  "",
 		IPWhitelist:     nil,
@@ -169,7 +166,9 @@ func EnsureSecuritySecret(configPath string, cfg *wire.DaemonConfig) (bool, erro
 	return true, persistConfig(configPath, cfg)
 }
 
-// persistConfig writes cfg as indented JSON to configPath, owner-only.
+// persistConfig writes cfg as indented JSON to configPath, owner-only. The
+// write is atomic: the file holds the daemon secret, and a truncated one
+// leaves the CLI unable to talk to the daemon.
 func persistConfig(configPath string, cfg *wire.DaemonConfig) error {
 	err := os.MkdirAll(filepath.Dir(configPath), configDirMode)
 	if err != nil {
@@ -181,7 +180,9 @@ func persistConfig(configPath string, cfg *wire.DaemonConfig) error {
 		return fmt.Errorf("marshal config: %w", err)
 	}
 
-	err = os.WriteFile(configPath, data, configFileMode)
+	err = sharedfs.WriteFileAtomic(configPath, data, configFileMode, sharedfs.AtomicOptions{
+		TempPattern: "", Prepare: nil, Check: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("persist config with generated secret: %w", err)
 	}

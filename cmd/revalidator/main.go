@@ -1,6 +1,8 @@
-// Command revalidator is the Lambda that turns Next.js revalidation messages
-// from SQS into CloudFront invalidations, expanding cache tags into paths via
-// the isr-tag-map.json stored in the cache bucket.
+// Command revalidator is the Lambda that turns revalidation messages from SQS
+// into CloudFront invalidations, expanding cache tags into paths via the
+// isr-tag-map.json stored in the cache bucket. Next.js itself never writes to
+// the queue: the app's bridge (internal/packaging/runtime/bridge.js) enqueues
+// one message per authenticated POST to /_nextdeploy/revalidate.
 package main
 
 import (
@@ -25,7 +27,8 @@ import (
 // tagMapKey is the cache-bucket object nextcore.BuildTagMap writes.
 const tagMapKey = "isr-tag-map.json"
 
-// RevalidateMessage is the payload Next.js normally outputs to the SQS queue.
+// RevalidateMessage is the SQS message body bridge.js handleRevalidate sends
+// for a POST to /_nextdeploy/revalidate: {tag?, path?}, at least one set.
 type RevalidateMessage struct {
 	Tag  string `json:"tag"`  // e.g. "post-123".
 	Path string `json:"path"` // e.g. "/blog/my-post".

@@ -671,6 +671,34 @@ void test("renderRSC: notFound()/redirect() thrown by a nested component before 
   await plain.text();
 });
 
+void test("renderRSC: an ordinary error in a nested component is logged and gets Next's hashed digest, never its message", async () => {
+  const errors = mock.method(console, "error", () => undefined);
+  try {
+    /** @type {unknown[]} */
+    const digests = [];
+    const boom = new Error("db password is hunter2");
+    const res = await render(entryFor(), { loadFlightServer: failingNestedFlightServer(boom, digests), loadSSRDeps: fakeSSR() });
+    assert.equal(res.status, 200);
+    await res.text();
+    const digest = digests[0];
+    assert.equal(typeof digest, "string");
+    assert.match(String(digest), /^\d+$/, "a decimal hash, as Next's string-hash digest");
+    assert.ok(!String(digest).includes("hunter2"));
+    const logged = errors.mock.calls.map((c) => c.arguments.map(String).join(" "));
+    assert.ok(logged.some((l) => l.includes(String(digest)) && l.includes("hunter2")), "the error and its digest reach the Workers log");
+    // A control-flow error keeps its digest and is not logged as an error.
+    errors.mock.resetCalls();
+    /** @type {unknown[]} */
+    const cf = [];
+    const nf = await render(entryFor(), { loadFlightServer: failingNestedFlightServer(Object.assign(new Error("x"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" }), cf), loadSSRDeps: fakeSSR() });
+    await nf.text();
+    assert.equal(cf[0], "NEXT_HTTP_ERROR_FALLBACK;404");
+    assert.equal(errors.mock.callCount(), 0);
+  } finally {
+    errors.mock.restore();
+  }
+});
+
 // --- no-JS form actions: the page renders with React's formState -----------
 
 void test("renderRSC: a request marked by renderWithFormState renders with that formState; others, and deps.formState, as given", async () => {

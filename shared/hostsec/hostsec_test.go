@@ -52,7 +52,7 @@ func newBox(t *testing.T) *fakeBox {
 		`udp   UNCONN 0 0    127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=500,fd=13))`,
 	}, "\n")
 	box.cmds["systemctl list-unit-files"] = unitFileLine("ssh.service") + unitFileLine("caddy.service") +
-		unitFileLine("nextdeploy@web.service")
+		unitFileLine("nextdeploy-web-1700000000-abc.service")
 	box.cmds["systemctl is-active --quiet fail2ban"] = ""
 	box.cmds["fail2ban-client status"] = "Status\n|- Number of jail: 1\n`- Jail list: caddy\n"
 	box.cmds["fail2ban-client status caddy"] = "`- Actions\n   |- Currently banned: 3\n"

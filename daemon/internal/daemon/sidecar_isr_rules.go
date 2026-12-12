@@ -24,6 +24,11 @@ const (
 	// routesManifestName and prerenderManifestName are next build outputs.
 	routesManifestName    = "routes-manifest.json"
 	prerenderManifestName = "prerender-manifest.json"
+	// nextPartiallyStatic is prerender-manifest's renderingMode for a PPR /
+	// cacheComponents route (RenderingMode.PARTIALLY_STATIC in Next's
+	// build/rendering-mode.ts): its prerendered HTML is only the static
+	// shell, and next start resumes the dynamic holes into it per request.
+	nextPartiallyStatic = "PARTIALLY_STATIC"
 )
 
 // prerenderMeta is the part of a route's .meta file next build wrote next to
@@ -81,6 +86,18 @@ type routesManifestRule struct {
 // entry the sidecar reads.
 type prerenderManifestRoute struct {
 	InitialExpireSeconds json.RawMessage `json:"initialExpireSeconds"`
+	RenderingMode        string          `json:"renderingMode"`
+	// ExperimentalPPR is the deprecated spelling of renderingMode that Next
+	// still writes next to it.
+	ExperimentalPPR bool `json:"experimentalPPR"`
+}
+
+// shellOnly reports whether the route's prerendered HTML and RSC payload are
+// a PPR / cacheComponents static shell rather than the whole page. The
+// Cloudflare fast path leaves the same routes to Next (nextcompile's
+// prerenderRoute.servedWhole).
+func (r prerenderManifestRoute) shellOnly() bool {
+	return r.RenderingMode == nextPartiallyStatic || r.ExperimentalPPR
 }
 
 // prerenderManifestDoc is the part of prerender-manifest.json read here.
@@ -93,6 +110,11 @@ type routesManifest struct {
 	Headers   []routesManifestRule `json:"headers"`
 	Redirects []routesManifestRule `json:"redirects"`
 	Rewrites  json.RawMessage      `json:"rewrites"`
+	// OnMatchHeaders are headers next start adds once a route matched. With
+	// a deploymentId, Next puts x-nextjs-deployment-id here for requests
+	// carrying "rsc: 1" (lib/load-custom-routes.ts); the RSC payload then
+	// leaves the deployment id out and the client reads the header.
+	OnMatchHeaders []routesManifestRule `json:"onMatchHeaders"`
 }
 
 // beforeFilesRewrites are the rewrites that run before a prerendered page
@@ -118,15 +140,23 @@ type prerenderRules struct {
 	unknown bool
 	// expire is prerender-manifest's initialExpireSeconds per route.
 	expire map[string]int
+	// shells are the prerender-manifest routes whose prerender is only a
+	// PPR static shell: only Node can fill in their dynamic holes.
+	shells map[string]bool
+	// manifestUnknown is set when prerender-manifest.json exists but cannot
+	// be read, so no route can be told apart from a shell.
+	manifestUnknown bool
 }
 
 // loadPrerenderRules reads routes-manifest.json and prerender-manifest.json
 // from the dist dir through readWithinRoot. A missing file means no rules.
 func loadPrerenderRules(distDir string) *prerenderRules {
 	rules := &prerenderRules{
-		manifest: routesManifest{Headers: nil, Redirects: nil, Rewrites: nil},
-		unknown:  false,
-		expire:   map[string]int{},
+		manifest:        routesManifest{Headers: nil, Redirects: nil, Rewrites: nil, OnMatchHeaders: nil},
+		unknown:         false,
+		expire:          map[string]int{},
+		shells:          map[string]bool{},
+		manifestUnknown: false,
 	}
 
 	routesFile, err := readWithinRoot(distDir, routesManifestName)
@@ -136,21 +166,46 @@ func loadPrerenderRules(distDir string) *prerenderRules {
 		rules.unknown = true
 	}
 
-	manifestFile, err := readWithinRoot(distDir, prerenderManifestName)
-	if err == nil {
-		var doc prerenderManifestDoc
-
-		if json.Unmarshal(manifestFile.body, &doc) == nil {
-			for route, detail := range doc.Routes {
-				expire, convErr := strconv.Atoi(string(detail.InitialExpireSeconds))
-				if convErr == nil && expire > 0 {
-					rules.expire[route] = expire
-				}
-			}
-		}
-	}
+	rules.loadPrerenderManifest(distDir)
 
 	return rules
+}
+
+// loadPrerenderManifest records each route's expire time and whether it is
+// a PPR shell. A missing manifest means no shells; one that exists but
+// cannot be read marks every route as possibly a shell.
+func (r *prerenderRules) loadPrerenderManifest(distDir string) {
+	manifestFile, err := readWithinRoot(distDir, prerenderManifestName)
+	if err != nil {
+		r.manifestUnknown = !isNotExist(err)
+
+		return
+	}
+
+	var doc prerenderManifestDoc
+
+	if json.Unmarshal(manifestFile.body, &doc) != nil {
+		r.manifestUnknown = true
+
+		return
+	}
+
+	for route, detail := range doc.Routes {
+		if detail.shellOnly() {
+			r.shells[route] = true
+		}
+
+		expire, convErr := strconv.Atoi(string(detail.InitialExpireSeconds))
+		if convErr == nil && expire > 0 {
+			r.expire[route] = expire
+		}
+	}
+}
+
+// servedWhole reports whether route's prerender is the whole page Next
+// would answer with, as opposed to a PPR shell (or unknown).
+func (r *prerenderRules) servedWhole(route string) bool {
+	return !r.manifestUnknown && !r.shells[route]
 }
 
 // headersFor returns the next.config headers for requestPath, and ok=false
@@ -182,6 +237,62 @@ func (r *prerenderRules) headersFor(requestPath string) (http.Header, bool) {
 	}
 
 	return out, true
+}
+
+// rscHeadersFor returns the onMatchHeaders next start adds to an RSC
+// request ("rsc: 1") for requestPath, and ok=false when a matching rule has
+// a condition other than that header or a :param value: Node must answer
+// the RSC request then.
+func (r *prerenderRules) rscHeadersFor(requestPath string) (http.Header, bool) {
+	out := make(http.Header)
+
+	for i := range r.manifest.OnMatchHeaders {
+		rule := &r.manifest.OnMatchHeaders[i]
+
+		compiled, err := regexp.Compile(rule.Regex)
+		if err != nil {
+			return nil, false
+		}
+
+		if !compiled.MatchString(requestPath) {
+			continue
+		}
+
+		if !rule.onlyNeedsRSCHeader() || rule.hasParamReference() {
+			return nil, false
+		}
+
+		for _, header := range rule.Headers {
+			out.Set(header.Key, header.Value)
+		}
+	}
+
+	return out, true
+}
+
+// routesManifestCondition is one has/missing entry of a routes-manifest rule.
+type routesManifestCondition struct {
+	Type  string `json:"type"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// onlyNeedsRSCHeader reports whether the rule's only condition is the
+// "rsc: 1" request header, which every RSC request the sidecar serves has.
+func (rule *routesManifestRule) onlyNeedsRSCHeader() bool {
+	if len(rule.Missing) != 0 || len(rule.Has) != 1 {
+		return false
+	}
+
+	var condition routesManifestCondition
+
+	if json.Unmarshal(rule.Has[0], &condition) != nil {
+		return false
+	}
+
+	return condition.Type == routeConditionHeader &&
+		strings.EqualFold(condition.Key, nextRSCHeader) &&
+		condition.Value == "1"
 }
 
 // routingRuleMatches reports whether a user redirect or beforeFiles rewrite
@@ -281,7 +392,7 @@ func readPrerenderMeta(root, relative string) (prerenderMeta, error) {
 // canonicalPrerenderPath reports whether reqPath is the spelling Next serves
 // rather than redirects: with trailingSlash, "/about/"; without, "/about".
 func (s *SidecarHandler) canonicalPrerenderPath(reqPath string) bool {
-	if reqPath == "/" || strings.HasSuffix(reqPath, ".rsc") {
+	if reqPath == "/" {
 		return true
 	}
 

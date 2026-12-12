@@ -37,9 +37,9 @@ void test("R1: protocol-relative //evil.com is refused (400)", async () => {
   assert.equal(res.status, 400);
 });
 
-void test("R1: leading-whitespace %20https://evil.com is blocked (403)", async () => {
+void test("R1: leading-whitespace %20https://evil.com is refused as not allowed (400, Next's answer)", async () => {
   const res = await handleImageRequest(imgReq("%20https://evil.com/x"), {}, imgManifest);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 400);
 });
 
 void test("R1: metadata endpoint via protocol-relative is blocked", async () => {

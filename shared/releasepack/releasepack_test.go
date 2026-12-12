@@ -81,30 +81,30 @@ type tarEntry struct {
 }
 
 // readTarGz returns name→entry for every member of a gzipped tar.
-func readTarGz(t *testing.T, path string) map[string]tarEntry {
-	t.Helper()
+func readTarGz(tb testing.TB, path string) map[string]tarEntry {
+	tb.Helper()
 
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
-		t.Fatalf("open tarball: %v", err)
+		tb.Fatalf("open tarball: %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		closeErr := file.Close()
 		if closeErr != nil {
-			t.Errorf("close tarball: %v", closeErr)
+			tb.Errorf("close tarball: %v", closeErr)
 		}
 	})
 
 	gzReader, err := gzip.NewReader(file)
 	if err != nil {
-		t.Fatalf("gzip reader: %v", err)
+		tb.Fatalf("gzip reader: %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		closeErr := gzReader.Close()
 		if closeErr != nil {
-			t.Errorf("close gzip reader: %v", closeErr)
+			tb.Errorf("close gzip reader: %v", closeErr)
 		}
 	})
 
@@ -119,12 +119,12 @@ func readTarGz(t *testing.T, path string) map[string]tarEntry {
 		}
 
 		if nextErr != nil {
-			t.Fatalf("next tar entry: %v", nextErr)
+			tb.Fatalf("next tar entry: %v", nextErr)
 		}
 
 		buf, readErr := io.ReadAll(tarReader)
 		if readErr != nil {
-			t.Fatalf("read entry %s: %v", hdr.Name, readErr)
+			tb.Fatalf("read entry %s: %v", hdr.Name, readErr)
 		}
 
 		out[hdr.Name] = tarEntry{typeflag: hdr.Typeflag, linkname: hdr.Linkname, content: string(buf)}

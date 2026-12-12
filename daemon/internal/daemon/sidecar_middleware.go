@@ -245,7 +245,7 @@ func middlewareConditionMatches(
 	var value string
 
 	switch strings.ToLower(condition.Type) {
-	case "header":
+	case routeConditionHeader:
 		value = req.Header.Get(condition.Key)
 	case "cookie":
 		cookie, err := req.Cookie(condition.Key)

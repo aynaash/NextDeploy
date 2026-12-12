@@ -434,10 +434,10 @@ func TestForceKillLogsFailures(t *testing.T) {
 		"kill": {out: "no such process", err: errFailingReader},
 	}))
 
-	manager.forceKill(t.Context(), "4242")
+	manager.forceKill(t.Context(), "systemctl", "x.service")
 
-	if strings.Count(captured.String(), "kill -9") != 2 {
-		t.Errorf("log = %s, want both the pid and its group reported", captured.String())
+	if !strings.Contains(captured.String(), "systemctl kill --signal=SIGKILL x.service failed") {
+		t.Errorf("log = %s, want the failed systemd kill reported", captured.String())
 	}
 }
 

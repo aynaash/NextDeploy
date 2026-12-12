@@ -88,6 +88,8 @@ func testUpdater(t *testing.T, runner commandRunner) (*updater, *bytes.Buffer) {
 	upd.errOut = &out
 	upd.cmd = runner
 	upd.sleep = func(context.Context, time.Duration) error { return nil }
+	// Test binaries live in t.TempDir(); only go-build paths count as dev.
+	upd.tempRoots = nil
 
 	return upd, &out
 }
@@ -99,12 +101,20 @@ func TestNewUpdater(t *testing.T) {
 		t.Fatalf("newUpdater must point at GitHub and the shared lock: %+v", upd)
 	}
 
-	if upd.retryDelay != retryDelay || upd.cmd == nil || upd.executable == nil || upd.sleep == nil {
+	if upd.retryDelay != retryDelay || upd.cmd == nil || upd.executable == nil || upd.sleep == nil || upd.rename == nil {
 		t.Fatal("newUpdater left a dependency unset")
 	}
 
 	if upd.out != os.Stdout || upd.errOut != os.Stderr {
 		t.Fatal("newUpdater must write to the real stdout/stderr")
+	}
+
+	if len(upd.tempRoots) == 0 {
+		t.Fatal("newUpdater must refuse binaries in the temp dirs")
+	}
+
+	if upd.maxChecksumsBytes != maxChecksumsSize || upd.maxArchiveBytes != maxArchiveSize {
+		t.Fatalf("newUpdater download caps = %d/%d", upd.maxChecksumsBytes, upd.maxArchiveBytes)
 	}
 }
 
@@ -261,10 +271,12 @@ func TestSelfUpdate_InstallsNewerRelease(t *testing.T) {
 		t.Error("sudo rm must not run when the backup was removed without it")
 	}
 
-	_, err = os.Stat(fix.upd.lockPath)
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("lock file must be released, stat err = %v", err)
+	unlock, err := fix.upd.acquireLock()
+	if err != nil {
+		t.Fatalf("lock must be released after the update: %v", err)
 	}
+
+	unlock()
 }
 
 func TestSelfUpdate_DaemonRestartsService(t *testing.T) {
@@ -562,28 +574,52 @@ func TestReplaceBinary(t *testing.T) {
 	})
 }
 
-func TestAtomicReplace_FallsBackToMvThenSudo(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "missing")
-	dst := filepath.Join(dir, "dst")
+func TestAtomicReplace_SudoOnlyForPermissionErrors(t *testing.T) {
+	t.Run("permission error falls back to sudo mv", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "src")
+		dst := filepath.Join(dir, "dst")
 
-	runner := newFakeRunner(func(name string, _ []string) ([]byte, error) {
-		if name == "mv" {
-			return nil, errFake
+		runner := newFakeRunner(func(string, []string) ([]byte, error) { return nil, nil })
+		upd, _ := testUpdater(t, runner)
+		upd.rename = func(string, string) error {
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: os.ErrPermission}
 		}
 
-		return nil, nil
+		err := upd.atomicReplace(context.Background(), src, dst)
+		if err != nil {
+			t.Fatalf("sudo mv fallback should succeed: %v", err)
+		}
+
+		if !runner.called("sudo mv "+src+" "+dst) || runner.called("mv ") {
+			t.Fatalf("want only sudo mv, calls: %v", runner.calls)
+		}
 	})
-	upd, _ := testUpdater(t, runner)
 
-	err := upd.atomicReplace(context.Background(), src, dst)
-	if err != nil {
-		t.Fatalf("sudo mv fallback should succeed: %v", err)
-	}
+	t.Run("sudo mv failure is reported", func(t *testing.T) {
+		upd, _ := testUpdater(t, newFakeRunner(nil))
+		upd.rename = func(string, string) error { return os.ErrPermission }
 
-	if !runner.called("mv "+src) || !runner.called("sudo mv "+src+" "+dst) {
-		t.Fatalf("want mv then sudo mv, calls: %v", runner.calls)
-	}
+		err := upd.atomicReplace(context.Background(), "a", "b")
+		if !errors.Is(err, errFake) {
+			t.Fatalf("want the sudo failure, got %v", err)
+		}
+	})
+
+	t.Run("other errors never copy across filesystems", func(t *testing.T) {
+		dir := t.TempDir()
+		runner := newFakeRunner(func(string, []string) ([]byte, error) { return nil, nil })
+		upd, _ := testUpdater(t, runner)
+
+		err := upd.atomicReplace(context.Background(), filepath.Join(dir, "missing"), filepath.Join(dir, "dst"))
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("want the rename error, got %v", err)
+		}
+
+		if len(runner.calls) != 0 {
+			t.Fatalf("no mv fallback may run, calls: %v", runner.calls)
+		}
+	})
 }
 
 func TestBackup(t *testing.T) {
@@ -808,11 +844,18 @@ func TestClearCommandCache_IgnoresFailures(t *testing.T) {
 	}
 }
 
-func TestCheckAndPrint_DevVersionIsSilent(t *testing.T) {
-	t.Log("dev builds and empty versions must return before any network call")
-	// "dev" and "" return before any network call.
-	CheckAndPrint("dev")
-	CheckAndPrint("")
+func TestStartCheck_DevVersionIsSilent(t *testing.T) {
+	// "dev" and "" return before any network call, so Print gets the empty
+	// result well inside its wait.
+	for _, version := range []string{"dev", ""} {
+		var out bytes.Buffer
+
+		StartCheck(version).Print(&out, time.Minute)
+
+		if out.Len() != 0 {
+			t.Fatalf("StartCheck(%q) printed %q", version, out.String())
+		}
+	}
 }
 
 func TestWarnf_ScrubsAndWrites(t *testing.T) {

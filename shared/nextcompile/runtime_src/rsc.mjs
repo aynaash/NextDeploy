@@ -27,7 +27,7 @@
 //     a blank but non-erroring page, same as the previous behaviour.
 
 import { runWithContext, createRequestContext } from "./context.mjs";
-import { serverError, nextHttpErrorStatus, parseNextRedirect } from "./errors.mjs";
+import { serverError, nextHttpErrorStatus, parseNextRedirect, flightErrorDigest } from "./errors.mjs";
 import { syncCompatPromise, searchParamsRecord } from "./route_match.mjs";
 import {
   renderToHtml,
@@ -297,9 +297,7 @@ export async function renderRSC(entry, request, env, ctx, routeCtx, manifest, de
     /** @param {unknown} error */
     const onError = (error) => {
       if (controlFlow === null && nextControlFlowResponse(error) !== null) controlFlow = { error };
-      // Next sends a control-flow error's digest to the client as is.
-      const digest = isRecord(error) ? error["digest"] : undefined;
-      return typeof digest === "string" ? digest : undefined;
+      return flightErrorDigest(error, "nextcompile RSC render");
     };
 
     /** @type {ReadableStream<Uint8Array>} */

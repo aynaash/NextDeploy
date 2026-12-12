@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aynaash/nextdeploy/v2/shared"
 )
@@ -254,5 +255,37 @@ func TestExecute(t *testing.T) {
 	code, stdout = rootTestExecute(t, "inspect", "explain")
 	if code != 0 || strings.Contains(stdout, "Need help?") {
 		t.Errorf("quiet success: code = %d, stdout = %q", code, stdout)
+	}
+}
+
+// Regression (B9): the update check used to run in an unjoined goroutine
+// that printed whenever it finished. Execute now waits for it (bounded) and
+// prints the notice to stderr after the command's output. A dev build makes
+// no network call, so the check finishes at once with nothing to say.
+func TestExecute_NotQuietWaitsForUpdateCheck(t *testing.T) {
+	rootTestProject(t, "")
+	t.Setenv(mcpChildEnv, "")
+
+	oldArgs := os.Args
+
+	t.Cleanup(func() { os.Args = oldArgs })
+
+	os.Args = []string{cliName, "inspect", "explain"}
+
+	var code int
+
+	start := time.Now()
+	stdout, stderr := rootTestCaptureOutput(t, func() { code = Execute() })
+
+	if code != 0 || !strings.Contains(stdout, "Need help?") {
+		t.Fatalf("code = %d, stdout = %q", code, stdout)
+	}
+
+	if strings.Contains(stderr, "Update available") {
+		t.Fatalf("a dev build must not print an update notice: %q", stderr)
+	}
+
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Execute took %v; the update wait must be bounded", elapsed)
 	}
 }

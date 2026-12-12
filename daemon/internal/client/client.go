@@ -4,9 +4,7 @@ package client
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -75,9 +73,9 @@ func SendCommandContext(ctx context.Context, cfg *ClientConfig, cmd wire.Command
 	}
 
 	if cfg.Secret != "" {
-		cmd.Signature, err = signCommand(&cmd, cfg.Secret)
+		cmd, err = wire.Sign(cmd, cfg.Secret)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to encode command for signing: %w", err)
 		}
 	}
 
@@ -160,27 +158,6 @@ func newNonce() (string, error) {
 	}
 
 	return hex.EncodeToString(nonceBytes), nil
-}
-
-// signCommand returns the hex HMAC-SHA256 of the command's type, args,
-// timestamp and nonce. The payload must match what the daemon rebuilds in
-// command_handler.go byte for byte, so it stays a map (json.Marshal sorts map
-// keys).
-func signCommand(cmd *wire.Command, secret string) (string, error) {
-	payload, err := json.Marshal(map[string]any{
-		"type":      cmd.Type,
-		"args":      cmd.Args,
-		"timestamp": cmd.Timestamp,
-		"nonce":     cmd.Nonce,
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to encode command for signing: %w", err)
-	}
-
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(payload)
-
-	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // exchange writes one JSON command and reads one JSON response.

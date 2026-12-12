@@ -48,7 +48,8 @@ func TestValidateBuildStateCommitChangeIsNotAnError(t *testing.T) {
 		t.Skip("git not on PATH")
 	}
 
-	writeLock(t, fpBuildLock("0000000000000000000000000000000000000000", ConfigFingerprint(fpConfig())))
+	lock := fpBuildLock("0000000000000000000000000000000000000000", ConfigFingerprint(fpConfig()))
+	writeLock(t, &lock)
 
 	for _, args := range [][]string{
 		{"init", "-q"},

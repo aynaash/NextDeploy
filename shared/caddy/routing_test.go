@@ -27,21 +27,21 @@ const nodeProxyManifest = `{"version":1,"functions":{"/_middleware":{"runtime":"
 
 // releaseDir writes a fake release with the given build manifests (relative to
 // .next) and returns its path under a releases/ directory.
-func releaseDir(t *testing.T, files map[string]string) string {
-	t.Helper()
+func releaseDir(tb testing.TB, files map[string]string) string {
+	tb.Helper()
 
-	dir := filepath.Join(t.TempDir(), "apps", "demo", "releases", "7")
+	dir := filepath.Join(tb.TempDir(), "apps", "demo", "releases", "7")
 	for name, body := range files {
 		full := filepath.Join(dir, ".next", filepath.FromSlash(name))
 
 		err := os.MkdirAll(filepath.Dir(full), 0o750)
 		if err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 
 		err = os.WriteFile(full, []byte(body), 0o600)
 		if err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 

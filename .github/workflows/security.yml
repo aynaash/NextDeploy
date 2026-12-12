@@ -12,6 +12,16 @@ on:
 permissions:
   contents: read
 
+env:
+  # Pinned, never @latest (the magefile pins the same versions). osv-scanner is
+  # a downloaded binary, so its sha256 is pinned with it: take the
+  # osv-scanner_linux_amd64 line from the release's osv-scanner_SHA256SUMS
+  # when bumping.
+  GOVULNCHECK_VERSION: "v1.11.0"
+  GOSEC_VERSION: "v2.30.0"
+  OSV_SCANNER_VERSION: "v2.7.1"
+  OSV_SCANNER_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+
 jobs:
   scan:
     name: Security Scan
@@ -21,26 +31,33 @@ jobs:
         with:
           fetch-depth: 0
 
+      # go.mod's Go, the one the binaries are built with, so govulncheck
+      # checks the standard library that actually ships.
       - uses: actions/setup-go@v7
         with:
-          go-version: "stable"
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
       - name: govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           govulncheck ./...
 
+      # gosec and osv-scanner are advisory for now (`|| true`): whether they
+      # block CI is an open decision (D-SECURITY-YML). gosec also runs inside
+      # golangci-lint (default: all), which does block.
       - name: gosec
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
           gosec -exclude-dir=vendor -exclude-dir=scripts ./... || true
 
       - name: osv-scanner (JS deps)
         run: |
-          curl -sSfL https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o /usr/local/bin/osv-scanner
-          chmod +x /usr/local/bin/osv-scanner
+          curl -sSfL "https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64" -o osv-scanner
+          echo "${OSV_SCANNER_SHA256}  osv-scanner" | sha256sum -c -
+          install -m 0755 osv-scanner /usr/local/bin/osv-scanner
+          rm osv-scanner
           osv-scanner scan source frontend/ || true
 
       - name: gitleaks

@@ -96,7 +96,7 @@ func TestDaemonConfigFieldNames(t *testing.T) {
 
 	if cfg.SocketPath != "/run/nd.sock" || cfg.SocketMode != "0660" || cfg.DockerSocket == "" ||
 		cfg.ContainerPrefix != "nd-" || cfg.LogLevel != "info" || cfg.LogDir == "" ||
-		cfg.LogMaxSize != 10 || cfg.LogMaxBackups != 3 || cfg.ConfigPath == "" ||
+		cfg.ConfigPath == "" ||
 		cfg.SecuritySecret != "s" || len(cfg.IPWhitelist) != 1 || cfg.RateLimitRate != 1.5 ||
 		cfg.RateLimitBurst != 4 || cfg.TLSCertFile != "c" || cfg.TLSKeyFile != "k" ||
 		cfg.TLSCAFile != "ca" || cfg.TCPListenAddr != ":9443" {
@@ -109,12 +109,12 @@ func TestLoggerAndContainerFieldNames(t *testing.T) {
 
 	var logCfg wire.LoggerConfig
 
-	err := json.Unmarshal([]byte(`{"log_dir":"d","log_file_name":"f","max_file_size":5,"max_backups":2}`), &logCfg)
+	err := json.Unmarshal([]byte(`{"log_dir":"d","log_file_name":"f"}`), &logCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if logCfg != (wire.LoggerConfig{LogDir: "d", LogFileName: "f", MaxFileSize: 5, MaxBackups: 2}) {
+	if logCfg != (wire.LoggerConfig{LogDir: "d", LogFileName: "f"}) {
 		t.Fatalf("LoggerConfig = %+v", logCfg)
 	}
 

@@ -9,8 +9,9 @@ name: Release Please
 # gated `release` job below then builds and attaches the binaries with GoReleaser.
 #
 # Why versions stop being chaotic: the bump level is derived from commit types
-# (feat -> minor, fix -> patch, feat!/BREAKING CHANGE -> minor while 0.x), so no
-# one hand-picks numbers and none get skipped.
+# (feat -> minor, fix -> patch), so no one hand-picks numbers and none get
+# skipped. Never use `!` or a BREAKING CHANGE footer: at 2.x either one cuts
+# 3.0.0, and a v3 needs the module path to move to /v3 first.
 #
 # The legacy tag-triggered release.yml stays as a manual escape hatch. Tags
 # created here use GITHUB_TOKEN, which by design does NOT trigger other

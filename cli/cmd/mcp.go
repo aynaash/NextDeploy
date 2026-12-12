@@ -159,8 +159,21 @@ func mcpSupportedProtocolVersions() []string {
 
 // ─── Server ──────────────────────────────────────────────────────────────────.
 
-// mcpMaxLineBytes is the read buffer for one newline-delimited message.
+// mcpMaxLineBytes caps one message: a newline-delimited line, a framing
+// header line, and a Content-Length framed body. Anything larger is refused
+// with a parse error before it is buffered.
 const mcpMaxLineBytes = 1 << 20
+
+// mcpTooLargeMsg is the parse error for a message over mcpMaxLineBytes.
+// skipErr, when set, says why the oversized body could not be skipped.
+func mcpTooLargeMsg(skipErr error) string {
+	msg := fmt.Sprintf("Parse error: message exceeds the %d-byte limit", mcpMaxLineBytes)
+	if skipErr != nil {
+		msg += " (skipping its body: " + skipErr.Error() + ")"
+	}
+
+	return msg
+}
 
 // mcpContentLengthHeader starts an LSP-style framed message.
 const mcpContentLengthHeader = "Content-Length:"
@@ -206,8 +219,10 @@ func newMCPServer(out io.Writer) *mcpServer {
 func (s *mcpServer) serve(in io.Reader) {
 	reader := bufio.NewReaderSize(in, mcpMaxLineBytes)
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
+		line, tooLong, err := mcpReadLine(reader)
+		if tooLong {
+			s.sendError(nil, mcpCodeParseError, mcpTooLargeMsg(nil))
+		} else if len(bytes.TrimSpace(line)) > 0 {
 			s.handleLine(reader, line)
 		}
 
@@ -217,6 +232,24 @@ func (s *mcpServer) serve(in io.Reader) {
 	}
 	// stdin closed: let running tool calls finish writing their results.
 	s.wg.Wait()
+}
+
+// mcpReadLine reads one line of at most mcpMaxLineBytes (the reader's buffer
+// size), newline included. A longer line is consumed up to and including its
+// newline without being kept, and reported with tooLong. err is the read
+// error that ended the line, io.EOF at the end of input.
+func mcpReadLine(reader *bufio.Reader) (line []byte, tooLong bool, err error) {
+	chunk, err := reader.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		// ReadSlice's result is only valid until the next read: copy it.
+		return bytes.Clone(chunk), false, err
+	}
+
+	for errors.Is(err, bufio.ErrBufferFull) {
+		_, err = reader.ReadSlice('\n')
+	}
+
+	return nil, true, err //nolint:wrapcheck // io.EOF must stay unwrapped for callers.
 }
 
 func (s *mcpServer) handleLine(reader *bufio.Reader, line []byte) {
@@ -258,9 +291,26 @@ func (s *mcpServer) readFramedMessage(reader *bufio.Reader, header []byte) ([]by
 		return nil, false
 	}
 
-	buf := make([]byte, length)
+	if length > mcpMaxLineBytes {
+		// Skip the body without buffering it, so the next message starts
+		// where the client meant it to.
+		_, err := io.CopyN(io.Discard, reader, int64(length))
+		s.sendError(nil, mcpCodeParseError, mcpTooLargeMsg(err))
 
-	_, err := io.ReadFull(reader, buf)
+		return nil, false
+	}
+
+	// Read through a LimitReader instead of allocating length bytes up
+	// front: even under the cap, the header is client input, and memory
+	// should only grow with bytes that actually arrive.
+	buf, err := io.ReadAll(io.LimitReader(reader, int64(length)))
+	if err == nil && len(buf) < length {
+		err = io.ErrUnexpectedEOF
+		if len(buf) == 0 {
+			err = io.EOF
+		}
+	}
+
 	if err != nil {
 		s.sendError(nil, mcpCodeParseError, "Parse error: "+err.Error())
 
@@ -274,8 +324,8 @@ func (s *mcpServer) readFramedMessage(reader *bufio.Reader, header []byte) ([]by
 // blank line that ends them.
 func mcpSkipHeaders(reader *bufio.Reader) {
 	for {
-		header, err := reader.ReadString('\n')
-		if err != nil || strings.TrimSpace(header) == "" {
+		header, tooLong, err := mcpReadLine(reader)
+		if err != nil || (!tooLong && len(bytes.TrimSpace(header)) == 0) {
 			return
 		}
 	}

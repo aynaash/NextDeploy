@@ -11,6 +11,7 @@
 *.out
 *.prof
 coverage.out
+/.bench/
 coverage.html
 lint.json
 assets/lambda/*/bootstrap
@@ -130,3 +131,9 @@ js-tsc.txt
 # (tools/kumo/kumo.mjs installs it here when kumo is not on PATH)
 /coverage/
 /.cache/kumo/
+
+# Leftover from the old mage testCover (it now uses a temp dir).
+cover.tmp
+
+# differential test output (cli/internal/differential)
+/test/differential/out/

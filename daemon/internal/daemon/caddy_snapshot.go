@@ -2,17 +2,21 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 )
 
-// An activation changes three Caddy inputs besides the app's fragment: the
-// main Caddyfile's global options (EnsureMainCaddyfileFor converges the
-// client IP settings) and the app's DNS-01 token file (GenerateConfig writes
-// or removes it). A failed activation must put all of them back, or the old
-// release keeps serving under the candidate's global options, or with its
-// certificate renewals pointing at a deleted token.
+// An activation changes Caddy inputs besides the app's fragment: the main
+// Caddyfile's global options (EnsureMainCaddyfileFor converges the client IP
+// settings), the app's DNS-01 token file (GenerateConfig writes or removes
+// it) and other apps' fragments that claimed the same domain (GenerateConfig
+// supersedes them). A failed activation must put all of them back, or the old
+// release keeps serving under the candidate's global options, with its
+// certificate renewals pointing at a deleted token, or the other app loses
+// its routing to a ship that never went live.
 
 // errMainCaddyfileMissing is a restore of a main Caddyfile that has gone.
 var errMainCaddyfileMissing = errors.New("main Caddyfile has disappeared")
@@ -41,26 +45,41 @@ func (cm *CaddyManager) ReadMainCaddyfile() (content []byte, existed bool, err e
 // while it still holds written, the content this activation left in it.
 // Anything else means another deploy has changed it since, and is kept.
 func (cm *CaddyManager) RestoreMainCaddyfile(before, written []byte) error {
-	current, existed, err := cm.ReadMainCaddyfile()
-	if err != nil {
-		return err
-	}
+	return cm.withCaddyLock(func() error { return cm.restoreMainCaddyfileLocked(before, written) })
+}
 
-	if !existed {
-		return fmt.Errorf("%w: %s", errMainCaddyfileMissing, cm.mainCaddyfilePath())
-	}
+// RestoreSupersededFragments puts back the other apps' fragments appName's
+// GenerateConfig removed. Each goes through the same sandbox validation as a
+// commit, so it is only restored when the live config stays valid: appName's
+// candidate fragment must be gone (or back to its old domain) first. A
+// fragment that exists again (its app was re-shipped since) is kept as it is.
+func (cm *CaddyManager) RestoreSupersededFragments(appName string) error {
+	fragments := cm.forgetSuperseded(appName)
 
-	if bytes.Equal(current, before) {
-		return nil
-	}
+	return cm.withCaddyLock(func() error {
+		var errs []error
 
-	if !bytes.Equal(current, written) {
-		log.Printf("[caddy] %s changed since this deploy updated it; leaving it as it is", cm.mainCaddyfilePath())
+		for _, frag := range fragments {
+			_, statErr := os.Stat(cm.fragmentPath(frag.app))
+			if statErr == nil {
+				log.Printf("[caddy] %s.caddy was written again since %q superseded it; leaving it as it is",
+					frag.app, appName)
 
-		return nil
-	}
+				continue
+			}
 
-	return cm.writeMainCaddyfile(string(before))
+			err := cm.commitFragmentSafely(context.Background(), frag.app, frag.content)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("put back %q's fragment: %w", frag.app, err))
+
+				continue
+			}
+
+			log.Printf("[caddy] restored %s.caddy, which the failed activation of %q had superseded", frag.app, appName)
+		}
+
+		return errors.Join(errs...)
+	})
 }
 
 // ReadDNSToken returns appName's DNS-01 token file, existed=false when there
@@ -111,10 +130,68 @@ func (cm *CaddyManager) RestoreDNSToken(appName string, content []byte) error {
 	return nil
 }
 
+// restoreMainCaddyfileLocked is RestoreMainCaddyfile; the caller holds the
+// Caddy lock.
+func (cm *CaddyManager) restoreMainCaddyfileLocked(before, written []byte) error {
+	current, existed, err := cm.ReadMainCaddyfile()
+	if err != nil {
+		return err
+	}
+
+	if !existed {
+		return fmt.Errorf("%w: %s", errMainCaddyfileMissing, cm.mainCaddyfilePath())
+	}
+
+	if bytes.Equal(current, before) {
+		return nil
+	}
+
+	if !bytes.Equal(current, written) {
+		log.Printf("[caddy] %s changed since this deploy updated it; leaving it as it is", cm.mainCaddyfilePath())
+
+		return nil
+	}
+
+	return cm.writeMainCaddyfile(string(before))
+}
+
+// recordSuperseded adds fragments to what appName's GenerateConfig has
+// superseded since the last forgetSuperseded.
+func (cm *CaddyManager) recordSuperseded(appName string, fragments []supersededFragment) {
+	if len(fragments) == 0 {
+		return
+	}
+
+	cm.superseded.mu.Lock()
+	defer cm.superseded.mu.Unlock()
+
+	cm.superseded.byApp[appName] = append(cm.superseded.byApp[appName], fragments...)
+}
+
+// forgetSuperseded drops appName's record and returns it.
+func (cm *CaddyManager) forgetSuperseded(appName string) []supersededFragment {
+	cm.superseded.mu.Lock()
+	defer cm.superseded.mu.Unlock()
+
+	fragments := cm.superseded.byApp[appName]
+	delete(cm.superseded.byApp, appName)
+
+	return fragments
+}
+
+// hasSuperseded reports whether appName's GenerateConfig superseded any
+// fragment since the last forgetSuperseded.
+func (cm *CaddyManager) hasSuperseded(appName string) bool {
+	cm.superseded.mu.Lock()
+	defer cm.superseded.mu.Unlock()
+
+	return len(cm.superseded.byApp[appName]) > 0
+}
+
 // snapshotCaddyInputs records the main Caddyfile and the app's DNS token
 // before the activation changes them.
 func (a *releaseActivation) snapshotCaddyInputs() error {
-	caddy := a.ch.caddyManager
+	caddy := a.caddyManager()
 
 	var err error
 
@@ -130,13 +207,17 @@ func (a *releaseActivation) snapshotCaddyInputs() error {
 
 	a.caddyBefore.tokenTaken = true
 
+	// A record left by an earlier ship of this app (or the startup restore)
+	// is not this activation's to undo.
+	caddy.forgetSuperseded(a.ctx.AppName)
+
 	return nil
 }
 
 // recordMainCaddyfileWritten notes what the main Caddyfile holds after this
 // activation updated it.
 func (a *releaseActivation) recordMainCaddyfileWritten() {
-	written, existed, err := a.ch.caddyManager.ReadMainCaddyfile()
+	written, existed, err := a.caddyManager().ReadMainCaddyfile()
 	if err != nil || !existed {
 		return
 	}
@@ -155,16 +236,16 @@ func (a *releaseActivation) restoreCaddyInputs() error {
 	// holds global options and imports, and removing it would leave Caddy
 	// nothing to start from.
 	if snap.hadMain && snap.mainWritten != nil {
-		err := a.ch.caddyManager.RestoreMainCaddyfile(snap.mainBefore, snap.mainWritten)
+		err := a.caddyManager().RestoreMainCaddyfile(snap.mainBefore, snap.mainWritten)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("restore main Caddyfile: %w", err))
 		}
 	}
 
 	if snap.tokenTaken {
-		restore := a.ch.caddyManager.DeleteDNSToken
+		restore := a.caddyManager().DeleteDNSToken
 		if snap.hadToken {
-			restore = func(app string) error { return a.ch.caddyManager.RestoreDNSToken(app, snap.tokenBefore) }
+			restore = func(app string) error { return a.caddyManager().RestoreDNSToken(app, snap.tokenBefore) }
 		}
 
 		err := restore(a.ctx.AppName)
@@ -173,5 +254,33 @@ func (a *releaseActivation) restoreCaddyInputs() error {
 		}
 	}
 
+	errs = append(errs, a.restoreSupersededFragments())
+
 	return errors.Join(errs...)
+}
+
+// restoreSupersededFragments puts back the other apps' fragments this
+// activation's GenerateConfig superseded. The candidate fragment still claims
+// their domain, so the previous fragment goes back first (rollbackCaddy
+// restoring it again afterwards is a no-op); if that fails, the superseded
+// fragments stay out rather than leave Caddy two blocks for one domain.
+func (a *releaseActivation) restoreSupersededFragments() error {
+	caddy := a.caddyManager()
+	if !caddy.hasSuperseded(a.ctx.AppName) {
+		return nil
+	}
+
+	err := a.restorePreviousFragment()
+	if err != nil {
+		caddy.forgetSuperseded(a.ctx.AppName)
+
+		return fmt.Errorf("restore superseded fragments: restore previous fragment first: %w", err)
+	}
+
+	err = caddy.RestoreSupersededFragments(a.ctx.AppName)
+	if err != nil {
+		return fmt.Errorf("restore superseded fragments: %w", err)
+	}
+
+	return nil
 }

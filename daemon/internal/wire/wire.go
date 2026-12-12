@@ -3,6 +3,14 @@
 // Their JSON field names are the CLI-daemon protocol; do not rename them.
 package wire
 
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+)
+
 type Command struct {
 	Type      string         `json:"type"`
 	Args      map[string]any `json:"args"`
@@ -32,8 +40,6 @@ type DaemonConfig struct {
 	ContainerPrefix string   `json:"container_prefix"`
 	LogLevel        string   `json:"log_level"`
 	LogDir          string   `json:"log_dir"`
-	LogMaxSize      int      `json:"log_max_size"`
-	LogMaxBackups   int      `json:"log_max_backups"`
 	ConfigPath      string   `json:"config_path"`
 	SecuritySecret  string   `json:"security_secret"`
 	IPWhitelist     []string `json:"ip_whitelist"`
@@ -45,11 +51,12 @@ type DaemonConfig struct {
 	TCPListenAddr   string   `json:"tcp_listen_addr"`
 }
 
+// LoggerConfig says where the daemon's log file goes. It has no rotation
+// settings: the daemon only appends, and logrotate rotates
+// /var/log/nextdeployd/*.log (prepare's logrotate policy, copytruncate).
 type LoggerConfig struct {
 	LogDir      string `json:"log_dir"`
 	LogFileName string `json:"log_file_name"`
-	MaxFileSize int    `json:"max_file_size"`
-	MaxBackups  int    `json:"max_backups"`
 }
 
 type ContainerInfo struct {
@@ -58,4 +65,42 @@ type ContainerInfo struct {
 	Image   string   `json:"image"`
 	Ports   []string `json:"ports"`
 	Created string   `json:"created"`
+}
+
+// Sign returns cmd as the daemon will decode it off the socket, signed with
+// secret. The command is first encoded to JSON and decoded again, and the
+// HMAC-SHA256 covers that form's type, args, timestamp and nonce, the
+// payload the daemon rebuilds from what it decodes. Signing the original Go
+// values instead breaks on values a round trip changes: invalid UTF-8
+// becomes U+FFFD, which Go 1.26 escapes on the first encode but not the
+// second, and integers become float64. Send the returned command as is.
+func Sign(cmd Command, secret string) (Command, error) {
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		return Command{}, fmt.Errorf("encode command: %w", err)
+	}
+
+	var signed Command
+
+	err = json.Unmarshal(raw, &signed)
+	if err != nil {
+		return Command{}, fmt.Errorf("decode command: %w", err)
+	}
+
+	// json.Marshal sorts map keys, so this matches the daemon's rebuild.
+	payload, err := json.Marshal(map[string]any{
+		"type":      signed.Type,
+		"args":      signed.Args,
+		"timestamp": signed.Timestamp,
+		"nonce":     signed.Nonce,
+	})
+	if err != nil {
+		return Command{}, fmt.Errorf("encode signed payload: %w", err)
+	}
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	signed.Signature = hex.EncodeToString(mac.Sum(nil))
+
+	return signed, nil
 }

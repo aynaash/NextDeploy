@@ -62,5 +62,8 @@ test("cache: image requests to blocked hosts are refused before any fetch", asyn
     {},
     imageManifest({ remotePatterns: [{ hostname: "**" }] }),
   );
-  assert.equal(res.status, 403);
+  // Next 16 refuses a private address with 400 and the same text as a host
+  // nobody allowlisted, even when the app allows every host (#143).
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), '"url" parameter is not allowed');
 });

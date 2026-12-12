@@ -1,12 +1,15 @@
 name: Next.js Ecosystem Canary Matrix
 
 # Compiles a freshly-scaffolded Next.js app through NextDeploy's real Cloudflare
-# pipeline (BuildWorkerBundle: 13-phase nextcompile + esbuild) and asserts the
-# resulting Worker in Miniflare. Catches upstream drift in Next's standalone
-# output / action manifest / RSC surface before it reaches users.
+# pipeline (BuildWorkerBundle: 13-phase nextcompile + esbuild). Catches
+# upstream drift in Next's standalone output / action manifest / RSC surface
+# before it reaches users.
 #
 # Compile-only: no Cloudflare credentials, no upload — BuildWorkerBundle just
-# emits the local worker.mjs.
+# emits the local worker.mjs. The old Miniflare edge assertions lived in
+# tests/canary, which was deleted in 8a59b5d (they also expected bindings the
+# generator no longer emits); running the bundle in workerd belongs in
+# test/workerd when it is rebuilt.
 
 on:
   schedule:
@@ -47,14 +50,14 @@ jobs:
         run: go build -o "$GITHUB_WORKSPACE/bin/nextdeploy" ./cli
 
       # Scaffold a fixture pinned to the target Next.js release. Every option is
-      # specified so create-next-app runs non-interactively; flags are the
-      # current set (the removed --experimental-app / invalid --turbo=false from
-      # earlier drafts would fail here).
+      # specified so create-next-app runs non-interactively. Turbopack (the
+      # default) on purpose: the Cloudflare target's NextServer engine needs a
+      # Turbopack build; webpack builds only get an upgrade notice.
       - name: Scaffold Next.js fixture (${{ matrix.next-version }})
         run: |
           npx --yes create-next-app@${{ matrix.next-version }} fixture \
-            --ts --app --eslint --src-dir --no-tailwind --no-turbopack \
-            --import-alias "@/*" --use-npm
+            --ts --app --eslint --src-dir --no-tailwind \
+            --import-alias "@/*" --use-npm --yes
 
       # nextcore parses next.config.mjs (not .ts) and the Cloudflare target
       # needs standalone output. Replace the scaffolded config.
@@ -83,8 +86,10 @@ jobs:
           serverless:
             provider: cloudflare
             cloudflare:
-              compatibility_date: "2025-04-01"
-              compatibility_flags: ["nodejs_compat_v2"]
+              # config.LatestCFCompatDate; the NextServer engine needs at
+              # least 2025-09-01.
+              compatibility_date: "2026-12-01"
+              compatibility_flags: ["nodejs_compat"]
               protection:
                 enabled: true
                 deny: ["${DENIED_IP}"]
@@ -112,15 +117,3 @@ jobs:
         env:
           CANARY_FIXTURE_DIR: ${{ github.workspace }}/fixture
         run: go test -tags canary -run TestCanaryCompile -v ./cli/internal/serverless/
-
-      - name: Install edge test deps
-        working-directory: tests/canary
-        run: npm install --no-save
-
-      - name: Miniflare edge assertions
-        working-directory: tests/canary
-        env:
-          WORKER_BUNDLE_PATH: ${{ github.workspace }}/fixture/.next/standalone/.nextdeploy-cf/worker.mjs
-          CANARY_FIXTURE_DIR: ${{ github.workspace }}/fixture
-          CANARY_DENIED_IP: ${{ env.DENIED_IP }}
-        run: npm test

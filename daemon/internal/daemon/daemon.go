@@ -17,10 +17,6 @@ import (
 )
 
 const (
-	// daemonLogMaxFileSizeBytes rotates nextdeployd.log at 10 MiB.
-	daemonLogMaxFileSizeBytes = 10 * 1024 * 1024
-	// daemonLogMaxBackups is how many rotated logs are kept.
-	daemonLogMaxBackups = 5
 	// daemonUpdateInitialDelay is the wait before the first update check.
 	daemonUpdateInitialDelay = 5 * time.Minute
 	// daemonUpdateInterval is the period between later update checks.
@@ -66,8 +62,6 @@ func NewNextDeployDaemon(configPath, socketPathOverride string) (*NextDeployDaem
 	logConfig := wire.LoggerConfig{
 		LogDir:      cfg.LogDir,
 		LogFileName: "nextdeployd.log",
-		MaxFileSize: daemonLogMaxFileSizeBytes,
-		MaxBackups:  daemonLogMaxBackups,
 	}
 
 	logger := logging.SetupLogger(logConfig)
@@ -120,7 +114,8 @@ func (d *NextDeployDaemon) Shutdown() {
 	d.logger.Println("NextDeploy Daemon shut down gracefully")
 }
 
-// checkAndUpdate is the hourly update check. It installs and restarts the
+// checkAndUpdate is the periodic update check: first after
+// daemonUpdateInitialDelay, then every daemonUpdateInterval (6h). It installs and restarts the
 // way a ship's check does: the restart waits for running deploys.
 func (d *NextDeployDaemon) checkAndUpdate() {
 	d.logger.Println("[auto-update] Checking for daemon updates...")
@@ -134,7 +129,9 @@ func (d *NextDeployDaemon) checkAndUpdate() {
 
 func (d *NextDeployDaemon) handleSignals() error {
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	notifyDaemonSignals(sigChan)
+	defer signal.Stop(sigChan)
 
 	if d.waitForShutdownSignal(sigChan) {
 		d.logger.Println("Received interrupt signal, shutting down...")
@@ -142,6 +139,14 @@ func (d *NextDeployDaemon) handleSignals() error {
 	}
 
 	return nil
+}
+
+// notifyDaemonSignals routes every signal the daemon handles to signals.
+// SIGHUP must be in the set: an unhandled SIGHUP takes Go's default action
+// and exits the process, which kills the daemon mid-deploy whenever a tool
+// HUPs it (log rotation, a closed terminal).
+func notifyDaemonSignals(signals chan<- os.Signal) {
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // waitForShutdownSignal blocks until SIGINT/SIGTERM arrives (true) or the

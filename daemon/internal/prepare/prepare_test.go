@@ -57,6 +57,8 @@ func installEverything(host *fakeHost, cmd string) {
 			host.bins[b] = "/usr/bin/" + b
 		}
 
+		host.files[caBundlePaths()[0]] = []byte("ca-certificates bundle")
+
 		if strings.Contains(cmd, "fail2ban") {
 			host.bins["fail2ban-client"] = "/usr/bin/fail2ban-client"
 		}

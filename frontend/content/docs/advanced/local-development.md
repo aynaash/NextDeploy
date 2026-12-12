@@ -36,7 +36,7 @@ NextDeploy/
 
 - **Go 1.25+**
 - **Node.js 20+** or **Bun 1.2+**
-- **Mage:** `brew install mage` or `go install github.com/magefile/mage@latest`
+- **Mage:** `brew install mage` or `go install github.com/magefile/mage@v1.17.2`
 - **Air:** `go install github.com/air-verse/air@latest` (auto-installed on first `mage dev`)
 
 ---

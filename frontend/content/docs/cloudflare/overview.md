@@ -18,8 +18,8 @@ related:
 
 ## Why Cloudflare Workers with NextDeploy
 
-> **New Next.js releases work on day one.**
-> Adapters like OpenNext shim Next.js into Workers by wrapping the webpack build output, and they break when Next.js internals change (React vendoring in Next.js 16.4 is one example). NextDeploy skips that layer. It takes the Turbopack standalone output directly and bundles its own Worker with a Go adapter (`nextserver` / `nextcompile`). There is no JS shim, no webpack dependency, and no React version conflict.
+> **Turbopack output, compiled in Go.**
+> OpenNext supports Turbopack builds too. It's an npm adapter: it runs your build, patches and transforms the output, and deploys it with Wrangler. NextDeploy takes a different route. Its Go compiler (`nextcompile`) reads the `.next/standalone` output, bundles it with in-process esbuild together with NextDeploy's own small Worker runtime (the `nextserver` engine), and uploads the Worker through the Cloudflare API. There is no adapter package in your `package.json` and no `wrangler.toml`.
 
 You deploy into your own Cloudflare account. There is no per-seat markup, your code runs at the edge, there are no cold-starting Node containers, and you get native bindings to R2, D1, KV, Hyperdrive, Queues, Vectorize, Workers AI, and Durable Objects. You declare all of it in `nextdeploy.yml`, and `nextdeploy plan` / `nextdeploy ship` provision it.
 

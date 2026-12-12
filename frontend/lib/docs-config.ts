@@ -40,6 +40,7 @@ export const docCategories: DocCategory[] = [
             { title: 'systemd Hardening', href: '/docs/vps/systemd-hardening' },
             { title: 'Caddy & TLS', href: '/docs/vps/caddy' },
             { title: 'Rollback', href: '/docs/vps/rollback' },
+            { title: 'From one server to several', href: '/docs/vps/multi-server' },
             { title: 'Several servers', href: '/docs/vps/several-servers' },
             { title: 'Load Balancer', href: '/docs/vps/load-balancer' },
         ],
@@ -140,6 +141,7 @@ export const docCategories: DocCategory[] = [
             { title: 'Limitations', href: '/docs/reference/limitations' },
             { title: 'Troubleshooting', href: '/docs/reference/troubleshooting' },
             { title: 'FAQ', href: '/docs/reference/faq' },
+            { title: 'Upgrading to 2.2', href: '/docs/reference/upgrading' },
         ],
     },
     {
