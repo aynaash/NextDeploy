@@ -216,7 +216,7 @@ void test("a remote host outside remotePatterns is Next's 400 \"url\" parameter 
   assert.equal(res.status, 400);
   assert.equal(await res.text(), '"url" parameter is not allowed');
   // Next checks the allowlist before the address: a private host nobody
-  // allowlisted is the same 400, not the 403 of an allowlisted private one.
+  // allowlisted gets the same 400 as an allowlisted private one.
   const priv = await handleImageRequest(imgReq("http://10.0.0.1/a.png", { query: "&w=640&q=75" }), {}, manifest);
   assert.equal(priv.status, 400);
   assert.equal(fetchCalls.length, 0);
@@ -280,7 +280,10 @@ void test("decimal, octal, hex and trailing-dot IPv4 and mapped IPv6 are blocked
     /** @type {ImageManifest} */
     const allowlisted = { images: { remotePatterns: [{ hostname: new URL(u).hostname }] } };
     const res = await handleImageRequest(imgReq(encodeURIComponent(u)), {}, allowlisted);
-    assert.equal(res.status, 403, u);
+    // Next 16 answers a private address 400 with the same text as a host
+    // nobody allowlisted (fetchExternalImage), not 403.
+    assert.equal(res.status, 400, u);
+    assert.equal(await res.text(), '"url" parameter is not allowed', u);
   }
   assert.equal(fetchCalls.length, 0);
 });
@@ -294,7 +297,9 @@ void test("a redirect from an allowlisted host to a blocked address is refused, 
       : img(),
   );
   const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
-  assert.equal(res.status, 403);
+  // Next re-checks the address on every hop and answers 400.
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), '"url" parameter is not allowed');
   assert.deepEqual(fetchCalls.map((c) => c.url), ["https://cdn.example.com/a.png"]);
 });
 

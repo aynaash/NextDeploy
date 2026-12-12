@@ -289,7 +289,7 @@ async function handle(request, env, manifest, hooks) {
 
   // Next's validateParams refuses a remote URL no remotePatterns / domains
   // entry allows with a 400, before it looks at the address; a private
-  // address the app did allowlist is refused below (403).
+  // address the app did allowlist is refused below, with the same 400.
   if (!source.local && !passesRemotePatternCheck(resolvedURL, manifest)) {
     return textError(400, '"url" parameter is not allowed');
   }
@@ -462,7 +462,10 @@ function checkTarget(target, appURL) {
   }
   const sameOrigin = target.origin === appURL.origin;
   if (!sameOrigin && isBlockedHost(target.hostname)) {
-    throw new ImageError(403, "url resolves to a blocked host");
+    // Next 16 refuses a private address with the same 400 and text as a host
+    // nobody allowlisted (fetchExternalImage). Unlike Next, there is no
+    // dangerouslyAllowLocalIP: a Worker never fetches a private address.
+    throw new ImageError(400, '"url" parameter is not allowed');
   }
   return sameOrigin;
 }
