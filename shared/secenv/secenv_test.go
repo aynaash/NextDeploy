@@ -140,3 +140,31 @@ func TestGitignoreCovered(t *testing.T) {
 		t.Error(".gitignore without env entry should not be covered")
 	}
 }
+
+// TestRegisterSecretsRedactsShortCredentialKeepsPlainValue checks the split:
+// a 6-character value under a credential key is scrubbed, while an ordinary
+// setting such as APP_ENV=production is left alone.
+func TestRegisterSecretsRedactsShortCredentialKeepsPlainValue(t *testing.T) {
+	sensitive.Clear()
+	t.Cleanup(sensitive.Clear)
+
+	RegisterSecrets(map[string]string{"DB_PASSWORD": "s3cr3t", "APP_ENV": "production"})
+
+	got := sensitive.Scrub("connect with s3cr3t in production")
+	if got != "connect with *** in production" {
+		t.Fatalf("Scrub = %q, want the password redacted and production kept", got)
+	}
+}
+
+// TestRegisterCredentialsRedactsShortStoreValue checks that any value from a
+// secrets store is scrubbed whatever its key is called.
+func TestRegisterCredentialsRedactsShortStoreValue(t *testing.T) {
+	sensitive.Clear()
+	t.Cleanup(sensitive.Clear)
+
+	RegisterCredentials(map[string]string{"WEBHOOK": "qz81ab"})
+
+	if got := sensitive.Scrub("sent qz81ab"); got != "sent ***" {
+		t.Fatalf("Scrub = %q, want the store value redacted", got)
+	}
+}

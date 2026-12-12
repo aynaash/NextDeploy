@@ -360,7 +360,7 @@ func secretsForTarget(target, provider string) []string {
 			return []string{
 				"CLOUDFLARE_API_TOKEN  (required)",
 				"CLOUDFLARE_ACCOUNT_ID (optional; auto-discovered when unset)",
-				"NEXTDEPLOY_CF_STATE_KEY (optional; same value across team/CI for shared resource state)",
+				"NEXTDEPLOY_CF_STATE_KEY (optional; openssl rand -base64 32, same value across team/CI for shared resource state)",
 				"R2_ACCESS_KEY_ID      (optional; API token can provide R2 access)",
 				"R2_SECRET_ACCESS_KEY  (optional; API token can provide R2 access)",
 			}

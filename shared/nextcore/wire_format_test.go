@@ -101,6 +101,7 @@ func TestMetadataAlwaysEmitsConfig(t *testing.T) {
 		// zero values are omitted from the wire format (omitempty).
 		BehindCloudflare: false,
 		WAF:              nil,
+		CSP:              nil,
 		TrustedProxies:   nil,
 		ProxyProtocol:    false,
 		OriginCA:         false,

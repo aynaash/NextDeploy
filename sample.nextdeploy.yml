@@ -33,6 +33,14 @@ app:
     image_optimization: true
     isr_cache: true
     max_image_workers: 4
+  # VPS: the Content-Security-Policy Caddy adds. It is sent report-only by
+  # default (browsers report what it would block, nothing is blocked). Add
+  # the scripts, embeds and APIs your app uses, then set mode: enforce.
+  # csp:
+  #   mode: report-only # report-only (default) | enforce
+  #   allow:
+  #     script-src: [https://plausible.io]
+  #     frame-src: [https://player.vimeo.com]
 
 # -----
 # DEPLOYMENT TARGET

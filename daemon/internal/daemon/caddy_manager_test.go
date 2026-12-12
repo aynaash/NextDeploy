@@ -823,6 +823,7 @@ func testAppSite(appName, appDir, distDir string) *AppSite {
 		SidecarPort: 0,
 		HSTS:        nil,
 		WAF:         nil,
+		CSP:         nil,
 		OriginCA:    false,
 		DNSProvider: "",
 		DNSToken:    "",

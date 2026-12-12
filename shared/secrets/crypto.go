@@ -66,7 +66,11 @@ func Decrypt(ciphertext, key []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
-// DeriveKey creates a SHA-256 hash of the provided key.
+// DeriveKey creates a SHA-256 hash of the provided key. It is unsalted and
+// fast, so it is only safe for a key that is already random; a passphrase
+// hashed this way can be guessed offline. New code that takes a key from a
+// person uses DeriveRandomKey, which refuses passphrases. DeriveKey stays to
+// read data written under it before.
 func DeriveKey(key string) ([]byte, error) {
 	if key == "" {
 		return nil, errEmptyKey

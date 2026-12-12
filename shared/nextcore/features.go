@@ -303,35 +303,79 @@ func (s *cspSources) header() string {
 // BuildCSP generates a Content-Security-Policy header value
 // based on what the app actually uses.
 func BuildCSP(features *DetectedFeatures) string {
-	if features == nil || features.UserDefinedCSP {
+	return BuildCSPAllowing(features, nil)
+}
+
+// BuildCSPAllowing is BuildCSP plus extra sources per directive (app.csp.allow
+// in nextdeploy.yml, already validated), for scripts, embeds and APIs the
+// detection cannot see. A source already in the directive is not repeated.
+func BuildCSPAllowing(features *DetectedFeatures, allow map[string][]string) string {
+	if len(allow) == 0 && (features == nil || features.UserDefinedCSP) {
 		return defaultCSP()
 	}
 
 	sources := newBaseCSPSources()
 
+	if features != nil && !features.UserDefinedCSP {
+		sources.allowDetected(features)
+	}
+
+	sources.allowExtra(allow)
+
+	return sources.header()
+}
+
+// allowDetected adds the sources of every service and image host detected.
+func (s *cspSources) allowDetected(features *DetectedFeatures) {
 	if features.HasYouTube {
-		sources.allowYouTube()
+		s.allowYouTube()
 	}
 
 	if features.HasGoogleFonts {
-		sources.allowGoogleFonts()
+		s.allowGoogleFonts()
 	}
 
 	if features.HasGoogleAnalytics {
-		sources.allowGoogleAnalytics()
+		s.allowGoogleAnalytics()
 	}
 
 	if features.HasStripe {
-		sources.allowStripe()
+		s.allowStripe()
 	}
 
 	if features.HasCloudinary {
-		sources.allowCloudinary()
+		s.allowCloudinary()
 	}
 
-	sources.allowExternalImages(features.HasExternalImages)
+	s.allowExternalImages(features.HasExternalImages)
+}
 
-	return sources.header()
+// allowExtra appends app.csp.allow sources to their directives. A directive
+// the policy does not write is ignored (config validation refuses it).
+func (s *cspSources) allowExtra(allow map[string][]string) {
+	lists := map[string]*[]string{
+		"default-src": &s.defaultSrc,
+		"script-src":  &s.scriptSrc,
+		"style-src":   &s.styleSrc,
+		"img-src":     &s.imgSrc,
+		"frame-src":   &s.frameSrc,
+		"connect-src": &s.connectSrc,
+		"font-src":    &s.fontSrc,
+		"media-src":   &s.mediaSrc,
+	}
+
+	for directive, extra := range allow {
+		list, known := lists[directive]
+		if !known {
+			continue
+		}
+
+		for _, source := range extra {
+			if !contains(*list, source) {
+				*list = append(*list, source)
+			}
+		}
+	}
 }
 
 func defaultCSP() string {

@@ -46,6 +46,9 @@ type SafeConfig struct {
 	// WAF carries app.waf to the daemon, which renders it into Caddy. Nil
 	// (an older CLI, or no app.waf) means detect.
 	WAF *WAFConfig `json:"waf,omitempty"`
+	// CSP carries app.csp to the daemon, which renders it into Caddy. Nil
+	// (an older CLI, or no app.csp) means report-only with no extra sources.
+	CSP *CSPConfig `json:"csp,omitempty"`
 	// TrustedProxies and ProxyProtocol carry ingress.trusted_proxies and
 	// ingress.proxy_protocol (ingress.type: external) to the daemon, which
 	// renders them into Caddy's global options.
@@ -732,6 +735,10 @@ type AppConfig struct {
 	// WAF sets how the Coraza WAF in front of a VPS app treats the OWASP CRS
 	// rules: detect (the default), block or off.
 	WAF *WAFConfig `yaml:"waf,omitempty"`
+	// CSP sets how the Content-Security-Policy Caddy adds on a VPS is sent
+	// (report-only, the default, or enforce) and which extra sources each
+	// directive allows.
+	CSP *CSPConfig `yaml:"csp,omitempty"`
 }
 
 type GoSidecarConfig struct {

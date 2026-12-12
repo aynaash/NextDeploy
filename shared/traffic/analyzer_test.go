@@ -79,6 +79,28 @@ func TestClassifyClient(t *testing.T) {
 			VerdictUnknown, VisitorHuman, "",
 		},
 		{"verified crawler", testClient(UAKnownBot, google), VerdictVerified, VisitorVerifiedBot, "forward-confirmed reverse DNS"},
+		// Crawlers follow old links: a verified Googlebot fetching a dead
+		// /old-page.php is still Googlebot, never a ban candidate.
+		{
+			"verified crawler hits a probe-looking 404",
+			withCounts(testClient(UAKnownBot, googleBot()), func(c *client) { c.probes, c.weakProbes = 1, 4 }),
+			VerdictVerified, VisitorVerifiedBot, "forward-confirmed reverse DNS",
+		},
+		{
+			"unverified crawler with probes is still a scanner",
+			withCounts(testClient(UAKnownBot, googleBot()), func(c *client) { c.probes = 1 }),
+			VerdictFake, VisitorScanner, "1 vulnerability probe(s)",
+		},
+		// One 404 on a .php/.bak/.old path is an old bookmark, not a scan.
+		{
+			"browser with one old .php link", withCounts(testClient(UABrowser, nil), func(c *client) { c.weakProbes, c.pages, c.assets = 1, 3, 4 }),
+			VerdictUnknown, VisitorHuman, "",
+		},
+		{
+			"browser requesting many script files",
+			withCounts(testClient(UABrowser, nil), func(c *client) { c.weakProbes = WeakProbeScannerThreshold }),
+			VerdictUnknown, VisitorScanner, "3 requests for missing script or backup files",
+		},
 		{"fake crawler", testClient(UAKnownBot, google), VerdictFake, VisitorFakeBot, "claims Googlebot but IP is not Google's"},
 		{
 			"unverified crawler", testClient(UAKnownBot, google), VerdictUnknown, VisitorDeclaredBot,
@@ -121,6 +143,7 @@ func TestObserveCountsKindsAndSamples(t *testing.T) {
 		newReq("7.7.7.7", chromeUA, "/wp-admin").withStatus(404),
 		newReq("7.7.7.7", chromeUA, "/admin").withStatus(403),
 		newReq("7.7.7.7", chromeUA, "/.git/config").withStatus(404),
+		newReq("7.7.7.7", chromeUA, "/about.php").withStatus(404),
 	)
 
 	for i := range list {
@@ -128,11 +151,12 @@ func TestObserveCountsKindsAndSamples(t *testing.T) {
 	}
 
 	known := analyzer.clientFor(&list[0])
-	if known.requests != 8 || known.pages != 4 || known.assets != 1 || known.probes != 2 {
-		t.Errorf("counts = req %d pages %d assets %d probes %d", known.requests, known.pages, known.assets, known.probes)
+	if known.requests != 9 || known.pages != 4 || known.assets != 1 || known.probes != 2 || known.weakProbes != 1 {
+		t.Errorf("counts = req %d pages %d assets %d probes %d weak %d",
+			known.requests, known.pages, known.assets, known.probes, known.weakProbes)
 	}
 
-	if known.notFound != 4 || known.blocked != 1 {
+	if known.notFound != 5 || known.blocked != 1 {
 		t.Errorf("notFound = %d blocked = %d", known.notFound, known.blocked)
 	}
 
