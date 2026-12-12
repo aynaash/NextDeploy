@@ -88,7 +88,7 @@ func TestRunSecretActionVPS(t *testing.T) {
 }
 
 func TestRunSecretActionVPSFailuresAreLogged(t *testing.T) {
-	secretsTestDir(t, "version: \"1\"\ntarget_type: k8s\napp:\n  name: demo\n", "")
+	secretsTestDir(t, "version: \"1\"\ntarget_type: vps\napp:\n  name: demo\n", "")
 
 	session := newFakeSSHSession()
 	session.execErr = errRemoteTestExec
@@ -112,7 +112,7 @@ func TestRunSecretActionVPSFailuresAreLogged(t *testing.T) {
 		// Per-key failures are logged, and the command exits 1 so CI sees them.
 		wantExitCode(t, err, 1)
 
-		if !strings.Contains(stderr, run.want) || !strings.Contains(stderr, "attempting VPS fallback") {
+		if !strings.Contains(stderr, run.want) {
 			t.Errorf("%s: stderr = %q", run.action, stderr)
 		}
 	}
@@ -423,7 +423,7 @@ func TestRunSecretsSync(t *testing.T) {
 		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t)) })
 		wantExitCode(t, err, 1)
 
-		if !strings.Contains(stderr, "(got: k8s)") {
+		if !strings.Contains(stderr, `target_type "k8s" is not valid`) {
 			t.Errorf("stderr = %q", stderr)
 		}
 	})

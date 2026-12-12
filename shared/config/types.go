@@ -1,5 +1,7 @@
 package config
 
+//go:generate go run ../../tools/schemagen
+
 import (
 	"fmt"
 	"os"
@@ -1091,12 +1093,12 @@ func (cfg *NextDeployConfig) ResolveTargetType(metaTarget string) string {
 	}
 	// If serverless block is present, assume serverless.
 	if cfg.Serverless != nil {
-		return targetServerless
+		return TargetServerless
 	}
 	// Fallback to metadata if provided.
 	if metaTarget != "" {
 		return metaTarget
 	}
 	// Default to VPS.
-	return "vps"
+	return TargetVPS
 }

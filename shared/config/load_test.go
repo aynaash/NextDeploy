@@ -30,7 +30,7 @@ func sampleConfig() *NextDeployConfig {
 
 	cfg := new(NextDeployConfig)
 	cfg.Version = "1"
-	cfg.TargetType = targetServerless
+	cfg.TargetType = TargetServerless
 	cfg.App.Name = "demo"
 	cfg.App.Port = 3000
 	cfg.App.Environment = "production"
