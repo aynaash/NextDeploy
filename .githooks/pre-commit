@@ -114,7 +114,7 @@ fi
 # It vets with the same build tags as run.build-tags in .golangci.yml: the
 # root package is only magefile.go (tag mage), which plain `go vet .` rejects
 # with "build constraints exclude all Go files".
-vet_tags="mage,kumo,integration,canary,realfirewall,sim"
+vet_tags="mage,kumo,integration,canary,realfirewall,sim,differential"
 module_root() {
   local d="$1"
   while [ "$d" != "." ] && [ ! -f "$d/go.mod" ]; do d=$(dirname "$d"); done

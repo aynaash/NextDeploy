@@ -10,6 +10,9 @@ func TestValidateAppNameAccepts(t *testing.T) {
 		"exampleapp",
 		"my-app-01",
 		"abc",
+		"shop-eu",
+		"shop-12345678",     // 8 digits: shorter than any release timestamp.
+		"build-1764700000x", // digits run into letters: not a release id.
 		strings.Repeat("a", AppNameMaxLen),
 	} {
 		err := ValidateAppName(name)
@@ -32,6 +35,8 @@ func TestValidateAppNameRejects(t *testing.T) {
 		"-app",                               // leading hyphen: not a DNS label.
 		"app-",                               // trailing hyphen.
 		"---",                                // hyphens only.
+		"shop-1764700000",                    // ends in a release timestamp.
+		"shop-1764700000-abc1234",            // ends in a full release id.
 	} {
 		err := ValidateAppName(name)
 		if err == nil {
@@ -64,12 +69,13 @@ func TestValidateAppNameErrorIsActionable(t *testing.T) {
 
 func TestSlugifyAppName(t *testing.T) {
 	for input, want := range map[string]string{
-		"example.com":        "example-com",
-		"My App":             "my-app",
-		"a__b":               "a-b",
-		".leading.trailing.": "leading-trailing",
-		"x":                  "my-app", // too short to be a valid suggestion.
-		"":                   "my-app",
+		"example.com":             "example-com",
+		"My App":                  "my-app",
+		"a__b":                    "a-b",
+		".leading.trailing.":      "leading-trailing",
+		"x":                       "my-app", // too short to be a valid suggestion.
+		"shop-1764700000-abc1234": "shop",   // release-id suffix dropped.
+		"":                        "my-app",
 	} {
 		if got := SlugifyAppName(input); got != want {
 			t.Errorf("SlugifyAppName(%q) = %q, want %q", input, got, want)

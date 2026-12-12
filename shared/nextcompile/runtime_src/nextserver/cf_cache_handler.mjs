@@ -921,14 +921,16 @@ function routePathOfKey(key) {
 }
 
 /**
- * Which build-time prerender, if any, answers a page lookup: an App Router
- * page (APP_PAGE) or a Pages Router getStaticProps page (PAGES). Route
- * handlers, fetches and images have none. The kind comes from Next's get()
- * context (`kind`; `kindHint` before Next 15) and, from Next 16.4, the key.
+ * Which build-time prerender, if any, answers a lookup: an App Router page
+ * (APP_PAGE), a Pages Router getStaticProps page (PAGES) or a prerendered
+ * route handler (APP_ROUTE: robots.txt, sitemap.xml, icons, any
+ * force-static or revalidating GET handler). Fetches and images have none.
+ * The kind comes from Next's get() context (`kind`; `kindHint` before Next
+ * 15) and, from Next 16.4, the key.
  *
  * @param {GetContext} ctx
  * @param {string | undefined} keyKind
- * @returns {"APP_PAGE" | "PAGES" | null}
+ * @returns {"APP_PAGE" | "PAGES" | "APP_ROUTE" | null}
  */
 function prerenderedKind(ctx, keyKind) {
   if (ctx.fetchCache) return null;
@@ -936,7 +938,7 @@ function prerenderedKind(ctx, keyKind) {
   const hinted = ctx.kindHint === "pages" ? "PAGES" : ctx.kindHint === "app" ? "APP_PAGE" : undefined;
   const kind = ctx.kind ?? hinted ?? keyKind ?? "APP_PAGE";
   if (keyKind !== undefined && kind !== keyKind) return null;
-  return kind === "APP_PAGE" || kind === "PAGES" ? kind : null;
+  return kind === "APP_PAGE" || kind === "PAGES" || kind === "APP_ROUTE" ? kind : null;
 }
 
 export class CloudflareCacheHandler {
@@ -1000,11 +1002,13 @@ export class CloudflareCacheHandler {
     // FileSystemCache serves them: the R2 HTML plus the build's
     // server/pages/<route>.json props (in the VFS). Without this, every such
     // page re-ran getStaticProps on the Worker, where its build-time inputs
-    // (files read from disk) do not exist.
+    // (files read from disk) do not exist. Prerendered route handlers are
+    // the build's <route>.body (R2) and <route>.meta (VFS).
     const route = routePathOfKey(key);
     const kind = route ? prerenderedKind(ctx, route.kind) : null;
     if (route && kind) {
       try {
+        if (kind === "APP_ROUTE") return await this.#getPrerenderedRoute(key, route.path, ctxTags, env, assets);
         return kind === "PAGES"
           ? await this.#getPrerenderedPages(key, route.path, ctxTags, env, assets, ctx.isFallback === true)
           : await this.#getPrerendered(key, route.path, ctxTags, env, assets);
@@ -1073,6 +1077,46 @@ export class CloudflareCacheHandler {
         status,
         segmentData,
       },
+      lastModified,
+      tags,
+    };
+    l1Set(key, entry);
+    return toResult(entry);
+  }
+
+  /**
+   * A prerendered route handler, as Next's FileSystemCache reads it: the
+   * response body from `<route>.body` (R2) with the status and headers of
+   * `<route>.meta` (VFS), which Next requires too. When the .meta names the
+   * route-cache key it was written for (Next 16.4+), only that key gets it,
+   * as Next only takes a build seed whose routeCache.key matches.
+   *
+   * @param {string} key
+   * @param {string} path
+   * @param {string[]} ctxTags
+   * @param {CacheEnv} env
+   * @param {R2Like} assets
+   * @returns {Promise<CacheResult | null>}
+   */
+  async #getPrerenderedRoute(key, path, ctxTags, env, assets) {
+    const clean = path === "/" ? "index" : path.replace(/^\/+/, "");
+    const meta = readRouteMetaFromVFS(clean);
+    if (!meta) return null;
+    const routeCache = meta["routeCache"];
+    const seedKey = isRecord(routeCache) ? routeCache["key"] : undefined;
+    if (typeof seedKey === "string" && key.startsWith("/route-cache/") && seedKey !== key) return null;
+    const bodyObj = await assets.get(releaseAssetKey(`${clean}.body`, this.assetVersion));
+    if (!bodyObj) return null;
+    const headers = isRecord(meta["headers"]) ? meta["headers"] : {};
+    const lastModified =
+      Number(bodyObj.customMetadata?.["revalidatedAt"]) ||
+      (bodyObj.uploaded instanceof Date ? bodyObj.uploaded.getTime() : Date.now());
+    const tags = headerTagsOf({ headers });
+    // A tag revalidated since the deploy outdates the snapshot.
+    if (await isEntryInvalidatedByTags(unionTags(tags, ctxTags), lastModified, env)) return null;
+    /** @type {CacheEntry} */
+    const entry = {
+      value: { kind: "APP_ROUTE", body: (await readR2Buffer(bodyObj)) ?? Buffer.alloc(0), headers, status: meta["status"] },
       lastModified,
       tags,
     };
