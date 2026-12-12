@@ -77,7 +77,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.cloudflare.bundle` | object | none | Bundler controls: `external`, `vfs_include`, `wasm_modules`, `max_gzip_mb` (default `10`). |
 | `serverless.cloudflare.placement` | object | none | Smart Placement (`mode: "smart" \| "off"`). |
 | `serverless.cloudflare.limits` | object | none | Worker CPU time limit (`cpu_ms`, `10..300000`). |
-| `serverless.cloudflare.workers_dev` / `preview_urls` | boolean | none | Toggle `*.workers.dev` and Cloudflare Preview URLs post-upload. |
+| `serverless.cloudflare.workers_dev` / `preview_urls` | boolean | `workers_dev: true`; `preview_urls`: Cloudflare's default | Toggle `*.workers.dev` and Cloudflare Preview URLs post-upload. `workers_dev` is switched on every deploy unless set to `false`. |
 | `serverless.cloudflare.tail_consumers` / `logpush` | list / bool | none | Attach Tail Workers or enable Workers Logpush. |
 | `serverless.cloudflare.static_assets` | object | `mode: "r2"` | `"r2"` or native `"workers_assets"` (`binding`, `run_worker_first`, `not_found_handling`). `workers_assets` only offloads `_next/static` and public files no guard or middleware rule could touch. `not_found_handling` accepts only `"none"`: `404-page` and `single-page-application` run before the Worker and would skip the guard. |
 | `serverless.cloudflare.cache_purge` | object | `strategy: "everything"` | Scoped cache purge (`everything`, `hosts`, `prefixes`, `tags`, `none`). |
