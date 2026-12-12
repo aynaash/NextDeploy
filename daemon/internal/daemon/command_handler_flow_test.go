@@ -379,18 +379,18 @@ func TestHandleRollbackActivatesPreviousRelease(t *testing.T) {
 
 	handler := newFlowSandbox(t)
 	systemd := useFlowSystemd(t, handler, nil)
-	ids := []string{"100-aaaaaaa", "200-bbbbbbb", "300-ccccccc", "400-ddddddd", "500-eeeeeee", "600-fffffff", "700-ggggggg"}
+	ids := []string{"1764700100-aaaaaaa", "1764700200-bbbbbbb", "1764700300-ccccccc", "1764700400-ddddddd", "1764700500-eeeeeee", "1764700600-fffffff", "1764700700-ggggggg"}
 	dirs := writeFlowReleases(t, handler, ids...)
 
 	// The live release's unit is stale once the rollback succeeds.
-	staleUnit := filepath.Join(handler.processManager.systemdDir, flowUnitName("700-ggggggg"))
+	staleUnit := filepath.Join(handler.processManager.systemdDir, flowUnitName("1764700700-ggggggg"))
 	writeCommandHandlerFile(t, staleUnit, "[Unit]\n")
 
 	tarball := filepath.Join(handler.paths.uploads, commandHandlerTestApp+".tar.gz")
 	writeCommandHandlerFile(t, tarball, "kept: rollback has no upload")
 
 	resp := handler.handleRollback(map[string]any{"appName": commandHandlerTestApp})
-	if !resp.Success || resp.Message != "Successfully activated release 600-fffffff for "+commandHandlerTestApp {
+	if !resp.Success || resp.Message != "Successfully activated release 1764700600-fffffff for "+commandHandlerTestApp {
 		t.Fatalf("handleRollback = %+v", resp)
 	}
 
@@ -414,7 +414,7 @@ func TestHandleRollbackActivatesPreviousRelease(t *testing.T) {
 		t.Errorf("Caddy fragment does not route %s to port %s:\n%s", flowDomain, port, fragment)
 	}
 
-	if got := readCommandHandlerFile(t, filepath.Join(appDir, "shared_static", "chunks", "600-fffffff.js")); got != "600-fffffff" {
+	if got := readCommandHandlerFile(t, filepath.Join(appDir, "shared_static", "chunks", "1764700600-fffffff.js")); got != "1764700600-fffffff" {
 		t.Errorf("shared static asset = %q", got)
 	}
 
@@ -422,7 +422,7 @@ func TestHandleRollbackActivatesPreviousRelease(t *testing.T) {
 		t.Error("the previous release's unit was not removed")
 	}
 
-	if !commandHandlerPathExists(filepath.Join(handler.processManager.systemdDir, flowUnitName("600-fffffff"))) {
+	if !commandHandlerPathExists(filepath.Join(handler.processManager.systemdDir, flowUnitName("1764700600-fffffff"))) {
 		t.Error("the activated release has no unit file")
 	}
 
@@ -442,7 +442,7 @@ func TestHandleRollbackActivatesPreviousRelease(t *testing.T) {
 		t.Error("rollback removed an upload it does not own")
 	}
 
-	if !slices.Contains(systemd.recorded(), "start "+flowUnitName("600-fffffff")) {
+	if !slices.Contains(systemd.recorded(), "start "+flowUnitName("1764700600-fffffff")) {
 		t.Errorf("systemctl calls = %v, want the candidate started", systemd.recorded())
 	}
 }
@@ -494,7 +494,7 @@ func TestHandleRollbackUndoesFailedActivation(t *testing.T) {
 			installFlowCaddyTools(t, failValidate, test.reloadExit)
 			useFlowSystemd(t, handler, test.failures)
 
-			dirs := writeFlowReleases(t, handler, "100-aaaaaaa", "200-bbbbbbb")
+			dirs := writeFlowReleases(t, handler, "1764700100-aaaaaaa", "1764700200-bbbbbbb")
 			appDir := filepath.Join(handler.paths.apps, commandHandlerTestApp)
 			writeCommandHandlerFile(t, filepath.Join(appDir, "port"), "4999\n")
 
@@ -509,7 +509,7 @@ func TestHandleRollbackUndoesFailedActivation(t *testing.T) {
 				t.Errorf("port file = %q after a failed rollback", got)
 			}
 
-			unit := filepath.Join(handler.processManager.systemdDir, flowUnitName("100-aaaaaaa"))
+			unit := filepath.Join(handler.processManager.systemdDir, flowUnitName("1764700100-aaaaaaa"))
 			if commandHandlerPathExists(unit) == test.wantUnitGone {
 				t.Errorf("candidate unit exists = %v, want %v", commandHandlerPathExists(unit), !test.wantUnitGone)
 			}
@@ -607,8 +607,8 @@ func TestHandleShipFailsWhenReleaseCannotBePlaced(t *testing.T) {
 
 func TestHandleRollbackReportsUnreadableTarget(t *testing.T) {
 	handler, _ := newCommandHandlerTestSandbox(t)
-	writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "{broken")
-	writeCommandHandlerRelease(t, handler, "200-bbbbbbb", flowMetadata())
+	writeCommandHandlerRelease(t, handler, "1764700100-aaaaaaa", "{broken")
+	writeCommandHandlerRelease(t, handler, "1764700200-bbbbbbb", flowMetadata())
 
 	requireFailureContaining(t, handler.handleRollback(map[string]any{"appName": commandHandlerTestApp}),
 		"failed to read metadata of previous release")
@@ -640,7 +640,7 @@ func TestHandleStopAppStopsEveryUnit(t *testing.T) {
 			handler, _ := newCommandHandlerTestSandbox(t)
 			systemd := useFlowSystemd(t, handler, test.failures)
 
-			for _, id := range []string{"100-aaaaaaa", "200-bbbbbbb"} {
+			for _, id := range []string{"1764700100-aaaaaaa", "1764700200-bbbbbbb"} {
 				writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, flowUnitName(id)), "")
 			}
 
@@ -649,7 +649,7 @@ func TestHandleStopAppStopsEveryUnit(t *testing.T) {
 				t.Fatalf("handleStopApp = %+v, want success=%v %q", resp, test.success, test.want)
 			}
 
-			for _, id := range []string{"100-aaaaaaa", "200-bbbbbbb"} {
+			for _, id := range []string{"1764700100-aaaaaaa", "1764700200-bbbbbbb"} {
 				if !slices.Contains(systemd.recorded(), "stop "+flowUnitName(id)) {
 					t.Errorf("systemctl calls = %v, want %s stopped", systemd.recorded(), id)
 				}
@@ -672,9 +672,9 @@ func TestHandleDestroyRemovesUnitsAndReloadsCaddy(t *testing.T) {
 
 	handler := newFlowSandbox(t)
 	systemd := useFlowSystemd(t, handler, nil)
-	writeFlowReleases(t, handler, "100-aaaaaaa")
+	writeFlowReleases(t, handler, "1764700100-aaaaaaa")
 
-	unit := filepath.Join(handler.processManager.systemdDir, flowUnitName("100-aaaaaaa"))
+	unit := filepath.Join(handler.processManager.systemdDir, flowUnitName("1764700100-aaaaaaa"))
 	writeCommandHandlerFile(t, unit, "")
 
 	fragment := filepath.Join(handler.caddyManager.configDir, commandHandlerTestApp+".caddy")
@@ -691,7 +691,7 @@ func TestHandleDestroyRemovesUnitsAndReloadsCaddy(t *testing.T) {
 		}
 	}
 
-	if !slices.Contains(systemd.recorded(), "stop "+flowUnitName("100-aaaaaaa")) {
+	if !slices.Contains(systemd.recorded(), "stop "+flowUnitName("1764700100-aaaaaaa")) {
 		t.Errorf("systemctl calls = %v, want the unit stopped", systemd.recorded())
 	}
 }
@@ -701,7 +701,7 @@ func TestHandleDestroyReportsEveryFailedStep(t *testing.T) {
 	useFlowSystemd(t, handler, nil)
 
 	// A unit "file" that is a non-empty directory cannot be removed.
-	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, flowUnitName("100-aaaaaaa"), "x"), "")
+	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, flowUnitName("1764700100-aaaaaaa"), "x"), "")
 	// Nor can a fragment that is a non-empty directory.
 	writeCommandHandlerFile(t, filepath.Join(handler.caddyManager.configDir, commandHandlerTestApp+".caddy", "x"), "")
 	// State cannot be saved below a regular file.
@@ -715,7 +715,7 @@ func TestHandleDestroyReportsEveryFailedStep(t *testing.T) {
 
 	for _, want := range []string{
 		"destruction completed with warnings",
-		"failed to remove service " + flowUnitName("100-aaaaaaa"),
+		"failed to remove service " + flowUnitName("1764700100-aaaaaaa"),
 		"failed to remove Caddy config",
 		"failed to reload Caddy",
 		"failed to save state",
@@ -745,21 +745,21 @@ func TestRemoveStaleServices(t *testing.T) {
 		useFlowSystemd(t, handler, nil)
 
 		units := handler.processManager.systemdDir
-		writeCommandHandlerFile(t, filepath.Join(units, flowUnitName("100-aaaaaaa"), "x"), "")
-		writeCommandHandlerFile(t, filepath.Join(units, flowUnitName("200-bbbbbbb")), "")
-		writeCommandHandlerFile(t, filepath.Join(units, flowUnitName("300-ccccccc")), "")
+		writeCommandHandlerFile(t, filepath.Join(units, flowUnitName("1764700100-aaaaaaa"), "x"), "")
+		writeCommandHandlerFile(t, filepath.Join(units, flowUnitName("1764700200-bbbbbbb")), "")
+		writeCommandHandlerFile(t, filepath.Join(units, flowUnitName("1764700300-ccccccc")), "")
 
-		handler.removeStaleServices(commandHandlerTestApp, flowUnitName("300-ccccccc"))
+		handler.removeStaleServices(commandHandlerTestApp, flowUnitName("1764700300-ccccccc"))
 
-		if !strings.Contains(captured.String(), "failed to remove old service "+flowUnitName("100-aaaaaaa")) {
+		if !strings.Contains(captured.String(), "failed to remove old service "+flowUnitName("1764700100-aaaaaaa")) {
 			t.Errorf("log = %q, want the failed removal reported", captured.String())
 		}
 
-		if commandHandlerPathExists(filepath.Join(units, flowUnitName("200-bbbbbbb"))) {
+		if commandHandlerPathExists(filepath.Join(units, flowUnitName("1764700200-bbbbbbb"))) {
 			t.Error("a stale unit after the failing one was not removed")
 		}
 
-		if !commandHandlerPathExists(filepath.Join(units, flowUnitName("300-ccccccc"))) {
+		if !commandHandlerPathExists(filepath.Join(units, flowUnitName("1764700300-ccccccc"))) {
 			t.Error("the live unit was removed")
 		}
 	})
