@@ -571,6 +571,17 @@ func TestSecretsParseEnvLines(t *testing.T) {
 	}
 }
 
+// A quoted value spanning lines (a PEM key) arrives whole, not cut at its
+// first line as a line-by-line read would.
+func TestSecretsParseEnvLinesKeepsMultiLineValue(t *testing.T) {
+	t.Parallel()
+
+	got := secretsParseEnvLines("KEY=\"-----BEGIN-----\nabc\n-----END-----\"\nNEXT=2\n")
+	if !slices.Equal(got, []string{"KEY=-----BEGIN-----\nabc\n-----END-----", "NEXT=2"}) {
+		t.Errorf("secretsParseEnvLines() = %q", got)
+	}
+}
+
 func TestSecretsProviderAndStoreNames(t *testing.T) {
 	cfgNoServerless, cfgCF := statusTestConfig("", "", "", "a"), statusTestConfig("", "", "Cloudflare", "a")
 

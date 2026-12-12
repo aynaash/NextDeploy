@@ -103,7 +103,7 @@ func shipExplainSetupPhases() []phase {
 			Title: shipExplainLoadConfigTitle,
 			Narrative: "Reads nextdeploy.yml from the project root — app metadata, serverless provider, " +
 				"secrets policy, custom domain, bindings.",
-			Ref:      "shared/config/load.go:123",
+			Ref:      "shared/config/load.go:120",
 			Function: shipExplainConfigLoadFn,
 			Input:    "nextdeploy.yml on disk",
 			Output:   shipExplainConfigType,
@@ -126,7 +126,7 @@ func shipExplainSetupPhases() []phase {
 			Narrative: "Runs the build (or reuses it when its inputs are unchanged) and takes the " +
 				"NextCorePayload it wrote to .nextdeploy/metadata.json — route classification, middleware, " +
 				"ISR tags, detected features.",
-			Ref:      "cli/cmd/ship.go:187",
+			Ref:      "cli/cmd/ship.go:171",
 			Function: "shipRun.build",
 			Input:    shipMetadataPath,
 			Output:   "nextcore.NextCorePayload",
@@ -143,7 +143,7 @@ func shipExplainResolveTargetPhase() phase {
 		Title: "Resolve effective target",
 		Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
 			"Routing is driven by cfg + metadata's detected target type.",
-		Ref:      "cli/cmd/ship.go:276",
+		Ref:      "cli/cmd/ship.go:292",
 		Function: "cfg.ResolveTargetType",
 		Input:    "",
 		Output:   `"serverless" | "vps"`,

@@ -183,7 +183,16 @@ func readFixture(t *testing.T, path string) (raw []byte, value any) {
 		t.Fatal(err)
 	}
 
-	raw = bytes.ReplaceAll(raw, []byte("__APP_NAME__"), []byte("probe-app"))
+	// Fill the placeholders the scaffolder fills (scaffold.go), as a new app
+	// gets them.
+	for placeholder, value := range map[string]string{
+		"__APP_NAME__":       "probe-app",
+		"__PLATFORM_NAME__":  "Probe",
+		"__PLATFORM_SLUG__":  "probe",
+		"__CF_COMPAT_DATE__": config.LatestCFCompatDate,
+	} {
+		raw = bytes.ReplaceAll(raw, []byte(placeholder), []byte(value))
+	}
 
 	var root yaml.Node
 

@@ -43,7 +43,7 @@ func buildExplainBuildPhases() []phase {
 				"of the build-affecting config (app.name, domain, environment, port, target, cdn). " +
 				"If all match, `next build` is skipped — but metadata and the VPS tarball are still " +
 				"regenerated so what ships matches the current config. --force bypasses this gate.",
-			Ref:      "shared/nextcore/nextcore.go:666",
+			Ref:      "shared/nextcore/nextcore.go:667",
 			Function: "nextcore.ValidateBuildState",
 			Input:    "",
 			Output:   "skip (exit 0) or proceed",

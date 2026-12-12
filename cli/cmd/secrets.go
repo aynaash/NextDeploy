@@ -873,20 +873,20 @@ func secretsWriteVPS(
 	return secretsSyncVPS(cfg.App.Name, values, opts, log, deps)
 }
 
-// secretsParseEnvLines returns the KEY=VALUE pairs of a .env file, skipping
-// blanks, comments and DOPPLER_* keys. Values are read as dotenv reads them
-// (quotes stripped, `export` and inline comments dropped), so the app gets
-// the same value `next dev` or Doppler would give it.
+// secretsParseEnvLines returns the KEY=VALUE pairs of a .env file in file
+// order, skipping DOPPLER_* keys. The file is read whole, as dotenv reads it
+// (quotes stripped, `export` and inline comments dropped, a quoted value may
+// span lines), so the app gets the same value `next dev` or Doppler would
+// give it and a multi-line key is not cut at its first line.
 func secretsParseEnvLines(data string) []string {
 	var secrets []string
 
-	for line := range strings.SplitSeq(data, "\n") {
-		key, value, ok := envstore.ParseLine(line)
-		if !ok || key == "" || strings.HasPrefix(key, "DOPPLER_") {
+	for _, pair := range envstore.Pairs(data) {
+		if strings.HasPrefix(pair[0], "DOPPLER_") {
 			continue
 		}
 
-		secrets = append(secrets, key+"="+value)
+		secrets = append(secrets, pair[0]+"="+pair[1])
 	}
 
 	return secrets

@@ -797,18 +797,17 @@ func TestPreparePlaybookVerifiesTheDaemonDownload(t *testing.T) {
 		shells[task.Name] = task.Shell
 	}
 
-	download := shells["Phase 3 | Daemon | Download pre-built binary"]
-	for _, want := range []string{"checksums.txt", "sha256sum --check", `ARCHIVE="nextdeployd_${TAG#v}_linux_${ARCH}.tar.gz"`} {
-		if !strings.Contains(download, want) {
-			t.Errorf("download task missing %q:\n%s", want, download)
-		}
+	// No unsigned download: the daemon is built with go install, which the Go
+	// checksum database verifies.
+	if _, ok := shells["Phase 3 | Daemon | Download pre-built binary"]; ok {
+		t.Error("the playbook still downloads a release asset it cannot verify")
 	}
 
 	if !strings.Contains(shells["Phase 3 | Daemon | Resolve the release tag"], "nextdeploy_daemon_tag") {
 		t.Error("the tag task ignores the CLI's nextdeploy_daemon_tag")
 	}
 
-	if strings.Contains(shells["Phase 3 | Daemon | Fallback: build from source via go install"], "nextdeployd@latest\n") {
+	if strings.Contains(shells["Phase 3 | Daemon | Build from source via go install"], "nextdeployd@latest\n") {
 		t.Error("the go install fallback must use the resolved tag")
 	}
 }
