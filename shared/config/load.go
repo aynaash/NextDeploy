@@ -159,6 +159,11 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 		return nil, err
 	}
 
+	err = ValidateServerlessConfig(cfg.Serverless)
+	if err != nil {
+		return nil, err
+	}
+
 	err = ValidateDeployment(cfg.Deployment)
 	if err != nil {
 		return nil, err

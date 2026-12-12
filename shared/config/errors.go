@@ -14,6 +14,9 @@ var (
 	// ErrInvalidCloudflareConfig marks a serverless.cloudflare block that
 	// fails ValidateCloudflareConfig.
 	ErrInvalidCloudflareConfig = errors.New("invalid serverless.cloudflare config")
+	// ErrInvalidAlarmTopicARN marks a serverless.alarm_sns_topic_arn that is
+	// not an SNS topic ARN.
+	ErrInvalidAlarmTopicARN = errors.New("invalid serverless.alarm_sns_topic_arn")
 	// ErrInvalidServerConfig marks a servers[] entry that fails
 	// ValidateServerConfig.
 	ErrInvalidServerConfig = errors.New("invalid server config")

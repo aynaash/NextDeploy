@@ -98,6 +98,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.isr_revalidation` | boolean | `false` | Enable ISR revalidation SQS and worker Lambda. |
 | `serverless.image_optimization` | boolean | `false` | Enable image optimization Lambda. |
 | `serverless.warmer` | boolean | `false` | Deploy EventBridge warmer cron. |
+| `serverless.alarm_sns_topic_arn` | string | none | SNS topic ARN (`arn:aws:sns:<region>:<account>:<topic>`) the Lambda error-rate alarm (errors above 1% of invocations over 5 minutes) notifies when it fires and when it clears. Unset: the alarm still fires in CloudWatch but notifies no one, and `ship` says so. Removing the key clears the alarm's actions on the next `ship`. |
 
 ## Secrets (`secrets.*`)
 

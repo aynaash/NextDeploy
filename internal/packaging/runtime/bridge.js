@@ -31,7 +31,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
  * @property {string} [path] 1.0 only.
  * @property {Record<string, string | undefined> | null} [queryStringParameters] 1.0 (decoded values).
  * @property {Record<string, string[] | undefined> | null} [multiValueQueryStringParameters] 1.0 (decoded values).
- * @property {{ http?: { method?: string } }} [requestContext]
+ * @property {{ http?: { method?: string }, authorizer?: { iam?: object | null } | null }} [requestContext]
  * @property {string | null} [body]
  * @property {boolean} [isBase64Encoded]
  */
@@ -780,9 +780,10 @@ let warnedNoOriginSecret = false;
 
 /**
  * Constant-time check of the CloudFront origin header against ND_ORIGIN_SECRET.
- * With no secret configured (a function deployed before NextDeploy added it)
- * every request passes, as it did then, and the first one logs a warning:
- * the Function URL is then open to anyone who finds it.
+ * With no secret configured (a deploy migrating from an AWS_IAM Function URL,
+ * before the secret is set) only a request Lambda already authenticated with
+ * IAM passes. Once the URL is public (auth type NONE) a missing secret must
+ * not open it to everyone. The first such request logs a warning.
  * @param {LambdaHttpEvent} event
  * @param {NodeJS.ProcessEnv} env
  * @returns {boolean}
@@ -792,15 +793,23 @@ const fromCloudFront = (event, env) => {
     if (secret === undefined) {
         if (!warnedNoOriginSecret) {
             warnedNoOriginSecret = true;
-            console.error(`[bridge] WARNING: ${ORIGIN_SECRET_ENV} is not set, so requests that bypass CloudFront are served: the Function URL (auth NONE) is open. Redeploy with nextdeploy to set it.`);
+            console.error(`[bridge] WARNING: ${ORIGIN_SECRET_ENV} is not set, so only IAM-authenticated requests are served and the rest get 403. Redeploy with nextdeploy to set it.`);
         }
-        return true;
+        return iamAuthorized(event);
     }
     const given = requestHeaders(event)[ORIGIN_SECRET_HEADER] ?? '';
     const a = nodeCrypto.createHash('sha256').update(given).digest();
     const b = nodeCrypto.createHash('sha256').update(secret).digest();
     return nodeCrypto.timingSafeEqual(a, b);
 };
+
+/**
+ * Whether the Function URL authenticated the caller with IAM: auth type
+ * AWS_IAM fills requestContext.authorizer.iam.
+ * @param {LambdaHttpEvent} event
+ * @returns {boolean}
+ */
+const iamAuthorized = (event) => event.requestContext?.authorizer?.iam != null;
 
 /**
  * The size of the JSON Lambda sends for result, in bytes.

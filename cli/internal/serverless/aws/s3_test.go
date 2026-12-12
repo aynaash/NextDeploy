@@ -848,8 +848,19 @@ func TestDeploymentManifestNormalizeAndAppend(t *testing.T) {
 		t.Fatalf("normalized manifest = %+v", manifest)
 	}
 
+	dropped := make([]DeploymentEntry, 0, manifestMaxHistory)
+
 	for i := range manifestMaxHistory + 2 {
-		manifest.appendEntry(DeploymentEntry{S3Bucket: "", S3Key: fmt.Sprintf("n%d", i), GitCommit: "", GitDirty: false, GeneratedAt: ""})
+		dropped = append(dropped, manifest.appendEntry(
+			DeploymentEntry{S3Bucket: "", S3Key: fmt.Sprintf("n%d", i), GitCommit: "", GitDirty: false, GeneratedAt: ""})...)
+	}
+
+	if manifest.Active != "n6" {
+		t.Fatalf("active = %q, want the newest entry n6", manifest.Active)
+	}
+
+	if len(dropped) != 4 || dropped[0].S3Key != "k1" || dropped[3].S3Key != "n1" {
+		t.Fatalf("dropped = %+v, want k1, k2, n0, n1", dropped)
 	}
 
 	if len(manifest.Entries) != manifestMaxHistory {
@@ -884,6 +895,7 @@ func TestSelectRollbackTarget(t *testing.T) {
 	tests := []struct {
 		name    string
 		history []DeploymentEntry
+		active  string
 		opts    core.RollbackOptions
 		wantKey string
 		wantErr error
@@ -892,6 +904,7 @@ func TestSelectRollbackTarget(t *testing.T) {
 		{
 			name:    "empty history",
 			history: nil,
+			active:  "",
 			opts:    core.RollbackOptions{Steps: 0, ToCommit: ""},
 			wantKey: "",
 			wantErr: errNoLambdaDeploymentHistory,
@@ -900,6 +913,7 @@ func TestSelectRollbackTarget(t *testing.T) {
 		{
 			name:    "default one step",
 			history: history,
+			active:  "",
 			opts:    core.RollbackOptions{Steps: 0, ToCommit: ""},
 			wantKey: "k2",
 			wantErr: nil,
@@ -908,6 +922,7 @@ func TestSelectRollbackTarget(t *testing.T) {
 		{
 			name:    "two steps",
 			history: history,
+			active:  "",
 			opts:    core.RollbackOptions{Steps: 2, ToCommit: ""},
 			wantKey: "k1",
 			wantErr: nil,
@@ -916,15 +931,17 @@ func TestSelectRollbackTarget(t *testing.T) {
 		{
 			name:    "too many steps",
 			history: history,
+			active:  "",
 			opts:    core.RollbackOptions{Steps: 4, ToCommit: ""},
 			wantKey: "",
 			wantErr: errRollbackHistoryTooShort,
-			wantMsg: "not enough deployment history to rollback 4 step(s) (found 4, need at least 5). " +
+			wantMsg: "not enough deployment history to rollback 4 step(s) (found 4 at or before the active one, need at least 5). " +
 				"Ship your app more times or use a smaller --steps",
 		},
 		{
 			name:    "commit prefix picks newest match, case-insensitive",
 			history: history,
+			active:  "",
 			opts:    core.RollbackOptions{Steps: 0, ToCommit: " aaa "},
 			wantKey: "k2",
 			wantErr: nil,
@@ -933,10 +950,57 @@ func TestSelectRollbackTarget(t *testing.T) {
 		{
 			name:    "active commit is never returned",
 			history: history,
+			active:  "",
 			opts:    core.RollbackOptions{Steps: 0, ToCommit: "ccc"},
 			wantKey: "",
 			wantErr: errRollbackCommitNotInHistory,
 			wantMsg: `commit "ccc" not found in deployment history (retention=5). Older deployments may have been pruned`,
+		},
+		{
+			name:    "after a rollback, one step walks back from the active entry",
+			history: history,
+			active:  "k2",
+			opts:    core.RollbackOptions{Steps: 1, ToCommit: ""},
+			wantKey: "k1",
+			wantErr: nil,
+			wantMsg: "",
+		},
+		{
+			name:    "after a rollback, steps count from the active entry",
+			history: history,
+			active:  "k1",
+			opts:    core.RollbackOptions{Steps: 2, ToCommit: ""},
+			wantKey: "",
+			wantErr: errRollbackHistoryTooShort,
+			wantMsg: "not enough deployment history to rollback 2 step(s) (found 2 at or before the active one, " +
+				"need at least 3). Ship your app more times or use a smaller --steps",
+		},
+		{
+			name:    "after a rollback, a newer commit can be rolled forward to",
+			history: history,
+			active:  "k1",
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: "ccc"},
+			wantKey: "k3",
+			wantErr: nil,
+			wantMsg: "",
+		},
+		{
+			name:    "the active commit is skipped after a rollback",
+			history: history,
+			active:  "k1",
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: "bbb"},
+			wantKey: "",
+			wantErr: errRollbackCommitNotInHistory,
+			wantMsg: `commit "bbb" not found in deployment history (retention=5). Older deployments may have been pruned`,
+		},
+		{
+			name:    "an active key no longer in history means the newest",
+			history: history,
+			active:  "gone",
+			opts:    core.RollbackOptions{Steps: 0, ToCommit: ""},
+			wantKey: "k2",
+			wantErr: nil,
+			wantMsg: "",
 		},
 	}
 
@@ -944,7 +1008,7 @@ func TestSelectRollbackTarget(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := selectRollbackTarget(testCase.history, testCase.opts)
+			got, err := selectRollbackTarget(testCase.history, testCase.active, testCase.opts)
 			if !errors.Is(err, testCase.wantErr) {
 				t.Fatalf("err = %v, want %v", err, testCase.wantErr)
 			}
@@ -1008,6 +1072,7 @@ type fakeS3DeploymentStore struct {
 	getErr      error
 	putErrByKey map[string]error
 	bodyCloses  int
+	deleted     []string
 }
 
 func newFakeS3DeploymentStore() *fakeS3DeploymentStore {
@@ -1017,6 +1082,7 @@ func newFakeS3DeploymentStore() *fakeS3DeploymentStore {
 		getErr:      nil,
 		putErrByKey: map[string]error{},
 		bodyCloses:  0,
+		deleted:     nil,
 	}
 }
 
@@ -1038,6 +1104,15 @@ func (f *fakeS3DeploymentStore) PutObject(
 	f.objects[key] = body
 
 	return &s3.PutObjectOutput{}, nil
+}
+
+func (f *fakeS3DeploymentStore) DeleteObject(
+	_ context.Context, params *s3.DeleteObjectInput, _ ...func(*s3.Options),
+) (*s3.DeleteObjectOutput, error) {
+	f.deleted = append(f.deleted, aws.ToString(params.Bucket)+"/"+aws.ToString(params.Key))
+	delete(f.objects, aws.ToString(params.Key))
+
+	return &s3.DeleteObjectOutput{}, nil
 }
 
 func (f *fakeS3DeploymentStore) GetObject(
@@ -1085,12 +1160,38 @@ func readStoredManifest(t *testing.T, store *fakeS3DeploymentStore) deploymentMa
 	return manifest
 }
 
-func TestSaveLambdaZipWith(t *testing.T) {
+func TestStageLambdaZipWith(t *testing.T) {
 	t.Parallel()
 
 	deployedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	meta := newS3TestGitMeta("deadbeef99", true, "gen")
 	wantKey := "deployments/fn/20260102T030405Z-deadbee.zip"
+
+	store := newFakeS3DeploymentStore()
+
+	entry, err := NewAWSProvider(false).stageLambdaZipWith(
+		context.Background(), store, "bucket", "fn", writeTestAsset(t, "fn.zip", "zip-bytes"), meta, deployedAt)
+	if err != nil {
+		t.Fatalf("stageLambdaZipWith: %v", err)
+	}
+
+	if entry.S3Key != wantKey || entry.S3Bucket != "bucket" || entry.GitCommit != "deadbeef99" || !entry.GitDirty ||
+		entry.GeneratedAt != "gen" || string(store.objects[wantKey]) != "zip-bytes" {
+		t.Fatalf("entry = %+v, stored = %q", entry, store.objects[wantKey])
+	}
+
+	// Staging must not touch the history: the code is not live yet.
+	if _, ok := store.objects["deployments/fn/history.json"]; ok {
+		t.Fatal("staging wrote the history manifest before the code went live")
+	}
+}
+
+func TestRecordLiveDeploymentWith(t *testing.T) {
+	t.Parallel()
+
+	entry := DeploymentEntry{
+		S3Bucket: "bucket", S3Key: "deployments/fn/new.zip", GitCommit: "deadbeef99", GitDirty: true, GeneratedAt: "gen",
+	}
 
 	tests := []struct {
 		name        string
@@ -1111,25 +1212,19 @@ func TestSaveLambdaZipWith(t *testing.T) {
 				store.objects["deployments/fn/history.json"] = []byte(testCase.existing)
 			}
 
-			zipPath := writeTestAsset(t, "fn.zip", "zip-bytes")
-
-			key, err := NewAWSProvider(false).saveLambdaZipWith(
-				context.Background(), store, deployBuckets{current: "bucket", legacy: ""}, "fn", zipPath, meta, deployedAt)
+			err := NewAWSProvider(false).recordLiveDeploymentWith(
+				context.Background(), store, deployBuckets{current: "bucket", legacy: ""}, "fn", entry)
 			if err != nil {
-				t.Fatalf("saveLambdaZipWith: %v", err)
-			}
-
-			if key != wantKey || string(store.objects[wantKey]) != "zip-bytes" {
-				t.Fatalf("key = %q, stored = %q", key, store.objects[wantKey])
+				t.Fatalf("recordLiveDeploymentWith: %v", err)
 			}
 
 			manifest := readStoredManifest(t, store)
-			if manifest.SchemaVersion != 2 || len(manifest.Entries) != testCase.wantEntries {
+			if manifest.SchemaVersion != 2 || len(manifest.Entries) != testCase.wantEntries ||
+				manifest.Active != entry.S3Key {
 				t.Fatalf("manifest = %+v", manifest)
 			}
 
-			last := manifest.Entries[len(manifest.Entries)-1]
-			if last.S3Key != wantKey || last.S3Bucket != "bucket" || last.GitCommit != "deadbeef99" || !last.GitDirty || last.GeneratedAt != "gen" {
+			if last := manifest.Entries[len(manifest.Entries)-1]; last != entry {
 				t.Fatalf("last entry = %+v", last)
 			}
 
@@ -1143,7 +1238,7 @@ func TestSaveLambdaZipWith(t *testing.T) {
 // Item 7: deploy zips moved from the assets bucket (which CloudFront reads)
 // to a private deploys bucket. The first deploy after the move carries the
 // old history over, so rollback still reaches zips in the assets bucket.
-func TestSaveLambdaZipWithCarriesLegacyHistory(t *testing.T) {
+func TestRecordLiveDeploymentCarriesLegacyHistory(t *testing.T) {
 	t.Parallel()
 
 	store := newFakeS3DeploymentStore()
@@ -1151,9 +1246,9 @@ func TestSaveLambdaZipWithCarriesLegacyHistory(t *testing.T) {
 		"deployments/fn/history.json": []byte(`{"schema_version":2,"entries":[{"s3_key":"deployments/fn/old.zip"}]}`),
 	}
 
-	_, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), store,
-		deployBuckets{current: "deploys", legacy: "assets"}, "fn", writeTestAsset(t, "fn.zip", "z"), nil,
-		time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC))
+	err := NewAWSProvider(false).recordLiveDeploymentWith(context.Background(), store,
+		deployBuckets{current: "deploys", legacy: "assets"}, "fn",
+		DeploymentEntry{S3Bucket: "deploys", S3Key: "deployments/fn/new.zip", GitCommit: "", GitDirty: false, GeneratedAt: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1165,7 +1260,54 @@ func TestSaveLambdaZipWithCarriesLegacyHistory(t *testing.T) {
 	}
 }
 
-func TestSaveLambdaZipWithErrors(t *testing.T) {
+// A history that cannot be read (throttled, denied, a network error) must
+// not be treated as empty: the write would replace five entries with one.
+func TestRecordLiveDeploymentKeepsHistoryOnReadError(t *testing.T) {
+	t.Parallel()
+
+	stored := `{"schema_version":2,"entries":[{"s3_key":"a"},{"s3_key":"b"},{"s3_key":"c"}]}`
+	store := newFakeS3DeploymentStore()
+	store.objects["deployments/fn/history.json"] = []byte(stored)
+	store.getErr = errStubS3Failure
+
+	err := NewAWSProvider(false).recordLiveDeploymentWith(context.Background(), store,
+		deployBuckets{current: "bucket", legacy: "assets"}, "fn",
+		DeploymentEntry{S3Bucket: "bucket", S3Key: "new", GitCommit: "", GitDirty: false, GeneratedAt: ""})
+	if !errors.Is(err, errStubS3Failure) {
+		t.Fatalf("err = %v, want the read error", err)
+	}
+
+	if got := string(store.objects["deployments/fn/history.json"]); got != stored {
+		t.Fatalf("history was overwritten after a failed read: %s", got)
+	}
+}
+
+func TestRecordLiveDeploymentDeletesPrunedZips(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeS3DeploymentStore()
+	store.objects["deployments/fn/history.json"] = []byte(`{"schema_version":2,"entries":[` +
+		`{"s3_bucket":"assets","s3_key":"k0"},{"s3_bucket":"bucket","s3_key":"k1"},{"s3_bucket":"bucket","s3_key":"k2"},` +
+		`{"s3_bucket":"bucket","s3_key":"k3"},{"s3_bucket":"bucket","s3_key":"k4"}]}`)
+
+	err := NewAWSProvider(false).recordLiveDeploymentWith(context.Background(), store,
+		deployBuckets{current: "bucket", legacy: ""}, "fn",
+		DeploymentEntry{S3Bucket: "bucket", S3Key: "k5", GitCommit: "", GitDirty: false, GeneratedAt: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(store.deleted, []string{"assets/k0"}) {
+		t.Fatalf("deleted = %v, want only the pruned zip assets/k0", store.deleted)
+	}
+
+	if manifest := readStoredManifest(t, store); len(manifest.Entries) != manifestMaxHistory ||
+		manifest.Entries[0].S3Key != "k1" {
+		t.Fatalf("manifest = %+v", manifest.Entries)
+	}
+}
+
+func TestStageAndRecordErrors(t *testing.T) {
 	t.Parallel()
 
 	deployedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
@@ -1174,8 +1316,8 @@ func TestSaveLambdaZipWithErrors(t *testing.T) {
 	t.Run("zip missing", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), newFakeS3DeploymentStore(),
-			deployBuckets{current: "bucket", legacy: ""}, "fn", filepath.Join(t.TempDir(), "missing.zip"), nil, deployedAt)
+		_, err := NewAWSProvider(false).stageLambdaZipWith(context.Background(), newFakeS3DeploymentStore(),
+			"bucket", "fn", filepath.Join(t.TempDir(), "missing.zip"), nil, deployedAt)
 		if err == nil || !strings.Contains(err.Error(), "failed to open lambda zip") {
 			t.Fatalf("err = %v", err)
 		}
@@ -1187,26 +1329,23 @@ func TestSaveLambdaZipWithErrors(t *testing.T) {
 		store := newFakeS3DeploymentStore()
 		store.putErrByKey[zipKey] = errStubS3Failure
 
-		key, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), store,
-			deployBuckets{current: "bucket", legacy: ""}, "fn", writeTestAsset(t, "fn.zip", "z"), nil, deployedAt)
-		if !errors.Is(err, errStubS3Failure) || key != "" {
-			t.Fatalf("key = %q, err = %v", key, err)
+		entry, err := NewAWSProvider(false).stageLambdaZipWith(context.Background(), store,
+			"bucket", "fn", writeTestAsset(t, "fn.zip", "z"), nil, deployedAt)
+		if !errors.Is(err, errStubS3Failure) || entry.S3Key != "" {
+			t.Fatalf("entry = %+v, err = %v", entry, err)
 		}
 	})
 
-	t.Run("manifest upload fails but key is returned", func(t *testing.T) {
+	t.Run("manifest upload fails", func(t *testing.T) {
 		t.Parallel()
 
 		store := newFakeS3DeploymentStore()
 		store.putErrByKey["deployments/fn/history.json"] = errStubS3Failure
 
-		key, err := NewAWSProvider(false).saveLambdaZipWith(context.Background(), store,
-			deployBuckets{current: "bucket", legacy: ""}, "fn", writeTestAsset(t, "fn.zip", "z"), nil, deployedAt)
-		if !errors.Is(err, errStubS3Failure) || key != zipKey {
-			t.Fatalf("key = %q, err = %v", key, err)
-		}
-
-		if !strings.Contains(err.Error(), "failed to update deployment manifest") {
+		err := NewAWSProvider(false).recordLiveDeploymentWith(context.Background(), store,
+			deployBuckets{current: "bucket", legacy: ""}, "fn",
+			DeploymentEntry{S3Bucket: "bucket", S3Key: zipKey, GitCommit: "", GitDirty: false, GeneratedAt: ""})
+		if !errors.Is(err, errStubS3Failure) || !strings.Contains(err.Error(), "failed to update deployment manifest") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -1285,7 +1424,7 @@ func TestReadDeploymentHistory(t *testing.T) {
 			store.getErr = testCase.getErr
 			store.objects["deployments/fn/history.json"] = []byte(testCase.stored)
 
-			entries, err := NewAWSProvider(false).readDeploymentHistory(context.Background(), store, "bucket", "fn")
+			manifest, err := NewAWSProvider(false).readDeploymentHistory(context.Background(), store, "bucket", "fn")
 			if testCase.wantMsg != "" {
 				if err == nil || !strings.Contains(err.Error(), testCase.wantMsg) {
 					t.Fatalf("err = %v, want %q", err, testCase.wantMsg)
@@ -1298,8 +1437,8 @@ func TestReadDeploymentHistory(t *testing.T) {
 				t.Fatalf("readDeploymentHistory: %v", err)
 			}
 
-			keys := make([]string, 0, len(entries))
-			for _, entry := range entries {
+			keys := make([]string, 0, len(manifest.Entries))
+			for _, entry := range manifest.Entries {
 				keys = append(keys, entry.S3Key)
 			}
 
@@ -1347,13 +1486,19 @@ func TestDeploymentHistoryWrappersViaStubbedS3(t *testing.T) {
 	zipPath := writeTestAsset(t, "fn.zip", "zip")
 	meta := newS3TestGitMeta("abcdef123", false, "")
 
-	key, err := provider.saveLambdaZipToS3(context.Background(), "bucket", "legacy", "fn", zipPath, meta)
+	entry, err := provider.stageLambdaZipToS3(context.Background(), "bucket", "fn", zipPath, meta)
 	if err != nil {
-		t.Fatalf("saveLambdaZipToS3: %v", err)
+		t.Fatalf("stageLambdaZipToS3: %v", err)
 	}
 
+	key := entry.S3Key
 	if !strings.HasSuffix(key, "-abcdef1.zip") { // gitleaks:allow (an S3 object key ending in a short git SHA, not a credential)
 		t.Fatalf("key = %q", key)
+	}
+
+	err = provider.recordLiveDeployment(context.Background(), deployBuckets{current: "bucket", legacy: "legacy"}, "fn", entry)
+	if err != nil {
+		t.Fatalf("recordLiveDeployment: %v", err)
 	}
 
 	history, err := provider.getLambdaDeploymentHistory(context.Background(), "bucket", "legacy", "fn")
@@ -1361,7 +1506,8 @@ func TestDeploymentHistoryWrappersViaStubbedS3(t *testing.T) {
 		t.Fatalf("getLambdaDeploymentHistory: %v", err)
 	}
 
-	if len(history) != 1 || history[0].S3Key != key || history[0].S3Bucket != "bucket" {
+	if len(history.Entries) != 1 || history.Entries[0].S3Key != key || history.Entries[0].S3Bucket != "bucket" ||
+		history.Active != key {
 		t.Fatalf("history = %+v", history)
 	}
 }

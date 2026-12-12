@@ -942,6 +942,12 @@ func TestDestroy(t *testing.T) {
 
 			want := append(append([]string{}, testCase.wantCalls...),
 				"DELETE "+lambdaFunctionsPrefix+testProviderFunction,
+				// The auxiliary resources: reval trigger, imgopt and reval
+				// functions, both queues, three log groups, the alarm.
+				"GET /2015-03-31/event-source-mappings",
+				"DELETE "+lambdaFunctionsPrefix+testProviderFunction+"-imgopt",
+				"DELETE "+lambdaFunctionsPrefix+testProviderFunction+"-reval",
+				"GetQueueUrl", "GetQueueUrl", "DeleteLogGroup", "DeleteLogGroup", "DeleteLogGroup", "DeleteAlarms",
 				"GET /"+testProviderBucket, "GET /"+testProviderBucket, "DELETE /"+testProviderBucket,
 				"GET /"+testDeployBucket, "GET /"+testDeployBucket, "DELETE /"+testDeployBucket, "DeleteSecret")
 			if got := endpoint.keys(); strings.Join(got, "|") != strings.Join(want, "|") {
