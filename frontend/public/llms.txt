@@ -127,6 +127,13 @@ https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy has a skill
 - Re-run `nextdeploy prepare` (`--all`) for the Cloudflare lockdown, fail2ban jails that work on Ubuntu 24.04 (`backend = auto`, `nftables`) and Caddy's Cloudflare DNS module.
 - Details: https://nextdeploy.org/docs/cli/self-update#upgrading-to-this-release
 
+## Upgrading to 2.2
+
+- `NEXTDEPLOY_CF_STATE_KEY` must be base64 or hex of at least 32 random bytes. A passphrase still decrypts, but `ship` and `plan` refuse with `NEXTDEPLOY_CF_STATE_KEY is a passphrase, not a random key`. Fix (ask the user; it touches every machine and CI runner): move the old value to `NEXTDEPLOY_CF_STATE_KEY_LEGACY`, set `NEXTDEPLOY_CF_STATE_KEY` to `openssl rand -base64 32`, deploy once.
+- `target_type`, `target` and `serverless.provider` are checked at load: `target_type "vsp" is not valid: use vps or serverless`. Missing Cloudflare binding ids (`id or ref is required`, `namespace_id is required`) and resource names fail at load, before the build.
+- From v2.2.0, releases are signed (minisign); `nextdeploy update` refuses an unsigned one (`checksums.txt is not signed`) or a bad signature. Don't work around it.
+- Details: https://nextdeploy.org/docs/reference/upgrading
+
 ## Docs
 
 - Docs home: https://nextdeploy.org/docs
@@ -140,6 +147,7 @@ https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy has a skill
 - Agent trace: https://nextdeploy.org/docs/agent-trace/architecture
 - Cloudflare: https://nextdeploy.org/docs/cloudflare/overview
 - VPS: https://nextdeploy.org/docs/vps/overview
+- One server to several, step by step: https://nextdeploy.org/docs/vps/multi-server
 - AWS: https://nextdeploy.org/docs/aws/lambda
 - Secrets: https://nextdeploy.org/docs/secrets/overview
 - Full manual for LLMs: https://nextdeploy.org/llms-full.txt
