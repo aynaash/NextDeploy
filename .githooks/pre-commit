@@ -108,11 +108,13 @@ if [ -n "$go_files" ] && command -v go >/dev/null 2>&1; then
     # A package whose files all sit behind one single-word build tag
     # (test/sim uses "sim") is empty without it, so vet it with that tag.
     # Anything else (untagged files, mixed tags such as the root's
-    # magefile) is vetted as before, without tags.
+    # magefile) is vetted as before, without tags. Each pipeline ends in
+    # `|| true`: under pipefail a grep with no match would otherwise end
+    # the hook silently and block the commit with no message.
     tags=""
-    total=$(ls "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ')
-    tagged=$(grep -l '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ')
-    distinct=$(grep -h '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | sort -u)
+    total=$(ls "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ' || true)
+    tagged=$(grep -l '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ' || true)
+    distinct=$(grep -h '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | sort -u || true)
     if [ "$total" -gt 0 ] && [ "$tagged" = "$total" ] && [ "$(echo "$distinct" | wc -l | tr -d ' ')" = 1 ]; then
       tags="${distinct#//go:build }"
     fi
