@@ -286,15 +286,28 @@ func failingRemoteDeps(t *testing.T) remoteCommandDeps {
 		},
 		server:     "",
 		allServers: false,
+		verifyChecksums: func(string, []byte, []byte, io.Writer) (map[string]string, error) {
+			t.Error("unexpected release checksum verification")
+
+			return nil, errRemoteTestProvider
+		},
 	}
 }
 
-// sshDeps returns deps that hand out session for SSH and fail on anything else.
+// sshDeps returns deps that hand out session for SSH and fail on anything
+// else. The session answers prepare's release check with a release whose
+// checksums the deps accept without a signature (the release key's private
+// half is not available to tests).
 func sshDeps(t *testing.T, session *fakeSSHSession) remoteCommandDeps {
 	t.Helper()
 
 	deps := failingRemoteDeps(t)
 	deps.openSSH = func(string) (sshDeploySession, error) { return session, nil }
+	deps.verifyChecksums = acceptChecksums
+
+	if _, ok := session.replies[releaseCheckMarker]; !ok {
+		session.replies[releaseCheckMarker] = signedReleaseCheck()
+	}
 
 	return deps
 }

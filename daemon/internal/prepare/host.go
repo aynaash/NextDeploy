@@ -28,6 +28,7 @@ import (
 	"time"
 
 	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 const (
@@ -93,6 +94,14 @@ type Accounts interface {
 	UserInGroup(username, group string) bool
 }
 
+// Releases fetches NextDeploy release assets.
+type Releases interface {
+	// FetchReleaseAsset downloads asset from NextDeploy release tag to
+	// destPath, verified against the release's signed checksums.txt. On
+	// error nothing usable is left at destPath.
+	FetchReleaseAsset(tag, asset, destPath string) error
+}
+
 // Host is every effect a step can have on the machine. Steps take a Host rather
 // than calling os/exec directly so the whole provisioning plan is unit-testable
 // against a fake — the thing hand-written idempotency most needs.
@@ -100,6 +109,7 @@ type Host interface {
 	Commander
 	FileSystem
 	Accounts
+	Releases
 }
 
 // LocalHost is the production Host: it actually touches the machine.
@@ -116,6 +126,9 @@ type LocalHost struct {
 	// waitDelay is how long a timed-out command has after SIGTERM before it
 	// is killed.
 	waitDelay time.Duration
+	// releases is where FetchReleaseAsset downloads from: the NextDeploy
+	// releases on GitHub, trusted through the embedded release key.
+	releases *updater.Source
 }
 
 // NewHost returns a Host backed by the real machine.
@@ -125,7 +138,39 @@ func NewHost() *LocalHost {
 		packageTimeout: packageManagerTimeout,
 		indexTimeout:   indexRefreshTimeout,
 		waitDelay:      commandWaitDelay,
+		releases:       updater.DefaultSource(),
 	}
+}
+
+// errNotARelease is a FetchReleaseAsset tag that names no release.
+var errNotARelease = errors.New("not a release tag")
+
+// isReleaseVersion reports whether version names a release tag: "v" and a
+// digit. A development build reports "dev" and has no release to fetch from.
+func isReleaseVersion(version string) bool {
+	rest, ok := strings.CutPrefix(version, "v")
+
+	return ok && rest != "" && rest[0] >= '0' && rest[0] <= '9'
+}
+
+// FetchReleaseAsset downloads asset from release tag to destPath and
+// verifies it against the release's signed checksums.txt, bounded by the
+// command timeout like any other step.
+func (h *LocalHost) FetchReleaseAsset(tag, asset, destPath string) error {
+	if !isReleaseVersion(tag) {
+		return fmt.Errorf("%w: %q (a development build of nextdeployd has no release to fetch from)",
+			errNotARelease, tag)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), h.timeout)
+	defer cancel()
+
+	err := h.releases.Download(ctx, tag, asset, destPath)
+	if err != nil {
+		return fmt.Errorf("fetch %s from release %s: %w", asset, tag, err)
+	}
+
+	return nil
 }
 
 // Run executes name with args and returns the combined output.

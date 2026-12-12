@@ -9,6 +9,10 @@
 set -eu
 
 REPO="aynaash/NextDeploy"
+# NextDeploy's minisign release public key (see SECURITY.md). Releases from
+# FIRST_SIGNED_VERSION on sign checksums.txt as checksums.txt.minisig.
+RELEASE_PUBKEY="U0wwNIwxjPctBVdtpeLBuiXt6CYDu+gHSgFIkneQ8Llx9XwsCVHDe9gF"
+FIRST_SIGNED_VERSION="2.2.0"
 BINARY_NAME="nextdeploy"
 TMP_DIR=""
 INSTALL_SUCCESS=0
@@ -98,6 +102,68 @@ verify_checksum() {
   fi
 }
 
+# version_ge A B: true when dotted version A >= B (major.minor.patch, any
+# "-prerelease" suffix ignored).
+version_ge() {
+  a=${1%%-*}
+  b=${2%%-*}
+  for i in 1 2 3; do
+    av=$(printf '%s' "$a" | cut -d. -f"$i")
+    bv=$(printf '%s' "$b" | cut -d. -f"$i")
+    av=${av:-0}
+    bv=${bv:-0}
+    if [ "$av" -gt "$bv" ]; then return 0; fi
+    if [ "$av" -lt "$bv" ]; then return 1; fi
+  done
+  return 0
+}
+
+manual_verify_hint() {
+  say "  To verify by hand, from the release's assets:"
+  say "    minisign -Vm checksums.txt -P ${RELEASE_PUBKEY}"
+}
+
+# verify_signature checks checksums.txt against the release key when
+# minisign 2.0 or later is installed. A bad signature always fails the
+# install; a missing one fails it for releases that must be signed.
+verify_signature() {
+  checksums_path=$1
+  sig_url=$2
+  version_num=$3
+
+  if ! command -v minisign >/dev/null 2>&1; then
+    say "Note: minisign is not installed, so the release signature was not checked."
+    manual_verify_hint
+    return 0
+  fi
+
+  minisign_major=$(minisign -v 2>/dev/null | awk '{ print $2 }' | cut -d. -f1)
+  case "$minisign_major" in
+    ''|*[!0-9]*) minisign_major=0 ;;
+  esac
+  if [ "$minisign_major" -lt 2 ]; then
+    say "Note: the release key needs minisign 2.0 or later; the installed minisign is older, so the signature was not checked."
+    manual_verify_hint
+    return 0
+  fi
+
+  sig_path="${checksums_path}.minisig"
+  if ! curl -fsSL "$sig_url" -o "$sig_path"; then
+    if version_ge "$version_num" "$FIRST_SIGNED_VERSION"; then
+      err "Release ${version_num} has no checksums.txt.minisig, but every release from ${FIRST_SIGNED_VERSION} on is signed"
+      exit 1
+    fi
+    say "Warning: release ${version_num} predates release signing (${FIRST_SIGNED_VERSION}); its checksums.txt is not signed"
+    return 0
+  fi
+
+  if ! minisign -Vm "$checksums_path" -x "$sig_path" -P "$RELEASE_PUBKEY" >/dev/null 2>&1; then
+    err "checksums.txt signature verification FAILED — do not install this download"
+    exit 1
+  fi
+  say "Signature OK (NextDeploy release key)"
+}
+
 choose_install_dir() {
   if [ -n "${NEXTDEPLOY_INSTALL_DIR:-}" ]; then
     printf '%s' "$NEXTDEPLOY_INSTALL_DIR"
@@ -180,6 +246,7 @@ main() {
 
   say "Verifying checksum..."
   curl -fsSL "${BASE_URL}/checksums.txt" -o "$CHECKSUMS_PATH"
+  verify_signature "$CHECKSUMS_PATH" "${BASE_URL}/checksums.txt.minisig" "$VERSION_NUM"
   verify_checksum "$ARCHIVE_PATH" "$ARCHIVE" "$CHECKSUMS_PATH"
   say "Checksum OK"
 
