@@ -36,6 +36,11 @@ Why: before this, Caddy served any file in `public/` before Next ever saw the re
 
 Dotfiles are never served from disk. Any path with a segment starting with a dot (`/.env`, `/%2e%65nv`, `/.git/config`) goes to Next, which refuses them, and `/.well-known/*` is served by Next as usual. For `output: 'export'` there is no Next, so Caddy answers dotfiles with 404 itself and still serves `/.well-known/*`.
 
+An `output: 'export'` site is served straight from the export directory, and Caddy does what Next's server would:
+
+- **Clean URLs.** `/about` serves `about.html` (or `about/index.html` with `trailingSlash: true`). Caddy tries the path, then `.html`, then `/index.html`.
+- **Your 404 page.** A path that doesn't exist gets your export's `404.html` (or `404/index.html`) with status 404, and the same security headers as every other page. If the export has no 404 page, it's a plain 404.
+
 ---
 
 ## The generated Caddyfile
