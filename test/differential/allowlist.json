@@ -1,15 +1,5 @@
 {
   "entries": [
-    {
-      "kind": "bug",
-      "finding": "DIFF-4",
-      "scenario": "*",
-      "probe": "*",
-      "field": "header:content-security-policy",
-      "reference": "^frame-src ",
-      "cloudflare": "^$",
-      "reason": "Responses NextDeploy answers before Next (/_next/static from R2, /_next/image errors, guard 302/401, trigger 403) lack the next.config headers() (here the CSP) that Next adds to every response."
-    },
 
     {
       "kind": "intended",

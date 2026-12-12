@@ -669,6 +669,60 @@ void test("the guard runs first and can block, but internal triggers skip it", a
   assert.equal(noProtection.status, 200);
 });
 
+// Next's router applies next.config headers() to every request it routes,
+// static files and errors included. /_next/static from R2, /_next/image and
+// the guard's answers never reach it, so they lacked them (a CSP, say).
+void test("responses answered before Next carry next.config headers() (bug: no CSP on static, image and guard answers)", async () => {
+  const csp = "frame-src 'self' https://www.youtube.com;";
+  installNextServerGlobals({
+    vfs: {
+      files: {
+        ".next/routes-manifest.json": JSON.stringify({
+          version: 3,
+          basePath: "",
+          caseSensitive: false,
+          headers: [
+            {
+              source: "/:path*",
+              headers: [{ key: "Content-Security-Policy", value: csp }],
+              regex: "^(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?(?:/)?$",
+            },
+            {
+              source: "/_next/static/:file*",
+              headers: [{ key: "X-Static", value: "yes" }],
+              regex: "^/_next/static(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?(?:/)?$",
+            },
+          ],
+        }),
+      },
+      dirs: {},
+    },
+    assetVersion: "v1",
+  });
+  const env = { ASSETS: fakeAssets({ "_next/static/chunks/app.js": "console.log('static')" }) };
+  const { createServer } = fakeServer();
+  /** @type {GuardFn} */
+  const guard = (request) =>
+    Promise.resolve(new URL(request.url).pathname === "/admin" ? new Response(null, { status: 302, headers: { location: "/login" } }) : null);
+  const opts = { manifest: { assetVersion: "v1" }, guard, protection: { publicPaths: ["/login"] }, createServer };
+
+  const staticRes = await dispatchNextServer(new Request("https://app.example.com/_next/static/chunks/app.js"), env, workerCtx(), opts);
+  assert.equal(staticRes.status, 200);
+  assert.equal(staticRes.headers.get("content-security-policy"), csp);
+  assert.equal(staticRes.headers.get("x-static"), "yes");
+  assert.equal(await staticRes.text(), "console.log('static')");
+
+  const imageError = await dispatchNextServer(new Request("https://app.example.com/_next/image?w=64&q=75"), env, workerCtx(), opts);
+  assert.equal(imageError.status, 400);
+  assert.equal(imageError.headers.get("content-security-policy"), csp);
+  assert.equal(imageError.headers.get("x-static"), null);
+
+  const guarded = await dispatchNextServer(new Request("https://app.example.com/admin"), env, workerCtx(), opts);
+  assert.equal(guarded.status, 302);
+  assert.equal(guarded.headers.get("location"), "/login");
+  assert.equal(guarded.headers.get("content-security-policy"), csp);
+});
+
 void test("basePath is stripped before routing static assets", async () => {
   const env = { ASSETS: fakeAssets({ "_next/static/a.js": "a" }) };
   const { hits, createServer } = fakeServer();
