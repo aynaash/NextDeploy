@@ -116,6 +116,15 @@ Store the token encrypted in your OS keychain:
 nextdeploy creds set --provider cloudflare
 ```
 
+### Keep the token out of the Worker
+The deploy token is for deploys. The running Worker never needs it, and if it's one of the app's secrets, code in the app (or anyone who gets the app to run code) can change your account with it. When a secret pushed to the Worker holds the exact value of the token or R2 secret key the deploy is using, whatever it's called, `ship` warns:
+
+```
+WARN Worker secret MY_CF_COPY holds this deploy's Cloudflare credential, so the running app could change your account. ...
+```
+
+Remove it from the app's secrets and keep the token for deploys only, in the shell, in CI, or with `nextdeploy creds set cloudflare`.
+
 ---
 
 ## 5. Troubleshooting

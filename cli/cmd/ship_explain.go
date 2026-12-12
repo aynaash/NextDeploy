@@ -276,7 +276,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Invalidate CDN cache",
 			Narrative: "Cloudflare: purges the zone cache so the new deploy is served immediately. " +
 				"AWS: DeployCompute already triggered a CloudFront invalidation so this hop is skipped.",
-			Ref:      "cli/internal/serverless/cloudflare/provider.go:399",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:405",
 			Function: "CloudflareProvider.InvalidateCache",
 			Input:    "",
 			Output:   "zone purged",
