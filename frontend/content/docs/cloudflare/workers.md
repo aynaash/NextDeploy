@@ -75,4 +75,36 @@ Stream live logs from your deployed Worker:
 nextdeploy logs
 ```
 
+### Finding a Server Component error from its digest
+
+When a Server Component throws, the visitor gets your error boundary (`error.tsx`), not the error. Next keeps the message off the browser because it can hold anything: a SQL query, a file path, a token. What the boundary gets instead is `error.digest`, a short id:
+
+```tsx
+// app/error.tsx
+'use client'
+
+export default function Error({ error }: { error: Error & { digest?: string } }) {
+  return <p>Something went wrong. Reference: {error.digest}</p>
+}
+```
+
+The same digest is in the Worker's log, next to the full error and its stack. So when someone sends you a reference, search the live log for it:
+
+```bash
+nextdeploy logs          # or: wrangler tail <worker-name>
+```
+
+On the `legacy` engine (Webpack builds) the line has this shape, with the digest the boundary showed:
+
+```text
+[nextcompile RSC render] digest <digest>: Error: <message>
+    at <stack>
+```
+
+An error in a Server Action reply is logged the same way, as `[nextcompile server action] digest ...`. The digest is the one the error already carries, or else a hash of its message and stack, the way Next computes it, so the same error gives the same digest. `notFound()`, `redirect()` and Next's other control-flow signals aren't errors and aren't logged, and a visitor closing the connection is ignored.
+
+The `nextserver` engine (Turbopack builds) runs Next's own renderer, which logs the error with its digest and sends only the digest to the browser in the same way.
+
+Live tails only show requests made while they run. Start the tail, then reproduce the error.
+
 After a deploy, `SmokeVerify` probes your custom domain root and up to 3 public static routes (it skips the Next.js internal `/_not-found` and `/_global-error` routes) and reports the status code and latency for each.

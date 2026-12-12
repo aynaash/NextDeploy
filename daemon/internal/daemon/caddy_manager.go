@@ -338,10 +338,7 @@ func (cm *CaddyManager) commitSuperseding(ctx context.Context, appName string, c
 	cm.recordSuperseded(appName, superseded)
 
 	for _, old := range superseded {
-		log.Printf("[caddy] WARNING: app %q now owns a domain previously served by app %q — "+
-			"removed stale fragment %s.caddy. If %q is still running, run "+
-			"`nextdeploy destroy --appName=%s` to free its service and port.",
-			appName, old.app, old.app, old.app, old.app)
+		log.Print(supersededWarning(appName, old.app))
 	}
 
 	return nil
@@ -437,6 +434,18 @@ func (cm *CaddyManager) fragmentsClaiming(addrs []string, self string) ([]string
 	}
 
 	return claiming, nil
+}
+
+// supersededWarning is the log line for an app whose domain appName took
+// over. It names commands that exist: the CLI's destroy reads the app from
+// its project's nextdeploy.yml (it has no --appName), and the daemon's
+// destroy, run on the server, takes --appName.
+func supersededWarning(appName, oldApp string) string {
+	return fmt.Sprintf("[caddy] WARNING: app %q now owns a domain previously served by app %q — "+
+		"removed stale fragment %s.caddy. If %q is still running, run "+
+		"`nextdeploy destroy` from its project, or `sudo nextdeployd destroy --appName=%s` "+
+		"on this server, to free its service and port.",
+		appName, oldApp, oldApp, oldApp, oldApp)
 }
 
 // supersedeFragments removes the named apps' fragments and returns them as
@@ -554,7 +563,8 @@ func (cm *CaddyManager) preflightError(appName string, content, out []byte, vali
 	if claimErr == nil && len(conflicts) > 0 {
 		return fmt.Errorf(
 			"caddy fragment for %q not committed: %w: site address(es) %v are already served by app(s) %v — "+
-				"run `nextdeploy destroy --appName=<that-app>` to release the domain, "+
+				"run `nextdeploy destroy` from that app's project (or `sudo nextdeployd destroy --appName=<that-app>` "+
+				"on this server) to release the domain, "+
 				"or give this app a different domain (caddy said: %s)",
 			appName, errCaddySiteAddressClaimed, addrs, conflicts, strings.TrimSpace(string(out)))
 	}

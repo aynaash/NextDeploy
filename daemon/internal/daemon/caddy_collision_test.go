@@ -224,3 +224,21 @@ func TestFragmentsClaimingNamesTheConflict(t *testing.T) {
 		t.Error("conflict name not usable in an error message")
 	}
 }
+
+// The takeover warning must name commands that exist: the laptop CLI's
+// destroy has no --appName flag, the daemon's does.
+func TestSupersededWarningNamesRealCommands(t *testing.T) {
+	t.Parallel()
+
+	got := supersededWarning("blog", "my-app")
+
+	if strings.Contains(got, "nextdeploy destroy --appName") {
+		t.Errorf("warning tells the user to pass --appName to the CLI, which has no such flag: %q", got)
+	}
+
+	for _, want := range []string{"`nextdeploy destroy` from its project", "`sudo nextdeployd destroy --appName=my-app`"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("warning = %q, want it to contain %q", got, want)
+		}
+	}
+}

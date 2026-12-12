@@ -1,7 +1,7 @@
 // @ts-check
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { serverError, notFound, isNextNotFound, parseNextRedirect, nextHttpErrorStatus, httpErrorResponse } from "./errors.mjs";
+import { serverError, notFound, isNextNotFound, parseNextRedirect, nextHttpErrorStatus, httpErrorResponse, flightErrorDigest } from "./errors.mjs";
 
 /**
  * Capture console.error output (each call joined to one line) during fn.
@@ -106,5 +106,42 @@ void test("httpErrorResponse: the text and status of each access fallback", asyn
     assert.equal(res.status, status);
     assert.equal(await res.text(), text);
     assert.equal(res.headers.get("cache-control"), "no-store");
+  }
+});
+
+void test("flightErrorDigest: Next's digest for an ordinary error, logged with the error, never its message", () => {
+  const err = new Error("boom");
+  err.stack = "Error: boom\n    at Page (app/page.tsx:3:9)";
+  // Reference values from next/dist/compiled/string-hash (Next 16.4.6).
+  const { result, logged } = captureErrors(() => flightErrorDigest(err, "test"));
+  assert.equal(result, "849238220");
+  assert.equal(logged.length, 1);
+  assert.ok(logged[0]?.includes("[test] digest 849238220") && logged[0].includes("at Page"));
+  assert.equal(captureErrors(() => flightErrorDigest("thrown string")).result, "2866558600");
+  // UTF-16 code units, and long input, hash as in Next.
+  assert.equal(captureErrors(() => flightErrorDigest("é😀" + "x".repeat(5000))).result, "62306193");
+  // No stack: the message alone, as in Next.
+  const bare = new Error("thrown string");
+  Reflect.deleteProperty(bare, "stack");
+  assert.equal(captureErrors(() => flightErrorDigest(bare)).result, "2866558600");
+  // A digest the error already carries is kept, and still logged.
+  const carried = captureErrors(() => flightErrorDigest(Object.assign(new Error("x"), { digest: "123" })));
+  assert.equal(carried.result, "123");
+  assert.equal(carried.logged.length, 1);
+});
+
+void test("flightErrorDigest: control flow and Next's signals keep their digest unlogged; a disconnect is ignored", () => {
+  const cases = /** @type {const} */ ([
+    [Object.assign(new Error("x"), { digest: "NEXT_REDIRECT;push;/x;307;" }), "NEXT_REDIRECT;push;/x;307;"],
+    [new Error("NEXT_HTTP_ERROR_FALLBACK;404"), "NEXT_HTTP_ERROR_FALLBACK;404"],
+    ["NEXT_HTTP_ERROR_FALLBACK;401", "NEXT_HTTP_ERROR_FALLBACK;401"],
+    [Object.assign(new Error("x"), { digest: "BAILOUT_TO_CLIENT_SIDE_RENDERING" }), "BAILOUT_TO_CLIENT_SIDE_RENDERING"],
+    [Object.assign(new Error("x"), { digest: "DYNAMIC_SERVER_USAGE" }), "DYNAMIC_SERVER_USAGE"],
+    [Object.assign(new Error("gone"), { name: "AbortError" }), undefined],
+  ]);
+  for (const [err, want] of cases) {
+    const { result, logged } = captureErrors(() => flightErrorDigest(err));
+    assert.equal(result, want);
+    assert.equal(logged.length, 0);
   }
 });
