@@ -21,7 +21,8 @@
 //
 //	DIFF_TARGET_URL        a preview deploy instead of local workerd (needs DIFF_AUTH_SECRET; never nextdeploy.org)
 //	DIFF_REFERENCE_URL     an already running reference
-//	DIFF_REUSE=1           reuse the staged release in out/cf
+//	DIFF_REUSE=1           reuse the staged release in out/cf and frontend/.next;
+//	                       ISR checks can fail, as next start kept the last run's pages
 //	DIFF_ONLY              regexp of scenario names to run
 //	DIFF_NETWORK=1         also fetch a remote image from the internet
 //	DIFF_ISR_WAIT_SECONDS  how long the ISR scenario waits for its window (default 32)
