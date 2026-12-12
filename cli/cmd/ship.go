@@ -157,8 +157,8 @@ func runShip(opts shipOptions) error {
 	}
 
 	if git.IsDirty(ctx) {
-		log.Warn(" Git directory is dirty (uncommitted changes).")
-		log.Warn("   Commit before shipping for cleaner deployment provenance.")
+		log.Warn("Git directory is dirty (uncommitted changes): commit before shipping, " +
+			"so the deploy traces back to a commit.")
 	}
 
 	run.traceStart(cfg)
