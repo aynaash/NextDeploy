@@ -1511,3 +1511,121 @@ func TestDeploymentHistoryWrappersViaStubbedS3(t *testing.T) {
 		t.Fatalf("history = %+v", history)
 	}
 }
+
+// failingHistoryStore is a fakeS3DeploymentStore whose reads of one bucket
+// and deletes of one key fail.
+type failingHistoryStore struct {
+	*fakeS3DeploymentStore
+
+	failReadBucket string
+	failDeleteKey  string
+}
+
+func (f *failingHistoryStore) GetObject(
+	ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options),
+) (*s3.GetObjectOutput, error) {
+	if aws.ToString(params.Bucket) == f.failReadBucket {
+		return nil, errStubS3Failure
+	}
+
+	return f.fakeS3DeploymentStore.GetObject(ctx, params, optFns...)
+}
+
+func (f *failingHistoryStore) DeleteObject(
+	ctx context.Context, params *s3.DeleteObjectInput, optFns ...func(*s3.Options),
+) (*s3.DeleteObjectOutput, error) {
+	if aws.ToString(params.Key) == f.failDeleteKey {
+		f.deleted = append(f.deleted, aws.ToString(params.Bucket)+"/"+aws.ToString(params.Key))
+
+		return nil, errStubS3Failure
+	}
+
+	return f.fakeS3DeploymentStore.DeleteObject(ctx, params, optFns...)
+}
+
+// A legacy history that cannot be read must fail the record rather than
+// start a fresh history that drops every older rollback target.
+func TestRecordLiveDeploymentFailsOnUnreadableLegacyHistory(t *testing.T) {
+	t.Parallel()
+
+	store := &failingHistoryStore{
+		fakeS3DeploymentStore: newFakeS3DeploymentStore(), failReadBucket: "assets", failDeleteKey: "",
+	}
+
+	err := NewAWSProvider(false).recordLiveDeploymentWith(context.Background(), store,
+		deployBuckets{current: "deploys", legacy: "assets"}, "fn",
+		DeploymentEntry{S3Bucket: "deploys", S3Key: "new", GitCommit: "", GitDirty: false, GeneratedAt: ""})
+	if !errors.Is(err, errStubS3Failure) || !strings.Contains(err.Error(), "s3://assets/deployments/fn/history.json") {
+		t.Fatalf("err = %v, want the legacy read error naming s3://assets", err)
+	}
+
+	if _, ok := store.objects["deployments/fn/history.json"]; ok {
+		t.Fatal("a history was written although the legacy history could not be read")
+	}
+}
+
+func TestDeletePrunedDeploymentZips(t *testing.T) {
+	t.Parallel()
+
+	store := &failingHistoryStore{
+		fakeS3DeploymentStore: newFakeS3DeploymentStore(), failReadBucket: "", failDeleteKey: "broken.zip",
+	}
+
+	entry := func(bucket, key string) DeploymentEntry {
+		return DeploymentEntry{S3Bucket: bucket, S3Key: key, GitCommit: "", GitDirty: false, GeneratedAt: ""}
+	}
+
+	dropped := []DeploymentEntry{
+		entry("", "no-bucket.zip"),
+		entry("deploys", ""),
+		entry("deploys", "still-kept.zip"),
+		entry("deploys", "broken.zip"),
+		entry("deploys", "old.zip"),
+	}
+	kept := []DeploymentEntry{entry("deploys", "still-kept.zip")}
+
+	var logs bytes.Buffer
+
+	prov := NewAWSProvider(true)
+	prov.log.SetOutput(&logs)
+
+	prov.deletePrunedDeploymentZips(context.Background(), store, dropped, kept)
+
+	// Entries without a bucket or key, and zips a kept entry still names,
+	// are left alone; a failed delete does not stop the next one.
+	if want := []string{"deploys/broken.zip", "deploys/old.zip"}; !slices.Equal(store.deleted, want) {
+		t.Fatalf("deleted = %v, want %v", store.deleted, want)
+	}
+
+	if !strings.Contains(logs.String(), "Could not delete the old deploy zip s3://deploys/broken.zip") {
+		t.Errorf("logs do not warn about the failed delete:\n%s", logs.String())
+	}
+
+	if !strings.Contains(logs.String(), "Deleted old deploy zip s3://deploys/old.zip") {
+		t.Errorf("logs do not report the deleted zip:\n%s", logs.String())
+	}
+}
+
+func TestIsS3NotFound(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no such key", &s3types.NoSuchKey{}, true},
+		{"typed not found", &s3types.NotFound{}, true},
+		{"wrapped not found", fmt.Errorf("head: %w", &s3types.NotFound{}), true},
+		{"generic not found code", &smithy.GenericAPIError{Code: "NotFound"}, true},
+		{"no such bucket", &s3types.NoSuchBucket{}, true},
+		{"denied", &smithy.GenericAPIError{Code: "AccessDenied"}, false},
+		{"plain", errStubS3Failure, false},
+	}
+
+	for _, testCase := range cases {
+		if got := isS3NotFound(testCase.err); got != testCase.want {
+			t.Errorf("%s: got %v, want %v", testCase.name, got, testCase.want)
+		}
+	}
+}

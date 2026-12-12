@@ -1300,3 +1300,28 @@ func TestBehaviorsOmitMissingResponseHeadersPolicy(t *testing.T) {
 		t.Fatalf("ResponseHeadersPolicyId = %v, want security", got)
 	}
 }
+
+// A certificate that cannot be ensured leaves the distribution without one
+// (served on its *.cloudfront.net name) instead of failing the deploy.
+func TestResolveDistributionCertificateACMFailure(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newFakeAWSEndpoint(t)
+	endpoint.sequence("ListCertificates", jsonAWSError("AccessDeniedException", "acm denied"))
+
+	prov, logs := loggedProvider(endpoint)
+
+	certARN, names := prov.resolveDistributionCertificate(t.Context(), "example.com")
+	if certARN != "" || names != nil {
+		t.Fatalf("got %q, %v; want no certificate", certARN, names)
+	}
+
+	if !strings.Contains(logs.String(), "Failed to ensure ACM certificate for domain example.com") ||
+		!strings.Contains(logs.String(), "acm denied") {
+		t.Errorf("logs do not warn about the ACM failure:\n%s", logs.String())
+	}
+
+	if got := len(endpoint.calls("DescribeCertificate")); got != 0 {
+		t.Errorf("DescribeCertificate calls = %d, want 0 without a certificate", got)
+	}
+}

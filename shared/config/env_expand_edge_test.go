@@ -156,3 +156,16 @@ func keysOf(m map[string]any) []string {
 
 	return keys
 }
+
+// TestExpandConfigEnvKeepsDocWhenReencodeFails: a quoted scalar keeps its
+// !!str tag, and YAML cannot write bytes that are not UTF-8 as a string, so
+// re-encoding fails. The document comes back unexpanded, and the strict
+// decoder then reads the placeholder as written, not a half-written file.
+func TestExpandConfigEnvKeepsDocWhenReencodeFails(t *testing.T) {
+	t.Setenv("ND_EDGE_BADUTF8", "\xff\xfe")
+
+	raw := []byte("a: \"${ND_EDGE_BADUTF8}\"\nb: keep\n")
+	if got := expandConfigEnv(raw); !bytes.Equal(got, raw) {
+		t.Errorf("doc whose expansion cannot be re-encoded was rewritten:\n%q", got)
+	}
+}
