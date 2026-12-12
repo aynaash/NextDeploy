@@ -308,15 +308,6 @@ func (pm *ProcessManager) RemoveService(serviceName string) error {
 	return pm.reloadDaemon(context.Background())
 }
 
-// unitReleaseIDPattern matches the release-id part of a per-release unit
-// name: digits, one hyphen, then letters and digits. That covers today's
-// {unix-seconds}-{short sha} (see releaseIDPattern) and the older
-// {YYYYMMDD}-{HHMMSS} that units on long-lived servers may still carry.
-// App names may contain hyphens, so a bare "nextdeploy-<app>-" prefix match
-// would also claim "nextdeploy-<app>-eu-…" units of another app; a release
-// id never starts with a letter or holds a second hyphen.
-var unitReleaseIDPattern = regexp.MustCompile(`^\d+-[a-z0-9]+$`)
-
 // FindAppServices lists the unit files that belong to appName: one per
 // release plus the legacy single-unit name.
 //
