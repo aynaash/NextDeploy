@@ -188,6 +188,7 @@ const (
 	mcpKeyBrief   = "brief"
 	mcpKeyCommand = "command"
 	mcpKeyPlan    = "plan"
+	mcpKeyMessage = "message"
 )
 
 // mcpServerName is the server's name in serverInfo and in client configs.
@@ -201,6 +202,14 @@ type mcpServer struct {
 	inflight   map[string]context.CancelFunc
 	wg         sync.WaitGroup
 
+	// pendingMu guards the requests the server sent the client and what the
+	// client said it supports.
+	pendingMu     sync.Mutex
+	pending       map[string]chan rpcInbound
+	nextRequestID int
+	canElicit     bool
+	clientGone    bool
+
 	// runCLI runs a nextdeploy subcommand. Swapped out in tests.
 	runCLI func(ctx context.Context, dir string, timeout time.Duration, args ...string) cliResult
 }
@@ -212,7 +221,14 @@ func newMCPServer(out io.Writer) *mcpServer {
 		inflightMu: sync.Mutex{},
 		inflight:   map[string]context.CancelFunc{},
 		wg:         sync.WaitGroup{},
-		runCLI:     runNextdeployCLI,
+
+		pendingMu:     sync.Mutex{},
+		pending:       map[string]chan rpcInbound{},
+		nextRequestID: 0,
+		canElicit:     false,
+		clientGone:    false,
+
+		runCLI: runNextdeployCLI,
 	}
 }
 
@@ -230,7 +246,9 @@ func (s *mcpServer) serve(in io.Reader) {
 			break
 		}
 	}
-	// stdin closed: let running tool calls finish writing their results.
+	// stdin closed: nobody can answer a question now, so wake any tool call
+	// waiting for the user, then let running tool calls finish writing.
+	s.clientClosed()
 	s.wg.Wait()
 }
 
@@ -263,6 +281,11 @@ func (s *mcpServer) handleLine(reader *bufio.Reader, line []byte) {
 		}
 
 		msg = framed
+	}
+
+	// A response to a request the server sent (an elicitation).
+	if s.deliverResponse(msg) {
+		return
 	}
 
 	var req rpcRequest
@@ -336,7 +359,12 @@ func (s *mcpServer) write(resp rpcResponse) {
 		resp.ID = json.RawMessage("null")
 	}
 
-	data, err := json.Marshal(resp)
+	s.writeMessage(resp)
+}
+
+// writeMessage writes one JSON-RPC message as a line.
+func (s *mcpServer) writeMessage(msg any) {
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return
 	}
@@ -391,6 +419,10 @@ func (s *mcpServer) handleRequest(req *rpcRequest) {
 }
 
 func (s *mcpServer) handleInitialize(req *rpcRequest) {
+	s.pendingMu.Lock()
+	s.canElicit = mcpClientCanElicit(req.Params)
+	s.pendingMu.Unlock()
+
 	s.sendResult(req.ID, map[string]any{
 		"protocolVersion": mcpNegotiateVersion(req.Params),
 		"capabilities": map[string]any{
@@ -401,7 +433,9 @@ func (s *mcpServer) handleInitialize(req *rpcRequest) {
 			mcpKeyVersion: shared.Version,
 		},
 		"instructions": "Use nextdeploy_plan before nextdeploy_ship. Ship to a named preview environment first. " +
-			"Production ship and rollback need confirm_production=true, and only after the user has approved it. " +
+			"Production ship and rollback, drain, undrain and ingress apply need the user's approval first: " +
+			"pass confirm_production=true (confirm=true for ingress apply) only after they said yes. " +
+			"These tools are marked destructive, and clients that support elicitation are asked directly. " +
 			"Confirm every deploy with nextdeploy_status.",
 	})
 }
@@ -1120,9 +1154,9 @@ func mcpRunInspect(_ context.Context, dir string, _ toolArgs) (payload any, isEr
 	meta, err := loadMetadataIn(dir)
 	if err != nil {
 		return map[string]any{
-			mcpKeyStatus: "unbuilt",
-			"message":    "No compiled metadata found. Run `nextdeploy build` (or ship) first.",
-			"dir":        dir,
+			mcpKeyStatus:  "unbuilt",
+			mcpKeyMessage: "No compiled metadata found. Run `nextdeploy build` (or ship) first.",
+			"dir":         dir,
 		}, false
 	}
 
@@ -1302,6 +1336,14 @@ func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) 
 			"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production.")
 	}
 
+	if isProduction(scope.env) {
+		err = s.confirmWithUser(ctx,
+			"An agent wants to ship this app to PRODUCTION ("+mcpScopeWhere(dir, scope)+"). Allow it?")
+		if err != nil {
+			return toolError(err.Error())
+		}
+	}
+
 	argv, err := mcpShipArgv(args, scope)
 	if err != nil {
 		return toolError(err.Error())
@@ -1368,6 +1410,14 @@ func (s *mcpServer) runRollbackTool(ctx context.Context, dir string, args toolAr
 	if isProduction(scope.env) && !args.boolean(mcpArgConfirmProduction, false) {
 		return toolError("Refusing to roll back production without confirm_production=true. " +
 			"Ask the user to approve it first.")
+	}
+
+	if isProduction(scope.env) {
+		err = s.confirmWithUser(ctx,
+			"An agent wants to roll back PRODUCTION ("+mcpScopeWhere(dir, scope)+"). Allow it?")
+		if err != nil {
+			return toolError(err.Error())
+		}
 	}
 
 	argv, err := mcpRollbackArgv(args, scope)

@@ -89,6 +89,18 @@ func TestParseEnvLine(t *testing.T) {
 		{raw: "   ", wantKey: "", wantValue: "", wantOK: false},
 		{raw: "# A=1", wantKey: "", wantValue: "", wantOK: false},
 		{raw: "NOEQUALS", wantKey: "", wantValue: "", wantOK: false},
+		// Quotes, export and inline comments, as dotenv (and next dev) read them.
+		{raw: `API_KEY="abc"`, wantKey: "API_KEY", wantValue: "abc", wantOK: true},
+		{raw: `S='a #b'`, wantKey: "S", wantValue: "a #b", wantOK: true},
+		{raw: `D="line1\nline2 \"q\""`, wantKey: "D", wantValue: "line1\nline2 \"q\"", wantOK: true},
+		{raw: `S2='raw\n'`, wantKey: "S2", wantValue: `raw\n`, wantOK: true},
+		{raw: `Q="abc" # note`, wantKey: "Q", wantValue: "abc", wantOK: true},
+		{raw: "export A=b", wantKey: "A", wantValue: "b", wantOK: true},
+		{raw: "export  E = \"v\"", wantKey: "E", wantValue: "v", wantOK: true},
+		{raw: "U=plain # comment", wantKey: "U", wantValue: "plain", wantOK: true},
+		{raw: "H=a#b", wantKey: "H", wantValue: "a#b", wantOK: true},
+		{raw: `OPEN="abc`, wantKey: "OPEN", wantValue: `"abc`, wantOK: true},
+		{raw: "exported=1", wantKey: "exported", wantValue: "1", wantOK: true},
 	}
 
 	for _, testCase := range tests {

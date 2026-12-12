@@ -58,8 +58,17 @@ func ReadEnvFile(filename string) (map[string]string, error) {
 	return env, nil
 }
 
-// parseEnvLine splits one dotenv line into a trimmed key and value. Blank
-// lines, # comments and lines without `=` report ok=false.
+// ParseLine splits one dotenv line into its key and value the way dotenv
+// (and so `next dev`) reads it. Blank lines, # comments and lines without `=`
+// report ok=false.
+func ParseLine(raw string) (key, value string, ok bool) {
+	return parseEnvLine(raw)
+}
+
+// parseEnvLine splits one dotenv line into a key and value. It drops a
+// leading `export `, strips matching single or double quotes (expanding \n,
+// \", \\ inside double quotes), and drops a ` #` comment after an unquoted
+// value. Blank lines, # comments and lines without `=` report ok=false.
 func parseEnvLine(raw string) (key, value string, ok bool) {
 	line := strings.TrimSpace(raw)
 	if line == "" || strings.HasPrefix(line, "#") {
@@ -71,5 +80,66 @@ func parseEnvLine(raw string) (key, value string, ok bool) {
 		return "", "", false
 	}
 
-	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), true
+	key = strings.TrimSpace(parts[0])
+	if rest, exported := strings.CutPrefix(key, "export "); exported {
+		key = strings.TrimSpace(rest)
+	}
+
+	return key, parseEnvValue(strings.TrimSpace(parts[1])), true
+}
+
+// parseEnvValue unquotes a trimmed dotenv value. An unterminated quote is
+// kept as written.
+func parseEnvValue(value string) string {
+	switch {
+	case strings.HasPrefix(value, `"`):
+		end := closingDoubleQuote(value)
+		if end < 0 {
+			return value
+		}
+
+		return unescapeDoubleQuoted(value[1 : end+1])
+	case strings.HasPrefix(value, "'"):
+		end := strings.IndexByte(value[1:], '\'')
+		if end < 0 {
+			return value
+		}
+
+		return value[1 : end+1]
+	default:
+		return stripInlineComment(value)
+	}
+}
+
+// stripInlineComment cuts an unquoted value at a # that follows whitespace.
+func stripInlineComment(value string) string {
+	for i := 1; i < len(value); i++ {
+		if value[i] == '#' && (value[i-1] == ' ' || value[i-1] == '\t') {
+			return strings.TrimSpace(value[:i])
+		}
+	}
+
+	return value
+}
+
+// closingDoubleQuote returns the index, relative to value[1:], of the
+// unescaped " that closes value, or -1.
+func closingDoubleQuote(value string) int {
+	for i := 1; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			i++
+		case '"':
+			return i - 1
+		default:
+		}
+	}
+
+	return -1
+}
+
+// unescapeDoubleQuoted expands \n, \r, \t, \" and \\ in a double-quoted
+// value. Any other backslash is kept.
+func unescapeDoubleQuoted(inner string) string {
+	return strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\t`, "\t", `\"`, `"`, `\\`, `\`).Replace(inner)
 }

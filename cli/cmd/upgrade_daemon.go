@@ -53,6 +53,16 @@ const (
 const upgradeLegacyRestartCmd = "sudo systemctl restart nextdeployd || " +
 	"(sudo pkill -f nextdeployd; sudo " + upgradeDaemonPath + ")"
 
+// upgradeRunningExeCmd prints the executable of every running nextdeployd
+// process. The install moves a new file over the old path, so a process still
+// running the old binary shows it as "<path> (deleted)". This asks the
+// running daemon, where `nextdeployd version` only asks the file on disk.
+const upgradeRunningExeCmd = "sudo sh -c 'for p in $(pgrep -x nextdeployd); do readlink /proc/$p/exe; done'"
+
+// upgradeRunningCheckLimit caps how long the upgrade waits for the restarted
+// daemon to be the new binary.
+const upgradeRunningCheckLimit = 30 * time.Second
+
 // upgradeNotRestartedHint says where a refused restart leaves the server.
 const upgradeNotRestartedHint = "The new binary is installed but the old daemon is still running; " +
 	"run `nextdeploy upgrade-daemon` again once the deploy has finished"
@@ -62,6 +72,13 @@ var errUnsupportedServerArch = errors.New("unsupported server architecture")
 
 // errUpgradeDeployRunning means a deploy outlasted the wait before a restart.
 var errUpgradeDeployRunning = errors.New("a deploy is still running")
+
+// errDaemonStillOld means the daemon process still runs the binary the
+// install replaced: the restart did not happen.
+var errDaemonStillOld = errors.New("the daemon is still running the replaced binary")
+
+// errDaemonNotRunning means no nextdeployd process runs after the restart.
+var errDaemonNotRunning = errors.New("no nextdeployd process is running after the restart")
 
 // errDaemonVersionMismatch means the install ran but the server does not
 // report the new version.
@@ -377,6 +394,15 @@ func upgradeInstallOn(
 		return exitWith(1)
 	}
 
+	// The version above comes from the file on disk. Check the process too:
+	// a failed restart leaves the old daemon running the replaced binary.
+	err = upgradeCheckRunning(ctx, srv, deploymentServer, wait)
+	if err != nil {
+		log.Error("Upgrade of %s did not take: %v. %s", deploymentServer, err, upgradeNotRestartedHint)
+
+		return exitWith(1)
+	}
+
 	fmt.Printf("\n✨ Remote daemon on %s successfully upgraded to %s!\n", deploymentServer, tag)
 	fmt.Println("──────────────────────────────────────────────────")
 	fmt.Println("You can now use all latest features of NextDeploy.")
@@ -559,6 +585,37 @@ func upgradeCheckVersion(ctx context.Context, srv upgradeDaemonServer, serverNam
 	}
 
 	return fmt.Errorf("%w: want %s, got %q", errDaemonVersionMismatch, tag, strings.TrimSpace(out))
+}
+
+// upgradeCheckRunning polls until a nextdeployd process runs and none still
+// runs a replaced (deleted) binary, for up to upgradeRunningCheckLimit (or
+// wait.limit, if shorter). A restart may finish just after it was asked for.
+func upgradeCheckRunning(ctx context.Context, srv upgradeDaemonServer, serverName string, wait upgradeIdleWait) error {
+	deadline := time.Now().Add(min(wait.limit, upgradeRunningCheckLimit))
+
+	for {
+		out, err := srv.ExecuteCommand(ctx, serverName, upgradeRunningExeCmd, nil)
+		if err != nil {
+			return fmt.Errorf("could not check the running daemon: %w", err)
+		}
+
+		running := strings.TrimSpace(out)
+
+		stale := strings.Contains(running, "(deleted)")
+		if running != "" && !stale {
+			return nil
+		}
+
+		if !time.Now().Before(deadline) {
+			if stale {
+				return errDaemonStillOld
+			}
+
+			return errDaemonNotRunning
+		}
+
+		time.Sleep(wait.interval)
+	}
 }
 
 // upgradeRemoveTempDir deletes the local download dir. A failure only leaves

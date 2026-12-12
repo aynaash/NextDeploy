@@ -50,6 +50,30 @@ func TestRunStatusConfigErrors(t *testing.T) {
 	}
 }
 
+// TestRunStatusVPSTextExitsNonZeroWhenNotOnline: `status explain` promises a
+// non-zero exit on any failure, so a CI step running plain `nextdeploy status`
+// must fail on a stopped app, as --json already does.
+func TestRunStatusVPSTextExitsNonZeroWhenNotOnline(t *testing.T) {
+	for _, output := range []string{"Status: Offline\n", "no status here\n"} {
+		chdirWithNextDeployYAML(t, remoteTestVPSYAML)
+
+		session := newFakeSSHSession()
+		session.output = output
+
+		var err error
+
+		stdout, _ := captureCmdStreams(t, func() {
+			err = runStatus(context.Background(), statusTestOptions(false, ""), sshDeps(t, session))
+		})
+
+		wantExitCode(t, err, 1)
+
+		if !strings.Contains(stdout, strings.TrimSpace(output)) {
+			t.Errorf("the daemon status must still be printed:\n%s", stdout)
+		}
+	}
+}
+
 func TestRunStatusVPSPrintsDaemonStatus(t *testing.T) {
 	chdirWithNextDeployYAML(t, remoteTestVPSYAML)
 

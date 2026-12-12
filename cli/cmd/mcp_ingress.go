@@ -71,7 +71,7 @@ func mcpIngressApplyTool() mcpTool {
 		Annotations: &mcpToolAnnotations{
 			Title:           "Apply load balancer",
 			ReadOnlyHint:    false,
-			DestructiveHint: false,
+			DestructiveHint: true, // it changes the load balancer that serves production.
 			IdempotentHint:  true,
 			OpenWorldHint:   true,
 		},
@@ -91,7 +91,7 @@ func mcpRotationTool(name, title, description string) mcpTool {
 		Annotations: &mcpToolAnnotations{
 			Title:           title,
 			ReadOnlyHint:    false,
-			DestructiveHint: false,
+			DestructiveHint: true, // it changes which servers get production traffic.
 			IdempotentHint:  true,
 			OpenWorldHint:   true,
 		},
@@ -126,6 +126,14 @@ func (s *mcpServer) runIngressApplyTool(ctx context.Context, dir string, args to
 	argv, err := mcpIngressApplyArgv(args)
 	if err != nil {
 		return toolError(err.Error())
+	}
+
+	if !args.boolean(mcpArgDryRun, true) {
+		err = s.confirmWithUser(ctx, "An agent wants to change the PRODUCTION Cloudflare load balancer "+
+			"(project "+dir+"). Allow it?")
+		if err != nil {
+			return toolError(err.Error())
+		}
 	}
 
 	res := s.runCLI(ctx, dir, mcpRollbackTimeout, argv...)
@@ -180,6 +188,12 @@ func (s *mcpServer) runRotation(ctx context.Context, dir string, args toolArgs, 
 
 	if !args.boolean(mcpArgConfirmProduction, false) {
 		return toolError(errMCPRotationProd.Error())
+	}
+
+	err = s.confirmWithUser(ctx, "An agent wants to "+action+" server "+server+
+		" in the PRODUCTION load balancer (project "+dir+"). Allow it?")
+	if err != nil {
+		return toolError(err.Error())
 	}
 
 	// "--" ends the flags: the server is a positional argument.

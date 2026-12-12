@@ -121,9 +121,9 @@ deploy:
 // gitlabInstallDepsScript installs the app's dependencies with whichever
 // package manager its lockfile belongs to.
 const gitlabInstallDepsScript = `      if [ -f bun.lockb ] || [ -f bun.lock ]; then
-        curl -fsSL https://bun.sh/install | bash
-        export PATH="$HOME/.bun/bin:$PATH"
-        bun install --frozen-lockfile
+        # From npm, which checks the package's integrity hash, not
+        # the curl-pipe installer, which checks nothing.
+        npm install --global bun && bun install --frozen-lockfile
       elif [ -f pnpm-lock.yaml ]; then
         corepack enable
         pnpm install --frozen-lockfile

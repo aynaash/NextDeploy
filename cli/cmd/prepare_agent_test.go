@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,4 +128,93 @@ func prepareRequireSh(t *testing.T) {
 	if err != nil {
 		t.Skip("no sh available")
 	}
+}
+
+// TestBootstrapScriptPinsTheCLIRelease: a released CLI installs its own
+// daemon version, not whatever "latest" is, so flags it sends (such as
+// --behind-cloudflare) are known to the daemon. A dev build has no matching
+// release and falls back to latest.
+func TestBootstrapScriptPinsTheCLIRelease(t *testing.T) {
+	script := bootstrapScriptFor("1.4.2", "")
+	if !strings.Contains(script, `TAG="v1.4.2"`) || strings.Contains(script, "releases/latest") {
+		t.Errorf("release CLI must pin its own tag:\n%s", script)
+	}
+
+	for _, version := range []string{"dev", "v1.4.2-snapshot-abc123", ""} {
+		if !strings.Contains(bootstrapScriptFor(version, ""), "releases/latest") {
+			t.Errorf("version %q must resolve the latest release", version)
+		}
+	}
+
+	if !strings.Contains(bootstrapScriptFor("v2.0.0", ""), `TAG="v2.0.0"`) {
+		t.Error(`a "v"-prefixed version must not become "vv2.0.0"`)
+	}
+}
+
+// TestBootstrapVerifiesChecksum runs the script's checksum step: the archive
+// is installed as root, so it must match the release's checksums.txt.
+func TestBootstrapVerifiesChecksum(t *testing.T) {
+	prepareRequireSh(t)
+
+	if !strings.Contains(bootstrapScriptFor("1.0.0", ""), bootstrapVerifyChecksum) {
+		t.Fatal("the bootstrap script does not run the checksum step")
+	}
+
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "nextdeployd_1.0.0_linux_amd64.tar.gz")
+
+	err := os.WriteFile(archive, []byte("release bytes"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A well-formed digest that is not the archive's.
+	const otherSum = "5a3ad1b7fc2e2c4f2b3a4c1bfb1d5a4bd0c6d1d8b1b2a8f5e6a7e5f4c3d2b1a0"
+
+	tests := []struct {
+		name, sums string
+		wantOK     bool
+	}{
+		{name: "match", sums: "", wantOK: true},
+		{name: "tampered", sums: otherSum + "  nextdeployd_1.0.0_linux_amd64.tar.gz\n", wantOK: false},
+		{name: "not listed", sums: otherSum + "  other.tar.gz\n", wantOK: false},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			sums := testCase.sums
+			if sums == "" {
+				sums = prepareTestSHA256(t, archive) + "  nextdeployd_1.0.0_linux_amd64.tar.gz\n"
+			}
+
+			sumsPath := filepath.Join(dir, testCase.name+".txt")
+
+			writeErr := os.WriteFile(sumsPath, []byte(sums), 0o600)
+			if writeErr != nil {
+				t.Fatal(writeErr)
+			}
+
+			script := `ARCHIVE="nextdeployd_1.0.0_linux_amd64.tar.gz"; DL="` + archive + `"; SUMS="` + sumsPath +
+				`"; URL=x` + "\n" + bootstrapVerifyChecksum
+
+			out, runErr := exec.CommandContext(t.Context(), "sh", "-c", script).CombinedOutput() //nolint:gosec // runs the test's own script
+			if (runErr == nil) != testCase.wantOK {
+				t.Errorf("checksum step err = %v, want ok=%v\n%s", runErr, testCase.wantOK, out)
+			}
+		})
+	}
+}
+
+// prepareTestSHA256 returns the hex SHA-256 of the file at path.
+func prepareTestSHA256(t *testing.T, path string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:])
 }

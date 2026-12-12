@@ -31,7 +31,8 @@ func destroyExplainPhases() []phase {
 			Num:   destroyStepLoad,
 			Title: "Load config + metadata",
 			Narrative: "Reads nextdeploy.yml for target type + provider, and .nextdeploy/metadata.json " +
-				"for the app name. Missing metadata is a warning — destroy proceeds with whatever cfg declares.",
+				"for the app name. Missing metadata is a warning — destroy proceeds with whatever cfg declares. " +
+				"On VPS, metadata naming a different app than nextdeploy.yml is refused before the prompt.",
 			Ref:      "cli/cmd/destroy.go:22",
 			Function: "config.Load + json.Unmarshal(metadata.json)",
 			Input:    "",
@@ -57,7 +58,7 @@ func destroyExplainPhases() []phase {
 			Narrative: "Cloudflare: deletes the Worker script + R2 bucket. AWS: removes Lambda functions, " +
 				"CloudFront distribution, S3 bucket, Secrets Manager entries (best-effort). " +
 				"10-minute context deadline.",
-			Ref:      "cli/internal/serverless/cloudflare.go:618",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:492",
 			Function: "Provider.Destroy",
 			Input:    "",
 			Output:   "",

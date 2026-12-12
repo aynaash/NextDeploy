@@ -472,7 +472,17 @@ func (r initRunner) writeTemplateConfig(opts templateOptions) error {
 		return err
 	}
 
-	err = os.WriteFile(configFileName, []byte(configContent), configFileMode)
+	// An existing nextdeploy.yml is the user's tuned config: never replace
+	// it with the sample. The sniff path and scaffold keep it too.
+	target := configFileName
+
+	_, statErr := os.Stat(configFileName)
+	if statErr == nil {
+		target = suggestedConfigFileName
+		r.log.Warn("nextdeploy.yml already exists — writing the generated config to %s instead.", target)
+	}
+
+	err = os.WriteFile(target, []byte(configContent), configFileMode)
 	if err != nil {
 		return fmt.Errorf("failed to save configuration: %w", err)
 	}

@@ -17,10 +17,13 @@ permissions:
 
 jobs:
   destroy:
+    # Same scope as the preview job: same-repo PRs, "preview" environment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    environment: preview
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Download the pinned, prebuilt release and verify its published checksum.
       - name: Install nextdeploy CLI (pinned)

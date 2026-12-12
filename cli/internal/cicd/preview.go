@@ -54,12 +54,17 @@ permissions:
 
 jobs:
   preview:
+    # The job runs the PR's code with Cloudflare credentials. Fork PRs get no
+    # secrets, so they are skipped. Give the "preview" environment a
+    # preview-only token, or required reviewers, to limit what a PR can reach.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    environment: preview
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
 
@@ -103,7 +108,7 @@ const previewWorkflowTail = `
       # The HTML marker lets this job UPDATE its own comment on every push
       # instead of adding one per commit.
       - name: Comment preview URL
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PREVIEW_URL: ${{ steps.deploy.outputs.url }}
         with:
@@ -161,10 +166,13 @@ permissions:
 
 jobs:
   destroy:
+    # Same scope as the preview job: same-repo PRs, "preview" environment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    environment: preview
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
 `
 

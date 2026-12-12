@@ -16,6 +16,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/envstore"
 )
 
 const (
@@ -872,28 +873,20 @@ func secretsWriteVPS(
 	return secretsSyncVPS(cfg.App.Name, values, opts, log, deps)
 }
 
-// secretsParseEnvLines keeps the KEY=VALUE lines of a .env file, skipping
-// blanks, comments and DOPPLER_* keys.
+// secretsParseEnvLines returns the KEY=VALUE pairs of a .env file, skipping
+// blanks, comments and DOPPLER_* keys. Values are read as dotenv reads them
+// (quotes stripped, `export` and inline comments dropped), so the app gets
+// the same value `next dev` or Doppler would give it.
 func secretsParseEnvLines(data string) []string {
 	var secrets []string
 
 	for line := range strings.SplitSeq(data, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		key, value, ok := envstore.ParseLine(line)
+		if !ok || key == "" || strings.HasPrefix(key, "DOPPLER_") {
 			continue
 		}
 
-		// Handle basic KEY=VALUE parsing.
-		key, _, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-
-		if strings.HasPrefix(strings.TrimSpace(key), "DOPPLER_") {
-			continue
-		}
-
-		secrets = append(secrets, line)
+		secrets = append(secrets, key+"="+value)
 	}
 
 	return secrets

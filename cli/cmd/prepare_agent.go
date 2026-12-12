@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/palette"
 )
@@ -21,9 +23,44 @@ import (
 // that reads like a NextDeploy bug. nextdeployd is a static Go binary: the only
 // thing this path needs on the target is a shell and curl (or wget).
 
-// releaseAPIURL is where the target resolves the daemon binary from. It is the
-// same source the legacy playbook used, so both paths install identical bits.
+// releaseAPIURL is where a dev build of the CLI resolves the daemon release
+// from. A released CLI installs its own version instead.
 const releaseAPIURL = "https://api.github.com/repos/aynaash/nextdeploy/releases/latest"
+
+// releaseVersionPattern matches a released CLI version ("1.4.2" or "v1.4.2"),
+// not "dev" or a snapshot build.
+var releaseVersionPattern = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
+
+// bootstrapResolveLatest sets TAG to the latest release, for a CLI that is
+// not a release itself.
+const bootstrapResolveLatest = `
+TAG="$($FETCH ` + releaseAPIURL + ` | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
+if [ -z "$TAG" ]; then
+  echo "could not resolve the latest nextdeploy release tag (no network, or GitHub rate limit)" >&2
+  exit 1
+fi
+echo "This CLI is a development build; installing the latest release (${TAG})."
+`
+
+// bootstrapVerifyChecksum checks the downloaded archive ($DL) against the
+// release's checksums.txt ($SUMS) before anything is extracted or installed
+// as root. It needs $ARCHIVE (the asset name) and $URL (for the message).
+const bootstrapVerifyChecksum = `EXPECTED="$(awk -v a="$ARCHIVE" '$2 == a { print $1; exit }' "$SUMS")"
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$DL" | awk '{ print $1 }')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL="$(shasum -a 256 "$DL" | awk '{ print $1 }')"
+else
+  echo "neither sha256sum nor shasum is available to verify the download" >&2
+  exit 1
+fi
+if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+  echo "checksum mismatch for $ARCHIVE (URL: $URL); refusing to install it" >&2
+  rm -f "$DL" "$SUMS"
+  exit 1
+fi
+rm -f "$SUMS"
+`
 
 // prepareBootstrapDetect is the start of bootstrapScript: it works out how
 // to escalate (sudo or not), the target's architecture, and which fetcher to
@@ -68,18 +105,30 @@ fi
 // passed through an SSH command line on a minimal image. Every step is
 // re-runnable: an already-current binary is reused rather than re-downloaded.
 func bootstrapScript(prepareArgs string) string {
-	return prepareBootstrapDetect + `
-TAG="$($FETCH ` + releaseAPIURL + ` | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
-if [ -z "$TAG" ]; then
-  echo "could not resolve the latest nextdeploy release tag (no network, or GitHub rate limit)" >&2
-  exit 1
-fi
+	return bootstrapScriptFor(shared.Version, prepareArgs)
+}
 
+// bootstrapScriptFor is bootstrapScript for a CLI at cliVersion. A released
+// CLI installs the daemon release with the same version, so every flag it
+// sends is one that daemon knows; a dev build installs the latest release.
+// Either way the archive is checked against the release's checksums.txt.
+func bootstrapScriptFor(cliVersion, prepareArgs string) string {
+	resolveTag := bootstrapResolveLatest
+	if releaseVersionPattern.MatchString(cliVersion) {
+		resolveTag = "\nTAG=\"v" + strings.TrimPrefix(cliVersion, "v") + "\"\n"
+	}
+
+	return prepareBootstrapDetect + resolveTag + `
 VERSION="${TAG#v}"
 ARCHIVE="nextdeployd_${VERSION}_linux_${ARCH}.tar.gz"
-URL="https://github.com/aynaash/nextdeploy/releases/download/${TAG}/${ARCHIVE}"
+RELEASE_URL="https://github.com/aynaash/nextdeploy/releases/download/${TAG}"
+URL="${RELEASE_URL}/${ARCHIVE}"
+DL=/tmp/nextdeployd.tar.gz
+SUMS=/tmp/nextdeployd-checksums.txt
 echo "Fetching nextdeployd ${TAG} for linux/${ARCH}..."
-$FETCH_OUT /tmp/nextdeployd.tar.gz "$URL"
+$FETCH_OUT "$DL" "$URL"
+$FETCH_OUT "$SUMS" "${RELEASE_URL}/checksums.txt"
+` + bootstrapVerifyChecksum + `
 
 # Release assets are GoReleaser archives (the daemon binary plus LICENSE and
 # README.md), not raw executables.
@@ -139,7 +188,22 @@ func runPrepareAgent(
 		return fmt.Errorf("connect to %s: %w", serverName, err)
 	}
 
+	script := bootstrapScript(strings.Join(daemonPrepareArgs(opts), " "))
+
+	// Stream so the operator watches each step land, and so a hang is visible
+	// rather than looking like a silent stall.
+	_, err = srv.ExecuteCommand(ctx, clientKey, script, out)
+	if err != nil {
+		return fmt.Errorf("prepare on %s: %w", serverName, err)
+	}
+
+	return nil
+}
+
+// daemonPrepareArgs turns opts into `nextdeployd prepare` flags.
+func daemonPrepareArgs(opts agentOptions) []string {
 	var args []string
+
 	if opts.SkipRuntimes {
 		args = append(args, "--skip-runtimes")
 	}
@@ -154,8 +218,8 @@ func runPrepareAgent(
 
 	// Always explicit: nextdeployd treats a missing flag as "keep the host's
 	// current mode" (what a CLI from before the flag sends), so only an
-	// explicit =false can switch a locked host back to open. The bootstrap
-	// above installs this CLI's nextdeployd first, so the flag is known.
+	// explicit =false can switch a locked host back to open. Both paths
+	// install this CLI's own nextdeployd release first, so the flag is known.
 	args = append(args, "--behind-cloudflare="+strconv.FormatBool(opts.BehindCloudflare))
 
 	// Only for ingress.type: external, so every other prepare sends exactly
@@ -165,16 +229,16 @@ func runPrepareAgent(
 		args = append(args, "--trusted-proxies="+strings.Join(opts.TrustedProxies, ","))
 	}
 
-	script := bootstrapScript(strings.Join(args, " "))
+	return args
+}
 
-	// Stream so the operator watches each step land, and so a hang is visible
-	// rather than looking like a silent stall.
-	_, err = srv.ExecuteCommand(ctx, clientKey, script, out)
-	if err != nil {
-		return fmt.Errorf("prepare on %s: %w", serverName, err)
-	}
+// hardenAfterPlaybookScript runs the installed daemon's own prepare after the
+// Ansible playbook, as root, without re-installing runtimes.
+func hardenAfterPlaybookScript(opts agentOptions) string {
+	opts.SkipRuntimes = true
 
-	return nil
+	return `if [ "$(id -u)" = "0" ]; then SUDO=""; else SUDO="sudo"; fi
+$SUDO /usr/local/bin/nextdeployd prepare ` + strings.Join(daemonPrepareArgs(opts), " ") + "\n"
 }
 
 // agentOptions mirrors the daemon's prepare flags so the CLI can pass them on.

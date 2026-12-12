@@ -547,7 +547,7 @@ func TestRenderNextDeployYAML_MinimalStubBytes(t *testing.T) {
 		"app:\n  name: bare\n" +
 		"  domain: \"\" # optional custom domain, e.g. example.com — attached automatically on ship\n" +
 		"\nserverless:\n  provider: cloudflare\n" +
-		"  cloudflare:\n    compatibility_date: \"2025-04-01\"\n    compatibility_flags: [nodejs_compat_v2]\n"
+		"  cloudflare:\n    compatibility_date: \"" + config.LatestCFCompatDate + "\"\n"
 	if got != want {
 		t.Errorf("RenderNextDeployYAML =\n%q\nwant\n%q", got, want)
 	}
@@ -608,6 +608,13 @@ func TestWriteCompatibility(t *testing.T) {
 		{
 			name: "defaults",
 			cfg:  newWrangler(nil),
+			want: "      compatibility_date: \"" + config.LatestCFCompatDate + "\"\n",
+		},
+		{
+			// A date from before Node.js compat became the default still
+			// needs the flag.
+			name: "old wrangler date, no flags",
+			cfg:  newWrangler(func(c *WranglerConfig) { c.CompatibilityDate = "2025-04-01" }),
 			want: "      compatibility_date: \"2025-04-01\"\n      compatibility_flags: [nodejs_compat_v2]\n",
 		},
 		{

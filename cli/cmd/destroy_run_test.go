@@ -84,7 +84,45 @@ func TestRunDestroyEarlyExits(t *testing.T) {
 	}
 }
 
-func TestRunDestroyVPSUsesMetadataAppName(t *testing.T) {
+// TestRunDestroyVPSRefusesMetadataNameMismatch: the user confirms the name in
+// nextdeploy.yml, so destroy must never remove a different app named by a
+// stale or copied .nextdeploy/metadata.json — not even with --yes.
+func TestRunDestroyVPSRefusesMetadataNameMismatch(t *testing.T) {
+	for _, yes := range []bool{false, true} {
+		chdirWithNextDeployYAML(t, destroyTestProtectedYAML)
+		withStdinText(t, "demo\n")
+
+		err := os.MkdirAll(".nextdeploy", 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = os.WriteFile(filepath.Clean(destroyMetadataPath), []byte(`{"app_name":"demo-from-build"}`), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		session := newFakeSSHSession()
+
+		_, stderr := captureCmdStreams(t, func() {
+			err = runDestroy(destroyTestOptions(true, yes, ""), sshDeps(t, session))
+		})
+
+		wantExitCode(t, err, 1)
+
+		if len(session.commands) != 0 {
+			t.Errorf("yes=%v: daemon commands = %q, want none", yes, session.commands)
+		}
+
+		if !strings.Contains(stderr, `"demo-from-build"`) || !strings.Contains(stderr, `"demo"`) {
+			t.Errorf("yes=%v: refusal should name both apps:\n%s", yes, stderr)
+		}
+	}
+}
+
+// TestRunDestroyVPSUsesConfirmedAppName: with metadata that agrees with the
+// config, the daemon is asked to destroy the confirmed name.
+func TestRunDestroyVPSUsesConfirmedAppName(t *testing.T) {
 	chdirWithNextDeployYAML(t, destroyTestProtectedYAML)
 	withStdinText(t, "demo\n")
 
@@ -93,7 +131,7 @@ func TestRunDestroyVPSUsesMetadataAppName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = os.WriteFile(filepath.Clean(destroyMetadataPath), []byte(`{"app_name":"demo-from-build"}`), 0o600)
+	err = os.WriteFile(filepath.Clean(destroyMetadataPath), []byte(`{"app_name":"demo"}`), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +149,7 @@ func TestRunDestroyVPSUsesMetadataAppName(t *testing.T) {
 		t.Errorf("confirmation prompt missing:\n%s", stdout)
 	}
 
-	want := "sudo /usr/local/bin/nextdeployd destroy --appName='demo-from-build' " +
+	want := "sudo /usr/local/bin/nextdeployd destroy --appName='demo' " +
 		"--socket-path=/run/nextdeployd/nextdeployd.sock"
 	if len(session.commands) != 1 || session.commands[0] != want {
 		t.Errorf("daemon command = %q, want %q", session.commands, want)

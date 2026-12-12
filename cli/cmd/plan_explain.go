@@ -5,7 +5,7 @@ const planGoFile = "cli/cmd/plan.go"
 // Text the plan explain shares with other commands' explain steps.
 const (
 	planInitTitle    = "Initialize provider"
-	planInitRef      = "cli/internal/serverless/cloudflare.go:153"
+	planInitRef      = "cli/internal/serverless/cloudflare/provider.go:193"
 	planInitFunc     = "CloudflareProvider.Initialize"
 	planConfigInput  = "*config.NextDeployConfig"
 	planRenderOutput = "stdout table"
@@ -74,7 +74,7 @@ func planExplainComputePhases() []phase {
 			Narrative: "Walks every resource kind (Hyperdrive, Queues, Vectorize, AI Gateway, DNS) " +
 				"and compares declared config vs. current CF state. Produces []PlanItem entries " +
 				"with per-resource verdicts.",
-			Ref:      "cli/internal/serverless/cloudflare_plan.go:58",
+			Ref:      "cli/internal/serverless/cloudflare/plan.go:109",
 			Function: "CloudflareProvider.Plan",
 			Input:    planConfigInput,
 			Output:   "*PlanResult with PlanCreate / PlanUpdate / PlanNoOp / PlanImmutableDrift",

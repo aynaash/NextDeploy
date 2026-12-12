@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -192,6 +193,21 @@ func TestRenderPreviewWorkflows(t *testing.T) {
 
 	if !strings.Contains(preview, "NEXTDEPLOY_CF_STATE_KEY") || !strings.Contains(cleanup, "NEXTDEPLOY_CF_STATE_KEY") {
 		t.Error("preview workflows must pass the optional shared resource-state secret")
+	}
+
+	// The jobs run the PR's own code with Cloudflare credentials. A fork PR
+	// gets no secrets (and would fail confusingly), so it is skipped; the
+	// preview environment lets the owner scope a preview-only token to it or
+	// require a reviewer before a PR's code sees any secret.
+	for name, yml := range map[string]string{"preview": preview, "cleanup": cleanup} {
+		for _, want := range []string{
+			"if: github.event.pull_request.head.repo.full_name == github.repository",
+			"environment: preview",
+		} {
+			if !strings.Contains(yml, want) {
+				t.Errorf("%s workflow missing %q", name, want)
+			}
+		}
 	}
 }
 
@@ -444,6 +460,70 @@ func TestVPSShipCommandPicksEveryServerInAFleet(t *testing.T) {
 		wantAll := !strings.Contains(name, "aws") && !strings.Contains(name, "alone")
 		if strings.Contains(yml, "ship --verify --all") != wantAll {
 			t.Errorf("%s: ship --all present = %v, want %v", name, !wantAll, wantAll)
+		}
+	}
+}
+
+// TestGeneratedWorkflowsPinActionsToCommits: the jobs hold deploy
+// credentials, and a tag can be moved to other code. Every action is pinned
+// to a full commit SHA (the comment keeps the tag readable for Dependabot).
+func TestGeneratedWorkflowsPinActionsToCommits(t *testing.T) {
+	usesLine := regexp.MustCompile(`uses:\s*(\S+)`)
+	pinned := regexp.MustCompile(`^[\w.-]+/[\w.-]+@[0-9a-f]{40}$`)
+
+	workflows := map[string]string{
+		"preview": RenderPreviewWorkflow(),
+		"cleanup": RenderPreviewCleanupWorkflow(),
+	}
+
+	entries, err := os.ReadDir("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "github-") {
+			data, readErr := os.ReadFile(filepath.Join("testdata", entry.Name()))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+
+			workflows[entry.Name()] = string(data)
+		}
+	}
+
+	for name, yml := range workflows {
+		for _, match := range usesLine.FindAllStringSubmatch(yml, -1) {
+			if !pinned.MatchString(match[1]) {
+				t.Errorf("%s: %q is not pinned to a commit SHA", name, match[1])
+			}
+		}
+	}
+}
+
+// TestGeneratedWorkflowsDoNotPipeBunInstaller: bun.sh/install downloads the
+// bun binary with no checksum, while the job holds deploy credentials. Bun
+// comes from the npm registry instead, which checks each tarball's integrity
+// hash. (Doppler's installer verifies a GPG signature itself.)
+func TestGeneratedWorkflowsDoNotPipeBunInstaller(t *testing.T) {
+	entries, err := os.ReadDir("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		data, readErr := os.ReadFile(filepath.Join("testdata", entry.Name()))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+
+		yml := string(data)
+		if strings.Contains(yml, "bun.sh/install") {
+			t.Errorf("%s pipes the unverified bun installer", entry.Name())
+		}
+
+		if strings.Contains(yml, "bun.lock") && !strings.Contains(yml, "npm install --global bun") {
+			t.Errorf("%s handles bun.lock but does not install bun from npm", entry.Name())
 		}
 	}
 }
