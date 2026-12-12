@@ -2,7 +2,7 @@
 title: Several servers
 lede: "What changes when one Next.js app runs on more than one VPS: the cache, the Server Actions key and TLS certificates, and how `ship --all` checks them before it deploys."
 status: ready
-sourceRef: cli/internal/fleet/readiness.go, cli/internal/cachehandler/nextdeploy-cache-handler.cjs, cli/cmd/cache.go
+sourceRef: cli/internal/fleet/readiness.go, cli/internal/cachehandler/nextdeploy-cache-handler.cjs, cli/cmd/cache.go, daemon/internal/prepare/timesync.go, shared/hostsec/checks.go
 related:
   - title: Zero-Downtime Cutover
     href: /docs/vps/atomic-cutover
@@ -107,6 +107,18 @@ For another DNS provider, NextDeploy doesn't configure Caddy: `ship --all` warns
 On one server, nothing changes unless you set the token secret: without it, Caddy keeps using the HTTP challenge.
 
 Behind a Cloudflare load balancer with `ingress.tls_challenge: origin_ca`, no ACME challenge is needed: `ship --all` skips these checks, and a server with the Origin CA certificate installed serves it even when `dns_provider` is set. See [Load balancer](/docs/vps/load-balancer).
+
+## Clocks
+
+The shared cache compares times written by different servers. When `web-01` runs `revalidateTag`, it stores the time it did so in Redis. When `web-02` later reads a cached page, the handler compares that time with the time the page was stored, which may have been on `web-03`. If one server's clock runs ahead, the pages it stores look newer than the revalidation, and the old page keeps being served. If a clock runs behind, the pages it stores just after a revalidation look older than it, so they're treated as expired and rendered again.
+
+So `nextdeploy prepare` keeps each server's clock synced. It enables `systemd-timesyncd` (chrony on RHEL-family), unless chrony, ntpd, ntpsec or openntpd is already running, in which case it leaves that one alone rather than start a second client to fight it. This runs even with `--skip-hardening`. Near the end, prepare warns if the clock still isn't synchronized:
+
+```text
+timedatectl reports the clock is not synchronized yet: check `timedatectl timesync-status` and that UDP 123 out is allowed
+```
+
+The warning doesn't stop prepare: the server still serves traffic. `nextdeploy security check` reports the same thing (Medium, `clock`): `The clock is not synchronized: cache timestamps, TLS checks and logs drift`. Run it on each server after `prepare --all`.
 
 ## Every check
 

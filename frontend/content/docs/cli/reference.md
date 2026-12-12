@@ -483,6 +483,7 @@ nextdeploy prepare [flags]
 - `--skip-runtimes`: Skip Node.js/Bun runtime installation.
 - `--skip-hardening`: Skip all hardening: logrotate, fail2ban, SSH hardening, the firewall and automatic security updates.
 - `--skip-firewall`: Harden the host but leave the firewall alone (for a host that serves other ports, or one your provider firewalls).
+- `--ansible`: Use the legacy Ansible playbook (needs `ansible-playbook` on your machine and `python3` on the server). After the playbook, prepare runs `nextdeployd prepare --skip-runtimes` on the server with the same flags, so the host is hardened as on the default path. If that step fails, prepare fails.
 - `--stream`: Stream raw remote SSH output to your terminal.
 - `--verbose` / `-v`: Enable detailed diagnostic output.
 
