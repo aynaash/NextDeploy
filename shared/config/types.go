@@ -102,6 +102,10 @@ type ServerlessConfig struct {
 	// shared across boundaries.
 	KMSKeyID string `yaml:"kms_key_id,omitempty"`
 
+	// AlarmSNSTopicARN is the SNS topic the Lambda error-rate alarm notifies
+	// when it fires and when it clears. Empty: the alarm notifies no one.
+	AlarmSNSTopicARN string `yaml:"alarm_sns_topic_arn,omitempty"`
+
 	// Cloudflare-specific config. Ignored when Provider != "cloudflare".
 	// Each field maps directly to a Cloudflare API call (or a chunk of one)
 	// to keep translation from wrangler.toml mechanical.

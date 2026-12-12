@@ -49,8 +49,6 @@ const (
 	// awsLambdaBootstrapFileMode is the mode of the bootstrap executable inside
 	// an embedded Lambda zip.
 	awsLambdaBootstrapFileMode = 0o755
-	// awsACMRegion is the only region CloudFront accepts certificates from.
-	awsACMRegion = "us-east-1"
 	// awsLambdaLastModifiedLayout is the timestamp layout Lambda uses for
 	// FunctionConfiguration.LastModified.
 	awsLambdaLastModifiedLayout = "2006-01-02T15:04:05.000-0700"
@@ -125,9 +123,10 @@ func (p *AWSProvider) Initialize(ctx context.Context, appCfg *cfgtypes.NextDeplo
 	return p.probeSecretsExtensionLayer(ctx, appCfg)
 }
 
-// Destroy removes the app's CloudFront distributions, Lambda function, S3
-// bucket and secret. Every step is best-effort: failures are logged and the
-// next resource is still attempted, so the method always returns nil.
+// Destroy removes the app's CloudFront distributions, Lambda functions (main,
+// image optimizer, revalidator), S3 buckets, secret, revalidation queues, log
+// groups and error alarm. Every step is best-effort: failures are logged and
+// the next resource is still attempted, so the method always returns nil.
 func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployConfig) error {
 	p.log.Info("Destroying AWS Serverless resources for app: %s...", appCfg.App.Name)
 
@@ -136,6 +135,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployCo
 	p.destroyCloudFrontDistributions(ctx, cloudfront.NewFromConfig(p.cfg),
 		"nextdeploy-"+strings.ToLower(bucketName), appCfg.App.Domain.Name)
 	p.destroyLambdaFunction(ctx, p.getLambdaFunctionName(appCfg))
+	p.destroyAuxiliaryResources(ctx, p.getLambdaFunctionName(appCfg), appCfg.App.Name, appCfg.App.Environment)
 	p.destroyAssetBucket(ctx, bucketName)
 	p.destroyAssetBucket(ctx, p.getDeployBucketName(appCfg))
 	p.destroyAppSecret(ctx, p.secretName(appCfg.App.Name))
@@ -603,14 +603,7 @@ func (p *AWSProvider) fillCloudFrontResourceInfo(
 // fillCertificateResourceInfo looks up the ACM certificate for the custom
 // domain. ACM certificates for CloudFront always live in us-east-1.
 func (p *AWSProvider) fillCertificateResourceInfo(ctx context.Context, res *core.ServerlessResourceMap) {
-	acmCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(awsACMRegion))
-	if err != nil {
-		p.verboseLog("  Could not load AWS config for ACM: %v", err)
-
-		return
-	}
-
-	p.describeCertificateInto(ctx, acm.NewFromConfig(acmCfg), res)
+	p.describeCertificateInto(ctx, acm.NewFromConfig(p.acmConfig()), res)
 }
 
 // describeCertificateInto records the certificate ARN, status and DNS

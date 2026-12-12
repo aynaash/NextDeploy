@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/smithy-go"
@@ -1050,7 +1051,7 @@ func TestEnsureLambdaErrorAlarm(t *testing.T) {
 	endpoint := newFakeAWSEndpoint(t)
 	endpoint.sequence("PutMetricAlarm", cborOK())
 
-	err := endpoint.provider().ensureLambdaErrorAlarm(t.Context(), testFn)
+	err := endpoint.provider().ensureLambdaErrorAlarm(t.Context(), testFn, "")
 	if err != nil {
 		t.Fatalf("ensureLambdaErrorAlarm: %v", err)
 	}
@@ -1066,9 +1067,61 @@ func TestEnsureLambdaErrorAlarm(t *testing.T) {
 		Body:    "",
 	})
 
-	err = failing.provider().ensureLambdaErrorAlarm(t.Context(), testFn)
+	err = failing.provider().ensureLambdaErrorAlarm(t.Context(), testFn, "")
 	if err == nil || !strings.Contains(err.Error(), "failed to create cloudwatch alarm") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The alarm notified no one. With serverless.alarm_sns_topic_arn set, ship
+// sends the topic as the alarm and OK action; without it, ship says in one
+// line that the alarm notifies no one and names the key to set.
+func TestEnsureLambdaErrorAlarmNotifiesTopic(t *testing.T) {
+	t.Parallel()
+
+	const topic = "arn:aws:sns:us-east-1:123456789012:alerts"
+
+	input := lambdaErrorRateAlarmInput(testFn, topic)
+	if !slices.Equal(input.AlarmActions, []string{topic}) || !slices.Equal(input.OKActions, []string{topic}) {
+		t.Fatalf("actions = %v / %v, want the topic", input.AlarmActions, input.OKActions)
+	}
+
+	input = lambdaErrorRateAlarmInput(testFn, "")
+	if len(input.AlarmActions) != 0 || len(input.OKActions) != 0 {
+		t.Fatalf("actions without a topic = %v / %v", input.AlarmActions, input.OKActions)
+	}
+
+	for _, deploy := range []struct {
+		topic      string
+		wantNotice bool
+	}{{topic: topic, wantNotice: false}, {topic: "", wantNotice: true}} {
+		endpoint := newFakeAWSEndpoint(t)
+		endpoint.sequence("PutMetricAlarm", cborOK())
+
+		var logs bytes.Buffer
+
+		prov := endpoint.provider()
+		prov.log.SetOutput(&logs)
+
+		err := prov.ensureLambdaErrorAlarm(t.Context(), testFn, deploy.topic)
+		if err != nil {
+			t.Fatalf("ensureLambdaErrorAlarm: %v", err)
+		}
+
+		sent := strings.Contains(endpoint.calls("PutMetricAlarm")[0].Body, topic)
+		notice := strings.Contains(logs.String(), "notify no one") &&
+			strings.Contains(logs.String(), "serverless.alarm_sns_topic_arn")
+
+		if sent != !deploy.wantNotice || notice != deploy.wantNotice {
+			t.Errorf("topic %q: sent topic = %v, notice = %v; logs = %s", deploy.topic, sent, notice, logs.String())
+		}
+	}
+
+	sCfg := newTestServerlessConfig()
+	sCfg.AlarmSNSTopicARN = topic
+
+	if alarmTopicARN(nil) != "" || alarmTopicARN(sCfg) != topic {
+		t.Error("alarmTopicARN does not read serverless.alarm_sns_topic_arn")
 	}
 }
 
@@ -1081,7 +1134,7 @@ func TestEnsureLambdaObservabilityIsBestEffort(t *testing.T) {
 
 	prov := endpoint.provider()
 	prov.log.SetOutput(&logs)
-	prov.ensureLambdaObservability(t.Context(), testFn)
+	prov.ensureLambdaObservability(t.Context(), testFn, "")
 
 	if !strings.Contains(logs.String(), "Failed to ensure Log Group") ||
 		!strings.Contains(logs.String(), "Failed to ensure CloudWatch Alarm") {
@@ -1647,5 +1700,44 @@ func TestWarnOutdatedRuntime(t *testing.T) {
 				t.Errorf("warning %q missing %q", logs.String(), testCase.want)
 			}
 		})
+	}
+}
+
+// The alarm is described as "error rate above 1%", so it must alarm on
+// 100 * Errors / Invocations > 1, not on Sum(Errors) >= 1, which a single
+// error trips. (kumo rejects metric-math alarms, so this checks the input.)
+func TestLambdaErrorRateAlarmInput(t *testing.T) {
+	t.Parallel()
+
+	input := lambdaErrorRateAlarmInput("shop-prod", "")
+
+	if aws.ToString(input.MetricName) != "" || aws.ToString(input.AlarmName) != "shop-prod-error-rate" {
+		t.Fatalf("alarm %s watches raw metric %q, want the error-rate expression",
+			aws.ToString(input.AlarmName), aws.ToString(input.MetricName))
+	}
+
+	returned := 0
+
+	for _, query := range input.Metrics {
+		if !aws.ToBool(query.ReturnData) {
+			if query.MetricStat == nil || aws.ToString(query.MetricStat.Stat) != "Sum" ||
+				query.MetricStat.Metric.Dimensions[0].Value == nil {
+				t.Fatalf("input query %s = %+v", aws.ToString(query.Id), query.MetricStat)
+			}
+
+			continue
+		}
+
+		returned++
+
+		if aws.ToString(query.Expression) != "100 * errors / invocations" {
+			t.Fatalf("expression = %q", aws.ToString(query.Expression))
+		}
+	}
+
+	if returned != 1 || len(input.Metrics) != 3 || aws.ToFloat64(input.Threshold) != 1 ||
+		input.ComparisonOperator != cwtypes.ComparisonOperatorGreaterThanThreshold ||
+		aws.ToString(input.TreatMissingData) != "notBreaching" {
+		t.Fatalf("alarm input = %+v", input)
 	}
 }

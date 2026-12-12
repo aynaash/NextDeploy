@@ -439,3 +439,33 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// .nextdeploy/.env is also where the VPS settings live as KEY=value lines
+// (shared/config/server_resolve.go, and the error messages that tell users
+// to put VPS_HOST there). That dotenv file is not the managed JSON store:
+// loading must not fail on it, its deploy settings must not become app
+// secrets, and it does not make secrets "declared".
+func TestLoadLocalSecrets_DotenvAtManagedPathIsNotTheStore(t *testing.T) {
+	t.Chdir(t.TempDir())
+	clearDopplerEnv(t)
+
+	err := os.MkdirAll(".nextdeploy", 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, ".nextdeploy/.env", "export VPS_HOST=\"198.51.100.2\"\nDEPLOY_USER=deploy\n")
+
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles())
+	if err != nil {
+		t.Fatalf("LoadLocalSecrets: %v", err)
+	}
+
+	if _, ok := got["VPS_HOST"]; ok {
+		t.Errorf("deploy settings leaked into the app secrets: %v", got)
+	}
+
+	if SecretsDeclared(configWithFiles()) {
+		t.Error("a dotenv .nextdeploy/.env must not count as a declared secret store")
+	}
+}

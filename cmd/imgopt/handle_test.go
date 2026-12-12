@@ -223,9 +223,15 @@ func appServer(t *testing.T, seen *[]*http.Request) *httptest.Server {
 func call(t *testing.T, opt *optimizer, params, headers map[string]string) events.APIGatewayV2HTTPResponse {
 	t.Helper()
 
-	resp, err := opt.handle(context.Background(), &events.APIGatewayV2HTTPRequest{
-		QueryStringParameters: params, Headers: headers,
-	})
+	req := &events.APIGatewayV2HTTPRequest{QueryStringParameters: params, Headers: headers}
+	if opt.originSecret == "" {
+		// Without a secret only an IAM-authenticated request is served.
+		req.RequestContext.Authorizer = &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{
+			IAM: &events.APIGatewayV2HTTPRequestContextAuthorizerIAMDescription{AccountID: "123456789012"},
+		}
+	}
+
+	resp, err := opt.handle(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +414,8 @@ func TestHandle_ThroughLambdaRuntime(t *testing.T) {
 
 	handler := lambda.NewHandler(nextConfigOptimizer(t).handle)
 
-	out, err := handler.Invoke(context.Background(), []byte(`{"queryStringParameters":{"w":"123","q":"75","url":"/a.png"}}`))
+	out, err := handler.Invoke(context.Background(), []byte(`{"queryStringParameters":{"w":"123","q":"75","url":"/a.png"},`+
+		`"requestContext":{"authorizer":{"iam":{"accountId":"123456789012"}}}}`))
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -422,5 +429,26 @@ func TestHandle_ThroughLambdaRuntime(t *testing.T) {
 
 	if resp.StatusCode != http.StatusBadRequest || resp.Body != `"w" parameter (width) of 123 is not allowed` {
 		t.Fatalf("got %d %q", resp.StatusCode, resp.Body)
+	}
+}
+
+// With no origin secret configured, a request the Function URL did not
+// authenticate with IAM must be refused: the URL is public once its auth
+// type is NONE, so failing open would leave it open to everyone.
+func TestHandle_NoSecretRefusesUnauthenticated(t *testing.T) {
+	t.Parallel()
+
+	opt := nextConfigOptimizer(t)
+	opt.originSecret = ""
+
+	resp, err := opt.handle(context.Background(), &events.APIGatewayV2HTTPRequest{
+		QueryStringParameters: map[string]string{"url": "/pub.png", "w": "640", "q": "75"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unauthenticated request without a secret: %d, want 403", resp.StatusCode)
 	}
 }

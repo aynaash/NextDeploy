@@ -172,6 +172,7 @@ CloudProvider:
 #   isrRevalidation: true      # Enable ISR cache listener Lambda via SQS
 #   imageOptimization: true    # Enable on-the-fly Image Resization Lambda via CloudFront
 #   warmer: true               # Keep the Lambda warm
+#   alarm_sns_topic_arn: arn:aws:sns:us-east-1:123456789012:alerts  # SNS topic the error-rate alarm notifies (unset: it notifies no one)
 #   s3_bucket: my-app-assets   # S3 bucket where public/ and _next/static/ are uploaded
 #   cloudfront_id: EXXXXX      # CloudFront distribution ID — triggers cache invalidation after deploy
 #   lambda_function_name: my-app-handler  # Lambda function name (defaults to app name if omitted)

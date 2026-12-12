@@ -363,16 +363,20 @@ func isDigits(raw string) bool {
 	return raw != "" && strings.Trim(raw, "0123456789") == ""
 }
 
-// originSecretOK checks the CloudFront origin header in constant time. With
-// no secret configured every request passes (a deploy that predates it).
-func (o *optimizer) originSecretOK(headers map[string]string) bool {
+// originSecretOK checks the CloudFront origin header in constant time.
+// With no secret configured (a deploy migrating from an AWS_IAM Function URL,
+// before the secret is set) only a request Lambda already authenticated with
+// IAM passes: the Function URL is public once it is on auth type NONE, so
+// letting everything through would leave it open whenever the variable is
+// missing.
+func (o *optimizer) originSecretOK(req *events.APIGatewayV2HTTPRequest) bool {
 	if o.originSecret == "" {
-		return true
+		return iamAuthorized(req)
 	}
 
 	var given string
 
-	for name, value := range headers {
+	for name, value := range req.Headers {
 		if strings.EqualFold(name, headerOriginGuard) {
 			given = value
 		}
@@ -384,10 +388,16 @@ func (o *optimizer) originSecretOK(headers map[string]string) bool {
 	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
 }
 
+// iamAuthorized reports whether the Function URL authenticated the caller
+// with IAM (auth type AWS_IAM fills requestContext.authorizer.iam).
+func iamAuthorized(req *events.APIGatewayV2HTTPRequest) bool {
+	return req.RequestContext.Authorizer != nil && req.RequestContext.Authorizer.IAM != nil
+}
+
 func (o *optimizer) handle(
 	ctx context.Context, req *events.APIGatewayV2HTTPRequest,
 ) (events.APIGatewayV2HTTPResponse, error) {
-	if !o.originSecretOK(req.Headers) {
+	if !o.originSecretOK(req) {
 		// The value is never logged.
 		fmt.Println("Refused a request without the CloudFront origin secret")
 
