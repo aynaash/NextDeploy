@@ -208,7 +208,9 @@ A server whose SSH host key doesn't match `~/.ssh/known_hosts` is refused with `
 }
 ```
 
-`status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
+`status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `preflight` (credentials and secrets, checked before the build), `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
+
+`warnings` lists every warning and error the run logged, first line only, each once (for example a failed cache purge or an outdated `compatibility_date`). Without `--json`, the same list is printed at the end of the run so it doesn't get lost in the log above.
 
 When `stage` is `build`, the report also has `diagnostics`, parsed from the `next build` output:
 

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/git"
@@ -32,9 +34,10 @@ var errShipHTTPStatus = errors.New("HTTP")
 // shipReport is the single JSON object `nextdeploy ship --json` prints on
 // stdout, on success and on every failure path.
 type shipReport struct {
-	Status string `json:"status"`          // "success" or "failed".
-	Stage  string `json:"stage,omitempty"` // where it failed: config, build, deploy, connect, upload, activate, verify.
-	Error  string `json:"error,omitempty"`
+	Status string `json:"status"` // "success" or "failed".
+	// Stage is where it failed: config, preflight, build, deploy, connect, upload, activate, verify.
+	Stage string `json:"stage,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Diagnostics are the build failures parsed from `next build` output
 	// (file, line, kind, message, hint). Present when stage is "build".
 	Diagnostics   []nextbuild.Diagnostic `json:"diagnostics,omitempty"`
@@ -53,6 +56,9 @@ type shipReport struct {
 	GitDirty      bool                   `json:"git_dirty"`
 	DurationMS    int64                  `json:"duration_ms"`
 	Version       string                 `json:"nextdeploy_version"`
+	// Warnings is every WARN and ERROR line the run logged, first line only,
+	// each once: the problems a long log would otherwise bury.
+	Warnings []string `json:"warnings,omitempty"`
 	// Fleet is the per-server outcome of `ship --all` (absent otherwise).
 	// Its shape is fleet.Report, a stable contract.
 	Fleet *fleet.Report `json:"fleet,omitempty"`
@@ -83,6 +89,9 @@ type shipRun struct {
 	// newTraffic is the load balancer ship --all drains servers through
 	// (ingress.type: cloudflare_lb). nil means the real Cloudflare API.
 	newTraffic func(cfg *config.NextDeployConfig) (fleet.Traffic, error)
+	// preflighted is what the pre-build serverless preflight checked, or
+	// nil on a VPS target. deployBuilt passes it to the serverless deploy.
+	preflighted *serverless.Preflighted
 }
 
 // newShipRun starts a fresh report and, in --json mode, points os.Stdout at
@@ -97,8 +106,12 @@ func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *ship
 		jsonOut: os.Stdout,
 		openSSH: nil,
 
-		newTraffic: nil,
+		newTraffic:  nil,
+		preflighted: nil,
 	}
+
+	// Collect every WARN and ERROR from here on, for the recap emit prints.
+	shared.StartRecap()
 
 	commit, err := git.GetCommitHash(ctx)
 	if err == nil {
@@ -137,6 +150,7 @@ func newShipReport() shipReport {
 		GitDirty:      false,
 		DurationMS:    0,
 		Version:       shared.Version,
+		Warnings:      nil,
 		Fleet:         nil,
 		WAFMode:       "",
 		Readiness:     nil,
@@ -144,7 +158,12 @@ func newShipReport() shipReport {
 	}
 }
 
+// emit ends the run: it repeats the run's warnings in one recap and, in
+// --json mode, prints the report.
 func (r *shipRun) emit() {
+	r.rep.Warnings = shared.StopRecap()
+	r.logRecap()
+
 	if !r.opts.json {
 		return
 	}
@@ -242,4 +261,23 @@ func verifyLiveURL(ctx context.Context, log *shared.Logger, url string) error {
 	}
 
 	return last
+}
+
+// logRecap repeats the run's warnings at the end, so the ones that need
+// action (a failed cache purge, an outdated compatibility_date) aren't lost
+// in the log above.
+func (r *shipRun) logRecap() {
+	if len(r.rep.Warnings) == 0 {
+		return
+	}
+
+	var recap strings.Builder
+
+	fmt.Fprintf(&recap, "%d warning(s) in this run, repeated here so they don't get lost:", len(r.rep.Warnings))
+
+	for _, warning := range r.rep.Warnings {
+		recap.WriteString("\n  • " + warning)
+	}
+
+	r.log.Warn("%s", recap.String())
 }
