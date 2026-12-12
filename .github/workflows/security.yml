@@ -13,12 +13,11 @@ permissions:
   contents: read
 
 env:
-  # Pinned, never @latest (the magefile pins the same versions). osv-scanner is
+  # Pinned, never @latest (the magefile pins govulncheck to the same version). osv-scanner is
   # a downloaded binary, so its sha256 is pinned with it: take the
   # osv-scanner_linux_amd64 line from the release's osv-scanner_SHA256SUMS
   # when bumping.
   GOVULNCHECK_VERSION: "v1.11.0"
-  GOSEC_VERSION: "v2.30.0"
   OSV_SCANNER_VERSION: "v2.7.1"
   OSV_SCANNER_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
 
@@ -44,21 +43,29 @@ jobs:
           go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           govulncheck ./...
 
-      # gosec and osv-scanner are advisory for now (`|| true`): whether they
-      # block CI is an open decision (D-SECURITY-YML). gosec also runs inside
-      # golangci-lint (default: all), which does block.
-      - name: gosec
-        run: |
-          go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
-          gosec -exclude-dir=vendor -exclude-dir=scripts ./... || true
+      # gosec is not run here on its own: it runs inside golangci-lint (CI's
+      # lint job, severity and confidence low, zero issues), where each
+      # reviewed exception carries a //nolint:gosec reason. A second, standalone
+      # gosec reads only #nosec, so it would need every exception twice.
 
+      # Every JS lockfile git tracks, so a nested one cannot hide (an unused
+      # fixture's lockfile pinned a Next.js with critical advisories, unseen).
+      # Go modules are covered by govulncheck, which reports what our code
+      # actually reaches. The binary is pinned and checked against the
+      # release's SHA256SUMS before it runs.
       - name: osv-scanner (JS deps)
         run: |
-          curl -sSfL "https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64" -o osv-scanner
-          echo "${OSV_SCANNER_SHA256}  osv-scanner" | sha256sum -c -
-          install -m 0755 osv-scanner /usr/local/bin/osv-scanner
-          rm osv-scanner
-          osv-scanner scan source frontend/ || true
+          curl -sSfL "https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64" -o "$RUNNER_TEMP/osv-scanner"
+          echo "${OSV_SCANNER_SHA256}  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+          mapfile -t lockfiles < <(git ls-files | grep -E '(^|/)(package-lock\.json|bun\.lock|pnpm-lock\.yaml|yarn\.lock)$')
+          if [ "${#lockfiles[@]}" -eq 0 ]; then
+            echo "::error::no JS lockfiles found; the scan would check nothing"
+            exit 1
+          fi
+          args=()
+          for f in "${lockfiles[@]}"; do args+=(-L "$f"); done
+          "$RUNNER_TEMP/osv-scanner" scan source "${args[@]}"
 
       - name: gitleaks
         uses: gitleaks/gitleaks-action@v3
