@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -320,5 +321,21 @@ func TestServerErrorsWrapSentinels(t *testing.T) {
 	err = ValidateServerConfig(&empty)
 	if !errors.Is(err, ErrInvalidServerConfig) {
 		t.Fatalf("ValidateServerConfig(empty) = %v, want ErrInvalidServerConfig", err)
+	}
+}
+
+func TestServerEnvNames(t *testing.T) {
+	t.Parallel()
+
+	for server, want := range map[string]string{
+		"web-01":  "SSH_PRIVATE_KEY_WEB_01,SSH_PRIVATE_KEY",
+		"Prod.EU": "SSH_PRIVATE_KEY_PROD_EU,SSH_PRIVATE_KEY",
+		"":        "SSH_PRIVATE_KEY",
+		"---":     "SSH_PRIVATE_KEY",
+	} {
+		got := strings.Join(ServerEnvNames(server, "SSH_PRIVATE_KEY"), ",")
+		if got != want {
+			t.Errorf("ServerEnvNames(%q) = %s, want %s", server, got, want)
+		}
 	}
 }

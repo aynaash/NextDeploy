@@ -56,15 +56,23 @@ var (
 	errCertNotForKey     = errors.New("certificate was not issued for this key")
 )
 
-// agentConns caches one ssh-agent connection per socket path for the life of
-// the process. Signers from an agent sign through its connection, so it must
-// stay open while any SSH handshake might still use them.
+// agentConn is a cached ssh-agent client and the connection it talks over.
+type agentConn struct {
+	client agent.ExtendedAgent
+	conn   net.Conn
+}
+
+// agentConns caches one ssh-agent connection per socket path. Signers from an
+// agent sign through its connection, so it stays open while any SSH handshake
+// might still use them. A connection that stops answering (the agent
+// restarted, or a password manager's agent locked) is dropped and dialed
+// again; see agentSigners.
 //
 //nolint:gochecknoglobals // process-wide cache of agent connections; see above.
 var agentConns = struct {
 	mu      sync.Mutex
-	clients map[string]agent.ExtendedAgent
-}{mu: sync.Mutex{}, clients: map[string]agent.ExtendedAgent{}}
+	clients map[string]agentConn
+}{mu: sync.Mutex{}, clients: map[string]agentConn{}}
 
 // getAuthMethods returns the SSH auth methods for cfg: public keys (see
 // authSigners), then the password when one is set.
@@ -312,14 +320,15 @@ func agentSigners(ctx context.Context) ([]ssh.Signer, error) {
 		return nil, errNoAgent
 	}
 
-	client, err := agentClient(ctx, sock)
+	signers, err := listAgentSigners(ctx, sock)
 	if err != nil {
-		return nil, err
+		// The cached connection may be dead while the agent is fine (it
+		// restarted): forget it and dial once more before giving up.
+		signers, err = listAgentSigners(ctx, sock)
 	}
 
-	signers, err := client.Signers()
 	if err != nil {
-		return nil, fmt.Errorf("list ssh-agent keys at %s: %w", sock, err)
+		return nil, err
 	}
 
 	if len(signers) == 0 {
@@ -329,38 +338,92 @@ func agentSigners(ctx context.Context) ([]ssh.Signer, error) {
 	return signers, nil
 }
 
-// agentClient returns the cached agent connection for sock, dialing it once.
-//
-//nolint:ireturn // agent.NewClient returns the agent.ExtendedAgent interface; its concrete type is unexported.
-func agentClient(ctx context.Context, sock string) (agent.ExtendedAgent, error) {
+// listAgentSigners lists the keys of the agent at sock over the cached
+// connection, dialing one if there is none. A connection that fails to list
+// is closed and forgotten, so the next call dials afresh.
+func listAgentSigners(ctx context.Context, sock string) ([]ssh.Signer, error) {
+	cached, err := agentClient(ctx, sock)
+	if err != nil {
+		return nil, err
+	}
+
+	signers, err := cached.client.Signers()
+	if err != nil {
+		dropAgentConn(sock, cached)
+
+		return nil, fmt.Errorf("list ssh-agent keys at %s: %w", sock, err)
+	}
+
+	return signers, nil
+}
+
+// agentClient returns the cached agent connection for sock, dialing it when
+// there is none.
+func agentClient(ctx context.Context, sock string) (agentConn, error) {
 	agentConns.mu.Lock()
 	defer agentConns.mu.Unlock()
 
-	if client, ok := agentConns.clients[sock]; ok {
-		return client, nil
+	if cached, ok := agentConns.clients[sock]; ok {
+		return cached, nil
 	}
 
 	dialer := net.Dialer{Timeout: sshDialTimeout}
 
 	conn, err := dialer.DialContext(ctx, "unix", sock)
 	if err != nil {
-		return nil, fmt.Errorf("connect to ssh-agent at %s: %w", sock, err)
+		return agentConn{client: nil, conn: nil}, fmt.Errorf("connect to ssh-agent at %s: %w", sock, err)
 	}
 
-	client := agent.NewClient(conn)
-	agentConns.clients[sock] = client
+	cached := agentConn{client: agent.NewClient(conn), conn: conn}
+	agentConns.clients[sock] = cached
 
-	return client, nil
+	return cached, nil
+}
+
+// dropAgentConn closes and forgets stale, unless another caller has already
+// replaced it with a fresh connection.
+func dropAgentConn(sock string, stale agentConn) {
+	agentConns.mu.Lock()
+	defer agentConns.mu.Unlock()
+
+	if current, ok := agentConns.clients[sock]; ok && current.conn == stale.conn {
+		delete(agentConns.clients, sock)
+	}
+
+	closeQuietly("stale ssh-agent connection", stale.conn)
 }
 
 // identityKey is the key an identity authenticates as: a certificate's
 // underlying key, or the key itself.
 func identityKey(pub ssh.PublicKey) []byte {
-	if cert, isCert := pub.(*ssh.Certificate); isCert {
+	if cert, isCert := asCertificate(pub); isCert {
 		return cert.Key.Marshal()
 	}
 
 	return pub.Marshal()
+}
+
+// asCertificate returns pub as a certificate when it is one. ssh-agent hands
+// identities back as *agent.Key, whose Type() is the certificate algorithm
+// but which is not an *ssh.Certificate, so a type assertion alone misses
+// every certificate the agent holds; those are parsed from their wire form.
+func asCertificate(pub ssh.PublicKey) (*ssh.Certificate, bool) {
+	if cert, isCert := pub.(*ssh.Certificate); isCert {
+		return cert, true
+	}
+
+	if !strings.Contains(pub.Type(), "-cert-") {
+		return nil, false
+	}
+
+	parsed, err := ssh.ParsePublicKey(pub.Marshal())
+	if err != nil {
+		return nil, false
+	}
+
+	cert, isCert := parsed.(*ssh.Certificate)
+
+	return cert, isCert
 }
 
 // certificatesFirst orders certificates before plain keys, keeping the
@@ -375,7 +438,7 @@ func certificatesFirst(signers []ssh.Signer) []ssh.Signer {
 }
 
 func certRank(signer ssh.Signer) int {
-	if _, isCert := signer.PublicKey().(*ssh.Certificate); isCert {
+	if _, isCert := asCertificate(signer.PublicKey()); isCert {
 		return 0
 	}
 
