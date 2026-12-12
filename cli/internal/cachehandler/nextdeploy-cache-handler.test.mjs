@@ -309,7 +309,18 @@ async function fakeRedisServer(options = {}) {
     socket.on("data", (chunk) => {
       buf = Buffer.concat([buf, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
       for (;;) {
-        const r = parseReply(buf, 0);
+        // Bytes that are not RESP (a TLS ClientHello from a rediss:// client)
+        // drop the connection, as Redis does. A throw here would escape the
+        // test as an uncaught exception, often after the test has ended.
+        let r;
+        try {
+          r = parseReply(buf, 0);
+        } catch {
+          socket.destroy();
+
+          return;
+        }
+
         if (r === null) {
           return;
         }

@@ -61,6 +61,12 @@ func buildAndStage(ctx context.Context, t *testing.T, env *harnessEnv) *stageInf
 	must(t, os.RemoveAll(stageDir))
 	must(t, os.MkdirAll(stageDir, dirPerm))
 
+	// next start writes ISR regenerations back into .next, so a build left by
+	// an earlier run starts the reference with that run's revalidated pages
+	// and its ISR checks fail. Build from a clean tree, as the Worker side
+	// starts from empty storage.
+	must(t, os.RemoveAll(filepath.Join(env.frontendDir, ".next")))
+
 	t.Chdir(env.frontendDir)
 
 	cfg, err := config.LoadFromPath(filepath.Join(env.frontendDir, "nextdeploy.yml"))

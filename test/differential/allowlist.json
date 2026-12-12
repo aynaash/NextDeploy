@@ -1,55 +1,5 @@
 {
   "entries": [
-    {
-      "kind": "bug",
-      "finding": "DIFF-1",
-      "scenario": "page /*",
-      "probe": "GET",
-      "field": "header:x-nextjs-cache",
-      "reference": "^HIT$",
-      "cloudflare": "^MISS$",
-      "reason": "Prerendered force-static route handlers (robots.txt, sitemap.xml, manifest, icons) are not served from the build on Cloudflare; the handler runs again on the first request."
-    },
-    {
-      "kind": "bug",
-      "finding": "DIFF-2",
-      "scenario": "next/image",
-      "probe": "local png *",
-      "field": "header:cache-control",
-      "reference": "^public, max-age=14400, must-revalidate$",
-      "cloudflare": "^public, max-age=0$",
-      "reason": "Image passthrough copies the source's Cache-Control instead of applying images.minimumCacheTTL as Next does."
-    },
-    {
-      "kind": "bug",
-      "finding": "DIFF-2",
-      "scenario": "next/image",
-      "probe": "local png *",
-      "field": "header:content-disposition",
-      "reference": "^attachment; filename=",
-      "cloudflare": "^attachment$",
-      "reason": "Image responses carry no filename in Content-Disposition, which Next sets from the source's name and the output format."
-    },
-    {
-      "kind": "bug",
-      "finding": "DIFF-3",
-      "scenario": "next/image",
-      "probe": "disallowed remote host",
-      "field": "status",
-      "reference": "^400$",
-      "cloudflare": "^403$",
-      "reason": "A remote image host not in remotePatterns answers 403; Next answers 400."
-    },
-    {
-      "kind": "bug",
-      "finding": "DIFF-4",
-      "scenario": "*",
-      "probe": "*",
-      "field": "header:content-security-policy",
-      "reference": "^frame-src ",
-      "cloudflare": "^$",
-      "reason": "Responses NextDeploy answers before Next (/_next/static from R2, /_next/image errors, guard 302/401, trigger 403) lack the next.config headers() (here the CSP) that Next adds to every response."
-    },
 
     {
       "kind": "intended",
@@ -103,6 +53,15 @@
       "reference": "^image/webp$",
       "cloudflare": "^image/png$",
       "reason": "Local workerd has no Cloudflare Image Resizing, so the source is passed through unconverted (x-nextcompile-image: passthrough). Resizing is only testable on a preview deploy."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:content-disposition",
+      "reference": "^attachment; filename=\"logo\\.webp\"$",
+      "cloudflare": "^attachment; filename=\"logo\\.png\"$",
+      "reason": "The file name's extension follows the format served, as in Next; locally the source is passed through as PNG (see content-type above)."
     },
     {
       "kind": "intended",

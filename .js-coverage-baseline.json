@@ -1,7 +1,7 @@
 {
   "total": {
-    "lines": 99.23,
-    "branches": 94.96
+    "lines": 99.24,
+    "branches": 95.15
   },
   "files": {
     "cli/internal/cachehandler/nextdeploy-cache-handler.cjs": {
@@ -41,15 +41,15 @@
       "branches": 97.25
     },
     "shared/nextcompile/runtime_src/image.mjs": {
-      "lines": 98.79,
-      "branches": 94.93
+      "lines": 98.83,
+      "branches": 95.08
     },
     "shared/nextcompile/runtime_src/metadata.mjs": {
       "lines": 100,
       "branches": 96.9
     },
     "shared/nextcompile/runtime_src/middleware_match.mjs": {
-      "lines": 99.57,
+      "lines": 99.61,
       "branches": 98.78
     },
     "shared/nextcompile/runtime_src/next_shims/async_storages.mjs": {
@@ -77,8 +77,12 @@
       "branches": 96.49
     },
     "shared/nextcompile/runtime_src/nextserver/cf_cache_handler.mjs": {
-      "lines": 98.11,
-      "branches": 90.22
+      "lines": 98.18,
+      "branches": 90.82
+    },
+    "shared/nextcompile/runtime_src/nextserver/config_headers.mjs": {
+      "lines": 99.49,
+      "branches": 99.46
     },
     "shared/nextcompile/runtime_src/nextserver/edge_sandbox.mjs": {
       "lines": 98.94,
@@ -89,7 +93,7 @@
       "branches": 84.21
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 97.66,
+      "lines": 97.67,
       "branches": 92.92
     },
     "shared/nextcompile/runtime_src/nextserver/raw_body.mjs": {
