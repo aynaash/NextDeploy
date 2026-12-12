@@ -2,7 +2,7 @@
 title: Amazon CloudFront Edge Distribution
 lede: How NextDeploy sets up CloudFront on AWS. Cache behaviors, the origin secret, security headers, ACM SSL certificates, and custom domains.
 status: ready
-sourceRef: cli/internal/serverless/aws/cloudfront.go
+sourceRef: cli/internal/serverless/aws/cloudfront.go, internal/packaging/runtime/bridge.js
 related:
   - title: AWS Lambda Compute
     href: /docs/aws/lambda
@@ -59,6 +59,22 @@ CloudFront adds HSTS, `X-Content-Type-Options`, `Referrer-Policy` and `X-XSS-Pro
 - **Lambda**: the Function URLs have auth type `NONE`, and CloudFront sends a per-app, per-environment origin secret in the `x-nextdeploy-origin-secret` header. The bridge and the image Lambda compare it in constant time and answer `403` to anything without it, so requests that skip CloudFront (and its cache, headers and WAF) are refused. The secret is generated on the first deploy, kept in the distribution's origin config and the functions' environment, and reused on later deploys; it is never logged.
 
 Earlier versions signed Lambda requests with an OAC and `AWS_IAM` auth. That replaced the viewer's `Authorization` header and could not sign POST bodies, so Bearer auth and some POSTs failed. The first deploy with this version migrates in an order that never leaves a gap: CloudFront starts sending the secret (and NextDeploy waits until it is deployed), the new code that checks it goes live, the Function URLs switch to `NONE`, and finally the Lambda OAC is removed.
+
+---
+
+## The visitor's IP address
+
+Next.js and your code usually read the visitor's IP from `X-Forwarded-For` (rate limits, audit logs, `request.headers`). Behind CloudFront that header can't be trusted as it arrives: a visitor can send their own `X-Forwarded-For: 1.2.3.4`, and CloudFront appends the real address after it instead of replacing it. Code that reads the first entry would then see `1.2.3.4`.
+
+So the bridge drops any `X-Forwarded-For` and `X-Real-IP` the visitor sent, and sets both to the address from `CloudFront-Viewer-Address`. CloudFront sets that header itself, as `ip:port` (`198.51.100.10:46532`, or `2001:db8::1:46532` for IPv6), and the bridge keeps only the IP. The origin request policy, `Managed-AllViewerExceptHostHeader`, is what forwards it to the function.
+
+In your app, the first (and only) entry of `X-Forwarded-For` is the visitor:
+
+```ts
+const ip = (await headers()).get('x-forwarded-for') // "198.51.100.10"
+```
+
+If the viewer address is missing or isn't an IP address, neither header is sent, so code that needs an IP should handle it being absent.
 
 ---
 

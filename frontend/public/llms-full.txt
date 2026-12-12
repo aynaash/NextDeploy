@@ -53,6 +53,8 @@ serverless:
 
 `resources` entries with a `binding` are created by `apply`/`ship` and bound to the Worker as `env.<binding>`. Other resource types: `hyperdrive`, `queues`, `vectorize`, `ai_gateway`, `secrets_store`, `dispatch_namespaces`, `dns`. See https://nextdeploy.org/docs/cloudflare/bindings.
 
+D1 `migrations_dir`: `.sql` files run once each, in name order, one statement per request (D1 has no transactions). A failed statement stops the deploy (`apply migration <file> statement N of M (the next deploy resumes here; ...)`); fix the cause and deploy again, it resumes there. A file edited after it partly ran is refused (`migration was partly applied: ...`): restore the file or ask the user to finish it by hand. Don't edit `_nextdeploy_migrations` or `_nextdeploy_migration_progress` yourself. See https://nextdeploy.org/docs/advanced/auto-provisioning#d1-migrations.
+
 ### Linux VPS
 
 ```yaml

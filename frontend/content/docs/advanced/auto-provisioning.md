@@ -2,7 +2,7 @@
 title: Auto-Provisioning
 lede: "You declare resources in nextdeploy.yml. nextdeploy plan shows the drift, and nextdeploy ship creates and wires the Cloudflare and AWS resources."
 status: ready
-sourceRef: cli/internal/serverless/cloudflare/resources.go, cli/internal/serverless/cloudflare/plan.go, cli/cmd/plan.go
+sourceRef: cli/internal/serverless/cloudflare/resources.go, cli/internal/serverless/cloudflare/plan.go, cli/cmd/plan.go, cli/internal/serverless/cloudflare/d1.go, cli/internal/serverless/cloudflare/d1_split.go
 related:
   - title: Cloudflare Bindings
     href: /docs/cloudflare/bindings
@@ -143,6 +143,44 @@ serverless:
           - queue: email-jobs
             dead_letter_queue: email-jobs-dlq
 ```
+
+---
+
+## D1 migrations
+
+With `migrations_dir` set on a D1 resource, every `ship` (unless `--no-provision`) and `apply` runs the `.sql` files in that folder that haven't run yet, in file-name order (`0000_init.sql`, `0001_users.sql`, as drizzle-kit names them). Each file runs once. Its name is recorded in a `_nextdeploy_migrations` table in the database. A database that Wrangler migrated before keeps its history: names already in Wrangler's `d1_migrations` table are copied over and not run again.
+
+### One statement at a time
+
+D1 doesn't accept `BEGIN`/`COMMIT`, and it doesn't promise that a request with several statements is undone when one of them fails. So a file can't run as one transaction. If it ran as one request and failed halfway, its first statements could stay applied with the file unrecorded, and the next deploy would run them again and fail with `table already exists`.
+
+So NextDeploy splits each file into statements and sends them one per request. Each statement goes in the same request as a row in `_nextdeploy_migration_progress` that records it (file name, statement number, SHA-256 of the file). Once the last statement has run, the file is recorded in `_nextdeploy_migrations` and its progress rows are deleted. The splitter knows about semicolons inside strings, quoted names, comments and `CREATE TRIGGER ... BEGIN ... END` bodies.
+
+### When a statement fails
+
+The deploy stops and says where:
+
+```text
+apply migration 0002_orders.sql statement 3 of 5 (the next deploy resumes here; statements before it are recorded and will not run again): ...
+```
+
+Fix the cause (often the statement itself, or data it didn't expect) and deploy again. Statements 1 and 2 are skipped and it starts at statement 3.
+
+Fixing the statement means editing the file, and that changes its hash. A file that was partly applied and then edited is refused, because running the rest of the new file on top of the start of the old one could apply a mix of the two:
+
+```text
+migration was partly applied: 0002_orders.sql ran 2 of its statements, then the file changed since. Restore the file as it was, or finish the migration by hand and delete its rows from _nextdeploy_migration_progress
+```
+
+You have two ways out:
+
+- Restore the file exactly as it was, fix what made the statement fail outside the file (for example the data), and deploy again. It resumes where it stopped.
+- Or finish the migration by hand: run the remaining statements with `wrangler d1 execute`, then record the file as applied and clear its progress, the same two statements NextDeploy runs after a file's last statement:
+  ```sql
+  INSERT OR IGNORE INTO _nextdeploy_migrations (name, applied_at) VALUES ('0002_orders.sql', datetime('now'));
+  DELETE FROM _nextdeploy_migration_progress WHERE name = '0002_orders.sql';
+  ```
+  If you only delete the progress rows, the next deploy runs the edited file again from its first statement.
 
 ---
 
