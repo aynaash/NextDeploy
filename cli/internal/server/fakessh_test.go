@@ -198,7 +198,11 @@ func (f *fakeSSHServer) acceptLoop() {
 }
 
 func (f *fakeSSHServer) serveConn(conn net.Conn) {
-	_, chans, reqs, err := ssh.NewServerConn(conn, f.config)
+	f.mu.Lock()
+	serverConfig := f.config
+	f.mu.Unlock()
+
+	_, chans, reqs, err := ssh.NewServerConn(conn, serverConfig)
 	if err != nil {
 		closeQuietly("rejected conn", conn)
 
@@ -453,6 +457,20 @@ func (f *fakeSSHServer) write(dst io.Writer, text string) {
 // testKeyPair is a fresh ed25519 SSH key.
 type testKeyPair struct {
 	signer ssh.Signer
+}
+
+// setPublicKeyCallback replaces how the server checks client keys, for
+// connections accepted from now on. The config is swapped, not edited, so a
+// connection already being served keeps the one it started with.
+func (f *fakeSSHServer) setPublicKeyCallback(
+	callback func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error),
+) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	next := *f.config
+	next.PublicKeyCallback = callback
+	f.config = &next
 }
 
 // newTestKeyPair returns a fresh ed25519 SSH key.

@@ -244,9 +244,6 @@ func TestRenderDeployWorkflow_VPSSSHHardening(t *testing.T) {
 	for _, want := range []string{
 		"mkdir -p ~/.ssh",
 		"chmod 700 ~/.ssh",
-		"chmod 600 ~/.ssh/id_ed25519",
-		"cp ~/.ssh/id_ed25519 ~/.ssh/id_rsa",
-		"chmod 600 ~/.ssh/id_rsa",
 		"VPS_HOST: ${{ secrets.VPS_HOST }}",
 		"doppler secrets get VPS_HOST --plain",
 		"SSH_KNOWN_HOSTS",

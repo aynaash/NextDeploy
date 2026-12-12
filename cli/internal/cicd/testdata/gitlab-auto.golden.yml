@@ -118,19 +118,11 @@ deploy:
           if [ -n "${DOPPLER_TOKEN:-}" ]; then
             VPS_HOST=$(doppler secrets get VPS_HOST --plain 2>/dev/null || echo "${VPS_HOST:-}")
             export VPS_HOST
-            KEY=$(doppler secrets get SSH_PRIVATE_KEY --plain 2>/dev/null || echo "${SSH_PRIVATE_KEY:-}")
             HOSTS=$(doppler secrets get SSH_KNOWN_HOSTS --plain 2>/dev/null || echo "${SSH_KNOWN_HOSTS:-}")
             SSH_KEY_PASSPHRASE=$(doppler secrets get SSH_KEY_PASSPHRASE --plain 2>/dev/null || echo "${SSH_KEY_PASSPHRASE:-}")
             export SSH_KEY_PASSPHRASE
           else
-            KEY="${SSH_PRIVATE_KEY:-}"
             HOSTS="${SSH_KNOWN_HOSTS:-}"
-          fi
-          if [ -n "$KEY" ]; then
-            echo "$KEY" > ~/.ssh/id_ed25519
-            chmod 600 ~/.ssh/id_ed25519
-            cp ~/.ssh/id_ed25519 ~/.ssh/id_rsa
-            chmod 600 ~/.ssh/id_rsa
           fi
           if [ -n "$HOSTS" ]; then
             echo "$HOSTS" >> ~/.ssh/known_hosts

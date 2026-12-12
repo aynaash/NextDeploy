@@ -167,7 +167,46 @@ func TestServerKeys(t *testing.T) {
 	}
 }
 
+// sshKeyServer is a fully set server entry whose ssh_key is ${SSH_PRIVATE_KEY}.
+func sshKeyServer(keyPath, passphrase string) ServerConfig {
+	return ServerConfig{
+		WebServer: nil, Name: "web-01", Host: "203.0.113.11", Port: 0, Username: "deploy", Password: "",
+		KeyPath: keyPath, SSHKey: "${SSH_PRIVATE_KEY}", KeyPassphrase: passphrase,
+	}
+}
+
 func TestResolveServersWith(t *testing.T) {
+	t.Run("ssh_key reads ${SSH_PRIVATE_KEY}, so one nextdeploy.yml serves laptop and CI", func(t *testing.T) {
+		// Resolution copies the value verbatim; parsing it is the SSH client's job.
+		const pemKey = "line one\nline two\n"
+
+		servers := []ServerConfig{sshKeyServer("", "")}
+
+		resolveServersWith(servers, fakeEnv(map[string]string{"SSH_PRIVATE_KEY": pemKey}), newFakeCreds(nil).load)
+
+		if servers[0].SSHKey != pemKey {
+			t.Fatalf("ssh_key = %q, want the variable's value", servers[0].SSHKey)
+		}
+	})
+
+	t.Run("an unset ${SSH_PRIVATE_KEY} stays a placeholder", func(t *testing.T) {
+		servers := []ServerConfig{sshKeyServer("", "")}
+
+		resolveServersWith(servers, fakeEnv(nil), newFakeCreds(nil).load)
+
+		if servers[0].SSHKey != "${SSH_PRIVATE_KEY}" {
+			t.Fatalf("ssh_key = %q, want the placeholder left alone", servers[0].SSHKey)
+		}
+	})
+
+	t.Run("an ssh_key placeholder alone triggers resolution", func(t *testing.T) {
+		servers := []ServerConfig{sshKeyServer("~/.ssh/id", " ")}
+
+		if !needsServerResolution(servers) {
+			t.Fatal("a ${VAR} in ssh_key did not trigger resolution")
+		}
+	})
+
 	t.Run("single server fills every field from env and creds", func(t *testing.T) {
 		creds := newFakeCreds(map[string]map[string]string{
 			"vps": {"key_passphrase": "from-creds"},
