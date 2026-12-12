@@ -30,6 +30,7 @@ run:
     - canary
     - realfirewall
     - sim
+    - differential
 
 linters:
   default: all

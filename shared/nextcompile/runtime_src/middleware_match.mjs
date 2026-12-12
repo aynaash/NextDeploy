@@ -154,14 +154,27 @@ function pathRuleMatches(rule, pathname, opts) {
  * @returns {boolean}
  */
 function testWithLocale(re, pathname, opts) {
-  if (!opts.defaultLocale) return re.test(pathname);
+  return re.test(localeMatchPath(pathname, opts));
+}
+
+/**
+ * The path Next's router tests a compiled route regex on (resolve-routes):
+ * the request path, with the default locale inserted after basePath when
+ * the app has i18n and the path starts with no locale (and is not under
+ * /_next/).
+ * @param {string} pathname
+ * @param {MatchOptions} opts
+ * @returns {string}
+ */
+export function localeMatchPath(pathname, opts) {
+  if (!opts.defaultLocale) return pathname;
   const base = opts.basePath ?? "";
   const hadBase = base !== "" && (pathname === base || pathname.startsWith(base + "/"));
   const rest = hadBase ? pathname.slice(base.length) || "/" : pathname;
   if (rest.startsWith("/_next/") || startsWithLocale(rest, opts.locales?.length ? opts.locales : [opts.defaultLocale])) {
-    return re.test(pathname);
+    return pathname;
   }
-  return re.test(`${hadBase ? base : ""}/${opts.defaultLocale}${rest === "/" ? "" : rest}`);
+  return `${hadBase ? base : ""}/${opts.defaultLocale}${rest === "/" ? "" : rest}`;
 }
 
 /**
@@ -354,14 +367,57 @@ function readGroup(src, start) {
  * @returns {boolean}
  */
 function conditionPresent(cond, request, url) {
-  if (!cond || typeof cond !== "object") return false;
+  return conditionParams(cond, request, url) !== null;
+}
+
+/**
+ * Next's matchHas over a route's has / missing lists: null when the route
+ * does not match, else the params its has conditions capture, which next.config
+ * headers / redirects / rewrites substitute into their values.
+ * @param {Request} request
+ * @param {URL} url
+ * @param {readonly MatcherCondition[] | undefined} has
+ * @param {readonly MatcherCondition[] | undefined} missing
+ * @returns {Record<string, string> | null}
+ */
+export function matchHas(request, url, has, missing) {
+  /** @type {Record<string, string>} */
+  const params = {};
+  for (const cond of has ?? []) {
+    const captured = conditionParams(cond, request, url);
+    if (!captured) return null;
+    Object.assign(params, captured);
+  }
+  for (const cond of missing ?? []) {
+    if (conditionParams(cond, request, url)) return null;
+  }
+  return params;
+}
+
+/**
+ * Whether one condition holds, as Next's matchHas judges it, with what it
+ * captures: a presence-only condition its value (under the key with its
+ * letters only), a value regex its named groups (a host regex without any:
+ * the whole match as "host"). null when it does not hold.
+ * @param {MatcherCondition | null | undefined} cond
+ * @param {Request} request
+ * @param {URL} url
+ * @returns {Record<string, string> | null}
+ */
+function conditionParams(cond, request, url) {
+  if (!cond || typeof cond !== "object") return null;
   const actual = readCondition(cond, request, url);
-  if (actual === null) return false;
+  if (actual === null) return null;
   // Next (matchHas) counts an empty value as absent. A repeated query key is
   // an array there, which is present whatever its values are.
-  if (actual.value === "" && !actual.repeated) return false;
-  if (!cond.value) return true; // presence-only
-  return valueMatches(cond.value, actual.value);
+  if (actual.value === "" && !actual.repeated) return null;
+  if (!cond.value) return { [(cond.key ?? "").replace(/[^A-Za-z]/g, "")]: actual.value }; // presence-only
+  const re = valueRegex(cond.value);
+  if (!re) return actual.value === cond.value ? {} : null;
+  const m = re.exec(actual.value);
+  if (!m) return null;
+  if (m.groups) return { ...m.groups };
+  return cond.type === "host" && m[0] ? { host: m[0] } : {};
 }
 
 /**
@@ -374,12 +430,11 @@ const valueRegexes = new Map();
 /**
  * Next's matchHas: `value` is a regex tested as `^${value}$` (no group
  * around it, so "a|b" reads as /^a|b$/, exactly as in Next). A value that is
- * not a valid regex is compared as a literal instead of throwing.
+ * not a valid regex is compared as a literal instead of throwing (null here).
  * @param {string} value
- * @param {string} actual
- * @returns {boolean}
+ * @returns {RegExp | null}
  */
-function valueMatches(value, actual) {
+function valueRegex(value) {
   let re = valueRegexes.get(value);
   if (re === undefined) {
     try {
@@ -389,7 +444,7 @@ function valueMatches(value, actual) {
     }
     valueRegexes.set(value, re);
   }
-  return re ? re.test(actual) : actual === value;
+  return re;
 }
 
 /**

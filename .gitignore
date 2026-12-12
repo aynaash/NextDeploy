@@ -134,3 +134,6 @@ js-tsc.txt
 
 # Leftover from the old mage testCover (it now uses a temp dir).
 cover.tmp
+
+# differential test output (cli/internal/differential)
+/test/differential/out/
