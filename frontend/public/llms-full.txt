@@ -165,6 +165,11 @@ Prints the resolved target and provider.
 ### `nextdeploy inspect`
 Shows routes, how each one renders, Server Actions, middleware and detected integrations from the last build.
 
+### `nextdeploy doctor`
+Finds versions `nextdeploy.yml` pins that are older than the ones NextDeploy is built and tested on: `serverless.cloudflare.compatibility_date` and `serverless.runtime`. Changes nothing unless `--fix`.
+- `--fix`: rewrite each outdated value in place, keeping comments and layout.
+- `--json`: `{"outdated": [{"key", "current", "latest", "advice", "line"}], "fixed": bool}`.
+
 ### `nextdeploy plan`
 Dry run for Cloudflare resources (Hyperdrive, Queues, Vectorize, AI Gateway, DNS). Cloudflare targets only. Changes nothing.
 - `--json`: machine-readable plan.

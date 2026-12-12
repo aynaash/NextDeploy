@@ -48,13 +48,14 @@ func LambdaRuntimeAdvice(runtime string) string {
 	if major < oldestSupportedLambdaNodeMajor {
 		return fmt.Sprintf(
 			"OUTDATED: serverless.runtime is %q, which AWS has DEPRECATED: it gets no security patches "+
-				"and AWS will block updates to it. Set serverless.runtime to %q (or remove it to use the default)",
+				"and AWS will block updates to it. Set serverless.runtime to %q (or remove it to use the default); "+
+				"`nextdeploy doctor --fix` sets it for you",
 			runtime, LatestLambdaNodeRuntime)
 	}
 
 	return fmt.Sprintf(
 		"OUTDATED: serverless.runtime is %q; NextDeploy is built and tested on %q. "+
-			"Set serverless.runtime to %q (or remove it to use the default)",
+			"Set serverless.runtime to %q (or remove it to use the default); `nextdeploy doctor --fix` sets it for you",
 		runtime, LatestLambdaNodeRuntime, LatestLambdaNodeRuntime)
 }
 
@@ -70,7 +71,7 @@ func CFCompatDateAdvice(date string) string {
 	return fmt.Sprintf(
 		"OUTDATED: serverless.cloudflare.compatibility_date is %q; NextDeploy is built and tested on %q. "+
 			"Older dates turn off Workers runtime features (before 2025-09-01: no node:fs or node:http). "+
-			"Set compatibility_date to %q (or remove it to use the default)",
+			"Set compatibility_date to %q (or remove it to use the default); `nextdeploy doctor --fix` sets it for you",
 		date, LatestCFCompatDate, LatestCFCompatDate)
 }
 
