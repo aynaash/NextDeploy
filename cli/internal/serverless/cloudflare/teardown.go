@@ -104,7 +104,7 @@ func (p *CloudflareProvider) deleteR2ObjectPage(
 
 	ids := r2ObjectIdentifiers(objects)
 
-	_, err := p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+	out, err := p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 		Bucket: awsv2.String(bucketName),
 		Delete: &s3types.Delete{Objects: ids},
 	})
@@ -112,7 +112,29 @@ func (p *CloudflareProvider) deleteR2ObjectPage(
 		return 0, fmt.Errorf("delete objects: %w", err)
 	}
 
+	// A batch delete answers 200 and lists the keys it could not delete.
+	err = r2DeleteErrors(out.Errors)
+	if err != nil {
+		return 0, err
+	}
+
 	return len(ids), nil
+}
+
+// r2DeleteErrors turns the per-key failures of a DeleteObjects reply into one
+// error naming each key and its code, or nil when there are none.
+func r2DeleteErrors(failures []s3types.Error) error {
+	if len(failures) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(failures))
+	for i := range failures {
+		keys = append(keys, fmt.Sprintf("%s (%s: %s)", awsv2.ToString(failures[i].Key),
+			awsv2.ToString(failures[i].Code), awsv2.ToString(failures[i].Message)))
+	}
+
+	return fmt.Errorf("%w: %d object(s): %s", errCFR2DeleteObjects, len(failures), strings.Join(keys, ", "))
 }
 
 // r2ObjectIdentifiers converts listed objects to delete identifiers.
@@ -243,7 +265,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 		}
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		p.log.Warn("teardown: derive state key failed (skipping resource cleanup): %v", err)
 
@@ -252,7 +274,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 
 	statePath := p.cfStatePath()
 
-	manifest, err := p.loadResourceManifest(statePath, key)
+	manifest, err := p.loadResourceManifest(statePath, keys)
 	if err != nil {
 		p.log.Warn("teardown: could not read state manifest (skipping resource cleanup): %v", err)
 
@@ -271,7 +293,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 	outcome := p.deleteManifestRecords(ctx, records)
 	failed = append(failed, outcome.failed...)
 
-	return append(failed, p.persistTeardownState(ctx, cfg, statePath, key, &outcome)...)
+	return append(failed, p.persistTeardownState(ctx, cfg, statePath, keys, &outcome)...)
 }
 
 // unreadableStateProblems warns about and reports state files that could not
@@ -347,13 +369,13 @@ func (p *CloudflareProvider) teardownManifestRecord(
 // (and remote state is off); otherwise it saves the survivors and pushes the
 // tombstones to remote state. Returns failure descriptors.
 func (p *CloudflareProvider) persistTeardownState(
-	ctx context.Context, cfg *config.NextDeployConfig, statePath string, key []byte, outcome *teardownOutcome,
+	ctx context.Context, cfg *config.NextDeployConfig, statePath string, keys *stateKeys, outcome *teardownOutcome,
 ) []string {
 	if !outcome.hasActiveSurvivors && !p.remoteStateEnabled() {
 		return p.removeTeardownStateFile(statePath)
 	}
 
-	err := cfstate.Save(statePath, outcome.survivors, key)
+	err := keys.save(statePath, outcome.survivors)
 	if err != nil {
 		p.log.Warn("teardown: could not persist remaining state: %v", err)
 
@@ -439,9 +461,11 @@ func (p *CloudflareProvider) teardownDNSRecord(ctx context.Context, decl *config
 
 	var failed []string
 
+	want := newDNSRecordValue(decl, recType, ttl)
+
 	for idx := range records {
 		// Only delete the record whose value nextdeploy set — never a sibling.
-		if !dnsRecordMatches(&records[idx], decl.Content, ttl, decl.Proxied) {
+		if !dnsRecordMatches(&records[idx], &want) {
 			continue
 		}
 

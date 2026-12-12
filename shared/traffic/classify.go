@@ -343,6 +343,16 @@ func IsProbePath(path string) bool {
 		containsAny(lower, traversalTokens())
 }
 
+// IsStrongProbePath reports whether a request path is one only a scanner
+// asks for: a probe prefix (/.env, /wp-admin, …) or a traversal token. A path
+// that only ends in a probe suffix (.php, .bak, …) is not: old sites served
+// such URLs, and links to them outlive the site.
+func IsStrongProbePath(path string) bool {
+	lower := strings.ToLower(path)
+
+	return hasAnyPrefix(lower, probePrefixes()) || containsAny(lower, traversalTokens())
+}
+
 // IsAsset reports whether a request is a page sub-resource a real browser
 // fetches after the document: hashed chunks, images, RSC payloads, fonts.
 func IsAsset(entry *Entry) bool {

@@ -88,7 +88,7 @@ func TestRunSecretActionVPS(t *testing.T) {
 }
 
 func TestRunSecretActionVPSFailuresAreLogged(t *testing.T) {
-	secretsTestDir(t, "version: \"1\"\ntarget_type: k8s\napp:\n  name: demo\n", "")
+	secretsTestDir(t, "version: \"1\"\ntarget_type: vps\napp:\n  name: demo\n", "")
 
 	session := newFakeSSHSession()
 	session.execErr = errRemoteTestExec
@@ -112,7 +112,7 @@ func TestRunSecretActionVPSFailuresAreLogged(t *testing.T) {
 		// Per-key failures are logged, and the command exits 1 so CI sees them.
 		wantExitCode(t, err, 1)
 
-		if !strings.Contains(stderr, run.want) || !strings.Contains(stderr, "attempting VPS fallback") {
+		if !strings.Contains(stderr, run.want) {
 			t.Errorf("%s: stderr = %q", run.action, stderr)
 		}
 	}
@@ -423,7 +423,7 @@ func TestRunSecretsSync(t *testing.T) {
 		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, failingRemoteDeps(t)) })
 		wantExitCode(t, err, 1)
 
-		if !strings.Contains(stderr, "(got: k8s)") {
+		if !strings.Contains(stderr, `target_type "k8s" is not valid`) {
 			t.Errorf("stderr = %q", stderr)
 		}
 	})
@@ -494,12 +494,12 @@ func TestRunSecretsPrune(t *testing.T) {
 			name: "apply", yaml: remoteTestCloudflareYAML, envFile: "A=1\n",
 			remote: map[string]string{"A": "", "KITTY_PID": "", "WAYLAND_DISPLAY": ""}, secretsErr: nil,
 			unsetErr: nil, apply: true, wantCode: 0, wantUnset: []string{"KITTY_PID", "WAYLAND_DISPLAY"},
-			wantLog: "Pruned 2 secrets (0 failures)",
+			wantLog: "Pruned 2 secrets",
 		},
 		{
 			name: "apply with failures", yaml: remoteTestCloudflareYAML, envFile: "A=1\n",
 			remote: map[string]string{"KITTY_PID": ""}, secretsErr: nil, unsetErr: errRemoteTestProvider,
-			apply: true, wantCode: 0, wantUnset: []string{"KITTY_PID"}, wantLog: "Pruned 0 secrets (1 failures)",
+			apply: true, wantCode: 1, wantUnset: []string{"KITTY_PID"}, wantLog: "Pruned 0 of 1 secrets; 1 failed",
 		},
 	}
 
@@ -564,8 +564,20 @@ func TestSecretsPrunePrintsCandidates(t *testing.T) {
 }
 
 func TestSecretsParseEnvLines(t *testing.T) {
-	got := secretsParseEnvLines("  # c\nA=1\n\nDOPPLER_CONFIG=dev\n  B = 2 \nnoequals\n")
-	if !slices.Equal(got, []string{"A=1", "B = 2"}) {
+	got := secretsParseEnvLines("  # c\nA=1\n\nDOPPLER_CONFIG=dev\n  B = 2 \nnoequals\n" +
+		"API_KEY=\"abc\"\nexport C='x y'\nexport DOPPLER_TOKEN=t\nD=plain # note\n")
+	if !slices.Equal(got, []string{"A=1", "B=2", "API_KEY=abc", "C=x y", "D=plain"}) {
+		t.Errorf("secretsParseEnvLines() = %q", got)
+	}
+}
+
+// A quoted value spanning lines (a PEM key) arrives whole, not cut at its
+// first line as a line-by-line read would.
+func TestSecretsParseEnvLinesKeepsMultiLineValue(t *testing.T) {
+	t.Parallel()
+
+	got := secretsParseEnvLines("KEY=\"-----BEGIN-----\nabc\n-----END-----\"\nNEXT=2\n")
+	if !slices.Equal(got, []string{"KEY=-----BEGIN-----\nabc\n-----END-----", "NEXT=2"}) {
 		t.Errorf("secretsParseEnvLines() = %q", got)
 	}
 }

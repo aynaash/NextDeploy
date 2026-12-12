@@ -265,17 +265,55 @@ func TestScheduleFailureReloadsInline(t *testing.T) {
 
 // TestConcurrentBansAndReloaderLoseNothing races bans from several jails
 // against reloaders: once all are done, the last reload saw the final file.
+//
+// Each Add schedules at most one reloader, so a run makes between 40 and 80
+// results. The worst case is when coalescing merges nothing: a loaded machine
+// spreads the bans past Quiet, or MaxWait is zero. Results are collected
+// without a bounded buffer, because a full channel that is only drained after
+// Wait blocks the senders and hangs the test.
 func TestConcurrentBansAndReloaderLoseNothing(t *testing.T) {
 	t.Parallel()
+
+	cases := []struct {
+		name    string
+		quiet   time.Duration
+		maxWait time.Duration
+	}{
+		{name: "burst coalesces", quiet: time.Millisecond, maxWait: 50 * time.Millisecond},
+		{name: "every ban schedules its own reload", quiet: 0, maxWait: 0},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			raceBansAndReloaders(t, testCase.quiet, testCase.maxWait)
+		})
+	}
+}
+
+// raceBansAndReloaders runs 40 concurrent bans with the given coalescing
+// window and checks that the last reload saw every ban.
+func raceBansAndReloaders(t *testing.T, quiet, maxWait time.Duration) {
+	t.Helper()
+
+	const bans = 40
 
 	store := newTestStore(t)
 
 	var (
-		reloadMu  sync.Mutex
+		resultsMu sync.Mutex
 		reloaded  string
+		errs      []error
+		schedules int
 		scheduled sync.WaitGroup
-		errs      = make(chan error, 64)
 	)
+
+	record := func(err error) {
+		resultsMu.Lock()
+
+		errs = append(errs, err)
+		resultsMu.Unlock()
+	}
 
 	store.Reload = func() error {
 		data, err := os.ReadFile(store.BanFile)
@@ -283,44 +321,50 @@ func TestConcurrentBansAndReloaderLoseNothing(t *testing.T) {
 			return fmt.Errorf("read ban file: %w", err)
 		}
 
-		reloadMu.Lock()
+		resultsMu.Lock()
 		reloaded = string(data)
-		reloadMu.Unlock()
+		resultsMu.Unlock()
 
 		return nil
 	}
 	store.Coalesce = &Coalesce{
 		Schedule: func() error {
-			scheduled.Go(func() { errs <- store.RunPendingReload() })
+			resultsMu.Lock()
+			schedules++
+			resultsMu.Unlock()
+
+			scheduled.Go(func() { record(store.RunPendingReload()) })
 
 			return nil
 		},
-		Quiet:   time.Millisecond,
-		MaxWait: 50 * time.Millisecond,
+		Quiet:   quiet,
+		MaxWait: maxWait,
 		Now:     time.Now,
 		Sleep:   time.Sleep,
 	}
 
-	var bans sync.WaitGroup
+	var banning sync.WaitGroup
 
-	for n := range 40 {
-		bans.Go(func() {
-			errs <- store.Add([]string{"caddy", "caddy-waf", "sshd-web"}[n%3], testAddr(n))
+	for n := range bans {
+		banning.Go(func() {
+			record(store.Add([]string{"caddy", "caddy-waf", "sshd-web"}[n%3], testAddr(n)))
 		})
 	}
 
-	bans.Wait()
+	banning.Wait()
 	scheduled.Wait()
-	close(errs)
 
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
+	err := errors.Join(errs...)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	want := make([]netip.Addr, 0, 40)
-	for n := range 40 {
+	if len(errs) != bans+schedules || schedules < 1 || schedules > bans {
+		t.Fatalf("results = %d for %d bans and %d schedules", len(errs), bans, schedules)
+	}
+
+	want := make([]netip.Addr, 0, bans)
+	for n := range bans {
 		want = append(want, testAddr(n))
 	}
 

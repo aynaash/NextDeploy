@@ -2,7 +2,7 @@
 title: Auto-Provisioning
 lede: "You declare resources in nextdeploy.yml. nextdeploy plan shows the drift, and nextdeploy ship creates and wires the Cloudflare and AWS resources."
 status: ready
-sourceRef: cli/internal/serverless/cloudflare/resources.go, cli/internal/serverless/cloudflare/plan.go, cli/cmd/plan.go
+sourceRef: cli/internal/serverless/cloudflare/resources.go, cli/internal/serverless/cloudflare/plan.go, cli/cmd/plan.go, cli/internal/serverless/cloudflare/d1.go, cli/internal/serverless/cloudflare/d1_split.go
 related:
   - title: Cloudflare Bindings
     href: /docs/cloudflare/bindings
@@ -60,9 +60,26 @@ NextDeploy creates and wires these AWS services with the AWS SDK for Go v2:
 
 NextDeploy keeps a small local state file so repeat deploys are fast and idempotent, without a shared state database:
 - Resource UUIDs, ARNs, and creation timestamps are stored in `.nextdeploy/cf-state.json.enc`.
-- The file is encrypted with **AES-256-GCM**, using a key derived from your API credentials or `NEXTDEPLOY_MASTER_KEY`.
+- The file is encrypted with **AES-256-GCM**, using a key derived from your Cloudflare API token, or from `NEXTDEPLOY_CF_STATE_KEY` when that is set.
 - `.nextdeploy/` is in `.gitignore`, so secrets and infrastructure state stay out of your git repository.
 - In CI/CD, where there is usually no state file, NextDeploy compares `nextdeploy.yml` against the live provider APIs and rebuilds the state.
+
+### Sharing state across a team (`NEXTDEPLOY_CF_STATE_KEY`)
+
+Set `NEXTDEPLOY_CF_STATE_KEY` to the same value on every machine and CI runner, and the state is also kept, encrypted, in your R2 bucket, so everyone deploys from the same record. The value must be a random key, at least 32 bytes as base64 or hex:
+
+```bash
+openssl rand -base64 32
+```
+
+NextDeploy derives the encryption key from it with HKDF-SHA256. Older versions accepted any 32-character text and hashed it once with SHA-256, which anyone holding the state file could try to guess offline. Such a passphrase still decrypts the state, so nothing is lost, but NextDeploy no longer writes with it: `ship`, `plan` and `destroy` stop before changing anything, with a deprecation message and the steps below. To move to a random key:
+
+1. Generate a key with `openssl rand -base64 32`.
+2. Set it as `NEXTDEPLOY_CF_STATE_KEY` everywhere, and put the old value in `NEXTDEPLOY_CF_STATE_KEY_LEGACY`.
+3. Deploy. The local and R2 state are read with the old value and written back under the new key.
+4. Once every machine has deployed, remove `NEXTDEPLOY_CF_STATE_KEY_LEGACY`.
+
+If your old value was already a random base64 or hex key, nothing to do: the next deploy moves the state to the new derivation by itself. Machines still running an older NextDeploy can't read the state after that, so upgrade the whole team together.
 
 ---
 
@@ -143,6 +160,44 @@ serverless:
           - queue: email-jobs
             dead_letter_queue: email-jobs-dlq
 ```
+
+---
+
+## D1 migrations
+
+With `migrations_dir` set on a D1 resource, every `ship` (unless `--no-provision`) and `apply` runs the `.sql` files in that folder that haven't run yet, in file-name order (`0000_init.sql`, `0001_users.sql`, as drizzle-kit names them). Each file runs once. Its name is recorded in a `_nextdeploy_migrations` table in the database. A database that Wrangler migrated before keeps its history: names already in Wrangler's `d1_migrations` table are copied over and not run again.
+
+### One statement at a time
+
+D1 doesn't accept `BEGIN`/`COMMIT`, and it doesn't promise that a request with several statements is undone when one of them fails. So a file can't run as one transaction. If it ran as one request and failed halfway, its first statements could stay applied with the file unrecorded, and the next deploy would run them again and fail with `table already exists`.
+
+So NextDeploy splits each file into statements and sends them one per request. Each statement goes in the same request as a row in `_nextdeploy_migration_progress` that records it (file name, statement number, SHA-256 of the file). Once the last statement has run, the file is recorded in `_nextdeploy_migrations` and its progress rows are deleted. The splitter knows about semicolons inside strings, quoted names, comments and `CREATE TRIGGER ... BEGIN ... END` bodies.
+
+### When a statement fails
+
+The deploy stops and says where:
+
+```text
+apply migration 0002_orders.sql statement 3 of 5 (the next deploy resumes here; statements before it are recorded and will not run again): ...
+```
+
+Fix the cause (often the statement itself, or data it didn't expect) and deploy again. Statements 1 and 2 are skipped and it starts at statement 3.
+
+Fixing the statement means editing the file, and that changes its hash. A file that was partly applied and then edited is refused, because running the rest of the new file on top of the start of the old one could apply a mix of the two:
+
+```text
+migration was partly applied: 0002_orders.sql ran 2 of its statements, then the file changed since. Restore the file as it was, or finish the migration by hand and delete its rows from _nextdeploy_migration_progress
+```
+
+You have two ways out:
+
+- Restore the file exactly as it was, fix what made the statement fail outside the file (for example the data), and deploy again. It resumes where it stopped.
+- Or finish the migration by hand: run the remaining statements with `wrangler d1 execute`, then record the file as applied and clear its progress, the same two statements NextDeploy runs after a file's last statement:
+  ```sql
+  INSERT OR IGNORE INTO _nextdeploy_migrations (name, applied_at) VALUES ('0002_orders.sql', datetime('now'));
+  DELETE FROM _nextdeploy_migration_progress WHERE name = '0002_orders.sql';
+  ```
+  If you only delete the progress rows, the next deploy runs the edited file again from its first statement.
 
 ---
 

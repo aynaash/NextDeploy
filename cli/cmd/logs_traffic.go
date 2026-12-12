@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,9 @@ const (
 	logsTrafficLoggerTag = "🌍 TRAFFIC"
 	// logsDay is one day, the unit of the "7d" --since suffix.
 	logsDay = 24 * time.Hour
+	// maxSinceDays is the most days a time.Duration can hold (about 292
+	// years); a larger "<n>d" would overflow.
+	maxSinceDays = uint64(math.MaxInt64 / int64(logsDay))
 	// logsTrafficDefaultTop is the default --top for `logs traffic`.
 	logsTrafficDefaultTop = 10
 	// logsDaemonTraffic is nextdeployd's traffic subcommand.
@@ -229,10 +234,11 @@ func parseSince(value string) (time.Duration, error) {
 	}
 
 	if days, ok := strings.CutSuffix(value, "d"); ok {
-		var count int
-
-		_, err := fmt.Sscanf(days, "%d", &count)
-		if err != nil || count <= 0 {
+		// ParseUint in base 10 takes digits only: no sign, no trailing
+		// junk. fmt.Sscanf("%d") stopped at the first non-digit, so "3xd"
+		// meant 3 days. The bound keeps count days inside time.Duration.
+		count, err := strconv.ParseUint(days, 10, 64)
+		if err != nil || count == 0 || count > maxSinceDays {
 			return 0, fmt.Errorf("%w %q", errLogsInvalidSince, value)
 		}
 

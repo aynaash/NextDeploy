@@ -372,9 +372,9 @@ func TestSetHyperdriveOrigin(t *testing.T) {
 
 		decl := hyperdriveTestDecl("db", "", "")
 
-		clientID, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
-		if err != nil || clientID != "" {
-			t.Fatalf("got (%q, %v), want public origin", clientID, err)
+		creds, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
+		if err != nil || creds.clientID != "" || creds.clientSecret != "" {
+			t.Fatalf("got (%+v, %v), want public origin", creds, err)
 		}
 
 		public, ok := body.Origin.Value.(hyperdrive.HyperdriveOriginPublicDatabaseParam)
@@ -397,9 +397,9 @@ func TestSetHyperdriveOrigin(t *testing.T) {
 		decl.AccessClientIDEnv = "HD_ACCESS_ID_W16"
 		decl.AccessClientSecretEnv = "HD_ACCESS_SECRET_W16"
 
-		clientID, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
-		if err != nil || clientID != "client-id" {
-			t.Fatalf("got (%q, %v), want client-id", clientID, err)
+		creds, err := setHyperdriveOrigin(t.Context(), &body, &decl, nil, &parsed)
+		if err != nil || creds.clientID != "client-id" || creds.clientSecret != "client-secret" {
+			t.Fatalf("got (%+v, %v), want client-id and client-secret", creds, err)
 		}
 
 		access, ok := body.Origin.Value.(hyperdrive.HyperdriveOriginAccessProtectedDatabaseBehindCloudflareTunnelParam)
@@ -675,14 +675,15 @@ func TestLookupStoredConfigHash(t *testing.T) {
 func TestHashHyperdriveConfig_ProtectsThePassword(t *testing.T) {
 	t.Parallel()
 
+	noAccess := hyperdriveAccess{clientID: "", clientSecret: ""}
 	origin := hyperdriveOrigin{scheme: "postgres", host: "db.example.com", port: 5432, user: "app", password: "hunter2", database: "shop"}
 
-	first := hashHyperdriveConfig(&origin, "", nil)
+	first := hashHyperdriveConfig(&origin, &noAccess, nil)
 	if !strings.HasPrefix(first, hyperdriveHashPrefix) || len(first) != len(hyperdriveHashPrefix)+2*hyperdriveHashLen {
 		t.Fatalf("hash = %q, want %s followed by %d hex bytes", first, hyperdriveHashPrefix, hyperdriveHashLen)
 	}
 
-	if again := hashHyperdriveConfig(&origin, "", nil); again != first {
+	if again := hashHyperdriveConfig(&origin, &noAccess, nil); again != first {
 		t.Errorf("not deterministic: %q then %q", first, again)
 	}
 
@@ -693,7 +694,7 @@ func TestHashHyperdriveConfig_ProtectsThePassword(t *testing.T) {
 	changedPassword := origin
 	changedPassword.password = "hunter3"
 
-	if hashHyperdriveConfig(&changedPassword, "", nil) == first {
+	if hashHyperdriveConfig(&changedPassword, &noAccess, nil) == first {
 		t.Error("a password change must change the fingerprint")
 	}
 
@@ -701,7 +702,35 @@ func TestHashHyperdriveConfig_ProtectsThePassword(t *testing.T) {
 	otherDatabase := origin
 	otherDatabase.database = "billing"
 
-	if hashHyperdriveConfig(&otherDatabase, "", nil) == first {
+	if hashHyperdriveConfig(&otherDatabase, &noAccess, nil) == first {
 		t.Error("two databases with one password must not share a fingerprint")
+	}
+}
+
+// A rotated Access client secret must change the fingerprint plan compares,
+// or plan reports a no-op for a change apply would push.
+func TestComputeHyperdriveConfigHash_AccessSecretRotation(t *testing.T) {
+	prov := newOfflineCFTestProvider()
+	decl := hyperdriveTestDecl("app-db", dbTestURL("postgres", "u", "p", "h", "d"), "")
+	decl.AccessClientIDEnv = "ND_TEST_HD_ACCESS_ID"
+	decl.AccessClientSecretEnv = "ND_TEST_HD_ACCESS_SECRET"
+
+	t.Setenv("ND_TEST_HD_ACCESS_ID", "client-id")
+	t.Setenv("ND_TEST_HD_ACCESS_SECRET", "secret-one")
+
+	before, err := prov.computeHyperdriveConfigHash(t.Context(), nil, &decl)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+
+	t.Setenv("ND_TEST_HD_ACCESS_SECRET", "secret-two")
+
+	after, err := prov.computeHyperdriveConfigHash(t.Context(), nil, &decl)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+
+	if before == after {
+		t.Error("rotating the Access client secret left the config hash unchanged")
 	}
 }

@@ -18,14 +18,18 @@ const (
 )
 
 // CheckWithTimeout polls url once a second until it answers 200 OK, and
-// reports whether that happened within timeout.
+// reports whether that happened within timeout. Redirects are followed only
+// while they stay on url's own scheme and host (StayOnTarget).
 func CheckWithTimeout(url string, timeout time.Duration) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: probeTimeout}
+	return pollUntilHealthy(ctx, newProbeClient(), url, pollInterval)
+}
 
-	return pollUntilHealthy(ctx, client, url, pollInterval)
+// newProbeClient is the client CheckWithTimeout probes with.
+func newProbeClient() *http.Client {
+	return &http.Client{Timeout: probeTimeout, CheckRedirect: StayOnTarget}
 }
 
 // pollUntilHealthy probes url every interval until it answers 200 OK (true)

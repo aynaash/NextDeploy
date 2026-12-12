@@ -14,6 +14,9 @@ var (
 	// ErrInvalidCloudflareConfig marks a serverless.cloudflare block that
 	// fails ValidateCloudflareConfig.
 	ErrInvalidCloudflareConfig = errors.New("invalid serverless.cloudflare config")
+	// ErrInvalidAlarmTopicARN marks a serverless.alarm_sns_topic_arn that is
+	// not an SNS topic ARN.
+	ErrInvalidAlarmTopicARN = errors.New("invalid serverless.alarm_sns_topic_arn")
 	// ErrInvalidServerConfig marks a servers[] entry that fails
 	// ValidateServerConfig.
 	ErrInvalidServerConfig = errors.New("invalid server config")
@@ -24,8 +27,14 @@ var (
 	ErrInvalidResourceLimits = errors.New("invalid resource limits")
 	// ErrUnknownField marks a key that is not part of the nextdeploy.yml schema.
 	ErrUnknownField = errors.New("unknown field")
+	// ErrInvalidTarget marks a target_type, target or serverless.provider
+	// that ValidateTarget does not know.
+	ErrInvalidTarget = errors.New("invalid target")
 	// ErrInvalidWAFMode marks an app.waf.mode that is not detect, block or off.
 	ErrInvalidWAFMode = errors.New("invalid app.waf.mode")
+	// ErrInvalidCSP marks an app.csp block with an unknown mode or directive,
+	// or a source that would break the header.
+	ErrInvalidCSP = errors.New("invalid app.csp")
 )
 
 // configError carries a fully formatted, user-facing message while still

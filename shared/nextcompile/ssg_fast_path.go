@@ -105,7 +105,7 @@ func RouterLayerEmpty(files map[string]string, distDir string) bool {
 		return false
 	}
 
-	return routesManifestHasNoRules(files[path.Join(dist, routesManifestName)]) &&
+	return RoutesManifestRuleFree([]byte(files[path.Join(dist, routesManifestName)])) &&
 		!edgeMiddlewarePresent(files, dist) &&
 		!nodeMiddlewarePresent(files, dist)
 }
@@ -210,16 +210,20 @@ func prerenderRoutes(files map[string]string, dist string) (map[string]prerender
 	return manifest.Routes, true
 }
 
-// routesManifestHasNoRules reports whether a routes-manifest.json declares no
-// headers, no redirects of the app's own, no rewrites and no i18n.
-func routesManifestHasNoRules(raw string) bool {
-	if raw == "" {
+// RoutesManifestRuleFree reports whether a routes-manifest.json declares no
+// headers, no redirects of the app's own (Next marks its trailing-slash one
+// internal), no rewrites in either shape and no i18n. Empty or malformed
+// input counts as rules present. It is the one routes-manifest verdict:
+// RouterLayerEmpty, the Caddy public/ check (shared/caddy) and the
+// workers_assets edge upload (cli/internal/serverless/cloudflare) all use it.
+func RoutesManifestRuleFree(raw []byte) bool {
+	if len(raw) == 0 {
 		return false
 	}
 
 	var rules routesManifestRules
 
-	err := json.Unmarshal([]byte(raw), &rules)
+	err := json.Unmarshal(raw, &rules)
 	if err != nil {
 		return false
 	}

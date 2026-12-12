@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/envstore"
+	"github.com/aynaash/nextdeploy/v2/shared/secenv"
 	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
@@ -61,6 +63,9 @@ func LoadLocalSecrets(ctx context.Context, cfg *config.NextDeployConfig) (map[st
 
 	dopplerEnv, source := harvestDopplerEnv(ctx, cfg, log)
 	if source != "" {
+		// Doppler only hands over declared secrets, so every value is a
+		// credential and is redacted at any length.
+		secenv.RegisterCredentials(dopplerEnv)
 		mergeInto(merged, dopplerEnv)
 		log.Info("Loaded %d secrets from Doppler (%s)", len(dopplerEnv), source)
 	}
@@ -90,7 +95,23 @@ func SecretsDeclared(cfg *config.NextDeployConfig) bool {
 	}
 
 	// Managed store, populated by `nextdeploy secrets set/load`.
-	return fileExists(managedStorePath())
+	return managedStoreExists()
+}
+
+// managedStoreExists reports whether .nextdeploy/.env holds the managed JSON
+// store. The same path is also the project's dotenv of deploy settings
+// (VPS_HOST=..., read by shared/config), which is not a secret store: a
+// file whose first non-blank byte is not '{' is that dotenv file. A broken
+// JSON store still starts with '{' and still fails the load loudly.
+func managedStoreExists() bool {
+	data, err := os.ReadFile(managedStorePath())
+	if err != nil {
+		return false
+	}
+
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+
+	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 // fileExists reports whether path can be stat'ed. Any error, not only "does
@@ -148,7 +169,12 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 
 	managedPath := managedStorePath()
 
-	if !fileExists(managedPath) {
+	if !managedStoreExists() {
+		if fileExists(managedPath) {
+			log.Info("%s is a dotenv file of deploy settings, not the managed secret store; not loaded as secrets",
+				managedPath)
+		}
+
 		return nil
 	}
 
@@ -158,6 +184,8 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 	}
 
 	managed := manager.FlattenSecrets()
+	// Values set with `nextdeploy secrets set` are declared secrets.
+	secenv.RegisterCredentials(managed)
 	mergeInto(merged, managed)
 	log.Info("Loaded %d secrets from managed store", len(managed))
 

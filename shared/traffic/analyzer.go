@@ -23,6 +23,10 @@ const (
 	// NotFoundStormThreshold is how many 4xx-not-found responses, making up
 	// most of a client's traffic, count as path enumeration.
 	NotFoundStormThreshold = 10
+	// WeakProbeScannerThreshold is how many failed requests for paths that
+	// only end in a script or backup extension (.php, .bak, …) make a
+	// scanner. One is an old link; several in a row is someone looking.
+	WeakProbeScannerThreshold = 3
 	// maxRoutesPerClass caps distinct routes tracked per visitor class
 	// (scanners hit unbounded random paths; the rest fold into "(other)").
 	maxRoutesPerClass = 5000
@@ -70,18 +74,23 @@ type client struct {
 	pages    int64
 	assets   int64
 	notFound int64
-	probes   int64
-	blocked  int64
-	country  string
-	samples  []string
-	visitor  Visitor
-	reason   string
+	// probes are failed requests for paths only an attacker asks for
+	// (/.env, /wp-admin, traversal); weakProbes are failed requests that
+	// merely end in a script or backup extension (.php, .bak, .old), which
+	// an old bookmark or a stale crawler link can also produce.
+	probes     int64
+	weakProbes int64
+	blocked    int64
+	country    string
+	samples    []string
+	visitor    Visitor
+	reason     string
 }
 
 func newClient(addr netip.Addr, ipStr, ua string, kind UAKind, bot *Bot) *client {
 	return &client{
 		ip: addr, ipStr: ipStr, ua: ua, kind: kind, bot: bot,
-		requests: 0, pages: 0, assets: 0, notFound: 0, probes: 0, blocked: 0,
+		requests: 0, pages: 0, assets: 0, notFound: 0, probes: 0, weakProbes: 0, blocked: 0,
 		country: "", samples: nil, visitor: "", reason: "",
 	}
 }
@@ -587,8 +596,10 @@ func (a *Analyzer) notes() []string {
 // countKind counts a request as a probe, an asset or a page view.
 func (c *client) countKind(entry *Entry, probe bool) {
 	switch {
-	case probe:
+	case probe && IsStrongProbePath(entry.Path):
 		c.probes++
+	case probe:
+		c.weakProbes++
 	case IsAsset(entry):
 		c.assets++
 	case entry.Method == http.MethodGet || entry.Method == http.MethodHead:
@@ -616,7 +627,16 @@ func botOperator(b *Bot) string {
 	return b.Operator
 }
 
+// reasonVerifiedDNS is the label reason of a DNS-verified crawler.
+const reasonVerifiedDNS = "forward-confirmed reverse DNS"
+
 func classifyClient(known *client, verdict Verdict) (visitor Visitor, reason string) {
+	// A DNS-verified crawler is who it says it is. It requests whatever old
+	// links point at, so its 404s are never evidence of a scan.
+	if known.kind == UAKnownBot && known.bot.Verifiable() && verdict == VerdictVerified {
+		return VisitorVerifiedBot, reasonVerifiedDNS
+	}
+
 	if why, ok := scannerReason(known); ok {
 		return VisitorScanner, why
 	}
@@ -639,6 +659,8 @@ func scannerReason(known *client) (string, bool) {
 		return "attack-tool user agent", true
 	case known.probes > 0:
 		return fmt.Sprintf("%d vulnerability probe(s)", known.probes), true
+	case known.weakProbes >= WeakProbeScannerThreshold:
+		return fmt.Sprintf("%d requests for missing script or backup files", known.weakProbes), true
 	case known.blocked >= blockedScannerThreshold:
 		return fmt.Sprintf("blocked %d times by WAF/Caddy", known.blocked), true
 	case known.notFound >= NotFoundStormThreshold && known.notFound*2 > known.requests:
@@ -683,7 +705,7 @@ func knownBotLabel(bot *Bot, verdict Verdict) (visitor Visitor, reason string) {
 	}
 
 	if verdict == VerdictVerified {
-		return VisitorVerifiedBot, "forward-confirmed reverse DNS"
+		return VisitorVerifiedBot, reasonVerifiedDNS
 	}
 
 	if verdict == VerdictFake {

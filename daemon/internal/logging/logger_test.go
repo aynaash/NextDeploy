@@ -12,7 +12,7 @@ import (
 )
 
 func loggerConfig(dir string) wire.LoggerConfig {
-	return wire.LoggerConfig{LogDir: dir, LogFileName: "daemon.log", MaxFileSize: 0, MaxBackups: 0}
+	return wire.LoggerConfig{LogDir: dir, LogFileName: "daemon.log"}
 }
 
 func TestSetupLogger_WritesToLogFile(t *testing.T) {

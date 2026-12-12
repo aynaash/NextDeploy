@@ -227,7 +227,19 @@ func pruneReleasesAt(appDir string, keep int, previous string) error {
 		}
 
 		clearStagedMarker(appDir, name)
+		removeReleaseImageCache(appDir, name)
 	}
 
 	return nil
+}
+
+// removeReleaseImageCache deletes the optimized images the sidecar cached
+// for a pruned release; nothing else ever removes them.
+func removeReleaseImageCache(appDir, releaseID string) {
+	path := filepath.Join(appDir, imageCacheSubdir, releaseID)
+
+	err := os.RemoveAll(path)
+	if err != nil {
+		log.Printf("[prune] Warning: failed to remove image cache %s: %v", path, err)
+	}
 }

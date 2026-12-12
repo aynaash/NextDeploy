@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,25 +27,93 @@ const (
 
 const chkIntegrity = "integrity"
 
+const (
+	// buildIDFile is what `next build` writes at the root of its dist dir
+	// (.next or a custom distDir, nested in a monorepo standalone build):
+	// the marker that tells the build cache <distDir>/cache/ apart from any
+	// other directory named cache.
+	buildIDFile = "BUILD_ID"
+	// manifestVersion 1 exempts only <distDir>/cache/. Version 0 manifests
+	// (no "version" key) were built exempting every path with a /cache/
+	// segment, so those files are absent from them.
+	manifestVersion = 1
+)
+
 // Manifest fingerprints every deployed file of one release.
 type Manifest struct {
 	App       string            `json:"app"`
 	Release   string            `json:"release"`
 	CreatedAt time.Time         `json:"created_at"`
+	Version   int               `json:"version,omitempty"`
 	Files     map[string]string `json:"files"` // rel path -> sha256 (or "link:<target>").
+}
+
+// distDirsOf returns the Next.js dist dirs among a release's files: every
+// directory holding a BUILD_ID, outside node_modules. A package can't make
+// its own cache/ directory exempt by shipping a BUILD_ID.
+func distDirsOf(files []string) []string {
+	var dirs []string
+
+	for _, rel := range files {
+		rel = filepath.ToSlash(rel)
+		if filepath.Base(rel) != buildIDFile || slices.Contains(strings.Split(rel, "/"), "node_modules") {
+			continue
+		}
+
+		dirs = append(dirs, filepath.ToSlash(filepath.Dir(rel)))
+	}
+
+	slices.Sort(dirs)
+
+	return dirs
+}
+
+// findDistDirs walks a release for BUILD_ID files without hashing anything.
+func findDistDirs(dir string) ([]string, error) {
+	var files []string
+
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+
+		if entry.IsDir() && entry.Name() == "node_modules" {
+			return filepath.SkipDir
+		}
+
+		if entry.Name() == buildIDFile && entry.Type().IsRegular() {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return fmt.Errorf("relative path of %s: %w", path, err)
+			}
+
+			files = append(files, rel)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find Next.js dist dirs in %s: %w", dir, err)
+	}
+
+	return distDirsOf(files), nil
 }
 
 // runtimeWritable reports files Next.js or NextDeploy legitimately write into
 // a release after it's deployed, so they're excluded from tamper detection:
-// ISR output, caches, and the per-release env/state.
-func runtimeWritable(rel string) bool {
+// ISR output, the Next.js build cache (<distDir>/cache/ of each dist dir in
+// distDirs, never any other directory named cache), and the per-release
+// env/state.
+func runtimeWritable(rel string, distDirs []string) bool {
 	rel = filepath.ToSlash(rel)
 	if rel == ".env.nextdeploy" || strings.HasPrefix(rel, ".nextdeploy/") {
 		return true
 	}
 
-	if strings.Contains("/"+rel, "/cache/") {
-		return true
+	for _, dist := range distDirs {
+		if strings.HasPrefix(rel, filepath.ToSlash(filepath.Join(dist, "cache"))+"/") {
+			return true
+		}
 	}
 
 	if strings.Contains(rel, "/server/app/") || strings.Contains(rel, "/server/pages/") {
@@ -64,7 +133,21 @@ func runtimeWritable(rel string) bool {
 
 // BuildManifest hashes a release directory.
 func BuildManifest(app, release, dir string) (*Manifest, error) {
-	manifest := &Manifest{App: app, Release: release, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
+	distDirs, err := findDistDirs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint release %s: %w", dir, err)
+	}
+
+	return hashRelease(app, release, dir, distDirs)
+}
+
+// hashRelease hashes a release directory, exempting the build cache of
+// the given dist dirs.
+func hashRelease(app, release, dir string, distDirs []string) (*Manifest, error) {
+	manifest := &Manifest{
+		App: app, Release: release, CreatedAt: time.Now().UTC(),
+		Version: manifestVersion, Files: map[string]string{},
+	}
 
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -76,7 +159,7 @@ func BuildManifest(app, release, dir string) (*Manifest, error) {
 			return fmt.Errorf("relative path of %s: %w", path, err)
 		}
 		// Directories are always descended; only runtime-writable files skip.
-		if rel == "." || entry.IsDir() || runtimeWritable(rel) {
+		if rel == "." || entry.IsDir() || runtimeWritable(rel, distDirs) {
 			return nil
 		}
 
@@ -195,9 +278,16 @@ type Drift struct {
 func VerifyRelease(manifest *Manifest, dir string) (Drift, error) {
 	var drift Drift
 
-	cur, err := BuildManifest(manifest.App, manifest.Release, dir)
+	// The dist dirs come from the trusted manifest, not from the disk: a
+	// BUILD_ID planted after deploy shows up as an added file instead of
+	// exempting a new cache/ directory.
+	cur, err := hashRelease(manifest.App, manifest.Release, dir, distDirsOf(slices.Collect(maps.Keys(manifest.Files))))
 	if err != nil {
 		return drift, err
+	}
+
+	if manifest.Version < manifestVersion {
+		dropLegacyCacheFiles(cur.Files)
 	}
 
 	for path, sum := range cur.Files {
@@ -220,6 +310,17 @@ func VerifyRelease(manifest *Manifest, dir string) (Drift, error) {
 	slices.Sort(drift.Removed)
 
 	return drift, nil
+}
+
+// dropLegacyCacheFiles removes what a version 0 manifest never recorded:
+// any path with a /cache/ segment. Without it every such file would read
+// as added until the next ship writes a version 1 manifest.
+func dropLegacyCacheFiles(files map[string]string) {
+	for rel := range files {
+		if strings.Contains("/"+rel, "/cache/") {
+			delete(files, rel)
+		}
+	}
 }
 
 // appIntegrity is the outcome of verifying one app's running release.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -23,6 +24,10 @@ import (
 // transport is decided by the PeerTransport threaded from the listener, never
 // by comparing this string.
 const localSocketIdentity = "local-unix-socket"
+
+// unknownTCPPeerIdentity labels a TCP peer whose address is unknown. It is
+// not an IP, so an ip_whitelist rejects it.
+const unknownTCPPeerIdentity = "unknown-tcp-peer"
 
 // PeerTransport says which listener accepted a peer. The two transports have
 // different identity models: the Unix socket is gated by filesystem
@@ -49,6 +54,14 @@ const (
 	socketDirPerm = 0o770
 	// socketGroupName owns the socket so non-root operators can use the CLI.
 	socketGroupName = "nextdeploy"
+	// socketMaxCommandBytes caps one command. Commands carry paths, names
+	// and at most one secret value, never file contents.
+	socketMaxCommandBytes = 1 << 20
+	// socketMaxConns caps connections handled at once.
+	socketMaxConns = 32
+	// socketCommandReadDeadline bounds reading the command; the rest of
+	// socketConnDeadline is for handling it.
+	socketCommandReadDeadline = 30 * time.Second
 )
 
 // SocketServer listens for  daemon commands on a unix socket  and when configured
@@ -60,6 +73,9 @@ type SocketServer struct {
 	commandHandler *CommandHandler
 	// lookupGroup resolves socketGroupName; user.LookupGroup in production.
 	lookupGroup func(name string) (*user.Group, error)
+	// connSlots holds one token per connection being handled, up to
+	// socketMaxConns.
+	connSlots chan struct{}
 }
 
 var (
@@ -80,6 +96,7 @@ func NewSocketServer(config *wire.DaemonConfig, commandHandler *CommandHandler) 
 		unixListener:   nil,
 		tcpListener:    nil,
 		lookupGroup:    user.LookupGroup,
+		connSlots:      make(chan struct{}, socketMaxConns),
 	}
 }
 
@@ -223,24 +240,40 @@ func (ss *SocketServer) loadTLSConfig() (*tls.Config, error) {
 func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport) {
 	defer closeSocketConn(conn)
 
-	err := conn.SetDeadline(time.Now().Add(socketConnDeadline))
+	start := time.Now()
+
+	err := conn.SetDeadline(start.Add(socketConnDeadline))
 	if err != nil {
 		log.Printf("[socket] Warning: set connection deadline: %v", err)
 	}
 
-	decoder := json.NewDecoder(conn)
+	// The command is read before its signature is checked, so any peer that
+	// reaches the socket controls it: cap its size and how long it may take.
+	err = conn.SetReadDeadline(start.Add(socketCommandReadDeadline))
+	if err != nil {
+		log.Printf("[socket] Warning: set read deadline: %v", err)
+	}
+
+	decoder := json.NewDecoder(io.LimitReader(conn, socketMaxCommandBytes))
 	encoder := json.NewEncoder(conn)
 
-	clientIdentity := conn.RemoteAddr().String()
-	if clientIdentity == "" || clientIdentity == "@" {
-		clientIdentity = localSocketIdentity
-	}
+	clientIdentity := peerIdentity(conn.RemoteAddr(), transport)
 
 	var cmd wire.Command
 
 	err = decoder.Decode(&cmd)
 	if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			log.Printf("[socket] Dropped a command from %s: unreadable or over %d bytes",
+				clientIdentity, socketMaxCommandBytes)
+		}
+
 		return
+	}
+
+	err = conn.SetReadDeadline(start.Add(socketConnDeadline))
+	if err != nil {
+		log.Printf("[socket] Warning: set read deadline: %v", err)
 	}
 
 	err = ss.commandHandler.ValidateCommand(cmd)
@@ -259,6 +292,29 @@ func (ss *SocketServer) handleConnection(conn net.Conn, transport PeerTransport)
 	CommandsHandled.Add(1)
 
 	writeSocketResponse(encoder, response)
+}
+
+// peerIdentity is the key a peer is rate-limited and audited under. A TCP
+// peer is its IP alone: keyed on ip:port, every new connection drew a fresh
+// bucket, so the limiter never limited anything over TCP. Every Unix-socket
+// peer shares localSocketIdentity, whatever address (if any) it bound.
+func peerIdentity(addr net.Addr, transport PeerTransport) string {
+	if transport == TransportUnix {
+		return localSocketIdentity
+	}
+
+	if addr == nil {
+		return unknownTCPPeerIdentity
+	}
+
+	raw := addr.String()
+
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		return raw
+	}
+
+	return host
 }
 
 // writeSocketResponse sends one reply. The peer may already be gone, so a
@@ -370,6 +426,18 @@ func (ss *SocketServer) acceptOnListener(listener net.Listener, transport PeerTr
 			return
 		}
 
-		go ss.handleConnection(conn, transport)
+		select {
+		case ss.connSlots <- struct{}{}:
+			go func() {
+				defer func() { <-ss.connSlots }()
+
+				ss.handleConnection(conn, transport)
+			}()
+		default:
+			// Every slot is held: refuse rather than queue, so a flood of
+			// idle connections cannot grow the daemon's memory.
+			log.Printf("[socket] Refused a connection: %d already open", socketMaxConns)
+			closeSocketConn(conn)
+		}
 	}
 }

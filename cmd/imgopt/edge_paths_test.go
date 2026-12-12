@@ -146,9 +146,11 @@ func TestOptimizerFromEnv(t *testing.T) {
 	working := func(context.Context) (aws.Config, error) { return aws.Config{Region: "us-east-1"}, nil }
 	failing := func(context.Context) (aws.Config, error) { return aws.Config{}, errFakeConfig }
 
+	var logs strings.Builder
+
 	opt := optimizerFromEnv(env(map[string]string{
 		envSourceBucket: "src", envAppOrigin: "http://127.0.0.1:3000/", envOriginGuard: "guard",
-	}), working)
+	}), working, &logs)
 	if opt.appOrigin == nil || opt.appOrigin.String() != "http://127.0.0.1:3000" {
 		t.Errorf("appOrigin = %v, want http://127.0.0.1:3000", opt.appOrigin)
 	}
@@ -159,13 +161,24 @@ func TestOptimizerFromEnv(t *testing.T) {
 
 	// An invalid APP_ORIGIN turns local images off; a config error leaves
 	// objects nil rather than a typed nil client.
-	opt = optimizerFromEnv(env(map[string]string{envAppOrigin: "http://app/base"}), failing)
+	if strings.Contains(logs.String(), envOriginGuard) {
+		t.Errorf("a configured origin secret must not warn: %s", logs.String())
+	}
+
+	opt = optimizerFromEnv(env(map[string]string{envAppOrigin: "http://app/base"}), failing, io.Discard)
 	if opt.appOrigin != nil || opt.objects != nil {
 		t.Errorf("appOrigin = %v, objects = %v; want both nil", opt.appOrigin, opt.objects)
 	}
 
-	opt = optimizerFromEnv(env(nil), failing)
+	logs.Reset()
+
+	opt = optimizerFromEnv(env(nil), failing, &logs)
 	if opt.appOrigin != nil {
 		t.Errorf("appOrigin = %v with APP_ORIGIN unset, want nil", opt.appOrigin)
+	}
+
+	// With no origin secret every request is served, so say so loudly.
+	if !strings.Contains(logs.String(), envOriginGuard+" is not set") {
+		t.Errorf("a missing origin secret must warn, logs: %q", logs.String())
 	}
 }

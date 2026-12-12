@@ -82,19 +82,20 @@ func TestHashHyperdriveConfig_DetectsOriginAndCachingChanges(t *testing.T) {
 		scheme: "postgres", host: "db.example.com", port: 5432,
 		user: "app", password: "pw", database: "prod",
 	}
-	hashFirst := hashHyperdriveConfig(&base, "", nil)
+	noAccess := hyperdriveAccess{clientID: "", clientSecret: ""}
+	hashFirst := hashHyperdriveConfig(&base, &noAccess, nil)
 
-	hashSecond := hashHyperdriveConfig(&base, "", nil)
+	hashSecond := hashHyperdriveConfig(&base, &noAccess, nil)
 	if hashFirst != hashSecond {
 		t.Fatalf("expected deterministic hash, got %q vs %q", hashFirst, hashSecond)
 	}
 
-	hashCaching := hashHyperdriveConfig(&base, "", &config.CFHyperdriveCaching{Disabled: false, MaxAge: 60, StaleWhileRevalidate: 15})
+	hashCaching := hashHyperdriveConfig(&base, &noAccess, &config.CFHyperdriveCaching{Disabled: false, MaxAge: 60, StaleWhileRevalidate: 15})
 	if hashFirst == hashCaching {
 		t.Fatal("expected caching change to alter config hash")
 	}
 
-	hashAccess := hashHyperdriveConfig(&base, "cf-access-id", nil)
+	hashAccess := hashHyperdriveConfig(&base, &hyperdriveAccess{clientID: "cf-access-id", clientSecret: ""}, nil)
 	if hashFirst == hashAccess {
 		t.Fatal("expected Access client ID change to alter config hash")
 	}

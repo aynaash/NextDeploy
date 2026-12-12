@@ -30,11 +30,13 @@ func writeFile(t *testing.T, path, content string) {
 func TestRuntimeWritable(t *testing.T) {
 	t.Parallel()
 
+	distDirs := []string{".next", "apps/web/build"}
+
 	tests := map[string]bool{
 		".env.nextdeploy":                       true,
 		".nextdeploy/state.json":                true,
-		"cache/images/x.webp":                   true,
 		".next/cache/fetch/abc":                 true,
+		"apps/web/build/cache/images/x.webp":    true,
 		".next/server/app/index.html":           true,
 		".next/server/app/page.rsc":             true,
 		".next/server/pages/about.json":         true,
@@ -43,9 +45,14 @@ func TestRuntimeWritable(t *testing.T) {
 		"server.js":                             false,
 		"public/index.html":                     false,
 		"node_modules/next/dist/server/next.js": false,
+		// Only a dist dir's cache is exempt, not any directory named cache.
+		"cache/images/x.webp":         false,
+		"node_modules/x/cache/a.js":   false,
+		"public/cache/shell.php":      false,
+		".next/server/cache/route.js": false,
 	}
 	for rel, want := range tests {
-		if got := runtimeWritable(rel); got != want {
+		if got := runtimeWritable(rel, distDirs); got != want {
 			t.Errorf("runtimeWritable(%q) = %v, want %v", rel, got, want)
 		}
 	}
@@ -215,7 +222,7 @@ func TestVerifyRelease(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "edit.js"), "after")
 	writeFile(t, filepath.Join(dir, "new.js"), "x")
 
-	manifest := &Manifest{App: "web", Release: "r1", CreatedAt: testNow(), Files: map[string]string{
+	manifest := &Manifest{App: "web", Release: "r1", CreatedAt: testNow(), Version: manifestVersion, Files: map[string]string{
 		"keep.js": shortHash([]byte("same")),
 		"edit.js": shortHash([]byte("before")),
 		"gone.js": shortHash([]byte("x")),
@@ -294,5 +301,101 @@ func TestCheckAppIntegrityEdgeCases(t *testing.T) {
 
 	if got := checkIntegrity(sys, noApps); got != nil {
 		t.Errorf("no apps = %+v", got)
+	}
+}
+
+func TestDistDirsOf(t *testing.T) {
+	t.Parallel()
+
+	got := distDirsOf([]string{
+		"server.js", ".next/BUILD_ID", "apps/web/.next/BUILD_ID", "BUILD_ID",
+		"node_modules/evil/BUILD_ID", "node_modules/a/.next/BUILD_ID", ".next/BUILD_ID.bak",
+	})
+	if !slices.Equal(got, []string{".", ".next", "apps/web/.next"}) {
+		t.Errorf("distDirsOf = %v", got)
+	}
+
+	_, err := findDistDirs(filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(err.Error(), "find Next.js dist dirs") {
+		t.Errorf("missing dir: %v", err)
+	}
+}
+
+// TestIntegrityCatchesEditsUnderAnyOtherCache is finding D21: only the
+// Next.js build cache (<distDir>/cache/) is exempt from tamper detection.
+// An edit to node_modules/x/cache/a.js is a finding, and a BUILD_ID planted
+// after deploy can't make a new cache/ directory exempt.
+func TestIntegrityCatchesEditsUnderAnyOtherCache(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, ".next", "BUILD_ID"), "b1")
+	writeFile(t, filepath.Join(dir, ".next", "cache", "fetch", "a"), "v1")
+	writeFile(t, filepath.Join(dir, "node_modules", "x", "cache", "a.js"), "ok")
+	writeFile(t, filepath.Join(dir, "node_modules", "y", "BUILD_ID"), "y")
+	writeFile(t, filepath.Join(dir, "node_modules", "y", "cache", "b.js"), "ok")
+
+	manifest, err := BuildManifest("web", "r1", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if manifest.Version != manifestVersion {
+		t.Errorf("version = %d", manifest.Version)
+	}
+
+	for _, rel := range []string{"node_modules/x/cache/a.js", "node_modules/y/cache/b.js", ".next/BUILD_ID"} {
+		if _, ok := manifest.Files[rel]; !ok {
+			t.Errorf("%s is not fingerprinted: %v", rel, manifest.Files)
+		}
+	}
+
+	if _, ok := manifest.Files[".next/cache/fetch/a"]; ok {
+		t.Error("the Next.js build cache is fingerprinted")
+	}
+
+	writeFile(t, filepath.Join(dir, ".next", "cache", "fetch", "a"), "v2")
+	writeFile(t, filepath.Join(dir, "node_modules", "x", "cache", "a.js"), "evil")
+	writeFile(t, filepath.Join(dir, "public", "BUILD_ID"), "x")
+	writeFile(t, filepath.Join(dir, "public", "cache", "shell.php"), "x")
+
+	drift, err := VerifyRelease(manifest, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(drift.Modified, []string{"node_modules/x/cache/a.js"}) ||
+		!slices.Equal(drift.Added, []string{"public/BUILD_ID", "public/cache/shell.php"}) || drift.Removed != nil {
+		t.Errorf("drift = %+v", drift)
+	}
+
+	findings := driftFindings("web", &drift)
+	if len(findings) == 0 || findings[0].Severity != Critical {
+		t.Errorf("findings = %+v", findings)
+	}
+}
+
+// TestVerifyReleaseLegacyManifest: a manifest written before D21 left out
+// every path with a /cache/ segment; those files must not read as added
+// until the next ship records a version 1 manifest.
+func TestVerifyReleaseLegacyManifest(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "server.js"), "s")
+	writeFile(t, filepath.Join(dir, "node_modules", "x", "cache", "a.js"), "ok")
+
+	legacy := &Manifest{
+		App: "web", Release: "r1", CreatedAt: testNow(), Version: 0,
+		Files: map[string]string{"server.js": shortHash([]byte("s"))},
+	}
+
+	drift, err := VerifyRelease(legacy, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if drift.Added != nil || drift.Modified != nil || drift.Removed != nil {
+		t.Errorf("legacy drift = %+v", drift)
 	}
 }

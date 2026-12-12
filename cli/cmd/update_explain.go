@@ -46,8 +46,9 @@ func updateExplanation() *explanation {
 				Num:   updateStepDownload,
 				Title: "Download + verify",
 				Narrative: "Downloads the release tarball to a temp file, verifies the checksum " +
-					"(and signature if configured), unpacks the new binary. G110 " +
-					"decompression-bomb protection applies.",
+					"(and signature if configured), unpacks the new binary. checksums.txt " +
+					"and the tarball have size caps, and G110 decompression-bomb " +
+					"protection applies.",
 				Ref:      updateUpdaterGoFile,
 				Function: "updater.SelfUpdateWithOptions",
 				Input:    "",
@@ -57,8 +58,9 @@ func updateExplanation() *explanation {
 			{
 				Num:   updateStepReplace,
 				Title: "Atomic replace",
-				Narrative: "Renames the temp file over the currently-executing binary. On " +
-					"Linux/macOS the old inode survives the rename so the running process " +
+				Narrative: "Copies the new binary next to the installed one, syncs it, and " +
+					"renames it over the running binary: one filesystem, so the rename is " +
+					"atomic. On Linux/macOS the old inode survives the rename so the running process " +
 					"keeps working; subsequent invocations pick up the new version.",
 				Ref:      updateUpdaterGoFile,
 				Function: "atomicReplace",

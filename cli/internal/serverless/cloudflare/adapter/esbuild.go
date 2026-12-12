@@ -70,6 +70,10 @@ func optionalExternalPackages() []string {
 	return []string{
 		"critters", // CSS inlining; only required when experimental.optimizeCss is on.
 		"next/dist/compiled/@ampproject/toolbox-optimizer", // AMP optimizer; only for AMP pages.
+		// Next 16.5+ sharp alternative; only required when experimental.imgOptSafeMode is on.
+		// Externalizing the root also keeps esbuild out of its native.js/wasm.js
+		// platform-package requires, which no Worker could load anyway.
+		"@next/safe-image-optimization",
 	}
 }
 

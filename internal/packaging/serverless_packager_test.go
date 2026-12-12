@@ -106,6 +106,48 @@ func TestAddPrerenderedAsset_QueuesHTMLRSCAndSegmentRSC(t *testing.T) {
 	}
 }
 
+// A prerendered route handler (robots.txt, icon.png, a force-static GET) is
+// <route>.body plus <route>.meta: Next serves the body from the build, so
+// the Worker's cache handler needs it in R2. It was never uploaded, and the
+// route was reported as a missing prerender.
+func TestCollectPrerenderedAssets_QueuesRouteHandlerBody(t *testing.T) {
+	packager, projectRoot := newTestPackager(t, testPayload(
+		map[string]string{"/robots.txt": "", "/icon.png": ""}, nil, nil))
+	appDir := filepath.Join(projectRoot, ".next", "standalone", ".next", "server", "app")
+	writePkgFile(t, filepath.Join(appDir, "robots.txt.body"), "User-Agent: *")
+	writePkgFile(t, filepath.Join(appDir, "robots.txt.meta"), `{"status":200}`)
+	writePkgFile(t, filepath.Join(appDir, "icon.png.body"), "\x89PNG")
+
+	assets := packager.collectPrerenderedAssets()
+
+	byKey := make(map[string]S3Asset, len(assets))
+	for _, asset := range assets {
+		byKey[asset.S3Key] = asset
+	}
+
+	for _, key := range []string{"robots.txt.body", "icon.png.body"} {
+		got, ok := byKey[key]
+		if !ok {
+			t.Errorf("missing %q; got keys=%v", key, keysOf(byKey))
+
+			continue
+		}
+
+		if got.ContentType != contentTypeOctetStream || got.CacheControl != cacheControlMustRevalidate {
+			t.Errorf("asset %q = %+v, want octet-stream, must-revalidate", key, got)
+		}
+	}
+
+	if len(byKey) != 2 {
+		t.Errorf("got %d assets, want 2 (the .meta stays in the VFS): %v", len(byKey), keysOf(byKey))
+	}
+
+	_, found := packager.prerenderedRouteAssets("/robots.txt")
+	if !found {
+		t.Error("a route handler's body was not counted as its prerender: the deploy warns it is missing")
+	}
+}
+
 func TestCollectPrerenderedAssets_DedupesRoutesAcrossSources(t *testing.T) {
 	packager, projectRoot := newTestPackager(t, testPayload(
 		map[string]string{"/": "index.html"},
@@ -267,12 +309,12 @@ func TestLambdaZipSizeCheck_MessageText(t *testing.T) {
 	t.Parallel()
 
 	warning, err := lambdaZipSizeCheck(210 * bytesPerMB)
-	if err != nil || warning != "lambda zip is 210.0MB — approaching Lambda's 250MB limit" {
+	if err != nil || warning != "lambda package unzips to 210.0MB — approaching Lambda's 250MB unzipped limit" {
 		t.Fatalf("warning = %q, err = %v", warning, err)
 	}
 
 	_, err = lambdaZipSizeCheck(260 * bytesPerMB)
-	if err == nil || err.Error() != "lambda zip is 260.0MB — exceeds Lambda's 250MB unzipped limit" {
+	if err == nil || err.Error() != "lambda package unzips to 260.0MB — exceeds Lambda's 250MB unzipped limit" {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -758,4 +800,25 @@ func keysOf(m map[string]S3Asset) []string {
 	}
 
 	return out
+}
+
+// Lambda's 250MB limit is on the unzipped package. The check compared the
+// zip's own (compressed) size against it, so a package that unzips past the
+// limit but compresses well passed here and failed at deploy. The sparse
+// file reads as 260MB of zeros and compresses to well under 1MB.
+func TestPackage_AWSChecksTheUnzippedSize(t *testing.T) {
+	packager, projectRoot := newTestPackager(t, testPayload(nil, nil, nil))
+
+	big := filepath.Join(projectRoot, ".next", "standalone", "node_modules", "big.bin")
+	writePkgFile(t, big, "")
+
+	err := os.Truncate(big, 260*bytesPerMB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = packager.Package("aws")
+	if !errors.Is(err, errLambdaZipTooLarge) {
+		t.Fatalf("Package err = %v, want %v", err, errLambdaZipTooLarge)
+	}
 }

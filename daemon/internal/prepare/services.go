@@ -5,11 +5,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 // Paths for the edge (Caddy) and control-plane (nextdeployd) layers. Same rule
@@ -23,17 +29,6 @@ const (
 	DaemonUnitPath = "/etc/systemd/system/nextdeployd.service"
 	DaemonSockDir  = "/run/nextdeployd"
 	DaemonSockPath = DaemonSockDir + "/nextdeployd.sock"
-
-	// corazaPlugin is the module the generated Caddy fragments require. Every
-	// fragment carries a coraza_waf block and the main Caddyfile sets
-	// `order coraza_waf first`, so a Caddy without it fails `caddy validate`
-	// and blocks every deploy — the module is not optional here.
-	corazaPlugin = "github.com/corazawaf/coraza-caddy/v2"
-	// cloudflareDNSPlugin lets Caddy answer ACME DNS-01 challenges through
-	// Cloudflare's API (ssl_config.dns_provider: cloudflare), which an app on
-	// several servers needs. caddy.DNSPlugins() lists every supported
-	// provider's plugin; TestCorazaScriptHasEveryDNSPlugin keeps them in step.
-	cloudflareDNSPlugin = "github.com/caddy-dns/cloudflare"
 )
 
 const (
@@ -89,15 +84,25 @@ else
 fi
 `
 
-// dopplerScript installs the Doppler CLI with whichever downloader exists.
+// dopplerScript installs the Doppler CLI with Doppler's installer.
+//
+// The installer is saved to a private temp directory and run from there, not
+// piped into sh: a pipe runs whatever arrived, so a download cut off halfway
+// runs half a script as root. Doppler publishes no checksum or signature for
+// the installer itself, so this cannot verify it; the installer does verify
+// the CLI it downloads with gpgv. Which install method replaces this is an
+// open decision (D-DOPPLER).
 const dopplerScript = `set -e
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --tlsv1.2 --proto "=https" --retry 3 https://cli.doppler.com/install.sh | sh
+  curl -fsSL --tlsv1.2 --proto "=https" --retry 3 -o "$TMP/install.sh" https://cli.doppler.com/install.sh
 elif command -v wget >/dev/null 2>&1; then
-  wget -t 3 -qO- https://cli.doppler.com/install.sh | sh
+  wget -t 3 -qO "$TMP/install.sh" https://cli.doppler.com/install.sh
 else
   echo "neither curl nor wget is available — cannot install Doppler" >&2; exit 1
 fi
+sh "$TMP/install.sh"
 `
 
 // dopplerStep installs the Doppler CLI.
@@ -134,7 +139,14 @@ curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
 `
 
 // caddyRPMScript installs Caddy with mgr (dnf or yum): COPR first, then the
-// static release. The two long download lines are split across Go string
+// static release.
+//
+// The static release is checked against the sha512 in the release's
+// checksums file before it is installed, and downloaded into a private mktemp
+// directory, not a fixed /tmp path another user could plant first. The
+// checksums file comes from the same release, so this catches a corrupt or
+// swapped tarball but not a compromised release; that needs the cosign
+// signature Caddy also publishes, and cosign on the host. The two long download lines are split across Go string
 // literals only to fit the line limit; the script bytes are unchanged.
 func caddyRPMScript(mgr string) string {
 	return `set -e
@@ -152,18 +164,24 @@ if command -v caddy >/dev/null 2>&1; then
   exit 0
 fi
 
-# Fallback: the official static release tarball.
+# Fallback: the official static release tarball, checked against the sha512
+# the release publishes before it is installed.
 echo "COPR unavailable — falling back to the static Caddy release"
 VER="$(curl -fsSL --retry 3 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null \
   | grep '"tag_name"' | head -1 | sed 's/.*"v\([^"]*\)".*/\1/')"
 [ -z "$VER" ] && { echo "could not resolve the latest Caddy release" >&2; exit 1; }
-$FETCH_OUT /tmp/caddy.tar.gz ` +
-		`"https://github.com/caddyserver/caddy/releases/download/v${VER}/caddy_${VER}_linux_${ARCH}.tar.gz"
-tar -tzf /tmp/caddy.tar.gz >/dev/null 2>&1 || ` +
-		`{ echo "downloaded Caddy tarball is corrupt" >&2; rm -f /tmp/caddy.tar.gz; exit 1; }
-tar -xzf /tmp/caddy.tar.gz --no-same-owner -C /tmp caddy
-install -m 0755 /tmp/caddy /usr/local/bin/caddy
-rm -f /tmp/caddy.tar.gz /tmp/caddy
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+REL="https://github.com/caddyserver/caddy/releases/download/v${VER}"
+TARBALL="caddy_${VER}_linux_${ARCH}.tar.gz"
+$FETCH_OUT "$TMP/$TARBALL" "$REL/$TARBALL"
+$FETCH_OUT "$TMP/checksums.txt" "$REL/caddy_${VER}_checksums.txt"
+awk -v f="$TARBALL" '$2 == f' "$TMP/checksums.txt" > "$TMP/expected.txt"
+[ -s "$TMP/expected.txt" ] || { echo "Caddy $VER publishes no sha512 for $TARBALL" >&2; exit 1; }
+(cd "$TMP" && sha512sum -c --status expected.txt) || ` +
+		`{ echo "Caddy $VER tarball does not match its published sha512" >&2; exit 1; }
+tar -xzf "$TMP/$TARBALL" --no-same-owner -C "$TMP" caddy
+install -m 0755 "$TMP/caddy" /usr/local/bin/caddy
 `
 }
 
@@ -197,7 +215,7 @@ func caddySteps(manager PackageManager) []Step {
 	return []Step{
 		caddyInstallStep(manager),
 		caddyGroupStep(),
-		corazaStep(),
+		corazaStep(thisCaddyBuild()),
 		caddyfileStep(),
 		caddyServiceStep(),
 	}
@@ -274,30 +292,74 @@ func caddyGroupStep() Step {
 	}
 }
 
-// corazaScript swaps the installed caddy for Caddy's prebuilt download with
-// the Coraza plugin and the supported DNS provider plugins compiled in.
+// The Caddy build with the Coraza WAF and the DNS provider modules.
 //
-// Caddy's download API serves a prebuilt binary with the plugin compiled in.
-// The playbook used xcaddy, which drags a full Go toolchain onto the host to
-// compile a binary upstream will hand us ready-made — a build dependency for
-// no benefit.
-const corazaScript = `set -e
-` + archScript + fetchScript + `
-CADDY_BIN="$(command -v caddy)"
-[ -n "$CADDY_BIN" ] || { echo "caddy not found on PATH" >&2; exit 1; }
-PLUGINS="p=` + corazaPlugin + `&p=` + cloudflareDNSPlugin + `"
-$FETCH_OUT /tmp/caddy.coraza "https://caddyserver.com/api/download?os=linux&arch=${ARCH}&${PLUGINS}"
-# A failed build request comes back as text, not a binary — catch it here
-# rather than letting systemd report a cryptic exec format error.
-head -c 4 /tmp/caddy.coraza | od -An -tx1 | grep -q '7f 45 4c 46' || {
-  echo "download did not return an ELF binary:" >&2
-  head -c 200 /tmp/caddy.coraza >&2
-  rm -f /tmp/caddy.coraza
-  exit 1
+// Every release ships it as a caddy-coraza_<version>_linux_<arch>.tar.gz
+// asset, built in the release workflow with xcaddy at the versions pinned in
+// shared/config/versions.go (tools/caddybuild) and listed in the release's
+// signed checksums.txt. Prepare installs the build from the release matching
+// this nextdeployd, after FetchReleaseAsset has verified the signature and
+// the archive's sha256: root never runs a binary nobody signed.
+//
+// It used to install caddyserver.com's download API output, which builds on
+// request and publishes no checksum or signature, so the only check was that
+// the download was an ELF binary.
+
+// errNoCaddyBuild means this nextdeployd cannot name a release to take the
+// Caddy build from, or that release has no verified Caddy build.
+var errNoCaddyBuild = errors.New("no verified Caddy build with the Coraza WAF for this nextdeployd")
+
+// caddyBuildFix is what the operator can do about errNoCaddyBuild.
+const caddyBuildFix = "every NextDeploy release from " + updater.FirstSignedVersion +
+	" ships a signed Caddy build; run `nextdeploy upgrade-daemon` (or re-run `nextdeploy prepare`) " +
+	"to install a current nextdeployd, or put a Caddy with " + config.CorazaCaddyModule +
+	" and the DNS provider modules on PATH yourself"
+
+// caddyBuild is where the Coraza step takes Caddy from: the release of
+// version (this daemon's own, shared.Version) for goarch.
+type caddyBuild struct {
+	version string
+	goarch  string
 }
-install -m 0755 /tmp/caddy.coraza "$CADDY_BIN"
-rm -f /tmp/caddy.coraza
-`
+
+// thisCaddyBuild is the build matching the running nextdeployd.
+func thisCaddyBuild() caddyBuild {
+	return caddyBuild{version: shared.Version, goarch: runtime.GOARCH}
+}
+
+// installVerifiedCaddy downloads build's Caddy archive, verified against the
+// release's signed checksums.txt, and installs its caddy over caddyBin.
+func installVerifiedCaddy(host Host, build caddyBuild, caddyBin string) error {
+	dir, err := os.MkdirTemp("", "nextdeploy-caddy-*")
+	if err != nil {
+		return fmt.Errorf("create a private download directory: %w", err)
+	}
+	defer removeAllBestEffort(dir)
+
+	asset := updater.CaddyArchiveName(build.version, build.goarch)
+	archive := filepath.Join(dir, asset)
+
+	err = host.FetchReleaseAsset(build.version, asset, archive)
+	if err != nil {
+		return fmt.Errorf("%w: %w — %s", errNoCaddyBuild, err, caddyBuildFix)
+	}
+
+	binary := filepath.Join(dir, caddyAccount)
+
+	err = updater.ExtractBinaryForCLI(archive, caddyAccount, binary)
+	if err != nil {
+		return fmt.Errorf("extract caddy from %s: %w", asset, err)
+	}
+
+	return runCmd(host, "install the verified Caddy build", "install", "-m", "0755", binary, caddyBin)
+}
+
+// removeAllBestEffort deletes a private temp directory. A leftover directory
+// in /tmp is harmless, so a failure is not the step's failure.
+func removeAllBestEffort(dir string) {
+	//nolint:errcheck // best-effort cleanup of a private mktemp directory; nothing depends on it
+	_ = os.RemoveAll(dir)
+}
 
 // hasCorazaModule matches either the module ID (http.handlers.waf) or the
 // directive (coraza_waf), so this doesn't start silently rebuilding Caddy on
@@ -331,12 +393,17 @@ func hasDNSModules(host Host) bool {
 	return true
 }
 
-func corazaStep() Step {
+func corazaStep(build caddyBuild) Step {
 	return Step{
 		Name: "Ensure Caddy has the Coraza WAF and DNS provider modules",
 		Done: func(host Host) bool { return hasCorazaModule(host) && hasDNSModules(host) },
 		Apply: func(host Host) error {
-			err := runScript(host, "install Caddy with the Coraza WAF and DNS provider modules", corazaScript)
+			caddyBin, ok := host.LookPath(caddyAccount)
+			if !ok {
+				return errCaddyNotOnPath
+			}
+
+			err := installVerifiedCaddy(host, build, caddyBin)
 			if err != nil {
 				return err
 			}

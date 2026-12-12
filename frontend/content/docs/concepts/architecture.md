@@ -64,7 +64,7 @@ flowchart TD
 - **Two-stage health check:** the new release gets a loopback port (`3001`, `3002`), and NextDeploy checks that the port is listening over TCP and that `GET /` (or `deployment.health_path`) answers below 500 before cutting over.
 - **Zero-downtime cutover:** a POSIX `renameat()` swaps the symlink (`current.tmp` → `current`), Caddy reloads through its live API (`localhost:2019/load`), and old connections get 30 seconds to drain.
 - **Static chunk pool (`shared_static`):** every content-hashed `/_next/static/*` chunk from past releases is kept, so browsers still running an old build never get a `ChunkLoadError` 404 mid-deploy.
-- **Optional Go sidecar (`gosidecar`):** sits between Caddy and Node.js. It serves prerendered HTML and RSC payloads in under a millisecond and transcodes images to WebP/AVIF on several threads.
+- **Optional Go sidecar (`gosidecar`):** sits between Caddy and Node.js. It serves prerendered HTML and RSC payloads from memory without waking Node.js, and resizes `/_next/image` requests in Go when the answer is a JPEG; WebP and AVIF still go to Node.js. See [Go sidecar](/docs/vps/go-sidecar).
 
 ### 2. Cloudflare Workers (`nextcompile` + `nextserver`)
 - **No adapter for Next.js 14/15/16:** a compiler written in Go bundles the standalone Next.js build for Cloudflare's `workerd` (`nodejs_compat_v2`).

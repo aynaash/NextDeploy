@@ -306,18 +306,49 @@ func TestAuthorizedKeysDedupes(t *testing.T) {
 	}
 }
 
+const listUnitsCommand = "systemctl list-unit-files --state=enabled --type=service,timer --no-legend --no-pager"
+
+// TestEnabledServicesAllowsOnlyNextDeployUnits is finding D21: only the
+// exact units NextDeploy creates are left out of the baseline, so an
+// attacker's nextdeploy-evil.service is a new boot service.
+func TestEnabledServicesAllowsOnlyNextDeployUnits(t *testing.T) {
+	t.Parallel()
+
+	sys := scriptedSystem(t, map[string]string{listUnitsCommand: strings.Join([]string{
+		"nextdeployd.service enabled",
+		"nextdeploy-shop-r1.service enabled",
+		"nextdeploy-shop.service enabled",
+		"nextdeploy-shop-r9.service enabled",
+		"nextdeploy-evil.service enabled",
+		"nextdeploy.timer enabled",
+	}, "\n")})
+	writeRooted(t, sys, "/opt/nextdeploy/apps/shop/releases/r1/server.js", "x")
+
+	want := []string{"nextdeploy-evil.service", "nextdeploy-shop-r9.service", "nextdeploy.timer"}
+	if got := enabledServices(sys, DefaultAppsDir); !slices.Equal(got, want) {
+		t.Errorf("enabledServices = %v, want %v", got, want)
+	}
+
+	opts := emptyOptions().withDefaults()
+	opts.HasBaseline = true
+
+	got := checkServices(sys, &opts)
+	if len(got) != 1 || got[0].Severity != High || !slices.Contains(got[0].Detail, "nextdeploy-evil.service") {
+		t.Errorf("checkServices = %+v", got)
+	}
+}
+
 func TestEnabledServices(t *testing.T) {
 	t.Parallel()
 
 	sys := scriptedSystem(t, map[string]string{
-		"systemctl list-unit-files --state=enabled --type=service,timer --no-legend --no-pager": "z.service enabled\n" +
-			"nextdeploy@web.service enabled\na.timer enabled\n\n",
+		listUnitsCommand: "z.service enabled\nnextdeployd.service enabled\na.timer enabled\n\n",
 	})
-	if got := enabledServices(sys); !slices.Equal(got, []string{"a.timer", "z.service"}) {
+	if got := enabledServices(sys, DefaultAppsDir); !slices.Equal(got, []string{"a.timer", "z.service"}) {
 		t.Errorf("enabledServices = %v", got)
 	}
 
-	if enabledServices(scriptedSystem(t, nil)) != nil {
+	if enabledServices(scriptedSystem(t, nil), DefaultAppsDir) != nil {
 		t.Error("systemctl failure should mean no services")
 	}
 }

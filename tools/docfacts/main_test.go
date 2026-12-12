@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -40,15 +41,17 @@ type tree struct {
 	Nested    [][]inner                 `yaml:"nested"`
 	PtrValues map[string]*inner         `yaml:"ptr_values"`
 	Deep      map[string]map[string]any `yaml:"deep"`
+	Lists     map[string][]string       `yaml:"lists"`
 }
 
 func TestConfigKeys(t *testing.T) {
 	keys, open := configKeys(reflect.TypeFor[*tree]())
 
 	wantKeys := []string{
-		"anything", "by_name", "by_name.*.leaf", "child", "child.leaf", "deep", "default",
-		"free", "free_ptr", "leaf", "list", "list[].leaf", "name", "nested", "nested[][].leaf",
-		"ptr_values", "ptr_values.*.leaf", "scalars", "self", "shared",
+		"anything", "by_name", "by_name.*", "by_name.*.leaf", "child", "child.leaf", "deep", "deep.*",
+		"default", "free", "free_ptr", "leaf", "list", "list[].leaf", "lists", "lists.*", "name",
+		"nested", "nested[][].leaf", "ptr_values", "ptr_values.*", "ptr_values.*.leaf",
+		"scalars", "scalars.*", "self", "shared",
 	}
 	if !slices.Equal(keys, wantKeys) {
 		t.Errorf("keys =\n%v\nwant\n%v", keys, wantKeys)
@@ -235,5 +238,35 @@ func TestWriteFacts_WriteError(t *testing.T) {
 	err := writeFacts(failingWriter{}, &all)
 	if !errors.Is(err, errWrite) {
 		t.Errorf("err = %v, want errWrite", err)
+	}
+}
+
+func TestRun_WriteErrorIsPrinted(t *testing.T) {
+	var stderr bytes.Buffer
+
+	code := run(failingWriter{}, &stderr)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	if !strings.Contains(stderr.String(), errWrite.Error()) {
+		t.Errorf("stderr = %q, want it to name the error %q", stderr.String(), errWrite)
+	}
+}
+
+func TestRun_Success(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	code := run(&stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+
+	if !json.Valid(stdout.Bytes()) {
+		t.Error("stdout is not valid JSON")
+	}
+
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", stderr.String())
 	}
 }

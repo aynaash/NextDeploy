@@ -170,24 +170,6 @@ func (host *chownFailHost) Chown(path, owner, group string) error {
 	return host.fakeHost.Chown(path, owner, group)
 }
 
-func TestNodeInstallScriptBytes(t *testing.T) {
-	t.Parallel()
-
-	// The scripts are split across Go literals for the line limit; the bytes
-	// sent to the shell must be exactly what they were.
-	wantApt := "set -e\ncurl -fsSL --retry 3 --retry-delay 2 https://deb.nodesource.com/setup_22.x | bash -\n" +
-		aptGet + " install -y -qq nodejs\n"
-	if got := nodeInstallScript(PkgApt); got != wantApt {
-		t.Errorf("apt script:\n%q\nwant:\n%q", got, wantApt)
-	}
-
-	wantDnf := "set -e\ncurl -fsSL --retry 3 --retry-delay 2 https://rpm.nodesource.com/setup_22.x | bash -\n" +
-		"dnf install -y -q " + rpmNetworkOptions + " nodejs\n"
-	if got := nodeInstallScript(PkgDnf); got != wantDnf {
-		t.Errorf("dnf script:\n%q\nwant:\n%q", got, wantDnf)
-	}
-}
-
 func TestRuntimeStepFailures(t *testing.T) {
 	t.Parallel()
 
@@ -206,22 +188,29 @@ func TestRuntimeStepFailures(t *testing.T) {
 	}
 }
 
-func TestHasWorkingNode(t *testing.T) {
+func TestInstalledNodeVersion(t *testing.T) {
 	t.Parallel()
 
 	host := newFakeHost()
-	if hasWorkingNode(host) {
-		t.Error("no node on PATH should not count as working")
+	if got := installedNodeVersion(host); got != "" {
+		t.Errorf("no node anywhere = %q, want none", got)
 	}
 
 	host.bins["node"] = "/usr/bin/node"
-	if !hasWorkingNode(host) {
-		t.Error("node on PATH that runs should count as working")
+	host.outputs["node --version"] = "v22.1.0\n"
+
+	if got := installedNodeVersion(host); got != "v22.1.0" {
+		t.Errorf("node on PATH = %q, want v22.1.0", got)
+	}
+
+	host.files[BinDir+"/node"] = nil
+	if got := installedNodeVersion(host); got != "v22.1.0" || len(host.commandsMatching(BinDir+"/node --version")) != 1 {
+		t.Errorf("node in BinDir = %q (ran %q), want it asked first", got, host.ran)
 	}
 
 	host.failCmd["node --version"] = errInjected
-	if hasWorkingNode(host) {
-		t.Error("node that fails --version should not count as working")
+	if got := installedNodeVersion(host); got != "" {
+		t.Errorf("node that fails --version = %q, want none", got)
 	}
 }
 

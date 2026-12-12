@@ -78,8 +78,8 @@ target_type: vps
 # -----
 app:
   # name: the app IDENTIFIER — a slug, NOT a domain.
-  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9-]+$), 3-63 chars
-  #   forbidden: dots, uppercase, spaces, underscores
+  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3-63 chars
+  #   forbidden: dots, uppercase, spaces, underscores, leading or trailing hyphens
   #   Your DOMAIN goes in app.domain below — do not put it here.
   #   e.g. name: example-app  (domain: example.com)
   name: example-app # [REQUIRED] Unique app name used for identification
@@ -126,8 +126,8 @@ target_type: serverless
 # -----
 app:
   # name: the app IDENTIFIER — a slug, NOT a domain.
-  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9-]+$), 3-63 chars
-  #   forbidden: dots, uppercase, spaces, underscores
+  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3-63 chars
+  #   forbidden: dots, uppercase, spaces, underscores, leading or trailing hyphens
   #   Your DOMAIN goes in app.domain below — do not put it here.
   #   e.g. name: example-app  (domain: example.com)
   name: example-app # [REQUIRED] Unique app name used for identification
@@ -168,6 +168,7 @@ serverless:
   # runtime: "` + LatestLambdaNodeRuntime + `"    # [OPTIONAL] Lambda runtime (defaults to ` + LatestLambdaNodeRuntime + `; older values warn on deploy)
   # memory_size: 1024        # [OPTIONAL] Memory in MB (defaults to 1024)
   # timeout: 30              # [OPTIONAL] Timeout in seconds (defaults to 30)
+  # alarm_sns_topic_arn: "arn:aws:sns:us-east-1:ACCOUNT_ID:alerts" # [OPTIONAL] SNS topic the error-rate alarm notifies (unset: it notifies no one)
 `
 
 const cloudflareTemplate = `
@@ -181,8 +182,8 @@ target_type: serverless
 # -----
 app:
   # name: the app IDENTIFIER — a slug, NOT a domain.
-  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9-]+$), 3-63 chars
-  #   forbidden: dots, uppercase, spaces, underscores
+  #   allowed  : lowercase letters, digits, hyphens  (^[a-z0-9]([a-z0-9-]*[a-z0-9])?$), 3-63 chars
+  #   forbidden: dots, uppercase, spaces, underscores, leading or trailing hyphens
   #   Your DOMAIN goes in app.domain below — do not put it here.
   #   e.g. name: example-app  (domain: example.com)
   name: example-app # [REQUIRED] Unique app name used for identification
@@ -225,9 +226,9 @@ serverless:
 // targetType: "serverless" (AWS), "cloudflare", or anything else for VPS.
 func GetSampleConfigTemplate(targetType string) string {
 	switch targetType {
-	case targetServerless:
+	case TargetServerless:
 		return commonHeader + serverlessTemplate + commonFooter
-	case providerCloudflare:
+	case ProviderCloudflare:
 		return commonHeader + cloudflareTemplate + commonFooter
 	default:
 		return commonHeader + vpsTemplate + commonFooter

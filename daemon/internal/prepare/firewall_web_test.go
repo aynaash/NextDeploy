@@ -62,11 +62,11 @@ func ufwAddedCloudflare(extra ...string) string {
 }
 
 // checkGolden compares got with testdata/<name>.golden. Regenerate with
-// NEXTDEPLOY_UPDATE_GOLDEN=1 after an intended change and review the diff.
+// UPDATE_GOLDEN=1 after an intended change and review the diff.
 func checkGolden(t *testing.T, name, got string) {
 	t.Helper()
 
-	if os.Getenv("NEXTDEPLOY_UPDATE_GOLDEN") == "1" {
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		err := os.WriteFile("testdata/"+name+".golden", []byte(got), 0o600)
 		if err != nil {
 			t.Fatal(err)

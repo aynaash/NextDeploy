@@ -33,15 +33,31 @@ app:
     image_optimization: true
     isr_cache: true
     max_image_workers: 4
+  # VPS: the Content-Security-Policy Caddy adds. It is sent report-only by
+  # default (browsers report what it would block, nothing is blocked). Add
+  # the scripts, embeds and APIs your app uses, then set mode: enforce.
+  # csp:
+  #   mode: report-only # report-only (default) | enforce
+  #   allow:
+  #     script-src: [https://plausible.io]
+  #     frame-src: [https://player.vimeo.com]
 
 # -----
-# FLEET ROLLOUT (only used by 'nextdeploy ship --all' with several servers)
+# DEPLOYMENT TARGET
 # -----
+servers:
+  - name: web-01
+    host: 192.0.2.123 # IP of the VPS where your app will be deployed
+    port: 22
+    username: deploy # Linux user that NextDeploy connects as (ensure permissions are correct)
+    key_path: ~/.ssh/nextdeploy_rsa # Private key used for SSH access to the server
+
 deployment:
-  batch_size: 1 # Servers switched to the new release at a time
-  on_failure: rollback_fleet # rollback_fleet | halt
-  shared_cache: none # redis (shared ISR/data cache) | none (one cache per server)
-  health_path: /api/health # Path the health gate requests before switching traffic
+  health_path: /api/health # The daemon's health gate requests this on the new release before switching traffic
+  # With several servers, `nextdeploy ship --all` rolls the release across them:
+  # batch_size: 1              # servers switched at a time
+  # on_failure: rollback_fleet # or: halt
+  # shared_cache: redis        # or: none
 
 # -----
 # DATABASE CONFIG
@@ -49,7 +65,7 @@ deployment:
 database:
   type: postgres # Supported: postgres | mysql
   host: 192.0.2.124 # IP of your database server (managed or self-hosted)
-  port: 5432
+  port: "5432"
   username: dbuser
   password: secret
   name: exampledb
@@ -155,6 +171,7 @@ CloudProvider:
 #   isrRevalidation: true      # Enable ISR cache listener Lambda via SQS
 #   imageOptimization: true    # Enable on-the-fly Image Resization Lambda via CloudFront
 #   warmer: true               # Keep the Lambda warm
+#   alarm_sns_topic_arn: arn:aws:sns:us-east-1:123456789012:alerts  # SNS topic the error-rate alarm notifies (unset: it notifies no one)
 #   s3_bucket: my-app-assets   # S3 bucket where public/ and _next/static/ are uploaded
 #   cloudfront_id: EXXXXX      # CloudFront distribution ID — triggers cache invalidation after deploy
 #   lambda_function_name: my-app-handler  # Lambda function name (defaults to app name if omitted)

@@ -57,7 +57,7 @@ func TestEnsureNextBuildRebuildsABuildMadeWithoutTheKey(t *testing.T) {
 	log, buf := testLogger()
 	dep := fake.deps()
 
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, "", vpsConfig(), log)
 	if err != nil {
 		t.Fatalf("ensureNextBuild: %v", err)
 	}
@@ -77,12 +77,12 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	log, _ := testLogger()
 	dep := fake.deps()
 
-	_, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
+	_, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, "", vpsConfig(), log)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	stamp, err := os.ReadFile(actionsKeyStampFile)
+	stamp, err := os.ReadFile(actionsKeyStampPath(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,12 +91,12 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 		t.Fatalf("stamp = %q, want the key's hash and never the key", stamp)
 	}
 
-	if !builtWithPinnedKey() {
+	if !builtWithPinnedKey("") {
 		t.Error("a build made with the pinned key is not reported pinned")
 	}
 
 	// Same key: reused.
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeStandalone, "", vpsConfig(), log)
 	if err != nil || rebuilt {
 		t.Fatalf("a build made with the same key was not reused: rebuilt=%v err=%v", rebuilt, err)
 	}
@@ -104,14 +104,14 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	// Another key: rebuilt, on the Cloudflare paths too.
 	t.Setenv(fleet.ActionsKeyEnv, otherKey)
 
-	if builtWithPinnedKey() || builtWithCurrentKey() {
+	if builtWithPinnedKey("") || builtWithCurrentKey("") {
 		t.Error("a build made with another key counts as pinned")
 	}
 
 	for _, engine := range []string{engineLegacy, "nextserver"} {
-		writeFile(t, actionsKeyStampFile, actionsKeyStamp(pinnedKey))
+		writeFile(t, actionsKeyStampPath(""), actionsKeyStamp(pinnedKey))
 
-		rebuilt, err = dep.ensureNextBuild(context.Background(), targetServerless, nextcore.OutputModeStandalone,
+		rebuilt, err = dep.ensureNextBuild(context.Background(), targetServerless, nextcore.OutputModeStandalone, "",
 			serverlessConfig(providerCloudflare, engine), log)
 		if err != nil || !rebuilt {
 			t.Errorf("cloudflare %s reused a build made with another key: rebuilt=%v err=%v", engine, rebuilt, err)
@@ -121,12 +121,12 @@ func TestActionsKeyStampFollowsTheBuild(t *testing.T) {
 	// No key now: an unstamped build counts as unpinned and is reused.
 	t.Setenv(fleet.ActionsKeyEnv, "")
 
-	err = os.Remove(actionsKeyStampFile)
+	err = os.Remove(actionsKeyStampPath(""))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !builtWithCurrentKey() || builtWithPinnedKey() {
+	if !builtWithCurrentKey("") || builtWithPinnedKey("") {
 		t.Error("an unstamped build with no key set must be reused and never called pinned")
 	}
 }
@@ -239,10 +239,10 @@ func TestReuseStillNeedsTheStampOutsideStandalone(t *testing.T) {
 
 	for _, stamp := range []string{"", "sha256:0000\n"} {
 		if stamp != "" {
-			writeFile(t, actionsKeyStampFile, stamp)
+			writeFile(t, actionsKeyStampPath(""), stamp)
 		}
 
-		rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, vpsConfig(), log)
+		rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, "", vpsConfig(), log)
 		if err != nil || !rebuilt {
 			t.Fatalf("stamp %q: a build without the pinned key was reused: rebuilt=%v err=%v\n%s",
 				stamp, rebuilt, err, buf.String())
@@ -250,7 +250,7 @@ func TestReuseStillNeedsTheStampOutsideStandalone(t *testing.T) {
 	}
 
 	// runBuild stamped it: now it is reused.
-	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, vpsConfig(), log)
+	rebuilt, err := dep.ensureNextBuild(context.Background(), targetVPS, nextcore.OutputModeDefault, "", vpsConfig(), log)
 	if err != nil || rebuilt {
 		t.Fatalf("a default-mode build made with the key was not reused: rebuilt=%v err=%v", rebuilt, err)
 	}
@@ -262,7 +262,7 @@ func TestMetadataBuildFailureLeavesNoStamp(t *testing.T) {
 	inTempProject(t)
 	makeStandalone(t)
 	t.Setenv(fleet.ActionsKeyEnv, pinnedKey)
-	writeFile(t, actionsKeyStampFile, actionsKeyStamp(pinnedKey))
+	writeFile(t, actionsKeyStampPath(""), actionsKeyStamp(pinnedKey))
 
 	fake := newFake()
 	fake.generateErr = errFakeMetadata
@@ -273,7 +273,7 @@ func TestMetadataBuildFailureLeavesNoStamp(t *testing.T) {
 		t.Fatalf("err = %v, want the metadata error", err)
 	}
 
-	if builtWithCurrentKey() {
+	if builtWithCurrentKey("") {
 		t.Error("a failed build kept the stamp of the build it replaced")
 	}
 
@@ -283,7 +283,7 @@ func TestMetadataBuildFailureLeavesNoStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mkdir(t, actionsKeyStampFile+"/x")
+	mkdir(t, actionsKeyStampPath("")+"/x")
 
 	fake = newFake()
 
@@ -297,7 +297,7 @@ func TestMetadataBuildFailureLeavesNoStamp(t *testing.T) {
 func makeBuildID(t *testing.T) {
 	t.Helper()
 
-	writeFile(t, buildIDFile, "build-1")
+	writeFile(t, defaultDistDir+"/"+buildIDFile, "build-1")
 }
 
 func TestStampFailuresAreHandled(t *testing.T) {
@@ -307,26 +307,26 @@ func TestStampFailuresAreHandled(t *testing.T) {
 	log, buf := testLogger()
 
 	// No .next: the stamp cannot be written; a warning, not a failure.
-	stampActionsKey(log)
+	stampActionsKey("", log)
 
 	if !strings.Contains(buf.String(), "Server Actions key") {
 		t.Errorf("no warning:\n%s", buf.String())
 	}
 
 	// A non-empty directory in the stamp's place cannot be removed.
-	mkdir(t, actionsKeyStampFile+"/x")
+	mkdir(t, actionsKeyStampPath("")+"/x")
 
-	err := clearActionsKeyStamp()
+	err := clearActionsKeyStamp("")
 	if err == nil {
 		t.Error("clearActionsKeyStamp ignored a stamp it could not remove")
 	}
 
-	_, err = newFake().deps().runBuild(context.Background(), nextbuild.TargetVPS, log)
+	_, err = newFake().deps().runBuild(context.Background(), nextbuild.TargetVPS, "", log)
 	if err == nil {
 		t.Error("runBuild ran over a stamp it could not clear")
 	}
 
-	if builtActionsKeyStamp() != noActionsKeyStamp {
+	if builtActionsKeyStamp("") != noActionsKeyStamp {
 		t.Error("an unreadable stamp must count as unpinned")
 	}
 
@@ -335,9 +335,9 @@ func TestStampFailuresAreHandled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeFile(t, actionsKeyStampFile, "\n")
+	writeFile(t, actionsKeyStampPath(""), "\n")
 
-	if builtActionsKeyStamp() != noActionsKeyStamp {
+	if builtActionsKeyStamp("") != noActionsKeyStamp {
 		t.Error("an empty stamp must count as unpinned")
 	}
 }

@@ -210,13 +210,14 @@ func TestIsDevBinaryPath(t *testing.T) {
 	tests := map[string]bool{
 		"/usr/local/bin/nextdeploy":              false,
 		"/home/me/.cache/go-build/abc/exe/main":  true,
-		"/var/folders/xx/temp/nextdeploy":        true,
+		"/home/u/templates/bin/nextdeploy":       false,
+		"/tmp/nd":                                true,
 		"/opt/nextdeploy/bin/nextdeployd-stable": false,
 	}
 	for path, want := range tests {
-		got := isDevBinaryPath(path)
+		got := isDevBinaryPathIn(path, []string{"/tmp"})
 		if got != want {
-			t.Errorf("isDevBinaryPath(%q) = %v, want %v", path, got, want)
+			t.Errorf("isDevBinaryPathIn(%q) = %v, want %v", path, got, want)
 		}
 	}
 }

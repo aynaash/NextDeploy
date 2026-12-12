@@ -20,12 +20,15 @@ const nextServerBannerJS = "var __dirname = \"/\"; var __filename = \"/worker.mj
 	"process.env.NEXT_RUNTIME = process.env.NEXT_RUNTIME || \"nodejs\"; }"
 
 // trimStubJS replaces packages the nextserver engine trims from the bundle
-// (build tooling, native binaries) with an inert, infinitely chainable proxy.
+// (build tooling, native binaries) with an inert, infinitely chainable proxy
+// that is not thenable, so awaiting it settles.
 const trimStubJS = `
 const stub = new Proxy(function() {}, {
 	get: (_t, prop) => {
 		if (prop === "__esModule") return true;
 		if (prop === "default") return stub;
+		// Not thenable: await on the stub must settle, not hang forever.
+		if (prop === "then") return undefined;
 		return stub;
 	},
 	apply: () => stub,
@@ -336,6 +339,8 @@ const toPrimitive = () => {
 const stub = new Proxy(function() {}, {
 	get: (_target, prop) => {
 		if (prop === "default") return stub;
+		// Not thenable: await on the stub must settle, not hang forever.
+		if (prop === "then") return undefined;
 		if (prop === Symbol.toPrimitive) return toPrimitive;
 		if (Object.prototype.hasOwnProperty.call(overrides, prop)) return overrides[prop];
 		return stub;

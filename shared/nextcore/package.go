@@ -1,6 +1,7 @@
 package nextcore
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,11 +22,16 @@ const (
 
 // Scores DetectPackageManager adds per signal; the highest total wins.
 const (
-	pmScoreLockfile        = 100
-	pmScoreConfigFile      = 40
-	pmScoreStoreDir        = 30
-	pmScoreEnvVar          = 30
+	pmScoreLockfile   = 100
+	pmScoreConfigFile = 40
+	pmScoreStoreDir   = 30
+	// pmScoreEnvVar only breaks ties: an installer variable describes the
+	// machine, not the project, so it is added only to managers the project
+	// already voted for and must stay below every project signal.
+	pmScoreEnvVar = 1
+	// pmScorePackageJSONWord is a manager named as a dependency or engine.
 	pmScorePackageJSONWord = 20
+	// pmScorePackageJSONName is the manager in the packageManager field.
 	pmScorePackageJSONName = 50
 )
 
@@ -88,10 +94,10 @@ func (pm PackageManager) String() string {
 	return string(pm)
 }
 
-// DetectPackageManager scores lockfiles, config files, package.json mentions
-// and installer env vars, and returns the highest-scoring manager. With no
-// signal at all it looks for manager binaries in node_modules/.bin and
-// finally defaults to npm.
+// DetectPackageManager scores lockfiles, config files and the managers
+// package.json names, breaks ties with installer env vars, and returns the
+// highest-scoring manager. With no project signal at all it looks for manager
+// binaries in node_modules/.bin and finally defaults to npm.
 func DetectPackageManager(projectPath string) (PackageManager, error) {
 	logger := packageManagerLogger()
 	logger.Debug("Detecting package manager in %s", projectPath)
@@ -138,25 +144,55 @@ func addIndicatorFileScores(scores map[PackageManager]int, projectPath string, l
 	}
 }
 
-// addPackageJSONScores votes for managers mentioned in package.json: any
-// substring match scores a little, a quoted name (e.g. a "bun" key or
-// value) scores more.
+// packageJSONManagerFields is the part of package.json that names a package
+// manager outright.
+type packageJSONManagerFields struct {
+	PackageManager  string            `json:"packageManager"`
+	Engines         map[string]string `json:"engines"`
+	Dependencies    map[string]string `json:"dependencies"`
+	DevDependencies map[string]string `json:"devDependencies"`
+}
+
+// addPackageJSONScores votes for managers package.json names exactly: the
+// Corepack packageManager field ("pnpm@9.1.0") scores most, and a manager
+// listed by its exact name in engines, dependencies or devDependencies scores
+// a little. Substrings never count, so "@next/bundle-analyzer" or a
+// "bunx" script is not a vote for bun. Unparseable JSON adds nothing.
 func addPackageJSONScores(scores map[PackageManager]int, content string) {
-	for _, manager := range []PackageManager{BUN, PNPM, Yarn} {
+	var pkg packageJSONManagerFields
+
+	err := json.Unmarshal([]byte(content), &pkg)
+	if err != nil {
+		return
+	}
+
+	declared, _, _ := strings.Cut(strings.TrimSpace(pkg.PackageManager), "@")
+
+	for _, manager := range []PackageManager{BUN, PNPM, Yarn, NPM} {
 		name := string(manager)
-		if strings.Contains(content, name) {
-			scores[manager] += pmScorePackageJSONWord
+		if declared == name {
+			scores[manager] += pmScorePackageJSONName
 		}
 
-		if strings.Contains(content, `"`+name+`"`) {
-			scores[manager] += pmScorePackageJSONName
+		if hasKey(pkg.Engines, name) || hasKey(pkg.Dependencies, name) || hasKey(pkg.DevDependencies, name) {
+			scores[manager] += pmScorePackageJSONWord
 		}
 	}
 }
 
+// hasKey reports whether m has key.
+func hasKey(m map[string]string, key string) bool {
+	_, ok := m[key]
+
+	return ok
+}
+
+// addEnvVarScores breaks ties with installer environment variables. It only
+// adds to managers the project already scored, so a PNPM_HOME on the
+// developer's machine never picks pnpm for a project that shows no sign of it.
 func addEnvVarScores(scores map[PackageManager]int) {
 	for _, envVar := range packageManagerEnvVars() {
-		if os.Getenv(envVar.name) != "" {
+		if os.Getenv(envVar.name) != "" && scores[envVar.manager] > 0 {
 			scores[envVar.manager] += pmScoreEnvVar
 		}
 	}

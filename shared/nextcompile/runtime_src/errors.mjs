@@ -50,11 +50,12 @@ function describeError(err) {
 //   NEXT_REDIRECT;<push|replace>;<url>;<status>;
 
 /**
- * The control-flow marker of a thrown value: its digest, else its message.
+ * The control-flow marker of a thrown value: its digest, else its message
+ * (or the string thrown). Also the digest Next sends the client for it.
  * @param {unknown} err
  * @returns {string}
  */
-function controlFlowText(err) {
+export function controlFlowText(err) {
   if (typeof err === "object" && err !== null && "digest" in err && typeof err.digest === "string" && err.digest) {
     return err.digest;
   }
@@ -125,6 +126,49 @@ export function parseNextRedirect(err) {
     type: parts[1] === "replace" ? "replace" : "push",
     status: REDIRECT_STATUSES.has(status) ? /** @type {301 | 302 | 303 | 307 | 308} */ (status) : 307,
   };
+}
+
+/**
+ * Next's string-hash (djb2, xor variant, unsigned 32-bit): what app-render
+ * hashes an error into for its digest.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+function stringHash(text) {
+  let hash = 5381;
+  for (let i = text.length; i > 0; ) hash = (hash * 33) ^ text.charCodeAt(--i);
+  return hash >>> 0;
+}
+
+// Digests of Next's own non-error signals, sent to the client as is.
+const SIGNAL_DIGEST = /^(?:BAILOUT_TO_CLIENT_SIDE_RENDERING|DYNAMIC_SERVER_USAGE|NEXT_PRERENDER_INTERRUPTED)/;
+
+/**
+ * The Flight renderer's onError, as Next's createReactServerErrorHandler:
+ * React sends the returned digest to the client in place of the error.
+ * notFound() / redirect() and Next's other signals keep their digest and are
+ * not logged. A client disconnect is ignored. Any other error is logged with
+ * its digest (the one it carries, else Next's hash of message + stack, or of
+ * the string thrown), so the error boundary's error.digest names a log line.
+ * The message itself never reaches the client.
+ *
+ * @param {unknown} err
+ * @param {string} [context]  Log prefix naming the failing layer.
+ * @returns {string | undefined}
+ */
+export function flightErrorDigest(err, context = "nextcompile") {
+  if (nextHttpErrorStatus(err) !== null || parseNextRedirect(err)) return controlFlowText(err);
+  const own = typeof err === "object" && err !== null && "digest" in err && typeof err.digest === "string" ? err.digest : "";
+  if (SIGNAL_DIGEST.test(own)) return own;
+  if (err instanceof Error && (err.name === "AbortError" || err.name === "ResponseAborted")) return undefined;
+  let digest = own;
+  if (digest === "") {
+    const text = err instanceof Error ? err.message + (err.stack ?? "") : describeError(err);
+    digest = String(stringHash(text));
+  }
+  console.error(`[${context}] digest ${digest}:`, describeError(err));
+  return digest;
 }
 
 /**

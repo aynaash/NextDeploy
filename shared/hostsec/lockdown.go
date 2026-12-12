@@ -225,7 +225,9 @@ func checkProxiesLockdown(sys System, active string) []Finding {
 
 // lockdownIPv6Findings warns when a ufw lockdown covers IPv4 only: with
 // IPV6=no ufw neither filters IPv6 nor takes IPv6 rules, so a host with a
-// public IPv6 address serves 80/443 to anyone over it. firewalld filters
+// public IPv6 address serves 80/443 to anyone over it. That is the same
+// bypass as 80/443 open to everyone over IPv4 (High in
+// checkCloudflareOrigin), so it carries the same severity. firewalld filters
 // both families, so it is never flagged. Detail stays empty: it names no
 // app, and lockdownLines prints one line per app.
 func lockdownIPv6Findings(sys System, active, lockedTo string) []Finding {
@@ -234,7 +236,7 @@ func lockdownIPv6Findings(sys System, active, lockedTo string) []Finding {
 	}
 
 	return []Finding{{
-		Severity: Medium, Check: chkFirewall,
+		Severity: High, Check: chkFirewall,
 		Title:  fmt.Sprintf(lockdownIPv6Title, lockedTo),
 		Detail: nil,
 		Fix:    fixLockdownIPv6,

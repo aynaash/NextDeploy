@@ -176,8 +176,6 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 	obj := decodeNextConfigJSON(t, `{"experimental": {
 		"appDir": true,
 		"caseSensitiveRoutes": true,
-		"useDeploymentId": true,
-		"useDeploymentIdServerActions": true,
 		"deploymentId": "dpl_1",
 		"serverComponents": true,
 		"serverActions": true,
@@ -187,7 +185,7 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 		"swcPlugins": [["plugin", {}]],
 		"turbo": {"loaders": {}},
 		"webVitalsAttribution": ["CLS"],
-		"instrumentationHook": "on"
+		"instrumentationHook": true
 	}}`)
 
 	cfg, err := parseConfigObject(obj)
@@ -200,13 +198,13 @@ func TestParseConfigObjectProjectsExperimental(t *testing.T) {
 		t.Fatal("experimental not parsed")
 	}
 
-	if !exp.AppDir || !exp.CaseSensitiveRoutes || !exp.UseDeploymentID || !exp.UseDeploymentIDServerActions ||
+	if !exp.AppDir || !exp.CaseSensitiveRoutes ||
 		!exp.ServerComponents || !exp.ServerActions || !exp.OptimizeCSS {
 		t.Errorf("bool flags not projected: %+v", exp)
 	}
 
 	if exp.DeploymentID != "dpl_1" || exp.ServerActionsBodySizeLimit != 2048 ||
-		exp.ClientRouterFilterAllowedRate != 0.5 || exp.InstrumentationHook != "on" {
+		exp.ClientRouterFilterAllowedRate != 0.5 || !exp.InstrumentationHook {
 		t.Errorf("scalar fields not projected: %+v", exp)
 	}
 
@@ -553,5 +551,57 @@ func TestResolvedImageConfigReadsRequiredServerFiles(t *testing.T) {
 
 	if ResolvedImageConfig(dist) != nil {
 		t.Fatal("config without images should give nil")
+	}
+}
+
+// Next 14.2 moved deploymentId out of experimental (config-shared.ts
+// NextConfig.deploymentId). Reading only experimental.deploymentId missed it.
+func TestParseConfigObjectReadsTopLevelDeploymentID(t *testing.T) {
+	t.Parallel()
+
+	obj := decodeNextConfigJSON(t, `{"deploymentId": "dpl_top", "experimental": {"deploymentId": "dpl_old"}}`)
+
+	cfg, err := parseConfigObject(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.DeploymentID != "dpl_top" {
+		t.Errorf("DeploymentID = %q, want dpl_top", cfg.DeploymentID)
+	}
+
+	if cfg.Experimental == nil || cfg.Experimental.DeploymentID != "dpl_old" {
+		t.Errorf("experimental.deploymentId not kept: %+v", cfg.Experimental)
+	}
+}
+
+// experimental.instrumentationHook was a boolean flag (Next 13.2 to 14).
+// Parsing it as a string always gave "" for `instrumentationHook: true`.
+func TestParseConfigObjectReadsInstrumentationHookAsBool(t *testing.T) {
+	t.Parallel()
+
+	obj := decodeNextConfigJSON(t, `{"experimental": {"instrumentationHook": true}}`)
+
+	cfg, err := parseConfigObject(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Experimental == nil || !cfg.Experimental.InstrumentationHook {
+		t.Errorf("instrumentationHook: true not read: %+v", cfg.Experimental)
+	}
+}
+
+// experimental.useDeploymentId and useDeploymentIdServerActions were removed
+// from Next in 14.2 (next.js 02a06175e3, which made deploymentId a
+// top-level option): nothing reads them, so they are not projected.
+func TestExperimentalConfigHasNoRemovedDeploymentIDFlags(t *testing.T) {
+	t.Parallel()
+
+	for field := range reflect.TypeFor[ExperimentalConfig]().Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "useDeploymentId" || name == "useDeploymentIdServerActions" {
+			t.Errorf("ExperimentalConfig.%s still projects experimental.%s", field.Name, name)
+		}
 	}
 }

@@ -485,10 +485,15 @@ nextdeploy prepare [flags]
 - `--skip-runtimes`: Skip Node.js/Bun runtime installation.
 - `--skip-hardening`: Skip all hardening: logrotate, fail2ban, SSH hardening, the firewall and automatic security updates.
 - `--skip-firewall`: Harden the host but leave the firewall alone (for a host that serves other ports, or one your provider firewalls).
+- `--ansible`: Use the legacy Ansible playbook (needs `ansible-playbook` on your machine and `python3` on the server). After the playbook, prepare runs `nextdeployd prepare --skip-runtimes` on the server with the same flags, so the host is hardened as on the default path. If that step fails, prepare fails.
 - `--stream`: Stream raw remote SSH output to your terminal.
 - `--verbose` / `-v`: Enable detailed diagnostic output.
 
 Caddy is installed with the Coraza WAF and the Cloudflare DNS module (for `ssl_config.dns_provider: cloudflare`, see [Several servers](/docs/vps/several-servers#tls-certificates)). A Caddy from an older prepare is replaced once to add the DNS module.
+
+Prepare keeps the server's clock synced: it enables `systemd-timesyncd` (chrony on RHEL-family) unless chrony or ntpd already runs, and warns when `timedatectl` reports the clock isn't synchronized. This runs even with `--skip-hardening`.
+
+With `--ansible`, the playbook installs the packages, then prepare runs `nextdeployd prepare --skip-runtimes` on the server, so the hardening comes from the same place as the default path.
 
 With `ingress.type: external`, prepare admits 80/443 from `ingress.trusted_proxies` only and fail2ban never bans them. `status` and `security check` then warn about any app on the server without `ingress.type: external`. See [Load balancer](/docs/vps/load-balancer).
 
@@ -593,7 +598,7 @@ nextdeploy upgrade-daemon
 nextdeploy upgrade-daemon --server web-02
 ```
 
-The restart waits until no deploy, rollback or destroy is running on that server, the same wait the daemon's own updates make (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)). If one is still running after 5 minutes, nothing is restarted and the command fails; run it again once the deploy has finished. After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. Any architecture other than x86_64 or aarch64 is refused with an error that names it.
+The restart refuses new commands and waits until no deploy, rollback or destroy is running on that server, the same wait the daemon's own updates make (see [Automatic daemon updates](/docs/cli/self-update#automatic-daemon-updates)). If one is still running after 5 minutes, nothing is restarted, commands are accepted again and the command fails; run it again once the deploy has finished. After the restart it runs `nextdeployd version` on the server and fails unless that reports the new release. Any architecture other than x86_64 or aarch64 is refused with an error that names it.
 
 #### Flags
 - `--server <name>`: The server to upgrade. Required when `nextdeploy.yml` lists more than one.

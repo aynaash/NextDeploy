@@ -123,8 +123,9 @@ func caddyBanUsage() error {
 
 // caddyReloader is the part of daemon.CaddyManager a ban reload needs.
 type caddyReloader interface {
-	EnsureMainCaddyfile() error
-	Reload() error
+	// EnsureMainCaddyfileAndReload holds the host-wide Caddy lock across
+	// both steps, so a reload never races a deploy's Caddyfile edit.
+	EnsureMainCaddyfileAndReload() error
 }
 
 // realCaddyBans is the host's ban store: /etc/caddy paths, the real Caddy
@@ -156,16 +157,11 @@ func newCaddyBanStore(newManager func() caddyReloader, schedule func() error) *c
 
 // reloadCaddyWithBans first makes sure the main Caddyfile imports the ban
 // file (a host prepared before Caddy bans existed gains the import here),
-// then validates and reloads Caddy.
+// then validates and reloads Caddy, all under the daemon's Caddy lock.
 func reloadCaddyWithBans(manager caddyReloader) error {
-	err := manager.EnsureMainCaddyfile()
+	err := manager.EnsureMainCaddyfileAndReload()
 	if err != nil {
-		return fmt.Errorf("main Caddyfile: %w", err)
-	}
-
-	err = manager.Reload()
-	if err != nil {
-		return fmt.Errorf("reload Caddy: %w", err)
+		return fmt.Errorf("caddy: %w", err)
 	}
 
 	return nil

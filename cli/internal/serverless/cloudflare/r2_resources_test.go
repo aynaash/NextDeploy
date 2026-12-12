@@ -358,7 +358,7 @@ func TestEnsureR2Resource_Errors(t *testing.T) {
 			name: "zone lookup", failing: "/zones", method: http.MethodGet,
 			status: http.StatusForbidden, message: "denied",
 			mutate:  func(decl *config.CFR2Resource) { decl.PublicDomain = "cdn.example.com" },
-			wantSub: `resolve zone "example.com"`,
+			wantSub: "resolve zone for cdn.example.com",
 		},
 	}
 	for _, testCase := range cases {

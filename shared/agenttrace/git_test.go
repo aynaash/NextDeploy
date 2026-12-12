@@ -16,15 +16,18 @@ func TestParsePorcelain(t *testing.T) {
 		want []string
 	}{
 		{name: "empty", out: "", want: nil},
-		{name: "staged and untracked", out: "M  cli/main.go\n?? notes.md\n", want: []string{"cli/main.go", "notes.md"}},
-		{name: "unstaged modification", out: " M shared/a.go\n", want: []string{"shared/a.go"}},
+		{name: "staged and untracked", out: "M  cli/main.go\x00?? notes.md\x00", want: []string{"cli/main.go", "notes.md"}},
+		{name: "unstaged modification", out: " M shared/a.go\x00", want: []string{"shared/a.go"}},
 		// Regression: trimming the line before slicing dropped one-character
 		// paths with an unstaged status (" M a" became "M a", too short).
-		{name: "unstaged one-char path", out: " M a\n", want: []string{"a"}},
-		{name: "first line keeps leading space", out: " M x.go\n M y.go", want: []string{"x.go", "y.go"}},
-		{name: "rename resolves to new path", out: "R  old.go -> new.go\n", want: []string{"new.go"}},
-		{name: "crlf", out: "?? win.txt\r\n", want: []string{"win.txt"}},
-		{name: "short lines skipped", out: "M \n\n", want: nil},
+		{name: "unstaged one-char path", out: " M a\x00", want: []string{"a"}},
+		{name: "first record keeps leading space", out: " M x.go\x00 M y.go", want: []string{"x.go", "y.go"}},
+		{name: "rename resolves to new path", out: "R  new.go\x00old.go\x00 M z.go\x00", want: []string{"new.go", "z.go"}},
+		{name: "copy skips source", out: "C  copy.go\x00orig.go\x00", want: []string{"copy.go"}},
+		{name: "space in path", out: " M my file.go\x00", want: []string{"my file.go"}},
+		{name: "arrow in name", out: "?? -> arrow.txt\x00", want: []string{"-> arrow.txt"}},
+		{name: "trailing space kept", out: "?? pad \x00", want: []string{"pad "}},
+		{name: "short records skipped", out: "M \x00\x00", want: nil},
 	}
 
 	for _, testCase := range tests {
@@ -119,6 +122,28 @@ func TestGitHelpersInRepo(t *testing.T) {
 	files, err = GetGitModifiedFiles(t.Context(), repo)
 	if err != nil || !slices.Equal(files, []string{"tracked.txt", "untracked.txt"}) {
 		t.Errorf("files = %v, err = %v", files, err)
+	}
+}
+
+// TestGetGitModifiedFilesQuotedPaths runs real git: names with spaces,
+// non-ASCII letters and a rename come back verbatim, not C-quoted.
+func TestGetGitModifiedFilesQuotedPaths(t *testing.T) {
+	repo := newGitRepo(t)
+
+	writeFile(t, filepath.Join(repo, "old name.txt"), "a\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "init")
+	runGit(t, repo, "mv", "old name.txt", "new name.txt")
+	writeFile(t, filepath.Join(repo, "ünï code.txt"), "x")
+
+	files, err := GetGitModifiedFiles(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"new name.txt", "ünï code.txt"}
+	if !slices.Equal(files, want) {
+		t.Errorf("files = %q, want %q", files, want)
 	}
 }
 

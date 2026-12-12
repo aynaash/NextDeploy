@@ -72,6 +72,11 @@ type BuildLock struct {
 	// shipped. Empty on locks written before this field existed, which is
 	// treated as "unknown" → rebuild.
 	ConfigHash string `json:"config_hash,omitempty"`
+	// DirtyHash fingerprints the uncommitted changes (tracked diff and
+	// untracked files) the build was made from; "" for a clean tree. The
+	// commit and the dirty flag alone let a second edit on an already dirty
+	// tree reuse the first edit's build.
+	DirtyHash string `json:"dirty_hash,omitempty"`
 }
 
 type StaticAsset struct {
@@ -114,14 +119,17 @@ type MiddlewareCondition struct {
 }
 
 type NextConfig struct {
-	BasePath                   string              `json:"basePath,omitempty"`
-	Output                     string              `json:"output,omitempty"`
-	Images                     *ImageConfig        `json:"images,omitempty"`
-	ReactStrictMode            bool                `json:"reactStrictMode,omitempty"`
-	PoweredByHeader            bool                `json:"poweredByHeader,omitempty"`
-	TrailingSlash              bool                `json:"trailingSlash,omitempty"`
-	PageExtensions             []string            `json:"pageExtensions,omitempty"`
-	AssetPrefix                string              `json:"assetPrefix,omitempty"`
+	BasePath        string       `json:"basePath,omitempty"`
+	Output          string       `json:"output,omitempty"`
+	Images          *ImageConfig `json:"images,omitempty"`
+	ReactStrictMode bool         `json:"reactStrictMode,omitempty"`
+	PoweredByHeader bool         `json:"poweredByHeader,omitempty"`
+	TrailingSlash   bool         `json:"trailingSlash,omitempty"`
+	PageExtensions  []string     `json:"pageExtensions,omitempty"`
+	AssetPrefix     string       `json:"assetPrefix,omitempty"`
+	// DeploymentID is next.config `deploymentId`, a top-level key since Next
+	// 14.2 (config-shared.ts NextConfig.deploymentId).
+	DeploymentID               string              `json:"deploymentId,omitempty"`
 	DistDir                    string              `json:"distDir,omitempty"`
 	CleanDistDir               bool                `json:"cleanDistDir,omitempty"`
 	GenerateBuildID            any                 `json:"generateBuildId,omitempty"`
@@ -156,10 +164,10 @@ type CompilerConfig struct {
 }
 
 type ExperimentalConfig struct {
-	AppDir                            bool           `json:"appDir,omitempty"`
-	CaseSensitiveRoutes               bool           `json:"caseSensitiveRoutes,omitempty"`
-	UseDeploymentID                   bool           `json:"useDeploymentId,omitempty"`
-	UseDeploymentIDServerActions      bool           `json:"useDeploymentIdServerActions,omitempty"`
+	AppDir              bool `json:"appDir,omitempty"`
+	CaseSensitiveRoutes bool `json:"caseSensitiveRoutes,omitempty"`
+	// DeploymentID is experimental.deploymentId, which only Next 13.4 to
+	// 14.1 read; Next 14.2 moved it to the top level (NextConfig.DeploymentID).
 	DeploymentID                      string         `json:"deploymentId,omitempty"`
 	ServerComponents                  bool           `json:"serverComponents,omitempty"`
 	ServerActions                     bool           `json:"serverActions,omitempty"`
@@ -188,7 +196,9 @@ type ExperimentalConfig struct {
 	GzipSize                          bool           `json:"gzipSize,omitempty"`
 	SharedPool                        bool           `json:"sharedPool,omitempty"`
 	WebVitalsAttribution              []string       `json:"webVitalsAttribution,omitempty"`
-	InstrumentationHook               string         `json:"instrumentationHook,omitempty"`
+	// InstrumentationHook is the boolean experimental.instrumentationHook of
+	// Next 13.2 to 14; Next 15 made instrumentation.js stable and ignores it.
+	InstrumentationHook bool `json:"instrumentationHook,omitempty"`
 
 	// ServerActionsOptions is the object form of experimental.serverActions
 	// (Next 14+): bodySizeLimit and allowedOrigins.

@@ -53,9 +53,11 @@ const (
 )
 
 var (
-	errCFCommitPrefixRequired  = errors.New("commit prefix is required")
-	errCFNoDeploymentForCommit = errors.New("no Cloudflare Worker deployment found for commit")
-	errCFSecretWipeRefused     = errors.New("refusing to upload a Worker that would delete live secrets")
+	errCFCommitPrefixRequired   = errors.New("commit prefix is required")
+	errCFNoDeploymentForCommit  = errors.New("no Cloudflare Worker deployment found for commit")
+	errCFSecretWipeRefused      = errors.New("refusing to upload a Worker that would delete live secrets")
+	errCFSecretGuardUnavailable = errors.New("could not list the live Worker secrets, so an upload " +
+		"might strip them; fix the API access or set serverless.cloudflare.allow_secret_wipe: true to override")
 )
 
 // workerBundleArtifact is a built Worker bundle plus what the upload needs.
@@ -131,7 +133,11 @@ func companionWasmPaths(cfBlock *config.CloudflareConfig, bundlePath string) []s
 // guardAgainstSecretWipe refuses an upload that would strip live secrets.
 // A Worker upload is replace-not-merge: if the incoming set omits a secret
 // currently live on the Worker, abort unless the operator opted into a wipe.
-// GetSecrets lists live names (CF never returns values).
+// GetSecrets lists live names (CF never returns values). The guard fails
+// closed: only a 404 (the Worker does not exist yet, so nothing can be
+// wiped) lets the upload go ahead without the list. Any other failure (a
+// 5xx, a token without Workers Scripts read, a network error) refuses,
+// because proceeding blind is exactly the wipe the guard exists to stop.
 func (p *CloudflareProvider) guardAgainstSecretWipe(
 	ctx context.Context,
 	appName string,
@@ -142,11 +148,14 @@ func (p *CloudflareProvider) guardAgainstSecretWipe(
 	}
 
 	live, listErr := p.GetSecrets(ctx, appName)
-	if listErr != nil {
-		p.log.Warn("Could not list live Worker secrets to check for an accidental wipe (%v) — "+
-			"proceeding without the guard", listErr)
+	if isCFNotFound(listErr) {
+		p.log.Info("No live Worker for %s yet: no secrets to protect", appName)
 
 		return nil
+	}
+
+	if listErr != nil {
+		return fmt.Errorf("%w: %w", errCFSecretGuardUnavailable, listErr)
 	}
 
 	return refuseSecretWipe(p.pendingSecrets, live)
@@ -220,16 +229,31 @@ func (p *CloudflareProvider) attachPendingAssets(
 }
 
 // annotateScriptCommit stamps the git commit on the deployment so rollback
-// --to <commit> can find it.
+// --to <commit> can find it, and the R2 release (asset version) the Worker
+// serves so rollback can refuse a version whose release was pruned.
 func annotateScriptCommit(scriptMeta *workers.ScriptUpdateParamsMetadata, meta *nextcore.NextCorePayload) {
-	if meta == nil || meta.GitCommit == "" {
+	if meta == nil || (meta.GitCommit == "" && meta.AssetVersion == "") {
 		return
 	}
 
-	scriptMeta.Annotations = cloudflare.F(workers.ScriptUpdateParamsMetadataAnnotations{
-		WorkersMessage: cloudflare.F("commit:" + meta.GitCommit),
-		WorkersTag:     cloudflare.F(meta.GitCommit),
-	})
+	var fields []string
+	if meta.GitCommit != "" {
+		fields = append(fields, deployMessageCommit+meta.GitCommit)
+	}
+
+	if meta.AssetVersion != "" {
+		// A prefix: Cloudflare caps the message at 100 characters.
+		fields = append(fields, deployMessageAssets+meta.AssetVersion[:min(deployMessageAssetsLen, len(meta.AssetVersion))])
+	}
+
+	annotations := workers.ScriptUpdateParamsMetadataAnnotations{
+		WorkersMessage: cloudflare.F(strings.Join(fields, " ")),
+	}
+	if meta.GitCommit != "" {
+		annotations.WorkersTag = cloudflare.F(meta.GitCommit)
+	}
+
+	scriptMeta.Annotations = cloudflare.F(annotations)
 }
 
 // rolloutWorker ships the bundle as a canary split when requested, and
@@ -684,9 +708,7 @@ func findDeploymentByCommit(deployments []workers.Deployment, commitPrefix strin
 	}
 
 	for i := range deployments {
-		msg := strings.TrimSpace(deployments[i].Annotations.WorkersMessage)
-
-		sha := strings.TrimPrefix(strings.ToLower(msg), "commit:")
+		sha, _ := parseDeployMessage(deployments[i].Annotations.WorkersMessage)
 		if sha != "" && strings.HasPrefix(sha, prefix) {
 			return &deployments[i], nil
 		}

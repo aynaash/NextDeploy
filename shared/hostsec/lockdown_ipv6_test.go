@@ -26,7 +26,8 @@ func ipv6Findings(findings []Finding) []Finding {
 
 // TestLockdownWarnsWhenUFWLeavesIPv6Open is finding 7a: with IPV6=no ufw
 // filters IPv4 only, so a host with a public IPv6 address serves 80/443 to
-// anyone over IPv6 while the check said "Locked to Cloudflare".
+// anyone over IPv6 while the check said "Locked to Cloudflare". It is High
+// (finding S4), like the same bypass over IPv4.
 func TestLockdownWarnsWhenUFWLeavesIPv6Open(t *testing.T) {
 	t.Parallel()
 
@@ -47,9 +48,9 @@ func TestLockdownWarnsWhenUFWLeavesIPv6Open(t *testing.T) {
 				`{"config":{"app_name":"shop","behind_cloudflare":true,"trusted_proxies":["10.0.0.0/16"]}}`)
 
 			got := ipv6Findings(test.check(sys, firewallUFW))
-			if len(got) != 1 || got[0].Severity != Medium || got[0].Check != chkFirewall ||
+			if len(got) != 1 || got[0].Severity != High || got[0].Check != chkFirewall ||
 				!strings.Contains(got[0].Title, "locked to "+test.who) || !strings.Contains(got[0].Fix, "IPV6=yes") {
-				t.Fatalf("findings = %+v, want one medium IPv6 warning", got)
+				t.Fatalf("findings = %+v, want one high IPv6 warning", got)
 			}
 
 			warnings := LockdownWarnings(sys)

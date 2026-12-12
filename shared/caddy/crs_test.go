@@ -9,7 +9,7 @@ func crsSite(waf WAFMode) string {
 	return GenerateCaddyfile(&SiteSpec{
 		Domain: "example.com", OutputMode: "standalone", Port: 3000,
 		AppDir: "", ExportDir: "", Features: nil, SidecarPort: 0, DistDir: "",
-		HSTS: HSTS{IncludeSubdomains: false, Preload: false}, WAF: waf,
+		HSTS: HSTS{IncludeSubdomains: false, Preload: false}, WAF: waf, CSP: CSP{Enforce: false, Allow: nil},
 		DNSProvider: "", DNSTokenFile: "",
 	})
 }

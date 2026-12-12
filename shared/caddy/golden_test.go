@@ -13,7 +13,7 @@ import (
 // these bytes, so the Go may change shape but the output must not drift
 // unnoticed. Their release dirs do not exist, so they show the conservative
 // shape (no build manifests: everything goes to Next, /_next/static Node
-// first). Regenerate with NEXTDEPLOY_UPDATE_GOLDEN=1 after an intended change
+// first). Regenerate with UPDATE_GOLDEN=1 after an intended change
 // and review the diff.
 func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -40,6 +40,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -56,6 +57,26 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFBlock,
+			CSP:          CSP{Enforce: false, Allow: nil},
+			DNSProvider:  "",
+			DNSTokenFile: "",
+		}),
+		// standalone with app.csp.mode: enforce and extra sources.
+		"standalone_csp_enforce": GenerateCaddyfile(&SiteSpec{
+			Domain:      "example.com",
+			OutputMode:  "standalone",
+			AppDir:      testAppDir,
+			ExportDir:   "out",
+			Features:    nil,
+			Port:        3000,
+			SidecarPort: 0,
+			DistDir:     "",
+			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
+			WAF:         WAFDetect,
+			CSP: CSP{Enforce: true, Allow: map[string][]string{
+				"script-src": {"https://plausible.io"},
+				"frame-src":  {"https://player.vimeo.com"},
+			}},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -70,6 +91,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFOff,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -84,6 +106,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -98,6 +121,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -112,6 +136,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -139,6 +164,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -153,6 +179,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -167,6 +194,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 			DistDir:      "",
 			HSTS:         HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:          WAFDetect,
+			CSP:          CSP{Enforce: false, Allow: nil},
 			DNSProvider:  "",
 			DNSTokenFile: "",
 		}),
@@ -175,7 +203,7 @@ func TestGeneratedCaddyfileMatchesGolden(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if os.Getenv("NEXTDEPLOY_UPDATE_GOLDEN") == "1" {
+			if os.Getenv("UPDATE_GOLDEN") == "1" {
 				err := os.WriteFile("testdata/"+name+".golden", []byte(got), 0o600)
 				if err != nil {
 					t.Fatal(err)

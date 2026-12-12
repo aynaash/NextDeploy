@@ -24,8 +24,8 @@ func sha256Hex(text string) string {
 // scripts as they were before the restructuring: if one of these fails, the
 // script a root shell runs has changed, which must be deliberate. The Caddy
 // scripts were re-pinned when every package-manager call gained its network
-// retry and timeout options (aptGet, rpmNetworkOptions); the Coraza script
-// when the download gained the DNS provider modules (caddy-dns/cloudflare).
+// retry and timeout options (aptGet, rpmNetworkOptions). The Coraza script
+// is gone: prepare now installs the release's signed Caddy build in Go.
 func TestShellScriptBytesAreUnchanged(t *testing.T) {
 	t.Parallel()
 
@@ -42,10 +42,9 @@ func TestShellScriptBytesAreUnchanged(t *testing.T) {
 		name, script, want string
 	}{
 		{"caddy apt", script(PkgApt), "5566a06ea5bb02d3ee1f425d245b40162726039b4e307a0b9090ffaff1495382"},
-		{"caddy dnf", script(PkgDnf), "f229bfa67a46441541e1a3e44b70823174c6a842b05204740d75bc5c7e0fa055"},
-		{"caddy yum", script(PkgYum), "28349285f3102162fe9377837bb0bef7ad0d1290f78e96ffcf4e983c693f9d84"},
-		{"coraza", corazaScript, "daabbd17749cf16a238ed6a35ae33054639594f150065768b4f1fd3c7b302855"},
-		{"doppler", dopplerScript, "abb8281c4239fd736d6c35f97d73d70dc2a191b418030c3917eda3244e3d6c61"},
+		{"caddy dnf", script(PkgDnf), "d62dc79eb063539f8bf3db1fd18704cb6b006b4b182c97773c359b88eb867ade"},
+		{"caddy yum", script(PkgYum), "e370263913b31e57edfff91f08ea24414fcf664901f6c9266e2086ddb700ba71"},
+		{"doppler", dopplerScript, "be11f5a5bb43f5e3dbbcb6496eabae121ff7b17c4dea1645d6b93deed193dad1"},
 		{"dnf-automatic sed", dnfAutomaticSed, "51c8af298f4bc244248a4a9e71e9dc96c6edcf31867384687a73b0f33e9b4bc5"},
 	} {
 		if got := sha256Hex(testCase.script); got != testCase.want {
@@ -158,19 +157,21 @@ func TestCorazaStep(t *testing.T) {
 	t.Parallel()
 
 	host := newFakeHost()
-	host.failCmd["caddyserver.com/api/download"] = errInjected
-	wantInjected(t, applyErr(t, host, corazaStep()), "Coraza")
+	host.bins[caddyAccount] = "/usr/bin/caddy"
+	host.failCmd["fetch-release"] = errInjected
+	wantInjected(t, applyErr(t, host, corazaStep(testCaddyBuild())), "Coraza")
 
-	if len(host.commandsMatching("try-restart")) != 0 {
-		t.Error("restarted Caddy after a failed module install")
+	if len(host.commandsMatching("try-restart")) != 0 || len(host.commandsMatching("install -m 0755")) != 0 {
+		t.Errorf("installed or restarted Caddy after a failed fetch: %v", host.ran)
 	}
 
 	// A failed try-restart is not the step's failure: the start step later
 	// checks is-active and reports it.
 	host = newFakeHost()
+	host.bins[caddyAccount] = "/usr/bin/caddy"
 	host.failCmd["try-restart"] = errInjected
 
-	err := applyErr(t, host, corazaStep())
+	err := applyErr(t, host, corazaStep(testCaddyBuild()))
 	if err != nil {
 		t.Errorf("a failed best-effort restart failed the step: %v", err)
 	}
@@ -178,15 +179,13 @@ func TestCorazaStep(t *testing.T) {
 	if len(host.commandsMatching("systemctl try-restart caddy")) != 1 {
 		t.Errorf("Caddy was not restarted after the module install: %v", host.ran)
 	}
-}
 
-func TestCorazaScriptHasEveryDNSPlugin(t *testing.T) {
-	t.Parallel()
+	// No caddy on PATH: nothing to replace.
+	host = newFakeHost()
 
-	for _, plugin := range caddy.DNSPlugins() {
-		if !strings.Contains(corazaScript, "&p="+plugin+`"`) && !strings.Contains(corazaScript, "&p="+plugin+"&") {
-			t.Errorf("prepare's Caddy download lacks %s:\n%s", plugin, corazaScript)
-		}
+	err = applyErr(t, host, corazaStep(testCaddyBuild()))
+	if !errors.Is(err, errCaddyNotOnPath) {
+		t.Errorf("without caddy err = %v, want errCaddyNotOnPath", err)
 	}
 }
 
@@ -204,7 +203,7 @@ func TestCorazaStepDoneNeedsTheDNSModules(t *testing.T) {
 		host := newFakeHost()
 		host.outputs["caddy list-modules"] = testCase.modules
 
-		if got := corazaStep().Done(host); got != testCase.want {
+		if got := corazaStep(testCaddyBuild()).Done(host); got != testCase.want {
 			t.Errorf("%s: Done = %v, want %v", testCase.name, got, testCase.want)
 		}
 	}

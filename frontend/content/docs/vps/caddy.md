@@ -19,6 +19,8 @@ Every VPS target uses Caddy as its reverse proxy:
 2. **Static files skip Node.js when that's safe:** Caddy serves `/_next/static/*`, and `public/*` when nothing in your app could change those responses, from disk with the kernel's `sendfile(2)`.
 3. **HTTP/3 and QUIC:** on by default.
 
+`nextdeploy prepare` installs Caddy from the distribution's package, then replaces its binary with a build that adds the Coraza WAF and the Cloudflare DNS module. That build comes from the NextDeploy release matching the server's `nextdeployd` (`caddy-coraza_<version>_linux_<arch>.tar.gz`): the release workflow compiles it with xcaddy at pinned Caddy and module versions, and it is listed in the release's signed `checksums.txt`. Prepare checks the signature and the archive's hash before installing it. A `nextdeployd` from before v2.2.0 has no such build, and prepare stops with `no verified Caddy build with the Coraza WAF for this nextdeployd`; run `nextdeploy upgrade-daemon` and prepare again.
+
 ---
 
 ## What Caddy serves and what goes to Next
@@ -36,6 +38,11 @@ Why: before this, Caddy served any file in `public/` before Next ever saw the re
 
 Dotfiles are never served from disk. Any path with a segment starting with a dot (`/.env`, `/%2e%65nv`, `/.git/config`) goes to Next, which refuses them, and `/.well-known/*` is served by Next as usual. For `output: 'export'` there is no Next, so Caddy answers dotfiles with 404 itself and still serves `/.well-known/*`.
 
+An `output: 'export'` site is served straight from the export directory, and Caddy does what Next's server would:
+
+- **Clean URLs.** `/about` serves `about.html` (or `about/index.html` with `trailingSlash: true`). Caddy tries the path, then `.html`, then `/index.html`.
+- **Your 404 page.** A path that doesn't exist gets your export's `404.html` (or `404/index.html`) with status 404, and the same security headers as every other page. If the export has no 404 page, it's a plain 404.
+
 ---
 
 ## The generated Caddyfile
@@ -50,7 +57,7 @@ app.example.com, www.app.example.com {
         ?X-Content-Type-Options "nosniff"
         ?X-Frame-Options "SAMEORIGIN"
         ?Referrer-Policy "strict-origin-when-cross-origin"
-        ?Content-Security-Policy "default-src 'self'; ..."
+        ?Content-Security-Policy-Report-Only "default-src 'self'; ..."
     }
 
     # proxy.ts has no matcher, so it runs for /_next/static too
@@ -102,6 +109,36 @@ By default each site gets its certificate from Let's Encrypt with an HTTP challe
 - **Cloudflare Origin CA.** Behind a Cloudflare load balancer with `ingress.tls_challenge: origin_ca`, `nextdeploy ingress apply` installs one certificate on every server and Caddy serves it. See [Load balancer](/docs/vps/load-balancer#certificates-tlschallenge).
 
 If a deploy fails, the daemon puts the main Caddyfile and the app's token file back the way they were, so the release that keeps serving keeps its settings.
+
+---
+
+## Content-Security-Policy
+
+Caddy builds a Content-Security-Policy from what it can see in your app: the `next/image` hosts in next.config, plus YouTube, Google Fonts, Google Analytics, Stripe and Cloudinary when one of those hosts shows up there. A script tag, an iframe or an API call your code makes is not in that list, so an enforced policy would block it.
+
+That's why the policy is sent as `Content-Security-Policy-Report-Only` by default: browsers report what it would block in the console, and block nothing. `ship` says so until you choose a mode:
+
+```
+CSP is report-only by default: browsers report what it would block and block nothing. Add any missing sources under app.csp.allow, then set app.csp.mode: enforce to enforce it.
+```
+
+Open your site with the browser console open and go through the main pages. Every `[Report Only]` violation names a directive and a source. Add those under `app.csp.allow`, ship, and once the console is clean, enforce:
+
+```yaml
+app:
+  csp:
+    mode: enforce             # report-only (default) | enforce
+    allow:
+      script-src: [https://plausible.io]
+      frame-src: [https://player.vimeo.com]
+      connect-src: [https://plausible.io, wss://realtime.example.com]
+```
+
+`allow` takes `default-src`, `script-src`, `style-src`, `img-src`, `frame-src`, `connect-src`, `font-src` and `media-src`, one source per list item. Any other directive, or a source with a space, `;`, `,` or `"`, stops `nextdeploy.yml` from loading. A CSP your next.config `headers()` sets still wins: Caddy then adds none, in either mode. `nextdeploy ship --json` carries the mode as `csp_mode`.
+
+The report-only policy leaves out `upgrade-insecure-requests`, which browsers ignore there and warn about on every page.
+
+AWS (CloudFront) and Cloudflare don't use this policy: CloudFront sends its own fixed default CSP (see [CloudFront](/docs/aws/cloudfront)), and Cloudflare Workers add none.
 
 ---
 

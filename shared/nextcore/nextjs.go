@@ -196,12 +196,7 @@ func hasNextScript(scripts map[string]string) bool {
 // top-level entry that is a directory named (case-insensitively) like a
 // Next.js source dir.
 func hasNextJSStructure(dir string) bool {
-	markerFiles := []string{
-		nextConfigJSFileName,
-		nextConfigMJSFileName,
-		nextConfigTSFileName,
-		"next-env.d.ts",
-	}
+	markerFiles := append(nextConfigFileNames(), "next-env.d.ts")
 
 	for _, file := range markerFiles {
 		if pathExists(filepath.Join(dir, file)) {

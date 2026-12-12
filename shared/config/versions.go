@@ -31,6 +31,42 @@ const (
 	lambdaNodeRuntimeSuffix        = ".x"
 )
 
+// The Caddy build every release ships (caddy-coraza_<version>_linux_<arch>
+// .tar.gz, built by tools/caddybuild in the release workflow and installed
+// by prepare). Caddy, xcaddy and every module are pinned here, in one place:
+// a bump is a reviewed change, and the release's signed checksums.txt covers
+// the result. Versions verified to build together with xcaddy on 2026-12-11.
+const (
+	// CaddyVersion is the Caddy release the build compiles
+	// (github.com/caddyserver/caddy/v2, latest stable).
+	CaddyVersion = "v2.11.9"
+	// XcaddyVersion is the xcaddy that builds it.
+	XcaddyVersion = "v0.4.7"
+	// CorazaCaddyModule is the module the generated Caddy fragments require.
+	// Every fragment carries a coraza_waf block and the main Caddyfile sets
+	// `order coraza_waf first`, so a Caddy without it fails `caddy validate`
+	// and blocks every deploy: the module is not optional.
+	CorazaCaddyModule = "github.com/corazawaf/coraza-caddy/v2"
+	// CorazaCaddyVersion pins CorazaCaddyModule.
+	CorazaCaddyVersion = "v2.7.0"
+	// CaddyDNSCloudflareModule lets Caddy answer ACME DNS-01 challenges
+	// through Cloudflare's API (ssl_config.dns_provider: cloudflare), which an
+	// app on several servers needs.
+	CaddyDNSCloudflareModule = "github.com/caddy-dns/cloudflare"
+	// CaddyDNSCloudflareVersion pins CaddyDNSCloudflareModule.
+	CaddyDNSCloudflareVersion = "v0.2.4"
+)
+
+// CaddyModules pins every module the release's Caddy build compiles in, by
+// Go module path. It must hold every caddy.DNSPlugins() entry;
+// tools/caddybuild refuses to build otherwise.
+func CaddyModules() map[string]string {
+	return map[string]string{
+		CorazaCaddyModule:        CorazaCaddyVersion,
+		CaddyDNSCloudflareModule: CaddyDNSCloudflareVersion,
+	}
+}
+
 // LambdaRuntimeAdvice returns a loud warning when runtime is older than
 // LatestLambdaNodeRuntime, or "" when it is the latest, empty (the default
 // applies) or not a nodejsNN.x runtime NextDeploy can judge.

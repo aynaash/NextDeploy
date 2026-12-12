@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -64,165 +65,80 @@ func TestReadEnvFile_MissingIsNotExist(t *testing.T) {
 	}
 }
 
-func TestReadEnvFile_ScanError(t *testing.T) {
-	// A single line longer than bufio.MaxScanTokenSize makes the scanner fail.
-	envPath := writeEnv(t, "KEY="+strings.Repeat("x", 70*1024)+"\n")
+// A line longer than bufio's 64 KiB token limit (a bundled certificate, a
+// large JSON value) is read like any other.
+func TestReadEnvFile_LongValue(t *testing.T) {
+	long := strings.Repeat("x", 70*1024)
+	envPath := writeEnv(t, "KEY="+long+"\n")
 
-	_, err := ReadEnvFile(envPath)
-	if err == nil || !strings.Contains(err.Error(), "read env file") {
-		t.Errorf("err = %v, want scan error", err)
+	got, err := ReadEnvFile(envPath)
+	if err != nil {
+		t.Fatalf("ReadEnvFile: %v", err)
+	}
+
+	if got["KEY"] != long {
+		t.Errorf("KEY has %d bytes, want %d", len(got["KEY"]), len(long))
 	}
 }
 
-func TestParseEnvLine(t *testing.T) {
+// parseDotenv must read a file the way Next.js does (@next/env uses the
+// dotenv package): quotes are removed, `export` is dropped, inline comments
+// are cut from unquoted values, and double-quoted values expand \n. The
+// values deployed as secrets otherwise differ from what `next dev` reads.
+func TestParseDotenv(t *testing.T) {
 	tests := []struct {
-		raw       string
-		wantKey   string
-		wantValue string
-		wantOK    bool
+		name string
+		src  string
+		want map[string]string
 	}{
-		{raw: "A=1", wantKey: "A", wantValue: "1", wantOK: true},
-		{raw: "  B = two words  ", wantKey: "B", wantValue: "two words", wantOK: true},
-		{raw: "C=x=y", wantKey: "C", wantValue: "x=y", wantOK: true},
-		{raw: "EMPTY=", wantKey: "EMPTY", wantValue: "", wantOK: true},
-		{raw: "", wantKey: "", wantValue: "", wantOK: false},
-		{raw: "   ", wantKey: "", wantValue: "", wantOK: false},
-		{raw: "# A=1", wantKey: "", wantValue: "", wantOK: false},
-		{raw: "NOEQUALS", wantKey: "", wantValue: "", wantOK: false},
+		{name: "plain", src: "A=1", want: map[string]string{"A": "1"}},
+		{name: "spaces", src: "  B = two words  ", want: map[string]string{"B": "two words"}},
+		{name: "equals in value", src: "C=x=y", want: map[string]string{"C": "x=y"}},
+		{name: "empty", src: "EMPTY=", want: map[string]string{"EMPTY": ""}},
+		{name: "blank and comment", src: "\n   \n# A=1\n", want: map[string]string{}},
+		{name: "no equals", src: "NOEQUALS", want: map[string]string{}},
+		{name: "double quoted", src: `A="quoted value"`, want: map[string]string{"A": "quoted value"}},
+		{name: "single quoted", src: `A='it is'`, want: map[string]string{"A": "it is"}},
+		{name: "backtick quoted", src: "A=`tick`", want: map[string]string{"A": "tick"}},
+		{name: "export prefix", src: "export B=1", want: map[string]string{"B": "1"}},
+		{name: "inline comment", src: "A=value # note", want: map[string]string{"A": "value"}},
+		{name: "hash inside quotes", src: `A="pa#ss" # note`, want: map[string]string{"A": "pa#ss"}},
+		{name: "escaped newline in double quotes", src: `A="l1\nl2"`, want: map[string]string{"A": "l1\nl2"}},
+		{name: "escaped newline in single quotes stays", src: `A='l1\nl2'`, want: map[string]string{"A": `l1\nl2`}},
+		{
+			name: "multi-line quoted value",
+			src:  "KEY=\"-----BEGIN KEY-----\nabc\n-----END KEY-----\"\nNEXT=2\n",
+			want: map[string]string{"KEY": "-----BEGIN KEY-----\nabc\n-----END KEY-----", "NEXT": "2"},
+		},
+		{name: "crlf", src: "A=1\r\nB=\"2\"\r\n", want: map[string]string{"A": "1", "B": "2"}},
+		{name: "url with query", src: "URL=https://example.com?a=1&b=2", want: map[string]string{"URL": "https://example.com?a=1&b=2"}},
 	}
 
 	for _, testCase := range tests {
-		t.Run(testCase.raw, func(t *testing.T) {
-			key, value, ok := parseEnvLine(testCase.raw)
-			if key != testCase.wantKey || value != testCase.wantValue || ok != testCase.wantOK {
-				t.Errorf("parseEnvLine(%q) = (%q, %q, %v), want (%q, %q, %v)",
-					testCase.raw, key, value, ok, testCase.wantKey, testCase.wantValue, testCase.wantOK)
+		t.Run(testCase.name, func(t *testing.T) {
+			got := parseDotenv(testCase.src)
+			if len(got) != len(testCase.want) {
+				t.Fatalf("parseDotenv(%q) = %q, want %q", testCase.src, got, testCase.want)
+			}
+
+			for key, value := range testCase.want {
+				if got[key] != value {
+					t.Errorf("parseDotenv(%q)[%q] = %q, want %q", testCase.src, key, got[key], value)
+				}
 			}
 		})
 	}
 }
 
-func TestStore_CRUDAndFnOptions(t *testing.T) {
-	store, err := New(
-		CreateFn("A", "1"),
-		UpdateFn("A", "2"),
-	)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+// Pairs keeps file order, reports a repeated key once with its last value,
+// and keeps a quoted value that spans lines whole.
+func TestPairs(t *testing.T) {
+	t.Parallel()
 
-	var readVal string
+	got := Pairs("B=1\nPEM=\"-----BEGIN-----\nabc\n-----END-----\"\nA=2\nB=3\n")
+	want := [][2]string{{"B", "3"}, {"PEM", "-----BEGIN-----\nabc\n-----END-----"}, {"A", "2"}}
 
-	err = ReadFn("A", func(v string) error {
-		readVal = v
-
-		return nil
-	})(store)
-	if err != nil || readVal != "2" {
-		t.Fatalf("ReadFn: got %q, err=%v", readVal, err)
-	}
-
-	err = store.Create("A", "dup")
-	if !errors.Is(err, ErrKeyExists) {
-		t.Fatalf("Create duplicate: err = %v, want ErrKeyExists", err)
-	}
-
-	err = store.Update("MISSING", "x")
-	if !errors.Is(err, ErrKeyNotFound) {
-		t.Fatalf("Update missing: err = %v, want ErrKeyNotFound", err)
-	}
-
-	_, err = store.Read("MISSING")
-	if !errors.Is(err, ErrKeyNotFound) {
-		t.Fatalf("Read missing: err = %v, want ErrKeyNotFound", err)
-	}
-
-	err = ReadFn("MISSING", func(string) error { return nil })(store)
-	if !errors.Is(err, ErrKeyNotFound) {
-		t.Fatalf("ReadFn missing: err = %v, want ErrKeyNotFound", err)
-	}
-
-	err = DeleteFn[string]("A")(store)
-	if err != nil {
-		t.Fatalf("DeleteFn: %v", err)
-	}
-
-	err = store.Delete("A")
-	if !errors.Is(err, ErrKeyNotFound) {
-		t.Fatalf("Delete removed key: err = %v, want ErrKeyNotFound", err)
-	}
-}
-
-func TestNew_OptionErrorStops(t *testing.T) {
-	store, err := New(CreateFn("A", 1), CreateFn("A", 2))
-	if !errors.Is(err, ErrKeyExists) || store != nil {
-		t.Fatalf("New with failing option = (%v, %v), want (nil, ErrKeyExists)", store, err)
-	}
-}
-
-func TestStore_WithEnvFileAndGetEnv(t *testing.T) {
-	envPath := writeEnv(t, "FILE_KEY=from_file\nOVERRIDE_KEY=from_file\n")
-
-	store, err := New(WithEnvFile[string](envPath))
-	if err != nil {
-		t.Fatalf("New(WithEnvFile): %v", err)
-	}
-
-	_, err = store.Read("FILE_KEY")
-	if err != nil {
-		t.Fatalf("Read(FILE_KEY): %v", err)
-	}
-
-	t.Setenv("OVERRIDE_KEY", "from_env")
-
-	got, err := store.GetEnv("OVERRIDE_KEY")
-	if err != nil || got != "from_env" {
-		t.Fatalf("GetEnv(OVERRIDE_KEY) = %q, %v; want from_env", got, err)
-	}
-
-	got, err = store.GetEnv("FILE_KEY")
-	if err != nil || got != "from_file" {
-		t.Fatalf("GetEnv(FILE_KEY) = %q, %v; want from_file", got, err)
-	}
-
-	_, err = store.GetEnv("ABSENT_KEY")
-	if !errors.Is(err, ErrEnvNotFound) {
-		t.Fatalf("GetEnv absent: err = %v, want ErrEnvNotFound", err)
-	}
-
-	_, err = New(WithEnvFile[string](filepath.Join(t.TempDir(), "nope.env")))
-	if err == nil {
-		t.Fatal("expected error for missing env file in WithEnvFile")
-	}
-}
-
-func TestGetEnv_FileRemovedAfterLoad(t *testing.T) {
-	envPath := writeEnv(t, "K=v\n")
-
-	store, err := New(WithEnvFile[string](envPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = os.Remove(envPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = store.GetEnv("ENVSTORE_TEST_SURELY_UNSET")
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("GetEnv after file removal: err = %v, want not-exist", err)
-	}
-}
-
-func TestGetEnv_NoFile(t *testing.T) {
-	store, err := New[string]()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, err = store.GetEnv("ENVSTORE_TEST_SURELY_UNSET")
-	if !errors.Is(err, ErrEnvNotFound) {
-		t.Errorf("err = %v, want ErrEnvNotFound", err)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Pairs() = %q, want %q", got, want)
 	}
 }

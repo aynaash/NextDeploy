@@ -18,9 +18,19 @@ const (
 	AppNameMaxLen = 63
 )
 
+// AppNamePattern is the DNS-label rule an app name must match: lowercase
+// letters, digits and hyphens, starting and ending with a letter or digit.
+const AppNamePattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`
+
 // appNameRe is deliberately lowercase-only: the name becomes a DNS label, a
 // systemd unit name, and a directory on a case-insensitive-capable filesystem.
-var appNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+// A leading or trailing hyphen is not a valid DNS label, so it is refused here
+// rather than by Cloudflare or a resolver after the build.
+var appNameRe = regexp.MustCompile(AppNamePattern)
+
+// appNameCharsRe matches names that only use allowed characters, so the error
+// can tell a bad character apart from a misplaced hyphen.
+var appNameCharsRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 // releaseIDSuffixRe matches a name that ends like a release id. Release
 // units are named nextdeploy-{app}-{releaseID}.service, so an app called
@@ -36,8 +46,12 @@ func ValidateAppName(name string) error {
 		return appNameError("", "app.name is required")
 	}
 
-	if !appNameRe.MatchString(name) {
+	if !appNameCharsRe.MatchString(name) {
 		return appNameError(name, "contains characters outside [a-z0-9-]")
+	}
+
+	if !appNameRe.MatchString(name) {
+		return appNameError(name, "must start and end with a letter or digit")
 	}
 
 	if len(name) < AppNameMinLen || len(name) > AppNameMaxLen {
@@ -59,11 +73,11 @@ func appNameError(name, why string) error {
 		"\n╭─ INVALID app.name ─────────────────────────────────────────────╮\n"+
 			"│ value : %q\n"+
 			"│ problem: %s\n"+
-			"│ rule  : lowercase letters, digits and hyphens (^[a-z0-9-]+$), %d–%d chars\n"+
+			"│ rule  : lowercase letters, digits and hyphens, no leading or trailing hyphen (%s), %d–%d chars\n"+
 			"│ note  : this is a SLUG, not a domain — the domain belongs in app.domain.name\n"+
 			"│ fix   : set app.name in nextdeploy.yml to e.g. %q, then re-run\n"+
 			"╰────────────────────────────────────────────────────────────────╯",
-		name, why, AppNameMinLen, AppNameMaxLen, SlugifyAppName(name))
+		name, why, AppNamePattern, AppNameMinLen, AppNameMaxLen, SlugifyAppName(name))
 }
 
 // SlugifyAppName derives a valid app identifier from an arbitrary string, so an

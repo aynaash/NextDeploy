@@ -160,6 +160,12 @@ func (m *domainMock) handler(t *testing.T) http.Handler {
 	t.Helper()
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/zones" {
+			writeDomainMockZones(writer, req.URL.Query().Get("name"))
+
+			return
+		}
+
 		if req.Method != http.MethodPut || !strings.HasSuffix(req.URL.Path, "/workers/domains") {
 			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 			writeApplySliceJSON(writer, http.StatusNotImplemented, applySliceErrorEnvelope(0, "unexpected request"))
@@ -188,6 +194,17 @@ func (m *domainMock) handler(t *testing.T) http.Handler {
 
 		writeApplySliceJSON(writer, http.StatusOK, applySliceSuccessEnvelope(map[string]any{}))
 	})
+}
+
+// writeDomainMockZones answers a zone lookup: the account holds only
+// example.com.
+func writeDomainMockZones(writer http.ResponseWriter, name string) {
+	result := []any{}
+	if name == "example.com" {
+		result = append(result, map[string]any{"id": "zone-example", "name": name})
+	}
+
+	writeApplySliceJSON(writer, http.StatusOK, applySliceSuccessEnvelope(result))
 }
 
 func newDomainTestProvider(t *testing.T, mock *domainMock) *CloudflareProvider {

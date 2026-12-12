@@ -46,8 +46,9 @@ type DNSVerifier struct {
 	Resolver Resolver
 	Timeout  time.Duration
 
-	mu    sync.Mutex
-	cache map[string]Verdict
+	mu sync.Mutex
+	// cache is a bounded LRU with a TTL, created on first use.
+	cache *verdictCache
 }
 
 // NewDNSVerifier uses the system resolver with a 2s per-lookup timeout.
@@ -61,7 +62,7 @@ func NewDNSVerifier() *DNSVerifier {
 }
 
 // Verify checks addr against bot's operator, caching the verdict per
-// (IP, operator) pair.
+// (IP, operator) pair for up to an hour, in a cache capped at 10,000 pairs.
 func (v *DNSVerifier) Verify(ctx context.Context, addr netip.Addr, bot *Bot) Verdict {
 	if !bot.Verifiable() || !addr.IsValid() {
 		return VerdictUnknown
@@ -76,7 +77,7 @@ func (v *DNSVerifier) Verify(ctx context.Context, addr netip.Addr, bot *Bot) Ver
 	verdict := v.forwardConfirmed(ctx, addr, bot)
 
 	v.mu.Lock()
-	v.cache[key] = verdict
+	v.cache.put(key, verdict)
 	v.mu.Unlock()
 
 	return verdict
@@ -88,12 +89,10 @@ func (v *DNSVerifier) cached(key string) (Verdict, bool) {
 	defer v.mu.Unlock()
 
 	if v.cache == nil {
-		v.cache = make(map[string]Verdict)
+		v.cache = newVerdictCache(defaultVerdictCacheSize, defaultVerdictCacheTTL, time.Now)
 	}
 
-	got, ok := v.cache[key]
-
-	return got, ok
+	return v.cache.get(key)
 }
 
 func (v *DNSVerifier) lookupTimeout() time.Duration {

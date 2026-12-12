@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
@@ -174,7 +176,12 @@ func TestWriteInventoryFailures(t *testing.T) {
 func TestRunAnsible(t *testing.T) {
 	bin := prepareFakeBinDir(t)
 	record := filepath.Join(t.TempDir(), "args")
-	prepareFakeTool(t, bin, "ansible-playbook", `echo "$@ pipelining=$ANSIBLE_PIPELINING" > "`+record+`"`)
+	prepareFakeTool(t, bin, "ansible-playbook",
+		`echo "$@ pipelining=$ANSIBLE_PIPELINING hostkey=${ANSIBLE_HOST_KEY_CHECKING:-unset}" > "`+record+`"`)
+	// Ansible's ssh plugin puts StrictHostKeyChecking=no ahead of
+	// --ssh-extra-args when host key checking is off, and ssh keeps the
+	// first value, so accept-new would never apply.
+	t.Setenv("ANSIBLE_HOST_KEY_CHECKING", "") // ${...:-unset} treats empty as unset.
 
 	opts := newPrepareOptions()
 	opts.verbose = true
@@ -188,7 +195,7 @@ func TestRunAnsible(t *testing.T) {
 
 	got := prepareReadFile(t, record)
 	if !strings.HasPrefix(got, "-i inv.ini play.yml --ssh-extra-args=-o StrictHostKeyChecking=accept-new") ||
-		!strings.Contains(got, " -v pipelining=True") {
+		!strings.Contains(got, " -v pipelining=True hostkey=unset") {
 		t.Errorf("ansible-playbook args = %q", got)
 	}
 }
@@ -366,6 +373,7 @@ func TestCreateAppDirectory(t *testing.T) {
 func TestRunPrepareAgentPassesFlags(t *testing.T) {
 	session := newFakeSSHSession()
 	session.output = "step done\n"
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
 
 	var out bytes.Buffer
 
@@ -378,7 +386,7 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 			dialed = append(dialed, target)
 
 			return session, nil
-		})
+		}, acceptChecksums)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,8 +396,8 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 		t.Errorf("dialed %q, want only prod", dialed)
 	}
 
-	if len(session.commands) != 1 ||
-		!strings.Contains(session.commands[0],
+	if len(session.commands) != 2 || !strings.Contains(session.commands[0], releaseCheckMarker) ||
+		!strings.Contains(session.commands[1],
 			"nextdeployd prepare --skip-runtimes --skip-hardening --skip-firewall --behind-cloudflare=true\n") {
 		t.Errorf("bootstrap script = %q", session.commands)
 	}
@@ -408,19 +416,20 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 // only =false switches a locked host back to open.
 func TestRunPrepareAgentSendsBehindCloudflareFalse(t *testing.T) {
 	session := newFakeSSHSession()
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
 
 	var out bytes.Buffer
 
 	opts := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false, TrustedProxies: nil, Domain: ""}
 
 	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
-		func(string) (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil }, acceptChecksums)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(session.commands) != 1 ||
-		!strings.Contains(session.commands[0], "nextdeployd prepare --behind-cloudflare=false\n") {
+	if len(session.commands) != 2 ||
+		!strings.Contains(session.commands[1], "nextdeployd prepare --behind-cloudflare=false\n") {
 		t.Errorf("bootstrap script = %q", session.commands)
 	}
 }
@@ -429,6 +438,7 @@ func TestRunPrepareAgentSendsBehindCloudflareFalse(t *testing.T) {
 // host to the load balancer; every other prepare sends exactly what it did.
 func TestRunPrepareAgentSendsTrustedProxies(t *testing.T) {
 	session := newFakeSSHSession()
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
 
 	var out bytes.Buffer
 
@@ -438,13 +448,13 @@ func TestRunPrepareAgentSendsTrustedProxies(t *testing.T) {
 	}
 
 	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
-		func(string) (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil }, acceptChecksums)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	want := "nextdeployd prepare --behind-cloudflare=false --trusted-proxies=10.0.0.0/16,2001:db8::/48\n"
-	if len(session.commands) != 1 || !strings.Contains(session.commands[0], want) {
+	if len(session.commands) != 2 || !strings.Contains(session.commands[1], want) {
 		t.Errorf("bootstrap script = %q, want %q", session.commands, want)
 	}
 }
@@ -456,16 +466,17 @@ func TestRunPrepareAgentFailures(t *testing.T) {
 	noFlags := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false, TrustedProxies: nil, Domain: ""}
 
 	err := runPrepareAgent(context.Background(), "prod", server, &out, noFlags,
-		func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH })
+		func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH }, acceptChecksums)
 	if !errors.Is(err, errRemoteTestSSH) || !strings.Contains(err.Error(), "connect to prod") {
 		t.Errorf("connect err = %v", err)
 	}
 
 	session := newFakeSSHSession()
-	session.execErr = errRemoteTestExec
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
+	session.failOn["install -m 0755"] = errRemoteTestExec
 
 	err = runPrepareAgent(context.Background(), "prod", server, &out, noFlags,
-		func(string) (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil }, acceptChecksums)
 	if !errors.Is(err, errRemoteTestExec) || !strings.Contains(err.Error(), "prepare on prod") {
 		t.Errorf("exec err = %v", err)
 	}
@@ -504,7 +515,7 @@ func TestRunPrepareAgentPath(t *testing.T) {
 	out, _, err := runPrepareForTest(t, prepareTestOptions(false), sshDeps(t, session))
 	wantExitCode(t, err, 0)
 
-	if !strings.Contains(out, "Server prod prepared successfully!") || len(session.commands) != 1 {
+	if !strings.Contains(out, "Server prod prepared successfully!") || len(session.commands) != 2 {
 		t.Errorf("out = %q, commands = %d", out, len(session.commands))
 	}
 
@@ -539,8 +550,8 @@ func TestRunPrepareRemindsToProxyBehindCloudflare(t *testing.T) {
 			t.Errorf("behind_cloudflare=%v: out = %q", want, out)
 		}
 
-		if want && !strings.Contains(session.commands[0], "--behind-cloudflare=true") {
-			t.Errorf("bootstrap = %q", session.commands[0])
+		if want && !strings.Contains(session.commands[1], "--behind-cloudflare=true") {
+			t.Errorf("bootstrap = %q", session.commands[1])
 		}
 	}
 }
@@ -571,11 +582,17 @@ func TestRunPrepareAnsiblePath(t *testing.T) {
 	tests := []struct {
 		name     string
 		playbook string
+		execErr  error
 		wantCode int
 		wantOut  string
+		wantSSH  bool
 	}{
-		{name: "playbook succeeds", playbook: "exit 0", wantCode: 0, wantOut: "prepared successfully"},
-		{name: "playbook fails", playbook: "exit 4", wantCode: 1, wantOut: "Using the legacy Ansible path"},
+		{name: "playbook succeeds", playbook: "exit 0", execErr: nil, wantCode: 0, wantOut: "prepared successfully", wantSSH: true},
+		{name: "playbook fails", playbook: "exit 4", execErr: nil, wantCode: 1, wantOut: "Using the legacy Ansible path", wantSSH: false},
+		{
+			name: "hardening fails", playbook: "exit 0", execErr: errRemoteTestExec, wantCode: 1,
+			wantOut: "Using the legacy Ansible path", wantSSH: true,
+		},
 	}
 
 	for _, testCase := range tests {
@@ -588,7 +605,10 @@ func TestRunPrepareAnsiblePath(t *testing.T) {
 			prepareFakeTool(t, bin, "ansible-playbook", `while read -r line; do echo "$line"; done < "$3" > "`+record+`"
 `+testCase.playbook)
 
-			out, _, err := runPrepareForTest(t, prepareTestOptions(true), failingRemoteDeps(t))
+			session := newFakeSSHSession()
+			session.execErr = testCase.execErr
+
+			out, _, err := runPrepareForTest(t, prepareTestOptions(true), sshDeps(t, session))
 			wantExitCode(t, err, testCase.wantCode)
 
 			if !strings.Contains(out, testCase.wantOut) {
@@ -597,6 +617,16 @@ func TestRunPrepareAnsiblePath(t *testing.T) {
 
 			if !strings.Contains(prepareReadFile(t, record), "hosts:") {
 				t.Error("the embedded playbook must be what ansible-playbook runs")
+			}
+
+			// The playbook installs packages; the hardening (firewall, SSH,
+			// fail2ban, automatic updates, ingress lockdown) comes from the
+			// daemon's own prepare, so both paths leave the same host.
+			ranHardening := len(session.commands) == 1 &&
+				strings.Contains(session.commands[0], "/usr/local/bin/nextdeployd prepare --skip-runtimes") &&
+				strings.Contains(session.commands[0], "--behind-cloudflare=false")
+			if ranHardening != testCase.wantSSH {
+				t.Errorf("daemon prepare ran = %v, want %v: %q", ranHardening, testCase.wantSSH, session.commands)
 			}
 		})
 	}
@@ -624,7 +654,7 @@ func TestPrepareServerWithAnsibleTempDirFailure(t *testing.T) {
 
 	_, logs := captureCmdStreams(t, func() {
 		err = prepareServerWithAnsible(context.Background(), newCmdTestLogger(), &out, "prod",
-			prepareTestServer(), prepareTestOptions(true))
+			prepareTestServer(), prepareTestOptions(true), failingRemoteDeps(t).openSSH)
 	})
 
 	wantExitCode(t, err, 1)
@@ -732,5 +762,76 @@ func TestNewPrepareCmdFlags(t *testing.T) {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Errorf("flag --%s missing", name)
 		}
+	}
+}
+
+// preparePlaybookTask is the part of a playbook task the tests read.
+type preparePlaybookTask struct {
+	Name  string `yaml:"name"`
+	Shell string `yaml:"ansible.builtin.shell"`
+}
+
+// TestPreparePlaybookVerifiesTheDaemonDownload: the --ansible path installs
+// the daemon as root, so the archive must be checked against the release's
+// checksums.txt, and neither path may float to an unpinned latest when the
+// CLI passes its tag.
+func TestPreparePlaybookVerifiesTheDaemonDownload(t *testing.T) {
+	var playbook struct {
+		Tasks []preparePlaybookTask `yaml:"tasks"`
+	}
+
+	var plays []yaml.Node
+
+	err := yaml.Unmarshal([]byte(preparePlaybookYAML), &plays)
+	if err != nil || len(plays) == 0 {
+		t.Fatalf("parse playbook: %v", err)
+	}
+
+	err = plays[0].Decode(&playbook)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shells := map[string]string{}
+	for _, task := range playbook.Tasks {
+		shells[task.Name] = task.Shell
+	}
+
+	// No unsigned download: the daemon is built with go install, which the Go
+	// checksum database verifies.
+	if _, ok := shells["Phase 3 | Daemon | Download pre-built binary"]; ok {
+		t.Error("the playbook still downloads a release asset it cannot verify")
+	}
+
+	if !strings.Contains(shells["Phase 3 | Daemon | Resolve the release tag"], "nextdeploy_daemon_tag") {
+		t.Error("the tag task ignores the CLI's nextdeploy_daemon_tag")
+	}
+
+	if strings.Contains(shells["Phase 3 | Daemon | Build from source via go install"], "nextdeployd@latest\n") {
+		t.Error("the go install fallback must use the resolved tag")
+	}
+}
+
+// TestRunAnsiblePassesTheCLIReleaseTag: a released CLI pins the daemon the
+// playbook installs to its own version.
+func TestRunAnsiblePassesTheCLIReleaseTag(t *testing.T) {
+	bin := prepareFakeBinDir(t)
+	record := filepath.Join(t.TempDir(), "args")
+	prepareFakeTool(t, bin, "ansible-playbook", `echo "$@" > "`+record+`"`)
+
+	saved := shared.Version
+	shared.Version = "1.4.2"
+
+	t.Cleanup(func() { shared.Version = saved })
+
+	var out bytes.Buffer
+
+	err := runAnsible(context.Background(), newCmdTestLogger(), "i", "p", &out, newPrepareOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := prepareReadFile(t, record); !strings.Contains(got, "--extra-vars nextdeploy_daemon_tag=v1.4.2") {
+		t.Errorf("ansible-playbook args = %q", got)
 	}
 }

@@ -343,12 +343,12 @@ func (p *CloudflareProvider) liveQueueConsumer(
 // recordedQueueConsumerID returns the consumer ID recorded for
 // queueName:scriptName in the state manifest, if it belongs to queueID.
 func (p *CloudflareProvider) recordedQueueConsumerID(queueID, scriptName, queueName string) string {
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return ""
 	}
 
-	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), keys)
 	if err != nil || manifest == nil {
 		return ""
 	}
@@ -436,14 +436,14 @@ func (p *CloudflareProvider) reconcileRemovedQueueConsumers(
 		return
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return
 	}
 
 	statePath := p.cfStatePath()
 
-	manifest, err := p.loadResourceManifest(statePath, key)
+	manifest, err := p.loadResourceManifest(statePath, keys)
 	if err != nil {
 		return
 	}
@@ -453,7 +453,7 @@ func (p *CloudflareProvider) reconcileRemovedQueueConsumers(
 		return
 	}
 
-	err = cfstate.Save(statePath, manifest, key)
+	err = keys.save(statePath, manifest)
 	if err != nil {
 		p.log.Warn("Failed to save queue consumer tombstone state: %v", err)
 	}

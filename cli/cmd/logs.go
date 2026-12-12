@@ -677,7 +677,7 @@ func logsAWS(ctx context.Context, log *shared.Logger, cfg *config.NextDeployConf
 }
 
 func logsVPS(ctx context.Context, log *shared.Logger, opts *logsVPSOpts) error {
-	srv, err := server.New(server.WithConfig(), server.WithTarget(opts.server))
+	srv, err := server.New(server.WithConfig(), server.WithTargetContext(ctx, opts.server))
 	if err != nil {
 		log.Error("Failed to initialize server connection: %v", err)
 

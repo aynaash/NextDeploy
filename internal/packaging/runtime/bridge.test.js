@@ -604,7 +604,8 @@ describe('handler', () => {
         try {
             const res = await bridge.handler({
                 version: '2.0',
-                requestContext: { http: { method: 'POST' } },
+                // No origin secret here, so the request must be IAM-authenticated.
+                requestContext: { http: { method: 'POST' }, authorizer: { iam: { accountId: '123' } } },
                 rawPath: '/_nextdeploy/revalidate',
                 headers: { authorization: 'Bearer forged-forged-forged-forged' },
                 body: '{"path":"/*"}',
@@ -658,8 +659,20 @@ describe('CloudFront origin secret', () => {
         assert.equal(res.statusCode, 403);
     });
 
-    test('lets everything through when no secret is configured (older deploys)', async () => {
+    test('without a secret, refuses a request the Function URL did not authenticate (public URL), warning once', async (t) => {
+        bridge.__test__.resetOriginSecretWarning();
+        const errors = t.mock.method(console, 'error', () => undefined);
         const res = await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
+        assert.equal(res.statusCode, 403);
+        await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
+        // Each refusal is logged too; the missing-secret warning only once.
+        const warnings = errors.mock.calls.filter((c) => String(c.arguments[0]).includes("ND_ORIGIN_SECRET is not set"));
+        assert.equal(warnings.length, 1);
+    });
+
+    test('without a secret, lets an IAM-authenticated request through (AWS_IAM URL mid-migration)', async () => {
+        const iamEvent = { ...ev({}), requestContext: { http: { method: 'GET' }, authorizer: { iam: { accountId: '123' } } } };
+        const res = await bridge.__test__.handle(iamEvent, { env: {}, proxy: okProxy });
         assert.equal(res.statusCode, 200);
     });
 
@@ -673,6 +686,54 @@ describe('CloudFront origin secret', () => {
         } finally {
             await srv.close();
         }
+    });
+});
+
+describe('visitor IP', () => {
+    /** @param {Record<string, string>} headers @returns {LambdaHttpEvent} */
+    const ev = (headers) => ({ version: '2.0', rawPath: '/', requestContext: { http: { method: 'GET' } }, headers });
+    /**
+     * The headers server.js sees for one proxied request.
+     * @param {Record<string, string>} headers
+     * @returns {Promise<import('node:http').IncomingHttpHeaders>}
+     */
+    const seenBy = async (headers) => {
+        /** @type {import('node:http').IncomingHttpHeaders[]} */
+        const seen = [];
+        const srv = await listen((req, res) => { seen.push(req.headers); res.end('ok'); });
+        try {
+            await proxyToServer(ev({ host: 'h', ...headers }), { port: srv.port, env: {} });
+        } finally {
+            await srv.close();
+        }
+        const first = seen[0];
+        assert.ok(first, 'server.js saw no request');
+        return first;
+    };
+
+    test('X-Forwarded-For is rebuilt from CloudFront-Viewer-Address; a client-sent value is ignored', async () => {
+        const got = await seenBy({
+            'x-forwarded-for': '6.6.6.6, 198.51.100.10',
+            'x-real-ip': '6.6.6.6',
+            'cloudfront-viewer-address': '198.51.100.10:46532',
+        });
+        assert.equal(got['x-forwarded-for'], '198.51.100.10');
+        assert.equal(got['x-real-ip'], '198.51.100.10');
+    });
+
+    test('IPv6 viewer addresses keep every group', async () => {
+        const got = await seenBy({ 'x-forwarded-for': '6.6.6.6', 'cloudfront-viewer-address': '2001:db8::1:443' });
+        assert.equal(got['x-forwarded-for'], '2001:db8::1');
+        const bracketed = await seenBy({ 'cloudfront-viewer-address': '[2001:db8::2]:443' });
+        assert.equal(bracketed['x-forwarded-for'], '2001:db8::2');
+    });
+
+    test('without a usable viewer address, a client-sent X-Forwarded-For is dropped, not trusted', async () => {
+        const missing = await seenBy({ 'x-forwarded-for': '6.6.6.6', 'x-real-ip': '6.6.6.6' });
+        assert.equal(missing['x-forwarded-for'], undefined);
+        assert.equal(missing['x-real-ip'], undefined);
+        const garbage = await seenBy({ 'x-forwarded-for': '6.6.6.6', 'cloudfront-viewer-address': 'not-an-ip:1' });
+        assert.equal(garbage['x-forwarded-for'], undefined);
     });
 });
 
@@ -719,7 +780,8 @@ describe('6 MB response limit', () => {
     test('an oversized response becomes a 502 that names the limit, and is logged', async (t) => {
         const errors = t.mock.method(console, 'error', () => undefined);
         const big = { statusCode: 200, headers: {}, body: 'a'.repeat(bridge.__test__.MAX_RESPONSE_BYTES), isBase64Encoded: true };
-        const res = await bridge.__test__.handle({ version: '2.0', rawPath: '/big', requestContext: { http: { method: 'GET' } } },
+        const res = await bridge.__test__.handle({ version: '2.0', rawPath: '/big',
+            requestContext: { http: { method: 'GET' }, authorizer: { iam: { accountId: '123' } } } },
             { env: {}, proxy: () => Promise.resolve(big) });
         assert.equal(res.statusCode, 502);
         assert.match(res.body, /6 MB/);

@@ -173,7 +173,7 @@ func makeStandalone(t *testing.T) {
 }
 
 // makeTurbopackChunks adds Turbopack chunks to the project's
-// .next/server/chunks, where IsTurbopackOutput(".") looks.
+// .next/server/chunks, where nextcompile.IsTurbopackTree(".", "") looks.
 func makeTurbopackChunks(t *testing.T) {
 	t.Helper()
 
@@ -494,7 +494,7 @@ func TestEnsureNextBuild(t *testing.T) {
 			log, _ := testLogger()
 			dep := fake.deps()
 
-			rebuilt, err := dep.ensureNextBuild(context.Background(), testCase.target, nextcore.OutputModeStandalone,
+			rebuilt, err := dep.ensureNextBuild(context.Background(), testCase.target, nextcore.OutputModeStandalone, "",
 				testCase.cfg, log)
 			if err != nil {
 				t.Fatalf("ensureNextBuild: %v", err)

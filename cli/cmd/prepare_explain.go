@@ -49,8 +49,8 @@ func prepareExplainLocalPhases() []phase {
 			Title: "Resolve target server",
 			Narrative: "Reads nextdeploy.yml's servers[] list and app.behind_cloudflare, " +
 				"and refuses a root SSH login unless --allow-root is passed.",
-			Ref:      "cli/cmd/prepare.go:83",
-			Function: "resolveTargetServer",
+			Ref:      "cli/cmd/prepare.go:600",
+			Function: "resolveTargetServers",
 			Input:    "",
 			Output:   "serverName, ServerConfig",
 			Notes:    nil,
@@ -58,11 +58,14 @@ func prepareExplainLocalPhases() []phase {
 		{
 			Num:   preparePhaseBootstrap,
 			Title: "Bootstrap the agent (default path)",
-			Narrative: "Runs a POSIX-sh script over SSH that detects the target's architecture, " +
-				"resolves the latest release tag, downloads the matching nextdeployd GoReleaser archive, " +
-				"extracts and verifies the ELF binary, then installs it to /usr/local/bin.",
-			Ref:      "cli/cmd/prepare_agent.go:38",
-			Function: "bootstrapScript + runPrepareAgent",
+			Narrative: "Runs a POSIX-sh script over SSH that picks this CLI's own release tag (the latest " +
+				"release for a dev build) and prints its checksums.txt and checksums.txt.minisig. The CLI " +
+				"verifies the signature with its built-in release key (updater.VerifyReleaseChecksums: refused " +
+				"if bad, or missing from updater.FirstSignedVersion on), then runs a second script pinned to that " +
+				"tag that downloads the nextdeployd archive, refuses it unless its sha256 matches the verified " +
+				"checksums.txt, extracts and checks the ELF binary, and installs it to /usr/local/bin.",
+			Ref:      "cli/cmd/prepare_agent.go:303",
+			Function: "releaseCheckScript + pinRelease + bootstrapScript + runPrepareAgent",
 			Input:    "",
 			Output:   "",
 			Notes: []string{
@@ -101,7 +104,9 @@ func prepareExplainRemotePhases() []phase {
 			Num:   preparePhaseLegacy,
 			Title: "Legacy: ansible-playbook (--ansible only)",
 			Narrative: "Ensures ansible-playbook locally, writes a temp inventory + the embedded playbook, " +
-				"and runs it. Requires python3 on the target because Ansible executes its modules there.",
+				"and runs it. Requires python3 on the target because Ansible executes its modules there. " +
+				"Then runs `nextdeployd prepare --skip-runtimes` over SSH, so the host gets the same " +
+				"hardening (firewall, SSH, fail2ban, automatic updates, ingress lockdown) as the default path.",
 			Ref:      "cli/cmd/prepare.go:118",
 			Function: "ensureAnsible + writeInventory + runAnsible",
 			Input:    "",

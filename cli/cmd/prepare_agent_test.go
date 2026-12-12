@@ -16,7 +16,7 @@ func TestBootstrapScriptIsPOSIXShellSyntax(t *testing.T) {
 
 	scriptPath := filepath.Join(t.TempDir(), "bootstrap.sh")
 
-	err := os.WriteFile(scriptPath, []byte(bootstrapScript("--skip-runtimes")), 0o600)
+	err := os.WriteFile(scriptPath, []byte(bootstrapScript("--skip-runtimes", testPin())), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestBootstrapScriptIsPOSIXShellSyntax(t *testing.T) {
 }
 
 func TestBootstrapScriptPassesPrepareFlags(t *testing.T) {
-	script := bootstrapScript("--skip-runtimes --skip-hardening")
+	script := bootstrapScript("--skip-runtimes --skip-hardening", testPin())
 	if !strings.Contains(script, "nextdeployd prepare --skip-runtimes --skip-hardening") {
 		t.Errorf("prepare flags not forwarded:\n%s", script)
 	}
@@ -37,7 +37,7 @@ func TestBootstrapScriptPassesPrepareFlags(t *testing.T) {
 
 func TestBootstrapScriptHandlesMissingSudo(t *testing.T) {
 	// A minimal image running as root frequently has no sudo binary at all.
-	script := bootstrapScript("")
+	script := bootstrapScript("", testPin())
 	if !strings.Contains(script, `[ "$(id -u)" = "0" ]`) {
 		t.Error("script does not check for root before requiring sudo")
 	}
@@ -50,7 +50,7 @@ func TestBootstrapScriptHandlesMissingSudo(t *testing.T) {
 func TestBootstrapScriptAcceptsEitherFetcher(t *testing.T) {
 	// Requiring a specific downloader would reintroduce exactly the kind of
 	// target-side dependency the agent path exists to remove.
-	script := bootstrapScript("")
+	script := bootstrapScript("", testPin())
 	for _, want := range []string{"command -v curl", "command -v wget"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script missing fetcher probe %q", want)
@@ -59,7 +59,7 @@ func TestBootstrapScriptAcceptsEitherFetcher(t *testing.T) {
 }
 
 func TestBootstrapScriptMapsArchitectures(t *testing.T) {
-	script := bootstrapScript("")
+	script := bootstrapScript("", testPin())
 	for _, want := range []string{"x86_64)", "aarch64)", "unsupported architecture"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script missing arch handling %q", want)
@@ -70,18 +70,18 @@ func TestBootstrapScriptMapsArchitectures(t *testing.T) {
 func TestBootstrapScriptVerifiesTheDownloadIsABinary(t *testing.T) {
 	// GitHub answers a bad release URL with an HTML 404 page. Without checking
 	// the extracted binary, the install fails later with a confusing message.
-	script := bootstrapScript("")
+	script := bootstrapScript("", testPin())
 	if !strings.Contains(script, "7f 45 4c 46") {
 		t.Error("script does not verify the ELF magic of the extracted binary")
 	}
 }
 
 func TestBootstrapScriptUsesGoReleaserDaemonArchive(t *testing.T) {
-	script := bootstrapScript("")
+	script := bootstrapScript("", testPin())
 	for _, want := range []string{
 		`VERSION="${TAG#v}"`,
 		`ARCHIVE="nextdeployd_${VERSION}_linux_${ARCH}.tar.gz"`,
-		`tar -xzf /tmp/nextdeployd.tar.gz -C /tmp nextdeployd`,
+		`tar -xzf "$TMP/nextdeployd.tar.gz" -C "$TMP" nextdeployd`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("bootstrap script missing release archive handling %q", want)
@@ -125,5 +125,29 @@ func prepareRequireSh(t *testing.T) {
 	_, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skip("no sh available")
+	}
+}
+
+// TestReleaseCheckScriptPinsTheCLIRelease: a released CLI installs its own
+// daemon version, not whatever "latest" is, so flags it sends (such as
+// --behind-cloudflare) are known to the daemon. A dev build has no matching
+// release and falls back to latest. The tag then flows into bootstrapScript
+// through the verified pin.
+func TestReleaseCheckScriptPinsTheCLIRelease(t *testing.T) {
+	t.Parallel()
+
+	script := releaseCheckScriptFor("1.4.2")
+	if !strings.Contains(script, `TAG="v1.4.2"`) || strings.Contains(script, "releases/latest") {
+		t.Errorf("release CLI must pin its own tag:\n%s", script)
+	}
+
+	for _, version := range []string{"dev", "v1.4.2-snapshot-abc123", ""} {
+		if !strings.Contains(releaseCheckScriptFor(version), "releases/latest") {
+			t.Errorf("version %q must resolve the latest release", version)
+		}
+	}
+
+	if !strings.Contains(releaseCheckScriptFor("v2.0.0"), `TAG="v2.0.0"`) {
+		t.Error(`a "v"-prefixed version must not become "vv2.0.0"`)
 	}
 }

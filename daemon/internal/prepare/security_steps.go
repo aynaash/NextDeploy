@@ -35,7 +35,9 @@ const (
 	sshdDropInDir = "/etc/ssh/sshd_config.d"
 	// maxPort is the largest valid TCP port.
 	maxPort = 65535
-	// passwdHomeField is the home-directory column in a getent passwd line.
+	// passwdUIDField / passwdHomeField are the uid and home-directory
+	// columns in a getent passwd line.
+	passwdUIDField  = 2
 	passwdHomeField = 5
 )
 
@@ -138,7 +140,19 @@ func sudoUser(host Host) string {
 	return name
 }
 
-// hasAuthorizedKeys reports whether user has at least one key line.
+// defaultAuthorizedKeysFiles is sshd's AuthorizedKeysFile when the config
+// doesn't set one.
+func defaultAuthorizedKeysFiles() []string {
+	return []string{".ssh/authorized_keys", ".ssh/authorized_keys2"}
+}
+
+// hasAuthorizedKeys reports whether user has at least one key line in a file
+// sshd actually reads for them.
+//
+// It asks sshd which files those are (AuthorizedKeysFile) instead of assuming
+// ~/.ssh/authorized_keys: a host that keeps keys in
+// /etc/ssh/authorized_keys/%u has none there, and the SSH lockdown would
+// wrongly conclude the user has no keys.
 func hasAuthorizedKeys(host Host, user string) bool {
 	out, err := host.Run("getent", "passwd", user)
 	if err != nil {
@@ -150,7 +164,97 @@ func hasAuthorizedKeys(host Host, user string) bool {
 		return false
 	}
 
-	data, err := host.ReadFile(fields[passwdHomeField] + "/.ssh/authorized_keys")
+	home := fields[passwdHomeField]
+	uid := fields[passwdUIDField]
+
+	for _, pattern := range authorizedKeysFiles(host, user) {
+		path := expandAuthorizedKeysPath(pattern, user, uid, home)
+		if path != "" && fileHasKeyLine(host, path) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// authorizedKeysFiles is the AuthorizedKeysFile list sshd applies to user,
+// Match blocks included. OpenSSH before 8.x refuses `-C user=` without host
+// and addr, so plain `sshd -T` is the fallback; with neither, sshd's default.
+func authorizedKeysFiles(host Host, user string) []string {
+	out, err := host.Run("sshd", "-T", "-C", "user="+user)
+	if err != nil {
+		out, err = host.Run("sshd", "-T")
+	}
+
+	if err == nil {
+		for line := range strings.SplitSeq(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && strings.EqualFold(fields[0], "authorizedkeysfile") {
+				return fields[1:]
+			}
+		}
+	}
+
+	return defaultAuthorizedKeysFiles()
+}
+
+// expandAuthorizedKeysPath resolves the tokens sshd_config(5) allows in
+// AuthorizedKeysFile (%%, %h, %U, %u) and makes a relative path relative to
+// home. "none" (no key files) and patterns with wildcards resolve to "".
+func expandAuthorizedKeysPath(pattern, user, uid, home string) string {
+	if strings.EqualFold(pattern, "none") || strings.ContainsAny(pattern, "*?[") {
+		return ""
+	}
+
+	var path strings.Builder
+
+	for index := 0; index < len(pattern); index++ {
+		char := pattern[index]
+		if char != '%' || index+1 == len(pattern) {
+			path.WriteByte(char)
+
+			continue
+		}
+
+		index++
+
+		value, ok := authorizedKeysToken(pattern[index], user, uid, home)
+		if !ok {
+			// sshd refuses an unknown token, so this config never loaded.
+			return ""
+		}
+
+		path.WriteString(value)
+	}
+
+	if strings.HasPrefix(path.String(), "/") {
+		return path.String()
+	}
+
+	return strings.TrimSuffix(home, "/") + "/" + path.String()
+}
+
+// authorizedKeysToken is what %<token> expands to in AuthorizedKeysFile, and
+// false for a token sshd_config(5) doesn't allow there.
+func authorizedKeysToken(token byte, user, uid, home string) (string, bool) {
+	switch token {
+	case '%':
+		return "%", true
+	case 'h':
+		return home, true
+	case 'u':
+		return user, true
+	case 'U':
+		return uid, true
+	default:
+		return "", false
+	}
+}
+
+// fileHasKeyLine reports whether path has a line that isn't blank or a
+// comment.
+func fileHasKeyLine(host Host, path string) bool {
+	data, err := host.ReadFile(path)
 	if err != nil {
 		return false
 	}

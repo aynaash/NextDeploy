@@ -331,13 +331,13 @@ func TestLatestRelease(t *testing.T) {
 	})
 }
 
-func TestCheckAndPrint(t *testing.T) {
+func TestUpdateNotice(t *testing.T) {
 	t.Run("newer release prints notice", func(t *testing.T) {
 		srv, _ := sequenceServer(t, okRelease(t))
 		upd, out := testUpdater(t, newFakeRunner(nil))
 		upd.apiURL = srv.URL
 
-		upd.checkAndPrint(context.Background(), "v1.0.0")
+		out.WriteString(upd.updateNotice(context.Background(), "v1.0.0"))
 
 		for _, want := range []string{"Update available: v1.0.0 -> v2.0.0", "Run: nextdeploy update", "https://example.test/v2.0.0"} {
 			if !strings.Contains(out.String(), want) {
@@ -351,7 +351,7 @@ func TestCheckAndPrint(t *testing.T) {
 		upd, out := testUpdater(t, newFakeRunner(nil))
 		upd.apiURL = srv.URL
 
-		upd.checkAndPrint(context.Background(), "v2.0.0")
+		out.WriteString(upd.updateNotice(context.Background(), "v2.0.0"))
 
 		if out.Len() != 0 {
 			t.Fatalf("want no output, got %q", out)
@@ -363,7 +363,7 @@ func TestCheckAndPrint(t *testing.T) {
 		upd, out := testUpdater(t, newFakeRunner(nil))
 		upd.apiURL = srv.URL
 
-		upd.checkAndPrint(context.Background(), "v1.0.0")
+		out.WriteString(upd.updateNotice(context.Background(), "v1.0.0"))
 
 		if out.Len() != 0 {
 			t.Fatalf("want no output, got %q", out)
@@ -374,7 +374,7 @@ func TestCheckAndPrint(t *testing.T) {
 		upd, out := testUpdater(t, newFakeRunner(nil))
 		upd.apiURL = "http://bad host/"
 
-		upd.checkAndPrint(context.Background(), "dev")
+		out.WriteString(upd.updateNotice(context.Background(), "dev"))
 
 		if out.Len() != 0 {
 			t.Fatalf("want no output, got %q", out)

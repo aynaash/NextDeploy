@@ -228,3 +228,22 @@ func closeTestServer(t *testing.T, srv *ServerStruct) {
 		t.Logf("CloseSSHConnection: %v", closeErr)
 	}
 }
+
+// WithTargetContext stops at a canceled context instead of dialing on: the
+// command's Ctrl-C reaches the SSH connect.
+func TestWithTargetContextStopsOnCancel(t *testing.T) {
+	fake := startFakeSSHServer(t)
+	srv := newTestServer(testConfig(fake.serverConfig("web-01")))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := WithTargetContext(ctx, "web-01")(srv)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WithTargetContext on a canceled context = %v, want context.Canceled", err)
+	}
+
+	if got := srv.ListServers(); len(got) != 0 {
+		t.Errorf("connected to %v after cancel", got)
+	}
+}

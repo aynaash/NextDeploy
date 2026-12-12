@@ -581,3 +581,45 @@ func TestUpdateSecretsWritePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateSecretsWarnsAboutRemoteOnlyKeys(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newFakeAWSEndpoint(t)
+	endpoint.sequence("GetSecretValue",
+		secretValueResponse(t, "v1", map[string]string{"KEEP": "1", "ZED": "secret-z", "ALPHA": "secret-a"}))
+	endpoint.sequence("UpdateSecret", jsonOK())
+	endpoint.sequence("TagResource", jsonOK())
+
+	prov, logs := loggedProvider(endpoint)
+
+	err := prov.UpdateSecrets(t.Context(), testSecretsAppName, map[string]string{"KEEP": "2"})
+	if err != nil {
+		t.Fatalf("UpdateSecrets: %v", err)
+	}
+
+	// The names are listed sorted; the values never reach the log.
+	if !strings.Contains(logs.String(), "Removing 2 secret(s) that exist only in Secrets Manager: ALPHA, ZED.") {
+		t.Errorf("logs do not name the remote-only keys:\n%s", logs.String())
+	}
+
+	if strings.Contains(logs.String(), "secret-a") || strings.Contains(logs.String(), "secret-z") {
+		t.Errorf("logs leak a secret value:\n%s", logs.String())
+	}
+
+	updates := endpoint.calls("UpdateSecret")
+	if len(updates) != 1 || !secretsEqual(writtenSecret(t, &updates[0]), map[string]string{"KEEP": "2"}) {
+		t.Fatalf("UpdateSecret calls = %+v, want the local set written", updates)
+	}
+}
+
+func TestWarnRemoteOnlySecretsQuietWhenNothingIsRemoved(t *testing.T) {
+	t.Parallel()
+
+	prov, logs := loggedProvider(newFakeAWSEndpoint(t))
+	prov.warnRemoteOnlySecrets(map[string]string{"A": "1"}, map[string]string{"A": "2", "B": "3"})
+
+	if logs.Len() != 0 {
+		t.Errorf("logs = %q, want nothing when every remote key is still local", logs.String())
+	}
+}

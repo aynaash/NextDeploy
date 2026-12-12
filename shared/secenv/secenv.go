@@ -9,6 +9,7 @@
 package secenv
 
 import (
+	"path"
 	"slices"
 	"strings"
 
@@ -66,13 +67,36 @@ func Classify(env map[string]string, publicKeys []string) (vars, secrets map[str
 
 // RegisterSecrets registers every secret value with the sensitive package so it
 // is scrubbed from any logged output. Call before any deploy logging.
+//
+// The map mixes real credentials with ordinary settings (anything not public
+// counts as a secret here), so a value is redacted at any length only when its
+// key names a credential (IsLikelySecret: DB_PASSWORD, STRIPE_KEY, ...).
+// Every other value keeps the 12-character floor, so a setting such as
+// APP_ENV=production does not scrub the word "production" from every log.
+// Values from a secrets store should go through RegisterCredentials instead.
 func RegisterSecrets(secrets map[string]string) {
 	vals := make([]string, 0, len(secrets))
-	for _, v := range secrets {
-		vals = append(vals, v)
+	for key, value := range secrets {
+		if IsLikelySecret(key) {
+			sensitive.RegisterCredential(value)
+
+			continue
+		}
+
+		vals = append(vals, value)
 	}
 
 	sensitive.Register(vals...)
+}
+
+// RegisterCredentials registers values that came from a secrets store
+// (Doppler, the managed store written by `nextdeploy secrets set`) as
+// credentials: each is redacted at any length from 4 characters up, as a
+// whole word when shorter than 12.
+func RegisterCredentials(secrets map[string]string) {
+	for _, value := range secrets {
+		sensitive.RegisterCredential(value)
+	}
 }
 
 // IsLikelySecret reports whether a key name looks sensitive (used for
@@ -147,16 +171,81 @@ func Preflight(input PreflightInput) []string {
 	return warnings
 }
 
-// GitignoreCovered reports whether the given .gitignore content ignores env
-// files. Accepts the raw file content; returns false when env files could be
-// committed (so the caller can warn).
+// envFileName is the env file the .gitignore check protects.
+const envFileName = ".env"
+
+// GitignoreCovered reports whether the given root .gitignore content ignores
+// the root `.env` file. Accepts the raw file content; returns false when
+// `.env` could be committed (so the caller can warn).
+//
+// Each pattern is matched against the name `.env` the way git does: only
+// patterns that actually match it count (`.env`, `/.env`, `.env*`, `*.env`,
+// `**/.env`, `*`), so `.env.local` or `.env.*` do not; a directory-only
+// pattern (`.env/`) cannot match a file; and the last matching line wins, so
+// a later `!.env` re-includes it.
 func GitignoreCovered(gitignore string) bool {
+	ignored := false
+
 	for line := range strings.SplitSeq(gitignore, "\n") {
-		switch strings.TrimSpace(line) {
-		case ".env", ".env*", "*.env", ".env.*", ".env.local":
-			return true
+		pattern, negated, ok := gitignorePattern(line)
+		if !ok || !gitignoreMatchesRootEnv(pattern) {
+			continue
 		}
+
+		ignored = !negated
 	}
 
-	return false
+	return ignored
+}
+
+// gitignorePattern parses one .gitignore line into its pattern and whether it
+// is a `!` negation. ok is false for blank lines and comments.
+func gitignorePattern(line string) (pattern string, negated, ok bool) {
+	pattern = strings.TrimRight(line, "\r")
+	if !strings.HasSuffix(pattern, "\\ ") {
+		pattern = strings.TrimRight(pattern, " \t")
+	}
+
+	if pattern == "" || strings.HasPrefix(pattern, "#") {
+		return "", false, false
+	}
+
+	if rest, found := strings.CutPrefix(pattern, "!"); found {
+		pattern, negated = rest, true
+	}
+
+	// A leading backslash escapes a literal `#` or `!`.
+	pattern = strings.TrimPrefix(pattern, "\\")
+
+	return pattern, negated, pattern != ""
+}
+
+// gitignoreMatchesRootEnv reports whether a .gitignore pattern (already
+// stripped of `!`) matches the file `.env` next to the .gitignore.
+func gitignoreMatchesRootEnv(pattern string) bool {
+	// A trailing slash matches directories only, never the .env file.
+	if strings.HasSuffix(pattern, "/") {
+		return false
+	}
+
+	// A leading slash anchors the pattern to this directory, which is where
+	// .env lives; a leading `**/` matches in every directory, this one too.
+	pattern = strings.TrimPrefix(pattern, "/")
+	for {
+		rest, found := strings.CutPrefix(pattern, "**/")
+		if !found {
+			break
+		}
+
+		pattern = rest
+	}
+
+	// Any other slash names a path below this directory.
+	if strings.Contains(pattern, "/") {
+		return false
+	}
+
+	matched, err := path.Match(pattern, envFileName)
+
+	return err == nil && matched
 }

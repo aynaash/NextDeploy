@@ -38,15 +38,32 @@ func newISRMetaHandler(
 ) *SidecarHandler {
 	t.Helper()
 
-	release := t.TempDir()
-	appDir := filepath.Join(release, ".next", "server", "app")
-
-	for name, content := range files {
-		writeImageParityFile(t, appDir, name, []byte(content))
+	distFiles := map[string]string{}
+	if routesManifest != "" {
+		distFiles[routesManifestName] = routesManifest
 	}
 
-	if routesManifest != "" {
-		writeImageParityFile(t, filepath.Join(release, ".next"), "routes-manifest.json", []byte(routesManifest))
+	return newPrerenderFixtureHandler(t, files, distFiles, routes)
+}
+
+// newPrerenderFixtureHandler builds a sidecar over a release whose
+// .next/server/app holds appFiles and whose .next holds distFiles (both
+// relative path -> content), with the routes indexed as SSG (revalidate 0)
+// or ISR (revalidate > 0). Node answers 418 with X-Test-Upstream: node.
+func newPrerenderFixtureHandler(
+	t *testing.T, appFiles, distFiles map[string]string, routes map[string]int,
+) *SidecarHandler {
+	t.Helper()
+
+	release := t.TempDir()
+	distDir := filepath.Join(release, ".next")
+
+	for name, content := range appFiles {
+		writeImageParityFile(t, filepath.Join(distDir, "server", "app"), name, []byte(content))
+	}
+
+	for name, content := range distFiles {
+		writeImageParityFile(t, distDir, name, []byte(content))
 	}
 
 	node := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -127,9 +144,14 @@ func TestSidecarPrerenderHonoursMetaStatusAndHeaders(t *testing.T) {
 	}
 
 	// The RSC payload of a non-200 page is Node's to answer.
-	rsc := isrMetaGet(t, handler, "/gone.rsc")
+	rscRequest := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/gone?_rsc", http.NoBody)
+	rscRequest.Header.Set("Rsc", "1")
+
+	rsc := httptest.NewRecorder()
+	handler.ServeHTTP(rsc, rscRequest)
+
 	if rsc.Header().Get("X-Test-Upstream") != "node" {
-		t.Errorf("/gone.rsc served by Go: %d", rsc.Code)
+		t.Errorf("RSC /gone served by Go: %d", rsc.Code)
 	}
 }
 

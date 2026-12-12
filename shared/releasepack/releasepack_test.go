@@ -81,30 +81,30 @@ type tarEntry struct {
 }
 
 // readTarGz returns name→entry for every member of a gzipped tar.
-func readTarGz(t *testing.T, path string) map[string]tarEntry {
-	t.Helper()
+func readTarGz(tb testing.TB, path string) map[string]tarEntry {
+	tb.Helper()
 
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
-		t.Fatalf("open tarball: %v", err)
+		tb.Fatalf("open tarball: %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		closeErr := file.Close()
 		if closeErr != nil {
-			t.Errorf("close tarball: %v", closeErr)
+			tb.Errorf("close tarball: %v", closeErr)
 		}
 	})
 
 	gzReader, err := gzip.NewReader(file)
 	if err != nil {
-		t.Fatalf("gzip reader: %v", err)
+		tb.Fatalf("gzip reader: %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		closeErr := gzReader.Close()
 		if closeErr != nil {
-			t.Errorf("close gzip reader: %v", closeErr)
+			tb.Errorf("close gzip reader: %v", closeErr)
 		}
 	})
 
@@ -119,12 +119,12 @@ func readTarGz(t *testing.T, path string) map[string]tarEntry {
 		}
 
 		if nextErr != nil {
-			t.Fatalf("next tar entry: %v", nextErr)
+			tb.Fatalf("next tar entry: %v", nextErr)
 		}
 
 		buf, readErr := io.ReadAll(tarReader)
 		if readErr != nil {
-			t.Fatalf("read entry %s: %v", hdr.Name, readErr)
+			tb.Fatalf("read entry %s: %v", hdr.Name, readErr)
 		}
 
 		out[hdr.Name] = tarEntry{typeflag: hdr.Typeflag, linkname: hdr.Linkname, content: string(buf)}
@@ -674,6 +674,29 @@ func TestShouldExcludeFile(t *testing.T) {
 		{name: "env file", file: ".env.local", relPath: ".env.local", wantSkip: true, wantReason: ".env file"},
 		{
 			name: "go file", file: "main.go", relPath: "main.go",
+			wantSkip: true, wantReason: "ext '.go' not in whitelist",
+		},
+		// node_modules ships for VPS default mode, and a package needs every
+		// file it was installed with: native addons, wasm and shared libraries.
+		{
+			name: "native addon in node_modules", file: "sharp-linux-x64.node",
+			relPath: "node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node", wantSkip: false, wantReason: "",
+		},
+		{
+			name: "shared library in node_modules", file: "libvips-cpp.so.42",
+			relPath: "node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.42", wantSkip: false, wantReason: "",
+		},
+		{
+			name: "nested node_modules", file: "addon.node",
+			relPath: "packages/web/node_modules/bcrypt/addon.node", wantSkip: false, wantReason: "",
+		},
+		{name: "wasm in build output", file: "resvg.wasm", relPath: ".next/server/edge-chunks/resvg.wasm", wantSkip: false, wantReason: ""},
+		{
+			name: "env file in node_modules", file: ".env.example", relPath: "node_modules/pkg/.env.example",
+			wantSkip: true, wantReason: ".env file",
+		},
+		{
+			name: "node_modules-like name is not node_modules", file: "x.go", relPath: "my_node_modules/x.go",
 			wantSkip: true, wantReason: "ext '.go' not in whitelist",
 		},
 	}

@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/gofrs/flock"
 
@@ -28,6 +31,18 @@ const (
 	privateDirPerm  os.FileMode = 0o750
 	privateFilePerm os.FileMode = 0o600
 	foregroundFlag              = "--foreground"
+	// daemonLockWait is how long a starting daemon retries the
+	// single-instance lock. A hand-run daemon's restart starts its
+	// replacement before it shuts down and releases the lock; without the
+	// wait the replacement failed at once and no daemon was left running.
+	daemonLockWait = 5 * time.Second
+	// lockRetryDelay is the pause between lock attempts.
+	lockRetryDelay = 50 * time.Millisecond
+	// daemonStartupWait is how long daemonize waits for the detached child
+	// to answer on its socket. It covers the child's own lock wait.
+	daemonStartupWait = daemonLockWait + 5*time.Second
+	// startupPollDelay is the pause between readiness checks.
+	startupPollDelay = 50 * time.Millisecond
 )
 
 // runDaemonCommand is `nextdeployd [--config ...] [--socket-path ...]
@@ -57,7 +72,7 @@ func (c *cli) runDaemonCommand(ctx context.Context, args []string) error {
 		return c.daemonize(ctx, flagArgs)
 	}
 
-	return c.runDaemon(*configPath, *socketPath)
+	return c.runDaemon(ctx, *configPath, *socketPath)
 }
 
 // defaultConfigPath is the daemon's --config default.
@@ -119,15 +134,79 @@ func (c *cli) daemonize(ctx context.Context, args []string) (err error) {
 		}
 	}()
 
-	pid, err := c.startDetached(ctx, execPath, daemonArgs(args), logFile)
+	pid, exited, err := c.startDetached(ctx, execPath, daemonArgs(args), logFile)
 	if err != nil {
 		return c.fatal(err, "Error starting daemon: %v", err)
 	}
 
+	// A child that cannot take the lock or load its config exits at once;
+	// wait for it to answer before saying it started.
+	ready, err := c.awaitStartup(pid, exited)
+	if err != nil {
+		return c.fatal(err, "Error: the daemon (PID %d) exited during startup: %v\nSee %s", pid, err, logFilePath)
+	}
+
 	c.stdout.printf("Daemon started with PID %d\n", pid)
+
+	if !ready {
+		c.stdout.printf("It is not answering on %s yet; check the log if commands fail.\n", c.socketPath())
+	}
+
 	c.stdout.printf("Logs are being written to %s\n", logFilePath)
 
 	return nil
+}
+
+// awaitStartup waits for the child with pid to be ready (true), to exit
+// (an error), or for startupWait to pass while it still runs (false).
+func (c *cli) awaitStartup(pid int, exited <-chan error) (bool, error) {
+	pidPath := strings.TrimSuffix(c.lockPath(), ".lock") + ".pid"
+	socketPath := c.socketPath()
+
+	deadline := time.NewTimer(c.startupWait)
+	defer deadline.Stop()
+
+	poll := time.NewTicker(startupPollDelay)
+	defer poll.Stop()
+
+	for {
+		if c.daemonReady(pidPath, socketPath, pid) {
+			return true, nil
+		}
+
+		select {
+		case waitErr := <-exited:
+			if waitErr == nil {
+				return false, errDaemonExited
+			}
+
+			return false, fmt.Errorf("%w: %w", errDaemonExited, waitErr)
+		case <-deadline.C:
+			return false, nil
+		case <-poll.C:
+		}
+	}
+}
+
+// daemonAnswering reports whether pidPath names pid (the child took the
+// single-instance lock, so another daemon's socket is not mistaken for it)
+// and socketPath accepts a connection.
+func daemonAnswering(pidPath, socketPath string, pid int) bool {
+	data, err := os.ReadFile(filepath.Clean(pidPath))
+	if err != nil || strings.TrimSpace(string(data)) != strconv.Itoa(pid) {
+		return false
+	}
+
+	dialer := net.Dialer{Timeout: startupPollDelay}
+
+	conn, err := dialer.DialContext(context.Background(), "unix", socketPath)
+	if err != nil {
+		return false
+	}
+
+	// The connection only probes the socket. A close that fails is treated
+	// as not ready yet; the next poll tries again.
+	return conn.Close() == nil
 }
 
 // daemonArgs is the child's argv: --foreground=true first, then every
@@ -145,8 +224,11 @@ func daemonArgs(args []string) []string {
 }
 
 // startDetached starts name in its own session with output to logFile and
-// returns its PID without waiting for it.
-func startDetached(ctx context.Context, name string, args []string, logFile *os.File) (int, error) {
+// returns its PID without waiting for it. The channel receives the child's
+// exit (and reaps it) if it stops while this process runs.
+func startDetached(
+	ctx context.Context, name string, args []string, logFile *os.File,
+) (pid int, exited <-chan error, err error) {
 	// The daemon must outlive this process: never let ctx cancellation kill it.
 	// #nosec G204 G702 -- name is this binary's own path and args its own argv.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...)
@@ -154,17 +236,23 @@ func startDetached(ctx context.Context, name string, args []string, logFile *os.
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 
-	err := cmd.Start()
+	err = cmd.Start()
 	if err != nil {
-		return 0, fmt.Errorf("start %s: %w", name, err)
+		return 0, nil, fmt.Errorf("start %s: %w", name, err)
 	}
 
-	return cmd.Process.Pid, nil
+	done := make(chan error, 1)
+
+	go func() {
+		done <- cmd.Wait()
+	}()
+
+	return cmd.Process.Pid, done, nil
 }
 
 // runDaemon holds the single-instance lock for as long as the daemon runs.
-func (c *cli) runDaemon(configPath, socketPath string) (err error) {
-	lock, err := acquireLock(c.lockPath(), c.pid)
+func (c *cli) runDaemon(ctx context.Context, configPath, socketPath string) (err error) {
+	lock, err := acquireLock(ctx, c.lockPath(), c.pid, c.lockWait)
 	if err != nil {
 		return c.fatal(err, "Lock error: %v", err)
 	}
@@ -224,11 +312,12 @@ func (c *cli) lockPath() string {
 	return filepath.Join(c.tempDir(), fmt.Sprintf("nextdeployd-%d", c.uid), lockFileName)
 }
 
-// acquireLock takes the single-instance lock at lockPath and writes pid next
-// to it. The caller must keep the returned lock and Unlock it on exit: once
-// it is unreachable the garbage collector may close its file, which silently
+// acquireLock takes the single-instance lock at lockPath, retrying for up
+// to wait while another process holds it, and writes pid next to it. The
+// caller must keep the returned lock and Unlock it on exit: once it is
+// unreachable the garbage collector may close its file, which silently
 // releases the lock and lets a second daemon start.
-func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
+func acquireLock(ctx context.Context, lockPath string, pid int, wait time.Duration) (*flock.Flock, error) {
 	// #nosec G301 G703 -- lockPath is built from fixed names.
 	err := os.MkdirAll(filepath.Dir(lockPath), privateDirPerm)
 	if err != nil {
@@ -237,7 +326,7 @@ func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
 
 	fileLock := flock.New(lockPath)
 
-	locked, err := fileLock.TryLock()
+	locked, err := tryLockWithin(ctx, fileLock, wait)
 	if err != nil {
 		return nil, fmt.Errorf("error acquiring lock: %w", err)
 	}
@@ -255,4 +344,32 @@ func acquireLock(lockPath string, pid int) (*flock.Flock, error) {
 	}
 
 	return fileLock, nil
+}
+
+// tryLockWithin tries fileLock until it is taken, wait has passed or ctx
+// ends. It reports false with a nil error when the lock is still held when
+// the wait runs out.
+func tryLockWithin(ctx context.Context, fileLock *flock.Flock, wait time.Duration) (bool, error) {
+	if wait <= 0 {
+		locked, err := fileLock.TryLock()
+		if err != nil {
+			return false, fmt.Errorf("try lock: %w", err)
+		}
+
+		return locked, nil
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+
+	locked, err := fileLock.TryLockContext(waitCtx, lockRetryDelay)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("try lock: %w", err)
+	}
+
+	return locked, nil
 }

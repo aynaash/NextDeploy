@@ -44,13 +44,11 @@ const (
 	// accepts without a quota increase.
 	awsMaxOriginReadTimeout int32 = 60
 	// awsCloudFrontDistributionQuota is the default per-account CloudFront
-	// distribution limit.
+	// distribution limit, used when Service Quotas can't be read.
 	awsCloudFrontDistributionQuota int32 = 200
 	// awsLambdaBootstrapFileMode is the mode of the bootstrap executable inside
 	// an embedded Lambda zip.
 	awsLambdaBootstrapFileMode = 0o755
-	// awsACMRegion is the only region CloudFront accepts certificates from.
-	awsACMRegion = "us-east-1"
 	// awsLambdaLastModifiedLayout is the timestamp layout Lambda uses for
 	// FunctionConfiguration.LastModified.
 	awsLambdaLastModifiedLayout = "2006-01-02T15:04:05.000-0700"
@@ -125,9 +123,10 @@ func (p *AWSProvider) Initialize(ctx context.Context, appCfg *cfgtypes.NextDeplo
 	return p.probeSecretsExtensionLayer(ctx, appCfg)
 }
 
-// Destroy removes the app's CloudFront distributions, Lambda function, S3
-// bucket and secret. Every step is best-effort: failures are logged and the
-// next resource is still attempted, so the method always returns nil.
+// Destroy removes the app's CloudFront distributions, Lambda functions (main,
+// image optimizer, revalidator), S3 buckets, secret, revalidation queues, log
+// groups and error alarm. Every step is best-effort: failures are logged and
+// the next resource is still attempted, so the method always returns nil.
 func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployConfig) error {
 	p.log.Info("Destroying AWS Serverless resources for app: %s...", appCfg.App.Name)
 
@@ -136,6 +135,7 @@ func (p *AWSProvider) Destroy(ctx context.Context, appCfg *cfgtypes.NextDeployCo
 	p.destroyCloudFrontDistributions(ctx, cloudfront.NewFromConfig(p.cfg),
 		"nextdeploy-"+strings.ToLower(bucketName), appCfg.App.Domain.Name)
 	p.destroyLambdaFunction(ctx, p.getLambdaFunctionName(appCfg))
+	p.destroyAuxiliaryResources(ctx, p.getLambdaFunctionName(appCfg), appCfg.App.Name, appCfg.App.Environment)
 	p.destroyAssetBucket(ctx, bucketName)
 	p.destroyAssetBucket(ctx, p.getDeployBucketName(appCfg))
 	p.destroyAppSecret(ctx, p.secretName(appCfg.App.Name))
@@ -194,22 +194,27 @@ func (p *AWSProvider) GetResourceMap(
 }
 
 // CheckServiceQuotas warns and returns an error when the account has no
-// CloudFront distributions left.
+// CloudFront distributions left. It counts every page of distributions and
+// compares against the account's own quota from Service Quotas (so a raised
+// limit is honored), falling back to the AWS default.
 func (p *AWSProvider) CheckServiceQuotas(ctx context.Context) error {
-	p.log.Info("Checking AWS service quotas (CloudFront distribution limit)...")
-	client := cloudfront.NewFromConfig(p.cfg)
+	return p.checkCloudFrontQuota(ctx, cloudfront.NewFromConfig(p.cfg), p.serviceQuotasClient())
+}
 
-	listRes, err := client.ListDistributions(ctx, &cloudfront.ListDistributionsInput{})
+// checkCloudFrontQuota is CheckServiceQuotas with the clients injected.
+func (p *AWSProvider) checkCloudFrontQuota(
+	ctx context.Context,
+	distributions cloudfront.ListDistributionsAPIClient,
+	quotas serviceQuotaReader,
+) error {
+	p.log.Info("Checking AWS service quotas (CloudFront distribution limit)...")
+
+	currentCount, err := countCloudFrontDistributions(ctx, distributions)
 	if err != nil {
 		return fmt.Errorf("failed to list distributions for quota check: %w", err)
 	}
 
-	currentCount := int32(0)
-	if listRes.DistributionList != nil {
-		currentCount = aws.ToInt32(listRes.DistributionList.Quantity)
-	}
-
-	limit := awsCloudFrontDistributionQuota
+	limit := p.cloudFrontDistributionLimit(ctx, quotas)
 
 	if currentCount >= limit {
 		p.log.Warn("CloudFront distribution limit reached (%d/%d used). Deploys may fail.", currentCount, limit)
@@ -598,14 +603,7 @@ func (p *AWSProvider) fillCloudFrontResourceInfo(
 // fillCertificateResourceInfo looks up the ACM certificate for the custom
 // domain. ACM certificates for CloudFront always live in us-east-1.
 func (p *AWSProvider) fillCertificateResourceInfo(ctx context.Context, res *core.ServerlessResourceMap) {
-	acmCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(awsACMRegion))
-	if err != nil {
-		p.verboseLog("  Could not load AWS config for ACM: %v", err)
-
-		return
-	}
-
-	p.describeCertificateInto(ctx, acm.NewFromConfig(acmCfg), res)
+	p.describeCertificateInto(ctx, acm.NewFromConfig(p.acmConfig()), res)
 }
 
 // describeCertificateInto records the certificate ARN, status and DNS

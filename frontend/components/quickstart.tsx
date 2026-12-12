@@ -20,10 +20,10 @@ const installOptions = [
   },
   {
     id: 'daemon',
-    name: 'Server Daemon',
+    name: 'Server daemon',
     icon: Server,
-    cmd: 'curl -sSf https://nextdeploy.org/daemon.sh | sh',
-    desc: 'Install the Zero-Downtime Daemon'
+    cmd: 'nextdeploy prepare',
+    desc: 'Run from your machine: sets up the server and installs nextdeployd'
   }
 ]
 

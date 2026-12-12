@@ -67,7 +67,7 @@ func TestDefaultDaemonConfig(t *testing.T) {
 		t.Errorf("string defaults changed: %+v", cfg)
 	}
 
-	if cfg.LogMaxSize != 10 || cfg.LogMaxBackups != 5 || cfg.RateLimitRate != 10 || cfg.RateLimitBurst != 20 {
+	if cfg.RateLimitRate != 10 || cfg.RateLimitBurst != 20 {
 		t.Errorf("numeric defaults changed: %+v", cfg)
 	}
 
@@ -111,7 +111,7 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("file values not applied: %+v", cfg)
 		}
 
-		if cfg.DockerSocket != defaultDockerSocket || cfg.LogMaxBackups != defaultLogMaxBackups {
+		if cfg.DockerSocket != defaultDockerSocket || cfg.RateLimitBurst != defaultRateLimitBurst {
 			t.Errorf("omitted fields lost their defaults: %+v", cfg)
 		}
 	})
@@ -294,5 +294,36 @@ func TestReadBuildLock(t *testing.T) {
 	_, err = ReadBuildLock(filepath.Join(dir, "absent.lock"))
 	if err == nil {
 		t.Error("ReadBuildLock accepted a missing file")
+	}
+}
+
+// A daemon run by hand restarts itself with --config=<ConfigPath>. Nothing
+// set ConfigPath, so the replacement loaded defaults with --config= and
+// generated a new, unsaved security secret the CLI could not sign with.
+func TestLoadConfigRecordsItsPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	path := filepath.Join(dir, "config.json")
+	writeTestFile(t, path, `{"security_secret":"abc","config_path":"/elsewhere.json"}`)
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig error: %v", err)
+	}
+
+	if cfg.ConfigPath != path {
+		t.Errorf("ConfigPath = %q, want %q", cfg.ConfigPath, path)
+	}
+
+	missing := filepath.Join(dir, "absent.json")
+
+	cfg, err = LoadConfig(missing)
+	if err != nil {
+		t.Fatalf("LoadConfig(missing) error: %v", err)
+	}
+
+	if cfg.ConfigPath != missing {
+		t.Errorf("ConfigPath for a missing file = %q, want %q", cfg.ConfigPath, missing)
 	}
 }

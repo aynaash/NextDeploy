@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -134,10 +135,7 @@ func (s *SidecarHandler) servePrerendered(
 	}
 
 	header := writer.Header()
-	for key, values := range entry.header {
-		header[key] = append([]string(nil), values...)
-	}
-
+	entry.copyHeaders(header, kind)
 	header.Set("Content-Type", kind.contentType())
 	header.Set("Vary", nextPrerenderVary)
 
@@ -163,6 +161,25 @@ func (s *SidecarHandler) servePrerendered(
 	s.writePrerenderedBody(writer, req, route, entry.responseStatus(), cached.body)
 
 	return true
+}
+
+// copyHeaders writes the stored response headers for kind into header. For
+// RSC, next start drops the HTML-only prelude marker and adds the
+// onMatchHeaders of rsc requests.
+func (e *cachedEntry) copyHeaders(header http.Header, kind prerenderKind) {
+	for key, values := range e.header {
+		header[key] = append([]string(nil), values...)
+	}
+
+	if kind != prerenderRSC {
+		return
+	}
+
+	header.Del(nextPreludeMetadataHeader)
+
+	for key, values := range e.rscHeader {
+		header[key] = append([]string(nil), values...)
+	}
 }
 
 func (s *SidecarHandler) countPrerenderHit(kind prerenderKind) {
@@ -323,6 +340,27 @@ func (s *SidecarHandler) recordRevalidationFailuref(format string, args ...any) 
 	s.logf("[gosidecar] "+format, args...)
 }
 
+// revalidationHeaders keeps only the visitor headers that pick the
+// representation being refreshed. The refreshed body is stored and served to
+// every visitor, so Cookie and Authorization must not shape it, and without
+// a hand-set Accept-Encoding Go's transport asks for gzip and decodes it:
+// with the visitor's, Next's compressed bytes were stored as the page.
+// Conditional headers are dropped so Node always sends a body.
+func revalidationHeaders(visitor http.Header) http.Header {
+	kept := make(http.Header)
+
+	for _, name := range []string{
+		nextRSCHeader, nextRouterStateTreeHeader, nextURLHeader, "Accept", "X-Forwarded-Host", "X-Forwarded-Proto",
+	} {
+		values := visitor.Values(name)
+		if len(values) > 0 {
+			kept[http.CanonicalHeaderKey(name)] = slices.Clone(values)
+		}
+	}
+
+	return kept
+}
+
 // requestNodeForRevalidation fetches requestURI from Node.js and returns the
 // body with Node's X-Nextjs-Cache state.
 func (s *SidecarHandler) requestNodeForRevalidation(
@@ -343,9 +381,7 @@ func (s *SidecarHandler) requestNodeForRevalidation(
 		return nil, "", fmt.Errorf("create revalidation request: %w", err)
 	}
 
-	req.Header = headers.Clone()
-	req.Header.Del("If-None-Match")
-	req.Header.Del("If-Modified-Since")
+	req.Header = revalidationHeaders(headers)
 
 	resp, err := s.nodeTransport.RoundTrip(req)
 	if err != nil {

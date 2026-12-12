@@ -97,6 +97,7 @@ func TestFailedActivationRestoresTheDNSToken(t *testing.T) {
 func TestRestoreMainCaddyfileKeepsAnotherDeploysChange(t *testing.T) {
 	manager := newCaddyManagerAt(filepath.Join(t.TempDir(), "fragments"))
 	manager.mainCaddyfile = filepath.Join(t.TempDir(), "Caddyfile")
+	manager.lockPath = testCaddyLockPath(t)
 
 	writeCommandHandlerFile(t, manager.mainCaddyfile, "other deploy\n")
 

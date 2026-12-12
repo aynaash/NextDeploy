@@ -86,6 +86,9 @@ type SiteSpec struct {
 	// WAF is how Coraza treats the OWASP CRS rules; the zero value is
 	// WAFDetect.
 	WAF WAFMode
+	// CSP is how the Content-Security-Policy is sent and what it adds; the
+	// zero value is report-only with no extra sources.
+	CSP CSP
 	// DNSProvider is ssl_config.dns_provider. With a supported provider and
 	// DNSTokenFile set, the certificate uses a DNS-01 challenge (see dns.go).
 	DNSProvider string
@@ -125,7 +128,7 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 		exportDir = "out"
 	}
 
-	commonHeaders := siteHeaders(spec.Features, spec.HSTS, spec.WAF)
+	commonHeaders := siteHeaders(spec.Features, spec.HSTS, spec.WAF, spec.CSP)
 	if spec.Domain != "" && !isLocalAddress(spec.Domain) {
 		commonHeaders = tlsDNSBlock(spec.DNSProvider, spec.DNSTokenFile) + commonHeaders
 	}
@@ -135,17 +138,8 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 	if spec.OutputMode == "export" {
 		staticDir := filepath.Join(spec.AppDir, exportDir)
 
-		// No Next behind an export to refuse dotfiles, so Caddy does it:
-		// everything under a dot-segment except /.well-known is a 404.
-		return fmt.Sprintf(`%s {%s
-	@hidden {
-		path */.*
-		not path /.well-known/*
-	}
-	respond @hidden 404
-	root * %s
-	file_server
-}`, domainList, commonHeaders, staticDir)
+		return exportSite(domainList, commonHeaders, staticDir,
+			responseHeaders(spec.Features, spec.HSTS, spec.CSP))
 	}
 
 	appParent := filepath.Dir(spec.AppDir)
@@ -166,6 +160,40 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 }`, domainList, commonHeaders,
 		staticHandler(sharedStaticDir, upstreamOpen(spec.Port, spec.SidecarPort), routing),
 		mainHandler(filepath.Join(spec.AppDir, "public"), upstreamOpen(spec.Port, spec.SidecarPort), routing))
+}
+
+// exportSite is the site block for an `output: "export"` build: files from
+// staticDir, with nothing behind them. Caddy does the three things Next's
+// server would otherwise do for those files:
+//
+//   - It refuses dotfiles: everything under a dot-segment except
+//     /.well-known is a 404.
+//   - It serves clean URLs. Next writes /about as about.html (or
+//     about/index.html with trailingSlash) and links to /about, so try_files
+//     tries the path, then path.html, then path/index.html. A directory is
+//     only matched by path/index.html, so blog.html still wins over a blog/
+//     directory of nested pages.
+//   - It answers a missing path with the export's own 404 page and a 404
+//     status. Next writes 404.html, and also 404/index.html with
+//     trailingSlash. handle_errors does not inherit the site's directives, so
+//     it repeats the response headers. An export without either file stays a
+//     plain, empty 404.
+func exportSite(domainList, commonHeaders, staticDir, errorHeaders string) string {
+	return fmt.Sprintf(`%s {%s
+	@hidden {
+		path */.*
+		not path /.well-known/*
+	}
+	respond @hidden 404
+	root * %s
+	try_files {path} {path}.html {path}/index.html
+	file_server
+	handle_errors 404 {%s
+		root * %s
+		try_files /404.html /404/index.html
+		file_server
+	}
+}`, domainList, commonHeaders, staticDir, strings.ReplaceAll(errorHeaders, "\n", "\n\t"), staticDir)
 }
 
 // immutableCacheControl is what Next sends for content-hashed /_next/static
@@ -264,19 +292,28 @@ func mainHandler(publicDir, upstream string, routing buildRouting) string {
 // none, so an app's own X-Frame-Options or CSP is never overwritten or
 // doubled. No CSP is added at all when the app defines one in next.config
 // headers() — two CSP headers are both enforced, so ours would only narrow
-// the app's.
+// the app's. The generated CSP is sent as Content-Security-Policy-Report-Only
+// unless app.csp.mode is enforce (see CSP).
 //
 // import nextdeploy_bans pulls in fail2ban's bans (see BanSnippet). Caddy
 // orders directives by kind, not position: its invoke runs before every
 // handle in the block.
-func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS, waf WAFMode) string {
+func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS, waf WAFMode, policy CSP) string {
+	return `
+	import ` + BanSnippetName + responseHeaders(features, hsts, policy) + corazaWAF(waf)
+}
+
+// responseHeaders is the compression and security-header part of
+// siteHeaders. A handle_errors route does not inherit the site's directives,
+// so the export block repeats these in its error route: the 404 page gets
+// the same headers as every other page.
+func responseHeaders(features *nextcore.DetectedFeatures, hsts HSTS, policy CSP) string {
 	csp := ""
 	if features == nil || !features.UserDefinedCSP {
-		csp = fmt.Sprintf("\n\t\t?Content-Security-Policy %q", nextcore.BuildCSP(features))
+		csp = fmt.Sprintf("\n\t\t?%s %q", policy.headerName(), policy.value(features))
 	}
 
 	return fmt.Sprintf(`
-	import `+BanSnippetName+`
 	encode zstd gzip
 	header {
 		?Strict-Transport-Security %q
@@ -287,7 +324,7 @@ func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS, waf WAFMode) st
 		?Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), `+
 		`magnetometer=(), microphone=(), payment=(), usb=()"
 		?X-Permitted-Cross-Domain-Policies "none"%s
-	}%s`, hsts.value(), csp, corazaWAF(waf))
+	}`, hsts.value(), csp)
 }
 
 // corazaWAF is the site's coraza_waf block for the mode; empty for WAFOff.

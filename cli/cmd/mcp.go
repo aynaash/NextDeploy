@@ -159,8 +159,21 @@ func mcpSupportedProtocolVersions() []string {
 
 // ─── Server ──────────────────────────────────────────────────────────────────.
 
-// mcpMaxLineBytes is the read buffer for one newline-delimited message.
+// mcpMaxLineBytes caps one message: a newline-delimited line, a framing
+// header line, and a Content-Length framed body. Anything larger is refused
+// with a parse error before it is buffered.
 const mcpMaxLineBytes = 1 << 20
+
+// mcpTooLargeMsg is the parse error for a message over mcpMaxLineBytes.
+// skipErr, when set, says why the oversized body could not be skipped.
+func mcpTooLargeMsg(skipErr error) string {
+	msg := fmt.Sprintf("Parse error: message exceeds the %d-byte limit", mcpMaxLineBytes)
+	if skipErr != nil {
+		msg += " (skipping its body: " + skipErr.Error() + ")"
+	}
+
+	return msg
+}
 
 // mcpContentLengthHeader starts an LSP-style framed message.
 const mcpContentLengthHeader = "Content-Length:"
@@ -175,6 +188,7 @@ const (
 	mcpKeyBrief   = "brief"
 	mcpKeyCommand = "command"
 	mcpKeyPlan    = "plan"
+	mcpKeyMessage = "message"
 )
 
 // mcpServerName is the server's name in serverInfo and in client configs.
@@ -188,6 +202,14 @@ type mcpServer struct {
 	inflight   map[string]context.CancelFunc
 	wg         sync.WaitGroup
 
+	// pendingMu guards the requests the server sent the client and what the
+	// client said it supports.
+	pendingMu     sync.Mutex
+	pending       map[string]chan rpcInbound
+	nextRequestID int
+	canElicit     bool
+	clientGone    bool
+
 	// runCLI runs a nextdeploy subcommand. Swapped out in tests.
 	runCLI func(ctx context.Context, dir string, timeout time.Duration, args ...string) cliResult
 }
@@ -199,15 +221,24 @@ func newMCPServer(out io.Writer) *mcpServer {
 		inflightMu: sync.Mutex{},
 		inflight:   map[string]context.CancelFunc{},
 		wg:         sync.WaitGroup{},
-		runCLI:     runNextdeployCLI,
+
+		pendingMu:     sync.Mutex{},
+		pending:       map[string]chan rpcInbound{},
+		nextRequestID: 0,
+		canElicit:     false,
+		clientGone:    false,
+
+		runCLI: runNextdeployCLI,
 	}
 }
 
 func (s *mcpServer) serve(in io.Reader) {
 	reader := bufio.NewReaderSize(in, mcpMaxLineBytes)
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
+		line, tooLong, err := mcpReadLine(reader)
+		if tooLong {
+			s.sendError(nil, mcpCodeParseError, mcpTooLargeMsg(nil))
+		} else if len(bytes.TrimSpace(line)) > 0 {
 			s.handleLine(reader, line)
 		}
 
@@ -215,8 +246,28 @@ func (s *mcpServer) serve(in io.Reader) {
 			break
 		}
 	}
-	// stdin closed: let running tool calls finish writing their results.
+	// stdin closed: nobody can answer a question now, so wake any tool call
+	// waiting for the user, then let running tool calls finish writing.
+	s.clientClosed()
 	s.wg.Wait()
+}
+
+// mcpReadLine reads one line of at most mcpMaxLineBytes (the reader's buffer
+// size), newline included. A longer line is consumed up to and including its
+// newline without being kept, and reported with tooLong. err is the read
+// error that ended the line, io.EOF at the end of input.
+func mcpReadLine(reader *bufio.Reader) (line []byte, tooLong bool, err error) {
+	chunk, err := reader.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		// ReadSlice's result is only valid until the next read: copy it.
+		return bytes.Clone(chunk), false, err
+	}
+
+	for errors.Is(err, bufio.ErrBufferFull) {
+		_, err = reader.ReadSlice('\n')
+	}
+
+	return nil, true, err //nolint:wrapcheck // io.EOF must stay unwrapped for callers.
 }
 
 func (s *mcpServer) handleLine(reader *bufio.Reader, line []byte) {
@@ -230,6 +281,11 @@ func (s *mcpServer) handleLine(reader *bufio.Reader, line []byte) {
 		}
 
 		msg = framed
+	}
+
+	// A response to a request the server sent (an elicitation).
+	if s.deliverResponse(msg) {
+		return
 	}
 
 	var req rpcRequest
@@ -258,9 +314,26 @@ func (s *mcpServer) readFramedMessage(reader *bufio.Reader, header []byte) ([]by
 		return nil, false
 	}
 
-	buf := make([]byte, length)
+	if length > mcpMaxLineBytes {
+		// Skip the body without buffering it, so the next message starts
+		// where the client meant it to.
+		_, err := io.CopyN(io.Discard, reader, int64(length))
+		s.sendError(nil, mcpCodeParseError, mcpTooLargeMsg(err))
 
-	_, err := io.ReadFull(reader, buf)
+		return nil, false
+	}
+
+	// Read through a LimitReader instead of allocating length bytes up
+	// front: even under the cap, the header is client input, and memory
+	// should only grow with bytes that actually arrive.
+	buf, err := io.ReadAll(io.LimitReader(reader, int64(length)))
+	if err == nil && len(buf) < length {
+		err = io.ErrUnexpectedEOF
+		if len(buf) == 0 {
+			err = io.EOF
+		}
+	}
+
 	if err != nil {
 		s.sendError(nil, mcpCodeParseError, "Parse error: "+err.Error())
 
@@ -274,8 +347,8 @@ func (s *mcpServer) readFramedMessage(reader *bufio.Reader, header []byte) ([]by
 // blank line that ends them.
 func mcpSkipHeaders(reader *bufio.Reader) {
 	for {
-		header, err := reader.ReadString('\n')
-		if err != nil || strings.TrimSpace(header) == "" {
+		header, tooLong, err := mcpReadLine(reader)
+		if err != nil || (!tooLong && len(bytes.TrimSpace(header)) == 0) {
 			return
 		}
 	}
@@ -286,7 +359,12 @@ func (s *mcpServer) write(resp rpcResponse) {
 		resp.ID = json.RawMessage("null")
 	}
 
-	data, err := json.Marshal(resp)
+	s.writeMessage(resp)
+}
+
+// writeMessage writes one JSON-RPC message as a line.
+func (s *mcpServer) writeMessage(msg any) {
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return
 	}
@@ -341,6 +419,10 @@ func (s *mcpServer) handleRequest(req *rpcRequest) {
 }
 
 func (s *mcpServer) handleInitialize(req *rpcRequest) {
+	s.pendingMu.Lock()
+	s.canElicit = mcpClientCanElicit(req.Params)
+	s.pendingMu.Unlock()
+
 	s.sendResult(req.ID, map[string]any{
 		"protocolVersion": mcpNegotiateVersion(req.Params),
 		"capabilities": map[string]any{
@@ -351,7 +433,9 @@ func (s *mcpServer) handleInitialize(req *rpcRequest) {
 			mcpKeyVersion: shared.Version,
 		},
 		"instructions": "Use nextdeploy_plan before nextdeploy_ship. Ship to a named preview environment first. " +
-			"Production ship and rollback need confirm_production=true, and only after the user has approved it. " +
+			"Production ship and rollback, drain, undrain and ingress apply need the user's approval first: " +
+			"pass confirm_production=true (confirm=true for ingress apply) only after they said yes. " +
+			"These tools are marked destructive, and clients that support elicitation are asked directly. " +
 			"Confirm every deploy with nextdeploy_status.",
 	})
 }
@@ -1070,9 +1154,9 @@ func mcpRunInspect(_ context.Context, dir string, _ toolArgs) (payload any, isEr
 	meta, err := loadMetadataIn(dir)
 	if err != nil {
 		return map[string]any{
-			mcpKeyStatus: "unbuilt",
-			"message":    "No compiled metadata found. Run `nextdeploy build` (or ship) first.",
-			"dir":        dir,
+			mcpKeyStatus:  "unbuilt",
+			mcpKeyMessage: "No compiled metadata found. Run `nextdeploy build` (or ship) first.",
+			"dir":         dir,
 		}, false
 	}
 
@@ -1252,6 +1336,14 @@ func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) 
 			"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production.")
 	}
 
+	if isProduction(scope.env) {
+		err = s.confirmWithUser(ctx,
+			"An agent wants to ship this app to PRODUCTION ("+mcpScopeWhere(dir, scope)+"). Allow it?")
+		if err != nil {
+			return toolError(err.Error())
+		}
+	}
+
 	argv, err := mcpShipArgv(args, scope)
 	if err != nil {
 		return toolError(err.Error())
@@ -1318,6 +1410,14 @@ func (s *mcpServer) runRollbackTool(ctx context.Context, dir string, args toolAr
 	if isProduction(scope.env) && !args.boolean(mcpArgConfirmProduction, false) {
 		return toolError("Refusing to roll back production without confirm_production=true. " +
 			"Ask the user to approve it first.")
+	}
+
+	if isProduction(scope.env) {
+		err = s.confirmWithUser(ctx,
+			"An agent wants to roll back PRODUCTION ("+mcpScopeWhere(dir, scope)+"). Allow it?")
+		if err != nil {
+			return toolError(err.Error())
+		}
 	}
 
 	argv, err := mcpRollbackArgv(args, scope)

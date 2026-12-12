@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"regexp"
 
 	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
 )
@@ -27,12 +27,23 @@ const (
 	nextConfigJSFileName   = "next.config.js"
 	nextConfigMJSFileName  = "next.config.mjs"
 	nextConfigTSFileName   = "next.config.ts"
+	nextConfigMTSFileName  = "next.config.mts"
 )
 
+// nextConfigFileNames are the config files Next loads, in its lookup order
+// (CONFIG_FILES in next.js packages/next/src/shared/lib/constants.ts).
+// next.config.mts is loaded when Node strips types natively
+// (process.features.typescript), which every Node release nextdeploy
+// supports does.
+func nextConfigFileNames() []string {
+	return []string{nextConfigJSFileName, nextConfigMJSFileName, nextConfigTSFileName, nextConfigMTSFileName}
+}
+
 // CollectBuildMetadata runs the Next.js build and reads the manifests it
-// produces. It intentionally does NOT compute OutputMode — the canonical
-// source is NextConfig.Output, and the caller threads that into the payload.
-func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
+// produces from distDir (next.config distDir; "" means .next). It
+// intentionally does NOT compute OutputMode — the canonical source is
+// NextConfig.Output, and the caller threads that into the payload.
+func CollectBuildMetadata(buildCmd, distDir string) (*NextBuildMetadata, error) {
 	projectDir, err := os.Getwd()
 	if err != nil {
 		return nil, fmt.Errorf("get working directory: %w", err)
@@ -50,7 +61,7 @@ func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
 		return nil, err
 	}
 
-	return ReadBuildMetadata(projectDir, nextBuildDistDirDefault)
+	return ReadBuildMetadata(projectDir, distDir)
 }
 
 // ensureNextdeployWorkDir creates .nextdeploy in the working directory.
@@ -227,20 +238,23 @@ func detectOutputMode(projectDir string, nextConfig *NextConfig, distDir string)
 	return OutputModeDefault
 }
 
-// rawNextConfigDeclaresExport scans next.config.{js,mjs,ts} text for an
-// `output: 'export'` (or double-quoted) declaration.
+// rawOutputExport matches an `output: 'export'` property in next.config
+// source whatever the spacing around the colon, the quote style (', ", `)
+// and whether the key itself is quoted.
+var rawOutputExport = regexp.MustCompile(`(?:^|[^\w$])["'\x60]?output["'\x60]?\s*:\s*["'\x60]export["'\x60]`)
+
+// rawNextConfigDeclaresExport scans the text of the next.config file Next
+// would load (the first of nextConfigFileNames that exists) for an
+// `output: 'export'` declaration (see rawOutputExport).
 func rawNextConfigDeclaresExport(projectDir string) bool {
-	for _, name := range []string{nextConfigJSFileName, nextConfigMJSFileName, nextConfigTSFileName} {
+	for _, name := range nextConfigFileNames() {
 		// #nosec G304 -- name is one of the fixed next.config file names.
 		raw, err := os.ReadFile(filepath.Join(projectDir, name))
 		if err != nil {
 			continue
 		}
 
-		text := string(raw)
-		if strings.Contains(text, "output: 'export'") || strings.Contains(text, `output: "export"`) {
-			return true
-		}
+		return rawOutputExport.Match(raw)
 	}
 
 	return false

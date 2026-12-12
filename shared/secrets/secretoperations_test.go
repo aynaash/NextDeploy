@@ -724,3 +724,52 @@ func TestNewSecretManager_WithEnvFile(t *testing.T) {
 		t.Fatal("expected error for missing explicit env file")
 	}
 }
+
+// writeImportFile writes content as a secrets import file and returns its path.
+func writeImportFile(t *testing.T, content string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "import.json")
+
+	err := os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	return path
+}
+
+// A null entry used to be stored as a nil *Secret, and FlattenSecrets (run
+// during a Cloudflare deploy) then panicked reading it.
+func TestSecretManager_ImportRejectsNullEntry(t *testing.T) {
+	mgr := newTestManager(t, "importnull")
+
+	err := mgr.ImportSecrets(writeImportFile(t, `{"NULLED":null}`))
+	if !errors.Is(err, errNullSecret) {
+		t.Fatalf("ImportSecrets(null entry) = %v, want errNullSecret", err)
+	}
+
+	if got := mgr.FlattenSecrets(); len(got) != 0 {
+		t.Fatalf("FlattenSecrets after rejected import = %v, want empty", got)
+	}
+}
+
+// SetSecret refuses reserved names such as PATH and NODE_OPTIONS; an import
+// must too, or a hand-edited store feeds them into the deploy's secret set.
+func TestSecretManager_ImportRejectsReservedName(t *testing.T) {
+	mgr := newTestManager(t, "importreserved")
+
+	err := mgr.ImportSecrets(writeImportFile(t, `{"OK_NAME":{"name":"OK_NAME","value":"v"},"PATH":{"name":"PATH","value":"/evil"}}`))
+	if !errors.Is(err, ErrReservedSecretName) {
+		t.Fatalf("ImportSecrets(PATH) = %v, want ErrReservedSecretName", err)
+	}
+
+	_, err = mgr.GetSecret("PATH")
+	if err == nil {
+		t.Fatal("GetSecret(PATH) succeeded after a rejected import")
+	}
+
+	if _, ok := mgr.FlattenSecrets()["OK_NAME"]; ok {
+		t.Fatal("a rejected import must not merge any entry")
+	}
+}

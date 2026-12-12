@@ -12,13 +12,25 @@ related:
     href: /docs/cloudflare/bindings
 ---
 
+## JSON Schema
+
+`nextdeploy.schema.json` in the repository root describes every key on this page. It is generated from the Go types that decode `nextdeploy.yml` (`shared/config`), so it always matches what the loader accepts: an unknown key is an error in both. Field descriptions come from the Go doc comments, and enums, patterns and defaults from the Go validators.
+
+Point your editor at it with a comment on the first line of `nextdeploy.yml` (the YAML extension for VS Code and other editors built on yaml-language-server read it):
+
+```text
+# yaml-language-server: $schema=https://raw.githubusercontent.com/aynaash/nextdeploy/main/nextdeploy.schema.json
+```
+
+Contributors: after changing a config field, its comment, or `tools/schemagen/overrides.go`, run `go generate ./shared/config` (or `mage schema`) and commit the schema. A test fails until you do.
+
 ## Root and app fields
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `version` | string | Schema version (`"1.0"`). |
-| `target_type` | string | `"vps"` or `"serverless"`. |
-| `app.name` | string | Lowercase slug (`^[a-z0-9-]+$`, 3 to 63 chars). |
+| `target_type` | string | `"vps"` or `"serverless"` (case is ignored). Any other value is refused when the config loads. Empty: `serverless` when a `serverless:` block exists, else `vps`. |
+| `app.name` | string | Lowercase slug (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, 3 to 63 chars, no leading or trailing hyphen). |
 | `app.environment` | string | `"production"`, `"staging"`, or `"development"`. |
 | `app.domain` | string | Primary custom domain (e.g. `nextdeploy.org`). |
 | `app.port` | integer | Internal Node.js port for VPS targets (default: `3000`). |
@@ -39,13 +51,15 @@ related:
 | `deployment.batch_size` | integer | `1` | `ship --all`: how many servers switch to the new release at a time. Must be 1 or more. |
 | `deployment.on_failure` | string | `rollback_fleet` | `ship --all`: what happens when a server fails its health check. `rollback_fleet` puts every server that already switched back on its previous release. `halt` stops and leaves them on the new one. |
 | `deployment.shared_cache` | string | none set | `redis`: the VPS build registers a Redis cache handler in `server.js`, so every server shares ISR pages, `fetch`/`unstable_cache` data, `"use cache"` entries and revalidations (Next 15 and 16). The URL is the `NEXTDEPLOY_REDIS_URL` secret. Needs `output: 'standalone'`. `none`: each server keeps its own cache, on purpose; `ship --all` then warns instead of refusing an app that revalidates. Set it with `nextdeploy cache init`. |
-| `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
+| `deployment.health_path` | string | `/` | The path the daemon requests on a new release before moving traffic to it. Any answer below 500 passes; a redirect to another address (your public URL, say) fails. Must start with `/`; no spaces, `#` or host. Use it when `/` is slow or needs a login, e.g. `/api/health`. |
 | `app.resources.memory_max` | string | none | Linux `cgroup v2` memory cap (e.g. `1024M`). |
 | `app.resources.memory_high` | string | none | systemd `MemoryHigh` soft throttle (e.g. `800M`). |
 | `app.resources.cpu_quota` | string | none | systemd `CPUQuota` limit (e.g. `150%`). |
 | `app.behind_cloudflare` | boolean | `false` | The domain is proxied by Cloudflare (orange cloud). Caddy takes the visitor IP from `CF-Connecting-IP` on requests from Cloudflare's ranges, and `nextdeploy prepare` lets 80/443 accept Cloudflare's ranges only and makes fail2ban ban in Caddy. Re-run `prepare` after changing it. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare). |
 | `ssl_config.dns_provider` | string | none | Get certificates with a DNS-01 challenge instead of HTTP. `cloudflare` is configured in Caddy for you (`nextdeploy prepare` installs the module) and reads the token from the app's `NEXTDEPLOY_DNS_API_TOKEN` secret; without the secret Caddy keeps the HTTP challenge. Any other value has to be set up in Caddy by hand. `ship --all` needs it when `app.domain` is set. See [TLS certificates](/docs/vps/several-servers#tls-certificates). |
 | `app.waf.mode` | string | `"detect"` | Coraza WAF with the OWASP Core Rule Set. `"detect"` logs matching requests to `/var/log/caddy/audit.log` and lets them through, `"block"` answers them with `403` (and fail2ban bans repeat offenders), `"off"` runs no WAF. Any other value fails config loading. `block` becomes the default in a later release. See [The WAF](/docs/vps/caddy#the-waf). |
+| `app.csp.mode` | string | `"report-only"` | How Caddy sends the Content-Security-Policy it generates. `"report-only"` sends `Content-Security-Policy-Report-Only`: browsers report what the policy would block and block nothing, and `ship` prints a note while the mode is not set. `"enforce"` sends `Content-Security-Policy`. A CSP your next.config `headers()` sets wins in both modes. See [Content-Security-Policy](/docs/vps/caddy#content-security-policy). |
+| `app.csp.allow` | map | none | Extra sources per directive, for what detection can't see (it only reads `next/image` hosts). Keys: `default-src`, `script-src`, `style-src`, `img-src`, `frame-src`, `connect-src`, `font-src`, `media-src`; each takes a list, one source per item (`https://plausible.io`, `wss://rt.example.com`, `'unsafe-eval'`). Any other key, or a source with a space, `;`, `,` or `"`, fails config loading. |
 
 ## Load balancer (`ingress.*`)
 
@@ -65,11 +79,11 @@ What sits in front of the servers. Without the block (or with `type: caddy`) DNS
 
 ## Cloudflare target (`serverless.cloudflare.*`)
 
-Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`. The full JSON Schema lives at `/schemas/nextdeploy.schema.json`.
+Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`.
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `serverless.provider` | string | none | `"cloudflare"` or `"aws"`. |
+| `serverless.provider` | string | none | `"cloudflare"` or `"aws"` (case is ignored). Any other value is refused when the config loads. |
 | `serverless.cloudflare.engine` | string | `"auto"` | `"auto"` (`nextserver` for Turbopack, `legacy` for Webpack), `"nextserver"`, or `"legacy"`. |
 | `serverless.cloudflare.compatibility_date` | string | `"2026-12-01"` | Cloudflare `workerd` compatibility date (`YYYY-MM-DD`). An older date is flagged at deploy; `nextdeploy doctor --fix` updates it. |
 | `serverless.cloudflare.compatibility_flags` | list | `[]` | Cloudflare Worker runtime flags. From `2026-08-04` workerd turns Node.js compatibility on by default; for older dates the list must include `nodejs_compat` or `nodejs_compat_v2` (NextDeploy adds `nodejs_compat` when unset). |
@@ -98,6 +112,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.isr_revalidation` | boolean | `false` | Enable ISR revalidation SQS and worker Lambda. |
 | `serverless.image_optimization` | boolean | `false` | Enable image optimization Lambda. |
 | `serverless.warmer` | boolean | `false` | Deploy EventBridge warmer cron. |
+| `serverless.alarm_sns_topic_arn` | string | none | SNS topic ARN (`arn:aws:sns:<region>:<account>:<topic>`) the Lambda error-rate alarm (errors above 1% of invocations over 5 minutes) notifies when it fires and when it clears. Unset: the alarm still fires in CloudWatch but notifies no one, and `ship` says so. Removing the key clears the alarm's actions on the next `ship`. |
 
 ## Secrets (`secrets.*`)
 

@@ -14,11 +14,9 @@ const (
 	// porcelainPrefixLen is the width of the "XY " status prefix in
 	// `git status --porcelain` output.
 	porcelainPrefixLen = 3
-	// renameArrow separates the old and new path of a rename in porcelain output.
-	renameArrow = "->"
 )
 
-// GetGitModifiedFiles parses `git status --porcelain` to return changed file
+// GetGitModifiedFiles parses `git status --porcelain -z` to return changed file
 // paths. ctx cancels the git process.
 func GetGitModifiedFiles(ctx context.Context, projectDir string) ([]string, error) {
 	return gitModifiedFiles(ctx, projectDir)
@@ -30,7 +28,7 @@ func GetGitBranch(ctx context.Context, projectDir string) (string, error) {
 }
 
 func gitModifiedFiles(ctx context.Context, projectDir string) ([]string, error) {
-	out, err := newGitCmd(ctx, projectDir, "status", "--porcelain").Output()
+	out, err := newGitCmd(ctx, projectDir, "status", "--porcelain", "-z").Output()
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
@@ -38,29 +36,40 @@ func gitModifiedFiles(ctx context.Context, projectDir string) ([]string, error) 
 	return parsePorcelain(string(out)), nil
 }
 
-// parsePorcelain extracts file paths from `git status --porcelain` output.
-// Each line is a two-character status, a space, then the path; renames are
-// written as "old -> new" and resolve to the new path.
+// parsePorcelain extracts file paths from `git status --porcelain -z`
+// output. Each NUL-terminated record is a two-character status, a space, then
+// the path, written verbatim: -z turns off git's C-quoting, so spaces, quotes,
+// non-ASCII names and a literal " -> " in a name come through unchanged. A
+// rename or copy is followed by one extra record holding the original path,
+// which is skipped so the entry resolves to the new path.
 func parsePorcelain(out string) []string {
 	var files []string
 
-	for line := range strings.SplitSeq(out, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if len(line) <= porcelainPrefixLen {
+	skipSource := false
+
+	for record := range strings.SplitSeq(out, "\x00") {
+		if skipSource {
+			skipSource = false
+
 			continue
 		}
 
-		path := strings.TrimSpace(line[porcelainPrefixLen:])
-
-		_, renamed, isRename := strings.Cut(path, renameArrow)
-		if isRename {
-			path = strings.TrimSpace(renamed)
+		if len(record) <= porcelainPrefixLen {
+			continue
 		}
 
-		files = append(files, path)
+		files = append(files, record[porcelainPrefixLen:])
+		// A rename or copy is followed by its source path.
+		skipSource = isRenameOrCopy(record[:2])
 	}
 
 	return files
+}
+
+// isRenameOrCopy reports whether a porcelain XY status names a rename or copy
+// in the index or the work tree.
+func isRenameOrCopy(status string) bool {
+	return strings.ContainsAny(status, "RC")
 }
 
 // modifiedFilesOrNil returns the modified files, or nil when git cannot list them

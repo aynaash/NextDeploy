@@ -2,7 +2,7 @@
 title: Installation
 lede: Install the NextDeploy CLI on macOS, Linux, or Windows, or build it from the Go source.
 status: ready
-sourceRef: cli/main.go, scripts/install.sh
+sourceRef: cli/main.go, scripts/install.sh, shared/updater/signature.go, SECURITY.md
 related:
   - title: Requirements
     href: /docs/getting-started/requirements
@@ -26,13 +26,13 @@ The script downloads the release binary for your OS and architecture, installs `
 
 ## Windows
 
-Run the PowerShell installer:
+In Command Prompt, download the installer and run it:
 
-```powershell
-irm https://nextdeploy.org/install.bat | iex
+```bat
+curl.exe -sSfO https://nextdeploy.org/install.bat && install.bat
 ```
 
-Or download `install.bat` from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat).
+`install.bat` is a batch file, so it can't be piped into PowerShell's `iex`. You can also download it from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat) and run it.
 
 The installer finds the latest version from the `github.com/aynaash/NextDeploy/releases/latest` redirect, not GitHub's API, which allows 60 requests an hour per IP and so fails on shared networks and CI runners. It checks the zip against the release's `checksums.txt` before it extracts anything, and stops on a mismatch (`Error: checksum mismatch. Expected <hash>, got <hash>`). Then it installs `nextdeploy.exe` to `%USERPROFILE%\.nextdeploy\bin` and adds that folder to your user `PATH`.
 
@@ -52,6 +52,21 @@ sudo mv nextdeploy /usr/local/bin/
 ```bash
 nextdeploy version
 ```
+
+## Verify a release
+
+From v2.2.0, every release signs its `checksums.txt` with [minisign](https://jedisct1.github.io/minisign/). The signature is the `checksums.txt.minisig` file next to it. A checksum only proves the archive matches `checksums.txt`; anyone who can change a release can change both. The signature proves `checksums.txt` came from the NextDeploy release key.
+
+`install.sh` checks the signature when minisign 2.0 or later is installed, and prints `Signature OK (NextDeploy release key)`. A bad signature stops the install (`checksums.txt signature verification FAILED — do not install this download`), and so does a missing one on a release from v2.2.0 on. Without minisign, or with an older one, it installs after the checksum check and says the signature wasn't checked. `nextdeploy update` and `upgrade-daemon` always check it, with the key built into the binary.
+
+To check a download by hand, get the archive, `checksums.txt` and `checksums.txt.minisig` from the same release, then:
+
+```bash
+minisign -Vm checksums.txt -P U0wwNIwxjPctBVdtpeLBuiXt6CYDu+gHSgFIkneQ8Llx9XwsCVHDe9gF
+sha256sum --ignore-missing -c checksums.txt
+```
+
+The first command proves `checksums.txt` was signed with the release key. The second proves your archive matches it. The key is also in [SECURITY.md](https://github.com/aynaash/NextDeploy/blob/main/SECURITY.md#verifying-releases). Releases before v2.2.0 have no signature.
 
 ## What your Next.js app needs
 

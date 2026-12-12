@@ -18,6 +18,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -363,16 +364,20 @@ func isDigits(raw string) bool {
 	return raw != "" && strings.Trim(raw, "0123456789") == ""
 }
 
-// originSecretOK checks the CloudFront origin header in constant time. With
-// no secret configured every request passes (a deploy that predates it).
-func (o *optimizer) originSecretOK(headers map[string]string) bool {
+// originSecretOK checks the CloudFront origin header in constant time.
+// With no secret configured (a deploy migrating from an AWS_IAM Function URL,
+// before the secret is set) only a request Lambda already authenticated with
+// IAM passes: the Function URL is public once it is on auth type NONE, so
+// letting everything through would leave it open whenever the variable is
+// missing.
+func (o *optimizer) originSecretOK(req *events.APIGatewayV2HTTPRequest) bool {
 	if o.originSecret == "" {
-		return true
+		return iamAuthorized(req)
 	}
 
 	var given string
 
-	for name, value := range headers {
+	for name, value := range req.Headers {
 		if strings.EqualFold(name, headerOriginGuard) {
 			given = value
 		}
@@ -384,10 +389,16 @@ func (o *optimizer) originSecretOK(headers map[string]string) bool {
 	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
 }
 
+// iamAuthorized reports whether the Function URL authenticated the caller
+// with IAM (auth type AWS_IAM fills requestContext.authorizer.iam).
+func iamAuthorized(req *events.APIGatewayV2HTTPRequest) bool {
+	return req.RequestContext.Authorizer != nil && req.RequestContext.Authorizer.IAM != nil
+}
+
 func (o *optimizer) handle(
 	ctx context.Context, req *events.APIGatewayV2HTTPRequest,
 ) (events.APIGatewayV2HTTPResponse, error) {
-	if !o.originSecretOK(req.Headers) {
+	if !o.originSecretOK(req) {
 		// The value is never logged.
 		fmt.Println("Refused a request without the CloudFront origin secret")
 
@@ -485,10 +496,30 @@ func (o *optimizer) optimize(source *sourceImage, req *imageRequest) (events.API
 	return o.imageResponse(body, contentType), nil
 }
 
+// maxDecodePixels caps width*height before a full decode. The byte cap on the
+// download does not bound memory: a flat-color PNG of 30000x30000 is a few
+// kilobytes but decodes into gigabytes and kills the 512 MB function. 50
+// megapixels (about 200 MB as RGBA) covers camera-sized photos.
+const maxDecodePixels = 50_000_000
+
 // decodeImage decodes data, or returns a nil image (logged) when Go has no
-// decoder for it.
+// decoder for it or the header declares more than maxDecodePixels.
 func decodeImage(data []byte) (img image.Image, format string) {
-	img, format, err := image.Decode(bytes.NewReader(data))
+	header, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		fmt.Printf("Serving the source unoptimized: %v\n", err)
+
+		return nil, ""
+	}
+
+	if header.Width <= 0 || header.Height <= 0 || header.Width > maxDecodePixels/header.Height {
+		fmt.Printf("Serving the source unoptimized: %dx%d is over the %d pixel limit\n",
+			header.Width, header.Height, maxDecodePixels)
+
+		return nil, ""
+	}
+
+	img, format, err = image.Decode(bytes.NewReader(data))
 	if err != nil {
 		fmt.Printf("Serving the source unoptimized: %v\n", err)
 
@@ -959,27 +990,34 @@ func loadDefaultAWSConfig(ctx context.Context) (aws.Config, error) {
 }
 
 func main() {
-	lambda.Start(optimizerFromEnv(os.Getenv, loadDefaultAWSConfig).handle)
+	lambda.Start(optimizerFromEnv(os.Getenv, loadDefaultAWSConfig, os.Stdout).handle)
 }
 
 // optimizerFromEnv builds the optimizer main runs from the Lambda's
 // environment: the image config, the source bucket, APP_ORIGIN (parsed once;
 // an invalid value turns local images off), the origin secret and the S3
-// client.
-func optimizerFromEnv(getenv func(string) string, loadConfig awsConfigLoader) *optimizer {
+// client. Warnings go to logs.
+func optimizerFromEnv(getenv func(string) string, loadConfig awsConfigLoader, logs io.Writer) *optimizer {
 	cfg := loadImageConfig(getenv)
 	opt := newOptimizer(&cfg, getenv(envSourceBucket), nil)
+	warn := log.New(logs, "", 0)
 
 	if raw := getenv(envAppOrigin); raw != "" {
 		origin, err := parseAppOrigin(raw)
 		if err != nil {
-			fmt.Printf("Warning: local images are disabled: %v\n", err)
+			warn.Printf("Warning: local images are disabled: %v", err)
 		}
 
 		opt.appOrigin = origin
 	}
 
 	opt.originSecret = getenv(envOriginGuard)
+	if opt.originSecret == "" {
+		// originSecretOK then serves every request: the Function URL (auth
+		// NONE) is open to anyone who finds it.
+		warn.Printf("WARNING: %s is not set, so requests that bypass CloudFront are served. "+
+			"Redeploy with nextdeploy to set it.", envOriginGuard)
+	}
 
 	// Assign only a non-nil client: a nil *s3.Client stored in the interface
 	// would not compare equal to nil and the S3 path would panic.

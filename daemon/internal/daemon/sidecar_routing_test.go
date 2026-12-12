@@ -315,29 +315,30 @@ func TestSidecarRequestClassFallbackReason(t *testing.T) {
 	}{
 		{
 			name:  "middleware wins",
-			class: sidecarRequestClass{path: "/", rscHeader: "", cacheable: false, middlewareMatch: true, hasQuery: true},
+			class: sidecarRequestClass{path: "/", rscHeader: "", cacheable: false, middlewareMatch: true, hasQuery: true, rscPrefetch: false, rscKeyMismatch: false},
 			want:  "middleware",
 		},
 		{
 			name:  "not cacheable",
-			class: sidecarRequestClass{path: "/", rscHeader: "", cacheable: false, middlewareMatch: false, hasQuery: false},
+			class: sidecarRequestClass{path: "/", rscHeader: "", cacheable: false, middlewareMatch: false, hasQuery: false, rscPrefetch: false, rscKeyMismatch: false},
 			want:  "request-not-cacheable",
 		},
 		{
 			name: "image disabled",
 			class: sidecarRequestClass{
 				path: sidecarImageOptimizerPath, rscHeader: "", cacheable: true, middlewareMatch: false, hasQuery: true,
+				rscPrefetch: false, rscKeyMismatch: false,
 			},
 			want: "image-disabled",
 		},
 		{
 			name:  "query string",
-			class: sidecarRequestClass{path: "/", rscHeader: "", cacheable: true, middlewareMatch: false, hasQuery: true},
+			class: sidecarRequestClass{path: "/", rscHeader: "", cacheable: true, middlewareMatch: false, hasQuery: true, rscPrefetch: false, rscKeyMismatch: false},
 			want:  "query-string",
 		},
 		{
 			name:  "not prerendered",
-			class: sidecarRequestClass{path: "/x", rscHeader: "", cacheable: true, middlewareMatch: false, hasQuery: false},
+			class: sidecarRequestClass{path: "/x", rscHeader: "", cacheable: true, middlewareMatch: false, hasQuery: false, rscPrefetch: false, rscKeyMismatch: false},
 			want:  "not-prerendered",
 		},
 	}
@@ -365,8 +366,8 @@ func TestSidecarRequestClassPrerenderLookup(t *testing.T) {
 	}{
 		{path: "/", rscHeader: "", wantRoute: "/", wantKind: prerenderHTML},
 		{path: "/blog/", rscHeader: "", wantRoute: "/blog", wantKind: prerenderHTML},
-		{path: "/blog.rsc", rscHeader: "", wantRoute: "/blog", wantKind: prerenderRSC},
-		{path: "/.rsc", rscHeader: "", wantRoute: "/", wantKind: prerenderRSC},
+		// next start does not expose .rsc paths outside minimal mode.
+		{path: "/blog.rsc", rscHeader: "", wantRoute: "/blog.rsc", wantKind: prerenderHTML},
 		{path: "/blog", rscHeader: "1", wantRoute: "/blog", wantKind: prerenderRSC},
 		{path: "/blog", rscHeader: "0", wantRoute: "/blog", wantKind: prerenderHTML},
 	}
@@ -374,6 +375,7 @@ func TestSidecarRequestClassPrerenderLookup(t *testing.T) {
 	for _, test := range tests {
 		class := sidecarRequestClass{
 			path: test.path, rscHeader: test.rscHeader, cacheable: true, middlewareMatch: false, hasQuery: false,
+			rscPrefetch: false, rscKeyMismatch: false,
 		}
 
 		route, kind := class.prerenderLookup()

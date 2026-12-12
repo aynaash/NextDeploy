@@ -83,11 +83,11 @@ Before it builds anything:
 ## Phase 2: build reuse and NextCore
 
 NextDeploy tracks the inputs to the build in `.nextdeploy/build.lock`:
-- The package manager lockfile (`pnpm-lock.yaml`, `package-lock.json`, `bun.lock`).
-- `next.config.{js,mjs,ts}` and `tsconfig.json`.
-- Hashes of environment variables.
+- The git commit.
+- Whether the tree was dirty, and a hash of the uncommitted changes (the diff against `HEAD` plus every untracked file that isn't ignored). Build output in `.next/` and `.nextdeploy/` doesn't count.
+- A hash of the `nextdeploy.yml` fields that end up in the build (app name, domain, environment, port, target, CDN and Go sidecar settings).
 
-If none of these changed since the last build, NextDeploy skips `next build` completely. That saves 1 to 3 minutes per deploy.
+If none of these changed since the last build, NextDeploy skips `next build` completely. That saves 1 to 3 minutes per deploy. Editing a file again on a tree that was already dirty counts as a change, so the second `ship` rebuilds. The lock is removed when a build starts and written last, so a build that fails part-way is never reused.
 
 ### NextCore
 The `shared/nextcore` package reads the `.next/` directory:
