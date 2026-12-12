@@ -12,6 +12,23 @@ export default function Footer() {
             Open-source Next.js deployment tool. Put your app on your own VPS,
             AWS, or Cloudflare Workers and keep it there.
           </p>
+          <a
+            href="https://devhunt.org/tool/nextdeploy"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="NextDeploy on DevHunt"
+            className="inline-block mt-4"
+          >
+            {/* A remote SVG badge: next/image would need dangerouslyAllowSVG for it. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="https://devhunt.org/badge/nextdeploy.svg"
+              alt="NextDeploy - Featured on DevHunt"
+              width={220}
+              height={54}
+              loading="lazy"
+            />
+          </a>
         </div>
 
         <div>
