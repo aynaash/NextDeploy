@@ -364,7 +364,7 @@ func syncSecretsFixture(t *testing.T, results map[string]processFixtureResult) (
 
 	unit := renderServiceUnit("myapp", release, "/usr/local/bin/node server.js", 3001, "", "")
 	unit = strings.Replace(unit, "EnvironmentFile=-\n", "EnvironmentFile=-"+filepath.Join(release, ".env.nextdeploy")+"\n", 1)
-	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-myapp-r1.service"), unit)
+	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-myapp-1733900001-abc1234.service"), unit)
 
 	return handler, runner
 }
@@ -380,13 +380,13 @@ func TestSyncAppSecretsMigratesUnitAndRestarts(t *testing.T) {
 	}
 
 	calls := strings.Join(runner.recorded(), "\n")
-	for _, want := range []string{"daemon-reload", "restart nextdeploy-myapp-r1.service"} {
+	for _, want := range []string{"daemon-reload", "restart nextdeploy-myapp-1733900001-abc1234.service"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
 		}
 	}
 
-	unit := readString(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-myapp-r1.service"))
+	unit := readString(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-myapp-1733900001-abc1234.service"))
 	if !strings.Contains(unit, "EnvironmentFile=-"+handler.renderedEnvPath("myapp", "r1")) {
 		t.Errorf("unit not migrated:\n%s", unit)
 	}
@@ -413,7 +413,7 @@ func TestSyncAppSecretsUnreadableUnit(t *testing.T) {
 	captureCommandHandlerLog(t)
 
 	handler, _ := syncSecretsFixture(t, nil)
-	unitPath := filepath.Join(handler.processManager.systemdDir, "nextdeploy-myapp-r1.service")
+	unitPath := filepath.Join(handler.processManager.systemdDir, "nextdeploy-myapp-1733900001-abc1234.service")
 
 	err := os.Remove(unitPath)
 	if err != nil {

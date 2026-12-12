@@ -516,11 +516,16 @@ func TestFindAppServices(t *testing.T) {
 	manager := newProcessFixtureManager(t, newFakeProcessCommandRunner(nil))
 
 	for _, name := range []string{
-		"nextdeploy-shop-r1.service",
-		"nextdeploy-shop-r2.service",
+		"nextdeploy-shop-1733900000-abc1234.service",
+		"nextdeploy-shop-1733900100-nogit.service",
+		"nextdeploy-shop-20241201-150405.service", // pre-v2 release id.
 		"nextdeploy-shop.service",
-		"nextdeploy-shop-r3.timer",
-		"nextdeploy-shopfront-r1.service",
+		"nextdeploy-shop-1733900200-abc1234.timer",
+		"nextdeploy-shopfront-1733900000-abc1234.service",
+		// Another app whose name starts with "shop-": shipping shop must
+		// never list (and so never stop or remove) shop-eu's units.
+		"nextdeploy-shop-eu-1733900000-abc1234.service",
+		"nextdeploy-shop-eu.service",
 		"caddy.service",
 	} {
 		mustWriteSidecarFixture(t, filepath.Join(manager.systemdDir, name), nil)
@@ -531,7 +536,8 @@ func TestFindAppServices(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := "nextdeploy-shop-r1.service,nextdeploy-shop-r2.service,nextdeploy-shop.service"
+	want := "nextdeploy-shop-1733900000-abc1234.service,nextdeploy-shop-1733900100-nogit.service," +
+		"nextdeploy-shop-20241201-150405.service,nextdeploy-shop.service"
 	if got := strings.Join(services, ","); got != want {
 		t.Fatalf("services = %s, want %s", got, want)
 	}

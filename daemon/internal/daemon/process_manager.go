@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -307,8 +308,18 @@ func (pm *ProcessManager) RemoveService(serviceName string) error {
 	return pm.reloadDaemon(context.Background())
 }
 
+// unitReleaseIDPattern matches the release-id part of a per-release unit
+// name: digits, one hyphen, then letters and digits. That covers today's
+// {unix-seconds}-{short sha} (see releaseIDPattern) and the older
+// {YYYYMMDD}-{HHMMSS} that units on long-lived servers may still carry.
+// App names may contain hyphens, so a bare "nextdeploy-<app>-" prefix match
+// would also claim "nextdeploy-<app>-eu-…" units of another app; a release
+// id never starts with a letter or holds a second hyphen.
+var unitReleaseIDPattern = regexp.MustCompile(`^\d+-[a-z0-9]+$`)
+
 // FindAppServices lists the unit files that belong to appName: one per
-// release plus the legacy single-unit name.
+// release plus the legacy single-unit name. Another app whose name starts
+// with appName and a hyphen ("shop" and "shop-eu") is never matched.
 func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 	files, err := os.ReadDir(pm.systemdDir)
 	if err != nil {
@@ -322,7 +333,19 @@ func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 
 	for _, file := range files {
 		name := file.Name()
-		if (strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".service")) || name == legacyName {
+		if name == legacyName {
+			services = append(services, name)
+
+			continue
+		}
+
+		releaseID, hasPrefix := strings.CutPrefix(name, prefix)
+		if !hasPrefix {
+			continue
+		}
+
+		releaseID, isService := strings.CutSuffix(releaseID, ".service")
+		if isService && unitReleaseIDPattern.MatchString(releaseID) {
 			services = append(services, name)
 		}
 	}
