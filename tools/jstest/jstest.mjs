@@ -27,6 +27,7 @@ export const UNIT_GLOBS = [
   "cli/internal/cachehandler/**/*.test.mjs",
   "tools/**/*.test.mjs",
   "test/workerd/**/*.test.mjs",
+  "frontend/lib/**/*.test.mjs",
 ];
 
 export const KUMO_GLOBS = [

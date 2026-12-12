@@ -62,4 +62,4 @@ serverless:
       rate_limit:
         kv_binding: RATE_LIMIT
         requests_per_minute: 60
-        paths: ["/api/*", "/app/*", "/login"]
+        paths: ["/api/*", "/app/*", "/login", "/dashboard/*"]
