@@ -2,16 +2,6 @@
   "entries": [
     {
       "kind": "bug",
-      "finding": "DIFF-1",
-      "scenario": "page /*",
-      "probe": "GET",
-      "field": "header:x-nextjs-cache",
-      "reference": "^HIT$",
-      "cloudflare": "^MISS$",
-      "reason": "Prerendered force-static route handlers (robots.txt, sitemap.xml, manifest, icons) are not served from the build on Cloudflare; the handler runs again on the first request."
-    },
-    {
-      "kind": "bug",
       "finding": "DIFF-4",
       "scenario": "*",
       "probe": "*",

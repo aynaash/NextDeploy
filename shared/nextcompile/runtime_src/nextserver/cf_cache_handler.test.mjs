@@ -291,6 +291,125 @@ void test("Next 16.4 owner-scoped route-cache keys find the build-time HTML (bug
   assert.equal(await handler.get(`/route-cache/APP_ROUTE/${hash}/$/docs`, {}), null);
 });
 
+// Next writes a prerendered route handler (force-static, or with
+// revalidate: robots.txt, sitemap.xml, icon.png, …) as server/app/<route>.body
+// plus <route>.meta, and its FileSystemCache answers APP_ROUTE lookups from
+// them, so next start serves the build's output (x-nextjs-cache: HIT). The
+// handler had no prerender for APP_ROUTE, so every such route ran again on
+// the first request of each deploy.
+
+const ROBOTS_HASH = "b31ae3d9";
+const ROBOTS_KEY = `/route-cache/APP_ROUTE/${ROBOTS_HASH}/$/robots.txt`;
+const ROBOTS_META = JSON.stringify({
+  status: 200,
+  headers: {
+    "cache-control": "public, max-age=3600, s-maxage=3600",
+    "content-type": "text/plain; charset=utf-8",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/robots.txt/layout,_N_T_/robots.txt/route,_N_T_/robots.txt",
+  },
+  routeCache: { key: ROBOTS_KEY, owner: { kind: "APP_ROUTE", sourceRoute: "/robots.txt/route" }, isFallback: false },
+});
+
+/**
+ * A build with robots.txt (text) and icon.png (bytes) prerendered.
+ * @param {Record<string, string>} [extraFiles]
+ */
+function routeBuild(extraFiles = {}) {
+  g.__nextdeployVFS = {
+    files: {
+      ".next/server/app/robots.txt.meta": ROBOTS_META,
+      ".next/server/app/icon.png.meta": JSON.stringify({ status: 200, headers: { "content-type": "image/png" } }),
+      ...extraFiles,
+    },
+    dirs: {},
+  };
+  const r2 = fakeR2([
+    ["_nextdeploy/releases/v1/robots.txt.body", { body: "User-Agent: *\nAllow: /\n", uploaded: new Date(5_000) }],
+    ["_nextdeploy/releases/v1/icon.png.body", { body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]), uploaded: new Date(5_000) }],
+  ]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  return r2;
+}
+
+void test("a prerendered route handler is served from the build's .body and .meta (bug: re-ran on every deploy)", async () => {
+  routeBuild();
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const hit = await handler.get(ROBOTS_KEY, { kind: "APP_ROUTE", isFallback: false });
+  assert.equal(hit?.value?.kind, "APP_ROUTE");
+  assert.ok(isNodeBuffer(hit.value.body));
+  assert.equal(text(hit.value.body), "User-Agent: *\nAllow: /\n");
+  assert.equal(hit.value["status"], 200);
+  const meta = /** @type {unknown} */ (JSON.parse(ROBOTS_META));
+  assert.ok(isRecord(meta));
+  assert.deepEqual(hit.value.headers, meta["headers"]);
+  assert.equal(hit.lastModified, 5_000);
+
+  // Bytes stay bytes, and the Next 16.0 path key finds it too.
+  const icon = await handler.get("/icon.png", { kind: "APP_ROUTE" });
+  const iconBody = icon?.value?.body;
+  assert.ok(isNodeBuffer(iconBody) && iconBody instanceof Uint8Array);
+  assert.deepEqual([...iconBody], [0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]);
+});
+
+void test("a prerendered route handler: no .body, no .meta, another owner's key or another kind is a miss", async () => {
+  routeBuild();
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  assert.equal(await handler.get("/api/data", { kind: "APP_ROUTE" }), null);
+  // Next reads the .meta with the body; without it there is no entry.
+  g.__nextdeployVFS = { files: {}, dirs: {} };
+  assert.equal(await handler.get(ROBOTS_KEY, { kind: "APP_ROUTE" }), null);
+  routeBuild();
+  // Next only takes a build seed whose .meta names this very key.
+  assert.equal(await handler.get(`/route-cache/APP_ROUTE/ffff0000/$/robots.txt`, { kind: "APP_ROUTE" }), null);
+  // A page lookup never gets a route handler's body.
+  assert.equal(await handler.get(`/route-cache/APP_PAGE/${ROBOTS_HASH}/$/robots.txt`, { kind: "APP_PAGE" }), null);
+  assert.equal(await handler.get(ROBOTS_KEY, { kind: "APP_ROUTE", fetchCache: true }), null);
+});
+
+void test("a prerendered route handler: the index route, an empty body, revalidatedAt and a .meta without headers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 42_000 });
+  g.__nextdeployVFS = {
+    files: {
+      ".next/server/app/index.meta": JSON.stringify({ status: 204 }),
+      ".next/server/app/feed.xml.meta": JSON.stringify({ headers: { "content-type": "text/xml" } }),
+      ".next/server/app/nobody.meta": "{}",
+    },
+    dirs: {},
+  };
+  const r2 = fakeR2([
+    ["_nextdeploy/releases/v1/index.body", { body: "", customMetadata: { revalidatedAt: "7000" } }],
+    ["_nextdeploy/releases/v1/feed.xml.body", { body: "<rss/>" }],
+  ]);
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  const index = await handler.get(`/route-cache/APP_ROUTE/${ROBOTS_HASH}/$/`, { kind: "APP_ROUTE" });
+  assert.equal(index?.value?.["status"], 204);
+  assert.deepEqual(index.value.headers, {});
+  assert.equal(index.lastModified, 7_000);
+  const feed = await handler.get("/feed.xml", { kind: "APP_ROUTE" });
+  assert.equal(feed?.lastModified, 42_000);
+  assert.equal(text(feed.value?.body), "<rss/>");
+  // A .meta but no body in R2: no prerender.
+  assert.equal(await handler.get("/nobody", { kind: "APP_ROUTE" }), null);
+});
+
+void test("a prerendered route handler whose tags were revalidated after upload is a miss; a regenerated entry wins", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  const r2 = routeBuild();
+  g.__nextdeployEnv = { ASSETS: r2.bucket };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  assert.ok(await handler.get(ROBOTS_KEY, { kind: "APP_ROUTE" }));
+  resetLocalCacheForTests();
+  await handler.revalidateTag("_N_T_/robots.txt");
+  assert.equal(await handler.get(ROBOTS_KEY, { kind: "APP_ROUTE" }), null);
+  // Next regenerates the handler and stores it: that copy answers now.
+  t.mock.timers.setTime(11_000);
+  await handler.set(ROBOTS_KEY, { kind: "APP_ROUTE", body: new TextEncoder().encode("fresh"), status: 200, headers: {} }, {});
+  resetLocalCacheForTests();
+  const fresh = await handler.get(ROBOTS_KEY, { kind: "APP_ROUTE" });
+  assert.equal(text(fresh?.value?.body), "fresh");
+});
+
 void test("build-time HTML whose meta tags were revalidated after upload is a miss", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
   g.__nextdeployVFS = {
