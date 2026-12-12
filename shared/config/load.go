@@ -152,6 +152,11 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 		return nil, err
 	}
 
+	err = ValidateCSPConfig(cfg.App.CSP)
+	if err != nil {
+		return nil, err
+	}
+
 	normalizeCloudflareShortcuts(cfg)
 
 	err = ValidateCloudflareConfig(cfg)

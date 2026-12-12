@@ -128,7 +128,7 @@ func TestClientIPFromConfig(t *testing.T) {
 
 	safe := config.SafeConfig{
 		AppName: "", Domain: "", Port: 0, Environment: "", TargetType: "", HSTS: nil, BehindCloudflare: false,
-		TrustedProxies: nil, ProxyProtocol: false, OriginCA: false, WAF: nil, DNSProvider: "",
+		TrustedProxies: nil, ProxyProtocol: false, OriginCA: false, WAF: nil, CSP: nil, DNSProvider: "",
 	}
 
 	if got := ClientIPFromConfig(nil); got.Source != ClientIPDirect {
@@ -156,7 +156,7 @@ func TestWithTLSFiles(t *testing.T) {
 	site := GenerateCaddyfile(&SiteSpec{
 		Domain: "shop.example.com", OutputMode: "standalone", AppDir: "/opt/nextdeploy/apps/shop/current",
 		ExportDir: "out", Features: nil, Port: 3000, SidecarPort: 0, DistDir: ".next",
-		HSTS: HSTS{IncludeSubdomains: false, Preload: false}, WAF: WAFDetect,
+		HSTS: HSTS{IncludeSubdomains: false, Preload: false}, WAF: WAFDetect, CSP: CSP{Enforce: false, Allow: nil},
 		DNSProvider: "", DNSTokenFile: "",
 	})
 	got := WithTLSFiles(site, "/etc/nextdeploy/tls/shop.crt", "/etc/nextdeploy/tls/shop.key")

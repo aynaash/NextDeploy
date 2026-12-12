@@ -40,6 +40,7 @@ func TestSiteUsesDNS01OnlyWithASupportedProviderAndAToken(t *testing.T) {
 			DistDir:     "",
 			HSTS:        HSTS{IncludeSubdomains: false, Preload: false},
 			WAF:         WAFDetect,
+			CSP:         CSP{Enforce: false, Allow: nil},
 		})
 	}
 

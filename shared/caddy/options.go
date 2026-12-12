@@ -1,6 +1,11 @@
 package caddy
 
-import "github.com/aynaash/nextdeploy/v2/shared/config"
+import (
+	"strings"
+
+	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+)
 
 // HSTSFromConfig maps app.hsts from nextdeploy.yml (nil means not set).
 func HSTSFromConfig(cfg *config.HSTSConfig) HSTS {
@@ -15,6 +20,43 @@ func HSTSFromConfig(cfg *config.HSTSConfig) HSTS {
 // is detect).
 func WAFModeFromConfig(cfg *config.WAFConfig) WAFMode {
 	return WAFMode(cfg.ResolvedMode())
+}
+
+// CSPFromConfig maps app.csp from nextdeploy.yml (nil means not set, which is
+// report-only with no extra sources).
+func CSPFromConfig(cfg *config.CSPConfig) CSP {
+	return CSP{Enforce: cfg.ResolvedMode() == config.CSPModeEnforce, Allow: cfg.AllowSources()}
+}
+
+// CSP is app.csp: whether browsers enforce the generated
+// Content-Security-Policy, and the extra sources it allows per directive.
+type CSP struct {
+	// Enforce sends Content-Security-Policy. False, the default, sends
+	// Content-Security-Policy-Report-Only, which blocks nothing.
+	Enforce bool
+	// Allow adds sources per directive (app.csp.allow).
+	Allow map[string][]string
+}
+
+// headerName is the response header the policy is sent in.
+func (c CSP) headerName() string {
+	if c.Enforce {
+		return "Content-Security-Policy"
+	}
+
+	return "Content-Security-Policy-Report-Only"
+}
+
+// value is the policy for the app's detected features plus Allow. Browsers
+// ignore upgrade-insecure-requests in a report-only policy and log a console
+// warning on every page saying so, so report-only leaves it out.
+func (c CSP) value(features *nextcore.DetectedFeatures) string {
+	policy := nextcore.BuildCSPAllowing(features, c.Allow)
+	if c.Enforce {
+		return policy
+	}
+
+	return strings.Replace(policy, " upgrade-insecure-requests;", "", 1)
 }
 
 // ClientIPSourceFromConfig maps app.behind_cloudflare from nextdeploy.yml.

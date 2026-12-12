@@ -403,12 +403,12 @@ func (p *CloudflareProvider) refResolverWithFallback(ctx context.Context) refRes
 // resolveRefFromStateOrLive looks kind:name up in the encrypted state
 // manifest and, when it is not recorded there, asks the Cloudflare API.
 func (p *CloudflareProvider) resolveRefFromStateOrLive(ctx context.Context, kind, name string) (string, bool) {
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return "", false
 	}
 
-	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), keys)
 	if err != nil {
 		p.log.Warn("ref resolution: could not read state manifest (%v)", err)
 
@@ -472,14 +472,14 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 		return nil
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return fmt.Errorf("derive encryption key: %w", err)
 	}
 
 	statePath := p.cfStatePath()
 
-	manifest, err := p.loadResourceManifest(statePath, key)
+	manifest, err := p.loadResourceManifest(statePath, keys)
 	if err != nil {
 		return fmt.Errorf("read prior manifest: %w", err)
 	}
@@ -492,7 +492,7 @@ func (p *CloudflareProvider) persistResourceState(ctx context.Context, cfg *conf
 	// possible. Keeping them means they stay visible every run until `destroy`.
 	p.mergeProvisionedRecords(manifest, snap, stateRecordTimestamp())
 
-	err = cfstate.Save(statePath, manifest, key)
+	err = keys.save(statePath, manifest)
 	if err != nil {
 		return fmt.Errorf("save local manifest: %w", err)
 	}

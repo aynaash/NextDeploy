@@ -98,7 +98,7 @@ func Load(provider string) (map[string]string, error) {
 	}
 
 	for _, value := range out {
-		sensitive.Register(value)
+		sensitive.RegisterCredential(value)
 	}
 
 	return out, nil
@@ -138,7 +138,7 @@ func Save(provider string, fields map[string]string) error {
 	}
 
 	for _, value := range fields {
-		sensitive.Register(value)
+		sensitive.RegisterCredential(value)
 	}
 
 	return nil

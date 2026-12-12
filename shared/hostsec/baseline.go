@@ -147,9 +147,10 @@ func CollectBaseline(sys System) Baseline {
 		}
 	}
 
-	for _, l := range listeners(sys) {
-		if l.public && !slices.Contains(base.Listeners, l.baselineKey()) {
-			base.Listeners = append(base.Listeners, l.baselineKey())
+	found := listeners(sys)
+	for i := range found {
+		if key := found[i].baselineKey(); found[i].public && !slices.Contains(base.Listeners, key) {
+			base.Listeners = append(base.Listeners, key)
 		}
 	}
 

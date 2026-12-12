@@ -40,9 +40,10 @@ func nextConfigFileNames() []string {
 }
 
 // CollectBuildMetadata runs the Next.js build and reads the manifests it
-// produces. It intentionally does NOT compute OutputMode — the canonical
-// source is NextConfig.Output, and the caller threads that into the payload.
-func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
+// produces from distDir (next.config distDir; "" means .next). It
+// intentionally does NOT compute OutputMode — the canonical source is
+// NextConfig.Output, and the caller threads that into the payload.
+func CollectBuildMetadata(buildCmd, distDir string) (*NextBuildMetadata, error) {
 	projectDir, err := os.Getwd()
 	if err != nil {
 		return nil, fmt.Errorf("get working directory: %w", err)
@@ -60,7 +61,7 @@ func CollectBuildMetadata(buildCmd string) (*NextBuildMetadata, error) {
 		return nil, err
 	}
 
-	return ReadBuildMetadata(projectDir, nextBuildDistDirDefault)
+	return ReadBuildMetadata(projectDir, distDir)
 }
 
 // ensureNextdeployWorkDir creates .nextdeploy in the working directory.

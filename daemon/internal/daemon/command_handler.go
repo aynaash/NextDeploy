@@ -851,6 +851,7 @@ func (ch *CommandHandler) restoredAppSite(
 		SidecarPort: sidecarPort,
 		HSTS:        meta.Config.HSTS,
 		WAF:         meta.Config.WAF,
+		CSP:         meta.Config.CSP,
 		OriginCA:    meta.Config.OriginCA,
 		DNSProvider: dnsProvider,
 		DNSToken:    dnsToken,
@@ -1860,6 +1861,15 @@ func releaseWAF(meta *nextcore.NextCorePayload) *config.WAFConfig {
 	return meta.Config.WAF
 }
 
+// releaseCSP is the release's app.csp; nil (report-only) without metadata.
+func releaseCSP(meta *nextcore.NextCorePayload) *config.CSPConfig {
+	if meta == nil {
+		return nil
+	}
+
+	return meta.Config.CSP
+}
+
 // releaseSafeConfig is the release's config, nil without metadata.
 func releaseSafeConfig(meta *nextcore.NextCorePayload) *config.SafeConfig {
 	if meta == nil {
@@ -2031,6 +2041,30 @@ func (a *releaseActivation) caddyManager() *CaddyManager {
 	return a.ch.caddyManager
 }
 
+// candidateSite is the Caddy site of the candidate release.
+func (a *releaseActivation) candidateSite() *AppSite {
+	ctx := a.ctx
+	dnsProvider, dnsToken := a.ch.dnsSite(ctx.AppName, releaseSafeConfig(ctx.Metadata))
+
+	return &AppSite{
+		AppName:     ctx.AppName,
+		Domain:      ctx.Domain,
+		OutputMode:  ctx.OutputMode,
+		Port:        a.port,
+		AppDir:      ctx.ReleaseDir,
+		Features:    ctx.DetectedFeatures,
+		DistDir:     ctx.DistDir,
+		ExportDir:   ctx.ExportDir,
+		SidecarPort: a.sidecarPort,
+		HSTS:        releaseHSTS(ctx.Metadata),
+		WAF:         releaseWAF(ctx.Metadata),
+		CSP:         releaseCSP(ctx.Metadata),
+		OriginCA:    ctx.Metadata != nil && ctx.Metadata.Config.OriginCA,
+		DNSProvider: dnsProvider,
+		DNSToken:    dnsToken,
+	}
+}
+
 // routeCaddyToCandidateHeld is routeCaddyToCandidate under the Caddy lock.
 func (a *releaseActivation) routeCaddyToCandidateHeld() error {
 	caddy, ctx := a.caddyManager(), a.ctx
@@ -2059,24 +2093,7 @@ func (a *releaseActivation) routeCaddyToCandidateHeld() error {
 		return activationFailure("failed to update main Caddyfile", err, a.restoreCaddyInputs())
 	}
 
-	dnsProvider, dnsToken := a.ch.dnsSite(ctx.AppName, releaseSafeConfig(ctx.Metadata))
-
-	err = caddy.GenerateConfig(&AppSite{
-		AppName:     ctx.AppName,
-		Domain:      ctx.Domain,
-		OutputMode:  ctx.OutputMode,
-		Port:        a.port,
-		AppDir:      ctx.ReleaseDir,
-		Features:    ctx.DetectedFeatures,
-		DistDir:     ctx.DistDir,
-		ExportDir:   ctx.ExportDir,
-		SidecarPort: a.sidecarPort,
-		HSTS:        releaseHSTS(ctx.Metadata),
-		WAF:         releaseWAF(ctx.Metadata),
-		OriginCA:    ctx.Metadata != nil && ctx.Metadata.Config.OriginCA,
-		DNSProvider: dnsProvider,
-		DNSToken:    dnsToken,
-	})
+	err = caddy.GenerateConfig(a.candidateSite())
 	if err != nil {
 		return activationFailure("failed to configure Caddy", err, a.restoreCaddyInputs())
 	}

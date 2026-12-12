@@ -59,6 +59,9 @@ type shipReport struct {
 	// WAFMode is app.waf.mode as Caddy runs it on a VPS: detect, block or
 	// off. Empty for serverless targets.
 	WAFMode string `json:"waf_mode,omitempty"`
+	// CSPMode is app.csp.mode as Caddy sends the generated policy on a VPS:
+	// report-only (the default) or enforce. Empty for serverless targets.
+	CSPMode string `json:"csp_mode,omitempty"`
 	// Readiness is what `ship --all` found that would make the app behave
 	// differently per server: [{level, code, message, fix}], errors first.
 	// Any error means nothing was changed. Absent when there is nothing.
@@ -139,6 +142,7 @@ func newShipReport() shipReport {
 		Version:       shared.Version,
 		Fleet:         nil,
 		WAFMode:       "",
+		CSPMode:       "",
 		Readiness:     nil,
 		ActionsKey:    "",
 	}

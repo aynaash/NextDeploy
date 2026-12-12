@@ -431,6 +431,7 @@ func (r *shipRun) deployVPS(ctx context.Context, cfg *config.NextDeployConfig, r
 	meta := &result.Payload
 	shipLogCaddyPlan(r.log, cfg, meta)
 	r.noteWAFMode(cfg)
+	r.noteCSPMode(cfg)
 
 	srv, err := server.New(server.WithConfig(), server.WithTargetContext(ctx, r.opts.server))
 	if err != nil {
@@ -509,6 +510,19 @@ func (r *shipRun) noteWAFMode(cfg *config.NextDeployConfig) {
 	}
 }
 
+// cspReportOnlyNote is what ship prints, once, when app.csp.mode is not set.
+const cspReportOnlyNote = "CSP is report-only by default: browsers report what it would block and block nothing. " +
+	"Add any missing sources under app.csp.allow, then set app.csp.mode: enforce to enforce it."
+
+// noteCSPMode records app.csp.mode in the report and, when the mode is not
+// set in nextdeploy.yml, prints cspReportOnlyNote once for this ship.
+func (r *shipRun) noteCSPMode(cfg *config.NextDeployConfig) {
+	r.rep.CSPMode = cfg.App.CSP.ResolvedMode()
+	if !cfg.App.CSP.ModeSet() {
+		r.log.Warn("%s", cspReportOnlyNote)
+	}
+}
+
 // shipLogCaddyPlan prints the Caddyfile the daemon will generate, when the
 // build metadata names an app and there is a domain to serve it on.
 func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) {
@@ -538,6 +552,7 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 		DistDir: meta.DistDir,
 		HSTS:    caddy.HSTSFromConfig(meta.Config.HSTS),
 		WAF:     caddy.WAFModeFromConfig(meta.Config.WAF),
+		CSP:     caddy.CSPFromConfig(meta.Config.CSP),
 		// DNS-01 depends on the token secret on the server, which the
 		// preview does not read; the daemon adds the tls block.
 		DNSProvider:  "",
