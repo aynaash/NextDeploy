@@ -258,6 +258,21 @@ ssh-keygen -R <server-ip> -f ~/.ssh/known_hosts
 ```
 With `NEXTDEPLOY_STRICT_HOST_KEY=1`, an unknown host is refused too (`unknown host ...: host key rejected`). Pin it after comparing fingerprints: `ssh-keyscan -t ed25519 <server-ip> >> ~/.ssh/known_hosts`.
 
+### `daemon.sh is retired.`
+
+An old guide or script ran `curl https://nextdeploy.org/daemon.sh | sh` on the server. That script installed `nextdeployd` by hand with a systemd unit that ran `nextdeployd serve`, a command that doesn't exist, so the service crash-looped. It now prints this message and exits 1, so old links fail loudly:
+
+```text
+daemon.sh is retired.
+
+Install the NextDeploy daemon from your own machine instead:
+
+  curl -sSf https://nextdeploy.org/install.sh | sh   # the CLI
+  nextdeploy prepare                                 # sets up the server and installs nextdeployd
+```
+
+- Fix: install the CLI on your machine and run `nextdeploy prepare`. It installs `nextdeployd` from a checked release with the hardened systemd unit, and sets up the rest of the server.
+
 ### `Permission denied (publickey)`
 Check that your SSH key works for the configured user:
 ```bash

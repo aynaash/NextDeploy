@@ -35,28 +35,13 @@ app:
     max_image_workers: 4
 
 # -----
-# DEPLOYMENT TARGET
+# FLEET ROLLOUT (only used by 'nextdeploy ship --all' with several servers)
 # -----
 deployment:
-  server:
-    host: 192.0.2.123 # IP of the VPS where your app will be deployed
-    user: deploy # Linux user that NextDeploy connects as (ensure permissions are correct)
-    ssh_key: ~/.ssh/nextdeploy_rsa # Private key used for SSH access to the server
-    use_sudo: false # Set true if deployment user needs sudo for Docker/system commands
-
-  container:
-    name: example-app # Docker container name (must be unique per server)
-    restart: always # Automatically restart container on failure or reboot
-    env_file: .env # Relative path to your app's environment variables file
-    volumes:
-      - ./data:/app/data # Mount local folder (`./data`) into container at `/app/data`
-    ports:
-      - "80:3000" # Map public port 80 to container's port 3000 (so it's accessible on your domain)
-    healthcheck:
-      path: /api/health # API endpoint that returns 200 OK if the app is healthy
-      interval: 30s # Check every 30 seconds
-      timeout: 5s # Fail check if response isn't received within 5s
-      retries: 3 # After 3 failed checks, container will be restarted
+  batch_size: 1 # Servers switched to the new release at a time
+  on_failure: rollback_fleet # rollback_fleet | halt
+  shared_cache: none # redis (shared ISR/data cache) | none (one cache per server)
+  health_path: /api/health # Path the health gate requests before switching traffic
 
 # -----
 # DATABASE CONFIG
@@ -112,11 +97,11 @@ backup:
   frequency: daily # Options: hourly | daily | weekly
   retention_days: 7 # Keep backups for 7 days
   storage:
-    provider: s3 # Use S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
+    type: s3 # S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
+    endpoint: "" # Optional: custom endpoint for non-AWS S3-compatible storage
     bucket: nextdeploy-backups # S3 bucket name
-    region: us-east-1 # AWS region
-    access_key: YOUR_ACCESS_KEY
-    secret_key: YOUR_SECRET_KEY
+    accessKey: YOUR_ACCESS_KEY
+    secretKey: YOUR_SECRET_KEY
 
 # Example:
 #   - Database and volume data backed up to S3 every day.
@@ -155,8 +140,6 @@ CloudProvider:
   region: us-north-1 # AWS region (e.g., us-east-1, eu-west-1)
   access_key: YOUR_AWS_ACCESS_KEY # IAM user access key
   secret_key: YOUR_AWS_SECRET_KEY # IAM user secret key
-  vpc_id: vpc-12345678 # VPC ID for networking (if applicable)
-  subnet_id: subnet-12345678 # Subnet ID for deploying resources
 
 # -----
 # SERVERLESS DEPLOYMENT (set target_type: serverless above to enable)
