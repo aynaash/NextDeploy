@@ -59,7 +59,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(
 
 	body := hyperdrive.HyperdriveParam{Name: cloudflare.F(decl.Name)}
 
-	accessClientID, err := setHyperdriveOrigin(ctx, &body, decl, cfg, &parsed)
+	access, err := setHyperdriveOrigin(ctx, &body, decl, cfg, &parsed)
 	if err != nil {
 		return "", "", err
 	}
@@ -73,7 +73,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(
 		return "", "", fmt.Errorf("list hyperdrive configs: %w", err)
 	}
 
-	cfgHash = hashHyperdriveConfig(&parsed, accessClientID, decl.Caching)
+	cfgHash = hashHyperdriveConfig(&parsed, &access, decl.Caching)
 
 	if existingID != "" {
 		id, err = p.updateHyperdriveConfig(ctx, existingID, decl.Name, &body)
@@ -126,12 +126,12 @@ func (p *CloudflareProvider) createHyperdriveConfig(
 
 // setHyperdriveOrigin sets body.Origin to a Cloudflare Access-protected tunnel
 // origin when Access credentials are configured, or a public database
-// otherwise. It returns the Access client ID (empty for public origins)
-// because it feeds the config hash.
+// otherwise. It returns the Access credentials (empty for public origins)
+// because they feed the config hash.
 func setHyperdriveOrigin(
 	ctx context.Context, body *hyperdrive.HyperdriveParam, decl *config.CFHyperdriveResource,
 	cfg *config.NextDeployConfig, parsed *hyperdriveOrigin,
-) (string, error) {
+) (hyperdriveAccess, error) {
 	if decl.AccessClientIDEnv == "" && decl.AccessClientSecretEnv == "" {
 		body.Origin = cloudflare.F[hyperdrive.HyperdriveOriginUnionParam](hyperdrive.HyperdriveOriginPublicDatabaseParam{
 			Database: cloudflare.F(parsed.database),
@@ -142,14 +142,15 @@ func setHyperdriveOrigin(
 			User:     cloudflare.F(parsed.user),
 		})
 
-		return "", nil
+		return hyperdriveAccess{clientID: "", clientSecret: ""}, nil
 	}
 
 	clientID := resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg)
 
 	clientSecret := resolveSecretOrEnv(ctx, decl.AccessClientSecretEnv, cfg)
 	if clientID == "" || clientSecret == "" {
-		return "", fmt.Errorf("hyperdrive %q: %w", decl.Name, errHyperdriveAccessCredsIncomplete)
+		return hyperdriveAccess{clientID: "", clientSecret: ""},
+			fmt.Errorf("hyperdrive %q: %w", decl.Name, errHyperdriveAccessCredsIncomplete)
 	}
 
 	sensitive.Register(clientID, clientSecret)
@@ -166,7 +167,13 @@ func setHyperdriveOrigin(
 			User:               cloudflare.F(parsed.user),
 		})
 
-	return clientID, nil
+	return hyperdriveAccess{clientID: clientID, clientSecret: clientSecret}, nil
+}
+
+// hyperdriveAccess is a Cloudflare Access service token for a tunnel origin.
+type hyperdriveAccess struct {
+	clientID     string
+	clientSecret string
 }
 
 // hyperdriveCachingParam converts the declared caching block. Zero MaxAge and
@@ -229,9 +236,18 @@ const (
 // remote config updated. It is deterministic so plan can compare it with the
 // stored one. The non-secret origin fields salt it, so one precomputed table
 // can't serve every NextDeploy user.
-func hashHyperdriveConfig(origin *hyperdriveOrigin, accessClientID string, caching *config.CFHyperdriveCaching) string {
+func hashHyperdriveConfig(
+	origin *hyperdriveOrigin, access *hyperdriveAccess, caching *config.CFHyperdriveCaching,
+) string {
 	payload := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s",
-		origin.scheme, origin.host, origin.port, origin.user, origin.password, origin.database, accessClientID)
+		origin.scheme, origin.host, origin.port, origin.user, origin.password, origin.database, access.clientID)
+
+	// Appended only when set, so a public origin keeps the hash it had
+	// before the secret was covered and plan shows no spurious update.
+	if access.clientSecret != "" {
+		payload += "|" + access.clientSecret
+	}
+
 	if caching != nil {
 		payload += fmt.Sprintf("|%v|%d|%d", caching.Disabled, caching.MaxAge, caching.StaleWhileRevalidate)
 	}
@@ -255,9 +271,12 @@ func (*CloudflareProvider) computeHyperdriveConfigHash(
 		return "", err
 	}
 
-	accessClientID := resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg)
+	access := hyperdriveAccess{
+		clientID:     resolveSecretOrEnv(ctx, decl.AccessClientIDEnv, cfg),
+		clientSecret: resolveSecretOrEnv(ctx, decl.AccessClientSecretEnv, cfg),
+	}
 
-	return hashHyperdriveConfig(&parsed, accessClientID, decl.Caching), nil
+	return hashHyperdriveConfig(&parsed, &access, decl.Caching), nil
 }
 
 // lookupStoredConfigHash returns the ConfigHash recorded for kind:name in the

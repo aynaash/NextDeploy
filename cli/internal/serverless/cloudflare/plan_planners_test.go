@@ -124,6 +124,10 @@ func TestDNSRecordPlanItem(t *testing.T) {
 		return dns.RecordResponse{Content: content, TTL: dns.TTL(ttl), Proxied: proxied, Type: "CNAME"}
 	}
 
+	mxDecl := newPlanTestDNSRecord("@", "MX", "mail.example.com", 0, false)
+	mxPriority := 20
+	mxDecl.Priority = &mxPriority
+
 	cases := []struct {
 		name       string
 		decl       *config.CFDNSRecord
@@ -161,6 +165,11 @@ func TestDNSRecordPlanItem(t *testing.T) {
 				{Content: "10.0.0.2", TTL: 300, Type: "A"},
 			},
 			wantAction: PlanNoOp, wantDetail: "",
+		},
+		{
+			name: "MX priority change updates in place", decl: mxDecl,
+			recType: "MX", existing: []dns.RecordResponse{{Content: "mail.example.com", TTL: 1, Priority: 10, Type: "MX"}},
+			wantAction: PlanUpdate, wantDetail: "priority: 10 → 20",
 		},
 	}
 	for _, testCase := range cases {

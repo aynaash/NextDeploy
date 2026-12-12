@@ -747,8 +747,9 @@ func (p *CloudflareProvider) planDNSRecord(ctx context.Context, decl *config.CFD
 }
 
 // dnsRecordPlanItem mirrors ensureDNSRecord: a matching record anywhere in the
-// set is a no-op; a single-valued type (CNAME) with exactly one record updates
-// in place; otherwise we create (never rewrite a multi-valued sibling).
+// set is a no-op; the same record with other settings, or a single-valued
+// type (CNAME) with exactly one record, updates in place; otherwise we create
+// (never rewrite a multi-valued sibling).
 func dnsRecordPlanItem(decl *config.CFDNSRecord, fqdn, recType string, existing []dns.RecordResponse) PlanItem {
 	ttl := decl.TTL
 	if ttl <= 0 {
@@ -763,19 +764,17 @@ func dnsRecordPlanItem(decl *config.CFDNSRecord, fqdn, recType string, existing 
 		Detail: fmt.Sprintf("→ %s (ttl=%d, proxied=%v)", decl.Content, ttl, decl.Proxied),
 	}
 
-	// Index to avoid copying the large dns.RecordResponse per iteration.
-	for i := range existing {
-		if dnsRecordMatches(&existing[i], decl.Content, ttl, decl.Proxied) {
-			return PlanItem{Kind: planItemKindDNS, Name: itemName, Action: PlanNoOp, Detail: ""}
-		}
+	want := newDNSRecordValue(decl, recType, ttl)
+	if anyDNSRecordMatches(existing, &want) {
+		return PlanItem{Kind: planItemKindDNS, Name: itemName, Action: PlanNoOp, Detail: ""}
 	}
 
-	if isSingleValued(recType) && len(existing) == 1 {
+	if idx := dnsRecordToEdit(existing, &want); idx >= 0 {
 		return PlanItem{
 			Kind:   planItemKindDNS,
 			Name:   itemName,
 			Action: PlanUpdate,
-			Detail: strings.Join(dnsRecordDiffs(&existing[0], decl, ttl), ", "),
+			Detail: strings.Join(dnsRecordDiffs(&existing[idx], &want), ", "),
 		}
 	}
 
@@ -784,18 +783,42 @@ func dnsRecordPlanItem(decl *config.CFDNSRecord, fqdn, recType string, existing 
 
 // dnsRecordDiffs describes the field-level changes between the live record
 // and the declaration.
-func dnsRecordDiffs(cur *dns.RecordResponse, decl *config.CFDNSRecord, ttl int) []string {
+func dnsRecordDiffs(cur *dns.RecordResponse, want *dnsRecordValue) []string {
 	var diffs []string
-	if cur.Content != decl.Content {
-		diffs = append(diffs, fmt.Sprintf("content: %q → %q", cur.Content, decl.Content))
+	if want.recType != dnsRecTypeSRV && cur.Content != want.content {
+		diffs = append(diffs, fmt.Sprintf("content: %q → %q", cur.Content, want.content))
 	}
 
-	if int(cur.TTL) != ttl {
-		diffs = append(diffs, fmt.Sprintf("ttl: %d → %d", int(cur.TTL), ttl))
+	if int(cur.TTL) != want.ttl {
+		diffs = append(diffs, fmt.Sprintf("ttl: %d → %d", int(cur.TTL), want.ttl))
 	}
 
-	if cur.Proxied != decl.Proxied {
-		diffs = append(diffs, fmt.Sprintf("proxied: %v → %v", cur.Proxied, decl.Proxied))
+	if cur.Proxied != want.proxied {
+		diffs = append(diffs, fmt.Sprintf("proxied: %v → %v", cur.Proxied, want.proxied))
+	}
+
+	return append(diffs, dnsPriorityDiffs(cur, want)...)
+}
+
+// dnsPriorityDiffs describes MX and SRV priority and weight changes.
+func dnsPriorityDiffs(cur *dns.RecordResponse, want *dnsRecordValue) []string {
+	var diffs []string
+
+	if want.recType == dnsRecTypeMX && cur.Priority != want.priority {
+		diffs = append(diffs, fmt.Sprintf("priority: %g → %g", cur.Priority, want.priority))
+	}
+
+	data, ok := cur.Data.(dns.SRVRecordData)
+	if !ok || want.recType != dnsRecTypeSRV {
+		return diffs
+	}
+
+	if data.Priority != want.srv.priority {
+		diffs = append(diffs, fmt.Sprintf("priority: %g → %g", data.Priority, want.srv.priority))
+	}
+
+	if data.Weight != want.srv.weight {
+		diffs = append(diffs, fmt.Sprintf("weight: %g → %g", data.Weight, want.srv.weight))
 	}
 
 	return diffs

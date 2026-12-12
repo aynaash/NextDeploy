@@ -351,6 +351,32 @@ void test("undefined results are cached too", async () => {
   assert.equal(calls, 1);
 });
 
+void test("cookies() and headers() inside unstable_cache reject instead of caching one visitor's data for all", async () => {
+  const c = await freshIsolate();
+  const ctxMod = await import("./context.mjs");
+  const whoAmI = c.unstable_cache(async () => (await ctxMod.cookies()).get("user")?.value, ["who"]);
+  const agent = c.unstable_cache(async () => (await ctxMod.headers()).get("user-agent"), ["ua"]);
+  /**
+   * @param {string} user
+   * @returns {TestContext}
+   */
+  const visitor = (user) => {
+    const req = new Request("https://app.example.com/", { headers: { cookie: `user=${user}`, "user-agent": user } });
+    return Object.assign(createRequestContext(req, {}, new URL(req.url), {}, null), { pending: [] });
+  };
+  for (const user of ["alice", "bob"]) {
+    await inRequest(visitor(user), async () => {
+      await assert.rejects(whoAmI(), /cookies.*unstable_cache/);
+      await assert.rejects(agent(), /headers.*unstable_cache/);
+    });
+  }
+  // Outside the cached function the accessors still work in the same request.
+  await inRequest(visitor("carol"), async () => {
+    await assert.rejects(whoAmI());
+    assert.equal((await ctxMod.cookies()).get("user")?.value, "carol");
+  });
+});
+
 void test("unstable_cache persists to KV under a short hashed key, inside waitUntil", async () => {
   const kv = fakeKV();
   const ctx = requestCtx(kv);

@@ -140,32 +140,21 @@ func TestParseAppliedMigrations(t *testing.T) {
 	}
 }
 
-func TestD1MigrationBatchSQL(t *testing.T) {
-	record := "\nINSERT OR IGNORE INTO _nextdeploy_migrations (name, applied_at) VALUES ('0001_x.sql', datetime('now'));"
-	cases := []struct {
-		name    string
-		file    string
-		sqlBody string
-		want    string
-	}{
-		{"adds missing semicolon", "0001_x.sql", "CREATE TABLE t(id)", "CREATE TABLE t(id);" + record},
-		{"keeps existing semicolon", "0001_x.sql", "CREATE TABLE t(id);", "CREATE TABLE t(id);" + record},
-		{"trims surrounding whitespace", "0001_x.sql", "\n  CREATE TABLE t(id);  \n\n", "CREATE TABLE t(id);" + record},
-		{"empty file records only", "0001_x.sql", "   ", record},
-		{
-			"quotes in the name are escaped", "0001_it's.sql", "SELECT 1;",
-			"SELECT 1;\nINSERT OR IGNORE INTO _nextdeploy_migrations (name, applied_at) " +
-				"VALUES ('0001_it''s.sql', datetime('now'));",
-		},
+func TestD1MigrationBookkeepingSQL(t *testing.T) {
+	got := d1MigrationProgressInsert("0001_it's.sql", 2, "abc")
+	want := "INSERT OR IGNORE INTO _nextdeploy_migration_progress (name, stmt, file_sha256, applied_at) " +
+		"VALUES ('0001_it''s.sql', 2, 'abc', datetime('now'));"
+
+	if got != want {
+		t.Errorf("d1MigrationProgressInsert = %q, want %q", got, want)
 	}
 
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			got := d1MigrationBatchSQL(testCase.file, testCase.sqlBody)
-			if got != testCase.want {
-				t.Fatalf("d1MigrationBatchSQL = %q, want %q", got, testCase.want)
-			}
-		})
+	got = d1MigrationRecordSQL("0001_x.sql")
+	want = "INSERT OR IGNORE INTO _nextdeploy_migrations (name, applied_at) VALUES ('0001_x.sql', datetime('now'));" +
+		"\nDELETE FROM _nextdeploy_migration_progress WHERE name = '0001_x.sql';"
+
+	if got != want {
+		t.Errorf("d1MigrationRecordSQL = %q, want %q", got, want)
 	}
 }
 
@@ -493,24 +482,14 @@ func TestApplyD1Migrations_AppliesOnlyPending(t *testing.T) {
 	if !strings.Contains(joined, "CREATE TABLE IF NOT EXISTS "+migrationsTable) {
 		t.Errorf("tracking table not ensured:\n%s", joined)
 	}
-	// Recording is now folded into the migration's own batch (apply + record in
-	// one query) so a crash can't leave it applied-but-unrecorded. Exactly one
-	// tracking INSERT — for the single pending migration, not the already-applied one.
-	inserts := strings.Count(joined, "INSERT OR IGNORE INTO "+migrationsTable)
-	if inserts != 1 {
-		t.Errorf("expected exactly 1 migration recorded, got %d\n%s", inserts, joined)
+	// Exactly one migration is recorded: the pending one, not the applied one.
+	inserts := strings.Count(joined, "INSERT OR IGNORE INTO "+migrationsTable+" ")
+	if inserts != 1 || !strings.Contains(joined, "VALUES ('0001_users.sql'") {
+		t.Errorf("expected only 0001_users.sql recorded, got %d inserts\n%s", inserts, joined)
 	}
-	// Apply + record must ride in the SAME query (atomicity is the whole point).
-	var recordingQuery string
-
-	for _, query := range mock.querySQLs {
-		if strings.Contains(query, "INSERT OR IGNORE INTO "+migrationsTable) {
-			recordingQuery = query
-		}
-	}
-
-	if !strings.Contains(recordingQuery, "CREATE TABLE t(id);") {
-		t.Errorf("record INSERT is not batched with the migration DDL:\n%s", recordingQuery)
+	// Each statement rides in the same request as its progress row.
+	if !strings.Contains(joined, "CREATE TABLE t(id);\nINSERT OR IGNORE INTO "+migrationProgressTable) {
+		t.Errorf("statement is not batched with its progress row:\n%s", joined)
 	}
 }
 
