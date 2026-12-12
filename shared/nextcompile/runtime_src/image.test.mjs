@@ -99,10 +99,10 @@ void test("protocol-relative //evil.com is refused (400, Next's rule)", async ()
   assert.equal(fetchCalls.length, 0);
 });
 
-void test("leading-whitespace %20https://evil.com is blocked (403)", async () => {
+void test("leading-whitespace %20https://evil.com is a remote host outside remotePatterns (400)", async () => {
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("%20https://evil.com/x"), {}, manifest);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 400);
 });
 
 void test("same-origin relative path passes and passthrough-fetches", async () => {
@@ -117,9 +117,9 @@ void test("same-origin images work when the app itself runs on localhost (nextde
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("/logo.png", { origin: "http://localhost:8787" }), {}, manifest);
   assert.equal(res.status, 200);
-  // …but another local port is still a different, blocked origin.
+  // …but another local port is a different origin, refused unless allowlisted.
   const other = await handleImageRequest(imgReq("http://localhost:9000/x.png", { origin: "http://localhost:8787" }), {}, manifest);
-  assert.equal(other.status, 403);
+  assert.equal(other.status, 400);
 });
 
 void test("a url that is neither absolute nor a single-slash path is refused, never served locally", async () => {
@@ -143,7 +143,7 @@ void test("a url that is neither absolute nor a single-slash path is refused, ne
   // A same-host absolute URL is a remote image in Next: it needs a
   // remotePatterns entry, it is not a local file.
   const abs = await handleImageRequest(imgReq("https://app.example.com/private/report.png", { query: "&w=640&q=75" }), env, manifest);
-  assert.equal(abs.status, 403);
+  assert.equal(abs.status, 400);
   assert.deepEqual(r2Reads, []);
   assert.equal(fetchCalls.length, 0);
 });
@@ -208,6 +208,18 @@ void test("a local url with a query string needs localPatterns on Next 16, not b
   assert.equal(await status("14.2.35", "/a.png?v=1"), 200);
 });
 
+void test("a remote host outside remotePatterns is Next's 400 \"url\" parameter is not allowed, before any fetch", async () => {
+  stubFetch(() => img());
+  const res = await handleImageRequest(imgReq("https://evil.example.org/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), '"url" parameter is not allowed');
+  // Next checks the allowlist before the address: a private host nobody
+  // allowlisted is the same 400, not the 403 of an allowlisted private one.
+  const priv = await handleImageRequest(imgReq("http://10.0.0.1/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal(priv.status, 400);
+  assert.equal(fetchCalls.length, 0);
+});
+
 void test("allowlisted remote host passes", async () => {
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
@@ -217,11 +229,11 @@ void test("allowlisted remote host passes", async () => {
 
 void test("the allowlist is exact on protocol and port", async () => {
   stubFetch(() => img());
-  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com/a.png"), {}, manifest)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com/a.png"), {}, manifest)).status, 400);
   /** @type {ImageManifest} */
   const httpOnly = { images: { remotePatterns: [{ protocol: "http", hostname: "cdn.example.com", port: "" }] } };
-  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, httpOnly)).status, 403);
-  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com:8080/a.png"), {}, httpOnly)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, httpOnly)).status, 400);
+  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com:8080/a.png"), {}, httpOnly)).status, 400);
   assert.equal((await handleImageRequest(imgReq("http://cdn.example.com/a.png"), {}, httpOnly)).status, 200);
 });
 
@@ -230,8 +242,8 @@ void test("legacy images.domains is an exact hostname match", async () => {
   /** @type {ImageManifest} */
   const legacy = { images: { domains: ["img.example.com"] } };
   assert.equal((await handleImageRequest(imgReq("https://img.example.com/a.png"), {}, legacy)).status, 200);
-  assert.equal((await handleImageRequest(imgReq("https://x.img.example.com/a.png"), {}, legacy)).status, 403);
-  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, {})).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://x.img.example.com/a.png"), {}, legacy)).status, 400);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, {})).status, 400);
 });
 
 void test("isBlockedHost refuses every non-unicast address form the URL parser can produce", () => {
@@ -854,7 +866,7 @@ function withImages(extra) {
 void test("a remote pattern with port \"\" allows only the default port", async () => {
   stubFetch(() => img());
   const pinned = withImages({ remotePatterns: [{ protocol: "https", hostname: "cdn.example.com", port: "" }] });
-  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com:8443/a.png"), {}, pinned)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com:8443/a.png"), {}, pinned)).status, 400);
   assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, pinned)).status, 200);
 });
 

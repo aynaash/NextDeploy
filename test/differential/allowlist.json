@@ -32,16 +32,6 @@
     },
     {
       "kind": "bug",
-      "finding": "DIFF-3",
-      "scenario": "next/image",
-      "probe": "disallowed remote host",
-      "field": "status",
-      "reference": "^400$",
-      "cloudflare": "^403$",
-      "reason": "A remote image host not in remotePatterns answers 403; Next answers 400."
-    },
-    {
-      "kind": "bug",
       "finding": "DIFF-4",
       "scenario": "*",
       "probe": "*",

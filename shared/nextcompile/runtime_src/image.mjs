@@ -264,10 +264,13 @@ async function handle(request, env, manifest, hooks) {
     return textError(400, '"url" parameter is not allowed');
   }
 
-  const sameOrigin = checkTarget(resolvedURL, url);
+  // Next's validateParams refuses a remote URL no remotePatterns / domains
+  // entry allows with a 400, before it looks at the address; a private
+  // address the app did allowlist is refused below (403).
   if (!source.local && !passesRemotePatternCheck(resolvedURL, manifest)) {
-    return textError(403, "url does not match any remotePatterns / domains entry in next.config");
+    return textError(400, '"url" parameter is not allowed');
   }
+  const sameOrigin = checkTarget(resolvedURL, url);
 
   // The transform's identity: the resolved source and the validated
   // parameters, never the raw query, so unknown parameters ("&r=1") can't
