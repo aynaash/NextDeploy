@@ -257,7 +257,9 @@ func (l *Logger) Log(level LogLevel, msg string, args ...any) {
 	callerInfo := l.callerInfo()
 	style := styleFor(level)
 	levelColor, resetColor := l.levelColors(level)
-	formattedMsg := indentLines(sensitive.Scrub(fmt.Sprintf(msg, args...)), l.indentLevel)
+	scrubbed := sensitive.Scrub(fmt.Sprintf(msg, args...))
+	processRecap.record(level, scrubbed)
+	formattedMsg := indentLines(scrubbed, l.indentLevel)
 
 	var logLine strings.Builder
 
