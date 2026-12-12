@@ -7,6 +7,8 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xd9Cub9fm)
 [![How it works](https://www.gitskins.com/api/badge/diagram?repo=aynaash/NextDeploy)](https://www.gitskins.com/aynaash/NextDeploy)
 
+<a href="https://devhunt.org/tool/nextdeploy" target="_blank" title="NextDeploy on DevHunt"><img src="https://devhunt.org/badge/nextdeploy.svg" alt="NextDeploy - Featured on DevHunt" width="220" height="54" /></a>
+
 **Deploy Next.js on your infrastructure.**
 
 NextDeploy is an open-source, self-hosted Next.js deployment engine and Vercel  and Opensst alternative built in Go. It builds, analyses, and deploys modern Next.js applications (Next.js 14, 15, and 16  App Router, Pages Router, and Turbopack) to your own **Linux VPS**, **AWS infrastructure** (Lambda, S3, CloudFront, ACM, Secrets Manager), or **Cloudflare Workers** from a single `nextdeploy.yml` configuration file and one CLI.
