@@ -320,12 +320,12 @@ func TestUnpackUploadCannotCreateWorkDir(t *testing.T) {
 
 func TestPlaceShipReleaseCannotMoveOntoExistingRelease(t *testing.T) {
 	handler, root := newCommandHandlerTestSandbox(t)
-	writeCommandHandlerRelease(t, handler, "100-aaaaaaa", flowMetadata())
+	writeCommandHandlerRelease(t, handler, "1764700100-aaaaaaa", flowMetadata())
 
 	upload := filepath.Join(root, "unpacked")
 	writeCommandHandlerFile(t, filepath.Join(upload, "metadata.json"), flowMetadata())
 
-	_, err := handler.placeShipRelease(commandHandlerTestApp, "100-aaaaaaa", upload)
+	_, err := handler.placeShipRelease(commandHandlerTestApp, "1764700100-aaaaaaa", upload)
 	if err == nil || !strings.Contains(err.Error(), "failed to move release") {
 		t.Fatalf("placeShipRelease() = %v", err)
 	}
@@ -340,8 +340,8 @@ func TestNewActivationEdges(t *testing.T) {
 		handler, _ := newCommandHandlerTestSandbox(t)
 		writeCommandHandlerFile(t, filepath.Join(handler.paths.apps, commandHandlerTestApp, "current"), "x")
 
-		releaseDir := writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "")
-		ctx := newReleaseContext(commandHandlerTestApp, flowDomain, releaseDir, "100-aaaaaaa", "", "",
+		releaseDir := writeCommandHandlerRelease(t, handler, "1764700100-aaaaaaa", "")
+		ctx := newReleaseContext(commandHandlerTestApp, flowDomain, releaseDir, "1764700100-aaaaaaa", "", "",
 			new(nextcore.NextCorePayload))
 
 		_, err := handler.newActivation(ctx)
@@ -356,8 +356,8 @@ func TestNewActivationEdges(t *testing.T) {
 		writeCommandHandlerFile(t, filepath.Join(root, "state-blocker"), "")
 		handler.stateManager = NewStateManager(filepath.Join(root, "state-blocker", "state.json"))
 
-		releaseDir := writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "")
-		ctx := newReleaseContext(commandHandlerTestApp, flowDomain, releaseDir, "100-aaaaaaa", "", "",
+		releaseDir := writeCommandHandlerRelease(t, handler, "1764700100-aaaaaaa", "")
+		ctx := newReleaseContext(commandHandlerTestApp, flowDomain, releaseDir, "1764700100-aaaaaaa", "", "",
 			new(nextcore.NextCorePayload))
 
 		activation, err := handler.newActivation(ctx)
@@ -425,7 +425,7 @@ func TestPrepareCandidateFailures(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			handler, _ := newCommandHandlerTestSandbox(t)
-			releaseDir := writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "")
+			releaseDir := writeCommandHandlerRelease(t, handler, "1764700100-aaaaaaa", "")
 			activation := commandHandlerSandboxActivation(handler, releaseDir)
 			activation.ctx.DistDir = ".next"
 
@@ -446,7 +446,7 @@ func TestUndoLogsEveryFailedRevert(t *testing.T) {
 	writeCommandHandlerFile(t, filepath.Join(root, "state-blocker"), "")
 	handler.stateManager = NewStateManager(filepath.Join(root, "state-blocker", "state.json"))
 
-	releaseDir := writeCommandHandlerRelease(t, handler, "100-aaaaaaa", "")
+	releaseDir := writeCommandHandlerRelease(t, handler, "1764700100-aaaaaaa", "")
 	activation := commandHandlerSandboxActivation(handler, releaseDir)
 	// The sandbox has no main Caddyfile, so restoring Caddy stops at validation.
 	activation.fragmentChanged = true
@@ -556,15 +556,15 @@ func TestPruneSharedStaticAtFailures(t *testing.T) {
 			name: "retained release has broken metadata",
 			setup: func(t *testing.T, appDir string) {
 				t.Helper()
-				writeCommandHandlerFile(t, filepath.Join(appDir, "releases", "100-aaaaaaa", "metadata.json"), "{")
+				writeCommandHandlerFile(t, filepath.Join(appDir, "releases", "1764700100-aaaaaaa", "metadata.json"), "{")
 			},
-			wantErr: "read retained release 100-aaaaaaa metadata before static cleanup",
+			wantErr: "read retained release 1764700100-aaaaaaa metadata before static cleanup",
 		},
 		{
 			name: "no shared static directory",
 			setup: func(t *testing.T, appDir string) {
 				t.Helper()
-				writeCommandHandlerFile(t, filepath.Join(appDir, "releases", "100-aaaaaaa", "metadata.json"), "{}")
+				writeCommandHandlerFile(t, filepath.Join(appDir, "releases", "1764700100-aaaaaaa", "metadata.json"), "{}")
 			},
 			wantErr: "",
 		},
@@ -572,7 +572,7 @@ func TestPruneSharedStaticAtFailures(t *testing.T) {
 			name: "shared static is a file",
 			setup: func(t *testing.T, appDir string) {
 				t.Helper()
-				writeCommandHandlerFile(t, filepath.Join(appDir, "releases", "100-aaaaaaa", "metadata.json"), "{}")
+				writeCommandHandlerFile(t, filepath.Join(appDir, "releases", "1764700100-aaaaaaa", "metadata.json"), "{}")
 				writeCommandHandlerFile(t, filepath.Join(appDir, "shared_static"), "x")
 			},
 			wantErr: "is not a real directory",
@@ -605,25 +605,25 @@ func TestPruneSharedStaticAtKeepsNewestReleaseAssets(t *testing.T) {
 
 	appDir := t.TempDir()
 
-	for _, id := range []string{"100-aaaaaaa", "200-bbbbbbb"} {
+	for _, id := range []string{"1764700100-aaaaaaa", "1764700200-bbbbbbb"} {
 		release := filepath.Join(appDir, "releases", id)
 		writeCommandHandlerFile(t, filepath.Join(release, "metadata.json"), `{"dist_dir":".next"}`)
 		writeCommandHandlerFile(t, filepath.Join(release, ".next", "static", "chunks", id+".js"), id)
 	}
 
-	newestStatic := filepath.Join(appDir, "releases", "200-bbbbbbb", ".next", "static")
+	newestStatic := filepath.Join(appDir, "releases", "1764700200-bbbbbbb", ".next", "static")
 
-	err := os.Symlink("chunks/200-bbbbbbb.js", filepath.Join(newestStatic, "alias.js"))
+	err := os.Symlink("chunks/1764700200-bbbbbbb.js", filepath.Join(newestStatic, "alias.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	shared := filepath.Join(appDir, "shared_static")
-	writeCommandHandlerFile(t, filepath.Join(shared, "chunks", "100-aaaaaaa.js"), "old")
-	writeCommandHandlerFile(t, filepath.Join(shared, "chunks", "200-bbbbbbb.js"), "new")
+	writeCommandHandlerFile(t, filepath.Join(shared, "chunks", "1764700100-aaaaaaa.js"), "old")
+	writeCommandHandlerFile(t, filepath.Join(shared, "chunks", "1764700200-bbbbbbb.js"), "new")
 	writeCommandHandlerFile(t, filepath.Join(shared, "media", "old.png"), "old")
 
-	err = os.Symlink("chunks/100-aaaaaaa.js", filepath.Join(shared, "alias.js"))
+	err = os.Symlink("chunks/1764700100-aaaaaaa.js", filepath.Join(shared, "alias.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,10 +634,10 @@ func TestPruneSharedStaticAtKeepsNewestReleaseAssets(t *testing.T) {
 	}
 
 	for path, wantKept := range map[string]bool{
-		filepath.Join(shared, "chunks", "200-bbbbbbb.js"): true,
-		filepath.Join(shared, "alias.js"):                 true,
-		filepath.Join(shared, "chunks", "100-aaaaaaa.js"): false,
-		filepath.Join(shared, "media"):                    false,
+		filepath.Join(shared, "chunks", "1764700200-bbbbbbb.js"): true,
+		filepath.Join(shared, "alias.js"):                        true,
+		filepath.Join(shared, "chunks", "1764700100-aaaaaaa.js"): false,
+		filepath.Join(shared, "media"):                           false,
 	} {
 		if commandHandlerPathExists(path) != wantKept {
 			t.Errorf("%s kept = %v, want %v", path, !wantKept, wantKept)
