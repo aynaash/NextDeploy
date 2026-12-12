@@ -34,6 +34,8 @@ irm https://nextdeploy.org/install.bat | iex
 
 Or download `install.bat` from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat).
 
+The installer finds the latest version from the `github.com/aynaash/NextDeploy/releases/latest` redirect, not GitHub's API, which allows 60 requests an hour per IP and so fails on shared networks and CI runners. It checks the zip against the release's `checksums.txt` before it extracts anything, and stops on a mismatch (`Error: checksum mismatch. Expected <hash>, got <hash>`). Then it installs `nextdeploy.exe` to `%USERPROFILE%\.nextdeploy\bin` and adds that folder to your user `PATH`.
+
 ## Build from source
 
 NextDeploy is written in Go and needs Go 1.25 or newer:
