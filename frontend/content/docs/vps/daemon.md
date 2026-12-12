@@ -42,6 +42,15 @@ When `nextdeploy ship` sends a new release archive, the daemon:
 - Looks at which ports are listening, starting from `3000`.
 - Gives the new release a free loopback port (for example `3001` or `3002`).
 - Writes a separate `.env.production` for it with `PORT=3002` and the runtime variables.
+- Sets `PORT` and `HOSTNAME=127.0.0.1` in the release's systemd unit, so Node listens only on loopback, behind Caddy.
+
+A secret named `PORT` or `HOSTNAME` is left out of the app's environment file. systemd lets the environment file override the unit's own settings, so a `HOSTNAME=0.0.0.0` secret would make Node listen on every interface and skip Caddy (and its TLS, WAF and headers), and a `PORT` secret would move Node off the port Caddy sends traffic to. The secret stays stored; the daemon just doesn't hand it to the app, and its log says so:
+
+```text
+[secrets] Ignoring my-app's secret HOSTNAME: the daemon sets it, and it keeps Node on loopback behind Caddy
+```
+
+If your code reads `PORT` or `HOSTNAME` to build URLs, use a different name for that value.
 
 ### 3. Runs the two health checks
 Before any traffic moves:
@@ -86,6 +95,34 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 ```
+
+---
+
+## The control socket
+
+On the server, commands reach the daemon over a Unix socket. Every command is signed, but the daemon has to read a command before it can check the signature, and the app's own user can reach the socket. So the daemon limits what an unsigned peer can make it do:
+
+- A command can be at most 1 MiB and must arrive within 30 seconds. Commands carry paths, names and at most one secret value, never files, so a real one is far smaller. A larger one is dropped and logged:
+  ```text
+  [socket] Dropped a command from <peer>: unreadable or over 1048576 bytes
+  ```
+- At most 32 connections are handled at once. One more is closed straight away rather than queued:
+  ```text
+  [socket] Refused a connection: 32 already open
+  ```
+
+Normal use never gets near either limit. If you see these lines, look at what else on the server is talking to the socket.
+
+## Starting it by hand
+
+systemd runs the daemon with `--foreground=true`. Run without it, `nextdeployd` starts a detached copy of itself and writes its log to `/var/log/nextdeployd/nextdeployd.log` (as root). It prints `Daemon started with PID <pid>` only once that copy has written its PID and answers on the socket. If the copy exits first, for example because another daemon holds the lock or the config doesn't load, you get the reason instead:
+
+```text
+Error: the daemon (PID <pid>) exited during startup: daemon exited: <reason>
+See /var/log/nextdeployd/nextdeployd.log
+```
+
+If it's still starting after about 10 seconds, it's reported as started with a note: `It is not answering on <socket> yet; check the log if commands fail.`
 
 ---
 
