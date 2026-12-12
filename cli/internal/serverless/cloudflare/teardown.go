@@ -104,7 +104,7 @@ func (p *CloudflareProvider) deleteR2ObjectPage(
 
 	ids := r2ObjectIdentifiers(objects)
 
-	_, err := p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+	out, err := p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 		Bucket: awsv2.String(bucketName),
 		Delete: &s3types.Delete{Objects: ids},
 	})
@@ -112,7 +112,29 @@ func (p *CloudflareProvider) deleteR2ObjectPage(
 		return 0, fmt.Errorf("delete objects: %w", err)
 	}
 
+	// A batch delete answers 200 and lists the keys it could not delete.
+	err = r2DeleteErrors(out.Errors)
+	if err != nil {
+		return 0, err
+	}
+
 	return len(ids), nil
+}
+
+// r2DeleteErrors turns the per-key failures of a DeleteObjects reply into one
+// error naming each key and its code, or nil when there are none.
+func r2DeleteErrors(failures []s3types.Error) error {
+	if len(failures) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(failures))
+	for i := range failures {
+		keys = append(keys, fmt.Sprintf("%s (%s: %s)", awsv2.ToString(failures[i].Key),
+			awsv2.ToString(failures[i].Code), awsv2.ToString(failures[i].Message)))
+	}
+
+	return fmt.Errorf("%w: %d object(s): %s", errCFR2DeleteObjects, len(failures), strings.Join(keys, ", "))
 }
 
 // r2ObjectIdentifiers converts listed objects to delete identifiers.
@@ -439,9 +461,11 @@ func (p *CloudflareProvider) teardownDNSRecord(ctx context.Context, decl *config
 
 	var failed []string
 
+	want := newDNSRecordValue(decl, recType, ttl)
+
 	for idx := range records {
 		// Only delete the record whose value nextdeploy set — never a sibling.
-		if !dnsRecordMatches(&records[idx], decl.Content, ttl, decl.Proxied) {
+		if !dnsRecordMatches(&records[idx], &want) {
 			continue
 		}
 

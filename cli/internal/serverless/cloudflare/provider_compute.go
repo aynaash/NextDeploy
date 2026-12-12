@@ -229,16 +229,31 @@ func (p *CloudflareProvider) attachPendingAssets(
 }
 
 // annotateScriptCommit stamps the git commit on the deployment so rollback
-// --to <commit> can find it.
+// --to <commit> can find it, and the R2 release (asset version) the Worker
+// serves so rollback can refuse a version whose release was pruned.
 func annotateScriptCommit(scriptMeta *workers.ScriptUpdateParamsMetadata, meta *nextcore.NextCorePayload) {
-	if meta == nil || meta.GitCommit == "" {
+	if meta == nil || (meta.GitCommit == "" && meta.AssetVersion == "") {
 		return
 	}
 
-	scriptMeta.Annotations = cloudflare.F(workers.ScriptUpdateParamsMetadataAnnotations{
-		WorkersMessage: cloudflare.F("commit:" + meta.GitCommit),
-		WorkersTag:     cloudflare.F(meta.GitCommit),
-	})
+	var fields []string
+	if meta.GitCommit != "" {
+		fields = append(fields, deployMessageCommit+meta.GitCommit)
+	}
+
+	if meta.AssetVersion != "" {
+		// A prefix: Cloudflare caps the message at 100 characters.
+		fields = append(fields, deployMessageAssets+meta.AssetVersion[:min(deployMessageAssetsLen, len(meta.AssetVersion))])
+	}
+
+	annotations := workers.ScriptUpdateParamsMetadataAnnotations{
+		WorkersMessage: cloudflare.F(strings.Join(fields, " ")),
+	}
+	if meta.GitCommit != "" {
+		annotations.WorkersTag = cloudflare.F(meta.GitCommit)
+	}
+
+	scriptMeta.Annotations = cloudflare.F(annotations)
 }
 
 // rolloutWorker ships the bundle as a canary split when requested, and
@@ -693,9 +708,7 @@ func findDeploymentByCommit(deployments []workers.Deployment, commitPrefix strin
 	}
 
 	for i := range deployments {
-		msg := strings.TrimSpace(deployments[i].Annotations.WorkersMessage)
-
-		sha := strings.TrimPrefix(strings.ToLower(msg), "commit:")
+		sha, _ := parseDeployMessage(deployments[i].Annotations.WorkersMessage)
 		if sha != "" && strings.HasPrefix(sha, prefix) {
 			return &deployments[i], nil
 		}

@@ -459,6 +459,11 @@ func (p *CloudflareProvider) Rollback(
 		return err
 	}
 
+	err = p.checkRollbackAssets(ctx, cfg, list.Deployments, previousVersionID)
+	if err != nil {
+		return err
+	}
+
 	p.log.Info("Rolling back to version: %s", previousVersionID)
 
 	err = p.activateRollbackVersion(ctx, workerName, previousVersionID)

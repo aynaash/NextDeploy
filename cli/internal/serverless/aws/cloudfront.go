@@ -50,7 +50,13 @@ const (
 
 	cfCachingOptimizedPolicyName = "Managed-CachingOptimized"
 	cfCachingDisabledPolicyName  = "Managed-CachingDisabled"
-	cfAllViewerPolicyName        = "Managed-AllViewerExceptHostHeader"
+	// cfAllViewerPolicyName is the origin request policy of the Lambda
+	// origin. Besides every viewer header but Host (a Function URL needs its
+	// own Host), it forwards CloudFront's viewer location headers, among them
+	// CloudFront-Viewer-Address, from which the bridge rebuilds
+	// X-Forwarded-For. A custom policy cannot do both: allViewerAndWhitelist
+	// CloudFront also forwards Host, and allExcept adds no CloudFront headers.
+	cfAllViewerPolicyName = "Managed-AllViewerExceptHostHeader"
 	// Policies are found by name and never updated in place, so a changed
 	// config gets a new name (v2, v3...) and every distribution moves to it
 	// on its next deploy.

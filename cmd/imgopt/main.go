@@ -18,6 +18,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -959,27 +960,34 @@ func loadDefaultAWSConfig(ctx context.Context) (aws.Config, error) {
 }
 
 func main() {
-	lambda.Start(optimizerFromEnv(os.Getenv, loadDefaultAWSConfig).handle)
+	lambda.Start(optimizerFromEnv(os.Getenv, loadDefaultAWSConfig, os.Stdout).handle)
 }
 
 // optimizerFromEnv builds the optimizer main runs from the Lambda's
 // environment: the image config, the source bucket, APP_ORIGIN (parsed once;
 // an invalid value turns local images off), the origin secret and the S3
-// client.
-func optimizerFromEnv(getenv func(string) string, loadConfig awsConfigLoader) *optimizer {
+// client. Warnings go to logs.
+func optimizerFromEnv(getenv func(string) string, loadConfig awsConfigLoader, logs io.Writer) *optimizer {
 	cfg := loadImageConfig(getenv)
 	opt := newOptimizer(&cfg, getenv(envSourceBucket), nil)
+	warn := log.New(logs, "", 0)
 
 	if raw := getenv(envAppOrigin); raw != "" {
 		origin, err := parseAppOrigin(raw)
 		if err != nil {
-			fmt.Printf("Warning: local images are disabled: %v\n", err)
+			warn.Printf("Warning: local images are disabled: %v", err)
 		}
 
 		opt.appOrigin = origin
 	}
 
 	opt.originSecret = getenv(envOriginGuard)
+	if opt.originSecret == "" {
+		// originSecretOK then serves every request: the Function URL (auth
+		// NONE) is open to anyone who finds it.
+		warn.Printf("WARNING: %s is not set, so requests that bypass CloudFront are served. "+
+			"Redeploy with nextdeploy to set it.", envOriginGuard)
+	}
 
 	// Assign only a non-nil client: a nil *s3.Client stored in the interface
 	// would not compare equal to nil and the S3 path would panic.

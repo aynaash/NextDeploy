@@ -1029,3 +1029,18 @@ void test("page revalidation markers are scoped to the cacheVersion", async () =
   g.__nextdeployCacheVersion = "v1/build-b";
   assert.equal(await prerenderRevalidated("/about", { NEXTCOMPILE_CACHE: kv.kv }), false);
 });
+
+void test("a failed revalidateTag KV write is logged, not swallowed", async (t) => {
+  const errors = t.mock.method(console, "error", () => undefined);
+  g.__nextdeployEnv = { NEXTCOMPILE_CACHE: { get: () => Promise.resolve(null), put: () => Promise.reject(new Error("kv quota")) } };
+  const handler = new CloudflareCacheHandler({ assetVersion: "v1" });
+  await handler.revalidateTag("posts");
+  // Other isolates and locations learn of the revalidation only from KV.
+  assert.ok(
+    errors.mock.calls.some((call) => {
+      const args = /** @type {unknown[]} */ (call.arguments);
+      return String(args[0]).includes("KV tag revalidation write failed") && args.includes("posts");
+    }),
+    "the failed marker write must be logged with its tag",
+  );
+});

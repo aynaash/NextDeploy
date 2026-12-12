@@ -658,9 +658,14 @@ describe('CloudFront origin secret', () => {
         assert.equal(res.statusCode, 403);
     });
 
-    test('lets everything through when no secret is configured (older deploys)', async () => {
+    test('lets everything through when no secret is configured (older deploys), warning once', async (t) => {
+        bridge.__test__.resetOriginSecretWarning();
+        const errors = t.mock.method(console, 'error', () => undefined);
         const res = await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
         assert.equal(res.statusCode, 200);
+        await bridge.__test__.handle(ev({}), { env: {}, proxy: okProxy });
+        assert.equal(errors.mock.callCount(), 1);
+        assert.match(String(errors.mock.calls[0]?.arguments[0]), /ND_ORIGIN_SECRET is not set/);
     });
 
     test('strips the header before Next sees it', async () => {
@@ -673,6 +678,54 @@ describe('CloudFront origin secret', () => {
         } finally {
             await srv.close();
         }
+    });
+});
+
+describe('visitor IP', () => {
+    /** @param {Record<string, string>} headers @returns {LambdaHttpEvent} */
+    const ev = (headers) => ({ version: '2.0', rawPath: '/', requestContext: { http: { method: 'GET' } }, headers });
+    /**
+     * The headers server.js sees for one proxied request.
+     * @param {Record<string, string>} headers
+     * @returns {Promise<import('node:http').IncomingHttpHeaders>}
+     */
+    const seenBy = async (headers) => {
+        /** @type {import('node:http').IncomingHttpHeaders[]} */
+        const seen = [];
+        const srv = await listen((req, res) => { seen.push(req.headers); res.end('ok'); });
+        try {
+            await proxyToServer(ev({ host: 'h', ...headers }), { port: srv.port, env: {} });
+        } finally {
+            await srv.close();
+        }
+        const first = seen[0];
+        assert.ok(first, 'server.js saw no request');
+        return first;
+    };
+
+    test('X-Forwarded-For is rebuilt from CloudFront-Viewer-Address; a client-sent value is ignored', async () => {
+        const got = await seenBy({
+            'x-forwarded-for': '6.6.6.6, 198.51.100.10',
+            'x-real-ip': '6.6.6.6',
+            'cloudfront-viewer-address': '198.51.100.10:46532',
+        });
+        assert.equal(got['x-forwarded-for'], '198.51.100.10');
+        assert.equal(got['x-real-ip'], '198.51.100.10');
+    });
+
+    test('IPv6 viewer addresses keep every group', async () => {
+        const got = await seenBy({ 'x-forwarded-for': '6.6.6.6', 'cloudfront-viewer-address': '2001:db8::1:443' });
+        assert.equal(got['x-forwarded-for'], '2001:db8::1');
+        const bracketed = await seenBy({ 'cloudfront-viewer-address': '[2001:db8::2]:443' });
+        assert.equal(bracketed['x-forwarded-for'], '2001:db8::2');
+    });
+
+    test('without a usable viewer address, a client-sent X-Forwarded-For is dropped, not trusted', async () => {
+        const missing = await seenBy({ 'x-forwarded-for': '6.6.6.6', 'x-real-ip': '6.6.6.6' });
+        assert.equal(missing['x-forwarded-for'], undefined);
+        assert.equal(missing['x-real-ip'], undefined);
+        const garbage = await seenBy({ 'x-forwarded-for': '6.6.6.6', 'cloudfront-viewer-address': 'not-an-ip:1' });
+        assert.equal(garbage['x-forwarded-for'], undefined);
     });
 });
 

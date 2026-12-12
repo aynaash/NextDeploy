@@ -369,3 +369,68 @@ func TestProviderGetResourceMap(t *testing.T) {
 		t.Fatalf("resource map = %+v", res)
 	}
 }
+
+// R2 keeps only the latest r2ReleasesRetained builds, so a rollback to a
+// version whose build was pruned would serve pages from deleted objects.
+func TestProviderRollback_RefusesPrunedAssets(t *testing.T) {
+	deploymentsKey := "GET " + providerScriptPath("/deployments")
+	newDeploymentKey := "POST " + providerScriptPath("/deployments")
+	history := providerStatic(providerCFOK(map[string]any{"deployments": []any{
+		map[string]any{
+			"id": "d2", "versions": []any{map[string]any{"version_id": "v2", "percentage": 100}},
+			"annotations": map[string]any{"workers/message": "commit:bbb222 assets:2222222222222222"},
+		},
+		map[string]any{
+			"id": "d1", "versions": []any{map[string]any{"version_id": "v1", "percentage": 100}},
+			"annotations": map[string]any{"workers/message": "commit:aaa111 assets:1111111111111111"},
+		},
+	}}))
+
+	routes := providerSettingsRoutes(nil)
+	routes[deploymentsKey] = history
+	routes[newDeploymentKey] = providerStatic(providerCFOK(map[string]any{"id": "d3"}))
+
+	fakeCF, srv := newProviderFakeCF(t, routes)
+	provider, _ := newProviderTestProvider(t, srv)
+
+	fakeR2, client := newProviderFakeR2(t)
+	provider.r2s3 = client
+
+	cfg := newProviderTestConfig("")
+	bucket := provider.getBucketName(cfg)
+	fakeR2.put(bucket+"/"+r2ReleasesIndexKey, []byte(`["`+strings.Repeat("2", 64)+`"]`))
+
+	err := provider.Rollback(t.Context(), cfg, core.RollbackOptions{Steps: 1, ToCommit: ""})
+	if !errors.Is(err, errCFRollbackAssetsPruned) {
+		t.Fatalf("err = %v, want errCFRollbackAssetsPruned", err)
+	}
+
+	if body := fakeCF.bodyOf(newDeploymentKey); len(body) != 0 {
+		t.Fatalf("a pruned version must not be activated; deployment body = %s", body)
+	}
+
+	fakeR2.put(bucket+"/"+r2ReleasesIndexKey,
+		[]byte(`["`+strings.Repeat("2", 64)+`","`+strings.Repeat("1", 64)+`"]`))
+
+	err = provider.Rollback(t.Context(), cfg, core.RollbackOptions{Steps: 1, ToCommit: ""})
+	if err != nil {
+		t.Fatalf("retained assets: %v", err)
+	}
+}
+
+func TestParseDeployMessage(t *testing.T) {
+	cases := []struct{ msg, commit, assets string }{
+		{"commit:ABC123", "abc123", ""},
+		{"commit:abc123 assets:0123456789abcdef", "abc123", "0123456789abcdef"},
+		{"assets:0123456789abcdef", "", "0123456789abcdef"},
+		{rollbackDeploymentMessage + "v1", "", ""},
+		{"", "", ""},
+	}
+	for _, testCase := range cases {
+		commit, assets := parseDeployMessage(testCase.msg)
+		if commit != testCase.commit || assets != testCase.assets {
+			t.Errorf("parseDeployMessage(%q) = %q, %q; want %q, %q",
+				testCase.msg, commit, assets, testCase.commit, testCase.assets)
+		}
+	}
+}

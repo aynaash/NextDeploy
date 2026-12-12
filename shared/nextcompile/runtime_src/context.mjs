@@ -87,6 +87,26 @@ const als = new AsyncLocalStorage();
 const CLOUDFLARE_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
 /** @type {AsyncLocalStorage<CloudflareContext>} */
 const cfContextALS = new AsyncLocalStorage();
+
+/**
+ * Set while an unstable_cache function runs (see runInCacheScope).
+ * @type {AsyncLocalStorage<true>}
+ */
+const cacheScopeALS = new AsyncLocalStorage();
+
+/**
+ * Run fn as the body of an unstable_cache entry. Its result is shared by
+ * every visitor, so cookies() and headers() reject inside it, as in Next:
+ * otherwise the first visitor's cookies would be cached and served to the
+ * next one.
+ *
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function runInCacheScope(fn) {
+  return cacheScopeALS.run(true, fn);
+}
 /**
  * What the global getter returns outside any request scope: a value that was
  * on the global before we installed the getter, or one assigned outside a
@@ -352,6 +372,26 @@ function contextPromise() {
 }
 
 /**
+ * contextPromise for a per-visitor accessor: also rejects inside an
+ * unstable_cache function, whose result every visitor shares.
+ *
+ * @param {string} name  The accessor, for the error message.
+ * @returns {Promise<RequestContext>}
+ */
+function visitorContextPromise(name) {
+  if (cacheScopeALS.getStore()) {
+    return Promise.reject(
+      new Error(
+        `nextcompile: ${name}() was called inside a function cached with unstable_cache(). ` +
+          "The cached result is shared by every visitor, so it cannot depend on this one. " +
+          `Call ${name}() outside the cached function and pass the value in as an argument.`,
+      ),
+    );
+  }
+  return contextPromise();
+}
+
+/**
  * Next 15: async. Returns a RequestCookies-like object for reading the
  * incoming Cookie header, and a ResponseCookies-like API for setting
  * cookies on the response.
@@ -359,7 +399,7 @@ function contextPromise() {
  * @returns {Promise<RequestCookiesImpl>}
  */
 export function cookies() {
-  return contextPromise().then((ctx) => new RequestCookiesImpl(ctx));
+  return visitorContextPromise("cookies").then((ctx) => new RequestCookiesImpl(ctx));
 }
 
 /**
@@ -370,7 +410,7 @@ export function cookies() {
  * @returns {Promise<ReadonlyHeadersImpl>}
  */
 export function headers() {
-  return contextPromise().then((ctx) => new ReadonlyHeadersImpl(ctx.request.headers));
+  return visitorContextPromise("headers").then((ctx) => new ReadonlyHeadersImpl(ctx.request.headers));
 }
 
 /**
