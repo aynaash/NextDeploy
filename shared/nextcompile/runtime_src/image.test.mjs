@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 
 import {
   handleImageRequest,
+  contentDisposition,
   isBlockedHost,
+  maxAgeOf,
   negotiateFormat,
   remotePatternMatches,
   resolveImageSource,
@@ -369,7 +371,8 @@ void test("a passthrough response is sandboxed and carries only image headers", 
   assert.equal(res.headers.get("set-cookie"), null);
   assert.equal(res.headers.get("access-control-allow-origin"), null);
   assert.equal(res.headers.get("etag"), "\"v1\"");
-  assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+  // Next's max-age: the upstream's, raised to images.minimumCacheTTL.
+  assert.equal(res.headers.get("cache-control"), "public, max-age=86400, must-revalidate");
   assert.equal(res.headers.get("content-security-policy"), "script-src 'none'; frame-src 'none'; sandbox;");
   assert.equal(res.headers.get("x-content-type-options"), "nosniff");
 });
@@ -891,11 +894,86 @@ void test("images.contentSecurityPolicy and contentDispositionType are the respo
     withImages({ contentSecurityPolicy: "default-src 'none'", contentDispositionType: "inline" }),
   );
   assert.equal(custom.headers.get("content-security-policy"), "default-src 'none'");
-  assert.equal(custom.headers.get("content-disposition"), "inline");
+  assert.equal(custom.headers.get("content-disposition"), 'inline; filename="a.png"');
   // Next's default disposition is attachment: an image opened on its own
   // downloads instead of rendering in the app's origin.
   const plain = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
-  assert.equal(plain.headers.get("content-disposition"), "attachment");
+  assert.equal(plain.headers.get("content-disposition"), 'attachment; filename="a.png"');
+});
+
+// Next's image optimizer (setResponseHeaders) answers every image with
+// Cache-Control "public, max-age=<max(minimumCacheTTL, upstream max-age)>,
+// must-revalidate", or a year and immutable for a static import, and names
+// the file in Content-Disposition: the source's base name (up to its first
+// dot) with the output format's extension. The passthrough copied the
+// source's Cache-Control (public/ files are max-age=0, so every view
+// revalidated) and sent a bare "attachment".
+
+/**
+ * An R2 bucket holding one public file, served the way the packager stores it.
+ * @param {string} contentType
+ * @returns {ImageEnv}
+ */
+function publicFileEnv(contentType = "image/png") {
+  return {
+    ASSETS: {
+      get: () => Promise.resolve({ body: PNG, writeHttpMetadata: (/** @type {Headers} */ h) => { h.set("content-type", contentType); } }),
+    },
+  };
+}
+
+void test("image Cache-Control is Next's: minimumCacheTTL floors the source's max-age (bug: copied public, max-age=0)", async () => {
+  /** @type {ImageManifest} */
+  const site = { ...withImages({ minimumCacheTTL: 14400 }), assetVersion: "v1", publicFiles: ["logo.png"] };
+  const local = await handleImageRequest(imgReq("/logo.png", { query: "&w=64&q=75" }), publicFileEnv(), site);
+  assert.equal(local.status, 200);
+  assert.equal(local.headers.get("cache-control"), "public, max-age=14400, must-revalidate");
+
+  for (const [upstream, want] of [
+    ["public, max-age=0", 14400],
+    ["public, max-age=90000", 90000],
+    ["public, s-maxage=50000, max-age=10", 50000],
+    ["no-store", 14400],
+  ]) {
+    stubFetch(() => img(PNG, { "content-type": "image/png", "cache-control": String(upstream) }));
+    const remote = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=64&q=75" }), {}, site);
+    assert.equal(remote.headers.get("cache-control"), `public, max-age=${String(want)}, must-revalidate`, String(upstream));
+  }
+});
+
+void test("a static import is cached for a year, immutable, as in Next", async () => {
+  const res = await handleImageRequest(imgReq("/_next/static/media/logo.0a1b2c.png", { query: "&w=64&q=75" }), publicFileEnv(), withImages({ minimumCacheTTL: 14400 }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "public, max-age=315360000, immutable");
+});
+
+void test("Content-Disposition names the file with the output format's extension, as in Next (bug: bare attachment)", async () => {
+  /** @type {ImageManifest} */
+  const site = { ...manifest, assetVersion: "v1", publicFiles: ["logo.png"] };
+  const local = await handleImageRequest(imgReq("/logo.png", { query: "&w=64&q=75" }), publicFileEnv(), site);
+  assert.equal(local.headers.get("content-disposition"), 'attachment; filename="logo.png"');
+
+  // The extension is the response's format, not the source's.
+  stubFetch(() => img(PNG, { "content-type": "image/webp", "cf-resized": "internal=ok" }));
+  const resized = await handleImageRequest(imgReq("https://cdn.example.com/photos/team.v2.png?s=1", { query: "&w=64&q=75" }), {}, manifest);
+  assert.equal(resized.headers.get("content-disposition"), 'attachment; filename="team.webp"');
+
+  const inline = await handleImageRequest(imgReq("/logo.png", { query: "&w=64&q=75" }), publicFileEnv("image/jpeg"), { ...site, images: { ...site.images, contentDispositionType: "inline" } });
+  assert.equal(inline.headers.get("content-disposition"), 'inline; filename="logo.jpeg"');
+
+  // Names the content-disposition package quotes or encodes, and the
+  // fallback when the URL has no file name.
+  for (const [src, want] of [
+    ["https://cdn.example.com/a%22b.png", 'attachment; filename="a%22b.png"; filename*=UTF-8\'\'a%2522b.png'],
+    ["https://cdn.example.com/%E6%97%A5.png", 'attachment; filename="%E6%97%A5.png"; filename*=UTF-8\'\'%25E6%2597%25A5.png'],
+    ["https://cdn.example.com/dir/", 'attachment; filename="image.bin"'],
+    ['/q"x.png', 'attachment; filename="q\\"x.png"'],
+    ["/日.png", 'attachment; filename="?.png"; filename*=UTF-8\'\'%E6%97%A5.png'],
+  ]) {
+    stubFetch(() => img());
+    const res = await handleImageRequest(imgReq(encodeURIComponent(String(src)), { query: "&w=64&q=75" }), {}, manifest);
+    assert.equal(res.headers.get("content-disposition"), want, src);
+  }
 });
 
 void test("images.minimumCacheTTL is the edge cache TTL", async () => {
@@ -1031,4 +1109,13 @@ void test("an app answer that is not an image keeps its error status", async () 
   const res = await handleImageRequest(imgReq("/api/avatar"), {}, manifest, { loadLocal: internalFetch });
   assert.equal(res.status, 401);
   assert.equal(fetchCalls.length, 0);
+});
+
+void test("maxAgeOf reads s-maxage, then max-age, as Next's getMaxAge; contentDisposition falls back to attachment", () => {
+  assert.equal(maxAgeOf('public, max-age="120"'), 120);
+  assert.equal(maxAgeOf("S-MAXAGE=5, max-age=9"), 5);
+  assert.equal(maxAgeOf("max-age=abc"), 0);
+  assert.equal(maxAgeOf(null), 0);
+  assert.equal(contentDisposition("bad type!", "a.png"), 'attachment; filename="a.png"');
+  assert.equal(contentDisposition("INLINE", "a.png"), 'inline; filename="a.png"');
 });

@@ -75,8 +75,28 @@ const OUTPUT_FORMATS = new Map([
 ]);
 // Source types the Images binding can re-encode to as-is.
 const IMAGES_BINDING_OUTPUT = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
-// Upstream headers worth keeping on a passthrough response.
-const PASSTHROUGH_HEADERS = ["cache-control", "content-length", "etag", "last-modified"];
+// Upstream headers worth keeping on a passthrough response. Cache-Control
+// is Next's own (imageCacheControl), never the upstream's.
+const PASSTHROUGH_HEADERS = ["content-length", "etag", "last-modified"];
+// Next's Cache-Control for a static import (/_next/static/media): a year.
+const STATIC_IMAGE_CACHE_CONTROL = "public, max-age=315360000, immutable";
+// The file extension Next's Content-Disposition gives each output type (the
+// "mime" package send uses, with Next's avif / heic / jxl additions).
+const IMAGE_EXTENSIONS = new Map([
+  ["image/avif", "avif"],
+  ["image/webp", "webp"],
+  ["image/png", "png"],
+  ["image/apng", "apng"],
+  ["image/jpeg", "jpeg"],
+  ["image/gif", "gif"],
+  ["image/svg+xml", "svg"],
+  ["image/x-icon", "ico"],
+  ["image/bmp", "bmp"],
+  ["image/tiff", "tiff"],
+  ["image/heic", "heic"],
+  ["image/jxl", "jxl"],
+  ["image/jp2", "jp2"],
+]);
 
 /**
  * next.config images.remotePatterns entry, as the manifest carries it.
@@ -153,6 +173,9 @@ const PASSTHROUGH_HEADERS = ["cache-control", "content-length", "etag", "last-mo
 /**
  * @typedef {object} LoadArgs
  * @property {URL} resolvedURL
+ * @property {string} href  the source as Next's validateParams leaves it
+ *   (the raw ?url= for a local image, the parsed URL for a remote one): it
+ *   names the file in Content-Disposition and marks a static import
  * @property {URL} appURL
  * @property {boolean} sameOrigin
  * @property {ImageEnv} env
@@ -289,6 +312,7 @@ async function handle(request, env, manifest, hooks) {
   /** @type {LoadArgs} */
   const loadArgs = {
     resolvedURL,
+    href: source.local ? src : source.url.href,
     appURL: url,
     sameOrigin,
     env,
@@ -862,21 +886,106 @@ export function sniffImageType(b) {
 }
 
 /**
- * Headers every image response carries, whatever path produced it.
+ * Headers every image response carries, whatever path produced it. Cache-
+ * Control and Content-Disposition are the ones Next's image optimizer sends
+ * (setResponseHeaders); headers must already carry the output Content-Type.
  * @param {Headers} headers
- * @param {string} defaultCacheControl
+ * @param {Upstream} upstream the source image
+ * @param {LoadArgs} loadArgs
  * @param {boolean} varyAccept
- * @param {ImageLimits} limits
  * @returns {Headers}
  */
-function secureImageHeaders(headers, defaultCacheControl, varyAccept, limits) {
-  if (!headers.has("cache-control")) headers.set("cache-control", defaultCacheControl);
+function secureImageHeaders(headers, upstream, loadArgs, varyAccept) {
+  const { limits } = loadArgs;
+  headers.set("cache-control", imageCacheControl(loadArgs, upstream.response.headers.get("cache-control")));
   if (varyAccept) headers.append("vary", "accept");
   headers.set("content-security-policy", limits.csp);
-  headers.set("content-disposition", limits.disposition);
+  headers.set(
+    "content-disposition",
+    contentDisposition(limits.disposition, imageFileName(loadArgs.href, headers.get("content-type"))),
+  );
   headers.set("x-content-type-options", "nosniff");
   headers.delete("set-cookie");
   return headers;
+}
+
+/**
+ * Next's image Cache-Control: a static import (/_next/static/media) is
+ * immutable for a year; anything else is cached for the source's own
+ * s-maxage / max-age, raised to images.minimumCacheTTL, and must
+ * revalidate (image-optimizer.js setResponseHeaders, transform.js).
+ * @param {LoadArgs} loadArgs
+ * @param {string | null} upstreamCacheControl the source's Cache-Control
+ * @returns {string}
+ */
+function imageCacheControl(loadArgs, upstreamCacheControl) {
+  const base = loadArgs.manifest.basePath ?? "";
+  const { href } = loadArgs;
+  if (href.startsWith(`${base}/_next/static/media`) || href.startsWith(`${base}/_next/static/immutable/media`)) {
+    return STATIC_IMAGE_CACHE_CONTROL;
+  }
+  return `public, max-age=${String(Math.max(loadArgs.limits.ttl, maxAgeOf(upstreamCacheControl)))}, must-revalidate`;
+}
+
+/**
+ * Next's getMaxAge: s-maxage, else max-age, of a Cache-Control value; 0
+ * when it has neither.
+ * @param {string | null} cacheControl
+ * @returns {number}
+ */
+export function maxAgeOf(cacheControl) {
+  /** @type {Map<string, string>} */
+  const directives = new Map();
+  for (const directive of (cacheControl ?? "").split(",")) {
+    const [key = "", value = ""] = directive.trim().split("=", 2);
+    directives.set(key.toLowerCase(), value.toLowerCase());
+  }
+  let age = [directives.get("s-maxage"), directives.get("max-age")].find((v) => v !== undefined && v !== "") ?? "";
+  if (age.startsWith('"') && age.endsWith('"')) age = age.slice(1, -1);
+  const n = Number.parseInt(age, 10);
+  return Number.isNaN(n) ? 0 : n;
+}
+
+/**
+ * Next's getFileNameWithExtension: the last path segment of the source up
+ * to its first dot, with the output type's extension; "image.bin" when the
+ * source names no file or the type has no extension.
+ * @param {string} href
+ * @param {string | null} contentType the output Content-Type
+ * @returns {string}
+ */
+function imageFileName(href, contentType) {
+  const query = href.indexOf("?");
+  const path = query === -1 ? href : href.slice(0, query);
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  const extension = IMAGE_EXTENSIONS.get((contentType ?? "").replace(/;.*$/s, "").trim().toLowerCase());
+  if (!last || !extension) return "image.bin";
+  const [name = ""] = last.split(".", 1);
+  return `${name}.${extension}`;
+}
+
+/**
+ * The Content-Disposition value the content-disposition package (which Next
+ * uses) builds for a file name: a quoted filename, with ISO-8859-1
+ * stand-ins and a UTF-8 filename* when the name needs one.
+ * @param {string} type "attachment" or "inline"
+ * @param {string} fileName
+ * @returns {string}
+ */
+export function contentDisposition(type, fileName) {
+  const kind = /^[!#$%&'*+.0-9A-Z^_`a-z|~-]+$/.test(type) ? type.toLowerCase() : IMAGE_DISPOSITION;
+  const isQuotable = /^[\x20-\x7e\x80-\xff]+$/.test(fileName);
+  const latin1 = fileName.replace(/[^\x20-\x7e\xa0-\xff]/g, "?");
+  const hasFallback = latin1 !== fileName;
+  let out = kind;
+  if (isQuotable || hasFallback) out += `; filename="${(hasFallback ? latin1 : fileName).replace(/([\\"])/g, "\\$1")}"`;
+  if (hasFallback || !isQuotable || /%[0-9A-Fa-f]{2}/.test(fileName)) {
+    // The package percent-encodes the token-unsafe characters
+    // encodeURIComponent leaves alone: ' ( ) *.
+    const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    out += `; filename*=UTF-8''${encoded}`;
+  }
+  return out;
 }
 
 /**
@@ -888,8 +997,7 @@ function secureImageHeaders(headers, defaultCacheControl, varyAccept, limits) {
  * @returns {Response}
  */
 function svgAsIs(upstream, loadArgs, varyAccept) {
-  const { limits } = loadArgs;
-  const headers = secureImageHeaders(new Headers({ "content-type": upstream.contentType }), `public, max-age=${String(limits.ttl)}`, varyAccept, limits);
+  const headers = secureImageHeaders(new Headers({ "content-type": upstream.contentType }), upstream, loadArgs, varyAccept);
   return new Response(upstream.body, { status: 200, headers });
 }
 
@@ -921,7 +1029,7 @@ async function transformWithCloudflareImages(images, loadArgs, { width, quality,
     console.error("[nextcompile image] Cloudflare Images transform failed", err);
     throw new ImageError(502, "image transform failed");
   }
-  const headers = secureImageHeaders(new Headers(resp.headers), `public, max-age=${String(limits.ttl)}, immutable`, varyAccept, limits);
+  const headers = secureImageHeaders(new Headers(resp.headers), upstream, loadArgs, varyAccept);
   return new Response(resp.body, { status: resp.status, headers });
 }
 
@@ -1007,7 +1115,7 @@ async function transformWithWasmAndCache(transform, request, loadArgs, { width, 
   const headers = secureImageHeaders(new Headers({
     "content-type": contentType,
     "x-nextcompile-image": "wasm",
-  }), `public, max-age=${String(limits.ttl)}, immutable`, varyAccept, limits);
+  }), upstream, loadArgs, varyAccept);
   const resp = new Response(body, { status: 200, headers });
   if (edgeCache) {
     try {
@@ -1047,7 +1155,7 @@ async function passthroughFetch(loadArgs, { width, quality, format, varyAccept }
     if (v !== null) headers.set(name, v);
   }
   headers.set("x-nextcompile-image", upstream.response.headers.has("cf-resized") ? "cf-image" : "passthrough");
-  secureImageHeaders(headers, `public, max-age=${String(limits.ttl)}`, varyAccept, limits);
+  secureImageHeaders(headers, upstream, loadArgs, varyAccept);
   return new Response(upstream.body, { status: upstream.response.status, headers });
 }
 

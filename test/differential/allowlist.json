@@ -12,26 +12,6 @@
     },
     {
       "kind": "bug",
-      "finding": "DIFF-2",
-      "scenario": "next/image",
-      "probe": "local png *",
-      "field": "header:cache-control",
-      "reference": "^public, max-age=14400, must-revalidate$",
-      "cloudflare": "^public, max-age=0$",
-      "reason": "Image passthrough copies the source's Cache-Control instead of applying images.minimumCacheTTL as Next does."
-    },
-    {
-      "kind": "bug",
-      "finding": "DIFF-2",
-      "scenario": "next/image",
-      "probe": "local png *",
-      "field": "header:content-disposition",
-      "reference": "^attachment; filename=",
-      "cloudflare": "^attachment$",
-      "reason": "Image responses carry no filename in Content-Disposition, which Next sets from the source's name and the output format."
-    },
-    {
-      "kind": "bug",
       "finding": "DIFF-4",
       "scenario": "*",
       "probe": "*",
@@ -93,6 +73,15 @@
       "reference": "^image/webp$",
       "cloudflare": "^image/png$",
       "reason": "Local workerd has no Cloudflare Image Resizing, so the source is passed through unconverted (x-nextcompile-image: passthrough). Resizing is only testable on a preview deploy."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:content-disposition",
+      "reference": "^attachment; filename=\"logo\\.webp\"$",
+      "cloudflare": "^attachment; filename=\"logo\\.png\"$",
+      "reason": "The file name's extension follows the format served, as in Next; locally the source is passed through as PNG (see content-type above)."
     },
     {
       "kind": "intended",
