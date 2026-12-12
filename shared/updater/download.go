@@ -59,34 +59,23 @@ func detectArchiveName(version, binaryBase, goos, goarch string) string {
 	return fmt.Sprintf("%s_%s_%s_%s%s", binaryBase, cleanVersion, goos, goarch, ext)
 }
 
-// fetchChecksums downloads checksums.txt for tag. Every release publishes
-// it (GoReleaser's checksum step), so a failure is an error: installing
-// without it would install an archive nobody checked.
-func (u *updater) fetchChecksums(ctx context.Context, tag string) (map[string]string, error) {
-	checksums, err := downloadChecksums(ctx, u.downloadBase+"/"+tag+"/checksums.txt", u.maxChecksumsBytes)
-	if err != nil {
-		return nil, fmt.Errorf("%w for %s: %w", errChecksumsUnavailable, tag, err)
-	}
-
-	return checksums, nil
-}
-
-// downloadChecksums downloads and parses a checksums file, refusing a body
-// over limit bytes.
-func downloadChecksums(ctx context.Context, url string, limit int64) (map[string]string, error) {
+// downloadSmall downloads a small release file (checksums.txt or its
+// signature), refusing a body over limit bytes. A non-200 answer is a
+// *statusError, so callers can tell a missing asset (404) from a failure.
+func downloadSmall(ctx context.Context, url string, limit int64) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, checksumsTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return nil, fmt.Errorf("build checksums request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 
 	client := &http.Client{Timeout: checksumsTimeout}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch checksums: %w", err)
+		return nil, fmt.Errorf("fetch %s: %w", assetName(url), err)
 	}
 	defer closeBestEffort(resp.Body)
 
@@ -96,10 +85,15 @@ func downloadChecksums(ctx context.Context, url string, limit int64) (map[string
 
 	body, err := readLimited(resp.Body, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read checksums: %w", err)
+		return nil, fmt.Errorf("read %s: %w", assetName(url), err)
 	}
 
-	return parseChecksums(string(body)), nil
+	return body, nil
+}
+
+// assetName is the last path element of a release download URL.
+func assetName(url string) string {
+	return url[strings.LastIndex(url, "/")+1:]
 }
 
 // readLimited reads all of r, or fails with errDownloadTooLarge once it has
@@ -135,13 +129,14 @@ func parseChecksums(body string) map[string]string {
 }
 
 // downloadVerified downloads a release asset and checks it against the
-// release's checksums.txt. Self-update and `upgrade-daemon` both use it. It
-// fails closed: when checksums.txt cannot be fetched, has no entry for the
-// asset, or the sum does not match, it returns a verification error and the
-// caller installs nothing. The daemon's auto-update logs it and tries again
+// release's signed checksums.txt. Self-update, `upgrade-daemon` and prepare's
+// Caddy install all use it. It fails closed: when checksums.txt cannot be
+// fetched, its signature is bad (or missing on a release that must be
+// signed), it has no entry for the asset, or the sum does not match, it
+// returns a verification error and the caller installs nothing. The daemon's auto-update logs it and tries again
 // at its next check.
 func (u *updater) downloadVerified(ctx context.Context, tag, assetName, destPath string, opts *UpdateOptions) error {
-	checksums, err := u.fetchChecksums(ctx, tag)
+	checksums, err := u.fetchVerifiedChecksums(ctx, tag)
 	if err != nil {
 		return newUpdateError(stageVerification, unverifiedReleaseMessage, true, err)
 	}

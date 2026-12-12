@@ -239,37 +239,64 @@ func (scanner *regexAlternativeScanner) balanced() bool {
 	return !scanner.escaped && scanner.classDepth == 0 && scanner.groupDepth == 0
 }
 
+// middlewareConditionMatches is Next's matchHas for one has/missing item
+// (shared/lib/router/utils/prepare-destination.ts): no match for an empty
+// value, and the pattern anchored as new RegExp('^' + value + '$'), with no
+// group, exactly as JS builds it.
 func middlewareConditionMatches(
 	condition nextcore.MiddlewareCondition, req *http.Request,
 ) (matched, supported bool) {
-	var value string
-
-	switch strings.ToLower(condition.Type) {
-	case routeConditionHeader:
-		value = req.Header.Get(condition.Key)
-	case "cookie":
-		cookie, err := req.Cookie(condition.Key)
-		if err != nil {
-			return false, true
-		}
-
-		value = cookie.Value
-	case "query":
-		value = req.URL.Query().Get(condition.Key)
-	case "host":
-		value = req.Host
-	default:
+	value, supported := middlewareConditionValue(condition, req)
+	if !supported {
 		return false, false
 	}
 
-	if condition.Value == "" {
-		return value != "", true
+	if value == "" {
+		return false, true
 	}
 
-	re, err := regexp.Compile(condition.Value)
+	if condition.Value == "" {
+		return true, true
+	}
+
+	re, err := regexp.Compile("^" + condition.Value + "$")
 	if err == nil {
 		return re.MatchString(value), true
 	}
 
 	return false, false
+}
+
+// middlewareConditionValue is the value matchHas reads for condition's type,
+// "" when absent. supported is false for a type it does not know.
+func middlewareConditionValue(
+	condition nextcore.MiddlewareCondition, req *http.Request,
+) (value string, supported bool) {
+	switch strings.ToLower(condition.Type) {
+	case routeConditionHeader:
+		// Node joins a repeated header with ", ".
+		return strings.Join(req.Header.Values(condition.Key), ", "), true
+	case "cookie":
+		cookie, err := req.Cookie(condition.Key)
+		if err != nil {
+			return "", true
+		}
+
+		return cookie.Value, true
+	case "query":
+		// A repeated parameter is an array; matchHas tests its last item.
+		values := req.URL.Query()[condition.Key]
+		if len(values) == 0 {
+			return "", true
+		}
+
+		return values[len(values)-1], true
+	case "host":
+		// The hostname: the Host header without its port, lowercased.
+		host, _, _ := strings.Cut(req.Host, ":")
+
+		return strings.ToLower(host), true
+	default:
+		return "", false
+	}
 }

@@ -109,7 +109,10 @@ type SidecarHandler struct {
 	routes        map[string]*cachedEntry
 	hasMiddleware bool
 
-	imageSem       chan struct{}
+	imageSem chan struct{}
+	// imageSweptAt is when the image cache was last swept of expired
+	// entries (unix seconds); see maybeSweepImageCache.
+	imageSweptAt   atomic.Int64
 	deviceSizes    map[int]struct{}
 	nodeOrigin     *url.URL
 	nodeTransport  *http.Transport
@@ -281,6 +284,7 @@ func newSidecarHandlerState(
 		routes:         make(map[string]*cachedEntry),
 		hasMiddleware:  sidecarHasMiddleware(meta),
 		imageSem:       make(chan struct{}, memoryAwareImageWorkers(sidecarImageWorkers(meta))),
+		imageSweptAt:   atomic.Int64{},
 		deviceSizes:    sidecarDeviceSizes(meta),
 		nodeOrigin:     nodeOrigin,
 		nodeTransport:  nil,

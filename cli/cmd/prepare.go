@@ -285,7 +285,7 @@ func prepareServer(
 	// available behind --ansible until the Go path has proven parity in the
 	// field, but it is no longer what a new user pays for.
 	if !opts.useAnsible {
-		err := runPrepareAgent(ctx, serverName, serverCfg, out, opts.agent, deps.openSSH)
+		err := runPrepareAgent(ctx, serverName, serverCfg, out, opts.agent, deps.openSSH, deps.verifyChecksums)
 		if err != nil {
 			log.Error("Preparation failed: %v", err)
 

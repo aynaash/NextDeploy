@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aynaash/nextdeploy/v2/shared"
@@ -171,5 +172,53 @@ func TestRecordBuildDiagnosticsIgnoresOtherErrors(t *testing.T) {
 
 	if d := run.recordBuildDiagnostics(errShipTestNotBuild); d != nil || run.rep.Diagnostics != nil {
 		t.Errorf("unexpected diagnostics: %+v", d)
+	}
+}
+
+// Warnings from any package's logger during the run are repeated at the end
+// and land in the --json report, each once.
+func TestShipRecapsWarnings(t *testing.T) {
+	run, out := newTestShipRun(t, shipTestJSONOptions())
+
+	var logged bytes.Buffer
+
+	run.log = shared.New(&logged, "", 0, shared.LevelDebug)
+	other := shared.New(&bytes.Buffer{}, "", 0, shared.LevelDebug)
+
+	other.Warn("Cache invalidation failed (non-fatal): cache purge failed: 401")
+	other.Warn("Cache invalidation failed (non-fatal): cache purge failed: 401")
+	other.Info("not a problem")
+
+	run.finish()
+
+	var rep shipReport
+
+	err := json.Unmarshal(out.Bytes(), &rep)
+	if err != nil {
+		t.Fatalf("stdout is not one JSON object: %q", out.String())
+	}
+
+	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "cache purge failed: 401") {
+		t.Errorf("warnings = %q", rep.Warnings)
+	}
+
+	if !strings.Contains(logged.String(), "1 warning(s) in this run") ||
+		!strings.Contains(logged.String(), "• Cache invalidation failed") {
+		t.Errorf("recap not printed:\n%s", logged.String())
+	}
+}
+
+// A clean run prints no recap.
+func TestShipNoRecapWithoutWarnings(t *testing.T) {
+	run, _ := newTestShipRun(t, shipTestJSONOptions())
+
+	var logged bytes.Buffer
+
+	run.log = shared.New(&logged, "", 0, shared.LevelDebug)
+
+	run.finish()
+
+	if strings.Contains(logged.String(), "warning(s) in this run") || run.rep.Warnings != nil {
+		t.Errorf("clean run printed a recap:\n%s", logged.String())
 	}
 }

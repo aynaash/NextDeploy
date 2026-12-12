@@ -17,7 +17,7 @@ import (
 // testLocalHost uses timeout for every command, package managers included,
 // and a short grace period so a test never waits the production 30s.
 func testLocalHost(timeout time.Duration) *LocalHost {
-	return &LocalHost{timeout: timeout, packageTimeout: timeout, indexTimeout: timeout, waitDelay: time.Second}
+	return &LocalHost{timeout: timeout, packageTimeout: timeout, indexTimeout: timeout, waitDelay: time.Second, releases: nil}
 }
 
 func TestNewHostUsesTheDefaultCommandTimeouts(t *testing.T) {
@@ -33,7 +33,7 @@ func TestNewHostUsesTheDefaultCommandTimeouts(t *testing.T) {
 func TestTimeoutForPackageManagers(t *testing.T) {
 	t.Parallel()
 
-	host := &LocalHost{timeout: time.Minute, packageTimeout: time.Hour, indexTimeout: 2 * time.Minute, waitDelay: 0}
+	host := &LocalHost{timeout: time.Minute, packageTimeout: time.Hour, indexTimeout: 2 * time.Minute, waitDelay: 0, releases: nil}
 
 	nodeScript := nodeInstallScript(PkgApt)
 	rpmNodeScript := nodeInstallScript(PkgDnf)
@@ -83,6 +83,7 @@ func TestLocalHostSendsSIGTERMBeforeKill(t *testing.T) {
 
 	host := &LocalHost{
 		timeout: 100 * time.Millisecond, packageTimeout: time.Minute, indexTimeout: time.Minute, waitDelay: 5 * time.Second,
+		releases: nil,
 	}
 
 	// The trap only fires on SIGTERM; SIGKILL could not print anything.
@@ -98,7 +99,7 @@ func TestLocalHostKillsAfterWaitDelay(t *testing.T) {
 
 	host := &LocalHost{
 		timeout: 50 * time.Millisecond, packageTimeout: time.Minute, indexTimeout: time.Minute,
-		waitDelay: 200 * time.Millisecond,
+		waitDelay: 200 * time.Millisecond, releases: nil,
 	}
 
 	start := time.Now()
