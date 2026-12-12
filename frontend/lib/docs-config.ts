@@ -141,7 +141,7 @@ export const docCategories: DocCategory[] = [
             { title: 'Limitations', href: '/docs/reference/limitations' },
             { title: 'Troubleshooting', href: '/docs/reference/troubleshooting' },
             { title: 'FAQ', href: '/docs/reference/faq' },
-            { title: 'Upgrading to 2.2', href: '/docs/reference/upgrading' },
+            { title: 'Upgrading to 3.0', href: '/docs/reference/upgrading' },
         ],
     },
     {

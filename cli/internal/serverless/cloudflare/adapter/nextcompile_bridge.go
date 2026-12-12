@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
-	"github.com/aynaash/nextdeploy/v2/shared/protection"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/protection"
 )
 
 // errNoProtection means cloudflare.protection is absent or disabled. The

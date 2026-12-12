@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
 )
 
 func TestInspectWorkerOutput_EmptyFileFails(t *testing.T) {

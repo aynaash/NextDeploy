@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/credstore"
+	"github.com/aynaash/nextdeploy/v3/shared/credstore"
 )
 
 var errCredsTestPrompt = errors.New("interrupt")

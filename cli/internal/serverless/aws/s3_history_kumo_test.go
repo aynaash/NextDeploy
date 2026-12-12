@@ -19,7 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/core"
 )
 
 // kumoS3 is a path-style S3 client for the kumo provider, with a fresh bucket.

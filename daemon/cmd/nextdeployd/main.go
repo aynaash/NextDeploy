@@ -17,15 +17,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/caddyban"
-	daemoniclient "github.com/aynaash/nextdeploy/v2/daemon/internal/client"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/config"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/daemon"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/prepare"
-	daemonwire "github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
-	"github.com/aynaash/nextdeploy/v2/shared/traffic"
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/caddyban"
+	daemoniclient "github.com/aynaash/nextdeploy/v3/daemon/internal/client"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/config"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/daemon"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/prepare"
+	daemonwire "github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared/hostsec"
+	"github.com/aynaash/nextdeploy/v3/shared/traffic"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 // Process exit codes. exitUsage matches what the flag package uses for a bad

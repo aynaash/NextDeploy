@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // bridgeJS is the Node.js shim that the Lambda runtime executes. It:

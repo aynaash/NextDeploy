@@ -31,7 +31,7 @@ import (
 
 	"aead.dev/minisign"
 
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 const (

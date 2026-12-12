@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // Copied from a Next 16.4.6 build: a force-static page that calls notFound()

@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/cicd"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 func read(t *testing.T, path string) string {

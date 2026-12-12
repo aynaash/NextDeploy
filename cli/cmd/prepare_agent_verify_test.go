@@ -16,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
-const testReleaseTag = "v2.2.0"
+const testReleaseTag = "v3.0.0"
 
 var errTestVerify = errors.New("signature does not verify")
 
@@ -34,8 +34,8 @@ func sha256Of(data []byte) string {
 
 // testChecksums is a checksums.txt listing testDaemonArchive for amd64.
 func testChecksums() string {
-	return sha256Of(testDaemonArchive()) + "  nextdeployd_2.2.0_linux_amd64.tar.gz\n" +
-		strings.Repeat("b", 64) + "  nextdeploy_2.2.0_linux_amd64.tar.gz\n"
+	return sha256Of(testDaemonArchive()) + "  nextdeployd_3.0.0_linux_amd64.tar.gz\n" +
+		strings.Repeat("b", 64) + "  nextdeploy_3.0.0_linux_amd64.tar.gz\n"
 }
 
 // testPin is the pin pinRelease makes from testChecksums.
@@ -100,12 +100,12 @@ func TestParseReleaseCheck(t *testing.T) {
 
 	for name, out := range map[string]string{
 		"empty":                "",
-		"no checksums":         releaseTagMarker + " v2.2.0\n",
-		"unsafe tag":           releaseTagMarker + " v2.2.0;reboot\n" + releaseFile(checksumsFile, "x"),
-		"short body":           releaseTagMarker + " v2.2.0\n" + releaseFileMarker + " checksums.txt 999\nabc\n",
-		"bad length":           releaseTagMarker + " v2.2.0\n" + releaseFileMarker + " checksums.txt x\nabc\n",
-		"no end marker":        releaseTagMarker + " v2.2.0\n" + releaseFileMarker + " checksums.txt 3\nabcdef\n",
-		"only an unknown file": releaseTagMarker + " v2.2.0\n" + releaseFile("other", "x"),
+		"no checksums":         releaseTagMarker + " v3.0.0\n",
+		"unsafe tag":           releaseTagMarker + " v3.0.0;reboot\n" + releaseFile(checksumsFile, "x"),
+		"short body":           releaseTagMarker + " v3.0.0\n" + releaseFileMarker + " checksums.txt 999\nabc\n",
+		"bad length":           releaseTagMarker + " v3.0.0\n" + releaseFileMarker + " checksums.txt x\nabc\n",
+		"no end marker":        releaseTagMarker + " v3.0.0\n" + releaseFileMarker + " checksums.txt 3\nabcdef\n",
+		"only an unknown file": releaseTagMarker + " v3.0.0\n" + releaseFile("other", "x"),
 	} {
 		_, parseErr := parseReleaseCheck(out)
 		if !errors.Is(parseErr, errReleaseCheck) {
@@ -125,11 +125,11 @@ func TestPinRelease(t *testing.T) {
 	failing := func(string, []byte, []byte, io.Writer) (map[string]string, error) { return nil, errTestVerify }
 
 	_, err = pinRelease(check, failing, io.Discard)
-	if !errors.Is(err, errTestVerify) || !strings.Contains(err.Error(), "verify nextdeploy v2.2.0") {
+	if !errors.Is(err, errTestVerify) || !strings.Contains(err.Error(), "verify nextdeploy v3.0.0") {
 		t.Fatalf("verifier failure err = %v", err)
 	}
 
-	check.checksums = []byte("cccc  nextdeploy_2.2.0_linux_amd64.tar.gz\nnothex  nextdeployd_2.2.0_linux_arm64.tar.gz\n")
+	check.checksums = []byte("cccc  nextdeploy_3.0.0_linux_amd64.tar.gz\nnothex  nextdeployd_3.0.0_linux_arm64.tar.gz\n")
 
 	_, err = pinRelease(check, acceptChecksums, io.Discard)
 	if !errors.Is(err, errDaemonNotListed) {
@@ -138,7 +138,7 @@ func TestPinRelease(t *testing.T) {
 }
 
 // TestRunPrepareAgentRefusesUnverifiedRelease uses the real verifier: the
-// test release is v2.2.0 and has no signature this binary trusts, so
+// test release is v3.0.0 and has no signature this binary trusts, so
 // nothing is installed.
 func TestRunPrepareAgentRefusesUnverifiedRelease(t *testing.T) {
 	for name, reply := range map[string]string{"unsigned": unsignedReleaseCheck(), "signed by another key": signedReleaseCheck()} {
@@ -149,7 +149,7 @@ func TestRunPrepareAgentRefusesUnverifiedRelease(t *testing.T) {
 
 		err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, noAgentFlags(),
 			func(string) (sshDeploySession, error) { return session, nil }, updater.VerifyReleaseChecksums)
-		if err == nil || !strings.Contains(err.Error(), "verify nextdeploy v2.2.0") {
+		if err == nil || !strings.Contains(err.Error(), "verify nextdeploy v3.0.0") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 
@@ -288,7 +288,7 @@ func TestBootstrapScriptInstallsOnlyTheVerifiedArchive(t *testing.T) {
 	prepareRequireSh(t)
 
 	files := t.TempDir()
-	writeReleaseFile(t, filepath.Join(files, "nextdeployd_2.2.0_linux_amd64.tar.gz"), "swapped archive")
+	writeReleaseFile(t, filepath.Join(files, "nextdeployd_3.0.0_linux_amd64.tar.gz"), "swapped archive")
 
 	out, err := runScript(t, fakeFetchBin(t, files), bootstrapScript("", testPin()))
 	if err == nil || !strings.Contains(out, "does not match the sha256 in its verified checksums.txt") ||
@@ -296,12 +296,12 @@ func TestBootstrapScriptInstallsOnlyTheVerifiedArchive(t *testing.T) {
 		t.Fatalf("swapped archive: err %v\n%s", err, out)
 	}
 
-	writeReleaseFile(t, filepath.Join(files, "nextdeployd_2.2.0_linux_amd64.tar.gz"), string(testDaemonArchive()))
+	writeReleaseFile(t, filepath.Join(files, "nextdeployd_3.0.0_linux_amd64.tar.gz"), string(testDaemonArchive()))
 
 	// The stand-in archive is not a real tar, so the script stops at
 	// extraction, after the check and before anything is installed.
 	out, err = runScript(t, fakeFetchBin(t, files), bootstrapScript("", testPin()))
-	if err == nil || strings.Contains(out, "Installed:") || !strings.Contains(out, "nextdeployd v2.2.0 archive verified (sha256 "+sha256Of(testDaemonArchive())+")") {
+	if err == nil || strings.Contains(out, "Installed:") || !strings.Contains(out, "nextdeployd v3.0.0 archive verified (sha256 "+sha256Of(testDaemonArchive())+")") {
 		t.Fatalf("genuine archive was not verified:\n%s", out)
 	}
 

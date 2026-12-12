@@ -22,7 +22,7 @@ import (
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
-	cfgtypes "github.com/aynaash/nextdeploy/v2/shared/config"
+	cfgtypes "github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // kumoCreateFunction creates a bare function from the kumo code object.

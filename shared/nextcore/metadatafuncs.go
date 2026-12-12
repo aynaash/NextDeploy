@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v3/shared/nextbuild"
 )
 
 const (

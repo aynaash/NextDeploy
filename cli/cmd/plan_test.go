@@ -3,7 +3,7 @@ package cmd
 import (
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless"
 )
 
 func TestFilterPlanByModules(t *testing.T) {

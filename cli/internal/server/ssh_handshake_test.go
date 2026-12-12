@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // silentListener accepts TCP connections and never says a word, like an

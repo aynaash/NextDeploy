@@ -11,7 +11,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v3/shared"
 )
 
 // metadataMaxBytes caps how much of a tarball entry we'll read as metadata.

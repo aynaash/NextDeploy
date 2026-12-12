@@ -13,11 +13,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/envstore"
-	"github.com/aynaash/nextdeploy/v2/shared/secenv"
-	"github.com/aynaash/nextdeploy/v2/shared/secrets"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/envstore"
+	"github.com/aynaash/nextdeploy/v3/shared/secenv"
+	"github.com/aynaash/nextdeploy/v3/shared/secrets"
 )
 
 const (

@@ -3,7 +3,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/initialcommand"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/initialcommand"
 )
 
 // PackageManager  manage type can be either bun pnpm npm or yarn.

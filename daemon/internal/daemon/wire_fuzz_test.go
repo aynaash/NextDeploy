@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 )
 
 // fuzzSecret signs the commands the wire fuzzers build.

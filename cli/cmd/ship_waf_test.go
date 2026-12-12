@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // TestShipNoteWAFMode: ship records app.waf.mode in the report and prints the

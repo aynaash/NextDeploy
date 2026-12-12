@@ -9,9 +9,9 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared/hostsec"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // A fleet deploy (`nextdeploy ship --all`) splits ship in two, so every

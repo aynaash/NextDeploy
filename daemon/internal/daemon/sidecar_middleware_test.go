@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 func middlewareTestCondition(kind, key, value string) nextcore.MiddlewareCondition {

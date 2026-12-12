@@ -3,8 +3,8 @@ package caddy
 import (
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // HSTSFromConfig maps app.hsts from nextdeploy.yml (nil means not set).

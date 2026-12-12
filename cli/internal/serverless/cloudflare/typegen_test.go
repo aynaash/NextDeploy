@@ -7,7 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // allBindingsYAML declares one binding of every kind GenerateEnvDTS knows.

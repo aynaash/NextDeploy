@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // TestShipNoteCSPMode: ship records app.csp.mode in the report and prints the

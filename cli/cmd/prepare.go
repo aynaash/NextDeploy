@@ -16,13 +16,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/v2/shared/palette"
+	"github.com/aynaash/nextdeploy/v3/shared/palette"
 )
 
 // preparePlaybookYAML is the Ansible playbook `prepare` runs on the server.

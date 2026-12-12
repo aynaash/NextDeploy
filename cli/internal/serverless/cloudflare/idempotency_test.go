@@ -9,7 +9,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
-	"github.com/aynaash/nextdeploy/v2/internal/packaging"
+	"github.com/aynaash/nextdeploy/v3/internal/packaging"
 )
 
 // bundleSum mirrors how DeployCompute fingerprints the worker bundle (SHA-256

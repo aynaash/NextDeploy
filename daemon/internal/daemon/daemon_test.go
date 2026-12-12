@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 )
 
 // newDaemonForTest wires a daemon with a quiet sidecar manager, a socket

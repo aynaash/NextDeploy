@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
 )
 
 // ufwAddedOpen is `ufw show added` on a host prepared without

@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/adapter"
-	"github.com/aynaash/nextdeploy/v2/internal/packaging"
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/adapter"
+	"github.com/aynaash/nextdeploy/v3/internal/packaging"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // This file exists only under the differential build tag. It runs the part

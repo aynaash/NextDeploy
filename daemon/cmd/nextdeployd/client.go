@@ -12,11 +12,11 @@ import (
 	"strconv"
 	"strings"
 
-	daemoniclient "github.com/aynaash/nextdeploy/v2/daemon/internal/client"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/prepare"
-	daemonwire "github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	daemoniclient "github.com/aynaash/nextdeploy/v3/daemon/internal/client"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/prepare"
+	daemonwire "github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // Paths the root daemon uses. Non-root runs keep everything under ~/.nextdeploy.

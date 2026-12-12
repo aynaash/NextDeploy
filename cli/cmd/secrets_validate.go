@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/cachehandler"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/cachehandler"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
 )
 
 // errQuotedSecret means a value NextDeploy checks still has the quotes of

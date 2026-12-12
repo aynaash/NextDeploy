@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // Drop reasons logged for each Doppler key that is not pushed.

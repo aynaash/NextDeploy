@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/core"
 )
 
 // emptyResMap returns a ServerlessResourceMap with every field explicitly

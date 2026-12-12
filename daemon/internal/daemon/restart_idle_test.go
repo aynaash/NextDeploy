@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 )
 
 // TestCloseAndDrainWithin: idle at once closes; a lock released in time

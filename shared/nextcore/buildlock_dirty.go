@@ -13,7 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/aynaash/nextdeploy/v2/shared/git"
+	"github.com/aynaash/nextdeploy/v3/shared/git"
 )
 
 // dirtyHashUnknown is stored in build.lock when the working tree could not be

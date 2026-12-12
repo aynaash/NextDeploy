@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/buildflow"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/buildflow"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // Why every VPS build pins the Server Actions key:

@@ -20,8 +20,8 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/queues"
 	"github.com/cloudflare/cloudflare-go/v6/vectorize"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // cfstate record kinds handled by the legacy (non-driver) teardown path.

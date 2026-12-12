@@ -1,6 +1,6 @@
 ---
-title: Upgrading to 2.2
-lede: "Two changes in 2.2 can stop a setup that worked on 2.1: the Cloudflare state key and stricter config loading. Each one, the error you'll see, and the fix. Plus: releases are signed from 2.2.0."
+title: Upgrading to 3.0
+lede: "Two changes in 3.0 can stop a setup that worked on 2.x: the Cloudflare state key and stricter config loading. Each one, the error you'll see, and the fix. Plus: releases are signed from 3.0.0, and the Go module path is now /v3."
 status: ready
 sourceRef: cli/internal/serverless/cloudflare/state_sync.go, shared/config/load.go, shared/config/validate_cloudflare.go, shared/config/validate_cloudflare_bindings.go, shared/updater/download.go
 related:
@@ -22,7 +22,7 @@ This only affects you if you set `NEXTDEPLOY_CF_STATE_KEY`. That variable turns 
 
 ### What changed
 
-`NEXTDEPLOY_CF_STATE_KEY` must now be base64 or hex of at least 32 random bytes. Before 2.2, any text of 32 characters or more worked, because NextDeploy hashed it once with SHA-256 to get the key. A passphrase hashed once can be guessed offline by anyone who gets a copy of the state file. A random key can't.
+`NEXTDEPLOY_CF_STATE_KEY` must now be base64 or hex of at least 32 random bytes. Before 3.0, any text of 32 characters or more worked, because NextDeploy hashed it once with SHA-256 to get the key. A passphrase hashed once can be guessed offline by anyone who gets a copy of the state file. A random key can't.
 
 ### What you'll see
 
@@ -67,7 +67,7 @@ A key made with `openssl rand -hex 32` works too. A value with too few distinct 
 
 ### What changed
 
-`nextdeploy.yml` is now checked when any command loads it, not when a command gets to the part that uses a value. Before 2.2, a typo like `target_type: vsp` loaded fine, and then each command did something different with it: `destroy` and `rollback` said `unknown target_type` only once they ran, and `secrets` fell back to VPS.
+`nextdeploy.yml` is now checked when any command loads it, not when a command gets to the part that uses a value. Before 3.0, a typo like `target_type: vsp` loaded fine, and then each command did something different with it: `destroy` and `rollback` said `unknown target_type` only once they ran, and `secrets` fell back to VPS.
 
 ### Targets
 
@@ -109,12 +109,23 @@ A `ref` points at a resource NextDeploy creates for you under `resources`, so yo
 
 ## Releases are signed
 
-From v2.2.0, every release's `checksums.txt` is signed with minisign, and `nextdeploy update` checks the signature with the public key built into the binary before it trusts any checksum. A release from v2.2.0 on without a signature is refused:
+From v3.0.0, every release's `checksums.txt` is signed with minisign, and `nextdeploy update` checks the signature with the public key built into the binary before it trusts any checksum. A release from v3.0.0 on without a signature is refused:
 
 ```text
-checksums.txt is not signed: v2.2.0 has no checksums.txt.minisig, and every release from v2.2.0 on is signed
+checksums.txt is not signed: v3.0.0 has no checksums.txt.minisig, and every release from v3.0.0 on is signed
 ```
 
 A signature that doesn't match the key is refused too (`checksums.txt signature does not verify against the NextDeploy release key`). Both mean the release was changed after it was published, or signed by someone else: don't install it.
 
-Updating to a release older than v2.2.0 still works, with a warning that its checksums aren't signed. The check runs in the binary doing the update, so it protects updates made from 2.2 onwards; the update from 2.1 to 2.2 itself is checked the old way, against the checksum alone.
+Updating to a release older than v3.0.0 still works, with a warning that its checksums aren't signed. The check runs in the binary doing the update, so it protects updates made from 3.0 onwards; the update from 2.x to 3.0 itself is checked the old way, against the checksum alone.
+
+## The Go module is /v3
+
+This only matters if you install with `go install` or import NextDeploy's packages. The module path is now `github.com/aynaash/nextdeploy/v3`, because Go only accepts a v3 tag on a module whose path ends in `/v3`. The old path stays on 2.x:
+
+```bash
+go install github.com/aynaash/nextdeploy/v3/cli@latest
+```
+
+`install.sh`, Homebrew and `nextdeploy update` are unaffected: they install the release binary.
+

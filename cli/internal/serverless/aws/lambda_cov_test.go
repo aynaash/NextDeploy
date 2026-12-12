@@ -12,8 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 const (

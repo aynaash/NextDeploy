@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 )
 
 // Regression (D22): LoggerConfig.MaxFileSize/MaxBackups and

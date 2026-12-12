@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/buildflow"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/buildflow"
 )
 
 // TestConfirmActionsKeyOnlyClaimsAPinnedBuild is finding 9's report half:

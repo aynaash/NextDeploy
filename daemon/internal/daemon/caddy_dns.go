@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
 // DNS-01 token files (see shared/caddy/dns.go). The site block reads the

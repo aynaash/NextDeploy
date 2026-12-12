@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v3/shared"
 )
 
 // rootTestRedirect points *target at a pipe for the duration of fn and

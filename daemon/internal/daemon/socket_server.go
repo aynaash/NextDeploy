@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 )
 
 // localSocketIdentity labels a Unix-socket peer in rate-limit keys and audit

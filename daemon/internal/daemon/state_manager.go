@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
 const (

@@ -126,9 +126,9 @@ The warning doesn't stop prepare: the server still serves traffic. `nextdeploy s
 
 - **nextdeployd.** The server looks up the release that matches your CLI (the latest one if your CLI is a development build) and sends its `checksums.txt` and `checksums.txt.minisig` back. Your CLI checks the signature with the release key built into it, then the server downloads the `nextdeployd` archive for its architecture and installs it only if its SHA-256 matches. A mismatch stops prepare on that server:
   ```text
-  nextdeployd v2.2.0 does not match the sha256 in its verified checksums.txt; not installing it
+  nextdeployd v3.0.0 does not match the sha256 in its verified checksums.txt; not installing it
   ```
-- **Caddy.** The Caddy with the Coraza WAF and the Cloudflare DNS module comes from NextDeploy's own release, `caddy-coraza_<version>_linux_<arch>.tar.gz`, built at pinned versions and listed in the same signed `checksums.txt`. Prepare checks the signature and the hash before it replaces the distribution's Caddy binary. A `nextdeployd` older than v2.2.0 has no such build, and prepare stops with `no verified Caddy build with the Coraza WAF for this nextdeployd`: run `nextdeploy upgrade-daemon --all`, then `prepare --all` again.
+- **Caddy.** The Caddy with the Coraza WAF and the Cloudflare DNS module comes from NextDeploy's own release, `caddy-coraza_<version>_linux_<arch>.tar.gz`, built at pinned versions and listed in the same signed `checksums.txt`. Prepare checks the signature and the hash before it replaces the distribution's Caddy binary. A `nextdeployd` older than v3.0.0 has no such build, and prepare stops with `no verified Caddy build with the Coraza WAF for this nextdeployd`: run `nextdeploy upgrade-daemon --all`, then `prepare --all` again.
 
 So every server runs a daemon and a Caddy that came from the same signed release, not whatever a download happened to return on the day you added it.
 

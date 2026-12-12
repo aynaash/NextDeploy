@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/caddyban"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/daemon"
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/caddyban"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/daemon"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
 )
 
 const (

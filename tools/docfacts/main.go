@@ -23,8 +23,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/aynaash/nextdeploy/v2/cli/cmd"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/cmd"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 type command struct {

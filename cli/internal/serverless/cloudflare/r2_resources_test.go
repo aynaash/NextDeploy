@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 const r2TestBucket = "uploads"

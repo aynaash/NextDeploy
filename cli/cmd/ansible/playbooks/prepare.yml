@@ -767,7 +767,7 @@
         export PATH="${GOPATH}/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         echo "Building nextdeployd from source (go install)..."
         # Go verifies the module against sum.golang.org; pin it to the same tag.
-        go install "github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@{{ (latest_tag.stdout | trim) or 'latest' }}"
+        go install "github.com/aynaash/nextdeploy/v3/daemon/cmd/nextdeployd@{{ (latest_tag.stdout | trim) or 'latest' }}"
         sudo install -m 0755 "${GOPATH}/bin/nextdeployd" /usr/local/bin/nextdeployd
       args:
         executable: /bin/bash

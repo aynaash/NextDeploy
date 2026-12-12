@@ -10,7 +10,7 @@ import (
 
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // errPhase3EnterpriseOnlyPurge mimics the Cloudflare error returned when a

@@ -27,8 +27,8 @@ import (
 	"syscall"
 	"time"
 
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 const (

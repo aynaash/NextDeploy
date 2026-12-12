@@ -3,7 +3,7 @@ package config
 import (
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // redactedSecret replaces a set credential when a ServerConfig is printed.

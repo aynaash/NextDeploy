@@ -27,7 +27,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 const (
@@ -46,7 +46,7 @@ const (
 	// the daemon reports "dev", sees the mirror's release as newer, and
 	// reinstalls and restarts itself on every ship. The CLI stays "dev": a
 	// stamped CLI would ask the real GitHub for updates on every run.
-	daemonLDFlags = "-X github.com/aynaash/nextdeploy/v2/shared.Version=" + mirrorTag
+	daemonLDFlags = "-X github.com/aynaash/nextdeploy/v3/shared.Version=" + mirrorTag
 
 	privateFilePerm = 0o600
 	publicFilePerm  = 0o644

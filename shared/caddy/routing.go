@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
 )
 
 // defaultDistDir is Next's build directory when next.config sets no distDir.

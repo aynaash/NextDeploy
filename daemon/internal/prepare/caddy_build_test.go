@@ -14,7 +14,7 @@ import (
 
 	"aead.dev/minisign"
 
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 // testCaddyBuild is a release build for the step tests; the fake host serves

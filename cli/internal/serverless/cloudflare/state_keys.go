@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/v2/shared/secrets"
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v3/shared/secrets"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 const (

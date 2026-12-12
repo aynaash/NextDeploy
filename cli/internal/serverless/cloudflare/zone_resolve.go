@@ -9,7 +9,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/zones"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/ingress"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/ingress"
 )
 
 // providerZones adapts the provider's SDK client to ingress.ZoneAPI, so the

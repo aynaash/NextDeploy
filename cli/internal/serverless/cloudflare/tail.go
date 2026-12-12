@@ -15,9 +15,9 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 	"github.com/gorilla/websocket"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/palette"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/palette"
 )
 
 const (

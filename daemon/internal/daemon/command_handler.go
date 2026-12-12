@@ -23,15 +23,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared"
-	caddyconf "github.com/aynaash/nextdeploy/v2/shared/caddy"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
-	"github.com/aynaash/nextdeploy/v2/shared/health"
-	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	caddyconf "github.com/aynaash/nextdeploy/v3/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
+	"github.com/aynaash/nextdeploy/v3/shared/health"
+	"github.com/aynaash/nextdeploy/v3/shared/hostsec"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 const (

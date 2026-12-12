@@ -3,7 +3,7 @@ package cmd
 import (
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // targetTestConfig builds a config with only the fields resolveCITarget reads.

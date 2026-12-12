@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/config"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/logging"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/config"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/logging"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 )
 
 const (

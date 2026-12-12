@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // TestAdapterPreEsbuildStateIsValid runs the nextcompile phase of

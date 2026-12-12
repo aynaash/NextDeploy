@@ -6,7 +6,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
+	"github.com/aynaash/nextdeploy/v3/shared/hostsec"
 )
 
 // securityFlags are the security-check options.

@@ -13,7 +13,7 @@ import (
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 	"golang.org/x/net/publicsuffix"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/dns"
 )
 
 const (

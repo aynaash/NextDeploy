@@ -40,12 +40,12 @@ If you have Go installed on your system, you can easily install the CLI directly
 
 **Install CLI (Windows, macOS, Linux):**
 ```bash
-go install github.com/aynaash/nextdeploy/v2/cli@latest
+go install github.com/aynaash/nextdeploy/v3/cli@latest
 ```
 
 **Build the daemon from source (Linux only):**
 ```bash
-go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@latest
+go install github.com/aynaash/nextdeploy/v3/daemon/cmd/nextdeployd@latest
 ```
 
 ### 3. Install Script (macOS and Linux)
