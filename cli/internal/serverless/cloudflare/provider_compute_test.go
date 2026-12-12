@@ -909,3 +909,22 @@ func TestProviderProgressReaderAndNamedFile(t *testing.T) {
 		t.Fatalf("named = %+v", named)
 	}
 }
+
+func TestProviderAnnotateScriptCommitRecordsAssetVersion(t *testing.T) {
+	var scriptMeta workers.ScriptUpdateParamsMetadata
+
+	meta := new(nextcore.NextCorePayload)
+	meta.GitCommit = "abc123"
+	meta.AssetVersion = strings.Repeat("f", 64)
+
+	annotateScriptCommit(&scriptMeta, meta)
+
+	msg := scriptMeta.Annotations.Value.WorkersMessage.Value
+	if msg != "commit:abc123 assets:ffffffffffffffff" || len(msg) > 100 {
+		t.Fatalf("message = %q", msg)
+	}
+
+	if commit, assets := parseDeployMessage(msg); commit != "abc123" || assets != "ffffffffffffffff" {
+		t.Fatalf("parsed %q, %q", commit, assets)
+	}
+}

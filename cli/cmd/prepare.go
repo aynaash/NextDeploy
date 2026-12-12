@@ -156,7 +156,8 @@ modules in Python on the managed host.`,
 	flags.BoolVar(&opts.allowRoot, "allow-root", false,
 		"allow provisioning over a root SSH login (not recommended)")
 	flags.BoolVar(&opts.useAnsible, "ansible", false,
-		"use the legacy Ansible playbook (requires ansible-playbook locally and python3 on the target)")
+		"use the legacy Ansible playbook (requires ansible-playbook locally and python3 on the target); "+
+			"the daemon's own prepare then hardens the host as on the default path")
 	flags.BoolVar(&opts.agent.SkipRuntimes, "skip-runtimes", false,
 		"do not install Node/Corepack (the host manages runtimes separately)")
 	flags.BoolVar(&opts.agent.SkipHardening, "skip-hardening", false,
@@ -301,7 +302,7 @@ func prepareServer(
 		return nil
 	}
 
-	return prepareServerWithAnsible(ctx, log, out, serverName, serverCfg, opts)
+	return prepareServerWithAnsible(ctx, log, out, serverName, serverCfg, opts, deps.openSSH)
 }
 
 // cloudflareProxyReminder is printed after prepare locks a server to
@@ -337,6 +338,7 @@ func prepareServerWithAnsible(
 	serverName string,
 	serverCfg *config.ServerConfig,
 	opts *prepareOptions,
+	openSSH func(target string) (sshDeploySession, error),
 ) error {
 	prepareNoteWrite(palette.Amber.New().Fprintf(out, "\n Preparing server: %s (%s)\n\n", serverName, serverCfg.Host))
 	log.Info("Starting Ansible-based preparation of server %s", serverName)
@@ -356,7 +358,45 @@ func prepareServerWithAnsible(
 		return err
 	}
 
+	// The playbook installs packages and the daemon; the hardening (firewall,
+	// SSH, fail2ban, automatic updates, ingress lockdown) is the daemon's own
+	// prepare, the one source of truth the default path uses too.
+	err = prepareHardenAfterPlaybook(ctx, out, serverName, opts.agent, openSSH)
+	if err != nil {
+		log.Error("Preparation failed: %v", err)
+
+		return exitWith(1)
+	}
+
 	prepareReportSuccess(log, out, serverName)
+
+	return nil
+}
+
+// prepareHardenAfterPlaybook runs `nextdeployd prepare --skip-runtimes` on the
+// server the playbook just prepared.
+func prepareHardenAfterPlaybook(
+	ctx context.Context, out io.Writer, serverName string, opts agentOptions,
+	openSSH func(target string) (sshDeploySession, error),
+) error {
+	prepareNoteWrite(palette.Amber.New().Fprintf(out,
+		"\n Hardening %s with nextdeployd prepare (same steps as the default path)\n\n", serverName))
+
+	srv, err := openSSH(serverName)
+	if err != nil {
+		return fmt.Errorf("connect to %s: %w", serverName, err)
+	}
+	defer func() { prepareLogIgnored("close SSH connection", srv.CloseSSHConnection()) }()
+
+	clientKey, err := srv.Target()
+	if err != nil {
+		return fmt.Errorf("connect to %s: %w", serverName, err)
+	}
+
+	_, err = srv.ExecuteCommand(ctx, clientKey, hardenAfterPlaybookScript(opts), out)
+	if err != nil {
+		return fmt.Errorf("nextdeployd prepare on %s: %w", serverName, err)
+	}
 
 	return nil
 }
@@ -644,12 +684,21 @@ func writeInventory(tmpDir, serverName string, cfg *config.ServerConfig) (string
 func runAnsible(
 	ctx context.Context, log *shared.Logger, inventoryPath, playbookPath string, out io.Writer, opts *prepareOptions,
 ) error {
+	// Host keys are checked: accept-new trusts a server's key on first
+	// contact and refuses a changed one. ANSIBLE_HOST_KEY_CHECKING=False must
+	// not be set, because Ansible then passes StrictHostKeyChecking=no ahead of
+	// these args and ssh keeps the first value.
 	sshArgs := "-o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o ControlPersist=30m -o Compression=yes"
 
 	args := []string{
 		"-i", inventoryPath,
 		playbookPath,
 		"--ssh-extra-args=" + sshArgs,
+	}
+
+	// A released CLI installs its own daemon version, as the agent path does.
+	if releaseVersionPattern.MatchString(shared.Version) {
+		args = append(args, "--extra-vars", "nextdeploy_daemon_tag=v"+strings.TrimPrefix(shared.Version, "v"))
 	}
 
 	if opts.verbose {
@@ -659,7 +708,6 @@ func runAnsible(
 	env := append(os.Environ(),
 		"ANSIBLE_FORCE_COLOR=1",
 		"ANSIBLE_PIPELINING=True",
-		"ANSIBLE_HOST_KEY_CHECKING=False",
 	)
 
 	// #nosec G204

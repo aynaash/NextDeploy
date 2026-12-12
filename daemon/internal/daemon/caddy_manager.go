@@ -147,6 +147,8 @@ type AppSite struct {
 	HSTS *config.HSTSConfig
 	// WAF is app.waf (nil: detect).
 	WAF *config.WAFConfig
+	// CSP is app.csp (nil: report-only, no extra sources).
+	CSP *config.CSPConfig
 	// OriginCA is ingress.tls_challenge: origin_ca. The site then serves the
 	// certificate `nextdeploy ingress apply` installed instead of asking
 	// Let's Encrypt.
@@ -187,6 +189,7 @@ func (cm *CaddyManager) GenerateConfig(site *AppSite) error {
 		DistDir:      site.DistDir,
 		HSTS:         caddy.HSTSFromConfig(site.HSTS),
 		WAF:          caddy.WAFModeFromConfig(site.WAF),
+		CSP:          caddy.CSPFromConfig(site.CSP),
 		DNSProvider:  dnsProvider,
 		DNSTokenFile: tokenFile,
 	})

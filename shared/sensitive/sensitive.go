@@ -11,6 +11,11 @@
 // strings passed through Scrub. Values shorter than minRedactLen are ignored
 // to avoid scrubbing common short tokens (e.g. account IDs that may legitimately
 // appear in URLs).
+//
+// RegisterCredential is for values known to be credentials (a password, a
+// value from a secrets store). Those are redacted down to minCredentialLen
+// characters; a short one is replaced only where it stands as a whole word,
+// so a 6-character password does not eat the middle of unrelated words.
 package sensitive
 
 import (
@@ -28,6 +33,9 @@ const (
 	// minRedactLen is the shortest registered value we will scrub. Anything
 	// shorter is too likely to cause false positives in normal log output.
 	minRedactLen = 12
+	// minCredentialLen is the shortest credential RegisterCredential will
+	// scrub. Shorter values cannot be told apart from ordinary text.
+	minCredentialLen = 4
 	// redaction is the replacement token. Short on purpose so log lines stay
 	// scannable.
 	redaction = "***"
@@ -41,12 +49,15 @@ type registry struct {
 	// secret before any shorter secret it contains: with "abc…" and
 	// "abc…def" registered, the longer one is never left half-redacted.
 	ordered []string
+	// words holds credentials shorter than minRedactLen, longest first.
+	// Scrub replaces them only as whole words.
+	words []string
 }
 
 // secrets is the process-wide redaction set.
 //
 //nolint:gochecknoglobals // the package is a process-wide registry by design: every logger must see every Register.
-var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}, ordered: nil}
+var secrets = &registry{mu: sync.RWMutex{}, values: map[string]struct{}{}, ordered: nil, words: nil}
 
 // Register adds value to the global redaction set. Safe for concurrent use.
 // Values shorter than minRedactLen are silently ignored (avoids redacting
@@ -71,6 +82,81 @@ func Register(values ...string) {
 	sortLongestFirst(secrets.ordered)
 }
 
+// RegisterCredential adds values that are known credentials, such as a
+// database password or a value read from a secrets store. A value of
+// minRedactLen characters or more is registered exactly as Register does. A
+// shorter one, down to minCredentialLen, is scrubbed only where it appears as
+// a whole word (not next to a letter, digit or underscore). Use Register, not
+// this, for ordinary environment values: a short one such as "production"
+// would otherwise vanish from every log line.
+func RegisterCredential(values ...string) {
+	secrets.mu.Lock()
+	defer secrets.mu.Unlock()
+
+	for _, value := range values {
+		if len(value) < minCredentialLen {
+			continue
+		}
+
+		if _, seen := secrets.values[value]; seen {
+			continue
+		}
+
+		secrets.values[value] = struct{}{}
+
+		if len(value) >= minRedactLen {
+			secrets.ordered = append(secrets.ordered, value)
+		} else {
+			secrets.words = append(secrets.words, value)
+		}
+	}
+
+	sortLongestFirst(secrets.ordered)
+	sortLongestFirst(secrets.words)
+}
+
+// replaceWholeWord replaces every occurrence of word in text that is not
+// joined to a letter, digit or underscore on either side.
+func replaceWholeWord(text, word string) string {
+	var out strings.Builder
+
+	copied, from := 0, 0
+	for {
+		idx := strings.Index(text[from:], word)
+		if idx < 0 {
+			break
+		}
+
+		start := from + idx
+		end := start + len(word)
+
+		if (start == 0 || !isWordByte(text[start-1])) && (end == len(text) || !isWordByte(text[end])) {
+			out.WriteString(text[copied:start])
+			out.WriteString(redaction)
+
+			copied = end
+			from = end
+
+			continue
+		}
+
+		from = start + 1
+	}
+
+	if copied == 0 {
+		return text
+	}
+
+	out.WriteString(text[copied:])
+
+	return out.String()
+}
+
+// isWordByte reports whether b is an ASCII letter, digit or underscore.
+func isWordByte(b byte) bool {
+	return b == '_' || ('0' <= b && b <= '9') || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+}
+
 // sortLongestFirst orders values by length, longest first; equal lengths sort
 // lexically so redaction output is deterministic.
 func sortLongestFirst(values []string) {
@@ -90,6 +176,7 @@ func Clear() {
 
 	secrets.values = map[string]struct{}{}
 	secrets.ordered = nil
+	secrets.words = nil
 }
 
 // Well-known credential shapes, caught even when the producing code forgot
@@ -114,6 +201,10 @@ func Scrub(message string) string {
 
 	for _, secret := range secrets.ordered {
 		out = strings.ReplaceAll(out, secret, redaction)
+	}
+
+	for _, word := range secrets.words {
+		out = replaceWholeWord(out, word)
 	}
 
 	// Replacing a secret with "***" cannot create a pattern match, so the

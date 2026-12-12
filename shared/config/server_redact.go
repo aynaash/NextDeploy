@@ -54,6 +54,6 @@ func maskSecret(value string) string {
 // before anything can log them.
 func RegisterServerSecrets(servers []ServerConfig) {
 	for i := range servers {
-		sensitive.Register(servers[i].Password, servers[i].SSHKey, servers[i].KeyPassphrase)
+		sensitive.RegisterCredential(servers[i].Password, servers[i].SSHKey, servers[i].KeyPassphrase)
 	}
 }

@@ -188,6 +188,9 @@ func (w *typeWalker) walkMap(typ reflect.Type, prefix string) {
 		return
 	}
 
+	// The user picks the map's keys (app.csp.allow.script-src), so any one
+	// is a key; a struct value then adds its fields below it.
+	w.keys[prefix+".*"] = true
 	w.walkType(typ.Elem(), prefix+".*")
 }
 

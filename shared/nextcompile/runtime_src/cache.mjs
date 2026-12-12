@@ -54,7 +54,7 @@
 // separate milestone — this module is the API surface plus the local
 // correctness layer.
 
-import { getContext } from "./context.mjs";
+import { getContext, runInCacheScope } from "./context.mjs";
 
 /**
  * The subset of a Workers KV namespace this module calls.
@@ -512,7 +512,7 @@ export function unstable_cache(fn, key, opts) {
     // fn started: a revalidateTag that lands while fn runs is then newer than
     // the entry and invalidates it, instead of hiding behind a later stamp.
     const at = Date.now();
-    const value = await fn(...args);
+    const value = await runInCacheScope(() => fn(...args));
     let json;
     try {
       json = toJSON(value);

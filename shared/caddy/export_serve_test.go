@@ -34,6 +34,7 @@ func TestExportSiteServesCleanURLsAndThe404Page(t *testing.T) {
 	got := GenerateCaddyfile(&SiteSpec{
 		Domain:       "example.com",
 		OutputMode:   "export",
+		CSP:          CSP{Enforce: false, Allow: nil},
 		AppDir:       testAppDir,
 		ExportDir:    "out",
 		Features:     nil,
@@ -163,6 +164,7 @@ func startExportCaddy(t *testing.T, caddyBin, appDir string) string {
 	site := GenerateCaddyfile(&SiteSpec{
 		Domain:       "localhost",
 		OutputMode:   "export",
+		CSP:          CSP{Enforce: false, Allow: nil},
 		AppDir:       appDir,
 		ExportDir:    "",
 		Features:     nil,

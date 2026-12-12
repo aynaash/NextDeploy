@@ -188,11 +188,18 @@ func TestProcessNameSets(t *testing.T) {
 		t.Error("isExpectedPublic wrong")
 	}
 
-	if !isAppProc("node") || !isAppProc("MainThread") || isAppProc("caddy") {
+	const nodeExe = "/usr/bin/node"
+
+	if !isAppProc("node", nodeExe) || !isAppProc("MainThread", nodeExe) || isAppProc("caddy", "/usr/bin/caddy") {
 		t.Error("isAppProc wrong")
 	}
 
-	if !isKnownBusy("caddy") || !isKnownBusy("unattended-upgr") || isKnownBusy("xmrig") {
+	if isAppProc("node", "/home/web/node") || isAppProc("node", "") || isAppProc("node", nodeExe+" (deleted)") {
+		t.Error("isAppProc trusts a name without a system binary")
+	}
+
+	if !isKnownBusy("caddy", "/usr/bin/caddy") || !isKnownBusy("unattended-upgr", "/usr/bin/python3.12") ||
+		isKnownBusy("xmrig", "/usr/bin/xmrig") || isKnownBusy("node", "/var/tmp/node") {
 		t.Error("isKnownBusy wrong")
 	}
 }
@@ -201,11 +208,11 @@ func TestClassifyListeners(t *testing.T) {
 	t.Parallel()
 
 	found := []listener{
-		{proto: "tcp", addr: "0.0.0.0:22", proc: "sshd", port: 22, public: true},
-		{proto: "tcp", addr: "*:3000", proc: "node", port: 3000, public: true},
-		{proto: "tcp", addr: "127.0.0.1:5432", proc: "postgres", port: 5432, public: false},
-		{proto: "tcp", addr: "0.0.0.0:6379", proc: "redis-server", port: 6379, public: true},
-		{proto: "tcp", addr: "0.0.0.0:4444", proc: "kworkerd", port: 4444, public: true},
+		{proto: "tcp", addr: "0.0.0.0:22", proc: "sshd", exe: "", port: 22, public: true},
+		{proto: "tcp", addr: "*:3000", proc: "node", exe: "/usr/bin/node", port: 3000, public: true},
+		{proto: "tcp", addr: "127.0.0.1:5432", proc: "postgres", exe: "", port: 5432, public: false},
+		{proto: "tcp", addr: "0.0.0.0:6379", proc: "redis-server", exe: "", port: 6379, public: true},
+		{proto: "tcp", addr: "0.0.0.0:4444", proc: "kworkerd", exe: "", port: 4444, public: true},
 	}
 
 	opts := emptyOptions()
@@ -653,4 +660,33 @@ func TestJailBans(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestClockCheck: an unsynchronized clock is a medium finding that prepare
+// fixes; a synchronized one passes; no timedatectl reports nothing.
+func TestClockCheck(t *testing.T) {
+	for answer, want := range map[string]Severity{"yes\n": OK, "no\n": Medium} {
+		box := newBox(t)
+		box.cmds["timedatectl show"] = answer
+
+		found := checkClock(box.sys())
+		if len(found) != 1 || found[0].Severity != want || found[0].Check != chkClock {
+			t.Errorf("NTPSynchronized=%q: findings = %+v, want one %s", answer, found, want)
+		}
+	}
+
+	if found := checkClock(newBox(t).sys()); len(found) != 0 {
+		t.Errorf("without timedatectl: findings = %+v, want none", found)
+	}
+
+	box := newBox(t)
+	box.cmds["timedatectl show"] = "no\n"
+
+	if !slicesContainsCheck(box.check(nil).Findings, chkClock) {
+		t.Error("Run must include the clock check")
+	}
+}
+
+func slicesContainsCheck(found []Finding, check string) bool {
+	return slices.ContainsFunc(found, func(finding Finding) bool { return finding.Check == check })
 }

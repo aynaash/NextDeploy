@@ -67,13 +67,36 @@ func Classify(env map[string]string, publicKeys []string) (vars, secrets map[str
 
 // RegisterSecrets registers every secret value with the sensitive package so it
 // is scrubbed from any logged output. Call before any deploy logging.
+//
+// The map mixes real credentials with ordinary settings (anything not public
+// counts as a secret here), so a value is redacted at any length only when its
+// key names a credential (IsLikelySecret: DB_PASSWORD, STRIPE_KEY, ...).
+// Every other value keeps the 12-character floor, so a setting such as
+// APP_ENV=production does not scrub the word "production" from every log.
+// Values from a secrets store should go through RegisterCredentials instead.
 func RegisterSecrets(secrets map[string]string) {
 	vals := make([]string, 0, len(secrets))
-	for _, v := range secrets {
-		vals = append(vals, v)
+	for key, value := range secrets {
+		if IsLikelySecret(key) {
+			sensitive.RegisterCredential(value)
+
+			continue
+		}
+
+		vals = append(vals, value)
 	}
 
 	sensitive.Register(vals...)
+}
+
+// RegisterCredentials registers values that came from a secrets store
+// (Doppler, the managed store written by `nextdeploy secrets set`) as
+// credentials: each is redacted at any length from 4 characters up, as a
+// whole word when shorter than 12.
+func RegisterCredentials(secrets map[string]string) {
+	for _, value := range secrets {
+		sensitive.RegisterCredential(value)
+	}
 }
 
 // IsLikelySecret reports whether a key name looks sensitive (used for

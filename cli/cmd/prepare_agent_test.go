@@ -127,3 +127,27 @@ func prepareRequireSh(t *testing.T) {
 		t.Skip("no sh available")
 	}
 }
+
+// TestReleaseCheckScriptPinsTheCLIRelease: a released CLI installs its own
+// daemon version, not whatever "latest" is, so flags it sends (such as
+// --behind-cloudflare) are known to the daemon. A dev build has no matching
+// release and falls back to latest. The tag then flows into bootstrapScript
+// through the verified pin.
+func TestReleaseCheckScriptPinsTheCLIRelease(t *testing.T) {
+	t.Parallel()
+
+	script := releaseCheckScriptFor("1.4.2")
+	if !strings.Contains(script, `TAG="v1.4.2"`) || strings.Contains(script, "releases/latest") {
+		t.Errorf("release CLI must pin its own tag:\n%s", script)
+	}
+
+	for _, version := range []string{"dev", "v1.4.2-snapshot-abc123", ""} {
+		if !strings.Contains(releaseCheckScriptFor(version), "releases/latest") {
+			t.Errorf("version %q must resolve the latest release", version)
+		}
+	}
+
+	if !strings.Contains(releaseCheckScriptFor("v2.0.0"), `TAG="v2.0.0"`) {
+		t.Error(`a "v"-prefixed version must not become "vv2.0.0"`)
+	}
+}

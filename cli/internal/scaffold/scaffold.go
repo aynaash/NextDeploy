@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 //go:embed all:templates
@@ -66,6 +67,9 @@ const (
 	appNamePlaceholder      = "__APP_NAME__"
 	platformNamePlaceholder = "__PLATFORM_NAME__"
 	platformSlugPlaceholder = "__PLATFORM_SLUG__"
+	// cfCompatDatePlaceholder becomes config.LatestCFCompatDate, so a new
+	// app never starts on a date the first deploy calls OUTDATED.
+	cfCompatDatePlaceholder = "__CF_COMPAT_DATE__"
 )
 
 // Embedded template roots.
@@ -364,6 +368,7 @@ func (c *treeCopier) render(src, slashRel string) string {
 	out := strings.ReplaceAll(src, appNamePlaceholder, c.appName)
 	out = strings.ReplaceAll(out, platformNamePlaceholder, c.platformName)
 	out = strings.ReplaceAll(out, platformSlugPlaceholder, c.platformSlug)
+	out = strings.ReplaceAll(out, cfCompatDatePlaceholder, config.LatestCFCompatDate)
 
 	if slashRel == middlewareFile && c.useProxy {
 		out = renderAsProxyTS(out)

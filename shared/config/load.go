@@ -16,9 +16,6 @@ import (
 // configFileMode keeps nextdeploy.yml private: it can hold server credentials.
 const configFileMode os.FileMode = 0o600
 
-// targetServerless is the target_type for AWS Lambda and Cloudflare Workers.
-const targetServerless = "serverless"
-
 // invalidFormatMsg wraps every decode-time schema error with the file path and
 // a hint; args are the warning emoji, the path, and the cause.
 const invalidFormatMsg = "%s Invalid config format in %s: %w\n" +
@@ -124,6 +121,30 @@ func Load() (*NextDeployConfig, error) {
 	return LoadFromPath(ConfigFile)
 }
 
+// validateApp runs the checks on app and target_type that need nothing
+// normalized first. The app identifier is checked at the earliest boundary
+// that has it: the daemon enforces the same rule, but only after a build, a
+// multi-MB upload and an SSH round-trip, by which point the error is
+// attributed to the wrong layer and the value is baked into an artifact.
+func validateApp(cfg *NextDeployConfig) error {
+	err := ValidateAppName(cfg.App.Name)
+	if err != nil {
+		return err
+	}
+
+	err = ValidateWAFConfig(cfg.App.WAF)
+	if err != nil {
+		return err
+	}
+
+	err = ValidateCSPConfig(cfg.App.CSP)
+	if err != nil {
+		return err
+	}
+
+	return ValidateTarget(cfg)
+}
+
 // LoadFromPath reads, expands ${ENV_VAR} placeholders, strictly decodes
 // (KnownFields(true)), normalizes Cloudflare shorthand bindings, and validates
 // a nextdeploy.yml file.
@@ -138,16 +159,7 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 		return nil, err
 	}
 
-	// Validate the app identifier at the earliest boundary that has it. The
-	// daemon enforces the same rule, but only after a build, a multi-MB upload
-	// and an SSH round-trip — by which point the error is attributed to the
-	// wrong layer and the value has already been baked into an artifact.
-	err = ValidateAppName(cfg.App.Name)
-	if err != nil {
-		return nil, err
-	}
-
-	err = ValidateWAFConfig(cfg.App.WAF)
+	err = validateApp(cfg)
 	if err != nil {
 		return nil, err
 	}

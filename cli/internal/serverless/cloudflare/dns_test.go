@@ -233,6 +233,7 @@ func TestDNSEffectiveTTL(t *testing.T) {
 }
 
 func TestAnyDNSRecordMatches(t *testing.T) {
+	noSRV := dnsSRVValue{priority: 0, weight: 0, port: 0, target: ""}
 	records := []dns.RecordResponse{
 		{Content: "1.1.1.1", TTL: 1, Proxied: false},
 		{Content: "2.2.2.2", TTL: 300, Proxied: true},
@@ -242,19 +243,19 @@ func TestAnyDNSRecordMatches(t *testing.T) {
 		want dnsRecordValue
 		hit  bool
 	}{
-		{want: dnsRecordValue{content: "2.2.2.2", ttl: 300, proxied: true}, hit: true},
-		{want: dnsRecordValue{content: "2.2.2.2", ttl: 300, proxied: false}, hit: false},
-		{want: dnsRecordValue{content: "1.1.1.1", ttl: 60, proxied: false}, hit: false},
-		{want: dnsRecordValue{content: "3.3.3.3", ttl: 1, proxied: false}, hit: false},
+		{want: dnsRecordValue{recType: "A", content: "2.2.2.2", ttl: 300, proxied: true, priority: 0, srv: noSRV}, hit: true},
+		{want: dnsRecordValue{recType: "A", content: "2.2.2.2", ttl: 300, proxied: false, priority: 0, srv: noSRV}, hit: false},
+		{want: dnsRecordValue{recType: "A", content: "1.1.1.1", ttl: 60, proxied: false, priority: 0, srv: noSRV}, hit: false},
+		{want: dnsRecordValue{recType: "A", content: "3.3.3.3", ttl: 1, proxied: false, priority: 0, srv: noSRV}, hit: false},
 	}
 
 	for _, testCase := range cases {
-		if got := anyDNSRecordMatches(records, testCase.want); got != testCase.hit {
+		if got := anyDNSRecordMatches(records, &testCase.want); got != testCase.hit {
 			t.Errorf("anyDNSRecordMatches(%+v) = %v, want %v", testCase.want, got, testCase.hit)
 		}
 	}
 
-	if anyDNSRecordMatches(nil, cases[0].want) {
+	if anyDNSRecordMatches(nil, &cases[0].want) {
 		t.Error("nil records matched")
 	}
 }
@@ -445,5 +446,77 @@ func TestFindDNSRecords_FiltersByType(t *testing.T) {
 	_, err = provider.findDNSRecords(t.Context(), "missing-zone", "x.example.com", "A")
 	if err == nil || !strings.Contains(err.Error(), "page dns records") {
 		t.Errorf("want wrapped list error, got %v", err)
+	}
+}
+
+// A priority change alone must reach Cloudflare: the no-op check used to
+// compare content, TTL and proxied only, so it reported "already current".
+func TestEnsureDNSRecord_PriorityChange(t *testing.T) {
+	mxRecord := `[{"id":"mx1","name":"example.com","type":"MX","content":"mail.example.com",` +
+		`"priority":10,"ttl":1,"proxied":false}]`
+	srvRecord := `[{"id":"srv1","name":"_sip._tcp.example.com","type":"SRV","content":"5 443 sip.example.com",` +
+		`"data":{"priority":10,"weight":5,"port":443,"target":"sip.example.com"},"ttl":1,"proxied":false}]`
+	prio := func(n int) *int { return &n }
+
+	cases := []struct {
+		name     string
+		decl     config.CFDNSRecord
+		records  string
+		path     string
+		wantEdit int
+		wantBody string
+	}{
+		{
+			name: "MX priority change edits the record", decl: config.CFDNSRecord{
+				Zone: "example.com", Name: "@", Type: "MX", Content: "mail.example.com", TTL: 0, Proxied: false,
+				Priority: prio(20),
+			},
+			records: mxRecord, path: "/mx1", wantEdit: 1, wantBody: `"priority":20`,
+		},
+		{
+			name: "MX with the same priority is a no-op", decl: config.CFDNSRecord{
+				Zone: "example.com", Name: "@", Type: "MX", Content: "mail.example.com", TTL: 0, Proxied: false,
+				Priority: nil,
+			},
+			records: mxRecord, path: "/mx1", wantEdit: 0, wantBody: "",
+		},
+		{
+			name: "SRV priority change edits the record", decl: dnsDecl("example.com", "_sip._tcp", "SRV",
+				"20 5 443 sip.example.com"),
+			records: srvRecord, path: "/srv1", wantEdit: 1, wantBody: `"priority":20`,
+		},
+		{
+			name: "SRV with the same data is a no-op", decl: dnsDecl("example.com", "_sip._tcp", "SRV",
+				"10 5 443 sip.example.com"),
+			records: srvRecord, path: "/srv1", wantEdit: 0, wantBody: "",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			stub := newCFRouteStub(t).
+				on(http.MethodGet, dnsTestZonesPath, 0, dnsTestZoneResult).
+				on(http.MethodGet, dnsTestRecordsPath, 0, testCase.records).
+				on(http.MethodPatch, dnsTestRecordsPath+testCase.path, 0, `{"id":"x"}`)
+			provider := newCFRouteStubProvider(t, stub)
+
+			err := provider.ensureDNSRecord(t.Context(), &testCase.decl)
+			if err != nil {
+				t.Fatalf("ensureDNSRecord: %v", err)
+			}
+
+			if got := stub.calls(http.MethodPatch, dnsTestRecordsPath); got != testCase.wantEdit {
+				t.Errorf("edits = %d, want %d", got, testCase.wantEdit)
+			}
+
+			if got := stub.calls(http.MethodPost, dnsTestRecordsPath); got != 0 {
+				t.Errorf("creates = %d, want 0 (a duplicate record)", got)
+			}
+
+			body := stub.lastBody(http.MethodPatch, dnsTestRecordsPath+testCase.path)
+			if !strings.Contains(body, testCase.wantBody) {
+				t.Errorf("edit body %s missing %s", body, testCase.wantBody)
+			}
+		})
 	}
 }

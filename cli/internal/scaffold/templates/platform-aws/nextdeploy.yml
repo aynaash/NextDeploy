@@ -9,5 +9,4 @@ app:
 serverless:
   provider: aws
   region: us-east-1
-  architecture: arm64
-  memory: 1024
+  memory_size: 1024 # Lambda memory in MB

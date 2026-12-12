@@ -91,7 +91,11 @@ func TestDNSRecordMatches(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := dnsRecordMatches(&live, testCase.content, testCase.ttl, testCase.proxied); got != testCase.want {
+			want := dnsRecordValue{
+				recType: "A", content: testCase.content, ttl: testCase.ttl, proxied: testCase.proxied,
+				priority: 0, srv: dnsSRVValue{priority: 0, weight: 0, port: 0, target: ""},
+			}
+			if got := dnsRecordMatches(&live, &want); got != testCase.want {
 				t.Errorf("got %v, want %v", got, testCase.want)
 			}
 		})

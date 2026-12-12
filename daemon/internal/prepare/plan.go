@@ -273,6 +273,7 @@ func buildPlan(manager PackageManager, opts Options, wait socketWait) []Step {
 		serviceGroupStep(),
 		serviceUserStep(),
 		appTreeStep(),
+		timeSyncStep(manager),
 	}
 
 	if !opts.SkipRuntimes {
@@ -295,7 +296,7 @@ func buildPlan(manager PackageManager, opts Options, wait socketWait) []Step {
 		}
 	}
 
-	steps = append(steps, geoSteps()...)
+	steps = append(append(steps, geoSteps()...), clockSyncedStep())
 	// Last: snapshot the freshly provisioned host as the security baseline.
 	steps = append(steps, baselineStep())
 

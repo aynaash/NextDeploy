@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -103,7 +104,7 @@ func isWebAllowedExt(ext string) bool {
 		".mp3", ".wav", ".aac", ".opus",
 		".pdf", ".txt", ".md", ".mdx",
 		".csv", ".geojson",
-		".webmanifest", ".map",
+		".webmanifest", ".map", ".wasm",
 		"":
 		return true
 	default:
@@ -133,12 +134,24 @@ func shouldExcludeFile(name, relPath string) (skip bool, reason string) {
 		return true, ".env file"
 	}
 
+	// The extension allow-list is for the project's own files. A package in
+	// node_modules needs every file it was installed with: sharp's .node
+	// addon, libvips .so files, wasm, data files with any extension.
+	if inNodeModules(relPath) {
+		return false, ""
+	}
+
 	ext := strings.ToLower(filepath.Ext(name))
 	if !isWebAllowedExt(ext) {
 		return true, "ext '" + ext + "' not in whitelist"
 	}
 
 	return false, ""
+}
+
+// inNodeModules reports whether relPath has a node_modules directory segment.
+func inNodeModules(relPath string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(relPath), "/"), nodeModulesDir)
 }
 
 // joinClose closes closer and joins any Close error onto err. For files that

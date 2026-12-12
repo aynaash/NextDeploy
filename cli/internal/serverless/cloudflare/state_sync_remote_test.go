@@ -165,7 +165,7 @@ func newStateSyncTestProvider(t *testing.T, fake *stateSyncFakeR2) *CloudflarePr
 func stateSyncTestKey(t *testing.T) []byte {
 	t.Helper()
 
-	key, err := secrets.DeriveKey(strings.Repeat("k", cfStateKeyMinBytes))
+	key, err := secrets.DeriveRandomKey(testCFStateKey, cfStateKeyInfo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestSyncRemoteState_FirstWriteUsesIfNoneMatch(t *testing.T) {
 	key := stateSyncTestKey(t)
 	saveStateSyncLocal(t, provider, key, map[string]string{"shop-db": "uuid-1"})
 
-	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, key)
+	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, writeOnlyKeys(key))
 	if err != nil {
 		t.Fatalf("syncRemoteState: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestSyncRemoteState_MergesRemoteIntoLocalAndWritesWithIfMatch(t *testing.T)
 	fake.store(stateSyncTestManifest(t, key, map[string]string{"remote-db": "uuid-r"}))
 	saveStateSyncLocal(t, provider, key, map[string]string{"local-db": "uuid-l"})
 
-	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, key)
+	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, writeOnlyKeys(key))
 	if err != nil {
 		t.Fatalf("syncRemoteState: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestSyncRemoteState_InSyncSkipsWrite(t *testing.T) {
 	fake.store(stateSyncTestManifest(t, key, records))
 	saveStateSyncLocal(t, provider, key, records)
 
-	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, key)
+	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, writeOnlyKeys(key))
 	if err != nil {
 		t.Fatalf("syncRemoteState: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestSyncRemoteState_RetriesAfterConflict(t *testing.T) {
 	key := stateSyncTestKey(t)
 	saveStateSyncLocal(t, provider, key, map[string]string{"shop-db": "uuid-1"})
 
-	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, key)
+	err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, writeOnlyKeys(key))
 	if err != nil {
 		t.Fatalf("syncRemoteState: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestSyncRemoteState_CanceledDuringBackoff(t *testing.T) {
 
 	fake.onPut = cancel
 
-	err := provider.syncRemoteState(ctx, stateSyncTestBucket, stateSyncTestObjectKey, key)
+	err := provider.syncRemoteState(ctx, stateSyncTestBucket, stateSyncTestObjectKey, writeOnlyKeys(key))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
@@ -356,7 +356,7 @@ func TestSyncRemoteState_ReadFailures(t *testing.T) {
 			testCase.setup(fake)
 			provider := newStateSyncTestProvider(t, fake)
 
-			err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, key)
+			err := provider.syncRemoteState(t.Context(), stateSyncTestBucket, stateSyncTestObjectKey, writeOnlyKeys(key))
 			if err == nil {
 				t.Fatal("want error")
 			}
@@ -373,7 +373,7 @@ func TestSyncRemoteState_ReadFailures(t *testing.T) {
 }
 
 func TestSyncResourceState_EndToEnd(t *testing.T) {
-	t.Setenv(cfStateKeyEnv, strings.Repeat("k", cfStateKeyMinBytes))
+	t.Setenv(cfStateKeyEnv, testCFStateKey)
 
 	fake := newStateSyncFakeR2(t)
 	provider := newStateSyncTestProvider(t, fake)
@@ -390,7 +390,7 @@ func TestSyncResourceState_EndToEnd(t *testing.T) {
 }
 
 func TestSyncResourceState_WrapsSyncFailure(t *testing.T) {
-	t.Setenv(cfStateKeyEnv, strings.Repeat("k", cfStateKeyMinBytes))
+	t.Setenv(cfStateKeyEnv, testCFStateKey)
 
 	fake := newStateSyncFakeR2(t)
 	fake.getStatus = http.StatusInternalServerError
@@ -486,7 +486,7 @@ func TestStateSyncPutError(t *testing.T) {
 }
 
 func TestLoadResourceManifest_MigratesLegacyTokenState(t *testing.T) {
-	t.Setenv(cfStateKeyEnv, strings.Repeat("k", cfStateKeyMinBytes))
+	t.Setenv(cfStateKeyEnv, testCFStateKey)
 
 	provider := new(CloudflareProvider)
 	provider.log = shared.PackageLogger("test", "")
@@ -509,7 +509,7 @@ func TestLoadResourceManifest_MigratesLegacyTokenState(t *testing.T) {
 
 	sharedKey := stateSyncTestKey(t)
 
-	got, err := provider.loadResourceManifest(statePath, sharedKey)
+	got, err := provider.loadResourceManifest(statePath, mustStateKeys(t, provider))
 	if err != nil {
 		t.Fatalf("loadResourceManifest: %v", err)
 	}
@@ -529,7 +529,7 @@ func TestLoadResourceManifest_MigratesLegacyTokenState(t *testing.T) {
 }
 
 func TestLoadResourceManifest_SharedKeyFailures(t *testing.T) {
-	t.Setenv(cfStateKeyEnv, strings.Repeat("k", cfStateKeyMinBytes))
+	t.Setenv(cfStateKeyEnv, testCFStateKey)
 
 	statePath := filepath.Join(t.TempDir(), "cf-state.json.enc")
 
@@ -541,23 +541,16 @@ func TestLoadResourceManifest_SharedKeyFailures(t *testing.T) {
 	provider := new(CloudflareProvider)
 	provider.log = shared.PackageLogger("test", "")
 
-	_, err = provider.loadResourceManifest(statePath, stateSyncTestKey(t))
+	_, err = provider.loadResourceManifest(statePath, mustStateKeys(t, provider))
 	if err == nil || !strings.HasPrefix(err.Error(), "load state ") {
 		t.Errorf("no api token: got %v", err)
 	}
 
-	provider.apiToken = strings.Repeat("k", cfStateKeyMinBytes)
-
-	_, err = provider.loadResourceManifest(statePath, stateSyncTestKey(t))
-	if err == nil || !strings.HasPrefix(err.Error(), "load state ") {
-		t.Errorf("shared key equals token key: got %v", err)
-	}
-
 	provider.apiToken = "other-token"
 
-	_, err = provider.loadResourceManifest(statePath, stateSyncTestKey(t))
-	if err == nil || !strings.Contains(err.Error(), "load legacy token-encrypted state") {
-		t.Errorf("legacy key also fails: got %v", err)
+	_, err = provider.loadResourceManifest(statePath, mustStateKeys(t, provider))
+	if err == nil || !strings.HasPrefix(err.Error(), "load state ") {
+		t.Errorf("legacy keys also fail: got %v", err)
 	}
 }
 

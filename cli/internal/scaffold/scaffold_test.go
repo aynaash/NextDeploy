@@ -9,7 +9,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/aynaash/nextdeploy/v2/cli/internal/cicd"
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 func read(t *testing.T, path string) string {
@@ -818,5 +821,41 @@ func TestNextRangeIn(t *testing.T) {
 		if got := nextRangeIn(fsys, path); got != want {
 			t.Errorf("nextRangeIn(%s) = %q, want %q", path, got, want)
 		}
+	}
+}
+
+// TestScaffold_CloudflareUsesLatestCompatDate: a freshly scaffolded app must
+// not be told its compatibility_date is OUTDATED on its first deploy.
+func TestScaffold_CloudflareUsesLatestCompatDate(t *testing.T) {
+	t.Parallel()
+
+	for _, variant := range []DBVariant{DBD1, DBBYO, DBNone} {
+		t.Run(string(variant), func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			opts := testOptions("a", dir)
+			opts.DBVariant = variant
+			mustScaffold(t, &opts)
+
+			var parsed config.NextDeployConfig
+
+			err := yaml.Unmarshal([]byte(read(t, filepath.Join(dir, "nextdeploy.yml"))), &parsed)
+			if err != nil || parsed.Serverless == nil || parsed.Serverless.Cloudflare == nil {
+				t.Fatalf("parse nextdeploy.yml: %v", err)
+			}
+
+			cloudflare := parsed.Serverless.Cloudflare
+
+			date := cloudflare.CompatibilityDate
+			if date != config.LatestCFCompatDate || config.CFCompatDateAdvice(date) != "" {
+				t.Errorf("compatibility_date = %q, want %q", date, config.LatestCFCompatDate)
+			}
+
+			if len(cloudflare.CompatibilityFlags) != 0 {
+				t.Errorf("compatibility_flags = %q, want none (Node.js compat is the default from %s)",
+					cloudflare.CompatibilityFlags, config.CFNodeCompatDefaultDate)
+			}
+		})
 	}
 }

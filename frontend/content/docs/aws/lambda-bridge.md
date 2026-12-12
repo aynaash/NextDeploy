@@ -36,7 +36,8 @@ For each invocation the bridge:
 
 1. Rebuilds the request: method, path and query string, headers, the `cookies` array joined back into one `Cookie` header, and the body (decoded from base64 when the event says so).
 2. Sets `Host` and `X-Forwarded-Host` to your public domain (`ND_CUSTOM_DOMAIN`, then `ND_CF_DOMAIN`), and `X-Forwarded-Proto: https`. Behind CloudFront the `Host` header is the Function URL's own domain, so without this Next would build wrong URLs and its Origin check would reject Server Actions.
-3. Sends it to `server.js`, collects the whole response, and turns it into the Lambda result.
+3. Drops any `X-Forwarded-For` and `X-Real-IP` the visitor sent and sets both from `CloudFront-Viewer-Address`, so the IP your app sees can't be faked. See [The visitor's IP address](/docs/aws/cloudfront#the-visitors-ip-address).
+4. Sends it to `server.js`, collects the whole response, and turns it into the Lambda result.
 
 ---
 

@@ -76,6 +76,7 @@ mage bench          # Run the benchmarks (see "Benchmarks, Profiling and Fuzzing
 - Cross-platform CLI builds (Linux & macOS), auxiliary Lambda builds, and Linux
   daemon build
 - Unit tests (`mage testUnit`) and the coverage ratchet (`mage coverRatchet`, see below)
+- `nextdeploy.schema.json` matches the Go config types (`TestSchemaUpToDate`, part of the unit tests; see below)
 - The lint ratchet (`mage lintRatchet`, see below)
 - `golangci-lint` over the whole module (`.golangci.yml`): any finding fails the build
 - `govulncheck` vulnerability scan
@@ -120,6 +121,23 @@ only when upgrading golangci-lint (keep `GOLANGCI_LINT_VERSION` in `ci.yml`
 and `golangciLintVersion` in `magefile.go` the same) or changing
 `.golangci.yml`, and say which in the PR. Never use it to make a failing check
 pass.
+
+## Config Schema
+
+`nextdeploy.schema.json` is generated, never edited by hand. `tools/schemagen`
+reads the `nextdeploy.yml` keys and types from the yaml tags on
+`config.NextDeployConfig`, the descriptions from the Go doc comments in
+`shared/config`, and the enums, patterns, bounds and defaults from the table in
+`tools/schemagen/overrides.go` (each entry names the Go validator it mirrors).
+After changing any of those, run:
+
+```bash
+go generate ./shared/config   # or: mage schema
+```
+
+and commit the schema. `TestSchemaUpToDate` fails when the committed file is
+stale, and `TestOverridesMatchGo` fails when an override and the Go loader
+disagree about a value.
 
 ## Benchmarks, Profiling and Fuzzing
 

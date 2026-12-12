@@ -187,6 +187,12 @@ func statusVPS(
 	fmt.Println(output)
 	fmt.Println(statusRule)
 
+	// Exit like --json does: anything but Online is a failure, so a CI step
+	// running `nextdeploy status` fails on a stopped app.
+	if parseDaemonStatus(output)["status"] != statusOnline {
+		return exitWith(1)
+	}
+
 	return nil
 }
 

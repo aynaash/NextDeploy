@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
 // Default resource names used when a binding has no explicit resource.
@@ -13,7 +15,6 @@ const (
 	defaultQueueName      = "app-queue"
 	defaultIndexName      = "app-index"
 	defaultKVName         = "app-cache"
-	defaultCompatDate     = "2025-04-01"
 )
 
 // Summary is a short human-readable report of what was detected, for printing
@@ -121,20 +122,38 @@ func (r *Result) SuggestedCloudflareBlock() string {
 	return buf.String()
 }
 
+// compatIndent is the indent of compatibility_* under the suggested
+// `cloudflare:` block; the minimal stub sits two spaces shallower.
+const (
+	compatIndent     = "      "
+	compatStubIndent = "    "
+)
+
 // writeCompatibility writes compatibility_date and compatibility_flags,
 // falling back to defaults when wrangler declares none.
 func writeCompatibility(buf *strings.Builder, cfg *WranglerConfig) {
-	compDate := defaultCompatDate
-	if cfg.CompatibilityDate != "" {
-		compDate = cfg.CompatibilityDate
+	writeCompatibilityAt(buf, compatIndent, cfg.CompatibilityDate, cfg.CompatibilityFlags)
+}
+
+// writeCompatibilityAt writes the compatibility lines at indent. With no date
+// it uses config.LatestCFCompatDate, the default the deploy itself uses, so a
+// generated config is never called OUTDATED on its first deploy. With no
+// flags it adds nodejs_compat_v2 only when the date predates Node.js
+// compatibility being the default.
+func writeCompatibilityAt(buf *strings.Builder, indent, date string, flags []string) {
+	if date == "" {
+		date = config.LatestCFCompatDate
 	}
 
-	fmt.Fprintf(buf, "      compatibility_date: %q\n", compDate)
+	fmt.Fprintf(buf, "%scompatibility_date: %q\n", indent, date)
 
-	if len(cfg.CompatibilityFlags) > 0 {
-		fmt.Fprintf(buf, "      compatibility_flags: [%s]\n", strings.Join(cfg.CompatibilityFlags, ", "))
-	} else {
-		buf.WriteString("      compatibility_flags: [nodejs_compat_v2]\n")
+	switch {
+	case len(flags) > 0:
+		fmt.Fprintf(buf, "%scompatibility_flags: [%s]\n", indent, strings.Join(flags, ", "))
+	case !config.CFNodeCompatIsDefault(date):
+		fmt.Fprintf(buf, "%scompatibility_flags: [nodejs_compat_v2]\n", indent)
+	default:
+		// Node.js compatibility is the default for this date: no flag.
 	}
 }
 
@@ -593,8 +612,8 @@ func (r *Result) RenderNextDeployYAML(appName string) string {
 
 	block := r.SuggestedCloudflareBlock()
 	if block == "" {
-		buf.WriteString("  cloudflare:\n    compatibility_date: \"2025-04-01\"\n" +
-			"    compatibility_flags: [nodejs_compat_v2]\n")
+		buf.WriteString("  cloudflare:\n")
+		writeCompatibilityAt(&buf, compatStubIndent, "", nil)
 	} else {
 		// SuggestedCloudflareBlock is rendered two levels too deep for the
 		// `serverless:` parent; dedent it so `cloudflare:` sits at 2 spaces.

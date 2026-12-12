@@ -2,7 +2,7 @@
 title: Load balancer in front of your servers
 lede: Put several VPS servers behind one hostname with a Cloudflare load balancer that NextDeploy manages, or behind your provider's load balancer.
 status: ready
-sourceRef: shared/config/ingress.go, cli/internal/ingress/ingress.go, cli/cmd/ingress.go, cli/internal/fleet/drain.go
+sourceRef: shared/config/ingress.go, cli/internal/ingress/ingress.go, cli/cmd/ingress.go, cli/internal/fleet/drain.go, cli/cmd/mcp_ingress.go, cli/cmd/mcp_elicit.go
 related:
   - title: Caddy & TLS
     href: /docs/vps/caddy
@@ -75,6 +75,14 @@ nextdeploy undrain web-02   # back in rotation
 ```
 
 `drain` refuses to take out the last server still in rotation. `nextdeploy ingress status` shows which servers are drained.
+
+An agent can drain and undrain too, through the MCP tools `nextdeploy_drain` and `nextdeploy_undrain`. Both need `confirm_production: true`, but the agent sets that argument itself, so it doesn't prove a person agreed. The tools are therefore marked destructive (`destructiveHint: true`), and most clients ask you before running one. If your client supports MCP elicitation, the server also asks you directly before it changes anything:
+
+```text
+An agent wants to drain server web-02 in the PRODUCTION load balancer (project <dir>). Allow it?
+```
+
+Nothing runs unless you tick `Yes, make this production change` and accept. If you decline, the agent gets `the user declined this production change in the confirmation prompt; nothing was run`. `nextdeploy_ingress_apply` works the same way. See [MCP server](/docs/mcp/server).
 
 ### Deploys
 

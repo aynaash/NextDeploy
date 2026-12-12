@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +52,7 @@ func (f *secretsStoreFake) ServeHTTP(writer http.ResponseWriter, req *http.Reque
 
 	switch {
 	case strings.HasSuffix(path, "/secrets_store/stores") && req.Method == http.MethodGet:
-		f.serveList(writer)
+		f.serveList(writer, req)
 	case strings.HasSuffix(path, "/secrets_store/stores") && req.Method == http.MethodPost:
 		f.serveCreate(writer, req)
 	case strings.HasSuffix(path, "/secrets") && req.Method == http.MethodPost:
@@ -69,16 +72,25 @@ func (f *secretsStoreFake) ServeHTTP(writer http.ResponseWriter, req *http.Reque
 	}
 }
 
-func (f *secretsStoreFake) serveList(writer http.ResponseWriter) {
+// serveList pages like the real API: one store per page here, sorted by
+// name, and an empty page past the end.
+func (f *secretsStoreFake) serveList(writer http.ResponseWriter, req *http.Request) {
 	if f.listStatus != 0 {
 		writeApplySliceJSON(writer, f.listStatus, applySliceErrorEnvelope(f.listStatus, "list failed"))
 
 		return
 	}
 
-	list := make([]map[string]string, 0, len(f.stores))
-	for name, storeID := range f.stores {
-		list = append(list, map[string]string{"id": storeID, "name": name})
+	names := slices.Sorted(maps.Keys(f.stores))
+
+	page, err := strconv.Atoi(req.URL.Query().Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+
+	list := []map[string]string{}
+	if page <= len(names) {
+		list = append(list, map[string]string{"id": f.stores[names[page-1]], "name": names[page-1]})
 	}
 
 	writeApplySliceJSON(writer, http.StatusOK, applySliceSuccessEnvelope(list))
@@ -157,6 +169,7 @@ func TestFindSecretsStoreID(t *testing.T) {
 		wantErr    bool
 	}{
 		{"match", map[string]string{"app-secrets": "s-1", "other": "s-2"}, 0, "s-1", false},
+		{"match past the first page", map[string]string{"a-first": "s-0", "app-secrets": "s-1"}, 0, "s-1", false},
 		{"no match", map[string]string{"other": "s-2"}, 0, "", false},
 		{"not found means none", nil, http.StatusNotFound, "", false},
 		{"other errors propagate", nil, http.StatusForbidden, "", true},

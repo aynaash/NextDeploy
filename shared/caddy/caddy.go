@@ -86,6 +86,9 @@ type SiteSpec struct {
 	// WAF is how Coraza treats the OWASP CRS rules; the zero value is
 	// WAFDetect.
 	WAF WAFMode
+	// CSP is how the Content-Security-Policy is sent and what it adds; the
+	// zero value is report-only with no extra sources.
+	CSP CSP
 	// DNSProvider is ssl_config.dns_provider. With a supported provider and
 	// DNSTokenFile set, the certificate uses a DNS-01 challenge (see dns.go).
 	DNSProvider string
@@ -125,7 +128,7 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 		exportDir = "out"
 	}
 
-	commonHeaders := siteHeaders(spec.Features, spec.HSTS, spec.WAF)
+	commonHeaders := siteHeaders(spec.Features, spec.HSTS, spec.WAF, spec.CSP)
 	if spec.Domain != "" && !isLocalAddress(spec.Domain) {
 		commonHeaders = tlsDNSBlock(spec.DNSProvider, spec.DNSTokenFile) + commonHeaders
 	}
@@ -136,7 +139,7 @@ func GenerateCaddyfile(spec *SiteSpec) string {
 		staticDir := filepath.Join(spec.AppDir, exportDir)
 
 		return exportSite(domainList, commonHeaders, staticDir,
-			responseHeaders(spec.Features, spec.HSTS))
+			responseHeaders(spec.Features, spec.HSTS, spec.CSP))
 	}
 
 	appParent := filepath.Dir(spec.AppDir)
@@ -289,24 +292,25 @@ func mainHandler(publicDir, upstream string, routing buildRouting) string {
 // none, so an app's own X-Frame-Options or CSP is never overwritten or
 // doubled. No CSP is added at all when the app defines one in next.config
 // headers() — two CSP headers are both enforced, so ours would only narrow
-// the app's.
+// the app's. The generated CSP is sent as Content-Security-Policy-Report-Only
+// unless app.csp.mode is enforce (see CSP).
 //
 // import nextdeploy_bans pulls in fail2ban's bans (see BanSnippet). Caddy
 // orders directives by kind, not position: its invoke runs before every
 // handle in the block.
-func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS, waf WAFMode) string {
+func siteHeaders(features *nextcore.DetectedFeatures, hsts HSTS, waf WAFMode, policy CSP) string {
 	return `
-	import ` + BanSnippetName + responseHeaders(features, hsts) + corazaWAF(waf)
+	import ` + BanSnippetName + responseHeaders(features, hsts, policy) + corazaWAF(waf)
 }
 
 // responseHeaders is the compression and security-header part of
 // siteHeaders. A handle_errors route does not inherit the site's directives,
 // so the export block repeats these in its error route: the 404 page gets
 // the same headers as every other page.
-func responseHeaders(features *nextcore.DetectedFeatures, hsts HSTS) string {
+func responseHeaders(features *nextcore.DetectedFeatures, hsts HSTS, policy CSP) string {
 	csp := ""
 	if features == nil || !features.UserDefinedCSP {
-		csp = fmt.Sprintf("\n\t\t?Content-Security-Policy %q", nextcore.BuildCSP(features))
+		csp = fmt.Sprintf("\n\t\t?%s %q", policy.headerName(), policy.value(features))
 	}
 
 	return fmt.Sprintf(`

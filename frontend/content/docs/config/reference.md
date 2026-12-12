@@ -12,12 +12,24 @@ related:
     href: /docs/cloudflare/bindings
 ---
 
+## JSON Schema
+
+`nextdeploy.schema.json` in the repository root describes every key on this page. It is generated from the Go types that decode `nextdeploy.yml` (`shared/config`), so it always matches what the loader accepts: an unknown key is an error in both. Field descriptions come from the Go doc comments, and enums, patterns and defaults from the Go validators.
+
+Point your editor at it with a comment on the first line of `nextdeploy.yml` (the YAML extension for VS Code and other editors built on yaml-language-server read it):
+
+```text
+# yaml-language-server: $schema=https://raw.githubusercontent.com/aynaash/nextdeploy/main/nextdeploy.schema.json
+```
+
+Contributors: after changing a config field, its comment, or `tools/schemagen/overrides.go`, run `go generate ./shared/config` (or `mage schema`) and commit the schema. A test fails until you do.
+
 ## Root and app fields
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `version` | string | Schema version (`"1.0"`). |
-| `target_type` | string | `"vps"` or `"serverless"`. |
+| `target_type` | string | `"vps"` or `"serverless"` (case is ignored). Any other value is refused when the config loads. Empty: `serverless` when a `serverless:` block exists, else `vps`. |
 | `app.name` | string | Lowercase slug (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, 3 to 63 chars, no leading or trailing hyphen). |
 | `app.environment` | string | `"production"`, `"staging"`, or `"development"`. |
 | `app.domain` | string | Primary custom domain (e.g. `nextdeploy.org`). |
@@ -46,6 +58,8 @@ related:
 | `app.behind_cloudflare` | boolean | `false` | The domain is proxied by Cloudflare (orange cloud). Caddy takes the visitor IP from `CF-Connecting-IP` on requests from Cloudflare's ranges, and `nextdeploy prepare` lets 80/443 accept Cloudflare's ranges only and makes fail2ban ban in Caddy. Re-run `prepare` after changing it. See [Behind Cloudflare](/docs/vps/caddy#behind-cloudflare). |
 | `ssl_config.dns_provider` | string | none | Get certificates with a DNS-01 challenge instead of HTTP. `cloudflare` is configured in Caddy for you (`nextdeploy prepare` installs the module) and reads the token from the app's `NEXTDEPLOY_DNS_API_TOKEN` secret; without the secret Caddy keeps the HTTP challenge. Any other value has to be set up in Caddy by hand. `ship --all` needs it when `app.domain` is set. See [TLS certificates](/docs/vps/several-servers#tls-certificates). |
 | `app.waf.mode` | string | `"detect"` | Coraza WAF with the OWASP Core Rule Set. `"detect"` logs matching requests to `/var/log/caddy/audit.log` and lets them through, `"block"` answers them with `403` (and fail2ban bans repeat offenders), `"off"` runs no WAF. Any other value fails config loading. `block` becomes the default in a later release. See [The WAF](/docs/vps/caddy#the-waf). |
+| `app.csp.mode` | string | `"report-only"` | How Caddy sends the Content-Security-Policy it generates. `"report-only"` sends `Content-Security-Policy-Report-Only`: browsers report what the policy would block and block nothing, and `ship` prints a note while the mode is not set. `"enforce"` sends `Content-Security-Policy`. A CSP your next.config `headers()` sets wins in both modes. See [Content-Security-Policy](/docs/vps/caddy#content-security-policy). |
+| `app.csp.allow` | map | none | Extra sources per directive, for what detection can't see (it only reads `next/image` hosts). Keys: `default-src`, `script-src`, `style-src`, `img-src`, `frame-src`, `connect-src`, `font-src`, `media-src`; each takes a list, one source per item (`https://plausible.io`, `wss://rt.example.com`, `'unsafe-eval'`). Any other key, or a source with a space, `;`, `,` or `"`, fails config loading. |
 
 ## Load balancer (`ingress.*`)
 
@@ -65,11 +79,11 @@ What sits in front of the servers. Without the block (or with `type: caddy`) DNS
 
 ## Cloudflare target (`serverless.cloudflare.*`)
 
-Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`. `nextdeploy.schema.json` in the repository root is a partial JSON Schema for editor hints. The loader doesn't read it, and it doesn't cover every key yet; this page is the full reference.
+Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` environment variables, from `nextdeploy creds set --provider cloudflare`, or from `doppler run --`.
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `serverless.provider` | string | none | `"cloudflare"` or `"aws"`. |
+| `serverless.provider` | string | none | `"cloudflare"` or `"aws"` (case is ignored). Any other value is refused when the config loads. |
 | `serverless.cloudflare.engine` | string | `"auto"` | `"auto"` (`nextserver` for Turbopack, `legacy` for Webpack), `"nextserver"`, or `"legacy"`. |
 | `serverless.cloudflare.compatibility_date` | string | `"2026-12-01"` | Cloudflare `workerd` compatibility date (`YYYY-MM-DD`). An older date is flagged at deploy; `nextdeploy doctor --fix` updates it. |
 | `serverless.cloudflare.compatibility_flags` | list | `[]` | Cloudflare Worker runtime flags. From `2026-08-04` workerd turns Node.js compatibility on by default; for older dates the list must include `nodejs_compat` or `nodejs_compat_v2` (NextDeploy adds `nodejs_compat` when unset). |

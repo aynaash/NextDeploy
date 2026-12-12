@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	cfprovider "github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
@@ -17,6 +18,13 @@ import (
 var environmentPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$|^[a-z0-9]$`)
 
 var errEnvInvalid = errors.New("invalid --environment")
+
+// errEnvNameTooLong means a name derived from the environment does not fit
+// Cloudflare's 63-character limit.
+var errEnvNameTooLong = errors.New("name too long for Cloudflare with this --environment")
+
+// cfNameMaxLen is Cloudflare's limit for Worker script and R2 bucket names.
+const cfNameMaxLen = 63
 
 // applyEnvironmentOverride points cfg at a named environment (e.g. "pr-42",
 // "staging"). Empty leaves the config's own value untouched, which the
@@ -50,6 +58,43 @@ func applyEnvironmentOverride(cfg *config.NextDeployConfig, environment string) 
 	}
 
 	applyCloudflareEnvironmentOverride(cfg, cfg.Serverless.Cloudflare, env)
+
+	if env == envProduction {
+		return nil
+	}
+
+	return checkEnvNameLengths(cfg, env)
+}
+
+// checkEnvNameLengths fails when the environment suffix pushes a derived name
+// past Cloudflare's limit. The Worker and asset bucket names are cut to 63
+// characters, which could drop the suffix and point pr-42 and pr-43 at one
+// Worker; a long R2 bucket name is rejected by the API deep into the deploy.
+// Production names carry no new suffix and are left as they are.
+func checkEnvNameLengths(cfg *config.NextDeployConfig, env string) error {
+	derived := []struct{ what, name, suffix string }{
+		{"Worker", cfprovider.CloudflareWorkerName(cfg.App.Name, env), "-" + env},
+		{"asset bucket", cfprovider.CloudflareAssetBucketName(cfg.App.Name, env), "-" + env + "-assets"},
+	}
+	for _, item := range derived {
+		if !strings.HasSuffix(item.name, item.suffix) {
+			return fmt.Errorf("%w: the %s name for app %q in %q is over %d characters; "+
+				"use a shorter app.name or environment", errEnvNameTooLong, item.what, cfg.App.Name, env, cfNameMaxLen)
+		}
+	}
+
+	resources := cfg.Serverless.Cloudflare.Resources
+	if resources == nil {
+		return nil
+	}
+
+	for i := range resources.R2 {
+		name := resources.R2[i].Name
+		if len(name) > cfNameMaxLen {
+			return fmt.Errorf("%w: R2 bucket %q is %d characters (limit %d); "+
+				"use a shorter bucket name or environment", errEnvNameTooLong, name, len(name), cfNameMaxLen)
+		}
+	}
 
 	return nil
 }

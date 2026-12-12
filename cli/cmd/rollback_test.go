@@ -29,7 +29,7 @@ func TestRunRollbackEarlyExits(t *testing.T) {
 		{name: "bad environment", yaml: remoteTestVPSYAML, opts: rollbackTestOptions(1, "", "A"), wantLog: `"A"`},
 		{
 			name: "unknown target", yaml: "version: \"1\"\ntarget_type: k8s\napp:\n  name: demo\n",
-			opts: rollbackTestOptions(1, "", ""), wantLog: "Unknown or unsupported target_type: k8s",
+			opts: rollbackTestOptions(1, "", ""), wantLog: `target_type "k8s" is not valid: use vps or serverless`,
 		},
 		{
 			name: "vps without servers", yaml: "version: \"1\"\napp:\n  name: demo\n", opts: rollbackTestOptions(1, "", ""),

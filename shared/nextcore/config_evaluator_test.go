@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // installFakeConfigEvalRuntime writes an executable shell script named name
@@ -125,5 +127,95 @@ func TestRunConfigEvaluatorScript_CanceledContext(t *testing.T) {
 	_, err := runConfigEvaluatorScript(ctx, "ignored", "next.config.mjs")
 	if err == nil {
 		t.Fatal("expected an error when the context is already canceled")
+	}
+}
+
+// requireNode puts only the real node binary on PATH, or skips.
+func requireNode(t *testing.T) {
+	t.Helper()
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+
+	binDir := t.TempDir()
+
+	err = os.Symlink(nodePath, filepath.Join(binDir, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", binDir)
+}
+
+// evalWithin runs evaluate in a goroutine and fails the test if it has not
+// returned after limit: before the fix such a config hung the build forever.
+func evalWithin(t *testing.T, limit time.Duration, evaluate func() error) error {
+	t.Helper()
+
+	done := make(chan error, 1)
+
+	go func() { done <- evaluate() }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("config evaluation still running after %s", limit)
+
+		return nil
+	}
+}
+
+// A config that leaves a timer or socket open keeps node alive after it has
+// printed the JSON; the evaluator must not wait for the event loop to drain.
+func TestEvaluateConfigViaRuntime_OpenHandleDoesNotHang(t *testing.T) {
+	requireNode(t)
+
+	configPath := filepath.Join(t.TempDir(), "next.config.mjs")
+
+	err := os.WriteFile(configPath, []byte("setInterval(() => {}, 1000);\nexport default { distDir: 'build' };\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got map[string]any
+
+	err = evalWithin(t, 20*time.Second, func() error {
+		var evalErr error
+
+		got, evalErr = evaluateConfigViaRuntime(configPath)
+
+		return evalErr
+	})
+	if err != nil {
+		t.Fatalf("evaluateConfigViaRuntime: %v", err)
+	}
+
+	if got["distDir"] != "build" {
+		t.Fatalf("distDir = %v, want build", got["distDir"])
+	}
+}
+
+// A config that never settles is stopped by the timeout instead of hanging.
+func TestEvaluateConfigWithin_NeverSettlesTimesOut(t *testing.T) {
+	requireNode(t)
+
+	configPath := filepath.Join(t.TempDir(), "next.config.mjs")
+
+	err := os.WriteFile(configPath,
+		[]byte("export default new Promise(() => { setInterval(() => {}, 1000); });\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = evalWithin(t, 20*time.Second, func() error {
+		_, evalErr := evaluateConfigWithin(configPath, time.Second)
+
+		return evalErr
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 	}
 }

@@ -188,7 +188,7 @@ func TestCompatWarnings_OutdatedDateIsLoud(t *testing.T) {
 	var features nextcompile.ManifestFeatures
 
 	got := compatWarnings(nextcompile.EngineNextServer, "nextserver", features,
-		"2025-04-01", minNextServerCompatDate, 0, nil)
+		"2025-04-01", minNextServerCompatDate, 0, nil, nil)
 	joined := strings.Join(got, "\n")
 
 	if !strings.Contains(joined, "OUTDATED") || !strings.Contains(joined, config.LatestCFCompatDate) {
@@ -196,7 +196,7 @@ func TestCompatWarnings_OutdatedDateIsLoud(t *testing.T) {
 	}
 
 	quiet := compatWarnings(nextcompile.EngineNextServer, "nextserver", features,
-		config.LatestCFCompatDate, minNextServerCompatDate, 0, nil)
+		config.LatestCFCompatDate, minNextServerCompatDate, 0, nil, nil)
 	if len(quiet) != 0 {
 		t.Errorf("latest date must be quiet, got %q", quiet)
 	}
@@ -264,5 +264,39 @@ func TestStubbedModulesWarning(t *testing.T) {
 
 	if strings.Count(got, "\n") != 0 {
 		t.Errorf("want one line, got %q", got)
+	}
+}
+
+// A trimmed package (sharp, typescript, @babel/*, ...) imported by app code
+// is stubbed like one Next.js requires behind a dead branch; only the app
+// import can run, so only it must be warned about.
+func TestBuildCompatibilityReport_WarnsAboutTrimmedPackagesInAppCode(t *testing.T) {
+	tracker := newCompatibilityTracker()
+	tracker.recordTrimmedPackage("sharp", "/app/.next/server/app/api/thumb/route.js")
+	tracker.recordTrimmedPackage("webpack", "/app/node_modules/next/dist/build/webpack-config.js")
+
+	bundle := new(nextcompile.CompiledBundle)
+	bundle.ResolvedEngine = nextcompile.EngineNextServer
+
+	var features nextcompile.ManifestFeatures
+
+	cfCfg := new(config.CloudflareConfig)
+	cfCfg.CompatibilityDate = config.LatestCFCompatDate
+	cfg := newCloudflareTestConfig("compat", cfCfg)
+
+	report := buildCompatibilityReport(bundle, features, cfg, tracker, bundleMetrics{
+		output:     bundleOutput{rawBytes: 1024, gzipBytes: 512, sha256: "abc"},
+		compileDur: 0,
+		esbuildDur: 0,
+		totalDur:   0,
+	})
+
+	joined := strings.Join(report.Warnings, "\n")
+	if !strings.Contains(joined, "sharp (1 file)") {
+		t.Errorf("app import of a trimmed package must warn, got:\n%s", joined)
+	}
+
+	if strings.Contains(joined, "webpack") {
+		t.Errorf("Next.js's own trimmed imports must stay quiet, got:\n%s", joined)
 	}
 }

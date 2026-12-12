@@ -41,15 +41,17 @@ type tree struct {
 	Nested    [][]inner                 `yaml:"nested"`
 	PtrValues map[string]*inner         `yaml:"ptr_values"`
 	Deep      map[string]map[string]any `yaml:"deep"`
+	Lists     map[string][]string       `yaml:"lists"`
 }
 
 func TestConfigKeys(t *testing.T) {
 	keys, open := configKeys(reflect.TypeFor[*tree]())
 
 	wantKeys := []string{
-		"anything", "by_name", "by_name.*.leaf", "child", "child.leaf", "deep", "default",
-		"free", "free_ptr", "leaf", "list", "list[].leaf", "name", "nested", "nested[][].leaf",
-		"ptr_values", "ptr_values.*.leaf", "scalars", "self", "shared",
+		"anything", "by_name", "by_name.*", "by_name.*.leaf", "child", "child.leaf", "deep", "deep.*",
+		"default", "free", "free_ptr", "leaf", "list", "list[].leaf", "lists", "lists.*", "name",
+		"nested", "nested[][].leaf", "ptr_values", "ptr_values.*", "ptr_values.*.leaf",
+		"scalars", "scalars.*", "self", "shared",
 	}
 	if !slices.Equal(keys, wantKeys) {
 		t.Errorf("keys =\n%v\nwant\n%v", keys, wantKeys)

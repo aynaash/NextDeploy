@@ -4,8 +4,7 @@ Read existing bindings from a.
 Detected resources: ai
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       bindings:
         ai:
           - { name: AI }
@@ -19,8 +18,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     bindings:
       ai:
         - { name: AI }
@@ -31,8 +29,7 @@ serverless:
 No Cloudflare resources detected — a minimal config was written.
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
       protection:
         enabled: false
@@ -54,8 +51,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
     protection:
       enabled: false
@@ -74,8 +70,7 @@ serverless:
 No Cloudflare resources detected — a minimal config was written.
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       bindings:
         queues:
           consumers:
@@ -90,8 +85,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     bindings:
       queues:
         consumers:
@@ -103,8 +97,7 @@ serverless:
 No Cloudflare resources detected — a minimal config was written.
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       triggers:
         crons:
           - "x"
@@ -118,8 +111,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     triggers:
       crons:
         - "x"
@@ -130,8 +122,7 @@ serverless:
 No Cloudflare resources detected — a minimal config was written.
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       bindings:
         d1:
           - { name: A, id: 1 }
@@ -149,8 +140,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     bindings:
       d1:
         - { name: A, id: 1 }
@@ -174,8 +164,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
 
 --- secrets []
 === emptyWrangler
@@ -192,8 +181,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
 
 --- secrets []
 === full
@@ -516,8 +504,7 @@ Detected resources: ai, d1, durable_object, hyperdrive, kv, queue, r2, vectorize
 Auth library detected — added a disabled protection block (bind RATE_LIMIT KV and set enabled: true to activate).
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       bindings:
         d1:
           - { name: DB, ref: app-db }
@@ -569,8 +556,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     bindings:
       d1:
         - { name: DB, ref: app-db }
@@ -619,8 +605,7 @@ serverless:
 Detected resources: ai, d1, durable_object, hyperdrive, kv, queue, r2, vectorize
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       bindings:
         d1:
           - { name: DB, ref: app-db }
@@ -661,8 +646,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     bindings:
       d1:
         - { name: DB, ref: app-db }
@@ -700,8 +684,7 @@ serverless:
 No Cloudflare resources detected — a minimal config was written.
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       migrations:
         - tag: t
 
@@ -714,8 +697,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     migrations:
       - tag: t
 
@@ -734,8 +716,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
 
 --- secrets [A B]
 === vecFirst
@@ -743,8 +724,7 @@ serverless:
 Detected resources: vectorize
 --- block
     cloudflare:
-      compatibility_date: "2025-04-01"
-      compatibility_flags: [nodejs_compat_v2]
+      compatibility_date: "2026-12-01"
       bindings:
         vectorize:
           - { name: V, index: first }
@@ -762,8 +742,7 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
     bindings:
       vectorize:
         - { name: V, index: first }
@@ -788,7 +767,6 @@ app:
 serverless:
   provider: cloudflare
   cloudflare:
-    compatibility_date: "2025-04-01"
-    compatibility_flags: [nodejs_compat_v2]
+    compatibility_date: "2026-12-01"
 
 --- secrets []

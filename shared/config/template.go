@@ -226,9 +226,9 @@ serverless:
 // targetType: "serverless" (AWS), "cloudflare", or anything else for VPS.
 func GetSampleConfigTemplate(targetType string) string {
 	switch targetType {
-	case targetServerless:
+	case TargetServerless:
 		return commonHeader + serverlessTemplate + commonFooter
-	case providerCloudflare:
+	case ProviderCloudflare:
 		return commonHeader + cloudflareTemplate + commonFooter
 	default:
 		return commonHeader + vpsTemplate + commonFooter
