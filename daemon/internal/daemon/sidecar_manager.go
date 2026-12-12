@@ -102,7 +102,7 @@ func (sm *SidecarManager) Upsert(
 		return 0, fmt.Errorf("resolve sidecar release directory: %w", err)
 	}
 
-	imageCacheDir := filepath.Join(sm.appsRoot, appName, "cache", "images", filepath.Base(release))
+	imageCacheDir := filepath.Join(sm.appsRoot, appName, imageCacheSubdir, filepath.Base(release))
 
 	handler, err := NewSidecarHandler(release, sharedStaticDir, imageCacheDir, nodePort, meta)
 	if err != nil {

@@ -38,7 +38,7 @@ const EXTRAS = [
   {
     title: "A locked-down server",
     command: "User=nextdeploy",
-    body: "Caddy runs the Coraza WAF with the OWASP rules, Fail2Ban bans IPs that keep tripping it, and your app runs as an unprivileged systemd user. Secrets live in a file only that user can read.",
+    body: "Caddy runs the Coraza WAF with the OWASP rules. It logs attacks by default and blocks them when you set waf.mode: block, and then Fail2Ban bans IPs that keep getting blocked. Your app runs as an unprivileged systemd user. Secrets live in a file only that user can read.",
     href: "/docs/concepts/security",
     linkText: "The security model",
   },

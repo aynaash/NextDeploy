@@ -100,8 +100,8 @@ Running full Next.js 14/15/16 App Router on Cloudflare Workers requires shimming
 
 ### D. VPS Bare-Metal Engine (`daemon/` & Caddy)
 For developers deploying to $4/month Linux VPS instances (Hetzner, DigitalOcean, OVH):
-- **`nextdeployd` Go Daemon**: Static Go binary running under systemd with `DynamicUser=yes`, `ProtectSystem=strict`, and `PrivateTmp=yes`. Communicates with the CLI over SSH or mTLS Unix domain sockets.
-- **Zero Docker Daemon Overhead**: Runs directly on bare metal, isolated using Linux kernel `cgroup v2` memory limits (`MemoryMax=1G`).
+- **`nextdeployd` Go Daemon**: Static Go binary running under systemd as root with `NoNewPrivileges=yes` and a narrow capability bounding set. Each app release runs in its own unit as the unprivileged `nextdeploy` user with `ProtectSystem=strict`, `PrivateTmp=yes` and `NoNewPrivileges=yes`. Communicates with the CLI over SSH or mTLS Unix domain sockets.
+- **Zero Docker Daemon Overhead**: Runs directly on bare metal, isolated using Linux kernel `cgroup v2` limits (`MemoryMax` and friends, set with `app.resources.memory_max` and related keys).
 - **True Zero-Downtime Atomic Cutover**: Dual-stage verification (TCP listener probing + HTTP `GET /api/health`), followed by atomic POSIX directory symlink replacement (`current.tmp` ➔ `current`).
 - **Cumulative Static Chunk Pooling (`shared_static`)**: Permanently eliminates Next.js `ChunkLoadError` 404s for active user sessions across updates by retaining previous hashed chunks.
 

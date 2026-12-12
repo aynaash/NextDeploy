@@ -60,7 +60,7 @@
 // here, at the layer that acts on it.
 
 import { runWithContext, createRequestContext } from "./context.mjs";
-import { serverError, nextHttpErrorStatus, httpErrorResponse, parseNextRedirect } from "./errors.mjs";
+import { serverError, nextHttpErrorStatus, httpErrorResponse, parseNextRedirect, flightErrorDigest, controlFlowText } from "./errors.mjs";
 import {
   primeActionManifests,
   registerRouteClientManifest,
@@ -301,7 +301,7 @@ export async function handleServerAction(
         // page's not-found / forbidden / unauthorized boundary catches. A
         // text/plain reply would only surface as a generic error. The
         // cookies the action set before throwing still apply.
-        const digest = controlFlowDigest(err);
+        const digest = controlFlowText(err);
         // React reads the digest off the rejection reason; a thrown string
         // (older code paths) gets an Error that carries it.
         const reason = err instanceof Error ? err : Object.assign(new Error(digest), { digest });
@@ -1133,30 +1133,6 @@ export function handEncodedFlight(model) {
   return `0:${json}\n`;
 }
 
-/**
- * The digest of a Next control-flow error (notFound(), redirect() …), or
- * undefined for anything else.
- *
- * @param {unknown} err
- * @returns {string | undefined}
- */
-function controlFlowDigestOrUndefined(err) {
-  if (nextHttpErrorStatus(err) === null && !parseNextRedirect(err)) return undefined;
-  return controlFlowDigest(err);
-}
-
-/**
- * The digest a control-flow error carries (its message in older builds).
- *
- * @param {unknown} err
- * @returns {string}
- */
-function controlFlowDigest(err) {
-  const digest = isRecord(err) ? err["digest"] : undefined;
-  if (typeof digest === "string" && digest !== "") return digest;
-  return err instanceof Error ? err.message : String(err);
-}
-
 // Stands for "a promise in row 1" in a hand-encoded reply model.
 const REJECTED_ROW_1 = Symbol("rejected promise, row 1");
 
@@ -1194,10 +1170,10 @@ export function encodeFlightReply(mod, result, clientModules = {}, fallbackEncod
   if (!render) return null;
   try {
     // onError's return value is the digest React sends for a rejected
-    // promise or thrown error: Next's control-flow digests must reach the
-    // client as is (production React sends nothing else).
+    // promise or thrown error (production React sends nothing else):
+    // control-flow digests as is, any other error logged with a hash.
     /** @type {{ onError: (err: unknown) => string | undefined, temporaryReferences?: unknown }} */
-    const options = { onError: controlFlowDigestOrUndefined };
+    const options = { onError: (err) => flightErrorDigest(err, "nextcompile server action") };
     if (temporaryReferences !== undefined) options.temporaryReferences = temporaryReferences;
     const stream = render(result === undefined ? null : result, clientModules, options);
     return stream instanceof ReadableStream ? stream : null;

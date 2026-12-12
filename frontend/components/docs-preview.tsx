@@ -1,6 +1,6 @@
 'use client'
 
-import { BookOpen, ArrowRight, Code, Rocket, Bug, Shield } from 'lucide-react'
+import { ArrowRight, Code, Rocket, Bug, Shield } from 'lucide-react'
 
 const docSections = [
   {

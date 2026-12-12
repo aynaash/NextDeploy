@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 // dnfHost is a plausible bare RHEL-family box.
@@ -201,7 +204,7 @@ func TestCaddyfileSeedDoesNotClobberAnExistingValidFile(t *testing.T) {
 }
 
 func TestCorazaModuleIsInstalledWhenMissingAndSkippedWhenPresent(t *testing.T) {
-	t.Run("missing: fetches a plugin build", func(t *testing.T) {
+	t.Run("missing: installs the release's Caddy build", func(t *testing.T) {
 		host := aptHost()
 
 		host.onRun = installEverything // list-modules reports nothing until the fetch.
@@ -209,13 +212,19 @@ func TestCorazaModuleIsInstalledWhenMissingAndSkippedWhenPresent(t *testing.T) {
 			t.Fatalf("prepare failed:\n%s", report.Summary())
 		}
 
-		got := host.commandsMatching("caddyserver.com/api/download")
+		got := host.commandsMatching("fetch-release ")
 		if len(got) == 0 {
 			t.Fatal("Coraza module was never fetched — every generated fragment would fail to parse")
 		}
 
-		if !strings.Contains(got[0], corazaPlugin) {
-			t.Errorf("download did not request %s:\n%s", corazaPlugin, got[0])
+		want := updater.CaddyArchiveName(shared.Version, runtime.GOARCH)
+		if got[0] != "fetch-release "+shared.Version+" "+want {
+			t.Errorf("fetched %q, want this daemon's own release asset %s", got[0], want)
+		}
+
+		installs := host.commandsMatching("install -m 0755 ")
+		if len(installs) != 1 || !strings.HasSuffix(installs[0], " /usr/bin/caddy") {
+			t.Errorf("verified Caddy not installed over /usr/bin/caddy: %v", installs)
 		}
 	})
 
@@ -228,7 +237,7 @@ func TestCorazaModuleIsInstalledWhenMissingAndSkippedWhenPresent(t *testing.T) {
 			t.Fatalf("prepare failed:\n%s", report.Summary())
 		}
 
-		if got := host.commandsMatching("caddyserver.com/api/download"); len(got) != 0 {
+		if got := host.commandsMatching("fetch-release "); len(got) != 0 {
 			t.Errorf("refetched the plugin build on a host that already has it: %v", got)
 		}
 	})

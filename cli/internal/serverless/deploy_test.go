@@ -181,7 +181,7 @@ func serverlessConfig(provider string) *config.NextDeployConfig {
 }
 
 func deployOpts(provision, verify bool, canary int) DeployOptions {
-	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary}
+	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, Preflighted: nil}
 }
 
 // setupProject makes the working directory a minimal built Next.js project in
@@ -361,7 +361,7 @@ func TestPrepareProvider(t *testing.T) {
 	t.Run("canary unsupported", func(t *testing.T) {
 		t.Parallel()
 
-		err := prepareProvider(ctx, newFakeProvider(), cfg, deployOpts(false, false, 10), testLogger())
+		err := initProvider(ctx, newFakeProvider(), cfg, deployOpts(false, false, 10))
 		if !errors.Is(err, errCanaryUnsupported) {
 			t.Errorf("want errCanaryUnsupported, got %v", err)
 		}
@@ -372,7 +372,12 @@ func TestPrepareProvider(t *testing.T) {
 
 		capable := newCapableProvider()
 
-		err := prepareProvider(ctx, capable, cfg, deployOpts(true, false, 25), testLogger())
+		err := initProvider(ctx, capable, cfg, deployOpts(true, false, 25))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = prepareProvider(ctx, capable, cfg, deployOpts(true, false, 25), testLogger())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -404,7 +409,7 @@ func TestPrepareProvider(t *testing.T) {
 		capable := newCapableProvider()
 		capable.initErr = errFakeInit
 
-		err := prepareProvider(ctx, capable, cfg, deployOpts(true, false, 0), testLogger())
+		err := initProvider(ctx, capable, cfg, deployOpts(true, false, 0))
 		if !errors.Is(err, errFakeInit) || !strings.Contains(err.Error(), "provider initialization failed") {
 			t.Errorf("got %v", err)
 		}
@@ -430,7 +435,7 @@ func TestPushSecrets(t *testing.T) {
 
 		provider := newFakeProvider()
 
-		err := pushSecrets(context.Background(), provider, serverlessConfig(providerCloudflare), testLogger())
+		err := pushSecrets(context.Background(), provider, serverlessConfig(providerCloudflare), nil, testLogger())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,7 +452,7 @@ func TestPushSecrets(t *testing.T) {
 		cfg.Secrets.Files = []config.SecretFile{{Path: "missing.env", Secret: ""}}
 		provider := newFakeProvider()
 
-		err := pushSecrets(context.Background(), provider, cfg, testLogger())
+		err := pushSecrets(context.Background(), provider, cfg, nil, testLogger())
 		if err == nil || !strings.Contains(err.Error(), "refusing to deploy") {
 			t.Errorf("want refusal, got %v", err)
 		}
@@ -463,7 +468,7 @@ func TestPushSecrets(t *testing.T) {
 		provider := newFakeProvider()
 		provider.secretsErr = errFakeSecrets
 
-		err := pushSecrets(context.Background(), provider, serverlessConfig(providerCloudflare), testLogger())
+		err := pushSecrets(context.Background(), provider, serverlessConfig(providerCloudflare), nil, testLogger())
 		if !errors.Is(err, errFakeSecrets) {
 			t.Errorf("got %v", err)
 		}
@@ -721,6 +726,10 @@ func TestDeployWithProvider_StopsAtFirstFailure(t *testing.T) {
 		{
 			"initialize", func(c *capableProvider, _ *nextcore.NextCorePayload) { c.initErr = errFakeInit },
 			"provider initialization failed",
+		},
+		{
+			"sync state", func(c *capableProvider, _ *nextcore.NextCorePayload) { c.syncErr = errFakeSync },
+			"synchronize provider state",
 		},
 		{
 			"packaging", func(_ *capableProvider, meta *nextcore.NextCorePayload) { meta.DistDir = "missing" },

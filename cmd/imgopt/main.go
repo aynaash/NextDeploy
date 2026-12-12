@@ -485,10 +485,30 @@ func (o *optimizer) optimize(source *sourceImage, req *imageRequest) (events.API
 	return o.imageResponse(body, contentType), nil
 }
 
+// maxDecodePixels caps width*height before a full decode. The byte cap on the
+// download does not bound memory: a flat-color PNG of 30000x30000 is a few
+// kilobytes but decodes into gigabytes and kills the 512 MB function. 50
+// megapixels (about 200 MB as RGBA) covers camera-sized photos.
+const maxDecodePixels = 50_000_000
+
 // decodeImage decodes data, or returns a nil image (logged) when Go has no
-// decoder for it.
+// decoder for it or the header declares more than maxDecodePixels.
 func decodeImage(data []byte) (img image.Image, format string) {
-	img, format, err := image.Decode(bytes.NewReader(data))
+	header, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		fmt.Printf("Serving the source unoptimized: %v\n", err)
+
+		return nil, ""
+	}
+
+	if header.Width <= 0 || header.Height <= 0 || header.Width > maxDecodePixels/header.Height {
+		fmt.Printf("Serving the source unoptimized: %dx%d is over the %d pixel limit\n",
+			header.Width, header.Height, maxDecodePixels)
+
+		return nil, ""
+	}
+
+	img, format, err = image.Decode(bytes.NewReader(data))
 	if err != nil {
 		fmt.Printf("Serving the source unoptimized: %v\n", err)
 

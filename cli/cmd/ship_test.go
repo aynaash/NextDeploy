@@ -42,7 +42,7 @@ var (
 // the returned buffers. It does not touch os.Stdout or run git.
 func shipTestRunWith(opts shipOptions) (run *shipRun, logBuf, jsonBuf *bytes.Buffer) {
 	logBuf, jsonBuf = new(bytes.Buffer), new(bytes.Buffer)
-	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil}
+	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil, preflighted: nil}
 
 	return run, logBuf, jsonBuf
 }
@@ -389,13 +389,7 @@ func TestShipDeployServerlessConfigErrors(t *testing.T) {
 			opts.canary = tcase.canary
 			run, _, jsonBuf := shipTestRunWith(opts)
 
-			var err error
-			if tcase.canary == 0 {
-				err = run.deployServerless(context.Background(), tcase.cfg, new(nextcore.NextCorePayload))
-			} else {
-				err = run.checkServerFlags(tcase.cfg)
-			}
-
+			err := run.deployServerless(context.Background(), tcase.cfg, new(nextcore.NextCorePayload), nil)
 			if rootTestExitCode(err) != 1 {
 				t.Fatalf("err = %v, want exit 1", err)
 			}
@@ -424,7 +418,7 @@ func TestShipDeployServerlessDeployFailure(t *testing.T) {
 	var err error
 
 	_, _ = rootTestCaptureOutput(t, func() {
-		err = run.deployServerless(context.Background(), cfg, new(nextcore.NextCorePayload))
+		err = run.deployServerless(context.Background(), cfg, new(nextcore.NextCorePayload), nil)
 	})
 
 	if rootTestExitCode(err) != 1 || run.rep.Stage != "deploy" || run.rep.Provider != "gcp" {
@@ -1051,18 +1045,32 @@ func TestVerifyLiveURLRetriesOnHTTPError(t *testing.T) {
 	}
 }
 
-// cancelOnWrite records log output and calls cancel once needle appears.
-type cancelOnWrite struct {
-	buf    bytes.Buffer
-	needle string
-	cancel context.CancelFunc
+// VPS targets have no serverless preflight.
+func TestShipPreflightSkipsVPS(t *testing.T) {
+	t.Parallel()
+
+	run, _, _ := shipTestRunWith(shipTestNoFlags())
+
+	pre, err := run.preflight(context.Background(), shipTestVPSConfig(""))
+	if err != nil || pre != nil {
+		t.Fatalf("preflight = %v, %v; want nothing for VPS", pre, err)
+	}
 }
 
-func (w *cancelOnWrite) Write(p []byte) (int, error) {
-	n, err := w.buf.Write(p)
-	if strings.Contains(w.buf.String(), w.needle) {
-		w.cancel()
-	}
+// A serverless deploy that can't start fails at the preflight stage, before
+// the build.
+func TestShipPreflightFailureStopsBeforeBuild(t *testing.T) {
+	rootTestProject(t, "")
 
-	return n, err //nolint:wrapcheck // bytes.Buffer.Write never fails; the error is passed through unchanged for io.Writer.
+	run, _, _ := shipTestRunWith(shipTestNoFlags())
+
+	var err error
+
+	_, _ = rootTestCaptureOutput(t, func() {
+		_, err = run.preflight(context.Background(), logsTestServerlessConfig("gcp"))
+	})
+
+	if rootTestExitCode(err) != 1 || run.rep.Stage != "preflight" {
+		t.Errorf("err = %v, report = %+v", err, run.rep)
+	}
 }

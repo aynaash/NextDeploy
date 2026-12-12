@@ -106,6 +106,48 @@ func TestAddPrerenderedAsset_QueuesHTMLRSCAndSegmentRSC(t *testing.T) {
 	}
 }
 
+// A prerendered route handler (robots.txt, icon.png, a force-static GET) is
+// <route>.body plus <route>.meta: Next serves the body from the build, so
+// the Worker's cache handler needs it in R2. It was never uploaded, and the
+// route was reported as a missing prerender.
+func TestCollectPrerenderedAssets_QueuesRouteHandlerBody(t *testing.T) {
+	packager, projectRoot := newTestPackager(t, testPayload(
+		map[string]string{"/robots.txt": "", "/icon.png": ""}, nil, nil))
+	appDir := filepath.Join(projectRoot, ".next", "standalone", ".next", "server", "app")
+	writePkgFile(t, filepath.Join(appDir, "robots.txt.body"), "User-Agent: *")
+	writePkgFile(t, filepath.Join(appDir, "robots.txt.meta"), `{"status":200}`)
+	writePkgFile(t, filepath.Join(appDir, "icon.png.body"), "\x89PNG")
+
+	assets := packager.collectPrerenderedAssets()
+
+	byKey := make(map[string]S3Asset, len(assets))
+	for _, asset := range assets {
+		byKey[asset.S3Key] = asset
+	}
+
+	for _, key := range []string{"robots.txt.body", "icon.png.body"} {
+		got, ok := byKey[key]
+		if !ok {
+			t.Errorf("missing %q; got keys=%v", key, keysOf(byKey))
+
+			continue
+		}
+
+		if got.ContentType != contentTypeOctetStream || got.CacheControl != cacheControlMustRevalidate {
+			t.Errorf("asset %q = %+v, want octet-stream, must-revalidate", key, got)
+		}
+	}
+
+	if len(byKey) != 2 {
+		t.Errorf("got %d assets, want 2 (the .meta stays in the VFS): %v", len(byKey), keysOf(byKey))
+	}
+
+	_, found := packager.prerenderedRouteAssets("/robots.txt")
+	if !found {
+		t.Error("a route handler's body was not counted as its prerender: the deploy warns it is missing")
+	}
+}
+
 func TestCollectPrerenderedAssets_DedupesRoutesAcrossSources(t *testing.T) {
 	packager, projectRoot := newTestPackager(t, testPayload(
 		map[string]string{"/": "index.html"},

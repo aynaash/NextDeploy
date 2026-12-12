@@ -239,13 +239,13 @@ func TestParseImageOptimizationQuery(t *testing.T) {
 func TestImageCacheHelpers(t *testing.T) {
 	params := imageOptimizationRequest{sourceURL: "/a.jpg", width: 64, quality: 75}
 
-	first := imageCachePath("/cache", params)
+	first := imageCachePath("/cache", params, remoteImagePlan())
 	if filepath.Dir(first) != "/cache" || !strings.HasSuffix(first, ".jpg") || strings.Contains(first, "a.jpg") {
 		t.Errorf("cache path %q must be a hashed name inside the cache dir", first)
 	}
 
 	params.quality = 50
-	if imageCachePath("/cache", params) == first {
+	if imageCachePath("/cache", params, remoteImagePlan()) == first {
 		t.Error("different quality must not share a cache entry")
 	}
 
