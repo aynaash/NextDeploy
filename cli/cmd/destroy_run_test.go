@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless"
 )
 
 func destroyTestOptions(force, yes bool, environment string) *destroyOptions {

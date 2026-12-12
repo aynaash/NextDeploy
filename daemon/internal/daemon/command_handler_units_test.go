@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 const commandHandlerTestApp = "chapp"

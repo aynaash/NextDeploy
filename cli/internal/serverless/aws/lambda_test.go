@@ -18,10 +18,10 @@ import (
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/v2/internal/packaging"
-	cfgtypes "github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v3/internal/packaging"
+	cfgtypes "github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 const (

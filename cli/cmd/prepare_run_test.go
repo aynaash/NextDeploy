@@ -14,8 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // TestPreparePlaybookIsEmbedded is the regression test for the lost

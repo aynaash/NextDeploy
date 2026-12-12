@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	daemoniclient "github.com/aynaash/nextdeploy/v2/daemon/internal/client"
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/prepare"
-	daemonwire "github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/hostsec"
-	"github.com/aynaash/nextdeploy/v2/shared/traffic"
+	daemoniclient "github.com/aynaash/nextdeploy/v3/daemon/internal/client"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/prepare"
+	daemonwire "github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/hostsec"
+	"github.com/aynaash/nextdeploy/v3/shared/traffic"
 )
 
 var (

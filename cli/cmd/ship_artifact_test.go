@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v3/shared"
 )
 
 // makeTarball writes a .tar.gz containing the given name→content entries.

@@ -18,7 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // recordingLogger satisfies the package-private logger interface and keeps

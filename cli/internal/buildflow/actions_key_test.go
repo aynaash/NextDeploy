@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextbuild"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // Two valid AES-256 keys (base64 of 32 bytes).

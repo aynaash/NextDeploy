@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
 )
 
 var errFakeRCE = errors.New("fake remote code execution")

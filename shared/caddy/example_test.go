@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
 )
 
 // ExampleBanSnippet renders the fail2ban ban file Caddy imports. The output

@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"strings"
 
-	cfprovider "github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	cfprovider "github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // environmentPattern constrains --environment to what Cloudflare resource

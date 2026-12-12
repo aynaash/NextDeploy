@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
 // Trace directory layout. These names are on-disk paths shared with other

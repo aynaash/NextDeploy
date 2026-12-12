@@ -29,9 +29,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/updater"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/updater"
 )
 
 const (

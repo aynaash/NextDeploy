@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/queues"

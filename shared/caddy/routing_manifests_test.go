@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
 )
 
 // distWith writes files under a fresh .next directory and returns its path.

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v3/shared"
 )
 
 // safeImageOptimization is the package Next 16.5 added as a dependency and

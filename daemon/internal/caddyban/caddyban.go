@@ -26,8 +26,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
 // DefaultDir holds one list of banned IPs per jail.

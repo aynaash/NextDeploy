@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // The golden files in testdata pin the generator's exact output: Caddy reads

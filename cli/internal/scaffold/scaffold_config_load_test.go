@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // TestScaffold_ConfigLoadsStrictly guards against templates drifting from the

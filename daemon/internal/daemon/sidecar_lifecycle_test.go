@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // newSidecarLifecycleFixture builds a handler over a release with a

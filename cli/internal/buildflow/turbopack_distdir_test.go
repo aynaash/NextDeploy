@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // A custom next.config distDir moves Turbopack's chunks to

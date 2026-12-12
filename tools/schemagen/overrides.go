@@ -3,7 +3,7 @@ package main
 import (
 	"reflect"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // override adds constraints the Go types cannot carry (enums, patterns,

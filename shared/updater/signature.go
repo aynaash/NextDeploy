@@ -38,14 +38,13 @@ U0wwNIwxjPctBVdtpeLBuiXt6CYDu+gHSgFIkneQ8Llx9XwsCVHDe9gF
 // one: otherwise an attacker who can edit a release would delete the
 // signature and fall back to the unsigned path.
 //
-// It is v2.2.0 because v2.1.1 is the latest tag (git tag --sort=-v:refname)
-// and the next release-please release is a minor bump: main already carries
-// feat commits since v2.1.1 (#124, multi-server), and release-please bumps
-// the minor version for a feat on a >= 1.0 version. The release workflow
-// signs every tag from the commit that adds it, so the first release built
-// with this change is v2.2.0 or later. If a release is ever cut before this
-// change lands, raise this to the release that first carries it.
-const FirstSignedVersion = "v2.2.0"
+// It is v3.0.0, the first release built with this change: v2.1.1 was the
+// latest tag, and the next release is pinned to 3.0.0 (release-as in
+// release-please-config.json, with the module's move to /v3). The release
+// workflow signs every tag from the commit that adds it. If a release is
+// ever cut before this change lands, raise this to the release that first
+// carries it.
+const FirstSignedVersion = "v3.0.0"
 
 // signatureSuffix names the signature asset next to the file it signs.
 const signatureSuffix = ".minisig"

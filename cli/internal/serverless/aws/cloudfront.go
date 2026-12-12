@@ -15,7 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudfront"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudfront/types"
 
-	cfgtypes "github.com/aynaash/nextdeploy/v2/shared/config"
+	cfgtypes "github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 const (

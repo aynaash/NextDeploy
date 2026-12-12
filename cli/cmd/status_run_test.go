@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/core"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/core"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 const statusTestDaemonOutput = "Warning: noise\nStatus: Online\nPID: 1234\nMemory: 52.10MB\n"

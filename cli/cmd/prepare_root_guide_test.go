@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 func TestRootLoginSetupGuide_UsesThisServersDetails(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/palette"
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/shared/palette"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // LogLevel orders log messages by severity; messages below a Logger's

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/v2/shared/secrets"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v3/shared/secrets"
 )
 
 // testCFStateKey is a well-formed NEXTDEPLOY_CF_STATE_KEY: base64 of the 32

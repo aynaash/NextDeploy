@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // The recap is process-wide, so these tests don't run in parallel.

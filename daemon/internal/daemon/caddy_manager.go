@@ -14,10 +14,10 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 const (

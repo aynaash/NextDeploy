@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // PublicPrefix marks env vars that are intentionally public (Next.js inlines

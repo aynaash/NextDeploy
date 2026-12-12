@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
 )
 
 func sha256Hex(text string) string {

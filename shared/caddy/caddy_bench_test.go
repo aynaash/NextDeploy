@@ -3,7 +3,7 @@ package caddy
 import (
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // BenchmarkGenerateCaddyfile renders the site block the daemon writes on

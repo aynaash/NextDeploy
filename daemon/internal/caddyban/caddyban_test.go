@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
 )
 
 var errReload = errors.New("caddy reload failed")

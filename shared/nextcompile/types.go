@@ -36,7 +36,7 @@ package nextcompile
 import (
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/protection"
+	"github.com/aynaash/nextdeploy/v3/shared/protection"
 )
 
 // Modes of everything the compiler writes under <outDir>/_nextdeploy. Worker

@@ -55,7 +55,7 @@ mage bench          # Run the benchmarks (see "Benchmarks, Profiling and Fuzzing
    - **Never mark a commit as breaking.** Don't add `!` after the type/scope
      (`feat(config)!: ...`) and don't write a `BREAKING CHANGE:` footer.
      release-please turns either one into a major release, so `2.x` would
-     jump to `3.0.0`. The Go module path is `github.com/aynaash/nextdeploy/v2`,
+     jump to `3.0.0`. The Go module path is `github.com/aynaash/nextdeploy/v3`,
      and Go only accepts a v3 tag from a module whose path ends in `/v3`, so
      that release would be unusable until go.mod and every import moved. If
      your change breaks something, say so in the PR description and I'll plan

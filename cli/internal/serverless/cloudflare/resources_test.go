@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/cfstate"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // cfgWithResources wraps res in an otherwise-empty NextDeploy config.

@@ -18,9 +18,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/wire"
-	"github.com/aynaash/nextdeploy/v2/shared/caddy"
-	sharedfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
+	"github.com/aynaash/nextdeploy/v3/shared/caddy"
+	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
 const (

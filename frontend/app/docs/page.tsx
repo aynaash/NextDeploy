@@ -441,7 +441,7 @@ export default function DocsIndex() {
           />
         </TabsContent>
         <TabsContent value="go" className="mt-2">
-          <CodeBlock code="go install github.com/aynaash/nextdeploy/v2/cli@latest" />
+          <CodeBlock code="go install github.com/aynaash/nextdeploy/v3/cli@latest" />
         </TabsContent>
       </Tabs>
 
@@ -466,7 +466,7 @@ export default function DocsIndex() {
           </p>
         </TabsContent>
         <TabsContent value="go" className="mt-2">
-          <CodeBlock code="go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@main" />
+          <CodeBlock code="go install github.com/aynaash/nextdeploy/v3/daemon/cmd/nextdeployd@main" />
         </TabsContent>
       </Tabs>
 

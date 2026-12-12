@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
-	"github.com/aynaash/nextdeploy/v2/shared"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/shared"
 )
 
 // Why a build records its Server Actions key:

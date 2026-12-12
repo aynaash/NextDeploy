@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aynaash/nextdeploy/v2/internal/packaging"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcompile"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/internal/packaging"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 // Workers Static Assets serves a matching file BEFORE the Worker runs: no

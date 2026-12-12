@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/aynaash/nextdeploy/v2/shared/credstore"
+	"github.com/aynaash/nextdeploy/v3/shared/credstore"
 )
 
 var (

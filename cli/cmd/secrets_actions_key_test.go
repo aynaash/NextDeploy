@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
 )
 
 // actionsKeyTestSession is a VPS session holding stored as the app's key

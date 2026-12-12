@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // Sentinel errors. Callers match them with errors.Is.

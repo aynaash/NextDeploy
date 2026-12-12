@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/shared/palette"
+	"github.com/aynaash/nextdeploy/v3/shared/palette"
 )
 
 // LogSource identifies the origin of a log entry.

@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/scaffold"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/scaffold"
 )
 
 func TestParseInitFlags(t *testing.T) {

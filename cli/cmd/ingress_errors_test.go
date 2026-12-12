@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/ingress"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/ingress"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // TestDefaultIngressDepsTalkToCloudflare checks the real wiring: config from

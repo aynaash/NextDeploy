@@ -55,9 +55,9 @@ nextdeploy version
 
 ## Verify a release
 
-From v2.2.0, every release signs its `checksums.txt` with [minisign](https://jedisct1.github.io/minisign/). The signature is the `checksums.txt.minisig` file next to it. A checksum only proves the archive matches `checksums.txt`; anyone who can change a release can change both. The signature proves `checksums.txt` came from the NextDeploy release key.
+From v3.0.0, every release signs its `checksums.txt` with [minisign](https://jedisct1.github.io/minisign/). The signature is the `checksums.txt.minisig` file next to it. A checksum only proves the archive matches `checksums.txt`; anyone who can change a release can change both. The signature proves `checksums.txt` came from the NextDeploy release key.
 
-`install.sh` checks the signature when minisign 2.0 or later is installed, and prints `Signature OK (NextDeploy release key)`. A bad signature stops the install (`checksums.txt signature verification FAILED — do not install this download`), and so does a missing one on a release from v2.2.0 on. Without minisign, or with an older one, it installs after the checksum check and says the signature wasn't checked. `nextdeploy update` and `upgrade-daemon` always check it, with the key built into the binary.
+`install.sh` checks the signature when minisign 2.0 or later is installed, and prints `Signature OK (NextDeploy release key)`. A bad signature stops the install (`checksums.txt signature verification FAILED — do not install this download`), and so does a missing one on a release from v3.0.0 on. Without minisign, or with an older one, it installs after the checksum check and says the signature wasn't checked. `nextdeploy update` and `upgrade-daemon` always check it, with the key built into the binary.
 
 To check a download by hand, get the archive, `checksums.txt` and `checksums.txt.minisig` from the same release, then:
 
@@ -66,7 +66,7 @@ minisign -Vm checksums.txt -P U0wwNIwxjPctBVdtpeLBuiXt6CYDu+gHSgFIkneQ8Llx9XwsCV
 sha256sum --ignore-missing -c checksums.txt
 ```
 
-The first command proves `checksums.txt` was signed with the release key. The second proves your archive matches it. The key is also in [SECURITY.md](https://github.com/aynaash/NextDeploy/blob/main/SECURITY.md#verifying-releases). Releases before v2.2.0 have no signature.
+The first command proves `checksums.txt` was signed with the release key. The second proves your archive matches it. The key is also in [SECURITY.md](https://github.com/aynaash/NextDeploy/blob/main/SECURITY.md#verifying-releases). Releases before v3.0.0 have no signature.
 
 ## What your Next.js app needs
 

@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	ndfs "github.com/aynaash/nextdeploy/v2/shared/fs"
+	ndfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
 // errNotJSON is what the example's Check returns for a file it rejects.

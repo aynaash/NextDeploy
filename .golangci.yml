@@ -280,7 +280,7 @@ formatters:
         clothe-returns: true
     goimports:
       local-prefixes:
-        - github.com/aynaash/nextdeploy/v2
+        - github.com/aynaash/nextdeploy/v3
 
 issues:
   # Show everything. The old caps (50 per linter, 10 per message) hid most of

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 func rollbackTestOptions(steps int, toCommit, environment string) *rollbackOptions {

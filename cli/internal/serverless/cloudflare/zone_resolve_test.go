@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/ingress"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/ingress"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // subzoneAccountZones answers GET /zones like an account that holds

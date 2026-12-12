@@ -17,7 +17,7 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/aynaash/nextdeploy/v2/daemon/internal/daemon"
+	"github.com/aynaash/nextdeploy/v3/daemon/internal/daemon"
 )
 
 const (

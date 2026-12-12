@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/internal/packaging"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/internal/packaging"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 const staticAssetsTestSessionSuffix = "/workers/scripts/shop-worker/assets-upload-session"

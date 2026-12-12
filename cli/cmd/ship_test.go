@@ -20,14 +20,14 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/buildflow"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/dns"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/server"
-	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
-	"github.com/aynaash/nextdeploy/v2/shared"
-	"github.com/aynaash/nextdeploy/v2/shared/agenttrace"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
-	"github.com/aynaash/nextdeploy/v2/shared/nextcore"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/buildflow"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/dns"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/server"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless"
+	"github.com/aynaash/nextdeploy/v3/shared"
+	"github.com/aynaash/nextdeploy/v3/shared/agenttrace"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 )
 
 var (

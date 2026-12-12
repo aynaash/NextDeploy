@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
 )
 
 // buildKeyRun loads the key the way `nextdeploy build` does, against

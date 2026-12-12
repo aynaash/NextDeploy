@@ -37,7 +37,7 @@ import (
 // ── constants ────────────────────────────────────────────────────────────────.
 
 const (
-	modulePath = "github.com/aynaash/nextdeploy/v2"
+	modulePath = "github.com/aynaash/nextdeploy/v3"
 	binDir     = "bin"
 	distDir    = "dist"
 	cliPkg     = "./cli"

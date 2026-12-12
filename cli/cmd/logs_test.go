@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aynaash/nextdeploy/v2/cli/internal/logs"
-	"github.com/aynaash/nextdeploy/v2/shared/config"
+	"github.com/aynaash/nextdeploy/v3/cli/internal/logs"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 var (

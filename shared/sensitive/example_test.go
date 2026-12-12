@@ -3,7 +3,7 @@ package sensitive_test
 import (
 	"fmt"
 
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
+	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
 // ExampleScrub shows the two layers of redaction: values registered with

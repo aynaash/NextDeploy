@@ -1,4 +1,4 @@
-module github.com/aynaash/nextdeploy/v2
+module github.com/aynaash/nextdeploy/v3
 
 go 1.26.0
 
