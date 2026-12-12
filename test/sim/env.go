@@ -10,8 +10,10 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -24,6 +26,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 const (
@@ -196,7 +200,10 @@ func (e *Env) buildBinaries(ctx context.Context) error {
 	e.Daemon = filepath.Join(bin, "nextdeployd")
 	e.Simnet = filepath.Join(bin, "simnet")
 
-	err := e.goBuild(ctx, e.CLI, "./cli", nil, "")
+	// The sim tag makes the CLI trust the simulator's throwaway release key
+	// (shared/updater/key_sim.go), so it accepts the mirror's signed
+	// checksums.txt. The daemon is built like a release.
+	err := e.goBuild(ctx, e.CLI, "./cli", nil, "", "sim")
 	if err != nil {
 		return err
 	}
@@ -341,22 +348,44 @@ func mirrorHosts() []string {
 	return []string{"api." + githubHost, githubHost}
 }
 
-// makeMirror lays out the two URLs the prepare bootstrap fetches: the
-// latest-release API answer and the daemon archive.
+// makeMirror lays out the URLs the prepare bootstrap fetches: the
+// latest-release API answer, the daemon archive, and the release's
+// checksums.txt with its checksums.txt.minisig. The signature is made with
+// the simulator's throwaway key (updater.SimSign), which only the sim-tagged
+// CLI the harness builds trusts; a release build would refuse this mirror.
 func (e *Env) makeMirror(context.Context) error {
 	e.MirrorDir = filepath.Join(e.Dir, "mirror")
 
 	version := strings.TrimPrefix(mirrorTag, "v")
 	latest := filepath.Join(e.MirrorDir, "repos", "aynaash", "nextdeploy", "releases", "latest")
-	archive := filepath.Join(e.MirrorDir, "aynaash", "nextdeploy", "releases", "download", mirrorTag,
-		"nextdeployd_"+version+"_linux_"+e.Arch+".tar.gz")
+	release := filepath.Join(e.MirrorDir, "aynaash", "nextdeploy", "releases", "download", mirrorTag)
+	archiveName := "nextdeployd_" + version + "_linux_" + e.Arch + ".tar.gz"
+	archive := filepath.Join(release, archiveName)
 
 	err := writeFile(latest, []byte(`{"tag_name": "`+mirrorTag+`"}`+"\n"), publicFilePerm)
 	if err != nil {
 		return err
 	}
 
-	return writeTarGz(archive, "nextdeployd", e.Daemon)
+	err = writeTarGz(archive, "nextdeployd", e.Daemon)
+	if err != nil {
+		return err
+	}
+
+	data, err := os.ReadFile(archive) // #nosec G304 -- the archive this harness just wrote.
+	if err != nil {
+		return fmt.Errorf("read %s: %w", archive, err)
+	}
+
+	sum := sha256.Sum256(data)
+	checksums := []byte(hex.EncodeToString(sum[:]) + "  " + archiveName + "\n")
+
+	err = writeFile(filepath.Join(release, "checksums.txt"), checksums, publicFilePerm)
+	if err != nil {
+		return err
+	}
+
+	return writeFile(filepath.Join(release, "checksums.txt.minisig"), updater.SimSign(checksums), publicFilePerm)
 }
 
 // writeTarGz writes a GoReleaser-style archive holding one executable.

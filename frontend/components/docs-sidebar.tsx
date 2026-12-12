@@ -73,9 +73,14 @@ export default function DocsSidebar() {
     )
   }
 
-  useEffect(() => {
+  // Close the mobile drawer when the route changes. Done during render (the
+  // React "adjust state when a prop changes" pattern), not in an effect, so the
+  // new page never paints with the drawer still open.
+  const [drawerPath, setDrawerPath] = useState(pathname)
+  if (drawerPath !== pathname) {
+    setDrawerPath(pathname)
     setOpen(false)
-  }, [pathname])
+  }
 
   useEffect(() => {
     document.body.style.overflow = open ? 'hidden' : ''

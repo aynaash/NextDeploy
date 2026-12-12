@@ -13,6 +13,8 @@ const (
 	contentTypeJPEG = "image/jpeg"
 	contentTypeRSC  = "text/x-component"
 	contentTypeMP4  = "video/mp4"
+	// contentTypeOctetStream is bytes of no particular type.
+	contentTypeOctetStream = "application/octet-stream"
 
 	cacheControlImmutable      = "public, max-age=31536000, immutable"
 	cacheControlMustRevalidate = "public, max-age=0, must-revalidate"
@@ -70,7 +72,7 @@ func mimeForExt(ext string) string {
 		return mime
 	}
 
-	return "application/octet-stream"
+	return contentTypeOctetStream
 }
 
 func cacheControlForPublicFile(filename string) string {

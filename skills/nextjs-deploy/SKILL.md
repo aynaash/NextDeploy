@@ -25,6 +25,7 @@ NextDeploy is one Go binary (`nextdeploy`) that reads `nextdeploy.yml` and deplo
 nextdeploy version
 nextdeploy target          # resolved target and provider for this repo
 nextdeploy inspect         # routes, Server Actions, middleware, detected integrations
+nextdeploy doctor --json   # outdated compatibility_date / Lambda runtime; `doctor --fix` updates them
 ```
 
 If `nextdeploy` isn't installed, tell the user to install it (`curl -fsSL https://nextdeploy.org/install.sh | sh`). Don't pipe an install script into a shell yourself without asking.

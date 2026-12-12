@@ -2,7 +2,7 @@
 title: Several servers
 lede: "What changes when one Next.js app runs on more than one VPS: the cache, the Server Actions key and TLS certificates, and how `ship --all` checks them before it deploys."
 status: ready
-sourceRef: cli/internal/fleet/readiness.go, cli/internal/cachehandler/nextdeploy-cache-handler.cjs, cli/cmd/cache.go
+sourceRef: cli/internal/fleet/readiness.go, cli/internal/cachehandler/nextdeploy-cache-handler.cjs, cli/cmd/cache.go, cli/cmd/prepare_agent.go, daemon/internal/prepare/services.go
 related:
   - title: Zero-Downtime Cutover
     href: /docs/vps/atomic-cutover
@@ -107,6 +107,18 @@ For another DNS provider, NextDeploy doesn't configure Caddy: `ship --all` warns
 On one server, nothing changes unless you set the token secret: without it, Caddy keeps using the HTTP challenge.
 
 Behind a Cloudflare load balancer with `ingress.tls_challenge: origin_ca`, no ACME challenge is needed: `ship --all` skips these checks, and a server with the Origin CA certificate installed serves it even when `dns_provider` is set. See [Load balancer](/docs/vps/load-balancer).
+
+## What prepare installs on each server
+
+`nextdeploy prepare --all` installs the same two binaries on every server, and checks both before it does:
+
+- **nextdeployd.** The server finds the latest release and sends its `checksums.txt` and `checksums.txt.minisig` back. Your CLI checks the signature with the release key built into it, then the server downloads the `nextdeployd` archive for its architecture and installs it only if its SHA-256 matches. A mismatch stops prepare on that server:
+  ```text
+  nextdeployd v2.2.0 does not match the sha256 in its verified checksums.txt; not installing it
+  ```
+- **Caddy.** The Caddy with the Coraza WAF and the Cloudflare DNS module comes from NextDeploy's own release, `caddy-coraza_<version>_linux_<arch>.tar.gz`, built at pinned versions and listed in the same signed `checksums.txt`. Prepare checks the signature and the hash before it replaces the distribution's Caddy binary. A `nextdeployd` older than v2.2.0 has no such build, and prepare stops with `no verified Caddy build with the Coraza WAF for this nextdeployd`: run `nextdeploy upgrade-daemon --all`, then `prepare --all` again.
+
+So every server runs a daemon and a Caddy that came from the same signed release, not whatever a download happened to return on the day you added it.
 
 ## Every check
 

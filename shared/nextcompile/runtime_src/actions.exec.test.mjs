@@ -1262,7 +1262,7 @@ void test("handleServerAction: client manifests are keyed by route pattern; unma
   }
 });
 
-void test("handleServerAction: the Flight onError sends Next's control-flow digests only", async () => {
+void test("handleServerAction: the Flight onError sends control-flow digests as is and a logged hash for other errors", async () => {
   /** @type {((e: unknown) => unknown) | undefined} */
   let onError;
   const encoder = (/** @type {unknown} */ _m, /** @type {unknown} */ _cm, /** @type {unknown} */ options) => {
@@ -1276,7 +1276,26 @@ void test("handleServerAction: the Flight onError sends Next's control-flow dige
   assert.equal(onError(redirect), "NEXT_REDIRECT;push;/x;307;");
   // Older builds put the marker in the message only.
   assert.equal(onError(new Error("NEXT_HTTP_ERROR_FALLBACK;404")), "NEXT_HTTP_ERROR_FALLBACK;404");
-  assert.equal(onError(new Error("db down")), undefined, "other errors keep React's hidden message");
+  const orig = console.error;
+  /** @type {string[]} */
+  const logged = [];
+  console.error = (/** @type {unknown[]} */ ...args) => {
+    logged.push(args.map(String).join(" "));
+  };
+  try {
+    assert.equal(logged.length, 0);
+    onError(redirect);
+    assert.equal(logged.length, 0, "control flow is not logged as an error");
+    // Any other error is logged with a hashed digest; the client sees the
+    // digest, never the message.
+    const digest = onError(new Error("db down"));
+    assert.equal(typeof digest, "string");
+    assert.match(String(digest), /^\d+$/);
+    assert.ok(!String(digest).includes("db down"));
+    assert.ok(logged.some((l) => l.includes(String(digest)) && l.includes("db down")));
+  } finally {
+    console.error = orig;
+  }
 });
 
 void test("handleServerAction: a thrown control-flow string still replies with a rejected Flight promise", async () => {

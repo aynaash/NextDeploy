@@ -1,11 +1,17 @@
 package prepare
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 var (
@@ -46,6 +52,9 @@ type fakeHost struct {
 	onRun func(host *fakeHost, cmd string)
 	// failPath makes WriteFile, MkdirAll and Chown fail for an exact path.
 	failPath map[string]error
+	// releases, when set, serves FetchReleaseAsset with real signature and
+	// checksum verification; nil writes a stand-in archive.
+	releases *updater.Source
 }
 
 func newFakeHost() *fakeHost {
@@ -62,6 +71,7 @@ func newFakeHost() *fakeHost {
 		outputs:     map[string]string{},
 		onRun:       nil,
 		failPath:    map[string]error{},
+		releases:    nil,
 	}
 }
 
@@ -162,6 +172,28 @@ func (host *fakeHost) UserInGroup(username, group string) bool {
 	return slices.Contains(host.memberships[username], group)
 }
 
+// FetchReleaseAsset records "fetch-release <tag> <asset>" like a command, so
+// failCmd and onRun see it, then downloads through releases or writes a
+// stand-in archive holding a caddy binary.
+func (host *fakeHost) FetchReleaseAsset(tag, asset, destPath string) error {
+	_, err := host.record("fetch-release " + tag + " " + asset)
+	if err != nil {
+		return err
+	}
+
+	if host.releases != nil {
+		err = host.releases.Download(context.Background(), tag, asset, destPath)
+	} else {
+		err = os.WriteFile(destPath, tarGzOf(caddyAccount, []byte("\x7fELF fake caddy")), 0o600)
+	}
+
+	if err != nil {
+		return fmt.Errorf("fake fetch %s: %w", asset, err)
+	}
+
+	return nil
+}
+
 func (host *fakeHost) record(cmd string) (string, error) {
 	host.ran = append(host.ran, cmd)
 	for frag, err := range host.failCmd {
@@ -194,4 +226,24 @@ func (host *fakeHost) commandsMatching(frag string) []string {
 	}
 
 	return out
+}
+
+// tarGzOf is a release-style archive holding one file.
+func tarGzOf(name string, data []byte) []byte {
+	var buf bytes.Buffer
+
+	gzWriter := gzip.NewWriter(&buf)
+	tarWriter := tar.NewWriter(gzWriter)
+
+	header := &tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}
+	if tarWriter.WriteHeader(header) != nil {
+		panic("tarGzOf: write header")
+	}
+
+	_, err := tarWriter.Write(data)
+	if err != nil || tarWriter.Close() != nil || gzWriter.Close() != nil {
+		panic("tarGzOf: write archive")
+	}
+
+	return buf.Bytes()
 }

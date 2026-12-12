@@ -112,11 +112,11 @@ func TestMiddlewareConditionMatches(t *testing.T) {
 	}{
 		{name: "header present", condition: middlewareTestCondition("header", "X-Flag", ""), wantMatched: true, wantSupported: true},
 		{name: "header absent", condition: middlewareTestCondition("Header", "X-None", ""), wantMatched: false, wantSupported: true},
-		{name: "header regex", condition: middlewareTestCondition("header", "X-Flag", "^o"), wantMatched: true, wantSupported: true},
+		{name: "header regex", condition: middlewareTestCondition("header", "X-Flag", "o.*"), wantMatched: true, wantSupported: true},
 		{name: "cookie present", condition: middlewareTestCondition("cookie", "session", ""), wantMatched: true, wantSupported: true},
 		{name: "cookie absent", condition: middlewareTestCondition("cookie", "none", ""), wantMatched: false, wantSupported: true},
 		{name: "query value", condition: middlewareTestCondition("query", "debug", "1"), wantMatched: true, wantSupported: true},
-		{name: "host", condition: middlewareTestCondition("host", "", "example"), wantMatched: true, wantSupported: true},
+		{name: "host", condition: middlewareTestCondition("host", "", `app\.example\.com`), wantMatched: true, wantSupported: true},
 		{name: "unknown type", condition: middlewareTestCondition("ip", "", ""), wantMatched: false, wantSupported: false},
 		{name: "invalid regex", condition: middlewareTestCondition("header", "X-Flag", "["), wantMatched: false, wantSupported: false},
 	}

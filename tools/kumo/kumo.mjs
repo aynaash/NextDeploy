@@ -18,6 +18,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { isMain } from "../jsenv/is-main.mjs";
 
 export const KUMO_VERSION = "v0.33.1";
 export const KUMO_MODULE = "github.com/sivchari/kumo/cmd/kumo";
@@ -237,7 +238,7 @@ export async function main(argv, io) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+if (isMain(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2), {
     cwd: process.cwd(),
     env: process.env,

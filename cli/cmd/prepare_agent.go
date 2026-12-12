@@ -2,13 +2,16 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/palette"
+	"github.com/aynaash/nextdeploy/v2/shared/updater"
 )
 
 // The agent path provisions the server with nextdeployd itself instead of
@@ -24,6 +27,9 @@ import (
 // releaseAPIURL is where the target resolves the daemon binary from. It is the
 // same source the legacy playbook used, so both paths install identical bits.
 const releaseAPIURL = "https://api.github.com/repos/aynaash/nextdeploy/releases/latest"
+
+// releaseDownloadURL is the root of every release's assets.
+const releaseDownloadURL = "https://github.com/aynaash/nextdeploy/releases/download"
 
 // prepareBootstrapDetect is the start of bootstrapScript: it works out how
 // to escalate (sudo or not), the target's architecture, and which fetcher to
@@ -62,51 +68,234 @@ else
 fi
 `
 
-// bootstrapScript installs nextdeployd on the target and runs `prepare`.
-//
-// Written as POSIX sh (not bash) with no here-doc trickery so it survives being
-// passed through an SSH command line on a minimal image. Every step is
-// re-runnable: an already-current binary is reused rather than re-downloaded.
-func bootstrapScript(prepareArgs string) string {
+// releaseCheckScript is the first of the two scripts prepare runs on the
+// target. It resolves the latest release from the target (the host that will
+// download the archive) and prints the release's checksums.txt and
+// checksums.txt.minisig, length-prefixed so the CLI gets them byte for byte.
+// The CLI verifies the signature with the key built into it and only then
+// trusts a hash: the target has no minisign, and needs none.
+func releaseCheckScript() string {
 	return prepareBootstrapDetect + `
+# ` + releaseCheckMarker + `: resolve the release and print its checksums for the CLI to verify.
 TAG="$($FETCH ` + releaseAPIURL + ` | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
 if [ -z "$TAG" ]; then
   echo "could not resolve the latest nextdeploy release tag (no network, or GitHub rate limit)" >&2
   exit 1
 fi
 
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+BASE="` + releaseDownloadURL + `/${TAG}"
+if ! $FETCH_OUT "$TMP/sums" "$BASE/checksums.txt"; then
+  echo "could not download checksums.txt for nextdeploy ${TAG}" >&2
+  exit 1
+fi
+
+emit() {
+  printf '` + releaseFileMarker + ` %s %s\n' "$1" "$(wc -c < "$2" | tr -d ' ')"
+  cat "$2"
+  printf '\n` + releaseEndMarker + `\n'
+}
+
+printf '` + releaseTagMarker + ` %s\n' "$TAG"
+emit checksums.txt "$TMP/sums"
+if $FETCH_OUT "$TMP/sig" "$BASE/checksums.txt.minisig" 2>/dev/null; then
+  emit checksums.txt.minisig "$TMP/sig"
+fi
+`
+}
+
+// bootstrapScript installs nextdeployd on the target and runs `prepare`.
+//
+// It installs exactly the release pin names, and only an archive whose
+// sha256 matches the one the CLI took from the release's verified
+// checksums.txt. Written as POSIX sh (not bash) with no here-doc trickery so
+// it survives being passed through an SSH command line on a minimal image.
+// It downloads into a private mktemp directory, not a fixed /tmp path
+// another user could plant first.
+func bootstrapScript(prepareArgs string, pin releasePin) string {
+	return prepareBootstrapDetect + `
+TAG="` + pin.tag + `"
+case "$ARCH" in
+  amd64) WANT="` + pin.sums["amd64"] + `" ;;
+  arm64) WANT="` + pin.sums["arm64"] + `" ;;
+  *) WANT="" ;;
+esac
+if [ -z "$WANT" ]; then
+  echo "nextdeploy ${TAG} lists no nextdeployd archive for linux/${ARCH} in its checksums.txt" >&2
+  exit 1
+fi
+
 VERSION="${TAG#v}"
 ARCHIVE="nextdeployd_${VERSION}_linux_${ARCH}.tar.gz"
-URL="https://github.com/aynaash/nextdeploy/releases/download/${TAG}/${ARCHIVE}"
+URL="` + releaseDownloadURL + `/${TAG}/${ARCHIVE}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 echo "Fetching nextdeployd ${TAG} for linux/${ARCH}..."
-$FETCH_OUT /tmp/nextdeployd.tar.gz "$URL"
+$FETCH_OUT "$TMP/nextdeployd.tar.gz" "$URL"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  GOT="$(sha256sum "$TMP/nextdeployd.tar.gz" | cut -d' ' -f1)"
+elif command -v shasum >/dev/null 2>&1; then
+  GOT="$(shasum -a 256 "$TMP/nextdeployd.tar.gz" | cut -d' ' -f1)"
+elif command -v openssl >/dev/null 2>&1; then
+  GOT="$(openssl dgst -sha256 -r "$TMP/nextdeployd.tar.gz" | cut -d' ' -f1)"
+else
+  echo "no sha256sum, shasum or openssl on this host — cannot verify nextdeployd" >&2
+  exit 1
+fi
+if [ "$GOT" != "$WANT" ]; then
+  echo "nextdeployd ${TAG} does not match the sha256 in its verified checksums.txt; not installing it" >&2
+  echo "  want ${WANT}, got ${GOT} (URL: $URL)" >&2
+  exit 1
+fi
+echo "nextdeployd ${TAG} archive verified (sha256 ${GOT})"
 
 # Release assets are GoReleaser archives (the daemon binary plus LICENSE and
 # README.md), not raw executables.
-if ! tar -tzf /tmp/nextdeployd.tar.gz >/dev/null 2>&1; then
-  echo "downloaded file is not a valid tar.gz archive (URL: $URL)" >&2
-  rm -f /tmp/nextdeployd.tar.gz
-  exit 1
-fi
-if ! tar -xzf /tmp/nextdeployd.tar.gz -C /tmp nextdeployd; then
+if ! tar -xzf "$TMP/nextdeployd.tar.gz" -C "$TMP" nextdeployd; then
   echo "could not extract nextdeployd from release archive" >&2
-  rm -f /tmp/nextdeployd.tar.gz /tmp/nextdeployd
   exit 1
 fi
-rm -f /tmp/nextdeployd.tar.gz
 
-if ! head -c 4 /tmp/nextdeployd | od -An -tx1 | grep -q '7f 45 4c 46'; then
+if ! head -c 4 "$TMP/nextdeployd" | od -An -tx1 | grep -q '7f 45 4c 46'; then
   echo "extracted nextdeployd is not an ELF binary (URL: $URL)" >&2
-  rm -f /tmp/nextdeployd
   exit 1
 fi
 
-$SUDO install -m 0755 /tmp/nextdeployd /usr/local/bin/nextdeployd
-rm -f /tmp/nextdeployd
+$SUDO install -m 0755 "$TMP/nextdeployd" /usr/local/bin/nextdeployd
 echo "Installed: $(/usr/local/bin/nextdeployd version)"
 
 $SUDO /usr/local/bin/nextdeployd prepare ` + prepareArgs + `
 `
+}
+
+// Markers in releaseCheckScript's output.
+const (
+	releaseCheckMarker = "ND-RELEASE-CHECK"
+	releaseTagMarker   = "ND-TAG"
+	releaseFileMarker  = "ND-FILE"
+	releaseEndMarker   = "ND-END"
+	checksumsFile      = "checksums.txt"
+	signatureFile      = "checksums.txt.minisig"
+	daemonArchiveBase  = "nextdeployd"
+)
+
+var (
+	// errReleaseCheck is releaseCheckScript output the CLI cannot read.
+	errReleaseCheck = errors.New("unexpected release check output from the server")
+	// errBadFileLength and errNoEndMarker are a malformed file section.
+	errBadFileLength = errors.New("bad file length")
+	errNoEndMarker   = errors.New("missing end marker")
+	// errDaemonNotListed means the verified checksums.txt names no
+	// nextdeployd archive at all.
+	errDaemonNotListed = errors.New("the release's checksums.txt lists no nextdeployd archive")
+	// releaseTagPattern is a release tag safe to put in a shell script.
+	releaseTagPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+[0-9A-Za-z.+-]*$`)
+	// sha256Pattern is a hex SHA-256, as checksums.txt lists it.
+	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// releaseCheck is what releaseCheckScript printed: the release tag, its
+// checksums.txt, and its checksums.txt.minisig (nil when it has none).
+type releaseCheck struct {
+	tag       string
+	checksums []byte
+	signature []byte
+}
+
+// parseReleaseCheck reads releaseCheckScript's output.
+func parseReleaseCheck(out string) (releaseCheck, error) {
+	check := releaseCheck{tag: "", checksums: nil, signature: nil}
+
+	rest := out
+	for rest != "" {
+		line, after, _ := strings.Cut(rest, "\n")
+		fields := strings.Fields(line)
+
+		switch {
+		case len(fields) == 2 && fields[0] == releaseTagMarker:
+			check.tag = fields[1]
+			rest = after
+		case len(fields) == 3 && fields[0] == releaseFileMarker:
+			body, remaining, err := cutFile(after, fields[2])
+			if err != nil {
+				return check, fmt.Errorf("%w: %s: %w", errReleaseCheck, fields[1], err)
+			}
+
+			check.store(fields[1], body)
+
+			rest = remaining
+		default:
+			rest = after
+		}
+	}
+
+	if !releaseTagPattern.MatchString(check.tag) || check.checksums == nil {
+		return check, fmt.Errorf("%w: no valid release tag and checksums.txt", errReleaseCheck)
+	}
+
+	return check, nil
+}
+
+// store keeps a file the release check printed.
+func (c *releaseCheck) store(name string, body []byte) {
+	switch name {
+	case checksumsFile:
+		c.checksums = body
+	case signatureFile:
+		c.signature = body
+	default:
+	}
+}
+
+// cutFile takes size bytes off the front of rest, then the end marker.
+func cutFile(rest, size string) (body []byte, remaining string, err error) {
+	length, err := strconv.Atoi(size)
+	if err != nil || length < 0 || length > len(rest) {
+		return nil, "", fmt.Errorf("%w %q", errBadFileLength, size)
+	}
+
+	end := "\n" + releaseEndMarker + "\n"
+	if !strings.HasPrefix(rest[length:], end) {
+		return nil, "", errNoEndMarker
+	}
+
+	return []byte(rest[:length]), rest[length+len(end):], nil
+}
+
+// releasePin is the release the bootstrap installs and the sha256 of its
+// nextdeployd archive per architecture, from the verified checksums.txt.
+type releasePin struct {
+	tag  string
+	sums map[string]string
+}
+
+// checksumVerifier checks a release's checksums.txt against its signature
+// and returns the parsed checksums: updater.VerifyReleaseChecksums.
+type checksumVerifier func(tag string, checksums, sig []byte, warn io.Writer) (map[string]string, error)
+
+// pinRelease verifies check with verify and pins the nextdeployd archives.
+func pinRelease(check releaseCheck, verify checksumVerifier, out io.Writer) (releasePin, error) {
+	sums, err := verify(check.tag, check.checksums, check.signature, out)
+	if err != nil {
+		return releasePin{tag: "", sums: nil}, fmt.Errorf("verify nextdeploy %s: %w", check.tag, err)
+	}
+
+	pin := releasePin{tag: check.tag, sums: map[string]string{}}
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		sum := sums[updater.ReleaseArchiveName(check.tag, daemonArchiveBase, "linux", arch)]
+		if sha256Pattern.MatchString(sum) {
+			pin.sums[arch] = sum
+		}
+	}
+
+	if len(pin.sums) == 0 {
+		return pin, fmt.Errorf("%w (release %s)", errDaemonNotListed, check.tag)
+	}
+
+	return pin, nil
 }
 
 // runPrepareAgent provisions serverName by installing nextdeployd there and
@@ -119,6 +308,7 @@ func runPrepareAgent(
 	out io.Writer,
 	opts agentOptions,
 	openSSH func(target string) (sshDeploySession, error),
+	verify checksumVerifier,
 ) error {
 	prepareNoteWrite(palette.Amber.New().Fprintf(out,
 		"\n Preparing server: %s (%s) — agent mode, no Python/Ansible required\n\n",
@@ -139,33 +329,12 @@ func runPrepareAgent(
 		return fmt.Errorf("connect to %s: %w", serverName, err)
 	}
 
-	var args []string
-	if opts.SkipRuntimes {
-		args = append(args, "--skip-runtimes")
+	pin, err := verifiedRelease(ctx, srv, clientKey, verify, out)
+	if err != nil {
+		return fmt.Errorf("prepare %s: %w", serverName, err)
 	}
 
-	if opts.SkipHardening {
-		args = append(args, "--skip-hardening")
-	}
-
-	if opts.SkipFirewall {
-		args = append(args, "--skip-firewall")
-	}
-
-	// Always explicit: nextdeployd treats a missing flag as "keep the host's
-	// current mode" (what a CLI from before the flag sends), so only an
-	// explicit =false can switch a locked host back to open. The bootstrap
-	// above installs this CLI's nextdeployd first, so the flag is known.
-	args = append(args, "--behind-cloudflare="+strconv.FormatBool(opts.BehindCloudflare))
-
-	// Only for ingress.type: external, so every other prepare sends exactly
-	// what it sent before. Without it the daemon follows --behind-cloudflare,
-	// which converges a host away from a load balancer it was locked to.
-	if len(opts.TrustedProxies) > 0 {
-		args = append(args, "--trusted-proxies="+strings.Join(opts.TrustedProxies, ","))
-	}
-
-	script := bootstrapScript(strings.Join(args, " "))
+	script := bootstrapScript(strings.Join(agentArgs(opts), " "), pin)
 
 	// Stream so the operator watches each step land, and so a hang is visible
 	// rather than looking like a silent stall.
@@ -200,4 +369,63 @@ func legacyAnsibleNotice(out io.Writer) {
 		"Using the legacy Ansible path. It requires ansible-playbook locally AND a Python\n"+
 			"interpreter on the target. The default agent path (`nextdeploy prepare`) needs\n"+
 			"neither — it runs the same provisioning from the nextdeployd static binary."))
+}
+
+// agentArgs are the nextdeployd prepare flags for opts.
+func agentArgs(opts agentOptions) []string {
+	var args []string
+	if opts.SkipRuntimes {
+		args = append(args, "--skip-runtimes")
+	}
+
+	if opts.SkipHardening {
+		args = append(args, "--skip-hardening")
+	}
+
+	if opts.SkipFirewall {
+		args = append(args, "--skip-firewall")
+	}
+
+	// Always explicit: nextdeployd treats a missing flag as "keep the host's
+	// current mode" (what a CLI from before the flag sends), so only an
+	// explicit =false can switch a locked host back to open. The bootstrap
+	// installs the latest nextdeployd first, so the flag is known.
+	args = append(args, "--behind-cloudflare="+strconv.FormatBool(opts.BehindCloudflare))
+
+	// Only for ingress.type: external, so every other prepare sends exactly
+	// what it sent before. Without it the daemon follows --behind-cloudflare,
+	// which converges a host away from a load balancer it was locked to.
+	if len(opts.TrustedProxies) > 0 {
+		args = append(args, "--trusted-proxies="+strings.Join(opts.TrustedProxies, ","))
+	}
+
+	return args
+}
+
+// verifiedRelease learns from the target which release it will fetch and
+// that release's checksums, and verifies them here, where the release key
+// is. The bootstrap then installs only an archive matching a verified hash.
+func verifiedRelease(
+	ctx context.Context, srv sshDeploySession, clientKey string, verify checksumVerifier, out io.Writer,
+) (releasePin, error) {
+	checkOut, err := srv.ExecuteCommand(ctx, clientKey, releaseCheckScript(), nil)
+	if err != nil {
+		return releasePin{tag: "", sums: nil}, fmt.Errorf("check the nextdeploy release: %w", err)
+	}
+
+	check, err := parseReleaseCheck(checkOut)
+	if err != nil {
+		return releasePin{tag: "", sums: nil}, err
+	}
+
+	pin, err := pinRelease(check, verify, out)
+	if err != nil {
+		return pin, err
+	}
+
+	if check.signature != nil {
+		prepareNoteWrite(fmt.Fprintf(out, " nextdeploy %s: checksums.txt signature verified\n", pin.tag))
+	}
+
+	return pin, nil
 }

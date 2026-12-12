@@ -68,6 +68,11 @@ func LoadConfig(filePath string) (*wire.DaemonConfig, error) {
 		return nil, err
 	}
 
+	// A daemon run by hand restarts itself with --config=<ConfigPath>; left
+	// empty, the replacement loads defaults and makes a new, unsaved secret.
+	// Set after the overlay so the path actually loaded wins over the file.
+	cfg.ConfigPath = filePath
+
 	return cfg, nil
 }
 
