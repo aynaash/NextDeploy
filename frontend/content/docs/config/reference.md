@@ -71,7 +71,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | :--- | :--- | :--- | :--- |
 | `serverless.provider` | string | none | `"cloudflare"` or `"aws"`. |
 | `serverless.cloudflare.engine` | string | `"auto"` | `"auto"` (`nextserver` for Turbopack, `legacy` for Webpack), `"nextserver"`, or `"legacy"`. |
-| `serverless.cloudflare.compatibility_date` | string | `"2026-12-01"` | Cloudflare `workerd` compatibility date (`YYYY-MM-DD`). |
+| `serverless.cloudflare.compatibility_date` | string | `"2026-12-01"` | Cloudflare `workerd` compatibility date (`YYYY-MM-DD`). An older date is flagged at deploy; `nextdeploy doctor --fix` updates it. |
 | `serverless.cloudflare.compatibility_flags` | list | `[]` | Cloudflare Worker runtime flags. From `2026-08-04` workerd turns Node.js compatibility on by default; for older dates the list must include `nodejs_compat` or `nodejs_compat_v2` (NextDeploy adds `nodejs_compat` when unset). |
 | `serverless.cloudflare.extensions` | list | none | Local TS/JS files re-exported from `worker.mjs` for self-hosted Durable Objects & Workflows. |
 | `serverless.cloudflare.bundle` | object | none | Bundler controls: `external`, `vfs_include`, `wasm_modules`, `max_gzip_mb` (default `10`). |

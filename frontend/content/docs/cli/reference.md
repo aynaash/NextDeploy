@@ -524,6 +524,22 @@ nextdeploy inspect
 
 ---
 
+### `nextdeploy doctor`
+Checks the versions `nextdeploy.yml` pins against the ones NextDeploy is built and tested on: `serverless.cloudflare.compatibility_date` and `serverless.runtime`. An old date or runtime turns off features your app may need, so a pin that's behind is reported with the file line. `--fix` rewrites each outdated value in place and keeps your comments, quotes and layout. Values set with `${VAR}` are skipped.
+
+```bash
+# Report outdated pins
+nextdeploy doctor
+
+# Update them, then review the diff
+nextdeploy doctor --fix
+
+# For scripts and agents: {"outdated": [...], "fixed": false}
+nextdeploy doctor --json
+```
+
+---
+
 ### `nextdeploy destroy`
 Removes the infrastructure NextDeploy created (workers, Lambda functions, S3 buckets, Caddy reverse proxies).
 
