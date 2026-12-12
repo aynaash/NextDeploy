@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aynaash/nextdeploy/v2/cli/internal/fleet"
+	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless"
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/git"
@@ -33,9 +34,10 @@ var errShipHTTPStatus = errors.New("HTTP")
 // shipReport is the single JSON object `nextdeploy ship --json` prints on
 // stdout, on success and on every failure path.
 type shipReport struct {
-	Status string `json:"status"`          // "success" or "failed".
-	Stage  string `json:"stage,omitempty"` // where it failed: config, build, deploy, connect, upload, activate, verify.
-	Error  string `json:"error,omitempty"`
+	Status string `json:"status"` // "success" or "failed".
+	// Stage is where it failed: config, preflight, build, deploy, connect, upload, activate, verify.
+	Stage string `json:"stage,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Diagnostics are the build failures parsed from `next build` output
 	// (file, line, kind, message, hint). Present when stage is "build".
 	Diagnostics   []nextbuild.Diagnostic `json:"diagnostics,omitempty"`
@@ -87,6 +89,9 @@ type shipRun struct {
 	// newTraffic is the load balancer ship --all drains servers through
 	// (ingress.type: cloudflare_lb). nil means the real Cloudflare API.
 	newTraffic func(cfg *config.NextDeployConfig) (fleet.Traffic, error)
+	// preflighted is what the pre-build serverless preflight checked, or
+	// nil on a VPS target. deployBuilt passes it to the serverless deploy.
+	preflighted *serverless.Preflighted
 }
 
 // newShipRun starts a fresh report and, in --json mode, points os.Stdout at
@@ -101,7 +106,8 @@ func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *ship
 		jsonOut: os.Stdout,
 		openSSH: nil,
 
-		newTraffic: nil,
+		newTraffic:  nil,
+		preflighted: nil,
 	}
 
 	// Collect every WARN and ERROR from here on, for the recap emit prints.

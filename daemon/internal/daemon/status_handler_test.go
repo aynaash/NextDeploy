@@ -29,7 +29,7 @@ func TestHandleStatusReportsServiceState(t *testing.T) {
 		"is-active": {out: "active\n", err: nil},
 		"show":      {out: "ActiveState=active\nMainPID=4242\nMemoryCurrent=52428800\nSubState=running\n", err: nil},
 	})
-	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-r1.service")
+	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-1764700001-r1.service")
 
 	resp := handler.handleStatus(map[string]any{"appName": "shop"})
 	if !resp.Success || resp.Message != "Status: Online\nPID: 4242\nMemory: 50.00MB" {
@@ -49,7 +49,7 @@ func TestHandleStatusWarnsAboutTheCloudflareLockdown(t *testing.T) {
 		"is-active": {out: "active\n", err: nil},
 		"show":      {out: "ActiveState=active\nMainPID=4242\nMemoryCurrent=52428800\nSubState=running\n", err: nil},
 	})
-	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-r1.service")
+	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-1764700001-r1.service")
 	handler.lockdownWarnings = func() []string { return []string{"blog (blog.example.com) is not behind_cloudflare"} }
 
 	resp := handler.handleStatus(map[string]any{"appName": "shop"})
@@ -90,7 +90,7 @@ func TestHandleStatusFailures(t *testing.T) {
 		runner := newFakeProcessCommandRunner(map[string]processFixtureResult{
 			"show": {out: "", err: errProcessFixtureCommandFailed},
 		})
-		handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-r1.service")
+		handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-1764700001-r1.service")
 
 		resp := handler.handleStatus(map[string]any{"appName": "shop"})
 		if resp.Success || !strings.HasPrefix(resp.Message, "failed to get service status: ") {
@@ -119,7 +119,7 @@ func TestHandleStatusWithoutUnits(t *testing.T) {
 }
 
 func TestFindActiveServicePrefersNewestRunningUnit(t *testing.T) {
-	units := []string{"nextdeploy-shop-r1.service", "nextdeploy-shop-r2.service", "nextdeploy-shop-r3.service"}
+	units := []string{"nextdeploy-shop-1764700001-r1.service", "nextdeploy-shop-1764700002-r2.service", "nextdeploy-shop-1764700003-r3.service"}
 
 	t.Run("activating counts as running even though is-active exits non-zero", func(t *testing.T) {
 		runner := newFakeProcessCommandRunner(map[string]processFixtureResult{
@@ -128,7 +128,7 @@ func TestFindActiveServicePrefersNewestRunningUnit(t *testing.T) {
 		handler := newStatusFixtureHandler(t, runner, units...)
 
 		got, err := handler.findActiveService("shop")
-		if err != nil || got != "nextdeploy-shop-r3.service" {
+		if err != nil || got != "nextdeploy-shop-1764700003-r3.service" {
 			t.Fatalf("findActiveService = %q, %v", got, err)
 		}
 	})
@@ -140,7 +140,7 @@ func TestFindActiveServicePrefersNewestRunningUnit(t *testing.T) {
 		handler := newStatusFixtureHandler(t, runner, units...)
 
 		got, err := handler.findActiveService("shop")
-		if err != nil || got != "nextdeploy-shop-r3.service" {
+		if err != nil || got != "nextdeploy-shop-1764700003-r3.service" {
 			t.Fatalf("findActiveService = %q, %v", got, err)
 		}
 
@@ -184,10 +184,10 @@ func TestHandleLogs(t *testing.T) {
 	runner := newFakeProcessCommandRunner(map[string]processFixtureResult{
 		"is-active": {out: "active", err: nil},
 	})
-	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-r1.service")
+	handler := newStatusFixtureHandler(t, runner, "nextdeploy-shop-1764700001-r1.service")
 
 	resp := handler.handleLogs(map[string]any{"appName": "shop"})
-	if !resp.Success || resp.Message != "nextdeploy-shop-r1.service" {
+	if !resp.Success || resp.Message != "nextdeploy-shop-1764700001-r1.service" {
 		t.Fatalf("logs = %+v", resp)
 	}
 

@@ -305,8 +305,8 @@ func TestGenerateServiceFileWritesUnitAndReloads(t *testing.T) {
 	manager := newProcessFixtureManager(t, runner)
 
 	name, generated, err := manager.GenerateServiceFile(
-		"shop", "/srv/shop", "standalone", "", 3001, "npm", "r1", newProcessFixtureLimits("", "512M", ""))
-	if err != nil || !generated || name != "nextdeploy-shop-r1.service" {
+		"shop", "/srv/shop", "standalone", "", 3001, "npm", "1764700001-r1", newProcessFixtureLimits("", "512M", ""))
+	if err != nil || !generated || name != "nextdeploy-shop-1764700001-r1.service" {
 		t.Fatalf("GenerateServiceFile = %q, %v, %v", name, generated, err)
 	}
 
@@ -316,7 +316,7 @@ func TestGenerateServiceFileWritesUnitAndReloads(t *testing.T) {
 	}
 
 	want := renderServiceUnit("shop", "/srv/shop", resolveBinary("node")+" server.js", 3001,
-		"/opt/nextdeploy/secrets/rendered/shop/r1.env", renderResourceLimits(newProcessFixtureLimits("", "512M", "")))
+		"/opt/nextdeploy/secrets/rendered/shop/1764700001-r1.env", renderResourceLimits(newProcessFixtureLimits("", "512M", "")))
 	if string(data) != want {
 		t.Fatalf("unit file = %q, want %q", data, want)
 	}
@@ -349,7 +349,7 @@ func TestGenerateServiceFileRefusals(t *testing.T) {
 		manager := newProcessFixtureManager(t, newFakeProcessCommandRunner(nil))
 
 		_, _, err := manager.GenerateServiceFile(
-			"shop", "/srv", "standalone", "", 3001, "npm", "r1", newProcessFixtureLimits("", "1G\nUser=root", ""))
+			"shop", "/srv", "standalone", "", 3001, "npm", "1764700001-r1", newProcessFixtureLimits("", "1G\nUser=root", ""))
 		if err == nil || !strings.Contains(err.Error(), "invalid resource limits for shop") {
 			t.Fatalf("err = %v", err)
 		}
@@ -366,8 +366,8 @@ func TestGenerateServiceFileRefusals(t *testing.T) {
 		})
 		manager := newProcessFixtureManager(t, runner)
 
-		_, _, err := manager.GenerateServiceFile("shop", "/srv", "standalone", "", 3001, "npm", "r1", nil)
-		if err == nil || !strings.Contains(err.Error(), "daemon-reload after writing nextdeploy-shop-r1.service") {
+		_, _, err := manager.GenerateServiceFile("shop", "/srv", "standalone", "", 3001, "npm", "1764700001-r1", nil)
+		if err == nil || !strings.Contains(err.Error(), "daemon-reload after writing nextdeploy-shop-1764700001-r1.service") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -378,7 +378,7 @@ func TestGenerateServiceFileRefusals(t *testing.T) {
 		mustWriteSidecarFixture(t, blocker, []byte("x"))
 		manager.systemdDir = filepath.Join(blocker, "systemd")
 
-		_, _, err := manager.GenerateServiceFile("shop", "/srv", "standalone", "", 3001, "npm", "r1", nil)
+		_, _, err := manager.GenerateServiceFile("shop", "/srv", "standalone", "", 3001, "npm", "1764700001-r1", nil)
 		if err == nil || !strings.Contains(err.Error(), "failed to create systemd dir") {
 			t.Fatalf("err = %v", err)
 		}
@@ -480,10 +480,10 @@ func TestRemoveServiceDeletesUnitAndReloads(t *testing.T) {
 		"disable": {out: "Failed", err: errProcessFixtureCommandFailed},
 	})
 	manager := newProcessFixtureManager(t, runner)
-	unit := filepath.Join(manager.systemdDir, "nextdeploy-shop-r1.service")
+	unit := filepath.Join(manager.systemdDir, "nextdeploy-shop-1764700001-r1.service")
 	mustWriteSidecarFixture(t, unit, []byte("[Unit]"))
 
-	err := manager.RemoveService("nextdeploy-shop-r1.service")
+	err := manager.RemoveService("nextdeploy-shop-1764700001-r1.service")
 	if err != nil {
 		t.Fatalf("a failed stop must not block removal: %v", err)
 	}
@@ -499,7 +499,7 @@ func TestRemoveServiceDeletesUnitAndReloads(t *testing.T) {
 	}
 
 	// Removing a missing unit is fine.
-	err = manager.RemoveService("nextdeploy-shop-r1.service")
+	err = manager.RemoveService("nextdeploy-shop-1764700001-r1.service")
 	if err != nil {
 		t.Fatalf("removing a missing unit = %v", err)
 	}
@@ -518,29 +518,41 @@ func TestFindAppServices(t *testing.T) {
 	manager := newProcessFixtureManager(t, newFakeProcessCommandRunner(nil))
 
 	for _, name := range []string{
-		"nextdeploy-shop-r1.service",
-		"nextdeploy-shop-r2.service",
+		"nextdeploy-shop-1764700001-r1.service",
+		"nextdeploy-shop-1764700002-r2.service",
+		"nextdeploy-shop-1764700003.service", // timestamp-only id of the March 2026 daemons.
 		"nextdeploy-shop.service",
-		"nextdeploy-shop-r3.timer",
-		"nextdeploy-shopfront-r1.service",
+		"nextdeploy-shop-1764700004-r4.timer",
+		"nextdeploy-shopfront-1764700001-r1.service",
+		// Another app whose name starts with "shop-": every one of these
+		// begins with "nextdeploy-shop-" but none is shop's.
+		"nextdeploy-shop-eu-1764800001-e1.service",
+		"nextdeploy-shop-eu-1764800002.service",
+		"nextdeploy-shop-eu.service",
 		"caddy.service",
 	} {
 		mustWriteSidecarFixture(t, filepath.Join(manager.systemdDir, name), nil)
 	}
 
-	services, err := manager.FindAppServices("shop")
-	if err != nil {
-		t.Fatal(err)
-	}
+	for app, want := range map[string]string{
+		"shop": "nextdeploy-shop-1764700001-r1.service,nextdeploy-shop-1764700002-r2.service," +
+			"nextdeploy-shop-1764700003.service,nextdeploy-shop.service",
+		"shop-eu": "nextdeploy-shop-eu-1764800001-e1.service,nextdeploy-shop-eu-1764800002.service," +
+			"nextdeploy-shop-eu.service",
+	} {
+		services, err := manager.FindAppServices(app)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	want := "nextdeploy-shop-r1.service,nextdeploy-shop-r2.service,nextdeploy-shop.service"
-	if got := strings.Join(services, ","); got != want {
-		t.Fatalf("services = %s, want %s", got, want)
+		if got := strings.Join(services, ","); got != want {
+			t.Errorf("FindAppServices(%q) = %s, want %s", app, got, want)
+		}
 	}
 
 	manager.systemdDir = filepath.Join(manager.systemdDir, "missing")
 
-	_, err = manager.FindAppServices("shop")
+	_, err := manager.FindAppServices("shop")
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "read systemd unit directory") {
 		t.Fatalf("err = %v", err)
 	}
