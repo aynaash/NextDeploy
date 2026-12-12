@@ -124,6 +124,9 @@ type DeployOptions struct {
 	Provision     bool
 	Verify        bool
 	CanaryPercent int // 1..99 for gradual canary rollout (Cloudflare).
+	// Preflighted, from Preflight, carries the provider and the secret set
+	// the pre-build checks already set up, so the deploy reuses them.
+	Preflighted *Preflighted
 }
 
 // Deploy orchestrates the full serverless deployment pipeline.
@@ -147,6 +150,7 @@ func DeployWithResult(
 		Provision:     provision,
 		Verify:        verify,
 		CanaryPercent: 0,
+		Preflighted:   nil,
 	})
 }
 
@@ -155,6 +159,10 @@ func DeployWithResult(
 func DeployWithOptions(
 	ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, opts DeployOptions,
 ) (*DeployResult, error) {
+	if opts.Preflighted != nil {
+		return deployWithProvider(ctx, opts.Preflighted.provider, cfg, meta, opts)
+	}
+
 	err := validateProviderConsistency(cfg)
 	if err != nil {
 		return nil, err
@@ -176,6 +184,17 @@ func deployWithProvider(
 ) (*DeployResult, error) {
 	log := shared.PackageLogger(logPackage, logDisplay)
 
+	var preloaded map[string]string
+
+	if opts.Preflighted == nil {
+		err := initProvider(ctx, provider, cfg, opts)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		preloaded = opts.Preflighted.secrets
+	}
+
 	err := prepareProvider(ctx, provider, cfg, opts, log)
 	if err != nil {
 		return nil, err
@@ -189,7 +208,7 @@ func deployWithProvider(
 	defer cleanup()
 
 	// ── 3. Push secrets (always before compute) ──────────────────────────────.
-	err = pushSecrets(ctx, provider, cfg, log)
+	err = pushSecrets(ctx, provider, cfg, preloaded, log)
 	if err != nil {
 		return nil, err
 	}
@@ -212,11 +231,9 @@ func deployWithProvider(
 	return reportDeployment(ctx, provider, cfg, liveURL, log), nil
 }
 
-// prepareProvider configures the canary split, initializes the provider,
-// syncs its state and (unless opted out) provisions declared resources.
-func prepareProvider(
-	ctx context.Context, provider Provider, cfg *config.NextDeployConfig, opts DeployOptions, log *shared.Logger,
-) error {
+// initProvider configures the canary split and initializes the provider,
+// which checks its credentials.
+func initProvider(ctx context.Context, provider Provider, cfg *config.NextDeployConfig, opts DeployOptions) error {
 	if opts.CanaryPercent > 0 {
 		setter, ok := provider.(canarySetter)
 		if !ok {
@@ -231,8 +248,16 @@ func prepareProvider(
 		return fmt.Errorf("provider initialization failed: %w", err)
 	}
 
+	return nil
+}
+
+// prepareProvider syncs an initialized provider's state and (unless opted
+// out) provisions declared resources.
+func prepareProvider(
+	ctx context.Context, provider Provider, cfg *config.NextDeployConfig, opts DeployOptions, log *shared.Logger,
+) error {
 	if syncer, ok := provider.(resourceStateSyncer); ok {
-		err = syncer.SyncResourceState(ctx, cfg)
+		err := syncer.SyncResourceState(ctx, cfg)
 		if err != nil {
 			return fmt.Errorf("synchronize provider state: %w", err)
 		}
@@ -305,14 +330,37 @@ func logPackageSplit(log *shared.Logger, target string, pkgResult *packaging.Pac
 // Cloudflare: UpdateSecrets stashes the set onto the provider; the stash is
 // then folded into the script upload as secret_text bindings during
 // DeployCompute. This avoids the per-secret PUT rate limit (CF error 10013).
-func pushSecrets(ctx context.Context, provider Provider, cfg *config.NextDeployConfig, log *shared.Logger) error {
+func pushSecrets(
+	ctx context.Context, provider Provider, cfg *config.NextDeployConfig, preloaded map[string]string, log *shared.Logger,
+) error {
+	appSecrets := preloaded
+	if appSecrets == nil {
+		var err error
+
+		appSecrets, err = loadSecrets(ctx, cfg, log)
+		if err != nil {
+			return err
+		}
+	}
+
+	err := provider.UpdateSecrets(ctx, cfg.App.Name, appSecrets)
+	if err != nil {
+		return fmt.Errorf("failed to push secrets to cloud provider: %w", err)
+	}
+
+	return nil
+}
+
+// loadSecrets loads the local secret set, registers every value for log
+// scrubbing and logs secret-hygiene warnings.
+func loadSecrets(ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger) (map[string]string, error) {
 	appSecrets, err := core.LoadLocalSecrets(ctx, cfg)
 	if err != nil {
 		// Only tolerable when nothing was declared. If the project references
 		// secret sources, a load failure must abort — shipping an empty set
 		// strips every live secret (CF upload is replace-not-merge).
 		if core.SecretsDeclared(cfg) {
-			return fmt.Errorf("refusing to deploy: secrets are declared but failed to load "+
+			return nil, fmt.Errorf("refusing to deploy: secrets are declared but failed to load "+
 				"(would strip all live Worker secrets): %w", err)
 		}
 
@@ -320,6 +368,7 @@ func pushSecrets(ctx context.Context, provider Provider, cfg *config.NextDeployC
 
 		appSecrets = map[string]string{}
 	}
+
 	// Register every secret value so it is scrubbed from any subsequent log
 	// output (deploy summaries, errors, smoke probes). Must happen before
 	// anything touches the values.
@@ -329,12 +378,7 @@ func pushSecrets(ctx context.Context, provider Provider, cfg *config.NextDeployC
 		log.Warn("secret hygiene: %s", warn)
 	}
 
-	err = provider.UpdateSecrets(ctx, cfg.App.Name, appSecrets)
-	if err != nil {
-		return fmt.Errorf("failed to push secrets to cloud provider: %w", err)
-	}
-
-	return nil
+	return appSecrets, nil
 }
 
 // deployArtifacts uploads static assets, deploys the compute layer and

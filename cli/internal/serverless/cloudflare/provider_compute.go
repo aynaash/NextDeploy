@@ -828,19 +828,21 @@ func (p *CloudflareProvider) putWorkerSecret(ctx context.Context, workerName, ke
 	return nil
 }
 
-// reconcileWorkerSubdomain applies explicit `workers_dev` and `preview_urls`
-// flags via POST /accounts/:id/workers/scripts/:name/subdomain after upload.
+// reconcileWorkerSubdomain sets the Worker's *.workers.dev route via
+// POST /accounts/:id/workers/scripts/:name/subdomain after upload.
+//
+// An unset `workers_dev` means enabled, as in wrangler. Cloudflare creates a
+// Worker uploaded through the API with that route switched off, so skipping
+// the call would leave a first deploy answering every request with error
+// 1042 while the report still prints its workers.dev URL. `workers_dev:
+// false` turns the route off. `preview_urls` is sent only when it is set.
 func (p *CloudflareProvider) reconcileWorkerSubdomain(
 	ctx context.Context,
 	workerName string,
 	cfBlock *config.CloudflareConfig,
 ) {
-	if cfBlock == nil || (cfBlock.WorkersDev == nil && cfBlock.PreviewURLs == nil) {
-		return
-	}
-
 	enabled := true
-	if cfBlock.WorkersDev != nil {
+	if cfBlock != nil && cfBlock.WorkersDev != nil {
 		enabled = *cfBlock.WorkersDev
 	}
 
@@ -848,7 +850,7 @@ func (p *CloudflareProvider) reconcileWorkerSubdomain(
 		AccountID: cloudflare.F(p.accountID),
 		Enabled:   cloudflare.F(enabled),
 	}
-	if cfBlock.PreviewURLs != nil {
+	if cfBlock != nil && cfBlock.PreviewURLs != nil {
 		params.PreviewsEnabled = cloudflare.F(*cfBlock.PreviewURLs)
 	}
 

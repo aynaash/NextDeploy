@@ -1,11 +1,13 @@
 package cloudflare
 
 import (
+	"bytes"
 	"maps"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 )
 
@@ -53,6 +55,39 @@ func TestProviderUpdateSecrets(t *testing.T) {
 	err = provider.UpdateSecrets(t.Context(), "app", nil)
 	if err != nil || provider.pendingSecrets != nil {
 		t.Fatalf("empty map must clear: err=%v pending=%v", err, provider.pendingSecrets)
+	}
+}
+
+// A secret holding the deploy token is pushed (the guard is a warning, not a
+// refusal) but named in a warning, whatever it is called.
+func TestProviderUpdateSecretsWarnsOnDeployCredential(t *testing.T) {
+	provider, _ := newProviderTestProvider(t, nil)
+
+	var logged bytes.Buffer
+
+	provider.log = shared.New(&logged, "", 0, shared.LevelDebug)
+	provider.apiToken = "deploy-token-value"
+	provider.r2SecretKey = "r2-secret-value"
+
+	err := provider.UpdateSecrets(t.Context(), "app", map[string]string{
+		"MY_CF_COPY":  "deploy-token-value",
+		"R2_KEY_COPY": "r2-secret-value",
+		"API_KEY":     "app-value",
+		"EMPTY":       "",
+	})
+	if err != nil || len(provider.pendingSecrets) != 4 {
+		t.Fatalf("err=%v pending=%v", err, provider.pendingSecrets)
+	}
+
+	out := logged.String()
+	for _, want := range []string{"Worker secret MY_CF_COPY holds", "Worker secret R2_KEY_COPY holds", "nextdeploy creds set cloudflare"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+
+	if strings.Contains(out, "API_KEY holds") || strings.Contains(out, "EMPTY holds") {
+		t.Errorf("warned about an app secret:\n%s", out)
 	}
 }
 
