@@ -55,7 +55,7 @@ nextdeploy security check --accept
 
 ## Open doors
 
-The check also flags the ways servers usually get in: SSH that accepts passwords, root login with a password, no firewall, ports 80/443 open to everyone on a server behind Cloudflare (`app.behind_cloudflare`), or locked over IPv4 only while ufw leaves IPv6 open on a server with a public IPv6 address, an app that isn't behind Cloudflare on a server whose firewall only lets Cloudflare in (a warning, since its DNS may be proxied anyway), your app's Node port reachable from the internet, automatic security updates turned off, a pending reboot for a kernel update, and fail2ban not running. Running `nextdeploy prepare` fixes all of them.
+The check also flags the ways servers usually get in: SSH that accepts passwords, root login with a password, no firewall, ports 80/443 open to everyone on a server behind Cloudflare (`app.behind_cloudflare`), or locked over IPv4 only while ufw leaves IPv6 open on a server with a public IPv6 address, an app that isn't behind Cloudflare on a server whose firewall only lets Cloudflare in (a warning, since its DNS may be proxied anyway), your app's Node port reachable from the internet, automatic security updates turned off, a pending reboot for a kernel update, fail2ban not running, and a clock that `timedatectl` says isn't synchronized (cached pages, TLS checks and logs all compare timestamps). Running `nextdeploy prepare` fixes all of them.
 
 ## The WAF
 
@@ -76,7 +76,9 @@ The check reads the Caddy site file of every app (`/etc/caddy/nextdeploy.d/<app>
 
 ## What prepare hardens
 
-`nextdeploy prepare` now does three more things, each built so it can't lock you out:
+`nextdeploy prepare` keeps the clock synced: it enables `systemd-timesyncd` (chrony on RHEL-family), unless chrony or ntpd already runs, in which case it leaves that alone. At the end it warns if `timedatectl` still says the clock isn't synchronized; check that outgoing UDP 123 is allowed.
+
+It also does three more things, each built so it can't lock you out:
 
 - **SSH: keys only.** Password login and root password login go off, through a drop-in file (`/etc/ssh/sshd_config.d/10-nextdeploy-hardening.conf`; delete it to undo). If the account running prepare has no SSH key yet, password login stays on and prepare tells you so. The config is checked with `sshd -t` before SSH reloads, and removed if it doesn't pass. Your open session stays connected.
 - **Firewall.** It allows SSH on the port `sshd` actually uses, plus 80, 443 and 443/udp, and blocks everything else coming in (ufw on Debian/Ubuntu, firewalld on RHEL-family). With `app.behind_cloudflare: true`, 80 and 443 are allowed from Cloudflare's IP ranges only, and fail2ban bans in Caddy instead of the firewall (see [Behind Cloudflare](/docs/vps/caddy)). The SSH rule goes in before the firewall turns on. If prepare can't tell which port SSH uses, it leaves the firewall off rather than guess. This also closes your app's Node port, which otherwise listens on every interface and lets anyone skip Caddy and the WAF. Use `--skip-firewall` if the server serves other ports or your provider firewalls it.

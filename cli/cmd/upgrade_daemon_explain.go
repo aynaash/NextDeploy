@@ -79,9 +79,9 @@ func upgradeDaemonExplainPhases() []phase {
 		{
 			Num:   upgradeStepReport,
 			Title: "Report",
-			Narrative: "Runs `nextdeployd version` on the server and fails unless it reports the new " +
-				"tag. On an old daemon an error from the restart command alone is only a warning, because " +
-				"the pkill fallback can succeed after systemctl fails; the version check decides. With " +
+			Narrative: "Fails unless `nextdeployd version` reports the new tag and a nextdeployd process runs " +
+				"the new binary (none with /proc/<pid>/exe \"(deleted)\"). A restart command error alone is only a " +
+				"warning on an old daemon (pkill can succeed after systemctl fails); these checks decide. With " +
 				"--all each arch is downloaded once and the servers are upgraded one at a time, stopping at " +
 				"the first failure (servers after it are not touched).",
 			Ref:      upgradeDaemonGoFile,

@@ -654,3 +654,32 @@ func TestJailBans(t *testing.T) {
 		})
 	}
 }
+
+// TestClockCheck: an unsynchronized clock is a medium finding that prepare
+// fixes; a synchronized one passes; no timedatectl reports nothing.
+func TestClockCheck(t *testing.T) {
+	for answer, want := range map[string]Severity{"yes\n": OK, "no\n": Medium} {
+		box := newBox(t)
+		box.cmds["timedatectl show"] = answer
+
+		found := checkClock(box.sys())
+		if len(found) != 1 || found[0].Severity != want || found[0].Check != chkClock {
+			t.Errorf("NTPSynchronized=%q: findings = %+v, want one %s", answer, found, want)
+		}
+	}
+
+	if found := checkClock(newBox(t).sys()); len(found) != 0 {
+		t.Errorf("without timedatectl: findings = %+v, want none", found)
+	}
+
+	box := newBox(t)
+	box.cmds["timedatectl show"] = "no\n"
+
+	if !slicesContainsCheck(box.check(nil).Findings, chkClock) {
+		t.Error("Run must include the clock check")
+	}
+}
+
+func slicesContainsCheck(found []Finding, check string) bool {
+	return slices.ContainsFunc(found, func(finding Finding) bool { return finding.Check == check })
+}

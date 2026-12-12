@@ -564,8 +564,9 @@ func TestSecretsPrunePrintsCandidates(t *testing.T) {
 }
 
 func TestSecretsParseEnvLines(t *testing.T) {
-	got := secretsParseEnvLines("  # c\nA=1\n\nDOPPLER_CONFIG=dev\n  B = 2 \nnoequals\n")
-	if !slices.Equal(got, []string{"A=1", "B = 2"}) {
+	got := secretsParseEnvLines("  # c\nA=1\n\nDOPPLER_CONFIG=dev\n  B = 2 \nnoequals\n" +
+		"API_KEY=\"abc\"\nexport C='x y'\nexport DOPPLER_TOKEN=t\nD=plain # note\n")
+	if !slices.Equal(got, []string{"A=1", "B=2", "API_KEY=abc", "C=x y", "D=plain"}) {
 		t.Errorf("secretsParseEnvLines() = %q", got)
 	}
 }

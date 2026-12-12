@@ -42,7 +42,7 @@ const (
 	shipExplainConfigLoadFn      = "config.Load"
 	shipExplainConfigType        = "*config.NextDeployConfig"
 	shipExplainInitProviderTitle = "Initialize provider"
-	shipExplainCFInitRef         = "cli/internal/serverless/cloudflare.go:153"
+	shipExplainCFInitRef         = "cli/internal/serverless/cloudflare/provider.go:193"
 	shipExplainCFInitFn          = "CloudflareProvider.Initialize"
 )
 
@@ -103,7 +103,7 @@ func shipExplainSetupPhases() []phase {
 			Title: shipExplainLoadConfigTitle,
 			Narrative: "Reads nextdeploy.yml from the project root — app metadata, serverless provider, " +
 				"secrets policy, custom domain, bindings.",
-			Ref:      "shared/config/loader.go",
+			Ref:      "shared/config/load.go:123",
 			Function: shipExplainConfigLoadFn,
 			Input:    "nextdeploy.yml on disk",
 			Output:   shipExplainConfigType,
@@ -114,7 +114,7 @@ func shipExplainSetupPhases() []phase {
 			Title: "Git sanity check",
 			Narrative: "Warns if the working tree is dirty. Non-fatal — committed deploys produce better " +
 				"provenance but uncommitted deploys still ship.",
-			Ref:      "cli/cmd/ship.go:39",
+			Ref:      "cli/cmd/ship.go:159",
 			Function: "git.IsDirty",
 			Input:    "",
 			Output:   "log warning, continue",
@@ -123,10 +123,11 @@ func shipExplainSetupPhases() []phase {
 		{
 			Num:   shipPhaseLoadMetadata,
 			Title: "Load build metadata",
-			Narrative: "Reads .nextdeploy/metadata.json produced by an earlier `nextdeploy build`. " +
-				"Contains the NextCorePayload — route classification, middleware, ISR tags, detected features.",
-			Ref:      "cli/cmd/ship.go:45",
-			Function: "json.Unmarshal → nextcore.NextCorePayload",
+			Narrative: "Runs the build (or reuses it when its inputs are unchanged) and takes the " +
+				"NextCorePayload it wrote to .nextdeploy/metadata.json — route classification, middleware, " +
+				"ISR tags, detected features.",
+			Ref:      "cli/cmd/ship.go:187",
+			Function: "shipRun.build",
 			Input:    shipMetadataPath,
 			Output:   "nextcore.NextCorePayload",
 			Notes:    nil,
@@ -142,7 +143,7 @@ func shipExplainResolveTargetPhase() phase {
 		Title: "Resolve effective target",
 		Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
 			"Routing is driven by cfg + metadata's detected target type.",
-		Ref:      "cli/cmd/ship.go:52",
+		Ref:      "cli/cmd/ship.go:276",
 		Function: "cfg.ResolveTargetType",
 		Input:    "",
 		Output:   `"serverless" | "vps"`,
@@ -194,7 +195,7 @@ func shipExplainPackagePhases() []phase {
 			Title: "Package build artifact",
 			Narrative: "Splits the Next.js standalone build into two pieces: a compute payload " +
 				"(Lambda zip or Worker input tree) and a static-asset list bound for the CDN/R2.",
-			Ref:      "cli/internal/serverless/deploy.go:55",
+			Ref:      "cli/internal/serverless/deploy.go:273",
 			Function: "packaging.NewPackager().Package",
 			Input:    "project dir + nextcore payload",
 			Output:   "*packaging.PackageResult (LambdaZipSize, S3Assets, StandaloneTarPath)",
@@ -205,7 +206,7 @@ func shipExplainPackagePhases() []phase {
 			Title: "Push secrets (order depends on provider)",
 			Narrative: "AWS: secrets land in Secrets Manager BEFORE DeployCompute so Lambda can bake them into env. " +
 				"Cloudflare: secrets land AFTER the Worker exists because they attach to the Worker itself.",
-			Ref:      "cli/internal/serverless/deploy.go:80",
+			Ref:      "cli/internal/serverless/deploy.go:332",
 			Function: "loadLocalSecrets → UpdateSecrets",
 			Input:    ".env + secrets.files[] + .nextdeploy/.env",
 			Output:   "secrets written to Secrets Manager / Worker secrets",
@@ -221,7 +222,7 @@ func shipExplainBundlePhases() []phase {
 			Title: "Deploy static assets",
 			Narrative: "Cloudflare: uploads every S3Asset to the R2 bucket via the S3-compatible endpoint, " +
 				"creating the bucket if missing. Concurrency capped at 8 to avoid rate limits.",
-			Ref:      "cli/internal/serverless/cloudflare.go:213",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:256",
 			Function: "CloudflareProvider.DeployStatic",
 			Input:    "*packaging.PackageResult",
 			Output:   "R2 bucket populated",
@@ -233,7 +234,7 @@ func shipExplainBundlePhases() []phase {
 			Narrative: "Converts the standalone build into a single Worker ESM module. This is where nextcompile " +
 				"runs: detects Next/React versions, scans compiled routes, emits dispatch + manifest + runtime + " +
 				"vendored RSC, then invokes esbuild to produce worker.mjs.",
-			Ref:      "cli/internal/serverless/cloudflare_adapter.go:38",
+			Ref:      "cli/internal/serverless/cloudflare/adapter/adapter.go:66",
 			Function: "BuildWorkerBundle → nextcompile.Compile → esbuild",
 			Input:    "standalone dir + NextCorePayload",
 			Output:   "worker.mjs (single ESM bundle)",
@@ -248,7 +249,7 @@ func shipExplainBundlePhases() []phase {
 			Narrative: "Cloudflare: posts worker.mjs via Workers.Scripts.Update with bindings metadata " +
 				"(R2, KV, D1, Hyperdrive, Queues, Vectorize, AI Gateway). " +
 				"AWS: updates Lambda function code + attaches the Secrets Manager layer.",
-			Ref:      "cli/internal/serverless/cloudflare.go:318",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:281",
 			Function: "CloudflareProvider.DeployCompute",
 			Input:    "worker.mjs + bindings config",
 			Output:   "Worker active at workers.dev",
@@ -264,7 +265,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Wire edges (custom domains, routes, cron, queue consumers)",
 			Narrative: "Idempotent wiring — hostnames attached via Workers.Domains.Update, zone-level routes via " +
 				"Workers.Routes, cron schedules replaced wholesale, queue consumers bound.",
-			Ref:      "cli/internal/serverless/cloudflare.go:393",
+			Ref:      "cli/internal/serverless/cloudflare/provider_edge.go:199",
 			Function: "ensureCustomDomain / ensureWorkerRouteForZone / applyCronTriggers / ensureQueueConsumer",
 			Input:    "",
 			Output:   "custom domains + routes + crons + queue consumers active",
@@ -275,7 +276,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Invalidate CDN cache",
 			Narrative: "Cloudflare: purges the zone cache so the new deploy is served immediately. " +
 				"AWS: DeployCompute already triggered a CloudFront invalidation so this hop is skipped.",
-			Ref:      "cli/internal/serverless/cloudflare.go:538",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:399",
 			Function: "CloudflareProvider.InvalidateCache",
 			Input:    "",
 			Output:   "zone purged",
@@ -286,7 +287,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Post-deploy smoke verify",
 			Narrative: "Probes up to four URLs (root + three static routes) with 3-attempt retry, 5s delay. " +
 				"Non-fatal by default — CI callers can opt into FailOnError to gate the deploy on this check.",
-			Ref:      "cli/internal/serverless/smoke.go:59",
+			Ref:      "cli/internal/serverless/smoke.go:112",
 			Function: "SmokeVerify",
 			Input:    "cfg.App.Domain + meta.RouteInfo.StaticRoutes",
 			Output:   "probe results logged; error returned only when FailOnError is set",
@@ -297,7 +298,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Generate resource view",
 			Narrative: "Writes an HTML report summarizing the deployment: worker URL, custom domain, resource map, " +
 				"and the exact DNS records the user must set for a custom domain.",
-			Ref:      "cli/internal/serverless/deploy.go:140",
+			Ref:      "cli/internal/serverless/deploy.go:462",
 			Function: "GetResourceMap + GenerateResourceView",
 			Input:    "",
 			Output:   "HTML report at a printable file:// URL",
@@ -309,7 +310,7 @@ func shipExplainEdgePhases() []phase {
 func shipExplainSubPipeline() *subPipeline {
 	return &subPipeline{
 		Title:  "nextcompile inner pipeline (runs during phase 9, Cloudflare only)",
-		Entry:  "shared/nextcompile/compiler.go:28 (Compile)",
+		Entry:  "shared/nextcompile/compiler.go:66 (Compile)",
 		Phases: shipExplainCompilePhases(),
 	}
 }
@@ -323,26 +324,26 @@ func shipExplainCompileFrontPhases() []phase {
 		shipCompilePhase(shipCompileDetectVersions, "DetectVersions",
 			"Parse Next + React versions from standalone package.json to pick the correct runtime variant + "+
 				"vendored react-server-dom-webpack.",
-			"shared/nextcompile/version_detect.go:17", "nextcompile.DetectVersions", "NextVersion, ReactVersion"),
+			"shared/nextcompile/version_detect.go:61", "nextcompile.DetectVersions", "NextVersion, ReactVersion"),
 		shipCompilePhase(shipCompileScan, "ScanCompiledServer",
 			"Walk .next/server/** in parallel; regex-lite analysis for route kind, RSC markers, action markers, "+
 				"env.X refs, fetch targets, PPR opt-ins.",
-			"shared/nextcompile/scanner.go:27", "nextcompile.ScanCompiledServer", "[]ModuleRef"),
+			"shared/nextcompile/scanner.go:42", "nextcompile.ScanCompiledServer", "[]ModuleRef"),
 		shipCompilePhase(shipCompileServerActions, "DetectServerActions",
 			"Parse Next's server-reference-manifest.json into a flat actionId → {module, export, runtime} map.",
-			"shared/nextcompile/actions.go:70", "nextcompile.DetectServerActions", "*ActionManifest"),
+			"shared/nextcompile/actions.go:112", "nextcompile.DetectServerActions", "*ActionManifest"),
 		shipCompilePhase(shipCompileBindingHints, "Derive binding hints",
 			"Surfaces every unique process.env.X reference as a candidate secret binding. "+
 				"Fetch-target analysis is a stub.",
-			"shared/nextcompile/compiler.go:234", "deriveBindingsStub", "[]BindingHint"),
+			"shared/nextcompile/compiler.go:753", "deriveBindingsStub", "[]BindingHint"),
 		shipCompilePhase(shipCompileElideDead, "Elide dead routes",
 			"Drops compiled modules that aren't in the route manifest (orphans from refactors). "+
 				"Stub today; production implementation is a set-difference.",
-			"shared/nextcompile/compiler.go:254", "elideDeadRoutesStub", ""),
+			"shared/nextcompile/compiler.go:789", "elideDeadRoutes", ""),
 		shipCompilePhase(shipCompileOutDir, "Ensure OutDir",
 			"Creates the build output directory with restrictive 0o750 perms since the tree may carry "+
 				"compiled secret references.",
-			"shared/nextcompile/compiler.go:207", "ensureOutDir", ""),
+			"shared/nextcompile/compiler.go:703", "ensureOutDir", ""),
 	}
 }
 
@@ -359,17 +360,17 @@ func shipExplainCompileEmitPhases() []phase {
 		shipCompilePhase(shipCompileRuntime, "Extract embedded JS runtime",
 			"Copies the embedded runtime (dispatcher, serve, context, rsc, actions, cache, image, errors + "+
 				"next/ shims) out of the Go binary into the bundle tree.",
-			"shared/nextcompile/runtime.go:15", "ExtractRuntime", "_nextdeploy/runtime/*.mjs"),
+			"shared/nextcompile/runtime.go:34", "ExtractRuntime", "_nextdeploy/runtime/*.mjs"),
 		shipCompilePhase(shipCompileVendorRSC, "Vendor RSC runtime",
 			"For Cloudflare Worker targets: resolves react-server-dom-webpack from node_modules "+
 				"(walks up 5 levels) and copies the matching server.edge bundle. "+
 				"Fails loudly when RSC is used but the package is missing.",
-			"shared/nextcompile/vendor.go:34", "VendorRSC",
+			"shared/nextcompile/vendor.go:108", "VendorRSC",
 			"_nextdeploy/runtime/vendor/react-server-dom-webpack/server.edge.mjs"),
 		shipCompilePhase(shipCompileActionManifest, "Emit action_manifest.json",
 			"Writes the flattened Server Actions map the runtime's actions.mjs consults. "+
 				"Always written (even empty) so the worker_entry import never 404s.",
-			"shared/nextcompile/actions.go:149", "EmitActionManifest", "_nextdeploy/action_manifest.json"),
+			"shared/nextcompile/actions.go:259", "EmitActionManifest", "_nextdeploy/action_manifest.json"),
 		shipCompilePhase(shipCompileWorkerEntry, "Emit worker_entry.mjs",
 			"The esbuild entrypoint. Imports runtime + dispatch table + manifests and exports the "+
 				"Worker fetch handler.",
@@ -377,12 +378,12 @@ func shipExplainCompileEmitPhases() []phase {
 		shipCompilePhase(shipCompileHash, "Content hash + stats",
 			"SHA-256 over every generated and extracted file in sorted order — the reproducible-build "+
 				"fingerprint. Adapter uses this to skip no-op redeploys.",
-			"shared/nextcompile/compiler.go:216", "hashFiles", "CompileStats{ContentHash, BundleBytes, Duration, …}"),
+			"shared/nextcompile/compiler.go:717", "hashBundle", "CompileStats{ContentHash, BundleBytes, Duration, …}"),
 		shipCompilePhase(shipCompileEsbuild, "esbuild",
 			"Spawns `npx esbuild` on worker_entry.mjs with --format=esm --conditions=workerd,worker,node "+
 				"--external:node:* and --alias:next/{cache,headers,server} redirecting to runtime shims so "+
 				"user imports resolve unchanged.",
-			"cli/internal/serverless/cloudflare_adapter.go:143", "runEsbuild",
+			"cli/internal/serverless/cloudflare/adapter/esbuild.go:173", "runEsbuild",
 			"worker.mjs (single Worker-deployable ESM bundle)"),
 	}
 }

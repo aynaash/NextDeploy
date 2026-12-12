@@ -34,7 +34,8 @@ The MCP tools don't have their own deploy logic. `nextdeploy_ship` runs `nextdep
 A few things follow from that:
 
 - **Nothing can prompt.** The child process gets no stdin, so a command that tries to ask a question fails straight away instead of hanging the agent.
-- **Production needs a yes.** `nextdeploy_ship` and `nextdeploy_rollback` refuse to touch production unless the agent passes `confirm_production: true`. Preview environments (`pr-42`, `staging`) don't need it. Most clients also ask you before running a tool marked as destructive, and these two are marked that way.
+- **Production needs a yes.** `nextdeploy_ship` and `nextdeploy_rollback` refuse to touch production unless the agent passes `confirm_production: true`. Preview environments (`pr-42`, `staging`) don't need it. Most clients also ask you before running a tool marked as destructive. These two are marked that way, and so are `nextdeploy_ingress_apply`, `nextdeploy_drain` and `nextdeploy_undrain`, which change what the load balancer sends production traffic to.
+- **The server asks you too, when it can.** If your client supports MCP elicitation, the server shows you a confirmation prompt before any production change and runs nothing unless you tick the box and accept. `confirm_production` is set by the agent, so this is the step that proves a person said yes. Clients without elicitation aren't blocked: their own approval of the destructive tool is the human step.
 - **Long deploys don't block.** Tool calls run in the background, so the server still answers pings during a 5-minute ship, and cancelling the call in your editor stops the deploy process.
 - **Inputs are checked before they reach the CLI.** An environment name like `--force` is rejected, so an agent can't sneak in extra flags.
 

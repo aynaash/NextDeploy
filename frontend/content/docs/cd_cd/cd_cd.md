@@ -188,3 +188,7 @@ With `--preview`:
    ```bash
    nextdeploy destroy --environment pr-${{ github.event.pull_request.number }} --force
    ```
+
+The preview jobs run the pull request's own code with your Cloudflare secrets, so:
+- They only run for pull requests from branches in your repository. Fork pull requests get no secrets from GitHub, so they are skipped instead of failing.
+- They run in a GitHub environment called `preview`. GitHub creates it on the first run. Put a preview-only Cloudflare token in that environment's secrets, or add required reviewers, so a pull request can't reach production credentials.

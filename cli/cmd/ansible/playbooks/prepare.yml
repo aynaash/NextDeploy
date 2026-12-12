@@ -736,19 +736,38 @@
       changed_when: false
       failed_when: false
 
-    # The playbook used to download a raw `nextdeployd-linux-<arch>` release
-    # asset with no checksum or signature check. Releases ship no such asset
-    # (they ship signed GoReleaser archives), so it always failed over to the
-    # build below anyway. `go install` verifies every module against the Go
-    # checksum database, so it is the one verified path this playbook has.
-    # The default (agent) path installs the signed release archive instead.
+    # A released CLI passes its own tag (nextdeploy_daemon_tag) so the daemon
+    # matches the flags it sends; a dev build gets the latest release.
+    - name: "Phase 3 | Daemon | Resolve the release tag"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [ -n "{{ nextdeploy_daemon_tag | default('') }}" ]; then
+          echo "{{ nextdeploy_daemon_tag | default('') }}"
+          exit 0
+        fi
+        curl -fsSL --retry 3 --retry-delay 2 \
+          https://api.github.com/repos/aynaash/nextdeploy/releases/latest \
+          | grep '"tag_name"' | head -1 \
+          | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/'
+      args:
+        executable: /bin/bash
+      register: latest_tag
+      changed_when: false
+      failed_when: false
+
+    # The playbook used to download a release asset checked only against
+    # checksums.txt, which a compromised release could rewrite along with the
+    # archive. `go install` verifies every module against the Go checksum
+    # database, so it is the one verified path this playbook has. The default
+    # (agent) path installs the signed release archive instead.
     - name: "Phase 3 | Daemon | Build from source via go install"
       ansible.builtin.shell: |
         set -euo pipefail
         export GOPATH="${HOME}/go"
         export PATH="${GOPATH}/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         echo "Building nextdeployd from source (go install)..."
-        go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@latest
+        # Go verifies the module against sum.golang.org; pin it to the same tag.
+        go install "github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@{{ (latest_tag.stdout | trim) or 'latest' }}"
         sudo install -m 0755 "${GOPATH}/bin/nextdeployd" /usr/local/bin/nextdeployd
       args:
         executable: /bin/bash

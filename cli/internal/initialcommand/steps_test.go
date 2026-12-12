@@ -169,9 +169,45 @@ func TestWriteTemplateConfigErrors(t *testing.T) {
 
 	// A directory in the way makes the write fail.
 	mkdirTest(t, filepath.Join(dir, configFileName))
+	mkdirTest(t, filepath.Join(dir, suggestedConfigFileName))
 
 	err = runner.writeTemplateConfig(templateOptions{targetType: targetVPS, appName: "x", goSidecar: false})
 	if err == nil || !strings.Contains(err.Error(), "failed to save configuration") {
 		t.Errorf("expected a save error, got %v", err)
+	}
+}
+
+// TestWriteTemplateConfigKeepsExistingConfig: re-running init on an app that
+// already has a tuned nextdeploy.yml must not replace it with the sample.
+func TestWriteTemplateConfigKeepsExistingConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	const tuned = "app:\n  name: tuned\n"
+
+	err := os.WriteFile(configFileName, []byte(tuned), configFileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner, logs := newTestRunner(newFakePrompter(nil, nil))
+
+	err = runner.writeTemplateConfig(templateOptions{targetType: targetVPS, appName: "shop", goSidecar: false})
+	if err != nil {
+		t.Fatalf("writeTemplateConfig: %v", err)
+	}
+
+	got, err := os.ReadFile(configFileName)
+	if err != nil || string(got) != tuned {
+		t.Errorf("nextdeploy.yml = %q (err %v), want it untouched", got, err)
+	}
+
+	suggested, err := os.ReadFile(suggestedConfigFileName)
+	if err != nil || !strings.Contains(string(suggested), "name: shop") {
+		t.Errorf("nextdeploy.suggested.yml = %q (err %v), want the generated config", suggested, err)
+	}
+
+	if !strings.Contains(logs.String(), suggestedConfigFileName) {
+		t.Errorf("log does not say where the config went:\n%s", logs)
 	}
 }

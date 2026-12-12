@@ -31,6 +31,8 @@ related:
 | `nextdeploy_drain` | `nextdeploy drain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
 | `nextdeploy_undrain` | `nextdeploy undrain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
 
+The tools that change production (ship, rollback, ingress apply, drain, undrain) are annotated `destructiveHint: true`, so clients ask you before running them. If your client supports MCP elicitation, the server also asks you directly before the change and does nothing if you decline.
+
 Every tool takes an optional `project_dir`: the folder with `nextdeploy.yml`. Leave it out and the server uses the folder it was started in, which for Claude Code, Cursor and Antigravity is your project.
 
 Every tool that takes an `environment` treats an empty value, or `production`, as production. Anything else (`pr-42`, `staging`) is a separate preview stack. Environment names are lowercase letters, digits and hyphens.

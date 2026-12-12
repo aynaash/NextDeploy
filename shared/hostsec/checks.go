@@ -27,6 +27,7 @@ const (
 	chkLogins    = "logins"
 	chkUpdates   = "updates"
 	chkFail2ban  = "fail2ban"
+	chkClock     = "clock"
 )
 
 const (
@@ -131,6 +132,7 @@ func Run(sys System, o *Options) *Report {
 	add(checkLogins(sys, opts.LoginWindow)...)
 	add(checkUpdates(sys)...)
 	add(checkFail2ban(sys)...)
+	add(checkClock(sys)...)
 	add(checkWAF(rep.WAF)...)
 	add(checkIntegrity(sys, &opts)...)
 	rep.Finalize()
@@ -1027,6 +1029,26 @@ func checkUpdates(sys System) []Finding {
 	}
 
 	return found
+}
+
+// checkClock reports whether timedatectl says the clock is synchronized. A
+// drifting clock stamps cache entries, TLS checks and logs wrong. No
+// timedatectl (not systemd) means no answer, so no finding.
+func checkClock(sys System) []Finding {
+	out, err := sys.run("timedatectl", "show", "--property=NTPSynchronized", "--value")
+	if err != nil {
+		return nil
+	}
+
+	if strings.TrimSpace(out) == "no" {
+		return []Finding{{
+			Severity: Medium, Check: chkClock,
+			Title:  "The clock is not synchronized: cache timestamps, TLS checks and logs drift",
+			Detail: nil, Fix: fixRunPrepare + " (it enables systemd-timesyncd unless chrony or ntpd runs)",
+		}}
+	}
+
+	return []Finding{passed(chkClock, "The clock is synchronized (NTP)")}
 }
 
 // jailBans reports "<jail>: N banned now" for each fail2ban jail.

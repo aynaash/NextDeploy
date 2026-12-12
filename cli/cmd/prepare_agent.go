@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/palette"
 	"github.com/aynaash/nextdeploy/v2/shared/updater"
@@ -24,8 +25,8 @@ import (
 // that reads like a NextDeploy bug. nextdeployd is a static Go binary: the only
 // thing this path needs on the target is a shell and curl (or wget).
 
-// releaseAPIURL is where the target resolves the daemon binary from. It is the
-// same source the legacy playbook used, so both paths install identical bits.
+// releaseAPIURL is where a development build of the CLI resolves the daemon
+// release from. A released CLI installs its own version instead.
 const releaseAPIURL = "https://api.github.com/repos/aynaash/nextdeploy/releases/latest"
 
 // releaseDownloadURL is the root of every release's assets.
@@ -69,20 +70,44 @@ fi
 `
 
 // releaseCheckScript is the first of the two scripts prepare runs on the
-// target. It resolves the latest release from the target (the host that will
-// download the archive) and prints the release's checksums.txt and
+// target. It picks the release (the CLI's own, or the latest for a
+// development build; see releaseCheckScriptFor) and prints the release's checksums.txt and
 // checksums.txt.minisig, length-prefixed so the CLI gets them byte for byte.
 // The CLI verifies the signature with the key built into it and only then
 // trusts a hash: the target has no minisign, and needs none.
 func releaseCheckScript() string {
-	return prepareBootstrapDetect + `
-# ` + releaseCheckMarker + `: resolve the release and print its checksums for the CLI to verify.
+	return releaseCheckScriptFor(shared.Version)
+}
+
+// releaseVersionPattern matches a released CLI version ("1.4.2" or
+// "v1.4.2"), not "dev" or a snapshot build.
+var releaseVersionPattern = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
+
+// bootstrapResolveLatest sets TAG to the latest release, for a CLI that is
+// not a release itself.
+const bootstrapResolveLatest = `
 TAG="$($FETCH ` + releaseAPIURL + ` | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
 if [ -z "$TAG" ]; then
   echo "could not resolve the latest nextdeploy release tag (no network, or GitHub rate limit)" >&2
   exit 1
 fi
+echo "This CLI is a development build; installing the latest release (${TAG})." >&2
+`
 
+// releaseCheckScriptFor is releaseCheckScript for a CLI of version
+// cliVersion. A released CLI installs its own daemon version, not whatever
+// "latest" is, so the flags it sends (such as --behind-cloudflare) are ones
+// its daemon knows. A development build has no matching release and takes
+// the latest.
+func releaseCheckScriptFor(cliVersion string) string {
+	resolveTag := bootstrapResolveLatest
+	if releaseVersionPattern.MatchString(cliVersion) {
+		resolveTag = "TAG=\"v" + strings.TrimPrefix(cliVersion, "v") + "\"\n"
+	}
+
+	return prepareBootstrapDetect + `
+# ` + releaseCheckMarker + `: resolve the release and print its checksums for the CLI to verify.
+` + resolveTag + `
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 BASE="` + releaseDownloadURL + `/${TAG}"
@@ -388,8 +413,8 @@ func agentArgs(opts agentOptions) []string {
 
 	// Always explicit: nextdeployd treats a missing flag as "keep the host's
 	// current mode" (what a CLI from before the flag sends), so only an
-	// explicit =false can switch a locked host back to open. The bootstrap
-	// installs the latest nextdeployd first, so the flag is known.
+	// explicit =false can switch a locked host back to open. Both paths
+	// install this CLI's own nextdeployd release first, so the flag is known.
 	args = append(args, "--behind-cloudflare="+strconv.FormatBool(opts.BehindCloudflare))
 
 	// Only for ingress.type: external, so every other prepare sends exactly
@@ -400,6 +425,16 @@ func agentArgs(opts agentOptions) []string {
 	}
 
 	return args
+}
+
+// hardenAfterPlaybookScript runs the installed daemon's own prepare after the
+// Ansible playbook, as root, without re-installing runtimes, so a host
+// prepared with --ansible gets the same hardening as the default path.
+func hardenAfterPlaybookScript(opts agentOptions) string {
+	opts.SkipRuntimes = true
+
+	return `if [ "$(id -u)" = "0" ]; then SUDO=""; else SUDO="sudo"; fi
+$SUDO /usr/local/bin/nextdeployd prepare ` + strings.Join(agentArgs(opts), " ") + "\n"
 }
 
 // verifiedRelease learns from the target which release it will fetch and

@@ -43,7 +43,7 @@ func buildExplainBuildPhases() []phase {
 				"of the build-affecting config (app.name, domain, environment, port, target, cdn). " +
 				"If all match, `next build` is skipped — but metadata and the VPS tarball are still " +
 				"regenerated so what ships matches the current config. --force bypasses this gate.",
-			Ref:      "cli/cmd/build.go:24",
+			Ref:      "shared/nextcore/nextcore.go:666",
 			Function: "nextcore.ValidateBuildState",
 			Input:    "",
 			Output:   "skip (exit 0) or proceed",
@@ -54,7 +54,7 @@ func buildExplainBuildPhases() []phase {
 			Title: "Generate metadata",
 			Narrative: "Runs the Next.js build, parses next.config + all .next/ manifests, produces " +
 				".nextdeploy/metadata.json (the NextCorePayload the rest of the toolchain consumes).",
-			Ref:      "cli/cmd/build.go:33",
+			Ref:      "shared/nextcore/nextcore.go:62",
 			Function: "nextcore.GenerateMetadata",
 			Input:    "next.config.{js,mjs}, .next/",
 			Output:   ".nextdeploy/metadata.json + NextCorePayload",
@@ -65,7 +65,7 @@ func buildExplainBuildPhases() []phase {
 			Title: "Pre-build validations",
 			Narrative: "Enforces output-mode requirements. Serverless requires 'output: standalone'; " +
 				"Server Actions forbid 'output: export'. Exits non-zero with clear guidance on mismatch.",
-			Ref:      "cli/cmd/build.go:44",
+			Ref:      "cli/internal/buildflow/buildflow.go:401",
 			Function: "",
 			Input:    "",
 			Output:   "fatal error on mismatch, warning on suboptimal choice",
@@ -83,8 +83,8 @@ func buildExplainPackagePhases() []phase {
 			Title: "Assemble release directory",
 			Narrative: "Standalone: copies public/ and .next/static/ into .next/standalone/, plus " +
 				"metadata.json. Export: uses the export dir directly. Default: metadata at repo root.",
-			Ref:      "cli/cmd/build.go:59",
-			Function: "utils.CopyDir + utils.CopyFile",
+			Ref:      "cli/internal/buildflow/buildflow.go:664",
+			Function: "stageRelease",
 			Input:    "",
 			Output:   "releaseDir populated with the full deploy tree",
 			Notes:    nil,
@@ -94,8 +94,8 @@ func buildExplainPackagePhases() []phase {
 			Title: "Create tarball",
 			Narrative: "Streams releaseDir into app.tar.gz. Content filtering is target-aware " +
 				"(serverless strips dev-only files; vps keeps more).",
-			Ref:      "cli/cmd/build.go:98",
-			Function: "utils.CreateTarball",
+			Ref:      "cli/internal/buildflow/buildflow.go:653",
+			Function: "releasepack.CreateTarball",
 			Input:    "releaseDir + TargetType",
 			Output:   "app.tar.gz at repo root",
 			Notes:    nil,
@@ -105,7 +105,7 @@ func buildExplainPackagePhases() []phase {
 			Title: "Post-build audit",
 			Narrative: "Serverless only: measures final bundle size and node_modules overhead. " +
 				"Warns at 200MB; hard warning at 250MB (Lambda's unzipped limit).",
-			Ref:      "cli/cmd/build.go:106",
+			Ref:      "cli/internal/buildflow/buildflow.go:372",
 			Function: buildAuditFunc,
 			Input:    "",
 			Output:   "log summary + size warnings",
