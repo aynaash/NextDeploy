@@ -1,4 +1,5 @@
 // @ts-check
+import { isMain } from "./is-main.mjs";
 // The one place that says which Node the JS tooling needs. Keep in step with
 // package.json "engines", .nvmrc, the CI setup-node version and
 // config.LatestLambdaNodeRuntime in shared/config/versions.go.
@@ -46,6 +47,6 @@ export function checkNode(current, write) {
   return 1;
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+if (isMain(import.meta.url)) {
   process.exitCode = checkNode(process.versions.node, (s) => process.stderr.write(s));
 }

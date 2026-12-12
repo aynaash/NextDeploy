@@ -8,11 +8,8 @@ app:
 
 target_type: vps
 
-strategy:
-  rolling:
-    batch_size: 1
-    health_check_delay: 2s
-    max_unavailable: 1
+deployment:
+  batch_size: 1
 
 servers:
   - name: web-01

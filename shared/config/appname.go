@@ -32,6 +32,12 @@ var appNameRe = regexp.MustCompile(AppNamePattern)
 // can tell a bad character apart from a misplaced hyphen.
 var appNameCharsRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
+// releaseIDSuffixRe matches a name that ends like a release id. Release
+// units are named nextdeploy-{app}-{releaseID}.service, so an app called
+// "shop-1764700000-abc1234" would have unit names that also read as a
+// release of "shop", and commands for shop would act on it.
+var releaseIDSuffixRe = regexp.MustCompile(`-\d{9,12}(-[a-z0-9]+)?$`)
+
 // ValidateAppName reports whether name is usable as an app identifier. The error
 // is UI: it names the offending value, states the rule, explains the slug-vs-
 // domain distinction, and gives the concrete fix.
@@ -50,6 +56,11 @@ func ValidateAppName(name string) error {
 
 	if len(name) < AppNameMinLen || len(name) > AppNameMaxLen {
 		return appNameError(name, fmt.Sprintf("must be %d–%d characters (got %d)", AppNameMinLen, AppNameMaxLen, len(name)))
+	}
+
+	if releaseIDSuffixRe.MatchString(name) {
+		return appNameError(name, "ends like a release id (-<9–12 digits>[-<sha>]); "+
+			"its systemd units would read as releases of another app")
 	}
 
 	return nil
@@ -78,6 +89,10 @@ func SlugifyAppName(s string) string {
 	// Collapse any run of separators (dots, spaces, underscores) into one
 	// hyphen, so "my app.co.uk" → "my-app-co-uk", not "my--app-co-uk".
 	slug := collapseRuns(strings.ToLower(s), isLowerAlnum, '-')
+	for releaseIDSuffixRe.MatchString(slug) {
+		slug = releaseIDSuffixRe.ReplaceAllString(slug, "")
+	}
+
 	if len(slug) > AppNameMaxLen {
 		slug = strings.TrimRight(slug[:AppNameMaxLen], "-")
 	}

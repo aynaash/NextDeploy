@@ -19,7 +19,6 @@ func downloadScripts(t *testing.T) map[string]string {
 
 	scripts := map[string]string{
 		"doppler":  dopplerScript,
-		"coraza":   corazaScript,
 		"node apt": nodeInstallScript(PkgApt),
 		"node dnf": nodeInstallScript(PkgDnf),
 		"node yum": nodeInstallScript(PkgYum),

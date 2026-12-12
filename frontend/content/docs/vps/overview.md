@@ -116,7 +116,7 @@ nextdeploy rollback
 nextdeploy upgrade-daemon
 ```
 
-With more than one server in `nextdeploy.yml`, each of these except `plan` takes `--server <name>`, and `ship`, `status`, `rollback`, `secrets`, `prepare` and `upgrade-daemon` also take `--all`. See [Several servers](/docs/vps/several-servers) and [Load balancer](/docs/vps/load-balancer).
+With more than one server in `nextdeploy.yml`, each of these except `plan` takes `--server <name>`, and `ship`, `status`, `rollback`, `secrets`, `prepare` and `upgrade-daemon` also take `--all`. [From one server to several](/docs/vps/multi-server) walks through the setup step by step; [Several servers](/docs/vps/several-servers) and [Load balancer](/docs/vps/load-balancer) go into depth.
 
 ---
 

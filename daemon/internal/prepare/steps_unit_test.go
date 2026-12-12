@@ -188,22 +188,29 @@ func TestRuntimeStepFailures(t *testing.T) {
 	}
 }
 
-func TestHasWorkingNode(t *testing.T) {
+func TestInstalledNodeVersion(t *testing.T) {
 	t.Parallel()
 
 	host := newFakeHost()
-	if hasWorkingNode(host) {
-		t.Error("no node on PATH should not count as working")
+	if got := installedNodeVersion(host); got != "" {
+		t.Errorf("no node anywhere = %q, want none", got)
 	}
 
 	host.bins["node"] = "/usr/bin/node"
-	if !hasWorkingNode(host) {
-		t.Error("node on PATH that runs should count as working")
+	host.outputs["node --version"] = "v22.1.0\n"
+
+	if got := installedNodeVersion(host); got != "v22.1.0" {
+		t.Errorf("node on PATH = %q, want v22.1.0", got)
+	}
+
+	host.files[BinDir+"/node"] = nil
+	if got := installedNodeVersion(host); got != "v22.1.0" || len(host.commandsMatching(BinDir+"/node --version")) != 1 {
+		t.Errorf("node in BinDir = %q (ran %q), want it asked first", got, host.ran)
 	}
 
 	host.failCmd["node --version"] = errInjected
-	if hasWorkingNode(host) {
-		t.Error("node that fails --version should not count as working")
+	if got := installedNodeVersion(host); got != "" {
+		t.Errorf("node that fails --version = %q, want none", got)
 	}
 }
 

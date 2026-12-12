@@ -341,19 +341,25 @@ function JsonTreeNode({
   const isObject = value !== null && typeof value === "object" && !isArray;
   const isExpandable = isArray || isObject;
 
-  const [open, setOpen] = useState<boolean>(() => forceOpen || depth < 2);
+  // A node opens by default near the root or when a search match sits under
+  // it. After "Expand all" / "Collapse all" (expandSignal.version > 0) that
+  // choice wins, including for nodes that mount later.
+  const [open, setOpen] = useState<boolean>(() =>
+    expandSignal.version > 0 ? expandSignal.open : forceOpen || depth < 2,
+  );
 
-  useEffect(() => {
-    if (forceOpen) {
-      setOpen(true);
-    }
-  }, [forceOpen]);
-
-  useEffect(() => {
-    if (expandSignal.version > 0) {
-      setOpen(expandSignal.open);
-    }
-  }, [expandSignal]);
+  // Follow later changes to forceOpen and expandSignal during render (the React
+  // "adjust state when a prop changes" pattern) rather than in effects.
+  const [seenForceOpen, setSeenForceOpen] = useState(forceOpen);
+  if (seenForceOpen !== forceOpen) {
+    setSeenForceOpen(forceOpen);
+    if (forceOpen) setOpen(true);
+  }
+  const [seenSignal, setSeenSignal] = useState(expandSignal);
+  if (seenSignal !== expandSignal) {
+    setSeenSignal(expandSignal);
+    if (expandSignal.version > 0) setOpen(expandSignal.open);
+  }
 
   if (!isExpandable) {
     const isMatch =

@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 
 import {
   handleImageRequest,
+  contentDisposition,
   isBlockedHost,
+  maxAgeOf,
   negotiateFormat,
   remotePatternMatches,
   resolveImageSource,
@@ -99,10 +101,10 @@ void test("protocol-relative //evil.com is refused (400, Next's rule)", async ()
   assert.equal(fetchCalls.length, 0);
 });
 
-void test("leading-whitespace %20https://evil.com is blocked (403)", async () => {
+void test("leading-whitespace %20https://evil.com is a remote host outside remotePatterns (400)", async () => {
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("%20https://evil.com/x"), {}, manifest);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 400);
 });
 
 void test("same-origin relative path passes and passthrough-fetches", async () => {
@@ -117,9 +119,9 @@ void test("same-origin images work when the app itself runs on localhost (nextde
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("/logo.png", { origin: "http://localhost:8787" }), {}, manifest);
   assert.equal(res.status, 200);
-  // …but another local port is still a different, blocked origin.
+  // …but another local port is a different origin, refused unless allowlisted.
   const other = await handleImageRequest(imgReq("http://localhost:9000/x.png", { origin: "http://localhost:8787" }), {}, manifest);
-  assert.equal(other.status, 403);
+  assert.equal(other.status, 400);
 });
 
 void test("a url that is neither absolute nor a single-slash path is refused, never served locally", async () => {
@@ -143,7 +145,7 @@ void test("a url that is neither absolute nor a single-slash path is refused, ne
   // A same-host absolute URL is a remote image in Next: it needs a
   // remotePatterns entry, it is not a local file.
   const abs = await handleImageRequest(imgReq("https://app.example.com/private/report.png", { query: "&w=640&q=75" }), env, manifest);
-  assert.equal(abs.status, 403);
+  assert.equal(abs.status, 400);
   assert.deepEqual(r2Reads, []);
   assert.equal(fetchCalls.length, 0);
 });
@@ -208,6 +210,18 @@ void test("a local url with a query string needs localPatterns on Next 16, not b
   assert.equal(await status("14.2.35", "/a.png?v=1"), 200);
 });
 
+void test("a remote host outside remotePatterns is Next's 400 \"url\" parameter is not allowed, before any fetch", async () => {
+  stubFetch(() => img());
+  const res = await handleImageRequest(imgReq("https://evil.example.org/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), '"url" parameter is not allowed');
+  // Next checks the allowlist before the address: a private host nobody
+  // allowlisted gets the same 400 as an allowlisted private one.
+  const priv = await handleImageRequest(imgReq("http://10.0.0.1/a.png", { query: "&w=640&q=75" }), {}, manifest);
+  assert.equal(priv.status, 400);
+  assert.equal(fetchCalls.length, 0);
+});
+
 void test("allowlisted remote host passes", async () => {
   stubFetch(() => img());
   const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
@@ -217,11 +231,11 @@ void test("allowlisted remote host passes", async () => {
 
 void test("the allowlist is exact on protocol and port", async () => {
   stubFetch(() => img());
-  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com/a.png"), {}, manifest)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com/a.png"), {}, manifest)).status, 400);
   /** @type {ImageManifest} */
   const httpOnly = { images: { remotePatterns: [{ protocol: "http", hostname: "cdn.example.com", port: "" }] } };
-  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, httpOnly)).status, 403);
-  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com:8080/a.png"), {}, httpOnly)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, httpOnly)).status, 400);
+  assert.equal((await handleImageRequest(imgReq("http://cdn.example.com:8080/a.png"), {}, httpOnly)).status, 400);
   assert.equal((await handleImageRequest(imgReq("http://cdn.example.com/a.png"), {}, httpOnly)).status, 200);
 });
 
@@ -230,8 +244,8 @@ void test("legacy images.domains is an exact hostname match", async () => {
   /** @type {ImageManifest} */
   const legacy = { images: { domains: ["img.example.com"] } };
   assert.equal((await handleImageRequest(imgReq("https://img.example.com/a.png"), {}, legacy)).status, 200);
-  assert.equal((await handleImageRequest(imgReq("https://x.img.example.com/a.png"), {}, legacy)).status, 403);
-  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, {})).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://x.img.example.com/a.png"), {}, legacy)).status, 400);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, {})).status, 400);
 });
 
 void test("isBlockedHost refuses every non-unicast address form the URL parser can produce", () => {
@@ -266,7 +280,10 @@ void test("decimal, octal, hex and trailing-dot IPv4 and mapped IPv6 are blocked
     /** @type {ImageManifest} */
     const allowlisted = { images: { remotePatterns: [{ hostname: new URL(u).hostname }] } };
     const res = await handleImageRequest(imgReq(encodeURIComponent(u)), {}, allowlisted);
-    assert.equal(res.status, 403, u);
+    // Next 16 answers a private address 400 with the same text as a host
+    // nobody allowlisted (fetchExternalImage), not 403.
+    assert.equal(res.status, 400, u);
+    assert.equal(await res.text(), '"url" parameter is not allowed', u);
   }
   assert.equal(fetchCalls.length, 0);
 });
@@ -280,7 +297,9 @@ void test("a redirect from an allowlisted host to a blocked address is refused, 
       : img(),
   );
   const res = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
-  assert.equal(res.status, 403);
+  // Next re-checks the address on every hop and answers 400.
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), '"url" parameter is not allowed');
   assert.deepEqual(fetchCalls.map((c) => c.url), ["https://cdn.example.com/a.png"]);
 });
 
@@ -357,7 +376,8 @@ void test("a passthrough response is sandboxed and carries only image headers", 
   assert.equal(res.headers.get("set-cookie"), null);
   assert.equal(res.headers.get("access-control-allow-origin"), null);
   assert.equal(res.headers.get("etag"), "\"v1\"");
-  assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+  // Next's max-age: the upstream's, raised to images.minimumCacheTTL.
+  assert.equal(res.headers.get("cache-control"), "public, max-age=86400, must-revalidate");
   assert.equal(res.headers.get("content-security-policy"), "script-src 'none'; frame-src 'none'; sandbox;");
   assert.equal(res.headers.get("x-content-type-options"), "nosniff");
 });
@@ -854,7 +874,7 @@ function withImages(extra) {
 void test("a remote pattern with port \"\" allows only the default port", async () => {
   stubFetch(() => img());
   const pinned = withImages({ remotePatterns: [{ protocol: "https", hostname: "cdn.example.com", port: "" }] });
-  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com:8443/a.png"), {}, pinned)).status, 403);
+  assert.equal((await handleImageRequest(imgReq("https://cdn.example.com:8443/a.png"), {}, pinned)).status, 400);
   assert.equal((await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, pinned)).status, 200);
 });
 
@@ -879,11 +899,86 @@ void test("images.contentSecurityPolicy and contentDispositionType are the respo
     withImages({ contentSecurityPolicy: "default-src 'none'", contentDispositionType: "inline" }),
   );
   assert.equal(custom.headers.get("content-security-policy"), "default-src 'none'");
-  assert.equal(custom.headers.get("content-disposition"), "inline");
+  assert.equal(custom.headers.get("content-disposition"), 'inline; filename="a.png"');
   // Next's default disposition is attachment: an image opened on its own
   // downloads instead of rendering in the app's origin.
   const plain = await handleImageRequest(imgReq("https://cdn.example.com/a.png"), {}, manifest);
-  assert.equal(plain.headers.get("content-disposition"), "attachment");
+  assert.equal(plain.headers.get("content-disposition"), 'attachment; filename="a.png"');
+});
+
+// Next's image optimizer (setResponseHeaders) answers every image with
+// Cache-Control "public, max-age=<max(minimumCacheTTL, upstream max-age)>,
+// must-revalidate", or a year and immutable for a static import, and names
+// the file in Content-Disposition: the source's base name (up to its first
+// dot) with the output format's extension. The passthrough copied the
+// source's Cache-Control (public/ files are max-age=0, so every view
+// revalidated) and sent a bare "attachment".
+
+/**
+ * An R2 bucket holding one public file, served the way the packager stores it.
+ * @param {string} contentType
+ * @returns {ImageEnv}
+ */
+function publicFileEnv(contentType = "image/png") {
+  return {
+    ASSETS: {
+      get: () => Promise.resolve({ body: PNG, writeHttpMetadata: (/** @type {Headers} */ h) => { h.set("content-type", contentType); } }),
+    },
+  };
+}
+
+void test("image Cache-Control is Next's: minimumCacheTTL floors the source's max-age (bug: copied public, max-age=0)", async () => {
+  /** @type {ImageManifest} */
+  const site = { ...withImages({ minimumCacheTTL: 14400 }), assetVersion: "v1", publicFiles: ["logo.png"] };
+  const local = await handleImageRequest(imgReq("/logo.png", { query: "&w=64&q=75" }), publicFileEnv(), site);
+  assert.equal(local.status, 200);
+  assert.equal(local.headers.get("cache-control"), "public, max-age=14400, must-revalidate");
+
+  for (const [upstream, want] of [
+    ["public, max-age=0", 14400],
+    ["public, max-age=90000", 90000],
+    ["public, s-maxage=50000, max-age=10", 50000],
+    ["no-store", 14400],
+  ]) {
+    stubFetch(() => img(PNG, { "content-type": "image/png", "cache-control": String(upstream) }));
+    const remote = await handleImageRequest(imgReq("https://cdn.example.com/a.png", { query: "&w=64&q=75" }), {}, site);
+    assert.equal(remote.headers.get("cache-control"), `public, max-age=${String(want)}, must-revalidate`, String(upstream));
+  }
+});
+
+void test("a static import is cached for a year, immutable, as in Next", async () => {
+  const res = await handleImageRequest(imgReq("/_next/static/media/logo.0a1b2c.png", { query: "&w=64&q=75" }), publicFileEnv(), withImages({ minimumCacheTTL: 14400 }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "public, max-age=315360000, immutable");
+});
+
+void test("Content-Disposition names the file with the output format's extension, as in Next (bug: bare attachment)", async () => {
+  /** @type {ImageManifest} */
+  const site = { ...manifest, assetVersion: "v1", publicFiles: ["logo.png"] };
+  const local = await handleImageRequest(imgReq("/logo.png", { query: "&w=64&q=75" }), publicFileEnv(), site);
+  assert.equal(local.headers.get("content-disposition"), 'attachment; filename="logo.png"');
+
+  // The extension is the response's format, not the source's.
+  stubFetch(() => img(PNG, { "content-type": "image/webp", "cf-resized": "internal=ok" }));
+  const resized = await handleImageRequest(imgReq("https://cdn.example.com/photos/team.v2.png?s=1", { query: "&w=64&q=75" }), {}, manifest);
+  assert.equal(resized.headers.get("content-disposition"), 'attachment; filename="team.webp"');
+
+  const inline = await handleImageRequest(imgReq("/logo.png", { query: "&w=64&q=75" }), publicFileEnv("image/jpeg"), { ...site, images: { ...site.images, contentDispositionType: "inline" } });
+  assert.equal(inline.headers.get("content-disposition"), 'inline; filename="logo.jpeg"');
+
+  // Names the content-disposition package quotes or encodes, and the
+  // fallback when the URL has no file name.
+  for (const [src, want] of [
+    ["https://cdn.example.com/a%22b.png", 'attachment; filename="a%22b.png"; filename*=UTF-8\'\'a%2522b.png'],
+    ["https://cdn.example.com/%E6%97%A5.png", 'attachment; filename="%E6%97%A5.png"; filename*=UTF-8\'\'%25E6%2597%25A5.png'],
+    ["https://cdn.example.com/dir/", 'attachment; filename="image.bin"'],
+    ['/q"x.png', 'attachment; filename="q\\"x.png"'],
+    ["/日.png", 'attachment; filename="?.png"; filename*=UTF-8\'\'%E6%97%A5.png'],
+  ]) {
+    stubFetch(() => img());
+    const res = await handleImageRequest(imgReq(encodeURIComponent(String(src)), { query: "&w=64&q=75" }), {}, manifest);
+    assert.equal(res.headers.get("content-disposition"), want, src);
+  }
 });
 
 void test("images.minimumCacheTTL is the edge cache TTL", async () => {
@@ -1019,4 +1114,13 @@ void test("an app answer that is not an image keeps its error status", async () 
   const res = await handleImageRequest(imgReq("/api/avatar"), {}, manifest, { loadLocal: internalFetch });
   assert.equal(res.status, 401);
   assert.equal(fetchCalls.length, 0);
+});
+
+void test("maxAgeOf reads s-maxage, then max-age, as Next's getMaxAge; contentDisposition falls back to attachment", () => {
+  assert.equal(maxAgeOf('public, max-age="120"'), 120);
+  assert.equal(maxAgeOf("S-MAXAGE=5, max-age=9"), 5);
+  assert.equal(maxAgeOf("max-age=abc"), 0);
+  assert.equal(maxAgeOf(null), 0);
+  assert.equal(contentDisposition("bad type!", "a.png"), 'attachment; filename="a.png"');
+  assert.equal(contentDisposition("INLINE", "a.png"), 'inline; filename="a.png"');
 });

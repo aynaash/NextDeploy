@@ -53,7 +53,7 @@ The documentation powering the official Next.js 16 website (`nextdeploy.org`).
 * [Go Sidecar](./frontend/content/docs/vps/go-sidecar.md): Pure-Go fast path for prerendered HTML and image optimization.
 * [Zero-Downtime Cutover](./frontend/content/docs/vps/atomic-cutover.md): Dual-stage health verification and atomic symlink swap.
 * [Cumulative Chunk Pooling](./frontend/content/docs/vps/chunk-pooling.md): Eliminating `ChunkLoadError` 404s in active sessions.
-* [systemd Hardening](./frontend/content/docs/vps/systemd-hardening.md): `DynamicUser`, `ProtectSystem`, and cgroup v2 sandboxing.
+* [systemd Hardening](./frontend/content/docs/vps/systemd-hardening.md): The unprivileged `nextdeploy` user, `ProtectSystem`, and cgroup v2 sandboxing.
 * [Caddy & TLS](./frontend/content/docs/vps/caddy.md): Automatic Let's Encrypt TLS and NVMe byte offloading.
 * [Instant Rollbacks](./frontend/content/docs/vps/rollback.md): Sub-second rollbacks via the 5-release ring buffer.
 

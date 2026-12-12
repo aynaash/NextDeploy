@@ -120,18 +120,19 @@ func TestParseChecksums(t *testing.T) {
 	}
 }
 
-func TestDownloadChecksums(t *testing.T) {
+func TestDownloadSmall(t *testing.T) {
 	t.Run("parses", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 			writeBody(t, writer, "abc123  nextdeploy_0.14.2_linux_amd64.tar.gz\n")
 		}))
 		defer srv.Close()
 
-		got, err := downloadChecksums(context.Background(), srv.URL, maxChecksumsSize)
+		body, err := downloadSmall(context.Background(), srv.URL, maxChecksumsSize)
 		if err != nil {
-			t.Fatalf("downloadChecksums: %v", err)
+			t.Fatalf("downloadSmall: %v", err)
 		}
 
+		got := parseChecksums(string(body))
 		if got["nextdeploy_0.14.2_linux_amd64.tar.gz"] != "abc123" {
 			t.Fatalf("missing/incorrect linux checksum: %v", got)
 		}
@@ -141,7 +142,7 @@ func TestDownloadChecksums(t *testing.T) {
 		srv := httptest.NewServer(status(http.StatusInternalServerError))
 		defer srv.Close()
 
-		_, err := downloadChecksums(context.Background(), srv.URL, maxChecksumsSize)
+		_, err := downloadSmall(context.Background(), srv.URL, maxChecksumsSize)
 
 		statusErr, ok := errors.AsType[*statusError](err)
 		if !ok || statusErr.code != http.StatusInternalServerError {
@@ -150,7 +151,7 @@ func TestDownloadChecksums(t *testing.T) {
 	})
 
 	t.Run("bad url", func(t *testing.T) {
-		_, err := downloadChecksums(context.Background(), "http://bad host/", maxChecksumsSize)
+		_, err := downloadSmall(context.Background(), "http://bad host/", maxChecksumsSize)
 		if err == nil {
 			t.Fatal("want error for an invalid url")
 		}
@@ -161,7 +162,7 @@ func TestDownloadChecksums(t *testing.T) {
 		url := srv.URL
 		srv.Close()
 
-		_, err := downloadChecksums(context.Background(), url, maxChecksumsSize)
+		_, err := downloadSmall(context.Background(), url, maxChecksumsSize)
 		if err == nil {
 			t.Fatal("want error for a closed server")
 		}
@@ -176,21 +177,21 @@ func TestDownloadChecksums(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, err := downloadChecksums(context.Background(), srv.URL, maxChecksumsSize)
-		if err == nil || !strings.HasPrefix(err.Error(), "read checksums: ") {
+		_, err := downloadSmall(context.Background(), srv.URL, maxChecksumsSize)
+		if err == nil || !strings.HasPrefix(err.Error(), "read ") {
 			t.Fatalf("want a read error for a truncated body, got %v", err)
 		}
 	})
 }
 
-func TestFetchChecksums_FailureIsAnError(t *testing.T) {
+func TestFetchVerifiedChecksums_FailureIsAnError(t *testing.T) {
 	srv := httptest.NewServer(status(http.StatusNotFound))
 	defer srv.Close()
 
 	upd, _ := testUpdater(t, newFakeRunner(nil))
 	upd.downloadBase = srv.URL
 
-	got, err := upd.fetchChecksums(context.Background(), "v1.0.0")
+	got, err := upd.fetchVerifiedChecksums(context.Background(), "v1.0.0")
 	if got != nil || !errors.Is(err, errChecksumsUnavailable) ||
 		err.Error() != "checksums.txt could not be downloaded for v1.0.0: HTTP 404" {
 		t.Fatalf("got %v, err %v", got, err)
