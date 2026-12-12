@@ -113,6 +113,10 @@ void test("sourceKeys and compileNonPath match path-to-regexp", () => {
   assert.equal(compileNonPath("a.:ext", { ext: "png" }), "a.png");
   assert.equal(compileNonPath("max-age=:age, (x) {y} *z +q ?", { age: "60" }), "max-age=60, (x) {y} *z +q ?");
   assert.equal(compileNonPath("no params here", { a: "1" }), "no params here");
+  // A backslash is literal whether or not the value has a param.
+  assert.equal(compileNonPath("x\\\\y:id", { id: "42" }), "x\\\\y42");
+  assert.equal(compileNonPath("a\\:id", { id: "42" }), "a\\42");
+  assert.equal(compileNonPath("a\\b", { id: "42" }), "a\\b");
   assert.throws(() => compileNonPath(":id", { id: ["a", "b"] }));
   assert.throws(() => compileNonPath(":id+", { id: [] }));
 });
