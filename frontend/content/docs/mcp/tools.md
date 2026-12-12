@@ -31,7 +31,7 @@ related:
 | `nextdeploy_drain` | `nextdeploy drain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
 | `nextdeploy_undrain` | `nextdeploy undrain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
 
-The tools that change production (ship, rollback, ingress apply, drain, undrain) are annotated `destructiveHint: true`, so clients ask you before running them. If your client supports MCP elicitation, the server also asks you directly before the change and does nothing if you decline.
+The tools that change production (ship, rollback, ingress apply, drain, undrain) are annotated `destructiveHint: true`, so clients that honor it ask you before running them. The server also asks you itself: if your client supports MCP elicitation, you get a confirmation prompt and nothing runs if you decline. If it doesn't, the server can't ask, so it refuses the production change unless you started it with `--trust-client-approval` (see [Clients that can't ask you](/docs/mcp/server#clients-that-cant-ask-you)).
 
 Every tool takes an optional `project_dir`: the folder with `nextdeploy.yml`. Leave it out and the server uses the folder it was started in, which for Claude Code, Cursor and Antigravity is your project.
 

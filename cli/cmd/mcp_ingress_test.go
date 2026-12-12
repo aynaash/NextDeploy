@@ -37,7 +37,7 @@ func TestMCPIngressToolsBuildArgv(t *testing.T) {
 	for _, testCase := range tests {
 		cli := newMCPFakeCLI(0, `{"server":"web-02","in_rotation":false}`, "")
 
-		_, isErr := callTool(t, cli, testCase.tool, testCase.args)
+		_, isErr := callToolTrusted(t, cli, testCase.tool, testCase.args)
 		if isErr {
 			t.Errorf("%s: unexpected tool error", testCase.name)
 		}
@@ -110,14 +110,15 @@ func TestMCPIngressToolsRefuse(t *testing.T) {
 func TestMCPIngressToolsReportFailures(t *testing.T) {
 	cli := newMCPFakeCLI(1, `{"dry_run":false,"changes":[],"error":"cloudflare: 403"}`, "")
 
-	payload, isErr := callTool(t, cli, mcpToolIngressApply, map[string]any{mcpArgDryRun: false, mcpArgConfirm: true})
+	payload, isErr := callToolTrusted(t, cli, mcpToolIngressApply, map[string]any{mcpArgDryRun: false, mcpArgConfirm: true})
 	if !isErr || !strings.Contains(payloadText(payload), "cloudflare: 403") {
 		t.Errorf("apply failure: %v %v", payload, isErr)
 	}
 
 	cli = newMCPFakeCLI(1, "", "drain: would leave no server in rotation")
 
-	payload, isErr = callTool(t, cli, mcpToolDrain, map[string]any{mcpArgServer: "web-01", mcpArgConfirmProduction: true})
+	payload, isErr = callToolTrusted(t, cli, mcpToolDrain,
+		map[string]any{mcpArgServer: "web-01", mcpArgConfirmProduction: true})
 	if !isErr || !strings.Contains(payloadText(payload), "no server in rotation") {
 		t.Errorf("drain failure: %v %v", payload, isErr)
 	}

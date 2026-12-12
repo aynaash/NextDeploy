@@ -35,7 +35,7 @@ A few things follow from that:
 
 - **Nothing can prompt.** The child process gets no stdin, so a command that tries to ask a question fails straight away instead of hanging the agent.
 - **Production needs a yes.** `nextdeploy_ship` and `nextdeploy_rollback` refuse to touch production unless the agent passes `confirm_production: true`. Preview environments (`pr-42`, `staging`) don't need it. Most clients also ask you before running a tool marked as destructive. These two are marked that way, and so are `nextdeploy_ingress_apply`, `nextdeploy_drain` and `nextdeploy_undrain`, which change what the load balancer sends production traffic to.
-- **The server asks you too, when it can.** If your client supports MCP elicitation, the server shows you a confirmation prompt before any production change and runs nothing unless you tick the box and accept. `confirm_production` is set by the agent, so this is the step that proves a person said yes. Clients without elicitation aren't blocked: their own approval of the destructive tool is the human step.
+- **The server asks you itself, or refuses.** `confirm_production` is set by the agent, so it doesn't prove a person said yes. If your client supports MCP elicitation, the server shows you a confirmation prompt before any production change and runs nothing unless you tick the box and accept. If your client doesn't support elicitation, the server can't ask you, so it refuses the production change and tells the agent why. Clients differ in whether they prompt before a destructive tool, and the server can't tell whether yours did. Preview environments are never blocked. See [Clients that can't ask you](#clients-that-cant-ask-you).
 - **Long deploys don't block.** Tool calls run in the background, so the server still answers pings during a 5-minute ship, and cancelling the call in your editor stops the deploy process.
 - **Inputs are checked before they reach the CLI.** An environment name like `--force` is rejected, so an agent can't sneak in extra flags.
 
@@ -87,6 +87,25 @@ That gives you a `.mcp.json` like this in the project root:
 ```
 
 Cursor (`.cursor/mcp.json`) and Antigravity (`.antigravity/mcp_servers.json`) use exactly the same shape.
+
+### Clients that can't ask you
+
+If your client doesn't support MCP elicitation, production ship, rollback, ingress apply, drain and undrain are refused with a message saying the client can't show NextDeploy's confirmation prompt. You can still ship previews over MCP, and run production changes yourself in a terminal.
+
+If you know your client asks you before every tool marked destructive, you can let production through by adding `--trust-client-approval` to the server's arguments:
+
+```json
+{
+  "mcpServers": {
+    "nextdeploy": {
+      "command": "nextdeploy",
+      "args": ["mcp", "--trust-client-approval"]
+    }
+  }
+}
+```
+
+The flag lives in the client's config file, which you write. An agent's tool arguments can't turn it on. It only covers clients that can't be asked: a client with elicitation still gets the server's prompt.
 
 ### Claude Desktop
 

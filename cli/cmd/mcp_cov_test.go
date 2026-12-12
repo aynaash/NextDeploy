@@ -141,7 +141,7 @@ func TestMCPToolCLIFailuresArePayloads(t *testing.T) {
 func TestMCPRPCEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	replies := runServer(t, nil,
+	replies := runServer(t,
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":"not-an-object"}`,
 		`{"jsonrpc":"2.0","method":"`+mcpCancelledMethod+`","params":"bad"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":"bad"}`,

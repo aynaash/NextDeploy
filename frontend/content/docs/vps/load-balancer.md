@@ -76,7 +76,7 @@ nextdeploy undrain web-02   # back in rotation
 
 `drain` refuses to take out the last server still in rotation. `nextdeploy ingress status` shows which servers are drained.
 
-An agent can drain and undrain too, through the MCP tools `nextdeploy_drain` and `nextdeploy_undrain`. Both need `confirm_production: true`, but the agent sets that argument itself, so it doesn't prove a person agreed. The tools are therefore marked destructive (`destructiveHint: true`), and most clients ask you before running one. If your client supports MCP elicitation, the server also asks you directly before it changes anything:
+An agent can drain and undrain too, through the MCP tools `nextdeploy_drain` and `nextdeploy_undrain`. Both need `confirm_production: true`, but the agent sets that argument itself, so it doesn't prove a person agreed. The tools are therefore marked destructive (`destructiveHint: true`), and most clients ask you before running one. The server also asks you directly before it changes anything, if your client supports MCP elicitation. If it doesn't, the server refuses the change unless you started it with `--trust-client-approval`. The prompt looks like this:
 
 ```text
 An agent wants to drain server web-02 in the PRODUCTION load balancer (project <dir>). Allow it?

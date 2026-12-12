@@ -88,17 +88,28 @@ type rpcReply struct {
 }
 
 // runServer feeds newline-delimited messages to a server and returns its replies.
-func runServer(t *testing.T, cli *fakeCLI, msgs ...string) []rpcReply {
+func runServer(t *testing.T, msgs ...string) []rpcReply {
+	t.Helper()
+
+	return runServerWith(t, nil, false, msgs...)
+}
+
+// runServerWith is runServer for a server started with or without
+// --trust-client-approval. The tests' client never declares elicitation, so
+// without the flag every production change is refused.
+func runServerWith(t *testing.T, cli *fakeCLI, trustClientApproval bool, msgs ...string) []rpcReply {
 	t.Helper()
 
 	var out bytes.Buffer
 
-	s := newMCPServer(&out)
+	server := newMCPServer(&out)
+	server.trustClientApproval = trustClientApproval
+
 	if cli != nil {
-		s.runCLI = cli.run
+		server.runCLI = cli.run
 	}
 
-	s.serve(strings.NewReader(strings.Join(msgs, "\n") + "\n"))
+	server.serve(strings.NewReader(strings.Join(msgs, "\n") + "\n"))
 
 	return parseReplies(t, out.String())
 }
@@ -130,12 +141,30 @@ func parseReplies(t *testing.T, out string) []rpcReply {
 func callTool(t *testing.T, cli *fakeCLI, name string, args map[string]any) (map[string]any, bool) {
 	t.Helper()
 
+	return callToolWith(t, cli, false, name, args)
+}
+
+// callToolTrusted calls a tool on a server started with
+// --trust-client-approval, for tests about what a production tool runs
+// rather than about the confirmation step.
+func callToolTrusted(t *testing.T, cli *fakeCLI, name string, args map[string]any) (map[string]any, bool) {
+	t.Helper()
+
+	return callToolWith(t, cli, true, name, args)
+}
+
+func callToolWith(
+	t *testing.T, cli *fakeCLI, trustClientApproval bool, name string, args map[string]any,
+) (map[string]any, bool) {
+	t.Helper()
+
 	params, err := json.Marshal(map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		t.Fatalf("encode params: %v", err)
 	}
 
-	replies := runServer(t, cli, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+string(params)+`}`)
+	replies := runServerWith(t, cli, trustClientApproval,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+string(params)+`}`)
 	if len(replies) != 1 {
 		t.Fatalf("expected 1 reply, got %d", len(replies))
 	}
@@ -204,7 +233,7 @@ func TestMCPInitializeNegotiatesVersion(t *testing.T) {
 		"1999-01-01": mcpSupportedProtocolVersions()[0],
 	}
 	for asked, want := range cases {
-		replies := runServer(t, nil, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"`+asked+`"}}`)
+		replies := runServer(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"`+asked+`"}}`)
 
 		var res struct {
 			ProtocolVersion string `json:"protocolVersion"`
@@ -222,7 +251,7 @@ func TestMCPInitializeNegotiatesVersion(t *testing.T) {
 }
 
 func TestMCPNotificationsGetNoReply(t *testing.T) {
-	replies := runServer(t, nil,
+	replies := runServer(t,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","method":"`+mcpCancelledMethod+`","params":{"requestId":99}}`,
 		`{"jsonrpc":"2.0","method":"notifications/something_new"}`,
@@ -234,7 +263,7 @@ func TestMCPNotificationsGetNoReply(t *testing.T) {
 }
 
 func TestMCPUnknownMethodAndTool(t *testing.T) {
-	replies := runServer(t, nil,
+	replies := runServer(t,
 		`{"jsonrpc":"2.0","id":"a","method":"resources/list"}`,
 		`{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"nextdeploy_nope","arguments":{}}}`,
 	)
@@ -306,7 +335,7 @@ func TestMCPShipProductionWithConfirmation(t *testing.T) {
 		"app/page.tsx:42 Type error: x is not defined",
 	)
 
-	payload, isErr := callTool(t, cli, "nextdeploy_ship", map[string]any{
+	payload, isErr := callToolTrusted(t, cli, "nextdeploy_ship", map[string]any{
 		"confirm_production": true, "verify": false,
 	})
 	if !isErr {
