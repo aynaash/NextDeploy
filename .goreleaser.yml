@@ -7,6 +7,11 @@ before:
     # Compile auxiliary AWS Lambda binaries (imgopt, revalidator) from the
     # release commit so //go:embed always bundles fresh, patched binaries.
     - ./build-lambdas.sh
+    # Caddy with the Coraza WAF and the DNS provider modules, which prepare
+    # installs. Built here at the versions pinned in
+    # shared/config/versions.go, so the release's signed checksums.txt
+    # covers it (see checksum.extra_files and release.extra_files).
+    - go run ./tools/caddybuild -version {{ .Version }} -out build/caddy -mtime {{ .CommitTimestamp }}
 
 builds:
   - id: nextdeploy
@@ -85,6 +90,30 @@ checksum:
   # the integrity check.
   name_template: "checksums.txt"
   algorithm: sha256
+  # The Caddy builds from tools/caddybuild: listed here, so they are signed.
+  extra_files:
+    - glob: ./build/caddy/caddy-coraza_*.tar.gz
+
+# Sign checksums.txt with the NextDeploy minisign release key. The signer
+# reads MINISIGN_KEY and MINISIGN_PASSWORD (release workflow secrets) and
+# fails the release when either is missing, or when the key is not the one
+# every binary embeds (shared/updater/signature.go). A --snapshot build may
+# use a throwaway key. Binaries refuse a release from
+# updater.FirstSignedVersion on whose checksums.txt.minisig is missing or
+# does not verify.
+signs:
+  - id: checksums
+    artifacts: checksum
+    signature: "${artifact}.minisig"
+    cmd: go
+    args:
+      - run
+      - ./tools/releasesign
+      - -in
+      - "${artifact}"
+      - -out
+      - "${signature}"
+      - "-snapshot={{ .IsSnapshot }}"
 
 snapshot:
   version_template: "{{ .Tag }}-snapshot-{{ .ShortCommit }}"
@@ -112,3 +141,5 @@ release:
   # exists". `append` also creates the release if absent, so the manual
   # release.yml escape hatch (where no release pre-exists) still works.
   mode: append
+  extra_files:
+    - glob: ./build/caddy/caddy-coraza_*.tar.gz
