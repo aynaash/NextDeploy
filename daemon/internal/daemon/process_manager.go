@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -309,6 +310,11 @@ func (pm *ProcessManager) RemoveService(serviceName string) error {
 
 // FindAppServices lists the unit files that belong to appName: one per
 // release plus the legacy single-unit name.
+//
+// A name prefix alone is not enough: app names may contain "-", so
+// "nextdeploy-shop-" is also the start of every unit of an app called
+// "shop-eu". What follows the prefix must be a release id, or deploying,
+// stopping or destroying shop would act on shop-eu's units too.
 func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 	files, err := os.ReadDir(pm.systemdDir)
 	if err != nil {
@@ -317,17 +323,37 @@ func (pm *ProcessManager) FindAppServices(appName string) ([]string, error) {
 
 	var services []string
 
-	prefix := fmt.Sprintf("nextdeploy-%s-", appName)
-	legacyName := fmt.Sprintf("nextdeploy-%s.service", appName)
-
 	for _, file := range files {
 		name := file.Name()
-		if (strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".service")) || name == legacyName {
+		if isAppServiceName(name, appName) {
 			services = append(services, name)
 		}
 	}
 
 	return services, nil
+}
+
+// unitReleaseIDPattern matches the release id inside a unit name. It is
+// looser than releaseIDPattern, which checks ids sent by the CLI: daemons
+// built between March and April 2026 named releases by timestamp alone, and
+// their units must still be found so they can be stopped and removed.
+var unitReleaseIDPattern = regexp.MustCompile(`^\d{9,12}(-[a-z0-9]{1,40})?$`)
+
+// isAppServiceName reports whether unitName is appName's legacy unit or
+// one of its release units, nextdeploy-{app}-{releaseID}.service.
+func isAppServiceName(unitName, appName string) bool {
+	if unitName == fmt.Sprintf("nextdeploy-%s.service", appName) {
+		return true
+	}
+
+	rest, found := strings.CutPrefix(unitName, fmt.Sprintf("nextdeploy-%s-", appName))
+	if !found {
+		return false
+	}
+
+	releaseID, isService := strings.CutSuffix(rest, ".service")
+
+	return isService && unitReleaseIDPattern.MatchString(releaseID)
 }
 
 // environmentFilePrefix starts the unit line that names the env file.
