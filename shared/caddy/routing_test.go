@@ -64,6 +64,7 @@ func siteFor(appDir string) *SiteSpec {
 		DNSProvider:  "",
 		DNSTokenFile: "",
 		WAF:          WAFDetect,
+		CSP:          CSP{Enforce: false, Allow: nil},
 	}
 }
 
@@ -209,7 +210,7 @@ func TestSecurityHeadersNeverOverrideTheApp(t *testing.T) {
 
 	got := GenerateCaddyfile(siteFor(releaseDir(t, plainBuild())))
 	for _, name := range []string{
-		"Content-Security-Policy", "Strict-Transport-Security", "X-Frame-Options", "X-Content-Type-Options",
+		"Content-Security-Policy-Report-Only", "Strict-Transport-Security", "X-Frame-Options", "X-Content-Type-Options",
 		"Referrer-Policy", "Permissions-Policy",
 	} {
 		if !strings.Contains(got, "\t?"+name+" ") {
@@ -281,6 +282,7 @@ func TestConfigMapping(t *testing.T) {
 		AppName: "", Domain: "", Port: 0, Environment: "", TargetType: "", HSTS: nil, BehindCloudflare: true,
 		DNSProvider:    "",
 		WAF:            nil,
+		CSP:            nil,
 		TrustedProxies: nil, ProxyProtocol: false, OriginCA: false,
 	}
 	if ClientIPSourceFromConfig(&safe) != ClientIPCloudflare {

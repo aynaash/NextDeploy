@@ -188,11 +188,18 @@ func TestProcessNameSets(t *testing.T) {
 		t.Error("isExpectedPublic wrong")
 	}
 
-	if !isAppProc("node") || !isAppProc("MainThread") || isAppProc("caddy") {
+	const nodeExe = "/usr/bin/node"
+
+	if !isAppProc("node", nodeExe) || !isAppProc("MainThread", nodeExe) || isAppProc("caddy", "/usr/bin/caddy") {
 		t.Error("isAppProc wrong")
 	}
 
-	if !isKnownBusy("caddy") || !isKnownBusy("unattended-upgr") || isKnownBusy("xmrig") {
+	if isAppProc("node", "/home/web/node") || isAppProc("node", "") || isAppProc("node", nodeExe+" (deleted)") {
+		t.Error("isAppProc trusts a name without a system binary")
+	}
+
+	if !isKnownBusy("caddy", "/usr/bin/caddy") || !isKnownBusy("unattended-upgr", "/usr/bin/python3.12") ||
+		isKnownBusy("xmrig", "/usr/bin/xmrig") || isKnownBusy("node", "/var/tmp/node") {
 		t.Error("isKnownBusy wrong")
 	}
 }
@@ -201,11 +208,11 @@ func TestClassifyListeners(t *testing.T) {
 	t.Parallel()
 
 	found := []listener{
-		{proto: "tcp", addr: "0.0.0.0:22", proc: "sshd", port: 22, public: true},
-		{proto: "tcp", addr: "*:3000", proc: "node", port: 3000, public: true},
-		{proto: "tcp", addr: "127.0.0.1:5432", proc: "postgres", port: 5432, public: false},
-		{proto: "tcp", addr: "0.0.0.0:6379", proc: "redis-server", port: 6379, public: true},
-		{proto: "tcp", addr: "0.0.0.0:4444", proc: "kworkerd", port: 4444, public: true},
+		{proto: "tcp", addr: "0.0.0.0:22", proc: "sshd", exe: "", port: 22, public: true},
+		{proto: "tcp", addr: "*:3000", proc: "node", exe: "/usr/bin/node", port: 3000, public: true},
+		{proto: "tcp", addr: "127.0.0.1:5432", proc: "postgres", exe: "", port: 5432, public: false},
+		{proto: "tcp", addr: "0.0.0.0:6379", proc: "redis-server", exe: "", port: 6379, public: true},
+		{proto: "tcp", addr: "0.0.0.0:4444", proc: "kworkerd", exe: "", port: 4444, public: true},
 	}
 
 	opts := emptyOptions()

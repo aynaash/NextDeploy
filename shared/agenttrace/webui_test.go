@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,12 @@ import (
 
 var errTestWrite = errors.New("client went away")
 
-// TestDashboardHTMLUnchanged pins the embedded dashboard to the exact bytes
-// of the former dashboardHTML string constant it was moved out of.
+// TestDashboardHTMLUnchanged pins the embedded dashboard's bytes, so an edit
+// to it is always deliberate (last: event fields written with textContent).
 func TestDashboardHTMLUnchanged(t *testing.T) {
 	const (
-		wantSHA256 = "af40315e0ce5c12fe8fb148930e020ad9b7ea83eb5ecff5295ffe9e708196331"
-		wantLen    = 9119
+		wantSHA256 = "c3c01ad84d5bee41ed6087b214e4db0d5073aac8ca37431259b95c4c2524c353"
+		wantLen    = 10468
 	)
 
 	sum := sha256.Sum256([]byte(dashboardHTML))
@@ -209,5 +210,26 @@ func TestStartTraceUIPortInUse(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("StartTraceUI did not fail on a busy port")
+	}
+}
+
+// The dashboard shows events.json fields (deploy error text, targets, URLs).
+// Writing them with innerHTML ran any markup they held, and an href built
+// from live_url accepted javascript: URLs. Only literal markup may go
+// through innerHTML, and links must be checked for an http(s) scheme.
+func TestDashboardDoesNotInjectEventFields(t *testing.T) {
+	assignments := regexp.MustCompile(`\.innerHTML\s*=\s*([^;]*);`).FindAllStringSubmatch(dashboardHTML, -1)
+	for _, assignment := range assignments {
+		if value := strings.TrimSpace(assignment[1]); value != "''" {
+			t.Errorf("innerHTML assigned a non-empty value: %s", assignment[0])
+		}
+	}
+
+	if strings.Contains(dashboardHTML, "href=\"' +") {
+		t.Error("dashboard builds an href by string concatenation")
+	}
+
+	if !strings.Contains(dashboardHTML, "safeHTTPURL(") {
+		t.Error("dashboard does not check the live URL scheme")
 	}
 }

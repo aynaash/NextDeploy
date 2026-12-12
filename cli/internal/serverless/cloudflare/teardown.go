@@ -265,7 +265,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 		}
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		p.log.Warn("teardown: derive state key failed (skipping resource cleanup): %v", err)
 
@@ -274,7 +274,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 
 	statePath := p.cfStatePath()
 
-	manifest, err := p.loadResourceManifest(statePath, key)
+	manifest, err := p.loadResourceManifest(statePath, keys)
 	if err != nil {
 		p.log.Warn("teardown: could not read state manifest (skipping resource cleanup): %v", err)
 
@@ -293,7 +293,7 @@ func (p *CloudflareProvider) teardownProvisionedResources(ctx context.Context, c
 	outcome := p.deleteManifestRecords(ctx, records)
 	failed = append(failed, outcome.failed...)
 
-	return append(failed, p.persistTeardownState(ctx, cfg, statePath, key, &outcome)...)
+	return append(failed, p.persistTeardownState(ctx, cfg, statePath, keys, &outcome)...)
 }
 
 // unreadableStateProblems warns about and reports state files that could not
@@ -369,13 +369,13 @@ func (p *CloudflareProvider) teardownManifestRecord(
 // (and remote state is off); otherwise it saves the survivors and pushes the
 // tombstones to remote state. Returns failure descriptors.
 func (p *CloudflareProvider) persistTeardownState(
-	ctx context.Context, cfg *config.NextDeployConfig, statePath string, key []byte, outcome *teardownOutcome,
+	ctx context.Context, cfg *config.NextDeployConfig, statePath string, keys *stateKeys, outcome *teardownOutcome,
 ) []string {
 	if !outcome.hasActiveSurvivors && !p.remoteStateEnabled() {
 		return p.removeTeardownStateFile(statePath)
 	}
 
-	err := cfstate.Save(statePath, outcome.survivors, key)
+	err := keys.save(statePath, outcome.survivors)
 	if err != nil {
 		p.log.Warn("teardown: could not persist remaining state: %v", err)
 

@@ -16,6 +16,7 @@ import (
 	"github.com/aynaash/nextdeploy/v2/shared"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/envstore"
+	"github.com/aynaash/nextdeploy/v2/shared/secenv"
 	"github.com/aynaash/nextdeploy/v2/shared/secrets"
 )
 
@@ -62,6 +63,9 @@ func LoadLocalSecrets(ctx context.Context, cfg *config.NextDeployConfig) (map[st
 
 	dopplerEnv, source := harvestDopplerEnv(ctx, cfg, log)
 	if source != "" {
+		// Doppler only hands over declared secrets, so every value is a
+		// credential and is redacted at any length.
+		secenv.RegisterCredentials(dopplerEnv)
 		mergeInto(merged, dopplerEnv)
 		log.Info("Loaded %d secrets from Doppler (%s)", len(dopplerEnv), source)
 	}
@@ -180,6 +184,8 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 	}
 
 	managed := manager.FlattenSecrets()
+	// Values set with `nextdeploy secrets set` are declared secrets.
+	secenv.RegisterCredentials(managed)
 	mergeInto(merged, managed)
 	log.Info("Loaded %d secrets from managed store", len(managed))
 

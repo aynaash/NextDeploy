@@ -25,7 +25,7 @@ func dnsSafeConfig(provider string) *config.SafeConfig {
 	return &config.SafeConfig{
 		AppName: "shop", Domain: "shop.example.com", Port: 3000, Environment: "production",
 		TargetType: "vps", HSTS: nil, BehindCloudflare: false, DNSProvider: provider,
-		WAF: nil, TrustedProxies: nil, ProxyProtocol: false, OriginCA: false,
+		WAF: nil, CSP: nil, TrustedProxies: nil, ProxyProtocol: false, OriginCA: false,
 	}
 }
 

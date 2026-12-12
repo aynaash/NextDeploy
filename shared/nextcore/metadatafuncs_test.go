@@ -277,7 +277,7 @@ func TestCollectBuildMetadata(t *testing.T) {
 	projectDir := t.TempDir()
 	t.Chdir(projectDir)
 
-	meta, err := CollectBuildMetadata("mkdir -p .next && printf b1 > .next/BUILD_ID")
+	meta, err := CollectBuildMetadata("mkdir -p .next && printf b1 > .next/BUILD_ID", "")
 	if err != nil {
 		t.Fatalf("CollectBuildMetadata: %v", err)
 	}
@@ -286,10 +286,26 @@ func TestCollectBuildMetadata(t *testing.T) {
 		t.Fatalf("BuildID = %q", meta.BuildID)
 	}
 
-	_, err = CollectBuildMetadata("exit 1")
+	_, err = CollectBuildMetadata("exit 1", "")
 
 	if _, isBuildErr := errors.AsType[*nextbuild.BuildError](err); !isBuildErr {
 		t.Fatalf("failing build: want *nextbuild.BuildError, got %v", err)
+	}
+}
+
+// A next.config distDir moves the build output; reading .next after such a
+// build failed with "failed to read BUILD_ID".
+func TestCollectBuildMetadataCustomDistDir(t *testing.T) {
+	projectDir := t.TempDir()
+	t.Chdir(projectDir)
+
+	meta, err := CollectBuildMetadata("mkdir -p build && printf b2 > build/BUILD_ID", "build")
+	if err != nil {
+		t.Fatalf("CollectBuildMetadata with distDir build: %v", err)
+	}
+
+	if meta.BuildID != "b2" {
+		t.Fatalf("BuildID = %q, want b2", meta.BuildID)
 	}
 }
 
@@ -298,7 +314,7 @@ func TestCollectBuildMetadataWorkDirBlocked(t *testing.T) {
 	t.Chdir(projectDir)
 	writeMetadataTestFile(t, projectDir, ".nextdeploy", "file")
 
-	_, err := CollectBuildMetadata("true")
+	_, err := CollectBuildMetadata("true", "")
 	if err == nil {
 		t.Fatal("expected error when .nextdeploy cannot be created")
 	}
