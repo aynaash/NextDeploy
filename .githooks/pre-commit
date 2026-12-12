@@ -111,8 +111,8 @@ if [ -n "$go_files" ] && command -v go >/dev/null 2>&1; then
     # magefile) is vetted as before, without tags.
     tags=""
     total=$(ls "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ')
-    tagged=$(grep -l '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | wc -l | tr -d ' ')
-    distinct=$(grep -h '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null | sort -u)
+    tagged=$( (grep -l '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null || true) | wc -l | tr -d ' ')
+    distinct=$( (grep -h '^//go:build [a-z0-9_]*$' "$dir"/*.go 2>/dev/null || true) | sort -u)
     if [ "$total" -gt 0 ] && [ "$tagged" = "$total" ] && [ "$(echo "$distinct" | wc -l | tr -d ' ')" = 1 ]; then
       tags="${distinct#//go:build }"
     fi
