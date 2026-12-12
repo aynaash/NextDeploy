@@ -349,6 +349,12 @@ func (p *CloudflareProvider) UpdateSecrets(_ context.Context, _ string, secrets 
 	p.pendingSecrets = staged
 	p.log.Info("Staged %d secrets to fold into the next Worker upload", len(staged))
 
+	for _, name := range p.deployCredentialSecrets(staged) {
+		p.log.Warn("Worker secret %s holds this deploy's Cloudflare credential, so the running app could "+
+			"change your account. The Worker doesn't need it: drop it from the app's secrets and keep it "+
+			"for deploys only with `nextdeploy creds set cloudflare`.", name)
+	}
+
 	return nil
 }
 
