@@ -113,8 +113,8 @@ backup:
   frequency: daily # Options: hourly | daily | weekly
   retention_days: 7 # Keep backups for 7 days
   storage:
-    type: s3 # Use S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
-    endpoint: https://s3.us-east-1.amazonaws.com # S3-compatible endpoint
+    type: s3 # S3-compatible storage (AWS S3, MinIO, Wasabi, etc.)
+    endpoint: "" # Optional: custom endpoint for non-AWS S3-compatible storage
     bucket: nextdeploy-backups # S3 bucket name
     accessKey: YOUR_ACCESS_KEY
     secretKey: YOUR_SECRET_KEY
