@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.0.0](https://github.com/aynaash/NextDeploy/compare/v2.1.1...v3.0.0) (2026-12-12)
+
+
+### Features
+
+* **cli:** add `nextdeploy doctor` to find and fix outdated version pins ([#122](https://github.com/aynaash/NextDeploy/issues/122)) ([0bedb28](https://github.com/aynaash/NextDeploy/commit/0bedb28253bd81fa1e26e7c056316d22aae8d3ad))
+* ship one app to several servers, and harden single-server VPS deploys ([#124](https://github.com/aynaash/NextDeploy/issues/124)) ([bc8d5e2](https://github.com/aynaash/NextDeploy/commit/bc8d5e2d7d2537090b4e4e43d490b486f56b7aba))
+* **ship:** check credentials and secrets before the build ([#121](https://github.com/aynaash/NextDeploy/issues/121)) ([365ba53](https://github.com/aynaash/NextDeploy/commit/365ba53254f218cfd368d4cd3dc42c797b3ab382))
+* **ship:** repeat the run's warnings at the end ([#120](https://github.com/aynaash/NextDeploy/issues/120)) ([4915b70](https://github.com/aynaash/NextDeploy/commit/4915b7085dc64dbe365e60fe564351ed3c731bef))
+
+
+### Bug Fixes
+
+* **cloudflare:** enable workers.dev when workers_dev is unset ([#127](https://github.com/aynaash/NextDeploy/issues/127)) ([7cedfad](https://github.com/aynaash/NextDeploy/commit/7cedfadb76ada9ae6c8e301aa35aeb3e6957e02e))
+* **cloudflare:** skip the Lambda zip, group stub warnings, explain a denied cache purge ([#118](https://github.com/aynaash/NextDeploy/issues/118)) ([9e73f21](https://github.com/aynaash/NextDeploy/commit/9e73f21d658a0ccb47955649e321785dc3804c1b))
+* **cloudflare:** warn when a Worker secret holds the deploy token ([#123](https://github.com/aynaash/NextDeploy/issues/123)) ([40bb50e](https://github.com/aynaash/NextDeploy/commit/40bb50e97e29dbf7f47a6c64d2dcfd0b18f25a49))
+* concept-mining audit fixes (B-1 to B-17), benchmarks and fuzzing ([#126](https://github.com/aynaash/NextDeploy/issues/126)) ([093003d](https://github.com/aynaash/NextDeploy/commit/093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4))
+* **daemon:** stop commands for one app acting on another whose name extends it ([#141](https://github.com/aynaash/NextDeploy/issues/141)) ([75b7d5f](https://github.com/aynaash/NextDeploy/commit/75b7d5f1efc98c5e88b06d58e34d25a62f141503))
+* first-run config, installer checksums, cross-app unit cleanup, Go 1.27.5 ([#129](https://github.com/aynaash/NextDeploy/issues/129)) ([c9b89ad](https://github.com/aynaash/NextDeploy/commit/c9b89ad67bc0f5d501cbe181c61202313a03a516))
+* **hooks:** stop pre-commit exiting silently on untagged Go packages ([#128](https://github.com/aynaash/NextDeploy/issues/128)) ([10d1882](https://github.com/aynaash/NextDeploy/commit/10d1882f99c3b427e63a931a604c7604970453f2))
+* **scaffold:** start new apps on Next.js 16 and Node 26 ([#117](https://github.com/aynaash/NextDeploy/issues/117)) ([d34ae75](https://github.com/aynaash/NextDeploy/commit/d34ae75be4daec963ba127766cdd077005884d0d))
+* **secrets:** make secrets.doppler.include add to the default set ([#119](https://github.com/aynaash/NextDeploy/issues/119)) ([c7e5ded](https://github.com/aynaash/NextDeploy/commit/c7e5ded6f9a6110a03e588ddb87231ba333ac717))
+
 ## [2.1.1](https://github.com/aynaash/NextDeploy/compare/v2.1.0...v2.1.1) (2026-12-09)
 
 
