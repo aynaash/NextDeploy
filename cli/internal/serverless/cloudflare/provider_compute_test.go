@@ -479,12 +479,15 @@ func TestProviderCloseCompanionWasmFiles(t *testing.T) {
 }
 
 func TestProviderFinishComputeDeploy(t *testing.T) {
-	t.Run("nothing configured makes no calls", func(t *testing.T) {
-		fake, srv := newProviderFakeCF(t, nil)
+	t.Run("nothing configured only enables workers.dev", func(t *testing.T) {
+		subdomainKey := "POST " + providerScriptPath("/subdomain")
+		fake, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+			subdomainKey: providerStatic(providerCFOK(map[string]any{"enabled": true})),
+		})
 		provider, _ := newProviderTestProvider(t, srv)
 
 		err := provider.finishComputeDeploy(t.Context(), providerTestWorker, newProviderTestConfig(""), nil)
-		if err != nil || !provider.consumersWired || len(fake.calls) != 0 {
+		if err != nil || !provider.consumersWired || len(fake.calls) != 1 || fake.calls[0] != subdomainKey {
 			t.Fatalf("err=%v wired=%v calls=%v", err, provider.consumersWired, fake.calls)
 		}
 	})
@@ -618,15 +621,27 @@ func TestProviderReconcileWorkerSubdomain(t *testing.T) {
 	subdomainKey := "POST " + providerScriptPath("/subdomain")
 	disabled, previews := false, true
 
-	t.Run("unset flags make no call", func(t *testing.T) {
-		fake, srv := newProviderFakeCF(t, nil)
-		provider, _ := newProviderTestProvider(t, srv)
+	// Regression: a Worker created through the API starts with workers.dev
+	// off, so leaving workers_dev unset must still switch the route on.
+	t.Run("unset flags enable workers.dev", func(t *testing.T) {
+		for name, cfBlock := range map[string]*config.CloudflareConfig{
+			"nil block":   nil,
+			"empty block": new(config.CloudflareConfig),
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+					subdomainKey: providerStatic(providerCFOK(map[string]any{"enabled": true})),
+				})
+				provider, logs := newProviderTestProvider(t, srv)
 
-		provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, nil)
-		provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, new(config.CloudflareConfig))
+				provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock)
 
-		if len(fake.calls) != 0 {
-			t.Fatalf("calls = %v", fake.calls)
+				body := string(fake.bodyOf(subdomainKey))
+				if !strings.Contains(body, `"enabled":true`) || strings.Contains(body, "previews_enabled") ||
+					!strings.Contains(logs.String(), "workers_dev=true") {
+					t.Fatalf("body=%s logs:\n%s", body, logs.String())
+				}
+			})
 		}
 	})
 
