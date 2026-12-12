@@ -554,7 +554,7 @@ func TestPersistTeardownState_SavesSurvivors(t *testing.T) {
 	outcome := teardownOutcome{survivors: cfstate.New(), hasActiveSurvivors: true, failed: nil}
 	outcome.survivors.SetRecord(new(teardownKVRecord("keep", "ns")))
 
-	if got := provider.persistTeardownState(t.Context(), nil, statePath, key, &outcome); got != nil {
+	if got := provider.persistTeardownState(t.Context(), nil, statePath, writeOnlyKeys(key), &outcome); got != nil {
 		t.Fatalf("persist: %v", got)
 	}
 
@@ -575,7 +575,7 @@ func TestPersistTeardownState_SavesSurvivors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := provider.persistTeardownState(t.Context(), nil, blocker+"/state.enc", key, &outcome)
+	got := provider.persistTeardownState(t.Context(), nil, blocker+"/state.enc", writeOnlyKeys(key), &outcome)
 	if len(got) != 1 || got[0] != "resource state persistence" {
 		t.Errorf("want persistence problem for an unwritable path, got %v", got)
 	}

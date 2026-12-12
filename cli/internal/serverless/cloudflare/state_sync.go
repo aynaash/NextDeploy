@@ -19,7 +19,6 @@ import (
 	"github.com/aynaash/nextdeploy/v2/cli/internal/serverless/cloudflare/cfstate"
 	"github.com/aynaash/nextdeploy/v2/shared/config"
 	"github.com/aynaash/nextdeploy/v2/shared/secrets"
-	"github.com/aynaash/nextdeploy/v2/shared/sensitive"
 )
 
 const (
@@ -61,26 +60,6 @@ func (*CloudflareProvider) remoteStateEnabled() bool {
 	return os.Getenv(cfStateKeyEnv) != ""
 }
 
-func (p *CloudflareProvider) cfStateEncryptionKey() ([]byte, error) {
-	masterKey := os.Getenv(cfStateKeyEnv)
-	if masterKey == "" {
-		masterKey = p.apiToken
-	} else {
-		if len(masterKey) < cfStateKeyMinBytes {
-			return nil, fmt.Errorf("%s %w", cfStateKeyEnv, errCFStateKeyTooShort)
-		}
-
-		sensitive.Register(masterKey)
-	}
-
-	key, err := secrets.DeriveKey(masterKey)
-	if err != nil {
-		return nil, fmt.Errorf("derive state encryption key: %w", err)
-	}
-
-	return key, nil
-}
-
 func (p *CloudflareProvider) cfStateObjectKey(cfg *config.NextDeployConfig) string {
 	return cfStateObjectDir + sanitizeCFName(cfg.App.Name) + "/" + filepath.Base(p.cfStatePath())
 }
@@ -93,9 +72,17 @@ func (p *CloudflareProvider) SyncResourceState(ctx context.Context, cfg *config.
 		return nil
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return err
+	}
+
+	// Refuse before anything is provisioned: the save after a deploy is
+	// non-fatal, so failing there would leave new resources unrecorded.
+	if keys.passphrase {
+		p.log.Warn("DEPRECATED: %s; generate a random key (%s)", errCFStateKeyPassphrase, secrets.KeyGenerateHint)
+
+		return keys.writeErr
 	}
 
 	bucket := p.getBucketName(cfg)
@@ -105,7 +92,7 @@ func (p *CloudflareProvider) SyncResourceState(ctx context.Context, cfg *config.
 		return fmt.Errorf("initialize R2 state sync: %w", err)
 	}
 
-	err = p.syncRemoteState(ctx, bucket, p.cfStateObjectKey(cfg), key)
+	err = p.syncRemoteState(ctx, bucket, p.cfStateObjectKey(cfg), keys)
 	if err != nil {
 		return fmt.Errorf("sync encrypted resource state: %w", err)
 	}
@@ -113,29 +100,31 @@ func (p *CloudflareProvider) SyncResourceState(ctx context.Context, cfg *config.
 	return nil
 }
 
-func (p *CloudflareProvider) syncRemoteState(ctx context.Context, bucket, objectKey string, key []byte) error {
-	local, err := p.loadResourceManifest(p.cfStatePath(), key)
+func (p *CloudflareProvider) syncRemoteState(ctx context.Context, bucket, objectKey string, keys *stateKeys) error {
+	local, err := p.loadResourceManifest(p.cfStatePath(), keys)
 	if err != nil {
 		return fmt.Errorf("load local state: %w", err)
 	}
 
 	for attempt := range stateSyncMaxAttempts {
-		remote, etag, loadErr := p.loadRemoteResourceManifest(ctx, bucket, objectKey, key)
+		remote, loadErr := p.loadRemoteResourceManifest(ctx, bucket, objectKey, keys)
 		if loadErr != nil {
 			return loadErr
 		}
 
-		merged, saveErr := p.mergeAndSaveLocalState(local, remote, key)
+		merged, saveErr := p.mergeAndSaveLocalState(local, remote.manifest, keys)
 		if saveErr != nil {
 			return saveErr
 		}
 
 		local = merged
-		if sameResourceManifest(merged, remote) {
+		// A remote manifest opened with a legacy key is written back even
+		// when nothing changed, so it moves to the current key.
+		if sameResourceManifest(merged, remote.manifest) && !remote.legacy {
 			return nil
 		}
 
-		err = p.pushRemoteState(ctx, bucket, objectKey, key, merged, etag)
+		err = p.pushRemoteState(ctx, bucket, objectKey, keys, merged, remote.etag)
 
 		var putErr *stateSyncPutError
 		if !errors.As(err, &putErr) {
@@ -161,14 +150,14 @@ func (p *CloudflareProvider) syncRemoteState(ctx context.Context, bucket, object
 // survives a failed remote write. It returns the manifest that is now local.
 func (p *CloudflareProvider) mergeAndSaveLocalState(
 	local, remote *cfstate.Manifest,
-	key []byte,
+	keys *stateKeys,
 ) (*cfstate.Manifest, error) {
 	merged := mergeResourceManifests(local, remote)
 	if sameResourceManifest(merged, local) {
 		return local, nil
 	}
 
-	err := cfstate.Save(p.cfStatePath(), merged, key)
+	err := keys.save(p.cfStatePath(), merged)
 	if err != nil {
 		return nil, fmt.Errorf("save merged local state: %w", err)
 	}
@@ -181,10 +170,15 @@ func (p *CloudflareProvider) mergeAndSaveLocalState(
 func (p *CloudflareProvider) pushRemoteState(
 	ctx context.Context,
 	bucket, objectKey string,
-	key []byte,
+	keys *stateKeys,
 	merged *cfstate.Manifest,
 	etag *string,
 ) error {
+	key, err := keys.writeKey()
+	if err != nil {
+		return err
+	}
+
 	data, err := cfstate.Encode(merged, key)
 	if err != nil {
 		return fmt.Errorf("encode merged state: %w", err)
@@ -239,45 +233,54 @@ func stateSyncBackoff(attempt int) time.Duration {
 	return delay + rand.N(delay/stateSyncJitterDivisor) //nolint:gosec // G404: retry jitter, not a security value.
 }
 
+// remoteManifest is the R2 state object as read: the manifest, the ETag to
+// write back against (nil when there was no object), and whether a legacy key
+// opened it.
+type remoteManifest struct {
+	manifest *cfstate.Manifest
+	etag     *string
+	legacy   bool
+}
+
 func (p *CloudflareProvider) loadRemoteResourceManifest(
 	ctx context.Context,
 	bucket, objectKey string,
-	key []byte,
-) (manifest *cfstate.Manifest, etag *string, err error) {
+	keys *stateKeys,
+) (remote *remoteManifest, err error) {
 	out, err := p.r2s3.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: awsv2.String(bucket),
 		Key:    awsv2.String(objectKey),
 	})
 	if err != nil {
 		if isMissingRemoteState(err) {
-			return cfstate.New(), nil, nil
+			return &remoteManifest{manifest: cfstate.New(), etag: nil, legacy: false}, nil
 		}
 
-		return nil, nil, fmt.Errorf("read R2 state object: %w", err)
+		return nil, fmt.Errorf("read R2 state object: %w", err)
 	}
 
 	defer func() {
 		closeErr := out.Body.Close()
 		if closeErr != nil && err == nil {
-			manifest, etag, err = nil, nil, fmt.Errorf("close R2 state body: %w", closeErr)
+			remote, err = nil, fmt.Errorf("close R2 state body: %w", closeErr)
 		}
 	}()
 
 	data, err := io.ReadAll(out.Body)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read R2 state body: %w", err)
+		return nil, fmt.Errorf("read R2 state body: %w", err)
 	}
 
-	manifest, err = cfstate.Decode(data, key)
+	manifest, legacy, err := keys.decode(data)
 	if err != nil {
-		return nil, nil, fmt.Errorf("decode R2 state object: %w", err)
+		return nil, fmt.Errorf("decode R2 state object: %w", err)
 	}
 
 	if out.ETag == nil || *out.ETag == "" {
-		return nil, nil, errRemoteStateNoETag
+		return nil, errRemoteStateNoETag
 	}
 
-	return manifest, awsv2.String(*out.ETag), nil
+	return &remoteManifest{manifest: manifest, etag: awsv2.String(*out.ETag), legacy: legacy}, nil
 }
 
 func isMissingRemoteState(err error) bool {
@@ -294,21 +297,30 @@ func isMissingRemoteState(err error) bool {
 	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NoSuchBucket" || apiErr.ErrorCode() == "NoSuchKey")
 }
 
-func (p *CloudflareProvider) loadResourceManifest(path string, key []byte) (*cfstate.Manifest, error) {
-	manifest, err := cfstate.Load(path, key)
-	if err == nil {
-		return manifest, nil
-	}
+// loadResourceManifest reads the local state file with keys. A file opened
+// with a legacy key is rewritten under the write key at once, when there is
+// one. A file no key opens is quarantined when the state is local only (see
+// recoverUnreadableState) and is an error when it is shared through R2.
+func (p *CloudflareProvider) loadResourceManifest(path string, keys *stateKeys) (*cfstate.Manifest, error) {
+	manifest, legacy, err := keys.load(path)
+	if err != nil {
+		if !p.remoteStateEnabled() {
+			return p.recoverUnreadableState(path, err)
+		}
 
-	if !p.remoteStateEnabled() {
-		return p.recoverUnreadableState(path, err)
-	}
-
-	if p.apiToken == "" {
 		return nil, fmt.Errorf("load state %s: %w", path, err)
 	}
 
-	return p.migrateLegacyTokenState(path, key, err)
+	if legacy && keys.write != nil {
+		err = keys.save(path, manifest)
+		if err != nil {
+			return nil, fmt.Errorf("re-encrypt local state under %s: %w", cfStateKeyEnv, err)
+		}
+
+		p.log.Info("Re-encrypted local Cloudflare state under the key from %s", cfStateKeyEnv)
+	}
+
+	return manifest, nil
 }
 
 // recoverUnreadableState handles a local state file that the token-derived
@@ -330,37 +342,6 @@ func (p *CloudflareProvider) recoverUnreadableState(path string, loadErr error) 
 		path, loadErr, backup, cfStateKeyEnv)
 
 	return cfstate.New(), nil
-}
-
-// migrateLegacyTokenState retries a failed load with the legacy API-token key
-// and, on success, re-encrypts the file under the shared key.
-func (p *CloudflareProvider) migrateLegacyTokenState(
-	path string,
-	key []byte,
-	loadErr error,
-) (*cfstate.Manifest, error) {
-	legacyKey, err := secrets.DeriveKey(p.apiToken)
-	if err != nil {
-		return nil, fmt.Errorf("derive legacy state key: %w", err)
-	}
-
-	if bytes.Equal(key, legacyKey) {
-		return nil, fmt.Errorf("load state %s: %w", path, loadErr)
-	}
-
-	legacy, err := cfstate.Load(path, legacyKey)
-	if err != nil {
-		return nil, errors.Join(loadErr, fmt.Errorf("load legacy token-encrypted state: %w", err))
-	}
-
-	err = cfstate.Save(path, legacy, key)
-	if err != nil {
-		return nil, fmt.Errorf("migrate local state to shared encryption key: %w", err)
-	}
-
-	p.log.Info("Migrated local Cloudflare state to shared encryption key")
-
-	return legacy, nil
 }
 
 const unreadableStateSuffix = ".unreadable-"

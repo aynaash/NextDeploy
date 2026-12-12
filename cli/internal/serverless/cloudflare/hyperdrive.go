@@ -55,7 +55,7 @@ func (p *CloudflareProvider) ensureHyperdriveWithHash(
 		return "", "", err
 	}
 
-	sensitive.Register(parsed.password)
+	sensitive.RegisterCredential(parsed.password)
 
 	body := hyperdrive.HyperdriveParam{Name: cloudflare.F(decl.Name)}
 
@@ -267,12 +267,12 @@ func (p *CloudflareProvider) lookupStoredConfigHash(kind, name string) string {
 		return ""
 	}
 
-	key, err := p.cfStateEncryptionKey()
+	keys, err := p.cfStateKeys()
 	if err != nil {
 		return ""
 	}
 
-	manifest, err := p.loadResourceManifest(p.cfStatePath(), key)
+	manifest, err := p.loadResourceManifest(p.cfStatePath(), keys)
 	if err != nil {
 		return ""
 	}

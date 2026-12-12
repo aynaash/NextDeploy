@@ -33,6 +33,7 @@ func standaloneSpec(domain string) *SiteSpec {
 		DNSProvider:  "",
 		DNSTokenFile: "",
 		WAF:          WAFDetect,
+		CSP:          CSP{Enforce: false, Allow: nil},
 	}
 }
 
@@ -89,6 +90,7 @@ func TestReleaseScopedCaddyRootsStayPinnedToCandidateRelease(t *testing.T) {
 		DNSProvider:  "",
 		DNSTokenFile: "",
 		WAF:          WAFDetect,
+		CSP:          CSP{Enforce: false, Allow: nil},
 	})
 	if !strings.Contains(got, "root * "+release+"/public") {
 		t.Errorf("public assets are not pinned to the release:\n%s", got)
@@ -193,6 +195,7 @@ func TestSidecarUpstreamFallsBackToNode(t *testing.T) {
 		DNSProvider:  "",
 		DNSTokenFile: "",
 		WAF:          WAFDetect,
+		CSP:          CSP{Enforce: false, Allow: nil},
 	})
 
 	if !strings.Contains(got, "reverse_proxy 127.0.0.1:4000 127.0.0.1:3000") {
@@ -221,6 +224,7 @@ func TestZeroSidecarPortKeepsNodeOnlyUpstream(t *testing.T) {
 		DNSProvider:  "",
 		DNSTokenFile: "",
 		WAF:          WAFDetect,
+		CSP:          CSP{Enforce: false, Allow: nil},
 	})
 
 	if strings.Contains(got, "lb_policy first") || !strings.Contains(got, "reverse_proxy 127.0.0.1:3000") {
@@ -243,6 +247,7 @@ func TestExportModeIsUnaffected(t *testing.T) {
 		DNSProvider:  "",
 		DNSTokenFile: "",
 		WAF:          WAFDetect,
+		CSP:          CSP{Enforce: false, Allow: nil},
 	})
 
 	if strings.Contains(got, "reverse_proxy") {

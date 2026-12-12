@@ -60,9 +60,26 @@ NextDeploy creates and wires these AWS services with the AWS SDK for Go v2:
 
 NextDeploy keeps a small local state file so repeat deploys are fast and idempotent, without a shared state database:
 - Resource UUIDs, ARNs, and creation timestamps are stored in `.nextdeploy/cf-state.json.enc`.
-- The file is encrypted with **AES-256-GCM**, using a key derived from your API credentials or `NEXTDEPLOY_MASTER_KEY`.
+- The file is encrypted with **AES-256-GCM**, using a key derived from your Cloudflare API token, or from `NEXTDEPLOY_CF_STATE_KEY` when that is set.
 - `.nextdeploy/` is in `.gitignore`, so secrets and infrastructure state stay out of your git repository.
 - In CI/CD, where there is usually no state file, NextDeploy compares `nextdeploy.yml` against the live provider APIs and rebuilds the state.
+
+### Sharing state across a team (`NEXTDEPLOY_CF_STATE_KEY`)
+
+Set `NEXTDEPLOY_CF_STATE_KEY` to the same value on every machine and CI runner, and the state is also kept, encrypted, in your R2 bucket, so everyone deploys from the same record. The value must be a random key, at least 32 bytes as base64 or hex:
+
+```bash
+openssl rand -base64 32
+```
+
+NextDeploy derives the encryption key from it with HKDF-SHA256. Older versions accepted any 32-character text and hashed it once with SHA-256, which anyone holding the state file could try to guess offline. Such a passphrase still decrypts the state, so nothing is lost, but NextDeploy no longer writes with it: `ship`, `plan` and `destroy` stop before changing anything, with a deprecation message and the steps below. To move to a random key:
+
+1. Generate a key with `openssl rand -base64 32`.
+2. Set it as `NEXTDEPLOY_CF_STATE_KEY` everywhere, and put the old value in `NEXTDEPLOY_CF_STATE_KEY_LEGACY`.
+3. Deploy. The local and R2 state are read with the old value and written back under the new key.
+4. Once every machine has deployed, remove `NEXTDEPLOY_CF_STATE_KEY_LEGACY`.
+
+If your old value was already a random base64 or hex key, nothing to do: the next deploy moves the state to the new derivation by itself. Machines still running an older NextDeploy can't read the state after that, so upgrade the whole team together.
 
 ---
 

@@ -149,7 +149,7 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 		return nil, err
 	}
 
-	err = ValidateTarget(cfg)
+	err = ValidateCSPConfig(cfg.App.CSP)
 	if err != nil {
 		return nil, err
 	}

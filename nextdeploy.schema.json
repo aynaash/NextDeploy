@@ -414,27 +414,33 @@
             "type": "string"
           }
         },
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "gosidecar": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "image_optimization": {
-          "default": true,
-          "type": "boolean"
-        },
-        "isr_cache": {
-          "default": true,
-          "type": "boolean"
-        },
-        "max_image_workers": {
-          "default": 4,
-          "type": "integer"
+        "csp": {
+          "type": "object",
+          "description": "VPS: the Content-Security-Policy Caddy adds, built from next/image hosts and well-known services it detects. A CSP the app sets in next.config headers() wins: Caddy then adds none.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["report-only", "enforce"],
+              "default": "report-only",
+              "description": "report-only: send Content-Security-Policy-Report-Only, so browsers report what the policy would block and block nothing (the default). enforce: send Content-Security-Policy."
+            },
+            "allow": {
+              "type": "object",
+              "description": "Extra sources per directive, for scripts, embeds and APIs the detection cannot see.",
+              "additionalProperties": false,
+              "properties": {
+                "default-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "script-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "style-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "img-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "frame-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "connect-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "font-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } },
+                "media-src": { "type": "array", "items": { "type": "string", "pattern": "^[^\\s;,\"]+$" } }
+              }
+            }
+          }
         }
       },
       "type": "object"

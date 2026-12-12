@@ -183,6 +183,42 @@
   </div>
 
   <script>
+    // Event fields come from events.json (deploy error text, URLs): they are
+    // only ever written with textContent, and a link is made only for http(s).
+    function safeHTTPURL(raw) {
+      try {
+        const url = new URL(String(raw));
+        return (url.protocol === 'http:' || url.protocol === 'https:') ? url.href : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function showLiveURL(target, raw) {
+      target.replaceChildren();
+      const href = safeHTTPURL(raw);
+      if (!href) {
+        target.textContent = String(raw);
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.style.color = 'var(--primary)';
+      link.textContent = href;
+      target.appendChild(link);
+    }
+
+    function showHealth(color, text) {
+      const target = document.getElementById('deploy-health');
+      const span = document.createElement('span');
+      span.style.color = color;
+      span.style.fontWeight = '600';
+      span.textContent = text;
+      target.replaceChildren(span);
+    }
+
     async function refresh() {
       try {
         const res = await fetch('/api/status');
@@ -203,22 +239,35 @@
             document.getElementById('deploy-target-badge').innerText = lastEvent.target;
           }
           if (lastEvent.live_url) {
-            document.getElementById('deploy-url').innerHTML = '<a href="' + lastEvent.live_url + '" target="_blank" style="color: var(--primary);">' + lastEvent.live_url + '</a>';
+            showLiveURL(document.getElementById('deploy-url'), lastEvent.live_url);
           }
-          if (lastEvent.type.includes('success')) {
-            document.getElementById('deploy-health').innerHTML = '<span style="color: var(--success); font-weight: 600;">✓ Healthy (HTTP 200)</span>';
-          } else if (lastEvent.type.includes('error')) {
-            document.getElementById('deploy-health').innerHTML = '<span style="color: var(--danger); font-weight: 600;">✗ Probe Failed: ' + (lastEvent.error_msg || 'Error') + '</span>';
+          const evType = String(lastEvent.type || '');
+          if (evType.includes('success')) {
+            showHealth('var(--success)', '✓ Healthy (HTTP 200)');
+          } else if (evType.includes('error')) {
+            showHealth('var(--danger)', '✗ Probe Failed: ' + (lastEvent.error_msg || 'Error'));
           }
 
           const timeline = document.getElementById('events-timeline');
           timeline.innerHTML = '';
           events.slice().reverse().forEach(ev => {
+            const type = String(ev.type || '');
             const item = document.createElement('div');
             item.className = 'event-item';
-            if (ev.type.includes('error')) item.style.borderLeftColor = 'var(--danger)';
-            if (ev.type.includes('success')) item.style.borderLeftColor = 'var(--success)';
-            item.innerHTML = '<div class="event-header"><span>' + ev.type + '</span><span style="color: var(--text-muted); font-size: 11px;">' + new Date(ev.timestamp).toLocaleTimeString() + '</span></div><div>' + (ev.details || ev.error_msg || ev.target || '') + '</div>';
+            if (type.includes('error')) item.style.borderLeftColor = 'var(--danger)';
+            if (type.includes('success')) item.style.borderLeftColor = 'var(--success)';
+            const header = document.createElement('div');
+            header.className = 'event-header';
+            const typeSpan = document.createElement('span');
+            typeSpan.textContent = type;
+            const timeSpan = document.createElement('span');
+            timeSpan.style.color = 'var(--text-muted)';
+            timeSpan.style.fontSize = '11px';
+            timeSpan.textContent = new Date(ev.timestamp).toLocaleTimeString();
+            header.append(typeSpan, timeSpan);
+            const body = document.createElement('div');
+            body.textContent = String(ev.details || ev.error_msg || ev.target || '');
+            item.append(header, body);
             timeline.appendChild(item);
           });
         }
