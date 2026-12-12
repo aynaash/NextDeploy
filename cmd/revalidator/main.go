@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -155,6 +156,15 @@ func collectPaths(bodies []string, tagMap TagPathMap) []string {
 		}
 
 		for _, path := range messagePaths(msg, tagMap) {
+			// CloudFront refuses the whole invalidation for one path that
+			// doesn't start with "/", and SQS would then redeliver the batch
+			// until the dead-letter limit: drop the bad path, keep the rest.
+			if !strings.HasPrefix(path, "/") {
+				fmt.Printf("Skipping invalid path %q: CloudFront paths start with /\n", path)
+
+				continue
+			}
+
 			pathsToInvalidate[path] = struct{}{}
 		}
 	}

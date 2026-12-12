@@ -17,7 +17,7 @@ through their merges) or commits on this branch.
 | T2 | fixed: B-15 `397bc80` (`mage testCover` fails on test failures and writes no `cover.tmp`) |
 | T3 | fixed: B-15 `397bc80` (canary workflow uses the real harness). The Next 16.5 compile failure it then hit is fixed in `3fe5964` |
 | T4 | partly fixed: B-15 `397bc80` drops dependabot's stale `/docs` and `/tests/canary` entries. Whether to keep dependabot next to Renovate is a **decision** (D-RENOVATE) |
-| T5 | partly fixed: B-15 `397bc80` (tools pinned, osv-scanner checked by sha256, Go from go.mod). Making gosec/osv-scanner blocking (removing `\|\| true`) is a **decision** (D-SECURITY-YML) |
+| T5 | partly fixed: B-15 `397bc80` (tools pinned, osv-scanner checked by sha256, Go from go.mod). D-SECURITY-YML decided: osv-scanner blocks and scans every tracked JS lockfile; gosec blocks through golangci-lint, the standalone step is removed (ci/blocking-security-scans) |
 | T6 | fixed: B-17 `4be17f1` (CONTRIBUTING: never `!`/BREAKING CHANGE) and B-15 `397bc80` (release-please comment) |
 | T7 | fixed: B-15 `397bc80` (mage, scc, govulncheck, gosec pinned). `6026448` pins the documented mage install to CI's v1.17.2 |
 | T8 | fixed: perf `a8ae26d` and `1abb44f` (real benchmarks; `mage bench` saves, compares and profiles them) |
