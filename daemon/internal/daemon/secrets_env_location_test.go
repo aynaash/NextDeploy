@@ -231,3 +231,31 @@ func TestLegacyDopplerTokenIgnoresSymlink(t *testing.T) {
 		t.Fatalf("missing releaseDir = %q, want empty", got)
 	}
 }
+
+// systemd lets EnvironmentFile= override Environment=, so a secret named
+// HOSTNAME=0.0.0.0 would make a standalone server listen on every interface
+// and bypass Caddy, and PORT would move it off the port Caddy routes to.
+func TestRenderEnvFileDropsUnitReservedKeys(t *testing.T) {
+	handler := newSecretsTestHandler(t)
+
+	err := handler.saveSecrets("myapp", map[string]string{
+		"API_KEY":  "sekrit",
+		"HOSTNAME": "0.0.0.0",
+		"PORT":     "80",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	releaseDir := filepath.Join(t.TempDir(), "100-abc")
+
+	err = handler.renderEnvFile("myapp", releaseDir, map[string]string{"PORT": "81"})
+	if err != nil {
+		t.Fatalf("renderEnvFile: %v", err)
+	}
+
+	got := readSecretsTestFile(t, handler.renderedEnvPath("myapp", "100-abc"))
+	if got != "API_KEY=\"sekrit\"\n" {
+		t.Errorf("env file = %q, want only API_KEY", got)
+	}
+}

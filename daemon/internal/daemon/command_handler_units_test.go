@@ -2244,3 +2244,42 @@ func TestHandlerDirsDefaultToServerPaths(t *testing.T) {
 		t.Errorf("configured apps dir = %q, want /tmp/sandbox/apps", got)
 	}
 }
+
+// copyDir runs when uploads and apps sit on different filesystems. It
+// created every file with root.Create (0666 minus umask), so a 0755 binary
+// lost its execute bits and releaseTreeMode then kept it non-executable.
+func TestCopyDirKeepsFileModes(t *testing.T) {
+	t.Parallel()
+
+	src, dst := t.TempDir(), t.TempDir()
+	binary := filepath.Join(src, "node_modules", ".bin", "next")
+	writeCommandHandlerFile(t, binary, "#!/bin/sh\n")
+
+	err := os.Chmod(binary, 0o755) // #nosec G302 -- an executable as shipped, the case under test.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeCommandHandlerFile(t, filepath.Join(src, "page.html"), "page")
+
+	err = os.Chmod(filepath.Join(src, "page.html"), 0o640) // #nosec G302 -- the mode is the assertion.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = copyDir(src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for rel, want := range map[string]os.FileMode{"node_modules/.bin/next": 0o755, "page.html": 0o640} {
+		info, statErr := os.Stat(filepath.Join(dst, rel))
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %v, want %v", rel, got, want)
+		}
+	}
+}

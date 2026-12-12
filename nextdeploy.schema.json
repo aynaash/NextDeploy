@@ -34,17 +34,8 @@
     "app": {
       "additionalProperties": false,
       "properties": {
-        "behind_cloudflare": {
-          "description": "BehindCloudflare says the domain is proxied by Cloudflare (orange cloud). Caddy then trusts CF-Connecting-IP from Cloudflare's ranges as the visitor IP; otherwise no proxy header is trusted.",
-          "type": "boolean"
-        },
-        "cdn_enabled": {
-          "type": "boolean"
-        },
-        "deletion_protection": {
-          "description": "DeletionProtection refuses `nextdeploy destroy` (which can drop the R2 bucket / app data) unless explicitly overridden with --force. Off by default; set true for production apps.",
-          "type": "boolean"
-        },
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$" },
+        "environment": { "type": "string", "default": "production" },
         "domain": {
           "description": "DomainConfig describes the app's custom domain and where its DNS lives. In nextdeploy.yml it accepts either a bare hostname or a block, so existing `domain: example.com` configs keep working unchanged:\n\n\tdomain: example.com\n\n\tdomain:\n\t  name: example.com\n\t  provider: cloudflare   # namecheap | cloudflare | other\n\t  dns: auto              # auto (provider API) | manual (print records)\n\t  zone: example.com\n\nProvider/DNS drive how `init`/`ship` guide DNS setup: a Cloudflare-owned zone with dns:auto can be configured via the API, while namecheap/other or dns:manual print the exact records to add at the registrar.",
           "oneOf": [

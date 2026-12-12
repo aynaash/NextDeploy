@@ -43,19 +43,25 @@ If you have Go installed on your system, you can easily install the CLI directly
 go install github.com/aynaash/nextdeploy/v2/cli@latest
 ```
 
-**Install Daemon (Linux only):**
+**Build the daemon from source (Linux only):**
 ```bash
 go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@latest
 ```
-```
-curl -fsSL https://nextdeploy.org/daemon.sh | bash
-```
-### 3. Bash Install Script (Linux Servers)
 
-For a quick setup on a Linux server, you can use our installation script to fetch the latest daemon and CLI securely:
+### 3. Install Script (macOS and Linux)
+
+The install script fetches the latest CLI and checks it against the release checksums:
 
 ```bash
 curl -fsSL https://nextdeploy.org/install.sh | bash
+```
+
+### The daemon (VPS only)
+
+You don't install the daemon by hand. Run `nextdeploy prepare` from your machine: it sets up the server and installs `nextdeployd` as a systemd service.
+
+```bash
+nextdeploy prepare
 ```
 
 ---

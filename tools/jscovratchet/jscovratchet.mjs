@@ -18,6 +18,7 @@
 // build-time vendor/ dir) and every non-test .js in internal/packaging/runtime.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isMain } from "../jsenv/is-main.mjs";
 
 /** @typedef {{ lines: number, branches: number }} FileCov percentages, 2 decimals */
 /** @typedef {{ total: FileCov, files: Record<string, FileCov> }} Baseline */
@@ -328,7 +329,7 @@ export function main(argv, io) {
   return regressions.length > 0 || stale.length > 0 ? 1 : 0;
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+if (isMain(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2), {
     cwd: process.cwd(),
     stdout: (s) => process.stdout.write(s),

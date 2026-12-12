@@ -366,6 +366,7 @@ func TestCreateAppDirectory(t *testing.T) {
 func TestRunPrepareAgentPassesFlags(t *testing.T) {
 	session := newFakeSSHSession()
 	session.output = "step done\n"
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
 
 	var out bytes.Buffer
 
@@ -378,7 +379,7 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 			dialed = append(dialed, target)
 
 			return session, nil
-		})
+		}, acceptChecksums)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,8 +389,8 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 		t.Errorf("dialed %q, want only prod", dialed)
 	}
 
-	if len(session.commands) != 1 ||
-		!strings.Contains(session.commands[0],
+	if len(session.commands) != 2 || !strings.Contains(session.commands[0], releaseCheckMarker) ||
+		!strings.Contains(session.commands[1],
 			"nextdeployd prepare --skip-runtimes --skip-hardening --skip-firewall --behind-cloudflare=true\n") {
 		t.Errorf("bootstrap script = %q", session.commands)
 	}
@@ -408,19 +409,20 @@ func TestRunPrepareAgentPassesFlags(t *testing.T) {
 // only =false switches a locked host back to open.
 func TestRunPrepareAgentSendsBehindCloudflareFalse(t *testing.T) {
 	session := newFakeSSHSession()
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
 
 	var out bytes.Buffer
 
 	opts := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false, TrustedProxies: nil, Domain: ""}
 
 	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
-		func(string) (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil }, acceptChecksums)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(session.commands) != 1 ||
-		!strings.Contains(session.commands[0], "nextdeployd prepare --behind-cloudflare=false\n") {
+	if len(session.commands) != 2 ||
+		!strings.Contains(session.commands[1], "nextdeployd prepare --behind-cloudflare=false\n") {
 		t.Errorf("bootstrap script = %q", session.commands)
 	}
 }
@@ -429,6 +431,7 @@ func TestRunPrepareAgentSendsBehindCloudflareFalse(t *testing.T) {
 // host to the load balancer; every other prepare sends exactly what it did.
 func TestRunPrepareAgentSendsTrustedProxies(t *testing.T) {
 	session := newFakeSSHSession()
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
 
 	var out bytes.Buffer
 
@@ -438,13 +441,13 @@ func TestRunPrepareAgentSendsTrustedProxies(t *testing.T) {
 	}
 
 	err := runPrepareAgent(context.Background(), "prod", prepareTestServer(), &out, opts,
-		func(string) (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil }, acceptChecksums)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	want := "nextdeployd prepare --behind-cloudflare=false --trusted-proxies=10.0.0.0/16,2001:db8::/48\n"
-	if len(session.commands) != 1 || !strings.Contains(session.commands[0], want) {
+	if len(session.commands) != 2 || !strings.Contains(session.commands[1], want) {
 		t.Errorf("bootstrap script = %q, want %q", session.commands, want)
 	}
 }
@@ -456,16 +459,17 @@ func TestRunPrepareAgentFailures(t *testing.T) {
 	noFlags := agentOptions{SkipRuntimes: false, SkipHardening: false, SkipFirewall: false, BehindCloudflare: false, TrustedProxies: nil, Domain: ""}
 
 	err := runPrepareAgent(context.Background(), "prod", server, &out, noFlags,
-		func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH })
+		func(string) (sshDeploySession, error) { return nil, errRemoteTestSSH }, acceptChecksums)
 	if !errors.Is(err, errRemoteTestSSH) || !strings.Contains(err.Error(), "connect to prod") {
 		t.Errorf("connect err = %v", err)
 	}
 
 	session := newFakeSSHSession()
-	session.execErr = errRemoteTestExec
+	session.replies[releaseCheckMarker] = signedReleaseCheck()
+	session.failOn["install -m 0755"] = errRemoteTestExec
 
 	err = runPrepareAgent(context.Background(), "prod", server, &out, noFlags,
-		func(string) (sshDeploySession, error) { return session, nil })
+		func(string) (sshDeploySession, error) { return session, nil }, acceptChecksums)
 	if !errors.Is(err, errRemoteTestExec) || !strings.Contains(err.Error(), "prepare on prod") {
 		t.Errorf("exec err = %v", err)
 	}
@@ -504,7 +508,7 @@ func TestRunPrepareAgentPath(t *testing.T) {
 	out, _, err := runPrepareForTest(t, prepareTestOptions(false), sshDeps(t, session))
 	wantExitCode(t, err, 0)
 
-	if !strings.Contains(out, "Server prod prepared successfully!") || len(session.commands) != 1 {
+	if !strings.Contains(out, "Server prod prepared successfully!") || len(session.commands) != 2 {
 		t.Errorf("out = %q, commands = %d", out, len(session.commands))
 	}
 
@@ -539,8 +543,8 @@ func TestRunPrepareRemindsToProxyBehindCloudflare(t *testing.T) {
 			t.Errorf("behind_cloudflare=%v: out = %q", want, out)
 		}
 
-		if want && !strings.Contains(session.commands[0], "--behind-cloudflare=true") {
-			t.Errorf("bootstrap = %q", session.commands[0])
+		if want && !strings.Contains(session.commands[1], "--behind-cloudflare=true") {
+			t.Errorf("bootstrap = %q", session.commands[1])
 		}
 	}
 }

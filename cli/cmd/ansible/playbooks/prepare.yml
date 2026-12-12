@@ -4,7 +4,7 @@
 #   Go           (auto-fetches latest stable from go.dev, falls back to go_version_fallback)
 #   Caddy        (apt repo OR yum COPR → static binary fallback)
 #   Doppler CLI
-#   nextdeployd  (GitHub release binary → go install fallback)
+#   nextdeployd  (go install, verified by the Go checksum database)
 #   /opt/nextdeploy directory tree
 #
 # Security Features:
@@ -736,48 +736,13 @@
       changed_when: false
       failed_when: false
 
-    - name: "Phase 3 | Daemon | Fetch latest GitHub release tag"
-      ansible.builtin.shell: |
-        set -euo pipefail
-        curl -fsSL --retry 3 --retry-delay 2 \
-          https://api.github.com/repos/aynaash/nextdeploy/releases/latest \
-          | grep '"tag_name"' | head -1 \
-          | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/'
-      args:
-        executable: /bin/bash
-      register: latest_tag
-      changed_when: false
-      failed_when: false
-
-    - name: "Phase 3 | Daemon | Download pre-built binary"
-      ansible.builtin.shell: |
-        set -euo pipefail
-        TAG="{{ latest_tag.stdout | trim }}"
-        ARCH="{{ ansible_architecture | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
-        URL="https://github.com/aynaash/nextdeploy/releases/download/${TAG}/nextdeployd-linux-${ARCH}"
-
-        echo "Downloading nextdeployd ${TAG} for linux/${ARCH}..."
-        curl -fsSL --retry 3 --retry-delay 2 "${URL}" -o /tmp/nextdeployd
-
-        # Confirm ELF binary — not an HTML 404 page
-        if ! file /tmp/nextdeployd 2>/dev/null | grep -qi 'ELF'; then
-          echo "ERROR: downloaded file is not an ELF binary" >&2
-          echo "       URL: ${URL}" >&2
-          echo "       file output: $(file /tmp/nextdeployd 2>&1)" >&2
-          rm -f /tmp/nextdeployd
-          exit 1
-        fi
-
-        sudo install -m 0755 /tmp/nextdeployd /usr/local/bin/nextdeployd
-        rm -f /tmp/nextdeployd
-        echo "Installed nextdeployd ${TAG}"
-      args:
-        executable: /bin/bash
-      register: daemon_binary_install
-      when: "(latest_tag.stdout | trim) != ''"
-      failed_when: false # non-zero falls through to go install
-
-    - name: "Phase 3 | Daemon | Fallback: build from source via go install"
+    # The playbook used to download a raw `nextdeployd-linux-<arch>` release
+    # asset with no checksum or signature check. Releases ship no such asset
+    # (they ship signed GoReleaser archives), so it always failed over to the
+    # build below anyway. `go install` verifies every module against the Go
+    # checksum database, so it is the one verified path this playbook has.
+    # The default (agent) path installs the signed release archive instead.
+    - name: "Phase 3 | Daemon | Build from source via go install"
       ansible.builtin.shell: |
         set -euo pipefail
         export GOPATH="${HOME}/go"
@@ -787,9 +752,6 @@
         sudo install -m 0755 "${GOPATH}/bin/nextdeployd" /usr/local/bin/nextdeployd
       args:
         executable: /bin/bash
-      when: >-
-        (latest_tag.stdout | trim) == '' or
-        (daemon_binary_install is defined and daemon_binary_install.rc is defined and daemon_binary_install.rc != 0)
 
     - name: "Phase 3 | Daemon | Assert binary present and executable"
       ansible.builtin.stat:
