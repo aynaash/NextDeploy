@@ -152,10 +152,10 @@ func TestMigrateLegacyEnvFileLine(t *testing.T) {
 	manager := newProcessFixtureManager(t, newFakeProcessCommandRunner(nil))
 	unit := renderServiceUnit("shop", "/srv/r1", "/usr/local/bin/node server.js", 3001, "", "")
 	unit = strings.Replace(unit, "EnvironmentFile=-\n", "EnvironmentFile=-/srv/r1/.env.nextdeploy\n", 1)
-	unitPath := filepath.Join(manager.systemdDir, "nextdeploy-shop-r1.service")
+	unitPath := filepath.Join(manager.systemdDir, "nextdeploy-shop-1764700001-r1.service")
 	writeCommandHandlerFile(t, unitPath, unit)
 
-	changed, err := manager.MigrateEnvFileLine("nextdeploy-shop-r1.service", "/secrets/rendered/shop/r1.env")
+	changed, err := manager.MigrateEnvFileLine("nextdeploy-shop-1764700001-r1.service", "/secrets/rendered/shop/r1.env")
 	if err != nil || !changed {
 		t.Fatalf("MigrateEnvFileLine = %v, %v", changed, err)
 	}
@@ -165,7 +165,7 @@ func TestMigrateLegacyEnvFileLine(t *testing.T) {
 		t.Fatalf("unit not migrated:\n%s", got)
 	}
 
-	changed, err = manager.MigrateEnvFileLine("nextdeploy-shop-r1.service", "/secrets/rendered/shop/r1.env")
+	changed, err = manager.MigrateEnvFileLine("nextdeploy-shop-1764700001-r1.service", "/secrets/rendered/shop/r1.env")
 	if err != nil || changed {
 		t.Fatalf("second MigrateEnvFileLine = %v, %v; want no change", changed, err)
 	}
@@ -188,7 +188,7 @@ func TestSyncAppSecretsPreservesLegacyDopplerToken(t *testing.T) {
 
 	unit := renderServiceUnit("shop", releaseDir, "/usr/local/bin/doppler run -- /usr/local/bin/node server.js", 3001, "", "")
 	unit = strings.Replace(unit, "EnvironmentFile=-\n", "EnvironmentFile=-"+filepath.Join(releaseDir, renderedEnvFileName)+"\n", 1)
-	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-shop-r1.service"), unit)
+	writeCommandHandlerFile(t, filepath.Join(handler.processManager.systemdDir, "nextdeploy-shop-1764700001-r1.service"), unit)
 
 	err = handler.saveSecrets("shop", map[string]string{"API_KEY": "fresh"})
 	if err != nil {

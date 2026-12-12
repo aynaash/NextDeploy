@@ -487,7 +487,7 @@ func (q *assetQueue) add(asset S3Asset) bool {
 }
 
 // prerenderedRouteAssets returns the prerendered files for routePath and
-// whether any HTML for it was found on disk.
+// whether its prerender (HTML, or a route handler's body) was found on disk.
 func (p *Packager) prerenderedRouteAssets(routePath string) ([]S3Asset, bool) {
 	keyBase, fsRoutePath := routeKeyAndFSPath(routePath)
 	queue := newAssetQueue()
@@ -503,7 +503,8 @@ func (p *Packager) prerenderedRouteAssets(routePath string) ([]S3Asset, bool) {
 }
 
 // queueRouteFiles queues the .html, .rsc and .segments/*.rsc files that sit
-// next to serverPath. It reports whether the HTML file exists.
+// next to serverPath, and the .body of a prerendered route handler. It
+// reports whether the route's prerender (its HTML or body) exists.
 func queueRouteFiles(queue *assetQueue, serverPath, keyBase, routePath string) bool {
 	htmlFound := false
 	htmlPath := serverPath + ".html"
@@ -537,6 +538,24 @@ func queueRouteFiles(queue *assetQueue, serverPath, keyBase, routePath string) b
 	}
 
 	queueSegments(queue, serverPath+".segments", keyBase)
+
+	// A prerendered route handler (robots.txt, icon.png, a force-static
+	// GET) is <route>.body plus <route>.meta. Next serves the body from the
+	// build; the Worker's cache handler reads it from R2 (the .meta is in
+	// the VFS).
+	bodyPath := serverPath + ".body"
+
+	_, bodyErr := os.Stat(bodyPath)
+	if bodyErr == nil {
+		queue.add(S3Asset{
+			LocalPath:    bodyPath,
+			S3Key:        keyBase + ".body",
+			CacheControl: cacheControlMustRevalidate,
+			ContentType:  contentTypeOctetStream,
+		})
+
+		htmlFound = true
+	}
 
 	return htmlFound
 }
