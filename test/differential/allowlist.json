@@ -1,0 +1,239 @@
+{
+  "entries": [
+    {
+      "kind": "bug",
+      "finding": "DIFF-1",
+      "scenario": "page /*",
+      "probe": "GET",
+      "field": "header:x-nextjs-cache",
+      "reference": "^HIT$",
+      "cloudflare": "^MISS$",
+      "reason": "Prerendered force-static route handlers (robots.txt, sitemap.xml, manifest, icons) are not served from the build on Cloudflare; the handler runs again on the first request."
+    },
+    {
+      "kind": "bug",
+      "finding": "DIFF-2",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:cache-control",
+      "reference": "^public, max-age=14400, must-revalidate$",
+      "cloudflare": "^public, max-age=0$",
+      "reason": "Image passthrough copies the source's Cache-Control instead of applying images.minimumCacheTTL as Next does."
+    },
+    {
+      "kind": "bug",
+      "finding": "DIFF-2",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:content-disposition",
+      "reference": "^attachment; filename=",
+      "cloudflare": "^attachment$",
+      "reason": "Image responses carry no filename in Content-Disposition, which Next sets from the source's name and the output format."
+    },
+    {
+      "kind": "bug",
+      "finding": "DIFF-3",
+      "scenario": "next/image",
+      "probe": "disallowed remote host",
+      "field": "status",
+      "reference": "^400$",
+      "cloudflare": "^403$",
+      "reason": "A remote image host not in remotePatterns answers 403; Next answers 400."
+    },
+    {
+      "kind": "bug",
+      "finding": "DIFF-4",
+      "scenario": "*",
+      "probe": "*",
+      "field": "header:content-security-policy",
+      "reference": "^frame-src ",
+      "cloudflare": "^$",
+      "reason": "Responses NextDeploy answers before Next (/_next/static from R2, /_next/image errors, guard 302/401, trigger 403) lack the next.config headers() (here the CSP) that Next adds to every response."
+    },
+
+    {
+      "kind": "intended",
+      "scenario": "health stamp",
+      "probe": "health",
+      "field": "fact:platform",
+      "reference": "^Node\\.js$",
+      "cloudflare": "^Cloudflare Workers$",
+      "reason": "/api/health reports the runtime it runs on."
+    },
+    {
+      "kind": "intended",
+      "scenario": "health stamp",
+      "probe": "health",
+      "field": "body",
+      "reference": "\"platform\":\"Node\\.js\"",
+      "cloudflare": "\"platform\":\"Cloudflare Workers\"",
+      "reason": "/api/health reports the runtime it runs on; the commit and versions are compared as facts and match."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next.config headers",
+      "probe": "api",
+      "field": "*",
+      "reason": "This probe is /api/health, whose platform field names the runtime (\"Node.js\" or \"Cloudflare Workers\")."
+    },
+    {
+      "kind": "intended",
+      "scenario": "redirects",
+      "probe": "route handler 307",
+      "field": "header:location",
+      "reference": "^/api/routes/methods\\?redirected=1$",
+      "cloudflare": "^http://localhost:443/api/routes/methods\\?redirected=1$",
+      "reason": "Next builds request.url from its own hostname and port, not the Host header: next start gives http://localhost:<port> too (checked by hand with a foreign Host header). NextDeploy starts Next as localhost:443, so only the port differs. Same Next behaviour on both sides."
+    },
+    {
+      "kind": "intended",
+      "scenario": "page /nextdeploy-metadata.json",
+      "probe": "GET",
+      "field": "header:content-type",
+      "reference": "^application/json;charset=utf-8$",
+      "cloudflare": "^application/json$",
+      "reason": "Public files keep the content type the packager stores in R2. application/json defines no charset parameter (RFC 8259: JSON is UTF-8)."
+    },
+
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:content-type",
+      "reference": "^image/webp$",
+      "cloudflare": "^image/png$",
+      "reason": "Local workerd has no Cloudflare Image Resizing, so the source is passed through unconverted (x-nextcompile-image: passthrough). Resizing is only testable on a preview deploy."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:x-nextcompile-image",
+      "reason": "NextDeploy marks how an image was produced (cf-image or passthrough)."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:x-content-type-options",
+      "cloudflare": "^nosniff$",
+      "reason": "NextDeploy adds nosniff to every image response: hardening on top of Next."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "local png *",
+      "field": "header:x-nextjs-cache",
+      "cloudflare": "^$",
+      "reason": "Optimised images are cached by Cloudflare's edge cache (cacheTtl), not Next's image cache, so there is no x-nextjs-cache."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "*",
+      "field": "header:content-type",
+      "reference": "^$",
+      "cloudflare": "^text/plain;charset=utf-8$",
+      "reason": "NextDeploy's image errors are plain text with a content type; Next sends its error text without one. Same status."
+    },
+    {
+      "kind": "intended",
+      "scenario": "next/image",
+      "probe": "*",
+      "field": "header:cache-control",
+      "reference": "^$",
+      "cloudflare": "^no-store$",
+      "reason": "NextDeploy marks image errors no-store so the edge cache never keeps them."
+    },
+
+    {
+      "kind": "intended",
+      "scenario": "edge guard without a session",
+      "probe": "*",
+      "field": "status",
+      "reference": "^307$",
+      "cloudflare": "^(302|401)$",
+      "reason": "The edge guard (nextdeploy.yml auth) answers before Next: 302 to the login page for HTML navigations, 401 for API, JSON and RSC requests. Without it the page itself redirects with 307. HTML navigations end at /login on both (fact outcome)."
+    },
+    {
+      "kind": "intended",
+      "scenario": "edge guard without a session",
+      "probe": "*",
+      "field": "fact:outcome",
+      "reference": "^redirect:",
+      "cloudflare": "^unauthorized$",
+      "reason": "The guard answers non-HTML requests (JSON, RSC) with 401 instead of a redirect a fetch() would follow into an HTML login page."
+    },
+    {
+      "kind": "intended",
+      "scenario": "edge guard without a session",
+      "probe": "*",
+      "field": "header:location",
+      "cloudflare": "^$",
+      "reason": "401 from the guard for non-HTML requests: nothing to redirect to."
+    },
+    {
+      "kind": "intended",
+      "scenario": "edge guard without a session",
+      "probe": "*",
+      "field": "body",
+      "reason": "The guard answers itself (empty 302 or \"Unauthorized\"); the page never renders."
+    },
+    {
+      "kind": "intended",
+      "scenario": "edge guard without a session",
+      "probe": "*",
+      "field": "header:content-type",
+      "reason": "The guard answers itself, with no HTML body (302) or plain text (401)."
+    },
+    {
+      "kind": "intended",
+      "scenario": "edge guard without a session",
+      "probe": "*",
+      "field": "header:cache-control",
+      "cloudflare": "^$",
+      "reason": "The guard's own answers carry no Cache-Control; they depend on the request's cookie and are never cached by the edge cache handler."
+    },
+    {
+      "kind": "intended",
+      "scenario": "*",
+      "probe": "*",
+      "field": "header:x-powered-by",
+      "cloudflare": "^$",
+      "reason": "Requests the guard or the internal-trigger check answers never reach Next, so neither Next's X-Powered-By nor the app's proxy.ts runs (frontend/proxy.ts says the guard runs first)."
+    },
+    {
+      "kind": "intended",
+      "scenario": "*",
+      "probe": "*",
+      "field": "header:vary",
+      "reference": "^rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch$",
+      "cloudflare": "^$",
+      "reason": "Answers from the guard or the internal-trigger check are not rendered by Next, so they have no RSC Vary; they are never cached."
+    },
+
+    {
+      "kind": "intended",
+      "scenario": "internal trigger routes",
+      "probe": "queue, forged header",
+      "field": "*",
+      "reason": "On Workers /api/queue/* only accepts the per-isolate internal token NextDeploy's queue() handler sends; any other x-nextdeploy-internal value gets 403. next start has no such token, so the route accepts the header (the reference's stand-in queue uses it)."
+    },
+    {
+      "kind": "intended",
+      "scenario": "internal trigger routes",
+      "probe": "cron, encoded path",
+      "field": "*",
+      "reason": "NextDeploy checks the decoded path, so /api/%63ron is blocked like /api/cron (403) instead of reaching Next, which answers 404 for the encoded form. Blocking the encoded spelling closes a bypass."
+    },
+    {
+      "kind": "intended",
+      "scenario": "rate limit",
+      "probe": "-",
+      "field": "fact:*",
+      "reference": "^(false|0)$",
+      "cloudflare": "^(true|61)$",
+      "reason": "The guard's rate limit (nextdeploy.yml, 60 requests a minute per client IP) exists only on Workers; request 61 is the first 429."
+    }
+  ]
+}
