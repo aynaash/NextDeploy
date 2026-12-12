@@ -8,6 +8,14 @@ import DocPrevNext from '@/components/doc-prev-next'
 import MermaidDiagram from '@/components/mermaid-diagram'
 import DocToc, { type TocItem } from '@/components/doc-toc'
 
+// react-markdown hands every component its hast `node`. It is not a DOM
+// attribute, so it is dropped before the rest is spread onto the element.
+function withoutNode<P extends { node?: unknown }>(props: P): Omit<P, 'node'> {
+  const rest = { ...props }
+  delete rest.node
+  return rest
+}
+
 function extractText(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') {
     return String(node)
@@ -107,11 +115,11 @@ export default function DocMd({ meta, body }: { meta: DocMeta; body: string }) {
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true, plainText: ['mermaid'] }]]}
         components={{
-          h2({ children, node: _node, ...props }) {
-            return <h2 id={slug(extractText(children))} {...props}>{children}</h2>
+          h2({ children, ...props }) {
+            return <h2 id={slug(extractText(children))} {...withoutNode(props)}>{children}</h2>
           },
-          h3({ children, node: _node, ...props }) {
-            return <h3 id={slug(extractText(children))} {...props}>{children}</h3>
+          h3({ children, ...props }) {
+            return <h3 id={slug(extractText(children))} {...withoutNode(props)}>{children}</h3>
           },
           pre({ children, ...props }) {
             const firstChild = Array.isArray(children) ? children[0] : children

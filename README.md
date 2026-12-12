@@ -56,7 +56,7 @@ Current Nextjs deployment tools only move files from one environment to another.
 
 - **Atomic zero-downtime deployments**: Dual-stage TCP + HTTP health probing with atomic port-switching and POSIX symlink renames (`current.tmp` ➔ `current`) before traffic moves to the new release.
 - **Instant rollback**: Keep previous releases available and restore a working deployment in seconds via `nextdeploy rollback`.
-- **Infrastructure security**: Hardened `systemd` services (`DynamicUser=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`), ChaCha20-Poly1305 encrypted secrets, HMAC-SHA256 command signing, and integrated Coraza WAF (OWASP CRS) protection.
+- **Infrastructure security**: Hardened `systemd` services (apps run as the unprivileged `nextdeploy` user with `ProtectSystem=strict`, `PrivateTmp=yes`, `NoNewPrivileges=yes`), ChaCha20-Poly1305 encrypted secrets, HMAC-SHA256 command signing, and integrated Coraza WAF (OWASP CRS) protection.
 - **Automated provisioning**: Prepare a Linux VPS (`nextdeploy prepare`) or provision supported AWS and Cloudflare resources through the deployment workflow.
 - **Deployment auditability**: Structured audit logs tracking deployments, system changes, Git provenance, and application releases.
 - **Incremental builds**: Avoid unnecessary rebuild work when your application has not changed.

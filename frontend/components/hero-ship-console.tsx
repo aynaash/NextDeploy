@@ -195,13 +195,12 @@ export default function HeroShipConsole() {
   const preset = TARGET_PRESETS[target];
   const [visibleCount, setVisibleCount] = useState(preset.shipLines.length);
 
+  // A replay starts at line 1: the click handlers reset visibleCount, and this
+  // effect only ticks it forward. Before the first click (runId 0) the whole
+  // log shows.
   useEffect(() => {
-    if (runId === 0) {
-      setVisibleCount(preset.shipLines.length);
-      return;
-    }
+    if (runId === 0) return;
 
-    setVisibleCount(1);
     let current = 1;
     const timer = setInterval(() => {
       current += 1;
@@ -217,9 +216,14 @@ export default function HeroShipConsole() {
   const isReplaying = runId > 0 && visibleCount < preset.shipLines.length;
   const activeStep = preset.shipLines[Math.min(visibleCount - 1, preset.shipLines.length - 1)];
 
+  const replay = () => {
+    setVisibleCount(1);
+    setRunId((n) => n + 1);
+  };
+
   const handleSelectTarget = (next: TargetKey) => {
     setTarget(next);
-    setRunId((n) => n + 1);
+    replay();
   };
 
   return (
@@ -258,7 +262,7 @@ export default function HeroShipConsole() {
 
         <button
           type="button"
-          onClick={() => setRunId((n) => n + 1)}
+          onClick={replay}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-surface-950 hover:bg-surface-800 border border-surface-700 text-xs font-mono text-brand-300 transition-colors"
         >
           <RotateCcw

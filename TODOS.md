@@ -36,22 +36,19 @@ maintenance-only: webpack builds get an upgrade notice, not parity work.
    proxy auth and next.config `redirects`/`headers` don't apply to those pages.
    Only short-circuit when the app has no proxy/middleware and no redirect/header
    rules, and drop the non-Next `/public/<key>` route.
-2. **On-demand revalidation doesn't clear pages.** `cf_cache_handler.mjs` `get()`
-   ignores `x-next-cache-tags` (page entries) and `ctx.tags`/`softTags` (fetch
-   entries), so `revalidatePath`/`revalidateTag` keep serving stale content.
-3. **`"use cache"` falls back to in-memory.** The handler is registered under
+2. **`"use cache"` falls back to in-memory.** The handler is registered under
    `Default`/`Remote`; Next reads `DefaultCache`/`RemoteCache` and expects the V2
    handler interface.
-4. **`require()` of node builtins returns a namespace object.** In
+3. **`require()` of node builtins returns a namespace object.** In
    `adapter/adapter.go` (node-native wrapper), `require("events")` is not a
    constructor, which breaks `ws`, `node-fetch` v2 and similar CJS packages.
-5. **`/_next/image` serves non-images.** `runtime_src/image.mjs` doesn't check
+4. **`/_next/image` serves non-images.** `runtime_src/image.mjs` doesn't check
    the upstream content type, doesn't negotiate `Accept`, and doesn't limit
    `w` to the configured sizes.
-6. **`bundle.wasm_modules` and `bundle.vfs_include` are accepted but do nothing.**
+5. **`bundle.wasm_modules` and `bundle.vfs_include` are accepted but do nothing.**
    Wasm imports compile to a path string; `CompileOpts.VFSInclude` is never read.
    VFS files over 2 MiB are dropped silently.
-7. **Smaller items**
+6. **Smaller items**
    - Secrets Store sync always POSTs secrets (no update path; lookup not paginated).
    - D1 migrations: no lock, no checksum, no per-file transaction.
    - DNS: drift on multi-value A/AAAA/TXT records makes apply fail; MX priority

@@ -747,11 +747,15 @@
   },
   "edge_protection": {
     "provider": "cloudflare",
-    "compatibility_date": "2026-05-01",
+    "compatibility_date": "2026-12-01",
     "bindings": [
       "ASSETS (R2)",
+      "UPLOADS (R2)",
+      "DB (D1)",
       "AI",
-      "RATE_LIMIT (KV)"
+      "RATE_LIMIT (KV)",
+      "LAB_KV (KV)",
+      "JOBS (QUEUE)"
     ],
     "enabled": true,
     "public_paths": [

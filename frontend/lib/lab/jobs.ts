@@ -47,11 +47,16 @@ export type MessageOutcome = { ack: true } | { ack: false; delaySeconds: number 
 /** Processes one queue message. Never throws: returns ack or retry. */
 export async function processJobMessage(msg: LabJobMessage, attempts: number): Promise<MessageOutcome> {
   const db = binding("DB");
-  const job = await db
-    .prepare("SELECT id, user_id, kind, input, status FROM lab_jobs WHERE id = ?")
-    .bind(msg.jobId)
-    .first<JobRow>()
-    .catch(() => null);
+  let job: JobRow | null;
+  try {
+    job = await db
+      .prepare("SELECT id, user_id, kind, input, status FROM lab_jobs WHERE id = ?")
+      .bind(msg.jobId)
+      .first<JobRow>();
+  } catch {
+    // A D1 error is not a missing row: retry, or the job stays queued forever.
+    return { ack: false, delaySeconds: 5 * attempts };
+  }
 
   // Deleted or already finished (redelivery): ack so it isn't retried forever.
   if (!job || job.status !== "queued") return { ack: true };

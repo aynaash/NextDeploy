@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { CodeBlock } from "@/components/copy-button";
 import DocPrevNext from "@/components/doc-prev-next";
 import GitHubStarButton from "@/components/github-star-button";
@@ -146,12 +147,12 @@ export default function DocsIndex() {
           </div>
         </div>
         <p className="text-xs sm:text-sm text-surface-300 m-0">
-          <a
+          <Link
             href="/docs/advanced/nextjs-16-turbopack-on-cloudflare"
             className="text-brand-400 hover:text-brand-300 font-medium underline decoration-dotted underline-offset-2"
           >
             How the Turbopack build and the Go adapter work
-          </a>
+          </Link>
         </p>
       </div>
 
@@ -407,9 +408,9 @@ export default function DocsIndex() {
         </ul>
         <p className="text-xs text-surface-400 mt-4 mb-0">
           Deploying to AWS or Cloudflare Workers? The{" "}
-          <a href="/docs/getting-started/requirements" className="text-brand-400 hover:text-brand-300">
+          <Link href="/docs/getting-started/requirements" className="text-brand-400 hover:text-brand-300">
             requirements guide
-          </a>{" "}
+          </Link>{" "}
           covers those too.
         </p>
       </div>
@@ -450,15 +451,19 @@ export default function DocsIndex() {
       <p className="text-muted-300 mb-4">
         Runs as a systemd service on your server. It handles health checks,
         atomic swaps, releases and secret injection, and the CLI talks to it
-        over a Unix socket. <em>You don&apos;t need it for serverless.</em>
+        over a Unix socket. You don&apos;t install it by hand.{" "}
+        <em>You don&apos;t need it for serverless.</em>
       </p>
-      <Tabs defaultValue="script" className="w-full mb-8">
+      <Tabs defaultValue="prepare" className="w-full mb-8">
         <TabsList className="bg-surface-900 border border-surface-700">
-          <TabsTrigger value="script">Install script</TabsTrigger>
+          <TabsTrigger value="prepare">nextdeploy prepare</TabsTrigger>
           <TabsTrigger value="go">Go (source)</TabsTrigger>
         </TabsList>
-        <TabsContent value="script" className="mt-2">
-          <CodeBlock code="curl -sSf https://nextdeploy.org/daemon.sh | sh" />
+        <TabsContent value="prepare" className="mt-2">
+          <CodeBlock code="nextdeploy prepare" />
+          <p className="text-xs text-surface-400 mt-2 mb-0">
+            Run it from your machine. It sets up the server and installs nextdeployd.
+          </p>
         </TabsContent>
         <TabsContent value="go" className="mt-2">
           <CodeBlock code="go install github.com/aynaash/nextdeploy/v2/daemon/cmd/nextdeployd@main" />
@@ -624,7 +629,7 @@ serverless:
       />
 
       <h3 className="text-lg sm:text-xl font-semibold text-white mt-8 mb-3">
-        2. Add <code className="text-brand-400">output: 'standalone'</code>
+        2. Add <code className="text-brand-400">output: &apos;standalone&apos;</code>
       </h3>
       <CodeBlock
         code={`// next.config.mjs
@@ -860,7 +865,7 @@ nextdeploy secrets unset OLD_KEY`}
           {
             icon: <Shield className="w-5 h-5 text-brand-400" />,
             title: "Coraza WAF",
-            desc: "Caddy runs a web application firewall with the OWASP Core Rule Set. It blocks SQL injection, XSS and common exploit attempts before they reach your app.",
+            desc: "Caddy runs a web application firewall with the OWASP Core Rule Set. By default it detects SQL injection, XSS and common exploit attempts and logs them. Set waf.mode: block and it stops them before they reach your app.",
           },
           {
             icon: <Server className="w-5 h-5 text-info-400" />,

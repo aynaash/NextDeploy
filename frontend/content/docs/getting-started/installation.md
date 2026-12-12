@@ -26,13 +26,13 @@ The script downloads the release binary for your OS and architecture, installs `
 
 ## Windows
 
-Run the PowerShell installer:
+In Command Prompt, download the installer and run it:
 
-```powershell
-irm https://nextdeploy.org/install.bat | iex
+```bat
+curl.exe -sSfO https://nextdeploy.org/install.bat && install.bat
 ```
 
-Or download `install.bat` from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat).
+`install.bat` is a batch file, so it can't be piped into PowerShell's `iex`. You can also download it from [https://nextdeploy.org/install.bat](https://nextdeploy.org/install.bat) and run it.
 
 ## Build from source
 

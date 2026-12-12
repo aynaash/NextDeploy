@@ -1,7 +1,7 @@
 // @ts-check
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { bump, compare, countEslint, countTsc, main, merge } from "./jsratchet.mjs";
@@ -28,6 +28,22 @@ test("counts tsc errors per file and code, including global errors", () => {
     "c.mjs": { "tsc/TS2339": 1 },
     "<global>": { "tsc/TS5083": 1 },
   });
+});
+
+test("countTsc refuses output that is not tsc findings (tsc did not run)", () => {
+  // What js-tsc.txt holds when typescript-7 is missing: a Node error, which
+  // matches neither finding pattern and used to count as zero findings.
+  const crash = [
+    "node:internal/modules/cjs/loader:1386",
+    "  throw err;",
+    "Error: Cannot find module '/repo/node_modules/typescript-7/bin/tsc'",
+  ].join("\n");
+  assert.throws(() => countTsc(crash), /not tsc output/);
+});
+
+test("countTsc accepts empty output (a clean run)", () => {
+  assert.deepEqual(countTsc(""), {});
+  assert.deepEqual(countTsc("\n"), {});
 });
 
 test("merge sums counts and totals", () => {
@@ -75,4 +91,19 @@ test("main: usage and bad flags exit 2", () => {
   const io = { cwd: "/", stdout: () => undefined, stderr: () => undefined };
   assert.equal(main(["--bogus", "x"], io), 2);
   assert.equal(main(["check", "--nope", "x"], io), 2);
+});
+
+test("main: a tsc that did not run or a missing ESLint report fails the check", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "jsratchet-"));
+  const err = /** @type {string[]} */ ([]);
+  const io = { cwd: dir, stdout: () => undefined, stderr: (/** @type {string} */ s) => err.push(s) };
+  writeFileSync(path.join(dir, ".js-lint-baseline.json"), JSON.stringify({ total: 0, files: {} }));
+  writeFileSync(path.join(dir, "js-lint.json"), "[]");
+  writeFileSync(path.join(dir, "js-tsc.txt"), "Error: Cannot find module 'typescript-7/bin/tsc'\n");
+  assert.equal(main(["check"], io), 1);
+  assert.match(err.join(""), /tsc did not run/);
+
+  writeFileSync(path.join(dir, "js-tsc.txt"), "");
+  rmSync(path.join(dir, "js-lint.json"));
+  assert.equal(main(["check"], io), 1, "ESLint crashed before writing its report");
 });
