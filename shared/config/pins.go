@@ -31,19 +31,16 @@ type pinRule struct {
 	advice func(string) string
 }
 
-// providerCloudflare is serverless.provider for Cloudflare Workers.
-const providerCloudflare = "cloudflare"
-
 // pinRules are the settings FindOutdatedPins checks. Environment overrides
 // can't set either, so only these exact paths count.
 func pinRules() []pinRule {
 	return []pinRule{
 		{
-			path:   []string{targetServerless, providerCloudflare, "compatibility_date"},
+			path:   []string{TargetServerless, ProviderCloudflare, "compatibility_date"},
 			latest: LatestCFCompatDate,
 			advice: CFCompatDateAdvice,
 		},
-		{path: []string{targetServerless, "runtime"}, latest: LatestLambdaNodeRuntime, advice: LambdaRuntimeAdvice},
+		{path: []string{TargetServerless, "runtime"}, latest: LatestLambdaNodeRuntime, advice: LambdaRuntimeAdvice},
 	}
 }
 

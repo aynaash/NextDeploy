@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // bindingNames records which binding kind first claimed each Worker binding
 // name. All binding kinds share one env namespace, so a name may appear once.
@@ -54,10 +57,10 @@ func validateCFBindings(bindings *CFBindings) error {
 
 	return firstError(
 		func() error { return checkBindings(seen, "r2", bindings.R2, r2BindingName, nil) },
-		func() error { return checkBindings(seen, "d1", bindings.D1, d1BindingName, nil) },
-		func() error { return checkBindings(seen, "kv", bindings.KV, kvBindingName, nil) },
+		func() error { return checkBindings(seen, "d1", bindings.D1, d1BindingName, checkD1Binding) },
+		func() error { return checkBindings(seen, "kv", bindings.KV, kvBindingName, checkKVBinding) },
 		func() error {
-			return checkBindings(seen, "hyperdrive", bindings.Hyperdrive, hyperdriveBindingName, nil)
+			return checkBindings(seen, "hyperdrive", bindings.Hyperdrive, hyperdriveBindingName, checkHyperdriveBinding)
 		},
 		func() error {
 			return checkBindings(seen, "queues.producers", bindings.Queues.producers(), queueProducerName, nil)
@@ -70,7 +73,9 @@ func validateCFBindings(bindings *CFBindings) error {
 		func() error {
 			return checkBindings(seen, "workflows", bindings.Workflows, workflowBindingName, checkWorkflow)
 		},
-		func() error { return checkBindings(seen, "secrets_store", bindings.SecretsStore, secretStoreName, nil) },
+		func() error {
+			return checkBindings(seen, "secrets_store", bindings.SecretsStore, secretStoreName, checkSecretStoreBinding)
+		},
 		func() error { return checkBindings(seen, "images", bindings.Images, imagesBindingName, nil) },
 		func() error {
 			return checkBindings(seen, "services", bindings.Services, serviceBindingName, checkService)
@@ -80,10 +85,11 @@ func validateCFBindings(bindings *CFBindings) error {
 			return checkBindings(seen, "analytics_engine", bindings.AnalyticsEngine, analyticsEngineName, checkAnalyticsEngine)
 		},
 		func() error {
-			return checkBindings(seen, "dispatch_namespaces", bindings.DispatchNamespaces, dispatchNamespaceName, nil)
+			return checkBindings(seen, "dispatch_namespaces", bindings.DispatchNamespaces, dispatchNamespaceName,
+				checkDispatchNamespace)
 		},
 		func() error {
-			return checkBindings(seen, "mtls_certificates", bindings.MTLSCertificates, mtlsBindingName, nil)
+			return checkBindings(seen, "mtls_certificates", bindings.MTLSCertificates, mtlsBindingName, checkMTLS)
 		},
 		func() error {
 			return checkBindings(seen, "ratelimit", bindings.RateLimiters, rateLimiterName, checkRateLimiter)
@@ -146,13 +152,69 @@ func checkAnalyticsEngine(ae *CFAnalyticsEngineBinding) error {
 	return nil
 }
 
-func checkRateLimiter(rl *CFRateLimiterBinding) error {
-	if rl.Period != rateLimitPeriodShort && rl.Period != rateLimitPeriodLong {
+func checkRateLimiter(limiter *CFRateLimiterBinding) error {
+	if limiter.NamespaceID == "" {
+		return cfInvalid("serverless.cloudflare.bindings.ratelimit[%s]: namespace_id is required", limiter.Name)
+	}
+
+	if limiter.Limit < 1 {
+		return cfInvalid("serverless.cloudflare.bindings.ratelimit[%s]: limit must be 1 or more (got %d)",
+			limiter.Name, limiter.Limit)
+	}
+
+	if limiter.Period != rateLimitPeriodShort && limiter.Period != rateLimitPeriodLong {
 		return cfInvalid("serverless.cloudflare.bindings.ratelimit[%s]: period must be 10 or 60 seconds (got %d)",
-			rl.Name, rl.Period)
+			limiter.Name, limiter.Period)
 	}
 
 	return nil
+}
+
+// The checks below mirror what the Worker upload (cli/internal/serverless/
+// cloudflare/bindings.go) refuses, so a missing id fails at load instead of
+// after a build. Aliases are already folded (normalizeBindingAliases).
+
+// checkD1Binding requires id or ref.
+func checkD1Binding(db *CFD1Binding) error {
+	return needOneOf("d1", db.Name, "id or ref", db.ID, db.Ref)
+}
+
+// checkKVBinding requires namespace_id (or its alias id) or ref.
+func checkKVBinding(kv *CFKVBinding) error {
+	return needOneOf("kv", kv.Name, "namespace_id or ref", kv.NamespaceID, kv.IDAlias, kv.Ref)
+}
+
+// checkHyperdriveBinding requires id or ref.
+func checkHyperdriveBinding(hd *CFHyperdriveBinding) error {
+	return needOneOf("hyperdrive", hd.Name, "id or ref", hd.ID, hd.Ref)
+}
+
+// checkSecretStoreBinding requires secret_name and store_id or ref.
+func checkSecretStoreBinding(store *CFSecretStoreBinding) error {
+	if store.SecretName == "" {
+		return cfInvalid("serverless.cloudflare.bindings.secrets_store[%s]: secret_name is required", store.Name)
+	}
+
+	return needOneOf("secrets_store", store.Name, "store_id or ref", store.StoreID, store.Ref)
+}
+
+// checkDispatchNamespace requires namespace or ref.
+func checkDispatchNamespace(dispatch *CFDispatchNamespaceBinding) error {
+	return needOneOf("dispatch_namespaces", dispatch.Name, "namespace or ref", dispatch.Namespace, dispatch.Ref)
+}
+
+// checkMTLS requires certificate_id.
+func checkMTLS(cert *CFMTLSBinding) error {
+	return needOneOf("mtls_certificates", cert.Name, "certificate_id", cert.CertificateID)
+}
+
+// needOneOf fails unless one of values is non-empty.
+func needOneOf(kind, name, keys string, values ...string) error {
+	if slices.ContainsFunc(values, func(v string) bool { return v != "" }) {
+		return nil
+	}
+
+	return cfInvalid("serverless.cloudflare.bindings.%s[%s]: %s is required", kind, name, keys)
 }
 
 // Name accessors, one per binding type, for the generic helpers above and in

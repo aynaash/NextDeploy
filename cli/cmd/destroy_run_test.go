@@ -50,7 +50,7 @@ func TestRunDestroyEarlyExits(t *testing.T) {
 		},
 		{
 			name: "unknown target", yaml: "version: \"1\"\ntarget_type: lambda\napp:\n  name: demo\n",
-			opts: destroyTestOptions(false, true, ""), stdin: "", wantCode: 1, wantLog: "Unknown or unsupported target_type",
+			opts: destroyTestOptions(false, true, ""), stdin: "", wantCode: 1, wantLog: `target_type "lambda" is not valid: use vps or serverless`,
 		},
 		{
 			name: "vps without servers", yaml: "version: \"1\"\napp:\n  name: demo\n",
@@ -62,7 +62,7 @@ func TestRunDestroyEarlyExits(t *testing.T) {
 		},
 		{
 			name: "unsupported provider", yaml: "version: \"1\"\napp:\n  name: demo\nserverless:\n  provider: azure\n",
-			opts: destroyTestOptions(false, true, ""), stdin: "", wantCode: 1, wantLog: "Unsupported serverless provider: azure",
+			opts: destroyTestOptions(false, true, ""), stdin: "", wantCode: 1, wantLog: `serverless.provider "azure" is not valid: use aws or cloudflare`,
 		},
 	}
 

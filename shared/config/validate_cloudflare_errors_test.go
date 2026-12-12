@@ -171,13 +171,84 @@ func TestValidateCloudflareConfig_ErrorText(t *testing.T) {
 			want: `serverless.cloudflare.bindings.services[SVC]: target service name is required`,
 		},
 		{
+			name: "d1 binding id",
+			body: "    bindings:\n      d1: [{ name: DB }]\n",
+			want: `serverless.cloudflare.bindings.d1[DB]: id or ref is required`,
+		},
+		{
+			name: "kv binding id",
+			body: "    bindings:\n      kv: [{ name: KV }]\n",
+			want: `serverless.cloudflare.bindings.kv[KV]: namespace_id or ref is required`,
+		},
+		{
+			name: "hyperdrive binding id",
+			body: "    bindings:\n      hyperdrive: [{ name: HD }]\n",
+			want: `serverless.cloudflare.bindings.hyperdrive[HD]: id or ref is required`,
+		},
+		{
+			name: "secrets store secret name",
+			body: "    bindings:\n      secrets_store: [{ name: SS, store_id: s }]\n",
+			want: `serverless.cloudflare.bindings.secrets_store[SS]: secret_name is required`,
+		},
+		{
+			name: "secrets store id",
+			body: "    bindings:\n      secrets_store: [{ name: SS, secret_name: k }]\n",
+			want: `serverless.cloudflare.bindings.secrets_store[SS]: store_id or ref is required`,
+		},
+		{
+			name: "dispatch namespace",
+			body: "    bindings:\n      dispatch_namespaces: [{ name: DN }]\n",
+			want: `serverless.cloudflare.bindings.dispatch_namespaces[DN]: namespace or ref is required`,
+		},
+		{
+			name: "mtls certificate",
+			body: "    bindings:\n      mtls_certificates: [{ name: M }]\n",
+			want: `serverless.cloudflare.bindings.mtls_certificates[M]: certificate_id is required`,
+		},
+		{
+			name: "rate limiter namespace",
+			body: "    bindings:\n      ratelimit: [{ name: RL, limit: 5, period: 10 }]\n",
+			want: `serverless.cloudflare.bindings.ratelimit[RL]: namespace_id is required`,
+		},
+		{
+			name: "rate limiter limit",
+			body: "    bindings:\n      ratelimit: [{ name: RL, namespace_id: ns, period: 10 }]\n",
+			want: `serverless.cloudflare.bindings.ratelimit[RL]: limit must be 1 or more (got 0)`,
+		},
+		{
+			name: "resource name",
+			body: "    resources:\n      kv: [{ binding: KV }]\n",
+			want: `serverless.cloudflare.resources.kv entry requires name`,
+		},
+		{
+			name: "ai gateway slug",
+			body: "    resources:\n      ai_gateway: [{ cache_ttl: 5 }]\n",
+			want: `serverless.cloudflare.resources.ai_gateway entry requires slug`,
+		},
+		{
+			name: "dns fields",
+			body: "    resources:\n      dns: [{ name: www, type: A }]\n",
+			want: `serverless.cloudflare.resources.dns[www]: zone, name and content are required`,
+		},
+		{
+			name: "zone settings zone",
+			body: "    resources:\n      zone_settings: { min_ttl: 60 }\n",
+			want: `serverless.cloudflare.resources.zone_settings: zone is required`,
+		},
+		{
+			name: "zone settings auto ttl",
+			body: "    resources:\n      zone_settings: { zone: example.com, min_ttl: 1 }\n",
+			want: `serverless.cloudflare.resources.zone_settings.min_ttl=1 (auto) is not a valid floor; ` +
+				`pick an explicit number of seconds`,
+		},
+		{
 			name: "analytics dataset",
 			body: "    bindings:\n      analytics_engine: [{ name: AE }]\n",
 			want: `serverless.cloudflare.bindings.analytics_engine[AE]: dataset is required`,
 		},
 		{
 			name: "rate limiter period",
-			body: "    bindings:\n      ratelimit: [{ name: RL, period: 30 }]\n",
+			body: "    bindings:\n      ratelimit: [{ name: RL, namespace_id: ns1, limit: 5, period: 30 }]\n",
 			want: `serverless.cloudflare.bindings.ratelimit[RL]: period must be 10 or 60 seconds (got 30)`,
 		},
 		{
@@ -222,25 +293,31 @@ func TestValidateCloudflareConfig_AcceptsEveryKind(t *testing.T) {
     resources:
       vectorize: [{ name: vec, dimensions: 3, metric: cosine, metadata_indexes: [{ property_name: p, type: number }] }]
       d1: [{ name: db, read_replication: disabled }, { name: db2 }]
-      dns: [{ name: www, type: cname }]
+      dns: [{ zone: example.com, name: www, type: cname, content: example.net }]
+      ai_gateway: [{ slug: gw }]
+      dispatch_namespaces: [{ name: tenants }]
+      secrets_store: [{ name: store }]
+      r2: [{ name: bucket }]
+      kv: [{ name: kv }]
+      zone_settings: { zone: example.com, min_ttl: 60 }
     bindings:
       r2: [{ name: R2 }]
-      d1: [{ name: D1 }]
-      kv: [{ name: KV }]
-      hyperdrive: [{ name: HD }]
+      d1: [{ name: D1, ref: db }]
+      kv: [{ name: KV, id: kv-id }]
+      hyperdrive: [{ name: HD, id: hd-id }]
       queues: { producers: [{ name: Q, queue: q }] }
       vectorize: [{ name: VEC }]
       ai: [{ name: AI }]
       durable_objects: [{ name: DO, class: Room }]
       workflows: [{ binding: WF, name: wf, class_name: Flow }]
-      secrets_store: [{ name: SS }]
+      secrets_store: [{ name: SS, store_id: store, secret_name: key }]
       images: [{ name: IMG }]
       services: [{ name: SVC, service: auth }]
       browser: [{ name: BR }]
       analytics_engine: [{ name: AE, dataset: ds }]
-      dispatch_namespaces: [{ name: DN }]
-      mtls_certificates: [{ name: MTLS }]
-      ratelimit: [{ name: RL, period: 60 }, { name: RL10, period: 10 }]
+      dispatch_namespaces: [{ name: DN, namespace: tenants }]
+      mtls_certificates: [{ name: MTLS, certificate_id: cert }]
+      ratelimit: [{ name: RL, namespace_id: "1", limit: 5, period: 60 }, { name: RL10, namespace_id: "2", limit: 5, period: 10 }]
       plain_text: [{ name: PT, value: v }]
       version_metadata: { name: META }
 `)

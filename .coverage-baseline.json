@@ -60,6 +60,7 @@
     "tools/covratchet": 97.01,
     "tools/docfacts": 97.67,
     "tools/lintratchet": 98.26,
-    "tools/releasesign": 95.35
+    "tools/releasesign": 95.35,
+    "tools/schemagen": 98.9
   }
 }
