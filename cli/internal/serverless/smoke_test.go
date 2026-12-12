@@ -446,6 +446,17 @@ func TestIsSkippableSmokeRoute(t *testing.T) {
 		"/500":       true,
 		"/about":     false,
 		"/blog/post": false,
+		// The Worker answers these 403 unless its own cron / queue handler
+		// sends them (shared/nextcompile isInternalTriggerPath).
+		"/api/cron":          true,
+		"/api/cron/":         true,
+		"/API/Cron":          true,
+		"/api/queue/jobs":    true,
+		"/api/queue":         true,
+		"/api/cronjobs":      false,
+		"/api/queued":        false,
+		"/api/health":        false,
+		"/docs/api/cron-faq": false,
 	}
 	for path, want := range tests {
 		if got := isSkippableSmokeRoute(path); got != want {
