@@ -62,6 +62,9 @@ type probe struct {
 	BodyHash string            `json:"bodyHash"`
 	Facts    map[string]string `json:"facts,omitempty"`
 	Body     string            `json:"-"`
+	// cookies are the raw Set-Cookie values, for scenarios that sign in
+	// through the app and send its session cookie back. Never compared.
+	cookies []string
 }
 
 // observation is everything one side produced for one scenario.
@@ -151,7 +154,7 @@ func (obs *observation) do(label string, req *request) *probe {
 
 	prb := &probe{
 		Label: label, Request: req.method + " " + req.path, Status: 0,
-		Headers: map[string]string{}, BodyHash: "", Facts: map[string]string{}, Body: "",
+		Headers: map[string]string{}, BodyHash: "", Facts: map[string]string{}, Body: "", cookies: nil,
 	}
 	obs.Probes = append(obs.Probes, prb)
 
@@ -171,6 +174,7 @@ func (obs *observation) do(label string, req *request) *probe {
 
 	prb.Status = res.StatusCode
 	prb.Headers = selectHeaders(res.Header, side.base)
+	prb.cookies = res.Header.Values("Set-Cookie")
 
 	if req.stream {
 		prb.Facts["bursts>1"] = strconv.FormatBool(timing.bursts > 1)

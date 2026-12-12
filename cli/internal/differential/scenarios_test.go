@@ -88,6 +88,8 @@ func scenarios(env *harnessEnv) []scenario {
 		scenario{name: "cache isolation between users", run: isolation},
 		scenario{name: "ISR revalidateTag", run: isrTag},
 		scenario{name: "ISR revalidatePath and time window", run: isrPath},
+		scenario{name: "dashboard: Better Auth sign-up, session and sign-out", run: dashboardAuth},
+		scenario{name: "dashboard: Better Auth sign-in limit", run: dashboardSignInLimit},
 		// Last: it uses up the rate-limit bucket of its own client IP.
 		scenario{name: "rate limit", run: rateLimit},
 	)

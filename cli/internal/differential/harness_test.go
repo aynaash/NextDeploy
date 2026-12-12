@@ -24,6 +24,8 @@ const (
 	// only ever exists in this test.
 	localAuthSecret = "differential-test-auth-secret-not-a-real-secret"
 	localInvite     = "differential-invite"
+	// localBetterAuthSecret signs the test dashboard's Better Auth sessions.
+	localBetterAuthSecret = "differential-better-auth-secret-0123456789abcdef"
 
 	sessionTTL = time.Hour
 
@@ -138,7 +140,11 @@ func envSeconds(t *testing.T, name string, fallback time.Duration) time.Duration
 // secrets are the Worker secrets (secret_text bindings) and the reference
 // server's environment: the same values on both sides.
 func (e *harnessEnv) secrets() map[string]string {
-	return map[string]string{"AUTH_SECRET": e.authSecret, "LAB_INVITE_CODE": localInvite}
+	return map[string]string{
+		"AUTH_SECRET":        e.authSecret,
+		"LAB_INVITE_CODE":    localInvite,
+		"BETTER_AUTH_SECRET": localBetterAuthSecret,
+	}
 }
 
 // runtimeVars are set on both sides at runtime, never at build time, so the
