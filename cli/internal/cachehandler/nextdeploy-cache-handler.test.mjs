@@ -309,9 +309,10 @@ async function fakeRedisServer(options = {}) {
     socket.on("data", (chunk) => {
       buf = Buffer.concat([buf, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
       for (;;) {
-        // Bytes that are not RESP (a TLS ClientHello from a rediss:// client)
-        // drop the connection, as Redis does. A throw here would escape the
-        // test as an uncaught exception, often after the test has ended.
+        // A client that does not speak RESP (a TLS ClientHello starts with
+        // 0x16) makes parseReply throw. Thrown inside this event handler it
+        // would be an uncaught exception that fails the whole file, whenever
+        // the bytes land. Real Redis drops such a connection; so do we.
         let r;
         try {
           r = parseReply(buf, 0);
@@ -567,6 +568,26 @@ void test("RedisClient: rediss:// to a server without TLS fails instead of sendi
     assert.equal(srv.commands.length, 0, "no command reached the plain-text server");
   } finally {
     client.close();
+    await srv.close();
+  }
+});
+
+void test("fake Redis server drops a client that does not speak RESP instead of throwing", { timeout: 5000 }, async () => {
+  // A TLS ClientHello starts with 0x16 and, by chance, can carry "\r\n" in
+  // its random bytes. That used to throw inside the server's data handler and
+  // fail this whole file at random.
+  const srv = await fakeRedisServer();
+  try {
+    const sock = net.connect(srv.port, "127.0.0.1");
+    await new Promise((resolve, reject) => {
+      sock.once("connect", resolve);
+      sock.once("error", reject);
+    });
+    const closed = new Promise((resolve) => sock.once("close", resolve));
+    sock.write(Buffer.from([0x16, 0x03, 0x01, 0x0d, 0x0a]));
+    await closed;
+    assert.equal(srv.commands.length, 0);
+  } finally {
     await srv.close();
   }
 });

@@ -299,8 +299,12 @@ export function compileNonPath(value, params) {
       .replace(new RegExp(`:${k}\\+`, "g"), `:${key}--ESCAPED_PARAM_PLUS`)
       .replace(new RegExp(`:${k}(?!\\w)`, "g"), `--ESCAPED_PARAM_COLON${key}`);
   }
+  // Backslash is escaped too. Next leaves it out, so its compile step eats a
+  // backslash in a value that has a param ("x\\y:id" loses one, "a\:id"
+  // keeps ":id" unsubstituted) while a value without a param keeps it. Here
+  // a backslash is always literal, both ways.
   v = v
-    .replace(/(:|\*|\?|\+|\(|\)|\{|\})/g, "\\$1")
+    .replace(/(\\|:|\*|\?|\+|\(|\)|\{|\})/g, "\\$1")
     .replace(/--ESCAPED_PARAM_PLUS/g, "+")
     .replace(/--ESCAPED_PARAM_COLON/g, ":")
     .replace(/--ESCAPED_PARAM_QUESTION/g, "?")
