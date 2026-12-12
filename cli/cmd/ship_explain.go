@@ -287,7 +287,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Post-deploy smoke verify",
 			Narrative: "Probes up to four URLs (root + three static routes) with 3-attempt retry, 5s delay. " +
 				"Non-fatal by default — CI callers can opt into FailOnError to gate the deploy on this check.",
-			Ref:      "cli/internal/serverless/smoke.go:112",
+			Ref:      "cli/internal/serverless/smoke.go:113",
 			Function: "SmokeVerify",
 			Input:    "cfg.App.Domain + meta.RouteInfo.StaticRoutes",
 			Output:   "probe results logged; error returned only when FailOnError is set",

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -378,6 +379,11 @@ func smokeBaseURL(cfg *config.NextDeployConfig, baseOverride string) string {
 	return strings.TrimSuffix(scheme+domain, "/")
 }
 
+// smokeTriggerPath matches the cron and queue trigger routes as the
+// Worker's isInternalTriggerPath does (shared/nextcompile/nextserver.go),
+// on a lowercased path.
+var smokeTriggerPath = regexp.MustCompile(`(^|/)api/cron/?$|(^|/)api/queue(/|$)`)
+
 // smokeStaticPaths picks up to maxSmokeStaticRoutes probe-worthy static routes.
 func smokeStaticPaths(meta *nextcore.NextCorePayload) []string {
 	if meta == nil {
@@ -401,11 +407,17 @@ func smokeStaticPaths(meta *nextcore.NextCorePayload) []string {
 	return paths
 }
 
-// isSkippableSmokeRoute excludes root (already probed first) and Next.js
+// isSkippableSmokeRoute excludes root (already probed first), Next.js
 // internal/error routes (/_not-found, /_global-error, /_error, /404, /500)
-// whose expected status codes are 404/500 rather than 2xx.
+// whose expected status codes are 404/500 rather than 2xx, and the cron and
+// queue trigger routes, which the Worker answers 403 unless its own
+// scheduled() / queue() handler calls them.
 func isSkippableSmokeRoute(path string) bool {
 	if path == "" || path == "/" {
+		return true
+	}
+
+	if smokeTriggerPath.MatchString(strings.ToLower(path)) {
 		return true
 	}
 
