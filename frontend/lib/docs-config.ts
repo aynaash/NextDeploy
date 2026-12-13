@@ -43,6 +43,8 @@ export const docCategories: DocCategory[] = [
             { title: 'From one server to several', href: '/docs/vps/multi-server' },
             { title: 'Several servers', href: '/docs/vps/several-servers' },
             { title: 'Load Balancer', href: '/docs/vps/load-balancer' },
+            { title: 'Google Cloud', href: '/docs/vps/google-cloud' },
+            { title: 'Azure', href: '/docs/vps/azure' },
         ],
     },
     {
