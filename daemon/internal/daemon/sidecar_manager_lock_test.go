@@ -48,6 +48,10 @@ func TestSidecarUpsertDoesNotHoldLockWhileClosingOldTable(t *testing.T) {
 		t.Fatal("revalidation did not start")
 	}
 
+	// Read the current table before starting the swap. Read after, a fast
+	// swap could already have replaced it, and the wait below would then
+	// watch the new table for a change that has already happened.
+	first := instance.handler.Load()
 	swapped := make(chan error, 1)
 
 	go func() {
@@ -58,7 +62,6 @@ func TestSidecarUpsertDoesNotHoldLockWhileClosingOldTable(t *testing.T) {
 	// The hot swap is now waiting in old.Close for the revalidation. Wait
 	// until it has swapped the table so the lock window has passed.
 	deadline := time.Now().Add(sidecarLockTestWait)
-	first := instance.handler.Load()
 
 	for instance.handler.Load() == first {
 		if time.Now().After(deadline) {
