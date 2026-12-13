@@ -85,7 +85,7 @@ Most people keep their deploy credentials in the same Doppler config as their ap
 | R2 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PARENT_ACCESS_KEY_ID` |
 | AWS | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE` |
 | Git, registries, platforms | `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `VERCEL_TOKEN` |
-| VPS and SSH | `VPS_HOST`, `VPS_HOST_*`, `VPS_USER`, `VPS_USERNAME`, `VPS_KEY_PATH`, `VPS_SSH_KEY_PATH`, `SSH_PRIVATE_KEY`, `SSH_KEY`, `SSH_KEY_PASSPHRASE` |
+| VPS and SSH | `VPS_HOST`, `VPS_USER`, `VPS_USERNAME`, `VPS_KEY_PATH`, `VPS_SSH_KEY_PATH`, `SSH_PRIVATE_KEY` and each one's per-server `_*` form, plus `SSH_KEY`, `SSH_KEY_PASSPHRASE` |
 | NextDeploy | `NEXTDEPLOY_*` |
 | Doppler | `DOPPLER_*` (always dropped, even if you include it) |
 | Build-time public | `NEXT_PUBLIC_*` |

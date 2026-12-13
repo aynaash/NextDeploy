@@ -52,8 +52,6 @@ func TestRenderGitLabCIWorkflow_HardeningAndDopplerFirst(t *testing.T) {
 		"SSH_PRIVATE_KEY",
 		"SSH_KNOWN_HOSTS",
 		"chmod 700 ~/.ssh",
-		"chmod 600 ~/.ssh/id_ed25519",
-		"chmod 600 ~/.ssh/id_rsa",
 		"chmod 600 ~/.ssh/known_hosts",
 		"nextdeploy apply --yes",
 		"nextdeploy ship --no-provision --verify",
@@ -62,6 +60,25 @@ func TestRenderGitLabCIWorkflow_HardeningAndDopplerFirst(t *testing.T) {
 		if !strings.Contains(yml, want) {
 			t.Errorf("GitLab CI workflow missing %q", want)
 		}
+	}
+}
+
+// The private key reaches nextdeploy as SSH_PRIVATE_KEY, the way it does on
+// the developer's machine; CI never writes it to a file.
+func TestRenderedWorkflowsKeepTheKeyOffDisk(t *testing.T) {
+	for name, yml := range map[string]string{
+		"github": RenderDeployWorkflow(),
+		"gitlab": RenderGitLabCIWorkflow(TargetVPS),
+	} {
+		for _, gone := range []string{"id_ed25519", "id_rsa", `echo "$KEY"`} {
+			if strings.Contains(yml, gone) {
+				t.Errorf("%s workflow still writes the key to disk (%q)", name, gone)
+			}
+		}
+	}
+
+	if !strings.Contains(RenderDeployWorkflow(), "SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}") {
+		t.Error("GitHub workflow no longer passes SSH_PRIVATE_KEY to nextdeploy")
 	}
 }
 
@@ -88,7 +105,7 @@ func TestRenderGitLabCIWorkflow_SingleTarget(t *testing.T) {
 			}
 
 			hasApply := strings.Contains(yml, "nextdeploy apply --yes")
-			hasSSH := strings.Contains(yml, "~/.ssh/id_ed25519")
+			hasSSH := strings.Contains(yml, "~/.ssh/known_hosts")
 
 			if hasApply != (target == TargetCloudflare) {
 				t.Errorf("apply present = %v for %s", hasApply, target)

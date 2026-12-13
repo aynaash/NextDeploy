@@ -508,7 +508,7 @@ func connectSSHWithin(
 		return nil, localConfigError{fmt.Errorf("invalid server config: %w", err)}
 	}
 
-	authMethods, err := getAuthMethods(cfg)
+	authMethods, err := getAuthMethods(ctx, cfg)
 	if err != nil {
 		return nil, localConfigError{err}
 	}
@@ -647,39 +647,6 @@ func newClientConfig(user string, auth []ssh.AuthMethod, hostKeyCallback ssh.Hos
 			Ciphers:      sshCiphers(),
 		},
 	}
-}
-
-func getAuthMethods(cfg *config.ServerConfig) ([]ssh.AuthMethod, error) {
-	if cfg.KeyPath == "" {
-		return nil, fmt.Errorf("%w for server %s", errNoKeyPath, cfg.Name)
-	}
-
-	expandedPath, err := expandKeyPath(cfg.KeyPath)
-	if err != nil {
-		return nil, err
-	}
-
-	serverlogger.Debug("Key path resolution: %s -> %s", cfg.KeyPath, expandedPath)
-
-	// #nosec G304 -- key path comes from the operator's own nextdeploy.yml.
-	key, err := os.ReadFile(expandedPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read SSH key file %s (resolved to %s): %w",
-			cfg.KeyPath, expandedPath, err)
-	}
-
-	signer, err := parseSigner(key, cfg.KeyPassphrase)
-	if err != nil {
-		return nil, err
-	}
-
-	authMethods := []ssh.AuthMethod{ssh.PublicKeys(signer)}
-
-	if cfg.Password != "" {
-		authMethods = append(authMethods, ssh.Password(cfg.Password))
-	}
-
-	return authMethods, nil
 }
 
 // expandKeyPath expands a leading "~" to the home directory and then any

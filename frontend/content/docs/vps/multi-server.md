@@ -2,7 +2,7 @@
 title: From one server to several
 lede: "The steps, in order, to move a Next.js app from one VPS to several: servers, prepare, a shared cache, TLS, a load balancer, then ship, drain, status and rollback across all of them."
 status: ready
-sourceRef: shared/config/types.go, shared/config/deployment.go, shared/config/ingress.go, cli/cmd/prepare.go, cli/cmd/cache.go, cli/internal/fleet/readiness.go, cli/internal/fleet/drain.go, cli/internal/fleet/rollback.go, cli/cmd/status_fleet.go
+sourceRef: shared/config/types.go, cli/internal/server/auth.go, shared/config/server_resolve.go, shared/config/deployment.go, shared/config/ingress.go, cli/cmd/prepare.go, cli/cmd/cache.go, cli/internal/fleet/readiness.go, cli/internal/fleet/drain.go, cli/internal/fleet/rollback.go, cli/cmd/status_fleet.go
 related:
   - title: Several servers
     href: /docs/vps/several-servers
@@ -144,6 +144,26 @@ It builds once and gives that build one release id on every server. Before it ch
 It also refuses if a server can't be reached, unless you pass `--allow-partial` (the skipped servers keep their old release, and the output lists them). The full list of checks is in the [CLI reference](/docs/cli/reference#shared-state-readiness).
 
 Then it uploads to every server and unpacks the release next to the live one. Nothing switches until every server has it. Then it switches `batch_size` servers at a time, each behind the daemon's health check.
+
+### The same deploy from your laptop and from your own CI
+
+Every server can use the same SSH key, and the key can live in one place: Doppler, or a GitHub secret. `nextdeploy` picks its key in this order, for each server:
+
+1. `key_path`, when the file exists. On your laptop, that's `~/.ssh/id_ed25519`.
+2. The key's contents in `ssh_key`, `SSH_PRIVATE_KEY_<SERVER>` (`web-01` reads `SSH_PRIVATE_KEY_WEB_01`), then `SSH_PRIVATE_KEY`. The key is read in memory and never written to disk.
+3. Any key loaded in `ssh-agent`.
+
+So the `nextdeploy.yml` above works unchanged in CI, where `~/.ssh/id_ed25519` doesn't exist. Keep the key in Doppler and both places run the same command:
+
+```bash
+doppler run -- nextdeploy ship --all
+```
+
+On your laptop, `doppler run` fills `SSH_PRIVATE_KEY` from your Doppler config. In GitHub Actions, `nextdeploy generate-ci` writes a workflow that does the same with a `DOPPLER_TOKEN` secret, or reads `SSH_PRIVATE_KEY` from GitHub's own secrets if you don't use Doppler. Neither writes the key to a file.
+
+To give one server its own key, set `SSH_PRIVATE_KEY_<SERVER>` next to the shared one. `key_path` can also name a public key (`~/.ssh/id_ed25519.pub`): `nextdeploy` then signs with the matching key in `ssh-agent` (a hardware key, 1Password), and the private key never has to be on disk. If `<key>-cert.pub` sits next to the key, `nextdeploy` offers that SSH certificate first.
+
+These variables are deploy credentials, so `ship` never pushes them into your app's environment, even when they're in the same Doppler config as your app's secrets. [Doppler](/docs/secrets/doppler) lists everything it keeps out.
 
 ## 7. Rolling deploys, drain and undrain
 

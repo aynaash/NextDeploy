@@ -133,11 +133,9 @@ jobs:
           curl -fsSL https://nextdeploy.org/install.sh | bash
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Configure SSH (VPS Target Only)
+      - name: Pin the server's host key (VPS Target Only)
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
           echo "${{ secrets.SSH_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
 
       - name: Build, Ship & Verify
@@ -147,6 +145,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           NEXTDEPLOY_ENCRYPTION_KEY: ${{ secrets.NEXTDEPLOY_ENCRYPTION_KEY }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }} # read in memory, never written to disk
         run: |
           nextdeploy ship --verify --verbose
 ```
@@ -163,7 +162,7 @@ jobs:
 - `NEXTDEPLOY_ENCRYPTION_KEY`: (Optional) 32-byte hex key for encrypted state files.
 
 ### For a bare-metal VPS
-- `SSH_PRIVATE_KEY`: Private SSH key authorized in `/root/.ssh/authorized_keys` or `/home/deploy/.ssh/authorized_keys`.
+- `SSH_PRIVATE_KEY`: Private SSH key authorized in `/root/.ssh/authorized_keys` or `/home/deploy/.ssh/authorized_keys`. `nextdeploy` reads it from the environment when `key_path` in `nextdeploy.yml` points at a file that doesn't exist, so the same config works on your laptop and in CI. `SSH_PRIVATE_KEY_<SERVER>` (for example `SSH_PRIVATE_KEY_WEB_01`) overrides it for one server.
 - `SSH_KNOWN_HOSTS`: Output of `ssh-keyscan -H <your-server-ip>` for host-key pinning.
 - `NEXTDEPLOY_STRICT_HOST_KEY`: (Optional) `1` makes the CLI refuse a server that isn't in `known_hosts` instead of trusting it on first use. A server whose key doesn't match is always refused.
 
