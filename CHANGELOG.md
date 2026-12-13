@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.1.0](https://github.com/aynaash/NextDeploy/compare/v3.0.0...v3.1.0) (2026-12-13)
+
+
+### Features
+
+* **frontend:** test dashboard with Better Auth and a two-answer AI ([#150](https://github.com/aynaash/NextDeploy/issues/150)) ([400332c](https://github.com/aynaash/NextDeploy/commit/400332c350021bdd8aa86b31f00526a60c977bb8))
+* **vps:** one origin for SSH keys on a laptop and in your own CI ([#151](https://github.com/aynaash/NextDeploy/issues/151)) ([2312324](https://github.com/aynaash/NextDeploy/commit/23123249feb4ab8148d78a96a06341eacecf2382))
+
+
+### Bug Fixes
+
+* **mcp:** refuse production changes when the client cannot ask the user ([#153](https://github.com/aynaash/NextDeploy/issues/153)) ([6a31a9d](https://github.com/aynaash/NextDeploy/commit/6a31a9d6486a5f0a3f623f9f47f8d9e39165b101))
+* **smoke:** don't probe the cron and queue trigger routes ([#149](https://github.com/aynaash/NextDeploy/issues/149)) ([486bb30](https://github.com/aynaash/NextDeploy/commit/486bb30d8ccb7f3138b8f15a256e09aefe3847e0))
+
 ## [3.0.0](https://github.com/aynaash/NextDeploy/compare/v2.1.1...v3.0.0) (2026-12-12)
 
 
