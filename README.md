@@ -14,7 +14,7 @@
 
 **Deploy Next.js on your infrastructure.**
 
-NextDeploy is an open-source, self-hosted Next.js deployment engine and Vercel  and Opensst alternative built in Go. It builds, analyses, and deploys modern Next.js applications (Next.js 14, 15, and 16  App Router, Pages Router, and Turbopack) to your own **Linux VPS**, **AWS infrastructure** (Lambda, S3, CloudFront, ACM, Secrets Manager), or **Cloudflare Workers** from a single `nextdeploy.yml` configuration file and one CLI.
+NextDeploy is an open-source, self-hosted Next.js deployment engine built in Go, and an alternative to Vercel and SST/OpenNext. It builds, analyses, and deploys modern Next.js applications (Next.js 14, 15, and 16: App Router, Pages Router, and Turbopack) to your own **Linux VPS**, **AWS infrastructure** (Lambda, S3, CloudFront, ACM, Secrets Manager), or **Cloudflare Workers** from a single `nextdeploy.yml` configuration file and one CLI.
 
 No managed platform subscription. No infrastructure lock-in. Your servers, your cloud accounts, your deployment pipeline.
 
