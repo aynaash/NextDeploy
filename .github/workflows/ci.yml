@@ -145,6 +145,9 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.out
+          # Upload only coverage.out: without this the uploader also picks up
+          # .js-coverage-baseline.json, the ratchet's floor, not a report.
+          disable_search: true
 
   js-runtime:
     # The JS runtimes embedded in the Go binary: the Worker runtime
