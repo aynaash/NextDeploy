@@ -78,6 +78,42 @@ Current Nextjs deployment tools only move files from one environment to another.
 3. **03. Deploy** — Run `nextdeploy ship` to build when necessary, package your application, and deploy it to your selected infrastructure target.
 4. **04. Verify** — Health checks, deployment status (`nextdeploy status`), release tracking, and instant rollback (`nextdeploy rollback`) keep production deployments reliable.
 
+```mermaid
+flowchart LR
+    you(["👤 Developer"]):::actor
+    agent(["🤖 AI agent<br/><small>--json · skill · MCP</small>"]):::actor
+
+    subgraph local["Your laptop or CI"]
+        direction TB
+        cli["<b>nextdeploy</b><br/><small>one Go binary</small>"]:::cli
+        yml[/"nextdeploy.yml"/]:::file
+        nextcore["<b>Introspect</b><br/><small>shared/nextcore</small>"]:::engine
+        nextbuild["<b>Build</b><br/><small>shared/nextbuild</small>"]:::engine
+        yml --> cli --> nextcore --> nextbuild
+    end
+
+    subgraph targets["Production"]
+        direction TB
+        vps["🖥️ <b>Linux VPS</b><br/><small>nextdeployd + Caddy + systemd<br/><i>over SSH + SFTP</i></small>"]:::target
+        cf["🟠 <b>Cloudflare</b><br/><small>Worker + R2 + bindings<br/><i>over the Cloudflare API</i></small>"]:::target
+        aws["🟡 <b>AWS</b><br/><small>Lambda + S3 + CloudFront<br/><i>over the AWS SDK</i></small>"]:::target
+    end
+
+    you --> cli
+    agent --> cli
+    nextbuild --> vps
+    nextbuild --> cf
+    nextbuild --> aws
+
+    classDef actor fill:#f8fafc,stroke:#64748b,color:#0f172a
+    classDef cli fill:#f59e0b,stroke:#b45309,color:#1c1917,stroke-width:2px
+    classDef engine fill:#334155,stroke:#1e293b,color:#f8fafc
+    classDef file fill:#fef3c7,stroke:#b45309,color:#1c1917
+    classDef target fill:#ffffff,stroke:#334155,color:#0f172a,stroke-width:2px
+```
+
+How the pieces fit, per target, including several apps on one server and one app on several servers: [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+
 ### CLI Quick Start
 
 ```bash
@@ -135,7 +171,7 @@ Requires Go 1.26+. To embed the auxiliary AWS Lambdas (`imgopt`, `revalidator`) 
 
 ## Repository layout
 
-```
+```text
 cli/                       Cobra CLI entry, all top-level commands
 daemon/                    nextdeployd — the agent that runs on each VPS
 shared/nextcompile/        Build-time compiler + JS runtime for CF Workers
@@ -151,6 +187,7 @@ sample.nextdeploy.yml      Annotated reference config
 - **Getting Started**: <https://nextdeploy.org/docs/getting-started/installation>
 - **Build Metadata & Intelligence**: <https://nextdeploy.org/docs/concepts/metadata>
 - **Security Model**: <https://nextdeploy.org/docs/concepts/security>
+- **Architecture**: [`ARCHITECTURE.md`](./ARCHITECTURE.md): diagrams of every target, the deploy steps, and the code behind each part.
 - **Docs Source**: Maintained in [`frontend/content/docs/`](./frontend/content/docs/). Run `cd frontend && npm run dev` and open <http://localhost:3000/docs> to preview them locally.
 - **VPS Deployment & Go Sidecar**: <https://nextdeploy.org/docs/vps/overview>, <https://nextdeploy.org/docs/vps/go-sidecar>
 - **Cloudflare Workers Target**: <https://nextdeploy.org/docs/cloudflare/overview>
