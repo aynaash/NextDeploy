@@ -45,6 +45,14 @@ const (
 func newMCPElicitSession(t *testing.T, capabilities string) *mcpElicitSession {
 	t.Helper()
 
+	return newMCPElicitSessionWith(t, capabilities, false)
+}
+
+// newMCPElicitSessionWith is newMCPElicitSession for a server started with or
+// without --trust-client-approval.
+func newMCPElicitSessionWith(t *testing.T, capabilities string, trustClientApproval bool) *mcpElicitSession {
+	t.Helper()
+
 	inR, inW := io.Pipe()
 	session := &mcpElicitSession{
 		t: t, in: inW, out: new(safeBuffer), cli: newMCPFakeCLI(0, `{"server":"web-01","in_rotation":false}`, ""),
@@ -53,6 +61,7 @@ func newMCPElicitSession(t *testing.T, capabilities string) *mcpElicitSession {
 
 	server := newMCPServer(session.out)
 	server.runCLI = session.cli.run
+	server.trustClientApproval = trustClientApproval
 
 	go func() { server.serve(inR); close(session.done) }()
 
@@ -215,10 +224,37 @@ func TestMCPElicitationEndsWhenInputCloses(t *testing.T) {
 	}
 }
 
-// TestMCPWithoutElicitationRelyOnAnnotation: a client without elicitation is
-// not blocked; its own approval of the destructive tool is the human step.
-func TestMCPWithoutElicitationRelyOnAnnotation(t *testing.T) {
+// TestMCPWithoutElicitationRefusesProduction: a client that cannot show the
+// confirmation prompt gets the production change refused, with a message
+// that says how to go on, and nothing runs. confirm_production alone is the
+// agent's word, not the user's.
+func TestMCPWithoutElicitationRefusesProduction(t *testing.T) {
 	session := newMCPElicitSession(t, mcpTestCapsNone)
+	session.drain()
+
+	text, isErr := session.result()
+	if !isErr || session.cli.lastArgs() != nil {
+		t.Errorf("isErr = %v, calls = %q: %s", isErr, session.cli.lastArgs(), text)
+	}
+
+	for _, want := range []string{"cannot show", "environment='pr-42'", "--" + flagTrustClientApproval} {
+		if !strings.Contains(text, want) {
+			t.Errorf("refusal %q does not mention %q", text, want)
+		}
+	}
+
+	if strings.Contains(session.out.String(), mcpElicitMethod) {
+		t.Error("the server sent an elicitation request to a client that never declared elicitation")
+	}
+
+	session.close()
+}
+
+// TestMCPTrustClientApprovalWithoutElicitation: started with
+// --trust-client-approval, the server lets the change through for a client
+// without elicitation; that client's own prompt is the human step.
+func TestMCPTrustClientApprovalWithoutElicitation(t *testing.T) {
+	session := newMCPElicitSessionWith(t, mcpTestCapsNone, true)
 	session.drain()
 
 	text, isErr := session.result()
@@ -227,4 +263,39 @@ func TestMCPWithoutElicitationRelyOnAnnotation(t *testing.T) {
 	}
 
 	session.close()
+}
+
+// TestMCPTrustClientApprovalStillAsksWhenItCan: the flag only covers clients
+// that cannot be asked. A client with elicitation still gets the prompt, and
+// a decline still refuses.
+func TestMCPTrustClientApprovalStillAsksWhenItCan(t *testing.T) {
+	session := newMCPElicitSessionWith(t, mcpTestCapsElicit, true)
+	session.drain()
+
+	requestID, _ := session.elicitation()
+	session.write(`{"jsonrpc":"2.0","id":` + string(requestID) + `,"result":{"action":"decline"}}`)
+
+	text, isErr := session.result()
+	if !isErr || session.cli.lastArgs() != nil {
+		t.Errorf("isErr = %v, calls = %q: %s", isErr, session.cli.lastArgs(), text)
+	}
+
+	session.close()
+}
+
+// TestMCPProductionShipAndRollbackRefusedWhenClientCannotAsk: the agent
+// passing confirm_production=true is not enough on its own.
+func TestMCPProductionShipAndRollbackRefusedWhenClientCannotAsk(t *testing.T) {
+	for _, tool := range []string{"nextdeploy_ship", "nextdeploy_rollback"} {
+		cli := newMCPFakeCLI(0, `{"status":"success"}`, "")
+
+		payload, isErr := callTool(t, cli, tool, map[string]any{mcpArgConfirmProduction: true})
+		if !isErr || cli.lastArgs() != nil {
+			t.Errorf("%s: isErr = %v, calls = %q: %v", tool, isErr, cli.lastArgs(), payload)
+		}
+
+		if !strings.Contains(payloadText(payload), "cannot show") {
+			t.Errorf("%s: refusal does not explain why: %v", tool, payload)
+		}
+	}
 }

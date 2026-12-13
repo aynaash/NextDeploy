@@ -11,13 +11,16 @@ import (
 // The human step before a tool changes production.
 //
 // confirm_production is an argument the agent sets, so on its own it proves
-// nothing about the user. Two things put a human in the loop:
+// nothing about the user. The server itself makes sure a person said yes:
 //
-//  1. Every tool that changes production is annotated destructiveHint: true,
-//     so a client that honors annotations asks the user before calling it.
-//  2. When the client declared the elicitation capability, the server also
-//     asks the user itself (elicitation/create) and runs nothing unless they
-//     accept. A client without it is not blocked: (1) is its human step.
+//  1. When the client declared the elicitation capability, the server asks
+//     the user (elicitation/create) and runs nothing unless they accept.
+//  2. When it did not, the server cannot ask, so it refuses. Clients differ
+//     in whether they prompt before a tool annotated destructiveHint: true,
+//     and the server cannot tell whether this one did. A person who knows
+//     their client asks before destructive tools can start the server with
+//     --trust-client-approval; that flag lives in the client's config, which
+//     the agent's tool arguments cannot reach.
 
 // mcpElicitMethod is the server-to-client request that asks the user.
 const mcpElicitMethod = "elicitation/create"
@@ -31,6 +34,11 @@ const mcpElicitAccept = "accept"
 var (
 	errMCPUserDeclined = errors.New("the user declined this production change in the confirmation prompt; " +
 		"nothing was run")
+	errMCPCannotAsk = errors.New("refusing this production change: this MCP client cannot show " +
+		"NextDeploy's confirmation prompt (it did not declare elicitation), so nothing proves a person " +
+		"approved it. Ship to a preview environment (e.g. environment='pr-42'), run the nextdeploy " +
+		"command yourself in a terminal, or, if your client asks you before every destructive tool, " +
+		"start the server with `nextdeploy mcp --trust-client-approval`")
 	errMCPClientGone  = errors.New("the client closed the connection before the user answered")
 	errMCPClientError = errors.New("client error")
 )
@@ -72,17 +80,21 @@ func mcpClientCanElicit(rawParams json.RawMessage) bool {
 	return ok
 }
 
-// confirmWithUser asks the user to approve message when the client supports
-// elicitation, and returns an error unless they accept with the box ticked.
-// Without elicitation it returns nil: the destructive annotation already made
-// the client ask.
+// confirmWithUser asks the user to approve message and returns an error
+// unless they accept with the box ticked. A client without elicitation
+// cannot be asked, so the change is refused, unless the server was started
+// with --trust-client-approval.
 func (s *mcpServer) confirmWithUser(ctx context.Context, message string) error {
 	s.pendingMu.Lock()
 	canElicit := s.canElicit
 	s.pendingMu.Unlock()
 
 	if !canElicit {
-		return nil
+		if s.trustClientApproval {
+			return nil
+		}
+
+		return errMCPCannotAsk
 	}
 
 	raw, err := s.requestClient(ctx, mcpElicitMethod, map[string]any{

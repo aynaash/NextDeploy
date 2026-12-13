@@ -28,6 +28,8 @@ import (
 
 // newMCPCmd returns a fresh `mcp` command with its `init` subcommand.
 func newMCPCmd() *cobra.Command {
+	var trustClientApproval bool
+
 	cmd := &cobra.Command{
 		Use:   cmdMCP,
 		Short: "Start the Model Context Protocol (MCP) server or configure clients",
@@ -41,16 +43,26 @@ func newMCPCmd() *cobra.Command {
 				fmt.Fprintln(os.Stderr, mcpTerminalHint)
 			}
 
-			newMCPServer(os.Stdout).serve(os.Stdin)
+			server := newMCPServer(os.Stdout)
+			server.trustClientApproval = trustClientApproval
+			server.serve(os.Stdin)
 
 			return nil
 		},
 	}
 
+	cmd.Flags().BoolVar(&trustClientApproval, flagTrustClientApproval, false,
+		"Allow production changes from clients that cannot show NextDeploy's confirmation prompt "+
+			"(no MCP elicitation). Use only if your client asks you before every destructive tool.")
+
 	cmd.AddCommand(newMCPInitCmd())
 
 	return cmd
 }
+
+// flagTrustClientApproval is the `nextdeploy mcp` flag that lets production
+// changes through from clients that cannot be asked (see confirmWithUser).
+const flagTrustClientApproval = "trust-client-approval"
 
 const mcpTerminalHint = `NextDeploy MCP server is running and waiting for an AI client on stdin.
 You don't run this by hand: Claude Code, Cursor or another MCP client starts it for you.
@@ -210,6 +222,11 @@ type mcpServer struct {
 	canElicit     bool
 	clientGone    bool
 
+	// trustClientApproval lets production changes through when the client
+	// cannot be asked (no elicitation). Set only from the command line
+	// (--trust-client-approval), never from a tool argument.
+	trustClientApproval bool
+
 	// runCLI runs a nextdeploy subcommand. Swapped out in tests.
 	runCLI func(ctx context.Context, dir string, timeout time.Duration, args ...string) cliResult
 }
@@ -227,6 +244,8 @@ func newMCPServer(out io.Writer) *mcpServer {
 		nextRequestID: 0,
 		canElicit:     false,
 		clientGone:    false,
+
+		trustClientApproval: false,
 
 		runCLI: runNextdeployCLI,
 	}
@@ -435,7 +454,8 @@ func (s *mcpServer) handleInitialize(req *rpcRequest) {
 		"instructions": "Use nextdeploy_plan before nextdeploy_ship. Ship to a named preview environment first. " +
 			"Production ship and rollback, drain, undrain and ingress apply need the user's approval first: " +
 			"pass confirm_production=true (confirm=true for ingress apply) only after they said yes. " +
-			"These tools are marked destructive, and clients that support elicitation are asked directly. " +
+			"The server also asks the user itself through elicitation; a client without elicitation gets " +
+			"production refused unless the user started the server with --trust-client-approval. " +
 			"Confirm every deploy with nextdeploy_status.",
 	})
 }
