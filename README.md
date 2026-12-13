@@ -1,3 +1,5 @@
+
+
 # NextDeploy — Self-Hosted Next.js Deployment Engine
 
 [![GitHub Release](https://img.shields.io/github/v/release/aynaash/NextDeploy?style=flat-square)](https://github.com/aynaash/NextDeploy/releases)
@@ -14,9 +16,15 @@
 
 **Deploy Next.js on your infrastructure.**
 
-NextDeploy is an open-source, self-hosted Next.js deployment engine and Vercel  and Opensst alternative built in Go. It builds, analyses, and deploys modern Next.js applications (Next.js 14, 15, and 16  App Router, Pages Router, and Turbopack) to your own **Linux VPS**, **AWS infrastructure** (Lambda, S3, CloudFront, ACM, Secrets Manager), or **Cloudflare Workers** from a single `nextdeploy.yml` configuration file and one CLI.
+NextDeploy is an open-source, self-hosted Next.js deployment engine built in Go, and an alternative to Vercel and SST/OpenNext. It builds, analyses, and deploys modern Next.js applications (Next.js 14, 15, and 16: App Router, Pages Router, and Turbopack) to your own **Linux VPS**, **AWS infrastructure** (Lambda, S3, CloudFront, ACM, Secrets Manager), or **Cloudflare Workers** from a single `nextdeploy.yml` configuration file and one CLI.
 
 No managed platform subscription. No infrastructure lock-in. Your servers, your cloud accounts, your deployment pipeline.
+
+### NextDeploy in 3 minutes
+
+[![NextDeploy in 3 minutes](https://nextdeploy.org/videos/clips/nextdeploy-intro.jpg)](https://nextdeploy.org/videos/clips/nextdeploy-intro.mp4)
+
+I used to deploy Rails with Kamal: one command, my own server, done. This is how NextDeploy brings that to Next.js. One `nextdeploy.yml`, prepare the server once, ship with health checks, roll back in under a second, on a VPS, AWS or Cloudflare.
 
 ```bash
 curl -sSf https://nextdeploy.org/install.sh | sh
