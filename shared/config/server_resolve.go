@@ -229,6 +229,13 @@ func ServerCredstoreKey(serverName string) string {
 
 func isCredKeyRune(r rune) bool { return isLowerAlnum(r) || r == '_' }
 
+// ServerEnvNames returns the environment variables that carry base for the
+// server named serverName, most specific first: base_<SUFFIX> (web-01 gives
+// WEB_01), then base. It is how VPS_HOST_WEB_01 and VPS_HOST are looked up.
+func ServerEnvNames(serverName, base string) []string {
+	return envCandidates(serverEnvSuffix(serverName), []string{base})
+}
+
 func serverEnvSuffix(serverName string) string {
 	return collapseRuns(strings.ToUpper(strings.TrimSpace(serverName)), isUpperAlnum, '_')
 }
@@ -262,7 +269,7 @@ func serverNeedsResolution(srv *ServerConfig) bool {
 		isBlank(srv.Username) ||
 		isBlank(srv.KeyPath) ||
 		srv.KeyPassphrase == "" ||
-		hasUnresolved(srv.Host, srv.Username, srv.KeyPath, srv.KeyPassphrase, srv.Password)
+		hasUnresolved(srv.Host, srv.Username, srv.KeyPath, srv.KeyPassphrase, srv.Password, srv.SSHKey)
 }
 
 // resolveServers expands env vars (process env -> .nextdeploy/.env -> .env) and
@@ -342,8 +349,10 @@ func (r *serverResolver) resolve(srv *ServerConfig) {
 	srv.Username = r.resolveField(srv.Username, keys, "username", "VPS_USERNAME", "VPS_USER")
 	srv.KeyPath = r.resolveField(srv.KeyPath, keys, "key_path", "VPS_KEY_PATH", "VPS_SSH_KEY_PATH")
 	srv.KeyPassphrase = r.resolvePassphrase(srv.KeyPassphrase, keys)
-	// Password: braced expansion only.
+	// Password and ssh_key: braced expansion only, so `ssh_key: ${SSH_PRIVATE_KEY}`
+	// reads the key from the same place on a laptop and in CI.
 	srv.Password = expandBracedVars(srv.Password, r.lookup)
+	srv.SSHKey = expandBracedVars(srv.SSHKey, r.lookup)
 }
 
 func (r *serverResolver) resolveHost(host string, keys serverKeys) string {

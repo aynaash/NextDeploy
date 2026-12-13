@@ -314,7 +314,10 @@ func VPSShipCommand(servers int) string {
 	return "$RUN_PREFIX nextdeploy ship --verify"
 }
 
-// vpsStepSetup installs the SSH key and known hosts; VPSShipCommand follows.
+// vpsStepSetup pins the known hosts; VPSShipCommand follows. The private key
+// is never written to disk: nextdeploy reads SSH_PRIVATE_KEY (or
+// SSH_PRIVATE_KEY_<SERVER>) from its environment, set by the step's env block
+// or by ` + "`doppler run --`" + `, the same way it does on the developer's machine.
 const vpsStepSetup = `          mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           RUN_PREFIX=""
@@ -325,20 +328,12 @@ const vpsStepSetup = `          mkdir -p ~/.ssh
             RUN_PREFIX="doppler run --"
             VPS_HOST=$(doppler secrets get VPS_HOST --plain 2>/dev/null || echo "$VPS_HOST")
             export VPS_HOST
-            KEY=$(doppler secrets get SSH_PRIVATE_KEY --plain 2>/dev/null || echo "$SSH_PRIVATE_KEY")
             HOSTS=$(doppler secrets get SSH_KNOWN_HOSTS --plain 2>/dev/null || echo "$SSH_KNOWN_HOSTS")
             SSH_KEY_PASSPHRASE=$(doppler secrets get SSH_KEY_PASSPHRASE --plain 2>/dev/null ` +
 	`|| echo "$SSH_KEY_PASSPHRASE")
             export SSH_KEY_PASSPHRASE
           else
-            KEY="$SSH_PRIVATE_KEY"
             HOSTS="$SSH_KNOWN_HOSTS"
-          fi
-          if [ -n "$KEY" ]; then
-            echo "$KEY" > ~/.ssh/id_ed25519
-            chmod 600 ~/.ssh/id_ed25519
-            cp ~/.ssh/id_ed25519 ~/.ssh/id_rsa
-            chmod 600 ~/.ssh/id_rsa
           fi
           if [ -n "$HOSTS" ]; then
             echo "$HOSTS" >> ~/.ssh/known_hosts

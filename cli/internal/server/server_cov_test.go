@@ -48,7 +48,7 @@ func TestHomeDirFailuresAreReported(t *testing.T) {
 
 	cfg := testServerConfig(testServerName, fakeLoopback, 22, "~/.ssh/id_ed25519")
 
-	_, err = getAuthMethods(&cfg)
+	_, err = getAuthMethods(t.Context(), &cfg)
 	if err == nil || !strings.Contains(err.Error(), homeUnsetMsg) {
 		t.Errorf("getAuthMethods err = %v", err)
 	}

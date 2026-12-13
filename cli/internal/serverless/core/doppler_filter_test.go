@@ -54,6 +54,10 @@ func TestDefaultDopplerExcludesCoverDeployCredentials(t *testing.T) {
 		"NEXTDEPLOY_CF_STATE_KEY", "NEXTDEPLOY_ANYTHING", "DOPPLER_TOKEN", "DOPPLER_PROJECT",
 		"SSH_PRIVATE_KEY", "SSH_KEY_PASSPHRASE", "VPS_HOST", "VPS_HOST_PRODUCTION",
 		"VPS_USER", "VPS_USERNAME", "VPS_KEY_PATH", "VPS_SSH_KEY_PATH",
+		// The per-server forms (shared/config ServerEnvNames) are deploy
+		// credentials too, not app config.
+		"VPS_USER_WEB_01", "VPS_USERNAME_WEB_01", "VPS_KEY_PATH_WEB_01", "VPS_SSH_KEY_PATH_WEB_01",
+		"SSH_PRIVATE_KEY_WEB_01",
 		"NEXT_PUBLIC_SITE_URL",
 	} {
 		if _, ok := defaultExcludeReason(name); !ok {

@@ -462,6 +462,7 @@ func TestGetAuthMethods(t *testing.T) {
 	writeFile(t, garbageKey, "not a key")
 
 	t.Setenv("HOME", filepath.Dir(plainKey))
+	t.Setenv(sshAuthSockEnv, "") // No agent: a missing key is an error, not an agent fallback.
 	t.Setenv("TEST_KEY_DIR", filepath.Dir(plainKey))
 
 	tests := []struct {
@@ -504,7 +505,7 @@ func TestGetAuthMethods(t *testing.T) {
 			cfg.KeyPassphrase = test.passphrase
 			cfg.Password = test.password
 
-			methods, authErr := getAuthMethods(&cfg)
+			methods, authErr := getAuthMethods(t.Context(), &cfg)
 			if (authErr != nil) != test.wantErr {
 				t.Fatalf("getAuthMethods error = %v, wantErr %v", authErr, test.wantErr)
 			}
