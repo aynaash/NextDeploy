@@ -18,6 +18,12 @@ NextDeploy is an open-source, self-hosted Next.js deployment engine built in Go,
 
 No managed platform subscription. No infrastructure lock-in. Your servers, your cloud accounts, your deployment pipeline.
 
+### NextDeploy in 3 minutes
+
+[![NextDeploy in 3 minutes](https://nextdeploy.org/videos/clips/nextdeploy-intro.jpg)](https://nextdeploy.org/videos/clips/nextdeploy-intro.mp4)
+
+I used to deploy Rails with Kamal: one command, my own server, done. This is how NextDeploy brings that to Next.js. One `nextdeploy.yml`, prepare the server once, ship with health checks, roll back in under a second, on a VPS, AWS or Cloudflare.
+
 ```bash
 curl -sSf https://nextdeploy.org/install.sh | sh
 ```
