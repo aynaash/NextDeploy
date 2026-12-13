@@ -153,6 +153,8 @@ https://github.com/aynaash/NextDeploy/tree/main/skills/nextjs-deploy has a skill
 - Cloudflare: https://nextdeploy.org/docs/cloudflare/overview
 - VPS: https://nextdeploy.org/docs/vps/overview
 - One server to several, step by step: https://nextdeploy.org/docs/vps/multi-server
+- A VPS on Google Cloud (Compute Engine VM): https://nextdeploy.org/docs/vps/google-cloud
+- A VPS on Azure (Virtual Machine): https://nextdeploy.org/docs/vps/azure
 - AWS: https://nextdeploy.org/docs/aws/lambda
 - Secrets: https://nextdeploy.org/docs/secrets/overview
 - Full manual for LLMs: https://nextdeploy.org/llms-full.txt
