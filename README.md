@@ -5,6 +5,7 @@
 [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](./go.mod)
 [![Go Reference](https://pkg.go.dev/badge/github.com/aynaash/nextdeploy/v3.svg)](https://pkg.go.dev/github.com/aynaash/nextdeploy/v3)
 [![codecov](https://codecov.io/gh/aynaash/NextDeploy/branch/main/graph/badge.svg)](https://codecov.io/gh/aynaash/NextDeploy)
+[![Mentioned in Awesome Go](https://awesome.re/mentioned-badge.svg)](https://github.com/avelino/awesome-go)
 [![Documentation](https://img.shields.io/badge/Docs-nextdeploy.org-10b981?style=flat-square)](https://nextdeploy.org/docs)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xd9Cub9fm)
 [![How it works](https://www.gitskins.com/api/badge/diagram?repo=aynaash/NextDeploy)](https://www.gitskins.com/aynaash/NextDeploy)
