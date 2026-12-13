@@ -226,10 +226,21 @@ function setDefaultHeader(res, name, value) {
  */
 function pipeFile(res, path, start, end) {
   return new Promise((resolve, reject) => {
+    let finished = false;
+    const stream = fs.createReadStream(path, { start, end });
     res.on("finish", () => {
+      finished = true;
       resolve();
     });
-    const stream = fs.createReadStream(path, { start, end });
+    // "close" without "finish": the client went away and the bridge's body
+    // was cancelled (a video player re-ranging does this all the time).
+    // pipe() only unpipes on close, leaving the source paused mid-read, so
+    // destroy it (which cancels the R2 body) and stop waiting for a finish
+    // that will never come: otherwise the Worker is reported as hung.
+    res.on("close", () => {
+      if (!finished) stream.destroy();
+      resolve();
+    });
     stream.on("error", (err) => {
       reject(err);
     });
