@@ -168,3 +168,61 @@ void test("etag: false leaves the ETag off, as Next's generateEtags: false asks"
   assert.equal(res.headers.get("etag"), null);
   await res.text();
 });
+
+// Production (nextdeploy.org, 2026-12-12): video players drop a connection
+// mid-file to seek or re-range. Cloudflare cancelled the Response body, the
+// bridge emitted "close", and pipeFile waited for a "finish" that never came,
+// with the R2 read still pending: the runtime logged "Network connection
+// lost" then "Worker's code had hung" for /videos/clips/*.mp4.
+void test("a client that disconnects mid-file ends serveStatic and cancels the R2 body", async () => {
+  const SIZE = 1 << 20;
+  let cancelled = false;
+  mountRemoteFiles("public", ["clip.mp4"], {
+    stat: () => Promise.resolve({ size: SIZE, mtime: UPLOADED }),
+    open() {
+      let sent = false;
+      return Promise.resolve(
+        new ReadableStream({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new Uint8Array(64 * 1024));
+              return undefined;
+            }
+            // A slow R2 read that is still in flight when the client leaves.
+            return new Promise(() => undefined);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      );
+    },
+  });
+
+  const request = new Request("https://a.test/clip.mp4");
+  const { res, responsePromise } = createStreamingServerResponse(request.method);
+  const served = serveStatic(requestToIncomingMessage(request), res, "/clip.mp4", { root: "/public", etag: true }, lookup);
+
+  const response = await responsePromise;
+  assert.equal(response.status, 200);
+  const reader = /** @type {ReadableStream<Uint8Array>} */ (response.body).getReader();
+  assert.equal((await reader.read()).done, false);
+  await reader.cancel();
+
+  /** @type {Promise<string>} */
+  const hung = new Promise((resolve) => {
+    setTimeout(() => {
+      resolve("hung");
+    }, 1000);
+  });
+  const outcome = await Promise.race([
+    served.then(
+      () => "settled",
+      () => "settled",
+    ),
+    hung,
+  ]);
+  assert.equal(outcome, "settled", "serveStatic must not wait forever once the client has gone");
+  assert.equal(cancelled, true, "the R2 body must be cancelled, not left mid-read");
+});

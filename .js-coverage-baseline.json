@@ -101,8 +101,8 @@
       "branches": 96.97
     },
     "shared/nextcompile/runtime_src/nextserver/serve_static.mjs": {
-      "lines": 99.35,
-      "branches": 91.92
+      "lines": 99.37,
+      "branches": 93.27
     },
     "shared/nextcompile/runtime_src/nextserver/vfs_fs_promises_shim.mjs": {
       "lines": 100,
