@@ -39,7 +39,10 @@ func secretsLogger() *shared.Logger {
 // LoadLocalSecrets merges secrets from every supported source for the current
 // project. Precedence (lowest → highest):
 //
-//  1. Auto-detected dotenv file at project root (`.env`)
+//  1. The project-root `.env`, only when no other source is in use (see
+//     otherSecretSources). It is usually local development config, often
+//     gitignored, so a project that set up Doppler, secrets.files or the
+//     managed store doesn't push it unless secrets.files names it.
 //  2. Files declared in `nextdeploy.yml` under `secrets.files[]` (in order)
 //  3. Doppler — when running under `doppler run -- nextdeploy ship`, or when
 //     `secrets.doppler.inject_env: true` is set in nextdeploy.yml, the
@@ -50,34 +53,139 @@ func secretsLogger() *shared.Logger {
 // Higher-precedence sources override lower ones. The managed store wins
 // because it represents explicit user intent via the CLI. ctx bounds the
 // `doppler secrets` subprocess, so Ctrl-C and deploy timeouts cancel it.
+// The key names (never values) are logged by the source each value came
+// from.
 func LoadLocalSecrets(ctx context.Context, cfg *config.NextDeployConfig) (map[string]string, error) {
-	log := secretsLogger()
-	merged := map[string]string{}
+	return mergeSecretSources(ctx, cfg, secretsLogger())
+}
 
-	mergeDotenv(merged, log)
+// mergeSecretSources is LoadLocalSecrets with its logger passed in.
+func mergeSecretSources(
+	ctx context.Context, cfg *config.NextDeployConfig, log *shared.Logger,
+) (map[string]string, error) {
+	loaded := newLoadedSecrets()
 
-	err := mergeDeclaredFiles(merged, cfg, log)
+	dopplerEnv, dopplerActive := harvestDopplerEnv(ctx, cfg, log)
+
+	others := otherSecretSources(cfg, dopplerActive)
+
+	switch {
+	case declaresRootDotenv(cfg):
+		// Loaded on purpose, in its place among secrets.files.
+	case len(others) == 0:
+		loadRootDotenv(loaded, cfg, log)
+	default:
+		skipRootDotenv(others, log)
+	}
+
+	err := mergeDeclaredFiles(loaded, cfg, log)
 	if err != nil {
 		return nil, err
 	}
 
-	dopplerEnv, source := harvestDopplerEnv(ctx, cfg, log)
-	if source != "" {
+	if dopplerActive != "" {
 		// Doppler only hands over declared secrets, so every value is a
 		// credential and is redacted at any length.
 		secenv.RegisterCredentials(dopplerEnv)
-		mergeInto(merged, dopplerEnv)
-		log.Info("Loaded %d secrets from Doppler (%s)", len(dopplerEnv), source)
+		loaded.add("Doppler", dopplerEnv)
+		log.Info("Loaded %d secrets from Doppler (%s)", len(dopplerEnv), dopplerActive)
 	}
 
-	err = mergeManagedStore(merged, cfg, log)
+	err = mergeManagedStore(loaded, cfg, log)
 	if err != nil {
 		return nil, err
 	}
 
-	log.Info("Total secrets to sync: %d", len(merged))
+	log.Info("Total secrets to sync: %d", len(loaded.values))
+	loaded.logOrigins(log)
 
-	return merged, nil
+	return loaded.values, nil
+}
+
+// loadedSecrets is the merged secret set and, for each key, the source its
+// value came from (a later source overrides an earlier one).
+type loadedSecrets struct {
+	values map[string]string
+	origin map[string]string
+	order  []string // sources in the order they were first added.
+}
+
+func newLoadedSecrets() *loadedSecrets {
+	return &loadedSecrets{values: map[string]string{}, origin: map[string]string{}, order: nil}
+}
+
+// add merges env, recording source as the origin of each of its keys.
+func (l *loadedSecrets) add(source string, env map[string]string) {
+	if len(env) > 0 && !slices.Contains(l.order, source) {
+		l.order = append(l.order, source)
+	}
+
+	for name, value := range env {
+		l.values[name] = value
+		l.origin[name] = source
+	}
+}
+
+// fromSource returns, sorted, the keys whose value came from source.
+func (l *loadedSecrets) fromSource(source string) []string {
+	var names []string
+
+	for name, origin := range l.origin {
+		if origin == source {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names
+}
+
+// logOrigins prints one line per source with the key names it supplied.
+func (l *loadedSecrets) logOrigins(log *shared.Logger) {
+	for _, source := range l.order {
+		names := l.fromSource(source)
+		if len(names) > 0 {
+			log.Info("Secrets from %s (%d): %s", source, len(names), strings.Join(names, ", "))
+		}
+	}
+}
+
+// otherSecretSources names the secret sources in use besides the root
+// .env: secrets.files that don't list .env, Doppler when it is active, and
+// the managed store. With any of them, the root .env is not auto-loaded.
+// dopplerActive is harvestDopplerEnv's source label, "" when Doppler is off.
+func otherSecretSources(cfg *config.NextDeployConfig, dopplerActive string) []string {
+	var others []string
+
+	if cfg != nil && slices.ContainsFunc(cfg.Secrets.Files, func(file config.SecretFile) bool {
+		return file.Path != "" && !isRootDotenv(file.Path)
+	}) {
+		others = append(others, "secrets.files")
+	}
+
+	if dopplerActive != "" {
+		others = append(others, "Doppler")
+	}
+
+	if managedStoreExists() {
+		others = append(others, "the managed store ("+managedStorePath()+")")
+	}
+
+	return others
+}
+
+// isRootDotenv reports whether path is the project-root .env.
+func isRootDotenv(path string) bool {
+	return filepath.Clean(path) == dotenvFile
+}
+
+// declaresRootDotenv reports whether secrets.files names the root .env, so
+// it is loaded on purpose there.
+func declaresRootDotenv(cfg *config.NextDeployConfig) bool {
+	return cfg != nil && slices.ContainsFunc(cfg.Secrets.Files, func(file config.SecretFile) bool {
+		return isRootDotenv(file.Path)
+	})
 }
 
 // SecretsDeclared reports whether the project references any secret source.
@@ -122,25 +230,61 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// mergeDotenv merges the project-root .env (dotenv format). A missing file is
-// skipped silently; any other read failure is logged and skipped.
-func mergeDotenv(merged map[string]string, log *shared.Logger) {
+// loadRootDotenv merges the project-root .env when it is the only source.
+// A missing file is skipped silently; any other read failure is logged and
+// skipped. A production deploy gets a warning naming the keys, because a
+// local file is about to become production secrets.
+func loadRootDotenv(loaded *loadedSecrets, cfg *config.NextDeployConfig, log *shared.Logger) {
+	env := readRootDotenv(log)
+	if len(env) == 0 {
+		return
+	}
+
+	loaded.add(dotenvFile, env)
+	log.Info("Loaded %d secrets from .env", len(env))
+
+	if cfg != nil && cfg.App.Environment != "" && cfg.App.Environment != "production" {
+		return
+	}
+
+	log.Warn("Pushing %d key(s) from .env to production: %s. .env is usually local config; NextDeploy "+
+		"loads it only when no other secret source is set up. If these are production secrets, list .env "+
+		"under secrets.files to say so (this warning stops), or move them to Doppler or "+
+		"`nextdeploy secrets set`.",
+		len(env), strings.Join(slices.Sorted(maps.Keys(env)), ", "))
+}
+
+// skipRootDotenv says, when a root .env exists, that its keys are not pushed
+// because the project uses other secret sources.
+func skipRootDotenv(others []string, log *shared.Logger) {
+	env := readRootDotenv(log)
+	if len(env) == 0 {
+		return
+	}
+
+	log.Info("Not pushing the %d key(s) in .env (%s): this project's secrets come from %s, and .env is "+
+		"usually local config. To push it too, list it in nextdeploy.yml: secrets: { files: [{ path: .env }] }",
+		len(env), strings.Join(slices.Sorted(maps.Keys(env)), ", "), strings.Join(others, " and "))
+}
+
+// readRootDotenv reads the project-root .env (dotenv format). A missing file
+// is nil, silently; any other read failure is logged and nil.
+func readRootDotenv(log *shared.Logger) map[string]string {
 	env, err := envstore.ReadEnvFile(dotenvFile)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Warn("Failed to read .env (non-fatal): %v", err)
 		}
 
-		return
+		return nil
 	}
 
-	mergeInto(merged, env)
-	log.Info("Loaded %d secrets from .env", len(env))
+	return env
 }
 
 // mergeDeclaredFiles merges each cfg.Secrets.Files entry, parsed as dotenv.
 // Parse errors are not swallowed: a misconfigured secrets file should be loud.
-func mergeDeclaredFiles(merged map[string]string, cfg *config.NextDeployConfig, log *shared.Logger) error {
+func mergeDeclaredFiles(loaded *loadedSecrets, cfg *config.NextDeployConfig, log *shared.Logger) error {
 	for _, file := range cfg.Secrets.Files {
 		if file.Path == "" {
 			continue
@@ -151,7 +295,7 @@ func mergeDeclaredFiles(merged map[string]string, cfg *config.NextDeployConfig, 
 			return fmt.Errorf("failed to read secrets file %s: %w", file.Path, err)
 		}
 
-		mergeInto(merged, env)
+		loaded.add(file.Path, env)
 		log.Info("Loaded %d secrets from %s", len(env), file.Path)
 	}
 
@@ -161,7 +305,7 @@ func mergeDeclaredFiles(merged map[string]string, cfg *config.NextDeployConfig, 
 // mergeManagedStore merges the managed JSON store, the highest-precedence
 // source. The secret manager is built first, as before, so a broken key setup
 // fails even when the store does not exist yet.
-func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, log *shared.Logger) error {
+func mergeManagedStore(loaded *loadedSecrets, cfg *config.NextDeployConfig, log *shared.Logger) error {
 	manager, err := secrets.NewSecretManager(secrets.WithConfig(cfg))
 	if err != nil {
 		return fmt.Errorf("failed to init secret manager: %w", err)
@@ -186,7 +330,7 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 	managed := manager.FlattenSecrets()
 	// Values set with `nextdeploy secrets set` are declared secrets.
 	secenv.RegisterCredentials(managed)
-	mergeInto(merged, managed)
+	loaded.add("the managed store", managed)
 	log.Info("Loaded %d secrets from managed store", len(managed))
 
 	return nil
@@ -376,9 +520,4 @@ func envSliceToMap(env []string) map[string]string {
 	}
 
 	return out
-}
-
-// mergeInto copies src into dst, overwriting existing keys.
-func mergeInto(dst, src map[string]string) {
-	maps.Copy(dst, src)
 }

@@ -49,7 +49,8 @@ func testLogger() (*shared.Logger, *bytes.Buffer) {
 //
 //	.env  <  cfg.Secrets.Files  <  managed JSON store
 //
-// This is the regression net for the YAML-merge fix in deploy.go.
+// This is the regression net for the YAML-merge fix in deploy.go. With
+// other sources in use, .env is loaded only because secrets.files names it.
 func TestLoadLocalSecrets_Precedence(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -74,7 +75,7 @@ func TestLoadLocalSecrets_Precedence(t *testing.T) {
   "MANAGED_ONLY": {"value": "1", "is_encrypted": false}
 }`)
 
-	got, err := LoadLocalSecrets(t.Context(), configWithFiles("", yamlFile))
+	got, err := LoadLocalSecrets(t.Context(), configWithFiles("", ".env", yamlFile))
 	if err != nil {
 		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
@@ -145,12 +146,11 @@ func TestLoadLocalSecrets_CorruptManagedStore(t *testing.T) {
 func TestMergeDotenv_MissingIsSilent(t *testing.T) {
 	t.Chdir(t.TempDir())
 
-	merged := map[string]string{}
 	log, buf := testLogger()
-	mergeDotenv(merged, log)
 
-	if len(merged) != 0 || strings.Contains(buf.String(), "Failed to read .env") {
-		t.Fatalf("merged=%v log=%s", merged, buf.String())
+	env := readRootDotenv(log)
+	if len(env) != 0 || strings.Contains(buf.String(), "Failed to read .env") {
+		t.Fatalf("env=%v log=%s", env, buf.String())
 	}
 }
 
@@ -163,12 +163,11 @@ func TestMergeDotenv_UnreadableIsNonFatal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	merged := map[string]string{}
 	log, buf := testLogger()
-	mergeDotenv(merged, log)
 
-	if len(merged) != 0 || !strings.Contains(buf.String(), "Failed to read .env (non-fatal)") {
-		t.Fatalf("merged=%v log=%s", merged, buf.String())
+	env := readRootDotenv(log)
+	if len(env) != 0 || !strings.Contains(buf.String(), "Failed to read .env (non-fatal)") {
+		t.Fatalf("env=%v log=%s", env, buf.String())
 	}
 }
 
@@ -403,7 +402,8 @@ func TestLoadLocalSecrets_WithDoppler(t *testing.T) {
 }
 
 // A canceled ctx stops the `doppler secrets` subprocess, so Doppler-only
-// values are not harvested and the lower-precedence .env value stays.
+// values are not harvested. Doppler is still the project's source, so the
+// root .env doesn't stand in for it.
 func TestLoadLocalSecrets_CanceledContextSkipsDoppler(t *testing.T) {
 	t.Chdir(t.TempDir())
 	clearDopplerEnv(t)
@@ -411,7 +411,7 @@ func TestLoadLocalSecrets_CanceledContextSkipsDoppler(t *testing.T) {
 	t.Setenv("FROM_DOPPLER", "yes")
 	fakeDoppler(t, `{"FROM_DOPPLER":{}}`, 0)
 
-	writeFile(t, ".env", "FROM_DOPPLER=dotenv_kept\n")
+	writeFile(t, ".env", "FROM_DOPPLER=dotenv_not_loaded\n")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -421,8 +421,8 @@ func TestLoadLocalSecrets_CanceledContextSkipsDoppler(t *testing.T) {
 		t.Fatalf("LoadLocalSecrets: %v", err)
 	}
 
-	if got["FROM_DOPPLER"] != "dotenv_kept" {
-		t.Fatalf("FROM_DOPPLER = %q, want dotenv_kept (doppler must not run on a canceled ctx)", got["FROM_DOPPLER"])
+	if _, ok := got["FROM_DOPPLER"]; ok {
+		t.Fatalf("FROM_DOPPLER = %q, want nothing (doppler must not run on a canceled ctx)", got["FROM_DOPPLER"])
 	}
 }
 
