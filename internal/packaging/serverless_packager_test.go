@@ -537,7 +537,9 @@ func TestBuildLambdaZip_CreateError(t *testing.T) {
 	}
 }
 
-func TestBuildLambdaZip_BrokenSymlinkStillFinalizes(t *testing.T) {
+// Only AWS builds the zip, and Lambda runs it, so a file that cannot be
+// added fails the build instead of leaving a partial zip.
+func TestBuildLambdaZip_BrokenSymlinkIsAnError(t *testing.T) {
 	packager, projectRoot := newTestPackager(t, testPayload(nil, nil, nil))
 	standalone := filepath.Join(projectRoot, ".next", "standalone")
 
@@ -549,12 +551,8 @@ func TestBuildLambdaZip_BrokenSymlinkStillFinalizes(t *testing.T) {
 	zipPath := filepath.Join(t.TempDir(), "out.zip")
 
 	_, err = packager.buildLambdaZip(zipPath)
-	if err != nil {
-		t.Fatalf("buildLambdaZip should stay best-effort, got %v", err)
-	}
-
-	if names := zipEntryNames(t, zipPath); !slices.Contains(names, "bridge.js") {
-		t.Fatalf("bridge.js missing after walk error: %v", names)
+	if err == nil || !strings.Contains(err.Error(), "build lambda zip") {
+		t.Fatalf("err = %v, want the zip build error", err)
 	}
 }
 
@@ -585,21 +583,20 @@ func TestWriteLambdaZipEntries_NamesThePathThatStoppedTheWalk(t *testing.T) {
 		wantReason string
 	}{
 		{
-			name: "symlink to a directory (pnpm)",
+			name: "symlink out of the standalone dir",
 			link: func(t *testing.T, standalone string) string {
 				t.Helper()
-				writePkgFile(t, filepath.Join(standalone, "node_modules", ".pnpm", "next", "index.js"), "x")
 
-				linkPath := filepath.Join(standalone, "node_modules", "next")
+				linkPath := filepath.Join(standalone, "a-escape")
 
-				err := os.Symlink(filepath.Join(standalone, "node_modules", ".pnpm", "next"), linkPath)
+				err := os.Symlink(t.TempDir(), linkPath)
 				if err != nil {
 					t.Fatal(err)
 				}
 
 				return linkPath
 			},
-			wantReason: "it is a symlink to a directory (as in a pnpm node_modules tree)",
+			wantReason: "outside",
 		},
 		{
 			name: "broken symlink",
@@ -632,13 +629,12 @@ func TestWriteLambdaZipEntries_NamesThePathThatStoppedTheWalk(t *testing.T) {
 				t.Fatalf("err = %v, want a *lambdaWalkStopError", err)
 			}
 
-			if stop.path != linkPath || stop.reason != testCase.wantReason {
+			if stop.path != linkPath || !strings.Contains(stop.reason, testCase.wantReason) {
 				t.Errorf("stop = %q / %q, want %q / %q", stop.path, stop.reason, linkPath, testCase.wantReason)
 			}
 
-			warning := lambdaZipWarning(err)
-			if !strings.Contains(warning, "the walk stopped at "+linkPath+" because "+testCase.wantReason) {
-				t.Errorf("warning does not name the path and reason: %q", warning)
+			if !strings.Contains(err.Error(), "walk stopped at "+linkPath+": ") {
+				t.Errorf("error does not name the path: %v", err)
 			}
 		})
 	}
@@ -665,15 +661,6 @@ func TestLambdaAddFailureReason(t *testing.T) {
 		if got := lambdaAddFailureReason(path); got != want {
 			t.Errorf("lambdaAddFailureReason(%s) = %q, want %q", path, got, want)
 		}
-	}
-}
-
-func TestLambdaZipWarningWithoutWalkStop(t *testing.T) {
-	t.Parallel()
-
-	got := lambdaZipWarning(errPkgTestBridge)
-	if got != "warning: lambda zip may be incomplete: "+errPkgTestBridge.Error() {
-		t.Errorf("warning = %q", got)
 	}
 }
 

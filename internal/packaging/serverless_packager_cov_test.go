@@ -97,7 +97,7 @@ func TestCleanup_ReportsRemoveFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(string(out), "could not remove packaging temp dir") {
+	if !strings.Contains(string(out), "Could not remove packaging temp dir") {
 		t.Errorf("stderr = %q, want the cleanup warning", out)
 	}
 

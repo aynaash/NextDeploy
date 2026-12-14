@@ -121,13 +121,19 @@ func NewPackager(projectRoot string, payload *nextcore.NextCorePayload) (*Packag
 	}, nil
 }
 
-// Cleanup removes the packager's temp directory. Failure is reported on
-// stderr but never fatal: the OS reclaims the temp dir eventually.
+// Cleanup removes the packager's temp directory. Failure is logged but
+// never fatal: the OS reclaims the temp dir eventually.
 func (p *Packager) Cleanup() {
 	err := os.RemoveAll(p.tmpDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not remove packaging temp dir %s: %v\n", p.tmpDir, err)
+		pkgLog().Warn("Could not remove packaging temp dir %s: %v", p.tmpDir, err)
 	}
+}
+
+// pkgLog is the packaging logger. It is built per call so it writes to the
+// os.Stderr of the moment.
+func pkgLog() *shared.Logger {
+	return shared.PackageLogger(pkgLogName, pkgLogDisplay)
 }
 
 // Package splits the build for target. On AWS the Lambda zip is the deploy
@@ -138,7 +144,9 @@ func (p *Packager) Cleanup() {
 // uploads public/ and the prerendered pages to R2 and only size-checks the
 // zip.
 func (p *Packager) Package(target string) (*PackageResult, error) {
-	p.target = target
+	// The config's provider is matched without case everywhere else
+	// (provider: AWS works), so the packaging checks match it the same way.
+	p.target = strings.ToLower(strings.TrimSpace(target))
 
 	s3Assets, err := p.collectS3Assets()
 	if err != nil {
@@ -154,10 +162,11 @@ func (p *Packager) Package(target string) (*PackageResult, error) {
 		SizeWarning:       "",
 	}
 
-	// Only AWS deploys the Lambda zip. Building it for Cloudflare cost a full
-	// walk of the standalone tree, printed "lambda zip may be incomplete"
-	// warnings, and held Workers apps to Lambda's 250MB limit.
-	if target == targetAWS {
+	// Only AWS deploys the Lambda zip, so only AWS runs the Lambda packaging
+	// checks. Building it for Cloudflare cost a full walk of the standalone
+	// tree, printed "lambda zip may be incomplete" warnings, and held Workers
+	// apps to Lambda's 250MB limit.
+	if p.target == targetAWS {
 		zipPath := filepath.Join(p.tmpDir, "lambda.zip")
 
 		size, zipErr := p.buildLambdaZip(zipPath)
@@ -240,7 +249,7 @@ func (p *Packager) attachStandaloneTar(result *PackageResult) {
 
 	err := shared.CreateTarGz(p.standaloneDir, tarPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not tar standalone dir for portable artifact: %v\n", err)
+		pkgLog().Warn("Could not tar the standalone dir for the portable artifact: %v", err)
 
 		return
 	}
@@ -629,17 +638,13 @@ func queueSegments(queue *assetQueue, segmentsDir, keyBase string) {
 		return nil
 	})
 	if err != nil {
-		shared.PackageLogger(pkgLogName, pkgLogDisplay).Warn(
-			"Could not read segment files under %s: %v", segmentsDir, err)
+		pkgLog().Warn("Could not read segment files under %s: %v", segmentsDir, err)
 	}
 }
 
 // buildLambdaZip writes the Lambda deployment zip and returns its size.
-// On AWS the zip is what Lambda runs, so a file that could not be added is
-// an error. Elsewhere (Cloudflare only size-checks it) adding the standalone
-// files is best-effort: a failure part-way is reported on stderr and the zip
-// is still finalized. Failing to create, finalize or stat the zip is always
-// returned as an error.
+// Only AWS builds it, and there the zip is what Lambda runs, so any file
+// that could not be added is an error rather than a partial zip.
 func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
 	file, err := os.Create(filepath.Clean(zipPath))
 	if err != nil {
@@ -657,11 +662,7 @@ func (p *Packager) buildLambdaZip(zipPath string) (size int64, err error) {
 
 	writeErr := p.writeLambdaZipEntries(zipWriter)
 	if writeErr != nil {
-		if p.target == targetAWS {
-			return 0, fmt.Errorf("build lambda zip: %w", writeErr)
-		}
-
-		fmt.Fprintln(os.Stderr, lambdaZipWarning(writeErr))
+		return 0, fmt.Errorf("build lambda zip: %w", writeErr)
 	}
 
 	err = zipWriter.Close()
@@ -691,57 +692,25 @@ func (e *lambdaWalkStopError) Error() string {
 
 func (e *lambdaWalkStopError) Unwrap() error { return e.cause }
 
-// lambdaZipWarning is the stderr line printed when the Lambda zip could not
-// be written completely. It names the path that stopped the walk and why.
-func lambdaZipWarning(err error) string {
-	stop, ok := errors.AsType[*lambdaWalkStopError](err)
-	if !ok {
-		return fmt.Sprintf("warning: lambda zip may be incomplete: %v", err)
-	}
-
-	return fmt.Sprintf("warning: lambda zip may be incomplete: the walk stopped at %s because %s (%v); "+
-		"files after it were not added, so the size check measures a smaller zip", stop.path, stop.reason, stop.cause)
-}
-
 // lambdaAddFailureReason explains why addToZip failed for path, in the terms
-// a user can act on. A pnpm node_modules tree is full of symlinks to
-// directories, and addToZip only stores regular files.
+// a user can act on. Links to directories never get here: zipTreeWalker
+// walks them.
 func lambdaAddFailureReason(path string) string {
 	linkInfo, err := os.Lstat(path)
 	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
 		return "it could not be added to the zip"
 	}
 
-	targetInfo, err := os.Stat(path)
-
-	switch {
-	case err != nil:
-		return "it is a symlink whose target cannot be read"
-	case targetInfo.IsDir():
-		return "it is a symlink to a directory (as in a pnpm node_modules tree)"
-	default:
-		return "it is a symlink that could not be added to the zip"
-	}
+	return "it is a symlink that could not be added to the zip"
 }
 
 // writeLambdaZipEntries adds the standalone tree (minus CDN-served files)
 // and the bridge shim. The bridge is added even if the walk failed. A walk
 // failure is a *lambdaWalkStopError naming the path that stopped it.
+// Symlinks (pnpm's node_modules) are followed within the standalone dir;
+// see zipTreeWalker.
 func (p *Packager) writeLambdaZipEntries(zipWriter *zip.Writer) error {
-	walkErr := filepath.Walk(p.standaloneDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return &lambdaWalkStopError{path: path, reason: walkReasonUnreadable, cause: err}
-		}
-
-		if info.IsDir() {
-			return nil
-		}
-
-		rel, relErr := filepath.Rel(p.standaloneDir, path)
-		if relErr != nil {
-			return &lambdaWalkStopError{path: path, reason: "its path is not inside the standalone dir", cause: relErr}
-		}
-
+	walkErr := walkZipTree(p.standaloneDir, p.standaloneDir, func(path, rel string) error {
 		if p.excludeFromZip(p.appRelative(rel)) {
 			return nil
 		}
@@ -812,7 +781,7 @@ func (p *Packager) excludeFromZip(appRel string) bool {
 // addLambdaPublic adds the project's public/ beside server.js on AWS, where
 // Next serves it after middleware runs, exactly as `next start` does.
 // Dotfiles are kept: Next itself answers 404 for them. Dotenv files never
-// ship (isDotenvFile).
+// ship (isDotenvFile). Symlinks are followed within the project root.
 func (p *Packager) addLambdaPublic(zipWriter *zip.Writer) error {
 	if p.target != targetAWS || !pathExists(p.publicDir) {
 		return nil
@@ -820,18 +789,9 @@ func (p *Packager) addLambdaPublic(zipWriter *zip.Writer) error {
 
 	zipDir := filepath.Join(p.app.Subdir, lambdaPublicDir)
 
-	err := filepath.Walk(p.publicDir, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return &lambdaWalkStopError{path: path, reason: walkReasonUnreadable, cause: walkErr}
-		}
-
-		if info.IsDir() || isDotenvFile(path) {
+	err := walkZipTree(p.publicDir, p.projectRoot, func(path, rel string) error {
+		if isDotenvFile(path) {
 			return nil
-		}
-
-		rel, relErr := filepath.Rel(p.publicDir, path)
-		if relErr != nil {
-			return &lambdaWalkStopError{path: path, reason: "its path is not inside public/", cause: relErr}
 		}
 
 		addErr := addToZip(zipWriter, path, filepath.ToSlash(filepath.Join(zipDir, rel)))
