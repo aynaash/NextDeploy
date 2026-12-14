@@ -241,3 +241,48 @@ func captureStderr(t *testing.T, work func()) string {
 
 	return string(result.out)
 }
+
+// A link to a file inside the build is zipped under the link's own path.
+func TestWalkZipTree_FollowsFileLinkInsideBound(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writePkgFile(t, filepath.Join(root, "real", "config.json"), "{}")
+	mustSymlink(t, filepath.Join("real", "config.json"), filepath.Join(root, "config.json"))
+
+	var visited []string
+
+	err := walkZipTree(root, root, func(_, rel string) error {
+		visited = append(visited, filepath.ToSlash(rel))
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walkZipTree: %v", err)
+	}
+
+	if !slices.Equal(visited, []string{"config.json", "real/config.json"}) {
+		t.Errorf("visited %v, want [config.json real/config.json]", visited)
+	}
+}
+
+// A bound or root that doesn't exist stops the walk with an error naming it.
+func TestWalkZipTree_MissingBoundOrRoot(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	noVisit := func(_, _ string) error { return nil }
+
+	for name, args := range map[string][2]string{
+		"bound": {dir, missing},
+		"root":  {missing, dir},
+	} {
+		err := walkZipTree(args[0], args[1], noVisit)
+
+		var stop *lambdaWalkStopError
+		if !errors.As(err, &stop) || stop.path != missing {
+			t.Errorf("missing %s: err = %v, want a stop naming %s", name, err, missing)
+		}
+	}
+}

@@ -95,6 +95,12 @@ func (w *zipTreeWalker) walkDir(dir, realDir, rel string) error {
 // that resolves outside the bound stops the walk.
 func (w *zipTreeWalker) walkLink(path, rel string) error {
 	target, err := filepath.EvalSymlinks(path)
+
+	var info os.FileInfo
+	if err == nil {
+		info, err = os.Stat(target)
+	}
+
 	if err != nil {
 		return &lambdaWalkStopError{path: path, reason: walkReasonBrokenLink, cause: err}
 	}
@@ -106,11 +112,6 @@ func (w *zipTreeWalker) walkLink(path, rel string) error {
 				"not followed so nothing outside it is zipped", target, w.bound),
 			cause: errLinkEscapes,
 		}
-	}
-
-	info, err := os.Stat(target)
-	if err != nil {
-		return &lambdaWalkStopError{path: path, reason: walkReasonBrokenLink, cause: err}
 	}
 
 	if !info.IsDir() {
@@ -129,9 +130,6 @@ func (w *zipTreeWalker) walkLink(path, rel string) error {
 // resolved (no symlinks) absolute paths.
 func pathInside(bound, target string) bool {
 	rel, err := filepath.Rel(bound, target)
-	if err != nil {
-		return false
-	}
 
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
