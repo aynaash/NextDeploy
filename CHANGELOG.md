@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.2.0](https://github.com/aynaash/NextDeploy/compare/v3.1.0...v3.2.0) (2026-12-14)
+
+
+### Features
+
+* **cloudflare:** R2 sync manifest, stubbed built-ins mapped to routes, date-gated built-ins ([#186](https://github.com/aynaash/NextDeploy/issues/186)) ([987cdef](https://github.com/aynaash/NextDeploy/commit/987cdefb08a135202790db1635ae4ba7bd0bff52))
+* **ship:** add `--dry-run` that diffs a ship against the live Worker, read-only by construction ([#188](https://github.com/aynaash/NextDeploy/issues/188)), closes [#178](https://github.com/aynaash/NextDeploy/issues/178)
+* **ship:** one line per step by default, detail behind -v ([#185](https://github.com/aynaash/NextDeploy/issues/185)) ([f0d20dc](https://github.com/aynaash/NextDeploy/commit/f0d20dc1148bc85d1f293b4ebe70f7bf140786b3))
+
+
+### Bug Fixes
+
+* **cloudflare:** keep unlisted secrets, delete stale ones on request, check before the build ([#183](https://github.com/aynaash/NextDeploy/issues/183)) ([86bba3f](https://github.com/aynaash/NextDeploy/commit/86bba3f4ff98c3b30907eccdc5c48868b8df203c))
+* **cloudflare:** real request body and public request.url in route handlers ([#182](https://github.com/aynaash/NextDeploy/issues/182)) ([e93e559](https://github.com/aynaash/NextDeploy/commit/e93e559afdd607d873818e55e4c82c6d3f415553)), refs [#164](https://github.com/aynaash/NextDeploy/issues/164)
+* **nextserver:** stop a public file's stream when the client disconnects ([#155](https://github.com/aynaash/NextDeploy/issues/155)) ([ab3d760](https://github.com/aynaash/NextDeploy/commit/ab3d76084f53800860fc737168743d220c1c9321))
+* **packaging:** follow pnpm symlinks in the Lambda zip, bounded to the build ([#184](https://github.com/aynaash/NextDeploy/issues/184)) ([9a0d708](https://github.com/aynaash/NextDeploy/commit/9a0d708906004389642daa25276338fd969fa107))
+
 ## [3.1.0](https://github.com/aynaash/NextDeploy/compare/v3.0.0...v3.1.0) (2026-12-13)
 
 
