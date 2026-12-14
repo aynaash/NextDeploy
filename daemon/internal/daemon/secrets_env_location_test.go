@@ -195,7 +195,7 @@ func TestSyncAppSecretsPreservesLegacyDopplerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = handler.syncAppSecrets("shop")
+	err = handler.syncAppSecrets("shop", nil)
 	if err != nil {
 		t.Fatalf("syncAppSecrets: %v", err)
 	}

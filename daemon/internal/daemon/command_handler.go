@@ -1657,15 +1657,23 @@ func (a *releaseActivation) startCandidate() error {
 	// Persisted secrets: render the store into this release's EnvironmentFile
 	// before the unit exists. Fail hard — starting a release without its known
 	// secrets is exactly the failure mode this prevents.
-	overrides := map[string]string{dopplerTokenEnv: ctx.DopplerToken}
+	// The Doppler token is the one this ship or rollback was given, else the
+	// app's stored runtime token (secrets.doppler.runtime): with one, the
+	// unit runs the app under `doppler run`.
+	dopplerToken, err := handler.runtimeDopplerToken(ctx.AppName, ctx.DopplerToken)
+	if err != nil {
+		return fmt.Errorf("failed to render secrets env file: %w", err)
+	}
 
-	err := handler.renderEnvFile(ctx.AppName, ctx.ReleaseDir, overrides)
+	overrides := map[string]string{dopplerTokenEnv: dopplerToken}
+
+	err = handler.renderEnvFile(ctx.AppName, ctx.ReleaseDir, overrides)
 	if err != nil {
 		return fmt.Errorf("failed to render secrets env file: %w", err)
 	}
 
 	a.serviceName, a.serviceGenerated, err = handler.processManager.GenerateServiceFile(
-		ctx.AppName, ctx.ReleaseDir, ctx.OutputMode, ctx.DopplerToken, a.port,
+		ctx.AppName, ctx.ReleaseDir, ctx.OutputMode, dopplerToken, a.port,
 		ctx.PackageManager, ctx.ReleaseID, ctx.Resources,
 	)
 	if err != nil {

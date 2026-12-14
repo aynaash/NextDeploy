@@ -102,6 +102,11 @@ func TestClientSubcommandsSendCommand(t *testing.T) {
 			wantArgs: map[string]any{"action": "set", "appName": "", "key": "K", "value": "from-stdin"},
 		},
 		{
+			name: "secrets deferred", argv: []string{"secrets", "--action=set", "--key=K", "--stdin", "--defer-restart"},
+			stdin: "v", wantType: "secrets",
+			wantArgs: map[string]any{"action": "set", "appName": "", "key": "K", "value": "v", "deferRestart": "true"},
+		},
+		{
 			name: "secrets value wins over stdin", argv: []string{"secrets", "--value=v", "--value-stdin"},
 			stdin: "ignored", wantType: "secrets",
 			wantArgs: map[string]any{"action": "", "appName": "", "key": "", "value": "v"},

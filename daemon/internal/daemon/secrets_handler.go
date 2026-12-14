@@ -20,6 +20,7 @@ import (
 
 	"github.com/aynaash/nextdeploy/v3/daemon/internal/wire"
 	"github.com/aynaash/nextdeploy/v3/shared/caddy"
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 	sharedfs "github.com/aynaash/nextdeploy/v3/shared/fs"
 )
 
@@ -45,6 +46,11 @@ const (
 	dopplerTokenEnv = "DOPPLER_TOKEN"
 	// legacyEnvMaxBytes bounds reading a legacy <release>/.env.nextdeploy file.
 	legacyEnvMaxBytes = 1 << 20
+	// argDeferRestart ("true") makes a set or unset only change the store:
+	// the running release keeps its env file and is not restarted, and the
+	// change applies when the next release starts. `nextdeploy ship` writes
+	// secrets this way just before it activates the new release.
+	argDeferRestart = "deferRestart"
 )
 
 var errLegacyEnvNotRegular = errors.New("legacy env file is not a regular file")
@@ -153,6 +159,9 @@ func (ch *CommandHandler) renderEnvFile(appName, releaseDir string, extra map[st
 	// The DNS API token is for Caddy only (caddy_dns.go): the app never
 	// needs it, so it stays out of the app's environment.
 	delete(secrets, caddy.DNSTokenSecret)
+	// The Doppler runtime token reaches the app as DOPPLER_TOKEN (an extra
+	// from runtimeDopplerToken), never under its store name.
+	delete(secrets, config.DopplerRuntimeTokenSecret)
 
 	for key, value := range extra {
 		if value != "" {
@@ -242,7 +251,9 @@ func writeRootOnlyFile(path string, content []byte) error {
 	return nil
 }
 
-func (ch *CommandHandler) syncAppSecrets(appName string) error {
+// syncAppSecrets re-renders the live release's env file from secrets (the
+// store just saved) and restarts its unit.
+func (ch *CommandHandler) syncAppSecrets(appName string, secrets map[string]string) error {
 	currentLink := filepath.Join(ch.dirs().apps, appName, "current")
 
 	_, err := os.Stat(currentLink)
@@ -257,12 +268,17 @@ func (ch *CommandHandler) syncAppSecrets(appName string) error {
 
 	envPath := ch.renderedEnvPath(appName, filepath.Base(releaseDir))
 
-	// The ship-time DOPPLER_TOKEN is not in the store: activation adds it as
-	// an extra. Carry it over from the current file (or from a legacy
-	// <release>/.env.nextdeploy left by an older daemon before renderEnvFile
-	// unlinks it), or the restart below runs `doppler run` without a token
-	// and the app loses its secrets.
-	token := renderedEnvValue(envPath, dopplerTokenEnv)
+	// DOPPLER_TOKEN is the stored runtime token (secrets.doppler.runtime).
+	// A token given with --dopplerToken at ship time is not in the store:
+	// activation added it as an extra. Carry that one over from the current
+	// file (or from a legacy <release>/.env.nextdeploy left by an older
+	// daemon before renderEnvFile unlinks it), or the restart below runs
+	// `doppler run` without a token and the app loses its secrets.
+	token := secrets[config.DopplerRuntimeTokenSecret]
+	if token == "" {
+		token = renderedEnvValue(envPath, dopplerTokenEnv)
+	}
+
 	if token == "" {
 		token = legacyDopplerToken(releaseDir)
 	}
@@ -315,6 +331,13 @@ func (ch *CommandHandler) setSecret(appName string, args map[string]any) wire.Re
 		return secretsFailure(fmt.Sprintf(errLoadSecrets, err))
 	}
 
+	stored, exists := secrets[key]
+	if exists && stored == value {
+		// Nothing to write and nothing to restart. `nextdeploy ship` counts
+		// this answer as unchanged.
+		return secretsSuccess(fmt.Sprintf("secret %s unchanged", key))
+	}
+
 	secrets[key] = value
 
 	err = ch.saveSecrets(appName, secrets)
@@ -322,12 +345,40 @@ func (ch *CommandHandler) setSecret(appName string, args map[string]any) wire.Re
 		return secretsFailure(fmt.Sprintf("failed to save secrets: %v", err))
 	}
 
-	err = ch.syncAppSecrets(appName)
+	if deferRestart(args) {
+		return secretsSuccess(fmt.Sprintf("secret %s stored; it applies when the next release starts", key))
+	}
+
+	err = ch.syncAppSecrets(appName, secrets)
 	if err != nil {
 		return secretsSuccess(fmt.Sprintf("secret set but sync failed: %v", err))
 	}
 
 	return secretsSuccess(fmt.Sprintf("secret %s set successfully", key))
+}
+
+// deferRestart reports whether a set or unset asked to leave the running
+// release alone (argDeferRestart).
+func deferRestart(args map[string]any) bool {
+	value, _ := StringArg(args, argDeferRestart)
+
+	return value == "true"
+}
+
+// runtimeDopplerToken is the Doppler token a release runs with: explicit
+// (the --dopplerToken a ship or rollback was given) when set, else the
+// app's stored DopplerRuntimeTokenSecret, else "" (no `doppler run`).
+func (ch *CommandHandler) runtimeDopplerToken(appName, explicit string) (string, error) {
+	if explicit != "" {
+		return explicit, nil
+	}
+
+	secrets, err := ch.loadSecrets(appName)
+	if err != nil {
+		return "", fmt.Errorf("load secrets for %s: %w", appName, err)
+	}
+
+	return secrets[config.DopplerRuntimeTokenSecret], nil
 }
 
 func (ch *CommandHandler) getSecret(appName string, args map[string]any) wire.Response {
@@ -371,8 +422,13 @@ func (ch *CommandHandler) unsetSecret(appName string, args map[string]any) wire.
 		return secretsFailure(fmt.Sprintf("failed to save secrets: %v", err))
 	}
 
+	if deferRestart(args) {
+		return secretsSuccess(fmt.Sprintf("secret %s removed from the store; it applies when the next release "+
+			"starts", key))
+	}
+
 	// Hot-reload application environment.
-	err = ch.syncAppSecrets(appName)
+	err = ch.syncAppSecrets(appName, secrets)
 	if err != nil {
 		return secretsSuccess(fmt.Sprintf("secret unset but sync failed: %v", err))
 	}

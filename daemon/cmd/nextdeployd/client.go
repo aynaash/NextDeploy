@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,7 @@ const (
 	argAction       = "action"
 	argKey          = "key"
 	argValue        = "value"
+	argDeferRestart = "deferRestart"
 	argSocketPath   = "socket-path"
 )
 
@@ -69,6 +71,7 @@ Available commands:
   rollback --appName=<name> Rollback to previous release
                             [--steps=N | --toCommit=<sha> | --toRelease=<id>]
   secrets --action=...      Manage application secrets
+                            [--stdin] [--defer-restart: store only, apply at the next release]
   version                   Show version information
   update                    Update nextdeployd to latest version
 
@@ -218,13 +221,24 @@ func (c *cli) runSecrets(_ context.Context, args []string) error {
 		value = readSecretValue(c.stdin)
 	}
 
-	return c.send(newCommand(cmdSecrets, map[string]any{
+	cmdArgs := map[string]any{
 		argAction:  lastArg(args, argAction),
 		argAppName: lastArg(args, argAppName),
 		argKey:     lastArg(args, argKey),
 		argValue:   value,
-	}))
+	}
+
+	if slices.Contains(args, deferRestartFlag) {
+		cmdArgs[argDeferRestart] = "true"
+	}
+
+	return c.send(newCommand(cmdSecrets, cmdArgs))
 }
+
+// deferRestartFlag makes `secrets` set or unset only change the store; the
+// running release is not restarted. `nextdeployd help` lists it, which is how
+// the CLI tells a daemon that supports it from an older one.
+const deferRestartFlag = "--defer-restart"
 
 // wantsStdinValue reports whether the secret value should come from stdin.
 func wantsStdinValue(args []string) bool {
