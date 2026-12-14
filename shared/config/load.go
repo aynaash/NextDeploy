@@ -186,6 +186,11 @@ func LoadFromPath(path string) (*NextDeployConfig, error) {
 		return nil, err
 	}
 
+	err = ValidateSecrets(cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	resolveServers(cfg)
 
 	fmt.Fprintf(os.Stderr, "%s Configuration loaded successfully\n", EmojiSuccess)

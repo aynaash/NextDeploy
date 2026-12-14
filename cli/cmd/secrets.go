@@ -36,6 +36,12 @@ const (
 	secretsVPSActionTimeout = 30 * time.Second
 	// secretsVPSSyncTimeout bounds a whole `secrets sync` run against the daemon.
 	secretsVPSSyncTimeout = 60 * time.Second
+
+	// daemonDeferRestartFlag makes the daemon only store a set or unset:
+	// the running release keeps its environment until the next one starts.
+	// Daemons that support it list it in `nextdeployd help`; older ones
+	// ignore it and restart the app, as they always did.
+	daemonDeferRestartFlag = "--defer-restart"
 )
 
 // secretsScope holds the persistent flags of the `secrets` tree: which
@@ -973,15 +979,46 @@ func secretsSyncVPS(
 func (s secretsVPSStore) sync(
 	ctx context.Context, local map[string]string, opts secretsWriteOptions, log *shared.Logger,
 ) int {
-	failed := 0
+	res := s.write(ctx, local, opts, "", log)
 
-	for _, key := range slices.Sorted(maps.Keys(local)) {
-		value := local[key]
+	for _, key := range res.written {
+		log.Success("Secret %s synced to VPS", key)
+	}
+
+	if len(res.unchanged) > 0 {
+		log.Info("Already up to date on %s (%d): %s", s.host, len(res.unchanged), strings.Join(res.unchanged, ", "))
+	}
+
+	return res.failed
+}
+
+// secretsWriteResult is what writing a set of secrets to one server did:
+// the keys written, the keys the server already held with the same value,
+// and how many failed. Failures are already logged, by name only.
+type secretsWriteResult struct {
+	written   []string
+	unchanged []string
+	failed    int
+}
+
+// write sets every value in key order. Each value goes to the daemon on
+// stdin, so no value is ever on a remote command line (visible in `ps` on
+// the server). A Server Actions key is only written when
+// allowActionsKeyWrite says so. setFlags is appended to every daemon set
+// command: daemonDeferRestartFlag makes the daemon only store the values, so
+// the running release is not restarted and the next release starts with them.
+func (s secretsVPSStore) write(
+	ctx context.Context, values map[string]string, opts secretsWriteOptions, setFlags string, log *shared.Logger,
+) secretsWriteResult {
+	var res secretsWriteResult
+
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		value := values[key]
 
 		if key == fleet.ActionsKeyEnv {
 			write, ok := s.allowActionsKeyWrite(ctx, value, opts, log)
 			if !ok {
-				failed++
+				res.failed++
 			}
 
 			if !write {
@@ -989,19 +1026,23 @@ func (s secretsVPSStore) sync(
 			}
 		}
 
-		daemonCmd := secretsDaemonSetCmd(s.appName, key)
+		daemonCmd := strings.TrimSpace(secretsDaemonSetCmd(s.appName, key) + " " + setFlags)
 
-		_, err := s.srv.ExecuteCommandWithStdin(ctx, s.host, daemonCmd, strings.NewReader(value), nil)
-		if err != nil {
-			log.Error("Failed to set secret %s: %v", key, err)
+		out, err := s.srv.ExecuteCommandWithStdin(ctx, s.host, daemonCmd, strings.NewReader(value), nil)
 
-			failed++
-		} else {
-			log.Success("Secret %s synced to VPS", key)
+		switch {
+		case err != nil:
+			log.Error("Failed to set secret %s on %s: %v", key, s.host, err)
+
+			res.failed++
+		case lastOutputLine(out) == "secret "+key+" unchanged":
+			res.unchanged = append(res.unchanged, key)
+		default:
+			res.written = append(res.written, key)
 		}
 	}
 
-	return failed
+	return res
 }
 
 func secretsSyncServerless(

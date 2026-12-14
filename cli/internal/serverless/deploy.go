@@ -639,6 +639,12 @@ func LoadLocalSecrets(ctx context.Context, cfg *config.NextDeployConfig) (map[st
 	return secrets, nil
 }
 
+// SecretSourcesPresent is the exported alias for core.SecretSourcesPresent:
+// whether the project has any local secret source for LoadLocalSecrets.
+func SecretSourcesPresent(cfg *config.NextDeployConfig) bool {
+	return core.SecretSourcesPresent(cfg)
+}
+
 // validateProviderConsistency rejects configurations where the legacy
 // CloudProvider.name disagrees with serverless.provider. It's an easy
 // foot-gun: an old AWS yaml that grew a new `serverless: { provider:

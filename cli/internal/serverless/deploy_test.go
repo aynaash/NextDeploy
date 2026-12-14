@@ -874,6 +874,15 @@ func TestLoadLocalSecrets(t *testing.T) {
 	}
 }
 
+func TestSecretSourcesPresent(t *testing.T) {
+	setupProject(t)
+	writeTestFile(t, ".env", "TOKEN=xyz\n")
+
+	if !SecretSourcesPresent(serverlessConfig(providerCloudflare)) {
+		t.Error("a project with a .env has a secret source")
+	}
+}
+
 func TestLogPackageSplit(t *testing.T) {
 	t.Parallel()
 

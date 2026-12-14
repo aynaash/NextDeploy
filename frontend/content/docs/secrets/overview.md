@@ -85,14 +85,46 @@ On a VPS, secrets are stored per server by that server's daemon. With more than 
 
 ---
 
+## Secrets on a VPS ship
+
+Your `.env` never goes into the release tarball. So `nextdeploy ship` to a VPS syncs your secrets itself, the way a Cloudflare or AWS ship does:
+
+1. **Before the build**, it reads the same sources, in the same order, as a serverless ship. Later sources win:
+   1. `.env` at the project root
+   2. the files listed under `secrets.files`
+   3. Doppler, under `doppler run -- nextdeploy ship` or with `secrets.doppler.inject_env: true`
+   4. the managed store, `.nextdeploy/.env` (`nextdeploy secrets set`)
+
+   If you declared a source and it can't be read (a `secrets.files` entry that doesn't exist, a broken managed store), ship stops right there, before the build, with `stage: "secrets"`. If there is no source at all, it does nothing and says nothing.
+2. **Before the daemon starts the new release**, it writes them to each server's secret store (every server with `--all`, before any of them is staged). The daemon renders the store into the new release's environment file when it starts it.
+
+What it writes, and how:
+
+- **Merge, never delete.** Keys on the server that aren't in your local sources stay. `nextdeploy secrets prune` removes them.
+- **Not synced:** `NEXT_PUBLIC_*` (`next build` inlines them, and the build still sees them; name one exactly in `secrets.doppler.include` to sync it anyway) and `DOPPLER_*` (the Doppler CLI's own variables).
+- **The live release is left alone.** Each value is stored without restarting the running app, so a ship never restarts the old release once per key. A key whose value didn't change isn't written at all.
+- **Values never touch a command line.** Each value goes to the daemon over the SSH session's stdin, so it doesn't show in `ps` on the server or in logs.
+- **The pinned Server Actions key wins.** A local `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` that differs from the key the build was made with isn't synced, with a warning. To change it on purpose: `nextdeploy secrets sync --replace-actions-key`, then `nextdeploy ship --force`.
+
+Ship prints one line per server, with key names only:
+
+```text
+Secrets → web-01: pushed 2 (DATABASE_URL, STRIPE_SECRET_KEY), 5 unchanged
+```
+
+`--json` has the same under `secrets`: one `{server, pushed, unchanged, doppler_runtime}` per server. Pass `--skip-secrets` to ship without touching the servers' secrets.
+
+---
+
 ## Secrets NextDeploy uses on a VPS
 
-Three secret names mean something to NextDeploy itself. They live with your app's other secrets and you manage them with the same commands.
+Four secret names mean something to NextDeploy itself. They live with your app's other secrets and you manage them with the same commands.
 
 | Secret | Who sets it | What it does |
 | :--- | :--- | :--- |
 | `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | `ship`, on the first deploy (or you) | The key `next build` derives Server Action IDs from. Ship generates a 32-byte key when no server has one, stores it here and builds with it, so action IDs stay the same across deploys. A key in your environment when you run `ship` wins. `secrets set` refuses a value that isn't base64 of 16, 24 or 32 bytes. See [The Server Actions key](/docs/vps/several-servers#the-server-actions-key). |
 | `NEXTDEPLOY_REDIS_URL` | You | The Redis behind `deployment.shared_cache: redis`. Must be `redis://` or `rediss://`. Same value on every server. See [Several servers](/docs/vps/several-servers). |
+| `NEXTDEPLOY_DOPPLER_TOKEN` | `ship`, with `secrets.doppler.runtime: true` | The Doppler service token the app runs with. The daemon keeps it out of the app's environment under this name, hands it to the app as `DOPPLER_TOKEN` and starts the app under `doppler run`. A ship with `runtime` off removes it. See [Doppler on a VPS](/docs/secrets/doppler#vps). |
 | `NEXTDEPLOY_DNS_API_TOKEN` | You | A Cloudflare API token (Zone / DNS / Edit) for DNS-01 certificates with `ssl_config.dns_provider: cloudflare`. The daemon keeps it out of the app's environment and writes it to `/etc/caddy/nextdeploy-dns/<app>.token` (root:caddy, 0640) for Caddy on each ship. |
 
 `secrets sync` and `secrets load` never replace a pinned `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` by accident. Before writing it, they read the key the server holds:

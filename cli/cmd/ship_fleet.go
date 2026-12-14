@@ -209,6 +209,14 @@ func (r *shipRun) deployFleet(ctx context.Context, cfg *config.NextDeployConfig,
 	}
 	defer closeNodes(nodes)
 
+	// Each server's secret store gets the local secrets first, deferred, so
+	// the readiness checks below see the secrets the release will start with
+	// and nothing running changes.
+	err = r.pushFleetSecrets(ctx, nodes)
+	if err != nil {
+		return err
+	}
+
 	// Shared state: anything that would make the app answer differently
 	// depending on the server a request lands on. Checked before any
 	// server changes, on the same connections the deploy then uses.
@@ -247,6 +255,33 @@ func (r *shipRun) deployFleet(ctx context.Context, cfg *config.NextDeployConfig,
 	}
 
 	return r.fleetSucceeded(ctx, cfg, rep)
+}
+
+// pushFleetSecrets writes the local secrets to every server this deploy goes
+// to (not those --allow-partial skipped), one at a time, the same way a
+// single-server ship does. A failure stops the deploy before anything is
+// staged.
+func (r *shipRun) pushFleetSecrets(ctx context.Context, nodes []*sshNode) error {
+	if r.secrets == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, secretsVPSSyncTimeout*time.Duration(len(nodes)))
+	defer cancel()
+
+	for _, node := range r.readinessTargets(nodes) {
+		err := node.connect()
+		if err != nil {
+			return r.failf(shipStageSecrets, "%s: %v. Nothing was deployed", node.name, err)
+		}
+
+		err = r.pushSecrets(ctx, secretsVPSStore{srv: node.session, host: node.name, appName: node.app})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // fleetFailed records a failed fleet deploy and returns the exit error.

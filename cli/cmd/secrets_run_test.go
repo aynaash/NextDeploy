@@ -322,6 +322,22 @@ func TestRunSecretsSync(t *testing.T) {
 		}
 	})
 
+	t.Run("vps value unchanged", func(t *testing.T) {
+		secretsTestDir(t, remoteTestVPSYAML, "A=1\n")
+
+		session := newFakeSSHSession()
+		session.replies["--key='A' --stdin"] = "secret A unchanged\n"
+
+		var err error
+
+		_, stderr := captureCmdStreams(t, func() { err = runSecretsSync("", secretsWriteOptions{replaceActionsKey: false}, sshDeps(t, session)) })
+		wantExitCode(t, err, 0)
+
+		if !strings.Contains(stderr, "Already up to date on prod (1): A") || strings.Contains(stderr, "Secret A synced") {
+			t.Errorf("stderr = %q", stderr)
+		}
+	})
+
 	t.Run("vps set fails", func(t *testing.T) {
 		secretsTestDir(t, remoteTestVPSYAML, "A=1\n")
 

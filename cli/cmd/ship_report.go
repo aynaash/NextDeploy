@@ -36,7 +36,8 @@ var errShipHTTPStatus = errors.New("HTTP")
 // stdout, on success and on every failure path.
 type shipReport struct {
 	Status string `json:"status"` // "success", "failed", or "planned" (--dry-run).
-	// Stage is where it failed: config, preflight, build, plan, deploy, connect, upload, activate, verify.
+	// Stage is where it failed: config, preflight, secrets, build, plan, deploy, connect, upload,
+	// activate, verify.
 	Stage string `json:"stage,omitempty"`
 	Error string `json:"error,omitempty"`
 	// Diagnostics are the build failures parsed from `next build` output
@@ -84,6 +85,10 @@ type shipReport struct {
 	// Plan is what the ship would change against the live state (dry run
 	// only). Its shape is serverless.ShipPlan, a stable contract.
 	Plan *serverless.ShipPlan `json:"plan,omitempty"`
+	// Secrets is, per server, what a VPS ship wrote to its secret store
+	// before the release started: key names only. Absent when nothing was
+	// synced (no local source, --skip-secrets, or a serverless target).
+	Secrets []shipSecretsResult `json:"secrets,omitempty"`
 }
 
 // shipRun is the state of one `ship` invocation: its flags, its logger, the
@@ -107,6 +112,9 @@ type shipRun struct {
 	// preflighted is what the pre-build serverless preflight checked, or
 	// nil on a VPS target. deployBuilt passes it to the serverless deploy.
 	preflighted *serverless.Preflighted
+	// secrets is what a VPS ship writes to each server's secret store
+	// before the release starts; nil when there is nothing to write.
+	secrets *shipSecrets
 }
 
 // newShipRun starts a fresh report and, in --json mode, points os.Stdout at
@@ -124,6 +132,7 @@ func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *ship
 		newTraffic:  nil,
 		preflighted: nil,
 		planShip:    nil,
+		secrets:     nil,
 	}
 
 	// Collect every WARN and ERROR from here on, for the recap emit prints.
@@ -174,6 +183,7 @@ func newShipReport() shipReport {
 		ActionsKey:    "",
 		DryRun:        false,
 		Plan:          nil,
+		Secrets:       nil,
 	}
 }
 

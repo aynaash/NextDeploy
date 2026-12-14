@@ -1017,6 +1017,12 @@ type DopplerConfig struct {
 	// globs (case-sensitive, `*` is the only wildcard) are not pushed.
 	// Include and Exclude still apply to the keys it lets through.
 	Only []string `yaml:"only,omitempty"`
+	// Runtime (VPS only) also stores the Doppler service token from
+	// DOPPLER_TOKEN (or token) on each server at ship time, so the app runs
+	// under `doppler run` and reads Doppler when it starts. Only a service
+	// token (dp.st.) is accepted. Without it the values are synced and no
+	// token is left on the server.
+	Runtime bool `yaml:"runtime,omitempty"`
 }
 
 type VaultConfig struct {
