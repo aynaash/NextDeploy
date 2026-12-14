@@ -54,6 +54,8 @@ nextdeploy secrets load .env.production       # bulk import from a file the user
 nextdeploy secrets sync
 ```
 
+On a VPS, `ship` syncs local secrets by itself before each release: `.env`, `secrets.files[]`, Doppler (under `doppler run` or `inject_env`) and the managed store, later wins. It only adds or updates keys (never deletes), skips `NEXT_PUBLIC_*` and `DOPPLER_*`, sends values over stdin, and logs `Secrets → <server>: pushed N (NAMES), M unchanged`; `--json` has `secrets` per server. A declared source that can't be read stops it with `stage: "secrets"` before the build: fix the file, don't reach for `--skip-secrets` unless the user wants the servers left as they are. With `secrets.doppler.runtime: true` the app runs under `doppler run` on the server; it needs a Doppler service token (`dp.st.`) as `DOPPLER_TOKEN`. A personal or CLI token is refused (`stage: "config"`): ask the user to create a service token, never work around it.
+
 On a VPS, `load` and `sync` keep the server's pinned `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` if the source has a different one, and warn (`NOT replacing ...`). Don't add `--replace-actions-key` unless the user asks to change that key: it changes every Server Action ID once and open tabs fail until they reload.
 
 ### 3. Plan

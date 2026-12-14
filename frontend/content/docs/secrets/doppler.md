@@ -161,11 +161,35 @@ Deploy credentials are no longer pushed. If your app reads one of the keys above
 
 In 2.1.0 and 2.1.1, `include` was an allowlist: naming one key dropped every key you didn't list. It now adds to the default set. If you used it to push only a few keys, rename it to `only`, and keep any exact deploy-credential names in `include`.
 
-On Cloudflare and AWS, the next ship replaces the whole secret set, so a credential that is no longer pushed disappears from the Worker and from the Secrets Manager secret (AWS keeps the previous version for a while). On a VPS, `nextdeploy secrets sync` only sets keys, so remove an old one with `nextdeploy secrets unset KEY`. Either way, rotate any deploy credential that was shipped to a runtime before this change.
+On Cloudflare and AWS, the next ship replaces the whole secret set, so a credential that is no longer pushed disappears from the Worker and from the Secrets Manager secret (AWS keeps the previous version for a while). On a VPS, `ship` and `nextdeploy secrets sync` only set keys, so remove an old one with `nextdeploy secrets unset KEY`. Either way, rotate any deploy credential that was shipped to a runtime before this change.
 
 ### VPS
 
-On a VPS, Doppler keys reach the server through `nextdeploy secrets sync`, which applies the same filter. If the daemon was given a Doppler service token at ship time, the app runs under `doppler run` on the server and reads Doppler directly; that token is kept in the release's env file when you `nextdeploy secrets set` or `unset` another key.
+On a VPS, `doppler run -- nextdeploy ship` writes the Doppler keys (same filter) to each server's secret store before the new release starts, together with your `.env` and other sources. See [Secrets on a VPS ship](/docs/secrets/overview#secrets-on-a-vps-ship). `nextdeploy secrets sync` does the same without a deploy.
+
+That copies values: rotate a secret in Doppler and the server keeps the old value until the next ship. To have the app read Doppler itself every time it starts, turn on `runtime`:
+
+```yaml
+secrets:
+  doppler:
+    runtime: true
+```
+
+With it, ship also stores a Doppler **service token** on each server. The daemon hands it to the app as `DOPPLER_TOKEN` and starts the app under `doppler run`, so a restart picks up what Doppler holds now. Doppler's values win over the synced copies, which stay as a fallback.
+
+The token comes from `DOPPLER_TOKEN` when you ship (or `secrets.doppler.token`). It must be a service token, which starts with `dp.st.` and reads one project config. A personal or CLI token (`dp.pt.`, `dp.ct.`, what `doppler login` gives you) is refused: it acts as you, so a server holding it would let anyone who gets code execution in your app read every project your Doppler account can see. Create a service token for the config you deploy:
+
+```bash
+doppler configs tokens create vps-runtime --project my-app --config prd --plain
+```
+
+Then ship with it, the same way on your laptop and in CI:
+
+```bash
+DOPPLER_TOKEN=dp.st.prd.xxxx doppler run -- nextdeploy ship
+```
+
+The token never goes on a command line: it travels to the daemon over stdin, like every other secret. The servers' daemon must be current (`nextdeploy upgrade-daemon`, with `--all` on several servers); ship refuses an older one. Turn `runtime` off and the next ship removes the stored token, so the next release runs without `doppler run`. A token given to the daemon directly with `--dopplerToken` still works, and is kept in the release's env file when you `nextdeploy secrets set` or `unset` another key.
 
 ---
 

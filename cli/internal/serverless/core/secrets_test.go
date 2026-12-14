@@ -207,7 +207,7 @@ func TestSecretsDeclared(t *testing.T) {
 	}
 
 	withDoppler := configWithFiles()
-	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false, Include: nil, Exclude: nil, Only: nil}
+	withDoppler.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: false, Include: nil, Exclude: nil, Only: nil, Runtime: false}
 
 	if !SecretsDeclared(withDoppler) {
 		t.Error("Secrets.Doppler should count as declared")
@@ -229,7 +229,7 @@ func TestSecretsDeclared(t *testing.T) {
 
 func TestDopplerSource(t *testing.T) {
 	optIn := configWithFiles()
-	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true, Include: nil, Exclude: nil, Only: nil}
+	optIn.Secrets.Doppler = &config.DopplerConfig{Project: "", Config: "", Token: "", InjectEnv: true, Include: nil, Exclude: nil, Only: nil, Runtime: false}
 
 	cases := []struct {
 		name string
@@ -467,5 +467,30 @@ func TestLoadLocalSecrets_DotenvAtManagedPathIsNotTheStore(t *testing.T) {
 
 	if SecretsDeclared(configWithFiles()) {
 		t.Error("a dotenv .nextdeploy/.env must not count as a declared secret store")
+	}
+}
+
+func TestSecretSourcesPresent(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, name := range []string{"DOPPLER_PROJECT", "DOPPLER_CONFIG", "DOPPLER_ENVIRONMENT", "DOPPLER_TOKEN"} {
+		t.Setenv(name, "")
+	}
+
+	if SecretSourcesPresent(configWithFiles()) {
+		t.Fatal("no .env, nothing declared and no Doppler: no source")
+	}
+
+	t.Setenv("DOPPLER_CONFIG", "prd")
+
+	if !SecretSourcesPresent(configWithFiles()) {
+		t.Fatal("`doppler run` is a source")
+	}
+
+	t.Setenv("DOPPLER_CONFIG", "")
+	writeFile(t, dotenvFile, "A=1\n")
+
+	if !SecretSourcesPresent(configWithFiles()) {
+		t.Fatal("a project-root .env is a source")
 	}
 }

@@ -143,7 +143,7 @@ func TestSyncAppSecretsRenderFailure(t *testing.T) {
 	// any unit is looked up.
 	nonEmptyDir(t, handler.renderedEnvPath("myapp", "r1"))
 
-	err = handler.syncAppSecrets("myapp")
+	err = handler.syncAppSecrets("myapp", nil)
 	if err == nil {
 		t.Fatal("syncAppSecrets should fail when the env file cannot be written")
 	}
@@ -374,7 +374,7 @@ func TestSyncAppSecretsMigratesUnitAndRestarts(t *testing.T) {
 
 	handler, runner := syncSecretsFixture(t, nil)
 
-	err := handler.syncAppSecrets("myapp")
+	err := handler.syncAppSecrets("myapp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +399,7 @@ func TestSyncAppSecretsReloadFailure(t *testing.T) {
 		"daemon-reload": {out: "boom", err: errFailingReader},
 	})
 
-	err := handler.syncAppSecrets("myapp")
+	err := handler.syncAppSecrets("myapp", nil)
 	if !errors.Is(err, errFailingReader) {
 		t.Fatalf("err = %v, want the reload failure", err)
 	}
@@ -422,7 +422,7 @@ func TestSyncAppSecretsUnreadableUnit(t *testing.T) {
 
 	nonEmptyDir(t, unitPath)
 
-	err = handler.syncAppSecrets("myapp")
+	err = handler.syncAppSecrets("myapp", nil)
 	if err == nil || !strings.Contains(err.Error(), "read unit") {
 		t.Fatalf("err = %v, want a read unit failure", err)
 	}

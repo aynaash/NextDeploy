@@ -42,7 +42,7 @@ var (
 // the returned buffers. It does not touch os.Stdout or run git.
 func shipTestRunWith(opts shipOptions) (run *shipRun, logBuf, jsonBuf *bytes.Buffer) {
 	logBuf, jsonBuf = new(bytes.Buffer), new(bytes.Buffer)
-	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil, preflighted: nil, planShip: nil}
+	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil, preflighted: nil, planShip: nil, secrets: nil}
 
 	return run, logBuf, jsonBuf
 }
@@ -76,6 +76,7 @@ type shipTestServer struct {
 	execErr   error
 	uploads   []string
 	commands  []string
+	stdins    []string
 }
 
 func (s *shipTestServer) Target() (string, error) {
@@ -106,11 +107,27 @@ func (s *shipTestServer) ExecuteCommand(_ context.Context, serverName, command s
 	return "daemon output", s.execErr
 }
 
+func (s *shipTestServer) ExecuteCommandWithStdin(
+	ctx context.Context, serverName, command string, stdin io.Reader, stream io.Writer,
+) (string, error) {
+	data, err := io.ReadAll(stdin)
+	if err != nil {
+		return "", fmt.Errorf("fake stdin: %w", err)
+	}
+
+	s.stdins = append(s.stdins, string(data))
+
+	return s.ExecuteCommand(ctx, serverName, command, stream)
+}
+
+func (*shipTestServer) CloseSSHConnection() error { return nil }
+
 // shipTestFailingServer is a fake server whose steps fail with the given
 // errors (nil means the step succeeds).
 func shipTestFailingServer(nameErr, hostErr, uploadErr, execErr error) *shipTestServer {
 	return &shipTestServer{
 		nameErr: nameErr, hostErr: hostErr, uploadErr: uploadErr, execErr: execErr, uploads: nil, commands: nil,
+		stdins: nil,
 	}
 }
 

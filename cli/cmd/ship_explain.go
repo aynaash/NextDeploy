@@ -114,7 +114,7 @@ func shipExplainSetupPhases() []phase {
 			Title: "Git sanity check",
 			Narrative: "Warns if the working tree is dirty. Non-fatal — committed deploys produce better " +
 				"provenance but uncommitted deploys still ship.",
-			Ref:      "cli/cmd/ship.go:175",
+			Ref:      "cli/cmd/ship.go:179",
 			Function: "git.IsDirty",
 			Input:    "",
 			Output:   "log warning, continue",
@@ -126,7 +126,7 @@ func shipExplainSetupPhases() []phase {
 			Narrative: "Runs the build (or reuses it when its inputs are unchanged) and takes the " +
 				"NextCorePayload it wrote to .nextdeploy/metadata.json — route classification, middleware, " +
 				"ISR tags, detected features.",
-			Ref:      "cli/cmd/ship.go:187",
+			Ref:      "cli/cmd/ship.go:191",
 			Function: "shipRun.build",
 			Input:    shipMetadataPath,
 			Output:   "nextcore.NextCorePayload",
@@ -143,7 +143,7 @@ func shipExplainResolveTargetPhase() phase {
 		Title: "Resolve effective target",
 		Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
 			"Routing is driven by cfg + metadata's detected target type.",
-		Ref:      "cli/cmd/ship.go:322",
+		Ref:      "cli/cmd/ship.go:334",
 		Function: "cfg.ResolveTargetType",
 		Input:    "",
 		Output:   `"serverless" | "vps"`,
@@ -215,14 +215,30 @@ func shipExplainPackagePhases() []phase {
 		},
 		{
 			Num:   shipPhaseSecrets,
-			Title: "Push secrets (order depends on provider)",
+			Title: "Push secrets (order depends on target)",
 			Narrative: "AWS: secrets land in Secrets Manager BEFORE DeployCompute so Lambda can bake them into env. " +
-				"Cloudflare: secrets land AFTER the Worker exists because they attach to the Worker itself.",
+				"Cloudflare: secrets land AFTER the Worker exists because they attach to the Worker itself. " +
+				"VPS: read before the build, written to each server's secret store before the daemon starts " +
+				"the release, which renders the store into the release's EnvironmentFile.",
 			Ref:      "cli/internal/serverless/deploy.go:332",
-			Function: "loadLocalSecrets → UpdateSecrets",
-			Input:    ".env + secrets.files[] + .nextdeploy/.env",
-			Output:   "secrets written to Secrets Manager / Worker secrets",
-			Notes:    nil,
+			Function: "loadLocalSecrets → UpdateSecrets (VPS: shipRun.loadShipSecrets → shipRun.pushSecrets)",
+			Input:    ".env + secrets.files[] + Doppler + .nextdeploy/.env",
+			Output:   "secrets written to Secrets Manager / Worker secrets / each server's store",
+			Notes: []string{
+				"VPS (cli/cmd/ship_secrets.go): same sources and precedence as serverless. A declared source " +
+					"that fails to load stops the ship before the build (stage secrets). Merge only: remote keys " +
+					"that are not local are kept (`secrets prune` removes them). NEXT_PUBLIC_* and DOPPLER_* are " +
+					"not synced. Values go to the daemon on stdin (never on a remote command line) with " +
+					"--defer-restart, so the live release is not restarted. A local " +
+					"NEXT_SERVER_ACTIONS_ENCRYPTION_KEY that differs from the build's key is not synced. " +
+					"One line per server lists the pushed key names and the unchanged count; --json adds " +
+					"`secrets` [{server, pushed, unchanged, doppler_runtime}]. --skip-secrets turns it off. " +
+					"ship --all writes every server before any is staged.",
+				"VPS with secrets.doppler.runtime: true: the Doppler service token (DOPPLER_TOKEN, dp.st. only; " +
+					"a personal or CLI token is refused) is stored as NEXTDEPLOY_DOPPLER_TOKEN; the daemon " +
+					"hands it to the app as DOPPLER_TOKEN and starts it under `doppler run`. With runtime off, " +
+					"a token an earlier ship stored is removed.",
+			},
 		},
 	}
 }

@@ -77,6 +77,9 @@ type shipOptions struct {
 	// dryRun is --dry-run: build and bundle, then print what a ship would
 	// change against the live state, changing nothing.
 	dryRun bool
+	// skipSecrets is --skip-secrets: a VPS ship leaves each server's secret
+	// store as it is.
+	skipSecrets bool
 }
 
 // shipVPSTarget is the server a VPS deploy goes to: its config name (the SSH
@@ -89,10 +92,8 @@ type shipVPSTarget struct {
 // shipVPSServer is the part of *server.ServerStruct a VPS deploy uses after
 // the connection is open. Tests pass a fake.
 type shipVPSServer interface {
-	Target() (string, error)
+	sshDeploySession
 	ServerHost(name string) (string, error)
-	UploadFile(ctx context.Context, serverName, localPath, remotePath string) error
-	ExecuteCommand(ctx context.Context, serverName, command string, stream io.Writer) (string, error)
 }
 
 // newShipCmd returns a fresh `ship` command. Each call has its own flag
@@ -148,6 +149,9 @@ func newShipCmd() *cobra.Command {
 		"Build and bundle, then show what ship would change (secrets, bindings, crons, domains, routes, "+
 			"D1 migrations, R2 assets, bundle size) against the live state. Uploads and changes nothing. "+
 			"Cloudflare only")
+	flags.BoolVar(&opts.skipSecrets, skipSecretsFlag, false,
+		"VPS: do not sync local secrets (.env, secrets.files[], Doppler, the managed store) to the servers' "+
+			"secret store before the release starts; each server keeps what it holds")
 	registerExplain(cmd, shipExplanation())
 
 	return cmd
@@ -228,6 +232,14 @@ func (r *shipRun) beforeBuild(ctx context.Context, cfg *config.NextDeployConfig)
 	// deployBuilt hands it to the serverless deploy, which then skips the
 	// checks this already made.
 	r.preflighted = preflighted
+
+	// VPS: read the local secrets now, so a declared source that can't be
+	// read fails before the build. They are written to each server just
+	// before its release starts.
+	err = r.loadShipSecrets(ctx, cfg)
+	if err != nil {
+		return err
+	}
 
 	if r.opts.all {
 		// Refuse an app that can't run on several servers, then a dead
@@ -516,7 +528,8 @@ func (r *shipRun) deployVPS(ctx context.Context, cfg *config.NextDeployConfig, r
 }
 
 // deployVPSTo runs the VPS deploy over an open server connection: resolve the
-// target, check the artifact, upload, activate, and optionally verify.
+// target, check the artifact, sync secrets, upload, activate, and optionally
+// verify.
 func (r *shipRun) deployVPSTo(
 	ctx context.Context, cfg *config.NextDeployConfig, result *buildflow.Result, srv shipVPSServer,
 ) error {
@@ -536,6 +549,13 @@ func (r *shipRun) deployVPSTo(
 
 	ctx, cancel := context.WithTimeout(ctx, shipUploadTimeout)
 	defer cancel()
+
+	// Before the daemon starts the release: it renders the secret store into
+	// the release's EnvironmentFile when it starts it.
+	err = r.pushSecrets(ctx, secretsVPSStore{srv: srv, host: target.name, appName: cfg.App.Name})
+	if err != nil {
+		return err
+	}
 
 	err = r.uploadAndActivate(ctx, cfg, srv, target, tarballName)
 	if err != nil {

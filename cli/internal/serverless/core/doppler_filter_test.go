@@ -325,7 +325,7 @@ func TestHarvestDopplerEnv_NeverLogsValues(t *testing.T) {
 func dopplerFilterConfig(include, exclude, only []string) *config.DopplerConfig {
 	return &config.DopplerConfig{
 		Project: "", Config: "", Token: "", InjectEnv: false,
-		Include: include, Exclude: exclude, Only: only,
+		Include: include, Exclude: exclude, Only: only, Runtime: false,
 	}
 }
 

@@ -41,7 +41,7 @@ When `nextdeploy ship` sends a new release archive, the daemon:
 ### 2. Picks a port
 - Looks at which ports are listening, starting from `3000`.
 - Gives the new release a free loopback port (for example `3001` or `3002`).
-- Writes a separate `.env.production` for it with `PORT=3002` and the runtime variables.
+- Renders the app's secrets into a root-only file for that release, `/opt/nextdeploy/secrets/rendered/<app>/<release-id>.env`, which systemd loads with `EnvironmentFile=`. `ship` has already written your local secrets to the store (see [Secrets on a VPS ship](/docs/secrets/overview#secrets-on-a-vps-ship)).
 - Sets `PORT` and `HOSTNAME=127.0.0.1` in the release's systemd unit, so Node listens only on loopback, behind Caddy.
 
 A secret named `PORT` or `HOSTNAME` is left out of the app's environment file. systemd lets the environment file override the unit's own settings, so a `HOSTNAME=0.0.0.0` secret would make Node listen on every interface and skip Caddy (and its TLS, WAF and headers), and a `PORT` secret would move Node off the port Caddy sends traffic to. The secret stays stored; the daemon just doesn't hand it to the app, and its log says so:

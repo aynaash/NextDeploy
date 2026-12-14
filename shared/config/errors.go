@@ -35,6 +35,9 @@ var (
 	// ErrInvalidCSP marks an app.csp block with an unknown mode or directive,
 	// or a source that would break the header.
 	ErrInvalidCSP = errors.New("invalid app.csp")
+	// ErrInvalidSecrets marks a secrets block that fails ValidateSecrets, or
+	// a Doppler token that is not a service token.
+	ErrInvalidSecrets = errors.New("invalid secrets config")
 )
 
 // configError carries a fully formatted, user-facing message while still

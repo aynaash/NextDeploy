@@ -206,6 +206,14 @@ func SecretsDeclared(cfg *config.NextDeployConfig) bool {
 	return managedStoreExists()
 }
 
+// SecretSourcesPresent reports whether the project has any local secret
+// source at all: a declared one (SecretsDeclared), a project-root .env, or
+// an active Doppler (`doppler run`, or secrets.doppler.inject_env). When it
+// is false, LoadLocalSecrets has nothing to read.
+func SecretSourcesPresent(cfg *config.NextDeployConfig) bool {
+	return SecretsDeclared(cfg) || fileExists(dotenvFile) || dopplerSource(cfg, os.Getenv) != ""
+}
+
 // managedStoreExists reports whether .nextdeploy/.env holds the managed JSON
 // store. The same path is also the project's dotenv of deploy settings
 // (VPS_HOST=..., read by shared/config), which is not a secret store: a

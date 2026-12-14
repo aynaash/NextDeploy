@@ -236,6 +236,7 @@ func TestHelpTextUnchanged(t *testing.T) {
 		"  rollback --appName=<name> Rollback to previous release",
 		"                            [--steps=N | --toCommit=<sha> | --toRelease=<id>]",
 		"  secrets --action=...      Manage application secrets",
+		"                            [--stdin] [--defer-restart: store only, apply at the next release]",
 		"  version                   Show version information",
 		"  update                    Update nextdeployd to latest version",
 		"",
