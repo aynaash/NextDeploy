@@ -370,11 +370,11 @@ func keepCompatibilityReport(report *CompatibilityReport, log *shared.Logger) st
 		return ""
 	}
 
-	keepPath, err := filepath.Abs(filepath.Join(projectStateDir, compatReportName))
-	if err != nil {
-		log.Debug("Could not resolve %s (%v)", projectStateDir, err)
+	keepPath := filepath.Join(projectStateDir, compatReportName)
 
-		return ""
+	abs, absErr := filepath.Abs(keepPath)
+	if absErr == nil {
+		keepPath = abs
 	}
 
 	emitCompatibilityReport(report, keepPath, log)

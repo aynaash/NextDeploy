@@ -212,3 +212,31 @@ func TestReportCompatibility_NoProjectNoCopy(t *testing.T) {
 		t.Errorf("pointer names the working directory: %s", logged)
 	}
 }
+
+// When the project's copy can't be written (here .nextdeploy is a file), the
+// pointer falls back to the build's own copy instead of naming a missing file.
+func TestReportCompatibility_UnwritableProjectCopyFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	must := func(err error) {
+		t.Helper()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(filepath.Join(dir, "nextdeploy.yml"), []byte("app:\n  name: demo\n"), 0o600))
+	must(os.WriteFile(filepath.Join(dir, ".nextdeploy"), []byte("not a directory"), 0o600))
+
+	report, _ := stubVerbosityReport(1)
+	logged, _ := reportAtLevel(t, shared.LevelInfo, report, nil)
+
+	if got := keepCompatibilityReport(report, shared.PackageLogger("test", "")); got != "" {
+		t.Errorf("keepCompatibilityReport() = %q, want \"\" when the copy can't be written", got)
+	}
+
+	if strings.Contains(pointedReportPath(t, logged), filepath.Join(dir, ".nextdeploy")) {
+		t.Errorf("pointer names the unwritable project copy: %s", logged)
+	}
+}
