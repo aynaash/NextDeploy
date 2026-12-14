@@ -356,15 +356,17 @@ func closeCompanionWasmFiles(files []*os.File) error {
 	return errors.Join(closeErrs...)
 }
 
-// finishComputeDeploy runs the post-upload reconciliation: release
-// bookkeeping, subdomain flags, triggers, queue consumers, workflows, state
-// persistence and edge routes.
+// finishComputeDeploy runs the post-upload reconciliation: stale secrets
+// the config asked to delete, release bookkeeping, subdomain flags,
+// triggers, queue consumers, workflows, state persistence and edge routes.
 func (p *CloudflareProvider) finishComputeDeploy(
 	ctx context.Context,
 	workerName string,
 	cfg *config.NextDeployConfig,
 	cfBlock *config.CloudflareConfig,
 ) error {
+	p.deleteStaleSecrets(ctx, cfg.App.Name)
+
 	// The new Worker (full upload, canary, or unchanged) now serves this asset
 	// version, so it's safe to record it and prune old releases.
 	p.commitPendingRelease(ctx)

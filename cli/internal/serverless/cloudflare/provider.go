@@ -300,6 +300,15 @@ func (p *CloudflareProvider) DeployCompute(
 		return nil
 	}
 
+	// ship's preflight checked the secret set before the build. A deploy that
+	// skipped it checks here, still before the slow bundle build.
+	if !p.staleSecretsChecked {
+		err := p.checkStaleSecrets(ctx, cfg, p.pendingSecrets)
+		if err != nil {
+			return err
+		}
+	}
+
 	p.log.Info("Adapting Next.js standalone build for Cloudflare Workers...")
 
 	standaloneDir, cleanup, err := resolveStandaloneDir(pkg, meta, p.log)
@@ -317,13 +326,6 @@ func (p *CloudflareProvider) DeployCompute(
 	cfBlock := providerCloudflareBlock(cfg)
 	bundle.wasmPaths = companionWasmPaths(cfBlock, bundle.path)
 
-	if !p.staleSecretsChecked {
-		err = p.checkStaleSecrets(ctx, cfg, p.pendingSecrets)
-		if err != nil {
-			return err
-		}
-	}
-
 	scriptMeta, deployHash, err := p.prepareScriptMetadata(ctx, cfBlock, p.getBucketName(cfg), bundle.sum, meta)
 	if err != nil {
 		return err
@@ -333,8 +335,6 @@ func (p *CloudflareProvider) DeployCompute(
 	if err != nil {
 		return err
 	}
-
-	p.deleteStaleSecrets(ctx, cfg.App.Name)
 
 	return p.finishComputeDeploy(ctx, workerName, cfg, cfBlock)
 }

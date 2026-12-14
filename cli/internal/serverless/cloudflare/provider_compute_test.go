@@ -79,6 +79,7 @@ func TestProviderDeployCompute_EarlyFailures(t *testing.T) {
 		t.Setenv("TMPDIR", t.TempDir())
 
 		provider, _ := newProviderTestProvider(t, nil)
+		provider.staleSecretsChecked = true // ship's preflight already ran.
 		pkg := new(packaging.PackageResult)
 		pkg.StandaloneTarPath = filepath.Join(t.TempDir(), "missing.tar.gz")
 
@@ -90,6 +91,7 @@ func TestProviderDeployCompute_EarlyFailures(t *testing.T) {
 
 	t.Run("bundle build failure", func(t *testing.T) {
 		provider, _ := newProviderTestProvider(t, nil)
+		provider.staleSecretsChecked = true // ship's preflight already ran.
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
