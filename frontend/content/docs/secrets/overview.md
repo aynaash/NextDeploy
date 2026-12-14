@@ -89,11 +89,7 @@ On a VPS, secrets are stored per server by that server's daemon. With more than 
 
 Your `.env` never goes into the release tarball. So `nextdeploy ship` to a VPS syncs your secrets itself, the way a Cloudflare or AWS ship does:
 
-1. **Before the build**, it reads the same sources, in the same order, as a serverless ship. Later sources win:
-   1. `.env` at the project root
-   2. the files listed under `secrets.files`
-   3. Doppler, under `doppler run -- nextdeploy ship` or with `secrets.doppler.inject_env: true`
-   4. the managed store, `.nextdeploy/.env` (`nextdeploy secrets set`)
+1. **Before the build**, it reads the same sources, by the same rules, as a serverless ship ([Where `ship` gets the secrets it pushes](#where-ship-gets-the-secrets-it-pushes)): the root `.env` only when nothing else is set up, then `secrets.files`, Doppler and the managed store, later ones winning.
 
    If you declared a source and it can't be read (a `secrets.files` entry that doesn't exist, a broken managed store), ship stops right there, before the build, with `stage: "secrets"`. If there is no source at all, it does nothing and says nothing.
 2. **Before the daemon starts the new release**, it writes them to each server's secret store (every server with `--all`, before any of them is staged). The daemon renders the store into the new release's environment file when it starts it.

@@ -117,7 +117,7 @@ Full-stack apps need runtime environment variables and secrets: `DATABASE_URL`, 
   doppler run -- nextdeploy ship
   ```
   To have the app read Doppler itself each time it starts, add `secrets.doppler.runtime: true` and ship with a Doppler service token. See [Doppler on a VPS](/docs/secrets/doppler#vps).
-- **Option B, a `.env` file:** a `.env` at the project root is picked up on its own. List any other file, such as `.env.production`, under `secrets.files` in `nextdeploy.yml`:
+- **Option B, a `.env` file:** a `.env` at the project root is picked up on its own when it is your only source. List any other file (or `.env` itself, to use it alongside Doppler), such as `.env.production`, under `secrets.files` in `nextdeploy.yml`:
   ```yaml
   secrets:
     files:
@@ -144,7 +144,7 @@ NextDeploy runs your Next.js compute, the reverse proxy, and secrets. It does no
   - CloudFront's ACM certificates must be requested in `us-east-1`.
 - **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
 - **Access to your registrar's DNS:** you add the ACM validation CNAME records and point your domain at the generated `xxxx.cloudfront.net` distribution. Both are written to `.nextdeploy/dns.md`.
-- **Secrets:** every `nextdeploy ship` pushes your `.env`, the files under `secrets.files` and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) to AWS Secrets Manager. `nextdeploy secrets sync` does the same without a deploy.
+- **Secrets:** every `nextdeploy ship` pushes your secrets: Doppler keys (with `doppler run -- nextdeploy ship`, recommended), the files under `secrets.files`, or your root `.env` when nothing else is set up ([which sources](/docs/secrets/overview#where-ship-gets-the-secrets-it-pushes)), to AWS Secrets Manager. `nextdeploy secrets sync` does the same without a deploy.
 
 ---
 
@@ -153,7 +153,7 @@ NextDeploy runs your Next.js compute, the reverse proxy, and secrets. It does no
 - **Cloudflare account and user API token:** export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs `Workers Scripts: Edit`, `Workers R2 Storage: Edit`, `Account Settings: Read`, `Zone: Read`, `DNS: Edit`, and `Cache Purge: Purge`. See [API Token Permissions](/docs/cloudflare/tokens).
 - **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
 - **Domain on Cloudflare DNS:** the domain has to be a zone in your Cloudflare account so custom domains can be attached for you.
-- **Secrets:** every `nextdeploy ship` pushes your `.env`, the files under `secrets.files` and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) as Worker secrets, or use Cloudflare Secret Store bindings in `nextdeploy.yml`. `nextdeploy secrets sync` updates them without a deploy.
+- **Secrets:** every `nextdeploy ship` pushes your secrets: Doppler keys (with `doppler run -- nextdeploy ship`, recommended), the files under `secrets.files`, or your root `.env` when nothing else is set up ([which sources](/docs/secrets/overview#where-ship-gets-the-secrets-it-pushes)), as Worker secrets, or use Cloudflare Secret Store bindings in `nextdeploy.yml`. `nextdeploy secrets sync` updates them without a deploy.
 
 ---
 

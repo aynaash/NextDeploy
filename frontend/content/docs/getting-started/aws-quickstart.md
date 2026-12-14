@@ -21,7 +21,7 @@ related:
 - **AWS IAM credentials:** an IAM user or role with permissions for Lambda, S3, CloudFront, ACM, SQS, IAM, and Secrets Manager. ACM and CloudFront need `AWS_REGION="us-east-1"`.
 - **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
 - **Access to your registrar's DNS:** you need to add ACM validation CNAME records and point your domain at CloudFront.
-- **Secrets:** every `nextdeploy ship` pushes your `.env`, the files under `secrets.files` and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) to AWS Secrets Manager. `nextdeploy secrets sync` does the same without a deploy.
+- **Secrets:** every `nextdeploy ship` pushes your secrets: Doppler keys (with `doppler run -- nextdeploy ship`, recommended), the files under `secrets.files`, or your root `.env` when nothing else is set up ([which sources](/docs/secrets/overview#where-ship-gets-the-secrets-it-pushes)), to AWS Secrets Manager. `nextdeploy secrets sync` does the same without a deploy.
 
 The [Requirements guide](/docs/getting-started/requirements) has the details.
 

@@ -89,7 +89,7 @@ Create an `A` record for `@` (or your subdomain) pointing at the VPS's IPv4 addr
 
 If your app reads environment variables or secrets (`DATABASE_URL`, `AUTH_SECRET`, API keys), `ship` sends them to the server for you, before the new release starts. It reads them from:
 
-- **a `.env` file** at the project root,
+- **a `.env` file** at the project root, when it is your only source (list it under `secrets.files` to use it alongside Doppler),
 - **other files** you list under `secrets.files` in `nextdeploy.yml` (for example `.env.production`),
 - **Doppler (recommended):** run `doppler run -- nextdeploy ship`, and your Doppler keys are synced. Deploy credentials and `NEXT_PUBLIC_*` stay out ([what gets pushed](/docs/secrets/doppler#what-gets-pushed)).
 
