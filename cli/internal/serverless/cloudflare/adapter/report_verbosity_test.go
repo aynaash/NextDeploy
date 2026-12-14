@@ -22,7 +22,7 @@ func stubVerbosityReport(importers int) (report *CompatibilityReport, banner str
 	}
 
 	stubbed := []ModuleClassification{{
-		Specifier: "os", Category: "stubbed_builtin", FrameworkInternal: false, Importers: files,
+		Specifier: "os", Category: "stubbed_builtin", FrameworkInternal: false, Importers: files, Routes: nil,
 	}}
 	banner = "VULNERABLE: next 15.0.0 has a published denial of service"
 
@@ -67,7 +67,7 @@ func TestReportCompatibility_StubFindingsOnceAndVerboseDetail(t *testing.T) {
 		t.Errorf("stub warning printed %d times, want once:\n%s", got, quiet)
 	}
 
-	if !strings.Contains(quiet, "os (12 files)") || !strings.Contains(quiet, "-v lists them") {
+	if !strings.Contains(quiet, "os stubbed (12 files") || !strings.Contains(quiet, "-v lists them") {
 		t.Errorf("grouped line or -v hint missing:\n%s", quiet)
 	}
 

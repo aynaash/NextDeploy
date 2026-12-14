@@ -114,7 +114,7 @@ func shipExplainSetupPhases() []phase {
 			Title: "Git sanity check",
 			Narrative: "Warns if the working tree is dirty. Non-fatal — committed deploys produce better " +
 				"provenance but uncommitted deploys still ship.",
-			Ref:      "cli/cmd/ship.go:164",
+			Ref:      "cli/cmd/ship.go:168",
 			Function: "git.IsDirty",
 			Input:    "",
 			Output:   "log warning, continue",
@@ -126,7 +126,7 @@ func shipExplainSetupPhases() []phase {
 			Narrative: "Runs the build (or reuses it when its inputs are unchanged) and takes the " +
 				"NextCorePayload it wrote to .nextdeploy/metadata.json — route classification, middleware, " +
 				"ISR tags, detected features.",
-			Ref:      "cli/cmd/ship.go:176",
+			Ref:      "cli/cmd/ship.go:180",
 			Function: "shipRun.build",
 			Input:    shipMetadataPath,
 			Output:   "nextcore.NextCorePayload",
@@ -143,7 +143,7 @@ func shipExplainResolveTargetPhase() phase {
 		Title: "Resolve effective target",
 		Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
 			"Routing is driven by cfg + metadata's detected target type.",
-		Ref:      "cli/cmd/ship.go:307",
+		Ref:      "cli/cmd/ship.go:311",
 		Function: "cfg.ResolveTargetType",
 		Input:    "",
 		Output:   `"serverless" | "vps"`,

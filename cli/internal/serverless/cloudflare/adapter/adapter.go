@@ -391,7 +391,8 @@ func keepCompatibilityReport(report *CompatibilityReport, log *shared.Logger) st
 // logStubImporters lists, at debug level, the files that import each stubbed
 // module: the detail behind the one grouped compatibility warning.
 func logStubImporters(log *shared.Logger, stubbed []ModuleClassification) {
-	for _, module := range stubbed {
+	for i := range stubbed {
+		module := &stubbed[i]
 		log.Debug("  %s stubbed in %s:", module.Specifier, fileCount(len(module.Importers)))
 
 		for _, importer := range module.Importers {
