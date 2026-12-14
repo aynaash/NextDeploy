@@ -6,6 +6,7 @@
 ### Features
 
 * **cloudflare:** R2 sync manifest, stubbed built-ins mapped to routes, date-gated built-ins ([#186](https://github.com/aynaash/NextDeploy/issues/186)) ([987cdef](https://github.com/aynaash/NextDeploy/commit/987cdefb08a135202790db1635ae4ba7bd0bff52))
+* **ship:** add `--dry-run` that diffs a ship against the live Worker, read-only by construction ([#188](https://github.com/aynaash/NextDeploy/issues/188)), closes [#178](https://github.com/aynaash/NextDeploy/issues/178)
 * **ship:** one line per step by default, detail behind -v ([#185](https://github.com/aynaash/NextDeploy/issues/185)) ([f0d20dc](https://github.com/aynaash/NextDeploy/commit/f0d20dc1148bc85d1f293b4ebe70f7bf140786b3))
 
 
