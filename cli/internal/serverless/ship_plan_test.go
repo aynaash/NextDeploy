@@ -93,7 +93,7 @@ func TestPlanShipUsesDryRunPreflight(t *testing.T) {
 	}
 
 	_, err = DeployWithOptions(context.Background(), serverlessConfig(providerCloudflare), meta,
-		DeployOptions{Verbose: false, Provision: true, Verify: false, CanaryPercent: 0, Preflighted: pre, DryRun: false})
+		DeployOptions{Verbose: false, Provision: true, Verify: false, CanaryPercent: 0, FullAssetSync: false, Preflighted: pre, DryRun: false})
 	if !errors.Is(err, errDryRunDeploy) {
 		t.Fatalf("deploying with a dry-run preflight: %v", err)
 	}

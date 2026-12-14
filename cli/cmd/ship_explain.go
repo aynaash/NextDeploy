@@ -42,7 +42,7 @@ const (
 	shipExplainConfigLoadFn      = "config.Load"
 	shipExplainConfigType        = "*config.NextDeployConfig"
 	shipExplainInitProviderTitle = "Initialize provider"
-	shipExplainCFInitRef         = "cli/internal/serverless/cloudflare/provider.go:197"
+	shipExplainCFInitRef         = "cli/internal/serverless/cloudflare/provider.go:212"
 	shipExplainCFInitFn          = "CloudflareProvider.Initialize"
 )
 
@@ -114,7 +114,7 @@ func shipExplainSetupPhases() []phase {
 			Title: "Git sanity check",
 			Narrative: "Warns if the working tree is dirty. Non-fatal — committed deploys produce better " +
 				"provenance but uncommitted deploys still ship.",
-			Ref:      "cli/cmd/ship.go:168",
+			Ref:      "cli/cmd/ship.go:175",
 			Function: "git.IsDirty",
 			Input:    "",
 			Output:   "log warning, continue",
@@ -126,7 +126,7 @@ func shipExplainSetupPhases() []phase {
 			Narrative: "Runs the build (or reuses it when its inputs are unchanged) and takes the " +
 				"NextCorePayload it wrote to .nextdeploy/metadata.json — route classification, middleware, " +
 				"ISR tags, detected features.",
-			Ref:      "cli/cmd/ship.go:180",
+			Ref:      "cli/cmd/ship.go:187",
 			Function: "shipRun.build",
 			Input:    shipMetadataPath,
 			Output:   "nextcore.NextCorePayload",
@@ -143,7 +143,7 @@ func shipExplainResolveTargetPhase() phase {
 		Title: "Resolve effective target",
 		Narrative: "Picks between 'serverless' (AWS or Cloudflare) and 'vps' (Caddy + SSH). " +
 			"Routing is driven by cfg + metadata's detected target type.",
-		Ref:      "cli/cmd/ship.go:311",
+		Ref:      "cli/cmd/ship.go:322",
 		Function: "cfg.ResolveTargetType",
 		Input:    "",
 		Output:   `"serverless" | "vps"`,
@@ -236,7 +236,7 @@ func shipExplainBundlePhases() []phase {
 				"creating the bucket if missing. One GET of the last deploy's sync manifest " +
 				"(_nextdeploy/sync-manifest.json) picks the new or changed keys; without a usable one, " +
 				"or with --full-sync, every object is HEAD-checked. Concurrency capped at 8.",
-			Ref:      "cli/internal/serverless/cloudflare/provider.go:260",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:275",
 			Function: "CloudflareProvider.DeployStatic",
 			Input:    "*packaging.PackageResult",
 			Output:   "R2 bucket populated",
@@ -263,7 +263,7 @@ func shipExplainBundlePhases() []phase {
 			Narrative: "Cloudflare: posts worker.mjs via Workers.Scripts.Update with bindings metadata " +
 				"(R2, KV, D1, Hyperdrive, Queues, Vectorize, AI Gateway). " +
 				"AWS: updates Lambda function code + attaches the Secrets Manager layer.",
-			Ref:      "cli/internal/serverless/cloudflare/provider.go:285",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:300",
 			Function: "CloudflareProvider.DeployCompute",
 			Input:    "worker.mjs + bindings config",
 			Output:   "Worker active at workers.dev",
@@ -290,7 +290,7 @@ func shipExplainEdgePhases() []phase {
 			Title: "Invalidate CDN cache",
 			Narrative: "Cloudflare: purges the zone cache so the new deploy is served immediately. " +
 				"AWS: DeployCompute already triggered a CloudFront invalidation so this hop is skipped.",
-			Ref:      "cli/internal/serverless/cloudflare/provider.go:409",
+			Ref:      "cli/internal/serverless/cloudflare/provider.go:427",
 			Function: "CloudflareProvider.InvalidateCache",
 			Input:    "",
 			Output:   "zone purged",
