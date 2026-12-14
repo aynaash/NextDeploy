@@ -122,6 +122,7 @@ func newOfflineCFTestProvider() *CloudflareProvider {
 		canaryPercent:       0,
 		pendingRelease:      nil,
 		fullAssetSync:       false,
+		stubSmokePaths:      nil,
 		pendingSecrets:      nil,
 	}
 }

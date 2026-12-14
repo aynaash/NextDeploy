@@ -318,7 +318,8 @@ func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildSta
 		return bundleOutput{}, err
 	}
 
-	report := buildCompatibilityReport(bundle, features, b.cfg, job.tracker, bundleMetrics{
+	routes := newStubRouteIndex(b.standaloneDir, b.compile.Payload.DistDir, job.metaPath)
+	report := buildCompatibilityReport(bundle, features, b.cfg, job.tracker, routes, bundleMetrics{
 		output:     output,
 		compileDur: compileDur,
 		esbuildDur: esbuildDur,

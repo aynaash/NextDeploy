@@ -57,7 +57,7 @@ func TestBuildCompatibilityReport_TracksBuiltinsWarningsAndCapabilities(t *testi
 	cfCfg.CompatibilityDate = "2025-04-01"
 	cfg := newCloudflareTestConfig("compat", cfCfg)
 
-	report := buildCompatibilityReport(bundle, features, cfg, tracker, bundleMetrics{
+	report := buildCompatibilityReport(bundle, features, cfg, tracker, nil, bundleMetrics{
 		output:     bundleOutput{rawBytes: 4 * 1024 * 1024, gzipBytes: 3*1024*1024 + 1024, sha256: "abcdef1234567890"},
 		compileDur: 100 * time.Millisecond,
 		esbuildDur: 250 * time.Millisecond,
@@ -231,15 +231,15 @@ func TestBuildCompatibilityReport_SecurityWarningsComeFirst(t *testing.T) {
 	)
 
 	report := buildCompatibilityReport(bundle, features, newCloudflareTestConfig("sec", cfCfg),
-		newCompatibilityTracker(), metrics)
+		newCompatibilityTracker(), nil, metrics)
 
 	if len(report.Warnings) < 2 || report.Warnings[0] != bundle.SecurityWarnings[0] {
 		t.Fatalf("Warnings = %q, want the VULNERABLE banner first, then the others", report.Warnings)
 	}
 }
 
-// Every stubbed module goes in one line with its file count, not one line
-// per importing file.
+// Every stubbed module goes in one line with the routes that load it (or
+// its file count when none is known), not one line per importing file.
 func TestStubbedModulesWarning(t *testing.T) {
 	if got := stubbedModulesWarning(nil); got != "" {
 		t.Errorf("no stubs must be quiet, got %q", got)
@@ -248,15 +248,24 @@ func TestStubbedModulesWarning(t *testing.T) {
 	got := stubbedModulesWarning([]ModuleClassification{
 		{
 			Specifier: "child_process", Category: categoryStubbedBuiltin, FrameworkInternal: false,
-			Importers: []string{"a.js"},
+			Importers: []string{"a.js"}, Routes: []string{"/admin/agent", "/api/agent/webhook"},
 		},
 		{
 			Specifier: "os", Category: categoryStubbedBuiltin, FrameworkInternal: false,
-			Importers: []string{"a.js", "b.js", "c.js"},
+			Importers: []string{"a.js", "b.js", "c.js"}, Routes: nil,
+		},
+		{
+			Specifier: "punycode", Category: categoryStubbedBuiltin, FrameworkInternal: false,
+			Importers: []string{"d.js"}, Routes: []string{"/a", "/b", "/c", "/d", "/e", "/f", "/g"},
 		},
 	})
 
-	for _, want := range []string{"child_process (1 file)", "os (3 files)", "compat-report.json"} {
+	for _, want := range []string{
+		"child_process stubbed. Used by: /admin/agent, /api/agent/webhook.",
+		"os stubbed (3 files, no route found).",
+		"punycode stubbed. Used by: /a, /b, /c, /d, /e and 2 more.",
+		"Test these routes after deploy.", "compat-report.json",
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("warning %q lacks %q", got, want)
 		}
@@ -284,7 +293,7 @@ func TestBuildCompatibilityReport_WarnsAboutTrimmedPackagesInAppCode(t *testing.
 	cfCfg.CompatibilityDate = config.LatestCFCompatDate
 	cfg := newCloudflareTestConfig("compat", cfCfg)
 
-	report := buildCompatibilityReport(bundle, features, cfg, tracker, bundleMetrics{
+	report := buildCompatibilityReport(bundle, features, cfg, tracker, nil, bundleMetrics{
 		output:     bundleOutput{rawBytes: 1024, gzipBytes: 512, sha256: "abc"},
 		compileDur: 0,
 		esbuildDur: 0,

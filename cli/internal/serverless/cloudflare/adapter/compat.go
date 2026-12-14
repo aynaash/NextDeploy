@@ -69,6 +69,10 @@ type ModuleClassification struct {
 	Category          string   `json:"category"` // "native_builtin", "stubbed_builtin", "trimmed_package".
 	FrameworkInternal bool     `json:"framework_internal"`
 	Importers         []string `json:"importers,omitempty"`
+	// Routes are the app routes whose server code loads one of Importers
+	// (stubbed built-ins only; see stubRouteIndex). Empty when no route
+	// entry lists the chunk, e.g. code only a dynamic import() loads.
+	Routes []string `json:"routes,omitempty"`
 }
 
 // CompatibilityReport is written to <outDir>/_nextdeploy/compat-report.json
@@ -93,7 +97,11 @@ type CompatibilityReport struct {
 	StubbedAppModules       []ModuleClassification `json:"stubbed_app_modules,omitempty"`
 	StubbedFrameworkModules []ModuleClassification `json:"stubbed_framework_modules,omitempty"`
 	TrimmedPackages         []ModuleClassification `json:"trimmed_packages,omitempty"`
-	Warnings                []string               `json:"warnings,omitempty"`
+	// StubRouteSmokePaths are the page routes without dynamic segments among
+	// StubbedAppModules' routes: ship's post-deploy smoke check GETs them.
+	// API routes and route handlers are listed in Routes but never requested.
+	StubRouteSmokePaths []string `json:"stub_route_smoke_paths,omitempty"`
+	Warnings            []string `json:"warnings,omitempty"`
 }
 
 // isPartialCompatBuiltin reports whether Cloudflare Workers exposes the
@@ -282,6 +290,7 @@ func mapToClassifications(
 			Category:          category,
 			FrameworkInternal: frameworkInternal,
 			Importers:         importers,
+			Routes:            nil,
 		})
 	}
 
@@ -498,7 +507,8 @@ func trimmedPackagesWarning(trimApp []ModuleClassification) string {
 	}
 
 	parts := make([]string, 0, len(trimApp))
-	for _, trimmed := range trimApp {
+	for i := range trimApp {
+		trimmed := &trimApp[i]
 		parts = append(parts, fmt.Sprintf("%s (%s)", trimmed.Specifier, fileCount(len(trimmed.Importers))))
 	}
 
@@ -508,23 +518,54 @@ func trimmedPackagesWarning(trimApp []ModuleClassification) string {
 		". compat-report.json (trimmed_packages) lists the files, so you know which pages to test"
 }
 
+// maxWarningRoutes caps how many routes the stub warning names per module;
+// compat-report.json lists them all.
+const maxWarningRoutes = 5
+
 // stubbedModulesWarning sums up every Node built-in that code outside
-// Next.js internals imports and workerd lacks, in one line with a file count
-// per module. compat-report.json lists the files.
+// Next.js internals imports and workerd lacks, in one line: for each module
+// the routes that load it ("child_process stubbed. Used by: /api/agent,
+// /admin."), or its file count when no route entry lists the code.
+// compat-report.json lists the files and routes.
 func stubbedModulesWarning(stubApp []ModuleClassification) string {
 	if len(stubApp) == 0 {
 		return ""
 	}
 
 	parts := make([]string, 0, len(stubApp))
-	for _, stubbed := range stubApp {
-		parts = append(parts, fmt.Sprintf("%s (%s)", stubbed.Specifier, fileCount(len(stubbed.Importers))))
+	withRoutes := false
+
+	for i := range stubApp {
+		stubbed := &stubApp[i]
+		if len(stubbed.Routes) == 0 {
+			parts = append(parts, fmt.Sprintf("%s stubbed (%s, no route found).",
+				stubbed.Specifier, fileCount(len(stubbed.Importers))))
+
+			continue
+		}
+
+		withRoutes = true
+
+		parts = append(parts, fmt.Sprintf("%s stubbed. Used by: %s.", stubbed.Specifier, routeList(stubbed.Routes)))
+	}
+
+	advice := "compat-report.json (stubbed_app_modules) lists the files, so you know which pages to test"
+	if withRoutes {
+		advice = "Test these routes after deploy. compat-report.json (stubbed_app_modules) lists the files and routes"
 	}
 
 	return "Node built-ins workerd doesn't provide were stubbed, so calling them fails on Workers: " +
-		strings.Join(parts, ", ") +
-		". Usually a dependency's Node-only path the app never runs; " +
-		"compat-report.json (stubbed_app_modules) lists the files, so you know which pages to test"
+		strings.Join(parts, " ") +
+		" Usually a dependency's Node-only path the app never runs. " + advice
+}
+
+// routeList joins routes, naming at most maxWarningRoutes.
+func routeList(routes []string) string {
+	if len(routes) <= maxWarningRoutes {
+		return strings.Join(routes, ", ")
+	}
+
+	return fmt.Sprintf("%s and %d more", strings.Join(routes[:maxWarningRoutes], ", "), len(routes)-maxWarningRoutes)
 }
 
 // fileCount is "1 file" or "N files".
@@ -541,9 +582,11 @@ func buildCompatibilityReport(
 	features nextcompile.ManifestFeatures,
 	cfg *config.NextDeployConfig,
 	tracker *compatibilityTracker,
+	routes *stubRouteIndex,
 	metrics bundleMetrics,
 ) CompatibilityReport {
 	snap := tracker.snapshot()
+	smokePaths := routes.withStubRoutes(snap.stubApp)
 	minDate := minCompatDate(bundle.ResolvedEngine, &snap)
 	configuredDate := configuredCompatDate(cfg)
 
@@ -566,6 +609,7 @@ func buildCompatibilityReport(
 		StubbedAppModules:       snap.stubApp,
 		StubbedFrameworkModules: snap.stubFw,
 		TrimmedPackages:         snap.trimmed,
+		StubRouteSmokePaths:     smokePaths,
 		// VULNERABLE banners first: they are the ones an operator must act on.
 		Warnings: append(append([]string(nil), bundle.SecurityWarnings...),
 			compatWarnings(bundle.ResolvedEngine, requestedEngine(cfg), features,

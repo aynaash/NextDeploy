@@ -42,6 +42,7 @@ func newApplySliceProvider(client *cloudflare.Client, apiToken string) *Cloudfla
 		canaryPercent:       0,
 		pendingRelease:      nil,
 		fullAssetSync:       false,
+		stubSmokePaths:      nil,
 		pendingSecrets:      nil,
 	}
 }

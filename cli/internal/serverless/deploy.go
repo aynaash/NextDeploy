@@ -74,6 +74,13 @@ type resourceStateSyncer interface {
 	SyncResourceState(ctx context.Context, cfg *config.NextDeployConfig) error
 }
 
+// smokePathsProvider is implemented by providers whose build names routes
+// worth probing after the deploy (Cloudflare: pages loading a stubbed Node
+// built-in).
+type smokePathsProvider interface {
+	SmokePaths() []string
+}
+
 // smokeURLResolver is implemented by providers that know the URL a fresh
 // deploy answers on (e.g. a *.workers.dev preview URL).
 type smokeURLResolver interface {
@@ -477,9 +484,14 @@ func runSmokeVerify(
 		Timeout:     0,
 		FailOnError: verify,
 		BaseURL:     "",
+		ExtraPaths:  nil,
 	}
 	if resolver, ok := provider.(smokeURLResolver); ok {
 		smokeOpts.BaseURL = resolver.ResolveSmokeURL(cfg)
+	}
+
+	if extra, ok := provider.(smokePathsProvider); ok {
+		smokeOpts.ExtraPaths = extra.SmokePaths()
 	}
 
 	_, err := SmokeVerify(ctx, log, cfg, meta, smokeOpts)

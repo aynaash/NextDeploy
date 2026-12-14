@@ -76,6 +76,7 @@ type CloudflareProvider struct {
 	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy.
 	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune.
 	fullAssetSync       bool              // ship --full-sync: HEAD-check every R2 object, ignore the sync manifest.
+	stubSmokePaths      []string          // pages loading a stubbed Node built-in, probed by the smoke check.
 
 	// pendingSecrets holds secrets staged via UpdateSecrets() that have not
 	// yet been folded into a Worker upload. DeployCompute reads them, emits
@@ -124,6 +125,7 @@ func NewCloudflareProvider() *CloudflareProvider {
 		canaryPercent:       0,
 		pendingRelease:      nil,
 		fullAssetSync:       false,
+		stubSmokePaths:      nil,
 		pendingSecrets:      nil,
 	}
 }
@@ -556,6 +558,13 @@ func (p *CloudflareProvider) WorkersDevURL(workerName string) string {
 	}
 
 	return fmt.Sprintf("https://%s.%s.workers.dev", workerName, p.workersSubdomain)
+}
+
+// SmokePaths returns the pages without dynamic segments whose server code
+// loads a stubbed Node built-in, read from the last bundle's compat report,
+// so the post-deploy smoke check requests them.
+func (p *CloudflareProvider) SmokePaths() []string {
+	return p.stubSmokePaths
 }
 
 // ResolveSmokeURL returns the environment-appropriate base URL to probe during
