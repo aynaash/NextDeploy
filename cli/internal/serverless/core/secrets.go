@@ -221,10 +221,11 @@ func mergeManagedStore(merged map[string]string, cfg *config.NextDeployConfig, l
 // can never leak into a deploy, even if a future shell adds a brand-new
 // SCREAMING_SNAKE_CASE variable that no denylist anticipates.
 //
-// 2. Of those keys, filterDopplerKeys drops DOPPLER_*, the built-in
-// DefaultDopplerExcludes (deploy credentials, NEXT_PUBLIC_*) and
-// secrets.doppler.exclude, and keeps only secrets.doppler.include when
-// set. Pushed names go to one log line and each dropped name gets a WARN
+// 2. Of those keys, filterDopplerKeys pushes every one except DOPPLER_*,
+// the built-in DefaultDopplerExcludes (deploy credentials, NEXT_PUBLIC_*)
+// and secrets.doppler.exclude. secrets.doppler.include adds default-excluded
+// keys back by exact name; it never narrows the set. secrets.doppler.only,
+// when set, is the allowlist. Pushed names go to one log line and each dropped name gets a WARN
 // with its reason; values are never logged. The process environment is
 // not touched, so the build still sees every variable.
 //
