@@ -1106,4 +1106,24 @@ void test("dispatchNextServer: a route handler reads the exact body on workerd's
     { internalTrigger: true },
   );
   assert.equal(await scheduled.text(), cron);
+  assert.equal(scheduled.headers.get("x-request-url"), "http://localhost/api/cron");
+});
+
+void test("dispatchNextServer: a route handler's request.url is the URL the client asked for (#164)", async () => {
+  const call = (/** @type {string} */ url, /** @type {Partial<DispatchOptions>} */ extra = {}) =>
+    dispatchNextServer(new Request(url), {}, workerCtx(), { manifest: {}, createServer: routeHandlerServer, ...extra });
+  const res = await call("https://shop.example.com/api/routes/redirect?a=1&b=%20");
+  assert.equal(res.headers.get("x-request-url"), "https://shop.example.com/api/routes/redirect?a=1&b=%20");
+  // A client's X-Forwarded-Host does not move it.
+  const forged = await dispatchNextServer(
+    new Request("https://shop.example.com/api/x", { headers: { "x-forwarded-host": "evil.example" } }),
+    {},
+    workerCtx(),
+    { manifest: {}, createServer: routeHandlerServer },
+  );
+  assert.equal(forged.headers.get("x-request-url"), "https://shop.example.com/api/x");
+  // skipProxyUrlNormalize: Next's own origin, as next start gives.
+  resetNextServerHandlerForTests();
+  const local = await call("https://shop.example.com/api/x", { localRequestURL: true });
+  assert.equal(local.headers.get("x-request-url"), "https://localhost/api/x");
 });

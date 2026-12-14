@@ -120,6 +120,12 @@ func TestCompile_NextServerEngineEmitsVFSAndChunksForTurbopack(t *testing.T) {
 		"__NEXT_PRIVATE_STANDALONE_CONFIG",
 		"minimalMode: false",
 		"compress: false",
+		// A Server Action's redirect fetches Next at localhost, as next start
+		// does, not the request's public origin (issue #164).
+		`proc.env.__NEXT_PRIVATE_ORIGIN = "https://localhost"`,
+		// initURL keeps localhost:443 only when middleware would see it.
+		"localRequestURL: Boolean(",
+		"nextConfig?.skipProxyUrlNormalize",
 	} {
 		if !strings.Contains(string(entryBytes), want) {
 			t.Errorf("worker_entry.mjs missing %q", want)

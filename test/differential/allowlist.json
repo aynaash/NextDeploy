@@ -28,15 +28,6 @@
     },
     {
       "kind": "intended",
-      "scenario": "redirects",
-      "probe": "route handler 307",
-      "field": "header:location",
-      "reference": "^/api/routes/methods\\?redirected=1$",
-      "cloudflare": "^http://localhost:443/api/routes/methods\\?redirected=1$",
-      "reason": "Next builds request.url from its own hostname and port, not the Host header: next start gives http://localhost:<port> too (checked by hand with a foreign Host header). NextDeploy starts Next as localhost:443, so only the port differs. Same Next behaviour on both sides."
-    },
-    {
-      "kind": "intended",
       "scenario": "page /nextdeploy-metadata.json",
       "probe": "GET",
       "field": "header:content-type",

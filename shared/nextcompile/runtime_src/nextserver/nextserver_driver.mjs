@@ -97,6 +97,11 @@ export { withConfigHeaders };
  * @property {readonly string[] | undefined} [ssgFastPathExclude] prerendered
  *   routes whose HTML is not the whole 200 answer (PPR shells, error pages),
  *   always left to Next (vfs.mjs `ssgFastPathExclude`).
+ * @property {boolean | undefined} [localRequestURL] keep Next's initURL on the
+ *   hostname and port Next was started with (localhost:443) instead of the
+ *   request's own origin. The entry sets it when next.config has
+ *   skipProxyUrlNormalize: middleware then sees initURL, and Next would treat
+ *   a rewrite built from its public request.url as an external proxy.
  */
 
 /**
@@ -658,7 +663,7 @@ function publicFastPathAllowed(request, url, pathname, opts) {
 async function fetchInternal(target, opts, ctx) {
   mountPublicFiles(opts.manifest);
   const requestHandler = await getOrCreateRequestHandler(opts.createServer);
-  return await invokeNodeHandler(requestHandler, new Request(target.href), ctx);
+  return await invokeNodeHandler(requestHandler, new Request(target.href), ctx, { publicInitURL: !opts.localRequestURL });
 }
 
 /**
@@ -849,7 +854,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       //    public file stays a denial.
       mountPublicFiles(manifest);
       const requestHandler = await getOrCreateRequestHandler(createServer);
-      const response = await invokeNodeHandler(requestHandler, request, ctx);
+      const response = await invokeNodeHandler(requestHandler, request, ctx, { publicInitURL: !opts.localRequestURL });
 
       return response;
     } catch (err) {

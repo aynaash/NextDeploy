@@ -629,6 +629,13 @@ function isFlatHeaderList(hdrs) {
 /** @typedef {{ waitUntil?: ((p: Promise<unknown>) => void) | undefined }} WaitUntilContext */
 
 /**
+ * @typedef {object} InvokeOptions
+ * @property {boolean | undefined} [publicInitURL] Next's initURL (and so a
+ *   route handler's request.url) carries the request's own origin instead of
+ *   the hostname and port Next was started with (bindPublicInitURL).
+ */
+
+/**
  * Execute a Node-style `(req, res) => Promise<void>` handler (such as
  * NextNodeServer's `getRequestHandler()`) against a Fetch Request and return
  * a streaming Web Response.
@@ -636,10 +643,12 @@ function isFlatHeaderList(hdrs) {
  * @param {NodeRequestHandler} handler
  * @param {Request} request
  * @param {WaitUntilContext | null | undefined} ctx
+ * @param {InvokeOptions} [options]
  * @returns {Promise<Response>}
  */
-export async function invokeNodeHandler(handler, request, ctx) {
+export async function invokeNodeHandler(handler, request, ctx, options = {}) {
   const req = requestToIncomingMessage(request);
+  if (options.publicInitURL) bindPublicInitURL(req, new URL(request.url).origin);
   const { res, responsePromise } = createStreamingServerResponse(request.method);
 
   const handlerPromise = Promise.resolve()
@@ -771,3 +780,46 @@ export function installNodeStreamRequestBodies(scope = globalThis) {
   });
 }
 
+// Next keeps per-request state on the Node request under this symbol
+// (next/dist/server/request-meta.js NEXT_REQUEST_META).
+const NEXT_REQUEST_META = Symbol.for("NextInternalRequestMeta");
+// The scheme and authority of an absolute URL.
+const URL_ORIGIN_RE = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i;
+
+/**
+ * Make Next's initURL for this request carry the URL the client asked for
+ * (issue #164).
+ *
+ * Next starts as localhost:443 on Workers, and router-server
+ * (resolve-routes.js) and NextNodeServer (attachRequestMeta) record initURL as
+ * `<proto>://<hostname>:<port><req.url>`. A route handler's request.url is
+ * built from initURL (NextRequestAdapter.fromNodeNextRequest), so it was
+ * https://localhost/..., and NextResponse.redirect(new URL("/x", request.url))
+ * sent people to localhost. This gives the request a meta record whose
+ * initURL setter swaps that origin for `origin`, the Worker request's own
+ * (Cloudflare sets it from the Host the client connected to; a client's
+ * X-Forwarded-Host is not trusted). The path and query are kept byte for
+ * byte. Next reads and writes the record in place (addRequestMeta /
+ * getRequestMeta), and a copy of it copies the rewritten value.
+ *
+ * @param {object} req the Node request Next will handle
+ * @param {string} origin e.g. "https://shop.example.com"
+ */
+export function bindPublicInitURL(req, origin) {
+  /** @type {unknown} */
+  let initURL;
+  /** @type {Record<string, unknown>} */
+  const meta = {};
+  Object.defineProperty(meta, "initURL", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return initURL;
+    },
+    /** @param {unknown} value */
+    set(value) {
+      initURL = typeof value === "string" ? value.replace(URL_ORIGIN_RE, () => origin) : value;
+    },
+  });
+  Reflect.set(req, NEXT_REQUEST_META, meta);
+}

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 
 import {
+  bindPublicInitURL,
   createStreamingServerResponse,
   installNodeStreamRequestBodies,
   invokeNodeHandler,
@@ -459,4 +460,45 @@ void test("nodeReadableToWeb: string chunks are UTF-8, other chunks error, cance
   await reader.cancel();
   await new Promise((r) => setImmediate(r));
   assert.ok(destroyed, "cancelling the web stream left the Node stream open");
+});
+
+void test("bindPublicInitURL: Next's initURL carries the request's own origin (#164)", () => {
+  const NEXT_REQUEST_META = Symbol.for("NextInternalRequestMeta");
+  const req = {};
+  bindPublicInitURL(req, "https://shop.example.com");
+  /** @type {unknown} */
+  const stored = Reflect.get(req, NEXT_REQUEST_META);
+  const meta = /** @type {Record<string, unknown>} */ (stored);
+  // What router-server and NextNodeServer write (addRequestMeta).
+  meta["initURL"] = "https://localhost:443/api/a%20b?x=1&y=%2F#h";
+  assert.equal(meta["initURL"], "https://shop.example.com/api/a%20b?x=1&y=%2F#h");
+  assert.equal(new URL("/x", /** @type {string} */ (meta["initURL"])).href, "https://shop.example.com/x");
+  meta["initURL"] = "http://localhost:443/";
+  assert.equal(meta["initURL"], "https://shop.example.com/");
+  // Relative (no hostname configured) stays as Next wrote it.
+  meta["initURL"] = "/relative?q=1";
+  assert.equal(meta["initURL"], "/relative?q=1");
+  // A copy of the record (setRequestMeta with a spread) keeps the value.
+  meta["initURL"] = "https://localhost:443/copied";
+  assert.deepEqual({ ...meta }, { initURL: "https://shop.example.com/copied" });
+  // removeRequestMeta deletes it.
+  delete meta["initURL"];
+  assert.equal(meta["initURL"], undefined);
+});
+
+void test("invokeNodeHandler: publicInitURL binds the request's origin, off by default (#164)", async () => {
+  const NEXT_REQUEST_META = Symbol.for("NextInternalRequestMeta");
+  /** @type {NodeRequestHandler} */
+  const handler = (req, res) => {
+    /** @type {unknown} */
+    const stored = Reflect.get(req, NEXT_REQUEST_META);
+    const meta = /** @type {Record<string, unknown>} */ (stored ?? {});
+    meta["initURL"] = `https://localhost:443${req.url}`;
+    Reflect.set(req, NEXT_REQUEST_META, meta);
+    res.end(String(meta["initURL"]));
+  };
+  const on = await invokeNodeHandler(handler, new Request("https://shop.example.com/p?q=1"), null, { publicInitURL: true });
+  assert.equal(await on.text(), "https://shop.example.com/p?q=1");
+  const off = await invokeNodeHandler(handler, new Request("https://shop.example.com/p?q=1"), null);
+  assert.equal(await off.text(), "https://localhost:443/p?q=1");
 });

@@ -553,6 +553,13 @@ async function createNextServer() {
     // needs Node's ServerResponse internals the HTTP bridge does not have.
     compress: false,
   });
+  // Where a Server Action's redirect and forwarded actions fetch Next itself,
+  // as next start sets it (start-server.js). Unset, Next takes the origin of
+  // initURL, which on Workers is the request's public origin (localRequestURL
+  // below): a Worker would fetch its own public site over the network.
+  if (proc.env.__NEXT_PRIVATE_ORIGIN === undefined) {
+    proc.env.__NEXT_PRIVATE_ORIGIN = "https://localhost";
+  }
   const mod = await import("next/dist/server/lib/router-server.js");
   const routerServer = mod.default?.initialize ? mod.default : mod;
   const { requestHandler } = await routerServer.initialize({
@@ -563,7 +570,10 @@ async function createNextServer() {
     // Router's _error.getInitialProps does new URL(initURL), so with port 0
     // every error page rendered with a request (a 400 for a listed public
     // dotfile, a getServerSideProps throw) threw "Invalid URL" and answered
-    // a bare 500. Workers serve HTTPS on 443.
+    // a bare 500. Workers serve HTTPS on 443. A request's initURL, and so a
+    // route handler's request.url, still carries the URL the client asked
+    // for: the driver swaps this origin for the request's own unless
+    // localRequestURL is set (http_bridge.mjs bindPublicInitURL).
     port: 443,
     hostname: "localhost",
     dev: false,
@@ -580,6 +590,9 @@ async function createNextServer() {
 // that serving pure SSG pages straight from R2 would skip.
 // ssgFastPathExclude: prerendered routes whose HTML is not the whole 200
 // answer (PPR shells, error pages), always left to Next.
+// localRequestURL: with skipProxyUrlNormalize, middleware's request.url is
+// initURL, and Next proxies a rewrite whose origin is not localhost:443 as an
+// external URL, so initURL keeps Next's own origin there.
 const driverOpts = {
   manifest,
   guard: runGuard,
@@ -587,6 +600,11 @@ const driverOpts = {
   createServer: createNextServer,
   ssgFastPath,
   ssgFastPathExclude,
+  localRequestURL: Boolean(
+    nextConfig?.skipProxyUrlNormalize ||
+      nextConfig?.skipMiddlewareUrlNormalize ||
+      nextConfig?.experimental?.skipMiddlewareUrlNormalize,
+  ),
 };
 
 let _internalTriggerToken;

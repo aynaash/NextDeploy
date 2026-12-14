@@ -89,11 +89,11 @@
       "branches": 95.83
     },
     "shared/nextcompile/runtime_src/nextserver/http_bridge.mjs": {
-      "lines": 96.51,
+      "lines": 96.73,
       "branches": 86.43
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 97.68,
+      "lines": 97.7,
       "branches": 92.92
     },
     "shared/nextcompile/runtime_src/nextserver/raw_body.mjs": {

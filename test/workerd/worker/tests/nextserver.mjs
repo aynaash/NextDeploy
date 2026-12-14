@@ -342,3 +342,20 @@ test("nextserver: a route handler reads the exact request body in workerd", asyn
   assert.equal((await got.arrayBuffer()).byteLength, 0);
   resetNextServerHandlerForTests();
 });
+
+// Issue #164: request.url in a route handler is the URL the client asked for,
+// not https://localhost/..., so new URL("/x", request.url) stays on the site.
+test("nextserver: a route handler's request.url is the public URL in workerd", async () => {
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "" });
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      attachNextInitURL(req);
+      res.end(nextRouteRequest(req).url);
+    },
+  });
+  const ctx = { waitUntil: () => {} };
+  const res = await dispatchNextServer(new Request("https://shop.example.com/api/routes/redirect?a=1&b=%20"), {}, ctx, { manifest: {}, createServer });
+  assert.equal(await res.text(), "https://shop.example.com/api/routes/redirect?a=1&b=%20");
+  resetNextServerHandlerForTests();
+});
