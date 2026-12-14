@@ -92,6 +92,7 @@ The first VPS ship after upgrading NextDeploy pins the Server Actions key (`acti
 Other useful flags:
 - `--force` / `-f`: full rebuild when the incremental cache is stale.
 - `--canary <1-99>` (Cloudflare): send a percentage of traffic to the new version, then run `nextdeploy promote [-e <env>]` to take it to 100%.
+- `--full-sync` (Cloudflare): check every R2 asset instead of trusting the last deploy's sync manifest. Use it if someone changed the R2 bucket outside NextDeploy, or assets are missing although `ship` said they were unchanged.
 - `-v`: verbose logs. Use only when you're debugging, because the output is long. Without it, the log ends with a recap of every warning and error; with `--json`, read `warnings` instead (it has every finding with or without `-v`).
 
 ### 5. Verify

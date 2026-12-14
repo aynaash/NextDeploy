@@ -318,7 +318,8 @@ func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildSta
 		return bundleOutput{}, err
 	}
 
-	report := buildCompatibilityReport(bundle, features, b.cfg, job.tracker, bundleMetrics{
+	routes := newStubRouteIndex(b.standaloneDir, b.compile.Payload.DistDir, job.metaPath)
+	report := buildCompatibilityReport(bundle, features, b.cfg, job.tracker, routes, bundleMetrics{
 		output:     output,
 		compileDur: compileDur,
 		esbuildDur: esbuildDur,
@@ -390,7 +391,8 @@ func keepCompatibilityReport(report *CompatibilityReport, log *shared.Logger) st
 // logStubImporters lists, at debug level, the files that import each stubbed
 // module: the detail behind the one grouped compatibility warning.
 func logStubImporters(log *shared.Logger, stubbed []ModuleClassification) {
-	for _, module := range stubbed {
+	for i := range stubbed {
+		module := &stubbed[i]
 		log.Debug("  %s stubbed in %s:", module.Specifier, fileCount(len(module.Importers)))
 
 		for _, importer := range module.Importers {

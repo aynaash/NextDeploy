@@ -943,3 +943,70 @@ func TestProviderAnnotateScriptCommitRecordsAssetVersion(t *testing.T) {
 		t.Fatalf("parsed %q, %q", commit, assets)
 	}
 }
+
+// providerStubbingStandalone writes a minimal Turbopack standalone app whose
+// /admin page loads a chunk that requires child_process, a built-in the
+// Worker stubs.
+func providerStubbingStandalone(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"package.json":                         `{"name":"stub-app","dependencies":{"next":"16.4.6","react":"19.2.9"}}`,
+		".next/BUILD_ID":                       "stub-build-1",
+		".next/routes-manifest.json":           `{"version":3,"basePath":""}`,
+		".next/required-server-files.json":     `{"config":{"poweredByHeader":false}}`,
+		".next/server/app-paths-manifest.json": `{"/admin/page":"app/admin/page.js"}`,
+		".next/server/app/admin/page.js": `require("../../chunks/ssr/admin._.js");
+R.c("server/chunks/ssr/admin._.js");`,
+		".next/server/chunks/ssr/admin._.js": `module.exports = require("child_process");`,
+
+		// The smallest React 19 edge builds the RSC/SSR compile accepts.
+		"node_modules/react/package.json":                                                              `{"name":"react","version":"19.2.9","main":"index.js"}`,
+		"node_modules/react/index.js":                                                                  `exports.createElement = function(){};`,
+		"node_modules/react-dom/package.json":                                                          `{"name":"react-dom","version":"19.2.9","main":"index.js"}`,
+		"node_modules/react-dom/index.js":                                                              `exports.version = "19.2.9";`,
+		"node_modules/react-dom/cjs/react-dom-server.edge.production.js":                               `exports.renderToReadableStream = function(){};`,
+		"node_modules/react-server-dom-webpack/package.json":                                           `{"name":"react-server-dom-webpack","version":"19.2.9"}`,
+		"node_modules/react-server-dom-webpack/cjs/react-server-dom-webpack-server.edge.production.js": `exports.renderToReadableStream = function(){};`,
+		"node_modules/react-server-dom-webpack/cjs/react-server-dom-webpack-client.edge.production.js": `exports.createFromReadableStream = function(){};`,
+	}
+
+	for name, body := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+
+		err := os.MkdirAll(filepath.Dir(path), 0o750)
+		if err == nil {
+			err = os.WriteFile(path, []byte(body), 0o600)
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+// TestProviderBuildWorkerBundleArtifact_RecordsStubSmokePaths: a real bundle
+// build leaves the pages that load a stubbed built-in for the post-deploy
+// smoke check.
+func TestProviderBuildWorkerBundleArtifact_RecordsStubSmokePaths(t *testing.T) {
+	provider, _ := newProviderTestProvider(t, nil)
+
+	meta := new(nextcore.NextCorePayload)
+	meta.AppName = "stub-app"
+	meta.DistDir = ".next"
+	meta.OutputMode = nextcore.OutputModeStandalone
+	meta.NextBuildMetadata.BuildID = "stub-build-1"
+	meta.NextBuildMetadata.HasAppRouter = true
+
+	bundle, err := provider.buildWorkerBundleArtifact(t.Context(), providerStubbingStandalone(t), newProviderTestConfig(""), meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bundle.size == 0 || !slices.Equal(provider.SmokePaths(), []string{"/admin"}) {
+		t.Fatalf("bundle size %d, smoke paths %v", bundle.size, provider.SmokePaths())
+	}
+}

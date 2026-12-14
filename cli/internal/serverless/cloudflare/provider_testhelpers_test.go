@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -178,13 +179,25 @@ type providerFakeR2 struct {
 	mu       sync.Mutex
 	objects  map[string][]byte // "bucket/key" → body.
 	puts     []string
+	heads    int
 	failPuts bool
+	// denyPut answers 403 to a PUT of this "bucket/key", as a token without
+	// write access to it would.
+	denyPut string
+	// denyDeletes answers 403 to every DeleteObjects.
+	denyDeletes bool
+	// truncateGet sends this "bucket/key" with a Content-Length longer than
+	// its body, so reading it fails half-way.
+	truncateGet string
 }
 
 func newProviderFakeR2(t *testing.T) (*providerFakeR2, *s3.Client) {
 	t.Helper()
 
-	fake := &providerFakeR2{mu: sync.Mutex{}, objects: map[string][]byte{}, puts: nil, failPuts: false}
+	fake := &providerFakeR2{
+		mu: sync.Mutex{}, objects: map[string][]byte{}, puts: nil, heads: 0, failPuts: false,
+		denyPut: "", denyDeletes: false, truncateGet: "",
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		fake.serve(t, writer, req)
 	}))
@@ -239,6 +252,22 @@ func (fake *providerFakeR2) putCount() int {
 	return len(fake.puts)
 }
 
+func (fake *providerFakeR2) headCount() int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	return fake.heads
+}
+
+// resetCounts clears the PUT and HEAD counters between deploys in one test.
+func (fake *providerFakeR2) resetCounts() {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	fake.puts = nil
+	fake.heads = 0
+}
+
 func providerETag(body []byte) string {
 	sum := md5.Sum(body) // #nosec G401 — mirrors S3's ETag, not security.
 
@@ -258,6 +287,10 @@ func (fake *providerFakeR2) serve(t *testing.T, writer http.ResponseWriter, req 
 	case req.Method == http.MethodPost && key == "" && query.Has("delete"):
 		fake.serveDelete(t, writer, req, bucket)
 	case req.Method == http.MethodHead:
+		fake.mu.Lock()
+		fake.heads++
+		fake.mu.Unlock()
+
 		body, ok := fake.get(path)
 		if !ok {
 			writer.WriteHeader(http.StatusNotFound)
@@ -287,11 +320,18 @@ func (fake *providerFakeR2) servePut(t *testing.T, writer http.ResponseWriter, r
 
 	fake.mu.Lock()
 	fail := fake.failPuts
+	denied := fake.denyPut == path
 	fake.puts = append(fake.puts, path)
 	fake.mu.Unlock()
 
 	if fail {
 		writer.WriteHeader(http.StatusInternalServerError)
+
+		return
+	}
+
+	if denied {
+		providerWriteAccessDenied(t, writer)
 
 		return
 	}
@@ -313,7 +353,18 @@ func (fake *providerFakeR2) serveGet(t *testing.T, writer http.ResponseWriter, p
 		return
 	}
 
+	fake.mu.Lock()
+	truncate := fake.truncateGet == path
+	fake.mu.Unlock()
+
 	writer.Header().Set("ETag", providerETag(body))
+
+	if truncate {
+		// net/http closes the connection when the handler writes less than
+		// the declared length; the client's read ends in an unexpected EOF.
+		writer.Header().Set("Content-Length", strconv.Itoa(len(body)+1024))
+	}
+
 	writer.WriteHeader(http.StatusOK)
 	providerWriteString(t, writer, string(body))
 }
@@ -366,6 +417,16 @@ func (fake *providerFakeR2) serveDelete(t *testing.T, writer http.ResponseWriter
 	}
 
 	fake.mu.Lock()
+	denied := fake.denyDeletes
+	fake.mu.Unlock()
+
+	if denied {
+		providerWriteAccessDenied(t, writer)
+
+		return
+	}
+
+	fake.mu.Lock()
 	for _, obj := range parsed.Objects {
 		delete(fake.objects, bucket+"/"+obj.Key)
 	}
@@ -374,6 +435,15 @@ func (fake *providerFakeR2) serveDelete(t *testing.T, writer http.ResponseWriter
 	writer.Header().Set("Content-Type", "application/xml")
 	providerWriteString(t, writer,
 		`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`)
+}
+
+// providerWriteAccessDenied answers like R2 does to a token without access.
+func providerWriteAccessDenied(t *testing.T, writer http.ResponseWriter) {
+	t.Helper()
+
+	writer.Header().Set("Content-Type", "application/xml")
+	writer.WriteHeader(http.StatusForbidden)
+	providerWriteString(t, writer, `<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
 }
 
 func providerWriteString(t *testing.T, writer io.Writer, body string) {

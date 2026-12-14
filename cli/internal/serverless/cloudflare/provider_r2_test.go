@@ -248,13 +248,14 @@ func TestProviderUploadAssetPhases(t *testing.T) {
 	provider, logs := newProviderTestProvider(t, nil)
 	provider.r2s3 = client
 
+	// Two assets, then the sync manifest.
 	err := provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
-	if err != nil || fake.putCount() != 2 || !strings.Contains(logs.String(), "2 uploaded to") {
+	if err != nil || fake.putCount() != 3 || !strings.Contains(logs.String(), "2 uploaded to") {
 		t.Fatalf("err=%v puts=%d logs:\n%s", err, fake.putCount(), logs.String())
 	}
 
 	err = provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
-	if err != nil || !strings.Contains(logs.String(), "2 skipped (content unchanged)") {
+	if err != nil || !strings.Contains(logs.String(), "0 uploaded, 2 skipped") {
 		t.Fatalf("err=%v logs:\n%s", err, logs.String())
 	}
 

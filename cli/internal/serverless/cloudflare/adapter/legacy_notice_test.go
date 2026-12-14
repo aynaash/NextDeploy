@@ -118,7 +118,7 @@ func TestBuildCompatibilityReport_LegacyBuildCarriesUpgradeNotice(t *testing.T) 
 		bundle.ResolvedEngine = engine
 
 		return buildCompatibilityReport(
-			bundle, routingFeatures(true, false, false), nil, newCompatibilityTracker(),
+			bundle, routingFeatures(true, false, false), nil, newCompatibilityTracker(), nil,
 			bundleMetrics{
 				output:     bundleOutput{rawBytes: 1024, gzipBytes: 512, sha256: "sha"},
 				compileDur: time.Millisecond,

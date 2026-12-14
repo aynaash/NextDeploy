@@ -52,6 +52,8 @@ func bundleAndRunInNode(t *testing.T, entry string, plugins ...api.Plugin) (stri
 // _os.default.availableParallelism() when router-server loads. The bundled
 // node:os stub returned a chainable proxy for it, so every request on the
 // deployed Worker was a 500 "Cannot convert object to primitive value".
+// The os stub applies before compatibility_date 2025-09-15, when workerd
+// ships node:os.
 func TestBundledOSStubAnswersAvailableParallelism(t *testing.T) {
 	t.Parallel()
 
@@ -64,7 +66,7 @@ try { _os.default.someFutureApi(); } catch (e) { named = e.message; }
 console.log(JSON.stringify({ workers, cpus, named, home: require("node:os").homedir() }));
 `
 
-	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), true))
+	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), workerNodeSupport{date: "2025-09-14", flags: nil}))
 	if !ok {
 		t.Fatalf("bundle failed in node:\n%s", out)
 	}
@@ -89,7 +91,7 @@ const vm = require("vm");
 try { console.log(1 + vm.someValue()); } catch (e) { console.log(e.message); }
 `
 
-	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), true))
+	out, ok := bundleAndRunInNode(t, entry, nodeBuiltinsPlugin(newCompatibilityTracker(), newWorkerNodeSupport(nil)))
 	if !ok {
 		t.Fatalf("bundle failed in node:\n%s", out)
 	}

@@ -62,10 +62,23 @@ type canarySetter interface {
 	SetCanaryPercent(percent int)
 }
 
+// fullAssetSyncSetter is implemented by providers that skip unchanged
+// assets from a record of the last sync and can be told to check them all.
+type fullAssetSyncSetter interface {
+	SetFullAssetSync(full bool)
+}
+
 // resourceStateSyncer is implemented by providers that reconcile local state
 // with the cloud before deploying.
 type resourceStateSyncer interface {
 	SyncResourceState(ctx context.Context, cfg *config.NextDeployConfig) error
+}
+
+// smokePathsProvider is implemented by providers whose build names routes
+// worth probing after the deploy (Cloudflare: pages loading a stubbed Node
+// built-in).
+type smokePathsProvider interface {
+	SmokePaths() []string
 }
 
 // smokeURLResolver is implemented by providers that know the URL a fresh
@@ -124,6 +137,9 @@ type DeployOptions struct {
 	Provision     bool
 	Verify        bool
 	CanaryPercent int // 1..99 for gradual canary rollout (Cloudflare).
+	// FullAssetSync HEAD-checks every uploaded asset instead of trusting the
+	// provider's record of the last sync (Cloudflare R2 sync manifest).
+	FullAssetSync bool
 	// Preflighted, from Preflight, carries the provider and the secret set
 	// the pre-build checks already set up, so the deploy reuses them.
 	Preflighted *Preflighted
@@ -150,6 +166,7 @@ func DeployWithResult(
 		Provision:     provision,
 		Verify:        verify,
 		CanaryPercent: 0,
+		FullAssetSync: false,
 		Preflighted:   nil,
 	})
 }
@@ -241,6 +258,10 @@ func initProvider(ctx context.Context, provider Provider, cfg *config.NextDeploy
 		}
 
 		setter.SetCanaryPercent(opts.CanaryPercent)
+	}
+
+	if syncer, ok := provider.(fullAssetSyncSetter); ok {
+		syncer.SetFullAssetSync(opts.FullAssetSync)
 	}
 
 	err := provider.Initialize(ctx, cfg)
@@ -463,9 +484,14 @@ func runSmokeVerify(
 		Timeout:     0,
 		FailOnError: verify,
 		BaseURL:     "",
+		ExtraPaths:  nil,
 	}
 	if resolver, ok := provider.(smokeURLResolver); ok {
 		smokeOpts.BaseURL = resolver.ResolveSmokeURL(cfg)
+	}
+
+	if extra, ok := provider.(smokePathsProvider); ok {
+		smokeOpts.ExtraPaths = extra.SmokePaths()
 	}
 
 	_, err := SmokeVerify(ctx, log, cfg, meta, smokeOpts)

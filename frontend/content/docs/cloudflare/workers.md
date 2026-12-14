@@ -43,7 +43,8 @@ For Node APIs that `workerd` does not implement (or leaves as throwing `[unenv]`
 - `fs` / `node:fs` / `node:fs/promises` → backed by NextDeploy's build-time Virtual Filesystem (`vfs_fs_shim.mjs`, reporting UTF-8 byte lengths in `statSync`).
 - `process.listeners`, `process.on`/`off`/`emit`, `process.cwd`, `process.uptime`, `process.hrtime.bigint`, `process.stdout`/`stderr` → polyfilled before boot by `ensureProcessCompat()`.
 - `vm.runInNewContext` (`evalManifest`) → replaced with static chunk-registry execution (100% CSP-compliant).
-- `tty`, `os`, `child_process`, `worker_threads`, `http`, `https` → safe CJS stubs (`isatty: () => false`, real `globalThis.performance`). If code outside the framework imports a stubbed built-in, the build logs a warning and records it in `compat-report.json`.
+- `http`, `https`, `os`, `console`, `punycode`, `perf_hooks` → native when your `compatibility_date` turns them on (`http`/`https` from `2025-08-15`, `os` and `fs` from `2025-09-15`, `console` from `2025-09-21`, `punycode` from `2025-12-04`, `perf_hooks` from `2026-03-17`; an `enable_nodejs_<module>_module` flag turns one on earlier). With an older date they get the stubs below, so `nextdeploy doctor --fix` (which sets the tested date) removes those warnings.
+- `tty`, `child_process`, `worker_threads`, `readline`, `vm`, `http2` and the other built-ins `workerd` only ships as throwing placeholders → safe CJS stubs (`isatty: () => false`, real `globalThis.performance`). If code outside the framework imports a stubbed built-in, the build logs a warning that names the routes loading it (`child_process stubbed. Used by: /api/agent/webhook, /admin/agent. Test these routes after deploy.`) and records the files and routes in `compat-report.json`. NextDeploy finds the routes through each route's Turbopack entry (`.next/server/app/<route>/page.js` or `route.js` lists the chunks it loads) and `app-paths-manifest.json`; code that only a dynamic `import()` loads has no route and is listed by file. After the deploy, the smoke check also requests up to 5 of those routes that are pages without dynamic segments. API routes and route handlers are listed, never requested.
 - Native `.node` binary addons → rejected at bundle time with an error that tells you what to do, instead of copying binaries that can't run.
 - Optional packages Next loads only behind an opt-in → left out of the bundle, so Next's own fallback runs: `critters` (`experimental.optimizeCss`), the AMP optimizer, and `@next/safe-image-optimization` (Next 16.5+, `experimental.imgOptSafeMode`). The last one is native or WASM image code that can't run in a Worker. If your `next.config` turns `imgOptSafeMode` on, the build warns: on Cloudflare, `/_next/image` goes through Cloudflare Images instead.
 
@@ -55,7 +56,7 @@ NextDeploy builds into an isolated staging directory (`.nextdeploy-cf-staging-*`
 
 - Engine, Next.js/React versions, `min_compatibility_date` vs configured date, and `bundle_sha256`
 - Raw and gzipped byte counts, with warnings against the Free (`3 MiB`) and Paid (`10 MiB`) limits
-- The full list of `native_builtins`, `partial_builtins`, `stubbed_app_modules`, `stubbed_framework_modules`, `trimmed_packages`, and detected Next.js features
+- The full list of `native_builtins`, `partial_builtins`, `stubbed_app_modules` (each with its `importers` and `routes`), `stubbed_framework_modules`, `trimmed_packages`, `stub_route_smoke_paths` (the pages the smoke check requests), and detected Next.js features
 
 ## Worker exports and bindings
 

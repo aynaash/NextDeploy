@@ -106,7 +106,8 @@ func CFCompatDateAdvice(date string) string {
 
 	return fmt.Sprintf(
 		"OUTDATED: serverless.cloudflare.compatibility_date is %q; NextDeploy is built and tested on %q. "+
-			"Older dates turn off Workers runtime features (before 2025-09-01: no node:fs or node:http). "+
+			"Older dates turn off Workers runtime features "+
+			"(before 2025-08-15: no node:http; before 2025-09-15: no node:fs or node:os). "+
 			"Set compatibility_date to %q (or remove it to use the default); `nextdeploy doctor --fix` sets it for you",
 		date, LatestCFCompatDate, LatestCFCompatDate)
 }

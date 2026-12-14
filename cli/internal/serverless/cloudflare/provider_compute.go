@@ -93,6 +93,8 @@ func (p *CloudflareProvider) buildWorkerBundleArtifact(
 		return workerBundleArtifact{}, fmt.Errorf("worker bundle build failed: %w", err)
 	}
 
+	p.stubSmokePaths = adapter.StubRouteSmokePaths(bundlePath)
+
 	return p.fingerprintWorkerBundle(bundlePath)
 }
 

@@ -3,9 +3,12 @@ package adapter
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+
+	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
 // Node built-in specifiers referenced in more than one place.
@@ -19,6 +22,8 @@ const (
 	nodeTimersPromises = "timers/promises"
 	nodeHTTP           = "http"
 	nodeHTTPS          = "https"
+	nodeFS             = "fs"
+	nodeFSPromise      = "fs/promises"
 
 	nodePrefix = "node:"
 
@@ -31,10 +36,91 @@ const (
 	nodeStubNamespace          = "node-stub"
 )
 
+// nodeModuleGate says when workerd provides a working node:<module> under
+// nodejs_compat: from compatibility_date `date` on, or earlier with the
+// enable_nodejs_<flag> flag; disable_nodejs_<flag> turns it off again.
+type nodeModuleGate struct {
+	date string
+	flag string
+}
+
+// Dates and flags workerd gates the functional Node built-ins behind.
+const (
+	nodeOS        = "os"
+	nodeConsole   = "console"
+	nodePunycode  = "punycode"
+	nodePerfHooks = "perf_hooks"
+
+	nodeHTTPGateDate = "2025-08-15"
+	nodeFSGateDate   = "2025-09-15"
+	nodeEnableFlag   = "enable_nodejs_"
+	nodeDisableFlag  = "disable_nodejs_"
+)
+
+// gatedNodeModules are the built-ins workerd implements for real only from
+// a compatibility_date on (workerd src/workerd/io/compatibility-date.capnp,
+// v1.20261201.1, $impliedByAfterDate on nodeJsCompat). Modules workerd adds
+// only as "non-functional stubs" (child_process, worker_threads, vm, http2,
+// readline, ...) are not here: calling them throws on Workers whatever the
+// date, so the bundle keeps stubbing them and the warning stays true.
+func gatedNodeModules() map[string]nodeModuleGate {
+	httpGate := nodeModuleGate{date: nodeHTTPGateDate, flag: "http_modules"}
+	fsGate := nodeModuleGate{date: nodeFSGateDate, flag: "fs_module"}
+
+	return map[string]nodeModuleGate{
+		nodeHTTP:      httpGate,
+		nodeHTTPS:     httpGate,
+		nodeFS:        fsGate,
+		nodeFSPromise: fsGate,
+		nodeOS:        {date: nodeFSGateDate, flag: "os_module"},
+		nodeConsole:   {date: "2025-09-21", flag: "console_module"},
+		nodePunycode:  {date: "2025-12-04", flag: "punycode_module"},
+		nodePerfHooks: {date: "2026-03-17", flag: "perf_hooks_module"},
+	}
+}
+
+// workerNodeSupport is the part of the Worker's compatibility settings that
+// decides which date-gated Node built-ins workerd provides natively.
+type workerNodeSupport struct {
+	date  string
+	flags []string
+}
+
+// newWorkerNodeSupport reads the configured compatibility_date and flags; an
+// unset date means config.LatestCFCompatDate, which the deploy uses then.
+func newWorkerNodeSupport(cfCfg *config.CloudflareConfig) workerNodeSupport {
+	support := workerNodeSupport{date: config.LatestCFCompatDate, flags: nil}
+	if cfCfg == nil {
+		return support
+	}
+
+	if date := strings.TrimSpace(cfCfg.CompatibilityDate); date != "" {
+		support.date = date
+	}
+
+	support.flags = cfCfg.CompatibilityFlags
+
+	return support
+}
+
+// provides reports whether workerd implements the date-gated module behind
+// gate under these settings. A disable flag wins over an enable flag.
+func (s workerNodeSupport) provides(gate nodeModuleGate) bool {
+	if slices.Contains(s.flags, nodeDisableFlag+gate.flag) {
+		return false
+	}
+
+	return s.date >= gate.date || slices.Contains(s.flags, nodeEnableFlag+gate.flag)
+}
+
 // isNativeNodeModule reports whether workerd implements specifier natively
-// under nodejs_compat. node:http/https count only when nativeHTTP is set
-// (compatibility_date >= 2025-08-15).
-func isNativeNodeModule(specifier string, nativeHTTP bool) bool {
+// under nodejs_compat. Date-gated modules (gatedNodeModules) count only when
+// support turns them on.
+func isNativeNodeModule(specifier string, support workerNodeSupport) bool {
+	if gate, gated := gatedNodeModules()[specifier]; gated {
+		return support.provides(gate)
+	}
+
 	switch specifier {
 	case "_stream_duplex", "_stream_passthrough", "_stream_readable", "_stream_transform", "_stream_writable",
 		"_tls_common", "_tls_wrap", "assert", "assert/strict", "async_hooks", "buffer", "constants", "crypto",
@@ -42,19 +128,18 @@ func isNativeNodeModule(specifier string, nativeHTTP bool) bool {
 		nodeProcess, "querystring", nodeModule, "stream", "stream/consumers", "stream/promises", "stream/web",
 		"string_decoder", "sys", "timers", nodeTimersPromises, nodeTLS, "url", "util", "util/types", "zlib":
 		return true
-	case nodeHTTP, nodeHTTPS:
-		return nativeHTTP
 	default:
 		return false
 	}
 }
 
 // isStubbedNodeModule reports whether specifier is a Node built-in workerd
-// does not provide, which the bundle replaces with a no-op proxy.
+// does not provide (or, for gatedNodeModules, may not provide), which the
+// bundle replaces with a no-op proxy when isNativeNodeModule says no.
 func isStubbedNodeModule(specifier string) bool {
 	switch specifier {
-	case "child_process", "cluster", "console", "dgram", "domain", "fs", "fs/promises", nodeHTTP, "http2",
-		nodeHTTPS, "inspector", "inspector/promises", "os", "perf_hooks", "punycode", "readline",
+	case "child_process", "cluster", nodeConsole, "dgram", "domain", nodeFS, nodeFSPromise, nodeHTTP, "http2",
+		nodeHTTPS, "inspector", "inspector/promises", nodeOS, nodePerfHooks, nodePunycode, "readline",
 		"readline/promises", "repl", "trace_events", "tty", "v8", "vm", "wasi", "worker_threads":
 		return true
 	default:
@@ -66,14 +151,14 @@ func isStubbedNodeModule(specifier string) bool {
 // stubs, recording each decision on the compatibility tracker. It logs
 // nothing itself: the compatibility report sums the stubs up in one warning.
 type builtinResolver struct {
-	tracker    *compatibilityTracker
-	nativeHTTP bool
+	tracker *compatibilityTracker
+	support workerNodeSupport
 }
 
-func newBuiltinResolver(tracker *compatibilityTracker, nativeHTTP bool) *builtinResolver {
+func newBuiltinResolver(tracker *compatibilityTracker, support workerNodeSupport) *builtinResolver {
 	return &builtinResolver{
-		tracker:    tracker,
-		nativeHTTP: nativeHTTP,
+		tracker: tracker,
+		support: support,
 	}
 }
 
@@ -93,7 +178,7 @@ func (r *builtinResolver) resolve(path, importer string, kind api.ResolveKind) a
 	specifier := strings.TrimPrefix(path, nodePrefix)
 	isRequire := kind == api.ResolveJSRequireCall
 
-	if isNativeNodeModule(specifier, r.nativeHTTP) {
+	if isNativeNodeModule(specifier, r.support) {
 		r.tracker.recordNativeBuiltin(specifier)
 
 		prefixed := nodePrefix + specifier
@@ -124,8 +209,8 @@ func (r *builtinResolver) resolve(path, importer string, kind api.ResolveKind) a
 //     are stubbed so dead-code / try-catch requires inside Next.js internals do
 //     not break Cloudflare's upload validation; imports outside Next.js
 //     internals are summed up in one compatibility warning.
-func nodeBuiltinsPlugin(tracker *compatibilityTracker, nativeHTTP bool) api.Plugin {
-	resolver := newBuiltinResolver(tracker, nativeHTTP)
+func nodeBuiltinsPlugin(tracker *compatibilityTracker, support workerNodeSupport) api.Plugin {
+	resolver := newBuiltinResolver(tracker, support)
 
 	onResolve := resolveCallback(func(args api.OnResolveArgs) api.OnResolveResult {
 		return resolver.resolve(args.Path, args.Importer, args.Kind)
