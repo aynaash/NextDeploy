@@ -22,6 +22,7 @@ import {
 /** @typedef {import("./http_bridge.mjs").NodeRequestHandler} NodeRequestHandler */
 /** @typedef {import("./nextserver_driver.mjs").CreateServer} CreateServer */
 /** @typedef {import("./nextserver_driver.mjs").GuardFn} GuardFn */
+/** @typedef {import("./nextserver_driver.mjs").DispatchOptions} DispatchOptions */
 
 /**
  * @type {typeof globalThis & {
@@ -1021,4 +1022,108 @@ void test("the manifest's cacheVersion scopes page markers and the cache, so a s
   const fresh = await dispatch("v1/build-b", new Request("https://app.example.com/about"));
   assert.equal(await fresh.text(), "<h1>Build-time about</h1>");
   assert.equal(new CloudflareCacheHandler().cacheVersion, "v1/build-b");
+});
+
+/**
+ * workerd's Request before compatibility date 2026-02-19
+ * (fetch_iterable_type_support): a body that is not a BodyInit becomes a
+ * string. Node's own Request takes any async iterable, so a test on it alone
+ * passes with or without the fix.
+ */
+class WorkerdRequest extends Request {
+  /**
+   * @param {RequestInfo | URL} input
+   * @param {RequestInit} [init]
+   */
+  constructor(input, init) {
+    const body = /** @type {unknown} */ (init?.body);
+    const isBodyInit = body == null || typeof body === "string" || body instanceof ReadableStream || body instanceof ArrayBuffer || ArrayBuffer.isView(body);
+    // workerd stringifies the object as JS does: "[object Object]".
+    super(input, isBodyInit ? init : { ...init, body: Object.prototype.toString.call(body) });
+  }
+}
+
+/**
+ * A server whose handler does what Next does for a route handler: record
+ * initURL from the hostname and port it was started with (localhost:443),
+ * build the route's Request as NextRequestAdapter.fromNodeNextRequest does
+ * (body: the Node request stream) and answer with what the route sees.
+ *
+ * @type {CreateServer}
+ */
+function routeHandlerServer() {
+  return Promise.resolve({
+    getRequestHandler: () => async (req, res) => {
+      const key = Symbol.for("NextInternalRequestMeta");
+      /** @type {unknown} */
+      const stored = Reflect.get(req, key);
+      const meta = /** @type {Record<string, unknown>} */ (stored ?? {});
+      meta["initURL"] = `https://localhost:443${req.url}`;
+      Reflect.set(req, key, meta);
+      class NextRequest extends Request {}
+      const hasBody = req.method !== "GET" && req.method !== "HEAD";
+      // duplex is in Node's RequestInit, not workers-types'.
+      const init = /** @type {RequestInit} */ ({
+        method: req.method,
+        duplex: "half",
+        ...(hasBody ? { body: /** @type {BodyInit} */ (/** @type {unknown} */ (req)) } : {}),
+      });
+      const request = new NextRequest(new URL(req.url, String(meta["initURL"])), init);
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      res.setHeader("x-request-url", request.url);
+      res.end(bytes);
+    },
+  });
+}
+
+void test("dispatchNextServer: a route handler reads the exact body on workerd's Request (#180)", async (t) => {
+  const nodeRequest = globalThis.Request;
+  t.after(() => {
+    globalThis.Request = nodeRequest;
+  });
+  globalThis.Request = /** @type {typeof Request} */ (/** @type {unknown} */ (WorkerdRequest));
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "v1" });
+  const call = (/** @type {Request} */ request, /** @type {Partial<DispatchOptions>} */ extra = {}) =>
+    dispatchNextServer(request, {}, workerCtx(), { manifest: {}, createServer: routeHandlerServer, ...extra });
+
+  const json = JSON.stringify({ event: "payment.succeeded", amount: 4200, note: "ünïcödé" });
+  const posted = await call(new nodeRequest("https://shop.example.com/api/echo", { method: "POST", body: json }));
+  assert.equal(await posted.text(), json);
+
+  const bytes = new Uint8Array(200 * 1024);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7 + 3) % 256;
+  const put = await call(new nodeRequest("https://shop.example.com/api/echo", { method: "PUT", body: bytes }));
+  assert.deepEqual(new Uint8Array(await put.arrayBuffer()), bytes);
+
+  const got = await call(new nodeRequest("https://shop.example.com/api/echo"));
+  assert.equal((await got.arrayBuffer()).byteLength, 0);
+
+  // The Worker entry's scheduled() trigger: a JSON POST to /api/cron.
+  resetNextServerHandlerForTests();
+  const cron = JSON.stringify({ cron: "*/5 * * * *", scheduledTime: 1765700000000 });
+  const scheduled = await call(
+    new nodeRequest("http://localhost/api/cron", { method: "POST", headers: { "content-type": "application/json" }, body: cron }),
+    { internalTrigger: true },
+  );
+  assert.equal(await scheduled.text(), cron);
+  assert.equal(scheduled.headers.get("x-request-url"), "http://localhost/api/cron");
+});
+
+void test("dispatchNextServer: a route handler's request.url is the URL the client asked for (#164)", async () => {
+  const call = (/** @type {string} */ url, /** @type {Partial<DispatchOptions>} */ extra = {}) =>
+    dispatchNextServer(new Request(url), {}, workerCtx(), { manifest: {}, createServer: routeHandlerServer, ...extra });
+  const res = await call("https://shop.example.com/api/routes/redirect?a=1&b=%20");
+  assert.equal(res.headers.get("x-request-url"), "https://shop.example.com/api/routes/redirect?a=1&b=%20");
+  // A client's X-Forwarded-Host does not move it.
+  const forged = await dispatchNextServer(
+    new Request("https://shop.example.com/api/x", { headers: { "x-forwarded-host": "evil.example" } }),
+    {},
+    workerCtx(),
+    { manifest: {}, createServer: routeHandlerServer },
+  );
+  assert.equal(forged.headers.get("x-request-url"), "https://shop.example.com/api/x");
+  // skipProxyUrlNormalize: Next's own origin, as next start gives.
+  resetNextServerHandlerForTests();
+  const local = await call("https://shop.example.com/api/x", { localRequestURL: true });
+  assert.equal(local.headers.get("x-request-url"), "https://localhost/api/x");
 });

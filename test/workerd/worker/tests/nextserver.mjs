@@ -265,3 +265,97 @@ test("nextserver: a pages/api body is read in workerd without code generation", 
   assert.equal(await big.text(), "Body exceeded 1mb limit");
   resetNextServerHandlerForTests();
 });
+
+/**
+ * What Next 16's NextRequestAdapter.fromNodeNextRequest does with the Node
+ * request (next/dist/server/web/spec-extension/adapters/next-request.js): the
+ * route handler's Request is built from initURL plus the relative req.url,
+ * with the Node request itself (a Readable) as the body. The class is
+ * declared per call, as Next's NextRequest extends whatever Request is global
+ * when its module loads.
+ *
+ * @param {Req} req
+ * @returns {Request}
+ */
+function nextRouteRequest(req) {
+  class NextRequest extends Request {}
+  const meta = /** @type {Record<string, unknown> | undefined} */ (Reflect.get(req, Symbol.for("NextInternalRequestMeta")));
+  const base = meta?.["initURL"];
+  const url = typeof base === "string" && base.startsWith("http") ? new URL(req.url, base) : new URL(req.url, "http://n");
+  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  /** @type {RequestInit & { duplex: "half" }} */
+  const init = { method: req.method, duplex: "half" };
+  if (hasBody) init.body = /** @type {BodyInit} */ (/** @type {unknown} */ (req));
+  return new NextRequest(url, init);
+}
+
+/**
+ * What router-server and NextNodeServer do on every request: record initURL
+ * from the hostname and port Next was started with (resolve-routes.js,
+ * next-server.js attachRequestMeta). The Worker entry starts Next as
+ * localhost:443.
+ *
+ * @param {Req} req
+ */
+function attachNextInitURL(req) {
+  const key = Symbol.for("NextInternalRequestMeta");
+  const meta = /** @type {Record<string, unknown>} */ (Reflect.get(req, key) ?? {});
+  meta["initURL"] = `https://localhost:443${req.url}`;
+  Reflect.set(req, key, meta);
+}
+
+// Issue #180: workerd's Request turns a body that is not a BodyInit (Next
+// passes the Node request stream) into the string "[object Object]", so every
+// route handler read 15 bytes whatever the client sent.
+test("nextserver: a route handler reads the exact request body in workerd", async () => {
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "" });
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      attachNextInitURL(req);
+      const request = nextRouteRequest(req);
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      res.setHeader("content-type", "application/octet-stream");
+      res.setHeader("x-method", request.method);
+      res.end(bytes);
+    },
+  });
+  const ctx = { waitUntil: () => {} };
+  const call = (/** @type {string} */ method, /** @type {BodyInit | null} */ body) =>
+    dispatchNextServer(new Request("https://app.test/api/echo", { method, body }), {}, ctx, { manifest: {}, createServer });
+
+  const json = JSON.stringify({ event: "payment.succeeded", amount: 4200, note: "ünïcödé" });
+  const posted = await call("POST", json);
+  assert.equal(posted.status, 200);
+  assert.equal(await posted.text(), json);
+
+  // Larger than one chunk, every byte value, so nothing is decoded as text.
+  const binary = new Uint8Array(200 * 1024);
+  for (let i = 0; i < binary.length; i++) binary[i] = (i * 7 + 3) % 256;
+  const put = await call("PUT", binary);
+  assert.equal(put.status, 200);
+  assert.deepEqual(new Uint8Array(await put.arrayBuffer()), binary);
+
+  const got = await call("GET", null);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get("x-method"), "GET");
+  assert.equal((await got.arrayBuffer()).byteLength, 0);
+  resetNextServerHandlerForTests();
+});
+
+// Issue #164: request.url in a route handler is the URL the client asked for,
+// not https://localhost/..., so new URL("/x", request.url) stays on the site.
+test("nextserver: a route handler's request.url is the public URL in workerd", async () => {
+  resetNextServerHandlerForTests();
+  installNextServerGlobals({ vfs: { files: {}, dirs: {} }, assetVersion: "" });
+  const createServer = async () => ({
+    getRequestHandler: () => async (/** @type {Req} */ req, /** @type {Res} */ res) => {
+      attachNextInitURL(req);
+      res.end(nextRouteRequest(req).url);
+    },
+  });
+  const ctx = { waitUntil: () => {} };
+  const res = await dispatchNextServer(new Request("https://shop.example.com/api/routes/redirect?a=1&b=%20"), {}, ctx, { manifest: {}, createServer });
+  assert.equal(await res.text(), "https://shop.example.com/api/routes/redirect?a=1&b=%20");
+  resetNextServerHandlerForTests();
+});

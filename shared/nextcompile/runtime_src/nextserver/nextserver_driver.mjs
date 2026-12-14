@@ -31,7 +31,7 @@ import { handleImageRequest } from "../image.mjs";
 import { withBasePath } from "../guard.mjs";
 import { serverError } from "../errors.mjs";
 import { runWithCloudflareContext } from "../context.mjs";
-import { invokeNodeHandler } from "./http_bridge.mjs";
+import { installNodeStreamRequestBodies, invokeNodeHandler } from "./http_bridge.mjs";
 import { CloudflareCacheHandler, markPageRevalidated, prerenderRevalidated } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
@@ -97,6 +97,11 @@ export { withConfigHeaders };
  * @property {readonly string[] | undefined} [ssgFastPathExclude] prerendered
  *   routes whose HTML is not the whole 200 answer (PPR shells, error pages),
  *   always left to Next (vfs.mjs `ssgFastPathExclude`).
+ * @property {boolean | undefined} [localRequestURL] keep Next's initURL on the
+ *   hostname and port Next was started with (localhost:443) instead of the
+ *   request's own origin. The entry sets it when next.config has
+ *   skipProxyUrlNormalize: middleware then sees initURL, and Next would treat
+ *   a rewrite built from its public request.url as an external proxy.
  */
 
 /**
@@ -387,6 +392,9 @@ function installRevalidateHook() {
  */
 export function installNextServerGlobals({ vfs, loadServerModule, assetVersion, cacheVersion }) {
   ensureProcessCompat();
+  // Before Next's modules load: NextRequest extends the global Request, and
+  // Next passes it the Node request stream as the body (issue #180).
+  installNodeStreamRequestBodies();
   g.__nextdeployVFS = vfs ?? { files: {}, dirs: {} };
   g.__nextdeployLoadModule = loadServerModule ?? (() => undefined);
   g.__nextdeployLoadBuiltin = loadBuiltinModule;
@@ -655,7 +663,7 @@ function publicFastPathAllowed(request, url, pathname, opts) {
 async function fetchInternal(target, opts, ctx) {
   mountPublicFiles(opts.manifest);
   const requestHandler = await getOrCreateRequestHandler(opts.createServer);
-  return await invokeNodeHandler(requestHandler, new Request(target.href), ctx);
+  return await invokeNodeHandler(requestHandler, new Request(target.href), ctx, { publicInitURL: !opts.localRequestURL });
 }
 
 /**
@@ -846,7 +854,7 @@ export async function dispatchNextServer(request, env, ctx, opts) {
       //    public file stays a denial.
       mountPublicFiles(manifest);
       const requestHandler = await getOrCreateRequestHandler(createServer);
-      const response = await invokeNodeHandler(requestHandler, request, ctx);
+      const response = await invokeNodeHandler(requestHandler, request, ctx, { publicInitURL: !opts.localRequestURL });
 
       return response;
     } catch (err) {
