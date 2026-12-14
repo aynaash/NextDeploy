@@ -53,6 +53,16 @@ func newMCPElicitSession(t *testing.T, capabilities string) *mcpElicitSession {
 func newMCPElicitSessionWith(t *testing.T, capabilities string, trustClientApproval bool) *mcpElicitSession {
 	t.Helper()
 
+	return newMCPElicitSessionConfigured(t, capabilities, trustClientApproval, func(*mcpServer) {})
+}
+
+// newMCPElicitSessionConfigured is newMCPElicitSessionWith with configure
+// run on the server before it starts serving.
+func newMCPElicitSessionConfigured(
+	t *testing.T, capabilities string, trustClientApproval bool, configure func(*mcpServer),
+) *mcpElicitSession {
+	t.Helper()
+
 	inR, inW := io.Pipe()
 	session := &mcpElicitSession{
 		t: t, in: inW, out: new(safeBuffer), cli: newMCPFakeCLI(0, `{"server":"web-01","in_rotation":false}`, ""),
@@ -62,6 +72,7 @@ func newMCPElicitSessionWith(t *testing.T, capabilities string, trustClientAppro
 	server := newMCPServer(session.out)
 	server.runCLI = session.cli.run
 	server.trustClientApproval = trustClientApproval
+	configure(server)
 
 	go func() { server.serve(inR); close(session.done) }()
 

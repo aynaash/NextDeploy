@@ -174,4 +174,14 @@ If the `nextdeploy_*` MCP tools are connected, you can use them instead of the s
 
 `nextdeploy_ship` and `nextdeploy_rollback` refuse production unless you pass `confirm_production: true`. Only pass it after the user has said yes in this conversation. These tools, and `nextdeploy_ingress_apply`, `nextdeploy_drain` and `nextdeploy_undrain`, are marked destructive, so the client may ask the user too; a client with elicitation gets a confirmation prompt from the server, and if the user declines the tool returns an error and nothing runs. A client without elicitation gets production refused (the error says the client "cannot show NextDeploy's confirmation prompt"): tell the user, and offer a preview environment or the CLI command for them to run. Never suggest `--trust-client-approval` on your own; that is the user's choice. Don't retry a declined or refused call. Ground rule 4 still applies. Secrets, `apply`, `promote`, and `destroy` aren't available over MCP. Use the CLI for those.
 
+### Reporting a bug in NextDeploy itself
+
+`nextdeploy_report_issue` reports a bug in NextDeploy to github.com/aynaash/nextdeploy. Use it only when NextDeploy's own logic failed: a panic or crash in `nextdeploy`, a wrong generated config, a step that breaks on a valid `nextdeploy.yml`, a `--json` result that contradicts what happened. Don't use it for missing secrets or credentials, bad DNS, wrong server access, network errors, provider outages, or build errors in the app's code; fix those or tell the user. Before reporting, reproduce the failure or run `nextdeploy_plan` to rule out the config.
+
+1. Call it without `confirm`, with `summary`, `failed_step`, `error_excerpt`, `why_nextdeploy` (your evidence it isn't the user's setup) and `reproduced`. It returns a scrubbed draft and sends nothing. Read `warnings`: one that says the error looks like a user-side problem usually means you shouldn't report it.
+2. Show the user the `title` and `body`, and `possible_duplicates` if any.
+3. Only if they approve, call again with the same arguments and `confirm: true`. The server asks them too, then files it with their `gh`, or comments on an open issue with the same fingerprint. Give the user the returned `issue_url`.
+
+`status: "needs_manual_filing"` means your client can't show NextDeploy's confirmation prompt (no elicitation); filing always needs it, whatever `--trust-client-approval` says. Nothing was filed: give the user `prefilled_url` to review and submit the issue themselves. `status: "gh_unavailable"` means `gh` is missing or signed out: give the user `prefilled_url` to file it in their browser. `status: "already_reported"` means this project already filed this bug: give them `issue_url` and don't report it again.
+
 In nextdeploy v1.2.1 and earlier, `plan`, `status`, `ship`, and `rollback` over MCP returned placeholder results. If `nextdeploy version` shows one of those versions, use the CLI instead.

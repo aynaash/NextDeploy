@@ -38,6 +38,7 @@ Agents can call NextDeploy through [MCP tools](/docs/mcp/tools) instead of shell
 - `nextdeploy_traffic` and `nextdeploy_security_check` (VPS): who is hitting the server, and whether it shows signs of a break-in.
 - `nextdeploy_rollback`: back to an earlier release.
 - `nextdeploy_trace` and `nextdeploy_takeover`: checkpoints and handoff.
+- `nextdeploy_report_issue`: when a failure is NextDeploy's own bug, draft a GitHub issue with secrets and hosts removed, and file it only after you approve. Reports come back to the project labeled `agent-reported`, so what agents hit in real deploys feeds the next fix.
 
 ### 2. Output an agent can read
 `ship`, `plan`, `status`, `logs` and `target` take `--json`. Logs go to stderr, so stdout is only JSON. `ship --json` always ends with one result object, saying whether it worked, the live URL, and, on failure, the stage that failed (`build`, `deploy`, `verify` and so on). Commands never wait on a prompt when the MCP server runs them, so a headless agent can't hang.

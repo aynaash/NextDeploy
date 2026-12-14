@@ -80,11 +80,33 @@ func mcpClientCanElicit(rawParams json.RawMessage) bool {
 	return ok
 }
 
-// confirmWithUser asks the user to approve message and returns an error
-// unless they accept with the box ticked. A client without elicitation
-// cannot be asked, so the change is refused, unless the server was started
-// with --trust-client-approval.
+// mcpApproval is what one kind of confirmation prompt says: the checkbox
+// title, and the errors for a user who declined and a client that cannot ask.
+type mcpApproval struct {
+	checkbox  string
+	declined  error
+	cannotAsk error
+}
+
+// mcpProductionApproval is the prompt before a production change.
+func mcpProductionApproval() mcpApproval {
+	return mcpApproval{
+		checkbox:  "Yes, make this production change",
+		declined:  errMCPUserDeclined,
+		cannotAsk: errMCPCannotAsk,
+	}
+}
+
+// confirmWithUser asks the user to approve a production change described by
+// message and returns an error unless they accept with the box ticked. A
+// client without elicitation cannot be asked, so the change is refused,
+// unless the server was started with --trust-client-approval.
 func (s *mcpServer) confirmWithUser(ctx context.Context, message string) error {
+	return s.askUser(ctx, message, mcpProductionApproval())
+}
+
+// askUser is confirmWithUser for any kind of approval.
+func (s *mcpServer) askUser(ctx context.Context, message string, approval mcpApproval) error {
 	s.pendingMu.Lock()
 	canElicit := s.canElicit
 	s.pendingMu.Unlock()
@@ -94,38 +116,38 @@ func (s *mcpServer) confirmWithUser(ctx context.Context, message string) error {
 			return nil
 		}
 
-		return errMCPCannotAsk
+		return approval.cannotAsk
 	}
 
 	raw, err := s.requestClient(ctx, mcpElicitMethod, map[string]any{
 		mcpKeyMessage: message,
 		"requestedSchema": objSchema(map[string]any{
-			mcpElicitConfirmField: mcpElicitConfirmProp(),
+			mcpElicitConfirmField: mcpElicitConfirmProp(approval.checkbox),
 		}, mcpElicitConfirmField),
 	})
 	if err != nil {
-		return fmt.Errorf("%w (%w)", errMCPUserDeclined, err)
+		return fmt.Errorf("%w (%w)", approval.declined, err)
 	}
 
 	var answer mcpElicitResult
 
 	err = json.Unmarshal(raw, &answer)
 	if err != nil || answer.Action != mcpElicitAccept {
-		return errMCPUserDeclined
+		return approval.declined
 	}
 
 	confirmed, isBool := answer.Content[mcpElicitConfirmField].(bool)
 	if !isBool || !confirmed {
-		return errMCPUserDeclined
+		return approval.declined
 	}
 
 	return nil
 }
 
 // mcpElicitConfirmProp is the one checkbox of the confirmation prompt.
-func mcpElicitConfirmProp() map[string]any {
+func mcpElicitConfirmProp(title string) map[string]any {
 	prop := boolProp("Tick to let the agent run it.")
-	prop["title"] = "Yes, make this production change"
+	prop["title"] = title
 
 	return prop
 }
