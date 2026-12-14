@@ -21,11 +21,11 @@
 //
 //	DIFF_TARGET_URL        a preview deploy instead of local workerd (needs DIFF_AUTH_SECRET; never nextdeploy.org)
 //	DIFF_REFERENCE_URL     an already running reference
-//	DIFF_REUSE=1           reuse the staged release in out/cf and frontend/.next;
-//	                       ISR checks can fail, as next start kept the last run's pages
+//	DIFF_REUSE=1           reuse the staged release in out/cf and frontend/.next
 //	DIFF_ONLY              regexp of scenario names to run
 //	DIFF_NETWORK=1         also fetch a remote image from the internet
-//	DIFF_ISR_WAIT_SECONDS  how long the ISR scenario waits for its window (default 32)
+//	DIFF_ISR_WAIT_SECONDS  how long the ISR scenario waits at most for each cache state
+//	                       past the page's 30-second window (default 15)
 //	DIFF_HOLD              keep both servers up this many seconds after the run
 //	WORKERD_BIN            workerd binary (default node_modules/.bin/workerd)
 package differential

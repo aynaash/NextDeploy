@@ -49,6 +49,11 @@ func startReference(ctx context.Context, t *testing.T, env *harnessEnv) *sideCtx
 	base := "http://localhost:" + strconv.Itoa(port)
 	dbPath := filepath.Join(env.outDir, "reference-d1.sqlite")
 	must(t, removeIfPresent(dbPath))
+	// next start keeps its ISR regenerations in .next/server/route-cache and
+	// reads the build's prerenders from .next/server/app only where that
+	// holds no entry. Dropping it starts a reused build (DIFF_REUSE=1) from
+	// the build's pages, as the Worker starts from the staged release.
+	must(t, os.RemoveAll(filepath.Join(env.frontendDir, ".next", "server", "route-cache")))
 
 	vars := map[string]string{
 		"NODE_OPTIONS":        "--import=" + filepath.Join(env.jsDir, "reference-preload.mjs"),
