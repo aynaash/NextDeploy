@@ -64,6 +64,7 @@ type shipOptions struct {
 	noProvision bool
 	verify      bool
 	force       bool
+	fullSync    bool
 	json        bool
 	environment string
 	canary      int
@@ -124,6 +125,9 @@ func newShipCmd() *cobra.Command {
 	// to a sibling command or deleting lock files by hand.
 	flags.BoolVarP(&opts.force, "force", "f", false,
 		"Force a full rebuild even if the incremental state matches")
+	flags.BoolVar(&opts.fullSync, "full-sync", false,
+		"Cloudflare: check every R2 asset against the bucket instead of trusting the last deploy's "+
+			"sync manifest (use after changing the bucket outside NextDeploy)")
 	flags.StringVarP(&opts.environment, "environment", "e", "",
 		"Deploy to a named environment (e.g. pr-42, staging). Overrides app.environment and "+
 			"isolates the Worker, R2 bucket and resources under <app>-<environment>")
@@ -396,6 +400,7 @@ func (r *shipRun) deployOptions(preflighted *serverless.Preflighted) serverless.
 		Provision:     !r.opts.noProvision,
 		Verify:        r.opts.verify,
 		CanaryPercent: r.opts.canary,
+		FullAssetSync: r.opts.fullSync,
 		Preflighted:   preflighted,
 	}
 }

@@ -75,6 +75,7 @@ type CloudflareProvider struct {
 	assetsBasePath      string            // next.config basePath of the Workers Static Assets upload.
 	canaryPercent       int               // 1..99 for gradual canary rollouts; 0 for standard 100% deploy.
 	pendingRelease      *pendingR2Release // asset version awaiting a live Worker before index/prune.
+	fullAssetSync       bool              // ship --full-sync: HEAD-check every R2 object, ignore the sync manifest.
 
 	// pendingSecrets holds secrets staged via UpdateSecrets() that have not
 	// yet been folded into a Worker upload. DeployCompute reads them, emits
@@ -122,6 +123,7 @@ func NewCloudflareProvider() *CloudflareProvider {
 		assetsBasePath:      "",
 		canaryPercent:       0,
 		pendingRelease:      nil,
+		fullAssetSync:       false,
 		pendingSecrets:      nil,
 	}
 }

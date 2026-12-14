@@ -178,13 +178,14 @@ type providerFakeR2 struct {
 	mu       sync.Mutex
 	objects  map[string][]byte // "bucket/key" → body.
 	puts     []string
+	heads    int
 	failPuts bool
 }
 
 func newProviderFakeR2(t *testing.T) (*providerFakeR2, *s3.Client) {
 	t.Helper()
 
-	fake := &providerFakeR2{mu: sync.Mutex{}, objects: map[string][]byte{}, puts: nil, failPuts: false}
+	fake := &providerFakeR2{mu: sync.Mutex{}, objects: map[string][]byte{}, puts: nil, heads: 0, failPuts: false}
 	srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		fake.serve(t, writer, req)
 	}))
@@ -239,6 +240,22 @@ func (fake *providerFakeR2) putCount() int {
 	return len(fake.puts)
 }
 
+func (fake *providerFakeR2) headCount() int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	return fake.heads
+}
+
+// resetCounts clears the PUT and HEAD counters between deploys in one test.
+func (fake *providerFakeR2) resetCounts() {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	fake.puts = nil
+	fake.heads = 0
+}
+
 func providerETag(body []byte) string {
 	sum := md5.Sum(body) // #nosec G401 — mirrors S3's ETag, not security.
 
@@ -258,6 +275,10 @@ func (fake *providerFakeR2) serve(t *testing.T, writer http.ResponseWriter, req 
 	case req.Method == http.MethodPost && key == "" && query.Has("delete"):
 		fake.serveDelete(t, writer, req, bucket)
 	case req.Method == http.MethodHead:
+		fake.mu.Lock()
+		fake.heads++
+		fake.mu.Unlock()
+
 		body, ok := fake.get(path)
 		if !ok {
 			writer.WriteHeader(http.StatusNotFound)

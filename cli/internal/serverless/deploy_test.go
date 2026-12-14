@@ -140,6 +140,7 @@ type capableProvider struct {
 	*fakeProvider
 
 	canaryPercent int
+	fullAssetSync bool
 	syncErr       error
 	provisionErr  error
 	smokeURL      string
@@ -149,6 +150,7 @@ func newCapableProvider() *capableProvider {
 	return &capableProvider{
 		fakeProvider:  newFakeProvider(),
 		canaryPercent: 0,
+		fullAssetSync: false,
 		syncErr:       nil,
 		provisionErr:  nil,
 		smokeURL:      "",
@@ -156,6 +158,8 @@ func newCapableProvider() *capableProvider {
 }
 
 func (c *capableProvider) SetCanaryPercent(percent int) { c.canaryPercent = percent }
+
+func (c *capableProvider) SetFullAssetSync(full bool) { c.fullAssetSync = full }
 
 func (c *capableProvider) SyncResourceState(context.Context, *config.NextDeployConfig) error {
 	c.record("SyncResourceState")
@@ -181,7 +185,7 @@ func serverlessConfig(provider string) *config.NextDeployConfig {
 }
 
 func deployOpts(provision, verify bool, canary int) DeployOptions {
-	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, Preflighted: nil}
+	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, FullAssetSync: false, Preflighted: nil}
 }
 
 // setupProject makes the working directory a minimal built Next.js project in
@@ -389,6 +393,19 @@ func TestPrepareProvider(t *testing.T) {
 		want := []string{"Initialize", "SyncResourceState", "ProvisionResources"}
 		if !slices.Equal(capable.calls, want) {
 			t.Errorf("calls = %v, want %v", capable.calls, want)
+		}
+	})
+
+	t.Run("full asset sync reaches the provider", func(t *testing.T) {
+		t.Parallel()
+
+		capable := newCapableProvider()
+		opts := deployOpts(false, false, 0)
+		opts.FullAssetSync = true
+
+		err := initProvider(ctx, capable, cfg, opts)
+		if err != nil || !capable.fullAssetSync {
+			t.Errorf("err=%v fullAssetSync=%v", err, capable.fullAssetSync)
 		}
 	})
 

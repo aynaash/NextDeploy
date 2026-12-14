@@ -41,6 +41,7 @@ func newApplySliceProvider(client *cloudflare.Client, apiToken string) *Cloudfla
 		assetsBasePath:      "",
 		canaryPercent:       0,
 		pendingRelease:      nil,
+		fullAssetSync:       false,
 		pendingSecrets:      nil,
 	}
 }
