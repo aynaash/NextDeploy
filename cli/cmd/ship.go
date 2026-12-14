@@ -113,7 +113,8 @@ func newShipCmd() *cobra.Command {
 
 	flags := cmd.Flags()
 	flags.BoolVarP(&opts.verbose, "verbose", "v", false,
-		"Print detailed deployment logs (S3 uploads, Lambda steps, CloudFront status)")
+		"Print the detail behind each step and finding: every prerendered page queued, esbuild warnings, "+
+			"the files that import each stubbed module, the Caddy preview, S3/Lambda/CloudFront steps")
 	flags.BoolVar(&opts.noProvision, "no-provision", false,
 		"Skip provisioning declared Cloudflare resources (assumes `nextdeploy apply` already ran)")
 	flags.BoolVar(&opts.verify, "verify", false,
@@ -149,6 +150,10 @@ func newShipCmd() *cobra.Command {
 }
 
 func runShip(opts shipOptions) error {
+	// Every package logger follows this level, so DEBUG detail (each
+	// prerendered page, esbuild warnings, the Caddy preview) waits for -v.
+	defer shared.SetDefaultLevel(shared.SetDefaultLevel(opts.logLevel()))
+
 	log := shared.PackageLogger(cmdShip, "🚀 SHIP")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -195,6 +200,16 @@ func runShip(opts shipOptions) error {
 	run.finish()
 
 	return nil
+}
+
+// logLevel is the level `ship` logs at: Info, one line per step and per
+// finding, or Debug with -v. --json reports every finding either way.
+func (o shipOptions) logLevel() shared.LogLevel {
+	if o.verbose {
+		return shared.LevelDebug
+	}
+
+	return shared.LevelInfo
 }
 
 // beforeBuild runs every check that can refuse the ship in seconds, before
@@ -612,11 +627,12 @@ func shipLogCaddyPlan(log *shared.Logger, cfg *config.NextDeployConfig, meta *ne
 		DNSTokenFile: "",
 	})
 
-	log.Info("  Caddy Configuration Plan Preview:")
+	// The daemon writes the real Caddyfile; the preview is -v detail.
+	log.Debug("  Caddy Configuration Plan Preview:")
 
 	for line := range strings.SplitSeq(caddyPlan, "\n") {
 		if strings.TrimSpace(line) != "" {
-			log.Info("  %s", line)
+			log.Debug("  %s", line)
 		}
 	}
 }

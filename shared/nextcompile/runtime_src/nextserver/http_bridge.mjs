@@ -629,6 +629,13 @@ function isFlatHeaderList(hdrs) {
 /** @typedef {{ waitUntil?: ((p: Promise<unknown>) => void) | undefined }} WaitUntilContext */
 
 /**
+ * @typedef {object} InvokeOptions
+ * @property {boolean | undefined} [publicInitURL] Next's initURL (and so a
+ *   route handler's request.url) carries the request's own origin instead of
+ *   the hostname and port Next was started with (bindPublicInitURL).
+ */
+
+/**
  * Execute a Node-style `(req, res) => Promise<void>` handler (such as
  * NextNodeServer's `getRequestHandler()`) against a Fetch Request and return
  * a streaming Web Response.
@@ -636,10 +643,12 @@ function isFlatHeaderList(hdrs) {
  * @param {NodeRequestHandler} handler
  * @param {Request} request
  * @param {WaitUntilContext | null | undefined} ctx
+ * @param {InvokeOptions} [options]
  * @returns {Promise<Response>}
  */
-export async function invokeNodeHandler(handler, request, ctx) {
+export async function invokeNodeHandler(handler, request, ctx, options = {}) {
   const req = requestToIncomingMessage(request);
+  if (options.publicInitURL) bindPublicInitURL(req, new URL(request.url).origin);
   const { res, responsePromise } = createStreamingServerResponse(request.method);
 
   const handlerPromise = Promise.resolve()
@@ -666,4 +675,151 @@ export async function invokeNodeHandler(handler, request, ctx) {
   }
 
   return await responsePromise;
+}
+
+// Set on the Request constructor installNodeStreamRequestBodies installs, so
+// installing twice wraps once.
+const NODE_BODY_REQUEST = Symbol.for("nextdeploy.nodeStreamRequestBodies");
+
+/**
+ * A Node Readable (Next's IncomingMessage), as opposed to anything the Fetch
+ * spec accepts as a body: those have no pipe() / on().
+ *
+ * @param {unknown} body
+ * @returns {body is NodeJS.ReadableStream & AsyncIterable<unknown>}
+ */
+function isNodeReadable(body) {
+  if (typeof body !== "object" || body === null || body instanceof ReadableStream) return false;
+  return (
+    typeof Reflect.get(body, "pipe") === "function" &&
+    typeof Reflect.get(body, "on") === "function" &&
+    typeof Reflect.get(body, Symbol.asyncIterator) === "function"
+  );
+}
+
+/**
+ * A Web ReadableStream that pulls the Node Readable's chunks as bytes, one
+ * chunk per pull, so backpressure reaches the source.
+ *
+ * @param {AsyncIterable<unknown>} readable
+ * @returns {ReadableStream<Uint8Array>}
+ */
+export function nodeReadableToWeb(readable) {
+  const it = readable[Symbol.asyncIterator]();
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    /** @param {ReadableStreamDefaultController<Uint8Array>} controller */
+    async pull(controller) {
+      /** @type {IteratorResult<unknown, unknown>} */
+      const step = await it.next();
+      if (step.done === true) {
+        controller.close();
+        return;
+      }
+      const value = step.value;
+      if (typeof value === "string") {
+        controller.enqueue(encoder.encode(value));
+      } else if (value instanceof Uint8Array) {
+        // A plain Uint8Array view: workerd takes Buffer chunks, but a copy-free
+        // view of the same bytes is what every runtime accepts.
+        controller.enqueue(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      } else {
+        controller.error(new TypeError("request body chunk is not bytes or a string"));
+      }
+    },
+    /** @param {unknown} reason */
+    async cancel(reason) {
+      await it.return?.(reason);
+    },
+  });
+}
+
+/**
+ * Make `new Request(url, { body: nodeReadable })` work in workerd, issue #180.
+ *
+ * Next builds a route handler's Request in NextRequestAdapter.fromNodeNextRequest
+ * (next/dist/server/web/spec-extension/adapters/next-request.js) as
+ * `new NextRequest(url, { body: req, duplex: "half" })`, where `req` is the
+ * Node IncomingMessage. Node's undici takes any async iterable as a body.
+ * workerd only does from compatibility date 2026-02-19
+ * (fetch_iterable_type_support); before that it converts a non-BodyInit body
+ * to a string, so every route handler read "[object Object]".
+ *
+ * The global Request becomes a Proxy whose construct trap turns a Node
+ * Readable body into a Web ReadableStream and passes everything else through
+ * unchanged. A Proxy, not a subclass: Request.prototype, `instanceof Request`
+ * and `class NextRequest extends Request` all stay the native ones. It must be
+ * installed before Next's modules load, as NextRequest extends the Request
+ * that is global when its module runs.
+ *
+ * @param {{ Request: typeof Request }} [scope]
+ */
+export function installNodeStreamRequestBodies(scope = globalThis) {
+  const NativeRequest = scope.Request;
+  if (typeof NativeRequest !== "function" || Reflect.get(NativeRequest, NODE_BODY_REQUEST) === true) return;
+  scope.Request = new Proxy(NativeRequest, {
+    construct(target, args, newTarget) {
+      /** @type {unknown[]} */
+      let argv = args;
+      const init = argv[1];
+      if (typeof init === "object" && init !== null) {
+        /** @type {unknown} */
+        const body = Reflect.get(init, "body");
+        if (isNodeReadable(body)) {
+          argv = [argv[0], { ...init, body: nodeReadableToWeb(body), duplex: "half" }, ...argv.slice(2)];
+        }
+      }
+      /** @type {unknown} */
+      const made = Reflect.construct(target, argv, newTarget);
+      return /** @type {object} */ (made);
+    },
+    get(target, key, receiver) {
+      if (key === NODE_BODY_REQUEST) return true;
+      return /** @type {unknown} */ (Reflect.get(target, key, receiver));
+    },
+  });
+}
+
+// Next keeps per-request state on the Node request under this symbol
+// (next/dist/server/request-meta.js NEXT_REQUEST_META).
+const NEXT_REQUEST_META = Symbol.for("NextInternalRequestMeta");
+// The scheme and authority of an absolute URL.
+const URL_ORIGIN_RE = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i;
+
+/**
+ * Make Next's initURL for this request carry the URL the client asked for
+ * (issue #164).
+ *
+ * Next starts as localhost:443 on Workers, and router-server
+ * (resolve-routes.js) and NextNodeServer (attachRequestMeta) record initURL as
+ * `<proto>://<hostname>:<port><req.url>`. A route handler's request.url is
+ * built from initURL (NextRequestAdapter.fromNodeNextRequest), so it was
+ * https://localhost/..., and NextResponse.redirect(new URL("/x", request.url))
+ * sent people to localhost. This gives the request a meta record whose
+ * initURL setter swaps that origin for `origin`, the Worker request's own
+ * (Cloudflare sets it from the Host the client connected to; a client's
+ * X-Forwarded-Host is not trusted). The path and query are kept byte for
+ * byte. Next reads and writes the record in place (addRequestMeta /
+ * getRequestMeta), and a copy of it copies the rewritten value.
+ *
+ * @param {object} req the Node request Next will handle
+ * @param {string} origin e.g. "https://shop.example.com"
+ */
+export function bindPublicInitURL(req, origin) {
+  /** @type {unknown} */
+  let initURL;
+  /** @type {Record<string, unknown>} */
+  const meta = {};
+  Object.defineProperty(meta, "initURL", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return initURL;
+    },
+    /** @param {unknown} value */
+    set(value) {
+      initURL = typeof value === "string" ? value.replace(URL_ORIGIN_RE, () => origin) : value;
+    },
+  });
+  Reflect.set(req, NEXT_REQUEST_META, meta);
 }

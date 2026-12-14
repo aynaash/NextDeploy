@@ -118,7 +118,7 @@ Implements Next.js's official `IncrementalCache` handler contract in layers:
 
 ### 6. Machine-readable compatibility report (`_nextdeploy/compat-report.json`)
 
-Every build writes `<standalone>/.nextdeploy-cf/_nextdeploy/compat-report.json`. It contains the resolved engine, `min_compatibility_date` vs configured date, `bundle_sha256`, raw and gzipped byte counts, compile/esbuild timings, `native_builtins`, `partial_builtins` (`net`, `tls`, `dns`, `dns/promises`, `module`), `stubbed_app_modules` vs `stubbed_framework_modules`, `trimmed_packages`, detected Next.js features, and any size warnings against the Free (3 MiB) / Paid (10 MiB) limits or compatibility warnings.
+Every build writes `<standalone>/.nextdeploy-cf/_nextdeploy/compat-report.json`, and a copy to `.nextdeploy/compat-report.json` in your project (`ship` builds from a temp copy of the standalone tree and deletes it afterwards, so that copy is the one to open). It contains the resolved engine, `min_compatibility_date` vs configured date, `bundle_sha256`, raw and gzipped byte counts, compile/esbuild timings, `native_builtins`, `partial_builtins` (`net`, `tls`, `dns`, `dns/promises`, `module`), `stubbed_app_modules` vs `stubbed_framework_modules`, `trimmed_packages`, detected Next.js features, and any size warnings against the Free (3 MiB) / Paid (10 MiB) limits or compatibility warnings.
 
 ## Local smoke testing and the compatibility lab
 

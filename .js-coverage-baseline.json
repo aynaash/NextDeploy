@@ -1,7 +1,7 @@
 {
   "total": {
-    "lines": 99.24,
-    "branches": 95.15
+    "lines": 99.25,
+    "branches": 95.19
   },
   "files": {
     "cli/internal/cachehandler/nextdeploy-cache-handler.cjs": {
@@ -9,7 +9,7 @@
       "branches": 95.83
     },
     "internal/packaging/runtime/bridge.js": {
-      "lines": 99.04,
+      "lines": 99.1,
       "branches": 88.76
     },
     "shared/nextcompile/runtime_src/action_manifests.mjs": {
@@ -22,11 +22,11 @@
     },
     "shared/nextcompile/runtime_src/cache.mjs": {
       "lines": 100,
-      "branches": 98.87
+      "branches": 98.88
     },
     "shared/nextcompile/runtime_src/context.mjs": {
-      "lines": 99.44,
-      "branches": 97.37
+      "lines": 99.47,
+      "branches": 97.44
     },
     "shared/nextcompile/runtime_src/dispatcher.mjs": {
       "lines": 99.88,
@@ -81,7 +81,7 @@
       "branches": 90.82
     },
     "shared/nextcompile/runtime_src/nextserver/config_headers.mjs": {
-      "lines": 99.49,
+      "lines": 99.5,
       "branches": 99.46
     },
     "shared/nextcompile/runtime_src/nextserver/edge_sandbox.mjs": {
@@ -89,11 +89,11 @@
       "branches": 95.83
     },
     "shared/nextcompile/runtime_src/nextserver/http_bridge.mjs": {
-      "lines": 95.96,
-      "branches": 84.21
+      "lines": 96.73,
+      "branches": 86.43
     },
     "shared/nextcompile/runtime_src/nextserver/nextserver_driver.mjs": {
-      "lines": 97.67,
+      "lines": 97.7,
       "branches": 92.92
     },
     "shared/nextcompile/runtime_src/nextserver/raw_body.mjs": {
@@ -122,7 +122,7 @@
     },
     "shared/nextcompile/runtime_src/rsc.mjs": {
       "lines": 99.34,
-      "branches": 88.61
+      "branches": 88.85
     },
     "shared/nextcompile/runtime_src/serve.mjs": {
       "lines": 100,

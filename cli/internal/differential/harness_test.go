@@ -29,7 +29,8 @@ const (
 
 	sessionTTL = time.Hour
 
-	defaultISRWait = 32 * time.Second
+	// defaultISRWait bounds each wait of the ISR scenario for a cache state.
+	defaultISRWait = 15 * time.Second
 	// previewPace keeps a run against a real preview under the guard's 60
 	// requests a minute: there every request has the same client IP, while
 	// locally each scenario sends its own cf-connecting-ip.

@@ -175,7 +175,7 @@ nextdeploy ship [flags]
 - `--server <name>`: VPS only. The server to deploy to, by `name` or `host`. Required when `nextdeploy.yml` lists more than one; checked before the build. See [Choosing a server](#choosing-a-server-vps).
 - `--all`: VPS only. Deploy one release to every server: stage on all, then switch in health-gated batches. See [Deploying to every server](#deploying-to-every-server-vps).
 - `--allow-partial`: With `--all`. Skip servers that are unreachable when the deploy starts instead of refusing. They're listed in the output and keep their old release.
-- `--verbose` / `-v`: Print streaming progress for asset uploads and deployment steps.
+- `--verbose` / `-v`: Print the detail behind each step and finding: each prerendered page queued for upload, esbuild warnings, the files that import each stubbed Node built-in, the Caddy preview, and step timings. Without it, ship prints one line per step and one grouped line per finding (for example `Node built-ins workerd doesn't provide were stubbed ...: os (12 files)`), and ends by repeating every warning and error. `--json` reports every finding either way.
 
 #### Dry run (Cloudflare)
 
@@ -239,7 +239,7 @@ A server whose SSH host key doesn't match `~/.ssh/known_hosts` is refused with `
 
 `status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `preflight` (credentials, the token's permissions for what the config uses, and secrets, checked right after login and before the build), `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
 
-`warnings` lists every warning and error the run logged, first line only, each once (for example a failed cache purge or an outdated `compatibility_date`). Without `--json`, the same list is printed at the end of the run so it doesn't get lost in the log above.
+`warnings` lists every warning and error the run logged, first line only and never shortened, each once (for example a failed cache purge or an outdated `compatibility_date`). It is the same with or without `-v`. Without `--json`, the same list is printed at the end of the run so it doesn't get lost in the log above; there, lines over 240 characters are shortened.
 
 When `stage` is `build`, the report also has `diagnostics`, parsed from the `next build` output:
 

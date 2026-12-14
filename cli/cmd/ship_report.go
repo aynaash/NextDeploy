@@ -57,8 +57,9 @@ type shipReport struct {
 	GitDirty      bool                   `json:"git_dirty"`
 	DurationMS    int64                  `json:"duration_ms"`
 	Version       string                 `json:"nextdeploy_version"`
-	// Warnings is every WARN and ERROR line the run logged, first line only,
-	// each once: the problems a long log would otherwise bury.
+	// Warnings is every WARN and ERROR line the run logged, first line only
+	// and never cut short, each once: the problems a long log would
+	// otherwise bury. It does not depend on -v.
 	Warnings []string `json:"warnings,omitempty"`
 	// Fleet is the per-server outcome of `ship --all` (absent otherwise).
 	// Its shape is fleet.Report, a stable contract.
@@ -294,7 +295,11 @@ func (r *shipRun) logRecap() {
 	fmt.Fprintf(&recap, "%d warning(s) in this run, repeated here so they don't get lost:", len(r.rep.Warnings))
 
 	for _, warning := range r.rep.Warnings {
-		recap.WriteString("\n  • " + warning)
+		recap.WriteString("\n  • " + shared.ClipRecapEntry(warning))
+	}
+
+	if !r.opts.verbose {
+		recap.WriteString("\n  Run `nextdeploy ship -v` for the detail behind each one.")
 	}
 
 	r.log.Warn("%s", recap.String())
