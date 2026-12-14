@@ -425,6 +425,9 @@ lsof -ti :4044 | xargs kill -9
 
 ## MCP server
 
+### `nextdeploy_report_issue` returns a link instead of filing
+`status: "needs_manual_filing"` means your client doesn't support MCP elicitation, so the server can't ask you before filing a GitHub issue as you. `--trust-client-approval` doesn't change that for this tool. `status: "gh_unavailable"` means the `gh` CLI isn't installed or isn't signed in (`gh auth login`). Either way nothing was filed: open `prefilled_url`, check the form and submit it yourself.
+
 ### Cursor or Claude Code reports "MCP server disconnected"
 1. Check that the `nextdeploy-mcp` binary is built and on your `PATH`:
    ```bash

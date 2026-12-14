@@ -54,6 +54,12 @@ You are an autonomous senior software engineer operating on this Next.js reposit
 - If you cannot resolve a deployment error within 2 iterations:
   1. Record the blocking issue: `nextdeploy trace checkpoint -m "Blocked: <error>"`
   2. Stop and notify the human developer to run `nextdeploy takeover -o`.
+
+## 4. When NextDeploy Itself Is Wrong
+- Report a bug only when NextDeploy's own logic failed: a crash in `nextdeploy`, a wrong generated config, a step that breaks on a valid `nextdeploy.yml`.
+- Not for missing secrets or credentials, DNS, network or provider outages, or errors in the app's own code.
+- Reproduce it (or run `nextdeploy plan --json`) first, then call `nextdeploy_report_issue` without `confirm` and show the user the draft.
+- Only pass `confirm: true` after the user says yes. If the tool returns a link instead, give the user the link.
 ```
 
 ---

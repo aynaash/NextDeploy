@@ -39,8 +39,9 @@ The goal: make NextDeploy the deploy tool AI coding agents (Antigravity IDE, Cla
   - [x] REST endpoints: `/api/status`, `/api/diff`.
 - [x] **Native Model Context Protocol (MCP) Server**:
   - [x] Implement `nextdeploy mcp` over stdio JSON-RPC 2.0 (`cli/cmd/mcp.go`).
-  - [x] Expose tools: `nextdeploy_inspect`, `nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_status`, `nextdeploy_logs`, `nextdeploy_trace`, `nextdeploy_takeover`, `nextdeploy_rollback`, `nextdeploy_traffic`, `nextdeploy_security_check`. Deploy tools run the real CLI as a child process.
+  - [x] Expose tools: `nextdeploy_inspect`, `nextdeploy_plan`, `nextdeploy_ship`, `nextdeploy_status`, `nextdeploy_logs`, `nextdeploy_trace`, `nextdeploy_takeover`, `nextdeploy_rollback`, `nextdeploy_traffic`, `nextdeploy_security_check`, `nextdeploy_ingress_status`, `nextdeploy_ingress_apply`, `nextdeploy_drain`, `nextdeploy_undrain`, `nextdeploy_report_issue`. Deploy tools run the real CLI as a child process.
   - [x] Require `confirm_production` before an agent ships or rolls back production.
+  - [x] Agents report NextDeploy's own bugs (`nextdeploy_report_issue`): draft first, filed only after the user approves through elicitation, redacted, one issue per bug per project.
   - [x] Auto-scaffold MCP server configuration for Claude Code, Cursor, Antigravity IDE, and Claude Desktop (`nextdeploy mcp init`).
   - [x] Claude Code skill for the deploy workflow (`skills/nextjs-deploy`).
 - [x] **Structured build diagnostics (`ship --json`)**:
