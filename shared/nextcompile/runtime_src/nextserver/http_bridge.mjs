@@ -667,3 +667,107 @@ export async function invokeNodeHandler(handler, request, ctx) {
 
   return await responsePromise;
 }
+
+// Set on the Request constructor installNodeStreamRequestBodies installs, so
+// installing twice wraps once.
+const NODE_BODY_REQUEST = Symbol.for("nextdeploy.nodeStreamRequestBodies");
+
+/**
+ * A Node Readable (Next's IncomingMessage), as opposed to anything the Fetch
+ * spec accepts as a body: those have no pipe() / on().
+ *
+ * @param {unknown} body
+ * @returns {body is NodeJS.ReadableStream & AsyncIterable<unknown>}
+ */
+function isNodeReadable(body) {
+  if (typeof body !== "object" || body === null || body instanceof ReadableStream) return false;
+  return (
+    typeof Reflect.get(body, "pipe") === "function" &&
+    typeof Reflect.get(body, "on") === "function" &&
+    typeof Reflect.get(body, Symbol.asyncIterator) === "function"
+  );
+}
+
+/**
+ * A Web ReadableStream that pulls the Node Readable's chunks as bytes, one
+ * chunk per pull, so backpressure reaches the source.
+ *
+ * @param {AsyncIterable<unknown>} readable
+ * @returns {ReadableStream<Uint8Array>}
+ */
+export function nodeReadableToWeb(readable) {
+  const it = readable[Symbol.asyncIterator]();
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    /** @param {ReadableStreamDefaultController<Uint8Array>} controller */
+    async pull(controller) {
+      /** @type {IteratorResult<unknown, unknown>} */
+      const step = await it.next();
+      if (step.done === true) {
+        controller.close();
+        return;
+      }
+      const value = step.value;
+      if (typeof value === "string") {
+        controller.enqueue(encoder.encode(value));
+      } else if (value instanceof Uint8Array) {
+        // A plain Uint8Array view: workerd takes Buffer chunks, but a copy-free
+        // view of the same bytes is what every runtime accepts.
+        controller.enqueue(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      } else {
+        controller.error(new TypeError("request body chunk is not bytes or a string"));
+      }
+    },
+    /** @param {unknown} reason */
+    async cancel(reason) {
+      await it.return?.(reason);
+    },
+  });
+}
+
+/**
+ * Make `new Request(url, { body: nodeReadable })` work in workerd, issue #180.
+ *
+ * Next builds a route handler's Request in NextRequestAdapter.fromNodeNextRequest
+ * (next/dist/server/web/spec-extension/adapters/next-request.js) as
+ * `new NextRequest(url, { body: req, duplex: "half" })`, where `req` is the
+ * Node IncomingMessage. Node's undici takes any async iterable as a body.
+ * workerd only does from compatibility date 2026-02-19
+ * (fetch_iterable_type_support); before that it converts a non-BodyInit body
+ * to a string, so every route handler read "[object Object]".
+ *
+ * The global Request becomes a Proxy whose construct trap turns a Node
+ * Readable body into a Web ReadableStream and passes everything else through
+ * unchanged. A Proxy, not a subclass: Request.prototype, `instanceof Request`
+ * and `class NextRequest extends Request` all stay the native ones. It must be
+ * installed before Next's modules load, as NextRequest extends the Request
+ * that is global when its module runs.
+ *
+ * @param {{ Request: typeof Request }} [scope]
+ */
+export function installNodeStreamRequestBodies(scope = globalThis) {
+  const NativeRequest = scope.Request;
+  if (typeof NativeRequest !== "function" || Reflect.get(NativeRequest, NODE_BODY_REQUEST) === true) return;
+  scope.Request = new Proxy(NativeRequest, {
+    construct(target, args, newTarget) {
+      /** @type {unknown[]} */
+      let argv = args;
+      const init = argv[1];
+      if (typeof init === "object" && init !== null) {
+        /** @type {unknown} */
+        const body = Reflect.get(init, "body");
+        if (isNodeReadable(body)) {
+          argv = [argv[0], { ...init, body: nodeReadableToWeb(body), duplex: "half" }, ...argv.slice(2)];
+        }
+      }
+      /** @type {unknown} */
+      const made = Reflect.construct(target, argv, newTarget);
+      return /** @type {object} */ (made);
+    },
+    get(target, key, receiver) {
+      if (key === NODE_BODY_REQUEST) return true;
+      return /** @type {unknown} */ (Reflect.get(target, key, receiver));
+    },
+  });
+}
+

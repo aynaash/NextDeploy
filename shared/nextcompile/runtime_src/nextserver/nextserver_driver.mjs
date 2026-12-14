@@ -31,7 +31,7 @@ import { handleImageRequest } from "../image.mjs";
 import { withBasePath } from "../guard.mjs";
 import { serverError } from "../errors.mjs";
 import { runWithCloudflareContext } from "../context.mjs";
-import { invokeNodeHandler } from "./http_bridge.mjs";
+import { installNodeStreamRequestBodies, invokeNodeHandler } from "./http_bridge.mjs";
 import { CloudflareCacheHandler, markPageRevalidated, prerenderRevalidated } from "./cf_cache_handler.mjs";
 import { loadBuiltinModule } from "./builtin_registry.mjs";
 import { mountRemoteFiles } from "./vfs_fs_shim.mjs";
@@ -387,6 +387,9 @@ function installRevalidateHook() {
  */
 export function installNextServerGlobals({ vfs, loadServerModule, assetVersion, cacheVersion }) {
   ensureProcessCompat();
+  // Before Next's modules load: NextRequest extends the global Request, and
+  // Next passes it the Node request stream as the body (issue #180).
+  installNodeStreamRequestBodies();
   g.__nextdeployVFS = vfs ?? { files: {}, dirs: {} };
   g.__nextdeployLoadModule = loadServerModule ?? (() => undefined);
   g.__nextdeployLoadBuiltin = loadBuiltinModule;
