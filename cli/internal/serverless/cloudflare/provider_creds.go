@@ -482,6 +482,17 @@ func (p *CloudflareProvider) resolveWorkersSubdomain(ctx context.Context) string
 	return ""
 }
 
+// warnDeployCredentialSecrets names each secret about to be pushed whose
+// value is this deploy's own Cloudflare credential. Values are compared in
+// memory and never logged.
+func (p *CloudflareProvider) warnDeployCredentialSecrets(secrets map[string]string) {
+	for _, name := range p.deployCredentialSecrets(secrets) {
+		p.log.Warn("Worker secret %s holds this deploy's Cloudflare credential, so the running app could "+
+			"change your account. Keep the deploy token for deploys only (`nextdeploy creds set --provider "+
+			"cloudflare`) and give the app its own narrower runtime token.", name)
+	}
+}
+
 // deployCredentialSecrets returns, sorted, the names of the secrets whose
 // value is the API token or R2 secret key this deploy authenticates with,
 // whatever the secret is called.

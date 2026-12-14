@@ -41,12 +41,15 @@ func staleSecretNames(pushed, live map[string]string) []string {
 	return stale
 }
 
-// CheckSecretSet compares the secret set ship is about to push with the live
-// Worker's secrets, right after login and before the build. Nothing is
-// refused for a stale secret: the upload keeps it.
+// CheckSecretSet checks the secret set ship is about to push, right after
+// login and before the build: it warns about a secret holding the deploy's
+// own credential, and compares the set with the live Worker's secrets.
+// Nothing is refused for a stale secret: the upload keeps it.
 func (p *CloudflareProvider) CheckSecretSet(
 	ctx context.Context, cfg *config.NextDeployConfig, secrets map[string]string,
 ) error {
+	p.warnDeployCredentialSecrets(secrets)
+
 	return p.checkStaleSecrets(ctx, cfg, secrets)
 }
 

@@ -80,10 +80,17 @@ func TestProviderUpdateSecretsWarnsOnDeployCredential(t *testing.T) {
 	}
 
 	out := logged.String()
-	for _, want := range []string{"Worker secret MY_CF_COPY holds", "Worker secret R2_KEY_COPY holds", "nextdeploy creds set cloudflare"} {
+	for _, want := range []string{
+		"Worker secret MY_CF_COPY holds", "Worker secret R2_KEY_COPY holds",
+		"nextdeploy creds set --provider cloudflare", "narrower runtime token",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
+	}
+
+	if strings.Contains(out, "deploy-token-value") || strings.Contains(out, "r2-secret-value") {
+		t.Errorf("logged a credential value:\n%s", out)
 	}
 
 	if strings.Contains(out, "API_KEY holds") || strings.Contains(out, "EMPTY holds") {
@@ -178,5 +185,34 @@ func TestProviderResolveSmokeURL(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, testCase.want)
 			}
 		})
+	}
+}
+
+// The preflight names a secret holding the deploy token before the build, and
+// the later UpdateSecrets of the same set doesn't repeat it.
+func TestProviderCheckSecretSetWarnsOnDeployCredentialOnce(t *testing.T) {
+	_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+		"GET " + providerScriptPath("/secrets"): providerStatic(providerCFOK([]any{})),
+	})
+	provider, logs := newProviderTestProvider(t, srv)
+	provider.apiToken = "deploy-token-value"
+	secrets := map[string]string{"CLOUDFLARE_API_TOKEN": "deploy-token-value", "API_KEY": "app-value"}
+
+	err := provider.CheckSecretSet(t.Context(), newProviderTestConfig(""), secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(logs.String(), "Worker secret CLOUDFLARE_API_TOKEN holds") {
+		t.Fatalf("no warning before the build:\n%s", logs)
+	}
+
+	err = provider.UpdateSecrets(t.Context(), "app", secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Count(logs.String(), "Worker secret CLOUDFLARE_API_TOKEN holds"); got != 1 {
+		t.Fatalf("warned %d times, want once:\n%s", got, logs)
 	}
 }
