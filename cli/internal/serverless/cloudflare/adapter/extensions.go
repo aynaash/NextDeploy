@@ -22,10 +22,6 @@ var (
 	errClassNotExported = errors.New("is not exported by worker.mjs")
 )
 
-// nativeNodeHTTPCompatDate is the first compatibility_date with workerd's
-// native node:http/https.
-const nativeNodeHTTPCompatDate = "2025-08-15"
-
 // resolveExtensionPaths resolves serverless.cloudflare.extensions paths to
 // absolute paths on disk. Because DeployCompute may extract the standalone
 // tarball into a temp directory, relative extension paths are resolved against
@@ -196,15 +192,4 @@ func verifyWorkerClassExports(metaPath string, cfCfg *config.CloudflareConfig) e
 	}
 
 	return nil
-}
-
-// supportsNativeNodeHTTP returns true when the configured (or default)
-// compatibility_date is >= 2025-08-15, when workerd ships native node:http/https.
-func supportsNativeNodeHTTP(cfCfg *config.CloudflareConfig) bool {
-	if cfCfg == nil || strings.TrimSpace(cfCfg.CompatibilityDate) == "" {
-		// Default compatibility_date is 2026-05-01 (>= 2025-08-15).
-		return true
-	}
-
-	return strings.TrimSpace(cfCfg.CompatibilityDate) >= nativeNodeHTTPCompatDate
 }

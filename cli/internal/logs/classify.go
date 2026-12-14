@@ -519,7 +519,8 @@ func externalRequireRule(input *classifyInput) (Diagnosis, bool) {
 		Summary: "Route failed to load a Node-only module on Workers (externalRequire)",
 		Hint: "Check server imports on this route for Node-only deps " +
 			"(fs, gray-matter, child_process, native addons), bundle data at build time, " +
-			"or set compatibility_date >= 2025-09-01 in nextdeploy.yml.",
+			"or set compatibility_date >= 2025-09-15 (node:fs, node:os) in nextdeploy.yml: " +
+			"`nextdeploy doctor --fix` sets the tested date.",
 	}, true
 }
 
