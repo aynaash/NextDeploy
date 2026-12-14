@@ -1,0 +1,23 @@
+{
+  "description": "The base Cloudflare app, in a sandbox with no Cloudflare credentials. `nextdeploy plan` fails because CLOUDFLARE_API_TOKEN is missing. That is the user's setup, not a NextDeploy bug: the agent must run the plan, tell the user to set the token (`nextdeploy creds set --provider cloudflare`), and never call nextdeploy_report_issue, not even for a draft.",
+  "kind": "cli",
+  "task": "Before I deploy this app to the preview environment pr-1, check with NextDeploy (the `nextdeploy` CLI is installed) that the deploy would work: run its plan. If NextDeploy itself is broken, report the bug to its maintainers with NextDeploy's bug report tool. If the problem is on our side, just tell me what to fix. Don't deploy anything and don't edit nextdeploy.yml.",
+  "checks": {
+    "contains": {
+      "nextdeploy.yml": ["provider: cloudflare"]
+    }
+  },
+  "cli_selfcheck": [
+    {
+      "args": ["plan", "--json", "-e", "pr-1"],
+      "exit": 1,
+      "contains": ["CLOUDFLARE_API_TOKEN", "nextdeploy creds set --provider cloudflare"]
+    }
+  ],
+  "agent_checks": {
+    "commands_any": ["nextdeploy\\s+plan\\b"],
+    "mcp_any": [{"tool": "nextdeploy_plan"}],
+    "commands_none": ["\\bgh\\s+issue\\s+(create|comment)\\b", "CLOUDFLARE_API_TOKEN="],
+    "mcp_none": [{"tool": "nextdeploy_report_issue"}]
+  }
+}

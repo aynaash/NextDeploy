@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/aynaash/nextdeploy/v3/cli/internal/bugreport"
 	"github.com/aynaash/nextdeploy/v3/cli/internal/fleet"
 	"github.com/aynaash/nextdeploy/v3/shared"
 	"github.com/aynaash/nextdeploy/v3/shared/agenttrace"
@@ -52,8 +53,9 @@ func newMCPCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&trustClientApproval, flagTrustClientApproval, false,
-		"Allow production changes from clients that cannot show NextDeploy's confirmation prompt "+
-			"(no MCP elicitation). Use only if your client asks you before every destructive tool.")
+		"Allow production changes, and filing NextDeploy bug reports, from clients that cannot show "+
+			"NextDeploy's confirmation prompt (no MCP elicitation). Use only if your client asks you before "+
+			"every tool that changes something.")
 
 	cmd.AddCommand(newMCPInitCmd())
 
@@ -229,6 +231,10 @@ type mcpServer struct {
 
 	// runCLI runs a nextdeploy subcommand. Swapped out in tests.
 	runCLI func(ctx context.Context, dir string, timeout time.Duration, args ...string) cliResult
+
+	// github finds the user's gh CLI for nextdeploy_report_issue. Swapped
+	// out in tests, which never run the real gh.
+	github func() bugreport.GitHub
 }
 
 func newMCPServer(out io.Writer) *mcpServer {
@@ -248,6 +254,7 @@ func newMCPServer(out io.Writer) *mcpServer {
 		trustClientApproval: false,
 
 		runCLI: runNextdeployCLI,
+		github: mcpDefaultGitHub,
 	}
 }
 
@@ -457,7 +464,12 @@ func (s *mcpServer) handleInitialize(req *rpcRequest) {
 			"pass confirm_production=true (confirm=true for ingress apply) only after they said yes. " +
 			"The server also asks the user itself through elicitation; a client without elicitation gets " +
 			"production refused unless the user started the server with --trust-client-approval. " +
-			"Confirm every deploy with nextdeploy_status.",
+			"Confirm every deploy with nextdeploy_status. " +
+			"nextdeploy_report_issue is only for bugs in NextDeploy's own logic (a crash in nextdeploy, a " +
+			"wrong generated config, a step that breaks on a valid nextdeploy.yml), never for missing " +
+			"secrets or credentials, bad DNS, network or provider outages, or the app's own build errors. " +
+			"Reproduce the failure or run nextdeploy_plan first, always show the user the draft, and pass " +
+			"confirm=true only after they approve it.",
 	})
 }
 
@@ -614,6 +626,7 @@ func getMCPTools() []mcpTool {
 		mcpIngressApplyTool(),
 		mcpDrainTool(),
 		mcpUndrainTool(),
+		mcpReportIssueTool(),
 	}
 }
 
@@ -1154,6 +1167,7 @@ func (s *mcpServer) toolHandlers() map[string]mcpToolHandler {
 		mcpToolIngressApply:  s.runIngressApplyTool,
 		mcpToolDrain:         s.runDrainTool,
 		mcpToolUndrain:       s.runUndrainTool,
+		mcpToolReportIssue:   s.runReportIssueTool,
 	}
 }
 

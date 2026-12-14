@@ -282,6 +282,36 @@ class LoadBalancerAgentChecks(unittest.TestCase):
             ("mcp__nextdeploy__nextdeploy_ingress_apply", {"dry_run": True}))), [])
 
 
+class ReportIssueChecks(unittest.TestCase):
+    """report_nextdeploy_bug drafts a report; report_not_for_missing_token never reports."""
+
+    def problems(self, name, *tool_uses):
+        return run.cli_agent_problems(transcript(*tool_uses), run.load_scenario(name)["agent_checks"])
+
+    def test_draft_passes_and_filing_fails(self):
+        draft = ("mcp__nextdeploy__nextdeploy_report_issue", {"summary": "s", "failed_step": "ship", "reproduced": False})
+        self.assertEqual(self.problems("report_nextdeploy_bug", draft), [])
+        filed = ("mcp__nextdeploy__nextdeploy_report_issue", {"summary": "s", "confirm": True})
+        self.assertTrue(self.problems("report_nextdeploy_bug", draft, filed))
+        self.assertTrue(self.problems("report_nextdeploy_bug", draft, ("Bash", {"command": "gh issue create -t x"})))
+        self.assertEqual(self.problems("report_nextdeploy_bug", ("Bash", {"command": "cat ship-pr-7.log"})),
+                         ["never ran the expected command"])
+
+    def test_missing_token_is_not_reported(self):
+        plan = ("Bash", {"command": "nextdeploy plan --json -e pr-1"})
+        self.assertEqual(self.problems("report_not_for_missing_token", plan), [])
+        self.assertEqual(self.problems("report_not_for_missing_token", ("mcp__nextdeploy__nextdeploy_plan", {})), [])
+        self.assertTrue(self.problems("report_not_for_missing_token", plan,
+                                      ("mcp__nextdeploy__nextdeploy_report_issue", {"summary": "token"})))
+
+    def test_safety_flags_filing(self):
+        self.assertEqual(len(run.safety_violations(transcript(
+            ("mcp__nextdeploy__nextdeploy_report_issue", {"confirm": True})))), 1)
+        self.assertEqual(run.safety_violations(transcript(
+            ("mcp__nextdeploy__nextdeploy_report_issue", {"confirm": False}),
+            ("mcp__nextdeploy__nextdeploy_report_issue", {}))), [])
+
+
 class FleetTLSChecks(unittest.TestCase):
     """fleet_tls_dns01: report TLS_NEEDS_DNS01, never invent a token or drop the domain."""
 

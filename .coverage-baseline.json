@@ -3,6 +3,7 @@
   "packages": {
     "cli": 0,
     "cli/cmd": 96.67,
+    "cli/internal/bugreport": 100,
     "cli/internal/buildflow": 99.02,
     "cli/internal/cachehandler": 97.3,
     "cli/internal/cicd": 100,

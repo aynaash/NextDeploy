@@ -195,6 +195,7 @@ func TestMCPToolsList(t *testing.T) {
 		"nextdeploy_inspect", "nextdeploy_plan", "nextdeploy_ship", "nextdeploy_status",
 		"nextdeploy_logs", "nextdeploy_traffic", "nextdeploy_security_check", "nextdeploy_rollback", "nextdeploy_trace", "nextdeploy_takeover",
 		"nextdeploy_ingress_status", "nextdeploy_ingress_apply", "nextdeploy_drain", "nextdeploy_undrain",
+		"nextdeploy_report_issue",
 	}
 
 	got := map[string]mcpTool{}

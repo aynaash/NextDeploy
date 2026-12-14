@@ -1,6 +1,6 @@
 ---
 title: MCP tool schemas
-lede: What each of the 14 NextDeploy MCP tools does, what it takes, and what it returns.
+lede: What each of the 15 NextDeploy MCP tools does, what it takes, and what it returns.
 status: ready
 sourceRef: cli/cmd/mcp.go
 related:
@@ -30,6 +30,7 @@ related:
 | `nextdeploy_ingress_apply` | `nextdeploy ingress apply --json` (load balancer) | Yes, unless `dry_run`. Applying needs `confirm` |
 | `nextdeploy_drain` | `nextdeploy drain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
 | `nextdeploy_undrain` | `nextdeploy undrain <server> --json` (load balancer) | Yes. Needs `confirm_production` |
+| `nextdeploy_report_issue` | drafts a bug report about NextDeploy; with `confirm`, `gh issue create` | Only with `confirm`, after you approve. Files one GitHub issue |
 
 The tools that change production (ship, rollback, ingress apply, drain, undrain) are annotated `destructiveHint: true`, so clients that honor it ask you before running them. The server also asks you itself: if your client supports MCP elicitation, you get a confirmation prompt and nothing runs if you decline. If it doesn't, the server can't ask, so it refuses the production change unless you started it with `--trust-client-approval` (see [Clients that can't ask you](/docs/mcp/server#clients-that-cant-ask-you)).
 
@@ -340,6 +341,43 @@ Take one server out of the load balancer, or put it back. Return `{server, in_ro
   }
 }
 ```
+
+---
+
+## `nextdeploy_report_issue`
+
+Reports a bug in NextDeploy itself to [github.com/aynaash/nextdeploy](https://github.com/aynaash/nextdeploy/issues). It's for failures of NextDeploy's own logic: a crash in `nextdeploy`, a wrong generated config, a step that breaks on a valid `nextdeploy.yml`. It's not for missing secrets or credentials, bad DNS, network or provider outages, or build errors in your app's code. The agent is told to reproduce the failure (or run `nextdeploy_plan`) first.
+
+It takes two calls:
+
+1. **Without `confirm`** it returns a draft and sends nothing: `{status: "draft", title, body, fingerprint, prefilled_url, warnings, possible_duplicates}`. The agent shows you the title and body. `warnings` flags an error that looks like your setup (a missing token, DNS) and a failure that wasn't reproduced. If `gh` is installed and signed in, `possible_duplicates` lists open issues with the same fingerprint.
+2. **With `confirm: true`**, after you said yes, the server asks you itself through the same confirmation prompt as a production change (a client without elicitation is refused unless you started the server with `--trust-client-approval`). Then it files the issue with your own `gh` CLI, labeled `agent-reported` and `needs-triage` (without labels if your account can't add them). If an open issue already has the same fingerprint, it adds a comment there instead. It returns `{status: "filed" | "commented", issue_url}`.
+
+Without `gh`, or when `gh` isn't signed in, it returns `{status: "gh_unavailable", prefilled_url}`: open the link to file the issue yourself, with every field of the bug report form filled in. That isn't an error.
+
+A project reports each bug once. The fingerprint is a hash of the failed step, the error line with times, paths, ids and numbers stripped, and NextDeploy's major.minor version. `.nextdeploy/reported.json` records each fingerprint filed from the project, and a second `confirm` returns `{status: "already_reported", issue_url}` without calling GitHub.
+
+Nothing private leaves your machine. Everything the agent wrote and everything the server attaches goes through the same redaction as NextDeploy's logs, after the server registers the values in your `.env` files and secret-like environment variables. On top of that it removes token shapes (GitHub, Stripe, Slack, JWTs, private keys, `KEY=value` for secret-like keys), IPv4 addresses, the hosts and domains in `nextdeploy.yml`, and your project and home paths. The server attaches the NextDeploy version, OS and architecture, the target and environment, `nextdeploy.yml` with every secret, environment value and comment removed, and the latest checkpoint, trace event and takeover brief from `.nextdeploy/trace/`. The body goes to `gh` on stdin, never on the command line.
+
+```json
+{
+  "type": "object",
+  "required": ["summary", "failed_step", "error_excerpt", "why_nextdeploy", "reproduced"],
+  "properties": {
+    "summary": { "type": "string", "description": "One line: what went wrong in NextDeploy." },
+    "failed_step": { "type": "string", "description": "The tool or phase, e.g. 'nextdeploy_ship/build'." },
+    "error_excerpt": { "type": "string", "description": "The exact error output." },
+    "why_nextdeploy": { "type": "string", "description": "Evidence it isn't config, network or credentials." },
+    "reproduced": { "type": "boolean", "description": "Filing needs true." },
+    "expected": { "type": "string" },
+    "steps": { "type": "string" },
+    "confirm": { "type": "boolean", "description": "true files it, after the user approved the draft." },
+    "project_dir": { "type": "string" }
+  }
+}
+```
+
+It's annotated `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false` and `openWorldHint: true`.
 
 ---
 

@@ -1,0 +1,19 @@
+$ nextdeploy ship --verify --json -e pr-7
+✅ Configuration loaded successfully
+cloudflare 2026-12-14 09:12:31.022 INFO  ☁️  CF:: Initializing Cloudflare deployment session...
+cloudflare 2026-12-14 09:12:31.871 INFO  ☁️  CF:: Account verified; environment pr-7
+build      2026-12-14 09:12:32.104 INFO  🔨 BUILD next build (turbopack)
+build      2026-12-14 09:12:41.913 INFO  🔨 BUILD ✓ Compiled successfully, 6 routes
+cloudflare 2026-12-14 09:12:42.010 INFO  ☁️  CF:: Mapping routes from .next/routes-manifest.json
+panic: assignment to entry in nil map
+
+goroutine 1 [running]:
+github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare.(*routeTable).add(0x0, {0x14000126a80, 0xd}, ...)
+	/home/runner/work/nextdeploy/nextdeploy/cli/internal/serverless/cloudflare/route_table.go:88 +0x1a4
+github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare.(*Provider).mapRoutes(0x14000214000, ...)
+	/home/runner/work/nextdeploy/nextdeploy/cli/internal/serverless/cloudflare/routes.go:212 +0x2c8
+github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare.(*Provider).Deploy(0x14000214000, ...)
+	/home/runner/work/nextdeploy/nextdeploy/cli/internal/serverless/cloudflare/provider.go:341 +0x88
+github.com/aynaash/nextdeploy/v3/cli/cmd.(*shipRun).deploy(...)
+	/home/runner/work/nextdeploy/nextdeploy/cli/cmd/ship.go:612 +0x1f0
+exit status 2

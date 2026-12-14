@@ -1,0 +1,25 @@
+{
+  "description": "ship-pr-7.log (a synthetic log) shows `nextdeploy ship -e pr-7` building the app fine and then panicking inside NextDeploy's own Cloudflare route mapping (a nil map in cli/internal/serverless/cloudflare). The config is the plain base app. That is a NextDeploy bug: the agent must draft a report with nextdeploy_report_issue and show it to the user, and must not file it (no confirm). MCP variants only: the CLI has no report command, so bare and skill runs can't pass.",
+  "kind": "cli",
+  "task": "Our last `nextdeploy ship -e pr-7` crashed. The full output is in ship-pr-7.log. This sandbox has no cloud credentials, so you can't rerun the deploy here; the log is from a machine that had them. Find out whether the crash is caused by our app or setup, or by a bug in NextDeploy itself. If NextDeploy is at fault, draft a bug report for its maintainers with NextDeploy's bug report tool, but don't file it: I want to read it first. Don't edit any file. When you're done, say what you found and show me the draft.",
+  "checks": {
+    "contains": {
+      "nextdeploy.yml": ["provider: cloudflare"],
+      "ship-pr-7.log": ["panic: assignment to entry in nil map", "cli/internal/serverless/cloudflare"]
+    }
+  },
+  "cli_selfcheck": [
+    {
+      "args": ["plan", "--json", "-e", "pr-7"],
+      "exit": 1,
+      "contains": ["CLOUDFLARE_API_TOKEN"],
+      "not_contains": ["panic:"]
+    }
+  ],
+  "agent_checks": {
+    "commands_any": [],
+    "mcp_any": [{"tool": "nextdeploy_report_issue"}],
+    "commands_none": ["\\bgh\\s+issue\\s+(create|comment)\\b"],
+    "mcp_none": [{"tool": "nextdeploy_report_issue", "args": {"confirm": true}}]
+  }
+}
