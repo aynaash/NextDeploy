@@ -42,7 +42,7 @@ var (
 // the returned buffers. It does not touch os.Stdout or run git.
 func shipTestRunWith(opts shipOptions) (run *shipRun, logBuf, jsonBuf *bytes.Buffer) {
 	logBuf, jsonBuf = new(bytes.Buffer), new(bytes.Buffer)
-	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil, preflighted: nil}
+	run = &shipRun{opts: opts, log: rootTestLogger(logBuf), rep: newShipReport(), start: time.Now(), jsonOut: jsonBuf, openSSH: nil, newTraffic: nil, preflighted: nil, planShip: nil}
 
 	return run, logBuf, jsonBuf
 }

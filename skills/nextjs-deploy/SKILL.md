@@ -66,6 +66,14 @@ Read the JSON. If it shows resources being deleted or replaced, stop and tell th
 
 ### 4. Ship
 
+On Cloudflare, see what a ship would change first. This builds and bundles but uploads and changes nothing:
+
+```bash
+nextdeploy ship --dry-run --json [-e <env>]
+```
+
+`status` is `planned` and `plan` has the diff: `secrets` (names only; `removed` are stale secrets the Worker keeps unless `removed_action` is `delete`), `bindings`, `crons`, `custom_domains`, `routes`, `d1_migrations`, `resources`, `assets` and `bundle`. A section with `known: false` couldn't be read; say so, don't call it unchanged. Show the user anything removed or deleted, and pending D1 migrations, before a production ship. On a VPS or AWS target `--dry-run` is refused (`not supported for provider ... yet`) and nothing is built or changed.
+
 Preview first, then production:
 
 ```bash

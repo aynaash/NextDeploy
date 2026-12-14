@@ -34,6 +34,8 @@ var (
 type Preflighted struct {
 	provider Provider
 	secrets  map[string]string
+	// dryRun: the provider is read-only, so it can only plan.
+	dryRun bool
 }
 
 // Preflight runs every deploy check that needs no build output, before
@@ -89,5 +91,5 @@ func preflightProvider(
 	log.Info("Preflight passed: credentials and their permissions verified and the secret set checked, " +
 		"before the build.")
 
-	return &Preflighted{provider: provider, secrets: secrets}, nil
+	return &Preflighted{provider: provider, secrets: secrets, dryRun: opts.DryRun}, nil
 }

@@ -93,6 +93,10 @@ type CloudflareProvider struct {
 	// staleSecretsToDelete are the live secrets delete_stale_secrets removes
 	// after the upload.
 	staleSecretsToDelete []string
+
+	// readOnly, set by EnableDryRun, is the transport every client of a
+	// dry-run provider sends through: reads go out, writes are refused.
+	readOnly *readOnlyTransport
 }
 
 // Compile-time check that CloudflareProvider satisfies the provider contract.
@@ -133,6 +137,7 @@ func NewCloudflareProvider() *CloudflareProvider {
 
 		staleSecretsChecked:  false,
 		staleSecretsToDelete: nil,
+		readOnly:             nil,
 	}
 }
 
@@ -216,7 +221,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 	p.r2SecretKey = creds.r2SecretKey
 	p.r2ParentKeyID = creds.r2ParentKeyID
 
-	p.cf, p.cfUpload = newCloudflareClients(creds.apiToken)
+	p.cf, p.cfUpload = p.newCloudflareClients(creds.apiToken)
 
 	err := p.verifyToken(ctx)
 	if err != nil {
@@ -234,7 +239,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 	// Otherwise the s3 client is built lazily in DeployStatic, after we
 	// mint short-lived creds from the parent key.
 	if p.r2AccessKey != "" && p.r2SecretKey != "" {
-		p.r2s3 = newR2S3Client(p.accountID, p.r2AccessKey, p.r2SecretKey, "")
+		p.r2s3 = p.guardR2(newR2S3Client(p.accountID, p.r2AccessKey, p.r2SecretKey, ""))
 	}
 
 	p.log.Info("Cloudflare session initialized (account: %s)", p.accountID)

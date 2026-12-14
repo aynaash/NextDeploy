@@ -165,7 +165,7 @@ func TestProviderSetIfEmptyCred(t *testing.T) {
 }
 
 func TestProviderNewCloudflareClients(t *testing.T) {
-	mgmt, upload := newCloudflareClients("token")
+	mgmt, upload := NewCloudflareProvider().newCloudflareClients("token")
 	if mgmt == nil || upload == nil || mgmt == upload {
 		t.Fatalf("want two distinct clients, got mgmt=%p upload=%p", mgmt, upload)
 	}

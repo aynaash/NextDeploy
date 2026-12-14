@@ -181,7 +181,7 @@ func serverlessConfig(provider string) *config.NextDeployConfig {
 }
 
 func deployOpts(provision, verify bool, canary int) DeployOptions {
-	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, Preflighted: nil}
+	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, Preflighted: nil, DryRun: false}
 }
 
 // setupProject makes the working directory a minimal built Next.js project in

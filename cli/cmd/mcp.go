@@ -451,7 +451,8 @@ func (s *mcpServer) handleInitialize(req *rpcRequest) {
 			mcpKeyName:    mcpServerName,
 			mcpKeyVersion: shared.Version,
 		},
-		"instructions": "Use nextdeploy_plan before nextdeploy_ship. Ship to a named preview environment first. " +
+		"instructions": "Use nextdeploy_plan, and on Cloudflare nextdeploy_ship with dry_run=true, before " +
+			"nextdeploy_ship. Ship to a named preview environment first. " +
 			"Production ship and rollback, drain, undrain and ingress apply need the user's approval first: " +
 			"pass confirm_production=true (confirm=true for ingress apply) only after they said yes. " +
 			"The server also asks the user itself through elicitation; a client without elicitation gets " +
@@ -672,11 +673,19 @@ func mcpShipTool() mcpTool {
 			"On a VPS, result.actions_key says where the pinned Server Actions key came from " +
 			"(env, server, generated, none), and result.waf_mode is the WAF mode (detect logs attacks " +
 			"without blocking; don't change app.waf.mode without the user). " +
-			"Deploy to a named environment first; production requires confirm_production=true.",
+			"Deploy to a named environment first; production requires confirm_production=true. " +
+			"dry_run=true (Cloudflare only) builds and bundles but uploads and changes nothing: " +
+			"result.status is \"planned\" and result.plan diffs the ship against the live state " +
+			"{secrets, bindings, crons, custom_domains, routes: {added, removed, unchanged, removed_action, " +
+			"known, note}; d1_migrations; resources; assets {upload_count, unchanged, prune_releases}; " +
+			"bundle {size_kb, live_size_kb, unchanged}}. Secrets are names only. Use it before a production " +
+			"ship to show the user what will change; it needs no confirm_production.",
 		InputSchema: objSchema(map[string]any{
 			mcpArgEnvironment: strProp(envDesc),
 			mcpArgServer:      strProp(serverDesc),
-			mcpArgAllServers:  boolProp(allServersDesc),
+			mcpArgDryRun: boolProp("Cloudflare only: build and bundle, then report what the ship would change " +
+				"against the live state in result.plan. Uploads and changes nothing."),
+			mcpArgAllServers: boolProp(allServersDesc),
 			mcpArgAllowPartial: boolProp("With all_servers: skip servers that are unreachable at the start " +
 				"(reported in result.fleet) instead of refusing. Only with the user's approval."),
 			mcpArgConfirmProduction: boolProp(confirmProdDsc),
@@ -1351,17 +1360,8 @@ func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) 
 		return toolError(err.Error())
 	}
 
-	if isProduction(scope.env) && !args.boolean(mcpArgConfirmProduction, false) {
-		return toolError("Refusing to deploy to production without confirm_production=true. " +
-			"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production.")
-	}
-
-	if isProduction(scope.env) {
-		err = s.confirmWithUser(ctx,
-			"An agent wants to ship this app to PRODUCTION ("+mcpScopeWhere(dir, scope)+"). Allow it?")
-		if err != nil {
-			return toolError(err.Error())
-		}
+	if refusal := s.shipRefusal(ctx, dir, scope, args); refusal != "" {
+		return toolError(refusal)
 	}
 
 	argv, err := mcpShipArgv(args, scope)
@@ -1386,10 +1386,36 @@ func (s *mcpServer) runShipTool(ctx context.Context, dir string, args toolArgs) 
 	return out, res.ExitCode != 0
 }
 
+// shipRefusal returns why a ship is refused, or "" to go ahead: a
+// production ship needs confirm_production and the user's yes. A dry run
+// changes nothing, so it needs no approval.
+func (s *mcpServer) shipRefusal(ctx context.Context, dir string, scope mcpScope, args toolArgs) string {
+	if args.boolean(mcpArgDryRun, false) || !isProduction(scope.env) {
+		return ""
+	}
+
+	if !args.boolean(mcpArgConfirmProduction, false) {
+		return "Refusing to deploy to production without confirm_production=true. " +
+			"Deploy to a preview environment (e.g. environment='pr-42') or ask the user to approve production."
+	}
+
+	err := s.confirmWithUser(ctx,
+		"An agent wants to ship this app to PRODUCTION ("+mcpScopeWhere(dir, scope)+"). Allow it?")
+	if err != nil {
+		return err.Error()
+	}
+
+	return ""
+}
+
 // mcpShipArgv validates the ship tool's flags and builds its argv.
 func mcpShipArgv(args toolArgs, scope mcpScope) ([]string, error) {
 	argv := []string{cmdShip, flagJSON}
-	if args.boolean("verify", true) {
+
+	// A dry run deploys nothing, so there is nothing to verify.
+	if args.boolean(mcpArgDryRun, false) {
+		argv = append(argv, "--dry-run")
+	} else if args.boolean("verify", true) {
 		argv = append(argv, "--verify")
 	}
 
