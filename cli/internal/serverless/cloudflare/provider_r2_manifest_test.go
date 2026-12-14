@@ -3,6 +3,8 @@ package cloudflare
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -309,5 +311,167 @@ func TestR2SyncManifest_PrunedReleaseIsReuploaded(t *testing.T) {
 		if _, ok := fake.get(providerTestBucket + "/" + mutableAssetPrefix + key); !ok {
 			t.Errorf("redeploying va must re-upload pruned %s", key)
 		}
+	}
+}
+
+// TestR2SyncManifest_UnreadableManifestFallsBack: a manifest whose body
+// breaks off half-way is not trusted; every object is checked again.
+func TestR2SyncManifest_UnreadableManifestFallsBack(t *testing.T) {
+	t.Parallel()
+
+	immutable, mutable := manifestTestAssets(t, t.TempDir(), 3, 2)
+
+	fake, client := newProviderFakeR2(t)
+	provider, logs := newProviderTestProvider(t, nil)
+	provider.r2s3 = client
+
+	err := provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake.truncateGet = manifestTestObject
+	fake.resetCounts()
+
+	err = provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if fake.headCount() != 5 || !strings.Contains(logs.String(), "checking every object (the sync manifest could not be read)") {
+		t.Errorf("%d HEADs (want 5); logs:\n%s", fake.headCount(), logs)
+	}
+}
+
+// TestR2SyncManifest_UnhashableAssetChangesNothing: an asset that can't be
+// read fails the ship before R2 is touched, so the stored manifest stays
+// true.
+func TestR2SyncManifest_UnhashableAssetChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	immutable, mutable := manifestTestAssets(t, dir, 2, 2)
+
+	fake, client := newProviderFakeR2(t)
+	provider, _ := newProviderTestProvider(t, nil)
+	provider.r2s3 = client
+
+	err := provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, _ := storedManifest(t, fake)
+
+	gone := mutable[1]
+
+	err = os.Remove(gone.LocalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake.resetCounts()
+
+	err = provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err == nil || !strings.Contains(err.Error(), "plan R2 asset sync: upload "+gone.S3Key+": hash") {
+		t.Fatalf("err = %v", err)
+	}
+
+	after, ok := storedManifest(t, fake)
+	if !ok || !maps.Equal(after.Objects, before.Objects) || fake.putCount() != 0 || fake.headCount() != 0 {
+		t.Errorf("manifest %v -> %+v (stored %v); %d PUTs, %d HEADs", before, after, ok, fake.putCount(), fake.headCount())
+	}
+}
+
+// TestR2SyncManifest_UndeletableManifestStopsTheUpload: if the manifest
+// can't be removed first, no object changes, so it never lists stale
+// contents.
+func TestR2SyncManifest_UndeletableManifestStopsTheUpload(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	immutable, mutable := manifestTestAssets(t, dir, 2, 2)
+
+	fake, client := newProviderFakeR2(t)
+	provider, _ := newProviderTestProvider(t, nil)
+	provider.r2s3 = client
+
+	err := provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mutable[0] = providerWriteAsset(t, dir, "p0.html", "changed")
+	fake.denyDeletes = true
+	fake.resetCounts()
+
+	err = provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err == nil || !strings.Contains(err.Error(), "remove the R2 sync manifest before uploading") {
+		t.Fatalf("err = %v", err)
+	}
+
+	if body, _ := fake.get(providerTestBucket + "/p0.html"); fake.putCount() != 0 || string(body) != "page0" {
+		t.Errorf("%d PUTs, p0.html = %q; nothing may change while the manifest stays", fake.putCount(), body)
+	}
+}
+
+// TestR2SyncManifest_FailedManifestWriteIsNotFatal: the assets are in
+// place, so a manifest PUT that fails only warns, and the next ship checks
+// every object.
+func TestR2SyncManifest_FailedManifestWriteIsNotFatal(t *testing.T) {
+	t.Parallel()
+
+	immutable, mutable := manifestTestAssets(t, t.TempDir(), 2, 2)
+
+	fake, client := newProviderFakeR2(t)
+	provider, logs := newProviderTestProvider(t, nil)
+	provider.r2s3 = client
+	fake.denyPut = manifestTestObject
+
+	err := provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := fake.get(manifestTestObject); ok || !strings.Contains(logs.String(), "could not write the sync manifest") {
+		t.Fatalf("stored %v; logs:\n%s", ok, logs)
+	}
+
+	fake.denyPut = ""
+	fake.resetCounts()
+
+	err = provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil || fake.headCount() != 4 {
+		t.Fatalf("err=%v HEADs=%d; want every object checked", err, fake.headCount())
+	}
+}
+
+// TestR2SyncManifest_FailedWriteAfterShrinkLeavesNoManifest: a build that
+// only drops assets uploads nothing, but its manifest still changes. If
+// writing it fails, the previous build's manifest must not survive: the
+// manifest describes exactly the last synced build, never an earlier one.
+func TestR2SyncManifest_FailedWriteAfterShrinkLeavesNoManifest(t *testing.T) {
+	t.Parallel()
+
+	immutable, mutable := manifestTestAssets(t, t.TempDir(), 3, 2)
+
+	fake, client := newProviderFakeR2(t)
+	provider, _ := newProviderTestProvider(t, nil)
+	provider.r2s3 = client
+
+	err := provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable, mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake.denyPut = manifestTestObject
+
+	err = provider.uploadAssetPhases(t.Context(), providerTestBucket, immutable[:1], mutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if manifest, ok := storedManifest(t, fake); ok {
+		t.Errorf("a manifest for the larger build survived: %d objects", len(manifest.Objects))
 	}
 }

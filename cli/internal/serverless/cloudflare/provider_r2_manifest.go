@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -77,17 +78,11 @@ func (plan *r2SyncPlan) unchanged(key string) bool {
 	return ok && prev == plan.local[key]
 }
 
-// pending counts the assets the diff will PUT.
-func (plan *r2SyncPlan) pending() int {
-	count := 0
-
-	for key := range plan.local {
-		if !plan.unchanged(key) {
-			count++
-		}
-	}
-
-	return count
+// rewritesManifest reports whether this sync stores a manifest different
+// from the previous one: after a full check, or when the build added,
+// changed or dropped any key.
+func (plan *r2SyncPlan) rewritesManifest() bool {
+	return plan.full() || !maps.Equal(plan.previous, plan.local)
 }
 
 // next is the manifest to write once every upload succeeded. A full check
@@ -155,14 +150,10 @@ func (p *CloudflareProvider) readR2SyncManifest(
 		return manifest, "no sync manifest from an earlier deploy"
 	}
 
-	data, readErr := io.ReadAll(obj.Body)
+	data, err := io.ReadAll(obj.Body)
 
-	closeErr := obj.Body.Close()
-	if closeErr != nil {
-		p.log.Debug("R2 sync: closing manifest body: %v", closeErr)
-	}
-
-	if readErr != nil {
+	err = errors.Join(err, obj.Body.Close())
+	if err != nil {
 		return manifest, "the sync manifest could not be read"
 	}
 
@@ -178,9 +169,11 @@ func (p *CloudflareProvider) readR2SyncManifest(
 	return manifest, ""
 }
 
-// invalidateR2SyncManifest deletes the manifest before any object changes.
-// A ship that fails half-way would otherwise leave a manifest that lists
-// contents R2 no longer holds; with none, the next ship checks every object.
+// invalidateR2SyncManifest deletes the manifest before any object or the
+// manifest itself changes. A ship that fails half-way, or whose manifest
+// write fails, would otherwise leave a manifest that lists contents R2 no
+// longer holds or an earlier build; with none, the next ship checks every
+// object.
 func (p *CloudflareProvider) invalidateR2SyncManifest(ctx context.Context, bucket string) error {
 	out, err := p.r2s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 		Bucket: awsv2.String(bucket),
@@ -204,19 +197,18 @@ func (p *CloudflareProvider) invalidateR2SyncManifest(ctx context.Context, bucke
 // logged, not returned: the assets are already in place, and without a
 // manifest the next ship only falls back to the per-object check.
 func (p *CloudflareProvider) writeR2SyncManifest(ctx context.Context, bucket string, manifest r2SyncManifest) {
+	// Encoding a string map and a clock or JSON-parsed time cannot fail; any
+	// error takes the same not-written path as a failed PUT.
 	payload, err := json.Marshal(manifest)
-	if err != nil {
-		p.log.Warn("R2 sync: encoding the sync manifest: %v", err)
-
-		return
+	if err == nil {
+		_, err = p.r2s3.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:      awsv2.String(bucket),
+			Key:         awsv2.String(r2SyncManifestKey),
+			Body:        bytes.NewReader(payload),
+			ContentType: awsv2.String("application/json"),
+		})
 	}
 
-	_, err = p.r2s3.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:      awsv2.String(bucket),
-		Key:         awsv2.String(r2SyncManifestKey),
-		Body:        bytes.NewReader(payload),
-		ContentType: awsv2.String("application/json"),
-	})
 	if err != nil {
 		p.log.Warn("R2 sync: could not write the sync manifest to %s (non-fatal; "+
 			"the next deploy checks every object): %v", bucket, err)

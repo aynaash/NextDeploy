@@ -44,8 +44,11 @@ func stubRoutesFixture(t *testing.T) string {
 		".next/server/chunks/ssr/legacy._.js":                      `module.exports = require("v8");`,
 		".next/server/chunks/lazy._.js":                            `module.exports = require("repl");`,
 
-		"node_modules/feedlib/package.json":  `{"name":"feedlib","main":"index.js"}`,
-		"node_modules/feedlib/index.js":      `module.exports = require("./lib/prompt.js");`,
+		"node_modules/feedlib/package.json": `{"name":"feedlib","main":"index.js"}`,
+		// Two paths from index.js to prompt.js: the walk reaches index.js twice.
+		"node_modules/feedlib/index.js":      `module.exports = [require("./lib/a.js"), require("./lib/b.js")];`,
+		"node_modules/feedlib/lib/a.js":      `module.exports = require("./prompt.js");`,
+		"node_modules/feedlib/lib/b.js":      `module.exports = require("./prompt.js");`,
 		"node_modules/feedlib/lib/prompt.js": `module.exports = require("readline");`,
 
 		"entry.js": `
@@ -118,7 +121,7 @@ func TestStubRouteIndex_MapsBuiltinsToRoutes(t *testing.T) {
 	want := map[string][]string{
 		// Both the ssr and the route-handler chunk; /_not-found is Next's own.
 		"child_process": {"/admin/agent", "/api/agent/webhook"},
-		// node_modules/feedlib/lib/prompt.js → index.js → rss chunk.
+		// node_modules/feedlib/lib/prompt.js → a.js, b.js → index.js → rss chunk.
 		"readline":       {"/rss.xml"},
 		"worker_threads": {"/api/auth/[...all]"},
 		"v8":             {"/legacy"},
@@ -161,6 +164,97 @@ func TestStubRouteIndex_MissingInputs(t *testing.T) {
 	if nilIndex.withStubRoutes(stubApp) != nil || nilIndex.routes([]string{"x"}) != nil {
 		t.Error("a nil index must map nothing")
 	}
+}
+
+// TestStubRouteIndex_DegradesOnBadInputs: an input that is corrupt, missing
+// or unreadable drops only the routes it would have mapped.
+func TestStubRouteIndex_DegradesOnBadInputs(t *testing.T) {
+	t.Parallel()
+
+	// routesOf maps each stubbed built-in to its routes after damage(appDir,
+	// metaPath) runs on a freshly bundled fixture.
+	routesOf := func(t *testing.T, damage func(appDir, metaPath string)) map[string][]string {
+		t.Helper()
+
+		appDir := stubRoutesFixture(t)
+		tracker, metaPath := bundleStubRoutesFixture(t, appDir)
+		damage(appDir, metaPath)
+
+		snap := tracker.snapshot()
+		newStubRouteIndex(appDir, "", metaPath).withStubRoutes(snap.stubApp)
+
+		got := map[string][]string{}
+		for _, stubbed := range snap.stubApp {
+			got[stubbed.Specifier] = stubbed.Routes
+		}
+
+		return got
+	}
+
+	serverFile := func(appDir, rel string) string {
+		return filepath.Join(appDir, ".next", "server", filepath.FromSlash(rel))
+	}
+
+	t.Run("corrupt app-paths manifest keeps the pages router", func(t *testing.T) {
+		t.Parallel()
+
+		got := routesOf(t, func(appDir, _ string) {
+			writeTestFile(t, serverFile(appDir, appPathsManifestName), "{not json")
+		})
+
+		if got["child_process"] != nil || got["readline"] != nil || !slices.Equal(got["v8"], []string{"/legacy"}) {
+			t.Errorf("routes = %v", got)
+		}
+	})
+
+	t.Run("corrupt metafile loses only node_modules walks", func(t *testing.T) {
+		t.Parallel()
+
+		got := routesOf(t, func(_, metaPath string) {
+			writeTestFile(t, metaPath, "{not json")
+		})
+
+		if got["readline"] != nil || !slices.Equal(got["worker_threads"], []string{"/api/auth/[...all]"}) {
+			t.Errorf("routes = %v", got)
+		}
+	})
+
+	t.Run("missing entry drops its route", func(t *testing.T) {
+		t.Parallel()
+
+		got := routesOf(t, func(appDir, _ string) {
+			err := os.Remove(serverFile(appDir, "app/rss.xml/route.js"))
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		if got["readline"] != nil || !slices.Equal(got["v8"], []string{"/legacy"}) {
+			t.Errorf("routes = %v", got)
+		}
+	})
+
+	t.Run("unreadable entry drops its route", func(t *testing.T) {
+		t.Parallel()
+
+		got := routesOf(t, func(appDir, _ string) {
+			entry := serverFile(appDir, "app/(auth)/api/auth/[...all]/route.js")
+
+			err := os.Chmod(entry, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = os.ReadFile(filepath.Clean(entry))
+			if err == nil {
+				t.Skip("file permissions are not enforced for this user")
+			}
+		})
+
+		if got["worker_threads"] != nil || !slices.Equal(got["v8"], []string{"/legacy"}) {
+			t.Errorf("routes = %v", got)
+		}
+	})
 }
 
 func TestAppRoute(t *testing.T) {

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -201,9 +200,10 @@ func (p *CloudflareProvider) versionMutableForRelease(
 // uploadAssetPhases uploads immutable chunks, then mutable assets, and logs a
 // combined summary. The first batch fully completes before the second starts.
 // With a usable sync manifest (provider_r2_manifest.go) only new or changed
-// keys are sent; without one every object is HEAD-checked. The manifest is
-// removed before the first change and rewritten only after both phases
-// succeed, so a failed ship never leaves one that overstates R2.
+// keys are sent; without one every object is HEAD-checked. A manifest that
+// will change is removed before the first upload and rewritten only after
+// both phases succeed, so a failed ship never leaves one that overstates R2
+// or describes an earlier build.
 func (p *CloudflareProvider) uploadAssetPhases(
 	ctx context.Context,
 	bucketName string,
@@ -226,9 +226,8 @@ func (p *CloudflareProvider) uploadAssetPhases(
 		return fmt.Errorf("upload mutable assets: %w", err)
 	}
 
-	next := plan.next(time.Now())
-	if plan.full() || !maps.Equal(plan.previous, next.Objects) {
-		p.writeR2SyncManifest(ctx, bucketName, next)
+	if plan.rewritesManifest() {
+		p.writeR2SyncManifest(ctx, bucketName, plan.next(time.Now()))
 	}
 
 	p.logR2SyncSummary(bucketName, plan, upImm+upMut, skImm+skMut)
@@ -236,8 +235,9 @@ func (p *CloudflareProvider) uploadAssetPhases(
 	return nil
 }
 
-// beginR2Sync plans the sync and, when any object may change, removes the
-// manifest first.
+// beginR2Sync plans the sync and, when the manifest will be rewritten,
+// removes it first: a failed upload or a failed manifest write then leaves
+// none, never the previous build's.
 func (p *CloudflareProvider) beginR2Sync(
 	ctx context.Context, bucketName string, assets []packaging.S3Asset,
 ) (*r2SyncPlan, error) {
@@ -250,7 +250,7 @@ func (p *CloudflareProvider) beginR2Sync(
 		p.log.Info("R2 asset sync: checking every object (%s)", plan.fullReason)
 	}
 
-	if plan.full() || plan.pending() > 0 {
+	if plan.rewritesManifest() {
 		err = p.invalidateR2SyncManifest(ctx, bucketName)
 		if err != nil {
 			return nil, err
