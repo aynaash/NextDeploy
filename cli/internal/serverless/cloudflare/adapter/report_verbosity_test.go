@@ -119,3 +119,96 @@ func TestReportCompatibility_PrintsWhatWasNotPrinted(t *testing.T) {
 		t.Errorf("banner printed %d times, want once:\n%s", got, out)
 	}
 }
+
+// pointedReportPath is the path the "Files that import each stubbed module"
+// line names.
+func pointedReportPath(t *testing.T, logged string) string {
+	t.Helper()
+
+	const marker = "Files that import each stubbed module: "
+
+	_, rest, found := strings.Cut(logged, marker)
+	if !found {
+		t.Fatalf("no pointer line:\n%s", logged)
+	}
+
+	pointed, _, found := strings.Cut(rest, " (-v lists them)")
+	if !found {
+		t.Fatalf("pointer line not terminated:\n%s", logged)
+	}
+
+	return pointed
+}
+
+// A deploy builds from a temp extract of the standalone tarball and deletes
+// it afterwards. The pointer must name a report that is still there: the
+// project's .nextdeploy/compat-report.json, with every importer.
+func TestReportCompatibility_PointerSurvivesStandaloneCleanup(t *testing.T) {
+	project := t.TempDir()
+	writeTestFile(t, filepath.Join(project, "nextdeploy.yml"), "app:\n  name: demo\n")
+	t.Chdir(project)
+
+	report, _ := stubVerbosityReport(3)
+
+	var buf bytes.Buffer
+
+	build := new(workerBuild)
+	build.standaloneDir = filepath.Join(t.TempDir(), "nextdeploy-cf-standalone-1")
+	build.log = shared.New(&buf, "", 0, shared.LevelInfo)
+	staging := filepath.Join(build.standaloneDir, buildOutputDirName+"-staging-1")
+
+	build.reportCompatibility(report, staging, nil)
+
+	// What extractStandaloneTarball's cleanup does once the deploy is over.
+	err := os.RemoveAll(build.standaloneDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pointed := pointedReportPath(t, buf.String())
+
+	data, err := os.ReadFile(filepath.Clean(pointed))
+	if err != nil {
+		t.Fatalf("the printed report is gone after cleanup: %v", err)
+	}
+
+	var kept CompatibilityReport
+
+	err = json.Unmarshal(data, &kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(kept.StubbedAppModules) != 1 || len(kept.StubbedAppModules[0].Importers) != 3 {
+		t.Errorf("kept report lost the importers: %+v", kept.StubbedAppModules)
+	}
+
+	want, err := filepath.EvalSymlinks(filepath.Join(project, ".nextdeploy", compatReportName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := filepath.EvalSymlinks(pointed)
+	if err != nil || got != want {
+		t.Errorf("pointer = %s, want %s", got, want)
+	}
+}
+
+// Outside a project (no nextdeploy.yml) nothing is written to the working
+// directory, and the pointer names the build's own copy.
+func TestReportCompatibility_NoProjectNoCopy(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	report, _ := stubVerbosityReport(1)
+	logged, _ := reportAtLevel(t, shared.LevelInfo, report, nil)
+
+	_, err := os.Stat(filepath.Join(dir, ".nextdeploy"))
+	if !os.IsNotExist(err) {
+		t.Errorf(".nextdeploy written outside a project: %v", err)
+	}
+
+	if strings.Contains(pointedReportPath(t, logged), dir) {
+		t.Errorf("pointer names the working directory: %s", logged)
+	}
+}

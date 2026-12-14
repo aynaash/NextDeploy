@@ -129,7 +129,7 @@ Error: Failed to load external module node:process: Error: Dynamic require of "n
 - Fix: replace the package with a pure JS / WebAssembly / Web Crypto alternative (e.g. `bcryptjs` or Web Crypto `SubtleCrypto`, Cloudflare D1/Hyperdrive instead of native SQLite), or move the workload behind an external HTTP service.
 
 ### Inspecting `.nextdeploy-cf/_nextdeploy/compat-report.json`
-Every Worker compile writes `<standalone>/.nextdeploy-cf/_nextdeploy/compat-report.json`. It lists the bundle SHA-256, raw and gzipped sizes, which Node built-ins are native and which are partial, any `stubbed_app_modules` (your code importing unsupported built-ins), trimmed packages, and Free/Paid plan warnings. Look here first when something is unexpectedly stubbed or the bundle is too big.
+Every Worker compile writes `<standalone>/.nextdeploy-cf/_nextdeploy/compat-report.json`, and keeps a copy at `.nextdeploy/compat-report.json` in your project: after `ship`, open that one, because `ship` builds from a temp copy of the standalone tree and deletes it. It lists the bundle SHA-256, raw and gzipped sizes, which Node built-ins are native and which are partial, any `stubbed_app_modules` (your code importing unsupported built-ins), trimmed packages, and Free/Paid plan warnings. Look here first when something is unexpectedly stubbed or the bundle is too big.
 
 ### `purge_cache: 401 Unauthorized` (non-fatal)
 The deploy worked, but your Cloudflare API token doesn't have the Zone → Cache Purge: Purge permission. Add it in the Cloudflare dashboard to turn on automatic edge cache purges.

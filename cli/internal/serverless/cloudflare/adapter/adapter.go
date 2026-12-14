@@ -41,6 +41,9 @@ const (
 	internalDirName    = "_nextdeploy"
 	esbuildMetaName    = "esbuild-meta.json"
 	compatReportName   = "compat-report.json"
+	// projectStateDir is the project's .nextdeploy dir (build.lock lives
+	// there too); a copy of compat-report.json is kept in it.
+	projectStateDir = ".nextdeploy"
 )
 
 // BuildWorkerBundle adapts a Next.js standalone build into a single
@@ -332,6 +335,7 @@ func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildSta
 // stubbed module are -v detail; the report and --json keep them all.
 func (b *workerBuild) reportCompatibility(report *CompatibilityReport, stagingDir string, printed []string) {
 	emitCompatibilityReport(report, filepath.Join(stagingDir, internalDirName, compatReportName), b.log)
+	kept := keepCompatibilityReport(report, b.log)
 
 	for _, warning := range report.Warnings {
 		if slices.Contains(printed, warning) {
@@ -342,11 +346,45 @@ func (b *workerBuild) reportCompatibility(report *CompatibilityReport, stagingDi
 	}
 
 	if len(report.StubbedAppModules) > 0 {
-		// The staging dir becomes .nextdeploy-cf once the build succeeds.
-		b.log.Info("Files that import each stubbed module: %s (-v lists them)",
-			filepath.Join(b.standaloneDir, buildOutputDirName, internalDirName, compatReportName))
+		pointer := kept
+		if pointer == "" {
+			// The staging dir becomes .nextdeploy-cf once the build succeeds.
+			pointer = filepath.Join(b.standaloneDir, buildOutputDirName, internalDirName, compatReportName)
+		}
+
+		b.log.Info("Files that import each stubbed module: %s (-v lists them)", pointer)
 		logStubImporters(b.log, report.StubbedAppModules)
 	}
+}
+
+// keepCompatibilityReport writes a copy of the report to
+// .nextdeploy/compat-report.json in the project and returns its absolute
+// path, or "" when it could not or the working directory is not a project
+// (no nextdeploy.yml). The copy in the standalone tree is not enough: a
+// deploy builds from a temp extract of the standalone tarball and deletes it
+// afterwards, so a path into it would point at nothing by the time anyone
+// opens it.
+func keepCompatibilityReport(report *CompatibilityReport, log *shared.Logger) string {
+	_, err := os.Stat(config.ConfigFile)
+	if err != nil {
+		return ""
+	}
+
+	keepPath, err := filepath.Abs(filepath.Join(projectStateDir, compatReportName))
+	if err != nil {
+		log.Debug("Could not resolve %s (%v)", projectStateDir, err)
+
+		return ""
+	}
+
+	emitCompatibilityReport(report, keepPath, log)
+
+	_, err = os.Stat(keepPath)
+	if err != nil {
+		return ""
+	}
+
+	return keepPath
 }
 
 // logStubImporters lists, at debug level, the files that import each stubbed
