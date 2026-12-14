@@ -6,8 +6,8 @@ import (
 	"unicode/utf8"
 )
 
-// recapMaxRunes caps one recap entry: the recap points at a problem, the log
-// above has the whole message.
+// recapMaxRunes caps one entry of the printed recap (ClipRecapEntry): the
+// recap points at a problem, the log above has the whole message.
 const recapMaxRunes = 240
 
 // recap collects the WARN and ERROR lines every Logger writes while a command
@@ -49,8 +49,8 @@ func StopRecap() []string {
 	return entries
 }
 
-// record adds the first line of a WARN or ERROR message, trimmed and capped,
-// unless it is already there. msg is already scrubbed of secrets.
+// record adds the first line of a WARN or ERROR message, trimmed, unless it
+// is already there. msg is already scrubbed of secrets.
 func (r *recap) record(level LogLevel, msg string) {
 	if level < LevelWarn {
 		return
@@ -76,22 +76,27 @@ func (r *recap) record(level LogLevel, msg string) {
 	r.entries = append(r.entries, entry)
 }
 
-// recapEntry is msg's first non-blank line, trimmed, cut to recapMaxRunes.
+// recapEntry is msg's first non-blank line, trimmed and whole: --json
+// carries it in full, so no finding is cut short there.
 func recapEntry(msg string) string {
 	for line := range strings.SplitSeq(msg, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		if utf8.RuneCountInString(line) <= recapMaxRunes {
+		if line != "" {
 			return line
 		}
-
-		runes := []rune(line)
-
-		return string(runes[:recapMaxRunes]) + "…"
 	}
 
 	return ""
+}
+
+// ClipRecapEntry cuts a recap entry to recapMaxRunes for the printed recap:
+// it points at a problem, the log above has the whole message.
+func ClipRecapEntry(entry string) string {
+	if utf8.RuneCountInString(entry) <= recapMaxRunes {
+		return entry
+	}
+
+	runes := []rune(entry)
+
+	return string(runes[:recapMaxRunes]) + "…"
 }

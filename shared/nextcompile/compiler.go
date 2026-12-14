@@ -70,7 +70,7 @@ func Compile(ctx context.Context, request *CompileOpts) (*CompiledBundle, error)
 	start := time.Now()
 	distDir := payloadDistDir(&opts.Payload)
 	resolvedEngine := ResolveEngine(opts.Engine, opts.StandaloneDir, distDir)
-	opts.Log.Info("nextcompile: starting (target=%s, engine=%s, standalone=%s)",
+	opts.Log.Debug("nextcompile: starting (target=%s, engine=%s, standalone=%s)",
 		opts.Target, resolvedEngine, opts.StandaloneDir)
 
 	analysis, err := analyzeStandalone(ctx, &opts)
@@ -150,7 +150,7 @@ func detectLoadableMiddleware(opts *CompileOpts, engine Engine, distDir string) 
 		}
 	}
 
-	opts.Log.Info("nextcompile: %s-runtime middleware detected (%d file(s) from Next's manifest)",
+	opts.Log.Debug("nextcompile: %s-runtime middleware detected (%d file(s) from Next's manifest)",
 		build.Runtime, len(build.Files))
 
 	return build, nil
@@ -228,7 +228,7 @@ func analyzeStandalone(ctx context.Context, opts *CompileOpts) (*compileAnalysis
 		return nil, fmt.Errorf("detect versions: %w", err)
 	}
 
-	opts.Log.Info("nextcompile: detected next=%s react=%s variant=%s",
+	opts.Log.Debug("nextcompile: detected next=%s react=%s variant=%s",
 		nextVer.Raw, reactVer.Raw, nextVer.RuntimeVariant())
 
 	// Phase 2 — scan compiled server tree in parallel.
@@ -237,7 +237,7 @@ func analyzeStandalone(ctx context.Context, opts *CompileOpts) (*compileAnalysis
 		return nil, fmt.Errorf("scan compiled server: %w", err)
 	}
 
-	opts.Log.Info("nextcompile: scanned %d compiled modules", len(refs))
+	opts.Log.Debug("nextcompile: scanned %d compiled modules", len(refs))
 
 	// Phase 3 — server actions.
 	actionManifest := detectActionManifestOrWarn(opts)
@@ -274,7 +274,7 @@ func detectActionManifestOrWarn(opts *CompileOpts) *ActionManifest {
 	}
 
 	if count := actionManifestCount(actionManifest); count > 0 {
-		opts.Log.Info("nextcompile: detected %d Server Actions", count)
+		opts.Log.Debug("nextcompile: detected %d Server Actions", count)
 	}
 
 	return actionManifest
@@ -627,7 +627,7 @@ func isMissingReactEdgeBuild(err error) bool {
 
 // logVendoredPackage reports what VendorRSC copied.
 func logVendoredPackage(log Logger, vendored *VendoredPackage) {
-	log.Info("nextcompile: vendored %s@%s (%s %s build, %d bytes) + %d SSR companion(s)",
+	log.Debug("nextcompile: vendored %s@%s (%s %s build, %d bytes) + %d SSR companion(s)",
 		vendored.Name, vendored.Version, vendored.BuildKind, vendored.Format,
 		vendored.Bytes, len(vendored.Extra))
 

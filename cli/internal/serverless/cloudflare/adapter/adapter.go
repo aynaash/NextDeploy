@@ -242,7 +242,7 @@ func (b *workerBuild) run(ctx context.Context) (string, error) {
 		esbuildOut, humanBytes(output.rawBytes), humanBytes(output.gzipBytes), shortHash(output.sha256),
 		time.Since(buildStart).Round(time.Millisecond))
 
-	logBundleTopContributors(b.log, metaPath, esbuildOut)
+	logBundleTopContributors(b.log, shared.LevelDebug, metaPath, esbuildOut)
 
 	return esbuildOut, nil
 }
@@ -321,24 +321,43 @@ func (b *workerBuild) buildInto(ctx context.Context, stagingDir string, buildSta
 		esbuildDur: esbuildDur,
 		totalDur:   time.Since(buildStart),
 	})
-	b.reportCompatibility(&report, stagingDir)
+	b.reportCompatibility(&report, stagingDir, bundle.SecurityWarnings)
 
 	return output, nil
 }
 
 // reportCompatibility writes compat-report.json into stagingDir and logs its
-// warnings.
-func (b *workerBuild) reportCompatibility(report *CompatibilityReport, stagingDir string) {
+// warnings, each once: printed holds the ones nextcompile already logged (the
+// VULNERABLE banners), which the report carries too. The files behind each
+// stubbed module are -v detail; the report and --json keep them all.
+func (b *workerBuild) reportCompatibility(report *CompatibilityReport, stagingDir string, printed []string) {
 	emitCompatibilityReport(report, filepath.Join(stagingDir, internalDirName, compatReportName), b.log)
 
 	for _, warning := range report.Warnings {
+		if slices.Contains(printed, warning) {
+			continue
+		}
+
 		b.log.Warn("Compatibility: %s", warning)
 	}
 
 	if len(report.StubbedAppModules) > 0 {
 		// The staging dir becomes .nextdeploy-cf once the build succeeds.
-		b.log.Info("Files that import each stubbed module: %s",
+		b.log.Info("Files that import each stubbed module: %s (-v lists them)",
 			filepath.Join(b.standaloneDir, buildOutputDirName, internalDirName, compatReportName))
+		logStubImporters(b.log, report.StubbedAppModules)
+	}
+}
+
+// logStubImporters lists, at debug level, the files that import each stubbed
+// module: the detail behind the one grouped compatibility warning.
+func logStubImporters(log *shared.Logger, stubbed []ModuleClassification) {
+	for _, module := range stubbed {
+		log.Debug("  %s stubbed in %s:", module.Specifier, fileCount(len(module.Importers)))
+
+		for _, importer := range module.Importers {
+			log.Debug("    %s", importer)
+		}
 	}
 }
 
@@ -383,7 +402,8 @@ func checkGzipLimit(
 		return nil
 	}
 
-	logBundleTopContributors(log, metaPath, bundlePath)
+	// Too big: the list is what the operator needs to act, so it is not -v.
+	logBundleTopContributors(log, shared.LevelInfo, metaPath, bundlePath)
 
 	return fmt.Errorf(
 		"worker bundle %.2f MiB gzipped %w %.1f MiB — externalize heavy packages via serverless.cloudflare.bundle.external",
@@ -445,9 +465,10 @@ func shortHash(hash string) string {
 	return hash
 }
 
-// logBundleSummary prints a one-screen capability report. Operators should
-// be able to eyeball this and know whether the deploy will serve their app,
-// without having to grep the manifest.
+// logBundleSummary prints one line about the bundle and, with -v, a
+// one-screen capability report. Operators should be able to eyeball it and
+// know whether the deploy will serve their app, without having to grep the
+// manifest.
 func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) nextcompile.ManifestFeatures {
 	var features nextcompile.ManifestFeatures
 	if log == nil || bundle == nil {
@@ -456,23 +477,27 @@ func logBundleSummary(log *shared.Logger, bundle *nextcompile.CompiledBundle) ne
 
 	features = bundleFeaturesFromManifest(bundle, log)
 
-	log.Info("─────────── nextcompile bundle ───────────")
-	log.Info("  Engine:         %s", bundle.ResolvedEngine)
-	log.Info("  Next.js:        %s", bundle.DetectedVersion.Raw)
-	log.Info("  React:          %s", bundle.DetectedReact.Raw)
-	log.Info("  Routes:         %d (elided %d)", bundle.Stats.RouteCount, bundle.Stats.DeadRoutesElided)
-	log.Info("  Server Actions: %d", bundle.Stats.ActionCount)
-	log.Info("  Features:       %s", featureStatusLine(features))
+	log.Info("Worker bundle: engine=%s next=%s react=%s routes=%d actions=%d (-v for detail)",
+		bundle.ResolvedEngine, bundle.DetectedVersion.Raw, bundle.DetectedReact.Raw,
+		bundle.Stats.RouteCount, bundle.Stats.ActionCount)
+
+	log.Debug("─────────── nextcompile bundle ───────────")
+	log.Debug("  Engine:         %s", bundle.ResolvedEngine)
+	log.Debug("  Next.js:        %s", bundle.DetectedVersion.Raw)
+	log.Debug("  React:          %s", bundle.DetectedReact.Raw)
+	log.Debug("  Routes:         %d (elided %d)", bundle.Stats.RouteCount, bundle.Stats.DeadRoutesElided)
+	log.Debug("  Server Actions: %d", bundle.Stats.ActionCount)
+	log.Debug("  Features:       %s", featureStatusLine(features))
 
 	if bundle.VendoredRSC != nil {
-		log.Info("  RSC runtime:    vendored %s (%s build, %s)",
+		log.Debug("  RSC runtime:    vendored %s (%s build, %s)",
 			bundle.VendoredRSC.Version, bundle.VendoredRSC.BuildKind,
 			humanBytes(bundle.VendoredRSC.Bytes))
 	}
 
-	log.Info("  Bundle hash:    %s", shortHash(bundle.Stats.ContentHash))
-	log.Info("  Bundle bytes:   %s (pre-esbuild)", humanBytes(bundle.Stats.BundleBytes))
-	log.Info("──────────────────────────────────────────")
+	log.Debug("  Bundle hash:    %s", shortHash(bundle.Stats.ContentHash))
+	log.Debug("  Bundle bytes:   %s (pre-esbuild)", humanBytes(bundle.Stats.BundleBytes))
+	log.Debug("──────────────────────────────────────────")
 
 	for _, hint := range bundle.SuggestedBindings {
 		log.Debug("  binding hint: %s %q — %s", hint.Kind, hint.Name, hint.Reason)
@@ -617,8 +642,9 @@ func sharePercent(part, total int64) float64 {
 // Best-effort: a missing or malformed metafile only suppresses the report;
 // it never fails the build. The metafile we read is the same one esbuild
 // emits via --metafile in runEsbuild, located relative to the standalone
-// dir.
-func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
+// dir. The list is written at level: Debug on a normal build, Info when the
+// bundle is over the size limit and the list is what to act on.
+func logBundleTopContributors(log *shared.Logger, level shared.LogLevel, metaPath, bundlePath string) {
 	data, err := os.ReadFile(metaPath) // #nosec G304 — reading our own emitted metafile
 	if err != nil {
 		log.Debug("esbuild metafile not readable (%v) — skipping size report", err)
@@ -637,14 +663,14 @@ func logBundleTopContributors(log *shared.Logger, metaPath, bundlePath string) {
 		return
 	}
 
-	log.Info("─────────── bundle top contributors ───────────")
+	log.Log(level, "─────────── bundle top contributors ───────────")
 
 	for _, item := range contributions {
-		log.Info("  %8s  %5.1f%%  %s",
+		log.Log(level, "  %8s  %5.1f%%  %s",
 			humanBytes(item.bytes), sharePercent(item.bytes, totalBytes), shortenInputPath(item.path))
 	}
 
-	log.Info("──────────────────────────────────────────────")
+	log.Log(level, "──────────────────────────────────────────────")
 }
 
 // shortenInputPath collapses esbuild's input keys to a more readable form.
