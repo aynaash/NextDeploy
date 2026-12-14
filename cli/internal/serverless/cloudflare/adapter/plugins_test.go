@@ -18,7 +18,7 @@ func TestBuiltinResolver_Resolve(t *testing.T) {
 	t.Parallel()
 
 	tracker := newCompatibilityTracker()
-	resolver := newBuiltinResolver(tracker, false)
+	resolver := newBuiltinResolver(tracker, workerNodeSupport{date: "2025-04-01", flags: nil})
 
 	got := resolver.resolve("node:path", "/app/page.js", api.ResolveJSImportStatement)
 	if got.Path != "node:path" || !got.External {
@@ -60,7 +60,7 @@ func TestBuiltinResolver_Resolve(t *testing.T) {
 func TestBuiltinResolver_NilLoggerAndNativeHTTP(t *testing.T) {
 	t.Parallel()
 
-	resolver := newBuiltinResolver(newCompatibilityTracker(), true)
+	resolver := newBuiltinResolver(newCompatibilityTracker(), newWorkerNodeSupport(nil))
 
 	got := resolver.resolve("http", "/app/page.js", api.ResolveJSImportStatement)
 	if !got.External {

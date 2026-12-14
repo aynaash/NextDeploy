@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -140,22 +142,28 @@ type capableProvider struct {
 	*fakeProvider
 
 	canaryPercent int
+	fullAssetSync bool
 	syncErr       error
 	provisionErr  error
 	smokeURL      string
+	smokePaths    []string
 }
 
 func newCapableProvider() *capableProvider {
 	return &capableProvider{
 		fakeProvider:  newFakeProvider(),
 		canaryPercent: 0,
+		fullAssetSync: false,
 		syncErr:       nil,
 		provisionErr:  nil,
 		smokeURL:      "",
+		smokePaths:    nil,
 	}
 }
 
 func (c *capableProvider) SetCanaryPercent(percent int) { c.canaryPercent = percent }
+
+func (c *capableProvider) SetFullAssetSync(full bool) { c.fullAssetSync = full }
 
 func (c *capableProvider) SyncResourceState(context.Context, *config.NextDeployConfig) error {
 	c.record("SyncResourceState")
@@ -171,6 +179,8 @@ func (c *capableProvider) ProvisionResources(context.Context, *config.NextDeploy
 
 func (c *capableProvider) ResolveSmokeURL(*config.NextDeployConfig) string { return c.smokeURL }
 
+func (c *capableProvider) SmokePaths() []string { return c.smokePaths }
+
 func serverlessConfig(provider string) *config.NextDeployConfig {
 	cfg := new(config.NextDeployConfig)
 	cfg.App.Name = "demo"
@@ -181,7 +191,7 @@ func serverlessConfig(provider string) *config.NextDeployConfig {
 }
 
 func deployOpts(provision, verify bool, canary int) DeployOptions {
-	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, Preflighted: nil, DryRun: false}
+	return DeployOptions{Verbose: true, Provision: provision, Verify: verify, CanaryPercent: canary, FullAssetSync: false, Preflighted: nil}
 }
 
 // setupProject makes the working directory a minimal built Next.js project in
@@ -392,6 +402,19 @@ func TestPrepareProvider(t *testing.T) {
 		}
 	})
 
+	t.Run("full asset sync reaches the provider", func(t *testing.T) {
+		t.Parallel()
+
+		capable := newCapableProvider()
+		opts := deployOpts(false, false, 0)
+		opts.FullAssetSync = true
+
+		err := initProvider(ctx, capable, cfg, opts)
+		if err != nil || !capable.fullAssetSync {
+			t.Errorf("err=%v fullAssetSync=%v", err, capable.fullAssetSync)
+		}
+	})
+
 	t.Run("provision disabled", func(t *testing.T) {
 		t.Parallel()
 
@@ -562,6 +585,36 @@ func TestRunSmokeVerify(t *testing.T) {
 		url, err := runSmokeVerify(ctx, capable, cfg, nil, true, testLogger())
 		if err != nil || url != capable.smokeURL {
 			t.Errorf("got %q, %v", url, err)
+		}
+	})
+
+	t.Run("provider smoke paths are probed", func(t *testing.T) {
+		t.Parallel()
+
+		var probedMu sync.Mutex
+
+		var probed []string
+
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			probedMu.Lock()
+
+			probed = append(probed, req.Method+" "+req.URL.Path)
+			probedMu.Unlock()
+			writer.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(server.Close)
+
+		capable := newCapableProvider()
+		capable.smokeURL = server.URL
+		capable.smokePaths = []string{"/admin/agent"}
+
+		_, err := runSmokeVerify(ctx, capable, cfg, nil, true, testLogger())
+
+		probedMu.Lock()
+		defer probedMu.Unlock()
+
+		if err != nil || !slices.Equal(probed, []string{"GET /", "GET /admin/agent"}) {
+			t.Errorf("err=%v probed=%v", err, probed)
 		}
 	})
 

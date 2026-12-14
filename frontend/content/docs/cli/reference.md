@@ -171,7 +171,7 @@ nextdeploy ship [flags]
 - `--force` / `-f`: Full rebuild even if the incremental build cache matches.
 - `--canary <1-99>`: Cloudflare only. Send this percentage of traffic to the new version, then run `nextdeploy promote`.
 - `--no-provision`: Skip creating Cloudflare resources (assumes `nextdeploy apply` already ran).
-- `--dry-run`: Cloudflare only. Builds and bundles, then prints what a ship would change against the live state, and uploads and changes nothing. See [Dry run](#dry-run-cloudflare).
+- `--full-sync`: Cloudflare only. Check every R2 asset against the bucket instead of trusting the last deploy's sync manifest. Normally `ship` reads one manifest object (`_nextdeploy/sync-manifest.json`: each key with its content hash), uploads only what is new or changed and writes the new manifest after every upload succeeded, so an unchanged build skips its assets in about a second. The manifest can't see changes made to the bucket outside NextDeploy (a dashboard delete, `rclone`, a lifecycle rule): use `--full-sync` after one. `ship` also checks every object when the manifest is missing, unreadable or more than 7 days past its last full check, and after a deploy that failed half-way.
 - `--server <name>`: VPS only. The server to deploy to, by `name` or `host`. Required when `nextdeploy.yml` lists more than one; checked before the build. See [Choosing a server](#choosing-a-server-vps).
 - `--all`: VPS only. Deploy one release to every server: stage on all, then switch in health-gated batches. See [Deploying to every server](#deploying-to-every-server-vps).
 - `--allow-partial`: With `--all`. Skip servers that are unreachable when the deploy starts instead of refusing. They're listed in the output and keep their old release.

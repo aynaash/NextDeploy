@@ -645,7 +645,7 @@ func TestClassify_SplitHintsUnchanged(t *testing.T) {
 	}{
 		{
 			"app_external_require",
-			"Check server imports on this route for Node-only deps (fs, gray-matter, child_process, native addons), bundle data at build time, or set compatibility_date >= 2025-09-01 in nextdeploy.yml.",
+			"Check server imports on this route for Node-only deps (fs, gray-matter, child_process, native addons), bundle data at build time, or set compatibility_date >= 2025-09-15 (node:fs, node:os) in nextdeploy.yml: `nextdeploy doctor --fix` sets the tested date.",
 		},
 		{
 			"nextdeploy_rsc_segment_prefetch",

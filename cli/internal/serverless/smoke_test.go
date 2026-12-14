@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,6 +26,7 @@ func fastSmokeOpts(attempts int, failOnError bool) SmokeOpts {
 		Timeout:     2 * time.Second,
 		FailOnError: failOnError,
 		BaseURL:     "",
+		ExtraPaths:  nil,
 	}
 }
 
@@ -192,6 +194,7 @@ func TestSmokeVerify_PersistentServerErrorFailsWithoutVerify(t *testing.T) {
 
 	_, err = SmokeVerify(context.Background(), testLogger(), staging, nil, SmokeOpts{
 		MaxAttempts: 1, Delay: time.Millisecond, Timeout: 2 * time.Second, FailOnError: false, BaseURL: server.URL,
+		ExtraPaths: nil,
 	})
 	if err == nil || !strings.Contains(err.Error(), "nextdeploy rollback --environment staging") {
 		t.Errorf("a non-production rollback hint must name the environment: %v", err)
@@ -357,7 +360,9 @@ func TestWithSmokeDefaults(t *testing.T) {
 
 	defaults := defaultSmokeOpts()
 
-	got := withSmokeDefaults(SmokeOpts{MaxAttempts: 0, Delay: 0, Timeout: 0, FailOnError: true, BaseURL: "x"})
+	got := withSmokeDefaults(SmokeOpts{
+		MaxAttempts: 0, Delay: 0, Timeout: 0, FailOnError: true, BaseURL: "x", ExtraPaths: nil,
+	})
 	if got.MaxAttempts != defaults.MaxAttempts || got.Delay != defaults.Delay || got.Timeout != defaults.Timeout {
 		t.Errorf("unset options should take defaults, got %+v", got)
 	}
@@ -366,14 +371,40 @@ func TestWithSmokeDefaults(t *testing.T) {
 		t.Errorf("caller options must be kept, got %+v", got)
 	}
 
-	custom := withSmokeDefaults(SmokeOpts{MaxAttempts: 0, Delay: time.Second, Timeout: time.Minute, FailOnError: false, BaseURL: ""})
+	custom := withSmokeDefaults(SmokeOpts{
+		MaxAttempts: 0, Delay: time.Second, Timeout: time.Minute, FailOnError: false, BaseURL: "", ExtraPaths: nil,
+	})
 	if custom.Delay != time.Second || custom.Timeout != time.Minute {
 		t.Errorf("explicit delay/timeout must be kept, got %+v", custom)
 	}
 
-	explicit := SmokeOpts{MaxAttempts: 1, Delay: 0, Timeout: 0, FailOnError: false, BaseURL: ""}
-	if withSmokeDefaults(explicit) != explicit {
+	explicit := SmokeOpts{MaxAttempts: 1, Delay: 0, Timeout: 0, FailOnError: false, BaseURL: "", ExtraPaths: nil}
+	if !reflect.DeepEqual(withSmokeDefaults(explicit), explicit) {
 		t.Error("an explicit MaxAttempts leaves options untouched")
+	}
+}
+
+// Pages loading a stubbed built-in are probed after the statics: deduped,
+// capped, never Next's own or trigger routes.
+func TestSmokeTargets_ExtraPaths(t *testing.T) {
+	t.Parallel()
+
+	meta := metaWithStaticRoutes("/about")
+	extra := []string{"/about", "/admin/agent", "/_not-found", "/api/cron", "no-slash", "/a", "/b", "/c", "/d", "/e"}
+
+	urls := smokeTargetsWithBase(domainConfig("example.com"), meta, "", extra)
+
+	want := []string{
+		"https://example.com/",
+		"https://example.com/about",
+		"https://example.com/admin/agent",
+		"https://example.com/a",
+		"https://example.com/b",
+		"https://example.com/c",
+		"https://example.com/d",
+	}
+	if !slices.Equal(urls, want) {
+		t.Errorf("urls = %v, want %v", urls, want)
 	}
 }
 

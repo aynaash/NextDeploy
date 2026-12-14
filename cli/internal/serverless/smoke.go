@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,9 @@ const (
 	// maxSmokeStaticRoutes caps how many static routes are probed besides
 	// the root, so the check stays fast and does not hammer the deployment.
 	maxSmokeStaticRoutes = 3
+
+	// maxSmokeExtraRoutes caps the provider-supplied routes probed on top.
+	maxSmokeExtraRoutes = 5
 
 	smokeUserAgent = "nextdeploy-smoke/1.0"
 )
@@ -53,6 +57,11 @@ type SmokeOpts struct {
 	// BaseURL overrides cfg.App.Domain.Name (e.g. a resolved preview
 	// *.workers.dev URL for non-production deploys).
 	BaseURL string
+	// ExtraPaths are more routes to GET after the static ones, up to
+	// maxSmokeExtraRoutes: on Cloudflare, pages without dynamic segments
+	// whose server code loads a stubbed Node built-in. They are probed
+	// like every other route.
+	ExtraPaths []string
 }
 
 func defaultSmokeOpts() SmokeOpts {
@@ -62,6 +71,7 @@ func defaultSmokeOpts() SmokeOpts {
 		Timeout:     defaultSmokeTimeout,
 		FailOnError: false,
 		BaseURL:     "",
+		ExtraPaths:  nil,
 	}
 }
 
@@ -120,7 +130,7 @@ func SmokeVerify(
 	opts = withSmokeDefaults(opts)
 	result := &SmokeResult{Probed: nil, Passed: 0, Failed: 0}
 
-	urls := smokeTargetsWithBase(cfg, meta, opts.BaseURL)
+	urls := smokeTargetsWithBase(cfg, meta, opts.BaseURL, opts.ExtraPaths)
 	if len(urls) == 0 {
 		log.Info("Smoke verify skipped — no domain configured and no routes to probe.")
 
@@ -330,10 +340,12 @@ func smokeGlob(subject, pattern string) bool {
 // plus up to 3 declared static routes. Kept small so we don't hammer
 // the deployment or wait minutes for the check to complete.
 func smokeTargets(cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload) []string {
-	return smokeTargetsWithBase(cfg, meta, "")
+	return smokeTargetsWithBase(cfg, meta, "", nil)
 }
 
-func smokeTargetsWithBase(cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, baseOverride string) []string {
+func smokeTargetsWithBase(
+	cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, baseOverride string, extraPaths []string,
+) []string {
 	base := smokeBaseURL(cfg, baseOverride)
 	if base == "" {
 		return nil
@@ -342,6 +354,19 @@ func smokeTargetsWithBase(cfg *config.NextDeployConfig, meta *nextcore.NextCoreP
 	urls := []string{base + "/"}
 	for _, path := range smokeStaticPaths(meta) {
 		urls = append(urls, base+path)
+	}
+
+	extras := 0
+
+	for _, path := range extraPaths {
+		target := base + path
+		if extras >= maxSmokeExtraRoutes || !strings.HasPrefix(path, "/") || isSkippableSmokeRoute(path) ||
+			slices.Contains(urls, target) {
+			continue
+		}
+
+		urls = append(urls, target)
+		extras++
 	}
 
 	return urls

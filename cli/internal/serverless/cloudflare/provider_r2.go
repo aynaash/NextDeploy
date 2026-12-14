@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -198,29 +199,78 @@ func (p *CloudflareProvider) versionMutableForRelease(
 
 // uploadAssetPhases uploads immutable chunks, then mutable assets, and logs a
 // combined summary. The first batch fully completes before the second starts.
+// With a usable sync manifest (provider_r2_manifest.go) only new or changed
+// keys are sent; without one every object is HEAD-checked. A manifest that
+// will change is removed before the first upload and rewritten only after
+// both phases succeed, so a failed ship never leaves one that overstates R2
+// or describes an earlier build.
 func (p *CloudflareProvider) uploadAssetPhases(
 	ctx context.Context,
 	bucketName string,
 	immutable, mutable []packaging.S3Asset,
 ) error {
-	upImm, skImm, err := p.uploadBatch(ctx, bucketName, immutable)
+	plan, err := p.beginR2Sync(ctx, bucketName, slices.Concat(immutable, mutable))
+	if err != nil {
+		return err
+	}
+
+	syncAsset := p.syncAssetWith(plan)
+
+	upImm, skImm, err := uploadAssetsWith(ctx, bucketName, immutable, syncAsset)
 	if err != nil {
 		return fmt.Errorf("upload immutable assets: %w", err)
 	}
 
-	upMut, skMut, err := p.uploadBatch(ctx, bucketName, mutable)
+	upMut, skMut, err := uploadAssetsWith(ctx, bucketName, mutable, syncAsset)
 	if err != nil {
 		return fmt.Errorf("upload mutable assets: %w", err)
 	}
 
-	uploaded, skipped := upImm+upMut, skImm+skMut
-	if skipped > 0 {
-		p.log.Info("R2 asset sync: %d uploaded, %d skipped (content unchanged)", uploaded, skipped)
-	} else {
-		p.log.Info("R2 asset sync: %d uploaded to %s", uploaded, bucketName)
+	if plan.rewritesManifest() {
+		p.writeR2SyncManifest(ctx, bucketName, plan.next(time.Now()))
 	}
 
+	p.logR2SyncSummary(bucketName, plan, upImm+upMut, skImm+skMut)
+
 	return nil
+}
+
+// beginR2Sync plans the sync and, when the manifest will be rewritten,
+// removes it first: a failed upload or a failed manifest write then leaves
+// none, never the previous build's.
+func (p *CloudflareProvider) beginR2Sync(
+	ctx context.Context, bucketName string, assets []packaging.S3Asset,
+) (*r2SyncPlan, error) {
+	plan, err := p.planR2Sync(ctx, bucketName, assets, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("plan R2 asset sync: %w", err)
+	}
+
+	if plan.full() {
+		p.log.Info("R2 asset sync: checking every object (%s)", plan.fullReason)
+	}
+
+	if plan.rewritesManifest() {
+		err = p.invalidateR2SyncManifest(ctx, bucketName)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return plan, nil
+}
+
+// logR2SyncSummary logs how many assets one sync uploaded and skipped.
+func (p *CloudflareProvider) logR2SyncSummary(bucketName string, plan *r2SyncPlan, uploaded, skipped int64) {
+	switch {
+	case skipped > 0 && plan.full():
+		p.log.Info("R2 asset sync: %d uploaded, %d skipped (content unchanged)", uploaded, skipped)
+	case skipped > 0:
+		p.log.Info("R2 asset sync: %d uploaded, %d skipped (unchanged since the last deploy's sync manifest)",
+			uploaded, skipped)
+	default:
+		p.log.Info("R2 asset sync: %d uploaded to %s", uploaded, bucketName)
+	}
 }
 
 // commitPendingRelease records the now-live asset version and prunes releases
@@ -325,13 +375,27 @@ func partitionAssets(assets []packaging.S3Asset) (immutable, mutable []packaging
 	return immutable, mutable
 }
 
+// r2AssetSync syncs one asset and reports whether it was uploaded.
+type r2AssetSync func(ctx context.Context, bucket string, asset packaging.S3Asset) (bool, error)
+
 // uploadBatch uploads assets to R2 with bounded concurrency, HEAD-skipping
-// objects whose content is unchanged. Returns per-batch counts so the two-phase
-// caller can log a combined summary. Wait() makes the return a hard barrier.
+// objects whose content is unchanged.
 func (p *CloudflareProvider) uploadBatch(
 	ctx context.Context,
 	bucket string,
 	assets []packaging.S3Asset,
+) (uploaded, skipped int64, err error) {
+	return uploadAssetsWith(ctx, bucket, assets, p.uploadToR2IfChanged)
+}
+
+// uploadAssetsWith runs syncAsset over assets with bounded concurrency.
+// Returns per-batch counts so the two-phase caller can log a combined
+// summary. Wait() makes the return a hard barrier.
+func uploadAssetsWith(
+	ctx context.Context,
+	bucket string,
+	assets []packaging.S3Asset,
+	syncAsset r2AssetSync,
 ) (uploaded, skipped int64, err error) {
 	sem := make(chan struct{}, cfR2UploadConcurrency)
 	errs := make(chan error, len(assets))
@@ -346,7 +410,7 @@ func (p *CloudflareProvider) uploadBatch(
 		uploadGroup.Go(func() {
 			defer func() { <-sem }()
 
-			didUpload, uploadErr := p.uploadToR2IfChanged(ctx, bucket, asset)
+			didUpload, uploadErr := syncAsset(ctx, bucket, asset)
 			if uploadErr != nil {
 				errs <- fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
 

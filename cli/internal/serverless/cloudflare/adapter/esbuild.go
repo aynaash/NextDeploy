@@ -188,7 +188,7 @@ func runEsbuild(ctx context.Context, job *esbuildJob) error {
 	opts.Plugins = []api.Plugin{
 		nativeAddonRejectPlugin(),
 		reactConditionPlugin(runtimeRoot, reactServerPath),
-		nodeBuiltinsPlugin(job.tracker, supportsNativeNodeHTTP(job.cfCfg)),
+		nodeBuiltinsPlugin(job.tracker, newWorkerNodeSupport(job.cfCfg)),
 	}
 
 	_, err := runWorkerBuild(ctx, job, &opts)
@@ -302,7 +302,7 @@ func runEsbuildNextServer(ctx context.Context, job *esbuildJob) error {
 		vfsFsPlugin(runtimeRoot),
 		nextServerTrimPlugin(runtimeRoot, nodePaths, job.tracker),
 		dynamicRequirePatchPlugin(),
-		nodeBuiltinsPlugin(job.tracker, supportsNativeNodeHTTP(job.cfCfg)),
+		nodeBuiltinsPlugin(job.tracker, newWorkerNodeSupport(job.cfCfg)),
 	}
 
 	metafile, err := runWorkerBuild(ctx, job, &opts)
