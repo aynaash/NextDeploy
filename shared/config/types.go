@@ -174,11 +174,16 @@ type CloudflareConfig struct {
 	// CachePurge controls post-deploy CDN cache invalidation scope.
 	CachePurge *CFCachePurge `yaml:"cache_purge,omitempty"`
 
-	// AllowSecretWipe permits a Worker upload that carries fewer secret_text
-	// bindings than the live Worker currently has. CF uploads are
-	// replace-not-merge, so dropping a secret from the incoming set strips it
-	// from production. Default false: a would-be wipe aborts the deploy. Set
-	// true only for a deliberate teardown / secret reset.
+	// DeleteStaleSecrets deletes, after the upload, every live Worker secret
+	// this deploy does not push. An upload keeps the secrets it doesn't list
+	// (NextDeploy sends keep_bindings: [secret_text, secret_key]), so without
+	// it a secret dropped from Doppler, .env or secrets.files stays on the
+	// Worker and each ship names it as stale. Set it for one deploy to clean
+	// up, or run `nextdeploy secrets unset KEY` / `nextdeploy secrets prune
+	// --apply`. Skipped, with a warning, during a canary rollout.
+	DeleteStaleSecrets bool `yaml:"delete_stale_secrets,omitempty"`
+
+	// AllowSecretWipe is the old name of DeleteStaleSecrets and does the same.
 	AllowSecretWipe bool `yaml:"allow_secret_wipe,omitempty"`
 
 	// Engine selects the Cloudflare Worker runtime architecture:
@@ -236,6 +241,13 @@ type CFEnvironmentOverride struct {
 	ResourceScoping string           `yaml:"resource_scoping,omitempty"` // "suffix" (default for non-prod) | "none".
 	Placement       *CFPlacement     `yaml:"placement,omitempty"`
 	Limits          *CFLimits        `yaml:"limits,omitempty"`
+}
+
+// DeletesStaleSecrets reports whether this deploy deletes the live Worker
+// secrets it does not push: delete_stale_secrets, or its old name
+// allow_secret_wipe. A nil block deletes nothing.
+func (c *CloudflareConfig) DeletesStaleSecrets() bool {
+	return c != nil && (c.DeleteStaleSecrets || c.AllowSecretWipe)
 }
 
 // ResolveEngine returns the effective Cloudflare runtime engine ("auto",

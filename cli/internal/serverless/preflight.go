@@ -14,6 +14,10 @@ type secretSetChecker interface {
 	CheckSecretSet(ctx context.Context, cfg *config.NextDeployConfig, secrets map[string]string) error
 }
 
+// The Cloudflare provider checks its secret set before the build; without
+// this the preflight silently skipped it and the check ran after the build.
+var _ secretSetChecker = (*CloudflareProvider)(nil)
+
 // Preflighted is a provider that passed the checks ship runs before
 // `next build`, with the secret set they loaded. Pass it in
 // DeployOptions.Preflighted and the deploy reuses both instead of starting

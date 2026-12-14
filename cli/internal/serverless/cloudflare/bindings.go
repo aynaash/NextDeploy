@@ -74,12 +74,11 @@ func noResolver(string, string) (string, bool) { return "", false }
 // the CF UUID stashed by ProvisionResources. Pass noResolver if no IaC layer
 // has run yet — bindings using `ref:` will then error.
 //
-// `secrets` is the set of secret_text bindings to attach. Pass nil to leave
-// secrets untouched — but note: CF's binding metadata is replace-not-merge
-// at upload time, so omitting secrets on a re-deploy WILL strip every
-// previously-attached secret from the script. Callers that don't want that
-// must pass the full secret map (which is what the deploy orchestration
-// does — secrets are loaded pre-compute and threaded through here).
+// `secrets` is the set of secret_text bindings to attach. The metadata also
+// asks Cloudflare to keep the live Worker's secrets (keep_bindings, as
+// wrangler deploy does), so a secret this upload doesn't list stays on the
+// Worker and a listed one gets the new value. Removing one takes an explicit
+// delete: delete_stale_secrets or `nextdeploy secrets unset`.
 func buildScriptMetadata(
 	cfg *config.CloudflareConfig,
 	defaultBucket string,
@@ -110,6 +109,7 @@ func buildScriptMetadata(
 		CompatibilityDate:  cloudflare.F(compatDate),
 		CompatibilityFlags: cloudflare.F(flags),
 		Bindings:           cloudflare.F(bindings),
+		KeepBindings:       cloudflare.F(keptWorkerSecretBindingTypes()),
 		Observability:      cloudflare.F(buildObservability(cfg)),
 	}
 

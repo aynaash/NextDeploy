@@ -99,6 +99,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` env
 | `serverless.cloudflare.resources` | object | none | Declarative IaC: `r2`, `d1`, `kv`, `hyperdrive`, `queues`, `vectorize`, `ai_gateway`, `secrets_store`, `dispatch_namespaces`, `dns`, `zone_settings` (supporting `binding:`, `shared:`, `protect:`). |
 | `serverless.cloudflare.environments` | map | none | Per-environment overrides (`staging`, `preview`, etc.) for `domain`, `custom_domains`, `routes`, `workers_dev`, `resource_scoping`, `placement`, `limits`. |
 | `serverless.cloudflare.protection` | object | none | Edge guard: IPv4/IPv6 CIDR allow/deny, KV or native `ratelimit` binding, HMAC cookie auth. |
+| `serverless.cloudflare.delete_stale_secrets` | boolean | `false` | Delete, after the upload, every live Worker secret this deploy doesn't push. Without it an upload keeps secrets it doesn't list and each ship names them as stale. Skipped during a canary. `allow_secret_wipe` is the old name and does the same. See [Secrets you stop pushing](/docs/secrets/doppler#secrets-you-stop-pushing). |
 
 ## AWS target (`serverless.*`)
 

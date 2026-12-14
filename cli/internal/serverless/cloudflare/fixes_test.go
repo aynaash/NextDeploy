@@ -37,62 +37,6 @@ func TestSQLQuote(t *testing.T) {
 	}
 }
 
-// S1 — refuseSecretWipe aborts when the incoming set drops a live secret.
-func TestRefuseSecretWipe(t *testing.T) {
-	live := map[string]string{"DATABASE_URL": "[secret]", "AUTH_SECRET": "[secret]"}
-
-	// Empty incoming set with live secrets → refuse, naming the dropped ones.
-	err := refuseSecretWipe(map[string]string{}, live)
-	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
-		t.Fatalf("expected wipe refusal naming DATABASE_URL, got %v", err)
-	}
-
-	// Superset (keeps all live names) → allowed.
-	err = refuseSecretWipe(map[string]string{"DATABASE_URL": "x", "AUTH_SECRET": "y", "NEW": "z"}, live)
-	if err != nil {
-		t.Errorf("superset must be allowed, got %v", err)
-	}
-
-	// No live secrets → no-op.
-	err = refuseSecretWipe(map[string]string{}, nil)
-	if err != nil {
-		t.Errorf("no live secrets must be a no-op, got %v", err)
-	}
-}
-
-// TestRefuseSecretWipe_Local covers guardrail 2.
-func TestRefuseSecretWipe_Local(t *testing.T) {
-	live3 := map[string]string{"A": "[secret]", "B": "[secret]", "C": "[secret]"}
-
-	cases := []struct {
-		name    string
-		pending map[string]string
-		live    map[string]string
-		wantErr bool
-	}{
-		{"empty pending, 3 live", nil, live3, true},
-		{"pending covers all live", live3, live3, false},
-		{"pending drops one live", map[string]string{"A": "x", "B": "y"}, live3, true},
-		{"pending superset", map[string]string{"A": "x", "B": "y", "C": "z", "D": "w"}, live3, false},
-		{"no live secrets", nil, nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := refuseSecretWipe(tc.pending, tc.live)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("refuseSecretWipe err=%v, wantErr=%v", err, tc.wantErr)
-			}
-		})
-	}
-
-	// The error must name the dropped secrets, sorted, so the operator knows
-	// exactly what's at risk.
-	err := refuseSecretWipe(nil, live3)
-	if err == nil || !strings.Contains(err.Error(), "A, B, C") {
-		t.Fatalf("expected error naming A, B, C; got %v", err)
-	}
-}
-
 // D2 — pickActiveVersion selects the highest-percentage version.
 func TestPickActiveVersion(t *testing.T) {
 	versions := []workers.DeploymentVersion{

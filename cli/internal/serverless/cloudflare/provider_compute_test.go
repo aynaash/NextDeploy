@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -148,117 +147,6 @@ func TestProviderCompanionWasmPaths(t *testing.T) {
 	got := companionWasmPaths(cfBlock, bundlePath)
 	if len(got) != 2 || !slices.Contains(got, filepath.Join(dir, "a.wasm")) {
 		t.Fatalf("got %v", got)
-	}
-}
-
-func TestProviderGuardAgainstSecretWipe(t *testing.T) {
-	secretsKey := "GET " + providerScriptPath("/secrets")
-	liveSecrets := providerStatic(providerCFOK([]any{map[string]any{"name": "DB_URL", "type": "secret_text"}}))
-
-	t.Run("allow_secret_wipe skips the lookup", func(t *testing.T) {
-		fake, srv := newProviderFakeCF(t, nil)
-		provider, _ := newProviderTestProvider(t, srv)
-		cfBlock := new(config.CloudflareConfig)
-		cfBlock.AllowSecretWipe = true
-
-		err := provider.guardAgainstSecretWipe(t.Context(), "app", cfBlock)
-		if err != nil || fake.called(secretsKey) {
-			t.Fatalf("err=%v", err)
-		}
-	})
-
-	t.Run("a Worker that does not exist yet proceeds", func(t *testing.T) {
-		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
-			secretsKey: providerStatic(providerCFError(http.StatusNotFound, 10007, "workers.api.error.script_not_found")),
-		})
-		provider, _ := newProviderTestProvider(t, srv)
-
-		err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
-		if err != nil {
-			t.Fatalf("err = %v", err)
-		}
-	})
-
-	for _, status := range []int{http.StatusInternalServerError, http.StatusForbidden} {
-		t.Run(fmt.Sprintf("list failure %d is refused", status), func(t *testing.T) {
-			_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
-				secretsKey: providerStatic(providerCFError(status, 10000, "boom")),
-			})
-			provider, _ := newProviderTestProvider(t, srv)
-			provider.pendingSecrets = map[string]string{"DB_URL": "postgres://"}
-
-			err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
-			if !errors.Is(err, errCFSecretGuardUnavailable) {
-				t.Fatalf("err = %v, want errCFSecretGuardUnavailable", err)
-			}
-		})
-	}
-
-	t.Run("dropping a live secret is refused", func(t *testing.T) {
-		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{secretsKey: liveSecrets})
-		provider, _ := newProviderTestProvider(t, srv)
-
-		err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
-		if !errors.Is(err, errCFSecretWipeRefused) || !strings.Contains(err.Error(), "DB_URL: not in this deploy") {
-			t.Fatalf("err = %v", err)
-		}
-	})
-
-	t.Run("keeping every live secret passes", func(t *testing.T) {
-		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{secretsKey: liveSecrets})
-		provider, _ := newProviderTestProvider(t, srv)
-		provider.pendingSecrets = map[string]string{"DB_URL": "postgres://"}
-
-		err := provider.guardAgainstSecretWipe(t.Context(), "app", nil)
-		if err != nil {
-			t.Fatalf("err = %v", err)
-		}
-	})
-}
-
-func TestProviderRefuseSecretWipeMessage(t *testing.T) {
-	err := refuseSecretWipe(map[string]string{}, map[string]string{"B": "", "A": ""})
-	if !errors.Is(err, errCFSecretWipeRefused) {
-		t.Fatalf("err = %v", err)
-	}
-
-	msg := err.Error()
-	for _, want := range []string{
-		"2 live secret(s) are missing",
-		"A, B: not in this deploy's secrets",
-		"serverless.cloudflare.allow_secret_wipe: true",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("message lacks %q:\n%s", want, msg)
-		}
-	}
-
-	if strings.Contains(msg, "include:") {
-		t.Errorf("no key was held back by a default exclude, so no include line:\n%s", msg)
-	}
-}
-
-// A live secret held back only by the default deploy-credential exclude gets
-// the exact include line, before the wipe override.
-func TestProviderRefuseSecretWipe_SuggestsIncludeFirst(t *testing.T) {
-	err := refuseSecretWipe(map[string]string{"AUTH_SECRET": "x"}, map[string]string{
-		"AUTH_SECRET": "", "CLOUDFLARE_API_TOKEN": "", "GITHUB_TOKEN": "", "OLD_FLAG": "",
-	})
-	if !errors.Is(err, errCFSecretWipeRefused) {
-		t.Fatalf("err = %v", err)
-	}
-
-	msg := err.Error()
-
-	include := strings.Index(msg, "include: [CLOUDFLARE_API_TOKEN, GITHUB_TOKEN]")
-	wipe := strings.Index(msg, "allow_secret_wipe")
-
-	if include < 0 || wipe < include {
-		t.Errorf("want the include line, then the wipe override:\n%s", msg)
-	}
-
-	if !strings.Contains(msg, "OLD_FLAG: not in this deploy's secrets") || strings.Contains(msg, "AUTH_SECRET") {
-		t.Errorf("want OLD_FLAG reported as gone and AUTH_SECRET not mentioned:\n%s", msg)
 	}
 }
 

@@ -5,7 +5,7 @@ const planGoFile = "cli/cmd/plan.go"
 // Text the plan explain shares with other commands' explain steps.
 const (
 	planInitTitle    = "Initialize provider"
-	planInitRef      = "cli/internal/serverless/cloudflare/provider.go:193"
+	planInitRef      = "cli/internal/serverless/cloudflare/provider.go:203"
 	planInitFunc     = "CloudflareProvider.Initialize"
 	planConfigInput  = "*config.NextDeployConfig"
 	planRenderOutput = "stdout table"

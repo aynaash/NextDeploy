@@ -86,6 +86,13 @@ type CloudflareProvider struct {
 	// Standalone rotation paths (SetSecret/UnsetSecret) still use the
 	// per-secret API and bypass this stash.
 	pendingSecrets map[string]string
+
+	// staleSecretsChecked is set once checkStaleSecrets has compared the
+	// pushed set with the live Worker (in the preflight, or in DeployCompute).
+	staleSecretsChecked bool
+	// staleSecretsToDelete are the live secrets delete_stale_secrets removes
+	// after the upload.
+	staleSecretsToDelete []string
 }
 
 // Compile-time check that CloudflareProvider satisfies the provider contract.
@@ -123,6 +130,9 @@ func NewCloudflareProvider() *CloudflareProvider {
 		canaryPercent:       0,
 		pendingRelease:      nil,
 		pendingSecrets:      nil,
+
+		staleSecretsChecked:  false,
+		staleSecretsToDelete: nil,
 	}
 }
 
@@ -307,9 +317,11 @@ func (p *CloudflareProvider) DeployCompute(
 	cfBlock := providerCloudflareBlock(cfg)
 	bundle.wasmPaths = companionWasmPaths(cfBlock, bundle.path)
 
-	err = p.guardAgainstSecretWipe(ctx, cfg.App.Name, cfBlock)
-	if err != nil {
-		return err
+	if !p.staleSecretsChecked {
+		err = p.checkStaleSecrets(ctx, cfg, p.pendingSecrets)
+		if err != nil {
+			return err
+		}
 	}
 
 	scriptMeta, deployHash, err := p.prepareScriptMetadata(ctx, cfBlock, p.getBucketName(cfg), bundle.sum, meta)
@@ -321,6 +333,8 @@ func (p *CloudflareProvider) DeployCompute(
 	if err != nil {
 		return err
 	}
+
+	p.deleteStaleSecrets(ctx, cfg.App.Name)
 
 	return p.finishComputeDeploy(ctx, workerName, cfg, cfBlock)
 }

@@ -94,6 +94,8 @@ Other useful flags:
 - `--canary <1-99>` (Cloudflare): send a percentage of traffic to the new version, then run `nextdeploy promote [-e <env>]` to take it to 100%.
 - `-v`: verbose logs. Use only when you're debugging, because the output is long.
 
+Cloudflare: a deploy never deletes a Worker secret. If `ship` warns that secrets on the live Worker are not in this deploy, tell the user which ones and why (the warning gives each one's reason and fix). Deleting them (`nextdeploy secrets unset KEY`, or `serverless.cloudflare.delete_stale_secrets: true` for one deploy) is the user's call.
+
 ### 5. Verify
 
 ```bash
